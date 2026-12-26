@@ -1,6 +1,6 @@
 //! Box edge, margin, padding, and border shorthand parsing helpers.
 
-use super::color::parse_color;
+use super::color::parse_color_with_current;
 use super::flex_grid::split_top_level_whitespace;
 use super::parser::parse_length;
 use super::types::{BoxEdges, ComputedStyle, Length, MarginAuto};
@@ -97,7 +97,7 @@ pub(super) fn apply_border_shorthand(style: &mut ComputedStyle, value: &str) {
     for token in split_top_level_whitespace(value) {
         if token == "currentcolor" {
             style.border_color = style.color;
-        } else if let Some(color) = parse_color(token) {
+        } else if let Some(color) = parse_color_with_current(token, style.color) {
             style.border_color = Some(color);
         } else if token.ends_with("px") || token.chars().all(|c| c.is_ascii_digit() || c == '.') {
             style.border_width = parse_px(token).max(0.0);

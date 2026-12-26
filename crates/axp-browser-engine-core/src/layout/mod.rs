@@ -3,6 +3,7 @@
 mod block_fast;
 mod geometry;
 mod inline_flow;
+mod inline_line_builder;
 mod intrinsic;
 mod taffy_bridge;
 mod taffy_style;
