@@ -174,6 +174,13 @@ pub(super) fn set_decl(decls: &str, name: &str, value: &str) -> Option<String> {
     Some(parts.join("; "))
 }
 
+pub(super) fn format_decl_list(raw: &str) -> String {
+    decl_entries(raw)
+        .map(|(k, v)| format!("{k}: {v};"))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 pub(super) fn split_body_parts(body: &str) -> (Vec<String>, Vec<String>) {
     let mut decls = Vec::new();
     let mut nested = Vec::new();
@@ -182,7 +189,7 @@ pub(super) fn split_body_parts(body: &str) -> (Vec<String>, Vec<String>) {
             nested.push(part);
         } else {
             let trimmed = part.trim_end_matches(';').trim();
-            if !trimmed.is_empty() {
+            if !trimmed.is_empty() && trimmed.contains(':') {
                 decls.push(format!("{trimmed};"));
             }
         }
@@ -190,7 +197,44 @@ pub(super) fn split_body_parts(body: &str) -> (Vec<String>, Vec<String>) {
     (decls, nested)
 }
 
-fn is_group_at_rule_selector(selector: &str) -> bool {
+pub(super) fn split_body_ordered(body: &str, is_group_rule: bool) -> (Vec<String>, Vec<String>) {
+    let mut decls = Vec::new();
+    let mut nested = Vec::new();
+    let mut pending = Vec::new();
+    let mut seen_rule = is_group_rule;
+    for part in split_top_level_rules(body) {
+        if part.contains('{') {
+            if !pending.is_empty() {
+                if seen_rule {
+                    nested.push(format_decl_list(&pending.join(" ")));
+                } else {
+                    decls.extend(pending.drain(..));
+                }
+                pending.clear();
+            }
+            seen_rule = true;
+            nested.push(part);
+        } else {
+            let trimmed = part.trim_end_matches(';').trim();
+            if !trimmed.is_empty() && trimmed.contains(':') {
+                pending.push(format!("{trimmed};"));
+            }
+        }
+    }
+    if !pending.is_empty() {
+        if seen_rule {
+            let formatted = format_decl_list(&pending.join(" "));
+            if !formatted.is_empty() {
+                nested.push(formatted);
+            }
+        } else {
+            decls.extend(pending);
+        }
+    }
+    (decls, nested)
+}
+
+pub(super) fn is_group_at_rule_selector(selector: &str) -> bool {
     let Some(rest) = selector.trim_start().strip_prefix('@') else {
         return false;
     };
@@ -205,6 +249,22 @@ fn is_group_at_rule_selector(selector: &str) -> bool {
         || kw.eq_ignore_ascii_case("layer")
         || kw.eq_ignore_ascii_case("starting-style")
         || kw.eq_ignore_ascii_case("document")
+}
+
+pub(super) fn is_media_selector(sel: &str) -> bool {
+    let lower = sel.trim().to_ascii_lowercase();
+    lower == "@media"
+        || (lower.starts_with("@media")
+            && sel
+                .trim()
+                .as_bytes()
+                .get(6)
+                .is_some_and(|b| b.is_ascii_whitespace() || *b == b'('))
+}
+
+pub(super) fn media_condition_from_selector(sel: &str) -> String {
+    let t = sel.trim();
+    t.get(6..).map_or_else(String::new, |s| s.trim().to_owned())
 }
 
 pub(super) fn format_rule_css_text(selector: &str, decls: &[String], nested: &[String]) -> String {
@@ -241,12 +301,26 @@ pub(super) fn format_rule_css_text(selector: &str, decls: &[String], nested: &[S
 }
 
 pub(super) fn format_nested_block(css: &str) -> String {
+    format_nested_item_ctx(css, false, false)
+}
+
+pub(super) fn format_nested_item_ctx(
+    css: &str,
+    inside_style_rule: bool,
+    inside_scope: bool,
+) -> String {
     let Some((prelude, body, _)) = split_rule_block(css) else {
-        return css.trim().to_owned();
+        return format_decl_list(css);
     };
-    let sel = prelude.trim_end_matches('{').trim();
+    let raw_sel = prelude.trim_end_matches('{').trim();
+    let is_at = raw_sel.starts_with('@');
+    let sel = if !is_at && inside_style_rule && !inside_scope && !raw_sel.contains('&') {
+        format!("& {raw_sel}")
+    } else {
+        raw_sel.to_owned()
+    };
     let (decls, nested) = split_body_parts(body);
-    format_rule_css_text(sel, &decls, &nested)
+    format_rule_css_text(&sel, &decls, &nested)
 }
 
 pub(super) fn strip_nested_blocks(input: &str) -> String {
@@ -294,24 +368,56 @@ pub(super) fn is_valid_nested_insert(rule: &str) -> bool {
     decl_entries(trimmed).any(|(k, v)| validate_property_value(k, v))
 }
 
-pub(super) fn css_text_for_rule(rule: &str, nested_idx: Option<usize>) -> String {
-    match nested_idx {
-        Some(ni) => split_rule_block(rule)
-            .and_then(|(_, body, _)| split_body_parts(body).1.get(ni).cloned())
-            .map(|sub| format_nested_block(&sub))
-            .unwrap_or_default(),
-        None => format_nested_block(rule),
-    }
+pub(super) fn css_text_for_rule(
+    rule: &str,
+    nested_idx: Option<usize>,
+    sub_nested_idx: Option<usize>,
+) -> String {
+    let Some(ni) = nested_idx else {
+        return format_nested_block(rule);
+    };
+    let Some((prelude, body, _)) = split_rule_block(rule) else {
+        return String::new();
+    };
+    let outer_sel = prelude.trim_end_matches('{').trim();
+    let outer_is_style = !outer_sel.is_empty() && !outer_sel.starts_with('@');
+    let outer_is_scope = is_scope_selector(outer_sel);
+    let (_, nested) = split_body_ordered(body, is_group_at_rule_selector(outer_sel));
+    let Some(sub) = nested.get(ni) else {
+        return String::new();
+    };
+    let Some(si) = sub_nested_idx else {
+        return format_nested_item_ctx(sub, outer_is_style, outer_is_scope);
+    };
+    let Some((sp, sbody, _)) = split_rule_block(sub) else {
+        return String::new();
+    };
+    let sub_sel = sp.trim_end_matches('{').trim();
+    let sub_is_scope = is_scope_selector(sub_sel);
+    let (_, snested) = split_body_ordered(sbody, is_group_at_rule_selector(sub_sel));
+    snested.get(si).map_or_else(String::new, |leaf| {
+        format_nested_item_ctx(leaf, outer_is_style && !sub_is_scope, sub_is_scope)
+    })
 }
 
-pub(super) fn selector_for_rule(rule: &str, nested_idx: Option<usize>) -> String {
-    match nested_idx {
-        Some(ni) => split_rule_block(rule)
-            .and_then(|(_, body, _)| split_body_parts(body).1.get(ni).cloned())
-            .map(|sub| extract_selector_text(&sub).to_owned())
-            .unwrap_or_default(),
-        None => extract_selector_text(rule).to_owned(),
-    }
+pub(super) fn selector_for_rule(
+    rule: &str,
+    nested_idx: Option<usize>,
+    sub_nested_idx: Option<usize>,
+) -> String {
+    let Some(ni) = nested_idx else {
+        return extract_selector_text(rule).to_owned();
+    };
+    let list = read_nested_list_at(rule, None);
+    let Some(sub) = list.get(ni) else {
+        return String::new();
+    };
+    let Some(si) = sub_nested_idx else {
+        return extract_selector_text(sub).to_owned();
+    };
+    read_nested_list_at(sub, None)
+        .get(si)
+        .map_or_else(String::new, |leaf| extract_selector_text(leaf).to_owned())
 }
 
 /// Return `true` when `name` is `@font-face` `font-stretch` or its alias `font-width`.
@@ -421,14 +527,30 @@ fn rule_at(
     idx: usize,
     missing: ecmar::JsValue,
 ) -> ecmar::EcmaResult<ecmar::JsValue> {
-    let text = vm
-        .host_data::<super::cssom_sheet::CssStyleSheetData>(sheet)
-        .and_then(|d| d.rules.get(idx).cloned());
-    match text {
-        Some(t) => super::cssom_rules::build_css_rule_obj(vm, sheet, idx, &t)
-            .map(ecmar::JsValue::from_handle),
-        None => Ok(missing),
+    let (cached, text) = {
+        let Some(d) = vm.host_data::<super::cssom_sheet::CssStyleSheetData>(sheet) else {
+            return Ok(missing);
+        };
+        let c = d.rule_objects.get(idx).copied().flatten();
+        let t = d.rules.get(idx).cloned();
+        (c, t)
+    };
+    if let Some(h) = cached {
+        return Ok(ecmar::JsValue::from_handle(h));
     }
+    let Some(t) = text else {
+        return Ok(missing);
+    };
+    let h = super::cssom_rules::build_css_rule_obj(vm, sheet, idx, &t)?;
+    if let Some(d) = vm.host_data_mut::<super::cssom_sheet::CssStyleSheetData>(sheet) {
+        if d.rule_objects.len() < d.rules.len() {
+            d.rule_objects.resize(d.rules.len(), None);
+        }
+        if let Some(slot) = d.rule_objects.get_mut(idx) {
+            *slot = Some(h);
+        }
+    }
+    Ok(ecmar::JsValue::from_handle(h))
 }
 
 /// Build a live `CSSRuleList` proxy backed by `sheet`.
@@ -450,6 +572,7 @@ pub(super) fn build_css_rule_list_proxy(
         rule_idx: None,
         kf_idx: None,
         nested_idx: None,
+        sub_nested_idx: None,
         is_font_face: false,
     };
     let target = install_host_data_object(vm, proto, data)?;
@@ -577,22 +700,64 @@ pub(super) fn is_scope_selector(sel: &str) -> bool {
                 .is_some_and(|b| b.is_ascii_whitespace() || *b == b'('))
 }
 
-pub(super) fn read_effective_nested_list(rule: &str, nested_idx: Option<usize>) -> Vec<String> {
+pub(super) fn read_nested_list_at(rule: &str, nested_idx: Option<usize>) -> Vec<String> {
     let Some((prelude, body, _)) = split_rule_block(rule) else {
         return Vec::new();
     };
-    let (decls, nested) = split_body_parts(body);
+    let sel = prelude.trim_end_matches('{').trim();
+    let (_, nested) = split_body_ordered(body, is_group_at_rule_selector(sel));
     if let Some(ni) = nested_idx {
         let Some(sub) = nested.get(ni) else {
             return Vec::new();
         };
-        return read_effective_nested_list(sub, None);
+        return read_nested_list_at(sub, None);
     }
-    let sel = prelude.trim_end_matches('{').trim();
-    if !nested.is_empty() || decls.is_empty() || !is_scope_selector(sel) {
-        return nested;
+    nested
+}
+
+pub(super) fn read_effective_nested_list(rule: &str, nested_idx: Option<usize>) -> Vec<String> {
+    read_nested_list_at(rule, nested_idx)
+}
+
+pub(super) fn read_decls_from_rule(
+    rule: &str,
+    kf_idx: Option<usize>,
+    nested_idx: Option<usize>,
+    sub_nested_idx: Option<usize>,
+) -> String {
+    let Some((prelude, body, _)) = split_rule_block(rule) else {
+        return String::new();
+    };
+    if let Some(ni) = nested_idx {
+        let sel = prelude.trim_end_matches('{').trim();
+        let (_, nested) = split_body_ordered(body, is_group_at_rule_selector(sel));
+        let Some(sub) = nested.get(ni) else {
+            return String::new();
+        };
+        let target = if let Some(si) = sub_nested_idx {
+            let Some((sp, sbody, _)) = split_rule_block(sub) else {
+                return String::new();
+            };
+            let ssel = sp.trim_end_matches('{').trim();
+            let (_, snested) = split_body_ordered(sbody, is_group_at_rule_selector(ssel));
+            let Some(leaf) = snested.get(si) else {
+                return String::new();
+            };
+            return split_rule_block(leaf)
+                .map_or_else(|| leaf.trim().to_owned(), |(_, b, _)| b.trim().to_owned());
+        } else {
+            sub.as_str()
+        };
+        return split_rule_block(target)
+            .map_or_else(|| target.trim().to_owned(), |(_, b, _)| b.trim().to_owned());
     }
-    vec![decls.join(" ")]
+    match kf_idx {
+        None => split_body_parts(body).0.join(" "),
+        Some(i) => split_top_level_rules(body)
+            .get(i)
+            .and_then(|kf| split_rule_block(kf).map(|(_, b, _)| b.trim().to_owned()))
+            .unwrap_or_default(),
+    }
 }
 
 #[cfg(test)]
@@ -621,6 +786,25 @@ mod tests {
         assert_eq!(
             format_nested_block("div {\n  @media screen {\n}\n}"),
             "div {\n  @media screen {\n}\n}"
+        );
+    }
+
+    #[test]
+    fn splits_ordered_nested_declarations_and_ampersand_prefix() {
+        let (decls, nested) = split_body_ordered(
+            "--a:1; --b:1; & { --c:1; } --d:1; --e:1; & { --f:1; } --g:1;",
+            false,
+        );
+        assert_eq!(decls, vec!["--a:1;", "--b:1;"]);
+        assert_eq!(
+            nested,
+            vec!["& { --c:1; }", "--d: 1; --e: 1;", "& { --f:1; }", "--g: 1;",]
+        );
+        assert_eq!(format_nested_item_ctx(".b { }", true, false), "& .b { }");
+        assert_eq!(format_nested_item_ctx(".b { }", true, true), ".b { }");
+        assert_eq!(
+            format_nested_item_ctx("color:hover {}", true, false),
+            "& color:hover { }"
         );
     }
 }

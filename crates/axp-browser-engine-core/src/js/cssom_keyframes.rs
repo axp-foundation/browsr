@@ -88,6 +88,7 @@ pub(super) fn build_live_keyframes_rule(
         rule_idx: Some(ri),
         kf_idx: None,
         nested_idx: None,
+        sub_nested_idx: None,
         is_font_face: false,
     };
     let proto = core_iface_proto(vm, "CSSKeyframesRule").or_else(|| vm.object_proto());

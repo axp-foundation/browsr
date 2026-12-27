@@ -381,6 +381,9 @@ fn grouping_get_rules(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResu
 
 fn grouping_insert_rule(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
     let rule = arg_str(vm, args, 0).trim().to_owned();
+    if rule.is_empty() || (!rule.contains('{') && !rule.starts_with('@')) {
+        return Err(dom_exception("SyntaxError", "invalid CSS rule"));
+    }
     let parsed_idx = match args.get(1).copied() {
         Some(v) if !v.is_undefined() => Some(vm.to_number(v)),
         _ => None,
