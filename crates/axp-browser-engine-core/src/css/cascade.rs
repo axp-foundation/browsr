@@ -1,12 +1,15 @@
 //! UA defaults, selector matching, specificity sorting, and inheritance cascade.
 
+use std::cmp::Reverse;
 use std::sync::Arc;
 
 use crate::dom::{NodeKind, NodeSlot, ShadowMode, SlabDom};
 
 use super::anim_eval::{FullCascadeGuard, apply_active_keyframes, apply_css_transitions};
 use super::at_rules::MediaEnv;
-use super::at_rules_ext::{ContainerSize, eval_container_query, matching_scope_roots};
+use super::at_rules_ext::{
+    ContainerSize, eval_container_query, matching_scope_roots_with_distance, selector_uses_scope,
+};
 use super::cascade_decl::{
     CascadeOrigins, apply_container_filters, apply_inherited_fallbacks, apply_with_vars,
     has_list_ancestor, partition_inline_decls, resolves_first,
@@ -39,7 +42,7 @@ pub(super) struct CascadeContext<'a> {
 pub(super) struct CascadeScratch {
     pub(super) rule_scratch: RuleScratch,
     pub(super) atom_cache: ElementAtomCache,
-    matched_rules: Vec<usize>,
+    matched_rules: Vec<(usize, usize)>,
     normal_sheet: Vec<(NormalSortKey, usize, usize)>,
     important_sheet: Vec<(ImportantSortKey, usize, usize)>,
     after_normal_sheet: Vec<(NormalSortKey, usize, usize)>,
@@ -361,23 +364,42 @@ pub(super) fn compute_container_size(
     }
 }
 
-type NormalSortKey = (u8, usize, (u32, u32, u32), usize);
-type ImportantSortKey = (u8, usize, (u32, u32, u32), usize);
+type NormalSortKey = (u8, usize, (u32, u32, u32), Reverse<usize>, usize);
+type ImportantSortKey = (u8, usize, (u32, u32, u32), Reverse<usize>, usize);
 
-fn normal_sort_key(rule: &StyleRule) -> NormalSortKey {
+fn normal_sort_key(rule: &StyleRule, scope_proximity: usize) -> NormalSortKey {
     match rule.layer_rank {
-        Some(rank) => (0, rank, rule.selector.specificity, rule.order),
-        None => (1, 0, rule.selector.specificity, rule.order),
+        Some(rank) => (
+            0,
+            rank,
+            rule.selector.specificity,
+            Reverse(scope_proximity),
+            rule.order,
+        ),
+        None => (
+            1,
+            0,
+            rule.selector.specificity,
+            Reverse(scope_proximity),
+            rule.order,
+        ),
     }
 }
 
-fn important_sort_key(rule: &StyleRule) -> ImportantSortKey {
+fn important_sort_key(rule: &StyleRule, scope_proximity: usize) -> ImportantSortKey {
     match rule.layer_rank {
-        None => (0, 0, rule.selector.specificity, rule.order),
+        None => (
+            0,
+            0,
+            rule.selector.specificity,
+            Reverse(scope_proximity),
+            rule.order,
+        ),
         Some(rank) => (
             1,
             usize::MAX.saturating_sub(rank),
             rule.selector.specificity,
+            Reverse(scope_proximity),
             rule.order,
         ),
     }
@@ -570,17 +592,18 @@ fn collect_matching_rules(
         {
             continue;
         }
+        let mut scope_proximity = usize::MAX;
         if let Some(ref scope) = rule.scope {
             let uses_scope = selector_uses_scope(&rule.selector);
-            let roots = matching_scope_roots(dom, slot_idx, scope, uses_scope);
-            if roots.is_empty() {
+            let roots = matching_scope_roots_with_distance(dom, slot_idx, scope, uses_scope);
+            let Some(&(_, nearest_dist)) = roots.first() else {
                 continue;
-            }
+            };
             if uses_scope {
                 let list = super::selector::SelectorList {
                     selectors: vec![(*rule.selector).clone()],
                 };
-                if roots.into_iter().any(|root_slot| {
+                if let Some((_, dist)) = roots.into_iter().find(|&(root_slot, _)| {
                     super::selector_match::selector_list_matches_with_scope(
                         dom,
                         slot_idx,
@@ -588,10 +611,11 @@ fn collect_matching_rules(
                         Some(root_slot),
                     )
                 }) {
-                    scratch.matched_rules.push(rule_idx);
+                    scratch.matched_rules.push((rule_idx, dist));
                 }
                 continue;
             }
+            scope_proximity = nearest_dist;
         }
         let Some(compiled_sel) = cctx.rule_set.compiled.get(rule_idx) else {
             continue;
@@ -604,7 +628,7 @@ fn collect_matching_rules(
             &mut scratch.atom_cache,
             cctx.state,
         ) {
-            scratch.matched_rules.push(rule_idx);
+            scratch.matched_rules.push((rule_idx, scope_proximity));
         }
     }
 }
@@ -614,12 +638,12 @@ fn partition_rule_decls(rules: &[StyleRule], scratch: &mut CascadeScratch) {
     scratch.important_sheet.clear();
     scratch.after_normal_sheet.clear();
     scratch.after_important_sheet.clear();
-    for &rule_idx in &scratch.matched_rules {
+    for &(rule_idx, scope_proximity) in &scratch.matched_rules {
         let Some(rule) = rules.get(rule_idx) else {
             continue;
         };
-        let n_key = normal_sort_key(rule);
-        let i_key = important_sort_key(rule);
+        let n_key = normal_sort_key(rule, scope_proximity);
+        let i_key = important_sort_key(rule, scope_proximity);
         if let Some(kind) = rule.selector.pseudo_element {
             if kind == PseudoElementKind::After {
                 for (decl_idx, decl) in rule.declarations.iter().enumerate() {
@@ -682,18 +706,6 @@ fn resolve_after_ends_with_space(
         }
     }
     ends_with_space
-}
-
-fn selector_uses_scope(sel: &super::selector::Selector) -> bool {
-    sel.subject
-        .pseudos
-        .iter()
-        .any(|p| matches!(p, super::selector::PseudoClass::Scope))
-        || sel.links.iter().any(|(_, c)| {
-            c.pseudos
-                .iter()
-                .any(|p| matches!(p, super::selector::PseudoClass::Scope))
-        })
 }
 
 /// Remove declarations from rules whose winning declaration for a property is `revert-rule`.

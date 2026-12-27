@@ -4,8 +4,8 @@ use crate::dom::{NO_NODE, SlabDom};
 
 use super::property_table::validate_property_value;
 use super::selector::{
-    SelectorList, parse_selector_list_strict, selector_list_matches,
-    selector_list_matches_with_scope,
+    CompoundSelector, PseudoClass, Selector, SelectorList, parse_selector_list_strict,
+    selector_list_matches, selector_list_matches_with_scope,
 };
 
 /// Parsed CSS `@import` rule metadata.
@@ -389,13 +389,37 @@ fn has_range_op(s: &str) -> bool {
 pub fn parse_scope_prelude(prelude: &str) -> Option<ScopeRule> {
     let trimmed = prelude.trim();
     if trimmed.is_empty() {
-        return None;
+        return Some(ScopeRule {
+            root: SelectorList {
+                selectors: Vec::new(),
+            },
+            limit: None,
+            limit_raw: None,
+            parent: None,
+        });
     }
     let to_parts = split_top_level_keyword(trimmed, "to");
-    let root_raw = to_parts.first()?.trim();
-    let root_sel = strip_outer_parens(root_raw).unwrap_or(root_raw).trim();
-    let root = parse_selector_list_strict(root_sel).ok()?;
-    let (limit, limit_raw) = if let Some(raw) = to_parts.get(1) {
+    let starts_with_to = trimmed
+        .get(..2)
+        .is_some_and(|head| head.eq_ignore_ascii_case("to"))
+        && trimmed
+            .as_bytes()
+            .get(2)
+            .is_some_and(|b| b.is_ascii_whitespace() || *b == b'(');
+    let (root_raw, limit_part) = if starts_with_to {
+        ("", to_parts.first().copied())
+    } else {
+        (to_parts.first()?.trim(), to_parts.get(1).copied())
+    };
+    let root = if root_raw.is_empty() {
+        SelectorList {
+            selectors: Vec::new(),
+        }
+    } else {
+        let root_sel = strip_outer_parens(root_raw).unwrap_or(root_raw).trim();
+        parse_selector_list_strict(root_sel).ok()?
+    };
+    let (limit, limit_raw) = if let Some(raw) = limit_part {
         let limit_sel = strip_outer_parens(raw.trim()).unwrap_or(raw.trim()).trim();
         let parsed = Some(parse_selector_list_strict(limit_sel).ok()?);
         (parsed, Some(limit_sel.to_owned()))
@@ -415,20 +439,21 @@ pub fn parse_scope_prelude(prelude: &str) -> Option<ScopeRule> {
 #[cfg(test)]
 #[must_use]
 pub(crate) fn element_in_scope(dom: &SlabDom, slot_idx: u32, scope: &ScopeRule) -> bool {
-    !matching_scope_roots(dom, slot_idx, scope, true).is_empty()
+    !matching_scope_roots_with_distance(dom, slot_idx, scope, true).is_empty()
 }
 
-/// Return all active `@scope` root slots containing `slot_idx` (nearest first).
+/// Return all active `@scope` root slots containing `slot_idx` along with their DOM hop
+/// distance from `slot_idx` (nearest first; distance `0` is `slot_idx` itself).
 ///
 /// When `include_root_self` is `true`, `slot_idx` itself is included if it matches `scope.root`
 /// and is not blocked by `scope`'s limit.
 #[must_use]
-pub(crate) fn matching_scope_roots(
+pub(crate) fn matching_scope_roots_with_distance(
     dom: &SlabDom,
     slot_idx: u32,
     scope: &ScopeRule,
     include_root_self: bool,
-) -> Vec<u32> {
+) -> Vec<(u32, usize)> {
     let mut roots = Vec::new();
     let mut path = Vec::new();
     let mut cur = slot_idx;
@@ -440,7 +465,7 @@ pub(crate) fn matching_scope_roots(
                 .iter()
                 .any(|&node| scope_limit_matches_at(dom, node, cur, scope));
             if !blocked {
-                roots.push(cur);
+                roots.push((cur, steps));
             }
         }
         let Some(slot) = dom.get(cur) else {
@@ -452,14 +477,47 @@ pub(crate) fn matching_scope_roots(
     roots
 }
 
+/// Return `true` when `sel` references `:scope` at top level or inside functional pseudo-classes.
+#[must_use]
+pub(crate) fn selector_uses_scope(sel: &Selector) -> bool {
+    compound_uses_scope(&sel.subject) || sel.links.iter().any(|(_, c)| compound_uses_scope(c))
+}
+
+fn compound_uses_scope(compound: &CompoundSelector) -> bool {
+    compound.pseudos.iter().any(pseudo_uses_scope)
+}
+
+fn pseudo_uses_scope(pseudo: &PseudoClass) -> bool {
+    match pseudo {
+        PseudoClass::Scope => true,
+        PseudoClass::Is(list) | PseudoClass::Where(list) | PseudoClass::Not(list) => {
+            list.iter().any(selector_uses_scope)
+        }
+        PseudoClass::Has(rel_list) => rel_list
+            .iter()
+            .any(|rel| selector_uses_scope(&rel.selector)),
+        PseudoClass::NthChildOf(expr) | PseudoClass::NthLastChildOf(expr) => expr
+            .of_selectors
+            .as_deref()
+            .is_some_and(|list| list.iter().any(selector_uses_scope)),
+        _ => false,
+    }
+}
+
 fn scope_root_matches(dom: &SlabDom, candidate: u32, scope: &ScopeRule) -> bool {
     let Some(ref parent) = scope.parent else {
-        return selector_list_matches(dom, candidate, &scope.root);
+        return !scope.root.selectors.is_empty()
+            && selector_list_matches(dom, candidate, &scope.root);
     };
-    let outer_roots = matching_scope_roots(dom, candidate, parent, true);
+    if scope.root.selectors.is_empty() {
+        return !matching_scope_roots_with_distance(dom, candidate, parent, true).is_empty();
+    }
+    let outer_roots = matching_scope_roots_with_distance(dom, candidate, parent, true);
     outer_roots
         .into_iter()
-        .any(|outer_root| selector_list_matches_with_scope(dom, candidate, &scope.root, Some(outer_root)))
+        .any(|(outer_root, _)| {
+            selector_list_matches_with_scope(dom, candidate, &scope.root, Some(outer_root))
+        })
 }
 
 fn scope_limit_matches_at(dom: &SlabDom, node: u32, root: u32, scope: &ScopeRule) -> bool {
