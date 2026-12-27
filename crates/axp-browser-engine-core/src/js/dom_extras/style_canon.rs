@@ -165,8 +165,7 @@ fn canonicalize_columns_shorthand(value: &str) -> Option<String> {
     if toks.is_empty() || toks.len() > 2 {
         return None;
     }
-    let mut width: Option<String> = None;
-    let mut count: Option<String> = None;
+    let (mut width, mut count) = (None::<String>, None::<String>);
     for tok in toks {
         let lower = tok.to_ascii_lowercase();
         if lower == "auto" {
@@ -226,7 +225,7 @@ fn canonicalize_logical_border_prop(key: &str, value: &str) -> Option<String> {
                 _ => None,
             }
         }
-        "border-block-width" | "border-inline-width" => {
+        "border-block-width" | "border-inline-width" | "inset-block" | "inset-inline" => {
             let toks = split_top_level_ws(value.trim());
             match toks.as_slice() {
                 [a] => Some(canonicalize_width_token(a)),
@@ -241,7 +240,11 @@ fn canonicalize_logical_border_prop(key: &str, value: &str) -> Option<String> {
         "border-block-start-width"
         | "border-block-end-width"
         | "border-inline-start-width"
-        | "border-inline-end-width" => Some(canonicalize_width_token(value)),
+        | "border-inline-end-width"
+        | "inset-block-start"
+        | "inset-block-end"
+        | "inset-inline-start"
+        | "inset-inline-end" => Some(canonicalize_width_token(value)),
         _ => None,
     }
 }
@@ -666,8 +669,7 @@ pub(super) fn get_logical_pair_shorthand(
     start_name: &str,
     end_name: &str,
 ) -> String {
-    let mut start: Option<String> = None;
-    let mut end: Option<String> = None;
+    let (mut start, mut end) = (None::<String>, None::<String>);
     for part in css.split(';').rev() {
         let Some((k, v)) = part.trim().split_once(':') else {
             continue;
@@ -698,9 +700,7 @@ pub(super) fn get_logical_pair_shorthand(
 }
 
 pub(super) fn get_column_rule_shorthand(css: &str) -> String {
-    let mut width: Option<String> = None;
-    let mut style: Option<String> = None;
-    let mut color: Option<String> = None;
+    let (mut width, mut style, mut color) = (None::<String>, None::<String>, None::<String>);
     for part in css.split(';').rev() {
         let Some((k, v)) = part.trim().split_once(':') else {
             continue;
@@ -763,8 +763,7 @@ pub(super) fn get_grid_placement_shorthand(
     start_name: &str,
     end_name: &str,
 ) -> String {
-    let mut start: Option<String> = None;
-    let mut end: Option<String> = None;
+    let (mut start, mut end) = (None::<String>, None::<String>);
     for part in css.split(';').rev() {
         let Some((k, v)) = part.trim().split_once(':') else {
             continue;
@@ -957,5 +956,41 @@ mod tests {
             canonicalize_inline_value("-webkit-perspective", "none"),
             "none"
         );
+    }
+
+    #[test]
+    fn canonicalizes_inset_block_and_inline_values() {
+        for (prop, input, expected) in [
+            ("inset-block-start", "auto", "auto"),
+            ("inset-block-end", "-10px", "-10px"),
+            ("inset-inline-start", "-20%", "-20%"),
+            (
+                "inset-inline-end",
+                "calc(10px - 0.5em)",
+                "calc(-0.5em + 10px)",
+            ),
+            ("inset-block", "auto", "auto"),
+            ("inset-block", "-10px", "-10px"),
+            (
+                "inset-block",
+                "calc(10px - 0.5em) -20%",
+                "calc(-0.5em + 10px) -20%",
+            ),
+            ("inset-block", "auto auto", "auto"),
+            ("inset-inline", "-20%", "-20%"),
+            ("inset-inline", "calc(10px - 0.5em)", "calc(-0.5em + 10px)"),
+            ("inset-inline", "-10px auto", "-10px auto"),
+            (
+                "inset-inline",
+                "auto calc(10px + 0.5em)",
+                "auto calc(0.5em + 10px)",
+            ),
+        ] {
+            assert_eq!(
+                canonicalize_inline_value(prop, input),
+                expected,
+                "{prop}: {input}"
+            );
+        }
     }
 }
