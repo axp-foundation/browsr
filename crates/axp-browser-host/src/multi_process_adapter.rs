@@ -23,20 +23,39 @@ use crate::security_policy::ChildProcessSecurityPolicy;
 use crate::spawn::ChildRendererConfig;
 use crate::supervisor::SupervisedRenderer;
 
-#[derive(Debug, Clone, Copy)]
-struct FrameRoute {
-    tab_id: u64,
-    child_frame_id: u64,
+/// Location of one host frame inside its renderer process.
+///
+/// The route keeps its own process handle. A replacement process started after a crash
+/// numbers its frames from the start, so an old child frame ID is invalid there.
+#[derive(Clone)]
+pub(crate) struct FrameRoute {
+    pub(crate) tab_id: u64,
+    pub(crate) child_frame_id: u64,
+    pub(crate) renderer: Arc<SupervisedRenderer>,
+    pub(crate) crash_reported: bool,
 }
 
-struct MultiProcessState {
-    pool: SiteProcessPool,
-    policy: ChildProcessSecurityPolicy,
-    processes: HashMap<ProcessSlotId, Arc<SupervisedRenderer>>,
-    frame_slots: HashMap<u64, ProcessSlotId>,
-    frame_routes: HashMap<u64, FrameRoute>,
+impl FrameRoute {
+    pub(crate) fn new(tab_id: u64, child_frame_id: u64, renderer: Arc<SupervisedRenderer>) -> Self {
+        Self {
+            tab_id,
+            child_frame_id,
+            renderer,
+            crash_reported: false,
+        }
+    }
+}
+
+pub(crate) struct MultiProcessState {
+    pub(crate) pool: SiteProcessPool,
+    pub(crate) policy: ChildProcessSecurityPolicy,
+    pub(crate) processes: HashMap<ProcessSlotId, Arc<SupervisedRenderer>>,
+    /// Shared marker per slot. A pending navigation holds a clone to keep the slot alive.
+    pub(crate) pins: HashMap<ProcessSlotId, Arc<()>>,
+    pub(crate) frame_slots: HashMap<u64, ProcessSlotId>,
+    pub(crate) frame_routes: HashMap<u64, FrameRoute>,
     next_frame_id: u64,
-    live_control_generation: u64,
+    pub(crate) live_control_generation: u64,
 }
 
 impl MultiProcessState {
@@ -45,6 +64,7 @@ impl MultiProcessState {
             pool: SiteProcessPool::new(),
             policy: ChildProcessSecurityPolicy::new(),
             processes: HashMap::new(),
+            pins: HashMap::new(),
             frame_slots: HashMap::new(),
             frame_routes: HashMap::new(),
             next_frame_id: 1,
@@ -52,19 +72,37 @@ impl MultiProcessState {
         }
     }
 
-    fn alloc_frame_id(&mut self) -> u64 {
+    pub(crate) fn alloc_frame_id(&mut self) -> u64 {
         let id = self.next_frame_id;
         self.next_frame_id = self.next_frame_id.saturating_add(1);
         id
+    }
+
+    /// Remove `slot_id` and return its process when no frame or pending navigation uses it.
+    pub(crate) fn take_unused_slot(
+        &mut self,
+        slot_id: ProcessSlotId,
+    ) -> Option<Arc<SupervisedRenderer>> {
+        let pinned = self
+            .pins
+            .get(&slot_id)
+            .is_some_and(|pin| Arc::strong_count(pin) > 1);
+        if pinned || self.frame_slots.values().any(|&slot| slot == slot_id) {
+            return None;
+        }
+        self.pins.remove(&slot_id);
+        self.pool.reclaim_slot(slot_id);
+        self.policy.unbind_process(slot_id);
+        self.processes.remove(&slot_id)
     }
 }
 
 /// Site-isolated multi-process [`EngineAdapter`] managing one supervised child OS
 /// process per `(profile_id, site_origin, coop_coep)` [`SiteInstanceKey`].
 pub struct MultiProcessEngine {
-    config: ChildRendererConfig,
-    profiles: Arc<ProfileRegistry>,
-    state: Mutex<MultiProcessState>,
+    pub(crate) config: ChildRendererConfig,
+    pub(crate) profiles: Arc<ProfileRegistry>,
+    pub(crate) state: Mutex<MultiProcessState>,
 }
 
 impl MultiProcessEngine {
@@ -173,6 +211,7 @@ impl MultiProcessEngine {
             }
             let mut renderers = Vec::new();
             for slot in slots {
+                state.pins.remove(&slot);
                 state.policy.unbind_process(slot);
                 state.pool.reclaim_slot(slot);
                 if let Some(renderer) = state.processes.remove(&slot) {
@@ -192,8 +231,7 @@ impl MultiProcessEngine {
     pub async fn process_pid_for_frame(&self, frame_id: u64) -> Option<u32> {
         let renderer = {
             let state = self.state.lock().await;
-            let slot_id = *state.frame_slots.get(&frame_id)?;
-            Arc::clone(state.processes.get(&slot_id)?)
+            Arc::clone(&state.frame_routes.get(&frame_id)?.renderer)
         };
         renderer.pid().await
     }
@@ -213,107 +251,22 @@ impl MultiProcessEngine {
         alive
     }
 
-    async fn resolve_or_spawn_slot(
-        &self,
-        key: SiteInstanceKey,
-    ) -> Result<(ProcessSlotId, Arc<SupervisedRenderer>), HostError> {
-        let (slot_id, existing, control_gen) = {
-            let mut state = self.state.lock().await;
-            let slot_id = state.pool.allocate_or_reuse(key.clone())?;
-            if state.policy.site_instance(slot_id) != Some(&key) {
-                state.policy.bind_process(slot_id, key.clone());
-            }
-            let existing = state.processes.get(&slot_id).cloned();
-            (slot_id, existing, state.live_control_generation)
-        };
-
-        let dead_prev = match existing {
-            Some(renderer) if renderer.pid().await.is_some() => {
-                return Ok((slot_id, renderer));
-            }
-            Some(renderer) => Some(renderer),
-            None => None,
-        };
-
-        let ctx = match self.profiles.get_or_open(&key.profile_id) {
-            Ok(ctx) => ctx,
-            Err(err) => {
-                self.reclaim_unused_slot(slot_id).await;
-                return Err(err);
-            }
-        };
-        let spawned = match SupervisedRenderer::start_with_storage(
-            self.config.clone(),
-            Arc::clone(&ctx.cookie_jar),
-            key.profile_id.as_str(),
-            ctx.web_storage.clone(),
-        )
-        .await
-        {
-            Ok(renderer) => Arc::new(renderer),
-            Err(err) => {
-                self.reclaim_unused_slot(slot_id).await;
-                return Err(err);
-            }
-        };
-        if control_gen > 0 {
-            let _ = spawned.push_control_generation(control_gen).await?;
-        }
-
-        let (winner, duplicate) = {
-            let mut state = self.state.lock().await;
-            let same_as_dead = state
-                .processes
-                .get(&slot_id)
-                .zip(dead_prev.as_ref())
-                .is_some_and(|(cur, dead)| Arc::ptr_eq(cur, dead));
-            if !state.processes.contains_key(&slot_id) || same_as_dead {
-                state.processes.insert(slot_id, Arc::clone(&spawned));
-                (spawned, None)
-            } else if let Some(current) = state.processes.get(&slot_id).cloned() {
-                (current, Some(spawned))
-            } else {
-                state.processes.insert(slot_id, Arc::clone(&spawned));
-                (spawned, None)
-            }
-        };
-
-        if let Some(extra) = duplicate {
-            let _ = extra.terminate_child().await;
-        }
-        Ok((slot_id, winner))
-    }
-
-    async fn reclaim_unused_slot(&self, slot_id: ProcessSlotId) {
-        let mut state = self.state.lock().await;
-        if !state.processes.contains_key(&slot_id)
-            && !state.frame_slots.values().any(|&s| s == slot_id)
-        {
-            state.pool.reclaim_slot(slot_id);
-            state.policy.unbind_process(slot_id);
-        }
-    }
-
-    async fn route_for_frame(
+    pub(crate) async fn route_for_frame(
         &self,
         frame_id: u64,
-    ) -> Result<(ProcessSlotId, FrameRoute, Arc<SupervisedRenderer>), HostError> {
+    ) -> Result<(ProcessSlotId, FrameRoute), HostError> {
         let state = self.state.lock().await;
         let slot_id = *state
             .frame_slots
             .get(&frame_id)
             .ok_or(HostError::UnknownFrame(frame_id))?;
         state.policy.check_frame_access(slot_id, frame_id)?;
-        let route = *state
+        let route = state
             .frame_routes
             .get(&frame_id)
-            .ok_or(HostError::UnknownFrame(frame_id))?;
-        let renderer = state
-            .processes
-            .get(&slot_id)
             .cloned()
-            .ok_or(HostError::TransportClosed)?;
-        Ok((slot_id, route, renderer))
+            .ok_or(HostError::UnknownFrame(frame_id))?;
+        Ok((slot_id, route))
     }
 }
 
@@ -329,32 +282,7 @@ impl EngineAdapter for MultiProcessEngine {
         profile_id: &str,
         url: &str,
     ) -> Result<NavigatedState, HostError> {
-        let key = site_key_for_url(profile_id, url)?;
-        let (slot_id, renderer) = self.resolve_or_spawn_slot(key).await?;
-        let child_nav = renderer.open_url(tab_id, url).await?;
-
-        let global_frame_id = {
-            let mut state = self.state.lock().await;
-            let frame_id = state.alloc_frame_id();
-            state.policy.bind_frame(slot_id, frame_id)?;
-            state.frame_slots.insert(frame_id, slot_id);
-            state.frame_routes.insert(
-                frame_id,
-                FrameRoute {
-                    tab_id,
-                    child_frame_id: child_nav.frame_id,
-                },
-            );
-            frame_id
-        };
-
-        Ok(NavigatedState {
-            tab_id: child_nav.tab_id,
-            frame_id: global_frame_id,
-            origin_id: child_nav.origin_id,
-            document_epoch: child_nav.document_epoch,
-            url: child_nav.url,
-        })
+        Box::pin(self.open_document(tab_id, profile_id, url)).await
     }
 
     async fn navigate(
@@ -385,52 +313,14 @@ impl EngineAdapter for MultiProcessEngine {
         profile_id: &str,
         url: &str,
     ) -> Result<NavigatedState, HostError> {
-        let (old_slot, route, old_renderer) = self.route_for_frame(frame_id).await?;
-        {
-            let state = self.state.lock().await;
-            if let Some(old_key) = state.policy.site_instance(old_slot)
-                && old_key.profile_id != profile_id
-            {
-                return Err(HostError::SiteIsolationViolation(format!(
-                    "frame {frame_id} belongs to profile `{}` and cannot navigate in profile `{profile_id}`",
-                    old_key.profile_id
-                )));
-            }
-        }
-        let key = site_key_for_url(profile_id, url)?;
-        let (target_slot, target_renderer) = self.resolve_or_spawn_slot(key).await?;
-
-        let child_nav = if target_slot == old_slot {
-            old_renderer
-                .navigate(tab_id, route.child_frame_id, url)
-                .await?
-        } else {
-            let nav = target_renderer.open_url(tab_id, url).await?;
-            let mut state = self.state.lock().await;
-            state.policy.rebind_frame(old_slot, target_slot, frame_id)?;
-            state.frame_slots.insert(frame_id, target_slot);
-            state.frame_routes.insert(
-                frame_id,
-                FrameRoute {
-                    tab_id,
-                    child_frame_id: nav.frame_id,
-                },
-            );
-            nav
-        };
-
-        Ok(NavigatedState {
-            tab_id: child_nav.tab_id,
-            frame_id,
-            origin_id: child_nav.origin_id,
-            document_epoch: child_nav.document_epoch,
-            url: child_nav.url,
-        })
+        Box::pin(self.navigate_document(tab_id, frame_id, profile_id, url, None))
+            .await?
+            .ok_or_else(|| HostError::Server(format!("navigation to {url} was cancelled")))
     }
 
     async fn watermark(&self, frame_id: u64) -> Result<WatermarkState, HostError> {
-        let (_, route, renderer) = self.route_for_frame(frame_id).await?;
-        let mut wm = renderer.watermark(route.child_frame_id).await?;
+        let (_, route) = self.route_for_frame(frame_id).await?;
+        let mut wm = route.renderer.watermark(route.child_frame_id).await?;
         wm.frame_id = frame_id;
         Ok(wm)
     }
@@ -441,8 +331,9 @@ impl EngineAdapter for MultiProcessEngine {
         quiet_window_ms: u64,
         max_wait_ms: u64,
     ) -> Result<SettledState, HostError> {
-        let (_, route, renderer) = self.route_for_frame(frame_id).await?;
-        let mut settled = renderer
+        let (_, route) = self.route_for_frame(frame_id).await?;
+        let mut settled = route
+            .renderer
             .wait_settled(route.child_frame_id, quiet_window_ms, max_wait_ms)
             .await?;
         settled.frame_id = frame_id;
@@ -455,8 +346,9 @@ impl EngineAdapter for MultiProcessEngine {
         since_cursor: Option<u64>,
         max_nodes: u32,
     ) -> Result<WireObservation, HostError> {
-        let (_, route, renderer) = self.route_for_frame(frame_id).await?;
-        let observation = renderer
+        let (_, route) = self.route_for_frame(frame_id).await?;
+        let observation = route
+            .renderer
             .observe(route.child_frame_id, since_cursor, max_nodes)
             .await?;
         Ok(rewrite_observation_frame_id(observation, frame_id))
@@ -468,8 +360,11 @@ impl EngineAdapter for MultiProcessEngine {
         query: &str,
         limit: u32,
     ) -> Result<Vec<WireNodeRef>, HostError> {
-        let (_, route, renderer) = self.route_for_frame(frame_id).await?;
-        let mut matches = renderer.find(route.child_frame_id, query, limit).await?;
+        let (_, route) = self.route_for_frame(frame_id).await?;
+        let mut matches = route
+            .renderer
+            .find(route.child_frame_id, query, limit)
+            .await?;
         for node_ref in &mut matches {
             node_ref.frame_id = frame_id;
         }
@@ -477,8 +372,9 @@ impl EngineAdapter for MultiProcessEngine {
     }
 
     async fn act(&self, request: ActRequest) -> Result<ActionResult, HostError> {
-        let (_, route, renderer) = self.route_for_frame(request.frame_id).await?;
-        renderer
+        let (_, route) = self.route_for_frame(request.frame_id).await?;
+        route
+            .renderer
             .act(ActRequest {
                 frame_id: route.child_frame_id,
                 ..request
@@ -520,8 +416,9 @@ impl EngineAdapter for MultiProcessEngine {
         max_width: u32,
         max_height: u32,
     ) -> Result<CaptureResult, HostError> {
-        let (_, route, renderer) = self.route_for_frame(frame_id).await?;
-        renderer
+        let (_, route) = self.route_for_frame(frame_id).await?;
+        route
+            .renderer
             .capture(route.child_frame_id, max_width, max_height)
             .await
     }
@@ -531,16 +428,16 @@ impl EngineAdapter for MultiProcessEngine {
         frame_id: u64,
         event: axp_browser_ipc::WireInputEvent,
     ) -> Result<crate::adapter::InputResult, HostError> {
-        let (_, route, renderer) = self.route_for_frame(frame_id).await?;
-        renderer.send_input(route.child_frame_id, event).await
+        let (_, route) = self.route_for_frame(frame_id).await?;
+        route.renderer.send_input(route.child_frame_id, event).await
     }
 
     async fn query_devtools(
         &self,
         frame_id: u64,
     ) -> Result<axp_browser_proto::DevToolsSnapshot, HostError> {
-        let (_, route, renderer) = self.route_for_frame(frame_id).await?;
-        renderer.query_devtools(route.child_frame_id).await
+        let (_, route) = self.route_for_frame(frame_id).await?;
+        route.renderer.query_devtools(route.child_frame_id).await
     }
 
     async fn navigate_cancellable_in_profile(
@@ -551,24 +448,7 @@ impl EngineAdapter for MultiProcessEngine {
         url: &str,
         cancel: tokio::sync::watch::Receiver<bool>,
     ) -> Result<Option<NavigatedState>, HostError> {
-        if *cancel.borrow() {
-            return Ok(None);
-        }
-        let (_, route, renderer) = self.route_for_frame(frame_id).await?;
-        let Some(mut nav) = EngineAdapter::navigate_cancellable_in_profile(
-            renderer.as_ref(),
-            tab_id,
-            route.child_frame_id,
-            profile_id,
-            url,
-            cancel,
-        )
-        .await?
-        else {
-            return Ok(None);
-        };
-        nav.frame_id = frame_id;
-        Ok(Some(nav))
+        Box::pin(self.navigate_document(tab_id, frame_id, profile_id, url, Some(cancel))).await
     }
 
     async fn tick_frame(
@@ -577,10 +457,14 @@ impl EngineAdapter for MultiProcessEngine {
         advance_ms: u64,
         run_raf: bool,
     ) -> Result<crate::adapter::FrameTickResult, HostError> {
-        let (_, route, renderer) = self.route_for_frame(frame_id).await?;
-        let mut out =
-            EngineAdapter::tick_frame(renderer.as_ref(), route.child_frame_id, advance_ms, run_raf)
-                .await?;
+        let (_, route) = self.route_for_frame(frame_id).await?;
+        let mut out = EngineAdapter::tick_frame(
+            route.renderer.as_ref(),
+            route.child_frame_id,
+            advance_ms,
+            run_raf,
+        )
+        .await?;
         out.frame_id = frame_id;
         Ok(out)
     }
@@ -590,9 +474,13 @@ impl EngineAdapter for MultiProcessEngine {
         frame_id: u64,
         hints: Vec<axp_browser_ipc::WireSubresourceHint>,
     ) -> Result<u64, HostError> {
-        let (_, route, renderer) = self.route_for_frame(frame_id).await?;
-        EngineAdapter::fetch_and_push_subresources(renderer.as_ref(), route.child_frame_id, hints)
-            .await
+        let (_, route) = self.route_for_frame(frame_id).await?;
+        EngineAdapter::fetch_and_push_subresources(
+            route.renderer.as_ref(),
+            route.child_frame_id,
+            hints,
+        )
+        .await
     }
 
     async fn drain_frame_subresources(
@@ -600,9 +488,9 @@ impl EngineAdapter for MultiProcessEngine {
         frame_id: u64,
         initial_hints: Vec<axp_browser_ipc::WireSubresourceHint>,
     ) -> Result<(u64, Option<(String, bool)>), HostError> {
-        let (_, route, renderer) = self.route_for_frame(frame_id).await?;
+        let (_, route) = self.route_for_frame(frame_id).await?;
         EngineAdapter::drain_frame_subresources(
-            renderer.as_ref(),
+            route.renderer.as_ref(),
             route.child_frame_id,
             initial_hints,
         )
@@ -610,15 +498,19 @@ impl EngineAdapter for MultiProcessEngine {
     }
 
     async fn cancel_fetches(&self, frame_id: u64, request_ids: &[u64]) {
-        if let Ok((_, route, renderer)) = self.route_for_frame(frame_id).await {
-            EngineAdapter::cancel_fetches(renderer.as_ref(), route.child_frame_id, request_ids)
-                .await;
+        if let Ok((_, route)) = self.route_for_frame(frame_id).await {
+            EngineAdapter::cancel_fetches(
+                route.renderer.as_ref(),
+                route.child_frame_id,
+                request_ids,
+            )
+            .await;
         }
     }
 
     async fn cancel_all_fetches(&self, frame_id: u64) {
-        if let Ok((_, route, renderer)) = self.route_for_frame(frame_id).await {
-            EngineAdapter::cancel_all_fetches(renderer.as_ref(), route.child_frame_id).await;
+        if let Ok((_, route)) = self.route_for_frame(frame_id).await {
+            EngineAdapter::cancel_all_fetches(route.renderer.as_ref(), route.child_frame_id).await;
         }
     }
 
@@ -627,42 +519,33 @@ impl EngineAdapter for MultiProcessEngine {
         frame_id: u64,
         event: axp_browser_ipc::WireRealtimeEvent,
     ) -> Result<(), HostError> {
-        let (_, route, renderer) = self.route_for_frame(frame_id).await?;
-        EngineAdapter::send_realtime_event(renderer.as_ref(), route.child_frame_id, event).await
+        let (_, route) = self.route_for_frame(frame_id).await?;
+        EngineAdapter::send_realtime_event(route.renderer.as_ref(), route.child_frame_id, event)
+            .await
     }
 
     async fn close(&self, tab_id: u64) -> Result<(), HostError> {
-        let (targets, idle_renderers) = {
+        let (targets, slots) = {
             let mut state = self.state.lock().await;
             let frame_ids: Vec<u64> = state
                 .frame_routes
                 .iter()
                 .filter_map(|(&fid, route)| (route.tab_id == tab_id).then_some(fid))
                 .collect();
-
-            let mut touched_slots = HashSet::new();
+            let mut slots = HashSet::new();
+            let mut targets: Vec<Arc<SupervisedRenderer>> = Vec::new();
             for fid in frame_ids {
-                state.frame_routes.remove(&fid);
-                if let Some(slot_id) = state.frame_slots.remove(&fid) {
-                    touched_slots.insert(slot_id);
+                if let Some(route) = state.frame_routes.remove(&fid)
+                    && !targets
+                        .iter()
+                        .any(|seen| Arc::ptr_eq(seen, &route.renderer))
+                {
+                    targets.push(route.renderer);
                 }
+                slots.extend(state.frame_slots.remove(&fid));
                 state.policy.unbind_frame(fid);
             }
-
-            let mut targets = Vec::new();
-            let mut idle_renderers = Vec::new();
-            for slot_id in touched_slots {
-                let still_used = state.frame_slots.values().any(|&s| s == slot_id);
-                if let Some(renderer) = state.processes.get(&slot_id).cloned() {
-                    targets.push(renderer);
-                }
-                if !still_used && let Some(idle) = state.processes.remove(&slot_id) {
-                    state.pool.reclaim_slot(slot_id);
-                    state.policy.unbind_process(slot_id);
-                    idle_renderers.push(idle);
-                }
-            }
-            (targets, idle_renderers)
+            (targets, slots)
         };
 
         let mut first_err: Option<HostError> = None;
@@ -674,9 +557,7 @@ impl EngineAdapter for MultiProcessEngine {
                 first_err = Some(err);
             }
         }
-        for idle in idle_renderers {
-            let _ = idle.terminate_child().await;
-        }
+        self.reclaim_unused_slots(slots).await;
         match first_err {
             Some(err) => Err(err),
             None => Ok(()),
@@ -684,7 +565,7 @@ impl EngineAdapter for MultiProcessEngine {
     }
 }
 
-fn site_key_for_url(profile_id: &str, url: &str) -> Result<SiteInstanceKey, HostError> {
+pub(crate) fn site_key_for_url(profile_id: &str, url: &str) -> Result<SiteInstanceKey, HostError> {
     SiteInstanceKey::new(profile_id, origin_from_url(url), CoopCoepGroup::Default)
 }
 

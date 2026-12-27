@@ -13,19 +13,11 @@ use crate::error::HostError;
 
 impl EngineAdapter for SocketPairAdapter {
     async fn open_url(&self, tab_id: u64, url: &str) -> Result<NavigatedState, HostError> {
-        let (effective_url, html) = self.fetch_html_for_url(url).await?;
-        let local_storage_seed = self.load_local_storage_seed(&effective_url);
-        let idb_seed = self.load_idb_seed(&effective_url);
-        let reply = self
-            .call(HostToRenderer::OpenUrl {
-                tab_id,
-                url: effective_url,
-                html,
-                local_storage_seed,
-                idb_seed,
-            })
-            .await?;
-        self.finish_navigation(reply).await
+        let doc = self
+            .fetch_document(url, None)
+            .await?
+            .ok_or_else(|| cancelled_fetch(url))?;
+        self.commit_document(tab_id, None, doc).await
     }
 
     async fn navigate(
@@ -34,20 +26,11 @@ impl EngineAdapter for SocketPairAdapter {
         frame_id: u64,
         url: &str,
     ) -> Result<NavigatedState, HostError> {
-        let (effective_url, html) = self.fetch_html_for_url(url).await?;
-        let local_storage_seed = self.load_local_storage_seed(&effective_url);
-        let idb_seed = self.load_idb_seed(&effective_url);
-        let reply = self
-            .call(HostToRenderer::Navigate {
-                tab_id,
-                frame_id,
-                url: effective_url,
-                html,
-                local_storage_seed,
-                idb_seed,
-            })
-            .await?;
-        self.finish_navigation(reply).await
+        let doc = self
+            .fetch_document(url, None)
+            .await?
+            .ok_or_else(|| cancelled_fetch(url))?;
+        self.commit_document(tab_id, Some(frame_id), doc).await
     }
 
     async fn navigate_cancellable_in_profile(
@@ -58,8 +41,12 @@ impl EngineAdapter for SocketPairAdapter {
         url: &str,
         cancel: tokio::sync::watch::Receiver<bool>,
     ) -> Result<Option<NavigatedState>, HostError> {
-        self.navigate_cancellable_impl(tab_id, frame_id, url, cancel)
+        let Some(doc) = self.fetch_document(url, Some(cancel)).await? else {
+            return Ok(None);
+        };
+        self.commit_document(tab_id, Some(frame_id), doc)
             .await
+            .map(Some)
     }
 
     async fn watermark(&self, frame_id: u64) -> Result<WatermarkState, HostError> {
@@ -306,4 +293,8 @@ impl EngineAdapter for SocketPairAdapter {
     ) -> Result<(), HostError> {
         self.send_realtime_event(frame_id, event).await
     }
+}
+
+fn cancelled_fetch(url: &str) -> HostError {
+    HostError::Server(format!("fetch of {url} was cancelled"))
 }

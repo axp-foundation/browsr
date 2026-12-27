@@ -287,45 +287,6 @@ impl SocketPairAdapter {
         self.finish_navigation(reply).await
     }
 
-    pub(super) async fn navigate_cancellable_impl(
-        &self,
-        tab_id: u64,
-        frame_id: u64,
-        url: &str,
-        mut cancel: tokio::sync::watch::Receiver<bool>,
-    ) -> Result<Option<crate::adapter::NavigatedState>, HostError> {
-        if *cancel.borrow() {
-            return Ok(None);
-        }
-        let (effective_url, html) = tokio::select! {
-            biased;
-            () = async {
-                while !*cancel.borrow() {
-                    if cancel.changed().await.is_err() {
-                        std::future::pending::<()>().await;
-                    }
-                }
-            } => return Ok(None),
-            res = self.fetch_html_for_url(url) => res?,
-        };
-        if *cancel.borrow() {
-            return Ok(None);
-        }
-        let local_storage_seed = self.load_local_storage_seed(&effective_url);
-        let idb_seed = self.load_idb_seed(&effective_url);
-        let reply = self
-            .call(HostToRenderer::Navigate {
-                tab_id,
-                frame_id,
-                url: effective_url,
-                html,
-                local_storage_seed,
-                idb_seed,
-            })
-            .await?;
-        self.finish_navigation(reply).await.map(Some)
-    }
-
     pub(super) async fn tick_frame_adapter_result(
         &self,
         frame_id: u64,

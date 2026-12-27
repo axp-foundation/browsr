@@ -3,10 +3,18 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use axp_browser_host::{DownloadManager, RELEASE_PUBLIC_KEYS, UpdateClient, UpdateClientConfig};
-use axp_browser_net::{IpFilterPolicy, NetworkClient, NetworkClientConfig, NetworkRequest};
+use axp_browser_host::{
+    DownloadManager, ProfileContext, ProfileKind, ProfileRegistry, RELEASE_PUBLIC_KEYS,
+    ReceiptLedger, UpdateClient, UpdateClientConfig,
+};
+use axp_browser_net::{
+    IpFilterPolicy, NetworkClient, NetworkClientConfig, NetworkRequest, TransferBroker,
+    TransferLimits,
+};
 use axp_browser_proto::{BrowserSettings, HostEvent, ShellControlCommand};
 use tokio::sync::{Mutex, mpsc};
+
+use crate::profile_storage::ProfileStorageLayout;
 
 /// Cloneable handle for running download-interception HEAD probes on background tasks.
 #[derive(Clone)]
@@ -37,22 +45,64 @@ pub struct DesktopDownloads {
     pub event_rx: mpsc::Receiver<HostEvent>,
 }
 
-/// Resolve the desktop profile directory and persisted [`BrowserSettings`] for `profile_id`.
-pub(crate) fn load_desktop_profile_and_settings(
-    profile_id: &str,
-) -> (Option<PathBuf>, BrowserSettings) {
-    let data_dir = crate::panic_hook::default_crashes_dir(None)
+/// Return the default browser data directory of the current user.
+pub(crate) fn default_desktop_data_dir() -> PathBuf {
+    let crashes_dir = crate::panic_hook::default_crashes_dir(None);
+    crashes_dir
         .parent()
-        .map(PathBuf::from);
-    match data_dir.as_deref() {
-        Some(dir) => (
-            crate::profile_storage::prepare_profile_storage(dir, profile_id)
-                .ok()
-                .map(|l| l.profile_dir),
-            axp_browser_proto::load_settings(dir).unwrap_or_default(),
-        ),
-        None => (None, BrowserSettings::default()),
-    }
+        .map_or_else(|| crashes_dir.clone(), Path::to_path_buf)
+}
+
+/// Resolve the profile layout and persisted [`BrowserSettings`] for `profile_id` in `data_dir`.
+pub(crate) fn load_desktop_profile_and_settings(
+    data_dir: &Path,
+    profile_id: &str,
+) -> (Option<ProfileStorageLayout>, BrowserSettings) {
+    let layout = match crate::profile_storage::prepare_profile_storage(data_dir, profile_id) {
+        Ok(layout) => Some(layout),
+        Err(err) => {
+            eprintln!(
+                "axp-browser desktop: profile `{profile_id}` is not writable: {err}; \
+                 this session keeps no data"
+            );
+            None
+        }
+    };
+    (
+        layout,
+        axp_browser_proto::load_settings(data_dir).unwrap_or_default(),
+    )
+}
+
+/// Open the profile registry that owns cookies and web storage of the desktop session.
+pub(crate) fn open_desktop_profile_registry(
+    data_dir: &Path,
+    layout: Option<&ProfileStorageLayout>,
+    profile_id: &str,
+) -> Result<Arc<ProfileRegistry>, String> {
+    let Some(layout) = layout else {
+        return ProfileRegistry::in_memory(profile_id)
+            .map(Arc::new)
+            .map_err(|err| err.to_string());
+    };
+    let (cookie_jar, web_storage) = open_desktop_cookie_and_storage(layout, profile_id);
+    let receipts = ReceiptLedger::in_memory().map_err(|err| err.to_string())?;
+    let transfers = TransferBroker::new(layout.transfers_dir.clone(), TransferLimits::default())
+        .map_err(|err| format!("failed to open transfer directory: {err}"))?;
+    let context = ProfileContext::from_parts(
+        profile_id.to_owned(),
+        ProfileKind::Persistent,
+        cookie_jar,
+        web_storage,
+        Arc::new(receipts),
+        Arc::new(Mutex::new(transfers)),
+        layout.transfers_dir.join("uploads"),
+        Some(layout.profile_dir.clone()),
+    );
+    Ok(Arc::new(ProfileRegistry::with_default_context(
+        Some(data_dir.to_path_buf()),
+        Arc::new(context),
+    )))
 }
 
 /// Construct a [`DesktopDownloads`] handle sharing the host's authoritative [`DownloadManager`].
@@ -155,8 +205,11 @@ async fn open_download_folder(id: u64, manager: &Arc<Mutex<DownloadManager>>) {
     }
 }
 
-/// Apply a staged update archive in `updates_dir` if one is present.
-pub(crate) async fn apply_pending_update_if_staged(profile_dir: Option<&Path>) {
+/// Apply the staged update archive when `requested` is `true` and an archive is present.
+pub(crate) async fn apply_pending_update_if_staged(requested: bool, profile_dir: Option<&Path>) {
+    if !requested {
+        return;
+    }
     let updates_dir = profile_dir
         .map(|d| d.join("updates"))
         .unwrap_or_else(|| std::env::temp_dir().join("axp-browser-updates"));
@@ -351,21 +404,15 @@ pub(crate) async fn check_http_download_intercept(
     check_http_download_intercept_probe(&downloads.probe_handle(), url).await
 }
 
-pub(crate) fn open_desktop_cookie_and_storage(
-    profile_dir: Option<&Path>,
+fn open_desktop_cookie_and_storage(
+    layout: &ProfileStorageLayout,
     profile_id: &str,
 ) -> (
     Arc<std::sync::Mutex<axp_browser_net::CookieJar>>,
     Option<Arc<axp_browser_net::PartitionedStorage>>,
 ) {
-    let Some(dir) = profile_dir else {
-        return (
-            Arc::new(std::sync::Mutex::new(axp_browser_net::CookieJar::new())),
-            None,
-        );
-    };
-    let cookies_path = dir.join("cookies.redb");
-    let jar = match axp_browser_net::CookieJar::open_persistent(&cookies_path, profile_id) {
+    let cookies_path = &layout.cookies_path;
+    let jar = match axp_browser_net::CookieJar::open_persistent(cookies_path, profile_id) {
         Ok(jar) => jar,
         Err(err) => {
             eprintln!(
@@ -375,8 +422,8 @@ pub(crate) fn open_desktop_cookie_and_storage(
             axp_browser_net::CookieJar::new()
         }
     };
-    let storage_path = dir.join("webstorage.redb");
-    let storage = match axp_browser_net::PartitionedStorage::open(&storage_path) {
+    let storage_path = &layout.webstorage_path;
+    let storage = match axp_browser_net::PartitionedStorage::open(storage_path) {
         Ok(storage) => Some(Arc::new(storage)),
         Err(err) => {
             eprintln!(

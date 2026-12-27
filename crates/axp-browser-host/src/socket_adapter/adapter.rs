@@ -79,7 +79,7 @@ pub struct SocketPairAdapter {
     pub(super) next_stream_id: Arc<AtomicU64>,
     pub(super) subresource_errors: Arc<AtomicU64>,
     pub(super) storage_errors: Arc<AtomicU64>,
-    last_http_status: Arc<AtomicU16>,
+    pub(super) last_http_status: Arc<AtomicU16>,
     pub(super) bench_mode: Arc<AtomicBool>,
     writer: Arc<Mutex<FramedWriter>>,
     pending: Arc<Mutex<PendingState>>,
@@ -484,6 +484,16 @@ impl SocketPairAdapter {
     }
 
     pub(super) async fn cleanup_tab(&self, tab_id: u64) {
+        let removed = self.forget_tab_frames(tab_id).await;
+        if let Some(bridge) = self.oopif_bridge.as_ref() {
+            for frame_id in removed {
+                bridge.release_root_frame(tab_id, frame_id).await;
+            }
+        }
+    }
+
+    /// Drop host records of all frames of `tab_id` and return the frame IDs.
+    pub(super) async fn forget_tab_frames(&self, tab_id: u64) -> Vec<u64> {
         let mut state = self.state.lock().await;
         state.cache.invalidate_tab(tab_id);
         let removed: Vec<u64> = state
@@ -491,11 +501,12 @@ impl SocketPairAdapter {
             .iter()
             .filter_map(|(&fid, meta)| (meta.tab_id == tab_id).then_some(fid))
             .collect();
-        for fid in removed {
+        for &fid in &removed {
             self.cancel_all_fetches_sync(fid);
             state.frames.remove(&fid);
             state.validity.remove_frame(fid);
         }
+        removed
     }
 
     pub(super) async fn record_frame_nav(&self, nav: &NavigatedState) {

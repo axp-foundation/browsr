@@ -21,6 +21,8 @@ mod desktop_handoff;
 #[cfg(feature = "desktop")]
 mod desktop_permissions;
 #[cfg(feature = "desktop")]
+mod desktop_session;
+#[cfg(feature = "desktop")]
 mod desktop_settings;
 #[cfg(feature = "desktop")]
 mod desktop_tab_titles;
@@ -35,6 +37,7 @@ mod host_cli;
 #[cfg(feature = "media")]
 mod media_cli;
 mod oopif_setup;
+mod page_engine;
 mod panic_hook;
 mod profile_storage;
 mod renderer_child;
