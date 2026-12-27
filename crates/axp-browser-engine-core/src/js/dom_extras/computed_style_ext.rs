@@ -95,6 +95,12 @@ pub(super) fn serialize_computed_style(
         }
     }
     finalize_color_and_emphasis_defaults(s, &mut props, &mut ordered_keys);
+    super::computed_style_logical::resolve_perspective_origin_computed(
+        &mut props,
+        &mut ordered_keys,
+        box_w,
+        box_h,
+    );
     for meta in all_properties() {
         if meta.is_shorthand || props.contains_key(meta.name) {
             continue;

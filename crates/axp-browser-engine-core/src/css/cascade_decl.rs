@@ -141,7 +141,7 @@ fn apply_computed_color_wide_keyword(
     let text_decor_initial = match property {
         "text-emphasis-position" => Some("over"),
         "text-emphasis-style" => Some("none"),
-        "text-underline-position" | "text-decoration-skip-ink" => Some("auto"),
+        "text-underline-position" | "text-decoration-skip-ink" | "text-align-last" => Some("auto"),
         "text-emphasis-color" => Some("currentcolor"),
         _ => None,
     };
@@ -158,6 +158,7 @@ fn apply_computed_color_wide_keyword(
                 | "column-rule-color"
                 | "font-size-adjust"
                 | "object-view-box"
+                | "perspective-origin"
         )
     {
         return;
@@ -230,6 +231,14 @@ pub(super) fn apply_cascaded_declaration_normalized(
     normalized_value: &str,
 ) {
     record_computed_color(style, flags, property, normalized_value);
+    if matches!(property, "text-align-last" | "perspective-origin")
+        && super::validate_property_value(property, normalized_value)
+    {
+        style
+            .computed_colors
+            .get_or_insert_with(Box::default)
+            .insert(property.to_owned(), normalized_value.to_owned());
+    }
     if apply_cascaded_common(style, flags, property, raw_value, normalized_value) {
         return;
     }
@@ -466,6 +475,7 @@ fn inherit_text_decor_props(style: &mut ComputedStyle, parent_style: &ComputedSt
         "text-emphasis-style",
         "text-underline-position",
         "text-decoration-skip-ink",
+        "text-align-last",
     ] {
         let child_has = style
             .computed_colors
@@ -936,6 +946,52 @@ mod tests {
                 .and_then(|m| m.get("text-emphasis-style"))
                 .map(String::as_str),
             Some("none")
+        );
+    }
+
+    #[test]
+    fn text_align_last_inherits_and_perspective_origin_records() {
+        let ua = ComputedStyle::default();
+        let mut parent = ComputedStyle::default();
+        let mut pflags = InheritedFlags::default();
+        let origins = CascadeOrigins {
+            parent: &ua,
+            ua: &ua,
+            prev_layer: None,
+        };
+        apply_cascaded_declaration_with_origins(
+            &mut parent,
+            &mut pflags,
+            &origins,
+            "text-align-last",
+            "justify",
+            "justify",
+        );
+        apply_cascaded_declaration_with_origins(
+            &mut parent,
+            &mut pflags,
+            &origins,
+            "perspective-origin",
+            "left 50%",
+            "left 50%",
+        );
+        assert_eq!(
+            parent
+                .computed_colors
+                .as_deref()
+                .and_then(|m| m.get("perspective-origin"))
+                .map(String::as_str),
+            Some("left 50%")
+        );
+        let mut child = ComputedStyle::default();
+        apply_inherited_fallbacks(&mut child, InheritedFlags::default(), &parent);
+        assert_eq!(
+            child
+                .computed_colors
+                .as_deref()
+                .and_then(|m| m.get("text-align-last"))
+                .map(String::as_str),
+            Some("justify")
         );
     }
 }
