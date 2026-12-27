@@ -357,6 +357,9 @@ fn simple_pseudo_matches(
         InternedPseudoClass::Focus => state.focused_slot == Some(slot.slot_index),
         InternedPseudoClass::Active => is_same_or_ancestor(dom, state.active_slot, slot.slot_index),
         InternedPseudoClass::Checked => is_checked_element(slot),
+        InternedPseudoClass::Default => super::selectors_validity::is_default(slot),
+        InternedPseudoClass::InRange => super::selectors_validity::is_in_range(dom, slot),
+        InternedPseudoClass::OutOfRange => super::selectors_validity::is_out_of_range(dom, slot),
         InternedPseudoClass::PlaceholderShown => super::selector::is_placeholder_shown(dom, slot),
         InternedPseudoClass::PopoverOpen => slot.popover_open,
         InternedPseudoClass::Is(_)
