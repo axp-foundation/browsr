@@ -28,7 +28,7 @@ pub(super) fn parse_pseudo_elt_arg(raw: &str) -> PseudoEltKind {
         let lower = rest.to_ascii_lowercase();
         if matches!(
             lower.as_str(),
-            "selection" | "target-text" | "spelling-error" | "grammar-error"
+            "selection" | "target-text" | "search-text" | "spelling-error" | "grammar-error"
         ) {
             return PseudoEltKind::Highlight(format!("::{lower}"));
         }
@@ -183,6 +183,14 @@ pub(super) fn apply_highlight_pseudo_rules(
             data.props.insert(prop.to_owned(), val.to_owned());
         }
     }
+    let originating_color = data
+        .props
+        .get("color")
+        .and_then(|c| parse_color_ext_with_context(c, ColorParseContext::default()));
+    let highlight_ctx = ColorParseContext {
+        current_color: originating_color,
+        is_dark: false,
+    };
     let mut sheets: Vec<String> = dom
         .style_slots()
         .iter()
@@ -228,7 +236,7 @@ pub(super) fn apply_highlight_pseudo_rules(
                     prop.as_str(),
                     "color" | "background-color" | "text-decoration-color" | "caret-color"
                 ) {
-                    parse_color_ext_with_context(val, ColorParseContext::default())
+                    parse_color_ext_with_context(val, highlight_ctx)
                         .map(|c| {
                             format_color(Color {
                                 r: c.r,
@@ -247,5 +255,45 @@ pub(super) fn apply_highlight_pseudo_rules(
                 data.props.insert(prop, serialized);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    #[test]
+    fn highlight_pseudo_search_text_and_currentcolor() {
+        assert!(matches!(
+            parse_pseudo_elt_arg("::search-text"),
+            PseudoEltKind::Highlight(ref s) if s == "::search-text"
+        ));
+        let dom = crate::dom::parse_html_chunked(
+            "<!doctype html><html><head><style>\
+             .target::search-text { color: currentcolor; background-color: currentcolor; }\
+             .target::search-text:current { color: red; background-color: red; }\
+             </style></head><body><div class=\"target\"></div></body></html>",
+        );
+        let div = (0..dom.len() as u32)
+            .find(|&s| dom.attr(s, "class") == Some("target"))
+            .unwrap();
+
+        let mut props = HashMap::new();
+        props.insert("color".to_owned(), "rgb(0, 255, 0)".to_owned());
+        props.insert("background-color".to_owned(), "rgb(0, 128, 0)".to_owned());
+        let mut data = ComputedStyleData {
+            props,
+            ordered_keys: vec!["color".to_owned(), "background-color".to_owned()],
+        };
+        apply_highlight_pseudo_rules(&dom, div, "::search-text", &[], &mut data);
+        assert_eq!(
+            data.props.get("color").map(String::as_str),
+            Some("rgb(0, 255, 0)")
+        );
+        assert_eq!(
+            data.props.get("background-color").map(String::as_str),
+            Some("rgb(0, 255, 0)")
+        );
     }
 }
