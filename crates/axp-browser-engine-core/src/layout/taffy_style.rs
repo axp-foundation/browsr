@@ -698,14 +698,7 @@ pub(super) fn used_ratio(style: &ComputedStyle, natural: Option<NaturalSize>) ->
     }
 }
 
-fn intrinsic_dimension(code: u32) -> Option<Dimension> {
-    match code {
-        ComputedStyle::INTRINSIC_MIN_CONTENT => Some(Dimension::min_content()),
-        ComputedStyle::INTRINSIC_MAX_CONTENT => Some(Dimension::max_content()),
-        ComputedStyle::INTRINSIC_FIT_CONTENT => Some(Dimension::fit_content()),
-        _ => None,
-    }
-}
+use super::taffy_extract::intrinsic_dimension;
 
 fn resolve_taffy_width(
     slot: &NodeSlot,
@@ -715,8 +708,11 @@ fn resolve_taffy_width(
     cb: Option<super::taffy_measure::StretchCb>,
     calc: &mut CalcTable,
 ) -> Dimension {
-    if style.is_size_contained() && style.width == Length::Auto {
-        return Dimension::length(style.contain_intrinsic_width.fallback_px());
+    if let Some(dim) = super::taffy_extract::resolve_contained_axis(slot, style, true) {
+        return dim;
+    }
+    if super::taffy_extract::is_floated_block_stf(style) {
+        return Dimension::fit_content();
     }
     let intrinsic = style.intrinsic_size_for(0);
     if intrinsic == ComputedStyle::INTRINSIC_STRETCH {
@@ -760,8 +756,8 @@ fn resolve_taffy_height(
     cb: Option<super::taffy_measure::StretchCb>,
     calc: &mut CalcTable,
 ) -> Dimension {
-    if style.is_size_contained() && style.height == Length::Auto {
-        return Dimension::length(style.contain_intrinsic_height.fallback_px());
+    if let Some(dim) = super::taffy_extract::resolve_contained_axis(slot, style, false) {
+        return dim;
     }
     let intrinsic = style.intrinsic_size_for(3);
     if intrinsic == ComputedStyle::INTRINSIC_STRETCH {

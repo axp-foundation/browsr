@@ -11,16 +11,12 @@ use crate::images::DecodedImageCache;
 use crate::shaping_metrics::VariableAxisConfig;
 
 use super::super::taffy_bridge::{
-    DEFAULT_CONTROL_WIDTH, ExtractCtx, LayoutFontResolver, MAX_LAYOUT_DEPTH, finite_or,
-    should_skip_slot,
+    ExtractCtx, LayoutFontResolver, MAX_LAYOUT_DEPTH, finite_or, should_skip_slot,
 };
 use super::super::taffy_style::{
-    FontRefCache, cached_bundled_font, default_control_content_height, is_collapsed_select,
-    is_form_control, is_sensitive_slot,
+    FontRefCache, cached_bundled_font, is_collapsed_select, is_form_control, is_sensitive_slot,
 };
-use super::super::text_measure::{
-    TextLayoutProps, measure_line_width_with_props, normalize_whitespace,
-};
+use super::super::text_measure::{TextLayoutProps, normalize_whitespace};
 use super::super::tree::{BoxPaintEffects, InlineRun, LayoutBox, Rect};
 use super::builder::layout_sub_group;
 use super::metrics::{InlineBoxKind, font_metrics};
@@ -210,6 +206,11 @@ pub(super) fn is_inline_phrasing_subtree(
         return false;
     };
     if should_skip_slot(slot, styles) {
+        return true;
+    }
+    let default_style = ComputedStyle::default();
+    let style = styles.get(&slot_idx).unwrap_or(&default_style);
+    if matches!(style.position, Position::Absolute | Position::Fixed) {
         return true;
     }
     match &slot.kind {
@@ -492,10 +493,9 @@ fn resolve_atomic<'f>(
                 (None, None, _) => (nw, nh),
             }
         }
-        InlineBoxKind::FormControl => (
-            ew.unwrap_or(DEFAULT_CONTROL_WIDTH),
-            eh.unwrap_or_else(|| default_control_content_height(style)),
-        ),
+        InlineBoxKind::FormControl => {
+            super::metrics::resolve_form_control_size(slot, style, ew, eh)
+        }
         InlineBoxKind::InlineBlock | InlineBoxKind::InlineFlow => {
             let sub = layout_sub_group(ctx, font_cache, &slot.children, ew, None);
             inner_base = sub.last_baseline;
@@ -589,6 +589,9 @@ pub(super) fn flatten_children<'f>(
                 });
             }
             NodeKind::Element { .. } => {
+                if matches!(style.position, Position::Absolute | Position::Fixed) {
+                    continue;
+                }
                 let kind = classify_inline_element(slot, style, ctx.images, ctx.base_url)
                     .unwrap_or(InlineBoxKind::InlineFlow);
                 if kind == InlineBoxKind::InlineFlow {
@@ -597,10 +600,9 @@ pub(super) fn flatten_children<'f>(
                     } else {
                         va
                     };
-                    let (ml, mr) = (
-                        finite_or(style.margin.left, 0.0),
-                        finite_or(style.margin.right, 0.0),
-                    );
+                    let (il, ir) = super::metrics::inline_flow_box_insets_x(style);
+                    let ml = finite_or(style.margin.left, 0.0) + il;
+                    let mr = finite_or(style.margin.right, 0.0) + ir;
                     if ml != 0.0 {
                         out.push(FlatPiece::Margin(ml));
                     }
@@ -759,36 +761,5 @@ fn measure_min_content<'f>(
     resolve_font: Option<LayoutFontResolver<'_, 'f>>,
     font_cache: &mut FontRefCache<'f>,
 ) -> f32 {
-    let default_style = ComputedStyle::default();
-    let mut max_w = 0.0_f32;
-    for piece in pieces {
-        match piece {
-            FlatPiece::Break { .. } | FlatPiece::Anchor { .. } | FlatPiece::Margin(_) => {}
-            FlatPiece::Atomic(a) => max_w = max_w.max(a.outer_w()),
-            FlatPiece::Text(t) => {
-                let style = styles.get(&t.slot_index).unwrap_or(&default_style);
-                let axes = VariableAxisConfig::from_css(t.font_weight, t.font_stretch)
-                    .with_italic(t.font_italic)
-                    .with_optical_size(t.font_size);
-                let custom = resolve_font
-                    .and_then(|r| r(style, &t.text))
-                    .and_then(|b| font_cache.get_or_parse(b));
-                let font_ref = custom.as_ref().or_else(|| cached_bundled_font(style));
-                let feats = collect_feature_pairs(&style.font_feature_settings);
-                let props = text_props_for(style, &feats);
-                let w = if t.white_space == WhiteSpace::NoWrap {
-                    measure_line_width_with_props(font_ref, &t.text, t.font_size, axes, props)
-                } else {
-                    t.text
-                        .split_whitespace()
-                        .map(|s| {
-                            measure_line_width_with_props(font_ref, s, t.font_size, axes, props)
-                        })
-                        .fold(0.0, f32::max)
-                };
-                max_w = max_w.max(w);
-            }
-        }
-    }
-    if max_w > 0.0 { max_w.ceil() } else { 0.0 }
+    super::metrics::measure_min_content_pieces(pieces, styles, resolve_font, font_cache)
 }

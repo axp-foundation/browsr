@@ -133,3 +133,128 @@ pub(super) fn font_metrics(
         font_size: px,
     }
 }
+
+/// Resolve content `(width, height)` for an inline form control, honoring `contain-intrinsic-*`
+/// while leaving single-select `<select>` controls on their default size for `none`.
+pub(super) fn resolve_form_control_size(
+    slot: &crate::dom::NodeSlot,
+    style: &crate::css::ComputedStyle,
+    ew: Option<f32>,
+    eh: Option<f32>,
+) -> (f32, f32) {
+    use crate::css::ContainIntrinsicAxis;
+    let is_sel = super::super::taffy_style::is_collapsed_select(slot);
+    let cw = ew.unwrap_or_else(|| {
+        if style.is_size_contained() {
+            let axis = style.contain_intrinsic_width;
+            if !(axis == ContainIntrinsicAxis::None && is_sel) {
+                return axis.fallback_px();
+            }
+        }
+        super::super::taffy_bridge::DEFAULT_CONTROL_WIDTH
+    });
+    let ch = eh.unwrap_or_else(|| {
+        if style.is_size_contained() {
+            let axis = style.contain_intrinsic_height;
+            if !(axis == ContainIntrinsicAxis::None && is_sel) {
+                return axis.fallback_px();
+            }
+        }
+        super::super::taffy_style::default_control_content_height(style)
+    });
+    (cw, ch)
+}
+
+/// Return `true` when `style` sets `word-break: break-all`.
+pub(super) fn is_word_break_all(style: &crate::css::ComputedStyle) -> bool {
+    style
+        .computed_colors
+        .as_deref()
+        .and_then(|m| m.get("word-break"))
+        .is_some_and(|v| v.eq_ignore_ascii_case("break-all"))
+}
+
+/// Return the inline padding + border offsets `(left, right)` for an `InlineFlow` element.
+pub(super) fn inline_flow_box_insets_x(style: &crate::css::ComputedStyle) -> (f32, f32) {
+    let [_bt, br, _bb, bl] = style.border_sides.used_widths();
+    let pl = finite_or(style.padding.left, 0.0).max(0.0);
+    let pr = finite_or(style.padding.right, 0.0).max(0.0);
+    (bl.max(0.0) + pl, br.max(0.0) + pr)
+}
+
+/// Measure minimum content width across flattened inline pieces, keeping adjacent text/margin
+/// runs unbroken across inline element and out-of-flow boundaries, and honoring `word-break: break-all`.
+pub(super) fn measure_min_content_pieces<'f>(
+    pieces: &[super::flow::FlatPiece],
+    styles: &crate::css::StyleMap,
+    resolve_font: Option<super::super::taffy_bridge::LayoutFontResolver<'_, 'f>>,
+    font_cache: &mut super::super::taffy_style::FontRefCache<'f>,
+) -> f32 {
+    use super::super::taffy_style::cached_bundled_font;
+    use super::super::text_measure::measure_line_width_with_props;
+    use super::flow::FlatPiece;
+    use crate::css::{ComputedStyle, WhiteSpace};
+
+    let default_style = ComputedStyle::default();
+    let mut max_w = 0.0_f32;
+    let mut cur_word_w = 0.0_f32;
+    for piece in pieces {
+        match piece {
+            FlatPiece::Anchor { .. } => {}
+            FlatPiece::Margin(m) => {
+                cur_word_w = (cur_word_w + *m).max(0.0);
+                max_w = max_w.max(cur_word_w);
+            }
+            FlatPiece::Break { .. } => {
+                max_w = max_w.max(cur_word_w);
+                cur_word_w = 0.0;
+            }
+            FlatPiece::Atomic(a) => {
+                max_w = max_w.max(cur_word_w);
+                cur_word_w = 0.0;
+                max_w = max_w.max(a.outer_w());
+            }
+            FlatPiece::Text(t) => {
+                let style = styles.get(&t.slot_index).unwrap_or(&default_style);
+                let axes = VariableAxisConfig::from_css(t.font_weight, t.font_stretch)
+                    .with_italic(t.font_italic)
+                    .with_optical_size(t.font_size);
+                let custom = resolve_font
+                    .and_then(|r| r(style, &t.text))
+                    .and_then(|b| font_cache.get_or_parse(b));
+                let font_ref = custom.as_ref().or_else(|| cached_bundled_font(style));
+                let feats = super::flow::collect_feature_pairs(&style.font_feature_settings);
+                let props = super::flow::text_props_for(style, &feats);
+                let measure =
+                    |s: &str| measure_line_width_with_props(font_ref, s, t.font_size, axes, props);
+                if t.white_space == WhiteSpace::NoWrap {
+                    cur_word_w += measure(&t.text);
+                    max_w = max_w.max(cur_word_w);
+                } else if is_word_break_all(style) {
+                    max_w = max_w.max(cur_word_w);
+                    cur_word_w = 0.0;
+                    for ch in t.text.chars() {
+                        if !ch.is_whitespace() {
+                            let mut buf = [0u8; 4];
+                            max_w = max_w.max(measure(ch.encode_utf8(&mut buf)));
+                        }
+                    }
+                } else {
+                    for seg in t.text.split_inclusive(char::is_whitespace) {
+                        let has_ws = seg.ends_with(char::is_whitespace);
+                        let word = seg.trim_end_matches(char::is_whitespace);
+                        if !word.is_empty() {
+                            cur_word_w += measure(word);
+                            max_w = max_w.max(cur_word_w);
+                        }
+                        if has_ws {
+                            cur_word_w = 0.0;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    max_w = max_w.max(cur_word_w);
+    if max_w > 0.0 { max_w.ceil() } else { 0.0 }
+}

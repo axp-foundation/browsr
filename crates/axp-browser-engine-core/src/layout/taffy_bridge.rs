@@ -12,18 +12,14 @@ use crate::images::DecodedImageCache;
 
 use super::block_fast::{compute_block_fast_layout, needs_taffy_layout};
 use super::cis_cache::{apply_remembered_cis, prune_disconnected_cis, record_remembered_cis};
-use super::inline_flow::{
-    can_host_inline_flow, commit_inline_group_boxes, inline_phrasing_run_end,
-    layout_inline_group_with_floats, should_group_inline_run,
-};
+use super::inline_flow::{can_host_inline_flow, inline_phrasing_run_end, should_group_inline_run};
 use super::layout_arena::{LayoutArena, LayoutNodeCtx};
 pub(super) use super::taffy_extract::{
     build_child_ctx, make_layout_box, resolve_stacking, resolve_viewport_origin, should_skip_slot,
 };
 use super::taffy_measure::{
     CalcSizeOverrides, FlexStretchOverrides, StretchCb, apply_calc_size_overrides,
-    apply_flex_stretch_overrides, collect_calc_size_overrides, collect_flex_line_stretch_overrides,
-    measure_node, requires_taffy_for_sizing, translate_pseudo_style,
+    apply_flex_stretch_overrides, measure_node, requires_taffy_for_sizing, translate_pseudo_style,
 };
 use super::taffy_style::{
     FontRefCache, establishes_containing_block, is_collapsed_select, is_open_dialog_slot,
@@ -102,6 +98,7 @@ struct Bridge<'a, 'f> {
     cb_stack: Vec<StretchCb>,
     parent_stack: Vec<StretchCb>,
     flex_overrides: FlexStretchOverrides,
+    flex_replaced: std::collections::HashMap<u32, f32>,
     calc_size_overrides: CalcSizeOverrides,
     boxes: Vec<LayoutBox>,
     next_paint_order: u32,
@@ -198,6 +195,7 @@ pub fn compute_layout_with_resources<'f>(
         cb_stack: Vec::new(),
         parent_stack: Vec::new(),
         flex_overrides: FlexStretchOverrides::new(),
+        flex_replaced: std::collections::HashMap::new(),
         calc_size_overrides: CalcSizeOverrides::new(),
         boxes: Vec::with_capacity(dom.len()),
         next_paint_order: 0,
@@ -231,15 +229,22 @@ pub fn compute_layout_with_resources<'f>(
         });
     };
     run_compute(&mut bridge, root_id);
-    let overrides = collect_flex_line_stretch_overrides(&bridge.arena, styles, root_id);
-    let cs_overrides = collect_calc_size_overrides(&bridge.arena, styles, root_id);
-    if !overrides.is_empty() || !cs_overrides.is_empty() {
+    let p2 = super::taffy_extract::collect_pass2_overrides(
+        &bridge.arena,
+        dom,
+        styles,
+        images,
+        base_url,
+        root_id,
+    );
+    if !p2.is_empty() {
         bridge.arena = LayoutArena::default();
         bridge.inline_groups.clear();
         bridge.cb_stack.clear();
         bridge.parent_stack.clear();
-        bridge.flex_overrides = overrides;
-        bridge.calc_size_overrides = cs_overrides;
+        bridge.flex_overrides = p2.flex;
+        bridge.flex_replaced = p2.flex_replaced;
+        bridge.calc_size_overrides = p2.calc_size;
         visiting.fill(false);
         if let Some(rid) = bridge.build_node(root_slot, None, false, 0, &mut visiting) {
             root_id = rid;
@@ -351,6 +356,13 @@ impl<'a, 'f> Bridge<'a, 'f> {
             &mut self.arena.calc,
         );
         apply_flex_stretch_overrides(&mut taffy_style, slot_idx, &self.flex_overrides);
+        super::taffy_extract::apply_node_layout_overrides(
+            &mut taffy_style,
+            self.dom,
+            slot,
+            style,
+            &self.flex_replaced,
+        );
         apply_remembered_cis(self.dom, slot, style, &mut taffy_style);
         super::taffy_block_align::apply_shrink_to_fit_width(
             self.dom,
@@ -561,6 +573,19 @@ impl<'a, 'f> Bridge<'a, 'f> {
                     LayoutNodeCtx::InlineGroup(group_idx),
                     Vec::new(),
                 ));
+                for oof in
+                    super::taffy_extract::collect_oof_slots(self.dom, self.styles, &children[i..j])
+                {
+                    if let Some(cid) = self.build_node(
+                        oof,
+                        Some(parent_display),
+                        parent_vertical,
+                        next_depth,
+                        visiting,
+                    ) {
+                        child_ids.push(cid);
+                    }
+                }
                 i = j;
                 continue;
             }
@@ -753,34 +778,16 @@ impl<'a, 'f> Bridge<'a, 'f> {
         let Some(children) = self.inline_groups.get(group_idx) else {
             return;
         };
-        let loc_x = finite_or(layout.location.x, 0.0);
-        let loc_y = finite_or(layout.location.y, 0.0);
-        let avail_w = finite_or(
-            super::table_bridge::table_part_inline_width(ctx, layout.size.width),
-            0.0,
-        );
-        let max_w = (avail_w > 0.0).then_some(avail_w);
-        let group = {
-            let mut cache = font_cache.borrow_mut();
-            layout_inline_group_with_floats(
-                self.dom,
-                self.styles,
-                self.images,
-                self.base_url,
-                self.resolve_font,
-                &mut cache,
-                children,
-                max_w,
-                None,
-            )
-        };
-        let _ = commit_inline_group_boxes(
+        super::taffy_extract::extract_inline_group_to_boxes(
             self.dom,
             self.styles,
-            group,
+            self.images,
+            self.base_url,
+            self.resolve_font,
+            font_cache,
+            children,
+            layout,
             ctx,
-            loc_x,
-            loc_y,
             &mut self.boxes,
             &mut self.next_paint_order,
         );
