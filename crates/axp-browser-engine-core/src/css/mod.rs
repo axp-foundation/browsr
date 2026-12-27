@@ -19,6 +19,7 @@ mod color;
 mod color_convert;
 mod color_spaces;
 mod color_value;
+mod color_value_calc;
 mod color_value_parse;
 mod counters;
 mod custom_props;

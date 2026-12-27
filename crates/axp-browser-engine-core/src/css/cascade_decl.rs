@@ -538,7 +538,9 @@ pub(super) fn apply_container_filters(
     container: &ContainerSize,
 ) {
     for &decl in ordered_decls {
-        if decl.property.as_ref() != "filter" && decl.property.as_ref() != "backdrop-filter" {
+        let is_filter =
+            decl.property.as_ref() == "filter" || decl.property.as_ref() == "backdrop-filter";
+        if !is_filter && !is_color4_property(decl.property.as_ref()) {
             continue;
         }
         let resolved;
@@ -559,6 +561,16 @@ pub(super) fn apply_container_filters(
             || lower.contains("cqmin")
             || lower.contains("cqmax"))
         {
+            continue;
+        }
+        if !is_filter {
+            super::color_value::apply_container_color(
+                style,
+                decl.property.as_ref(),
+                value,
+                f64::from(container.width),
+                f64::from(container.height),
+            );
             continue;
         }
         if let Some(filters) = super::background_props_effects::parse_filter_with_container(
