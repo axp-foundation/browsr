@@ -338,6 +338,112 @@ pub(super) fn find_split_op(src: &str, ops: &[u8]) -> Option<(usize, u8)> {
     None
 }
 
+pub(super) fn eval_color_calc(
+    expr: &str,
+    scale: f64,
+    font_size_px: f64,
+    is_hue: bool,
+    vars: &[(&str, Option<f64>)],
+) -> Option<f64> {
+    let s = expr.trim();
+    if let Some(inner) = strip_fn(s, "calc(") {
+        return eval_color_calc(inner, scale, font_size_px, is_hue, vars);
+    }
+    if let Some(inner) = strip_fn(s, "sign(") {
+        let v = eval_color_calc(inner, 1.0, font_size_px, false, vars)?;
+        return Some(if v > 0.0 {
+            1.0
+        } else if v < 0.0 {
+            -1.0
+        } else {
+            0.0
+        });
+    }
+    if let Some(inner) = strip_fn(s, "abs(") {
+        return eval_color_calc(inner, scale, font_size_px, is_hue, vars).map(f64::abs);
+    }
+    if let Some(inner) = strip_fn(s, "min(") {
+        return super::values::split_top_level_commas(inner)
+            .into_iter()
+            .map(|p| eval_color_calc(p, scale, font_size_px, is_hue, vars))
+            .collect::<Option<Vec<_>>>()?
+            .into_iter()
+            .reduce(f64::min);
+    }
+    if let Some(inner) = strip_fn(s, "max(") {
+        return super::values::split_top_level_commas(inner)
+            .into_iter()
+            .map(|p| eval_color_calc(p, scale, font_size_px, is_hue, vars))
+            .collect::<Option<Vec<_>>>()?
+            .into_iter()
+            .reduce(f64::max);
+    }
+    if let Some(inner) = strip_fn(s, "clamp(") {
+        let parts = super::values::split_top_level_commas(inner);
+        if parts.len() != 3 {
+            return None;
+        }
+        let opt = |p: &str| {
+            if p.trim().eq_ignore_ascii_case("none") {
+                Some(None)
+            } else {
+                eval_color_calc(p, scale, font_size_px, is_hue, vars).map(Some)
+            }
+        };
+        let lo = opt(parts[0])?;
+        let val = eval_color_calc(parts[1], scale, font_size_px, is_hue, vars)?;
+        let hi = opt(parts[2])?;
+        let capped = hi.map_or(val, |h| val.min(h));
+        return Some(lo.map_or(capped, |l| l.max(capped)));
+    }
+    if let Some((i, op)) = find_split_op(s, b"+-").or_else(|| find_split_op(s, b"*/")) {
+        let l = eval_color_calc(&s[..i], scale, font_size_px, is_hue, vars)?;
+        let r = eval_color_calc(&s[i + 1..], scale, font_size_px, is_hue, vars)?;
+        return Some(match op {
+            b'+' => l + r,
+            b'-' => l - r,
+            b'*' => l * r,
+            _ => l / r,
+        });
+    }
+    if let Some(inner) = s.strip_prefix('(').and_then(|x| x.strip_suffix(')')) {
+        return eval_color_calc(inner, scale, font_size_px, is_hue, vars);
+    }
+    if let Some(rest) = s.strip_prefix('-') {
+        return eval_color_calc(rest, scale, font_size_px, is_hue, vars).map(|v| -v);
+    }
+    if let Some(rest) = s.strip_prefix('+') {
+        return eval_color_calc(rest, scale, font_size_px, is_hue, vars);
+    }
+    if s.eq_ignore_ascii_case("nan") {
+        return Some(f64::NAN);
+    }
+    if s.eq_ignore_ascii_case("infinity") {
+        return Some(f64::INFINITY);
+    }
+    if s.eq_ignore_ascii_case("-infinity") {
+        return Some(f64::NEG_INFINITY);
+    }
+    for &(name, val) in vars {
+        if s.eq_ignore_ascii_case(name) {
+            return Some(val.unwrap_or(0.0));
+        }
+    }
+    if let Some(px) = s.strip_suffix("px") {
+        return px.trim().parse::<f64>().ok();
+    }
+    if let Some(em) = s.strip_suffix("em") {
+        return em.trim().parse::<f64>().ok().map(|v| v * font_size_px);
+    }
+    if is_hue && let Some(deg) = parse_angle_f64(s) {
+        return Some(deg);
+    }
+    if let Some(p) = s.strip_suffix('%') {
+        return p.trim().parse::<f64>().ok().map(|v| v * (scale / 100.0));
+    }
+    s.parse::<f64>().ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -489,6 +595,52 @@ mod tests {
         assert_eq!(
             fmt("color(from alpha(from red / 1.5) srgb r g b / calc(alpha - 0.2))"),
             "color(srgb 1 0 0 / 0.8)"
+        );
+    }
+
+    #[test]
+    fn clamp_color_computed_serialization() {
+        assert_eq!(fmt("rgb(clamp(10, 20, 30) 0 0)"), "rgb(20, 0, 0)");
+        assert_eq!(fmt("rgb(clamp(none, 30, 33) 0 0)"), "rgb(30, 0, 0)");
+        assert_eq!(fmt("rgb(clamp(none, 33, 30) 0 0)"), "rgb(30, 0, 0)");
+        assert_eq!(fmt("rgb(clamp(30, 33, none) 0 0)"), "rgb(33, 0, 0)");
+        assert_eq!(fmt("rgb(clamp(33, 30, none) 0 0)"), "rgb(33, 0, 0)");
+        assert_eq!(fmt("rgb(clamp(none, 30, none) 0 0)"), "rgb(30, 0, 0)");
+        assert_eq!(
+            fmt("rgb(from red clamp(r, 30, 300) g b)"),
+            "color(srgb 1 0 0)"
+        );
+        assert_eq!(
+            fmt("rgb(from red clamp(30, 300, r) g b)"),
+            "color(srgb 1 0 0)"
+        );
+        assert_eq!(
+            fmt("rgb(from red clamp(3, r, 300) g b)"),
+            "color(srgb 1 0 0)"
+        );
+        assert_eq!(
+            fmt("rgb(from red clamp(3, r, r + 30) g b)"),
+            "color(srgb 1 0 0)"
+        );
+        assert_eq!(
+            fmt("rgb(from red clamp(r - 30, r, 300) g b)"),
+            "color(srgb 1 0 0)"
+        );
+        assert_eq!(
+            fmt("rgb(from red clamp(3, r, none) g b)"),
+            "color(srgb 1 0 0)"
+        );
+        assert_eq!(
+            fmt("rgb(from red clamp(r, 30, none) g b)"),
+            "color(srgb 1 0 0)"
+        );
+        assert_eq!(
+            fmt("rgb(from red clamp(none, r, 300) g b)"),
+            "color(srgb 1 0 0)"
+        );
+        assert_eq!(
+            fmt("rgb(from red clamp(none, r, r + 30) g b)"),
+            "color(srgb 1 0 0)"
         );
     }
 }
