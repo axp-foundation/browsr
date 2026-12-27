@@ -90,6 +90,10 @@ pub(crate) enum PseudoClass {
     PlaceholderShown,
     /// `:popover-open` — matches an element currently shown as a popover.
     PopoverOpen,
+    /// `:link` — matches an unvisited `<a>` or `<area>` element with an `href` attribute.
+    Link,
+    /// `:visited` — always `false` because visited history is not exposed.
+    Visited,
 }
 
 /// Single compound selector matching one element.
@@ -584,6 +588,8 @@ fn parse_simple_pseudo(name: &str, current: &mut CompoundSelector) -> Option<(u3
         "checked" => PseudoClass::Checked,
         "placeholder-shown" => PseudoClass::PlaceholderShown,
         "popover-open" => PseudoClass::PopoverOpen,
+        "link" => PseudoClass::Link,
+        "visited" => PseudoClass::Visited,
         "after" => {
             current.pseudo_element = Some(PseudoElementKind::After);
             return Some((0, 0, 1));

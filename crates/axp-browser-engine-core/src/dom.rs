@@ -86,6 +86,10 @@ pub struct NodeSlot {
     pub disabled: bool,
     /// Whether open as a popover (`:popover-open`).
     pub popover_open: bool,
+    /// Live dirty `checked` state written via `HTMLInputElement.prototype.checked`.
+    pub(crate) dirty_checked: Option<bool>,
+    /// Live dirty `selected` state written via `HTMLOptionElement.prototype.selected`.
+    pub(crate) dirty_selected: Option<bool>,
     /// Attached shadow root slot index, if this element is a shadow host.
     pub shadow_root: Option<u32>,
     /// Host element slot index, if this node is a shadow root.
@@ -326,6 +330,8 @@ impl SlabDom {
             value,
             disabled,
             popover_open: false,
+            dirty_checked: None,
+            dirty_selected: None,
             shadow_root: None,
             shadow_host: None,
             script_already_started: false,

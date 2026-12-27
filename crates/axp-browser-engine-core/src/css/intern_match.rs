@@ -10,7 +10,7 @@ use super::intern::{
 use super::selector::{Combinator, MAX_SELECTOR_DEPTH};
 use super::selector_match::{
     attr_matches, has_parent_element_or_shadow_root, is_checked_element, is_disabled_form_control,
-    is_form_control, is_same_or_ancestor, match_nth_pseudo, next_element_sibling,
+    is_form_control, is_link_element, is_same_or_ancestor, match_nth_pseudo, next_element_sibling,
     next_matching_type_sibling, prev_element_sibling, prev_matching_type_sibling, take_step,
 };
 use super::style_map::FxHashMap;
@@ -475,6 +475,8 @@ fn simple_pseudo_matches(
         InternedPseudoClass::Checked => is_checked_element(slot),
         InternedPseudoClass::PlaceholderShown => super::selector::is_placeholder_shown(dom, slot),
         InternedPseudoClass::PopoverOpen => slot.popover_open,
+        InternedPseudoClass::Link => is_link_element(slot),
+        InternedPseudoClass::Visited => false,
         InternedPseudoClass::Is(_)
         | InternedPseudoClass::Where(_)
         | InternedPseudoClass::Not(_)

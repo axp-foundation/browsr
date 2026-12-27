@@ -11,8 +11,8 @@ use super::selector_match::{
 };
 #[cfg(test)]
 use super::selector_match::{
-    is_checked_element, is_form_control, next_element_sibling, next_matching_type_sibling,
-    prev_element_sibling, prev_matching_type_sibling,
+    is_checked_element, is_form_control, is_link_element, next_element_sibling,
+    next_matching_type_sibling, prev_element_sibling, prev_matching_type_sibling,
 };
 #[cfg(test)]
 use super::types::InteractionState;
@@ -102,6 +102,8 @@ pub(crate) enum ExtPseudoClass {
     ReadOnly,
     ReadWrite,
     PlaceholderShown,
+    Link,
+    Visited,
 }
 
 /// Parse a CSS `An+B` microsyntax string according to CSS Syntax Level 3.
@@ -399,6 +401,8 @@ pub(crate) fn ext_pseudo_matches(
         ExtPseudoClass::ReadOnly => is_read_only(dom, slot),
         ExtPseudoClass::ReadWrite => is_read_write(dom, slot),
         ExtPseudoClass::PlaceholderShown => is_placeholder_shown(dom, slot),
+        ExtPseudoClass::Link => is_link_element(slot),
+        ExtPseudoClass::Visited => false,
     }
 }
 
@@ -826,5 +830,73 @@ mod tests {
         let ranges = parse_lang_ranges("en, \"*-CH\"").expect("lang");
         assert!(matches_lang_ranges(&dom, get("req-ok"), &ranges));
         assert!(!matches_lang_ranges(&dom, get("plain-div"), &ranges));
+    }
+
+    #[test]
+    fn link_and_visited_pseudo_classes_match_href_links_only() {
+        let html = r##"<div>
+            <a id="a-href" href="https://example.com">link</a>
+            <a id="a-plain">anchor</a>
+            <area id="area-href" href="#map" />
+            <area id="area-plain" />
+            <div id="div-href" href="https://example.com">not link</div>
+        </div>"##;
+        let dom = parse_html_chunked(html);
+        let state = InteractionState::default();
+        let get = |id| dom.get(slot_by_id(&dom, id)).expect(id);
+        let link_sel = crate::css::selector::parse_selector_list("a:link");
+        assert_eq!(link_sel.selectors.len(), 1);
+        assert!(crate::css::selector_match::selector_list_matches(
+            &dom,
+            slot_by_id(&dom, "a-href"),
+            &link_sel
+        ));
+        assert!(!crate::css::selector_match::selector_list_matches(
+            &dom,
+            slot_by_id(&dom, "a-plain"),
+            &link_sel
+        ));
+        assert!(ext_pseudo_matches(
+            &dom,
+            get("a-href"),
+            &ExtPseudoClass::Link,
+            &state,
+            None
+        ));
+        assert!(!ext_pseudo_matches(
+            &dom,
+            get("a-plain"),
+            &ExtPseudoClass::Link,
+            &state,
+            None
+        ));
+        assert!(ext_pseudo_matches(
+            &dom,
+            get("area-href"),
+            &ExtPseudoClass::Link,
+            &state,
+            None
+        ));
+        assert!(!ext_pseudo_matches(
+            &dom,
+            get("area-plain"),
+            &ExtPseudoClass::Link,
+            &state,
+            None
+        ));
+        assert!(!ext_pseudo_matches(
+            &dom,
+            get("div-href"),
+            &ExtPseudoClass::Link,
+            &state,
+            None
+        ));
+        assert!(!ext_pseudo_matches(
+            &dom,
+            get("a-href"),
+            &ExtPseudoClass::Visited,
+            &state,
+            None
+        ));
     }
 }

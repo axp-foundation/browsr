@@ -325,6 +325,18 @@ pub(crate) fn set_dirty_checked(vm: &mut Vm, handle: &ElementHandle, val: bool) 
     if let Some(st) = get_vm_data_mut::<ReflectState>(vm) {
         st.dirty_checked.insert(key_of(handle), val);
     }
+    let _ = with_doc_dom(vm, handle.doc_id, |state| {
+        if let Some(node) = state.dom.get_mut(handle.slot)
+            && node.generation == handle.generation
+        {
+            if node.dirty_checked != Some(val) {
+                node.dirty_checked = Some(val);
+                state.dom.mark_style_dirty(handle.slot);
+                state.dom.mark_full_style_dirty();
+                state.dom_mutated = true;
+            }
+        }
+    });
 }
 
 fn el_get_dirty_checked(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
@@ -356,6 +368,18 @@ pub(crate) fn set_dirty_selected(vm: &mut Vm, handle: &ElementHandle, val: bool)
     if let Some(st) = get_vm_data_mut::<ReflectState>(vm) {
         st.dirty_selected.insert(key_of(handle), val);
     }
+    let _ = with_doc_dom(vm, handle.doc_id, |state| {
+        if let Some(node) = state.dom.get_mut(handle.slot)
+            && node.generation == handle.generation
+        {
+            if node.dirty_selected != Some(val) {
+                node.dirty_selected = Some(val);
+                state.dom.mark_style_dirty(handle.slot);
+                state.dom.mark_full_style_dirty();
+                state.dom_mutated = true;
+            }
+        }
+    });
 }
 
 fn el_get_dirty_selected(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
