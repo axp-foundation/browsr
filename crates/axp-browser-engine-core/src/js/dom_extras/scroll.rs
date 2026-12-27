@@ -303,13 +303,24 @@ fn subtree_scroll_extents(tree: &LayoutTree, root_slot: u32) -> Option<(f64, f64
     ))
 }
 
+fn parse_iframe_dim_attr(raw: Option<&str>) -> Option<f64> {
+    let v = raw?
+        .trim()
+        .trim_end_matches("px")
+        .trim()
+        .parse::<f64>()
+        .ok()?;
+    (v.is_finite() && v >= 1.0).then_some(v)
+}
+
 fn viewport_size_for_doc(vm: &Vm, doc_id: Option<u32>) -> (f64, f64) {
     if let Some(id) = doc_id {
-        let dims = with_doc_dom(vm, Some(id), |state| {
-            // Child iframe documents use the iframe element's declared size when available;
-            // fallback to active viewport size.
-            let _ = state;
-            None::<(f64, f64)>
+        let (parent_doc_id, iframe_slot) = crate::js::iframe::lookup_frame_origin(vm, id);
+        let dims = with_doc_dom(vm, parent_doc_id, |state| {
+            let slot = state.dom.get(iframe_slot)?;
+            let w = parse_iframe_dim_attr(slot.attr("width")).unwrap_or(300.0);
+            let h = parse_iframe_dim_attr(slot.attr("height")).unwrap_or(150.0);
+            Some((w, h))
         })
         .ok()
         .flatten();
