@@ -1,8 +1,7 @@
 //! OpenType shaping metrics: ligatures, kerning, variable axes, and color-emoji clusters.
 
-use std::sync::{OnceLock, RwLock};
+use std::sync::{Arc, OnceLock, RwLock};
 
-use skrifa::charmap::Charmap;
 use skrifa::instance::{Location, LocationRef, Size};
 use skrifa::metrics::GlyphMetrics;
 use skrifa::raw::TableProvider;
@@ -10,7 +9,7 @@ use skrifa::raw::tables::kern::SubtableKind;
 use skrifa::{FontRef, MetadataProvider, Tag};
 
 use crate::fonts::{FontId, resolve_bundled_orlo_font};
-use crate::opentype_cache::FxHashMap;
+use crate::opentype_cache::{FxHashMap, PreparedFontMeta, prepared_font_meta_for_ref};
 use crate::opentype_shaper::measure_run_width_opentype_cached;
 use crate::text_shaping::{ScriptKind, TextDirection, estimate_char_advance};
 
@@ -322,7 +321,13 @@ pub fn shape_clusters(
         default_metrics_for(font)
     };
     let hoisted = if default_metrics.is_none() {
-        font.map(|f| (f.charmap(), f.glyph_metrics(Size::new(font_px), loc_ref)))
+        font.map(|f| {
+            (
+                f,
+                prepared_font_meta_for_ref(f),
+                f.glyph_metrics(Size::new(font_px), loc_ref),
+            )
+        })
     } else {
         None
     };
@@ -473,7 +478,8 @@ pub(crate) fn for_each_ascii_cluster(
     let hoisted = if default_metrics.is_none() {
         font.map(|font_ref| {
             (
-                font_ref.charmap(),
+                font_ref,
+                prepared_font_meta_for_ref(font_ref),
                 font_ref.glyph_metrics(Size::new(font_px), loc_ref),
             )
         })
@@ -529,21 +535,22 @@ fn ascii_ligature_len(slice: &[u8]) -> usize {
 #[inline]
 fn measure_char_px_cached(
     default_metrics: Option<&DefaultFontMetrics>,
-    hoisted: Option<&(Charmap<'_>, GlyphMetrics<'_>)>,
+    hoisted: Option<&(&FontRef<'_>, Arc<PreparedFontMeta>, GlyphMetrics<'_>)>,
     ch: char,
     font_px: f32,
 ) -> f32 {
     if let Some(m) = default_metrics {
         return m.measure_char_px(ch, font_px);
     }
-    if let Some((charmap, glyph_metrics)) = hoisted
-        && let Some(gid) = charmap.map(ch)
-        && gid.to_u32() != 0
-        && let Some(w) = glyph_metrics.advance_width(gid)
-        && w.is_finite()
-        && w >= 0.0
-    {
-        return w;
+    if let Some((font_ref, meta, glyph_metrics)) = hoisted {
+        let gid = meta.map_char(font_ref, ch);
+        if gid.to_u32() != 0
+            && let Some(w) = glyph_metrics.advance_width(gid)
+            && w.is_finite()
+            && w >= 0.0
+        {
+            return w;
+        }
     }
     estimate_char_advance(ch, font_px)
 }
@@ -555,7 +562,8 @@ fn measure_char_px(font: Option<&FontRef<'_>>, ch: char, font_px: f32) -> f32 {
     let hoisted = if default_metrics.is_none() {
         font.map(|f| {
             (
-                f.charmap(),
+                f,
+                prepared_font_meta_for_ref(f),
                 f.glyph_metrics(Size::new(font_px), LocationRef::default()),
             )
         })
@@ -577,9 +585,12 @@ pub(crate) fn read_kern_pair_px(
         return None;
     }
     let kern = font.kern().ok()?;
-    let charmap = font.charmap();
-    let left_gid = charmap.map(left).filter(|g| g.to_u32() != 0)?;
-    let right_gid = charmap.map(right).filter(|g| g.to_u32() != 0)?;
+    let meta = prepared_font_meta_for_ref(font);
+    let left_gid = meta.map_char(font, left);
+    let right_gid = meta.map_char(font, right);
+    if left_gid.to_u32() == 0 || right_gid.to_u32() == 0 {
+        return None;
+    }
     let upem = font
         .metrics(Size::unscaled(), LocationRef::default())
         .units_per_em;

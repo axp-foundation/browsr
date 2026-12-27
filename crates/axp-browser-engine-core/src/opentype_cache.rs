@@ -15,11 +15,13 @@ use skrifa::raw::tables::gsub::{
 };
 use skrifa::raw::tables::layout::CoverageTable;
 
-use crate::fonts::FontId;
+use crate::fonts::{FontId, bundled_font_id_for_bytes};
+use crate::opentype_font_meta::FxHasher;
 pub(crate) use crate::opentype_font_meta::{FxHashMap, PreparedFontMeta};
 use crate::opentype_shaper::{FEAT_GLOBAL, GlyphSlot, collect_active_lookups};
 use crate::shaping_metrics::VariableAxisConfig;
 use crate::text_shaping::{ScriptKind, TextDirection};
+use std::hash::Hasher;
 
 /// Maximum glyph-ID span represented as a dense `u64` bitset (`<= 1 KiB` per lookup).
 const MAX_BITSET_SPAN: usize = 8_192;
@@ -377,6 +379,49 @@ type ScriptTablesMap = BoundedMap<(FontId, ScriptKind), Arc<PreparedScriptTables
 fn font_meta_cache() -> &'static RwLock<BoundedMap<FontId, Arc<PreparedFontMeta>>> {
     static CACHE: OnceLock<RwLock<BoundedMap<FontId, Arc<PreparedFontMeta>>>> = OnceLock::new();
     CACHE.get_or_init(|| RwLock::new(BoundedMap::new(MAX_PREPARED_FONTS)))
+}
+
+type RefMetaMap = BoundedMap<(usize, u64), Arc<PreparedFontMeta>>;
+
+fn ref_meta_cache() -> &'static RwLock<RefMetaMap> {
+    static CACHE: OnceLock<RwLock<RefMetaMap>> = OnceLock::new();
+    CACHE.get_or_init(|| RwLock::new(BoundedMap::new(MAX_PREPARED_FONTS)))
+}
+
+fn font_ref_fingerprint(bytes: &[u8]) -> (usize, u64) {
+    let len = bytes.len();
+    let mut h = FxHasher::default();
+    h.write_usize(len);
+    let sample = 64usize;
+    if len <= sample * 3 {
+        h.write(bytes);
+    } else {
+        h.write(&bytes[..sample]);
+        let mid = len / 2;
+        h.write(&bytes[mid - sample / 2..mid + sample / 2]);
+        h.write(&bytes[len - sample..]);
+    }
+    (len, h.finish())
+}
+
+/// Fetch or build cached [`PreparedFontMeta`] when the caller only holds a [`FontRef`].
+#[must_use]
+pub(crate) fn prepared_font_meta_for_ref(font: &FontRef<'_>) -> Arc<PreparedFontMeta> {
+    let bytes = font.data().as_bytes();
+    if let Some(id) = bundled_font_id_for_bytes(bytes) {
+        return prepared_font_meta(font, id);
+    }
+    let key = font_ref_fingerprint(bytes);
+    if let Ok(guard) = ref_meta_cache().read()
+        && let Some(meta) = guard.get(&key)
+    {
+        return Arc::clone(meta);
+    }
+    let meta = Arc::new(PreparedFontMeta::from_font(font));
+    if let Ok(mut guard) = ref_meta_cache().write() {
+        guard.insert(key, Arc::clone(&meta));
+    }
+    meta
 }
 
 fn script_tables_cache() -> &'static RwLock<ScriptTablesMap> {

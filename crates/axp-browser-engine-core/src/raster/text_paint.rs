@@ -1,7 +1,7 @@
 //! Shaped paragraph, decoration, shadow, and RTL text painting for `vello_cpu`.
 
+use skrifa::FontRef;
 use skrifa::raw::TableProvider;
-use skrifa::{FontRef, MetadataProvider};
 use vello_cpu::RenderContext;
 use vello_cpu::color::{AlphaColor, Srgb};
 use vello_cpu::kurbo::{BezPath, Rect as KRect, Stroke};
@@ -637,12 +637,12 @@ fn try_paint_opentype_run(
     if (font.gsub().is_err() && font.gpos().is_err()) || run.text.is_empty() {
         return None;
     }
-    let charmap = font.charmap();
+    let meta = crate::opentype_cache::prepared_font_meta_for_ref(font);
     let all_mapped = run
         .text
         .chars()
         .filter(|ch| !ch.is_control())
-        .all(|ch| charmap.map(ch).is_some_and(|gid| gid.to_u32() != 0));
+        .all(|ch| meta.map_char(font, ch).to_u32() != 0);
     if !all_mapped {
         return None;
     }

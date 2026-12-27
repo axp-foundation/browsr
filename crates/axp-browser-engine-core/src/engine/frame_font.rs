@@ -5,7 +5,6 @@ use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Mutex};
 
 use skrifa::FontRef;
-use skrifa::MetadataProvider;
 
 use crate::dom::SlabDom;
 use crate::font_fallback::SystemFontFallback;
@@ -69,7 +68,10 @@ impl FallbackFontCache {
                 continue;
             };
             if let Ok(font) = FontRef::from_index(&bytes, 0)
-                && font.charmap().map(ch).is_some_and(|gid| gid.to_u32() != 0)
+                && crate::opentype_cache::prepared_font_meta_for_ref(&font)
+                    .map_char(&font, ch)
+                    .to_u32()
+                    != 0
             {
                 return Some(bytes);
             }

@@ -141,7 +141,7 @@ pub(crate) fn char_advance(
     let size = Size::new(font_px);
     let loc = axes.skrifa_location(f);
     let location = LocationRef::from(&loc);
-    let glyph_id = f.charmap().map(ch).unwrap_or_default();
+    let glyph_id = crate::opentype_cache::prepared_font_meta_for_ref(f).map_char(f, ch);
     let adv = f.glyph_metrics(size, location).advance_width(glyph_id);
     match adv {
         Some(w) if w.is_finite() && w >= 0.0 => w,
@@ -278,13 +278,13 @@ fn shaped_run_width(
             .map(|ch| m.char_advance_or(ch, font_px, fallback))
             .sum();
     }
-    let charmap = f.charmap();
     if is_complex {
+        let meta = crate::opentype_cache::prepared_font_meta_for_ref(f);
         let all_mapped = run
             .text
             .chars()
             .filter(|ch| !ch.is_control())
-            .all(|ch| charmap.map(ch).is_some_and(|gid| gid.to_u32() != 0));
+            .all(|ch| meta.map_char(f, ch).to_u32() != 0);
         if !all_mapped {
             return run.advance_px;
         }
