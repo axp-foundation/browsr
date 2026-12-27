@@ -2,6 +2,7 @@
 
 mod block_fast;
 mod geometry;
+mod inline_cache;
 mod inline_flow;
 mod inline_line_builder;
 mod intrinsic;

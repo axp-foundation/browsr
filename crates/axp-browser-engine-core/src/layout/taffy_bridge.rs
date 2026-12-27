@@ -12,9 +12,11 @@ use crate::images::DecodedImageCache;
 use crate::shaping_metrics::VariableAxisConfig;
 
 use super::block_fast::{compute_block_fast_layout, uses_flex_or_grid};
+use super::inline_cache::{
+    InlineFlowCache, inline_phrasing_run_end_cached, should_group_inline_run_cached,
+};
 use super::inline_flow::{
-    can_host_inline_flow, commit_inline_group_boxes, inline_phrasing_run_end, layout_inline_group,
-    measure_inline_group_node, should_group_inline_run,
+    can_host_inline_flow, commit_inline_group_boxes, layout_inline_group, measure_inline_group_node,
 };
 use super::taffy_style::{
     FontRefCache, cached_bundled_font_identified, is_collapsed_select, is_open_dialog_slot,
@@ -68,6 +70,7 @@ struct Bridge<'a, 'f> {
     resolve_font: Option<LayoutFontResolver<'a, 'f>>,
     viewport: Viewport,
     taffy: TaffyTree<TaffyNodeCtx>,
+    inline_cache: InlineFlowCache,
     inline_groups: Vec<Vec<u32>>,
     boxes: Vec<LayoutBox>,
     next_paint_order: u32,
@@ -159,6 +162,7 @@ pub fn compute_layout_with_resources<'f>(
         resolve_font,
         viewport: safe_viewport,
         taffy: TaffyTree::new(),
+        inline_cache: InlineFlowCache::new(dom.len()),
         inline_groups: Vec::new(),
         boxes: Vec::with_capacity(dom.len()),
         next_paint_order: 0,
@@ -444,7 +448,7 @@ impl<'a, 'f> Bridge<'a, 'f> {
     ) {
         let mut i = 0usize;
         while i < children.len() {
-            let j = inline_phrasing_run_end(
+            let j = inline_phrasing_run_end_cached(
                 self.dom,
                 self.styles,
                 self.images,
@@ -452,8 +456,16 @@ impl<'a, 'f> Bridge<'a, 'f> {
                 children,
                 i,
                 next_depth,
+                &mut self.inline_cache,
             );
-            if j > i && should_group_inline_run(self.dom, self.styles, &children[i..j]) {
+            if j > i
+                && should_group_inline_run_cached(
+                    self.dom,
+                    self.styles,
+                    &children[i..j],
+                    &mut self.inline_cache,
+                )
+            {
                 let group_idx = self.inline_groups.len();
                 self.inline_groups.push(children[i..j].to_vec());
                 let leaf_style = taffy::Style {

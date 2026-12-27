@@ -5,10 +5,10 @@ use crate::dom::{NodeKind, NodeSlot, ShadowMode, SlabDom};
 use crate::images::DecodedImageCache;
 use crate::shaping_metrics::VariableAxisConfig;
 
-use super::inline_flow::{
-    can_host_inline_flow, commit_inline_group_boxes, inline_phrasing_run_end, layout_inline_group,
-    should_group_inline_run,
+use super::inline_cache::{
+    InlineFlowCache, inline_phrasing_run_end_cached, should_group_inline_run_cached,
 };
+use super::inline_flow::{can_host_inline_flow, commit_inline_group_boxes, layout_inline_group};
 use super::intrinsic::intrinsic_media_size;
 use super::taffy_bridge::{
     DEFAULT_CONTROL_HEIGHT, DEFAULT_CONTROL_WIDTH, DEFAULT_TEXT_HEIGHT, ExtractCtx,
@@ -40,6 +40,7 @@ struct FastLayouter<'a, 'f> {
     base_url: Option<&'a str>,
     resolve_font: Option<LayoutFontResolver<'a, 'f>>,
     font_cache: FontRefCache<'f>,
+    inline_cache: InlineFlowCache,
     default_style: &'a ComputedStyle,
     viewport: Viewport,
     visiting: Vec<bool>,
@@ -65,6 +66,7 @@ pub(super) fn compute_block_fast_layout<'f>(
         base_url,
         resolve_font,
         font_cache: FontRefCache::new(),
+        inline_cache: InlineFlowCache::new(dom.len()),
         default_style: &default_style,
         viewport: safe_viewport,
         visiting: vec![false; dom.len().saturating_add(1)],
@@ -273,7 +275,7 @@ impl<'a> FastLayouter<'a, '_> {
         if can_host_inline_flow(self.dom, self.styles, slot.slot_index) {
             let mut i = 0usize;
             while i < slot.children.len() {
-                let j = inline_phrasing_run_end(
+                let j = inline_phrasing_run_end_cached(
                     self.dom,
                     self.styles,
                     self.images,
@@ -281,8 +283,16 @@ impl<'a> FastLayouter<'a, '_> {
                     &slot.children,
                     i,
                     child_ctx.depth,
+                    &mut self.inline_cache,
                 );
-                if j > i && should_group_inline_run(self.dom, self.styles, &slot.children[i..j]) {
+                if j > i
+                    && should_group_inline_run_cached(
+                        self.dom,
+                        self.styles,
+                        &slot.children[i..j],
+                        &mut self.inline_cache,
+                    )
+                {
                     let max_w = (child_ctx.container_w > 0.0).then_some(child_ctx.container_w);
                     let group = layout_inline_group(
                         self.dom,

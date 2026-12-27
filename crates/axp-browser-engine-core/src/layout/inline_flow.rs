@@ -2,44 +2,22 @@
 
 use skrifa::FontRef;
 
-use crate::css::{Color, ComputedStyle, Display, Length, Position, StyleMap, WhiteSpace};
+use crate::css::{Color, ComputedStyle, Display, StyleMap, WhiteSpace};
 use crate::dom::{NodeKind, SlabDom};
-use crate::images::DecodedImageCache;
 use crate::shaping_metrics::VariableAxisConfig;
 
 use super::inline_line_builder::LineBuilder;
-use super::intrinsic::intrinsic_media_size;
 use super::taffy_bridge::{
     ExtractCtx, LayoutFontResolver, MAX_LAYOUT_DEPTH, finite_or, should_skip_slot,
 };
 use super::taffy_style::{
     FontRefCache, cached_bundled_font, cached_bundled_font_identified, is_collapsed_select,
-    is_form_control, is_sensitive_slot,
 };
 #[cfg(test)]
 use super::text_measure::measure_line_width;
 use super::text_measure::{line_height_px, measure_line_width_identified, normalize_whitespace};
 use super::tree::{InlineRun, LayoutBox, Rect};
 use crate::fonts::FontId;
-
-/// Find the end index `j` of a maximal contiguous inline-phrasing run starting at `start`.
-pub(super) fn inline_phrasing_run_end(
-    dom: &SlabDom,
-    styles: &StyleMap,
-    images: Option<&DecodedImageCache>,
-    base_url: Option<&str>,
-    children: &[u32],
-    start: usize,
-    depth: usize,
-) -> usize {
-    let mut j = start;
-    while j < children.len()
-        && is_inline_phrasing_subtree(dom, styles, images, base_url, children[j], depth)
-    {
-        j += 1;
-    }
-    j
-}
 
 /// Emit shifted `InlineRun`s onto the parent `LayoutBox` and push hit-testable `LayoutBox`es
 /// for each inline element in `group`.
@@ -124,116 +102,6 @@ pub(super) fn can_host_inline_flow(dom: &SlabDom, styles: &StyleMap, parent_slot
         display,
         Display::Flex | Display::Grid | Display::Table | Display::TableRow | Display::None
     )
-}
-
-/// Return `true` when `slot_idx` and all its non-skipped descendants are inline phrasing content.
-pub(super) fn is_inline_phrasing_subtree(
-    dom: &SlabDom,
-    styles: &StyleMap,
-    images: Option<&DecodedImageCache>,
-    base_url: Option<&str>,
-    slot_idx: u32,
-    depth: usize,
-) -> bool {
-    if depth > MAX_LAYOUT_DEPTH {
-        return false;
-    }
-    let Some(slot) = dom.get(slot_idx) else {
-        return false;
-    };
-    if should_skip_slot(slot, styles) {
-        return true;
-    }
-    match &slot.kind {
-        NodeKind::Text(_) => true,
-        NodeKind::Element { tag } => {
-            if tag.eq_ignore_ascii_case("br") {
-                return true;
-            }
-            let default_style = ComputedStyle::default();
-            let style = styles.get(&slot_idx).unwrap_or(&default_style);
-            if style.display != Display::Inline
-                || !matches!(style.position, Position::Static | Position::Relative)
-                || is_form_control(slot)
-                || intrinsic_media_size(slot, images, base_url).is_some()
-                || slot.shadow_root.is_some()
-                || is_sensitive_slot(slot)
-                || style.webkit_text_security
-                || style.width != Length::Auto
-                || style.height != Length::Auto
-            {
-                return false;
-            }
-            slot.children.iter().all(|&child| {
-                is_inline_phrasing_subtree(dom, styles, images, base_url, child, depth + 1)
-            })
-        }
-        _ => false,
-    }
-}
-
-/// Return `true` when a contiguous slice of inline-phrasing `children` should be grouped
-/// into a flowing inline paragraph rather than laid out as individual blocks.
-pub(super) fn should_group_inline_run(dom: &SlabDom, styles: &StyleMap, children: &[u32]) -> bool {
-    let mut inline_elems = 0usize;
-    let mut leaf_segments = 0usize;
-    let mut has_br = false;
-    count_inline_pieces(
-        dom,
-        styles,
-        children,
-        0,
-        &mut inline_elems,
-        &mut leaf_segments,
-        &mut has_br,
-    );
-    (inline_elems > 0 && leaf_segments >= 2) || (has_br && leaf_segments >= 1)
-}
-
-fn count_inline_pieces(
-    dom: &SlabDom,
-    styles: &StyleMap,
-    children: &[u32],
-    depth: usize,
-    inline_elems: &mut usize,
-    leaf_segments: &mut usize,
-    has_br: &mut bool,
-) {
-    if depth > MAX_LAYOUT_DEPTH {
-        return;
-    }
-    for &child_idx in children {
-        let Some(slot) = dom.get(child_idx) else {
-            continue;
-        };
-        if should_skip_slot(slot, styles) {
-            continue;
-        }
-        match &slot.kind {
-            NodeKind::Text(t) => {
-                if !t.trim().is_empty() {
-                    *leaf_segments += 1;
-                }
-            }
-            NodeKind::Element { tag } => {
-                *inline_elems += 1;
-                if tag.eq_ignore_ascii_case("br") {
-                    *has_br = true;
-                } else {
-                    count_inline_pieces(
-                        dom,
-                        styles,
-                        &slot.children,
-                        depth + 1,
-                        inline_elems,
-                        leaf_segments,
-                        has_br,
-                    );
-                }
-            }
-            _ => {}
-        }
-    }
 }
 
 /// Computed inline formatting context output relative to `(0.0, 0.0)`.
@@ -977,6 +845,36 @@ mod tests {
             (first.width - expected_w).abs() < 0.01,
             "trimmed width {} must match measured width {expected_w}",
             first.width
+        );
+    }
+
+    #[test]
+    fn wide_and_deep_inline_subtree_layout_is_linear() {
+        let mut html = String::from("<!doctype html><html><body><div id=\"wide\">");
+        for _ in 0..5_000 {
+            html.push_str("<span></span>");
+        }
+        html.push_str("</div><div id=\"deep\">");
+        for _ in 0..200 {
+            html.push_str("<span>");
+        }
+        html.push_str("<div>leaf</div>");
+        for _ in 0..200 {
+            html.push_str("</span>");
+        }
+        html.push_str("</div></body></html>");
+
+        let dom = parse_html_chunked(&html);
+        let styles = compute_styles(&dom);
+        let start = std::time::Instant::now();
+        let layout = compute_layout(&dom, &styles, Viewport::default());
+        let elapsed = start.elapsed();
+
+        assert!(layout.get(find_slot_by_id(&dom, "wide")).is_some());
+        assert!(layout.get(find_slot_by_id(&dom, "deep")).is_some());
+        assert!(
+            elapsed < std::time::Duration::from_secs(1),
+            "inline layout took {elapsed:?}, expected < 1s"
         );
     }
 }
