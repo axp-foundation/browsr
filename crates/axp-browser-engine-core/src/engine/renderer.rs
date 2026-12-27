@@ -355,7 +355,7 @@ impl CoreRenderer {
         let idb_ops = std::mem::take(&mut prep.built.pending_idb_ops);
         let subresources = std::mem::take(&mut prep.subresources);
         let mut local_storage_writes = std::mem::take(&mut prep.local_storage_writes);
-        let frame = build_initial_frame_state(
+        let mut frame = build_initial_frame_state(
             tab_id,
             frame_id,
             origin_id,
@@ -364,9 +364,15 @@ impl CoreRenderer {
             session_storage,
             self.allow_jit,
         );
+        let max_hints = self.max_subresource_hints();
+        super::frame_state::enqueue_static_srcdoc_iframes(&mut frame, max_hints);
+        let no_pending_scripts = frame.pending_script_urls.is_empty();
         self.frames.insert(frame_id, frame);
         self.last_active_frame_id = Some(frame_id);
         local_storage_writes.extend(self.try_finalize_pending_scripts(frame_id));
+        if no_pending_scripts {
+            local_storage_writes.extend(self.try_finalize_pending_iframes(frame_id));
+        }
         Ok(RendererToHost::Navigated {
             tab_id,
             frame_id,
@@ -445,6 +451,7 @@ impl CoreRenderer {
         )?;
         self.next_origin_id = self.next_origin_id.saturating_add(1);
         let origin_id = self.next_origin_id;
+        let max_hints = self.max_subresource_hints();
         let frame = self
             .frames
             .get_mut(&frame_id)
@@ -475,10 +482,16 @@ impl CoreRenderer {
         if !same_site {
             frame.frame_tree.set_name(root_fid, "");
         }
+        super::frame_state::enqueue_static_srcdoc_iframes(frame, max_hints);
+        let no_pending_scripts = frame.pending_script_urls.is_empty();
         let (doc_epoch, frame_url) = (frame.document_epoch, frame.url.clone());
         self.last_active_frame_id = Some(frame_id);
         prep.local_storage_writes
             .extend(self.try_finalize_pending_scripts(frame_id));
+        if no_pending_scripts {
+            prep.local_storage_writes
+                .extend(self.try_finalize_pending_iframes(frame_id));
+        }
         Ok(RendererToHost::Navigated {
             tab_id,
             frame_id,
