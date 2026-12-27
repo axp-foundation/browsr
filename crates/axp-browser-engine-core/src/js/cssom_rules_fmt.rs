@@ -535,6 +535,66 @@ fn rule_list_proxy_get(
     get_prop(vm, tobj, &prop)
 }
 
+pub(super) fn read_prop_val_fmt(is_font_face: bool, decls: &str, name: &str) -> String {
+    if is_font_face && is_font_face_width_desc(name) {
+        return read_font_face_width_decl(decls);
+    }
+    let raw = get_decl(decls, name);
+    if is_font_face && name.trim().eq_ignore_ascii_case("font-feature-settings") && !raw.is_empty()
+    {
+        return serialize_font_feature_settings(&raw).unwrap_or_default();
+    }
+    raw
+}
+
+pub(super) fn write_prop_val_fmt(
+    is_font_face: bool,
+    decls: &str,
+    name: &str,
+    value: &str,
+) -> Option<String> {
+    if is_font_face && is_font_face_width_desc(name) {
+        return set_font_face_width_decl(decls, value);
+    }
+    if is_font_face && name.trim().eq_ignore_ascii_case("font-feature-settings") {
+        let ser = if value.trim().is_empty() {
+            String::new()
+        } else {
+            serialize_font_feature_settings(value)?
+        };
+        return set_decl(decls, name, &ser);
+    }
+    set_decl(decls, name, value)
+}
+
+pub(super) fn is_scope_selector(sel: &str) -> bool {
+    let lower = sel.to_ascii_lowercase();
+    lower == "@scope"
+        || (lower.starts_with("@scope")
+            && sel
+                .as_bytes()
+                .get(6)
+                .is_some_and(|b| b.is_ascii_whitespace() || *b == b'('))
+}
+
+pub(super) fn read_effective_nested_list(rule: &str, nested_idx: Option<usize>) -> Vec<String> {
+    let Some((prelude, body, _)) = split_rule_block(rule) else {
+        return Vec::new();
+    };
+    let (decls, nested) = split_body_parts(body);
+    if let Some(ni) = nested_idx {
+        let Some(sub) = nested.get(ni) else {
+            return Vec::new();
+        };
+        return read_effective_nested_list(sub, None);
+    }
+    let sel = prelude.trim_end_matches('{').trim();
+    if !nested.is_empty() || decls.is_empty() || !is_scope_selector(sel) {
+        return nested;
+    }
+    vec![decls.join(" ")]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
