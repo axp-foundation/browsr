@@ -24,7 +24,9 @@ pub use box_tree::{
     is_relayout_boundary, layout_block_box, layout_block_box_cached, layout_box_tree,
     layout_box_tree_cached, layout_inline_box, mark_box_dirty,
 };
-pub(crate) use cis_cache::{dom_has_cis_declaration, flush_cis_for_rendering, has_cis_entries};
+pub(crate) use cis_cache::{
+    css_has_cis_auto_declaration, dom_has_cis_declaration, flush_cis_for_rendering, has_cis_entries,
+};
 pub use entry::{
     LayoutFontResolver, compute_layout, compute_layout_with_fonts, compute_layout_with_images,
     compute_layout_with_resources,

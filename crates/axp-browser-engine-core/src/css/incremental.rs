@@ -58,6 +58,58 @@ pub(crate) fn recompute_styles_incremental_with_extra(
     state: &InteractionState,
     extra_css: &[&str],
 ) -> bool {
+    recompute_styles_incremental_inner(
+        dom,
+        styles,
+        dirty_roots,
+        full_restyle,
+        env,
+        cosmetic_selectors,
+        state,
+        extra_css,
+        None,
+    )
+}
+
+/// Incrementally restyle `dirty_roots` and record every slot whose style changed
+/// enough to require layout repositioning (`compute_style_damage(...).needs_reposition()`).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn recompute_styles_incremental_with_damage(
+    dom: &SlabDom,
+    styles: &mut StyleMap,
+    dirty_roots: &[u32],
+    full_restyle: bool,
+    env: &MediaEnv,
+    cosmetic_selectors: &[String],
+    state: &InteractionState,
+    extra_css: &[&str],
+    damage_slots: &mut Vec<u32>,
+) -> bool {
+    recompute_styles_incremental_inner(
+        dom,
+        styles,
+        dirty_roots,
+        full_restyle,
+        env,
+        cosmetic_selectors,
+        state,
+        extra_css,
+        Some(damage_slots),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn recompute_styles_incremental_inner(
+    dom: &SlabDom,
+    styles: &mut StyleMap,
+    dirty_roots: &[u32],
+    full_restyle: bool,
+    env: &MediaEnv,
+    cosmetic_selectors: &[String],
+    state: &InteractionState,
+    extra_css: &[&str],
+    mut damage_slots: Option<&mut Vec<u32>>,
+) -> bool {
     if full_restyle || styles.is_empty() {
         *styles =
             compute_styles_with_state_and_extra(dom, env, cosmetic_selectors, state, extra_css);
@@ -133,6 +185,7 @@ pub(crate) fn recompute_styles_incremental_with_extra(
             &mut scratch,
             &cosmetic_parsed,
             styles,
+            damage_slots.as_deref_mut(),
             0,
         );
     }
@@ -375,6 +428,7 @@ fn walk_subtree_incremental(
     scratch: &mut CascadeScratch,
     cosmetic_parsed: &[SelectorList],
     out: &mut StyleMap,
+    mut damage_slots: Option<&mut Vec<u32>>,
     depth: usize,
 ) {
     if depth > 256 {
@@ -403,14 +457,9 @@ fn walk_subtree_incremental(
         .get(&slot_idx)
         .is_some_and(|old| style_eq_bits(old, &style));
 
-    let open_shadow = slot.shadow_root.filter(|&sr_slot| {
-        dom.get(sr_slot)
-            .is_some_and(|sr| matches!(sr.kind, NodeKind::ShadowRoot(ShadowMode::Open)))
-    });
+    let open_shadow = open_shadow_slot(dom, slot);
     if slot.children.is_empty() && open_shadow.is_none() {
-        if !style_unchanged {
-            out.insert(slot_idx, style);
-        }
+        commit_style_update(out, slot_idx, style, style_unchanged, damage_slots);
         return;
     }
 
@@ -430,9 +479,13 @@ fn walk_subtree_incremental(
     };
 
     let child_parent = style.clone();
-    if !style_unchanged {
-        out.insert(slot_idx, style);
-    }
+    commit_style_update(
+        out,
+        slot_idx,
+        style,
+        style_unchanged,
+        damage_slots.as_deref_mut(),
+    );
     let child_props = own_props.as_ref().or(parent_props);
     let next_depth = depth.saturating_add(1);
 
@@ -456,6 +509,7 @@ fn walk_subtree_incremental(
             scratch,
             cosmetic_parsed,
             out,
+            damage_slots.as_deref_mut(),
             next_depth,
         );
     }
@@ -478,12 +532,45 @@ fn walk_subtree_incremental(
             scratch,
             cosmetic_parsed,
             out,
+            damage_slots,
             next_depth,
         );
     }
 
     if pushed_container {
         let _ = containers.remove(0);
+    }
+}
+
+fn open_shadow_slot(dom: &SlabDom, slot: &crate::dom::NodeSlot) -> Option<u32> {
+    slot.shadow_root.filter(|&sr_slot| {
+        dom.get(sr_slot)
+            .is_some_and(|sr| matches!(sr.kind, NodeKind::ShadowRoot(ShadowMode::Open)))
+    })
+}
+
+fn commit_style_update(
+    out: &mut StyleMap,
+    slot_idx: u32,
+    style: ComputedStyle,
+    style_unchanged: bool,
+    damage_slots: Option<&mut Vec<u32>>,
+) {
+    if style_unchanged {
+        return;
+    }
+    if let Some(dmg) = damage_slots
+        && needs_reposition_damage(out.get(&slot_idx), &style)
+    {
+        dmg.push(slot_idx);
+    }
+    out.insert(slot_idx, style);
+}
+
+fn needs_reposition_damage(old_style: Option<&ComputedStyle>, new_style: &ComputedStyle) -> bool {
+    match old_style {
+        Some(old) => crate::layout::compute_style_damage(old, new_style).needs_reposition(),
+        None => true,
     }
 }
 

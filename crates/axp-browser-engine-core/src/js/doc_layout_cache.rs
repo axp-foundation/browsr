@@ -9,7 +9,7 @@ use ecmar::{EcmaResult, Vm};
 
 use crate::css::{
     ColorScheme, ComputedStyle, InteractionState, MediaEnv, StyleMap, compute_pseudo_styles,
-    recompute_styles_incremental_with_extra,
+    recompute_styles_incremental_with_damage,
 };
 use crate::dom::SlabDom;
 use crate::font_face::FontFaceRegistry;
@@ -20,8 +20,7 @@ use crate::js::dom_extras::media_env_for_doc;
 use crate::js::ecmar_rt::{get_vm_data, get_vm_data_mut, set_vm_data, type_error};
 use crate::js::iframe::with_doc_dom;
 use crate::layout::{
-    CachedBoxTree, ConstraintSpace, FontContext, LayoutTree, Viewport, compute_style_damage,
-    fragment_to_layout_tree,
+    CachedBoxTree, ConstraintSpace, FontContext, LayoutTree, Viewport, fragment_to_layout_tree,
 };
 
 const MAX_LAYOUT_CACHE_DOCS: usize = 16;
@@ -320,13 +319,9 @@ pub(crate) fn flush_cis_for_rendering_if_needed(vm: &mut Vm) {
     }
     if !needs_flush && has_adopted {
         let adopted = active_adopted_css_for_doc(vm, None);
-        needs_flush = adopted.iter().any(|css| {
-            css.len() >= 17
-                && css
-                    .as_bytes()
-                    .windows(17)
-                    .any(|w| w.eq_ignore_ascii_case(b"contain-intrinsic"))
-        });
+        needs_flush = adopted
+            .iter()
+            .any(|css| crate::layout::css_has_cis_auto_declaration(css));
     }
     if needs_flush {
         let _ = compute_doc_layout(vm, None, |dom, _tree| {
@@ -513,18 +508,10 @@ fn build_or_update_doc_layout(
     let (fd, roots) = state.dom.take_script_style_dirty();
     let full_dirty = fd || !can_inc;
 
-    let style_only_snapshot = if same_layout_inputs && same_structure && !full_dirty {
-        let mut map = HashMap::with_capacity(roots.len());
-        for &slot in &roots {
-            map.insert(slot, styles.get(&slot).cloned());
-        }
-        Some(map)
-    } else {
-        None
-    };
-
+    let style_only = same_layout_inputs && same_structure && !full_dirty;
+    let mut dirty_slots = Vec::new();
     let extra: Vec<&str> = adopted.iter().map(String::as_str).collect();
-    let _ = recompute_styles_incremental_with_extra(
+    let did_full_restyle = recompute_styles_incremental_with_damage(
         &state.dom,
         Arc::make_mut(&mut styles),
         &roots,
@@ -533,17 +520,18 @@ fn build_or_update_doc_layout(
         &[],
         &InteractionState::default(),
         &extra,
+        &mut dirty_slots,
     );
 
-    if let Some(old_map) = style_only_snapshot
+    if style_only
+        && !did_full_restyle
         && let Some(kept_layout) = prev_layout
     {
         return finish_style_only_layout(
             doc_id,
             state,
             styles,
-            &roots,
-            &old_map,
+            dirty_slots,
             kept_layout,
             prev_cbt,
             vm_font_faces,
@@ -590,8 +578,7 @@ fn finish_style_only_layout(
     doc_id: Option<u32>,
     state: &mut crate::js::dom_bridge::DomBridgeState,
     styles: Arc<StyleMap>,
-    roots: &[u32],
-    old_map: &HashMap<u32, Option<ComputedStyle>>,
+    dirty_slots: Vec<u32>,
     kept_layout: Arc<LayoutTree>,
     prev_cbt: Option<CachedBoxTree>,
     vm_font_faces: Option<&FontFaceRegistry>,
@@ -600,7 +587,6 @@ fn finish_style_only_layout(
     prev_runs: u64,
     vp: Viewport,
 ) -> DocLayoutEntry {
-    let dirty_slots = collect_dirty_reposition_slots(roots, old_map, &styles);
     if dirty_slots.is_empty() {
         return DocLayoutEntry {
             key,
@@ -633,26 +619,6 @@ fn finish_style_only_layout(
         cached_box_tree: None,
         relayout_runs: prev_runs,
     }
-}
-
-fn collect_dirty_reposition_slots(
-    roots: &[u32],
-    old_map: &HashMap<u32, Option<ComputedStyle>>,
-    styles: &StyleMap,
-) -> Vec<u32> {
-    let default_style = ComputedStyle::default();
-    let mut dirty = Vec::new();
-    for &slot in roots {
-        let old_s = old_map
-            .get(&slot)
-            .and_then(|o| o.as_ref())
-            .unwrap_or(&default_style);
-        let new_s = styles.get(&slot).unwrap_or(&default_style);
-        if compute_style_damage(old_s, new_s).needs_reposition() {
-            dirty.push(slot);
-        }
-    }
-    dirty
 }
 
 fn run_cached_layout(

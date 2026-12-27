@@ -161,7 +161,7 @@ pub(crate) use imports::{
     insert_imported_stylesheet, set_style_base_url,
 };
 pub use incremental::recompute_styles_incremental;
-pub(crate) use incremental::recompute_styles_incremental_with_extra;
+pub(crate) use incremental::recompute_styles_incremental_with_damage;
 pub use keyframes::{AnimationFillMode, AnimationSpec};
 pub use keyframes_interp::{
     KeyframeComposite, compose_css_value, eval_cubic_bezier, eval_steps, eval_timing_function,
