@@ -18,8 +18,8 @@ use crate::js::cssom_sheet::active_adopted_css_for_doc;
 use crate::js::ecmar_rt::{
     ValueIterKind, alloc_array, alloc_object, arg, arg_str, build_value_iterator, define_method,
     define_readonly_prop, define_symbol_iterator, get_prop, get_property_with_receiver,
-    get_this_data, get_vm_data, get_vm_data_mut, install_host_data_object, js_bool, js_num, js_str,
-    js_undef, set_vm_data,
+    get_this_data, get_this_data_mut, get_vm_data, get_vm_data_mut, install_host_data_object,
+    js_bool, js_num, js_str, js_undef, set_vm_data,
 };
 use crate::js::element::{ElementHandle, read_handle_from_value};
 use crate::js::iframe::with_doc_dom;
@@ -31,9 +31,16 @@ use super::media_query::current_media_env;
 
 const MAX_TOPOLOGY_HOPS: usize = 256;
 
+pub(super) struct PendingLayout {
+    handle: ElementHandle,
+    style: ComputedStyle,
+    env: crate::css::MediaEnv,
+}
+
 pub(super) struct ComputedStyleData {
     pub(super) props: HashMap<String, String>,
     pub(super) ordered_keys: Vec<String>,
+    pub(super) pending_layout: Option<Box<PendingLayout>>,
 }
 
 impl HostData for ComputedStyleData {
@@ -101,6 +108,7 @@ pub(super) fn window_get_computed_style(
         None => ComputedStyleData {
             props: HashMap::new(),
             ordered_keys: Vec::new(),
+            pending_layout: None,
         },
     };
     let len = data.ordered_keys.len() as f64;
@@ -229,7 +237,8 @@ fn computed_proxy_get(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResu
     ) {
         return get_prop(vm, target_obj, &prop_str);
     }
-    js_str(vm, &lookup_computed_prop(vm, target, &prop_str))
+    let val = lookup_computed_prop(vm, target, &prop_str);
+    js_str(vm, &val)
 }
 
 fn computed_get_property_value(
@@ -237,7 +246,9 @@ fn computed_get_property_value(
     this: JsValue,
     args: &[JsValue],
 ) -> EcmaResult<JsValue> {
-    js_str(vm, &lookup_computed_prop(vm, this, &arg_str(vm, args, 0)))
+    let name = arg_str(vm, args, 0);
+    let val = lookup_computed_prop(vm, this, &name);
+    js_str(vm, &val)
 }
 
 fn unwrap_computed_target(vm: &Vm, val: JsValue) -> JsValue {
@@ -263,11 +274,8 @@ fn computed_item(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsV
     js_str(vm, &key)
 }
 
-fn lookup_computed_prop(vm: &Vm, target: JsValue, raw_name: &str) -> String {
+fn lookup_computed_prop(vm: &mut Vm, target: JsValue, raw_name: &str) -> String {
     let actual = unwrap_computed_target(vm, target);
-    let Some(data) = get_this_data::<ComputedStyleData>(vm, actual) else {
-        return String::new();
-    };
     let key = if raw_name.starts_with("--") {
         raw_name.to_owned()
     } else if raw_name == "cssFloat" {
@@ -275,10 +283,30 @@ fn lookup_computed_prop(vm: &Vm, target: JsValue, raw_name: &str) -> String {
     } else {
         camel_to_kebab(raw_name)
     };
+    if is_layout_dependent_prop(&key) {
+        let pending = get_this_data_mut::<ComputedStyleData>(vm, actual)
+            .and_then(|d| d.pending_layout.take());
+        if let Some(p) = pending
+            && let Some(resolved) = compute_layout_values(vm, &p.handle, &p.style, &p.env)
+            && let Some(data) = get_this_data_mut::<ComputedStyleData>(vm, actual)
+        {
+            apply_layout_values(data, resolved);
+        }
+    }
+    let Some(data) = get_this_data::<ComputedStyleData>(vm, actual) else {
+        return String::new();
+    };
     if let Some(val) = data.props.get(&key) {
         return val.clone();
     }
     synthesize_shorthand(&data.props, &key).unwrap_or_default()
+}
+
+fn is_layout_dependent_prop(kebab: &str) -> bool {
+    matches!(
+        kebab,
+        "width" | "height" | "top" | "right" | "bottom" | "left" | "inset"
+    )
 }
 
 fn hash_adopted_styles(adopted: &[String]) -> u64 {
@@ -384,13 +412,18 @@ pub(super) fn resolve_computed_style_data(
         Some((mut data, update, layout_style)) => {
             apply_cache_update(vm, update);
             if let Some(style) = layout_style {
-                resolve_layout_values(vm, handle, &style, &env, &mut data);
+                data.pending_layout = Some(Box::new(PendingLayout {
+                    handle: handle.clone(),
+                    style,
+                    env,
+                }));
             }
             data
         }
         None => ComputedStyleData {
             props: HashMap::new(),
             ordered_keys: Vec::new(),
+            pending_layout: None,
         },
     }
 }
@@ -428,13 +461,30 @@ fn layout_style_if_needed(style: &ComputedStyle) -> Option<ComputedStyle> {
     needs_layout.then(|| style.clone())
 }
 
-fn resolve_layout_values(
+type ResolvedLayoutValues = (Option<String>, Option<String>, Option<[String; 4]>);
+
+fn apply_layout_values(data: &mut ComputedStyleData, resolved: ResolvedLayoutValues) {
+    let (width, height, insets) = resolved;
+    if let Some(w) = width {
+        data.props.insert("width".to_owned(), w);
+    }
+    if let Some(h) = height {
+        data.props.insert("height".to_owned(), h);
+    }
+    if let Some([top, right, bottom, left]) = insets {
+        data.props.insert("top".to_owned(), top);
+        data.props.insert("right".to_owned(), right);
+        data.props.insert("bottom".to_owned(), bottom);
+        data.props.insert("left".to_owned(), left);
+    }
+}
+
+fn compute_layout_values(
     vm: &mut Vm,
     handle: &ElementHandle,
     style: &ComputedStyle,
     env: &crate::css::MediaEnv,
-    data: &mut ComputedStyleData,
-) {
+) -> Option<ResolvedLayoutValues> {
     let resolved =
         crate::js::doc_layout_cache::compute_doc_layout(vm, handle.doc_id, |dom, tree| {
             let b = tree.get(handle.slot)?;
@@ -506,20 +556,7 @@ fn resolve_layout_values(
             });
             Some((width, height, insets))
         });
-    if let Ok(Some((width, height, insets))) = resolved {
-        if let Some(w) = width {
-            data.props.insert("width".to_owned(), w);
-        }
-        if let Some(h) = height {
-            data.props.insert("height".to_owned(), h);
-        }
-        if let Some([top, right, bottom, left]) = insets {
-            data.props.insert("top".to_owned(), top);
-            data.props.insert("right".to_owned(), right);
-            data.props.insert("bottom".to_owned(), bottom);
-            data.props.insert("left".to_owned(), left);
-        }
-    }
+    resolved.ok().flatten()
 }
 
 fn eval_inset_length(len: Length, basis: f32, env: &crate::css::MediaEnv) -> Option<f32> {

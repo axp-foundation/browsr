@@ -34,6 +34,7 @@ pub(super) fn serialize_computed_style(
     ComputedStyleData {
         props,
         ordered_keys,
+        pending_layout: None,
     }
 }
 
