@@ -270,7 +270,7 @@ fn build_child_window(vm: &mut Vm, mut handle: ChildWindowHandle) -> EcmaResult<
     }
     let links = child_window_links(vm, window_obj, &handle)?;
     install_window_global_bindings(vm, window_obj, document_obj, &links)?;
-    vm.set_global("location", JsValue::from_handle(location));
+    crate::js::location::record_location_object(vm, location);
     define_stateless_accessor(
         vm,
         window_obj,

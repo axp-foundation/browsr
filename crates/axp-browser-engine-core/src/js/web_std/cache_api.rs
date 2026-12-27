@@ -154,7 +154,7 @@ fn active_base_url(vm: &mut Vm) -> Option<String> {
     {
         return Some(url);
     }
-    let loc = vm.get_global("location")?.as_handle()?;
+    let loc = crate::js::location::location_object(vm)?;
     let href = get_prop(vm, loc, "href").ok()?;
     let s = vm.format_value(href);
     (!s.is_empty()).then_some(s)
