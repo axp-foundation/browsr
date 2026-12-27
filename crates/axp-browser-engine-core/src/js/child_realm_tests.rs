@@ -349,3 +349,40 @@ fn window_has_the_standard_interface() {
         ],
     );
 }
+
+#[test]
+fn blob_xml_iframe_loads_on_connect_with_document_element() {
+    let html = "<!doctype html><html><body><div id='out'></div></body></html>";
+    let mut dom = parse_html_chunked(html);
+    let mut realm = FrameJsRealm::new(1);
+    let cache = FetchCacheMap::default();
+    realm
+        .eval_script(
+            &mut dom,
+            r#"
+            var firedBeforeAppend = false;
+            var rootTag = '';
+            var iframe = document.createElement('iframe');
+            iframe.onload = function() {
+                rootTag = iframe.contentDocument && iframe.contentDocument.documentElement
+                    ? iframe.contentDocument.documentElement.tagName
+                    : 'MISSING';
+            };
+            iframe.src = URL.createObjectURL(new Blob(['<foo/>'], { type: 'application/xml' }));
+            firedBeforeAppend = rootTag !== '';
+            document.body.appendChild(iframe);
+            document.getElementById('out').textContent = firedBeforeAppend + ':' + rootTag;
+            "#,
+            JsLimits::default(),
+            Some("http://example.test/test.html"),
+            None,
+            &cache,
+        )
+        .expect("eval");
+    let out_slot = dom
+        .iter_slots()
+        .find(|s| s.attr("id") == Some("out"))
+        .map(|s| s.slot_index)
+        .expect("out element");
+    assert_eq!(dom.text_content(out_slot), "false:FOO");
+}

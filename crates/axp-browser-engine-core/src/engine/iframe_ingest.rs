@@ -450,12 +450,15 @@ pub(super) fn run_same_origin_iframe_turn(
     let raf_mode = frame.js_raf_mode;
     let farbling_seed = frame.js_farbling_seed;
     let module_sources = Arc::clone(&frame.module_sources);
+    let font_faces = (!frame.font_faces.faces().is_empty())
+        .then(|| (frame.font_faces_epoch, Arc::new(frame.font_faces.clone())));
     let turn_state = crate::js::TurnState {
         dom: std::mem::take(&mut frame.dom),
         local_storage: std::mem::take(local_storage),
         session_storage: std::mem::take(&mut frame.session_storage),
         child_frames: std::mem::take(&mut frame.child_frames),
         frame_tree: std::mem::take(&mut frame.frame_tree),
+        font_faces,
     };
     let actor = frame
         .js_actor

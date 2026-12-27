@@ -228,6 +228,7 @@ fn validate_typed_value(name: &str, kind: PropertyValueKind, raw: &str, lower: &
         K::Wave1 => super::property_table_wave1::validate_wave1_property(name, raw, lower),
         K::Wave2 => super::property_table_wave1::validate_wave2_property(name, raw, lower, &ctx),
         K::Wave4 => super::property_table_wave1::validate_text_wrap_property(name, lower)
+            .or_else(|| super::property_table_wave1::validate_font_variant_east_asian(name, lower))
             .or_else(|| validate_logical_border_property(name, raw, lower, &ctx))
             .unwrap_or_else(|| {
                 super::property_table_wave4::validate_wave4_property(name, raw, lower, &ctx)
@@ -660,16 +661,7 @@ fn is_valid_grid_template(raw: &str, ctx: &LengthContext) -> bool {
 }
 
 fn is_valid_grid_line(lower: &str) -> bool {
-    if lower == "auto" {
-        return true;
-    }
-    if let Some(rest) = lower.strip_prefix("span") {
-        return rest.trim().parse::<u16>().is_ok_and(|n| n > 0);
-    }
-    if let Ok(line) = lower.parse::<i16>() {
-        return line != 0;
-    }
-    is_css_ident(lower) && lower != "span"
+    super::shorthand_expand::is_valid_grid_line_value(lower)
 }
 
 fn is_valid_container_name(raw: &str) -> bool {

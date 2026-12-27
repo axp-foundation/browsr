@@ -9,9 +9,9 @@ use super::color::parse_color_with_current;
 use super::keyframes_interp_ext::{
     add_lengths, compose_transform, compose_transform_origin, fmt_length_clean, fmt_num_clean,
     is_color_prop, join_non_none, try_canonical_endpoint, try_interp_angle, try_interp_bg_pos_axis,
-    try_interp_box_shadow, try_interp_clip_path, try_interp_color, try_interp_filter,
-    try_interp_length, try_interp_number, try_interp_position, try_interp_transform,
-    try_interp_transform_origin,
+    try_interp_border_radius, try_interp_box_shadow, try_interp_clip_path, try_interp_color,
+    try_interp_filter, try_interp_length, try_interp_number, try_interp_position,
+    try_interp_transform, try_interp_transform_origin,
 };
 pub(super) use super::keyframes_interp_ext::{format_transform_ops, format_transform_origin_css};
 use super::transform_props::TransformOp;
@@ -767,6 +767,10 @@ pub fn interpolate_css_value_with_options(
         "background-position" | "object-position" => try_interp_position(f, b, t),
         "background-position-x" => try_interp_bg_pos_axis(f, b, t, true),
         "background-position-y" => try_interp_bg_pos_axis(f, b, t, false),
+        "border-top-left-radius"
+        | "border-top-right-radius"
+        | "border-bottom-right-radius"
+        | "border-bottom-left-radius" => try_interp_border_radius(f, b, t),
         _ if is_color_prop(&p) => try_interp_color(f, b, t),
         _ => None,
     };

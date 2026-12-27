@@ -366,6 +366,16 @@ impl CoreRenderer {
         );
         let max_hints = self.max_subresource_hints();
         super::frame_state::enqueue_static_srcdoc_iframes(&mut frame, max_hints);
+        super::subresource_ingest_helpers::register_inline_style_font_faces(&mut frame);
+        let mut subresources = subresources;
+        if subresources.len() < max_hints && !frame.pending_tick_subresources.is_empty() {
+            let extra = max_hints - subresources.len();
+            let drained = super::frame_state::drain_subresource_hints(
+                &mut frame.pending_tick_subresources,
+                extra,
+            );
+            subresources.extend(drained);
+        }
         let no_pending_scripts = frame.pending_script_urls.is_empty();
         self.frames.insert(frame_id, frame);
         self.last_active_frame_id = Some(frame_id);
@@ -408,28 +418,8 @@ impl CoreRenderer {
         local_storage_seed: Vec<(String, String)>,
         idb_seed: Vec<axp_browser_ipc::WireIdbDbSeed>,
     ) -> Result<RendererToHost, CoreEngineError> {
-        let (old_url, old_origin, old_root_name, next_epoch) = {
-            let f = self
-                .frames
-                .get(&frame_id)
-                .ok_or(CoreEngineError::UnknownFrame(frame_id))?;
-            let root_fid = f.frame_tree.root_frame_id();
-            let root_name = f
-                .frame_tree
-                .node(root_fid)
-                .map(|n| n.name.clone())
-                .unwrap_or_default();
-            (
-                f.url.clone(),
-                normalized_origin(&f.url),
-                root_name,
-                f.document_epoch.saturating_add(1),
-            )
-        };
-        let same_origin = old_origin != "null" && old_origin == normalized_origin(url);
-        let old_site = super::frame_state::schemeful_site(&old_url);
-        let new_site = super::frame_state::schemeful_site(url);
-        let same_site = old_site != "null" && old_site == new_site;
+        let (old_root_name, next_epoch, same_origin, same_site) =
+            self.navigation_scope(frame_id, url)?;
         let mut session_storage = if same_origin {
             self.frames
                 .get_mut(&frame_id)
@@ -484,6 +474,15 @@ impl CoreRenderer {
             frame.frame_tree.set_name(root_fid, "");
         }
         super::frame_state::enqueue_static_srcdoc_iframes(frame, max_hints);
+        super::subresource_ingest_helpers::register_inline_style_font_faces(frame);
+        if prep.subresources.len() < max_hints && !frame.pending_tick_subresources.is_empty() {
+            let extra = max_hints - prep.subresources.len();
+            let drained = super::frame_state::drain_subresource_hints(
+                &mut frame.pending_tick_subresources,
+                extra,
+            );
+            prep.subresources.extend(drained);
+        }
         let no_pending_scripts = frame.pending_script_urls.is_empty();
         let (doc_epoch, frame_url) = (frame.document_epoch, frame.url.clone());
         self.last_active_frame_id = Some(frame_id);
@@ -506,6 +505,30 @@ impl CoreRenderer {
             outbound_cross_process_messages: Vec::new(),
             idb_ops,
         })
+    }
+
+    fn navigation_scope(
+        &self,
+        frame_id: u64,
+        url: &str,
+    ) -> Result<(String, u64, bool, bool), CoreEngineError> {
+        let f = self
+            .frames
+            .get(&frame_id)
+            .ok_or(CoreEngineError::UnknownFrame(frame_id))?;
+        let root_fid = f.frame_tree.root_frame_id();
+        let old_root_name = f
+            .frame_tree
+            .node(root_fid)
+            .map(|n| n.name.clone())
+            .unwrap_or_default();
+        let old_origin = normalized_origin(&f.url);
+        let same_origin = old_origin != "null" && old_origin == normalized_origin(url);
+        let old_site = super::frame_state::schemeful_site(&f.url);
+        let new_site = super::frame_state::schemeful_site(url);
+        let same_site = old_site != "null" && old_site == new_site;
+        let next_epoch = f.document_epoch.saturating_add(1);
+        Ok((old_root_name, next_epoch, same_origin, same_site))
     }
     #[allow(clippy::too_many_arguments)]
     fn prepare_navigation(
@@ -723,6 +746,9 @@ fn build_initial_frame_state(
         pending_navigation: prep.built.pending_navigation,
         cosmetic_selectors: Vec::new(),
         font_faces: crate::font_face::FontFaceRegistry::new(),
+        font_faces_epoch: 0,
+        pending_font_urls: std::collections::HashSet::new(),
+        font_wait_ticks: 0,
     }
 }
 

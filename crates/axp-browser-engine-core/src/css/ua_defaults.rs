@@ -92,7 +92,7 @@ pub(super) fn parse_font_weight(raw_val: &str) -> Option<u16> {
     value
         .parse::<u16>()
         .ok()
-        .filter(|weight| (100..=900).contains(weight))
+        .filter(|weight| (1..=1000).contains(weight))
 }
 
 pub(super) fn parse_font_style(raw_val: &str) -> Option<bool> {

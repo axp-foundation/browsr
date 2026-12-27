@@ -3,6 +3,7 @@
 mod block_fast;
 #[cfg(test)]
 mod box_model_tests;
+mod cis_cache;
 mod float_layout;
 mod geometry;
 mod inline_flow;
@@ -12,6 +13,7 @@ mod multicol;
 mod table_bridge;
 mod table_layout;
 mod table_sizing;
+mod taffy_block_align;
 mod taffy_bridge;
 mod taffy_extract;
 mod taffy_measure;

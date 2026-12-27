@@ -50,8 +50,20 @@ pub struct ScopeRule {
     pub(crate) limit: Option<SelectorList>,
     /// Raw limit selector text (used when matching `:scope`-relative limits).
     pub(crate) limit_raw: Option<String>,
+    /// Parent element slot of the owning `<style>` element for implicit (prelude-less) `@scope`.
+    pub(crate) owner_parent: Option<u32>,
     /// Enclosing `@scope` rule when nested.
     pub(crate) parent: Option<Box<ScopeRule>>,
+}
+
+impl ScopeRule {
+    /// Stamp `owner_parent` onto this rule and every enclosing `@scope` in its chain.
+    pub(crate) fn set_owner_parent(&mut self, owner_parent: Option<u32>) {
+        self.owner_parent = owner_parent;
+        if let Some(ref mut parent) = self.parent {
+            parent.set_owner_parent(owner_parent);
+        }
+    }
 }
 
 /// Parse an `@import` prelude (without leading `@import` or trailing `;`).
@@ -395,6 +407,7 @@ pub fn parse_scope_prelude(prelude: &str) -> Option<ScopeRule> {
             },
             limit: None,
             limit_raw: None,
+            owner_parent: None,
             parent: None,
         });
     }
@@ -432,30 +445,33 @@ pub fn parse_scope_prelude(prelude: &str) -> Option<ScopeRule> {
         root,
         limit,
         limit_raw,
+        owner_parent: None,
         parent: None,
     })
 }
 
 /// Replace `&` nesting selectors with `:scope` and prefix leading combinators with `:scope`.
-fn normalize_scope_selector(raw: &str) -> String {
-    let trimmed = raw.trim();
-    let replaced = trimmed.replace('&', ":scope");
+pub(super) fn prefix_relative_scope_body(raw: &str) -> String {
     let mut parts = Vec::new();
     let mut start = 0usize;
     let mut depth = 0usize;
-    for (i, ch) in replaced.char_indices() {
+    for (i, ch) in raw.char_indices() {
         match ch {
             '(' => depth += 1,
             ')' => depth = depth.saturating_sub(1),
             ',' if depth == 0 => {
-                parts.push(prefix_relative_scope(&replaced[start..i]));
+                parts.push(prefix_relative_scope(&raw[start..i]));
                 start = i + 1;
             }
             _ => {}
         }
     }
-    parts.push(prefix_relative_scope(&replaced[start..]));
+    parts.push(prefix_relative_scope(&raw[start..]));
     parts.join(", ")
+}
+
+fn normalize_scope_selector(raw: &str) -> String {
+    prefix_relative_scope_body(&raw.trim().replace('&', ":scope"))
 }
 
 fn prefix_relative_scope(sel: &str) -> String {
@@ -539,10 +555,17 @@ fn pseudo_uses_scope(pseudo: &PseudoClass) -> bool {
 
 fn scope_root_matches(dom: &SlabDom, candidate: u32, scope: &ScopeRule) -> bool {
     let Some(ref parent) = scope.parent else {
-        return !scope.root.selectors.is_empty()
-            && selector_list_matches(dom, candidate, &scope.root);
+        if scope.root.selectors.is_empty() {
+            return scope.owner_parent == Some(candidate);
+        }
+        return selector_list_matches(dom, candidate, &scope.root);
     };
     if scope.root.selectors.is_empty() {
+        if let Some(owner) = scope.owner_parent
+            && candidate != owner
+        {
+            return false;
+        }
         return !matching_scope_roots_with_distance(dom, candidate, parent, true).is_empty();
     }
     let outer_roots = matching_scope_roots_with_distance(dom, candidate, parent, true);

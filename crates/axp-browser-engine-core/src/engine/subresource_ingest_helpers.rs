@@ -16,6 +16,17 @@ pub(super) fn resolve_url_against_base(base_url: &str, raw: &str) -> String {
         .map_or_else(|| trimmed.to_owned(), |u| u.to_string())
 }
 
+pub(super) fn is_data_url(url: &str) -> bool {
+    url.get(..5)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("data:"))
+}
+
+pub(super) fn find_element_slot(dom: &crate::dom::SlabDom, tag: &str) -> Option<u32> {
+    dom.iter_slots()
+        .find(|slot| slot.tag().is_some_and(|t| t.eq_ignore_ascii_case(tag)))
+        .map(|slot| slot.slot_index)
+}
+
 /// Mark all connected `<script src=...>` slots matching `raw_url` as executed.
 /// Returns `(already_executed, current_script_slot)` where `current_script_slot`
 /// is the first newly-executed matching slot.
@@ -49,6 +60,33 @@ pub(super) fn mark_script_slots_executed(
         }
     }
     (first_new.is_none(), first_new)
+}
+
+pub(super) fn find_matching_dynamic_tag_slots(
+    frame: &FrameState,
+    tag_name: &str,
+    raw_url: &str,
+) -> Vec<(u32, u32)> {
+    let resolved = resolve_url_against_base(&frame.url, raw_url);
+    frame
+        .dom
+        .iter_slots()
+        .filter_map(|slot| {
+            if !slot.tag().is_some_and(|t| t.eq_ignore_ascii_case(tag_name))
+                || (!tag_name.eq_ignore_ascii_case("img")
+                    && !frame.dom.is_connected(slot.slot_index))
+                || frame
+                    .completed_script_slots
+                    .contains(&(slot.slot_index, slot.generation))
+            {
+                return None;
+            }
+            let src = slot.attr("src")?.trim();
+            let slot_resolved = resolve_url_against_base(&frame.url, src);
+            (slot_resolved == resolved || src == raw_url)
+                .then_some((slot.slot_index, slot.generation))
+        })
+        .collect()
 }
 
 /// Apply Fetch ORB, `nosniff`, and ES module MIME checks before executing a script response.
@@ -184,6 +222,24 @@ pub(super) fn attach_oopif_remote_child(
     }
 }
 
+fn strip_css_comments(css: &str) -> std::borrow::Cow<'_, str> {
+    if !css.contains("/*") {
+        return std::borrow::Cow::Borrowed(css);
+    }
+    let mut out = String::with_capacity(css.len());
+    let mut rest = css;
+    while let Some(start) = rest.find("/*") {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 2..];
+        let Some(end) = after.find("*/") else {
+            return std::borrow::Cow::Owned(out);
+        };
+        rest = &after[end + 2..];
+    }
+    out.push_str(rest);
+    std::borrow::Cow::Owned(out)
+}
+
 fn extract_font_face_blocks(css: &str) -> Vec<&str> {
     let mut blocks = Vec::new();
     let mut rest = css;
@@ -214,7 +270,8 @@ fn extract_font_face_blocks(css: &str) -> Vec<&str> {
 /// register them on `frame.font_faces`, decode inline `data:` URLs immediately, and queue
 /// deduplicated `WireSubresourceKind::Font` hints.
 pub(super) fn register_font_faces_from_css(frame: &mut FrameState, css: &str, base_url: &str) {
-    for block in extract_font_face_blocks(css) {
+    let cleaned = strip_css_comments(css);
+    for block in extract_font_face_blocks(cleaned.as_ref()) {
         let Some(mut rule) = crate::font_face::parse_font_face_rule(block) else {
             continue;
         };
@@ -245,6 +302,7 @@ pub(super) fn register_font_faces_from_css(frame: &mut FrameState, css: &str, ba
                 Some(sfnt) => {
                     rule.bytes = Some(sfnt);
                     rule.load_state = crate::font_face::FontFaceLoadState::Loaded;
+                    frame.font_faces_epoch = frame.font_faces_epoch.saturating_add(1);
                     frame.styles_dirty = true;
                     frame.layout_dirty = true;
                 }
@@ -260,6 +318,8 @@ pub(super) fn register_font_faces_from_css(frame: &mut FrameState, css: &str, ba
         frame.font_faces.register(rule);
         let dedup_key = format!("font:{raw_url}");
         if frame.seen_subresource_urls.insert(dedup_key) {
+            frame.pending_font_urls.insert(raw_url.clone());
+            frame.font_wait_ticks = 0;
             frame
                 .pending_tick_subresources
                 .push(axp_browser_ipc::WireSubresourceHint::get(
@@ -267,5 +327,54 @@ pub(super) fn register_font_faces_from_css(frame: &mut FrameState, css: &str, ba
                     raw_url,
                 ));
         }
+    }
+}
+
+/// Scan connected inline `<style>` elements (outside `<template>`) and register any
+/// `@font-face` rules against `frame.url`.
+pub(super) fn register_inline_style_font_faces(frame: &mut FrameState) {
+    let base_url = frame.url.clone();
+    let mut styles = Vec::new();
+    let mut stack = vec![frame.dom.document_slot()];
+    let mut visited = 0usize;
+    while let Some(idx) = stack.pop() {
+        if visited >= 200_000 {
+            break;
+        }
+        let Some(slot) = frame.dom.get(idx) else {
+            continue;
+        };
+        visited = visited.saturating_add(1);
+        if slot
+            .tag()
+            .is_some_and(|t| t.eq_ignore_ascii_case("template"))
+        {
+            continue;
+        }
+        if slot.tag().is_some_and(|t| t.eq_ignore_ascii_case("style")) {
+            let mut css = String::new();
+            for &child_idx in &slot.children {
+                if let Some(child) = frame.dom.get(child_idx)
+                    && let crate::dom::NodeKind::Text(ref t) = child.kind
+                {
+                    css.push_str(t);
+                }
+            }
+            if css.contains('@') {
+                styles.push(css);
+            }
+            continue;
+        }
+        if matches!(
+            slot.kind,
+            crate::dom::NodeKind::Element { .. } | crate::dom::NodeKind::Document
+        ) {
+            for &child in slot.children.iter().rev() {
+                stack.push(child);
+            }
+        }
+    }
+    for css in styles {
+        register_font_faces_from_css(frame, &css, &base_url);
     }
 }

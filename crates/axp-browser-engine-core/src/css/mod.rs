@@ -3,6 +3,7 @@
 mod alignment;
 mod anim_eval;
 mod anim_eval_props;
+mod anim_eval_transitions;
 mod at_rules;
 mod at_rules_ext;
 mod background_props;
@@ -72,6 +73,11 @@ mod values_ext;
 mod wide_keywords;
 mod writing_bidi;
 
+pub use anim_eval_transitions::{
+    ActiveTransitionSnapshot, active_transitions_for_dom, active_transitions_for_element,
+    cancel_active_transition, finish_active_transition, get_active_transition_time,
+    set_active_transition_time,
+};
 pub use at_rules::{ColorScheme, MediaEnv};
 pub use at_rules_ext::{
     ContainerQuery, ContainerSize, ImportRule, ScopeRule, eval_container_query,
@@ -114,6 +120,7 @@ pub use counters::{
     CounterScope, evaluate_content, evaluate_content_with_quotes, format_counter_value,
 };
 pub use custom_props::CustomPropScope;
+pub(crate) use custom_props::contains_var_call;
 pub use display_parse::{blockify_display_str, normalize_display_value};
 pub(crate) use filter_canon::canonicalize_filter_value;
 pub use flex_grid::format_grid_auto_tracks;
@@ -174,10 +181,10 @@ pub use transitions::{
     format_transition_shorthand, solve_cubic_bezier,
 };
 pub use types::{
-    AlignKeyword, Alignment, AspectRatio, BoxEdges, Color, ComputedStyle, Display, FlexDirection,
-    FlexWrap, GradientStop, GridLine, GridPlacement, GridTrack, GridTrackBound, GridTracks,
-    InteractionState, Length, LinearGradient, MAX_GRID_TRACKS, Overflow, Position, Transform2D,
-    Visibility,
+    AlignKeyword, Alignment, AspectRatio, BoxEdges, Color, ComputedStyle, ContainIntrinsicAxis,
+    Display, FlexDirection, FlexWrap, GradientStop, GridLine, GridPlacement, GridTrack,
+    GridTrackBound, GridTracks, InteractionState, Length, LinearGradient, MAX_GRID_TRACKS,
+    Overflow, Position, Transform2D, Visibility,
 };
 pub(crate) use units::canonicalize_calc_length;
 pub use values_ext::{

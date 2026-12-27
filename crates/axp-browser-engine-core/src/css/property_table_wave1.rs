@@ -13,9 +13,8 @@ use super::border_props::Outline;
 use super::color::parse_color_with_current;
 use super::flex_grid::split_top_level_whitespace;
 use super::text_props::{
-    FontFeatureSetting, FontShorthand, FontVariant, LineHeight, TextAlign, TextDecoration,
-    TextDecorationLine, TextDecorationStyle, TextShadow, VerticalAlign, parse_spacing,
-    parse_text_indent,
+    FontFeatureSetting, FontVariant, LineHeight, TextAlign, TextDecoration, TextDecorationLine,
+    TextDecorationStyle, TextShadow, VerticalAlign, parse_spacing, parse_text_indent,
 };
 use super::types::Color;
 use super::units::LengthContext;
@@ -99,7 +98,7 @@ fn validate_gap2(name: &str, raw: &str, lower: &str, ctx: &LengthContext) -> boo
         "font-feature-settings" => FontFeatureSetting::parse_list(raw).is_some(),
         "font" => {
             super::property_table_wave4::is_valid_system_font(lower)
-                || FontShorthand::parse(raw, ctx, 400).is_some()
+                || super::shorthand_expand::is_valid_font_shorthand(raw, ctx)
         }
         _ => false,
     }
@@ -722,4 +721,72 @@ pub(super) fn is_valid_content(raw: &str) -> bool {
             !(lower.contains("counter(") || lower.contains("counters("))
         }
     }
+}
+
+/// Validate and canonically serialize `font-variant-east-asian` in CSS Fonts 4 order.
+pub(super) fn canonicalize_font_variant_east_asian(lower: &str) -> Option<String> {
+    let tokens = split_top_level_whitespace(lower.trim());
+    if tokens.is_empty() {
+        return None;
+    }
+    if tokens == ["normal"] {
+        return Some("normal".to_owned());
+    }
+    let (mut variant, mut width, mut ruby) = (None::<&str>, None::<&str>, false);
+    for tok in tokens {
+        match tok {
+            "jis78" | "jis83" | "jis90" | "jis04" | "simplified" | "traditional"
+                if variant.replace(tok).is_none() => {}
+            "full-width" | "proportional-width" if width.replace(tok).is_none() => {}
+            "ruby" if !ruby => ruby = true,
+            _ => return None,
+        }
+    }
+    let mut out = Vec::with_capacity(3);
+    out.extend(variant);
+    out.extend(width);
+    if ruby {
+        out.push("ruby");
+    }
+    (!out.is_empty()).then(|| out.join(" "))
+}
+
+/// Return `Some(valid)` for `font-variant-east-asian`, else `None`.
+pub(super) fn validate_font_variant_east_asian(name: &str, lower: &str) -> Option<bool> {
+    (name == "font-variant-east-asian")
+        .then(|| canonicalize_font_variant_east_asian(lower).is_some())
+}
+
+/// Store a canonicalized `font-variant-east-asian` computed value on `style`.
+pub(super) fn apply_font_variant_east_asian(style: &mut super::types::ComputedStyle, v: &str) {
+    if let Some(canon) = canonicalize_font_variant_east_asian(v) {
+        style
+            .computed_colors
+            .get_or_insert_with(Box::default)
+            .insert("font-variant-east-asian".to_owned(), canon);
+    }
+}
+
+/// Record canonical `grid-row`/`grid-column` longhands and shortest shorthand in `computed_colors`.
+pub(super) fn apply_grid_placement_computed(
+    style: &mut super::types::ComputedStyle,
+    property: &str,
+    raw_value: &str,
+) {
+    let (shorthand, start_key, end_key) = match property {
+        "grid-row-start" | "grid-row-end" => ("grid-row", "grid-row-start", "grid-row-end"),
+        "grid-column-start" | "grid-column-end" => {
+            ("grid-column", "grid-column-start", "grid-column-end")
+        }
+        _ => return,
+    };
+    let Some(canon) = super::shorthand_expand::canonicalize_grid_line(raw_value) else {
+        return;
+    };
+    let map = style.computed_colors.get_or_insert_with(Box::default);
+    map.insert(property.to_owned(), canon);
+    let start = map.get(start_key).map_or("auto", String::as_str);
+    let end = map.get(end_key).map_or("auto", String::as_str);
+    let shortest = super::shorthand_expand::format_grid_placement_shorthand(start, end);
+    map.insert(shorthand.to_owned(), shortest);
 }

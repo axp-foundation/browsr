@@ -204,6 +204,7 @@ fn attach_document_methods(vm: &mut Vm, doc_obj: Handle) -> EcmaResult<()> {
         ("getElementsByName", document_get_elements_by_name),
         ("querySelector", document_query_selector),
         ("querySelectorAll", document_query_selector_all),
+        ("getAnimations", ff::document_get_animations),
         ("createElement", document_create_element),
         ("createElementNS", document_create_element_ns),
         ("createTextNode", |vm, t, a| {

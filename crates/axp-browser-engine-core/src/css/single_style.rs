@@ -180,9 +180,9 @@ fn connected_style_chain(dom: &SlabDom, doc_slot: u32, style_slot: u32) -> Optio
     while chain.len() <= MAX_CASCADE_DEPTH + 1 {
         let slot = dom.get(cur)?;
         if cur != style_slot
-            && slot
-                .tag()
-                .is_some_and(|tag| tag.eq_ignore_ascii_case("style"))
+            && slot.tag().is_some_and(|tag| {
+                tag.eq_ignore_ascii_case("style") || tag.eq_ignore_ascii_case("template")
+            })
         {
             return None;
         }

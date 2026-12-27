@@ -216,6 +216,7 @@ impl CoreRenderer {
         if has_ready_iframes {
             let _ = self.try_finalize_pending_iframes(frame_id);
         }
+        self.expire_stale_font_waits(frame_id);
         let _ = self.try_fire_load_event(frame_id);
         self.build_tick_frame_result(
             frame_id,
@@ -226,6 +227,33 @@ impl CoreRenderer {
             &pending_fetches,
             &settled_fetch_ids,
         )
+    }
+
+    fn expire_stale_font_waits(&mut self, frame_id: u64) {
+        let expire_fonts = self.frames.get_mut(&frame_id).is_some_and(|frame| {
+            if frame.pending_font_urls.is_empty() {
+                frame.font_wait_ticks = 0;
+                return false;
+            }
+            let has_queued_font = frame
+                .pending_tick_subresources
+                .iter()
+                .any(|h| h.kind == WireSubresourceKind::Font);
+            if has_queued_font {
+                frame.font_wait_ticks = 0;
+                return false;
+            }
+            frame.font_wait_ticks = frame.font_wait_ticks.saturating_add(1);
+            if frame.font_wait_ticks >= 2 {
+                frame.pending_font_urls.clear();
+                frame.font_wait_ticks = 0;
+                return true;
+            }
+            false
+        });
+        if expire_fonts {
+            let _ = self.try_finalize_pending_scripts(frame_id);
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -522,6 +550,12 @@ impl CoreRenderer {
         if frame.lifecycle_dispatched {
             return Vec::new();
         }
+        let waiting_for_fonts = frame.pending_script_urls.is_empty()
+            && self.bench_mode
+            && !frame.pending_font_urls.is_empty();
+        if waiting_for_fonts {
+            return Vec::new();
+        }
         let all_loaded = frame.pending_script_urls.is_empty();
         let entries = if all_loaded {
             frame.lifecycle_dispatched = true;
@@ -529,7 +563,7 @@ impl CoreRenderer {
         } else {
             take_unblocked_classic_entries(frame)
         };
-        if entries.is_empty() {
+        if !all_loaded && entries.is_empty() {
             return Vec::new();
         }
         let key = (

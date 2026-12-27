@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::sync::Arc;
 
-use crate::dom::SlabDom;
+use crate::dom::{NO_NODE, SlabDom};
 use crate::font_face::FontFaceRegistry;
 
 use super::at_rules::{LayerRegistry, MediaEnv};
@@ -144,18 +144,24 @@ pub(super) fn get_or_compile_ruleset(
     extra_css: &[&str],
 ) -> Arc<CompiledRuleSet> {
     let env_key = media_env_key(env);
-    let style_texts = super::single_style::collect_style_texts_fast(dom);
+    let style_sheets = collect_style_sheets_with_owners(dom);
 
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     let mut sheet_count = 0usize;
     let mut total_bytes = 0usize;
-    for css in style_texts
+    for (css, owner_parent) in style_sheets
         .iter()
-        .map(String::as_str)
-        .chain(extra_css.iter().copied())
+        .map(|(css, owner)| (css.as_str(), *owner))
+        .chain(extra_css.iter().copied().map(|css| (css, None)))
     {
         let h = fnv1a_hash(css.as_bytes());
-        for b in h.to_le_bytes().into_iter().chain(css.len().to_le_bytes()) {
+        let owner_bytes = owner_parent.unwrap_or(NO_NODE).to_le_bytes();
+        for b in h
+            .to_le_bytes()
+            .into_iter()
+            .chain(css.len().to_le_bytes())
+            .chain(owner_bytes)
+        {
             hash ^= u64::from(b);
             hash = hash.wrapping_mul(0x0100_0000_01b3);
         }
@@ -177,10 +183,10 @@ pub(super) fn get_or_compile_ruleset(
     let mut layers = LayerRegistry::default();
     let mut properties = PropertyRegistry::new();
     let mut next_order = 0usize;
-    for css in style_texts
+    for (css, owner_parent) in style_sheets
         .iter()
-        .map(String::as_str)
-        .chain(extra_css.iter().copied())
+        .map(|(css, owner)| (css.as_str(), *owner))
+        .chain(extra_css.iter().copied().map(|css| (css, None)))
     {
         let sheet = parse_stylesheet_cached(css, env, env_key);
         merge_parsed_sheet(
@@ -188,6 +194,7 @@ pub(super) fn get_or_compile_ruleset(
             &mut layers,
             &mut properties,
             None,
+            owner_parent,
             &mut rules,
             &mut next_order,
         );
@@ -210,6 +217,76 @@ pub(super) fn get_or_compile_ruleset(
     });
     RULESET_CACHE.with(|cache| cache.borrow_mut().insert(key, Arc::clone(&compiled)));
     compiled
+}
+
+fn collect_style_sheets_with_owners(dom: &SlabDom) -> Vec<(String, Option<u32>)> {
+    let style_slots = dom.style_slots();
+    if style_slots.is_empty() {
+        return Vec::new();
+    }
+    let doc_slot = dom.document_slot();
+    let mut connected: Vec<(Vec<u32>, u32)> = Vec::with_capacity(style_slots.len());
+    for &slot_idx in style_slots {
+        if let Some(chain) = connected_style_chain_local(dom, doc_slot, slot_idx) {
+            connected.push((chain, slot_idx));
+        }
+    }
+    if connected.len() > 1 {
+        connected.sort_by(|(a, _), (b, _)| compare_doc_order_local(dom, a, b));
+    }
+    connected
+        .into_iter()
+        .map(|(_, slot_idx)| {
+            let owner_parent = dom
+                .get(slot_idx)
+                .map(|s| s.parent)
+                .filter(|&p| p != NO_NODE);
+            (dom.text_content(slot_idx), owner_parent)
+        })
+        .collect()
+}
+
+fn connected_style_chain_local(dom: &SlabDom, doc_slot: u32, style_slot: u32) -> Option<Vec<u32>> {
+    let mut chain = Vec::new();
+    let mut cur = style_slot;
+    while chain.len() <= 257 {
+        let slot = dom.get(cur)?;
+        if cur != style_slot
+            && slot.tag().is_some_and(|tag| {
+                tag.eq_ignore_ascii_case("style") || tag.eq_ignore_ascii_case("template")
+            })
+        {
+            return None;
+        }
+        chain.push(cur);
+        if cur == doc_slot {
+            chain.reverse();
+            return Some(chain);
+        }
+        if slot.parent == NO_NODE {
+            return None;
+        }
+        cur = slot.parent;
+    }
+    None
+}
+
+fn compare_doc_order_local(dom: &SlabDom, a: &[u32], b: &[u32]) -> std::cmp::Ordering {
+    let common = a.len().min(b.len());
+    for i in 0..common {
+        if a[i] != b[i] {
+            let Some(parent_idx) = i.checked_sub(1) else {
+                return a[i].cmp(&b[i]);
+            };
+            let Some(parent) = dom.get(a[parent_idx]) else {
+                return a[i].cmp(&b[i]);
+            };
+            let pos_a = parent.children.iter().position(|&c| c == a[i]);
+            let pos_b = parent.children.iter().position(|&c| c == b[i]);
+            return pos_a.cmp(&pos_b);
+        }
+    }
+    a.len().cmp(&b.len())
 }
 
 fn fnv1a_hash(bytes: &[u8]) -> u64 {
@@ -282,6 +359,7 @@ pub(super) fn merge_parsed_sheet(
     layers: &mut LayerRegistry,
     properties: &mut PropertyRegistry,
     out_font_faces: Option<&mut FontFaceRegistry>,
+    owner_parent: Option<u32>,
     out_rules: &mut Vec<StyleRule>,
     next_order: &mut usize,
 ) {
@@ -305,6 +383,9 @@ pub(super) fn merge_parsed_sheet(
     out_rules.reserve(sheet.rules.len());
     for rule in &sheet.rules {
         let mut cloned = rule.clone();
+        if let Some(ref mut scope) = cloned.scope {
+            scope.set_owner_parent(owner_parent);
+        }
         cloned.layer_rank = rule.layer_rank.and_then(|r| rank_map.get(r).copied());
         cloned.order = *next_order;
         *next_order = next_order.saturating_add(1);

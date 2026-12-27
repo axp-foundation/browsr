@@ -247,6 +247,9 @@ pub(crate) fn finish_dom_append(
         if parent_has_shadow {
             crate::js::dom_extras::notify_slotchange(vm, &parent);
         }
+        if parent_connected {
+            crate::js::iframe_src::maybe_load_connected_blob_iframes(vm, parent.doc_id, moved);
+        }
         if crate::js::observer::has_active_child_list_observer(vm) {
             record_child_list_mutation(vm, parent, moved.to_vec(), Vec::new());
         }
