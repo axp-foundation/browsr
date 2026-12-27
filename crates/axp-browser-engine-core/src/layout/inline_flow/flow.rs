@@ -48,7 +48,8 @@ fn classify_inline_element(
     images: Option<&DecodedImageCache>,
     base_url: Option<&str>,
 ) -> Option<InlineBoxKind> {
-    if style.display != Display::Inline
+    if (style.display != Display::Inline
+        && !super::metrics::is_replaced_table_display_as_inline(slot, style))
         || !matches!(style.position, Position::Static | Position::Relative)
         || slot.shadow_root.is_some()
         || is_sensitive_slot(slot)

@@ -61,6 +61,17 @@ pub(super) fn measure_table_slot<'f>(
     let default_style = ComputedStyle::default();
     let style = styles.get(&slot_idx).unwrap_or(&default_style);
     let (desc_w, desc_h) = measure_descendant_explicit_sizes(dom, styles, slot_idx, 0);
+    if let Some(ortho) = super::table_sizing::measure_orthogonal_table_slot(
+        dom,
+        styles,
+        resolve_font,
+        slot_idx,
+        style,
+        desc_w,
+        desc_h,
+    ) {
+        return ortho;
+    }
     let text = collect_slot_text(dom, slot_idx, 0);
     if text.is_empty() {
         return TableIntrinsicSize {
@@ -168,7 +179,7 @@ fn measure_descendant_explicit_sizes(
     (max_w, sum_h)
 }
 
-fn collect_slot_text(dom: &SlabDom, slot_idx: u32, depth: usize) -> String {
+pub(super) fn collect_slot_text(dom: &SlabDom, slot_idx: u32, depth: usize) -> String {
     if depth > 64 {
         return String::new();
     }

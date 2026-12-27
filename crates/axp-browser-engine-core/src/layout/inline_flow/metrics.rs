@@ -103,6 +103,27 @@ pub(super) fn align_line_items(items: &[LineItemAlign], parent: LineMetrics) -> 
     (offsets, line_h)
 }
 
+pub(super) fn is_replaced_table_display_as_inline(
+    slot: &crate::dom::NodeSlot,
+    style: &crate::css::ComputedStyle,
+) -> bool {
+    super::super::table_sizing::is_replaced_table_child(slot)
+        && matches!(
+            style.display_computed.as_deref(),
+            Some(
+                "inline-table"
+                    | "table-row"
+                    | "table-row-group"
+                    | "table-header-group"
+                    | "table-footer-group"
+                    | "table-column"
+                    | "table-column-group"
+                    | "table-cell"
+                    | "table-caption"
+            )
+        )
+}
+
 pub(super) fn font_metrics(
     font: Option<&FontRef<'_>>,
     font_px: f32,

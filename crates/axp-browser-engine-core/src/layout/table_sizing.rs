@@ -4,8 +4,9 @@
 
 use crate::css::{
     BorderCollapse, BorderSide, BorderSideStyle, BorderSides, CaptionSide, ComputedStyle,
-    EmptyCells, Length, TableLayoutMode, TableStyleProps,
+    EmptyCells, Length, StyleMap, TableLayoutMode, TableStyleProps,
 };
+use crate::dom::SlabDom;
 
 use super::table_layout::{
     GridGeometry, PlacedCell, PlacedRow, RawCaption, RawCol, TableCaptionPlacement,
@@ -425,18 +426,20 @@ pub(super) fn build_col_placements(
         .collect()
 }
 
+fn is_replaced_table_tag(tag: &str) -> bool {
+    tag.eq_ignore_ascii_case("input")
+        || tag.eq_ignore_ascii_case("img")
+        || tag.eq_ignore_ascii_case("textarea")
+        || tag.eq_ignore_ascii_case("select")
+        || tag.eq_ignore_ascii_case("video")
+        || tag.eq_ignore_ascii_case("canvas")
+        || tag.eq_ignore_ascii_case("iframe")
+        || tag.eq_ignore_ascii_case("object")
+        || tag.eq_ignore_ascii_case("embed")
+}
+
 pub(super) fn is_replaced_table_child(slot: &crate::dom::NodeSlot) -> bool {
-    slot.tag().is_some_and(|t| {
-        t.eq_ignore_ascii_case("input")
-            || t.eq_ignore_ascii_case("img")
-            || t.eq_ignore_ascii_case("textarea")
-            || t.eq_ignore_ascii_case("select")
-            || t.eq_ignore_ascii_case("video")
-            || t.eq_ignore_ascii_case("canvas")
-            || t.eq_ignore_ascii_case("iframe")
-            || t.eq_ignore_ascii_case("object")
-            || t.eq_ignore_ascii_case("embed")
-    })
+    slot.tag().is_some_and(is_replaced_table_tag)
 }
 
 pub(super) fn is_row_node(slot: &crate::dom::NodeSlot, d: Option<crate::css::Display>) -> bool {
@@ -452,23 +455,26 @@ pub(super) fn is_cell_node(slot: &crate::dom::NodeSlot, d: Option<crate::css::Di
 
 pub(super) fn is_caption_node(tag: &str, style: Option<&ComputedStyle>) -> bool {
     tag.eq_ignore_ascii_case("caption")
-        || style
-            .and_then(|s| s.display_computed.as_deref())
-            .is_some_and(|d| d.eq_ignore_ascii_case("table-caption"))
+        || (!is_replaced_table_tag(tag)
+            && style
+                .and_then(|s| s.display_computed.as_deref())
+                .is_some_and(|d| d.eq_ignore_ascii_case("table-caption")))
 }
 
 pub(super) fn is_colgroup_node(tag: &str, style: Option<&ComputedStyle>) -> bool {
     tag.eq_ignore_ascii_case("colgroup")
-        || style
-            .and_then(|s| s.display_computed.as_deref())
-            .is_some_and(|d| d.eq_ignore_ascii_case("table-column-group"))
+        || (!is_replaced_table_tag(tag)
+            && style
+                .and_then(|s| s.display_computed.as_deref())
+                .is_some_and(|d| d.eq_ignore_ascii_case("table-column-group")))
 }
 
 pub(super) fn is_col_node(tag: &str, style: Option<&ComputedStyle>) -> bool {
     tag.eq_ignore_ascii_case("col")
-        || style
-            .and_then(|s| s.display_computed.as_deref())
-            .is_some_and(|d| d.eq_ignore_ascii_case("table-column"))
+        || (!is_replaced_table_tag(tag)
+            && style
+                .and_then(|s| s.display_computed.as_deref())
+                .is_some_and(|d| d.eq_ignore_ascii_case("table-column")))
 }
 
 pub(super) fn match_section_for(tag: &str, style: Option<&ComputedStyle>) -> Option<TableSection> {
@@ -480,6 +486,9 @@ pub(super) fn match_section_for(tag: &str, style: Option<&ComputedStyle>) -> Opt
     }
     if tag.eq_ignore_ascii_case("tfoot") {
         return Some(TableSection::Footer);
+    }
+    if is_replaced_table_tag(tag) {
+        return None;
     }
     match style.and_then(|s| s.display_computed.as_deref()) {
         Some(d) if d.eq_ignore_ascii_case("table-header-group") => Some(TableSection::Header),
@@ -678,6 +687,96 @@ pub(super) fn apply_edge(
     }
 }
 
+/// Measure intrinsic size of a table cell/caption containing a vertical writing-mode descendant.
+pub(super) fn measure_orthogonal_table_slot<'f>(
+    dom: &SlabDom,
+    styles: &StyleMap,
+    resolve_font: Option<super::taffy_bridge::LayoutFontResolver<'_, 'f>>,
+    slot_idx: u32,
+    cell_style: &ComputedStyle,
+    desc_w: f32,
+    desc_h: f32,
+) -> Option<TableIntrinsicSize> {
+    let ortho_slot = find_vertical_descendant(dom, styles, slot_idx, 0)?;
+    let st = styles.get(&ortho_slot).unwrap_or(cell_style);
+    let [_, br, _, bl] = st.border_sides.used_widths();
+    let horiz_insets = (st.padding.left + st.padding.right + bl + br).max(0.0);
+    let text = super::table_bridge::collect_slot_text(dom, ortho_slot, 0);
+    let font_ref = resolve_font
+        .and_then(|res| res(st, &text))
+        .and_then(|bytes| skrifa::FontRef::new(bytes).ok())
+        .or_else(|| super::taffy_style::cached_bundled_font(st).cloned());
+    let axes = crate::shaping_metrics::VariableAxisConfig::default();
+    let lh = super::text_measure::resolve_line_height_px(
+        font_ref.as_ref(),
+        st.font_size,
+        axes,
+        st.line_height,
+    )
+    .max(1.0);
+    let props = super::text_measure::TextLayoutProps {
+        line_height: st.line_height,
+        text_transform: st.text_transform,
+        letter_spacing: st.letter_spacing,
+        word_spacing: st.word_spacing,
+        text_indent: 0.0,
+        features: &[],
+    };
+    let text_len = if text.is_empty() {
+        0.0
+    } else {
+        super::text_measure::measure_text_block_with_props(
+            font_ref.as_ref(),
+            &text,
+            st.font_size,
+            None,
+            axes,
+            st.white_space,
+            props,
+        )
+        .0
+    };
+    let avail_h = match st.height {
+        Length::Px(px) if px.is_finite() => Some(px.max(0.0)),
+        _ => None,
+    };
+    let cols = match avail_h {
+        Some(h) if h > 0.0 && text_len > 0.0 => ((text_len - 1e-3).max(0.0) / h).ceil().max(1.0),
+        _ => 1.0,
+    };
+    let w = (cols * lh + horiz_insets).max(desc_w).max(0.0);
+    let h = avail_h.unwrap_or(text_len).max(desc_h).max(0.0);
+    Some(TableIntrinsicSize {
+        min_width: w,
+        max_width: w,
+        height: h,
+    })
+}
+
+fn find_vertical_descendant(
+    dom: &SlabDom,
+    styles: &StyleMap,
+    slot_idx: u32,
+    depth: usize,
+) -> Option<u32> {
+    if depth > 16 {
+        return None;
+    }
+    let slot = dom.get(slot_idx)?;
+    for &child_idx in &slot.children {
+        if styles
+            .get(&child_idx)
+            .is_some_and(|s| s.writing_mode.is_vertical())
+        {
+            return Some(child_idx);
+        }
+        if let Some(found) = find_vertical_descendant(dom, styles, child_idx, depth + 1) {
+            return Some(found);
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use crate::css::compute_styles;
@@ -710,5 +809,63 @@ mod tests {
             rect("c2")
         );
         assert!((rect("c2").width - 80.0).abs() < 0.5, "c2={:?}", rect("c2"));
+    }
+
+    #[test]
+    fn replaced_elements_ignore_table_internal_display_values() {
+        use crate::css::ComputedStyle;
+        for tag in ["input", "img"] {
+            for disp in [
+                "table-caption",
+                "table-column-group",
+                "table-column",
+                "table-header-group",
+                "table-row-group",
+                "table-footer-group",
+            ] {
+                let st = ComputedStyle {
+                    display_computed: Some(disp.into()),
+                    ..Default::default()
+                };
+                assert!(!super::is_caption_node(tag, Some(&st)), "{tag} {disp}");
+                assert!(!super::is_colgroup_node(tag, Some(&st)), "{tag} {disp}");
+                assert!(!super::is_col_node(tag, Some(&st)), "{tag} {disp}");
+                assert!(
+                    super::match_section_for(tag, Some(&st)).is_none(),
+                    "{tag} {disp}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn orthogonal_table_cell_shrinks_to_vertical_column_width() {
+        let html = r#"<!doctype html><style>
+            body { margin: 0; font: 20px/1 sans-serif; }
+            .target { writing-mode: vertical-rl; height: 60px; border-right: 10px solid blue; }
+            table { border-spacing: 0; }
+            td { padding: 0; }
+        </style><table><tr>
+            <td id="c_blk"><div class="target">HHH</div></td>
+            <td id="c_inl"><span class="target">HH</span></td>
+            <td id="c_ib"><div style="display:inline-block"><span class="target">HHH</span></div></td>
+        </tr></table>"#;
+        let dom = parse_html_chunked(html);
+        let styles = compute_styles(&dom);
+        let slot = |id: &str| {
+            (0..dom.len() as u32)
+                .find(|&i| dom.get(i).and_then(|s| s.attr("id")) == Some(id))
+                .expect("slot")
+        };
+        for id in ["c_blk", "c_inl", "c_ib"] {
+            let s = slot(id);
+            let st = styles.get(&s).expect("style");
+            let m = super::measure_orthogonal_table_slot(&dom, &styles, None, s, st, 0.0, 0.0)
+                .expect("orthogonal measurement");
+            assert!(
+                (m.max_width - 30.0).abs() < 1.0,
+                "{id} expected width ~30, got {m:?}"
+            );
+        }
     }
 }
