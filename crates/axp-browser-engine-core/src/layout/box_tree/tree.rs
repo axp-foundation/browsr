@@ -161,7 +161,7 @@ pub struct LayoutBoxNode {
     pub text: Option<String>,
     /// Parent box id, or `None` for the root box.
     pub parent: Option<BoxId>,
-    /// Contiguous range of child ids in [`BoxTree::child_ids`].
+    /// Contiguous range of child ids in `BoxTree`'s flat child arena.
     pub children: Range<usize>,
 }
 

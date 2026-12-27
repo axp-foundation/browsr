@@ -7,6 +7,7 @@ mod glyphs;
 mod image_filters;
 mod image_paint;
 mod inline_paint;
+mod mask_paint;
 mod scaled;
 mod text_paint;
 mod transform_paint;

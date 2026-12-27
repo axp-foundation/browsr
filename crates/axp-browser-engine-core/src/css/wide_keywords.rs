@@ -409,6 +409,9 @@ fn copy_background_effect_prop(dst: &mut ComputedStyle, src: &ComputedStyle, pro
             dst.clip_path = src.clip_path.clone();
             dst.has_clip_path = src.has_clip_path;
         }
+        "clip" => {
+            dst.clip_rect = src.clip_rect;
+        }
         "filter" => {
             dst.filters = src.filters.clone();
             dst.has_filter = src.has_filter;

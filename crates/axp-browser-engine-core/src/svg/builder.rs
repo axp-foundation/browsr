@@ -149,7 +149,7 @@ fn parse_gradient_stops(dom: &SlabDom, node: &NodeSlot) -> Vec<SvgGradientStop> 
             .filter(|v| v.is_finite())
             .unwrap_or(1.0)
             .clamp(0.0, 1.0);
-        let mut color = parse_svg_color(color_str).unwrap_or([0, 0, 0, 255]);
+        let mut color = parse_svg_color(color_str).unwrap_or([0, 0, 0, 0]);
         color[3] = (f32::from(color[3]) * opacity).round().clamp(0.0, 255.0) as u8;
         stops.push(SvgGradientStop { offset, color });
     }

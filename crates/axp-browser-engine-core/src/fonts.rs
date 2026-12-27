@@ -220,6 +220,11 @@ fn is_orlo_mono_candidate(candidate: &str) -> bool {
         || candidate.eq_ignore_ascii_case("ui-monospace")
         || candidate.eq_ignore_ascii_case("courier")
         || candidate.eq_ignore_ascii_case("courier new")
+        || candidate.eq_ignore_ascii_case("liberation mono")
+        || candidate.eq_ignore_ascii_case("dejavu sans mono")
+        || candidate.eq_ignore_ascii_case("consolas")
+        || candidate.eq_ignore_ascii_case("menlo")
+        || candidate.eq_ignore_ascii_case("monaco")
         || candidate.eq_ignore_ascii_case("orlo mono")
 }
 
@@ -228,6 +233,16 @@ fn is_orlo_sans_candidate(candidate: &str) -> bool {
         || candidate.eq_ignore_ascii_case("system-ui")
         || candidate.eq_ignore_ascii_case("ui-sans-serif")
         || candidate.eq_ignore_ascii_case("serif")
+        || candidate.eq_ignore_ascii_case("arial")
+        || candidate.eq_ignore_ascii_case("helvetica")
+        || candidate.eq_ignore_ascii_case("helvetica neue")
+        || candidate.eq_ignore_ascii_case("liberation sans")
+        || candidate.eq_ignore_ascii_case("dejavu sans")
+        || candidate.eq_ignore_ascii_case("times new roman")
+        || candidate.eq_ignore_ascii_case("times")
+        || candidate.eq_ignore_ascii_case("georgia")
+        || candidate.eq_ignore_ascii_case("liberation serif")
+        || candidate.eq_ignore_ascii_case("dejavu serif")
         || candidate.eq_ignore_ascii_case("orlo sans")
 }
 
@@ -334,6 +349,18 @@ mod tests {
         assert_eq!(
             resolve_bundled_orlo_font(Some("\"Orlo Mono\""), 600, true),
             ORLO_MONO_BOLD_ITALIC
+        );
+        assert_eq!(
+            resolve_bundled_orlo_font(Some("Arial, monospace"), 400, false),
+            ORLO_SANS_REGULAR
+        );
+        assert_eq!(
+            resolve_bundled_orlo_font(Some("'Times New Roman', monospace"), 400, false),
+            ORLO_SANS_REGULAR
+        );
+        assert_eq!(
+            resolve_bundled_orlo_font(Some("'Liberation Mono', sans-serif"), 400, false),
+            ORLO_MONO_REGULAR
         );
     }
 

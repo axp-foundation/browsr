@@ -4,7 +4,7 @@ use super::background_props::{
     BackgroundBox, BackgroundImage, BackgroundLayer, BackgroundPosition, BackgroundRepeat,
     BackgroundSize, BorderImageSpec,
 };
-use super::background_props_effects::{parse_clip_path, parse_filter};
+use super::background_props_effects::{parse_clip_path, parse_filter, parse_legacy_clip_rect};
 use super::background_props_parse::{
     assemble_background_layers, parse_background_box, parse_background_image,
     parse_background_position, parse_background_position_axis, parse_background_repeat,
@@ -286,6 +286,9 @@ fn apply_visual_effect_decl(
             } else {
                 style.has_clip_path = v != "none";
             }
+        }
+        "clip" => {
+            style.clip_rect = parse_legacy_clip_rect(v);
         }
         "filter" => {
             if let Some(filters) = parse_filter(raw_value) {

@@ -61,6 +61,7 @@ fn hash_paint_and_text_fields<H: Hasher>(s: &ComputedStyle, h: &mut H) {
     s.object_fit.hash_into(h);
     s.object_position.hash_into(h);
     s.clip_path.hash_into(h);
+    s.clip_rect.map(|r| r.map(|v| v.map(f32::to_bits))).hash(h);
     hash_filters(&s.filters, h);
     hash_filters(&s.backdrop_filters, h);
     s.mask_image.is_some().hash(h);
@@ -378,6 +379,8 @@ fn paint_and_text_fields_eq(a: &ComputedStyle, b: &ComputedStyle) -> bool {
         && a.object_fit == b.object_fit
         && a.object_position == b.object_position
         && a.clip_path == b.clip_path
+        && a.clip_rect.map(|r| r.map(|v| v.map(f32::to_bits)))
+            == b.clip_rect.map(|r| r.map(|v| v.map(f32::to_bits)))
         && a.filters == b.filters
         && a.backdrop_filters == b.backdrop_filters
         && a.mask_image == b.mask_image

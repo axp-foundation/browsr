@@ -95,6 +95,8 @@ pub struct ComputedStyle {
     pub object_position: ObjectPosition,
     /// Basic-shape CSS `clip-path`.
     pub clip_path: ClipPath,
+    /// Legacy CSS `clip: rect(top, right, bottom, left)` offsets in CSS pixels (`None` = `auto`).
+    pub clip_rect: Option<[Option<f32>; 4]>,
     /// Ordered CSS `filter` function list.
     pub filters: Vec<CssFilter>,
     /// Ordered CSS `backdrop-filter` function list.
@@ -351,6 +353,7 @@ impl Default for ComputedStyle {
             object_fit: ObjectFit::Fill,
             object_position: ObjectPosition::center(),
             clip_path: ClipPath::None,
+            clip_rect: None,
             filters: Vec::new(),
             backdrop_filters: Vec::new(),
             mask_image: None,

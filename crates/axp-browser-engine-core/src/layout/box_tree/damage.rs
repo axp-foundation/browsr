@@ -255,6 +255,7 @@ fn border_sides_paint_differ(a: &BorderSides, b: &BorderSides) -> bool {
 fn paint_effects_differ(old: &ComputedStyle, new: &ComputedStyle) -> bool {
     old.pointer_events_none != new.pointer_events_none
         || old.clip_path != new.clip_path
+        || old.clip_rect != new.clip_rect
         || old.has_clip_path != new.has_clip_path
         || old.filters != new.filters
         || old.has_filter != new.has_filter

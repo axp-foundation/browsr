@@ -1,6 +1,6 @@
 //! Common formatting-context interface, float exclusion space, and `LayoutTree` bridge.
 
-use crate::css::{ClearMode, ComputedStyle, Position, StyleMap, Visibility};
+use crate::css::{ClearMode, ComputedStyle, Overflow, Position, StyleMap, Visibility};
 use crate::dom::SlabDom;
 use crate::layout::tree::{
     BoxPaintEffects, HitLayer, InlineRun, LayoutBox, LayoutTree, Rect, Viewport,
@@ -311,6 +311,7 @@ pub fn fragment_to_layout_tree(
         parent_y: f32,
         parent_slot: Option<u32>,
         offset_parent: Option<u32>,
+        clip: Option<Rect>,
     }
 
     let mut boxes = Vec::with_capacity(tree.len());
@@ -321,6 +322,7 @@ pub fn fragment_to_layout_tree(
         parent_y: 0.0,
         parent_slot: None,
         offset_parent: None,
+        clip: None,
     }];
 
     while let Some(frame) = stack.pop() {
@@ -351,6 +353,14 @@ pub fn fragment_to_layout_tree(
         } else {
             offset_parent
         };
+        let child_clip = compute_overflow_clip(
+            node_style,
+            abs_x,
+            abs_y,
+            placed.fragment.width,
+            placed.fragment.height,
+            frame.clip,
+        );
         let mut my_slot = parent_slot;
         if let Some(slot_idx) = node.dom_slot
             && node.pseudo.is_none()
@@ -363,6 +373,7 @@ pub fn fragment_to_layout_tree(
                 abs_y,
                 parent_slot,
                 offset_parent,
+                frame.clip,
                 paint_order,
             )
         {
@@ -377,11 +388,51 @@ pub fn fragment_to_layout_tree(
                 parent_y: abs_y,
                 parent_slot: my_slot,
                 offset_parent: next_offset_parent,
+                clip: child_clip,
             });
         }
     }
 
     LayoutTree::new(viewport, boxes, dom.slot_capacity())
+}
+
+fn compute_overflow_clip(
+    style: &ComputedStyle,
+    abs_x: f32,
+    abs_y: f32,
+    width: f32,
+    height: f32,
+    parent_clip: Option<Rect>,
+) -> Option<Rect> {
+    let clips_x = style.overflow_x != Overflow::Visible;
+    let clips_y = style.overflow_y != Overflow::Visible;
+    if !clips_x && !clips_y {
+        return parent_clip;
+    }
+    let unbound = 1.0e9_f32;
+    let own = Rect {
+        x: if clips_x { abs_x } else { -unbound },
+        y: if clips_y { abs_y } else { -unbound },
+        width: if clips_x {
+            width.max(0.0)
+        } else {
+            2.0 * unbound
+        },
+        height: if clips_y {
+            height.max(0.0)
+        } else {
+            2.0 * unbound
+        },
+    };
+    match parent_clip {
+        Some(prev) => prev.intersect(&own).or(Some(Rect {
+            x: own.x,
+            y: own.y,
+            width: 0.0,
+            height: 0.0,
+        })),
+        None => Some(own),
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -394,6 +445,7 @@ fn build_layout_box(
     abs_y: f32,
     parent_slot: Option<u32>,
     offset_parent_slot: Option<u32>,
+    clip_rect: Option<Rect>,
     paint_order: u32,
 ) -> Option<LayoutBox> {
     let default_style = ComputedStyle::default();
@@ -414,7 +466,7 @@ fn build_layout_box(
             width: frag.width,
             height: frag.height,
         },
-        clip_rect: None,
+        clip_rect,
         layer: HitLayer::Normal,
         z_index: s.z_index.unwrap_or(0),
         paint_order,

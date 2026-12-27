@@ -13,7 +13,7 @@ use vello_cpu::{
     TargetInit,
 };
 
-use crate::css::{BorderSides, Color, ObjectFit, ObjectPosition, StyleMap, Transform2D};
+use crate::css::{BorderSides, Color, ObjectFit, ObjectPosition, Position, StyleMap, Transform2D};
 use crate::dom::{NodeKind, SlabDom};
 use crate::error::CoreEngineError;
 use crate::images::DecodedImageCache;
@@ -29,6 +29,7 @@ use super::image_paint::{
     paint_background_layers, paint_linear_gradient_ext,
 };
 use super::inline_paint::paint_inline_runs;
+use super::mask_paint::{effective_canvas_color, legacy_clip_bounds, paint_masked_box};
 use super::scaled::{SceneResources, checked_byte_len, checked_target_dims};
 use super::transform_paint::{
     box_transform_affine, pop_blend_or_isolation, pop_box_transform, push_blend_or_isolation,
@@ -321,18 +322,6 @@ fn document_canvas_background(dom: &SlabDom, styles: &StyleMap) -> Option<Color>
     body_bg
 }
 
-fn effective_canvas_color(style: &crate::css::ComputedStyle) -> Option<Color> {
-    if let Some(bg) = style.background
-        && bg.a > 0
-    {
-        return Some(bg);
-    }
-    style
-        .background_gradient
-        .as_ref()
-        .and_then(|g| g.stops.iter().find(|s| s.color.a > 0).map(|s| s.color))
-}
-
 #[allow(clippy::too_many_arguments)]
 fn paint_single_box(
     ctx: &mut RenderContext,
@@ -345,15 +334,54 @@ fn paint_single_box(
     resources: &SceneResources<'_, '_, '_>,
 ) {
     let style = resources.styles.and_then(|s| s.get(&b.slot_index));
+    let pushed_legacy_clip = if let Some(st) = style
+        && let Some(clip) = st.clip_rect
+        && matches!(st.position, Position::Absolute | Position::Fixed)
+    {
+        let Some(clipped) = legacy_clip_bounds(clip, rect, sx, sy) else {
+            return;
+        };
+        ctx.push_clip_rect(&clipped);
+        true
+    } else {
+        false
+    };
+    if let Some(st) = style
+        && let Some(ref mask) = st.mask_image
+        && mask.has_image()
+    {
+        let decoded_mask = resources.images.and_then(|cache| {
+            mask.images.iter().find_map(|img| {
+                img.resolved_url(1.0)
+                    .and_then(|u| cache.peek_resolved(resources.base_url, u))
+            })
+        });
+        if let Some(mask_img) = decoded_mask {
+            paint_masked_box(
+                ctx, b, st, &mask_img, box_origin, rect, sx, sy, scale_min, resources,
+            );
+        }
+        if pushed_legacy_clip {
+            ctx.pop_clip();
+        }
+        // When mask-image is set but cannot be loaded/decoded, paint nothing (never an unmasked solid box).
+        return;
+    }
     if let Some(st) = style
         && !st.filters.is_empty()
         && paint_filtered_box(ctx, b, st, box_origin, rect, sx, sy, scale_min, resources)
     {
+        if pushed_legacy_clip {
+            ctx.pop_clip();
+        }
         return;
     }
     paint_single_box_unfiltered(
         ctx, b, style, box_origin, rect, sx, sy, scale_min, resources,
     );
+    if pushed_legacy_clip {
+        ctx.pop_clip();
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -423,7 +451,7 @@ fn paint_filtered_box(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn paint_single_box_unfiltered(
+pub(super) fn paint_single_box_unfiltered(
     ctx: &mut RenderContext,
     b: &LayoutBox,
     style: Option<&crate::css::ComputedStyle>,
@@ -981,5 +1009,238 @@ mod tests {
                 &frame.rgba[idx..idx + 4]
             );
         }
+    }
+
+    #[test]
+    fn unknown_color_and_unloaded_mask_image_paint_transparent_not_black() {
+        let html = r#"<!doctype html><html><body style="margin:0;padding:0;background:#ffffff;">
+            <div id="bad-bg" style="position:absolute;left:10px;top:10px;width:40px;height:40px;background-color:not-a-color;"></div>
+            <span id="icon" style="position:absolute;left:60px;top:10px;width:32px;height:32px;background-color:#202124;mask-image:url('/missing-icon.svg');"></span>
+            <svg width="40" height="40" style="position:absolute;left:100px;top:10px;">
+                <defs>
+                    <linearGradient id="g"><stop offset="0%" stop-color="var(--missing)"/><stop offset="100%" stop-color="var(--missing)"/></linearGradient>
+                </defs>
+                <rect x="0" y="0" width="40" height="40" fill="url(#g)"/>
+            </svg>
+        </body></html>"#;
+        let dom = parse_html_chunked(html);
+        let styles = compute_styles(&dom);
+        let vp = Viewport {
+            width: 160.0,
+            height: 60.0,
+            scroll_x: 0.0,
+            scroll_y: 0.0,
+        };
+        let layout = compute_layout(&dom, &styles, vp);
+        let frame =
+            render_rgba_with_resources(&dom, &layout, &styles, &PaintContext::default(), 160, 60)
+                .expect("render transparent fallbacks");
+        let px = |x: u32, y: u32| {
+            let i = ((y * frame.width + x) * 4) as usize;
+            [
+                frame.rgba[i],
+                frame.rgba[i + 1],
+                frame.rgba[i + 2],
+                frame.rgba[i + 3],
+            ]
+        };
+        assert_eq!(
+            px(30, 30),
+            [255, 255, 255, 255],
+            "invalid background must be transparent"
+        );
+        assert_eq!(
+            px(76, 26),
+            [255, 255, 255, 255],
+            "unloaded mask-image must not paint solid box"
+        );
+        assert_eq!(
+            px(120, 30),
+            [255, 255, 255, 255],
+            "invalid SVG stop-color must be transparent"
+        );
+    }
+
+    #[test]
+    fn loaded_mask_image_applies_alpha_mask() {
+        let html = r#"<!doctype html><html><body style="margin:0;padding:0;background:#ffffff;">
+            <div style="position:absolute;left:0;top:0;width:40px;height:40px;background-color:#ff0000;mask-image:url('mask.svg');"></div>
+        </body></html>"#;
+        let dom = parse_html_chunked(html);
+        let styles = compute_styles(&dom);
+        let vp = Viewport {
+            width: 40.0,
+            height: 40.0,
+            scroll_x: 0.0,
+            scroll_y: 0.0,
+        };
+        let layout = compute_layout(&dom, &styles, vp);
+        let mut cache = DecodedImageCache::default();
+        let mask_svg = br##"<svg width="4" height="4"><rect x="0" y="0" width="2" height="4" fill="#000000"/></svg>"##;
+        cache
+            .insert_or_decode("mask.svg", mask_svg)
+            .expect("decode mask");
+        let ctx = PaintContext {
+            images: Some(&cache),
+            ..PaintContext::default()
+        };
+        let frame = render_rgba_with_resources(&dom, &layout, &styles, &ctx, 40, 40)
+            .expect("render masked box");
+        let px = |x: u32, y: u32| {
+            let i = ((y * frame.width + x) * 4) as usize;
+            [
+                frame.rgba[i],
+                frame.rgba[i + 1],
+                frame.rgba[i + 2],
+                frame.rgba[i + 3],
+            ]
+        };
+        assert_eq!(px(10, 20), [255, 0, 0, 255], "masked opaque half stays red");
+        assert_eq!(
+            px(30, 20),
+            [255, 255, 255, 255],
+            "masked transparent half shows white"
+        );
+    }
+
+    #[test]
+    fn overflow_hidden_and_legacy_clip_rect_clip_paint() {
+        let html = r#"<!doctype html><html><body style="margin:0;padding:0;background:#ffffff;">
+            <div style="position:relative;width:40px;height:40px;overflow:hidden;">
+                <div style="position:absolute;left:0;top:0;width:100px;height:40px;background-color:#0000ff;"></div>
+            </div>
+            <div style="position:absolute;left:0;top:60px;width:40px;height:40px;background-color:#ff0000;clip:rect(0, 0, 0, 0);"></div>
+        </body></html>"#;
+        let dom = parse_html_chunked(html);
+        let styles = compute_styles(&dom);
+        let vp = Viewport {
+            width: 120.0,
+            height: 120.0,
+            scroll_x: 0.0,
+            scroll_y: 0.0,
+        };
+        let layout = compute_layout(&dom, &styles, vp);
+        let frame =
+            render_rgba_with_resources(&dom, &layout, &styles, &PaintContext::default(), 120, 120)
+                .expect("render clipped boxes");
+        let px = |x: u32, y: u32| {
+            let i = ((y * frame.width + x) * 4) as usize;
+            [
+                frame.rgba[i],
+                frame.rgba[i + 1],
+                frame.rgba[i + 2],
+                frame.rgba[i + 3],
+            ]
+        };
+        assert_eq!(
+            px(20, 20),
+            [0, 0, 255, 255],
+            "child inside overflow:hidden paints"
+        );
+        assert_eq!(
+            px(70, 20),
+            [255, 255, 255, 255],
+            "child outside overflow:hidden clipped"
+        );
+        assert_eq!(
+            px(20, 80),
+            [255, 255, 255, 255],
+            "clip:rect(0,0,0,0) hides sr-only box"
+        );
+    }
+
+    #[test]
+    fn body_background_fills_full_viewport_when_html_transparent() {
+        let html = r#"<!doctype html><html><head><style>
+            html { background: transparent; }
+            body { margin: 0; width: 40px; height: 20px; background-color: #22aa55; }
+        </style></head><body></body></html>"#;
+        let dom = parse_html_chunked(html);
+        let styles = compute_styles(&dom);
+        let vp = Viewport {
+            width: 120.0,
+            height: 80.0,
+            scroll_x: 0.0,
+            scroll_y: 0.0,
+        };
+        let layout = compute_layout(&dom, &styles, vp);
+        let frame =
+            render_rgba_with_resources(&dom, &layout, &styles, &PaintContext::default(), 120, 80)
+                .expect("render body propagation");
+        let idx = ((75 * frame.width + 115) * 4) as usize;
+        assert_eq!(
+            &frame.rgba[idx..idx + 4],
+            &[0x22, 0xAA, 0x55, 0xFF],
+            "body background must fill entire viewport canvas"
+        );
+    }
+
+    #[test]
+    fn text_decoration_underline_and_object_fit_render() {
+        let html = r##"<!doctype html><html><body style="margin:0;padding:0;background:#ffffff;">
+            <a style="position:absolute;left:4px;top:4px;color:#0000ee;text-decoration:underline;font-size:16px;">Link</a>
+            <img src="wide.svg" style="position:absolute;left:0;top:40px;width:40px;height:40px;object-fit:contain;">
+            <img src="wide.svg" style="position:absolute;left:50px;top:40px;width:40px;height:40px;object-fit:cover;">
+        </body></html>"##;
+        let dom = parse_html_chunked(html);
+        let styles = compute_styles(&dom);
+        let vp = Viewport {
+            width: 100.0,
+            height: 90.0,
+            scroll_x: 0.0,
+            scroll_y: 0.0,
+        };
+        let layout = compute_layout(&dom, &styles, vp);
+        let mut cache = DecodedImageCache::default();
+        let wide_svg =
+            br##"<svg width="40" height="10"><rect width="40" height="10" fill="#22aa44"/></svg>"##;
+        cache
+            .insert_or_decode("wide.svg", wide_svg)
+            .expect("decode wide");
+        let font = crate::fonts::resolve_bundled_orlo_font(None, 400, false);
+        let ctx = PaintContext {
+            font_bytes: Some(font),
+            images: Some(&cache),
+            ..PaintContext::default()
+        };
+        let frame = render_rgba_with_resources(&dom, &layout, &styles, &ctx, 100, 90)
+            .expect("render underline and object-fit");
+        let px = |x: u32, y: u32| {
+            let i = ((y * frame.width + x) * 4) as usize;
+            [
+                frame.rgba[i],
+                frame.rgba[i + 1],
+                frame.rgba[i + 2],
+                frame.rgba[i + 3],
+            ]
+        };
+        // Contain leaves top edge white and paints green in the centered band.
+        assert_eq!(
+            px(20, 42),
+            [255, 255, 255, 255],
+            "object-fit:contain letterboxes top"
+        );
+        assert_eq!(
+            px(20, 60),
+            [0x22, 0xAA, 0x44, 0xFF],
+            "object-fit:contain paints center"
+        );
+        // Cover fills the entire 40x40 box including top edge.
+        assert_eq!(
+            px(70, 42),
+            [0x22, 0xAA, 0x44, 0xFF],
+            "object-fit:cover fills top edge"
+        );
+        // Blue underline ink must appear below the link text baseline.
+        let has_blue_ink = (18..28u32)
+            .flat_map(|y| (4..40u32).map(move |x| (x, y)))
+            .any(|(x, y)| {
+                let c = px(x, y);
+                c[2] > 180 && c[0] < 80
+            });
+        assert!(
+            has_blue_ink,
+            "expected blue text-decoration:underline pixels"
+        );
     }
 }

@@ -961,4 +961,38 @@ mod tests {
         assert_eq!(px(&buf, 90, 22, 22), [0, 255, 0, 255]);
         assert_eq!(px(&buf, 90, 45, 45), [255, 255, 255, 255]);
     }
+
+    #[test]
+    fn outer_box_shadow_does_not_fill_transparent_box_interior() {
+        let rect = KRect::new(20.0, 20.0, 60.0, 60.0);
+        for blur in [0.0_f32, 3.0_f32] {
+            let shadows = vec![BoxShadow {
+                inset: false,
+                offset_x: 2.0,
+                offset_y: 2.0,
+                blur,
+                spread: 0.0,
+                color: Color {
+                    r: 0x33,
+                    g: 0x33,
+                    b: 0x33,
+                    a: 255,
+                },
+            }];
+            let buf = render(90, 90, |ctx| {
+                // Intentionally do NOT paint white over `rect` so any leaked shadow fill shows up.
+                paint_outer_box_shadows(ctx, rect, BorderRadii::ZERO, &shadows, 1.0, 1.0);
+            });
+            assert_eq!(
+                px(&buf, 90, 40, 40),
+                [255, 255, 255, 255],
+                "outer box-shadow with blur={blur} must not paint inside box interior"
+            );
+            let outer = px(&buf, 90, 61, 40);
+            assert!(
+                outer[0] < 250,
+                "outer box-shadow with blur={blur} must paint outside right edge, got {outer:?}"
+            );
+        }
+    }
 }
