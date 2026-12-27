@@ -10,7 +10,7 @@ const MAX_COLOR_MIX_DEPTH: usize = 8;
 /// Supports 3/4/6/8-digit hex, legacy comma-separated and CSS Color 4 space/slash-separated
 /// `rgb()`/`rgba()` and `hsl()`/`hsla()`, `color(srgb|srgb-linear|display-p3 ...)`,
 /// `color-mix(in srgb|srgb-linear, ...)`, and standard named colors.
-pub(super) fn parse_color_with_current(value: &str, current: Option<Color>) -> Option<Color> {
+pub(crate) fn parse_color_with_current(value: &str, current: Option<Color>) -> Option<Color> {
     parse_color_with_depth(value, current, 0)
 }
 

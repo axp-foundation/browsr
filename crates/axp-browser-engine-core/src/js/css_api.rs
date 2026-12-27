@@ -2,6 +2,10 @@
 
 use ecmar::{EcmaResult, Handle, JsValue, Vm};
 
+use crate::css::{
+    LonghandKind, PropertySyntax, lookup_longhand, parse_selector_list_strict,
+    validate_syntax_value,
+};
 use crate::js::ecmar_rt::{alloc_object, arg, define_stateless_method, js_bool, js_str, set_prop};
 
 /// Install `window.CSS` (`supports`, `escape`) on `win`.
@@ -30,11 +34,11 @@ fn css_supports(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResult<JsV
 }
 
 fn supports_declaration(prop: &str, value: &str) -> bool {
-    if prop.is_empty() || value.is_empty() {
+    if prop.is_empty() || value.is_empty() || !is_balanced_css_value(value) {
         return false;
     }
     if prop.starts_with("--") {
-        return prop.len() > 2;
+        return prop.len() > 2 && is_valid_custom_prop_name(prop);
     }
     let lower = prop.to_ascii_lowercase();
     if !lower
@@ -43,25 +47,112 @@ fn supports_declaration(prop: &str, value: &str) -> bool {
     {
         return false;
     }
-    let val_lower = value.to_ascii_lowercase();
-    let trimmed = val_lower
-        .strip_suffix("!important")
-        .map(str::trim)
-        .unwrap_or(val_lower.as_str());
-    if trimmed.is_empty() || trimmed.contains(';') || trimmed.contains('{') || trimmed.contains('}')
-    {
+    let trimmed = strip_important(value);
+    let val_lower = trimmed.to_ascii_lowercase();
+    if trimmed.is_empty() || has_top_level_separator(trimmed) {
         return false;
     }
     if matches!(
-        trimmed,
+        val_lower.as_str(),
         "inherit" | "initial" | "unset" | "revert" | "revert-layer"
-    ) || trimmed.contains("var(")
+    ) || val_lower.contains("var(")
     {
-        return true;
+        return lookup_longhand(&lower).is_some()
+            || is_known_shorthand(&lower)
+            || is_core_longhand(&lower);
     }
-    match lower.as_str() {
+    if let Some(valid) = check_enumerated_property(&lower, &val_lower) {
+        return valid;
+    }
+    if let Some((_, def)) = lookup_longhand(&lower) {
+        return check_longhand_value(def.kind, trimmed);
+    }
+    is_known_shorthand(&lower) || is_core_longhand(&lower)
+}
+
+fn is_valid_custom_prop_name(name: &str) -> bool {
+    name.bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_') || b >= 0x80)
+}
+
+fn strip_important(value: &str) -> &str {
+    let trimmed = value.trim();
+    if trimmed.len() >= 10 {
+        let tail_start = trimmed.len() - 10;
+        if trimmed.is_char_boundary(tail_start)
+            && trimmed[tail_start..].eq_ignore_ascii_case("!important")
+        {
+            return trimmed[..tail_start].trim();
+        }
+    }
+    trimmed
+}
+
+fn has_top_level_separator(value: &str) -> bool {
+    let mut depth = 0usize;
+    let mut quote: Option<u8> = None;
+    let bytes = value.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = quote {
+            if b == b'\\' {
+                i += 2;
+                continue;
+            }
+            if b == q {
+                quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        match b {
+            b'"' | b'\'' => quote = Some(b),
+            b'(' | b'[' => depth += 1,
+            b')' | b']' => depth = depth.saturating_sub(1),
+            b';' | b'{' | b'}' if depth == 0 => return true,
+            _ => {}
+        }
+        i += 1;
+    }
+    false
+}
+
+fn is_balanced_css_value(value: &str) -> bool {
+    let mut stack = Vec::new();
+    let mut quote: Option<u8> = None;
+    let bytes = value.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = quote {
+            if b == b'\\' {
+                i += 2;
+                continue;
+            }
+            if b == q {
+                quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        match b {
+            b'"' | b'\'' => quote = Some(b),
+            b'(' => stack.push(b')'),
+            b'[' => stack.push(b']'),
+            b'{' => stack.push(b'}'),
+            b')' | b']' | b'}' if stack.pop() != Some(b) => return false,
+            _ => {}
+        }
+        i += 1;
+    }
+    quote.is_none() && stack.is_empty()
+}
+
+fn check_enumerated_property(lower: &str, val_lower: &str) -> Option<bool> {
+    let valid = match lower {
         "display" => matches!(
-            trimmed,
+            val_lower,
             "none"
                 | "block"
                 | "inline"
@@ -76,42 +167,100 @@ fn supports_declaration(prop: &str, value: &str) -> bool {
                 | "table-row"
                 | "table-cell"
                 | "list-item"
+                | "inline-table"
+                | "table-caption"
+                | "table-row-group"
+                | "table-header-group"
+                | "table-footer-group"
+                | "table-column"
+                | "table-column-group"
+                | "run-in"
+                | "subgrid"
         ),
         "position" => matches!(
-            trimmed,
+            val_lower,
             "static" | "relative" | "absolute" | "fixed" | "sticky"
         ),
-        "visibility" => matches!(trimmed, "visible" | "hidden" | "collapse"),
+        "visibility" => matches!(val_lower, "visible" | "hidden" | "collapse"),
         "overflow" | "overflow-x" | "overflow-y" => {
-            matches!(trimmed, "visible" | "hidden" | "scroll" | "auto" | "clip")
+            matches!(val_lower, "visible" | "hidden" | "scroll" | "auto" | "clip")
         }
-        "box-sizing" => matches!(trimmed, "content-box" | "border-box"),
-        "pointer-events" => matches!(trimmed, "auto" | "none" | "all"),
-        _ => is_known_css_property(&lower),
+        "box-sizing" => matches!(val_lower, "content-box" | "border-box"),
+        "pointer-events" => matches!(
+            val_lower,
+            "auto"
+                | "none"
+                | "all"
+                | "visiblepainted"
+                | "visiblefill"
+                | "visiblestroke"
+                | "visible"
+                | "painted"
+                | "fill"
+                | "stroke"
+        ),
+        "flex-direction" => matches!(
+            val_lower,
+            "row" | "column" | "row-reverse" | "column-reverse"
+        ),
+        "flex-wrap" => matches!(val_lower, "nowrap" | "wrap" | "wrap-reverse"),
+        _ => return None,
+    };
+    Some(valid)
+}
+
+fn check_longhand_value(kind: LonghandKind, value: &str) -> bool {
+    let lower = value.to_ascii_lowercase();
+    match kind {
+        LonghandKind::Color => {
+            matches!(lower.as_str(), "currentcolor" | "transparent")
+                || lower.starts_with("color-mix(")
+                || lower.starts_with("light-dark(")
+                || crate::css::parse_color_with_current(value, None).is_some()
+                || validate_syntax_value(PropertySyntax::Color, value)
+        }
+        LonghandKind::Length => {
+            lower.starts_with("calc(")
+                || lower.starts_with("min(")
+                || lower.starts_with("max(")
+                || lower.starts_with("clamp(")
+                || validate_syntax_value(PropertySyntax::Length, value)
+                || validate_syntax_value(PropertySyntax::Percentage, value)
+        }
+        LonghandKind::LengthOrAuto => {
+            lower == "auto"
+                || lower == "max-content"
+                || lower == "min-content"
+                || lower.starts_with("fit-content(")
+                || check_longhand_value(LonghandKind::Length, value)
+        }
+        LonghandKind::LengthOrNone => {
+            lower == "none"
+                || lower == "max-content"
+                || lower == "min-content"
+                || lower.starts_with("fit-content(")
+                || check_longhand_value(LonghandKind::Length, value)
+        }
+        LonghandKind::Number => {
+            lower.starts_with("calc(")
+                || validate_syntax_value(PropertySyntax::Number, value)
+                || validate_syntax_value(PropertySyntax::Percentage, value)
+        }
+        LonghandKind::Keyword | LonghandKind::Transform | LonghandKind::Raw => !value.is_empty(),
     }
 }
 
-fn is_known_css_property(lower: &str) -> bool {
+fn is_core_longhand(lower: &str) -> bool {
     matches!(
         lower,
-        "color"
-            | "background"
+        "display"
+            | "position"
+            | "visibility"
+            | "opacity"
+            | "z-index"
+            | "color"
             | "background-color"
             | "background-image"
-            | "background-size"
-            | "background-position"
-            | "border"
-            | "border-radius"
-            | "margin"
-            | "margin-top"
-            | "margin-right"
-            | "margin-bottom"
-            | "margin-left"
-            | "padding"
-            | "padding-top"
-            | "padding-right"
-            | "padding-bottom"
-            | "padding-left"
             | "width"
             | "height"
             | "min-width"
@@ -122,63 +271,99 @@ fn is_known_css_property(lower: &str) -> bool {
             | "right"
             | "bottom"
             | "left"
-            | "inset"
-            | "z-index"
-            | "opacity"
-            | "font"
+            | "margin-top"
+            | "margin-right"
+            | "margin-bottom"
+            | "margin-left"
+            | "padding-top"
+            | "padding-right"
+            | "padding-bottom"
+            | "padding-left"
+            | "border-width"
+            | "border-style"
+            | "border-color"
+            | "border-radius"
+            | "box-sizing"
             | "font-size"
             | "font-family"
             | "font-weight"
             | "font-style"
             | "line-height"
             | "text-align"
-            | "text-decoration"
             | "text-transform"
             | "white-space"
-            | "flex"
             | "flex-direction"
             | "flex-wrap"
             | "flex-grow"
             | "flex-shrink"
             | "flex-basis"
             | "align-items"
-            | "align-self"
-            | "align-content"
             | "justify-content"
-            | "justify-items"
-            | "justify-self"
             | "gap"
             | "row-gap"
             | "column-gap"
             | "grid-template-columns"
             | "grid-template-rows"
-            | "grid-column"
-            | "grid-row"
-            | "aspect-ratio"
-            | "transform"
-            | "transition"
-            | "animation"
-            | "box-shadow"
-            | "cursor"
-            | "user-select"
-            | "appearance"
-            | "object-fit"
-            | "object-position"
-            | "filter"
-            | "backdrop-filter"
-            | "clip-path"
-            | "will-change"
-            | "contain"
-            | "content-visibility"
-            | "scroll-behavior"
-            | "overscroll-behavior"
-            | "accent-color"
-            | "color-scheme"
-            | "outline"
-            | "outline-offset"
+            | "grid-auto-flow"
+            | "grid-auto-columns"
+            | "grid-auto-rows"
+            | "overflow-x"
+            | "overflow-y"
             | "vertical-align"
             | "float"
             | "clear"
+    )
+}
+
+fn is_known_shorthand(lower: &str) -> bool {
+    matches!(
+        lower,
+        "all"
+            | "animation"
+            | "background"
+            | "border"
+            | "border-top"
+            | "border-right"
+            | "border-bottom"
+            | "border-left"
+            | "border-width"
+            | "border-style"
+            | "border-color"
+            | "border-radius"
+            | "border-block"
+            | "border-inline"
+            | "column-rule"
+            | "columns"
+            | "container"
+            | "flex"
+            | "flex-flow"
+            | "font"
+            | "gap"
+            | "grid"
+            | "grid-area"
+            | "grid-column"
+            | "grid-row"
+            | "grid-template"
+            | "inset"
+            | "inset-block"
+            | "inset-inline"
+            | "list-style"
+            | "margin"
+            | "margin-block"
+            | "margin-inline"
+            | "outline"
+            | "overflow"
+            | "overscroll-behavior"
+            | "padding"
+            | "padding-block"
+            | "padding-inline"
+            | "place-content"
+            | "place-items"
+            | "place-self"
+            | "scroll-margin"
+            | "scroll-padding"
+            | "text-decoration"
+            | "transition"
     )
 }
 
@@ -209,6 +394,13 @@ fn eval_supports_condition(raw: &str) -> bool {
     let parts = split_top_level_logical(s, " or ");
     if parts.len() > 1 {
         return parts.into_iter().any(eval_supports_condition);
+    }
+    if let Some(rest) = s
+        .strip_prefix("selector(")
+        .or_else(|| s.strip_prefix("SELECTOR("))
+        && let Some(sel) = rest.strip_suffix(')')
+    {
+        return parse_selector_list_strict(sel.trim()).is_ok();
     }
     if let Some(inner) = s.strip_prefix('(').and_then(|v| v.strip_suffix(')')) {
         let trimmed = inner.trim();
@@ -294,7 +486,16 @@ mod tests {
     fn css_supports_handles_declarations_and_conditions() {
         assert!(supports_declaration("display", "grid"));
         assert!(!supports_declaration("display", "not-a-display"));
+        assert!(!supports_declaration("not-a-real-prop", "10px"));
+        assert!(supports_declaration("backdrop-filter", "blur(4px)"));
+        assert!(supports_declaration("color", "#fff"));
+        assert!(supports_declaration("color", "rebeccapurple"));
+        assert!(!supports_declaration("color", "not-a-color"));
+        assert!(supports_declaration("opacity", "0.5"));
+        assert!(!supports_declaration("opacity", "bogus"));
+        assert!(supports_declaration("width", "calc(100% - 20px)"));
         assert!(supports_declaration("--custom-prop", "123px"));
+        assert!(!supports_declaration("--bad", "calc(10px"));
         assert!(eval_supports_condition(
             "(display: flex) and (position: sticky)"
         ));
@@ -303,6 +504,8 @@ mod tests {
             "(display: bogus) or (display: grid)"
         ));
         assert!(!eval_supports_condition("(display: bogus)"));
+        assert!(eval_supports_condition("selector(:has(div))"));
+        assert!(!eval_supports_condition("selector(div > )"));
     }
 
     #[test]

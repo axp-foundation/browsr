@@ -43,10 +43,11 @@ pub use cascade::{
     compute_styles, compute_styles_with_cosmetic, compute_styles_with_media,
     compute_styles_with_state,
 };
+pub(crate) use color::parse_color_with_current;
 pub use custom_props::CustomPropScope;
 pub use incremental::recompute_styles_incremental;
 pub(crate) use incremental::recompute_styles_incremental_with_extra;
-pub use longhands::{LONGHAND_PROPERTIES, LonghandDef};
+pub use longhands::{LONGHAND_PROPERTIES, LonghandDef, LonghandKind, lookup_longhand};
 pub use presentation::{Cursor, Float, TextTransform, WhiteSpace};
 pub use property_registry::{
     PropertyRegistry, PropertySyntax, RegisteredProperty, validate_syntax_value,
