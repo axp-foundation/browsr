@@ -110,9 +110,11 @@ pub(super) async fn fetch_child_observations<A: EngineAdapter + 'static>(
     results.into_iter().map(|(_, obs)| obs).collect()
 }
 
-/// Fan out `find` across root and child frames concurrently with [`CHILD_FRAME_TIMEOUT`].
+/// Fan out `find` across root and child frames concurrently.
 ///
-/// Propagates non-timeout errors from `root_frame_id`; skips stalled or errored child frames.
+/// The root frame gets [`DEFAULT_CONFIRM_REVISION_TIMEOUT`] and each child [`CHILD_FRAME_TIMEOUT`].
+/// Propagates every error from `root_frame_id`, including a timeout, so a busy page never reads as
+/// an empty match list. Skips stalled or errored child frames.
 pub(super) async fn fetch_subtree_find_refs<A: EngineAdapter + 'static>(
     state: &Arc<BrowserServerState<A>>,
     root_frame_id: u64,
@@ -124,13 +126,16 @@ pub(super) async fn fetch_subtree_find_refs<A: EngineAdapter + 'static>(
     for (idx, frame_id) in frame_ids.into_iter().enumerate() {
         let state = Arc::clone(state);
         let query = query.clone();
+        let is_root = frame_id == root_frame_id;
+        let budget = if is_root {
+            DEFAULT_CONFIRM_REVISION_TIMEOUT
+        } else {
+            CHILD_FRAME_TIMEOUT
+        };
         set.spawn(async move {
-            let res = tokio::time::timeout(
-                CHILD_FRAME_TIMEOUT,
-                state.adapter().find(frame_id, &query, limit),
-            )
-            .await;
-            (idx, frame_id == root_frame_id, res)
+            let res =
+                tokio::time::timeout(budget, state.adapter().find(frame_id, &query, limit)).await;
+            (idx, is_root, res)
         });
     }
     let mut collected: Vec<(usize, Vec<WireNodeRef>)> = Vec::new();
@@ -141,6 +146,11 @@ pub(super) async fn fetch_subtree_find_refs<A: EngineAdapter + 'static>(
         match outcome {
             Ok(Ok(refs)) => collected.push((idx, refs)),
             Ok(Err(err)) if is_root => return Err(map_host_err(err)),
+            Err(_) if is_root => {
+                return Err(map_host_err(HostError::RendererUnresponsive {
+                    last_known_rev: 0,
+                }));
+            }
             Ok(Err(_)) | Err(_) => {}
         }
     }
@@ -276,4 +286,133 @@ pub(super) fn apply_head_tail_budget<T>(mut all: Vec<T>, cap: usize) -> (Vec<T>,
     all.truncate(head_count);
     all.extend(tail);
     (all, dropped)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::adapter::ActRequest;
+
+    struct StalledFindAdapter;
+
+    impl EngineAdapter for StalledFindAdapter {
+        async fn open_url(
+            &self,
+            _tab_id: u64,
+            _url: &str,
+        ) -> Result<crate::adapter::NavigatedState, HostError> {
+            Err(HostError::FaultInjected("unused".to_owned()))
+        }
+
+        async fn navigate(
+            &self,
+            _tab_id: u64,
+            _frame_id: u64,
+            _url: &str,
+        ) -> Result<crate::adapter::NavigatedState, HostError> {
+            Err(HostError::FaultInjected("unused".to_owned()))
+        }
+
+        async fn watermark(
+            &self,
+            frame_id: u64,
+        ) -> Result<crate::adapter::WatermarkState, HostError> {
+            Ok(crate::adapter::WatermarkState {
+                frame_id,
+                document_epoch: 1,
+                mutation_seq: 8,
+                cursor: 8,
+            })
+        }
+
+        async fn wait_settled(
+            &self,
+            frame_id: u64,
+            _quiet_window_ms: u64,
+            _max_wait_ms: u64,
+        ) -> Result<crate::adapter::SettledState, HostError> {
+            Ok(crate::adapter::SettledState {
+                frame_id,
+                document_epoch: 1,
+                mutation_seq: 8,
+                cursor: 8,
+                settled: true,
+            })
+        }
+
+        async fn observe(
+            &self,
+            frame_id: u64,
+            _since_cursor: Option<u64>,
+            _max_nodes: u32,
+        ) -> Result<WireObservation, HostError> {
+            Ok(WireObservation::Unchanged {
+                frame_id,
+                cursor: 8,
+                mutation_seq: 8,
+            })
+        }
+
+        async fn find(
+            &self,
+            _frame_id: u64,
+            _query: &str,
+            _limit: u32,
+        ) -> Result<Vec<axp_browser_ipc::WireNodeRef>, HostError> {
+            std::future::pending().await
+        }
+
+        async fn act(
+            &self,
+            _request: ActRequest,
+        ) -> Result<crate::adapter::ActionResult, HostError> {
+            Err(HostError::FaultInjected("unused".to_owned()))
+        }
+
+        async fn push_control_generation(&self, control_generation: u64) -> Result<u64, HostError> {
+            Ok(control_generation)
+        }
+
+        async fn capture(
+            &self,
+            _frame_id: u64,
+            _max_width: u32,
+            _max_height: u32,
+        ) -> Result<crate::adapter::CaptureResult, HostError> {
+            Err(HostError::FaultInjected("unused".to_owned()))
+        }
+
+        async fn send_input(
+            &self,
+            _frame_id: u64,
+            _event: axp_browser_ipc::WireInputEvent,
+        ) -> Result<crate::adapter::InputResult, HostError> {
+            Err(HostError::FaultInjected("unused".to_owned()))
+        }
+
+        async fn query_devtools(
+            &self,
+            _frame_id: u64,
+        ) -> Result<axp_browser_proto::DevToolsSnapshot, HostError> {
+            Ok(axp_browser_proto::DevToolsSnapshot::default())
+        }
+
+        async fn close(&self, _tab_id: u64) -> Result<(), HostError> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn stalled_root_find_reports_error_and_stalled_child_is_skipped() {
+        let state = Arc::new(BrowserServerState::new(Arc::new(StalledFindAdapter)).expect("state"));
+
+        let child_only = fetch_subtree_find_refs(&state, 1, vec![2], "Pay".to_owned(), 5)
+            .await
+            .expect("a stalled child frame is skipped");
+        assert!(child_only.is_empty());
+
+        fetch_subtree_find_refs(&state, 1, vec![1], "Pay".to_owned(), 5)
+            .await
+            .expect_err("a stalled root frame must not read as an empty match list");
+    }
 }

@@ -1794,7 +1794,7 @@ async fn consistent_observe_returns_renderer_unresponsive_on_timeout() -> TestRe
 
     use axp_browser_host::{DEFAULT_CONFIRM_REVISION_TIMEOUT, ObservationCache};
 
-    assert_eq!(DEFAULT_CONFIRM_REVISION_TIMEOUT, Duration::from_millis(50));
+    assert_eq!(DEFAULT_CONFIRM_REVISION_TIMEOUT, Duration::from_secs(2));
 
     let mut cache = ObservationCache::new().with_confirm_timeout(Duration::from_millis(20));
     cache.insert(

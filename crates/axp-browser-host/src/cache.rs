@@ -9,7 +9,7 @@ use crate::adapter::EngineAdapter;
 use crate::error::HostError;
 
 /// Default hard deadline for confirming a renderer revision on `Consistent`/`Settled` reads.
-pub const DEFAULT_CONFIRM_REVISION_TIMEOUT: Duration = Duration::from_millis(50);
+pub const DEFAULT_CONFIRM_REVISION_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Default quiet window in milliseconds for `ObserveConsistency::Settled`.
 pub const DEFAULT_SETTLE_QUIET_WINDOW_MS: u64 = 100;
