@@ -203,6 +203,8 @@ pub struct ComputedStyle {
     pub transform_origin: TransformOrigin,
     /// CSS `transform-style` (`flat` or `preserve-3d`).
     pub transform_style: TransformStyle,
+    /// CSS `perspective` distance in CSS px (`None` = `none`).
+    pub perspective: Option<f32>,
     /// CSS `backface-visibility` (`visible` or `hidden`).
     pub backface_visibility: BackfaceVisibility,
     /// CSS `mix-blend-mode` compositing mode.
@@ -362,6 +364,8 @@ impl ComputedStyle {
     pub const INTRINSIC_MAX_CONTENT: u32 = 2;
     /// Intrinsic sizing keyword code: `fit-content`.
     pub const INTRINSIC_FIT_CONTENT: u32 = 3;
+    /// Intrinsic sizing keyword code: `stretch` / `-webkit-fill-available`.
+    pub const INTRINSIC_STRETCH: u32 = 4;
 
     /// Return the intrinsic sizing keyword code packed at bit `shift`.
     #[must_use]
@@ -403,6 +407,9 @@ impl ComputedStyle {
             "min-content" => Self::INTRINSIC_MIN_CONTENT,
             "max-content" => Self::INTRINSIC_MAX_CONTENT,
             "fit-content" => Self::INTRINSIC_FIT_CONTENT,
+            "stretch" | "-webkit-fill-available" | "-moz-available" if stretch_bit.is_none() => {
+                Self::INTRINSIC_STRETCH
+            }
             _ => {
                 self.set_intrinsic_size_for(shift, Self::INTRINSIC_NONE);
                 return false;
@@ -541,6 +548,7 @@ impl Default for ComputedStyle {
             transform_ops: Vec::new(),
             transform_origin: TransformOrigin::default(),
             transform_style: TransformStyle::Flat,
+            perspective: None,
             backface_visibility: BackfaceVisibility::Visible,
             mix_blend_mode: MixBlendMode::Normal,
             isolation: Isolation::Auto,

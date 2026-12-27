@@ -40,6 +40,7 @@ mod keyframes_interp_ext;
 mod keyframes_interp_matrix;
 mod list_style_symbols;
 mod nesting;
+pub(crate) use nesting::{canonicalize_nested_selector, is_valid_nested_style_selector};
 mod parser;
 mod parser_edges;
 mod parser_props;
@@ -106,7 +107,7 @@ pub use border_props::{
     BorderRadii, BorderSide, BorderSideKey, BorderSideStyle, BorderSides, BoxShadow, CornerRadius,
     Outline, OutlineStyle,
 };
-pub(crate) use calc_size::canonicalize_calc_size;
+pub(crate) use calc_size::{calc_size_basis, canonicalize_calc_size, eval_calc_size};
 #[cfg(test)]
 pub(crate) use cascade::compute_styles_with_media_and_extra;
 pub use cascade::{
@@ -160,7 +161,8 @@ pub(crate) use selector::{
 };
 pub use selectors_ext::{AnPlusB, NthExpr, parse_an_plus_b, parse_lang_ranges};
 pub(crate) use shorthand_expand::{
-    expand_animation_shorthand, expand_background_shorthand, expand_flex_shorthand,
+    expand_animation_shorthand, expand_background_shorthand, expand_column_rule_shorthand,
+    expand_flex_shorthand,
 };
 pub use single_style::{CompiledStylesheet, compute_single_element_style};
 pub use style_map::StyleMap;
@@ -174,8 +176,8 @@ pub use text_props::{
     VerticalAlign, apply_text_transform, chrome_normal_line_height,
 };
 pub use transform_props::{
-    Isolation, MixBlendMode, TransformOp, TransformOrigin, compose_affine, format_transform_matrix,
-    format_transform_origin,
+    Isolation, MixBlendMode, TransformOp, TransformOrigin, TransformStyle, compose_affine,
+    compose_matrix3d_with_origin, format_transform_matrix, format_transform_origin,
 };
 pub use transitions::{
     AnimationDirection, AnimationIterationCount, AnimationPlayState, StepPosition, TimingFunction,

@@ -481,6 +481,7 @@ pub(super) fn apply_declaration_normalized(
         | "transform"
         | "transform-origin"
         | "transform-style"
+        | "perspective"
         | "backface-visibility"
         | "scroll-behavior" => {
             apply_transform_and_compositing_decl(style, property, v, &flags.lengths);
@@ -560,6 +561,13 @@ fn apply_transform_and_compositing_decl(
         "transform-style" => {
             if let Some(ts) = TransformStyle::parse(v) {
                 style.transform_style = ts;
+            }
+        }
+        "perspective" => {
+            if v.eq_ignore_ascii_case("none") {
+                style.perspective = None;
+            } else if let Some(px) = parse_px_length(v, ctx).filter(|p| p.is_finite() && *p > 0.0) {
+                style.perspective = Some(px);
             }
         }
         "backface-visibility" => {

@@ -126,6 +126,7 @@ fn hash_paint_and_text_fields<H: Hasher>(s: &ComputedStyle, h: &mut H) {
     hash_transform_ops(&s.transform_ops, h);
     s.transform_origin.hash_into(h);
     s.transform_style.hash_into(h);
+    s.perspective.map(f32::to_bits).hash(h);
     s.backface_visibility.hash_into(h);
     s.mix_blend_mode.hash_into(h);
     s.isolation.hash_into(h);
@@ -455,6 +456,7 @@ fn paint_and_text_fields_eq(a: &ComputedStyle, b: &ComputedStyle) -> bool {
         && transform_ops_eq_bits(&a.transform_ops, &b.transform_ops)
         && a.transform_origin.eq_bits(&b.transform_origin)
         && a.transform_style == b.transform_style
+        && a.perspective.map(f32::to_bits) == b.perspective.map(f32::to_bits)
         && a.backface_visibility == b.backface_visibility
         && a.mix_blend_mode == b.mix_blend_mode
         && a.isolation == b.isolation

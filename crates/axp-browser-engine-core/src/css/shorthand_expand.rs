@@ -1,12 +1,51 @@
 //! Expansion of `flex` and `background` shorthands into canonical CSS longhands.
 
+use super::border_props::{BorderSideStyle, parse_border_width};
 use super::color::parse_color_base;
 use super::flex_grid::split_top_level_whitespace;
 use super::keyframes::{AnimationFillMode, parse_time_ms, unquote_ident};
 use super::transitions::{
     AnimationDirection, AnimationIterationCount, AnimationPlayState, TimingFunction,
 };
+use super::units::{LengthContext, parse_px_length};
 use super::values::split_top_level_commas;
+
+/// Expand a `column-rule` shorthand value into `(column-rule-width, column-rule-style, column-rule-color)`.
+#[must_use]
+pub(crate) fn expand_column_rule_shorthand(value: &str) -> Option<Vec<(&'static str, String)>> {
+    let tokens = split_top_level_whitespace(value.trim());
+    if tokens.is_empty() || tokens.len() > 3 {
+        return None;
+    }
+    let ctx = LengthContext::default();
+    let pl = |s: &str| parse_px_length(s, &ctx);
+    let mut width = "medium".to_owned();
+    let mut style = "none".to_owned();
+    let mut color = "currentcolor".to_owned();
+    let (mut saw_w, mut saw_s, mut saw_c) = (false, false, false);
+    for tok in tokens {
+        if !saw_s && BorderSideStyle::parse(tok).is_some() {
+            style = tok.to_ascii_lowercase();
+            saw_s = true;
+        } else if !saw_w && parse_border_width(tok, &pl).is_some() {
+            width = tok.to_ascii_lowercase();
+            saw_w = true;
+        } else if !saw_c && tok.eq_ignore_ascii_case("currentcolor") {
+            color = "currentcolor".to_owned();
+            saw_c = true;
+        } else if !saw_c && parse_color_base(tok, None).is_some() {
+            color = tok.to_ascii_lowercase();
+            saw_c = true;
+        } else {
+            return None;
+        }
+    }
+    Some(vec![
+        ("column-rule-width", width),
+        ("column-rule-style", style),
+        ("column-rule-color", color),
+    ])
+}
 
 /// Expand a `flex` shorthand value into `(flex-grow, flex-shrink, flex-basis)`.
 #[must_use]
@@ -837,5 +876,34 @@ mod tests {
         assert_eq!(get("background-origin"), Some("padding-box"));
         assert_eq!(get("background-clip"), Some("border-box"));
         assert_eq!(get("background-color"), Some("purple"));
+    }
+
+    #[test]
+    fn expands_column_rule_shorthand_cases() {
+        assert_eq!(
+            expand_column_rule_shorthand("medium dotted green"),
+            Some(map_of(vec![
+                ("column-rule-width", "medium".into()),
+                ("column-rule-style", "dotted".into()),
+                ("column-rule-color", "green".into()),
+            ]))
+        );
+        assert_eq!(
+            expand_column_rule_shorthand("100px"),
+            Some(map_of(vec![
+                ("column-rule-width", "100px".into()),
+                ("column-rule-style", "none".into()),
+                ("column-rule-color", "currentcolor".into()),
+            ]))
+        );
+        assert_eq!(
+            expand_column_rule_shorthand("blue"),
+            Some(map_of(vec![
+                ("column-rule-width", "medium".into()),
+                ("column-rule-style", "none".into()),
+                ("column-rule-color", "blue".into()),
+            ]))
+        );
+        assert_eq!(expand_column_rule_shorthand("10px 20px"), None);
     }
 }

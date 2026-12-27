@@ -69,6 +69,116 @@ enum CsExpr {
     Call(String, Vec<CsExpr>),
 }
 
+/// Extract the basis argument from a CSS `calc-size(<basis>, <expr>)` value.
+pub(crate) fn calc_size_basis(raw: &str) -> Option<&str> {
+    let trimmed = raw.trim();
+    if !trimmed
+        .get(..10)
+        .is_some_and(|p| p.eq_ignore_ascii_case("calc-size("))
+    {
+        return None;
+    }
+    let inner = trimmed[10..].strip_suffix(')')?;
+    let args = split_top_level_comma(inner);
+    (args.len() == 2).then_some(args[0])
+}
+
+/// Evaluate a CSS `calc-size(<basis>, <expr>)` expression in pixels against `basis_px`.
+///
+/// For keyword bases (`auto`, `min-content`, `max-content`, `fit-content`, `stretch`, `any`),
+/// `size` resolves to `basis_px`. Nested `calc-size()` bases evaluate recursively.
+/// Returns `None` if `raw` is invalid or depends on an unresolved percentage.
+pub(crate) fn eval_calc_size(
+    raw: &str,
+    basis_px: f64,
+    font_px: f64,
+    root_font_px: f64,
+) -> Option<f64> {
+    let trimmed = raw.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    let inner = lower
+        .strip_prefix("calc-size(")
+        .and_then(|s| s.strip_suffix(')'))?;
+    let args = split_top_level_comma(inner);
+    if args.len() != 2 {
+        return None;
+    }
+    let size_px = eval_cs_basis(args[0], basis_px, font_px, root_font_px)?;
+    let expr = parse_cs_expr(args[1], font_px, root_font_px)?;
+    let result = eval_cs_expr(&expr, size_px)?;
+    result.is_finite().then_some(result)
+}
+
+fn eval_cs_basis(raw: &str, basis_px: f64, font_px: f64, root_font_px: f64) -> Option<f64> {
+    let t = raw.trim();
+    if t.starts_with("calc-size(") {
+        return eval_calc_size(t, basis_px, font_px, root_font_px);
+    }
+    if matches!(
+        t,
+        "auto" | "min-content" | "max-content" | "fit-content" | "stretch" | "any"
+    ) {
+        return basis_px.is_finite().then_some(basis_px);
+    }
+    let expr = parse_cs_atom_len(t, font_px, root_font_px)?;
+    eval_cs_expr(&expr, basis_px)
+}
+
+fn eval_cs_expr(expr: &CsExpr, size_px: f64) -> Option<f64> {
+    let val = match expr {
+        CsExpr::Num(n) | CsExpr::Px(n) => *n,
+        CsExpr::Pct(_) => return None,
+        CsExpr::Size => size_px,
+        CsExpr::Add(terms) => {
+            let mut sum = 0.0;
+            for term in terms {
+                sum += eval_cs_expr(term, size_px)?;
+            }
+            sum
+        }
+        CsExpr::Mul(items) => {
+            let mut prod = 1.0;
+            for item in items {
+                prod *= eval_cs_expr(item, size_px)?;
+            }
+            prod
+        }
+        CsExpr::Scaled { factor, inner } => factor * eval_cs_expr(inner, size_px)?,
+        CsExpr::Div(a, b) => {
+            let denom = eval_cs_expr(b, size_px)?;
+            if denom == 0.0 {
+                return None;
+            }
+            eval_cs_expr(a, size_px)? / denom
+        }
+        CsExpr::Call(name, args) => match name.as_str() {
+            "calc" if args.len() == 1 => eval_cs_expr(&args[0], size_px)?,
+            "min" if !args.is_empty() => {
+                let mut m = f64::INFINITY;
+                for arg in args {
+                    m = m.min(eval_cs_expr(arg, size_px)?);
+                }
+                m
+            }
+            "max" if !args.is_empty() => {
+                let mut m = f64::NEG_INFINITY;
+                for arg in args {
+                    m = m.max(eval_cs_expr(arg, size_px)?);
+                }
+                m
+            }
+            "clamp" if args.len() == 3 => {
+                let lo = eval_cs_expr(&args[0], size_px)?;
+                let mid = eval_cs_expr(&args[1], size_px)?;
+                let hi = eval_cs_expr(&args[2], size_px)?;
+                mid.min(hi).max(lo)
+            }
+            _ => return None,
+        },
+    };
+    val.is_finite().then_some(val)
+}
+
 /// Parse and canonicalize a CSS `calc-size(<basis>, <expr>)` value.
 ///
 /// Returns `None` if `raw` is not a valid `calc-size()` expression.
@@ -128,7 +238,7 @@ fn canonicalize_cs_basis(raw: &str, font_px: f64, root_font_px: f64) -> Option<S
     }
     if matches!(
         t,
-        "auto" | "min-content" | "max-content" | "fit-content" | "any"
+        "auto" | "min-content" | "max-content" | "fit-content" | "stretch" | "any"
     ) {
         return Some(t.to_owned());
     }
@@ -373,5 +483,36 @@ fn fmt_cs_expr(expr: &CsExpr, in_add: bool) -> String {
                 .join(" + ");
             if in_add { format!("({s})") } else { s }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn calc_size_basis_and_eval_resolve_linear_interpolation() {
+        assert_eq!(
+            calc_size_basis("calc-size(max-content, 7.5px + size * 0.7)"),
+            Some("max-content")
+        );
+        let approx = |raw: &str, basis: f64, expected: f64| {
+            let got = eval_calc_size(raw, basis, 16.0, 16.0).expect("eval");
+            assert!(
+                (got - expected).abs() < 1e-4,
+                "{raw}: got {got}, want {expected}"
+            );
+        };
+        approx("calc-size(max-content, -7.5px + size * 1.3)", 75.0, 90.0);
+        approx("calc-size(max-content, 0px + size * 1)", 75.0, 75.0);
+        approx("calc-size(max-content, 7.5px + size * 0.7)", 75.0, 60.0);
+        approx("calc-size(max-content, 15px + size * 0.4)", 75.0, 45.0);
+        approx("calc-size(max-content, 25px + size * 0)", 75.0, 25.0);
+        approx("calc-size(max-content, 37.5px + size * -0.5)", 75.0, 0.0);
+        approx("calc-size(max-content, -30px + size * 1.3)", 125.0, 132.5);
+        approx("calc-size(max-content, 30px + size * 0.7)", 125.0, 117.5);
+        approx("calc-size(max-content, 60px + size * 0.4)", 125.0, 110.0);
+        approx("calc-size(max-content, 150px + size * -0.5)", 125.0, 87.5);
+        approx("calc-size(100px, size * 0.5 + 10px)", 999.0, 60.0);
     }
 }

@@ -313,6 +313,71 @@ pub(super) fn resolve_nested_scope_prelude(parent_sel: &str, scope_prelude: &str
     }
 }
 
+/// Return `false` when a nested style rule selector contains invalid CSS Nesting syntax
+/// (such as `&div` where a type selector immediately follows `&`).
+#[must_use]
+pub(crate) fn is_valid_nested_style_selector(selector: &str) -> bool {
+    let trimmed = selector.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let mut chars = trimmed.chars().peekable();
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    while let Some(ch) = chars.next() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if let Some(q) = quote {
+            if ch == '\\' {
+                escaped = true;
+            } else if ch == q {
+                quote = None;
+            }
+            continue;
+        }
+        match ch {
+            '"' | '\'' => quote = Some(ch),
+            '&' => {
+                if let Some(&next) = chars.peek()
+                    && (next.is_ascii_alphabetic() || next == '_' || (!next.is_ascii()))
+                {
+                    return false;
+                }
+            }
+            _ => {}
+        }
+    }
+    true
+}
+
+/// Canonicalize a nested selector list for CSSOM `selectorText` inside a style rule.
+///
+/// Prepends `& ` to each comma-separated relative selector that either starts with a
+/// combinator (`>`, `+`, `~`) or contains no unquoted `&`.
+#[must_use]
+pub(crate) fn canonicalize_nested_selector(nested: &str) -> String {
+    let mut parts = Vec::new();
+    for raw in super::values::split_top_level_commas(nested) {
+        let part = raw.trim();
+        if part.is_empty() {
+            continue;
+        }
+        let starts_combinator = part
+            .chars()
+            .next()
+            .is_some_and(|c| matches!(c, '>' | '+' | '~'));
+        let (_, has_amp) = replace_ampersand_outside_quotes(part, "&");
+        if starts_combinator || !has_amp {
+            parts.push(format!("& {part}"));
+        } else {
+            parts.push(part.to_owned());
+        }
+    }
+    parts.join(", ")
+}
+
 /// Rewrite a nested at-rule prelude and body against its enclosing style rule selector.
 pub(super) fn rewrite_nested_at_rule(
     parent_sel: &str,
@@ -391,5 +456,39 @@ mod tests {
             resolve_nested_scope_prelude(".a", "to (.c)"),
             "(.a) to (.c)"
         );
+    }
+
+    #[test]
+    fn canonicalizes_and_validates_nested_selectors() {
+        assert_eq!(canonicalize_nested_selector("> .bar"), "& > .bar");
+        assert_eq!(canonicalize_nested_selector("> & .bar"), "& > & .bar");
+        assert_eq!(canonicalize_nested_selector("+ .bar &"), "& + .bar &");
+        assert_eq!(
+            canonicalize_nested_selector("+ .bar, .foo, > .baz"),
+            "& + .bar, & .foo, & > .baz"
+        );
+        assert_eq!(canonicalize_nested_selector(".foo"), "& .foo");
+        assert_eq!(
+            canonicalize_nested_selector(".foo, .foo &"),
+            "& .foo, .foo &"
+        );
+        assert_eq!(canonicalize_nested_selector(".foo, .bar"), "& .foo, & .bar");
+        assert_eq!(
+            canonicalize_nested_selector(":is(.bar, .baz)"),
+            "& :is(.bar, .baz)"
+        );
+        assert_eq!(
+            canonicalize_nested_selector(":is(.bar, &.baz)"),
+            ":is(.bar, &.baz)"
+        );
+        assert_eq!(canonicalize_nested_selector("div&"), "div&");
+        assert_eq!(canonicalize_nested_selector("&&"), "&&");
+        assert!(!is_valid_nested_style_selector("&div"));
+        assert!(is_valid_nested_style_selector("div&"));
+        assert!(is_valid_nested_style_selector("&.class"));
+        assert!(is_valid_nested_style_selector("&#id"));
+        assert!(is_valid_nested_style_selector("&:hover"));
+        assert!(is_valid_nested_style_selector("&[attr]"));
+        assert!(is_valid_nested_style_selector("&&"));
     }
 }
