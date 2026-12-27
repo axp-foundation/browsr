@@ -763,6 +763,13 @@ pub(crate) fn element_remove(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> E
             parent_connected,
             handle.slot,
         );
+        if parent_connected {
+            crate::js::dom_bridge_install::sync_window_named_for_slots(
+                vm,
+                handle.doc_id,
+                &[handle.slot],
+            );
+        }
         if has_active_child_list_observer(vm) {
             record_child_list_mutation(vm, parent, Vec::new(), vec![handle]);
         }

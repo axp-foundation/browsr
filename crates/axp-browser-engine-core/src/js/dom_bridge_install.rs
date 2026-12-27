@@ -402,6 +402,9 @@ fn collect_named_matches(dom: &SlabDom, doc_id: Option<u32>, key: &str) -> Vec<E
                 doc_id,
             });
         }
+        if matches!(&slot.kind, NodeKind::Element { tag } if tag.eq_ignore_ascii_case("template")) {
+            continue;
+        }
         stack.extend(slot.children.iter().rev().copied());
     }
     out
@@ -424,7 +427,7 @@ fn collect_all_named_elements(
             continue;
         };
         visited = visited.saturating_add(1);
-        if let NodeKind::Element { tag } = &slot.kind {
+        let is_template = if let NodeKind::Element { tag } = &slot.kind {
             let handle = ElementHandle {
                 slot: idx,
                 generation: slot.generation,
@@ -440,6 +443,12 @@ fn collect_all_named_elements(
             {
                 push_named_handle(&mut map, &mut order, name, handle);
             }
+            tag.eq_ignore_ascii_case("template")
+        } else {
+            false
+        };
+        if is_template {
+            continue;
         }
         stack.extend(slot.children.iter().rev().copied());
     }
@@ -507,6 +516,11 @@ pub(crate) fn has_window_named_access(vm: &Vm, key: &str) -> EcmaResult<bool> {
     })
 }
 
+struct InstalledWindowNamedGlobals {
+    window_obj: Handle,
+    entries: HashMap<String, Handle>,
+}
+
 fn install_window_named_globals(vm: &mut Vm, window_obj: Handle) -> EcmaResult<()> {
     let entries = with_bridge(vm, |state| {
         let doc_id = state.active_doc;
@@ -514,6 +528,7 @@ fn install_window_named_globals(vm: &mut Vm, window_obj: Handle) -> EcmaResult<(
             .dom_for(doc_id)
             .map_or_else(Vec::new, |dom| collect_all_named_elements(dom, doc_id))
     })?;
+    let mut installed = HashMap::new();
     for (name, handles) in entries {
         if name.starts_with("__axp_") || vm.get_global(&name).is_some() {
             continue;
@@ -526,11 +541,136 @@ fn install_window_named_globals(vm: &mut Vm, window_obj: Handle) -> EcmaResult<(
             continue;
         }
         let val = wrap_named_matches(vm, handles)?;
-        if !val.is_undefined() {
-            vm.set_global(name, val);
+        if let Some(h) = val.as_handle() {
+            vm.set_global(name.clone(), val);
+            installed.insert(name, h);
         }
     }
+    set_vm_data(
+        vm,
+        InstalledWindowNamedGlobals {
+            window_obj,
+            entries: installed,
+        },
+    );
     Ok(())
+}
+
+fn collect_subtree_window_names(dom: &SlabDom, roots: &[u32]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut stack: Vec<u32> = roots.iter().rev().copied().collect();
+    let max_visits = dom.len().max(65_536);
+    let mut visited = 0usize;
+    while let Some(idx) = stack.pop() {
+        if visited >= max_visits {
+            break;
+        }
+        let Some(slot) = dom.get(idx) else {
+            continue;
+        };
+        visited = visited.saturating_add(1);
+        let is_template = if let NodeKind::Element { tag } = &slot.kind {
+            if let Some(id) = slot.attr("id").filter(|s| !s.is_empty())
+                && !id.starts_with("__axp_")
+                && !out.iter().any(|k| k == id)
+            {
+                out.push(id.to_owned());
+            }
+            if is_named_element_tag(tag)
+                && let Some(name) = slot.attr("name").filter(|s| !s.is_empty())
+                && !name.starts_with("__axp_")
+                && !out.iter().any(|k| k == name)
+            {
+                out.push(name.to_owned());
+            }
+            tag.eq_ignore_ascii_case("template")
+        } else {
+            false
+        };
+        if is_template {
+            continue;
+        }
+        stack.extend(slot.children.iter().rev().copied());
+    }
+    out
+}
+
+/// Synchronize bare-identifier `window[id]` / `window[name]` globals for elements in `root_slots`.
+pub(crate) fn sync_window_named_for_slots(vm: &mut Vm, doc_id: Option<u32>, root_slots: &[u32]) {
+    if root_slots.is_empty() {
+        return;
+    }
+    let Some(window_obj) =
+        crate::js::ecmar_rt::get_vm_data::<InstalledWindowNamedGlobals>(vm).map(|g| g.window_obj)
+    else {
+        return;
+    };
+    let Ok(resolved) = with_bridge(vm, |state| {
+        if doc_id != state.active_doc {
+            return Vec::new();
+        }
+        let Some(dom) = state.dom_for(doc_id) else {
+            return Vec::new();
+        };
+        let keys = collect_subtree_window_names(dom, root_slots);
+        keys.into_iter()
+            .map(|k| {
+                let matches = collect_named_matches(dom, doc_id, &k);
+                (k, matches)
+            })
+            .collect::<Vec<_>>()
+    }) else {
+        return;
+    };
+    for (key, matches) in resolved {
+        sync_single_window_named_key(vm, window_obj, key, matches);
+    }
+}
+
+fn sync_single_window_named_key(
+    vm: &mut Vm,
+    window_obj: Handle,
+    key: String,
+    matches: Vec<ElementHandle>,
+) {
+    let installed_handle = crate::js::ecmar_rt::get_vm_data::<InstalledWindowNamedGlobals>(vm)
+        .and_then(|g| g.entries.get(&key).copied());
+    if let Some(existing) = vm.get_global(&key)
+        && installed_handle.is_none_or(|h| existing.as_handle() != Some(h))
+    {
+        if let Some(g) = crate::js::ecmar_rt::get_vm_data_mut::<InstalledWindowNamedGlobals>(vm) {
+            g.entries.remove(&key);
+        }
+        return;
+    }
+    if vm
+        .heap
+        .get_property_descriptor(window_obj, &key, &vm.shapes)
+        .is_some()
+    {
+        if let Some(g) = crate::js::ecmar_rt::get_vm_data_mut::<InstalledWindowNamedGlobals>(vm) {
+            g.entries.remove(&key);
+        }
+        return;
+    }
+    if matches.is_empty() {
+        if installed_handle.is_some() {
+            vm.remove_global(&key);
+            if let Some(g) = crate::js::ecmar_rt::get_vm_data_mut::<InstalledWindowNamedGlobals>(vm)
+            {
+                g.entries.remove(&key);
+            }
+        }
+        return;
+    }
+    if let Ok(val) = wrap_named_matches(vm, matches)
+        && let Some(h) = val.as_handle()
+    {
+        vm.set_global(key.clone(), val);
+        if let Some(g) = crate::js::ecmar_rt::get_vm_data_mut::<InstalledWindowNamedGlobals>(vm) {
+            g.entries.insert(key, h);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -725,5 +865,38 @@ mod tests {
             )
             .expect("eval reentrant window proxy");
         assert_eq!(logs.console_logs, vec!["42 98 true"]);
+    }
+
+    #[test]
+    fn template_clone_named_access_updates_and_cleans_up() {
+        let mut dom = parse_html_chunked(
+            r#"<!doctype html><body>
+                <main id="main"></main>
+                <template id="t1"><div id="first" data-v="one"></div></template>
+                <template id="t2"><div id="first" data-v="two"></div></template>
+            </body>"#,
+        );
+        let mut realm = FrameJsRealm::new(1);
+        let cache = FetchCacheMap::default();
+        let logs = realm
+            .eval_script(
+                &mut dom,
+                r#"
+                var before = typeof first;
+                main.append(t1.content.cloneNode(true));
+                var v1 = first.getAttribute("data-v");
+                main.replaceChildren();
+                var mid = typeof first;
+                main.append(t2.content.cloneNode(true));
+                var v2 = first.getAttribute("data-v");
+                console.log(before, v1, mid, v2);
+                "#,
+                JsLimits::default(),
+                Some("https://example.test/"),
+                None,
+                &cache,
+            )
+            .expect("eval template named access");
+        assert_eq!(logs.console_logs, vec!["undefined one undefined two"]);
     }
 }

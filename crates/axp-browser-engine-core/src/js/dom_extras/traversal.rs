@@ -557,9 +557,12 @@ pub(crate) fn el_replace_children(
             }
         }
         st.dom_mutated = true;
-        (parent.doc_id, Some((parent_connected, dropped, iframes)))
+        (
+            parent.doc_id,
+            Some((parent_connected, dropped, kept_slots, iframes)),
+        )
     })?;
-    let Some((parent_connected, dropped, removed_iframes)) = removed_iframes else {
+    let Some((parent_connected, dropped, kept_slots, removed_iframes)) = removed_iframes else {
         return Err(dom_exception(
             "HierarchyRequestError",
             "invalid child node in replaceChildren",
@@ -576,6 +579,11 @@ pub(crate) fn el_replace_children(
             parent_connected,
             &dropped,
         );
+    }
+    if parent_connected && (!dropped.is_empty() || !kept_slots.is_empty()) {
+        let mut affected = dropped;
+        affected.extend(kept_slots);
+        crate::js::dom_bridge_install::sync_window_named_for_slots(vm, parent_doc_id, &affected);
     }
     Ok(js_undef())
 }

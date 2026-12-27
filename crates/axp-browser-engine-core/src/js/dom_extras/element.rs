@@ -475,6 +475,13 @@ pub(crate) fn element_remove_child(
         parent_connected,
         child.slot,
     );
+    if parent_connected {
+        crate::js::dom_bridge_install::sync_window_named_for_slots(
+            vm,
+            parent.doc_id,
+            &[child.slot],
+        );
+    }
     if crate::js::observer::has_active_child_list_observer(vm) {
         crate::js::observer::record_child_list_mutation(vm, parent, Vec::new(), vec![child]);
     }

@@ -248,6 +248,12 @@ pub(crate) fn finish_dom_append(
             crate::js::dom_extras::notify_slotchange(vm, &parent);
         }
         if parent_connected {
+            let moved_slots: Vec<u32> = moved.iter().map(|h| h.slot).collect();
+            crate::js::dom_bridge_install::sync_window_named_for_slots(
+                vm,
+                parent.doc_id,
+                &moved_slots,
+            );
             crate::js::iframe_src::maybe_load_connected_blob_iframes(vm, parent.doc_id, moved);
         }
         if crate::js::observer::has_active_child_list_observer(vm) {
