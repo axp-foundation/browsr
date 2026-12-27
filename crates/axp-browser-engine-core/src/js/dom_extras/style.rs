@@ -393,16 +393,28 @@ fn append_style_decl(out: &mut String, key: &str, val: &str) {
     out.push_str(val);
 }
 
-fn expand_place_pair(shorthand: &str, value: &str) -> Option<[(&'static str, String); 2]> {
-    let (align_name, justify_name) = if shorthand.eq_ignore_ascii_case("place-items") {
-        ("align-items", "justify-items")
+fn place_shorthand_longhands(shorthand: &str) -> Option<(&'static str, &'static str)> {
+    if shorthand.eq_ignore_ascii_case("place-items") {
+        Some(("align-items", "justify-items"))
     } else if shorthand.eq_ignore_ascii_case("place-content") {
-        ("align-content", "justify-content")
+        Some(("align-content", "justify-content"))
     } else if shorthand.eq_ignore_ascii_case("place-self") {
-        ("align-self", "justify-self")
+        Some(("align-self", "justify-self"))
     } else {
-        return None;
-    };
+        None
+    }
+}
+
+fn format_place_shorthand(align: &str, justify: &str) -> String {
+    if align.eq_ignore_ascii_case(justify) {
+        align.to_owned()
+    } else {
+        format!("{align} {justify}")
+    }
+}
+
+fn expand_place_pair(shorthand: &str, value: &str) -> Option<[(&'static str, String); 2]> {
+    let (align_name, justify_name) = place_shorthand_longhands(shorthand)?;
     let lower = trim_css_ws(value).to_ascii_lowercase();
     let mut groups: Vec<String> = Vec::new();
     let mut prefix: Option<&str> = None;
@@ -434,6 +446,41 @@ fn expand_place_pair(shorthand: &str, value: &str) -> Option<[(&'static str, Str
     Some([(align_name, a), (justify_name, j)])
 }
 
+fn get_place_shorthand(css: &str, key: &str, align_name: &str, justify_name: &str) -> String {
+    let mut align: Option<String> = None;
+    let mut justify: Option<String> = None;
+    for part in css.split(';').rev() {
+        let Some((k, v)) = trim_css_ws(part).split_once(':') else {
+            continue;
+        };
+        let (k, v) = (trim_css_ws(k), trim_css_ws(v));
+        if k.is_empty() || v.is_empty() {
+            continue;
+        }
+        if k.eq_ignore_ascii_case(key) {
+            if !validate_property_value(k, v) {
+                continue;
+            }
+            if let Some([(_, a), (_, j)]) = expand_place_pair(k, v) {
+                let a = align.get_or_insert(a);
+                let j = justify.get_or_insert(j);
+                return format_place_shorthand(a, j);
+            }
+            if align.is_none() && justify.is_none() {
+                return v.to_owned();
+            }
+        } else if align.is_none() && k.eq_ignore_ascii_case(align_name) {
+            align = Some(v.to_owned());
+        } else if justify.is_none() && k.eq_ignore_ascii_case(justify_name) {
+            justify = Some(v.to_owned());
+        }
+        if let (Some(a), Some(j)) = (&align, &justify) {
+            return format_place_shorthand(a, j);
+        }
+    }
+    String::new()
+}
+
 fn get_style_prop(vm: &Vm, handle: &ElementHandle, name: &str) -> String {
     let key = trim_css_ws(name);
     let is_custom = key.starts_with("--");
@@ -445,6 +492,9 @@ fn get_style_prop(vm: &Vm, handle: &ElementHandle, name: &str) -> String {
         else {
             return String::new();
         };
+        if !is_custom && let Some((align_name, justify_name)) = place_shorthand_longhands(key) {
+            return get_place_shorthand(css, key, align_name, justify_name);
+        }
         for part in css.split(';').rev() {
             let Some((k, v)) = trim_css_ws(part).split_once(':') else {
                 continue;
@@ -457,6 +507,7 @@ fn get_style_prop(vm: &Vm, handle: &ElementHandle, name: &str) -> String {
                 return v.to_owned();
             }
             if !is_custom
+                && validate_property_value(k, v)
                 && let Some(pairs) = expand_place_pair(k, v)
                 && let Some((_, expanded)) = pairs
                     .into_iter()
