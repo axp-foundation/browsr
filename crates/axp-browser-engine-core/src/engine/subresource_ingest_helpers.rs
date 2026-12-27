@@ -378,3 +378,25 @@ pub(super) fn register_inline_style_font_faces(frame: &mut FrameState) {
         register_font_faces_from_css(frame, &css, &base_url);
     }
 }
+
+/// Record resolved URLs of pending `<link rel="stylesheet">` hints on `frame`.
+pub(super) fn seed_pending_stylesheet_urls(
+    frame: &mut FrameState,
+    hints: &[axp_browser_ipc::WireSubresourceHint],
+) {
+    for hint in hints {
+        if hint.kind != axp_browser_ipc::WireSubresourceKind::Stylesheet {
+            continue;
+        }
+        let raw = hint.raw_url.trim();
+        if raw.is_empty()
+            || raw
+                .get(..5)
+                .is_some_and(|p| p.eq_ignore_ascii_case("data:"))
+        {
+            continue;
+        }
+        let resolved = resolve_url_against_base(&frame.url, raw);
+        frame.pending_stylesheet_urls.insert(resolved);
+    }
+}

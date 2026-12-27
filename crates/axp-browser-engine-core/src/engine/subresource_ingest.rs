@@ -257,23 +257,55 @@ impl CoreRenderer {
         }
     }
 
+    fn settle_pending_stylesheet_url(&mut self, frame_id: u64, url_opt: Option<&str>) -> bool {
+        let Some(raw_url) = url_opt else {
+            return false;
+        };
+        let Some(frame) = self.frames.get_mut(&frame_id) else {
+            return false;
+        };
+        let resolved = resolve_url_against_base(&frame.url, raw_url);
+        let base_url = frame.url.clone();
+        let had_pending = !frame.pending_stylesheet_urls.is_empty();
+        frame.pending_stylesheet_urls.retain(|candidate| {
+            candidate != raw_url && resolve_url_against_base(&base_url, candidate) != resolved
+        });
+        had_pending && frame.pending_stylesheet_urls.is_empty()
+    }
+
+    fn maybe_finalize_after_stylesheets(&mut self, frame_id: u64, stylesheets_done: bool) {
+        if !stylesheets_done {
+            return;
+        }
+        let fonts_empty = self
+            .frames
+            .get(&frame_id)
+            .is_some_and(|frame| frame.pending_font_urls.is_empty());
+        if fonts_empty {
+            let _ = self.try_finalize_pending_scripts(frame_id);
+        }
+    }
+
     fn ingest_stylesheet_subresource(&mut self, completed: &CompletedSubresource) {
         let Some(frame_id) = target_frame_id(&completed.headers, self.last_active_frame_id) else {
             return;
         };
         let url_opt = super::bench_subresources::subresource_url_header(&completed.headers);
+        let stylesheets_done = self.settle_pending_stylesheet_url(frame_id, url_opt.as_deref());
         let limits = self.active_js_limits();
         let max_hints = self.max_subresource_hints();
         if !(200..300).contains(&completed.status) {
             if let Some(ref raw_url) = url_opt {
                 self.dispatch_dynamic_stylesheet_event(frame_id, raw_url, "error", limits);
             }
+            self.maybe_finalize_after_stylesheets(frame_id, stylesheets_done);
             return;
         }
         let Ok(raw) = std::str::from_utf8(&completed.body) else {
             if let Some(ref raw_url) = url_opt {
                 self.dispatch_dynamic_stylesheet_event(frame_id, raw_url, "error", limits);
             }
+            self.maybe_finalize_after_stylesheets(frame_id, stylesheets_done);
             return;
         };
         let css = raw.strip_prefix('\u{FEFF}').unwrap_or(raw);
@@ -328,6 +360,7 @@ impl CoreRenderer {
         if let Some(ref raw_url) = url_opt {
             self.dispatch_dynamic_stylesheet_event(frame_id, raw_url, "load", limits);
         }
+        self.maybe_finalize_after_stylesheets(frame_id, stylesheets_done);
         let _ = self.refresh_frame_layout_with_resources(frame_id);
     }
 
@@ -2303,5 +2336,89 @@ window.addEventListener("load", function() {
             assert!(found);
             assert_eq!(text.as_deref(), Some("ok:loaded"), "status={status}");
         }
+    }
+
+    #[test]
+    fn stylesheet_after_script_waits_for_font_before_finalizing_scripts() {
+        let mut renderer = CoreRenderer::new();
+        let _ = renderer.set_bench_mode(true);
+        let html = r#"<!doctype html>
+<html><head>
+<script src="/resources/helper.js"></script>
+<link rel="stylesheet" href="/fonts/ahem.css">
+<script>
+document.fonts.ready.then(function() {
+  var el = document.getElementById("out");
+  el.textContent = (window.__helper || "missing") + ":" + (document.fonts.check("10px Ahem") ? "ahem" : "fallback");
+});
+</script>
+</head><body><div id="out">pending</div></body></html>"#;
+        let RendererToHost::Navigated { frame_id, .. } = renderer
+            .open_url(
+                1,
+                "https://app.example.test/test.html",
+                Some(html),
+                Vec::new(),
+            )
+            .expect("open page")
+        else {
+            panic!("expected Navigated");
+        };
+
+        ingest_font_test_resource(
+            &mut renderer,
+            frame_id,
+            1,
+            "script",
+            "https://app.example.test/resources/helper.js",
+            200,
+            b"window.__helper = 'ok';".to_vec(),
+        );
+        assert!(
+            !renderer
+                .frames
+                .get(&frame_id)
+                .expect("frame")
+                .lifecycle_dispatched,
+            "scripts must wait for pending stylesheet before finalizing"
+        );
+
+        ingest_font_test_resource(
+            &mut renderer,
+            frame_id,
+            2,
+            "stylesheet",
+            "https://app.example.test/fonts/ahem.css",
+            200,
+            br#"@font-face { font-family: 'Ahem'; src: url('/fonts/Ahem.ttf'); }"#.to_vec(),
+        );
+        assert!(
+            !renderer
+                .frames
+                .get(&frame_id)
+                .expect("frame")
+                .lifecycle_dispatched,
+            "scripts must keep waiting for Ahem.ttf queued by ahem.css"
+        );
+
+        let font_bytes =
+            crate::fonts::resolve_bundled_orlo_font(Some("Orlo Mono"), 400, false).to_vec();
+        ingest_font_test_resource(
+            &mut renderer,
+            frame_id,
+            3,
+            "font",
+            "https://app.example.test/fonts/Ahem.ttf",
+            200,
+            font_bytes,
+        );
+        assert!(
+            renderer
+                .frames
+                .get(&frame_id)
+                .expect("frame")
+                .lifecycle_dispatched,
+            "lifecycle must dispatch once Ahem.ttf finishes loading"
+        );
     }
 }

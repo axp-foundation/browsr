@@ -110,6 +110,7 @@ pub(super) struct FrameState {
     pub(super) font_faces: crate::font_face::FontFaceRegistry,
     pub(super) font_faces_epoch: u64,
     pub(super) pending_font_urls: HashSet<String>,
+    pub(super) pending_stylesheet_urls: HashSet<String>,
     pub(super) font_wait_ticks: u8,
 }
 
@@ -220,18 +221,19 @@ pub(super) struct BuiltDocumentState {
     pub(super) pending_realtime_commands: Vec<axp_browser_ipc::WireRealtimeCommand>,
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn take_frame_turn(
     frame: &mut FrameState,
     local_storage: &mut HashMap<String, String>,
 ) -> TurnState {
+    let font_faces = (!frame.font_faces.faces().is_empty())
+        .then(|| (frame.font_faces_epoch, Arc::new(frame.font_faces.clone())));
     TurnState {
         dom: std::mem::take(&mut frame.dom),
         local_storage: std::mem::take(local_storage),
         session_storage: std::mem::take(&mut frame.session_storage),
         child_frames: std::mem::take(&mut frame.child_frames),
         frame_tree: std::mem::take(&mut frame.frame_tree),
-        font_faces: None,
+        font_faces,
     }
 }
 
