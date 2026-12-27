@@ -19,6 +19,7 @@ impl CoreRenderer {
         let Ok(raw) = std::str::from_utf8(&completed.body) else {
             return Vec::new();
         };
+        let has_bom = raw.starts_with('\u{FEFF}');
         let html = raw.strip_prefix('\u{FEFF}').unwrap_or(raw);
         let max_hints = self.max_subresource_hints();
         let Some(frame_id) = target_frame_id(&completed.headers, self.last_active_frame_id) else {
@@ -102,6 +103,7 @@ impl CoreRenderer {
                 matching_agent_slots,
                 &effective_base_url,
                 html,
+                has_bom,
             ));
         }
         writes
@@ -113,6 +115,7 @@ impl CoreRenderer {
         matching_agent_slots: Vec<(u64, u32, u32, String, Option<String>)>,
         effective_base_url: &str,
         html: &str,
+        has_bom: bool,
     ) -> Vec<(String, Option<String>)> {
         let limits = self.active_js_limits();
         let fetch_cache = Arc::clone(&self.fetch_cache);
@@ -140,7 +143,8 @@ impl CoreRenderer {
             };
             let (opaque_origin, allow_scripts) =
                 crate::js::parse_iframe_sandbox_flags(sandbox_attr.as_deref());
-            let child_dom = parse_html_chunked(html);
+            let mut child_dom = parse_html_chunked(html);
+            child_dom.has_utf8_bom = has_bom;
             super::agent_routing::finalize_nested_agent_iframe(
                 frame,
                 parent_fid,

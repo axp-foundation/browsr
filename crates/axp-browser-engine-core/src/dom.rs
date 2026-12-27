@@ -169,6 +169,7 @@ pub struct SlabDom {
     pub(crate) has_element_in_style: bool,
     pub(crate) style_dirty_roots: Vec<u32>,
     pub(crate) style_full_dirty: bool,
+    pub(crate) has_utf8_bom: bool,
     pub(crate) index_tracker: crate::dom_ops::DomIndexTracker,
 }
 
@@ -197,6 +198,7 @@ impl SlabDom {
             has_element_in_style: false,
             style_dirty_roots: Vec::new(),
             style_full_dirty: true,
+            has_utf8_bom: false,
             index_tracker: crate::dom_ops::DomIndexTracker::default(),
         };
         dom.document_slot = dom.alloc_slot(NodeKind::Document, Vec::new());
@@ -561,6 +563,7 @@ impl SlabDom {
 #[must_use]
 pub fn parse_html_chunked(html: &str) -> SlabDom {
     let mut dom = SlabDom::new();
+    dom.has_utf8_bom = html.starts_with('\u{FEFF}');
     let sink = SlabDomSink::for_document(&mut dom);
     let mut parser = parse_document(sink, html5ever::ParseOpts::default());
     let mut start = 0usize;

@@ -326,8 +326,11 @@ pub(crate) fn normalize_charset_label(raw: &str) -> String {
     }
 }
 
-/// Detect document charset from `<meta charset="...">` or `<meta http-equiv="content-type">`.
+/// Detect document charset from UTF-8 BOM, `<meta charset="...">`, or `<meta http-equiv="content-type">`.
 pub(crate) fn detect_dom_charset(dom: &SlabDom) -> Option<String> {
+    if dom.has_utf8_bom {
+        return Some("UTF-8".to_owned());
+    }
     for node in dom.iter_slots() {
         if !node.tag().is_some_and(|t| t.eq_ignore_ascii_case("meta")) {
             continue;
@@ -894,5 +897,15 @@ mod tests {
         let out = crate::js::execute_document_scripts(&mut dom, JsLimits::default())
             .expect("run readyState lifecycle");
         assert_eq!(out.console_logs, vec!["loading>interactive>complete"]);
+    }
+
+    #[test]
+    fn utf8_bom_overrides_meta_charset() {
+        let mut dom = parse_html_chunked(
+            "\u{FEFF}<!doctype html><meta charset=\"windows-1252\"><script>console.log(document.characterSet.toLowerCase());</script>",
+        );
+        let out = crate::js::execute_document_scripts(&mut dom, JsLimits::default())
+            .expect("run bom charset");
+        assert_eq!(out.console_logs, vec!["utf-8"]);
     }
 }
