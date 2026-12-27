@@ -545,15 +545,20 @@ impl CoreRenderer {
         if frame.lifecycle_dispatched {
             return Vec::new();
         }
-        let all_loaded = frame.pending_script_urls.is_empty()
-            && (!self.bench_mode || frame.pending_font_urls.is_empty());
+        let waiting_for_fonts = frame.pending_script_urls.is_empty()
+            && self.bench_mode
+            && !frame.pending_font_urls.is_empty();
+        if waiting_for_fonts {
+            return Vec::new();
+        }
+        let all_loaded = frame.pending_script_urls.is_empty();
         let entries = if all_loaded {
             frame.lifecycle_dispatched = true;
             std::mem::take(&mut frame.pending_script_order)
         } else {
             take_unblocked_classic_entries(frame)
         };
-        if entries.is_empty() {
+        if !all_loaded && entries.is_empty() {
             return Vec::new();
         }
         let key = (

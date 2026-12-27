@@ -2167,4 +2167,129 @@ document.body.appendChild(s);
             "intrinsic <img> dimensions must survive stylesheet and font ingestion"
         );
     }
+
+    #[test]
+    fn pending_font_urls_do_not_deadlock_scripts_or_onload_on_200_and_404() {
+        for status in [200u16, 404u16] {
+            let mut renderer = CoreRenderer::new();
+            let _ = renderer.set_bench_mode(true);
+            let html = r#"<!doctype html>
+<html><head>
+<link rel="stylesheet" href="/fonts/ahem.css">
+<script src="/resources/helper.js"></script>
+<script>
+window.addEventListener("load", function() {
+  var el = document.getElementById("out");
+  el.textContent = (window.__helper || "missing") + ":loaded";
+});
+</script>
+</head><body><div id="out">pending</div></body></html>"#;
+            let RendererToHost::Navigated { frame_id, .. } = renderer
+                .open_url(
+                    1,
+                    "https://app.example.test/test.html",
+                    Some(html),
+                    Vec::new(),
+                )
+                .expect("open page")
+            else {
+                panic!("expected Navigated");
+            };
+
+            let _ = renderer.ingest_completed_subresource(CompletedSubresource {
+                stream_id: 1,
+                status: 200,
+                headers: vec![
+                    ("x-axp-kind".to_owned(), "stylesheet".to_owned()),
+                    ("x-axp-frame-id".to_owned(), frame_id.to_string()),
+                    (
+                        "x-axp-url".to_owned(),
+                        "https://app.example.test/fonts/ahem.css".to_owned(),
+                    ),
+                ],
+                body: br#"@font-face { font-family: 'Ahem'; src: url('/fonts/Ahem.ttf'); }"#
+                    .to_vec(),
+            });
+            assert!(
+                !renderer
+                    .frames
+                    .get(&frame_id)
+                    .expect("frame")
+                    .pending_font_urls
+                    .is_empty(),
+                "status={status}: stylesheet should enqueue pending font URL"
+            );
+
+            let _ = renderer.ingest_completed_subresource(CompletedSubresource {
+                stream_id: 2,
+                status: 200,
+                headers: vec![
+                    ("x-axp-kind".to_owned(), "script".to_owned()),
+                    ("x-axp-frame-id".to_owned(), frame_id.to_string()),
+                    (
+                        "x-axp-url".to_owned(),
+                        "https://app.example.test/resources/helper.js".to_owned(),
+                    ),
+                ],
+                body: b"window.__helper = 'ok';".to_vec(),
+            });
+            assert!(
+                !renderer
+                    .frames
+                    .get(&frame_id)
+                    .expect("frame")
+                    .lifecycle_dispatched,
+                "status={status}: scripts must wait for pending font before dispatching lifecycle"
+            );
+
+            let body = if status == 200 {
+                crate::fonts::resolve_bundled_orlo_font(Some("Orlo Mono"), 400, false).to_vec()
+            } else {
+                b"Not Found".to_vec()
+            };
+            let _ = renderer.ingest_completed_subresource(CompletedSubresource {
+                stream_id: 3,
+                status,
+                headers: vec![
+                    ("x-axp-kind".to_owned(), "font".to_owned()),
+                    ("x-axp-frame-id".to_owned(), frame_id.to_string()),
+                    (
+                        "x-axp-url".to_owned(),
+                        "https://app.example.test/fonts/Ahem.ttf".to_owned(),
+                    ),
+                ],
+                body,
+            });
+            let frame = renderer.frames.get(&frame_id).expect("frame");
+            assert!(
+                frame.pending_font_urls.is_empty(),
+                "status={status}: font URL must be removed from pending_font_urls"
+            );
+            assert!(
+                frame.lifecycle_dispatched,
+                "status={status}: lifecycle (DOMContentLoaded/load) must dispatch"
+            );
+            let expected_state = if status == 200 {
+                crate::font_face::FontFaceLoadState::Loaded
+            } else {
+                crate::font_face::FontFaceLoadState::Error
+            };
+            assert!(
+                frame
+                    .font_faces
+                    .faces()
+                    .iter()
+                    .any(|f| f.load_state == expected_state),
+                "status={status}: expected font face state {expected_state:?}"
+            );
+            let RendererToHost::QuerySelectorTextResult { found, text } = renderer
+                .query_selector_text(frame_id, "#out")
+                .expect("query #out")
+            else {
+                panic!("expected QuerySelectorTextResult");
+            };
+            assert!(found);
+            assert_eq!(text.as_deref(), Some("ok:loaded"), "status={status}");
+        }
+    }
 }
