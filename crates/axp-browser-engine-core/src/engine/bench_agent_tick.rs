@@ -7,7 +7,7 @@ use crate::js::JsLimits;
 use super::bench_subresources::{
     record_turn_subresource_hints, restore_turn_state, take_turn_state,
 };
-use super::frame_state::{FetchCacheMap, FrameState, apply_turn_side_effects, normalized_origin};
+use super::frame_state::{FetchCacheMap, FrameState, apply_turn_side_effects};
 use std::collections::HashMap;
 
 pub(super) type TopAgentTickResult = (
@@ -40,10 +40,7 @@ pub(super) fn run_top_agent_tick(
     if frame.js_actor.is_none() {
         return (0, 0, None, Vec::new(), Vec::new(), Vec::new(), Vec::new());
     }
-    let key = (
-        super::frame_state::schemeful_site(&frame.url),
-        normalized_origin(&frame.url),
-    );
+    let key = frame.storage_key();
     let local_storage = local_storage_by_origin.entry(key).or_default();
     let turn_state = take_turn_state(frame, local_storage);
     let url = frame.url.clone();

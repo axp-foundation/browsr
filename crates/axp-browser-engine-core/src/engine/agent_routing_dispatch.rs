@@ -13,7 +13,7 @@ use super::agent_routing::{
     take_agent_turn_state,
 };
 use super::bench_subresources::{restore_turn_state, take_turn_state};
-use super::frame_state::{FrameState, apply_turn_side_effects, normalized_origin, schemeful_site};
+use super::frame_state::{FrameState, apply_turn_side_effects};
 use crate::js::{FetchCacheMap, JsLimits, SerializedValue};
 
 /// Drain cross-agent messages in both directions up to [`MAX_AGENT_MESSAGE_HOPS`].
@@ -26,7 +26,7 @@ pub(super) fn drain_agent_messages(
     storage_store: &mut HashMap<(String, String), HashMap<String, String>>,
     pending_fetch_meta: &mut PendingFetchMetaMap,
 ) {
-    let top_key = (schemeful_site(&frame.url), normalized_origin(&frame.url));
+    let top_key = frame.storage_key();
     let mut local_storage = storage_store.remove(&top_key).unwrap_or_default();
     let local_storage = &mut local_storage;
     let mut queue = std::mem::take(initial_messages);

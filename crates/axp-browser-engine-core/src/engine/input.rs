@@ -10,7 +10,7 @@ use crate::error::CoreEngineError;
 use crate::layout::HitTestOutcome;
 
 use super::frame_state::{
-    FetchCacheMap, FrameState, dispatch_dom_event_to_frame, normalized_origin, record_ime_sequence,
+    FetchCacheMap, FrameState, dispatch_dom_event_to_frame, record_ime_sequence,
 };
 use super::ime::{
     commit_ime_to_contenteditable, dispatch_beforeinput_prevented, insert_br_in_contenteditable,
@@ -43,10 +43,7 @@ impl CoreRenderer {
                 .frames
                 .get_mut(&frame_id)
                 .ok_or(CoreEngineError::UnknownFrame(frame_id))?;
-            let key = (
-                super::frame_state::schemeful_site(&frame.url),
-                normalized_origin(&frame.url),
-            );
+            let key = frame.storage_key();
             if let Some(routed) = super::iframe_input::try_route_iframe_input(
                 frame,
                 &event,

@@ -89,7 +89,7 @@ fn registrable_domain_basic(host: &str) -> &str {
 pub(super) fn apply_child_storage_header(
     store: &mut HashMap<(String, String), HashMap<String, String>>,
     headers: &[(String, String)],
-    top_url: &str,
+    top_site: String,
     child_url: &str,
 ) {
     let Some(seed_json) = headers.iter().find_map(|(k, v)| {
@@ -105,9 +105,7 @@ pub(super) fn apply_child_storage_header(
     if child_origin == "null" {
         return;
     }
-    let map = store
-        .entry((schemeful_site(top_url), child_origin))
-        .or_default();
+    let map = store.entry((top_site, child_origin)).or_default();
     merge_local_storage_seed(map, entries);
 }
 

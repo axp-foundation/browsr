@@ -12,7 +12,7 @@ use crate::css::{MediaEnv, compute_styles_with_state};
 use crate::dom::{NodeKind, SlabDom};
 use crate::error::CoreEngineError;
 
-use super::frame_state::{FrameState, normalized_origin};
+use super::frame_state::FrameState;
 use super::renderer::CoreRenderer;
 
 const MAX_PREVIEW_CHARS: usize = 80;
@@ -235,10 +235,7 @@ fn populate_sources(dom: &SlabDom, base_url: &str, snap: &mut DevToolsSnapshot) 
 }
 
 fn populate_storage(renderer: &CoreRenderer, frame: &FrameState, snap: &mut DevToolsSnapshot) {
-    let key = (
-        super::frame_state::schemeful_site(&frame.url),
-        normalized_origin(&frame.url),
-    );
+    let key = frame.storage_key();
     if let Some(local) = renderer.local_storage_by_origin.get(&key) {
         let mut keys: Vec<&String> = local.keys().collect();
         keys.sort_unstable();

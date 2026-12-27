@@ -12,8 +12,7 @@ use super::agent_routing::{
 };
 use super::bench_scripts::dispatch_lifecycle_step;
 use super::frame_state::{
-    FetchCacheMap, FrameState, diff_local_storage, normalized_origin, schemeful_site,
-    target_frame_id,
+    FetchCacheMap, FrameState, diff_local_storage, normalized_origin, target_frame_id,
 };
 use super::frame_tree::EngineFrameTree;
 use super::renderer::CoreRenderer;
@@ -68,7 +67,7 @@ impl CoreRenderer {
         {
             return Vec::new();
         }
-        let key = (schemeful_site(&frame.url), normalized_origin(&frame.url));
+        let key = frame.storage_key();
         let local_storage = self.local_storage_by_origin.entry(key).or_default();
         let before = local_storage.clone();
         let outcome = dispatch_lifecycle_step(
@@ -136,7 +135,7 @@ impl CoreRenderer {
         super::iframe_ingest::replace_crashed_iframe_slots(frame, &slots, &resolved, "");
         frame.styles_dirty = true;
         frame.layout_dirty = true;
-        let key = (schemeful_site(&frame.url), normalized_origin(&frame.url));
+        let key = frame.storage_key();
         let local_storage = self.local_storage_by_origin.entry(key).or_default();
         let before = local_storage.clone();
         if frame.js_actor.is_some() {

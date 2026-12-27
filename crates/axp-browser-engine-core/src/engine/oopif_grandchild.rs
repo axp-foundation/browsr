@@ -11,7 +11,6 @@ use crate::error::CoreEngineError;
 use super::bench_subresources::{restore_turn_state, take_turn_state};
 use super::frame_state::{
     apply_turn_side_effects, diff_local_storage, discover_subresource_hints, normalized_origin,
-    schemeful_site,
 };
 use super::renderer::CoreRenderer;
 
@@ -136,7 +135,7 @@ impl CoreRenderer {
                 inherited_origin_url: None,
             },
         );
-        let top_key = (schemeful_site(&frame.url), normalized_origin(&frame.url));
+        let top_key = frame.storage_key();
         let mut local_storage = self
             .local_storage_by_origin
             .remove(&top_key)

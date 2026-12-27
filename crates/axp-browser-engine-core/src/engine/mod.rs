@@ -30,6 +30,7 @@ mod ipc_loop;
 mod load_event;
 #[cfg(test)]
 mod load_event_tests;
+mod local_storage;
 mod media_frames;
 mod navigation;
 mod oopif_grandchild;

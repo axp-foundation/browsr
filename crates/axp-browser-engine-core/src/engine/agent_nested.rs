@@ -10,7 +10,7 @@ use super::agent_routing::{
     PendingFetchMetaMap, child_origin_for, drain_agent_messages, run_child_agent_initial_scripts,
 };
 use super::bench_subresources::{restore_turn_state, take_turn_state};
-use super::frame_state::{FrameState, apply_turn_side_effects, normalized_origin, schemeful_site};
+use super::frame_state::{FrameState, apply_turn_side_effects, normalized_origin};
 use super::subresource_ingest::{resolve_url_against_base, strip_url_fragment};
 use crate::dom::SlabDom;
 use crate::js::{ChildFrameDoc, FetchCacheMap, ImportMap, JsLimits};
@@ -242,7 +242,7 @@ fn finalize_same_origin_grandchild(
         if classic_scripts.len() > 1 {
             classic_scripts = vec![classic_scripts.join("\n;\n")];
         }
-        let top_key = (schemeful_site(&frame.url), normalized_origin(&frame.url));
+        let top_key = frame.storage_key();
         let mut local_storage = storage_store.remove(&top_key).unwrap_or_default();
         let turn_state = take_turn_state(frame, &mut local_storage);
         let url = frame.url.clone();
@@ -343,7 +343,7 @@ fn finalize_cross_origin_grandchild(
         return;
     };
     if spawned_new && !opaque_origin && child_origin != "null" {
-        let top_site = schemeful_site(&frame.url);
+        let top_site = frame.storage_site();
         let seeded = storage_store
             .get(&(top_site, child_origin.to_owned()))
             .cloned()

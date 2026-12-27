@@ -85,6 +85,8 @@ pub(super) struct FrameState {
     pub(super) pending_cancelled_fetch_ids: Vec<u64>,
     pub(super) pending_cookie_writes: Vec<(String, String)>,
     pub(super) pending_child_storage_writes: Vec<(String, String, Option<String>)>,
+    /// Site of the top-level page when it runs in another process.
+    pub(super) remote_top_site: Option<String>,
     pub(super) pending_cross_process_messages: Vec<axp_browser_ipc::WireCrossProcessMessage>,
     pub(super) pending_idb_ops: Vec<axp_browser_ipc::WireIdbOp>,
     pub(super) pending_realtime_commands: Vec<axp_browser_ipc::WireRealtimeCommand>,

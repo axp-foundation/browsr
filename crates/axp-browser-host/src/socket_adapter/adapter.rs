@@ -61,6 +61,8 @@ pub(super) struct FrameMeta {
     pub(super) url: String,
     pub(super) origin: Option<OriginTuple>,
     pub(super) committed_origins: std::collections::HashSet<String>,
+    /// URL of the top-level page for a child frame in its own process.
+    pub(super) top_url: Option<String>,
 }
 
 #[derive(Debug, Default)]
@@ -300,6 +302,7 @@ impl SocketPairAdapter {
                 url: String::new(),
                 origin: None,
                 committed_origins: HashSet::new(),
+                top_url: None,
             },
         );
     }
@@ -526,6 +529,7 @@ impl SocketPairAdapter {
                 url: nav.url.clone(),
                 origin,
                 committed_origins,
+                top_url: None,
             },
         );
         state.cache.invalidate_frame(nav.frame_id);

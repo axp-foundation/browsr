@@ -38,11 +38,11 @@ impl CoreRenderer {
         });
         let resolved_url = resolve_url_against_base(&frame.url, &raw_url);
         let effective_base_url = final_url_header.unwrap_or_else(|| resolved_url.clone());
-        let top_url = frame.url.clone();
+        let top_site = frame.storage_site();
         super::navigation::apply_child_storage_header(
             &mut self.local_storage_by_origin,
             &completed.headers,
-            &top_url,
+            top_site,
             &effective_base_url,
         );
         let resolved_no_frag = strip_url_fragment(&resolved_url);
@@ -119,10 +119,7 @@ impl CoreRenderer {
         let Some(frame) = self.frames.get_mut(&frame_id) else {
             return Vec::new();
         };
-        let top_key = (
-            super::frame_state::schemeful_site(&frame.url),
-            normalized_origin(&frame.url),
-        );
+        let top_key = frame.storage_key();
         let before_ls = self
             .local_storage_by_origin
             .get(&top_key)
@@ -181,10 +178,7 @@ impl CoreRenderer {
             return Vec::new();
         }
         ready_slots.sort_unstable();
-        let top_key = (
-            super::frame_state::schemeful_site(&frame.url),
-            normalized_origin(&frame.url),
-        );
+        let top_key = frame.storage_key();
         let before_storage = self
             .local_storage_by_origin
             .get(&top_key)

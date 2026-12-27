@@ -43,6 +43,7 @@ impl SocketPairAdapter {
                 referrer: referrer.to_owned(),
                 url: url.to_owned(),
                 html: html.to_owned(),
+                top_url: top_url.to_owned(),
                 local_storage_seed,
                 idb_seed,
             })
@@ -58,6 +59,8 @@ impl SocketPairAdapter {
         self.persist_child_frame_local_storage_writes(top_url, url, navigated.local_storage_writes);
         self.persist_child_idb_ops(top_url, url, &navigated.idb_ops);
         self.record_frame_nav(&navigated.state).await;
+        self.record_frame_top_url(navigated.state.frame_id, top_url)
+            .await;
         Ok((navigated.state, outbound))
     }
 
@@ -211,7 +214,8 @@ impl SocketPairAdapter {
         if let Some(child_url) = effective {
             self.record_committed_frame_origin(frame_id, &child_url)
                 .await;
-            let child_seed = self.load_child_local_storage_seed(base_url, &child_url);
+            let top_url = self.storage_top_url(frame_id, base_url).await;
+            let child_seed = self.load_child_local_storage_seed(&top_url, &child_url);
             if !child_seed.is_empty()
                 && let Ok(encoded) = serde_json::to_string(&child_seed)
                 && encoded.len() <= 32 * 1024
@@ -226,13 +230,8 @@ impl SocketPairAdapter {
             .await
         {
             Ok((writes, child_writes, xproc, idb_ops)) => {
-                self.persist_local_storage_writes(base_url, writes);
-                self.persist_idb_ops(base_url, &idb_ops);
-                if !child_writes.is_empty() {
-                    let committed = self.frame_committed_origins(frame_id).await;
-                    let _ =
-                        self.persist_child_local_storage_writes(base_url, &committed, child_writes);
-                }
+                self.persist_frame_storage(frame_id, base_url, writes, child_writes, &idb_ops)
+                    .await;
                 xproc
             }
             Err(_) => Vec::new(),

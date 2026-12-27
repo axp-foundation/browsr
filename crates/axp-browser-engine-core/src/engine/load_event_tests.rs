@@ -226,6 +226,7 @@ fn cross_process_child_runs_inline_scripts_once() {
                 referrer: String::new(),
                 url: "http://localhost:8862/child.html".to_owned(),
                 html,
+                top_url: PAGE.to_owned(),
                 local_storage_seed: Vec::new(),
                 idb_seed: Vec::new(),
             })

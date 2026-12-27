@@ -11,7 +11,7 @@ use super::agent_pool::{
     AgentKey, CrossAgentMessage, OriginAgent, build_hosted_agent_doc, error_document_dom,
 };
 use super::frame_state::{
-    FrameState, append_pending_fetch_hints, diff_local_storage, normalized_origin, schemeful_site,
+    FrameState, append_pending_fetch_hints, diff_local_storage, normalized_origin,
 };
 use super::port_table::PortOwner;
 use crate::dom::SlabDom;
@@ -184,7 +184,7 @@ pub(super) fn sync_agent_local_storage(
     if opaque_origin || child_origin == "null" {
         return;
     }
-    let key = (schemeful_site(&frame.url), child_origin.to_owned());
+    let key = (frame.storage_site(), child_origin.to_owned());
     let diffs = diff_local_storage(before, after);
     if !diffs.is_empty() {
         storage_store.insert(key, after.clone());
@@ -470,7 +470,7 @@ fn seed_child_agent_storage(
     if opaque_origin || child_origin == "null" {
         return;
     }
-    let top_site = schemeful_site(&frame.url);
+    let top_site = frame.storage_site();
     let seeded = storage_store
         .get(&(top_site, child_origin.to_owned()))
         .cloned()

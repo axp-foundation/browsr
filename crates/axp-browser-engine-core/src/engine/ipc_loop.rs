@@ -102,6 +102,7 @@ impl CoreRenderer {
                 referrer,
                 url,
                 html,
+                top_url,
                 local_storage_seed,
                 idb_seed,
             } => self.open_child_frame(super::oopif_routing::OpenChildFrameArgs {
@@ -115,6 +116,7 @@ impl CoreRenderer {
                 referrer,
                 url,
                 html,
+                top_url,
                 local_storage_seed,
                 idb_seed,
             }),

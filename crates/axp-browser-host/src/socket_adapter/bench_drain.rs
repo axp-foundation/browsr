@@ -148,7 +148,8 @@ impl SocketPairAdapter {
                 }
             }
         }
-        let child_seed = self.load_child_local_storage_seed(base_url, &child_url);
+        let top_url = self.storage_top_url(frame_id, base_url).await;
+        let child_seed = self.load_child_local_storage_seed(&top_url, &child_url);
         if !child_seed.is_empty()
             && let Ok(encoded) = serde_json::to_string(&child_seed)
             && encoded.len() <= 32 * 1024
@@ -179,13 +180,8 @@ impl SocketPairAdapter {
             .await
         {
             Ok((writes, child_writes, idb_ops)) => {
-                self.persist_local_storage_writes(base_url, writes);
-                self.persist_idb_ops(base_url, &idb_ops);
-                if !child_writes.is_empty() {
-                    let committed = self.frame_committed_origins(frame_id).await;
-                    let _ =
-                        self.persist_child_local_storage_writes(base_url, &committed, child_writes);
-                }
+                self.persist_frame_storage(frame_id, base_url, writes, child_writes, &idb_ops)
+                    .await;
                 true
             }
             Err(_) => {

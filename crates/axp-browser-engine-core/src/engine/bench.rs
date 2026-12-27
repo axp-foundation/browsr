@@ -283,7 +283,7 @@ impl CoreRenderer {
         let (navigate_url, navigate_replace) = take_pending_nav(frame, true);
         let cancelled_fetch_ids = std::mem::take(&mut frame.pending_cancelled_fetch_ids);
         let cookie_writes = std::mem::take(&mut frame.pending_cookie_writes);
-        let child_storage_writes = std::mem::take(&mut frame.pending_child_storage_writes);
+        let mut child_storage_writes = std::mem::take(&mut frame.pending_child_storage_writes);
         let outbound_cross_process_messages =
             std::mem::take(&mut frame.pending_cross_process_messages);
         let idb_ops = {
@@ -304,6 +304,7 @@ impl CoreRenderer {
         let last_script_error = frame.last_script_error.clone();
         let default_origin = normalized_origin(&frame.url);
         self.record_tick_fetch_meta(&default_origin, pending_fetches, settled_fetch_ids);
+        self.report_local_storage(frame_id, &mut child_storage_writes);
         Ok(RendererToHost::TickFrameResult {
             frame_id,
             pending_subresources,
@@ -357,10 +358,7 @@ impl CoreRenderer {
             .get_mut(&frame_id)
             .ok_or(CoreEngineError::UnknownFrame(frame_id))?;
         frame.pending_navigation = None;
-        let key = (
-            super::frame_state::schemeful_site(&frame.url),
-            normalized_origin(&frame.url),
-        );
+        let key = frame.storage_key();
         let local_storage = self.local_storage_by_origin.entry(key).or_default();
         let turn_state = take_turn_state(frame, local_storage);
         let url = frame.url.clone();
@@ -566,10 +564,7 @@ impl CoreRenderer {
         if !all_loaded && entries.is_empty() {
             return Vec::new();
         }
-        let key = (
-            super::frame_state::schemeful_site(&frame.url),
-            normalized_origin(&frame.url),
-        );
+        let key = frame.storage_key();
         let local_storage = self.local_storage_by_origin.entry(key).or_default();
         let before_storage = local_storage.clone();
         let fetch_cache = Arc::clone(&self.fetch_cache);

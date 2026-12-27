@@ -17,8 +17,7 @@ use super::agent_pool::CrossAgentMessage;
 use super::bench_subresources::{restore_turn_state, take_turn_state};
 use super::frame_state::{
     FrameState, apply_turn_side_effects, collect_pending_fetch_keys, diff_local_storage,
-    discover_subresource_hints, merge_local_storage_seed, normalized_origin, schemeful_site,
-    seed_seen_subresources,
+    discover_subresource_hints, normalized_origin, schemeful_site, seed_seen_subresources,
 };
 use super::frame_tree::EngineFrameTree;
 use super::iframe_paint::iframe_content_box;
@@ -37,6 +36,7 @@ pub(super) struct OpenChildFrameArgs {
     pub(super) referrer: String,
     pub(super) url: String,
     pub(super) html: String,
+    pub(super) top_url: String,
     pub(super) local_storage_seed: Vec<(String, String)>,
     pub(super) idb_seed: Vec<axp_browser_ipc::WireIdbDbSeed>,
 }
@@ -99,6 +99,7 @@ impl CoreRenderer {
             referrer,
             url,
             html,
+            top_url,
             local_storage_seed,
             idb_seed,
         } = args;
@@ -115,18 +116,14 @@ impl CoreRenderer {
             );
         }
         let (vp_w, vp_h) = (viewport_width.max(1), viewport_height.max(1));
-        let viewport = Viewport {
-            width: vp_w as f32,
-            height: vp_h as f32,
-            scroll_x: 0.0,
-            scroll_y: 0.0,
-        };
+        let viewport = unscrolled_viewport(vp_w, vp_h);
         let max_hints = self.max_subresource_hints();
         let limits = self.active_js_limits();
-        let ls_key = (schemeful_site(&url), normalized_origin(&url));
+        let top_site = schemeful_site(&top_url);
+        let ls_key = (top_site.clone(), normalized_origin(&url));
+        self.seed_local_storage(&ls_key, local_storage_seed);
         let local_storage = self.local_storage_by_origin.entry(ls_key).or_default();
         let before_ls = local_storage.clone();
-        merge_local_storage_seed(local_storage, local_storage_seed);
         let mut session_storage = HashMap::new();
         let mut dom = parse_html_chunked(&html);
         dom.readiness = crate::dom_readiness::DocumentReadiness::Loading;
@@ -160,7 +157,7 @@ impl CoreRenderer {
         let (styles, layout) = compute_child_styles_and_layout(&dom, viewport, vp_w, vp_h);
         self.next_origin_id = self.next_origin_id.saturating_add(1);
         let origin_id = self.next_origin_id;
-        let frame = build_child_frame_state(
+        let mut frame = build_child_frame_state(
             tab_id,
             child_frame_id,
             origin_id,
@@ -178,6 +175,7 @@ impl CoreRenderer {
             init,
             self.allow_jit,
         );
+        frame.remote_top_site = Some(top_site);
         self.insert_and_finish_child_frame(
             tab_id,
             child_frame_id,
@@ -248,7 +246,7 @@ impl CoreRenderer {
             .frames
             .get_mut(&frame_id)
             .ok_or(CoreEngineError::UnknownFrame(frame_id))?;
-        let ls_key = (schemeful_site(&frame.url), normalized_origin(&frame.url));
+        let ls_key = frame.storage_key();
         let local_storage = self.local_storage_by_origin.entry(ls_key).or_default();
         let mut outbound = Vec::new();
         match message {
@@ -378,7 +376,7 @@ impl CoreRenderer {
         let Some(frame) = self.frames.get_mut(&frame_id) else {
             return;
         };
-        let ls_key = (schemeful_site(&frame.url), normalized_origin(&frame.url));
+        let ls_key = frame.storage_key();
         let local_storage = self.local_storage_by_origin.entry(ls_key).or_default();
         let url = frame.url.clone();
         let raf_mode = frame.js_raf_mode;
@@ -603,6 +601,15 @@ fn apply_remote_resize(frame: &mut FrameState, target_frame_id: u64, width: u32,
     frame.layout_dirty = true;
 }
 
+fn unscrolled_viewport(width: u32, height: u32) -> Viewport {
+    Viewport {
+        width: width as f32,
+        height: height as f32,
+        scroll_x: 0.0,
+        scroll_y: 0.0,
+    }
+}
+
 fn compute_child_styles_and_layout(
     dom: &crate::dom::SlabDom,
     viewport: Viewport,
@@ -689,6 +696,7 @@ fn build_child_frame_state(
         pending_cancelled_fetch_ids: Vec::new(),
         pending_cookie_writes: init.pending_cookie_writes,
         pending_child_storage_writes: Vec::new(),
+        remote_top_site: None,
         pending_cross_process_messages: init.pending_cross_process_messages,
         pending_idb_ops: Vec::new(),
         pending_realtime_commands: Vec::new(),
@@ -745,6 +753,7 @@ onmessage = function(e) { parent.postMessage('MID got ' + e.data, '*'); };
                 referrer: "http://127.0.0.1:8861/".to_owned(),
                 url: "http://localhost:8862/mid.html".to_owned(),
                 html: mid_html.to_owned(),
+                top_url: "http://127.0.0.1:8861/".to_owned(),
                 local_storage_seed: Vec::new(),
                 idb_seed: Vec::new(),
             })
