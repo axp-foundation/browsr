@@ -11,8 +11,8 @@ use taffy::style_helpers::{
 };
 
 use crate::css::{
-    ComputedStyle, ExpandedGridTracks, GridTrack, GridTrackBound, GridTrackTemplate, Length,
-    StyleMap, resolve_named_grid_placement,
+    ComputedStyle, ExpandedGridTracks, GridBoundKeyword, GridTrack, GridTrackBound, GridTrackKind,
+    GridTrackTemplate, Length, StyleMap, kind_at, resolve_named_grid_placement,
 };
 
 use super::layout_arena::{LayoutArena, LayoutNodeCtx};
@@ -47,6 +47,7 @@ pub(super) fn expand_grid_axis(style: &ComputedStyle, is_col: bool) -> ExpandedG
     };
     ExpandedGridTracks {
         auto_fit_flags: vec![false; tracks.len()],
+        kinds: Vec::new(),
         line_names: vec![Vec::new(); tracks.len().saturating_add(1)],
         tracks: tracks.to_vec(),
     }
@@ -98,11 +99,11 @@ pub(super) fn resolve_grid_container_and_children(
     });
     taffy_style.grid_template_columns = match col_tpl.filter(|t| t.auto_repeat.is_some()) {
         Some(tpl) => translate_template(tpl),
-        None => translate_tracks(&cols.tracks),
+        None => translate_tracks_with_kinds(&cols.tracks, &cols.kinds),
     };
     taffy_style.grid_template_rows = match row_tpl.filter(|t| t.auto_repeat.is_some()) {
         Some(tpl) => translate_template(tpl),
-        None => translate_tracks(&rows.tracks),
+        None => translate_tracks_with_kinds(&rows.tracks, &rows.kinds),
     };
 }
 
@@ -191,20 +192,33 @@ fn resolve_single_grid_child(
 
 fn translate_template(tpl: &GridTrackTemplate) -> Vec<GridTemplateComponent<String>> {
     let Some(rep) = tpl.auto_repeat.as_ref() else {
-        return translate_tracks(&tpl.tracks);
+        return translate_tracks_with_kinds(&tpl.tracks, &tpl.kinds);
     };
     let insert_at = rep.insert_at.min(tpl.tracks.len());
-    let mut out = translate_tracks(&tpl.tracks[..insert_at]);
+    let mut out = translate_tracks_with_kinds(
+        &tpl.tracks[..insert_at],
+        &tpl.kinds[..tpl.kinds.len().min(insert_at)],
+    );
     out.push(GridTemplateComponent::Repeat(GridTemplateRepetition {
         count: if rep.is_auto_fit {
             RepetitionCount::AutoFit
         } else {
             RepetitionCount::AutoFill
         },
-        tracks: rep.tracks.iter().copied().map(translate_track).collect(),
+        tracks: rep
+            .tracks
+            .iter()
+            .copied()
+            .enumerate()
+            .map(|(i, t)| translate_track_with_kind(t, kind_at(&rep.kinds, i)))
+            .collect(),
         line_names: Vec::new(),
     }));
-    out.extend(translate_tracks(&tpl.tracks[insert_at..]));
+    let tail_kinds = tpl.kinds.get(insert_at..).unwrap_or(&[]);
+    out.extend(translate_tracks_with_kinds(
+        &tpl.tracks[insert_at..],
+        tail_kinds,
+    ));
     out
 }
 
@@ -218,31 +232,88 @@ pub(super) fn is_shrink_to_fit_grid(style: &ComputedStyle) -> bool {
 }
 
 pub(super) fn translate_tracks(tracks: &[GridTrack]) -> Vec<GridTemplateComponent<String>> {
+    translate_tracks_with_kinds(tracks, &[])
+}
+
+pub(super) fn translate_tracks_with_kinds(
+    tracks: &[GridTrack],
+    kinds: &[GridTrackKind],
+) -> Vec<GridTemplateComponent<String>> {
     tracks
         .iter()
         .copied()
-        .map(|track| GridTemplateComponent::Single(translate_track(track)))
+        .enumerate()
+        .map(|(i, track)| {
+            GridTemplateComponent::Single(translate_track_with_kind(track, kind_at(kinds, i)))
+        })
         .collect()
 }
 
-fn translate_track(track: GridTrack) -> TrackSizingFunction {
+pub(super) fn translate_track(track: GridTrack) -> TrackSizingFunction {
     match track {
         GridTrack::Px(px) => taffy_length(px.max(0.0)),
         GridTrack::Fr(fr) => taffy_fr(fr.max(0.0)),
         GridTrack::Auto => taffy_auto(),
-        GridTrack::MinMax { min, max } => taffy_minmax(
-            match min {
-                GridTrackBound::Px(px) => MinTrackSizingFunction::length(px.max(0.0)),
-                GridTrackBound::Percent(p) => MinTrackSizingFunction::percent((p / 100.0).max(0.0)),
-                GridTrackBound::Fr(_) | GridTrackBound::Auto => MinTrackSizingFunction::auto(),
-            },
-            match max {
-                GridTrackBound::Px(px) => MaxTrackSizingFunction::length(px.max(0.0)),
-                GridTrackBound::Percent(p) => MaxTrackSizingFunction::percent((p / 100.0).max(0.0)),
-                GridTrackBound::Fr(fr) => MaxTrackSizingFunction::fr(fr.max(0.0)),
-                GridTrackBound::Auto => MaxTrackSizingFunction::auto(),
-            },
+        GridTrack::MinMax { min, max } => {
+            taffy_minmax(translate_min_bound(min), translate_max_bound(max))
+        }
+    }
+}
+
+fn translate_track_with_kind(track: GridTrack, kind: GridTrackKind) -> TrackSizingFunction {
+    match kind {
+        GridTrackKind::Standard => translate_track(track),
+        GridTrackKind::MinContent => taffy_minmax(
+            MinTrackSizingFunction::min_content(),
+            MaxTrackSizingFunction::min_content(),
         ),
+        GridTrackKind::MaxContent => taffy_minmax(
+            MinTrackSizingFunction::max_content(),
+            MaxTrackSizingFunction::max_content(),
+        ),
+        GridTrackKind::FitContentPx(px) => taffy_minmax(
+            MinTrackSizingFunction::auto(),
+            MaxTrackSizingFunction::fit_content_px(px.max(0.0)),
+        ),
+        GridTrackKind::FitContentPercent(p) => taffy_minmax(
+            MinTrackSizingFunction::auto(),
+            MaxTrackSizingFunction::fit_content_percent((p / 100.0).max(0.0)),
+        ),
+        GridTrackKind::MinMaxIntrinsic { min, max } => match track {
+            GridTrack::MinMax {
+                min: min_b,
+                max: max_b,
+            } => taffy_minmax(
+                match min {
+                    Some(GridBoundKeyword::MinContent) => MinTrackSizingFunction::min_content(),
+                    Some(GridBoundKeyword::MaxContent) => MinTrackSizingFunction::max_content(),
+                    None => translate_min_bound(min_b),
+                },
+                match max {
+                    Some(GridBoundKeyword::MinContent) => MaxTrackSizingFunction::min_content(),
+                    Some(GridBoundKeyword::MaxContent) => MaxTrackSizingFunction::max_content(),
+                    None => translate_max_bound(max_b),
+                },
+            ),
+            other => translate_track(other),
+        },
+    }
+}
+
+fn translate_min_bound(min: GridTrackBound) -> MinTrackSizingFunction {
+    match min {
+        GridTrackBound::Px(px) => MinTrackSizingFunction::length(px.max(0.0)),
+        GridTrackBound::Percent(p) => MinTrackSizingFunction::percent((p / 100.0).max(0.0)),
+        GridTrackBound::Fr(_) | GridTrackBound::Auto => MinTrackSizingFunction::auto(),
+    }
+}
+
+fn translate_max_bound(max: GridTrackBound) -> MaxTrackSizingFunction {
+    match max {
+        GridTrackBound::Px(px) => MaxTrackSizingFunction::length(px.max(0.0)),
+        GridTrackBound::Percent(p) => MaxTrackSizingFunction::percent((p / 100.0).max(0.0)),
+        GridTrackBound::Fr(fr) => MaxTrackSizingFunction::fr(fr.max(0.0)),
+        GridTrackBound::Auto => MaxTrackSizingFunction::auto(),
     }
 }
 
@@ -255,11 +326,13 @@ mod tests {
     fn translate_template_emits_native_auto_fit_repeat() {
         let tpl = GridTrackTemplate {
             tracks: vec![GridTrack::Px(10.0), GridTrack::Fr(1.0)],
+            kinds: Vec::new(),
             line_names: vec![Vec::new(); 3],
             auto_repeat: Some(GridAutoRepeat {
                 insert_at: 1,
                 is_auto_fit: true,
                 tracks: vec![GridTrack::Px(30.0)],
+                kinds: Vec::new(),
                 line_names: vec![Vec::new(); 2],
                 trailing_line_names: Vec::new(),
             }),
@@ -272,5 +345,66 @@ mod tests {
             GridTemplateComponent::Repeat(r) if r.count == RepetitionCount::AutoFit && r.tracks.len() == 1
         ));
         assert!(matches!(translated[2], GridTemplateComponent::Single(_)));
+    }
+
+    #[test]
+    fn translate_tracks_with_kinds_preserves_intrinsic_and_fit_content() {
+        let tracks = [
+            GridTrack::Auto,
+            GridTrack::Auto,
+            GridTrack::Auto,
+            GridTrack::Auto,
+            GridTrack::MinMax {
+                min: GridTrackBound::Auto,
+                max: GridTrackBound::Fr(1.0),
+            },
+        ];
+        let kinds = [
+            GridTrackKind::MinContent,
+            GridTrackKind::MaxContent,
+            GridTrackKind::FitContentPx(120.0),
+            GridTrackKind::FitContentPercent(40.0),
+            GridTrackKind::MinMaxIntrinsic {
+                min: Some(GridBoundKeyword::MinContent),
+                max: None,
+            },
+        ];
+        let out = translate_tracks_with_kinds(&tracks, &kinds);
+        assert_eq!(out.len(), 5);
+        assert_eq!(
+            out[0],
+            GridTemplateComponent::Single(taffy_minmax(
+                MinTrackSizingFunction::min_content(),
+                MaxTrackSizingFunction::min_content(),
+            ))
+        );
+        assert_eq!(
+            out[1],
+            GridTemplateComponent::Single(taffy_minmax(
+                MinTrackSizingFunction::max_content(),
+                MaxTrackSizingFunction::max_content(),
+            ))
+        );
+        assert_eq!(
+            out[2],
+            GridTemplateComponent::Single(taffy_minmax(
+                MinTrackSizingFunction::auto(),
+                MaxTrackSizingFunction::fit_content_px(120.0),
+            ))
+        );
+        assert_eq!(
+            out[3],
+            GridTemplateComponent::Single(taffy_minmax(
+                MinTrackSizingFunction::auto(),
+                MaxTrackSizingFunction::fit_content_percent(0.4),
+            ))
+        );
+        assert_eq!(
+            out[4],
+            GridTemplateComponent::Single(taffy_minmax(
+                MinTrackSizingFunction::min_content(),
+                MaxTrackSizingFunction::fr(1.0),
+            ))
+        );
     }
 }

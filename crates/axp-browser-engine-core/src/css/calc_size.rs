@@ -1,7 +1,9 @@
 //! Parser and canonical serializer for CSS `calc-size()` expressions.
 
+use cssparser::{ParseError, Parser, Token};
+
 use super::types::ComputedStyle;
-use super::units::LengthContext;
+use super::units::{LengthContext, format_finite_css_num, parse_number_with_ctx};
 
 fn physical_sizing_prop(property: &str, vertical: bool) -> Option<&'static str> {
     match property {
@@ -486,9 +488,150 @@ fn fmt_cs_expr(expr: &CsExpr, in_add: bool) -> String {
     }
 }
 
+/// Return `true` when `value` contains a CSS Values 4 font-relative length unit.
+pub(super) fn contains_font_relative_unit(value: &str) -> bool {
+    fn scan(p: &mut Parser<'_>) -> bool {
+        let mut found = false;
+        while let Ok(tok) = p.next() {
+            match tok {
+                Token::Dimension { unit, .. } => {
+                    let u = unit.to_ascii_lowercase();
+                    if matches!(
+                        u.as_str(),
+                        "em" | "rem"
+                            | "ex"
+                            | "rex"
+                            | "cap"
+                            | "rcap"
+                            | "ch"
+                            | "rch"
+                            | "ic"
+                            | "ric"
+                            | "lh"
+                            | "rlh"
+                    ) {
+                        found = true;
+                    }
+                }
+                Token::Function(_) | Token::ParenthesisBlock => {
+                    found |= p
+                        .parse_nested_block(|nested| Ok::<_, ParseError<()>>(scan(nested)))
+                        .unwrap_or(false);
+                }
+                _ => {}
+            }
+        }
+        found
+    }
+    let mut parser = Parser::new(value);
+    scan(&mut parser)
+}
+
+/// Resolve a CSS Values 5 `ident(...)` function (string literals and numeric `calc()` args)
+/// using `ctx` for relative length evaluation.
+pub(super) fn resolve_css_ident_fn(raw: &str, ctx: &LengthContext) -> Option<String> {
+    let trimmed = raw.trim();
+    if !trimmed.ends_with(')')
+        || !trimmed
+            .get(..6)
+            .is_some_and(|p| p.eq_ignore_ascii_case("ident("))
+    {
+        return None;
+    }
+    let inner = trimmed.get(6..trimmed.len() - 1)?.trim();
+    let mut out = String::new();
+    let mut parser = Parser::new(inner);
+    while !parser.is_exhausted() {
+        let start = parser.position();
+        let tok = parser.next().ok()?.clone();
+        match tok {
+            Token::QuotedString(s) => out.push_str(s.as_ref()),
+            Token::Number { value, .. } if value.is_finite() => {
+                out.push_str(&format_finite_css_num(value));
+            }
+            Token::Function(_) => {
+                let _ = parser.parse_nested_block(|n| {
+                    while n.next().is_ok() {}
+                    Ok::<_, ParseError<()>>(())
+                });
+                let slice = parser.slice_from(start);
+                let n = parse_number_with_ctx(slice, ctx)?;
+                out.push_str(&format_finite_css_num(n));
+            }
+            _ => return None,
+        }
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+/// Resolve `font-variant-alternates` functional forms containing `ident(...)` (e.g. `stylistic(ident(...))`).
+pub(super) fn resolve_font_variant_alternates_ident(
+    raw: &str,
+    ctx: &LengthContext,
+) -> Option<String> {
+    let trimmed = raw.trim();
+    let open = trimmed.find('(')?;
+    let fn_name = trimmed[..open].trim().to_ascii_lowercase();
+    if !matches!(
+        fn_name.as_str(),
+        "stylistic" | "styleset" | "character-variant" | "swash" | "ornaments" | "annotation"
+    ) || !trimmed.ends_with(')')
+    {
+        return None;
+    }
+    let inner = trimmed.get(open + 1..trimmed.len() - 1)?.trim();
+    let ident = resolve_css_ident_fn(inner, ctx)?;
+    Some(format!("{fn_name}({ident})"))
+}
+
+/// Resolve `font-palette` or `font-variant-alternates` values containing `ident(...)` + `calc()`.
+pub(super) fn try_apply_font_ident_prop(
+    style: &mut ComputedStyle,
+    property: &str,
+    raw_value: &str,
+    ctx: &LengthContext,
+) -> bool {
+    let resolved = match property {
+        "font-palette" => resolve_css_ident_fn(raw_value, ctx),
+        "font-variant-alternates" => resolve_font_variant_alternates_ident(raw_value, ctx),
+        _ => None,
+    };
+    if let Some(val) = resolved {
+        style
+            .computed_colors
+            .get_or_insert_with(Box::default)
+            .insert(property.to_owned(), val);
+        return true;
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resolves_font_relative_ident_and_unit_detection() {
+        let ctx = LengthContext {
+            font_size: 10.0,
+            ..LengthContext::default()
+        };
+        assert!(contains_font_relative_unit("calc(1em / 1)"));
+        assert!(contains_font_relative_unit("calc(2rem + 1px)"));
+        assert!(!contains_font_relative_unit("calc(10px / 2)"));
+        assert_eq!(
+            resolve_css_ident_fn("ident(\"--test-\" calc(1em / 1px))", &ctx).as_deref(),
+            Some("--test-10")
+        );
+        assert_eq!(
+            resolve_font_variant_alternates_ident(
+                "stylistic(ident(\"test-\" calc(1em / 1px)))",
+                &ctx
+            )
+            .as_deref(),
+            Some("stylistic(test-10)")
+        );
+    }
 
     #[test]
     fn calc_size_basis_and_eval_resolve_linear_interpolation() {

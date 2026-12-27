@@ -348,6 +348,11 @@ fn validate_wave6_property(name: &str, raw: &str, lower: &str) -> bool {
             matches!(lower, "normal" | "light" | "dark")
                 || lower.starts_with("--")
                 || super::property_table_wave5::canonicalize_palette_mix(raw).is_some()
+                || super::calc_size::resolve_css_ident_fn(
+                    raw,
+                    &super::units::LengthContext::default(),
+                )
+                .is_some()
         }
         "view-transition-name" => {
             matches!(lower, "none" | "auto")

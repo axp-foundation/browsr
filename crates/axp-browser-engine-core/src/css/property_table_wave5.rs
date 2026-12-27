@@ -173,6 +173,7 @@ pub const PROPERTY_TABLE_WAVE5: &[PropertyMeta] = &[
     prop("font-variant-alternates", true, "normal", false, K::Wave4),
     prop("font-variant-emoji", true, "normal", false, K::Wave4),
     prop("font-variation-settings", true, "normal", false, K::Wave4),
+    prop("font-width", true, "normal", false, K::Wave4),
     prop("forced-color-adjust", true, "auto", false, K::Wave4),
     prop("frame-sizing", false, "auto", false, K::Wave4),
     prop("grid", false, "none", true, K::Wave4),
@@ -628,6 +629,34 @@ pub(super) fn validate_wave7_property(name: &str, lower: &str) -> bool {
             "content-box" | "border-box" | "fill-box" | "stroke-box" | "view-box"
         ),
         "caret-shape" => matches!(lower, "auto" | "bar" | "block" | "underscore"),
+        "font-size-adjust" => {
+            matches!(lower, "none" | "from-font") || super::units::parse_number(lower).is_some()
+        }
+        "font-width" => {
+            super::ua_defaults::parse_font_stretch(lower).is_some()
+                || super::units::parse_scaled_calc_value(
+                    lower,
+                    "%",
+                    &super::units::LengthContext::default(),
+                )
+                .is_some()
+        }
+        "font-variation-settings" => {
+            lower == "normal"
+                || super::units::format_font_tag_calc_list(
+                    lower,
+                    &super::units::LengthContext::default(),
+                )
+                .is_some()
+        }
+        "font-variant-alternates" => {
+            lower == "normal"
+                || super::calc_size::resolve_font_variant_alternates_ident(
+                    lower,
+                    &super::units::LengthContext::default(),
+                )
+                .is_some()
+        }
         "perspective" => {
             lower == "none"
                 || (!lower.starts_with('-')

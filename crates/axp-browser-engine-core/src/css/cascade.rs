@@ -5,34 +5,30 @@ use std::sync::Arc;
 
 use crate::dom::{NodeKind, NodeSlot, ShadowMode, SlabDom};
 
-use super::anim_eval::{FullCascadeGuard, apply_active_keyframes, apply_css_transitions};
+use super::anim_eval::{
+    FullCascadeGuard, apply_active_keyframes, apply_css_transitions_with_starting,
+};
 use super::at_rules::MediaEnv;
 use super::at_rules_ext::{
     ContainerSize, eval_container_query_with_style, matching_scope_roots_with_distance,
     selector_uses_scope,
 };
-use super::cascade_decl::{
-    apply_container_filters, apply_inherited_fallbacks, has_list_ancestor, partition_inline_decls,
-    resolves_first,
-};
+use super::cascade_decl::{apply_inherited_fallbacks, has_list_ancestor, partition_inline_decls};
+use super::cascade_pseudo::{apply_cosmetic_rules, insert_pseudo_boxes};
 pub(super) use super::container_style::compute_container_size;
-use super::container_style::{
-    LayerKey, StyleQueryMetrics, apply_layered_decls, apply_two_pass_layered_decls,
-};
+use super::container_style::{LayerKey, StyleQueryMetrics, apply_two_pass_layered_decls};
 use super::custom_props::{CustomPropScope, collect_custom_props};
 use super::intern::ElementAtomCache;
 use super::intern_match::selector_matches_slot_indexed;
 use super::keyframes::{KeyframeMap, animation_elapsed_ms, collect_keyframes_for_dom};
 use super::parser::parse_declaration_list;
 use super::property_registry::PropertyRegistry;
-use super::pseudo_props::{ContentValue, PseudoElementKind};
 use super::rule_index::{RuleScratch, RuleSet, get_or_compile_ruleset};
 use super::style_map::{FxHashMap, StyleInterner, StyleMap};
 use super::types::{
     ComputedStyle, Declaration, Display, InheritedFlags, InteractionState, StyleRule,
 };
 use super::ua_defaults::ua_default_style;
-use super::units::LengthContext;
 use crate::layout::Viewport;
 
 pub(super) struct CascadeContext<'a> {
@@ -47,7 +43,7 @@ pub(super) struct CascadeContext<'a> {
 pub(super) struct CascadeScratch {
     pub(super) rule_scratch: RuleScratch,
     pub(super) atom_cache: ElementAtomCache,
-    matched_rules: Vec<(usize, usize)>,
+    pub(super) matched_rules: Vec<(usize, usize)>,
     normal_sheet: Vec<(NormalSortKey, usize, usize)>,
     important_sheet: Vec<(ImportantSortKey, usize, usize)>,
     root_line_height: Option<f32>,
@@ -126,6 +122,7 @@ pub(super) fn compute_styles_with_state_and_extra(
         dom,
         dom.document_slot(),
         &root_style,
+        &root_style,
         None,
         &cctx,
         &keyframes,
@@ -141,69 +138,12 @@ pub(super) fn compute_styles_with_state_and_extra(
     styles.into_map()
 }
 
-fn apply_cosmetic_rules(dom: &SlabDom, cosmetic_selectors: &[String], styles: &mut StyleInterner) {
-    let parsed: Vec<_> = cosmetic_selectors
-        .iter()
-        .filter_map(|raw| super::selector::parse_selector_list_strict(raw).ok())
-        .collect();
-    if parsed.is_empty() {
-        return;
-    }
-    apply_cosmetic_walk(dom, dom.document_slot(), &parsed, styles, 0);
-}
-
-fn apply_cosmetic_walk(
-    dom: &SlabDom,
-    slot_idx: u32,
-    parsed: &[super::selector::SelectorList],
-    styles: &mut StyleInterner,
-    depth: usize,
-) {
-    if depth > 256 {
-        return;
-    }
-    let Some(slot) = dom.get(slot_idx) else {
-        return;
-    };
-    if slot.is_real_element()
-        && parsed
-            .iter()
-            .any(|list| super::selector::selector_list_matches(dom, slot_idx, list))
-        && let Some(existing) = styles.get(slot_idx)
-    {
-        if existing.display != Display::None {
-            let mut hidden = existing.clone();
-            hidden.display = Display::None;
-            styles.insert(slot_idx, hidden);
-        }
-        return;
-    }
-    for &child in &slot.children {
-        apply_cosmetic_walk(dom, child, parsed, styles, depth.saturating_add(1));
-    }
-}
-
-/// Resolve `::before` and `::after` of `slot_idx` and keep the ones that generate a box.
-fn insert_pseudo_boxes(
-    slot_idx: u32,
-    style: &mut ComputedStyle,
-    props: Option<&CustomPropScope>,
-    cctx: &CascadeContext<'_>,
-    containers: &[ContainerSize],
-    scratch: &mut CascadeScratch,
-    out: &mut StyleInterner,
-) {
-    let resolve = |kind, style: &ComputedStyle| {
-        resolve_pseudo_style(kind, style, props, cctx, containers, scratch)
-    };
-    if let Some(before) = resolve(PseudoElementKind::Before, style).filter(is_active_pseudo_box) {
-        out.insert_pseudo_before(slot_idx, before);
-    }
-    if let Some(after) = resolve(PseudoElementKind::After, style) {
-        style.after_ends_with_space = after.content.ends_with_collapsible_ws();
-        if is_active_pseudo_box(&after) {
-            out.insert_pseudo_after(slot_idx, after);
-        }
+fn viewport_from_env(env: &MediaEnv) -> Viewport {
+    Viewport {
+        width: env.viewport_width,
+        height: env.viewport_height,
+        scroll_x: 0.0,
+        scroll_y: 0.0,
     }
 }
 
@@ -212,6 +152,7 @@ fn walk_cascade(
     dom: &SlabDom,
     slot_idx: u32,
     parent_style: &ComputedStyle,
+    parent_after: &ComputedStyle,
     parent_props: Option<&Arc<CustomPropScope>>,
     cctx: &CascadeContext<'_>,
     keyframes: &KeyframeMap,
@@ -227,9 +168,13 @@ fn walk_cascade(
         return;
     };
 
-    let (style, own_props) = match &slot.kind {
-        NodeKind::Document => (ComputedStyle::default(), None),
-        NodeKind::ShadowRoot(_) => (shadow_root_style(parent_style), None),
+    let (style, after_change, own_props) = match &slot.kind {
+        NodeKind::Document => (ComputedStyle::default(), ComputedStyle::default(), None),
+        NodeKind::ShadowRoot(_) => (
+            shadow_root_style(parent_style),
+            shadow_root_style(parent_after),
+            None,
+        ),
         NodeKind::Comment(_) | NodeKind::ProcessingInstruction { .. } => return,
         NodeKind::Element { tag } if tag.starts_with('#') => return,
         NodeKind::Text(_) | NodeKind::CDataSection(_) => {
@@ -237,31 +182,27 @@ fn walk_cascade(
             return;
         }
         NodeKind::Element { tag } => {
-            let (mut s, p) = resolve_element_style(
+            let (mut s, ac, p) = resolve_element_style_with_after_change(
                 dom,
                 slot,
                 tag,
                 parent_style,
+                parent_after,
                 parent_props,
                 cctx,
                 containers,
                 scratch,
             );
+            let props = p.as_deref().or(parent_props.map(Arc::as_ref));
             apply_active_keyframes(
                 &mut s,
                 keyframes,
-                p.as_deref().or(parent_props.map(Arc::as_ref)),
+                props,
                 animation_elapsed_ms(),
-                Viewport {
-                    width: cctx.env.viewport_width,
-                    height: cctx.env.viewport_height,
-                    scroll_x: 0.0,
-                    scroll_y: 0.0,
-                },
+                viewport_from_env(cctx.env),
             );
-            let props = p.as_deref().or(parent_props.map(Arc::as_ref));
             insert_pseudo_boxes(slot_idx, &mut s, props, cctx, containers, scratch, out);
-            (s, p)
+            (s, ac, p)
         }
     };
 
@@ -291,6 +232,7 @@ fn walk_cascade(
             dom,
             child,
             &child_parent,
+            &after_change,
             child_props,
             cctx,
             keyframes,
@@ -307,6 +249,7 @@ fn walk_cascade(
             dom,
             sr_slot,
             &child_parent,
+            &after_change,
             child_props,
             cctx,
             keyframes,
@@ -362,10 +305,10 @@ pub(super) fn text_child_style(parent_style: &ComputedStyle) -> ComputedStyle {
     }
 }
 
-type NormalSortKey = (u8, usize, (u32, u32, u32), Reverse<usize>, usize);
-type ImportantSortKey = (u8, usize, (u32, u32, u32), Reverse<usize>, usize);
+pub(super) type NormalSortKey = (u8, usize, (u32, u32, u32), Reverse<usize>, usize);
+pub(super) type ImportantSortKey = (u8, usize, (u32, u32, u32), Reverse<usize>, usize);
 
-fn normal_sort_key(rule: &StyleRule, scope_proximity: usize) -> NormalSortKey {
+pub(super) fn normal_sort_key(rule: &StyleRule, scope_proximity: usize) -> NormalSortKey {
     match rule.layer_rank {
         Some(rank) => (
             0,
@@ -384,7 +327,7 @@ fn normal_sort_key(rule: &StyleRule, scope_proximity: usize) -> NormalSortKey {
     }
 }
 
-fn important_sort_key(rule: &StyleRule, scope_proximity: usize) -> ImportantSortKey {
+pub(super) fn important_sort_key(rule: &StyleRule, scope_proximity: usize) -> ImportantSortKey {
     match rule.layer_rank {
         None => (
             0,
@@ -414,6 +357,57 @@ pub(super) fn resolve_element_style(
     containers: &[ContainerSize],
     scratch: &mut CascadeScratch,
 ) -> (ComputedStyle, Option<Arc<CustomPropScope>>) {
+    let (s, _, p) = resolve_element_style_with_after_change(
+        dom,
+        slot,
+        tag,
+        parent_style,
+        parent_style,
+        parent_props,
+        cctx,
+        containers,
+        scratch,
+    );
+    (s, p)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn resolve_with_parent(
+    ua_style: &ComputedStyle,
+    direction_set: bool,
+    parent: &ComputedStyle,
+    decls: &[(LayerKey, &Declaration)],
+    props: Option<&CustomPropScope>,
+    containers: &[ContainerSize],
+    env: &MediaEnv,
+    is_root: bool,
+) -> ComputedStyle {
+    let mut out = ua_style.clone();
+    let mut flags = InheritedFlags {
+        direction_set,
+        font_size_set: (ua_style.font_size - parent.font_size).abs() > f32::EPSILON,
+        white_space_set: ua_style.white_space != parent.white_space,
+        ..InheritedFlags::default()
+    };
+    apply_two_pass_layered_decls(
+        &mut out, &mut flags, parent, ua_style, decls, props, containers, env, is_root,
+    );
+    apply_inherited_fallbacks(&mut out, flags, parent);
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn resolve_element_style_with_after_change(
+    dom: &SlabDom,
+    slot: &NodeSlot,
+    tag: &str,
+    parent_style: &ComputedStyle,
+    parent_after: &ComputedStyle,
+    parent_props: Option<&Arc<CustomPropScope>>,
+    cctx: &CascadeContext<'_>,
+    containers: &[ContainerSize],
+    scratch: &mut CascadeScratch,
+) -> (ComputedStyle, ComputedStyle, Option<Arc<CustomPropScope>>) {
     let nested_list = matches!(tag, "ul" | "ol" | "menu" | "dir") && has_list_ancestor(dom, slot);
     let (mut style, direction_set) = ua_default_style(tag, slot, parent_style, nested_list);
     let ua_style = style.clone();
@@ -425,7 +419,7 @@ pub(super) fn resolve_element_style(
     };
 
     collect_matching_rules(dom, slot, tag, parent_style, cctx, containers, scratch);
-    partition_rule_decls(cctx.rules, scratch);
+    let has_starting = partition_rule_decls(cctx.rules, scratch, false);
 
     let inline_decls = slot
         .attr("style")
@@ -483,25 +477,93 @@ pub(super) fn resolve_element_style(
     if style.display == Display::Inline && parent_style.text_overflow_ellipsis {
         style.text_overflow_ellipsis = true;
     }
-    apply_css_transitions(dom, slot, &mut style, flags);
+    let after_change = apply_starting_and_animations(
+        dom,
+        slot,
+        &mut style,
+        flags,
+        &ua_style,
+        direction_set,
+        parent_style,
+        parent_after,
+        has_starting,
+        &ordered_decls,
+        &normal_inline,
+        &important_inline,
+        effective_props,
+        cctx,
+        containers,
+        scratch,
+        is_root,
+    );
+    (style, after_change, own_props)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_starting_and_animations(
+    dom: &SlabDom,
+    slot: &NodeSlot,
+    style: &mut ComputedStyle,
+    flags: InheritedFlags,
+    ua_style: &ComputedStyle,
+    direction_set: bool,
+    parent_style: &ComputedStyle,
+    parent_after: &ComputedStyle,
+    has_starting: bool,
+    ordered_decls: &[(LayerKey, &Declaration)],
+    normal_inline: &[&Declaration],
+    important_inline: &[&Declaration],
+    effective_props: Option<&CustomPropScope>,
+    cctx: &CascadeContext<'_>,
+    containers: &[ContainerSize],
+    scratch: &mut CascadeScratch,
+    is_root: bool,
+) -> ComputedStyle {
+    let want_starting =
+        has_starting && style.display != Display::None && !style.transitions.is_empty();
+    let after_change = if want_starting || parent_after.color != parent_style.color {
+        resolve_with_parent(
+            ua_style,
+            direction_set,
+            parent_after,
+            ordered_decls,
+            effective_props,
+            containers,
+            cctx.env,
+            is_root,
+        )
+    } else {
+        style.clone()
+    };
+    let starting = want_starting.then(|| {
+        let _ = partition_rule_decls(cctx.rules, scratch, true);
+        let start_decls =
+            collect_ordered_decls(cctx.rules, scratch, normal_inline, important_inline);
+        resolve_with_parent(
+            ua_style,
+            direction_set,
+            parent_after,
+            &start_decls,
+            effective_props,
+            containers,
+            cctx.env,
+            is_root,
+        )
+    });
+    apply_css_transitions_with_starting(dom, slot, style, flags, starting.as_ref());
     if style.animation.as_deref().is_some_and(|a| a.name.is_some())
         && !super::anim_eval::in_full_cascade()
     {
         let keyframes = collect_keyframes_for_dom(dom, cctx.env, &[]);
         apply_active_keyframes(
-            &mut style,
+            style,
             &keyframes,
             effective_props,
             animation_elapsed_ms(),
-            Viewport {
-                width: cctx.env.viewport_width,
-                height: cctx.env.viewport_height,
-                scroll_x: 0.0,
-                scroll_y: 0.0,
-            },
+            viewport_from_env(cctx.env),
         );
     }
-    (style, own_props)
+    after_change
 }
 
 fn collect_ordered_decls<'a>(
@@ -621,15 +683,26 @@ fn collect_matching_rules(
     }
 }
 
-fn partition_rule_decls(rules: &[StyleRule], scratch: &mut CascadeScratch) {
+fn partition_rule_decls(
+    rules: &[StyleRule],
+    scratch: &mut CascadeScratch,
+    include_starting: bool,
+) -> bool {
     scratch.normal_sheet.clear();
     scratch.important_sheet.clear();
+    let mut has_starting = false;
     for &(rule_idx, scope_proximity) in &scratch.matched_rules {
         let Some(rule) = rules.get(rule_idx) else {
             continue;
         };
         if rule.selector.pseudo_element.is_some() {
             continue;
+        }
+        if rule.is_starting_style {
+            has_starting = true;
+            if !include_starting {
+                continue;
+            }
         }
         let n_key = normal_sort_key(rule, scope_proximity);
         let i_key = important_sort_key(rule, scope_proximity);
@@ -643,94 +716,7 @@ fn partition_rule_decls(rules: &[StyleRule], scratch: &mut CascadeScratch) {
     }
     scratch.normal_sheet.sort_by_key(|(key, _, _)| *key);
     scratch.important_sheet.sort_by_key(|(key, _, _)| *key);
-}
-
-fn is_active_pseudo_box(style: &ComputedStyle) -> bool {
-    !matches!(style.content, ContentValue::Normal | ContentValue::None)
-        && style.display != Display::None
-}
-
-fn resolve_pseudo_style(
-    kind: PseudoElementKind,
-    owner: &ComputedStyle,
-    props: Option<&CustomPropScope>,
-    cctx: &CascadeContext<'_>,
-    containers: &[ContainerSize],
-    scratch: &CascadeScratch,
-) -> Option<ComputedStyle> {
-    let mut normal = Vec::new();
-    let mut important = Vec::new();
-    for &(rule_idx, scope_proximity) in &scratch.matched_rules {
-        let Some(rule) = cctx.rules.get(rule_idx) else {
-            continue;
-        };
-        if rule.selector.pseudo_element != Some(kind) {
-            continue;
-        }
-        let n_key = normal_sort_key(rule, scope_proximity);
-        let i_key = important_sort_key(rule, scope_proximity);
-        for (decl_idx, decl) in rule.declarations.iter().enumerate() {
-            if decl.important {
-                important.push((i_key, rule_idx, decl_idx));
-            } else {
-                normal.push((n_key, rule_idx, decl_idx));
-            }
-        }
-    }
-    if normal.is_empty() && important.is_empty() {
-        return None;
-    }
-    normal.sort_by_key(|(key, _, _)| *key);
-    important.sort_by_key(|(key, _, _)| *key);
-    let ordered: Vec<(LayerKey, &Declaration)> = normal
-        .iter()
-        .map(|&(k, r, d)| ((0, k.0, k.1), r, d))
-        .chain(important.iter().map(|&(k, r, d)| ((1, k.0, k.1), r, d)))
-        .filter_map(|(lk, r, d)| {
-            cctx.rules
-                .get(r)?
-                .declarations
-                .get(d)
-                .map(|decl| (lk, decl))
-        })
-        .collect();
-    let mut style = text_child_style(owner);
-    let ua_style = style.clone();
-    let mut flags = InheritedFlags {
-        lengths: LengthContext {
-            font_size: owner.font_size,
-            root_font_size: owner.root_font_size,
-            viewport_width: cctx.env.viewport_width,
-            viewport_height: cctx.env.viewport_height,
-        },
-        ..InheritedFlags::default()
-    };
-    apply_layered_decls(
-        &mut style,
-        &mut flags,
-        owner,
-        &ua_style,
-        &ordered,
-        props,
-        resolves_first,
-    );
-    flags.lengths.font_size = style.font_size;
-    flags.lengths.root_font_size = style.root_font_size;
-    apply_layered_decls(
-        &mut style,
-        &mut flags,
-        owner,
-        &ua_style,
-        &ordered,
-        props,
-        |d| !resolves_first(d),
-    );
-    if let Some(container) = containers.first() {
-        let decl_refs: Vec<&Declaration> = ordered.iter().map(|(_, d)| *d).collect();
-        apply_container_filters(&mut style, &decl_refs, props, container);
-    }
-    apply_inherited_fallbacks(&mut style, flags, owner);
-    Some(style)
+    has_starting
 }
 
 /// Remove declarations from rules whose winning declaration for a property is `revert-rule`.
@@ -786,6 +772,45 @@ mod tests {
 
     fn style_at(styles: &StyleMap, slot: u32) -> &ComputedStyle {
         styles.get(&slot).expect("style for slot")
+    }
+
+    #[test]
+    fn starting_style_cascades_and_triggers_transitions_from_after_change_parent() {
+        let html = r#"<!DOCTYPE html>
+            <style>
+              .ct { transition: color 100s steps(2, start); }
+              @starting-style { #t1 { color: red; } }
+              #t1 { color: green; }
+              @starting-style { div#t2 { color: lime; } }
+              #t2 { color: green; }
+              #t5 { color: green; }
+              @starting-style { #t5 { color: black; } }
+              #t5 > div { color: lime; }
+              @starting-style { #t5 > div { color: inherit; } }
+            </style>
+            <div id="t1" class="ct"></div>
+            <div id="t2" class="ct"></div>
+            <div id="t5" class="ct"><div id="t5c" class="ct"></div></div>
+        "#;
+        let dom = parse_html_chunked(html);
+        let styles = compute_styles(&dom);
+        let rgb = |r, g, b| Some(super::super::types::Color { r, g, b, a: 255 });
+        assert_eq!(
+            style_at(&styles, find_slot_by_id(&dom, "t1")).color,
+            rgb(0, 128, 0)
+        );
+        assert_eq!(
+            style_at(&styles, find_slot_by_id(&dom, "t2")).color,
+            rgb(0, 192, 0)
+        );
+        assert_eq!(
+            style_at(&styles, find_slot_by_id(&dom, "t5")).color,
+            rgb(0, 64, 0)
+        );
+        assert_eq!(
+            style_at(&styles, find_slot_by_id(&dom, "t5c")).color,
+            rgb(0, 192, 0)
+        );
     }
 
     #[test]

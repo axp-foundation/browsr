@@ -680,5 +680,6 @@ pub(super) struct StyleRule {
     pub(super) layer_rank: Option<usize>,
     pub(super) container_query: Option<ContainerQuery>,
     pub(super) scope: Option<ScopeRule>,
+    pub(super) is_starting_style: bool,
     pub(super) order: usize,
 }

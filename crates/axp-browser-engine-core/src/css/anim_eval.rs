@@ -470,11 +470,27 @@ fn eval_prop_stops(
 
 /// Track previous computed style per element and interpolate changed properties
 /// matching `style.transitions` at `elapsed = 0ms` (supporting negative `transition-delay`).
+#[cfg(test)]
 pub(super) fn apply_css_transitions(
     dom: &SlabDom,
     slot: &NodeSlot,
     style: &mut ComputedStyle,
+    flags: InheritedFlags,
+) {
+    apply_css_transitions_with_starting(dom, slot, style, flags, None);
+}
+
+/// Track previous computed style per element and interpolate changed properties
+/// matching `style.transitions` at `elapsed = 0ms` (supporting negative `transition-delay`).
+///
+/// When `starting` is provided and the element is newly rendered (`prev` is `None` or had
+/// `display: none`), `starting` is used as the before-change style per CSS Transitions 2.
+pub(super) fn apply_css_transitions_with_starting(
+    dom: &SlabDom,
+    slot: &NodeSlot,
+    style: &mut ComputedStyle,
     mut flags: InheritedFlags,
+    starting: Option<&ComputedStyle>,
 ) {
     if !slot.is_real_element() {
         set_pending_anim_elapsed_ms(None);
@@ -503,7 +519,13 @@ pub(super) fn apply_css_transitions(
                 )
             })
     });
-    if full && style.transitions.is_empty() && prev.is_none() {
+    let use_starting = starting.filter(|_| {
+        style.display != super::types::Display::None
+            && prev
+                .as_ref()
+                .is_none_or(|(ps, _, _)| ps.display == super::types::Display::None)
+    });
+    if full && style.transitions.is_empty() && prev.is_none() && use_starting.is_none() {
         return;
     }
     let next = style.clone();
@@ -529,7 +551,9 @@ pub(super) fn apply_css_transitions(
             );
         }
     }
-    if let Some((ref ps, ref pc, ref pk)) = prev
+    let owned_starting =
+        use_starting.map(|s| (s.clone(), next_custom.clone(), next_sizing.clone()));
+    if let Some((ps, pc, pk)) = owned_starting.as_ref().or(prev.as_ref())
         && !next.transitions.is_empty()
     {
         apply_matching_transitions(
@@ -632,17 +656,31 @@ pub(super) fn sync_clip_path_prop(style: &mut ComputedStyle, norm: &str) {
         return;
     }
     let (shape, box_kw) = super::keyframes_interp_ext::split_clip_path_box(norm);
-    let is_border_box = box_kw.is_some_and(|b| b.eq_ignore_ascii_case("border-box"));
-    if (is_border_box || box_kw.is_none())
-        && let Some(clip) = super::background_props_effects::parse_clip_path(shape)
+    if let Some(box_kw) = box_kw
+        && !box_kw.eq_ignore_ascii_case("border-box")
     {
+        let fmt_shape = super::background_props_effects::parse_clip_path(shape)
+            .map(|c| super::background_props_fmt::format_clip_path(&c))
+            .unwrap_or_else(|| shape.to_owned());
+        let formatted = super::keyframes_interp_ext::format_clip_with_box(&fmt_shape, Some(box_kw));
+        style
+            .computed_colors
+            .get_or_insert_with(Box::default)
+            .insert("clip-path".to_owned(), formatted);
+    } else if let Some(clip) = super::background_props_effects::parse_clip_path(shape) {
         if let Some(map) = style.computed_colors.as_deref_mut() {
             map.remove("clip-path");
         }
-        if is_border_box || box_kw.is_none() {
-            style.has_clip_path = clip.is_active();
-            style.clip_path = clip;
-        }
+        style.has_clip_path = clip.is_active();
+        style.clip_path = clip;
+    } else if shape
+        .get(..6)
+        .is_some_and(|s| s.eq_ignore_ascii_case("shape("))
+    {
+        style
+            .computed_colors
+            .get_or_insert_with(Box::default)
+            .insert("clip-path".to_owned(), shape.to_owned());
     }
 }
 
@@ -1856,7 +1894,7 @@ mod tests {
     }
 
     #[test]
-    fn clip_path_geometry_box_syncs_border_box_without_shadowing_computed_colors() {
+    fn clip_path_geometry_box_syncs_and_omits_border_box() {
         let mut style = ComputedStyle::default();
         sync_clip_path_prop(&mut style, "circle(10px) border-box");
         assert!(style.has_clip_path);
@@ -1872,20 +1910,24 @@ mod tests {
                 .is_none()
         );
         sync_clip_path_prop(&mut style, "circle(30px) content-box");
-        assert!(
-            style
-                .computed_colors
-                .as_deref()
-                .and_then(|m| m.get("clip-path"))
-                .is_none()
+        assert_eq!(
+            extract_computed_prop(&style, "clip-path").as_deref(),
+            Some("circle(30px at 50% 50%) content-box")
         );
-        // Boxless circle() shape must update style.clip_path instead of leaving stale state.
+        // Boxless circle() shape must update style.clip_path and clear computed_colors.
         let mut stale = ComputedStyle::default();
         sync_clip_path_prop(&mut stale, "circle(10px at 50% 50%)");
         assert!(stale.has_clip_path);
         assert_eq!(
             extract_computed_prop(&stale, "clip-path").as_deref(),
             Some("circle(10px at 50% 50%)")
+        );
+        assert!(
+            stale
+                .computed_colors
+                .as_deref()
+                .and_then(|m| m.get("clip-path"))
+                .is_none()
         );
         // border-collapse is discrete with initial value "separate".
         assert!(is_discrete_prop("border-collapse"));
@@ -1898,12 +1940,17 @@ mod tests {
             &mut style,
             "shape(from 0px 0px, line to 10px 10px) margin-box",
         );
-        assert!(
-            style
-                .computed_colors
-                .as_deref()
-                .and_then(|m| m.get("clip-path"))
-                .is_none()
+        assert_eq!(
+            extract_computed_prop(&style, "clip-path").as_deref(),
+            Some("shape(from 0px 0px, line to 10px 10px) margin-box")
+        );
+        sync_clip_path_prop(
+            &mut style,
+            "shape(from 0px 0px, line to 10px 10px) border-box",
+        );
+        assert_eq!(
+            extract_computed_prop(&style, "clip-path").as_deref(),
+            Some("shape(from 0px 0px, line to 10px 10px)")
         );
     }
 

@@ -95,7 +95,14 @@ fn validate_gap2(name: &str, raw: &str, lower: &str, ctx: &LengthContext) -> boo
         "vertical-align" => VerticalAlign::parse(lower, ctx).is_some(),
         "text-shadow" => TextShadow::parse_list(lower, ctx, Some(BLACK)).is_some(),
         "font-variant" => FontVariant::parse(lower).is_some(),
-        "font-feature-settings" => FontFeatureSetting::parse_list(raw).is_some(),
+        "font-feature-settings" => {
+            FontFeatureSetting::parse_list(raw).is_some()
+                || super::units::format_font_tag_calc_list(
+                    raw,
+                    &super::units::LengthContext::default(),
+                )
+                .is_some()
+        }
         "font" => {
             super::property_table_wave4::is_valid_system_font(lower)
                 || super::shorthand_expand::is_valid_font_shorthand(raw, ctx)

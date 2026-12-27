@@ -11,12 +11,13 @@ use super::grid_lines::{
     GridAutoRepeat, GridNamedLineRefs, GridTrackTemplate, fmt_grid_tracks, format_grid_track_css,
     has_grid_line_ident, track_sort_key,
 };
+use super::grid_track_kind::{GridTrackKind, kind_at, parse_grid_track_with_kind};
 use super::parser::{parse_size, set_non_negative_px};
 use super::types::{
-    AspectRatio, ComputedStyle, FlexDirection, FlexWrap, GridLine, GridTrack, GridTrackBound,
-    GridTracks, Length, MAX_GRID_TRACKS,
+    AspectRatio, ComputedStyle, FlexDirection, FlexWrap, GridLine, GridTrack, GridTracks, Length,
+    MAX_GRID_TRACKS,
 };
-use super::units::{LengthContext, parse_length_percentage, parse_number};
+use super::units::LengthContext;
 
 pub(super) fn apply_flex_grid_declaration(
     style: &mut ComputedStyle,
@@ -162,8 +163,11 @@ fn parse_aspect_ratio(value: &str) -> Option<Option<AspectRatio>> {
         return auto.then_some(None);
     }
     let (w, h) = match rest.split_once('/') {
-        Some((ws, hs)) => (parse_number(ws)?, parse_number(hs)?),
-        None => (parse_number(rest)?, 1.0),
+        Some((ws, hs)) => (
+            super::units::parse_number(ws)?,
+            super::units::parse_number(hs)?,
+        ),
+        None => (super::units::parse_number(rest)?, 1.0),
     };
     if w < 0.0 || h < 0.0 {
         return None;
@@ -340,69 +344,7 @@ fn split_tokens(src: &str, brackets: bool) -> Vec<&str> {
     parts
 }
 fn parse_grid_track(token: &str, ctx: &LengthContext) -> Option<GridTrack> {
-    let t = token.trim();
-    if let Some(inner) = t.strip_prefix("minmax(").and_then(|s| s.strip_suffix(')')) {
-        let args = super::values::split_top_level_commas(inner);
-        if args.len() != 2 {
-            return None;
-        }
-        return Some(GridTrack::MinMax {
-            min: parse_bound(args[0], false, ctx)?,
-            max: parse_bound(args[1], true, ctx)?,
-        });
-    }
-    if matches!(t, "auto" | "min-content" | "max-content") {
-        return Some(GridTrack::Auto);
-    }
-    if let Some(fr) = t.strip_suffix("fr") {
-        let n = fr.trim().parse::<f32>().ok()?;
-        return n.is_finite().then_some(GridTrack::Fr(n.max(0.0)));
-    }
-    match resolve_vp(parse_length_percentage(t, ctx)?, ctx) {
-        Length::Px(px) if px.is_finite() => Some(GridTrack::Px(px.max(0.0))),
-        Length::Percent(p) if p.is_finite() => {
-            let bound = GridTrackBound::Percent(p.max(0.0));
-            Some(GridTrack::MinMax {
-                min: bound,
-                max: bound,
-            })
-        }
-        Length::Calc { px, pct } if px.is_finite() && pct.is_finite() => {
-            if pct == 0.0 {
-                Some(GridTrack::Px(px.max(0.0)))
-            } else if px == 0.0 {
-                let bound = GridTrackBound::Percent(pct.max(0.0));
-                Some(GridTrack::MinMax {
-                    min: bound,
-                    max: bound,
-                })
-            } else {
-                Some(GridTrack::Auto)
-            }
-        }
-        Length::Auto => Some(GridTrack::Auto),
-        _ => None,
-    }
-}
-fn parse_bound(tok: &str, allow_fr: bool, ctx: &LengthContext) -> Option<GridTrackBound> {
-    let t = tok.trim();
-    if matches!(t, "auto" | "min-content" | "max-content") {
-        return Some(GridTrackBound::Auto);
-    }
-    if let Some(fr) = t.strip_suffix("fr") {
-        let n = allow_fr.then(|| fr.trim().parse::<f32>().ok())??;
-        return n.is_finite().then_some(GridTrackBound::Fr(n.max(0.0)));
-    }
-    match resolve_vp(parse_length_percentage(t, ctx)?, ctx) {
-        Length::Px(px) if px.is_finite() => Some(GridTrackBound::Px(px.max(0.0))),
-        Length::Percent(p) if p.is_finite() => Some(GridTrackBound::Percent(p.max(0.0))),
-        Length::Auto => Some(GridTrackBound::Auto),
-        _ => None,
-    }
-}
-fn resolve_vp(len: Length, ctx: &LengthContext) -> Length {
-    len.resolve_viewport_px(ctx.viewport_width, ctx.viewport_height)
-        .map_or(len, Length::Px)
+    parse_grid_track_with_kind(token, ctx).map(|(track, _)| track)
 }
 fn match_kw<T: Copy>(v: &str, table: &[(&str, T)]) -> Option<T> {
     let t = v.trim();
@@ -580,8 +522,9 @@ fn parse_explicit_track_template(
     tokens: &[&str],
     ctx: &LengthContext,
 ) -> Option<GridTrackTemplate> {
-    let (mut tracks, mut line_names, mut pending) = (Vec::new(), vec![Vec::new()], false);
-    let (mut auto_repeat, mut after_auto): (Option<GridAutoRepeat>, bool) = (None, false);
+    let (mut tracks, mut kinds, mut line_names) = (Vec::new(), Vec::new(), vec![Vec::new()]);
+    let (mut pending, mut auto_repeat, mut after_auto): (bool, Option<GridAutoRepeat>, bool) =
+        (false, None, false);
     for &tok in tokens {
         if tok.starts_with('[') {
             if pending {
@@ -605,7 +548,7 @@ fn parse_explicit_track_template(
             }
             match mode {
                 RepeatMode::Fixed(count) => {
-                    append_repeated_tpl(&mut tracks, &mut line_names, &sub, count);
+                    append_repeated_tpl(&mut tracks, &mut kinds, &mut line_names, &sub, count);
                     after_auto = false;
                 }
                 RepeatMode::AutoFit | RepeatMode::AutoFill => {
@@ -613,6 +556,7 @@ fn parse_explicit_track_template(
                         insert_at: tracks.len(),
                         is_auto_fit: mode == RepeatMode::AutoFit,
                         tracks: sub.tracks,
+                        kinds: sub.kinds,
                         line_names: sub.line_names,
                         trailing_line_names: Vec::new(),
                     });
@@ -621,7 +565,9 @@ fn parse_explicit_track_template(
             }
             pending = false;
         } else if tracks.len() < MAX_GRID_TRACKS {
-            tracks.push(parse_grid_track(tok, ctx)?);
+            let (track, kind) = parse_grid_track_with_kind(tok, ctx)?;
+            tracks.push(track);
+            kinds.push(kind);
             line_names.push(Vec::new());
             pending = false;
             after_auto = false;
@@ -630,8 +576,12 @@ fn parse_explicit_track_template(
     if tracks.is_empty() && auto_repeat.is_none() {
         return None;
     }
+    if kinds.iter().all(|&k| k == GridTrackKind::Standard) {
+        kinds.clear();
+    }
     Some(GridTrackTemplate {
         tracks,
+        kinds,
         line_names,
         auto_repeat,
     })
@@ -656,6 +606,7 @@ fn parse_repeat_args_mode(inner: &str) -> Option<(RepeatMode, &str)> {
 }
 fn append_repeated_tpl(
     tracks: &mut Vec<GridTrack>,
+    kinds: &mut Vec<GridTrackKind>,
     names: &mut Vec<Vec<String>>,
     sub: &GridTrackTemplate,
     count: usize,
@@ -672,6 +623,7 @@ fn append_repeated_tpl(
                 return;
             }
             tracks.push(t);
+            kinds.push(kind_at(&sub.kinds, i));
             names.push(rest.get(i).cloned().unwrap_or_default());
         }
     }

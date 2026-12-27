@@ -193,7 +193,9 @@ fn validate_typed_value(name: &str, kind: PropertyValueKind, raw: &str, lower: &
         K::BoxShadow => is_valid_box_shadow(lower, &ctx),
         K::FontSize => parse_font_size(lower, &ctx).is_some(),
         K::FontFamily => parse_font_family_list(raw).is_some(),
-        K::FontWeight => parse_font_weight(lower).is_some(),
+        K::FontWeight => {
+            parse_font_weight(lower).is_some() || super::units::parse_number(lower).is_some()
+        }
         K::FontStyle => is_valid_font_style(lower),
         K::FontStretch => parse_font_stretch(lower).is_some(),
         K::WhiteSpace => WhiteSpace::parse(lower).is_some(),
@@ -577,7 +579,11 @@ fn is_valid_font_style(lower: &str) -> bool {
     let parts = split_top_level_whitespace(lower);
     match parts.as_slice() {
         ["normal" | "italic" | "oblique"] => true,
-        ["oblique", angle] => is_valid_angle(angle),
+        ["oblique", angle] => {
+            is_valid_angle(angle)
+                || super::units::parse_scaled_calc_value(angle, "deg", &LengthContext::default())
+                    .is_some()
+        }
         _ => false,
     }
 }

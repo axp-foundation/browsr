@@ -7,7 +7,7 @@ use taffy::{Dimension, LengthPercentage, LengthPercentageAuto, Size};
 
 use crate::css::{
     AlignKeyword, Alignment, BoxEdges, ComputedStyle, Display, FlexDirection, FlexWrap, GridTrack,
-    GridTrackBound, Length, Overflow, Position,
+    Length, Overflow, Position,
 };
 use crate::dom::{NodeKind, NodeSlot};
 use crate::fonts::{BUNDLED_ORLO_FONTS, resolve_bundled_orlo_font};
@@ -585,32 +585,10 @@ fn apply_flex_grid_style(
 }
 
 fn translate_auto_tracks(tracks: &[GridTrack]) -> Vec<taffy::style::TrackSizingFunction> {
-    use taffy::prelude::{MaxTrackSizingFunction, MinTrackSizingFunction};
-    use taffy::style_helpers::{auto, fr, length, minmax};
     tracks
         .iter()
-        .map(|track| match *track {
-            GridTrack::Px(px) => length(px.max(0.0)),
-            GridTrack::Fr(f) => fr(f.max(0.0)),
-            GridTrack::Auto => auto(),
-            GridTrack::MinMax { min, max } => minmax(
-                match min {
-                    GridTrackBound::Px(px) => MinTrackSizingFunction::length(px.max(0.0)),
-                    GridTrackBound::Percent(p) => {
-                        MinTrackSizingFunction::percent((p / 100.0).max(0.0))
-                    }
-                    GridTrackBound::Fr(_) | GridTrackBound::Auto => MinTrackSizingFunction::auto(),
-                },
-                match max {
-                    GridTrackBound::Px(px) => MaxTrackSizingFunction::length(px.max(0.0)),
-                    GridTrackBound::Percent(p) => {
-                        MaxTrackSizingFunction::percent((p / 100.0).max(0.0))
-                    }
-                    GridTrackBound::Fr(f) => MaxTrackSizingFunction::fr(f.max(0.0)),
-                    GridTrackBound::Auto => MaxTrackSizingFunction::auto(),
-                },
-            ),
-        })
+        .copied()
+        .map(super::taffy_tracks::translate_track)
         .collect()
 }
 

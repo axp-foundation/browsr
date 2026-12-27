@@ -3,6 +3,7 @@
 use std::hash::{Hash, Hasher};
 
 use super::grid_areas::{GridTemplateAreas, is_css_ident};
+use super::grid_track_kind::{GridTrackKind, hash_track_kinds, kind_at, track_kinds_eq_bits};
 use super::types::{GridLine, GridTrack, GridTrackBound, MAX_GRID_TRACKS};
 
 /// Unexpanded `repeat(auto-fit | auto-fill, ...)` segment inside a grid track template.
@@ -14,6 +15,8 @@ pub struct GridAutoRepeat {
     pub is_auto_fit: bool,
     /// Repeated track sizing functions.
     pub tracks: Vec<GridTrack>,
+    /// Optional intrinsic/`fit-content()` metadata parallel to `tracks`.
+    pub kinds: Vec<GridTrackKind>,
     /// Line-name groups (`len == tracks.len() + 1`).
     pub line_names: Vec<Vec<String>>,
     /// Line names written immediately after the `repeat(...)` token before the next track.
@@ -33,6 +36,7 @@ impl GridAutoRepeat {
         for &t in &self.tracks {
             hash_track(t, h);
         }
+        hash_track_kinds(&self.kinds, self.tracks.len(), h);
     }
 
     /// Compare using float bit equality for track sizes.
@@ -43,6 +47,7 @@ impl GridAutoRepeat {
             && self.line_names == other.line_names
             && self.trailing_line_names == other.trailing_line_names
             && tracks_eq_bits(&self.tracks, &other.tracks)
+            && track_kinds_eq_bits(&self.kinds, &other.kinds)
     }
 }
 
@@ -51,6 +56,8 @@ impl GridAutoRepeat {
 pub struct ExpandedGridTracks {
     /// Track sizing functions in order.
     pub tracks: Vec<GridTrack>,
+    /// Optional intrinsic/`fit-content()` metadata parallel to `tracks`.
+    pub kinds: Vec<GridTrackKind>,
     /// Line-name groups (`len == tracks.len() + 1`).
     pub line_names: Vec<Vec<String>>,
     /// Per-track flag marking tracks emitted by an `auto-fit` repeat.
@@ -62,6 +69,8 @@ pub struct ExpandedGridTracks {
 pub struct GridTrackTemplate {
     /// Non-repeated tracks (with any `auto-repeat` segment omitted).
     pub tracks: Vec<GridTrack>,
+    /// Optional intrinsic/`fit-content()` metadata parallel to `tracks`.
+    pub kinds: Vec<GridTrackKind>,
     /// Line-name groups (`len == tracks.len() + 1`).
     pub line_names: Vec<Vec<String>>,
     /// Optional `repeat(auto-fit | auto-fill, ...)` expanded once container size and gap are known.
@@ -82,13 +91,17 @@ impl GridTrackTemplate {
             return ExpandedGridTracks {
                 auto_fit_flags: vec![false; self.tracks.len()],
                 tracks: self.tracks.clone(),
+                kinds: self.kinds.clone(),
                 line_names: self.line_names.clone(),
             };
         };
         let count = compute_auto_repeat_count(&self.tracks, &rep.tracks, avail, gap);
         let insert_at = rep.insert_at.min(self.tracks.len());
-        let mut tracks = Vec::with_capacity(self.tracks.len() + count * rep.tracks.len());
-        let mut auto_fit_flags = Vec::with_capacity(tracks.capacity());
+        let cap = self.tracks.len() + count * rep.tracks.len();
+        let track_kinds = !self.kinds.is_empty() || !rep.kinds.is_empty();
+        let mut tracks = Vec::with_capacity(cap);
+        let mut kinds = Vec::with_capacity(if track_kinds { cap } else { 0 });
+        let mut auto_fit_flags = Vec::with_capacity(cap);
         let mut line_names: Vec<Vec<String>> = vec![Vec::new()];
 
         for i in 0..insert_at {
@@ -98,6 +111,9 @@ impl GridTrackTemplate {
                 last.extend(names.iter().cloned());
             }
             tracks.push(self.tracks[i]);
+            if track_kinds {
+                kinds.push(kind_at(&self.kinds, i));
+            }
             auto_fit_flags.push(false);
             line_names.push(Vec::new());
         }
@@ -116,6 +132,9 @@ impl GridTrackTemplate {
                         break;
                     }
                     tracks.push(t);
+                    if track_kinds {
+                        kinds.push(kind_at(&rep.kinds, j));
+                    }
                     auto_fit_flags.push(rep.is_auto_fit);
                     line_names.push(rest.get(j).cloned().unwrap_or_default());
                 }
@@ -131,11 +150,15 @@ impl GridTrackTemplate {
                 break;
             }
             tracks.push(self.tracks[i]);
+            if track_kinds {
+                kinds.push(kind_at(&self.kinds, i));
+            }
             auto_fit_flags.push(false);
             line_names.push(self.line_names.get(i + 1).cloned().unwrap_or_default());
         }
         ExpandedGridTracks {
             tracks,
+            kinds,
             line_names,
             auto_fit_flags,
         }
@@ -147,6 +170,7 @@ impl GridTrackTemplate {
         for &t in &self.tracks {
             hash_track(t, h);
         }
+        hash_track_kinds(&self.kinds, self.tracks.len(), h);
         match &self.auto_repeat {
             None => 0u8.hash(h),
             Some(rep) => {
@@ -161,6 +185,7 @@ impl GridTrackTemplate {
     pub fn eq_bits(&self, other: &Self) -> bool {
         self.line_names == other.line_names
             && tracks_eq_bits(&self.tracks, &other.tracks)
+            && track_kinds_eq_bits(&self.kinds, &other.kinds)
             && match (&self.auto_repeat, &other.auto_repeat) {
                 (None, None) => true,
                 (Some(a), Some(b)) => a.eq_bits(b),
@@ -725,17 +750,20 @@ mod tests {
     fn auto_repeat_expands_with_deferred_gap_and_space() {
         let tpl = GridTrackTemplate {
             tracks: Vec::new(),
+            kinds: Vec::new(),
             line_names: vec![Vec::new()],
             auto_repeat: Some(GridAutoRepeat {
                 insert_at: 0,
                 is_auto_fit: true,
                 tracks: vec![GridTrack::Px(30.0)],
+                kinds: vec![GridTrackKind::MinContent],
                 line_names: names(&[&[], &["autobar"]]),
                 trailing_line_names: Vec::new(),
             }),
         };
         let exp_no_gap = tpl.expand_for_space(Some(200.0), 0.0);
         assert_eq!(exp_no_gap.tracks.len(), 6);
+        assert_eq!(exp_no_gap.kinds, vec![GridTrackKind::MinContent; 6]);
         assert_eq!(exp_no_gap.line_names[6], vec!["autobar"]);
 
         let exp_gap = tpl.expand_for_space(Some(200.0), 20.0);
@@ -747,11 +775,13 @@ mod tests {
     fn trailing_line_names_stay_after_auto_repeat_tracks() {
         let tpl = GridTrackTemplate {
             tracks: vec![GridTrack::Px(20.0), GridTrack::Fr(1.0)],
+            kinds: Vec::new(),
             line_names: names(&[&["start"], &[], &["last"]]),
             auto_repeat: Some(GridAutoRepeat {
                 insert_at: 1,
                 is_auto_fit: true,
                 tracks: vec![GridTrack::Px(32.0), GridTrack::Px(20.0)],
+                kinds: Vec::new(),
                 line_names: names(&[&["a"], &["b", "c"], &["d"]]),
                 trailing_line_names: vec!["e".to_owned()],
             }),
