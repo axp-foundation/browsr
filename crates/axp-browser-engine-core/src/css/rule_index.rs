@@ -9,6 +9,7 @@ use crate::font_face::FontFaceRegistry;
 
 use super::at_rules::{LayerRegistry, MediaEnv};
 use super::at_rules_ext::ImportRule;
+use super::bloom::SelectorAncestorBloom;
 use super::intern::{
     CssAtom, CssInterner, InternedSelector, RuleInvalidationFlags, compile_selector,
 };
@@ -351,6 +352,7 @@ impl RuleScratch {
 pub(super) struct RuleSet {
     pub(super) interner: CssInterner,
     pub(super) compiled: Vec<InternedSelector>,
+    pub(super) ancestor_blooms: Vec<SelectorAncestorBloom>,
     pub(super) invalidation: RuleInvalidationFlags,
     by_id: FxHashMap<CssAtom, Vec<usize>>,
     by_class: FxHashMap<CssAtom, Vec<usize>>,
@@ -363,11 +365,13 @@ impl RuleSet {
     pub(super) fn from_rules(rules: &[StyleRule]) -> Self {
         let mut set = Self {
             compiled: Vec::with_capacity(rules.len()),
+            ancestor_blooms: Vec::with_capacity(rules.len()),
             ..Self::default()
         };
         for (idx, rule) in rules.iter().enumerate() {
             let compiled =
                 compile_selector(&rule.selector, &mut set.interner, &mut set.invalidation);
+            let bloom = SelectorAncestorBloom::from_selector(&compiled);
             let subject = &compiled.subject;
             if let Some(id_atom) = subject.id {
                 set.by_id.entry(id_atom).or_default().push(idx);
@@ -379,6 +383,7 @@ impl RuleSet {
                 set.universal.push(idx);
             }
             set.compiled.push(compiled);
+            set.ancestor_blooms.push(bloom);
         }
         set
     }

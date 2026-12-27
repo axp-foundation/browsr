@@ -148,6 +148,21 @@ impl ElementAtomCache {
         (entry.tag, entry.id, classes)
     }
 
+    /// Return previously interned atoms for `slot_idx` without re-reading the DOM.
+    #[inline]
+    pub(super) fn get_cached_atoms(
+        &self,
+        slot_idx: u32,
+    ) -> (Option<CssAtom>, Option<CssAtom>, &[CssAtom]) {
+        let Some(Some(entry)) = self.entries.get(slot_idx as usize) else {
+            return (None, None, &[]);
+        };
+        let start = entry.class_start as usize;
+        let end = start.saturating_add(entry.class_len as usize);
+        let classes = self.class_buf.get(start..end).unwrap_or(&[]);
+        (entry.tag, entry.id, classes)
+    }
+
     /// Intern (or reuse cached) atoms for any element `slot` without requiring a separate `tag`.
     #[inline]
     pub(super) fn get_or_intern(

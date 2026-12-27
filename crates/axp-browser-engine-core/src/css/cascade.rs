@@ -6,6 +6,7 @@ use crate::dom::{NodeKind, NodeSlot, ShadowMode, SlabDom};
 
 use super::at_rules::MediaEnv;
 use super::at_rules_ext::{ContainerSize, element_in_scope, eval_container_query};
+use super::bloom::AncestorBloomFilter;
 use super::cascade_decl::{apply_cascaded_declaration, apply_cascaded_declaration_normalized};
 use super::custom_props::{CustomPropScope, resolve_var_references};
 use super::intern::ElementAtomCache;
@@ -35,11 +36,14 @@ pub(super) struct CascadeContext<'a> {
 pub(super) struct CascadeScratch {
     pub(super) rule_scratch: RuleScratch,
     pub(super) atom_cache: ElementAtomCache,
+    ancestor_bloom: AncestorBloomFilter,
     matched_rules: Vec<usize>,
     normal_sheet: Vec<(NormalSortKey, usize, usize)>,
     important_sheet: Vec<(ImportantSortKey, usize, usize)>,
     after_normal_sheet: Vec<(NormalSortKey, usize, usize)>,
     after_important_sheet: Vec<(ImportantSortKey, usize, usize)>,
+    normal_inline_idx: Vec<usize>,
+    important_inline_idx: Vec<usize>,
 }
 
 /// Compute cascaded styles for every live node in `dom` using default media values.
@@ -110,6 +114,7 @@ pub(super) fn compute_styles_with_state_and_extra(
     let mut containers: Vec<ContainerSize> = Vec::new();
     let mut scratch = CascadeScratch::default();
     scratch.rule_scratch.ensure_len(compiled.rules.len());
+    scratch.ancestor_bloom.activate();
     walk_cascade(
         dom,
         dom.document_slot(),
@@ -241,6 +246,13 @@ fn walk_cascade(
     let child_props = own_props.as_ref().or(parent_props);
     let next_depth = depth.saturating_add(1);
 
+    let bloom_mark =
+        if !cctx.rules.is_empty() && slot.is_real_element() && !slot.children.is_empty() {
+            let (el_tag, el_id, el_classes) = scratch.atom_cache.get_cached_atoms(slot_idx);
+            Some(scratch.ancestor_bloom.push_atoms(el_tag, el_id, el_classes))
+        } else {
+            None
+        };
     for &child in &slot.children {
         walk_cascade(
             dom,
@@ -254,6 +266,9 @@ fn walk_cascade(
             out,
             next_depth,
         );
+    }
+    if let Some(mark) = bloom_mark {
+        scratch.ancestor_bloom.pop_to(mark);
     }
     if slot.is_real_element()
         && let Some(sr_slot) = open_shadow
@@ -374,7 +389,15 @@ pub(super) fn resolve_element_style(
         .attr("style")
         .map(parse_declaration_list)
         .unwrap_or_default();
-    let (normal_inline, important_inline) = partition_inline_decls(&inline_decls);
+    scratch.normal_inline_idx.clear();
+    scratch.important_inline_idx.clear();
+    for (idx, decl) in inline_decls.iter().enumerate() {
+        if decl.important {
+            scratch.important_inline_idx.push(idx);
+        } else {
+            scratch.normal_inline_idx.push(idx);
+        }
+    }
 
     let parent_map = parent_props.map(Arc::as_ref);
     let own_props = collect_custom_props(
@@ -385,13 +408,19 @@ pub(super) fn resolve_element_style(
                 .get(*r)
                 .and_then(|rule| rule.declarations.get(*d))
         }),
-        normal_inline.iter().copied(),
+        scratch
+            .normal_inline_idx
+            .iter()
+            .filter_map(|&i| inline_decls.get(i)),
         scratch.important_sheet.iter().filter_map(|(_, r, d)| {
             cctx.rules
                 .get(*r)
                 .and_then(|rule| rule.declarations.get(*d))
         }),
-        important_inline.iter().copied(),
+        scratch
+            .important_inline_idx
+            .iter()
+            .filter_map(|&i| inline_decls.get(i)),
     );
     let effective_props = own_props.as_deref().or(parent_map);
 
@@ -410,7 +439,10 @@ pub(super) fn resolve_element_style(
     apply_non_custom_decls(
         &mut style,
         &mut flags,
-        normal_inline,
+        scratch
+            .normal_inline_idx
+            .iter()
+            .filter_map(|&i| inline_decls.get(i)),
         effective_props,
         parent_font_size,
     );
@@ -428,7 +460,10 @@ pub(super) fn resolve_element_style(
     apply_non_custom_decls(
         &mut style,
         &mut flags,
-        important_inline,
+        scratch
+            .important_inline_idx
+            .iter()
+            .filter_map(|&i| inline_decls.get(i)),
         effective_props,
         parent_font_size,
     );
@@ -466,6 +501,17 @@ fn collect_matching_rules(
     );
     let slot_idx = slot.slot_index;
     for &rule_idx in candidates {
+        let Some(compiled_sel) = cctx.rule_set.compiled.get(rule_idx) else {
+            continue;
+        };
+        if compiled_sel.subject.never_match {
+            continue;
+        }
+        if let Some(bloom) = cctx.rule_set.ancestor_blooms.get(rule_idx)
+            && !scratch.ancestor_bloom.might_contain(bloom)
+        {
+            continue;
+        }
         let Some(rule) = cctx.rules.get(rule_idx) else {
             continue;
         };
@@ -479,9 +525,6 @@ fn collect_matching_rules(
         {
             continue;
         }
-        let Some(compiled_sel) = cctx.rule_set.compiled.get(rule_idx) else {
-            continue;
-        };
         if selector_matches_slot_indexed(
             dom,
             slot_idx,
@@ -566,19 +609,6 @@ fn resolve_after_ends_with_space(
         }
     }
     ends_with_space
-}
-
-fn partition_inline_decls(inline_decls: &[Declaration]) -> (Vec<&Declaration>, Vec<&Declaration>) {
-    let mut normal = Vec::new();
-    let mut important = Vec::new();
-    for decl in inline_decls {
-        if decl.important {
-            important.push(decl);
-        } else {
-            normal.push(decl);
-        }
-    }
-    (normal, important)
 }
 
 fn apply_non_custom_decls<'a>(

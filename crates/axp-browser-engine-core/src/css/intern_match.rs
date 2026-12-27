@@ -10,8 +10,7 @@ use super::selector::{Combinator, MAX_SELECTOR_DEPTH};
 use super::selector_match::{
     attr_matches, has_parent_element_or_shadow_root, is_checked_element, is_disabled_form_control,
     is_form_control, is_same_or_ancestor, match_nth_pseudo, matches_lang, next_element_sibling,
-    next_matching_type_sibling, parent_element_slot, prev_element_sibling,
-    prev_matching_type_sibling, take_step,
+    next_matching_type_sibling, prev_element_sibling, prev_matching_type_sibling, take_step,
 };
 use super::types::InteractionState;
 
@@ -98,27 +97,18 @@ fn match_links_indexed(
     let Some(((combinator, compound), rest)) = links.split_first() else {
         return true;
     };
-    let step_fn = match combinator {
-        Combinator::Descendant | Combinator::Child => parent_element_slot,
-        Combinator::NextSibling | Combinator::SubsequentSibling => prev_element_sibling,
+    let Some(cur_start) = dom.get(current_slot) else {
+        return false;
     };
-    if matches!(combinator, Combinator::Child | Combinator::NextSibling) {
-        let Some(adj_idx) = step_fn(dom, current_slot) else {
-            return false;
-        };
-        return dom.get(adj_idx).is_some_and(|adj_slot| {
-            compound_matches_indexed(
+    match combinator {
+        Combinator::Child => {
+            let Some(adj_slot) = parent_real_element(dom, cur_start) else {
+                return false;
+            };
+            match_step_and_rest(
                 dom,
                 adj_slot,
                 compound,
-                interner,
-                atom_cache,
-                state,
-                depth,
-                remaining_steps,
-            ) && match_links_indexed(
-                dom,
-                adj_idx,
                 rest,
                 interner,
                 atom_cache,
@@ -126,40 +116,118 @@ fn match_links_indexed(
                 depth,
                 remaining_steps,
             )
-        });
-    }
-    let mut cur = step_fn(dom, current_slot);
-    while let Some(cur_idx) = cur {
-        if !take_step(remaining_steps) {
-            return false;
         }
-        let Some(cur_slot) = dom.get(cur_idx) else {
-            return false;
-        };
-        if compound_matches_indexed(
-            dom,
-            cur_slot,
-            compound,
-            interner,
-            atom_cache,
-            state,
-            depth,
-            remaining_steps,
-        ) && match_links_indexed(
-            dom,
-            cur_idx,
-            rest,
-            interner,
-            atom_cache,
-            state,
-            depth,
-            remaining_steps,
-        ) {
-            return true;
+        Combinator::Descendant => {
+            let mut cur = parent_real_element(dom, cur_start);
+            while let Some(cur_slot) = cur {
+                if !take_step(remaining_steps) {
+                    return false;
+                }
+                if match_step_and_rest(
+                    dom,
+                    cur_slot,
+                    compound,
+                    rest,
+                    interner,
+                    atom_cache,
+                    state,
+                    depth,
+                    remaining_steps,
+                ) {
+                    return true;
+                }
+                cur = parent_real_element(dom, cur_slot);
+            }
+            false
         }
-        cur = step_fn(dom, cur_idx);
+        Combinator::NextSibling => {
+            let Some(adj_idx) = prev_element_sibling(dom, current_slot) else {
+                return false;
+            };
+            dom.get(adj_idx).is_some_and(|adj_slot| {
+                match_step_and_rest(
+                    dom,
+                    adj_slot,
+                    compound,
+                    rest,
+                    interner,
+                    atom_cache,
+                    state,
+                    depth,
+                    remaining_steps,
+                )
+            })
+        }
+        Combinator::SubsequentSibling => {
+            let mut cur = prev_element_sibling(dom, current_slot);
+            while let Some(cur_idx) = cur {
+                if !take_step(remaining_steps) {
+                    return false;
+                }
+                let Some(cur_slot) = dom.get(cur_idx) else {
+                    return false;
+                };
+                if match_step_and_rest(
+                    dom,
+                    cur_slot,
+                    compound,
+                    rest,
+                    interner,
+                    atom_cache,
+                    state,
+                    depth,
+                    remaining_steps,
+                ) {
+                    return true;
+                }
+                cur = prev_element_sibling(dom, cur_idx);
+            }
+            false
+        }
     }
-    false
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline]
+fn match_step_and_rest(
+    dom: &SlabDom,
+    slot: &NodeSlot,
+    compound: &InternedCompound,
+    rest: &[(Combinator, InternedCompound)],
+    interner: &CssInterner,
+    atom_cache: &mut ElementAtomCache,
+    state: &InteractionState,
+    depth: usize,
+    remaining_steps: &mut usize,
+) -> bool {
+    compound_matches_indexed(
+        dom,
+        slot,
+        compound,
+        interner,
+        atom_cache,
+        state,
+        depth,
+        remaining_steps,
+    ) && match_links_indexed(
+        dom,
+        slot.slot_index,
+        rest,
+        interner,
+        atom_cache,
+        state,
+        depth,
+        remaining_steps,
+    )
+}
+
+#[inline]
+fn parent_real_element<'a>(dom: &'a SlabDom, slot: &NodeSlot) -> Option<&'a NodeSlot> {
+    if slot.parent == NO_NODE {
+        return None;
+    }
+    let parent = dom.get(slot.parent)?;
+    parent.is_real_element().then_some(parent)
 }
 
 #[allow(clippy::too_many_arguments)]

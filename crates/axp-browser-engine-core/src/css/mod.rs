@@ -2,6 +2,7 @@
 
 mod at_rules;
 mod at_rules_ext;
+mod bloom;
 mod cascade;
 mod cascade_decl;
 mod color;
