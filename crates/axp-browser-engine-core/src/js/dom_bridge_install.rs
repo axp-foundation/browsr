@@ -326,7 +326,7 @@ fn window_proxy_set(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResult
     }
     let key = arg_str(vm, args, 1);
     vm.set_property(target, &key, val)?;
-    if key != "location" && !key.starts_with("__axp_") {
+    if key != "location" && !key.starts_with("__axp_") && !is_accessor(vm, target, &key) {
         vm.set_global(key, val);
     }
     Ok(js_bool(true))
@@ -339,13 +339,25 @@ fn window_proxy_has(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResult
         return Ok(js_bool(!vm.get_property(target, &sym_key)?.is_undefined()));
     }
     let key = arg_str(vm, args, 1);
-    if !vm.get_property(target, &key)?.is_undefined() {
+    let is_defined = target
+        .as_handle()
+        .and_then(|h| vm.heap.get_property_descriptor(h, &key, &vm.shapes))
+        .is_some();
+    if is_defined || !vm.get_property(target, &key)?.is_undefined() {
         return Ok(js_bool(true));
     }
     if vm.get_global(&key).is_some() {
         return Ok(js_bool(true));
     }
     Ok(js_bool(has_window_named_access(vm, &key)?))
+}
+
+/// Return `true` when `target[key]` is a getter or setter, which a mirrored value must not hide.
+pub(crate) fn is_accessor(vm: &Vm, target: JsValue, key: &str) -> bool {
+    target
+        .as_handle()
+        .and_then(|h| vm.heap.get_property_descriptor(h, key, &vm.shapes))
+        .is_some_and(|(_, desc)| matches!(desc.kind, ecmar::PropertyKind::Accessor { .. }))
 }
 
 /// Read the value of the own data property `key` that must also be visible as a bare global.
@@ -376,6 +388,9 @@ fn window_proxy_define_property(
         let key = arg_str(vm, args, 1);
         if let Some(val) = defined_global_value(vm, target, &key) {
             vm.set_global(key, val);
+        } else if key != "Symbol" && is_accessor(vm, target, &key) {
+            // An older mirrored value hides the getter from bare reads.
+            vm.remove_global(&key);
         }
     }
     Ok(defined)
@@ -718,6 +733,43 @@ mod tests {
             )
             .expect("eval window defineProperty");
         assert_eq!(logs.console_logs, vec!["undefined object 1 2 3 4 5 true"]);
+    }
+
+    #[test]
+    fn window_accessors_work_as_bare_globals() {
+        let mut dom = parse_html_chunked(r#"<!doctype html><body></body>"#);
+        let mut realm = FrameJsRealm::new(1);
+        let logs = realm
+            .eval_script(
+                &mut dom,
+                r#"
+                var store = 1;
+                window.acc = "stale";
+                Object.defineProperty(window, "acc", {
+                    get: function () { return store * 10; },
+                    set: function (v) { store = v; },
+                    configurable: true
+                });
+                Object.defineProperty(window, "empty", { get: function () {} });
+                var first = acc;
+                window.acc = 2;
+                var second = acc;
+                acc = 3;
+                var third = acc;
+                delete window.acc;
+                window.name = "tab";
+                console.log(first, second, third, typeof acc, empty, "empty" in window, name);
+                "#,
+                JsLimits::default(),
+                Some("https://example.test/"),
+                None,
+                &FetchCacheMap::default(),
+            )
+            .expect("eval window accessors");
+        assert_eq!(
+            logs.console_logs,
+            vec!["10 20 30 undefined undefined true tab"]
+        );
     }
 
     #[test]

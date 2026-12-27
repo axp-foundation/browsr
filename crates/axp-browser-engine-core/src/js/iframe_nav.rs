@@ -215,6 +215,7 @@ fn frame_proxy_set(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<J
     let target = data.map_or(fallback, |d| resolve_live_target_win(vm, d, fallback));
     vm.set_property(target, &key, val)?;
     if let Some(data) = data
+        && !crate::js::dom_bridge_install::is_accessor(vm, target, &key)
         && with_bridge(vm, |s| s.active_doc).ok() == Some(data.target_doc_id)
     {
         crate::js::iframe_globals::mirror_child_global_set(vm, data.target_doc_id, key, val);
