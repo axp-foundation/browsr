@@ -154,6 +154,12 @@ pub(super) fn mark_wide_keyword_flag(flags: &mut InheritedFlags, prop: &str) {
         "text-shadow" => flags.text_shadows_set = true,
         "font-variant" => flags.font_variant_set = true,
         "font-feature-settings" => flags.font_feature_settings_set = true,
+        "list-style-position" => flags.list_style_position_set = true,
+        "list-style-type" => flags.list_style_type_set = true,
+        "list-style" => {
+            flags.list_style_position_set = true;
+            flags.list_style_type_set = true;
+        }
         "font" => {
             flags.font_size_set = true;
             flags.line_height_set = true;
@@ -166,23 +172,7 @@ pub(super) fn mark_wide_keyword_flag(flags: &mut InheritedFlags, prop: &str) {
 
 /// Mark every [`InheritedFlags`] bit except `direction_set` (preserved by `all`).
 pub(super) fn mark_all_inherited_flags(flags: &mut InheritedFlags) {
-    flags.visibility_set = true;
-    flags.pointer_events_set = true;
-    flags.text_security_set = true;
-    flags.color_set = true;
-    flags.caret_color_set = true;
-    flags.font_size_set = true;
-    flags.white_space_set = true;
-    flags.text_transform_set = true;
-    flags.cursor_set = true;
-    flags.line_height_set = true;
-    flags.text_align_set = true;
-    flags.letter_spacing_set = true;
-    flags.word_spacing_set = true;
-    flags.text_indent_set = true;
-    flags.text_shadows_set = true;
-    flags.font_variant_set = true;
-    flags.font_feature_settings_set = true;
+    flags.mark_all_except_direction();
 }
 
 fn resolve_effective_keyword(canonical: &str, kw: WideKeyword) -> WideKeyword {

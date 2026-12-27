@@ -30,6 +30,44 @@ pub(super) struct CascadeOrigins<'a> {
     pub(super) prev_layer: Option<&'a ComputedStyle>,
 }
 
+fn apply_all_wide_keyword(
+    style: &mut ComputedStyle,
+    flags: &mut InheritedFlags,
+    origins: &CascadeOrigins<'_>,
+    kw: WideKeyword,
+) {
+    apply_all_shorthand_with_layer(style, origins.parent, origins.ua, origins.prev_layer, kw);
+    style.interpolate_size_allow_keywords = match kw {
+        WideKeyword::Inherit | WideKeyword::Unset => origins.parent.interpolate_size_allow_keywords,
+        WideKeyword::Revert => {
+            origins
+                .prev_layer
+                .unwrap_or(origins.ua)
+                .interpolate_size_allow_keywords
+        }
+        WideKeyword::Initial => false,
+    };
+    let src = match kw {
+        WideKeyword::Inherit => Some(origins.parent),
+        WideKeyword::Revert => Some(origins.prev_layer.unwrap_or(origins.ua)),
+        WideKeyword::Initial | WideKeyword::Unset => None,
+    };
+    style.intrinsic_size_flags = src.map_or(0, |s| s.intrinsic_size_flags);
+    style.content_visibility = src.map_or(super::types::ContentVisibility::Visible, |s| {
+        s.content_visibility
+    });
+    style.contain_size = src.is_some_and(|s| s.contain_size);
+    style.contain_intrinsic_width = src.map_or(super::types::ContainIntrinsicAxis::None, |s| {
+        s.contain_intrinsic_width
+    });
+    style.contain_intrinsic_height = src.map_or(super::types::ContainIntrinsicAxis::None, |s| {
+        s.contain_intrinsic_height
+    });
+    apply_gap_wide_keyword(style, origins, "gap", kw);
+    mark_all_inherited_flags(flags);
+    flags.interpolate_size_set = true;
+}
+
 /// Apply a cascaded declaration, resolving CSS-wide keywords and the `all` shorthand.
 pub(super) fn apply_cascaded_declaration_with_origins(
     style: &mut ComputedStyle,
@@ -41,55 +79,7 @@ pub(super) fn apply_cascaded_declaration_with_origins(
 ) {
     if let Some(kw) = WideKeyword::parse(normalized_value) {
         if property.eq_ignore_ascii_case("all") {
-            apply_all_shorthand_with_layer(
-                style,
-                origins.parent,
-                origins.ua,
-                origins.prev_layer,
-                kw,
-            );
-            style.interpolate_size_allow_keywords = match kw {
-                WideKeyword::Inherit | WideKeyword::Unset => {
-                    origins.parent.interpolate_size_allow_keywords
-                }
-                WideKeyword::Revert => {
-                    origins
-                        .prev_layer
-                        .unwrap_or(origins.ua)
-                        .interpolate_size_allow_keywords
-                }
-                WideKeyword::Initial => false,
-            };
-            style.intrinsic_size_flags = match kw {
-                WideKeyword::Inherit => origins.parent.intrinsic_size_flags,
-                WideKeyword::Revert => {
-                    origins
-                        .prev_layer
-                        .unwrap_or(origins.ua)
-                        .intrinsic_size_flags
-                }
-                WideKeyword::Initial | WideKeyword::Unset => 0,
-            };
-            let src = match kw {
-                WideKeyword::Inherit => Some(origins.parent),
-                WideKeyword::Revert => Some(origins.prev_layer.unwrap_or(origins.ua)),
-                WideKeyword::Initial | WideKeyword::Unset => None,
-            };
-            style.content_visibility = src.map_or(super::types::ContentVisibility::Visible, |s| {
-                s.content_visibility
-            });
-            style.contain_size = src.is_some_and(|s| s.contain_size);
-            style.contain_intrinsic_width = src
-                .map_or(super::types::ContainIntrinsicAxis::None, |s| {
-                    s.contain_intrinsic_width
-                });
-            style.contain_intrinsic_height = src
-                .map_or(super::types::ContainIntrinsicAxis::None, |s| {
-                    s.contain_intrinsic_height
-                });
-            apply_gap_wide_keyword(style, origins, "gap", kw);
-            mark_all_inherited_flags(flags);
-            flags.interpolate_size_set = true;
+            apply_all_wide_keyword(style, flags, origins, kw);
             return;
         }
         if property.eq_ignore_ascii_case("interpolate-size") {
@@ -129,7 +119,48 @@ pub(super) fn apply_cascaded_declaration_with_origins(
     if property.eq_ignore_ascii_case("all") {
         return;
     }
+    if super::units::try_apply_font_relative_prop(
+        style,
+        flags,
+        origins.parent.font_size,
+        property,
+        raw_value,
+        normalized_value,
+    ) {
+        return;
+    }
     apply_cascaded_declaration_normalized(style, flags, property, raw_value, normalized_value);
+}
+
+fn masking_initial_value(property: &str) -> Option<&'static str> {
+    match property {
+        "clip" => Some("auto"),
+        "clip-rule" => Some("nonzero"),
+        "mask-clip" => Some("border-box"),
+        "mask-composite" => Some("add"),
+        "mask-mode" => Some("match-source"),
+        "mask-origin" => Some("border-box"),
+        "mask-position" => Some("0% 0%"),
+        "mask-size" => Some("auto"),
+        "mask-type" => Some("luminance"),
+        _ => None,
+    }
+}
+
+fn apply_masking_computed_prop(style: &mut ComputedStyle, property: &str, normalized_value: &str) {
+    let valid = match property {
+        "clip-rule" => matches!(normalized_value, "nonzero" | "evenodd"),
+        "mask-type" => matches!(normalized_value, "luminance" | "alpha"),
+        "clip" | "mask-clip" | "mask-composite" | "mask-mode" | "mask-origin" | "mask-position"
+        | "mask-size" => super::validate_property_value(property, normalized_value),
+        _ => return,
+    };
+    if valid {
+        style
+            .computed_colors
+            .get_or_insert_with(Box::default)
+            .insert(property.to_owned(), normalized_value.to_owned());
+    }
 }
 
 fn apply_computed_color_wide_keyword(
@@ -143,8 +174,20 @@ fn apply_computed_color_wide_keyword(
         "text-emphasis-style" => Some("none"),
         "text-underline-position" | "text-decoration-skip-ink" | "text-align-last" => Some("auto"),
         "text-emphasis-color" => Some("currentcolor"),
-        _ => None,
+        other => masking_initial_value(other),
     };
+    let is_inherited_extra = text_decor_initial.is_some()
+        && !matches!(
+            property,
+            "clip"
+                | "mask-clip"
+                | "mask-composite"
+                | "mask-mode"
+                | "mask-origin"
+                | "mask-position"
+                | "mask-size"
+                | "mask-type"
+        );
     if !is_color4_property(property)
         && text_decor_initial.is_none()
         && !matches!(
@@ -157,6 +200,9 @@ fn apply_computed_color_wide_keyword(
                 | "column-rule-width"
                 | "column-rule-color"
                 | "font-size-adjust"
+                | "font-style"
+                | "font-variation-settings"
+                | "font-width"
                 | "object-view-box"
                 | "perspective-origin"
         )
@@ -166,9 +212,7 @@ fn apply_computed_color_wide_keyword(
     let inherited = match kw {
         WideKeyword::Inherit => Some(origins.parent),
         WideKeyword::Revert => Some(origins.prev_layer.unwrap_or(origins.ua)),
-        WideKeyword::Unset
-            if text_decor_initial.is_some() || is_inherited_color_property(property) =>
-        {
+        WideKeyword::Unset if is_inherited_extra || is_inherited_color_property(property) => {
             Some(origins.parent)
         }
         WideKeyword::Initial | WideKeyword::Unset => None,
@@ -231,6 +275,7 @@ pub(super) fn apply_cascaded_declaration_normalized(
     normalized_value: &str,
 ) {
     record_computed_color(style, flags, property, normalized_value);
+    apply_masking_computed_prop(style, property, normalized_value);
     if matches!(property, "text-align-last" | "perspective-origin")
         && super::validate_property_value(property, normalized_value)
     {
@@ -464,12 +509,23 @@ pub(super) fn apply_inherited_fallbacks(
     if !flags.font_feature_settings_set {
         style.font_feature_settings = parent_style.font_feature_settings.clone();
     }
-    inherit_text_decor_props(style, parent_style);
+    inherit_text_decor_props(style, flags, parent_style);
     super::anim_eval::set_current_parent_style(style.animation.is_some().then_some(parent_style));
 }
 
-fn inherit_text_decor_props(style: &mut ComputedStyle, parent_style: &ComputedStyle) {
+fn inherit_text_decor_props(
+    style: &mut ComputedStyle,
+    flags: InheritedFlags,
+    parent_style: &ComputedStyle,
+) {
+    if !flags.list_style_position_set {
+        style.list_style_position = parent_style.list_style_position;
+    }
+    if !flags.list_style_type_set {
+        style.list_style_type = parent_style.list_style_type.clone();
+    }
     for prop in [
+        "clip-rule",
         "text-emphasis-color",
         "text-emphasis-position",
         "text-emphasis-style",
@@ -993,5 +1049,170 @@ mod tests {
                 .map(String::as_str),
             Some("justify")
         );
+    }
+
+    #[test]
+    fn masking_properties_respect_inheritance() {
+        let ua = ComputedStyle::default();
+        let mut parent = ComputedStyle::default();
+        let mut pflags = InheritedFlags::default();
+        let origins = CascadeOrigins {
+            parent: &ua,
+            ua: &ua,
+            prev_layer: None,
+        };
+        for (prop, val) in [
+            ("clip-rule", "evenodd"),
+            ("mask-clip", "no-clip"),
+            ("mask-composite", "exclude"),
+            ("mask-mode", "luminance"),
+            ("mask-origin", "padding-box"),
+            ("mask-position", "10px 20px"),
+            ("mask-size", "10px 20px"),
+            ("mask-type", "alpha"),
+            ("clip", "rect(10px, 20px, 30px, 40px)"),
+        ] {
+            apply_cascaded_declaration_with_origins(
+                &mut parent,
+                &mut pflags,
+                &origins,
+                prop,
+                val,
+                val,
+            );
+            assert_eq!(
+                parent
+                    .computed_colors
+                    .as_deref()
+                    .and_then(|m| m.get(prop))
+                    .map(String::as_str),
+                Some(val),
+                "{prop}"
+            );
+        }
+        let mut child = ComputedStyle::default();
+        apply_inherited_fallbacks(&mut child, InheritedFlags::default(), &parent);
+        assert_eq!(
+            child
+                .computed_colors
+                .as_deref()
+                .and_then(|m| m.get("clip-rule"))
+                .map(String::as_str),
+            Some("evenodd")
+        );
+        for non_inherited in [
+            "mask-clip",
+            "mask-composite",
+            "mask-mode",
+            "mask-origin",
+            "mask-position",
+            "mask-size",
+            "mask-type",
+            "clip",
+        ] {
+            assert_eq!(
+                child
+                    .computed_colors
+                    .as_deref()
+                    .and_then(|m| m.get(non_inherited)),
+                None,
+                "{non_inherited} must not inherit"
+            );
+        }
+    }
+
+    #[test]
+    fn font_relative_units_in_font_properties_use_parent_font_size() {
+        let ua = ComputedStyle::default();
+        let parent = ComputedStyle {
+            font_size: 10.0,
+            ..ComputedStyle::default()
+        };
+        let origins = CascadeOrigins {
+            parent: &parent,
+            ua: &ua,
+            prev_layer: None,
+        };
+        let mut target = ComputedStyle {
+            font_size: 100.0,
+            ..ComputedStyle::default()
+        };
+        let mut flags = InheritedFlags::default();
+        flags.lengths.font_size = 100.0;
+
+        apply_cascaded_declaration_with_origins(
+            &mut target,
+            &mut flags,
+            &origins,
+            "font-feature-settings",
+            "\"swsh\" calc(1em / 1px)",
+            "\"swsh\" calc(1em / 1px)",
+        );
+        apply_cascaded_declaration_with_origins(
+            &mut target,
+            &mut flags,
+            &origins,
+            "font-variation-settings",
+            "\"xhgt\" calc(1em / 1px)",
+            "\"xhgt\" calc(1em / 1px)",
+        );
+        apply_cascaded_declaration_with_origins(
+            &mut target,
+            &mut flags,
+            &origins,
+            "font-size-adjust",
+            "calc(1em / 1px)",
+            "calc(1em / 1px)",
+        );
+        apply_cascaded_declaration_with_origins(
+            &mut target,
+            &mut flags,
+            &origins,
+            "font-style",
+            "oblique calc(1em / 1px * 1deg)",
+            "oblique calc(1em / 1px * 1deg)",
+        );
+        apply_cascaded_declaration_with_origins(
+            &mut target,
+            &mut flags,
+            &origins,
+            "font-weight",
+            "calc(1em / 1px)",
+            "calc(1em / 1px)",
+        );
+        apply_cascaded_declaration_with_origins(
+            &mut target,
+            &mut flags,
+            &origins,
+            "font-width",
+            "calc(1em / 1px * 1%)",
+            "calc(1em / 1px * 1%)",
+        );
+        apply_cascaded_declaration_with_origins(
+            &mut target,
+            &mut flags,
+            &origins,
+            "font-size",
+            "calc(1em / 1)",
+            "calc(1em / 1)",
+        );
+
+        let cmap = target.computed_colors.as_deref().expect("computed_colors");
+        assert_eq!(
+            cmap.get("font-feature-settings").map(String::as_str),
+            Some("\"swsh\" 10")
+        );
+        assert_eq!(
+            cmap.get("font-variation-settings").map(String::as_str),
+            Some("\"xhgt\" 10")
+        );
+        assert_eq!(cmap.get("font-size-adjust").map(String::as_str), Some("10"));
+        assert_eq!(
+            cmap.get("font-style").map(String::as_str),
+            Some("oblique 10deg")
+        );
+        assert_eq!(cmap.get("font-width").map(String::as_str), Some("10%"));
+        assert_eq!(target.font_weight, 10);
+        assert_eq!(target.font_size, 10.0);
     }
 }

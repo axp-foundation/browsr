@@ -56,12 +56,13 @@ pub(super) fn apply_wave1_declaration(
         return true;
     }
     super::property_table_wave1::apply_grid_placement_computed(style, property, raw_value);
-    apply_gap10_declaration(style, property, raw_value, v)
+    apply_gap10_declaration(style, flags, property, raw_value, v)
         || apply_gap11_declaration(style, property, raw_value)
 }
 
 fn apply_gap10_declaration(
     style: &mut ComputedStyle,
+    flags: &mut InheritedFlags,
     property: &str,
     raw_value: &str,
     v: &str,
@@ -96,16 +97,17 @@ fn apply_gap10_declaration(
                 style.list_style_position = parsed.position;
                 style.list_style_image = (!matches!(parsed.image, BackgroundImage::None))
                     .then(|| Box::new(parsed.image));
+                (flags.list_style_type_set, flags.list_style_position_set) = (true, true);
             }
         }
         "list-style-type" => {
             if let Some(t) = ListStyleType::parse(raw_value) {
-                style.list_style_type = t;
+                (style.list_style_type, flags.list_style_type_set) = (t, true);
             }
         }
         "list-style-position" => {
             if let Some(p) = ListStylePosition::parse(v) {
-                style.list_style_position = p;
+                (style.list_style_position, flags.list_style_position_set) = (p, true);
             }
         }
         "quotes" => {

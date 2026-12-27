@@ -625,8 +625,43 @@ pub(super) struct InheritedFlags {
     pub(super) text_shadows_set: bool,
     pub(super) font_variant_set: bool,
     pub(super) font_feature_settings_set: bool,
+    pub(super) list_style_position_set: bool,
+    pub(super) list_style_type_set: bool,
     /// Values that relative length units in the current declarations resolve against.
     pub(super) lengths: LengthContext,
+}
+
+impl InheritedFlags {
+    /// Mark every inherited flag except `direction_set` and `writing_mode_set`.
+    pub(super) fn mark_all_except_direction(&mut self) {
+        let (dir, wm, lengths) = (self.direction_set, self.writing_mode_set, self.lengths);
+        *self = Self {
+            visibility_set: true,
+            pointer_events_set: true,
+            text_security_set: true,
+            interpolate_size_set: true,
+            color_set: true,
+            color_scheme_set: true,
+            caret_color_set: true,
+            font_size_set: true,
+            white_space_set: true,
+            direction_set: dir,
+            writing_mode_set: wm,
+            text_transform_set: true,
+            cursor_set: true,
+            line_height_set: true,
+            text_align_set: true,
+            letter_spacing_set: true,
+            word_spacing_set: true,
+            text_indent_set: true,
+            text_shadows_set: true,
+            font_variant_set: true,
+            font_feature_settings_set: true,
+            list_style_position_set: true,
+            list_style_type_set: true,
+            lengths,
+        };
+    }
 }
 
 #[derive(Debug, Clone)]

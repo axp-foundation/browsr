@@ -174,7 +174,7 @@ fn format_calc_number(n: f32) -> String {
     }
 }
 
-fn format_finite_css_num(n: f32) -> String {
+pub(super) fn format_finite_css_num(n: f32) -> String {
     let norm = if n == 0.0 { 0.0 } else { n };
     let s = format!("{norm:.6}");
     s.trim_end_matches('0').trim_end_matches('.').to_owned()
@@ -214,12 +214,17 @@ pub(super) fn parse_px_length(value: &str, ctx: &LengthContext) -> Option<f32> {
 
 /// Parse a `<number>`, including math functions that resolve to a number.
 pub(super) fn parse_number(value: &str) -> Option<f32> {
+    parse_number_with_ctx(value, &LengthContext::default())
+}
+
+/// Parse a `<number>`, evaluating relative units inside math functions against `ctx`.
+pub(super) fn parse_number_with_ctx(value: &str, ctx: &LengthContext) -> Option<f32> {
     let mut parser = Parser::new(value);
     let number = match parser.next().ok()? {
         Token::Number { value, .. } => *value,
         Token::Function(name) => {
             let name = name.to_string();
-            match parse_math_function(&mut parser, &name, &LengthContext::default(), 0)? {
+            match parse_math_function(&mut parser, &name, ctx, 0)? {
                 MathValue::Number(n) => n,
                 MathValue::Linear { .. } => return None,
             }
@@ -421,8 +426,8 @@ impl MathValue {
     }
 
     fn div(self, rhs: Self) -> Option<Self> {
-        match rhs {
-            Self::Number(n) => Some(match self {
+        match (self, rhs) {
+            (lhs, Self::Number(n)) => Some(match lhs {
                 Self::Number(v) => Self::Number(v / n),
                 Self::Linear { px, pct } => Self::Linear {
                     px: if pct != 0.0 && px == 0.0 && !n.is_nan() {
@@ -437,6 +442,9 @@ impl MathValue {
                     },
                 },
             }),
+            (Self::Linear { px: a, pct: 0.0 }, Self::Linear { px: b, pct: 0.0 }) if b != 0.0 => {
+                Some(Self::Number(a / b))
+            }
             _ => None,
         }
     }
@@ -664,6 +672,123 @@ fn parse_operand(parser: &mut Parser<'_>, ctx: &LengthContext, depth: usize) -> 
     }
 }
 
+/// Parse `calc(<expr> * 1<unit_suffix>)` evaluating relative lengths against `ctx`.
+pub(super) fn parse_scaled_calc_value(
+    expr: &str,
+    unit_suffix: &str,
+    ctx: &LengthContext,
+) -> Option<f32> {
+    let inner = expr
+        .trim()
+        .strip_prefix("calc(")
+        .and_then(|s| s.strip_suffix(')'))?
+        .trim();
+    let lhs = inner.strip_suffix(&format!("* 1{unit_suffix}"))?;
+    parse_number_with_ctx(&format!("calc({})", lhs.trim()), ctx)
+}
+
+/// Format comma-separated `"<tag>" calc(...)` font feature/variation pairs using `ctx`.
+pub(super) fn format_font_tag_calc_list(raw: &str, ctx: &LengthContext) -> Option<String> {
+    let mut parts = Vec::new();
+    for entry in super::values::split_top_level_commas(raw) {
+        let (tag_raw, val_raw) = entry.trim().split_once(char::is_whitespace)?;
+        let tag = tag_raw.trim();
+        let quoted = (tag.starts_with('"') && tag.ends_with('"'))
+            || (tag.starts_with('\'') && tag.ends_with('\''));
+        if tag.len() != 6 || !quoted {
+            return None;
+        }
+        let n = parse_number_with_ctx(val_raw.trim(), ctx)?;
+        let inner_tag = &tag[1..tag.len() - 1];
+        parts.push(format!("\"{inner_tag}\" {}", format_finite_css_num(n)));
+    }
+    (!parts.is_empty()).then(|| parts.join(", "))
+}
+
+/// Apply `font-*` properties containing `calc()` using the parent's `font-size`.
+pub(super) fn try_apply_font_relative_prop(
+    style: &mut super::types::ComputedStyle,
+    flags: &mut super::types::InheritedFlags,
+    parent_font_size: f32,
+    property: &str,
+    raw_value: &str,
+    normalized_value: &str,
+) -> bool {
+    let parent_ctx = LengthContext {
+        font_size: parent_font_size,
+        ..flags.lengths
+    };
+    if property == "font-size" {
+        if let Some(px) = super::ua_defaults::parse_font_size(normalized_value, &parent_ctx) {
+            style.font_size = px;
+            flags.font_size_set = true;
+            return true;
+        }
+        return false;
+    }
+    if !normalized_value.contains("calc(") {
+        if matches!(
+            property,
+            "font-style" | "font-feature-settings" | "font-variation-settings" | "font-width"
+        ) && let Some(map) = &mut style.computed_colors
+        {
+            map.remove(property);
+        }
+        return false;
+    }
+    let set = |s: &mut super::types::ComputedStyle, k: &str, v: String| {
+        s.computed_colors
+            .get_or_insert_with(Box::default)
+            .insert(k.to_owned(), v);
+    };
+    match property {
+        "font-weight" => {
+            if let Some(n) = parse_number_with_ctx(normalized_value, &parent_ctx) {
+                style.font_weight = n.clamp(1.0, 1000.0).round() as u16;
+                return true;
+            }
+        }
+        "font-size-adjust" => {
+            if let Some(n) = parse_number_with_ctx(normalized_value, &parent_ctx) {
+                set(style, "font-size-adjust", format_finite_css_num(n));
+                return true;
+            }
+        }
+        "font-style" => {
+            if let Some(rest) = normalized_value.strip_prefix("oblique ")
+                && let Some(deg) = parse_scaled_calc_value(rest, "deg", &parent_ctx)
+            {
+                style.font_italic = true;
+                set(
+                    style,
+                    "font-style",
+                    format!("oblique {}deg", format_finite_css_num(deg)),
+                );
+                return true;
+            }
+        }
+        "font-width" => {
+            if let Some(pct) = parse_scaled_calc_value(normalized_value, "%", &parent_ctx) {
+                style.font_stretch = pct.clamp(50.0, 200.0);
+                set(
+                    style,
+                    "font-width",
+                    format!("{}%", format_finite_css_num(pct)),
+                );
+                return true;
+            }
+        }
+        "font-feature-settings" | "font-variation-settings" => {
+            if let Some(fmt) = format_font_tag_calc_list(raw_value, &parent_ctx) {
+                set(style, property, fmt);
+                return true;
+            }
+        }
+        _ => {}
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -799,5 +924,24 @@ mod tests {
         assert_eq!(parse_integer("calc(calc(1 / 3) * 3)"), Some(1));
         assert_eq!(parse_integer("calc(1px)"), None);
         assert_eq!(parse_integer("calc(1 / 0)"), None);
+    }
+
+    #[test]
+    fn length_division_and_scaled_font_calc_resolve_against_ctx() {
+        assert_eq!(parse_number_with_ctx("calc(1em / 1px)", &CTX), Some(20.0));
+        assert_eq!(parse_px_length("calc(1em / 1)", &CTX), Some(20.0));
+        assert_eq!(
+            parse_scaled_calc_value("calc(1em / 1px * 1deg)", "deg", &CTX),
+            Some(20.0)
+        );
+        assert_eq!(
+            parse_scaled_calc_value("calc(1em / 1px * 1%)", "%", &CTX),
+            Some(20.0)
+        );
+        assert_eq!(
+            format_font_tag_calc_list("\"swsh\" calc(1em / 1px)", &CTX).as_deref(),
+            Some("\"swsh\" 20")
+        );
+        assert_eq!(parse("calc(1px / 0)"), None);
     }
 }
