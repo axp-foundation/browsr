@@ -151,7 +151,7 @@ fn apply_masking_computed_prop(style: &mut ComputedStyle, property: &str, normal
     let valid = match property {
         "clip-rule" => matches!(normalized_value, "nonzero" | "evenodd"),
         "mask-type" => matches!(normalized_value, "luminance" | "alpha"),
-        "clip" | "mask-clip" | "mask-composite" | "mask-mode" | "mask-origin" | "mask-position"
+        "mask-clip" | "mask-composite" | "mask-mode" | "mask-origin" | "mask-position"
         | "mask-size" => super::validate_property_value(property, normalized_value),
         _ => return,
     };
@@ -1070,7 +1070,6 @@ mod tests {
             ("mask-position", "10px 20px"),
             ("mask-size", "10px 20px"),
             ("mask-type", "alpha"),
-            ("clip", "rect(10px, 20px, 30px, 40px)"),
         ] {
             apply_cascaded_declaration_with_origins(
                 &mut parent,
@@ -1108,7 +1107,6 @@ mod tests {
             "mask-position",
             "mask-size",
             "mask-type",
-            "clip",
         ] {
             assert_eq!(
                 child
