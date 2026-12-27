@@ -26,6 +26,15 @@ pub(super) fn canonicalize_inline_value(key: &str, value: &str) -> Cow<'static, 
     {
         return Cow::Owned(canon);
     }
+    if key.eq_ignore_ascii_case("-webkit-perspective") {
+        let t = value.trim();
+        if let Ok(n) = t.parse::<f64>()
+            && n.is_finite()
+            && n >= 0.0
+        {
+            return Cow::Owned(format!("{t}px"));
+        }
+    }
     if key.eq_ignore_ascii_case("columns")
         && let Some(c) = canonicalize_columns_shorthand(value)
     {
@@ -924,5 +933,29 @@ mod tests {
             Some("block")
         );
         assert_eq!(canonicalize_margin_trim("inline"), None);
+    }
+
+    #[test]
+    fn canonicalizes_webkit_perspective_unitless_lengths() {
+        assert_eq!(
+            canonicalize_inline_value("-webkit-perspective", "1000"),
+            "1000px"
+        );
+        assert_eq!(
+            canonicalize_inline_value("-webkit-perspective", "25"),
+            "25px"
+        );
+        assert_eq!(
+            canonicalize_inline_value("-webkit-perspective", "12px"),
+            "12px"
+        );
+        assert_eq!(
+            canonicalize_inline_value("-webkit-perspective", "3.5em"),
+            "3.5em"
+        );
+        assert_eq!(
+            canonicalize_inline_value("-webkit-perspective", "none"),
+            "none"
+        );
     }
 }

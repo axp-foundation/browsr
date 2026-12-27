@@ -620,6 +620,28 @@ fn is_valid_linear_easing_stop(raw: &str) -> bool {
     })
 }
 
+/// Validate Wave 7 CSS properties (`transform-box`, `caret-shape`, `perspective`).
+pub(super) fn validate_wave7_property(name: &str, lower: &str) -> bool {
+    match name {
+        "transform-box" => matches!(
+            lower,
+            "content-box" | "border-box" | "fill-box" | "stroke-box" | "view-box"
+        ),
+        "caret-shape" => matches!(lower, "auto" | "bar" | "block" | "underscore"),
+        "perspective" => {
+            lower == "none"
+                || (!lower.starts_with('-')
+                    && !lower.ends_with('%')
+                    && super::units::parse_length_percentage(
+                        lower,
+                        &super::units::LengthContext::default(),
+                    )
+                    .is_some())
+        }
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

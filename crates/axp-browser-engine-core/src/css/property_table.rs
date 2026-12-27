@@ -144,6 +144,11 @@ pub fn validate_property_value(name: &str, value: &str) -> bool {
     if lower.is_empty() {
         return false;
     }
+    if raw_name.eq_ignore_ascii_case("-webkit-perspective")
+        && super::units::parse_number(&lower).is_some_and(|n| n >= 0.0)
+    {
+        return true;
+    }
     if shorthand_longhands(meta.name).is_some() {
         let Some(expanded) = expand_shorthand(meta.name, &lower) else {
             return false;
@@ -1013,5 +1018,32 @@ mod tests {
             node.attr("data-supports"),
             Some("true,false,true,true,false")
         );
+    }
+
+    #[test]
+    fn validates_transform_box_caret_shape_and_webkit_perspective() {
+        for val in [
+            "content-box",
+            "border-box",
+            "fill-box",
+            "stroke-box",
+            "view-box",
+        ] {
+            assert!(validate_property_value("transform-box", val), "{val}");
+        }
+        assert!(!validate_property_value("transform-box", "margin-box"));
+
+        for val in ["auto", "bar", "block", "underscore"] {
+            assert!(validate_property_value("caret-shape", val), "{val}");
+        }
+        assert!(!validate_property_value("caret-shape", "beam"));
+
+        for val in ["none", "1000", "25", "12px", "3.5em"] {
+            assert!(validate_property_value("-webkit-perspective", val), "{val}");
+        }
+        assert!(!validate_property_value("-webkit-perspective", "-5"));
+        assert!(!validate_property_value("-webkit-perspective", "50%"));
+        assert!(!validate_property_value("perspective", "1000"));
+        assert!(validate_property_value("perspective", "12px"));
     }
 }

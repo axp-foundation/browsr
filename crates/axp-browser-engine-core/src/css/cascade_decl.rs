@@ -175,7 +175,11 @@ fn apply_computed_color_wide_keyword(
         "text-underline-position"
         | "text-decoration-skip-ink"
         | "text-align-last"
-        | "dominant-baseline" => Some("auto"),
+        | "dominant-baseline"
+        | "caret-shape"
+        | "user-select" => Some("auto"),
+        "appearance" | "resize" => Some("none"),
+        "transform-box" => Some("view-box"),
         "text-orientation" => Some("mixed"),
         "text-emphasis-color" => Some("currentcolor"),
         other => masking_initial_value(other),
@@ -191,6 +195,10 @@ fn apply_computed_color_wide_keyword(
                 | "mask-position"
                 | "mask-size"
                 | "mask-type"
+                | "appearance"
+                | "resize"
+                | "user-select"
+                | "transform-box"
         );
     if !is_color4_property(property)
         && text_decor_initial.is_none()
@@ -282,7 +290,14 @@ pub(super) fn apply_cascaded_declaration_normalized(
     apply_masking_computed_prop(style, property, normalized_value);
     if (matches!(
         property,
-        "text-align-last" | "perspective-origin" | "dominant-baseline"
+        "text-align-last"
+            | "perspective-origin"
+            | "dominant-baseline"
+            | "transform-box"
+            | "caret-shape"
+            | "appearance"
+            | "resize"
+            | "user-select"
     ) && super::validate_property_value(property, normalized_value))
         || (property == "text-orientation"
             && matches!(normalized_value, "mixed" | "upright" | "sideways"))
@@ -541,6 +556,7 @@ fn inherit_text_decor_props(
         "text-decoration-skip-ink",
         "text-align-last",
         "dominant-baseline",
+        "caret-shape",
         "text-orientation",
     ] {
         let child_has = style
@@ -1301,5 +1317,67 @@ mod tests {
             cmap.get("dominant-baseline").map(String::as_str),
             Some("auto")
         );
+    }
+
+    #[test]
+    fn transform_box_and_css_ui_properties_record_and_inherit() {
+        let mut parent = ComputedStyle::default();
+        let mut pflags = InheritedFlags::default();
+        let ua = ComputedStyle::default();
+        let porigins = CascadeOrigins {
+            parent: &ua,
+            ua: &ua,
+            prev_layer: None,
+        };
+        for (prop, val) in [
+            ("transform-box", "fill-box"),
+            ("appearance", "auto"),
+            ("caret-shape", "bar"),
+            ("caret-color", "rgba(42, 53, 64, 0.75)"),
+            ("outline-color", "rgba(42, 53, 64, 0.75)"),
+            ("resize", "vertical"),
+            ("user-select", "none"),
+        ] {
+            apply_cascaded_declaration_with_origins(
+                &mut parent,
+                &mut pflags,
+                &porigins,
+                prop,
+                val,
+                val,
+            );
+        }
+        let pmap = parent.computed_colors.as_deref().expect("parent map");
+        assert_eq!(
+            pmap.get("transform-box").map(String::as_str),
+            Some("fill-box")
+        );
+        assert_eq!(pmap.get("appearance").map(String::as_str), Some("auto"));
+        assert_eq!(pmap.get("caret-shape").map(String::as_str), Some("bar"));
+        assert_eq!(
+            pmap.get("caret-color").map(String::as_str),
+            Some("rgba(42, 53, 64, 0.75)")
+        );
+        assert_eq!(
+            pmap.get("outline-color").map(String::as_str),
+            Some("rgba(42, 53, 64, 0.75)")
+        );
+        assert_eq!(pmap.get("resize").map(String::as_str), Some("vertical"));
+        assert_eq!(pmap.get("user-select").map(String::as_str), Some("none"));
+
+        let mut child = ComputedStyle::default();
+        let cflags = InheritedFlags::default();
+        apply_inherited_fallbacks(&mut child, cflags, &parent);
+        let cmap = child.computed_colors.as_deref().expect("child map");
+        assert_eq!(cmap.get("caret-shape").map(String::as_str), Some("bar"));
+        assert_eq!(
+            cmap.get("caret-color").map(String::as_str),
+            Some("rgba(42, 53, 64, 0.75)")
+        );
+        assert_eq!(cmap.get("transform-box"), None);
+        assert_eq!(cmap.get("appearance"), None);
+        assert_eq!(cmap.get("outline-color"), None);
+        assert_eq!(cmap.get("resize"), None);
+        assert_eq!(cmap.get("user-select"), None);
     }
 }

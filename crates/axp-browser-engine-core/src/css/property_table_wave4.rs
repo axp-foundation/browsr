@@ -354,7 +354,7 @@ fn validate_wave6_property(name: &str, raw: &str, lower: &str) -> bool {
                 || (lower.starts_with("ident(") && lower.ends_with(')'))
                 || is_ident_like(raw)
         }
-        _ => false,
+        _ => super::property_table_wave5::validate_wave7_property(name, lower),
     }
 }
 
