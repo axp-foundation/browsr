@@ -1,6 +1,41 @@
 //! Bulk child-clearing and subtree-removal helpers for [`SlabDom`].
 
+use std::fmt;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use crate::dom::{NO_NODE, SlabDom};
+
+/// Per-DOM atomic mirror of `form_named_epoch` cloned with a fresh counter.
+pub(crate) struct SharedEpoch(Arc<AtomicU64>);
+
+impl SharedEpoch {
+    pub(crate) fn new(value: u64) -> Self {
+        Self(Arc::new(AtomicU64::new(value)))
+    }
+
+    pub(crate) fn store(&self, value: u64) {
+        self.0.store(value, Ordering::Relaxed);
+    }
+
+    pub(crate) fn handle(&self) -> Arc<AtomicU64> {
+        Arc::clone(&self.0)
+    }
+}
+
+impl fmt::Debug for SharedEpoch {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("SharedEpoch")
+            .field(&self.0.load(Ordering::Relaxed))
+            .finish()
+    }
+}
+
+impl Clone for SharedEpoch {
+    fn clone(&self) -> Self {
+        Self::new(self.0.load(Ordering::Relaxed))
+    }
+}
 
 impl SlabDom {
     /// Detach all direct children of `parent` in one pass and return their slot indices.

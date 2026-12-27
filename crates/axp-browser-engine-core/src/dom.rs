@@ -2,6 +2,8 @@
 
 use std::borrow::Cow;
 use std::cell::RefCell;
+use std::sync::Arc;
+use std::sync::atomic::AtomicU64;
 
 use html5ever::{parse_document, tendril::TendrilSink};
 use markup5ever::interface::tree_builder::{ElementFlags, NodeOrText, QuirksMode, TreeSink};
@@ -161,6 +163,7 @@ pub struct SlabDom {
     quirks_mode: QuirksMode,
     pub(crate) mutation_epoch: u64,
     pub(crate) form_named_epoch: u64,
+    form_named_epoch_shared: crate::dom_mutate::SharedEpoch,
     pub(crate) style_slots: Vec<u32>,
     pub(crate) style_epoch: u64,
     pub(crate) has_element_in_style: bool,
@@ -188,6 +191,7 @@ impl SlabDom {
             quirks_mode: QuirksMode::NoQuirks,
             mutation_epoch: 0,
             form_named_epoch: 0,
+            form_named_epoch_shared: crate::dom_mutate::SharedEpoch::new(0),
             style_slots: Vec::new(),
             style_epoch: 0,
             has_element_in_style: false,
@@ -242,9 +246,17 @@ impl SlabDom {
         self.form_named_epoch
     }
 
+    /// Return a shared read-only handle mirroring [`Self::form_named_epoch`].
+    #[must_use]
+    pub(crate) fn form_named_epoch_handle(&self) -> Arc<AtomicU64> {
+        self.form_named_epoch_shared.handle()
+    }
+
     /// Increment the form-named epoch after a direct `id`/`name`/`form` attribute write.
     pub fn bump_form_named_epoch(&mut self) {
-        self.form_named_epoch = self.form_named_epoch.wrapping_add(1);
+        let next = self.form_named_epoch.wrapping_add(1);
+        self.form_named_epoch = next;
+        self.form_named_epoch_shared.store(next);
     }
 
     /// Increment the monotonic mutation epoch to invalidate derived caches.

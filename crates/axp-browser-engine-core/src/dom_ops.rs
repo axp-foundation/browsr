@@ -349,7 +349,7 @@ impl SlabDom {
         let is_class = !is_id && name.eq_ignore_ascii_case("class");
         if is_id || name.eq_ignore_ascii_case("name") || name.eq_ignore_ascii_case("form") {
             self.mutation_epoch = self.mutation_epoch.wrapping_add(1);
-            self.form_named_epoch = self.form_named_epoch.wrapping_add(1);
+            self.bump_form_named_epoch();
         }
         if !is_id && !is_class {
             return;
@@ -505,7 +505,7 @@ impl SlabDom {
             .get(child)
             .is_some_and(is_form_named_tag_or_has_children)
         {
-            self.form_named_epoch = self.form_named_epoch.wrapping_add(1);
+            self.bump_form_named_epoch();
         }
     }
 
@@ -517,7 +517,7 @@ impl SlabDom {
             })
         });
         if any {
-            self.form_named_epoch = self.form_named_epoch.wrapping_add(1);
+            self.bump_form_named_epoch();
         }
     }
 
