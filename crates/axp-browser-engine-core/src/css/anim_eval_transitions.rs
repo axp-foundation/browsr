@@ -587,7 +587,13 @@ pub(super) fn apply_interpolated_transition(
         );
         return;
     }
-    let val = interpolate_css_value_with_options(prop, from_val, to_val, eased, allow_kw);
+    let val = if prop == "object-view-box" {
+        super::values::try_interp_object_view_box(from_val, to_val, eased).unwrap_or_else(|| {
+            interpolate_css_value_with_options(prop, from_val, to_val, eased, allow_kw)
+        })
+    } else {
+        interpolate_css_value_with_options(prop, from_val, to_val, eased, allow_kw)
+    };
     if val.starts_with("calc-size(") {
         set_computed_custom_prop(out, logical_to_physical_sizing(out, prop), val);
     } else if is_sizing_prop(prop)
@@ -749,7 +755,12 @@ fn apply_single_transition(
         dom_ptr, slot_index, generation, prop, &from_val, &to_val, spec, ak,
     )
     .unwrap_or(eased);
-    let val = interpolate_css_value_with_options(prop, &from_val, &to_val, p, ak);
+    let val = if prop == "object-view-box" {
+        super::values::try_interp_object_view_box(&from_val, &to_val, p)
+            .unwrap_or_else(|| interpolate_css_value_with_options(prop, &from_val, &to_val, p, ak))
+    } else {
+        interpolate_css_value_with_options(prop, &from_val, &to_val, p, ak)
+    };
     store_transition_value(prev, out, flags, prop, &from_val, val, ak);
 }
 
@@ -878,6 +889,45 @@ mod tests {
                 .and_then(|m| m.get("width"))
                 .map(String::as_str),
             Some("calc-size(max-content, size)")
+        );
+    }
+
+    #[test]
+    fn interpolates_object_view_box_shapes() {
+        assert_eq!(
+            super::super::values::try_interp_object_view_box(
+                "inset(10% 10% 20% 20%)",
+                "inset(20% 20% 30% 30%)",
+                0.5
+            )
+            .as_deref(),
+            Some("inset(15% 15% 25% 25%)")
+        );
+        assert_eq!(
+            super::super::values::try_interp_object_view_box(
+                "rect(10px 20px 30px 40px)",
+                "rect(20px 30px 40px 50px)",
+                0.5
+            )
+            .as_deref(),
+            Some("rect(15px 25px 35px 45px)")
+        );
+        assert_eq!(
+            super::super::values::try_interp_object_view_box(
+                "xywh(10px 20px 30px 40px)",
+                "xywh(20px 30px 40px 50px)",
+                0.5
+            )
+            .as_deref(),
+            Some("xywh(15px 25px 35px 45px)")
+        );
+        assert_eq!(
+            super::super::values::try_interp_object_view_box(
+                "inset(10%)",
+                "rect(10px 20px 30px 40px)",
+                0.5
+            ),
+            None
         );
     }
 }

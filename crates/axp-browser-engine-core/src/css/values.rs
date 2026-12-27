@@ -489,6 +489,55 @@ fn find_math_split_op(src: &str, ops: &[u8]) -> Option<(usize, u8)> {
     None
 }
 
+pub(super) fn try_interp_object_view_box(from: &str, to: &str, t: f32) -> Option<String> {
+    let (fn_a, args_a) = parse_view_box_fn(from)?;
+    let (fn_b, args_b) = parse_view_box_fn(to)?;
+    if fn_a != fn_b || args_a.len() != args_b.len() {
+        return None;
+    }
+    let mut out = Vec::with_capacity(args_a.len());
+    for ((va, ua), (vb, ub)) in args_a.into_iter().zip(args_b) {
+        if ua != ub {
+            return None;
+        }
+        let v = va + (vb - va) * t;
+        let rounded = (f64::from(v) * 1000.0).round() / 1000.0;
+        let s = if (rounded - rounded.trunc()).abs() < 1e-6 {
+            format!("{}", rounded as i64)
+        } else {
+            format!("{rounded:.3}")
+                .trim_end_matches('0')
+                .trim_end_matches('.')
+                .to_owned()
+        };
+        out.push(format!("{s}{ua}"));
+    }
+    Some(format!("{fn_a}({})", out.join(" ")))
+}
+
+fn parse_view_box_fn(raw: &str) -> Option<(&str, Vec<(f32, &str)>)> {
+    let trimmed = raw.trim();
+    let open = trimmed.find('(')?;
+    let inner = trimmed.get(open + 1..)?.strip_suffix(')')?.trim();
+    let name = trimmed.get(..open)?.trim();
+    if !matches!(name, "inset" | "rect" | "xywh") {
+        return None;
+    }
+    let mut args = Vec::new();
+    for tok in inner.split_ascii_whitespace() {
+        let split = tok
+            .find(|c: char| !(c.is_ascii_digit() || matches!(c, '.' | '-' | '+')))
+            .unwrap_or(tok.len());
+        let num = tok.get(..split)?.parse::<f32>().ok()?;
+        let unit = tok.get(split..)?;
+        if !num.is_finite() {
+            return None;
+        }
+        args.push((num, unit));
+    }
+    (!args.is_empty()).then_some((name, args))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
