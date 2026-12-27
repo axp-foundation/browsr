@@ -1,5 +1,6 @@
 //! Consolidated integration tests for `axp-browser-bin`.
 
+#[cfg(target_os = "linux")]
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -13,6 +14,7 @@ use axp_browser_host::serve_browser_unix_with_shutdown;
 use axp_browser_host::{BROWSER_CAPABILITIES, SocketPairAdapter};
 use axp_browser_ipc::FramedTransport;
 use axp_browser_net::sha256_hex;
+#[cfg(target_os = "linux")]
 use axp_browser_present::{
     DamageRect, SidebandClient, SidebandFrameMeta, SidebandServer, ViewerInputEvent,
 };
