@@ -197,14 +197,19 @@ impl SocketPairAdapter {
 
     /// Push a same-site document directly into this renderer process without OOPIF routing,
     /// returning any outbound cross-process messages produced while running its scripts.
+    ///
+    /// `navigated_slot` names the `<iframe>` when its frame navigated away from its `src`.
     pub(crate) async fn push_same_site_document_direct(
         &self,
         frame_id: u64,
         base_url: &str,
         item: &super::net_bridge::FetchedSubresource,
+        navigated_slot: Option<u32>,
     ) -> Vec<WireCrossProcessMessage> {
         let stream_id = self.next_stream_id.fetch_add(1, Ordering::Relaxed);
         let mut headers = super::net_bridge::build_subresource_headers(item, frame_id);
+        headers
+            .extend(navigated_slot.map(|slot| ("x-axp-oopif-slot".to_owned(), slot.to_string())));
         let effective = item
             .final_url
             .as_deref()
@@ -310,6 +315,30 @@ impl SocketPairAdapter {
             }
         }
         Ok((writes, child_writes, xproc, idb_ops))
+    }
+
+    /// Show the error document in the `<iframe>` at `iframe_slot` of `frame_id`.
+    pub(crate) async fn push_iframe_error_document(
+        &self,
+        frame_id: u64,
+        item: &super::net_bridge::FetchedSubresource,
+        iframe_slot: u32,
+    ) {
+        let stream_id = self.next_stream_id.fetch_add(1, Ordering::Relaxed);
+        let mut headers = super::net_bridge::build_subresource_headers(item, frame_id);
+        headers.push(("content-type".to_owned(), "text/html".to_owned()));
+        headers.push(("x-axp-replace-crashed".to_owned(), "1".to_owned()));
+        headers.push(("x-axp-oopif-slot".to_owned(), iframe_slot.to_string()));
+        let body = CRASHED_SITE_ERROR_HTML.as_bytes();
+        let _ = self
+            .push_subresource_with_headers(stream_id, 200, headers, body)
+            .await;
+    }
+
+    /// Close `frame_id` in this renderer. The other frames of its tab stay open.
+    pub(crate) async fn close_frame(&self, frame_id: u64) {
+        let _ = self.call(HostToRenderer::CloseFrame { frame_id }).await;
+        self.forget_frame(frame_id).await;
     }
 
     /// Push only a lightweight OOPIF placeholder document for a cross-site iframe slot.

@@ -136,8 +136,14 @@ impl SocketPairAdapter {
                 Ok(Some(_binding)) => {
                     return true;
                 }
-                Ok(None) => {}
+                Ok(None) => {
+                    // The parent process hosts this document, so a cross-site one in its place ends.
+                    if let Some(slot) = item.iframe_slot {
+                        bridge.release_child_at(frame_id, slot).await;
+                    }
+                }
                 Err(_) => {
+                    bridge.release_child_at(frame_id, iframe_slot).await;
                     let sid = self.next_stream_id.fetch_add(1, Ordering::Relaxed);
                     let mut h = build_subresource_headers(item, frame_id);
                     h.push(("content-type".to_owned(), "text/html".to_owned()));

@@ -559,7 +559,10 @@ fn queue_dynamic_iframe_hint(
         resolved,
         Some(slot_index),
     ) || has_document_hint(newly_found, &frame.url, src, resolved, Some(slot_index));
-    if !loaded && !pending && !queued && frame.seen_subresource_urls.insert(key) {
+    if loaded {
+        // The frame can navigate itself later. Its `src` must not load again then.
+        frame.seen_subresource_urls.insert(key);
+    } else if !pending && !queued && frame.seen_subresource_urls.insert(key) {
         let mut hint = WireSubresourceHint::get(WireSubresourceKind::Document, src.to_owned());
         hint.iframe_slot = Some(slot_index);
         frame.styles_dirty = true;

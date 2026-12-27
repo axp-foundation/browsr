@@ -20,6 +20,7 @@ use super::oopif_bridge::{
     BridgeState, OopifFrameBinding, OopifProcessPoolBridge, build_frame_entry,
     filter_cross_site_referrer,
 };
+use super::oopif_bridge_navigate::ChildNavigation;
 use super::oopif_bridge_security::{
     MAX_QUEUED_MESSAGES_PER_PROCESS, PreparedDelivery, process_slot_for_frame,
     release_queued_for_slot, validate_and_prepare_delivery,
@@ -152,11 +153,8 @@ impl BridgeState {
 impl OopifProcessPoolBridge {
     /// Register the parent renderer adapter for cross-process message delivery.
     pub async fn register_parent_adapter(&self, parent_frame_id: u64, adapter: SocketPairAdapter) {
-        self.state
-            .lock()
-            .await
-            .parent_adapters
-            .insert(parent_frame_id, adapter);
+        let mut state = self.state.lock().await;
+        state.add_parent_adapter(parent_frame_id, adapter);
     }
 
     /// Route outbound [`WireCrossProcessMessage`]s emitted by `source_frame_id`,
@@ -333,6 +331,7 @@ impl OopifProcessPoolBridge {
                 })
                 .collect()
         };
+        let mut navigations = Vec::new();
         for (slot_id, child_fid, target_fid, adapter) in children {
             if let Ok(tick) = adapter
                 .tick_frame_single_process(target_fid, advance_ms, run_raf)
@@ -371,7 +370,16 @@ impl OopifProcessPoolBridge {
                     )
                     .await;
                 }
+                navigations.extend(tick.navigate_url.map(|url| ChildNavigation {
+                    child_frame_id: child_fid,
+                    source_frame_id: child_fid,
+                    url,
+                }));
             }
+        }
+        if Box::pin(self.run_child_navigations(root_parent_frame_id, navigations)).await {
+            total.changed = true;
+            total.next_due_ms = Some(0);
         }
         total
     }
@@ -409,7 +417,7 @@ impl OopifProcessPoolBridge {
         };
         if !(200..300).contains(&item.status) {
             let _ = parent_adapter
-                .push_same_site_document_direct(parent_remote_fid, &base_url, &item)
+                .push_same_site_document_direct(parent_remote_fid, &base_url, &item, None)
                 .await;
             return;
         }
@@ -427,14 +435,43 @@ impl OopifProcessPoolBridge {
         else {
             return;
         };
+        self.place_child_document(
+            parent_child_fid,
+            parent_remote_fid,
+            parent_adapter,
+            &base_url,
+            &item,
+            &child_url,
+            None,
+        )
+        .await;
+    }
+
+    /// Commit a fetched document in an iframe of the child frame `parent_child_fid`.
+    ///
+    /// `navigated_slot` names the `<iframe>` when its frame navigated away from its `src`.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn place_child_document(
+        &self,
+        parent_child_fid: u64,
+        parent_remote_fid: u64,
+        parent_adapter: &SocketPairAdapter,
+        base_url: &str,
+        item: &crate::socket_adapter::FetchedSubresource,
+        child_url: &str,
+        navigated_slot: Option<u32>,
+    ) {
         let Some(ctx) = self.child_placement_context(parent_child_fid).await else {
             return;
         };
         let mid_site = schemeful_site(&ctx.parent_binding.final_url);
-        let child_site = schemeful_site(&child_url);
+        let child_site = schemeful_site(child_url);
         if mid_site == "null" || child_site == "null" || child_site == mid_site {
+            if let Some(slot) = item.iframe_slot {
+                self.release_child_at(parent_child_fid, slot).await;
+            }
             let mut outbound = parent_adapter
-                .push_same_site_document_direct(parent_remote_fid, &base_url, &item)
+                .push_same_site_document_direct(parent_remote_fid, base_url, item, navigated_slot)
                 .await;
             if let Ok(follow) = parent_adapter
                 .tick_frame_single_process(parent_remote_fid, 0, false)
@@ -452,8 +489,8 @@ impl OopifProcessPoolBridge {
             parent_child_fid,
             parent_remote_fid,
             parent_adapter,
-            &item,
-            &child_url,
+            item,
+            child_url,
             ctx,
         ))
         .await;
@@ -508,6 +545,7 @@ impl OopifProcessPoolBridge {
             return;
         };
         let child_site = schemeful_site(child_url);
+        let replaced = self.vacate_child(parent_child_fid, iframe_slot).await;
         let Some((gc_fid, slot_id, target_adapter, pid, shared_host_fid)) = self
             .resolve_grandchild_target(
                 parent_child_fid,
@@ -540,6 +578,7 @@ impl OopifProcessPoolBridge {
             )
             .await
         else {
+            self.release_child_at(parent_child_fid, iframe_slot).await;
             // The parent page's `load` event waits for this message, so a dead child still sends it.
             let msg = frame_loaded(parent_child_fid, gc_fid, iframe_slot);
             let _ = parent_adapter
@@ -586,6 +625,7 @@ impl OopifProcessPoolBridge {
                 },
             );
         }
+        self.retire_replaced(replaced).await;
         if !child_outbound.is_empty() {
             self.route_cross_process_messages_from_slot(slot_id, gc_fid, child_outbound)
                 .await;
@@ -623,6 +663,7 @@ impl OopifProcessPoolBridge {
                 .filter(|id| state.bindings.get(id).is_some_and(|b| !b.crashed))
                 .unwrap_or_else(|| state.alloc_child_frame_id());
             let _ = state.pool.attach_oopif_frame(gc_fid, ts);
+            state.policy.unbind_frame(gc_fid);
             let _ = state.policy.bind_frame(ts, gc_fid);
             let shared = (child_origin == ctx.top_origin).then_some(ctx.top_fid);
             return Some((gc_fid, ts, ta, ctx.top_pid, shared));
@@ -640,6 +681,7 @@ impl OopifProcessPoolBridge {
             if state.policy.site_instance(slot_id) != Some(site_key) {
                 state.policy.bind_process(slot_id, site_key.clone());
             }
+            state.policy.unbind_frame(gc_fid);
             let _ = state.policy.bind_frame(slot_id, gc_fid);
             let need_spawn = self.has_spawn_config() && !state.processes.contains_key(&slot_id);
             (gc_fid, slot_id, need_spawn)
@@ -667,10 +709,7 @@ impl OopifProcessPoolBridge {
                 adapter
             };
             let mut state = self.state.lock().await;
-            state
-                .processes
-                .entry(slot_id)
-                .or_insert(LiveSiteProcess { adapter, child });
+            state.add_process(slot_id, LiveSiteProcess { adapter, child });
         }
         #[cfg(not(unix))]
         let _ = need_spawn;
@@ -733,10 +772,17 @@ impl OopifProcessPoolBridge {
             };
             (proc.adapter().clone(), fid)
         };
-        target
-            .0
-            .send_input_single_process(target.1, event)
-            .await
-            .map(Some)
+        let mut outcome = target.0.send_input_single_process(target.1, event).await?;
+        if let Some(url) = outcome.navigate_url.take() {
+            // The link belongs to the iframe, so the page around it stays.
+            outcome.navigate_replace = false;
+            Box::pin(self.navigate_child(ChildNavigation {
+                child_frame_id,
+                source_frame_id: child_frame_id,
+                url,
+            }))
+            .await;
+        }
+        Ok(Some(outcome))
     }
 }

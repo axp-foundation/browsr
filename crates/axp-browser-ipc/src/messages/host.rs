@@ -355,6 +355,11 @@ pub enum HostToRenderer {
         /// Cosmetic CSS selectors to force to `display: none !important`.
         selectors: Vec<String>,
     },
+    /// Close one frame and release its document. The other frames of its tab stay open.
+    CloseFrame {
+        /// Frame to close.
+        frame_id: u64,
+    },
     /// Close a tab and release its renderer state.
     Close {
         /// Host-assigned tab identifier.

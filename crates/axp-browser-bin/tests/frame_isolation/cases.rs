@@ -2160,7 +2160,7 @@ async fn frame_isolation_sandboxed_site_process_proc_status_layers() {
 }
 
 #[cfg(unix)]
-async fn build_shared_profile_state(
+pub(super) async fn build_shared_profile_state(
     cookies_path: &std::path::Path,
     webstorage_path: &std::path::Path,
     profile_id: &str,
@@ -2224,7 +2224,7 @@ async fn build_shared_profile_state(
 }
 
 #[cfg(unix)]
-async fn run_shared_profile_session(
+pub(super) async fn run_shared_profile_session(
     cookies_path: &std::path::Path,
     webstorage_path: &std::path::Path,
     profile_id: &str,

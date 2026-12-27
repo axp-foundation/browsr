@@ -228,6 +228,12 @@ impl CoreRenderer {
         command: HostToRenderer,
     ) -> Result<RendererToHost, CoreEngineError> {
         match command {
+            HostToRenderer::CloseFrame { frame_id } => match self.frames.remove(&frame_id) {
+                Some(frame) => Ok(RendererToHost::Closed {
+                    tab_id: frame.tab_id,
+                }),
+                None => Err(CoreEngineError::UnknownFrame(frame_id)),
+            },
             HostToRenderer::Close { tab_id } => {
                 self.frames.retain(|_, frame| frame.tab_id != tab_id);
                 self.subresources.clear();

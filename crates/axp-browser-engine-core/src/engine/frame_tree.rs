@@ -65,7 +65,7 @@ pub struct EngineFrameTree {
     root_frame_id: u64,
     next_frame_id: u64,
     pub(super) nodes: HashMap<u64, FrameTreeNode>,
-    by_doc_id: HashMap<Option<u32>, u64>,
+    pub(super) by_doc_id: HashMap<Option<u32>, u64>,
     by_parent_slot: HashMap<(Option<u32>, u32), u64>,
     next_nested_doc_id: u32,
 }

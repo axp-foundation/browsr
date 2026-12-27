@@ -13,6 +13,7 @@ use crate::process_pool::ProcessSlotId;
 use crate::socket_adapter::SocketPairAdapter;
 
 use super::oopif_bridge::{BridgeState, QueuedPortMessage};
+use super::oopif_bridge_navigate::ChildNavigation;
 
 /// Maximum UTF-8 JSON payload size accepted on a single cross-process message (1 MiB).
 pub const MAX_CROSS_PROCESS_PAYLOAD_BYTES: usize = 1024 * 1024;
@@ -242,6 +243,33 @@ fn is_javascript_url(url: &str) -> bool {
         .is_some_and(|prefix| prefix.eq_ignore_ascii_case("javascript:"))
 }
 
+/// Check whether `sender_fid` can replace the document of the child frame `target_frame_id`.
+///
+/// A frame can navigate itself, the frames below it, and frames that have an ancestor with the
+/// same origin. A sandboxed frame gets only the first two. One iframe must not replace the
+/// document of an unrelated iframe next to it.
+fn can_navigate_child(state: &BridgeState, sender_fid: u64, target_frame_id: u64) -> bool {
+    let sandboxed = state
+        .frame_sandbox_flags
+        .get(&sender_fid)
+        .is_some_and(|flags| flags.sandboxed);
+    let sender_origin = origin_for_frame(state, sender_fid).filter(|o| !sandboxed && o != "null");
+    let mut current = Some(target_frame_id);
+    // The bound ends the walk even if the table holds a cycle.
+    for _ in 0..=state.bindings.len() {
+        let Some(frame_id) = current else {
+            return false;
+        };
+        if frame_id == sender_fid
+            || (sender_origin.is_some() && origin_for_frame(state, frame_id) == sender_origin)
+        {
+            return true;
+        }
+        current = state.bindings.get(&frame_id).map(|b| b.parent_frame_id);
+    }
+    false
+}
+
 /// Validate a renderer-originated `Navigate` message against HTML navigation and sandbox rules.
 pub(super) fn validate_navigate(
     state: &BridgeState,
@@ -266,6 +294,11 @@ pub(super) fn validate_navigate(
         if sandbox.sandboxed && !sandbox.allow_top_navigation {
             return false;
         }
+    }
+    if state.bindings.contains_key(&target_frame_id)
+        && !can_navigate_child(state, sender_fid, target_frame_id)
+    {
+        return false;
     }
     if is_javascript_url(trimmed) {
         return sender_origin != "null"
@@ -391,6 +424,15 @@ pub(super) fn validate_and_prepare_delivery(
             if !verify_same_tab(state, sender_fid, target_frame_id)
                 || !validate_navigate(state, sender_fid, target_frame_id, &url)
             {
+                return None;
+            }
+            if state.bindings.contains_key(&target_frame_id) {
+                // The host fetches and places the document of a child frame itself.
+                state.child_navigations.push(ChildNavigation {
+                    child_frame_id: target_frame_id,
+                    source_frame_id: sender_fid,
+                    url,
+                });
                 return None;
             }
             let (adapter, remote_fid) = state.adapter_for_frame(target_frame_id)?;
@@ -986,6 +1028,58 @@ mod tests {
                 source_frame_id, ..
             } => assert_eq!(source_frame_id, 10),
             other => panic!("unexpected message variant: {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn terminated_bridge_does_not_keep_a_late_adapter() {
+        let (bridge, ..) = setup_two_tab_bridge().await;
+        bridge.terminate_all().await;
+        bridge.register_parent_adapter(10, dummy_adapter()).await;
+        assert!(bridge.state.lock().await.parent_adapters.is_empty());
+    }
+
+    #[tokio::test]
+    async fn iframe_cannot_navigate_an_unrelated_sibling() {
+        let (bridge, parent1_slot, child1_slot, _parent2_slot, child1_fid) =
+            setup_two_tab_bridge().await;
+        let sibling = bridge
+            .route_and_commit_child(
+                1,
+                10,
+                2,
+                Some((300, 150)),
+                "https://app.example.com/top",
+                "https://login.invalid/form",
+                "https://login.invalid/form",
+                "<!doctype html><body>login</body>",
+            )
+            .await
+            .expect("route sibling")
+            .expect("cross-site binding");
+        let sibling_fid = sibling.child_frame_id;
+        let cases = [
+            ("sibling", child1_slot, child1_fid, sibling_fid, false),
+            ("itself", child1_slot, child1_fid, child1_fid, true),
+            ("page to child", parent1_slot, 10, sibling_fid, true),
+        ];
+        for (label, slot, sender, target, allowed) in cases {
+            let delivery = bridge
+                .prepare_cross_process_delivery(
+                    slot,
+                    sender,
+                    WireCrossProcessMessage::Navigate {
+                        target_frame_id: target,
+                        url: "https://evil.example/fake".to_owned(),
+                        replace: false,
+                        source_frame_id: 10,
+                    },
+                    false,
+                )
+                .await;
+            assert!(delivery.is_none(), "{label}: the host places the document");
+            let queued = std::mem::take(&mut bridge.state.lock().await.child_navigations);
+            assert_eq!(!queued.is_empty(), allowed, "{label}");
         }
     }
 
