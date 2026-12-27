@@ -90,6 +90,7 @@ pub(crate) fn recompute_styles_incremental_with_extra(
         rules: &compiled.rules,
         rule_set: &compiled.rule_set,
         properties: &compiled.properties,
+        keyframes: &compiled.keyframes,
         state,
         env,
     };
