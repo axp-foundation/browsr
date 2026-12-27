@@ -526,9 +526,8 @@ fn is_valid_cursor(lower: &str) -> bool {
         return false;
     }
     fallbacks.iter().all(|fb| {
-        let is_img = |s: &str| {
-            is_url_fn(s) || s.starts_with("image-set(") || s.starts_with("light-dark(")
-        };
+        let is_img =
+            |s: &str| is_url_fn(s) || s.starts_with("image-set(") || s.starts_with("light-dark(");
         let is_coord = |s: &str| s.parse::<f32>().is_ok() || s.starts_with("calc(");
         match split_top_level_whitespace(fb.trim()).as_slice() {
             [img] => is_img(img),
@@ -828,7 +827,10 @@ mod tests {
             "padding-inline-start"
         );
         assert_eq!(physical_name("padding-inline-start", false), "padding-left");
-        assert!(lookup_property("word-wrap").is_none());
+        assert_eq!(
+            lookup_property("word-wrap").expect("word-wrap").name,
+            "overflow-wrap"
+        );
         assert!(lookup_property("backdrop-filter").is_some());
         assert!(lookup_property("mix-blend-mode").is_some());
         assert!(lookup_property("line-height").is_some());

@@ -166,8 +166,243 @@ pub(super) fn validate_wave4_property(
         "flood-color" | "lighting-color" => {
             parse_color_with_current(raw, Some(DUMMY_COLOR)).is_some()
         }
+        "accent-color" | "caret-color" => {
+            lower == "auto" || parse_color_with_current(raw, Some(DUMMY_COLOR)).is_some()
+        }
+        _ => validate_wave5_property(name, raw, lower, ctx),
+    }
+}
+
+fn validate_wave5_property(name: &str, raw: &str, lower: &str, ctx: &LengthContext) -> bool {
+    match name {
+        "animation-composition" => comma_kw_list(lower, &["replace", "add", "accumulate"]),
+        "animation-range" | "animation-range-start" | "animation-range-end" => {
+            is_valid_animation_range(lower, ctx)
+        }
+        "animation-timeline" => is_valid_animation_timeline(lower),
+        "appearance" => matches!(
+            lower,
+            "none"
+                | "auto"
+                | "textfield"
+                | "menulist-button"
+                | "searchfield"
+                | "textarea"
+                | "push-button"
+                | "slider-horizontal"
+                | "checkbox"
+                | "radio"
+                | "square-button"
+                | "menulist"
+                | "listbox"
+                | "meter"
+                | "progress-bar"
+                | "button"
+                | "base-select"
+        ),
+        "color-scheme" => space_kw_list(lower, &["normal"], &["light", "dark", "only"]),
+        "content-visibility" => matches!(lower, "visible" | "auto" | "hidden"),
+        "hyphens" => matches!(lower, "none" | "manual" | "auto"),
+        "image-rendering" => matches!(
+            lower,
+            "auto" | "smooth" | "high-quality" | "crisp-edges" | "pixelated"
+        ),
+        "line-break" => matches!(lower, "auto" | "loose" | "normal" | "strict" | "anywhere"),
+        "offset" => lower == "none" || !raw.is_empty(),
+        "offset-anchor" => lower == "auto" || parse_object_position(lower).is_some(),
+        "offset-distance" => parse_length_percentage(lower, ctx).is_some(),
+        "offset-path" => is_valid_offset_path(lower),
+        "offset-position" => {
+            matches!(lower, "normal" | "auto") || parse_object_position(lower).is_some()
+        }
+        "offset-rotate" => is_valid_offset_rotate(lower),
+        "orphans" | "widows" => lower.parse::<u32>().is_ok_and(|n| n >= 1),
+        "overflow-anchor" => matches!(lower, "auto" | "none"),
+        "overflow-wrap" => matches!(lower, "normal" | "break-word" | "anywhere"),
+        "resize" => matches!(
+            lower,
+            "none" | "both" | "horizontal" | "vertical" | "block" | "inline"
+        ),
+        "scroll-margin" => length_count(lower, 1, 4, ctx),
+        "scroll-margin-block" | "scroll-margin-inline" => length_count(lower, 1, 2, ctx),
+        "scroll-margin-block-end"
+        | "scroll-margin-block-start"
+        | "scroll-margin-bottom"
+        | "scroll-margin-inline-end"
+        | "scroll-margin-inline-start"
+        | "scroll-margin-left"
+        | "scroll-margin-right"
+        | "scroll-margin-top" => parse_length_percentage(lower, ctx).is_some(),
+        "scroll-padding" => auto_or_non_neg_len_count(lower, 1, 4, ctx),
+        "scroll-padding-block" | "scroll-padding-inline" => {
+            auto_or_non_neg_len_count(lower, 1, 2, ctx)
+        }
+        "scroll-padding-block-end"
+        | "scroll-padding-block-start"
+        | "scroll-padding-bottom"
+        | "scroll-padding-inline-end"
+        | "scroll-padding-inline-start"
+        | "scroll-padding-left"
+        | "scroll-padding-right"
+        | "scroll-padding-top" => auto_or_non_neg_len_count(lower, 1, 1, ctx),
+        "scroll-snap-align" => space_kw_count(lower, 1, 2, &["none", "start", "end", "center"]),
+        "scroll-snap-stop" => matches!(lower, "normal" | "always"),
+        "scroll-snap-type" => is_valid_scroll_snap_type(lower),
+        "tab-size" => {
+            parse_number(lower).is_some_and(|n| n >= 0.0)
+                || (!lower.starts_with('-') && parse_length_percentage(lower, ctx).is_some())
+        }
+        "text-align-last" => matches!(
+            lower,
+            "auto" | "start" | "end" | "left" | "right" | "center" | "justify" | "match-parent"
+        ),
+        "text-rendering" => matches!(
+            lower,
+            "auto" | "optimizespeed" | "optimizelegibility" | "geometricprecision"
+        ),
+        "text-underline-position" => {
+            space_kw_list(lower, &["auto"], &["from-font", "under", "left", "right"])
+        }
+        "touch-action" => is_valid_touch_action(lower),
+        "user-select" => matches!(lower, "auto" | "text" | "none" | "contain" | "all"),
+        "will-change" => is_valid_will_change(lower),
+        "word-break" => matches!(
+            lower,
+            "normal" | "break-all" | "keep-all" | "break-word" | "auto-phrase"
+        ),
+        "zoom" => parse_number(lower.strip_suffix('%').unwrap_or(lower)).is_some_and(|n| n >= 0.0),
         _ => false,
     }
+}
+
+fn is_valid_animation_range(lower: &str, ctx: &LengthContext) -> bool {
+    split_top_level_commas(lower).into_iter().all(|part| {
+        let toks = split_top_level_whitespace(part.trim());
+        !toks.is_empty()
+            && toks.len() <= 4
+            && toks.into_iter().all(|t| {
+                matches!(
+                    t,
+                    "normal"
+                        | "cover"
+                        | "contain"
+                        | "entry"
+                        | "exit"
+                        | "entry-crossing"
+                        | "exit-crossing"
+                ) || parse_length_percentage(t, ctx).is_some()
+            })
+    })
+}
+
+fn is_valid_animation_timeline(lower: &str) -> bool {
+    split_top_level_commas(lower).into_iter().all(|part| {
+        let t = part.trim();
+        matches!(t, "auto" | "none")
+            || t.starts_with("scroll(")
+            || t.starts_with("view(")
+            || t.starts_with("--")
+            || is_ident_like(t)
+    })
+}
+
+fn is_valid_offset_path(lower: &str) -> bool {
+    if lower == "none" {
+        return true;
+    }
+    let toks = split_top_level_whitespace(lower);
+    !toks.is_empty()
+        && toks.into_iter().all(|t| {
+            matches!(
+                t,
+                "border-box"
+                    | "padding-box"
+                    | "content-box"
+                    | "margin-box"
+                    | "fill-box"
+                    | "stroke-box"
+                    | "view-box"
+            ) || t.contains('(') && t.ends_with(')')
+        })
+}
+
+fn is_valid_offset_rotate(lower: &str) -> bool {
+    let toks = split_top_level_whitespace(lower);
+    match toks.as_slice() {
+        ["auto" | "reverse"] => true,
+        [ang] => parse_angle_deg(ang).is_some(),
+        ["auto" | "reverse", ang] | [ang, "auto" | "reverse"] => parse_angle_deg(ang).is_some(),
+        _ => false,
+    }
+}
+
+fn length_count(lower: &str, min: usize, max: usize, ctx: &LengthContext) -> bool {
+    let toks = split_top_level_whitespace(lower);
+    (min..=max).contains(&toks.len())
+        && toks
+            .into_iter()
+            .all(|t| parse_length_percentage(t, ctx).is_some())
+}
+
+fn auto_or_non_neg_len_count(lower: &str, min: usize, max: usize, ctx: &LengthContext) -> bool {
+    let toks = split_top_level_whitespace(lower);
+    (min..=max).contains(&toks.len())
+        && toks.into_iter().all(|t| {
+            t == "auto" || (!t.starts_with('-') && parse_length_percentage(t, ctx).is_some())
+        })
+}
+
+fn space_kw_count(lower: &str, min: usize, max: usize, allowed: &[&str]) -> bool {
+    let toks = split_top_level_whitespace(lower);
+    (min..=max).contains(&toks.len()) && toks.into_iter().all(|t| allowed.contains(&t))
+}
+
+fn is_valid_scroll_snap_type(lower: &str) -> bool {
+    if lower == "none" {
+        return true;
+    }
+    let toks = split_top_level_whitespace(lower);
+    match toks.as_slice() {
+        [axis] => matches!(*axis, "x" | "y" | "block" | "inline" | "both"),
+        [axis, strict] => {
+            matches!(*axis, "x" | "y" | "block" | "inline" | "both")
+                && matches!(*strict, "mandatory" | "proximity")
+        }
+        _ => false,
+    }
+}
+
+fn is_valid_touch_action(lower: &str) -> bool {
+    if matches!(lower, "auto" | "none" | "manipulation") {
+        return true;
+    }
+    let toks = split_top_level_whitespace(lower);
+    !toks.is_empty()
+        && toks.into_iter().all(|t| {
+            matches!(
+                t,
+                "pan-x" | "pan-left" | "pan-right" | "pan-y" | "pan-up" | "pan-down" | "pinch-zoom"
+            )
+        })
+}
+
+fn is_valid_will_change(lower: &str) -> bool {
+    if lower == "auto" {
+        return true;
+    }
+    split_top_level_commas(lower).into_iter().all(|part| {
+        let t = part.trim();
+        !matches!(t, "none" | "all" | "auto" | "default") && is_ident_like(t)
+    })
+}
+
+fn is_ident_like(tok: &str) -> bool {
+    let mut chars = tok.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    (first.is_ascii_alphabetic() || first == '_' || first == '-')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || !c.is_ascii())
 }
 
 /// Return `true` when `lower` is a valid CSS Display 3 keyword or keyword combination.
@@ -213,8 +448,10 @@ pub(super) fn is_valid_display_value(lower: &str) -> bool {
     for tok in parts {
         if matches!(tok, "block" | "inline" | "run-in") && !has_outer {
             has_outer = true;
-        } else if matches!(tok, "flow" | "flow-root" | "table" | "flex" | "grid" | "ruby")
-            && !has_inner
+        } else if matches!(
+            tok,
+            "flow" | "flow-root" | "table" | "flex" | "grid" | "ruby"
+        ) && !has_inner
         {
             has_inner = true;
         } else if tok == "list-item" && !has_list {
@@ -333,7 +570,10 @@ fn is_valid_clip(lower: &str, ctx: &LengthContext) -> bool {
     if lower == "auto" {
         return true;
     }
-    let Some(inner) = lower.strip_prefix("rect(").and_then(|s| s.strip_suffix(')')) else {
+    let Some(inner) = lower
+        .strip_prefix("rect(")
+        .and_then(|s| s.strip_suffix(')'))
+    else {
         return false;
     };
     let parts: Vec<&str> = if inner.contains(',') {

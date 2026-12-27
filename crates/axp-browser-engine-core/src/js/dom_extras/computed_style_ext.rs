@@ -279,6 +279,7 @@ fn lookup_wave1_background_and_effect_props(
     push("object-position", format_object_position(s.object_position));
     push("clip-path", format_clip_path(&s.clip_path));
     push("filter", format_filter(&s.filters));
+    push("backdrop-filter", "none".to_owned());
     push(
         "mask-image",
         s.mask_image
