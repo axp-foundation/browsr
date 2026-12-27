@@ -240,8 +240,18 @@ pub(super) fn place_bfc_child(
         let narrowed = (style.width == crate::css::Length::Auto
             && band.width + 0.01 < child_w + ml + mr)
             .then(|| (band.width - ml - mr).max(0.0));
+        let used_ml = if style.width != crate::css::Length::Auto {
+            let free = (band.width - child_w - ml - mr).max(0.0);
+            match (style.margin_auto.left, style.margin_auto.right) {
+                (true, true) => ml + free * 0.5,
+                (true, false) => ml + free,
+                _ => ml,
+            }
+        } else {
+            ml
+        };
         let used_h = child_h.max(0.0);
-        return (band.left + ml, band_y, band_y + used_h + mb, narrowed);
+        return (band.left + used_ml, band_y, band_y + used_h + mb, narrowed);
     }
     (
         float_ctx.origin_x() + ml,
@@ -812,5 +822,30 @@ mod tests {
         let mut ctx = FloatContext::new(100.0);
         let big = ctx.place_float(1, FloatSide::Right, 180.0, 30.0, 0.0, ClearSide::None);
         assert_eq!((big.x, big.y), (0.0, 0.0));
+    }
+
+    #[test]
+    fn bfc_auto_margins_resolve_within_float_band() {
+        let mut ctx = FloatContext::new(90.0);
+        let _ = ctx.place_float(1, FloatSide::Right, 20.0, 40.0, 0.0, ClearSide::None);
+        let make_style = |left_auto: bool, right_auto: bool| {
+            let mut s = crate::css::ComputedStyle {
+                display: crate::css::Display::FlowRoot,
+                width: crate::css::Length::Px(40.0),
+                ..Default::default()
+            };
+            s.margin_auto.left = left_auto;
+            s.margin_auto.right = right_auto;
+            s
+        };
+        let (x_both, _, _, _) =
+            place_bfc_child(&mut ctx, 2, &make_style(true, true), 40.0, 10.0, 0.0);
+        let (x_left, _, _, _) =
+            place_bfc_child(&mut ctx, 3, &make_style(true, false), 40.0, 10.0, 10.0);
+        let (x_right, _, _, _) =
+            place_bfc_child(&mut ctx, 4, &make_style(false, true), 40.0, 10.0, 20.0);
+        assert!((x_both - 15.0).abs() < 0.01, "x_both={x_both}");
+        assert!((x_left - 30.0).abs() < 0.01, "x_left={x_left}");
+        assert!((x_right - 0.0).abs() < 0.01, "x_right={x_right}");
     }
 }
