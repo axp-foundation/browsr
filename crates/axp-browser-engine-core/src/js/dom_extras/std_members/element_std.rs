@@ -224,6 +224,38 @@ fn read_max_scroll_bounds(vm: &mut Vm, this: JsValue) -> (f64, f64) {
     ((sw - cw).max(0.0), (sh - ch).max(0.0))
 }
 
+fn scrollable_axes(vm: &mut Vm, h: &ElementHandle) -> (bool, bool) {
+    let is_root = with_doc_dom(vm, h.doc_id, |state| {
+        state
+            .dom
+            .get_checked(h.slot, h.generation)
+            .and_then(|n| n.tag())
+            .is_some_and(|t| t.eq_ignore_ascii_case("html") || t.eq_ignore_ascii_case("body"))
+    })
+    .unwrap_or(false);
+    if is_root {
+        return (true, true);
+    }
+    let data = resolve_computed_style_data(vm, h);
+    if data
+        .props
+        .get("display")
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("none"))
+    {
+        return (false, false);
+    }
+    let is_scrolling = |v: &str| !v.trim().eq_ignore_ascii_case("visible");
+    let can_x = data
+        .props
+        .get("overflow-x")
+        .is_some_and(|v| is_scrolling(v));
+    let can_y = data
+        .props
+        .get("overflow-y")
+        .is_some_and(|v| is_scrolling(v));
+    (can_x, can_y)
+}
+
 /// `Element.prototype.scrollTo(x, y)` / `scroll(options)`.
 pub(in crate::js::dom_extras) fn el_scroll_to(
     vm: &mut Vm,
@@ -233,7 +265,10 @@ pub(in crate::js::dom_extras) fn el_scroll_to(
     let h = require_live_handle(vm, this)?;
     let (cur_x, cur_y) = read_scroll_offset(vm, &h);
     let (req_x, req_y) = read_element_scroll_args(vm, args);
-    let (max_x, max_y) = read_max_scroll_bounds(vm, this);
+    let (raw_max_x, raw_max_y) = read_max_scroll_bounds(vm, this);
+    let (can_x, can_y) = scrollable_axes(vm, &h);
+    let max_x = if can_x { raw_max_x } else { 0.0 };
+    let max_y = if can_y { raw_max_y } else { 0.0 };
     let next_x = req_x.unwrap_or(cur_x).clamp(0.0, max_x);
     let next_y = req_y.unwrap_or(cur_y).clamp(0.0, max_y);
     write_scroll_offset(vm, &h, next_x, next_y);
@@ -249,7 +284,10 @@ pub(in crate::js::dom_extras) fn el_scroll_by(
     let h = require_live_handle(vm, this)?;
     let (cur_x, cur_y) = read_scroll_offset(vm, &h);
     let (dx, dy) = read_element_scroll_args(vm, args);
-    let (max_x, max_y) = read_max_scroll_bounds(vm, this);
+    let (raw_max_x, raw_max_y) = read_max_scroll_bounds(vm, this);
+    let (can_x, can_y) = scrollable_axes(vm, &h);
+    let max_x = if can_x { raw_max_x } else { 0.0 };
+    let max_y = if can_y { raw_max_y } else { 0.0 };
     let next_x = (cur_x + dx.unwrap_or(0.0)).clamp(0.0, max_x);
     let next_y = (cur_y + dy.unwrap_or(0.0)).clamp(0.0, max_y);
     write_scroll_offset(vm, &h, next_x, next_y);
@@ -727,7 +765,7 @@ mod tests {
     #[test]
     fn element_scroll_to_scroll_and_scroll_by_clamp_and_update_offsets() {
         let res = run(
-            r#"<!doctype html><html><body><div id="sc"></div><div id="out"></div></body></html>"#,
+            r#"<!doctype html><html><body><div id="sc" style="overflow:hidden"></div><div id="out"></div></body></html>"#,
             r##"
             var sc = document.getElementById("sc");
             Object.defineProperty(sc, "clientWidth", { value: 100 });
@@ -740,10 +778,13 @@ mod tests {
             var s2 = sc.scrollLeft + "," + sc.scrollTop;
             sc.scroll({ left: 999, top: -10 });
             var s3 = sc.scrollLeft + "," + sc.scrollTop;
-            document.getElementById("out").textContent = [s1, s2, s3].join("|");
+            sc.style.overflow = "visible";
+            sc.scroll(50, 60);
+            var s4 = sc.scrollLeft + "," + sc.scrollTop;
+            document.getElementById("out").textContent = [s1, s2, s3, s4].join("|");
             "##,
         );
-        assert_eq!(res, "50,40|80,100|200,0");
+        assert_eq!(res, "50,40|80,100|200,0|0,0");
     }
 
     #[test]
