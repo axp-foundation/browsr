@@ -221,11 +221,21 @@ pub(super) fn translate_style(
     };
 
     let natural = natural_size(slot, images, base_url);
+    let size_limit = |len: Length, bit: u8, horiz: bool, calc: &mut CalcTable| {
+        if style.stretch_size_flags & (1 << bit) != 0 {
+            resolve_stretch_limit(style, horiz, calc)
+        } else {
+            to_size_limit(len, viewport, calc)
+        }
+    };
     let min_height = if is_open_dialog_slot(slot) && style.position == Position::Static {
         LengthPercentageAuto::length(finite_or(viewport.height, 0.0).max(0.0))
     } else {
-        to_size_limit(style.min_height, viewport, calc)
+        size_limit(style.min_height, 2, false, calc)
     };
+    let min_width = size_limit(style.min_width, 0, true, calc);
+    let max_width = size_limit(style.max_width, 1, true, calc);
+    let max_height = size_limit(style.max_height, 3, false, calc);
 
     let mut out = taffy::Style {
         display,
@@ -241,12 +251,12 @@ pub(super) fn translate_style(
             height: resolve_taffy_height(slot, style, viewport, natural, calc),
         },
         min_size: Size {
-            width: to_size_limit(style.min_width, viewport, calc),
+            width: min_width,
             height: min_height,
         },
         max_size: Size {
-            width: to_size_limit(style.max_width, viewport, calc),
-            height: to_size_limit(style.max_height, viewport, calc),
+            width: max_width,
+            height: max_height,
         },
         overflow: taffy::Point {
             x: map_overflow(style.overflow_x),
@@ -735,6 +745,27 @@ fn map_grid_line(gl: GridLine) -> taffy::GridPlacement {
         GridLine::Line(n) => taffy_line(n),
         GridLine::Span(n) => taffy_span(n),
     }
+}
+
+fn resolve_stretch_limit(
+    style: &ComputedStyle,
+    horizontal: bool,
+    calc: &mut CalcTable,
+) -> LengthPercentageAuto {
+    let [bt, br, bb, bl] = style.border_sides.used_widths();
+    let margin = if horizontal {
+        style.margin.left.max(0.0) + style.margin.right.max(0.0)
+    } else {
+        style.margin.top.max(0.0) + style.margin.bottom.max(0.0)
+    };
+    let extra = if style.border_box_sizing {
+        margin
+    } else if horizontal {
+        margin + style.padding.left.max(0.0) + style.padding.right.max(0.0) + bl + br
+    } else {
+        margin + style.padding.top.max(0.0) + style.padding.bottom.max(0.0) + bt + bb
+    };
+    LengthPercentageAuto::calc(calc.insert(-extra, 100.0, true))
 }
 
 fn to_size_limit(len: Length, viewport: Viewport, calc: &mut CalcTable) -> LengthPercentageAuto {

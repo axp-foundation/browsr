@@ -115,6 +115,7 @@ fn hash_paint_and_text_fields<H: Hasher>(s: &ComputedStyle, h: &mut H) {
     s.cursor.hash(h);
     s.webkit_text_security.hash(h);
     s.border_box_sizing.hash(h);
+    s.stretch_size_flags.hash(h);
     s.after_ends_with_space.hash(h);
     s.isolation_isolate.hash(h);
     s.has_transform.hash(h);
@@ -396,6 +397,7 @@ fn paint_and_text_fields_eq(a: &ComputedStyle, b: &ComputedStyle) -> bool {
         && a.cursor == b.cursor
         && a.webkit_text_security == b.webkit_text_security
         && a.border_box_sizing == b.border_box_sizing
+        && a.stretch_size_flags == b.stretch_size_flags
         && a.after_ends_with_space == b.after_ends_with_space
         && a.isolation_isolate == b.isolation_isolate
         && a.has_transform == b.has_transform

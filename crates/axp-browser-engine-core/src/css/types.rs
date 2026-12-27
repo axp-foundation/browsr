@@ -178,6 +178,9 @@ pub struct ComputedStyle {
     pub webkit_text_security: bool,
     /// Whether `width` and `height` include padding and border (`box-sizing: border-box`).
     pub border_box_sizing: bool,
+    /// Bitmask of size-constraint properties set to `stretch` / `-webkit-fill-available`:
+    /// bit 0 `min-width`, bit 1 `max-width`, bit 2 `min-height`, bit 3 `max-height`.
+    pub stretch_size_flags: u8,
     /// Whether generated `::after` content ends with collapsible ASCII whitespace.
     pub after_ends_with_space: bool,
     /// Whether `isolation: isolate` creates a stacking context.
@@ -392,6 +395,7 @@ impl Default for ComputedStyle {
             cursor: Cursor::Auto,
             webkit_text_security: false,
             border_box_sizing: false,
+            stretch_size_flags: 0,
             after_ends_with_space: false,
             isolation_isolate: false,
             has_transform: false,

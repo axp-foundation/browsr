@@ -22,10 +22,16 @@ pub(super) fn apply_flex_grid_declaration(
 ) {
     match property {
         "min-width" => apply_size_constraint(style, 0, v, ctx),
-        "max-width" if v.trim() == "none" => style.max_width = Length::Auto,
+        "max-width" if v.trim() == "none" => {
+            style.stretch_size_flags &= !(1 << 1);
+            style.max_width = Length::Auto;
+        }
         "max-width" => apply_size_constraint(style, 1, v, ctx),
         "min-height" => apply_size_constraint(style, 2, v, ctx),
-        "max-height" if v.trim() == "none" => style.max_height = Length::Auto,
+        "max-height" if v.trim() == "none" => {
+            style.stretch_size_flags &= !(1 << 3);
+            style.max_height = Length::Auto;
+        }
         "max-height" => apply_size_constraint(style, 3, v, ctx),
         "grid-column-start" => style.grid_column.start = parse_grid_line(v),
         "grid-column-end" => style.grid_column.end = parse_grid_line(v),
@@ -91,33 +97,19 @@ pub(super) fn apply_flex_grid_declaration(
 }
 
 fn apply_size_constraint(style: &mut ComputedStyle, slot: u8, v: &str, ctx: &LengthContext) {
-    let horizontal = slot <= 1;
     let t = v.trim();
+    let bit = 1u8 << slot;
     let val = if t.eq_ignore_ascii_case("stretch")
         || t.eq_ignore_ascii_case("-webkit-fill-available")
         || t.eq_ignore_ascii_case("-moz-available")
     {
-        let [bt, br, bb, bl] = style.border_sides.used_widths();
-        let margin = if horizontal {
-            style.margin.left.max(0.0) + style.margin.right.max(0.0)
-        } else {
-            style.margin.top.max(0.0) + style.margin.bottom.max(0.0)
-        };
-        let extra = if style.border_box_sizing {
-            margin
-        } else if horizontal {
-            margin + style.padding.left.max(0.0) + style.padding.right.max(0.0) + bl + br
-        } else {
-            margin + style.padding.top.max(0.0) + style.padding.bottom.max(0.0) + bt + bb
-        };
-        Length::Calc {
-            px: -extra,
-            pct: 100.0,
-        }
+        style.stretch_size_flags |= bit;
+        Length::Percent(100.0)
     } else {
         let Some(parsed) = parse_size(v, ctx) else {
             return;
         };
+        style.stretch_size_flags &= !bit;
         parsed
     };
     match slot {
