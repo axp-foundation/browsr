@@ -491,7 +491,7 @@ pub(super) fn layout_pieces<'f>(
             elem_bounds: lb.elem_bounds,
             atomic_slots: lb.atomic_slots,
             width: if lb.max_line_w > 0.0 {
-                (lb.max_line_w + 0.5).ceil()
+                lb.max_line_w.ceil()
             } else {
                 0.0
             },

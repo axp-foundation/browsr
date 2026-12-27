@@ -8,10 +8,56 @@ use super::taffy_bridge::finite_or;
 use super::taffy_extract::resolve_length_px;
 use super::tree::LayoutBox;
 
+/// Return `true` when `style` is a block container (including `inline-block`).
+pub(super) fn is_block_container(style: &ComputedStyle) -> bool {
+    matches!(style.display, Display::Block | Display::FlowRoot)
+        || style.display_computed.as_deref() == Some("inline-block")
+}
+
+/// Return `true` when an abspos box with both insets definite on the given physical axis
+/// must shrink-to-fit (`fit-content`) instead of stretching to fill the IMCB.
+pub(super) fn abspos_fits_content_on_axis(
+    style: &ComputedStyle,
+    parent_vertical: bool,
+    horizontal: bool,
+) -> bool {
+    let (start, end, size, intrinsic) = if horizontal {
+        (
+            style.left,
+            style.right,
+            style.width,
+            style.intrinsic_size_for(0),
+        )
+    } else {
+        (
+            style.top,
+            style.bottom,
+            style.height,
+            style.intrinsic_size_for(3),
+        )
+    };
+    if start == Length::Auto
+        || end == Length::Auto
+        || size != Length::Auto
+        || intrinsic != ComputedStyle::INTRINSIC_NONE
+    {
+        return false;
+    }
+    let kw = if horizontal == parent_vertical {
+        style.align_self.keyword
+    } else {
+        style.justify_self.keyword
+    };
+    !matches!(
+        kw,
+        AlignKeyword::Auto | AlignKeyword::Normal | AlignKeyword::Stretch
+    )
+}
+
 /// Return `true` when `style` uses block-level `align-content` or `justify-self`
 /// requiring full `taffy_bridge` layout.
 pub(super) fn needs_block_alignment_taffy(style: &ComputedStyle) -> bool {
-    let block_align_content = matches!(style.display, Display::Block | Display::FlowRoot)
+    let block_align_content = is_block_container(style)
         && !matches!(
             style.align_content.keyword,
             AlignKeyword::Normal | AlignKeyword::Auto
@@ -19,8 +65,9 @@ pub(super) fn needs_block_alignment_taffy(style: &ComputedStyle) -> bool {
     block_align_content || style.justify_self.keyword != AlignKeyword::Auto
 }
 
-/// Apply `justify-self` on direct in-flow block children and `align-content` on
-/// a block container's contents after float/normal layout has placed children.
+/// Apply `justify-self` on direct in-flow block children, `justify-self`/`align-self`
+/// on abspos children, and `align-content` on a block container's contents after
+/// float/normal layout has placed children.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn apply_block_alignment(
     pstyle: &ComputedStyle,
@@ -46,14 +93,221 @@ pub(super) fn apply_block_alignment(
     let content_y = py + bt + pt;
     let content_w = (pb.width - bl - br - pl - pr).max(0.0);
     let content_h = (pb.height - bt - bb - pt - pb_pad).max(0.0);
+    let pad_x = px + bl;
+    let pad_y = py + bt;
+    let pad_w = (pb.width - bl - br).max(0.0);
+    let pad_h = (pb.height - bt - bb).max(0.0);
 
     if has_js {
         apply_block_justify_self(
             pstyle, content_x, content_y, content_w, content_h, styles, recs, boxes,
         );
+        apply_abspos_alignment(pstyle, pad_x, pad_y, pad_w, pad_h, styles, recs, boxes);
     }
     if align_c {
         apply_block_align_content(pstyle, content_y, content_h, styles, recs, boxes);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_abspos_alignment(
+    pstyle: &ComputedStyle,
+    pad_x: f32,
+    pad_y: f32,
+    pad_w: f32,
+    pad_h: f32,
+    styles: &StyleMap,
+    recs: &[FloatChildRecord],
+    boxes: &mut [LayoutBox],
+) {
+    let def = ComputedStyle::default();
+    let cb_vert = pstyle.writing_mode.is_vertical();
+    for rec in recs.iter().filter(|r| r.is_out_of_flow) {
+        let cs = styles.get(&rec.slot_idx).unwrap_or(&def);
+        if !matches!(cs.position, Position::Absolute | Position::Fixed) {
+            continue;
+        }
+        // Align along CB inline axis (`justify-self`).
+        align_abspos_axis(
+            pstyle, cs, true, cb_vert, pad_x, pad_y, pad_w, pad_h, rec, boxes,
+        );
+        // Align along CB block axis (`align-self`).
+        align_abspos_axis(
+            pstyle, cs, false, cb_vert, pad_x, pad_y, pad_w, pad_h, rec, boxes,
+        );
+    }
+}
+
+/// Move `target` so that a box of size `outer` stays in the bounds. The strong edge wins when the
+/// box does not fit.
+fn clamp_abspos_overflow(
+    mut target: f32,
+    outer: f32,
+    bound_start: f32,
+    bound_end: f32,
+    end_is_strong: bool,
+) -> f32 {
+    if end_is_strong {
+        if target < bound_start {
+            target = bound_start;
+        }
+        if target + outer > bound_end {
+            target = bound_end - outer;
+        }
+    } else {
+        if target + outer > bound_end {
+            target = bound_end - outer;
+        }
+        if target < bound_start {
+            target = bound_start;
+        }
+    }
+    target
+}
+
+#[allow(clippy::too_many_arguments)]
+fn align_abspos_axis(
+    pstyle: &ComputedStyle,
+    cs: &ComputedStyle,
+    is_inline_axis: bool,
+    cb_vert: bool,
+    pad_x: f32,
+    pad_y: f32,
+    pad_w: f32,
+    pad_h: f32,
+    rec: &FloatChildRecord,
+    boxes: &mut [LayoutBox],
+) {
+    let align = if is_inline_axis {
+        cs.justify_self
+    } else {
+        cs.align_self
+    };
+    let kw = align.keyword;
+    if matches!(kw, AlignKeyword::Auto | AlignKeyword::Normal) {
+        return;
+    }
+    let physical_vert = is_inline_axis == cb_vert;
+    let (pad_origin, pad_size, start_len, end_len, size_len, m0, m1) = if physical_vert {
+        (
+            pad_y,
+            pad_h,
+            cs.top,
+            cs.bottom,
+            cs.height,
+            finite_or(cs.margin.top, 0.0),
+            finite_or(cs.margin.bottom, 0.0),
+        )
+    } else {
+        (
+            pad_x,
+            pad_w,
+            cs.left,
+            cs.right,
+            cs.width,
+            finite_or(cs.margin.left, 0.0),
+            finite_or(cs.margin.right, 0.0),
+        )
+    };
+    let (Some(in_start), Some(in_end)) = (
+        resolve_length_px(start_len, pad_size),
+        resolve_length_px(end_len, pad_size),
+    ) else {
+        return;
+    };
+    let Some(fb) = boxes.get(rec.start_idx).map(|b| b.bounds) else {
+        return;
+    };
+    let imcb_start = pad_origin + in_start;
+    let imcb_end = pad_origin + pad_size - in_end;
+    let imcb_size = (imcb_end - imcb_start).max(0.0);
+    if kw == AlignKeyword::Stretch && size_len == Length::Auto {
+        let stretched = (imcb_size - m0 - m1).max(0.0);
+        let (dx, dy) = if physical_vert {
+            (0.0, (imcb_start + m0) - fb.y)
+        } else {
+            ((imcb_start + m0) - fb.x, 0.0)
+        };
+        if let Some(slice) = boxes.get_mut(rec.start_idx..rec.end_idx) {
+            translate_boxes(slice, dx, dy);
+            if let Some(b) = slice.first_mut() {
+                if physical_vert {
+                    b.bounds.height = stretched;
+                } else {
+                    b.bounds.width = stretched;
+                }
+            }
+        }
+        return;
+    }
+    let size = if physical_vert { fb.height } else { fb.width };
+    let outer = size + m0 + m1;
+    let mut free = imcb_size - outer;
+    if align.safe == Some(true) {
+        free = free.max(0.0);
+    }
+    let offset = if is_inline_axis {
+        inline_justify_offset(kw, pstyle.direction, cs.direction, free)
+    } else {
+        block_align_offset(
+            kw,
+            pstyle.writing_mode.is_block_rtl(),
+            cs.writing_mode.is_block_rtl(),
+            free,
+        )
+    };
+    let mut target = imcb_start + offset;
+    // Default overflow alignment for abspos (CSS Align 3 §5.4): keep within union of IMCB and CB.
+    if align.safe.is_none() {
+        let bound_start = pad_origin.min(imcb_start);
+        let bound_end = (pad_origin + pad_size).max(imcb_end);
+        let end_is_strong = if is_inline_axis {
+            pstyle.direction == Some(TextDirection::Rtl)
+        } else {
+            pstyle.writing_mode.is_block_rtl()
+        };
+        target = clamp_abspos_overflow(target, outer, bound_start, bound_end, end_is_strong);
+    }
+    let (dx, dy) = if physical_vert {
+        (0.0, (target + m0) - fb.y)
+    } else {
+        ((target + m0) - fb.x, 0.0)
+    };
+    if let Some(slice) = boxes.get_mut(rec.start_idx..rec.end_idx) {
+        translate_boxes(slice, dx, dy);
+    }
+}
+
+fn block_align_offset(
+    kw: AlignKeyword,
+    container_block_rtl: bool,
+    child_block_rtl: bool,
+    free: f32,
+) -> f32 {
+    let start_is_low = match kw {
+        AlignKeyword::SelfStart => !child_block_rtl,
+        AlignKeyword::SelfEnd => child_block_rtl,
+        _ => !container_block_rtl,
+    };
+    match kw {
+        AlignKeyword::Center => free * 0.5,
+        AlignKeyword::End
+        | AlignKeyword::FlexEnd
+        | AlignKeyword::SelfEnd
+        | AlignKeyword::LastBaseline
+            if start_is_low =>
+        {
+            free
+        }
+        AlignKeyword::Start
+        | AlignKeyword::FlexStart
+        | AlignKeyword::SelfStart
+        | AlignKeyword::Baseline
+            if !start_is_low =>
+        {
+            free
+        }
+        _ => 0.0,
     }
 }
 
@@ -377,5 +631,79 @@ mod tests {
         let target = tree.get(slot_by_id(&dom, "target")).expect("target").bounds;
         assert!((target.width - 125.0).abs() < 0.5, "w={}", target.width);
         assert!((target.height - 75.0).abs() < 0.5, "h={}", target.height);
+    }
+
+    #[test]
+    fn inline_block_and_abspos_vertical_alignment_and_default_overflow() {
+        let html = r#"<!doctype html><html><head><style>
+            body { margin: 0; }
+            .cb { writing-mode: vertical-rl; direction: ltr; display: inline-block; position: relative; width: 40px; height: 40px; }
+            .abs { writing-mode: vertical-rl; direction: ltr; position: absolute; inset: 0; }
+            .abs::before { width: 20px; height: 20px; content: ''; display: block; }
+            .vlr { writing-mode: vertical-lr; }
+            .ov-cb { writing-mode: vertical-rl; direction: ltr; position: relative; width: 100px; height: 100px; }
+            .ov { writing-mode: horizontal-tb; position: absolute; justify-self: center; }
+        </style></head><body>
+            <div id="cb1" class="cb">
+                <div id="j-end" class="abs" style="justify-self: end;"></div>
+                <div id="a-start" class="abs vlr" style="align-self: start;"></div>
+                <div id="a-self-start" class="abs vlr" style="align-self: self-start;"></div>
+            </div>
+            <div id="ovcb" class="ov-cb">
+                <div id="ov-fit" class="ov" style="top: 20px; bottom: 10px;"><div style="width:20px;height:20px;"></div></div>
+                <div id="ov-shift" class="ov" style="top: 20px; bottom: 10px;"><div style="width:20px;height:95px;"></div></div>
+                <div id="ov-strong" class="ov" style="top: 20px; bottom: 10px;"><div style="width:20px;height:120px;"></div></div>
+                <div id="ov-neg" class="ov" style="top: -20px; bottom: -10px;"><div style="width:20px;height:160px;"></div></div>
+            </div>
+        </body></html>"#;
+        let dom = parse_html_chunked(html);
+        let styles = compute_styles(&dom);
+        let tree = compute_layout(&dom, &styles, Viewport::default());
+
+        let cb1 = tree.get(slot_by_id(&dom, "cb1")).expect("cb1").bounds;
+        let je = tree.get(slot_by_id(&dom, "j-end")).expect("j-end").bounds;
+        let ast = tree
+            .get(slot_by_id(&dom, "a-start"))
+            .expect("a-start")
+            .bounds;
+        let asst = tree
+            .get(slot_by_id(&dom, "a-self-start"))
+            .expect("a-self-start")
+            .bounds;
+        assert!((je.height - 20.0).abs() < 0.5, "je.h={}", je.height);
+        assert!((je.y - (cb1.y + 20.0)).abs() < 0.5, "je.y={}", je.y);
+        assert!((ast.width - 20.0).abs() < 0.5, "ast.w={}", ast.width);
+        assert!((ast.x - (cb1.x + 20.0)).abs() < 0.5, "ast.x={}", ast.x);
+        assert!((asst.x - cb1.x).abs() < 0.5, "asst.x={}", asst.x);
+
+        let ovcb = tree.get(slot_by_id(&dom, "ovcb")).expect("ovcb").bounds;
+        assert!(
+            (tree.get(slot_by_id(&dom, "ov-fit")).expect("fit").bounds.y - (ovcb.y + 45.0)).abs()
+                < 0.5
+        );
+        assert!(
+            (tree
+                .get(slot_by_id(&dom, "ov-shift"))
+                .expect("shift")
+                .bounds
+                .y
+                - (ovcb.y + 5.0))
+                .abs()
+                < 0.5
+        );
+        assert!(
+            (tree
+                .get(slot_by_id(&dom, "ov-strong"))
+                .expect("strong")
+                .bounds
+                .y
+                - ovcb.y)
+                .abs()
+                < 0.5
+        );
+        assert!(
+            (tree.get(slot_by_id(&dom, "ov-neg")).expect("neg").bounds.y - (ovcb.y - 20.0)).abs()
+                < 0.5
+        );
     }
 }

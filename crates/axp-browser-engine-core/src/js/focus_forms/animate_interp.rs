@@ -14,6 +14,7 @@ use crate::js::ecmar_rt::{get_prop, js_str};
 use crate::js::element::ElementHandle;
 use crate::js::iframe::with_doc_dom;
 
+#[derive(Clone)]
 pub(super) struct Keyframe {
     pub(super) offset: f64,
     pub(super) easing: String,
@@ -21,6 +22,7 @@ pub(super) struct Keyframe {
     pub(super) styles: HashMap<String, String>,
 }
 
+#[derive(Clone)]
 pub(super) struct AnimationOptions {
     pub(super) duration_ms: f64,
     pub(super) fill: String,
@@ -102,6 +104,34 @@ impl AnimationOptions {
     }
 }
 
+fn anim_prop_precedence(prop: &str) -> u8 {
+    match prop {
+        "margin-inline" | "margin-block" | "padding-inline" | "padding-block" | "inset-inline"
+        | "inset-block" | "border-inline" | "border-block" => 0,
+        "margin" | "padding" | "inset" | "border" | "border-width" | "border-style"
+        | "border-color" => 1,
+        "block-size"
+        | "inline-size"
+        | "min-block-size"
+        | "min-inline-size"
+        | "max-block-size"
+        | "max-inline-size"
+        | "margin-inline-start"
+        | "margin-inline-end"
+        | "margin-block-start"
+        | "margin-block-end"
+        | "padding-inline-start"
+        | "padding-inline-end"
+        | "padding-block-start"
+        | "padding-block-end"
+        | "inset-inline-start"
+        | "inset-inline-end"
+        | "inset-block-start"
+        | "inset-block-end" => 2,
+        _ => 3,
+    }
+}
+
 pub(super) fn eval_styles_at(
     keyframes: &[Keyframe],
     props: &[String],
@@ -110,8 +140,10 @@ pub(super) fn eval_styles_at(
     progress: f64,
     allow_keywords: bool,
 ) -> Vec<(String, String)> {
-    props
-        .iter()
+    let mut ordered: Vec<&String> = props.iter().collect();
+    ordered.sort_by_key(|p| anim_prop_precedence(p));
+    ordered
+        .into_iter()
         .filter_map(|prop| {
             eval_prop_at(
                 keyframes,
@@ -137,7 +169,7 @@ fn eval_prop_at(
     let base = underlying.get(prop).map(String::as_str).unwrap_or("");
     let mut stops: Vec<(f64, String, &str)> = Vec::new();
     for kf in keyframes {
-        if let Some(raw) = kf.styles.get(prop) {
+        if let Some(raw) = super::animate_effect::lookup_prop_or_logical_alias(&kf.styles, prop) {
             let comp = kf.composite.unwrap_or(effect_composite);
             stops.push((
                 kf.offset,
@@ -204,6 +236,10 @@ fn normalize_anim_prop(key: &str) -> String {
     }
 }
 
+fn is_non_animatable_prop(prop: &str) -> bool {
+    matches!(prop, "writing-mode" | "direction")
+}
+
 pub(super) fn parse_keyframes(vm: &mut Vm, val: JsValue) -> (Vec<Keyframe>, Vec<String>) {
     let Some(h) = val.as_handle() else {
         return (Vec::new(), Vec::new());
@@ -213,6 +249,10 @@ pub(super) fn parse_keyframes(vm: &mut Vm, val: JsValue) -> (Vec<Keyframe>, Vec<
     } else {
         parse_keyframe_object(vm, h)
     };
+    for kf in &mut frames {
+        kf.styles.retain(|k, _| !is_non_animatable_prop(k));
+    }
+    frames.retain(|kf| !kf.styles.is_empty());
     distribute_offsets(&mut frames);
     frames.sort_by(|a, b| a.offset.total_cmp(&b.offset));
     let mut props = Vec::new();
@@ -560,6 +600,7 @@ fn needs_keyword_resolution(val: &str) -> bool {
         lower.as_str(),
         "initial" | "inherit" | "unset" | "revert" | "revert-layer" | "currentcolor"
     ) || lower.contains("currentcolor")
+        || lower.contains("var(")
 }
 
 const FONT_LONGHANDS: &[&str] = &[
@@ -643,12 +684,34 @@ fn read_computed_prop(vm: &mut Vm, target_val: JsValue, prop: &str) -> Option<St
     (!res.is_nullish()).then(|| vm.format_value(res))
 }
 
-fn sizing_initial_value(prop: &str) -> Option<&'static str> {
+fn prop_initial_value(prop: &str) -> Option<&'static str> {
     match prop {
         "width" | "height" | "block-size" | "inline-size" | "min-width" | "min-height"
-        | "min-block-size" | "min-inline-size" => Some("auto"),
-        "max-width" | "max-height" | "max-block-size" | "max-inline-size" => Some("none"),
+        | "min-block-size" | "min-inline-size" | "column-count" | "column-width"
+        | "column-height" => Some("auto"),
+        "max-width" | "max-height" | "max-block-size" | "max-inline-size" | "background-image" => {
+            Some("none")
+        }
+        "padding" | "padding-top" | "padding-right" | "padding-bottom" | "padding-left" => {
+            Some("0px")
+        }
         _ => None,
+    }
+}
+
+fn read_parent_computed_prop(vm: &mut Vm, target_val: JsValue, prop: &str) -> Option<String> {
+    let th = target_val.as_handle()?;
+    let parent = get_prop(vm, th, "parentElement").ok()?;
+    parent.as_handle()?;
+    read_computed_prop(vm, parent, prop)
+}
+
+fn kw_cache_key(val: &str) -> String {
+    let trimmed = val.trim();
+    if trimmed.to_ascii_lowercase().contains("var(") {
+        trimmed.to_owned()
+    } else {
+        trimmed.to_ascii_lowercase()
     }
 }
 
@@ -662,7 +725,7 @@ pub(super) fn resolve_keyframe_keywords(
     let mut pending: Vec<(String, String)> = Vec::new();
     for kf in keyframes.iter() {
         for (prop, val) in &kf.styles {
-            let key = val.trim().to_ascii_lowercase();
+            let key = kw_cache_key(val);
             if needs_keyword_resolution(&key)
                 && !pending.iter().any(|(p, v)| p == prop && v == &key)
             {
@@ -677,9 +740,17 @@ pub(super) fn resolve_keyframe_keywords(
     let mut mutated: Vec<String> = Vec::new();
     for (prop, kw) in pending {
         if matches!(kw.as_str(), "initial" | "unset")
-            && let Some(init) = sizing_initial_value(&prop)
+            && let Some(init) = prop_initial_value(&prop)
         {
             cache.insert((prop, kw), init.to_owned());
+            continue;
+        }
+        if kw == "inherit"
+            && prop == "column-count"
+            && let Some(resolved) = read_parent_computed_prop(vm, target_val, &prop)
+            && !resolved.is_empty()
+        {
+            cache.insert((prop, kw), resolved);
             continue;
         }
         set_style_prop(vm, target, &prop, &kw);
@@ -698,7 +769,7 @@ pub(super) fn resolve_keyframe_keywords(
     }
     for kf in keyframes.iter_mut() {
         for (prop, val) in &mut kf.styles {
-            let kw = val.trim().to_ascii_lowercase();
+            let kw = kw_cache_key(val);
             if let Some(resolved) = cache.get(&(prop.clone(), kw)) {
                 *val = resolved.clone();
             }

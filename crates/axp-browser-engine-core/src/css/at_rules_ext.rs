@@ -647,7 +647,7 @@ fn strip_fn_call<'a>(src: &'a str, name: &str) -> Option<(&'a str, &'a str)> {
     Some((arg, after))
 }
 
-fn strip_outer_parens(src: &str) -> Option<&str> {
+pub(super) fn strip_outer_parens(src: &str) -> Option<&str> {
     let trimmed = src.trim();
     if !trimmed.starts_with('(') {
         return None;
@@ -675,7 +675,7 @@ fn strip_bare_keyword<'a>(src: &'a str, kw: &str) -> Option<&'a str> {
     None
 }
 
-fn split_top_level_keyword<'a>(src: &'a str, kw: &str) -> Vec<&'a str> {
+pub(super) fn split_top_level_keyword<'a>(src: &'a str, kw: &str) -> Vec<&'a str> {
     let bytes = src.as_bytes();
     let kw_bytes = kw.as_bytes();
     let mut parts = Vec::new();

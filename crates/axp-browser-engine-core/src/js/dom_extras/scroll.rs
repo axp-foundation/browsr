@@ -81,19 +81,53 @@ fn sanitize_coord(raw: f64) -> f64 {
     if raw.is_finite() { raw } else { 0.0 }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct ScrollAxes {
+    vertical: bool,
+    x_reversed: bool,
+}
+
+impl ScrollAxes {
+    fn from_writing_mode(wm: Option<&str>) -> Self {
+        let lower = wm.map(|s| s.trim().to_ascii_lowercase());
+        let vertical = matches!(
+            lower.as_deref(),
+            Some("vertical-rl" | "sideways-rl" | "vertical-lr" | "sideways-lr")
+        );
+        let x_reversed = matches!(lower.as_deref(), Some("vertical-rl" | "sideways-rl"));
+        Self {
+            vertical,
+            x_reversed,
+        }
+    }
+}
+
+fn scroll_axes_for_element(vm: &mut Vm, handle: &ElementHandle) -> ScrollAxes {
+    let data = resolve_computed_style_data(vm, handle);
+    ScrollAxes::from_writing_mode(data.props.get("writing-mode").map(String::as_str))
+}
+
 fn clamp_scroll_axis(val: f64, max_scroll: f64) -> f64 {
+    clamp_scroll_axis_signed(val, max_scroll, false)
+}
+
+fn clamp_scroll_axis_signed(val: f64, max_scroll: f64, reversed: bool) -> f64 {
     let v = sanitize_coord(val);
-    if max_scroll > 0.0 {
-        v.clamp(0.0, max_scroll)
+    let lim = if max_scroll > 0.0 {
+        max_scroll
     } else {
-        v.clamp(0.0, MAX_SCROLL_COORD)
+        MAX_SCROLL_COORD
+    };
+    if reversed {
+        v.clamp(-lim, 0.0)
+    } else {
+        v.clamp(0.0, lim)
     }
 }
 
 fn is_root_scrolling_element(vm: &Vm, handle: &ElementHandle) -> bool {
     with_doc_dom(vm, handle.doc_id, |state| {
-        let doc_slot = state.dom.document_slot();
-        let Some(doc) = state.dom.get(doc_slot) else {
+        let Some(doc) = state.dom.get(state.dom.document_slot()) else {
             return false;
         };
         if let Some(html_slot) = doc.children.iter().copied().find(|&c| {
@@ -107,10 +141,7 @@ fn is_root_scrolling_element(vm: &Vm, handle: &ElementHandle) -> bool {
         }
         doc.children.iter().copied().find(|&c| {
             state.dom.get(c).is_some_and(|n| {
-                matches!(
-                    &n.kind,
-                    crate::dom::NodeKind::Element { tag } if tag != "#doctype" && tag != "#fragment"
-                )
+                matches!(&n.kind, crate::dom::NodeKind::Element { tag } if tag != "#doctype" && tag != "#fragment")
             })
         }) == Some(handle.slot)
     })
@@ -140,7 +171,8 @@ pub(super) fn write_element_scroll_offset(
 ) -> EcmaResult<()> {
     ensure_scroll_state(vm)?;
     let (max_x, max_y) = max_scroll_for_element(vm, handle);
-    let cx = clamp_scroll_axis(x, max_x);
+    let axes = scroll_axes_for_element(vm, handle);
+    let cx = clamp_scroll_axis_signed(x, max_x, axes.x_reversed);
     let cy = clamp_scroll_axis(y, max_y);
     if let Some(st) = get_vm_data_mut::<ScrollState>(vm) {
         st.offsets.insert(node_key(handle), (cx, cy));
@@ -265,20 +297,24 @@ fn effective_is_smooth(vm: &mut Vm, handle: &ElementHandle, behavior: ScrollBeha
 }
 
 fn subtree_scroll_extents(tree: &LayoutTree, root_slot: u32) -> Option<(f64, f64, f64, f64)> {
+    let (min_l, max_r, max_b, cw, ch) = subtree_scroll_bounds(tree, root_slot)?;
+    let origin_y = f64::from(tree.get(root_slot)?.bounds.y);
+    Some(((max_r - min_l).max(cw), (max_b - origin_y).max(ch), cw, ch))
+}
+
+fn subtree_scroll_bounds(tree: &LayoutTree, root_slot: u32) -> Option<(f64, f64, f64, f64, f64)> {
     let root = tree.get(root_slot)?;
-    let origin_x = f64::from(root.bounds.x);
-    let origin_y = f64::from(root.bounds.y);
-    let client_w = f64::from(root.bounds.width).max(0.0);
-    let client_h = f64::from(root.bounds.height).max(0.0);
-    let mut max_right = origin_x + client_w;
-    let mut max_bottom = origin_y + client_h;
+    let (ox, oy) = (f64::from(root.bounds.x), f64::from(root.bounds.y));
+    let (cw, ch) = (
+        f64::from(root.bounds.width).max(0.0),
+        f64::from(root.bounds.height).max(0.0),
+    );
+    let (mut min_l, mut max_r, mut max_b) = (ox, ox + cw, oy + ch);
     for b in tree.boxes() {
         if b.slot_index == root_slot {
             continue;
         }
-        let mut cur = b.parent_slot;
-        let mut hops = 0usize;
-        let mut inside = false;
+        let (mut cur, mut hops, mut inside) = (b.parent_slot, 0usize, false);
         while let Some(p) = cur {
             if p == root_slot {
                 inside = true;
@@ -291,16 +327,12 @@ fn subtree_scroll_extents(tree: &LayoutTree, root_slot: u32) -> Option<(f64, f64
             hops = hops.saturating_add(1);
         }
         if inside {
-            max_right = max_right.max(f64::from(b.bounds.x + b.bounds.width));
-            max_bottom = max_bottom.max(f64::from(b.bounds.y + b.bounds.height));
+            min_l = min_l.min(f64::from(b.bounds.x));
+            max_r = max_r.max(f64::from(b.bounds.x + b.bounds.width));
+            max_b = max_b.max(f64::from(b.bounds.y + b.bounds.height));
         }
     }
-    Some((
-        (max_right - origin_x).max(client_w),
-        (max_bottom - origin_y).max(client_h),
-        client_w,
-        client_h,
-    ))
+    Some((min_l, max_r, max_b, cw, ch))
 }
 
 fn parse_iframe_dim_attr(raw: Option<&str>) -> Option<f64> {
@@ -341,8 +373,7 @@ fn doc_padding_end_overflow(
     doc_id: Option<u32>,
     root_slots: &[(u32, u32)],
 ) -> (f64, f64) {
-    let mut pad_r = 0.0_f64;
-    let mut pad_b = 0.0_f64;
+    let (mut pad_r, mut pad_b) = (0.0_f64, 0.0_f64);
     for &(slot, generation) in root_slots {
         let handle = ElementHandle {
             slot,
@@ -421,14 +452,19 @@ fn max_scroll_for_element(vm: &mut Vm, handle: &ElementHandle) -> (f64, f64) {
     }
 }
 
+fn resolved_obj(vm: &mut Vm, interrupted: bool) -> EcmaResult<JsValue> {
+    let obj = alloc_object(vm)?;
+    set_prop(vm, obj, "interrupted", js_bool(interrupted))?;
+    Ok(JsValue::from_handle(obj))
+}
+
 fn resolve_promise_with_interrupted(
     vm: &mut Vm,
     resolve: JsValue,
     interrupted: bool,
 ) -> EcmaResult<()> {
-    let obj = alloc_object(vm)?;
-    set_prop(vm, obj, "interrupted", js_bool(interrupted))?;
-    let _ = vm.call_value(resolve, js_undef(), &[JsValue::from_handle(obj)])?;
+    let obj = resolved_obj(vm, interrupted)?;
+    let _ = vm.call_value(resolve, js_undef(), &[obj])?;
     Ok(())
 }
 
@@ -461,7 +497,8 @@ fn perform_element_scroll(
     let key = node_key(handle);
     cancel_pending_scroll(vm, key)?;
     let (max_x, max_y) = max_scroll_for_element(vm, handle);
-    let tx = clamp_scroll_axis(target_x, max_x);
+    let axes = scroll_axes_for_element(vm, handle);
+    let tx = clamp_scroll_axis_signed(target_x, max_x, axes.x_reversed);
     let ty = clamp_scroll_axis(target_y, max_y);
     let smooth = effective_is_smooth(vm, handle, behavior);
     if !smooth {
@@ -478,9 +515,8 @@ fn perform_element_scroll(
         st.pending.insert(key, PendingSmoothScroll { token: t });
         (t, st.resolvers_obj)
     }) else {
-        let obj = alloc_object(vm)?;
-        set_prop(vm, obj, "interrupted", js_bool(false))?;
-        return make_resolved_promise(vm, JsValue::from_handle(obj));
+        let obj = resolved_obj(vm, false)?;
+        return make_resolved_promise(vm, obj);
     };
     let tkey = token.to_string();
     set_prop(vm, resolvers_obj, &tkey, resolve)?;
@@ -592,55 +628,35 @@ fn parse_scroll_into_view_opts(
     ScrollLogicalPosition,
     ScrollBehaviorKind,
 ) {
-    let Some(first) = args.first().copied() else {
-        return (
-            ScrollLogicalPosition::Start,
-            ScrollLogicalPosition::Nearest,
-            ScrollBehaviorKind::Auto,
-        );
+    use ScrollLogicalPosition as P;
+    let default = (P::Start, P::Nearest, ScrollBehaviorKind::Auto);
+    let Some(first) = args
+        .first()
+        .copied()
+        .filter(|v| !v.is_undefined() && !v.is_null())
+    else {
+        return default;
     };
-    if first.is_undefined() || first.is_null() {
-        return (
-            ScrollLogicalPosition::Start,
-            ScrollLogicalPosition::Nearest,
-            ScrollBehaviorKind::Auto,
-        );
-    }
-    if let Some(obj) = first.as_handle()
-        && matches!(obj.kind(), HeapKind::Object | HeapKind::Proxy)
+    if let Some(obj) = first
+        .as_handle()
+        .filter(|o| matches!(o.kind(), HeapKind::Object | HeapKind::Proxy))
     {
-        let block = get_prop(vm, obj, "block")
-            .ok()
-            .filter(|v| !v.is_undefined())
-            .map_or(ScrollLogicalPosition::Start, |v| {
-                parse_logical_position(&vm.format_value(v), ScrollLogicalPosition::Start)
-            });
-        let inline = get_prop(vm, obj, "inline")
-            .ok()
-            .filter(|v| !v.is_undefined())
-            .map_or(ScrollLogicalPosition::Nearest, |v| {
-                parse_logical_position(&vm.format_value(v), ScrollLogicalPosition::Nearest)
-            });
-        let behavior = get_prop(vm, obj, "behavior")
-            .ok()
-            .filter(|v| !v.is_undefined())
-            .map_or(ScrollBehaviorKind::Auto, |v| {
-                parse_behavior(&vm.format_value(v))
-            });
+        let mut opt_str = |k: &str| {
+            get_prop(vm, obj, k)
+                .ok()
+                .filter(|v| !v.is_undefined())
+                .map(|v| vm.format_value(v))
+        };
+        let block = opt_str("block").map_or(P::Start, |s| parse_logical_position(&s, P::Start));
+        let inline =
+            opt_str("inline").map_or(P::Nearest, |s| parse_logical_position(&s, P::Nearest));
+        let behavior = opt_str("behavior").map_or(ScrollBehaviorKind::Auto, |s| parse_behavior(&s));
         return (block, inline, behavior);
     }
     if vm.is_truthy(first) {
-        (
-            ScrollLogicalPosition::Start,
-            ScrollLogicalPosition::Nearest,
-            ScrollBehaviorKind::Auto,
-        )
+        default
     } else {
-        (
-            ScrollLogicalPosition::End,
-            ScrollLogicalPosition::Nearest,
-            ScrollBehaviorKind::Auto,
-        )
+        (P::End, P::Nearest, ScrollBehaviorKind::Auto)
     }
 }
 
@@ -703,15 +719,13 @@ pub(super) fn el_scroll_into_view(
     .flatten();
 
     let Some((t_bounds, c_bounds)) = target_rect else {
-        let obj = alloc_object(vm)?;
-        set_prop(vm, obj, "interrupted", js_bool(false))?;
-        return make_resolved_promise(vm, JsValue::from_handle(obj));
+        let obj = resolved_obj(vm, false)?;
+        return make_resolved_promise(vm, obj);
     };
 
     let Some(scroll_el) = container else {
-        let obj = alloc_object(vm)?;
-        set_prop(vm, obj, "interrupted", js_bool(false))?;
-        return make_resolved_promise(vm, JsValue::from_handle(obj));
+        let obj = resolved_obj(vm, false)?;
+        return make_resolved_promise(vm, obj);
     };
 
     let is_root = is_root_scrolling_element(vm, &scroll_el);
@@ -731,8 +745,31 @@ pub(super) fn el_scroll_into_view(
         (f64::from(t_bounds.x), f64::from(t_bounds.y), vw, vh)
     };
 
-    let next_x = align_axis(rel_x, f64::from(t_bounds.width), cur_x, vp_w, inline);
-    let next_y = align_axis(rel_y, f64::from(t_bounds.height), cur_y, vp_h, block);
+    let axes = scroll_axes_for_element(vm, &scroll_el);
+    let (x_align, y_align) = if axes.vertical {
+        (block, inline)
+    } else {
+        (inline, block)
+    };
+    let next_x = if axes.x_reversed {
+        let content_right = compute_doc_layout(vm, handle.doc_id, |_dom, tree| {
+            subtree_scroll_bounds(tree, scroll_el.slot).map(|(_, max_r, _, _, _)| max_r)
+        })
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| c_bounds.map_or(vp_w, |cb| f64::from(cb.x + cb.width)));
+        let start_from_right = content_right - f64::from(t_bounds.x + t_bounds.width);
+        -align_axis(
+            start_from_right,
+            f64::from(t_bounds.width),
+            -cur_x,
+            vp_w,
+            x_align,
+        )
+    } else {
+        align_axis(rel_x, f64::from(t_bounds.width), cur_x, vp_w, x_align)
+    };
+    let next_y = align_axis(rel_y, f64::from(t_bounds.height), cur_y, vp_h, y_align);
     perform_element_scroll(vm, &scroll_el, next_x, next_y, behavior)
 }
 
@@ -743,4 +780,24 @@ pub(super) fn clamp_window_scroll(vm: &mut Vm, x: f32, y: f32) -> (f32, f32) {
         clamp_scroll_axis(f64::from(x), max_x) as f32,
         clamp_scroll_axis(f64::from(y), max_y) as f32,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sideways_rl_axes_and_clamping() {
+        let rl = ScrollAxes::from_writing_mode(Some("sideways-rl"));
+        assert!(rl.vertical && rl.x_reversed);
+        let lr = ScrollAxes::from_writing_mode(Some("vertical-lr"));
+        assert!(lr.vertical && !lr.x_reversed);
+        let h = ScrollAxes::from_writing_mode(Some("horizontal-tb"));
+        assert!(!h.vertical && !h.x_reversed);
+        assert_eq!(clamp_scroll_axis_signed(-200.0, 300.0, true), -200.0);
+        assert_eq!(clamp_scroll_axis_signed(50.0, 300.0, true), 0.0);
+        assert_eq!(clamp_scroll_axis_signed(-500.0, 300.0, true), -300.0);
+        assert_eq!(clamp_scroll_axis_signed(-50.0, 300.0, false), 0.0);
+        assert_eq!(clamp_scroll_axis_signed(200.0, 300.0, false), 200.0);
+    }
 }

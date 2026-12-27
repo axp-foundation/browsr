@@ -31,6 +31,7 @@ const MAX_ADOPTED_SHEETS: usize = 64;
 #[derive(Debug, Default)]
 pub(super) struct CssStyleSheetData {
     pub(super) rules: Vec<String>,
+    pub(super) rule_objects: Vec<Option<Handle>>,
     disabled: bool,
     pub(super) owner: Option<ElementHandle>,
     css_rules_proxy: Option<Handle>,
@@ -46,6 +47,9 @@ impl HostData for CssStyleSheetData {
     }
     fn trace(&self, visitor: &mut dyn FnMut(JsValue)) {
         for h in [self.css_rules_proxy, self.media].into_iter().flatten() {
+            visitor(JsValue::from_handle(h));
+        }
+        for h in self.rule_objects.iter().copied().flatten() {
             visitor(JsValue::from_handle(h));
         }
     }
@@ -178,6 +182,7 @@ pub(super) fn build_css_stylesheet(
         proto,
         CssStyleSheetData {
             rules,
+            rule_objects: Vec::new(),
             disabled: false,
             owner,
             css_rules_proxy: None,
@@ -188,7 +193,7 @@ pub(super) fn build_css_stylesheet(
     define_method(vm, obj, "replace", Box::new(sheet_replace))?;
     define_method(vm, obj, "insertRule", Box::new(sheet_insert_rule))?;
     define_method(vm, obj, "deleteRule", Box::new(sheet_delete_rule))?;
-    define_method(vm, obj, "removeRule", Box::new(sheet_delete_rule))?;
+    define_method(vm, obj, "removeRule", Box::new(sheet_remove_rule))?;
     define_method(vm, obj, "addRule", Box::new(sheet_add_rule))?;
     define_accessor(vm, obj, "cssRules", Some(Box::new(sheet_get_rules)), None)?;
     define_accessor(vm, obj, "rules", Some(Box::new(sheet_get_rules)), None)?;
@@ -250,6 +255,7 @@ fn sheet_replace_sync(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResul
             return Err(type_error("invalid CSSStyleSheet instance"));
         };
         data.rules = parsed;
+        data.rule_objects.clear();
         let joined = data.owner.is_some().then(|| data.rules.join("\n"));
         (data.owner.clone(), joined)
     };
@@ -312,8 +318,35 @@ fn is_compound_start(prev: Option<char>) -> bool {
     prev.is_none_or(|p| p.is_ascii_whitespace() || matches!(p, ',' | '>' | '+' | '~' | '('))
 }
 
+fn shift_cached_rule_indices(vm: &mut Vm, cached: &[Option<Handle>], delta: isize) {
+    for &opt_h in cached {
+        let Some(h) = opt_h else {
+            continue;
+        };
+        let target = crate::js::element::unwrap_proxy_target(vm, h);
+        if let Some(d) = vm.host_data_mut::<super::cssom_rules::SheetRefData>(target)
+            && let Some(ri) = d.rule_idx
+        {
+            let next = if delta >= 0 {
+                ri.saturating_add(delta as usize)
+            } else {
+                ri.saturating_sub(delta.unsigned_abs())
+            };
+            d.rule_idx = Some(next);
+        }
+    }
+}
+
 fn sheet_insert_rule(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
+    if args.is_empty() {
+        return Err(type_error(
+            "CSSStyleSheet.insertRule requires at least 1 argument",
+        ));
+    }
     let raw_rule = arg_str(vm, args, 0).trim().to_owned();
+    if raw_rule.is_empty() || (!raw_rule.contains('{') && !raw_rule.starts_with('@')) {
+        return Err(throw_dom_exception(vm, "SyntaxError", "invalid CSS rule"));
+    }
     let rule = validate_and_canonicalize_style_rule(&raw_rule)
         .map_err(|()| throw_dom_exception(vm, "SyntaxError", "invalid CSS selector"))?;
     let parsed_idx = args
@@ -329,7 +362,7 @@ fn sheet_insert_rule(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult
             "rule index out of range",
         ));
     }
-    let (idx, owner, joined) = {
+    let (idx, owner, joined, to_shift) = {
         let Some(data) = get_this_data_mut::<CssStyleSheetData>(vm, this) else {
             return Err(type_error("invalid CSSStyleSheet instance"));
         };
@@ -338,9 +371,15 @@ fn sheet_insert_rule(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult
         }
         let idx = parsed_idx.map_or(0, |n| n as usize);
         data.rules.insert(idx, rule);
+        if data.rule_objects.len() < data.rules.len() - 1 {
+            data.rule_objects.resize(data.rules.len() - 1, None);
+        }
+        data.rule_objects.insert(idx, None);
+        let to_shift = data.rule_objects[idx + 1..].to_vec();
         let joined = data.owner.is_some().then(|| data.rules.join("\n"));
-        (idx, data.owner.clone(), joined)
+        (idx, data.owner.clone(), joined, to_shift)
     };
+    shift_cached_rule_indices(vm, &to_shift, 1);
     if let Some(css) = joined {
         sync_owner_style_element(vm, owner, &css)?;
     }
@@ -348,17 +387,31 @@ fn sheet_insert_rule(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult
 }
 
 fn sheet_add_rule(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
-    let selector = arg_str(vm, args, 0);
-    let style = arg_str(vm, args, 1);
-    let rule = format!("{selector} {{ {style} }}");
+    let selector = args
+        .first()
+        .copied()
+        .map_or_else(|| "undefined".to_owned(), |v| vm.format_value(v));
+    let style = args
+        .get(1)
+        .copied()
+        .map_or_else(|| "undefined".to_owned(), |v| vm.format_value(v));
+    let rule = if style.contains(':') {
+        format!("{selector} {{ {style} }}")
+    } else {
+        format!("{selector} {{ }}")
+    };
     let rule_v = crate::js::ecmar_rt::js_str(vm, &rule)?;
-    let idx_v = args.get(2).copied().unwrap_or_else(js_undef);
+    let len = get_this_data::<CssStyleSheetData>(vm, this).map_or(0, |d| d.rules.len());
+    let idx_v = args
+        .get(2)
+        .copied()
+        .filter(|v| !v.is_undefined())
+        .unwrap_or_else(|| js_num(len as f64));
     let _ = sheet_insert_rule(vm, this, &[rule_v, idx_v])?;
     Ok(js_num(-1.0))
 }
 
-fn sheet_delete_rule(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
-    let n = vm.to_number(arg(args, 0));
+fn delete_rule_at(vm: &mut Vm, this: JsValue, n: f64) -> EcmaResult<JsValue> {
     let len = get_this_data::<CssStyleSheetData>(vm, this).map(|d| d.rules.len());
     if len.is_some_and(|len| !n.is_finite() || n < 0.0 || (n as usize) >= len) {
         return Err(throw_dom_exception(
@@ -367,18 +420,42 @@ fn sheet_delete_rule(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult
             "rule index out of range",
         ));
     }
-    let (owner, joined) = {
+    let (owner, joined, to_shift) = {
         let Some(data) = get_this_data_mut::<CssStyleSheetData>(vm, this) else {
             return Err(type_error("invalid CSSStyleSheet instance"));
         };
-        data.rules.remove(n as usize);
+        let idx = n as usize;
+        data.rules.remove(idx);
+        let to_shift = if idx < data.rule_objects.len() {
+            data.rule_objects.remove(idx);
+            data.rule_objects[idx..].to_vec()
+        } else {
+            Vec::new()
+        };
         let joined = data.owner.is_some().then(|| data.rules.join("\n"));
-        (data.owner.clone(), joined)
+        (data.owner.clone(), joined, to_shift)
     };
+    shift_cached_rule_indices(vm, &to_shift, -1);
     if let Some(css) = joined {
         sync_owner_style_element(vm, owner, &css)?;
     }
     Ok(js_undef())
+}
+
+fn sheet_delete_rule(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
+    if args.is_empty() {
+        return Err(type_error("CSSStyleSheet.deleteRule requires 1 argument"));
+    }
+    delete_rule_at(vm, this, vm.to_number(arg(args, 0)))
+}
+
+fn sheet_remove_rule(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
+    let n = args
+        .first()
+        .copied()
+        .filter(|v| !v.is_undefined())
+        .map_or(0.0, |v| vm.to_number(v));
+    delete_rule_at(vm, this, n)
 }
 
 fn sheet_get_media(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
@@ -917,6 +994,42 @@ mod tests {
         assert_eq!(
             realm.format_value(out),
             "::before|::marker|5|SyntaxError,SyntaxError,SyntaxError,SyntaxError,SyntaxError,SyntaxError,IndexSizeErrortrue|[title=\"é*::x\"] ::before"
+        );
+    }
+
+    #[test]
+    fn stylesheet_same_object_rules_and_legacy_methods() {
+        let (mut realm, _state) = setup_realm(
+            r#"<!doctype html><html><head>
+                <style id="s">body { width: 50%; } #foo { height: 100px; }</style>
+            </head><body></body></html>"#,
+        );
+        let out = realm
+            .eval(
+                r##"
+                var s = document.getElementById("s").sheet;
+                s.cssRules[0].tag = 1;
+                s.cssRules[1].tag = 2;
+                s.insertRule("#bar { margin: 10px; }", 1);
+                var tagsAfterInsert = [s.cssRules[0].tag, s.cssRules[2].tag].join(",");
+                s.deleteRule(1);
+                var tagsAfterDelete = [s.cssRules[0].tag, s.cssRules[1].tag].join(",");
+                var errs = [];
+                try { s.insertRule(); } catch (e) { errs.push(e.name); }
+                try { s.deleteRule(); } catch (e) { errs.push(e.name); }
+                s.removeRule();
+                var afterRemove = s.cssRules[0].cssText;
+                var addRes = s.addRule("@media all", "#foo { color: red }");
+                var isMedia = s.cssRules[1] instanceof CSSMediaRule;
+                s.addRule();
+                var undefText = s.cssRules[2].cssText;
+                [tagsAfterInsert, tagsAfterDelete, errs.join(","), afterRemove, addRes, isMedia, undefText].join("|");
+                "##,
+            )
+            .unwrap();
+        assert_eq!(
+            realm.format_value(out),
+            "1,2|1,2|TypeError,TypeError|#foo { height: 100px; }|-1|true|undefined { }"
         );
     }
 }

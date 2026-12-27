@@ -767,6 +767,10 @@ pub fn interpolate_css_value_with_options(
         "background-position" | "object-position" => try_interp_position(f, b, t),
         "background-position-x" => try_interp_bg_pos_axis(f, b, t, true),
         "background-position-y" => try_interp_bg_pos_axis(f, b, t, false),
+        "padding" => super::anim_eval_props::try_interp_padding_shorthand(f, b, t),
+        "padding-inline" | "padding-block" => {
+            super::anim_eval_props::try_interp_pair_padding(f, b, t)
+        }
         "border-top-left-radius"
         | "border-top-right-radius"
         | "border-bottom-right-radius"

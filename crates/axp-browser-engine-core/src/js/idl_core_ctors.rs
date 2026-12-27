@@ -37,6 +37,8 @@ const NON_CONSTRUCTABLE_CORE: &[&str] = &[
     "CSSKeyframesRule",
     "CSSKeyframeRule",
     "CSSNamespaceRule",
+    "CSSNestedDeclarations",
+    "CSSScopeRule",
     "CSSSupportsRule",
     "MediaQueryList",
     "ResizeObserverEntry",

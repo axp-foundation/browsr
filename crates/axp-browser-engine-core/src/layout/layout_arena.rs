@@ -114,6 +114,11 @@ impl LayoutArena {
         self.node(id).ctx
     }
 
+    /// Return a mutable reference to the `taffy::Style` of `id`.
+    pub(super) fn style_mut(&mut self, id: NodeId) -> &mut Style {
+        &mut self.nodes[usize::from(id)].style
+    }
+
     /// Return the pixel-snapped layout of `id`.
     pub(super) fn layout(&self, id: NodeId) -> Layout {
         self.node(id).rounded

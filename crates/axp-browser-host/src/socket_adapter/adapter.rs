@@ -495,7 +495,7 @@ impl SocketPairAdapter {
         }
     }
 
-    /// Drop host records of all frames of `tab_id` and return the frame IDs.
+    /// Drop the host records of `frame_id` and cancel its fetches.
     pub(super) async fn forget_frame(&self, frame_id: u64) {
         self.cancel_all_fetches_sync(frame_id);
         let mut state = self.state.lock().await;
@@ -503,6 +503,7 @@ impl SocketPairAdapter {
         state.validity.remove_frame(frame_id);
     }
 
+    /// Drop host records of all frames of `tab_id` and return the frame IDs.
     pub(super) async fn forget_tab_frames(&self, tab_id: u64) -> Vec<u64> {
         let mut state = self.state.lock().await;
         state.cache.invalidate_tab(tab_id);

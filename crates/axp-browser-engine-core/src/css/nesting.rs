@@ -191,7 +191,7 @@ pub(super) fn resolve_nested_selector(parent: &str, nested: &str) -> String {
     resolved.join(", ")
 }
 
-fn replace_ampersand_outside_quotes(part: &str, parent_sub: &str) -> (String, bool) {
+pub(super) fn replace_ampersand_outside_quotes(part: &str, parent_sub: &str) -> (String, bool) {
     let mut out = String::with_capacity(part.len());
     let mut quote: Option<char> = None;
     let mut escaped = false;
@@ -240,6 +240,94 @@ fn has_top_level_comma(s: &str) -> bool {
     false
 }
 
+/// Extract the lowercased keyword from a `@<kw>...` prelude, if present.
+pub(super) fn extract_at_keyword(prelude: &str) -> Option<String> {
+    prelude.strip_prefix('@').map(|after_at| {
+        after_at
+            .split(|c: char| c.is_ascii_whitespace() || c == '(')
+            .next()
+            .unwrap_or_default()
+            .to_ascii_lowercase()
+    })
+}
+
+/// Strip a leading `@<kw>` prefix from an at-rule prelude.
+pub(super) fn strip_at_keyword<'a>(prelude: &'a str, kw: &str) -> &'a str {
+    let trimmed = prelude.trim_start();
+    let Some(after_at) = trimmed.strip_prefix('@') else {
+        return trimmed;
+    };
+    if after_at.len() >= kw.len()
+        && after_at
+            .get(..kw.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(kw))
+    {
+        after_at[kw.len()..].trim()
+    } else {
+        trimmed
+    }
+}
+
+/// Resolve a selector inside `@scope` by replacing unquoted `&` with `:where(:scope)`
+/// and prefixing leading combinators with `:scope`.
+pub(super) fn resolve_scoped_style_selector(selector_str: &str) -> String {
+    let (replaced, had_amp) = replace_ampersand_outside_quotes(selector_str, ":where(:scope)");
+    let base = if had_amp {
+        replaced.as_str()
+    } else {
+        selector_str
+    };
+    super::at_rules_ext::prefix_relative_scope_body(base)
+}
+
+/// Resolve a nested `@scope` prelude against its enclosing style rule selector.
+///
+/// Rewrites `<scope-start>` with CSS Nesting substitution against `parent_sel` while
+/// leaving `<scope-end>` (after `to`) untouched so `&` in `<scope-end>` refers to `:scope`.
+#[must_use]
+pub(super) fn resolve_nested_scope_prelude(parent_sel: &str, scope_prelude: &str) -> String {
+    let trimmed = scope_prelude.trim();
+    if trimmed.is_empty() {
+        return format!("({parent_sel})");
+    }
+    let starts_with_to = trimmed
+        .get(..2)
+        .is_some_and(|head| head.eq_ignore_ascii_case("to"))
+        && trimmed
+            .as_bytes()
+            .get(2)
+            .is_some_and(|b| b.is_ascii_whitespace() || *b == b'(');
+    if starts_with_to {
+        return format!("({parent_sel}) {trimmed}");
+    }
+    let to_parts = super::at_rules_ext::split_top_level_keyword(trimmed, "to");
+    let root_raw = to_parts.first().copied().unwrap_or(trimmed).trim();
+    let root_sel = super::at_rules_ext::strip_outer_parens(root_raw)
+        .unwrap_or(root_raw)
+        .trim();
+    let resolved_root = resolve_nested_selector(parent_sel, root_sel);
+    if let Some(limit_part) = to_parts.get(1) {
+        format!("({resolved_root}) to {}", limit_part.trim())
+    } else {
+        format!("({resolved_root})")
+    }
+}
+
+/// Rewrite a nested at-rule prelude and body against its enclosing style rule selector.
+pub(super) fn rewrite_nested_at_rule(
+    parent_sel: &str,
+    kw: &str,
+    prelude: &str,
+    body: &str,
+) -> (String, String) {
+    if kw == "scope" {
+        let resolved = resolve_nested_scope_prelude(parent_sel, strip_at_keyword(prelude, "scope"));
+        (format!("@scope {resolved}"), body.to_owned())
+    } else {
+        (prelude.to_owned(), format!("{parent_sel} {{ {body} }}"))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -284,5 +372,24 @@ mod tests {
         assert!(decls.contains("color: red;"));
         assert_eq!(nested.len(), 1);
         assert_eq!(nested[0].0, "& .child");
+    }
+
+    #[test]
+    fn resolves_nested_scope_prelude_variants() {
+        assert_eq!(resolve_nested_scope_prelude(".nest", ""), "(.nest)");
+        assert_eq!(resolve_nested_scope_prelude(".a", "(&.b)"), "(.a.b)");
+        assert_eq!(resolve_nested_scope_prelude(".a", "(.b)"), "(.a .b)");
+        assert_eq!(
+            resolve_nested_scope_prelude(".a", "(:where(& .b))"),
+            "(:where(.a .b))"
+        );
+        assert_eq!(
+            resolve_nested_scope_prelude(".a", "(.b) to (& > .c)"),
+            "(.a .b) to (& > .c)"
+        );
+        assert_eq!(
+            resolve_nested_scope_prelude(".a", "to (.c)"),
+            "(.a) to (.c)"
+        );
     }
 }

@@ -8,11 +8,11 @@ use crate::layout::Viewport;
 
 use super::anim_eval_props::{
     extract_computed_prop, extract_inline_anim_props, initial_kw_value, is_sizing_prop,
-    logical_to_physical_sizing,
+    logical_to_physical_prop, logical_to_physical_sizing,
 };
 use super::anim_eval_transitions::{
     apply_interpolated_transition, apply_matching_transitions, has_active_transition,
-    is_discrete_prop, matching_active_overrides,
+    matching_active_overrides,
 };
 pub(super) use super::border_format::try_interp_text_shadow;
 use super::cascade_decl::apply_cascaded_declaration;
@@ -21,6 +21,7 @@ use super::keyframes::{AnimationFillMode, AnimationSpec, KeyframeMap};
 use super::keyframes_interp::{
     KeyframeComposite, compose_css_value, interpolate_css_value_with_options,
 };
+use super::keyframes_interp_ext::{clip_path_is_discrete, filters_are_discrete};
 use super::style_map::FxHashMap;
 use super::transitions::{AnimationDirection, AnimationIterationCount, TransitionBehavior};
 use super::types::{ComputedStyle, InheritedFlags};
@@ -141,8 +142,37 @@ pub(super) fn apply_active_keyframes(
         } else if val.starts_with("calc-size(") {
             set_computed_custom_prop(style, logical_to_physical_sizing(style, &prop), val);
         } else {
-            apply_cascaded_declaration(style, &mut flags, &prop, &val);
+            apply_anim_declaration(style, &mut flags, &prop, &val);
         }
+    }
+}
+
+fn apply_anim_declaration(
+    style: &mut ComputedStyle,
+    flags: &mut InheritedFlags,
+    prop: &str,
+    val: &str,
+) {
+    let pair = match prop {
+        "padding-inline" => Some(("padding-inline-start", "padding-inline-end")),
+        "padding-block" => Some(("padding-block-start", "padding-block-end")),
+        "margin-inline" => Some(("margin-inline-start", "margin-inline-end")),
+        "margin-block" => Some(("margin-block-start", "margin-block-end")),
+        _ => None,
+    };
+    if let Some((start_p, end_p)) = pair {
+        let mut parts = val.split_ascii_whitespace();
+        let Some(first) = parts.next() else {
+            return;
+        };
+        let second = parts.next().unwrap_or(first);
+        let p0 = logical_to_physical_prop(style, start_p);
+        let p1 = logical_to_physical_prop(style, end_p);
+        apply_cascaded_declaration(style, flags, p0, first);
+        apply_cascaded_declaration(style, flags, p1, second);
+    } else {
+        let phys = logical_to_physical_prop(style, prop);
+        apply_cascaded_declaration(style, flags, phys, val);
     }
 }
 
@@ -173,7 +203,7 @@ fn apply_final_keyframe_direct(
         if decl.property.starts_with("--") {
             set_computed_custom_prop(style, &decl.property, val);
         } else {
-            apply_cascaded_declaration(style, flags, &decl.property, &val);
+            apply_anim_declaration(style, flags, &decl.property, &val);
         }
     }
 }
@@ -370,8 +400,7 @@ fn resolve_kf_value(
     }
     let mut tmp = base.clone();
     let mut f = flags;
-    let phys_prop = logical_to_physical_sizing(&tmp, src_prop);
-    apply_cascaded_declaration(&mut tmp, &mut f, phys_prop, raw);
+    apply_anim_declaration(&mut tmp, &mut f, src_prop, raw);
     extract_computed_prop(&tmp, prop).unwrap_or_else(|| raw.to_owned())
 }
 
@@ -473,8 +502,7 @@ pub(super) fn apply_css_transitions(
             );
         }
     }
-    if !full
-        && let Some((ref ps, ref pc, ref pk)) = prev
+    if let Some((ref ps, ref pc, ref pk)) = prev
         && !next.transitions.is_empty()
     {
         apply_matching_transitions(
@@ -528,13 +556,59 @@ fn store_prev_style(
     });
 }
 
+pub(super) fn is_non_interpolable_keyword_transition(
+    prop: &str,
+    from_val: &str,
+    to_val: &str,
+    allow_kw: bool,
+) -> bool {
+    if prop == "clip-path" {
+        return clip_path_is_discrete(from_val, to_val);
+    }
+    if matches!(prop, "filter" | "backdrop-filter") {
+        return filters_are_discrete(from_val, to_val);
+    }
+    if prop == "column-count" && (from_val == "auto" || to_val == "auto") {
+        return true;
+    }
+    if matches!(prop, "row-gap" | "column-gap") && (from_val == "normal" || to_val == "normal") {
+        return true;
+    }
+    if prop == "text-decoration-thickness"
+        && (matches!(from_val, "auto" | "from-font") || matches!(to_val, "auto" | "from-font"))
+    {
+        return true;
+    }
+    let is_kw = |v: &str| {
+        if allow_kw {
+            v == "none"
+        } else {
+            matches!(
+                v,
+                "auto" | "none" | "min-content" | "max-content" | "fit-content" | "stretch"
+            )
+        }
+    };
+    is_sizing_prop(prop) && (is_kw(from_val) || is_kw(to_val))
+}
+
+pub(super) fn is_discrete_prop(prop: &str) -> bool {
+    matches!(
+        prop,
+        "display"
+            | "visibility"
+            | "position"
+            | "text-decoration-line"
+            | "text-decoration-style"
+            | "background-image"
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::css::anim_eval_transitions::is_non_interpolable_keyword_transition;
     use crate::css::at_rules::MediaEnv;
     use crate::css::keyframes::parse_keyframes_from_stylesheet;
-    use crate::css::keyframes_interp_ext::{clip_path_is_discrete, filters_are_discrete};
     use crate::css::transitions::TransitionSpec;
     use crate::css::types::{Color, Length};
     use crate::dom::parse_html_chunked;
@@ -969,7 +1043,8 @@ mod tests {
                 ..ComputedStyle::default()
             };
             apply_css_transitions(&dom, slot, &mut during_full, flags);
-            assert!((during_full.opacity - 1.0).abs() < 1e-5);
+            // A full pass samples the transition too, but keeps the cached start value.
+            assert!((during_full.opacity - 0.5).abs() < 1e-4);
         }
 
         let mut after_full = ComputedStyle {
@@ -1105,5 +1180,320 @@ mod tests {
         let mid =
             interpolate_css_value_with_options("column-rule-width", "3px", "13px", 0.5, false);
         assert_eq!(mid, "8px");
+    }
+
+    #[test]
+    fn column_count_padding_and_background_image_interpolation_rules() {
+        // column-count interpolates as integer >= 1 and treats auto as non-interpolable.
+        assert_eq!(
+            interpolate_css_value_with_options("column-count", "10", "1", -0.5, false),
+            "15"
+        );
+        assert_eq!(
+            interpolate_css_value_with_options("column-count", "10", "1", 0.3, false),
+            "7"
+        );
+        assert_eq!(
+            interpolate_css_value_with_options("column-count", "10", "1", 0.7, false),
+            "4"
+        );
+        assert_eq!(
+            interpolate_css_value_with_options("column-count", "10", "1", 1.5, false),
+            "1"
+        );
+        assert!(is_non_interpolable_keyword_transition(
+            "column-count",
+            "auto",
+            "20",
+            false
+        ));
+        assert!(is_discrete_prop("background-image"));
+        assert_eq!(initial_kw_value("background-image"), Some("none"));
+        assert_eq!(initial_kw_value("padding"), Some("0px"));
+
+        // column-count initial/unset resets computed value to auto.
+        let mut style = ComputedStyle::default();
+        let mut flags = InheritedFlags::default();
+        apply_cascaded_declaration(&mut style, &mut flags, "column-count", "10");
+        assert_eq!(
+            extract_computed_prop(&style, "column-count").as_deref(),
+            Some("10")
+        );
+        apply_cascaded_declaration(&mut style, &mut flags, "column-count", "initial");
+        assert_eq!(
+            extract_computed_prop(&style, "column-count").as_deref(),
+            Some("auto")
+        );
+
+        // padding shorthand interpolates all 4 sides and clamps negative values.
+        assert_eq!(
+            interpolate_css_value_with_options(
+                "padding",
+                "20px 40px 60px 80px",
+                "30px 50px 70px 90px",
+                -0.3,
+                false
+            ),
+            "17px 37px 57px 77px"
+        );
+        assert_eq!(
+            interpolate_css_value_with_options("padding", "0px", "10px", -0.3, false),
+            "0px"
+        );
+        let base_pad = ComputedStyle {
+            padding: super::super::types::BoxEdges {
+                top: 10.0,
+                right: 10.0,
+                bottom: 10.0,
+                left: 10.0,
+            },
+            ..ComputedStyle::default()
+        };
+        assert_eq!(
+            resolve_kf_value(&base_pad, flags, "padding", "padding", "initial"),
+            "0px"
+        );
+        assert_eq!(
+            extract_computed_prop(&base_pad, "padding").as_deref(),
+            Some("10px")
+        );
+
+        // transition-property: padding expands to 4 longhands.
+        let dom = parse_html_chunked(r#"<html><body><div id="p"></div></body></html>"#);
+        let slot_idx = (0..dom.len() as u32)
+            .find(|&i| dom.get(i).and_then(|s| s.attr("id")) == Some("p"))
+            .expect("target slot");
+        let slot = dom.get(slot_idx).expect("slot");
+        let mut s0 = ComputedStyle::default();
+        apply_css_transitions(&dom, slot, &mut s0, flags);
+        let mut s1 = ComputedStyle {
+            padding: super::super::types::BoxEdges {
+                top: 20.0,
+                right: 40.0,
+                bottom: 60.0,
+                left: 80.0,
+            },
+            transitions: vec![TransitionSpec {
+                property: "padding".to_owned(),
+                duration_ms: 100_000.0,
+                timing_function: super::super::transitions::TimingFunction::Linear,
+                delay_ms: -50_000.0,
+                behavior: TransitionBehavior::Normal,
+            }],
+            ..ComputedStyle::default()
+        };
+        apply_css_transitions(&dom, slot, &mut s1, flags);
+        assert_eq!(
+            extract_computed_prop(&s1, "padding").as_deref(),
+            Some("10px 20px 30px 40px")
+        );
+    }
+
+    #[test]
+    fn padding_inline_interpolation_and_transition_expansion() {
+        assert_eq!(
+            interpolate_css_value_with_options("padding-inline", "10px", "20px", 0.3, false),
+            "13px"
+        );
+        assert_eq!(
+            interpolate_css_value_with_options("padding-inline", "10px", "20px", -0.3, false),
+            "7px"
+        );
+        assert_eq!(
+            interpolate_css_value_with_options(
+                "padding-inline",
+                "10px 20px",
+                "30px 40px",
+                0.5,
+                false
+            ),
+            "20px 30px"
+        );
+        let mut style = ComputedStyle::default();
+        let mut flags = InheritedFlags::default();
+        apply_anim_declaration(&mut style, &mut flags, "padding-inline", "15px");
+        assert_eq!(style.padding.left, 15.0);
+        assert_eq!(style.padding.right, 15.0);
+        assert_eq!(
+            extract_computed_prop(&style, "padding-inline").as_deref(),
+            Some("15px")
+        );
+
+        let dom = parse_html_chunked(r#"<html><body><div id="pi"></div></body></html>"#);
+        let slot_idx = (0..dom.len() as u32)
+            .find(|&i| dom.get(i).and_then(|s| s.attr("id")) == Some("pi"))
+            .expect("target slot");
+        let slot = dom.get(slot_idx).expect("slot");
+        let mut p0 = ComputedStyle {
+            padding: super::super::types::BoxEdges {
+                top: 0.0,
+                right: 10.0,
+                bottom: 0.0,
+                left: 10.0,
+            },
+            ..ComputedStyle::default()
+        };
+        apply_css_transitions(&dom, slot, &mut p0, flags);
+        let mut p1 = ComputedStyle {
+            padding: super::super::types::BoxEdges {
+                top: 0.0,
+                right: 20.0,
+                bottom: 0.0,
+                left: 20.0,
+            },
+            transitions: vec![TransitionSpec {
+                property: "padding-inline".to_owned(),
+                duration_ms: 100_000.0,
+                timing_function: super::super::transitions::TimingFunction::Linear,
+                delay_ms: -30_000.0,
+                behavior: TransitionBehavior::Normal,
+            }],
+            ..ComputedStyle::default()
+        };
+        apply_css_transitions(&dom, slot, &mut p1, flags);
+        assert_eq!(
+            extract_computed_prop(&p1, "padding-inline").as_deref(),
+            Some("13px")
+        );
+    }
+
+    #[test]
+    fn column_count_wide_keyword_clears_computed_colors() {
+        use super::super::cascade_decl::{CascadeOrigins, apply_cascaded_declaration_with_origins};
+        let ua = ComputedStyle::default();
+        let parent = ComputedStyle::default();
+        let mut style = ComputedStyle::default();
+        let mut flags = InheritedFlags::default();
+        let origins = CascadeOrigins {
+            parent: &parent,
+            ua: &ua,
+            prev_layer: None,
+        };
+        apply_cascaded_declaration(&mut style, &mut flags, "column-count", "10");
+        assert_eq!(
+            style
+                .computed_colors
+                .as_deref()
+                .and_then(|m| m.get("column-count"))
+                .map(String::as_str),
+            Some("10")
+        );
+        apply_cascaded_declaration_with_origins(
+            &mut style,
+            &mut flags,
+            &origins,
+            "column-count",
+            "initial",
+            "initial",
+        );
+        assert!(
+            style
+                .computed_colors
+                .as_deref()
+                .and_then(|m| m.get("column-count"))
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn logical_keyframes_and_transitions_map_to_physical_edges() {
+        let css = r#"
+            @keyframes pi {
+                from { padding-inline: 10px; }
+                to { padding-inline: 20px; }
+            }
+        "#;
+        let kf = parse_keyframes_from_stylesheet(css, &MediaEnv::default());
+        let mut s = ComputedStyle::default();
+        super::super::keyframes::apply_animation_declaration(&mut s, "animation-name", "pi");
+        super::super::keyframes::apply_animation_declaration(&mut s, "animation-duration", "100s");
+        super::super::keyframes::apply_animation_declaration(&mut s, "animation-delay", "-30s");
+        super::super::keyframes::apply_animation_declaration(
+            &mut s,
+            "animation-timing-function",
+            "linear",
+        );
+        apply_active_keyframes(&mut s, &kf, None, None, Viewport::default());
+        assert_eq!(s.padding.left, 13.0);
+        assert_eq!(s.padding.right, 13.0);
+
+        let dom = parse_html_chunked(r#"<html><body><div id="lt"></div></body></html>"#);
+        let slot_idx = (0..dom.len() as u32)
+            .find(|&i| dom.get(i).and_then(|n| n.attr("id")) == Some("lt"))
+            .expect("target slot");
+        let slot = dom.get(slot_idx).expect("slot");
+        let flags = InheritedFlags::default();
+        let mut base = ComputedStyle {
+            writing_mode: super::super::writing_bidi::WritingMode::VerticalRl,
+            direction: Some(crate::text_shaping::TextDirection::Rtl),
+            width: Length::Px(0.0),
+            margin: super::super::types::BoxEdges::default(),
+            ..ComputedStyle::default()
+        };
+        apply_css_transitions(&dom, slot, &mut base, flags);
+        let mut target = ComputedStyle {
+            writing_mode: super::super::writing_bidi::WritingMode::VerticalRl,
+            direction: Some(crate::text_shaping::TextDirection::Rtl),
+            width: Length::Px(100.0),
+            margin: super::super::types::BoxEdges {
+                bottom: 100.0,
+                ..super::super::types::BoxEdges::default()
+            },
+            transitions: vec![
+                TransitionSpec {
+                    property: "block-size".to_owned(),
+                    duration_ms: 10_000.0,
+                    timing_function: super::super::transitions::TimingFunction::Linear,
+                    delay_ms: -5_000.0,
+                    behavior: TransitionBehavior::Normal,
+                },
+                TransitionSpec {
+                    property: "margin-inline-start".to_owned(),
+                    duration_ms: 10_000.0,
+                    timing_function: super::super::transitions::TimingFunction::Linear,
+                    delay_ms: -5_000.0,
+                    behavior: TransitionBehavior::Normal,
+                },
+            ],
+            ..ComputedStyle::default()
+        };
+        let _guard = FullCascadeGuard::enter();
+        apply_css_transitions(&dom, slot, &mut target, flags);
+        drop(_guard);
+        assert_eq!(target.width, Length::Px(50.0));
+        assert_eq!(target.margin.bottom, 50.0);
+    }
+
+    #[test]
+    fn full_cascade_starts_pending_allow_discrete_height_transition() {
+        let dom = parse_html_chunked(r#"<html><body><div id="hd"></div></body></html>"#);
+        let slot_idx = (0..dom.len() as u32)
+            .find(|&i| dom.get(i).and_then(|n| n.attr("id")) == Some("hd"))
+            .expect("target slot");
+        let slot = dom.get(slot_idx).expect("slot");
+        let flags = InheritedFlags::default();
+        let mut initial = ComputedStyle {
+            height: Length::Auto,
+            ..ComputedStyle::default()
+        };
+        apply_css_transitions(&dom, slot, &mut initial, flags);
+        let mut changed = ComputedStyle {
+            height: Length::Px(20.0),
+            transitions: vec![TransitionSpec {
+                property: "height".to_owned(),
+                duration_ms: 100_000.0,
+                timing_function: super::super::transitions::TimingFunction::Steps(
+                    1,
+                    super::super::transitions::StepPosition::End,
+                ),
+                delay_ms: -50_000.0,
+                behavior: TransitionBehavior::AllowDiscrete,
+            }],
+            ..ComputedStyle::default()
+        };
+        let _guard = FullCascadeGuard::enter();
+        apply_css_transitions(&dom, slot, &mut changed, flags);
+        drop(_guard);
+        assert_eq!(changed.height, Length::Auto);
     }
 }

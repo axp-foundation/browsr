@@ -275,6 +275,8 @@ pub struct ComputedStyle {
     pub grid_column: GridPlacement,
     /// CSS Grid item row placement (`grid-row`).
     pub grid_row: GridPlacement,
+    /// Optional raw `<grid-line>` tokens for placements referencing named lines.
+    pub grid_named_lines: Option<Box<super::grid_lines::GridNamedLineRefs>>,
     /// Grouped CSS table formatting properties.
     pub table_props: TableStyleProps,
     /// Optional CSS `container-type` (`normal`, `size`, `inline-size`).
@@ -575,6 +577,7 @@ impl Default for ComputedStyle {
             grid_template_areas: None,
             grid_column: GridPlacement::default(),
             grid_row: GridPlacement::default(),
+            grid_named_lines: None,
             table_props: TableStyleProps::default(),
             container_type: None,
             container_name: None,
@@ -599,6 +602,7 @@ pub(super) struct InheritedFlags {
     pub(super) interpolate_size_set: bool,
     pub(super) color_set: bool,
     pub(super) color_scheme_set: bool,
+    pub(super) caret_color_set: bool,
     pub(super) font_size_set: bool,
     pub(super) white_space_set: bool,
     pub(super) direction_set: bool,

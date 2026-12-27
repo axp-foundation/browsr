@@ -10,12 +10,15 @@ use crate::font_face::FontFaceRegistry;
 use super::at_rules::{LayerRegistry, MediaEnv, join_layer_name, media_query_matches};
 use super::at_rules_ext::{
     ContainerQuery, ImportRule, ScopeRule, eval_supports_query, parse_container_prelude,
-    parse_import_rule, parse_scope_prelude, prefix_relative_scope_body,
+    parse_import_rule, parse_scope_prelude,
 };
 use super::color::parse_color_with_current;
 use super::expand::{canonical_name, expand_shorthand, shorthand_longhands};
 use super::flex_grid::apply_flex_grid_declaration;
-use super::nesting::{resolve_nested_selector, split_style_block};
+use super::nesting::{
+    extract_at_keyword, resolve_nested_selector, resolve_scoped_style_selector,
+    rewrite_nested_at_rule, split_style_block, strip_at_keyword,
+};
 use super::parser_edges::parse_margin_side;
 use super::parser_props::{apply_multicol_decl, apply_overscroll_decl, apply_wave1_declaration};
 use super::property_registry::PropertyRegistry;
@@ -167,7 +170,7 @@ fn emit_style_rule(
         let decls: Arc<[Declaration]> = Arc::from(decls);
         let scoped_sel;
         let effective_sel = if rule_ctx.scope.is_some() {
-            scoped_sel = prefix_relative_scope_body(selector_str);
+            scoped_sel = resolve_scoped_style_selector(selector_str);
             scoped_sel.as_str()
         } else {
             selector_str
@@ -191,14 +194,9 @@ fn emit_style_rule(
     let mut nested_ctx = rule_ctx.clone();
     nested_ctx.depth = rule_ctx.depth.saturating_add(1);
     for (nested_prelude, nested_body) in nested_blocks {
-        if let Some(after_at) = nested_prelude.strip_prefix('@') {
-            let kw = after_at
-                .split(|c: char| c.is_ascii_whitespace() || c == '(')
-                .next()
-                .unwrap_or_default()
-                .to_ascii_lowercase();
-            let wrapped = format!("{selector_str} {{ {nested_body} }}");
-            handle_at_rule_block(&kw, &nested_prelude, &wrapped, ctx, &nested_ctx);
+        if let Some(kw) = extract_at_keyword(&nested_prelude) {
+            let (p, b) = rewrite_nested_at_rule(selector_str, &kw, &nested_prelude, &nested_body);
+            handle_at_rule_block(&kw, &p, &b, ctx, &nested_ctx);
         } else {
             let flat_sel = resolve_nested_selector(selector_str, &nested_prelude);
             emit_style_rule(&flat_sel, &nested_body, ctx, &nested_ctx);
@@ -240,7 +238,7 @@ fn handle_at_rule_block(
             if let Some(mut parsed) = parse_scope_prelude(scope_prelude) {
                 parsed.parent = next_ctx.scope.take().map(Box::new);
                 next_ctx.scope = Some(parsed);
-                parse_stylesheet_inner(block_text, ctx, &next_ctx);
+                emit_scope_body(block_text, ctx, &next_ctx);
             }
         }
         "font-face" => {
@@ -267,19 +265,20 @@ fn handle_at_rule_block(
     }
 }
 
-fn strip_at_keyword<'a>(prelude: &'a str, kw: &str) -> &'a str {
-    let trimmed = prelude.trim_start();
-    let Some(after_at) = trimmed.strip_prefix('@') else {
-        return trimmed;
-    };
-    if after_at.len() >= kw.len()
-        && after_at
-            .get(..kw.len())
-            .is_some_and(|head| head.eq_ignore_ascii_case(kw))
-    {
-        after_at[kw.len()..].trim()
-    } else {
-        trimmed
+fn emit_scope_body(block_text: &str, ctx: &mut ParseContext<'_>, scope_ctx: &RuleContext) {
+    if scope_ctx.depth > MAX_AT_RULE_DEPTH {
+        return;
+    }
+    let (direct_decls, nested_blocks) = split_style_block(block_text);
+    if !direct_decls.trim().is_empty() {
+        emit_style_rule(":where(:scope)", &direct_decls, ctx, scope_ctx);
+    }
+    for (nested_prelude, nested_body) in nested_blocks {
+        if let Some(kw) = extract_at_keyword(&nested_prelude) {
+            handle_at_rule_block(&kw, &nested_prelude, &nested_body, ctx, scope_ctx);
+        } else {
+            emit_style_rule(&nested_prelude, &nested_body, ctx, scope_ctx);
+        }
     }
 }
 

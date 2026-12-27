@@ -790,9 +790,5 @@ fn measure_min_content<'f>(
             }
         }
     }
-    if max_w > 0.0 {
-        (max_w + 0.5).ceil()
-    } else {
-        0.0
-    }
+    if max_w > 0.0 { max_w.ceil() } else { 0.0 }
 }

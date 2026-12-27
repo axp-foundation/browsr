@@ -1,6 +1,7 @@
 //! Section 5 DOM Core helpers, Focus Manager, Forms, Media Elements, Windows, and Scheduling.
 
 mod animate;
+mod animate_effect;
 mod animate_interp;
 mod animate_transitions;
 mod aria_reflect;

@@ -184,6 +184,44 @@ pub(super) fn is_sensitive_slot(slot: &NodeSlot) -> bool {
             .is_some_and(|t| t.eq_ignore_ascii_case("password"))
 }
 
+/// Resolve the preferred `width` and `height`, before the minimum and maximum limits.
+fn preferred_size(
+    slot: &NodeSlot,
+    style: &ComputedStyle,
+    parent_vertical: bool,
+    out_of_flow: bool,
+    viewport: Viewport,
+    natural: Option<NaturalSize>,
+    calc: &mut CalcTable,
+) -> Size<Dimension> {
+    let (auto_w, auto_h) = natural
+        .and_then(|nat| nat.resolve_minmax_content_size(style, BoxInsets::of(style)))
+        .map_or_else(
+            || {
+                (
+                    resolve_taffy_width(slot, style, viewport, natural, calc),
+                    resolve_taffy_height(slot, style, viewport, natural, calc),
+                )
+            },
+            |(w, h)| (Dimension::length(w), Dimension::length(h)),
+        );
+    let width = if out_of_flow
+        && super::taffy_block_align::abspos_fits_content_on_axis(style, parent_vertical, true)
+    {
+        Dimension::fit_content()
+    } else {
+        auto_w
+    };
+    let height = if out_of_flow
+        && super::taffy_block_align::abspos_fits_content_on_axis(style, parent_vertical, false)
+    {
+        Dimension::fit_content()
+    } else {
+        auto_h
+    };
+    Size { width, height }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn translate_style(
     slot: &NodeSlot,
@@ -193,6 +231,7 @@ pub(super) fn translate_style(
     viewport: Viewport,
     images: Option<&DecodedImageCache>,
     base_url: Option<&str>,
+    cb: Option<super::taffy_measure::StretchCb>,
     calc: &mut CalcTable,
 ) -> taffy::Style {
     let display = match style.display {
@@ -226,7 +265,7 @@ pub(super) fn translate_style(
     let natural = natural_size(slot, images, base_url);
     let size_limit = |len: Length, bit: u8, horiz: bool, calc: &mut CalcTable| {
         if style.stretch_size_flags & (1 << bit) != 0 {
-            resolve_stretch_limit(style, horiz, calc)
+            super::taffy_measure::resolve_stretch_limit_with_cb(style, horiz, viewport, cb, calc)
         } else {
             to_size_limit(len, viewport, calc)
         }
@@ -240,6 +279,21 @@ pub(super) fn translate_style(
     let max_width = size_limit(style.max_width, 1, true, calc);
     let max_height = size_limit(style.max_height, 3, false, calc);
 
+    let out_of_flow = position.is_out_of_flow();
+    let size = preferred_size(
+        slot,
+        style,
+        parent_vertical,
+        out_of_flow,
+        viewport,
+        natural,
+        calc,
+    );
+    let (column, row) = if parent_display == Some(Display::Grid) && parent_vertical {
+        (style.grid_row, style.grid_column)
+    } else {
+        (style.grid_column, style.grid_row)
+    };
     let mut out = taffy::Style {
         display,
         position,
@@ -249,10 +303,7 @@ pub(super) fn translate_style(
         } else {
             taffy::BoxSizing::ContentBox
         },
-        size: Size {
-            width: resolve_taffy_width(slot, style, viewport, natural, calc),
-            height: resolve_taffy_height(slot, style, viewport, natural, calc),
-        },
+        size,
         min_size: Size {
             width: min_width,
             height: min_height,
@@ -267,20 +318,8 @@ pub(super) fn translate_style(
         },
         aspect_ratio: used_ratio(style, natural),
         item_is_replaced: natural.is_some(),
-        grid_column: map_grid_placement(
-            if parent_display == Some(Display::Grid) && parent_vertical {
-                style.grid_row
-            } else {
-                style.grid_column
-            },
-        ),
-        grid_row: map_grid_placement(
-            if parent_display == Some(Display::Grid) && parent_vertical {
-                style.grid_column
-            } else {
-                style.grid_row
-            },
-        ),
+        grid_column: map_grid_placement(column),
+        grid_row: map_grid_placement(row),
         ..Default::default()
     };
     apply_box_edges_with_borders(
@@ -652,38 +691,6 @@ pub(super) fn used_ratio(style: &ComputedStyle, natural: Option<NaturalSize>) ->
     }
 }
 
-fn replaced_auto_width(
-    natural: NaturalSize,
-    style: &ComputedStyle,
-    calc: &mut CalcTable,
-) -> Dimension {
-    let has_ratio = used_ratio(style, Some(natural)).is_some();
-    if has_ratio && style.height != Length::Auto {
-        return Dimension::auto();
-    }
-    if has_ratio && natural.width.is_none() && natural.height.is_none() {
-        let is_abs = matches!(style.position, Position::Absolute | Position::Fixed);
-        if is_abs && style.left != Length::Auto && style.right != Length::Auto {
-            return Dimension::auto();
-        }
-        if is_abs {
-            let margin_x = finite_or(style.margin.left, 0.0).max(0.0)
-                + finite_or(style.margin.right, 0.0).max(0.0);
-            let extra = if style.border_box_sizing {
-                margin_x
-            } else {
-                margin_x + BoxInsets::of(style).x
-            };
-            if extra > 0.0 {
-                return Dimension::calc(calc.insert(-extra, 100.0, true));
-            }
-        }
-        return Dimension::percent(1.0);
-    }
-    let (width, _) = natural.default_content_size(0.0);
-    Dimension::length(content_to_style_px(width, BoxInsets::of(style).x, style))
-}
-
 fn intrinsic_dimension(code: u32) -> Option<Dimension> {
     match code {
         ComputedStyle::INTRINSIC_MIN_CONTENT => Some(Dimension::min_content()),
@@ -714,7 +721,7 @@ fn resolve_taffy_width(
             if matches!(slot.kind, NodeKind::Document) {
                 Dimension::length(viewport.width.max(1.0))
             } else if let Some(natural) = natural {
-                replaced_auto_width(natural, style, calc)
+                natural.auto_taffy_width(style, calc)
             } else if style.display == Display::Inline && is_form_control(slot) {
                 Dimension::length(content_to_style_px(
                     DEFAULT_CONTROL_WIDTH,
@@ -767,27 +774,6 @@ fn resolve_taffy_height(
             .resolve_viewport_px(viewport.width, viewport.height)
             .map_or_else(Dimension::auto, |vp| Dimension::length(vp.max(0.0))),
     }
-}
-
-fn resolve_stretch_limit(
-    style: &ComputedStyle,
-    horizontal: bool,
-    calc: &mut CalcTable,
-) -> LengthPercentageAuto {
-    let [bt, br, bb, bl] = style.border_sides.used_widths();
-    let margin = if horizontal {
-        style.margin.left.max(0.0) + style.margin.right.max(0.0)
-    } else {
-        style.margin.top.max(0.0) + style.margin.bottom.max(0.0)
-    };
-    let extra = if style.border_box_sizing {
-        margin
-    } else if horizontal {
-        margin + style.padding.left.max(0.0) + style.padding.right.max(0.0) + bl + br
-    } else {
-        margin + style.padding.top.max(0.0) + style.padding.bottom.max(0.0) + bt + bb
-    };
-    LengthPercentageAuto::calc(calc.insert(-extra, 100.0, true))
 }
 
 #[cfg(test)]
@@ -992,7 +978,7 @@ mod tests {
                 bottom: LengthPercentageAuto::length(0.0),
             },
             size: Size {
-                width: replaced_auto_width(nat, &style, &mut arena.calc),
+                width: nat.auto_taffy_width(&style, &mut arena.calc),
                 height: Dimension::auto(),
             },
             aspect_ratio: Some(10.0),

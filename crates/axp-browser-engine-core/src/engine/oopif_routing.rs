@@ -722,6 +722,7 @@ fn build_child_frame_state(
         font_faces: crate::font_face::FontFaceRegistry::new(),
         font_faces_epoch: 0,
         pending_font_urls: std::collections::HashSet::new(),
+        pending_stylesheet_urls: std::collections::HashSet::new(),
         font_wait_ticks: 0,
     }
 }

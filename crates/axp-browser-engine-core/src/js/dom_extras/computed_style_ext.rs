@@ -94,6 +94,13 @@ pub(super) fn serialize_computed_style(
             props.insert(k.clone(), v.clone());
         }
     }
+    if !props.contains_key("caret-color") {
+        ordered_keys.push("caret-color".to_owned());
+        props.insert(
+            "caret-color".to_owned(),
+            format_color(s.color.unwrap_or(DEFAULT_COLOR)),
+        );
+    }
     for meta in all_properties() {
         if meta.is_shorthand || props.contains_key(meta.name) {
             continue;

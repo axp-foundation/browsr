@@ -60,14 +60,15 @@ pub(super) fn measure_table_slot<'f>(
 ) -> TableIntrinsicSize {
     let default_style = ComputedStyle::default();
     let style = styles.get(&slot_idx).unwrap_or(&default_style);
+    let (desc_w, desc_h) = measure_descendant_explicit_sizes(dom, styles, slot_idx, 0);
     let text = collect_slot_text(dom, slot_idx, 0);
     if text.is_empty() {
         let pad_x = finite_or(style.padding.left + style.padding.right, 0.0).max(0.0);
         let pad_y = finite_or(style.padding.top + style.padding.bottom, 0.0).max(0.0);
         return TableIntrinsicSize {
-            min_width: pad_x,
-            max_width: pad_x,
-            height: pad_y,
+            min_width: desc_w.max(pad_x),
+            max_width: desc_w.max(pad_x),
+            height: desc_h.max(pad_y),
         };
     }
     let props = TextLayoutProps {
@@ -123,10 +124,50 @@ pub(super) fn measure_table_slot<'f>(
         single_h
     };
     TableIntrinsicSize {
-        min_width: finite_or(longest_word, 0.0).max(0.0),
-        max_width: finite_or(max_w, 0.0).max(0.0),
-        height: finite_or(height, 0.0).max(0.0),
+        min_width: finite_or(longest_word, 0.0).max(desc_w).max(0.0),
+        max_width: finite_or(max_w, 0.0).max(desc_w).max(0.0),
+        height: finite_or(height, 0.0).max(desc_h).max(0.0),
     }
+}
+
+fn measure_descendant_explicit_sizes(
+    dom: &SlabDom,
+    styles: &StyleMap,
+    slot_idx: u32,
+    depth: usize,
+) -> (f32, f32) {
+    if depth > 16 {
+        return (0.0, 0.0);
+    }
+    let Some(slot) = dom.get(slot_idx) else {
+        return (0.0, 0.0);
+    };
+    let (mut max_w, mut sum_h) = (0.0_f32, 0.0_f32);
+    for &child_idx in &slot.children {
+        let Some(child) = dom.get(child_idx) else {
+            continue;
+        };
+        if !matches!(child.kind, NodeKind::Element { .. }) {
+            continue;
+        }
+        let st = styles.get(&child_idx);
+        let ew = st
+            .and_then(|s| match s.width {
+                crate::css::Length::Px(px) if px.is_finite() => Some(px.max(0.0)),
+                _ => None,
+            })
+            .unwrap_or(0.0);
+        let eh = st
+            .and_then(|s| match s.height {
+                crate::css::Length::Px(px) if px.is_finite() => Some(px.max(0.0)),
+                _ => None,
+            })
+            .unwrap_or(0.0);
+        let (sub_w, sub_h) = measure_descendant_explicit_sizes(dom, styles, child_idx, depth + 1);
+        max_w = max_w.max(ew).max(sub_w);
+        sum_h = sum_h.max(eh.max(sub_h));
+    }
+    (max_w, sum_h)
 }
 
 fn collect_slot_text(dom: &SlabDom, slot_idx: u32, depth: usize) -> String {
