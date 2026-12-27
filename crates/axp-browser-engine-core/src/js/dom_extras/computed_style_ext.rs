@@ -51,6 +51,15 @@ pub(super) fn serialize_computed_style(
     ] {
         push(k, format_px(v));
     }
+    push(
+        "padding",
+        super::style_canon::format_four_sides_shortest(
+            &format_px(s.padding.top),
+            &format_px(s.padding.right),
+            &format_px(s.padding.bottom),
+            &format_px(s.padding.left),
+        ),
+    );
     push("row-gap", format_gap(s.row_gap, s.row_gap_is_normal));
     push(
         "column-gap",
@@ -543,6 +552,18 @@ fn lookup_gap10_style_props(s: &ComputedStyle, push: &mut impl FnMut(&str, Strin
         ),
     );
     push("quotes", s.quotes.to_css());
+    let c_name = s.container_name.as_deref().unwrap_or("none");
+    let c_type = s.container_type.as_deref().unwrap_or("normal");
+    push("container-name", c_name.to_owned());
+    push("container-type", c_type.to_owned());
+    push(
+        "container",
+        if c_type == "normal" {
+            c_name.to_owned()
+        } else {
+            format!("{c_name} / {c_type}")
+        },
+    );
 }
 
 fn lookup_gap11_style_props(s: &ComputedStyle, push: &mut impl FnMut(&str, String)) {

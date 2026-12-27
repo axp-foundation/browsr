@@ -161,6 +161,7 @@ pub(super) fn validate_wave4_property(
         | "font-synthesis-small-caps"
         | "font-synthesis-position" => matches!(lower, "auto" | "none"),
         "rotate" => is_valid_rotate(lower),
+        "scale" => super::values::canonicalize_scale(lower).is_some(),
         "translate" => super::transform_translate::is_valid_translate(lower, ctx),
         "clip" => super::property_table_wave5::is_valid_clip(lower, ctx),
         "perspective-origin" => parse_object_position(lower).is_some(),

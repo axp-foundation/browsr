@@ -258,6 +258,28 @@ fn record_computed_color(
         }
         return;
     }
+    if property == "scale" {
+        if let Some(canon) = super::values::canonicalize_scale(normalized_value) {
+            style
+                .computed_colors
+                .get_or_insert_with(Box::default)
+                .insert(property.to_owned(), canon);
+        }
+        return;
+    }
+    if property == "will-change" {
+        if normalized_value == "auto" {
+            if let Some(map) = &mut style.computed_colors {
+                map.remove(property);
+            }
+        } else {
+            style
+                .computed_colors
+                .get_or_insert_with(Box::default)
+                .insert(property.to_owned(), normalized_value.to_owned());
+        }
+        return;
+    }
     let fs = if flags.lengths.font_size.is_finite() && flags.lengths.font_size > 0.0 {
         f64::from(flags.lengths.font_size)
     } else {
@@ -455,6 +477,9 @@ fn apply_cascaded_common(
                 normalized_value,
             ) => {}
         "font" => apply_font_shorthand(style, flags, raw_value),
+        "container" | "container-name" | "container-type" => {
+            apply_container_declaration(style, property, raw_value);
+        }
         p if apply_wave1_declaration(style, flags, p, raw_value, normalized_value) => {}
         p if apply_animation_declaration(style, p, raw_value) => {}
         _ => return false,
@@ -744,6 +769,29 @@ pub(super) fn apply_with_vars(
     let value = value.trim().to_ascii_lowercase();
     for (name, value) in expand_shorthand(&decl.property, &value).unwrap_or_default() {
         apply_cascaded_declaration(style, flags, physical_name_for_mode(name, wm, rtl), &value);
+    }
+}
+
+/// Apply `container`, `container-name`, or `container-type` preserving `<custom-ident>` case.
+pub(super) fn apply_container_declaration(style: &mut ComputedStyle, property: &str, raw: &str) {
+    let t = raw.trim();
+    let opt = |v: &str, empty: &[&str]| {
+        let s = v.trim();
+        (!s.is_empty() && !empty.iter().any(|k| s.eq_ignore_ascii_case(k))).then(|| s.to_owned())
+    };
+    match property {
+        "container-type" => {
+            style.container_type = opt(&t.to_ascii_lowercase(), &["normal", "none"])
+        }
+        "container-name" => style.container_name = opt(t, &["none"]),
+        "container" => {
+            let (n, ty) = t.split_once('/').map_or((t, None), |(a, b)| (a, Some(b)));
+            let norm = super::flex_grid::split_top_level_whitespace(n.trim()).join(" ");
+            style.container_name = opt(&norm, &["none"]);
+            style.container_type =
+                ty.and_then(|b| opt(&b.trim().to_ascii_lowercase(), &["normal", "none"]));
+        }
+        _ => {}
     }
 }
 

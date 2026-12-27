@@ -99,6 +99,124 @@ pub(super) fn resolve_layout_values(
     if let Some(cb) = cb_info {
         apply_inset_values(vm, handle.doc_id, style, env, cb, data);
     }
+    apply_percent_padding_values(vm, handle, style, env, data);
+}
+
+fn apply_percent_padding_values(
+    vm: &mut Vm,
+    handle: &ElementHandle,
+    style: &ComputedStyle,
+    env: &MediaEnv,
+    data: &mut ComputedStyleData,
+) {
+    let needs_pct = style.padding_lengths.iter().any(|l| {
+        matches!(l, Length::Percent(_)) || matches!(l, Length::Calc { pct, .. } if *pct != 0.0)
+    });
+    if !needs_pct {
+        return;
+    }
+    let cb_w = resolve_padding_cb_width(vm, handle, style, env);
+    let keys = [
+        "padding-top",
+        "padding-right",
+        "padding-bottom",
+        "padding-left",
+    ];
+    let mut resolved = [String::new(), String::new(), String::new(), String::new()];
+    for (i, len) in style.padding_lengths.iter().copied().enumerate() {
+        let px = match len {
+            Length::Percent(p) => (p / 100.0 * cb_w).max(0.0),
+            Length::Calc { px, pct } => (px + pct / 100.0 * cb_w).max(0.0),
+            Length::Px(p) => p.max(0.0),
+            other => other
+                .resolve_viewport_px(env.viewport_width, env.viewport_height)
+                .unwrap_or(0.0)
+                .max(0.0),
+        };
+        let s = format_px(px);
+        data.props.insert(keys[i].to_owned(), s.clone());
+        resolved[i] = s;
+    }
+    data.props.insert(
+        "padding".to_owned(),
+        super::style_canon::format_four_sides_shortest(
+            &resolved[0],
+            &resolved[1],
+            &resolved[2],
+            &resolved[3],
+        ),
+    );
+}
+
+fn is_abs_containing_block(s: &ComputedStyle) -> bool {
+    if s.position != Position::Static || s.has_transform {
+        return true;
+    }
+    s.computed_colors
+        .as_deref()
+        .and_then(|m| m.get("will-change"))
+        .is_some_and(|wc| {
+            wc.split(',')
+                .map(str::trim)
+                .any(|tok| matches!(tok, "transform" | "filter" | "perspective"))
+        })
+}
+
+fn resolve_padding_cb_width(
+    vm: &mut Vm,
+    handle: &ElementHandle,
+    style: &ComputedStyle,
+    env: &MediaEnv,
+) -> f32 {
+    if style.position == Position::Fixed {
+        return env.viewport_width;
+    }
+    let cb_slot = with_doc_dom(vm, handle.doc_id, |state| {
+        let cache = get_vm_data::<ComputedStyleCache>(vm)?;
+        if !cache.valid || cache.key.doc_id != handle.doc_id {
+            return None;
+        }
+        let mut cur = state.dom.get(handle.slot)?.parent;
+        if style.position == Position::Absolute {
+            while cur != NO_NODE {
+                let (anc_style, _) = cache.compiled.resolve_element_with_custom_props(
+                    &state.dom,
+                    cur,
+                    &InteractionState::default(),
+                )?;
+                if is_abs_containing_block(&anc_style) {
+                    return Some((cur, anc_style));
+                }
+                cur = state.dom.get(cur)?.parent;
+            }
+            return None;
+        }
+        if cur != NO_NODE {
+            let (anc_style, _) = cache.compiled.resolve_element_with_custom_props(
+                &state.dom,
+                cur,
+                &InteractionState::default(),
+            )?;
+            return Some((cur, anc_style));
+        }
+        None
+    })
+    .ok()
+    .flatten();
+    let Some((sid, cb_style)) = cb_slot else {
+        return env.viewport_width;
+    };
+    let width_from_layout =
+        crate::js::doc_layout_cache::compute_doc_layout(vm, handle.doc_id, |_dom, tree| {
+            let cb_box = tree.get(sid)?;
+            let [_, br, _, bl] = cb_style.border_sides.used_widths();
+            let px = cb_style.padding.left.max(0.0) + cb_style.padding.right.max(0.0);
+            Some((cb_box.bounds.width - px - bl - br).max(0.0))
+        });
+    width_from_layout
+        .ok()
+        .flatten()
+        .unwrap_or(env.viewport_width)
 }
 
 fn apply_inset_values(

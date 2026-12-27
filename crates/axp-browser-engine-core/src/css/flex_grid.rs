@@ -87,9 +87,9 @@ pub(super) fn apply_flex_grid_declaration(
                 style.grid_template_areas = (!areas.areas.is_empty()).then(|| Box::new(areas));
             }
         }
-        "container-type" => style.container_type = opt_kw(v, &["normal", "none"]),
-        "container-name" => style.container_name = opt_kw(v, &["none"]),
-        "container" => apply_container_shorthand(style, v),
+        "container-type" | "container-name" | "container" => {
+            super::cascade_decl::apply_container_declaration(style, property, v);
+        }
         _ => {
             let _ = style.table_props.apply_declaration(property, v, ctx);
         }
@@ -120,17 +120,6 @@ fn apply_size_constraint(style: &mut ComputedStyle, slot: u8, v: &str, ctx: &Len
     }
 }
 
-fn opt_kw(v: &str, empty: &[&str]) -> Option<String> {
-    (!v.is_empty() && !empty.contains(&v)).then(|| v.to_owned())
-}
-fn apply_container_shorthand(style: &mut ComputedStyle, v: &str) {
-    if let Some((n, t)) = v.split_once('/') {
-        style.container_name = opt_kw(n.trim(), &["none"]);
-        style.container_type = opt_kw(t.trim(), &["normal", "none"]);
-    } else if !v.is_empty() && v != "none" {
-        style.container_name = Some(v.to_owned());
-    }
-}
 fn set_flex_factor(dst: &mut f32, v: &str) {
     if let Some(n) = parse_flex_factor(v) {
         *dst = n;
