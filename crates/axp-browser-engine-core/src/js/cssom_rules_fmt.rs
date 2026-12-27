@@ -314,8 +314,8 @@ pub(super) fn format_nested_item_ctx(
     };
     let raw_sel = prelude.trim_end_matches('{').trim();
     let is_at = raw_sel.starts_with('@');
-    let sel = if !is_at && inside_style_rule && !inside_scope && !raw_sel.contains('&') {
-        format!("& {raw_sel}")
+    let sel = if !is_at && inside_style_rule && !inside_scope {
+        crate::css::canonicalize_nested_selector(raw_sel)
     } else {
         raw_sel.to_owned()
     };
@@ -408,16 +408,32 @@ pub(super) fn selector_for_rule(
     let Some(ni) = nested_idx else {
         return extract_selector_text(rule).to_owned();
     };
+    let outer_sel = extract_selector_text(rule);
+    let outer_is_style = !outer_sel.is_empty() && !outer_sel.starts_with('@');
+    let outer_is_scope = is_scope_selector(outer_sel);
     let list = read_nested_list_at(rule, None);
     let Some(sub) = list.get(ni) else {
         return String::new();
     };
     let Some(si) = sub_nested_idx else {
-        return extract_selector_text(sub).to_owned();
+        let raw = extract_selector_text(sub);
+        if outer_is_style && !outer_is_scope && !raw.starts_with('@') {
+            return crate::css::canonicalize_nested_selector(raw);
+        }
+        return raw.to_owned();
     };
+    let sub_sel = extract_selector_text(sub);
+    let sub_is_scope = is_scope_selector(sub_sel);
     read_nested_list_at(sub, None)
         .get(si)
-        .map_or_else(String::new, |leaf| extract_selector_text(leaf).to_owned())
+        .map_or_else(String::new, |leaf| {
+            let raw = extract_selector_text(leaf);
+            if outer_is_style && !sub_is_scope && !raw.starts_with('@') {
+                crate::css::canonicalize_nested_selector(raw)
+            } else {
+                raw.to_owned()
+            }
+        })
 }
 
 /// Return `true` when `name` is `@font-face` `font-stretch` or its alias `font-width`.
@@ -705,7 +721,20 @@ pub(super) fn read_nested_list_at(rule: &str, nested_idx: Option<usize>) -> Vec<
         return Vec::new();
     };
     let sel = prelude.trim_end_matches('{').trim();
-    let (_, nested) = split_body_ordered(body, is_group_at_rule_selector(sel));
+    let is_style = !sel.is_empty() && !sel.starts_with('@');
+    let (_, mut nested) = split_body_ordered(body, is_group_at_rule_selector(sel));
+    if is_style {
+        nested.retain(|item| {
+            if !item.contains('{') {
+                return true;
+            }
+            let item_sel = extract_selector_text(item);
+            if item_sel.starts_with('@') {
+                return true;
+            }
+            crate::css::is_valid_nested_style_selector(item_sel)
+        });
+    }
     if let Some(ni) = nested_idx {
         let Some(sub) = nested.get(ni) else {
             return Vec::new();
