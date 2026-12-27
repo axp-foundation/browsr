@@ -656,4 +656,32 @@ mod tests {
             vec!["t1:0px->0px|t2:0px->0px|t3:0px->0px|t4:0px->0px"]
         );
     }
+
+    #[test]
+    fn web_animation_height_neutral_auto_flips_discretely() {
+        let logs = run(
+            r#"<html><head><style>
+                .target { width: 100px; height: auto; display: inline-block; }
+            </style></head><body><div class="target" id="t"></div></body></html>"#,
+            r#"
+            const el = document.getElementById("t");
+            const samples = [0.3, 0.5, 0.6, 1.5].map((at) => {
+                const b = (8 * at - 1) / 6;
+                const easing = at === 0.5 ? "linear" : "cubic-bezier(0, " + b + ", 1, " + b + ")";
+                const a = el.animate([{ offset: 1, height: "100px" }], {
+                    fill: "forwards",
+                    duration: 100000,
+                    easing,
+                });
+                a.pause();
+                a.currentTime = 50000;
+                const v = getComputedStyle(el).getPropertyValue("height");
+                a.cancel();
+                return v;
+            });
+            console.log(samples.join(","));
+            "#,
+        );
+        assert_eq!(logs, vec!["0px,100px,100px,100px"]);
+    }
 }
