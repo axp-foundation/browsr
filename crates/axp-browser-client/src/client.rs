@@ -35,7 +35,21 @@ pub struct AxpBrowserClient {
 
 impl AxpBrowserClient {
     /// Connect to a local `axp-browser` Unix socket and open an AXP `1.0` session.
+    ///
+    /// Requests the `dev-none` tier, which a server started with `--sandbox` rejects. Use
+    /// [`Self::connect_unix_with_tier`] for a sandboxed server.
     pub async fn connect_unix(socket: impl Into<PathBuf>) -> Result<Self, ClientError> {
+        Self::connect_unix_with_tier(socket, "dev-none").await
+    }
+
+    /// Connect to a local `axp-browser` Unix socket and request `sandbox_tier`.
+    ///
+    /// Pass `"kernel-lsm"` for a Linux server started with `--multiprocess --sandbox`. The server
+    /// returns an RPC error when its policy does not offer the requested tier.
+    pub async fn connect_unix_with_tier(
+        socket: impl Into<PathBuf>,
+        sandbox_tier: &str,
+    ) -> Result<Self, ClientError> {
         let socket_path = socket.into();
         let capabilities: Vec<String> = ALL_BROWSER_CAPABILITIES
             .iter()
@@ -47,7 +61,7 @@ impl AxpBrowserClient {
             "session.open",
             json!({
                 "protocol_version": axp_protocol_version(),
-                "sandbox_tier": "dev-none",
+                "sandbox_tier": sandbox_tier,
                 "capabilities": capabilities,
             }),
         )
@@ -325,6 +339,9 @@ impl AxpBrowserClient {
 
     /// Invoke any `browser.*` capability job and return its final SSE `result` payload.
     pub async fn call_capability(&self, name: &str, params: Value) -> Result<Value, ClientError> {
+        let max_polls = self
+            .max_polls
+            .saturating_add(extra_polls_for_wait(&params, self.poll_interval));
         let start = self
             .rpc(
                 "job.start",
@@ -342,7 +359,7 @@ impl AxpBrowserClient {
             .ok_or_else(|| ClientError::Protocol(format!("missing `job_id` for `{name}`")))?
             .to_owned();
 
-        let status = self.poll_job_terminal(name, &job_id).await?;
+        let (status, status_detail) = self.poll_job_terminal(name, &job_id, max_polls).await?;
         let attach_path = format!(
             "/job/attach?session_id={}&job_id={}",
             self.session_id, job_id
@@ -354,18 +371,24 @@ impl AxpBrowserClient {
             return Err(ClientError::JobFailed {
                 capability: name.to_owned(),
                 status,
-                detail: result_val,
+                detail: if result_val.is_null() {
+                    status_detail
+                } else {
+                    result_val
+                },
             });
         }
         Ok(result_val)
     }
 
+    /// Poll until the job ends, returning its final state name and the full status object.
     async fn poll_job_terminal(
         &self,
         capability: &str,
         job_id: &str,
-    ) -> Result<String, ClientError> {
-        for _ in 0..self.max_polls {
+        max_polls: u32,
+    ) -> Result<(String, Value), ClientError> {
+        for _ in 0..max_polls {
             let status_resp = self
                 .rpc(
                     "job.status",
@@ -378,7 +401,7 @@ impl AxpBrowserClient {
                 .await?;
             let disc = status_resp["status"]["status"].as_str().unwrap_or("");
             if matches!(disc, "exited" | "killed" | "failed") {
-                return Ok(disc.to_owned());
+                return Ok((disc.to_owned(), status_resp["status"].clone()));
             }
             tokio::time::sleep(self.poll_interval).await;
         }
@@ -391,5 +414,36 @@ impl AxpBrowserClient {
     async fn rpc(&self, method: &str, params: Value) -> Result<Value, ClientError> {
         let rpc_id = self.next_rpc_id.fetch_add(1, Ordering::Relaxed);
         unix_rpc(&self.socket_path, rpc_id, method, params).await
+    }
+}
+
+/// Return the extra polls needed to outlast the server-side wait requested in `params`.
+fn extra_polls_for_wait(params: &Value, poll_interval: Duration) -> u32 {
+    let wait_ms = ["timeout_ms", "max_wait_ms"]
+        .iter()
+        .filter_map(|key| params[*key].as_u64())
+        .max()
+        .unwrap_or(0);
+    let interval_ms = u64::try_from(poll_interval.as_millis())
+        .unwrap_or(u64::MAX)
+        .max(1);
+    u32::try_from(wait_ms.div_ceil(interval_ms)).unwrap_or(u32::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn poll_budget_outlasts_requested_server_wait() {
+        let interval = Duration::from_millis(25);
+        let polls = |params: Value| extra_polls_for_wait(&params, interval);
+        assert_eq!(polls(json!({ "tab_id": 1 })), 0);
+        assert_eq!(polls(json!({ "timeout_ms": 12_000 })), 480);
+        assert_eq!(polls(json!({ "max_wait_ms": 10 })), 1);
+        assert_eq!(
+            extra_polls_for_wait(&json!({ "timeout_ms": 5 }), Duration::ZERO),
+            5
+        );
     }
 }
