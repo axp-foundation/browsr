@@ -286,14 +286,7 @@ fn measure_styled_text<'f>(
             node_style.white_space,
             props,
         );
-        (
-            if min_w > 0.0 {
-                (min_w + 0.5).ceil()
-            } else {
-                0.0
-            },
-            h,
-        )
+        (min_w.max(0.0).ceil(), h)
     } else {
         let max_w = inputs
             .known_dimensions
