@@ -372,6 +372,7 @@ fn resolve_kf_value(
             lower.as_str(),
             "currentcolor" | "initial" | "inherit" | "unset"
         )
+        && !lower.contains("currentcolor")
     {
         return raw.to_owned();
     }
