@@ -365,6 +365,84 @@ pub(super) fn is_color4_property(property: &str) -> bool {
     )
 }
 
+pub(super) fn normalize_display_with_math(normalized_value: &str) -> Option<&'static str> {
+    if let Some(norm) = super::display_parse::normalize_display_value(normalized_value) {
+        return Some(norm);
+    }
+    match normalized_value
+        .split_ascii_whitespace()
+        .collect::<Vec<_>>()
+        .as_slice()
+    {
+        ["math"] | ["inline", "math"] | ["math", "inline"] => Some("inline"),
+        ["block", "math"] | ["math", "block"] => Some("block"),
+        _ => None,
+    }
+}
+
+pub(super) fn record_zoom_factor(style: &mut super::types::ComputedStyle, normalized_value: &str) {
+    let raw = normalized_value.trim();
+    let parsed = raw.strip_suffix('%').map_or_else(
+        || raw.parse::<f32>().ok(),
+        |p| p.trim().parse::<f32>().ok().map(|v| v / 100.0),
+    );
+    let Some(z) = parsed.filter(|v| v.is_finite() && *v >= 0.0) else {
+        return;
+    };
+    if (z - 1.0).abs() < 1e-6 {
+        if let Some(map) = &mut style.computed_colors {
+            map.remove("zoom");
+        }
+    } else {
+        style
+            .computed_colors
+            .get_or_insert_with(Box::default)
+            .insert("zoom".to_owned(), z.to_string());
+    }
+}
+
+pub(super) fn copy_computed_color_key(
+    style: &mut super::types::ComputedStyle,
+    src: Option<&super::types::ComputedStyle>,
+    property: &str,
+    initial: Option<&'static str>,
+) {
+    let val = src.and_then(|s| s.computed_colors.as_deref()?.get(property).cloned());
+    if let Some(v) = val {
+        style
+            .computed_colors
+            .get_or_insert_with(Box::default)
+            .insert(property.to_owned(), v);
+    } else if let Some(init) = initial {
+        style
+            .computed_colors
+            .get_or_insert_with(Box::default)
+            .insert(property.to_owned(), init.to_owned());
+    } else if let Some(map) = &mut style.computed_colors {
+        map.remove(property);
+    }
+}
+
+pub(super) fn try_interp_bg_image_url(from_val: &str, to_val: &str, p: f32) -> Option<String> {
+    let is_url = |v: &str| {
+        let t = v.trim();
+        t.len() > 5
+            && t.get(..4).is_some_and(|s| s.eq_ignore_ascii_case("url("))
+            && t.ends_with(')')
+    };
+    if !is_url(from_val) || !is_url(to_val) {
+        return None;
+    }
+    if p <= 0.0 {
+        return Some(from_val.to_owned());
+    }
+    if p >= 1.0 {
+        return Some(to_val.to_owned());
+    }
+    let pct = (p * 100.0).clamp(0.0, 100.0);
+    Some(format!("cross-fade({pct:.2}% {to_val}, {from_val})"))
+}
+
 pub(super) fn is_inherited_color_property(property: &str) -> bool {
     matches!(
         property,
@@ -480,6 +558,10 @@ pub(super) fn record_computed_color(
     property: &str,
     normalized_value: &str,
 ) {
+    if property == "zoom" {
+        record_zoom_factor(style, normalized_value);
+        return;
+    }
     if property == "caret-color" {
         record_caret_color(style, flags, normalized_value);
         return;
@@ -539,10 +621,38 @@ pub(super) fn record_computed_color(
         }
         return;
     }
+    if property == "border-color" {
+        record_border_color_shorthand(style, normalized_value, is_dark, fs);
+        return;
+    }
     if !is_color4_property(property) {
         return;
     }
     record_color4_property(style, property, normalized_value, is_dark, fs);
+}
+
+fn record_border_color_shorthand(
+    style: &mut super::types::ComputedStyle,
+    normalized_value: &str,
+    is_dark: bool,
+    fs: f64,
+) {
+    let toks = split_top_ws(normalized_value);
+    let expanded = match toks.as_slice() {
+        [a] => [*a, *a, *a, *a],
+        [v, h] => [*v, *h, *v, *h],
+        [t, h, b] => [*t, *h, *b, *h],
+        [t, r, b, l] => [*t, *r, *b, *l],
+        _ => return,
+    };
+    for (prop, val) in [
+        ("border-top-color", expanded[0]),
+        ("border-right-color", expanded[1]),
+        ("border-bottom-color", expanded[2]),
+        ("border-left-color", expanded[3]),
+    ] {
+        record_color4_property(style, prop, val, is_dark, fs);
+    }
 }
 
 fn record_background_image_color(
@@ -881,5 +991,40 @@ mod tests {
         assert_eq!(fmt("rgba(42, 53, 64, 0.75)"), "rgba(42, 53, 64, 0.75)");
         assert_eq!(fmt("rgba(0, 0, 0, 0.5)"), "rgba(0, 0, 0, 0.5)");
         assert_eq!(fmt("rgba(0, 255, 0, 1)"), "rgb(0, 255, 0)");
+    }
+
+    #[test]
+    fn border_color_shorthand_resolves_system_color_by_scheme() {
+        let mut light = super::super::types::ComputedStyle::default();
+        let mut dark = super::super::types::ComputedStyle::default();
+        let mut flags = super::super::types::InheritedFlags::default();
+        record_computed_color(&mut light, &mut flags, "color-scheme", "light");
+        record_computed_color(&mut dark, &mut flags, "color-scheme", "dark");
+        record_computed_color(&mut light, &mut flags, "border-color", "menu");
+        record_computed_color(&mut dark, &mut flags, "border-color", "menu");
+        for prop in [
+            "border-top-color",
+            "border-right-color",
+            "border-bottom-color",
+            "border-left-color",
+        ] {
+            assert_eq!(
+                light
+                    .computed_colors
+                    .as_deref()
+                    .and_then(|m| m.get(prop))
+                    .map(String::as_str),
+                Some("rgb(255, 255, 255)"),
+                "light {prop}"
+            );
+            assert_eq!(
+                dark.computed_colors
+                    .as_deref()
+                    .and_then(|m| m.get(prop))
+                    .map(String::as_str),
+                Some("rgb(43, 43, 43)"),
+                "dark {prop}"
+            );
+        }
     }
 }

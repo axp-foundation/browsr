@@ -82,6 +82,13 @@ pub(super) fn apply_cascaded_declaration_with_origins(
             apply_all_wide_keyword(style, flags, origins, kw);
             return;
         }
+        if property.eq_ignore_ascii_case("display")
+            && matches!(kw, WideKeyword::Initial | WideKeyword::Unset)
+        {
+            style.display = super::types::Display::Inline;
+            style.display_computed = Some("inline".into());
+            return;
+        }
         if property.eq_ignore_ascii_case("interpolate-size") {
             style.interpolate_size_allow_keywords = match kw {
                 WideKeyword::Inherit | WideKeyword::Unset => {
@@ -169,6 +176,17 @@ fn apply_computed_color_wide_keyword(
     property: &str,
     kw: WideKeyword,
 ) {
+    if property == "border-color" {
+        for side in [
+            "border-top-color",
+            "border-right-color",
+            "border-bottom-color",
+            "border-left-color",
+        ] {
+            apply_computed_color_wide_keyword(style, origins, side, kw);
+        }
+        return;
+    }
     let text_decor_initial = match property {
         "text-emphasis-position" => Some("over"),
         "text-emphasis-style" => Some("none"),
@@ -221,7 +239,7 @@ fn apply_computed_color_wide_keyword(
     {
         return;
     }
-    let inherited = match kw {
+    let src = match kw {
         WideKeyword::Inherit => Some(origins.parent),
         WideKeyword::Revert => Some(origins.prev_layer.unwrap_or(origins.ua)),
         WideKeyword::Unset if is_inherited_extra || is_inherited_color_property(property) => {
@@ -229,22 +247,10 @@ fn apply_computed_color_wide_keyword(
         }
         WideKeyword::Initial | WideKeyword::Unset => None,
     };
-    let val = inherited.and_then(|src| src.computed_colors.as_deref()?.get(property).cloned());
-    if let Some(v) = val {
-        style
-            .computed_colors
-            .get_or_insert_with(Box::default)
-            .insert(property.to_owned(), v);
-    } else if let Some(init) = text_decor_initial
-        && matches!(kw, WideKeyword::Initial)
-    {
-        style
-            .computed_colors
-            .get_or_insert_with(Box::default)
-            .insert(property.to_owned(), init.to_owned());
-    } else if let Some(map) = &mut style.computed_colors {
-        map.remove(property);
-    }
+    let init = matches!(kw, WideKeyword::Initial)
+        .then_some(text_decor_initial)
+        .flatten();
+    super::color_value::copy_computed_color_key(style, src, property, init);
 }
 
 fn display_enum_from_canonical(norm: &str) -> super::types::Display {
@@ -312,6 +318,9 @@ pub(super) fn apply_cascaded_declaration_normalized(
     }
     apply_declaration_normalized(style, flags, property, normalized_value);
     super::anim_eval_props::sync_transition_computed_prop(style, flags, property, normalized_value);
+    if property == "column-rule-color" && super::color::is_system_color(normalized_value) {
+        record_computed_color(style, flags, property, normalized_value);
+    }
 }
 
 pub(super) fn apply_cascaded_declaration(
@@ -341,7 +350,7 @@ fn apply_cascaded_common(
     }
     match property {
         "display" => {
-            if let Some(norm) = super::display_parse::normalize_display_value(normalized_value) {
+            if let Some(norm) = super::color_value::normalize_display_with_math(normalized_value) {
                 style.display = display_enum_from_canonical(norm);
                 style.display_computed = Some(norm.into());
             }
@@ -1379,5 +1388,118 @@ mod tests {
         assert_eq!(cmap.get("outline-color"), None);
         assert_eq!(cmap.get("resize"), None);
         assert_eq!(cmap.get("user-select"), None);
+    }
+
+    #[test]
+    fn display_initial_unset_and_math_values_compute_to_flow() {
+        let parent = ComputedStyle {
+            display: Display::Block,
+            ..ComputedStyle::default()
+        };
+        let ua = ComputedStyle {
+            display: Display::Block,
+            ..ComputedStyle::default()
+        };
+        let origins = CascadeOrigins {
+            parent: &parent,
+            ua: &ua,
+            prev_layer: None,
+        };
+        for kw in ["initial", "unset"] {
+            let mut s = ComputedStyle::default();
+            let mut f = InheritedFlags::default();
+            apply_cascaded_declaration_with_origins(&mut s, &mut f, &origins, "display", kw, kw);
+            assert_eq!(s.display, Display::Inline, "{kw}");
+            assert_eq!(s.display_computed.as_deref(), Some("inline"), "{kw}");
+        }
+        for (val, exp_disp, exp_str) in [
+            ("math", Display::Inline, "inline"),
+            ("inline math", Display::Inline, "inline"),
+            ("math inline", Display::Inline, "inline"),
+            ("block math", Display::Block, "block"),
+            ("math block", Display::Block, "block"),
+        ] {
+            let mut s = ComputedStyle::default();
+            let mut f = InheritedFlags::default();
+            apply_cascaded_declaration_with_origins(&mut s, &mut f, &origins, "display", val, val);
+            assert_eq!(s.display, exp_disp, "{val}");
+            assert_eq!(s.display_computed.as_deref(), Some(exp_str), "{val}");
+        }
+    }
+
+    #[test]
+    fn border_color_inherit_and_column_rule_system_color_preserve_scheme() {
+        let ua = ComputedStyle::default();
+        let mut parent = ComputedStyle::default();
+        let mut pflags = InheritedFlags::default();
+        let porigins = CascadeOrigins {
+            parent: &ua,
+            ua: &ua,
+            prev_layer: None,
+        };
+        apply_cascaded_declaration_with_origins(
+            &mut parent,
+            &mut pflags,
+            &porigins,
+            "color-scheme",
+            "light",
+            "light",
+        );
+        apply_cascaded_declaration_with_origins(
+            &mut parent,
+            &mut pflags,
+            &porigins,
+            "border-color",
+            "menu",
+            "menu",
+        );
+        let mut child = ComputedStyle::default();
+        let mut cflags = InheritedFlags::default();
+        let corigins = CascadeOrigins {
+            parent: &parent,
+            ua: &ua,
+            prev_layer: None,
+        };
+        apply_cascaded_declaration_with_origins(
+            &mut child,
+            &mut cflags,
+            &corigins,
+            "color-scheme",
+            "dark",
+            "dark",
+        );
+        apply_cascaded_declaration_with_origins(
+            &mut child,
+            &mut cflags,
+            &corigins,
+            "border-color",
+            "inherit",
+            "inherit",
+        );
+        apply_cascaded_declaration_with_origins(
+            &mut child,
+            &mut cflags,
+            &corigins,
+            "column-rule-color",
+            "menu",
+            "menu",
+        );
+        let cmap = child.computed_colors.as_deref().expect("child map");
+        for prop in [
+            "border-top-color",
+            "border-right-color",
+            "border-bottom-color",
+            "border-left-color",
+        ] {
+            assert_eq!(
+                cmap.get(prop).map(String::as_str),
+                Some("rgb(255, 255, 255)"),
+                "{prop}"
+            );
+        }
+        assert_eq!(
+            cmap.get("column-rule-color").map(String::as_str),
+            Some("rgb(43, 43, 43)")
+        );
     }
 }

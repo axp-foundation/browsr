@@ -731,15 +731,17 @@ fn apply_single_transition(
         }
         return;
     }
-    if is_discrete_prop(prop) && spec.behavior == TransitionBehavior::Normal {
-        return;
-    }
     let (Some(mut from_val), Some(mut to_val)) = (
         extract_computed_prop(prev, prop),
         extract_computed_prop(next, prop),
     ) else {
         return;
     };
+    let is_bg_url = prop == "background-image"
+        && super::color_value::try_interp_bg_image_url(&from_val, &to_val, 0.5).is_some();
+    if !is_bg_url && is_discrete_prop(prop) && spec.behavior == TransitionBehavior::Normal {
+        return;
+    }
     if is_sizing_prop(prop) {
         if let Some(kw) = prev_sizing
             .get(prop)
@@ -769,6 +771,12 @@ fn apply_single_transition(
         dom_ptr, slot_index, generation, prop, &from_val, &to_val, spec, ak,
     )
     .unwrap_or(eased);
+    if is_bg_url
+        && let Some(val) = super::color_value::try_interp_bg_image_url(&from_val, &to_val, p)
+    {
+        set_computed_custom_prop(out, prop, val);
+        return;
+    }
     let val = if prop == "object-view-box" {
         super::values::try_interp_object_view_box(&from_val, &to_val, p)
             .unwrap_or_else(|| interpolate_css_value_with_options(prop, &from_val, &to_val, p, ak))
@@ -1062,5 +1070,70 @@ mod tests {
             .as_deref()
             .and_then(|l| l.position.as_deref());
         assert_eq!(pos, Some("calc(62.5% + -5px) calc(37.5% + 5px)"));
+    }
+
+    #[test]
+    fn background_image_url_transitions_via_cross_fade() {
+        let mut prev = ComputedStyle::default();
+        let mut next = ComputedStyle::default();
+        let mut flags = InheritedFlags::default();
+        apply_cascaded_declaration(
+            &mut prev,
+            &mut flags,
+            "background-image",
+            "url(\"support/one.gif\")",
+        );
+        apply_cascaded_declaration(
+            &mut next,
+            &mut flags,
+            "background-image",
+            "url(\"support/two.gif\")",
+        );
+        next.transitions.push(TransitionSpec {
+            property: "all".to_owned(),
+            duration_ms: 2000.0,
+            delay_ms: 0.0,
+            timing_function: TimingFunction::Linear,
+            behavior: TransitionBehavior::Normal,
+        });
+        let mut out = next.clone();
+        let empty = FxHashMap::default();
+        apply_matching_transitions(
+            0xC0DE,
+            3,
+            1,
+            &prev,
+            &next,
+            &empty,
+            &empty,
+            &empty,
+            &empty,
+            &mut out,
+            InheritedFlags::default(),
+        );
+        assert_eq!(
+            extract_computed_prop(&out, "background-image").as_deref(),
+            Some("url(\"support/one.gif\")")
+        );
+        assert!(has_active_transition(0xC0DE, 3, 1));
+        assert!(set_active_transition_time(0xC0DE, 3, 1, "background-image", 1000.0).is_some());
+        let mut mid = next.clone();
+        apply_matching_transitions(
+            0xC0DE,
+            3,
+            1,
+            &prev,
+            &next,
+            &empty,
+            &empty,
+            &empty,
+            &empty,
+            &mut mid,
+            InheritedFlags::default(),
+        );
+        assert_eq!(
+            extract_computed_prop(&mid, "background-image").as_deref(),
+            Some("cross-fade(50.00% url(\"support/two.gif\"), url(\"support/one.gif\"))")
+        );
     }
 }
