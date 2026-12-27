@@ -17,8 +17,8 @@ use super::float_layout::FloatChildRecord;
 use super::taffy_bridge::{LayoutFontResolver, finite_or};
 use super::taffy_style::{FontRefCache, cached_bundled_font};
 use super::text_measure::{
-    TextLayoutProps, line_height_px, measure_line_width_with_props, measure_text_block_with_props,
-    resolve_line_height_px,
+    TextLayoutProps, ceil_inline_px, line_height_px, measure_line_width_with_props,
+    measure_text_block_with_props, measure_vertical_text_block_with_props, resolve_line_height_px,
 };
 use super::tree::{LayoutBox, Rect};
 
@@ -172,21 +172,33 @@ pub(super) fn measure_styled_text<'f>(
                     node_style.white_space,
                     props,
                 );
-                (min_w.max(0.0).ceil(), h)
+                (ceil_inline_px(min_w), h)
             } else {
                 let max_inline = inline_known.or(match inline_avail {
                     taffy::AvailableSpace::Definite(v) => Some(v),
                     taffy::AvailableSpace::MinContent | taffy::AvailableSpace::MaxContent => None,
                 });
-                measure_text_block_with_props(
-                    f,
-                    text,
-                    px,
-                    max_inline,
-                    axes,
-                    node_style.white_space,
-                    props,
-                )
+                if is_vertical {
+                    measure_vertical_text_block_with_props(
+                        f,
+                        text,
+                        px,
+                        max_inline,
+                        axes,
+                        node_style.white_space,
+                        props,
+                    )
+                } else {
+                    measure_text_block_with_props(
+                        f,
+                        text,
+                        px,
+                        max_inline,
+                        axes,
+                        node_style.white_space,
+                        props,
+                    )
+                }
             }
         });
     let (measured_w, measured_h) = if is_vertical {
@@ -841,5 +853,131 @@ mod tests {
         let c = find_box(html, "c");
         assert!(b.x > a.x, "b.x={} should shift right of a.x={}", b.x, a.x);
         assert!(c.x >= b.x, "c.x={} should follow column 1", c.x);
+    }
+
+    /// Build a minimal `1000`-upem SFNT matching Ahem metrics for `'X'` (advance `1000`).
+    fn synthetic_ahem_sfnt() -> Vec<u8> {
+        fn push_u16(b: &mut Vec<u8>, v: u16) {
+            b.extend_from_slice(&v.to_be_bytes());
+        }
+        fn push_u32(b: &mut Vec<u8>, v: u32) {
+            b.extend_from_slice(&v.to_be_bytes());
+        }
+        let mut head = vec![0u8; 54];
+        head[18..20].copy_from_slice(&1000u16.to_be_bytes());
+        let mut hhea = vec![0u8; 36];
+        hhea[34..36].copy_from_slice(&2u16.to_be_bytes());
+        let mut maxp = Vec::new();
+        push_u32(&mut maxp, 0x0001_0000);
+        push_u16(&mut maxp, 2);
+        let mut hmtx = Vec::new();
+        for adv in [1000u16, 1000u16] {
+            push_u16(&mut hmtx, adv);
+            push_u16(&mut hmtx, 0);
+        }
+        let mut sub = Vec::new();
+        push_u16(&mut sub, 4);
+        push_u16(&mut sub, 32);
+        push_u16(&mut sub, 0);
+        push_u16(&mut sub, 4);
+        push_u16(&mut sub, 4);
+        push_u16(&mut sub, 1);
+        push_u16(&mut sub, 0);
+        push_u16(&mut sub, b'X' as u16);
+        push_u16(&mut sub, 0xFFFF);
+        push_u16(&mut sub, 0);
+        push_u16(&mut sub, b'X' as u16);
+        push_u16(&mut sub, 0xFFFF);
+        push_u16(&mut sub, 1u16.wrapping_sub(b'X' as u16));
+        push_u16(&mut sub, 1);
+        push_u16(&mut sub, 0);
+        push_u16(&mut sub, 0);
+        let mut cmap = Vec::new();
+        push_u16(&mut cmap, 0);
+        push_u16(&mut cmap, 1);
+        push_u16(&mut cmap, 3);
+        push_u16(&mut cmap, 1);
+        push_u32(&mut cmap, 12);
+        cmap.extend_from_slice(&sub);
+        let mut tables = vec![
+            (*b"cmap", cmap),
+            (*b"head", head),
+            (*b"hhea", hhea),
+            (*b"hmtx", hmtx),
+            (*b"maxp", maxp),
+        ];
+        tables.sort_by_key(|(t, _)| *t);
+        let mut sfnt = Vec::new();
+        push_u32(&mut sfnt, 0x0001_0000);
+        push_u16(&mut sfnt, tables.len() as u16);
+        push_u16(&mut sfnt, 64);
+        push_u16(&mut sfnt, 2);
+        push_u16(&mut sfnt, (tables.len() as u16) * 16 - 64);
+        let mut off = 12 + tables.len() * 16;
+        for (tag, data) in &tables {
+            sfnt.extend_from_slice(tag);
+            push_u32(&mut sfnt, 0);
+            push_u32(&mut sfnt, off as u32);
+            push_u32(&mut sfnt, data.len() as u32);
+            off += (data.len() + 3) & !3;
+        }
+        for (_, data) in tables {
+            sfnt.extend_from_slice(&data);
+            while sfnt.len() % 4 != 0 {
+                sfnt.push(0);
+            }
+        }
+        sfnt
+    }
+
+    #[test]
+    fn abspos_orthogonal_ahem_25px_height_rounds_to_50() {
+        let sfnt = synthetic_ahem_sfnt();
+        let html = r#"<!doctype html><html><head><style>
+            .grid {
+                display: grid;
+                grid: 150px 100px / 200px 300px;
+                margin: 1px 2px 3px 4px;
+                padding: 20px 15px 10px 5px;
+                border-width: 9px 3px 12px 6px;
+                border-style: solid;
+                width: 550px;
+                height: 400px;
+                position: relative;
+                font: 25px/1 Ahem;
+            }
+            .item { grid-area: 1 / 1; }
+            .abspos { position: absolute; display: inline; left: 25px; bottom: 40px; }
+            .orthogonal { writing-mode: vertical-lr; }
+        </style></head><body>
+            <div class="grid">
+                <div class="item">X<br>XX<div id="abs" class="abspos orthogonal">XX</div></div>
+            </div>
+        </body></html>"#;
+        let dom = parse_html_chunked(html);
+        let styles = compute_styles(&dom);
+        let resolver = |_: &ComputedStyle, _: &str| -> Option<&[u8]> { Some(sfnt.as_slice()) };
+        let tree = super::super::compute_layout_with_resources(
+            &dom,
+            &styles,
+            Viewport::default(),
+            None,
+            None,
+            Some(&resolver),
+        );
+        let slot = (0..dom.len() as u32)
+            .find(|&i| dom.get(i).and_then(|s| s.attr("id")) == Some("abs"))
+            .expect("slot");
+        let b = tree.get(slot).expect("box").bounds;
+        assert!(
+            (b.height - 50.0).abs() < 0.01,
+            "expected height 50, got {}",
+            b.height
+        );
+        assert!(
+            (b.width - 25.0).abs() < 0.01,
+            "expected width 25, got {}",
+            b.width
+        );
     }
 }

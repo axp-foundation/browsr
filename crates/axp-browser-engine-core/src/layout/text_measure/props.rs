@@ -12,7 +12,7 @@ use crate::shaping_metrics::VariableAxisConfig;
 use crate::text_shaping::{detect_base_direction, shape_paragraph};
 
 use super::core::{
-    FALLBACK_LINE_HEIGHT_FACTOR, WRAP_SUBPIXEL_EPSILON, is_ignorable_control_char,
+    FALLBACK_LINE_HEIGHT_FACTOR, WRAP_SUBPIXEL_EPSILON, ceil_inline_px, is_ignorable_control_char,
     measure_line_width, normalize_whitespace, wrap_text_lines_with_widths,
 };
 
@@ -245,6 +245,42 @@ pub(crate) fn measure_text_block_with_props(
     });
     let width = if raw_w > 0.0 { raw_w.ceil() } else { 0.0 };
     (width, (lines.len() as f32) * lh)
+}
+
+/// Measure `(inline_size, block_size)` for a vertical writing-mode text block,
+/// absorbing 16.16 fixed-point scale overshoot before ceiling-rounding the inline axis.
+#[must_use]
+pub(crate) fn measure_vertical_text_block_with_props(
+    font: Option<&FontRef<'_>>,
+    text: &str,
+    font_px: f32,
+    max_inline: Option<f32>,
+    axes: VariableAxisConfig,
+    white_space: WhiteSpace,
+    props: TextLayoutProps<'_>,
+) -> (f32, f32) {
+    if text.is_empty() || !font_px.is_finite() || font_px <= 0.0 {
+        return (0.0, 0.0);
+    }
+    let max_w = max_inline
+        .filter(|w| w.is_finite() && *w > 0.0)
+        .map_or(f64::INFINITY, f64::from);
+    let lines =
+        wrap_normalized_lines_with_props(font, text, font_px, max_w, axes, white_space, props);
+    if lines.is_empty() {
+        return (0.0, 0.0);
+    }
+    let lh = resolve_line_height_px(font, font_px, axes, props.line_height);
+    let indent = if props.text_indent.is_finite() {
+        props.text_indent.max(0.0)
+    } else {
+        0.0
+    };
+    let raw_w = lines.iter().enumerate().fold(0.0f32, |acc, (i, l)| {
+        let extra = if i == 0 { indent } else { 0.0 };
+        acc.max(measure_line_width_with_props(font, l, font_px, axes, props) + extra)
+    });
+    (ceil_inline_px(raw_w), (lines.len() as f32) * lh)
 }
 
 #[cfg(test)]
