@@ -172,6 +172,10 @@ fn attach_element_proto_methods(vm: &mut Vm, proto: Handle) -> EcmaResult<()> {
             crate::js::dom_extras::element_computed_style_map,
         ),
         ("animate", crate::js::focus_forms::element_animate),
+        (
+            "getAnimations",
+            crate::js::focus_forms::element_get_animations,
+        ),
     ];
     for &(name, func) in methods {
         define_stateless_method(vm, proto, name, func)?;
