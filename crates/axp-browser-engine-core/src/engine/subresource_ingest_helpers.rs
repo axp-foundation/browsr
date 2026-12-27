@@ -401,6 +401,28 @@ pub(super) fn seed_pending_stylesheet_urls(
     }
 }
 
+/// Record resolved URLs of pending `<img>` and CSS image hints on `frame`.
+pub(super) fn seed_pending_image_urls(
+    frame: &mut FrameState,
+    hints: &[axp_browser_ipc::WireSubresourceHint],
+) {
+    for hint in hints {
+        if hint.kind != axp_browser_ipc::WireSubresourceKind::Image {
+            continue;
+        }
+        let raw = hint.raw_url.trim();
+        if raw.is_empty()
+            || raw
+                .get(..5)
+                .is_some_and(|p| p.eq_ignore_ascii_case("data:"))
+        {
+            continue;
+        }
+        let resolved = resolve_url_against_base(&frame.url, raw);
+        frame.pending_image_urls.insert(resolved);
+    }
+}
+
 /// Insert an external stylesheet `<style>` element immediately after the last matching
 /// `<link rel="stylesheet" href="...">` element so cascade order matches DOM document order.
 pub(super) fn insert_external_stylesheet_in_order(

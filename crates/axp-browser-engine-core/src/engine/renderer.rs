@@ -381,11 +381,13 @@ impl CoreRenderer {
             subresources.extend(drained);
         }
         super::subresource_ingest_helpers::seed_pending_stylesheet_urls(&mut frame, &subresources);
+        super::subresource_ingest_helpers::seed_pending_image_urls(&mut frame, &subresources);
         let overflow_sheets = frame.pending_tick_subresources.clone();
         super::subresource_ingest_helpers::seed_pending_stylesheet_urls(
             &mut frame,
             &overflow_sheets,
         );
+        super::subresource_ingest_helpers::seed_pending_image_urls(&mut frame, &overflow_sheets);
         let no_pending_scripts = frame.pending_script_urls.is_empty();
         self.frames.insert(frame_id, frame);
         self.last_active_frame_id = Some(frame_id);
@@ -494,8 +496,10 @@ impl CoreRenderer {
             prep.subresources.extend(drained);
         }
         super::subresource_ingest_helpers::seed_pending_stylesheet_urls(frame, &prep.subresources);
+        super::subresource_ingest_helpers::seed_pending_image_urls(frame, &prep.subresources);
         let overflow_sheets = frame.pending_tick_subresources.clone();
         super::subresource_ingest_helpers::seed_pending_stylesheet_urls(frame, &overflow_sheets);
+        super::subresource_ingest_helpers::seed_pending_image_urls(frame, &overflow_sheets);
         let no_pending_scripts = frame.pending_script_urls.is_empty();
         let (doc_epoch, frame_url) = (frame.document_epoch, frame.url.clone());
         self.last_active_frame_id = Some(frame_id);
@@ -766,6 +770,7 @@ fn build_initial_frame_state(
         images: None,
         pending_font_urls: std::collections::HashSet::new(),
         pending_stylesheet_urls: std::collections::HashSet::new(),
+        pending_image_urls: std::collections::HashSet::new(),
         font_wait_ticks: 0,
     }
 }
