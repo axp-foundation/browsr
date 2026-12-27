@@ -13,6 +13,7 @@ pub(super) enum PseudoEltKind {
     None,
     Invalid,
     Highlight(String),
+    Generated(&'static str),
     Other,
 }
 
@@ -44,9 +45,15 @@ pub(super) fn parse_pseudo_elt_arg(raw: &str) -> PseudoEltKind {
         if matches!(lower.as_str(), "first-line" | "first-letter" | "marker") {
             return PseudoEltKind::Highlight(format!("::{lower}"));
         }
+        if lower == "before" {
+            return PseudoEltKind::Generated("::before");
+        }
+        if lower == "after" {
+            return PseudoEltKind::Generated("::after");
+        }
         if matches!(
             lower.as_str(),
-            "before" | "after" | "placeholder" | "backdrop" | "file-selector-button" | "cue"
+            "placeholder" | "backdrop" | "file-selector-button" | "cue"
         ) {
             return PseudoEltKind::Other;
         }
@@ -62,8 +69,11 @@ pub(super) fn parse_pseudo_elt_arg(raw: &str) -> PseudoEltKind {
         if matches!(lower.as_str(), "first-line" | "first-letter") {
             return PseudoEltKind::Highlight(format!("::{lower}"));
         }
-        if matches!(lower.as_str(), "before" | "after") {
-            return PseudoEltKind::Other;
+        if lower == "before" {
+            return PseudoEltKind::Generated("::before");
+        }
+        if lower == "after" {
+            return PseudoEltKind::Generated("::after");
         }
         return PseudoEltKind::Invalid;
     }
@@ -143,7 +153,10 @@ fn strip_pseudo_suffix<'a>(selector: &'a str, pseudo: &str) -> Option<&'a str> {
         return Some(base.trim());
     }
     if let Some(single) = pseudo.strip_prefix(':')
-        && matches!(pseudo, "::first-line" | "::first-letter")
+        && matches!(
+            pseudo,
+            "::first-line" | "::first-letter" | "::before" | "::after"
+        )
         && let Some(base) = trimmed.strip_suffix(single)
         && !base.ends_with(':')
     {
@@ -342,6 +355,30 @@ mod tests {
             data.props.get("background-color").map(String::as_str),
             Some("rgb(0, 255, 0)")
         );
+    }
+
+    #[test]
+    fn parse_and_strip_before_after_single_and_double_colon() {
+        assert!(matches!(
+            parse_pseudo_elt_arg(":before"),
+            PseudoEltKind::Generated("::before")
+        ));
+        assert!(matches!(
+            parse_pseudo_elt_arg("::before"),
+            PseudoEltKind::Generated("::before")
+        ));
+        assert!(matches!(
+            parse_pseudo_elt_arg(":after"),
+            PseudoEltKind::Generated("::after")
+        ));
+        assert!(matches!(
+            parse_pseudo_elt_arg("::AFTER"),
+            PseudoEltKind::Generated("::after")
+        ));
+        assert_eq!(strip_pseudo_suffix("div:before", "::before"), Some("div"));
+        assert_eq!(strip_pseudo_suffix("div::before", "::before"), Some("div"));
+        assert_eq!(strip_pseudo_suffix("div:after", "::after"), Some("div"));
+        assert_eq!(strip_pseudo_suffix("div::after", "::after"), Some("div"));
     }
 
     #[test]

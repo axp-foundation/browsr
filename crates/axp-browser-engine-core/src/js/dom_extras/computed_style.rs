@@ -39,6 +39,7 @@ pub(super) struct ComputedStyleData {
 
 struct LiveComputedStyle {
     handle: Option<ElementHandle>,
+    pseudo: Option<&'static str>,
     snapshot_key: Option<StylesheetCacheKey>,
     snapshot_mutation_epoch: u64,
     data: ComputedStyleData,
@@ -112,7 +113,8 @@ pub(super) fn window_get_computed_style(
         }
         _ => PseudoEltKind::None,
     };
-    let (data, handle, snapshot_key, snapshot_mutation_epoch) = match (handle, pseudo_kind) {
+    let (data, handle, pseudo, snapshot_key, snapshot_mutation_epoch) = match (handle, pseudo_kind)
+    {
         (Some(h), PseudoEltKind::Highlight(pseudo)) => {
             let (mut d, k, m) = resolve_computed_style_snapshot(vm, &h);
             let adopted = active_adopted_css_for_doc(vm, h.doc_id);
@@ -121,7 +123,11 @@ pub(super) fn window_get_computed_style(
                     apply_highlight_pseudo_rules(&state.dom, h.slot, &pseudo, &adopted, &mut d);
                 }
             });
-            (d, None, Some(k), m)
+            (d, None, None, Some(k), m)
+        }
+        (Some(h), PseudoEltKind::Generated(pseudo)) => {
+            let (d, k, m) = resolve_generated_pseudo_snapshot(vm, &h, pseudo);
+            (d, Some(h), Some(pseudo), Some(k), m)
         }
         (_, PseudoEltKind::Invalid) | (None, _) => (
             ComputedStyleData {
@@ -130,16 +136,18 @@ pub(super) fn window_get_computed_style(
             },
             None,
             None,
+            None,
             0,
         ),
         (Some(h), PseudoEltKind::None | PseudoEltKind::Other) => {
             let (d, k, m) = resolve_computed_style_snapshot(vm, &h);
-            (d, Some(h), Some(k), m)
+            (d, Some(h), None, Some(k), m)
         }
     };
     let len = data.ordered_keys.len() as f64;
     let live = LiveComputedStyle {
         handle,
+        pseudo,
         snapshot_key,
         snapshot_mutation_epoch,
         data,
@@ -216,11 +224,16 @@ fn current_snapshot_state(vm: &Vm, handle: &ElementHandle) -> Option<(Stylesheet
 
 fn refresh_computed_style_if_stale(vm: &mut Vm, target: JsValue) {
     let actual = unwrap_computed_target(vm, target);
-    let Some((handle, prev_key, prev_epoch)) = get_this_data::<LiveComputedStyle>(vm, actual)
-        .and_then(|live| {
-            live.handle
-                .as_ref()
-                .map(|h| (h.clone(), live.snapshot_key, live.snapshot_mutation_epoch))
+    let Some((handle, pseudo, prev_key, prev_epoch)) =
+        get_this_data::<LiveComputedStyle>(vm, actual).and_then(|live| {
+            live.handle.as_ref().map(|h| {
+                (
+                    h.clone(),
+                    live.pseudo,
+                    live.snapshot_key,
+                    live.snapshot_mutation_epoch,
+                )
+            })
         })
     else {
         return;
@@ -231,7 +244,10 @@ fn refresh_computed_style_if_stale(vm: &mut Vm, target: JsValue) {
     if prev_key == Some(cur_key) && prev_epoch == cur_epoch {
         return;
     }
-    let (data, new_key, new_epoch) = resolve_computed_style_snapshot(vm, &handle);
+    let (data, new_key, new_epoch) = match pseudo {
+        Some(p) => resolve_generated_pseudo_snapshot(vm, &handle, p),
+        None => resolve_computed_style_snapshot(vm, &handle),
+    };
     if let Some(obj) = actual.as_handle()
         && let Some(live) = vm.host_data_mut::<LiveComputedStyle>(obj)
     {
@@ -475,6 +491,45 @@ pub(super) fn resolve_computed_style_data(
     handle: &ElementHandle,
 ) -> ComputedStyleData {
     resolve_computed_style_snapshot(vm, handle).0
+}
+
+fn resolve_generated_pseudo_snapshot(
+    vm: &mut Vm,
+    handle: &ElementHandle,
+    pseudo: &'static str,
+) -> (ComputedStyleData, StylesheetCacheKey, u64) {
+    let pseudo_data = crate::js::doc_layout_cache::compute_doc_layout_and_styles(
+        vm,
+        handle.doc_id,
+        |dom, _, styles| {
+            dom.get_checked(handle.slot, handle.generation)?;
+            let ps = match pseudo {
+                "::before" => styles.pseudo_before(handle.slot),
+                "::after" => styles.pseudo_after(handle.slot),
+                _ => None,
+            }?;
+            Some(serialize_for_node(ps, None))
+        },
+    )
+    .ok()
+    .flatten();
+    if let Some(data) = pseudo_data
+        && let Some((key, epoch)) = current_snapshot_state(vm, handle)
+    {
+        return (data, key, epoch);
+    }
+    let (mut d, k, m) = resolve_computed_style_snapshot(vm, handle);
+    let adopted = active_adopted_css_for_doc(vm, handle.doc_id);
+    let _ = with_doc_dom(vm, handle.doc_id, |state| {
+        if state
+            .dom
+            .get_checked(handle.slot, handle.generation)
+            .is_some()
+        {
+            apply_highlight_pseudo_rules(&state.dom, handle.slot, pseudo, &adopted, &mut d);
+        }
+    });
+    (d, k, m)
 }
 
 fn resolve_computed_style_snapshot(
@@ -1010,5 +1065,29 @@ mod tests {
             realm.format_value(out),
             "10px,8px,15px|10px,8px,15px|10px,8px,15px|10px,8px,15px|10px,8px,15px"
         );
+    }
+
+    #[test]
+    fn get_computed_style_reads_before_and_after_pseudo_elements() {
+        let html = r#"<!doctype html><html><head><style>
+            #target:before { content: "x"; padding-left: 100px; }
+            #target::after { content: "y"; padding-left: 50px; }
+        </style></head><body><div id="target"></div></body></html>"#;
+        let (mut realm, _state) = setup_realm(html);
+        let out = realm
+            .eval(
+                r#"
+                var el = document.getElementById("target");
+                [
+                    window.getComputedStyle(el, ":before").paddingLeft,
+                    window.getComputedStyle(el, "::before").paddingLeft,
+                    window.getComputedStyle(el, ":after").paddingLeft,
+                    window.getComputedStyle(el, "::after").paddingLeft,
+                    window.getComputedStyle(el).paddingLeft,
+                ].join("|");
+                "#,
+            )
+            .unwrap();
+        assert_eq!(realm.format_value(out), "100px|100px|50px|50px|0px");
     }
 }
