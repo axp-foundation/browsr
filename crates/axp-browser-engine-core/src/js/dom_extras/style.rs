@@ -520,13 +520,11 @@ pub(crate) fn set_style_prop(vm: &Vm, handle: &ElementHandle, name: &str, value:
         key.eq_ignore_ascii_case("filter") || key.eq_ignore_ascii_case("backdrop-filter");
     let valid = if new_val.is_empty() {
         is_supported_property(key) || is_valid_custom_property_name(key)
-    } else if is_inline_color_prop(key) && crate::css::canonicalize_inline_color(new_val).is_some()
-    {
-        true
-    } else if is_filter_prop && crate::css::canonicalize_filter_value(new_val).is_some() {
-        true
-    } else if key.eq_ignore_ascii_case("display")
-        && crate::css::normalize_display_value(new_val).is_some()
+    } else if (is_inline_color_prop(key)
+        && crate::css::canonicalize_inline_color(new_val).is_some())
+        || (is_filter_prop && crate::css::canonicalize_filter_value(new_val).is_some())
+        || (key.eq_ignore_ascii_case("display")
+            && crate::css::normalize_display_value(new_val).is_some())
     {
         true
     } else {

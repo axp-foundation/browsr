@@ -95,7 +95,9 @@ fn parse_option(item: &str, allow_gradients: bool) -> Option<ImageSetOption> {
             rest = after;
             continue;
         }
-        let end = rest.find(|c: char| c.is_ascii_whitespace() || c == '(').unwrap_or(rest.len());
+        let end = rest
+            .find(|c: char| c.is_ascii_whitespace() || c == '(')
+            .unwrap_or(rest.len());
         let tok = &rest[..end];
         if resolution.is_some() || !is_valid_resolution_literal(tok) {
             return None;
@@ -187,9 +189,10 @@ fn canonicalize_res_calc(inner: &str) -> Option<String> {
     let has_res_unit = lower.contains("dppx")
         || lower.contains("dpi")
         || lower.contains("dpcm")
-        || expr.as_bytes().windows(2).any(|w| {
-            (w[0].is_ascii_digit() || w[0] == b'.') && w[1].eq_ignore_ascii_case(&b'x')
-        });
+        || expr
+            .as_bytes()
+            .windows(2)
+            .any(|w| (w[0].is_ascii_digit() || w[0] == b'.') && w[1].eq_ignore_ascii_case(&b'x'));
     if !has_res_unit {
         return None;
     }
@@ -197,7 +200,8 @@ fn canonicalize_res_calc(inner: &str) -> Option<String> {
         return Some(format!("calc({expr})"));
     }
     let dppx = eval_res_expr(expr)?;
-    dppx.is_finite().then(|| format!("calc({}dppx)", fmt_res(dppx)))
+    dppx.is_finite()
+        .then(|| format!("calc({}dppx)", fmt_res(dppx)))
 }
 
 fn eval_res_expr(expr: &str) -> Option<f64> {
@@ -207,9 +211,20 @@ fn eval_res_expr(expr: &str) -> Option<f64> {
 
 fn eval_res_node(s: &str) -> Option<(f64, bool)> {
     let s = s.trim();
-    if let Some(inner) = strip_prefix_fn(s, "sign").and_then(|(a, r)| r.trim().is_empty().then_some(a)) {
+    if let Some(inner) =
+        strip_prefix_fn(s, "sign").and_then(|(a, r)| r.trim().is_empty().then_some(a))
+    {
         let px = eval_len_px(inner)?;
-        return Some((if px > 0.0 { 1.0 } else if px < 0.0 { -1.0 } else { 0.0 }, false));
+        return Some((
+            if px > 0.0 {
+                1.0
+            } else if px < 0.0 {
+                -1.0
+            } else {
+                0.0
+            },
+            false,
+        ));
     }
     if let Some((i, op)) = find_res_op(s, b"+-") {
         let (lv, lr) = eval_res_node(&s[..i])?;
@@ -223,7 +238,9 @@ fn eval_res_node(s: &str) -> Option<(f64, bool)> {
         let (lv, lr) = eval_res_node(&s[..i])?;
         let (rv, rr) = eval_res_node(&s[i + 1..])?;
         return if op == b'*' {
-            if lr && rr { return None; }
+            if lr && rr {
+                return None;
+            }
             Some((lv * rv, lr || rr))
         } else if !rr && rv != 0.0 {
             Some((lv / rv, lr))
@@ -239,7 +256,10 @@ fn eval_res_node(s: &str) -> Option<(f64, bool)> {
         return Some((-v, r));
     }
     let lower = s.to_ascii_lowercase();
-    if let Some(n) = lower.strip_suffix("dppx").or_else(|| lower.strip_suffix('x')) {
+    if let Some(n) = lower
+        .strip_suffix("dppx")
+        .or_else(|| lower.strip_suffix('x'))
+    {
         return Some((n.trim().parse::<f64>().ok()?, true));
     }
     if let Some(n) = lower.strip_suffix("dpi") {
@@ -279,7 +299,9 @@ fn find_res_op(src: &str, ops: &[u8]) -> Option<(usize, u8)> {
 
 fn strip_prefix_fn<'a>(src: &'a str, name: &str) -> Option<(&'a str, &'a str)> {
     if src.len() <= name.len()
-        || !src.get(..name.len()).is_some_and(|h| h.eq_ignore_ascii_case(name))
+        || !src
+            .get(..name.len())
+            .is_some_and(|h| h.eq_ignore_ascii_case(name))
         || src.as_bytes().get(name.len()) != Some(&b'(')
     {
         return None;
@@ -426,7 +448,11 @@ mod tests {
             "image-set(url(a.png) calc(3 * 4))",
             "image-set(url(a.png) calc(2x - 1))",
         ] {
-            assert_eq!(canonicalize_image_set(bad, true), None, "should reject {bad}");
+            assert_eq!(
+                canonicalize_image_set(bad, true),
+                None,
+                "should reject {bad}"
+            );
         }
         assert_eq!(
             canonicalize_image_set("image-set(linear-gradient(black, white) 1x)", false),

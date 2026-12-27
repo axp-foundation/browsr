@@ -29,13 +29,7 @@ pub const PROPERTY_TABLE_WAVE5: &[PropertyMeta] = &[
     prop("app-region", false, "none", false, K::Wave4),
     prop("baseline-shift", false, "0px", false, K::Wave4),
     prop("border-block", false, "none", true, K::Wave4),
-    prop(
-        "border-block-color",
-        false,
-        "currentcolor",
-        true,
-        K::Wave4,
-    ),
+    prop("border-block-color", false, "currentcolor", true, K::Wave4),
     prop("border-block-end", false, "none", true, K::Wave4),
     prop(
         "border-block-end-color",
@@ -59,13 +53,7 @@ pub const PROPERTY_TABLE_WAVE5: &[PropertyMeta] = &[
     prop("border-block-style", false, "none", true, K::Wave4),
     prop("border-block-width", false, "medium", true, K::Wave4),
     prop("border-inline", false, "none", true, K::Wave4),
-    prop(
-        "border-inline-color",
-        false,
-        "currentcolor",
-        true,
-        K::Wave4,
-    ),
+    prop("border-inline-color", false, "currentcolor", true, K::Wave4),
     prop("border-inline-end", false, "none", true, K::Wave4),
     prop(
         "border-inline-end-color",
@@ -110,13 +98,7 @@ pub const PROPERTY_TABLE_WAVE5: &[PropertyMeta] = &[
     prop("column-rule-inset", false, "0px", true, K::Wave4),
     prop("column-rule-inset-cap", false, "0px", true, K::Wave4),
     prop("column-rule-inset-cap-end", false, "0px", false, K::Wave4),
-    prop(
-        "column-rule-inset-cap-start",
-        false,
-        "0px",
-        false,
-        K::Wave4,
-    ),
+    prop("column-rule-inset-cap-start", false, "0px", false, K::Wave4),
     prop("column-rule-inset-end", false, "0px", false, K::Wave4),
     prop("column-rule-inset-junction", false, "0px", true, K::Wave4),
     prop(
@@ -142,7 +124,13 @@ pub const PROPERTY_TABLE_WAVE5: &[PropertyMeta] = &[
         K::Wave4,
     ),
     prop("column-wrap", false, "nowrap", false, K::Wave4),
-    prop("contain-intrinsic-block-size", false, "none", false, K::Wave4),
+    prop(
+        "contain-intrinsic-block-size",
+        false,
+        "none",
+        false,
+        K::Wave4,
+    ),
     prop("contain-intrinsic-height", false, "none", false, K::Wave4),
     prop(
         "contain-intrinsic-inline-size",
@@ -219,7 +207,13 @@ pub const PROPERTY_TABLE_WAVE5: &[PropertyMeta] = &[
     prop("position-try", false, "none", true, K::Wave4),
     prop("position-try-fallbacks", false, "none", false, K::Wave4),
     prop("position-try-order", false, "normal", false, K::Wave4),
-    prop("position-visibility", false, "anchors-visible", false, K::Wave4),
+    prop(
+        "position-visibility",
+        false,
+        "anchors-visible",
+        false,
+        K::Wave4,
+    ),
     prop("print-color-adjust", true, "economy", false, K::Wave4),
     prop("r", false, "0px", false, K::Wave4),
     prop("reading-flow", false, "normal", false, K::Wave4),
@@ -326,7 +320,13 @@ pub const PROPERTY_TABLE_WAVE5: &[PropertyMeta] = &[
         false,
         K::Wave4,
     ),
-    prop("timeline-trigger-active-range", false, "auto", true, K::Wave4),
+    prop(
+        "timeline-trigger-active-range",
+        false,
+        "auto",
+        true,
+        K::Wave4,
+    ),
     prop(
         "timeline-trigger-active-range-end",
         false,
@@ -456,8 +456,7 @@ enum PalettePct {
 fn parse_palette_pct(tok: &str) -> Option<PalettePct> {
     let t = tok.trim();
     if t.len() > 5
-        && t.get(..5)
-            .is_some_and(|p| p.eq_ignore_ascii_case("calc("))
+        && t.get(..5).is_some_and(|p| p.eq_ignore_ascii_case("calc("))
         && t.ends_with(')')
     {
         return Some(PalettePct::Calc(t.to_owned()));

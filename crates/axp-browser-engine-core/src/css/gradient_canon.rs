@@ -32,7 +32,12 @@ pub fn canonicalize_gradient(value: &str) -> Option<String> {
     let first = args.first()?.trim();
     let (spec, raw_interp, stop_args) = match parse_prelude(kind, first) {
         Some((s, interp)) => (s, interp, &args[1..]),
-        None => (String::new(), None, &args[..]),
+        None => {
+            if has_interpolation_keyword(first) {
+                return None;
+            }
+            (String::new(), None, &args[..])
+        }
     };
     if stop_args.is_empty() {
         return None;
@@ -54,6 +59,12 @@ pub fn canonicalize_gradient(value: &str) -> Option<String> {
         (false, Some(m)) => format!("{spec} in {m}, {stops}"),
     };
     Some(format!("{name}({body})"))
+}
+
+fn has_interpolation_keyword(prelude: &str) -> bool {
+    split_top_level_whitespace(prelude)
+        .iter()
+        .any(|tok| tok.eq_ignore_ascii_case("in"))
 }
 
 /// Canonicalize a CSS Images 4 gradient to its computed-value serialization (resolving color stops
@@ -90,7 +101,12 @@ pub(super) fn canonicalize_computed_gradient(
     let first = args.first()?.trim();
     let (spec, raw_interp, stop_args) = match parse_computed_prelude(kind, first, fs) {
         Some((s, interp)) => (s, interp, &args[1..]),
-        None => (String::new(), None, &args[..]),
+        None => {
+            if has_interpolation_keyword(first) {
+                return None;
+            }
+            (String::new(), None, &args[..])
+        }
     };
     if stop_args.is_empty() {
         return None;
@@ -352,8 +368,8 @@ fn normalize_linear_spec(spec: &str) -> Option<String> {
         return Some(String::new());
     }
     let lower = s.to_ascii_lowercase();
-    if lower.starts_with("to ") {
-        let toks = split_top_level_whitespace(&lower[3..]);
+    if let Some(rest) = lower.strip_prefix("to ") {
+        let toks = split_top_level_whitespace(rest);
         let valid = !toks.is_empty()
             && toks.len() <= 2
             && toks
@@ -499,7 +515,10 @@ fn is_angle_token(tok: &str) -> bool {
 
 fn is_len_pct_token(tok: &str) -> bool {
     let l = tok.to_ascii_lowercase();
-    for unit in ["px", "em", "rem", "%", "vw", "vh", "vmin", "vmax", "ch", "ex", "pt", "cm", "mm", "in", "pc"] {
+    for unit in [
+        "px", "em", "rem", "%", "vw", "vh", "vmin", "vmax", "ch", "ex", "pt", "cm", "mm", "in",
+        "pc",
+    ] {
         if let Some(n) = l.strip_suffix(unit) {
             return n.trim().parse::<f64>().is_ok_and(f64::is_finite);
         }
@@ -551,7 +570,10 @@ mod tests {
             Some("linear-gradient(30deg in xyz-d65, red, blue)")
         );
         assert_eq!(
-            canonicalize_gradient("linear-gradient(in oklch shorter hue to right bottom, red, 50%, blue)").as_deref(),
+            canonicalize_gradient(
+                "linear-gradient(in oklch shorter hue to right bottom, red, 50%, blue)"
+            )
+            .as_deref(),
             Some("linear-gradient(to right bottom in oklch, red, 50%, blue)")
         );
         assert_eq!(
@@ -563,11 +585,13 @@ mod tests {
             Some("radial-gradient(at right center, red, blue)")
         );
         assert_eq!(
-            canonicalize_gradient("conic-gradient(in hsl longer hue from 30deg, red, blue)").as_deref(),
+            canonicalize_gradient("conic-gradient(in hsl longer hue from 30deg, red, blue)")
+                .as_deref(),
             Some("conic-gradient(from 30deg in hsl longer hue, red, blue)")
         );
         assert_eq!(
-            canonicalize_gradient("conic-gradient(in srgb at left 10px top 50em, red, blue)").as_deref(),
+            canonicalize_gradient("conic-gradient(in srgb at left 10px top 50em, red, blue)")
+                .as_deref(),
             Some("conic-gradient(at left 10px top 50em, red, blue)")
         );
         assert_eq!(

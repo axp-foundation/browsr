@@ -9,14 +9,12 @@ use super::background_props_parse::parse_background_position;
 use super::border_format::{format_box_shadows, format_color_css, parse_box_shadows_css};
 use super::border_props::BoxShadow;
 use super::color::parse_color_with_current;
-pub(super) use super::keyframes_interp_ext::{
-    format_transform_ops, format_transform_origin_css,
-};
 use super::keyframes_interp_ext::{
     add_lengths, compose_transform, compose_transform_origin, fmt_length_clean, fmt_num_clean,
     is_color_prop, try_interp_box_shadow, try_interp_color, try_interp_filter, try_interp_length,
     try_interp_number, try_interp_position, try_interp_transform, try_interp_transform_origin,
 };
+pub(super) use super::keyframes_interp_ext::{format_transform_ops, format_transform_origin_css};
 use super::transform_props::{TransformOp, parse_transform_origin};
 use super::types::{Color, Length};
 use super::units::{LengthContext, parse_length_percentage, parse_number};
@@ -184,7 +182,10 @@ fn identity_op(op: TransformOp) -> Option<TransformOp> {
     })
 }
 
-fn pad_transform_pairs(from: &[TransformOp], to: &[TransformOp]) -> Option<Vec<(TransformOp, TransformOp)>> {
+fn pad_transform_pairs(
+    from: &[TransformOp],
+    to: &[TransformOp],
+) -> Option<Vec<(TransformOp, TransformOp)>> {
     let n = from.len().max(to.len());
     let mut pairs = Vec::with_capacity(n);
     for i in 0..n {
@@ -199,7 +200,13 @@ fn pad_transform_pairs(from: &[TransformOp], to: &[TransformOp]) -> Option<Vec<(
 }
 
 fn lerp_perspective(d1: f64, d2: f64, tf: f64) -> TransformOp {
-    let inv = |d: f64| if d.is_finite() && d > 0.0 { -1.0 / d } else { 0.0 };
+    let inv = |d: f64| {
+        if d.is_finite() && d > 0.0 {
+            -1.0 / d
+        } else {
+            0.0
+        }
+    };
     let p = lerp_f64(inv(d1), inv(d2), tf);
     TransformOp::Perspective(if p < -1e-12 { -1.0 / p } else { f64::INFINITY })
 }
@@ -278,7 +285,13 @@ fn lerp_list<T: Clone>(
         let Some(m) = merge(&a, &b, t) else {
             return if t < 0.5 { from.to_vec() } else { to.to_vec() };
         };
-        out.push(if t == 0.0 { a } else if t == 1.0 { b } else { m });
+        out.push(if t == 0.0 {
+            a
+        } else if t == 1.0 {
+            b
+        } else {
+            m
+        });
     }
     out
 }
@@ -334,7 +347,12 @@ pub(super) fn filter_identity(f: &CssFilter) -> CssFilter {
             offset_x: 0.0,
             offset_y: 0.0,
             blur: 0.0,
-            color: Color { r: 0, g: 0, b: 0, a: 0 },
+            color: Color {
+                r: 0,
+                g: 0,
+                b: 0,
+                a: 0,
+            },
         }),
         _ => f.clone(),
     }
@@ -615,8 +633,7 @@ pub fn interpolate_css_value(prop: &str, from: &str, to: &str, t: f32) -> String
         return if t < 0.0 { f } else { b }.to_owned();
     }
     let p = prop.trim().to_ascii_lowercase();
-    if (t == 0.0 || t == 1.0)
-        && !matches!(p.as_str(), "box-shadow" | "filter" | "backdrop-filter")
+    if (t == 0.0 || t == 1.0) && !matches!(p.as_str(), "box-shadow" | "filter" | "backdrop-filter")
     {
         let raw = if t == 0.0 { f } else { b };
         return try_canonical_endpoint(&p, raw).unwrap_or_else(|| raw.to_owned());
@@ -864,16 +881,16 @@ mod tests {
             "rgb(70, 70, 70) 7px 14px 21px 28px"
         );
         assert_eq!(
-            interpolate_css_value(
-                "transform",
-                "perspective(400px)",
-                "perspective(500px)",
-                0.0
-            ),
+            interpolate_css_value("transform", "perspective(400px)", "perspective(500px)", 0.0),
             "matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, -0.0025, 0, 0, 0, 1)"
         );
         assert_eq!(
-            interpolate_css_value("transform", "scaleZ(2)", "scaleZ(2) perspective(500px)", 0.5),
+            interpolate_css_value(
+                "transform",
+                "scaleZ(2)",
+                "scaleZ(2) perspective(500px)",
+                0.5
+            ),
             "matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 2, -0.001, 0, 0, 0, 1)"
         );
         assert_eq!(

@@ -48,6 +48,7 @@ mod rule_index;
 mod selector;
 mod selector_match;
 mod selectors_ext;
+mod selectors_validity;
 mod shorthand_expand;
 mod single_style;
 mod style_eq;
@@ -103,8 +104,6 @@ pub use color_spaces::{
     lch_to_srgb_u8, mix_colors, oklab_to_srgb_u8, oklch_to_srgb_u8, parse_color_ext_with_context,
     srgb_to_hwb, srgb_to_lab, srgb_to_oklab,
 };
-pub use gradient_canon::canonicalize_gradient;
-pub use image_set::canonicalize_image_set;
 pub use counters::{
     CounterScope, evaluate_content, evaluate_content_with_quotes, format_counter_value,
 };
@@ -112,7 +111,8 @@ pub use custom_props::CustomPropScope;
 pub use display_parse::{blockify_display_str, normalize_display_value};
 pub(crate) use filter_canon::canonicalize_filter_value;
 pub use flex_grid::format_grid_auto_tracks;
-pub(crate) use shorthand_expand::{expand_background_shorthand, expand_flex_shorthand};
+pub use gradient_canon::canonicalize_gradient;
+pub use image_set::canonicalize_image_set;
 pub use incremental::recompute_styles_incremental;
 pub(crate) use incremental::recompute_styles_incremental_with_extra;
 pub use keyframes::{AnimationFillMode, AnimationSpec};
@@ -141,6 +141,7 @@ pub(crate) use selector::{
     selector_list_matches_with_scope,
 };
 pub use selectors_ext::{AnPlusB, NthExpr, parse_an_plus_b, parse_lang_ranges};
+pub(crate) use shorthand_expand::{expand_background_shorthand, expand_flex_shorthand};
 pub use single_style::{CompiledStylesheet, compute_single_element_style};
 pub use style_map::StyleMap;
 #[cfg(test)]

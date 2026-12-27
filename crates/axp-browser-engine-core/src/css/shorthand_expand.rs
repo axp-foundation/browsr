@@ -376,12 +376,14 @@ mod tests {
 
     #[test]
     fn expands_background_shorthand_cases() {
-        let out = expand_background_shorthand(
-            r#"purple url("https://example.com/") repeat-x top left"#,
-        )
-        .expect("background expands");
+        let out =
+            expand_background_shorthand(r#"purple url("https://example.com/") repeat-x top left"#)
+                .expect("background expands");
         let get = |k: &str| out.iter().find(|(p, _)| *p == k).map(|(_, v)| v.as_str());
-        assert_eq!(get("background-image"), Some(r#"url("https://example.com/")"#));
+        assert_eq!(
+            get("background-image"),
+            Some(r#"url("https://example.com/")"#)
+        );
         assert_eq!(get("background-position"), Some("left top"));
         assert_eq!(get("background-size"), Some("auto"));
         assert_eq!(get("background-repeat"), Some("repeat-x"));

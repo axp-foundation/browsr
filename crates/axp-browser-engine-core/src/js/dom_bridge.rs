@@ -510,8 +510,16 @@ impl DomBridgeState {
             if child.opaque_origin {
                 return "null".to_owned();
             }
-            if child.url.get(..5).is_some_and(|p| p.eq_ignore_ascii_case("blob:")) {
-                let base = child.inherited_origin_url.as_deref().filter(|u| !u.is_empty()).or(self.base_url.as_deref());
+            if child
+                .url
+                .get(..5)
+                .is_some_and(|p| p.eq_ignore_ascii_case("blob:"))
+            {
+                let base = child
+                    .inherited_origin_url
+                    .as_deref()
+                    .filter(|u| !u.is_empty())
+                    .or(self.base_url.as_deref());
                 return super::dom_bridge_doc::origin_from_url_str(base);
             }
         }

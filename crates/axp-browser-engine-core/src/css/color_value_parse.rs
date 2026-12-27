@@ -2,7 +2,10 @@
 
 use super::color_convert::{convert_with_powerless, interp_hue};
 use super::color_spaces::{ColorParseContext, HueInterpolation};
-use super::color_value::{ColorSpace, ComputedColor};
+use super::color_value::{
+    ColorSpace, ComputedColor, parse_angle_f64, space_scales, space_var_names, split_slash,
+    split_top_ws, strip_fn,
+};
 
 const MAX_DEPTH: usize = 8;
 
@@ -46,7 +49,11 @@ fn parse_rgb_lossless(inner: &str, font_size_px: f64) -> Option<ComputedColor> {
     let trimmed = inner.trim();
     let (ch, a_tok, has_comma) = split_lossless_color_args(trimmed)?;
     if has_comma {
-        if ch.iter().chain(&a_tok).any(|t| t.eq_ignore_ascii_case("none")) {
+        if ch
+            .iter()
+            .chain(&a_tok)
+            .any(|t| t.eq_ignore_ascii_case("none"))
+        {
             return None;
         }
         let pct_count = ch.iter().filter(|t| t.ends_with('%')).count();
@@ -54,9 +61,12 @@ fn parse_rgb_lossless(inner: &str, font_size_px: f64) -> Option<ComputedColor> {
             return None;
         }
     }
-    let r = parse_chan(ch[0], 255.0, font_size_px, false)?.map(|v| sanitize_nan(v).clamp(0.0, 255.0) / 255.0);
-    let g = parse_chan(ch[1], 255.0, font_size_px, false)?.map(|v| sanitize_nan(v).clamp(0.0, 255.0) / 255.0);
-    let b = parse_chan(ch[2], 255.0, font_size_px, false)?.map(|v| sanitize_nan(v).clamp(0.0, 255.0) / 255.0);
+    let r = parse_chan(ch[0], 255.0, font_size_px, false)?
+        .map(|v| sanitize_nan(v).clamp(0.0, 255.0) / 255.0);
+    let g = parse_chan(ch[1], 255.0, font_size_px, false)?
+        .map(|v| sanitize_nan(v).clamp(0.0, 255.0) / 255.0);
+    let b = parse_chan(ch[2], 255.0, font_size_px, false)?
+        .map(|v| sanitize_nan(v).clamp(0.0, 255.0) / 255.0);
     let alpha = parse_opt_alpha(a_tok, font_size_px)?;
     let has_none = [r, g, b, alpha].iter().any(Option::is_none);
     Some(ComputedColor {
@@ -71,15 +81,20 @@ fn parse_hsl_lossless(inner: &str, font_size_px: f64) -> Option<ComputedColor> {
     let trimmed = inner.trim();
     let (ch, a_tok, has_comma) = split_lossless_color_args(trimmed)?;
     if has_comma
-        && (ch.iter().chain(&a_tok).any(|t| t.eq_ignore_ascii_case("none"))
+        && (ch
+            .iter()
+            .chain(&a_tok)
+            .any(|t| t.eq_ignore_ascii_case("none"))
             || !ch[1].ends_with('%')
             || !ch[2].ends_with('%'))
     {
         return None;
     }
     let h = parse_chan(ch[0], 360.0, font_size_px, true)?.map(normalize_hue);
-    let s = parse_chan(ch[1], 100.0, font_size_px, false)?.map(|v| sanitize_nan(v).clamp(0.0, 100.0));
-    let l = parse_chan(ch[2], 100.0, font_size_px, false)?.map(|v| sanitize_nan(v).clamp(0.0, 100.0));
+    let s =
+        parse_chan(ch[1], 100.0, font_size_px, false)?.map(|v| sanitize_nan(v).clamp(0.0, 100.0));
+    let l =
+        parse_chan(ch[2], 100.0, font_size_px, false)?.map(|v| sanitize_nan(v).clamp(0.0, 100.0));
     let alpha = parse_opt_alpha(a_tok, font_size_px)?;
     let has_none = [h, s, l, alpha].iter().any(Option::is_none);
     Some(ComputedColor {
@@ -100,7 +115,11 @@ fn parse_hwb_lossless(inner: &str, font_size_px: f64) -> Option<ComputedColor> {
     let w = parse_chan(parts[1], 100.0, font_size_px, false)?.map(sanitize_nan);
     let b = parse_chan(parts[2], 100.0, font_size_px, false)?.map(sanitize_nan);
     let alpha = parse_opt_alpha(a_tok, font_size_px)?;
-    Some(maybe_collapse_cylindrical(ColorSpace::Hwb, [h, w, b], alpha))
+    Some(maybe_collapse_cylindrical(
+        ColorSpace::Hwb,
+        [h, w, b],
+        alpha,
+    ))
 }
 
 fn split_lossless_color_args(trimmed: &str) -> Option<([&str; 3], Option<&str>, bool)> {
@@ -158,7 +177,11 @@ fn parse_lab_fn(inner: &str, ok: bool, font_size_px: f64) -> Option<ComputedColo
     let b = parse_chan(parts[2], ab_scale, font_size_px, false)?;
     let alpha = parse_opt_alpha(a_tok, font_size_px)?;
     Some(ComputedColor {
-        space: if ok { ColorSpace::Oklab } else { ColorSpace::Lab },
+        space: if ok {
+            ColorSpace::Oklab
+        } else {
+            ColorSpace::Lab
+        },
         channels: [l, a, b],
         alpha,
         legacy_srgb: false,
@@ -179,7 +202,11 @@ fn parse_lch_fn(inner: &str, ok: bool, font_size_px: f64) -> Option<ComputedColo
     let h = parse_chan(parts[2], 360.0, font_size_px, true)?.map(normalize_hue);
     let alpha = parse_opt_alpha(a_tok, font_size_px)?;
     Some(ComputedColor {
-        space: if ok { ColorSpace::Oklch } else { ColorSpace::Lch },
+        space: if ok {
+            ColorSpace::Oklch
+        } else {
+            ColorSpace::Lch
+        },
         channels: [l, c, h],
         alpha,
         legacy_srgb: false,
@@ -203,7 +230,12 @@ fn parse_relative_color(
         let origin = parse_computed_color_depth(toks[0], ctx, font_size_px, depth + 1)?;
         let space = ColorSpace::parse_color_fn_space(toks[1])?;
         let (ov, _) = convert_with_powerless(origin, space);
-        let vars = [("r", ov[0]), ("g", ov[1]), ("b", ov[2]), ("alpha", origin.alpha)];
+        let vars = [
+            ("r", ov[0]),
+            ("g", ov[1]),
+            ("b", ov[2]),
+            ("alpha", origin.alpha),
+        ];
         let c = [2, 3, 4].map(|i| eval_rel_chan(toks[i], &vars, 1.0, font_size_px, false));
         let alpha = eval_opt_rel_alpha(a_tok, &vars, origin.alpha, font_size_px)?;
         return Some(ComputedColor {
@@ -237,9 +269,21 @@ fn parse_relative_color(
     ];
     let scales = space_scales(target);
     let mut out = [
-        eval_rel_chan(toks[1], &vars, scales[0], font_size_px, matches!(target, ColorSpace::Hsl | ColorSpace::Hwb))?,
+        eval_rel_chan(
+            toks[1],
+            &vars,
+            scales[0],
+            font_size_px,
+            matches!(target, ColorSpace::Hsl | ColorSpace::Hwb),
+        )?,
         eval_rel_chan(toks[2], &vars, scales[1], font_size_px, false)?,
-        eval_rel_chan(toks[3], &vars, scales[2], font_size_px, matches!(target, ColorSpace::Lch | ColorSpace::Oklch))?,
+        eval_rel_chan(
+            toks[3],
+            &vars,
+            scales[2],
+            font_size_px,
+            matches!(target, ColorSpace::Lch | ColorSpace::Oklch),
+        )?,
     ];
     for (i, is_p) in powerless.into_iter().enumerate() {
         if is_p && toks[i + 1].eq_ignore_ascii_case(names[i]) {
@@ -315,8 +359,7 @@ fn parse_color_mix_lossless(
             match (v1[i], v2[i]) {
                 (None, None) => None,
                 (a, b) => Some(
-                    (a.or(b).unwrap_or(0.0) * a1 * w1 + b.or(a).unwrap_or(0.0) * a2 * w2)
-                        / mixed_a,
+                    (a.or(b).unwrap_or(0.0) * a1 * w1 + b.or(a).unwrap_or(0.0) * a2 * w2) / mixed_a,
                 ),
             }
         }
@@ -385,12 +428,21 @@ fn parse_mix_arg(
             .filter(|v| v.is_finite() && (0.0..=100.0).contains(v))
     };
     match toks.as_slice() {
-        [only] => Some((parse_computed_color_depth(only, ctx, font_size_px, depth)?, None)),
+        [only] => Some((
+            parse_computed_color_depth(only, ctx, font_size_px, depth)?,
+            None,
+        )),
         [a, b] => {
             if let Some(p) = pct(b) {
-                Some((parse_computed_color_depth(a, ctx, font_size_px, depth)?, Some(p)))
+                Some((
+                    parse_computed_color_depth(a, ctx, font_size_px, depth)?,
+                    Some(p),
+                ))
             } else if let Some(p) = pct(a) {
-                Some((parse_computed_color_depth(b, ctx, font_size_px, depth)?, Some(p)))
+                Some((
+                    parse_computed_color_depth(b, ctx, font_size_px, depth)?,
+                    Some(p),
+                ))
             } else {
                 None
             }
@@ -414,9 +466,9 @@ fn normalize_hue(h: f64) -> f64 {
 fn parse_opt_alpha(tok: Option<&str>, font_size_px: f64) -> Option<Option<f64>> {
     match tok {
         None => Some(Some(1.0)),
-        Some(t) => Some(
-            parse_chan(t, 1.0, font_size_px, false)?.map(|v| sanitize_nan(v).clamp(0.0, 1.0)),
-        ),
+        Some(t) => {
+            Some(parse_chan(t, 1.0, font_size_px, false)?.map(|v| sanitize_nan(v).clamp(0.0, 1.0)))
+        }
     }
 }
 
@@ -507,7 +559,12 @@ pub(super) fn format_deferred_hsl(value: &str) -> Option<String> {
     let (_, rest) = trimmed.split_once('(')?;
     let inner = rest.strip_suffix(')')?;
     let (ch, a_tok, has_comma) = split_lossless_color_args(inner.trim())?;
-    if has_comma && ch.iter().chain(&a_tok).any(|t| t.eq_ignore_ascii_case("none")) {
+    if has_comma
+        && ch
+            .iter()
+            .chain(&a_tok)
+            .any(|t| t.eq_ignore_ascii_case("none"))
+    {
         return None;
     }
     let h = ch[0].trim();
@@ -537,7 +594,10 @@ fn fmt_deferred_hsl_comp(tok: &str, clamp_neg_to_zero: bool) -> String {
         if (v - v.round()).abs() < 1e-9 && v.abs() < 1e12 {
             return format!("{}", v.round() as i64);
         }
-        return format!("{v:.6}").trim_end_matches('0').trim_end_matches('.').to_owned();
+        return format!("{v:.6}")
+            .trim_end_matches('0')
+            .trim_end_matches('.')
+            .to_owned();
     }
     t.to_owned()
 }
@@ -561,7 +621,10 @@ fn fmt_deferred_alpha(tok: &str) -> String {
         if (v - v.round()).abs() < 1e-9 {
             return format!("{}", v.round() as i64);
         }
-        return format!("{v:.6}").trim_end_matches('0').trim_end_matches('.').to_owned();
+        return format!("{v:.6}")
+            .trim_end_matches('0')
+            .trim_end_matches('.')
+            .to_owned();
     }
     t.to_owned()
 }
@@ -576,7 +639,13 @@ fn eval_color_calc(
     let s = expr.trim();
     if let Some(inner) = strip_fn(s, "sign(") {
         let v = eval_color_calc(inner, 1.0, font_size_px, false, vars)?;
-        return Some(if v > 0.0 { 1.0 } else if v < 0.0 { -1.0 } else { 0.0 });
+        return Some(if v > 0.0 {
+            1.0
+        } else if v < 0.0 {
+            -1.0
+        } else {
+            0.0
+        });
     }
     if let Some(inner) = strip_fn(s, "abs(") {
         return eval_color_calc(inner, scale, font_size_px, is_hue, vars).map(f64::abs);
@@ -672,90 +741,4 @@ fn find_split_op(src: &str, ops: &[u8]) -> Option<(usize, u8)> {
         }
     }
     None
-}
-
-fn parse_angle_f64(tok: &str) -> Option<f64> {
-    let l = tok.trim().to_ascii_lowercase();
-    let (num, mul) = if let Some(v) = l.strip_suffix("deg") {
-        (v, 1.0)
-    } else if let Some(v) = l.strip_suffix("turn") {
-        (v, 360.0)
-    } else if let Some(v) = l.strip_suffix("rad") {
-        (v, 180.0 / std::f64::consts::PI)
-    } else if let Some(v) = l.strip_suffix("grad") {
-        (v, 0.9)
-    } else {
-        return None;
-    };
-    let v = num.trim().parse::<f64>().ok()? * mul;
-    v.is_finite().then_some(v)
-}
-
-fn strip_fn<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
-    if s.len() > prefix.len()
-        && s.get(..prefix.len())
-            .is_some_and(|p| p.eq_ignore_ascii_case(prefix))
-    {
-        s.get(prefix.len()..)?.strip_suffix(')')
-    } else {
-        None
-    }
-}
-
-fn split_slash(s: &str) -> (&str, Option<&str>) {
-    let mut depth = 0usize;
-    for (i, ch) in s.char_indices() {
-        match ch {
-            '(' => depth += 1,
-            ')' => depth = depth.saturating_sub(1),
-            '/' if depth == 0 => return (s[..i].trim(), Some(s[i + 1..].trim())),
-            _ => {}
-        }
-    }
-    (s.trim(), None)
-}
-
-fn split_top_ws(s: &str) -> Vec<&str> {
-    let mut out = Vec::new();
-    let (mut depth, mut start) = (0usize, 0usize);
-    for (i, ch) in s.char_indices() {
-        match ch {
-            '(' => depth += 1,
-            ')' => depth = depth.saturating_sub(1),
-            c if depth == 0 && c.is_ascii_whitespace() => {
-                let p = s[start..i].trim();
-                if !p.is_empty() {
-                    out.push(p);
-                }
-                start = i + c.len_utf8();
-            }
-            _ => {}
-        }
-    }
-    let tail = s[start..].trim();
-    if !tail.is_empty() {
-        out.push(tail);
-    }
-    out
-}
-
-fn space_var_names(space: ColorSpace) -> [&'static str; 3] {
-    match space {
-        ColorSpace::Hsl => ["h", "s", "l"],
-        ColorSpace::Hwb => ["h", "w", "b"],
-        ColorSpace::Lab | ColorSpace::Oklab => ["l", "a", "b"],
-        ColorSpace::Lch | ColorSpace::Oklch => ["l", "c", "h"],
-        _ => ["r", "g", "b"],
-    }
-}
-
-fn space_scales(space: ColorSpace) -> [f64; 3] {
-    match space {
-        ColorSpace::Hsl | ColorSpace::Hwb => [360.0, 100.0, 100.0],
-        ColorSpace::Lab => [100.0, 125.0, 125.0],
-        ColorSpace::Oklab => [1.0, 0.4, 0.4],
-        ColorSpace::Lch => [100.0, 150.0, 360.0],
-        ColorSpace::Oklch => [1.0, 0.4, 360.0],
-        _ => [1.0, 1.0, 1.0],
-    }
 }

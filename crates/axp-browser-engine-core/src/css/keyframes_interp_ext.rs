@@ -158,16 +158,12 @@ fn try_interp_matrix_ops(ops0: &[TransformOp], ops1: &[TransformOp], t: f64) -> 
         ([O::Matrix3d(a)], [O::Matrix3d(b)]) => {
             Some(format_matrix3d(interpolate_matrix_3d(*a, *b, t)))
         }
-        ([], [O::Matrix3d(b)]) => Some(format_matrix3d(interpolate_matrix_3d(
-            IDENTITY_MAT4,
-            *b,
-            t,
-        ))),
-        ([O::Matrix3d(a)], []) => Some(format_matrix3d(interpolate_matrix_3d(
-            *a,
-            IDENTITY_MAT4,
-            t,
-        ))),
+        ([], [O::Matrix3d(b)]) => {
+            Some(format_matrix3d(interpolate_matrix_3d(IDENTITY_MAT4, *b, t)))
+        }
+        ([O::Matrix3d(a)], []) => {
+            Some(format_matrix3d(interpolate_matrix_3d(*a, IDENTITY_MAT4, t)))
+        }
         _ => None,
     }
 }
@@ -264,7 +260,13 @@ fn accumulate_op(a: TransformOp, b: TransformOp) -> Option<TransformOp> {
         (O::SkewX(x1), O::SkewX(x2)) => O::SkewX(x1 + x2),
         (O::SkewY(y1), O::SkewY(y2)) => O::SkewY(y1 + y2),
         (O::Perspective(d1), O::Perspective(d2)) => {
-            let inv = |d: f64| if d.is_finite() && d > 0.0 { -1.0 / d } else { 0.0 };
+            let inv = |d: f64| {
+                if d.is_finite() && d > 0.0 {
+                    -1.0 / d
+                } else {
+                    0.0
+                }
+            };
             let p = inv(d1) + inv(d2);
             O::Perspective(if p < -1e-12 { -1.0 / p } else { f64::INFINITY })
         }
@@ -304,7 +306,9 @@ fn format_single_op(op: TransformOp) -> String {
         O::TranslateX(x) => format!("translateX({})", l(x)),
         O::TranslateY(y) => format!("translateY({})", l(y)),
         O::TranslateZ(z) => format!("translateZ({}px)", fmt_num_clean(z)),
-        O::Translate3d(x, y, z) => format!("translate3d({}, {}, {}px)", l(x), l(y), fmt_num_clean(z)),
+        O::Translate3d(x, y, z) => {
+            format!("translate3d({}, {}, {}px)", l(x), l(y), fmt_num_clean(z))
+        }
         O::Scale(x, y) => format!("scale({}, {})", f(x), f(y)),
         O::ScaleX(x) => format!("scaleX({})", f(x)),
         O::ScaleY(y) => format!("scaleY({})", f(y)),
@@ -405,7 +409,10 @@ fn interpolate_matrix_2d(a: [f64; 6], b: [f64; 6], t: f64) -> [f64; 6] {
             lerp(d0.translate[0], d1.translate[0]),
             lerp(d0.translate[1], d1.translate[1]),
         ],
-        scale: [lerp(d0.scale[0], d1.scale[0]), lerp(d0.scale[1], d1.scale[1])],
+        scale: [
+            lerp(d0.scale[0], d1.scale[0]),
+            lerp(d0.scale[1], d1.scale[1]),
+        ],
         angle: lerp(d0.angle, ang1),
         skew_x: lerp(d0.skew_x, d1.skew_x),
     })
@@ -420,7 +427,10 @@ fn accumulate_matrix_2d(a: [f64; 6], b: [f64; 6]) -> [f64; 6] {
             d0.translate[0] + d1.translate[0],
             d0.translate[1] + d1.translate[1],
         ],
-        scale: [d0.scale[0] + d1.scale[0] - 1.0, d0.scale[1] + d1.scale[1] - 1.0],
+        scale: [
+            d0.scale[0] + d1.scale[0] - 1.0,
+            d0.scale[1] + d1.scale[1] - 1.0,
+        ],
         angle: d0.angle + d1.angle,
         skew_x: d0.skew_x + d1.skew_x,
     })
@@ -452,7 +462,11 @@ fn scale3(v: [f64; 3], k: f64) -> [f64; 3] {
     [v[0] * k, v[1] * k, v[2] * k]
 }
 fn combine3(a: [f64; 3], b: [f64; 3], ka: f64, kb: f64) -> [f64; 3] {
-    [a[0] * ka + b[0] * kb, a[1] * ka + b[1] * kb, a[2] * ka + b[2] * kb]
+    [
+        a[0] * ka + b[0] * kb,
+        a[1] * ka + b[1] * kb,
+        a[2] * ka + b[2] * kb,
+    ]
 }
 
 fn decompose_3d(raw: [f64; 16]) -> Option<Decomp3d> {
@@ -469,7 +483,10 @@ fn decompose_3d(raw: [f64; 16]) -> Option<Decomp3d> {
         let inv_t = mat4_transpose(mat4_inverse(pm)?);
         let rhs = [m[3], m[7], m[11], m[15]];
         std::array::from_fn(|r| {
-            inv_t[r] * rhs[0] + inv_t[4 + r] * rhs[1] + inv_t[8 + r] * rhs[2] + inv_t[12 + r] * rhs[3]
+            inv_t[r] * rhs[0]
+                + inv_t[4 + r] * rhs[1]
+                + inv_t[8 + r] * rhs[2]
+                + inv_t[12 + r] * rhs[3]
         })
     } else {
         [0.0, 0.0, 0.0, 1.0]
@@ -655,7 +672,10 @@ fn accumulate_matrix_3d(a: [f64; 16], b: [f64; 16]) -> [f64; 16] {
 fn mat4_mul(a: [f64; 16], b: [f64; 16]) -> [f64; 16] {
     std::array::from_fn(|i| {
         let (col, row) = (i / 4, i % 4);
-        a[row] * b[col * 4] + a[4 + row] * b[col * 4 + 1] + a[8 + row] * b[col * 4 + 2] + a[12 + row] * b[col * 4 + 3]
+        a[row] * b[col * 4]
+            + a[4 + row] * b[col * 4 + 1]
+            + a[8 + row] * b[col * 4 + 2]
+            + a[12 + row] * b[col * 4 + 3]
     })
 }
 fn mat4_transpose(m: [f64; 16]) -> [f64; 16] {
@@ -685,8 +705,7 @@ fn minor3(m: [f64; 16], skip_r: usize, skip_c: usize) -> f64 {
             k += 1;
         }
     }
-    sub[0] * (sub[4] * sub[8] - sub[5] * sub[7])
-        - sub[3] * (sub[1] * sub[8] - sub[2] * sub[7])
+    sub[0] * (sub[4] * sub[8] - sub[5] * sub[7]) - sub[3] * (sub[1] * sub[8] - sub[2] * sub[7])
         + sub[6] * (sub[1] * sub[5] - sub[2] * sub[4])
 }
 

@@ -173,19 +173,32 @@ fn pick_side(
 }
 
 /// Map a flow-relative longhand to its physical name in horizontal writing mode.
+#[cfg(test)]
 pub(super) fn physical_name(property: &str, rtl: bool) -> &str {
     physical_name_for_mode(property, WritingMode::HorizontalTb, rtl)
 }
 
 /// Map a flow-relative longhand to its physical name for `writing_mode` and `rtl`.
-pub(super) fn physical_name_for_mode(
-    property: &str,
-    writing_mode: WritingMode,
-    rtl: bool,
-) -> &str {
+pub(super) fn physical_name_for_mode(property: &str, writing_mode: WritingMode, rtl: bool) -> &str {
     let vertical = writing_mode.is_vertical();
     let (bs, be, is, ie) = logical_sides(writing_mode, rtl);
+    if let Some(mapped) = physical_axis_prop(property, vertical) {
+        return mapped;
+    }
+    if let Some(mapped) = physical_box_side(property, bs, be, is, ie) {
+        return mapped;
+    }
     match property {
+        "border-start-start-radius" => corner_radius_name(bs, is),
+        "border-start-end-radius" => corner_radius_name(bs, ie),
+        "border-end-start-radius" => corner_radius_name(be, is),
+        "border-end-end-radius" => corner_radius_name(be, ie),
+        _ => property,
+    }
+}
+
+fn physical_axis_prop(property: &str, vertical: bool) -> Option<&'static str> {
+    Some(match property {
         "inline-size" => {
             if vertical {
                 "height"
@@ -228,154 +241,6 @@ pub(super) fn physical_name_for_mode(
                 "max-height"
             }
         }
-        "inset-block-start" => pick_side(bs, "top", "right", "bottom", "left"),
-        "inset-block-end" => pick_side(be, "top", "right", "bottom", "left"),
-        "inset-inline-start" => pick_side(is, "top", "right", "bottom", "left"),
-        "inset-inline-end" => pick_side(ie, "top", "right", "bottom", "left"),
-        "margin-block-start" => pick_side(
-            bs,
-            "margin-top",
-            "margin-right",
-            "margin-bottom",
-            "margin-left",
-        ),
-        "margin-block-end" => pick_side(
-            be,
-            "margin-top",
-            "margin-right",
-            "margin-bottom",
-            "margin-left",
-        ),
-        "margin-inline-start" => pick_side(
-            is,
-            "margin-top",
-            "margin-right",
-            "margin-bottom",
-            "margin-left",
-        ),
-        "margin-inline-end" => pick_side(
-            ie,
-            "margin-top",
-            "margin-right",
-            "margin-bottom",
-            "margin-left",
-        ),
-        "padding-block-start" => pick_side(
-            bs,
-            "padding-top",
-            "padding-right",
-            "padding-bottom",
-            "padding-left",
-        ),
-        "padding-block-end" => pick_side(
-            be,
-            "padding-top",
-            "padding-right",
-            "padding-bottom",
-            "padding-left",
-        ),
-        "padding-inline-start" => pick_side(
-            is,
-            "padding-top",
-            "padding-right",
-            "padding-bottom",
-            "padding-left",
-        ),
-        "padding-inline-end" => pick_side(
-            ie,
-            "padding-top",
-            "padding-right",
-            "padding-bottom",
-            "padding-left",
-        ),
-        "border-block-start-width" => pick_side(
-            bs,
-            "border-top-width",
-            "border-right-width",
-            "border-bottom-width",
-            "border-left-width",
-        ),
-        "border-block-end-width" => pick_side(
-            be,
-            "border-top-width",
-            "border-right-width",
-            "border-bottom-width",
-            "border-left-width",
-        ),
-        "border-inline-start-width" => pick_side(
-            is,
-            "border-top-width",
-            "border-right-width",
-            "border-bottom-width",
-            "border-left-width",
-        ),
-        "border-inline-end-width" => pick_side(
-            ie,
-            "border-top-width",
-            "border-right-width",
-            "border-bottom-width",
-            "border-left-width",
-        ),
-        "border-block-start-style" => pick_side(
-            bs,
-            "border-top-style",
-            "border-right-style",
-            "border-bottom-style",
-            "border-left-style",
-        ),
-        "border-block-end-style" => pick_side(
-            be,
-            "border-top-style",
-            "border-right-style",
-            "border-bottom-style",
-            "border-left-style",
-        ),
-        "border-inline-start-style" => pick_side(
-            is,
-            "border-top-style",
-            "border-right-style",
-            "border-bottom-style",
-            "border-left-style",
-        ),
-        "border-inline-end-style" => pick_side(
-            ie,
-            "border-top-style",
-            "border-right-style",
-            "border-bottom-style",
-            "border-left-style",
-        ),
-        "border-block-start-color" => pick_side(
-            bs,
-            "border-top-color",
-            "border-right-color",
-            "border-bottom-color",
-            "border-left-color",
-        ),
-        "border-block-end-color" => pick_side(
-            be,
-            "border-top-color",
-            "border-right-color",
-            "border-bottom-color",
-            "border-left-color",
-        ),
-        "border-inline-start-color" => pick_side(
-            is,
-            "border-top-color",
-            "border-right-color",
-            "border-bottom-color",
-            "border-left-color",
-        ),
-        "border-inline-end-color" => pick_side(
-            ie,
-            "border-top-color",
-            "border-right-color",
-            "border-bottom-color",
-            "border-left-color",
-        ),
-        "border-start-start-radius" => corner_radius_name(bs, is),
-        "border-start-end-radius" => corner_radius_name(bs, ie),
-        "border-end-start-radius" => corner_radius_name(be, is),
-        "border-end-end-radius" => corner_radius_name(be, ie),
         "overflow-inline" => {
             if vertical {
                 "overflow-y"
@@ -390,8 +255,89 @@ pub(super) fn physical_name_for_mode(
                 "overflow-y"
             }
         }
-        _ => property,
+        _ => return None,
+    })
+}
+
+fn pick_logical_side(
+    suffix: &str,
+    bs: PhysicalSide,
+    be: PhysicalSide,
+    is: PhysicalSide,
+    ie: PhysicalSide,
+) -> Option<PhysicalSide> {
+    Some(match suffix {
+        "block-start" => bs,
+        "block-end" => be,
+        "inline-start" => is,
+        "inline-end" => ie,
+        _ => return None,
+    })
+}
+
+fn physical_box_side(
+    property: &str,
+    bs: PhysicalSide,
+    be: PhysicalSide,
+    is: PhysicalSide,
+    ie: PhysicalSide,
+) -> Option<&'static str> {
+    if let Some(suffix) = property.strip_prefix("inset-") {
+        let side = pick_logical_side(suffix, bs, be, is, ie)?;
+        return Some(pick_side(side, "top", "right", "bottom", "left"));
     }
+    if let Some(suffix) = property.strip_prefix("margin-") {
+        let side = pick_logical_side(suffix, bs, be, is, ie)?;
+        return Some(pick_side(
+            side,
+            "margin-top",
+            "margin-right",
+            "margin-bottom",
+            "margin-left",
+        ));
+    }
+    if let Some(suffix) = property.strip_prefix("padding-") {
+        let side = pick_logical_side(suffix, bs, be, is, ie)?;
+        return Some(pick_side(
+            side,
+            "padding-top",
+            "padding-right",
+            "padding-bottom",
+            "padding-left",
+        ));
+    }
+    let rest = property.strip_prefix("border-")?;
+    if let Some(suffix) = rest.strip_suffix("-width") {
+        let side = pick_logical_side(suffix, bs, be, is, ie)?;
+        return Some(pick_side(
+            side,
+            "border-top-width",
+            "border-right-width",
+            "border-bottom-width",
+            "border-left-width",
+        ));
+    }
+    if let Some(suffix) = rest.strip_suffix("-style") {
+        let side = pick_logical_side(suffix, bs, be, is, ie)?;
+        return Some(pick_side(
+            side,
+            "border-top-style",
+            "border-right-style",
+            "border-bottom-style",
+            "border-left-style",
+        ));
+    }
+    if let Some(suffix) = rest.strip_suffix("-color") {
+        let side = pick_logical_side(suffix, bs, be, is, ie)?;
+        return Some(pick_side(
+            side,
+            "border-top-color",
+            "border-right-color",
+            "border-bottom-color",
+            "border-left-color",
+        ));
+    }
+    None
 }
 
 /// Longhands of a shorthand that this module expands, or `None` for any other property.
@@ -672,11 +618,7 @@ mod tests {
             "width"
         );
         assert_eq!(
-            physical_name_for_mode(
-                "border-start-start-radius",
-                WritingMode::VerticalRl,
-                false
-            ),
+            physical_name_for_mode("border-start-start-radius", WritingMode::VerticalRl, false),
             "border-top-right-radius"
         );
     }

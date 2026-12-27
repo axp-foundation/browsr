@@ -160,15 +160,10 @@ fn display_enum_from_canonical(norm: &str) -> super::types::Display {
         "grid" | "inline-grid" | "run-in grid" => Display::Grid,
         "table-row" => Display::TableRow,
         "table-cell" => Display::TableCell,
-        "table"
-        | "inline-table"
-        | "run-in table"
-        | "table-row-group"
-        | "table-header-group"
-        | "table-footer-group"
-        | "table-column-group"
-        | "table-column"
-        | "table-caption" => Display::Table,
+        "table" | "inline-table" | "run-in table" | "table-row-group" | "table-header-group"
+        | "table-footer-group" | "table-column-group" | "table-column" | "table-caption" => {
+            Display::Table
+        }
         "inline"
         | "inline-block"
         | "inline list-item"

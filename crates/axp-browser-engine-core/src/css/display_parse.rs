@@ -1,7 +1,7 @@
 //! CSS Display Level 3 multi-keyword parsing, canonical serialization, and blockification.
 
-use super::types::Position;
 use super::presentation::Float;
+use super::types::Position;
 
 /// Canonicalize a CSS Display 3 `display` value into its computed serialization.
 ///
@@ -148,8 +148,8 @@ fn set_once<T>(slot: &mut Option<T>, val: T) -> Option<()> {
 #[must_use]
 pub fn blockify_display_str(display: &str, position: Position, float: Float) -> &'static str {
     let norm = normalize_display_value(display).unwrap_or("block");
-    let force_block = matches!(position, Position::Absolute | Position::Fixed)
-        || !matches!(float, Float::None);
+    let force_block =
+        matches!(position, Position::Absolute | Position::Fixed) || !matches!(float, Float::None);
     if !force_block {
         return norm;
     }
@@ -204,7 +204,10 @@ mod tests {
         );
         assert_eq!(normalize_display_value("inline ruby"), Some("ruby"));
         assert_eq!(normalize_display_value("block ruby"), Some("block ruby"));
-        assert_eq!(normalize_display_value("block list-item"), Some("list-item"));
+        assert_eq!(
+            normalize_display_value("block list-item"),
+            Some("list-item")
+        );
         assert_eq!(
             normalize_display_value("list-item flow-root"),
             Some("flow-root list-item")

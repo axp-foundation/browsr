@@ -329,3 +329,158 @@ pub(super) fn set_font_face_width_decl(decls: &str, value: &str) -> Option<Strin
     }
     Some(parts.join("; "))
 }
+
+pub(super) fn serialize_font_feature_settings(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.eq_ignore_ascii_case("normal") {
+        return Some("normal".to_owned());
+    }
+    let mut out = Vec::new();
+    for part in trimmed.split(',') {
+        let seg = part.trim();
+        let first = seg.as_bytes().first().copied()?;
+        if first != b'"' && first != b'\'' {
+            return None;
+        }
+        let close = seg[1..].find(first as char)? + 1;
+        let tag = &seg[1..close];
+        if tag.len() != 4 || !tag.bytes().all(|b| (0x20..=0x7e).contains(&b)) {
+            return None;
+        }
+        let rest = seg[close + 1..].trim();
+        if rest.is_empty() || rest.eq_ignore_ascii_case("on") {
+            out.push(format!("\"{tag}\""));
+        } else if rest.eq_ignore_ascii_case("off") {
+            out.push(format!("\"{tag}\" 0"));
+        } else if let Ok(n) = rest.parse::<u32>() {
+            out.push(if n == 1 {
+                format!("\"{tag}\"")
+            } else {
+                format!("\"{tag}\" {n}")
+            });
+        } else {
+            return None;
+        }
+    }
+    (!out.is_empty()).then(|| out.join(", "))
+}
+
+fn rule_at(
+    vm: &mut ecmar::Vm,
+    sheet: ecmar::Handle,
+    idx: usize,
+    missing: ecmar::JsValue,
+) -> ecmar::EcmaResult<ecmar::JsValue> {
+    let text = vm
+        .host_data::<super::cssom_sheet::CssStyleSheetData>(sheet)
+        .and_then(|d| d.rules.get(idx).cloned());
+    match text {
+        Some(t) => super::cssom_rules::build_css_rule_obj(vm, sheet, idx, &t)
+            .map(ecmar::JsValue::from_handle),
+        None => Ok(missing),
+    }
+}
+
+/// Build a live `CSSRuleList` proxy backed by `sheet`.
+pub(super) fn build_css_rule_list_proxy(
+    vm: &mut ecmar::Vm,
+    sheet: ecmar::Handle,
+) -> ecmar::EcmaResult<ecmar::Handle> {
+    use super::cssom_rules::{SheetRefData, read_ref_data, wrap_proxy};
+    use super::cssom_sheet::CssStyleSheetData;
+    use crate::js::ecmar_rt::{
+        alloc_array, arg, define_method, define_symbol_iterator, install_host_data_object, js_null,
+        js_undef,
+    };
+    use crate::js::idl_core_ctors::core_iface_proto;
+
+    let proto = core_iface_proto(vm, "CSSRuleList").or_else(|| vm.object_proto());
+    let data = SheetRefData {
+        sheet,
+        rule_idx: None,
+        kf_idx: None,
+        nested_idx: None,
+        is_font_face: false,
+    };
+    let target = install_host_data_object(vm, proto, data)?;
+    define_method(
+        vm,
+        target,
+        "item",
+        Box::new(|vm, this, args| {
+            let Some(d) = read_ref_data(vm, this) else {
+                return Ok(js_null());
+            };
+            let n = vm.to_number(arg(args, 0));
+            if !n.is_finite() || n < 0.0 {
+                return Ok(js_null());
+            }
+            rule_at(vm, d.sheet, n.trunc() as usize, js_null())
+        }),
+    )?;
+    define_symbol_iterator(
+        vm,
+        target,
+        Box::new(|vm, this, _args| {
+            let Some(d) = read_ref_data(vm, this) else {
+                return Ok(js_undef());
+            };
+            let len = vm
+                .host_data::<CssStyleSheetData>(d.sheet)
+                .map_or(0, |s| s.rules.len());
+            let mut vals = Vec::with_capacity(len);
+            for i in 0..len {
+                vals.push(rule_at(vm, d.sheet, i, js_undef())?);
+            }
+            let arr = alloc_array(vm, vals)?;
+            if let Ok(iter_fn) = vm.get_property(ecmar::JsValue::from_handle(arr), "values") {
+                return vm.call_value(iter_fn, ecmar::JsValue::from_handle(arr), &[]);
+            }
+            Ok(ecmar::JsValue::from_handle(arr))
+        }),
+    )?;
+    wrap_proxy(vm, target, rule_list_proxy_get, None)
+}
+
+fn rule_list_proxy_get(
+    vm: &mut ecmar::Vm,
+    _this: ecmar::JsValue,
+    args: &[ecmar::JsValue],
+) -> ecmar::EcmaResult<ecmar::JsValue> {
+    use super::cssom_rules::read_ref_data;
+    use super::cssom_sheet::CssStyleSheetData;
+    use crate::js::ecmar_rt::{
+        arg, arg_str, get_prop, get_property_with_receiver, js_num, js_undef,
+    };
+
+    let target = arg(args, 0);
+    let Some(tobj) = target.as_handle() else {
+        return Ok(js_undef());
+    };
+    if let Some(h) = arg(args, 1).as_handle()
+        && h.kind() == ecmar::HeapKind::Symbol
+        && let Some(sym) = vm.heap.symbol(h)
+    {
+        let receiver = args.get(2).copied().unwrap_or(target);
+        return get_property_with_receiver(
+            vm,
+            tobj,
+            &format!("\u{0001}__sym_{}", sym.id),
+            receiver,
+        );
+    }
+    let Some(d) = read_ref_data(vm, target) else {
+        return Ok(js_undef());
+    };
+    let prop = arg_str(vm, args, 1);
+    if prop == "length" {
+        let len = vm
+            .host_data::<CssStyleSheetData>(d.sheet)
+            .map_or(0, |s| s.rules.len());
+        return Ok(js_num(len as f64));
+    }
+    if let Some(idx) = parse_array_index(&prop) {
+        return rule_at(vm, d.sheet, idx, js_undef());
+    }
+    get_prop(vm, tobj, &prop)
+}

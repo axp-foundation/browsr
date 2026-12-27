@@ -126,7 +126,7 @@ pub(super) fn parse_number_or_percentage(value: &str, ctx: &LengthContext) -> Op
             let name = name.to_string();
             match parse_math_function(&mut parser, &name, ctx, 0)? {
                 MathValue::Number(n) => (n, false),
-                MathValue::Linear { px, pct } if px == 0.0 => (pct, true),
+                MathValue::Linear { px: 0.0, pct } => (pct, true),
                 MathValue::Linear { .. } => return None,
             }
         }

@@ -391,9 +391,7 @@ pub fn parse_scope_prelude(prelude: &str) -> Option<ScopeRule> {
     let root_sel = strip_outer_parens(root_raw).unwrap_or(root_raw).trim();
     let root = parse_selector_list_strict(root_sel).ok()?;
     let (limit, limit_raw) = if let Some(raw) = to_parts.get(1) {
-        let limit_sel = strip_outer_parens(raw.trim())
-            .unwrap_or(raw.trim())
-            .trim();
+        let limit_sel = strip_outer_parens(raw.trim()).unwrap_or(raw.trim()).trim();
         let parsed = if limit_sel.contains(":scope") {
             None
         } else {

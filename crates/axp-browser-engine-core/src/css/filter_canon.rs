@@ -108,7 +108,9 @@ fn canon_single_filter(name: &str, inner: &str) -> Option<String> {
 
 fn canon_non_neg_length(tok: &str) -> Option<String> {
     let l = tok.trim().to_ascii_lowercase();
-    for unit in ["px", "em", "rem", "vw", "vh", "vmin", "vmax", "pt", "pc", "cm", "mm", "in", "ch", "ex"] {
+    for unit in [
+        "px", "em", "rem", "vw", "vh", "vmin", "vmax", "pt", "pc", "cm", "mm", "in", "ch", "ex",
+    ] {
         if let Some(num) = l.strip_suffix(unit) {
             let n = num.trim().parse::<f64>().ok()?;
             if !n.is_finite() || n < 0.0 {
@@ -190,7 +192,9 @@ fn canon_drop_shadow(inner: &str) -> Option<String> {
 
 fn canon_signed_length(tok: &str) -> Option<String> {
     let l = tok.trim().to_ascii_lowercase();
-    for unit in ["px", "em", "rem", "vw", "vh", "vmin", "vmax", "pt", "pc", "cm", "mm", "in", "ch", "ex"] {
+    for unit in [
+        "px", "em", "rem", "vw", "vh", "vmin", "vmax", "pt", "pc", "cm", "mm", "in", "ch", "ex",
+    ] {
         if let Some(num) = l.strip_suffix(unit) {
             let n = num.trim().parse::<f64>().ok()?;
             if !n.is_finite() {

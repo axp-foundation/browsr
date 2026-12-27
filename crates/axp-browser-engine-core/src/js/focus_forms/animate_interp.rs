@@ -518,7 +518,8 @@ pub(super) fn resolve_keyframe_keywords(
     for kf in keyframes.iter() {
         for (prop, val) in &kf.styles {
             let key = val.trim().to_ascii_lowercase();
-            if needs_keyword_resolution(&key) && !pending.iter().any(|(p, v)| p == prop && v == &key)
+            if needs_keyword_resolution(&key)
+                && !pending.iter().any(|(p, v)| p == prop && v == &key)
             {
                 pending.push((prop.clone(), key));
             }

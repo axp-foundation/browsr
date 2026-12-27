@@ -191,10 +191,7 @@ fn parse_array_index(prop: &str) -> Option<usize> {
     prop.parse::<usize>().ok()
 }
 
-fn current_snapshot_state(
-    vm: &Vm,
-    handle: &ElementHandle,
-) -> Option<(StylesheetCacheKey, u64)> {
+fn current_snapshot_state(vm: &Vm, handle: &ElementHandle) -> Option<(StylesheetCacheKey, u64)> {
     let env = current_media_env(vm);
     let adopted = active_adopted_css_for_doc(vm, handle.doc_id);
     let adopted_hash = hash_adopted_styles(&adopted);
@@ -434,7 +431,11 @@ fn lookup_computed_prop(vm: &Vm, target: JsValue, raw_name: &str) -> String {
             None => kebab,
         }
     };
-    live.data.props.get(key.as_ref()).cloned().unwrap_or_default()
+    live.data
+        .props
+        .get(key.as_ref())
+        .cloned()
+        .unwrap_or_default()
 }
 
 fn hash_adopted_styles(adopted: &[String]) -> u64 {

@@ -351,7 +351,10 @@ pub(super) fn apply_animation_declaration(
     prop: &str,
     raw: &str,
 ) -> bool {
-    let first = split_top_level_commas(raw).into_iter().next().unwrap_or(raw);
+    let first = split_top_level_commas(raw)
+        .into_iter()
+        .next()
+        .unwrap_or(raw);
     match prop {
         "animation" => style.animation = parse_animation_shorthand(raw).map(Box::new),
         "animation-name" => {

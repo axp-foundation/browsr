@@ -16,10 +16,10 @@ use super::inline_flow::{
     layout_inline_group_with_floats, should_group_inline_run,
 };
 use super::layout_arena::{LayoutArena, LayoutNodeCtx};
+pub(super) use super::taffy_extract::{build_child_ctx, resolve_stacking};
 use super::taffy_measure::measure_node;
 use super::taffy_style::{
-    FontRefCache, establishes_containing_block, is_collapsed_select, is_open_dialog_slot,
-    is_sensitive_slot, translate_style,
+    FontRefCache, is_collapsed_select, is_open_dialog_slot, is_sensitive_slot, translate_style,
 };
 use super::tree::{BoxPaintEffects, HitLayer, LayoutBox, LayoutTree, Rect, Viewport};
 
@@ -515,28 +515,77 @@ impl<'a, 'f> Bridge<'a, 'f> {
             self.extract_table_node(node_id, sid, box_idx, x0, y0, style, ctx, font_cache);
             return;
         }
+        self.extract_children(node_id, style, box_idx, x, y, child_ctx, font_cache);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn extract_children(
+        &mut self,
+        node_id: NodeId,
+        style: &ComputedStyle,
+        box_idx: usize,
+        x: f32,
+        y: f32,
+        child_ctx: ExtractCtx,
+        font_cache: &RefCell<FontRefCache<'f>>,
+    ) {
         let is_mc = super::multicol::is_multicol_container(style);
         let child_ids: Vec<NodeId> = self.arena.children(node_id).to_vec();
-        let child_slots: Vec<Option<u32>> = child_ids.iter().map(|&cid| match self.arena.ctx(cid) {
-            LayoutNodeCtx::Slot(s) => Some(s),
-            LayoutNodeCtx::InlineGroup(_) => None,
-        }).collect();
-        let use_floats = !is_mc && super::float_layout::has_float_or_clear(style, self.styles, child_slots.iter().copied().flatten());
+        let child_slots: Vec<Option<u32>> = child_ids
+            .iter()
+            .map(|&cid| match self.arena.ctx(cid) {
+                LayoutNodeCtx::Slot(s) => Some(s),
+                LayoutNodeCtx::InlineGroup(_) => None,
+            })
+            .collect();
+        let use_floats = !is_mc
+            && super::float_layout::has_float_or_clear(
+                style,
+                self.styles,
+                child_slots.iter().copied().flatten(),
+            );
         let mut records = (is_mc || use_floats).then(|| Vec::with_capacity(child_ids.len()));
         for (child_id, slot_opt) in child_ids.into_iter().zip(child_slots) {
             let start_idx = self.boxes.len();
             self.extract_node(child_id, child_ctx, font_cache);
-            if let Some(recs) = &mut records && let Some(slot_idx) = slot_opt {
-                let (end_idx, is_out_of_flow) = (self.boxes.len(), self.arena.is_out_of_flow(child_id));
-                recs.push(super::float_layout::FloatChildRecord { start_idx, end_idx, slot_idx, is_out_of_flow });
+            if let Some(recs) = &mut records
+                && let Some(slot_idx) = slot_opt
+            {
+                let (end_idx, is_out_of_flow) =
+                    (self.boxes.len(), self.arena.is_out_of_flow(child_id));
+                recs.push(super::float_layout::FloatChildRecord {
+                    start_idx,
+                    end_idx,
+                    slot_idx,
+                    is_out_of_flow,
+                });
             }
         }
         if let Some(recs) = records {
             let (cw, ch) = (child_ctx.container_w, child_ctx.container_h);
             if is_mc {
-                super::multicol::reflow_multicol_children(style, box_idx, x, y, cw, ch, self.styles, &recs, &mut self.boxes);
+                super::multicol::reflow_multicol_children(
+                    style,
+                    box_idx,
+                    x,
+                    y,
+                    cw,
+                    ch,
+                    self.styles,
+                    &recs,
+                    &mut self.boxes,
+                );
             } else {
-                super::float_layout::reflow_float_children(style, box_idx, x, y, cw, self.styles, &recs, &mut self.boxes);
+                super::float_layout::reflow_float_children(
+                    style,
+                    box_idx,
+                    x,
+                    y,
+                    cw,
+                    self.styles,
+                    &recs,
+                    &mut self.boxes,
+                );
             }
         }
     }
@@ -554,8 +603,19 @@ impl<'a, 'f> Bridge<'a, 'f> {
         font_cache: &RefCell<FontRefCache<'f>>,
     ) {
         let subtrees = super::table_bridge::emit_table_boxes(
-            self.dom, self.styles, &self.arena, self.resolve_font, font_cache,
-            node_id, slot_index, box_idx, x, y, style, ctx, &mut self.boxes,
+            self.dom,
+            self.styles,
+            &self.arena,
+            self.resolve_font,
+            font_cache,
+            node_id,
+            slot_index,
+            box_idx,
+            x,
+            y,
+            style,
+            ctx,
+            &mut self.boxes,
             &mut self.next_paint_order,
         );
         for sub in subtrees {
@@ -708,90 +768,6 @@ pub(super) fn resolve_length_px(len: Length, basis: f32) -> Option<f32> {
 
 pub(super) fn finite_or(v: f32, fallback: f32) -> f32 {
     if v.is_finite() { v } else { fallback }
-}
-
-pub(super) fn resolve_stacking(
-    slot: &NodeSlot,
-    style: &ComputedStyle,
-    ctx: ExtractCtx,
-    is_open_dialog: bool,
-) -> (HitLayer, i32) {
-    let creates_top_layer = is_open_dialog || slot.attr("popover").is_some();
-    let respects_z_index = style.position != Position::Static || ctx.in_flex_or_grid;
-    let effective_z_prop = if respects_z_index {
-        style.z_index
-    } else {
-        None
-    };
-    let creates_stacking = creates_top_layer
-        || effective_z_prop.is_some()
-        || style.opacity < 1.0
-        || style.isolation_isolate
-        || style.has_transform
-        || style.has_filter
-        || style.has_clip_path
-        || style.contain_paint;
-    let layer = if creates_top_layer {
-        HitLayer::TopLayer
-    } else {
-        ctx.layer
-    };
-    let z_index = if creates_stacking {
-        effective_z_prop.unwrap_or(ctx.z_index)
-    } else {
-        ctx.z_index
-    };
-    (layer, z_index)
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(super) fn build_child_ctx(
-    style: &ComputedStyle,
-    ctx: ExtractCtx,
-    slot_index: u32,
-    x: f32,
-    y: f32,
-    width: f32,
-    height: f32,
-    layer: HitLayer,
-    z_index: i32,
-    inert: bool,
-    sensitive: bool,
-) -> ExtractCtx {
-    let clip = if style.clips_overflow() {
-        let clip_box = Rect { x, y, width, height };
-        Some(ctx.clip.map_or(clip_box, |p| p.intersect(&clip_box).unwrap_or_default()))
-    } else {
-        ctx.clip
-    };
-    let containing = if establishes_containing_block(style) {
-        ContainingBlock { x, y, clip }
-    } else {
-        ctx.containing
-    };
-    let bw = finite_or(style.border_width, 0.0).max(0.0);
-    ExtractCtx {
-        origin_x: x,
-        origin_y: y,
-        container_w: (width - style.padding.left - style.padding.right - 2.0 * bw).max(0.0),
-        container_h: height,
-        clip,
-        layer,
-        z_index,
-        inert,
-        sensitive,
-        in_flex_or_grid: matches!(style.display, Display::Flex | Display::Grid),
-        parent_slot: Some(slot_index),
-        parent_box_idx: None,
-        offset_parent_slot: if style.position != Position::Static {
-            Some(slot_index)
-        } else {
-            ctx.offset_parent_slot
-        },
-        containing,
-        in_table_part: false,
-        depth: ctx.depth.saturating_add(1),
-    }
 }
 
 #[cfg(test)]

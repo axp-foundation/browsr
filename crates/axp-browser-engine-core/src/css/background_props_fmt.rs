@@ -35,7 +35,12 @@ pub fn format_single_background_image(img: &BackgroundImage) -> String {
                     format!("{}deg", fmt_num(g.angle_deg))
                 }
             });
-            format_gradient_fn("linear-gradient", &spec, g.color_interpolation.as_deref(), &g.stops)
+            format_gradient_fn(
+                "linear-gradient",
+                &spec,
+                g.color_interpolation.as_deref(),
+                &g.stops,
+            )
         }
         BackgroundImage::RadialGradient(g) => format_radial_gradient(g),
         BackgroundImage::ConicGradient(g) => {

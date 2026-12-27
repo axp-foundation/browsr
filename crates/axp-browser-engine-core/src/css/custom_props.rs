@@ -305,62 +305,62 @@ pub(super) fn collect_custom_props<'a>(
     important_inline: impl Iterator<Item = (&'a Declaration, Option<usize>)>,
 ) -> Option<Arc<CustomPropScope>> {
     let parent_scope = parent_props.map(Arc::as_ref);
+    type LayerEntry = (Option<usize>, Option<Arc<str>>);
     let mut own: Option<FxHashMap<Arc<str>, Option<Arc<str>>>> = None;
-    let mut by_layer: FxHashMap<Arc<str>, Vec<(Option<usize>, Option<Arc<str>>)>> =
-        FxHashMap::default();
+    let mut by_layer: FxHashMap<Arc<str>, Vec<LayerEntry>> = FxHashMap::default();
 
-    let mut record = |(decl, layer_rank): (&'a Declaration, Option<usize>)| {
-        if !decl.property.starts_with("--") {
-            return;
-        }
-        let prop_name = Arc::clone(&decl.property);
-        let raw_val = decl.value.as_ref();
-        let wide = parse_custom_prop_wide_keyword(raw_val).or_else(|| {
-            if contains_var_call(raw_val) {
-                let resolved = resolve_var_references(raw_val, parent_scope)?;
-                parse_custom_prop_wide_keyword(&resolved)
-            } else {
-                None
-            }
-        });
-        let reg = registry.get(&prop_name);
-        let new_val: Option<Arc<str>> = if let Some(kw) = wide {
-            let inherits = reg.is_none_or(|d| d.inherits);
-            let initial = reg.and_then(|d| d.initial_value.as_deref().map(Arc::from));
-            let inherited = parent_scope
-                .and_then(|p| p.get(&prop_name))
-                .map(Arc::from);
-            match kw {
-                CustomPropWideKeyword::Initial => initial,
-                CustomPropWideKeyword::Inherit => inherited,
-                CustomPropWideKeyword::Unset | CustomPropWideKeyword::Revert => {
-                    if inherits { inherited } else { initial }
-                }
-                CustomPropWideKeyword::RevertLayer => by_layer
-                    .get(&prop_name)
-                    .and_then(|hist| {
-                        hist.iter()
-                            .rev()
-                            .find(|(lr, _)| *lr != layer_rank)
-                            .map(|(_, v)| v.clone())
-                    })
-                    .unwrap_or(if inherits { inherited } else { initial }),
-            }
-        } else {
-            if let Some(def) = reg
-                && !validate_syntax_value(def.syntax, raw_val)
-            {
+    let mut record =
+        |(decl, layer_rank): (&'a Declaration, Option<usize>)| {
+            if !decl.property.starts_with("--") {
                 return;
             }
-            Some(Arc::clone(&decl.value))
+            let prop_name = Arc::clone(&decl.property);
+            let raw_val = decl.value.as_ref();
+            let wide = parse_custom_prop_wide_keyword(raw_val).or_else(|| {
+                if contains_var_call(raw_val) {
+                    let resolved = resolve_var_references(raw_val, parent_scope)?;
+                    parse_custom_prop_wide_keyword(&resolved)
+                } else {
+                    None
+                }
+            });
+            let reg = registry.get(&prop_name);
+            let new_val: Option<Arc<str>> =
+                if let Some(kw) = wide {
+                    let inherits = reg.is_none_or(|d| d.inherits);
+                    let initial = reg.and_then(|d| d.initial_value.as_deref().map(Arc::from));
+                    let inherited = parent_scope.and_then(|p| p.get(&prop_name)).map(Arc::from);
+                    match kw {
+                        CustomPropWideKeyword::Initial => initial,
+                        CustomPropWideKeyword::Inherit => inherited,
+                        CustomPropWideKeyword::Unset | CustomPropWideKeyword::Revert => {
+                            if inherits { inherited } else { initial }
+                        }
+                        CustomPropWideKeyword::RevertLayer => by_layer
+                            .get(&prop_name)
+                            .and_then(|hist| {
+                                hist.iter()
+                                    .rev()
+                                    .find(|(lr, _)| *lr != layer_rank)
+                                    .map(|(_, v)| v.clone())
+                            })
+                            .unwrap_or(if inherits { inherited } else { initial }),
+                    }
+                } else {
+                    if let Some(def) = reg
+                        && !validate_syntax_value(def.syntax, raw_val)
+                    {
+                        return;
+                    }
+                    Some(Arc::clone(&decl.value))
+                };
+            by_layer
+                .entry(Arc::clone(&prop_name))
+                .or_default()
+                .push((layer_rank, new_val.clone()));
+            let map = own.get_or_insert_with(FxHashMap::default);
+            map.insert(prop_name, new_val);
         };
-        by_layer
-            .entry(Arc::clone(&prop_name))
-            .or_default()
-            .push((layer_rank, new_val.clone()));
-        let map = own.get_or_insert_with(FxHashMap::default);
-        map.insert(prop_name, new_val);
-    };
     for item in normal_sheet {
         record(item);
     }

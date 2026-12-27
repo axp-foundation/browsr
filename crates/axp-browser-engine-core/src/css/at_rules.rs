@@ -333,10 +333,9 @@ fn parse_media_dpi(value: &str) -> Option<f32> {
         (v, 96.0_f32)
     } else if let Some(v) = trimmed.strip_suffix("dpcm") {
         (v, 2.54_f32)
-    } else if let Some(v) = trimmed.strip_suffix('x') {
-        (v, 96.0_f32)
     } else {
-        return None;
+        let v = trimmed.strip_suffix('x')?;
+        (v, 96.0_f32)
     };
     let n = raw_num.trim().parse::<f32>().ok()?;
     let dpi = n * scale;

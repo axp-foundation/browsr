@@ -292,11 +292,16 @@ fn validate_wave6_property(name: &str, raw: &str, lower: &str) -> bool {
             BASE_COMMON.contains(&lower)
                 || matches!(
                     lower,
-                    "baseline" | "before-edge" | "text-before-edge" | "after-edge" | "text-after-edge"
+                    "baseline"
+                        | "before-edge"
+                        | "text-before-edge"
+                        | "after-edge"
+                        | "text-after-edge"
                 )
         }
         "dominant-baseline" => {
-            BASE_COMMON.contains(&lower) || matches!(lower, "use-script" | "no-change" | "reset-size")
+            BASE_COMMON.contains(&lower)
+                || matches!(lower, "use-script" | "no-change" | "reset-size")
         }
         "baseline-source" => matches!(lower, "auto" | "first" | "last"),
         "color-interpolation-filters" => matches!(lower, "auto" | "srgb" | "linearrgb"),
@@ -309,9 +314,12 @@ fn validate_wave6_property(name: &str, raw: &str, lower: &str) -> bool {
         "hyphenate-limit-chars" => {
             let t = split_top_level_whitespace(lower);
             (1..=3).contains(&t.len())
-                && t.into_iter().all(|s| s == "auto" || s.parse::<u32>().is_ok_and(|n| n >= 1))
+                && t.into_iter()
+                    .all(|s| s == "auto" || s.parse::<u32>().is_ok_and(|n| n >= 1))
         }
-        "hyphenate-limit-lines" => lower == "no-limit" || lower.parse::<u32>().is_ok_and(|n| n >= 1),
+        "hyphenate-limit-lines" => {
+            lower == "no-limit" || lower.parse::<u32>().is_ok_and(|n| n >= 1)
+        }
         "hanging-punctuation" => is_valid_hanging_punctuation(lower),
         "initial-letter" => is_valid_initial_letter(lower),
         "interactivity" => matches!(lower, "auto" | "inert"),
@@ -324,11 +332,12 @@ fn validate_wave6_property(name: &str, raw: &str, lower: &str) -> bool {
             lower,
             "none" | "all" | "start" | "end" | "start end" | "end start"
         ),
-        "text-emphasis-position" => match split_top_level_whitespace(lower).as_slice() {
-            ["over" | "under"] => true,
-            ["over" | "under", "right" | "left"] | ["right" | "left", "over" | "under"] => true,
-            _ => false,
-        },
+        "text-emphasis-position" => matches!(
+            split_top_level_whitespace(lower).as_slice(),
+            ["over" | "under"]
+                | ["over" | "under", "right" | "left"]
+                | ["right" | "left", "over" | "under"]
+        ),
         "text-emphasis-style" => is_valid_text_emphasis_style(raw, lower),
         "font-palette" => {
             matches!(lower, "normal" | "light" | "dark")
@@ -346,7 +355,11 @@ fn validate_wave6_property(name: &str, raw: &str, lower: &str) -> bool {
 
 fn is_css_string(raw: &str) -> bool {
     let t = raw.trim();
-    t.len() >= 2 && matches!((t.as_bytes()[0], t.as_bytes()[t.len() - 1]), (b'"', b'"') | (b'\'', b'\''))
+    t.len() >= 2
+        && matches!(
+            (t.as_bytes()[0], t.as_bytes()[t.len() - 1]),
+            (b'"', b'"') | (b'\'', b'\'')
+        )
 }
 
 fn is_valid_hanging_punctuation(lower: &str) -> bool {
@@ -380,7 +393,9 @@ fn is_valid_initial_letter(lower: &str) -> bool {
     }
     let is_sz = |t: &str| parse_number(t).is_some_and(|n| n >= 1.0);
     let is_sink = |t: &str| {
-        matches!(t, "drop" | "raise") || t.parse::<u32>().is_ok_and(|n| n >= 1) || t.starts_with("calc(")
+        matches!(t, "drop" | "raise")
+            || t.parse::<u32>().is_ok_and(|n| n >= 1)
+            || t.starts_with("calc(")
     };
     match split_top_level_whitespace(lower).as_slice() {
         [sz] => is_sz(sz),
@@ -442,7 +457,12 @@ fn is_valid_text_emphasis_style(raw: &str, lower: &str) -> bool {
         return true;
     }
     let fill = |t: &str| matches!(t, "filled" | "open");
-    let shape = |t: &str| matches!(t, "dot" | "circle" | "double-circle" | "triangle" | "sesame");
+    let shape = |t: &str| {
+        matches!(
+            t,
+            "dot" | "circle" | "double-circle" | "triangle" | "sesame"
+        )
+    };
     match split_top_level_whitespace(lower).as_slice() {
         [t] => fill(t) || shape(t),
         [a, b] => (fill(a) && shape(b)) || (shape(a) && fill(b)),

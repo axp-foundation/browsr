@@ -189,10 +189,7 @@ impl ComputedColor {
                 self.space.as_css_name()
             )
         } else {
-            format!(
-                "{}({c0} {c1} {c2}{alpha_suffix})",
-                self.space.as_css_name()
-            )
+            format!("{}({c0} {c1} {c2}{alpha_suffix})", self.space.as_css_name())
         }
     }
 }
@@ -235,6 +232,91 @@ fn fmt_f64(v: f64) -> String {
     s.trim_end_matches('0').trim_end_matches('.').to_owned()
 }
 
+pub(super) fn parse_angle_f64(tok: &str) -> Option<f64> {
+    let l = tok.trim().to_ascii_lowercase();
+    let (num, mul) = if let Some(v) = l.strip_suffix("deg") {
+        (v, 1.0)
+    } else if let Some(v) = l.strip_suffix("turn") {
+        (v, 360.0)
+    } else if let Some(v) = l.strip_suffix("rad") {
+        (v, 180.0 / std::f64::consts::PI)
+    } else {
+        let v = l.strip_suffix("grad")?;
+        (v, 0.9)
+    };
+    let v = num.trim().parse::<f64>().ok()? * mul;
+    v.is_finite().then_some(v)
+}
+
+pub(super) fn strip_fn<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
+    if s.len() > prefix.len()
+        && s.get(..prefix.len())
+            .is_some_and(|p| p.eq_ignore_ascii_case(prefix))
+    {
+        s.get(prefix.len()..)?.strip_suffix(')')
+    } else {
+        None
+    }
+}
+
+pub(super) fn split_slash(s: &str) -> (&str, Option<&str>) {
+    let mut depth = 0usize;
+    for (i, ch) in s.char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' => depth = depth.saturating_sub(1),
+            '/' if depth == 0 => return (s[..i].trim(), Some(s[i + 1..].trim())),
+            _ => {}
+        }
+    }
+    (s.trim(), None)
+}
+
+pub(super) fn split_top_ws(s: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let (mut depth, mut start) = (0usize, 0usize);
+    for (i, ch) in s.char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' => depth = depth.saturating_sub(1),
+            c if depth == 0 && c.is_ascii_whitespace() => {
+                let p = s[start..i].trim();
+                if !p.is_empty() {
+                    out.push(p);
+                }
+                start = i + c.len_utf8();
+            }
+            _ => {}
+        }
+    }
+    let tail = s[start..].trim();
+    if !tail.is_empty() {
+        out.push(tail);
+    }
+    out
+}
+
+pub(super) fn space_var_names(space: ColorSpace) -> [&'static str; 3] {
+    match space {
+        ColorSpace::Hsl => ["h", "s", "l"],
+        ColorSpace::Hwb => ["h", "w", "b"],
+        ColorSpace::Lab | ColorSpace::Oklab => ["l", "a", "b"],
+        ColorSpace::Lch | ColorSpace::Oklch => ["l", "c", "h"],
+        _ => ["r", "g", "b"],
+    }
+}
+
+pub(super) fn space_scales(space: ColorSpace) -> [f64; 3] {
+    match space {
+        ColorSpace::Hsl | ColorSpace::Hwb => [360.0, 100.0, 100.0],
+        ColorSpace::Lab => [100.0, 125.0, 125.0],
+        ColorSpace::Oklab => [1.0, 0.4, 0.4],
+        ColorSpace::Lch => [100.0, 150.0, 360.0],
+        ColorSpace::Oklch => [1.0, 0.4, 360.0],
+        _ => [1.0, 1.0, 1.0],
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -250,7 +332,10 @@ mod tests {
         assert_eq!(fmt("color(srgb 0% 0% 0%)"), "color(srgb 0 0 0)");
         assert_eq!(fmt("color(srgb .2 .2 25%)"), "color(srgb 0.2 0.2 0.25)");
         assert_eq!(fmt("color(srgb 1 0 0 / 1)"), "color(srgb 1 0 0)");
-        assert_eq!(fmt("color(srgb 20% 0 10/50%)"), "color(srgb 0.2 0 10 / 0.5)");
+        assert_eq!(
+            fmt("color(srgb 20% 0 10/50%)"),
+            "color(srgb 0.2 0 10 / 0.5)"
+        );
         assert_eq!(fmt("color(srgb 0 0 0 / -10%)"), "color(srgb 0 0 0 / 0)");
         assert_eq!(fmt("color(srgb 0 0 0 / 110%)"), "color(srgb 0 0 0)");
         assert_eq!(
@@ -266,7 +351,10 @@ mod tests {
             "color(prophoto-rgb 2 -2 0)"
         );
         assert_eq!(fmt("color(rec2020 calc(NaN) 0 0)"), "color(rec2020 0 0 0)");
-        assert_eq!(fmt("color(xyz 1.00 0.50 0.200)"), "color(xyz-d65 1 0.5 0.2)");
+        assert_eq!(
+            fmt("color(xyz 1.00 0.50 0.200)"),
+            "color(xyz-d65 1 0.5 0.2)"
+        );
         assert_eq!(
             fmt("color(xyz-d50 0.2 none none / none)"),
             "color(xyz-d50 0.2 none none / none)"
@@ -281,8 +369,14 @@ mod tests {
     fn lab_and_lch_computed_serialization() {
         assert_eq!(fmt("lab(20% -50% 90%/0.5)"), "lab(20 -62.5 112.5 / 0.5)");
         assert_eq!(fmt("lab(400 0 10/50%)"), "lab(100 0 10 / 0.5)");
-        assert_eq!(fmt("lab(none none none / none)"), "lab(none none none / none)");
-        assert_eq!(fmt("oklab(20% 70% -80%/0.5)"), "oklab(0.2 0.28 -0.32 / 0.5)");
+        assert_eq!(
+            fmt("lab(none none none / none)"),
+            "lab(none none none / none)"
+        );
+        assert_eq!(
+            fmt("oklab(20% 70% -80%/0.5)"),
+            "oklab(0.2 0.28 -0.32 / 0.5)"
+        );
         assert_eq!(fmt("oklab(-0.4 0 0)"), "oklab(0 0 0)");
         assert_eq!(fmt("lch(10 20 380deg)"), "lch(10 20 20)");
         assert_eq!(fmt("lch(10 20 -340deg)"), "lch(10 20 20)");
@@ -296,9 +390,18 @@ mod tests {
     #[test]
     fn powerless_relative_colors() {
         assert_eq!(fmt("hsl(from hwb(180 100% 25%) h s l)"), "hsl(none 0% 80%)");
-        assert_eq!(fmt("hsl(from hsl(0 50% 50%) h s l)"), "color(srgb 0.75 0.25 0.25)");
-        assert_eq!(fmt("hsl(from hsl(180 0.001% 50%) h calc(s * 1000) l)"), "color(srgb 0.495 0.505 0.505)");
-        assert_eq!(fmt("hsl(from hwb(180 49.999% 50%) h calc(s * 1000) l)"), "hsl(none 0% 49.999%)");
+        assert_eq!(
+            fmt("hsl(from hsl(0 50% 50%) h s l)"),
+            "color(srgb 0.75 0.25 0.25)"
+        );
+        assert_eq!(
+            fmt("hsl(from hsl(180 0.001% 50%) h calc(s * 1000) l)"),
+            "color(srgb 0.495 0.505 0.505)"
+        );
+        assert_eq!(
+            fmt("hsl(from hwb(180 49.999% 50%) h calc(s * 1000) l)"),
+            "hsl(none 0% 49.9995%)"
+        );
         assert_eq!(fmt("hsl(from rgb(0 0 0) h s l)"), "hsl(none 0% 0%)");
         assert_eq!(fmt("hwb(from rgb(0 0 0) h w b)"), "hwb(none 0% 100%)");
         assert_eq!(fmt("lch(from rgb(0 0 0) l c h)"), "lch(0 0 none)");

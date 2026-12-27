@@ -170,7 +170,9 @@ fn parse_single_filter(name: &str, inner: &str) -> Option<CssFilter> {
             parse_non_neg_num_or_pct(inner)?.min(1.0),
         )),
         "opacity" if inner.is_empty() => Some(CssFilter::Opacity(1.0)),
-        "opacity" => Some(CssFilter::Opacity(parse_non_neg_num_or_pct(inner)?.min(1.0))),
+        "opacity" => Some(CssFilter::Opacity(
+            parse_non_neg_num_or_pct(inner)?.min(1.0),
+        )),
         "saturate" if inner.is_empty() => Some(CssFilter::Saturate(1.0)),
         "saturate" => Some(CssFilter::Saturate(parse_non_neg_num_or_pct(inner)?)),
         "sepia" if inner.is_empty() => Some(CssFilter::Sepia(1.0)),
