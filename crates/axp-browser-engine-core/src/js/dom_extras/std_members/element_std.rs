@@ -475,13 +475,20 @@ fn el_insert_adjacent_element(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> E
             .is_none()
             || state.dom.get_checked(elem.slot, elem.generation).is_none()
         {
-            return false;
+            return Ok(false);
         }
         match pos.as_str() {
             "beforebegin" | "afterend" => {
                 let parent = state.dom.get(target.slot).map_or(NO_NODE, |n| n.parent);
                 if parent == NO_NODE || is_ancestor_or_too_deep(&state.dom, elem.slot, parent) {
-                    return false;
+                    return Ok(false);
+                }
+                if state
+                    .dom
+                    .get(parent)
+                    .is_some_and(|p| matches!(p.kind, NodeKind::Document))
+                {
+                    return Err("HierarchyRequestError");
                 }
                 state.dom.detach(elem.slot);
                 if pos == "beforebegin" {
@@ -499,11 +506,11 @@ fn el_insert_adjacent_element(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> E
                     }
                 }
                 state.dom_mutated = true;
-                true
+                Ok(true)
             }
             "afterbegin" => {
                 if is_ancestor_or_too_deep(&state.dom, elem.slot, target.slot) {
-                    return false;
+                    return Ok(false);
                 }
                 state.dom.detach(elem.slot);
                 let first = state
@@ -517,18 +524,21 @@ fn el_insert_adjacent_element(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> E
                     None => state.dom.append_child(target.slot, elem.slot),
                 }
                 state.dom_mutated = true;
-                true
+                Ok(true)
             }
             _ => {
                 if is_ancestor_or_too_deep(&state.dom, elem.slot, target.slot) {
-                    return false;
+                    return Ok(false);
                 }
                 state.dom.detach(elem.slot);
                 state.dom.append_child(target.slot, elem.slot);
                 state.dom_mutated = true;
-                true
+                Ok(true)
             }
         }
+    })?;
+    let inserted = inserted.map_err(|name| {
+        throw_dom_exception(vm, name, "Cannot insert adjacent element on Document.")
     })?;
     Ok(if inserted { elem_val } else { js_null() })
 }
@@ -734,5 +744,21 @@ mod tests {
             "##,
         );
         assert_eq!(res, "50,40|80,100|200,0");
+    }
+
+    #[test]
+    fn insert_adjacent_element_throws_hierarchy_request_error_on_document_element() {
+        let res = run(
+            r#"<!doctype html><html><body><span id="el"></span><div id="out"></div></body></html>"#,
+            r##"
+            var el = document.getElementById("el");
+            var before = "";
+            var after = "";
+            try { document.documentElement.insertAdjacentElement("beforebegin", el); } catch (e) { before = e.name; }
+            try { document.documentElement.insertAdjacentElement("afterend", el); } catch (e) { after = e.name; }
+            document.getElementById("out").textContent = before + "|" + after;
+            "##,
+        );
+        assert_eq!(res, "HierarchyRequestError|HierarchyRequestError");
     }
 }
