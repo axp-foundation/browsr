@@ -381,6 +381,8 @@ fn layout_bfc_or_inline_fragment(
             edges.border[3] + edges.padding[3],
             edges.border[0] + edges.padding[0],
         );
+        let saved_origin = (!is_bfc && (content_x0 != 0.0 || content_y0 != 0.0))
+            .then(|| floats.push_origin(content_x0, content_y0));
         let inline_space = space.for_child(content_w, explicit_h);
         let mut f = layout_inline_box_with_memo(
             tree,
@@ -392,6 +394,9 @@ fn layout_bfc_or_inline_fragment(
             local_oof,
             memo,
         );
+        if let Some(prev) = saved_origin {
+            floats.pop_origin(prev);
+        }
         if content_x0 != 0.0 || content_y0 != 0.0 {
             for run in &mut f.inline_runs {
                 run.x += content_x0;

@@ -9,7 +9,7 @@ use crate::css::{
 use crate::dom::{NodeKind, NodeSlot, ShadowMode, SlabDom};
 use crate::images::DecodedImageCache;
 
-use super::build_meta::{collect_table_col_specs, record_element_metadata};
+use super::build_meta::{collect_select_options, collect_table_col_specs, record_element_metadata};
 use super::build_pseudo::{alloc_marker_box, alloc_pseudo_box};
 use super::tree::{
     ABSENT_BOX, BoxId, BoxKind, BoxTree, FormattingContext, LayoutBoxNode, PseudoKind,
@@ -53,6 +53,7 @@ pub(crate) fn build_box_tree_with_resources(
         table_cols: HashMap::new(),
         table_sections: HashMap::new(),
         replaced_meta: HashMap::new(),
+        select_options: HashMap::new(),
         pseudo_styles: HashMap::new(),
         html_hints: HashMap::new(),
     };
@@ -254,6 +255,7 @@ fn visit_child_slot(
     record_element_metadata(
         tree, box_id, node_kind, node_fc, slot, style, images, base_url,
     );
+    collect_select_options(tree, box_id, dom, slot.slot_index);
     let parent_is_flex_or_grid = matches!(
         node_kind,
         BoxKind::Flex | BoxKind::InlineFlex | BoxKind::Grid | BoxKind::InlineGrid

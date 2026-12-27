@@ -67,6 +67,55 @@ fn col_spec_from_slot(slot: &NodeSlot, style: Option<&ComputedStyle>) -> TableCo
     TableColSpec { span, width }
 }
 
+/// Record `<option>` label texts inside a `<select>` box for intrinsic width sizing.
+pub(super) fn collect_select_options(
+    tree: &mut BoxTree,
+    box_id: BoxId,
+    dom: &SlabDom,
+    slot_idx: u32,
+) {
+    if !tree
+        .replaced_meta(box_id)
+        .is_some_and(|m| m.kind == ReplacedKind::Select)
+    {
+        return;
+    }
+    const MAX_OPTIONS: usize = 256;
+    let mut labels = Vec::new();
+    let mut stack = vec![slot_idx];
+    while let Some(cur) = stack.pop() {
+        let Some(node) = dom.get(cur) else {
+            continue;
+        };
+        if node.tag().is_some_and(|t| t.eq_ignore_ascii_case("option")) {
+            let mut text = String::new();
+            let mut tstack: Vec<u32> = node.children.iter().copied().rev().collect();
+            while let Some(tid) = tstack.pop() {
+                if let Some(tn) = dom.get(tid) {
+                    if let crate::dom::NodeKind::Text(ref s) = tn.kind {
+                        text.push_str(s);
+                    }
+                    tstack.extend(tn.children.iter().copied().rev());
+                }
+            }
+            let trimmed = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            if !trimmed.is_empty() {
+                labels.push(trimmed);
+                if labels.len() >= MAX_OPTIONS {
+                    break;
+                }
+            }
+            continue;
+        }
+        for &cid in node.children.iter().rev() {
+            stack.push(cid);
+        }
+    }
+    if !labels.is_empty() {
+        tree.select_options.insert(box_id.0, labels);
+    }
+}
+
 /// Record table cell/section or replaced-element metadata captured from `slot`.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn record_element_metadata(

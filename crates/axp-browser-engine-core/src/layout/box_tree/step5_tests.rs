@@ -277,3 +277,77 @@ fn replaced_svg_img_aspect_ratio_forms_and_object_fit() {
         (25.0, 37.5, 50.0, 25.0)
     );
 }
+
+#[test]
+fn button_in_flex_keeps_intrinsic_width() {
+    let html = r#"<!doctype html><html><body style="margin:0">
+      <div style="display:flex;width:600px">
+        <button id="b1" style="padding:0 16px;border:0"><span>Explore</span></button>
+        <button id="b2" style="display:inline-flex;padding:0 15px;border:0"><span>Product</span></button>
+      </div>
+    </body></html>"#;
+    let (dom, layout) = layout_html(html);
+    let b1 = rect_of(&dom, &layout, "b1");
+    let b2 = rect_of(&dom, &layout, "b2");
+    assert!(
+        b1.width > 50.0,
+        "button #b1 collapsed instead of sizing to content: {b1:?}"
+    );
+    assert!(
+        b2.width > 50.0,
+        "inline-flex button #b2 collapsed instead of sizing to content: {b2:?}"
+    );
+}
+
+#[test]
+fn select_intrinsic_width_tracks_widest_option() {
+    let html = r#"<!doctype html><html><body style="margin:0">
+      <select id="narrow" style="border:1px solid #000">
+        <option>Auto</option>
+        <option>Dark</option>
+      </select>
+      <select id="wide" style="border:1px solid #000">
+        <option>English</option>
+        <option>Traditional Chinese | Long Option Label</option>
+      </select>
+    </body></html>"#;
+    let (dom, layout) = layout_html(html);
+    let narrow = rect_of(&dom, &layout, "narrow");
+    let wide = rect_of(&dom, &layout, "wide");
+    assert!(
+        narrow.width < 100.0,
+        "narrow select should shrink below 122px, got {narrow:?}"
+    );
+    assert!(
+        wide.width > 180.0,
+        "wide select should grow for widest option, got {wide:?}"
+    );
+}
+
+#[test]
+fn float_inside_inline_does_not_inflate_line_height() {
+    let html = r##"<!doctype html><html><body style="margin:0">
+      <div id="wrap" style="width:400px">
+        <a href="#"><img id="logo" width="200" height="101" style="float:left;margin:1px"></a>
+        <div id="after" style="float:right;width:100px;height:20px;margin-top:58px"></div>
+      </div>
+    </body></html>"##;
+    let (dom, layout) = layout_html(html);
+    let after = rect_of(&dom, &layout, "after");
+    approx(after.y, 58.0, "tagline float y not pushed by inline logo");
+}
+
+#[test]
+fn flex_column_min_height_grows_past_parent_height() {
+    let html = r#"<!doctype html><html><body style="margin:0;height:100%">
+      <div id="page" style="display:flex;flex-direction:column;min-height:100%">
+        <div style="height:1200px"></div>
+      </div>
+    </body></html>"#;
+    let (dom, layout) = layout_html(html);
+    let page = rect_of(&dom, &layout, "page");
+    assert!(
+        page.height >= 1200.0,
+        "flex-column min-height:100% clamped to viewport instead of content: {page:?}"
+    );
+}

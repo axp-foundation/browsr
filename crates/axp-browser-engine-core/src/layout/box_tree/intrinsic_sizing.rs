@@ -1,8 +1,8 @@
 //! Per-formatting-context min-content and max-content intrinsic width measurement.
 
 use crate::css::{
-    ClearMode, ComputedStyle, FlexDirection, FlexWrap, Float, GridLine, GridTrack, GridTrackBound,
-    Length, StyleMap, WhiteSpace, apply_text_transform,
+    ClearMode, ComputedStyle, Display, FlexDirection, FlexWrap, Float, GridLine, GridTrack,
+    GridTrackBound, Length, StyleMap, WhiteSpace, apply_text_transform,
 };
 use crate::layout::text_measure::normalize_whitespace_cow;
 
@@ -14,7 +14,7 @@ use super::replaced_fc::layout_replaced_box;
 use super::sizing::{finite_nonneg, resolve_constraint_len};
 use super::table_fc::{collect_table_parts, table_border_gaps};
 use super::table_widths::distribute_colspan_widths;
-use super::tree::{BoxId, BoxKind, BoxTree, FormattingContext};
+use super::tree::{BoxId, BoxKind, BoxTree, FormattingContext, ReplacedKind};
 
 /// Measure the intrinsic content width of `box_id` for `space.sizing_mode` (`MinContent` or `MaxContent`).
 ///
@@ -51,9 +51,31 @@ pub(super) fn measure_intrinsic_width(
     let raw_w = if node.formatting_context == FormattingContext::Replaced
         || node.kind == BoxKind::Replaced
     {
-        let frag =
-            layout_replaced_box(tree, box_id, style, edges, styles, probe_space, fonts, None);
-        (frag.width - edges.h_bp()).max(0.0)
+        if tree
+            .replaced_meta(box_id)
+            .is_some_and(|m| m.kind == ReplacedKind::Button)
+            && !tree.children(box_id).is_empty()
+        {
+            if matches!(style.display, Display::Flex)
+                || style.display_computed.as_deref() == Some("inline-flex")
+            {
+                measure_flex_intrinsic_width(tree, box_id, style, styles, probe_space, fonts, memo)
+            } else {
+                measure_inline_intrinsic_width(
+                    tree,
+                    box_id,
+                    style,
+                    styles,
+                    probe_space,
+                    fonts,
+                    memo,
+                )
+            }
+        } else {
+            let frag =
+                layout_replaced_box(tree, box_id, style, edges, styles, probe_space, fonts, None);
+            (frag.width - edges.h_bp()).max(0.0)
+        }
     } else if let Length::Px(px) = style.width {
         if px.is_finite() {
             if style.border_box_sizing {
@@ -205,7 +227,7 @@ fn measure_block_intrinsic_width(
     max_w
 }
 
-fn measure_flex_intrinsic_width(
+pub(super) fn measure_flex_intrinsic_width(
     tree: &BoxTree,
     box_id: BoxId,
     style: &ComputedStyle,

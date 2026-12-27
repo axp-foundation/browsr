@@ -4,7 +4,7 @@
 
 #[cfg(test)]
 use crate::css::ObjectFit;
-use crate::css::{ComputedStyle, Length, StyleMap, eval_calc};
+use crate::css::{ComputedStyle, Display, Length, StyleMap, eval_calc};
 
 use super::block_fc::{BoxEdgesResolved, FontContext};
 use super::fc::{AvailableSize, ConstraintSpace, FloatSpace, Fragment, SizingMode};
@@ -128,7 +128,8 @@ pub(super) fn layout_replaced_box(
         ),
     };
 
-    let (nat_w, nat_h, nat_ratio) = intrinsic_size_from_meta(meta, style, space, fonts);
+    let (nat_w, nat_h, nat_ratio) =
+        intrinsic_size_from_meta(tree, box_id, meta, style, space, fonts);
 
     // CSS explicit width/height always win over intrinsic size.
     let (mut content_w, mut content_h) = match (css_w, css_h) {
@@ -220,6 +221,79 @@ fn clamp_replaced_dimensions(
 }
 
 #[allow(clippy::too_many_arguments)]
+fn resolve_button_content_width(
+    tree: &BoxTree,
+    box_id: BoxId,
+    style: &ComputedStyle,
+    edges: BoxEdgesResolved,
+    styles: &StyleMap,
+    space: ConstraintSpace,
+    fonts: FontContext<'_>,
+) -> f32 {
+    let mut memo = super::memo::LayoutMemo::new();
+    let measure_mode = if space.sizing_mode == SizingMode::MinContent {
+        SizingMode::MinContent
+    } else {
+        SizingMode::MaxContent
+    };
+    let probe_space = ConstraintSpace {
+        sizing_mode: measure_mode,
+        ..space
+    };
+    let intrinsic = if matches!(style.display, Display::Flex)
+        || style.display_computed.as_deref() == Some("inline-flex")
+    {
+        super::intrinsic_sizing::measure_flex_intrinsic_width(
+            tree,
+            box_id,
+            style,
+            styles,
+            probe_space,
+            fonts,
+            &mut memo,
+        )
+    } else {
+        super::intrinsic_sizing::measure_inline_intrinsic_width(
+            tree,
+            box_id,
+            style,
+            styles,
+            probe_space,
+            fonts,
+            &mut memo,
+        )
+    };
+    let mut w = match (space.sizing_mode, space.available_width) {
+        (SizingMode::Normal | SizingMode::FitContent, AvailableSize::Definite(avail)) => {
+            intrinsic.min((avail - edges.h_bp()).max(0.0))
+        }
+        _ => intrinsic,
+    };
+    let base_w = space.pct_base_width.unwrap_or(0.0);
+    if let Some(max_w) = resolve_limit(
+        style.max_width,
+        base_w,
+        space.viewport.width,
+        space.viewport.height,
+        style.border_box_sizing,
+        edges.h_bp(),
+    ) {
+        w = w.min(max_w);
+    }
+    if let Some(min_w) = resolve_limit(
+        style.min_width,
+        base_w,
+        space.viewport.width,
+        space.viewport.height,
+        style.border_box_sizing,
+        edges.h_bp(),
+    ) {
+        w = w.max(min_w);
+    }
+    w.max(0.0)
+}
+
+#[allow(clippy::too_many_arguments)]
 fn layout_button_with_children(
     tree: &BoxTree,
     box_id: BoxId,
@@ -250,33 +324,10 @@ fn layout_button_with_children(
             false,
         ),
     };
-    let avail_w = css_w.unwrap_or_else(|| {
-        (space
-            .available_width
-            .unwrap_or(space.pct_base_width.unwrap_or(0.0))
-            - edges.h_bp())
-        .max(0.0)
-    });
     let mut floats = FloatSpace::new();
-    let content_w = if let Some(w) = css_w {
-        w
-    } else {
-        let mut memo = super::memo::LayoutMemo::new();
-        super::intrinsic_sizing::measure_inline_intrinsic_width(
-            tree,
-            box_id,
-            style,
-            styles,
-            ConstraintSpace {
-                sizing_mode: SizingMode::MaxContent,
-                ..space
-            },
-            fonts,
-            &mut memo,
-        )
-        .min(avail_w)
-        .max(0.0)
-    };
+    let content_w = css_w.unwrap_or_else(|| {
+        resolve_button_content_width(tree, box_id, style, edges, styles, space, fonts)
+    });
     let inner_space = ConstraintSpace {
         available_width: AvailableSize::Definite(content_w),
         available_height: css_h.map_or(AvailableSize::Indefinite, AvailableSize::Definite),
@@ -323,7 +374,45 @@ fn layout_button_with_children(
     }
 }
 
+fn measure_select_intrinsic_width(
+    tree: &BoxTree,
+    box_id: BoxId,
+    style: &ComputedStyle,
+    fonts: FontContext<'_>,
+) -> f32 {
+    let Some(options) = tree.select_options(box_id) else {
+        return 120.0;
+    };
+    let axes =
+        crate::shaping_metrics::VariableAxisConfig::from_css(style.font_weight, style.font_stretch);
+    let ls = if style.letter_spacing.is_finite() {
+        style.letter_spacing
+    } else {
+        0.0
+    };
+    let mut max_w = 0.0f32;
+    for opt in options {
+        let mut w = fonts.with_font(style, opt, |font, font_id| {
+            crate::layout::text_measure::measure_line_width_identified(
+                font,
+                font_id,
+                opt,
+                style.font_size,
+                axes,
+            )
+        });
+        if ls != 0.0 {
+            w += ls * opt.chars().count().saturating_sub(1) as f32;
+        }
+        max_w = max_w.max(w);
+    }
+    let chrome_pad = (style.font_size * 1.2 + 8.0).max(20.0);
+    (max_w + chrome_pad).max(chrome_pad)
+}
+
 fn intrinsic_size_from_meta(
+    tree: &BoxTree,
+    box_id: BoxId,
     meta: Option<ReplacedMeta>,
     style: &ComputedStyle,
     _space: ConstraintSpace,
@@ -385,7 +474,10 @@ fn intrinsic_size_from_meta(
             }
         }
         ReplacedKind::Button => (Some(64.0), Some(normal_lh())),
-        ReplacedKind::Select => (Some(120.0), Some(normal_lh())),
+        ReplacedKind::Select => (
+            Some(measure_select_intrinsic_width(tree, box_id, style, fonts)),
+            Some(normal_lh()),
+        ),
         ReplacedKind::Textarea => {
             let w = m.text_cols.map_or(160.0, |c| (c as f32 * 8.0).max(40.0));
             let h = m.text_rows.map_or(36.0, |r| (r as f32 * 16.0).max(20.0));

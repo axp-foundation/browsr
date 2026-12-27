@@ -90,15 +90,12 @@ impl ConstraintSpace {
         }
     }
 
-    /// Derive a child constraint space with definite width and optional definite height.
+    /// Derive a child constraint space with definite width and optional percentage base height.
     #[must_use]
     pub const fn for_child(&self, width: f32, height: Option<f32>) -> Self {
         Self {
             available_width: AvailableSize::Definite(width),
-            available_height: match height {
-                Some(h) => AvailableSize::Definite(h),
-                None => AvailableSize::Indefinite,
-            },
+            available_height: AvailableSize::Indefinite,
             pct_base_width: Some(width),
             pct_base_height: height,
             sizing_mode: SizingMode::Normal,

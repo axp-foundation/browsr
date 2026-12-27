@@ -546,6 +546,42 @@ pub(super) fn resolve_vertical_align_y(
     }
 }
 
+pub(super) fn attach_inline_floats(
+    frag: &mut super::fc::Fragment,
+    out_floats: Vec<super::fc::PlacedChild>,
+) {
+    for ch in out_floats {
+        frag.overflow_width = frag
+            .overflow_width
+            .max(ch.x + ch.fragment.overflow_width.max(ch.fragment.width));
+        frag.overflow_height = frag
+            .overflow_height
+            .max(ch.y + ch.fragment.overflow_height.max(ch.fragment.height));
+        frag.children.push(ch);
+    }
+}
+
+pub(super) fn compute_justify_extra(
+    items: &[InlineItem],
+    line_width: f32,
+    text_align: crate::css::TextAlign,
+    is_last: bool,
+    band_w: f32,
+) -> f32 {
+    if text_align != crate::css::TextAlign::Justify || is_last || band_w <= line_width {
+        return 0.0;
+    }
+    let spaces = items
+        .iter()
+        .filter(|it| matches!(it, InlineItem::Text { is_space: true, .. }))
+        .count();
+    if spaces > 0 {
+        (band_w - line_width) / spaces as f32
+    } else {
+        0.0
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use crate::dom::parse_html_chunked;
