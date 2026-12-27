@@ -713,7 +713,14 @@ fn apply_text_decoration_decl(
 ) -> bool {
     let td = &mut style.text_decoration;
     match property {
-        "text-decoration" => *td = TextDecoration::parse(v, ctx, style.color).unwrap_or(*td),
+        "text-decoration" => {
+            if let Some(parsed) = TextDecoration::parse(v, ctx, style.color) {
+                *td = parsed;
+                if let Some(map) = &mut style.computed_colors {
+                    map.remove("text-decoration-thickness");
+                }
+            }
+        }
         "text-decoration-line" => td.line = TextDecorationLine::parse(v).unwrap_or(td.line),
         "text-decoration-style" => td.style = TextDecorationStyle::parse(v).unwrap_or(td.style),
         "text-decoration-color" => td.color = parse_color_with_current(v, style.color).or(td.color),
@@ -721,11 +728,14 @@ fn apply_text_decoration_decl(
             if let Some(th) = TextDecoration::parse_thickness(v, ctx) {
                 td.thickness = th;
                 td.thickness_from_font = v.trim().eq_ignore_ascii_case("from-font");
+                super::text_props::set_computed_decor_length(style, property, v, ctx);
             }
         }
         "text-underline-offset" => {
-            td.underline_offset =
-                TextDecoration::parse_underline_offset(v, ctx).unwrap_or(td.underline_offset);
+            if let Some(uo) = TextDecoration::parse_underline_offset(v, ctx) {
+                td.underline_offset = uo;
+                super::text_props::set_computed_decor_length(style, property, v, ctx);
+            }
         }
         _ => return false,
     }

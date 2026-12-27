@@ -138,7 +138,15 @@ fn apply_computed_color_wide_keyword(
     property: &str,
     kw: WideKeyword,
 ) {
+    let text_decor_initial = match property {
+        "text-emphasis-position" => Some("over"),
+        "text-emphasis-style" => Some("none"),
+        "text-underline-position" | "text-decoration-skip-ink" => Some("auto"),
+        "text-emphasis-color" => Some("currentcolor"),
+        _ => None,
+    };
     if !is_color4_property(property)
+        && text_decor_initial.is_none()
         && !matches!(
             property,
             "box-shadow"
@@ -157,7 +165,11 @@ fn apply_computed_color_wide_keyword(
     let inherited = match kw {
         WideKeyword::Inherit => Some(origins.parent),
         WideKeyword::Revert => Some(origins.prev_layer.unwrap_or(origins.ua)),
-        WideKeyword::Unset if is_inherited_color_property(property) => Some(origins.parent),
+        WideKeyword::Unset
+            if text_decor_initial.is_some() || is_inherited_color_property(property) =>
+        {
+            Some(origins.parent)
+        }
         WideKeyword::Initial | WideKeyword::Unset => None,
     };
     let val = inherited.and_then(|src| src.computed_colors.as_deref()?.get(property).cloned());
@@ -166,6 +178,13 @@ fn apply_computed_color_wide_keyword(
             .computed_colors
             .get_or_insert_with(Box::default)
             .insert(property.to_owned(), v);
+    } else if let Some(init) = text_decor_initial
+        && matches!(kw, WideKeyword::Initial)
+    {
+        style
+            .computed_colors
+            .get_or_insert_with(Box::default)
+            .insert(property.to_owned(), init.to_owned());
     } else if let Some(map) = &mut style.computed_colors {
         map.remove(property);
     }
@@ -436,7 +455,34 @@ pub(super) fn apply_inherited_fallbacks(
     if !flags.font_feature_settings_set {
         style.font_feature_settings = parent_style.font_feature_settings.clone();
     }
+    inherit_text_decor_props(style, parent_style);
     super::anim_eval::set_current_parent_style(style.animation.is_some().then_some(parent_style));
+}
+
+fn inherit_text_decor_props(style: &mut ComputedStyle, parent_style: &ComputedStyle) {
+    for prop in [
+        "text-emphasis-color",
+        "text-emphasis-position",
+        "text-emphasis-style",
+        "text-underline-position",
+        "text-decoration-skip-ink",
+    ] {
+        let child_has = style
+            .computed_colors
+            .as_deref()
+            .is_some_and(|m| m.contains_key(prop));
+        if !child_has
+            && let Some(parent_val) = parent_style
+                .computed_colors
+                .as_deref()
+                .and_then(|m| m.get(prop))
+        {
+            style
+                .computed_colors
+                .get_or_insert_with(Box::default)
+                .insert(prop.to_owned(), parent_val.clone());
+        }
+    }
 }
 
 fn apply_intrinsic_wide_keyword(
@@ -814,6 +860,82 @@ mod tests {
                 .and_then(|m| m.get("caret-color"))
                 .map(String::as_str),
             Some("rgb(0, 255, 0)")
+        );
+    }
+
+    #[test]
+    fn text_decor_properties_inherit_and_reset_on_initial() {
+        let ua = ComputedStyle::default();
+        let mut parent = ComputedStyle::default();
+        let mut pflags = InheritedFlags::default();
+        let root_origins = CascadeOrigins {
+            parent: &ua,
+            ua: &ua,
+            prev_layer: None,
+        };
+        for (prop, val) in [
+            ("text-emphasis-color", "rgba(42, 53, 64, 0.75)"),
+            ("text-emphasis-position", "under left"),
+            ("text-emphasis-style", "triangle"),
+            ("text-underline-position", "under"),
+            ("text-decoration-skip-ink", "none"),
+        ] {
+            apply_cascaded_declaration_with_origins(
+                &mut parent,
+                &mut pflags,
+                &root_origins,
+                prop,
+                val,
+                val,
+            );
+        }
+
+        let mut child = ComputedStyle::default();
+        let mut cflags = InheritedFlags::default();
+        apply_inherited_fallbacks(&mut child, cflags, &parent);
+        let cmap = child.computed_colors.as_deref().expect("inherited map");
+        assert_eq!(
+            cmap.get("text-emphasis-color").map(String::as_str),
+            Some("rgba(42, 53, 64, 0.75)")
+        );
+        assert_eq!(
+            cmap.get("text-emphasis-position").map(String::as_str),
+            Some("under left")
+        );
+        assert_eq!(
+            cmap.get("text-emphasis-style").map(String::as_str),
+            Some("triangle")
+        );
+        assert_eq!(
+            cmap.get("text-underline-position").map(String::as_str),
+            Some("under")
+        );
+        assert_eq!(
+            cmap.get("text-decoration-skip-ink").map(String::as_str),
+            Some("none")
+        );
+
+        let corigins = CascadeOrigins {
+            parent: &parent,
+            ua: &ua,
+            prev_layer: None,
+        };
+        apply_cascaded_declaration_with_origins(
+            &mut child,
+            &mut cflags,
+            &corigins,
+            "text-emphasis-style",
+            "initial",
+            "initial",
+        );
+        apply_inherited_fallbacks(&mut child, cflags, &parent);
+        assert_eq!(
+            child
+                .computed_colors
+                .as_deref()
+                .and_then(|m| m.get("text-emphasis-style"))
+                .map(String::as_str),
+            Some("none")
         );
     }
 }

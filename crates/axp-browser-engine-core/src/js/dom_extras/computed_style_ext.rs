@@ -94,13 +94,7 @@ pub(super) fn serialize_computed_style(
             props.insert(k.clone(), v.clone());
         }
     }
-    if !props.contains_key("caret-color") {
-        ordered_keys.push("caret-color".to_owned());
-        props.insert(
-            "caret-color".to_owned(),
-            format_color(s.color.unwrap_or(DEFAULT_COLOR)),
-        );
-    }
+    finalize_color_and_emphasis_defaults(s, &mut props, &mut ordered_keys);
     for meta in all_properties() {
         if meta.is_shorthand || props.contains_key(meta.name) {
             continue;
@@ -112,6 +106,33 @@ pub(super) fn serialize_computed_style(
     ComputedStyleData {
         props,
         ordered_keys,
+    }
+}
+
+fn finalize_color_and_emphasis_defaults(
+    s: &ComputedStyle,
+    props: &mut HashMap<String, String>,
+    ordered_keys: &mut Vec<String>,
+) {
+    let cur = format_color(s.color.unwrap_or(DEFAULT_COLOR));
+    for key in ["caret-color", "text-emphasis-color"] {
+        if !props.contains_key(key) {
+            ordered_keys.push(key.to_owned());
+            props.insert(key.to_owned(), cur.clone());
+        }
+    }
+    if !props.contains_key("text-emphasis") {
+        let emp_style = props
+            .get("text-emphasis-style")
+            .map_or("none", String::as_str);
+        let emp_color = props
+            .get("text-emphasis-color")
+            .map_or(cur.as_str(), String::as_str);
+        ordered_keys.push("text-emphasis".to_owned());
+        props.insert(
+            "text-emphasis".to_owned(),
+            format!("{emp_style} {emp_color}"),
+        );
     }
 }
 
@@ -697,7 +718,20 @@ pub(super) fn format_length(l: Length) -> String {
         Length::Vh(v) => format!("{}vh", format_num(v)),
         Length::Vmin(v) => format!("{}vmin", format_num(v)),
         Length::Vmax(v) => format!("{}vmax", format_num(v)),
-        Length::Calc { px, pct } => format!("calc({}% + {}px)", format_num(pct), format_num(px)),
+        Length::Calc { px, pct } => {
+            if px.abs() < 1e-4 {
+                format!("{}%", format_num(pct))
+            } else if pct.abs() < 1e-4 {
+                format_px(px)
+            } else {
+                let sign = if px < 0.0 { "-" } else { "+" };
+                format!(
+                    "calc({}% {sign} {}px)",
+                    format_num(pct),
+                    format_num(px.abs())
+                )
+            }
+        }
     }
 }
 

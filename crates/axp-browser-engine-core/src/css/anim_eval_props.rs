@@ -49,13 +49,19 @@ pub(super) fn extract_computed_prop(s: &ComputedStyle, prop: &str) -> Option<Str
         "text-decoration-line" => s.text_decoration.line.to_css_string(),
         "text-decoration-style" => s.text_decoration.style.as_str().to_owned(),
         "text-decoration-color" => format_color_css(s.text_decoration.color.unwrap_or(cur)),
-        "text-decoration-thickness" if s.text_decoration.thickness_from_font => {
-            "from-font".to_owned()
+        "text-decoration-thickness" => {
+            let fallback = if s.text_decoration.thickness_from_font {
+                "from-font".to_owned()
+            } else {
+                s.text_decoration
+                    .thickness
+                    .map_or_else(|| "auto".to_owned(), fmt_px)
+            };
+            computed_or(s, prop, &fallback)
         }
-        "text-decoration-thickness" => s
-            .text_decoration
-            .thickness
-            .map_or_else(|| "auto".to_owned(), fmt_px),
+        "text-emphasis-position" => computed_or(s, prop, "over"),
+        "text-emphasis-style" => computed_or(s, prop, "none"),
+        "text-underline-position" => computed_or(s, prop, "auto"),
         "z-index" => s
             .z_index
             .map_or_else(|| "auto".to_owned(), |z| z.to_string()),
@@ -112,16 +118,8 @@ pub(super) fn extract_computed_prop(s: &ComputedStyle, prop: &str) -> Option<Str
 
 fn extract_multicol_and_misc_prop(s: &ComputedStyle, prop: &str, cur: Color) -> Option<String> {
     let out = match prop {
-        "object-view-box" => s
-            .computed_colors
-            .as_deref()
-            .and_then(|m| m.get("object-view-box").cloned())
-            .unwrap_or_else(|| "none".to_owned()),
-        "font-size-adjust" => s
-            .computed_colors
-            .as_deref()
-            .and_then(|m| m.get("font-size-adjust").cloned())
-            .unwrap_or_else(|| "none".to_owned()),
+        "object-view-box" => computed_or(s, prop, "none"),
+        "font-size-adjust" => computed_or(s, prop, "none"),
         "column-count" => s
             .multicol
             .as_deref()
@@ -132,11 +130,7 @@ fn extract_multicol_and_misc_prop(s: &ComputedStyle, prop: &str, cur: Color) -> 
             .as_deref()
             .and_then(|m| m.column_width)
             .map_or_else(|| "auto".to_owned(), fmt_px),
-        "column-height" => s
-            .computed_colors
-            .as_deref()
-            .and_then(|m| m.get("column-height").cloned())
-            .unwrap_or_else(|| "auto".to_owned()),
+        "column-height" => computed_or(s, prop, "auto"),
         "column-rule-width" => fmt_px(
             s.multicol
                 .as_deref()
@@ -236,6 +230,13 @@ fn extract_box_and_border_prop(s: &ComputedStyle, prop: &str, cur: Color) -> Opt
         _ => return None,
     };
     Some(out)
+}
+
+fn computed_or(s: &ComputedStyle, prop: &str, default: &str) -> String {
+    s.computed_colors
+        .as_deref()
+        .and_then(|m| m.get(prop).cloned())
+        .unwrap_or_else(|| default.to_owned())
 }
 
 fn fmt_num(v: f32) -> String {
@@ -475,8 +476,18 @@ pub(super) fn logical_to_physical_sizing<'a>(style: &ComputedStyle, prop: &'a st
 pub(super) fn initial_kw_value(prop: &str) -> Option<&'static str> {
     match prop {
         "row-gap" | "column-gap" => Some("normal"),
-        "text-shadow" | "clip-path" | "filter" | "backdrop-filter" | "font-size-adjust"
-        | "object-view-box" | "background-image" => Some("none"),
+        "text-shadow"
+        | "clip-path"
+        | "filter"
+        | "backdrop-filter"
+        | "font-size-adjust"
+        | "object-view-box"
+        | "background-image"
+        | "text-decoration-line"
+        | "text-emphasis-style" => Some("none"),
+        "text-decoration-style" => Some("solid"),
+        "text-decoration-thickness" | "text-underline-position" => Some("auto"),
+        "text-emphasis-position" => Some("over"),
         "padding"
         | "padding-top"
         | "padding-right"

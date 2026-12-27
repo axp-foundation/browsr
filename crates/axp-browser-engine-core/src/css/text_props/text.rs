@@ -80,6 +80,35 @@ pub fn parse_text_indent(raw: &str, ctx: &LengthContext) -> Option<Length> {
     }
 }
 
+/// Compute canonical CSS string for percentage/calc `text-decoration-thickness` or
+/// `text-underline-offset` values, returning `None` when the fallback struct field suffices.
+pub(in crate::css) fn format_computed_length_pct(raw: &str, ctx: &LengthContext) -> Option<String> {
+    let t = raw.trim();
+    if t.eq_ignore_ascii_case("auto") || t.eq_ignore_ascii_case("from-font") {
+        return None;
+    }
+    match parse_length_percentage(t, ctx)? {
+        Length::Percent(pct) => Some(format!("{}%", format_num(pct))),
+        Length::Calc { px, pct } if pct.abs() >= 1e-4 => Some(format_calc_length_pct(px, pct)),
+        _ => None,
+    }
+}
+
+fn format_calc_length_pct(px: f32, pct: f32) -> String {
+    if px.abs() < 1e-4 {
+        return format!("{}%", format_num(pct));
+    }
+    if pct.abs() < 1e-4 {
+        return format!("{}px", format_num(px));
+    }
+    let sign = if px < 0.0 { "-" } else { "+" };
+    format!(
+        "calc({}% {sign} {}px)",
+        format_num(pct),
+        format_num(px.abs())
+    )
+}
+
 /// Resolve a `<length-percentage>` token relative to `ctx.font_size`.
 pub(super) fn resolve_font_length(tok: &str, ctx: &LengthContext) -> Option<f32> {
     match parse_length_percentage(tok, ctx)? {
@@ -898,6 +927,27 @@ mod tests {
         assert_eq!(parse_spacing("normal", &ctx()), Some(0.0));
         assert_eq!(parse_spacing("1.5px", &ctx()), Some(1.5));
         assert_eq!(parse_text_indent("2em", &ctx()), Some(Length::Px(32.0)));
+    }
+
+    #[test]
+    fn computed_length_pct_preserves_percentages_and_simplifies_calc() {
+        let fmt = |s: &str| format_computed_length_pct(s, &ctx());
+        assert_eq!(fmt("auto"), None);
+        assert_eq!(fmt("from-font"), None);
+        assert_eq!(fmt("32px"), None);
+        assert_eq!(fmt("2em"), None);
+        assert_eq!(fmt("calc(10px - 8px)"), None);
+        assert_eq!(fmt("calc(2em - 0.5em)"), None);
+        assert_eq!(fmt("200%").as_deref(), Some("200%"));
+        assert_eq!(fmt("calc(200% - 0px)").as_deref(), Some("200%"));
+        assert_eq!(fmt("calc(50% - 0px)").as_deref(), Some("50%"));
+        assert_eq!(fmt("calc(2em - 50%)").as_deref(), Some("calc(-50% + 32px)"));
+        assert_eq!(fmt("calc(200% - 8px)").as_deref(), Some("calc(200% - 8px)"));
+        assert_eq!(
+            fmt("calc(200% - 0.5em)").as_deref(),
+            Some("calc(200% - 8px)")
+        );
+        assert_eq!(fmt("calc(200% - 50%)").as_deref(), Some("150%"));
     }
 
     #[test]
