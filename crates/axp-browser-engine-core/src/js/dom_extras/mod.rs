@@ -23,6 +23,7 @@ mod scroll;
 mod std_members;
 mod style;
 mod style_canon;
+mod style_shorthands;
 mod traversal;
 mod typed_om;
 mod window;
