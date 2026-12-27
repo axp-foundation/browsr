@@ -110,11 +110,16 @@ fn layout_box_tree_impl(
     let vp_w = space.viewport.width;
     let vp_h = space.viewport.height;
     for entry in deferred_oof {
+        let (cb_ox, cb_oy) = if entry.position == Position::Fixed {
+            (space.viewport.scroll_x, space.viewport.scroll_y)
+        } else {
+            (0.0, 0.0)
+        };
         let placed = layout_out_of_flow_box(
             tree,
             entry,
-            0.0,
-            0.0,
+            cb_ox,
+            cb_oy,
             vp_w,
             vp_h,
             styles,
@@ -471,7 +476,9 @@ fn layout_block_children(
             continue;
         }
         let cstyle = box_style(cnode.dom_slot, styles, &default_style);
-        let child_space = space.for_child(content_w, explicit_h);
+        let child_pct_h =
+            explicit_h.or_else(|| (Some(box_id) == tree.root()).then_some(space.viewport.height));
+        let child_space = space.for_child(content_w, child_pct_h);
         let cedges = resolve_edges(cstyle, child_space);
         if let Some(side) = resolve_float_side(cnode.float, is_rtl) {
             let mut float_child = place_float_child(

@@ -490,7 +490,7 @@ fn install_geometry_apis(vm: &mut Vm, doc: Handle, el_proto: Handle) -> EcmaResu
     Ok(())
 }
 
-fn el_get_bcr(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
+pub(super) fn el_get_bcr(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
     let handle = require_live_handle(vm, this)?;
     let (sx, sy) = with_bridge(vm, |s| s.scroll_to.unwrap_or((0.0, 0.0))).unwrap_or((0.0, 0.0));
     let (x, y, w, h) = compute_doc_layout(vm, handle.doc_id, |_dom, tree| {

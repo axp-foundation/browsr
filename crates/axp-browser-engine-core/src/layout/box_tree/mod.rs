@@ -12,6 +12,8 @@ mod flex_grid_fc;
 #[cfg(test)]
 mod flex_grid_tests;
 mod inline_fc;
+#[cfg(test)]
+mod layout_basics_tests;
 mod multicol_fc;
 mod positioned_fc;
 mod replaced_fc;
@@ -27,6 +29,7 @@ mod tree;
 pub use block_fc::{
     FontContext, layout_block_box, layout_block_box_cached, layout_box_tree, layout_box_tree_cached,
 };
+pub(crate) use build::build_box_tree_with_resources;
 pub use build::{PseudoStyleMap, build_box_tree, build_box_tree_with_pseudos};
 pub use cache::{
     CachedBoxTree, CachedFragment, FragmentCache, is_relayout_boundary, mark_box_dirty,

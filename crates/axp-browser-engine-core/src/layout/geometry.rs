@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 
-use super::taffy_bridge::finite_or;
+use super::entry::finite_or;
 use super::tree::{LayoutBox, LayoutTree, Rect};
 
 /// Resolve `[top, right, bottom, left]` used border widths for `b`.

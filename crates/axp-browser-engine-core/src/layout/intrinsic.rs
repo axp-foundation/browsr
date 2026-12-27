@@ -4,15 +4,10 @@
 use crate::dom::NodeSlot;
 use crate::images::DecodedImageCache;
 
-use super::taffy_bridge::{
+use super::entry::{
     DEFAULT_AUDIO_HEIGHT, DEFAULT_AUDIO_WIDTH, DEFAULT_IFRAME_HEIGHT, DEFAULT_IFRAME_WIDTH,
     DEFAULT_VIDEO_HEIGHT, DEFAULT_VIDEO_WIDTH,
 };
-
-/// Width of a replaced element without natural dimensions.
-const DEFAULT_REPLACED_WIDTH: f32 = 300.0;
-/// Height of a replaced element without natural dimensions.
-const DEFAULT_REPLACED_HEIGHT: f32 = 150.0;
 
 /// Natural dimensions of a replaced element. A missing part means the element has none.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -37,23 +32,6 @@ impl NaturalSize {
             ratio: ratio_of(width, height),
             ..Self::fixed(width, height)
         }
-    }
-
-    /// Content size when CSS leaves both dimensions `auto`.
-    pub(super) fn default_content_size(self, available_width: f32) -> (f32, f32) {
-        let width = self
-            .width
-            .unwrap_or_else(|| match (self.height, self.ratio) {
-                (Some(height), Some(ratio)) => height * ratio,
-                (None, Some(_)) => available_width.max(0.0),
-                (_, None) => DEFAULT_REPLACED_WIDTH,
-            });
-        let height = match (self.height, self.ratio) {
-            (Some(height), _) => height,
-            (None, Some(ratio)) => width / ratio,
-            (None, None) => DEFAULT_REPLACED_HEIGHT,
-        };
-        (width, height)
     }
 }
 

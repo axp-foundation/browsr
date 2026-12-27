@@ -294,6 +294,19 @@ impl FloatSpace {
     }
 }
 
+struct WalkFrame<'a> {
+    placed: &'a PlacedChild,
+    parent_x: f32,
+    parent_y: f32,
+    parent_slot: Option<u32>,
+    offset_parent: Option<u32>,
+    clip: Option<Rect>,
+    layer: HitLayer,
+    z_index: i32,
+    inert: bool,
+    sensitive: bool,
+}
+
 /// Convert a laid-out [`Fragment`] tree into the existing paint-ordered [`LayoutTree`].
 ///
 /// Uses an explicit stack so deeply nested documents never overflow the call stack.
@@ -305,15 +318,6 @@ pub fn fragment_to_layout_tree(
     styles: &StyleMap,
     viewport: Viewport,
 ) -> LayoutTree {
-    struct WalkFrame<'a> {
-        placed: &'a PlacedChild,
-        parent_x: f32,
-        parent_y: f32,
-        parent_slot: Option<u32>,
-        offset_parent: Option<u32>,
-        clip: Option<Rect>,
-    }
-
     let mut boxes = Vec::with_capacity(tree.len());
     let mut paint_order = 0u32;
     let mut stack = vec![WalkFrame {
@@ -323,77 +327,343 @@ pub fn fragment_to_layout_tree(
         parent_slot: None,
         offset_parent: None,
         clip: None,
+        layer: HitLayer::Normal,
+        z_index: 0,
+        inert: false,
+        sensitive: false,
     }];
-
     while let Some(frame) = stack.pop() {
-        let placed = frame.placed;
-        let Some(node) = tree.get(placed.box_id) else {
-            continue;
-        };
-        let default_style = ComputedStyle::default();
-        let node_style = node
-            .dom_slot
-            .and_then(|s| styles.get(&s))
-            .unwrap_or(&default_style);
-        let (tx, ty) = super::positioned_fc::resolve_transform_translation(
-            node_style,
-            placed.fragment.width,
-            placed.fragment.height,
+        process_walk_frame(
+            frame,
+            tree,
+            dom,
+            styles,
+            viewport,
+            &mut paint_order,
+            &mut boxes,
+            &mut stack,
         );
-        let abs_x = frame.parent_x + placed.x + tx;
-        let abs_y = frame.parent_y + placed.y + ty;
-        let parent_slot = frame.parent_slot;
-        let offset_parent = frame.offset_parent;
-        let next_offset_parent = if let Some(slot) = node.dom_slot
-            && styles
-                .get(&slot)
-                .is_some_and(|s| s.position != Position::Static)
-        {
-            Some(slot)
-        } else {
-            offset_parent
-        };
-        let child_clip = compute_overflow_clip(
-            node_style,
+    }
+    boxes.sort_by_key(|b| (b.layer, b.z_index, b.paint_order));
+    LayoutTree::new(viewport, boxes, dom.slot_capacity())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn process_walk_frame<'a>(
+    frame: WalkFrame<'a>,
+    tree: &BoxTree,
+    dom: &SlabDom,
+    styles: &StyleMap,
+    viewport: Viewport,
+    paint_order: &mut u32,
+    boxes: &mut Vec<LayoutBox>,
+    stack: &mut Vec<WalkFrame<'a>>,
+) {
+    let placed = frame.placed;
+    let Some(node) = tree.get(placed.box_id) else {
+        return;
+    };
+    let default_style = ComputedStyle::default();
+    let node_style = node
+        .dom_slot
+        .and_then(|s| styles.get(&s))
+        .unwrap_or(&default_style);
+    let (abs_x, abs_y, own_clip, child_clip, next_offset_parent) = resolve_frame_position(
+        &frame,
+        node.dom_slot,
+        node_style,
+        &placed.fragment,
+        styles,
+        viewport,
+    );
+    let (node_layer, node_z, node_inert, node_sensitive) =
+        resolve_frame_flags(&frame, node.dom_slot, node_style, dom);
+
+    let mut my_slot = frame.parent_slot;
+    if let Some(slot_idx) = node.dom_slot
+        && node.pseudo.is_none()
+        && let Some(lb) = build_layout_box(
+            node,
+            slot_idx,
+            styles.get(&slot_idx),
+            &placed.fragment,
             abs_x,
             abs_y,
-            placed.fragment.width,
-            placed.fragment.height,
-            frame.clip,
-        );
-        let mut my_slot = parent_slot;
-        if let Some(slot_idx) = node.dom_slot
-            && node.pseudo.is_none()
-            && let Some(lb) = build_layout_box(
-                node,
-                slot_idx,
-                styles.get(&slot_idx),
-                &placed.fragment,
-                abs_x,
-                abs_y,
-                parent_slot,
-                offset_parent,
-                frame.clip,
-                paint_order,
-            )
-        {
-            paint_order = paint_order.saturating_add(1);
-            boxes.push(lb);
-            my_slot = Some(slot_idx);
-        }
-        for child in placed.fragment.children.iter().rev() {
-            stack.push(WalkFrame {
-                placed: child,
-                parent_x: abs_x,
-                parent_y: abs_y,
-                parent_slot: my_slot,
-                offset_parent: next_offset_parent,
-                clip: child_clip,
-            });
-        }
+            frame.parent_slot,
+            frame.offset_parent,
+            own_clip,
+            *paint_order,
+            node_layer,
+            node_z,
+            node_inert,
+            node_sensitive,
+        )
+    {
+        *paint_order = paint_order.saturating_add(1);
+        boxes.push(lb);
+        my_slot = Some(slot_idx);
     }
+    emit_inline_run_boxes(
+        &placed.fragment.inline_runs,
+        dom,
+        styles,
+        &default_style,
+        abs_x,
+        abs_y,
+        my_slot,
+        next_offset_parent,
+        child_clip,
+        node_layer,
+        node_z,
+        node_inert,
+        node_sensitive,
+        paint_order,
+        boxes,
+    );
+    for child in placed.fragment.children.iter().rev() {
+        stack.push(WalkFrame {
+            placed: child,
+            parent_x: abs_x,
+            parent_y: abs_y,
+            parent_slot: my_slot,
+            offset_parent: next_offset_parent,
+            clip: child_clip,
+            layer: node_layer,
+            z_index: node_z,
+            inert: node_inert,
+            sensitive: node_sensitive,
+        });
+    }
+}
 
-    LayoutTree::new(viewport, boxes, dom.slot_capacity())
+fn resolve_frame_position(
+    frame: &WalkFrame<'_>,
+    dom_slot: Option<u32>,
+    node_style: &ComputedStyle,
+    fragment: &Fragment,
+    styles: &StyleMap,
+    viewport: Viewport,
+) -> (f32, f32, Option<Rect>, Option<Rect>, Option<u32>) {
+    let (tx, ty) = super::positioned_fc::resolve_transform_translation(
+        node_style,
+        fragment.width,
+        fragment.height,
+    );
+    let is_fixed = node_style.position == Position::Fixed;
+    let (abs_x, mut abs_y) = if is_fixed {
+        (frame.placed.x + tx, frame.placed.y + ty)
+    } else {
+        (
+            frame.parent_x + frame.placed.x + tx,
+            frame.parent_y + frame.placed.y + ty,
+        )
+    };
+    if node_style.position == Position::Sticky {
+        abs_y += super::positioned_fc::resolve_sticky_offset_y(
+            node_style,
+            abs_y,
+            fragment.height,
+            frame.parent_y,
+            viewport.height.max(fragment.height),
+            viewport.scroll_y,
+            viewport.width,
+            viewport.height,
+        );
+    }
+    let next_offset_parent = if let Some(slot) = dom_slot
+        && styles
+            .get(&slot)
+            .is_some_and(|s| s.position != Position::Static)
+    {
+        Some(slot)
+    } else {
+        frame.offset_parent
+    };
+    let own_clip = if is_fixed { None } else { frame.clip };
+    let child_clip = compute_overflow_clip(
+        node_style,
+        abs_x,
+        abs_y,
+        fragment.width,
+        fragment.height,
+        own_clip,
+    );
+    (abs_x, abs_y, own_clip, child_clip, next_offset_parent)
+}
+
+fn resolve_frame_flags(
+    frame: &WalkFrame<'_>,
+    dom_slot: Option<u32>,
+    node_style: &ComputedStyle,
+    dom: &SlabDom,
+) -> (HitLayer, i32, bool, bool) {
+    let dom_slot_ref = dom_slot.and_then(|s| dom.get(s));
+    let is_top_layer = dom_slot_ref.is_some_and(|slot| {
+        crate::layout::taffy_style::is_open_dialog_slot(slot) || slot.attr("popover").is_some()
+    }) || dom_slot.is_some_and(|s| has_dom_ancestor_top_layer(dom, s));
+    let node_layer = if is_top_layer {
+        HitLayer::TopLayer
+    } else {
+        frame.layer
+    };
+    let creates_stacking =
+        node_style.z_index.is_some() && (node_style.position != Position::Static || is_top_layer);
+    let node_z = if is_top_layer {
+        node_style.z_index.unwrap_or(0)
+    } else if creates_stacking {
+        node_style.z_index.unwrap_or(frame.z_index)
+    } else {
+        frame.z_index
+    };
+    let node_inert =
+        frame.inert || dom_slot.is_some_and(|s| has_dom_ancestor_inert_or_disabled(dom, s));
+    let node_sensitive = frame.sensitive
+        || node_style.webkit_text_security
+        || dom_slot_ref.is_some_and(crate::layout::taffy_style::is_sensitive_slot);
+    (node_layer, node_z, node_inert, node_sensitive)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_inline_run_boxes(
+    runs: &[InlineRun],
+    dom: &SlabDom,
+    styles: &StyleMap,
+    default_style: &ComputedStyle,
+    abs_x: f32,
+    abs_y: f32,
+    my_slot: Option<u32>,
+    next_offset_parent: Option<u32>,
+    child_clip: Option<Rect>,
+    node_layer: HitLayer,
+    node_z: i32,
+    node_inert: bool,
+    node_sensitive: bool,
+    paint_order: &mut u32,
+    boxes: &mut Vec<LayoutBox>,
+) {
+    for run in runs {
+        let Some(tslot) = dom.get(run.slot_index) else {
+            continue;
+        };
+        if !matches!(tslot.kind, crate::dom::NodeKind::Text(_)) {
+            continue;
+        }
+        let tstyle = styles
+            .get(&run.slot_index)
+            .or_else(|| {
+                (tslot.parent != crate::dom::NO_NODE)
+                    .then(|| styles.get(&tslot.parent))
+                    .flatten()
+            })
+            .unwrap_or(default_style);
+        let run_bounds = Rect {
+            x: abs_x + run.x,
+            y: abs_y + run.y,
+            width: run.width,
+            height: run.height,
+        };
+        let run_inert = node_inert || has_dom_ancestor_inert_or_disabled(dom, run.slot_index);
+        let run_sensitive = node_sensitive || tstyle.webkit_text_security;
+        let mut text_parent_slot = my_slot;
+        if tslot.parent != crate::dom::NO_NODE
+            && Some(tslot.parent) != my_slot
+            && let Some(pslot) = dom.get(tslot.parent)
+            && matches!(pslot.kind, crate::dom::NodeKind::Element { .. })
+        {
+            let pstyle = styles.get(&tslot.parent).unwrap_or(default_style);
+            boxes.push(LayoutBox {
+                slot_index: tslot.parent,
+                slot_generation: pslot.generation,
+                parent_slot: my_slot,
+                offset_parent_slot: next_offset_parent,
+                bounds: run_bounds,
+                clip_rect: child_clip,
+                layer: node_layer,
+                z_index: node_z,
+                paint_order: *paint_order,
+                visible: pstyle.visibility == Visibility::Visible,
+                pointer_events_none: pstyle.pointer_events_none,
+                is_text: false,
+                inert_or_disabled: run_inert,
+                is_sensitive: run_sensitive,
+                is_sticky: false,
+                is_fixed: false,
+                background: None,
+                color: pstyle.color,
+                border_color: None,
+                border_width: 0.0,
+                border_radius: 0.0,
+                font_size: pstyle.font_size,
+                opacity: pstyle.opacity,
+                effects: None,
+            });
+            *paint_order = paint_order.saturating_add(1);
+            text_parent_slot = Some(tslot.parent);
+        }
+        boxes.push(LayoutBox {
+            slot_index: run.slot_index,
+            slot_generation: tslot.generation,
+            parent_slot: text_parent_slot,
+            offset_parent_slot: next_offset_parent,
+            bounds: run_bounds,
+            clip_rect: child_clip,
+            layer: node_layer,
+            z_index: node_z,
+            paint_order: *paint_order,
+            visible: tstyle.visibility == Visibility::Visible,
+            pointer_events_none: tstyle.pointer_events_none,
+            is_text: true,
+            inert_or_disabled: run_inert,
+            is_sensitive: run_sensitive,
+            is_sticky: false,
+            is_fixed: false,
+            background: None,
+            color: run.color.or(tstyle.color),
+            border_color: None,
+            border_width: 0.0,
+            border_radius: 0.0,
+            font_size: run.font_size,
+            opacity: run.opacity,
+            effects: None,
+        });
+        *paint_order = paint_order.saturating_add(1);
+    }
+}
+
+fn has_dom_ancestor_inert_or_disabled(dom: &SlabDom, mut slot_idx: u32) -> bool {
+    let mut guard = 0usize;
+    while guard < 256 {
+        let Some(slot) = dom.get(slot_idx) else {
+            return false;
+        };
+        if slot.attr("inert").is_some() || slot.attr("disabled").is_some() {
+            return true;
+        }
+        if slot.parent == crate::dom::NO_NODE {
+            return false;
+        }
+        slot_idx = slot.parent;
+        guard += 1;
+    }
+    false
+}
+
+fn has_dom_ancestor_top_layer(dom: &SlabDom, mut slot_idx: u32) -> bool {
+    let mut guard = 0usize;
+    while guard < 256 {
+        let Some(slot) = dom.get(slot_idx) else {
+            return false;
+        };
+        if crate::layout::taffy_style::is_open_dialog_slot(slot) || slot.attr("popover").is_some() {
+            return true;
+        }
+        if slot.parent == crate::dom::NO_NODE {
+            return false;
+        }
+        slot_idx = slot.parent;
+        guard += 1;
+    }
+    false
 }
 
 fn compute_overflow_clip(
@@ -447,6 +717,10 @@ fn build_layout_box(
     offset_parent_slot: Option<u32>,
     clip_rect: Option<Rect>,
     paint_order: u32,
+    layer: HitLayer,
+    z_index: i32,
+    inert_or_disabled: bool,
+    is_sensitive: bool,
 ) -> Option<LayoutBox> {
     let default_style = ComputedStyle::default();
     let s = style.unwrap_or(&default_style);
@@ -467,14 +741,14 @@ fn build_layout_box(
             height: frag.height,
         },
         clip_rect,
-        layer: HitLayer::Normal,
-        z_index: s.z_index.unwrap_or(0),
+        layer,
+        z_index,
         paint_order,
         visible: s.visibility == Visibility::Visible,
         pointer_events_none: s.pointer_events_none,
         is_text: node.kind == BoxKind::Text,
-        inert_or_disabled: false,
-        is_sensitive: s.webkit_text_security,
+        inert_or_disabled,
+        is_sensitive,
         is_sticky: s.position == Position::Sticky,
         is_fixed: s.position == Position::Fixed,
         background: s.background,

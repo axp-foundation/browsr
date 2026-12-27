@@ -291,17 +291,6 @@ impl LayoutBox {
             .as_deref()
             .map_or(&[], |e| e.inline_runs.as_slice())
     }
-
-    /// Append positioned inline text runs onto this container box.
-    pub(super) fn push_inline_runs(&mut self, runs: Vec<InlineRun>) {
-        if runs.is_empty() {
-            return;
-        }
-        let effects = self
-            .effects
-            .get_or_insert_with(|| Box::new(BoxPaintEffects::default()));
-        effects.inline_runs.extend(runs);
-    }
 }
 
 /// Result of a stacking-context hit test at a document coordinate.

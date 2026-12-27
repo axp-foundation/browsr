@@ -73,7 +73,6 @@ pub(super) fn apply_relative_offset(
 }
 
 /// Compute the clamped vertical offset of a `position: sticky` box inside its scroll container.
-#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 #[must_use]
 pub fn resolve_sticky_offset_y(

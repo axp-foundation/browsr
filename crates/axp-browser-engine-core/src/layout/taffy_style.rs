@@ -8,40 +8,14 @@ use taffy::{Dimension, LengthPercentage, LengthPercentageAuto, Size};
 
 use crate::css::{
     AlignKeyword, Alignment, BoxEdges, ComputedStyle, Display, FlexDirection, FlexWrap, GridLine,
-    GridPlacement, Length, Overflow, Position,
+    GridPlacement, Length, Overflow,
 };
-use crate::dom::{NodeKind, NodeSlot};
+use crate::dom::NodeSlot;
 use crate::fonts::{BUNDLED_ORLO_FONTS, FontId, resolve_bundled_orlo_font};
-use crate::images::DecodedImageCache;
 
-use super::intrinsic::{NaturalSize, natural_size};
+use super::entry::finite_or;
 use super::layout_arena::CalcTable;
-use super::taffy_bridge::{DEFAULT_CONTROL_HEIGHT, DEFAULT_CONTROL_WIDTH, finite_or};
 use super::tree::Viewport;
-
-/// Line height of single-line control text relative to its font size.
-const CONTROL_LINE_HEIGHT_RATIO: f32 = 1.15;
-
-pub(super) struct FontRefCache<'f> {
-    entries: Vec<(FontId, Option<FontRef<'f>>)>,
-}
-
-impl<'f> FontRefCache<'f> {
-    pub(super) fn new() -> Self {
-        Self {
-            entries: Vec::new(),
-        }
-    }
-
-    pub(super) fn get_or_parse(&mut self, id: FontId, bytes: &'f [u8]) -> Option<FontRef<'f>> {
-        if let Some((_, cached)) = self.entries.iter().find(|(cached_id, _)| *cached_id == id) {
-            return cached.clone();
-        }
-        let parsed = FontRef::new(bytes).ok();
-        self.entries.push((id, parsed.clone()));
-        parsed
-    }
-}
 
 type BundledFontEntry = (FontId, &'static [u8], Option<FontRef<'static>>);
 
@@ -80,83 +54,6 @@ pub(super) fn cached_bundled_font(style: &ComputedStyle) -> Option<&'static Font
 pub(super) fn is_open_dialog_slot(slot: &NodeSlot) -> bool {
     slot.tag()
         .is_some_and(|t| t.eq_ignore_ascii_case("dialog") && slot.attr("open").is_some())
-}
-
-/// Return `true` when `style` positions `position: absolute` descendants.
-pub(super) fn establishes_containing_block(style: &ComputedStyle) -> bool {
-    style.position != Position::Static
-        || style.has_transform
-        || style.has_filter
-        || style.contain_paint
-}
-
-/// Horizontal and vertical space taken by the padding and border of a box.
-#[derive(Debug, Clone, Copy)]
-pub(super) struct BoxInsets {
-    pub(super) x: f32,
-    pub(super) y: f32,
-}
-
-impl BoxInsets {
-    pub(super) fn of(style: &ComputedStyle) -> Self {
-        let edge = |px: f32| finite_or(px, 0.0).max(0.0);
-        let [bt, br, bb, bl] = style.border_sides.used_widths();
-        Self {
-            x: edge(style.padding.left) + edge(style.padding.right) + bl + br,
-            y: edge(style.padding.top) + edge(style.padding.bottom) + bt + bb,
-        }
-    }
-
-    // Wave 2 wiring hook: use once ComputedStyle carries padding Lengths.
-    #[allow(dead_code)]
-    pub(super) fn of_resolved(
-        padding: [Length; 4],
-        border_width: f32,
-        containing_width: f32,
-        viewport: Viewport,
-    ) -> Self {
-        let border = 2.0 * finite_or(border_width, 0.0).max(0.0);
-        let top = resolve_padding_edge_px(padding[0], containing_width, viewport);
-        let right = resolve_padding_edge_px(padding[1], containing_width, viewport);
-        let bottom = resolve_padding_edge_px(padding[2], containing_width, viewport);
-        let left = resolve_padding_edge_px(padding[3], containing_width, viewport);
-        Self {
-            x: left + right + border,
-            y: top + bottom + border,
-        }
-    }
-}
-
-/// Convert a content size into the value that `width` or `height` holds for the same box.
-pub(super) fn content_to_style_px(content: f32, insets: f32, style: &ComputedStyle) -> f32 {
-    if style.border_box_sizing {
-        content + insets
-    } else {
-        content
-    }
-}
-
-/// Convert a used `width` or `height` value into the border-box size it produces.
-pub(super) fn style_to_border_box_px(value: f32, insets: f32, style: &ComputedStyle) -> f32 {
-    if style.border_box_sizing {
-        value.max(insets)
-    } else {
-        value.max(0.0) + insets
-    }
-}
-
-/// Default content height of a form control. Author padding and border add to it.
-pub(super) fn default_control_content_height(style: &ComputedStyle) -> f32 {
-    let has_insets = BoxInsets::of(style).y > 0.0;
-    if has_insets {
-        finite_or(style.font_size, 16.0).max(0.0) * CONTROL_LINE_HEIGHT_RATIO
-    } else {
-        DEFAULT_CONTROL_HEIGHT
-    }
-}
-
-pub(super) fn is_form_control(slot: &NodeSlot) -> bool {
-    matches!(slot.tag(), Some("button" | "input" | "textarea" | "select"))
 }
 
 /// Return `true` when `slot` is a single-line collapsed `<select>` control
@@ -218,93 +115,6 @@ pub(super) fn apply_named_grid_area(
         start: taffy_line(i16::try_from(bounds.col_start).unwrap_or(1)),
         end: taffy_line(i16::try_from(bounds.col_end).unwrap_or(1)),
     };
-}
-
-pub(super) fn translate_style(
-    slot: &NodeSlot,
-    style: &ComputedStyle,
-    parent_display: Option<Display>,
-    viewport: Viewport,
-    images: Option<&DecodedImageCache>,
-    base_url: Option<&str>,
-    calc: &mut CalcTable,
-) -> taffy::Style {
-    let display = match style.display {
-        Display::None | Display::Contents => taffy::Display::None,
-        Display::Flex | Display::TableRow => taffy::Display::Flex,
-        Display::Grid => taffy::Display::Grid,
-        Display::FlowRoot => taffy::Display::FlowRoot,
-        Display::Block | Display::Inline | Display::Table | Display::TableCell => {
-            taffy::Display::Block
-        }
-    };
-    let position = match style.position {
-        Position::Absolute => taffy::Position::Absolute,
-        Position::Fixed => taffy::Position::Fixed,
-        _ if establishes_containing_block(style) || is_open_dialog_slot(slot) => {
-            taffy::Position::Relative
-        }
-        _ => taffy::Position::Static,
-    };
-    let inset = if position.is_out_of_flow() {
-        taffy::Rect {
-            left: to_inset(style.left, viewport, calc),
-            right: to_inset(style.right, viewport, calc),
-            top: to_inset(style.top, viewport, calc),
-            bottom: to_inset(style.bottom, viewport, calc),
-        }
-    } else {
-        taffy::Rect::auto()
-    };
-
-    let natural = natural_size(slot, images, base_url);
-    let min_height = if is_open_dialog_slot(slot) && style.position == Position::Static {
-        LengthPercentageAuto::length(finite_or(viewport.height, 0.0).max(0.0))
-    } else {
-        to_size_limit(style.min_height, viewport, calc)
-    };
-
-    let mut out = taffy::Style {
-        display,
-        position,
-        inset,
-        box_sizing: if style.border_box_sizing {
-            taffy::BoxSizing::BorderBox
-        } else {
-            taffy::BoxSizing::ContentBox
-        },
-        size: Size {
-            width: resolve_taffy_width(slot, style, viewport, natural, calc),
-            height: resolve_taffy_height(slot, style, viewport, natural, calc),
-        },
-        min_size: Size {
-            width: to_size_limit(style.min_width, viewport, calc),
-            height: min_height,
-        },
-        max_size: Size {
-            width: to_size_limit(style.max_width, viewport, calc),
-            height: to_size_limit(style.max_height, viewport, calc),
-        },
-        overflow: taffy::Point {
-            x: map_overflow(style.overflow_x),
-            y: map_overflow(style.overflow_y),
-        },
-        aspect_ratio: used_ratio(style, natural),
-        item_is_replaced: natural.is_some(),
-        grid_column: map_grid_placement(style.grid_column),
-        grid_row: map_grid_placement(style.grid_row),
-        ..Default::default()
-    };
-    apply_box_edges_with_borders(
-        &mut out,
-        style.border_sides.used_widths(),
-        style.margin_lengths,
-        style.padding_lengths,
-        viewport,
-        calc,
-    );
-    apply_flex_grid_style(&mut out, style, parent_display, viewport, calc);
-    out
 }
 
 pub(super) fn map_overflow(value: Overflow) -> taffy::Overflow {
@@ -615,103 +425,6 @@ fn map_self_alignment(value: Alignment) -> Option<taffy::AlignSelf> {
     (value.keyword != AlignKeyword::Auto).then(|| map_item_alignment(value))
 }
 
-/// Width-to-height ratio that CSS and the replaced content give a box.
-pub(super) fn used_ratio(style: &ComputedStyle, natural: Option<NaturalSize>) -> Option<f32> {
-    let natural_ratio = natural.and_then(|natural| natural.ratio);
-    match style.aspect_ratio {
-        Some(css) if css.auto => natural_ratio.or(Some(css.ratio)),
-        Some(css) => Some(css.ratio),
-        None => natural_ratio,
-    }
-}
-
-fn replaced_auto_width(natural: NaturalSize, style: &ComputedStyle) -> Dimension {
-    let has_ratio = used_ratio(style, Some(natural)).is_some();
-    if has_ratio && style.height != Length::Auto {
-        return Dimension::auto();
-    }
-    if has_ratio && natural.width.is_none() && natural.height.is_none() {
-        let abs_insets_both = matches!(style.position, Position::Absolute | Position::Fixed)
-            && style.left != Length::Auto
-            && style.right != Length::Auto;
-        return if abs_insets_both {
-            Dimension::auto()
-        } else {
-            Dimension::percent(1.0)
-        };
-    }
-    let (width, _) = natural.default_content_size(0.0);
-    Dimension::length(content_to_style_px(width, BoxInsets::of(style).x, style))
-}
-
-fn resolve_taffy_width(
-    slot: &NodeSlot,
-    style: &ComputedStyle,
-    viewport: Viewport,
-    natural: Option<NaturalSize>,
-    calc: &mut CalcTable,
-) -> Dimension {
-    match style.width {
-        Length::Px(px) => Dimension::length(px.max(0.0)),
-        Length::Percent(pct) => Dimension::percent((pct / 100.0).max(0.0)),
-        Length::Calc { px, pct } => Dimension::calc(calc.insert(px, pct, true)),
-        Length::Math(id) => Dimension::calc(calc.insert_math(id, true)),
-        Length::MinContent | Length::MaxContent | Length::FitContent(_) => Dimension::auto(),
-        Length::Auto => {
-            if matches!(slot.kind, NodeKind::Document) {
-                Dimension::length(viewport.width.max(1.0))
-            } else if let Some(natural) = natural {
-                replaced_auto_width(natural, style)
-            } else if style.display == Display::Inline && is_form_control(slot) {
-                Dimension::length(content_to_style_px(
-                    DEFAULT_CONTROL_WIDTH,
-                    BoxInsets::of(style).x,
-                    style,
-                ))
-            } else {
-                Dimension::auto()
-            }
-        }
-        other => other
-            .resolve_viewport_px(viewport.width, viewport.height)
-            .map_or_else(Dimension::auto, |vp| Dimension::length(vp.max(0.0))),
-    }
-}
-
-fn resolve_taffy_height(
-    slot: &NodeSlot,
-    style: &ComputedStyle,
-    viewport: Viewport,
-    natural: Option<NaturalSize>,
-    calc: &mut CalcTable,
-) -> Dimension {
-    match style.height {
-        Length::Px(px) => Dimension::length(px.max(0.0)),
-        Length::Percent(pct) => Dimension::percent((pct / 100.0).max(0.0)),
-        Length::Calc { px, pct } => Dimension::calc(calc.insert(px, pct, true)),
-        Length::Math(id) => Dimension::calc(calc.insert_math(id, true)),
-        Length::MinContent | Length::MaxContent | Length::FitContent(_) => Dimension::auto(),
-        Length::Auto => match &slot.kind {
-            NodeKind::Document => Dimension::length(viewport.height.max(1.0)),
-            NodeKind::Text(_) | NodeKind::CDataSection(_) => Dimension::auto(),
-            _ => {
-                // A box with a ratio takes its height from its width.
-                let content = match natural {
-                    Some(_) if used_ratio(style, natural).is_some() => None,
-                    Some(natural) => Some(natural.default_content_size(0.0).1),
-                    None => is_form_control(slot).then(|| default_control_content_height(style)),
-                };
-                content.map_or_else(Dimension::auto, |h| {
-                    Dimension::length(content_to_style_px(h, BoxInsets::of(style).y, style))
-                })
-            }
-        },
-        other => other
-            .resolve_viewport_px(viewport.width, viewport.height)
-            .map_or_else(Dimension::auto, |vp| Dimension::length(vp.max(0.0))),
-    }
-}
-
 pub(super) fn map_grid_placement(placement: GridPlacement) -> taffy::Line<taffy::GridPlacement> {
     taffy::Line {
         start: map_grid_line(placement.start),
@@ -733,10 +446,6 @@ pub(super) fn to_size_limit(
     calc: &mut CalcTable,
 ) -> LengthPercentageAuto {
     to_lpa(len, viewport, calc, true)
-}
-
-fn to_inset(len: Length, viewport: Viewport, calc: &mut CalcTable) -> LengthPercentageAuto {
-    to_lpa(len, viewport, calc, false)
 }
 
 fn to_lpa(
@@ -762,117 +471,6 @@ fn to_lpa(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::layout::layout_arena::{LayoutArena, LayoutNodeCtx};
-    use taffy::AvailableSpace;
-
-    fn run_child_layout(
-        parent_w: f32,
-        parent_h: f32,
-        viewport: Viewport,
-        child_width: Dimension,
-        margin: [Length; 4],
-        padding: [Length; 4],
-    ) -> taffy::Layout {
-        let mut arena = LayoutArena::default();
-        let mut child_style = taffy::Style {
-            size: Size {
-                width: child_width,
-                height: Dimension::length(20.0),
-            },
-            ..Default::default()
-        };
-        apply_box_edges_lengths(
-            &mut child_style,
-            0.0,
-            margin,
-            padding,
-            viewport,
-            &mut arena.calc,
-        );
-        let child = arena.push(child_style, LayoutNodeCtx::Slot(1), Vec::new());
-        let parent_style = taffy::Style {
-            display: taffy::Display::FlowRoot,
-            size: Size {
-                width: Dimension::length(parent_w),
-                height: Dimension::length(parent_h),
-            },
-            ..Default::default()
-        };
-        let parent = arena.push(parent_style, LayoutNodeCtx::Slot(0), vec![child]);
-        arena.compute(
-            parent,
-            Size {
-                width: AvailableSpace::Definite(parent_w),
-                height: AvailableSpace::Definite(parent_h),
-            },
-            |_, _| None,
-        );
-        arena.layout(child)
-    }
-
-    #[test]
-    fn percent_and_calc_padding_resolve_against_containing_width() {
-        let vp = Viewport::default();
-        let layout = run_child_layout(
-            400.0,
-            200.0,
-            vp,
-            Dimension::length(100.0),
-            [Length::Px(0.0); 4],
-            [
-                Length::Percent(10.0),
-                Length::Percent(5.0),
-                Length::Calc { px: 8.0, pct: 2.5 },
-                Length::Calc {
-                    px: -30.0,
-                    pct: 5.0,
-                },
-            ],
-        );
-        assert_eq!(layout.padding.top, 40.0);
-        assert_eq!(layout.padding.right, 20.0);
-        assert_eq!(layout.padding.bottom, 18.0);
-        assert_eq!(layout.padding.left, 0.0);
-    }
-
-    #[test]
-    fn percent_calc_and_auto_margins_resolve_against_containing_width() {
-        let vp = Viewport::default();
-        let layout = run_child_layout(
-            400.0,
-            200.0,
-            vp,
-            Dimension::length(100.0),
-            [
-                Length::Percent(5.0),
-                Length::Calc {
-                    px: -10.0,
-                    pct: 10.0,
-                },
-                Length::Calc {
-                    px: -30.0,
-                    pct: 5.0,
-                },
-                Length::Px(12.0),
-            ],
-            [Length::Px(0.0); 4],
-        );
-        assert_eq!(layout.margin.top, 20.0);
-        assert_eq!(layout.margin.right, 30.0);
-        assert_eq!(layout.margin.bottom, -10.0);
-        assert_eq!(layout.margin.left, 12.0);
-        assert_eq!((layout.location.x, layout.location.y), (12.0, 20.0));
-
-        let centered = run_child_layout(
-            400.0,
-            200.0,
-            vp,
-            Dimension::length(200.0),
-            [Length::Px(0.0), Length::Auto, Length::Px(0.0), Length::Auto],
-            [Length::Px(0.0); 4],
-        );
-        assert_eq!(centered.location.x, 100.0);
-    }
 
     #[test]
     fn viewport_and_direct_edge_evaluators_match_box_model() {

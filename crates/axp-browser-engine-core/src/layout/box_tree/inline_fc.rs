@@ -324,13 +324,13 @@ fn measure_token(tok: &str, style: &ComputedStyle, fonts: FontContext<'_>) -> f3
     if tok.is_empty() {
         return 0.0;
     }
-    let base = measure_line_width_identified(
-        fonts.font,
-        fonts.font_id,
-        tok,
-        style.font_size,
-        VariableAxisConfig::default(),
-    );
+    let axes = VariableAxisConfig::from_css(style.font_weight, style.font_stretch);
+    let base = if fonts.font.is_some() {
+        measure_line_width_identified(fonts.font, fonts.font_id, tok, style.font_size, axes)
+    } else {
+        let bundled = crate::layout::taffy_style::cached_bundled_font(style);
+        measure_line_width_identified(bundled, None, tok, style.font_size, axes)
+    };
     let ls_extra = if style.letter_spacing.is_finite() && style.letter_spacing != 0.0 {
         style.letter_spacing * tok.chars().count() as f32
     } else {
@@ -536,7 +536,7 @@ fn place_single_line(
         0.0
     };
     let mut x = line.left_edge + indent + align_offset;
-    let baseline_y = line.y + line.height * 0.8;
+    let baseline_y = compute_line_baseline_y(&line);
     let baseline = (line.height > 0.0).then_some(baseline_y);
     if is_rtl {
         line.items.reverse();
@@ -607,6 +607,23 @@ fn place_single_line(
         }
     }
     (max_x, line.y + line.height, baseline)
+}
+
+fn compute_line_baseline_y(line: &LineBox) -> f32 {
+    let max_ascent = line.items.iter().fold(line.height * 0.8, |acc, item| {
+        let a = match item {
+            InlineItem::Text { line_height, .. } => line_height * 0.8,
+            InlineItem::Atomic {
+                fragment,
+                margin_top,
+                vertical_align: VerticalAlign::Baseline,
+                ..
+            } => margin_top + fragment.baseline.unwrap_or(fragment.height),
+            InlineItem::Atomic { .. } => 0.0,
+        };
+        acc.max(a)
+    });
+    line.y + max_ascent.min(line.height)
 }
 
 fn resolve_vertical_align_y(

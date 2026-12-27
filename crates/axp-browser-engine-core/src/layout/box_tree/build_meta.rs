@@ -2,6 +2,7 @@
 
 use crate::css::{ComputedStyle, Length, StyleMap};
 use crate::dom::{NodeSlot, SlabDom};
+use crate::images::DecodedImageCache;
 
 use super::tree::{
     BoxId, BoxKind, BoxTree, ReplacedKind, ReplacedMeta, TableCellMeta, TableColSpec,
@@ -73,6 +74,8 @@ pub(super) fn record_element_metadata(
     kind: BoxKind,
     slot: &NodeSlot,
     style: Option<&ComputedStyle>,
+    images: Option<&DecodedImageCache>,
+    base_url: Option<&str>,
 ) {
     match kind {
         BoxKind::TableCell => {
@@ -103,7 +106,7 @@ pub(super) fn record_element_metadata(
             }
         }
         BoxKind::Replaced => {
-            if let Some(meta) = replaced_meta_from_slot(slot) {
+            if let Some(meta) = replaced_meta_from_slot(slot, images, base_url) {
                 tree.replaced_meta.insert(box_id.0, meta);
             }
         }
@@ -111,7 +114,11 @@ pub(super) fn record_element_metadata(
     }
 }
 
-fn replaced_meta_from_slot(slot: &NodeSlot) -> Option<ReplacedMeta> {
+fn replaced_meta_from_slot(
+    slot: &NodeSlot,
+    images: Option<&DecodedImageCache>,
+    base_url: Option<&str>,
+) -> Option<ReplacedMeta> {
     let tag = slot.tag()?.to_ascii_lowercase();
     let kind = match tag.as_str() {
         "img" => ReplacedKind::Img,
@@ -136,14 +143,17 @@ fn replaced_meta_from_slot(slot: &NodeSlot) -> Option<ReplacedMeta> {
                 (Some(w), Some(h)) if h > 0.0 => Some(w / h),
                 _ => vb.and_then(|v| (v.height > 0.0).then_some(v.width / v.height)),
             };
-            (vb.map(|v| v.width), vb.map(|v| v.height), ratio)
+            (attr_width, attr_height, ratio)
         }
         ReplacedKind::Img => {
-            let ratio = match (attr_width, attr_height) {
+            let decoded = crate::layout::intrinsic::natural_size(slot, images, base_url);
+            let nw = attr_width.or_else(|| decoded.and_then(|n| n.width));
+            let nh = attr_height.or_else(|| decoded.and_then(|n| n.height));
+            let ratio = match (nw, nh) {
                 (Some(w), Some(h)) if h > 0.0 => Some(w / h),
-                _ => None,
+                _ => decoded.and_then(|n| n.ratio),
             };
-            (attr_width, attr_height, ratio)
+            (nw, nh, ratio)
         }
         ReplacedKind::Canvas | ReplacedKind::Video => {
             let w = attr_width.unwrap_or(300.0);

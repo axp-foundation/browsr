@@ -232,9 +232,13 @@ pub(super) fn render_scene(
     );
     let scale_min = sx.min(sy).max(0.01);
     let mut redact_rects: Vec<KRect> = Vec::new();
+    let covered_text: std::collections::HashSet<u32> = boxes
+        .iter()
+        .flat_map(|b| b.inline_runs().iter().map(|r| r.slot_index))
+        .collect();
 
     for b in boxes {
-        if !b.visible {
+        if !b.visible || (b.is_text && covered_text.contains(&b.slot_index)) {
             continue;
         }
         let Some(rect) = project_box_rect(b, viewport, sx, sy, width, height) else {

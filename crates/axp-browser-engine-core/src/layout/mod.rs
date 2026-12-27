@@ -1,23 +1,13 @@
-//! Box layout backed by `taffy`, stacking-context hit testing, and RGBA rasterization.
+//! Unified layout box tree, formatting contexts, hit testing, and RGBA rasterization.
 
-mod block_fast;
 #[cfg(test)]
 mod box_model_tests;
 mod box_tree;
-mod float_layout;
+mod entry;
 mod geometry;
-mod inline_cache;
-mod inline_flow;
-mod inline_line_builder;
 mod intrinsic;
 mod layout_arena;
 mod multicol;
-mod table_bridge;
-mod table_layout;
-mod table_sizing;
-mod taffy_bridge;
-mod taffy_extract;
-mod taffy_measure;
 mod taffy_style;
 mod taffy_tracks;
 mod text_measure;
@@ -32,11 +22,11 @@ pub use box_tree::{
     is_relayout_boundary, layout_block_box, layout_block_box_cached, layout_box_tree,
     layout_box_tree_cached, layout_inline_box, mark_box_dirty,
 };
-pub use geometry::{ClientMetrics, OffsetMetrics, ScrollMetrics};
-pub use taffy_bridge::{
+pub use entry::{
     LayoutFontResolver, compute_layout, compute_layout_with_fonts, compute_layout_with_images,
     compute_layout_with_resources,
 };
+pub use geometry::{ClientMetrics, OffsetMetrics, ScrollMetrics};
 pub(crate) use taffy_style::is_collapsed_select;
 #[cfg(test)]
 pub(crate) use text_measure::measure_text_block_with_axes_identified;

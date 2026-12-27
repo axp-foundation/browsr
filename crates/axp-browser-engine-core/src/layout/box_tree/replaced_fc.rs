@@ -355,7 +355,13 @@ fn resolve_auto_auto(
     let avail_w = (space.available_width.unwrap_or(DEFAULT_REPLACED_WIDTH) - edges.h_bp()).max(0.0);
     let w = nat_w.unwrap_or_else(|| match (nat_h, nat_ratio) {
         (Some(h), Some(r)) => h * r,
-        (None, Some(_)) => avail_w.min(default_fallback_w(meta)),
+        (None, Some(_)) => {
+            if meta.is_some_and(|m| m.kind == ReplacedKind::Svg) {
+                avail_w
+            } else {
+                avail_w.min(default_fallback_w(meta))
+            }
+        }
         _ => default_fallback_w(meta),
     });
     let h = match (nat_h, nat_ratio) {

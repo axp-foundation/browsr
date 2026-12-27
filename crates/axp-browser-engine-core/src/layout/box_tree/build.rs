@@ -7,6 +7,7 @@ use crate::css::{
     Overflow, Position, PseudoElementKind, StyleMap,
 };
 use crate::dom::{NodeKind, NodeSlot, ShadowMode, SlabDom};
+use crate::images::DecodedImageCache;
 
 use super::build_meta::{collect_table_col_specs, record_element_metadata};
 use super::tree::{
@@ -19,7 +20,7 @@ pub type PseudoStyleMap = HashMap<(u32, PseudoElementKind), ComputedStyle>;
 /// Build a [`BoxTree`] from `dom` and `styles` without external pseudo-element styles.
 #[must_use]
 pub fn build_box_tree(dom: &SlabDom, styles: &StyleMap) -> BoxTree {
-    build_box_tree_with_pseudos(dom, styles, None)
+    build_box_tree_with_resources(dom, styles, None, None, None)
 }
 
 /// Build a [`BoxTree`] iteratively from `dom`, `styles`, and optional `pseudo_styles`.
@@ -30,6 +31,18 @@ pub fn build_box_tree_with_pseudos(
     dom: &SlabDom,
     styles: &StyleMap,
     pseudo_styles: Option<&PseudoStyleMap>,
+) -> BoxTree {
+    build_box_tree_with_resources(dom, styles, pseudo_styles, None, None)
+}
+
+/// Build a [`BoxTree`] iteratively with optional pseudo-element styles and decoded image cache.
+#[must_use]
+pub(crate) fn build_box_tree_with_resources(
+    dom: &SlabDom,
+    styles: &StyleMap,
+    pseudo_styles: Option<&PseudoStyleMap>,
+    images: Option<&DecodedImageCache>,
+    base_url: Option<&str>,
 ) -> BoxTree {
     let mut tree = BoxTree {
         boxes: Vec::with_capacity(dom.len()),
@@ -79,6 +92,8 @@ pub fn build_box_tree_with_pseudos(
                 dom,
                 styles,
                 pseudo_styles,
+                images,
+                base_url,
             );
             continue;
         }
@@ -153,6 +168,7 @@ fn push_dom_children(stack: &mut [Frame], dom: &SlabDom, slot_idx: u32, closed_d
     top.raw_children.extend_from_slice(&slot.children);
 }
 
+#[allow(clippy::too_many_arguments)]
 fn visit_child_slot(
     child_slot: u32,
     stack: &mut Vec<Frame>,
@@ -160,6 +176,8 @@ fn visit_child_slot(
     dom: &SlabDom,
     styles: &StyleMap,
     pseudo_styles: Option<&PseudoStyleMap>,
+    images: Option<&DecodedImageCache>,
+    base_url: Option<&str>,
 ) {
     let Some(slot) = dom.get(child_slot) else {
         return;
@@ -218,7 +236,7 @@ fn visit_child_slot(
     let Some(box_id) = tree.alloc(box_node) else {
         return;
     };
-    record_element_metadata(tree, box_id, node_kind, slot, style);
+    record_element_metadata(tree, box_id, node_kind, slot, style, images, base_url);
     let mut next_frame = Frame::new_box(child_slot, box_id);
     if let Some(before_id) = alloc_pseudo_box(
         tree,
@@ -286,9 +304,10 @@ fn finalize_frame(
         done.collected_children
     };
     let wrapped = wrap_anonymous_children(tree, kind, children);
-    let has_block_child = wrapped
-        .iter()
-        .any(|&cid| tree.get(cid).is_some_and(|n| n.kind.is_block_level()));
+    let has_block_child = wrapped.iter().any(|&cid| {
+        tree.get(cid)
+            .is_some_and(|n| n.kind.is_block_level() || n.out_of_flow.is_some())
+    });
     if matches!(
         kind,
         BoxKind::Block
@@ -336,12 +355,14 @@ fn wrap_anonymous_children(
     ) {
         return table_wrapped;
     }
-    let has_block = table_wrapped
-        .iter()
-        .any(|&cid| tree.get(cid).is_some_and(|n| n.kind.is_block_level()));
-    let has_inline = table_wrapped
-        .iter()
-        .any(|&cid| tree.get(cid).is_some_and(|n| n.kind.is_inline_level()));
+    let has_block = table_wrapped.iter().any(|&cid| {
+        tree.get(cid)
+            .is_some_and(|n| n.out_of_flow.is_none() && n.kind.is_block_level())
+    });
+    let has_inline = table_wrapped.iter().any(|&cid| {
+        tree.get(cid)
+            .is_some_and(|n| n.out_of_flow.is_none() && n.kind.is_inline_level())
+    });
     if !(has_block && has_inline) {
         return table_wrapped;
     }
@@ -352,8 +373,10 @@ fn wrap_inline_runs_in_anonymous_blocks(tree: &mut BoxTree, children: Vec<BoxId>
     let mut out = Vec::with_capacity(children.len());
     let mut inline_run: Vec<BoxId> = Vec::new();
     for cid in children {
-        let is_block = tree.get(cid).is_some_and(|n| n.kind.is_block_level());
-        if is_block {
+        let is_block_or_oof = tree
+            .get(cid)
+            .is_some_and(|n| n.kind.is_block_level() || n.out_of_flow.is_some());
+        if is_block_or_oof {
             flush_anon_block(tree, &mut inline_run, &mut out);
             out.push(cid);
         } else {

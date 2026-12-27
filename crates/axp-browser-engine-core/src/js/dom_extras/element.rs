@@ -655,13 +655,9 @@ fn element_get_layout_height(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> E
 fn element_get_bounding_client_rect(
     vm: &mut Vm,
     this: JsValue,
-    _args: &[JsValue],
+    args: &[JsValue],
 ) -> EcmaResult<JsValue> {
-    let handle = require_live_handle(vm, this)?;
-    let w = element_layout_dim(vm, &handle, "width", DEFAULT_VIEWPORT_WIDTH);
-    let h = element_layout_dim(vm, &handle, "height", DEFAULT_VIEWPORT_HEIGHT);
-    let rect = crate::js::dom_ranges::build_dom_rect(vm, 0.0, 0.0, w, h)?;
-    Ok(JsValue::from_handle(rect))
+    crate::js::cssom_sheet::el_get_bcr(vm, this, args)
 }
 
 fn build_dom_rect_list(vm: &mut Vm, rects: Vec<JsValue>) -> EcmaResult<Handle> {

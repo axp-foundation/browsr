@@ -157,9 +157,7 @@ pub(crate) use shorthand_expand::{
 };
 pub use single_style::{CompiledStylesheet, compute_single_element_style};
 pub use style_map::StyleMap;
-#[cfg(test)]
-pub use table_props::BorderSpacing;
-pub use table_props::{BorderCollapse, CaptionSide, EmptyCells, TableLayoutMode, TableStyleProps};
+pub use table_props::{BorderCollapse, CaptionSide, TableLayoutMode};
 #[cfg(test)]
 pub use text_props::TextDecorationLine;
 pub use text_props::{
