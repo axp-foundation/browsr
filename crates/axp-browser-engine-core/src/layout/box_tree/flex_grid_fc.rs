@@ -202,7 +202,12 @@ impl<'a, 'f, 'm> BoxTreeTaffyAdapter<'a, 'f, 'm> {
         let child_space = ConstraintSpace {
             available_width: taffy_to_available(inputs.available_space.width),
             available_height: taffy_to_available(inputs.available_space.height),
-            pct_base_width: inputs.parent_size.width.or(self.base_space.pct_base_width),
+            pct_base_width: match inputs.available_space.width {
+                AvailableSpace::MinContent | AvailableSpace::MaxContent => inputs.parent_size.width,
+                AvailableSpace::Definite(_) => {
+                    inputs.parent_size.width.or(self.base_space.pct_base_width)
+                }
+            },
             pct_base_height: inputs.parent_size.height,
             sizing_mode: match (inputs.known_dimensions.width, inputs.available_space.width) {
                 (Some(_), _) => SizingMode::Normal,

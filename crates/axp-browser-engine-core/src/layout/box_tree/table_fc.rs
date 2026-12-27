@@ -363,6 +363,19 @@ fn layout_grid_rows(
     // Lay out every cell at its spanned column width.
     let mut cell_frags: Vec<Fragment> = Vec::with_capacity(parts.cells.len());
     let mut row_heights = vec![0.0f32; num_rows];
+    let default_style = ComputedStyle::default();
+    for (r_idx, grid_row) in parts.rows.iter().enumerate() {
+        let Some(row_box_id) = grid_row.row_box else {
+            continue;
+        };
+        let rstyle = tree.box_style_of(row_box_id, styles, &default_style);
+        if let Some(h) = resolve_row_height_hint(rstyle.height, space) {
+            row_heights[r_idx] = row_heights[r_idx].max(h);
+        }
+        if let Some(mh) = resolve_row_height_hint(rstyle.min_height, space) {
+            row_heights[r_idx] = row_heights[r_idx].max(mh);
+        }
+    }
 
     for cell in &parts.cells {
         let end = (cell.col + cell.colspan).min(col_widths.len());
@@ -432,6 +445,18 @@ fn layout_grid_rows(
         styles,
     );
     (total_grid_h, placed_top, overflow_w)
+}
+
+fn resolve_row_height_hint(len: Length, space: ConstraintSpace) -> Option<f32> {
+    let px = match len {
+        Length::Percent(_) | Length::Calc { .. } => len.resolve_with_viewport(
+            space.pct_base_height?,
+            space.viewport.width,
+            space.viewport.height,
+        )?,
+        other => other.resolve_with_viewport(0.0, space.viewport.width, space.viewport.height)?,
+    };
+    (px.is_finite() && px > 0.0).then_some(px)
 }
 
 #[allow(clippy::too_many_arguments)]

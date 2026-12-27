@@ -235,3 +235,111 @@ fn empty_sized_inline_block_and_abs_spans_inside_flex_are_laid_out() {
         .expect("empty 1x1 absolute span");
     assert!((sr.bounds.width - 1.0).abs() <= 0.5 && (sr.bounds.height - 1.0).abs() <= 0.5);
 }
+
+#[test]
+fn flex_1_overrides_width_50_percent_under_wrap() {
+    let html = r#"<!doctype html><html><head><style>
+      body { margin: 0; }
+      .row { display: flex; flex-wrap: wrap; width: 1280px; }
+      .column { flex: 1; padding: 20px; border: 1px solid #fff; width: 50%; }
+    </style></head><body>
+      <div class="row">
+        <div id="c1" class="column">Left</div>
+        <div id="c2" class="column">Right</div>
+      </div>
+    </body></html>"#;
+    let dom = parse_html_chunked(html);
+    let styles = compute_styles(&dom);
+    let layout = crate::layout::compute_layout(&dom, &styles, default_vp());
+    let c1 = layout.get(slot_by_id(&dom, "c1")).expect("c1");
+    let c2 = layout.get(slot_by_id(&dom, "c2")).expect("c2");
+    assert!(
+        (c1.bounds.y - c2.bounds.y).abs() <= 1.0,
+        "flex:1 items must stay on one row: c1.y={} c2.y={}",
+        c1.bounds.y,
+        c2.bounds.y
+    );
+    assert!(
+        (c1.bounds.width - 640.0).abs() <= 1.0 && (c2.bounds.width - 640.0).abs() <= 1.0,
+        "flex:1 items must each be 640px wide: c1.w={} c2.w={}",
+        c1.bounds.width,
+        c2.bounds.width
+    );
+}
+
+#[test]
+fn float_calc_100_pct_minus_18em_and_18em_stay_side_by_side() {
+    let html = r#"<!doctype html><html><head><style>
+      body { margin: 0; font-size: 14.4px; }
+      .wrap { width: 1280px; }
+      #left { float: left; width: calc(100% - 18em); height: 200px; }
+      #right { float: right; width: 18em; height: 200px; }
+    </style></head><body>
+      <div class="wrap">
+        <div id="left"></div>
+        <div id="right"></div>
+      </div>
+    </body></html>"#;
+    let dom = parse_html_chunked(html);
+    let styles = compute_styles(&dom);
+    let layout = crate::layout::compute_layout(&dom, &styles, default_vp());
+    let left = layout.get(slot_by_id(&dom, "left")).expect("left");
+    let right = layout.get(slot_by_id(&dom, "right")).expect("right");
+    assert!(
+        (left.bounds.y - right.bounds.y).abs() <= 1.0,
+        "sub-pixel float pair must stay on same y line: left.y={} right.y={} (left.w={} right.w={})",
+        left.bounds.y,
+        right.bounds.y,
+        left.bounds.width,
+        right.bounds.width
+    );
+}
+
+#[test]
+fn table_tr_explicit_height_and_empty_cell_height() {
+    let html = r#"<!doctype html><html><head><style>
+      body { margin: 0; }
+      table { border-collapse: collapse; width: 200px; }
+    </style></head><body>
+      <table>
+        <tr id="spacer" style="height:10px"></tr>
+        <tr id="row2" height="10"><td id="empty_td"></td></tr>
+      </table>
+    </body></html>"#;
+    let dom = parse_html_chunked(html);
+    let styles = compute_styles(&dom);
+    let layout = crate::layout::compute_layout(&dom, &styles, default_vp());
+    let spacer = layout.get(slot_by_id(&dom, "spacer")).expect("spacer tr");
+    assert!(
+        (spacer.bounds.height - 10.0).abs() <= 0.5,
+        "empty <tr style='height:10px'> must have height 10, got {}",
+        spacer.bounds.height
+    );
+    let empty_td = layout.get(slot_by_id(&dom, "empty_td")).expect("empty td");
+    assert!(
+        (empty_td.bounds.height - 10.0).abs() <= 0.5,
+        "empty <td> in 10px row must inherit height 10, got {}",
+        empty_td.bounds.height
+    );
+}
+
+#[test]
+fn block_child_inside_inline_anchor_emits_box() {
+    let html = r##"<!doctype html><html><head><style>
+      body { margin: 0; }
+    </style></head><body>
+      <a href="#"><div id="card" style="width:200px;height:100px">Card</div></a>
+    </body></html>"##;
+    let dom = parse_html_chunked(html);
+    let styles = compute_styles(&dom);
+    let layout = crate::layout::compute_layout(&dom, &styles, default_vp());
+    let card = layout
+        .get(slot_by_id(&dom, "card"))
+        .expect("block div inside inline anchor must emit a layout box");
+    assert!(
+        (card.bounds.width - 200.0).abs() <= 0.5 && (card.bounds.height - 100.0).abs() <= 0.5,
+        "expected 200x100 card, got {}x{}",
+        card.bounds.width,
+        card.bounds.height
+    );
+}

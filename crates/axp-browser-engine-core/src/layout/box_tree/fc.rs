@@ -311,7 +311,7 @@ impl FloatSpace {
         let max_iters = self.floats.len().saturating_add(1);
         for _ in 0..max_iters {
             let (left, right) = self.band_edges(y, h, container_w);
-            if right - left >= w || (left <= 0.0 && right >= container_w) {
+            if right - left + 0.01 >= w || (left <= 0.0 && right >= container_w) {
                 let x = match side {
                     FloatSide::Left => left,
                     FloatSide::Right => (right - w).max(left),

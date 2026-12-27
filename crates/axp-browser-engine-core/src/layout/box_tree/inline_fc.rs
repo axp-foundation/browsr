@@ -252,6 +252,37 @@ fn collect_inline_items(
                     vertical_align: cstyle.vertical_align,
                 });
             }
+            BoxKind::Block => {
+                let edges = resolve_edges(cstyle, space);
+                let block_space = ConstraintSpace {
+                    available_width: space.available_width,
+                    available_height: AvailableSize::Indefinite,
+                    pct_base_width: space.pct_base_width,
+                    pct_base_height: space.pct_base_height,
+                    sizing_mode: SizingMode::Normal,
+                    viewport: space.viewport,
+                };
+                let mut local_floats = FloatSpace::new();
+                let frag = layout_block_box_with_memo(
+                    tree,
+                    cid,
+                    styles,
+                    block_space,
+                    &mut local_floats,
+                    fonts,
+                    out_oof,
+                    memo,
+                );
+                out.push(InlineItem::Atomic {
+                    box_id: cid,
+                    fragment: frag,
+                    margin_top: edges.margin[0],
+                    margin_right: edges.margin[1],
+                    margin_bottom: edges.margin[2],
+                    margin_left: edges.margin[3],
+                    vertical_align: cstyle.vertical_align,
+                });
+            }
             _ => {
                 for &grand in tree.children(cid).iter().rev() {
                     stack.push(Entry::Visit(grand, cstyle));
