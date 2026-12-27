@@ -1,13 +1,18 @@
 //! CSS Nesting flattening (`&` parent selector substitution and implicit descendant nesting).
 
-/// Split a style rule block body into `(direct_declarations, nested_blocks)`.
-///
-/// Each entry in `nested_blocks` is `(prelude, block_body)` for either a nested selector
-/// rule or a nested `@media`/`@supports`/`@container`/`@scope` rule.
+/// One source-ordered item inside a CSS style rule or `@scope` block body.
+pub(super) enum StyleBlockItem {
+    /// Contiguous direct declarations appearing in source order.
+    Decls(String),
+    /// Nested style rule or nested at-rule block `(prelude, body)`.
+    Nested { prelude: String, body: String },
+}
+
+/// Split a style rule block body into source-ordered direct declaration runs and nested blocks.
 #[must_use]
-pub(super) fn split_style_block(block: &str) -> (String, Vec<(String, String)>) {
+pub(super) fn split_style_block_ordered(block: &str) -> Vec<StyleBlockItem> {
+    let mut items = Vec::new();
     let mut decls = String::new();
-    let mut nested = Vec::new();
     let chars: Vec<(usize, char)> = block.char_indices().collect();
     let mut i = 0usize;
     let mut seg_start = 0usize;
@@ -44,8 +49,11 @@ pub(super) fn split_style_block(block: &str) -> (String, Vec<(String, String)>) 
             '{' => {
                 let prelude = strip_css_comments(&block[seg_start..byte_idx]);
                 if let Some((body, next_i)) = scan_braced_body(block, &chars, i + 1) {
+                    if !decls.trim().is_empty() {
+                        items.push(StyleBlockItem::Decls(std::mem::take(&mut decls)));
+                    }
                     if !prelude.is_empty() {
-                        nested.push((prelude, body));
+                        items.push(StyleBlockItem::Nested { prelude, body });
                     }
                     i = next_i;
                     seg_start = chars.get(i).map_or(block.len(), |&(b, _)| b);
@@ -59,6 +67,27 @@ pub(super) fn split_style_block(block: &str) -> (String, Vec<(String, String)>) 
 
     if seg_start < block.len() {
         decls.push_str(&block[seg_start..]);
+    }
+    if !decls.trim().is_empty() {
+        items.push(StyleBlockItem::Decls(decls));
+    }
+    items
+}
+
+/// Split a style rule block body into `(direct_declarations, nested_blocks)`.
+///
+/// Each entry in `nested_blocks` is `(prelude, block_body)` for either a nested selector
+/// rule or a nested `@media`/`@supports`/`@container`/`@scope` rule.
+#[must_use]
+#[cfg_attr(not(test), allow(dead_code))]
+pub(super) fn split_style_block(block: &str) -> (String, Vec<(String, String)>) {
+    let mut decls = String::new();
+    let mut nested = Vec::new();
+    for item in split_style_block_ordered(block) {
+        match item {
+            StyleBlockItem::Decls(d) => decls.push_str(&d),
+            StyleBlockItem::Nested { prelude, body } => nested.push((prelude, body)),
+        }
     }
     (decls, nested)
 }
@@ -411,6 +440,18 @@ mod tests {
         assert_eq!(nested.len(), 2);
         assert_eq!(nested[0].0, "& .child");
         assert_eq!(nested[1].0, "&:hover");
+    }
+
+    #[test]
+    fn splits_declarations_and_nested_blocks_in_source_order() {
+        let block = "--x: FAIL; & { --x: FAIL; } --x: PASS; & { --z: FAIL; } --z: PASS;";
+        let items = split_style_block_ordered(block);
+        assert_eq!(items.len(), 5);
+        assert!(matches!(&items[0], StyleBlockItem::Decls(d) if d.contains("--x: FAIL;")));
+        assert!(matches!(&items[1], StyleBlockItem::Nested { prelude, .. } if prelude == "&"));
+        assert!(matches!(&items[2], StyleBlockItem::Decls(d) if d.contains("--x: PASS;")));
+        assert!(matches!(&items[3], StyleBlockItem::Nested { prelude, .. } if prelude == "&"));
+        assert!(matches!(&items[4], StyleBlockItem::Decls(d) if d.contains("--z: PASS;")));
     }
 
     #[test]

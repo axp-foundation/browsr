@@ -16,8 +16,8 @@ use super::color::parse_color_with_current;
 use super::expand::{canonical_name, expand_shorthand, shorthand_longhands};
 use super::flex_grid::apply_flex_grid_declaration;
 use super::nesting::{
-    extract_at_keyword, resolve_nested_selector, resolve_scoped_style_selector,
-    rewrite_nested_at_rule, split_style_block, strip_at_keyword,
+    StyleBlockItem, extract_at_keyword, resolve_nested_selector, resolve_scoped_style_selector,
+    rewrite_nested_at_rule, split_style_block_ordered, strip_at_keyword,
 };
 use super::parser_edges::parse_margin_side;
 use super::parser_props::{apply_multicol_decl, apply_overscroll_decl, apply_wave1_declaration};
@@ -165,42 +165,43 @@ fn emit_style_rule(
     ctx: &mut ParseContext<'_>,
     rule_ctx: &RuleContext,
 ) {
-    let (direct_decls, nested_blocks) = split_style_block(block_text);
-    let decls = parse_declaration_list_pooled(&direct_decls, &mut ctx.string_pool);
-    if !decls.is_empty() {
-        let decls: Arc<[Declaration]> = Arc::from(decls);
-        let scoped_sel;
-        let effective_sel = if rule_ctx.scope.is_some() {
-            scoped_sel = resolve_scoped_style_selector(selector_str);
-            scoped_sel.as_str()
-        } else {
-            selector_str
-        };
-        let selector_list = parse_selector_list(effective_sel);
-        for selector in selector_list.selectors {
-            ctx.out.push(StyleRule {
-                selector: Arc::new(selector),
-                declarations: Arc::clone(&decls),
-                layer_rank: rule_ctx.layer_rank,
-                container_query: rule_ctx.container_query.clone(),
-                scope: rule_ctx.scope.clone(),
-                order: *ctx.next_order,
-            });
-            *ctx.next_order = ctx.next_order.saturating_add(1);
-        }
-    }
-    if nested_blocks.is_empty() || rule_ctx.depth >= MAX_AT_RULE_DEPTH {
-        return;
-    }
     let mut nested_ctx = rule_ctx.clone();
     nested_ctx.depth = rule_ctx.depth.saturating_add(1);
-    for (nested_prelude, nested_body) in nested_blocks {
-        if let Some(kw) = extract_at_keyword(&nested_prelude) {
-            let (p, b) = rewrite_nested_at_rule(selector_str, &kw, &nested_prelude, &nested_body);
-            handle_at_rule_block(&kw, &p, &b, ctx, &nested_ctx);
-        } else {
-            let flat_sel = resolve_nested_selector(selector_str, &nested_prelude);
-            emit_style_rule(&flat_sel, &nested_body, ctx, &nested_ctx);
+    for item in split_style_block_ordered(block_text) {
+        match item {
+            StyleBlockItem::Decls(d) => {
+                let decls = parse_declaration_list_pooled(&d, &mut ctx.string_pool);
+                if decls.is_empty() {
+                    continue;
+                }
+                let decls: Arc<[Declaration]> = Arc::from(decls);
+                let scoped = rule_ctx
+                    .scope
+                    .is_some()
+                    .then(|| resolve_scoped_style_selector(selector_str));
+                let sel = scoped.as_deref().unwrap_or(selector_str);
+                for selector in parse_selector_list(sel).selectors {
+                    ctx.out.push(StyleRule {
+                        selector: Arc::new(selector),
+                        declarations: Arc::clone(&decls),
+                        layer_rank: rule_ctx.layer_rank,
+                        container_query: rule_ctx.container_query.clone(),
+                        scope: rule_ctx.scope.clone(),
+                        order: *ctx.next_order,
+                    });
+                    *ctx.next_order = ctx.next_order.saturating_add(1);
+                }
+            }
+            StyleBlockItem::Nested { prelude, body } if rule_ctx.depth < MAX_AT_RULE_DEPTH => {
+                if let Some(kw) = extract_at_keyword(&prelude) {
+                    let (p, b) = rewrite_nested_at_rule(selector_str, &kw, &prelude, &body);
+                    handle_at_rule_block(&kw, &p, &b, ctx, &nested_ctx);
+                } else {
+                    let flat_sel = resolve_nested_selector(selector_str, &prelude);
+                    emit_style_rule(&flat_sel, &body, ctx, &nested_ctx);
+                }
+            }
+            StyleBlockItem::Nested { .. } => {}
         }
     }
 }
@@ -270,15 +271,16 @@ fn emit_scope_body(block_text: &str, ctx: &mut ParseContext<'_>, scope_ctx: &Rul
     if scope_ctx.depth > MAX_AT_RULE_DEPTH {
         return;
     }
-    let (direct_decls, nested_blocks) = split_style_block(block_text);
-    if !direct_decls.trim().is_empty() {
-        emit_style_rule(":where(:scope)", &direct_decls, ctx, scope_ctx);
-    }
-    for (nested_prelude, nested_body) in nested_blocks {
-        if let Some(kw) = extract_at_keyword(&nested_prelude) {
-            handle_at_rule_block(&kw, &nested_prelude, &nested_body, ctx, scope_ctx);
-        } else {
-            emit_style_rule(&nested_prelude, &nested_body, ctx, scope_ctx);
+    for item in split_style_block_ordered(block_text) {
+        match item {
+            StyleBlockItem::Decls(d) => emit_style_rule(":where(:scope)", &d, ctx, scope_ctx),
+            StyleBlockItem::Nested { prelude, body } => {
+                if let Some(kw) = extract_at_keyword(&prelude) {
+                    handle_at_rule_block(&kw, &prelude, &body, ctx, scope_ctx);
+                } else {
+                    emit_style_rule(&prelude, &body, ctx, scope_ctx);
+                }
+            }
         }
     }
 }
