@@ -9,7 +9,7 @@ use axp_browser_proto::PermissionDecision;
 use crate::css::StyleMap;
 use crate::dom::SlabDom;
 use crate::error::CoreEngineError;
-use crate::fonts::resolve_bundled_orlo_font;
+use crate::fonts::{FontId, bundled_font_id_for_bytes, resolve_bundled_orlo_font};
 use crate::images::DecodedImageCache;
 use crate::js::{JsFetchResponse, JsRunOutcome, RafMode};
 use crate::layout::LayoutTree;
@@ -38,8 +38,11 @@ pub struct CoreRenderer {
     pub(super) live_control_generation: u64,
     pub(super) subresources: SubresourceBuffer,
     font_bytes: Option<Vec<u8>>,
+    font_bytes_id: Option<FontId>,
     #[cfg(target_os = "linux")]
     font_slab: Option<axp_browser_ipc::SharedFontSlab>,
+    #[cfg(target_os = "linux")]
+    font_slab_ids: Vec<FontId>,
     pub(super) image_cache: DecodedImageCache,
     pub(super) fetch_cache: Arc<crate::js::FetchCacheMap>,
     pub(super) pending_fetch_meta: HashMap<u64, PendingFetchMeta>,
@@ -69,8 +72,11 @@ impl CoreRenderer {
             live_control_generation: 0,
             subresources: SubresourceBuffer::default(),
             font_bytes: None,
+            font_bytes_id: None,
             #[cfg(target_os = "linux")]
             font_slab: None,
+            #[cfg(target_os = "linux")]
+            font_slab_ids: Vec::new(),
             image_cache: DecodedImageCache::default(),
             fetch_cache: Arc::new(crate::js::FetchCacheMap::default()),
             pending_fetch_meta: HashMap::new(),
@@ -139,11 +145,13 @@ impl CoreRenderer {
     /// Attach raw TrueType/OpenType font bytes used by software rasterization during capture.
     pub fn set_font_bytes(&mut self, bytes: Vec<u8>) {
         self.font_bytes = Some(bytes);
+        self.font_bytes_id = Some(FontId::next());
     }
 
     /// Attach a sealed Linux [`axp_browser_ipc::SharedFontSlab`] used during capture.
     #[cfg(target_os = "linux")]
     pub fn set_font_slab(&mut self, slab: axp_browser_ipc::SharedFontSlab) {
+        self.font_slab_ids = (0..slab.entries().len()).map(|_| FontId::next()).collect();
         self.font_slab = Some(slab);
     }
 
@@ -163,6 +171,47 @@ impl CoreRenderer {
     /// `SharedFontSlab`. When `family` is `None`, queries `"Orlo Sans"` for `(weight, italic)` in
     /// the slab before falling back to slot `0`, explicit `font_bytes`, or the bundled Orlo font
     /// face matching `family`, `weight`, and `italic`.
+    /// Resolve active font `(FontId, bytes)` for an optional CSS font family list, weight,
+    /// and italic style.
+    #[must_use]
+    pub fn active_identified_font_for_style(
+        &self,
+        family: Option<&str>,
+        weight: u16,
+        italic: bool,
+    ) -> Option<(FontId, &[u8])> {
+        #[cfg(target_os = "linux")]
+        if let Some(slab) = self.font_slab.as_ref() {
+            let found = if let Some(family_list) = family {
+                find_font_in_slab(slab, family_list, weight, italic)
+            } else {
+                let normalized_weight = if weight >= 600 { 700 } else { 400 };
+                slab.find_font("Orlo Sans", weight, italic)
+                    .or_else(|| slab.find_font("Orlo Sans", normalized_weight, italic))
+            }
+            .or_else(|| slab.font_bytes(0));
+            if let Some(bytes) = found {
+                let ptr = bytes.as_ptr();
+                let len = bytes.len();
+                let slot_id = (0..self.font_slab_ids.len()).find_map(|i| {
+                    let s = slab.font_bytes(i)?;
+                    (s.len() == len && std::ptr::eq(s.as_ptr(), ptr))
+                        .then_some(self.font_slab_ids[i])
+                });
+                if let Some(id) = slot_id {
+                    return Some((id, bytes));
+                }
+            }
+        }
+        if let (Some(bytes), Some(id)) = (self.font_bytes.as_deref(), self.font_bytes_id) {
+            return Some((id, bytes));
+        }
+        let bytes = resolve_bundled_orlo_font(family, weight, italic);
+        let id = bundled_font_id_for_bytes(bytes)?;
+        Some((id, bytes))
+    }
+
+    /// Resolve active font bytes for an optional CSS font family list, weight, and italic style.
     #[must_use]
     pub fn active_font_for_style(
         &self,
@@ -170,28 +219,8 @@ impl CoreRenderer {
         weight: u16,
         italic: bool,
     ) -> Option<&[u8]> {
-        #[cfg(target_os = "linux")]
-        if let Some(slab) = self.font_slab.as_ref() {
-            if let Some(family_list) = family {
-                if let Some(bytes) = find_font_in_slab(slab, family_list, weight, italic) {
-                    return Some(bytes);
-                }
-            } else {
-                let normalized_weight = if weight >= 600 { 700 } else { 400 };
-                if let Some(bytes) = slab
-                    .find_font("Orlo Sans", weight, italic)
-                    .or_else(|| slab.find_font("Orlo Sans", normalized_weight, italic))
-                {
-                    return Some(bytes);
-                }
-            }
-            if let Some(bytes) = slab.font_bytes(0) {
-                return Some(bytes);
-            }
-        }
-        self.font_bytes
-            .as_deref()
-            .or_else(|| Some(resolve_bundled_orlo_font(family, weight, italic)))
+        self.active_identified_font_for_style(family, weight, italic)
+            .map(|(_, bytes)| bytes)
     }
 
     /// Resolve active font bytes for an optional CSS font family.

@@ -11,7 +11,7 @@ use crate::css::{
     JustifyContent, Length, Position,
 };
 use crate::dom::{NodeKind, NodeSlot};
-use crate::fonts::{BUNDLED_ORLO_FONTS, resolve_bundled_orlo_font};
+use crate::fonts::{BUNDLED_ORLO_FONTS, FontId, resolve_bundled_orlo_font};
 use crate::images::DecodedImageCache;
 
 use super::intrinsic::intrinsic_media_size;
@@ -21,7 +21,7 @@ use super::taffy_bridge::{
 use super::tree::Viewport;
 
 pub(super) struct FontRefCache<'f> {
-    entries: Vec<(usize, usize, Option<FontRef<'f>>)>,
+    entries: Vec<(FontId, Option<FontRef<'f>>)>,
 }
 
 impl<'f> FontRefCache<'f> {
@@ -31,27 +31,33 @@ impl<'f> FontRefCache<'f> {
         }
     }
 
-    pub(super) fn get_or_parse(&mut self, bytes: &'f [u8]) -> Option<FontRef<'f>> {
-        let key = (bytes.as_ptr() as usize, bytes.len());
-        if let Some((_, _, cached)) = self
-            .entries
-            .iter()
-            .find(|(ptr, len, _)| *ptr == key.0 && *len == key.1)
-        {
+    pub(super) fn get_or_parse(&mut self, id: FontId, bytes: &'f [u8]) -> Option<FontRef<'f>> {
+        if let Some((_, cached)) = self.entries.iter().find(|(cached_id, _)| *cached_id == id) {
             return cached.clone();
         }
         let parsed = FontRef::new(bytes).ok();
-        self.entries.push((key.0, key.1, parsed.clone()));
+        self.entries.push((id, parsed.clone()));
         parsed
     }
 }
 
-pub(super) fn cached_bundled_font(style: &ComputedStyle) -> Option<&'static FontRef<'static>> {
-    static BUNDLED_REFS: OnceLock<Vec<(&'static [u8], Option<FontRef<'static>>)>> = OnceLock::new();
+type BundledFontEntry = (FontId, &'static [u8], Option<FontRef<'static>>);
+
+pub(super) fn cached_bundled_font_identified(
+    style: &ComputedStyle,
+) -> Option<(FontId, &'static FontRef<'static>)> {
+    static BUNDLED_REFS: OnceLock<Vec<BundledFontEntry>> = OnceLock::new();
     let table = BUNDLED_REFS.get_or_init(|| {
         BUNDLED_ORLO_FONTS
             .iter()
-            .map(|face| (face.bytes, FontRef::new(face.bytes).ok()))
+            .enumerate()
+            .map(|(idx, face)| {
+                (
+                    FontId::bundled(idx),
+                    face.bytes,
+                    FontRef::new(face.bytes).ok(),
+                )
+            })
             .collect()
     });
     let target = resolve_bundled_orlo_font(
@@ -61,8 +67,12 @@ pub(super) fn cached_bundled_font(style: &ComputedStyle) -> Option<&'static Font
     );
     table
         .iter()
-        .find(|(bytes, _)| std::ptr::eq(bytes.as_ptr(), target.as_ptr()))
-        .and_then(|(_, font)| font.as_ref())
+        .find(|(_, bytes, _)| std::ptr::eq(bytes.as_ptr(), target.as_ptr()))
+        .and_then(|(id, _, font)| font.as_ref().map(|f| (*id, f)))
+}
+
+pub(super) fn cached_bundled_font(style: &ComputedStyle) -> Option<&'static FontRef<'static>> {
+    cached_bundled_font_identified(style).map(|(_, f)| f)
 }
 
 pub(super) fn is_open_dialog_slot(slot: &NodeSlot) -> bool {

@@ -138,6 +138,7 @@ fn font_face_ctor(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResult<J
                 (src_list, FontFaceLoadState::Unloaded, None)
             }
         };
+    let font_id = bytes.as_ref().map(|_| crate::fonts::FontId::next());
     let rule = FontFaceRule {
         family: family.clone(),
         sources,
@@ -149,6 +150,7 @@ fn font_face_ctor(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResult<J
         unicode_ranges: Vec::new(),
         load_state,
         bytes,
+        font_id,
     };
     make_font_face_object(vm, rule)
 }

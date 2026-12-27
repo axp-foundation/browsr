@@ -1,5 +1,6 @@
 //! Per-font/script OpenType lookup preparation, coverage filters, and bounded width cache.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, OnceLock, RwLock};
 
@@ -13,10 +14,10 @@ use skrifa::raw::tables::gsub::{
     SubstitutionSequenceContext, SubstitutionSubtables,
 };
 use skrifa::raw::tables::layout::CoverageTable;
-use skrifa::{FontRef, MetadataProvider};
+use skrifa::{FontRef, GlyphId, MetadataProvider, Tag};
 
-use crate::fonts::BUNDLED_ORLO_FONTS;
-use crate::opentype_shaper::{FEAT_GLOBAL, GlyphSlot, PositionedGlyph, collect_active_lookups};
+use crate::fonts::FontId;
+use crate::opentype_shaper::{FEAT_GLOBAL, GlyphSlot, collect_active_lookups};
 use crate::shaping_metrics::VariableAxisConfig;
 use crate::text_shaping::{ScriptKind, TextDirection};
 
@@ -24,83 +25,12 @@ use crate::text_shaping::{ScriptKind, TextDirection};
 const MAX_BITSET_SPAN: usize = 8_192;
 /// Maximum number of cached font metadata records.
 const MAX_PREPARED_FONTS: usize = 64;
-/// Maximum number of cached `(FontIdentity, ScriptKind)` lookup tables.
+/// Maximum number of cached `(FontId, ScriptKind)` lookup tables.
 const MAX_PREPARED_SCRIPTS: usize = 256;
-/// Maximum number of entries in the bounded shaped-width cache.
+/// Maximum number of entries in the bounded thread-local shaped-width cache.
 pub(crate) const MAX_WIDTH_CACHE_ENTRIES: usize = 8_192;
 /// Maximum UTF-8 byte length eligible for the bounded width cache.
 const MAX_CACHED_TEXT_BYTES: usize = 256;
-
-const HASH_PRIME_A: u64 = 0x9e37_79b9_7f4a_7c15;
-const HASH_PRIME_B: u64 = 0xbf58_476d_1ce4_e5b9;
-
-/// Collision-resistant identity for exact font bytes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) struct FontIdentity {
-    pub(crate) len: usize,
-    pub(crate) hash_lo: u64,
-    pub(crate) hash_hi: u64,
-}
-
-impl FontIdentity {
-    /// Compute the identity for `font`.
-    ///
-    /// Bundled static Orlo faces match by static pointer identity in O(1);
-    /// all other fonts are fingerprinted with a 128-bit hash over all bytes and length.
-    #[must_use]
-    pub(crate) fn for_font(font: &FontRef<'_>) -> Self {
-        let bytes = font.data().as_bytes();
-        if let Some(id) = static_bundled_identity(bytes) {
-            return id;
-        }
-        Self::from_bytes(bytes)
-    }
-
-    /// Compute a 128-bit content hash over all bytes plus length.
-    #[must_use]
-    pub(crate) fn from_bytes(bytes: &[u8]) -> Self {
-        let mut h1 = (bytes.len() as u64).wrapping_mul(HASH_PRIME_A) ^ 0x243f_6a88_85a3_08d3;
-        let mut h2 = (bytes.len() as u64).wrapping_mul(HASH_PRIME_B) ^ 0x1319_8a2e_0370_7344;
-        let (chunks, rem) = bytes.as_chunks::<8>();
-        for chunk in chunks {
-            let word = u64::from_le_bytes(*chunk);
-            h1 = h1.rotate_left(13) ^ word;
-            h1 = h1.wrapping_mul(HASH_PRIME_A);
-            h2 = h2.rotate_right(17) ^ word.wrapping_add(HASH_PRIME_B);
-            h2 = h2.wrapping_mul(HASH_PRIME_B);
-        }
-        if !rem.is_empty() {
-            let mut tail = [0u8; 8];
-            tail[..rem.len()].copy_from_slice(rem);
-            let word = u64::from_le_bytes(tail);
-            h1 = (h1 ^ word).wrapping_mul(HASH_PRIME_A);
-            h2 = (h2 ^ word).wrapping_mul(HASH_PRIME_B);
-        }
-        h1 ^= h1 >> 30;
-        h2 ^= h2 >> 29;
-        Self {
-            len: bytes.len(),
-            hash_lo: h1,
-            hash_hi: h2,
-        }
-    }
-}
-
-fn static_bundled_identity(bytes: &[u8]) -> Option<FontIdentity> {
-    static BUNDLED_IDS: OnceLock<Vec<(&'static [u8], FontIdentity)>> = OnceLock::new();
-    let table = BUNDLED_IDS.get_or_init(|| {
-        BUNDLED_ORLO_FONTS
-            .iter()
-            .map(|face| (face.bytes, FontIdentity::from_bytes(face.bytes)))
-            .collect()
-    });
-    let ptr = bytes.as_ptr();
-    let len = bytes.len();
-    table
-        .iter()
-        .find(|&&(b, _)| b.len() == len && std::ptr::eq(b.as_ptr(), ptr))
-        .map(|&(_, id)| id)
-}
 
 /// Fast glyph-ID coverage filter for an OpenType lookup's first/input glyph position.
 #[derive(Debug, Clone)]
@@ -170,19 +100,6 @@ impl CoverageFilter {
                 (feature_mask == FEAT_GLOBAL || (s.feature_mask & feature_mask) != 0)
                     && self.matches_gid(s.glyph_id.to_u32() as u16)
             }),
-        }
-    }
-
-    /// Return `true` when any positioned glyph in `glyphs` matches this coverage filter.
-    #[inline]
-    #[must_use]
-    pub(crate) fn matches_any_glyph(&self, glyphs: &[PositionedGlyph]) -> bool {
-        match self {
-            Self::Empty => false,
-            Self::All => !glyphs.is_empty(),
-            Self::Bitset { .. } | Self::SortedSet { .. } => glyphs
-                .iter()
-                .any(|g| self.matches_gid(g.glyph_id.to_u32() as u16)),
         }
     }
 }
@@ -417,29 +334,54 @@ pub(crate) struct PreparedLookup {
 #[derive(Debug)]
 pub(crate) struct PreparedFontMeta {
     pub(crate) ascii_gids: [u16; 128],
+    /// Default unvaried design-unit advance widths for ASCII `0x20..=0x7E` (indexed by `b - 0x20`).
+    pub(crate) ascii_advances: [Option<u16>; 96],
     pub(crate) units_per_em: u16,
+    pub(crate) has_var_axes: bool,
+    pub(crate) has_gsub: bool,
+    pub(crate) has_gpos: bool,
 }
 
 impl PreparedFontMeta {
-    fn from_font(font: &FontRef<'_>) -> Self {
+    pub(crate) fn from_font(font: &FontRef<'_>) -> Self {
         let charmap = font.charmap();
+        let unscaled = Size::unscaled();
+        let loc = LocationRef::default();
+        let glyph_metrics = font.glyph_metrics(unscaled, loc);
         let mut ascii_gids = [0u16; 128];
         for (b, slot) in ascii_gids.iter_mut().enumerate() {
             *slot = charmap
                 .map(b as u8 as char)
                 .map_or(0, |g| g.to_u32() as u16);
         }
-        let units_per_em = font
-            .metrics(Size::unscaled(), LocationRef::default())
-            .units_per_em;
+        let mut ascii_advances = [None; 96];
+        for b in 0x20u8..=0x7Eu8 {
+            let gid = GlyphId::new(u32::from(ascii_gids[b as usize]));
+            ascii_advances[(b - 0x20) as usize] = glyph_metrics
+                .advance_width(gid)
+                .filter(|w| w.is_finite() && *w >= 0.0 && *w <= f32::from(u16::MAX))
+                .map(|w| w.round() as u16);
+        }
+        let units_per_em = font.metrics(unscaled, loc).units_per_em;
+        let has_var_axes = font.axes().iter().any(|axis| {
+            let tag = axis.tag();
+            tag == Tag::new(b"wght")
+                || tag == Tag::new(b"wdth")
+                || tag == Tag::new(b"ital")
+                || tag == Tag::new(b"opsz")
+        });
         Self {
             ascii_gids,
+            ascii_advances,
             units_per_em,
+            has_var_axes,
+            has_gsub: font.gsub().is_ok(),
+            has_gpos: font.gpos().is_ok(),
         }
     }
 }
 
-/// Prepared active `GSUB` and `GPOS` lookup lists for one `(FontIdentity, ScriptKind)`.
+/// Prepared active `GSUB` and `GPOS` lookup lists for one `(FontId, ScriptKind)`.
 #[derive(Debug)]
 pub(crate) struct PreparedScriptTables {
     pub(crate) meta: Arc<PreparedFontMeta>,
@@ -481,11 +423,10 @@ impl<K: Eq + std::hash::Hash + Clone, V> BoundedMap<K, V> {
     }
 }
 
-type ScriptTablesMap = BoundedMap<(FontIdentity, ScriptKind), Arc<PreparedScriptTables>>;
+type ScriptTablesMap = BoundedMap<(FontId, ScriptKind), Arc<PreparedScriptTables>>;
 
-fn font_meta_cache() -> &'static RwLock<BoundedMap<FontIdentity, Arc<PreparedFontMeta>>> {
-    static CACHE: OnceLock<RwLock<BoundedMap<FontIdentity, Arc<PreparedFontMeta>>>> =
-        OnceLock::new();
+fn font_meta_cache() -> &'static RwLock<BoundedMap<FontId, Arc<PreparedFontMeta>>> {
+    static CACHE: OnceLock<RwLock<BoundedMap<FontId, Arc<PreparedFontMeta>>>> = OnceLock::new();
     CACHE.get_or_init(|| RwLock::new(BoundedMap::new(MAX_PREPARED_FONTS)))
 }
 
@@ -496,10 +437,7 @@ fn script_tables_cache() -> &'static RwLock<ScriptTablesMap> {
 
 /// Fetch or build cached [`PreparedFontMeta`] for `(font, font_id)`.
 #[must_use]
-pub(crate) fn prepared_font_meta(
-    font: &FontRef<'_>,
-    font_id: FontIdentity,
-) -> Arc<PreparedFontMeta> {
+pub(crate) fn prepared_font_meta(font: &FontRef<'_>, font_id: FontId) -> Arc<PreparedFontMeta> {
     if let Ok(guard) = font_meta_cache().read()
         && let Some(meta) = guard.get(&font_id)
     {
@@ -512,11 +450,24 @@ pub(crate) fn prepared_font_meta(
     meta
 }
 
+/// Build [`PreparedScriptTables`] directly without touching global caches.
+#[must_use]
+pub(crate) fn build_script_tables_uncached(
+    font: &FontRef<'_>,
+    script: ScriptKind,
+) -> PreparedScriptTables {
+    PreparedScriptTables {
+        meta: Arc::new(PreparedFontMeta::from_font(font)),
+        gsub_lookups: prepare_gsub_lookups(font, script),
+        gpos_lookups: prepare_gpos_lookups(font, script),
+    }
+}
+
 /// Fetch or build cached [`PreparedScriptTables`] for `(font, font_id, script)`.
 #[must_use]
 pub(crate) fn prepared_script_tables(
     font: &FontRef<'_>,
-    font_id: FontIdentity,
+    font_id: FontId,
     script: ScriptKind,
 ) -> Arc<PreparedScriptTables> {
     let key = (font_id, script);
@@ -526,8 +477,16 @@ pub(crate) fn prepared_script_tables(
         return Arc::clone(tables);
     }
     let meta = prepared_font_meta(font, font_id);
-    let gsub_lookups = prepare_gsub_lookups(font, script);
-    let gpos_lookups = prepare_gpos_lookups(font, script);
+    let gsub_lookups = if meta.has_gsub {
+        prepare_gsub_lookups(font, script)
+    } else {
+        Vec::new()
+    };
+    let gpos_lookups = if meta.has_gpos {
+        prepare_gpos_lookups(font, script)
+    } else {
+        Vec::new()
+    };
     let tables = Arc::new(PreparedScriptTables {
         meta,
         gsub_lookups,
@@ -603,9 +562,9 @@ fn prepare_gpos_lookups(font: &FontRef<'_>, script: ScriptKind) -> Vec<PreparedL
     out
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-struct WidthCacheKey {
-    font_id: FontIdentity,
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct WidthCacheHeader {
+    font_id: FontId,
     weight_bits: u32,
     width_bits: u32,
     italic_bits: u32,
@@ -613,7 +572,6 @@ struct WidthCacheKey {
     size_bits: u32,
     script: ScriptKind,
     dir: TextDirection,
-    text: Box<str>,
 }
 
 #[inline]
@@ -625,14 +583,14 @@ fn norm_bits(v: f32) -> u32 {
     }
 }
 
-impl WidthCacheKey {
+impl WidthCacheHeader {
+    #[inline]
     fn new(
-        font_id: FontIdentity,
+        font_id: FontId,
         axes: VariableAxisConfig,
         font_px: f32,
         script: ScriptKind,
         dir: TextDirection,
-        text: &str,
     ) -> Self {
         Self {
             font_id,
@@ -643,20 +601,68 @@ impl WidthCacheKey {
             size_bits: norm_bits(font_px),
             script,
             dir,
-            text: text.into(),
         }
     }
 }
 
-fn width_cache() -> &'static RwLock<BoundedMap<WidthCacheKey, f32>> {
-    static CACHE: OnceLock<RwLock<BoundedMap<WidthCacheKey, f32>>> = OnceLock::new();
-    CACHE.get_or_init(|| RwLock::new(BoundedMap::new(MAX_WIDTH_CACHE_ENTRIES)))
+struct WidthCache {
+    buckets: HashMap<WidthCacheHeader, HashMap<Box<str>, f32>>,
+    order: VecDeque<(WidthCacheHeader, Box<str>)>,
+    len: usize,
+    cap: usize,
 }
 
-/// Look up a previously shaped run width in the bounded global cache.
+impl WidthCache {
+    fn new(cap: usize) -> Self {
+        Self {
+            buckets: HashMap::new(),
+            order: VecDeque::new(),
+            len: 0,
+            cap,
+        }
+    }
+
+    #[inline]
+    fn get(&self, header: &WidthCacheHeader, text: &str) -> Option<f32> {
+        self.buckets.get(header)?.get(text).copied()
+    }
+
+    fn insert(&mut self, header: WidthCacheHeader, text: &str, width: f32) {
+        if let Some(bucket) = self.buckets.get_mut(&header)
+            && let Some(existing) = bucket.get_mut(text)
+        {
+            *existing = width;
+            return;
+        }
+        if self.len >= self.cap
+            && let Some((ev_header, ev_text)) = self.order.pop_front()
+        {
+            let mut remove_bucket = false;
+            if let Some(bucket) = self.buckets.get_mut(&ev_header) {
+                if bucket.remove(&ev_text).is_some() {
+                    self.len = self.len.saturating_sub(1);
+                }
+                remove_bucket = bucket.is_empty();
+            }
+            if remove_bucket {
+                self.buckets.remove(&ev_header);
+            }
+        }
+        let owned: Box<str> = text.into();
+        self.order.push_back((header, owned.clone()));
+        self.buckets.entry(header).or_default().insert(owned, width);
+        self.len += 1;
+    }
+}
+
+thread_local! {
+    static WIDTH_CACHE: RefCell<WidthCache> = RefCell::new(WidthCache::new(MAX_WIDTH_CACHE_ENTRIES));
+}
+
+/// Look up a previously shaped run width in the bounded thread-local cache.
 #[must_use]
 pub(crate) fn get_cached_width(
-    font_id: FontIdentity,
+    font_id: FontId,
     axes: VariableAxisConfig,
     font_px: f32,
     script: ScriptKind,
@@ -666,13 +672,13 @@ pub(crate) fn get_cached_width(
     if text.len() > MAX_CACHED_TEXT_BYTES {
         return None;
     }
-    let key = WidthCacheKey::new(font_id, axes, font_px, script, dir, text);
-    width_cache().read().ok()?.get(&key).copied()
+    let header = WidthCacheHeader::new(font_id, axes, font_px, script, dir);
+    WIDTH_CACHE.with(|cache| cache.borrow().get(&header, text))
 }
 
-/// Insert a shaped run width into the bounded global cache.
+/// Insert a shaped run width into the bounded thread-local cache.
 pub(crate) fn insert_cached_width(
-    font_id: FontIdentity,
+    font_id: FontId,
     axes: VariableAxisConfig,
     font_px: f32,
     script: ScriptKind,
@@ -683,8 +689,6 @@ pub(crate) fn insert_cached_width(
     if text.len() > MAX_CACHED_TEXT_BYTES || !width.is_finite() {
         return;
     }
-    let key = WidthCacheKey::new(font_id, axes, font_px, script, dir, text);
-    if let Ok(mut guard) = width_cache().write() {
-        guard.insert(key, width);
-    }
+    let header = WidthCacheHeader::new(font_id, axes, font_px, script, dir);
+    WIDTH_CACHE.with(|cache| cache.borrow_mut().insert(header, text, width));
 }

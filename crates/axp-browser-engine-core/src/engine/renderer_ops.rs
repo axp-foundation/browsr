@@ -53,16 +53,20 @@ impl CoreRenderer {
                 .as_deref()
                 .or(doc_font_style.family.as_deref());
             if let Some(family_list) = effective_fam
-                && let Some(bytes) = frame.font_faces.resolve_family_list_for_text(
+                && let Some(resolved) = frame.font_faces.resolve_family_list_identified_for_text(
                     family_list,
                     style.font_weight,
                     style.font_italic,
                     Some(text),
                 )
             {
-                return Some(bytes);
+                return Some(resolved);
             }
-            self.active_font_for_style(effective_fam, style.font_weight, style.font_italic)
+            self.active_identified_font_for_style(
+                effective_fam,
+                style.font_weight,
+                style.font_italic,
+            )
         };
         crate::layout::compute_layout_with_resources(
             &frame.dom,

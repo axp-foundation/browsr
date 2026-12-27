@@ -1,7 +1,70 @@
 //! Bundled Orlo font family assets and deterministic CSS generic-family resolution.
 
+#[cfg(test)]
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::{AtomicU64, Ordering};
+
 #[cfg(target_os = "linux")]
 use axp_browser_ipc::{IpcError, SharedFontSlab, SharedFontSlabBuilder};
+
+/// Unique monotonic identifier assigned once when a font is loaded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct FontId(u64);
+
+const BUNDLED_FONT_ID_BASE: u64 = 1;
+const NEXT_DYNAMIC_FONT_ID: u64 = BUNDLED_FONT_ID_BASE + 8;
+
+static NEXT_FONT_ID: AtomicU64 = AtomicU64::new(NEXT_DYNAMIC_FONT_ID);
+#[cfg(test)]
+static FONT_ID_ALLOC_COUNT: AtomicUsize = AtomicUsize::new(0);
+
+impl FontId {
+    /// Allocate a fresh monotonic identifier for a newly loaded dynamic, web, or system font.
+    #[must_use]
+    pub fn next() -> Self {
+        #[cfg(test)]
+        FONT_ID_ALLOC_COUNT.fetch_add(1, Ordering::Relaxed);
+        Self(NEXT_FONT_ID.fetch_add(1, Ordering::Relaxed))
+    }
+
+    /// Return the reserved constant identifier for the bundled font at `index` (`0..8`).
+    #[must_use]
+    pub(crate) const fn bundled(index: usize) -> Self {
+        Self(BUNDLED_FONT_ID_BASE + index as u64)
+    }
+
+    /// Return the raw numeric identifier.
+    #[inline]
+    #[must_use]
+    pub const fn as_u64(self) -> u64 {
+        self.0
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn reset_font_id_alloc_count() {
+    FONT_ID_ALLOC_COUNT.store(0, Ordering::Relaxed);
+}
+
+#[cfg(test)]
+pub(crate) fn font_id_alloc_count() -> usize {
+    FONT_ID_ALLOC_COUNT.load(Ordering::Relaxed)
+}
+
+/// Return the reserved constant [`FontId`] when `bytes` points to one of the static
+/// [`BUNDLED_ORLO_FONTS`] faces.
+#[inline]
+#[must_use]
+pub(crate) fn bundled_font_id_for_bytes(bytes: &[u8]) -> Option<FontId> {
+    let ptr = bytes.as_ptr();
+    let len = bytes.len();
+    for (idx, face) in BUNDLED_ORLO_FONTS.iter().enumerate() {
+        if face.bytes.len() == len && std::ptr::eq(face.bytes.as_ptr(), ptr) {
+            return Some(FontId::bundled(idx));
+        }
+    }
+    None
+}
 
 const ORLO_SANS_REGULAR: &[u8] = include_bytes!("../assets/fonts/orlo/OrloSans-Regular.ttf");
 const ORLO_SANS_BOLD: &[u8] = include_bytes!("../assets/fonts/orlo/OrloSans-Bold.ttf");

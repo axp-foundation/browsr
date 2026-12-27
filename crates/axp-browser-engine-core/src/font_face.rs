@@ -1,5 +1,7 @@
 //! CSS `@font-face` rule parsing, `unicode-range` matching, and face registry.
 
+use crate::fonts::FontId;
+
 /// Inclusive Unicode codepoint interval declared by `@font-face { unicode-range: ... }`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct UnicodeRange {
@@ -69,6 +71,8 @@ pub struct FontFaceRule {
     pub load_state: FontFaceLoadState,
     /// Optional loaded TrueType/OpenType bytes.
     pub bytes: Option<Vec<u8>>,
+    /// Stable monotonic identifier assigned once when `bytes` are loaded.
+    pub font_id: Option<FontId>,
 }
 
 impl FontFaceRule {
@@ -189,6 +193,7 @@ impl FontFaceRegistry {
                 && face.weight_distance(weight) == 0
             {
                 face.bytes = Some(bytes);
+                face.font_id = Some(FontId::next());
                 face.load_state = FontFaceLoadState::Loaded;
                 return true;
             }
@@ -206,6 +211,7 @@ impl FontFaceRegistry {
             {
                 face.load_state = FontFaceLoadState::Error;
                 face.bytes = None;
+                face.font_id = None;
                 updated = true;
             }
         }
@@ -264,13 +270,16 @@ impl FontFaceRegistry {
         bytes: &[u8],
     ) -> usize {
         let mut count = 0usize;
+        let mut shared_id: Option<FontId> = None;
         for face in &mut self.faces {
             let hit = face.sources.iter().any(|src| match src {
                 FontFaceSrc::Url { url, .. } => matches_url(url.trim()),
                 FontFaceSrc::Local(_) => false,
             });
             if hit {
+                let id = *shared_id.get_or_insert_with(FontId::next);
                 face.bytes = Some(bytes.to_vec());
+                face.font_id = Some(id);
                 face.load_state = FontFaceLoadState::Loaded;
                 count += 1;
             }
@@ -288,6 +297,7 @@ impl FontFaceRegistry {
             });
             if hit {
                 face.bytes = None;
+                face.font_id = None;
                 face.load_state = FontFaceLoadState::Error;
                 count += 1;
             }
@@ -312,31 +322,29 @@ impl FontFaceRegistry {
         }
     }
 
-    /// Resolve the best matching loaded face bytes for `(family, weight, italic)` covering `text`.
-    ///
-    /// Honors `unicode-range` by preferring loaded faces that cover the non-whitespace characters
-    /// of `text`. Returns `None` when no loaded face for `family` covers any character in `text`.
+    /// Resolve the best matching loaded face `(font_id, bytes)` for `(family, weight, italic)`
+    /// covering `text`.
     #[must_use]
-    pub fn resolve_bytes_for_text(
+    pub fn resolve_identified_for_text(
         &self,
         family: &str,
         weight: u16,
         italic: bool,
         text: &str,
-    ) -> Option<&[u8]> {
+    ) -> Option<(FontId, &[u8])> {
         if text.is_empty() {
-            return self.resolve_style_bytes(family, weight, italic);
+            return self.resolve_style_identified(family, weight, italic);
         }
         let has_non_ws = text.chars().any(|c| !c.is_whitespace());
         let mut best_key: Option<(usize, u8, u16)> = None;
-        let mut best_bytes: Option<&[u8]> = None;
+        let mut best: Option<(FontId, &[u8])> = None;
         for face in &self.faces {
             if face.load_state != FontFaceLoadState::Loaded
                 || !face.family.eq_ignore_ascii_case(family)
             {
                 continue;
             }
-            let Some(bytes) = face.bytes.as_deref() else {
+            let (Some(bytes), Some(font_id)) = (face.bytes.as_deref(), face.font_id) else {
                 continue;
             };
             let missing = if face.unicode_ranges.is_empty() {
@@ -363,13 +371,55 @@ impl FontFaceRegistry {
             let key = (missing, style_rank, weight_dist);
             if best_key.is_none_or(|prev| key < prev) {
                 best_key = Some(key);
-                best_bytes = Some(bytes);
+                best = Some((font_id, bytes));
                 if key == (0, 0, 0) {
                     break;
                 }
             }
         }
-        best_bytes
+        best
+    }
+
+    /// Resolve the best matching loaded face bytes for `(family, weight, italic)` covering `text`.
+    ///
+    /// Honors `unicode-range` by preferring loaded faces that cover the non-whitespace characters
+    /// of `text`. Returns `None` when no loaded face for `family` covers any character in `text`.
+    #[must_use]
+    pub fn resolve_bytes_for_text(
+        &self,
+        family: &str,
+        weight: u16,
+        italic: bool,
+        text: &str,
+    ) -> Option<&[u8]> {
+        self.resolve_identified_for_text(family, weight, italic, text)
+            .map(|(_, bytes)| bytes)
+    }
+
+    /// Resolve the best matching loaded face `(font_id, bytes)` for a CSS `font-family` list,
+    /// `(weight, italic)`, and optional `text` (honoring `unicode-range`).
+    #[must_use]
+    pub fn resolve_family_list_identified_for_text(
+        &self,
+        family_list: &str,
+        weight: u16,
+        italic: bool,
+        text: Option<&str>,
+    ) -> Option<(FontId, &[u8])> {
+        for raw in family_list.split(',') {
+            let cand = strip_quotes(raw);
+            if cand.is_empty() {
+                continue;
+            }
+            let resolved = match text {
+                Some(t) => self.resolve_identified_for_text(cand, weight, italic, t),
+                None => self.resolve_style_identified(cand, weight, italic),
+            };
+            if resolved.is_some() {
+                return resolved;
+            }
+        }
+        None
     }
 
     /// Resolve the best matching loaded face bytes for a CSS `font-family` list,
@@ -382,36 +432,28 @@ impl FontFaceRegistry {
         italic: bool,
         text: Option<&str>,
     ) -> Option<&[u8]> {
-        for raw in family_list.split(',') {
-            let cand = strip_quotes(raw);
-            if cand.is_empty() {
-                continue;
-            }
-            let resolved = match text {
-                Some(t) => self.resolve_bytes_for_text(cand, weight, italic, t),
-                None => self.resolve_style_bytes(cand, weight, italic),
-            };
-            if let Some(bytes) = resolved {
-                return Some(bytes);
-            }
-        }
-        None
+        self.resolve_family_list_identified_for_text(family_list, weight, italic, text)
+            .map(|(_, bytes)| bytes)
     }
 
-    /// Resolve the best matching loaded face bytes for `(family, weight, italic)` regardless of glyph.
-    ///
-    /// Prefers faces covering basic Latin (`'a'`) over script-restricted subsets such as Cyrillic.
+    /// Resolve the best matching loaded face `(font_id, bytes)` for `(family, weight, italic)`
+    /// regardless of glyph.
     #[must_use]
-    pub fn resolve_style_bytes(&self, family: &str, weight: u16, italic: bool) -> Option<&[u8]> {
+    pub fn resolve_style_identified(
+        &self,
+        family: &str,
+        weight: u16,
+        italic: bool,
+    ) -> Option<(FontId, &[u8])> {
         let mut best_key: Option<(u8, u8, u16)> = None;
-        let mut best_bytes: Option<&[u8]> = None;
+        let mut best: Option<(FontId, &[u8])> = None;
         for face in &self.faces {
             if face.load_state != FontFaceLoadState::Loaded
                 || !face.family.eq_ignore_ascii_case(family)
             {
                 continue;
             }
-            let Some(bytes) = face.bytes.as_deref() else {
+            let (Some(bytes), Some(font_id)) = (face.bytes.as_deref(), face.font_id) else {
                 continue;
             };
             let latin_rank = u8::from(!face.covers_char('a'));
@@ -420,10 +462,19 @@ impl FontFaceRegistry {
             let key = (latin_rank, style_rank, weight_dist);
             if best_key.is_none_or(|prev| key < prev) {
                 best_key = Some(key);
-                best_bytes = Some(bytes);
+                best = Some((font_id, bytes));
             }
         }
-        best_bytes
+        best
+    }
+
+    /// Resolve the best matching loaded face bytes for `(family, weight, italic)` regardless of glyph.
+    ///
+    /// Prefers faces covering basic Latin (`'a'`) over script-restricted subsets such as Cyrillic.
+    #[must_use]
+    pub fn resolve_style_bytes(&self, family: &str, weight: u16, italic: bool) -> Option<&[u8]> {
+        self.resolve_style_identified(family, weight, italic)
+            .map(|(_, bytes)| bytes)
     }
 }
 
@@ -491,6 +542,7 @@ pub fn parse_font_face_rule(block: &str) -> Option<FontFaceRule> {
         unicode_ranges,
         load_state: FontFaceLoadState::Loading,
         bytes: None,
+        font_id: None,
     })
 }
 

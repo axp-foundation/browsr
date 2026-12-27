@@ -73,7 +73,7 @@ pub use font_face::{
 pub use font_fallback::{GenericFontFamily, SystemFontEntry, SystemFontFallback};
 #[cfg(target_os = "linux")]
 pub use fonts::build_bundled_orlo_font_slab;
-pub use fonts::{BUNDLED_ORLO_FONTS, BundledFontFace, resolve_bundled_orlo_font};
+pub use fonts::{BUNDLED_ORLO_FONTS, BundledFontFace, FontId, resolve_bundled_orlo_font};
 pub use images::{
     DEFAULT_IMAGE_CACHE_BYTES, DecodedImage, DecodedImageCache, ImageDimensions, MAX_IMAGE_DIM,
     decode_image_rgba, probe_image_dimensions,

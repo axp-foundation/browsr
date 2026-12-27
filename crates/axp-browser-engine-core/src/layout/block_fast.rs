@@ -16,10 +16,10 @@ use super::taffy_bridge::{
     resolve_stacking, resolve_viewport_origin, should_skip_slot,
 };
 use super::taffy_style::{
-    FontRefCache, cached_bundled_font, is_collapsed_select, is_form_control, is_open_dialog_slot,
-    is_sensitive_slot,
+    FontRefCache, cached_bundled_font_identified, is_collapsed_select, is_form_control,
+    is_open_dialog_slot, is_sensitive_slot,
 };
-use super::text_measure::measure_text_block_with_axes;
+use super::text_measure::measure_text_block_with_axes_identified;
 use super::tree::{BoxPaintEffects, HitLayer, LayoutBox, LayoutTree, Rect, Viewport};
 
 /// Return `true` when any styled node in `styles` uses Flexbox or Grid layout.
@@ -510,13 +510,23 @@ impl FastLayouter<'_, '_> {
                     let axes = VariableAxisConfig::from_css(style.font_weight, style.font_stretch)
                         .with_italic(style.font_italic)
                         .with_optical_size(font_px);
-                    let custom_font = self
-                        .resolve_font
-                        .and_then(|resolver| resolver(style, t))
-                        .and_then(|bytes| self.font_cache.get_or_parse(bytes));
-                    let font_ref = custom_font.as_ref().or_else(|| cached_bundled_font(style));
-                    let (_, measured_h) = measure_text_block_with_axes(
+                    let custom_font = self.resolve_font.and_then(|resolver| {
+                        let (id, bytes) = resolver(style, t)?;
+                        self.font_cache.get_or_parse(id, bytes).map(|f| (id, f))
+                    });
+                    let bundled = if custom_font.is_none() {
+                        cached_bundled_font_identified(style)
+                    } else {
+                        None
+                    };
+                    let (font_ref, font_id) = match (&custom_font, bundled) {
+                        (Some((id, f)), _) => (Some(f), Some(*id)),
+                        (None, Some((id, f))) => (Some(f), Some(id)),
+                        (None, None) => (None, None),
+                    };
+                    let (_, measured_h) = measure_text_block_with_axes_identified(
                         font_ref,
+                        font_id,
                         t,
                         font_px,
                         max_w,

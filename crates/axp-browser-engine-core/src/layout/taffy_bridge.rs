@@ -7,6 +7,7 @@ use taffy::{AvailableSpace, NodeId, Size, TaffyTree};
 use crate::css::{ComputedStyle, Display, Length, Position, StyleMap, Visibility};
 use crate::dom::{NodeKind, NodeSlot, ShadowMode, SlabDom};
 use crate::font_face::FontFaceRegistry;
+use crate::fonts::FontId;
 use crate::images::DecodedImageCache;
 use crate::shaping_metrics::VariableAxisConfig;
 
@@ -16,10 +17,12 @@ use super::inline_flow::{
     measure_inline_group_node, should_group_inline_run,
 };
 use super::taffy_style::{
-    FontRefCache, cached_bundled_font, is_collapsed_select, is_open_dialog_slot, is_sensitive_slot,
-    translate_style,
+    FontRefCache, cached_bundled_font_identified, is_collapsed_select, is_open_dialog_slot,
+    is_sensitive_slot, translate_style,
 };
-use super::text_measure::{measure_min_content_width_with_axes, measure_text_block_with_axes};
+use super::text_measure::{
+    measure_min_content_width_with_axes_identified, measure_text_block_with_axes_identified,
+};
 use super::tree::{BoxPaintEffects, HitLayer, LayoutBox, LayoutTree, Rect, Viewport};
 
 pub(super) const MAX_LAYOUT_DEPTH: usize = 256;
@@ -70,8 +73,9 @@ struct Bridge<'a, 'f> {
     next_paint_order: u32,
 }
 
-/// Optional callback resolving raw SFNT font bytes for a styled text node during layout.
-pub type LayoutFontResolver<'a, 'f> = &'a dyn Fn(&ComputedStyle, &str) -> Option<&'f [u8]>;
+/// Optional callback resolving `(FontId, sfnt bytes)` for a styled text node during layout.
+pub type LayoutFontResolver<'a, 'f> =
+    &'a dyn Fn(&ComputedStyle, &str) -> Option<(FontId, &'f [u8])>;
 
 /// Compute a paint-ordered `LayoutTree` over `dom` using `taffy` for Block, Flexbox, and Grid.
 #[must_use]
@@ -93,7 +97,7 @@ pub fn compute_layout_with_fonts(
     }
     let resolver = |style: &ComputedStyle, text: &str| {
         let fam = style.font_family.as_deref()?;
-        font_faces.resolve_family_list_for_text(
+        font_faces.resolve_family_list_identified_for_text(
             fam,
             style.font_weight,
             style.font_italic,
@@ -276,24 +280,37 @@ fn measure_text_slot<'f>(
     let axes = VariableAxisConfig::from_css(node_style.font_weight, node_style.font_stretch)
         .with_italic(node_style.font_italic)
         .with_optical_size(font_px);
-    let custom_font = resolve_font
-        .and_then(|resolver| resolver(node_style, text))
-        .and_then(|bytes| font_cache.borrow_mut().get_or_parse(bytes));
-    let font_ref = custom_font
-        .as_ref()
-        .or_else(|| cached_bundled_font(node_style));
+    let custom_font = resolve_font.and_then(|resolver| {
+        let (id, bytes) = resolver(node_style, text)?;
+        font_cache
+            .borrow_mut()
+            .get_or_parse(id, bytes)
+            .map(|f| (id, f))
+    });
+    let bundled = if custom_font.is_none() {
+        cached_bundled_font_identified(node_style)
+    } else {
+        None
+    };
+    let (font_ref, font_id) = match (&custom_font, bundled) {
+        (Some((id, f)), _) => (Some(f), Some(*id)),
+        (None, Some((id, f))) => (Some(f), Some(id)),
+        (None, None) => (None, None),
+    };
     let (measured_w, measured_h) = if inputs.known_dimensions.width.is_none()
         && matches!(inputs.available_space.width, AvailableSpace::MinContent)
     {
-        let min_w = measure_min_content_width_with_axes(
+        let min_w = measure_min_content_width_with_axes_identified(
             font_ref,
+            font_id,
             text,
             font_px,
             axes,
             node_style.white_space,
         );
-        let (_, h) = measure_text_block_with_axes(
+        let (_, h) = measure_text_block_with_axes_identified(
             font_ref,
+            font_id,
             text,
             font_px,
             Some(min_w.max(1.0)),
@@ -309,7 +326,15 @@ fn measure_text_slot<'f>(
                 AvailableSpace::Definite(w) => Some(w),
                 AvailableSpace::MinContent | AvailableSpace::MaxContent => None,
             });
-        measure_text_block_with_axes(font_ref, text, font_px, max_w, axes, node_style.white_space)
+        measure_text_block_with_axes_identified(
+            font_ref,
+            font_id,
+            text,
+            font_px,
+            max_w,
+            axes,
+            node_style.white_space,
+        )
     };
     taffy::LayoutOutput::from_outer_size(Size {
         width: inputs.known_dimensions.width.unwrap_or(measured_w),

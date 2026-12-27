@@ -13,10 +13,14 @@ use super::taffy_bridge::{
     ExtractCtx, LayoutFontResolver, MAX_LAYOUT_DEPTH, finite_or, should_skip_slot,
 };
 use super::taffy_style::{
-    FontRefCache, cached_bundled_font, is_collapsed_select, is_form_control, is_sensitive_slot,
+    FontRefCache, cached_bundled_font, cached_bundled_font_identified, is_collapsed_select,
+    is_form_control, is_sensitive_slot,
 };
-use super::text_measure::{line_height_px, measure_line_width, normalize_whitespace};
+#[cfg(test)]
+use super::text_measure::measure_line_width;
+use super::text_measure::{line_height_px, measure_line_width_identified, normalize_whitespace};
 use super::tree::{InlineRun, LayoutBox, Rect};
+use crate::fonts::FontId;
 
 /// Find the end index `j` of a maximal contiguous inline-phrasing run starting at `start`.
 pub(super) fn inline_phrasing_run_end(
@@ -439,16 +443,26 @@ fn measure_pieces_min_content<'f>(
         let axes = VariableAxisConfig::from_css(t.font_weight, t.font_stretch)
             .with_italic(t.font_italic)
             .with_optical_size(t.font_size);
-        let custom_font = resolve_font
-            .and_then(|r| r(style, &t.text))
-            .and_then(|b| font_cache.get_or_parse(b));
-        let font_ref = custom_font.as_ref().or_else(|| cached_bundled_font(style));
+        let custom_font = resolve_font.and_then(|r| {
+            let (id, b) = r(style, &t.text)?;
+            font_cache.get_or_parse(id, b).map(|f| (id, f))
+        });
+        let bundled = if custom_font.is_none() {
+            cached_bundled_font_identified(style)
+        } else {
+            None
+        };
+        let (font_ref, font_id) = match (&custom_font, bundled) {
+            (Some((id, f)), _) => (Some(f), Some(*id)),
+            (None, Some((id, f))) => (Some(f), Some(id)),
+            (None, None) => (None, None),
+        };
         let piece_w = if t.white_space == WhiteSpace::NoWrap {
-            measure_line_width(font_ref, &t.text, t.font_size, axes)
+            measure_line_width_identified(font_ref, font_id, &t.text, t.font_size, axes)
         } else {
             t.text
                 .split_whitespace()
-                .map(|w| measure_line_width(font_ref, w, t.font_size, axes))
+                .map(|w| measure_line_width_identified(font_ref, font_id, w, t.font_size, axes))
                 .fold(0.0_f32, f32::max)
         };
         max_w = max_w.max(piece_w);
@@ -508,12 +522,25 @@ fn layout_inline_pieces<'f>(
                 let axes = VariableAxisConfig::from_css(t.font_weight, t.font_stretch)
                     .with_italic(t.font_italic)
                     .with_optical_size(t.font_size);
-                let custom_font = resolve_font
-                    .and_then(|r| r(style, &t.text))
-                    .and_then(|b| font_cache.get_or_parse(b));
-                let font_ref: Option<FontRef<'f>> =
-                    custom_font.or_else(|| cached_bundled_font(style).cloned());
-                place_text_piece(&mut builder, t, font_ref.as_ref(), axes, effective_max);
+                let custom_font = resolve_font.and_then(|r| {
+                    let (id, b) = r(style, &t.text)?;
+                    font_cache.get_or_parse(id, b).map(|f| (id, f))
+                });
+                let (font_id, font_ref): (Option<FontId>, Option<FontRef<'f>>) = match custom_font {
+                    Some((id, f)) => (Some(id), Some(f)),
+                    None => match cached_bundled_font_identified(style) {
+                        Some((id, f)) => (Some(id), Some(f.clone())),
+                        None => (None, None),
+                    },
+                };
+                place_text_piece(
+                    &mut builder,
+                    t,
+                    font_ref.as_ref(),
+                    font_id,
+                    axes,
+                    effective_max,
+                );
             }
         }
     }
@@ -537,6 +564,7 @@ fn place_text_piece<'f>(
     builder: &mut LineBuilder<'f>,
     piece: &FlatTextPiece,
     font_ref: Option<&FontRef<'f>>,
+    font_id: Option<FontId>,
     axes: VariableAxisConfig,
     effective_max: f32,
 ) {
@@ -552,19 +580,31 @@ fn place_text_piece<'f>(
             continue;
         }
         if no_wrap || !effective_max.is_finite() {
-            let w = measure_line_width(font_ref, raw_para, piece.font_size, axes);
+            let w =
+                measure_line_width_identified(font_ref, font_id, raw_para, piece.font_size, axes);
             builder.push_segment(piece, font_ref, raw_para, w, lh);
             continue;
         }
-        place_wrapped_tokens(builder, piece, raw_para, font_ref, axes, lh, effective_max);
+        place_wrapped_tokens(
+            builder,
+            piece,
+            raw_para,
+            font_ref,
+            font_id,
+            axes,
+            lh,
+            effective_max,
+        );
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn place_wrapped_tokens<'f>(
     builder: &mut LineBuilder<'f>,
     piece: &FlatTextPiece,
     para: &str,
     font_ref: Option<&FontRef<'f>>,
+    font_id: Option<FontId>,
     axes: VariableAxisConfig,
     lh: f32,
     effective_max: f32,
@@ -581,7 +621,7 @@ fn place_wrapped_tokens<'f>(
         if is_ws && builder.cursor_x == 0.0 {
             continue;
         }
-        let tok_w = measure_line_width(font_ref, token, piece.font_size, axes);
+        let tok_w = measure_line_width_identified(font_ref, font_id, token, piece.font_size, axes);
         if is_ws {
             builder.push_segment(piece, font_ref, token, tok_w, lh);
             continue;
@@ -590,18 +630,29 @@ fn place_wrapped_tokens<'f>(
             builder.flush_line(lh);
         }
         if tok_w > effective_max && builder.cursor_x == 0.0 {
-            place_split_word(builder, piece, token, font_ref, axes, lh, effective_max);
+            place_split_word(
+                builder,
+                piece,
+                token,
+                font_ref,
+                font_id,
+                axes,
+                lh,
+                effective_max,
+            );
         } else {
             builder.push_segment(piece, font_ref, token, tok_w, lh);
         }
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn place_split_word<'f>(
     builder: &mut LineBuilder<'f>,
     piece: &FlatTextPiece,
     word: &str,
     font_ref: Option<&FontRef<'f>>,
+    font_id: Option<FontId>,
     axes: VariableAxisConfig,
     lh: f32,
     effective_max: f32,
@@ -614,15 +665,21 @@ fn place_split_word<'f>(
     let mut ci = 0usize;
     while ci < char_ends.len() {
         let mut best_ci = ci;
-        let mut best_w =
-            measure_line_width(font_ref, &word[start..char_ends[ci]], piece.font_size, axes);
+        let mut best_w = measure_line_width_identified(
+            font_ref,
+            font_id,
+            &word[start..char_ends[ci]],
+            piece.font_size,
+            axes,
+        );
         if best_w <= effective_max && ci + 1 < char_ends.len() {
             let mut lo = ci + 1;
             let mut hi = char_ends.len() - 1;
             while lo <= hi {
                 let mid = lo + (hi - lo) / 2;
-                let cand_w = measure_line_width(
+                let cand_w = measure_line_width_identified(
                     font_ref,
+                    font_id,
                     &word[start..char_ends[mid]],
                     piece.font_size,
                     axes,

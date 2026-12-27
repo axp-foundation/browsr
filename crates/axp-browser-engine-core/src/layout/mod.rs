@@ -18,6 +18,8 @@ pub use taffy_bridge::{
     compute_layout_with_resources,
 };
 pub(crate) use taffy_style::is_collapsed_select;
+#[cfg(test)]
+pub(crate) use text_measure::measure_text_block_with_axes_identified;
 pub(crate) use text_measure::{
     line_height_px, measure_line_width, normalize_whitespace, wrap_normalized_lines_with_axes,
 };
