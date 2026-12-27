@@ -739,6 +739,7 @@ mod tests {
             format!("http://{addr}/start"),
         );
         let endpoints = &host.endpoints;
+        #[allow(clippy::infallible_destructuring_match)]
         let sideband_addr = match endpoints
             .sideband_endpoint
             .clone()
@@ -1910,6 +1911,7 @@ mod tests {
             bind_desktop_endpoints(DesktopTransportConfig::loopback_tcp())
                 .await
                 .expect("bind");
+        #[allow(clippy::infallible_destructuring_match)]
         let sideband_addr = match endpoints.sideband_endpoint.clone().expect("tcp endpoint") {
             axp_browser_shell::SidebandEndpoint::Tcp(a) => a,
             #[cfg(target_os = "linux")]
