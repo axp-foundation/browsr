@@ -3,6 +3,7 @@
 mod alignment;
 mod anim_eval;
 mod anim_eval_props;
+mod anim_eval_transitions;
 mod at_rules;
 mod at_rules_ext;
 mod background_props;
@@ -72,6 +73,11 @@ mod values_ext;
 mod wide_keywords;
 mod writing_bidi;
 
+pub use anim_eval_transitions::{
+    ActiveTransitionSnapshot, active_transitions_for_dom, active_transitions_for_element,
+    cancel_active_transition, finish_active_transition, get_active_transition_time,
+    set_active_transition_time,
+};
 pub use at_rules::{ColorScheme, MediaEnv};
 pub use at_rules_ext::{
     ContainerQuery, ContainerSize, ImportRule, ScopeRule, eval_container_query,

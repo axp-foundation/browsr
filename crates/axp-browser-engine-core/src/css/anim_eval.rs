@@ -10,6 +10,10 @@ use super::anim_eval_props::{
     extract_computed_prop, extract_inline_anim_props, initial_kw_value, is_sizing_prop,
     logical_to_physical_sizing,
 };
+use super::anim_eval_transitions::{
+    apply_interpolated_transition, apply_matching_transitions, is_discrete_prop,
+    matching_active_overrides,
+};
 pub(super) use super::border_format::try_interp_text_shadow;
 use super::cascade_decl::apply_cascaded_declaration;
 use super::custom_props::CustomPropScope;
@@ -17,94 +21,12 @@ use super::keyframes::{AnimationFillMode, AnimationSpec, KeyframeMap};
 use super::keyframes_interp::{
     KeyframeComposite, compose_css_value, interpolate_css_value_with_options,
 };
-use super::keyframes_interp_ext::{clip_path_is_discrete, filters_are_discrete};
 use super::style_map::FxHashMap;
-use super::transitions::{
-    AnimationDirection, AnimationIterationCount, TransitionBehavior, TransitionSpec,
-};
+use super::transitions::{AnimationDirection, AnimationIterationCount, TransitionBehavior};
 use super::types::{ComputedStyle, InheritedFlags};
 use super::units::LengthContext;
 
 const MAX_TRANSITION_ENTRIES: usize = 4096;
-
-const TRANSITIONABLE_PROPS: &[&str] = &[
-    "opacity",
-    "color",
-    "background-color",
-    "background-position",
-    "background-position-x",
-    "background-position-y",
-    "object-position",
-    "width",
-    "height",
-    "min-width",
-    "min-height",
-    "max-width",
-    "max-height",
-    "block-size",
-    "inline-size",
-    "min-block-size",
-    "min-inline-size",
-    "max-block-size",
-    "max-inline-size",
-    "top",
-    "right",
-    "bottom",
-    "left",
-    "margin-top",
-    "margin-right",
-    "margin-bottom",
-    "margin-left",
-    "padding-top",
-    "padding-right",
-    "padding-bottom",
-    "padding-left",
-    "padding-inline-start",
-    "padding-inline-end",
-    "padding-block-start",
-    "padding-block-end",
-    "row-gap",
-    "column-gap",
-    "border-top-width",
-    "border-right-width",
-    "border-bottom-width",
-    "border-left-width",
-    "border-top-color",
-    "border-right-color",
-    "border-bottom-color",
-    "border-left-color",
-    "border-top-left-radius",
-    "border-top-right-radius",
-    "border-bottom-right-radius",
-    "border-bottom-left-radius",
-    "outline-width",
-    "outline-color",
-    "outline-offset",
-    "font-size",
-    "font-weight",
-    "font-stretch",
-    "font-style",
-    "font-variant",
-    "font-family",
-    "line-height",
-    "letter-spacing",
-    "word-spacing",
-    "text-indent",
-    "text-decoration-line",
-    "text-decoration-style",
-    "text-decoration-thickness",
-    "z-index",
-    "transform",
-    "transform-origin",
-    "filter",
-    "backdrop-filter",
-    "clip-path",
-    "position",
-    "box-shadow",
-    "text-shadow",
-    "visibility",
-    "display",
-];
 
 struct PrevStyleEntry {
     generation: u32,
@@ -224,7 +146,7 @@ pub(super) fn apply_active_keyframes(
     }
 }
 
-fn set_computed_custom_prop(style: &mut ComputedStyle, prop: &str, value: String) {
+pub(super) fn set_computed_custom_prop(style: &mut ComputedStyle, prop: &str, value: String) {
     style
         .computed_colors
         .get_or_insert_with(Default::default)
@@ -505,12 +427,13 @@ pub(super) fn apply_css_transitions(
     dom: &SlabDom,
     slot: &NodeSlot,
     style: &mut ComputedStyle,
-    flags: InheritedFlags,
+    mut flags: InheritedFlags,
 ) {
-    if in_full_cascade() || !slot.is_real_element() {
+    if !slot.is_real_element() {
         return;
     }
     let key = (dom as *const SlabDom as usize, slot.slot_index);
+    let full = in_full_cascade();
     let prev = TRANSITION_CACHE.with(|c| {
         c.borrow()
             .entries
@@ -524,17 +447,45 @@ pub(super) fn apply_css_transitions(
                 )
             })
     });
+    if full && style.transitions.is_empty() && prev.is_none() {
+        return;
+    }
     let next = style.clone();
     let (next_custom, next_sizing) = extract_inline_anim_props(slot);
-    if let Some((ref prev_style, ref prev_custom, ref prev_sizing)) = prev
+    let overrides = matching_active_overrides(
+        key.0,
+        slot.slot_index,
+        slot.generation,
+        &next,
+        &next_custom,
+        &next_sizing,
+    );
+    for ov in &overrides {
+        if ov.behavior == TransitionBehavior::Normal || !is_discrete_prop(&ov.property) {
+            apply_interpolated_transition(
+                style,
+                &mut flags,
+                &ov.property,
+                &ov.from_val,
+                &ov.to_val,
+                ov.eased,
+                ov.allow_keywords,
+            );
+        }
+    }
+    if !full
+        && let Some((ref ps, ref pc, ref pk)) = prev
         && !next.transitions.is_empty()
     {
         apply_matching_transitions(
-            prev_style,
+            key.0,
+            slot.slot_index,
+            slot.generation,
+            ps,
             &next,
-            prev_custom,
+            pc,
             &next_custom,
-            prev_sizing,
+            pk,
             &next_sizing,
             style,
             flags,
@@ -572,200 +523,14 @@ fn store_prev_style(
     });
 }
 
-#[allow(clippy::too_many_arguments)]
-fn apply_matching_transitions(
-    prev: &ComputedStyle,
-    next: &ComputedStyle,
-    prev_custom: &FxHashMap<String, String>,
-    next_custom: &FxHashMap<String, String>,
-    prev_sizing: &FxHashMap<String, String>,
-    next_sizing: &FxHashMap<String, String>,
-    out: &mut ComputedStyle,
-    mut flags: InheritedFlags,
-) {
-    for spec in &next.transitions {
-        if spec.property.eq_ignore_ascii_case("none")
-            || spec.duration_ms <= 0.0
-            || spec.duration_ms + spec.delay_ms <= 0.0
-        {
-            continue;
-        }
-        let eased = transition_initial_progress(spec);
-        if spec.property.eq_ignore_ascii_case("all") {
-            for &prop in TRANSITIONABLE_PROPS {
-                apply_single_transition(
-                    prev,
-                    next,
-                    prev_custom,
-                    next_custom,
-                    prev_sizing,
-                    next_sizing,
-                    out,
-                    &mut flags,
-                    spec,
-                    prop,
-                    eased,
-                );
-            }
-        } else {
-            apply_single_transition(
-                prev,
-                next,
-                prev_custom,
-                next_custom,
-                prev_sizing,
-                next_sizing,
-                out,
-                &mut flags,
-                spec,
-                spec.property.as_str(),
-                eased,
-            );
-        }
-    }
-}
-
-fn transition_initial_progress(spec: &TransitionSpec) -> f32 {
-    if spec.delay_ms > 0.0 {
-        return spec.timing_function.eval(0.0);
-    }
-    spec.timing_function
-        .eval(((-spec.delay_ms) / spec.duration_ms).clamp(0.0, 1.0))
-}
-
-#[allow(clippy::too_many_arguments)]
-fn apply_single_transition(
-    prev: &ComputedStyle,
-    next: &ComputedStyle,
-    prev_custom: &FxHashMap<String, String>,
-    next_custom: &FxHashMap<String, String>,
-    prev_sizing: &FxHashMap<String, String>,
-    next_sizing: &FxHashMap<String, String>,
-    out: &mut ComputedStyle,
-    flags: &mut InheritedFlags,
-    spec: &TransitionSpec,
-    prop: &str,
-    eased: f32,
-) {
-    if prop.starts_with("--") {
-        let (Some(from_val), Some(to_val)) = (prev_custom.get(prop), next_custom.get(prop)) else {
-            return;
-        };
-        if from_val != to_val {
-            set_computed_custom_prop(
-                out,
-                prop,
-                interpolate_css_value_with_options(
-                    prop,
-                    from_val,
-                    to_val,
-                    eased,
-                    next.interpolate_size_allow_keywords,
-                ),
-            );
-        }
-        return;
-    }
-    if is_discrete_prop(prop) && spec.behavior == TransitionBehavior::Normal {
-        return;
-    }
-    let (Some(mut from_val), Some(mut to_val)) = (
-        extract_computed_prop(prev, prop),
-        extract_computed_prop(next, prop),
-    ) else {
-        return;
-    };
-    if is_sizing_prop(prop) {
-        if let Some(kw) = prev_sizing.get(prop) {
-            from_val = kw.clone();
-        }
-        if let Some(kw) = next_sizing.get(prop) {
-            to_val = kw.clone();
-        }
-    }
-    if from_val == to_val {
-        return;
-    }
-    if spec.behavior == TransitionBehavior::Normal
-        && is_non_interpolable_keyword_transition(
-            prop,
-            &from_val,
-            &to_val,
-            next.interpolate_size_allow_keywords,
-        )
-    {
-        return;
-    }
-    let val = interpolate_css_value_with_options(
-        prop,
-        &from_val,
-        &to_val,
-        eased,
-        next.interpolate_size_allow_keywords,
-    );
-    if val.starts_with("calc-size(") {
-        set_computed_custom_prop(out, logical_to_physical_sizing(out, prop), val);
-    } else if is_sizing_prop(prop)
-        && matches!(
-            val.as_str(),
-            "min-content" | "max-content" | "fit-content" | "stretch"
-        )
-    {
-        if val == from_val
-            && let Some(pl) = extract_computed_prop(prev, prop)
-        {
-            apply_cascaded_declaration(out, flags, prop, &pl);
-        }
-    } else {
-        apply_cascaded_declaration(out, flags, prop, &val);
-    }
-}
-
-fn is_non_interpolable_keyword_transition(
-    prop: &str,
-    from_val: &str,
-    to_val: &str,
-    allow_kw: bool,
-) -> bool {
-    if prop == "clip-path" {
-        return clip_path_is_discrete(from_val, to_val);
-    }
-    if matches!(prop, "filter" | "backdrop-filter") {
-        return filters_are_discrete(from_val, to_val);
-    }
-    if matches!(prop, "row-gap" | "column-gap") && (from_val == "normal" || to_val == "normal") {
-        return true;
-    }
-    if prop == "text-decoration-thickness"
-        && (matches!(from_val, "auto" | "from-font") || matches!(to_val, "auto" | "from-font"))
-    {
-        return true;
-    }
-    let is_kw = |v: &str| {
-        if allow_kw {
-            v == "none"
-        } else {
-            matches!(
-                v,
-                "auto" | "none" | "min-content" | "max-content" | "fit-content" | "stretch"
-            )
-        }
-    };
-    is_sizing_prop(prop) && (is_kw(from_val) || is_kw(to_val))
-}
-
-fn is_discrete_prop(prop: &str) -> bool {
-    matches!(
-        prop,
-        "display" | "visibility" | "position" | "text-decoration-line" | "text-decoration-style"
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::css::anim_eval_transitions::is_non_interpolable_keyword_transition;
     use crate::css::at_rules::MediaEnv;
     use crate::css::keyframes::parse_keyframes_from_stylesheet;
+    use crate::css::keyframes_interp_ext::{clip_path_is_discrete, filters_are_discrete};
+    use crate::css::transitions::TransitionSpec;
     use crate::css::types::{Color, Length};
     use crate::dom::parse_html_chunked;
 
