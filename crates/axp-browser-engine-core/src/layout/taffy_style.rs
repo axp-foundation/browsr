@@ -16,9 +16,7 @@ use crate::images::DecodedImageCache;
 use super::intrinsic::{NaturalSize, natural_size};
 use super::layout_arena::CalcTable;
 use super::taffy_bridge::{DEFAULT_CONTROL_HEIGHT, DEFAULT_CONTROL_WIDTH, finite_or};
-pub(super) use super::taffy_extract::{
-    map_grid_placement, to_inset, to_size_limit, vertical_block_width,
-};
+pub(super) use super::taffy_extract::{map_grid_placement, to_inset, to_size_limit};
 use super::tree::Viewport;
 
 /// Line height of single-line control text relative to its font size.

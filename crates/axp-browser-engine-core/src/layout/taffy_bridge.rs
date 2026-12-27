@@ -351,18 +351,15 @@ impl<'a, 'f> Bridge<'a, 'f> {
         );
         apply_flex_stretch_overrides(&mut taffy_style, slot_idx, &self.flex_overrides);
         apply_remembered_cis(self.dom, slot, style, &mut taffy_style);
-        if let Some(vw) = super::taffy_style::vertical_block_width(
+        super::taffy_block_align::apply_shrink_to_fit_width(
             self.dom,
+            self.styles,
             slot_idx,
             style,
             parent_display,
             self.viewport,
-        ) {
-            taffy_style.size.width = taffy::Dimension::length(vw);
-        }
-        if super::taffy_tracks::is_shrink_to_fit_grid(style) {
-            taffy_style.size.width = taffy::Dimension::fit_content();
-        }
+            &mut taffy_style,
+        );
         let cur_cb = StretchCb::from_style(style);
         let pushed_cb = establishes_containing_block(style) || is_open_dialog_slot(slot);
         if pushed_cb {

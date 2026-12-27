@@ -60,12 +60,13 @@ pub(super) fn compute_post_extract_flags(
             style.align_content.keyword,
             AlignKeyword::Normal | AlignKeyword::Auto | AlignKeyword::Stretch
         );
-    let has_js = is_blk
+    let has_js = (is_blk || (style.display == Display::Flex && style.writing_mode.is_vertical()))
         && child_slots.iter().flatten().any(|s| {
             styles.get(s).is_some_and(|cs| {
                 cs.justify_self.keyword != AlignKeyword::Auto
                     || (matches!(cs.position, Position::Absolute | Position::Fixed)
-                        && cs.align_self.keyword != AlignKeyword::Auto)
+                        && (cs.align_self.keyword != AlignKeyword::Auto
+                            || style.display == Display::Flex))
             })
         });
     PostExtractFlags {
