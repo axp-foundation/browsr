@@ -416,4 +416,58 @@ mod tests {
         );
         assert_eq!(fmt("hsl(calc(infinity) 100% 50%)"), "rgb(255, 0, 0)");
     }
+
+    #[test]
+    fn alpha_color_function_computed_serialization() {
+        assert_eq!(fmt("alpha(from red / 0.5)"), "color(srgb 1 0 0 / 0.5)");
+        assert_eq!(fmt("alpha(from blue / 0)"), "color(srgb 0 0 1 / 0)");
+        assert_eq!(
+            fmt("alpha(from rebeccapurple / 1)"),
+            "color(srgb 0.4 0.2 0.6)"
+        );
+        assert_eq!(fmt("alpha(from red / 50%)"), "color(srgb 1 0 0 / 0.5)");
+        assert_eq!(fmt("alpha(from red / none)"), "color(srgb 1 0 0 / none)");
+        assert_eq!(
+            fmt("color-mix(in srgb, rgb(255 0 0 / 0.5), alpha(from red / none))"),
+            "color(srgb 1 0 0 / 0.5)"
+        );
+        assert_eq!(fmt("alpha(from red / 2)"), "color(srgb 1 0 0)");
+        assert_eq!(fmt("alpha(from red / -1)"), "color(srgb 1 0 0 / 0)");
+        assert_eq!(
+            fmt("alpha(from color(display-p3 1 0 0) / 0.5)"),
+            "color(display-p3 1 0 0 / 0.5)"
+        );
+        assert_eq!(
+            fmt("alpha(from rgba(255, 0, 0, 0.8) / calc(alpha + 0.1))"),
+            "color(srgb 1 0 0 / 0.9)"
+        );
+        assert_eq!(
+            fmt("alpha(from alpha(from red / 0.5) / calc(alpha + 0.25))"),
+            "color(srgb 1 0 0 / 0.75)"
+        );
+        assert_eq!(
+            fmt("alpha(from rgb(none none none / none) / alpha)"),
+            "color(srgb none none none / none)"
+        );
+        assert_eq!(
+            fmt("alpha(from rgb(0 255 0 / none) / alpha)"),
+            "color(srgb 0 1 0 / none)"
+        );
+        assert_eq!(
+            fmt("alpha(from rgb(0 none 0) / alpha)"),
+            "color(srgb 0 none 0)"
+        );
+        assert_eq!(
+            fmt("rgb(from alpha(from red / 0.5) r g b / alpha)"),
+            "color(srgb 1 0 0 / 0.5)"
+        );
+        assert_eq!(
+            fmt("oklch(from alpha(from oklch(50% 0.2 120) / 0.5) l c h / alpha)"),
+            "oklch(0.5 0.2 120 / 0.5)"
+        );
+        assert_eq!(
+            fmt("color(from alpha(from red / 1.5) srgb r g b / calc(alpha - 0.2))"),
+            "color(srgb 1 0 0 / 0.8)"
+        );
+    }
 }

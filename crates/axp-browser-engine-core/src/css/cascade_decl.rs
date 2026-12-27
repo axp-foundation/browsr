@@ -1,13 +1,16 @@
 //! Cascaded font, direction, and animation declaration application helpers.
 
 use crate::dom::{NodeKind, NodeSlot, SlabDom};
+use crate::text_shaping::TextDirection;
 
-use super::expand::WideKeyword;
+use super::at_rules_ext::ContainerSize;
+use super::custom_props::{CustomPropScope, resolve_var_references};
+use super::expand::{WideKeyword, expand_shorthand, physical_name_for_mode, shorthand_longhands};
 use super::keyframes::apply_animation_declaration;
 use super::parser::{apply_declaration, apply_declaration_normalized};
 use super::parser_props::{apply_font_shorthand, apply_wave1_declaration};
 use super::presentation::{parse_css_direction, parse_font_family_list};
-use super::types::{ComputedStyle, InheritedFlags};
+use super::types::{ComputedStyle, Declaration, InheritedFlags};
 use super::ua_defaults::{
     parse_font_size, parse_font_stretch, parse_font_style, parse_font_weight,
 };
@@ -386,6 +389,112 @@ pub(super) fn apply_inherited_fallbacks(
     }
     if !flags.font_feature_settings_set {
         style.font_feature_settings = parent_style.font_feature_settings.clone();
+    }
+}
+
+pub(super) fn partition_inline_decls(
+    inline_decls: &[Declaration],
+) -> (Vec<&Declaration>, Vec<&Declaration>) {
+    let mut normal = Vec::new();
+    let mut important = Vec::new();
+    for decl in inline_decls {
+        if decl.important {
+            important.push(decl);
+        } else {
+            normal.push(decl);
+        }
+    }
+    (normal, important)
+}
+
+/// Properties that other declarations on the same element resolve against.
+pub(super) fn resolves_first(decl: &Declaration) -> bool {
+    matches!(
+        &*decl.property,
+        "font-size" | "font" | "direction" | "writing-mode" | "all"
+    )
+}
+
+pub(super) fn apply_container_filters(
+    style: &mut ComputedStyle,
+    ordered_decls: &[&Declaration],
+    props: Option<&CustomPropScope>,
+    container: &ContainerSize,
+) {
+    for &decl in ordered_decls {
+        if decl.property.as_ref() != "filter" && decl.property.as_ref() != "backdrop-filter" {
+            continue;
+        }
+        let resolved;
+        let value = if decl.has_var {
+            let Some(v) = resolve_var_references(&decl.value, props) else {
+                continue;
+            };
+            resolved = v;
+            resolved.as_str()
+        } else {
+            decl.value.as_ref()
+        };
+        let lower = value.to_ascii_lowercase();
+        if !(lower.contains("cqw")
+            || lower.contains("cqh")
+            || lower.contains("cqi")
+            || lower.contains("cqb")
+            || lower.contains("cqmin")
+            || lower.contains("cqmax"))
+        {
+            continue;
+        }
+        if let Some(filters) = super::background_props_effects::parse_filter_with_container(
+            value,
+            container.width,
+            container.height,
+        ) {
+            if decl.property.as_ref() == "filter" {
+                style.has_filter = !filters.is_empty();
+                style.filters = filters;
+            } else {
+                style.backdrop_filters = filters;
+            }
+        }
+    }
+}
+
+pub(super) fn apply_with_vars(
+    style: &mut ComputedStyle,
+    flags: &mut InheritedFlags,
+    origins: &CascadeOrigins<'_>,
+    decl: &Declaration,
+    props: Option<&CustomPropScope>,
+) {
+    let rtl = style.direction == Some(TextDirection::Rtl);
+    let wm = style.writing_mode;
+    if !decl.has_var {
+        apply_cascaded_declaration_with_origins(
+            style,
+            flags,
+            origins,
+            physical_name_for_mode(&decl.property, wm, rtl),
+            &decl.value,
+            &decl.normalized_value,
+        );
+        return;
+    }
+    let Some(value) = resolve_var_references(&decl.value, props) else {
+        return;
+    };
+    if shorthand_longhands(&decl.property).is_none() {
+        apply_cascaded_declaration(
+            style,
+            flags,
+            physical_name_for_mode(&decl.property, wm, rtl),
+            &value,
+        );
+        return;
+    }
+    let value = value.trim().to_ascii_lowercase();
+    for (name, value) in expand_shorthand(&decl.property, &value).unwrap_or_default() {
+        apply_cascaded_declaration(style, flags, physical_name_for_mode(name, wm, rtl), &value);
     }
 }
 

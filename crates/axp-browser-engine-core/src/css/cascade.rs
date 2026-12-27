@@ -6,13 +6,12 @@ use crate::dom::{NodeKind, NodeSlot, ShadowMode, SlabDom};
 
 use super::anim_eval::{FullCascadeGuard, apply_active_keyframes, apply_css_transitions};
 use super::at_rules::MediaEnv;
-use super::at_rules_ext::{ContainerSize, eval_container_query, scope_allows_element};
+use super::at_rules_ext::{ContainerSize, eval_container_query, matching_scope_roots};
 use super::cascade_decl::{
-    CascadeOrigins, apply_cascaded_declaration, apply_cascaded_declaration_with_origins,
-    apply_inherited_fallbacks, has_list_ancestor,
+    CascadeOrigins, apply_container_filters, apply_inherited_fallbacks, apply_with_vars,
+    has_list_ancestor, partition_inline_decls, resolves_first,
 };
 use super::custom_props::{CustomPropScope, collect_custom_props, resolve_var_references};
-use super::expand::{expand_shorthand, physical_name_for_mode, shorthand_longhands};
 use super::intern::ElementAtomCache;
 use super::intern_match::selector_matches_slot_indexed;
 use super::keyframes::{KeyframeMap, animation_elapsed_ms, collect_keyframes_for_dom};
@@ -27,7 +26,6 @@ use super::types::{
 use super::ua_defaults::ua_default_style;
 use super::units::LengthContext;
 use crate::layout::Viewport;
-use crate::text_shaping::TextDirection;
 
 pub(super) struct CascadeContext<'a> {
     pub(super) rules: &'a [StyleRule],
@@ -474,6 +472,9 @@ pub(super) fn resolve_element_style(
     for &decl in ordered_decls.iter().filter(|decl| !resolves_first(decl)) {
         apply_with_vars(&mut style, &mut flags, &origins, decl, effective_props);
     }
+    if let Some(container) = containers.first() {
+        apply_container_filters(&mut style, &ordered_decls, effective_props, container);
+    }
 
     apply_inherited_fallbacks(&mut style, flags, parent_style);
     style.after_ends_with_space =
@@ -571,7 +572,24 @@ fn collect_matching_rules(
         }
         if let Some(ref scope) = rule.scope {
             let uses_scope = selector_uses_scope(&rule.selector);
-            if !scope_allows_element(dom, slot_idx, scope, uses_scope) {
+            let roots = matching_scope_roots(dom, slot_idx, scope, uses_scope);
+            if roots.is_empty() {
+                continue;
+            }
+            if uses_scope {
+                let list = super::selector::SelectorList {
+                    selectors: vec![(*rule.selector).clone()],
+                };
+                if roots.into_iter().any(|root_slot| {
+                    super::selector_match::selector_list_matches_with_scope(
+                        dom,
+                        slot_idx,
+                        &list,
+                        Some(root_slot),
+                    )
+                }) {
+                    scratch.matched_rules.push(rule_idx);
+                }
                 continue;
             }
         }
@@ -666,27 +684,6 @@ fn resolve_after_ends_with_space(
     ends_with_space
 }
 
-fn partition_inline_decls(inline_decls: &[Declaration]) -> (Vec<&Declaration>, Vec<&Declaration>) {
-    let mut normal = Vec::new();
-    let mut important = Vec::new();
-    for decl in inline_decls {
-        if decl.important {
-            important.push(decl);
-        } else {
-            normal.push(decl);
-        }
-    }
-    (normal, important)
-}
-
-/// Properties that other declarations on the same element resolve against.
-fn resolves_first(decl: &Declaration) -> bool {
-    matches!(
-        &*decl.property,
-        "font-size" | "font" | "direction" | "writing-mode" | "all"
-    )
-}
-
 fn selector_uses_scope(sel: &super::selector::Selector) -> bool {
     sel.subject
         .pseudos
@@ -720,44 +717,6 @@ fn filter_reverted_rules<'a>(ordered: &[(usize, &'a Declaration)]) -> Vec<&'a De
             }
         })
         .collect()
-}
-
-fn apply_with_vars(
-    style: &mut ComputedStyle,
-    flags: &mut InheritedFlags,
-    origins: &CascadeOrigins<'_>,
-    decl: &Declaration,
-    props: Option<&CustomPropScope>,
-) {
-    let rtl = style.direction == Some(TextDirection::Rtl);
-    let wm = style.writing_mode;
-    if !decl.has_var {
-        apply_cascaded_declaration_with_origins(
-            style,
-            flags,
-            origins,
-            physical_name_for_mode(&decl.property, wm, rtl),
-            &decl.value,
-            &decl.normalized_value,
-        );
-        return;
-    }
-    let Some(value) = resolve_var_references(&decl.value, props) else {
-        return;
-    };
-    if shorthand_longhands(&decl.property).is_none() {
-        apply_cascaded_declaration(
-            style,
-            flags,
-            physical_name_for_mode(&decl.property, wm, rtl),
-            &value,
-        );
-        return;
-    }
-    let value = value.trim().to_ascii_lowercase();
-    for (name, value) in expand_shorthand(&decl.property, &value).unwrap_or_default() {
-        apply_cascaded_declaration(style, flags, physical_name_for_mode(name, wm, rtl), &value);
-    }
 }
 
 #[cfg(test)]

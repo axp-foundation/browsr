@@ -30,9 +30,26 @@ pub fn parse_clip_path(value: &str) -> Option<ClipPath> {
     }
 }
 
+const DEFAULT_CQ_W: f32 = 12.8;
+const DEFAULT_CQ_H: f32 = 7.2;
+
 /// Parse CSS `filter` function list.
 #[must_use]
 pub fn parse_filter(value: &str) -> Option<Vec<CssFilter>> {
+    parse_filter_with_cq(value, (DEFAULT_CQ_W, DEFAULT_CQ_H))
+}
+
+/// Parse CSS `filter` function list using an explicit query container size in CSS pixels.
+#[must_use]
+pub(super) fn parse_filter_with_container(
+    value: &str,
+    container_w: f32,
+    container_h: f32,
+) -> Option<Vec<CssFilter>> {
+    parse_filter_with_cq(value, (container_w / 100.0, container_h / 100.0))
+}
+
+fn parse_filter_with_cq(value: &str, cq: (f32, f32)) -> Option<Vec<CssFilter>> {
     let mut rest = value.trim();
     if rest.eq_ignore_ascii_case("none") {
         return Some(Vec::new());
@@ -50,7 +67,7 @@ pub fn parse_filter(value: &str) -> Option<Vec<CssFilter>> {
         }
         let name = raw_name.to_ascii_lowercase();
         let inner = rest.get(open + 1..close)?.trim();
-        out.push(parse_single_filter(&name, inner)?);
+        out.push(parse_single_filter(&name, inner, cq)?);
         rest = rest.get(close + 1..)?.trim_start();
     }
     rest.is_empty().then_some(out)
@@ -151,39 +168,53 @@ fn parse_clip_polygon(inner: &str) -> Option<ClipPath> {
     Some(ClipPath::Polygon { even_odd, points })
 }
 
-fn parse_single_filter(name: &str, inner: &str) -> Option<CssFilter> {
+fn has_math_fn(s: &str) -> bool {
+    let l = s.to_ascii_lowercase();
+    l.contains("calc(")
+        || l.contains("sign(")
+        || l.contains("abs(")
+        || l.contains("min(")
+        || l.contains("max(")
+        || l.contains("clamp(")
+}
+
+fn parse_single_filter(name: &str, inner: &str, cq: (f32, f32)) -> Option<CssFilter> {
     let ctx = LengthContext::default();
     match name {
         "blur" if inner.is_empty() => Some(CssFilter::Blur(0.0)),
         "blur" => match parse_length_percentage(inner, &ctx) {
             Some(Length::Px(px)) if px >= 0.0 => Some(CssFilter::Blur(px)),
-            _ => eval_filter_math(inner, 1.0, false)
-                .filter(|v| *v >= 0.0)
-                .map(CssFilter::Blur),
+            Some(Length::Px(_)) if has_math_fn(inner) => Some(CssFilter::Blur(0.0)),
+            _ => eval_filter_math_cq(inner, 1.0, false, cq)
+                .map(|v| CssFilter::Blur(v.max(0.0))),
         },
         "brightness" if inner.is_empty() => Some(CssFilter::Brightness(1.0)),
-        "brightness" => Some(CssFilter::Brightness(parse_non_neg_num_or_pct(inner)?)),
+        "brightness" => Some(CssFilter::Brightness(parse_non_neg_num_or_pct_cq(inner, cq)?)),
         "contrast" if inner.is_empty() => Some(CssFilter::Contrast(1.0)),
-        "contrast" => Some(CssFilter::Contrast(parse_non_neg_num_or_pct(inner)?)),
+        "contrast" => Some(CssFilter::Contrast(parse_non_neg_num_or_pct_cq(inner, cq)?)),
         "grayscale" if inner.is_empty() => Some(CssFilter::Grayscale(1.0)),
         "grayscale" => Some(CssFilter::Grayscale(
-            parse_non_neg_num_or_pct(inner)?.min(1.0),
+            parse_non_neg_num_or_pct_cq(inner, cq)?.min(1.0),
         )),
         "opacity" if inner.is_empty() => Some(CssFilter::Opacity(1.0)),
         "opacity" => Some(CssFilter::Opacity(
-            parse_non_neg_num_or_pct(inner)?.min(1.0),
+            parse_non_neg_num_or_pct_cq(inner, cq)?.min(1.0),
         )),
         "saturate" if inner.is_empty() => Some(CssFilter::Saturate(1.0)),
-        "saturate" => Some(CssFilter::Saturate(parse_non_neg_num_or_pct(inner)?)),
+        "saturate" => Some(CssFilter::Saturate(parse_non_neg_num_or_pct_cq(inner, cq)?)),
         "sepia" if inner.is_empty() => Some(CssFilter::Sepia(1.0)),
-        "sepia" => Some(CssFilter::Sepia(parse_non_neg_num_or_pct(inner)?.min(1.0))),
+        "sepia" => Some(CssFilter::Sepia(
+            parse_non_neg_num_or_pct_cq(inner, cq)?.min(1.0),
+        )),
         "invert" if inner.is_empty() => Some(CssFilter::Invert(1.0)),
-        "invert" => Some(CssFilter::Invert(parse_non_neg_num_or_pct(inner)?.min(1.0))),
+        "invert" => Some(CssFilter::Invert(
+            parse_non_neg_num_or_pct_cq(inner, cq)?.min(1.0),
+        )),
         "hue-rotate" if inner.is_empty() => Some(CssFilter::HueRotate(0.0)),
         "hue-rotate" => Some(CssFilter::HueRotate(
-            parse_angle_deg(inner).or_else(|| eval_filter_math(inner, 1.0, true))?,
+            parse_angle_deg(inner).or_else(|| eval_filter_math_cq(inner, 1.0, true, cq))?,
         )),
-        "drop-shadow" => parse_drop_shadow_filter(inner, &ctx),
+        "drop-shadow" => parse_drop_shadow_filter(inner, &ctx, cq),
         "url" => parse_filter_url(inner),
         _ => None,
     }
@@ -207,12 +238,20 @@ fn parse_filter_url(inner: &str) -> Option<CssFilter> {
     (!unquoted.is_empty()).then(|| CssFilter::Url(unquoted.to_owned()))
 }
 
-fn parse_non_neg_num_or_pct(tok: &str) -> Option<f32> {
-    let v = parse_num_or_pct(tok)?;
-    (v >= 0.0).then_some(v)
+fn parse_non_neg_num_or_pct_cq(tok: &str, cq: (f32, f32)) -> Option<f32> {
+    let v = parse_num_or_pct_cq(tok, cq)?;
+    if v < 0.0 {
+        has_math_fn(tok).then_some(0.0)
+    } else {
+        Some(v)
+    }
 }
 
-fn parse_drop_shadow_filter(inner: &str, ctx: &LengthContext) -> Option<CssFilter> {
+fn parse_drop_shadow_filter(
+    inner: &str,
+    ctx: &LengthContext,
+    cq: (f32, f32),
+) -> Option<CssFilter> {
     let mut lens = Vec::with_capacity(3);
     let mut color = None;
     let mut saw_color = false;
@@ -228,6 +267,8 @@ fn parse_drop_shadow_filter(inner: &str, ctx: &LengthContext) -> Option<CssFilte
             }
             saw_color = true;
             color = Some(c);
+        } else if let Some(px) = eval_filter_math_cq(tok, 1.0, false, cq) {
+            lens.push(px);
         } else if let Some(Length::Px(px)) = parse_length_percentage(tok, ctx) {
             lens.push(px);
         } else {
@@ -257,13 +298,13 @@ fn parse_drop_shadow_filter(inner: &str, ctx: &LengthContext) -> Option<CssFilte
     }
 }
 
-fn parse_num_or_pct(tok: &str) -> Option<f32> {
+fn parse_num_or_pct_cq(tok: &str, cq: (f32, f32)) -> Option<f32> {
     let trimmed = tok.trim();
     let v = if let Some(p) = trimmed.strip_suffix('%') {
         p.trim().parse::<f32>().ok()? / 100.0
     } else if let Some(n) = parse_number(trimmed) {
         n
-    } else if let Some(math) = eval_filter_math(trimmed, 0.01, false) {
+    } else if let Some(math) = eval_filter_math_cq(trimmed, 0.01, false, cq) {
         math
     } else {
         match parse_length_percentage(trimmed, &LengthContext::default())? {
@@ -275,11 +316,11 @@ fn parse_num_or_pct(tok: &str) -> Option<f32> {
     v.is_finite().then_some(v)
 }
 
-fn eval_filter_math(raw: &str, pct_scale: f32, is_angle: bool) -> Option<f32> {
+fn eval_filter_math_cq(raw: &str, pct_scale: f32, is_angle: bool, cq: (f32, f32)) -> Option<f32> {
     let t = raw.trim();
     let lower = t.to_ascii_lowercase();
     if let Some(inner) = strip_math_fn(t, &lower, "calc(") {
-        return eval_filter_expr(inner, pct_scale, is_angle);
+        return eval_filter_expr_cq(inner, pct_scale, is_angle, cq);
     }
     if lower.starts_with("sign(")
         || lower.starts_with("abs(")
@@ -287,7 +328,7 @@ fn eval_filter_math(raw: &str, pct_scale: f32, is_angle: bool) -> Option<f32> {
         || lower.starts_with("max(")
         || lower.starts_with("clamp(")
     {
-        return eval_filter_expr(t, pct_scale, is_angle);
+        return eval_filter_expr_cq(t, pct_scale, is_angle, cq);
     }
     None
 }
@@ -300,11 +341,11 @@ fn strip_math_fn<'a>(raw: &'a str, lower: &str, prefix: &str) -> Option<&'a str>
     }
 }
 
-fn eval_filter_expr(expr: &str, pct_scale: f32, is_angle: bool) -> Option<f32> {
+fn eval_filter_expr_cq(expr: &str, pct_scale: f32, is_angle: bool, cq: (f32, f32)) -> Option<f32> {
     let s = expr.trim();
     let lower = s.to_ascii_lowercase();
     if let Some(inner) = strip_math_fn(s, &lower, "sign(") {
-        let v = eval_filter_expr(inner, 1.0, false)?;
+        let v = eval_filter_expr_cq(inner, 1.0, false, cq)?;
         return Some(if v > 0.0 {
             1.0
         } else if v < 0.0 {
@@ -314,12 +355,12 @@ fn eval_filter_expr(expr: &str, pct_scale: f32, is_angle: bool) -> Option<f32> {
         });
     }
     if let Some(inner) = strip_math_fn(s, &lower, "abs(") {
-        return eval_filter_expr(inner, pct_scale, is_angle).map(f32::abs);
+        return eval_filter_expr_cq(inner, pct_scale, is_angle, cq).map(f32::abs);
     }
     if let Some(inner) = strip_math_fn(s, &lower, "min(") {
         return split_top_level_commas(inner)
             .into_iter()
-            .map(|p| eval_filter_expr(p, pct_scale, is_angle))
+            .map(|p| eval_filter_expr_cq(p, pct_scale, is_angle, cq))
             .collect::<Option<Vec<_>>>()?
             .into_iter()
             .reduce(f32::min);
@@ -327,7 +368,7 @@ fn eval_filter_expr(expr: &str, pct_scale: f32, is_angle: bool) -> Option<f32> {
     if let Some(inner) = strip_math_fn(s, &lower, "max(") {
         return split_top_level_commas(inner)
             .into_iter()
-            .map(|p| eval_filter_expr(p, pct_scale, is_angle))
+            .map(|p| eval_filter_expr_cq(p, pct_scale, is_angle, cq))
             .collect::<Option<Vec<_>>>()?
             .into_iter()
             .reduce(f32::max);
@@ -337,14 +378,14 @@ fn eval_filter_expr(expr: &str, pct_scale: f32, is_angle: bool) -> Option<f32> {
         if parts.len() != 3 {
             return None;
         }
-        let lo = eval_filter_expr(parts[0], pct_scale, is_angle)?;
-        let val = eval_filter_expr(parts[1], pct_scale, is_angle)?;
-        let hi = eval_filter_expr(parts[2], pct_scale, is_angle)?;
+        let lo = eval_filter_expr_cq(parts[0], pct_scale, is_angle, cq)?;
+        let val = eval_filter_expr_cq(parts[1], pct_scale, is_angle, cq)?;
+        let hi = eval_filter_expr_cq(parts[2], pct_scale, is_angle, cq)?;
         return Some(lo.max(val.min(hi)));
     }
     if let Some((i, op)) = find_filter_op(s, b"+-").or_else(|| find_filter_op(s, b"*/")) {
-        let l = eval_filter_expr(&s[..i], pct_scale, is_angle)?;
-        let r = eval_filter_expr(&s[i + 1..], pct_scale, is_angle)?;
+        let l = eval_filter_expr_cq(&s[..i], pct_scale, is_angle, cq)?;
+        let r = eval_filter_expr_cq(&s[i + 1..], pct_scale, is_angle, cq)?;
         let v = match op {
             b'+' => l + r,
             b'-' => l - r,
@@ -355,13 +396,13 @@ fn eval_filter_expr(expr: &str, pct_scale: f32, is_angle: bool) -> Option<f32> {
         return v.is_finite().then_some(v);
     }
     if let Some(inner) = s.strip_prefix('(').and_then(|x| x.strip_suffix(')')) {
-        return eval_filter_expr(inner, pct_scale, is_angle);
+        return eval_filter_expr_cq(inner, pct_scale, is_angle, cq);
     }
     if let Some(rest) = s.strip_prefix('-') {
-        return eval_filter_expr(rest, pct_scale, is_angle).map(|v| -v);
+        return eval_filter_expr_cq(rest, pct_scale, is_angle, cq).map(|v| -v);
     }
     if let Some(rest) = s.strip_prefix('+') {
-        return eval_filter_expr(rest, pct_scale, is_angle);
+        return eval_filter_expr_cq(rest, pct_scale, is_angle, cq);
     }
     if is_angle && let Some(deg) = parse_angle_deg(s) {
         return Some(deg);
@@ -374,6 +415,18 @@ fn eval_filter_expr(expr: &str, pct_scale: f32, is_angle: bool) -> Option<f32> {
     }
     if let Some(em) = lower.strip_suffix("em") {
         return em.trim().parse::<f32>().ok().map(|v| v * 16.0);
+    }
+    if let Some(v) = lower.strip_suffix("cqw").or_else(|| lower.strip_suffix("cqi")) {
+        return v.trim().parse::<f32>().ok().map(|n| n * cq.0);
+    }
+    if let Some(v) = lower.strip_suffix("cqh").or_else(|| lower.strip_suffix("cqb")) {
+        return v.trim().parse::<f32>().ok().map(|n| n * cq.1);
+    }
+    if let Some(v) = lower.strip_suffix("cqmin") {
+        return v.trim().parse::<f32>().ok().map(|n| n * cq.0.min(cq.1));
+    }
+    if let Some(v) = lower.strip_suffix("cqmax") {
+        return v.trim().parse::<f32>().ok().map(|n| n * cq.0.max(cq.1));
     }
     if let Some(pct) = lower.strip_suffix('%') {
         return pct.trim().parse::<f32>().ok().map(|v| v * pct_scale);

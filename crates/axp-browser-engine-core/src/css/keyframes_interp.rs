@@ -216,6 +216,9 @@ fn lerp_op(a: TransformOp, b: TransformOp, t: f32) -> Option<TransformOp> {
     let tf = f64::from(t);
     let ll = |x, y| interpolate_length(x, y, t);
     let lf = |x, y| lerp_f64(x, y, tf);
+    if let (Some(ra), Some(rb)) = (rotation_axis_angle(a), rotation_axis_angle(b)) {
+        return lerp_rotation_pair(a, b, ra, rb, tf);
+    }
     Some(match (a, b) {
         (O::Matrix(m1), O::Matrix(m2)) => O::Matrix(std::array::from_fn(|i| lf(m1[i], m2[i]))),
         (O::Matrix3d(m1), O::Matrix3d(m2)) => {
@@ -235,13 +238,6 @@ fn lerp_op(a: TransformOp, b: TransformOp, t: f32) -> Option<TransformOp> {
         (O::Scale3d(x1, y1, z1), O::Scale3d(x2, y2, z2)) => {
             O::Scale3d(lf(x1, x2), lf(y1, y2), lf(z1, z2))
         }
-        (O::Rotate(a1), O::Rotate(a2)) => O::Rotate(lf(a1, a2)),
-        (O::RotateX(a1), O::RotateX(a2)) => O::RotateX(lf(a1, a2)),
-        (O::RotateY(a1), O::RotateY(a2)) => O::RotateY(lf(a1, a2)),
-        (O::RotateZ(a1), O::RotateZ(a2)) => O::RotateZ(lf(a1, a2)),
-        (O::Rotate3d(x1, y1, z1, a1), O::Rotate3d(x2, y2, z2, a2)) => {
-            lerp_rotate3d((x1, y1, z1, a1), (x2, y2, z2, a2), tf)?
-        }
         (O::Skew(x1, y1), O::Skew(x2, y2)) => O::Skew(lf(x1, x2), lf(y1, y2)),
         (O::SkewX(x1), O::SkewX(x2)) => O::SkewX(lf(x1, x2)),
         (O::SkewY(y1), O::SkewY(y2)) => O::SkewY(lf(y1, y2)),
@@ -250,20 +246,58 @@ fn lerp_op(a: TransformOp, b: TransformOp, t: f32) -> Option<TransformOp> {
     })
 }
 
-fn lerp_rotate3d(a: (f64, f64, f64, f64), b: (f64, f64, f64, f64), tf: f64) -> Option<TransformOp> {
-    let (n1, n2) = (
-        (a.0 * a.0 + a.1 * a.1 + a.2 * a.2).sqrt(),
-        (b.0 * b.0 + b.1 * b.1 + b.2 * b.2).sqrt(),
-    );
-    if n1 <= 1e-12 && n2 <= 1e-12 {
-        return Some(TransformOp::Rotate3d(0.0, 0.0, 1.0, 0.0));
+pub(super) fn rotation_axis_angle(op: TransformOp) -> Option<(f64, f64, f64, f64)> {
+    match op {
+        TransformOp::Rotate(a) | TransformOp::RotateZ(a) => Some((0.0, 0.0, 1.0, a)),
+        TransformOp::RotateX(a) => Some((1.0, 0.0, 0.0, a)),
+        TransformOp::RotateY(a) => Some((0.0, 1.0, 0.0, a)),
+        TransformOp::Rotate3d(x, y, z, a) => Some((x, y, z, a)),
+        _ => None,
     }
-    let same = n1 > 1e-12
-        && n2 > 1e-12
-        && (a.0 / n1 - b.0 / n2).abs() <= 1e-6
+}
+
+pub(super) fn rotations_share_axis(a: (f64, f64, f64, f64), b: (f64, f64, f64, f64)) -> bool {
+    let n1 = (a.0 * a.0 + a.1 * a.1 + a.2 * a.2).sqrt();
+    let n2 = (b.0 * b.0 + b.1 * b.1 + b.2 * b.2).sqrt();
+    if a.3.abs() <= 1e-12 || b.3.abs() <= 1e-12 || n1 <= 1e-12 || n2 <= 1e-12 {
+        return true;
+    }
+    (a.0 / n1 - b.0 / n2).abs() <= 1e-6
         && (a.1 / n1 - b.1 / n2).abs() <= 1e-6
-        && (a.2 / n1 - b.2 / n2).abs() <= 1e-6;
-    same.then(|| TransformOp::Rotate3d(a.0 / n1, a.1 / n1, a.2 / n1, lerp_f64(a.3, b.3, tf)))
+        && (a.2 / n1 - b.2 / n2).abs() <= 1e-6
+}
+
+fn lerp_rotation_pair(
+    op_a: TransformOp,
+    op_b: TransformOp,
+    a: (f64, f64, f64, f64),
+    b: (f64, f64, f64, f64),
+    tf: f64,
+) -> Option<TransformOp> {
+    if !rotations_share_axis(a, b) {
+        return None;
+    }
+    let angle = lerp_f64(a.3, b.3, tf);
+    let template = if a.3.abs() <= 1e-12 && b.3.abs() > 1e-12 {
+        op_b
+    } else {
+        op_a
+    };
+    Some(match template {
+        TransformOp::Rotate(_) => TransformOp::Rotate(angle),
+        TransformOp::RotateX(_) => TransformOp::RotateX(angle),
+        TransformOp::RotateY(_) => TransformOp::RotateY(angle),
+        TransformOp::RotateZ(_) => TransformOp::RotateZ(angle),
+        TransformOp::Rotate3d(x, y, z, _) => {
+            let n = (x * x + y * y + z * z).sqrt();
+            if n <= 1e-12 {
+                TransformOp::Rotate3d(0.0, 0.0, 1.0, 0.0)
+            } else {
+                TransformOp::Rotate3d(x / n, y / n, z / n, angle)
+            }
+        }
+        _ => return None,
+    })
 }
 
 fn lerp_list<T: Clone>(
@@ -389,26 +423,38 @@ pub(super) fn parse_filter_unclamped(value: &str) -> Option<Vec<CssFilter>> {
                 t.parse::<f32>().ok().filter(|v| v.is_finite())
             }
         };
-        let item = match name.as_str() {
-            "blur" if !inner.is_empty() => inner
+        let fallback = || parse_filter(rest.get(..=close)?).and_then(|v| v.into_iter().next());
+        let item = if !inner.is_empty()
+            && let Some(ctor) = filter_amount_ctor(&name)
+        {
+            num_or_pct(inner).map(ctor).or_else(fallback)?
+        } else if name == "blur" && !inner.is_empty() {
+            inner
                 .strip_suffix("px")
                 .and_then(|s| s.trim().parse::<f32>().ok())
                 .filter(|v| v.is_finite())
                 .map(CssFilter::Blur)
-                .or_else(|| parse_filter(rest.get(..=close)?).and_then(|v| v.into_iter().next()))?,
-            "brightness" if !inner.is_empty() => CssFilter::Brightness(num_or_pct(inner)?),
-            "contrast" if !inner.is_empty() => CssFilter::Contrast(num_or_pct(inner)?),
-            "opacity" if !inner.is_empty() => CssFilter::Opacity(num_or_pct(inner)?),
-            "saturate" if !inner.is_empty() => CssFilter::Saturate(num_or_pct(inner)?),
-            "grayscale" if !inner.is_empty() => CssFilter::Grayscale(num_or_pct(inner)?),
-            "invert" if !inner.is_empty() => CssFilter::Invert(num_or_pct(inner)?),
-            "sepia" if !inner.is_empty() => CssFilter::Sepia(num_or_pct(inner)?),
-            _ => parse_filter(rest.get(..=close)?)?.into_iter().next()?,
+                .or_else(fallback)?
+        } else {
+            fallback()?
         };
         out.push(item);
         rest = rest.get(close + 1..)?.trim_start();
     }
     Some(out)
+}
+
+fn filter_amount_ctor(name: &str) -> Option<fn(f32) -> CssFilter> {
+    Some(match name {
+        "brightness" => CssFilter::Brightness,
+        "contrast" => CssFilter::Contrast,
+        "opacity" => CssFilter::Opacity,
+        "saturate" => CssFilter::Saturate,
+        "grayscale" => CssFilter::Grayscale,
+        "invert" => CssFilter::Invert,
+        "sepia" => CssFilter::Sepia,
+        _ => return None,
+    })
 }
 
 /// Interpolate two CSS `filter` lists, padding missing tail entries with identity filters.
@@ -685,7 +731,11 @@ pub fn interpolate_css_value(prop: &str, from: &str, to: &str, t: f32) -> String
         return if t < 0.0 { f } else { b }.to_owned();
     }
     let p = prop.trim().to_ascii_lowercase();
-    if (t == 0.0 || t == 1.0) && !matches!(p.as_str(), "box-shadow" | "filter" | "backdrop-filter")
+    if (t == 0.0 || t == 1.0)
+        && !matches!(
+            p.as_str(),
+            "box-shadow" | "filter" | "backdrop-filter" | "transform"
+        )
     {
         let raw = if t == 0.0 { f } else { b };
         return try_canonical_endpoint(&p, raw).unwrap_or_else(|| raw.to_owned());

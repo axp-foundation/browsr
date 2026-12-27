@@ -7,6 +7,7 @@ use super::color::parse_color_with_current;
 use super::keyframes_interp::{
     KeyframeComposite, interpolate_box_shadows, interpolate_color, interpolate_filters,
     interpolate_length, interpolate_number, interpolate_transform_ops, parse_filter_unclamped,
+    rotation_axis_angle, rotations_share_axis,
 };
 use super::transform_props::{
     TransformOp, TransformOrigin, compose_matrix3d, format_matrix, format_matrix3d,
@@ -24,6 +25,7 @@ pub(super) fn is_non_negative_prop(p: &str) -> bool {
         p,
         "font-size"
             | "font-stretch"
+            | "line-height"
             | "width"
             | "height"
             | "outline-width"
@@ -180,10 +182,14 @@ fn interp_mat4_pair(m0: [f64; 16], m1: [f64; 16], t: f64) -> String {
 fn ops_lists_compatible(a: &[TransformOp], b: &[TransformOp]) -> bool {
     let n = a.len().max(b.len());
     for i in 0..n {
-        if let (Some(x), Some(y)) = (a.get(i), b.get(i))
-            && std::mem::discriminant(x) != std::mem::discriminant(y)
-        {
-            return false;
+        if let (Some(&x), Some(&y)) = (a.get(i), b.get(i)) {
+            if let (Some(rx), Some(ry)) = (rotation_axis_angle(x), rotation_axis_angle(y)) {
+                if !rotations_share_axis(rx, ry) {
+                    return false;
+                }
+            } else if std::mem::discriminant(&x) != std::mem::discriminant(&y) {
+                return false;
+            }
         }
     }
     true

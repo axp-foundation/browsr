@@ -475,10 +475,61 @@ pub(super) fn capture_underlying_styles(
 }
 
 fn needs_keyword_resolution(val: &str) -> bool {
+    let lower = val.trim().to_ascii_lowercase();
     matches!(
-        val.trim().to_ascii_lowercase().as_str(),
+        lower.as_str(),
         "initial" | "inherit" | "unset" | "revert" | "revert-layer" | "currentcolor"
-    )
+    ) || lower.contains("currentcolor")
+}
+
+const FONT_LONGHANDS: &[&str] = &[
+    "font-style",
+    "font-weight",
+    "font-variant",
+    "font-stretch",
+    "font-size",
+    "line-height",
+    "font-family",
+];
+
+pub(super) fn expand_font_shorthand_keyframes(
+    vm: &mut Vm,
+    target_val: JsValue,
+    target: &ElementHandle,
+    keyframes: &mut [Keyframe],
+    props: &mut Vec<String>,
+) {
+    if !props.iter().any(|p| p == "font") {
+        return;
+    }
+    let mut saved: Vec<(&str, String)> = Vec::with_capacity(FONT_LONGHANDS.len() + 1);
+    saved.push(("font", read_inline_style(vm, target, "font")));
+    for &lh in FONT_LONGHANDS {
+        saved.push((lh, read_inline_style(vm, target, lh)));
+    }
+    for kf in keyframes.iter_mut() {
+        let Some(raw_font) = kf.styles.remove("font") else {
+            continue;
+        };
+        set_style_prop(vm, target, "font", &raw_font);
+        for &lh in FONT_LONGHANDS {
+            if !kf.styles.contains_key(lh)
+                && let Some(resolved) = read_computed_prop(vm, target_val, lh)
+                && !resolved.is_empty()
+            {
+                kf.styles.insert(lh.to_owned(), resolved);
+            }
+        }
+    }
+    for (prop, orig) in saved {
+        set_style_prop(vm, target, prop, &orig);
+    }
+    props.retain(|p| p != "font");
+    for &lh in FONT_LONGHANDS {
+        if !props.iter().any(|p| p == lh) {
+            props.push(lh.to_owned());
+        }
+    }
 }
 
 fn read_computed_prop(vm: &mut Vm, target_val: JsValue, prop: &str) -> Option<String> {

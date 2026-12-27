@@ -19,7 +19,8 @@ use crate::js::web_apis::{TimerEntry, push_host_timer};
 
 use super::animate_interp::{
     AnimationOptions, Keyframe, apply_styles, capture_underlying_styles, eval_styles_at,
-    parse_keyframes, parse_options, resolve_keyframe_keywords, restore_inline_styles,
+    expand_font_shorthand_keyframes, parse_keyframes, parse_options, resolve_keyframe_keywords,
+    restore_inline_styles,
 };
 
 const MAX_TIMER_DELAY_MS: f64 = 60_000.0;
@@ -633,8 +634,9 @@ fn attach_animation_event_target(vm: &mut Vm, anim: Handle) -> EcmaResult<()> {
 /// Implementation of `Element.prototype.animate(keyframes, options)`.
 pub(crate) fn element_animate(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
     let target = require_live_handle(vm, this)?;
-    let (mut keyframes, props) = parse_keyframes(vm, arg(args, 0));
+    let (mut keyframes, mut props) = parse_keyframes(vm, arg(args, 0));
     let opts = parse_options(vm, arg(args, 1));
+    expand_font_shorthand_keyframes(vm, this, &target, &mut keyframes, &mut props);
     let (original_inline, underlying) = capture_underlying_styles(vm, this, &target, &props);
     resolve_keyframe_keywords(vm, this, &target, &original_inline, &mut keyframes);
     let doc_id = target.doc_id;
