@@ -125,9 +125,22 @@ fn parse_hwb_lossless(inner: &str, font_size_px: f64) -> Option<ComputedColor> {
     ))
 }
 
+pub(super) fn has_top_level_comma(s: &str) -> bool {
+    let mut depth = 0usize;
+    for b in s.bytes() {
+        match b {
+            b'(' => depth += 1,
+            b')' => depth = depth.saturating_sub(1),
+            b',' if depth == 0 => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
 fn split_lossless_color_args(trimmed: &str) -> Option<([&str; 3], Option<&str>, bool)> {
     let (lhs, slash_alpha) = split_slash(trimmed);
-    let has_comma = lhs.contains(',');
+    let has_comma = has_top_level_comma(lhs);
     if has_comma {
         if slash_alpha.is_some() {
             return None;

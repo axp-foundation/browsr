@@ -338,6 +338,29 @@ pub(super) fn find_split_op(src: &str, ops: &[u8]) -> Option<(usize, u8)> {
     None
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CalcDim {
+    Number,
+    Length,
+    Angle,
+    Percent,
+}
+
+fn combine_add_dim(a: CalcDim, b: CalcDim, is_hue: bool) -> Option<CalcDim> {
+    if a == b {
+        return Some(a);
+    }
+    match (a, b) {
+        (CalcDim::Number, CalcDim::Percent) | (CalcDim::Percent, CalcDim::Number) => {
+            Some(CalcDim::Number)
+        }
+        (CalcDim::Number, CalcDim::Angle) | (CalcDim::Angle, CalcDim::Number) if is_hue => {
+            Some(CalcDim::Angle)
+        }
+        _ => None,
+    }
+}
+
 pub(super) fn eval_color_calc(
     expr: &str,
     scale: f64,
@@ -345,103 +368,180 @@ pub(super) fn eval_color_calc(
     is_hue: bool,
     vars: &[(&str, Option<f64>)],
 ) -> Option<f64> {
+    let (val, dim) = eval_color_calc_dim(expr, scale, font_size_px, is_hue, vars)?;
+    let ok = if is_hue {
+        matches!(dim, CalcDim::Angle | CalcDim::Number)
+    } else {
+        matches!(dim, CalcDim::Number | CalcDim::Percent)
+    };
+    ok.then_some(val)
+}
+
+fn eval_calc_clamp(
+    inner: &str,
+    scale: f64,
+    font_size_px: f64,
+    is_hue: bool,
+    vars: &[(&str, Option<f64>)],
+) -> Option<(f64, CalcDim)> {
+    let parts = super::values::split_top_level_commas(inner);
+    if parts.len() != 3 {
+        return None;
+    }
+    let opt = |p: &str| {
+        if p.trim().eq_ignore_ascii_case("none") {
+            Some(None)
+        } else {
+            eval_color_calc_dim(p, scale, font_size_px, is_hue, vars).map(Some)
+        }
+    };
+    let lo = opt(parts[0])?;
+    let (val, mut dim) = eval_color_calc_dim(parts[1], scale, font_size_px, is_hue, vars)?;
+    let hi = opt(parts[2])?;
+    let capped = match hi {
+        Some((h, hd)) => {
+            dim = combine_add_dim(dim, hd, is_hue)?;
+            val.min(h)
+        }
+        None => val,
+    };
+    let out = match lo {
+        Some((l, ld)) => {
+            dim = combine_add_dim(dim, ld, is_hue)?;
+            l.max(capped)
+        }
+        None => capped,
+    };
+    Some((out, dim))
+}
+
+fn eval_calc_variadic(
+    inner: &str,
+    scale: f64,
+    font_size_px: f64,
+    is_hue: bool,
+    vars: &[(&str, Option<f64>)],
+    fold: fn(f64, f64) -> f64,
+) -> Option<(f64, CalcDim)> {
+    let mut iter = super::values::split_top_level_commas(inner)
+        .into_iter()
+        .map(|p| eval_color_calc_dim(p, scale, font_size_px, is_hue, vars));
+    let (mut acc, mut dim) = iter.next()??;
+    for item in iter {
+        let (v, d) = item?;
+        dim = combine_add_dim(dim, d, is_hue)?;
+        acc = fold(acc, v);
+    }
+    Some((acc, dim))
+}
+
+fn eval_calc_atom(
+    s: &str,
+    scale: f64,
+    font_size_px: f64,
+    is_hue: bool,
+    vars: &[(&str, Option<f64>)],
+) -> Option<(f64, CalcDim)> {
+    if s.eq_ignore_ascii_case("nan") {
+        return Some((f64::NAN, CalcDim::Number));
+    }
+    if s.eq_ignore_ascii_case("infinity") {
+        return Some((f64::INFINITY, CalcDim::Number));
+    }
+    if s.eq_ignore_ascii_case("-infinity") {
+        return Some((f64::NEG_INFINITY, CalcDim::Number));
+    }
+    for &(name, val) in vars {
+        if s.eq_ignore_ascii_case(name) {
+            let dim = if is_hue && name.eq_ignore_ascii_case("h") {
+                CalcDim::Angle
+            } else {
+                CalcDim::Number
+            };
+            return Some((val.unwrap_or(0.0), dim));
+        }
+    }
+    if let Some(px) = s.strip_suffix("px") {
+        return px.trim().parse::<f64>().ok().map(|v| (v, CalcDim::Length));
+    }
+    if let Some(em) = s.strip_suffix("em") {
+        return em
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .map(|v| (v * font_size_px, CalcDim::Length));
+    }
+    if let Some(deg) = parse_angle_f64(s) {
+        return Some((deg, CalcDim::Angle));
+    }
+    if let Some(p) = s.strip_suffix('%') {
+        return p
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .map(|v| (v * (scale / 100.0), CalcDim::Percent));
+    }
+    s.parse::<f64>().ok().map(|v| (v, CalcDim::Number))
+}
+
+fn eval_color_calc_dim(
+    expr: &str,
+    scale: f64,
+    font_size_px: f64,
+    is_hue: bool,
+    vars: &[(&str, Option<f64>)],
+) -> Option<(f64, CalcDim)> {
     let s = expr.trim();
     if let Some(inner) = strip_fn(s, "calc(") {
-        return eval_color_calc(inner, scale, font_size_px, is_hue, vars);
+        return eval_color_calc_dim(inner, scale, font_size_px, is_hue, vars);
     }
     if let Some(inner) = strip_fn(s, "sign(") {
-        let v = eval_color_calc(inner, 1.0, font_size_px, false, vars)?;
-        return Some(if v > 0.0 {
+        let (v, _) = eval_color_calc_dim(inner, 1.0, font_size_px, false, vars)?;
+        let out = if v > 0.0 {
             1.0
         } else if v < 0.0 {
             -1.0
         } else {
             0.0
-        });
+        };
+        return Some((out, CalcDim::Number));
     }
     if let Some(inner) = strip_fn(s, "abs(") {
-        return eval_color_calc(inner, scale, font_size_px, is_hue, vars).map(f64::abs);
+        let (v, d) = eval_color_calc_dim(inner, scale, font_size_px, is_hue, vars)?;
+        return Some((v.abs(), d));
     }
     if let Some(inner) = strip_fn(s, "min(") {
-        return super::values::split_top_level_commas(inner)
-            .into_iter()
-            .map(|p| eval_color_calc(p, scale, font_size_px, is_hue, vars))
-            .collect::<Option<Vec<_>>>()?
-            .into_iter()
-            .reduce(f64::min);
+        return eval_calc_variadic(inner, scale, font_size_px, is_hue, vars, f64::min);
     }
     if let Some(inner) = strip_fn(s, "max(") {
-        return super::values::split_top_level_commas(inner)
-            .into_iter()
-            .map(|p| eval_color_calc(p, scale, font_size_px, is_hue, vars))
-            .collect::<Option<Vec<_>>>()?
-            .into_iter()
-            .reduce(f64::max);
+        return eval_calc_variadic(inner, scale, font_size_px, is_hue, vars, f64::max);
     }
     if let Some(inner) = strip_fn(s, "clamp(") {
-        let parts = super::values::split_top_level_commas(inner);
-        if parts.len() != 3 {
-            return None;
-        }
-        let opt = |p: &str| {
-            if p.trim().eq_ignore_ascii_case("none") {
-                Some(None)
-            } else {
-                eval_color_calc(p, scale, font_size_px, is_hue, vars).map(Some)
-            }
-        };
-        let lo = opt(parts[0])?;
-        let val = eval_color_calc(parts[1], scale, font_size_px, is_hue, vars)?;
-        let hi = opt(parts[2])?;
-        let capped = hi.map_or(val, |h| val.min(h));
-        return Some(lo.map_or(capped, |l| l.max(capped)));
+        return eval_calc_clamp(inner, scale, font_size_px, is_hue, vars);
     }
     if let Some((i, op)) = find_split_op(s, b"+-").or_else(|| find_split_op(s, b"*/")) {
-        let l = eval_color_calc(&s[..i], scale, font_size_px, is_hue, vars)?;
-        let r = eval_color_calc(&s[i + 1..], scale, font_size_px, is_hue, vars)?;
-        return Some(match op {
-            b'+' => l + r,
-            b'-' => l - r,
-            b'*' => l * r,
-            _ => l / r,
-        });
+        let (l, ld) = eval_color_calc_dim(&s[..i], scale, font_size_px, is_hue, vars)?;
+        let (r, rd) = eval_color_calc_dim(&s[i + 1..], scale, font_size_px, is_hue, vars)?;
+        return match op {
+            b'+' => combine_add_dim(ld, rd, is_hue).map(|d| (l + r, d)),
+            b'-' => combine_add_dim(ld, rd, is_hue).map(|d| (l - r, d)),
+            b'*' => match (ld, rd) {
+                (CalcDim::Number, d) | (d, CalcDim::Number) => Some((l * r, d)),
+                _ => None,
+            },
+            _ => (rd == CalcDim::Number).then_some((l / r, ld)),
+        };
     }
     if let Some(inner) = s.strip_prefix('(').and_then(|x| x.strip_suffix(')')) {
-        return eval_color_calc(inner, scale, font_size_px, is_hue, vars);
+        return eval_color_calc_dim(inner, scale, font_size_px, is_hue, vars);
     }
     if let Some(rest) = s.strip_prefix('-') {
-        return eval_color_calc(rest, scale, font_size_px, is_hue, vars).map(|v| -v);
+        return eval_color_calc_dim(rest, scale, font_size_px, is_hue, vars).map(|(v, d)| (-v, d));
     }
     if let Some(rest) = s.strip_prefix('+') {
-        return eval_color_calc(rest, scale, font_size_px, is_hue, vars);
+        return eval_color_calc_dim(rest, scale, font_size_px, is_hue, vars);
     }
-    if s.eq_ignore_ascii_case("nan") {
-        return Some(f64::NAN);
-    }
-    if s.eq_ignore_ascii_case("infinity") {
-        return Some(f64::INFINITY);
-    }
-    if s.eq_ignore_ascii_case("-infinity") {
-        return Some(f64::NEG_INFINITY);
-    }
-    for &(name, val) in vars {
-        if s.eq_ignore_ascii_case(name) {
-            return Some(val.unwrap_or(0.0));
-        }
-    }
-    if let Some(px) = s.strip_suffix("px") {
-        return px.trim().parse::<f64>().ok();
-    }
-    if let Some(em) = s.strip_suffix("em") {
-        return em.trim().parse::<f64>().ok().map(|v| v * font_size_px);
-    }
-    if is_hue && let Some(deg) = parse_angle_f64(s) {
-        return Some(deg);
-    }
-    if let Some(p) = s.strip_suffix('%') {
-        return p.trim().parse::<f64>().ok().map(|v| v * (scale / 100.0));
-    }
-    s.parse::<f64>().ok()
+    eval_calc_atom(s, scale, font_size_px, is_hue, vars)
 }
 
 #[cfg(test)]
@@ -641,6 +741,21 @@ mod tests {
         assert_eq!(
             fmt("rgb(from red clamp(none, r, r + 30) g b)"),
             "color(srgb 1 0 0)"
+        );
+    }
+
+    #[test]
+    fn invalid_color_math_dimensions_rejected() {
+        assert!(
+            parse_computed_color("rgb(sign(0% - 0px), 0, 0)", ColorParseContext::default())
+                .is_none()
+        );
+        assert!(
+            parse_computed_color(
+                "hsl(calc(0.56turn * -0.43turn), 47%, 4884.6%)",
+                ColorParseContext::default()
+            )
+            .is_none()
         );
     }
 }

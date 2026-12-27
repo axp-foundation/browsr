@@ -223,7 +223,7 @@ fn parse_srgb_f64(v: &str) -> Option<F64C> {
         return None;
     }
     let (lhs, a_tok) = split_slash(rest.strip_suffix(')')?.trim());
-    let has_comma = lhs.contains(',');
+    let has_comma = super::color_value_parse::has_top_level_comma(lhs);
     let parts = split_top(lhs, if has_comma { ',' } else { ' ' });
     let (ch, alpha_tok) = match parts.as_slice() {
         [a, b, c] if !(has_comma && a_tok.is_some()) => ([*a, *b, *c], a_tok),
