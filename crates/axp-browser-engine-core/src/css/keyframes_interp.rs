@@ -980,6 +980,10 @@ mod tests {
             ),
             "rgb(70, 70, 70) 7px 14px 21px 28px"
         );
+    }
+
+    #[test]
+    fn interpolates_transform_list_and_math_values() {
         assert_eq!(
             interpolate_css_value("transform", "perspective(400px)", "perspective(500px)", 0.0),
             "matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, -0.0025, 0, 0, 0, 1)"

@@ -446,10 +446,8 @@ fn eval_len_against(tok: &str, avail: f32, style: &ComputedStyle, env: &MediaEnv
         (n, style.font_size)
     } else if let Some(n) = t.strip_suffix("vw") {
         (n, env.viewport_width / 100.0)
-    } else if let Some(n) = t.strip_suffix("vh") {
-        (n, env.viewport_height / 100.0)
     } else {
-        return None;
+        (t.strip_suffix("vh")?, env.viewport_height / 100.0)
     };
     let v = num.trim().parse::<f32>().ok()?;
     v.is_finite().then_some((v * mult).max(0.0))

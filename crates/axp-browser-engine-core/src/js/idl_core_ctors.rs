@@ -26,10 +26,18 @@ const NON_CONSTRUCTABLE_CORE: &[&str] = &[
     "Navigator",
     "Screen",
     "StyleSheetList",
+    "MediaList",
     "CSSRule",
     "CSSGroupingRule",
     "CSSRuleList",
     "CSSStyleRule",
+    "CSSImportRule",
+    "CSSMediaRule",
+    "CSSFontFaceRule",
+    "CSSKeyframesRule",
+    "CSSKeyframeRule",
+    "CSSNamespaceRule",
+    "CSSSupportsRule",
     "MediaQueryList",
     "ResizeObserverEntry",
     "Selection",
@@ -40,6 +48,8 @@ const NON_CONSTRUCTABLE_CORE: &[&str] = &[
     "Crypto",
     "SubtleCrypto",
     "CanvasRenderingContext2D",
+    "XMLHttpRequestUpload",
+    "XPathResult",
 ];
 
 fn lookup_idl_spec(name: &str) -> Option<(&'static str, Option<&'static str>, u8, bool)> {
@@ -510,6 +520,7 @@ pub(crate) fn install_core_idl_constructors(vm: &mut Vm, window: Handle) -> Ecma
     for &name in NON_CONSTRUCTABLE_CORE {
         let _ = install_one_ctor(vm, window, name, illegal_ctor)?;
     }
+    crate::js::cssom_rule_types::install_css_rule_constants(vm, window)?;
     if let Some((ctor, _)) =
         install_one_ctor(vm, window, "DOMRectReadOnly", dom_rect_readonly_ctor)?
     {
@@ -526,10 +537,12 @@ pub(crate) fn install_core_idl_constructors(vm: &mut Vm, window: Handle) -> Ecma
             "IntersectionObserverEntry",
             intersection_observer_entry_ctor,
         ),
+        ("XPathEvaluator", crate::js::xpath::xpath_evaluator_ctor),
     ];
     for &(name, ctor_fn) in constructable {
         let _ = install_one_ctor(vm, window, name, ctor_fn)?;
     }
+    crate::js::xpath::install_xpath_globals(vm, window)?;
     wire_existing_singletons(vm, window);
     Ok(())
 }

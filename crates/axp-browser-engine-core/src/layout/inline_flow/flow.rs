@@ -353,7 +353,13 @@ impl FlatAtomic {
 pub(super) enum FlatPiece {
     Text(FlatText),
     Atomic(FlatAtomic),
-    Break { line_h: f32 },
+    Break {
+        line_h: f32,
+    },
+    /// Position marker for an inline element that has no visible content.
+    Anchor {
+        ancestors: Vec<u32>,
+    },
 }
 
 pub(super) fn text_props_for<'a>(
@@ -545,6 +551,7 @@ pub(super) fn flatten_children<'f>(
                     } else {
                         va
                     };
+                    let before_len = out.len();
                     ancestors.push(idx);
                     flatten_children(
                         ctx,
@@ -556,6 +563,11 @@ pub(super) fn flatten_children<'f>(
                         ancestors,
                         out,
                     );
+                    if out.len() == before_len {
+                        out.push(FlatPiece::Anchor {
+                            ancestors: ancestors.clone(),
+                        });
+                    }
                     let _ = ancestors.pop();
                 } else {
                     out.push(FlatPiece::Atomic(resolve_atomic(
@@ -579,6 +591,7 @@ pub(super) fn collapse_boundary_spaces(pieces: &mut Vec<FlatPiece>) {
         match piece {
             FlatPiece::Break { .. } => prev_space = true,
             FlatPiece::Atomic(_) => prev_space = false,
+            FlatPiece::Anchor { .. } => {}
             FlatPiece::Text(t) => {
                 if matches!(t.white_space, WhiteSpace::Normal | WhiteSpace::NoWrap) {
                     if prev_space && t.text.starts_with(' ') {
@@ -593,18 +606,30 @@ pub(super) fn collapse_boundary_spaces(pieces: &mut Vec<FlatPiece>) {
             }
         }
     }
-    while let Some(FlatPiece::Text(last)) = pieces.last_mut() {
-        if matches!(last.white_space, WhiteSpace::Normal | WhiteSpace::NoWrap) {
-            let trimmed = last.text.trim_end_matches(' ');
-            if trimmed.is_empty() {
-                let _ = pieces.pop();
-                continue;
+    for piece in pieces.iter_mut().rev() {
+        match piece {
+            FlatPiece::Anchor { .. } => {}
+            FlatPiece::Text(last)
+                if matches!(last.white_space, WhiteSpace::Normal | WhiteSpace::NoWrap) =>
+            {
+                let len = last.text.trim_end_matches(' ').len();
+                last.text.truncate(len);
+                if len > 0 {
+                    break;
+                }
             }
-            if trimmed.len() != last.text.len() {
-                last.text = trimmed.to_owned();
-            }
+            _ => break,
         }
-        break;
+    }
+    for piece in pieces.iter_mut() {
+        if let FlatPiece::Text(t) = piece
+            && t.text.is_empty()
+            && !t.ancestors.is_empty()
+        {
+            *piece = FlatPiece::Anchor {
+                ancestors: std::mem::take(&mut t.ancestors),
+            };
+        }
     }
     pieces.retain(|p| !matches!(p, FlatPiece::Text(t) if t.text.is_empty()));
 }
@@ -702,7 +727,7 @@ fn measure_min_content<'f>(
     let mut max_w = 0.0_f32;
     for piece in pieces {
         match piece {
-            FlatPiece::Break { .. } => {}
+            FlatPiece::Break { .. } | FlatPiece::Anchor { .. } => {}
             FlatPiece::Atomic(a) => max_w = max_w.max(a.outer_w()),
             FlatPiece::Text(t) => {
                 let style = styles.get(&t.slot_index).unwrap_or(&default_style);

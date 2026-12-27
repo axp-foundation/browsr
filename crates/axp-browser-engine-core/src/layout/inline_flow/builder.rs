@@ -41,6 +41,7 @@ enum PendingItem<'f> {
 struct LineBuilder<'f, 'c> {
     runs: Vec<InlineRun>,
     items: Vec<PendingItem<'f>>,
+    line_anchors: Vec<(f32, Vec<u32>)>,
     elem_bounds: Vec<(u32, Rect)>,
     elem_index: HashMap<u32, usize>,
     atomic_slots: Vec<u32>,
@@ -64,6 +65,7 @@ impl<'f, 'c> LineBuilder<'f, 'c> {
         let mut lb = Self {
             runs: Vec::new(),
             items: Vec::new(),
+            line_anchors: Vec::new(),
             elem_bounds: Vec::new(),
             elem_index: HashMap::new(),
             atomic_slots: Vec::new(),
@@ -187,10 +189,29 @@ impl<'f, 'c> LineBuilder<'f, 'c> {
                 }
             }
         }
+        self.record_anchors();
         self.max_line_w = self.max_line_w.max(self.line_left + self.cursor_x);
         self.line_y += h;
         self.cursor_x = 0.0;
         self.refresh_band(self.line_y, self.parent_metrics.line_height);
+    }
+
+    /// Give each empty inline element on this line a zero-size box at its flow position.
+    fn record_anchors(&mut self) {
+        for (x, ancestors) in self.line_anchors.drain(..) {
+            let at = Rect {
+                x,
+                y: self.line_y,
+                width: 0.0,
+                height: 0.0,
+            };
+            for anc in ancestors {
+                if !self.elem_index.contains_key(&anc) {
+                    self.elem_index.insert(anc, self.elem_bounds.len());
+                    self.elem_bounds.push((anc, at));
+                }
+            }
+        }
     }
 
     fn push_text(
@@ -288,6 +309,10 @@ fn record_elem_rect(
     if let Some(&i) = index.get(&slot)
         && let Some((_, ex)) = bounds.get_mut(i)
     {
+        if ex.width == 0.0 && ex.height == 0.0 {
+            *ex = r;
+            return;
+        }
         let (x0, y0) = (ex.x.min(r.x), ex.y.min(r.y));
         let (x1, y1) = (
             (ex.x + ex.width).max(r.x + r.width),
@@ -419,6 +444,10 @@ pub(super) fn layout_pieces<'f>(
         match piece {
             FlatPiece::Break { line_h } => lb.flush_line(*line_h),
             FlatPiece::Atomic(a) => lb.push_atomic(a),
+            FlatPiece::Anchor { ancestors } => {
+                let x = lb.line_left + lb.cursor_x;
+                lb.line_anchors.push((x, ancestors.clone()));
+            }
             FlatPiece::Text(t) => {
                 let style = styles.get(&t.slot_index).unwrap_or(&default_style);
                 let axes = VariableAxisConfig::from_css(t.font_weight, t.font_stretch)
@@ -440,6 +469,7 @@ pub(super) fn layout_pieces<'f>(
     if !lb.items.is_empty() {
         lb.flush_line(0.0);
     }
+    lb.record_anchors();
     SubInlineResult {
         layout: InlineGroupLayout {
             runs: lb.runs,
@@ -696,6 +726,95 @@ mod tests {
             "title link ({}) must fit inside title box ({}) without right-clipping",
             link_box.bounds.width,
             title_box.bounds.width
+        );
+    }
+
+    #[test]
+    fn empty_and_leading_space_inlines_match_following_span_offsets() {
+        let vp = Viewport::default();
+        let cases = [
+            (
+                "empty-offset",
+                r#"<div class="container">offset<br>offset<span id="target"></span><span id="ref">ref</span></div>"#,
+                true,
+            ),
+            (
+                "empty",
+                r#"<div class="container"><br><span id="target"></span><span id="ref">ref</span></div>"#,
+                false,
+            ),
+            (
+                "leading-space",
+                r#"<div class="container"><br><span id="target"> </span><span id="ref">ref</span></div>"#,
+                false,
+            ),
+        ];
+        for (name, body, expect_past_padding) in cases {
+            let html = format!(
+                r#"<!doctype html><html><head><style>
+                    .container {{ position: relative; width: 8em; height: 7em; padding: 1em; }}
+                </style></head><body>{body}</body></html>"#
+            );
+            let dom = parse_html_chunked(&html);
+            let styles = compute_styles(&dom);
+            let layout = compute_layout(&dom, &styles, vp);
+            let target = layout
+                .offset_metrics(find_slot_by_id(&dom, "target"))
+                .unwrap_or_else(|| panic!("{name}: target offset metrics missing"));
+            let ref_m = layout
+                .offset_metrics(find_slot_by_id(&dom, "ref"))
+                .unwrap_or_else(|| panic!("{name}: ref offset metrics missing"));
+            assert!(
+                (target.offset_left - ref_m.offset_left).abs() < 0.01,
+                "{name}: offsetLeft mismatch target={} ref={}",
+                target.offset_left,
+                ref_m.offset_left
+            );
+            assert!(
+                (target.offset_top - ref_m.offset_top).abs() < 0.01,
+                "{name}: offsetTop mismatch target={} ref={}",
+                target.offset_top,
+                ref_m.offset_top
+            );
+            if expect_past_padding {
+                assert!(
+                    target.offset_left > 16.0,
+                    "{name}: expected offsetLeft > 16.0, got {}",
+                    target.offset_left
+                );
+            } else {
+                assert!(
+                    (target.offset_left - 16.0).abs() < 0.01,
+                    "{name}: expected offsetLeft == 16.0, got {}",
+                    target.offset_left
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn element_from_point_hits_container_span_above_smaller_child_span() {
+        let html = r#"<!doctype html><html><body>
+            <div style="font-size: 40px">
+                <span id="target">XXX <span id="small" style="font-size:10px">small</span> YYY</span>
+            </div>
+        </body></html>"#;
+        let dom = parse_html_chunked(html);
+        let styles = compute_styles(&dom);
+        let layout = compute_layout(&dom, &styles, Viewport::default());
+
+        let target_slot = find_slot_by_id(&dom, "target");
+        let small_slot = find_slot_by_id(&dom, "small");
+        let rect = layout
+            .bounding_client_rect(small_slot, 0.0, 0.0)
+            .expect("small rect");
+        let x = rect.x + rect.width / 2.0;
+        let y = rect.y - 5.0;
+        assert_eq!(
+            layout.element_from_point(x, y),
+            Some(target_slot),
+            "expected container span above small span (small={rect:?}, target={:?})",
+            layout.bounding_client_rect(target_slot, 0.0, 0.0)
         );
     }
 

@@ -452,10 +452,8 @@ fn is_clip_length_only(tok: &str, ctx: &LengthContext, non_neg: bool) -> bool {
 fn validate_round_radii(tokens: &[&str], ctx: &LengthContext) -> bool {
     let mut slash = None;
     for (i, &t) in tokens.iter().enumerate() {
-        if t == "/" {
-            if slash.replace(i).is_some() {
-                return false;
-            }
+        if t == "/" && slash.replace(i).is_some() {
+            return false;
         }
     }
     let check_side = |side: &[&str]| {

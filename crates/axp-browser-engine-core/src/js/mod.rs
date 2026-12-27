@@ -14,10 +14,17 @@ mod class_list_proxy;
 mod cross_origin;
 mod crypto;
 mod css_api;
+mod cssom_at_rules;
 mod cssom_fonts;
+mod cssom_keyframes;
+mod cssom_media_list;
 mod cssom_owner_sheet;
+mod cssom_rule_style;
+mod cssom_rule_types;
 mod cssom_rules;
 mod cssom_rules_fmt;
+#[cfg(test)]
+mod cssom_rules_tests;
 mod cssom_sheet;
 mod data_url;
 mod doc_layout_cache;
@@ -124,6 +131,9 @@ mod webtransport;
 mod worker;
 mod xhr;
 mod xhr_pending;
+mod xhr_response;
+mod xhr_upload;
+mod xpath;
 
 pub(crate) use actor::{JsRealmActor, TurnState};
 pub(crate) use autoplay::monotonic_now_ms;

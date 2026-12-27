@@ -769,13 +769,11 @@ pub(super) fn check_pseudo_elem_transition(
     next: ParsedPseudoElem,
 ) -> bool {
     use ParsedPseudoElem as P;
-    match (prev, next) {
-        (None, _) | (Some(P::Before | P::After), P::Marker) => true,
-        (
-            Some(P::Part),
-            P::Highlight | P::Before | P::After | P::Marker | P::Placeholder | P::FileSelectorButton,
-        ) => true,
-        _ => false,
+    match prev {
+        None => true,
+        Some(P::Before | P::After) => next == P::Marker,
+        Some(P::Part) => !matches!(next, P::Part | P::Other),
+        Some(_) => false,
     }
 }
 

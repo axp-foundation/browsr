@@ -14,9 +14,13 @@ use crate::js::ecmar_rt::{
     install_host_data_object, js_bool, js_null, js_num, js_str, js_undef,
 };
 use crate::js::element::unwrap_proxy_target;
-use crate::js::idl_core_ctors::{alloc_dom_list, core_iface_proto, set_instance_proto};
+use crate::js::idl_core_ctors::core_iface_proto;
 
+use super::cssom_keyframes::build_live_keyframes_rule;
 use super::cssom_owner_sheet::sync_owner_style_element;
+use super::cssom_rule_types::{
+    FONT_FACE_RULE, STYLE_RULE, at_rule_keyword, attach_rule_common, build_sheet_rule,
+};
 pub(super) use super::cssom_rules_fmt::build_css_rule_list_proxy;
 use super::cssom_rules_fmt::{
     css_text_for_rule, decl_entries, extract_selector_text, format_rule_css_text, get_decl,
@@ -234,7 +238,7 @@ fn write_prop_val(d: SheetRefData, decls: &str, name: &str, value: &str) -> Opti
     set_decl(decls, name, value)
 }
 
-fn style_decl_proxy(vm: &mut Vm, d: SheetRefData) -> EcmaResult<Handle> {
+pub(super) fn style_decl_proxy(vm: &mut Vm, d: SheetRefData) -> EcmaResult<Handle> {
     let proto = dom_interface_protos(vm)
         .and_then(|p| p.css_style_declaration_proto)
         .or_else(|| vm.object_proto());
@@ -595,9 +599,12 @@ fn build_nested_rule_obj(
     let obj = install_host_data_object(vm, proto, d)?;
     let sel = extract_selector_text(css);
     let is_style = !sel.is_empty() && !sel.starts_with('@');
-    if !is_style {
-        set_instance_proto(vm, obj, "CSSRule");
-    }
+    let (iface, rule_type) = if is_style {
+        ("CSSStyleRule", STYLE_RULE)
+    } else {
+        ("CSSRule", 0.0)
+    };
+    attach_rule_common(vm, obj, iface, rule_type, Some(sheet), parent_rule)?;
     define_accessor(
         vm,
         obj,
@@ -610,11 +617,6 @@ fn build_nested_rule_obj(
         })),
         None,
     )?;
-    if let Some(parent) = parent_rule {
-        define_readonly_prop(vm, obj, "parentRule", JsValue::from_handle(parent))?;
-    } else {
-        define_readonly_prop(vm, obj, "parentRule", js_null())?;
-    }
     if is_style {
         define_accessor(
             vm,
@@ -650,59 +652,22 @@ fn build_nested_rule_obj(
     Ok(obj)
 }
 
-fn build_keyframes_rule_obj(
-    vm: &mut Vm,
-    sheet: Handle,
-    ri: usize,
-    css: &str,
-    name: &str,
-    body: &str,
-) -> EcmaResult<Handle> {
-    let obj = alloc_object(vm)?;
-    let css_v = js_str(vm, css)?;
-    define_readonly_prop(vm, obj, "cssText", css_v)?;
-    let iface = if core_iface_proto(vm, "CSSKeyframesRule").is_some() {
-        "CSSKeyframesRule"
-    } else {
-        "CSSRule"
-    };
-    set_instance_proto(vm, obj, iface);
-    let name_v = js_str(vm, name)?;
-    define_readonly_prop(vm, obj, "name", name_v)?;
-    let mut items = Vec::new();
-    for (ki, kf_css) in split_top_level_rules(body).iter().enumerate() {
-        let kf = alloc_object(vm)?;
-        set_instance_proto(vm, kf, "CSSRule");
-        let (key_v, kf_css_v) = (
-            js_str(vm, extract_selector_text(kf_css))?,
-            js_str(vm, kf_css)?,
-        );
-        let d = SheetRefData {
-            sheet,
-            rule_idx: Some(ri),
-            kf_idx: Some(ki),
-            nested_idx: None,
-            is_font_face: false,
-        };
-        let st = style_decl_proxy(vm, d)?;
-        define_readonly_prop(vm, kf, "keyText", key_v)?;
-        define_readonly_prop(vm, kf, "cssText", kf_css_v)?;
-        define_readonly_prop(vm, kf, "style", JsValue::from_handle(st))?;
-        items.push(JsValue::from_handle(kf));
-    }
-    let list = alloc_dom_list(vm, items, "CSSRuleList")?;
-    define_readonly_prop(vm, obj, "cssRules", JsValue::from_handle(list))?;
-    Ok(obj)
-}
-
 pub(super) fn build_css_rule_obj(
     vm: &mut Vm,
     sheet: Handle,
     ri: usize,
     css: &str,
 ) -> EcmaResult<Handle> {
-    if let Some((name, body)) = parse_keyframes_rule(css) {
-        return build_keyframes_rule_obj(vm, sheet, ri, css, &name, body);
+    if parse_keyframes_rule(css).is_some() {
+        return build_live_keyframes_rule(vm, sheet, ri);
+    }
+    if css.trim_start().starts_with('@')
+        && matches!(
+            at_rule_keyword(css.trim()).as_str(),
+            "media" | "supports" | "import" | "namespace" | "page"
+        )
+    {
+        return build_sheet_rule(vm, sheet, ri, css);
     }
     let sel = extract_selector_text(css);
     let sel_lower = sel.to_ascii_lowercase();
@@ -731,7 +696,14 @@ pub(super) fn build_css_rule_obj(
     };
     let proto = core_iface_proto(vm, iface).or_else(|| vm.object_proto());
     let obj = install_host_data_object(vm, proto, d)?;
-    define_readonly_prop(vm, obj, "parentRule", js_null())?;
+    let rule_type = if is_style {
+        STYLE_RULE
+    } else if is_font_face {
+        FONT_FACE_RULE
+    } else {
+        0.0
+    };
+    attach_rule_common(vm, obj, iface, rule_type, Some(sheet), None)?;
     define_accessor(
         vm,
         obj,

@@ -23,7 +23,7 @@ use super::cssom_owner_sheet::{
 };
 use super::cssom_rules::build_css_rule_list_proxy;
 
-const MAX_CSS_RULES: usize = 4_096;
+pub(super) const MAX_CSS_RULES: usize = 4_096;
 const MAX_ADOPTED_SHEETS: usize = 64;
 
 /// Host data attached to each `CSSStyleSheet` JS object.
@@ -33,6 +33,7 @@ pub(super) struct CssStyleSheetData {
     disabled: bool,
     pub(super) owner: Option<ElementHandle>,
     css_rules_proxy: Option<Handle>,
+    media: Option<Handle>,
 }
 
 impl HostData for CssStyleSheetData {
@@ -43,7 +44,7 @@ impl HostData for CssStyleSheetData {
         self
     }
     fn trace(&self, visitor: &mut dyn FnMut(JsValue)) {
-        if let Some(h) = self.css_rules_proxy {
+        for h in [self.css_rules_proxy, self.media].into_iter().flatten() {
             visitor(JsValue::from_handle(h));
         }
     }
@@ -179,6 +180,7 @@ pub(super) fn build_css_stylesheet(
             disabled: false,
             owner,
             css_rules_proxy: None,
+            media: None,
         },
     )?;
     define_method(vm, obj, "replaceSync", Box::new(sheet_replace_sync))?;
@@ -189,6 +191,7 @@ pub(super) fn build_css_stylesheet(
     define_method(vm, obj, "addRule", Box::new(sheet_add_rule))?;
     define_accessor(vm, obj, "cssRules", Some(Box::new(sheet_get_rules)), None)?;
     define_accessor(vm, obj, "rules", Some(Box::new(sheet_get_rules)), None)?;
+    define_accessor(vm, obj, "media", Some(Box::new(sheet_get_media)), None)?;
     define_accessor(
         vm,
         obj,
@@ -319,6 +322,17 @@ fn sheet_delete_rule(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult
         sync_owner_style_element(vm, owner, &css)?;
     }
     Ok(js_undef())
+}
+
+fn sheet_get_media(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
+    if let Some(existing) = get_this_data::<CssStyleSheetData>(vm, this).and_then(|d| d.media) {
+        return Ok(JsValue::from_handle(existing));
+    }
+    let media_h = super::cssom_media_list::build_media_list(vm, "")?;
+    if let Some(data) = get_this_data_mut::<CssStyleSheetData>(vm, this) {
+        data.media = Some(media_h);
+    }
+    Ok(JsValue::from_handle(media_h))
 }
 
 fn sheet_get_rules(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {

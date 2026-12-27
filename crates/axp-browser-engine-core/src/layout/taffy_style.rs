@@ -182,6 +182,7 @@ pub(super) fn is_sensitive_slot(slot: &NodeSlot) -> bool {
             .is_some_and(|t| t.eq_ignore_ascii_case("password"))
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn translate_style(
     slot: &NodeSlot,
     style: &ComputedStyle,
