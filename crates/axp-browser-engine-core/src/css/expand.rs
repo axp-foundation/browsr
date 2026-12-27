@@ -2,6 +2,7 @@
 
 use super::flex_grid::split_top_level_whitespace;
 use super::values::split_top_level_commas;
+use super::writing_bidi::WritingMode;
 
 /// Values shared by every CSS property.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -87,38 +88,308 @@ fn is_webkit_alias(name: &str) -> bool {
         )
 }
 
+/// Physical side (`top`, `right`, `bottom`, `left`) mapped from a flow-relative axis/end.
+#[derive(Clone, Copy)]
+enum PhysicalSide {
+    Top,
+    Right,
+    Bottom,
+    Left,
+}
+
+impl PhysicalSide {
+    const fn opposite(self) -> Self {
+        match self {
+            Self::Top => Self::Bottom,
+            Self::Bottom => Self::Top,
+            Self::Left => Self::Right,
+            Self::Right => Self::Left,
+        }
+    }
+}
+
+/// Resolve `(block_start, block_end, inline_start, inline_end)` for `writing_mode` and `rtl`.
+fn logical_sides(
+    writing_mode: WritingMode,
+    rtl: bool,
+) -> (PhysicalSide, PhysicalSide, PhysicalSide, PhysicalSide) {
+    let vertical = writing_mode.is_vertical();
+    let block_rev = writing_mode.is_block_rtl();
+    let inline_rev = writing_mode.is_inline_reversed() ^ rtl;
+    let block_start = if vertical {
+        if block_rev {
+            PhysicalSide::Right
+        } else {
+            PhysicalSide::Left
+        }
+    } else {
+        PhysicalSide::Top
+    };
+    let inline_start = if vertical {
+        if inline_rev {
+            PhysicalSide::Bottom
+        } else {
+            PhysicalSide::Top
+        }
+    } else if inline_rev {
+        PhysicalSide::Right
+    } else {
+        PhysicalSide::Left
+    };
+    (
+        block_start,
+        block_start.opposite(),
+        inline_start,
+        inline_start.opposite(),
+    )
+}
+
+fn corner_radius_name(block: PhysicalSide, inline: PhysicalSide) -> &'static str {
+    let (v, h) = match block {
+        PhysicalSide::Top | PhysicalSide::Bottom => (block, inline),
+        PhysicalSide::Left | PhysicalSide::Right => (inline, block),
+    };
+    match (v, h) {
+        (PhysicalSide::Top, PhysicalSide::Left) => "border-top-left-radius",
+        (PhysicalSide::Top, PhysicalSide::Right) => "border-top-right-radius",
+        (PhysicalSide::Bottom, PhysicalSide::Left) => "border-bottom-left-radius",
+        _ => "border-bottom-right-radius",
+    }
+}
+
+fn pick_side(
+    side: PhysicalSide,
+    top: &'static str,
+    right: &'static str,
+    bottom: &'static str,
+    left: &'static str,
+) -> &'static str {
+    match side {
+        PhysicalSide::Top => top,
+        PhysicalSide::Right => right,
+        PhysicalSide::Bottom => bottom,
+        PhysicalSide::Left => left,
+    }
+}
+
 /// Map a flow-relative longhand to its physical name in horizontal writing mode.
 pub(super) fn physical_name(property: &str, rtl: bool) -> &str {
-    let inline = |ltr: &'static str, rtl_name: &'static str| if rtl { rtl_name } else { ltr };
+    physical_name_for_mode(property, WritingMode::HorizontalTb, rtl)
+}
+
+/// Map a flow-relative longhand to its physical name for `writing_mode` and `rtl`.
+pub(super) fn physical_name_for_mode(
+    property: &str,
+    writing_mode: WritingMode,
+    rtl: bool,
+) -> &str {
+    let vertical = writing_mode.is_vertical();
+    let (bs, be, is, ie) = logical_sides(writing_mode, rtl);
     match property {
-        "inline-size" => "width",
-        "block-size" => "height",
-        "min-inline-size" => "min-width",
-        "min-block-size" => "min-height",
-        "max-inline-size" => "max-width",
-        "max-block-size" => "max-height",
-        "inset-block-start" => "top",
-        "inset-block-end" => "bottom",
-        "inset-inline-start" => inline("left", "right"),
-        "inset-inline-end" => inline("right", "left"),
-        "margin-block-start" => "margin-top",
-        "margin-block-end" => "margin-bottom",
-        "margin-inline-start" => inline("margin-left", "margin-right"),
-        "margin-inline-end" => inline("margin-right", "margin-left"),
-        "padding-block-start" => "padding-top",
-        "padding-block-end" => "padding-bottom",
-        "padding-inline-start" => inline("padding-left", "padding-right"),
-        "padding-inline-end" => inline("padding-right", "padding-left"),
-        "border-start-start-radius" => inline("border-top-left-radius", "border-top-right-radius"),
-        "border-start-end-radius" => inline("border-top-right-radius", "border-top-left-radius"),
-        "border-end-start-radius" => {
-            inline("border-bottom-left-radius", "border-bottom-right-radius")
+        "inline-size" => {
+            if vertical {
+                "height"
+            } else {
+                "width"
+            }
         }
-        "border-end-end-radius" => {
-            inline("border-bottom-right-radius", "border-bottom-left-radius")
+        "block-size" => {
+            if vertical {
+                "width"
+            } else {
+                "height"
+            }
         }
-        "overflow-inline" => "overflow-x",
-        "overflow-block" => "overflow-y",
+        "min-inline-size" => {
+            if vertical {
+                "min-height"
+            } else {
+                "min-width"
+            }
+        }
+        "min-block-size" => {
+            if vertical {
+                "min-width"
+            } else {
+                "min-height"
+            }
+        }
+        "max-inline-size" => {
+            if vertical {
+                "max-height"
+            } else {
+                "max-width"
+            }
+        }
+        "max-block-size" => {
+            if vertical {
+                "max-width"
+            } else {
+                "max-height"
+            }
+        }
+        "inset-block-start" => pick_side(bs, "top", "right", "bottom", "left"),
+        "inset-block-end" => pick_side(be, "top", "right", "bottom", "left"),
+        "inset-inline-start" => pick_side(is, "top", "right", "bottom", "left"),
+        "inset-inline-end" => pick_side(ie, "top", "right", "bottom", "left"),
+        "margin-block-start" => pick_side(
+            bs,
+            "margin-top",
+            "margin-right",
+            "margin-bottom",
+            "margin-left",
+        ),
+        "margin-block-end" => pick_side(
+            be,
+            "margin-top",
+            "margin-right",
+            "margin-bottom",
+            "margin-left",
+        ),
+        "margin-inline-start" => pick_side(
+            is,
+            "margin-top",
+            "margin-right",
+            "margin-bottom",
+            "margin-left",
+        ),
+        "margin-inline-end" => pick_side(
+            ie,
+            "margin-top",
+            "margin-right",
+            "margin-bottom",
+            "margin-left",
+        ),
+        "padding-block-start" => pick_side(
+            bs,
+            "padding-top",
+            "padding-right",
+            "padding-bottom",
+            "padding-left",
+        ),
+        "padding-block-end" => pick_side(
+            be,
+            "padding-top",
+            "padding-right",
+            "padding-bottom",
+            "padding-left",
+        ),
+        "padding-inline-start" => pick_side(
+            is,
+            "padding-top",
+            "padding-right",
+            "padding-bottom",
+            "padding-left",
+        ),
+        "padding-inline-end" => pick_side(
+            ie,
+            "padding-top",
+            "padding-right",
+            "padding-bottom",
+            "padding-left",
+        ),
+        "border-block-start-width" => pick_side(
+            bs,
+            "border-top-width",
+            "border-right-width",
+            "border-bottom-width",
+            "border-left-width",
+        ),
+        "border-block-end-width" => pick_side(
+            be,
+            "border-top-width",
+            "border-right-width",
+            "border-bottom-width",
+            "border-left-width",
+        ),
+        "border-inline-start-width" => pick_side(
+            is,
+            "border-top-width",
+            "border-right-width",
+            "border-bottom-width",
+            "border-left-width",
+        ),
+        "border-inline-end-width" => pick_side(
+            ie,
+            "border-top-width",
+            "border-right-width",
+            "border-bottom-width",
+            "border-left-width",
+        ),
+        "border-block-start-style" => pick_side(
+            bs,
+            "border-top-style",
+            "border-right-style",
+            "border-bottom-style",
+            "border-left-style",
+        ),
+        "border-block-end-style" => pick_side(
+            be,
+            "border-top-style",
+            "border-right-style",
+            "border-bottom-style",
+            "border-left-style",
+        ),
+        "border-inline-start-style" => pick_side(
+            is,
+            "border-top-style",
+            "border-right-style",
+            "border-bottom-style",
+            "border-left-style",
+        ),
+        "border-inline-end-style" => pick_side(
+            ie,
+            "border-top-style",
+            "border-right-style",
+            "border-bottom-style",
+            "border-left-style",
+        ),
+        "border-block-start-color" => pick_side(
+            bs,
+            "border-top-color",
+            "border-right-color",
+            "border-bottom-color",
+            "border-left-color",
+        ),
+        "border-block-end-color" => pick_side(
+            be,
+            "border-top-color",
+            "border-right-color",
+            "border-bottom-color",
+            "border-left-color",
+        ),
+        "border-inline-start-color" => pick_side(
+            is,
+            "border-top-color",
+            "border-right-color",
+            "border-bottom-color",
+            "border-left-color",
+        ),
+        "border-inline-end-color" => pick_side(
+            ie,
+            "border-top-color",
+            "border-right-color",
+            "border-bottom-color",
+            "border-left-color",
+        ),
+        "border-start-start-radius" => corner_radius_name(bs, is),
+        "border-start-end-radius" => corner_radius_name(bs, ie),
+        "border-end-start-radius" => corner_radius_name(be, is),
+        "border-end-end-radius" => corner_radius_name(be, ie),
+        "overflow-inline" => {
+            if vertical {
+                "overflow-y"
+            } else {
+                "overflow-x"
+            }
+        }
+        "overflow-block" => {
+            if vertical {
+                "overflow-x"
+            } else {
+                "overflow-y"
+            }
+        }
         _ => property,
     }
 }
@@ -140,6 +411,12 @@ pub(super) fn shorthand_longhands(property: &str) -> Option<&'static [&'static s
         ],
         "padding-block" => &["padding-block-start", "padding-block-end"],
         "padding-inline" => &["padding-inline-start", "padding-inline-end"],
+        "border-block-width" => &["border-block-start-width", "border-block-end-width"],
+        "border-inline-width" => &["border-inline-start-width", "border-inline-end-width"],
+        "border-block-style" => &["border-block-start-style", "border-block-end-style"],
+        "border-inline-style" => &["border-inline-start-style", "border-inline-end-style"],
+        "border-block-color" => &["border-block-start-color", "border-block-end-color"],
+        "border-inline-color" => &["border-inline-start-color", "border-inline-end-color"],
         "overflow" => &["overflow-x", "overflow-y"],
         "gap" => &["row-gap", "column-gap"],
         "flex-flow" => &["flex-direction", "flex-wrap"],
@@ -350,12 +627,57 @@ mod tests {
     }
 
     #[test]
-    fn names_map_through_prefixes_and_direction() {
+    fn names_map_through_prefixes_writing_mode_and_direction() {
         assert_eq!(canonical_name("-webkit-align-items"), "align-items");
         assert_eq!(canonical_name("-webkit-box-align"), "-webkit-box-align");
         assert_eq!(canonical_name("grid-gap"), "gap");
-        assert_eq!(physical_name("padding-inline-start", false), "padding-left");
-        assert_eq!(physical_name("padding-inline-start", true), "padding-right");
-        assert_eq!(physical_name("inline-size", true), "width");
+        assert_eq!(
+            physical_name_for_mode("padding-inline-start", WritingMode::HorizontalTb, false),
+            "padding-left"
+        );
+        assert_eq!(
+            physical_name_for_mode("padding-inline-start", WritingMode::HorizontalTb, true),
+            "padding-right"
+        );
+        assert_eq!(
+            physical_name_for_mode("inline-size", WritingMode::HorizontalTb, true),
+            "width"
+        );
+        assert_eq!(
+            physical_name_for_mode("margin-block-start", WritingMode::VerticalRl, false),
+            "margin-right"
+        );
+        assert_eq!(
+            physical_name_for_mode("margin-inline-start", WritingMode::VerticalRl, true),
+            "margin-bottom"
+        );
+        assert_eq!(
+            physical_name_for_mode("border-block-end-color", WritingMode::VerticalLr, false),
+            "border-right-color"
+        );
+        assert_eq!(
+            physical_name_for_mode("border-inline-start-width", WritingMode::SidewaysLr, false),
+            "border-bottom-width"
+        );
+        assert_eq!(
+            physical_name_for_mode("border-inline-start-width", WritingMode::SidewaysLr, true),
+            "border-top-width"
+        );
+        assert_eq!(
+            physical_name_for_mode("inline-size", WritingMode::VerticalRl, false),
+            "height"
+        );
+        assert_eq!(
+            physical_name_for_mode("block-size", WritingMode::VerticalRl, false),
+            "width"
+        );
+        assert_eq!(
+            physical_name_for_mode(
+                "border-start-start-radius",
+                WritingMode::VerticalRl,
+                false
+            ),
+            "border-top-right-radius"
+        );
     }
 }

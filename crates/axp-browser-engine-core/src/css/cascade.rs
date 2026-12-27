@@ -12,7 +12,7 @@ use super::cascade_decl::{
     apply_inherited_fallbacks, has_list_ancestor,
 };
 use super::custom_props::{CustomPropScope, collect_custom_props, resolve_var_references};
-use super::expand::{expand_shorthand, physical_name, shorthand_longhands};
+use super::expand::{expand_shorthand, physical_name_for_mode, shorthand_longhands};
 use super::intern::ElementAtomCache;
 use super::intern_match::selector_matches_slot_indexed;
 use super::keyframes::{KeyframeMap, animation_elapsed_ms, collect_keyframes_for_dom};
@@ -489,6 +489,12 @@ pub(super) fn resolve_element_style(
     }
     flags.lengths.font_size = style.font_size;
     flags.lengths.root_font_size = style.root_font_size;
+    if !flags.direction_set {
+        style.direction = parent_style.direction;
+    }
+    if !flags.writing_mode_set {
+        style.writing_mode = parent_style.writing_mode;
+    }
     for &decl in ordered_decls.iter().filter(|decl| !resolves_first(decl)) {
         apply_with_vars(&mut style, &mut flags, &origins, decl, effective_props);
     }
@@ -667,7 +673,10 @@ fn partition_inline_decls(inline_decls: &[Declaration]) -> (Vec<&Declaration>, V
 
 /// Properties that other declarations on the same element resolve against.
 fn resolves_first(decl: &Declaration) -> bool {
-    matches!(&*decl.property, "font-size" | "font" | "direction" | "all")
+    matches!(
+        &*decl.property,
+        "font-size" | "font" | "direction" | "writing-mode" | "all"
+    )
 }
 
 fn selector_uses_scope(sel: &super::selector::Selector) -> bool {
@@ -713,12 +722,13 @@ fn apply_with_vars(
     props: Option<&CustomPropScope>,
 ) {
     let rtl = style.direction == Some(TextDirection::Rtl);
+    let wm = style.writing_mode;
     if !decl.has_var {
         apply_cascaded_declaration_with_origins(
             style,
             flags,
             origins,
-            physical_name(&decl.property, rtl),
+            physical_name_for_mode(&decl.property, wm, rtl),
             &decl.value,
             &decl.normalized_value,
         );
@@ -728,12 +738,17 @@ fn apply_with_vars(
         return;
     };
     if shorthand_longhands(&decl.property).is_none() {
-        apply_cascaded_declaration(style, flags, physical_name(&decl.property, rtl), &value);
+        apply_cascaded_declaration(
+            style,
+            flags,
+            physical_name_for_mode(&decl.property, wm, rtl),
+            &value,
+        );
         return;
     }
     let value = value.trim().to_ascii_lowercase();
     for (name, value) in expand_shorthand(&decl.property, &value).unwrap_or_default() {
-        apply_cascaded_declaration(style, flags, physical_name(name, rtl), &value);
+        apply_cascaded_declaration(style, flags, physical_name_for_mode(name, wm, rtl), &value);
     }
 }
 

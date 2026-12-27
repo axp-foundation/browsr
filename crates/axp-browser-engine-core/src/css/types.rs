@@ -34,6 +34,8 @@ pub use super::types_values::*;
 pub struct ComputedStyle {
     /// Box generation type.
     pub display: Display,
+    /// Canonical CSS Display 3 computed keyword string when specified via Display 3 syntax.
+    pub display_computed: Option<Box<str>>,
     /// Inherited visibility state.
     pub visibility: Visibility,
     /// Opacity multiplier clamped to `0.0..=1.0`.
@@ -314,6 +316,7 @@ impl Default for ComputedStyle {
     fn default() -> Self {
         Self {
             display: Display::Block,
+            display_computed: None,
             visibility: Visibility::Visible,
             opacity: 1.0,
             position: Position::Static,

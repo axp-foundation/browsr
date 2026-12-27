@@ -15,6 +15,7 @@ enum TokKind {
     Url,
     Cdc,
     OpenParen,
+    DelimAt,
     DelimHash,
     DelimMinus,
     DelimDot,
@@ -152,7 +153,7 @@ fn scan_one_token(s: &str, start: usize) -> (TokKind, usize) {
         return if end > start + 1 {
             (TokKind::AtKeyword, end)
         } else {
-            (TokKind::Other, start + 1)
+            (TokKind::DelimAt, start + 1)
         };
     }
     if c == b'#' {
@@ -250,6 +251,7 @@ fn needs_separator_comment(left: TokKind, right: TokKind) -> bool {
     match left {
         K::Ident => is_ident_like || matches!(right, K::Cdc | K::OpenParen),
         K::AtKeyword | K::Hash | K::Dimension => is_ident_like || right == K::Cdc,
+        K::DelimAt => matches!(right, K::Ident | K::Function | K::Url | K::DelimMinus),
         K::DelimHash | K::DelimMinus => is_ident_like,
         K::Number => matches!(
             right,
@@ -336,6 +338,10 @@ mod tests {
         assert_eq!(join(".", "123"), "./**/123");
         assert_eq!(join("+", "123em"), "+/**/123em");
         assert_eq!(join("/", "*"), "/**/*");
+        assert_eq!(join("@", "bar"), "@/**/bar");
+        assert_eq!(join("@", "bar()"), "@/**/bar()");
+        assert_eq!(join("@", "url(bar)"), "@/**/url(bar)");
+        assert_eq!(join("@", "-"), "@/**/-");
     }
 
     #[test]

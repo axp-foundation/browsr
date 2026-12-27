@@ -105,7 +105,12 @@ fn lookup_box_style_prop(
     };
     push(
         "display",
-        crate::css::blockify_display_str(raw_display, s.position, s.float).to_owned(),
+        crate::css::blockify_display_str(
+            s.display_computed.as_deref().unwrap_or(raw_display),
+            s.position,
+            s.float,
+        )
+        .to_owned(),
     );
     push(
         "visibility",

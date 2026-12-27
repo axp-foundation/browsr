@@ -379,6 +379,19 @@ pub(super) fn collect_custom_props<'a>(
     }
 
     let mut delta = own?;
+    if delta
+        .values()
+        .any(|v| v.as_deref().is_some_and(contains_var_call))
+    {
+        let raw_scope = CustomPropScope::new(parent_props.cloned(), delta.clone());
+        for val in delta.values_mut() {
+            if let Some(raw) = val.as_deref()
+                && contains_var_call(raw)
+            {
+                *val = resolve_var_references(raw, Some(&raw_scope)).map(Arc::from);
+            }
+        }
+    }
     delta.retain(|k, v| parent_scope.and_then(|p| p.get(k)) != v.as_deref());
     if delta.is_empty() {
         return None;

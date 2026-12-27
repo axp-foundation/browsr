@@ -24,6 +24,7 @@ pub(super) fn hash_computed_style(s: &ComputedStyle) -> u64 {
 
 fn hash_box_fields<H: Hasher>(s: &ComputedStyle, h: &mut H) {
     s.display.hash(h);
+    s.display_computed.hash(h);
     s.visibility.hash(h);
     s.opacity.to_bits().hash(h);
     s.position.hash(h);
@@ -309,6 +310,7 @@ pub(crate) fn style_eq_bits(a: &ComputedStyle, b: &ComputedStyle) -> bool {
 
 fn box_fields_eq(a: &ComputedStyle, b: &ComputedStyle) -> bool {
     a.display == b.display
+        && a.display_computed == b.display_computed
         && a.visibility == b.visibility
         && a.opacity.to_bits() == b.opacity.to_bits()
         && a.position == b.position

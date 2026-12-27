@@ -150,6 +150,43 @@ fn record_computed_color(
     }
 }
 
+fn display_enum_from_canonical(norm: &str) -> super::types::Display {
+    use super::types::Display;
+    match norm {
+        "none" => Display::None,
+        "contents" => Display::Contents,
+        "flow-root" | "flow-root list-item" => Display::FlowRoot,
+        "flex" | "inline-flex" | "run-in flex" => Display::Flex,
+        "grid" | "inline-grid" | "run-in grid" => Display::Grid,
+        "table-row" => Display::TableRow,
+        "table-cell" => Display::TableCell,
+        "table"
+        | "inline-table"
+        | "run-in table"
+        | "table-row-group"
+        | "table-header-group"
+        | "table-footer-group"
+        | "table-column-group"
+        | "table-column"
+        | "table-caption" => Display::Table,
+        "inline"
+        | "inline-block"
+        | "inline list-item"
+        | "inline flow-root list-item"
+        | "run-in"
+        | "run-in flow-root"
+        | "run-in list-item"
+        | "run-in flow-root list-item"
+        | "ruby"
+        | "ruby-base"
+        | "ruby-text"
+        | "ruby-base-container"
+        | "ruby-text-container"
+        | "run-in ruby" => Display::Inline,
+        _ => Display::Block,
+    }
+}
+
 pub(super) fn apply_cascaded_declaration_normalized(
     style: &mut ComputedStyle,
     flags: &mut InheritedFlags,
@@ -159,6 +196,12 @@ pub(super) fn apply_cascaded_declaration_normalized(
 ) {
     record_computed_color(style, flags, property, normalized_value);
     match property {
+        "display" => {
+            if let Some(norm) = super::display_parse::normalize_display_value(normalized_value) {
+                style.display = display_enum_from_canonical(norm);
+                style.display_computed = Some(norm.into());
+            }
+        }
         "font-size" => {
             if let Some(px) = parse_font_size(normalized_value, &flags.lengths) {
                 style.font_size = px;
@@ -205,6 +248,12 @@ pub(super) fn apply_cascaded_declaration(
     value: &str,
 ) {
     match property {
+        "display" => {
+            if let Some(norm) = super::display_parse::normalize_display_value(value) {
+                style.display = display_enum_from_canonical(norm);
+                style.display_computed = Some(norm.into());
+            }
+        }
         "font-size" => {
             if let Some(px) = parse_font_size(value, &flags.lengths) {
                 style.font_size = px;
