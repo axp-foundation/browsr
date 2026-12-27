@@ -75,6 +75,7 @@ mod form_proxy;
 mod frame_promise_tests;
 pub(crate) mod gc_roots;
 mod history;
+mod hit_test_3d;
 pub(crate) mod http_cache;
 mod idl_core_ctors;
 mod idl_ctor_apply;

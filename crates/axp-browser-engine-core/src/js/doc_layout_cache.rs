@@ -117,6 +117,16 @@ pub(crate) fn compute_doc_layout<R>(
     doc_id: Option<u32>,
     f: impl FnOnce(&SlabDom, &LayoutTree) -> R,
 ) -> EcmaResult<R> {
+    compute_doc_layout_and_styles(vm, doc_id, |dom, tree, _| f(dom, tree))
+}
+
+/// Compute or reuse the cached [`LayoutTree`] and [`StyleMap`] for `doc_id`,
+/// calling `f` with the document DOM, fresh layout tree, and computed styles.
+pub(crate) fn compute_doc_layout_and_styles<R>(
+    vm: &mut Vm,
+    doc_id: Option<u32>,
+    f: impl FnOnce(&SlabDom, &LayoutTree, &StyleMap) -> R,
+) -> EcmaResult<R> {
     let env = current_media_env(vm);
     let adopted = active_adopted_css_for_doc(vm, doc_id);
     let font_faces = get_vm_data::<ActiveFontFaces>(vm).map(|f| (f.epoch, Arc::clone(&f.registry)));
@@ -133,7 +143,7 @@ pub(crate) fn compute_doc_layout<R>(
         if let Some(ref entry) = prev
             && entry.key == key
         {
-            let out = f(&state.dom, &entry.layout);
+            let out = f(&state.dom, &entry.layout, &entry.styles);
             return prev.map(|e| (e, out));
         }
         let vp = Viewport {
@@ -169,7 +179,7 @@ pub(crate) fn compute_doc_layout<R>(
             Some((_, registry)) => compute_layout_with_fonts(&state.dom, &styles, vp, registry),
             None => compute_layout(&state.dom, &styles, vp),
         });
-        let out = f(&state.dom, &layout);
+        let out = f(&state.dom, &layout, &styles);
         Some((
             DocLayoutEntry {
                 key,

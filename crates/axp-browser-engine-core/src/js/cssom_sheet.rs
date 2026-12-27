@@ -664,9 +664,11 @@ fn doc_element_from_point(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaR
         vm.to_number(arg(args, 0)) as f32,
         vm.to_number(arg(args, 1)) as f32,
     );
-    let hit = compute_doc_layout(vm, doc_id, |dom, tree| {
-        slot_to_el_handle(dom, tree.element_from_point(x, y)?, doc_id)
-    })?;
+    let hit =
+        super::doc_layout_cache::compute_doc_layout_and_styles(vm, doc_id, |dom, tree, styles| {
+            let slot = super::hit_test_3d::element_from_point_3d(dom, tree, styles, x, y)?;
+            slot_to_el_handle(dom, slot, doc_id)
+        })?;
     opt_handle_to_js(vm, hit)
 }
 
@@ -676,12 +678,13 @@ fn doc_elements_from_point(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> Ecma
         vm.to_number(arg(args, 0)) as f32,
         vm.to_number(arg(args, 1)) as f32,
     );
-    let hits = compute_doc_layout(vm, doc_id, |dom, tree| {
-        tree.elements_from_point(x, y)
-            .into_iter()
-            .filter_map(|slot| slot_to_el_handle(dom, slot, doc_id))
-            .collect::<Vec<_>>()
-    })?;
+    let hits =
+        super::doc_layout_cache::compute_doc_layout_and_styles(vm, doc_id, |dom, tree, styles| {
+            super::hit_test_3d::elements_from_point_3d(dom, tree, styles, x, y)
+                .into_iter()
+                .filter_map(|slot| slot_to_el_handle(dom, slot, doc_id))
+                .collect::<Vec<_>>()
+        })?;
     let mut vals = Vec::with_capacity(hits.len());
     for h in hits {
         vals.push(JsValue::from_handle(make_element_object(h, vm)?));
