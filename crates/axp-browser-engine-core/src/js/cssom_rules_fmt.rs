@@ -5,7 +5,7 @@ use crate::css::{
     parse_selector_list_strict, validate_property_value,
 };
 
-use super::cssom_sheet::split_top_level_rules;
+use super::cssom_sheet::{normalize_escaped_eof, split_top_level_rules, step_css_quote};
 
 /// Validate and canonically serialize `:nth-child(...)` / `:nth-of-type(...)` /
 /// `:nth-last-child(...)` / `:nth-last-of-type(...)` `An+B` expressions in a selector.
@@ -146,7 +146,7 @@ pub(super) fn get_decl(decls: &str, name: &str) -> String {
     decl_entries(decls)
         .rev()
         .find(|(k, _)| key_eq(k, key))
-        .map_or_else(String::new, |(_, v)| v.to_owned())
+        .map_or_else(String::new, |(_, v)| normalize_escaped_eof(v).into_owned())
 }
 
 pub(super) fn set_decl(decls: &str, name: &str, value: &str) -> Option<String> {
@@ -325,9 +325,11 @@ pub(super) fn format_nested_item_ctx(
 
 pub(super) fn strip_nested_blocks(input: &str) -> String {
     let mut out = String::new();
-    let mut depth = 0usize;
-    let mut seg_start = 0usize;
+    let (mut depth, mut seg_start, mut quote, mut escaped) = (0usize, 0usize, None, false);
     for (idx, ch) in input.char_indices() {
+        if step_css_quote(&mut quote, &mut escaped, ch) {
+            continue;
+        }
         match ch {
             '{' => {
                 if depth == 0 {
@@ -835,5 +837,25 @@ mod tests {
             format_nested_item_ctx("color:hover {}", true, false),
             "& color:hover { }"
         );
+    }
+
+    #[test]
+    fn strip_nested_blocks_skips_braces_in_quoted_strings() {
+        assert_eq!(
+            strip_nested_blocks(r#"content: "}"; background-color: red;"#),
+            r#"content: "}"; background-color: red;"#
+        );
+        assert_eq!(
+            strip_nested_blocks(r#"content: "{"; span { color: blue; } color: green;"#),
+            r#"content: "{"; color: green;"#
+        );
+    }
+
+    #[test]
+    fn get_decl_normalizes_escaped_eof() {
+        assert_eq!(get_decl(r"--foo:foo\", "--foo"), "foo\u{FFFD}");
+        assert_eq!(get_decl(r"--foo:1foo\", "--foo"), "1foo\u{FFFD}");
+        assert_eq!(get_decl(r"--foo:url(foo\", "--foo"), "url(foo\u{FFFD})");
+        assert_eq!(get_decl(r#"--foo:"foo\"#, "--foo"), r#""foo""#);
     }
 }

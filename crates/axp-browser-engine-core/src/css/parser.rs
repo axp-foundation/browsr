@@ -326,16 +326,17 @@ pub(super) fn parse_declaration_list_pooled(
         }
         let raw_val = parser.slice_from(val_start);
         let (cleaned, important) = strip_important(trim_css_ws(raw_val.trim_end_matches(';')));
+        let cleaned = normalize_escaped_eof(cleaned);
         if !cleaned.is_empty() {
-            let has_var = super::custom_props::contains_var_call(cleaned);
-            let value = intern_arc_str(pool, cleaned);
+            let has_var = super::custom_props::contains_var_call(&cleaned);
+            let value = intern_arc_str(pool, &cleaned);
             let normalized_value = if has_var || property.starts_with("--") {
                 intern_arc_str(pool, "")
             } else if cleaned.contains("env(") || cleaned.contains("ENV(") {
-                let resolved = resolve_env_references(cleaned, SafeAreaInsets::default());
+                let resolved = resolve_env_references(&cleaned, SafeAreaInsets::default());
                 intern_arc_str(pool, &trim_css_ws(&resolved).to_ascii_lowercase())
             } else if cleaned.bytes().any(|b| b.is_ascii_uppercase()) {
-                intern_arc_str(pool, &trim_css_ws(cleaned).to_ascii_lowercase())
+                intern_arc_str(pool, &trim_css_ws(&cleaned).to_ascii_lowercase())
             } else {
                 Arc::clone(&value)
             };
@@ -370,6 +371,48 @@ pub(super) fn parse_declaration_list_pooled(
         }
     }
     decls
+}
+
+fn normalize_escaped_eof(val: &str) -> Cow<'_, str> {
+    if !val.ends_with('\\') || val.bytes().rev().take_while(|&b| b == b'\\').count() % 2 == 0 {
+        return Cow::Borrowed(val);
+    }
+    let (mut quote, mut escaped, mut in_url) = (None::<char>, false, false);
+    let bytes = val.as_bytes();
+    for (i, ch) in val.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if let Some(q) = quote {
+            if ch == '\\' {
+                escaped = true;
+            } else if ch == q {
+                quote = None;
+            }
+            continue;
+        }
+        match ch {
+            '\\' => escaped = true,
+            '"' | '\'' => quote = Some(ch),
+            ')' => in_url = false,
+            'u' | 'U'
+                if bytes
+                    .get(i..i + 4)
+                    .is_some_and(|s| s.eq_ignore_ascii_case(b"url("))
+                    && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric()) =>
+            {
+                in_url = true;
+            }
+            _ => {}
+        }
+    }
+    let stem = &val[..val.len() - 1];
+    Cow::Owned(match quote {
+        Some(q) => format!("{stem}{q}"),
+        None if in_url => format!("{stem}\u{FFFD})"),
+        None => format!("{stem}\u{FFFD}"),
+    })
 }
 
 fn is_css_ws(ch: char) -> bool {
@@ -710,5 +753,20 @@ mod tests {
         assert_eq!(valid[0].value.as_ref(), "12px");
         assert_eq!(valid[1].property.as_ref(), "column-gap");
         assert_eq!(valid[1].value.as_ref(), "10%");
+    }
+
+    #[test]
+    fn escaped_eof_in_declaration_value_matches_css_syntax_3() {
+        for (input, expected) in [
+            (r"--foo:foo\", "foo\u{FFFD}"),
+            (r"--foo:1foo\", "1foo\u{FFFD}"),
+            (r"--foo:url(foo\", "url(foo\u{FFFD})"),
+            (r#"--foo:"foo\"#, r#""foo""#),
+            (r"--foo:foo\\", r"foo\\"),
+        ] {
+            let decls = parse_declaration_list(input);
+            assert_eq!(decls.len(), 1, "{input}");
+            assert_eq!(decls[0].value.as_ref(), expected, "{input}");
+        }
     }
 }

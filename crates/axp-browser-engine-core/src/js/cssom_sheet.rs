@@ -157,12 +157,10 @@ pub(super) fn ensure_adopted_gc_root(vm: &mut Vm) -> EcmaResult<Handle> {
     let holder = vm.heap.alloc_object(None)?;
     vm.set_host_data(holder, Box::new(AdoptedSheetsGcRoot::default()))?;
     pin_internal_gc_root(vm, holder);
-    set_vm_data(
-        vm,
-        AdoptedSheetsState {
-            gc_root: Some(holder),
-        },
-    );
+    let state = AdoptedSheetsState {
+        gc_root: Some(holder),
+    };
+    set_vm_data(vm, state);
     Ok(holder)
 }
 
@@ -182,11 +180,8 @@ pub(super) fn build_css_stylesheet(
         proto,
         CssStyleSheetData {
             rules,
-            rule_objects: Vec::new(),
-            disabled: false,
             owner,
-            css_rules_proxy: None,
-            media: None,
+            ..Default::default()
         },
     )?;
     define_method(vm, obj, "replaceSync", Box::new(sheet_replace_sync))?;
@@ -215,6 +210,56 @@ pub(super) fn build_css_stylesheet(
     Ok(obj)
 }
 
+pub(super) fn step_css_quote(quote: &mut Option<char>, escaped: &mut bool, ch: char) -> bool {
+    if std::mem::replace(escaped, false) {
+        return true;
+    }
+    if let Some(q) = *quote {
+        *escaped = ch == '\\';
+        if ch == q {
+            *quote = None;
+        }
+        return true;
+    }
+    if ch == '\\' {
+        *escaped = true;
+    } else if matches!(ch, '"' | '\'') {
+        *quote = Some(ch);
+        return true;
+    }
+    false
+}
+
+/// Normalize CSS Syntax 3 escaped-EOF tokens (`\` at end of value).
+pub(super) fn normalize_escaped_eof(val: &str) -> std::borrow::Cow<'_, str> {
+    if !val.ends_with('\\') || val.bytes().rev().take_while(|&b| b == b'\\').count() % 2 == 0 {
+        return std::borrow::Cow::Borrowed(val);
+    }
+    let (mut quote, mut escaped, mut in_url) = (None, false, false);
+    let b = val.as_bytes();
+    for (i, ch) in val.char_indices() {
+        let q = quote.is_some();
+        if step_css_quote(&mut quote, &mut escaped, ch) || q {
+            continue;
+        }
+        if ch == ')' {
+            in_url = false;
+        } else if (ch == 'u' || ch == 'U')
+            && b.get(i..i + 4)
+                .is_some_and(|s| s.eq_ignore_ascii_case(b"url("))
+            && (i == 0 || !b[i - 1].is_ascii_alphanumeric())
+        {
+            in_url = true;
+        }
+    }
+    let stem = &val[..val.len() - 1];
+    std::borrow::Cow::Owned(match quote {
+        Some(q) => format!("{stem}{q}"),
+        None if in_url => format!("{stem}\u{FFFD})"),
+        None => format!("{stem}\u{FFFD}"),
+    })
+}
+
 pub(super) fn split_top_level_rules(css: &str) -> Vec<String> {
     let mut rules = Vec::new();
     let mut push = |raw: &str| {
@@ -223,8 +268,11 @@ pub(super) fn split_top_level_rules(css: &str) -> Vec<String> {
             rules.push(s.to_owned());
         }
     };
-    let (mut start, mut depth) = (0usize, 0usize);
+    let (mut start, mut depth, mut quote, mut escaped) = (0usize, 0usize, None, false);
     for (idx, ch) in css.char_indices() {
+        if step_css_quote(&mut quote, &mut escaped, ch) {
+            continue;
+        }
         match ch {
             '{' => depth = depth.saturating_add(1),
             '}' => {
@@ -604,12 +652,12 @@ fn doc_set_adopted_sheets(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaR
     let mut sheets = Vec::with_capacity(len);
     for idx in 0..len {
         let item = get_prop(vm, list_h, &idx.to_string())?;
-        let Some(h) = item.as_handle() else {
+        let Some(h) = item
+            .as_handle()
+            .filter(|&h| vm.host_data::<CssStyleSheetData>(h).is_some())
+        else {
             return Err(type_error("adoptedStyleSheets item is not a CSSStyleSheet"));
         };
-        if vm.host_data::<CssStyleSheetData>(h).is_none() {
-            return Err(type_error("adoptedStyleSheets item is not a CSSStyleSheet"));
-        }
         sheets.push(h);
     }
     let root = ensure_adopted_gc_root(vm)?;
@@ -1123,5 +1171,47 @@ mod tests {
             realm.format_value(out),
             "load:false|HierarchyRequestError,HierarchyRequestError|4|3"
         );
+    }
+
+    #[test]
+    fn split_top_level_rules_skips_braces_in_quoted_strings() {
+        let rules =
+            split_top_level_rules(r#".parent { div:hover { content: "}"; color: green } --x: 1 }"#);
+        assert_eq!(
+            rules,
+            vec![r#".parent { div:hover { content: "}"; color: green } --x: 1 }"#]
+        );
+        let inner =
+            split_top_level_rules(r#"div:hover { content: "}"; background-color: red } --x: 1"#);
+        assert_eq!(
+            inner,
+            vec![
+                r#"div:hover { content: "}"; background-color: red }"#,
+                "--x: 1"
+            ]
+        );
+        let open_brace = split_top_level_rules(r#"div:hover { content: "{"; color: green }"#);
+        assert_eq!(
+            open_brace,
+            vec![r#"div:hover { content: "{"; color: green }"#]
+        );
+        let escaped_quote =
+            split_top_level_rules(r#"a { content: "\"}"; color: blue } b { color: red }"#);
+        assert_eq!(
+            escaped_quote,
+            vec![r#"a { content: "\"}"; color: blue }"#, "b { color: red }"]
+        );
+    }
+
+    #[test]
+    fn normalize_escaped_eof_matches_css_syntax_3() {
+        assert_eq!(normalize_escaped_eof(r"foo\").as_ref(), "foo\u{FFFD}");
+        assert_eq!(normalize_escaped_eof(r"1foo\").as_ref(), "1foo\u{FFFD}");
+        assert_eq!(
+            normalize_escaped_eof(r"url(foo\").as_ref(),
+            "url(foo\u{FFFD})"
+        );
+        assert_eq!(normalize_escaped_eof(r#""foo\"#).as_ref(), r#""foo""#);
+        assert_eq!(normalize_escaped_eof(r"foo\\").as_ref(), r"foo\\");
     }
 }
