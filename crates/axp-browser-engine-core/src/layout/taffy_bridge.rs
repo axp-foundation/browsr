@@ -5,7 +5,9 @@ use std::cell::RefCell;
 
 use taffy::{AvailableSpace, NodeId, Size};
 
-use crate::css::{ComputedStyle, ContainIntrinsicAxis, Display, Position, StyleMap, Visibility};
+use crate::css::{
+    AlignKeyword, ComputedStyle, ContainIntrinsicAxis, Display, Position, StyleMap, Visibility,
+};
 use crate::dom::{NodeKind, NodeSlot, ShadowMode, SlabDom};
 use crate::font_face::FontFaceRegistry;
 use crate::images::DecodedImageCache;
@@ -34,7 +36,8 @@ fn requires_taffy_for_sizing(styles: &StyleMap) -> bool {
                 || s.contain_intrinsic_height != ContainIntrinsicAxis::None
                 || s.intrinsic_size_for(0) != ComputedStyle::INTRINSIC_NONE
                 || s.intrinsic_size_for(3) != ComputedStyle::INTRINSIC_NONE
-                || s.writing_mode.is_vertical())
+                || s.writing_mode.is_vertical()
+                || super::taffy_block_align::needs_block_alignment_taffy(s))
     })
 }
 
@@ -606,7 +609,20 @@ impl<'a, 'f> Bridge<'a, 'f> {
                 self.styles,
                 child_slots.iter().copied().flatten(),
             );
-        let mut records = (is_mc || use_floats).then(|| Vec::with_capacity(child_ids.len()));
+        let is_blk = matches!(style.display, Display::Block | Display::FlowRoot);
+        let align_c = is_blk
+            && !matches!(
+                style.align_content.keyword,
+                AlignKeyword::Normal | AlignKeyword::Auto | AlignKeyword::Stretch
+            );
+        let has_js = is_blk
+            && child_slots.iter().flatten().any(|s| {
+                self.styles
+                    .get(s)
+                    .is_some_and(|cs| cs.justify_self.keyword != AlignKeyword::Auto)
+            });
+        let mut records =
+            (is_mc || use_floats || align_c || has_js).then(|| Vec::with_capacity(child_ids.len()));
         for (child_id, slot_opt) in child_ids.into_iter().zip(child_slots) {
             let start_idx = self.boxes.len();
             self.extract_node(child_id, child_ctx, font_cache);
@@ -637,7 +653,7 @@ impl<'a, 'f> Bridge<'a, 'f> {
                     &recs,
                     &mut self.boxes,
                 );
-            } else {
+            } else if use_floats {
                 super::float_layout::reflow_float_children(
                     style,
                     box_idx,
@@ -647,6 +663,19 @@ impl<'a, 'f> Bridge<'a, 'f> {
                     self.styles,
                     &recs,
                     &mut self.boxes,
+                );
+            }
+            if !is_mc && (align_c || has_js) {
+                super::taffy_block_align::apply_block_alignment(
+                    style,
+                    box_idx,
+                    x,
+                    y,
+                    self.styles,
+                    &recs,
+                    &mut self.boxes,
+                    align_c,
+                    has_js,
                 );
             }
         }
