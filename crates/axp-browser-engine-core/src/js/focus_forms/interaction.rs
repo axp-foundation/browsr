@@ -10,8 +10,8 @@ use super::editing::{read_clipboard_text, write_clipboard_text};
 use crate::js::dom_extras::document_element_from_point;
 use crate::js::dom_ranges::{RangeInner, make_range_object};
 use crate::js::ecmar_rt::{
-    alloc_object, arg, arg_f64, arg_str, define_accessor, define_method, define_readonly_prop,
-    get_prop, get_vm_data, get_vm_data_mut, js_bool, js_null, js_num, js_str, js_undef,
+    alloc_object, arg_f64, arg_str, define_accessor, define_method, define_readonly_prop, get_prop,
+    get_vm_data, get_vm_data_mut, js_bool, js_null, js_num, js_str, js_undef,
     make_resolved_promise, set_prop, set_vm_data,
 };
 use crate::js::element::{
@@ -356,19 +356,19 @@ fn install_visual_viewport(vm: &mut Vm, window: Handle) -> EcmaResult<()> {
         vm,
         vp,
         "addEventListener",
-        Box::new(|_vm, _this, _args| Ok(js_undef())),
+        Box::new(crate::js::events_plain::plain_add_event_listener),
     )?;
     define_method(
         vm,
         vp,
         "removeEventListener",
-        Box::new(|_vm, _this, _args| Ok(js_undef())),
+        Box::new(crate::js::events_plain::plain_remove_event_listener),
     )?;
     define_method(
         vm,
         vp,
         "dispatchEvent",
-        Box::new(|_vm, _this, args| Ok(js_bool(!arg(args, 0).is_nullish()))),
+        Box::new(crate::js::events_plain::plain_dispatch_event),
     )?;
     let vp_val = JsValue::from_handle(vp);
     set_prop(vm, window, "visualViewport", vp_val)?;
@@ -457,5 +457,25 @@ mod tests {
             logs,
             vec!["range:true", "pos:true", "vp:1:true", "clip:true"]
         );
+    }
+
+    #[test]
+    fn visual_viewport_event_target_stores_and_removes_listeners() {
+        let logs = run(
+            r#"<html><body></body></html>"#,
+            r#"
+            var hits = 0;
+            function onResize(ev) {
+                hits += 1;
+                console.log("hit:" + ev.type + ":" + hits);
+            }
+            visualViewport.addEventListener("resize", onResize);
+            visualViewport.dispatchEvent(new Event("resize"));
+            visualViewport.removeEventListener("resize", onResize);
+            visualViewport.dispatchEvent(new Event("resize"));
+            console.log("total:" + hits);
+            "#,
+        );
+        assert_eq!(logs, vec!["hit:resize:1", "total:1"]);
     }
 }
