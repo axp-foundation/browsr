@@ -32,8 +32,12 @@ pub enum BoxKind {
     Text,
     /// CSS Flexible Box container.
     Flex,
+    /// Inline-level CSS Flexible Box container (`display: inline-flex`).
+    InlineFlex,
     /// CSS Grid container.
     Grid,
+    /// Inline-level CSS Grid container (`display: inline-grid`).
+    InlineGrid,
     /// Table wrapper container.
     Table,
     /// Table row group, header group, or footer group.
@@ -75,6 +79,8 @@ impl BoxKind {
             self,
             Self::Inline
                 | Self::InlineBlock
+                | Self::InlineFlex
+                | Self::InlineGrid
                 | Self::Text
                 | Self::Replaced
                 | Self::Marker

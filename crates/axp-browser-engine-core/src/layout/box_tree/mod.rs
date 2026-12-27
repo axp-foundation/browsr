@@ -3,6 +3,9 @@
 mod block_fc;
 mod build;
 mod fc;
+mod flex_grid_fc;
+#[cfg(test)]
+mod flex_grid_tests;
 mod inline_fc;
 #[cfg(test)]
 mod tests;

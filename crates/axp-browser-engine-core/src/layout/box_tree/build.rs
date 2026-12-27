@@ -248,7 +248,25 @@ fn finalize_frame(
         done.collected_children.push(after_id);
     }
     let kind = tree.get(box_id).map_or(BoxKind::Block, |n| n.kind);
-    let wrapped = wrap_anonymous_children(tree, kind, done.collected_children);
+    let children = if matches!(
+        kind,
+        BoxKind::Flex | BoxKind::InlineFlex | BoxKind::Grid | BoxKind::InlineGrid
+    ) {
+        done.collected_children
+            .into_iter()
+            .filter(|&cid| {
+                !tree.get(cid).is_some_and(|n| {
+                    n.kind == BoxKind::Text
+                        && n.text
+                            .as_deref()
+                            .is_some_and(|t| t.chars().all(char::is_whitespace))
+                })
+            })
+            .collect()
+    } else {
+        done.collected_children
+    };
+    let wrapped = wrap_anonymous_children(tree, kind, children);
     let has_block_child = wrapped
         .iter()
         .any(|&cid| tree.get(cid).is_some_and(|n| n.kind.is_block_level()));
@@ -524,8 +542,10 @@ fn classify_element(
     let disp_str = s.display_computed.as_deref();
     let kind = match (disp_str, s.display) {
         (Some("inline-block"), _) => BoxKind::InlineBlock,
-        (Some("inline-flex"), _) | (_, Display::Flex) => BoxKind::Flex,
-        (Some("inline-grid"), _) | (_, Display::Grid) => BoxKind::Grid,
+        (Some("inline-flex"), _) => BoxKind::InlineFlex,
+        (_, Display::Flex) => BoxKind::Flex,
+        (Some("inline-grid"), _) => BoxKind::InlineGrid,
+        (_, Display::Grid) => BoxKind::Grid,
         (Some("inline-table"), _) | (_, Display::Table) => BoxKind::Table,
         (Some("table-row-group" | "table-header-group" | "table-footer-group"), _) => {
             BoxKind::TableSection
@@ -537,8 +557,8 @@ fn classify_element(
         _ => BoxKind::Block,
     };
     let fc = match kind {
-        BoxKind::Flex => FormattingContext::Flex,
-        BoxKind::Grid => FormattingContext::Grid,
+        BoxKind::Flex | BoxKind::InlineFlex => FormattingContext::Flex,
+        BoxKind::Grid | BoxKind::InlineGrid => FormattingContext::Grid,
         BoxKind::Table | BoxKind::TableSection | BoxKind::TableRow | BoxKind::TableCell => {
             FormattingContext::Table
         }
@@ -555,7 +575,9 @@ fn classify_element(
             kind,
             BoxKind::InlineBlock
                 | BoxKind::Flex
+                | BoxKind::InlineFlex
                 | BoxKind::Grid
+                | BoxKind::InlineGrid
                 | BoxKind::Table
                 | BoxKind::TableCell
         );

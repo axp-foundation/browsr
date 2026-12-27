@@ -310,6 +310,9 @@ pub(super) fn apply_cascaded_declaration_normalized(
             }
         }
         "font" => apply_font_shorthand(style, flags, raw_value),
+        "grid-area" => {
+            let _ = apply_shorthand_declaration(style, flags, property, normalized_value);
+        }
         p if apply_wave1_declaration(style, flags, p, raw_value, normalized_value) => {}
         p if apply_animation_declaration(style, p, raw_value) => {}
         _ => apply_declaration_normalized(style, flags, property, normalized_value),

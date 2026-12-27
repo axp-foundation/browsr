@@ -205,6 +205,8 @@ fn collect_inline_items(
                 }
             }
             BoxKind::InlineBlock
+            | BoxKind::InlineFlex
+            | BoxKind::InlineGrid
             | BoxKind::Replaced
             | BoxKind::Flex
             | BoxKind::Grid

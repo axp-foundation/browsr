@@ -307,7 +307,7 @@ pub(super) fn translate_style(
     out
 }
 
-fn map_overflow(value: Overflow) -> taffy::Overflow {
+pub(super) fn map_overflow(value: Overflow) -> taffy::Overflow {
     match value {
         Overflow::Visible => taffy::Overflow::Visible,
         Overflow::Clip => taffy::Overflow::Clip,
@@ -476,7 +476,7 @@ pub(super) fn resolve_box_edges_px(
     )
 }
 
-fn apply_flex_grid_style(
+pub(super) fn apply_flex_grid_style(
     out: &mut taffy::Style,
     style: &ComputedStyle,
     parent_display: Option<Display>,
@@ -712,7 +712,7 @@ fn resolve_taffy_height(
     }
 }
 
-fn map_grid_placement(placement: GridPlacement) -> taffy::Line<taffy::GridPlacement> {
+pub(super) fn map_grid_placement(placement: GridPlacement) -> taffy::Line<taffy::GridPlacement> {
     taffy::Line {
         start: map_grid_line(placement.start),
         end: map_grid_line(placement.end),
@@ -727,7 +727,11 @@ fn map_grid_line(gl: GridLine) -> taffy::GridPlacement {
     }
 }
 
-fn to_size_limit(len: Length, viewport: Viewport, calc: &mut CalcTable) -> LengthPercentageAuto {
+pub(super) fn to_size_limit(
+    len: Length,
+    viewport: Viewport,
+    calc: &mut CalcTable,
+) -> LengthPercentageAuto {
     to_lpa(len, viewport, calc, true)
 }
 

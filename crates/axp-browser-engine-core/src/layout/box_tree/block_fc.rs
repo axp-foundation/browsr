@@ -10,6 +10,7 @@ use super::fc::{
     AvailableSize, ConstraintSpace, FloatRect, FloatSide, FloatSpace, Fragment, PlacedChild,
     SizingMode,
 };
+use super::flex_grid_fc::{FlexGridContainerSize, layout_flex_grid_box};
 use super::inline_fc::layout_inline_box;
 use super::tree::{BoxId, BoxKind, BoxTree, FormattingContext};
 
@@ -102,7 +103,7 @@ pub fn layout_box_tree(
     })
 }
 
-/// Lay out a single box in a Block Formatting Context.
+/// Lay out a single box in a Block Formatting Context (or dispatch to inline/flex/grid).
 #[must_use]
 pub fn layout_block_box(
     tree: &BoxTree,
@@ -112,6 +113,20 @@ pub fn layout_block_box(
     parent_floats: &mut FloatSpace,
     fonts: FontContext<'_>,
 ) -> Fragment {
+    layout_block_box_with_known_size(tree, box_id, styles, space, parent_floats, fonts, None)
+}
+
+/// Lay out a single box with an optional parent-resolved border-box `(width, height)`.
+#[must_use]
+pub(super) fn layout_block_box_with_known_size(
+    tree: &BoxTree,
+    box_id: BoxId,
+    styles: &StyleMap,
+    space: ConstraintSpace,
+    parent_floats: &mut FloatSpace,
+    fonts: FontContext<'_>,
+    known_size: Option<(Option<f32>, Option<f32>)>,
+) -> Fragment {
     let Some(node) = tree.get(box_id) else {
         return Fragment::default();
     };
@@ -119,10 +134,36 @@ pub fn layout_block_box(
     let style = box_style(node.dom_slot, styles, &default_style);
     let edges = resolve_edges(style, space);
 
-    let (content_w, is_auto_w) =
-        resolve_content_width(tree, box_id, style, edges, styles, space, fonts);
+    let (content_w, is_auto_w) = if let Some((Some(kw), _)) = known_size {
+        ((kw - edges.h_bp()).max(0.0), false)
+    } else {
+        resolve_content_width(tree, box_id, style, edges, styles, space, fonts)
+    };
     let border_box_w = content_w + edges.h_bp();
-    let explicit_h = resolve_explicit_height(style, edges, space);
+    let explicit_h = match known_size {
+        Some((_, Some(kh))) => Some((kh - edges.v_bp()).max(0.0)),
+        _ => resolve_explicit_height(style, edges, space),
+    };
+
+    if matches!(
+        node.formatting_context,
+        FormattingContext::Flex | FormattingContext::Grid
+    ) {
+        return layout_flex_grid_box(
+            tree,
+            box_id,
+            styles,
+            space,
+            fonts,
+            FlexGridContainerSize {
+                border_box_w,
+                is_auto_w,
+                explicit_h,
+                edges,
+                known_size,
+            },
+        );
+    }
 
     let mut local_floats = FloatSpace::new();
     let floats = if node.is_bfc {
@@ -392,87 +433,40 @@ pub(super) fn resolve_edges(style: &ComputedStyle, space: ConstraintSpace) -> Bo
         [bw, bw, bw, bw]
     };
 
-    let padding = [
-        resolve_len_or(
-            style.padding_lengths[0],
+    let padding = [0, 1, 2, 3].map(|i| {
+        let fallback = [
             style.padding.top,
-            base_w,
-            vp_w,
-            vp_h,
-        )
-        .max(0.0),
-        resolve_len_or(
-            style.padding_lengths[1],
             style.padding.right,
-            base_w,
-            vp_w,
-            vp_h,
-        )
-        .max(0.0),
-        resolve_len_or(
-            style.padding_lengths[2],
             style.padding.bottom,
-            base_w,
-            vp_w,
-            vp_h,
-        )
-        .max(0.0),
-        resolve_len_or(
-            style.padding_lengths[3],
             style.padding.left,
-            base_w,
-            vp_w,
-            vp_h,
-        )
-        .max(0.0),
+        ][i];
+        resolve_len_or(style.padding_lengths[i], fallback, base_w, vp_w, vp_h).max(0.0)
+    });
+    let margin_auto = [
+        style.margin_auto.top,
+        style.margin_auto.right,
+        style.margin_auto.bottom,
+        style.margin_auto.left,
     ];
-
-    let margin = [
-        if style.margin_auto.top {
-            0.0
-        } else {
-            resolve_len_or(
-                style.margin_lengths[0],
-                style.margin.top,
-                base_w,
-                vp_w,
-                vp_h,
-            )
-        },
-        if style.margin_auto.right {
-            0.0
-        } else {
-            resolve_len_or(
-                style.margin_lengths[1],
-                style.margin.right,
-                base_w,
-                vp_w,
-                vp_h,
-            )
-        },
-        if style.margin_auto.bottom {
-            0.0
-        } else {
-            resolve_len_or(
-                style.margin_lengths[2],
-                style.margin.bottom,
-                base_w,
-                vp_w,
-                vp_h,
-            )
-        },
-        if style.margin_auto.left {
-            0.0
-        } else {
-            resolve_len_or(
-                style.margin_lengths[3],
-                style.margin.left,
-                base_w,
-                vp_w,
-                vp_h,
-            )
-        },
+    let margin_fallback = [
+        style.margin.top,
+        style.margin.right,
+        style.margin.bottom,
+        style.margin.left,
     ];
+    let margin = [0, 1, 2, 3].map(|i| {
+        if margin_auto[i] {
+            0.0
+        } else {
+            resolve_len_or(
+                style.margin_lengths[i],
+                margin_fallback[i],
+                base_w,
+                vp_w,
+                vp_h,
+            )
+        }
+    });
 
     BoxEdgesResolved {
         border,

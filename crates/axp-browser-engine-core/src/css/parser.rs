@@ -322,7 +322,11 @@ pub(super) fn parse_declaration_list_pooled(
             } else {
                 Arc::clone(&value)
             };
-            if !has_var && shorthand_longhands(&property).is_some() {
+            let is_named_grid_area = property.as_ref() == "grid-area"
+                && !normalized_value.contains('/')
+                && normalized_value.as_ref() != "auto"
+                && super::grid_areas::is_css_ident(&normalized_value);
+            if !has_var && !is_named_grid_area && shorthand_longhands(&property).is_some() {
                 for (name, longhand) in
                     expand_shorthand(&property, &normalized_value).unwrap_or_default()
                 {

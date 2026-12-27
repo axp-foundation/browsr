@@ -56,7 +56,7 @@ impl CalcTable {
         CalcHandle::from_bits((self.exprs.len() as u64) << CALC_HANDLE_SHIFT)
     }
 
-    fn resolve(&self, handle: CalcHandle, basis: f32) -> f32 {
+    pub(super) fn resolve(&self, handle: CalcHandle, basis: f32) -> f32 {
         let one_based = (handle.to_bits() >> CALC_HANDLE_SHIFT) as usize;
         let Some(expr) = one_based.checked_sub(1).and_then(|i| self.exprs.get(i)) else {
             return 0.0;
