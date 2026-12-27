@@ -130,7 +130,9 @@ pub(crate) use filter_canon::canonicalize_filter_value;
 pub use flex_grid::format_grid_auto_tracks;
 pub use gradient_canon::canonicalize_gradient;
 pub(crate) use grid_areas::GridTemplateAreas;
-pub(crate) use grid_lines::{ExpandedGridTracks, resolve_named_grid_placement};
+pub(crate) use grid_lines::{
+    ExpandedGridTracks, GridAutoRepeat, GridTrackTemplate, resolve_named_grid_placement,
+};
 pub use image_set::canonicalize_image_set;
 pub use incremental::recompute_styles_incremental;
 pub(crate) use incremental::recompute_styles_incremental_with_extra;

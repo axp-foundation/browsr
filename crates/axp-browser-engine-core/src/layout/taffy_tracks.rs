@@ -2,15 +2,17 @@
 //! expansion, and named grid line placement resolution.
 
 use taffy::NodeId;
-use taffy::prelude::{GridTemplateComponent, MaxTrackSizingFunction, MinTrackSizingFunction};
-use taffy::style::TrackSizingFunction;
+use taffy::prelude::{
+    GridTemplateComponent, MaxTrackSizingFunction, MinTrackSizingFunction, RepetitionCount,
+};
+use taffy::style::{GridTemplateRepetition, TrackSizingFunction};
 use taffy::style_helpers::{
     auto as taffy_auto, fr as taffy_fr, length as taffy_length, minmax as taffy_minmax,
 };
 
 use crate::css::{
-    ComputedStyle, ExpandedGridTracks, GridLine, GridTrack, GridTrackBound, Length, StyleMap,
-    resolve_named_grid_placement,
+    ComputedStyle, ExpandedGridTracks, GridTrack, GridTrackBound, GridTrackTemplate, Length,
+    StyleMap, resolve_named_grid_placement,
 };
 
 use super::layout_arena::{LayoutArena, LayoutNodeCtx};
@@ -66,13 +68,8 @@ pub(super) fn resolve_grid_container_and_children(
     let has_named_col = cols.line_names.iter().any(|g| !g.is_empty());
     let has_named_row = rows.line_names.iter().any(|g| !g.is_empty());
 
-    let mut col_occupied = vec![false; cols.tracks.len()];
-    let mut row_occupied = vec![false; rows.tracks.len()];
-    let mut all_cols_definite = true;
-    let mut all_rows_definite = true;
-
     for &child_id in child_ids {
-        let (c_def, r_def) = resolve_single_grid_child(
+        resolve_single_grid_child(
             child_id,
             is_vertical,
             &cols,
@@ -82,24 +79,31 @@ pub(super) fn resolve_grid_container_and_children(
             has_named_row,
             arena,
             styles,
-            &mut col_occupied,
-            &mut row_occupied,
         );
-        all_cols_definite &= c_def;
-        all_rows_definite &= r_def;
     }
 
-    let mut col_tracks = cols.tracks;
-    if all_cols_definite && !child_ids.is_empty() {
-        collapse_empty_auto_fit(&mut col_tracks, &cols.auto_fit_flags, &col_occupied);
-    }
-    let mut row_tracks = rows.tracks;
-    if all_rows_definite && !child_ids.is_empty() {
-        collapse_empty_auto_fit(&mut row_tracks, &rows.auto_fit_flags, &row_occupied);
-    }
-
-    taffy_style.grid_template_columns = translate_tracks(&col_tracks);
-    taffy_style.grid_template_rows = translate_tracks(&row_tracks);
+    let col_tpl = style.grid_tracks.as_deref().and_then(|gt| {
+        if !is_vertical {
+            gt.col_template.as_ref()
+        } else {
+            gt.row_template.as_ref()
+        }
+    });
+    let row_tpl = style.grid_tracks.as_deref().and_then(|gt| {
+        if is_vertical {
+            gt.col_template.as_ref()
+        } else {
+            gt.row_template.as_ref()
+        }
+    });
+    taffy_style.grid_template_columns = match col_tpl.filter(|t| t.auto_repeat.is_some()) {
+        Some(tpl) => translate_template(tpl),
+        None => translate_tracks(&cols.tracks),
+    };
+    taffy_style.grid_template_rows = match row_tpl.filter(|t| t.auto_repeat.is_some()) {
+        Some(tpl) => translate_template(tpl),
+        None => translate_tracks(&rows.tracks),
+    };
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -113,14 +117,12 @@ fn resolve_single_grid_child(
     has_named_row: bool,
     arena: &mut LayoutArena,
     styles: &StyleMap,
-    col_occupied: &mut [bool],
-    row_occupied: &mut [bool],
-) -> (bool, bool) {
+) {
     let LayoutNodeCtx::Slot(slot_idx) = arena.ctx(child_id) else {
-        return (false, false);
+        return;
     };
     let Some(c_style) = styles.get(&slot_idx) else {
-        return (false, false);
+        return;
     };
     let refs = c_style.grid_named_lines.as_deref();
     let (col_fb, row_fb) = if is_vertical {
@@ -185,103 +187,81 @@ fn resolve_single_grid_child(
         arena.style_mut(child_id).grid_row =
             map_grid_placement(crate::css::GridPlacement { start: rs, end: re });
     }
-    let c_def = mark_occupied(col_occupied, cs, ce, cols.tracks.len());
-    let r_def = mark_occupied(row_occupied, rs, re, rows.tracks.len());
-    (c_def, r_def)
 }
 
-fn mark_occupied(occupied: &mut [bool], start: GridLine, end: GridLine, count: usize) -> bool {
-    let lines = count.saturating_add(1);
-    let resolve = |l: i16| -> Option<usize> {
-        if l > 0 {
-            usize::try_from(l).ok()
-        } else if l < 0 {
-            lines
-                .checked_add(1)?
-                .checked_sub(usize::from(l.unsigned_abs()))
-                .filter(|&v| v >= 1)
+fn translate_template(tpl: &GridTrackTemplate) -> Vec<GridTemplateComponent<String>> {
+    let Some(rep) = tpl.auto_repeat.as_ref() else {
+        return translate_tracks(&tpl.tracks);
+    };
+    let insert_at = rep.insert_at.min(tpl.tracks.len());
+    let mut out = translate_tracks(&tpl.tracks[..insert_at]);
+    out.push(GridTemplateComponent::Repeat(GridTemplateRepetition {
+        count: if rep.is_auto_fit {
+            RepetitionCount::AutoFit
         } else {
-            None
-        }
-    };
-    let (s_idx, e_idx) = match (start, end) {
-        (GridLine::Line(s), GridLine::Line(e)) => {
-            let (Some(a), Some(b)) = (resolve(s), resolve(e)) else {
-                return false;
-            };
-            (a.min(b), a.max(b))
-        }
-        (GridLine::Line(s), GridLine::Span(sp)) => {
-            let Some(a) = resolve(s) else {
-                return false;
-            };
-            (a, a.saturating_add(usize::from(sp.max(1))))
-        }
-        (GridLine::Span(sp), GridLine::Line(e)) => {
-            let Some(b) = resolve(e) else {
-                return false;
-            };
-            (b.saturating_sub(usize::from(sp.max(1))).max(1), b)
-        }
-        (GridLine::Line(s), GridLine::Auto) => {
-            let Some(a) = resolve(s) else {
-                return false;
-            };
-            (a, a.saturating_add(1))
-        }
-        (GridLine::Auto, GridLine::Line(e)) => {
-            let Some(b) = resolve(e) else {
-                return false;
-            };
-            (b.saturating_sub(1).max(1), b)
-        }
-        _ => return false,
-    };
-    for i in s_idx.saturating_sub(1)..e_idx.saturating_sub(1).min(count) {
-        occupied[i] = true;
-    }
-    true
-}
-
-fn collapse_empty_auto_fit(tracks: &mut [GridTrack], auto_fit_flags: &[bool], occupied: &[bool]) {
-    for i in 0..tracks.len() {
-        if auto_fit_flags.get(i).copied().unwrap_or(false)
-            && !occupied.get(i).copied().unwrap_or(false)
-        {
-            tracks[i] = GridTrack::Px(0.0);
-        }
-    }
+            RepetitionCount::AutoFill
+        },
+        tracks: rep.tracks.iter().copied().map(translate_track).collect(),
+        line_names: Vec::new(),
+    }));
+    out.extend(translate_tracks(&tpl.tracks[insert_at..]));
+    out
 }
 
 pub(super) fn translate_tracks(tracks: &[GridTrack]) -> Vec<GridTemplateComponent<String>> {
     tracks
         .iter()
-        .map(|track| {
-            let sizing: TrackSizingFunction = match *track {
-                GridTrack::Px(px) => taffy_length(px.max(0.0)),
-                GridTrack::Fr(fr) => taffy_fr(fr.max(0.0)),
-                GridTrack::Auto => taffy_auto(),
-                GridTrack::MinMax { min, max } => taffy_minmax(
-                    match min {
-                        GridTrackBound::Px(px) => MinTrackSizingFunction::length(px.max(0.0)),
-                        GridTrackBound::Percent(p) => {
-                            MinTrackSizingFunction::percent((p / 100.0).max(0.0))
-                        }
-                        GridTrackBound::Fr(_) | GridTrackBound::Auto => {
-                            MinTrackSizingFunction::auto()
-                        }
-                    },
-                    match max {
-                        GridTrackBound::Px(px) => MaxTrackSizingFunction::length(px.max(0.0)),
-                        GridTrackBound::Percent(p) => {
-                            MaxTrackSizingFunction::percent((p / 100.0).max(0.0))
-                        }
-                        GridTrackBound::Fr(fr) => MaxTrackSizingFunction::fr(fr.max(0.0)),
-                        GridTrackBound::Auto => MaxTrackSizingFunction::auto(),
-                    },
-                ),
-            };
-            GridTemplateComponent::Single(sizing)
-        })
+        .copied()
+        .map(|track| GridTemplateComponent::Single(translate_track(track)))
         .collect()
+}
+
+fn translate_track(track: GridTrack) -> TrackSizingFunction {
+    match track {
+        GridTrack::Px(px) => taffy_length(px.max(0.0)),
+        GridTrack::Fr(fr) => taffy_fr(fr.max(0.0)),
+        GridTrack::Auto => taffy_auto(),
+        GridTrack::MinMax { min, max } => taffy_minmax(
+            match min {
+                GridTrackBound::Px(px) => MinTrackSizingFunction::length(px.max(0.0)),
+                GridTrackBound::Percent(p) => MinTrackSizingFunction::percent((p / 100.0).max(0.0)),
+                GridTrackBound::Fr(_) | GridTrackBound::Auto => MinTrackSizingFunction::auto(),
+            },
+            match max {
+                GridTrackBound::Px(px) => MaxTrackSizingFunction::length(px.max(0.0)),
+                GridTrackBound::Percent(p) => MaxTrackSizingFunction::percent((p / 100.0).max(0.0)),
+                GridTrackBound::Fr(fr) => MaxTrackSizingFunction::fr(fr.max(0.0)),
+                GridTrackBound::Auto => MaxTrackSizingFunction::auto(),
+            },
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::css::GridAutoRepeat;
+
+    #[test]
+    fn translate_template_emits_native_auto_fit_repeat() {
+        let tpl = GridTrackTemplate {
+            tracks: vec![GridTrack::Px(10.0), GridTrack::Fr(1.0)],
+            line_names: vec![Vec::new(); 3],
+            auto_repeat: Some(GridAutoRepeat {
+                insert_at: 1,
+                is_auto_fit: true,
+                tracks: vec![GridTrack::Px(30.0)],
+                line_names: vec![Vec::new(); 2],
+                trailing_line_names: Vec::new(),
+            }),
+        };
+        let translated = translate_template(&tpl);
+        assert_eq!(translated.len(), 3);
+        assert!(matches!(translated[0], GridTemplateComponent::Single(_)));
+        assert!(matches!(
+            &translated[1],
+            GridTemplateComponent::Repeat(r) if r.count == RepetitionCount::AutoFit && r.tracks.len() == 1
+        ));
+        assert!(matches!(translated[2], GridTemplateComponent::Single(_)));
+    }
 }

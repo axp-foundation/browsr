@@ -8,7 +8,8 @@ use super::alignment::{AlignProperty, Alignment};
 use super::grid_areas::is_css_ident;
 pub(super) use super::grid_areas::{GridAutoFlow, GridTemplateAreas};
 use super::grid_lines::{
-    GridAutoRepeat, GridNamedLineRefs, GridTrackTemplate, has_grid_line_ident,
+    GridAutoRepeat, GridNamedLineRefs, GridTrackTemplate, fmt_grid_tracks, format_grid_track_css,
+    has_grid_line_ident, track_sort_key,
 };
 use super::parser::{parse_size, set_non_negative_px};
 use super::types::{
@@ -68,6 +69,23 @@ pub(super) fn apply_flex_grid_declaration(
         "row-gap" => set_non_negative_px(&mut style.row_gap, v, ctx),
         "column-gap" if v == "normal" => style.column_gap = 0.0,
         "column-gap" => set_non_negative_px(&mut style.column_gap, v, ctx),
+        "grid" => {
+            style.grid_auto_rows.clear();
+            style.grid_auto_columns.clear();
+            style.grid_auto_flow = GridAutoFlow::default();
+            style.grid_template_areas = None;
+            if v.trim().eq_ignore_ascii_case("none") {
+                if let Some(gt) = style.grid_tracks.as_deref_mut() {
+                    gt.columns.clear();
+                    gt.rows.clear();
+                    gt.col_template = None;
+                    gt.row_template = None;
+                }
+            } else if let Some((rows_v, cols_v)) = super::grid_lines::split_top_level_slash(v) {
+                apply_grid_template(style, rows_v, false, ctx);
+                apply_grid_template(style, cols_v, true, ctx);
+            }
+        }
         "grid-template-columns" => apply_grid_template(style, v, true, ctx),
         "grid-template-rows" => apply_grid_template(style, v, false, ctx),
         "grid-auto-rows" => {
@@ -447,7 +465,7 @@ impl GridTrackList {
     pub fn hash_into<H: Hasher>(&self, h: &mut H) {
         (self.is_subgrid, &self.line_names).hash(h);
         for &t in &self.tracks {
-            track_key(t).hash(h);
+            track_sort_key(t).hash(h);
         }
     }
     /// Compare using float bit equality for track sizes.
@@ -460,7 +478,7 @@ impl GridTrackList {
                 .tracks
                 .iter()
                 .zip(&o.tracks)
-                .all(|(&a, &b)| track_key(a) == track_key(b))
+                .all(|(&a, &b)| track_sort_key(a) == track_sort_key(b))
     }
     /// Serialize to CSSOM form (`"none"`, `"subgrid ..."`, or `[a] 1fr [b]`).
     #[must_use]
@@ -484,7 +502,7 @@ impl GridTrackList {
             if let Some(n) = self.line_names.get(i).filter(|n| !n.is_empty()) {
                 parts.push(format!("[{}]", n.join(" ")));
             }
-            parts.push(format_grid_track(track));
+            parts.push(format_grid_track_css(track));
         }
         if let Some(n) = self
             .line_names
@@ -563,14 +581,17 @@ fn parse_explicit_track_template(
     ctx: &LengthContext,
 ) -> Option<GridTrackTemplate> {
     let (mut tracks, mut line_names, mut pending) = (Vec::new(), vec![Vec::new()], false);
-    let mut auto_repeat: Option<GridAutoRepeat> = None;
+    let (mut auto_repeat, mut after_auto): (Option<GridAutoRepeat>, bool) = (None, false);
     for &tok in tokens {
         if tok.starts_with('[') {
             if pending {
                 return None;
             }
-            if let Some(last) = line_names.last_mut() {
-                last.extend(parse_line_names(tok)?);
+            let parsed = parse_line_names(tok)?;
+            if after_auto && let Some(rep) = auto_repeat.as_mut() {
+                rep.trailing_line_names.extend(parsed);
+            } else if let Some(last) = line_names.last_mut() {
+                last.extend(parsed);
             }
             pending = true;
         } else if let Some(inner) = tok
@@ -585,6 +606,7 @@ fn parse_explicit_track_template(
             match mode {
                 RepeatMode::Fixed(count) => {
                     append_repeated_tpl(&mut tracks, &mut line_names, &sub, count);
+                    after_auto = false;
                 }
                 RepeatMode::AutoFit | RepeatMode::AutoFill => {
                     auto_repeat = Some(GridAutoRepeat {
@@ -592,7 +614,9 @@ fn parse_explicit_track_template(
                         is_auto_fit: mode == RepeatMode::AutoFit,
                         tracks: sub.tracks,
                         line_names: sub.line_names,
+                        trailing_line_names: Vec::new(),
                     });
+                    after_auto = true;
                 }
             }
             pending = false;
@@ -600,6 +624,7 @@ fn parse_explicit_track_template(
             tracks.push(parse_grid_track(tok, ctx)?);
             line_names.push(Vec::new());
             pending = false;
+            after_auto = false;
         }
     }
     if tracks.is_empty() && auto_repeat.is_none() {
@@ -681,66 +706,12 @@ pub(super) fn parse_grid_auto_tracks(value: &str, ctx: &LengthContext) -> Option
 /// Format explicit grid tracks (`"none"` when empty).
 #[must_use]
 pub fn format_grid_tracks(tracks: &[GridTrack]) -> String {
-    fmt_tracks(tracks, "none")
+    fmt_grid_tracks(tracks, "none")
 }
 /// Format `grid-auto-rows` / `grid-auto-columns` (`"auto"` when empty).
 #[must_use]
 pub fn format_grid_auto_tracks(tracks: &[GridTrack]) -> String {
-    fmt_tracks(tracks, "auto")
-}
-fn fmt_tracks(tracks: &[GridTrack], empty: &str) -> String {
-    if tracks.is_empty() {
-        empty.to_owned()
-    } else {
-        tracks
-            .iter()
-            .copied()
-            .map(format_grid_track)
-            .collect::<Vec<_>>()
-            .join(" ")
-    }
-}
-fn format_grid_track(track: GridTrack) -> String {
-    let fb = |b: GridTrackBound| match b {
-        GridTrackBound::Auto => "auto".to_owned(),
-        GridTrackBound::Px(v) => format!("{}px", fmt_num(v)),
-        GridTrackBound::Percent(v) => format!("{}%", fmt_num(v)),
-        GridTrackBound::Fr(v) => format!("{}fr", fmt_num(v)),
-    };
-    match track {
-        GridTrack::Auto => "auto".to_owned(),
-        GridTrack::Px(px) => format!("{}px", fmt_num(px)),
-        GridTrack::Fr(fr) => format!("{}fr", fmt_num(fr)),
-        GridTrack::MinMax { min, max } => format!("minmax({}, {})", fb(min), fb(max)),
-    }
-}
-fn track_key(t: GridTrack) -> (u8, (u8, u32), (u8, u32)) {
-    let bk = |b: GridTrackBound| match b {
-        GridTrackBound::Auto => (0, 0),
-        GridTrackBound::Px(v) => (1, v.to_bits()),
-        GridTrackBound::Percent(v) => (2, v.to_bits()),
-        GridTrackBound::Fr(v) => (3, v.to_bits()),
-    };
-    match t {
-        GridTrack::Auto => (0, (0, 0), (0, 0)),
-        GridTrack::Px(v) => (1, (1, v.to_bits()), (0, 0)),
-        GridTrack::Fr(v) => (2, (3, v.to_bits()), (0, 0)),
-        GridTrack::MinMax { min, max } => (3, bk(min), bk(max)),
-    }
-}
-fn fmt_num(n: f32) -> String {
-    if !n.is_finite() {
-        return "0".to_owned();
-    }
-    let r = (n * 1000.0).round() / 1000.0;
-    if (r - r.trunc()).abs() < 1e-6 {
-        format!("{}", r as i64)
-    } else {
-        format!("{r:.3}")
-            .trim_end_matches('0')
-            .trim_end_matches('.')
-            .to_owned()
-    }
+    fmt_grid_tracks(tracks, "auto")
 }
 
 /// Extended CSS `flex-wrap` keyword including `wrap-reverse`.
@@ -858,6 +829,35 @@ mod tests {
             "100px minmax(20px, 1fr) auto"
         );
         assert!(parse_grid_auto_tracks("repeat(2, 1fr)", &ctx).is_none());
+    }
+
+    #[test]
+    fn grid_shorthand_and_auto_fit_trailing_line_names() {
+        let ctx = LengthContext::default();
+        let mut style = ComputedStyle::default();
+        apply_flex_grid_declaration(&mut style, "grid", "150px 100px / 200px 300px", &ctx);
+        assert_eq!(
+            style.grid_template_rows(),
+            &[GridTrack::Px(150.0), GridTrack::Px(100.0)]
+        );
+        assert_eq!(
+            style.grid_template_columns(),
+            &[GridTrack::Px(200.0), GridTrack::Px(300.0)]
+        );
+        apply_flex_grid_declaration(&mut style, "grid", "none", &ctx);
+        assert!(style.grid_template_rows().is_empty());
+        assert!(style.grid_template_columns().is_empty());
+
+        let tpl = parse_grid_track_template(
+            "repeat(auto-fit, [first] 30px [last]) [foo] minmax(60px, 80px) [bar]",
+            &ctx,
+        )
+        .unwrap();
+        let rep = tpl.auto_repeat.as_ref().unwrap();
+        assert_eq!(rep.trailing_line_names, vec!["foo"]);
+        let exp = tpl.expand_for_space(Some(200.0), 0.0);
+        assert_eq!(exp.line_names[0], vec!["first"]);
+        assert_eq!(exp.line_names[exp.tracks.len() - 1], vec!["last", "foo"]);
     }
 
     #[test]
