@@ -176,4 +176,66 @@ impl SlabDom {
         }
         removed
     }
+
+    /// Update an `<input>` slot's dirty checked state without mutating attributes.
+    ///
+    /// Returns `true` when the effective `:checked` state changed.
+    pub(crate) fn set_dirty_checked_state(
+        &mut self,
+        slot_index: u32,
+        generation: u32,
+        val: bool,
+    ) -> bool {
+        let Some(Some(node)) = self.slots.get_mut(slot_index as usize) else {
+            return false;
+        };
+        if node.generation != generation {
+            return false;
+        }
+        let was_checked = node
+            .dirty_checked
+            .unwrap_or_else(|| node.attr("checked").is_some());
+        node.dirty_checked = Some(val);
+        if was_checked == val {
+            return false;
+        }
+        let dirty_root = node.parent;
+        self.bump_mutation_epoch();
+        self.mark_style_dirty(slot_index);
+        if dirty_root != slot_index {
+            self.mark_style_dirty(dirty_root);
+        }
+        true
+    }
+
+    /// Update an `<option>` slot's dirty selected state without mutating attributes.
+    ///
+    /// Returns `true` when the effective `:checked` state changed.
+    pub(crate) fn set_dirty_selected_state(
+        &mut self,
+        slot_index: u32,
+        generation: u32,
+        val: bool,
+    ) -> bool {
+        let Some(Some(node)) = self.slots.get_mut(slot_index as usize) else {
+            return false;
+        };
+        if node.generation != generation {
+            return false;
+        }
+        let was_selected = node
+            .dirty_selected
+            .unwrap_or_else(|| node.attr("selected").is_some());
+        node.dirty_selected = Some(val);
+        if was_selected == val {
+            return false;
+        }
+        let dirty_root = node.parent;
+        self.bump_mutation_epoch();
+        self.mark_style_dirty(slot_index);
+        if dirty_root != slot_index {
+            self.mark_style_dirty(dirty_root);
+        }
+        true
+    }
 }

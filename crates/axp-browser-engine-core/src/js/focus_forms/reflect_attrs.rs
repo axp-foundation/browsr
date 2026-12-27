@@ -326,18 +326,11 @@ pub(crate) fn set_dirty_checked(vm: &mut Vm, handle: &ElementHandle, val: bool) 
         st.dirty_checked.insert(key_of(handle), val);
     }
     let _ = with_doc_dom(vm, handle.doc_id, |state| {
-        if let Some(node) = state.dom.get_mut(handle.slot)
-            && node.generation == handle.generation
+        if state
+            .dom
+            .set_dirty_checked_state(handle.slot, handle.generation, val)
         {
-            if node.dirty_checked != Some(val) {
-                node.dirty_checked = Some(val);
-                let dirty_root = node.parent;
-                state.dom.mark_style_dirty(handle.slot);
-                if dirty_root != handle.slot {
-                    state.dom.mark_style_dirty(dirty_root);
-                }
-                state.dom_mutated = true;
-            }
+            state.dom_mutated = true;
         }
     });
 }
@@ -372,18 +365,11 @@ pub(crate) fn set_dirty_selected(vm: &mut Vm, handle: &ElementHandle, val: bool)
         st.dirty_selected.insert(key_of(handle), val);
     }
     let _ = with_doc_dom(vm, handle.doc_id, |state| {
-        if let Some(node) = state.dom.get_mut(handle.slot)
-            && node.generation == handle.generation
+        if state
+            .dom
+            .set_dirty_selected_state(handle.slot, handle.generation, val)
         {
-            if node.dirty_selected != Some(val) {
-                node.dirty_selected = Some(val);
-                let dirty_root = node.parent;
-                state.dom.mark_style_dirty(handle.slot);
-                if dirty_root != handle.slot {
-                    state.dom.mark_style_dirty(dirty_root);
-                }
-                state.dom_mutated = true;
-            }
+            state.dom_mutated = true;
         }
     });
 }
