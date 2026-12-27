@@ -1,11 +1,15 @@
 //! Stacking-context and child extraction-context helpers for `taffy_bridge`.
 
-use crate::css::{ComputedStyle, Display, Position};
+use taffy::LengthPercentageAuto;
+use taffy::style_helpers::{line as taffy_line, span as taffy_span};
+
+use crate::css::{ComputedStyle, Display, GridLine, GridPlacement, Length, Position};
 use crate::dom::NodeSlot;
 
+use super::layout_arena::CalcTable;
 use super::taffy_bridge::{ContainingBlock, ExtractCtx, finite_or};
 use super::taffy_style::establishes_containing_block;
-use super::tree::{HitLayer, Rect};
+use super::tree::{HitLayer, Rect, Viewport};
 
 pub(super) fn resolve_stacking(
     slot: &NodeSlot,
@@ -96,5 +100,53 @@ pub(super) fn build_child_ctx(
         containing,
         in_table_part: false,
         depth: ctx.depth.saturating_add(1),
+    }
+}
+
+pub(super) fn map_grid_placement(placement: GridPlacement) -> taffy::Line<taffy::GridPlacement> {
+    taffy::Line {
+        start: map_grid_line(placement.start),
+        end: map_grid_line(placement.end),
+    }
+}
+
+fn map_grid_line(gl: GridLine) -> taffy::GridPlacement {
+    match gl {
+        GridLine::Auto => taffy::GridPlacement::Auto,
+        GridLine::Line(n) => taffy_line(n),
+        GridLine::Span(n) => taffy_span(n),
+    }
+}
+
+pub(super) fn to_size_limit(
+    len: Length,
+    viewport: Viewport,
+    calc: &mut CalcTable,
+) -> LengthPercentageAuto {
+    to_lpa(len, viewport, calc, true)
+}
+
+pub(super) fn to_inset(
+    len: Length,
+    viewport: Viewport,
+    calc: &mut CalcTable,
+) -> LengthPercentageAuto {
+    to_lpa(len, viewport, calc, false)
+}
+
+fn to_lpa(
+    len: Length,
+    viewport: Viewport,
+    calc: &mut CalcTable,
+    non_negative: bool,
+) -> LengthPercentageAuto {
+    match len {
+        Length::Auto => LengthPercentageAuto::auto(),
+        Length::Px(px) => LengthPercentageAuto::length(px),
+        Length::Percent(pct) => LengthPercentageAuto::percent(pct / 100.0),
+        Length::Calc { px, pct } => LengthPercentageAuto::calc(calc.insert(px, pct, non_negative)),
+        other => other
+            .resolve_viewport_px(viewport.width, viewport.height)
+            .map_or_else(LengthPercentageAuto::auto, LengthPercentageAuto::length),
     }
 }

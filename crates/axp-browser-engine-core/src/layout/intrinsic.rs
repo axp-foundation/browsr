@@ -99,7 +99,10 @@ pub(super) fn natural_size(
 fn svg_natural_size(slot: &NodeSlot) -> NaturalSize {
     let width = parse_media_dim_opt(slot.attr("width"));
     let height = parse_media_dim_opt(slot.attr("height"));
-    let view_box = slot.attr("viewBox").and_then(crate::svg::parse_viewbox);
+    let view_box = slot
+        .attr("viewBox")
+        .or_else(|| slot.attr("viewbox"))
+        .and_then(crate::svg::parse_viewbox);
     let ratio = match (width, height) {
         (Some(w), Some(h)) => ratio_of(w, h),
         _ => view_box.and_then(|vb| ratio_of(vb.width, vb.height)),
@@ -118,23 +121,184 @@ fn img_natural_size(
 ) -> Option<NaturalSize> {
     let attr_w = parse_media_dim_opt(slot.attr("width"));
     let attr_h = parse_media_dim_opt(slot.attr("height"));
-    let natural = images
-        .zip(slot.attr("src"))
-        .and_then(|(cache, src)| cache.peek_resolved(base_url, src))
-        .filter(|img| img.width > 0 && img.height > 0)
-        .map(|img| (img.width as f32, img.height as f32));
+    let src = slot.attr("src");
+    let data_nat = src.and_then(|url| {
+        if is_svg_data_url(url) {
+            svg_data_url_natural_size(url)
+        } else {
+            None
+        }
+    });
+    let natural = if let Some(nat) = data_nat {
+        Some(nat)
+    } else {
+        images
+            .zip(src)
+            .and_then(|(cache, url)| cache.peek_resolved(base_url, url))
+            .filter(|img| img.width > 0 && img.height > 0)
+            .map(|img| NaturalSize::with_ratio(img.width as f32, img.height as f32))
+            .or_else(|| src.and_then(raster_data_url_natural_size))
+    };
     match (attr_w, attr_h, natural) {
         (Some(w), Some(h), _) => Some(NaturalSize {
-            ratio: natural.map_or_else(|| ratio_of(w, h), |(nw, nh)| ratio_of(nw, nh)),
+            ratio: natural
+                .and_then(|n| n.ratio)
+                .or_else(|| ratio_of(w, h)),
             ..NaturalSize::fixed(w, h)
         }),
-        (Some(w), None, Some((nw, nh))) => Some(NaturalSize::with_ratio(w, w * (nh / nw))),
-        (None, Some(h), Some((nw, nh))) => Some(NaturalSize::with_ratio(h * (nw / nh), h)),
-        (None, None, Some((nw, nh))) => Some(NaturalSize::with_ratio(nw, nh)),
+        (Some(w), None, Some(nat)) => {
+            let h = nat
+                .ratio
+                .filter(|&r| r > 0.0)
+                .map(|r| w / r)
+                .or(nat.height)
+                .unwrap_or(DEFAULT_REPLACED_HEIGHT);
+            Some(NaturalSize {
+                width: Some(w),
+                height: Some(h),
+                ratio: nat.ratio,
+            })
+        }
+        (None, Some(h), Some(nat)) => {
+            let w = nat
+                .ratio
+                .filter(|&r| r > 0.0)
+                .map(|r| h * r)
+                .or(nat.width)
+                .unwrap_or(DEFAULT_REPLACED_WIDTH);
+            Some(NaturalSize {
+                width: Some(w),
+                height: Some(h),
+                ratio: nat.ratio,
+            })
+        }
+        (None, None, Some(nat)) => Some(nat),
         (Some(w), None, None) => Some(NaturalSize::with_ratio(w, w)),
         (None, Some(h), None) => Some(NaturalSize::with_ratio(h, h)),
         (None, None, None) => None,
     }
+}
+
+fn is_svg_data_url(src: &str) -> bool {
+    let trimmed = src.trim();
+    trimmed
+        .get(..18)
+        .is_some_and(|p| p.eq_ignore_ascii_case("data:image/svg+xml"))
+}
+
+fn split_data_url(src: &str) -> Option<(&str, bool, &str)> {
+    let trimmed = src.trim();
+    let rest = trimmed
+        .get(5..)?
+        .strip_prefix("")
+        .filter(|_| trimmed.get(..5).is_some_and(|p| p.eq_ignore_ascii_case("data:")))?;
+    let (meta, payload) = rest.split_once(',')?;
+    let mut parts = meta.split(';');
+    let mime = parts.next()?.trim();
+    let is_base64 = parts.any(|p| p.trim().eq_ignore_ascii_case("base64"));
+    Some((mime, is_base64, payload))
+}
+
+fn svg_data_url_natural_size(src: &str) -> Option<NaturalSize> {
+    let (mime, is_base64, payload) = split_data_url(src)?;
+    if !mime.eq_ignore_ascii_case("image/svg+xml") {
+        return None;
+    }
+    let bytes = if is_base64 {
+        decode_base64(payload.as_bytes())?
+    } else {
+        percent_decode(payload.as_bytes())
+    };
+    if bytes.len() > 256 * 1024 {
+        return None;
+    }
+    let text = std::str::from_utf8(&bytes).ok()?;
+    let dom = crate::dom::parse_html_chunked(text);
+    let svg = dom
+        .iter_slots()
+        .find(|s| s.tag().is_some_and(|t| t.eq_ignore_ascii_case("svg")))?;
+    Some(svg_natural_size(svg))
+}
+
+fn raster_data_url_natural_size(src: &str) -> Option<NaturalSize> {
+    let (mime, is_base64, payload) = split_data_url(src)?;
+    if !is_base64 {
+        return None;
+    }
+    let supported = mime.eq_ignore_ascii_case("image/png")
+        || mime.eq_ignore_ascii_case("image/jpeg")
+        || mime.eq_ignore_ascii_case("image/jpg")
+        || mime.eq_ignore_ascii_case("image/gif")
+        || mime.eq_ignore_ascii_case("image/webp");
+    if !supported {
+        return None;
+    }
+    let bytes = decode_base64(payload.as_bytes())?;
+    let dims = crate::images::probe_image_dimensions(&bytes).ok()?;
+    Some(NaturalSize::with_ratio(dims.width as f32, dims.height as f32))
+}
+
+fn percent_decode(input: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(input.len());
+    let mut i = 0usize;
+    while i < input.len() {
+        if input[i] == b'%'
+            && i + 2 < input.len()
+            && let (Some(hi), Some(lo)) = (hex_val(input[i + 1]), hex_val(input[i + 2]))
+        {
+            out.push((hi << 4) | lo);
+            i += 3;
+            continue;
+        }
+        out.push(input[i]);
+        i += 1;
+    }
+    out
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn decode_base64(input: &[u8]) -> Option<Vec<u8>> {
+    fn val(b: u8) -> Option<u8> {
+        match b {
+            b'A'..=b'Z' => Some(b - b'A'),
+            b'a'..=b'z' => Some(b - b'a' + 26),
+            b'0'..=b'9' => Some(b - b'0' + 52),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    }
+    let filtered: Vec<u8> = input
+        .iter()
+        .copied()
+        .filter(|b| !b.is_ascii_whitespace())
+        .collect();
+    if filtered.is_empty() || filtered.len() % 4 != 0 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(filtered.len() / 4 * 3);
+    for chunk in filtered.chunks_exact(4) {
+        let a = val(chunk[0])?;
+        let b = val(chunk[1])?;
+        out.push((a << 2) | (b >> 4));
+        if chunk[2] != b'=' {
+            let c = val(chunk[2])?;
+            out.push((b << 4) | (c >> 2));
+            if chunk[3] != b'=' {
+                let d = val(chunk[3])?;
+                out.push((c << 6) | d);
+            }
+        }
+    }
+    Some(out)
 }
 
 fn parse_media_dim_opt(raw: Option<&str>) -> Option<f32> {
@@ -144,4 +308,48 @@ fn parse_media_dim_opt(raw: Option<&str>) -> Option<f32> {
 
 fn parse_media_dim(raw: Option<&str>, fallback: f32) -> f32 {
     parse_media_dim_opt(raw).unwrap_or(fallback)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn svg_data_urls_preserve_natural_dimensions_and_ratio() {
+        let bare = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'%3E%3Crect width='100%' height='100%'/%3E%3C/svg%3E";
+        assert_eq!(
+            svg_data_url_natural_size(bare),
+            Some(NaturalSize {
+                width: None,
+                height: None,
+                ratio: None,
+            })
+        );
+
+        let vb_only = "data:image/svg+xml,%3Csvg viewBox='0 0 100 10' xmlns='http://www.w3.org/2000/svg'%3E%3C/svg%3E";
+        assert_eq!(
+            svg_data_url_natural_size(vb_only),
+            Some(NaturalSize {
+                width: None,
+                height: None,
+                ratio: Some(10.0),
+            })
+        );
+
+        let vb_w = "data:image/svg+xml,%3Csvg viewBox='0 0 100 10' width='100px' xmlns='http://www.w3.org/2000/svg'%3E%3C/svg%3E";
+        assert_eq!(
+            svg_data_url_natural_size(vb_w),
+            Some(NaturalSize {
+                width: Some(100.0),
+                height: None,
+                ratio: Some(10.0),
+            })
+        );
+
+        let png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAMgAAACWAQMAAAChElVaAAAABGdBTUEAALGPC/xhBQAAACBjSFJNAAB6JgAAgIQAAPoAAACA6AAAdTAAAOpgAAA6mAAAF3CculE8AAAABlBMVEUAgAD///8UPy9PAAAAAWJLR0QB/wIt3gAAAAd0SU1FB+MBDwkdA1Cz/EMAAAAbSURBVEjH7cGBAAAAAMOg+VPf4ARVAQAAAM8ADzwAAeM8wQsAAAAldEVYdGRhdGU6Y3JlYXRlADIwMTktMDEtMTVUMTc6Mjk6MDMtMDg6MDCYDy9IAAAAJXRFWHRkYXRlOm1vZGlmeQAyMDE5LTAxLTE1VDE3OjI5OjAzLTA4OjAw6VKX9AAAAABJRU5ErkJggg==";
+        assert_eq!(
+            raster_data_url_natural_size(png),
+            Some(NaturalSize::with_ratio(200.0, 150.0))
+        );
+    }
 }

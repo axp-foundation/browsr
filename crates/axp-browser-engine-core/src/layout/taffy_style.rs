@@ -3,12 +3,11 @@
 use std::sync::OnceLock;
 
 use skrifa::FontRef;
-use taffy::style_helpers::{line as taffy_line, span as taffy_span};
 use taffy::{Dimension, LengthPercentage, LengthPercentageAuto, Size};
 
 use crate::css::{
-    AlignKeyword, Alignment, BoxEdges, ComputedStyle, Display, FlexDirection, FlexWrap, GridLine,
-    GridPlacement, GridTrack, GridTrackBound, Length, Overflow, Position,
+    AlignKeyword, Alignment, BoxEdges, ComputedStyle, Display, FlexDirection, FlexWrap, GridTrack,
+    GridTrackBound, Length, Overflow, Position,
 };
 use crate::dom::{NodeKind, NodeSlot};
 use crate::fonts::{BUNDLED_ORLO_FONTS, resolve_bundled_orlo_font};
@@ -17,6 +16,7 @@ use crate::images::DecodedImageCache;
 use super::intrinsic::{NaturalSize, natural_size};
 use super::layout_arena::CalcTable;
 use super::taffy_bridge::{DEFAULT_CONTROL_HEIGHT, DEFAULT_CONTROL_WIDTH, finite_or};
+use super::taffy_extract::{map_grid_placement, to_inset, to_size_limit};
 use super::tree::Viewport;
 
 /// Line height of single-line control text relative to its font size.
@@ -650,20 +650,33 @@ pub(super) fn used_ratio(style: &ComputedStyle, natural: Option<NaturalSize>) ->
     }
 }
 
-fn replaced_auto_width(natural: NaturalSize, style: &ComputedStyle) -> Dimension {
+fn replaced_auto_width(
+    natural: NaturalSize,
+    style: &ComputedStyle,
+    calc: &mut CalcTable,
+) -> Dimension {
     let has_ratio = used_ratio(style, Some(natural)).is_some();
     if has_ratio && style.height != Length::Auto {
         return Dimension::auto();
     }
     if has_ratio && natural.width.is_none() && natural.height.is_none() {
-        let abs_insets_both = matches!(style.position, Position::Absolute | Position::Fixed)
-            && style.left != Length::Auto
-            && style.right != Length::Auto;
-        return if abs_insets_both {
-            Dimension::auto()
-        } else {
-            Dimension::percent(1.0)
-        };
+        let is_abs = matches!(style.position, Position::Absolute | Position::Fixed);
+        if is_abs && style.left != Length::Auto && style.right != Length::Auto {
+            return Dimension::auto();
+        }
+        if is_abs {
+            let margin_x = finite_or(style.margin.left, 0.0).max(0.0)
+                + finite_or(style.margin.right, 0.0).max(0.0);
+            let extra = if style.border_box_sizing {
+                margin_x
+            } else {
+                margin_x + BoxInsets::of(style).x
+            };
+            if extra > 0.0 {
+                return Dimension::calc(calc.insert(-extra, 100.0, true));
+            }
+        }
+        return Dimension::percent(1.0);
     }
     let (width, _) = natural.default_content_size(0.0);
     Dimension::length(content_to_style_px(width, BoxInsets::of(style).x, style))
@@ -684,7 +697,7 @@ fn resolve_taffy_width(
             if matches!(slot.kind, NodeKind::Document) {
                 Dimension::length(viewport.width.max(1.0))
             } else if let Some(natural) = natural {
-                replaced_auto_width(natural, style)
+                replaced_auto_width(natural, style, calc)
             } else if style.display == Display::Inline && is_form_control(slot) {
                 Dimension::length(content_to_style_px(
                     DEFAULT_CONTROL_WIDTH,
@@ -733,21 +746,6 @@ fn resolve_taffy_height(
     }
 }
 
-fn map_grid_placement(placement: GridPlacement) -> taffy::Line<taffy::GridPlacement> {
-    taffy::Line {
-        start: map_grid_line(placement.start),
-        end: map_grid_line(placement.end),
-    }
-}
-
-fn map_grid_line(gl: GridLine) -> taffy::GridPlacement {
-    match gl {
-        GridLine::Auto => taffy::GridPlacement::Auto,
-        GridLine::Line(n) => taffy_line(n),
-        GridLine::Span(n) => taffy_span(n),
-    }
-}
-
 fn resolve_stretch_limit(
     style: &ComputedStyle,
     horizontal: bool,
@@ -767,31 +765,6 @@ fn resolve_stretch_limit(
         margin + style.padding.top.max(0.0) + style.padding.bottom.max(0.0) + bt + bb
     };
     LengthPercentageAuto::calc(calc.insert(-extra, 100.0, true))
-}
-
-fn to_size_limit(len: Length, viewport: Viewport, calc: &mut CalcTable) -> LengthPercentageAuto {
-    to_lpa(len, viewport, calc, true)
-}
-
-fn to_inset(len: Length, viewport: Viewport, calc: &mut CalcTable) -> LengthPercentageAuto {
-    to_lpa(len, viewport, calc, false)
-}
-
-fn to_lpa(
-    len: Length,
-    viewport: Viewport,
-    calc: &mut CalcTable,
-    non_negative: bool,
-) -> LengthPercentageAuto {
-    match len {
-        Length::Auto => LengthPercentageAuto::auto(),
-        Length::Px(px) => LengthPercentageAuto::length(px),
-        Length::Percent(pct) => LengthPercentageAuto::percent(pct / 100.0),
-        Length::Calc { px, pct } => LengthPercentageAuto::calc(calc.insert(px, pct, non_negative)),
-        other => other
-            .resolve_viewport_px(viewport.width, viewport.height)
-            .map_or_else(LengthPercentageAuto::auto, LengthPercentageAuto::length),
-    }
 }
 
 #[cfg(test)]
@@ -942,5 +915,90 @@ mod tests {
         assert_eq!((m.top, m.right, m.bottom, m.left), (50.0, 0.0, -5.0, 20.0));
         assert_eq!((p.top, p.right, p.bottom, p.left), (40.0, 0.0, 0.0, 20.0));
         assert_eq!(resolve_margin_edge_px(Length::Auto, 400.0, vp), None);
+    }
+
+    #[test]
+    fn abspos_viewbox_only_svg_subtracts_margins_and_insets() {
+        let mut arena = LayoutArena::default();
+        let mut style = ComputedStyle::default();
+        style.position = Position::Absolute;
+        style.bottom = Length::Px(0.0);
+        style.right = Length::Px(0.0);
+        style.margin = BoxEdges {
+            top: 1.0,
+            right: 3.0,
+            bottom: 7.0,
+            left: 9.0,
+        };
+        style.margin_lengths = [
+            Length::Px(1.0),
+            Length::Px(3.0),
+            Length::Px(7.0),
+            Length::Px(9.0),
+        ];
+        style.padding = BoxEdges {
+            top: 10.0,
+            right: 10.0,
+            bottom: 10.0,
+            left: 10.0,
+        };
+        style.padding_lengths = [Length::Px(10.0); 4];
+        style.border_sides.top.width = 3.0;
+        style.border_sides.right.width = 7.0;
+        style.border_sides.bottom.width = 9.0;
+        style.border_sides.left.width = 11.0;
+        let nat = NaturalSize {
+            width: None,
+            height: None,
+            ratio: Some(10.0),
+        };
+        let mut child_style = taffy::Style {
+            position: taffy::Position::Absolute,
+            inset: taffy::Rect {
+                left: LengthPercentageAuto::auto(),
+                right: LengthPercentageAuto::length(0.0),
+                top: LengthPercentageAuto::auto(),
+                bottom: LengthPercentageAuto::length(0.0),
+            },
+            size: Size {
+                width: replaced_auto_width(nat, &style, &mut arena.calc),
+                height: Dimension::auto(),
+            },
+            aspect_ratio: Some(10.0),
+            item_is_replaced: true,
+            ..Default::default()
+        };
+        apply_box_edges_with_borders(
+            &mut child_style,
+            style.border_sides.used_widths(),
+            style.margin_lengths,
+            style.padding_lengths,
+            Viewport::default(),
+            &mut arena.calc,
+        );
+        let child = arena.push(child_style, LayoutNodeCtx::Slot(1), Vec::new());
+        let parent_style = taffy::Style {
+            display: taffy::Display::Block,
+            position: taffy::Position::Relative,
+            size: Size {
+                width: Dimension::length(400.0),
+                height: Dimension::length(200.0),
+            },
+            ..Default::default()
+        };
+        let parent = arena.push(parent_style, LayoutNodeCtx::Slot(0), vec![child]);
+        arena.compute(
+            parent,
+            Size {
+                width: AvailableSpace::Definite(400.0),
+                height: AvailableSpace::Definite(200.0),
+            },
+            |_, _| None,
+        );
+        let layout = arena.layout(child);
+        assert_eq!(layout.size.width, 388.0);
+        assert_eq!(layout.size.height, 67.0);
+        assert_eq!(layout.location.x, 9.0);
+        assert_eq!(layout.location.y, 126.0);
     }
 }
