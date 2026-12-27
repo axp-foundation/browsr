@@ -19,7 +19,7 @@ use crate::js::web_apis::{TimerEntry, push_host_timer};
 
 use super::animate_interp::{
     AnimationOptions, Keyframe, apply_styles, capture_underlying_styles, eval_styles_at,
-    parse_keyframes, parse_options, restore_inline_styles,
+    parse_keyframes, parse_options, resolve_keyframe_keywords, restore_inline_styles,
 };
 
 const MAX_TIMER_DELAY_MS: f64 = 60_000.0;
@@ -633,9 +633,10 @@ fn attach_animation_event_target(vm: &mut Vm, anim: Handle) -> EcmaResult<()> {
 /// Implementation of `Element.prototype.animate(keyframes, options)`.
 pub(crate) fn element_animate(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
     let target = require_live_handle(vm, this)?;
-    let (keyframes, props) = parse_keyframes(vm, arg(args, 0));
+    let (mut keyframes, props) = parse_keyframes(vm, arg(args, 0));
     let opts = parse_options(vm, arg(args, 1));
     let (original_inline, underlying) = capture_underlying_styles(vm, this, &target, &props);
+    resolve_keyframe_keywords(vm, this, &target, &original_inline, &mut keyframes);
     let doc_id = target.doc_id;
     let total_ms = opts.active_end_time();
     let instant_finish = total_ms == 0.0;
@@ -798,6 +799,38 @@ mod tests {
                 "bg:rgb(0, 38, 0)",
                 "ml:200px",
                 "ml-after-cancel:50px",
+            ]
+        );
+    }
+
+    #[test]
+    fn element_animate_resolves_css_wide_and_currentcolor_keywords() {
+        let logs = run(
+            r#"<html><body><div id="p" style="row-gap: 90px; background-color: rgb(238, 238, 238);"><div id="c" style="color: rgba(0, 0, 255, 0.5);"></div></div></body></html>"#,
+            r#"
+            const el = document.getElementById("c");
+            const a1 = el.animate([{ rowGap: "inherit" }, { rowGap: "20px" }], { duration: 1000, fill: "both" });
+            a1.pause();
+            a1.currentTime = 300;
+            console.log("inherit-gap:" + el.style.rowGap);
+
+            const a2 = el.animate([{ backgroundColor: "initial" }, { backgroundColor: "green" }], { duration: 1000, fill: "both" });
+            a2.pause();
+            a2.currentTime = 300;
+            console.log("initial-bg:" + el.style.backgroundColor);
+
+            const a3 = el.animate([{ backgroundColor: "currentcolor" }, { backgroundColor: "rgba(0, 255, 0, 0.75)" }], { duration: 1000, fill: "both" });
+            a3.pause();
+            a3.currentTime = 500;
+            console.log("cc-bg:" + el.style.backgroundColor);
+            "#,
+        );
+        assert_eq!(
+            logs,
+            vec![
+                "inherit-gap:69px",
+                "initial-bg:rgba(0, 128, 0, 0.3)",
+                "cc-bg:rgba(0, 153, 102, 0.63)",
             ]
         );
     }
