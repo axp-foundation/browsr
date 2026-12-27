@@ -1013,4 +1013,80 @@ mod tests {
         assert_eq!(layout.location.x, 9.0);
         assert_eq!(layout.location.y, 126.0);
     }
+
+    #[test]
+    fn vertical_writing_mode_flex_img_matches_all_18_size_005v_cases_with_decoded_image() {
+        const PNG_16X16: &[u8] = &[
+            137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 16, 0, 0, 0, 16,
+            8, 6, 0, 0, 0, 31, 243, 255, 97, 0, 0, 0, 24, 73, 68, 65, 84, 120, 156, 99, 96, 96,
+            248, 255, 159, 50, 60, 106, 192, 168, 1, 163, 6, 12, 19, 3, 0, 50, 166, 254, 16, 229,
+            181, 228, 171, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+        ];
+        let cases: &[(&str, f32, f32)] = &[
+            ("", 40.0, 40.0),
+            ("width: 30px", 40.0, 40.0),
+            ("height: 30px", 40.0, 30.0),
+            ("flex: 1 1 30px", 40.0, 40.0),
+            ("min-width: 34px", 40.0, 40.0),
+            ("min-height: 34px", 40.0, 40.0),
+            ("min-width: 30px; min-height: 34px", 40.0, 40.0),
+            ("min-width: 34px; min-height: 30px", 40.0, 40.0),
+            ("max-width: 10px", 10.0, 10.0),
+            ("max-height: 10px", 40.0, 10.0),
+            ("max-width: 10px; max-height: 6px", 10.0, 6.0),
+            ("max-width: 6px; max-height: 10px", 6.0, 6.0),
+            ("min-width: 30px; max-height: 10px", 40.0, 10.0),
+            ("max-width: 10px; min-height: 30px", 10.0, 30.0),
+            ("min-width: 30px; height: 10px", 40.0, 10.0),
+            ("width: 30px; max-height: 10px", 40.0, 10.0),
+            ("max-width: 10px; height: 30px", 10.0, 30.0),
+            ("width: 10px; min-height: 30px", 40.0, 40.0),
+        ];
+        let base_url = "http://127.0.0.1:8080/css/css-flexbox/image-as-flexitem-size-005v.html";
+        let mut cache = DecodedImageCache::default();
+        cache
+            .insert_or_decode(
+                "http://127.0.0.1:8080/css/css-flexbox/support/solidblue.png",
+                PNG_16X16,
+            )
+            .expect("decode 16x16 test png");
+
+        let mut html = String::from(
+            r#"<!doctype html><html><head><style>
+                .flexbox { display: flex; flex-direction: row; width: 40px; height: 40px; align-items: flex-start; border: 1px solid black; }
+                .flexbox > * { flex: 1; writing-mode: vertical-lr; min-width: 0; min-height: 0; }
+            </style></head><body>"#,
+        );
+        for (i, (style, _, _)) in cases.iter().enumerate() {
+            html.push_str(&format!(
+                r#"<div class="flexbox"><img id="img{i}" src="support/solidblue.png" style="{style}"></div>"#
+            ));
+        }
+        html.push_str("</body></html>");
+
+        let dom = crate::dom::parse_html_chunked(&html);
+        let styles = crate::css::compute_styles(&dom);
+        let tree = super::super::taffy_bridge::compute_layout_with_images(
+            &dom,
+            &styles,
+            Viewport::default(),
+            Some(&cache),
+            Some(base_url),
+        );
+        for (i, (style, exp_w, exp_h)) in cases.iter().enumerate() {
+            let id = format!("img{i}");
+            let slot = dom
+                .iter_slots()
+                .find(|s| s.attr("id") == Some(id.as_str()))
+                .map(|s| s.slot_index)
+                .expect("img slot");
+            let rect = tree.get(slot).expect("img box").bounds;
+            assert!(
+                (rect.width - exp_w).abs() < 0.01 && (rect.height - exp_h).abs() < 0.01,
+                "case {i} ({style}): expected ({exp_w}, {exp_h}), got ({}, {})",
+                rect.width,
+                rect.height
+            );
+        }
+    }
 }
