@@ -6,14 +6,19 @@ use std::collections::VecDeque;
 use crate::dom::{NodeSlot, SlabDom};
 use crate::layout::Viewport;
 
+use super::background_props::{CssFilter, DropShadowSpec};
+use super::background_props_effects::parse_filter;
 use super::background_props_fmt::{
-    format_background_position, format_filter_with_current, format_object_position,
+    format_background_position, format_filter, format_filter_with_current, format_object_position,
 };
 use super::border_format::{format_box_shadows, format_color_css, format_corner_radius};
 use super::cascade_decl::apply_cascaded_declaration;
 use super::custom_props::CustomPropScope;
 use super::keyframes::{AnimationFillMode, AnimationSpec, KeyframeMap};
-use super::keyframes_interp::{KeyframeComposite, compose_css_value, interpolate_css_value};
+use super::keyframes_interp::{
+    KeyframeComposite, compose_css_value, filter_identity, interpolate_color,
+    interpolate_css_value, interpolate_number,
+};
 use super::style_map::FxHashMap;
 use super::text_props::{LineHeight, TextShadow};
 use super::transform_props::format_transform_matrix;
@@ -78,6 +83,7 @@ const TRANSITIONABLE_PROPS: &[&str] = &[
     "letter-spacing",
     "word-spacing",
     "text-indent",
+    "text-decoration-thickness",
     "z-index",
     "transform",
     "filter",
@@ -331,14 +337,19 @@ fn build_prop_stops(
 }
 
 fn resolve_kf_value(base: &ComputedStyle, flags: InheritedFlags, prop: &str, raw: &str) -> String {
-    if preserves_raw_list_syntax(prop) {
-        let lower = raw.trim().to_ascii_lowercase();
-        if !matches!(
+    let lower = raw.trim().to_ascii_lowercase();
+    if matches!(prop, "row-gap" | "column-gap")
+        && matches!(lower.as_str(), "initial" | "unset" | "normal")
+    {
+        return "normal".to_owned();
+    }
+    if preserves_raw_list_syntax(prop)
+        && !matches!(
             lower.as_str(),
             "currentcolor" | "initial" | "inherit" | "unset"
-        ) {
-            return raw.to_owned();
-        }
+        )
+    {
+        return raw.to_owned();
     }
     let mut tmp = base.clone();
     let mut f = flags;
@@ -480,6 +491,12 @@ fn apply_single_transition(
     if from_val == to_val {
         return;
     }
+    if spec.behavior == TransitionBehavior::Normal
+        && matches!(prop, "row-gap" | "column-gap")
+        && (from_val == "normal" || to_val == "normal")
+    {
+        return;
+    }
     let val = interpolate_css_value(prop, &from_val, &to_val, eased);
     apply_cascaded_declaration(out, flags, prop, &val);
 }
@@ -544,6 +561,10 @@ pub(super) fn extract_computed_prop(s: &ComputedStyle, prop: &str) -> Option<Str
         "letter-spacing" => fmt_px(s.letter_spacing),
         "word-spacing" => fmt_px(s.word_spacing),
         "text-indent" => fmt_len(s.text_indent),
+        "text-decoration-thickness" => s
+            .text_decoration
+            .thickness
+            .map_or_else(|| "auto".to_owned(), fmt_px),
         "z-index" => s.z_index.map_or_else(|| "auto".to_owned(), |z| z.to_string()),
         "transform" => {
             if s.transform_ops.is_empty() {
@@ -609,6 +630,89 @@ fn fmt_line_height(lh: LineHeight, font_size: f32) -> String {
         LineHeight::Percent(p) => fmt_px(p / 100.0 * font_size),
         LineHeight::Px(px) => fmt_px(px),
     }
+}
+
+/// Accumulate two CSS filter lists component-wise using filter identity defaults.
+pub(super) fn try_accumulate_filter(base: &str, val: &str) -> Option<String> {
+    use CssFilter as F;
+    let (b, v) = (parse_filter(base)?, parse_filter(val)?);
+    if b.is_empty() {
+        return Some(format_filter(&v));
+    }
+    if v.is_empty() {
+        return Some(format_filter(&b));
+    }
+    let max_len = b.len().max(v.len());
+    let mut out = Vec::with_capacity(max_len);
+    for i in 0..max_len {
+        let (x, y) = match (b.get(i), v.get(i)) {
+            (Some(x), Some(y)) => (x.clone(), y.clone()),
+            (Some(x), None) => (x.clone(), filter_identity(x)),
+            (None, Some(y)) => (filter_identity(y), y.clone()),
+            (None, None) => continue,
+        };
+        out.push(match (x, y) {
+            (F::Blur(a), F::Blur(b)) => F::Blur((a + b).max(0.0)),
+            (F::Brightness(a), F::Brightness(b)) => F::Brightness((a + b - 1.0).max(0.0)),
+            (F::Contrast(a), F::Contrast(b)) => F::Contrast((a + b - 1.0).max(0.0)),
+            (F::Opacity(a), F::Opacity(b)) => F::Opacity((a + b - 1.0).clamp(0.0, 1.0)),
+            (F::Saturate(a), F::Saturate(b)) => F::Saturate((a + b - 1.0).max(0.0)),
+            (F::Grayscale(a), F::Grayscale(b)) => F::Grayscale((a + b).clamp(0.0, 1.0)),
+            (F::Invert(a), F::Invert(b)) => F::Invert((a + b).clamp(0.0, 1.0)),
+            (F::Sepia(a), F::Sepia(b)) => F::Sepia((a + b).clamp(0.0, 1.0)),
+            (F::HueRotate(a), F::HueRotate(b)) => F::HueRotate(a + b),
+            (F::DropShadow(a), F::DropShadow(b)) => F::DropShadow(DropShadowSpec {
+                offset_x: a.offset_x + b.offset_x,
+                offset_y: a.offset_y + b.offset_y,
+                blur: (a.blur + b.blur).max(0.0),
+                color: Color {
+                    r: a.color.r.saturating_add(b.color.r),
+                    g: a.color.g.saturating_add(b.color.g),
+                    b: a.color.b.saturating_add(b.color.b),
+                    a: a.color.a.saturating_add(b.color.a),
+                },
+            }),
+            _ => return None,
+        });
+    }
+    Some(format_filter(&out))
+}
+
+/// Interpolate two CSS `text-shadow` lists component-wise at progress `t`.
+pub(super) fn try_interp_text_shadow(from: &str, to: &str, t: f32) -> Option<String> {
+    let ctx = LengthContext::default();
+    let (s0, s1) = (
+        TextShadow::parse_list(from, &ctx, None)?,
+        TextShadow::parse_list(to, &ctx, None)?,
+    );
+    let zero = Color { r: 0, g: 0, b: 0, a: 0 };
+    let max_len = s0.len().max(s1.len());
+    let mut mid = Vec::with_capacity(max_len);
+    for i in 0..max_len {
+        let a = s0.get(i).copied().unwrap_or(TextShadow {
+            offset_x: 0.0,
+            offset_y: 0.0,
+            blur: 0.0,
+            color: Some(zero),
+        });
+        let b = s1.get(i).copied().unwrap_or(TextShadow {
+            offset_x: 0.0,
+            offset_y: 0.0,
+            blur: 0.0,
+            color: Some(zero),
+        });
+        mid.push(TextShadow {
+            offset_x: interpolate_number(a.offset_x, b.offset_x, t),
+            offset_y: interpolate_number(a.offset_y, b.offset_y, t),
+            blur: interpolate_number(a.blur, b.blur, t).max(0.0),
+            color: Some(interpolate_color(
+                a.color.unwrap_or(zero),
+                b.color.unwrap_or(zero),
+                t,
+            )),
+        });
+    }
+    Some(format_text_shadows(&mid, zero))
 }
 
 fn format_text_shadows(shadows: &[TextShadow], current: Color) -> String {
@@ -723,5 +827,45 @@ mod tests {
         };
         apply_css_transitions(&dom, slot, &mut changed, flags);
         assert!((changed.opacity - 0.5).abs() < 1e-4);
+    }
+
+    #[test]
+    fn accumulates_filters_and_interpolates_text_shadow() {
+        assert_eq!(
+            compose_css_value(
+                "backdrop-filter",
+                "blur(10px)",
+                "blur(40px)",
+                KeyframeComposite::Accumulate
+            ),
+            "blur(50px)"
+        );
+        assert_eq!(
+            compose_css_value(
+                "backdrop-filter",
+                "brightness(0.25)",
+                "brightness(0.5)",
+                KeyframeComposite::Accumulate
+            ),
+            "brightness(0)"
+        );
+        assert_eq!(
+            compose_css_value(
+                "backdrop-filter",
+                "hue-rotate(45deg)",
+                "hue-rotate(140deg)",
+                KeyframeComposite::Accumulate
+            ),
+            "hue-rotate(185deg)"
+        );
+        assert_eq!(
+            interpolate_css_value(
+                "text-shadow",
+                "rgb(0, 0, 0) 0px 0px 0px",
+                "rgb(100, 200, 0) 20px 10px 4px",
+                0.5
+            ),
+            "rgb(50, 100, 0) 10px 5px 2px"
+        );
     }
 }

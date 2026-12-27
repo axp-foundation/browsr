@@ -351,7 +351,7 @@ pub(super) fn apply_animation_declaration(
     prop: &str,
     raw: &str,
 ) -> bool {
-    let first = raw.split(',').next().unwrap_or(raw);
+    let first = split_top_level_commas(raw).into_iter().next().unwrap_or(raw);
     match prop {
         "animation" => style.animation = parse_animation_shorthand(raw).map(Box::new),
         "animation-name" => {
@@ -655,5 +655,31 @@ mod tests {
         ));
         apply_forwards_keyframes_with_viewport(&mut style_calc, &map_calc, None, None, vp);
         assert_eq!(style_calc.width, Length::Px(410.0));
+    }
+
+    #[test]
+    fn parses_comma_bearing_animation_timing_functions() {
+        let mut style = ComputedStyle::default();
+        assert!(apply_animation_declaration(
+            &mut style,
+            "animation-timing-function",
+            "steps(1, end), linear"
+        ));
+        assert_eq!(
+            style.animation.as_deref().map(|s| s.timing_function),
+            Some(TimingFunction::Steps(
+                1,
+                super::super::transitions::StepPosition::End
+            ))
+        );
+        assert!(apply_animation_declaration(
+            &mut style,
+            "animation-timing-function",
+            "cubic-bezier(0, -0.4, 1, -0.4)"
+        ));
+        assert_eq!(
+            style.animation.as_deref().map(|s| s.timing_function),
+            Some(TimingFunction::CubicBezier(0.0, -0.4, 1.0, -0.4))
+        );
     }
 }

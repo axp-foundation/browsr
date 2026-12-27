@@ -310,12 +310,9 @@ pub fn interpolate_box_shadows(from: &[BoxShadow], to: &[BoxShadow], t: f32) -> 
     )
 }
 
-/// Interpolate two CSS `filter` lists, padding missing tail entries with identity filters.
-#[must_use]
-#[allow(dead_code)]
-pub fn interpolate_filters(from: &[CssFilter], to: &[CssFilter], t: f32) -> Vec<CssFilter> {
+pub(super) fn filter_identity(f: &CssFilter) -> CssFilter {
     use CssFilter as F;
-    let id = |f: &CssFilter| match f {
+    match f {
         F::Blur(_) => F::Blur(0.0),
         F::Brightness(_) => F::Brightness(1.0),
         F::Contrast(_) => F::Contrast(1.0),
@@ -332,8 +329,15 @@ pub fn interpolate_filters(from: &[CssFilter], to: &[CssFilter], t: f32) -> Vec<
             color: Color { r: 0, g: 0, b: 0, a: 0 },
         }),
         _ => f.clone(),
-    };
-    lerp_list(from, to, t, id, |a, b, p| {
+    }
+}
+
+/// Interpolate two CSS `filter` lists, padding missing tail entries with identity filters.
+#[must_use]
+#[allow(dead_code)]
+pub fn interpolate_filters(from: &[CssFilter], to: &[CssFilter], t: f32) -> Vec<CssFilter> {
+    use CssFilter as F;
+    lerp_list(from, to, t, filter_identity, |a, b, p| {
         let l = |x, y| interpolate_number(x, y, p);
         Some(match (a, b) {
             (F::Blur(x), F::Blur(y)) => F::Blur(l(*x, *y).max(0.0)),
@@ -551,10 +555,18 @@ pub fn compose_css_value(
         return val.to_owned();
     }
     let p = prop.trim().to_ascii_lowercase();
-    if p == "transform" || p == "filter" || p == "backdrop-filter" {
+    if p == "filter" || p == "backdrop-filter" {
+        if matches!(composite, KeyframeComposite::Accumulate)
+            && let Some(acc) = super::anim_eval::try_accumulate_filter(base, val)
+        {
+            return acc;
+        }
         return join_non_none(base, val, " ");
     }
-    if p == "box-shadow" {
+    if p == "transform" {
+        return join_non_none(base, val, " ");
+    }
+    if p == "box-shadow" || p == "text-shadow" {
         return join_non_none(base, val, ", ");
     }
     if let (Some(c0), Some(c1)) = (
@@ -597,6 +609,7 @@ pub fn interpolate_css_value(prop: &str, from: &str, to: &str, t: f32) -> String
     let out = match p.as_str() {
         "transform" => try_interp_transform(f, b, t),
         "box-shadow" => try_interp_box_shadow(f, b, t),
+        "text-shadow" => super::anim_eval::try_interp_text_shadow(f, b, t),
         "filter" | "backdrop-filter" => try_interp_filter(f, b, t),
         "background-position" | "object-position" => try_interp_position(f, b, t),
         _ if is_color_prop(&p) => try_interp_color(f, b, t),
@@ -628,6 +641,9 @@ fn try_canonical_endpoint(p: &str, raw: &str) -> Option<String> {
     if p == "box-shadow" {
         return parse_box_shadows_css(raw, None, &LengthContext::default())
             .map(|s| format_box_shadows(&s));
+    }
+    if p == "text-shadow" {
+        return super::anim_eval::try_interp_text_shadow(raw, raw, 0.0);
     }
     if p == "filter" || p == "backdrop-filter" {
         return parse_filter(raw).map(|f| format_filter(&f));
