@@ -30,6 +30,8 @@ struct LayoutCacheKey {
     image_epoch: u64,
     vw: u32,
     vh: u32,
+    scroll_x: u32,
+    scroll_y: u32,
     media: u64,
     adopted: u64,
 }
@@ -109,6 +111,7 @@ fn layout_cache_key(
     style_epoch: u64,
     font_epoch: u64,
     image_epoch: u64,
+    scroll: (f32, f32),
 ) -> LayoutCacheKey {
     let mut mh = DefaultHasher::new();
     env.viewport_width.to_bits().hash(&mut mh);
@@ -123,6 +126,8 @@ fn layout_cache_key(
         image_epoch,
         vw: env.viewport_width.to_bits(),
         vh: env.viewport_height.to_bits(),
+        scroll_x: scroll.0.to_bits(),
+        scroll_y: scroll.1.to_bits(),
         media: mh.finish(),
         adopted: ah.finish(),
     }
@@ -161,11 +166,46 @@ pub(crate) fn compute_doc_layout<R>(
     compute_doc_layout_and_styles(vm, doc_id, |dom, tree, _| f(dom, tree))
 }
 
+/// Compute or reuse the cached [`LayoutTree`] and [`StyleMap`] for `doc_id` with
+/// the given scroll offset, calling `f` with the document DOM and fresh layout tree.
+pub(crate) fn compute_doc_layout_with_scroll<R>(
+    vm: &mut Vm,
+    doc_id: Option<u32>,
+    scroll: (f32, f32),
+    f: impl FnOnce(&SlabDom, &LayoutTree) -> R,
+) -> EcmaResult<R> {
+    compute_doc_layout_and_styles_with_scroll(vm, doc_id, scroll, |dom, tree, _| f(dom, tree))
+}
+
 /// Compute or reuse the cached [`LayoutTree`] and [`StyleMap`] for `doc_id`,
 /// calling `f` with the document DOM, fresh layout tree, and computed styles.
 pub(crate) fn compute_doc_layout_and_styles<R>(
     vm: &mut Vm,
     doc_id: Option<u32>,
+    f: impl FnOnce(&SlabDom, &LayoutTree, &StyleMap) -> R,
+) -> EcmaResult<R> {
+    compute_doc_layout_and_styles_with_scroll(vm, doc_id, (0.0, 0.0), f)
+}
+
+fn take_dirty_style_roots(
+    dom: &mut SlabDom,
+    doc_id: Option<u32>,
+    can_inc: bool,
+) -> (bool, Vec<u32>) {
+    if doc_id.is_some() {
+        let (fd, r) = dom.take_style_dirty();
+        (fd || !can_inc, r)
+    } else {
+        let r = dom.style_dirty_roots().to_vec();
+        let fd = !can_inc || (dom.is_style_full_dirty() && r.is_empty());
+        (fd, r)
+    }
+}
+
+fn compute_doc_layout_and_styles_with_scroll<R>(
+    vm: &mut Vm,
+    doc_id: Option<u32>,
+    scroll: (f32, f32),
     f: impl FnOnce(&SlabDom, &LayoutTree, &StyleMap) -> R,
 ) -> EcmaResult<R> {
     let env = media_env_for_doc(vm, doc_id);
@@ -184,6 +224,7 @@ pub(crate) fn compute_doc_layout_and_styles<R>(
             state.dom.style_epoch(),
             font_epoch,
             image_epoch,
+            scroll,
         );
         if let Some(ref entry) = prev
             && entry.key == key
@@ -194,21 +235,14 @@ pub(crate) fn compute_doc_layout_and_styles<R>(
         let vp = Viewport {
             width: env.viewport_width,
             height: env.viewport_height,
-            scroll_x: 0.0,
-            scroll_y: 0.0,
+            scroll_x: scroll.0,
+            scroll_y: scroll.1,
         };
         let (mut styles, can_inc) = match prev {
             Some(entry) if entry.key.same_style_inputs(key) => (entry.styles, true),
             _ => (StyleMap::new(), false),
         };
-        let (full_dirty, roots) = if doc_id.is_some() {
-            let (fd, r) = state.dom.take_style_dirty();
-            (fd || !can_inc, r)
-        } else {
-            let r = state.dom.style_dirty_roots().to_vec();
-            let fd = !can_inc || (state.dom.is_style_full_dirty() && r.is_empty());
-            (fd, r)
-        };
+        let (full_dirty, roots) = take_dirty_style_roots(&mut state.dom, doc_id, can_inc);
         let extra: Vec<&str> = adopted.iter().map(String::as_str).collect();
         let _ = recompute_styles_incremental_with_extra(
             &state.dom,

@@ -162,6 +162,37 @@ pub(super) fn read_element_scroll_offset(vm: &Vm, handle: &ElementHandle) -> (f6
         .unwrap_or((0.0, 0.0))
 }
 
+/// Read the nearest non-zero ancestor element `(scrollLeft, scrollTop)` offset for `slot`.
+pub(crate) fn ancestor_scroll_offset(
+    vm: &Vm,
+    doc_id: Option<u32>,
+    slot: u32,
+) -> Option<(f32, f32)> {
+    let st = get_vm_data::<ScrollState>(vm)?;
+    if st.offsets.is_empty() {
+        return None;
+    }
+    with_doc_dom(vm, doc_id, |state| {
+        let mut cur = slot;
+        let mut hops = 0usize;
+        while cur != NO_NODE && hops < 256 {
+            let Some(node) = state.dom.get(cur) else {
+                break;
+            };
+            if let Some(&(sx, sy)) = st.offsets.get(&(doc_id, cur, node.generation))
+                && (sx != 0.0 || sy != 0.0)
+            {
+                return Some((sx as f32, sy as f32));
+            }
+            cur = node.parent;
+            hops = hops.saturating_add(1);
+        }
+        None
+    })
+    .ok()
+    .flatten()
+}
+
 /// Write the authoritative `(scrollLeft, scrollTop)` offset for `handle`.
 pub(super) fn write_element_scroll_offset(
     vm: &mut Vm,
