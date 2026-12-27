@@ -47,8 +47,9 @@ fn validate_gap1(name: &str, raw: &str, lower: &str) -> bool {
             parse_background_position_axis(lower).is_some()
         }
         "background-repeat" => parse_background_repeat(lower).is_some(),
-        "background-origin" | "background-clip" => {
-            parse_background_box(lower).is_some() || (name == "background-clip" && lower == "text")
+        "background-origin" => parse_background_box(lower).is_some(),
+        "background-clip" => {
+            super::background_props_fmt::parse_background_clip(lower).is_some()
         }
         "object-fit" => parse_object_fit(lower).is_some(),
         "object-position" => parse_object_position(lower).is_some(),

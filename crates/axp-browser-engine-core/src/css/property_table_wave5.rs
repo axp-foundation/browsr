@@ -567,3 +567,24 @@ fn format_palette_mix_components(items: &mut [(String, Option<PalettePct>)]) -> 
         .collect::<Vec<_>>()
         .join(", ")
 }
+
+pub(super) fn is_valid_clip(lower: &str, ctx: &super::units::LengthContext) -> bool {
+    if lower == "auto" {
+        return true;
+    }
+    let Some(inner) = lower
+        .strip_prefix("rect(")
+        .and_then(|s| s.strip_suffix(')'))
+    else {
+        return false;
+    };
+    let parts: Vec<&str> = if inner.contains(',') {
+        super::values::split_top_level_commas(inner)
+    } else {
+        super::flex_grid::split_top_level_whitespace(inner)
+    };
+    parts.len() == 4
+        && parts
+            .into_iter()
+            .all(|p| super::units::parse_length_percentage(p.trim(), ctx).is_some())
+}

@@ -161,7 +161,7 @@ pub(super) fn validate_wave4_property(
         | "font-synthesis-small-caps"
         | "font-synthesis-position" => matches!(lower, "auto" | "none"),
         "rotate" => is_valid_rotate(lower),
-        "clip" => is_valid_clip(lower, ctx),
+        "clip" => super::property_table_wave5::is_valid_clip(lower, ctx),
         "perspective-origin" => parse_object_position(lower).is_some(),
         "flood-color" | "lighting-color" => {
             parse_color_with_current(raw, Some(DUMMY_COLOR)).is_some()
@@ -678,6 +678,14 @@ pub(super) fn is_valid_image_value(part: &str) -> bool {
     }
     let fn_name = trimmed[..open].trim().to_ascii_lowercase();
     let inner = trimmed[open + 1..close].trim();
+    if fn_name == "light-dark" {
+        let parts = split_top_level_commas(inner);
+        return parts.len() == 2
+            && parts.iter().all(|p| {
+                let p = p.trim();
+                !p.is_empty() && is_valid_image_value(p)
+            });
+    }
     if matches!(fn_name.as_str(), "image-set" | "-webkit-image-set") {
         return super::image_set::canonicalize_image_set(trimmed, true).is_some();
     }
@@ -775,25 +783,4 @@ fn is_valid_rotate(lower: &str) -> bool {
         }
         _ => false,
     }
-}
-
-fn is_valid_clip(lower: &str, ctx: &LengthContext) -> bool {
-    if lower == "auto" {
-        return true;
-    }
-    let Some(inner) = lower
-        .strip_prefix("rect(")
-        .and_then(|s| s.strip_suffix(')'))
-    else {
-        return false;
-    };
-    let parts: Vec<&str> = if inner.contains(',') {
-        split_top_level_commas(inner)
-    } else {
-        split_top_level_whitespace(inner)
-    };
-    parts.len() == 4
-        && parts
-            .into_iter()
-            .all(|p| parse_length_percentage(p.trim(), ctx).is_some())
 }

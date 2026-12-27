@@ -393,6 +393,7 @@ fn is_valid_background_token(tok: &str, ctx: &LengthContext) -> bool {
             | "border-box"
             | "padding-box"
             | "content-box"
+            | "border-area"
             | "text"
     )
 }

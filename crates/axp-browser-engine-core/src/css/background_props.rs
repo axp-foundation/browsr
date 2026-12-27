@@ -76,6 +76,8 @@ pub enum BackgroundImage {
     ConicGradient(ConicGradient),
     /// `image-set(...)` candidates.
     ImageSet(Vec<ImageSetCandidate>),
+    /// `light-dark(<image>, <image>)` color-scheme conditional image.
+    LightDark(Box<BackgroundImage>, Box<BackgroundImage>),
 }
 
 impl BackgroundImage {
@@ -85,7 +87,23 @@ impl BackgroundImage {
         match self {
             Self::Url(u) => Some(u.as_str()),
             Self::ImageSet(cands) => select_image_set_candidate(cands, dpr),
+            Self::LightDark(light, _) => light.resolved_url(dpr),
             _ => None,
+        }
+    }
+
+    /// Return the resolved image URL using `dpr` and the active `color-scheme`.
+    #[must_use]
+    pub fn resolved_url_for_scheme(&self, dpr: f32, is_dark: bool) -> Option<&str> {
+        match self {
+            Self::LightDark(light, dark) => {
+                if is_dark {
+                    dark.resolved_url_for_scheme(dpr, is_dark)
+                } else {
+                    light.resolved_url_for_scheme(dpr, is_dark)
+                }
+            }
+            other => other.resolved_url(dpr),
         }
     }
 
@@ -127,6 +145,11 @@ impl BackgroundImage {
                     c.resolution.to_bits().hash(h);
                     c.mime_type.hash(h);
                 }
+            }
+            Self::LightDark(light, dark) => {
+                6u8.hash(h);
+                light.hash_into(h);
+                dark.hash_into(h);
             }
         }
     }

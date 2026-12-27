@@ -65,6 +65,28 @@ pub fn format_single_background_image(img: &BackgroundImage) -> String {
                 .collect();
             format!("image-set({})", parts.join(", "))
         }
+        BackgroundImage::LightDark(light, dark) => format!(
+            "light-dark({}, {})",
+            format_single_background_image(light),
+            format_single_background_image(dark)
+        ),
+    }
+}
+
+/// Format a single [`BackgroundImage`] resolved against `is_dark` for `light-dark()`.
+///
+/// Per CSS Color 5, `none` selected from `light-dark()` computes to `image(rgba(0, 0, 0, 0))`.
+#[must_use]
+pub fn format_single_background_image_with_scheme(img: &BackgroundImage, is_dark: bool) -> String {
+    match img {
+        BackgroundImage::LightDark(light, dark) => {
+            let chosen = if is_dark { dark } else { light };
+            match chosen.as_ref() {
+                BackgroundImage::None => "image(rgba(0, 0, 0, 0))".to_owned(),
+                other => format_single_background_image_with_scheme(other, is_dark),
+            }
+        }
+        other => format_single_background_image(other),
     }
 }
 
@@ -118,6 +140,41 @@ pub fn format_background_repeat(repeats: &[BackgroundRepeat]) -> String {
         })
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+/// Parse and canonically serialize a comma-separated CSS `background-clip` list.
+///
+/// Supports `border-box`, `padding-box`, `content-box`, `border-area`, `text`,
+/// and the two-keyword pair `border-area text` (in either order, serialized as `border-area text`).
+#[must_use]
+pub fn parse_background_clip(value: &str) -> Option<String> {
+    let mut out = Vec::new();
+    for item in super::values::split_top_level_commas(value.trim())
+        .into_iter()
+        .take(16)
+    {
+        let toks = super::flex_grid::split_top_level_whitespace(item.trim());
+        let layer = match toks.as_slice() {
+            [one] => match one.to_ascii_lowercase().as_str() {
+                "border-box" => "border-box",
+                "padding-box" => "padding-box",
+                "content-box" => "content-box",
+                "border-area" => "border-area",
+                "text" => "text",
+                _ => return None,
+            },
+            [a, b]
+                if (a.eq_ignore_ascii_case("border-area") && b.eq_ignore_ascii_case("text"))
+                    || (a.eq_ignore_ascii_case("text")
+                        && b.eq_ignore_ascii_case("border-area")) =>
+            {
+                "border-area text"
+            }
+            _ => return None,
+        };
+        out.push(layer);
+    }
+    (!out.is_empty()).then(|| out.join(", "))
 }
 
 /// Format a CSS `background-origin` or `background-clip` list.

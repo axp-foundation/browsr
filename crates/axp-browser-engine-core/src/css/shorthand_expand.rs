@@ -219,8 +219,11 @@ fn parse_bg_layer(layer: &str, allow_color: bool) -> Option<BgLayer> {
             }
             continue;
         }
-        if matches!(lower.as_str(), "border-box" | "padding-box" | "content-box") {
-            if boxes.len() >= 2 {
+        if matches!(
+            lower.as_str(),
+            "border-box" | "padding-box" | "content-box" | "border-area" | "text"
+        ) {
+            if boxes.len() >= 3 {
                 return None;
             }
             boxes.push(lower);
@@ -260,12 +263,7 @@ fn parse_bg_layer(layer: &str, allow_color: bool) -> Option<BgLayer> {
         return None;
     }
 
-    let (origin, clip) = match boxes.as_slice() {
-        [] => ("padding-box".to_owned(), "border-box".to_owned()),
-        [both] => (both.clone(), both.clone()),
-        [o, c] => (o.clone(), c.clone()),
-        _ => return None,
-    };
+    let (origin, clip) = resolve_bg_boxes(&boxes)?;
 
     Some(BgLayer {
         image: image.unwrap_or_else(|| "none".to_owned()),
@@ -285,6 +283,26 @@ fn parse_bg_layer(layer: &str, allow_color: bool) -> Option<BgLayer> {
         clip,
         color,
     })
+}
+
+fn resolve_bg_boxes(boxes: &[String]) -> Option<(String, String)> {
+    let is_visual = |s: &str| matches!(s, "border-box" | "padding-box" | "content-box");
+    let is_clip_pair = |a: &str, b: &str| {
+        (a == "border-area" && b == "text") || (a == "text" && b == "border-area")
+    };
+    match boxes {
+        [] => Some(("padding-box".to_owned(), "border-box".to_owned())),
+        [one] if is_visual(one) => Some((one.clone(), one.clone())),
+        [one] => Some(("padding-box".to_owned(), one.clone())),
+        [a, b] if is_clip_pair(a, b) => {
+            Some(("padding-box".to_owned(), "border-area text".to_owned()))
+        }
+        [o, c] if is_visual(o) => Some((o.clone(), c.clone())),
+        [o, a, b] if is_visual(o) && is_clip_pair(a, b) => {
+            Some((o.clone(), "border-area text".to_owned()))
+        }
+        _ => None,
+    }
 }
 
 fn is_bg_image_token(lower: &str) -> bool {
