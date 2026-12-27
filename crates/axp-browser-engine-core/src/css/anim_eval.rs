@@ -461,7 +461,7 @@ pub(super) fn apply_css_transitions(
         &next_sizing,
     );
     for ov in &overrides {
-        if ov.behavior == TransitionBehavior::Normal || !is_discrete_prop(&ov.property) {
+        if ov.behavior == TransitionBehavior::AllowDiscrete || !is_discrete_prop(&ov.property) {
             apply_interpolated_transition(
                 style,
                 &mut flags,
@@ -491,7 +491,9 @@ pub(super) fn apply_css_transitions(
             flags,
         );
     }
-    store_prev_style(key, slot.generation, next, next_custom, next_sizing);
+    if !full {
+        store_prev_style(key, slot.generation, next, next_custom, next_sizing);
+    }
 }
 
 fn store_prev_style(
@@ -932,5 +934,47 @@ mod tests {
             "drop-shadow(0px 0px 0px currentcolor)",
             "drop-shadow(20px 10px green)"
         ));
+    }
+
+    #[test]
+    fn full_cascade_does_not_overwrite_transition_cache() {
+        let dom = parse_html_chunked(r#"<html><body><div id="fc"></div></body></html>"#);
+        let slot_idx = (0..dom.len() as u32)
+            .find(|&i| dom.get(i).and_then(|s| s.attr("id")) == Some("fc"))
+            .expect("target slot");
+        let slot = dom.get(slot_idx).expect("slot");
+        let flags = InheritedFlags::default();
+
+        let mut initial = ComputedStyle {
+            opacity: 0.0,
+            ..ComputedStyle::default()
+        };
+        apply_css_transitions(&dom, slot, &mut initial, flags);
+
+        let spec = TransitionSpec {
+            property: "opacity".to_owned(),
+            duration_ms: 100_000.0,
+            timing_function: super::super::transitions::TimingFunction::Linear,
+            delay_ms: -50_000.0,
+            behavior: TransitionBehavior::Normal,
+        };
+        {
+            let _guard = FullCascadeGuard::enter();
+            let mut during_full = ComputedStyle {
+                opacity: 1.0,
+                transitions: vec![spec.clone()],
+                ..ComputedStyle::default()
+            };
+            apply_css_transitions(&dom, slot, &mut during_full, flags);
+            assert!((during_full.opacity - 1.0).abs() < 1e-5);
+        }
+
+        let mut after_full = ComputedStyle {
+            opacity: 1.0,
+            transitions: vec![spec],
+            ..ComputedStyle::default()
+        };
+        apply_css_transitions(&dom, slot, &mut after_full, flags);
+        assert!((after_full.opacity - 0.5).abs() < 1e-4);
     }
 }

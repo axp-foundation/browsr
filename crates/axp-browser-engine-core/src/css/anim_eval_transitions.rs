@@ -141,6 +141,7 @@ struct ActiveTransition {
     behavior: TransitionBehavior,
     current_time_ms: f64,
     allow_keywords: bool,
+    scrubbed: bool,
     finished: bool,
 }
 
@@ -182,10 +183,39 @@ thread_local! {
     static ACTIVE_TRANSITIONS: RefCell<Vec<ActiveTransition>> = const { RefCell::new(Vec::new()) };
 }
 
-/// Record a newly started CSS transition if not already tracking the same target value.
+fn spec_matches_values(
+    existing: &ActiveTransition,
+    from_val: &str,
+    to_val: &str,
+    spec: &TransitionSpec,
+) -> bool {
+    existing.from_val == from_val
+        && existing.to_val == to_val
+        && (f64::from(spec.duration_ms.max(0.0)) - existing.duration_ms).abs() < 1e-6
+        && (f64::from(spec.delay_ms) - existing.delay_ms).abs() < 1e-6
+        && spec.timing_function.eq_bits(&existing.timing_function)
+        && spec.behavior.eq_bits(&existing.behavior)
+}
+
+fn has_matching_spec(specs: &[TransitionSpec], entry: &ActiveTransition) -> bool {
+    specs.iter().any(|spec| {
+        !spec.property.eq_ignore_ascii_case("none")
+            && spec.duration_ms > 0.0
+            && spec.duration_ms + spec.delay_ms > 0.0
+            && (spec.property.eq_ignore_ascii_case(&entry.property)
+                || spec.property.eq_ignore_ascii_case("all"))
+            && (f64::from(spec.duration_ms.max(0.0)) - entry.duration_ms).abs() < 1e-6
+            && (f64::from(spec.delay_ms) - entry.delay_ms).abs() < 1e-6
+            && spec.timing_function.eq_bits(&entry.timing_function)
+            && spec.behavior.eq_bits(&entry.behavior)
+    })
+}
+
+/// Record a newly started CSS transition if not already tracking the same transition.
 ///
 /// Returns `Some(progress)` using the active transition's current time when an existing
-/// active transition matches `to_val`, or `None` if a fresh transition was recorded.
+/// active transition matches `(from_val, to_val, duration, delay, timing, behavior)`,
+/// or `None` if a fresh transition was recorded.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn record_or_sample_transition(
     dom_ptr: usize,
@@ -204,7 +234,7 @@ pub(super) fn record_or_sample_transition(
                 && e.slot_index == slot_index
                 && e.generation == generation
                 && e.property == property
-        }) && existing.to_val == to_val
+        }) && spec_matches_values(existing, from_val, to_val, spec)
         {
             if existing.finished {
                 return Some(1.0);
@@ -225,6 +255,7 @@ pub(super) fn record_or_sample_transition(
             behavior: spec.behavior,
             current_time_ms: 0.0,
             allow_keywords,
+            scrubbed: false,
             finished: false,
         };
         if let Some(pos) = list.iter().position(|e| {
@@ -285,7 +316,9 @@ pub(super) fn matching_active_overrides(
             } else {
                 extract_computed_prop(next, &e.property)
             };
-            if current_target.as_deref() == Some(e.to_val.as_str()) {
+            if current_target.as_deref() == Some(e.to_val.as_str())
+                && (e.scrubbed || has_matching_spec(&next.transitions, e))
+            {
                 out.push(TransitionOverride {
                     property: e.property.clone(),
                     from_val: e.from_val.clone(),
@@ -372,6 +405,7 @@ pub fn set_active_transition_time(
                 && e.property == property
         })?;
         entry.current_time_ms = time_ms;
+        entry.scrubbed = true;
         let end_ms = entry.end_time_ms();
         let elapsed_time_s = entry.duration_ms / 1000.0;
         if time_ms >= end_ms {
@@ -679,4 +713,72 @@ pub(super) fn is_discrete_prop(prop: &str) -> bool {
         prop,
         "display" | "visibility" | "position" | "text-decoration-line" | "text-decoration-style"
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn replacing_delay_or_duration_resets_unscrubbed_transition() {
+        let dom_ptr = 0xDEAD_BEEF_usize;
+        let spec_a = TransitionSpec {
+            property: "opacity".to_owned(),
+            duration_ms: 100_000.0,
+            timing_function: TimingFunction::Linear,
+            delay_ms: -30_000.0,
+            behavior: TransitionBehavior::Normal,
+        };
+        let spec_b = TransitionSpec {
+            delay_ms: -60_000.0,
+            ..spec_a.clone()
+        };
+
+        assert_eq!(
+            record_or_sample_transition(dom_ptr, 1, 1, "opacity", "0", "1", &spec_a, false),
+            None
+        );
+        assert_eq!(
+            record_or_sample_transition(dom_ptr, 1, 1, "opacity", "0", "1", &spec_a, false),
+            Some(0.3)
+        );
+        // Same to_val with a different delay must start a fresh transition.
+        assert_eq!(
+            record_or_sample_transition(dom_ptr, 1, 1, "opacity", "0", "1", &spec_b, false),
+            None
+        );
+        assert_eq!(
+            record_or_sample_transition(dom_ptr, 1, 1, "opacity", "0", "1", &spec_b, false),
+            Some(0.6)
+        );
+
+        let next_changed_spec = ComputedStyle {
+            opacity: 1.0,
+            transitions: vec![spec_a.clone()],
+            ..ComputedStyle::default()
+        };
+        let empty = FxHashMap::default();
+        assert!(
+            matching_active_overrides(dom_ptr, 1, 1, &next_changed_spec, &empty, &empty).is_empty()
+        );
+
+        let next_matching = ComputedStyle {
+            opacity: 1.0,
+            transitions: vec![spec_b],
+            ..ComputedStyle::default()
+        };
+        let ovs = matching_active_overrides(dom_ptr, 1, 1, &next_matching, &empty, &empty);
+        assert_eq!(ovs.len(), 1);
+        assert!((ovs[0].eased - 0.6).abs() < 1e-4);
+
+        // Scrubbing via JS overrides even if next.transitions no longer matches.
+        let scrub = set_active_transition_time(dom_ptr, 1, 1, "opacity", 20_000.0);
+        assert!(scrub.is_some());
+        let scrubbed_ovs =
+            matching_active_overrides(dom_ptr, 1, 1, &next_changed_spec, &empty, &empty);
+        assert_eq!(scrubbed_ovs.len(), 1);
+        assert!((scrubbed_ovs[0].eased - 0.8).abs() < 1e-4);
+
+        cancel_active_transition(dom_ptr, 1, 1, "opacity");
+    }
 }
