@@ -503,6 +503,9 @@ fn parse_operand(parser: &mut Parser<'_>, ctx: &LengthContext, depth: usize) -> 
         Token::Ident(name) => match name.to_ascii_lowercase().as_str() {
             "pi" => Some(MathValue::Number(std::f32::consts::PI)),
             "e" => Some(MathValue::Number(std::f32::consts::E)),
+            "infinity" => Some(MathValue::Number(f32::INFINITY)),
+            "-infinity" => Some(MathValue::Number(f32::NEG_INFINITY)),
+            "nan" => Some(MathValue::Number(f32::NAN)),
             _ => None,
         },
         Token::ParenthesisBlock => parser
@@ -588,5 +591,46 @@ mod tests {
     fn deep_nesting_is_rejected_without_overflow() {
         let value = format!("{}1px{}", "calc(".repeat(500), ")".repeat(500));
         assert_eq!(parse(&value), None);
+    }
+
+    #[test]
+    fn calc_divide_by_zero_and_non_finite_round_trip() {
+        let cases = [
+            ("calc(100px * 0 / 0)", "calc(NaN * 1px)"),
+            ("calc(100px / 0)", "calc(infinity * 1px)"),
+            ("calc(100px / (0))", "calc(infinity * 1px)"),
+            ("calc(100px / (2 - 2))", "calc(infinity * 1px)"),
+            ("calc(100px / (2 - (-62 + 64)))", "calc(infinity * 1px)"),
+            ("calc(100px * (1 / 0))", "calc(infinity * 1px)"),
+            ("calc(100px * (1 / (0)))", "calc(infinity * 1px)"),
+            ("calc(100px * (1 / (2 - 2)))", "calc(infinity * 1px)"),
+            (
+                "calc(100px * (1 / (2 - (-62 + 64))))",
+                "calc(infinity * 1px)",
+            ),
+            ("calc(1px * max(1/0, 0))", "calc(infinity * 1px)"),
+            ("calc(1px * min(1/0, 0))", "calc(0px)"),
+            ("calc(1px * max(0/0, 0))", "calc(NaN * 1px)"),
+            ("calc(1px * min(0/0, 0))", "calc(NaN * 1px)"),
+            ("calc(1px * max(0/0, min(0,10)))", "calc(NaN * 1px)"),
+            ("calc(1px * clamp(0/0, 0, 10))", "calc(NaN * 1px)"),
+            ("calc(1px * max(0, min(10, 0/0)))", "calc(NaN * 1px)"),
+            ("calc(1px * clamp(0, 10, 0/0))", "calc(NaN * 1px)"),
+            ("calc(1px * max(0, min(0/0, 10)))", "calc(NaN * 1px)"),
+            ("calc(1px * clamp(0, 0/0, 10))", "calc(NaN * 1px)"),
+            ("calc(1px * clamp(-1/0, 0, 1/0))", "calc(0px)"),
+            ("calc(1px * clamp(-1/0, 1/0, 10))", "calc(10px)"),
+            ("calc(infinity * 1px)", "calc(infinity * 1px)"),
+            ("calc(-infinity * 1px)", "calc(-infinity * 1px)"),
+            ("calc(NaN * 1px)", "calc(NaN * 1px)"),
+        ];
+        for (input, expected) in cases {
+            assert!(is_valid_calc_length_percentage(input, &CTX), "{input}");
+            assert_eq!(
+                canonicalize_calc_length(input).as_deref(),
+                Some(expected),
+                "{input}"
+            );
+        }
     }
 }
