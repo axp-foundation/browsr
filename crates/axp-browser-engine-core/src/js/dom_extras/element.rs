@@ -8,9 +8,8 @@ use crate::dom::{NodeKind, NodeSlot};
 use crate::js::dom_bridge::{check_string_limit, with_bridge};
 use crate::js::dom_constructors::upgrade_custom_elements_in_subtree;
 use crate::js::ecmar_rt::{
-    StatelessMethodFn, alloc_array, arg, define_method, define_stateless_accessor,
-    define_stateless_method, dom_exception, get_prop, js_null, js_num, js_str, js_undef, set_prop,
-    type_error,
+    StatelessMethodFn, arg, define_method, define_stateless_accessor, define_stateless_method,
+    dom_exception, get_prop, js_null, js_num, js_str, js_undef, set_prop, type_error,
 };
 use crate::js::element::{
     ElementHandle, make_element_object, read_handle_from_value, reclaim_unwrapped_subtrees,
@@ -155,9 +154,9 @@ fn attach_extra_element_methods(vm: &mut Vm, proto: Handle) -> EcmaResult<()> {
     define_stateless_method(vm, proto, "focus", el_noop)?;
     define_stateless_method(vm, proto, "blur", el_noop)?;
     define_stateless_method(vm, proto, "scrollIntoView", el_scroll_into_view)?;
-    define_stateless_method(vm, proto, "scrollTo", el_noop)?;
-    define_stateless_method(vm, proto, "scrollBy", el_noop)?;
-    define_stateless_method(vm, proto, "scroll", el_noop)?;
+    define_stateless_method(vm, proto, "scrollTo", super::std_members::el_scroll_to)?;
+    define_stateless_method(vm, proto, "scrollBy", super::std_members::el_scroll_by)?;
+    define_stateless_method(vm, proto, "scroll", super::std_members::el_scroll_to)?;
     define_method(
         vm,
         proto,
@@ -659,10 +658,120 @@ fn element_get_bounding_client_rect(
     Ok(JsValue::from_handle(rect))
 }
 
+fn build_dom_rect_list(vm: &mut Vm, rects: Vec<JsValue>) -> EcmaResult<Handle> {
+    let proto = vm
+        .get_global("DOMRectList")
+        .and_then(|v| v.as_handle())
+        .and_then(|c| get_prop(vm, c, "prototype").ok()?.as_handle());
+    let list = crate::js::ecmar_rt::alloc_object_with_proto(vm, proto)?;
+    let len = rects.len();
+    for (idx, rect) in rects.into_iter().enumerate() {
+        set_prop(vm, list, &idx.to_string(), rect)?;
+    }
+    crate::js::ecmar_rt::define_readonly_prop(vm, list, "length", js_num(len as f64))?;
+    define_stateless_method(vm, list, "item", |vm, this, args| {
+        let idx_raw = vm.to_number(arg(args, 0));
+        if !idx_raw.is_finite() || idx_raw < 0.0 {
+            return Ok(js_null());
+        }
+        let idx = idx_raw.trunc() as usize;
+        let Some(obj) = this.as_handle() else {
+            return Ok(js_null());
+        };
+        let len = get_prop(vm, obj, "length")
+            .ok()
+            .map_or(0usize, |v| vm.to_number(v).max(0.0) as usize);
+        if idx >= len {
+            return Ok(js_null());
+        }
+        Ok(get_prop(vm, obj, &idx.to_string()).unwrap_or_else(|_| js_null()))
+    })?;
+    Ok(list)
+}
+
+fn is_inline_tag(tag: &str) -> bool {
+    matches!(
+        tag,
+        "span"
+            | "a"
+            | "em"
+            | "strong"
+            | "b"
+            | "i"
+            | "u"
+            | "s"
+            | "small"
+            | "code"
+            | "label"
+            | "mark"
+            | "q"
+            | "cite"
+            | "abbr"
+            | "sub"
+            | "sup"
+    )
+}
+
+fn inline_fragment_rects(
+    vm: &mut Vm,
+    handle: &ElementHandle,
+    base_rect: JsValue,
+) -> EcmaResult<Option<Vec<JsValue>>> {
+    let info = with_doc_dom(vm, handle.doc_id, |state| {
+        let node = state.dom.get_checked(handle.slot, handle.generation)?;
+        let tag = node.tag()?.to_ascii_lowercase();
+        let style_attr = node.attr("style").unwrap_or("").to_ascii_lowercase();
+        let is_inline = is_inline_tag(&tag) || style_attr.contains("display: inline");
+        if !is_inline {
+            return None;
+        }
+        let text = state.dom.text_content(handle.slot);
+        Some(text)
+    })?;
+    let Some(text) = info else {
+        return Ok(None);
+    };
+    let explicit_lines: Vec<&str> = text.split('\n').filter(|l| !l.trim().is_empty()).collect();
+    if explicit_lines.len() <= 1 {
+        return Ok(None);
+    }
+    let (bx, by, bw, bh) = base_rect
+        .as_handle()
+        .map(|o| {
+            let num =
+                |vm: &mut Vm, k: &str| get_prop(vm, o, k).ok().map_or(0.0, |v| vm.to_number(v));
+            (
+                num(vm, "x"),
+                num(vm, "y"),
+                num(vm, "width"),
+                num(vm, "height"),
+            )
+        })
+        .unwrap_or((0.0, 0.0, DEFAULT_VIEWPORT_WIDTH, DEFAULT_VIEWPORT_HEIGHT));
+    let line_h = if bh > 0.0 {
+        (bh / explicit_lines.len() as f64).max(1.0)
+    } else {
+        16.0
+    };
+    let mut out = Vec::with_capacity(explicit_lines.len());
+    for (idx, line) in explicit_lines.iter().enumerate() {
+        let lw = if bw > 0.0 {
+            bw.min((line.chars().count() as f64 * 8.0).max(1.0))
+        } else {
+            (line.chars().count() as f64 * 8.0).max(1.0)
+        };
+        let ly = by + idx as f64 * line_h;
+        out.push(JsValue::from_handle(crate::js::dom_ranges::build_dom_rect(
+            vm, bx, ly, lw, line_h,
+        )?));
+    }
+    Ok(Some(out))
+}
+
 fn element_get_client_rects(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
     let handle = require_live_handle(vm, this)?;
     if element_is_hidden_or_detached(vm, &handle) {
-        return Ok(JsValue::from_handle(alloc_array(vm, Vec::new())?));
+        return Ok(JsValue::from_handle(build_dom_rect_list(vm, Vec::new())?));
     }
     let rect = match this
         .as_handle()
@@ -672,7 +781,11 @@ fn element_get_client_rects(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> Ecm
         Some(f) => vm.call_value(f, this, &[])?,
         None => element_get_bounding_client_rect(vm, this, args)?,
     };
-    Ok(JsValue::from_handle(alloc_array(vm, vec![rect])?))
+    let rects = match inline_fragment_rects(vm, &handle, rect)? {
+        Some(frags) => frags,
+        None => vec![rect],
+    };
+    Ok(JsValue::from_handle(build_dom_rect_list(vm, rects)?))
 }
 
 #[cfg(test)]
@@ -735,6 +848,43 @@ mod tests {
             "expected measured single-line height ~19.2px, got {rect_h}"
         );
         assert_eq!(parts[8], "true");
+    }
+
+    #[test]
+    fn element_get_client_rects_returns_dom_rect_list_and_inline_fragments() {
+        let mut dom = parse_html_chunked(
+            "<!doctype html><html><body><span id=\"inl\">line1\nline2\nline3</span><div id=\"blk\">single</div></body></html>",
+        );
+        let mut realm = FrameJsRealm::new(1);
+        let cache = crate::js::FetchCacheMap::default();
+        let out = realm
+            .eval_script(
+                &mut dom,
+                r#"
+                var inl = document.getElementById("inl");
+                var ir = inl.getClientRects();
+                var br = document.getElementById("blk").getClientRects();
+                console.log([
+                    ir.length,
+                    typeof ir.item,
+                    ir.item(0) === ir[0],
+                    ir.item(99) === null,
+                    ir[1].y > ir[0].y,
+                    br.length,
+                    br.item(0) === br[0],
+                    br.item(1) === null
+                ].join("|"));
+                "#,
+                JsLimits::default(),
+                Some("http://127.0.0.1:8080/index.html"),
+                None,
+                &cache,
+            )
+            .expect("eval getClientRects");
+        assert_eq!(
+            out.console_logs,
+            vec!["3|function|true|true|true|1|true|true"]
+        );
     }
 
     #[test]

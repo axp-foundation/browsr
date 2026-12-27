@@ -181,6 +181,81 @@ fn el_set_scroll_left(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResul
     Ok(js_undef())
 }
 
+fn finite_num_opt(vm: &mut Vm, v: JsValue) -> Option<f64> {
+    if v.is_undefined() {
+        return None;
+    }
+    let n = vm.to_number(v);
+    n.is_finite().then_some(n)
+}
+
+fn read_element_scroll_args(vm: &mut Vm, args: &[JsValue]) -> (Option<f64>, Option<f64>) {
+    if let Some(obj) = args.first().copied().and_then(|v| v.as_handle())
+        && matches!(obj.kind(), ecmar::HeapKind::Object | ecmar::HeapKind::Proxy)
+    {
+        let left = get_prop(vm, obj, "left")
+            .ok()
+            .and_then(|v| finite_num_opt(vm, v));
+        let top = get_prop(vm, obj, "top")
+            .ok()
+            .and_then(|v| finite_num_opt(vm, v));
+        return (left, top);
+    }
+    let x = args.first().copied().and_then(|v| finite_num_opt(vm, v));
+    let y = args.get(1).copied().and_then(|v| finite_num_opt(vm, v));
+    (x, y)
+}
+
+fn read_max_scroll_bounds(vm: &mut Vm, this: JsValue) -> (f64, f64) {
+    let Some(obj) = this.as_handle() else {
+        return (0.0, 0.0);
+    };
+    let read_dim = |vm: &mut Vm, name: &str| -> Option<f64> {
+        get_prop(vm, obj, name)
+            .ok()
+            .filter(|v| !v.is_undefined() && !v.is_null())
+            .map(|v| vm.to_number(v))
+            .filter(|n| n.is_finite())
+    };
+    let cw = read_dim(vm, "clientWidth").unwrap_or(0.0);
+    let sw = read_dim(vm, "scrollWidth").unwrap_or(cw);
+    let ch = read_dim(vm, "clientHeight").unwrap_or(0.0);
+    let sh = read_dim(vm, "scrollHeight").unwrap_or(ch);
+    ((sw - cw).max(0.0), (sh - ch).max(0.0))
+}
+
+/// `Element.prototype.scrollTo(x, y)` / `scroll(options)`.
+pub(in crate::js::dom_extras) fn el_scroll_to(
+    vm: &mut Vm,
+    this: JsValue,
+    args: &[JsValue],
+) -> EcmaResult<JsValue> {
+    let h = require_live_handle(vm, this)?;
+    let (cur_x, cur_y) = read_scroll_offset(vm, &h);
+    let (req_x, req_y) = read_element_scroll_args(vm, args);
+    let (max_x, max_y) = read_max_scroll_bounds(vm, this);
+    let next_x = req_x.unwrap_or(cur_x).clamp(0.0, max_x);
+    let next_y = req_y.unwrap_or(cur_y).clamp(0.0, max_y);
+    write_scroll_offset(vm, &h, next_x, next_y);
+    Ok(js_undef())
+}
+
+/// `Element.prototype.scrollBy(dx, dy)` / `scrollBy(options)`.
+pub(in crate::js::dom_extras) fn el_scroll_by(
+    vm: &mut Vm,
+    this: JsValue,
+    args: &[JsValue],
+) -> EcmaResult<JsValue> {
+    let h = require_live_handle(vm, this)?;
+    let (cur_x, cur_y) = read_scroll_offset(vm, &h);
+    let (dx, dy) = read_element_scroll_args(vm, args);
+    let (max_x, max_y) = read_max_scroll_bounds(vm, this);
+    let next_x = (cur_x + dx.unwrap_or(0.0)).clamp(0.0, max_x);
+    let next_y = (cur_y + dy.unwrap_or(0.0)).clamp(0.0, max_y);
+    write_scroll_offset(vm, &h, next_x, next_y);
+    Ok(js_undef())
+}
+
 fn normalize_ns_arg(vm: &mut Vm, val: JsValue) -> Option<String> {
     if val.is_nullish() {
         return None;
@@ -637,5 +712,27 @@ mod tests {
             res,
             "header|#x|true|true|true|1|true|true|42|17|true|true|true|false|auto|b:closed->open,t:closed->open,b:open->closed,t:open->closed|true|true|true|true"
         );
+    }
+
+    #[test]
+    fn element_scroll_to_scroll_and_scroll_by_clamp_and_update_offsets() {
+        let res = run(
+            r#"<!doctype html><html><body><div id="sc"></div><div id="out"></div></body></html>"#,
+            r##"
+            var sc = document.getElementById("sc");
+            Object.defineProperty(sc, "clientWidth", { value: 100 });
+            Object.defineProperty(sc, "scrollWidth", { value: 300 });
+            Object.defineProperty(sc, "clientHeight", { value: 80 });
+            Object.defineProperty(sc, "scrollHeight", { value: 280 });
+            sc.scrollTo(50, 40);
+            var s1 = sc.scrollLeft + "," + sc.scrollTop;
+            sc.scrollBy({ left: 30, top: 60, behavior: "auto" });
+            var s2 = sc.scrollLeft + "," + sc.scrollTop;
+            sc.scroll({ left: 999, top: -10 });
+            var s3 = sc.scrollLeft + "," + sc.scrollTop;
+            document.getElementById("out").textContent = [s1, s2, s3].join("|");
+            "##,
+        );
+        assert_eq!(res, "50,40|80,100|200,0");
     }
 }
