@@ -1,0 +1,251 @@
+//! Arena-backed layout box tree separate from `SlabDom`.
+
+use std::ops::Range;
+
+use crate::css::{Float, Position};
+
+/// Sentinel value indicating no box maps to a DOM slot.
+pub(super) const ABSENT_BOX: u32 = u32::MAX;
+
+/// Compact index handle to a [`LayoutBoxNode`] inside a [`BoxTree`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct BoxId(pub u32);
+
+impl BoxId {
+    /// Return the underlying arena index as `usize`.
+    #[must_use]
+    pub const fn index(self) -> usize {
+        self.0 as usize
+    }
+}
+
+/// Structural classification of a layout box.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum BoxKind {
+    /// Block-level container box.
+    Block,
+    /// Non-replaced inline box.
+    Inline,
+    /// Inline-level box establishing a block formatting context (`display: inline-block`).
+    InlineBlock,
+    /// Leaf text run box.
+    Text,
+    /// CSS Flexible Box container.
+    Flex,
+    /// CSS Grid container.
+    Grid,
+    /// Table wrapper container.
+    Table,
+    /// Table row group, header group, or footer group.
+    TableSection,
+    /// Table row box.
+    TableRow,
+    /// Table cell box.
+    TableCell,
+    /// Replaced element (`img`, `svg`, `canvas`, `video`, form controls).
+    Replaced,
+    /// Anonymous block box wrapping inline/text runs adjacent to block siblings.
+    AnonymousBlock,
+    /// List-item marker box (`::marker`).
+    Marker,
+    /// Generated pseudo-element box (`::before` or `::after`).
+    Pseudo,
+}
+
+impl BoxKind {
+    /// Return `true` when this box participates as a block-level box inside a BFC.
+    #[must_use]
+    pub const fn is_block_level(self) -> bool {
+        matches!(
+            self,
+            Self::Block
+                | Self::Flex
+                | Self::Grid
+                | Self::Table
+                | Self::TableSection
+                | Self::TableRow
+                | Self::AnonymousBlock
+        )
+    }
+
+    /// Return `true` when this box participates as an inline-level box inside an IFC.
+    #[must_use]
+    pub const fn is_inline_level(self) -> bool {
+        matches!(
+            self,
+            Self::Inline
+                | Self::InlineBlock
+                | Self::Text
+                | Self::Replaced
+                | Self::Marker
+                | Self::Pseudo
+        )
+    }
+
+    /// Return `true` when this box is an internal table part needing a table wrapper.
+    #[must_use]
+    pub const fn is_table_part(self) -> bool {
+        matches!(self, Self::TableSection | Self::TableRow | Self::TableCell)
+    }
+}
+
+/// Formatting context established or used by a layout box.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum FormattingContext {
+    /// Block formatting context.
+    #[default]
+    Block,
+    /// Inline formatting context.
+    Inline,
+    /// Flex formatting context.
+    Flex,
+    /// Grid formatting context.
+    Grid,
+    /// Table formatting context.
+    Table,
+    /// Multi-column formatting context.
+    Columns,
+    /// Replaced element sizing.
+    Replaced,
+    /// Leaf box with no formatting context (text, empty marker).
+    None,
+}
+
+/// Pseudo-element origin for generated boxes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PseudoKind {
+    /// Generated `::before` box.
+    Before,
+    /// Generated `::after` box.
+    After,
+    /// Generated list-item `::marker` box.
+    Marker,
+}
+
+/// Single node inside [`BoxTree`].
+///
+/// One DOM node may produce zero, one, or multiple `LayoutBoxNode` entries
+/// (for example anonymous wrappers, `::before`/`::after`, or `::marker`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct LayoutBoxNode {
+    /// Source `SlabDom` slot index, or `None` for anonymous boxes.
+    pub dom_slot: Option<u32>,
+    /// Source `SlabDom` slot generation (`0` for anonymous boxes).
+    pub slot_generation: u32,
+    /// Box kind.
+    pub kind: BoxKind,
+    /// Formatting context used to lay out this box's children.
+    pub formatting_context: FormattingContext,
+    /// Whether this box establishes a new independent Block Formatting Context.
+    pub is_bfc: bool,
+    /// Out-of-flow positioning scheme (`Absolute` or `Fixed`), if any.
+    pub out_of_flow: Option<Position>,
+    /// Floating alignment mode.
+    pub float: Float,
+    /// Pseudo-element kind if this box is `::before`, `::after`, or `::marker`.
+    pub pseudo: Option<PseudoKind>,
+    /// Text content for `Text`, `Pseudo`, or `Marker` leaf boxes.
+    pub text: Option<String>,
+    /// Parent box id, or `None` for the root box.
+    pub parent: Option<BoxId>,
+    /// Contiguous range of child ids in [`BoxTree::child_ids`].
+    pub children: Range<usize>,
+}
+
+/// Arena-allocated layout box tree built from a `SlabDom` and `StyleMap`.
+#[derive(Debug, Clone, Default)]
+pub struct BoxTree {
+    pub(super) boxes: Vec<LayoutBoxNode>,
+    pub(super) child_ids: Vec<BoxId>,
+    pub(super) root: Option<BoxId>,
+    pub(super) by_dom_slot: Vec<u32>,
+}
+
+impl BoxTree {
+    /// Return the root box id, if the document produced a box.
+    #[must_use]
+    pub const fn root(&self) -> Option<BoxId> {
+        self.root
+    }
+
+    /// Return the total number of boxes in the tree.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.boxes.len()
+    }
+
+    /// Return `true` when the tree contains no boxes.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.boxes.is_empty()
+    }
+
+    /// Return a reference to the node for `id`, if valid.
+    #[must_use]
+    pub fn get(&self, id: BoxId) -> Option<&LayoutBoxNode> {
+        self.boxes.get(id.index())
+    }
+
+    /// Return a mutable reference to the node for `id`, if valid.
+    #[must_use]
+    pub(super) fn get_mut(&mut self, id: BoxId) -> Option<&mut LayoutBoxNode> {
+        self.boxes.get_mut(id.index())
+    }
+
+    /// Return the ordered child [`BoxId`] slice for `id`.
+    #[must_use]
+    pub fn children(&self, id: BoxId) -> &[BoxId] {
+        let Some(node) = self.get(id) else {
+            return &[];
+        };
+        self.child_ids.get(node.children.clone()).unwrap_or(&[])
+    }
+
+    /// Return the primary [`BoxId`] generated for `dom_slot`, if any.
+    #[must_use]
+    pub fn box_for_slot(&self, dom_slot: u32) -> Option<BoxId> {
+        let &raw = self.by_dom_slot.get(dom_slot as usize)?;
+        (raw != ABSENT_BOX).then_some(BoxId(raw))
+    }
+
+    /// Iterate over all boxes in arena allocation order.
+    pub fn iter(&self) -> impl Iterator<Item = (BoxId, &LayoutBoxNode)> {
+        self.boxes.iter().enumerate().filter_map(|(idx, node)| {
+            let id = u32::try_from(idx).ok()?;
+            Some((BoxId(id), node))
+        })
+    }
+
+    /// Allocate a new [`LayoutBoxNode`] and return its [`BoxId`].
+    pub(super) fn alloc(&mut self, node: LayoutBoxNode) -> Option<BoxId> {
+        let raw = u32::try_from(self.boxes.len()).ok()?;
+        if raw == ABSENT_BOX {
+            return None;
+        }
+        let id = BoxId(raw);
+        if let Some(slot) = node.dom_slot
+            && node.pseudo.is_none()
+            && let Some(entry) = self.by_dom_slot.get_mut(slot as usize)
+            && *entry == ABSENT_BOX
+        {
+            *entry = raw;
+        }
+        self.boxes.push(node);
+        Some(id)
+    }
+
+    /// Attach `children` to `parent`, recording each child's `parent` link.
+    pub(super) fn set_children(&mut self, parent: BoxId, children: &[BoxId]) {
+        let start = self.child_ids.len();
+        self.child_ids.extend_from_slice(children);
+        let end = self.child_ids.len();
+        for &child in children {
+            if let Some(child_node) = self.get_mut(child) {
+                child_node.parent = Some(parent);
+            }
+        }
+        if let Some(parent_node) = self.get_mut(parent) {
+            parent_node.children = start..end;
+        }
+    }
+}

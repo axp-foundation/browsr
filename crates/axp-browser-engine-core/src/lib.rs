@@ -104,9 +104,13 @@ pub use js::{
     execute_isolated_content_scripts, has_transient_user_activation, same_origin_or_cors,
 };
 pub use layout::{
-    BoxPaintEffects, ClientMetrics, HitLayer, HitTestOutcome, InlineRun, LayoutBox,
-    LayoutFontResolver, LayoutTree, OffsetMetrics, Rect, ScrollMetrics, Viewport, compute_layout,
+    AvailableSize, BoxId, BoxKind, BoxPaintEffects, BoxTree, ClientMetrics, ConstraintSpace,
+    FloatRect, FloatSide, FloatSpace, FontContext, FormattingContext, Fragment, HitLayer,
+    HitTestOutcome, InlineRun, LayoutBox, LayoutBoxNode, LayoutFontResolver, LayoutTree,
+    OffsetMetrics, PlacedChild, PseudoKind, PseudoStyleMap, Rect, ScrollMetrics, SizingMode,
+    Viewport, build_box_tree, build_box_tree_with_pseudos, compute_layout,
     compute_layout_with_fonts, compute_layout_with_images, compute_layout_with_resources,
+    fragment_to_layout_tree, layout_block_box, layout_box_tree, layout_inline_box,
     measure_text_block, render_wrapped_line, wrap_text_lines, wrap_text_lines_with_mode,
 };
 pub use line_break::{BreakOpportunity, WhiteSpaceMode, find_line_breaks, wrap_with_uax14};

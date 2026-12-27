@@ -1,0 +1,632 @@
+//! Inline Formatting Context (IFC): line boxes, `text-align`, `vertical-align`, `inline-block`,
+//! `white-space`, `text-indent`, `letter-spacing`, RTL ordering, and floats.
+
+use crate::css::{
+    ComputedStyle, StyleMap, TextAlign, VerticalAlign, WhiteSpace, apply_text_transform,
+};
+use crate::layout::text_measure::{
+    measure_line_width_identified, normalize_whitespace, resolve_line_height_px,
+};
+use crate::layout::tree::InlineRun;
+use crate::shaping_metrics::VariableAxisConfig;
+use crate::text_shaping::TextDirection;
+
+use super::block_fc::{FontContext, box_style, layout_block_box, resolve_edges};
+use super::fc::{AvailableSize, ConstraintSpace, FloatSpace, Fragment, PlacedChild, SizingMode};
+use super::tree::{BoxId, BoxKind, BoxTree};
+
+/// Compact paint style copied into each inline text item.
+#[derive(Clone, Copy)]
+struct TextRunPaint {
+    background: Option<crate::css::Color>,
+    color: Option<crate::css::Color>,
+    font_size: f32,
+    font_weight: u16,
+    font_italic: bool,
+    font_stretch: f32,
+    opacity: f32,
+}
+
+impl TextRunPaint {
+    fn from_style(style: &ComputedStyle) -> Self {
+        Self {
+            background: style.background,
+            color: style.color,
+            font_size: style.font_size,
+            font_weight: style.font_weight,
+            font_italic: style.font_italic,
+            font_stretch: style.font_stretch,
+            opacity: style.opacity,
+        }
+    }
+}
+
+/// Single atomic item placed inside a line box.
+enum InlineItem {
+    Text {
+        dom_slot: u32,
+        text: String,
+        width: f32,
+        line_height: f32,
+        paint: TextRunPaint,
+        is_space: bool,
+        forced_break: bool,
+    },
+    Atomic {
+        box_id: BoxId,
+        fragment: Fragment,
+        margin_top: f32,
+        margin_right: f32,
+        margin_bottom: f32,
+        margin_left: f32,
+        vertical_align: VerticalAlign,
+    },
+}
+
+impl InlineItem {
+    fn advance(&self) -> f32 {
+        match self {
+            Self::Text { width, .. } => *width,
+            Self::Atomic {
+                fragment,
+                margin_left,
+                margin_right,
+                ..
+            } => fragment.width + margin_left + margin_right,
+        }
+    }
+
+    fn height(&self) -> f32 {
+        match self {
+            Self::Text { line_height, .. } => *line_height,
+            Self::Atomic {
+                fragment,
+                margin_top,
+                margin_bottom,
+                ..
+            } => fragment.height + margin_top + margin_bottom,
+        }
+    }
+
+    fn is_forced_break(&self) -> bool {
+        matches!(
+            self,
+            Self::Text {
+                forced_break: true,
+                ..
+            }
+        )
+    }
+
+    fn is_collapsible_space(&self) -> bool {
+        matches!(self, Self::Text { is_space: true, .. })
+    }
+}
+
+/// Lay out an inline formatting context box against `space` and active `floats`.
+#[must_use]
+pub fn layout_inline_box(
+    tree: &BoxTree,
+    box_id: BoxId,
+    styles: &StyleMap,
+    space: ConstraintSpace,
+    floats: &mut FloatSpace,
+    fonts: FontContext<'_>,
+) -> Fragment {
+    let Some(node) = tree.get(box_id) else {
+        return Fragment::default();
+    };
+    let default_style = ComputedStyle::default();
+    let container_style = box_style(node.dom_slot, styles, &default_style);
+    let avail_w = space
+        .available_width
+        .unwrap_or(space.pct_base_width.unwrap_or(0.0))
+        .max(0.0);
+    let is_rtl = container_style.direction == Some(TextDirection::Rtl);
+    let text_indent = container_style
+        .text_indent
+        .resolve_with_viewport(avail_w, space.viewport.width, space.viewport.height)
+        .unwrap_or(0.0);
+    let default_lh = resolve_line_height_px(
+        fonts.font,
+        container_style.font_size,
+        VariableAxisConfig::default(),
+        container_style.line_height,
+    )
+    .max(container_style.font_size);
+
+    let mut items = Vec::new();
+    collect_inline_items(
+        tree,
+        box_id,
+        container_style,
+        styles,
+        space,
+        fonts,
+        &mut items,
+    );
+
+    if items.is_empty() {
+        return Fragment::default();
+    }
+
+    let lines = break_into_lines(
+        items,
+        avail_w,
+        text_indent,
+        container_style.white_space,
+        floats,
+        default_lh,
+    );
+    place_lines(
+        lines,
+        avail_w,
+        text_indent,
+        container_style.text_align,
+        is_rtl,
+        default_lh,
+        floats,
+    )
+}
+
+fn collect_inline_items(
+    tree: &BoxTree,
+    parent_id: BoxId,
+    inherited: &ComputedStyle,
+    styles: &StyleMap,
+    space: ConstraintSpace,
+    fonts: FontContext<'_>,
+    out: &mut Vec<InlineItem>,
+) {
+    let mut stack: Vec<(BoxId, &ComputedStyle)> = tree
+        .children(parent_id)
+        .iter()
+        .rev()
+        .map(|&cid| (cid, inherited))
+        .collect();
+
+    while let Some((cid, cur_style)) = stack.pop() {
+        let Some(cnode) = tree.get(cid) else {
+            continue;
+        };
+        let cstyle = cnode
+            .dom_slot
+            .and_then(|s| styles.get(&s))
+            .unwrap_or(cur_style);
+        match cnode.kind {
+            BoxKind::Text | BoxKind::Pseudo | BoxKind::Marker => {
+                if let Some(raw) = cnode.text.as_deref() {
+                    emit_text_items(cnode.dom_slot.unwrap_or(0), raw, cstyle, fonts, out);
+                }
+            }
+            BoxKind::Inline => {
+                for &grand in tree.children(cid).iter().rev() {
+                    stack.push((grand, cstyle));
+                }
+            }
+            BoxKind::InlineBlock
+            | BoxKind::Replaced
+            | BoxKind::Flex
+            | BoxKind::Grid
+            | BoxKind::Table => {
+                let edges = resolve_edges(cstyle, space);
+                let ib_space = ConstraintSpace {
+                    available_width: space.available_width,
+                    available_height: AvailableSize::Indefinite,
+                    pct_base_width: space.pct_base_width,
+                    pct_base_height: space.pct_base_height,
+                    sizing_mode: SizingMode::FitContent,
+                    viewport: space.viewport,
+                };
+                let mut local_floats = FloatSpace::new();
+                let frag = layout_block_box(tree, cid, styles, ib_space, &mut local_floats, fonts);
+                out.push(InlineItem::Atomic {
+                    box_id: cid,
+                    fragment: frag,
+                    margin_top: edges.margin[0],
+                    margin_right: edges.margin[1],
+                    margin_bottom: edges.margin[2],
+                    margin_left: edges.margin[3],
+                    vertical_align: cstyle.vertical_align,
+                });
+            }
+            _ => {
+                for &grand in tree.children(cid).iter().rev() {
+                    stack.push((grand, cstyle));
+                }
+            }
+        }
+    }
+}
+
+fn emit_text_items(
+    dom_slot: u32,
+    raw: &str,
+    style: &ComputedStyle,
+    fonts: FontContext<'_>,
+    out: &mut Vec<InlineItem>,
+) {
+    let transformed = apply_text_transform(raw, style.text_transform);
+    let preserve_ws = matches!(
+        style.white_space,
+        WhiteSpace::Pre | WhiteSpace::PreWrap | WhiteSpace::BreakSpaces
+    );
+    let normalized = normalize_whitespace(&transformed, style.white_space, false);
+    if normalized.is_empty() {
+        return;
+    }
+    let lh = resolve_line_height_px(
+        fonts.font,
+        style.font_size,
+        VariableAxisConfig::default(),
+        style.line_height,
+    )
+    .max(0.0);
+
+    let paint = TextRunPaint::from_style(style);
+    let segments = normalized.split('\n');
+    for (seg_idx, seg) in segments.enumerate() {
+        if seg_idx > 0 {
+            out.push(InlineItem::Text {
+                dom_slot,
+                text: String::new(),
+                width: 0.0,
+                line_height: lh,
+                paint,
+                is_space: false,
+                forced_break: true,
+            });
+        }
+        if seg.is_empty() {
+            continue;
+        }
+        if preserve_ws && style.white_space == WhiteSpace::Pre {
+            let w = measure_token(seg, style, fonts);
+            out.push(InlineItem::Text {
+                dom_slot,
+                text: seg.to_owned(),
+                width: w,
+                line_height: lh,
+                paint,
+                is_space: false,
+                forced_break: false,
+            });
+            continue;
+        }
+        let mut start = 0usize;
+        while start < seg.len() {
+            let rest = &seg[start..];
+            let is_ws = rest.starts_with(' ');
+            let len = if is_ws {
+                rest.find(|c| c != ' ').unwrap_or(rest.len())
+            } else {
+                rest.find(' ').unwrap_or(rest.len())
+            };
+            let tok = &rest[..len];
+            start += len;
+            let w = measure_token(tok, style, fonts);
+            out.push(InlineItem::Text {
+                dom_slot,
+                text: tok.to_owned(),
+                width: w,
+                line_height: lh,
+                paint,
+                is_space: is_ws && !preserve_ws,
+                forced_break: false,
+            });
+        }
+    }
+}
+
+fn measure_token(tok: &str, style: &ComputedStyle, fonts: FontContext<'_>) -> f32 {
+    if tok.is_empty() {
+        return 0.0;
+    }
+    let base = measure_line_width_identified(
+        fonts.font,
+        fonts.font_id,
+        tok,
+        style.font_size,
+        VariableAxisConfig::default(),
+    );
+    let ls_extra = if style.letter_spacing.is_finite() && style.letter_spacing != 0.0 {
+        style.letter_spacing * tok.chars().count() as f32
+    } else {
+        0.0
+    };
+    let ws_extra = if style.word_spacing.is_finite() && style.word_spacing != 0.0 {
+        let spaces = tok.chars().filter(|&c| c == ' ').count();
+        style.word_spacing * spaces as f32
+    } else {
+        0.0
+    };
+    (base + ls_extra + ws_extra).max(0.0)
+}
+
+struct LineBox {
+    items: Vec<InlineItem>,
+    y: f32,
+    left_edge: f32,
+    right_edge: f32,
+    width: f32,
+    height: f32,
+    has_indent: bool,
+}
+
+fn break_into_lines(
+    items: Vec<InlineItem>,
+    avail_w: f32,
+    text_indent: f32,
+    white_space: WhiteSpace,
+    floats: &FloatSpace,
+    default_lh: f32,
+) -> Vec<LineBox> {
+    let allow_wrap = !matches!(white_space, WhiteSpace::NoWrap | WhiteSpace::Pre);
+    let mut lines = Vec::new();
+    let mut cur_items: Vec<InlineItem> = Vec::new();
+    let mut cur_w = 0.0f32;
+    let mut cur_h = 0.0f32;
+    let mut y = 0.0f32;
+    let mut is_first = true;
+
+    let (mut left_edge, mut right_edge) = floats.band_edges(y, default_lh, avail_w);
+    let mut line_avail =
+        (right_edge - left_edge - if is_first { text_indent } else { 0.0 }).max(0.0);
+
+    for item in items {
+        if item.is_forced_break() {
+            let lh = item.height().max(cur_h).max(default_lh);
+            lines.push(LineBox {
+                items: std::mem::take(&mut cur_items),
+                y,
+                left_edge,
+                right_edge,
+                width: cur_w,
+                height: lh,
+                has_indent: is_first,
+            });
+            y += lh;
+            cur_w = 0.0;
+            cur_h = 0.0;
+            is_first = false;
+            (left_edge, right_edge) = floats.band_edges(y, default_lh, avail_w);
+            line_avail = (right_edge - left_edge).max(0.0);
+            continue;
+        }
+        let adv = item.advance();
+        if cur_items.is_empty() && item.is_collapsible_space() {
+            continue;
+        }
+        if allow_wrap && !cur_items.is_empty() && cur_w + adv > line_avail + 0.01 {
+            trim_trailing_space(&mut cur_items, &mut cur_w);
+            let lh = cur_h.max(default_lh);
+            lines.push(LineBox {
+                items: std::mem::take(&mut cur_items),
+                y,
+                left_edge,
+                right_edge,
+                width: cur_w,
+                height: lh,
+                has_indent: is_first,
+            });
+            y += lh;
+            cur_w = 0.0;
+            cur_h = 0.0;
+            is_first = false;
+            (left_edge, right_edge) = floats.band_edges(y, default_lh, avail_w);
+            line_avail = (right_edge - left_edge).max(0.0);
+            if item.is_collapsible_space() {
+                continue;
+            }
+        }
+        cur_w += adv;
+        cur_h = cur_h.max(item.height());
+        cur_items.push(item);
+    }
+
+    if !cur_items.is_empty() || lines.is_empty() {
+        trim_trailing_space(&mut cur_items, &mut cur_w);
+        let lh = cur_h.max(if cur_items.is_empty() {
+            0.0
+        } else {
+            default_lh
+        });
+        lines.push(LineBox {
+            items: cur_items,
+            y,
+            left_edge,
+            right_edge,
+            width: cur_w,
+            height: lh,
+            has_indent: is_first,
+        });
+    }
+
+    lines
+}
+
+fn trim_trailing_space(items: &mut Vec<InlineItem>, width: &mut f32) {
+    while let Some(last) = items.last() {
+        if last.is_collapsible_space() {
+            *width = (*width - last.advance()).max(0.0);
+            let _ = items.pop();
+        } else {
+            break;
+        }
+    }
+}
+
+fn place_lines(
+    lines: Vec<LineBox>,
+    avail_w: f32,
+    text_indent: f32,
+    text_align: TextAlign,
+    is_rtl: bool,
+    default_lh: f32,
+    _floats: &FloatSpace,
+) -> Fragment {
+    let mut placed_children = Vec::new();
+    let mut inline_runs = Vec::new();
+    let mut total_h = 0.0f32;
+    let mut overflow_w = 0.0f32;
+    let mut first_baseline = None;
+
+    let line_count = lines.len();
+    for (line_idx, line) in lines.into_iter().enumerate() {
+        let is_last = line_idx + 1 >= line_count;
+        let (line_end_x, line_bottom_y, baseline) = place_single_line(
+            line,
+            is_last,
+            text_indent,
+            text_align,
+            is_rtl,
+            default_lh,
+            &mut inline_runs,
+            &mut placed_children,
+        );
+        if first_baseline.is_none() {
+            first_baseline = baseline;
+        }
+        overflow_w = overflow_w.max(line_end_x);
+        total_h = total_h.max(line_bottom_y);
+    }
+
+    Fragment {
+        width: avail_w,
+        height: total_h,
+        baseline: first_baseline,
+        overflow_width: overflow_w,
+        overflow_height: total_h,
+        margin_collapsed_top: 0.0,
+        margin_collapsed_bottom: 0.0,
+        inline_runs,
+        children: placed_children,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn place_single_line(
+    mut line: LineBox,
+    is_last: bool,
+    text_indent: f32,
+    text_align: TextAlign,
+    is_rtl: bool,
+    default_lh: f32,
+    inline_runs: &mut Vec<InlineRun>,
+    placed_children: &mut Vec<PlacedChild>,
+) -> (f32, f32, Option<f32>) {
+    let indent = if line.has_indent { text_indent } else { 0.0 };
+    let band_w = (line.right_edge - line.left_edge - indent).max(0.0);
+    let align_offset =
+        text_align.resolve_offset_x(f64::from(band_w), f64::from(line.width), is_rtl) as f32;
+    let justify_extra = if text_align == TextAlign::Justify && !is_last {
+        let spaces = line
+            .items
+            .iter()
+            .filter(|it| matches!(it, InlineItem::Text { is_space: true, .. }))
+            .count();
+        if spaces > 0 && band_w > line.width {
+            (band_w - line.width) / spaces as f32
+        } else {
+            0.0
+        }
+    } else {
+        0.0
+    };
+    let mut x = line.left_edge + indent + align_offset;
+    let baseline_y = line.y + line.height * 0.8;
+    let baseline = (line.height > 0.0).then_some(baseline_y);
+    if is_rtl {
+        line.items.reverse();
+    }
+    let mut max_x = x;
+
+    for item in line.items {
+        match item {
+            InlineItem::Text {
+                dom_slot,
+                text,
+                width,
+                line_height,
+                paint,
+                is_space,
+                ..
+            } => {
+                let advance = width + if is_space { justify_extra } else { 0.0 };
+                if !text.is_empty() {
+                    inline_runs.push(InlineRun {
+                        slot_index: dom_slot,
+                        text,
+                        x,
+                        y: line.y,
+                        width: advance,
+                        height: line_height.max(default_lh),
+                        background: paint.background,
+                        color: paint.color,
+                        font_size: paint.font_size,
+                        font_weight: paint.font_weight,
+                        font_italic: paint.font_italic,
+                        font_stretch: paint.font_stretch,
+                        opacity: paint.opacity,
+                    });
+                }
+                x += advance;
+                max_x = max_x.max(x);
+            }
+            InlineItem::Atomic {
+                box_id,
+                fragment,
+                margin_top,
+                margin_right,
+                margin_bottom: _,
+                margin_left,
+                vertical_align,
+            } => {
+                let child_w = fragment.width;
+                let y = resolve_vertical_align_y(
+                    vertical_align,
+                    line.y,
+                    line.height,
+                    baseline_y,
+                    fragment.height,
+                    fragment.baseline,
+                    default_lh,
+                ) + margin_top;
+                let child_x = x + margin_left;
+                max_x = max_x.max(child_x + child_w + margin_right);
+                placed_children.push(PlacedChild {
+                    box_id,
+                    x: child_x,
+                    y,
+                    fragment,
+                });
+                x += margin_left + child_w + margin_right;
+            }
+        }
+    }
+    (max_x, line.y + line.height, baseline)
+}
+
+fn resolve_vertical_align_y(
+    va: VerticalAlign,
+    line_y: f32,
+    line_h: f32,
+    baseline_y: f32,
+    item_h: f32,
+    item_baseline: Option<f32>,
+    default_lh: f32,
+) -> f32 {
+    match va {
+        VerticalAlign::Baseline => {
+            let bl = item_baseline.unwrap_or(item_h);
+            baseline_y - bl
+        }
+        VerticalAlign::Top | VerticalAlign::TextTop => line_y,
+        VerticalAlign::Bottom | VerticalAlign::TextBottom => line_y + (line_h - item_h).max(0.0),
+        VerticalAlign::Middle => line_y + (line_h - item_h) * 0.5,
+        VerticalAlign::Sub => baseline_y - item_h + default_lh * 0.2,
+        VerticalAlign::Super => baseline_y - item_h - default_lh * 0.35,
+        VerticalAlign::Px(px) => baseline_y - item_h - px,
+        VerticalAlign::Percent(pct) => baseline_y - item_h - default_lh * (pct / 100.0),
+    }
+}
