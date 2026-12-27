@@ -14,7 +14,7 @@ use super::cascade_decl::{
     CascadeOrigins, apply_container_filters, apply_inherited_fallbacks, apply_with_vars,
     has_list_ancestor, partition_inline_decls, resolves_first,
 };
-use super::custom_props::{CustomPropScope, collect_custom_props, resolve_var_references};
+use super::custom_props::{CustomPropScope, collect_custom_props};
 use super::intern::ElementAtomCache;
 use super::intern_match::selector_matches_slot_indexed;
 use super::keyframes::{KeyframeMap, animation_elapsed_ms, collect_keyframes_for_dom};
@@ -45,8 +45,6 @@ pub(super) struct CascadeScratch {
     matched_rules: Vec<(usize, usize)>,
     normal_sheet: Vec<(NormalSortKey, usize, usize)>,
     important_sheet: Vec<(ImportantSortKey, usize, usize)>,
-    after_normal_sheet: Vec<(NormalSortKey, usize, usize)>,
-    after_important_sheet: Vec<(ImportantSortKey, usize, usize)>,
 }
 
 /// Compute cascaded styles for every live node in `dom` using default media values.
@@ -231,6 +229,32 @@ fn walk_cascade(
                     scroll_y: 0.0,
                 },
             );
+            let props = p.as_deref().or(parent_props.map(Arc::as_ref));
+            if let Some(pb) = resolve_pseudo_style(
+                PseudoElementKind::Before,
+                &s,
+                props,
+                cctx,
+                containers,
+                scratch,
+            )
+            .filter(is_active_pseudo_box)
+            {
+                out.insert_pseudo_before(slot_idx, pb);
+            }
+            if let Some(pa) = resolve_pseudo_style(
+                PseudoElementKind::After,
+                &s,
+                props,
+                cctx,
+                containers,
+                scratch,
+            ) {
+                s.after_ends_with_space = pa.content.ends_with_collapsible_ws();
+                if is_active_pseudo_box(&pa) {
+                    out.insert_pseudo_after(slot_idx, pa);
+                }
+            }
             (s, p)
         }
     };
@@ -499,8 +523,6 @@ pub(super) fn resolve_element_style(
     }
 
     apply_inherited_fallbacks(&mut style, flags, parent_style);
-    style.after_ends_with_space =
-        resolve_after_ends_with_space(cctx.rules, scratch, effective_props);
     if style.display == Display::Inline && parent_style.text_overflow_ellipsis {
         style.text_overflow_ellipsis = true;
     }
@@ -636,31 +658,15 @@ fn collect_matching_rules(
 fn partition_rule_decls(rules: &[StyleRule], scratch: &mut CascadeScratch) {
     scratch.normal_sheet.clear();
     scratch.important_sheet.clear();
-    scratch.after_normal_sheet.clear();
-    scratch.after_important_sheet.clear();
     for &(rule_idx, scope_proximity) in &scratch.matched_rules {
         let Some(rule) = rules.get(rule_idx) else {
             continue;
         };
-        let n_key = normal_sort_key(rule, scope_proximity);
-        let i_key = important_sort_key(rule, scope_proximity);
-        if let Some(kind) = rule.selector.pseudo_element {
-            if kind == PseudoElementKind::After {
-                for (decl_idx, decl) in rule.declarations.iter().enumerate() {
-                    if decl.property.as_ref() != "content" {
-                        continue;
-                    }
-                    if decl.important {
-                        scratch
-                            .after_important_sheet
-                            .push((i_key, rule_idx, decl_idx));
-                    } else {
-                        scratch.after_normal_sheet.push((n_key, rule_idx, decl_idx));
-                    }
-                }
-            }
+        if rule.selector.pseudo_element.is_some() {
             continue;
         }
+        let n_key = normal_sort_key(rule, scope_proximity);
+        let i_key = important_sort_key(rule, scope_proximity);
         for (decl_idx, decl) in rule.declarations.iter().enumerate() {
             if decl.important {
                 scratch.important_sheet.push((i_key, rule_idx, decl_idx));
@@ -671,41 +677,79 @@ fn partition_rule_decls(rules: &[StyleRule], scratch: &mut CascadeScratch) {
     }
     scratch.normal_sheet.sort_by_key(|(key, _, _)| *key);
     scratch.important_sheet.sort_by_key(|(key, _, _)| *key);
-    scratch.after_normal_sheet.sort_by_key(|(key, _, _)| *key);
-    scratch
-        .after_important_sheet
-        .sort_by_key(|(key, _, _)| *key);
 }
 
-fn resolve_after_ends_with_space(
-    rules: &[StyleRule],
-    scratch: &CascadeScratch,
+fn is_active_pseudo_box(style: &ComputedStyle) -> bool {
+    !matches!(style.content, ContentValue::Normal | ContentValue::None)
+        && style.display != Display::None
+}
+
+fn resolve_pseudo_style(
+    kind: PseudoElementKind,
+    owner: &ComputedStyle,
     props: Option<&CustomPropScope>,
-) -> bool {
-    let mut ends_with_space = false;
-    for &(_, r, d) in scratch
-        .after_normal_sheet
-        .iter()
-        .chain(scratch.after_important_sheet.iter())
-    {
-        let Some(decl) = rules.get(r).and_then(|rule| rule.declarations.get(d)) else {
+    cctx: &CascadeContext<'_>,
+    containers: &[ContainerSize],
+    scratch: &CascadeScratch,
+) -> Option<ComputedStyle> {
+    let mut normal = Vec::new();
+    let mut important = Vec::new();
+    for &(rule_idx, scope_proximity) in &scratch.matched_rules {
+        let Some(rule) = cctx.rules.get(rule_idx) else {
             continue;
         };
-        let resolved;
-        let value = if decl.has_var {
-            let Some(v) = resolve_var_references(&decl.value, props) else {
-                continue;
-            };
-            resolved = v;
-            resolved.as_str()
-        } else {
-            decl.value.as_ref()
-        };
-        if let Some(parsed) = ContentValue::parse(value) {
-            ends_with_space = parsed.ends_with_collapsible_ws();
+        if rule.selector.pseudo_element != Some(kind) {
+            continue;
+        }
+        let n_key = normal_sort_key(rule, scope_proximity);
+        let i_key = important_sort_key(rule, scope_proximity);
+        for (decl_idx, decl) in rule.declarations.iter().enumerate() {
+            if decl.important {
+                important.push((i_key, rule_idx, decl_idx));
+            } else {
+                normal.push((n_key, rule_idx, decl_idx));
+            }
         }
     }
-    ends_with_space
+    if normal.is_empty() && important.is_empty() {
+        return None;
+    }
+    normal.sort_by_key(|(key, _, _)| *key);
+    important.sort_by_key(|(key, _, _)| *key);
+    let ordered: Vec<&Declaration> = normal
+        .iter()
+        .chain(important.iter())
+        .filter_map(|(_, r, d)| cctx.rules.get(*r)?.declarations.get(*d))
+        .collect();
+    let mut style = text_child_style(owner);
+    let ua_style = style.clone();
+    let origins = CascadeOrigins {
+        parent: owner,
+        ua: &ua_style,
+        prev_layer: None,
+    };
+    let mut flags = InheritedFlags {
+        lengths: LengthContext {
+            font_size: owner.font_size,
+            root_font_size: owner.root_font_size,
+            viewport_width: cctx.env.viewport_width,
+            viewport_height: cctx.env.viewport_height,
+        },
+        ..InheritedFlags::default()
+    };
+    for &decl in ordered.iter().filter(|d| resolves_first(d)) {
+        apply_with_vars(&mut style, &mut flags, &origins, decl, props);
+    }
+    flags.lengths.font_size = style.font_size;
+    flags.lengths.root_font_size = style.root_font_size;
+    for &decl in ordered.iter().filter(|d| !resolves_first(d)) {
+        apply_with_vars(&mut style, &mut flags, &origins, decl, props);
+    }
+    if let Some(container) = containers.first() {
+        apply_container_filters(&mut style, &ordered, props, container);
+    }
+    apply_inherited_fallbacks(&mut style, flags, owner);
+    Some(style)
 }
 
 /// Remove declarations from rules whose winning declaration for a property is `revert-rule`.

@@ -141,9 +141,10 @@ fn inline_justify_offset(
     };
     match kw {
         AlignKeyword::Center => free * 0.5,
+        AlignKeyword::Left => 0.0,
+        AlignKeyword::Right => free,
         AlignKeyword::End
         | AlignKeyword::FlexEnd
-        | AlignKeyword::Right
         | AlignKeyword::SelfEnd
         | AlignKeyword::LastBaseline
             if start_is_low =>
@@ -152,7 +153,6 @@ fn inline_justify_offset(
         }
         AlignKeyword::Start
         | AlignKeyword::FlexStart
-        | AlignKeyword::Left
         | AlignKeyword::SelfStart
         | AlignKeyword::Baseline
             if !start_is_low =>
@@ -336,5 +336,46 @@ mod tests {
             vc.y,
             v.y
         );
+    }
+
+    #[test]
+    fn pseudo_before_drives_vertical_justify_self_and_max_content() {
+        let html = r#"<!doctype html><html><head><style>
+            body { margin: 0; }
+            .vrl { writing-mode: vertical-rl; direction: rtl; width: 40px; height: 40px; }
+            .item { writing-mode: vertical-rl; direction: ltr; }
+            .item::before { width: 20px; height: 20px; content: ''; display: block; }
+            .target { width: max-content; height: max-content; }
+            .target::before { display: block; content: ""; width: 125px; height: 75px; }
+        </style></head><body>
+            <div id="vrl" class="vrl">
+                <div id="j-start" class="item" style="justify-self: start;"></div>
+                <div id="j-right" class="item" style="justify-self: right;"></div>
+                <div id="j-left" class="item" style="justify-self: left;"></div>
+                <div id="j-stretch" class="item" style="justify-self: stretch;"></div>
+            </div>
+            <div id="target" class="target"></div>
+        </body></html>"#;
+        let dom = parse_html_chunked(html);
+        let styles = compute_styles(&dom);
+        let tree = compute_layout(&dom, &styles, Viewport::default());
+
+        let vrl = tree.get(slot_by_id(&dom, "vrl")).expect("vrl").bounds;
+        let js = tree.get(slot_by_id(&dom, "j-start")).expect("start").bounds;
+        let jr = tree.get(slot_by_id(&dom, "j-right")).expect("right").bounds;
+        let jl = tree.get(slot_by_id(&dom, "j-left")).expect("left").bounds;
+        let jst = tree
+            .get(slot_by_id(&dom, "j-stretch"))
+            .expect("stretch")
+            .bounds;
+        assert!((js.height - 20.0).abs() < 0.5, "js.height={}", js.height);
+        assert!((js.y - (vrl.y + 20.0)).abs() < 0.5, "js.y={}", js.y);
+        assert!((jr.y - (vrl.y + 20.0)).abs() < 0.5, "jr.y={}", jr.y);
+        assert!((jl.y - vrl.y).abs() < 0.5, "jl.y={}", jl.y);
+        assert!((jst.height - 40.0).abs() < 0.5, "jst.height={}", jst.height);
+
+        let target = tree.get(slot_by_id(&dom, "target")).expect("target").bounds;
+        assert!((target.width - 125.0).abs() < 0.5, "w={}", target.width);
+        assert!((target.height - 75.0).abs() < 0.5, "h={}", target.height);
     }
 }

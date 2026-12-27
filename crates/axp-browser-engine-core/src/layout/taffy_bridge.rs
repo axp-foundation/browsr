@@ -5,10 +5,8 @@ use std::cell::RefCell;
 
 use taffy::{AvailableSpace, NodeId, Size};
 
-use crate::css::{
-    AlignKeyword, ComputedStyle, ContainIntrinsicAxis, Display, Position, StyleMap, Visibility,
-};
-use crate::dom::{NodeKind, NodeSlot, ShadowMode, SlabDom};
+use crate::css::{AlignKeyword, ComputedStyle, Display, Position, StyleMap};
+use crate::dom::{NodeKind, ShadowMode, SlabDom};
 use crate::font_face::FontFaceRegistry;
 use crate::images::DecodedImageCache;
 
@@ -20,26 +18,13 @@ use super::inline_flow::{
 };
 use super::layout_arena::{LayoutArena, LayoutNodeCtx};
 pub(super) use super::taffy_extract::{
-    build_child_ctx, resolve_stacking, resolve_viewport_origin, should_skip_slot,
+    build_child_ctx, make_layout_box, resolve_stacking, resolve_viewport_origin, should_skip_slot,
 };
-use super::taffy_measure::measure_node;
+use super::taffy_measure::{measure_node, requires_taffy_for_sizing, translate_pseudo_style};
 use super::taffy_style::{
     FontRefCache, is_collapsed_select, is_open_dialog_slot, is_sensitive_slot, translate_style,
 };
-use super::tree::{BoxPaintEffects, HitLayer, LayoutBox, LayoutTree, Rect, Viewport};
-
-fn requires_taffy_for_sizing(styles: &StyleMap) -> bool {
-    styles.values().any(|s| {
-        s.display != Display::None
-            && (s.is_size_contained()
-                || s.contain_intrinsic_width != ContainIntrinsicAxis::None
-                || s.contain_intrinsic_height != ContainIntrinsicAxis::None
-                || s.intrinsic_size_for(0) != ComputedStyle::INTRINSIC_NONE
-                || s.intrinsic_size_for(3) != ComputedStyle::INTRINSIC_NONE
-                || s.writing_mode.is_vertical()
-                || super::taffy_block_align::needs_block_alignment_taffy(s))
-    })
-}
+use super::tree::{HitLayer, LayoutBox, LayoutTree, Rect, Viewport};
 
 pub(super) const MAX_LAYOUT_DEPTH: usize = 256;
 pub(super) const DEFAULT_CONTROL_WIDTH: f32 = 120.0;
@@ -332,6 +317,23 @@ impl<'a, 'f> Bridge<'a, 'f> {
         let next_depth = depth.saturating_add(1);
 
         let mut child_ids = Vec::new();
+        if let Some(ps) = self.styles.pseudo_before(slot_idx) {
+            let pst = translate_pseudo_style(
+                ps,
+                style.display,
+                is_vertical,
+                self.viewport,
+                &mut self.arena.calc,
+            );
+            child_ids.push(self.arena.push(
+                pst,
+                LayoutNodeCtx::Pseudo {
+                    owner: slot_idx,
+                    is_before: true,
+                },
+                Vec::new(),
+            ));
+        }
         if !is_collapsed_select(slot) {
             if can_host_inline_flow(self.dom, self.styles, slot_idx) {
                 self.build_inline_aware_children(
@@ -381,6 +383,24 @@ impl<'a, 'f> Bridge<'a, 'f> {
             )
         {
             child_ids.push(sr_id);
+        }
+
+        if let Some(ps) = self.styles.pseudo_after(slot_idx) {
+            let pst = translate_pseudo_style(
+                ps,
+                style.display,
+                is_vertical,
+                self.viewport,
+                &mut self.arena.calc,
+            );
+            child_ids.push(self.arena.push(
+                pst,
+                LayoutNodeCtx::Pseudo {
+                    owner: slot_idx,
+                    is_before: false,
+                },
+                Vec::new(),
+            ));
         }
 
         Some(
@@ -506,6 +526,7 @@ impl<'a, 'f> Bridge<'a, 'f> {
                 self.extract_inline_group(group_idx, layout, ctx, font_cache);
                 return;
             }
+            LayoutNodeCtx::Pseudo { .. } => return,
             LayoutNodeCtx::Slot(s) => s,
         };
         let Some(slot) = self.dom.get(slot_idx) else {
@@ -600,7 +621,7 @@ impl<'a, 'f> Bridge<'a, 'f> {
             .iter()
             .map(|&cid| match self.arena.ctx(cid) {
                 LayoutNodeCtx::Slot(s) => Some(s),
-                LayoutNodeCtx::InlineGroup(_) => None,
+                LayoutNodeCtx::InlineGroup(_) | LayoutNodeCtx::Pseudo { .. } => None,
             })
             .collect();
         let use_floats = !is_mc
@@ -755,42 +776,6 @@ impl<'a, 'f> Bridge<'a, 'f> {
             &mut self.boxes,
             &mut self.next_paint_order,
         );
-    }
-}
-
-fn make_layout_box(
-    slot: &NodeSlot,
-    style: &ComputedStyle,
-    ctx: ExtractCtx,
-    bounds: Rect,
-    flags: (HitLayer, i32, u32, bool, bool),
-) -> LayoutBox {
-    let (layer, z_index, paint_order, inert_or_disabled, is_sensitive) = flags;
-    LayoutBox {
-        slot_index: slot.slot_index,
-        slot_generation: slot.generation,
-        parent_slot: ctx.parent_slot,
-        offset_parent_slot: ctx.offset_parent_slot,
-        bounds,
-        clip_rect: ctx.clip,
-        layer,
-        z_index,
-        paint_order,
-        visible: style.visibility == Visibility::Visible,
-        pointer_events_none: style.pointer_events_none,
-        is_text: matches!(slot.kind, NodeKind::Text(_)),
-        inert_or_disabled,
-        is_sensitive,
-        is_sticky: style.position == Position::Sticky,
-        is_fixed: style.position == Position::Fixed,
-        background: style.background,
-        color: style.color,
-        border_color: style.border_color,
-        border_width: style.border_width,
-        border_radius: style.border_radius,
-        font_size: style.font_size,
-        opacity: style.opacity,
-        effects: BoxPaintEffects::from_style(style),
     }
 }
 

@@ -65,6 +65,8 @@ pub(super) enum LayoutNodeCtx {
     Slot(u32),
     /// An index into the bridge's list of flowing inline groups.
     InlineGroup(usize),
+    /// Generated `::before` or `::after` pseudo-element owned by a DOM slot.
+    Pseudo { owner: u32, is_before: bool },
 }
 
 struct ArenaNode {

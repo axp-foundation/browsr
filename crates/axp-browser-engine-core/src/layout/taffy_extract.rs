@@ -3,13 +3,51 @@
 use taffy::LengthPercentageAuto;
 use taffy::style_helpers::{line as taffy_line, span as taffy_span};
 
-use crate::css::{ComputedStyle, Display, GridLine, GridPlacement, Length, Position, StyleMap};
+use crate::css::{
+    ComputedStyle, Display, GridLine, GridPlacement, Length, Position, StyleMap, Visibility,
+};
 use crate::dom::{NodeKind, NodeSlot, ShadowMode, SlabDom};
 
 use super::layout_arena::CalcTable;
 use super::taffy_bridge::{ContainingBlock, ExtractCtx, finite_or};
 use super::taffy_style::{BoxInsets, content_to_style_px, establishes_containing_block};
-use super::tree::{HitLayer, Rect, Viewport};
+use super::tree::{BoxPaintEffects, HitLayer, LayoutBox, Rect, Viewport};
+
+pub(super) fn make_layout_box(
+    slot: &NodeSlot,
+    style: &ComputedStyle,
+    ctx: ExtractCtx,
+    bounds: Rect,
+    flags: (HitLayer, i32, u32, bool, bool),
+) -> LayoutBox {
+    let (layer, z_index, paint_order, inert_or_disabled, is_sensitive) = flags;
+    LayoutBox {
+        slot_index: slot.slot_index,
+        slot_generation: slot.generation,
+        parent_slot: ctx.parent_slot,
+        offset_parent_slot: ctx.offset_parent_slot,
+        bounds,
+        clip_rect: ctx.clip,
+        layer,
+        z_index,
+        paint_order,
+        visible: style.visibility == Visibility::Visible,
+        pointer_events_none: style.pointer_events_none,
+        is_text: matches!(slot.kind, NodeKind::Text(_)),
+        inert_or_disabled,
+        is_sensitive,
+        is_sticky: style.position == Position::Sticky,
+        is_fixed: style.position == Position::Fixed,
+        background: style.background,
+        color: style.color,
+        border_color: style.border_color,
+        border_width: style.border_width,
+        border_radius: style.border_radius,
+        font_size: style.font_size,
+        opacity: style.opacity,
+        effects: BoxPaintEffects::from_style(style),
+    }
+}
 
 pub(super) fn resolve_stacking(
     slot: &NodeSlot,
