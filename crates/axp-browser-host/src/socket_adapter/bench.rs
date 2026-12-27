@@ -46,6 +46,8 @@ pub struct TickFrameOutcome {
     pub outbound_cross_process_messages: Vec<axp_browser_ipc::WireCrossProcessMessage>,
     /// Outbound realtime/WebSocket commands emitted during this tick.
     pub realtime_commands: Vec<axp_browser_ipc::WireRealtimeCommand>,
+    /// `true` when a child document in another process changed.
+    pub child_frames_changed: bool,
 }
 
 /// Result returned by [`SocketPairAdapter::click_selector`].
@@ -142,18 +144,21 @@ impl SocketPairAdapter {
                 realtime_commands,
                 idb_ops,
             } => {
-                self.apply_script_cookie_writes(&cookie_writes);
-                if !child_storage_writes.is_empty() || !idb_ops.is_empty() {
+                if !cookie_writes.is_empty()
+                    || !child_storage_writes.is_empty()
+                    || !idb_ops.is_empty()
+                {
                     let base_url = self.frame_url(frame_id).await.unwrap_or_default();
-                    if !child_storage_writes.is_empty() {
-                        let committed = self.frame_committed_origins(frame_id).await;
-                        let _ = self.persist_child_local_storage_writes(
-                            &base_url,
-                            &committed,
-                            child_storage_writes.clone(),
-                        );
-                    }
-                    self.persist_idb_ops(&base_url, &idb_ops);
+                    let top_url = self.storage_top_url(frame_id, &base_url).await;
+                    self.apply_script_cookie_writes_for_top(&top_url, &cookie_writes);
+                    self.persist_frame_storage(
+                        frame_id,
+                        &base_url,
+                        Vec::new(),
+                        child_storage_writes.clone(),
+                        &idb_ops,
+                    )
+                    .await;
                 }
                 Ok(TickFrameOutcome {
                     frame_id,
@@ -170,6 +175,7 @@ impl SocketPairAdapter {
                     child_storage_writes,
                     outbound_cross_process_messages,
                     realtime_commands,
+                    child_frames_changed: false,
                 })
             }
             other => Err(unexpected_or_error(other, "TickFrameResult")),
@@ -184,7 +190,7 @@ impl SocketPairAdapter {
         run_raf: bool,
     ) -> Result<TickFrameOutcome, HostError> {
         self.reap_crashed_oopif_children(frame_id).await;
-        let out = self
+        let mut out = self
             .tick_frame_single_process(frame_id, advance_ms, run_raf)
             .await?;
         if let Some(bridge) = self.oopif_bridge.as_ref() {
@@ -199,7 +205,8 @@ impl SocketPairAdapter {
             }
             bridge
                 .tick_children_and_route(frame_id, advance_ms, run_raf)
-                .await;
+                .await
+                .merge_into(&mut out);
         }
         Ok(out)
     }
@@ -308,6 +315,7 @@ impl SocketPairAdapter {
             navigate_replace: out.navigate_replace,
             cancelled_fetch_ids: out.cancelled_fetch_ids,
             realtime_commands: out.realtime_commands,
+            child_frames_changed: out.child_frames_changed,
         })
     }
 

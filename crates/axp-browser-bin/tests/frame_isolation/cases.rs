@@ -2398,6 +2398,77 @@ window.addEventListener('message', function(e) {{
     let _ = std::fs::remove_dir_all(&data_dir);
 }
 
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn frame_isolation_timer_storage_survives_restart_in_its_partition() {
+    let html = |body: String| {
+        (
+            "200 OK".to_owned(),
+            vec![("Content-Type".to_owned(), "text/html".to_owned())],
+            body,
+        )
+    };
+    let (_origin_b, port_b, srv_b) = spawn_http_router_headers(move |path, _req| {
+        html(match path.split('?').next().unwrap_or("/") {
+            // Site B visited directly.
+            "/embed.html" => r#"<!doctype html><body><script>
+var d = document.createElement('div');
+d.id = 'done';
+d.textContent = 'direct=' + localStorage.getItem('frame_key');
+document.body.appendChild(d);
+</script></body>"#
+                .to_owned(),
+            _ => r#"<!doctype html><body><script>
+var prev = localStorage.getItem('frame_key');
+setTimeout(function () { localStorage.setItem('frame_key', 'F'); }, 20);
+setTimeout(function () { parent.postMessage('frame=' + prev, '*'); }, 400);
+</script></body>"#
+                .to_owned(),
+        })
+    })
+    .await;
+    let (origin_a, _port_a, srv_a) = spawn_http_router_headers(move |_path, _req| {
+        html(format!(
+            r#"<!doctype html><body><iframe src="http://localhost:{port_b}/frame.html"></iframe><script>
+var prev = localStorage.getItem('top_key');
+setTimeout(function () {{ localStorage.setItem('top_key', 'T'); }}, 20);
+window.addEventListener('message', function (e) {{
+  var d = document.createElement('div');
+  d.id = 'done';
+  d.textContent = 'top=' + prev + '|' + e.data;
+  document.body.appendChild(d);
+}});
+</script></body>"#
+        ))
+    })
+    .await;
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let data_dir =
+        std::env::temp_dir().join(format!("axp-timer-storage-{}-{nonce}", std::process::id()));
+    std::fs::create_dir_all(&data_dir).expect("create temp data_dir");
+    let cookies = data_dir.join("cookies.redb");
+    let storage = data_dir.join("webstorage.redb");
+    let origin_b = format!("http://localhost:{port_b}");
+
+    // Every session is a new host, renderer and child process on the same profile files.
+    for (origin, want) in [
+        (&origin_a, "top=null|frame=null"),
+        (&origin_a, "top=T|frame=F"),
+        (&origin_b, "direct=null"),
+    ] {
+        let got = run_shared_profile_session(&cookies, &storage, "p_timer", false, origin, port_b)
+            .await
+            .expect("session");
+        assert_eq!(got, want);
+    }
+
+    srv_a.abort();
+    srv_b.abort();
+    let _ = std::fs::remove_dir_all(&data_dir);
+}
+
 #[ignore = "ecmar plan 15 replaces extract_top_level_decls for top-level let bindings across sibling iframes"]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn frame_isolation_u_g_second_top_level_let_sibling_iframes() {

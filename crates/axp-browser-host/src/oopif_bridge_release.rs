@@ -34,6 +34,7 @@ impl BridgeState {
         let frames = self.frames_below(root_frame_id);
         let mut slots = HashSet::new();
         for &frame_id in &frames {
+            self.child_mutation_seqs.remove(&frame_id);
             if let Some(binding) = self.bindings.remove(&frame_id) {
                 self.parent_slot_to_child
                     .remove(&(binding.parent_frame_id, binding.iframe_slot));

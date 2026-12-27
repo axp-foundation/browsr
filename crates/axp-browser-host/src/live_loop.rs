@@ -405,7 +405,8 @@ impl<A: EngineAdapter + 'static> LiveTabScheduler<A> {
             }
             entry.had_pending_raf = tick.pending_raf > 0;
             entry.next_due_at = compute_next_due_at(turn_started, entry.last_raf_at, &tick, is_fg);
-            let did_change = tick.mutation_seq != entry.last_mutation_seq;
+            let did_change =
+                tick.child_frames_changed || tick.mutation_seq != entry.last_mutation_seq;
             entry.last_mutation_seq = tick.mutation_seq;
             did_change
         } else {

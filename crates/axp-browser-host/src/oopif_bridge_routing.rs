@@ -38,6 +38,51 @@ struct ChildPlacementCtx {
     tab_id: u64,
 }
 
+/// What the child frames of a page in other processes still have to do after a tick.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ChildFramesTick {
+    /// Timers still queued.
+    pub pending_timers: u32,
+    /// `requestAnimationFrame` callbacks still queued.
+    pub pending_raf: u32,
+    /// Milliseconds until the next work, or `None` when every child is idle.
+    pub next_due_ms: Option<u64>,
+    /// `true` when a child document changed.
+    pub changed: bool,
+}
+
+impl ChildFramesTick {
+    fn add(&mut self, tick: &crate::socket_adapter::TickFrameOutcome, changed: bool) {
+        self.pending_timers = self.pending_timers.saturating_add(tick.pending_timers);
+        self.pending_raf = self.pending_raf.saturating_add(tick.pending_raf);
+        self.changed |= changed;
+        // A message or a new resource can start work in any frame after that frame's own tick.
+        let started_work = !tick.outbound_cross_process_messages.is_empty()
+            || !tick.pending_subresources.is_empty();
+        let due = if started_work {
+            Some(0)
+        } else {
+            tick.next_due_ms
+        };
+        self.next_due_ms = earliest(self.next_due_ms, due);
+    }
+
+    /// Merge this activity into the tick of the page, so an idle page keeps its children running.
+    pub(crate) fn merge_into(self, page: &mut crate::socket_adapter::TickFrameOutcome) {
+        page.pending_timers = page.pending_timers.saturating_add(self.pending_timers);
+        page.pending_raf = page.pending_raf.saturating_add(self.pending_raf);
+        page.next_due_ms = earliest(page.next_due_ms, self.next_due_ms);
+        page.child_frames_changed |= self.changed;
+    }
+}
+
+fn earliest(a: Option<u64>, b: Option<u64>) -> Option<u64> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    }
+}
+
 fn frame_loaded(
     parent_frame_id: u64,
     child_frame_id: u64,
@@ -269,7 +314,8 @@ impl OopifProcessPoolBridge {
         root_parent_frame_id: u64,
         advance_ms: u64,
         run_raf: bool,
-    ) {
+    ) -> ChildFramesTick {
+        let mut total = ChildFramesTick::default();
         let children: Vec<(ProcessSlotId, u64, u64, SocketPairAdapter)> = {
             let state = self.state.lock().await;
             state
@@ -292,6 +338,14 @@ impl OopifProcessPoolBridge {
                 .tick_frame_single_process(target_fid, advance_ms, run_raf)
                 .await
             {
+                let changed = {
+                    let mut state = self.state.lock().await;
+                    state
+                        .child_mutation_seqs
+                        .insert(child_fid, tick.mutation_seq)
+                        != Some(tick.mutation_seq)
+                };
+                total.add(&tick, changed);
                 if !tick.pending_subresources.is_empty() {
                     let (doc_hints, other_hints): (Vec<_>, Vec<_>) = tick
                         .pending_subresources
@@ -319,6 +373,7 @@ impl OopifProcessPoolBridge {
                 }
             }
         }
+        total
     }
 
     async fn route_child_document_hints(

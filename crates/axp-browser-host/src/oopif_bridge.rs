@@ -190,6 +190,8 @@ pub(super) struct BridgeState {
     pub(super) port_in_transit: HashSet<u64>,
     pub(super) port_queues: HashMap<u64, VecDeque<QueuedPortMessage>>,
     pub(super) process_queued_counts: HashMap<ProcessSlotId, usize>,
+    /// Mutation sequence of each child frame at its last tick.
+    pub(super) child_mutation_seqs: HashMap<u64, u64>,
     next_child_frame_id: u64,
     next_synthetic_pid: u32,
 }
@@ -216,6 +218,7 @@ impl BridgeState {
             port_in_transit: HashSet::new(),
             port_queues: HashMap::new(),
             process_queued_counts: HashMap::new(),
+            child_mutation_seqs: HashMap::new(),
             next_child_frame_id: FIRST_OOPIF_FRAME_ID,
             next_synthetic_pid: 50_000,
         }
@@ -700,6 +703,7 @@ impl OopifProcessPoolBridge {
             let mut state = self.state.lock().await;
             state.slot_origins.clear();
             state.bindings.clear();
+            state.child_mutation_seqs.clear();
             state.parent_slot_to_child.clear();
             state.parent_slots.clear();
             state.parent_adapters.clear();

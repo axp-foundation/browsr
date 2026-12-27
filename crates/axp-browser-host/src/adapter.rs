@@ -127,6 +127,8 @@ pub struct FrameTickResult {
     pub cancelled_fetch_ids: Vec<u64>,
     /// Outbound realtime/WebSocket commands emitted by the frame during this tick.
     pub realtime_commands: Vec<WireRealtimeCommand>,
+    /// `true` when a child document in another process changed.
+    pub child_frames_changed: bool,
 }
 
 /// Captured RGBA8 frame pixels returned by `EngineAdapter::capture`.
