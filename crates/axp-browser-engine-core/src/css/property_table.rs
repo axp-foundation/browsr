@@ -162,7 +162,7 @@ fn validate_typed_value(name: &str, kind: PropertyValueKind, raw: &str, lower: &
         K::Isolation => matches!(lower, "auto" | "isolate"),
         K::Transform => has_valid_transform_angles(raw) && parse_transform(raw, &ctx).is_some(),
         K::Filter => parse_filter(raw).is_some(),
-        K::ClipPath => is_valid_fn_list(lower, CLIP_SHAPE_FNS, CLIP_BOX_KWS),
+        K::ClipPath => super::property_table_wave1::validate_clip_path(raw, lower),
         K::Contain => is_valid_contain(lower),
         K::AspectRatio => is_valid_aspect_ratio(lower),
         K::FlexDirection => matches!(lower, "row" | "column" | "row-reverse" | "column-reverse"),
@@ -176,7 +176,7 @@ fn validate_typed_value(name: &str, kind: PropertyValueKind, raw: &str, lower: &
         K::JustifyItems => Alignment::parse(lower, AlignProperty::JustifyItems).is_some(),
         K::AlignSelf => Alignment::parse(lower, AlignProperty::AlignSelf).is_some(),
         K::JustifySelf => Alignment::parse(lower, AlignProperty::JustifySelf).is_some(),
-        K::GridTemplate => is_valid_grid_template(lower, &ctx),
+        K::GridTemplate => is_valid_grid_template(raw, &ctx),
         K::GridLine => is_valid_grid_line(lower),
         K::ContainerType => matches!(lower, "normal" | "size" | "inline-size"),
         K::ContainerName => is_valid_container_name(raw),
@@ -194,18 +194,6 @@ fn validate_typed_value(name: &str, kind: PropertyValueKind, raw: &str, lower: &
     }
 }
 
-const CLIP_SHAPE_FNS: &[&str] = &[
-    "inset", "circle", "ellipse", "polygon", "path", "rect", "xywh", "shape", "url",
-];
-const CLIP_BOX_KWS: &[&str] = &[
-    "margin-box",
-    "border-box",
-    "padding-box",
-    "content-box",
-    "fill-box",
-    "stroke-box",
-    "view-box",
-];
 const CURSOR_KEYWORDS: &[&str] = &[
     "auto",
     "default",
@@ -544,20 +532,6 @@ fn is_valid_cursor(lower: &str) -> bool {
     })
 }
 
-fn is_valid_fn_list(lower: &str, allowed_fns: &[&str], allowed_kws: &[&str]) -> bool {
-    if lower == "none" {
-        return true;
-    }
-    let parts = split_top_level_whitespace(lower);
-    !parts.is_empty()
-        && parts.into_iter().all(|tok| {
-            allowed_kws.contains(&tok)
-                || tok
-                    .split_once('(')
-                    .is_some_and(|(name, rest)| rest.ends_with(')') && allowed_fns.contains(&name))
-        })
-}
-
 fn is_valid_contain(lower: &str) -> bool {
     if matches!(lower, "none" | "strict" | "content") {
         return true;
@@ -605,49 +579,8 @@ fn is_valid_flex_shorthand(lower: &str, ctx: &LengthContext) -> bool {
     }
 }
 
-fn is_valid_grid_template(lower: &str, ctx: &LengthContext) -> bool {
-    if lower == "none" {
-        return true;
-    }
-    let parts = split_top_level_whitespace(lower);
-    !parts.is_empty() && parts.into_iter().all(|tok| is_valid_grid_track(tok, ctx))
-}
-
-fn is_valid_grid_track(tok: &str, ctx: &LengthContext) -> bool {
-    if let Some(inner) = tok
-        .strip_prefix("repeat(")
-        .and_then(|s| s.strip_suffix(')'))
-    {
-        let Some((count, pattern)) = inner.split_once(',') else {
-            return false;
-        };
-        let count_ok = matches!(count.trim(), "auto-fill" | "auto-fit")
-            || count.trim().parse::<u32>().is_ok_and(|n| n > 0);
-        let tracks = split_top_level_whitespace(pattern.trim());
-        return count_ok
-            && !tracks.is_empty()
-            && tracks.into_iter().all(|t| is_valid_grid_track(t, ctx));
-    }
-    if let Some(inner) = tok
-        .strip_prefix("minmax(")
-        .and_then(|s| s.strip_suffix(')'))
-    {
-        let args = split_top_level_commas(inner);
-        return args.len() == 2
-            && is_valid_grid_bound(args[0], false, ctx)
-            && is_valid_grid_bound(args[1], true, ctx);
-    }
-    is_valid_grid_bound(tok, true, ctx)
-}
-
-fn is_valid_grid_bound(tok: &str, allow_fr: bool, ctx: &LengthContext) -> bool {
-    if matches!(tok, "auto" | "min-content" | "max-content") {
-        return true;
-    }
-    if allow_fr && let Some(fr) = tok.strip_suffix("fr") {
-        return parse_number(fr).is_some_and(|n| n >= 0.0);
-    }
-    is_non_neg_len_pct(tok, ctx)
+fn is_valid_grid_template(raw: &str, ctx: &LengthContext) -> bool {
+    super::flex_grid::parse_grid_track_list(raw, ctx).is_some()
 }
 
 fn is_valid_grid_line(lower: &str) -> bool {
