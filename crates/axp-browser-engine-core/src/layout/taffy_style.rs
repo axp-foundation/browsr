@@ -90,10 +90,10 @@ pub(super) struct BoxInsets {
 impl BoxInsets {
     pub(super) fn of(style: &ComputedStyle) -> Self {
         let edge = |px: f32| finite_or(px, 0.0).max(0.0);
-        let border = 2.0 * edge(style.border_width);
+        let [bt, br, bb, bl] = style.border_sides.used_widths();
         Self {
-            x: edge(style.padding.left) + edge(style.padding.right) + border,
-            y: edge(style.padding.top) + edge(style.padding.bottom) + border,
+            x: edge(style.padding.left) + edge(style.padding.right) + bl + br,
+            y: edge(style.padding.top) + edge(style.padding.bottom) + bt + bb,
         }
     }
 
@@ -257,9 +257,9 @@ pub(super) fn translate_style(
         grid_row: map_grid_placement(style.grid_row),
         ..Default::default()
     };
-    apply_box_edges_lengths(
+    apply_box_edges_with_borders(
         &mut out,
-        style.border_width,
+        style.border_sides.used_widths(),
         style.margin_lengths,
         style.padding_lengths,
         viewport,
@@ -324,7 +324,8 @@ pub(super) fn margin_length_to_lpa(
     }
 }
 
-/// Apply `[top, right, bottom, left]` margin and padding [`Length`]s and border width to `out`.
+/// Apply `[top, right, bottom, left]` margin and padding [`Length`]s and uniform border width.
+#[allow(dead_code)]
 pub(super) fn apply_box_edges_lengths(
     out: &mut taffy::Style,
     border_width: f32,
@@ -334,6 +335,19 @@ pub(super) fn apply_box_edges_lengths(
     calc: &mut CalcTable,
 ) {
     let bw = finite_or(border_width, 0.0).max(0.0);
+    apply_box_edges_with_borders(out, [bw, bw, bw, bw], margin, padding, viewport, calc);
+}
+
+/// Apply `[top, right, bottom, left]` margin, padding, and per-side border widths to `out`.
+pub(super) fn apply_box_edges_with_borders(
+    out: &mut taffy::Style,
+    borders: [f32; 4],
+    margin: [Length; 4],
+    padding: [Length; 4],
+    viewport: Viewport,
+    calc: &mut CalcTable,
+) {
+    let [bt, br, bb, bl] = borders.map(|w| finite_or(w, 0.0).max(0.0));
     out.margin = taffy::Rect {
         top: margin_length_to_lpa(margin[0], viewport, calc),
         right: margin_length_to_lpa(margin[1], viewport, calc),
@@ -347,10 +361,10 @@ pub(super) fn apply_box_edges_lengths(
         left: padding_length_to_lp(padding[3], viewport, calc),
     };
     out.border = taffy::Rect {
-        top: LengthPercentage::length(bw),
-        right: LengthPercentage::length(bw),
-        bottom: LengthPercentage::length(bw),
-        left: LengthPercentage::length(bw),
+        top: LengthPercentage::length(bt),
+        right: LengthPercentage::length(br),
+        bottom: LengthPercentage::length(bb),
+        left: LengthPercentage::length(bl),
     };
 }
 
@@ -564,7 +578,14 @@ fn replaced_auto_width(natural: NaturalSize, style: &ComputedStyle) -> Dimension
         return Dimension::auto();
     }
     if has_ratio && natural.width.is_none() && natural.height.is_none() {
-        return Dimension::percent(1.0);
+        let abs_insets_both = matches!(style.position, Position::Absolute | Position::Fixed)
+            && style.left != Length::Auto
+            && style.right != Length::Auto;
+        return if abs_insets_both {
+            Dimension::auto()
+        } else {
+            Dimension::percent(1.0)
+        };
     }
     let (width, _) = natural.default_content_size(0.0);
     Dimension::length(content_to_style_px(width, BoxInsets::of(style).x, style))
