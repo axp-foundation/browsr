@@ -168,6 +168,7 @@ fn hash_flex_grid_fields<H: Hasher>(s: &ComputedStyle, h: &mut H) {
     }
     s.grid_column.hash(h);
     s.grid_row.hash(h);
+    s.grid_named_lines.hash(h);
     s.table_props.hash_into(h);
     s.container_type.hash(h);
     s.container_name.hash(h);
@@ -295,6 +296,20 @@ fn hash_opt_grid_tracks<H: Hasher>(tracks: Option<&GridTracks>, h: &mut H) {
             1u8.hash(h);
             hash_grid_track_slice(&gt.columns, h);
             hash_grid_track_slice(&gt.rows, h);
+            match &gt.col_template {
+                None => 0u8.hash(h),
+                Some(t) => {
+                    1u8.hash(h);
+                    t.hash_into(h);
+                }
+            }
+            match &gt.row_template {
+                None => 0u8.hash(h),
+                Some(t) => {
+                    1u8.hash(h);
+                    t.hash_into(h);
+                }
+            }
         }
     }
 }
@@ -479,6 +494,7 @@ fn flex_grid_fields_eq(a: &ComputedStyle, b: &ComputedStyle) -> bool {
         && a.grid_template_areas == b.grid_template_areas
         && a.grid_column == b.grid_column
         && a.grid_row == b.grid_row
+        && a.grid_named_lines == b.grid_named_lines
         && a.table_props.eq_bits(&b.table_props)
         && a.container_type == b.container_type
         && a.container_name == b.container_name
@@ -579,6 +595,16 @@ fn opt_grid_tracks_eq_bits(a: Option<&GridTracks>, b: Option<&GridTracks>) -> bo
         (Some(x), Some(y)) => {
             grid_track_slice_eq_bits(&x.columns, &y.columns)
                 && grid_track_slice_eq_bits(&x.rows, &y.rows)
+                && match (&x.col_template, &y.col_template) {
+                    (None, None) => true,
+                    (Some(a), Some(b)) => a.eq_bits(b),
+                    _ => false,
+                }
+                && match (&x.row_template, &y.row_template) {
+                    (None, None) => true,
+                    (Some(a), Some(b)) => a.eq_bits(b),
+                    _ => false,
+                }
         }
         _ => false,
     }

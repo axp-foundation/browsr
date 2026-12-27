@@ -403,6 +403,17 @@ impl<'a, 'f> Bridge<'a, 'f> {
             ));
         }
 
+        if style.display == Display::Grid {
+            super::taffy_tracks::resolve_grid_container_and_children(
+                style,
+                is_vertical,
+                &mut taffy_style,
+                &child_ids,
+                &mut self.arena,
+                self.styles,
+            );
+        }
+
         Some(
             self.arena
                 .push(taffy_style, LayoutNodeCtx::Slot(slot_idx), child_ids),

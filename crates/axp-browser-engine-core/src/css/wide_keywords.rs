@@ -139,6 +139,7 @@ pub(super) fn mark_wide_keyword_flag(flags: &mut InheritedFlags, prop: &str) {
         "pointer-events" => flags.pointer_events_set = true,
         "-webkit-text-security" => flags.text_security_set = true,
         "color" => flags.color_set = true,
+        "caret-color" => flags.caret_color_set = true,
         "font-size" => flags.font_size_set = true,
         "white-space" => flags.white_space_set = true,
         "direction" => flags.direction_set = true,
@@ -169,6 +170,7 @@ pub(super) fn mark_all_inherited_flags(flags: &mut InheritedFlags) {
     flags.pointer_events_set = true;
     flags.text_security_set = true;
     flags.color_set = true;
+    flags.caret_color_set = true;
     flags.font_size_set = true;
     flags.white_space_set = true;
     flags.text_transform_set = true;
@@ -661,29 +663,73 @@ fn copy_flex_grid_prop(dst: &mut ComputedStyle, src: &ComputedStyle, prop: &str)
         "column-gap" => dst.column_gap = src.column_gap,
         "grid-template-columns" => copy_grid_template(dst, src, true),
         "grid-template-rows" => copy_grid_template(dst, src, false),
-        "grid-column-start" => dst.grid_column.start = src.grid_column.start,
-        "grid-column-end" => dst.grid_column.end = src.grid_column.end,
-        "grid-row-start" => dst.grid_row.start = src.grid_row.start,
-        "grid-row-end" => dst.grid_row.end = src.grid_row.end,
+        "grid-column-start" => {
+            dst.grid_column.start = src.grid_column.start;
+            super::grid_lines::GridNamedLineRefs::copy_slot(
+                &mut dst.grid_named_lines,
+                &src.grid_named_lines,
+                0,
+            );
+        }
+        "grid-column-end" => {
+            dst.grid_column.end = src.grid_column.end;
+            super::grid_lines::GridNamedLineRefs::copy_slot(
+                &mut dst.grid_named_lines,
+                &src.grid_named_lines,
+                1,
+            );
+        }
+        "grid-row-start" => {
+            dst.grid_row.start = src.grid_row.start;
+            super::grid_lines::GridNamedLineRefs::copy_slot(
+                &mut dst.grid_named_lines,
+                &src.grid_named_lines,
+                2,
+            );
+        }
+        "grid-row-end" => {
+            dst.grid_row.end = src.grid_row.end;
+            super::grid_lines::GridNamedLineRefs::copy_slot(
+                &mut dst.grid_named_lines,
+                &src.grid_named_lines,
+                3,
+            );
+        }
         _ => return false,
     }
     true
 }
 
 fn copy_grid_template(dst: &mut ComputedStyle, src: &ComputedStyle, is_cols: bool) {
-    let tracks = if is_cols {
-        src.grid_template_columns()
+    let (tracks, tpl) = if is_cols {
+        (
+            src.grid_template_columns(),
+            src.grid_tracks
+                .as_deref()
+                .and_then(|gt| gt.col_template.clone()),
+        )
     } else {
-        src.grid_template_rows()
+        (
+            src.grid_template_rows(),
+            src.grid_tracks
+                .as_deref()
+                .and_then(|gt| gt.row_template.clone()),
+        )
     };
-    if tracks.is_empty() {
+    if tracks.is_empty() && tpl.is_none() {
         if let Some(ref mut gt) = dst.grid_tracks {
             if is_cols {
                 gt.columns.clear();
+                gt.col_template = None;
             } else {
                 gt.rows.clear();
+                gt.row_template = None;
             }
-            if gt.columns.is_empty() && gt.rows.is_empty() {
+            if gt.columns.is_empty()
+                && gt.rows.is_empty()
+                && gt.col_template.is_none()
+                && gt.row_template.is_none()
+            {
                 dst.grid_tracks = None;
             }
         }
@@ -694,8 +740,10 @@ fn copy_grid_template(dst: &mut ComputedStyle, src: &ComputedStyle, is_cols: boo
         .get_or_insert_with(|| Box::new(GridTracks::default()));
     if is_cols {
         gt.columns = tracks.to_vec();
+        gt.col_template = tpl;
     } else {
         gt.rows = tracks.to_vec();
+        gt.row_template = tpl;
     }
 }
 
