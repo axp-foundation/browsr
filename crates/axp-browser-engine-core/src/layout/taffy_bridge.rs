@@ -16,7 +16,9 @@ use super::inline_flow::{
     layout_inline_group_with_floats, should_group_inline_run,
 };
 use super::layout_arena::{LayoutArena, LayoutNodeCtx};
-pub(super) use super::taffy_extract::{build_child_ctx, resolve_stacking};
+pub(super) use super::taffy_extract::{
+    build_child_ctx, resolve_stacking, resolve_viewport_origin, should_skip_slot,
+};
 use super::taffy_measure::measure_node;
 use super::taffy_style::{
     FontRefCache, is_collapsed_select, is_open_dialog_slot, is_sensitive_slot, translate_style,
@@ -290,7 +292,9 @@ impl<'a, 'f> Bridge<'a, 'f> {
             self.base_url,
             &mut self.arena.calc,
         );
-        if let Some(vw) = super::taffy_style::vertical_block_width(self.dom, slot_idx, style, self.viewport) {
+        if let Some(vw) =
+            super::taffy_style::vertical_block_width(self.dom, slot_idx, style, self.viewport)
+        {
             taffy_style.size.width = taffy::Dimension::length(vw);
         }
         let next_depth = depth.saturating_add(1);
@@ -336,8 +340,13 @@ impl<'a, 'f> Bridge<'a, 'f> {
         if let Some(sr_slot) = slot.shadow_root
             && let Some(sr) = self.dom.get(sr_slot)
             && matches!(sr.kind, NodeKind::ShadowRoot(ShadowMode::Open))
-            && let Some(sr_id) =
-                self.build_node(sr_slot, Some(style.display), is_vertical, next_depth, visiting)
+            && let Some(sr_id) = self.build_node(
+                sr_slot,
+                Some(style.display),
+                is_vertical,
+                next_depth,
+                visiting,
+            )
         {
             child_ids.push(sr_id);
         }
@@ -437,8 +446,13 @@ impl<'a, 'f> Bridge<'a, 'f> {
                 i = j;
                 continue;
             }
-            if let Some(child_id) =
-                self.build_node(children[i], Some(parent_display), parent_vertical, next_depth, visiting) {
+            if let Some(child_id) = self.build_node(
+                children[i],
+                Some(parent_display),
+                parent_vertical,
+                next_depth,
+                visiting,
+            ) {
                 child_ids.push(child_id);
             }
             i += 1;
@@ -723,69 +737,6 @@ fn make_layout_box(
         opacity: style.opacity,
         effects: BoxPaintEffects::from_style(style),
     }
-}
-
-pub(super) fn should_skip_slot(slot: &NodeSlot, styles: &StyleMap) -> bool {
-    if matches!(
-        slot.kind,
-        NodeKind::Comment(_)
-            | NodeKind::ProcessingInstruction { .. }
-            | NodeKind::ShadowRoot(ShadowMode::Closed)
-    ) {
-        return true;
-    }
-    if slot.tag().is_some_and(|tag| {
-        tag.eq_ignore_ascii_case("script")
-            || tag.eq_ignore_ascii_case("style")
-            || tag.eq_ignore_ascii_case("meta")
-    }) {
-        return true;
-    }
-    styles
-        .get(&slot.slot_index)
-        .is_some_and(|s| s.display == Display::None)
-}
-
-pub(super) fn resolve_viewport_origin(
-    style: &ComputedStyle,
-    ctx: ExtractCtx,
-    loc_x: f32,
-    loc_y: f32,
-    viewport: Viewport,
-    is_open_dialog: bool,
-) -> (f32, f32) {
-    let scroll_x = finite_or(viewport.scroll_x, 0.0);
-    let scroll_y = finite_or(viewport.scroll_y, 0.0);
-    let top_px = resolve_length_px(style.top, ctx.container_h)
-        .or_else(|| resolve_length_px(style.bottom, ctx.container_h).map(|px| -px))
-        .unwrap_or(0.0);
-    let left_px = resolve_length_px(style.left, ctx.container_w)
-        .or_else(|| resolve_length_px(style.right, ctx.container_w).map(|px| -px))
-        .unwrap_or(0.0);
-    let natural_x = finite_or(ctx.origin_x + finite_or(loc_x, 0.0), 0.0);
-    let natural_y = finite_or(ctx.origin_y + finite_or(loc_y, 0.0), 0.0);
-    let (x, y) = match style.position {
-        Position::Static if is_open_dialog => (
-            scroll_x + finite_or(style.margin.left, 0.0),
-            scroll_y + finite_or(style.margin.top, 0.0),
-        ),
-        Position::Static | Position::Absolute | Position::Fixed => (natural_x, natural_y),
-        Position::Relative => (natural_x + left_px, natural_y + top_px),
-        Position::Sticky if style.top == Length::Auto => (natural_x, natural_y),
-        Position::Sticky => (natural_x, natural_y.max(scroll_y + top_px)),
-    };
-    (finite_or(x, 0.0), finite_or(y, 0.0))
-}
-
-pub(super) fn resolve_length_px(len: Length, basis: f32) -> Option<f32> {
-    let px = match len {
-        Length::Auto => return None,
-        Length::Px(px) => px,
-        Length::Percent(pct) => finite_or(basis, 0.0) * pct / 100.0,
-        Length::Calc { px, pct } => finite_or(basis, 0.0) * pct / 100.0 + px,
-        other => other.resolve_viewport_px(finite_or(basis, 0.0), finite_or(basis, 0.0))?,
-    };
-    px.is_finite().then_some(px)
 }
 
 pub(super) fn finite_or(v: f32, fallback: f32) -> f32 {

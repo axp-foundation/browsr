@@ -716,11 +716,9 @@ mod tests {
             viewport_width: 800.0,
             viewport_height: 600.0,
         };
-        let xs = parse_background_position_axis_with_ctx(
-            "calc(10px - 0.5em), -20%, right, 15%",
-            &ctx,
-        )
-        .expect("bg pos x");
+        let xs =
+            parse_background_position_axis_with_ctx("calc(10px - 0.5em), -20%, right, 15%", &ctx)
+                .expect("bg pos x");
         assert_eq!(format_length_list(&xs), "-10px, -20%, 100%, 15%");
     }
 }

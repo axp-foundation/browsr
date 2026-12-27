@@ -141,9 +141,7 @@ fn img_natural_size(
     };
     match (attr_w, attr_h, natural) {
         (Some(w), Some(h), _) => Some(NaturalSize {
-            ratio: natural
-                .and_then(|n| n.ratio)
-                .or_else(|| ratio_of(w, h)),
+            ratio: natural.and_then(|n| n.ratio).or_else(|| ratio_of(w, h)),
             ..NaturalSize::fixed(w, h)
         }),
         (Some(w), None, Some(nat)) => {
@@ -188,10 +186,11 @@ fn is_svg_data_url(src: &str) -> bool {
 
 fn split_data_url(src: &str) -> Option<(&str, bool, &str)> {
     let trimmed = src.trim();
-    let rest = trimmed
-        .get(5..)?
-        .strip_prefix("")
-        .filter(|_| trimmed.get(..5).is_some_and(|p| p.eq_ignore_ascii_case("data:")))?;
+    let rest = trimmed.get(5..)?.strip_prefix("").filter(|_| {
+        trimmed
+            .get(..5)
+            .is_some_and(|p| p.eq_ignore_ascii_case("data:"))
+    })?;
     let (meta, payload) = rest.split_once(',')?;
     let mut parts = meta.split(';');
     let mime = parts.next()?.trim();
@@ -235,7 +234,10 @@ fn raster_data_url_natural_size(src: &str) -> Option<NaturalSize> {
     }
     let bytes = decode_base64(payload.as_bytes())?;
     let dims = crate::images::probe_image_dimensions(&bytes).ok()?;
-    Some(NaturalSize::with_ratio(dims.width as f32, dims.height as f32))
+    Some(NaturalSize::with_ratio(
+        dims.width as f32,
+        dims.height as f32,
+    ))
 }
 
 fn percent_decode(input: &[u8]) -> Vec<u8> {
@@ -281,11 +283,11 @@ fn decode_base64(input: &[u8]) -> Option<Vec<u8>> {
         .copied()
         .filter(|b| !b.is_ascii_whitespace())
         .collect();
-    if filtered.is_empty() || filtered.len() % 4 != 0 {
+    if filtered.is_empty() || !filtered.len().is_multiple_of(4) {
         return None;
     }
     let mut out = Vec::with_capacity(filtered.len() / 4 * 3);
-    for chunk in filtered.chunks_exact(4) {
+    for chunk in filtered.as_chunks::<4>().0 {
         let a = val(chunk[0])?;
         let b = val(chunk[1])?;
         out.push((a << 2) | (b >> 4));

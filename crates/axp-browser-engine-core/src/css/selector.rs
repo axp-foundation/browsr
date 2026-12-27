@@ -158,7 +158,7 @@ pub(crate) fn parse_selector_list_strict(src: &str) -> Result<SelectorList, ()> 
     Ok(SelectorList { selectors })
 }
 
-fn split_selector_list(src: &str) -> Vec<&str> {
+pub(super) fn split_selector_list(src: &str) -> Vec<&str> {
     let mut parts = Vec::new();
     let mut start = 0usize;
     let mut bracket_depth = 0usize;
@@ -211,8 +211,24 @@ fn max_list_spec(list: &[Selector]) -> (u32, u32, u32) {
         .unwrap_or((0, 0, 0))
 }
 
-fn parse_selector(src: &str, depth: usize) -> Option<Selector> {
+pub(super) fn parse_selector(src: &str, depth: usize) -> Option<Selector> {
     parse_selector_with_pe(src, depth, true)
+}
+
+struct SelectorParseState {
+    parts: Vec<(Option<Combinator>, CompoundSelector)>,
+    current: CompoundSelector,
+    has_part: bool,
+    last_pe: Option<ParsedPseudoElem>,
+    pending_comb: Option<Combinator>,
+    spec: (u32, u32, u32),
+}
+
+enum SelectorStep {
+    Done,
+    Invalid,
+    Skip,
+    Delta((u32, u32, u32)),
 }
 
 fn parse_selector_with_pe(src: &str, depth: usize, allow_pe: bool) -> Option<Selector> {
@@ -220,81 +236,154 @@ fn parse_selector_with_pe(src: &str, depth: usize, allow_pe: bool) -> Option<Sel
         return None;
     }
     let mut parser = Parser::new(src);
-    let mut parts: Vec<(Option<Combinator>, CompoundSelector)> = Vec::new();
-    let mut current = CompoundSelector::default();
-    let mut has_part = false;
-    let mut last_pe: Option<ParsedPseudoElem> = None;
-    let mut pending_comb: Option<Combinator> = None;
-    let mut spec = (0u32, 0u32, 0u32);
+    let mut st = SelectorParseState {
+        parts: Vec::new(),
+        current: CompoundSelector::default(),
+        has_part: false,
+        last_pe: None,
+        pending_comb: None,
+        spec: (0u32, 0u32, 0u32),
+    };
 
-    while let Ok(tok) = parser.next_including_whitespace() {
-        let delta = match tok {
-            Token::WhiteSpace(_) => {
-                if has_part && pending_comb.is_none() {
-                    pending_comb = Some(Combinator::Descendant);
-                }
-                continue;
+    loop {
+        match parse_selector_token(&mut parser, &mut st, allow_pe, depth) {
+            SelectorStep::Done => break,
+            SelectorStep::Invalid => return None,
+            SelectorStep::Skip => {}
+            SelectorStep::Delta(delta) => {
+                st.spec = add_spec(st.spec, delta);
+                st.has_part = true;
             }
-            Token::Delim('>') => {
-                pending_comb = upgrade_combinator(has_part, pending_comb, Combinator::Child)?;
-                continue;
-            }
-            Token::Delim('+') => {
-                pending_comb = upgrade_combinator(has_part, pending_comb, Combinator::NextSibling)?;
-                continue;
-            }
-            Token::Delim('~') => {
-                pending_comb =
-                    upgrade_combinator(has_part, pending_comb, Combinator::SubsequentSibling)?;
-                continue;
-            }
-            Token::Ident(tag) if !has_non_printable(tag) && !(has_part && pending_comb.is_none()) => {
-                flush_checked(&mut pending_comb, &mut parts, &mut current, &mut has_part, &mut last_pe)?;
-                current.tag = Some(tag.to_ascii_lowercase());
-                (0, 0, 1)
-            }
-            Token::Delim('*') => {
-                flush_checked(&mut pending_comb, &mut parts, &mut current, &mut has_part, &mut last_pe)?;
-                (0, 0, 0)
-            }
-            Token::IDHash(id) | Token::Hash(id) if !has_non_printable(id) => {
-                flush_checked(&mut pending_comb, &mut parts, &mut current, &mut has_part, &mut last_pe)?;
-                current.id = Some(id.to_string());
-                (1, 0, 0)
-            }
-            Token::Delim('.') => {
-                flush_checked(&mut pending_comb, &mut parts, &mut current, &mut has_part, &mut last_pe)?;
-                let Ok(Token::Ident(cls)) = parser.next_including_whitespace() else {
-                    return None;
-                };
-                if has_non_printable(cls) {
-                    return None;
-                }
-                current.classes.push(cls.to_string());
-                (0, 1, 0)
-            }
-            Token::SquareBracketBlock => {
-                flush_checked(&mut pending_comb, &mut parts, &mut current, &mut has_part, &mut last_pe)?;
-                current.attrs.push(parser.parse_nested_block(parse_attr_selector).ok().flatten()?);
-                (0, 1, 0)
-            }
-            Token::Colon => {
-                if pending_comb.is_some() {
-                    if last_pe.is_some() {
-                        return None;
-                    }
-                    parts.push((pending_comb.take(), std::mem::take(&mut current)));
-                    last_pe = None;
-                }
-                parse_pseudo_selector(&mut parser, &mut current, &mut last_pe, allow_pe, depth)?
-            }
-            _ => return None,
-        };
-        spec = add_spec(spec, delta);
-        has_part = true;
+        }
     }
 
-    if matches!(pending_comb, Some(Combinator::Child | Combinator::NextSibling | Combinator::SubsequentSibling)) {
+    finalize_selector(st.parts, st.current, st.has_part, st.pending_comb, st.spec)
+}
+
+impl SelectorParseState {
+    fn flush(&mut self) -> bool {
+        flush_checked(
+            &mut self.pending_comb,
+            &mut self.parts,
+            &mut self.current,
+            &mut self.has_part,
+            &mut self.last_pe,
+        )
+        .is_some()
+    }
+}
+
+fn parse_selector_token(
+    parser: &mut Parser<'_>,
+    st: &mut SelectorParseState,
+    allow_pe: bool,
+    depth: usize,
+) -> SelectorStep {
+    let Ok(tok) = parser.next_including_whitespace() else {
+        return SelectorStep::Done;
+    };
+    let delta = match tok {
+        Token::WhiteSpace(_) => {
+            if st.has_part && st.pending_comb.is_none() {
+                st.pending_comb = Some(Combinator::Descendant);
+            }
+            return SelectorStep::Skip;
+        }
+        Token::Delim(c @ ('>' | '+' | '~')) => {
+            let kind = match c {
+                '>' => Combinator::Child,
+                '+' => Combinator::NextSibling,
+                _ => Combinator::SubsequentSibling,
+            };
+            let Some(comb) = upgrade_combinator(st.has_part, st.pending_comb, kind) else {
+                return SelectorStep::Invalid;
+            };
+            st.pending_comb = comb;
+            return SelectorStep::Skip;
+        }
+        Token::Ident(tag)
+            if !has_non_printable(tag) && !(st.has_part && st.pending_comb.is_none()) =>
+        {
+            let tag = tag.to_ascii_lowercase();
+            if !st.flush() {
+                return SelectorStep::Invalid;
+            }
+            st.current.tag = Some(tag);
+            (0, 0, 1)
+        }
+        Token::Delim('*') => {
+            if !st.flush() {
+                return SelectorStep::Invalid;
+            }
+            (0, 0, 0)
+        }
+        Token::IDHash(id) | Token::Hash(id) if !has_non_printable(id) => {
+            let id = id.to_string();
+            if !st.flush() {
+                return SelectorStep::Invalid;
+            }
+            st.current.id = Some(id);
+            (1, 0, 0)
+        }
+        Token::Delim('.') => {
+            if !st.flush() {
+                return SelectorStep::Invalid;
+            }
+            let Ok(Token::Ident(cls)) = parser.next_including_whitespace() else {
+                return SelectorStep::Invalid;
+            };
+            if has_non_printable(cls) {
+                return SelectorStep::Invalid;
+            }
+            st.current.classes.push(cls.to_string());
+            (0, 1, 0)
+        }
+        Token::SquareBracketBlock => {
+            if !st.flush() {
+                return SelectorStep::Invalid;
+            }
+            let Some(attr) = parser
+                .parse_nested_block(parse_attr_selector)
+                .ok()
+                .flatten()
+            else {
+                return SelectorStep::Invalid;
+            };
+            st.current.attrs.push(attr);
+            (0, 1, 0)
+        }
+        Token::Colon => {
+            if st.pending_comb.is_some() {
+                if st.last_pe.is_some() {
+                    return SelectorStep::Invalid;
+                }
+                st.parts
+                    .push((st.pending_comb.take(), std::mem::take(&mut st.current)));
+                st.last_pe = None;
+            }
+            let Some(d) =
+                parse_pseudo_selector(parser, &mut st.current, &mut st.last_pe, allow_pe, depth)
+            else {
+                return SelectorStep::Invalid;
+            };
+            d
+        }
+        _ => return SelectorStep::Invalid,
+    };
+    SelectorStep::Delta(delta)
+}
+
+fn finalize_selector(
+    mut parts: Vec<(Option<Combinator>, CompoundSelector)>,
+    current: CompoundSelector,
+    has_part: bool,
+    pending_comb: Option<Combinator>,
+    spec: (u32, u32, u32),
+) -> Option<Selector> {
+    if matches!(
+        pending_comb,
+        Some(Combinator::Child | Combinator::NextSibling | Combinator::SubsequentSibling)
+    ) {
         return None;
     }
     if has_part {
@@ -479,7 +568,8 @@ fn parse_double_colon_pseudo_elem(
                 let valid = parser
                     .parse_nested_block(|nested| {
                         nested.skip_whitespace();
-                        let ok = matches!(nested.next(), Ok(Token::Ident(id)) if !has_non_printable(id));
+                        let ok =
+                            matches!(nested.next(), Ok(Token::Ident(id)) if !has_non_printable(id));
                         nested.skip_whitespace();
                         Ok::<_, ParseError<()>>(ok && nested.is_exhausted())
                     })
@@ -651,124 +741,7 @@ fn parse_functional_pseudo(
     }
 }
 
-fn parse_has_pseudo(
-    raw_inner: &str,
-    current: &mut CompoundSelector,
-    depth: usize,
-) -> Option<(u32, u32, u32)> {
-    if depth >= MAX_SELECTOR_DEPTH {
-        return None;
-    }
-    let mut rel_sels = Vec::new();
-    for raw in split_selector_list(raw_inner) {
-        let part = raw.trim();
-        if part.is_empty() {
-            continue;
-        }
-        let (leading, body) = if let Some(rest) = part.strip_prefix('>') {
-            (Combinator::Child, rest.trim())
-        } else if let Some(rest) = part.strip_prefix('+') {
-            (Combinator::NextSibling, rest.trim())
-        } else if let Some(rest) = part.strip_prefix('~') {
-            (Combinator::SubsequentSibling, rest.trim())
-        } else {
-            (Combinator::Descendant, part)
-        };
-        rel_sels.push(RelativeSelector {
-            leading_combinator: leading,
-            selector: parse_selector(body, depth + 1)?,
-        });
-    }
-    if rel_sels.is_empty() {
-        return None;
-    }
-    let spec = rel_sels
-        .iter()
-        .map(|r| r.selector.specificity)
-        .max()
-        .unwrap_or((0, 0, 0));
-    current.pseudos.push(PseudoClass::Has(rel_sels));
-    Some(spec)
-}
-
-fn parse_an_plus_b(raw: &str) -> Option<(i32, i32)> {
-    let s: String = raw
-        .chars()
-        .filter(|c| !c.is_ascii_whitespace())
-        .map(|c| c.to_ascii_lowercase())
-        .collect();
-    if s.is_empty() {
-        return None;
-    }
-    if s == "odd" {
-        return Some((2, 1));
-    }
-    if s == "even" {
-        return Some((2, 0));
-    }
-    if let Some((a_part, b_part)) = s.split_once('n') {
-        let a = match a_part {
-            "" | "+" => 1,
-            "-" => -1,
-            num => num.parse::<i32>().ok()?,
-        };
-        let b = if b_part.is_empty() {
-            0
-        } else {
-            b_part.parse::<i32>().ok()?
-        };
-        return Some((a, b));
-    }
-    Some((0, s.parse::<i32>().ok()?))
-}
-
-pub(super) fn is_placeholder_shown(dom: &crate::dom::SlabDom, slot: &crate::dom::NodeSlot) -> bool {
-    let Some(tag) = slot.tag() else {
-        return false;
-    };
-    if !slot.attr("placeholder").is_some_and(|p| !p.is_empty()) {
-        return false;
-    }
-    if tag.eq_ignore_ascii_case("input") {
-        let non_text = slot.attr("type").is_some_and(|t| {
-            matches!(
-                t.to_ascii_lowercase().as_str(),
-                "hidden"
-                    | "checkbox"
-                    | "radio"
-                    | "button"
-                    | "submit"
-                    | "reset"
-                    | "file"
-                    | "image"
-                    | "range"
-                    | "color"
-            )
-        });
-        if non_text {
-            return false;
-        }
-        return slot
-            .value
-            .as_deref()
-            .or_else(|| slot.attr("value"))
-            .is_none_or(str::is_empty);
-    }
-    if tag.eq_ignore_ascii_case("textarea") {
-        if let Some(val) = slot.value.as_deref().or_else(|| slot.attr("value")) {
-            return val.is_empty();
-        }
-        return slot.children.iter().all(|&cid| {
-            dom.get(cid).is_none_or(|c| match &c.kind {
-                crate::dom::NodeKind::Text(t) | crate::dom::NodeKind::CDataSection(t) => {
-                    t.is_empty()
-                }
-                _ => true,
-            })
-        });
-    }
-    false
-}
+pub(super) use super::selector_pseudo::{is_placeholder_shown, parse_an_plus_b, parse_has_pseudo};
 
 #[cfg(test)]
 mod tests {

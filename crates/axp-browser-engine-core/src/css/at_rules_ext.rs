@@ -513,11 +513,9 @@ fn scope_root_matches(dom: &SlabDom, candidate: u32, scope: &ScopeRule) -> bool 
         return !matching_scope_roots_with_distance(dom, candidate, parent, true).is_empty();
     }
     let outer_roots = matching_scope_roots_with_distance(dom, candidate, parent, true);
-    outer_roots
-        .into_iter()
-        .any(|(outer_root, _)| {
-            selector_list_matches_with_scope(dom, candidate, &scope.root, Some(outer_root))
-        })
+    outer_roots.into_iter().any(|(outer_root, _)| {
+        selector_list_matches_with_scope(dom, candidate, &scope.root, Some(outer_root))
+    })
 }
 
 fn scope_limit_matches_at(dom: &SlabDom, node: u32, root: u32, scope: &ScopeRule) -> bool {

@@ -6,8 +6,7 @@ use ecmar::heap::CellRef;
 use ecmar::{Handle, JsValue, Vm};
 
 use crate::css::{
-    KeyframeComposite, compose_css_value, eval_timing_function,
-    interpolate_css_value_with_options,
+    KeyframeComposite, compose_css_value, eval_timing_function, interpolate_css_value_with_options,
 };
 use crate::js::dom_extras::{camel_to_kebab, set_style_prop};
 use crate::js::ecmar_rt::{get_prop, js_str};
@@ -588,8 +587,8 @@ fn read_computed_prop(vm: &mut Vm, target_val: JsValue, prop: &str) -> Option<St
 
 fn sizing_initial_value(prop: &str) -> Option<&'static str> {
     match prop {
-        "width" | "height" | "block-size" | "inline-size"
-        | "min-width" | "min-height" | "min-block-size" | "min-inline-size" => Some("auto"),
+        "width" | "height" | "block-size" | "inline-size" | "min-width" | "min-height"
+        | "min-block-size" | "min-inline-size" => Some("auto"),
         "max-width" | "max-height" | "max-block-size" | "max-inline-size" => Some("none"),
         _ => None,
     }

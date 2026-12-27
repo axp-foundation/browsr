@@ -1,0 +1,375 @@
+//! 2D and 3D CSS transform matrix decomposition, interpolation, and accumulation.
+
+pub(super) const IDENTITY_MAT4: [f64; 16] = [
+    1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.,
+];
+
+#[derive(Clone, Copy)]
+struct Decomp2d {
+    translate: [f64; 2],
+    scale: [f64; 2],
+    angle: f64,
+    skew_x: f64,
+}
+
+fn decompose_2d(m: [f64; 6]) -> Option<Decomp2d> {
+    let [mut r0x, mut r0y, mut r1x, mut r1y, tx, ty] = m;
+    if (r0x * r1y - r0y * r1x).abs() < 1e-12 {
+        return None;
+    }
+    let mut sx = (r0x * r0x + r0y * r0y).sqrt();
+    if sx > 1e-12 {
+        r0x /= sx;
+        r0y /= sx;
+    }
+    let mut skew = r0x * r1x + r0y * r1y;
+    r1x -= r0x * skew;
+    r1y -= r0y * skew;
+    let sy = (r1x * r1x + r1y * r1y).sqrt();
+    if sy > 1e-12 {
+        r1x /= sy;
+        r1y /= sy;
+        skew /= sy;
+    }
+    if r0x * r1y - r0y * r1x < 0.0 {
+        r0x = -r0x;
+        r0y = -r0y;
+        sx = -sx;
+        skew = -skew;
+    }
+    let angle = r0y.atan2(r0x);
+    Some(Decomp2d {
+        translate: [tx, ty],
+        scale: [sx, sy],
+        angle,
+        skew_x: skew,
+    })
+}
+
+fn recompose_2d(d: Decomp2d) -> [f64; 6] {
+    let (s, c) = d.angle.sin_cos();
+    let (r0x, r0y) = (c, s);
+    let (r1x, r1y) = (-s + c * d.skew_x, c + s * d.skew_x);
+    [
+        r0x * d.scale[0],
+        r0y * d.scale[0],
+        r1x * d.scale[1],
+        r1y * d.scale[1],
+        d.translate[0],
+        d.translate[1],
+    ]
+}
+
+pub(super) fn interpolate_matrix_2d(a: [f64; 6], b: [f64; 6], t: f64) -> [f64; 6] {
+    let (Some(d0), Some(d1)) = (decompose_2d(a), decompose_2d(b)) else {
+        return if t < 0.5 { a } else { b };
+    };
+    let mut ang1 = d1.angle;
+    let diff = ang1 - d0.angle;
+    if diff > std::f64::consts::PI {
+        ang1 -= std::f64::consts::TAU;
+    } else if diff < -std::f64::consts::PI {
+        ang1 += std::f64::consts::TAU;
+    }
+    let lerp = |x: f64, y: f64| x + (y - x) * t;
+    recompose_2d(Decomp2d {
+        translate: [
+            lerp(d0.translate[0], d1.translate[0]),
+            lerp(d0.translate[1], d1.translate[1]),
+        ],
+        scale: [
+            lerp(d0.scale[0], d1.scale[0]),
+            lerp(d0.scale[1], d1.scale[1]),
+        ],
+        angle: lerp(d0.angle, ang1),
+        skew_x: lerp(d0.skew_x, d1.skew_x),
+    })
+}
+
+pub(super) fn accumulate_matrix_2d(a: [f64; 6], b: [f64; 6]) -> [f64; 6] {
+    let (Some(d0), Some(d1)) = (decompose_2d(a), decompose_2d(b)) else {
+        return b;
+    };
+    recompose_2d(Decomp2d {
+        translate: [
+            d0.translate[0] + d1.translate[0],
+            d0.translate[1] + d1.translate[1],
+        ],
+        scale: [
+            d0.scale[0] + d1.scale[0] - 1.0,
+            d0.scale[1] + d1.scale[1] - 1.0,
+        ],
+        angle: d0.angle + d1.angle,
+        skew_x: d0.skew_x + d1.skew_x,
+    })
+}
+
+#[derive(Clone, Copy)]
+struct Decomp3d {
+    translate: [f64; 3],
+    scale: [f64; 3],
+    skew: [f64; 3],
+    perspective: [f64; 4],
+    quat: [f64; 4],
+}
+
+fn dot3(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+fn cross3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+fn len3(a: [f64; 3]) -> f64 {
+    dot3(a, a).sqrt()
+}
+fn scale3(a: [f64; 3], s: f64) -> [f64; 3] {
+    [a[0] * s, a[1] * s, a[2] * s]
+}
+fn combine3(a: [f64; 3], b: [f64; 3], sa: f64, sb: f64) -> [f64; 3] {
+    [
+        a[0] * sa + b[0] * sb,
+        a[1] * sa + b[1] * sb,
+        a[2] * sa + b[2] * sb,
+    ]
+}
+
+fn decompose_3d(raw: [f64; 16]) -> Option<Decomp3d> {
+    if raw[15].abs() < 1e-12 || !raw.iter().all(|v| v.is_finite()) {
+        return None;
+    }
+    let m: [f64; 16] = std::array::from_fn(|i| raw[i] / raw[15]);
+    let mut pm = m;
+    (pm[3], pm[7], pm[11], pm[15]) = (0.0, 0.0, 0.0, 1.0);
+    if mat4_det(pm).abs() < 1e-12 {
+        return None;
+    }
+    let perspective = if m[3] != 0.0 || m[7] != 0.0 || m[11] != 0.0 {
+        let rhs = [m[3], m[7], m[11], m[15]];
+        let inv = mat4_inverse(pm)?;
+        let ti = mat4_transpose(inv);
+        std::array::from_fn(|r| {
+            ti[r] * rhs[0] + ti[4 + r] * rhs[1] + ti[8 + r] * rhs[2] + ti[12 + r] * rhs[3]
+        })
+    } else {
+        [0.0, 0.0, 0.0, 1.0]
+    };
+    let translate = [m[12], m[13], m[14]];
+    let mut r0 = [m[0], m[1], m[2]];
+    let mut r1 = [m[4], m[5], m[6]];
+    let mut r2 = [m[8], m[9], m[10]];
+    let mut sx = len3(r0);
+    r0 = scale3(r0, if sx > 1e-12 { 1.0 / sx } else { 1.0 });
+    let mut xy = dot3(r0, r1);
+    r1 = combine3(r1, r0, 1.0, -xy);
+    let mut sy = len3(r1);
+    r1 = scale3(r1, if sy > 1e-12 { 1.0 / sy } else { 1.0 });
+    if sy > 1e-12 {
+        xy /= sy;
+    }
+    let mut xz = dot3(r0, r2);
+    r2 = combine3(r2, r0, 1.0, -xz);
+    let mut yz = dot3(r1, r2);
+    r2 = combine3(r2, r1, 1.0, -yz);
+    let mut sz = len3(r2);
+    r2 = scale3(r2, if sz > 1e-12 { 1.0 / sz } else { 1.0 });
+    if sz > 1e-12 {
+        xz /= sz;
+        yz /= sz;
+    }
+    if dot3(r0, cross3(r1, r2)) < 0.0 {
+        sx = -sx;
+        sy = -sy;
+        sz = -sz;
+        r0 = scale3(r0, -1.0);
+        r1 = scale3(r1, -1.0);
+        r2 = scale3(r2, -1.0);
+    }
+    let quat = basis_to_quat(r0, r1, r2);
+    Some(Decomp3d {
+        translate,
+        scale: [sx, sy, sz],
+        skew: [xy, xz, yz],
+        perspective,
+        quat,
+    })
+}
+
+fn basis_to_quat(r0: [f64; 3], r1: [f64; 3], r2: [f64; 3]) -> [f64; 4] {
+    let trace = r0[0] + r1[1] + r2[2];
+    if trace > 0.0 {
+        let s = 0.5 / (trace + 1.0).sqrt();
+        [
+            (r1[2] - r2[1]) * s,
+            (r2[0] - r0[2]) * s,
+            (r0[1] - r1[0]) * s,
+            0.25 / s,
+        ]
+    } else if r0[0] > r1[1] && r0[0] > r2[2] {
+        let s = 2.0 * (1.0 + r0[0] - r1[1] - r2[2]).sqrt();
+        [
+            0.25 * s,
+            (r1[0] + r0[1]) / s,
+            (r2[0] + r0[2]) / s,
+            (r1[2] - r2[1]) / s,
+        ]
+    } else if r1[1] > r2[2] {
+        let s = 2.0 * (1.0 + r1[1] - r0[0] - r2[2]).sqrt();
+        [
+            (r1[0] + r0[1]) / s,
+            0.25 * s,
+            (r2[1] + r1[2]) / s,
+            (r2[0] - r0[2]) / s,
+        ]
+    } else {
+        let s = 2.0 * (1.0 + r2[2] - r0[0] - r1[1]).sqrt();
+        [
+            (r2[0] + r0[2]) / s,
+            (r2[1] + r1[2]) / s,
+            0.25 * s,
+            (r0[1] - r1[0]) / s,
+        ]
+    }
+}
+
+fn slerp_quat(q0: [f64; 4], mut q1: [f64; 4], t: f64) -> [f64; 4] {
+    let mut dot: f64 = q0.iter().zip(q1.iter()).map(|(a, b)| a * b).sum();
+    if dot < 0.0 {
+        dot = -dot;
+        q1 = q1.map(|v| -v);
+    }
+    let dot = dot.clamp(-1.0, 1.0);
+    if 1.0 - dot < 1e-6 {
+        return std::array::from_fn(|i| q0[i] + (q1[i] - q0[i]) * t);
+    }
+    let theta = dot.acos();
+    let sin_t = theta.sin();
+    let w0 = ((1.0 - t) * theta).sin() / sin_t;
+    let w1 = (t * theta).sin() / sin_t;
+    std::array::from_fn(|i| q0[i] * w0 + q1[i] * w1)
+}
+
+fn recompose_3d(d: Decomp3d) -> [f64; 16] {
+    let mut m = IDENTITY_MAT4;
+    (m[3], m[7], m[11], m[15]) = (
+        d.perspective[0],
+        d.perspective[1],
+        d.perspective[2],
+        d.perspective[3],
+    );
+    let mut tr = IDENTITY_MAT4;
+    (tr[12], tr[13], tr[14]) = (d.translate[0], d.translate[1], d.translate[2]);
+    m = mat4_mul(m, tr);
+    let [x, y, z, w] = d.quat;
+    let mut rot = IDENTITY_MAT4;
+    rot[0] = 1.0 - 2.0 * (y * y + z * z);
+    rot[1] = 2.0 * (x * y + z * w);
+    rot[2] = 2.0 * (x * z - y * w);
+    rot[4] = 2.0 * (x * y - z * w);
+    rot[5] = 1.0 - 2.0 * (x * x + z * z);
+    rot[6] = 2.0 * (y * z + x * w);
+    rot[8] = 2.0 * (x * z + y * w);
+    rot[9] = 2.0 * (y * z - x * w);
+    rot[10] = 1.0 - 2.0 * (x * x + y * y);
+    m = mat4_mul(m, rot);
+    let mut skew = IDENTITY_MAT4;
+    if d.skew[2] != 0.0 {
+        skew[9] = d.skew[2];
+        m = mat4_mul(m, skew);
+    }
+    if d.skew[1] != 0.0 {
+        let mut s = IDENTITY_MAT4;
+        s[8] = d.skew[1];
+        m = mat4_mul(m, s);
+    }
+    if d.skew[0] != 0.0 {
+        let mut s = IDENTITY_MAT4;
+        s[4] = d.skew[0];
+        m = mat4_mul(m, s);
+    }
+    let mut sc = IDENTITY_MAT4;
+    (sc[0], sc[5], sc[10]) = (d.scale[0], d.scale[1], d.scale[2]);
+    mat4_mul(m, sc)
+}
+
+pub(super) fn interpolate_matrix_3d(a: [f64; 16], b: [f64; 16], t: f64) -> [f64; 16] {
+    let (Some(d0), Some(d1)) = (decompose_3d(a), decompose_3d(b)) else {
+        return if t < 0.5 { a } else { b };
+    };
+    let lerp = |x: f64, y: f64| x + (y - x) * t;
+    recompose_3d(Decomp3d {
+        translate: std::array::from_fn(|i| lerp(d0.translate[i], d1.translate[i])),
+        scale: std::array::from_fn(|i| lerp(d0.scale[i], d1.scale[i])),
+        skew: std::array::from_fn(|i| lerp(d0.skew[i], d1.skew[i])),
+        perspective: std::array::from_fn(|i| lerp(d0.perspective[i], d1.perspective[i])),
+        quat: slerp_quat(d0.quat, d1.quat, t),
+    })
+}
+
+pub(super) fn accumulate_matrix_3d(a: [f64; 16], b: [f64; 16]) -> [f64; 16] {
+    let (Some(d0), Some(d1)) = (decompose_3d(a), decompose_3d(b)) else {
+        return b;
+    };
+    let [ax, ay, az, aw] = d0.quat;
+    let [bx, by, bz, bw] = d1.quat;
+    let quat = [
+        aw * bx + ax * bw + ay * bz - az * by,
+        aw * by - ax * bz + ay * bw + az * bx,
+        aw * bz + ax * by - ay * bx + az * bw,
+        aw * bw - ax * bx - ay * by - az * bz,
+    ];
+    recompose_3d(Decomp3d {
+        translate: std::array::from_fn(|i| d0.translate[i] + d1.translate[i]),
+        scale: std::array::from_fn(|i| d0.scale[i] + d1.scale[i] - 1.0),
+        skew: std::array::from_fn(|i| d0.skew[i] + d1.skew[i]),
+        perspective: [
+            d0.perspective[0] + d1.perspective[0],
+            d0.perspective[1] + d1.perspective[1],
+            d0.perspective[2] + d1.perspective[2],
+            d0.perspective[3] + d1.perspective[3] - 1.0,
+        ],
+        quat,
+    })
+}
+
+fn mat4_mul(a: [f64; 16], b: [f64; 16]) -> [f64; 16] {
+    std::array::from_fn(|i| {
+        let (c, r) = (i / 4, i % 4);
+        a[r] * b[c * 4]
+            + a[4 + r] * b[c * 4 + 1]
+            + a[8 + r] * b[c * 4 + 2]
+            + a[12 + r] * b[c * 4 + 3]
+    })
+}
+fn mat4_transpose(m: [f64; 16]) -> [f64; 16] {
+    std::array::from_fn(|i| m[(i % 4) * 4 + (i / 4)])
+}
+fn mat4_det(m: [f64; 16]) -> f64 {
+    (0..4)
+        .map(|c| (if c % 2 == 0 { 1.0 } else { -1.0 }) * m[c * 4] * minor3(m, 0, c))
+        .sum()
+}
+fn mat4_inverse(m: [f64; 16]) -> Option<[f64; 16]> {
+    let det = mat4_det(m);
+    if det.abs() < 1e-12 {
+        return None;
+    }
+    let inv = 1.0 / det;
+    Some(std::array::from_fn(|i| {
+        (if (i / 4 + i % 4) % 2 == 0 { 1.0 } else { -1.0 }) * minor3(m, i / 4, i % 4) * inv
+    }))
+}
+fn minor3(m: [f64; 16], sr: usize, sc: usize) -> f64 {
+    let (mut s, mut k) = ([0.0; 9], 0);
+    for c in (0..4).filter(|&c| c != sc) {
+        for r in (0..4).filter(|&r| r != sr) {
+            s[k] = m[c * 4 + r];
+            k += 1;
+        }
+    }
+    s[0] * (s[4] * s[8] - s[5] * s[7]) - s[3] * (s[1] * s[8] - s[2] * s[7])
+        + s[6] * (s[1] * s[5] - s[2] * s[4])
+}

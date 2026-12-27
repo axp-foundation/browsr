@@ -154,13 +154,21 @@ pub(super) fn write_element_scroll_offset(
 }
 
 /// Read element `scrollTop` property.
-pub(super) fn el_get_scroll_top(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
+pub(super) fn el_get_scroll_top(
+    vm: &mut Vm,
+    this: JsValue,
+    _args: &[JsValue],
+) -> EcmaResult<JsValue> {
     let handle = require_live_handle(vm, this)?;
     Ok(js_num(read_element_scroll_offset(vm, &handle).1))
 }
 
 /// Write element `scrollTop` property, respecting CSS `scroll-behavior`.
-pub(super) fn el_set_scroll_top(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
+pub(super) fn el_set_scroll_top(
+    vm: &mut Vm,
+    this: JsValue,
+    args: &[JsValue],
+) -> EcmaResult<JsValue> {
     let handle = require_live_handle(vm, this)?;
     let cur = read_element_scroll_offset(vm, &handle);
     let y = vm.to_number(arg(args, 0));
@@ -169,13 +177,21 @@ pub(super) fn el_set_scroll_top(vm: &mut Vm, this: JsValue, args: &[JsValue]) ->
 }
 
 /// Read element `scrollLeft` property.
-pub(super) fn el_get_scroll_left(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
+pub(super) fn el_get_scroll_left(
+    vm: &mut Vm,
+    this: JsValue,
+    _args: &[JsValue],
+) -> EcmaResult<JsValue> {
     let handle = require_live_handle(vm, this)?;
     Ok(js_num(read_element_scroll_offset(vm, &handle).0))
 }
 
 /// Write element `scrollLeft` property, respecting CSS `scroll-behavior`.
-pub(super) fn el_set_scroll_left(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
+pub(super) fn el_set_scroll_left(
+    vm: &mut Vm,
+    this: JsValue,
+    args: &[JsValue],
+) -> EcmaResult<JsValue> {
     let handle = require_live_handle(vm, this)?;
     let cur = read_element_scroll_offset(vm, &handle);
     let x = vm.to_number(arg(args, 0));
@@ -235,11 +251,7 @@ fn parse_scroll_args(
     (x, y, ScrollBehaviorKind::Auto)
 }
 
-fn effective_is_smooth(
-    vm: &mut Vm,
-    handle: &ElementHandle,
-    behavior: ScrollBehaviorKind,
-) -> bool {
+fn effective_is_smooth(vm: &mut Vm, handle: &ElementHandle, behavior: ScrollBehaviorKind) -> bool {
     match behavior {
         ScrollBehaviorKind::Instant => false,
         ScrollBehaviorKind::Smooth => true,
@@ -313,7 +325,11 @@ fn parse_computed_px(raw: &str) -> Option<f64> {
     px.is_finite().then_some(px.max(0.0))
 }
 
-fn doc_padding_end_overflow(vm: &mut Vm, doc_id: Option<u32>, root_slots: &[(u32, u32)]) -> (f64, f64) {
+fn doc_padding_end_overflow(
+    vm: &mut Vm,
+    doc_id: Option<u32>,
+    root_slots: &[(u32, u32)],
+) -> (f64, f64) {
     let mut pad_r = 0.0_f64;
     let mut pad_b = 0.0_f64;
     for &(slot, generation) in root_slots {
@@ -323,10 +339,18 @@ fn doc_padding_end_overflow(vm: &mut Vm, doc_id: Option<u32>, root_slots: &[(u32
             doc_id,
         };
         let data = resolve_computed_style_data(vm, &handle);
-        if let Some(px) = data.props.get("padding-right").and_then(|s| parse_computed_px(s)) {
+        if let Some(px) = data
+            .props
+            .get("padding-right")
+            .and_then(|s| parse_computed_px(s))
+        {
             pad_r = pad_r.max(px);
         }
-        if let Some(px) = data.props.get("padding-bottom").and_then(|s| parse_computed_px(s)) {
+        if let Some(px) = data
+            .props
+            .get("padding-bottom")
+            .and_then(|s| parse_computed_px(s))
+        {
             pad_b = pad_b.max(px);
         }
     }
@@ -638,8 +662,8 @@ fn find_scroll_container(vm: &mut Vm, target: &ElementHandle) -> Option<ElementH
         let data = resolve_computed_style_data(vm, anc);
         let ox = data.props.get("overflow-x").map(String::as_str);
         let oy = data.props.get("overflow-y").map(String::as_str);
-        let scrollable_style = matches!(ox, Some("auto" | "scroll"))
-            || matches!(oy, Some("auto" | "scroll"));
+        let scrollable_style =
+            matches!(ox, Some("auto" | "scroll")) || matches!(oy, Some("auto" | "scroll"));
         if scrollable_style {
             return Some(anc.clone());
         }

@@ -120,7 +120,14 @@ fn apply_inset_values(
             fx,
             fy,
         ),
-        _ => (0.0, 0.0, env.viewport_width, env.viewport_height, false, false),
+        _ => (
+            0.0,
+            0.0,
+            env.viewport_width,
+            env.viewport_height,
+            false,
+            false,
+        ),
     };
     let [top, right, bottom, left] = if is_rel_or_sticky {
         let (t, bt) = resolve_relative_inset_pair(style.top, style.bottom, cb_h, env);
@@ -180,7 +187,10 @@ fn lookup_slot_cb_metrics(
         let flip_y = cb_vertical && cb_rtl;
         Some((s.border_sides.used_widths(), flip_x, flip_y))
     });
-    found.ok().flatten().unwrap_or(([bw, bw, bw, bw], false, false))
+    found
+        .ok()
+        .flatten()
+        .unwrap_or(([bw, bw, bw, bw], false, false))
 }
 
 fn grid_child_max_sizes(dom: &SlabDom, tree: &LayoutTree, slot: u32) -> (f32, f32) {
@@ -419,16 +429,14 @@ fn eval_len_against(tok: &str, avail: f32, style: &ComputedStyle, env: &MediaEnv
     if let Some(inner) = t.strip_prefix("calc(").and_then(|s| s.strip_suffix(')')) {
         if let Some((a, b)) = inner.split_once(" + ") {
             return Some(
-                (eval_len_against(a, avail, style, env)?
-                    + eval_len_against(b, avail, style, env)?)
-                .max(0.0),
+                (eval_len_against(a, avail, style, env)? + eval_len_against(b, avail, style, env)?)
+                    .max(0.0),
             );
         }
         if let Some((a, b)) = inner.split_once(" - ") {
             return Some(
-                (eval_len_against(a, avail, style, env)?
-                    - eval_len_against(b, avail, style, env)?)
-                .max(0.0),
+                (eval_len_against(a, avail, style, env)? - eval_len_against(b, avail, style, env)?)
+                    .max(0.0),
             );
         }
         return eval_len_against(inner, avail, style, env);

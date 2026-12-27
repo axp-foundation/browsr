@@ -2,6 +2,7 @@
 
 mod alignment;
 mod anim_eval;
+mod anim_eval_props;
 mod at_rules;
 mod at_rules_ext;
 mod background_props;
@@ -32,6 +33,7 @@ mod intern_match;
 mod keyframes;
 mod keyframes_interp;
 mod keyframes_interp_ext;
+mod keyframes_interp_matrix;
 mod nesting;
 mod parser;
 mod parser_edges;
@@ -47,6 +49,7 @@ mod pseudo_props;
 mod rule_index;
 mod selector;
 mod selector_match;
+mod selector_pseudo;
 mod selectors_ext;
 mod selectors_validity;
 mod shorthand_expand;
@@ -119,8 +122,7 @@ pub use keyframes::{AnimationFillMode, AnimationSpec};
 pub use keyframes_interp::{
     KeyframeComposite, compose_css_value, eval_cubic_bezier, eval_steps, eval_timing_function,
     interpolate_box_shadows, interpolate_color, interpolate_css_value_with_options,
-    interpolate_filters,
-    interpolate_length, interpolate_length_with_viewport, interpolate_number,
+    interpolate_filters, interpolate_length, interpolate_length_with_viewport, interpolate_number,
     interpolate_transform_ops,
 };
 pub use presentation::{Cursor, Float, TextTransform, WhiteSpace};

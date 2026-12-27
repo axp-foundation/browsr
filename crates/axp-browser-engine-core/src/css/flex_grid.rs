@@ -543,7 +543,10 @@ fn compute_auto_repeat_count(
     let Some(space) = avail.filter(|&s| s.is_finite() && s >= 0.0) else {
         return 1;
     };
-    let fixed_sum: f32 = fixed.iter().map(|&t| auto_repeat_track_size(t, space)).sum();
+    let fixed_sum: f32 = fixed
+        .iter()
+        .map(|&t| auto_repeat_track_size(t, space))
+        .sum();
     let rep_sum: f32 = rep.iter().map(|&t| auto_repeat_track_size(t, space)).sum();
     let g = if gap.is_finite() { gap.max(0.0) } else { 0.0 };
     if rep.is_empty() || (rep_sum <= 0.0 && g <= 0.0) {

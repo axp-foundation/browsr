@@ -1084,9 +1084,25 @@ mod tests {
         let t2 = layout.get(find_slot_by_id(&dom, "t2")).expect("t2 box");
         let t3 = layout.get(find_slot_by_id(&dom, "t3")).expect("t3 box");
         let tw1 = layout.get(find_slot_by_id(&dom, "tw1")).expect("tw1 box");
-        assert!((t1.bounds.height - 45.0).abs() < 0.01, "t1={}", t1.bounds.height);
-        assert!((t2.bounds.height - 45.0).abs() < 0.01, "t2={}", t2.bounds.height);
-        assert!((t3.bounds.height - 55.0).abs() < 0.01, "t3={}", t3.bounds.height);
-        assert!((tw1.bounds.width - 45.0).abs() < 0.01, "tw1={}", tw1.bounds.width);
+        assert!(
+            (t1.bounds.height - 45.0).abs() < 0.01,
+            "t1={}",
+            t1.bounds.height
+        );
+        assert!(
+            (t2.bounds.height - 45.0).abs() < 0.01,
+            "t2={}",
+            t2.bounds.height
+        );
+        assert!(
+            (t3.bounds.height - 55.0).abs() < 0.01,
+            "t3={}",
+            t3.bounds.height
+        );
+        assert!(
+            (tw1.bounds.width - 45.0).abs() < 0.01,
+            "tw1={}",
+            tw1.bounds.width
+        );
     }
 }

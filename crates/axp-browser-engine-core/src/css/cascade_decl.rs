@@ -51,10 +51,12 @@ pub(super) fn apply_cascaded_declaration_with_origins(
                 WideKeyword::Inherit | WideKeyword::Unset => {
                     origins.parent.interpolate_size_allow_keywords
                 }
-                WideKeyword::Revert => origins
-                    .prev_layer
-                    .unwrap_or(origins.ua)
-                    .interpolate_size_allow_keywords,
+                WideKeyword::Revert => {
+                    origins
+                        .prev_layer
+                        .unwrap_or(origins.ua)
+                        .interpolate_size_allow_keywords
+                }
                 WideKeyword::Initial => false,
             };
             apply_gap_wide_keyword(style, origins, "gap", kw);
@@ -67,10 +69,12 @@ pub(super) fn apply_cascaded_declaration_with_origins(
                 WideKeyword::Inherit | WideKeyword::Unset => {
                     origins.parent.interpolate_size_allow_keywords
                 }
-                WideKeyword::Revert => origins
-                    .prev_layer
-                    .unwrap_or(origins.ua)
-                    .interpolate_size_allow_keywords,
+                WideKeyword::Revert => {
+                    origins
+                        .prev_layer
+                        .unwrap_or(origins.ua)
+                        .interpolate_size_allow_keywords
+                }
                 WideKeyword::Initial => false,
             };
             flags.interpolate_size_set = true;
@@ -566,9 +570,7 @@ pub(super) fn apply_inherited_fallbacks(
     if !flags.font_feature_settings_set {
         style.font_feature_settings = parent_style.font_feature_settings.clone();
     }
-    super::anim_eval::set_current_parent_style(
-        style.animation.is_some().then_some(parent_style),
-    );
+    super::anim_eval::set_current_parent_style(style.animation.is_some().then_some(parent_style));
 }
 
 fn apply_gap_wide_keyword(

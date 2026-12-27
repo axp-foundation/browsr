@@ -733,63 +733,9 @@ pub(super) fn is_candidate(dom: &SlabDom, slot: &NodeSlot) -> bool {
         && slot.attr("readonly").is_none()
 }
 
-pub(super) fn has_non_printable(s: &str) -> bool {
-    s.chars()
-        .any(|c| matches!(c as u32, 0x00..=0x08 | 0x0b | 0x0e..=0x1f | 0x7f))
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum ParsedPseudoElem {
-    Before,
-    After,
-    Marker,
-    Placeholder,
-    FileSelectorButton,
-    Highlight,
-    Part,
-    Other,
-}
-
-impl ParsedPseudoElem {
-    pub(super) fn from_name(name: &str) -> Self {
-        match name.to_ascii_lowercase().as_str() {
-            "before" => Self::Before,
-            "after" => Self::After,
-            "marker" => Self::Marker,
-            "placeholder" => Self::Placeholder,
-            "file-selector-button" => Self::FileSelectorButton,
-            "selection" | "target-text" | "spelling-error" | "grammar-error" => Self::Highlight,
-            _ => Self::Other,
-        }
-    }
-}
-
-pub(super) fn check_pseudo_elem_transition(
-    prev: Option<ParsedPseudoElem>,
-    next: ParsedPseudoElem,
-) -> bool {
-    use ParsedPseudoElem as P;
-    match prev {
-        None => true,
-        Some(P::Before | P::After) => next == P::Marker,
-        Some(P::Part) => !matches!(next, P::Part | P::Other),
-        Some(_) => false,
-    }
-}
-
-pub(super) fn check_pseudo_class_after_pe(prev: Option<ParsedPseudoElem>, name: &str) -> bool {
-    use ParsedPseudoElem as P;
-    match prev {
-        None | Some(P::Part | P::Other) => true,
-        Some(P::FileSelectorButton) => matches!(
-            name,
-            "hover" | "focus" | "active" | "focus-visible" | "focus-within"
-                | "disabled" | "enabled" | "is" | "where" | "not"
-        ),
-        Some(P::Before | P::After | P::Marker | P::Placeholder | P::Highlight) => false,
-    }
-}
-
+pub(super) use super::selector_pseudo::{
+    ParsedPseudoElem, check_pseudo_class_after_pe, check_pseudo_elem_transition, has_non_printable,
+};
 pub use super::selectors_validity::{is_invalid, is_valid};
 
 #[cfg(test)]

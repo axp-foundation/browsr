@@ -565,9 +565,10 @@ mod tests {
 
     #[test]
     fn expands_animation_shorthand_cases() {
-        let single =
-            expand_animation_shorthand("anim paused both reverse 4 1s -3s cubic-bezier(0, -2, 1, 3)")
-                .expect("single animation expands");
+        let single = expand_animation_shorthand(
+            "anim paused both reverse 4 1s -3s cubic-bezier(0, -2, 1, 3)",
+        )
+        .expect("single animation expands");
         fn get<'a>(out: &'a [(&str, String)], k: &str) -> Option<&'a str> {
             out.iter().find(|(p, _)| *p == k).map(|(_, v)| v.as_str())
         }
