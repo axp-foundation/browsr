@@ -49,7 +49,7 @@ pub fn canonicalize_gradient(value: &str) -> Option<String> {
     });
     let stops = stop_args
         .iter()
-        .map(|s| s.trim())
+        .map(|s| canonicalize_specified_stop(s))
         .collect::<Vec<_>>()
         .join(", ");
     let body = match (spec.is_empty(), interp) {
@@ -145,20 +145,36 @@ pub(super) fn canonicalize_computed_gradient(
     Some(format!("{name}({body})"))
 }
 
+fn canonicalize_specified_stop(stop: &str) -> String {
+    let trimmed = stop.trim();
+    let toks = split_top_level_whitespace(trimmed);
+    let Some(&first) = toks.first() else {
+        return trimmed.to_owned();
+    };
+    let Some(canon) = super::color::canonicalize_inline_color(first) else {
+        return trimmed.to_owned();
+    };
+    if toks.len() == 1 {
+        canon
+    } else {
+        format!("{canon} {}", toks[1..].join(" "))
+    }
+}
+
 fn parse_computed_prelude(
     kind: GradKind,
     prelude: &str,
     font_size_px: f64,
 ) -> Option<(String, Option<String>)> {
     let (interp, rest) = extract_strict_interpolation(prelude)?;
+    if rest.trim().is_empty() && interp.is_none() {
+        return None;
+    }
     let spec = match kind {
         GradKind::Linear => normalize_linear_spec(&rest)?,
         GradKind::Radial => normalize_radial_computed(&rest, font_size_px)?,
         GradKind::Conic => normalize_conic_computed(&rest, font_size_px)?,
     };
-    if spec.is_empty() && interp.is_none() {
-        return None;
-    }
     Some((spec, interp))
 }
 
@@ -295,14 +311,14 @@ enum GradKind {
 
 fn parse_prelude(kind: GradKind, prelude: &str) -> Option<(String, Option<String>)> {
     let (interp, rest) = extract_strict_interpolation(prelude)?;
+    if rest.trim().is_empty() && interp.is_none() {
+        return None;
+    }
     let spec = match kind {
         GradKind::Linear => normalize_linear_spec(&rest)?,
         GradKind::Radial => normalize_radial_spec(&rest)?,
         GradKind::Conic => normalize_conic_spec(&rest)?,
     };
-    if spec.is_empty() && interp.is_none() {
-        return None;
-    }
     Some((spec, interp))
 }
 
@@ -378,7 +394,14 @@ fn normalize_linear_spec(spec: &str) -> Option<String> {
             && toks
                 .iter()
                 .all(|t| matches!(*t, "top" | "bottom" | "left" | "right"));
-        return valid.then_some(lower);
+        if !valid {
+            return None;
+        }
+        return if toks.as_slice() == ["bottom"] {
+            Some(String::new())
+        } else {
+            Some(format!("to {}", toks.join(" ")))
+        };
     }
     is_angle_token(&lower).then_some(lower)
 }
@@ -437,6 +460,7 @@ fn normalize_radial_spec(spec: &str) -> Option<String> {
             out.push(kw.to_owned());
         }
     }
+    let mut had_default_pos = false;
     if let Some(pos) = pos_part {
         let p = pos.trim();
         if p.is_empty() {
@@ -444,9 +468,17 @@ fn normalize_radial_spec(spec: &str) -> Option<String> {
         }
         let toks = split_top_level_whitespace(p);
         super::background_props_parse::parse_strict_position_tokens(&toks)?;
-        out.push(format!("at {p}"));
+        if toks.iter().all(|t| t.eq_ignore_ascii_case("center")) {
+            had_default_pos = true;
+        } else {
+            out.push(format!("at {p}"));
+        }
     }
-    if out.is_empty() && shape != Some("ellipse") && size_kw != Some("farthest-corner") {
+    if out.is_empty()
+        && shape != Some("ellipse")
+        && size_kw != Some("farthest-corner")
+        && !had_default_pos
+    {
         return None;
     }
     Some(out.join(" "))
@@ -467,6 +499,7 @@ fn normalize_conic_spec(spec: &str) -> Option<String> {
         }
         _ => return None,
     }
+    let mut had_default_pos = false;
     if let Some(pos) = pos_part {
         let p = pos.trim();
         if p.is_empty() {
@@ -474,9 +507,13 @@ fn normalize_conic_spec(spec: &str) -> Option<String> {
         }
         let toks = split_top_level_whitespace(p);
         super::background_props_parse::parse_strict_position_tokens(&toks)?;
-        out.push(format!("at {p}"));
+        if toks.iter().all(|t| t.eq_ignore_ascii_case("center")) {
+            had_default_pos = true;
+        } else {
+            out.push(format!("at {p}"));
+        }
     }
-    if out.is_empty() {
+    if out.is_empty() && !had_default_pos {
         return None;
     }
     Some(out.join(" "))
@@ -693,5 +730,50 @@ mod tests {
             .as_deref(),
             Some("conic-gradient(at 10px 800px, color(srgb 1 0 0), rgb(0, 0, 255))")
         );
+    }
+
+    #[test]
+    fn canonicalizes_specified_gradient_colors_and_default_lines() {
+        let cases = [
+            (
+                "linear-gradient(blue, green)",
+                "linear-gradient(blue, green)",
+            ),
+            (
+                "linear-gradient(rgb(0 0 255), rgb(0 128 0))",
+                "linear-gradient(rgb(0, 0, 255), rgb(0, 128, 0))",
+            ),
+            (
+                "linear-gradient(#0000ff, #008000)",
+                "linear-gradient(rgb(0, 0, 255), rgb(0, 128, 0))",
+            ),
+            (
+                "linear-gradient(hsl(240 100% 50%), hsl(120 100% 25%))",
+                "linear-gradient(rgb(0, 0, 255), rgb(0, 128, 0))",
+            ),
+            (
+                "linear-gradient(hwb(240 0 0), hwb(120 0 50))",
+                "linear-gradient(rgb(0, 0, 255), rgb(0, 128, 0))",
+            ),
+            (
+                "linear-gradient(to bottom, blue, green)",
+                "linear-gradient(blue, green)",
+            ),
+            (
+                "radial-gradient(ellipse farthest-corner at center, blue, green)",
+                "radial-gradient(blue, green)",
+            ),
+            (
+                "conic-gradient(at center, blue, green)",
+                "conic-gradient(blue, green)",
+            ),
+        ];
+        for (input, expected) in cases {
+            assert_eq!(
+                canonicalize_gradient(input).as_deref(),
+                Some(expected),
+                "input: {input}"
+            );
+        }
     }
 }

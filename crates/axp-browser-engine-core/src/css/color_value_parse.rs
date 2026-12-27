@@ -131,11 +131,13 @@ fn parse_hwb_lossless(
     let w = parse_chan(parts[1], 100.0, font_size_px, container, false)?.map(sanitize_nan);
     let b = parse_chan(parts[2], 100.0, font_size_px, container, false)?.map(sanitize_nan);
     let alpha = parse_opt_alpha(a_tok, font_size_px, container)?;
-    Some(maybe_collapse_cylindrical(
-        ColorSpace::Hwb,
-        [h, w, b],
+    let has_none = [h, w, b, alpha].iter().any(Option::is_none);
+    Some(ComputedColor {
+        space: ColorSpace::Hwb,
+        channels: [h, w, b],
         alpha,
-    ))
+        legacy_srgb: !has_none,
+    })
 }
 
 pub(super) fn has_top_level_comma(s: &str) -> bool {
