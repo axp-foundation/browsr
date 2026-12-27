@@ -10,8 +10,8 @@ use super::text_props::{FontFeatureSetting, TextShadow};
 use super::transform_props::{hash_transform_ops, transform_ops_eq_bits};
 use super::transitions::{hash_transitions, transitions_eq_bits};
 use super::types::{
-    BoxEdges, ComputedStyle, GradientStop, GridTrack, GridTrackBound, GridTracks, Length,
-    LinearGradient, Transform2D,
+    BoxEdges, ComputedStyle, ContainIntrinsicAxis, GradientStop, GridTrack, GridTrackBound,
+    GridTracks, Length, LinearGradient, Transform2D,
 };
 
 pub(super) fn hash_computed_style(s: &ComputedStyle) -> u64 {
@@ -134,6 +134,10 @@ fn hash_paint_and_text_fields<H: Hasher>(s: &ComputedStyle, h: &mut H) {
     s.has_filter.hash(h);
     s.has_clip_path.hash(h);
     s.contain_paint.hash(h);
+    s.contain_size.hash(h);
+    s.content_visibility.hash(h);
+    hash_contain_axis(s.contain_intrinsic_width, h);
+    hash_contain_axis(s.contain_intrinsic_height, h);
 }
 
 fn hash_flex_grid_fields<H: Hasher>(s: &ComputedStyle, h: &mut H) {
@@ -179,6 +183,31 @@ fn hash_flex_grid_fields<H: Hasher>(s: &ComputedStyle, h: &mut H) {
     s.list_style_type.hash_into(h);
     s.list_style_position.hash_into(h);
     s.quotes.hash_into(h);
+}
+
+fn hash_contain_axis<H: Hasher>(axis: ContainIntrinsicAxis, h: &mut H) {
+    match axis {
+        ContainIntrinsicAxis::None => 0u8.hash(h),
+        ContainIntrinsicAxis::Px(px) => {
+            1u8.hash(h);
+            px.to_bits().hash(h);
+        }
+        ContainIntrinsicAxis::AutoPx(px) => {
+            2u8.hash(h);
+            px.to_bits().hash(h);
+        }
+    }
+}
+
+fn contain_axis_eq_bits(a: ContainIntrinsicAxis, b: ContainIntrinsicAxis) -> bool {
+    match (a, b) {
+        (ContainIntrinsicAxis::None, ContainIntrinsicAxis::None) => true,
+        (ContainIntrinsicAxis::Px(x), ContainIntrinsicAxis::Px(y))
+        | (ContainIntrinsicAxis::AutoPx(x), ContainIntrinsicAxis::AutoPx(y)) => {
+            x.to_bits() == y.to_bits()
+        }
+        _ => false,
+    }
 }
 
 fn hash_length<H: Hasher>(len: Length, h: &mut H) {
@@ -419,6 +448,10 @@ fn paint_and_text_fields_eq(a: &ComputedStyle, b: &ComputedStyle) -> bool {
         && a.has_filter == b.has_filter
         && a.has_clip_path == b.has_clip_path
         && a.contain_paint == b.contain_paint
+        && a.contain_size == b.contain_size
+        && a.content_visibility == b.content_visibility
+        && contain_axis_eq_bits(a.contain_intrinsic_width, b.contain_intrinsic_width)
+        && contain_axis_eq_bits(a.contain_intrinsic_height, b.contain_intrinsic_height)
 }
 
 fn flex_grid_fields_eq(a: &ComputedStyle, b: &ComputedStyle) -> bool {

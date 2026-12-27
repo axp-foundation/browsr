@@ -700,6 +700,9 @@ fn resolve_taffy_width(
     natural: Option<NaturalSize>,
     calc: &mut CalcTable,
 ) -> Dimension {
+    if style.is_size_contained() && style.width == Length::Auto {
+        return Dimension::length(style.contain_intrinsic_width.fallback_px());
+    }
     if let Some(dim) = intrinsic_dimension(style.intrinsic_size_for(0)) {
         return dim;
     }
@@ -735,6 +738,9 @@ fn resolve_taffy_height(
     natural: Option<NaturalSize>,
     calc: &mut CalcTable,
 ) -> Dimension {
+    if style.is_size_contained() && style.height == Length::Auto {
+        return Dimension::length(style.contain_intrinsic_height.fallback_px());
+    }
     if let Some(dim) = intrinsic_dimension(style.intrinsic_size_for(3)) {
         return dim;
     }

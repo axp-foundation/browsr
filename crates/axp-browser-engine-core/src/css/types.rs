@@ -219,6 +219,14 @@ pub struct ComputedStyle {
     pub has_clip_path: bool,
     /// Whether `contain: paint` (or `strict`/`content`) creates a stacking context.
     pub contain_paint: bool,
+    /// Whether `contain: size` (or `strict`) applies size containment.
+    pub contain_size: bool,
+    /// CSS `content-visibility` keyword (`visible`, `auto`, `hidden`).
+    pub content_visibility: ContentVisibility,
+    /// CSS `contain-intrinsic-width` intrinsic sizing override.
+    pub contain_intrinsic_width: ContainIntrinsicAxis,
+    /// CSS `contain-intrinsic-height` intrinsic sizing override.
+    pub contain_intrinsic_height: ContainIntrinsicAxis,
     /// Main-axis direction for flex containers.
     pub flex_direction: FlexDirection,
     /// Line-wrapping mode for flex containers.
@@ -291,6 +299,41 @@ pub struct ComputedStyle {
     pub list_style_position: ListStylePosition,
     /// CSS `quotes` pair list or `auto`/`none`.
     pub quotes: QuotesSpec,
+}
+
+/// CSS `content-visibility` keyword.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum ContentVisibility {
+    /// Normal rendering (`visible`).
+    #[default]
+    Visible,
+    /// Skip contents when off-screen (`auto`).
+    Auto,
+    /// Skip contents and apply size containment (`hidden`).
+    Hidden,
+}
+
+/// Single axis of CSS `contain-intrinsic-size`.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub enum ContainIntrinsicAxis {
+    /// No explicit intrinsic size (`none`).
+    #[default]
+    None,
+    /// Explicit intrinsic size in CSS pixels (`<length>`).
+    Px(f32),
+    /// Use last remembered size when available, falling back to `<length>` (`auto <length>`).
+    AutoPx(f32),
+}
+
+impl ContainIntrinsicAxis {
+    /// Return the explicit fallback size in CSS pixels (`0.0` for `none`).
+    #[must_use]
+    pub fn fallback_px(self) -> f32 {
+        match self {
+            Self::None => 0.0,
+            Self::Px(px) | Self::AutoPx(px) => px.max(0.0),
+        }
+    }
 }
 
 /// CSS `aspect-ratio` with an explicit ratio.
@@ -371,6 +414,12 @@ impl ComputedStyle {
             _ => {}
         }
         true
+    }
+
+    /// Return `true` when `content-visibility: hidden` or `contain: size` applies size containment.
+    #[must_use]
+    pub fn is_size_contained(&self) -> bool {
+        self.content_visibility == ContentVisibility::Hidden || self.contain_size
     }
 
     /// Return `true` when overflow on either axis clips descendants to the box.
@@ -492,6 +541,10 @@ impl Default for ComputedStyle {
             has_filter: false,
             has_clip_path: false,
             contain_paint: false,
+            contain_size: false,
+            content_visibility: ContentVisibility::Visible,
+            contain_intrinsic_width: ContainIntrinsicAxis::None,
+            contain_intrinsic_height: ContainIntrinsicAxis::None,
             flex_direction: FlexDirection::Row,
             flex_wrap: FlexWrap::NoWrap,
             justify_content: Alignment::default(),
