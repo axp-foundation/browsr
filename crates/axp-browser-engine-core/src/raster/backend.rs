@@ -683,7 +683,7 @@ fn paint_box_text_and_inline(
         }
     }
 
-    if !b.inline_runs().is_empty() {
+    if !b.inline_runs().is_empty() || !b.inline_fragments().is_empty() {
         paint_inline_runs(ctx, b, box_origin, rect, sx, sy, scale_min, resources);
     }
 }

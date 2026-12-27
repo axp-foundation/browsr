@@ -82,6 +82,21 @@ impl Rect {
     pub fn to_array(&self) -> [f32; 4] {
         [self.x, self.y, self.width, self.height]
     }
+
+    /// Return the smallest bounding rectangle covering both `self` and `other`.
+    #[must_use]
+    pub fn union(&self, other: &Self) -> Self {
+        let x0 = self.x.min(other.x);
+        let y0 = self.y.min(other.y);
+        let x1 = (self.x + self.width).max(other.x + other.width);
+        let y1 = (self.y + self.height).max(other.y + other.height);
+        Self {
+            x: x0,
+            y: y0,
+            width: (x1 - x0).max(0.0),
+            height: (y1 - y0).max(0.0),
+        }
+    }
 }
 
 /// Stacking layer separating normal flow from top-layer dialogs and popovers.
@@ -124,10 +139,20 @@ pub struct InlineRun {
     pub opacity: f32,
 }
 
+/// Per-line rectangle emitted for an inline element box.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct InlineElementFragment {
+    /// Source DOM element slot index.
+    pub dom_slot: u32,
+    /// Per-line box rectangle relative to the owning `LayoutBox`'s `bounds`.
+    pub rect: Rect,
+}
+
 /// Rare visual paint effects boxed lazily onto [`LayoutBox`].
 ///
 /// Only allocated when at least one of `background_gradient`, `box_shadow`,
-/// non-zero `border_radii`, a non-identity `transform`, or `inline_runs` is present.
+/// non-zero `border_radii`, a non-identity `transform`, `inline_runs`, or
+/// `inline_fragments` is present.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct BoxPaintEffects {
     /// Optional `linear-gradient(...)` background fill.
@@ -144,6 +169,8 @@ pub struct BoxPaintEffects {
     pub transform: Transform2D,
     /// Positioned inline text runs owned by this container box.
     pub inline_runs: Vec<InlineRun>,
+    /// Per-line rectangles for inline elements laid out inside this container box.
+    pub inline_fragments: Vec<InlineElementFragment>,
 }
 
 impl BoxPaintEffects {
@@ -171,6 +198,7 @@ impl BoxPaintEffects {
                 border_radii: style.border_radii,
                 transform: style.transform,
                 inline_runs: Vec::new(),
+                inline_fragments: Vec::new(),
             })
         })
     }
@@ -293,6 +321,14 @@ impl LayoutBox {
             .as_deref()
             .map_or(&[], |e| e.inline_runs.as_slice())
     }
+
+    /// Return per-line inline element fragments owned by this container box.
+    #[must_use]
+    pub fn inline_fragments(&self) -> &[InlineElementFragment] {
+        self.effects
+            .as_deref()
+            .map_or(&[], |e| e.inline_fragments.as_slice())
+    }
 }
 
 /// Result of a stacking-context hit test at a document coordinate.
@@ -358,6 +394,7 @@ pub struct LayoutTree {
     viewport: Viewport,
     boxes: Vec<LayoutBox>,
     by_slot: Vec<u32>,
+    inline_fragments: std::collections::HashMap<u32, Vec<Rect>>,
     child_index: std::sync::OnceLock<ChildIndex>,
 }
 
@@ -383,8 +420,25 @@ impl LayoutTree {
             viewport,
             boxes,
             by_slot,
+            inline_fragments: std::collections::HashMap::new(),
             child_index: std::sync::OnceLock::new(),
         }
+    }
+
+    pub(super) fn with_inline_fragments(
+        mut self,
+        inline_fragments: std::collections::HashMap<u32, Vec<Rect>>,
+    ) -> Self {
+        self.inline_fragments = inline_fragments;
+        self
+    }
+
+    /// Return the per-line document-space fragments for an inline element `slot_index`.
+    #[must_use]
+    pub fn inline_fragments(&self, slot_index: u32) -> &[Rect] {
+        self.inline_fragments
+            .get(&slot_index)
+            .map_or(&[], Vec::as_slice)
     }
 
     pub(super) fn child_index(&self) -> &ChildIndex {

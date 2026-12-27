@@ -221,6 +221,7 @@ impl<'a, 'f, 'm> BoxTreeTaffyAdapter<'a, 'f, 'm> {
                 margin_collapsed_top: 0.0,
                 margin_collapsed_bottom: 0.0,
                 inline_runs: Vec::new(),
+                inline_fragments: Vec::new(),
                 children: Vec::new(),
             };
         }
@@ -287,6 +288,7 @@ impl<'a, 'f, 'm> BoxTreeTaffyAdapter<'a, 'f, 'm> {
             margin_collapsed_top: 0.0,
             margin_collapsed_bottom: 0.0,
             inline_runs: Vec::new(),
+            inline_fragments: Vec::new(),
             children,
         }
     }
@@ -688,6 +690,7 @@ fn layout_text_item(
         margin_collapsed_top: 0.0,
         margin_collapsed_bottom: 0.0,
         inline_runs: vec![run],
+        inline_fragments: Vec::new(),
         children: Vec::new(),
     }
 }

@@ -119,6 +119,7 @@ pub(super) fn layout_multicol_box(
         margin_collapsed_top: 0.0,
         margin_collapsed_bottom: 0.0,
         inline_runs: Vec::new(),
+        inline_fragments: Vec::new(),
         children: placed_children,
     }
 }

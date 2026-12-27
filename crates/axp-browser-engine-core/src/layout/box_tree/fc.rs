@@ -3,7 +3,8 @@
 use crate::css::{ClearMode, ComputedStyle, Overflow, Position, StyleMap, Visibility};
 use crate::dom::SlabDom;
 use crate::layout::tree::{
-    BoxPaintEffects, HitLayer, InlineRun, LayoutBox, LayoutTree, Rect, Viewport,
+    BoxPaintEffects, HitLayer, InlineElementFragment, InlineRun, LayoutBox, LayoutTree, Rect,
+    Viewport,
 };
 
 use super::tree::{BoxId, BoxKind, BoxTree};
@@ -135,6 +136,8 @@ pub struct Fragment {
     pub margin_collapsed_bottom: f32,
     /// Positioned inline text runs owned directly by this fragment.
     pub inline_runs: Vec<InlineRun>,
+    /// Per-line rectangles for inline elements laid out inside this fragment.
+    pub inline_fragments: Vec<InlineElementFragment>,
     /// Placed child fragments.
     pub children: Vec<PlacedChild>,
 }
@@ -319,6 +322,7 @@ pub fn fragment_to_layout_tree(
     viewport: Viewport,
 ) -> LayoutTree {
     let mut boxes = Vec::with_capacity(tree.len());
+    let mut tree_inline_frags = std::collections::HashMap::new();
     let mut paint_order = 0u32;
     let mut stack = vec![WalkFrame {
         placed: root,
@@ -341,11 +345,12 @@ pub fn fragment_to_layout_tree(
             viewport,
             &mut paint_order,
             &mut boxes,
+            &mut tree_inline_frags,
             &mut stack,
         );
     }
     boxes.sort_by_key(|b| (b.layer, b.z_index, b.paint_order));
-    LayoutTree::new(viewport, boxes, dom.slot_capacity())
+    LayoutTree::new(viewport, boxes, dom.slot_capacity()).with_inline_fragments(tree_inline_frags)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -357,6 +362,7 @@ fn process_walk_frame<'a>(
     viewport: Viewport,
     paint_order: &mut u32,
     boxes: &mut Vec<LayoutBox>,
+    tree_inline_frags: &mut std::collections::HashMap<u32, Vec<Rect>>,
     stack: &mut Vec<WalkFrame<'a>>,
 ) {
     let placed = frame.placed;
@@ -401,8 +407,27 @@ fn process_walk_frame<'a>(
             my_slot = Some(slot_idx);
         }
     }
+    let inline_owned = super::inline_boxes::emit_inline_element_boxes(
+        &placed.fragment.inline_fragments,
+        dom,
+        styles,
+        &default_style,
+        abs_x,
+        abs_y,
+        my_slot,
+        next_offset_parent,
+        child_clip,
+        node_layer,
+        node_z,
+        node_inert,
+        node_sensitive,
+        paint_order,
+        boxes,
+        tree_inline_frags,
+    );
     emit_inline_run_boxes(
         &placed.fragment.inline_runs,
+        &inline_owned,
         dom,
         styles,
         &default_style,
@@ -524,6 +549,7 @@ fn resolve_frame_flags(
 #[allow(clippy::too_many_arguments)]
 fn emit_inline_run_boxes(
     runs: &[InlineRun],
+    inline_owned: &std::collections::HashSet<u32>,
     dom: &SlabDom,
     styles: &StyleMap,
     default_style: &ComputedStyle,
@@ -568,35 +594,37 @@ fn emit_inline_run_boxes(
             && let Some(pslot) = dom.get(tslot.parent)
             && matches!(pslot.kind, crate::dom::NodeKind::Element { .. })
         {
-            let pstyle = styles.get(&tslot.parent).unwrap_or(default_style);
-            boxes.push(LayoutBox {
-                slot_index: tslot.parent,
-                slot_generation: pslot.generation,
-                parent_slot: my_slot,
-                offset_parent_slot: next_offset_parent,
-                bounds: run_bounds,
-                clip_rect: child_clip,
-                layer: node_layer,
-                z_index: node_z,
-                paint_order: *paint_order,
-                visible: pstyle.visibility == Visibility::Visible,
-                pointer_events_none: pstyle.pointer_events_none,
-                is_text: false,
-                is_pseudo: false,
-                inert_or_disabled: run_inert,
-                is_sensitive: run_sensitive,
-                is_sticky: false,
-                is_fixed: false,
-                background: None,
-                color: pstyle.color,
-                border_color: None,
-                border_width: 0.0,
-                border_radius: 0.0,
-                font_size: pstyle.font_size,
-                opacity: pstyle.opacity,
-                effects: None,
-            });
-            *paint_order = paint_order.saturating_add(1);
+            if !inline_owned.contains(&tslot.parent) {
+                let pstyle = styles.get(&tslot.parent).unwrap_or(default_style);
+                boxes.push(LayoutBox {
+                    slot_index: tslot.parent,
+                    slot_generation: pslot.generation,
+                    parent_slot: my_slot,
+                    offset_parent_slot: next_offset_parent,
+                    bounds: run_bounds,
+                    clip_rect: child_clip,
+                    layer: node_layer,
+                    z_index: node_z,
+                    paint_order: *paint_order,
+                    visible: pstyle.visibility == Visibility::Visible,
+                    pointer_events_none: pstyle.pointer_events_none,
+                    is_text: false,
+                    is_pseudo: false,
+                    inert_or_disabled: run_inert,
+                    is_sensitive: run_sensitive,
+                    is_sticky: false,
+                    is_fixed: false,
+                    background: None,
+                    color: pstyle.color,
+                    border_color: None,
+                    border_width: 0.0,
+                    border_radius: 0.0,
+                    font_size: pstyle.font_size,
+                    opacity: pstyle.opacity,
+                    effects: None,
+                });
+                *paint_order = paint_order.saturating_add(1);
+            }
             text_parent_slot = Some(tslot.parent);
         }
         boxes.push(LayoutBox {
@@ -630,7 +658,7 @@ fn emit_inline_run_boxes(
     }
 }
 
-fn has_dom_ancestor_inert_or_disabled(dom: &SlabDom, mut slot_idx: u32) -> bool {
+pub(super) fn has_dom_ancestor_inert_or_disabled(dom: &SlabDom, mut slot_idx: u32) -> bool {
     let mut guard = 0usize;
     while guard < 256 {
         let Some(slot) = dom.get(slot_idx) else {
@@ -725,9 +753,10 @@ fn build_layout_box(
     let default_style = ComputedStyle::default();
     let s = style.unwrap_or(&default_style);
     let mut effects = BoxPaintEffects::from_style(s);
-    if !frag.inline_runs.is_empty() {
+    if !frag.inline_runs.is_empty() || !frag.inline_fragments.is_empty() {
         let eff = effects.get_or_insert_with(|| Box::new(BoxPaintEffects::default()));
         eff.inline_runs.clone_from(&frag.inline_runs);
+        eff.inline_fragments.clone_from(&frag.inline_fragments);
     }
     Some(LayoutBox {
         slot_index: slot_idx,

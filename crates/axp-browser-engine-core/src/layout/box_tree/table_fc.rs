@@ -152,6 +152,7 @@ pub(super) fn layout_table_box(
         margin_collapsed_top: 0.0,
         margin_collapsed_bottom: 0.0,
         inline_runs: Vec::new(),
+        inline_fragments: Vec::new(),
         children,
     }
 }
@@ -478,6 +479,9 @@ fn emit_placed_rows(
                 }
                 for run in &mut frag.inline_runs {
                     run.y += align_dy;
+                }
+                for ifrag in &mut frag.inline_fragments {
+                    ifrag.rect.y += align_dy;
                 }
             }
             frag.height = span_h;

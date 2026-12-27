@@ -573,9 +573,19 @@ fn pseudo_element_layout_cases_from_layout_combined() {
     );
     let m3 = l3.get(m_slot).expect("m3");
     assert!(
-        m3.bounds.x >= 19.5,
+        m3.bounds.x.abs() <= 0.5 && m3.bounds.width >= 23.0,
+        "::before inline-block + 'x' should give span x=0, w>=23, got {:?}",
+        m3.bounds
+    );
+    let x_text = l3
+        .boxes()
+        .iter()
+        .find(|b| b.is_text && b.parent_slot == Some(m_slot))
+        .expect("'x' text box");
+    assert!(
+        x_text.bounds.x >= 19.5,
         "::before inline-block should push 'x' right to >=20, got x = {}",
-        m3.bounds.x
+        x_text.bounds.x
     );
 
     // 4. clearfix ::after expands parent past float

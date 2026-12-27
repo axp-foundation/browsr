@@ -778,6 +778,9 @@ fn element_get_client_rects(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> Ecm
     if element_is_hidden_or_detached(vm, &handle) {
         return Ok(JsValue::from_handle(build_dom_rect_list(vm, Vec::new())?));
     }
+    if let Some(frags) = crate::js::cssom_sheet::el_client_rects_from_layout(vm, &handle)? {
+        return Ok(JsValue::from_handle(build_dom_rect_list(vm, frags)?));
+    }
     let rect = match this
         .as_handle()
         .and_then(|h| get_prop(vm, h, "getBoundingClientRect").ok())

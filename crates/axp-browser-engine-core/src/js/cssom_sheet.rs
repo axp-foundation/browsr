@@ -490,6 +490,43 @@ fn install_geometry_apis(vm: &mut Vm, doc: Handle, el_proto: Handle) -> EcmaResu
     Ok(())
 }
 
+pub(super) fn el_client_rects_from_layout(
+    vm: &mut Vm,
+    handle: &ElementHandle,
+) -> EcmaResult<Option<Vec<JsValue>>> {
+    let (sx, sy) = with_bridge(vm, |s| s.scroll_to.unwrap_or((0.0, 0.0))).unwrap_or((0.0, 0.0));
+    let frags = compute_doc_layout(vm, handle.doc_id, |_dom, tree| {
+        let frags = tree.inline_fragments(handle.slot);
+        if frags.is_empty() {
+            None
+        } else {
+            Some(
+                frags
+                    .iter()
+                    .map(|r| {
+                        (
+                            f64::from(r.x - sx),
+                            f64::from(r.y - sy),
+                            f64::from(r.width),
+                            f64::from(r.height),
+                        )
+                    })
+                    .collect::<Vec<_>>(),
+            )
+        }
+    })?;
+    let Some(frags) = frags else {
+        return Ok(None);
+    };
+    let mut out = Vec::with_capacity(frags.len());
+    for (x, y, w, h) in frags {
+        out.push(JsValue::from_handle(crate::js::dom_ranges::build_dom_rect(
+            vm, x, y, w, h,
+        )?));
+    }
+    Ok(Some(out))
+}
+
 pub(super) fn el_get_bcr(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
     let handle = require_live_handle(vm, this)?;
     let (sx, sy) = with_bridge(vm, |s| s.scroll_to.unwrap_or((0.0, 0.0))).unwrap_or((0.0, 0.0));

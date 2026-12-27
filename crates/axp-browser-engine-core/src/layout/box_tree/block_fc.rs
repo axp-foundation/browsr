@@ -405,6 +405,7 @@ struct BlockChildrenOutput {
     content_h: f32,
     children: Vec<PlacedChild>,
     inline_runs: Vec<crate::layout::tree::InlineRun>,
+    inline_fragments: Vec<crate::layout::tree::InlineElementFragment>,
     collapsed_top: f32,
     collapsed_bottom: f32,
     baseline: Option<f32>,
@@ -443,6 +444,7 @@ fn layout_bfc_or_inline_fragment(
             content_h: f.height,
             children: f.children,
             inline_runs: f.inline_runs,
+            inline_fragments: f.inline_fragments,
             collapsed_top: 0.0,
             collapsed_bottom: 0.0,
             baseline: f.baseline,
@@ -478,6 +480,7 @@ fn layout_bfc_or_inline_fragment(
         margin_collapsed_top: out.collapsed_top,
         margin_collapsed_bottom: out.collapsed_bottom,
         inline_runs: out.inline_runs,
+        inline_fragments: out.inline_fragments,
         children: out.children,
     }
 }
@@ -608,6 +611,7 @@ fn layout_block_children(
         content_h: flow.y.max(0.0),
         children: flow.placed,
         inline_runs: Vec::new(),
+        inline_fragments: Vec::new(),
         collapsed_top: flow.first_collapsed_top,
         collapsed_bottom: trailing_collapsed,
         baseline: flow.baseline,

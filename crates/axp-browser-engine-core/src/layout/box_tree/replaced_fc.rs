@@ -173,6 +173,7 @@ pub(super) fn layout_replaced_box(
         margin_collapsed_top: 0.0,
         margin_collapsed_bottom: 0.0,
         inline_runs: Vec::new(),
+        inline_fragments: Vec::new(),
         children: Vec::new(),
     }
 }
@@ -280,6 +281,7 @@ fn layout_button_with_children(
         margin_collapsed_top: 0.0,
         margin_collapsed_bottom: 0.0,
         inline_runs: inner.inline_runs,
+        inline_fragments: inner.inline_fragments,
         children: inner.children,
     }
 }
