@@ -6,6 +6,7 @@ use crate::css::{ComputedStyle, Position, StyleMap};
 use crate::fonts::FontId;
 use crate::text_shaping::TextDirection;
 
+use super::cache::FragmentCache;
 use super::fc::{
     AvailableSize, ConstraintSpace, FloatRect, FloatSide, FloatSpace, Fragment, PlacedChild,
     SizingMode,
@@ -71,10 +72,31 @@ pub fn layout_box_tree(
     styles: &StyleMap,
     space: ConstraintSpace,
 ) -> Option<PlacedChild> {
+    layout_box_tree_impl(tree, styles, space, None)
+}
+
+/// Lay out the entire [`BoxTree`] reusing clean entries from `cache`.
+#[must_use]
+pub fn layout_box_tree_cached(
+    tree: &BoxTree,
+    styles: &StyleMap,
+    space: ConstraintSpace,
+    cache: &mut FragmentCache,
+) -> Option<PlacedChild> {
+    cache.ensure_capacity(tree.len());
+    layout_box_tree_impl(tree, styles, space, Some(cache))
+}
+
+fn layout_box_tree_impl(
+    tree: &BoxTree,
+    styles: &StyleMap,
+    space: ConstraintSpace,
+    cache: Option<&mut FragmentCache>,
+) -> Option<PlacedChild> {
     let root_id = tree.root()?;
     let mut floats = FloatSpace::new();
     let mut deferred_oof = Vec::new();
-    let mut fragment = layout_block_box_inner(
+    let mut fragment = layout_block_box_inner_cached(
         tree,
         root_id,
         styles,
@@ -83,6 +105,7 @@ pub fn layout_box_tree(
         FontContext::default(),
         None,
         &mut deferred_oof,
+        cache,
     );
     let vp_w = space.viewport.width;
     let vp_h = space.viewport.height;
@@ -125,7 +148,7 @@ pub fn layout_block_box(
     fonts: FontContext<'_>,
 ) -> Fragment {
     let mut ignored_oof = Vec::new();
-    layout_block_box_inner(
+    layout_block_box_inner_cached(
         tree,
         box_id,
         styles,
@@ -134,6 +157,33 @@ pub fn layout_block_box(
         fonts,
         None,
         &mut ignored_oof,
+        None,
+    )
+}
+
+/// Lay out a single box reusing clean entries from `cache`.
+#[must_use]
+pub fn layout_block_box_cached(
+    tree: &BoxTree,
+    box_id: BoxId,
+    styles: &StyleMap,
+    space: ConstraintSpace,
+    parent_floats: &mut FloatSpace,
+    fonts: FontContext<'_>,
+    cache: &mut FragmentCache,
+) -> Fragment {
+    cache.ensure_capacity(tree.len());
+    let mut ignored_oof = Vec::new();
+    layout_block_box_inner_cached(
+        tree,
+        box_id,
+        styles,
+        space,
+        parent_floats,
+        fonts,
+        None,
+        &mut ignored_oof,
+        Some(cache),
     )
 }
 
@@ -149,7 +199,7 @@ pub(super) fn layout_block_box_with_known_size(
     known_size: Option<(Option<f32>, Option<f32>)>,
 ) -> Fragment {
     let mut ignored_oof = Vec::new();
-    layout_block_box_inner(
+    layout_block_box_inner_cached(
         tree,
         box_id,
         styles,
@@ -158,13 +208,14 @@ pub(super) fn layout_block_box_with_known_size(
         fonts,
         known_size,
         &mut ignored_oof,
+        None,
     )
 }
 
-/// Internal recursive box layout propagating deferred out-of-flow entries.
+/// Internal recursive box layout with optional incremental [`FragmentCache`].
 #[allow(clippy::too_many_arguments)]
 #[must_use]
-pub(super) fn layout_block_box_inner(
+fn layout_block_box_inner_cached(
     tree: &BoxTree,
     box_id: BoxId,
     styles: &StyleMap,
@@ -173,16 +224,31 @@ pub(super) fn layout_block_box_inner(
     fonts: FontContext<'_>,
     known_size: Option<(Option<f32>, Option<f32>)>,
     parent_oof: &mut Vec<OutOfFlowEntry>,
+    mut cache: Option<&mut FragmentCache>,
 ) -> Fragment {
     let Some(node) = tree.get(box_id) else {
         return Fragment::default();
     };
+    if let Some(fc) = cache.as_deref_mut()
+        && let Some(cached) = fc.get_if_clean(box_id, space, known_size, !parent_floats.is_empty())
+    {
+        return (*cached).clone();
+    }
+    if let Some(fc) = cache.as_deref_mut() {
+        fc.record_relayout();
+    }
     let default_style = ComputedStyle::default();
     let style = box_style(node.dom_slot, styles, &default_style);
     let edges = resolve_edges(style, space);
 
+    let oof_before = parent_oof.len();
     if node.formatting_context == FormattingContext::Replaced || node.kind == BoxKind::Replaced {
-        return layout_replaced_box(tree, box_id, style, edges, styles, space, fonts, known_size);
+        let frag =
+            layout_replaced_box(tree, box_id, style, edges, styles, space, fonts, known_size);
+        if let Some(fc) = cache {
+            let _ = fc.store(box_id, space, known_size, frag.clone());
+        }
+        return frag;
     }
 
     let (raw_content_w, is_auto_w) = if let Some((Some(kw), _)) = known_size {
@@ -235,12 +301,19 @@ pub(super) fn layout_block_box_inner(
             parent_floats,
             fonts,
             &mut local_oof,
+            cache.as_deref_mut(),
         ),
     };
 
     flush_deferred_oof(
         tree, &mut frag, local_oof, style, edges, styles, space, fonts, parent_oof,
     );
+    if parent_oof.len() == oof_before
+        && parent_floats.is_empty()
+        && let Some(fc) = cache
+    {
+        let _ = fc.store(box_id, space, known_size, frag.clone());
+    }
     frag
 }
 
@@ -260,6 +333,7 @@ fn layout_bfc_or_inline_fragment(
     parent_floats: &mut FloatSpace,
     fonts: FontContext<'_>,
     local_oof: &mut Vec<OutOfFlowEntry>,
+    cache: Option<&mut FragmentCache>,
 ) -> Fragment {
     let mut local_floats = FloatSpace::new();
     let floats = if is_bfc {
@@ -276,7 +350,7 @@ fn layout_bfc_or_inline_fragment(
         } else {
             layout_block_children(
                 tree, box_id, style, edges, is_bfc, content_w, explicit_h, styles, space, floats,
-                fonts, local_oof,
+                fonts, local_oof, cache,
             )
         };
     let mut final_content_h = explicit_h.unwrap_or(content_h);
@@ -356,6 +430,7 @@ fn layout_block_children(
     floats: &mut FloatSpace,
     fonts: FontContext<'_>,
     deferred_oof: &mut Vec<OutOfFlowEntry>,
+    mut cache: Option<&mut FragmentCache>,
 ) -> (
     f32,
     Vec<PlacedChild>,
@@ -408,7 +483,7 @@ fn layout_block_children(
             continue;
         }
         let mut child_oof = Vec::new();
-        let frag = layout_block_box_inner(
+        let frag = layout_block_box_inner_cached(
             tree,
             cid,
             styles,
@@ -417,6 +492,7 @@ fn layout_block_children(
             fonts,
             None,
             &mut child_oof,
+            cache.as_deref_mut(),
         );
         let (y_pos, next_flow, next_pending, top_collapse) = advance_block_y(
             &mut pending_margin,

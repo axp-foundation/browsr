@@ -25,10 +25,12 @@ mod text_wrap_shaped;
 mod tree;
 
 pub use box_tree::{
-    AvailableSize, BoxId, BoxKind, BoxTree, ConstraintSpace, FloatRect, FloatSide, FloatSpace,
-    FontContext, FormattingContext, Fragment, LayoutBoxNode, PlacedChild, PseudoKind,
-    PseudoStyleMap, SizingMode, build_box_tree, build_box_tree_with_pseudos,
-    fragment_to_layout_tree, layout_block_box, layout_box_tree, layout_inline_box,
+    AvailableSize, BoxId, BoxKind, BoxTree, CachedBoxTree, CachedFragment, ConstraintSpace,
+    FloatRect, FloatSide, FloatSpace, FontContext, FormattingContext, Fragment, FragmentCache,
+    LayoutBoxNode, PlacedChild, PseudoKind, PseudoStyleMap, SizingMode, StyleDamage,
+    build_box_tree, build_box_tree_with_pseudos, compute_style_damage, fragment_to_layout_tree,
+    is_relayout_boundary, layout_block_box, layout_block_box_cached, layout_box_tree,
+    layout_box_tree_cached, layout_inline_box, mark_box_dirty,
 };
 pub use geometry::{ClientMetrics, OffsetMetrics, ScrollMetrics};
 pub use taffy_bridge::{

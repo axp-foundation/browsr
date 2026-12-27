@@ -3,6 +3,10 @@
 mod block_fc;
 mod build;
 mod build_meta;
+mod cache;
+#[cfg(test)]
+mod cache_tests;
+mod damage;
 mod fc;
 mod flex_grid_fc;
 #[cfg(test)]
@@ -20,8 +24,14 @@ mod table_widths;
 mod tests;
 mod tree;
 
-pub use block_fc::{FontContext, layout_block_box, layout_box_tree};
+pub use block_fc::{
+    FontContext, layout_block_box, layout_block_box_cached, layout_box_tree, layout_box_tree_cached,
+};
 pub use build::{PseudoStyleMap, build_box_tree, build_box_tree_with_pseudos};
+pub use cache::{
+    CachedBoxTree, CachedFragment, FragmentCache, is_relayout_boundary, mark_box_dirty,
+};
+pub use damage::{StyleDamage, compute_style_damage};
 pub use fc::{
     AvailableSize, ConstraintSpace, FloatRect, FloatSide, FloatSpace, Fragment, PlacedChild,
     SizingMode, fragment_to_layout_tree,
