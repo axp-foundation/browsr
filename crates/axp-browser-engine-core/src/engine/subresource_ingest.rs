@@ -8,9 +8,9 @@ use crate::subresource::CompletedSubresource;
 
 use super::bench::is_tracked_script_url;
 use super::frame_state::{
-    SubresourceKind, append_external_stylesheet, apply_script_to_frame_with_current,
-    classify_subresource, diff_local_storage, normalized_origin, parse_fetch_subresource_meta,
-    replay_document_scripts, target_frame_id, wrap_stylesheet_media_query,
+    SubresourceKind, apply_script_to_frame_with_current, classify_subresource, diff_local_storage,
+    normalized_origin, parse_fetch_subresource_meta, replay_document_scripts, target_frame_id,
+    wrap_stylesheet_media_query,
 };
 pub(super) use super::iframe_ingest::collect_iframe_missing_scripts;
 use super::iframe_ingest::{mark_iframe_script_completed, register_ingested_script_source};
@@ -328,7 +328,12 @@ impl CoreRenderer {
                 wrap_stylesheet_media_query(&frame.dom, &frame.url, raw_url, css)
             });
             let effective_css = wrapped_css.as_deref().unwrap_or(css);
-            append_external_stylesheet(&mut frame.dom, effective_css);
+            super::subresource_ingest_helpers::insert_external_stylesheet_in_order(
+                &mut frame.dom,
+                &frame.url,
+                url_opt.as_deref(),
+                effective_css,
+            );
             super::subresource_ingest_helpers::register_font_faces_from_css(
                 frame,
                 effective_css,
@@ -2412,5 +2417,44 @@ document.fonts.ready.then(function() {
                 .lifecycle_dispatched,
             "lifecycle must dispatch once Ahem.ttf finishes loading"
         );
+    }
+
+    #[test]
+    fn external_link_stylesheet_keeps_document_order_before_style_tag() {
+        let html = concat!(
+            "<!doctype html><html><head>",
+            "<link rel=\"stylesheet\" href=\"./support/table-tentative.css\">",
+            "<style>main td { padding: 20px; }</style>",
+            "</head><body><main><table><tr><td id=\"c\">x</td></tr></table></main></body></html>",
+        );
+        let mut renderer = CoreRenderer::new();
+        let nav = renderer
+            .open_url(
+                1,
+                "https://app.example.test/t/page.html",
+                Some(html),
+                Vec::new(),
+            )
+            .expect("open html");
+        let frame_id = match nav {
+            RendererToHost::Navigated { frame_id, .. } => frame_id,
+            other => panic!("expected Navigated, got {other:?}"),
+        };
+        let _ = renderer.ingest_completed_subresource(make_completed(
+            1,
+            frame_id,
+            "stylesheet",
+            "https://app.example.test/t/support/table-tentative.css",
+            "text/css",
+            "main td { padding: 0; }",
+        ));
+        let frame = renderer.frames.get(&frame_id).expect("frame");
+        let styles = crate::css::compute_styles(&frame.dom);
+        let td_slot = (0..frame.dom.len() as u32)
+            .find(|&idx| frame.dom.get(idx).and_then(|s| s.attr("id")) == Some("c"))
+            .expect("td slot");
+        let td_style = styles.get(&td_slot).expect("td style");
+        assert_eq!(td_style.padding.top, 20.0);
+        assert_eq!(td_style.padding.left, 20.0);
     }
 }
