@@ -161,10 +161,10 @@ fn attach_layout_and_relation_accessors(vm: &mut Vm, proto: Handle) -> EcmaResul
 fn attach_extra_element_methods(vm: &mut Vm, proto: Handle) -> EcmaResult<()> {
     define_stateless_method(vm, proto, "focus", el_noop)?;
     define_stateless_method(vm, proto, "blur", el_noop)?;
-    define_stateless_method(vm, proto, "scrollIntoView", el_scroll_into_view)?;
-    define_stateless_method(vm, proto, "scrollTo", el_noop)?;
-    define_stateless_method(vm, proto, "scrollBy", el_noop)?;
-    define_stateless_method(vm, proto, "scroll", el_noop)?;
+    define_stateless_method(vm, proto, "scrollIntoView", super::scroll::el_scroll_into_view)?;
+    define_stateless_method(vm, proto, "scrollTo", super::scroll::el_scroll_to)?;
+    define_stateless_method(vm, proto, "scrollBy", super::scroll::el_scroll_by)?;
+    define_stateless_method(vm, proto, "scroll", super::scroll::el_scroll_to)?;
     define_method(
         vm,
         proto,
@@ -273,25 +273,6 @@ fn attach_positional_html_methods(vm: &mut Vm, proto: Handle) -> EcmaResult<()> 
         define_stateless_method(vm, proto, name, f)?;
     }
     Ok(())
-}
-
-fn el_scroll_into_view(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
-    let handle = require_live_handle(vm, this)?;
-    let bounds =
-        crate::js::doc_layout_cache::compute_doc_layout(vm, handle.doc_id, |_dom, tree| {
-            tree.get(handle.slot).map(|b| b.bounds)
-        })?;
-    if let Some(rect) = bounds {
-        let clamped = (
-            rect.x.clamp(0.0, 1_000_000.0),
-            rect.y.clamp(0.0, 1_000_000.0),
-        );
-        with_bridge(vm, |state| {
-            state.scroll_to = Some(clamped);
-        })?;
-        super::window::sync_scroll_globals(vm, clamped.0, clamped.1);
-    }
-    Ok(js_undef())
 }
 
 fn element_get_class_name(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {

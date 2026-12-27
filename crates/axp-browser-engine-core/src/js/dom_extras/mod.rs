@@ -18,9 +18,11 @@ mod node_ops;
 mod node_position;
 mod node_std;
 mod outer_html;
+mod scroll;
 mod std_members;
 mod style;
 mod traversal;
+mod typed_om;
 mod window;
 
 pub(crate) use child_nodes::el_get_child_nodes;
@@ -51,6 +53,7 @@ pub(crate) use node_std::{
 pub(crate) use std_members::{form_associated_value, install_std_members_apis};
 pub(crate) use style::{camel_to_kebab, evict_doc_style_proxies, set_style_prop};
 pub(crate) use traversal::{el_query_selector, el_query_selector_all, el_replace_child};
+pub(crate) use typed_om::element_computed_style_map;
 pub(crate) use window::{
     document_close, document_create_element_ns, document_element_from_point,
     document_get_document_element, document_get_title, document_open, document_set_title,
