@@ -9,8 +9,8 @@ use crate::css::{
 use crate::dom::{NodeKind, NodeSlot, SlabDom};
 
 use super::table_sizing::{
-    build_cell_placements, build_row_placements, cell_borders, clean_pos, compute_row_heights,
-    layout_captions, prefix_positions, resolve_columns, resolve_length_px,
+    build_cell_placements, build_row_placements, caption_min_width, cell_borders, clean_pos,
+    compute_row_heights, layout_captions, prefix_positions, resolve_columns, resolve_length_px,
 };
 use super::tree::Rect;
 
@@ -123,6 +123,7 @@ pub(super) struct RawCell {
     rowspan_attr: usize,
     pub(super) style_width: Length,
     pub(super) style_height: Length,
+    pub(super) border_box_sizing: bool,
     pub(super) padding: [f32; 4],
     borders: BorderSides,
     pub(super) is_empty: bool,
@@ -150,9 +151,18 @@ pub(super) struct PlacedRow {
     pub(super) section: TableSection,
     pub(super) style_height: Length,
 }
+pub(super) struct RawCaption {
+    pub(super) slot_index: u32,
+    pub(super) side: CaptionSide,
+    pub(super) width: Length,
+    pub(super) height: Length,
+    pub(super) margins: [f32; 4],
+    pub(super) margin_left_auto: bool,
+    pub(super) margin_right_auto: bool,
+}
 #[derive(Default)]
 struct TableParts {
-    captions: Vec<(u32, CaptionSide)>,
+    captions: Vec<RawCaption>,
     col_widths: Vec<Length>,
     groups: Vec<RawRowGroup>,
 }
@@ -217,7 +227,32 @@ pub fn compute_table_layout(
         measure_node,
     );
 
-    let grid_w = col_widths.iter().copied().sum::<f32>() + geom.gaps_x;
+    let raw_grid_w = col_widths.iter().copied().sum::<f32>() + geom.gaps_x;
+    let cap_min_w = parts
+        .captions
+        .iter()
+        .map(|cap| caption_min_width(cap, measure_node))
+        .fold(0.0_f32, f32::max);
+    let grid_w = if explicit_w.is_some() {
+        raw_grid_w
+    } else {
+        raw_grid_w.max(cap_min_w)
+    };
+    let mut col_widths = col_widths;
+    if grid_w > raw_grid_w && !col_widths.is_empty() {
+        let extra = grid_w - raw_grid_w;
+        let sum: f32 = col_widths.iter().copied().sum();
+        if sum > 0.0 {
+            for w in &mut col_widths {
+                *w += extra * (*w / sum);
+            }
+        } else {
+            let each = extra / col_widths.len() as f32;
+            for w in &mut col_widths {
+                *w += each;
+            }
+        }
+    }
     let grid_h = row_heights.iter().copied().sum::<f32>() + geom.gaps_y;
     let (captions, grid_y, total_height) =
         layout_captions(&parts.captions, grid_w, grid_h, measure_node);
@@ -290,9 +325,19 @@ fn build_geometry(
     let (gaps_x, gaps_y) = if collapse {
         (outer[1] + outer[3], outer[0] + outer[2])
     } else {
+        let sx = if cc == 0 {
+            0.0
+        } else {
+            (cc as f32 + 1.0) * h_space
+        };
+        let sy = if rc == 0 {
+            0.0
+        } else {
+            (rc as f32 + 1.0) * v_space
+        };
         (
-            (cc as f32 + 1.0) * h_space + outer[1] + outer[3] + pad[1] + pad[3],
-            (rc as f32 + 1.0) * v_space + outer[0] + outer[2] + pad[0] + pad[2],
+            sx + outer[1] + outer[3] + pad[1] + pad[3],
+            sy + outer[0] + outer[2] + pad[0] + pad[2],
         )
     };
     GridGeometry {
@@ -325,7 +370,29 @@ fn collect_table_parts(
         let tag = ch.tag().unwrap_or("");
         if tag.eq_ignore_ascii_case("caption") {
             flush_anon(&mut anon_cells, &mut anon_rows, &mut bodies);
-            parts.captions.push((cid, side));
+            let cst = styles.get(&cid);
+            let cap_side = cst.map_or(side, |s| s.table_props.caption_side);
+            let (margins, ml_auto, mr_auto) = cst.map_or(([0.0; 4], false, false), |s| {
+                (
+                    [
+                        clean_pos(s.margin.top),
+                        clean_pos(s.margin.right),
+                        clean_pos(s.margin.bottom),
+                        clean_pos(s.margin.left),
+                    ],
+                    s.margin_auto.left,
+                    s.margin_auto.right,
+                )
+            });
+            parts.captions.push(RawCaption {
+                slot_index: cid,
+                side: cap_side,
+                width: cst.map_or(Length::Auto, |s| s.width),
+                height: cst.map_or(Length::Auto, |s| s.height),
+                margins,
+                margin_left_auto: ml_auto,
+                margin_right_auto: mr_auto,
+            });
         } else if tag.eq_ignore_ascii_case("colgroup") {
             collect_colgroup(dom, styles, ch, &mut parts.col_widths);
         } else if tag.eq_ignore_ascii_case("col") {
@@ -468,6 +535,7 @@ fn make_cell(dom: &SlabDom, styles: &StyleMap, slot: u32, node: &NodeSlot, anon:
         rowspan_attr,
         style_width: st.map_or(Length::Auto, |s| s.width),
         style_height: st.map_or(Length::Auto, |s| s.height),
+        border_box_sizing: st.is_some_and(|s| s.border_box_sizing),
         padding,
         borders: if anon {
             BorderSides::default()
@@ -668,13 +736,27 @@ fn is_hidden(slot: &NodeSlot, styles: &StyleMap) -> bool {
         .get(&slot.slot_index)
         .is_some_and(|s| s.display == Display::None)
 }
+fn is_replaced_element(slot: &NodeSlot) -> bool {
+    slot.tag().is_some_and(|t| {
+        t.eq_ignore_ascii_case("input")
+            || t.eq_ignore_ascii_case("img")
+            || t.eq_ignore_ascii_case("textarea")
+            || t.eq_ignore_ascii_case("select")
+            || t.eq_ignore_ascii_case("video")
+            || t.eq_ignore_ascii_case("canvas")
+            || t.eq_ignore_ascii_case("iframe")
+            || t.eq_ignore_ascii_case("object")
+            || t.eq_ignore_ascii_case("embed")
+    })
+}
 fn is_row_node(slot: &NodeSlot, d: Option<Display>) -> bool {
-    slot.tag().is_some_and(|t| t.eq_ignore_ascii_case("tr")) || d == Some(Display::TableRow)
+    slot.tag().is_some_and(|t| t.eq_ignore_ascii_case("tr"))
+        || (!is_replaced_element(slot) && d == Some(Display::TableRow))
 }
 fn is_cell_node(slot: &NodeSlot, d: Option<Display>) -> bool {
     slot.tag()
         .is_some_and(|t| t.eq_ignore_ascii_case("td") || t.eq_ignore_ascii_case("th"))
-        || d == Some(Display::TableCell)
+        || (!is_replaced_element(slot) && d == Some(Display::TableCell))
 }
 fn is_ignorable_text(slot: &NodeSlot) -> bool {
     match &slot.kind {
@@ -948,5 +1030,172 @@ mod tests {
         );
         assert_eq!((res.row_count, res.col_count, res.cells.len()), (1, 2, 2));
         assert!(res.rows[0].slot_index.is_none());
+    }
+
+    #[test]
+    fn td_box_sizing_and_caption_margins_and_side() {
+        let dom = parse_html_chunked(
+            "<table><caption id=\"c1\">top</caption><caption id=\"c2\">bot</caption><tr><td id=\"a\">A</td><td id=\"b\">B</td></tr></table>",
+        );
+        let table = find_first_tag(&dom, "table").unwrap();
+        let c1 = collect_tags(&dom, "caption")[0];
+        let c2 = collect_tags(&dom, "caption")[1];
+        let td_a = collect_tags(&dom, "td")[0];
+        let td_b = collect_tags(&dom, "td")[1];
+        let mut styles = StyleMap::new();
+        styles.insert(
+            table,
+            ComputedStyle {
+                width: Length::Px(200.0),
+                ..ComputedStyle::default()
+            },
+        );
+        let mut c1_style = ComputedStyle {
+            width: Length::Percent(50.0),
+            margin: crate::css::BoxEdges {
+                top: 20.0,
+                right: 0.0,
+                bottom: 20.0,
+                left: 0.0,
+            },
+            ..ComputedStyle::default()
+        };
+        c1_style.margin_auto.left = true;
+        c1_style.margin_auto.right = true;
+        styles.insert(c1, c1_style);
+        let mut c2_style = ComputedStyle::default();
+        c2_style.table_props.caption_side = CaptionSide::Bottom;
+        styles.insert(c2, c2_style);
+        let pad = crate::css::BoxEdges {
+            top: 20.0,
+            right: 20.0,
+            bottom: 20.0,
+            left: 20.0,
+        };
+        styles.insert(
+            td_a,
+            ComputedStyle {
+                width: Length::Px(100.0),
+                height: Length::Px(100.0),
+                border_box_sizing: true,
+                padding: pad,
+                ..ComputedStyle::default()
+            },
+        );
+        styles.insert(
+            td_b,
+            ComputedStyle {
+                width: Length::Px(100.0),
+                border_box_sizing: false,
+                padding: pad,
+                ..ComputedStyle::default()
+            },
+        );
+        let res = compute_table_layout(
+            &dom,
+            &styles,
+            table,
+            500.0,
+            TableStyleProps::default(),
+            &|_, _| TableIntrinsicSize {
+                min_width: 20.0,
+                max_width: 20.0,
+                height: 30.0,
+            },
+        );
+        assert_eq!(res.captions.len(), 2);
+        assert!(approx(res.captions[0].rect.width, 100.0));
+        assert!(approx(res.captions[0].rect.x, 50.0));
+        assert!(approx(res.captions[0].rect.y, 20.0));
+        assert_eq!(res.captions[1].side, CaptionSide::Bottom);
+        assert!(approx(res.grid_rect.y, 70.0));
+        assert!(approx(res.row_heights[0], 100.0));
+    }
+
+    #[test]
+    fn auto_layout_percent_cell_and_empty_table_border() {
+        let dom = parse_html_chunked("<table><tr><td>50%</td><td>Auto</td></tr></table>");
+        let table = find_first_tag(&dom, "table").unwrap();
+        let td_a = collect_tags(&dom, "td")[0];
+        let td_b = collect_tags(&dom, "td")[1];
+        let mut styles = StyleMap::new();
+        let pad = crate::css::BoxEdges {
+            top: 20.0,
+            right: 20.0,
+            bottom: 20.0,
+            left: 20.0,
+        };
+        styles.insert(
+            td_a,
+            ComputedStyle {
+                width: Length::Percent(50.0),
+                padding: pad,
+                ..ComputedStyle::default()
+            },
+        );
+        styles.insert(
+            td_b,
+            ComputedStyle {
+                padding: pad,
+                ..ComputedStyle::default()
+            },
+        );
+        let props = TableStyleProps {
+            border_spacing: crate::css::BorderSpacing {
+                horizontal: 10.0,
+                vertical: 10.0,
+            },
+            ..TableStyleProps::default()
+        };
+        let res = compute_table_layout(&dom, &styles, table, 1200.0, props, &|s, _| {
+            if s == td_a {
+                TableIntrinsicSize {
+                    min_width: 100.0,
+                    max_width: 100.0,
+                    height: 20.0,
+                }
+            } else {
+                TableIntrinsicSize {
+                    min_width: 20.0,
+                    max_width: 20.0,
+                    height: 20.0,
+                }
+            }
+        });
+        assert!(approx(res.total_width, 310.0));
+        assert!(approx(res.cells[0].rect.width, 140.0));
+        assert!(approx(res.cells[1].rect.width, 140.0));
+
+        // Empty table with 50px border and 10px border-spacing should be 100px wide (not 110px).
+        let empty_dom = parse_html_chunked("<table><caption>c</caption></table>");
+        let et = find_first_tag(&empty_dom, "table").unwrap();
+        let mut estyles = StyleMap::new();
+        estyles.insert(
+            et,
+            ComputedStyle {
+                border_width: 50.0,
+                ..ComputedStyle::default()
+            },
+        );
+        let eres = compute_table_layout(&empty_dom, &estyles, et, 800.0, props, &|_, _| {
+            TableIntrinsicSize {
+                min_width: 50.0,
+                max_width: 50.0,
+                height: 20.0,
+            }
+        });
+        assert!(approx(eres.total_width, 100.0));
+    }
+
+    #[test]
+    fn replaced_elements_are_not_table_rows_or_cells() {
+        let dom = parse_html_chunked("<table><input><img></table>");
+        let inp = collect_tags(&dom, "input")[0];
+        let img = collect_tags(&dom, "img")[0];
+        assert!(!is_row_node(dom.get(inp).unwrap(), Some(Display::TableRow)));
+        assert!(!is_cell_node(
+            dom.get(img).unwrap(),
+            Some(Display::TableCell)
+        ));
     }
 }

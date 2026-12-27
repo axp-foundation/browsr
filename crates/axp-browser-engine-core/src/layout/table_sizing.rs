@@ -8,7 +8,7 @@ use crate::css::{
 };
 
 use super::table_layout::{
-    GridGeometry, PlacedCell, PlacedRow, TableCaptionPlacement, TableCellPlacement,
+    GridGeometry, PlacedCell, PlacedRow, RawCaption, TableCaptionPlacement, TableCellPlacement,
     TableIntrinsicSize, TableRowPlacement, TableSection,
 };
 use super::tree::Rect;
@@ -27,7 +27,7 @@ pub(super) fn resolve_columns(
     if cc == 0 {
         return Vec::new();
     }
-    if mode == TableLayoutMode::Fixed {
+    if mode == TableLayoutMode::Fixed && explicit_w {
         compute_fixed_cols(cc, avail_w, explicit_w, hints, cells, geom.h_space)
     } else {
         compute_auto_cols(cc, avail_w, explicit_w, hints, cells, geom.h_space, measure)
@@ -51,8 +51,12 @@ fn compute_fixed_cols(
             continue;
         };
         let span = cell.raw.colspan.max(1);
-        let share = (w + cell_insets_x(cell) - span.saturating_sub(1) as f32 * h_space).max(0.0)
-            / span as f32;
+        let inset = if cell.raw.border_box_sizing {
+            0.0
+        } else {
+            cell_insets_x(cell)
+        };
+        let share = (w + inset - span.saturating_sub(1) as f32 * h_space).max(0.0) / span as f32;
         for slot in fixed
             .iter_mut()
             .take((cell.col + span).min(cc))
@@ -123,9 +127,46 @@ fn compute_auto_cols(
             distribute_deficit(&mut max_w[cell.col..end], hi - cur_hi);
         }
     }
-    for (c, &p_opt) in pct.iter().enumerate() {
-        if let Some(p) = p_opt {
-            max_w[c] = max_w[c].max((avail_w * p / 100.0).max(min_w[c]));
+    if explicit_w {
+        for (c, &p_opt) in pct.iter().enumerate() {
+            if let Some(p) = p_opt {
+                max_w[c] = max_w[c].max((avail_w * p / 100.0).max(min_w[c]));
+            }
+        }
+        return resolve_auto_widths_with_pct(&min_w, &max_w, &pct, avail_w);
+    }
+    let total_pct: f32 = pct.iter().flatten().copied().sum();
+    if total_pct > 0.0 && total_pct <= 100.0 {
+        let mut req_total = 0.0_f32;
+        for (c, &p_opt) in pct.iter().enumerate() {
+            if let Some(p) = p_opt {
+                req_total = req_total.max(max_w[c] / (p / 100.0));
+            }
+        }
+        if req_total > 0.0 && req_total <= avail_w {
+            let mut out = max_w.clone();
+            let pct_used: f32 = pct
+                .iter()
+                .enumerate()
+                .filter_map(|(c, p)| p.map(|pv| (req_total * pv / 100.0).max(min_w[c])))
+                .sum();
+            let rem_non_pct = (req_total - pct_used).max(0.0);
+            let non_pct_sum: f32 = pct
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| p.is_none())
+                .map(|(c, _)| max_w[c])
+                .sum();
+            for (c, &p_opt) in pct.iter().enumerate() {
+                if let Some(pv) = p_opt {
+                    out[c] = (req_total * pv / 100.0).max(min_w[c]);
+                } else if non_pct_sum > 0.0 {
+                    out[c] = max_w[c].max(rem_non_pct * (max_w[c] / non_pct_sum));
+                } else {
+                    out[c] = max_w[c].max(rem_non_pct);
+                }
+            }
+            return out;
         }
     }
     resolve_auto_widths(&min_w, &max_w, avail_w, explicit_w)
@@ -145,10 +186,52 @@ fn measure_cell_widths(
         clean_pos(m.max_width).max(clean_pos(m.min_width)) + inset_x,
     );
     if let Length::Px(px) = cell.raw.style_width {
-        let fixed = clean_pos(px) + inset_x;
+        let fixed = if cell.raw.border_box_sizing {
+            clean_pos(px)
+        } else {
+            clean_pos(px) + inset_x
+        };
         (lo, hi) = (lo.max(fixed), hi.max(fixed));
     }
     (lo, hi)
+}
+
+fn resolve_auto_widths_with_pct(
+    min_w: &[f32],
+    max_w: &[f32],
+    pct: &[Option<f32>],
+    avail_w: f32,
+) -> Vec<f32> {
+    let total_max: f32 = max_w.iter().copied().sum();
+    if total_max <= avail_w {
+        let mut out = max_w.to_vec();
+        let extra = avail_w - total_max;
+        if extra > 0.0 {
+            let non_pct_idx: Vec<usize> = pct
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| p.is_none())
+                .map(|(i, _)| i)
+                .collect();
+            if non_pct_idx.is_empty() {
+                distribute_proportional(&mut out, extra);
+            } else {
+                let sum: f32 = non_pct_idx.iter().map(|&i| out[i]).sum();
+                if sum > 0.0 {
+                    for &i in &non_pct_idx {
+                        out[i] += extra * (out[i] / sum);
+                    }
+                } else {
+                    let each = extra / non_pct_idx.len() as f32;
+                    for &i in &non_pct_idx {
+                        out[i] += each;
+                    }
+                }
+            }
+        }
+        return out;
+    }
+    resolve_auto_widths(min_w, max_w, avail_w, true)
 }
 
 fn resolve_auto_widths(min_w: &[f32], max_w: &[f32], avail_w: f32, explicit_w: bool) -> Vec<f32> {
@@ -227,48 +310,78 @@ fn measure_cell_height(
         .map_or_else(TableIntrinsicSize::default, |s| measure(s, Some(cw)));
     let base = clean_pos(m.height) + cell_insets_y(c);
     if let Length::Px(px) = c.raw.style_height {
-        base.max(clean_pos(px) + cell_insets_y(c))
+        let target = if c.raw.border_box_sizing {
+            clean_pos(px)
+        } else {
+            clean_pos(px) + cell_insets_y(c)
+        };
+        base.max(target)
     } else {
         base
     }
 }
 
+pub(super) fn caption_min_width(
+    cap: &RawCaption,
+    m: &dyn Fn(u32, Option<f32>) -> TableIntrinsicSize,
+) -> f32 {
+    let horiz = cap.margins[1] + cap.margins[3];
+    match cap.width {
+        Length::Px(px) if px.is_finite() => clean_pos(px) + horiz,
+        Length::Percent(_) => 0.0,
+        _ => clean_pos(m(cap.slot_index, None).min_width) + horiz,
+    }
+}
+
 pub(super) fn layout_captions(
-    raw: &[(u32, CaptionSide)],
+    raw: &[RawCaption],
     gw: f32,
     gh: f32,
     m: &dyn Fn(u32, Option<f32>) -> TableIntrinsicSize,
 ) -> (Vec<TableCaptionPlacement>, f32, f32) {
     let (mut out, mut y) = (Vec::with_capacity(raw.len()), 0.0_f32);
-    for &(slot, side) in raw.iter().filter(|(_, s)| *s == CaptionSide::Top) {
-        let h = clean_pos(m(slot, Some(gw)).height);
-        out.push(TableCaptionPlacement {
-            slot_index: slot,
-            side,
+    let place_one = |cap: &RawCaption, cur_y: &mut f32| -> TableCaptionPlacement {
+        let (mt, mr, mb, ml) = (
+            cap.margins[0],
+            cap.margins[1],
+            cap.margins[2],
+            cap.margins[3],
+        );
+        let cap_w = match cap.width {
+            Length::Px(px) if px.is_finite() => clean_pos(px),
+            Length::Percent(p) if p.is_finite() && gw > 0.0 => (gw * p / 100.0).max(0.0),
+            _ => (gw - ml - mr).max(0.0),
+        };
+        let x = if cap.margin_left_auto && cap.margin_right_auto {
+            ((gw - cap_w) * 0.5).max(0.0)
+        } else {
+            ml
+        };
+        let measured_h = clean_pos(m(cap.slot_index, Some(cap_w)).height);
+        let cap_h = match cap.height {
+            Length::Px(px) if px.is_finite() => measured_h.max(clean_pos(px)),
+            _ => measured_h,
+        };
+        let y_pos = *cur_y + mt;
+        *cur_y = y_pos + cap_h + mb;
+        TableCaptionPlacement {
+            slot_index: cap.slot_index,
+            side: cap.side,
             rect: Rect {
-                x: 0.0,
-                y,
-                width: gw,
-                height: h,
+                x,
+                y: y_pos,
+                width: cap_w,
+                height: cap_h,
             },
-        });
-        y += h;
+        }
+    };
+    for cap in raw.iter().filter(|c| c.side == CaptionSide::Top) {
+        out.push(place_one(cap, &mut y));
     }
     let grid_y = y;
     y += gh;
-    for &(slot, side) in raw.iter().filter(|(_, s)| *s == CaptionSide::Bottom) {
-        let h = clean_pos(m(slot, Some(gw)).height);
-        out.push(TableCaptionPlacement {
-            slot_index: slot,
-            side,
-            rect: Rect {
-                x: 0.0,
-                y,
-                width: gw,
-                height: h,
-            },
-        });
-        y += h;
+    for cap in raw.iter().filter(|c| c.side == CaptionSide::Bottom) {
+        out.push(place_one(cap, &mut y));
     }
     (out, grid_y, y)
 }
