@@ -423,26 +423,6 @@ pub(super) fn copy_computed_color_key(
     }
 }
 
-pub(super) fn try_interp_bg_image_url(from_val: &str, to_val: &str, p: f32) -> Option<String> {
-    let is_url = |v: &str| {
-        let t = v.trim();
-        t.len() > 5
-            && t.get(..4).is_some_and(|s| s.eq_ignore_ascii_case("url("))
-            && t.ends_with(')')
-    };
-    if !is_url(from_val) || !is_url(to_val) {
-        return None;
-    }
-    if p <= 0.0 {
-        return Some(from_val.to_owned());
-    }
-    if p >= 1.0 {
-        return Some(to_val.to_owned());
-    }
-    let pct = (p * 100.0).clamp(0.0, 100.0);
-    Some(format!("cross-fade({pct:.2}% {to_val}, {from_val})"))
-}
-
 pub(super) fn is_inherited_color_property(property: &str) -> bool {
     matches!(
         property,
