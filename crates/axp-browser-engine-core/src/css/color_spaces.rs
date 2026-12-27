@@ -161,7 +161,10 @@ pub fn parse_extended_color_fn(value: &str, ctx: ColorParseContext) -> Option<Co
 
 fn parse_any(value: &str, ctx: ColorParseContext, depth: usize) -> Option<F64C> {
     let v = (depth < MAX_DEPTH).then(|| value.trim())?;
-    parse_ext(v, ctx, depth).unwrap_or_else(|| parse_color_base(v, ctx.current_color).map(from_c))
+    if let Some(parsed) = parse_ext(v, ctx, depth) {
+        return parsed;
+    }
+    parse_srgb_f64(v).or_else(|| parse_color_base(v, ctx.current_color).map(from_c))
 }
 
 fn parse_ext(v: &str, ctx: ColorParseContext, depth: usize) -> Option<Option<F64C>> {
@@ -173,27 +176,73 @@ fn parse_ext(v: &str, ctx: ColorParseContext, depth: usize) -> Option<Option<F64
         t.get(..4).is_some_and(|k| k.eq_ignore_ascii_case("from"))
             && t.as_bytes().get(4).is_some_and(u8::is_ascii_whitespace)
     };
+    let rel_kind = match name.as_str() {
+        "rgb" | "rgba" => Some(0),
+        "hsl" | "hsla" => Some(1),
+        "oklch" => Some(2),
+        "hwb" => Some(3),
+        "lab" => Some(4),
+        "oklab" => Some(5),
+        "lch" => Some(6),
+        _ => None,
+    };
+    if let Some(kind) = rel_kind
+        && is_from(inner)
+    {
+        return Some(parse_rel(inner, kind, ctx, depth));
+    }
     let res = match name.as_str() {
         "light-dark" => match split_top(inner, ',').as_slice() {
-            [l, d] => parse_any(l, ctx, depth + 1)
-                .zip(parse_any(d, ctx, depth + 1))
-                .map(|(a, b)| if ctx.is_dark { b } else { a }),
+            [l, d] => {
+                let (a, b) = (parse_any(l, ctx, depth + 1), parse_any(d, ctx, depth + 1));
+                a.zip(b).map(|(x, y)| if ctx.is_dark { y } else { x })
+            }
             _ => None,
         },
         "color-mix" => parse_color_mix(inner, ctx, depth),
-        "hwb" | "lab" | "oklab" | "lch" => parse_space(&name, inner),
-        "oklch" => {
-            if is_from(inner) {
-                parse_rel(inner, 2, ctx, depth)
-            } else {
-                parse_space(&name, inner)
-            }
-        }
-        "rgb" | "rgba" if is_from(inner) => parse_rel(inner, 0, ctx, depth),
-        "hsl" | "hsla" if is_from(inner) => parse_rel(inner, 1, ctx, depth),
+        "hwb" | "lab" | "oklab" | "lch" | "oklch" => parse_space(&name, inner),
         _ => return None,
     };
     Some(res)
+}
+
+fn parse_alpha(tok: Option<&str>) -> Option<f64> {
+    tok.map_or(Some(1.0), |t| num_pct(t, 1.0).map(|v| v.clamp(0.0, 1.0)))
+}
+
+fn parse_hue_tok(tok: &str) -> Option<(f64, bool)> {
+    if tok.eq_ignore_ascii_case("none") {
+        Some((0.0, true))
+    } else {
+        Some((parse_angle(tok)?.rem_euclid(360.0), false))
+    }
+}
+
+fn parse_srgb_f64(v: &str) -> Option<F64C> {
+    let (raw_name, rest) = v.split_once('(')?;
+    let name = raw_name.to_ascii_lowercase();
+    if !matches!(name.as_str(), "hsl" | "hsla" | "rgb" | "rgba") {
+        return None;
+    }
+    let (lhs, a_tok) = split_slash(rest.strip_suffix(')')?.trim());
+    let has_comma = lhs.contains(',');
+    let parts = split_top(lhs, if has_comma { ',' } else { ' ' });
+    let (ch, alpha_tok) = match parts.as_slice() {
+        [a, b, c] => ([*a, *b, *c], a_tok),
+        [a, b, c, d] if has_comma && a_tok.is_none() => ([*a, *b, *c], Some(*d)),
+        _ => return None,
+    };
+    let alpha = parse_alpha(alpha_tok)?;
+    if name.starts_with("rgb") {
+        let r = num_pct(ch[0], 255.0)?.clamp(0.0, 255.0) / 255.0;
+        let g = num_pct(ch[1], 255.0)?.clamp(0.0, 255.0) / 255.0;
+        let b = num_pct(ch[2], 255.0)?.clamp(0.0, 255.0) / 255.0;
+        return Some(([r, g, b], alpha, false));
+    }
+    let (h, miss) = parse_hue_tok(ch[0])?;
+    let s = (num_pct(ch[1], 100.0)? / 100.0).clamp(0.0, 1.0);
+    let l = (num_pct(ch[2], 100.0)? / 100.0).clamp(0.0, 1.0);
+    Some((hsl_to_srgb(h, s, l), alpha, miss))
 }
 
 fn split_slash(s: &str) -> (&str, Option<&str>) {
@@ -268,58 +317,42 @@ fn parse_space(name: &str, inner: &str) -> Option<F64C> {
     if p.len() != 3 {
         return None;
     }
-    let alpha = a_tok.map_or(Some(1.0), |t| num_pct(t, 1.0).map(|v| v.clamp(0.0, 1.0)))?;
-    let hue = |t: &str| {
-        if t.eq_ignore_ascii_case("none") {
-            Some((0.0, true))
-        } else {
-            Some((parse_angle(t)?.rem_euclid(360.0), false))
-        }
-    };
+    let alpha = parse_alpha(a_tok)?;
     if name == "hwb" {
-        let (h, m) = hue(p[0])?;
-        return Some((
-            hwb_to_srgb(
-                h,
-                num_pct(p[1], 100.0)? / 100.0,
-                num_pct(p[2], 100.0)? / 100.0,
-            ),
-            alpha,
-            m,
-        ));
+        let (h, m) = parse_hue_tok(p[0])?;
+        let w = num_pct(p[1], 100.0)? / 100.0;
+        let b = num_pct(p[2], 100.0)? / 100.0;
+        return Some((hwb_to_srgb(h, w, b), alpha, m));
     }
-    let (ok, lm) = (
-        name.starts_with("ok"),
-        if name.starts_with("ok") { 1.0 } else { 100.0 },
-    );
+    let ok = name.starts_with("ok");
+    let lm = if ok { 1.0 } else { 100.0 };
     let l = num_pct(p[0], lm)?.clamp(0.0, lm);
     let (a, b, m) = if name.ends_with("ch") {
-        let (h, m) = hue(p[2])?;
+        let (h, m) = parse_hue_tok(p[2])?;
         let (pa, pb) = polar_to_ab(num_pct(p[1], if ok { 0.4 } else { 150.0 })?.max(0.0), h);
         (pa, pb, m)
     } else {
         let ab = if ok { 0.4 } else { 125.0 };
         (num_pct(p[1], ab)?, num_pct(p[2], ab)?, false)
     };
-    Some((
-        if ok {
-            oklab_to_srgb(l, a, b)
-        } else {
-            lab_to_srgb(l, a, b)
-        },
-        alpha,
-        m,
-    ))
+    let rgb = if ok {
+        oklab_to_srgb(l, a, b)
+    } else {
+        lab_to_srgb(l, a, b)
+    };
+    Some((rgb, alpha, m))
 }
 
-fn parse_rel(inner: &str, kind: u8, ctx: ColorParseContext, depth: usize) -> Option<F64C> {
-    let (lhs, a_tok) = split_slash(inner.trim().get(4..)?.trim_start());
-    let t = split_top(lhs, ' ');
-    let o = parse_any((t.len() == 4).then_some(t[0])?, ctx, depth + 1)?;
-    let (ch, sc, nm, hi) = match kind {
+fn rel_origin(kind: u8, o: F64C) -> ([f64; 3], [f64; 3], [&'static str; 3], Option<usize>) {
+    let [r, g, b] = o.0;
+    let polar_lch = |lab: [f64; 3], eps, sc: [f64; 3]| {
+        let (c, h) = rect_to_polar(lab[1], lab[2], eps);
+        ([lab[0], c, h.unwrap_or(0.0)], sc, ["l", "c", "h"], Some(2))
+    };
+    match kind {
         0 => (o.0.map(|v| v * 255.0), [255.0; 3], ["r", "g", "b"], None),
         1 => {
-            let (h, s, l) = srgb_to_hsl(o.0[0], o.0[1], o.0[2]);
+            let (h, s, l) = srgb_to_hsl(r, g, b);
             (
                 [h.unwrap_or(0.0), s * 100.0, l * 100.0],
                 [360.0, 100.0, 100.0],
@@ -327,31 +360,49 @@ fn parse_rel(inner: &str, kind: u8, ctx: ColorParseContext, depth: usize) -> Opt
                 Some(0),
             )
         }
-        _ => {
-            let [l, a, b] = srgb_to_oklab(o.0[0], o.0[1], o.0[2]);
-            let (c, h) = rect_to_polar(a, b, 1e-6);
+        3 => {
+            let [h, w, b] = srgb_to_hwb(r, g, b);
             (
-                [l, c, h.unwrap_or(0.0)],
-                [1.0, 0.4, 360.0],
-                ["l", "c", "h"],
-                Some(2),
+                [h, w * 100.0, b * 100.0],
+                [360.0, 100.0, 100.0],
+                ["h", "w", "b"],
+                Some(0),
             )
         }
-    };
+        4 => (
+            srgb_to_lab(r, g, b),
+            [100.0, 125.0, 125.0],
+            ["l", "a", "b"],
+            None,
+        ),
+        5 => (
+            srgb_to_oklab(r, g, b),
+            [1.0, 0.4, 0.4],
+            ["l", "a", "b"],
+            None,
+        ),
+        6 => polar_lch(srgb_to_lab(r, g, b), 1e-4, [100.0, 150.0, 360.0]),
+        _ => polar_lch(srgb_to_oklab(r, g, b), 1e-6, [1.0, 0.4, 360.0]),
+    }
+}
+
+fn parse_rel(inner: &str, kind: u8, ctx: ColorParseContext, depth: usize) -> Option<F64C> {
+    let (lhs, a_tok) = split_slash(inner.trim().get(4..)?.trim_start());
+    let t = split_top(lhs, ' ');
+    let o = parse_any((t.len() == 4).then_some(t[0])?, ctx, depth + 1)?;
+    let (ch, sc, nm, hi) = rel_origin(kind, o);
     let vars = [
         (nm[0], ch[0]),
         (nm[1], ch[1]),
         (nm[2], ch[2]),
         ("alpha", o.1),
     ];
-    let (c0, c1, c2) = (
-        eval_ch(t[1], &vars, sc[0])?,
-        eval_ch(t[2], &vars, sc[1])?,
-        eval_ch(t[3], &vars, sc[2])?,
-    );
+    let c = [0, 1, 2].map(|i| eval_ch(t[i + 1], &vars, sc[i]));
+    let [c0, c1, c2] = [c[0]?, c[1]?, c[2]?];
     let a = a_tok
         .map_or(Some(o.1), |tok| eval_ch(tok, &vars, 1.0))?
         .clamp(0.0, 1.0);
+    let (pa, pb) = polar_to_ab(c1.max(0.0), c2);
     let rgb = match kind {
         0 => [c0, c1, c2].map(|v| v.clamp(0.0, 255.0) / 255.0),
         1 => hsl_to_srgb(
@@ -359,16 +410,14 @@ fn parse_rel(inner: &str, kind: u8, ctx: ColorParseContext, depth: usize) -> Opt
             (c1 / 100.0).clamp(0.0, 1.0),
             (c2 / 100.0).clamp(0.0, 1.0),
         ),
-        _ => {
-            let (pa, pb) = polar_to_ab(c1.max(0.0), c2);
-            oklab_to_srgb(c0.clamp(0.0, 1.0), pa, pb)
-        }
+        3 => hwb_to_srgb(c0, c1 / 100.0, c2 / 100.0),
+        4 => lab_to_srgb(c0.clamp(0.0, 100.0), c1, c2),
+        5 => oklab_to_srgb(c0.clamp(0.0, 1.0), c1, c2),
+        6 => lab_to_srgb(c0.clamp(0.0, 100.0), pa, pb),
+        _ => oklab_to_srgb(c0.clamp(0.0, 1.0), pa, pb),
     };
-    Some((
-        rgb,
-        a,
-        hi.is_some_and(|i| t[i + 1].eq_ignore_ascii_case("none")),
-    ))
+    let miss = hi.is_some_and(|i| t[i + 1].eq_ignore_ascii_case("none"));
+    Some((rgb, a, miss))
 }
 
 fn eval_ch(tok: &str, vars: &[(&str, f64)], scale: f64) -> Option<f64> {
@@ -857,6 +906,18 @@ mod tests {
                 false,
             ),
             oklch_to_srgb_u8(0.8, 0.15, 180.0, 0.5),
+        );
+        assert_close(
+            parse_rgba("hsl(from hsl(180 0.001% 50%) h calc(s * 1000) l)", false),
+            [126, 129, 129, 255],
+        );
+        assert_close(
+            parse_rgba("hwb(from hwb(0 25% 25%) h w b)", false),
+            [191, 64, 64, 255],
+        );
+        assert_close(
+            parse_rgba("lch(from lch(50 50 180) l c h)", false),
+            [0, 140, 117, 255],
         );
     }
 

@@ -411,12 +411,26 @@ fn parse_pseudo_selector(
                 current.never_match = true;
             }
         }
-        Ok(Token::Function(_)) => {
+        Ok(Token::Function(name)) => {
+            if name.eq_ignore_ascii_case("highlight") {
+                let valid = parser
+                    .parse_nested_block(|nested| {
+                        nested.skip_whitespace();
+                        let ok = matches!(nested.next(), Ok(Token::Ident(_)));
+                        nested.skip_whitespace();
+                        Ok::<_, ParseError<()>>(ok && nested.is_exhausted())
+                    })
+                    .unwrap_or(false);
+                if !valid {
+                    return None;
+                }
+            } else {
+                let _ = parser.parse_nested_block(|nested| {
+                    while nested.next().is_ok() {}
+                    Ok::<_, ParseError<()>>(())
+                });
+            }
             current.never_match = true;
-            let _ = parser.parse_nested_block(|nested| {
-                while nested.next().is_ok() {}
-                Ok::<_, ParseError<()>>(())
-            });
         }
         _ => {
             current.never_match = true;
@@ -1089,5 +1103,17 @@ mod tests {
             matches_selector_str(&dom, slot_by_id(&dom, "in-fs"), ":disabled"),
             Ok(true)
         );
+    }
+
+    #[test]
+    fn highlight_pseudo_elements_parse_strictly() {
+        assert!(parse_selector_list_strict("::highlight(foo)").is_ok());
+        assert!(parse_selector_list_strict("::target-text").is_ok());
+        assert!(parse_selector_list_strict("::spelling-error").is_ok());
+        assert!(parse_selector_list_strict("::grammar-error").is_ok());
+        assert!(parse_selector_list_strict("p::highlight(bar)").is_ok());
+        assert!(parse_selector_list_strict("::highlight()").is_err());
+        assert!(parse_selector_list_strict("::highlight(123)").is_err());
+        assert!(parse_selector_list_strict("::highlight(a b)").is_err());
     }
 }

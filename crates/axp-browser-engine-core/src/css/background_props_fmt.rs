@@ -27,11 +27,17 @@ pub fn format_single_background_image(img: &BackgroundImage) -> String {
     match img {
         BackgroundImage::None => "none".to_owned(),
         BackgroundImage::Url(u) => format!("url(\"{u}\")"),
-        BackgroundImage::LinearGradient(g) => format!(
-            "linear-gradient({}deg, {})",
-            fmt_num(g.angle_deg),
-            fmt_stops(&g.stops)
-        ),
+        BackgroundImage::LinearGradient(g) => {
+            if (g.angle_deg - 180.0).abs() < 1e-4 {
+                format!("linear-gradient({})", fmt_stops(&g.stops))
+            } else {
+                format!(
+                    "linear-gradient({}deg, {})",
+                    fmt_num(g.angle_deg),
+                    fmt_stops(&g.stops)
+                )
+            }
+        }
         BackgroundImage::RadialGradient(g) => format_radial_gradient(g),
         BackgroundImage::ConicGradient(g) => format!(
             "conic-gradient(from {}deg at {}, {})",
@@ -277,9 +283,21 @@ fn fmt_color(c: Color) -> String {
 }
 
 fn fmt_stops(stops: &[GradientStop]) -> String {
+    let last = stops.len().saturating_sub(1);
+    let evenly_spaced = stops.len() >= 2
+        && stops
+            .iter()
+            .enumerate()
+            .all(|(i, s)| (s.position - i as f32 / last as f32).abs() < 1e-4);
     stops
         .iter()
-        .map(|s| format!("{} {}%", fmt_color(s.color), fmt_num(s.position * 100.0)))
+        .map(|s| {
+            if evenly_spaced {
+                fmt_color(s.color)
+            } else {
+                format!("{} {}%", fmt_color(s.color), fmt_num(s.position * 100.0))
+            }
+        })
         .collect::<Vec<_>>()
         .join(", ")
 }
@@ -331,6 +349,27 @@ mod tests {
         assert!(serialized.contains("url(\"a.png\")"));
         assert!(serialized.contains("radial-gradient(circle at 20% 30%"));
         assert!(serialized.contains("conic-gradient(from 45deg at 50% 50%"));
+        assert_eq!(
+            format_single_background_image(
+                &parse_single_background_image("linear-gradient(30deg, red, blue)")
+                    .expect("linear 30deg")
+            ),
+            "linear-gradient(30deg, rgb(255, 0, 0), rgb(0, 0, 255))"
+        );
+        assert_eq!(
+            format_single_background_image(
+                &parse_single_background_image("linear-gradient(red, blue)")
+                    .expect("linear default")
+            ),
+            "linear-gradient(rgb(255, 0, 0), rgb(0, 0, 255))"
+        );
+        assert_eq!(
+            format_single_background_image(
+                &parse_single_background_image("linear-gradient(90deg, red 20%, blue 80%)")
+                    .expect("linear explicit stops")
+            ),
+            "linear-gradient(90deg, rgb(255, 0, 0) 20%, rgb(0, 0, 255) 80%)"
+        );
     }
 
     #[test]

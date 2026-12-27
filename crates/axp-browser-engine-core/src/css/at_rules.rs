@@ -144,8 +144,14 @@ fn eval_media_feature(inner: &str, env: &MediaEnv) -> bool {
     }
     matches!(
         inner.trim().to_ascii_lowercase().as_str(),
-        "hover" | "any-hover" | "pointer" | "any-pointer" | "color" | "resolution"
-            | "aspect-ratio" | "orientation"
+        "hover"
+            | "any-hover"
+            | "pointer"
+            | "any-pointer"
+            | "color"
+            | "resolution"
+            | "aspect-ratio"
+            | "orientation"
     )
 }
 
@@ -164,9 +170,8 @@ fn eval_media_feature_pair(name: &str, val: &str, env: &MediaEnv) -> bool {
         },
         "aspect-ratio" => {
             env.viewport_height > 0.0
-                && parse_media_ratio(val).is_some_and(|r| {
-                    ((env.viewport_width / env.viewport_height) - r).abs() <= 0.01
-                })
+                && parse_media_ratio(val)
+                    .is_some_and(|r| ((env.viewport_width / env.viewport_height) - r).abs() <= 0.01)
         }
         "min-aspect-ratio" => {
             env.viewport_height > 0.0
@@ -491,8 +496,14 @@ mod tests {
         assert!(media_query_matches("(hover:hover)", &desktop));
         assert!(media_query_matches("(pointer:fine)", &desktop));
         assert!(media_query_matches("(forced-colors:none)", &desktop));
-        assert!(media_query_matches("not (prefers-reduced-motion)", &desktop));
-        assert!(!media_query_matches("(prefers-reduced-motion:reduce)", &desktop));
+        assert!(media_query_matches(
+            "not (prefers-reduced-motion)",
+            &desktop
+        ));
+        assert!(!media_query_matches(
+            "(prefers-reduced-motion:reduce)",
+            &desktop
+        ));
         assert!(media_query_matches("(min-resolution:1dppx)", &desktop));
         assert!(media_query_matches("(min-resolution:96dpi)", &desktop));
         assert!(!media_query_matches("(min-resolution:2dppx)", &desktop));
