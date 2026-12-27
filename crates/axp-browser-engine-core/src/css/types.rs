@@ -5,8 +5,8 @@ use std::sync::Arc;
 pub use super::alignment::{AlignKeyword, Alignment};
 use super::at_rules_ext::{ContainerQuery, ScopeRule};
 use super::background_props::{
-    BackgroundImage, BackgroundLayer, BorderImageSpec, ClipPath, CssFilter, MaskSpec, ObjectFit,
-    ObjectPosition,
+    BackgroundImage, BackgroundLayer, BackgroundLonghandLists, BorderImageSpec, ClipPath,
+    CssFilter, MaskSpec, ObjectFit, ObjectPosition,
 };
 use super::border_props::{BorderRadii, BorderSides, BoxShadow, Outline};
 use super::flex_grid::{GridAutoFlow, GridTemplateAreas};
@@ -88,6 +88,8 @@ pub struct ComputedStyle {
     pub background_gradient: Option<LinearGradient>,
     /// Multi-layer CSS `background-image` stack (front-to-back, CSS order).
     pub background_layers: Vec<BackgroundLayer>,
+    /// Independent canonical computed-value lists for CSS background longhands.
+    pub background_longhands: Option<Box<BackgroundLonghandLists>>,
     /// Replaced-element `object-fit` keyword (default `fill`).
     pub object_fit: ObjectFit,
     /// Replaced-element `object-position` coordinates (default `50% 50%`).
@@ -176,6 +178,8 @@ pub struct ComputedStyle {
     pub cursor: Cursor,
     /// Inherited `-webkit-text-security` flag marking masked sensitive input text.
     pub webkit_text_security: bool,
+    /// Inherited `interpolate-size: allow-keywords` flag (default `false` for `numeric-only`).
+    pub interpolate_size_allow_keywords: bool,
     /// Whether `width` and `height` include padding and border (`box-sizing: border-box`).
     pub border_box_sizing: bool,
     /// Bitmask of size-constraint properties set to `stretch` / `-webkit-fill-available`:
@@ -350,6 +354,7 @@ impl Default for ComputedStyle {
             background: None,
             background_gradient: None,
             background_layers: Vec::new(),
+            background_longhands: None,
             object_fit: ObjectFit::Fill,
             object_position: ObjectPosition::center(),
             clip_path: ClipPath::None,
@@ -394,6 +399,7 @@ impl Default for ComputedStyle {
             text_transform: TextTransform::None,
             cursor: Cursor::Auto,
             webkit_text_security: false,
+            interpolate_size_allow_keywords: false,
             border_box_sizing: false,
             stretch_size_flags: 0,
             after_ends_with_space: false,
@@ -456,6 +462,7 @@ pub(super) struct InheritedFlags {
     pub(super) visibility_set: bool,
     pub(super) pointer_events_set: bool,
     pub(super) text_security_set: bool,
+    pub(super) interpolate_size_set: bool,
     pub(super) color_set: bool,
     pub(super) color_scheme_set: bool,
     pub(super) font_size_set: bool,

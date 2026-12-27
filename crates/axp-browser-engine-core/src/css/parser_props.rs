@@ -5,13 +5,18 @@ use super::background_props::{
     BackgroundSize, BorderImageSpec,
 };
 use super::background_props_effects::{parse_clip_path, parse_filter};
+use super::background_props_fmt::{
+    format_background_box, format_background_repeat, format_background_size, format_length_list,
+    parse_background_attachment, parse_background_clip, record_bg_longhand, record_bg_position,
+};
 use super::background_props_parse::{
     assemble_background_layers, parse_background_box, parse_background_image,
-    parse_background_position, parse_background_position_axis, parse_background_repeat,
-    parse_background_size, parse_border_image_outset, parse_border_image_repeat,
-    parse_border_image_slice, parse_border_image_source, parse_border_image_width,
-    parse_list_style_image, parse_mask_image, parse_object_fit, parse_object_position,
-    parse_single_background_image,
+    parse_background_position, parse_background_position_axis_with_ctx,
+    parse_background_position_with_ctx, parse_background_repeat, parse_background_size,
+    parse_background_size_with_ctx,
+    parse_border_image_outset, parse_border_image_repeat, parse_border_image_slice,
+    parse_border_image_source, parse_border_image_width, parse_list_style_image, parse_mask_image,
+    parse_object_fit, parse_object_position, parse_single_background_image,
 };
 use super::border_format::{
     apply_border_property, apply_border_radius_property, apply_outline_property,
@@ -38,7 +43,7 @@ pub(super) fn apply_wave1_declaration(
     raw_value: &str,
     v: &str,
 ) -> bool {
-    if apply_gap1_declaration(style, property, raw_value, v) {
+    if apply_gap1_declaration(style, property, raw_value, v, &flags.lengths) {
         return true;
     }
     if apply_gap2_declaration(style, flags, property, raw_value, v) {
@@ -183,8 +188,9 @@ fn apply_gap1_declaration(
     property: &str,
     raw_value: &str,
     v: &str,
+    ctx: &LengthContext,
 ) -> bool {
-    if apply_background_longhand(style, property, raw_value, v) {
+    if apply_background_longhand(style, property, raw_value, v, ctx) {
         return true;
     }
     if apply_visual_effect_decl(style, property, raw_value, v) {
@@ -193,53 +199,40 @@ fn apply_gap1_declaration(
     property.starts_with("border-image") && apply_border_image_decl(style, property, raw_value, v)
 }
 
-fn apply_background_longhand(
-    style: &mut ComputedStyle,
-    property: &str,
-    raw_value: &str,
-    v: &str,
-) -> bool {
+fn apply_background_longhand(style: &mut ComputedStyle, property: &str, raw_value: &str, v: &str, ctx: &LengthContext) -> bool {
     match property {
         "background" => apply_background_shorthand_ext(style, raw_value, v),
         "background-image" => apply_background_image(style, raw_value, v),
-        "background-size" => {
-            if let Some(sizes) = parse_background_size(v) {
-                ensure_bg_layers(style, sizes.len());
-                for (i, layer) in style.background_layers.iter_mut().enumerate() {
-                    layer.size = sizes[i % sizes.len()];
-                }
-            }
+        "background-attachment" => {
+            if let Some(att) = parse_background_attachment(v) { record_bg_longhand(style, property, att); }
         }
-        "background-position" => {
-            if let Some(positions) = parse_background_position(v) {
-                ensure_bg_layers(style, positions.len());
-                for (i, layer) in style.background_layers.iter_mut().enumerate() {
-                    layer.position = positions[i % positions.len()];
-                }
-            }
-        }
-        "background-position-x" => apply_bg_pos_axis(style, v, true),
-        "background-position-y" => apply_bg_pos_axis(style, v, false),
-        "background-repeat" => {
-            if let Some(repeats) = parse_background_repeat(v) {
-                ensure_bg_layers(style, repeats.len());
-                for (i, layer) in style.background_layers.iter_mut().enumerate() {
-                    layer.repeat = repeats[i % repeats.len()];
-                }
-            }
-        }
-        "background-origin" | "background-clip" => {
+        "background-size" => if let Some(sizes) = parse_background_size_with_ctx(v, ctx) {
+            record_bg_longhand(style, property, format_background_size(&sizes));
+            ensure_bg_layers(style, sizes.len());
+            for (i, l) in style.background_layers.iter_mut().enumerate() { l.size = sizes[i % sizes.len()]; }
+        },
+        "background-position" => if let Some(positions) = parse_background_position_with_ctx(v, ctx) {
+            record_bg_position(style, &positions);
+            ensure_bg_layers(style, positions.len());
+            for (i, l) in style.background_layers.iter_mut().enumerate() { l.position = positions[i % positions.len()]; }
+        },
+        "background-position-x" => apply_bg_pos_axis(style, v, true, ctx),
+        "background-position-y" => apply_bg_pos_axis(style, v, false, ctx),
+        "background-repeat" => if let Some(repeats) = parse_background_repeat(v) {
+            record_bg_longhand(style, property, format_background_repeat(&repeats));
+            ensure_bg_layers(style, repeats.len());
+            for (i, l) in style.background_layers.iter_mut().enumerate() { l.repeat = repeats[i % repeats.len()]; }
+        },
+        "background-origin" => if let Some(boxes) = parse_background_box(v) {
+            record_bg_longhand(style, property, format_background_box(&boxes));
+            ensure_bg_layers(style, boxes.len());
+            for (i, l) in style.background_layers.iter_mut().enumerate() { l.origin = boxes[i % boxes.len()]; }
+        },
+        "background-clip" => {
+            if let Some(clip_fmt) = parse_background_clip(v) { record_bg_longhand(style, property, clip_fmt); }
             if let Some(boxes) = parse_background_box(v) {
                 ensure_bg_layers(style, boxes.len());
-                let is_origin = property == "background-origin";
-                for (i, layer) in style.background_layers.iter_mut().enumerate() {
-                    let b = boxes[i % boxes.len()];
-                    if is_origin {
-                        layer.origin = b;
-                    } else {
-                        layer.clip = b;
-                    }
-                }
+                for (i, l) in style.background_layers.iter_mut().enumerate() { l.clip = boxes[i % boxes.len()]; }
             }
         }
         _ => return false,
@@ -247,18 +240,14 @@ fn apply_background_longhand(
     true
 }
 
-fn apply_bg_pos_axis(style: &mut ComputedStyle, v: &str, is_x: bool) {
-    let Some(vals) = parse_background_position_axis(v) else {
-        return;
-    };
+fn apply_bg_pos_axis(style: &mut ComputedStyle, v: &str, is_x: bool, ctx: &LengthContext) {
+    let Some(vals) = parse_background_position_axis_with_ctx(v, ctx) else { return };
+    let prop = if is_x { "background-position-x" } else { "background-position-y" };
+    record_bg_longhand(style, prop, format_length_list(&vals));
     ensure_bg_layers(style, vals.len());
     for (i, layer) in style.background_layers.iter_mut().enumerate() {
         let len = vals[i % vals.len()];
-        if is_x {
-            layer.position.x = len;
-        } else {
-            layer.position.y = len;
-        }
+        if is_x { layer.position.x = len; } else { layer.position.y = len; }
     }
 }
 
@@ -357,18 +346,29 @@ fn apply_background_shorthand_ext(style: &mut ComputedStyle, raw_value: &str, v:
         style.background = None;
         style.background_gradient = None;
         style.background_layers.clear();
+        style.background_longhands = None;
         return;
     }
     if v == "currentcolor" {
         style.background = style.color;
         style.background_gradient = None;
         style.background_layers.clear();
+        style.background_longhands = None;
         return;
     }
     if let Some(color) = parse_color_with_current(v, style.color) {
         style.background = Some(color);
         style.background_gradient = None;
         style.background_layers.clear();
+        style.background_longhands = None;
+        return;
+    }
+    if let Some(clip_fmt) = parse_background_clip(v) {
+        style.background = None;
+        style.background_gradient = None;
+        style.background_layers.clear();
+        style.background_longhands = None;
+        record_bg_longhand(style, "background-clip", clip_fmt);
         return;
     }
     let mut found_color = None;

@@ -275,6 +275,30 @@ impl BackgroundBox {
     }
 }
 
+/// Independent canonical computed-value lists for CSS background longhands.
+///
+/// Per CSS Backgrounds 3, each longhand keeps its own layer count independent
+/// of `background-image`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub struct BackgroundLonghandLists {
+    /// Canonical `background-attachment` list (e.g. `"local, fixed, scroll"`).
+    pub attachment: Option<String>,
+    /// Canonical `background-clip` list (including `border-area`, `text`, `border-area text`).
+    pub clip: Option<String>,
+    /// Canonical `background-origin` list.
+    pub origin: Option<String>,
+    /// Canonical `background-position-x` list (resolved with element `LengthContext`).
+    pub position_x: Option<String>,
+    /// Canonical `background-position-y` list (resolved with element `LengthContext`).
+    pub position_y: Option<String>,
+    /// Canonical `background-position` list (when set directly).
+    pub position: Option<String>,
+    /// Canonical `background-repeat` list.
+    pub repeat: Option<String>,
+    /// Canonical `background-size` list.
+    pub size: Option<String>,
+}
+
 /// Complete resolved descriptor for one CSS background layer.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BackgroundLayer {

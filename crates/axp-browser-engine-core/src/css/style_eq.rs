@@ -58,6 +58,7 @@ fn hash_paint_and_text_fields<H: Hasher>(s: &ComputedStyle, h: &mut H) {
     s.background.hash(h);
     hash_opt_gradient(s.background_gradient.as_ref(), h);
     hash_background_layers(&s.background_layers, h);
+    s.background_longhands.hash(h);
     s.object_fit.hash_into(h);
     s.object_position.hash_into(h);
     s.clip_path.hash_into(h);
@@ -114,6 +115,7 @@ fn hash_paint_and_text_fields<H: Hasher>(s: &ComputedStyle, h: &mut H) {
     s.text_transform.hash(h);
     s.cursor.hash(h);
     s.webkit_text_security.hash(h);
+    s.interpolate_size_allow_keywords.hash(h);
     s.border_box_sizing.hash(h);
     s.stretch_size_flags.hash(h);
     s.after_ends_with_space.hash(h);
@@ -352,6 +354,7 @@ fn paint_and_text_fields_eq(a: &ComputedStyle, b: &ComputedStyle) -> bool {
             b.background_gradient.as_ref(),
         )
         && a.background_layers == b.background_layers
+        && a.background_longhands == b.background_longhands
         && a.object_fit == b.object_fit
         && a.object_position == b.object_position
         && a.clip_path == b.clip_path
@@ -396,6 +399,7 @@ fn paint_and_text_fields_eq(a: &ComputedStyle, b: &ComputedStyle) -> bool {
         && a.text_transform == b.text_transform
         && a.cursor == b.cursor
         && a.webkit_text_security == b.webkit_text_security
+        && a.interpolate_size_allow_keywords == b.interpolate_size_allow_keywords
         && a.border_box_sizing == b.border_box_sizing
         && a.stretch_size_flags == b.stretch_size_flags
         && a.after_ends_with_space == b.after_ends_with_space

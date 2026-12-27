@@ -158,9 +158,7 @@ fn identity_op(op: TransformOp) -> Option<TransformOp> {
     let z = Length::Px(0.0);
     Some(match op {
         O::Matrix(_) => O::Matrix([1., 0., 0., 1., 0., 0.]),
-        O::Matrix3d(_) => O::Matrix3d([
-            1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.,
-        ]),
+        O::Matrix3d(_) => O::Matrix3d([1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.]),
         O::Translate(..) => O::Translate(z, z),
         O::TranslateX(_) => O::TranslateX(z),
         O::TranslateY(_) => O::TranslateY(z),
@@ -335,24 +333,12 @@ fn lerp_list<T: Clone>(
 #[must_use]
 #[allow(dead_code)]
 pub fn interpolate_box_shadows(from: &[BoxShadow], to: &[BoxShadow], t: f32) -> Vec<BoxShadow> {
-    let transparent = Color {
-        r: 0,
-        g: 0,
-        b: 0,
-        a: 0,
-    };
+    let transparent = Color { r: 0, g: 0, b: 0, a: 0 };
     lerp_list(
         from,
         to,
         t,
-        |s: &BoxShadow| BoxShadow {
-            inset: s.inset,
-            offset_x: 0.0,
-            offset_y: 0.0,
-            blur: 0.0,
-            spread: 0.0,
-            color: transparent,
-        },
+        |s: &BoxShadow| BoxShadow { inset: s.inset, offset_x: 0.0, offset_y: 0.0, blur: 0.0, spread: 0.0, color: transparent },
         |a, b, p| {
             (a.inset == b.inset).then(|| BoxShadow {
                 inset: a.inset,
@@ -378,17 +364,7 @@ pub(super) fn filter_identity(f: &CssFilter) -> CssFilter {
         F::Sepia(_) => F::Sepia(0.0),
         F::Invert(_) => F::Invert(0.0),
         F::HueRotate(_) => F::HueRotate(0.0),
-        F::DropShadow(_) => F::DropShadow(DropShadowSpec {
-            offset_x: 0.0,
-            offset_y: 0.0,
-            blur: 0.0,
-            color: Color {
-                r: 0,
-                g: 0,
-                b: 0,
-                a: 0,
-            },
-        }),
+        F::DropShadow(_) => F::DropShadow(DropShadowSpec { offset_x: 0.0, offset_y: 0.0, blur: 0.0, color: Color { r: 0, g: 0, b: 0, a: 0 } }),
         _ => f.clone(),
     }
 }
@@ -720,18 +696,34 @@ pub fn compose_css_value(
 /// Interpolate two raw CSS property values at eased progress `t` without trailing spaces.
 #[must_use]
 pub fn interpolate_css_value(prop: &str, from: &str, to: &str, t: f32) -> String {
+    interpolate_css_value_with_options(prop, from, to, t, false)
+}
+
+/// Interpolate two raw CSS property values at eased progress `t`, optionally allowing
+/// intrinsic sizing keyword interpolation (`interpolate-size: allow-keywords`).
+pub(super) fn interpolate_css_value_with_options(
+    prop: &str,
+    from: &str,
+    to: &str,
+    t: f32,
+    allow_keywords: bool,
+) -> String {
     let (f, b) = (from.trim(), to.trim());
     if !t.is_finite() {
         return if t < 0.0 { f } else { b }.to_owned();
     }
     let p = prop.trim().to_ascii_lowercase();
+    let is_min_max_size = matches!(
+        p.as_str(),
+        "min-width" | "min-height" | "max-width" | "max-height"
+            | "min-block-size" | "min-inline-size" | "max-block-size" | "max-inline-size"
+    );
     if (t == 0.0 || t == 1.0)
+        && !(allow_keywords && is_min_max_size)
         && !matches!(
             p.as_str(),
             "box-shadow" | "filter" | "backdrop-filter" | "transform"
                 | "background-position-x" | "background-position-y"
-                | "min-width" | "min-height" | "max-width" | "max-height"
-                | "min-block-size" | "min-inline-size" | "max-block-size" | "max-inline-size"
         )
     {
         let raw = if t == 0.0 { f } else { b };
@@ -750,7 +742,7 @@ pub fn interpolate_css_value(prop: &str, from: &str, to: &str, t: f32) -> String
         _ => None,
     };
     out.or_else(|| try_interp_angle(f, b, t))
-        .or_else(|| try_interp_length(&p, f, b, t))
+        .or_else(|| try_interp_length(&p, f, b, t, allow_keywords))
         .or_else(|| try_interp_number(&p, f, b, t))
         .or_else(|| try_interp_color(f, b, t))
         .unwrap_or_else(|| if t < 0.5 { f } else { b }.to_owned())
@@ -789,11 +781,7 @@ fn try_canonical_endpoint(p: &str, raw: &str) -> Option<String> {
     }
     if matches!(p, "background-position" | "object-position") {
         let pos = parse_background_position(raw)?.into_iter().next()?;
-        return Some(format!(
-            "{} {}",
-            fmt_length_clean(pos.x),
-            fmt_length_clean(pos.y)
-        ));
+        return Some(format!("{} {}", fmt_length_clean(pos.x), fmt_length_clean(pos.y)));
     }
     None
 }
@@ -1030,44 +1018,62 @@ mod tests {
 
     #[test]
     fn calc_size_logical_min_max_interpolation() {
+        // Default (numeric-only) stays discrete.
         assert_eq!(
-            interpolate_css_value("max-block-size", "100px", "fit-content", -0.3),
+            interpolate_css_value("min-width", "auto", "20px", 0.3),
+            "auto"
+        );
+        assert_eq!(
+            interpolate_css_value("min-width", "auto", "20px", 0.6),
+            "20px"
+        );
+        assert_eq!(
+            interpolate_css_value("min-width", "0px", "stretch", 0.3),
+            "0px"
+        );
+        assert_eq!(
+            interpolate_css_value("min-width", "min-content", "fit-content", 0.6),
+            "fit-content"
+        );
+        // With interpolate-size: allow-keywords enabled, calc-size() interpolates.
+        assert_eq!(
+            interpolate_css_value_with_options("max-block-size", "100px", "fit-content", -0.3, true),
             "calc-size(fit-content, 130px + size * -0.3)"
         );
         assert_eq!(
-            interpolate_css_value("max-block-size", "100px", "fit-content", 0.0),
+            interpolate_css_value_with_options("max-block-size", "100px", "fit-content", 0.0, true),
             "calc-size(fit-content, 100px + size * 0)"
         );
         assert_eq!(
-            interpolate_css_value("max-block-size", "100px", "fit-content", 0.3),
+            interpolate_css_value_with_options("max-block-size", "100px", "fit-content", 0.3, true),
             "calc-size(fit-content, 70px + size * 0.3)"
         );
         assert_eq!(
-            interpolate_css_value("max-block-size", "100px", "fit-content", 1.0),
+            interpolate_css_value_with_options("max-block-size", "100px", "fit-content", 1.0, true),
             "calc-size(fit-content, 0px + size * 1)"
         );
         assert_eq!(
-            interpolate_css_value("max-inline-size", "max-content", "100px", -0.3),
+            interpolate_css_value_with_options("max-inline-size", "max-content", "100px", -0.3, true),
             "calc-size(max-content, -30px + size * 1.3)"
         );
         assert_eq!(
-            interpolate_css_value("max-inline-size", "max-content", "100px", 1.5),
+            interpolate_css_value_with_options("max-inline-size", "max-content", "100px", 1.5, true),
             "calc-size(max-content, 150px + size * -0.5)"
         );
         assert_eq!(
-            interpolate_css_value("min-block-size", "200px", "min-content", 0.6),
+            interpolate_css_value_with_options("min-block-size", "200px", "min-content", 0.6, true),
             "calc-size(min-content, 80px + size * 0.6)"
         );
         assert_eq!(
-            interpolate_css_value("min-inline-size", "auto", "100px", 0.3),
+            interpolate_css_value_with_options("min-inline-size", "auto", "100px", 0.3, true),
             "calc-size(auto, 30px + size * 0.7)"
         );
         assert_eq!(
-            interpolate_css_value("max-inline-size", "none", "100px", 0.3),
+            interpolate_css_value_with_options("max-inline-size", "none", "100px", 0.3, true),
             "none"
         );
         assert_eq!(
-            interpolate_css_value("max-inline-size", "none", "100px", 0.6),
+            interpolate_css_value_with_options("max-inline-size", "none", "100px", 0.6, true),
             "100px"
         );
     }

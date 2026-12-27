@@ -47,8 +47,33 @@ pub(super) fn apply_cascaded_declaration_with_origins(
                 origins.prev_layer,
                 kw,
             );
+            style.interpolate_size_allow_keywords = match kw {
+                WideKeyword::Inherit | WideKeyword::Unset => {
+                    origins.parent.interpolate_size_allow_keywords
+                }
+                WideKeyword::Revert => origins
+                    .prev_layer
+                    .unwrap_or(origins.ua)
+                    .interpolate_size_allow_keywords,
+                WideKeyword::Initial => false,
+            };
             apply_gap_wide_keyword(style, origins, "gap", kw);
             mark_all_inherited_flags(flags);
+            flags.interpolate_size_set = true;
+            return;
+        }
+        if property.eq_ignore_ascii_case("interpolate-size") {
+            style.interpolate_size_allow_keywords = match kw {
+                WideKeyword::Inherit | WideKeyword::Unset => {
+                    origins.parent.interpolate_size_allow_keywords
+                }
+                WideKeyword::Revert => origins
+                    .prev_layer
+                    .unwrap_or(origins.ua)
+                    .interpolate_size_allow_keywords,
+                WideKeyword::Initial => false,
+            };
+            flags.interpolate_size_set = true;
             return;
         }
         if apply_wide_keyword_longhand_with_layer(
@@ -342,6 +367,17 @@ pub(super) fn apply_cascaded_declaration_normalized(
                 flags.direction_set = true;
             }
         }
+        "interpolate-size" => match normalized_value {
+            "allow-keywords" => {
+                style.interpolate_size_allow_keywords = true;
+                flags.interpolate_size_set = true;
+            }
+            "numeric-only" => {
+                style.interpolate_size_allow_keywords = false;
+                flags.interpolate_size_set = true;
+            }
+            _ => {}
+        },
         "row-gap" | "column-gap" => apply_gap_declaration(style, flags, property, normalized_value),
         "font" => apply_font_shorthand(style, flags, raw_value),
         p if apply_wave1_declaration(style, flags, p, raw_value, normalized_value) => {}
@@ -395,6 +431,17 @@ pub(super) fn apply_cascaded_declaration(
                 flags.direction_set = true;
             }
         }
+        "interpolate-size" => match value.trim().to_ascii_lowercase().as_str() {
+            "allow-keywords" => {
+                style.interpolate_size_allow_keywords = true;
+                flags.interpolate_size_set = true;
+            }
+            "numeric-only" => {
+                style.interpolate_size_allow_keywords = false;
+                flags.interpolate_size_set = true;
+            }
+            _ => {}
+        },
         "row-gap" | "column-gap" => {
             let norm = value.trim().to_ascii_lowercase();
             apply_gap_declaration(style, flags, property, &norm);
@@ -449,6 +496,9 @@ pub(super) fn apply_inherited_fallbacks(
     }
     if !flags.text_security_set {
         style.webkit_text_security = parent_style.webkit_text_security;
+    }
+    if !flags.interpolate_size_set {
+        style.interpolate_size_allow_keywords = parent_style.interpolate_size_allow_keywords;
     }
     if !flags.color_set {
         style.color = parent_style.color;

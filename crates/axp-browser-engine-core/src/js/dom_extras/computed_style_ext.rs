@@ -322,38 +322,38 @@ fn lookup_wave1_background_and_effect_props(
             toks.iter().any(|t| t.eq_ignore_ascii_case("dark"))
                 && !toks.iter().any(|t| t.eq_ignore_ascii_case("light"))
         });
-    if s.background_layers.is_empty() {
-        push("background-image", "none".to_owned());
-        push("background-size", "auto".to_owned());
-        push("background-position", "0% 0%".to_owned());
-        push("background-position-x", "0%".to_owned());
-        push("background-position-y", "0%".to_owned());
-        push("background-repeat", "repeat".to_owned());
-        push("background-origin", "padding-box".to_owned());
-        push("background-clip", "border-box".to_owned());
+    let lh = s.background_longhands.as_deref();
+    let empty = s.background_layers.is_empty();
+    let (images_fmt, def_size, def_pos, def_px, def_py, def_rep, def_orig, def_clip) = if empty {
+        ("none".to_owned(), "auto".to_owned(), "0% 0%".to_owned(), "0%".to_owned(), "0%".to_owned(), "repeat".to_owned(), "padding-box".to_owned(), "border-box".to_owned())
     } else {
         let sizes: Vec<_> = s.background_layers.iter().map(|l| l.size).collect();
         let positions: Vec<_> = s.background_layers.iter().map(|l| l.position).collect();
         let repeats: Vec<_> = s.background_layers.iter().map(|l| l.repeat).collect();
         let origins: Vec<_> = s.background_layers.iter().map(|l| l.origin).collect();
         let clips: Vec<_> = s.background_layers.iter().map(|l| l.clip).collect();
-        let images_fmt = s
-            .background_layers
-            .iter()
-            .map(|l| format_single_background_image_with_scheme(&l.image, is_dark))
-            .collect::<Vec<_>>()
-            .join(", ");
-        push("background-image", images_fmt);
-        push("background-size", format_background_size(&sizes));
-        push("background-position", format_background_position(&positions));
+        let images_fmt = s.background_layers.iter().map(|l| format_single_background_image_with_scheme(&l.image, is_dark)).collect::<Vec<_>>().join(", ");
         let pos_x = positions.iter().map(|p| format_length(p.x)).collect::<Vec<_>>().join(", ");
         let pos_y = positions.iter().map(|p| format_length(p.y)).collect::<Vec<_>>().join(", ");
-        push("background-position-x", pos_x);
-        push("background-position-y", pos_y);
-        push("background-repeat", format_background_repeat(&repeats));
-        push("background-origin", format_background_box(&origins));
-        push("background-clip", format_background_box(&clips));
-    }
+        (images_fmt, format_background_size(&sizes), format_background_position(&positions), pos_x, pos_y, format_background_repeat(&repeats), format_background_box(&origins), format_background_box(&clips))
+    };
+    let pos_x = lh.and_then(|l| l.position_x.clone()).unwrap_or(def_px);
+    let pos_y = lh.and_then(|l| l.position_y.clone()).unwrap_or(def_py);
+    let pos = lh.and_then(|l| l.position.clone()).unwrap_or_else(|| {
+        let xs: Vec<&str> = pos_x.split(',').map(str::trim).collect();
+        let ys: Vec<&str> = pos_y.split(',').map(str::trim).collect();
+        let len = xs.len().max(ys.len());
+        if xs.is_empty() || ys.is_empty() { def_pos } else { (0..len).map(|i| format!("{} {}", xs[i % xs.len()], ys[i % ys.len()])).collect::<Vec<_>>().join(", ") }
+    });
+    push("background-image", images_fmt);
+    push("background-attachment", lh.and_then(|l| l.attachment.clone()).unwrap_or_else(|| "scroll".to_owned()));
+    push("background-size", lh.and_then(|l| l.size.clone()).unwrap_or(def_size));
+    push("background-position", pos);
+    push("background-position-x", pos_x);
+    push("background-position-y", pos_y);
+    push("background-repeat", lh.and_then(|l| l.repeat.clone()).unwrap_or(def_rep));
+    push("background-origin", lh.and_then(|l| l.origin.clone()).unwrap_or(def_orig));
+    push("background-clip", lh.and_then(|l| l.clip.clone()).unwrap_or(def_clip));
     push("object-fit", format_object_fit(s.object_fit).to_owned());
     push("object-position", format_object_position(s.object_position));
     push("clip-path", format_clip_path(&s.clip_path));

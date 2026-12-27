@@ -753,8 +753,8 @@ pub(super) fn try_interp_box_shadow(from: &str, to: &str, t: f32) -> Option<Stri
 pub(super) fn try_interp_filter(from: &str, to: &str, t: f32) -> Option<String> {
     Some(format_filter(&interpolate_filters(&parse_filter_unclamped(from)?, &parse_filter_unclamped(to)?, t)))
 }
-pub(super) fn try_interp_calc_size(p: &str, from: &str, to: &str, t: f32) -> Option<String> {
-    if !matches!(
+pub(super) fn try_interp_calc_size(p: &str, from: &str, to: &str, t: f32, allow_kw: bool) -> Option<String> {
+    if !allow_kw || !matches!(
         p, "min-width" | "min-height" | "max-width" | "max-height"
             | "min-block-size" | "min-inline-size" | "max-block-size" | "max-inline-size"
     ) { return None; }
@@ -768,8 +768,8 @@ pub(super) fn try_interp_calc_size(p: &str, from: &str, to: &str, t: f32) -> Opt
     } else { return None };
     Some(format!("calc-size({kw}, {}px + size * {})", fmt_num_clean(len_t), fmt_num_clean(kw_f)))
 }
-pub(super) fn try_interp_length(prop: &str, from: &str, to: &str, t: f32) -> Option<String> {
-    if let Some(cs) = try_interp_calc_size(prop, from, to, t) { return Some(cs); }
+pub(super) fn try_interp_length(prop: &str, from: &str, to: &str, t: f32, allow_kw: bool) -> Option<String> {
+    if let Some(cs) = try_interp_calc_size(prop, from, to, t, allow_kw) { return Some(cs); }
     let ctx = LengthContext::default();
     let (l0, l1) = (parse_length_percentage(from, &ctx)?, parse_length_percentage(to, &ctx)?);
     if matches!((l0, l1), (Length::Auto, _) | (_, Length::Auto)) {

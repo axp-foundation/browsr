@@ -17,7 +17,7 @@ use super::custom_props::CustomPropScope;
 use super::keyframes::{AnimationFillMode, AnimationSpec, KeyframeMap};
 use super::keyframes_interp::{
     KeyframeComposite, compose_css_value, filter_identity, format_transform_ops,
-    format_transform_origin_css, interpolate_css_value, parse_filter_unclamped,
+    format_transform_origin_css, interpolate_css_value_with_options, parse_filter_unclamped,
 };
 use super::style_map::FxHashMap;
 use super::text_props::LineHeight;
@@ -152,7 +152,7 @@ pub(super) fn apply_active_keyframes(
         if kf_stops.is_empty() {
             continue;
         }
-        let val = eval_prop_stops(&kf_stops, &prop, progress);
+        let val = eval_prop_stops(&kf_stops, &prop, progress, base.interpolate_size_allow_keywords);
         if prop.starts_with("--") {
             set_computed_custom_prop(style, &prop, val);
         } else {
@@ -398,7 +398,7 @@ fn preserves_raw_list_syntax(prop: &str) -> bool {
     )
 }
 
-fn eval_prop_stops(stops: &[(f32, String)], prop: &str, progress: f32) -> String {
+fn eval_prop_stops(stops: &[(f32, String)], prop: &str, progress: f32, allow_keywords: bool) -> String {
     if stops.len() == 1 {
         return stops[0].1.clone();
     }
@@ -419,7 +419,7 @@ fn eval_prop_stops(stops: &[(f32, String)], prop: &str, progress: f32) -> String
     } else {
         (progress - a.0) / span
     };
-    interpolate_css_value(prop, &a.1, &b.1, seg_t)
+    interpolate_css_value_with_options(prop, &a.1, &b.1, seg_t, allow_keywords)
 }
 
 /// Track previous computed style per element and interpolate changed properties
@@ -512,21 +512,21 @@ fn apply_single_transition(
     if prop.starts_with("--") {
         let (Some(from_val), Some(to_val)) = (prev_custom.get(prop), next_custom.get(prop)) else { return };
         if from_val != to_val {
-            set_computed_custom_prop(out, prop, interpolate_css_value(prop, from_val, to_val, eased));
+            set_computed_custom_prop(out, prop, interpolate_css_value_with_options(prop, from_val, to_val, eased, next.interpolate_size_allow_keywords));
         }
         return;
     }
     if is_discrete_prop(prop) && spec.behavior == TransitionBehavior::Normal { return; }
     let (Some(from_val), Some(to_val)) = (extract_computed_prop(prev, prop), extract_computed_prop(next, prop)) else { return };
     if from_val == to_val { return; }
-    if spec.behavior == TransitionBehavior::Normal && is_non_interpolable_keyword_transition(prop, &from_val, &to_val) {
+    if spec.behavior == TransitionBehavior::Normal && is_non_interpolable_keyword_transition(prop, &from_val, &to_val, next.interpolate_size_allow_keywords) {
         return;
     }
-    let val = interpolate_css_value(prop, &from_val, &to_val, eased);
+    let val = interpolate_css_value_with_options(prop, &from_val, &to_val, eased, next.interpolate_size_allow_keywords);
     apply_cascaded_declaration(out, flags, prop, &val);
 }
 
-fn is_non_interpolable_keyword_transition(prop: &str, from_val: &str, to_val: &str) -> bool {
+fn is_non_interpolable_keyword_transition(prop: &str, from_val: &str, to_val: &str, allow_kw: bool) -> bool {
     if matches!(prop, "row-gap" | "column-gap") && (from_val == "normal" || to_val == "normal") {
         return true;
     }
@@ -541,7 +541,13 @@ fn is_non_interpolable_keyword_transition(prop: &str, from_val: &str, to_val: &s
             | "block-size" | "inline-size" | "min-block-size" | "min-inline-size"
             | "max-block-size" | "max-inline-size"
     );
-    let is_kw = |v: &str| matches!(v, "auto" | "none" | "min-content" | "max-content" | "fit-content" | "stretch");
+    let is_kw = |v: &str| {
+        if allow_kw {
+            v == "none"
+        } else {
+            matches!(v, "auto" | "none" | "min-content" | "max-content" | "fit-content" | "stretch")
+        }
+    };
     is_sizing && (is_kw(from_val) || is_kw(to_val))
 }
 
@@ -785,6 +791,7 @@ mod tests {
     use super::*;
     use crate::css::at_rules::MediaEnv;
     use crate::css::keyframes::parse_keyframes_from_stylesheet;
+    use crate::css::keyframes_interp::interpolate_css_value;
     use crate::dom::parse_html_chunked;
 
     #[test]
@@ -908,8 +915,8 @@ mod tests {
             extract_computed_prop(&zero_style, "row-gap").as_deref(),
             Some("0px")
         );
-        assert!(is_non_interpolable_keyword_transition("row-gap", "normal", "20px"));
-        assert!(!is_non_interpolable_keyword_transition("row-gap", "0px", "20px"));
+        assert!(is_non_interpolable_keyword_transition("row-gap", "normal", "20px", false));
+        assert!(!is_non_interpolable_keyword_transition("row-gap", "0px", "20px", false));
 
         let parent = ComputedStyle {
             height: Length::Px(200.0),
@@ -935,7 +942,7 @@ mod tests {
         assert_eq!(extract_computed_prop(&style, "max-inline-size").as_deref(), Some("none"));
         assert_eq!(initial_kw_value("min-width"), Some("auto"));
         assert_eq!(initial_kw_value("min-block-size"), Some("auto"));
-        assert!(is_non_interpolable_keyword_transition("max-inline-size", "none", "100px"));
+        assert!(is_non_interpolable_keyword_transition("max-inline-size", "none", "100px", false));
 
         assert_eq!(
             interpolate_css_value(
