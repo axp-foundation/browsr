@@ -187,7 +187,7 @@ pub fn compute_layout_with_resources<'f>(
 
     let root_slot = dom.document_slot();
     let mut visiting = vec![false; dom.slot_capacity()];
-    let Some(root_id) = bridge.build_node(root_slot, None, 0, &mut visiting) else {
+    let Some(root_id) = bridge.build_node(root_slot, None, false, 0, &mut visiting) else {
         return LayoutTree::new(safe_viewport, Vec::new(), 0);
     };
 
@@ -244,6 +244,7 @@ impl<'a, 'f> Bridge<'a, 'f> {
         &mut self,
         slot_idx: u32,
         parent_display: Option<Display>,
+        parent_vertical: bool,
         depth: usize,
         visiting: &mut [bool],
     ) -> Option<NodeId> {
@@ -252,7 +253,8 @@ impl<'a, 'f> Bridge<'a, 'f> {
             return None;
         }
         visiting[idx] = true;
-        let result = self.build_node_inner(slot_idx, parent_display, depth, visiting);
+        let result =
+            self.build_node_inner(slot_idx, parent_display, parent_vertical, depth, visiting);
         visiting[idx] = false;
         result
     }
@@ -261,6 +263,7 @@ impl<'a, 'f> Bridge<'a, 'f> {
         &mut self,
         slot_idx: u32,
         parent_display: Option<Display>,
+        parent_vertical: bool,
         depth: usize,
         visiting: &mut [bool],
     ) -> Option<NodeId> {
@@ -276,10 +279,12 @@ impl<'a, 'f> Bridge<'a, 'f> {
 
         let default_style = ComputedStyle::default();
         let style = self.styles.get(&slot_idx).unwrap_or(&default_style);
+        let is_vertical = style.writing_mode.is_vertical();
         let taffy_style = translate_style(
             slot,
             style,
             parent_display,
+            parent_vertical,
             self.viewport,
             self.images,
             self.base_url,
@@ -293,6 +298,7 @@ impl<'a, 'f> Bridge<'a, 'f> {
                 self.build_inline_aware_children(
                     &slot.children,
                     style.display,
+                    is_vertical,
                     next_depth,
                     visiting,
                     &mut child_ids,
@@ -307,13 +313,18 @@ impl<'a, 'f> Bridge<'a, 'f> {
                         self.push_contents_children(
                             child,
                             style.display,
+                            is_vertical,
                             next_depth,
                             visiting,
                             &mut child_ids,
                         );
-                    } else if let Some(child_id) =
-                        self.build_node(child, Some(style.display), next_depth, visiting)
-                    {
+                    } else if let Some(child_id) = self.build_node(
+                        child,
+                        Some(style.display),
+                        is_vertical,
+                        next_depth,
+                        visiting,
+                    ) {
                         child_ids.push(child_id);
                     }
                 }
@@ -322,7 +333,8 @@ impl<'a, 'f> Bridge<'a, 'f> {
         if let Some(sr_slot) = slot.shadow_root
             && let Some(sr) = self.dom.get(sr_slot)
             && matches!(sr.kind, NodeKind::ShadowRoot(ShadowMode::Open))
-            && let Some(sr_id) = self.build_node(sr_slot, Some(style.display), next_depth, visiting)
+            && let Some(sr_id) =
+                self.build_node(sr_slot, Some(style.display), is_vertical, next_depth, visiting)
         {
             child_ids.push(sr_id);
         }
@@ -337,6 +349,7 @@ impl<'a, 'f> Bridge<'a, 'f> {
         &mut self,
         slot_idx: u32,
         parent_display: Display,
+        parent_vertical: bool,
         depth: usize,
         visiting: &mut [bool],
         child_ids: &mut Vec<NodeId>,
@@ -356,6 +369,7 @@ impl<'a, 'f> Bridge<'a, 'f> {
                 self.push_contents_children(
                     grandchild,
                     parent_display,
+                    parent_vertical,
                     depth.saturating_add(1),
                     visiting,
                     child_ids,
@@ -363,6 +377,7 @@ impl<'a, 'f> Bridge<'a, 'f> {
             } else if let Some(cid) = self.build_node(
                 grandchild,
                 Some(parent_display),
+                parent_vertical,
                 depth.saturating_add(1),
                 visiting,
             ) {
@@ -388,6 +403,7 @@ impl<'a, 'f> Bridge<'a, 'f> {
         &mut self,
         children: &[u32],
         parent_display: Display,
+        parent_vertical: bool,
         next_depth: usize,
         visiting: &mut [bool],
         child_ids: &mut Vec<NodeId>,
@@ -419,8 +435,7 @@ impl<'a, 'f> Bridge<'a, 'f> {
                 continue;
             }
             if let Some(child_id) =
-                self.build_node(children[i], Some(parent_display), next_depth, visiting)
-            {
+                self.build_node(children[i], Some(parent_display), parent_vertical, next_depth, visiting) {
                 child_ids.push(child_id);
             }
             i += 1;

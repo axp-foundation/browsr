@@ -8,7 +8,7 @@ use taffy::{Dimension, LengthPercentage, LengthPercentageAuto, Size};
 
 use crate::css::{
     AlignKeyword, Alignment, BoxEdges, ComputedStyle, Display, FlexDirection, FlexWrap, GridLine,
-    GridPlacement, Length, Overflow, Position,
+    GridPlacement, GridTrack, GridTrackBound, Length, Overflow, Position,
 };
 use crate::dom::{NodeKind, NodeSlot};
 use crate::fonts::{BUNDLED_ORLO_FONTS, resolve_bundled_orlo_font};
@@ -186,6 +186,7 @@ pub(super) fn translate_style(
     slot: &NodeSlot,
     style: &ComputedStyle,
     parent_display: Option<Display>,
+    parent_vertical: bool,
     viewport: Viewport,
     images: Option<&DecodedImageCache>,
     base_url: Option<&str>,
@@ -253,8 +254,20 @@ pub(super) fn translate_style(
         },
         aspect_ratio: used_ratio(style, natural),
         item_is_replaced: natural.is_some(),
-        grid_column: map_grid_placement(style.grid_column),
-        grid_row: map_grid_placement(style.grid_row),
+        grid_column: map_grid_placement(
+            if parent_display == Some(Display::Grid) && parent_vertical {
+                style.grid_row
+            } else {
+                style.grid_column
+            },
+        ),
+        grid_row: map_grid_placement(
+            if parent_display == Some(Display::Grid) && parent_vertical {
+                style.grid_column
+            } else {
+                style.grid_row
+            },
+        ),
         ..Default::default()
     };
     apply_box_edges_with_borders(
@@ -479,13 +492,67 @@ fn apply_flex_grid_style(
         ),
     };
 
-    out.gap = Size {
-        width: LengthPercentage::length(finite_or(style.column_gap, 0.0).max(0.0)),
-        height: LengthPercentage::length(finite_or(style.row_gap, 0.0).max(0.0)),
+    let vertical_grid = style.display == Display::Grid && style.writing_mode.is_vertical();
+    let (col_gap, row_gap) = if vertical_grid {
+        (style.row_gap, style.column_gap)
+    } else {
+        (style.column_gap, style.row_gap)
     };
-    out.grid_template_columns =
-        super::taffy_tracks::translate_tracks(style.grid_template_columns());
-    out.grid_template_rows = super::taffy_tracks::translate_tracks(style.grid_template_rows());
+    out.gap = Size {
+        width: LengthPercentage::length(finite_or(col_gap, 0.0).max(0.0)),
+        height: LengthPercentage::length(finite_or(row_gap, 0.0).max(0.0)),
+    };
+    let (tpl_cols, tpl_rows) = if vertical_grid {
+        (style.grid_template_rows(), style.grid_template_columns())
+    } else {
+        (style.grid_template_columns(), style.grid_template_rows())
+    };
+    out.grid_template_columns = super::taffy_tracks::translate_tracks(tpl_cols);
+    out.grid_template_rows = super::taffy_tracks::translate_tracks(tpl_rows);
+    let (auto_cols, auto_rows) = if vertical_grid {
+        (&style.grid_auto_rows, &style.grid_auto_columns)
+    } else {
+        (&style.grid_auto_columns, &style.grid_auto_rows)
+    };
+    out.grid_auto_columns = translate_auto_tracks(auto_cols);
+    out.grid_auto_rows = translate_auto_tracks(auto_rows);
+    let col_flow = style.grid_auto_flow.column ^ vertical_grid;
+    out.grid_auto_flow = match (col_flow, style.grid_auto_flow.dense) {
+        (false, false) => taffy::GridAutoFlow::Row,
+        (true, false) => taffy::GridAutoFlow::Column,
+        (false, true) => taffy::GridAutoFlow::RowDense,
+        (true, true) => taffy::GridAutoFlow::ColumnDense,
+    };
+}
+
+fn translate_auto_tracks(tracks: &[GridTrack]) -> Vec<taffy::style::TrackSizingFunction> {
+    use taffy::prelude::{MaxTrackSizingFunction, MinTrackSizingFunction};
+    use taffy::style_helpers::{auto, fr, length, minmax};
+    tracks
+        .iter()
+        .map(|track| match *track {
+            GridTrack::Px(px) => length(px.max(0.0)),
+            GridTrack::Fr(f) => fr(f.max(0.0)),
+            GridTrack::Auto => auto(),
+            GridTrack::MinMax { min, max } => minmax(
+                match min {
+                    GridTrackBound::Px(px) => MinTrackSizingFunction::length(px.max(0.0)),
+                    GridTrackBound::Percent(p) => {
+                        MinTrackSizingFunction::percent((p / 100.0).max(0.0))
+                    }
+                    GridTrackBound::Fr(_) | GridTrackBound::Auto => MinTrackSizingFunction::auto(),
+                },
+                match max {
+                    GridTrackBound::Px(px) => MaxTrackSizingFunction::length(px.max(0.0)),
+                    GridTrackBound::Percent(p) => {
+                        MaxTrackSizingFunction::percent((p / 100.0).max(0.0))
+                    }
+                    GridTrackBound::Fr(f) => MaxTrackSizingFunction::fr(f.max(0.0)),
+                    GridTrackBound::Auto => MaxTrackSizingFunction::auto(),
+                },
+            ),
+        })
+        .collect()
 }
 
 fn map_content_alignment(value: Alignment) -> taffy::AlignContent {
