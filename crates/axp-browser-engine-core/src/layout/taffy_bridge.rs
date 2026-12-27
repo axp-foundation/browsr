@@ -515,9 +515,28 @@ impl<'a, 'f> Bridge<'a, 'f> {
             self.extract_table_node(node_id, sid, box_idx, x0, y0, style, ctx, font_cache);
             return;
         }
-        for index in 0..self.arena.children(node_id).len() {
-            if let Some(&child_id) = self.arena.children(node_id).get(index) {
-                self.extract_node(child_id, child_ctx, font_cache);
+        let is_mc = super::multicol::is_multicol_container(style);
+        let child_ids: Vec<NodeId> = self.arena.children(node_id).to_vec();
+        let child_slots: Vec<Option<u32>> = child_ids.iter().map(|&cid| match self.arena.ctx(cid) {
+            LayoutNodeCtx::Slot(s) => Some(s),
+            LayoutNodeCtx::InlineGroup(_) => None,
+        }).collect();
+        let use_floats = !is_mc && super::float_layout::has_float_or_clear(style, self.styles, child_slots.iter().copied().flatten());
+        let mut records = (is_mc || use_floats).then(|| Vec::with_capacity(child_ids.len()));
+        for (child_id, slot_opt) in child_ids.into_iter().zip(child_slots) {
+            let start_idx = self.boxes.len();
+            self.extract_node(child_id, child_ctx, font_cache);
+            if let Some(recs) = &mut records && let Some(slot_idx) = slot_opt {
+                let (end_idx, is_out_of_flow) = (self.boxes.len(), self.arena.is_out_of_flow(child_id));
+                recs.push(super::float_layout::FloatChildRecord { start_idx, end_idx, slot_idx, is_out_of_flow });
+            }
+        }
+        if let Some(recs) = records {
+            let (cw, ch) = (child_ctx.container_w, child_ctx.container_h);
+            if is_mc {
+                super::multicol::reflow_multicol_children(style, box_idx, x, y, cw, ch, self.styles, &recs, &mut self.boxes);
+            } else {
+                super::float_layout::reflow_float_children(style, box_idx, x, y, cw, self.styles, &recs, &mut self.boxes);
             }
         }
     }

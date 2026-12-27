@@ -399,6 +399,25 @@ fn get_style_prop(vm: &Vm, handle: &ElementHandle, name: &str) -> String {
     .unwrap_or_default()
 }
 
+fn canonicalize_inline_value(key: &str, value: &str) -> Cow<'static, str> {
+    let is_image_prop = key.eq_ignore_ascii_case("background-image")
+        || key.eq_ignore_ascii_case("content")
+        || key.eq_ignore_ascii_case("border-image-source")
+        || key.eq_ignore_ascii_case("list-style-image")
+        || key.eq_ignore_ascii_case("mask-image");
+    let is_cursor = key.eq_ignore_ascii_case("cursor");
+    if is_image_prop || is_cursor {
+        let allow_gradients = !is_cursor;
+        if let Some(canon) = crate::css::canonicalize_image_set(value, allow_gradients) {
+            return Cow::Owned(canon);
+        }
+        if allow_gradients && let Some(canon) = crate::css::canonicalize_gradient(value) {
+            return Cow::Owned(canon);
+        }
+    }
+    Cow::Owned(value.to_owned())
+}
+
 pub(crate) fn set_style_prop(vm: &Vm, handle: &ElementHandle, name: &str, value: &str) {
     let key = name.trim();
     let new_val = value.trim();
@@ -411,6 +430,11 @@ pub(crate) fn set_style_prop(vm: &Vm, handle: &ElementHandle, name: &str, value:
     if !valid {
         return;
     }
+    let stored_val: Cow<'_, str> = if new_val.is_empty() {
+        Cow::Borrowed("")
+    } else {
+        canonicalize_inline_value(key, new_val)
+    };
     let _ = with_doc_dom(vm, handle.doc_id, |state| {
         let Some(node) = state.dom.get_mut(handle.slot) else {
             return;
@@ -419,10 +443,10 @@ pub(crate) fn set_style_prop(vm: &Vm, handle: &ElementHandle, name: &str, value:
             return;
         }
         let css = node.attr("style").unwrap_or("");
-        let extra = if new_val.is_empty() {
+        let extra = if stored_val.is_empty() {
             0
         } else {
-            key.len() + new_val.len() + 4
+            key.len() + stored_val.len() + 4
         };
         let mut next = String::with_capacity(css.len() + extra);
         for part in css.split(';') {
@@ -434,8 +458,8 @@ pub(crate) fn set_style_prop(vm: &Vm, handle: &ElementHandle, name: &str, value:
                 append_style_decl(&mut next, k, v);
             }
         }
-        if !new_val.is_empty() {
-            append_style_decl(&mut next, key, new_val);
+        if !stored_val.is_empty() {
+            append_style_decl(&mut next, key, &stored_val);
         }
         node.set_attr("style", next);
         state.dom_mutated = true;

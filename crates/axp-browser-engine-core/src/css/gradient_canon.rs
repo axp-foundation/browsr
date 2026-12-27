@@ -1,0 +1,367 @@
+//! Strict CSS Images 4 gradient parser and canonical serializer (including color interpolation).
+
+use super::flex_grid::split_top_level_whitespace;
+use super::values::split_top_level_commas;
+
+/// Canonicalize a CSS Images 4 gradient function call (`linear-gradient`, `radial-gradient`,
+/// `conic-gradient`, and `repeating-*-gradient`).
+#[must_use]
+pub fn canonicalize_gradient(value: &str) -> Option<String> {
+    let trimmed = value.trim();
+    let open = trimmed.find('(')?;
+    let close = open + find_closing_paren(trimmed.get(open..)?)?;
+    if !trimmed.get(close + 1..)?.trim().is_empty() {
+        return None;
+    }
+    let name = trimmed.get(..open)?.trim().to_ascii_lowercase();
+    let inner = trimmed.get(open + 1..close)?.trim();
+    if inner.is_empty() {
+        return None;
+    }
+    let args = split_top_level_commas(inner);
+    let (kind, is_repeating) = match name.as_str() {
+        "linear-gradient" => (GradKind::Linear, false),
+        "repeating-linear-gradient" => (GradKind::Linear, true),
+        "radial-gradient" => (GradKind::Radial, false),
+        "repeating-radial-gradient" => (GradKind::Radial, true),
+        "conic-gradient" => (GradKind::Conic, false),
+        "repeating-conic-gradient" => (GradKind::Conic, true),
+        _ => return None,
+    };
+    let _ = is_repeating;
+    let first = args.first()?.trim();
+    let (spec, raw_interp, stop_args) = match parse_prelude(kind, first) {
+        Some((s, interp)) => (s, interp, &args[1..]),
+        None => (String::new(), None, &args[..]),
+    };
+    if stop_args.is_empty() {
+        return None;
+    }
+    let has_non_legacy = stop_args.iter().any(|s| is_non_legacy_stop(s));
+    let interp = raw_interp.and_then(|m| {
+        let default = if has_non_legacy { "oklab" } else { "srgb" };
+        (m != default).then_some(m)
+    });
+    let stops = stop_args
+        .iter()
+        .map(|s| s.trim())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let body = match (spec.is_empty(), interp) {
+        (true, None) => stops,
+        (true, Some(m)) => format!("in {m}, {stops}"),
+        (false, None) => format!("{spec}, {stops}"),
+        (false, Some(m)) => format!("{spec} in {m}, {stops}"),
+    };
+    Some(format!("{name}({body})"))
+}
+
+#[derive(Clone, Copy)]
+enum GradKind {
+    Linear,
+    Radial,
+    Conic,
+}
+
+fn parse_prelude(kind: GradKind, prelude: &str) -> Option<(String, Option<String>)> {
+    let (interp, rest) = extract_strict_interpolation(prelude)?;
+    let spec = match kind {
+        GradKind::Linear => normalize_linear_spec(&rest)?,
+        GradKind::Radial => normalize_radial_spec(&rest)?,
+        GradKind::Conic => normalize_conic_spec(&rest)?,
+    };
+    if spec.is_empty() && interp.is_none() {
+        return None;
+    }
+    Some((spec, interp))
+}
+
+fn extract_strict_interpolation(prelude: &str) -> Option<(Option<String>, String)> {
+    let toks = split_top_level_whitespace(prelude);
+    let Some(in_idx) = toks.iter().position(|t| t.eq_ignore_ascii_case("in")) else {
+        return Some((None, prelude.trim().to_owned()));
+    };
+    let (method, consumed) = parse_interp_method(toks.get(in_idx + 1..)?)?;
+    let after = in_idx + 1 + consumed;
+    if in_idx > 0 && after < toks.len() {
+        return None;
+    }
+    let mut rem = Vec::with_capacity(toks.len().saturating_sub(1 + consumed));
+    rem.extend_from_slice(&toks[..in_idx]);
+    rem.extend_from_slice(&toks[after..]);
+    Some((Some(method), rem.join(" ")))
+}
+
+fn parse_interp_method(tokens: &[&str]) -> Option<(String, usize)> {
+    let cs_lower = tokens.first()?.to_ascii_lowercase();
+    let (canon, is_polar) = match cs_lower.as_str() {
+        "lab" => ("lab", false),
+        "oklab" => ("oklab", false),
+        "srgb" => ("srgb", false),
+        "srgb-linear" => ("srgb-linear", false),
+        "display-p3" => ("display-p3", false),
+        "display-p3-linear" => ("display-p3-linear", false),
+        "a98-rgb" => ("a98-rgb", false),
+        "prophoto-rgb" => ("prophoto-rgb", false),
+        "rec2020" => ("rec2020", false),
+        "xyz" | "xyz-d65" => ("xyz-d65", false),
+        "xyz-d50" => ("xyz-d50", false),
+        "hsl" => ("hsl", true),
+        "hwb" => ("hwb", true),
+        "lch" => ("lch", true),
+        "oklch" => ("oklch", true),
+        _ => return None,
+    };
+    if is_polar
+        && let (Some(mode), Some(hue_kw)) = (tokens.get(1), tokens.get(2))
+        && hue_kw.eq_ignore_ascii_case("hue")
+    {
+        return match mode.to_ascii_lowercase().as_str() {
+            "shorter" => Some((canon.to_owned(), 3)),
+            "longer" => Some((format!("{canon} longer hue"), 3)),
+            "increasing" => Some((format!("{canon} increasing hue"), 3)),
+            "decreasing" => Some((format!("{canon} decreasing hue"), 3)),
+            _ => None,
+        };
+    }
+    if let Some(next) = tokens.get(1)
+        && matches!(
+            next.to_ascii_lowercase().as_str(),
+            "shorter" | "longer" | "increasing" | "decreasing" | "hue"
+        )
+    {
+        return None;
+    }
+    Some((canon.to_owned(), 1))
+}
+
+fn normalize_linear_spec(spec: &str) -> Option<String> {
+    let s = spec.trim();
+    if s.is_empty() {
+        return Some(String::new());
+    }
+    let lower = s.to_ascii_lowercase();
+    if lower.starts_with("to ") {
+        let toks = split_top_level_whitespace(&lower[3..]);
+        let valid = !toks.is_empty()
+            && toks.len() <= 2
+            && toks
+                .iter()
+                .all(|t| matches!(*t, "top" | "bottom" | "left" | "right"));
+        return valid.then_some(lower);
+    }
+    is_angle_token(&lower).then_some(lower)
+}
+
+fn normalize_radial_spec(spec: &str) -> Option<String> {
+    let s = spec.trim();
+    if s.is_empty() {
+        return Some(String::new());
+    }
+    let (shape_part, pos_part) = split_at_keyword(s);
+    let toks = split_top_level_whitespace(shape_part);
+    let mut shape: Option<&str> = None;
+    let mut dims = Vec::new();
+    let mut size_kw: Option<&str> = None;
+    for tok in toks {
+        let lower = tok.to_ascii_lowercase();
+        match lower.as_str() {
+            "circle" if shape.is_none() => shape = Some("circle"),
+            "ellipse" if shape.is_none() => shape = Some("ellipse"),
+            "closest-side" | "farthest-side" | "closest-corner" | "farthest-corner"
+                if size_kw.is_none() && dims.is_empty() =>
+            {
+                size_kw = Some(match lower.as_str() {
+                    "closest-side" => "closest-side",
+                    "farthest-side" => "farthest-side",
+                    "closest-corner" => "closest-corner",
+                    _ => "farthest-corner",
+                });
+            }
+            _ if size_kw.is_none() && is_len_pct_token(&lower) => dims.push(lower),
+            _ => return None,
+        }
+    }
+    let mut out = Vec::new();
+    if dims.len() == 2 {
+        if shape == Some("circle") {
+            return None;
+        }
+        out.extend(dims);
+    } else if dims.len() == 1 {
+        if shape == Some("ellipse") {
+            return None;
+        }
+        out.push(dims[0].clone());
+    } else if !dims.is_empty() {
+        return None;
+    } else {
+        if let Some(sh) = shape
+            && sh == "circle"
+        {
+            out.push("circle".to_owned());
+        }
+        if let Some(kw) = size_kw
+            && kw != "farthest-corner"
+        {
+            out.push(kw.to_owned());
+        }
+    }
+    if let Some(pos) = pos_part {
+        let p = pos.trim();
+        if p.is_empty() {
+            return None;
+        }
+        out.push(format!("at {p}"));
+    }
+    if out.is_empty() && shape != Some("ellipse") && size_kw != Some("farthest-corner") {
+        return None;
+    }
+    Some(out.join(" "))
+}
+
+fn normalize_conic_spec(spec: &str) -> Option<String> {
+    let s = spec.trim();
+    if s.is_empty() {
+        return Some(String::new());
+    }
+    let (from_part, pos_part) = split_at_keyword(s);
+    let mut out = Vec::new();
+    let ftoks = split_top_level_whitespace(from_part);
+    match ftoks.as_slice() {
+        [] => {}
+        [kw, ang] if kw.eq_ignore_ascii_case("from") && is_angle_token(ang) => {
+            out.push(format!("from {}", ang.to_ascii_lowercase()));
+        }
+        _ => return None,
+    }
+    if let Some(pos) = pos_part {
+        let p = pos.trim();
+        if p.is_empty() {
+            return None;
+        }
+        out.push(format!("at {p}"));
+    }
+    if out.is_empty() {
+        return None;
+    }
+    Some(out.join(" "))
+}
+
+fn split_at_keyword(s: &str) -> (&str, Option<&str>) {
+    let mut offset = 0usize;
+    for tok in s.split_ascii_whitespace() {
+        if let Some(pos) = s[offset..].find(tok) {
+            let start = offset + pos;
+            if tok.eq_ignore_ascii_case("at") {
+                return (s[..start].trim(), Some(s[start + tok.len()..].trim()));
+            }
+            offset = start + tok.len();
+        }
+    }
+    (s.trim(), None)
+}
+
+fn is_non_legacy_stop(stop: &str) -> bool {
+    let first = split_top_level_whitespace(stop)
+        .first()
+        .copied()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    first.starts_with("color(")
+        || first.starts_with("lab(")
+        || first.starts_with("lch(")
+        || first.starts_with("oklab(")
+        || first.starts_with("oklch(")
+        || first.starts_with("color-mix(")
+}
+
+fn is_angle_token(tok: &str) -> bool {
+    let l = tok.to_ascii_lowercase();
+    let num = l
+        .strip_suffix("deg")
+        .or_else(|| l.strip_suffix("turn"))
+        .or_else(|| l.strip_suffix("grad"))
+        .or_else(|| l.strip_suffix("rad"));
+    num.is_some_and(|n| n.trim().parse::<f64>().is_ok_and(f64::is_finite))
+}
+
+fn is_len_pct_token(tok: &str) -> bool {
+    let l = tok.to_ascii_lowercase();
+    for unit in ["px", "em", "rem", "%", "vw", "vh", "vmin", "vmax", "ch", "ex", "pt", "cm", "mm", "in", "pc"] {
+        if let Some(n) = l.strip_suffix(unit) {
+            return n.trim().parse::<f64>().is_ok_and(f64::is_finite);
+        }
+    }
+    l == "0"
+}
+
+fn find_closing_paren(src: &str) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut quote: Option<char> = None;
+    for (idx, ch) in src.char_indices() {
+        if let Some(q) = quote {
+            if ch == q {
+                quote = None;
+            }
+            continue;
+        }
+        match ch {
+            '"' | '\'' => quote = Some(ch),
+            '(' => depth += 1,
+            ')' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return Some(idx);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn canonicalizes_gradient_interpolation_methods() {
+        assert_eq!(
+            canonicalize_gradient("linear-gradient(in srgb, red, blue)").as_deref(),
+            Some("linear-gradient(red, blue)")
+        );
+        assert_eq!(
+            canonicalize_gradient("linear-gradient(in oklab, color(srgb 1 0 0), blue)").as_deref(),
+            Some("linear-gradient(color(srgb 1 0 0), blue)")
+        );
+        assert_eq!(
+            canonicalize_gradient("linear-gradient(in xyz 30deg, red, blue)").as_deref(),
+            Some("linear-gradient(30deg in xyz-d65, red, blue)")
+        );
+        assert_eq!(
+            canonicalize_gradient("linear-gradient(in oklch shorter hue to right bottom, red, 50%, blue)").as_deref(),
+            Some("linear-gradient(to right bottom in oklch, red, 50%, blue)")
+        );
+        assert_eq!(
+            canonicalize_gradient("radial-gradient(in lab ellipse 50% 40em, red, blue)").as_deref(),
+            Some("radial-gradient(50% 40em in lab, red, blue)")
+        );
+        assert_eq!(
+            canonicalize_gradient("radial-gradient(in srgb at right center, red, blue)").as_deref(),
+            Some("radial-gradient(at right center, red, blue)")
+        );
+        assert_eq!(
+            canonicalize_gradient("conic-gradient(in hsl longer hue from 30deg, red, blue)").as_deref(),
+            Some("conic-gradient(from 30deg in hsl longer hue, red, blue)")
+        );
+        assert_eq!(
+            canonicalize_gradient("conic-gradient(in srgb at left 10px top 50em, red, blue)").as_deref(),
+            Some("conic-gradient(at left 10px top 50em, red, blue)")
+        );
+        assert_eq!(
+            canonicalize_gradient("linear-gradient(in lab invalid, red, blue)"),
+            None
+        );
+    }
+}

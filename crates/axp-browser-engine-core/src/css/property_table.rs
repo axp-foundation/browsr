@@ -16,7 +16,7 @@ use super::types::{Color, Length, Overflow};
 use super::ua_defaults::{parse_font_size, parse_font_stretch, parse_font_weight};
 use super::units::{LengthContext, parse_length_percentage, parse_number, parse_px_length};
 use super::values::{parse_linear_gradient, parse_transform, split_top_level_commas};
-use super::values_ext::{SafeAreaInsets, parse_image_set, resolve_env_references};
+use super::values_ext::{SafeAreaInsets, resolve_env_references};
 
 const DUMMY_CURRENT_COLOR: Color = Color {
     r: 0,
@@ -329,12 +329,15 @@ fn is_valid_background_image(lower: &str) -> bool {
     }
     split_top_level_commas(lower).into_iter().all(|part| {
         let p = part.trim();
+        if p.starts_with("image-set(") || p.starts_with("-webkit-image-set(") {
+            return super::image_set::canonicalize_image_set(p, true).is_some();
+        }
         super::property_table_wave4::is_valid_image_value(p)
+            || super::gradient_canon::canonicalize_gradient(p).is_some()
             || parse_linear_gradient(p, |c| {
                 parse_color_with_current(c, Some(DUMMY_CURRENT_COLOR))
             })
             .is_some()
-            || (p.starts_with("image-set(") && parse_image_set(p).is_some_and(|c| !c.is_empty()))
     })
 }
 
@@ -358,7 +361,8 @@ fn is_valid_background_token(tok: &str, ctx: &LengthContext) -> bool {
         || is_valid_color(tok)
         || is_url_fn(tok)
         || super::property_table_wave4::is_valid_image_value(tok)
-        || (tok.starts_with("image-set(") && parse_image_set(tok).is_some_and(|c| !c.is_empty()))
+        || super::image_set::canonicalize_image_set(tok, true).is_some()
+        || super::gradient_canon::canonicalize_gradient(tok).is_some()
         || parse_linear_gradient(tok, |c| {
             parse_color_with_current(c, Some(DUMMY_CURRENT_COLOR))
         })
@@ -514,8 +518,11 @@ fn is_valid_cursor(lower: &str) -> bool {
         return false;
     }
     fallbacks.iter().all(|fb| {
-        let is_img =
-            |s: &str| is_url_fn(s) || s.starts_with("image-set(") || s.starts_with("light-dark(");
+        let is_img = |s: &str| {
+            is_url_fn(s)
+                || super::image_set::canonicalize_image_set(s, false).is_some()
+                || s.starts_with("light-dark(")
+        };
         let is_coord = |s: &str| s.parse::<f32>().is_ok() || s.starts_with("calc(");
         match split_top_level_whitespace(fb.trim()).as_slice() {
             [img] => is_img(img),

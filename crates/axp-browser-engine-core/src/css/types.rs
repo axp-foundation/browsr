@@ -166,6 +166,8 @@ pub struct ComputedStyle {
     pub unicode_bidi: UnicodeBidi,
     /// Optional boxed CSS Multi-column layout spec.
     pub multicol: Option<Box<MulticolSpec>>,
+    /// Canonical CSS Color 4 serializations for color properties that cannot serialize losslessly as `rgb()`.
+    pub computed_colors: Option<Box<std::collections::BTreeMap<String, String>>>,
     /// Inherited `text-transform` mode (default `none`).
     pub text_transform: TextTransform,
     /// Inherited `cursor` keyword (default `auto`).
@@ -378,6 +380,7 @@ impl Default for ComputedStyle {
             writing_mode: WritingMode::HorizontalTb,
             unicode_bidi: UnicodeBidi::Normal,
             multicol: None,
+            computed_colors: None,
             text_transform: TextTransform::None,
             cursor: Cursor::Auto,
             webkit_text_security: false,

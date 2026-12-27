@@ -658,6 +658,20 @@ pub(super) fn is_valid_image_value(part: &str) -> bool {
     }
     let fn_name = trimmed[..open].trim().to_ascii_lowercase();
     let inner = trimmed[open + 1..close].trim();
+    if matches!(fn_name.as_str(), "image-set" | "-webkit-image-set") {
+        return super::image_set::canonicalize_image_set(trimmed, true).is_some();
+    }
+    if matches!(
+        fn_name.as_str(),
+        "linear-gradient"
+            | "repeating-linear-gradient"
+            | "radial-gradient"
+            | "repeating-radial-gradient"
+            | "conic-gradient"
+            | "repeating-conic-gradient"
+    ) {
+        return super::gradient_canon::canonicalize_gradient(trimmed).is_some();
+    }
     !inner.is_empty() && IMAGE_FNS.contains(&fn_name.as_str())
 }
 

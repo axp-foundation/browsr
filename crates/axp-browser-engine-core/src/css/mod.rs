@@ -1,6 +1,7 @@
 //! CSS stylesheet parser, selector matcher, and style cascade over `SlabDom`.
 
 mod alignment;
+mod anim_eval;
 mod at_rules;
 mod at_rules_ext;
 mod background_props;
@@ -12,12 +13,16 @@ mod border_props;
 mod cascade;
 mod cascade_decl;
 mod color;
+mod color_convert;
 mod color_spaces;
+mod color_value;
 mod counters;
 mod custom_props;
 mod expand;
 mod flex_grid;
+mod gradient_canon;
 mod grid_areas;
+mod image_set;
 mod incremental;
 mod intern;
 mod intern_match;
@@ -90,6 +95,8 @@ pub use color_spaces::{
     lch_to_srgb_u8, mix_colors, oklab_to_srgb_u8, oklch_to_srgb_u8, parse_color_ext_with_context,
     srgb_to_hwb, srgb_to_lab, srgb_to_oklab,
 };
+pub use gradient_canon::canonicalize_gradient;
+pub use image_set::canonicalize_image_set;
 pub use counters::{
     CounterScope, evaluate_content, evaluate_content_with_quotes, format_counter_value,
 };
@@ -151,4 +158,4 @@ pub use types::{
 pub use values_ext::{
     ImageSetCandidate, SafeAreaInsets, parse_image_set, resolve_env_references, resolve_image_set,
 };
-pub use writing_bidi::ClearMode;
+pub use writing_bidi::{ClearMode, ColumnFill, ColumnSpan, MulticolSpec};

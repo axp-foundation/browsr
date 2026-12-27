@@ -60,6 +60,14 @@ pub(super) fn serialize_computed_style(
             push(k, v.to_owned());
         }
     }
+    if let Some(c4) = s.computed_colors.as_deref() {
+        for (k, v) in c4 {
+            if !props.contains_key(k) {
+                ordered_keys.push(k.clone());
+            }
+            props.insert(k.clone(), v.clone());
+        }
+    }
     ComputedStyleData {
         props,
         ordered_keys,

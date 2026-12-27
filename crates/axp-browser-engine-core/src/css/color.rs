@@ -52,7 +52,16 @@ fn parse_color_base_with_depth(v: &str, current: Option<Color>, depth: usize) ->
         return parse_color_mix_fn(inner, current, depth);
     }
     if let Some(inner) = strip_color_fn(v, "color(") {
-        return parse_color_fn(inner);
+        return parse_color_fn(inner).or_else(|| {
+            super::color_value::parse_computed_color(
+                v,
+                super::color_spaces::ColorParseContext {
+                    current_color: current,
+                    is_dark: false,
+                },
+            )
+            .map(super::color_value::ComputedColor::to_srgb_u8)
+        });
     }
     if let Some(inner) = strip_color_fn(v, "rgba(").or_else(|| strip_color_fn(v, "rgb(")) {
         return parse_rgb_color(inner);

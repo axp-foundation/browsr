@@ -75,6 +75,7 @@ fn hash_paint_and_text_fields<H: Hasher>(s: &ComputedStyle, h: &mut H) {
         lsi.hash_into(h);
     }
     s.color.hash(h);
+    s.computed_colors.hash(h);
     s.border_color.hash(h);
     s.border_width.to_bits().hash(h);
     s.border_sides.hash_into(h);
@@ -355,6 +356,7 @@ fn paint_and_text_fields_eq(a: &ComputedStyle, b: &ComputedStyle) -> bool {
         && a.border_image == b.border_image
         && a.list_style_image == b.list_style_image
         && a.color == b.color
+        && a.computed_colors == b.computed_colors
         && a.border_color == b.border_color
         && a.border_width.to_bits() == b.border_width.to_bits()
         && a.border_sides.eq_bits(&b.border_sides)

@@ -65,6 +65,62 @@ pub(super) fn apply_cascaded_declaration_with_origins(
     apply_cascaded_declaration_normalized(style, flags, property, raw_value, normalized_value);
 }
 
+fn is_color4_property(property: &str) -> bool {
+    matches!(
+        property,
+        "color"
+            | "background-color"
+            | "border-top-color"
+            | "border-right-color"
+            | "border-bottom-color"
+            | "border-left-color"
+            | "outline-color"
+            | "text-decoration-color"
+            | "caret-color"
+            | "accent-color"
+            | "column-rule-color"
+    )
+}
+
+fn has_color4_syntax(normalized: &str) -> bool {
+    normalized.contains("color(")
+        || normalized.contains("lab(")
+        || normalized.contains("oklab(")
+        || normalized.contains("lch(")
+        || normalized.contains("oklch(")
+        || normalized.contains("color-mix(")
+        || normalized.contains(" from ")
+        || normalized.contains("none")
+}
+
+fn record_computed_color(
+    style: &mut ComputedStyle,
+    flags: &InheritedFlags,
+    property: &str,
+    normalized_value: &str,
+) {
+    if !is_color4_property(property) {
+        return;
+    }
+    if has_color4_syntax(normalized_value) {
+        let ctx = super::color_spaces::ColorParseContext {
+            current_color: style.color,
+            is_dark: false,
+        };
+        if let Some(formatted) = super::color_value::format_computed_color(normalized_value, ctx) {
+            style
+                .computed_colors
+                .get_or_insert_with(Box::default)
+                .insert(property.to_owned(), formatted);
+            return;
+        }
+    }
+    let _ = flags;
+    if let Some(map) = &mut style.computed_colors {
+        map.remove(property);
+    }
+}
+
 pub(super) fn apply_cascaded_declaration_normalized(
     style: &mut ComputedStyle,
     flags: &mut InheritedFlags,
@@ -72,6 +128,7 @@ pub(super) fn apply_cascaded_declaration_normalized(
     raw_value: &str,
     normalized_value: &str,
 ) {
+    record_computed_color(style, flags, property, normalized_value);
     match property {
         "font-size" => {
             if let Some(px) = parse_font_size(normalized_value, &flags.lengths) {
@@ -204,6 +261,16 @@ pub(super) fn apply_inherited_fallbacks(
     }
     if !flags.color_set {
         style.color = parent_style.color;
+        if let Some(parent_c4) = parent_style
+            .computed_colors
+            .as_deref()
+            .and_then(|m| m.get("color"))
+        {
+            style
+                .computed_colors
+                .get_or_insert_with(Box::default)
+                .insert("color".to_owned(), parent_c4.clone());
+        }
     }
     if !flags.font_size_set {
         style.font_size = parent_style.font_size;

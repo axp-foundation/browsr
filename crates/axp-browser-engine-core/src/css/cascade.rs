@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use crate::dom::{NodeKind, NodeSlot, ShadowMode, SlabDom};
 
+use super::anim_eval::{FullCascadeGuard, apply_active_keyframes, apply_css_transitions};
 use super::at_rules::MediaEnv;
 use super::at_rules_ext::{ContainerSize, element_in_scope, eval_container_query};
 use super::cascade_decl::{
@@ -14,10 +15,7 @@ use super::custom_props::{CustomPropScope, resolve_var_references};
 use super::expand::{expand_shorthand, physical_name, shorthand_longhands};
 use super::intern::ElementAtomCache;
 use super::intern_match::selector_matches_slot_indexed;
-use super::keyframes::{
-    KeyframeMap, animation_elapsed_ms, apply_forwards_keyframes_with_viewport,
-    collect_keyframes_for_dom,
-};
+use super::keyframes::{KeyframeMap, animation_elapsed_ms, collect_keyframes_for_dom};
 use super::parser::parse_declaration_list;
 use super::property_registry::{PropertyRegistry, validate_syntax_value};
 use super::pseudo_props::{ContentValue, PseudoElementKind};
@@ -118,6 +116,7 @@ pub(super) fn compute_styles_with_state_and_extra(
     let mut containers: Vec<ContainerSize> = Vec::new();
     let mut scratch = CascadeScratch::default();
     scratch.rule_scratch.ensure_len(compiled.rules.len());
+    let _full_cascade = FullCascadeGuard::enter();
     walk_cascade(
         dom,
         dom.document_slot(),
@@ -219,7 +218,7 @@ fn walk_cascade(
                 containers,
                 scratch,
             );
-            apply_forwards_keyframes_with_viewport(
+            apply_active_keyframes(
                 &mut s,
                 keyframes,
                 p.as_deref().or(parent_props.map(Arc::as_ref)),
@@ -486,6 +485,27 @@ pub(super) fn resolve_element_style(
         resolve_after_ends_with_space(cctx.rules, scratch, effective_props);
     if style.display == Display::Inline && parent_style.text_overflow_ellipsis {
         style.text_overflow_ellipsis = true;
+    }
+    apply_css_transitions(dom, slot, &mut style, flags);
+    if style
+        .animation
+        .as_deref()
+        .is_some_and(|a| a.name.is_some())
+        && !super::anim_eval::in_full_cascade()
+    {
+        let keyframes = collect_keyframes_for_dom(dom, cctx.env, &[]);
+        apply_active_keyframes(
+            &mut style,
+            &keyframes,
+            effective_props,
+            animation_elapsed_ms(),
+            Viewport {
+                width: cctx.env.viewport_width,
+                height: cctx.env.viewport_height,
+                scroll_x: 0.0,
+                scroll_y: 0.0,
+            },
+        );
     }
     (style, own_props)
 }
