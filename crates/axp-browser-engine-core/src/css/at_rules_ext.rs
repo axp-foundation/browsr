@@ -3,7 +3,10 @@
 use crate::dom::{NO_NODE, SlabDom};
 
 use super::property_table::validate_property_value;
-use super::selector::{SelectorList, parse_selector_list_strict, selector_list_matches};
+use super::selector::{
+    SelectorList, parse_selector_list_strict, selector_list_matches,
+    selector_list_matches_with_scope,
+};
 
 /// Parsed CSS `@import` rule metadata.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -392,11 +395,7 @@ pub fn parse_scope_prelude(prelude: &str) -> Option<ScopeRule> {
     let root = parse_selector_list_strict(root_sel).ok()?;
     let (limit, limit_raw) = if let Some(raw) = to_parts.get(1) {
         let limit_sel = strip_outer_parens(raw.trim()).unwrap_or(raw.trim()).trim();
-        let parsed = if limit_sel.contains(":scope") {
-            None
-        } else {
-            Some(parse_selector_list_strict(limit_sel).ok()?)
-        };
+        let parsed = Some(parse_selector_list_strict(limit_sel).ok()?);
         (parsed, Some(limit_sel.to_owned()))
     } else {
         (None, None)
@@ -413,18 +412,21 @@ pub fn parse_scope_prelude(prelude: &str) -> Option<ScopeRule> {
 #[cfg(test)]
 #[must_use]
 pub(crate) fn element_in_scope(dom: &SlabDom, slot_idx: u32, scope: &ScopeRule) -> bool {
-    scope_allows_element(dom, slot_idx, scope, true)
+    !matching_scope_roots(dom, slot_idx, scope, true).is_empty()
 }
 
-/// Return `true` when `slot_idx` is inside `scope`, optionally requiring `slot_idx`
-/// to be a strict descendant of the matching scoping root (`include_root_self = false`).
+/// Return all active `@scope` root slots containing `slot_idx` (nearest first).
+///
+/// When `include_root_self` is `true`, `slot_idx` itself is included if it matches `scope.root`
+/// and is not blocked by `scope`'s limit.
 #[must_use]
-pub(crate) fn scope_allows_element(
+pub(crate) fn matching_scope_roots(
     dom: &SlabDom,
     slot_idx: u32,
     scope: &ScopeRule,
     include_root_self: bool,
-) -> bool {
+) -> Vec<u32> {
+    let mut roots = Vec::new();
     let mut path = Vec::new();
     let mut cur = slot_idx;
     let mut steps = 0usize;
@@ -435,65 +437,27 @@ pub(crate) fn scope_allows_element(
                 .iter()
                 .any(|&node| scope_limit_matches_at(dom, node, cur, scope));
             if !blocked {
-                return true;
+                roots.push(cur);
             }
         }
         let Some(slot) = dom.get(cur) else {
-            return false;
+            break;
         };
         cur = slot.parent;
         steps += 1;
     }
-    false
+    roots
 }
 
 fn scope_limit_matches_at(dom: &SlabDom, node: u32, root: u32, scope: &ScopeRule) -> bool {
     if let Some(ref limit) = scope.limit {
-        return selector_list_matches(dom, node, limit);
+        return selector_list_matches_with_scope(dom, node, limit, Some(root));
     }
     let Some(ref raw) = scope.limit_raw else {
         return false;
     };
-    raw.split(',').any(|part| {
-        let sel = part.trim();
-        if sel.is_empty() {
-            return false;
-        }
-        if !sel.contains(":scope") {
-            return parse_selector_list_strict(sel)
-                .is_ok_and(|list| selector_list_matches(dom, node, &list));
-        }
-        if sel == ":scope" {
-            return node == root;
-        }
-        if let Some(rest) = sel.strip_prefix(":scope") {
-            let rest = rest.trim_start();
-            if let Some(child_sel) = rest.strip_prefix('>') {
-                let is_direct_child = dom.get(node).is_some_and(|s| s.parent == root);
-                return is_direct_child
-                    && parse_selector_list_strict(child_sel.trim())
-                        .is_ok_and(|list| selector_list_matches(dom, node, &list));
-            }
-            if is_strict_descendant(dom, node, root) {
-                return parse_selector_list_strict(rest)
-                    .is_ok_and(|list| selector_list_matches(dom, node, &list));
-            }
-        }
-        false
-    })
-}
-
-fn is_strict_descendant(dom: &SlabDom, node: u32, ancestor: u32) -> bool {
-    let mut cur = dom.get(node).map_or(NO_NODE, |s| s.parent);
-    let mut steps = 0usize;
-    while cur != NO_NODE && steps < 256 {
-        if cur == ancestor {
-            return true;
-        }
-        cur = dom.get(cur).map_or(NO_NODE, |s| s.parent);
-        steps += 1;
-    }
-    false
+    parse_selector_list_strict(raw)
+        .is_ok_and(|list| selector_list_matches_with_scope(dom, node, &list, Some(root)))
 }
 
 fn parse_px_len(value: &str) -> Option<f32> {
