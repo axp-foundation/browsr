@@ -2,15 +2,17 @@
 
 use super::background_props::{CssFilter, DropShadowSpec};
 use super::background_props_fmt::{
-    format_background_position, format_clip_path, format_filter, format_filter_with_current,
-    format_object_position,
+    format_background_image, format_background_position, format_background_size, format_clip_path,
+    format_filter, format_filter_with_current, format_object_position,
 };
 use super::border_format::format_text_shadows;
 use super::border_format::{format_box_shadows, format_color_css, format_corner_radius};
+use super::border_props::BORDER_WIDTH_MEDIUM;
 use super::keyframes_interp::{filter_identity, format_transform_ops, format_transform_origin_css};
 use super::style_map::FxHashMap;
 use super::text_props::LineHeight;
-use super::types::{Color, ComputedStyle, Display, Length, Position, Visibility};
+use super::types::{Color, ComputedStyle, Display, InheritedFlags, Length, Position, Visibility};
+use super::units::parse_px_length;
 
 pub(super) const DEFAULT_COLOR: Color = Color {
     r: 0,
@@ -72,7 +74,63 @@ pub(super) fn extract_computed_prop(s: &ComputedStyle, prop: &str) -> Option<Str
         ),
         "background-position-x" => extract_bg_pos_axis(s, true),
         "background-position-y" => extract_bg_pos_axis(s, false),
+        "background-size" => {
+            if s.background_layers.is_empty() {
+                "auto".to_owned()
+            } else {
+                let sizes: Vec<_> = s.background_layers.iter().map(|l| l.size).collect();
+                format_background_size(&sizes)
+            }
+        }
+        "background-image" => s
+            .computed_colors
+            .as_deref()
+            .and_then(|m| m.get("background-image").cloned())
+            .unwrap_or_else(|| {
+                let imgs: Vec<_> = s
+                    .background_layers
+                    .iter()
+                    .map(|l| l.image.clone())
+                    .collect();
+                format_background_image(&imgs)
+            }),
         "object-position" => format_object_position(s.object_position),
+        "object-view-box" => s
+            .computed_colors
+            .as_deref()
+            .and_then(|m| m.get("object-view-box").cloned())
+            .unwrap_or_else(|| "none".to_owned()),
+        "font-size-adjust" => s
+            .computed_colors
+            .as_deref()
+            .and_then(|m| m.get("font-size-adjust").cloned())
+            .unwrap_or_else(|| "none".to_owned()),
+        "column-count" => s
+            .multicol
+            .as_deref()
+            .and_then(|m| m.column_count)
+            .map_or_else(|| "auto".to_owned(), |n| n.to_string()),
+        "column-width" => s
+            .multicol
+            .as_deref()
+            .and_then(|m| m.column_width)
+            .map_or_else(|| "auto".to_owned(), fmt_px),
+        "column-height" => s
+            .computed_colors
+            .as_deref()
+            .and_then(|m| m.get("column-height").cloned())
+            .unwrap_or_else(|| "auto".to_owned()),
+        "column-rule-width" => fmt_px(
+            s.multicol
+                .as_deref()
+                .map_or(BORDER_WIDTH_MEDIUM, |m| m.column_rule.width),
+        ),
+        "column-rule-color" => format_color_css(
+            s.multicol
+                .as_deref()
+                .and_then(|m| m.column_rule.color)
+                .unwrap_or(cur),
+        ),
         "visibility" => if matches!(s.visibility, Visibility::Visible) {
             "visible"
         } else {
@@ -368,10 +426,12 @@ pub(super) fn logical_to_physical_sizing<'a>(style: &ComputedStyle, prop: &'a st
 pub(super) fn initial_kw_value(prop: &str) -> Option<&'static str> {
     match prop {
         "row-gap" | "column-gap" => Some("normal"),
-        "text-shadow" | "clip-path" | "filter" | "backdrop-filter" => Some("none"),
+        "text-shadow" | "clip-path" | "filter" | "backdrop-filter" | "font-size-adjust"
+        | "object-view-box" => Some("none"),
         "position" => Some("static"),
         "width" | "height" | "block-size" | "inline-size" | "min-width" | "min-height"
-        | "min-block-size" | "min-inline-size" => Some("auto"),
+        | "min-block-size" | "min-inline-size" | "column-width" | "column-height"
+        | "column-count" => Some("auto"),
         "max-width" | "max-height" | "max-block-size" | "max-inline-size" => Some("none"),
         "outline-width"
         | "border-top-width"
@@ -486,6 +546,90 @@ fn filter_amount_ctor(name: &str) -> Option<fn(f32) -> CssFilter> {
         "sepia" => CssFilter::Sepia,
         _ => return None,
     })
+}
+
+/// Sync transitionable properties without dedicated `computed_style_ext` serializers into
+/// `style.computed_colors` so `getComputedStyle` observes cascaded and interpolated values.
+pub(super) fn sync_transition_computed_prop(
+    style: &mut ComputedStyle,
+    flags: &InheritedFlags,
+    property: &str,
+    norm: &str,
+) {
+    let mut set = |k: &str, v: String| {
+        style
+            .computed_colors
+            .get_or_insert_with(Box::default)
+            .insert(k.to_owned(), v);
+    };
+    match property {
+        "column-count" | "column-width" | "columns" => {
+            if let Some(mc) = style.multicol.as_deref() {
+                if property != "column-width" {
+                    set(
+                        "column-count",
+                        mc.column_count
+                            .map_or_else(|| "auto".to_owned(), |n| n.to_string()),
+                    );
+                }
+                if property != "column-count" {
+                    set(
+                        "column-width",
+                        mc.column_width.map_or_else(|| "auto".to_owned(), fmt_px),
+                    );
+                }
+            }
+        }
+        "column-rule-width" | "column-rule" => {
+            if let Some(mc) = style.multicol.as_deref() {
+                set("column-rule-width", fmt_px(mc.column_rule.width));
+                if property == "column-rule"
+                    && let Some(c) = mc.column_rule.color
+                {
+                    set("column-rule-color", format_color_css(c));
+                }
+            }
+        }
+        "column-rule-color" => {
+            let is_c4 = norm.contains("color(")
+                || norm.contains("lab(")
+                || norm.contains("okl")
+                || norm.contains("lch(")
+                || norm.contains("hwb(")
+                || norm.contains("color-mix(")
+                || norm.contains("light-dark(");
+            if !is_c4 && let Some(c) = style.multicol.as_deref().and_then(|m| m.column_rule.color) {
+                set("column-rule-color", format_color_css(c));
+            }
+        }
+        "column-height" => {
+            if norm == "auto" {
+                set("column-height", "auto".to_owned());
+            } else if let Some(px) = parse_px_length(norm, &flags.lengths).filter(|&v| v >= 0.0) {
+                set("column-height", fmt_px(px));
+            }
+        }
+        "font-size-adjust" => {
+            if norm == "none" {
+                set("font-size-adjust", "none".to_owned());
+            } else if let Ok(n) = norm.parse::<f32>()
+                && n.is_finite()
+                && n >= 0.0
+            {
+                set("font-size-adjust", fmt_num(n));
+            }
+        }
+        "object-view-box" => {
+            if norm == "none"
+                || norm.starts_with("inset(")
+                || norm.starts_with("rect(")
+                || norm.starts_with("xywh(")
+            {
+                set("object-view-box", norm.to_owned());
+            }
+        }
+        _ => {}
+    }
 }
 
 fn fmt_display(d: Display) -> &'static str {

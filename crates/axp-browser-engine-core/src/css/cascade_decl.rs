@@ -387,6 +387,7 @@ pub(super) fn apply_cascaded_declaration_normalized(
         return;
     }
     apply_declaration_normalized(style, flags, property, normalized_value);
+    super::anim_eval_props::sync_transition_computed_prop(style, flags, property, normalized_value);
 }
 
 pub(super) fn apply_cascaded_declaration(
@@ -397,9 +398,11 @@ pub(super) fn apply_cascaded_declaration(
 ) {
     let norm_lower = value.trim().to_ascii_lowercase();
     if apply_cascaded_common(style, flags, property, value, &norm_lower) {
+        super::anim_eval_props::sync_transition_computed_prop(style, flags, property, &norm_lower);
         return;
     }
     apply_declaration(style, flags, property, value);
+    super::anim_eval_props::sync_transition_computed_prop(style, flags, property, &norm_lower);
 }
 
 fn apply_cascaded_common(
