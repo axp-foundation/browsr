@@ -42,6 +42,8 @@ mod script_manifest;
 mod subresource_ingest;
 mod subresource_ingest_doc;
 mod subresource_ingest_helpers;
+#[cfg(feature = "site-replay")]
+mod visible_boxes;
 
 #[allow(unused_imports)]
 pub(crate) use agent_pool::{

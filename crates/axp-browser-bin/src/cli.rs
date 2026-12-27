@@ -176,6 +176,10 @@ pub enum Command {
         #[cfg(feature = "site-replay")]
         #[arg(long)]
         random_seed: Option<u64>,
+        /// Emit `visible_boxes` for visible elements touching the first two `1280x720` screens.
+        #[cfg(feature = "site-replay")]
+        #[arg(long)]
+        dump_boxes: bool,
     },
     /// Run as an out-of-process renderer child bound to an inherited IPC descriptor.
     RendererChild {
@@ -1126,6 +1130,8 @@ mod tests {
                 clock_start_ms: None,
                 #[cfg(feature = "site-replay")]
                 random_seed: None,
+                #[cfg(feature = "site-replay")]
+                dump_boxes: false,
             })
         );
 

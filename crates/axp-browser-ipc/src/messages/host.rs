@@ -413,6 +413,12 @@ pub enum HostToRenderer {
         /// Target top-level frame identifier.
         frame_id: u64,
     },
+    /// Query visible layout boxes touching the first two `1280x720` screens.
+    #[cfg(feature = "site-replay")]
+    QueryVisibleBoxes {
+        /// Target frame identifier.
+        frame_id: u64,
+    },
     /// Deliver the host's response to a renderer `GeolocationRequest`.
     GeolocationResponse {
         /// Correlation identifier from the originating request.

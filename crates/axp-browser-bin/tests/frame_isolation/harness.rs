@@ -75,6 +75,18 @@ pub(super) async fn run_bench_url_done(url: &str, timeout_secs: u64) -> String {
         browser_headers: false,
         #[cfg(feature = "bench-cpu-clock")]
         cpu_clock: false,
+        #[cfg(feature = "site-replay")]
+        replay_har: None,
+        #[cfg(feature = "site-replay")]
+        screenshot_out: None,
+        #[cfg(feature = "site-replay")]
+        user_agent: None,
+        #[cfg(feature = "site-replay")]
+        clock_start_ms: None,
+        #[cfg(feature = "site-replay")]
+        random_seed: None,
+        #[cfg(feature = "site-replay")]
+        dump_boxes: false,
     })
     .await
     .unwrap_or_else(|e| panic!("bench-url failed for {url}: {e}"));

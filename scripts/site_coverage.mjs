@@ -46,6 +46,8 @@ Options:
   --refresh-chrome           Ignore cached Chrome results and re-run Chrome for selected sites.
   --verify-chrome-cache      Capture each site twice in Chrome, reject differing captures, and update the cache.
   --check-chrome-stability   Alias for --verify-chrome-cache.
+  --record-chrome-boxes      Record Chrome visible boxes once into chrome-boxes-<snapshot>-<chromeVersion>.json.
+  --sheet <out.png>          Build side-by-side Chrome vs axp-browser comparison sheet image(s) from screenshots.
   --help, -h                 Show this help message.
 `);
 }
@@ -88,6 +90,8 @@ function parseArgs(argv) {
     timeoutSecs: 20,
     refreshChrome: false,
     verifyChromeCache: false,
+    recordChromeBoxes: false,
+    sheetOut: null,
   };
 
   for (let i = 0; i < argv.length; i += 1) {
@@ -131,6 +135,12 @@ function parseArgs(argv) {
       opts.refreshChrome = true;
     } else if (arg === "--verify-chrome-cache" || arg === "--check-chrome-stability") {
       opts.verifyChromeCache = true;
+    } else if (arg === "--record-chrome-boxes") {
+      opts.recordChromeBoxes = true;
+    } else if (arg === "--sheet") {
+      const val = argv[++i];
+      if (!val) throw new Error("Missing value for --sheet");
+      opts.sheetOut = val;
     } else {
       throw new Error(`Unknown option: ${arg}`);
     }
@@ -463,7 +473,8 @@ async function runChromeSite(
   screenshotPath,
   timeoutSecs,
   chromeExecutable,
-  settleMs = CHROME_SETTLE_WAIT_SCHEDULE_MS[0]
+  settleMs = CHROME_SETTLE_WAIT_SCHEDULE_MS[0],
+  captureBoxes = false
 ) {
   const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "axp-site-cov-chrome-"));
   const homeDir = path.join(tempRoot, "home");
@@ -485,6 +496,7 @@ async function runChromeSite(
   let sampler = null;
   let status = "ok";
   let visibleText = "";
+  let visibleBoxes = null;
   let loadTimeMs = 0;
 
   const startMs = Date.now();
@@ -588,6 +600,9 @@ async function runChromeSite(
     samplePss();
 
     visibleText = await page.evaluate(() => (document.body ? document.body.innerText : ""));
+    if (captureBoxes) {
+      visibleBoxes = await page.evaluate(extractVisibleBoxesInPage);
+    }
     loadTimeMs = Date.now() - startMs;
 
     await page.screenshot({
@@ -617,6 +632,7 @@ async function runChromeSite(
     peak_pss_mib: kbToMib(peakPssKb),
     peak_rss_kb: peakPssKb ?? 0,
     visible_text: visibleText,
+    ...(captureBoxes ? { visible_boxes: Array.isArray(visibleBoxes) ? visibleBoxes : [] } : {}),
     first_script_error: firstScriptError,
     unrecorded_requests: unrecordedRequests,
     screenshot: screenshotPath,
@@ -696,6 +712,7 @@ async function runAxpBrowserSite(binaryPath, row, harPath, screenshotPath, timeo
     harPath,
     "--screenshot-out",
     screenshotPath,
+    "--dump-boxes",
     "--user-agent",
     USER_AGENT,
     "--clock-start-ms",
@@ -750,6 +767,7 @@ async function runAxpBrowserSite(binaryPath, row, harPath, screenshotPath, timeo
     peak_pss_mib: kbToMib(peakPssKb),
     peak_rss_kb: peakPssKb ?? 0,
     visible_text: typeof parsed?.visible_text === "string" ? parsed.visible_text : "",
+    visible_boxes: Array.isArray(parsed?.visible_boxes) ? parsed.visible_boxes : [],
     first_script_error: parsed?.first_script_error ?? null,
     last_script_error: parsed?.last_script_error ?? null,
     unrecorded_requests: Array.isArray(parsed?.unrecorded_requests)
@@ -787,6 +805,171 @@ function computeWordOverlap(chromeText, browsrText) {
   return intersection / chromeWords.size;
 }
 
+const BOX_TOLERANCE_PX = 4;
+const BOX_PASS_THRESHOLD = 0.9;
+
+function extractVisibleBoxesInPage() {
+  const VIEWPORT_WIDTH = 1280;
+  const TWO_SCREEN_HEIGHT = 1440;
+  const MAX_TEXT_CHARS = 60;
+  const SKIP_TAGS = new Set([
+    "script",
+    "style",
+    "noscript",
+    "template",
+    "head",
+    "meta",
+    "link",
+    "title",
+  ]);
+
+  function round1(value) {
+    const r = Math.round(value * 10) / 10;
+    return r === 0 ? 0 : r;
+  }
+
+  function normalizedTextSnippet(root) {
+    const stack = [root];
+    let out = "";
+    let pendingSpace = false;
+    let count = 0;
+    let visited = 0;
+    while (stack.length > 0 && visited < 200000 && count < MAX_TEXT_CHARS) {
+      visited += 1;
+      const node = stack.pop();
+      if (!node) continue;
+      if (node.nodeType === 3) {
+        const text = node.nodeValue || "";
+        for (const ch of text) {
+          if (/\s/.test(ch)) {
+            if (count > 0) pendingSpace = true;
+            continue;
+          }
+          if (pendingSpace) {
+            out += " ";
+            count += 1;
+            pendingSpace = false;
+            if (count >= MAX_TEXT_CHARS) break;
+          }
+          out += ch;
+          count += 1;
+          if (count >= MAX_TEXT_CHARS) break;
+        }
+      } else if (node.nodeType === 1) {
+        const tag = (node.localName || node.tagName || "").toLowerCase();
+        if (SKIP_TAGS.has(tag)) continue;
+        const kids = node.childNodes;
+        for (let i = kids.length - 1; i >= 0; i -= 1) {
+          stack.push(kids[i]);
+        }
+      }
+    }
+    return out;
+  }
+
+  const body = document.body;
+  if (!body) return [];
+
+  const results = [];
+  const stack = [{ el: body, path: "body" }];
+  let visited = 0;
+  while (stack.length > 0 && visited < 200000) {
+    visited += 1;
+    const { el, path: elPath } = stack.pop();
+    const cs = getComputedStyle(el);
+    if (cs.display === "none") continue;
+    const opacity = Number.parseFloat(cs.opacity);
+    if (Number.isFinite(opacity) && opacity <= 0) continue;
+
+    if (cs.visibility !== "hidden") {
+      const rect = el.getBoundingClientRect();
+      const x = rect.x;
+      const y = rect.y;
+      const w = rect.width;
+      const h = rect.height;
+      if (
+        w > 0 &&
+        h > 0 &&
+        x < VIEWPORT_WIDTH &&
+        x + w > 0 &&
+        y < TWO_SCREEN_HEIGHT &&
+        y + h > 0
+      ) {
+        results.push({
+          path: elPath,
+          text: normalizedTextSnippet(el),
+          x: round1(x),
+          y: round1(y),
+          w: round1(w),
+          h: round1(h),
+        });
+      }
+    }
+
+    const counts = new Map();
+    const kids = [];
+    for (const child of el.children) {
+      const tag = (child.localName || child.tagName || "").toLowerCase();
+      const nth = counts.get(tag) ?? 0;
+      counts.set(tag, nth + 1);
+      if (SKIP_TAGS.has(tag)) continue;
+      kids.push({ el: child, path: `${elPath}>${tag}:nth(${nth})` });
+    }
+    for (let i = kids.length - 1; i >= 0; i -= 1) {
+      stack.push(kids[i]);
+    }
+  }
+  return results;
+}
+
+function computeBoxMatch(chromeBoxes, browsrBoxes) {
+  if (!Array.isArray(chromeBoxes)) {
+    return null;
+  }
+  if (chromeBoxes.length === 0) {
+    return {
+      match_rate: 1.0,
+      matched: 0,
+      total: 0,
+      missing: 0,
+      mismatched: 0,
+    };
+  }
+  const browsrByPath = new Map();
+  for (const b of Array.isArray(browsrBoxes) ? browsrBoxes : []) {
+    if (b && typeof b.path === "string" && !browsrByPath.has(b.path)) {
+      browsrByPath.set(b.path, b);
+    }
+  }
+  let matched = 0;
+  let missing = 0;
+  let mismatched = 0;
+  for (const cb of chromeBoxes) {
+    const bb = browsrByPath.get(cb.path);
+    if (!bb) {
+      missing += 1;
+      continue;
+    }
+    const ok =
+      Math.abs(bb.x - cb.x) <= BOX_TOLERANCE_PX &&
+      Math.abs(bb.y - cb.y) <= BOX_TOLERANCE_PX &&
+      Math.abs(bb.w - cb.w) <= BOX_TOLERANCE_PX &&
+      Math.abs(bb.h - cb.h) <= BOX_TOLERANCE_PX;
+    if (ok) {
+      matched += 1;
+    } else {
+      mismatched += 1;
+    }
+  }
+  return {
+    match_rate: Number((matched / chromeBoxes.length).toFixed(4)),
+    matched,
+    total: chromeBoxes.length,
+    missing,
+    mismatched,
+  };
+}
+
 function extractMissingWebApi(firstErr, lastErr) {
   const patterns = [
     /property '([^']+)'\) is not a function/i,
@@ -818,7 +1001,7 @@ function isCrashedOrTimedOut(entry) {
   return false;
 }
 
-function gradeSite(row, chrome, browsr) {
+function gradeSite(row, chrome, browsr, chromeBoxes = null) {
   if (row.status === "blocked") {
     return {
       result: "blocked",
@@ -827,6 +1010,8 @@ function gradeSite(row, chrome, browsr) {
       chrome_required_present: false,
       extra_script_error: false,
       word_overlap: 0,
+      box_match_rate: null,
+      box_match: null,
       missing_web_api: null,
       first_cause: "blocked",
     };
@@ -839,6 +1024,8 @@ function gradeSite(row, chrome, browsr) {
       chrome_required_present: false,
       extra_script_error: false,
       word_overlap: 0,
+      box_match_rate: null,
+      box_match: null,
       missing_web_api: null,
       first_cause: "recording_incomplete",
     };
@@ -856,13 +1043,16 @@ function gradeSite(row, chrome, browsr) {
 
   const chromePass = chromeRequiredPresent && !chromeFailed;
   const wordOverlap = computeWordOverlap(chrome.visible_text, browsr.visible_text);
+  const boxMatch = computeBoxMatch(chromeBoxes, browsr.visible_boxes);
+  const boxMatchRate = boxMatch ? boxMatch.match_rate : null;
+  const boxesOk = boxMatchRate === null || boxMatchRate >= BOX_PASS_THRESHOLD;
   const extraScriptError = Boolean(browsr.first_script_error && !chrome.first_script_error);
   const missingWebApi = extractMissingWebApi(browsr.first_script_error, browsr.last_script_error);
 
   let result;
   if (!requiredPresent || browsrFailed) {
     result = "fail";
-  } else if (extraScriptError || wordOverlap < 0.9) {
+  } else if (extraScriptError || wordOverlap < 0.9 || !boxesOk) {
     result = "partial";
   } else {
     result = "pass";
@@ -884,6 +1074,8 @@ function gradeSite(row, chrome, browsr) {
     firstCause = "missing_required_text";
   } else if (wordOverlap < 0.9) {
     firstCause = `word_overlap (${Math.round(wordOverlap * 100)}%)`;
+  } else if (!boxesOk) {
+    firstCause = `box_match (${Math.round(boxMatchRate * 100)}%)`;
   }
 
   return {
@@ -893,6 +1085,8 @@ function gradeSite(row, chrome, browsr) {
     chrome_required_present: chromeRequiredPresent,
     extra_script_error: extraScriptError,
     word_overlap: Number(wordOverlap.toFixed(4)),
+    box_match_rate: boxMatchRate,
+    box_match: boxMatch,
     missing_web_api: missingWebApi,
     first_cause: firstCause,
   };
@@ -917,6 +1111,27 @@ function sanitizeChromeVersion(rawVersion) {
 
 function getChromeCachePath(snapshot, chromeVer) {
   return path.join(SITE_COVERAGE_ROOT, `chrome-cache-${snapshot}-${chromeVer}.json`);
+}
+
+function getChromeBoxesPath(snapshot, chromeVer) {
+  return path.join(SITE_COVERAGE_ROOT, `chrome-boxes-${snapshot}-${chromeVer}.json`);
+}
+
+function loadChromeBoxesCache(snapshot, chromeVer) {
+  const boxesPath = getChromeBoxesPath(snapshot, chromeVer);
+  if (!fs.existsSync(boxesPath)) {
+    return { boxesPath, cache: null };
+  }
+  const existing = JSON.parse(fs.readFileSync(boxesPath, "utf8"));
+  return {
+    boxesPath,
+    cache: {
+      snapshot: existing?.snapshot ?? snapshot,
+      chrome_version: existing?.chrome_version ?? chromeVer,
+      generated_at: existing?.generated_at ?? null,
+      sites: existing?.sites && typeof existing.sites === "object" ? existing.sites : {},
+    },
+  };
 }
 
 function writeChromeCache(cachePath, cache) {
@@ -1025,6 +1240,8 @@ function buildSummary(results) {
   let recordingIncomplete = 0;
   let chromePass = 0;
   let overlapSum = 0;
+  let boxRateSum = 0;
+  let boxScoredCount = 0;
   let scoredCount = 0;
 
   for (const r of results) {
@@ -1037,6 +1254,10 @@ function buildSummary(results) {
     if (r.result !== "blocked" && r.result !== "recording_incomplete") {
       scoredCount += 1;
       overlapSum += r.word_overlap;
+      if (typeof r.box_match_rate === "number") {
+        boxScoredCount += 1;
+        boxRateSum += r.box_match_rate;
+      }
       if (r.chrome_pass) chromePass += 1;
     }
   }
@@ -1051,6 +1272,9 @@ function buildSummary(results) {
     recording_incomplete: recordingIncomplete,
     chrome_pass: chromePass,
     avg_word_overlap: scoredCount > 0 ? Number((overlapSum / scoredCount).toFixed(4)) : 0,
+    avg_box_match_rate:
+      boxScoredCount > 0 ? Number((boxRateSum / boxScoredCount).toFixed(4)) : null,
+    box_scored: boxScoredCount,
   };
 }
 
@@ -1304,6 +1528,117 @@ async function runVerifyChromeCache(rows, opts, chromeCachePath, chromeCache, ch
   }
 }
 
+async function runRecordChromeBoxes(rows, opts, chromeVer, chromeExecutable) {
+  const { boxesPath, cache: existing } = loadChromeBoxesCache(opts.snapshot, chromeVer);
+  const cache = existing ?? {
+    snapshot: opts.snapshot,
+    chrome_version: chromeVer,
+    generated_at: new Date().toISOString(),
+    sites: {},
+  };
+  let recorded = 0;
+  let skipped = 0;
+  let failed = 0;
+  const tmpPng = path.join(os.tmpdir(), `axp-boxes-${process.pid}.png`);
+
+  for (const row of rows) {
+    if (row.status === "blocked" || row.status === "recording incomplete") {
+      skipped += 1;
+      console.log(`${row.id}: skipped (${row.status})`);
+      continue;
+    }
+    const har = resolveHar(opts.snapshot, row.id);
+    if (!har.snapshot) {
+      skipped += 1;
+      console.log(`${row.id}: skipped (missing HAR ${har.path})`);
+      continue;
+    }
+    const res = await runChromeSite(
+      row,
+      har.path,
+      tmpPng,
+      opts.timeoutSecs,
+      chromeExecutable,
+      CHROME_SETTLE_WAIT_SCHEDULE_MS[0],
+      true
+    );
+    removeFileQuietly(tmpPng);
+    if (isCrashedOrTimedOut(res)) {
+      failed += 1;
+      console.log(`${row.id}: failed (${res.status})`);
+      continue;
+    }
+    const boxes = Array.isArray(res.visible_boxes) ? res.visible_boxes : [];
+    cache.sites[row.id] = {
+      har_snapshot: har.snapshot,
+      boxes,
+    };
+    cache.generated_at = new Date().toISOString();
+    writeChromeCache(boxesPath, cache);
+    recorded += 1;
+    console.log(`${row.id}: recorded ${boxes.length} boxes`);
+  }
+
+  console.log(`\nChrome boxes recorded: ok=${recorded} failed=${failed} skipped=${skipped}`);
+  console.log(`Boxes cache: ${boxesPath}`);
+  if (failed > 0) process.exitCode = 1;
+}
+
+function buildComparisonSheet(rows, opts) {
+  const shotDir = path.join(SCREENSHOTS_ROOT, opts.snapshot);
+  const pairs = [];
+  for (const row of rows) {
+    const chromePng = path.join(shotDir, `${row.id}-chrome.png`);
+    const browsrPng = path.join(shotDir, `${row.id}-browsr.png`);
+    if (fs.existsSync(chromePng) && fs.existsSync(browsrPng)) {
+      pairs.push([row.id, chromePng, browsrPng]);
+    }
+  }
+  if (pairs.length === 0) {
+    throw new Error(`No Chrome+axp-browser screenshot pairs found in ${shotDir}`);
+  }
+  const py = `
+import math, os, sys, json
+from PIL import Image, ImageDraw
+pairs = json.loads(sys.argv[1])
+out_path = sys.argv[2]
+per_sheet = 18
+cols = 3
+thumb_w, thumb_h = 320, 180
+gap = 8
+label_h = 20
+num_sheets = math.ceil(len(pairs) / per_sheet)
+base, ext = os.path.splitext(out_path)
+for s in range(num_sheets):
+    chunk = pairs[s * per_sheet : (s + 1) * per_sheet]
+    rows_n = math.ceil(len(chunk) / cols)
+    cell_w = thumb_w * 2 + gap
+    cell_h = thumb_h + label_h
+    sheet = Image.new("RGB", (cols * (cell_w + gap) + gap, rows_n * (cell_h + gap) + gap), (30, 30, 30))
+    draw = ImageDraw.Draw(sheet)
+    for idx, (sid, cpath, bpath) in enumerate(chunk):
+        r, c = divmod(idx, cols)
+        x = gap + c * (cell_w + gap)
+        y = gap + r * (cell_h + gap)
+        draw.text((x + 4, y + 3), f"{sid} (Chrome left | axp-browser right)", fill=(240, 240, 240))
+        ci = Image.open(cpath).convert("RGB").resize((thumb_w, thumb_h))
+        bi = Image.open(bpath).convert("RGB").resize((thumb_w, thumb_h))
+        sheet.paste(ci, (x, y + label_h))
+        sheet.paste(bi, (x + thumb_w + gap, y + label_h))
+    dest = out_path if num_sheets == 1 else f"{base}{s + 1}{ext or '.png'}"
+    os.makedirs(os.path.dirname(os.path.abspath(dest)), exist_ok=True)
+    sheet.save(dest)
+    print(dest)
+`;
+  const res = spawnSync("python3", ["-c", py, JSON.stringify(pairs), opts.sheetOut], {
+    encoding: "utf8",
+  });
+  if (res.status !== 0) {
+    throw new Error(`Failed to build comparison sheet: ${res.stderr || res.stdout}`);
+  }
+  process.stdout.write(res.stdout);
+}
+
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
   const sha = getGitShortSha();
@@ -1335,6 +1670,16 @@ async function main() {
     rows = rows.filter((r) => opts.only.has(r.id));
   }
 
+  if (opts.sheetOut) {
+    buildComparisonSheet(rows, opts);
+    return;
+  }
+
+  if (opts.recordChromeBoxes) {
+    await runRecordChromeBoxes(rows, opts, chromeVer, chromeExecutable);
+    return;
+  }
+
   if (opts.verifyChromeCache) {
     await runVerifyChromeCache(
       rows,
@@ -1345,6 +1690,14 @@ async function main() {
       chromeExecutable
     );
     return;
+  }
+
+  const { boxesPath: chromeBoxesPath, cache: chromeBoxesCache } = loadChromeBoxesCache(
+    opts.snapshot,
+    chromeVer
+  );
+  if (!chromeBoxesCache) {
+    console.log(`Note: Chrome boxes cache not found (${chromeBoxesPath}); reporting boxes=n/a.`);
   }
 
   const binaryPath = opts.binary ?? `/mnt/tmp/axp-bench/${sha}/axp-browser`;
@@ -1484,7 +1837,12 @@ async function main() {
       browsrPng,
       opts.timeoutSecs
     );
-    const grade = gradeSite(row, chrome, browsr);
+    const chromeBoxesEntry = chromeBoxesCache?.sites?.[row.id];
+    const chromeBoxes =
+      chromeBoxesEntry && chromeBoxesEntry.har_snapshot === har.snapshot
+        ? chromeBoxesEntry.boxes
+        : null;
+    const grade = gradeSite(row, chrome, browsr, chromeBoxes);
     const note = buildUnrecordedNote(browsr, chrome);
 
     results.push({
@@ -1502,8 +1860,10 @@ async function main() {
 
     const chromePss = chrome.peak_pss_mib !== null ? `${chrome.peak_pss_mib.toFixed(1)}MiB` : "n/a";
     const browsrPss = browsr.peak_pss_mib !== null ? `${browsr.peak_pss_mib.toFixed(1)}MiB` : "n/a";
+    const boxesLabel =
+      grade.box_match_rate !== null ? `${(grade.box_match_rate * 100).toFixed(1)}%` : "n/a";
     console.log(
-      `${row.id}: ${grade.result} | overlap=${(grade.word_overlap * 100).toFixed(1)}% | pss(chrome=${chromePss} [${chromeSource}], browsr=${browsrPss}) | cause=${grade.first_cause}`
+      `${row.id}: ${grade.result} | words=${(grade.word_overlap * 100).toFixed(1)}% | boxes=${boxesLabel} | pss(chrome=${chromePss} [${chromeSource}], browsr=${browsrPss}) | cause=${grade.first_cause}`
     );
   }
 
@@ -1529,8 +1889,12 @@ async function main() {
   fs.mkdirSync(path.dirname(outPath), { recursive: true });
   fs.writeFileSync(outPath, `${JSON.stringify(output, null, 2)}\n`, "utf8");
 
+  const avgBoxes =
+    summary.avg_box_match_rate !== null
+      ? `${(summary.avg_box_match_rate * 100).toFixed(1)}%`
+      : "n/a";
   console.log(
-    `\nSummary: pass=${summary.pass} partial=${summary.partial} fail=${summary.fail} blocked=${summary.blocked} recording_incomplete=${summary.recording_incomplete} chrome_pass=${summary.chrome_pass}/${summary.scored}`
+    `\nSummary: pass=${summary.pass} partial=${summary.partial} fail=${summary.fail} blocked=${summary.blocked} recording_incomplete=${summary.recording_incomplete} chrome_pass=${summary.chrome_pass}/${summary.scored} avg_words=${(summary.avg_word_overlap * 100).toFixed(1)}% avg_boxes=${avgBoxes}`
   );
   console.log(`Output: ${outPath}`);
 

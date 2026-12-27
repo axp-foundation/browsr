@@ -508,6 +508,22 @@ impl CoreRenderer {
         Ok(RendererToHost::FrameDiagnosticsResult { frames })
     }
 
+    /// Extract visible layout boxes touching the first two `1280x720` screens.
+    #[cfg(feature = "site-replay")]
+    pub(super) fn query_visible_boxes(
+        &mut self,
+        frame_id: u64,
+    ) -> Result<RendererToHost, CoreEngineError> {
+        let frame = self
+            .frames
+            .get_mut(&frame_id)
+            .ok_or(CoreEngineError::UnknownFrame(frame_id))?;
+        frame.ensure_layout_fresh();
+        let boxes =
+            super::visible_boxes::collect_visible_boxes(&frame.dom, &frame.styles, &frame.layout);
+        Ok(RendererToHost::VisibleBoxesResult { boxes })
+    }
+
     /// Execute all pending scripts in spec order once every external script and static
     /// module import has finished fetching, then dispatch `DOMContentLoaded` and `load`.
     pub(super) fn try_finalize_pending_scripts(

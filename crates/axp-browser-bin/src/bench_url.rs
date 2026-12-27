@@ -20,6 +20,8 @@ const SETTLE_MAX_PAGE_MS: u64 = 2000;
 const SETTLE_IDLE_QUIESCE_TICKS: u32 = 2;
 const MAX_SCRIPT_NAVIGATIONS: usize = 20;
 
+#[cfg(feature = "site-replay")]
+pub use crate::bench_url_diag::VisibleBox;
 use crate::bench_url_diag::{
     FrameTimeoutDiagnostic, collect_timeout_diagnostics, print_timeout_diagnostics,
 };
@@ -44,6 +46,10 @@ pub struct BenchUrlReport {
     /// Visible body text of the top document when `--replay-har` is active.
     #[cfg(feature = "site-replay")]
     pub visible_text: Option<String>,
+    /// Visible layout boxes touching the first two `1280x720` screens when `--dump-boxes` or `--replay-har` is active.
+    #[cfg(feature = "site-replay")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub visible_boxes: Vec<VisibleBox>,
     /// Requests that had no matching entry when `--replay-har` is active.
     #[cfg(feature = "site-replay")]
     pub unrecorded_requests: Vec<String>,
@@ -95,6 +101,9 @@ pub struct BenchUrlOptions {
     /// Optional deterministic `Math.random()` PRNG seed.
     #[cfg(feature = "site-replay")]
     pub random_seed: Option<u64>,
+    /// Emit `visible_boxes` for visible elements touching the first two `1280x720` screens.
+    #[cfg(feature = "site-replay")]
+    pub dump_boxes: bool,
 }
 
 /// Run the `axp-browser bench-url` CLI subcommand.
@@ -321,6 +330,7 @@ impl BenchState {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn report(
         &self,
         url: &str,
@@ -328,6 +338,7 @@ impl BenchState {
         result: Option<String>,
         timeout_diagnostics: Option<Vec<FrameTimeoutDiagnostic>>,
         #[cfg(feature = "site-replay")] visible_text: Option<String>,
+        #[cfg(feature = "site-replay")] visible_boxes: Vec<VisibleBox>,
         #[cfg(feature = "site-replay")] unrecorded_requests: Vec<String>,
     ) -> BenchUrlReport {
         BenchUrlReport {
@@ -340,6 +351,8 @@ impl BenchState {
             first_script_error: self.first_script_error.clone(),
             #[cfg(feature = "site-replay")]
             visible_text,
+            #[cfg(feature = "site-replay")]
+            visible_boxes,
             #[cfg(feature = "site-replay")]
             unrecorded_requests,
             pending_timers: self.pending_timers,
@@ -630,7 +643,7 @@ async fn finalize_report(
 ) -> Result<BenchUrlReport, String> {
     #[cfg(feature = "site-replay")]
     if let Some(ref path) = opts.screenshot_out {
-        capture_bench_screenshot(adapter, frame_id, path).await?;
+        crate::bench_url_diag::capture_bench_screenshot(adapter, frame_id, path).await?;
     }
     #[cfg(feature = "site-replay")]
     let visible_text = if har_store.is_some() {
@@ -641,6 +654,12 @@ async fn finalize_report(
             .and_then(|q| q.text)
     } else {
         None
+    };
+    #[cfg(feature = "site-replay")]
+    let visible_boxes = if opts.dump_boxes || har_store.is_some() {
+        crate::bench_url_diag::collect_visible_boxes(adapter, frame_id).await
+    } else {
+        Vec::new()
     };
     #[cfg(feature = "site-replay")]
     let unrecorded_requests = har_store
@@ -669,50 +688,10 @@ async fn finalize_report(
         #[cfg(feature = "site-replay")]
         visible_text,
         #[cfg(feature = "site-replay")]
+        visible_boxes,
+        #[cfg(feature = "site-replay")]
         unrecorded_requests,
     ))
-}
-
-#[cfg(feature = "site-replay")]
-async fn capture_bench_screenshot(
-    adapter: &SocketPairAdapter,
-    frame_id: u64,
-    output: &std::path::Path,
-) -> Result<(), String> {
-    use axp_browser_present::{
-        DamageRect, SensitiveReason, SensitiveRect, encode_rgba_png, mask_rgba_for_agent,
-    };
-    const WIDTH: u32 = 1280;
-    const HEIGHT: u32 = 720;
-    const MAX_BYTES: usize = 64 * 1024 * 1024;
-    let mut capture = adapter
-        .capture(frame_id, WIDTH, HEIGHT)
-        .await
-        .map_err(|err| err.to_string())?;
-    let sensitive_rects: Vec<SensitiveRect> = capture
-        .sensitive_rects
-        .iter()
-        .map(|r| SensitiveRect {
-            rect: DamageRect {
-                x: r.x,
-                y: r.y,
-                width: r.width,
-                height: r.height,
-            },
-            reason: SensitiveReason::HostPolicyRule,
-        })
-        .collect();
-    mask_rgba_for_agent(
-        capture.width,
-        capture.height,
-        &mut capture.rgba,
-        &sensitive_rects,
-    )
-    .map_err(|err| err.to_string())?;
-    let png = encode_rgba_png(capture.width, capture.height, &capture.rgba, MAX_BYTES)
-        .map_err(|err| format!("failed to encode PNG: {err}"))?;
-    std::fs::write(output, png)
-        .map_err(|err| format!("failed to write screenshot {}: {err}", output.display()))
 }
 
 async fn wait_and_click(
@@ -876,6 +855,8 @@ mod tests {
             clock_start_ms: None,
             #[cfg(feature = "site-replay")]
             random_seed: None,
+            #[cfg(feature = "site-replay")]
+            dump_boxes: false,
         })
         .await
         .expect("bench_url start");
@@ -905,6 +886,8 @@ mod tests {
             clock_start_ms: None,
             #[cfg(feature = "site-replay")]
             random_seed: None,
+            #[cfg(feature = "site-replay")]
+            dump_boxes: false,
         })
         .await
         .expect("bench_url redirect loop");
@@ -955,6 +938,8 @@ mod tests {
             clock_start_ms: None,
             #[cfg(feature = "site-replay")]
             random_seed: None,
+            #[cfg(feature = "site-replay")]
+            dump_boxes: false,
         })
         .await
         .expect("bench_url boom");
@@ -1055,6 +1040,8 @@ Promise.reject(new Error("child-rej-err"));
             clock_start_ms: None,
             #[cfg(feature = "site-replay")]
             random_seed: None,
+            #[cfg(feature = "site-replay")]
+            dump_boxes: false,
         })
         .await
         .expect("bench_url timeout");
