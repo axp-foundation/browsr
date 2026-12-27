@@ -1,0 +1,480 @@
+//! Helpers for `@container` query serialization and inserted `CSSNestedDeclarations` rules.
+
+use ecmar::{EcmaResult, JsValue, Vm};
+
+use crate::js::ecmar_rt::{arg, arg_str, js_num, js_undef, throw_dom_exception};
+
+use super::cssom_owner_sheet::sync_owner_style_element;
+use super::cssom_rules::read_ref_data;
+use super::cssom_rules_fmt::{
+    css_text_for_rule, format_decl_list, format_nested_item_ctx, format_rule_css_text,
+    is_group_at_rule_selector, is_valid_nested_insert, read_decls_from_rule,
+    read_effective_nested_list, split_body_ordered, split_rule_block,
+};
+use super::cssom_sheet::CssStyleSheetData;
+
+/// Validate a top-level style rule selector and strip redundant `*::` prefixes.
+pub(super) fn validate_and_canonicalize_style_rule(rule: &str) -> Result<String, ()> {
+    let Some((sel_raw, rest)) = rule.split_once('{') else {
+        return Ok(rule.to_owned());
+    };
+    let sel = sel_raw.trim();
+    if sel.is_empty() || sel.starts_with('@') {
+        return Ok(rule.to_owned());
+    }
+    crate::css::parse_selector_list_strict(sel)?;
+    let canon = canonicalize_universal_pseudo(sel);
+    if canon == sel {
+        return Ok(rule.to_owned());
+    }
+    Ok(format!("{canon} {{{rest}"))
+}
+
+fn canonicalize_universal_pseudo(sel: &str) -> String {
+    let mut out = String::with_capacity(sel.len());
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    let mut prev: Option<char> = None;
+    for (i, ch) in sel.char_indices() {
+        let drop_star = ch == '*'
+            && !escaped
+            && quote.is_none()
+            && sel[i + 1..].starts_with("::")
+            && is_compound_start(prev);
+        if escaped {
+            escaped = false;
+        } else if ch == '\\' {
+            escaped = true;
+        } else if quote == Some(ch) {
+            quote = None;
+        } else if quote.is_none() && matches!(ch, '"' | '\'') {
+            quote = Some(ch);
+        }
+        if !drop_star {
+            out.push(ch);
+        }
+        prev = Some(ch);
+    }
+    out
+}
+
+fn is_compound_start(prev: Option<char>) -> bool {
+    prev.is_none_or(|p| p.is_ascii_whitespace() || matches!(p, ',' | '>' | '+' | '~' | '('))
+}
+
+/// Top-level CSS rule ordering class for `CSSStyleSheet.insertRule`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum RuleCascadeClass {
+    Charset,
+    LayerStatement,
+    Import,
+    Other,
+}
+
+fn starts_with_at_keyword(rule: &str, kw: &str) -> bool {
+    let Some(rest) = rule.get(..kw.len()) else {
+        return false;
+    };
+    if !rest.eq_ignore_ascii_case(kw) {
+        return false;
+    }
+    rule.as_bytes()
+        .get(kw.len())
+        .is_none_or(|b| b.is_ascii_whitespace() || matches!(b, b';' | b'"' | b'\'' | b'('))
+}
+
+/// Classify a rule string into its top-level stylesheet ordering bucket.
+pub(super) fn classify_rule_cascade(rule: &str) -> RuleCascadeClass {
+    let s = rule.trim();
+    if starts_with_at_keyword(s, "@charset") {
+        RuleCascadeClass::Charset
+    } else if starts_with_at_keyword(s, "@import") {
+        RuleCascadeClass::Import
+    } else if starts_with_at_keyword(s, "@layer") && !s.contains('{') {
+        RuleCascadeClass::LayerStatement
+    } else {
+        RuleCascadeClass::Other
+    }
+}
+
+/// Insert a nested rule or `CSSNestedDeclarations` block into a style/grouping rule.
+pub(super) fn style_rule_insert_rule(
+    vm: &mut Vm,
+    this: JsValue,
+    args: &[JsValue],
+) -> EcmaResult<JsValue> {
+    let raw_rule = arg_str(vm, args, 0).trim().to_owned();
+    if !is_valid_nested_insert(&raw_rule) {
+        return Err(throw_dom_exception(
+            vm,
+            "SyntaxError",
+            "invalid nested CSS rule",
+        ));
+    }
+    let normalized = if raw_rule.contains('{') {
+        raw_rule
+    } else {
+        format_decl_list(&raw_rule)
+    };
+    let parsed_idx = args
+        .get(1)
+        .copied()
+        .filter(|v| !v.is_undefined())
+        .map(|v| vm.to_number(v));
+    let Some(d) = read_ref_data(vm, this) else {
+        return Err(throw_dom_exception(
+            vm,
+            "InvalidStateError",
+            "invalid CSSStyleRule",
+        ));
+    };
+    let (res, owner, joined) = {
+        let Some(data) = vm.host_data_mut::<CssStyleSheetData>(d.sheet) else {
+            return Err(throw_dom_exception(
+                vm,
+                "InvalidStateError",
+                "invalid stylesheet",
+            ));
+        };
+        let r = insert_nested_rule_in_data(data, d.rule_idx, d.nested_idx, normalized, parsed_idx);
+        (
+            r,
+            data.owner.clone(),
+            data.owner.is_some().then(|| data.rules.join("\n")),
+        )
+    };
+    let idx = res.map_err(|(n, m)| throw_dom_exception(vm, n, m))?;
+    if let Some(css) = joined {
+        sync_owner_style_element(vm, owner, &css)?;
+    }
+    Ok(js_num(idx as f64))
+}
+
+/// Delete a nested rule or inserted `CSSNestedDeclarations` block from a style/grouping rule.
+pub(super) fn style_rule_delete_rule(
+    vm: &mut Vm,
+    this: JsValue,
+    args: &[JsValue],
+) -> EcmaResult<JsValue> {
+    let n = vm.to_number(arg(args, 0));
+    let Some(d) = read_ref_data(vm, this) else {
+        return Err(throw_dom_exception(
+            vm,
+            "InvalidStateError",
+            "invalid CSSStyleRule",
+        ));
+    };
+    let (res, owner, joined) = {
+        let Some(data) = vm.host_data_mut::<CssStyleSheetData>(d.sheet) else {
+            return Err(throw_dom_exception(
+                vm,
+                "InvalidStateError",
+                "invalid stylesheet",
+            ));
+        };
+        let r = delete_nested_rule_in_data(data, d.rule_idx, d.nested_idx, n);
+        (
+            r,
+            data.owner.clone(),
+            data.owner.is_some().then(|| data.rules.join("\n")),
+        )
+    };
+    res.map_err(|(name, msg)| throw_dom_exception(vm, name, msg))?;
+    if let Some(css) = joined {
+        sync_owner_style_element(vm, owner, &css)?;
+    }
+    Ok(js_undef())
+}
+
+/// Canonicalize `@container` query text by lowercasing known functional keywords like `style(`.
+pub(super) fn normalize_container_query_text(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let bytes = trimmed.as_bytes();
+    let mut out = String::with_capacity(trimmed.len());
+    let mut i = 0usize;
+    let mut quote: Option<u8> = None;
+    let mut escaped = false;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if escaped {
+            out.push(b as char);
+            escaped = false;
+            i += 1;
+            continue;
+        }
+        if let Some(q) = quote {
+            if b == b'\\' {
+                escaped = true;
+            } else if b == q {
+                quote = None;
+            }
+            out.push(b as char);
+            i += 1;
+            continue;
+        }
+        if b == b'"' || b == b'\'' {
+            quote = Some(b);
+            out.push(b as char);
+            i += 1;
+            continue;
+        }
+        if i + 6 <= bytes.len()
+            && bytes[i..i + 5].eq_ignore_ascii_case(b"style")
+            && bytes[i + 5] == b'('
+            && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric())
+        {
+            out.push_str("style(");
+            i += 6;
+            continue;
+        }
+        out.push(b as char);
+        i += 1;
+    }
+    out
+}
+
+/// Read effective nested rule texts for `(rule_idx, nested_idx)`, including inserted bare declarations.
+pub(super) fn read_rule_nested_items(
+    data: &CssStyleSheetData,
+    ri: usize,
+    nested_idx: Option<usize>,
+) -> Vec<String> {
+    let Some(rule) = data.rules.get(ri) else {
+        return Vec::new();
+    };
+    if nested_idx.is_none()
+        && let Some(extra) = data.inserted_nested_decls.get(&ri)
+    {
+        let mut items = extra.clone();
+        items.extend(read_effective_nested_list(rule, None));
+        return items;
+    }
+    let adjusted = nested_idx.map(|ni| {
+        let offset = data.inserted_nested_decls.get(&ri).map_or(0, Vec::len);
+        ni.checked_sub(offset)
+    });
+    match adjusted {
+        Some(Some(adj)) => read_effective_nested_list(rule, Some(adj)),
+        Some(None) => Vec::new(),
+        None => read_effective_nested_list(rule, None),
+    }
+}
+
+/// Read serialized `cssText` for a rule or nested rule, including inserted bare declarations.
+pub(super) fn read_rule_nested_css_text(
+    data: &CssStyleSheetData,
+    ri: usize,
+    nested_idx: Option<usize>,
+    sub_nested_idx: Option<usize>,
+) -> String {
+    let Some(rule) = data.rules.get(ri) else {
+        return String::new();
+    };
+    if let Some(ni) = nested_idx
+        && let Some(extra) = data.inserted_nested_decls.get(&ri)
+    {
+        if ni < extra.len() {
+            return format_nested_item_ctx(&extra[ni], true, false);
+        }
+        return css_text_for_rule(rule, Some(ni - extra.len()), sub_nested_idx);
+    }
+    css_text_for_rule(rule, nested_idx, sub_nested_idx)
+}
+
+/// Read declaration text for a rule or nested rule, including inserted bare declarations.
+pub(super) fn read_rule_nested_decls(
+    data: &CssStyleSheetData,
+    ri: usize,
+    kf_idx: Option<usize>,
+    nested_idx: Option<usize>,
+    sub_nested_idx: Option<usize>,
+) -> String {
+    let Some(rule) = data.rules.get(ri) else {
+        return String::new();
+    };
+    if let Some(ni) = nested_idx
+        && let Some(extra) = data.inserted_nested_decls.get(&ri)
+    {
+        if ni < extra.len() {
+            return extra[ni].trim().to_owned();
+        }
+        return read_decls_from_rule(rule, kf_idx, Some(ni - extra.len()), sub_nested_idx);
+    }
+    read_decls_from_rule(rule, kf_idx, nested_idx, sub_nested_idx)
+}
+
+/// Insert a normalized nested rule or `CSSNestedDeclarations` block into `data`.
+pub(super) fn insert_nested_rule_in_data(
+    data: &mut CssStyleSheetData,
+    rule_idx: Option<usize>,
+    nested_idx: Option<usize>,
+    normalized: String,
+    parsed_idx: Option<f64>,
+) -> Result<usize, (&'static str, &'static str)> {
+    let Some(ri) = rule_idx else {
+        return Err(("InvalidStateError", "invalid CSSStyleRule"));
+    };
+    let Some(rule) = data.rules.get_mut(ri) else {
+        return Err(("InvalidStateError", "rule not found"));
+    };
+    let Some((p, body, _)) = split_rule_block(rule) else {
+        return Err(("SyntaxError", "malformed rule block"));
+    };
+    let sel = p.trim_end_matches('{').trim();
+    let is_group = is_group_at_rule_selector(sel);
+    let (decls, mut nested) = split_body_ordered(body, is_group);
+
+    if let Some(ni) = nested_idx {
+        let offset = data.inserted_nested_decls.get(&ri).map_or(0, Vec::len);
+        let Some(adj) = ni.checked_sub(offset) else {
+            return Err(("InvalidStateError", "nested rule not found"));
+        };
+        let Some(sub) = nested.get_mut(adj) else {
+            return Err(("InvalidStateError", "nested rule not found"));
+        };
+        let Some((sp, sbody, _)) = split_rule_block(sub) else {
+            return Err(("SyntaxError", "malformed nested rule block"));
+        };
+        let ssel = sp.trim_end_matches('{').trim();
+        let (sdecls, mut snested) = split_body_ordered(sbody, is_group_at_rule_selector(ssel));
+        let idx = resolve_insert_index(parsed_idx, snested.len())?;
+        snested.insert(idx, normalized);
+        *sub = format_rule_css_text(ssel, &sdecls, &snested);
+        *rule = format_rule_css_text(sel, &decls, &nested);
+        return Ok(idx);
+    }
+
+    let extra_len = data.inserted_nested_decls.get(&ri).map_or(0, Vec::len);
+    let total_len = extra_len + nested.len();
+    let idx = resolve_insert_index(parsed_idx, total_len)?;
+    if !is_group && !normalized.contains('{') && idx <= extra_len {
+        data.inserted_nested_decls
+            .entry(ri)
+            .or_default()
+            .insert(idx, normalized);
+        return Ok(idx);
+    }
+    let body_idx = idx.saturating_sub(extra_len);
+    nested.insert(body_idx, normalized);
+    *rule = format_rule_css_text(sel, &decls, &nested);
+    Ok(idx)
+}
+
+/// Delete a nested rule or inserted `CSSNestedDeclarations` block from `data`.
+pub(super) fn delete_nested_rule_in_data(
+    data: &mut CssStyleSheetData,
+    rule_idx: Option<usize>,
+    nested_idx: Option<usize>,
+    n: f64,
+) -> Result<(), (&'static str, &'static str)> {
+    let Some(ri) = rule_idx else {
+        return Err(("InvalidStateError", "invalid CSSStyleRule"));
+    };
+    let Some(rule) = data.rules.get_mut(ri) else {
+        return Err(("InvalidStateError", "rule not found"));
+    };
+    let Some((p, body, _)) = split_rule_block(rule) else {
+        return Err(("SyntaxError", "malformed rule block"));
+    };
+    let sel = p.trim_end_matches('{').trim();
+    let (decls, mut nested) = split_body_ordered(body, is_group_at_rule_selector(sel));
+
+    if let Some(ni) = nested_idx {
+        let offset = data.inserted_nested_decls.get(&ri).map_or(0, Vec::len);
+        let Some(adj) = ni.checked_sub(offset) else {
+            return Err(("InvalidStateError", "nested rule not found"));
+        };
+        let Some(sub) = nested.get_mut(adj) else {
+            return Err(("InvalidStateError", "nested rule not found"));
+        };
+        let Some((sp, sbody, _)) = split_rule_block(sub) else {
+            return Err(("SyntaxError", "malformed nested rule block"));
+        };
+        let ssel = sp.trim_end_matches('{').trim();
+        let (sdecls, mut snested) = split_body_ordered(sbody, is_group_at_rule_selector(ssel));
+        let idx = resolve_delete_index(n, snested.len())?;
+        snested.remove(idx);
+        *sub = format_rule_css_text(ssel, &sdecls, &snested);
+        *rule = format_rule_css_text(sel, &decls, &nested);
+        return Ok(());
+    }
+
+    let extra_len = data.inserted_nested_decls.get(&ri).map_or(0, Vec::len);
+    let idx = resolve_delete_index(n, extra_len + nested.len())?;
+    if idx < extra_len
+        && let Some(extra) = data.inserted_nested_decls.get_mut(&ri)
+    {
+        extra.remove(idx);
+        if extra.is_empty() {
+            data.inserted_nested_decls.remove(&ri);
+        }
+        return Ok(());
+    }
+    nested.remove(idx - extra_len);
+    *rule = format_rule_css_text(sel, &decls, &nested);
+    Ok(())
+}
+
+fn resolve_insert_index(
+    parsed_idx: Option<f64>,
+    len: usize,
+) -> Result<usize, (&'static str, &'static str)> {
+    match parsed_idx {
+        Some(n) if n.is_finite() && n >= 0.0 && n.trunc() as usize <= len => Ok(n.trunc() as usize),
+        Some(_) => Err(("IndexSizeError", "rule index out of range")),
+        None => Ok(0),
+    }
+}
+
+fn resolve_delete_index(n: f64, len: usize) -> Result<usize, (&'static str, &'static str)> {
+    if !n.is_finite() || n < 0.0 || n.trunc() as usize >= len {
+        return Err(("IndexSizeError", "rule index out of range"));
+    }
+    Ok(n.trunc() as usize)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalizes_style_function_case_in_container_query() {
+        assert_eq!(
+            normalize_container_query_text("STYLE(--foo: bar)"),
+            "style(--foo: bar)"
+        );
+        assert_eq!(
+            normalize_container_query_text(r#"STYLE(--x: "STYLE(a)")"#),
+            r#"style(--x: "STYLE(a)")"#
+        );
+    }
+
+    #[test]
+    fn inserted_nested_declarations_round_trip_on_empty_style_rule() {
+        let mut data = CssStyleSheetData::default();
+        data.rules = vec![".a {}".to_owned()];
+        let idx = insert_nested_rule_in_data(
+            &mut data,
+            Some(0),
+            None,
+            "width: 100px; height: 200px;".to_owned(),
+            None,
+        )
+        .expect("insert");
+        assert_eq!(idx, 0);
+        assert_eq!(
+            read_rule_nested_items(&data, 0, None),
+            vec!["width: 100px; height: 200px;"]
+        );
+        assert_eq!(
+            read_rule_nested_css_text(&data, 0, Some(0), None),
+            "width: 100px; height: 200px;"
+        );
+        assert_eq!(
+            read_rule_nested_decls(&data, 0, None, Some(0), None),
+            "width: 100px; height: 200px;"
+        );
+        delete_nested_rule_in_data(&mut data, Some(0), None, 0.0).expect("delete");
+        assert!(read_rule_nested_items(&data, 0, None).is_empty());
+    }
+}

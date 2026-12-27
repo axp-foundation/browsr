@@ -6,9 +6,9 @@ use ecmar::{EcmaResult, Handle, HostData, JsValue, Vm};
 
 use crate::css::parse_selector_list_strict;
 use crate::js::ecmar_rt::{
-    alloc_object, arg, arg_str, define_accessor, define_method, define_readonly_prop,
-    dom_exception, get_prop, get_this_data, get_this_data_mut, install_host_data_object, js_null,
-    js_num, js_str, js_undef, range_error,
+    alloc_object, arg, arg_str, define_accessor, define_method, define_readonly_prop, get_prop,
+    get_this_data, get_this_data_mut, install_host_data_object, js_null, js_num, js_str, js_undef,
+    range_error, throw_dom_exception,
 };
 use crate::js::idl_core_ctors::{alloc_dom_list, core_iface_proto, set_instance_proto};
 
@@ -171,6 +171,14 @@ pub(super) fn parse_css_rule(
                 build_keyframes_rule(vm, trimmed, parent_sheet, parent_rule)
             }
             "font-face" => build_font_face_rule(vm, trimmed, parent_sheet, parent_rule),
+            "font-feature-values" => {
+                super::cssom_font_feature_values::build_font_feature_values_rule(
+                    vm,
+                    trimmed,
+                    parent_sheet,
+                    parent_rule,
+                )
+            }
             "page" => build_unknown_rule(
                 vm,
                 trimmed,
@@ -382,26 +390,31 @@ fn grouping_get_rules(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResu
 fn grouping_insert_rule(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
     let rule = arg_str(vm, args, 0).trim().to_owned();
     if rule.is_empty() || (!rule.contains('{') && !rule.starts_with('@')) {
-        return Err(dom_exception("SyntaxError", "invalid CSS rule"));
+        return Err(throw_dom_exception(vm, "SyntaxError", "invalid CSS rule"));
     }
     let parsed_idx = match args.get(1).copied() {
         Some(v) if !v.is_undefined() => Some(vm.to_number(v)),
         _ => None,
     };
-    let Some(data) = get_this_data_mut::<GroupingRuleData>(vm, this) else {
-        return Ok(js_num(0.0));
-    };
-    if data.rules.len() >= MAX_CSS_RULES {
+    let len = get_this_data::<GroupingRuleData>(vm, this).map_or(0, |d| d.rules.len());
+    if len >= MAX_CSS_RULES {
         return Err(range_error("CSSGroupingRule rule limit exceeded"));
     }
     let idx = match parsed_idx {
         Some(n) => {
-            if !n.is_finite() || n < 0.0 || (n as usize) > data.rules.len() {
-                return Err(dom_exception("IndexSizeError", "rule index out of range"));
+            if !n.is_finite() || n < 0.0 || (n as usize) > len {
+                return Err(throw_dom_exception(
+                    vm,
+                    "IndexSizeError",
+                    "rule index out of range",
+                ));
             }
             n as usize
         }
         None => 0,
+    };
+    let Some(data) = get_this_data_mut::<GroupingRuleData>(vm, this) else {
+        return Ok(js_num(0.0));
     };
     data.rules.insert(idx, rule);
     write_back_grouping_rule(vm, this)?;
@@ -410,12 +423,17 @@ fn grouping_insert_rule(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaRes
 
 fn grouping_delete_rule(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
     let n = vm.to_number(arg(args, 0));
+    let len = get_this_data::<GroupingRuleData>(vm, this).map(|d| d.rules.len());
+    if len.is_some_and(|l| !n.is_finite() || n < 0.0 || (n as usize) >= l) {
+        return Err(throw_dom_exception(
+            vm,
+            "IndexSizeError",
+            "rule index out of range",
+        ));
+    }
     let Some(data) = get_this_data_mut::<GroupingRuleData>(vm, this) else {
         return Ok(js_undef());
     };
-    if !n.is_finite() || n < 0.0 || (n as usize) >= data.rules.len() {
-        return Err(dom_exception("IndexSizeError", "rule index out of range"));
-    }
     data.rules.remove(n as usize);
     write_back_grouping_rule(vm, this)?;
     Ok(js_undef())
