@@ -167,12 +167,7 @@ impl ComputedColor {
     #[must_use]
     pub fn to_css_string(self) -> String {
         if self.legacy_srgb {
-            let c = self.to_srgb_u8();
-            if c.a == 255 {
-                return format!("rgb({}, {}, {})", c.r, c.g, c.b);
-            }
-            let a = fmt_f64(f64::from(c.a) / 255.0);
-            return format!("rgba({}, {}, {}, {a})", c.r, c.g, c.b);
+            return super::border_format::format_color_css(self.to_srgb_u8());
         }
         let c0 = fmt_opt_chan(self.channels[0], false);
         let pct = matches!(self.space, ColorSpace::Hsl | ColorSpace::Hwb);
@@ -528,24 +523,7 @@ pub(super) fn record_computed_color(
     };
     let is_dark = is_dark_color_scheme(style);
     if property == "background-image" {
-        if has_color4_syntax(normalized_value) {
-            let ctx = ColorParseContext {
-                current_color: style.color,
-                is_dark,
-            };
-            if let Some(formatted) =
-                super::gradient_canon::canonicalize_computed_gradient(normalized_value, ctx, fs)
-            {
-                style
-                    .computed_colors
-                    .get_or_insert_with(Box::default)
-                    .insert(property.to_owned(), formatted);
-                return;
-            }
-        }
-        if let Some(map) = &mut style.computed_colors {
-            map.remove(property);
-        }
+        record_background_image_color(style, normalized_value, is_dark, fs);
         return;
     }
     if matches!(property, "box-shadow" | "text-shadow") {
@@ -564,7 +542,53 @@ pub(super) fn record_computed_color(
     if !is_color4_property(property) {
         return;
     }
+    record_color4_property(style, property, normalized_value, is_dark, fs);
+}
+
+fn record_background_image_color(
+    style: &mut super::types::ComputedStyle,
+    normalized_value: &str,
+    is_dark: bool,
+    fs: f64,
+) {
     if has_color4_syntax(normalized_value) {
+        let ctx = ColorParseContext {
+            current_color: style.color,
+            is_dark,
+        };
+        if let Some(formatted) =
+            super::gradient_canon::canonicalize_computed_gradient(normalized_value, ctx, fs)
+        {
+            style
+                .computed_colors
+                .get_or_insert_with(Box::default)
+                .insert("background-image".to_owned(), formatted);
+            return;
+        }
+    }
+    if let Some(map) = &mut style.computed_colors {
+        map.remove("background-image");
+    }
+}
+
+fn record_color4_property(
+    style: &mut super::types::ComputedStyle,
+    property: &str,
+    normalized_value: &str,
+    is_dark: bool,
+    fs: f64,
+) {
+    if property == "outline-color"
+        && (normalized_value == "currentcolor" || normalized_value == "invert")
+    {
+        if let Some(map) = &mut style.computed_colors {
+            map.remove(property);
+        }
+        return;
+    }
+    if has_color4_syntax(normalized_value)
+        || (property == "outline-color" && normalized_value.starts_with("rgba("))
+    {
         let ctx = ColorParseContext {
             current_color: style.color,
             is_dark,
@@ -850,5 +874,12 @@ mod tests {
         )
         .unwrap();
         assert_eq!(narrow.to_css_string(), "oklch(0.4 0.3 50 / 0.52)");
+    }
+
+    #[test]
+    fn legacy_rgba_alpha_rounds_to_cssom_precision() {
+        assert_eq!(fmt("rgba(42, 53, 64, 0.75)"), "rgba(42, 53, 64, 0.75)");
+        assert_eq!(fmt("rgba(0, 0, 0, 0.5)"), "rgba(0, 0, 0, 0.5)");
+        assert_eq!(fmt("rgba(0, 255, 0, 1)"), "rgb(0, 255, 0)");
     }
 }
