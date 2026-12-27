@@ -138,7 +138,7 @@ fn validate_typed_value(name: &str, kind: PropertyValueKind, raw: &str, lower: &
         K::Size => is_non_neg_size_or_auto(lower, &ctx),
         K::MaxSize => lower == "none" || is_non_neg_size_or_auto(lower, &ctx),
         K::Inset => parse_length_percentage(lower, &ctx).is_some(),
-        K::MarginSide => lower == "auto" || parse_px_length(lower, &ctx).is_some(),
+        K::MarginSide => lower == "auto" || parse_length_percentage(lower, &ctx).is_some(),
         K::NonNegLength => is_non_neg_px(lower, &ctx),
         K::Gap => lower == "normal" || is_non_neg_px(lower, &ctx),
         K::Color => is_valid_color(raw),
