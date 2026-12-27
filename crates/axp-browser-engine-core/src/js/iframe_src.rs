@@ -375,7 +375,18 @@ pub(crate) fn extract_top_level_decls(source: &str) -> Vec<String> {
     out
 }
 
-/// Load and execute a `blob:` HTML document inside child iframe `(doc_id, generation)`.
+fn is_xml_mime(mime: &str) -> bool {
+    let base = mime.split(';').next().unwrap_or(mime).trim();
+    base.eq_ignore_ascii_case("application/xml")
+        || base.eq_ignore_ascii_case("text/xml")
+        || base.eq_ignore_ascii_case("application/xhtml+xml")
+        || base.eq_ignore_ascii_case("image/svg+xml")
+        || base
+            .get(base.len().saturating_sub(4)..)
+            .is_some_and(|s| s.eq_ignore_ascii_case("+xml"))
+}
+
+/// Load and execute a `blob:` HTML or XML document inside child iframe `(doc_id, generation)`.
 pub(crate) fn load_blob_iframe_src(
     vm: &mut Vm,
     doc_id: u32,
@@ -383,17 +394,27 @@ pub(crate) fn load_blob_iframe_src(
     url: &str,
     max_bytes: usize,
 ) -> EcmaResult<()> {
-    let Some((bytes, _mime)) = crate::js::blob::lookup_blob(vm, url) else {
+    let Some((bytes, mime)) = crate::js::blob::lookup_blob(vm, url) else {
         return Ok(());
     };
     if bytes.len() > max_bytes {
         return Ok(());
     }
-    let Ok(html) = std::str::from_utf8(&bytes) else {
+    let Ok(text) = std::str::from_utf8(&bytes) else {
         return Ok(());
     };
-    let parsed = parse_html_chunked(html);
-    let scripts = collect_child_scripts(&parsed);
+    let parsed = if is_xml_mime(&mime) {
+        let mut dom = SlabDom::new();
+        crate::js::dom_html_insert::parse_xml_into_dom(&mut dom, text);
+        dom
+    } else {
+        parse_html_chunked(text)
+    };
+    let scripts = if is_xml_mime(&mime) {
+        Vec::new()
+    } else {
+        collect_child_scripts(&parsed)
+    };
     replace_child_frame_dom(vm, doc_id, Some(generation), url, parsed, true)?;
     for entry in scripts {
         let code = match entry {
