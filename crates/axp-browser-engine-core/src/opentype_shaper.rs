@@ -1,5 +1,6 @@
 //! Pure-Rust OpenType shaping driver backed by `skrifa::raw::TableProvider`.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 
 use skrifa::instance::{LocationRef, Size};
@@ -28,6 +29,30 @@ pub(crate) const FEAT_MEDI: u32 = 1 << 2;
 pub(crate) const FEAT_FINA: u32 = 1 << 3;
 /// Feature mask bit for always-active features.
 pub(crate) const FEAT_GLOBAL: u32 = 1 << 4;
+
+thread_local! {
+    static ACTIVE_FEATURE_OVERRIDES: RefCell<Vec<([u8; 4], u32)>> = const { RefCell::new(Vec::new()) };
+}
+
+struct FeatureOverrideGuard(Vec<([u8; 4], u32)>);
+
+impl FeatureOverrideGuard {
+    fn push(overrides: &[([u8; 4], u32)]) -> Self {
+        let prev = ACTIVE_FEATURE_OVERRIDES.with(|cell| {
+            let mut cur = cell.borrow_mut();
+            std::mem::replace(&mut *cur, overrides.to_vec())
+        });
+        Self(prev)
+    }
+}
+
+impl Drop for FeatureOverrideGuard {
+    fn drop(&mut self) {
+        ACTIVE_FEATURE_OVERRIDES.with(|cell| {
+            *cell.borrow_mut() = std::mem::take(&mut self.0);
+        });
+    }
+}
 
 /// Shaped and positioned OpenType glyph emitted by [`shape_run_opentype`].
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -71,9 +96,28 @@ pub fn shape_run_opentype(
     font_px: f32,
     axes: VariableAxisConfig,
 ) -> Vec<PositionedGlyph> {
+    shape_run_opentype_with_features(font, text, script, dir, font_px, axes, &[])
+}
+
+/// Shape a contiguous text run with explicit OpenType `font-feature-settings` overrides.
+///
+/// Each override is `(tag, value)` where `0` disables a feature tag and non-zero enables it.
+#[must_use]
+pub fn shape_run_opentype_with_features(
+    font: &FontRef<'_>,
+    text: &str,
+    script: ScriptKind,
+    dir: TextDirection,
+    font_px: f32,
+    axes: VariableAxisConfig,
+    feature_overrides: &[([u8; 4], u32)],
+) -> Vec<PositionedGlyph> {
     if text.is_empty() || !font_px.is_finite() || font_px <= 0.0 {
         return Vec::new();
     }
+
+    let _guard =
+        (!feature_overrides.is_empty()).then(|| FeatureOverrideGuard::push(feature_overrides));
 
     let charmap = font.charmap();
     let mut slots = Vec::with_capacity(text.chars().count().min(MAX_GLYPH_BUFFER));
@@ -140,8 +184,8 @@ pub fn shape_run_opentype(
 pub(crate) fn feature_tags_for_script(script: ScriptKind) -> &'static [&'static [u8; 4]] {
     match script {
         ScriptKind::Arabic => &[
-            b"ccmp", b"isol", b"init", b"medi", b"fina", b"rlig", b"liga", b"calt", b"kern",
-            b"curs", b"mark", b"mkmk",
+            b"ccmp", b"isol", b"init", b"medi", b"fina", b"rlig", b"liga", b"clig", b"calt",
+            b"kern", b"curs", b"mark", b"mkmk",
         ],
         ScriptKind::Devanagari => &[
             b"ccmp", b"locl", b"nukt", b"akhn", b"rphf", b"blwf", b"half", b"pres", b"abvs",
@@ -152,9 +196,27 @@ pub(crate) fn feature_tags_for_script(script: ScriptKind) -> &'static [&'static 
         | ScriptKind::Cjk
         | ScriptKind::Emoji
         | ScriptKind::Common => &[
-            b"ccmp", b"locl", b"rlig", b"liga", b"calt", b"kern", b"mark", b"mkmk",
+            b"ccmp", b"locl", b"rlig", b"liga", b"clig", b"calt", b"kern", b"mark", b"mkmk",
         ],
     }
+}
+
+fn effective_enabled_tags(script: ScriptKind) -> Vec<Tag> {
+    let mut tags: Vec<Tag> = feature_tags_for_script(script)
+        .iter()
+        .map(|t| Tag::new(t))
+        .collect();
+    ACTIVE_FEATURE_OVERRIDES.with(|cell| {
+        for &(raw_tag, value) in cell.borrow().iter() {
+            let tag = Tag::new(&raw_tag);
+            if value == 0 {
+                tags.retain(|&t| t != tag);
+            } else if !tags.contains(&tag) {
+                tags.push(tag);
+            }
+        }
+    });
+    tags
 }
 
 /// Map a 4-byte OpenType feature tag to its per-glyph feature mask bit.
@@ -179,42 +241,67 @@ fn script_tags_for_kind(script: ScriptKind) -> &'static [&'static [u8; 4]] {
     }
 }
 
+fn select_lang_sys<'a>(
+    script_list: &ScriptList<'a>,
+    feature_list: &FeatureList<'_>,
+    script: ScriptKind,
+    enabled_tags: &[Tag],
+) -> Option<skrifa::raw::tables::layout::LangSys<'a>> {
+    let records = feature_list.feature_records();
+    let mut fallback_idx = None;
+    for cand in script_tags_for_kind(script) {
+        let target = Tag::new(cand);
+        let Some((pos, record)) = script_list
+            .script_records()
+            .iter()
+            .enumerate()
+            .find(|(_, r)| r.script_tag() == target)
+        else {
+            continue;
+        };
+        let Ok(script_table) = record.script(script_list.offset_data()) else {
+            continue;
+        };
+        let Some(Ok(lang_sys)) = script_table.default_lang_sys() else {
+            continue;
+        };
+        if fallback_idx.is_none() {
+            fallback_idx = Some(pos);
+        }
+        let has_enabled = lang_sys.feature_indices().iter().any(|feat_idx| {
+            records
+                .get(usize::from(feat_idx.get()))
+                .is_some_and(|rec| enabled_tags.contains(&rec.feature_tag()))
+        });
+        if has_enabled {
+            return Some(lang_sys);
+        }
+    }
+    if let Some(pos) = fallback_idx
+        && let Some(rec) = script_list.script_records().get(pos)
+        && let Ok(script_table) = rec.script(script_list.offset_data())
+        && let Some(Ok(lang_sys)) = script_table.default_lang_sys()
+    {
+        return Some(lang_sys);
+    }
+    for record in script_list.script_records() {
+        if let Ok(script_table) = record.script(script_list.offset_data())
+            && let Some(Ok(lang_sys)) = script_table.default_lang_sys()
+        {
+            return Some(lang_sys);
+        }
+    }
+    None
+}
+
 /// Resolve and deduplicate lookup indices enabled for `script` in lookup-index order.
 pub(crate) fn collect_active_lookups(
     script_list: &ScriptList<'_>,
     feature_list: &FeatureList<'_>,
     script: ScriptKind,
 ) -> Vec<ActiveLookup> {
-    let mut selected_lang_sys = None;
-    let candidates = script_tags_for_kind(script);
-    for cand in candidates {
-        let target = Tag::new(cand);
-        if let Some(record) = script_list
-            .script_records()
-            .iter()
-            .find(|r| r.script_tag() == target)
-            && let Ok(script_table) = record.script(script_list.offset_data())
-            && let Some(Ok(lang_sys)) = script_table.default_lang_sys()
-        {
-            selected_lang_sys = Some(lang_sys);
-            break;
-        }
-    }
-    if selected_lang_sys.is_none() {
-        for record in script_list.script_records() {
-            if let Ok(script_table) = record.script(script_list.offset_data())
-                && let Some(Ok(lang_sys)) = script_table.default_lang_sys()
-            {
-                selected_lang_sys = Some(lang_sys);
-                break;
-            }
-        }
-    }
-
-    let enabled_tags: Vec<Tag> = feature_tags_for_script(script)
-        .iter()
-        .map(|t| Tag::new(t))
-        .collect();
+    let enabled_tags = effective_enabled_tags(script);
+    let selected_lang_sys = select_lang_sys(script_list, feature_list, script, &enabled_tags);
     let records = feature_list.feature_records();
     let mut lookup_map: BTreeMap<u16, u32> = BTreeMap::new();
 
