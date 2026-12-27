@@ -172,6 +172,7 @@ pub struct SlabDom {
     pub(crate) style_dirty: crate::dom_style_dirty::StyleDirtyLog,
     pub(crate) has_utf8_bom: bool,
     pub(crate) index_tracker: crate::dom_ops::DomIndexTracker,
+    pub(crate) css_imports: Option<Box<crate::css::CssImportStore>>,
 }
 
 impl Default for SlabDom {
@@ -202,6 +203,7 @@ impl SlabDom {
             style_dirty: crate::dom_style_dirty::StyleDirtyLog::new(),
             has_utf8_bom: false,
             index_tracker: crate::dom_ops::DomIndexTracker::default(),
+            css_imports: None,
         };
         dom.document_slot = dom.alloc_slot(NodeKind::Document, Vec::new());
         dom

@@ -145,6 +145,14 @@ pub fn compute_single_element_style(
 /// Collect connected `<style>` element text contents in document order in `O(S * depth)`
 /// time using [`SlabDom::style_slots`].
 pub(super) fn collect_style_texts_fast(dom: &SlabDom) -> Vec<String> {
+    collect_style_slot_texts_fast(dom)
+        .into_iter()
+        .map(|(_, css)| css)
+        .collect()
+}
+
+/// Collect connected `<style>` element `(slot_index, text_content)` pairs in document order.
+pub(super) fn collect_style_slot_texts_fast(dom: &SlabDom) -> Vec<(u32, String)> {
     let style_slots = dom.style_slots();
     if style_slots.is_empty() {
         return Vec::new();
@@ -153,7 +161,7 @@ pub(super) fn collect_style_texts_fast(dom: &SlabDom) -> Vec<String> {
     if style_slots.len() == 1 {
         let slot_idx = style_slots[0];
         return if connected_style_chain(dom, doc_slot, slot_idx).is_some() {
-            vec![dom.text_content(slot_idx)]
+            vec![(slot_idx, dom.text_content(slot_idx))]
         } else {
             Vec::new()
         };
@@ -170,7 +178,7 @@ pub(super) fn collect_style_texts_fast(dom: &SlabDom) -> Vec<String> {
     }
     connected
         .into_iter()
-        .map(|(_, slot_idx)| dom.text_content(slot_idx))
+        .map(|(_, slot_idx)| (slot_idx, dom.text_content(slot_idx)))
         .collect()
 }
 

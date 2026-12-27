@@ -8,8 +8,8 @@ use crate::subresource::CompletedSubresource;
 
 use super::bench::is_tracked_script_url;
 use super::frame_state::{
-    SubresourceKind, append_external_stylesheet, classify_subresource, diff_local_storage,
-    normalized_origin, parse_fetch_subresource_meta, replay_document_scripts, target_frame_id,
+    SubresourceKind, classify_subresource, diff_local_storage, normalized_origin,
+    parse_fetch_subresource_meta, replay_document_scripts, target_frame_id,
     wrap_stylesheet_media_query,
 };
 pub(super) use super::iframe_ingest::collect_iframe_missing_scripts;
@@ -293,7 +293,13 @@ impl CoreRenderer {
                 wrap_stylesheet_media_query(&frame.dom, &frame.url, raw_url, css)
             });
             let effective_css = wrapped_css.as_deref().unwrap_or(css);
-            append_external_stylesheet(&mut frame.dom, effective_css);
+            super::subresource_ingest_helpers::ingest_stylesheet_body_and_imports(
+                frame,
+                url_opt.as_deref(),
+                &stylesheet_base_url,
+                effective_css,
+                max_hints,
+            );
             super::subresource_ingest_helpers::register_font_faces_from_css(
                 frame,
                 effective_css,

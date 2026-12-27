@@ -7,10 +7,11 @@ use std::sync::Arc;
 use crate::dom::SlabDom;
 use crate::font_face::FontFaceRegistry;
 
-use super::at_rules::{LayerRegistry, MediaEnv};
-use super::at_rules_ext::ImportRule;
+use super::at_rules::{LayerRegistry, MediaEnv, media_query_matches};
+use super::at_rules_ext::{ImportRule, eval_supports_query};
 use super::bloom::SelectorAncestorBloom;
 use super::has_index::HasInvalidationIndex;
+use super::imports::{CssImportStore, MAX_IMPORT_DEPTH, resolve_import_url};
 use super::intern::{
     CssAtom, CssInterner, InternedSelector, RuleInvalidationFlags, compile_selector,
 };
@@ -35,6 +36,7 @@ pub(super) struct ParsedSheet {
     pub(super) local_layers: Vec<String>,
     pub(super) properties: PropertyRegistry,
     pub(crate) font_faces: FontFaceRegistry,
+    pub(super) imports: Vec<ImportRule>,
 }
 
 impl ParsedSheet {
@@ -201,14 +203,16 @@ pub(super) fn get_or_compile_ruleset(
         return hit;
     }
 
-    let style_texts = super::single_style::collect_style_texts_fast(dom);
+    let style_slot_texts = super::single_style::collect_style_slot_texts_fast(dom);
+    let import_store = dom.css_imports.as_deref();
+    let import_rev = import_store.map_or(0, CssImportStore::revision);
 
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     let mut sheet_count = 0usize;
     let mut total_bytes = 0usize;
-    for css in style_texts
+    for css in style_slot_texts
         .iter()
-        .map(String::as_str)
+        .map(|(_, s)| s.as_str())
         .chain(extra_css.iter().copied())
     {
         let h = fnv1a_hash(css.as_bytes());
@@ -219,6 +223,12 @@ pub(super) fn get_or_compile_ruleset(
         sheet_count = sheet_count.saturating_add(1);
         total_bytes = total_bytes.saturating_add(css.len());
     }
+    if import_rev != 0 {
+        for b in import_rev.to_le_bytes() {
+            hash ^= u64::from(b);
+            hash = hash.wrapping_mul(0x0100_0000_01b3);
+        }
+    }
 
     let key = RuleSetCacheKey {
         media_env_key: env_key,
@@ -226,7 +236,9 @@ pub(super) fn get_or_compile_ruleset(
         sheet_count,
         total_bytes,
     };
-    if let Some(hit) = RULESET_CACHE.with(|cache| cache.borrow().get(&key)) {
+    if import_rev == 0
+        && let Some(hit) = RULESET_CACHE.with(|cache| cache.borrow().get(&key))
+    {
         RULESET_CACHE.with(|cache| cache.borrow_mut().insert_epoch(epoch_key, Arc::clone(&hit)));
         return hit;
     }
@@ -235,11 +247,26 @@ pub(super) fn get_or_compile_ruleset(
     let mut layers = LayerRegistry::default();
     let mut properties = PropertyRegistry::new();
     let mut next_order = 0usize;
-    for css in style_texts
-        .iter()
-        .map(String::as_str)
-        .chain(extra_css.iter().copied())
-    {
+    let mut ancestors = Vec::new();
+    for (slot_idx, css) in &style_slot_texts {
+        let sheet = parse_stylesheet_cached(css, env, env_key);
+        let base_url = import_store.and_then(|s| {
+            s.style_base_url(*slot_idx)
+                .or_else(|| s.document_base_url())
+        });
+        let mut ctx = ImportMergeContext {
+            env,
+            env_key,
+            import_store,
+            layers: &mut layers,
+            properties: &mut properties,
+            out_rules: &mut rules,
+            next_order: &mut next_order,
+            ancestors: &mut ancestors,
+        };
+        merge_sheet_with_imports(&sheet, base_url, 0, &mut ctx);
+    }
+    for css in extra_css {
         let sheet = parse_stylesheet_cached(css, env, env_key);
         merge_parsed_sheet(
             &sheet,
@@ -260,6 +287,7 @@ pub(super) fn get_or_compile_ruleset(
     let has_container_queries = rules.iter().any(|r| r.container_query.is_some());
     let has_pseudo_element_rules = rules_have_pseudo_elements(&rules);
     let rule_set = RuleSet::from_rules(&rules);
+    let style_texts: Vec<String> = style_slot_texts.into_iter().map(|(_, s)| s).collect();
     let keyframes =
         super::keyframes::collect_keyframes_for_texts(&style_texts, extra_css, env, env_key);
     let compiled = Arc::new(CompiledRuleSet {
@@ -273,7 +301,9 @@ pub(super) fn get_or_compile_ruleset(
     });
     RULESET_CACHE.with(|cache| {
         let mut c = cache.borrow_mut();
-        c.insert(key, Arc::clone(&compiled));
+        if import_rev == 0 {
+            c.insert(key, Arc::clone(&compiled));
+        }
         c.insert_epoch(epoch_key, Arc::clone(&compiled));
     });
     compiled
@@ -350,9 +380,71 @@ pub(super) fn parse_stylesheet_cached(css: &str, env: &MediaEnv, env_key: u64) -
         local_layers: layers.into_names(),
         properties,
         font_faces,
+        imports,
     });
     SHEET_CACHE.with(|cache| cache.borrow_mut().insert(key, Arc::clone(&sheet)));
     sheet
+}
+
+struct ImportMergeContext<'a> {
+    env: &'a MediaEnv,
+    env_key: u64,
+    import_store: Option<&'a CssImportStore>,
+    layers: &'a mut LayerRegistry,
+    properties: &'a mut PropertyRegistry,
+    out_rules: &'a mut Vec<StyleRule>,
+    next_order: &'a mut usize,
+    ancestors: &'a mut Vec<String>,
+}
+
+fn merge_sheet_with_imports(
+    sheet: &ParsedSheet,
+    base_url: Option<&str>,
+    depth: usize,
+    ctx: &mut ImportMergeContext<'_>,
+) {
+    if !sheet.imports.is_empty()
+        && depth < MAX_IMPORT_DEPTH
+        && let (Some(store), Some(base)) = (ctx.import_store, base_url)
+    {
+        if depth == 0 {
+            ctx.ancestors.push(base.to_owned());
+        }
+        for imp in &sheet.imports {
+            if let Some(ref media) = imp.media
+                && !media_query_matches(media, ctx.env)
+            {
+                continue;
+            }
+            if let Some(ref cond) = imp.supports
+                && !eval_supports_query(cond)
+            {
+                continue;
+            }
+            let resolved = resolve_import_url(base, &imp.url);
+            if ctx.ancestors.iter().any(|existing| existing == &resolved) {
+                continue;
+            }
+            let Some(imported_css) = store.imported_stylesheet(&resolved) else {
+                continue;
+            };
+            let imported_sheet = parse_stylesheet_cached(imported_css, ctx.env, ctx.env_key);
+            ctx.ancestors.push(resolved.clone());
+            merge_sheet_with_imports(&imported_sheet, Some(&resolved), depth + 1, ctx);
+            ctx.ancestors.pop();
+        }
+        if depth == 0 {
+            ctx.ancestors.pop();
+        }
+    }
+    merge_parsed_sheet(
+        sheet,
+        ctx.layers,
+        ctx.properties,
+        None,
+        ctx.out_rules,
+        ctx.next_order,
+    );
 }
 
 /// Merge a cached [`ParsedSheet`] into the document's combined rule list, layers, properties,

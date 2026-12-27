@@ -30,6 +30,7 @@ mod gradient_canon;
 mod grid_areas;
 mod has_index;
 mod image_set;
+mod imports;
 mod incremental;
 mod intern;
 mod intern_match;
@@ -123,6 +124,10 @@ pub(crate) use filter_canon::canonicalize_filter_value;
 pub use flex_grid::format_grid_auto_tracks;
 pub use gradient_canon::canonicalize_gradient;
 pub use image_set::canonicalize_image_set;
+pub(crate) use imports::{
+    CssImportStore, collect_doc_import_hints, collect_nested_import_hints,
+    insert_imported_stylesheet, set_style_base_url,
+};
 pub use incremental::recompute_styles_incremental;
 pub(crate) use incremental::recompute_styles_incremental_with_extra;
 pub use keyframes::{AnimationFillMode, AnimationSpec};

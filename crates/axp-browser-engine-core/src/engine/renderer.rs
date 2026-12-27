@@ -555,7 +555,7 @@ impl CoreRenderer {
         let mut manifest = collect_ordered_scripts(&parsed_dom, url);
         let defer_scripts = manifest.has_external;
         let skip_initial_modules = !defer_scripts && manifest.has_module_deps;
-        let built = build_document_state(
+        let mut built = build_document_state(
             url,
             parsed_dom,
             epoch,
@@ -583,6 +583,16 @@ impl CoreRenderer {
             ));
         }
         let mut all_subresources = discover_subresource_hints(&built.dom, usize::MAX);
+        for import_url in crate::css::collect_doc_import_hints(
+            &mut built.dom,
+            url,
+            &crate::css::MediaEnv::default(),
+        ) {
+            all_subresources.push(axp_browser_ipc::WireSubresourceHint::get(
+                axp_browser_ipc::WireSubresourceKind::Stylesheet,
+                import_url,
+            ));
+        }
         super::iframe_paint::apply_layout_iframe_sizes(
             &mut all_subresources,
             &built.layout,

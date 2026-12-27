@@ -715,7 +715,7 @@ fn is_data_url(url: &str) -> bool {
         .is_some_and(|prefix| prefix.eq_ignore_ascii_case("data:"))
 }
 
-pub(super) fn append_external_stylesheet(dom: &mut SlabDom, css: &str) {
+pub(super) fn append_external_stylesheet(dom: &mut SlabDom, css: &str) -> u32 {
     let parent = find_element_slot(dom, "head")
         .or_else(|| find_element_slot(dom, "html"))
         .unwrap_or_else(|| dom.document_slot());
@@ -728,6 +728,7 @@ pub(super) fn append_external_stylesheet(dom: &mut SlabDom, css: &str) {
     let text_slot = dom.alloc_slot(NodeKind::Text(css.to_owned()), Vec::new());
     dom.append_child(style_slot, text_slot);
     dom.append_child(parent, style_slot);
+    style_slot
 }
 
 /// Wrap external stylesheet CSS in `@media <query> { ... }` when every matching
