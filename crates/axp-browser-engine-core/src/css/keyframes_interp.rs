@@ -9,7 +9,13 @@ use super::background_props_parse::parse_background_position;
 use super::border_format::{format_box_shadows, format_color_css, parse_box_shadows_css};
 use super::border_props::BoxShadow;
 use super::color::parse_color_with_current;
-use super::transform_props::{TransformOp, format_transform_matrix, parse_transform_list};
+pub(super) use super::keyframes_interp_ext::format_transform_origin_css;
+use super::keyframes_interp_ext::{
+    add_lengths, compose_transform_origin, fmt_length_clean, fmt_num_clean, is_color_prop,
+    try_interp_box_shadow, try_interp_color, try_interp_filter, try_interp_length,
+    try_interp_number, try_interp_position, try_interp_transform, try_interp_transform_origin,
+};
+use super::transform_props::{TransformOp, parse_transform_origin};
 use super::types::{Color, Length};
 use super::units::{LengthContext, parse_length_percentage, parse_number};
 use super::values::split_top_level_commas;
@@ -566,6 +572,11 @@ pub fn compose_css_value(
     if p == "transform" {
         return join_non_none(base, val, " ");
     }
+    if p == "transform-origin"
+        && let Some(composed) = compose_transform_origin(base, val)
+    {
+        return composed;
+    }
     if p == "box-shadow" || p == "text-shadow" {
         return join_non_none(base, val, ", ");
     }
@@ -602,12 +613,15 @@ pub fn interpolate_css_value(prop: &str, from: &str, to: &str, t: f32) -> String
         return if t < 0.0 { f } else { b }.to_owned();
     }
     let p = prop.trim().to_ascii_lowercase();
-    if (t == 0.0 || t == 1.0) && p != "box-shadow" {
+    if (t == 0.0 || t == 1.0)
+        && !matches!(p.as_str(), "box-shadow" | "filter" | "backdrop-filter")
+    {
         let raw = if t == 0.0 { f } else { b };
         return try_canonical_endpoint(&p, raw).unwrap_or_else(|| raw.to_owned());
     }
     let out = match p.as_str() {
         "transform" => try_interp_transform(f, b, t),
+        "transform-origin" => try_interp_transform_origin(f, b, t),
         "box-shadow" => try_interp_box_shadow(f, b, t),
         "text-shadow" => super::anim_eval::try_interp_text_shadow(f, b, t),
         "filter" | "backdrop-filter" => try_interp_filter(f, b, t),
@@ -638,6 +652,10 @@ fn try_canonical_endpoint(p: &str, raw: &str) -> Option<String> {
     if p == "transform" {
         return try_interp_transform(raw, raw, 0.0);
     }
+    if p == "transform-origin" {
+        return parse_transform_origin(raw, &LengthContext::default())
+            .map(format_transform_origin_css);
+    }
     if p == "box-shadow" {
         return parse_box_shadows_css(raw, None, &LengthContext::default())
             .map(|s| format_box_shadows(&s));
@@ -657,144 +675,6 @@ fn try_canonical_endpoint(p: &str, raw: &str) -> Option<String> {
         ));
     }
     None
-}
-
-fn is_color_prop(p: &str) -> bool {
-    p.ends_with("color") || matches!(p, "fill" | "stroke")
-}
-
-fn is_non_negative_prop(p: &str) -> bool {
-    matches!(
-        p,
-        "font-size"
-            | "width"
-            | "height"
-            | "outline-width"
-            | "row-gap"
-            | "column-gap"
-            | "gap"
-            | "text-decoration-thickness"
-            | "border-width"
-    ) || p.starts_with("padding")
-        || p.starts_with("min-")
-        || p.starts_with("max-")
-        || (p.starts_with("border-") && p.ends_with("-width"))
-}
-
-fn fmt_num_clean(v: f32) -> String {
-    let s = format!("{:.4}", if v.abs() < 1e-6 { 0.0 } else { v });
-    let t = s.trim_end_matches('0').trim_end_matches('.');
-    if t.is_empty() || t == "-0" { "0" } else { t }.to_owned()
-}
-
-fn fmt_length_clean(len: Length) -> String {
-    match len {
-        Length::Px(px) => format!("{}px", fmt_num_clean(px)),
-        Length::Percent(pct) => format!("{}%", fmt_num_clean(pct)),
-        Length::Vw(v) => format!("{}vw", fmt_num_clean(v)),
-        Length::Vh(v) => format!("{}vh", fmt_num_clean(v)),
-        Length::Vmin(v) => format!("{}vmin", fmt_num_clean(v)),
-        Length::Vmax(v) => format!("{}vmax", fmt_num_clean(v)),
-        Length::Calc { px: 0.0, pct } => format!("{}%", fmt_num_clean(pct)),
-        Length::Calc { px, pct: 0.0 } => format!("{}px", fmt_num_clean(px)),
-        Length::Calc { px, pct } => {
-            let s = if px >= 0.0 { "+" } else { "-" };
-            format!(
-                "calc({}% {s} {}px)",
-                fmt_num_clean(pct),
-                fmt_num_clean(px.abs())
-            )
-        }
-        Length::Auto => "auto".to_owned(),
-    }
-}
-
-fn add_lengths(a: Length, b: Length) -> Option<Length> {
-    let to_calc = |l| match l {
-        Length::Px(px) => Some((px, 0.0)),
-        Length::Percent(pct) => Some((0.0, pct)),
-        Length::Calc { px, pct } => Some((px, pct)),
-        _ => None,
-    };
-    let ((p1, c1), (p2, c2)) = (to_calc(a)?, to_calc(b)?);
-    Some(match (p1 + p2, c1 + c2) {
-        (px, 0.0) => Length::Px(px),
-        (0.0, pct) => Length::Percent(pct),
-        (px, pct) => Length::Calc { px, pct },
-    })
-}
-
-fn try_interp_color(from: &str, to: &str, t: f32) -> Option<String> {
-    let c0 = parse_color_with_current(from, None)?;
-    let c1 = parse_color_with_current(to, None)?;
-    Some(format_color_css(interpolate_color(c0, c1, t)))
-}
-
-fn try_interp_position(from: &str, to: &str, t: f32) -> Option<String> {
-    let p0 = parse_background_position(from)?.into_iter().next()?;
-    let p1 = parse_background_position(to)?.into_iter().next()?;
-    let (x, y) = (
-        interpolate_length(p0.x, p1.x, t),
-        interpolate_length(p0.y, p1.y, t),
-    );
-    Some(format!("{} {}", fmt_length_clean(x), fmt_length_clean(y)))
-}
-
-fn try_interp_transform(from: &str, to: &str, t: f32) -> Option<String> {
-    let ctx = LengthContext::default();
-    let parse = |s: &str| {
-        if s.eq_ignore_ascii_case("none") {
-            Some(Vec::new())
-        } else {
-            parse_transform_list(s, &ctx)
-        }
-    };
-    let mid = interpolate_transform_ops(&parse(from)?, &parse(to)?, t);
-    Some(format_transform_matrix(&mid, 0.0, 0.0))
-}
-
-fn try_interp_box_shadow(from: &str, to: &str, t: f32) -> Option<String> {
-    let ctx = LengthContext::default();
-    let s0 = parse_box_shadows_css(from, None, &ctx)?;
-    let s1 = parse_box_shadows_css(to, None, &ctx)?;
-    Some(format_box_shadows(&interpolate_box_shadows(&s0, &s1, t)))
-}
-
-fn try_interp_filter(from: &str, to: &str, t: f32) -> Option<String> {
-    Some(format_filter(&interpolate_filters(
-        &parse_filter(from)?,
-        &parse_filter(to)?,
-        t,
-    )))
-}
-
-fn try_interp_length(prop: &str, from: &str, to: &str, t: f32) -> Option<String> {
-    let ctx = LengthContext::default();
-    let (l0, l1) = (
-        parse_length_percentage(from, &ctx)?,
-        parse_length_percentage(to, &ctx)?,
-    );
-    if matches!((l0, l1), (Length::Auto, _) | (_, Length::Auto)) {
-        return Some(if t < 0.5 { from } else { to }.to_owned());
-    }
-    let mut mid = interpolate_length(l0, l1, t);
-    if is_non_negative_prop(prop) {
-        mid = match mid {
-            Length::Px(px) => Length::Px(px.max(0.0)),
-            Length::Percent(pct) => Length::Percent(pct.max(0.0)),
-            other => other,
-        };
-    }
-    Some(fmt_length_clean(mid))
-}
-
-fn try_interp_number(prop: &str, from: &str, to: &str, t: f32) -> Option<String> {
-    let mid = interpolate_number(parse_number(from)?, parse_number(to)?, t);
-    Some(fmt_num_clean(if prop == "opacity" {
-        mid.clamp(0.0, 1.0)
-    } else {
-        mid
-    }))
 }
 
 #[cfg(test)]

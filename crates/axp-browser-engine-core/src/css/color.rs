@@ -548,6 +548,69 @@ const NAMED_COLORS: &[(&str, [u8; 3])] = &[
     ("yellowgreen", [154, 205, 50]),
 ];
 
+const SYSTEM_COLORS: &[(&str, [u8; 3])] = &[
+    ("accentcolor", [0, 120, 212]),
+    ("accentcolortext", [255, 255, 255]),
+    ("activetext", [255, 0, 0]),
+    ("buttonborder", [118, 118, 118]),
+    ("buttonface", [240, 240, 240]),
+    ("buttontext", [0, 0, 0]),
+    ("canvas", [255, 255, 255]),
+    ("canvastext", [0, 0, 0]),
+    ("field", [255, 255, 255]),
+    ("fieldtext", [0, 0, 0]),
+    ("graytext", [109, 109, 109]),
+    ("highlight", [0, 120, 212]),
+    ("highlighttext", [255, 255, 255]),
+    ("linktext", [0, 0, 238]),
+    ("mark", [255, 255, 0]),
+    ("marktext", [0, 0, 0]),
+    ("selecteditem", [0, 120, 212]),
+    ("selecteditemtext", [255, 255, 255]),
+    ("visitedtext", [85, 26, 139]),
+];
+
+/// Return `true` when `name` matches a CSS Color 4 system color keyword (ASCII case-insensitive).
+pub(crate) fn is_system_color(name: &str) -> bool {
+    let trimmed = name.trim();
+    if trimmed.len() > 24 || !trimmed.is_ascii() {
+        return false;
+    }
+    let mut buf = [0u8; 24];
+    for (dst, &src) in buf.iter_mut().zip(trimmed.as_bytes()) {
+        *dst = src.to_ascii_lowercase();
+    }
+    let Ok(lower) = std::str::from_utf8(&buf[..trimmed.len()]) else {
+        return false;
+    };
+    SYSTEM_COLORS
+        .binary_search_by_key(&lower, |&(k, _)| k)
+        .is_ok()
+}
+
+/// Canonicalize a CSS color value for inline `style` serialization.
+pub(crate) fn canonicalize_inline_color(value: &str) -> Option<String> {
+    let trimmed = value.trim();
+    if is_system_color(trimmed) {
+        return Some(trimmed.to_ascii_lowercase());
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if (lower.starts_with("hsl(") || lower.starts_with("hsla("))
+        && lower.ends_with(')')
+        && super::color_value_parse::has_deferred_color_calc(trimmed)
+    {
+        return super::color_value_parse::format_deferred_hsl(trimmed);
+    }
+    let ctx = super::color_spaces::ColorParseContext {
+        current_color: None,
+        is_dark: false,
+    };
+    if let Some(parsed) = super::color_value::parse_computed_color(trimmed, ctx) {
+        return Some(parsed.to_css_string());
+    }
+    None
+}
+
 fn parse_named_color(name: &str) -> Option<Color> {
     if name.eq_ignore_ascii_case("transparent") {
         return Some(Color {
@@ -567,8 +630,16 @@ fn parse_named_color(name: &str) -> Option<Color> {
     let lower = std::str::from_utf8(&buf[..name.len()]).ok()?;
     let idx = NAMED_COLORS
         .binary_search_by_key(&lower, |&(k, _)| k)
-        .ok()?;
-    let [r, g, b] = NAMED_COLORS[idx].1;
+        .ok();
+    let [r, g, b] = match idx {
+        Some(i) => NAMED_COLORS[i].1,
+        None => {
+            let si = SYSTEM_COLORS
+                .binary_search_by_key(&lower, |&(k, _)| k)
+                .ok()?;
+            SYSTEM_COLORS[si].1
+        }
+    };
     Some(Color { r, g, b, a: 255 })
 }
 

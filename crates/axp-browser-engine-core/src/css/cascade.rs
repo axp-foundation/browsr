@@ -6,18 +6,18 @@ use crate::dom::{NodeKind, NodeSlot, ShadowMode, SlabDom};
 
 use super::anim_eval::{FullCascadeGuard, apply_active_keyframes, apply_css_transitions};
 use super::at_rules::MediaEnv;
-use super::at_rules_ext::{ContainerSize, element_in_scope, eval_container_query};
+use super::at_rules_ext::{ContainerSize, eval_container_query, scope_allows_element};
 use super::cascade_decl::{
     CascadeOrigins, apply_cascaded_declaration, apply_cascaded_declaration_with_origins,
     apply_inherited_fallbacks, has_list_ancestor,
 };
-use super::custom_props::{CustomPropScope, resolve_var_references};
+use super::custom_props::{CustomPropScope, collect_custom_props, resolve_var_references};
 use super::expand::{expand_shorthand, physical_name, shorthand_longhands};
 use super::intern::ElementAtomCache;
 use super::intern_match::selector_matches_slot_indexed;
 use super::keyframes::{KeyframeMap, animation_elapsed_ms, collect_keyframes_for_dom};
 use super::parser::parse_declaration_list;
-use super::property_registry::{PropertyRegistry, validate_syntax_value};
+use super::property_registry::PropertyRegistry;
 use super::pseudo_props::{ContentValue, PseudoElementKind};
 use super::rule_index::{RuleScratch, RuleSet, get_or_compile_ruleset};
 use super::style_map::{FxHashMap, StyleInterner, StyleMap};
@@ -336,19 +336,21 @@ pub(super) fn compute_container_size(
     env: &MediaEnv,
     containers: &[ContainerSize],
 ) -> ContainerSize {
+    let parent_w = containers.first().map_or(env.viewport_width, |c| c.width);
+    let parent_h = containers.first().map_or(env.viewport_height, |c| c.height);
     let width = match style.width {
         Length::Px(px) => px,
-        Length::Percent(pct) => env.viewport_width * pct / 100.0,
-        Length::Calc { px, pct } => env.viewport_width * pct / 100.0 + px,
-        Length::Auto => containers.first().map_or(env.viewport_width, |c| c.width),
+        Length::Percent(pct) => parent_w * pct / 100.0,
+        Length::Calc { px, pct } => parent_w * pct / 100.0 + px,
+        Length::Auto => parent_w,
         other => other
             .resolve_viewport_px(env.viewport_width, env.viewport_height)
-            .unwrap_or(env.viewport_width),
+            .unwrap_or(parent_w),
     };
     let height = match style.height {
         Length::Px(px) => px,
-        Length::Percent(pct) => env.viewport_height * pct / 100.0,
-        Length::Calc { px, pct } => env.viewport_height * pct / 100.0 + px,
+        Length::Percent(pct) => parent_h * pct / 100.0,
+        Length::Calc { px, pct } => parent_h * pct / 100.0 + px,
         Length::Auto => env.viewport_height,
         other => other
             .resolve_viewport_px(env.viewport_width, env.viewport_height)
@@ -423,17 +425,17 @@ pub(super) fn resolve_element_style(
         parent_props,
         cctx.properties,
         scratch.normal_sheet.iter().filter_map(|(_, r, d)| {
-            cctx.rules
-                .get(*r)
-                .and_then(|rule| rule.declarations.get(*d))
+            let rule = cctx.rules.get(*r)?;
+            let decl = rule.declarations.get(*d)?;
+            Some((decl, rule.layer_rank))
         }),
-        normal_inline.iter().copied(),
+        normal_inline.iter().map(|&d| (d, None)),
         scratch.important_sheet.iter().filter_map(|(_, r, d)| {
-            cctx.rules
-                .get(*r)
-                .and_then(|rule| rule.declarations.get(*d))
+            let rule = cctx.rules.get(*r)?;
+            let decl = rule.declarations.get(*d)?;
+            Some((decl, rule.layer_rank))
         }),
-        important_inline.iter().copied(),
+        important_inline.iter().map(|&d| (d, None)),
     );
     let effective_props = own_props.as_deref().or(parent_map);
 
@@ -442,16 +444,27 @@ pub(super) fn resolve_element_style(
             .get(rule)
             .and_then(|rule| rule.declarations.get(decl))
     };
-    let cascade_order = || {
-        let normal = scratch.normal_sheet.iter();
-        let important = scratch.important_sheet.iter();
-        normal
-            .filter_map(|&(_, rule, decl)| sheet_decl(rule, decl))
-            .chain(normal_inline.iter().copied())
-            .chain(important.filter_map(|&(_, rule, decl)| sheet_decl(rule, decl)))
-            .chain(important_inline.iter().copied())
-            .filter(|decl| !decl.property.starts_with("--"))
-    };
+    const INLINE_NORMAL_GROUP: usize = usize::MAX - 1;
+    const INLINE_IMPORTANT_GROUP: usize = usize::MAX;
+    let raw_ordered: Vec<(usize, &Declaration)> = scratch
+        .normal_sheet
+        .iter()
+        .filter_map(|&(_, r, d)| sheet_decl(r, d).map(|decl| (r, decl)))
+        .chain(normal_inline.iter().map(|&decl| (INLINE_NORMAL_GROUP, decl)))
+        .chain(
+            scratch
+                .important_sheet
+                .iter()
+                .filter_map(|&(_, r, d)| sheet_decl(r, d).map(|decl| (r, decl))),
+        )
+        .chain(
+            important_inline
+                .iter()
+                .map(|&decl| (INLINE_IMPORTANT_GROUP, decl)),
+        )
+        .filter(|(_, decl)| !decl.property.starts_with("--"))
+        .collect();
+    let ordered_decls = filter_reverted_rules(&raw_ordered);
 
     // `font-size` resolves against the parent. Relative lengths then use its result, and
     // flow-relative names use `direction`.
@@ -461,7 +474,7 @@ pub(super) fn resolve_element_style(
         viewport_width: cctx.env.viewport_width,
         viewport_height: cctx.env.viewport_height,
     };
-    for decl in cascade_order().filter(|decl| resolves_first(decl)) {
+    for &decl in ordered_decls.iter().filter(|decl| resolves_first(decl)) {
         apply_with_vars(&mut style, &mut flags, &origins, decl, effective_props);
     }
     if !flags.font_size_set {
@@ -476,7 +489,7 @@ pub(super) fn resolve_element_style(
     }
     flags.lengths.font_size = style.font_size;
     flags.lengths.root_font_size = style.root_font_size;
-    for decl in cascade_order().filter(|decl| !resolves_first(decl)) {
+    for &decl in ordered_decls.iter().filter(|decl| !resolves_first(decl)) {
         apply_with_vars(&mut style, &mut flags, &origins, decl, effective_props);
     }
 
@@ -542,10 +555,11 @@ fn collect_matching_rules(
         {
             continue;
         }
-        if let Some(ref scope) = rule.scope
-            && !element_in_scope(dom, slot_idx, scope)
-        {
-            continue;
+        if let Some(ref scope) = rule.scope {
+            let uses_scope = selector_uses_scope(&rule.selector);
+            if !scope_allows_element(dom, slot_idx, scope, uses_scope) {
+                continue;
+            }
         }
         let Some(compiled_sel) = cctx.rule_set.compiled.get(rule_idx) else {
             continue;
@@ -656,81 +670,39 @@ fn resolves_first(decl: &Declaration) -> bool {
     matches!(&*decl.property, "font-size" | "font" | "direction" | "all")
 }
 
-fn collect_custom_props<'a>(
-    parent_props: Option<&Arc<CustomPropScope>>,
-    registry: &PropertyRegistry,
-    normal_sheet: impl Iterator<Item = &'a Declaration>,
-    normal_inline: impl Iterator<Item = &'a Declaration>,
-    important_sheet: impl Iterator<Item = &'a Declaration>,
-    important_inline: impl Iterator<Item = &'a Declaration>,
-) -> Option<Arc<CustomPropScope>> {
-    let parent_scope = parent_props.map(Arc::as_ref);
-    let mut own: Option<FxHashMap<Arc<str>, Option<Arc<str>>>> = None;
-
-    let mut record = |decl: &'a Declaration| {
-        if !decl.property.starts_with("--") {
-            return;
-        }
-        if let Some(def) = registry.get(&decl.property)
-            && !validate_syntax_value(def.syntax, &decl.value)
-        {
-            return;
-        }
-        let map = own.get_or_insert_with(FxHashMap::default);
-        map.insert(Arc::clone(&decl.property), Some(Arc::clone(&decl.value)));
-    };
-    for decl in normal_sheet {
-        record(decl);
-    }
-    for decl in normal_inline {
-        record(decl);
-    }
-    for decl in important_sheet {
-        record(decl);
-    }
-    for decl in important_inline {
-        record(decl);
-    }
-
-    if !registry.is_empty() {
-        apply_registry_custom_props(parent_scope, registry, &mut own);
-    }
-
-    let mut delta = own?;
-    delta.retain(|k, v| parent_scope.and_then(|p| p.get(k)) != v.as_deref());
-    if delta.is_empty() {
-        return None;
-    }
-    Some(CustomPropScope::new(parent_props.cloned(), delta))
+fn selector_uses_scope(sel: &super::selector::Selector) -> bool {
+    sel.subject
+        .pseudos
+        .iter()
+        .any(|p| matches!(p, super::selector::PseudoClass::Scope))
+        || sel.links.iter().any(|(_, c)| {
+            c.pseudos
+                .iter()
+                .any(|p| matches!(p, super::selector::PseudoClass::Scope))
+        })
 }
 
-fn apply_registry_custom_props(
-    parent_scope: Option<&CustomPropScope>,
-    registry: &PropertyRegistry,
-    own: &mut Option<FxHashMap<Arc<str>, Option<Arc<str>>>>,
-) {
-    if let Some(parent) = parent_scope {
-        for (name, init) in registry.non_inherited() {
-            if own.as_ref().is_some_and(|m| m.contains_key(name.as_ref())) {
-                continue;
-            }
-            let Some(parent_val) = parent.get(name.as_ref()) else {
-                continue;
-            };
-            if init.as_deref() != Some(parent_val) {
-                own.get_or_insert_with(FxHashMap::default)
-                    .insert(Arc::clone(name), init.clone());
-            }
-        }
+/// Remove declarations from rules whose winning declaration for a property is `revert-rule`.
+fn filter_reverted_rules<'a>(ordered: &[(usize, &'a Declaration)]) -> Vec<&'a Declaration> {
+    let mut winning_per_rule_prop: FxHashMap<(usize, &str), bool> = FxHashMap::default();
+    for &(group, decl) in ordered {
+        let is_revert_rule = decl.value.trim().eq_ignore_ascii_case("revert-rule");
+        winning_per_rule_prop.insert((group, decl.property.as_ref()), is_revert_rule);
     }
-    for (name, init) in registry.with_initial() {
-        if own.as_ref().is_none_or(|m| !m.contains_key(name.as_ref()))
-            && parent_scope.and_then(|p| p.get(name.as_ref())).is_none()
-        {
-            own.get_or_insert_with(FxHashMap::default)
-                .insert(Arc::clone(name), Some(Arc::clone(init)));
-        }
-    }
+    ordered
+        .iter()
+        .filter_map(|&(group, decl)| {
+            if winning_per_rule_prop
+                .get(&(group, decl.property.as_ref()))
+                .copied()
+                .unwrap_or(false)
+            {
+                None
+            } else {
+                Some(decl)
+            }
+        })
+        .collect()
 }
 
 fn apply_with_vars(

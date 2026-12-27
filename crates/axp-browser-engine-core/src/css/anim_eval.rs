@@ -16,8 +16,8 @@ use super::cascade_decl::apply_cascaded_declaration;
 use super::custom_props::CustomPropScope;
 use super::keyframes::{AnimationFillMode, AnimationSpec, KeyframeMap};
 use super::keyframes_interp::{
-    KeyframeComposite, compose_css_value, filter_identity, interpolate_color,
-    interpolate_css_value, interpolate_number,
+    KeyframeComposite, compose_css_value, filter_identity, format_transform_origin_css,
+    interpolate_color, interpolate_css_value, interpolate_number,
 };
 use super::style_map::FxHashMap;
 use super::text_props::{LineHeight, TextShadow};
@@ -79,6 +79,10 @@ const TRANSITIONABLE_PROPS: &[&str] = &[
     "outline-offset",
     "font-size",
     "font-weight",
+    "font-stretch",
+    "font-style",
+    "font-variant",
+    "font-family",
     "line-height",
     "letter-spacing",
     "word-spacing",
@@ -86,6 +90,7 @@ const TRANSITIONABLE_PROPS: &[&str] = &[
     "text-decoration-thickness",
     "z-index",
     "transform",
+    "transform-origin",
     "filter",
     "backdrop-filter",
     "box-shadow",
@@ -361,6 +366,7 @@ fn preserves_raw_list_syntax(prop: &str) -> bool {
     matches!(
         prop,
         "transform"
+            | "transform-origin"
             | "filter"
             | "backdrop-filter"
             | "box-shadow"
@@ -492,13 +498,29 @@ fn apply_single_transition(
         return;
     }
     if spec.behavior == TransitionBehavior::Normal
-        && matches!(prop, "row-gap" | "column-gap")
-        && (from_val == "normal" || to_val == "normal")
+        && is_non_interpolable_keyword_transition(prop, &from_val, &to_val)
     {
         return;
     }
     let val = interpolate_css_value(prop, &from_val, &to_val, eased);
     apply_cascaded_declaration(out, flags, prop, &val);
+}
+
+fn is_non_interpolable_keyword_transition(prop: &str, from_val: &str, to_val: &str) -> bool {
+    if matches!(prop, "row-gap" | "column-gap") && (from_val == "normal" || to_val == "normal") {
+        return true;
+    }
+    let is_sizing = matches!(
+        prop,
+        "width" | "height" | "min-width" | "min-height" | "max-width" | "max-height"
+    );
+    let is_kw = |v: &str| {
+        matches!(
+            v,
+            "auto" | "min-content" | "max-content" | "fit-content" | "stretch"
+        )
+    };
+    is_sizing && (is_kw(from_val) || is_kw(to_val))
 }
 
 fn is_discrete_prop(prop: &str) -> bool {
@@ -557,6 +579,10 @@ pub(super) fn extract_computed_prop(s: &ComputedStyle, prop: &str) -> Option<Str
         "outline-offset" => fmt_px(s.outline.offset),
         "font-size" => fmt_px(s.font_size),
         "font-weight" => s.font_weight.to_string(),
+        "font-stretch" => format!("{}%", fmt_num(s.font_stretch)),
+        "font-style" => if s.font_italic { "italic" } else { "normal" }.to_owned(),
+        "font-variant" => s.font_variant.as_str().to_owned(),
+        "font-family" => s.font_family.clone().unwrap_or_default(),
         "line-height" => fmt_line_height(s.line_height, s.font_size),
         "letter-spacing" => fmt_px(s.letter_spacing),
         "word-spacing" => fmt_px(s.word_spacing),
@@ -573,6 +599,7 @@ pub(super) fn extract_computed_prop(s: &ComputedStyle, prop: &str) -> Option<Str
                 format_transform_matrix(&s.transform_ops, 0.0, 0.0)
             }
         }
+        "transform-origin" => format_transform_origin_css(s.transform_origin),
         "filter" => format_filter_with_current(&s.filters, Some(cur)),
         "backdrop-filter" => format_filter_with_current(&s.backdrop_filters, Some(cur)),
         "box-shadow" => format_box_shadows(&s.box_shadows),

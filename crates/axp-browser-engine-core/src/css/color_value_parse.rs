@@ -478,6 +478,94 @@ fn eval_opt_rel_alpha(
     }
 }
 
+pub(super) fn has_deferred_color_calc(value: &str) -> bool {
+    let lower = value.to_ascii_lowercase();
+    if !lower.contains("calc(") {
+        return false;
+    }
+    lower.contains("em")
+        || lower.contains("rem")
+        || lower.contains("ex")
+        || lower.contains("ch")
+        || lower.contains("cap")
+        || lower.contains("ic")
+        || lower.contains("lh")
+        || lower.contains("vw")
+        || lower.contains("vh")
+        || lower.contains("vmin")
+        || lower.contains("vmax")
+        || lower.contains("cqw")
+        || lower.contains("cqh")
+        || lower.contains("cqi")
+        || lower.contains("cqb")
+        || lower.contains("sign(")
+        || lower.contains("abs(")
+}
+
+pub(super) fn format_deferred_hsl(value: &str) -> Option<String> {
+    let trimmed = value.trim();
+    let (_, rest) = trimmed.split_once('(')?;
+    let inner = rest.strip_suffix(')')?;
+    let (ch, a_tok, has_comma) = split_lossless_color_args(inner.trim())?;
+    if has_comma && ch.iter().chain(&a_tok).any(|t| t.eq_ignore_ascii_case("none")) {
+        return None;
+    }
+    let h = ch[0].trim();
+    let s = fmt_deferred_hsl_comp(ch[1], true);
+    let l = fmt_deferred_hsl_comp(ch[2], false);
+    let alpha = match a_tok {
+        None => String::new(),
+        Some(a) => format!(" / {}", fmt_deferred_alpha(a)),
+    };
+    Some(format!("hsl({h} {s} {l}{alpha})"))
+}
+
+fn fmt_deferred_hsl_comp(tok: &str, clamp_neg_to_zero: bool) -> String {
+    let t = tok.trim();
+    if t.eq_ignore_ascii_case("none") {
+        return "none".to_owned();
+    }
+    if t.to_ascii_lowercase().contains("calc(") {
+        return t.to_owned();
+    }
+    let raw = t.strip_suffix('%').map_or(t, str::trim);
+    if let Ok(n) = raw.parse::<f64>()
+        && n.is_finite()
+    {
+        let v = if clamp_neg_to_zero { n.max(0.0) } else { n };
+        let v = if v.abs() < 1e-12 { 0.0 } else { v };
+        if (v - v.round()).abs() < 1e-9 && v.abs() < 1e12 {
+            return format!("{}", v.round() as i64);
+        }
+        return format!("{v:.6}").trim_end_matches('0').trim_end_matches('.').to_owned();
+    }
+    t.to_owned()
+}
+
+fn fmt_deferred_alpha(tok: &str) -> String {
+    let t = tok.trim();
+    if t.eq_ignore_ascii_case("none") {
+        return "none".to_owned();
+    }
+    if t.to_ascii_lowercase().contains("calc(") {
+        return t.to_owned();
+    }
+    let (num, div) = match t.strip_suffix('%') {
+        Some(p) => (p.trim(), 100.0),
+        None => (t, 1.0),
+    };
+    if let Ok(n) = num.parse::<f64>()
+        && n.is_finite()
+    {
+        let v = (n / div).clamp(0.0, 1.0);
+        if (v - v.round()).abs() < 1e-9 {
+            return format!("{}", v.round() as i64);
+        }
+        return format!("{v:.6}").trim_end_matches('0').trim_end_matches('.').to_owned();
+    }
+    t.to_owned()
+}
+
 fn eval_color_calc(
     expr: &str,
     scale: f64,
@@ -489,6 +577,33 @@ fn eval_color_calc(
     if let Some(inner) = strip_fn(s, "sign(") {
         let v = eval_color_calc(inner, 1.0, font_size_px, false, vars)?;
         return Some(if v > 0.0 { 1.0 } else if v < 0.0 { -1.0 } else { 0.0 });
+    }
+    if let Some(inner) = strip_fn(s, "abs(") {
+        return eval_color_calc(inner, scale, font_size_px, is_hue, vars).map(f64::abs);
+    }
+    if let Some(inner) = strip_fn(s, "min(") {
+        let vals = super::values::split_top_level_commas(inner)
+            .into_iter()
+            .map(|p| eval_color_calc(p, scale, font_size_px, is_hue, vars))
+            .collect::<Option<Vec<_>>>()?;
+        return vals.into_iter().reduce(f64::min);
+    }
+    if let Some(inner) = strip_fn(s, "max(") {
+        let vals = super::values::split_top_level_commas(inner)
+            .into_iter()
+            .map(|p| eval_color_calc(p, scale, font_size_px, is_hue, vars))
+            .collect::<Option<Vec<_>>>()?;
+        return vals.into_iter().reduce(f64::max);
+    }
+    if let Some(inner) = strip_fn(s, "clamp(") {
+        let parts = super::values::split_top_level_commas(inner);
+        if parts.len() != 3 {
+            return None;
+        }
+        let lo = eval_color_calc(parts[0], scale, font_size_px, is_hue, vars)?;
+        let val = eval_color_calc(parts[1], scale, font_size_px, is_hue, vars)?;
+        let hi = eval_color_calc(parts[2], scale, font_size_px, is_hue, vars)?;
+        return Some(lo.max(val.min(hi)));
     }
     if let Some((i, op)) = find_split_op(s, b"+-").or_else(|| find_split_op(s, b"*/")) {
         let l = eval_color_calc(&s[..i], scale, font_size_px, is_hue, vars)?;

@@ -212,10 +212,22 @@ fn scan_area_bounds(
 }
 
 pub(super) fn is_css_ident(tok: &str) -> bool {
+    if matches_reserved_custom_ident(tok) {
+        return false;
+    }
     let mut chars = tok.chars();
     let Some(first) = chars.next() else {
         return false;
     };
     let ok = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-' || !c.is_ascii();
     ok(first) && !first.is_ascii_digit() && chars.all(ok)
+}
+
+fn matches_reserved_custom_ident(tok: &str) -> bool {
+    tok.eq_ignore_ascii_case("initial")
+        || tok.eq_ignore_ascii_case("inherit")
+        || tok.eq_ignore_ascii_case("unset")
+        || tok.eq_ignore_ascii_case("revert")
+        || tok.eq_ignore_ascii_case("revert-layer")
+        || tok.eq_ignore_ascii_case("default")
 }

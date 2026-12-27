@@ -19,7 +19,9 @@ mod color_value;
 mod color_value_parse;
 mod counters;
 mod custom_props;
+mod display_parse;
 mod expand;
+mod filter_canon;
 mod flex_grid;
 mod gradient_canon;
 mod grid_areas;
@@ -29,6 +31,7 @@ mod intern;
 mod intern_match;
 mod keyframes;
 mod keyframes_interp;
+mod keyframes_interp_ext;
 mod nesting;
 mod parser;
 mod parser_edges;
@@ -45,11 +48,13 @@ mod rule_index;
 mod selector;
 mod selector_match;
 mod selectors_ext;
+mod shorthand_expand;
 mod single_style;
 mod style_eq;
 mod style_map;
 mod table_props;
 mod text_props;
+mod token_serialize;
 mod transform_props;
 mod transitions;
 mod types;
@@ -92,6 +97,7 @@ pub use cascade::{
     compute_styles, compute_styles_with_cosmetic, compute_styles_with_media,
     compute_styles_with_state,
 };
+pub(crate) use color::canonicalize_inline_color;
 pub use color_spaces::{
     ColorInterpolationSpace, ColorParseContext, HueInterpolation, hwb_to_srgb_u8, lab_to_srgb_u8,
     lch_to_srgb_u8, mix_colors, oklab_to_srgb_u8, oklch_to_srgb_u8, parse_color_ext_with_context,
@@ -103,7 +109,10 @@ pub use counters::{
     CounterScope, evaluate_content, evaluate_content_with_quotes, format_counter_value,
 };
 pub use custom_props::CustomPropScope;
+pub use display_parse::{blockify_display_str, normalize_display_value};
+pub(crate) use filter_canon::canonicalize_filter_value;
 pub use flex_grid::format_grid_auto_tracks;
+pub(crate) use shorthand_expand::{expand_background_shorthand, expand_flex_shorthand};
 pub use incremental::recompute_styles_incremental;
 pub(crate) use incremental::recompute_styles_incremental_with_extra;
 pub use keyframes::{AnimationFillMode, AnimationSpec};
@@ -142,7 +151,8 @@ pub use text_props::{
     VerticalAlign, apply_text_transform, chrome_normal_line_height,
 };
 pub use transform_props::{
-    Isolation, MixBlendMode, TransformOp, TransformOrigin, compose_affine, format_transform_origin,
+    Isolation, MixBlendMode, TransformOp, TransformOrigin, compose_affine, format_transform_matrix,
+    format_transform_origin,
 };
 pub use transitions::{
     AnimationDirection, AnimationIterationCount, AnimationPlayState, StepPosition, TimingFunction,

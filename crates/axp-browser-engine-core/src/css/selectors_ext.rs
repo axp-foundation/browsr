@@ -42,6 +42,26 @@ impl AnPlusB {
         let d = index.saturating_sub(self.b);
         d == 0 || ((d % self.a == 0) && ((d > 0) == (self.a > 0)))
     }
+
+    /// Serialize this `An+B` expression according to CSS Syntax Level 3.
+    #[must_use]
+    pub fn to_css_string(self) -> String {
+        if self.a == 0 {
+            return self.b.to_string();
+        }
+        let a_part = match self.a {
+            1 => "n".to_owned(),
+            -1 => "-n".to_owned(),
+            a => format!("{a}n"),
+        };
+        if self.b == 0 {
+            a_part
+        } else if self.b > 0 {
+            format!("{a_part}+{}", self.b)
+        } else {
+            format!("{a_part}{}", self.b)
+        }
+    }
 }
 
 /// Parsed `:nth-child()` / `:nth-last-child()` argument with optional `of <selector-list>`.
@@ -84,39 +104,76 @@ pub(crate) enum ExtPseudoClass {
     PlaceholderShown,
 }
 
-/// Parse a CSS `An+B` microsyntax string (`odd`, `even`, `2n+1`, `-n+3`, `3n`, `5`).
+/// Parse a CSS `An+B` microsyntax string according to CSS Syntax Level 3.
 #[must_use]
 pub fn parse_an_plus_b(raw: &str) -> Option<AnPlusB> {
     let t = raw.trim();
+    if t.is_empty() {
+        return None;
+    }
     if t.eq_ignore_ascii_case("odd") {
         return Some(AnPlusB { a: 2, b: 1 });
     }
     if t.eq_ignore_ascii_case("even") {
         return Some(AnPlusB { a: 2, b: 0 });
     }
-    if let Some((ar, br)) = t.to_ascii_lowercase().split_once('n') {
-        if ar.chars().any(|c| c.is_ascii_whitespace()) {
+    let lower = t.to_ascii_lowercase();
+    if let Some((ar, br)) = lower.split_once('n') {
+        if ar.bytes().any(|b| b.is_ascii_whitespace()) {
             return None;
         }
         let a = match ar {
             "" | "+" => 1,
             "-" => -1,
-            n => n.parse().ok()?,
+            n => parse_signed_int_strict(n)?,
         };
-        let bc: String = br.chars().filter(|c| !c.is_ascii_whitespace()).collect();
-        let b = if bc.is_empty() {
-            0
-        } else if bc.starts_with(['+', '-']) {
-            bc.parse().ok()?
-        } else {
-            return None;
-        };
+        let b = parse_anb_offset(br)?;
         return Some(AnPlusB { a, b });
     }
-    (!t.is_empty() && !t.chars().any(|c| c.is_ascii_whitespace()))
-        .then(|| t.parse().ok())
-        .flatten()
-        .map(|b| AnPlusB { a: 0, b })
+    let b = parse_signed_int_strict(&lower)?;
+    Some(AnPlusB { a: 0, b })
+}
+
+fn parse_signed_int_strict(s: &str) -> Option<i32> {
+    let rest = s.strip_prefix(['+', '-']).unwrap_or(s);
+    if rest.is_empty() || !rest.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    s.parse::<i32>().ok()
+}
+
+fn parse_unsigned_int_strict(s: &str) -> Option<i32> {
+    if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    s.parse::<i32>().ok()
+}
+
+fn parse_anb_offset(br: &str) -> Option<i32> {
+    if br.is_empty() {
+        return Some(0);
+    }
+    // `<ndash-dimension> <signless-integer>`, `n- <signless-integer>`, or `-n- <signless-integer>`:
+    // `br` begins immediately with `-` followed by whitespace or digits (no space before `-`).
+    if let Some(after_dash) = br.strip_prefix('-') {
+        let trimmed = after_dash.trim_start();
+        // Rejects `5n- -5`, `5n- +5`.
+        return parse_unsigned_int_strict(trimmed).map(|v| -v);
+    }
+    let trimmed = br.trim_start();
+    if trimmed.is_empty() {
+        return Some(0);
+    }
+    if let Some(after_plus) = trimmed.strip_prefix('+') {
+        let rest = after_plus.trim_start();
+        return parse_unsigned_int_strict(rest);
+    }
+    if let Some(after_minus) = trimmed.strip_prefix('-') {
+        let rest = after_minus.trim_start();
+        return parse_unsigned_int_strict(rest).map(|v| -v);
+    }
+    // Rejects `n 5` and `-n 5` (unsigned integer without `+` or `-`).
+    None
 }
 
 /// Parse `An+B` optionally followed by `of <selector-list>`.
@@ -712,27 +769,15 @@ fn control_valid(dom: &SlabDom, slot: &NodeSlot) -> bool {
 }
 
 fn eval_validity(dom: &SlabDom, slot: &NodeSlot) -> Option<bool> {
-    if is_candidate(dom, slot) {
-        return Some(control_valid(dom, slot));
-    }
-    if !slot
-        .element_tag()
-        .is_some_and(|t| t.eq_ignore_ascii_case("form") || t.eq_ignore_ascii_case("fieldset"))
-    {
+    if is_candidate(dom, slot) { return Some(control_valid(dom, slot)); }
+    if !slot.element_tag().is_some_and(|t| t.eq_ignore_ascii_case("form") || t.eq_ignore_ascii_case("fieldset")) {
         return None;
     }
-    let (mut stack, mut budget) = (
-        slot.children.iter().rev().copied().collect::<Vec<_>>(),
-        MAX_STEPS,
-    );
+    let (mut stack, mut budget) = (slot.children.iter().rev().copied().collect::<Vec<_>>(), MAX_STEPS);
     while let Some(cur) = stack.pop() {
-        if !take(&mut budget) {
-            return Some(true);
-        }
+        if !take(&mut budget) { return Some(true); }
         if let Some(n) = dom.get(cur) {
-            if is_candidate(dom, n) && !control_valid(dom, n) {
-                return Some(false);
-            }
+            if is_candidate(dom, n) && !control_valid(dom, n) { return Some(false); }
             stack.extend(n.children.iter().rev().copied());
         }
     }

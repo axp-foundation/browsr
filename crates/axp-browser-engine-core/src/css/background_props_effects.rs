@@ -155,9 +155,11 @@ fn parse_single_filter(name: &str, inner: &str) -> Option<CssFilter> {
     let ctx = LengthContext::default();
     match name {
         "blur" if inner.is_empty() => Some(CssFilter::Blur(0.0)),
-        "blur" => match parse_length_percentage(inner, &ctx)? {
-            Length::Px(px) if px >= 0.0 => Some(CssFilter::Blur(px)),
-            _ => None,
+        "blur" => match parse_length_percentage(inner, &ctx) {
+            Some(Length::Px(px)) if px >= 0.0 => Some(CssFilter::Blur(px)),
+            _ => eval_filter_math(inner, 1.0, false)
+                .filter(|v| *v >= 0.0)
+                .map(CssFilter::Blur),
         },
         "brightness" if inner.is_empty() => Some(CssFilter::Brightness(1.0)),
         "brightness" => Some(CssFilter::Brightness(parse_non_neg_num_or_pct(inner)?)),
@@ -176,7 +178,9 @@ fn parse_single_filter(name: &str, inner: &str) -> Option<CssFilter> {
         "invert" if inner.is_empty() => Some(CssFilter::Invert(1.0)),
         "invert" => Some(CssFilter::Invert(parse_non_neg_num_or_pct(inner)?.min(1.0))),
         "hue-rotate" if inner.is_empty() => Some(CssFilter::HueRotate(0.0)),
-        "hue-rotate" => Some(CssFilter::HueRotate(parse_angle_deg(inner)?)),
+        "hue-rotate" => Some(CssFilter::HueRotate(
+            parse_angle_deg(inner).or_else(|| eval_filter_math(inner, 1.0, true))?,
+        )),
         "drop-shadow" => parse_drop_shadow_filter(inner, &ctx),
         "url" => parse_filter_url(inner),
         _ => None,
@@ -257,6 +261,8 @@ fn parse_num_or_pct(tok: &str) -> Option<f32> {
         p.trim().parse::<f32>().ok()? / 100.0
     } else if let Some(n) = parse_number(trimmed) {
         n
+    } else if let Some(math) = eval_filter_math(trimmed, 0.01, false) {
+        math
     } else {
         match parse_length_percentage(trimmed, &LengthContext::default())? {
             Length::Percent(pct) => pct / 100.0,
@@ -265,4 +271,131 @@ fn parse_num_or_pct(tok: &str) -> Option<f32> {
         }
     };
     v.is_finite().then_some(v)
+}
+
+fn eval_filter_math(raw: &str, pct_scale: f32, is_angle: bool) -> Option<f32> {
+    let t = raw.trim();
+    let lower = t.to_ascii_lowercase();
+    if let Some(inner) = strip_math_fn(t, &lower, "calc(") {
+        return eval_filter_expr(inner, pct_scale, is_angle);
+    }
+    if lower.starts_with("sign(")
+        || lower.starts_with("abs(")
+        || lower.starts_with("min(")
+        || lower.starts_with("max(")
+        || lower.starts_with("clamp(")
+    {
+        return eval_filter_expr(t, pct_scale, is_angle);
+    }
+    None
+}
+
+fn strip_math_fn<'a>(raw: &'a str, lower: &str, prefix: &str) -> Option<&'a str> {
+    if lower.starts_with(prefix) && raw.ends_with(')') {
+        raw.get(prefix.len()..raw.len() - 1)
+    } else {
+        None
+    }
+}
+
+fn eval_filter_expr(expr: &str, pct_scale: f32, is_angle: bool) -> Option<f32> {
+    let s = expr.trim();
+    let lower = s.to_ascii_lowercase();
+    if let Some(inner) = strip_math_fn(s, &lower, "sign(") {
+        let v = eval_filter_expr(inner, 1.0, false)?;
+        return Some(if v > 0.0 {
+            1.0
+        } else if v < 0.0 {
+            -1.0
+        } else {
+            0.0
+        });
+    }
+    if let Some(inner) = strip_math_fn(s, &lower, "abs(") {
+        return eval_filter_expr(inner, pct_scale, is_angle).map(f32::abs);
+    }
+    if let Some(inner) = strip_math_fn(s, &lower, "min(") {
+        return split_top_level_commas(inner)
+            .into_iter()
+            .map(|p| eval_filter_expr(p, pct_scale, is_angle))
+            .collect::<Option<Vec<_>>>()?
+            .into_iter()
+            .reduce(f32::min);
+    }
+    if let Some(inner) = strip_math_fn(s, &lower, "max(") {
+        return split_top_level_commas(inner)
+            .into_iter()
+            .map(|p| eval_filter_expr(p, pct_scale, is_angle))
+            .collect::<Option<Vec<_>>>()?
+            .into_iter()
+            .reduce(f32::max);
+    }
+    if let Some(inner) = strip_math_fn(s, &lower, "clamp(") {
+        let parts = split_top_level_commas(inner);
+        if parts.len() != 3 {
+            return None;
+        }
+        let lo = eval_filter_expr(parts[0], pct_scale, is_angle)?;
+        let val = eval_filter_expr(parts[1], pct_scale, is_angle)?;
+        let hi = eval_filter_expr(parts[2], pct_scale, is_angle)?;
+        return Some(lo.max(val.min(hi)));
+    }
+    if let Some((i, op)) = find_filter_op(s, b"+-").or_else(|| find_filter_op(s, b"*/")) {
+        let l = eval_filter_expr(&s[..i], pct_scale, is_angle)?;
+        let r = eval_filter_expr(&s[i + 1..], pct_scale, is_angle)?;
+        let v = match op {
+            b'+' => l + r,
+            b'-' => l - r,
+            b'*' => l * r,
+            _ if r.abs() > 1e-12 => l / r,
+            _ => return None,
+        };
+        return v.is_finite().then_some(v);
+    }
+    if let Some(inner) = s.strip_prefix('(').and_then(|x| x.strip_suffix(')')) {
+        return eval_filter_expr(inner, pct_scale, is_angle);
+    }
+    if let Some(rest) = s.strip_prefix('-') {
+        return eval_filter_expr(rest, pct_scale, is_angle).map(|v| -v);
+    }
+    if let Some(rest) = s.strip_prefix('+') {
+        return eval_filter_expr(rest, pct_scale, is_angle);
+    }
+    if is_angle && let Some(deg) = parse_angle_deg(s) {
+        return Some(deg);
+    }
+    if let Some(px) = lower.strip_suffix("px") {
+        return px.trim().parse::<f32>().ok();
+    }
+    if let Some(rem) = lower.strip_suffix("rem") {
+        return rem.trim().parse::<f32>().ok().map(|v| v * 16.0);
+    }
+    if let Some(em) = lower.strip_suffix("em") {
+        return em.trim().parse::<f32>().ok().map(|v| v * 16.0);
+    }
+    if let Some(pct) = lower.strip_suffix('%') {
+        return pct.trim().parse::<f32>().ok().map(|v| v * pct_scale);
+    }
+    s.parse::<f32>().ok().filter(|v| v.is_finite())
+}
+
+fn find_filter_op(src: &str, ops: &[u8]) -> Option<(usize, u8)> {
+    let mut depth = 0usize;
+    let bytes = src.as_bytes();
+    for (i, &b) in bytes.iter().enumerate().rev() {
+        match b {
+            b')' => depth += 1,
+            b'(' => depth = depth.saturating_sub(1),
+            c if depth == 0 && ops.contains(&c) => {
+                let prev = src[..i].trim_end();
+                if prev.ends_with(|x: char| x.is_ascii_alphanumeric() || matches!(x, ')' | '%'))
+                    && (c != b'+' && c != b'-' || i > 0 && bytes[i - 1].is_ascii_whitespace())
+                {
+                    return Some((i, c));
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }

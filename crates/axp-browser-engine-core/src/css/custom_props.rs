@@ -2,7 +2,9 @@
 
 use std::sync::Arc;
 
+use super::property_registry::{PropertyRegistry, validate_syntax_value};
 use super::style_map::FxHashMap;
+use super::types::Declaration;
 
 /// Maximum recursive `var()` expansion depth.
 pub(crate) const MAX_VAR_DEPTH: usize = 16;
@@ -68,6 +70,40 @@ impl CustomPropScope {
             current = scope.parent.as_deref();
         }
         out
+    }
+}
+
+/// CSS-wide keywords recognized on custom properties (`--*`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CustomPropWideKeyword {
+    /// Reset to the initial value (guaranteed-invalid for unregistered properties).
+    Initial,
+    /// Inherit the parent element's computed value.
+    Inherit,
+    /// Inherit if the property inherits, otherwise reset to initial value.
+    Unset,
+    /// Roll back to the previous origin (behaves like `unset` for custom properties).
+    Revert,
+    /// Roll back to the previous cascade layer (or `unset` when none exists).
+    RevertLayer,
+}
+
+/// Parse a CSS-wide keyword (ASCII case-insensitive) for custom property declarations.
+#[must_use]
+pub(crate) fn parse_custom_prop_wide_keyword(value: &str) -> Option<CustomPropWideKeyword> {
+    let trimmed = value.trim();
+    if trimmed.eq_ignore_ascii_case("initial") {
+        Some(CustomPropWideKeyword::Initial)
+    } else if trimmed.eq_ignore_ascii_case("inherit") {
+        Some(CustomPropWideKeyword::Inherit)
+    } else if trimmed.eq_ignore_ascii_case("unset") {
+        Some(CustomPropWideKeyword::Unset)
+    } else if trimmed.eq_ignore_ascii_case("revert") {
+        Some(CustomPropWideKeyword::Revert)
+    } else if trimmed.eq_ignore_ascii_case("revert-layer") {
+        Some(CustomPropWideKeyword::RevertLayer)
+    } else {
+        None
     }
 }
 
@@ -137,10 +173,15 @@ fn resolve_into<'a>(
 }
 
 fn push_bounded(out: &mut String, chunk: &str) -> Option<()> {
-    if out.len().checked_add(chunk.len())? > MAX_VAR_OUTPUT_BYTES {
+    if chunk.is_empty() {
+        return Some(());
+    }
+    let prev_len = out.len();
+    super::token_serialize::push_token_fragment(out, chunk);
+    if out.len() > MAX_VAR_OUTPUT_BYTES {
+        out.truncate(prev_len);
         return None;
     }
-    out.push_str(chunk);
     Some(())
 }
 
@@ -251,6 +292,127 @@ fn split_first_top_level_comma(s: &str) -> (&str, Option<&str>) {
         }
     }
     (s, None)
+}
+
+/// Collect custom property declarations in cascade order, resolving CSS-wide keywords
+/// and registered `@property` defaults.
+pub(super) fn collect_custom_props<'a>(
+    parent_props: Option<&Arc<CustomPropScope>>,
+    registry: &PropertyRegistry,
+    normal_sheet: impl Iterator<Item = (&'a Declaration, Option<usize>)>,
+    normal_inline: impl Iterator<Item = (&'a Declaration, Option<usize>)>,
+    important_sheet: impl Iterator<Item = (&'a Declaration, Option<usize>)>,
+    important_inline: impl Iterator<Item = (&'a Declaration, Option<usize>)>,
+) -> Option<Arc<CustomPropScope>> {
+    let parent_scope = parent_props.map(Arc::as_ref);
+    let mut own: Option<FxHashMap<Arc<str>, Option<Arc<str>>>> = None;
+    let mut by_layer: FxHashMap<Arc<str>, Vec<(Option<usize>, Option<Arc<str>>)>> =
+        FxHashMap::default();
+
+    let mut record = |(decl, layer_rank): (&'a Declaration, Option<usize>)| {
+        if !decl.property.starts_with("--") {
+            return;
+        }
+        let prop_name = Arc::clone(&decl.property);
+        let raw_val = decl.value.as_ref();
+        let wide = parse_custom_prop_wide_keyword(raw_val).or_else(|| {
+            if contains_var_call(raw_val) {
+                let resolved = resolve_var_references(raw_val, parent_scope)?;
+                parse_custom_prop_wide_keyword(&resolved)
+            } else {
+                None
+            }
+        });
+        let reg = registry.get(&prop_name);
+        let new_val: Option<Arc<str>> = if let Some(kw) = wide {
+            let inherits = reg.is_none_or(|d| d.inherits);
+            let initial = reg.and_then(|d| d.initial_value.as_deref().map(Arc::from));
+            let inherited = parent_scope
+                .and_then(|p| p.get(&prop_name))
+                .map(Arc::from);
+            match kw {
+                CustomPropWideKeyword::Initial => initial,
+                CustomPropWideKeyword::Inherit => inherited,
+                CustomPropWideKeyword::Unset | CustomPropWideKeyword::Revert => {
+                    if inherits { inherited } else { initial }
+                }
+                CustomPropWideKeyword::RevertLayer => by_layer
+                    .get(&prop_name)
+                    .and_then(|hist| {
+                        hist.iter()
+                            .rev()
+                            .find(|(lr, _)| *lr != layer_rank)
+                            .map(|(_, v)| v.clone())
+                    })
+                    .unwrap_or(if inherits { inherited } else { initial }),
+            }
+        } else {
+            if let Some(def) = reg
+                && !validate_syntax_value(def.syntax, raw_val)
+            {
+                return;
+            }
+            Some(Arc::clone(&decl.value))
+        };
+        by_layer
+            .entry(Arc::clone(&prop_name))
+            .or_default()
+            .push((layer_rank, new_val.clone()));
+        let map = own.get_or_insert_with(FxHashMap::default);
+        map.insert(prop_name, new_val);
+    };
+    for item in normal_sheet {
+        record(item);
+    }
+    for item in normal_inline {
+        record(item);
+    }
+    for item in important_sheet {
+        record(item);
+    }
+    for item in important_inline {
+        record(item);
+    }
+
+    if !registry.is_empty() {
+        apply_registry_custom_props(parent_scope, registry, &mut own);
+    }
+
+    let mut delta = own?;
+    delta.retain(|k, v| parent_scope.and_then(|p| p.get(k)) != v.as_deref());
+    if delta.is_empty() {
+        return None;
+    }
+    Some(CustomPropScope::new(parent_props.cloned(), delta))
+}
+
+fn apply_registry_custom_props(
+    parent_scope: Option<&CustomPropScope>,
+    registry: &PropertyRegistry,
+    own: &mut Option<FxHashMap<Arc<str>, Option<Arc<str>>>>,
+) {
+    if let Some(parent) = parent_scope {
+        for (name, init) in registry.non_inherited() {
+            if own.as_ref().is_some_and(|m| m.contains_key(name.as_ref())) {
+                continue;
+            }
+            let Some(parent_val) = parent.get(name.as_ref()) else {
+                continue;
+            };
+            if init.as_deref() != Some(parent_val) {
+                own.get_or_insert_with(FxHashMap::default)
+                    .insert(Arc::clone(name), init.clone());
+            }
+        }
+    }
+    for (name, init) in registry.with_initial() {
+        if own.as_ref().is_none_or(|m| !m.contains_key(name.as_ref()))
+            && parent_scope.and_then(|p| p.get(name.as_ref())).is_none()
+        {
+            own.get_or_insert_with(FxHashMap::default)
+                .insert(Arc::clone(name), Some(Arc::clone(init)));
+        }
+    }
 }
 
 #[cfg(test)]
