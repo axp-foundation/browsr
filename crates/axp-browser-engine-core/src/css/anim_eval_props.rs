@@ -329,25 +329,15 @@ pub(super) fn extract_inline_anim_props(
             } else {
                 let kl = key.to_ascii_lowercase();
                 let vl = val.to_ascii_lowercase();
-                if matches!(
-                    kl.as_str(),
-                    "width"
-                        | "height"
-                        | "min-width"
-                        | "min-height"
-                        | "max-width"
-                        | "max-height"
-                        | "block-size"
-                        | "inline-size"
-                        | "min-block-size"
-                        | "min-inline-size"
-                        | "max-block-size"
-                        | "max-inline-size"
-                ) && matches!(
-                    vl.as_str(),
-                    "min-content" | "max-content" | "fit-content" | "stretch"
-                ) {
-                    sizing.insert(kl, vl);
+                if is_sizing_prop(&kl) {
+                    if matches!(
+                        vl.as_str(),
+                        "min-content" | "max-content" | "fit-content" | "stretch"
+                    ) {
+                        sizing.insert(kl, vl);
+                    } else {
+                        sizing.remove(&kl);
+                    }
                 }
             }
         }

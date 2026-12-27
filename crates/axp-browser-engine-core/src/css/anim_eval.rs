@@ -218,10 +218,6 @@ pub(super) fn apply_active_keyframes(
             set_computed_custom_prop(style, &prop, val);
         } else if val.starts_with("calc-size(") {
             set_computed_custom_prop(style, logical_to_physical_sizing(style, &prop), val);
-        } else if prop == "clip-path"
-            && super::background_props_effects::parse_clip_path(&val).is_none()
-        {
-            set_computed_custom_prop(style, "clip-path", val);
         } else {
             apply_cascaded_declaration(style, &mut flags, &prop, &val);
         }
@@ -680,14 +676,10 @@ fn apply_single_transition(
         return;
     };
     if is_sizing_prop(prop) {
-        if matches!(from_val.as_str(), "auto" | "none")
-            && let Some(kw) = prev_sizing.get(prop)
-        {
+        if let Some(kw) = prev_sizing.get(prop) {
             from_val = kw.clone();
         }
-        if matches!(to_val.as_str(), "auto" | "none")
-            && let Some(kw) = next_sizing.get(prop)
-        {
+        if let Some(kw) = next_sizing.get(prop) {
             to_val = kw.clone();
         }
     }
@@ -713,10 +705,17 @@ fn apply_single_transition(
     );
     if val.starts_with("calc-size(") {
         set_computed_custom_prop(out, logical_to_physical_sizing(out, prop), val);
-    } else if prop == "clip-path"
-        && super::background_props_effects::parse_clip_path(&val).is_none()
+    } else if is_sizing_prop(prop)
+        && matches!(
+            val.as_str(),
+            "min-content" | "max-content" | "fit-content" | "stretch"
+        )
     {
-        set_computed_custom_prop(out, "clip-path", val);
+        if val == from_val
+            && let Some(pl) = extract_computed_prop(prev, prop)
+        {
+            apply_cascaded_declaration(out, flags, prop, &pl);
+        }
     } else {
         apply_cascaded_declaration(out, flags, prop, &val);
     }
