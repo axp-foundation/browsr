@@ -301,6 +301,14 @@ impl<'a, 'f> Bridge<'a, 'f> {
         ) {
             taffy_style.size.width = taffy::Dimension::length(vw);
         }
+        // Floated grid containers shrink-to-fit when width is auto (CSS 2.1 §10.3.5).
+        if style.display == Display::Grid
+            && style.float != crate::css::Float::None
+            && style.width == crate::css::Length::Auto
+            && style.intrinsic_size_for(0) == ComputedStyle::INTRINSIC_NONE
+        {
+            taffy_style.size.width = taffy::Dimension::fit_content();
+        }
         let next_depth = depth.saturating_add(1);
 
         let mut child_ids = Vec::new();

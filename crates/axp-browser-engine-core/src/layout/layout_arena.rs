@@ -174,11 +174,11 @@ where
             let node = tree.arena.node(node_id);
             let mut output = match (node.style.display, node.children.is_empty()) {
                 (Display::None, _) => compute_hidden_layout(tree, node_id),
+                (Display::Grid, _) => compute_grid_layout(tree, node_id, inputs),
                 (_, true) => tree.compute_leaf(node_id, inputs),
                 (Display::Block, false) => compute_block_layout(tree, node_id, inputs, block_ctx),
                 (Display::FlowRoot, false) => compute_block_layout(tree, node_id, inputs, None),
                 (Display::Flex, false) => compute_flexbox_layout(tree, node_id, inputs),
-                (Display::Grid, false) => compute_grid_layout(tree, node_id, inputs),
             };
             if inputs.run_mode == RunMode::PerformLayout {
                 compute_oof_layout(tree, node_id, &mut output);
