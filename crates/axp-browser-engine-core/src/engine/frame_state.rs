@@ -403,6 +403,60 @@ pub(super) fn discover_subresource_hints(
     hints
 }
 
+pub(super) fn enqueue_static_srcdoc_iframes(frame: &mut FrameState, max_hints: usize) {
+    let base_url = frame.url.clone();
+    let targets: Vec<(u32, u32, bool)> = frame
+        .child_frames
+        .iter()
+        .filter(|(slot, c)| {
+            !c.loaded && c.url == "about:srcdoc" && !frame.pending_iframes.contains_key(slot)
+        })
+        .map(|(&slot, c)| (slot, c.generation, c.allow_scripts))
+        .collect();
+    for (slot_index, generation, allow_scripts) in targets {
+        if let Some(len) = frame
+            .dom
+            .get_checked(slot_index, generation)
+            .and_then(|s| s.attr("srcdoc").map(str::len))
+        {
+            frame
+                .seen_subresource_urls
+                .insert(format!("srcdoc:{slot_index}:{generation}:{len}"));
+        }
+        let (pending_script_urls, pending_script_order, import_map) = if allow_scripts {
+            let manifest = frame
+                .child_frames
+                .get(&slot_index)
+                .map(|c| super::bench::collect_ordered_scripts(&c.dom, &base_url));
+            if let Some(manifest) = manifest {
+                let im = Arc::new(manifest.import_map);
+                let missing = super::subresource_ingest::collect_iframe_missing_scripts(
+                    frame,
+                    &im,
+                    &manifest.entries,
+                    &base_url,
+                    max_hints,
+                );
+                (missing, manifest.entries, im)
+            } else {
+                (HashSet::new(), Vec::new(), Arc::new(ImportMap::default()))
+            }
+        } else {
+            (HashSet::new(), Vec::new(), Arc::new(ImportMap::default()))
+        };
+        frame.pending_iframes.insert(
+            slot_index,
+            PendingIframeLoad {
+                generation,
+                resolved_url: "about:srcdoc".to_owned(),
+                pending_script_urls,
+                pending_script_order,
+                import_map,
+            },
+        );
+    }
+}
+
 pub(super) fn seed_seen_subresources(
     base_url: &str,
     dom: &SlabDom,

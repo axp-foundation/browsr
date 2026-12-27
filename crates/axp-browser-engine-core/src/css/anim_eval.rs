@@ -6,7 +6,10 @@ use std::collections::VecDeque;
 use crate::dom::{NodeSlot, SlabDom};
 use crate::layout::Viewport;
 
-use super::anim_eval_props::extract_computed_prop;
+use super::anim_eval_props::{
+    extract_computed_prop, extract_inline_anim_props, initial_kw_value, is_sizing_prop,
+    logical_to_physical_sizing,
+};
 pub(super) use super::border_format::try_interp_text_shadow;
 use super::cascade_decl::apply_cascaded_declaration;
 use super::custom_props::CustomPropScope;
@@ -14,6 +17,7 @@ use super::keyframes::{AnimationFillMode, AnimationSpec, KeyframeMap};
 use super::keyframes_interp::{
     KeyframeComposite, compose_css_value, interpolate_css_value_with_options,
 };
+use super::keyframes_interp_ext::{clip_path_is_discrete, filters_are_discrete};
 use super::style_map::FxHashMap;
 use super::transitions::{
     AnimationDirection, AnimationIterationCount, TransitionBehavior, TransitionSpec,
@@ -94,6 +98,8 @@ const TRANSITIONABLE_PROPS: &[&str] = &[
     "transform-origin",
     "filter",
     "backdrop-filter",
+    "clip-path",
+    "position",
     "box-shadow",
     "text-shadow",
     "visibility",
@@ -104,6 +110,7 @@ struct PrevStyleEntry {
     generation: u32,
     style: ComputedStyle,
     custom_props: FxHashMap<String, String>,
+    sizing_kws: FxHashMap<String, String>,
 }
 
 #[derive(Default)]
@@ -214,55 +221,6 @@ pub(super) fn apply_active_keyframes(
         } else {
             apply_cascaded_declaration(style, &mut flags, &prop, &val);
         }
-    }
-}
-
-fn logical_to_physical_sizing<'a>(style: &ComputedStyle, prop: &'a str) -> &'a str {
-    let vertical = style.writing_mode.is_vertical();
-    match prop {
-        "inline-size" => {
-            if vertical {
-                "height"
-            } else {
-                "width"
-            }
-        }
-        "block-size" => {
-            if vertical {
-                "width"
-            } else {
-                "height"
-            }
-        }
-        "min-inline-size" => {
-            if vertical {
-                "min-height"
-            } else {
-                "min-width"
-            }
-        }
-        "min-block-size" => {
-            if vertical {
-                "min-width"
-            } else {
-                "min-height"
-            }
-        }
-        "max-inline-size" => {
-            if vertical {
-                "max-height"
-            } else {
-                "max-width"
-            }
-        }
-        "max-block-size" => {
-            if vertical {
-                "max-width"
-            } else {
-                "max-height"
-            }
-        }
-        other => other,
     }
 }
 
@@ -495,36 +453,6 @@ fn resolve_kf_value(
     extract_computed_prop(&tmp, prop).unwrap_or_else(|| raw.to_owned())
 }
 
-fn initial_kw_value(prop: &str) -> Option<&'static str> {
-    match prop {
-        "row-gap" | "column-gap" => Some("normal"),
-        "text-shadow" => Some("none"),
-        "width" | "height" | "block-size" | "inline-size" | "min-width" | "min-height"
-        | "min-block-size" | "min-inline-size" => Some("auto"),
-        "max-width" | "max-height" | "max-block-size" | "max-inline-size" => Some("none"),
-        "background-position-x" | "background-position-y" => Some("0%"),
-        _ => None,
-    }
-}
-
-fn is_sizing_prop(prop: &str) -> bool {
-    matches!(
-        prop,
-        "width"
-            | "height"
-            | "min-width"
-            | "min-height"
-            | "max-width"
-            | "max-height"
-            | "block-size"
-            | "inline-size"
-            | "min-block-size"
-            | "min-inline-size"
-            | "max-block-size"
-            | "max-inline-size"
-    )
-}
-
 fn preserves_raw_list_syntax(prop: &str) -> bool {
     matches!(
         prop,
@@ -532,6 +460,7 @@ fn preserves_raw_list_syntax(prop: &str) -> bool {
             | "transform-origin"
             | "filter"
             | "backdrop-filter"
+            | "clip-path"
             | "box-shadow"
             | "text-shadow"
             | "background-position"
@@ -587,32 +516,31 @@ pub(super) fn apply_css_transitions(
             .entries
             .get(&key)
             .filter(|e| e.generation == slot.generation)
-            .map(|e| (e.style.clone(), e.custom_props.clone()))
+            .map(|e| {
+                (
+                    e.style.clone(),
+                    e.custom_props.clone(),
+                    e.sizing_kws.clone(),
+                )
+            })
     });
     let next = style.clone();
-    let next_custom = extract_inline_custom_props(slot);
-    if let Some((ref prev_style, ref prev_custom)) = prev
+    let (next_custom, next_sizing) = extract_inline_anim_props(slot);
+    if let Some((ref prev_style, ref prev_custom, ref prev_sizing)) = prev
         && !next.transitions.is_empty()
     {
-        apply_matching_transitions(prev_style, &next, prev_custom, &next_custom, style, flags);
+        apply_matching_transitions(
+            prev_style,
+            &next,
+            prev_custom,
+            &next_custom,
+            prev_sizing,
+            &next_sizing,
+            style,
+            flags,
+        );
     }
-    store_prev_style(key, slot.generation, next, next_custom);
-}
-
-fn extract_inline_custom_props(slot: &NodeSlot) -> FxHashMap<String, String> {
-    let mut map = FxHashMap::default();
-    let Some(style_attr) = slot.attr("style") else {
-        return map;
-    };
-    for part in style_attr.split(';') {
-        if let Some((k, v)) = part.trim().split_once(':') {
-            let (key, val) = (k.trim(), v.trim());
-            if key.starts_with("--") && !val.is_empty() {
-                map.insert(key.to_owned(), val.to_owned());
-            }
-        }
-    }
-    map
+    store_prev_style(key, slot.generation, next, next_custom, next_sizing);
 }
 
 fn store_prev_style(
@@ -620,6 +548,7 @@ fn store_prev_style(
     generation: u32,
     style: ComputedStyle,
     custom_props: FxHashMap<String, String>,
+    sizing_kws: FxHashMap<String, String>,
 ) {
     TRANSITION_CACHE.with(|c| {
         let mut cache = c.borrow_mut();
@@ -637,16 +566,20 @@ fn store_prev_style(
                 generation,
                 style,
                 custom_props,
+                sizing_kws,
             },
         );
     });
 }
 
+#[allow(clippy::too_many_arguments)]
 fn apply_matching_transitions(
     prev: &ComputedStyle,
     next: &ComputedStyle,
     prev_custom: &FxHashMap<String, String>,
     next_custom: &FxHashMap<String, String>,
+    prev_sizing: &FxHashMap<String, String>,
+    next_sizing: &FxHashMap<String, String>,
     out: &mut ComputedStyle,
     mut flags: InheritedFlags,
 ) {
@@ -665,6 +598,8 @@ fn apply_matching_transitions(
                     next,
                     prev_custom,
                     next_custom,
+                    prev_sizing,
+                    next_sizing,
                     out,
                     &mut flags,
                     spec,
@@ -678,6 +613,8 @@ fn apply_matching_transitions(
                 next,
                 prev_custom,
                 next_custom,
+                prev_sizing,
+                next_sizing,
                 out,
                 &mut flags,
                 spec,
@@ -702,6 +639,8 @@ fn apply_single_transition(
     next: &ComputedStyle,
     prev_custom: &FxHashMap<String, String>,
     next_custom: &FxHashMap<String, String>,
+    prev_sizing: &FxHashMap<String, String>,
+    next_sizing: &FxHashMap<String, String>,
     out: &mut ComputedStyle,
     flags: &mut InheritedFlags,
     spec: &TransitionSpec,
@@ -730,12 +669,20 @@ fn apply_single_transition(
     if is_discrete_prop(prop) && spec.behavior == TransitionBehavior::Normal {
         return;
     }
-    let (Some(from_val), Some(to_val)) = (
+    let (Some(mut from_val), Some(mut to_val)) = (
         extract_computed_prop(prev, prop),
         extract_computed_prop(next, prop),
     ) else {
         return;
     };
+    if is_sizing_prop(prop) {
+        if let Some(kw) = prev_sizing.get(prop) {
+            from_val = kw.clone();
+        }
+        if let Some(kw) = next_sizing.get(prop) {
+            to_val = kw.clone();
+        }
+    }
     if from_val == to_val {
         return;
     }
@@ -758,6 +705,17 @@ fn apply_single_transition(
     );
     if val.starts_with("calc-size(") {
         set_computed_custom_prop(out, logical_to_physical_sizing(out, prop), val);
+    } else if is_sizing_prop(prop)
+        && matches!(
+            val.as_str(),
+            "min-content" | "max-content" | "fit-content" | "stretch"
+        )
+    {
+        if val == from_val
+            && let Some(pl) = extract_computed_prop(prev, prop)
+        {
+            apply_cascaded_declaration(out, flags, prop, &pl);
+        }
     } else {
         apply_cascaded_declaration(out, flags, prop, &val);
     }
@@ -769,6 +727,12 @@ fn is_non_interpolable_keyword_transition(
     to_val: &str,
     allow_kw: bool,
 ) -> bool {
+    if prop == "clip-path" {
+        return clip_path_is_discrete(from_val, to_val);
+    }
+    if matches!(prop, "filter" | "backdrop-filter") {
+        return filters_are_discrete(from_val, to_val);
+    }
     if matches!(prop, "row-gap" | "column-gap") && (from_val == "normal" || to_val == "normal") {
         return true;
     }
@@ -793,7 +757,7 @@ fn is_non_interpolable_keyword_transition(
 fn is_discrete_prop(prop: &str) -> bool {
     matches!(
         prop,
-        "display" | "visibility" | "text-decoration-line" | "text-decoration-style"
+        "display" | "visibility" | "position" | "text-decoration-line" | "text-decoration-style"
     )
 }
 
@@ -802,7 +766,6 @@ mod tests {
     use super::*;
     use crate::css::at_rules::MediaEnv;
     use crate::css::keyframes::parse_keyframes_from_stylesheet;
-    use crate::css::keyframes_interp::interpolate_css_value;
     use crate::css::types::{Color, Length};
     use crate::dom::parse_html_chunked;
 
@@ -901,11 +864,12 @@ mod tests {
             "hue-rotate(185deg)"
         );
         assert_eq!(
-            interpolate_css_value(
+            interpolate_css_value_with_options(
                 "text-shadow",
                 "rgb(0, 0, 0) 0px 0px 0px",
                 "rgb(100, 200, 0) 20px 10px 4px",
-                0.5
+                0.5,
+                false
             ),
             "rgb(50, 100, 0) 10px 5px 2px"
         );
@@ -981,20 +945,22 @@ mod tests {
         ));
 
         assert_eq!(
-            interpolate_css_value(
+            interpolate_css_value_with_options(
                 "--my-angle",
                 "100deg",
                 "calc(sign(20rem - 20px) * 180deg)",
-                0.125
+                0.125,
+                false
             ),
             "110deg"
         );
         assert_eq!(
-            interpolate_css_value(
+            interpolate_css_value_with_options(
                 "--my-angle",
                 "calc(sign(20rem - 20px) * 100deg)",
                 "calc(sign(20rem - 20px) * 180deg)",
-                -1.0
+                -1.0,
+                false
             ),
             "20deg"
         );
@@ -1082,7 +1048,13 @@ mod tests {
 
         // text-shadow: none to shadow at t=0 pads to transparent zero shadow.
         assert_eq!(
-            interpolate_css_value("text-shadow", "none", "green 20px 20px 20px", 0.0),
+            interpolate_css_value_with_options(
+                "text-shadow",
+                "none",
+                "green 20px 20px 20px",
+                0.0,
+                false
+            ),
             "rgba(0, 0, 0, 0) 0px 0px 0px"
         );
         // text-shadow: initial resolves to none and unset resolves to parent.
@@ -1122,5 +1094,78 @@ mod tests {
             "none"
         );
         set_current_parent_style(None);
+    }
+
+    #[test]
+    fn wave19_position_clip_path_and_filter_interpolation() {
+        // position extraction and discrete transition gating.
+        let pos_style = ComputedStyle {
+            position: super::super::types::Position::Sticky,
+            ..ComputedStyle::default()
+        };
+        assert_eq!(
+            extract_computed_prop(&pos_style, "position").as_deref(),
+            Some("sticky")
+        );
+        assert!(is_discrete_prop("position"));
+        assert_eq!(initial_kw_value("position"), Some("static"));
+
+        // clip-path geometry-box: different boxes flip discretely and omit border-box.
+        assert_eq!(
+            interpolate_css_value_with_options(
+                "clip-path",
+                "circle(10px) border-box",
+                "circle(30px) content-box",
+                0.4,
+                false
+            ),
+            "circle(10px)"
+        );
+        assert_eq!(
+            interpolate_css_value_with_options(
+                "clip-path",
+                "circle(10px) border-box",
+                "circle(30px) content-box",
+                0.5,
+                false
+            ),
+            "circle(30px) content-box"
+        );
+        assert!(clip_path_is_discrete(
+            "circle(10px) border-box",
+            "circle(30px) content-box"
+        ));
+        // Same geometry-box interpolates circle() and shape() smoothly.
+        assert_eq!(
+            interpolate_css_value_with_options(
+                "clip-path",
+                "circle(10px) margin-box",
+                "circle(30px) margin-box",
+                0.4,
+                false
+            ),
+            "circle(18px) margin-box"
+        );
+        assert_eq!(
+            interpolate_css_value_with_options(
+                "clip-path",
+                "shape(from 0px 0px, line to 10px 10px) margin-box",
+                "shape(from 10px 10px, line to 20px 20px) margin-box",
+                0.5,
+                false
+            ),
+            "shape(from 5px 5px, line to 15px 15px) margin-box"
+        );
+        assert!(!clip_path_is_discrete(
+            "circle(10px) margin-box",
+            "circle(30px) margin-box"
+        ));
+
+        // backdrop-filter: url() to blur() is discrete for normal transitions.
+        assert!(filters_are_discrete("url(\"#svgfilter\")", "blur(5px)"));
+        assert!(!filters_are_discrete(
+            "drop-shadow(0px 0px 0px currentcolor)",
+            "drop-shadow(20px 10px green)"
+        ));
     }
 }

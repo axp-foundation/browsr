@@ -43,6 +43,9 @@ pub(super) fn apply_wave1_declaration(
     raw_value: &str,
     v: &str,
 ) -> bool {
+    if super::calc_size::apply_calc_size_declaration(style, property, v, &flags.lengths) {
+        return true;
+    }
     if apply_gap1_declaration(style, property, raw_value, v, &flags.lengths) {
         return true;
     }
@@ -340,6 +343,28 @@ fn apply_visual_effect_decl(
                     .insert("mask-repeat".to_owned(), format_background_repeat(&repeats));
             }
         }
+        "translate" => {
+            let ctx = LengthContext {
+                font_size: style.font_size,
+                root_font_size: style.root_font_size,
+                viewport_width: 1280.0,
+                viewport_height: 720.0,
+            };
+            if let Some(formatted) =
+                super::transform_translate::parse_translate_property(raw_value, &ctx)
+            {
+                if formatted == "none" {
+                    if let Some(map) = &mut style.computed_colors {
+                        map.remove("translate");
+                    }
+                } else {
+                    style
+                        .computed_colors
+                        .get_or_insert_with(Box::default)
+                        .insert("translate".to_owned(), formatted);
+                }
+            }
+        }
         "list-style-image" => {
             if let Some(img) = parse_list_style_image(raw_value) {
                 style.list_style_image =
@@ -630,9 +655,48 @@ fn apply_gap2_declaration(
             }
         }
         "font" => apply_font_shorthand(style, flags, raw_value),
+        "text-wrap" | "text-wrap-mode" | "text-wrap-style" => {
+            apply_text_wrap_decl(style, property, v);
+        }
         _ => return false,
     }
     true
+}
+
+fn format_text_wrap_computed(mode: &str, style_kw: &str) -> String {
+    match (mode, style_kw) {
+        ("wrap", "auto") => "wrap".to_owned(),
+        ("wrap", s) => s.to_owned(),
+        (m, "auto") => m.to_owned(),
+        (m, s) => format!("{m} {s}"),
+    }
+}
+
+fn apply_text_wrap_decl(style: &mut ComputedStyle, property: &str, v: &str) {
+    let (new_mode, new_style) = match property {
+        "text-wrap-mode" if matches!(v, "wrap" | "nowrap") => (Some(v), None),
+        "text-wrap-style" if matches!(v, "auto" | "balance" | "stable" | "pretty") => {
+            (None, Some(v))
+        }
+        "text-wrap" => {
+            let Some((m, s)) = super::property_table_wave1::parse_text_wrap_tokens(v) else {
+                return;
+            };
+            (Some(m.unwrap_or("wrap")), Some(s.unwrap_or("auto")))
+        }
+        _ => return,
+    };
+    let map = style.computed_colors.get_or_insert_with(Box::default);
+    if let Some(m) = new_mode {
+        map.insert("text-wrap-mode".to_owned(), m.to_owned());
+    }
+    if let Some(s) = new_style {
+        map.insert("text-wrap-style".to_owned(), s.to_owned());
+    }
+    let cur_mode = map.get("text-wrap-mode").map_or("wrap", String::as_str);
+    let cur_style = map.get("text-wrap-style").map_or("auto", String::as_str);
+    let shorthand = format_text_wrap_computed(cur_mode, cur_style);
+    map.insert("text-wrap".to_owned(), shorthand);
 }
 
 fn apply_text_decoration_decl(

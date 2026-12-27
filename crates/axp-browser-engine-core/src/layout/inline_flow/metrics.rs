@@ -50,18 +50,26 @@ pub(super) struct LineItemAlign {
 /// Resolve vertical offsets (from line-box top) and total line height per CSS 2.1 §10.8.1.
 pub(super) fn align_line_items(items: &[LineItemAlign], parent: LineMetrics) -> (Vec<f32>, f32) {
     let parent_base = parent.baseline_from_top();
-    let (mut min_top, mut max_bot, mut max_tb_h) =
-        (-parent_base, parent.line_height - parent_base, 0.0_f32);
+    let (mut min_top, mut max_bot, mut max_top_h, mut max_bot_h) = (
+        -parent_base,
+        parent.line_height - parent_base,
+        0.0_f32,
+        0.0_f32,
+    );
     let mut rel_tops = vec![0.0_f32; items.len()];
 
     for (i, item) in items.iter().enumerate() {
         let oh = item.outer_height.max(0.0);
-        if matches!(
-            item.vertical_align,
-            VerticalAlign::Top | VerticalAlign::Bottom
-        ) {
-            max_tb_h = max_tb_h.max(oh);
-            continue;
+        match item.vertical_align {
+            VerticalAlign::Top => {
+                max_top_h = max_top_h.max(oh);
+                continue;
+            }
+            VerticalAlign::Bottom => {
+                max_bot_h = max_bot_h.max(oh);
+                continue;
+            }
+            _ => {}
         }
         let top = match item.vertical_align {
             VerticalAlign::Baseline => -item.baseline,
@@ -79,14 +87,17 @@ pub(super) fn align_line_items(items: &[LineItemAlign], parent: LineMetrics) -> 
         max_bot = max_bot.max(top + oh);
     }
 
-    let line_h = (max_bot - min_top).max(max_tb_h).max(0.0);
+    let group_h = (max_bot - min_top).max(0.0);
+    // Top-aligned boxes expand downward; bottom-aligned boxes expand upward when taller.
+    let bot_expand = (max_bot_h - group_h.max(max_top_h)).max(0.0);
+    let line_h = group_h.max(max_top_h).max(max_bot_h);
     let offsets = items
         .iter()
         .enumerate()
         .map(|(i, item)| match item.vertical_align {
             VerticalAlign::Top => 0.0,
             VerticalAlign::Bottom => (line_h - item.outer_height.max(0.0)).max(0.0),
-            _ => rel_tops[i] - min_top,
+            _ => bot_expand + rel_tops[i] - min_top,
         })
         .collect();
     (offsets, line_h)

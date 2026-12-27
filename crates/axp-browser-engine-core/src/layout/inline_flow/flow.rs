@@ -26,10 +26,9 @@ use super::builder::layout_sub_group;
 use super::metrics::{InlineBoxKind, font_metrics};
 
 fn is_replaced_inline_tag(tag: &str) -> bool {
-    tag.eq_ignore_ascii_case("img")
-        || tag.eq_ignore_ascii_case("svg")
-        || tag.eq_ignore_ascii_case("video")
-        || tag.eq_ignore_ascii_case("canvas")
+    ["img", "svg", "video", "canvas"]
+        .iter()
+        .any(|t| tag.eq_ignore_ascii_case(t))
 }
 
 fn is_inline_form_control(slot: &NodeSlot) -> bool {
@@ -312,9 +311,18 @@ fn count_inline_pieces(
             NodeKind::Text(t) if !t.trim().is_empty() => *leaves += 1,
             NodeKind::Element { tag } => {
                 *elems += 1;
+                let is_inline_block = styles.get(&idx).is_some_and(|s| {
+                    matches!(
+                        classify_inline_element(slot, s, None, None),
+                        Some(InlineBoxKind::InlineBlock)
+                    )
+                });
                 if tag.eq_ignore_ascii_case("br") {
                     *has_br = true;
-                } else if is_inline_form_control(slot) || is_replaced_inline_tag(tag) {
+                } else if is_inline_form_control(slot)
+                    || is_replaced_inline_tag(tag)
+                    || is_inline_block
+                {
                     *leaves += 1;
                 } else {
                     count_inline_pieces(
@@ -396,6 +404,8 @@ pub(super) enum FlatPiece {
     Break {
         line_h: f32,
     },
+    /// Horizontal cursor shift from a non-atomic inline box's left/right margin.
+    Margin(f32),
     /// Position marker for an inline element that has no visible content.
     Anchor {
         ancestors: Vec<u32>,
@@ -447,12 +457,8 @@ fn resolve_atomic<'f>(
 ) -> FlatAtomic {
     let [bt, br, bb, bl] = edge_borders(style);
     let pad = |v: f32| finite_or(v, 0.0).max(0.0);
-    let (pt, pr, pb, pl) = (
-        pad(style.padding.top),
-        pad(style.padding.right),
-        pad(style.padding.bottom),
-        pad(style.padding.left),
-    );
+    let p = style.padding;
+    let (pt, pr, pb, pl) = (pad(p.top), pad(p.right), pad(p.bottom), pad(p.left));
     let (ix, iy) = (pl + pr + bl + br, pt + pb + bt + bb);
     let margin = [
         finite_or(style.margin.top, 0.0),
@@ -591,6 +597,13 @@ pub(super) fn flatten_children<'f>(
                     } else {
                         va
                     };
+                    let (ml, mr) = (
+                        finite_or(style.margin.left, 0.0),
+                        finite_or(style.margin.right, 0.0),
+                    );
+                    if ml != 0.0 {
+                        out.push(FlatPiece::Margin(ml));
+                    }
                     let before_len = out.len();
                     ancestors.push(idx);
                     flatten_children(
@@ -609,6 +622,9 @@ pub(super) fn flatten_children<'f>(
                         });
                     }
                     let _ = ancestors.pop();
+                    if mr != 0.0 {
+                        out.push(FlatPiece::Margin(mr));
+                    }
                 } else {
                     out.push(FlatPiece::Atomic(resolve_atomic(
                         ctx,
@@ -631,7 +647,7 @@ pub(super) fn collapse_boundary_spaces(pieces: &mut Vec<FlatPiece>) {
         match piece {
             FlatPiece::Break { .. } => prev_space = true,
             FlatPiece::Atomic(_) => prev_space = false,
-            FlatPiece::Anchor { .. } => {}
+            FlatPiece::Anchor { .. } | FlatPiece::Margin(_) => {}
             FlatPiece::Text(t) => {
                 if matches!(t.white_space, WhiteSpace::Normal | WhiteSpace::NoWrap) {
                     if prev_space && t.text.starts_with(' ') {
@@ -648,7 +664,7 @@ pub(super) fn collapse_boundary_spaces(pieces: &mut Vec<FlatPiece>) {
     }
     for piece in pieces.iter_mut().rev() {
         match piece {
-            FlatPiece::Anchor { .. } => {}
+            FlatPiece::Anchor { .. } | FlatPiece::Margin(_) => {}
             FlatPiece::Text(last)
                 if matches!(last.white_space, WhiteSpace::Normal | WhiteSpace::NoWrap) =>
             {
@@ -714,25 +730,27 @@ pub(in crate::layout) fn measure_inline_group_node_with_resources<'f>(
         &mut pieces,
     );
     collapse_boundary_spaces(&mut pieces);
-    if inputs.known_dimensions.width.is_none()
+    let parent_style = children
+        .first()
+        .and_then(|&c| dom.get(c))
+        .and_then(|s| styles.get(&s.parent));
+    let min_mode = inputs.known_dimensions.width.is_none()
         && matches!(
             inputs.available_space.width,
             taffy::AvailableSpace::MinContent
-        )
-    {
-        let min_w = measure_min_content(&pieces, styles, resolve_font, &mut cache);
-        let res = super::builder::layout_pieces(
-            &pieces,
-            styles,
-            resolve_font,
-            &mut cache,
-            Some(min_w.max(1.0)),
-            None,
         );
-        return (min_w, res.layout.height);
-    }
-    let res = super::builder::layout_pieces(&pieces, styles, resolve_font, &mut cache, max_w, None);
-    (res.layout.width, res.layout.height)
+    let min_w = min_mode.then(|| measure_min_content(&pieces, styles, resolve_font, &mut cache));
+    let eff_max = min_w.map(|w| w.max(1.0)).or(max_w);
+    let res = super::builder::layout_pieces(
+        &pieces,
+        styles,
+        parent_style,
+        resolve_font,
+        &mut cache,
+        eff_max,
+        None,
+    );
+    (min_w.unwrap_or(res.layout.width), res.layout.height)
 }
 
 fn measure_min_content<'f>(
@@ -745,7 +763,7 @@ fn measure_min_content<'f>(
     let mut max_w = 0.0_f32;
     for piece in pieces {
         match piece {
-            FlatPiece::Break { .. } | FlatPiece::Anchor { .. } => {}
+            FlatPiece::Break { .. } | FlatPiece::Anchor { .. } | FlatPiece::Margin(_) => {}
             FlatPiece::Atomic(a) => max_w = max_w.max(a.outer_w()),
             FlatPiece::Text(t) => {
                 let style = styles.get(&t.slot_index).unwrap_or(&default_style);

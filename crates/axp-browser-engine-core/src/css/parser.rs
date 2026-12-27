@@ -309,7 +309,7 @@ pub(super) fn parse_declaration_list_pooled(
             }
         }
         let raw_val = parser.slice_from(val_start);
-        let (cleaned, important) = strip_important(raw_val.trim_end_matches(';').trim());
+        let (cleaned, important) = strip_important(trim_css_ws(raw_val.trim_end_matches(';')));
         if !cleaned.is_empty() {
             let has_var = super::custom_props::contains_var_call(cleaned);
             let value = intern_arc_str(pool, cleaned);
@@ -317,9 +317,9 @@ pub(super) fn parse_declaration_list_pooled(
                 intern_arc_str(pool, "")
             } else if cleaned.contains("env(") || cleaned.contains("ENV(") {
                 let resolved = resolve_env_references(cleaned, SafeAreaInsets::default());
-                intern_arc_str(pool, &resolved.trim().to_ascii_lowercase())
+                intern_arc_str(pool, &trim_css_ws(&resolved).to_ascii_lowercase())
             } else if cleaned.bytes().any(|b| b.is_ascii_uppercase()) {
-                intern_arc_str(pool, &cleaned.trim().to_ascii_lowercase())
+                intern_arc_str(pool, &trim_css_ws(cleaned).to_ascii_lowercase())
             } else {
                 Arc::clone(&value)
             };
@@ -350,17 +350,25 @@ pub(super) fn parse_declaration_list_pooled(
     decls
 }
 
+fn is_css_ws(ch: char) -> bool {
+    matches!(ch, ' ' | '\t' | '\n' | '\x0C' | '\r')
+}
+
+fn trim_css_ws(s: &str) -> &str {
+    s.trim_matches(is_css_ws)
+}
+
 fn strip_important(value: &str) -> (&str, bool) {
-    let trimmed = value.trim_end();
+    let trimmed = value.trim_end_matches(is_css_ws);
     if let Some(idx) = trimmed.len().checked_sub(9)
         && trimmed
             .get(idx..)
             .is_some_and(|tail| tail.eq_ignore_ascii_case("important"))
         && let Some(before) = trimmed
             .get(..idx)
-            .and_then(|head| head.trim_end().strip_suffix('!'))
+            .and_then(|head| head.trim_end_matches(is_css_ws).strip_suffix('!'))
     {
-        return (before.trim_end(), true);
+        return (before.trim_end_matches(is_css_ws), true);
     }
     (trimmed, false)
 }
@@ -385,7 +393,7 @@ pub(super) fn apply_declaration(
     } else {
         Cow::Borrowed(value)
     };
-    let trimmed = env_resolved.trim();
+    let trimmed = trim_css_ws(&env_resolved);
     if trimmed.bytes().any(|b| b.is_ascii_uppercase()) {
         apply_declaration_normalized(style, flags, property, &trimmed.to_ascii_lowercase());
     } else {

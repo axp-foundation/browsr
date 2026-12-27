@@ -190,7 +190,9 @@ impl<'f, 'c> LineBuilder<'f, 'c> {
             }
         }
         self.record_anchors();
-        self.max_line_w = self.max_line_w.max(self.line_left + self.cursor_x);
+        self.max_line_w = self
+            .max_line_w
+            .max((self.line_left + self.cursor_x).max(0.0));
         self.line_y += h;
         self.cursor_x = 0.0;
         self.refresh_band(self.line_y, self.parent_metrics.line_height);
@@ -398,9 +400,14 @@ pub(super) fn layout_sub_group<'f>(
         &mut pieces,
     );
     collapse_boundary_spaces(&mut pieces);
+    let parent_style = children
+        .first()
+        .and_then(|&c| ctx.dom.get(c))
+        .and_then(|s| ctx.styles.get(&s.parent));
     layout_pieces(
         &pieces,
         ctx.styles,
+        parent_style,
         ctx.resolve_font,
         font_cache,
         max_width,
@@ -411,6 +418,7 @@ pub(super) fn layout_sub_group<'f>(
 pub(super) fn layout_pieces<'f>(
     pieces: &[FlatPiece],
     styles: &StyleMap,
+    parent_style: Option<&ComputedStyle>,
     resolve_font: Option<LayoutFontResolver<'_, 'f>>,
     font_cache: &mut FontRefCache<'f>,
     max_width: Option<f32>,
@@ -433,16 +441,23 @@ pub(super) fn layout_pieces<'f>(
         _ => f32::INFINITY,
     };
     let default_style = ComputedStyle::default();
-    let parent_m = font_metrics(
-        cached_bundled_font(&default_style),
-        16.0,
-        VariableAxisConfig::default(),
-    );
+    let p_style = parent_style.unwrap_or(&default_style);
+    let p_px = crate::layout::taffy_bridge::finite_or(p_style.font_size, 16.0).max(0.0);
+    let p_axes = VariableAxisConfig::from_css(p_style.font_weight, p_style.font_stretch)
+        .with_italic(p_style.font_italic)
+        .with_optical_size(p_px);
+    let p_custom = resolve_font
+        .and_then(|r| r(p_style, " "))
+        .and_then(|b| font_cache.get_or_parse(b));
+    let p_font = p_custom.as_ref().or_else(|| cached_bundled_font(p_style));
+    let mut parent_m = font_metrics(p_font, p_px, p_axes);
+    parent_m.line_height = p_style.line_height.resolve_px(p_px, parent_m.line_height);
     let mut lb = LineBuilder::new(parent_m, eff_max, float_ctx);
 
     for piece in pieces {
         match piece {
             FlatPiece::Break { line_h } => lb.flush_line(*line_h),
+            FlatPiece::Margin(dx) => lb.cursor_x += *dx,
             FlatPiece::Atomic(a) => lb.push_atomic(a),
             FlatPiece::Anchor { ancestors } => {
                 let x = lb.line_left + lb.cursor_x;

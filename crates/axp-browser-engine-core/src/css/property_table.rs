@@ -69,12 +69,49 @@ pub fn is_supported_property(name: &str) -> bool {
     lookup_property(name).is_some()
 }
 
+/// Return `true` for CSS Syntax 3 §4.2 whitespace characters (excludes U+000B vertical tab).
+fn is_css_ws(ch: char) -> bool {
+    matches!(ch, ' ' | '\t' | '\n' | '\x0C' | '\r')
+}
+
+fn trim_css_ws(s: &str) -> &str {
+    s.trim_matches(is_css_ws)
+}
+
+fn has_vertical_tab_outside_strings(value: &str) -> bool {
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    for ch in value.chars() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if let Some(q) = quote {
+            if ch == '\\' {
+                escaped = true;
+            } else if ch == q {
+                quote = None;
+            }
+            continue;
+        }
+        match ch {
+            '"' | '\'' => quote = Some(ch),
+            '\x0B' => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
 /// Validate a `(property, value)` CSS declaration for `@supports`, `CSS.supports()`, and CSSOM.
 #[must_use]
 pub fn validate_property_value(name: &str, value: &str) -> bool {
-    let raw_name = name.trim();
-    let raw_val = value.trim();
+    let raw_name = trim_css_ws(name);
+    let raw_val = trim_css_ws(value);
     if raw_name.is_empty() || raw_val.is_empty() {
+        return false;
+    }
+    if has_vertical_tab_outside_strings(raw_val) {
         return false;
     }
     if raw_name.starts_with("--") {
@@ -103,7 +140,7 @@ pub fn validate_property_value(name: &str, value: &str) -> bool {
     } else {
         Cow::Borrowed(raw_val)
     };
-    let lower = resolved.trim().to_ascii_lowercase();
+    let lower = trim_css_ws(&resolved).to_ascii_lowercase();
     if lower.is_empty() {
         return false;
     }
@@ -115,7 +152,7 @@ pub fn validate_property_value(name: &str, value: &str) -> bool {
             .into_iter()
             .all(|(longhand, longhand_val)| validate_property_value(longhand, &longhand_val));
     }
-    validate_typed_value(meta.name, meta.kind, resolved.trim(), &lower)
+    validate_typed_value(meta.name, meta.kind, trim_css_ws(&resolved), &lower)
 }
 
 fn validate_typed_value(name: &str, kind: PropertyValueKind, raw: &str, lower: &str) -> bool {
@@ -139,6 +176,7 @@ fn validate_typed_value(name: &str, kind: PropertyValueKind, raw: &str, lower: &
         K::MaxSize => lower == "none" || is_non_neg_size_or_auto(lower, &ctx),
         K::Inset => parse_length_percentage(lower, &ctx).is_some(),
         K::MarginSide => lower == "auto" || parse_length_percentage(lower, &ctx).is_some(),
+        K::NonNegLength if name.starts_with("padding-") => is_non_neg_len_pct(lower, &ctx),
         K::NonNegLength => is_non_neg_px(lower, &ctx),
         K::Gap => lower == "normal" || is_non_neg_px(lower, &ctx),
         K::Color => is_valid_color(raw),
@@ -186,12 +224,14 @@ fn validate_typed_value(name: &str, kind: PropertyValueKind, raw: &str, lower: &
         K::AnimationDuration => is_valid_time_list(lower, false),
         K::AnimationDelay => is_valid_time_list(lower, true),
         K::AnimationFillMode => is_valid_fill_mode_list(lower),
-        K::Content => !raw.is_empty(),
+        K::Content => super::property_table_wave1::is_valid_content(raw),
         K::Wave1 => super::property_table_wave1::validate_wave1_property(name, raw, lower),
         K::Wave2 => super::property_table_wave1::validate_wave2_property(name, raw, lower, &ctx),
-        K::Wave4 => validate_logical_border_property(name, raw, lower, &ctx).unwrap_or_else(|| {
-            super::property_table_wave4::validate_wave4_property(name, raw, lower, &ctx)
-        }),
+        K::Wave4 => super::property_table_wave1::validate_text_wrap_property(name, lower)
+            .or_else(|| validate_logical_border_property(name, raw, lower, &ctx))
+            .unwrap_or_else(|| {
+                super::property_table_wave4::validate_wave4_property(name, raw, lower, &ctx)
+            }),
         K::Shorthand => false,
     }
 }

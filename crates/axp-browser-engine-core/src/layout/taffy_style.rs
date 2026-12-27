@@ -684,6 +684,15 @@ fn replaced_auto_width(
     Dimension::length(content_to_style_px(width, BoxInsets::of(style).x, style))
 }
 
+fn intrinsic_dimension(code: u32) -> Option<Dimension> {
+    match code {
+        ComputedStyle::INTRINSIC_MIN_CONTENT => Some(Dimension::min_content()),
+        ComputedStyle::INTRINSIC_MAX_CONTENT => Some(Dimension::max_content()),
+        ComputedStyle::INTRINSIC_FIT_CONTENT => Some(Dimension::fit_content()),
+        _ => None,
+    }
+}
+
 fn resolve_taffy_width(
     slot: &NodeSlot,
     style: &ComputedStyle,
@@ -691,6 +700,12 @@ fn resolve_taffy_width(
     natural: Option<NaturalSize>,
     calc: &mut CalcTable,
 ) -> Dimension {
+    if style.is_size_contained() && style.width == Length::Auto {
+        return Dimension::length(style.contain_intrinsic_width.fallback_px());
+    }
+    if let Some(dim) = intrinsic_dimension(style.intrinsic_size_for(0)) {
+        return dim;
+    }
     match style.width {
         Length::Px(px) => Dimension::length(px.max(0.0)),
         Length::Percent(pct) => Dimension::percent((pct / 100.0).max(0.0)),
@@ -723,6 +738,12 @@ fn resolve_taffy_height(
     natural: Option<NaturalSize>,
     calc: &mut CalcTable,
 ) -> Dimension {
+    if style.is_size_contained() && style.height == Length::Auto {
+        return Dimension::length(style.contain_intrinsic_height.fallback_px());
+    }
+    if let Some(dim) = intrinsic_dimension(style.intrinsic_size_for(3)) {
+        return dim;
+    }
     match style.height {
         Length::Px(px) => Dimension::length(px.max(0.0)),
         Length::Percent(pct) => Dimension::percent((pct / 100.0).max(0.0)),

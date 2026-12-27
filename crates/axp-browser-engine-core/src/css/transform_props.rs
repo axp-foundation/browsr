@@ -355,16 +355,13 @@ pub(super) fn parse_transform_list(value: &str, ctx: &LengthContext) -> Option<V
 /// Parse a CSS `transform` value using explicit font and viewport metrics.
 #[must_use]
 pub fn parse_transform_list_str(
-    value: &str,
-    font_size: f32,
-    root_font_size: f32,
-    viewport_w: f32,
-    viewport_h: f32,
+    v: &str,
+    fs: f32,
+    rfs: f32,
+    vw: f32,
+    vh: f32,
 ) -> Option<Vec<TransformOp>> {
-    parse_transform_list(
-        value,
-        &lctx(font_size, root_font_size, viewport_w, viewport_h),
-    )
+    parse_transform_list(v, &lctx(fs, rfs, vw, vh))
 }
 
 /// Parse a CSS `transform-origin` value (`1`, `2`, or `3` tokens).
@@ -395,16 +392,13 @@ pub(super) fn parse_transform_origin(value: &str, ctx: &LengthContext) -> Option
 /// Parse a CSS `transform-origin` value using explicit font and viewport metrics.
 #[must_use]
 pub fn parse_transform_origin_str(
-    value: &str,
-    font_size: f32,
-    root_font_size: f32,
-    viewport_w: f32,
-    viewport_h: f32,
+    v: &str,
+    fs: f32,
+    rfs: f32,
+    vw: f32,
+    vh: f32,
 ) -> Option<TransformOrigin> {
-    parse_transform_origin(
-        value,
-        &lctx(font_size, root_font_size, viewport_w, viewport_h),
-    )
+    parse_transform_origin(v, &lctx(fs, rfs, vw, vh))
 }
 
 fn lctx(
@@ -516,7 +510,7 @@ fn kw(s: &str, lo: &str, hi: &str) -> Option<Length> {
     }
 }
 
-fn tlen(tok: &str, ctx: &LengthContext) -> Option<Length> {
+pub(super) fn tlen(tok: &str, ctx: &LengthContext) -> Option<Length> {
     match parse_length_percentage(tok, ctx)? {
         Length::Auto => None,
         l @ (Length::Px(_) | Length::Percent(_) | Length::Calc { .. }) => Some(l),
@@ -526,7 +520,7 @@ fn tlen(tok: &str, ctx: &LengthContext) -> Option<Length> {
     }
 }
 
-fn strict_px(tok: &str, ctx: &LengthContext) -> Option<f32> {
+pub(super) fn strict_px(tok: &str, ctx: &LengthContext) -> Option<f32> {
     match parse_length_percentage(tok, ctx)? {
         Length::Px(px) if px.is_finite() => Some(px),
         o => o
@@ -756,7 +750,7 @@ fn resolve_axis(len: Length, basis: f64) -> f64 {
 fn finite(v: f64) -> f64 {
     if v.is_finite() { v } else { 0.0 }
 }
-fn fmt_num(n: f64) -> String {
+pub(super) fn fmt_num(n: f64) -> String {
     if !n.is_finite() || n.abs() < 5e-7 {
         return "0".to_owned();
     }

@@ -336,14 +336,31 @@ fn push_ascii_lowercase(out: &mut String, s: &str) {
     }
 }
 
+fn is_css_ws(ch: char) -> bool {
+    matches!(ch, ' ' | '\t' | '\n' | '\x0C' | '\r')
+}
+
+fn trim_css_ws(s: &str) -> &str {
+    s.trim_matches(is_css_ws)
+}
+
+fn format_opacity_num(n: f64) -> String {
+    let r = (n * 1000.0).round() / 1000.0;
+    if (r - r.trunc()).abs() < 1e-6 {
+        return format!("{}", r as i64);
+    }
+    let s = format!("{r:.3}");
+    s.trim_end_matches('0').trim_end_matches('.').to_owned()
+}
+
 fn find_declaration_key(css: &str, index: usize) -> &str {
     let mut seen = 0usize;
     for part in css.split(';') {
-        let Some((k, v)) = part.trim().split_once(':') else {
+        let Some((k, v)) = trim_css_ws(part).split_once(':') else {
             continue;
         };
-        let key = k.trim();
-        let val = v.trim();
+        let key = trim_css_ws(k);
+        let val = trim_css_ws(v);
         if key.is_empty() || val.is_empty() {
             continue;
         }
@@ -376,8 +393,96 @@ fn append_style_decl(out: &mut String, key: &str, val: &str) {
     out.push_str(val);
 }
 
+fn place_shorthand_longhands(shorthand: &str) -> Option<(&'static str, &'static str)> {
+    if shorthand.eq_ignore_ascii_case("place-items") {
+        Some(("align-items", "justify-items"))
+    } else if shorthand.eq_ignore_ascii_case("place-content") {
+        Some(("align-content", "justify-content"))
+    } else if shorthand.eq_ignore_ascii_case("place-self") {
+        Some(("align-self", "justify-self"))
+    } else {
+        None
+    }
+}
+
+fn format_place_shorthand(align: &str, justify: &str) -> String {
+    if align.eq_ignore_ascii_case(justify) {
+        align.to_owned()
+    } else {
+        format!("{align} {justify}")
+    }
+}
+
+fn expand_place_pair(shorthand: &str, value: &str) -> Option<[(&'static str, String); 2]> {
+    let (align_name, justify_name) = place_shorthand_longhands(shorthand)?;
+    let lower = trim_css_ws(value).to_ascii_lowercase();
+    let mut groups: Vec<String> = Vec::new();
+    let mut prefix: Option<&str> = None;
+    for token in lower.split_ascii_whitespace() {
+        if matches!(token, "safe" | "unsafe" | "first" | "last" | "legacy") {
+            if prefix.replace(token).is_some() {
+                return None;
+            }
+            continue;
+        }
+        let item = match prefix.take() {
+            Some("first") if token == "baseline" => "baseline".to_owned(),
+            Some(p) => format!("{p} {token}"),
+            None => token.to_owned(),
+        };
+        groups.push(item);
+    }
+    if prefix.is_some() {
+        return None;
+    }
+    let (a, j) = match groups.as_slice() {
+        [one] if align_name == "align-content" && one.ends_with("baseline") => {
+            (one.clone(), "start".to_owned())
+        }
+        [one] => (one.clone(), one.clone()),
+        [a, j] => (a.clone(), j.clone()),
+        _ => return None,
+    };
+    Some([(align_name, a), (justify_name, j)])
+}
+
+fn get_place_shorthand(css: &str, key: &str, align_name: &str, justify_name: &str) -> String {
+    let mut align: Option<String> = None;
+    let mut justify: Option<String> = None;
+    for part in css.split(';').rev() {
+        let Some((k, v)) = trim_css_ws(part).split_once(':') else {
+            continue;
+        };
+        let (k, v) = (trim_css_ws(k), trim_css_ws(v));
+        if k.is_empty() || v.is_empty() {
+            continue;
+        }
+        if k.eq_ignore_ascii_case(key) {
+            if !validate_property_value(k, v) {
+                continue;
+            }
+            if let Some([(_, a), (_, j)]) = expand_place_pair(k, v) {
+                let a = align.get_or_insert(a);
+                let j = justify.get_or_insert(j);
+                return format_place_shorthand(a, j);
+            }
+            if align.is_none() && justify.is_none() {
+                return v.to_owned();
+            }
+        } else if align.is_none() && k.eq_ignore_ascii_case(align_name) {
+            align = Some(v.to_owned());
+        } else if justify.is_none() && k.eq_ignore_ascii_case(justify_name) {
+            justify = Some(v.to_owned());
+        }
+        if let (Some(a), Some(j)) = (&align, &justify) {
+            return format_place_shorthand(a, j);
+        }
+    }
+    String::new()
+}
+
 fn get_style_prop(vm: &Vm, handle: &ElementHandle, name: &str) -> String {
-    let key = name.trim();
+    let key = trim_css_ws(name);
     let is_custom = key.starts_with("--");
     with_doc_dom(vm, handle.doc_id, |state| {
         let Some(css) = state
@@ -387,13 +492,28 @@ fn get_style_prop(vm: &Vm, handle: &ElementHandle, name: &str) -> String {
         else {
             return String::new();
         };
+        if !is_custom && let Some((align_name, justify_name)) = place_shorthand_longhands(key) {
+            return get_place_shorthand(css, key, align_name, justify_name);
+        }
         for part in css.split(';').rev() {
-            let Some((k, v)) = part.trim().split_once(':') else {
+            let Some((k, v)) = trim_css_ws(part).split_once(':') else {
                 continue;
             };
-            let (k, v) = (k.trim(), v.trim());
-            if !k.is_empty() && !v.is_empty() && style_key_matches(k, key, is_custom) {
+            let (k, v) = (trim_css_ws(k), trim_css_ws(v));
+            if k.is_empty() || v.is_empty() {
+                continue;
+            }
+            if style_key_matches(k, key, is_custom) {
                 return v.to_owned();
+            }
+            if !is_custom
+                && validate_property_value(k, v)
+                && let Some(pairs) = expand_place_pair(k, v)
+                && let Some((_, expanded)) = pairs
+                    .into_iter()
+                    .find(|(lh, _)| lh.eq_ignore_ascii_case(key))
+            {
+                return expanded;
             }
         }
         String::new()
@@ -411,16 +531,23 @@ fn expand_inline_shorthand(key: &str, value: &str) -> Option<Vec<(&'static str, 
     if key.eq_ignore_ascii_case("animation") {
         return crate::css::expand_animation_shorthand(value);
     }
+    if (key.eq_ignore_ascii_case("place-items")
+        || key.eq_ignore_ascii_case("place-content")
+        || key.eq_ignore_ascii_case("place-self"))
+        && validate_property_value(key, value)
+    {
+        return expand_place_pair(key, value).map(|pairs| pairs.to_vec());
+    }
     None
 }
 
 fn replace_inline_decls(css: &str, pairs: &[(&str, String)], is_custom: bool) -> String {
     let mut next = String::with_capacity(css.len() + pairs.len() * 16);
     for part in css.split(';') {
-        let Some((k, v)) = part.trim().split_once(':') else {
+        let Some((k, v)) = trim_css_ws(part).split_once(':') else {
             continue;
         };
-        let (k, v) = (k.trim(), v.trim());
+        let (k, v) = (trim_css_ws(k), trim_css_ws(v));
         let replaced = pairs
             .iter()
             .any(|(target, _)| style_key_matches(k, target, is_custom));
@@ -437,8 +564,8 @@ fn replace_inline_decls(css: &str, pairs: &[(&str, String)], is_custom: bool) ->
 }
 
 pub(crate) fn set_style_prop(vm: &Vm, handle: &ElementHandle, name: &str, value: &str) {
-    let key = name.trim();
-    let new_val = value.trim();
+    let key = trim_css_ws(name);
+    let new_val = trim_css_ws(value);
     let is_custom = key.starts_with("--");
     if !new_val.is_empty()
         && !is_custom
@@ -477,6 +604,15 @@ pub(crate) fn set_style_prop(vm: &Vm, handle: &ElementHandle, name: &str, value:
     }
     let stored_val: Cow<'_, str> = if new_val.is_empty() {
         Cow::Borrowed("")
+    } else if key.eq_ignore_ascii_case("opacity") {
+        if let Some(pct) = new_val.strip_suffix('%')
+            && let Ok(n) = trim_css_ws(pct).parse::<f64>()
+            && n.is_finite()
+        {
+            Cow::Owned(format_opacity_num((n / 100.0).clamp(0.0, 1.0)))
+        } else {
+            canonicalize_inline_value(key, new_val)
+        }
     } else {
         canonicalize_inline_value(key, new_val)
     };

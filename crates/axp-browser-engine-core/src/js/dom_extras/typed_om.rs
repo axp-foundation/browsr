@@ -8,11 +8,13 @@ use std::any::Any;
 
 use ecmar::{EcmaResult, Handle, HostData, JsValue, Vm};
 
+use crate::css::canonicalize_calc_size;
 use crate::js::ecmar_rt::{
     alloc_array, arg_str, define_stateless_accessor, define_stateless_method, get_prop,
     get_this_data, install_host_data_object, js_bool, js_num, js_str, js_undef,
 };
 use crate::js::element::{ElementHandle, require_live_handle};
+use crate::js::iframe::with_doc_dom;
 
 use super::computed_style::resolve_computed_style_data;
 
@@ -85,7 +87,52 @@ fn lookup_style_value(vm: &mut Vm, this: JsValue, raw_prop: &str) -> Option<Stri
     let handle = get_this_data::<StyleMapHost>(vm, this).map(|h| h.handle.clone())?;
     let data = resolve_computed_style_data(vm, &handle);
     let key = normalize_prop_name(raw_prop);
+    if is_sizing_prop(&key)
+        && let Some(raw_calc) = inline_calc_size_value(vm, &handle, &key)
+    {
+        let font_px = data
+            .props
+            .get("font-size")
+            .and_then(|s| s.strip_suffix("px"))
+            .and_then(|s| s.trim().parse::<f64>().ok())
+            .filter(|&v| v > 0.0)
+            .unwrap_or(16.0);
+        if let Some(canon) = canonicalize_calc_size(&raw_calc, font_px, 16.0) {
+            return Some(canon);
+        }
+    }
     data.props.get(&key).filter(|v| !v.is_empty()).cloned()
+}
+
+fn is_sizing_prop(key: &str) -> bool {
+    matches!(
+        key,
+        "width" | "height" | "min-width" | "min-height" | "max-width" | "max-height"
+    )
+}
+
+fn inline_calc_size_value(vm: &Vm, handle: &ElementHandle, key: &str) -> Option<String> {
+    with_doc_dom(vm, handle.doc_id, |state| {
+        let css = state
+            .dom
+            .get_checked(handle.slot, handle.generation)
+            .and_then(|n| n.attr("style"))?;
+        for part in css.split(';').rev() {
+            let Some((k, v)) = part.trim().split_once(':') else {
+                continue;
+            };
+            if k.trim().eq_ignore_ascii_case(key) {
+                let val = v.trim();
+                return val
+                    .to_ascii_lowercase()
+                    .starts_with("calc-size(")
+                    .then(|| val.to_owned());
+            }
+        }
+        None
+    })
+    .ok()
+    .flatten()
 }
 
 fn map_get(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {

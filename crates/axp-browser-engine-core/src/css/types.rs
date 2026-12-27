@@ -185,6 +185,10 @@ pub struct ComputedStyle {
     /// Bitmask of size-constraint properties set to `stretch` / `-webkit-fill-available`:
     /// bit 0 `min-width`, bit 1 `max-width`, bit 2 `min-height`, bit 3 `max-height`.
     pub stretch_size_flags: u8,
+    /// Packed intrinsic sizing keywords (`0`=none, `1`=`min-content`, `2`=`max-content`,
+    /// `3`=`fit-content`), 3 bits each: `width` (0), `height` (3), `min-width` (6),
+    /// `max-width` (9), `min-height` (12), `max-height` (15).
+    pub intrinsic_size_flags: u32,
     /// Whether generated `::after` content ends with collapsible ASCII whitespace.
     pub after_ends_with_space: bool,
     /// Whether `isolation: isolate` creates a stacking context.
@@ -215,6 +219,14 @@ pub struct ComputedStyle {
     pub has_clip_path: bool,
     /// Whether `contain: paint` (or `strict`/`content`) creates a stacking context.
     pub contain_paint: bool,
+    /// Whether `contain: size` (or `strict`) applies size containment.
+    pub contain_size: bool,
+    /// CSS `content-visibility` keyword (`visible`, `auto`, `hidden`).
+    pub content_visibility: ContentVisibility,
+    /// CSS `contain-intrinsic-width` intrinsic sizing override.
+    pub contain_intrinsic_width: ContainIntrinsicAxis,
+    /// CSS `contain-intrinsic-height` intrinsic sizing override.
+    pub contain_intrinsic_height: ContainIntrinsicAxis,
     /// Main-axis direction for flex containers.
     pub flex_direction: FlexDirection,
     /// Line-wrapping mode for flex containers.
@@ -289,6 +301,41 @@ pub struct ComputedStyle {
     pub quotes: QuotesSpec,
 }
 
+/// CSS `content-visibility` keyword.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum ContentVisibility {
+    /// Normal rendering (`visible`).
+    #[default]
+    Visible,
+    /// Skip contents when off-screen (`auto`).
+    Auto,
+    /// Skip contents and apply size containment (`hidden`).
+    Hidden,
+}
+
+/// Single axis of CSS `contain-intrinsic-size`.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub enum ContainIntrinsicAxis {
+    /// No explicit intrinsic size (`none`).
+    #[default]
+    None,
+    /// Explicit intrinsic size in CSS pixels (`<length>`).
+    Px(f32),
+    /// Use last remembered size when available, falling back to `<length>` (`auto <length>`).
+    AutoPx(f32),
+}
+
+impl ContainIntrinsicAxis {
+    /// Return the explicit fallback size in CSS pixels (`0.0` for `none`).
+    #[must_use]
+    pub fn fallback_px(self) -> f32 {
+        match self {
+            Self::None => 0.0,
+            Self::Px(px) | Self::AutoPx(px) => px.max(0.0),
+        }
+    }
+}
+
 /// CSS `aspect-ratio` with an explicit ratio.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct AspectRatio {
@@ -299,6 +346,82 @@ pub struct AspectRatio {
 }
 
 impl ComputedStyle {
+    /// Intrinsic sizing keyword code: none.
+    pub const INTRINSIC_NONE: u32 = 0;
+    /// Intrinsic sizing keyword code: `min-content`.
+    pub const INTRINSIC_MIN_CONTENT: u32 = 1;
+    /// Intrinsic sizing keyword code: `max-content`.
+    pub const INTRINSIC_MAX_CONTENT: u32 = 2;
+    /// Intrinsic sizing keyword code: `fit-content`.
+    pub const INTRINSIC_FIT_CONTENT: u32 = 3;
+
+    /// Return the intrinsic sizing keyword code packed at bit `shift`.
+    #[must_use]
+    pub fn intrinsic_size_for(&self, shift: u32) -> u32 {
+        (self.intrinsic_size_flags >> shift) & 0b111
+    }
+
+    /// Set the intrinsic sizing keyword code packed at bit `shift`.
+    pub fn set_intrinsic_size_for(&mut self, shift: u32, kind: u32) {
+        let mask = 0b111u32 << shift;
+        self.intrinsic_size_flags = (self.intrinsic_size_flags & !mask) | ((kind & 0b111) << shift);
+    }
+
+    /// Return `(bit_shift, stretch_bit)` for sizing properties that support intrinsic keywords.
+    pub(super) fn intrinsic_size_slot(property: &str) -> Option<(u32, Option<u8>)> {
+        match property {
+            "width" => Some((0, None)),
+            "height" => Some((3, None)),
+            "min-width" => Some((6, Some(0))),
+            "max-width" => Some((9, Some(1))),
+            "min-height" => Some((12, Some(2))),
+            "max-height" => Some((15, Some(3))),
+            _ => None,
+        }
+    }
+
+    /// Apply `min-content`/`max-content`/`fit-content` to `property`, or clear its flag otherwise.
+    ///
+    /// Returns `true` when an intrinsic keyword was applied and no further parsing is needed.
+    pub(super) fn apply_intrinsic_size_keyword(
+        &mut self,
+        property: &str,
+        normalized_value: &str,
+    ) -> bool {
+        let Some((shift, stretch_bit)) = Self::intrinsic_size_slot(property) else {
+            return false;
+        };
+        let kind = match normalized_value {
+            "min-content" => Self::INTRINSIC_MIN_CONTENT,
+            "max-content" => Self::INTRINSIC_MAX_CONTENT,
+            "fit-content" => Self::INTRINSIC_FIT_CONTENT,
+            _ => {
+                self.set_intrinsic_size_for(shift, Self::INTRINSIC_NONE);
+                return false;
+            }
+        };
+        self.set_intrinsic_size_for(shift, kind);
+        if let Some(bit) = stretch_bit {
+            self.stretch_size_flags &= !(1 << bit);
+        }
+        match property {
+            "width" => self.width = Length::Auto,
+            "height" => self.height = Length::Auto,
+            "min-width" => self.min_width = Length::Auto,
+            "max-width" => self.max_width = Length::Auto,
+            "min-height" => self.min_height = Length::Auto,
+            "max-height" => self.max_height = Length::Auto,
+            _ => {}
+        }
+        true
+    }
+
+    /// Return `true` when `content-visibility: hidden` or `contain: size` applies size containment.
+    #[must_use]
+    pub fn is_size_contained(&self) -> bool {
+        self.content_visibility == ContentVisibility::Hidden || self.contain_size
+    }
+
     /// Return `true` when overflow on either axis clips descendants to the box.
     #[must_use]
     pub fn clips_overflow(&self) -> bool {
@@ -402,6 +525,7 @@ impl Default for ComputedStyle {
             interpolate_size_allow_keywords: false,
             border_box_sizing: false,
             stretch_size_flags: 0,
+            intrinsic_size_flags: 0,
             after_ends_with_space: false,
             isolation_isolate: false,
             has_transform: false,
@@ -417,6 +541,10 @@ impl Default for ComputedStyle {
             has_filter: false,
             has_clip_path: false,
             contain_paint: false,
+            contain_size: false,
+            content_visibility: ContentVisibility::Visible,
+            contain_intrinsic_width: ContainIntrinsicAxis::None,
+            contain_intrinsic_height: ContainIntrinsicAxis::None,
             flex_direction: FlexDirection::Row,
             flex_wrap: FlexWrap::NoWrap,
             justify_content: Alignment::default(),

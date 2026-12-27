@@ -317,6 +317,27 @@ pub(super) fn space_scales(space: ColorSpace) -> [f64; 3] {
     }
 }
 
+pub(super) fn find_split_op(src: &str, ops: &[u8]) -> Option<(usize, u8)> {
+    let mut depth = 0usize;
+    let bytes = src.as_bytes();
+    for (i, &b) in bytes.iter().enumerate().rev() {
+        match b {
+            b')' => depth += 1,
+            b'(' => depth = depth.saturating_sub(1),
+            c if depth == 0 && ops.contains(&c) => {
+                let prev = src[..i].trim_end();
+                if prev.ends_with(|x: char| x.is_ascii_alphanumeric() || matches!(x, ')' | '%'))
+                    && (c != b'+' && c != b'-' || i > 0 && bytes[i - 1].is_ascii_whitespace())
+                {
+                    return Some((i, c));
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

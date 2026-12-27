@@ -1,7 +1,7 @@
 //! Margin side parsing, border field sync, overscroll, and multicol declaration helpers.
 
 use super::color::parse_color_with_current;
-use super::types::ComputedStyle;
+use super::types::{ComputedStyle, InheritedFlags};
 use super::units::{LengthContext, parse_px_length};
 
 /// Parse one margin side into its pixel length and `auto` flag.
@@ -113,5 +113,94 @@ pub(super) fn apply_multicol_decl(
             }
         }
         _ => {}
+    }
+}
+
+fn parse_cis_axis(
+    tokens: &mut std::iter::Peekable<std::str::SplitAsciiWhitespace<'_>>,
+    flags: &InheritedFlags,
+) -> Option<super::types::ContainIntrinsicAxis> {
+    use super::types::ContainIntrinsicAxis as Axis;
+    let first = tokens.next()?;
+    if first == "none" {
+        return Some(Axis::None);
+    }
+    if first == "auto" {
+        let next = tokens.next()?;
+        return if next == "none" {
+            Some(Axis::None)
+        } else {
+            super::units::parse_px_length(next, &flags.lengths)
+                .filter(|v| *v >= 0.0)
+                .map(Axis::AutoPx)
+        };
+    }
+    super::units::parse_px_length(first, &flags.lengths)
+        .filter(|v| *v >= 0.0)
+        .map(Axis::Px)
+}
+
+pub(super) fn apply_contain_decl(
+    style: &mut ComputedStyle,
+    flags: &InheritedFlags,
+    prop: &str,
+    val: &str,
+) -> bool {
+    use super::types::ContentVisibility as Cv;
+    match prop {
+        "content-visibility" => {
+            style.content_visibility = match val {
+                "auto" => Cv::Auto,
+                "hidden" => Cv::Hidden,
+                _ => Cv::Visible,
+            };
+            true
+        }
+        "contain" => {
+            let mut size = false;
+            for tok in val.split_ascii_whitespace() {
+                if matches!(tok, "size" | "strict") {
+                    size = true;
+                } else if tok == "none" {
+                    size = false;
+                }
+            }
+            style.contain_size = size;
+            false
+        }
+        "contain-intrinsic-size" => {
+            let mut it = val.split_ascii_whitespace().peekable();
+            if let Some(a) = parse_cis_axis(&mut it, flags) {
+                let b = parse_cis_axis(&mut it, flags).unwrap_or(a);
+                let (w, h) = if style.writing_mode.is_vertical() {
+                    (b, a)
+                } else {
+                    (a, b)
+                };
+                style.contain_intrinsic_width = w;
+                style.contain_intrinsic_height = h;
+            }
+            true
+        }
+        "contain-intrinsic-width"
+        | "contain-intrinsic-height"
+        | "contain-intrinsic-inline-size"
+        | "contain-intrinsic-block-size" => {
+            if let Some(a) = parse_cis_axis(&mut val.split_ascii_whitespace().peekable(), flags) {
+                let is_w = match prop {
+                    "contain-intrinsic-width" => true,
+                    "contain-intrinsic-height" => false,
+                    "contain-intrinsic-inline-size" => !style.writing_mode.is_vertical(),
+                    _ => style.writing_mode.is_vertical(),
+                };
+                if is_w {
+                    style.contain_intrinsic_width = a;
+                } else {
+                    style.contain_intrinsic_height = a;
+                }
+            }
+            true
+        }
+        _ => false,
     }
 }

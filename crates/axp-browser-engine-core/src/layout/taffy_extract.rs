@@ -214,11 +214,12 @@ pub(super) fn resolve_length_px(len: Length, basis: f32) -> Option<f32> {
     px.is_finite().then_some(px)
 }
 
-/// Shrink-to-fit physical width of a vertical writing-mode box (`width: auto`).
+/// Shrink-to-fit physical width of an out-of-flow vertical writing-mode box (`width: auto`).
 pub(super) fn vertical_block_width(
     dom: &SlabDom,
     slot_idx: u32,
     style: &ComputedStyle,
+    parent_display: Option<Display>,
     vp: Viewport,
 ) -> Option<f32> {
     if !style.writing_mode.is_vertical()
@@ -227,6 +228,9 @@ pub(super) fn vertical_block_width(
             style.display,
             Display::Grid | Display::Flex | Display::Table | Display::TableRow | Display::TableCell
         )
+        || matches!(parent_display, Some(Display::Grid | Display::Flex))
+        || !matches!(style.position, Position::Absolute | Position::Fixed)
+        || (style.left != Length::Auto && style.right != Length::Auto)
     {
         return None;
     }
