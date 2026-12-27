@@ -187,6 +187,7 @@ pub(super) fn is_sensitive_slot(slot: &NodeSlot) -> bool {
 fn preferred_size(
     slot: &NodeSlot,
     style: &ComputedStyle,
+    parent_display: Option<Display>,
     parent_vertical: bool,
     out_of_flow: bool,
     viewport: Viewport,
@@ -194,7 +195,9 @@ fn preferred_size(
     cb: Option<super::taffy_measure::StretchCb>,
     calc: &mut CalcTable,
 ) -> Size<Dimension> {
+    let has_nat = natural.is_some();
     let (auto_w, auto_h) = natural
+        .filter(|_| !matches!(parent_display, Some(Display::Flex)))
         .and_then(|nat| nat.resolve_minmax_content_size(style, BoxInsets::of(style)))
         .map_or_else(
             || {
@@ -205,21 +208,23 @@ fn preferred_size(
             },
             |(w, h)| (Dimension::length(w), Dimension::length(h)),
         );
-    let width = if out_of_flow
-        && super::taffy_block_align::abspos_fits_content_on_axis(style, parent_vertical, true)
-    {
-        Dimension::fit_content()
-    } else {
-        auto_w
+    let resolve_axis = |horiz: bool, fallback: Dimension| {
+        if out_of_flow {
+            super::taffy_block_align::abspos_axis_dim(
+                style,
+                parent_vertical,
+                horiz,
+                has_nat,
+                fallback,
+            )
+        } else {
+            fallback
+        }
     };
-    let height = if out_of_flow
-        && super::taffy_block_align::abspos_fits_content_on_axis(style, parent_vertical, false)
-    {
-        Dimension::fit_content()
-    } else {
-        auto_h
-    };
-    Size { width, height }
+    Size {
+        width: resolve_axis(true, auto_w),
+        height: resolve_axis(false, auto_h),
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -283,6 +288,7 @@ pub(super) fn translate_style(
     let size = preferred_size(
         slot,
         style,
+        parent_display,
         parent_vertical,
         out_of_flow,
         viewport,

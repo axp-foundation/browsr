@@ -19,13 +19,15 @@ pub(super) fn is_block_container(style: &ComputedStyle) -> bool {
         || style.display_computed.as_deref() == Some("inline-block")
 }
 
-/// Return `true` when an abspos box with both insets definite on the given physical axis
-/// must shrink-to-fit (`fit-content`) instead of stretching to fill the IMCB.
-pub(super) fn abspos_fits_content_on_axis(
+/// Resolve the preferred `taffy::Dimension` on one physical axis for an abspos box with
+/// both insets definite, respecting `justify-self`/`align-self` and replaced/aspect-ratio sizing.
+pub(super) fn abspos_axis_dim(
     style: &ComputedStyle,
     parent_vertical: bool,
     horizontal: bool,
-) -> bool {
+    has_natural: bool,
+    fallback: taffy::Dimension,
+) -> taffy::Dimension {
     let (start, end, size, intrinsic) = if horizontal {
         (
             style.left,
@@ -46,17 +48,45 @@ pub(super) fn abspos_fits_content_on_axis(
         || size != Length::Auto
         || intrinsic != ComputedStyle::INTRINSIC_NONE
     {
-        return false;
+        return fallback;
     }
     let kw = if horizontal == parent_vertical {
         style.align_self.keyword
     } else {
         style.justify_self.keyword
     };
-    !matches!(
+    if matches!(
         kw,
         AlignKeyword::Auto | AlignKeyword::Normal | AlignKeyword::Stretch
-    )
+    ) {
+        return if has_natural && kw == AlignKeyword::Stretch {
+            taffy::Dimension::auto()
+        } else {
+            fallback
+        };
+    }
+    if has_natural {
+        let (os, oe, osz) = if horizontal {
+            (style.top, style.bottom, style.height)
+        } else {
+            (style.left, style.right, style.width)
+        };
+        let okw = if horizontal == parent_vertical {
+            style.justify_self.keyword
+        } else {
+            style.align_self.keyword
+        };
+        return if okw == AlignKeyword::Stretch
+            && os != Length::Auto
+            && oe != Length::Auto
+            && osz == Length::Auto
+        {
+            taffy::Dimension::auto()
+        } else {
+            fallback
+        };
+    }
+    taffy::Dimension::fit_content()
 }
 
 /// Return `true` when `style` uses block-level `align-content` or `justify-self`
@@ -413,11 +443,11 @@ fn apply_abspos_alignment(
         }
         // Align along CB inline axis (`justify-self`).
         align_abspos_axis(
-            pstyle, cs, true, cb_vert, pad_x, pad_y, pad_w, pad_h, rec, boxes,
+            pstyle, cs, styles, true, cb_vert, pad_x, pad_y, pad_w, pad_h, rec, boxes,
         );
         // Align along CB block axis (`align-self`).
         align_abspos_axis(
-            pstyle, cs, false, cb_vert, pad_x, pad_y, pad_w, pad_h, rec, boxes,
+            pstyle, cs, styles, false, cb_vert, pad_x, pad_y, pad_w, pad_h, rec, boxes,
         );
     }
 }
@@ -453,6 +483,7 @@ fn clamp_abspos_overflow(
 fn align_abspos_axis(
     pstyle: &ComputedStyle,
     cs: &ComputedStyle,
+    styles: &StyleMap,
     is_inline_axis: bool,
     cb_vert: bool,
     pad_x: f32,
@@ -506,22 +537,19 @@ fn align_abspos_axis(
     let imcb_end = pad_origin + pad_size - in_end;
     let imcb_size = (imcb_end - imcb_start).max(0.0);
     if kw == AlignKeyword::Stretch && size_len == Length::Auto {
-        let stretched = (imcb_size - m0 - m1).max(0.0);
-        let (dx, dy) = if physical_vert {
-            (0.0, (imcb_start + m0) - fb.y)
-        } else {
-            ((imcb_start + m0) - fb.x, 0.0)
-        };
-        if let Some(slice) = boxes.get_mut(rec.start_idx..rec.end_idx) {
-            translate_boxes(slice, dx, dy);
-            if let Some(b) = slice.first_mut() {
-                if physical_vert {
-                    b.bounds.height = stretched;
-                } else {
-                    b.bounds.width = stretched;
-                }
-            }
-        }
+        super::float_layout::apply_abspos_stretch(
+            cs,
+            styles,
+            rec,
+            fb,
+            is_inline_axis,
+            physical_vert,
+            imcb_start,
+            imcb_size,
+            m0,
+            m1,
+            boxes,
+        );
         return;
     }
     let size = if physical_vert { fb.height } else { fb.width };
@@ -712,20 +740,33 @@ fn apply_block_align_content(
     let def = ComputedStyle::default();
     let (mut min_y, mut max_y) = (f32::INFINITY, f32::NEG_INFINITY);
     for rec in recs.iter().filter(|r| !r.is_out_of_flow) {
-        let Some(fb) = boxes.get(rec.start_idx).map(|b| b.bounds) else {
+        let Some(slice) = boxes.get(rec.start_idx..rec.end_idx) else {
+            continue;
+        };
+        let Some(fb_box) = slice.first() else {
             continue;
         };
         let cs = styles.get(&rec.slot_idx).unwrap_or(&def);
-        let rel_dy = if cs.position == Position::Relative {
-            resolve_length_px(cs.top, content_h)
-                .or_else(|| resolve_length_px(cs.bottom, content_h).map(|v| -v))
-                .unwrap_or(0.0)
-        } else {
-            0.0
-        };
-        let y0 = fb.y - rel_dy;
+        let y0 = fb_box.bounds.y - super::float_layout::rel_offset_y(cs, content_h);
         min_y = min_y.min(y0 - finite_or(cs.margin.top, 0.0).max(0.0));
-        max_y = max_y.max(y0 + fb.height + finite_or(cs.margin.bottom, 0.0).max(0.0));
+        max_y = max_y.max(y0 + fb_box.bounds.height + finite_or(cs.margin.bottom, 0.0).max(0.0));
+        for desc in slice.iter().skip(1) {
+            if let Some(ds) = styles.get(&desc.slot_index)
+                && ds.float != Float::None
+                && let Some(rdy) = super::float_layout::descendant_float_rel_dy(
+                    slice,
+                    desc,
+                    rec.slot_idx,
+                    styles,
+                    content_h,
+                )
+            {
+                let dy0 = desc.bounds.y - rdy;
+                min_y = min_y.min(dy0 - finite_or(ds.margin.top, 0.0).max(0.0));
+                max_y =
+                    max_y.max(dy0 + desc.bounds.height + finite_or(ds.margin.bottom, 0.0).max(0.0));
+            }
+        }
     }
     if !min_y.is_finite() || !max_y.is_finite() {
         return;
@@ -1088,5 +1129,86 @@ mod tests {
         assert!((t1.width - 20.0).abs() < 0.5, "t1.width={}", t1.width);
         assert!((t2.width - 30.0).abs() < 0.5, "t2.width={}", t2.width);
         assert!((t3.width - 20.0).abs() < 0.5, "t3.width={}", t3.width);
+    }
+
+    #[test]
+    fn block_align_content_includes_descendant_float_height() {
+        let html = r#"<!doctype html><html><head><style>
+            html, body { margin: 0; padding: 0; font-size: 10px; }
+            .test { height: 50px; margin: 5px 10px; }
+            .float { float: right; height: 20px; width: 30px; }
+            .in-flow { margin-top: 10px; }
+        </style></head><body>
+            <div class="test" style="align-content: center;">
+                <div id="fc" class="float"></div>
+                <div class="in-flow"></div>
+                <div class="in-flow"><div id="fc2" class="float"></div></div>
+            </div>
+            <div class="test" style="align-content: end;">
+                <div id="fe" class="float"></div>
+                <div class="in-flow"></div>
+                <div class="in-flow"><div id="fe2" class="float"></div></div>
+            </div>
+        </body></html>"#;
+        let dom = parse_html_chunked(html);
+        let styles = compute_styles(&dom);
+        let tree = compute_layout(&dom, &styles, Viewport::default());
+        let fc = tree.get(slot_by_id(&dom, "fc")).expect("fc").bounds;
+        let fc2 = tree.get(slot_by_id(&dom, "fc2")).expect("fc2").bounds;
+        let fe = tree.get(slot_by_id(&dom, "fe")).expect("fe").bounds;
+        let fe2 = tree.get(slot_by_id(&dom, "fe2")).expect("fe2").bounds;
+        assert!((fc.y - 15.0).abs() < 0.5, "fc.y={}", fc.y);
+        assert!((fc2.y - 25.0).abs() < 0.5, "fc2.y={}", fc2.y);
+        assert!(
+            (fe.y - (fc.y + 65.0)).abs() < 0.5,
+            "fe.y={} fc.y={}",
+            fe.y,
+            fc.y
+        );
+        assert!(
+            (fe2.y - (fe.y + 10.0)).abs() < 0.5,
+            "fe2.y={} fe.y={}",
+            fe2.y,
+            fe.y
+        );
+    }
+
+    #[test]
+    fn abspos_stretch_propagates_aspect_ratio_and_preserves_replaced_size() {
+        let html = r#"<!doctype html><html><head><style>
+            body { margin: 0; }
+            .c { display: inline-block; position: relative; width: 60px; height: 60px; border: 4px solid; }
+            .i { position: absolute; inset: 5px 10px 5px 10px; }
+            .ch::before { aspect-ratio: 1/1; min-width: 20px; min-height: 20px; width: 100%; height: 100%; content: ''; display: block; }
+            .ar { aspect-ratio: 1/1; min-width: 20px; min-height: 20px; }
+        </style></head><body>
+            <div class="c"><div id="ch_s" class="i ch" style="justify-self:stretch;align-self:start;"></div></div>
+            <div class="c"><div id="ch_e" class="i ch" style="justify-self:start;align-self:stretch;"></div></div>
+            <div class="c"><div id="ar_s" class="i ar" style="justify-self:stretch;align-self:start;"></div></div>
+            <div class="c"><div id="ar_e" class="i ar" style="justify-self:start;align-self:stretch;"></div></div>
+            <div class="c"><canvas id="cv_0" width="10" height="10" class="i" style="justify-self:start;align-self:start;"></canvas></div>
+            <div class="c"><canvas id="cv_s" width="10" height="10" class="i" style="justify-self:stretch;align-self:start;"></canvas></div>
+            <div class="c"><canvas id="cv_e" width="10" height="10" class="i" style="justify-self:start;align-self:stretch;"></canvas></div>
+        </body></html>"#;
+        let dom = parse_html_chunked(html);
+        let styles = compute_styles(&dom);
+        let tree = compute_layout(&dom, &styles, Viewport::default());
+        for (id, ew, eh) in [
+            ("ch_s", 40.0, 40.0),
+            ("ch_e", 50.0, 50.0),
+            ("ar_s", 40.0, 40.0),
+            ("ar_e", 50.0, 50.0),
+            ("cv_0", 10.0, 10.0),
+            ("cv_s", 40.0, 40.0),
+            ("cv_e", 50.0, 50.0),
+        ] {
+            let b = tree.get(slot_by_id(&dom, id)).expect(id).bounds;
+            assert!(
+                (b.width - ew).abs() < 0.5 && (b.height - eh).abs() < 0.5,
+                "{id}: got {}x{}, expected {ew}x{eh}",
+                b.width,
+                b.height
+            );
+        }
     }
 }
