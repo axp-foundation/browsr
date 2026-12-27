@@ -219,12 +219,14 @@ pub(super) fn is_inline_phrasing_subtree(
             if tag.eq_ignore_ascii_case("br") {
                 return true;
             }
-            let default_style = ComputedStyle::default();
-            let style = styles.get(&slot_idx).unwrap_or(&default_style);
             match classify_inline_element(slot, style, images, base_url) {
-                Some(InlineBoxKind::InlineFlow) => slot.children.iter().all(|&c| {
-                    is_inline_phrasing_subtree(dom, styles, images, base_url, c, depth + 1)
-                }),
+                Some(InlineBoxKind::InlineFlow) => {
+                    !super::super::taffy_extract::has_contained_oof_descendant(
+                        dom, styles, slot, style, depth,
+                    ) && slot.children.iter().all(|&c| {
+                        is_inline_phrasing_subtree(dom, styles, images, base_url, c, depth + 1)
+                    })
+                }
                 Some(InlineBoxKind::InlineBlock) => {
                     inline_block_can_be_atomic(dom, styles, images, base_url, slot, depth + 1)
                 }

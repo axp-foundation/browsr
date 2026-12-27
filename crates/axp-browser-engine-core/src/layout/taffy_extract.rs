@@ -375,23 +375,95 @@ pub(super) fn is_floated_block_stf(style: &ComputedStyle) -> bool {
         && style.intrinsic_size_for(0) == ComputedStyle::INTRINSIC_NONE
 }
 
-/// Recursively collect out-of-flow (`position: absolute | fixed`) slot indices inside `roots`.
+/// Return `true` when `style` establishes a containing block for `position: fixed` descendants.
+pub(super) fn establishes_fixed_cb(style: &ComputedStyle) -> bool {
+    style.has_transform || style.has_filter || style.contain_paint
+}
+
+/// Return `true` when `slot` establishes a containing block for at least one out-of-flow
+/// descendant (`position: absolute` or `position: fixed`).
+pub(super) fn has_contained_oof_descendant(
+    dom: &SlabDom,
+    styles: &StyleMap,
+    slot: &NodeSlot,
+    style: &ComputedStyle,
+    depth: usize,
+) -> bool {
+    let blocks_abs = establishes_containing_block(style);
+    let blocks_fixed = establishes_fixed_cb(style);
+    if !blocks_abs && !blocks_fixed {
+        return false;
+    }
+    let mut stack: Vec<(u32, usize)> = slot
+        .children
+        .iter()
+        .rev()
+        .map(|&c| (c, depth.saturating_add(1)))
+        .collect();
+    while let Some((id, d)) = stack.pop() {
+        if d > super::taffy_bridge::MAX_LAYOUT_DEPTH {
+            return true;
+        }
+        let Some(child) = dom.get(id) else {
+            continue;
+        };
+        if should_skip_slot(child, styles) {
+            continue;
+        }
+        if let Some(cs) = styles.get(&id)
+            && ((cs.position == Position::Absolute && blocks_abs)
+                || (cs.position == Position::Fixed && blocks_fixed))
+        {
+            return true;
+        }
+        if matches!(child.kind, NodeKind::Element { .. }) {
+            stack.extend(
+                child
+                    .children
+                    .iter()
+                    .rev()
+                    .map(|&c| (c, d.saturating_add(1))),
+            );
+        }
+    }
+    false
+}
+
+/// Recursively collect out-of-flow (`position: absolute | fixed`) slot indices inside `roots`
+/// that are not captured by an ancestor containing block within `roots`.
 pub(super) fn collect_oof_slots(dom: &SlabDom, styles: &StyleMap, roots: &[u32]) -> Vec<u32> {
     let mut out = Vec::new();
-    let mut stack: Vec<u32> = roots.iter().rev().copied().collect();
-    while let Some(id) = stack.pop() {
+    let mut stack: Vec<(u32, bool, bool)> =
+        roots.iter().rev().map(|&id| (id, false, false)).collect();
+    while let Some((id, in_abs_cb, in_fixed_cb)) = stack.pop() {
         let Some(slot) = dom.get(id) else {
             continue;
         };
-        if styles
-            .get(&id)
-            .is_some_and(|s| matches!(s.position, Position::Absolute | Position::Fixed))
-        {
-            out.push(id);
+        if should_skip_slot(slot, styles) {
             continue;
         }
-        if matches!(slot.kind, NodeKind::Element { .. }) {
-            stack.extend(slot.children.iter().rev().copied());
+        let s = styles.get(&id);
+        let pos = s.map_or(Position::Static, |st| st.position);
+        if matches!(pos, Position::Absolute | Position::Fixed) {
+            let captured = if pos == Position::Absolute {
+                in_abs_cb
+            } else {
+                in_fixed_cb
+            };
+            if !captured {
+                out.push(id);
+            }
+            continue;
+        }
+        let next_abs = in_abs_cb || s.is_some_and(establishes_containing_block);
+        let next_fixed = in_fixed_cb || s.is_some_and(establishes_fixed_cb);
+        if (!next_abs || !next_fixed) && matches!(slot.kind, NodeKind::Element { .. }) {
+            stack.extend(
+                slot.children
+                    .iter()
+                    .rev()
+                    .map(|&c| (c, next_abs, next_fixed)),
+            );
         }
     }
     out
@@ -827,5 +899,51 @@ mod tests {
         assert!((a.width - 40.0).abs() < 0.01 && (a.height - 40.0).abs() < 0.01);
         assert!((b.width - 6.0).abs() < 0.01 && (b.height - 6.0).abs() < 0.01);
         assert!((c.width - 10.0).abs() < 0.01 && (c.height - 30.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn relpos_inline_containing_block_keeps_abspos_descendant_attached() {
+        let html = r#"<html><head><style>
+            .v { writing-mode: vertical-lr; width: 200px; height: 200px; }
+            .cb { position: relative; }
+            .abs { position: absolute; left: 10px; top: 5px; width: 20px; height: 20px; }
+            .fix { position: fixed; }
+        </style></head><body>
+            <div id="outer" class="v">text <span id="cb" class="cb">in<span id="abs" class="abs"></span></span> more</div>
+            <div id="host">a<span id="rel_fix" class="cb"><span id="fix" class="fix">f</span></span>b</div>
+            <div id="hidden_host" style="display:none"><span id="hidden_abs" class="abs">h</span></div>
+        </body></html>"#;
+        let dom = parse_html_chunked(html);
+        let styles = compute_styles(&dom);
+        let tree = compute_layout(
+            &dom,
+            &styles,
+            Viewport {
+                width: 800.0,
+                height: 600.0,
+                ..Viewport::default()
+            },
+        );
+        let cb_slot = slot_by_id(&dom, "cb");
+        let abs_slot = slot_by_id(&dom, "abs");
+        let rel_fix_slot = slot_by_id(&dom, "rel_fix");
+        let fix_slot = slot_by_id(&dom, "fix");
+        let hidden_host_slot = slot_by_id(&dom, "hidden_host");
+
+        let abs_box = tree
+            .boxes()
+            .iter()
+            .find(|b| b.slot_index == abs_slot)
+            .expect("abs box");
+        assert_eq!(abs_box.offset_parent_slot, Some(cb_slot));
+
+        let oof_from_rel = collect_oof_slots(&dom, &styles, &[cb_slot]);
+        assert!(oof_from_rel.is_empty());
+
+        let oof_from_rel_fix = collect_oof_slots(&dom, &styles, &[rel_fix_slot]);
+        assert_eq!(oof_from_rel_fix, vec![fix_slot]);
+
+        let oof_from_hidden = collect_oof_slots(&dom, &styles, &[hidden_host_slot]);
+        assert!(oof_from_hidden.is_empty());
     }
 }
