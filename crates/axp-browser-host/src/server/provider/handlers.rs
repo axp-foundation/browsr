@@ -69,6 +69,7 @@ pub(crate) async fn handle_observe<A: EngineAdapter + 'static>(
         .min(MAX_SETTLE_MAX_WAIT_MS);
     let tab = state.get_tab(tab_id).await.map_err(map_host_err)?;
     check_semantic_access(state, &tab, BROWSER_OBSERVE)?;
+    let tab = state.commands().wake_tab(tab).await.map_err(map_host_err)?;
 
     let settled_flag = if consistency == ObserveConsistency::Settled {
         Some(
@@ -325,6 +326,7 @@ pub(crate) async fn handle_find<A: EngineAdapter + 'static>(
     let limit = optional_u32(params, "limit")?.unwrap_or(DEFAULT_FIND_LIMIT);
     let tab = state.get_tab(tab_id).await.map_err(map_host_err)?;
     check_semantic_access(state, &tab, BROWSER_FIND)?;
+    let tab = state.commands().wake_tab(tab).await.map_err(map_host_err)?;
 
     let frame_ids = state.tab_subtree_frames(tab.root_frame_id);
     let refs =
@@ -631,6 +633,7 @@ pub(crate) async fn handle_wait<A: EngineAdapter + 'static>(
         .min(MAX_WAIT_TIMEOUT_MS);
     let tab = state.get_tab(tab_id).await.map_err(map_host_err)?;
     check_cap(state, &tab.profile_id, BROWSER_WAIT)?;
+    let tab = state.commands().wake_tab(tab).await.map_err(map_host_err)?;
     let deadline = Instant::now() + Duration::from_millis(timeout_ms);
 
     loop {

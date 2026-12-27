@@ -8422,8 +8422,102 @@ async fn durable_store_hydrates_open_tabs_and_excludes_closed_on_restart()
     assert_eq!(hydrated.mutation_seq, 7);
     assert_eq!(state2.active_tab_id(1), Some(open_tab_id));
     assert!(state2.alloc_tab_id() > open_tab_id);
+    assert_eq!(hydrated.lifecycle_state, TabLifecycleState::Hibernated);
+    assert_eq!(hydrated.root_frame_id, 0, "a saved tab has no page");
 
     let _ = std::fs::remove_dir_all(&tmp_root);
+    Ok(())
+}
+
+/// Start a host on `store` with a new engine, as after a browser restart.
+fn restarted_host(
+    store: &std::sync::Arc<axp_browser_host::BrowserStore>,
+) -> Result<
+    std::sync::Arc<axp_browser_host::BrowserServerState<InProcessTestAdapter>>,
+    axp_browser_host::HostError,
+> {
+    let options = axp_browser_host::BrowserServerOptions {
+        durable_store: Some(std::sync::Arc::clone(store)),
+        ..axp_browser_host::BrowserServerOptions::insecure_for_tests()
+    };
+    axp_browser_host::BrowserServerState::with_options(
+        std::sync::Arc::new(InProcessTestAdapter::new()),
+        options,
+    )
+    .map(std::sync::Arc::new)
+}
+
+#[tokio::test]
+async fn saved_tabs_sleep_after_restart_and_load_on_first_use()
+-> Result<(), Box<dyn std::error::Error>> {
+    use std::sync::Arc;
+
+    use axp_browser_host::{ActorContext, BrowserStore, ExecOptions, LiveTabScheduler};
+
+    let human = ActorContext::Human;
+    let opts = ExecOptions::default();
+    let store = Arc::new(BrowserStore::in_memory()?);
+    let mut ids = Vec::new();
+    {
+        let state = restarted_host(&store)?;
+        let commands = state.commands();
+        for name in ["one", "two", "three", "four"] {
+            let url = format!("https://{name}.test/");
+            let tab = commands.create_tab(&human, 1, None, &url, &opts).await?;
+            ids.push(tab.tab_id);
+        }
+        commands
+            .navigate(&human, ids[1], "https://two.test/later", &opts)
+            .await?;
+        commands.set_tab_pinned(&human, ids[2], true, &opts).await?;
+        commands.activate_tab(&human, 1, ids[1], &opts).await?;
+    }
+
+    let state = restarted_host(&store)?;
+    let commands = state.commands();
+    assert_eq!(state.active_tab_id(1), Some(ids[1]), "last active tab");
+    assert!(state.get_tab(ids[2]).await?.pinned, "the pin is saved");
+    for &id in &ids {
+        assert!(!state.get_tab(id).await?.has_page());
+    }
+
+    // A new tab must not share its page with a saved tab, and sleeping tabs get no ticks.
+    let new_tab = commands
+        .create_tab(&human, 1, None, "https://new.test/", &opts)
+        .await?;
+    let mut scheduler = LiveTabScheduler::new(Arc::clone(&state), Some(1));
+    scheduler.sync_tabs().await;
+    let updates = scheduler.run_due_tabs().await;
+    assert!(updates.iter().all(|update| update.tab_id == new_tab.tab_id));
+
+    // Two uses at once load the page once, at the address visited last.
+    let (first, second) = tokio::join!(
+        commands.activate_tab(&human, 1, ids[1], &opts),
+        commands.query_devtools(ids[1]),
+    );
+    let first = first?;
+    second?;
+    assert_eq!(first.url, "https://two.test/later");
+    assert_ne!(first.frame_id, new_tab.frame_id);
+    let awake = state.get_tab(ids[1]).await?;
+    assert!(awake.has_page());
+    assert_eq!(awake.root_frame_id, first.frame_id);
+    assert_eq!(awake.document_epoch, 1, "the page loads once");
+
+    // A navigation loads the new address directly and keeps the saved one behind it.
+    let nav = commands
+        .navigate(&human, ids[0], "https://one.test/next", &opts)
+        .await?;
+    assert_eq!(nav.document_epoch, 1);
+    assert!(nav.can_go_back);
+    let back = commands.go_back(&human, ids[0], &opts).await?;
+    assert_eq!(back.url, "https://one.test/");
+
+    // Closing the active tab prefers a loaded tab. A sleeping tab closes without a page.
+    let closed = commands.close_tab(&human, ids[1], &opts).await?;
+    assert_eq!(closed.next_active_tab_id, Some(ids[0]));
+    assert!(commands.close_tab(&human, ids[3], &opts).await?.closed);
+    assert_eq!(store.list_tabs()?.len(), 3);
     Ok(())
 }
 

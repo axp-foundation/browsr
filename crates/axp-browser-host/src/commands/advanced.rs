@@ -76,14 +76,11 @@ impl<A: EngineAdapter + 'static> BrowserCommandService<'_, A> {
 
     /// Query a live [`DevToolsSnapshot`] for the root frame of `tab_id`.
     pub async fn query_devtools(&self, tab_id: u64) -> Result<DevToolsSnapshot, HostError> {
-        let snap = self
-            .state
-            .get_snapshot(tab_id)
-            .ok_or(HostError::UnknownTab(tab_id))?;
+        let tab = self.wake_tab(self.state.get_tab(tab_id).await?).await?;
         let snapshot = self
             .state
             .adapter()
-            .query_devtools(snap.root_frame_id)
+            .query_devtools(tab.root_frame_id)
             .await?;
         self.state
             .record_devtools_snapshot(tab_id, snapshot.clone());

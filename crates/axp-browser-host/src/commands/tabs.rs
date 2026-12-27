@@ -317,6 +317,7 @@ impl<'a, A: EngineAdapter + 'static> BrowserCommandService<'a, A> {
                 dry_run: true,
             });
         }
+        let tab = self.wake_tab(tab).await?;
         if let Ok(mut history) = self.state.tab_history.lock() {
             history.set_active_tab(tab_id);
         }

@@ -119,6 +119,12 @@ pub struct StoredTabRecord {
     pub profile_id: String,
     /// Last observed document mutation sequence number.
     pub mutation_seq: u64,
+    /// Whether the tab is pinned.
+    #[serde(default)]
+    pub pinned: bool,
+    /// Whether the tab is muted.
+    #[serde(default)]
+    pub muted: bool,
 }
 
 /// Durable undo entry bound to a single-use `undo_token`.

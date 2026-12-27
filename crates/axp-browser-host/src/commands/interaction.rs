@@ -47,6 +47,7 @@ impl<A: EngineAdapter + 'static> BrowserCommandService<'_, A> {
             }
             ActorContext::System => {}
         }
+        let tab = self.wake_tab(tab).await?;
         if is_real_user_input(&event)
             && let Ok(mut history) = self.state.tab_history.lock()
         {

@@ -290,11 +290,23 @@ async fn close_tab_with_policy<A: EngineAdapter + 'static>(
         .await
         .ok()?;
     if let Some(next) = closed.next_active_tab_id {
-        return state
-            .get_tab(next)
+        // Activation loads the page when the next tab sleeps.
+        return match state
+            .commands()
+            .activate_tab(
+                &ActorContext::Human,
+                DESKTOP_WINDOW_ID,
+                next,
+                &ExecOptions::default(),
+            )
             .await
-            .ok()
-            .map(|t| (t.root_frame_id, t.url));
+        {
+            Ok(tab) => Some((tab.frame_id, tab.url)),
+            Err(err) => {
+                eprintln!("axp-browser desktop: activate_tab({next}) failed: {err}");
+                None
+            }
+        };
     }
     if control_state.settings.last_tab_close_behavior == LastTabCloseBehavior::ShowHomePage {
         return state
