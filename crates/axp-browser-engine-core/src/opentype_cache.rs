@@ -1,5 +1,6 @@
 //! Per-font/script OpenType lookup preparation, coverage filters, and bounded width cache.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, OnceLock, RwLock};
 
@@ -53,7 +54,7 @@ impl FontIdentity {
         if let Some(id) = static_bundled_identity(bytes) {
             return id;
         }
-        Self::from_bytes(bytes)
+        remembered_identity(bytes)
     }
 
     /// Compute a 128-bit content hash over all bytes plus length.
@@ -83,6 +84,61 @@ impl FontIdentity {
             hash_lo: h1,
             hash_hi: h2,
         }
+    }
+}
+
+/// Return [`FontIdentity::from_bytes`] of `bytes`, and hash a font buffer only once.
+///
+/// Shaping asks for each run of text, and web fonts hold more than a megabyte. A buffer is known
+/// by its address and length. Another font can move to a free address, so a sample decides too.
+fn remembered_identity(bytes: &[u8]) -> FontIdentity {
+    const MAX_REMEMBERED: usize = 32;
+    thread_local! {
+        /// Address, sample hash, and identity. The latest use is last.
+        static KNOWN: RefCell<Vec<(usize, FontIdentity, FontIdentity)>> =
+            const { RefCell::new(Vec::new()) };
+    }
+    let address = bytes.as_ptr() as usize;
+    let sample = sample_identity(bytes);
+    KNOWN.with_borrow_mut(|known| {
+        let found = known
+            .iter()
+            .position(|(at, seen, _)| *at == address && *seen == sample);
+        let entry = match found {
+            Some(at) => known.remove(at),
+            None => (address, sample, FontIdentity::from_bytes(bytes)),
+        };
+        if known.len() >= MAX_REMEMBERED {
+            known.remove(0);
+        }
+        known.push(entry);
+        entry.2
+    })
+}
+
+/// Hash the start of the font, which holds a checksum of each table, and parts of the rest.
+fn sample_identity(bytes: &[u8]) -> FontIdentity {
+    const START: usize = 512;
+    const PARTS: usize = 32;
+    const PART: usize = 16;
+    let mut sample = [0u8; START + PARTS * PART];
+    let start = bytes.len().min(START);
+    sample[..start].copy_from_slice(&bytes[..start]);
+    let step = bytes.len().saturating_sub(PART) / PARTS;
+    for (index, part) in sample[START..]
+        .as_chunks_mut::<PART>()
+        .0
+        .iter_mut()
+        .enumerate()
+    {
+        let at = bytes.len().saturating_sub(PART + index * step);
+        if let Some(source) = bytes.get(at..at + PART) {
+            part.copy_from_slice(source);
+        }
+    }
+    FontIdentity {
+        len: bytes.len(),
+        ..FontIdentity::from_bytes(&sample)
     }
 }
 
@@ -692,5 +748,30 @@ pub(crate) fn insert_cached_width(
     let key = WidthCacheKey::new(font_id, axes, font_px, script, dir, text);
     if let Ok(mut guard) = width_cache().write() {
         guard.insert(key, width);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_remembered_identity_follows_the_bytes_at_an_address() {
+        let mut bytes: Vec<u8> = (0..100_000).map(|at| (at % 253) as u8).collect();
+        for change in [0, 11, 400, 99_999] {
+            bytes[change] ^= 0x55;
+            assert_eq!(
+                remembered_identity(&bytes),
+                FontIdentity::from_bytes(&bytes)
+            );
+            assert_eq!(
+                remembered_identity(&bytes),
+                FontIdentity::from_bytes(&bytes)
+            );
+        }
+        for len in [0, 1, 15, 16, 17, 700] {
+            let part = &bytes[..len];
+            assert_eq!(remembered_identity(part), FontIdentity::from_bytes(part));
+        }
     }
 }

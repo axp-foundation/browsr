@@ -322,15 +322,16 @@ fn fill_polys(
         (max_y - min_y).max(1.0),
     );
 
+    let mut edges = Vec::new();
     for py in y0..=y1 {
         let sy = py as f32 + 0.5;
+        edges_crossing(sy, polys, &mut edges);
+        if edges.is_empty() {
+            continue;
+        }
         for px in x0..=x1 {
             let sx = px as f32 + 0.5;
-            let inside = match rule {
-                SvgFillRule::EvenOdd => point_in_polys_evenodd(sx, sy, polys),
-                SvgFillRule::NonZero => point_in_polys_nonzero(sx, sy, polys),
-            };
-            if inside {
+            if is_inside(sx, sy, &edges, rule) {
                 let mut color = sample_paint(paint, sx, sy, bbox);
                 color[3] = (f32::from(color[3]) * opacity).round().clamp(0.0, 255.0) as u8;
                 target.blend_pixel(px, py, color, clip);
@@ -430,46 +431,44 @@ fn sample_paint(paint: &SvgPaint, x: f32, y: f32, bbox: (f32, f32, f32, f32)) ->
     }
 }
 
-fn point_in_polys_evenodd(x: f32, y: f32, polys: &[Vec<(f32, f32)>]) -> bool {
-    let mut inside = false;
-    for poly in polys {
-        let n = poly.len();
-        if n < 3 {
-            continue;
-        }
-        let mut j = n - 1;
-        for i in 0..n {
-            let (xi, yi) = poly[i];
-            let (xj, yj) = poly[j];
-            if ((yi > y) != (yj > y)) && (x < (xj - xi) * (y - yi) / (yj - yi) + xi) {
-                inside = !inside;
-            }
-            j = i;
-        }
+/// Edge of a polygon from its first to its second point.
+type Edge = ((f32, f32), (f32, f32));
+
+/// Collect the edges that cross the horizontal line at `y`. No other edge decides what is inside.
+fn edges_crossing(y: f32, polys: &[Vec<(f32, f32)>], edges: &mut Vec<Edge>) {
+    edges.clear();
+    for poly in polys.iter().filter(|poly| poly.len() >= 3) {
+        let next = poly.iter().cycle().skip(1);
+        edges.extend(
+            poly.iter()
+                .zip(next)
+                .filter(|(from, to)| (from.1 > y) != (to.1 > y))
+                .map(|(from, to)| (*from, *to)),
+        );
     }
-    inside
 }
 
-fn point_in_polys_nonzero(x: f32, y: f32, polys: &[Vec<(f32, f32)>]) -> bool {
-    let mut winding = 0i32;
-    for poly in polys {
-        let n = poly.len();
-        if n < 3 {
-            continue;
+/// Apply `rule` at `(x, y)`, with the `edges` that cross the line at `y`.
+fn is_inside(x: f32, y: f32, edges: &[Edge], rule: SvgFillRule) -> bool {
+    match rule {
+        SvgFillRule::EvenOdd => {
+            let left_of =
+                |&&((xj, yj), (xi, yi)): &&Edge| x < (xj - xi) * (y - yi) / (yj - yi) + xi;
+            edges.iter().filter(left_of).count() % 2 == 1
         }
-        for i in 0..n {
-            let (x1, y1) = poly[i];
-            let (x2, y2) = poly[(i + 1) % n];
-            if y1 <= y {
-                if y2 > y && (x2 - x1) * (y - y1) - (x - x1) * (y2 - y1) > 0.0 {
+        SvgFillRule::NonZero => {
+            let mut winding = 0i32;
+            for &((x1, y1), (x2, y2)) in edges {
+                let side = (x2 - x1) * (y - y1) - (x - x1) * (y2 - y1);
+                if y1 <= y && side > 0.0 {
                     winding += 1;
+                } else if y1 > y && side < 0.0 {
+                    winding -= 1;
                 }
-            } else if y2 <= y && (x2 - x1) * (y - y1) - (x - x1) * (y2 - y1) < 0.0 {
-                winding -= 1;
             }
+            winding != 0
         }
     }
-    winding != 0
 }
 
 fn flatten_path(segments: &[SvgPathSegment], ctm: &SvgTransform) -> Vec<Vec<(f32, f32)>> {
@@ -587,6 +586,73 @@ mod tests {
     use super::*;
     use crate::dom::parse_html_chunked;
     use crate::svg::build_svg_display_list;
+
+    fn point_in_polys_evenodd(x: f32, y: f32, polys: &[Vec<(f32, f32)>]) -> bool {
+        let mut inside = false;
+        for poly in polys {
+            let n = poly.len();
+            if n < 3 {
+                continue;
+            }
+            let mut j = n - 1;
+            for i in 0..n {
+                let (xi, yi) = poly[i];
+                let (xj, yj) = poly[j];
+                if ((yi > y) != (yj > y)) && (x < (xj - xi) * (y - yi) / (yj - yi) + xi) {
+                    inside = !inside;
+                }
+                j = i;
+            }
+        }
+        inside
+    }
+
+    fn point_in_polys_nonzero(x: f32, y: f32, polys: &[Vec<(f32, f32)>]) -> bool {
+        let mut winding = 0i32;
+        for poly in polys {
+            let n = poly.len();
+            if n < 3 {
+                continue;
+            }
+            for i in 0..n {
+                let (x1, y1) = poly[i];
+                let (x2, y2) = poly[(i + 1) % n];
+                if y1 <= y {
+                    if y2 > y && (x2 - x1) * (y - y1) - (x - x1) * (y2 - y1) > 0.0 {
+                        winding += 1;
+                    }
+                } else if y2 <= y && (x2 - x1) * (y - y1) - (x - x1) * (y2 - y1) < 0.0 {
+                    winding -= 1;
+                }
+            }
+        }
+        winding != 0
+    }
+
+    #[test]
+    fn row_edges_give_the_same_inside_as_all_edges() {
+        // A star that crosses itself, a hole with the other direction, and points on row centers.
+        let star = (0..5)
+            .map(|i| {
+                let angle = i as f32 * 4.0 * PI / 5.0;
+                (20.0 + 18.3 * angle.sin(), 20.0 - 18.3 * angle.cos())
+            })
+            .collect();
+        let hole = vec![(12.5, 12.5), (12.5, 28.5), (28.5, 28.5), (28.5, 12.5)];
+        let polys = vec![star, hole, vec![(1.0, 1.0), (30.0, 30.0)], Vec::new()];
+        let mut edges = Vec::new();
+        for row in 0..80 {
+            let y = row as f32 * 0.5;
+            edges_crossing(y, &polys, &mut edges);
+            for column in 0..80 {
+                let x = column as f32 * 0.5;
+                let even_odd = is_inside(x, y, &edges, SvgFillRule::EvenOdd);
+                assert_eq!(even_odd, point_in_polys_evenodd(x, y, &polys), "{x},{y}");
+                let non_zero = is_inside(x, y, &edges, SvgFillRule::NonZero);
+                assert_eq!(non_zero, point_in_polys_nonzero(x, y, &polys), "{x},{y}");
+            }
+        }
+    }
 
     #[test]
     fn cpu_rasterizer_paints_filled_rect_and_circle() {
