@@ -7,8 +7,8 @@ use ecmar::{EcmaResult, Handle, HostData, JsValue, PropertyAttributes, Vm};
 
 use crate::js::ecmar_rt::{
     alloc_array, arg, arg_bool, arg_str, define_readonly_prop, define_stateless_accessor,
-    define_stateless_method, get_prop, get_this_data, get_vm_data, install_host_data_object,
-    js_bool, js_null, js_num, js_str, js_undef, pin_internal_gc_root, set_prop, set_vm_data,
+    define_stateless_method, get_prop, get_this_data, install_host_data_object, js_bool, js_null,
+    js_num, js_str, js_undef, set_prop,
 };
 
 pub(crate) const EVENT_PHASE_NONE: u8 = 0;
@@ -214,8 +214,8 @@ pub(crate) fn install_event_constructors(vm: &mut Vm, window: Handle) -> EcmaRes
         vm.set_global(name, ctor_val);
     }
     let holder = install_host_data_object(vm, None, EventProtos { protos })?;
-    pin_internal_gc_root(vm, holder);
-    set_vm_data(vm, EventProtosRoot(holder));
+    crate::js::internal_roots::pin_realm_gc_root(vm, holder);
+    crate::js::internal_roots::set_realm_state(vm, EventProtosRoot(holder));
     Ok(())
 }
 
@@ -233,7 +233,7 @@ pub(crate) fn version_change_event_proto(vm: &Vm) -> Option<Handle> {
 }
 
 fn lookup_cached_proto(vm: &Vm, idx: usize) -> Option<Handle> {
-    let root = get_vm_data::<EventProtosRoot>(vm)?;
+    let root = crate::js::internal_roots::get_realm_state::<EventProtosRoot>(vm)?;
     vm.host_data::<EventProtos>(root.0)?
         .protos
         .get(idx)
@@ -241,7 +241,8 @@ fn lookup_cached_proto(vm: &Vm, idx: usize) -> Option<Handle> {
         .flatten()
 }
 
-fn lookup_event_proto(vm: &mut Vm, ctor_name: &str) -> Option<Handle> {
+/// Return the prototype of event interface `ctor_name` in the current realm.
+pub(crate) fn event_proto_by_name(vm: &mut Vm, ctor_name: &str) -> Option<Handle> {
     if let Some(idx) = EVENT_CTORS.iter().position(|&n| n == ctor_name)
         && let Some(h) = lookup_cached_proto(vm, idx)
     {
@@ -273,7 +274,7 @@ fn construct_event(
     };
     let proto = proto_opt
         .or_else(|| lookup_cached_proto(vm, ctor_idx))
-        .or_else(|| lookup_event_proto(vm, ctor_name))
+        .or_else(|| event_proto_by_name(vm, ctor_name))
         .or_else(|| vm.object_proto());
     let ev = build_event_object_with_proto(
         vm,
@@ -343,7 +344,7 @@ pub(crate) fn document_create_event(
         _ => None,
     };
     let ev = if let Some(name) = proto_name {
-        let proto = lookup_event_proto(vm, name).or_else(|| vm.object_proto());
+        let proto = event_proto_by_name(vm, name).or_else(|| vm.object_proto());
         build_event_object_with_proto(vm, proto, &kind, false, false, None, js_null())?
     } else {
         build_event_object(vm, &kind, false, false, None, js_null())?
@@ -529,7 +530,7 @@ pub(crate) fn build_event_object(
     target_obj: JsValue,
 ) -> EcmaResult<Handle> {
     let proto = lookup_cached_proto(vm, 0)
-        .or_else(|| lookup_event_proto(vm, "Event"))
+        .or_else(|| event_proto_by_name(vm, "Event"))
         .or_else(|| vm.object_proto());
     build_event_object_with_proto(vm, proto, event_type, bubbles, cancelable, key, target_obj)
 }
@@ -664,7 +665,7 @@ pub(crate) fn build_dispatched_event_object(
     let custom_proto = source_obj
         .and_then(|s| vm.heap.obj(s))
         .and_then(|o| o.proto())
-        .filter(|&p| Some(p) != vm.object_proto());
+        .filter(|&p| !crate::js::internal_roots::is_object_prototype(vm, p));
     let event_obj = if let Some(p) = custom_proto {
         build_event_object_with_proto(
             vm,

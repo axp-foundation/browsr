@@ -10,8 +10,7 @@ use ecmar::{EcmaResult, Handle, HeapKind, JsValue, PropertyKind, Vm};
 use crate::dom::{NO_NODE, NodeKind, SlabDom};
 use crate::js::ecmar_rt::{
     alloc_array, alloc_object, arg, define_stateless_method, find_property_in_chain, get_vm_data,
-    get_vm_data_mut, js_bool, js_str, js_undef, pin_internal_gc_root, set_prop, set_vm_data,
-    type_error,
+    get_vm_data_mut, js_bool, js_str, js_undef, set_prop, set_vm_data, type_error,
 };
 use crate::js::element::{ElementHandle, make_element_object, read_element_handle};
 use crate::js::element_match::collect_select_options;
@@ -761,7 +760,9 @@ fn select_proxy_get_own_prop_desc(
 }
 
 fn ensure_select_proxy_handler(vm: &mut Vm) -> EcmaResult<Handle> {
-    if let Some(root) = get_vm_data::<SelectProxyHandlerRoot>(vm).copied() {
+    if let Some(root) =
+        crate::js::internal_roots::get_realm_state::<SelectProxyHandlerRoot>(vm).copied()
+    {
         return Ok(root.0);
     }
     let handler = alloc_object(vm)?;
@@ -775,8 +776,8 @@ fn ensure_select_proxy_handler(vm: &mut Vm) -> EcmaResult<Handle> {
         "getOwnPropertyDescriptor",
         select_proxy_get_own_prop_desc,
     )?;
-    pin_internal_gc_root(vm, handler);
-    set_vm_data(vm, SelectProxyHandlerRoot(handler));
+    crate::js::internal_roots::pin_realm_gc_root(vm, handler);
+    crate::js::internal_roots::set_realm_state(vm, SelectProxyHandlerRoot(handler));
     Ok(handler)
 }
 

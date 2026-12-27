@@ -47,7 +47,6 @@ struct PortMsgEntry {
 #[derive(Default)]
 struct MessagePortQueue {
     entries: Vec<PortMsgEntry>,
-    helpers_root: Option<Handle>,
     by_id: HashMap<u64, Handle>,
 }
 
@@ -67,9 +66,6 @@ impl HostData for MessagePortQueue {
             for &p in &entry.ports {
                 visitor(JsValue::from_handle(p));
             }
-        }
-        if let Some(h) = self.helpers_root {
-            visitor(JsValue::from_handle(h));
         }
         for &h in self.by_id.values() {
             visitor(JsValue::from_handle(h));
@@ -114,19 +110,6 @@ fn unregister_port_by_id(vm: &mut Vm, port_id: u64) {
     {
         q.by_id.remove(&port_id);
     }
-}
-
-/// Root the internal structured-clone helpers handle inside the VM's port queue
-/// without exposing any global binding on `globalThis`.
-pub(super) fn root_clone_helpers(vm: &mut Vm, helpers: Handle) -> bool {
-    let Some(root) = get_vm_data::<MessagePortQueueRoot>(vm).copied() else {
-        return false;
-    };
-    let Some(q) = vm.host_data_mut::<MessagePortQueue>(root.0) else {
-        return false;
-    };
-    q.helpers_root = Some(helpers);
-    true
 }
 
 #[derive(Clone, Copy)]
@@ -514,8 +497,8 @@ pub(crate) fn install_message_channel(vm: &mut Vm, window: Handle) -> EcmaResult
         "MessagePort",
         Box::new(|_vm, _this, _args| Err(type_error("Illegal constructor"))),
     )?;
-    pin_internal_gc_root(vm, port_proto);
-    set_vm_data(vm, MessagePortProto(port_proto));
+    crate::js::internal_roots::pin_realm_gc_root(vm, port_proto);
+    crate::js::internal_roots::set_realm_state(vm, MessagePortProto(port_proto));
     let _ = register_ctor(vm, window, "MessageChannel", Box::new(message_channel_ctor))?;
     // Pre-capture pristine builtins before any page script executes.
     let _ = super::structured_clone::ensure_helpers(vm)?;
@@ -523,7 +506,7 @@ pub(crate) fn install_message_channel(vm: &mut Vm, window: Handle) -> EcmaResult
 }
 
 fn build_message_port(vm: &mut Vm, port_id: u64, peer_id: u64) -> EcmaResult<Handle> {
-    let proto = get_vm_data::<MessagePortProto>(vm)
+    let proto = crate::js::internal_roots::get_realm_state::<MessagePortProto>(vm)
         .map(|p| p.0)
         .or_else(|| vm.object_proto());
     let data = MessagePortData {

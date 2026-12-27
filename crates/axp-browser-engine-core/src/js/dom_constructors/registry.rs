@@ -14,7 +14,7 @@ use crate::js::ecmar_rt::{
     define_stateless_method, dom_exception, get_prop, get_vm_data, get_vm_data_mut,
     install_host_data_object, js_num, js_str, js_undef, make_pending_promise,
     make_rejected_promise, make_resolved_promise, pin_internal_gc_root, range_error, set_prop,
-    set_vm_data, type_error,
+    type_error,
 };
 use crate::js::element::{ElementHandle, make_element_object, require_live_handle};
 use crate::js::iframe::with_doc_dom;
@@ -600,7 +600,7 @@ fn ensure_ce_gc_root(vm: &mut Vm) -> EcmaResult<Handle> {
 
 /// Install `window.customElements`, `CustomElementRegistry`, and `CSSStyleSheet` backed by a per-`Vm` registry.
 pub(crate) fn install_custom_elements_api(vm: &mut Vm, window: Handle) -> EcmaResult<()> {
-    set_vm_data(vm, CustomElementRegistry::default());
+    crate::js::ecmar_rt::init_vm_data(vm, CustomElementRegistry::default());
     let (ce_ctor, ce_proto) =
         vm.create_constructor(Box::new(crate::js::dom_constructors::illegal_dom_ctor))?;
     crate::js::ecmar_rt::define_ctor_meta(vm, ce_ctor, "CustomElementRegistry", 0)?;

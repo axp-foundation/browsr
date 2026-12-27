@@ -63,7 +63,7 @@ impl HostData for StyleShared {
 }
 
 fn ensure_style_shared(vm: &mut Vm) -> EcmaResult<StyleShared> {
-    if let Some(root) = get_vm_data::<StyleSharedRoot>(vm).copied()
+    if let Some(root) = crate::js::internal_roots::get_realm_state::<StyleSharedRoot>(vm).copied()
         && let Some(shared) = vm.host_data::<StyleShared>(root.0).copied()
     {
         return Ok(shared);
@@ -92,8 +92,8 @@ fn ensure_style_shared(vm: &mut Vm) -> EcmaResult<StyleShared> {
 
     let shared = StyleShared { proto, handler };
     let holder = install_host_data_object(vm, None, shared)?;
-    pin_internal_gc_root(vm, holder);
-    set_vm_data(vm, StyleSharedRoot(holder));
+    crate::js::internal_roots::pin_realm_gc_root(vm, holder);
+    crate::js::internal_roots::set_realm_state(vm, StyleSharedRoot(holder));
     Ok(shared)
 }
 

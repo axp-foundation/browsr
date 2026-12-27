@@ -92,8 +92,8 @@ pub(crate) fn install_cssom_and_geometry_apis(
         build_css_stylesheet(vm, Vec::new(), None).map(JsValue::from_handle)
     }))?;
     crate::js::ecmar_rt::define_to_string_tag(vm, proto, "CSSStyleSheet")?;
-    pin_internal_gc_root(vm, proto);
-    set_vm_data(vm, CssStyleSheetProto(proto));
+    crate::js::internal_roots::pin_realm_gc_root(vm, proto);
+    crate::js::internal_roots::set_realm_state(vm, CssStyleSheetProto(proto));
     let val = JsValue::from_handle(ctor);
     set_prop(vm, window, "CSSStyleSheet", val)?;
     vm.set_global("CSSStyleSheet", val);
@@ -170,7 +170,7 @@ pub(super) fn build_css_stylesheet(
     rules: Vec<String>,
     owner: Option<ElementHandle>,
 ) -> EcmaResult<Handle> {
-    let proto = get_vm_data::<CssStyleSheetProto>(vm)
+    let proto = crate::js::internal_roots::get_realm_state::<CssStyleSheetProto>(vm)
         .map(|p| p.0)
         .or_else(|| vm.object_proto());
     let obj = install_host_data_object(

@@ -283,7 +283,7 @@ fn shadow_get_owner_document(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> E
     {
         return Ok(JsValue::from_handle(doc_h));
     }
-    Ok(vm.get_global("document").unwrap_or_else(js_null))
+    Ok(crate::js::child_realm::main_document(vm))
 }
 
 fn shadow_contains(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {

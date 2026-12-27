@@ -11,9 +11,7 @@ use crate::error::CoreEngineError;
 pub use crate::js::backend::{JsLimits, JsRunOutcome, StoragePair};
 use crate::js::backend::{WatchdogTimer, configure_realm_limits};
 use crate::js::data_url::decode_data_url_script;
-use crate::js::dom_bridge::{
-    DomBridgeState, FetchCacheMap, dispatch_lifecycle_event, install_dom_globals,
-};
+use crate::js::dom_bridge::{DomBridgeState, FetchCacheMap, install_dom_globals};
 use crate::js::ecmar_rt::make_vm_config;
 use crate::js::modules::{
     ImportMapModuleLoader, ModuleFetchResponse, ModuleFetcher, ScriptItem,
@@ -333,7 +331,7 @@ fn run_script_items_with_partial(
                 )?;
                 if dispatch_dom_content_loaded {
                     watchdog.check()?;
-                    dispatch_lifecycle_event(vm, "DOMContentLoaded")
+                    crate::js::dom_constructors::dispatch_dom_content_loaded(vm, None)
                         .map_err(|js_err| CoreEngineError::Script(js_err.to_string()))?;
                     drain_all_microtasks_watched(&shared, vm, Some(&watchdog))?;
                     watchdog.check()?;
@@ -398,6 +396,7 @@ fn extract_script_outcome(
     };
     match shared.try_borrow_mut() {
         Ok(mut guard) => {
+            crate::js::iframe::swap_active_doc(&mut guard, None);
             *dom = std::mem::take(&mut guard.dom);
             if let Some((local, session)) = storage {
                 let (l, s) = guard.sync_top_storage_out();

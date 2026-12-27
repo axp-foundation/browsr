@@ -9,7 +9,7 @@ use crate::js::ecmar_rt::{
     js_undef, throw_dom_exception, type_error,
 };
 use crate::js::gc_roots::{push_gc_root, restore_gc_roots, save_gc_roots};
-use crate::js::iframe_lifecycle::with_child_frame_globals;
+use crate::js::iframe_lifecycle::with_doc_context;
 
 use super::objects::{make_pose_obj, make_viewer_pose_obj};
 use super::types::{
@@ -115,11 +115,16 @@ pub(crate) fn pending_xr_raf_count(vm: &Vm) -> u32 {
         .unwrap_or(0)
 }
 
+/// Script functions of a realm that run one `XRSession` frame callback.
+#[derive(Clone, Copy)]
+struct RafTrampoline {
+    run: JsValue,
+    deactivate: JsValue,
+}
+
 fn ensure_raf_trampoline(vm: &mut Vm) -> (Option<JsValue>, Option<JsValue>) {
-    if let Some(state) = xr_runtime(vm)
-        && let (Some(t), Some(d)) = (state.raf_trampoline, state.raf_deactivate_fn)
-    {
-        return (Some(t), Some(d));
+    if let Some(fns) = crate::js::internal_roots::get_realm_state::<RafTrampoline>(vm) {
+        return (Some(fns.run), Some(fns.deactivate));
     }
     let trampoline = (|| -> EcmaResult<JsValue> {
         let fn_ctor = vm
@@ -143,9 +148,11 @@ fn ensure_raf_trampoline(vm: &mut Vm) -> (Option<JsValue>, Option<JsValue>) {
             Ok(js_undef())
         }))
         .ok();
-    if let Some(state) = xr_runtime_mut(vm) {
-        state.raf_trampoline = trampoline;
-        state.raf_deactivate_fn = deactivate_fn;
+    if let (Some(run), Some(deactivate)) = (trampoline, deactivate_fn) {
+        for h in [run, deactivate].into_iter().filter_map(|v| v.as_handle()) {
+            crate::js::internal_roots::pin_realm_gc_root(vm, h);
+        }
+        crate::js::internal_roots::set_realm_state(vm, RafTrampoline { run, deactivate });
     }
     (trampoline, deactivate_fn)
 }
@@ -160,8 +167,8 @@ pub(crate) fn drain_xr_raf_wave(
         Some(state) if !state.raf_queue.is_empty() => std::mem::take(&mut state.raf_queue),
         _ => return Ok(()),
     };
-    let frame_proto = xr_runtime(vm)
-        .and_then(|s| s.protos.frame_proto)
+    let frame_proto = crate::js::internal_roots::get_realm_state::<super::types::XrPrototypes>(vm)
+        .and_then(|p| p.frame_proto)
         .or_else(|| vm.object_proto());
     let (trampoline, deactivate_fn) = ensure_raf_trampoline(vm);
     let mark = save_gc_roots(vm);
@@ -204,7 +211,7 @@ pub(crate) fn drain_xr_raf_wave(
             .map_err(|e| CoreEngineError::Script(e.to_string()))?;
             let frame_val = JsValue::from_handle(frame_obj);
             push_gc_root(vm, frame_val);
-            let call_res = with_child_frame_globals(vm, entry.doc_id, |vm| {
+            let call_res = with_doc_context(vm, entry.doc_id, |vm| {
                 if let (Some(t), Some(d)) = (trampoline, deactivate_fn) {
                     vm.call_value(
                         t,

@@ -13,8 +13,8 @@ use wasmtime::{
 };
 
 use crate::js::ecmar_rt::{
-    alloc_object, alloc_object_with_proto, arg, dom_exception, get_vm_data, js_null, js_num,
-    js_str, js_undef, pin_internal_gc_root, set_prop, type_error,
+    alloc_object, alloc_object_with_proto, arg, dom_exception, js_null, js_num, js_str, js_undef,
+    set_prop, type_error,
 };
 
 use super::install::{
@@ -192,7 +192,8 @@ pub(super) fn instantiate_module(
             slot.clone_from(&memories);
         }
     }
-    let proto = get_vm_data::<WasmRuntimeData>(vm).map(|r| r.instance_proto);
+    let proto =
+        crate::js::internal_roots::get_realm_state::<WasmRuntimeData>(vm).map(|r| r.instance_proto);
     let inst_obj = alloc_object_with_proto(vm, proto)?;
     vm.define_property(
         inst_obj,
@@ -205,7 +206,7 @@ pub(super) fn instantiate_module(
 
 pub(super) fn read_wasm_func_from_value(vm: &Vm, val: JsValue) -> Option<Func> {
     let h = val.as_handle()?;
-    let rt = get_vm_data::<WasmRuntimeData>(vm)?;
+    let rt = crate::js::internal_roots::get_realm_state::<WasmRuntimeData>(vm)?;
     rt.exported_funcs
         .try_borrow()
         .ok()
@@ -357,7 +358,7 @@ pub(super) fn build_wasm_func_object(
     };
     let holder = vm.heap.alloc_object(None)?;
     vm.set_host_data(holder, Box::new(data.clone()))?;
-    let rt = get_vm_data::<WasmRuntimeData>(vm)
+    let rt = crate::js::internal_roots::get_realm_state::<WasmRuntimeData>(vm)
         .ok_or_else(|| type_error("WebAssembly not initialized"))?
         .clone();
     let fn_val = vm.call_value(
@@ -374,7 +375,7 @@ pub(super) fn build_wasm_func_object(
     let meta_attrs = PropertyAttributes::new(false, false, true);
     vm.define_property(fn_h, "name", name_val, meta_attrs)?;
     vm.define_property(fn_h, "length", js_num(param_count as f64), meta_attrs)?;
-    pin_internal_gc_root(vm, fn_h);
+    crate::js::internal_roots::pin_realm_gc_root(vm, fn_h);
     if let Ok(mut map) = rt.exported_funcs.try_borrow_mut() {
         map.insert(fn_h, data.clone());
     }
@@ -629,7 +630,7 @@ fn invoke_reentrant(
     callbacks: &[JsValue],
     memories: &[Handle],
 ) -> EcmaResult<()> {
-    let rt = get_vm_data::<WasmRuntimeData>(vm)
+    let rt = crate::js::internal_roots::get_realm_state::<WasmRuntimeData>(vm)
         .ok_or_else(|| type_error("WebAssembly not initialized"))?
         .clone();
     if !send_host_msg(
@@ -658,7 +659,7 @@ fn invoke_with_callbacks(
     memories: &[Handle],
 ) -> EcmaResult<()> {
     let engine = ensure_wasm_ready(vm)?;
-    let rt = get_vm_data::<WasmRuntimeData>(vm)
+    let rt = crate::js::internal_roots::get_realm_state::<WasmRuntimeData>(vm)
         .ok_or_else(|| type_error("WebAssembly not initialized"))?
         .clone();
     let mut store = rt

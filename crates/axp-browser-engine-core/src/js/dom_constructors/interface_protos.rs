@@ -2,8 +2,6 @@
 
 use ecmar::{Handle, Vm};
 
-use crate::js::ecmar_rt::{get_vm_data, pin_internal_gc_root, set_vm_data};
-
 /// Cached interface prototypes used when wrapping specific DOM node kinds.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct DomInterfaceProtos {
@@ -59,13 +57,13 @@ pub(super) fn store_interface_protos(vm: &mut Vm, protos: DomInterfaceProtos) {
     .into_iter()
     .flatten()
     {
-        pin_internal_gc_root(vm, h);
+        crate::js::internal_roots::pin_realm_gc_root(vm, h);
     }
-    set_vm_data(vm, protos);
+    crate::js::internal_roots::set_realm_state(vm, protos);
     crate::js::dom_html_insert::attach_doc_fragment_html_methods(vm);
 }
 
 /// Retrieve cached interface prototypes, if installed.
 pub(crate) fn dom_interface_protos(vm: &Vm) -> Option<DomInterfaceProtos> {
-    get_vm_data::<DomInterfaceProtos>(vm).copied()
+    crate::js::internal_roots::get_realm_state::<DomInterfaceProtos>(vm).copied()
 }

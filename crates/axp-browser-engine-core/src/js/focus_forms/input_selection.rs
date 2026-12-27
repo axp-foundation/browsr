@@ -8,7 +8,6 @@ use ecmar::{EcmaResult, Handle, JsValue, Vm};
 use crate::dom::SlabDom;
 use crate::js::ecmar_rt::{
     arg, define_accessor, define_method, get_vm_data, get_vm_data_mut, js_num, js_undef,
-    set_vm_data,
 };
 use crate::js::element::{ElementHandle, require_live_handle};
 use crate::js::iframe::with_doc_dom;
@@ -30,7 +29,7 @@ pub(super) fn evict_doc_input_selection(vm: &mut Vm, doc_id: u32) {
 pub(super) fn install_input_selection_apis(vm: &mut Vm, _el_proto: Handle) -> EcmaResult<()> {
     use crate::js::dom_constructors::html_proto_for_ctor;
 
-    set_vm_data(vm, InputSelectionState::default());
+    crate::js::ecmar_rt::init_vm_data(vm, InputSelectionState::default());
     for ctor in ["HTMLInputElement", "HTMLTextAreaElement"] {
         if let Some(proto) = html_proto_for_ctor(vm, ctor) {
             define_accessor(

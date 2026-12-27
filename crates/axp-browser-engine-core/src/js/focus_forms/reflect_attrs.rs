@@ -14,7 +14,7 @@ use crate::js::class_list::element_get_token_list;
 use crate::js::dom_bridge::{DomBridgeState, check_string_limit, with_bridge};
 use crate::js::ecmar_rt::{
     arg, arg_bool, define_accessor, define_stateless_accessor, get_vm_data_mut, js_bool, js_null,
-    js_num, js_str, js_undef, set_vm_data, throw_dom_exception, to_dom_string,
+    js_num, js_str, js_undef, throw_dom_exception, to_dom_string,
 };
 use crate::js::element::{ElementHandle, require_live_handle};
 use crate::js::iframe::with_doc_dom;
@@ -88,7 +88,7 @@ pub(crate) fn resolve_url_attr(
 pub(crate) fn install_reflected_attrs(vm: &mut Vm, el_proto: Handle) -> EcmaResult<()> {
     use crate::js::dom_constructors::html_proto_for_ctor;
 
-    set_vm_data(vm, ReflectState::default());
+    crate::js::ecmar_rt::init_vm_data(vm, ReflectState::default());
     install_all_table_accessors(vm, el_proto, &["data", "rows"])?;
     if let Some(proto) = html_proto_for_ctor(vm, "HTMLObjectElement") {
         define_stateless_accessor(

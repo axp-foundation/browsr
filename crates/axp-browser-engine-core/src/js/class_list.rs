@@ -132,7 +132,7 @@ fn define_stateless_symbol_iterator(
 use super::class_list_proxy::alloc_dom_token_list_proxy;
 
 pub(crate) fn ensure_dom_token_list_proto(vm: &mut Vm) -> EcmaResult<Handle> {
-    if let Some(proto) = get_vm_data::<DomTokenListProto>(vm) {
+    if let Some(proto) = crate::js::internal_roots::get_realm_state::<DomTokenListProto>(vm) {
         return Ok(proto.0);
     }
     let proto = match vm
@@ -143,8 +143,8 @@ pub(crate) fn ensure_dom_token_list_proto(vm: &mut Vm) -> EcmaResult<Handle> {
         Some(h) => h,
         None => alloc_object_with_proto(vm, vm.object_proto())?,
     };
-    pin_internal_gc_root(vm, proto);
-    set_vm_data(vm, DomTokenListProto(proto));
+    crate::js::internal_roots::pin_realm_gc_root(vm, proto);
+    crate::js::internal_roots::set_realm_state(vm, DomTokenListProto(proto));
     let methods: &[(&str, StatelessMethodFn)] = &[
         ("add", class_list_add),
         ("remove", class_list_remove),

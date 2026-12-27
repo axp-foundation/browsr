@@ -57,7 +57,7 @@ struct WindowClosedState {
 }
 
 fn install_window_lifecycle_apis(vm: &mut Vm, window: Handle) -> EcmaResult<()> {
-    set_vm_data(vm, WindowClosedState { closed: false });
+    crate::js::ecmar_rt::init_vm_data(vm, WindowClosedState { closed: false });
     define_readonly_prop(vm, window, "opener", js_null())?;
     define_accessor(
         vm,

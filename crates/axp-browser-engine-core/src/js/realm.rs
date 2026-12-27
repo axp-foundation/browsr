@@ -15,7 +15,7 @@ use crate::error::CoreEngineError;
 use crate::js::backend::{
     FarblingSeed, JsLimits, JsRunOutcome, RafMode, StoragePair, WatchdogTimer,
 };
-use crate::js::dom_bridge::{DomBridgeState, FetchCacheMap, dispatch_lifecycle_event};
+use crate::js::dom_bridge::{DomBridgeState, FetchCacheMap, dispatch_dom_content_loaded};
 use crate::js::element::ElementHandle;
 use crate::js::events::dispatch_event_with_key;
 use crate::js::iframe::ChildFrameDoc;
@@ -250,7 +250,7 @@ impl FrameJsRealm {
             )
             .and_then(|()| {
                 watchdog.check()?;
-                dispatch_lifecycle_event(vm, "DOMContentLoaded")
+                dispatch_dom_content_loaded(vm, None)
                     .map_err(|js_err| CoreEngineError::Script(js_err.to_string()))?;
                 drain_all_microtasks_watched(shared, vm, Some(&watchdog))?;
                 watchdog.check()?;

@@ -11,9 +11,8 @@ use crate::js::backend::JsFetchResponse;
 use crate::js::dom_bridge::{check_string_limit, with_bridge};
 use crate::js::ecmar_rt::{
     alloc_object, arg, arg_bool, arg_f64, arg_str, define_readonly_prop, define_stateless_accessor,
-    define_stateless_method, get_prop, get_this_data, get_vm_data, install_host_data_object,
-    js_bool, js_null, js_num, js_str, js_undef, pin_internal_gc_root, set_prop, set_vm_data,
-    throw_dom_exception, type_error,
+    define_stateless_method, get_prop, get_this_data, install_host_data_object, js_bool, js_null,
+    js_num, js_str, js_undef, set_prop, throw_dom_exception, type_error,
 };
 use crate::js::fetch_api::{decode_data_url, parse_fetch_method, validate_fetch_header_name};
 use crate::js::gc_roots::{push_gc_root, restore_gc_roots, save_gc_roots};
@@ -110,8 +109,8 @@ pub(crate) fn install_xml_http_request(vm: &mut Vm, window_obj: Handle) -> EcmaR
     if let Some(mut obj) = vm.heap.obj_mut(proto) {
         obj.set_proto(Some(xhr_et_proto));
     }
-    pin_internal_gc_root(vm, proto);
-    set_vm_data(vm, XhrProto(proto));
+    crate::js::internal_roots::pin_realm_gc_root(vm, proto);
+    crate::js::internal_roots::set_realm_state(vm, XhrProto(proto));
     define_stateless_accessor(vm, proto, "responseText", Some(xhr_get_response_text), None)?;
     define_stateless_accessor(vm, proto, "upload", Some(xhr_get_upload), None)?;
     define_stateless_accessor(
@@ -167,7 +166,7 @@ pub(crate) fn install_xml_http_request(vm: &mut Vm, window_obj: Handle) -> EcmaR
 }
 
 fn xhr_ctor(vm: &mut Vm, _this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
-    let proto = get_vm_data::<XhrProto>(vm)
+    let proto = crate::js::internal_roots::get_realm_state::<XhrProto>(vm)
         .map(|p| p.0)
         .or_else(|| vm.object_proto());
     let doc_id = active_doc_id(vm);

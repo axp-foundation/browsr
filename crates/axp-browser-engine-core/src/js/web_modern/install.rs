@@ -3,7 +3,7 @@ use ecmar::{EcmaResult, Handle, HeapKind, JsValue, Vm};
 use crate::js::blob::BlobData;
 use crate::js::ecmar_rt::{
     define_accessor, define_method, get_vm_data, get_vm_data_mut, js_bool, js_undef,
-    make_resolved_promise, set_prop, set_vm_data,
+    make_resolved_promise, set_prop,
 };
 use crate::js::fetch_response::ResponseBlobData;
 use crate::storage_engine::{DEFAULT_OPFS_QUOTA_BYTES, OpfsRoot};
@@ -24,9 +24,9 @@ use super::url_pattern::url_pattern_ctor;
 
 /// Register modern Web APIs on `window`, `doc`, `navigator`, and global scope.
 pub(crate) fn install_modern_web_apis(vm: &mut Vm, window: Handle, doc: Handle) -> EcmaResult<()> {
-    set_vm_data(vm, CookieStoreState::default());
+    crate::js::ecmar_rt::init_vm_data(vm, CookieStoreState::default());
     install_broadcast_registry(vm)?;
-    set_vm_data(
+    crate::js::ecmar_rt::init_vm_data(
         vm,
         OpfsStateHolder(OpfsRoot::new_in_memory(DEFAULT_OPFS_QUOTA_BYTES)),
     );

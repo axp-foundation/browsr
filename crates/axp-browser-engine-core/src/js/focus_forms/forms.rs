@@ -9,7 +9,7 @@ use crate::dom::NodeKind;
 use crate::js::ecmar_rt::{
     alloc_array, alloc_object, arg_f64, arg_str, define_accessor, define_method,
     define_readonly_prop, dom_exception, get_vm_data, get_vm_data_mut, js_bool, js_num, js_str,
-    js_undef, make_resolved_promise, set_vm_data,
+    js_undef, make_resolved_promise,
 };
 use crate::js::element::{ElementHandle, make_element_object, require_live_handle};
 use crate::js::events::dispatch_event_with_options;
@@ -84,7 +84,7 @@ pub(crate) fn form_control_state_counts(vm: &Vm) -> (usize, usize) {
 
 /// Install template, form validation, image, and table APIs on their owning interface prototypes.
 pub(crate) fn install_forms_media_table_apis(vm: &mut Vm, _el_proto: Handle) -> EcmaResult<()> {
-    set_vm_data(vm, FormControlState::default());
+    crate::js::ecmar_rt::init_vm_data(vm, FormControlState::default());
     install_template_and_form_validation_apis(vm)?;
     install_image_and_table_apis(vm)?;
     Ok(())

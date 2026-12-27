@@ -248,6 +248,7 @@ pub(crate) fn set_viewport_media(
             .set_viewport_size(fid, (w.round() as u32, h.round() as u32));
     });
     sync_active_viewport_globals(vm);
+    crate::js::child_realm::for_each_child_realm(vm, sync_active_viewport_globals);
     notify_media_query_changes(vm)
 }
 

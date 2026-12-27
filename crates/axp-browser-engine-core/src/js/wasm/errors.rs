@@ -3,7 +3,6 @@
 use ecmar::{EcmaResult, HeapKind, Vm};
 
 use crate::js::dom_exception::NamedErrorCtors;
-use crate::js::ecmar_rt::pin_internal_gc_root;
 
 const NAMES: [&str; 3] = ["CompileError", "LinkError", "RuntimeError"];
 
@@ -37,11 +36,11 @@ pub(super) fn install_wasm_error_ctors(vm: &mut Vm) -> EcmaResult<()> {
         if let Some(h) = vm.get_property(ns, name)?.as_handle()
             && h.kind() == HeapKind::Function
         {
-            pin_internal_gc_root(vm, h);
+            crate::js::internal_roots::pin_realm_gc_root(vm, h);
             ctors.push((name, h));
         }
     }
-    vm.set_host_state(NamedErrorCtors(ctors));
+    crate::js::internal_roots::set_realm_state(vm, NamedErrorCtors(ctors));
     Ok(())
 }
 

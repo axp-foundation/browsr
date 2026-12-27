@@ -1,13 +1,12 @@
-//! Child `<iframe>` window-global swap and restore for isolated script evaluation.
+//! Cleanup of child `<iframe>` state when a frame navigates or is removed.
 
-use std::borrow::Cow;
 use std::collections::HashSet;
 
-use ecmar::heap::CellRef;
-use ecmar::{EcmaResult, Handle, JsValue, Vm};
+use ecmar::Vm;
 
 use crate::dom::SlabDom;
 use crate::js::blob::evict_doc_blobs;
+use crate::js::child_realm::{detach_child_document, retire_child_realm};
 use crate::js::class_list::evict_doc_class_lists;
 use crate::js::cssom_sheet::cleanup_doc_cssom;
 use crate::js::dom_bridge::with_bridge;
@@ -16,80 +15,21 @@ use crate::js::dom_extras::{
     evict_doc_dataset_proxies, evict_doc_media_queries, evict_doc_style_proxies,
     invalidate_computed_style_cache,
 };
-use crate::js::ecmar_rt::{evict_wrappers_where, get_prop};
+use crate::js::ecmar_rt::evict_wrappers_where;
 use crate::js::events::remove_doc_listeners;
 use crate::js::fetch_api::cancel_doc_fetches;
 use crate::js::focus_forms::{
     cancel_doc_idle_callbacks, evict_doc_focus, evict_doc_form_control_state, evict_doc_selection,
 };
-use crate::js::gc_roots::{push_gc_root, restore_gc_roots, save_gc_roots};
-use crate::js::iframe::{
-    child_window_store, child_window_store_mut, ensure_child_frame_doc,
-    get_or_create_child_document, get_or_create_child_window, is_iframe_tag, swap_active_doc,
-};
-use crate::js::iframe_nav::wrap_frame_window_proxy;
-pub(crate) use crate::js::iframe_prototypes::{
-    ensure_pristine_prototypes_snapshot, parent_window_handles, record_added_child_globals,
-    record_builtin_global_names, record_parent_window_handles, release_pristine_prototypes_for_doc,
-    snapshot_global_names,
-};
+use crate::js::iframe::{child_window_store_mut, is_iframe_tag, swap_active_doc};
 use crate::js::observer::remove_doc_observers;
 use crate::js::web_apis::cancel_doc_timers;
 use crate::js::web_std::{cancel_doc_raf_and_microtasks, evict_doc_canvas_contexts};
 
 const MAX_REMOVED_SCAN_NODES: usize = 65_536;
 
-/// Mirror a child `window`/`globalThis` property assignment onto the parent VM global
-/// scope while recording the original parent value for later restoration.
-pub(crate) fn mirror_child_global_set(
-    vm: &mut Vm,
-    target_doc_id: Option<u32>,
-    key: String,
-    val: JsValue,
-) {
-    if key.starts_with("__axp_") {
-        return;
-    }
-    if let Some(doc_id) = target_doc_id {
-        let prev = vm.get_global(&key).filter(|v| !v.is_undefined());
-        record_child_owned_global(vm, doc_id, key.clone(), prev);
-    }
-    vm.set_global(key, val);
-}
-
-/// Record a parent-VM global written by child iframe `doc_id` so it can be restored
-/// or cleared when the iframe navigates or is torn down.
-pub(crate) fn record_child_owned_global(
-    vm: &mut Vm,
-    doc_id: u32,
-    key: String,
-    prev: Option<JsValue>,
-) {
-    if is_fixed_child_prop(&key) {
-        return;
-    }
-    if let Some(store) = child_window_store_mut(vm) {
-        store
-            .owned_globals
-            .entry(doc_id)
-            .or_default()
-            .entry(key)
-            .or_insert(prev);
-    }
-}
-
-/// Restore or clear all parent-VM globals previously written by child iframe `doc_id`.
-pub(crate) fn restore_child_owned_globals(vm: &mut Vm, doc_id: u32) {
-    let owned = child_window_store_mut(vm).and_then(|s| s.owned_globals.remove(&doc_id));
-    if let Some(owned) = owned {
-        for (key, prev) in owned {
-            restore_global(vm, &key, prev);
-        }
-    }
-}
-
 /// Evict wrappers, timers, rAF/microtasks, DOM listeners, custom elements, and cached
-/// window/document objects belonging to child iframe `doc_id`, and restore pristine prototypes.
+/// window/document objects belonging to child iframe `doc_id`, and retire its realm.
 ///
 /// Removes the cached `WindowProxy` entry so torn-down or replaced `<iframe>` elements do not
 /// leak their proxy handles.
@@ -98,13 +38,31 @@ pub(crate) fn cleanup_child_frame_state(vm: &mut Vm, doc_id: u32) {
 }
 
 /// Evict child iframe execution state across a navigation (`src`, `srcdoc`, or `location`) while
-/// preserving the `WindowProxy` identity in `store.window_proxies` per the HTML standard.
+/// preserving the identity of the frame's `WindowProxy` per the HTML standard.
 pub(crate) fn cleanup_child_frame_state_for_nav(vm: &mut Vm, doc_id: u32) {
     cleanup_child_frame_state_inner(vm, doc_id, true);
 }
 
 fn cleanup_child_frame_state_inner(vm: &mut Vm, doc_id: u32, keep_window_proxy: bool) {
-    restore_child_owned_globals(vm, doc_id);
+    let frame_id = with_bridge(vm, |s| s.frame_tree.frame_id_for_doc(Some(doc_id)))
+        .ok()
+        .flatten();
+    let retired = retire_child_realm(vm, doc_id);
+    if let Some(fid) = frame_id {
+        let closed = retired.filter(|_| !keep_window_proxy);
+        if keep_window_proxy || closed.is_some() {
+            let _ = crate::js::remote_window::release_frame_window(vm, fid, closed);
+        }
+        if let Some((window, realm)) = closed {
+            let _ = vm.with_retained_realm(realm, |vm| {
+                for name in ["parent", "top"] {
+                    crate::js::ecmar_rt::set_prop(vm, window, name, ecmar::JsValue::null())?;
+                    vm.set_global(name, ecmar::JsValue::null());
+                }
+                Ok(())
+            });
+        }
+    }
     evict_wrappers_where(vm, |(d, _, _)| *d == Some(doc_id));
     evict_doc_class_lists(vm, doc_id);
     evict_doc_style_proxies(vm, doc_id);
@@ -145,37 +103,23 @@ fn cleanup_child_frame_state_inner(vm: &mut Vm, doc_id: u32, keep_window_proxy: 
     if !removed_fids.is_empty() {
         crate::js::remote_window::evict_remote_windows(vm, &removed_fids);
     }
-    let removed_window = if let Some(store) = child_window_store_mut(vm) {
-        let win = store.windows.remove(&doc_id).map(|(_, h)| h);
-        let proxy = if keep_window_proxy {
-            None
-        } else {
-            store.onload_handlers.remove(&doc_id);
-            store.onerror_handlers.remove(&doc_id);
-            store.listeners.retain(|&(d, _), _| d != doc_id);
-            store
-                .executed_script_counts
-                .retain(|&(d, _), _| d != doc_id);
-            store.window_proxies.remove(&doc_id).map(|(_, h)| h)
-        };
-        store.documents.remove(&doc_id);
-        proxy.or(win)
-    } else {
-        None
-    };
+    if !keep_window_proxy && let Some(store) = child_window_store_mut(vm) {
+        store.onload_handlers.remove(&doc_id);
+        store.onerror_handlers.remove(&doc_id);
+        store
+            .executed_script_counts
+            .retain(|&(d, _), _| d != doc_id);
+    }
     #[cfg(debug_assertions)]
-    if let Some(win_handle) = removed_window {
+    if let Some((window, _)) = retired {
         crate::js::iframe_leak_check::record_removed_iframe_window(
             vm,
             doc_id,
             String::new(),
-            win_handle,
+            window,
         );
     }
-    #[cfg(not(debug_assertions))]
-    let _ = removed_window;
     let _ = vm.evict_modules_with_prefix(&format!("axp-frame://{doc_id}/"));
-    release_pristine_prototypes_for_doc(vm, doc_id);
 }
 
 /// Collect `(slot, generation)` for every `<iframe>` element inside `roots` (inclusive).
@@ -269,11 +213,18 @@ pub(crate) fn cleanup_removed_iframes(
         if !visited.insert(doc_id) {
             continue;
         }
-        let removed_frame = with_bridge(vm, |state| {
-            let matches = state
+        let matches = with_bridge(vm, |state| {
+            state
                 .child_frames
                 .get(&doc_id)
-                .is_some_and(|c| expected_gen.is_none_or(|g| c.generation == g));
+                .is_some_and(|c| expected_gen.is_none_or(|g| c.generation == g))
+        })
+        .unwrap_or(false);
+        if matches {
+            // The realm must record the origin of its document before the document goes away.
+            detach_child_document(vm, doc_id);
+        }
+        let removed_frame = with_bridge(vm, |state| {
             if matches {
                 if state.active_doc == Some(doc_id) {
                     let _ = swap_active_doc(state, None);
@@ -310,7 +261,6 @@ pub(crate) fn cleanup_removed_iframes(
         if let Some(store) = child_window_store_mut(vm) {
             store.onload_handlers.remove(&doc_id);
             store.onerror_handlers.remove(&doc_id);
-            store.listeners.retain(|(d, _), _| *d != doc_id);
             store
                 .executed_script_counts
                 .retain(|(d, _), _| *d != doc_id);
@@ -327,461 +277,6 @@ pub(crate) fn cleanup_removed_iframes(
             queue.push((cid, None, None));
         }
     }
-}
-
-const PATCHABLE_GLOBALS: &[&str] = &[
-    "Promise",
-    "setTimeout",
-    "clearTimeout",
-    "setInterval",
-    "clearInterval",
-    "requestAnimationFrame",
-    "cancelAnimationFrame",
-    "queueMicrotask",
-    "fetch",
-    "XMLHttpRequest",
-    "MutationObserver",
-    "ResizeObserver",
-    "EventTarget",
-    "addEventListener",
-    "removeEventListener",
-    "onmessage",
-    "onload",
-    "onerror",
-    "onunhandledrejection",
-    "Zone",
-];
-
-#[inline]
-fn patchable_global_index(k: &str) -> Option<usize> {
-    match k {
-        "Promise" => Some(0),
-        "setTimeout" => Some(1),
-        "clearTimeout" => Some(2),
-        "setInterval" => Some(3),
-        "clearInterval" => Some(4),
-        "requestAnimationFrame" => Some(5),
-        "cancelAnimationFrame" => Some(6),
-        "queueMicrotask" => Some(7),
-        "fetch" => Some(8),
-        "XMLHttpRequest" => Some(9),
-        "MutationObserver" => Some(10),
-        "ResizeObserver" => Some(11),
-        "EventTarget" => Some(12),
-        "addEventListener" => Some(13),
-        "removeEventListener" => Some(14),
-        "onmessage" => Some(15),
-        "onload" => Some(16),
-        "onerror" => Some(17),
-        "onunhandledrejection" => Some(18),
-        "Zone" => Some(19),
-        _ => None,
-    }
-}
-
-#[inline]
-fn patchable_global_static(k: &str) -> Option<&'static str> {
-    patchable_global_index(k).map(|i| PATCHABLE_GLOBALS[i])
-}
-
-const CHILD_EVENT_HANDLER_GLOBALS: &[&str] =
-    &["onmessage", "onload", "onerror", "onunhandledrejection"];
-
-pub(crate) fn is_fixed_child_prop(k: &str) -> bool {
-    k.starts_with("__axp_")
-        || matches!(
-            k,
-            "document"
-                | "location"
-                | "origin"
-                | "window"
-                | "self"
-                | "globalThis"
-                | "parent"
-                | "top"
-                | "frameElement"
-                | "eval"
-                | "addEventListener"
-                | "removeEventListener"
-                | "dispatchEvent"
-        )
-}
-
-fn unwrap_window_target(vm: &Vm, mut val: JsValue) -> Option<Handle> {
-    for _ in 0..8 {
-        let h = val.as_handle()?;
-        match vm.heap.cell(h) {
-            Some(CellRef::Proxy(p)) if !p.revoked => val = p.target,
-            Some(CellRef::Proxy(_)) => return None,
-            _ => return Some(h),
-        }
-    }
-    None
-}
-
-struct ExtraGlobalEntry {
-    key: Cow<'static, str>,
-    prev: Option<JsValue>,
-    pushed: Option<JsValue>,
-    write_back: bool,
-    is_decl: bool,
-}
-
-/// Snapshot of parent window globals saved by [`swap_window_globals`].
-pub(crate) struct SavedWindowGlobals {
-    skipped: bool,
-    prev_doc_id: Option<u32>,
-    target_doc_id: Option<u32>,
-    prev_base_url: Option<String>,
-    fixed: [(&'static str, Option<JsValue>); 14],
-    target_child_win: Option<Handle>,
-    extra: Vec<ExtraGlobalEntry>,
-    gc_root_mark: usize,
-}
-
-impl SavedWindowGlobals {
-    fn noop() -> Self {
-        Self {
-            skipped: true,
-            prev_doc_id: None,
-            target_doc_id: None,
-            prev_base_url: None,
-            fixed: [("", None); 14],
-            target_child_win: None,
-            extra: Vec::new(),
-            gc_root_mark: 0,
-        }
-    }
-}
-
-fn restore_global(vm: &mut Vm, key: &str, prev: Option<JsValue>) {
-    match prev {
-        Some(val) => {
-            if vm.get_global(key) != Some(val) {
-                vm.set_global(key.to_owned(), val);
-            }
-        }
-        None => vm.remove_global(key),
-    }
-}
-
-fn collect_child_win_keys(vm: &Vm, child_win: Handle) -> Vec<Cow<'static, str>> {
-    let Some(obj) = vm.heap.obj(child_win) else {
-        return Vec::new();
-    };
-    let map_key = |k: &str| -> Option<Cow<'static, str>> {
-        if is_fixed_child_prop(k) {
-            return None;
-        }
-        if let Some(static_k) = patchable_global_static(k) {
-            return Some(Cow::Borrowed(static_k));
-        }
-        Some(Cow::Owned(k.to_owned()))
-    };
-    if let Some(dict) = obj.dict() {
-        return dict
-            .entries
-            .iter()
-            .filter(|(k, _, _)| !k.is_private())
-            .filter_map(|(k, _, _)| map_key(&vm.shapes.key_name(*k)))
-            .collect();
-    }
-    vm.shapes
-        .keys(obj.shape())
-        .iter()
-        .filter(|k| !k.is_private())
-        .filter_map(|k| map_key(&vm.shapes.key_name(*k)))
-        .collect()
-}
-
-fn collect_swap_extras(vm: &mut Vm, child_win: Handle) -> Vec<ExtraGlobalEntry> {
-    let child_keys = collect_child_win_keys(vm, child_win);
-    let root_win =
-        crate::js::ecmar_rt::get_vm_data::<crate::js::dom_bridge::RootWindowRef>(vm).map(|r| r.0);
-    let mut extra = Vec::with_capacity(child_keys.len() + PATCHABLE_GLOBALS.len());
-    let mut seen_patchable = [false; PATCHABLE_GLOBALS.len()];
-    for key in child_keys {
-        if let Some(idx) = patchable_global_index(key.as_ref()) {
-            seen_patchable[idx] = true;
-        }
-        let prev = vm
-            .get_global(&key)
-            .or_else(|| root_win.and_then(|rw| get_prop(vm, rw, &key).ok()))
-            .filter(|v| !v.is_undefined());
-        let child_val = get_prop(vm, child_win, &key).ok();
-        if let Some(v) = child_val
-            && prev != Some(v)
-        {
-            vm.set_global(key.as_ref().to_owned(), v);
-        }
-        extra.push(ExtraGlobalEntry {
-            key,
-            prev,
-            pushed: child_val,
-            write_back: true,
-            is_decl: false,
-        });
-    }
-    for (idx, &key) in PATCHABLE_GLOBALS.iter().enumerate() {
-        if !seen_patchable[idx] {
-            let prev = vm.get_global(key);
-            let pushed = if CHILD_EVENT_HANDLER_GLOBALS.contains(&key) {
-                let null_val = JsValue::null();
-                if prev != Some(null_val) {
-                    vm.set_global(key.to_owned(), null_val);
-                }
-                Some(null_val)
-            } else {
-                prev
-            };
-            extra.push(ExtraGlobalEntry {
-                key: Cow::Borrowed(key),
-                prev,
-                pushed,
-                write_back: !is_fixed_child_prop(key),
-                is_decl: false,
-            });
-        }
-    }
-    extra
-}
-
-pub(crate) fn record_decl_globals(
-    vm: &mut Vm,
-    saved: &mut SavedWindowGlobals,
-    decl_names: &[String],
-) {
-    for name in decl_names {
-        if is_fixed_child_prop(name) {
-            continue;
-        }
-        if let Some(existing) = saved.extra.iter_mut().find(|e| e.key.as_ref() == name) {
-            existing.is_decl = true;
-        } else {
-            let prev = vm.get_global(name).filter(|v| !v.is_undefined());
-            if let Some(v) = prev {
-                push_gc_root(vm, v);
-            }
-            saved.extra.push(ExtraGlobalEntry {
-                key: Cow::Owned(name.clone()),
-                prev,
-                pushed: None,
-                write_back: true,
-                is_decl: true,
-            });
-        }
-    }
-}
-
-fn apply_target_window_globals(
-    vm: &mut Vm,
-    target_doc_id: Option<u32>,
-    target_win: JsValue,
-    target_doc: JsValue,
-    target_loc: JsValue,
-) {
-    let unwrapped_target = unwrap_window_target(vm, target_win);
-    let (target_parent, target_top, target_frame_el) = if target_doc_id.is_some()
-        && let Some(cw) = unwrapped_target
-    {
-        (
-            get_prop(vm, cw, "parent").unwrap_or(target_win),
-            get_prop(vm, cw, "top").unwrap_or(target_win),
-            get_prop(vm, cw, "frameElement").unwrap_or_else(|_| JsValue::null()),
-        )
-    } else {
-        (target_win, target_win, JsValue::null())
-    };
-    for (k, v) in [
-        ("document", target_doc),
-        ("location", target_loc),
-        ("window", target_win),
-        ("self", target_win),
-        ("globalThis", target_win),
-        ("parent", target_parent),
-        ("top", target_top),
-        ("frameElement", target_frame_el),
-        ("frames", target_win),
-    ] {
-        vm.set_global(k, v);
-    }
-    crate::js::dom_extras::sync_active_viewport_globals(vm);
-    crate::js::location::sync_active_origin_global(vm);
-}
-
-pub(crate) fn swap_window_globals(
-    vm: &mut Vm,
-    target_doc_id: Option<u32>,
-    target_win: JsValue,
-    target_doc: JsValue,
-    target_loc: JsValue,
-) -> EcmaResult<SavedWindowGlobals> {
-    let noop = target_doc_id.is_none()
-        && with_bridge(vm, |state| {
-            state.child_frames.is_empty() && state.active_doc.is_none()
-        })
-        .unwrap_or(false);
-    if noop {
-        return Ok(SavedWindowGlobals::noop());
-    }
-    let (prev_doc_id, prev_base_url, replaced_id) = with_bridge(vm, |state| {
-        let prev_base_url = state.base_url.clone();
-        let mut replaced_id = None;
-        if let Some(id) = target_doc_id
-            && let Some(g) = state.child_frames.get(&id).map(|c| c.generation)
-            && ensure_child_frame_doc(state, id, g)
-        {
-            replaced_id = Some(id);
-        }
-        (
-            swap_active_doc(state, target_doc_id),
-            prev_base_url,
-            replaced_id,
-        )
-    })?;
-    if let Some(id) = replaced_id {
-        cleanup_child_frame_state(vm, id);
-    }
-    if let Some(doc_id) = target_doc_id {
-        ensure_pristine_prototypes_snapshot(vm, doc_id)?;
-    }
-    let gc_root_mark = save_gc_roots(vm);
-    let fixed = [
-        "document",
-        "location",
-        "origin",
-        "window",
-        "self",
-        "globalThis",
-        "parent",
-        "top",
-        "frameElement",
-        "frames",
-        "innerWidth",
-        "innerHeight",
-        "outerWidth",
-        "outerHeight",
-    ]
-    .map(|k| (k, vm.get_global(k)));
-    for &(_, prev) in &fixed {
-        if let Some(v) = prev {
-            push_gc_root(vm, v);
-        }
-    }
-    apply_target_window_globals(vm, target_doc_id, target_win, target_doc, target_loc);
-    let (target_child_win, extra) = if let Some(doc_id) = target_doc_id
-        && prev_doc_id != Some(doc_id)
-    {
-        match unwrap_window_target(vm, target_win) {
-            Some(child_win) => (Some(child_win), collect_swap_extras(vm, child_win)),
-            None => (None, Vec::new()),
-        }
-    } else {
-        (None, Vec::new())
-    };
-    if let Some(child_win) = target_child_win {
-        push_gc_root(vm, JsValue::from_handle(child_win));
-    }
-    for entry in &extra {
-        if let Some(v) = entry.prev {
-            push_gc_root(vm, v);
-        }
-        if let Some(v) = entry.pushed {
-            push_gc_root(vm, v);
-        }
-    }
-    Ok(SavedWindowGlobals {
-        skipped: false,
-        prev_doc_id,
-        target_doc_id,
-        prev_base_url,
-        fixed,
-        target_child_win,
-        extra,
-        gc_root_mark,
-    })
-}
-
-pub(crate) fn sync_window_globals_to_child(vm: &mut Vm, saved: &SavedWindowGlobals) {
-    let Some(win_val) = saved.target_child_win.map(JsValue::from_handle) else {
-        return;
-    };
-    for entry in &saved.extra {
-        if entry.write_back
-            && let Some(after) = vm.get_global(&entry.key)
-            && (entry.is_decl || entry.pushed != Some(after))
-        {
-            let _ = vm.set_property(win_val, &entry.key, after);
-        }
-    }
-}
-
-pub(crate) fn restore_window_globals(vm: &mut Vm, saved: SavedWindowGlobals) {
-    if saved.skipped {
-        return;
-    }
-    sync_window_globals_to_child(vm, &saved);
-    for entry in saved.extra {
-        if !entry.is_decl || entry.prev.is_some() {
-            restore_global(vm, &entry.key, entry.prev);
-        } else if let Some(doc_id) = saved.target_doc_id {
-            record_child_owned_global(vm, doc_id, entry.key.into_owned(), None);
-        }
-    }
-    if let Some(doc_id) = saved.target_doc_id
-        && saved.prev_doc_id != Some(doc_id)
-    {
-        let parent_restores: Vec<(String, Option<JsValue>)> = child_window_store(vm)
-            .and_then(|s| s.owned_globals.get(&doc_id))
-            .filter(|owned| !owned.is_empty())
-            .map(|owned| {
-                owned
-                    .iter()
-                    .filter_map(|(k, &v)| {
-                        let is_patchable = patchable_global_index(k).is_some();
-                        let prev = v.filter(|val| !val.is_undefined());
-                        if prev.is_none() && !is_patchable {
-                            return None;
-                        }
-                        (vm.get_global(k) != prev).then(|| (k.clone(), prev))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        for (key, prev) in parent_restores {
-            restore_global(vm, &key, prev);
-        }
-    }
-    for (name, prev) in saved.fixed {
-        restore_global(vm, name, prev);
-    }
-    let _ = with_bridge(vm, |state| {
-        let _ = swap_active_doc(state, saved.prev_doc_id);
-        state.base_url = saved.prev_base_url;
-    });
-    restore_gc_roots(vm, saved.gc_root_mark);
-}
-
-pub(crate) fn enter_child_frame_globals(
-    vm: &mut Vm,
-    doc_id: u32,
-    generation: u32,
-) -> EcmaResult<(Handle, Handle, SavedWindowGlobals)> {
-    let child_win = get_or_create_child_window(vm, doc_id, generation)?;
-    let child_doc = get_or_create_child_document(vm, doc_id, generation)?;
-    let child_loc = vm
-        .host_data::<crate::js::iframe::ChildWindowHandle>(child_win)
-        .and_then(|h| h.location)
-        .map_or_else(JsValue::undefined, JsValue::from_handle);
-    let child_win_proxy = wrap_frame_window_proxy(vm, child_win, Some(doc_id))?;
-    let saved = swap_window_globals(
-        vm,
-        Some(doc_id),
-        child_win_proxy,
-        JsValue::from_handle(child_doc),
-        child_loc,
-    )?;
-    Ok((child_win, child_doc, saved))
 }
 
 #[cfg(test)]
@@ -982,7 +477,7 @@ mod tests {
     }
 
     #[test]
-    fn removing_iframe_restores_pristine_date_now() {
+    fn iframe_date_now_patch_never_reaches_parent() {
         let mut dom = parse_html_chunked(
             r#"<html><body><div id="host"></div><div id="out"></div></body></html>"#,
         );
@@ -994,7 +489,8 @@ mod tests {
             var f1 = document.createElement('iframe');
             host.appendChild(f1);
             f1.contentWindow.eval('Date.now = function() { return 1683880500000; };');
-            var mocked = Date.now() === 1683880500000;
+            var mocked = f1.contentWindow.Date.now() === 1683880500000
+                && Date.now === origNow;
             host.removeChild(f1);
             var restored = Date.now === origNow && Date.now() !== 1683880500000;
             document.getElementById('out').textContent = String(mocked) + ':' + String(restored);
@@ -1202,7 +698,7 @@ mod tests {
     }
 
     #[test]
-    fn two_iframes_open_at_once_closed_fifo_restores_on_last_close() {
+    fn two_open_iframes_never_patch_parent_when_closed_first_to_last() {
         let mut dom = parse_html_chunked(
             r#"<html><body><div id="host"></div><div id="out"></div></body></html>"#,
         );
@@ -1218,9 +714,11 @@ mod tests {
             host.appendChild(f2);
             f1.contentWindow.eval('Function.prototype.toString = function p1() { return "p1"; };');
             f2.contentWindow.eval('Array.prototype.child2 = function() { return "c2"; };');
+            var keep = f2;
             f1.remove();
-            var midKept = (Function.prototype.toString !== origToString)
-                && (typeof Array.prototype.child2 === 'function');
+            var midKept = (Function.prototype.toString === origToString)
+                && (Array.prototype.child2 === undefined)
+                && (typeof keep.contentWindow.Object === 'function');
             f2.remove();
             var endRestored = (Function.prototype.toString === origToString)
                 && (Array.prototype.child2 === undefined)
@@ -1239,7 +737,7 @@ mod tests {
     }
 
     #[test]
-    fn two_iframes_open_at_once_closed_lifo_restores_on_last_close() {
+    fn two_open_iframes_never_patch_parent_when_closed_last_to_first() {
         let mut dom = parse_html_chunked(
             r#"<html><body><div id="host"></div><div id="out"></div></body></html>"#,
         );
@@ -1255,9 +753,11 @@ mod tests {
             host.appendChild(f2);
             f1.contentWindow.eval('Function.prototype.toString = function p1() { return "p1"; };');
             f2.contentWindow.eval('Array.prototype.child2 = function() { return "c2"; };');
+            var keep = f1;
             f2.remove();
-            var midKept = (Function.prototype.toString !== origToString)
-                && (typeof Array.prototype.child2 === 'function');
+            var midKept = (Function.prototype.toString === origToString)
+                && (Array.prototype.child2 === undefined)
+                && (typeof keep.contentWindow.Object === 'function');
             f1.remove();
             var endRestored = (Function.prototype.toString === origToString)
                 && (Array.prototype.child2 === undefined)

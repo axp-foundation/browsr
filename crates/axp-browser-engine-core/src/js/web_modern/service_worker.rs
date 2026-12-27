@@ -11,7 +11,7 @@ use crate::js::ecmar_rt::{
     alloc_array, alloc_object, arg, arg_str, define_accessor, define_method, define_readonly_prop,
     get_prop, get_this_data, get_vm_data, get_vm_data_mut, install_host_data_object, js_bool,
     js_null, js_str, js_undef, make_dom_exception_obj, make_pending_promise, make_rejected_promise,
-    make_resolved_promise, set_prop, set_vm_data, type_error,
+    make_resolved_promise, set_prop, type_error,
 };
 use crate::js::http_cache::origin_key_from_url;
 
@@ -52,7 +52,7 @@ impl HostData for SwRegRef {
 
 /// Install `navigator.serviceWorker` on `window` and initialize the per-realm registry.
 pub(crate) fn install_service_worker(vm: &mut Vm, window: Handle) -> EcmaResult<()> {
-    set_vm_data(vm, ServiceWorkerRegistry::default());
+    crate::js::ecmar_rt::init_vm_data(vm, ServiceWorkerRegistry::default());
     let navigator = ensure_navigator(vm, window)?;
     let container = alloc_object(vm)?;
     define_method(vm, container, "register", Box::new(sw_register))?;

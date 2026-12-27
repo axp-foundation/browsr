@@ -5,7 +5,7 @@ use ecmar::{EcmaResult, Handle, JsValue, Vm};
 use super::channel::MessagePortData;
 use crate::js::ecmar_rt::{alloc_array, alloc_object, define_readonly_prop, js_str, js_undef};
 use crate::js::gc_roots::{push_gc_root, push_gc_roots};
-use crate::js::iframe_lifecycle::with_child_frame_globals;
+use crate::js::iframe_lifecycle::with_doc_context;
 
 pub(super) fn deliver_port_msg_inner(
     vm: &mut Vm,
@@ -43,7 +43,7 @@ pub(super) fn deliver_port_msg_inner(
     define_readonly_prop(vm, ev, "ports", JsValue::from_handle(ports_arr))?;
     for listener in cbs {
         if crate::js::events::is_valid_listener(listener.callback) {
-            let _ = with_child_frame_globals(vm, listener.doc_id, |vm| {
+            let _ = with_doc_context(vm, listener.doc_id, |vm| {
                 crate::js::events::invoke_event_listener(vm, listener.callback, peer_val, ev_val)
             })?;
         }

@@ -105,7 +105,7 @@ pub(crate) fn element_get_parent_node(
             let doc = get_or_create_child_document(vm, doc_id, frame_gen)?;
             return Ok(JsValue::from_handle(doc));
         }
-        return Ok(vm.get_global("document").unwrap_or_else(js_null));
+        return Ok(crate::js::child_realm::main_document(vm));
     }
     match parent {
         Some(h) => Ok(JsValue::from_handle(make_element_object(h, vm)?)),

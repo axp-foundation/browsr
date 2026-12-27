@@ -13,22 +13,18 @@ use crate::dom::{NodeKind, NodeSlot, ShadowMode, SlabDom};
 use crate::error::CoreEngineError;
 use crate::js::backend::WatchdogTimer;
 pub(crate) use crate::js::class_list::element_get_class_list;
-use crate::js::dom_bridge::{check_string_limit, dispatch_window_event_obj, with_bridge};
+use crate::js::dom_bridge::{check_string_limit, with_bridge};
 use crate::js::dom_exception::install_dom_exception;
 use crate::js::ecmar_rt::{
-    alloc_object, arg, arg_f64, arg_str, define_method, define_readonly_prop, get_prop,
-    get_vm_data, js_num, js_str, js_undef, pin_internal_gc_root, range_error, set_prop,
-    set_vm_data, throw_dom_exception, type_error,
+    arg, arg_f64, arg_str, define_method, get_vm_data, js_num, js_undef, pin_internal_gc_root,
+    range_error, set_vm_data, throw_dom_exception, type_error,
 };
 use crate::js::element::{ElementHandle, make_element_object, require_live_handle};
 use crate::js::fetch_api::global_fetch;
 use crate::js::gc_roots::{push_gc_root, restore_gc_roots, save_gc_roots};
 use crate::js::history::install_history_api;
 use crate::js::iframe::{read_doc_id, with_doc_dom};
-use crate::js::iframe_lifecycle::{
-    call_in_doc, dispatch_window_event_for_doc, drain_unhandled_rejections,
-    with_child_frame_globals,
-};
+use crate::js::iframe_lifecycle::{drain_unhandled_rejections, with_doc_context};
 use crate::js::location::install_location_api;
 use crate::js::observer::{drain_mutation_observers, record_attribute_mutation};
 use crate::js::performance::install_performance_api;
@@ -241,25 +237,8 @@ pub(crate) fn has_body_onload_attr(dom: &SlabDom) -> bool {
 
 /// Fire `window.onload` or `<body onload="...">` / `<frameset onload="...">` and dispatch `load` listeners on `window`.
 pub(crate) fn dispatch_document_load_event(vm: &mut Vm) -> EcmaResult<()> {
-    let window_val = vm.get_global("window").unwrap_or_else(JsValue::undefined);
-    let event_obj = alloc_object(vm)?;
-    let ev_type = js_str(vm, "load")?;
-    define_readonly_prop(vm, event_obj, "type", ev_type)?;
-    define_readonly_prop(vm, event_obj, "target", window_val)?;
-    let event_val = JsValue::from_handle(event_obj);
-
-    let win_onload = window_val
-        .as_handle()
-        .and_then(|win_h| get_prop(vm, win_h, "onload").ok())
-        .filter(|&val| is_callable(vm, val));
-    if let Some(handler) = win_onload {
-        let _ = call_in_doc(vm, None, handler, window_val, &[event_val])?;
-    } else {
-        if let Some(handler) = crate::js::inline_handlers::body_window_handler(vm, None, "onload") {
-            let _ = call_in_doc(vm, None, handler, window_val, &[event_val])?;
-        }
-    }
-    dispatch_window_event_obj(vm, "load", event_val)
+    crate::js::window_events::fire_at_window(vm, None, "Event", "load", false, &[])?;
+    Ok(())
 }
 
 /// Find the first element in document order matching `predicate`.
@@ -558,45 +537,8 @@ fn check_watchdog(wd: Option<&WatchdogTimer>) -> Result<(), CoreEngineError> {
 }
 
 fn report_timer_error(vm: &mut Vm, doc_id: Option<u32>, err_msg: &str) {
-    let _ = with_child_frame_globals(vm, doc_id, |vm| {
-        let ev = alloc_object(vm)?;
-        let ev_type = js_str(vm, "error")?;
-        let msg_val = js_str(vm, err_msg)?;
-        let url_str = with_bridge(vm, |s| s.active_document_url().unwrap_or("").to_owned())
-            .unwrap_or_default();
-        let url_val = js_str(vm, &url_str)?;
-        let win_val = vm.get_global("window").unwrap_or_else(js_undef);
-        define_readonly_prop(vm, ev, "type", ev_type)?;
-        define_readonly_prop(vm, ev, "target", win_val)?;
-        define_readonly_prop(vm, ev, "message", msg_val)?;
-        define_readonly_prop(vm, ev, "filename", url_val)?;
-        define_readonly_prop(vm, ev, "lineno", js_num(0.0))?;
-        define_readonly_prop(vm, ev, "colno", js_num(0.0))?;
-        define_readonly_prop(vm, ev, "error", msg_val)?;
-        set_prop(
-            vm,
-            ev,
-            "defaultPrevented",
-            crate::js::ecmar_rt::js_bool(false),
-        )?;
-        let ev_ref = ev;
-        define_method(
-            vm,
-            ev,
-            "preventDefault",
-            Box::new(move |vm, _this, _args| {
-                let _ = set_prop(
-                    vm,
-                    ev_ref,
-                    "defaultPrevented",
-                    crate::js::ecmar_rt::js_bool(true),
-                );
-                Ok(js_undef())
-            }),
-        )?;
-        let ev_val = JsValue::from_handle(ev);
-        let _ = dispatch_window_event_for_doc(vm, doc_id, "error", ev_val);
-        Ok(())
+    let _ = with_doc_context(vm, doc_id, |vm| {
+        crate::js::window_events::fire_window_error(vm, doc_id, err_msg, None)
     });
 }
 
@@ -617,7 +559,7 @@ fn invoke_timer_callback(
     let prev = timer_store_mut(vm).map_or(0, |s| {
         std::mem::replace(&mut s.nesting_level, entry.nesting_level)
     });
-    let res = with_child_frame_globals(vm, entry.doc_id, |vm| {
+    let res = with_doc_context(vm, entry.doc_id, |vm| {
         if let Some(ref code) = source {
             vm.eval_source(code)
         } else {

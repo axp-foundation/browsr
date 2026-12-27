@@ -212,7 +212,7 @@ pub(crate) fn install_webrtc_api(vm: &mut Vm, window: Handle) -> EcmaResult<()> 
     let (pc_ctor, pc_proto) = vm.create_constructor(Box::new(peer_connection_ctor))?;
     crate::js::ecmar_rt::define_to_string_tag(vm, pc_proto, "RTCPeerConnection")?;
     install_peer_connection_proto(vm, pc_proto)?;
-    set_vm_data(
+    crate::js::internal_roots::set_realm_state(
         vm,
         RtcProtos {
             session_desc: sd_proto,

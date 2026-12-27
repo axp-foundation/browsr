@@ -6,7 +6,7 @@ use std::any::Any;
 use std::collections::HashMap;
 
 use ecmar::heap::{HeapObject, JsProxy};
-use ecmar::{EcmaResult, Handle, HostData, JsValue, Vm};
+use ecmar::{EcmaResult, Handle, HostData, JsValue, RealmId, Vm};
 use url::Url;
 
 use crate::engine::CrossAgentMessage;
@@ -20,9 +20,10 @@ use crate::js::ecmar_rt::{
     set_vm_data, throw_dom_exception,
 };
 use crate::js::iframe::get_or_create_child_window;
-use crate::js::iframe_nav::wrap_frame_window_proxy;
 use crate::js::location::{compute_next_href, validate_script_navigation_url};
+use crate::js::realm_document::{DETACHED_DOC_ID, with_caller_bridge};
 use crate::js::web_std::serialize_for_transfer_with_ports;
+use crate::js::window_proxy::{self, LocalWindow, root_window_proxy};
 
 const REMOTE_WINDOW_ALLOWLIST: &[&str] = &[
     "postMessage",
@@ -43,6 +44,8 @@ const REMOTE_WINDOW_ALLOWLIST: &[&str] = &[
 #[derive(Clone, Copy)]
 struct RemoteWindowTarget {
     frame_id: u64,
+    /// Last window of the frame in this agent, after the frame is gone.
+    closed: Option<(Handle, RealmId)>,
 }
 
 impl HostData for RemoteWindowTarget {
@@ -52,7 +55,11 @@ impl HostData for RemoteWindowTarget {
     fn as_any_mut(&mut self) -> &mut dyn Any {
         self
     }
-    fn trace(&self, _visitor: &mut dyn FnMut(JsValue)) {}
+    fn trace(&self, visitor: &mut dyn FnMut(JsValue)) {
+        if let Some((window, _)) = self.closed {
+            visitor(JsValue::from_handle(window));
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -122,6 +129,13 @@ pub(crate) fn evict_remote_windows(vm: &mut Vm, frame_ids: &[u64]) {
 /// Guarantees `===` identity across navigations because the proxy is keyed only by `frame_id`
 /// and stores zero `Handle` references to any target document.
 pub(crate) fn get_or_create_remote_window(vm: &mut Vm, frame_id: u64) -> EcmaResult<JsValue> {
+    let is_main = with_bridge(vm, |st| {
+        st.frame_tree.is_local_frame(frame_id)
+            && st.frame_tree.doc_id_for_frame(frame_id) == Some(None)
+    })?;
+    if is_main {
+        return Ok(root_window_proxy(vm));
+    }
     let cache_root = ensure_remote_window_cache(vm)?;
     if let Some(&h) = vm
         .host_data::<RemoteWindowCache>(cache_root)
@@ -129,32 +143,79 @@ pub(crate) fn get_or_create_remote_window(vm: &mut Vm, frame_id: u64) -> EcmaRes
     {
         return Ok(JsValue::from_handle(h));
     }
+    // The proxy outlives every document of the frame, so it must not belong to a child realm.
+    let proxy = vm.with_realm(RealmId::ROOT, |vm| create_frame_proxy(vm, frame_id))?;
+    if let Some(cache) = vm.host_data_mut::<RemoteWindowCache>(cache_root) {
+        cache.proxies.insert(frame_id, proxy);
+    }
+    Ok(JsValue::from_handle(proxy))
+}
 
+fn create_frame_proxy(vm: &mut Vm, frame_id: u64) -> EcmaResult<Handle> {
     let target = vm.heap.alloc_object(vm.object_proto())?;
-    let handler = install_host_data_object(vm, vm.object_proto(), RemoteWindowTarget { frame_id })?;
+    let handler = install_host_data_object(
+        vm,
+        vm.object_proto(),
+        RemoteWindowTarget {
+            frame_id,
+            closed: None,
+        },
+    )?;
     define_stateless_method(vm, handler, "get", remote_win_get)?;
     define_stateless_method(vm, handler, "set", remote_win_set)?;
     define_stateless_method(vm, handler, "has", remote_win_has)?;
     define_stateless_method(vm, handler, "getOwnPropertyDescriptor", remote_win_desc)?;
-    define_stateless_method(vm, handler, "defineProperty", remote_win_deny)?;
-    define_stateless_method(vm, handler, "deleteProperty", remote_win_deny)?;
-    define_stateless_method(vm, handler, "getPrototypeOf", remote_get_proto)?;
-    define_stateless_method(vm, handler, "setPrototypeOf", remote_set_proto)?;
+    define_stateless_method(vm, handler, "defineProperty", remote_win_define)?;
+    define_stateless_method(vm, handler, "deleteProperty", remote_win_delete)?;
+    define_stateless_method(vm, handler, "getPrototypeOf", remote_win_get_proto)?;
+    define_stateless_method(vm, handler, "setPrototypeOf", remote_win_set_proto)?;
     define_stateless_method(vm, handler, "isExtensible", remote_is_extensible)?;
     define_stateless_method(vm, handler, "preventExtensions", remote_prevent_extensions)?;
     define_stateless_method(vm, handler, "ownKeys", remote_win_own_keys)?;
 
-    let proxy = vm.heap.alloc(HeapObject::Proxy(JsProxy {
+    vm.heap.alloc(HeapObject::Proxy(JsProxy {
         target: JsValue::from_handle(target),
         handler: JsValue::from_handle(handler),
         revoked: false,
         callable: false,
         private_bag: None,
-    }))?;
-    if let Some(cache) = vm.host_data_mut::<RemoteWindowCache>(cache_root) {
-        cache.proxies.insert(frame_id, proxy);
+    }))
+}
+
+/// Make the proxy of `frame_id` show `window`, a global object of this agent.
+pub(crate) fn bind_frame_window(vm: &mut Vm, frame_id: u64, window: Handle) -> EcmaResult<JsValue> {
+    let proxy = get_or_create_remote_window(vm, frame_id)?;
+    if let Some(h) = proxy.as_handle() {
+        vm.heap.set_proxy_target(h, JsValue::from_handle(window));
     }
-    Ok(JsValue::from_handle(proxy))
+    Ok(proxy)
+}
+
+/// Disconnect the proxy of `frame_id` from its document.
+///
+/// After a navigation the proxy waits for the next document. After removal (`closed`) it keeps
+/// the last window, as script can still use a window that it holds.
+pub(crate) fn release_frame_window(
+    vm: &mut Vm,
+    frame_id: u64,
+    closed: Option<(Handle, RealmId)>,
+) -> EcmaResult<()> {
+    let proxy = get_vm_data::<RemoteWindowCacheRoot>(vm)
+        .and_then(|r| vm.host_data::<RemoteWindowCache>(r.0))
+        .and_then(|c| c.proxies.get(&frame_id).copied());
+    let Some(proxy) = proxy else {
+        return Ok(());
+    };
+    if closed.is_some() {
+        let handler = vm.heap.proxy(proxy).and_then(|p| p.handler.as_handle());
+        if let Some(target) = handler.and_then(|h| vm.host_data_mut::<RemoteWindowTarget>(h)) {
+            target.closed = closed;
+        }
+        return Ok(());
+    }
+    let empty = vm.with_realm(RealmId::ROOT, |vm| vm.heap.alloc_object(vm.object_proto()))?;
+    vm.heap.set_proxy_target(proxy, JsValue::from_handle(empty));
+    Ok(())
 }
 
 /// Bind `window.parent`, `window.top`, and `window.frameElement` on this agent's root window
@@ -191,58 +252,41 @@ pub(crate) fn sync_root_window_frame_bindings(vm: &mut Vm) -> EcmaResult<()> {
     Ok(())
 }
 
-/// Return the window object behind a window proxy `handler` when its frame is in this agent.
-pub(crate) fn local_window_handle(vm: &Vm, handler: JsValue) -> Option<Handle> {
-    let frame_id = vm
-        .host_data::<RemoteWindowTarget>(handler.as_handle()?)?
-        .frame_id;
-    let doc_id = with_bridge(vm, |st| {
-        st.frame_tree
-            .is_local_frame(frame_id)
-            .then(|| st.frame_tree.doc_id_for_frame(frame_id))
-            .flatten()
-    })
-    .ok()
-    .flatten()?;
-    match doc_id {
-        None => get_vm_data::<crate::js::dom_bridge::RootWindowRef>(vm).map(|r| r.0),
-        Some(id) => crate::js::iframe::child_window_store(vm)?
-            .windows
-            .get(&id)
-            .map(|(_, window)| *window),
+/// Return the window behind a frame proxy `handler` when the window is in this agent.
+fn local_window(vm: &mut Vm, handler: JsValue) -> EcmaResult<Option<LocalWindow>> {
+    let Some(target) = get_this_data::<RemoteWindowTarget>(vm, handler).copied() else {
+        return Ok(None);
+    };
+    if let Some((window, realm)) = target.closed {
+        return Ok(Some(LocalWindow {
+            doc_id: Some(DETACHED_DOC_ID),
+            window,
+            realm,
+        }));
     }
-}
-
-fn local_window_for_frame(vm: &mut Vm, frame_id: u64) -> EcmaResult<Option<JsValue>> {
     let local = with_bridge(vm, |st| {
-        if !st.frame_tree.is_local_frame(frame_id) {
+        if !st.frame_tree.is_local_frame(target.frame_id) {
             return None;
         }
-        let doc_id = st.frame_tree.doc_id_for_frame(frame_id)?;
-        match doc_id {
-            None => Some((None, 0)),
-            Some(doc_id) => st
-                .child_frames
-                .get(&doc_id)
-                .map(|c| (Some(doc_id), c.generation)),
-        }
+        let doc_id = st.frame_tree.doc_id_for_frame(target.frame_id)??;
+        let generation = st.child_frames.get(&doc_id)?.generation;
+        Some((doc_id, generation))
     })?;
     let Some((doc_id, generation)) = local else {
         return Ok(None);
     };
-    match doc_id {
-        None => Ok(get_vm_data::<crate::js::dom_bridge::RootWindowRef>(vm)
-            .map(|r| JsValue::from_handle(r.0))
-            .or_else(|| vm.get_global("window"))),
-        Some(id) => {
-            let win = get_or_create_child_window(vm, id, generation)?;
-            wrap_frame_window_proxy(vm, win, Some(id)).map(Some)
-        }
-    }
+    let window = get_or_create_child_window(vm, doc_id, generation)?;
+    Ok(
+        crate::js::child_realm::ensure_doc_realm(vm, Some(doc_id)).map(|realm| LocalWindow {
+            doc_id: Some(doc_id),
+            window,
+            realm,
+        }),
+    )
 }
 
 fn throw_remote_security_error(vm: &mut Vm, frame_id: u64, prop: &str) -> ecmar::EcmaError {
-    let (src_origin, dst_origin) = with_bridge(vm, |st| {
+    let (src_origin, dst_origin) = with_caller_bridge(vm, |st| {
         let src = st.active_document_origin();
         let dst = st
             .frame_tree
@@ -296,7 +340,7 @@ fn queue_cross_agent_post_message(
     target_frame_id: u64,
     args: &[JsValue],
 ) -> EcmaResult<JsValue> {
-    let (source_frame_id, source_origin, target_epoch) = with_bridge(vm, |st| {
+    let (source_frame_id, source_origin, target_epoch) = with_caller_bridge(vm, |st| {
         let src_fid = st.frame_tree.frame_id_for_doc(st.active_doc).unwrap_or(0);
         let src_origin = st.active_document_origin();
         let epoch = st.frame_tree.node(target_frame_id).map_or(0, |n| n.epoch);
@@ -344,7 +388,7 @@ fn queue_cross_agent_navigation(
     raw_url: String,
     replace: bool,
 ) -> EcmaResult<()> {
-    let (caller_base, source_frame_id, source_origin) = with_bridge(vm, |st| {
+    let (caller_base, source_frame_id, source_origin) = with_caller_bridge(vm, |st| {
         let base = st
             .document_base_url_for(st.active_doc)
             .unwrap_or("about:blank")
@@ -401,14 +445,14 @@ fn make_remote_action_fn(vm: &mut Vm, frame_id: u64, kind: &'static str) -> Ecma
 }
 
 fn remote_win_get(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
+    if let Some(window) = local_window(vm, this)? {
+        return window_proxy::window_get(vm, &window, args);
+    }
     let Some(target) = get_this_data::<RemoteWindowTarget>(vm, this).copied() else {
         return Ok(js_undef());
     };
     let key_val = arg(args, 1);
     let key = arg_str(vm, args, 1);
-    if let Some(local) = local_window_for_frame(vm, target.frame_id)? {
-        return vm.get_property(local, &key);
-    }
     if is_cross_origin_silent_key(vm, key_val, &key) {
         return Ok(js_undef());
     }
@@ -458,31 +502,25 @@ fn remote_allowed_value(vm: &mut Vm, frame_id: u64, key: &str) -> EcmaResult<JsV
 }
 
 fn remote_win_set(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
+    if let Some(window) = local_window(vm, this)? {
+        return window_proxy::window_set(vm, &window, args);
+    }
     let Some(target) = get_this_data::<RemoteWindowTarget>(vm, this).copied() else {
         return Ok(js_bool(false));
     };
     let key = arg_str(vm, args, 1);
-    if let Some(local) = local_window_for_frame(vm, target.frame_id)? {
-        vm.set_property(local, &key, arg(args, 2))?;
-        return Ok(js_bool(true));
-    }
     Err(throw_remote_security_error(vm, target.frame_id, &key))
 }
 
 fn remote_win_has(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
+    if let Some(window) = local_window(vm, this)? {
+        return window_proxy::window_has(vm, &window, args);
+    }
     let Some(target) = get_this_data::<RemoteWindowTarget>(vm, this).copied() else {
         return Ok(js_bool(false));
     };
     let key_val = arg(args, 1);
     let key = arg_str(vm, args, 1);
-    if let Some(local) = local_window_for_frame(vm, target.frame_id)? {
-        if let Some(reflect) = crate::js::ecmar_rt::original_reflect(vm)
-            && let Ok(has_fn) = vm.get_property(reflect, "has")
-        {
-            return vm.call_value(has_fn, reflect, &[local, key_val]);
-        }
-        return Ok(js_bool(false));
-    }
     if is_cross_origin_silent_key(vm, key_val, &key) {
         return Ok(js_bool(false));
     }
@@ -497,19 +535,14 @@ fn remote_win_has(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<Js
 }
 
 fn remote_win_desc(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
+    if let Some(window) = local_window(vm, this)? {
+        return window_proxy::window_own_desc(vm, &window, args);
+    }
     let Some(target) = get_this_data::<RemoteWindowTarget>(vm, this).copied() else {
         return Ok(js_undef());
     };
     let key_val = arg(args, 1);
     let key = arg_str(vm, args, 1);
-    if let Some(local) = local_window_for_frame(vm, target.frame_id)? {
-        if let Some(reflect) = crate::js::ecmar_rt::original_reflect(vm)
-            && let Ok(gopd) = vm.get_property(reflect, "getOwnPropertyDescriptor")
-        {
-            return vm.call_value(gopd, reflect, &[local, key_val]);
-        }
-        return Ok(js_undef());
-    }
     if is_cross_origin_silent_key(vm, key_val, &key) {
         return Ok(js_undef());
     }
@@ -537,16 +570,41 @@ fn remote_win_deny(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<J
     Err(throw_remote_security_error(vm, fid, &key))
 }
 
-fn remote_win_own_keys(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
+fn remote_win_define(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
+    match local_window(vm, this)? {
+        Some(window) => window_proxy::window_define(vm, &window, args),
+        None => remote_win_deny(vm, this, args),
+    }
+}
+
+fn remote_win_delete(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
+    match local_window(vm, this)? {
+        Some(window) => window_proxy::window_delete(vm, &window, args),
+        None => remote_win_deny(vm, this, args),
+    }
+}
+
+fn remote_win_get_proto(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
+    match local_window(vm, this)? {
+        Some(window) => window_proxy::window_get_proto(vm, &window, args),
+        None => remote_get_proto(vm, this, args),
+    }
+}
+
+fn remote_win_set_proto(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
+    match local_window(vm, this)? {
+        Some(window) => window_proxy::window_set_proto(vm, &window, args),
+        None => remote_set_proto(vm, this, args),
+    }
+}
+
+fn remote_win_own_keys(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
+    if let Some(window) = local_window(vm, this)? {
+        return window_proxy::window_own_keys(vm, &window, args);
+    }
     let fid = get_this_data::<RemoteWindowTarget>(vm, this)
         .map(|t| t.frame_id)
         .unwrap_or(0);
-    if let Some(local) = local_window_for_frame(vm, fid)?
-        && let Some(reflect) = crate::js::ecmar_rt::original_reflect(vm)
-        && let Ok(own_keys_fn) = vm.get_property(reflect, "ownKeys")
-    {
-        return vm.call_value(own_keys_fn, reflect, &[local]);
-    }
     let count = with_bridge(vm, |st| st.frame_tree.children_of(fid).len())?;
     let mut keys = Vec::with_capacity(REMOTE_WINDOW_ALLOWLIST.len() + count);
     for idx in 0..count {

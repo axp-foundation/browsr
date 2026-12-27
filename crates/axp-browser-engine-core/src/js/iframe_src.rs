@@ -22,24 +22,8 @@ use crate::js::location::{
 };
 
 /// Build a child iframe's `location` JS object bound to `(doc_id, iframe_slot, generation)`.
-pub(crate) fn build_child_location(
-    vm: &mut Vm,
-    doc_id: u32,
-    iframe_slot: u32,
-    generation: u32,
-    parent_doc_id: Option<u32>,
-) -> EcmaResult<Handle> {
-    let loc = install_host_data_object(
-        vm,
-        vm.object_proto(),
-        ChildWindowHandle {
-            iframe_slot,
-            generation,
-            doc_id,
-            parent_doc_id,
-            location: None,
-        },
-    )?;
+pub(crate) fn build_child_location(vm: &mut Vm, window: &ChildWindowHandle) -> EcmaResult<Handle> {
+    let loc = install_host_data_object(vm, vm.object_proto(), *window)?;
     let mark = save_gc_roots(vm);
     push_gc_root(vm, JsValue::from_handle(loc));
     let res = attach_child_location_accessors(vm, loc);
@@ -145,22 +129,7 @@ fn child_loc_set_hash(vm: &mut Vm, t: JsValue, a: &[JsValue]) -> EcmaResult<JsVa
     let old_url = read_child_loc_url(vm, t);
     let next_url = compute_next_hash(&old_url, &arg_str(vm, a, 0));
     write_child_loc_url(vm, t, next_url.clone());
-    if old_url != next_url
-        && let Ok(ev) = crate::js::ecmar_rt::alloc_object(vm)
-        && let Ok(ev_type) = js_str(vm, "hashchange")
-        && let Ok(old_v) = js_str(vm, &old_url)
-        && let Ok(new_v) = js_str(vm, &next_url)
-    {
-        let _ = crate::js::ecmar_rt::define_readonly_prop(vm, ev, "type", ev_type);
-        let _ = crate::js::ecmar_rt::define_readonly_prop(vm, ev, "oldURL", old_v);
-        let _ = crate::js::ecmar_rt::define_readonly_prop(vm, ev, "newURL", new_v);
-        let _ = crate::js::iframe_lifecycle::dispatch_window_event_for_doc(
-            vm,
-            Some(h.doc_id),
-            "hashchange",
-            JsValue::from_handle(ev),
-        );
-    }
+    crate::js::location::dispatch_hashchange(vm, Some(h.doc_id), &old_url, &next_url);
     Ok(JsValue::undefined())
 }
 
@@ -168,16 +137,25 @@ fn read_child_loc_url(vm: &Vm, this: JsValue) -> String {
     get_this_data::<ChildWindowHandle>(vm, this)
         .and_then(|h| {
             with_bridge(vm, |st| {
-                let cur = st.child_frames.get(&h.doc_id).map(|c| c.url.clone());
-                match cur {
-                    Some(u) if !u.is_empty() && u != "about:blank" => Some(u),
-                    _ => st.base_url.clone(),
-                }
+                st.child_frames.get(&h.doc_id).map(|c| c.url.clone())
             })
             .ok()
             .flatten()
         })
+        .filter(|url| !url.is_empty())
         .unwrap_or_else(|| "about:blank".to_owned())
+}
+
+/// Return the URL that relative URLs of the child document resolve against.
+///
+/// An `about:blank` document uses the URL of the document that created it.
+fn read_child_base_url(vm: &Vm, this: JsValue) -> Option<String> {
+    let doc_id = get_this_data::<ChildWindowHandle>(vm, this)?.doc_id;
+    with_bridge(vm, |st| {
+        st.document_base_url_for(Some(doc_id)).map(str::to_owned)
+    })
+    .ok()
+    .flatten()
 }
 
 fn write_child_loc_url(vm: &Vm, this: JsValue, next: String) {
@@ -247,134 +225,17 @@ pub(crate) fn child_loc_set_href(
             "location.href",
         ));
     }
-    let raw = arg_str(vm, args, 0);
+    let raw = crate::js::location::resolve_for_caller(vm, arg_str(vm, args, 0));
     let current = read_child_loc_url(vm, this);
-    let next = compute_next_href(&current, raw.clone());
+    let base = read_child_base_url(vm, this).unwrap_or_else(|| current.clone());
+    let raw = compute_next_href(&base, raw);
+    let next = raw.clone();
     if is_hash_only_change(&current, &next) {
         write_child_loc_url(vm, this, next);
     } else if let Some(valid) = validate_script_navigation_url(&current, &raw) {
         crate::js::iframe::navigate_child_iframe(vm, this, &valid)?;
     }
     Ok(JsValue::undefined())
-}
-
-fn is_ident_start(b: u8) -> bool {
-    b.is_ascii_alphabetic() || b == b'_' || b == b'$'
-}
-
-fn is_ident_cont(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || b == b'_' || b == b'$'
-}
-
-fn skip_ws_and_comments(bytes: &[u8], i: &mut usize) {
-    while let Some(&b) = bytes.get(*i) {
-        if b.is_ascii_whitespace() {
-            *i += 1;
-        } else if b == b'/' && bytes.get(*i + 1) == Some(&b'/') {
-            *i = bytes[*i + 2..]
-                .iter()
-                .position(|&c| c == b'\n')
-                .map_or(bytes.len(), |p| *i + 2 + p);
-        } else if b == b'/' && bytes.get(*i + 1) == Some(&b'*') {
-            let end = bytes[*i + 2..].windows(2).position(|w| w == b"*/");
-            *i = end.map_or(bytes.len(), |p| *i + 4 + p);
-        } else {
-            break;
-        }
-    }
-}
-
-fn read_ident(bytes: &[u8], i: &mut usize) -> Option<String> {
-    if !bytes.get(*i).is_some_and(|&b| is_ident_start(b)) {
-        return None;
-    }
-    let start = *i;
-    *i += 1;
-    while bytes.get(*i).is_some_and(|&b| is_ident_cont(b)) {
-        *i += 1;
-    }
-    std::str::from_utf8(&bytes[start..*i])
-        .ok()
-        .map(str::to_owned)
-}
-
-/// Extract top-level `var`, `let`, `const`, `function`, and `class` declaration names from JS source.
-pub(crate) fn extract_top_level_decls(source: &str) -> Vec<String> {
-    let bytes = source.as_bytes();
-    let mut out = Vec::new();
-    let (mut i, mut brace, mut paren, mut bracket) = (0usize, 0usize, 0usize, 0usize);
-    let (mut in_var_decl, mut expect_var_ident) = (false, false);
-    while i < bytes.len() {
-        skip_ws_and_comments(bytes, &mut i);
-        let Some(&b) = bytes.get(i) else { break };
-        if matches!(b, b'\'' | b'"' | b'`') {
-            i += 1;
-            while bytes.get(i).is_some_and(|&c| c != b) {
-                i += if bytes[i] == b'\\' { 2 } else { 1 };
-            }
-            i = (i + 1).min(bytes.len());
-            continue;
-        }
-        let at_top = brace == 0 && paren == 0 && bracket == 0;
-        match b {
-            b'{' => brace += 1,
-            b'}' => {
-                brace = brace.saturating_sub(1);
-                if brace == 0 && paren == 0 && bracket == 0 {
-                    in_var_decl = false;
-                    expect_var_ident = false;
-                }
-            }
-            b'(' => paren += 1,
-            b')' => paren = paren.saturating_sub(1),
-            b'[' => bracket += 1,
-            b']' => bracket = bracket.saturating_sub(1),
-            b';' if at_top => {
-                in_var_decl = false;
-                expect_var_ident = false;
-            }
-            b',' if at_top && in_var_decl => {
-                expect_var_ident = true;
-            }
-            _ if is_ident_start(b) => {
-                if let Some(word) = read_ident(bytes, &mut i) {
-                    if at_top {
-                        if matches!(
-                            word.as_str(),
-                            "var" | "let" | "const" | "function" | "class"
-                        ) {
-                            if matches!(word.as_str(), "var" | "let" | "const") {
-                                in_var_decl = true;
-                                expect_var_ident = true;
-                            } else {
-                                in_var_decl = false;
-                                expect_var_ident = false;
-                                skip_ws_and_comments(bytes, &mut i);
-                                if word == "function" && bytes.get(i) == Some(&b'*') {
-                                    i += 1;
-                                    skip_ws_and_comments(bytes, &mut i);
-                                }
-                                if let Some(name) = read_ident(bytes, &mut i)
-                                    && !out.contains(&name)
-                                {
-                                    out.push(name);
-                                }
-                            }
-                        } else if in_var_decl && expect_var_ident {
-                            if !out.contains(&word) {
-                                out.push(word);
-                            }
-                            expect_var_ident = false;
-                        }
-                    }
-                    continue;
-                }
-            }
-            _ => {}
-        }
-        i += 1;
-    }
-    out
 }
 
 fn is_xml_mime(mime: &str) -> bool {
@@ -427,7 +288,7 @@ pub(crate) fn load_blob_iframe_src(
             && !src.trim().is_empty()
             && let Err(err) = eval_child_script_in_context(vm, doc_id, generation, &src)
         {
-            report_child_script_error(vm, doc_id, generation, &err.to_string());
+            report_child_script_error(vm, doc_id, &err.to_string());
         }
     }
     with_bridge(vm, |state| {
@@ -479,7 +340,6 @@ pub(crate) fn reset_iframe_for_src(
     let max_bytes = replace_child_frame_dom(vm, doc_id, None, value, SlabDom::new(), false)?;
     if let Some(store) = child_window_store_mut(vm) {
         store.executed_script_counts.remove(&(doc_id, generation));
-        store.listeners.remove(&(doc_id, generation));
     }
     if value
         .get(..5)

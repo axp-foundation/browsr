@@ -8,8 +8,8 @@ use crate::js::dom_bridge::{check_string_limit, with_bridge};
 use crate::js::dom_constructors::ctor_table::DOM_CTORS;
 use crate::js::dom_constructors::registry::{html_element_ctor, pop_upgrade_el};
 use crate::js::ecmar_rt::{
-    arg_bool, arg_str, define_accessor, define_ctor_meta, define_readonly_prop, get_vm_data,
-    js_bool, js_num, js_str, js_undef, pin_internal_gc_root, set_prop, type_error,
+    arg_bool, arg_str, define_accessor, define_ctor_meta, define_readonly_prop, js_bool, js_num,
+    js_str, js_undef, set_prop, type_error,
 };
 use crate::js::element::{ElementHandle, require_live_handle};
 use crate::js::iframe::with_doc_dom;
@@ -199,8 +199,8 @@ pub(crate) fn install_dom_constructors(vm: &mut Vm, window: Handle) -> EcmaResul
     }
     let img_ctor_val = JsValue::from_handle(img_ctor);
     define_ctor_meta(vm, img_ctor, "Image", 0)?;
-    pin_internal_gc_root(vm, img_proto);
-    crate::js::ecmar_rt::set_vm_data(vm, ImageProto(img_proto));
+    crate::js::internal_roots::pin_realm_gc_root(vm, img_proto);
+    crate::js::internal_roots::set_realm_state(vm, ImageProto(img_proto));
     super::html_protos::store_html_element_protos(vm, &protos);
     super::interfaces::store_interface_protos(
         vm,
@@ -272,7 +272,7 @@ fn image_ctor(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResult<JsVal
         }
     })?;
     let obj = crate::js::element::make_element_object(handle, vm)?;
-    if let Some(proto_h) = get_vm_data::<ImageProto>(vm).map(|p| p.0)
+    if let Some(proto_h) = crate::js::internal_roots::get_realm_state::<ImageProto>(vm).map(|p| p.0)
         && let Some(mut js_obj) = vm.heap.obj_mut(obj)
     {
         js_obj.set_proto(Some(proto_h));

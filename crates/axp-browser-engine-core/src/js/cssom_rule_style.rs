@@ -9,8 +9,7 @@ use ecmar::{EcmaResult, Handle, HeapKind, HostData, JsValue, Vm};
 use crate::js::dom_extras::camel_to_kebab;
 use crate::js::ecmar_rt::{
     alloc_object, arg, arg_str, define_accessor, define_method, get_prop,
-    get_property_with_receiver, get_vm_data, install_host_data_object, js_bool, js_num, js_str,
-    js_undef, pin_internal_gc_root, set_vm_data,
+    get_property_with_receiver, install_host_data_object, js_bool, js_num, js_str, js_undef,
 };
 use crate::js::element::unwrap_proxy_target;
 
@@ -90,14 +89,16 @@ impl HostData for RuleStyleData {
 struct RuleStyleHandlerRoot(Handle);
 
 fn ensure_rule_style_handler(vm: &mut Vm) -> EcmaResult<Handle> {
-    if let Some(root) = get_vm_data::<RuleStyleHandlerRoot>(vm).copied() {
+    if let Some(root) =
+        crate::js::internal_roots::get_realm_state::<RuleStyleHandlerRoot>(vm).copied()
+    {
         return Ok(root.0);
     }
     let handler = alloc_object(vm)?;
     define_method(vm, handler, "get", Box::new(rule_style_proxy_get))?;
     define_method(vm, handler, "set", Box::new(rule_style_proxy_set))?;
-    pin_internal_gc_root(vm, handler);
-    set_vm_data(vm, RuleStyleHandlerRoot(handler));
+    crate::js::internal_roots::pin_realm_gc_root(vm, handler);
+    crate::js::internal_roots::set_realm_state(vm, RuleStyleHandlerRoot(handler));
     Ok(handler)
 }
 

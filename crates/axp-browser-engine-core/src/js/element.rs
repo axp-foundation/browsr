@@ -100,6 +100,12 @@ pub(crate) fn make_element_object(handle: ElementHandle, vm: &mut Vm) -> EcmaRes
     {
         return Ok(cached);
     }
+    // A node object belongs to the realm of its document, whichever realm asks for it first.
+    if let Some(realm) = crate::js::child_realm::ensure_doc_realm(vm, handle.doc_id)
+        && realm != vm.current_realm()
+    {
+        return vm.with_retained_realm(realm, |vm| make_element_object(handle, vm));
+    }
     let cache_key = (handle.doc_id, handle.slot, handle.generation);
     let (kind, root_info) = with_doc_dom(vm, handle.doc_id, |state| {
         let Some(n) = state.dom.get_checked(handle.slot, handle.generation) else {
@@ -286,34 +292,7 @@ pub(crate) fn with_live_handle_mut<R>(
 pub(crate) use crate::js::element_proto::{set_text_content, set_text_content_detached};
 pub(crate) use crate::js::observer_proto::reclaim_unwrapped_subtrees;
 
-pub(crate) fn is_ancestor_or_too_deep(dom: &SlabDom, candidate: u32, node: u32) -> bool {
-    let mut current = node;
-    let mut hops = 0usize;
-    while current != NO_NODE && hops < MAX_PARENT_HOPS {
-        if current == candidate {
-            return true;
-        }
-        let Some(slot) = dom.get(current) else {
-            return false;
-        };
-        current = slot.parent;
-        hops = hops.saturating_add(1);
-    }
-    current != NO_NODE
-}
-
-/// Collect `(slot, generation)` for `root` and all descendants (including shadow roots).
-pub(crate) fn collect_subtree_handles(dom: &SlabDom, root: u32) -> Vec<(u32, u32)> {
-    let mut nodes = Vec::new();
-    let mut stack = vec![root];
-    while let Some(idx) = stack.pop() {
-        let Some(slot) = dom.get(idx) else { continue };
-        nodes.push((slot.slot_index, slot.generation));
-        stack.extend(slot.shadow_root);
-        stack.extend(slot.children.iter().copied());
-    }
-    nodes
-}
+pub(crate) use crate::js::dom_tree_walk::{collect_subtree_handles, is_ancestor_or_too_deep};
 
 pub(super) fn element_get_attribute_names(
     vm: &mut Vm,

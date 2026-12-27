@@ -175,7 +175,8 @@ pub(crate) struct XrPrototypes {
 }
 
 impl XrPrototypes {
-    fn trace(&self, visitor: &mut dyn FnMut(JsValue)) {
+    /// Keep all prototypes alive for as long as the current realm lives.
+    pub(crate) fn pin(&self, vm: &mut ecmar::Vm) {
         for h in [
             self.system_proto,
             self.session_proto,
@@ -198,7 +199,7 @@ impl XrPrototypes {
         .into_iter()
         .flatten()
         {
-            visitor(JsValue::from_handle(h));
+            crate::js::internal_roots::pin_realm_gc_root(vm, h);
         }
     }
 }
@@ -231,28 +232,22 @@ impl XrSessionState {
 /// VM-global GC-rooted WebXR runtime state.
 pub(crate) struct XrRuntimeState {
     pub(crate) backend: Box<dyn XrBackend>,
-    pub(crate) protos: XrPrototypes,
     pub(crate) system_listeners: Vec<XrListenerEntry>,
     pub(crate) sessions: Vec<XrSessionState>,
     pub(crate) raf_queue: Vec<XrRafEntry>,
     pub(crate) next_session_id: u64,
     pub(crate) next_raf_handle: u64,
-    pub(crate) raf_trampoline: Option<JsValue>,
-    pub(crate) raf_deactivate_fn: Option<JsValue>,
 }
 
 impl Default for XrRuntimeState {
     fn default() -> Self {
         Self {
             backend: Box::new(InlineXrBackend),
-            protos: XrPrototypes::default(),
             system_listeners: Vec::new(),
             sessions: Vec::new(),
             raf_queue: Vec::new(),
             next_session_id: 0,
             next_raf_handle: 0,
-            raf_trampoline: None,
-            raf_deactivate_fn: None,
         }
     }
 }
@@ -267,7 +262,6 @@ impl HostData for XrRuntimeState {
     }
 
     fn trace(&self, visitor: &mut dyn FnMut(JsValue)) {
-        self.protos.trace(visitor);
         for listener in &self.system_listeners {
             visitor(listener.callback);
         }
@@ -276,12 +270,6 @@ impl HostData for XrRuntimeState {
         }
         for entry in &self.raf_queue {
             visitor(entry.callback);
-        }
-        if let Some(t) = self.raf_trampoline {
-            visitor(t);
-        }
-        if let Some(d) = self.raf_deactivate_fn {
-            visitor(d);
         }
     }
 }

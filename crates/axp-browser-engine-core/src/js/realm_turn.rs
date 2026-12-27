@@ -101,6 +101,7 @@ impl FrameJsRealm {
         let mut guard = shared.try_borrow_mut().map_err(|_| {
             CoreEngineError::Script("DOM bridge remained borrowed before turn".to_owned())
         })?;
+        crate::js::iframe::swap_active_doc(&mut guard, None);
         guard.dom = std::mem::take(dom);
         guard.limits = limits;
         guard.base_url = self
@@ -127,7 +128,6 @@ impl FrameJsRealm {
         if let Some(ft) = self.pending_frame_tree.take() {
             guard.frame_tree = ft;
         }
-        guard.active_doc = None;
         drop(guard);
 
         if let Some(loader) = self.module_loader.as_ref() {
@@ -210,6 +210,9 @@ impl FrameJsRealm {
             Some((url, replace)) => (Some(url), replace),
             None => (None, false),
         };
+        if let Some(realm) = self.realm.as_mut() {
+            crate::js::child_realm::drop_retired_realms(realm.vm_mut());
+        }
         let missing_module_urls = self
             .module_loader
             .as_ref()
@@ -223,10 +226,10 @@ impl FrameJsRealm {
         let mut guard = shared.try_borrow_mut().map_err(|_| {
             CoreEngineError::Script("DOM bridge remained borrowed after turn".to_owned())
         })?;
+        crate::js::iframe::swap_active_doc(&mut guard, None);
         *dom = std::mem::take(&mut guard.dom);
         self.pending_child_frames = Some(std::mem::take(&mut guard.child_frames));
         self.pending_frame_tree = Some(std::mem::take(&mut guard.frame_tree));
-        guard.active_doc = None;
         if let Some((local, session)) = storage.as_mut() {
             let (l, s) = guard.sync_top_storage_out();
             **local = l;
@@ -284,8 +287,8 @@ fn restore_from_bridge(
     storage: &mut Option<StoragePair<'_>>,
 ) {
     if let Ok(mut guard) = shared.try_borrow_mut() {
+        crate::js::iframe::swap_active_doc(&mut guard, None);
         *dom = std::mem::take(&mut guard.dom);
-        guard.active_doc = None;
         if let Some((local, session)) = storage.as_mut() {
             let (l, s) = guard.sync_top_storage_out();
             **local = l;
