@@ -11,6 +11,7 @@ mod background_props_fmt;
 mod background_props_parse;
 mod border_format;
 mod border_props;
+mod calc_size;
 mod cascade;
 mod cascade_decl;
 mod color;
@@ -96,6 +97,7 @@ pub use border_props::{
     BorderRadii, BorderSide, BorderSideKey, BorderSideStyle, BorderSides, BoxShadow, CornerRadius,
     Outline, OutlineStyle,
 };
+pub(crate) use calc_size::canonicalize_calc_size;
 #[cfg(test)]
 pub(crate) use cascade::compute_styles_with_media_and_extra;
 pub use cascade::{

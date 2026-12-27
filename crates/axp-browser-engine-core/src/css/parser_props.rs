@@ -43,6 +43,9 @@ pub(super) fn apply_wave1_declaration(
     raw_value: &str,
     v: &str,
 ) -> bool {
+    if super::calc_size::apply_calc_size_declaration(style, property, v, &flags.lengths) {
+        return true;
+    }
     if apply_gap1_declaration(style, property, raw_value, v, &flags.lengths) {
         return true;
     }
