@@ -131,7 +131,7 @@ fn lin_to_srgb(c: f64) -> f64 {
         c.signum() * (1.055 * a.powf(1.0 / 2.4) - 0.055)
     }
 }
-fn to_u8(rgb: [f64; 3], a: f64) -> [u8; 4] {
+pub(super) fn to_u8(rgb: [f64; 3], a: f64) -> [u8; 4] {
     let u = |v: f64| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
     [u(rgb[0]), u(rgb[1]), u(rgb[2]), u(a)]
 }
@@ -171,11 +171,9 @@ fn parse_ext(v: &str, ctx: ColorParseContext, depth: usize) -> Option<Option<F64
     let (raw_name, rest) = v.split_once('(')?;
     let inner = rest.strip_suffix(')')?;
     let name = raw_name.to_ascii_lowercase();
-    let is_from = |s: &str| {
-        let t = s.trim_start();
-        t.get(..4).is_some_and(|k| k.eq_ignore_ascii_case("from"))
-            && t.as_bytes().get(4).is_some_and(u8::is_ascii_whitespace)
-    };
+    let t = inner.trim_start();
+    let is_from = t.get(..4).is_some_and(|k| k.eq_ignore_ascii_case("from"))
+        && t.as_bytes().get(4).is_some_and(u8::is_ascii_whitespace);
     let rel_kind = match name.as_str() {
         "rgb" | "rgba" => Some(0),
         "hsl" | "hsla" => Some(1),
@@ -187,7 +185,7 @@ fn parse_ext(v: &str, ctx: ColorParseContext, depth: usize) -> Option<Option<F64
         _ => None,
     };
     if let Some(kind) = rel_kind
-        && is_from(inner)
+        && is_from
     {
         return Some(parse_rel(inner, kind, ctx, depth));
     }
@@ -228,10 +226,23 @@ fn parse_srgb_f64(v: &str) -> Option<F64C> {
     let has_comma = lhs.contains(',');
     let parts = split_top(lhs, if has_comma { ',' } else { ' ' });
     let (ch, alpha_tok) = match parts.as_slice() {
-        [a, b, c] => ([*a, *b, *c], a_tok),
+        [a, b, c] if !(has_comma && a_tok.is_some()) => ([*a, *b, *c], a_tok),
         [a, b, c, d] if has_comma && a_tok.is_none() => ([*a, *b, *c], Some(*d)),
         _ => return None,
     };
+    if has_comma
+        && (ch
+            .iter()
+            .chain(&alpha_tok)
+            .any(|t| t.eq_ignore_ascii_case("none"))
+            || if name.starts_with("rgb") {
+                ch.iter().any(|t| t.ends_with('%')) && ch.iter().any(|t| !t.ends_with('%'))
+            } else {
+                !ch[1].ends_with('%') || !ch[2].ends_with('%')
+            })
+    {
+        return None;
+    }
     let alpha = parse_alpha(alpha_tok)?;
     if name.starts_with("rgb") {
         let r = num_pct(ch[0], 255.0)?.clamp(0.0, 255.0) / 255.0;
@@ -755,37 +766,8 @@ pub fn lch_to_srgb_u8(l: f64, c: f64, h: f64, alpha: f64) -> [u8; 4] {
     to_u8(lab_to_srgb(l, a, b), alpha)
 }
 
-/// Convert sRGB channels (`0.0..=1.0`) to Björn Ottosson OKLab `[L, a, b]`.
-#[must_use]
-pub fn srgb_to_oklab(r: f64, g: f64, b: f64) -> [f64; 3] {
-    let [lr, lg, lb] = [r, g, b].map(srgb_to_lin);
-    let l = (0.412_221_470_8 * lr + 0.536_332_536_3 * lg + 0.051_445_992_9 * lb).cbrt();
-    let m = (0.211_903_498_2 * lr + 0.680_699_545_1 * lg + 0.107_396_956_6 * lb).cbrt();
-    let s = (0.088_302_461_9 * lr + 0.281_718_837_6 * lg + 0.629_978_700_5 * lb).cbrt();
-    [
-        0.210_454_255_3 * l + 0.793_617_785_0 * m - 0.004_072_046_8 * s,
-        1.977_998_495_1 * l - 2.428_592_205_0 * m + 0.450_593_709_9 * s,
-        0.025_904_037_1 * l + 0.782_771_766_2 * m - 0.808_675_766_0 * s,
-    ]
-}
-
-fn oklab_to_srgb(l_in: f64, a_ch: f64, b_ch: f64) -> [f64; 3] {
-    let l = (l_in + 0.396_337_777_4 * a_ch + 0.215_803_757_3 * b_ch).powi(3);
-    let m = (l_in - 0.105_561_345_8 * a_ch - 0.063_854_172_8 * b_ch).powi(3);
-    let s = (l_in - 0.089_484_177_5 * a_ch - 1.291_485_548_0 * b_ch).powi(3);
-    [
-        4.076_741_662_1 * l - 3.307_711_591_3 * m + 0.230_969_929_2 * s,
-        -1.268_438_004_6 * l + 2.609_757_401_1 * m - 0.341_319_396_5 * s,
-        -0.004_196_086_3 * l - 0.703_418_614_7 * m + 1.707_614_701_0 * s,
-    ]
-    .map(lin_to_srgb)
-}
-
-/// Convert OKLab (`L` in `0..=1`, `alpha` in `0..=1`) to RGBA bytes.
-#[must_use]
-pub fn oklab_to_srgb_u8(l: f64, a_ch: f64, b_ch: f64, alpha: f64) -> [u8; 4] {
-    to_u8(oklab_to_srgb(l, a_ch, b_ch), alpha)
-}
+use super::color_convert::oklab_to_srgb;
+pub use super::color_convert::{oklab_to_srgb_u8, srgb_to_oklab};
 
 /// Convert OKLCH (`L` in `0..=1`, `H` in degrees, `alpha` in `0..=1`) to RGBA bytes.
 #[must_use]

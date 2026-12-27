@@ -471,6 +471,9 @@ fn parse_op_ext(name: &str, args: &[&str], ctx: &LengthContext) -> Option<Transf
         ("skewx", [x]) => a(x).map(O::SkewX),
         ("skewy", [y]) => a(y).map(O::SkewY),
         ("perspective", [d]) => {
+            if d.trim().eq_ignore_ascii_case("none") {
+                return Some(O::Perspective(f64::INFINITY));
+            }
             let px = f64::from(strict_px(d, ctx)?);
             (px >= 0.0).then_some(O::Perspective(px))
         }

@@ -8,21 +8,18 @@ use std::sync::Arc;
 use cssparser::{ParseError, Parser, Token};
 
 use crate::dom::SlabDom;
-use crate::layout::Viewport;
 
 use super::at_rules::{MediaEnv, media_query_matches};
 use super::at_rules_ext::eval_supports_query;
-use super::custom_props::{CustomPropScope, resolve_var_references};
 use super::flex_grid::split_top_level_whitespace;
-use super::parser::{apply_declaration, parse_declaration_list};
+use super::parser::parse_declaration_list;
 use super::rule_index::media_env_key;
 use super::single_style::collect_style_texts_fast;
 use super::style_map::FxHashMap;
 use super::transitions::{
     AnimationDirection, AnimationIterationCount, AnimationPlayState, TimingFunction,
 };
-use super::types::{ComputedStyle, Declaration, InheritedFlags};
-use super::units::LengthContext;
+use super::types::{ComputedStyle, Declaration};
 use super::values::split_top_level_commas;
 
 const MAX_KEYFRAME_DEPTH: usize = 16;
@@ -354,7 +351,10 @@ pub(super) fn apply_animation_declaration(
     prop: &str,
     raw: &str,
 ) -> bool {
-    let first = raw.split(',').next().unwrap_or(raw);
+    let first = split_top_level_commas(raw)
+        .into_iter()
+        .next()
+        .unwrap_or(raw);
     match prop {
         "animation" => style.animation = parse_animation_shorthand(raw).map(Box::new),
         "animation-name" => {
@@ -502,7 +502,7 @@ fn is_animation_keyword_or_fn(lower: &str) -> bool {
 pub(super) fn apply_forwards_keyframes(
     style: &mut ComputedStyle,
     keyframes: &KeyframeMap,
-    props: Option<&CustomPropScope>,
+    props: Option<&super::custom_props::CustomPropScope>,
     elapsed_ms: Option<f64>,
 ) {
     apply_forwards_keyframes_with_viewport(
@@ -510,17 +510,18 @@ pub(super) fn apply_forwards_keyframes(
         keyframes,
         props,
         elapsed_ms,
-        Viewport::default(),
+        crate::layout::Viewport::default(),
     );
 }
 
 /// Apply the final (`100%`/`to`) keyframe declarations resolved against `vp`.
+#[cfg(test)]
 pub(super) fn apply_forwards_keyframes_with_viewport(
     style: &mut ComputedStyle,
     keyframes: &KeyframeMap,
-    props: Option<&CustomPropScope>,
+    props: Option<&super::custom_props::CustomPropScope>,
     elapsed_ms: Option<f64>,
-    vp: Viewport,
+    vp: crate::layout::Viewport,
 ) {
     let Some(spec) = style.animation.as_deref() else {
         return;
@@ -537,14 +538,14 @@ pub(super) fn apply_forwards_keyframes_with_viewport(
     let Some(stops) = keyframes.get(name) else {
         return;
     };
-    let mut flags = InheritedFlags {
-        lengths: LengthContext {
+    let mut flags = super::types::InheritedFlags {
+        lengths: super::units::LengthContext {
             font_size: style.font_size,
             root_font_size: style.root_font_size,
             viewport_width: vp.width,
             viewport_height: vp.height,
         },
-        ..InheritedFlags::default()
+        ..super::types::InheritedFlags::default()
     };
     for decl in stops
         .iter()
@@ -553,11 +554,11 @@ pub(super) fn apply_forwards_keyframes_with_viewport(
         .filter(|d| !d.property.starts_with("--"))
     {
         if decl.has_var {
-            if let Some(v) = resolve_var_references(&decl.value, props) {
-                apply_declaration(style, &mut flags, &decl.property, &v);
+            if let Some(v) = super::custom_props::resolve_var_references(&decl.value, props) {
+                super::parser::apply_declaration(style, &mut flags, &decl.property, &v);
             }
         } else {
-            apply_declaration(style, &mut flags, &decl.property, &decl.value);
+            super::parser::apply_declaration(style, &mut flags, &decl.property, &decl.value);
         }
     }
 }
@@ -566,6 +567,7 @@ pub(super) fn apply_forwards_keyframes_with_viewport(
 mod tests {
     use super::*;
     use crate::css::types::{Length, Visibility};
+    use crate::layout::Viewport;
 
     #[test]
     fn parses_angular_fade_in_keyframes_and_shorthand() {
@@ -656,5 +658,31 @@ mod tests {
         ));
         apply_forwards_keyframes_with_viewport(&mut style_calc, &map_calc, None, None, vp);
         assert_eq!(style_calc.width, Length::Px(410.0));
+    }
+
+    #[test]
+    fn parses_comma_bearing_animation_timing_functions() {
+        let mut style = ComputedStyle::default();
+        assert!(apply_animation_declaration(
+            &mut style,
+            "animation-timing-function",
+            "steps(1, end), linear"
+        ));
+        assert_eq!(
+            style.animation.as_deref().map(|s| s.timing_function),
+            Some(TimingFunction::Steps(
+                1,
+                super::super::transitions::StepPosition::End
+            ))
+        );
+        assert!(apply_animation_declaration(
+            &mut style,
+            "animation-timing-function",
+            "cubic-bezier(0, -0.4, 1, -0.4)"
+        ));
+        assert_eq!(
+            style.animation.as_deref().map(|s| s.timing_function),
+            Some(TimingFunction::CubicBezier(0.0, -0.4, 1.0, -0.4))
+        );
     }
 }

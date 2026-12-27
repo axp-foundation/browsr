@@ -24,6 +24,7 @@ pub(super) fn hash_computed_style(s: &ComputedStyle) -> u64 {
 
 fn hash_box_fields<H: Hasher>(s: &ComputedStyle, h: &mut H) {
     s.display.hash(h);
+    s.display_computed.hash(h);
     s.visibility.hash(h);
     s.opacity.to_bits().hash(h);
     s.position.hash(h);
@@ -61,6 +62,7 @@ fn hash_paint_and_text_fields<H: Hasher>(s: &ComputedStyle, h: &mut H) {
     s.object_position.hash_into(h);
     s.clip_path.hash_into(h);
     hash_filters(&s.filters, h);
+    hash_filters(&s.backdrop_filters, h);
     s.mask_image.is_some().hash(h);
     if let Some(ref m) = s.mask_image {
         m.hash_into(h);
@@ -74,6 +76,7 @@ fn hash_paint_and_text_fields<H: Hasher>(s: &ComputedStyle, h: &mut H) {
         lsi.hash_into(h);
     }
     s.color.hash(h);
+    s.computed_colors.hash(h);
     s.border_color.hash(h);
     s.border_width.to_bits().hash(h);
     s.border_sides.hash_into(h);
@@ -230,6 +233,8 @@ fn hash_opt_gradient<H: Hasher>(grad: Option<&LinearGradient>, h: &mut H) {
         Some(g) => {
             1u8.hash(h);
             g.angle_deg.to_bits().hash(h);
+            g.direction_keyword.hash(h);
+            g.color_interpolation.hash(h);
             g.stops.len().hash(h);
             for stop in &g.stops {
                 stop.color.hash(h);
@@ -305,6 +310,7 @@ pub(crate) fn style_eq_bits(a: &ComputedStyle, b: &ComputedStyle) -> bool {
 
 fn box_fields_eq(a: &ComputedStyle, b: &ComputedStyle) -> bool {
     a.display == b.display
+        && a.display_computed == b.display_computed
         && a.visibility == b.visibility
         && a.opacity.to_bits() == b.opacity.to_bits()
         && a.position == b.position
@@ -347,10 +353,12 @@ fn paint_and_text_fields_eq(a: &ComputedStyle, b: &ComputedStyle) -> bool {
         && a.object_position == b.object_position
         && a.clip_path == b.clip_path
         && a.filters == b.filters
+        && a.backdrop_filters == b.backdrop_filters
         && a.mask_image == b.mask_image
         && a.border_image == b.border_image
         && a.list_style_image == b.list_style_image
         && a.color == b.color
+        && a.computed_colors == b.computed_colors
         && a.border_color == b.border_color
         && a.border_width.to_bits() == b.border_width.to_bits()
         && a.border_sides.eq_bits(&b.border_sides)
@@ -484,6 +492,8 @@ fn opt_gradient_eq_bits(a: Option<&LinearGradient>, b: Option<&LinearGradient>) 
         (None, None) => true,
         (Some(x), Some(y)) => {
             x.angle_deg.to_bits() == y.angle_deg.to_bits()
+                && x.direction_keyword == y.direction_keyword
+                && x.color_interpolation == y.color_interpolation
                 && x.stops.len() == y.stops.len()
                 && x.stops
                     .iter()

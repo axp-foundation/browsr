@@ -5,12 +5,13 @@ use std::collections::HashMap;
 use crate::css::{
     AspectRatio, BackgroundImage, Color, ComputedStyle, CustomPropScope, Display, FlexDirection,
     FlexWrap, FontFeatureSetting, GridTrack, GridTrackBound, Length, Position, TextShadow,
-    Visibility, format_background_box, format_background_image, format_background_position,
-    format_background_repeat, format_background_size, format_border_image_repeat,
-    format_border_radii, format_border_side, format_box_shadows, format_clip_path,
-    format_corner_radius, format_filter, format_grid_auto_tracks, format_mask_image,
-    format_object_fit, format_object_position, format_outline, format_outline_offset,
-    format_single_background_image, format_transform_origin,
+    Visibility, all_properties, format_background_box, format_background_image,
+    format_background_position, format_background_repeat, format_background_size,
+    format_border_image_repeat, format_border_radii, format_border_side, format_box_shadows,
+    format_clip_path, format_corner_radius, format_filter_with_current, format_grid_auto_tracks,
+    format_mask_image, format_object_fit, format_object_position, format_outline,
+    format_outline_offset, format_single_background_image, format_transform_matrix,
+    format_transform_origin,
 };
 
 use super::computed_style::ComputedStyleData;
@@ -34,6 +35,8 @@ pub(super) fn serialize_computed_style(
         ordered_keys.push(k.to_owned());
         props.insert(k.to_owned(), v);
     };
+    let box_w = parse_px_f64(&resolved_width);
+    let box_h = parse_px_f64(&resolved_height);
     lookup_box_style_prop(s, resolved_width, resolved_height, &mut push);
     for (k, v) in [
         ("margin-top", s.margin.top),
@@ -44,21 +47,37 @@ pub(super) fn serialize_computed_style(
         ("padding-right", s.padding.right),
         ("padding-bottom", s.padding.bottom),
         ("padding-left", s.padding.left),
-        ("row-gap", s.row_gap),
-        ("column-gap", s.column_gap),
     ] {
         push(k, format_px(v));
     }
+    push("row-gap", format_gap(s.row_gap));
+    push("column-gap", format_gap(s.column_gap));
     lookup_wave1_border_and_outline_props(s, &mut push);
     lookup_wave1_background_and_effect_props(s, &mut push);
     lookup_wave1_text_props(s, &mut push);
     lookup_flex_grid_style_prop(s, &mut push);
-    lookup_wave2_style_props(s, &mut push);
+    lookup_wave2_style_props(s, box_w, box_h, &mut push);
     lookup_wave3_style_props(s, &mut push);
     if let Some(custom) = custom_props {
         for (k, v) in custom.to_entries() {
             push(k, v.to_owned());
         }
+    }
+    drop(push);
+    if let Some(c4) = s.computed_colors.as_deref() {
+        for (k, v) in c4 {
+            if !props.contains_key(k) {
+                ordered_keys.push(k.clone());
+            }
+            props.insert(k.clone(), v.clone());
+        }
+    }
+    for meta in all_properties() {
+        if meta.is_shorthand || props.contains_key(meta.name) {
+            continue;
+        }
+        ordered_keys.push(meta.name.to_owned());
+        props.insert(meta.name.to_owned(), meta.initial_value.to_owned());
     }
     ComputedStyleData {
         props,
@@ -72,20 +91,25 @@ fn lookup_box_style_prop(
     resolved_height: String,
     push: &mut impl FnMut(&str, String),
 ) {
+    let raw_display = match s.display {
+        Display::None => "none",
+        Display::Block => "block",
+        Display::Inline => "inline",
+        Display::Flex => "flex",
+        Display::Grid => "grid",
+        Display::Table => "table",
+        Display::TableRow => "table-row",
+        Display::TableCell => "table-cell",
+        Display::Contents => "contents",
+        Display::FlowRoot => "flow-root",
+    };
     push(
         "display",
-        match s.display {
-            Display::None => "none",
-            Display::Block => "block",
-            Display::Inline => "inline",
-            Display::Flex => "flex",
-            Display::Grid => "grid",
-            Display::Table => "table",
-            Display::TableRow => "table-row",
-            Display::TableCell => "table-cell",
-            Display::Contents => "contents",
-            Display::FlowRoot => "flow-root",
-        }
+        crate::css::blockify_display_str(
+            s.display_computed.as_deref().unwrap_or(raw_display),
+            s.position,
+            s.float,
+        )
         .to_owned(),
     );
     push(
@@ -144,6 +168,7 @@ fn lookup_box_style_prop(
     push("font-size", format_px(s.font_size));
     push("font-family", s.font_family.clone().unwrap_or_default());
     push("font-weight", s.font_weight.to_string());
+    push("font-stretch", format!("{}%", format_num(s.font_stretch)));
     push(
         "font-style",
         if s.font_italic { "italic" } else { "normal" }.to_owned(),
@@ -278,8 +303,12 @@ fn lookup_wave1_background_and_effect_props(
     push("object-fit", format_object_fit(s.object_fit).to_owned());
     push("object-position", format_object_position(s.object_position));
     push("clip-path", format_clip_path(&s.clip_path));
-    push("filter", format_filter(&s.filters));
-    push("backdrop-filter", "none".to_owned());
+    let cur = s.color.unwrap_or(DEFAULT_COLOR);
+    push("filter", format_filter_with_current(&s.filters, Some(cur)));
+    push(
+        "backdrop-filter",
+        format_filter_with_current(&s.backdrop_filters, Some(cur)),
+    );
     push(
         "mask-image",
         s.mask_image
@@ -410,9 +439,9 @@ fn lookup_flex_grid_style_prop(s: &ComputedStyle, push: &mut impl FnMut(&str, St
     push(
         "gap",
         if s.row_gap == s.column_gap {
-            format_px(s.row_gap)
+            format_gap(s.row_gap)
         } else {
-            format!("{} {}", format_px(s.row_gap), format_px(s.column_gap))
+            format!("{} {}", format_gap(s.row_gap), format_gap(s.column_gap))
         },
     );
     push("flex-grow", format_num(s.flex_grow));
@@ -427,13 +456,22 @@ fn lookup_flex_grid_style_prop(s: &ComputedStyle, push: &mut impl FnMut(&str, St
     );
 }
 
-fn lookup_wave2_style_props(s: &ComputedStyle, push: &mut impl FnMut(&str, String)) {
+fn lookup_wave2_style_props(
+    s: &ComputedStyle,
+    box_w: f64,
+    box_h: f64,
+    push: &mut impl FnMut(&str, String),
+) {
     push("clear", s.clear.as_str().to_owned());
     push("writing-mode", s.writing_mode.as_str().to_owned());
     push("unicode-bidi", s.unicode_bidi.as_str().to_owned());
     push(
+        "transform",
+        format_transform_matrix(&s.transform_ops, box_w, box_h),
+    );
+    push(
         "transform-origin",
-        format_transform_origin(s.transform_origin, 0.0, 0.0),
+        format_transform_origin(s.transform_origin, box_w, box_h),
     );
     push("transform-style", s.transform_style.as_str().to_owned());
     push(
@@ -596,7 +634,7 @@ fn format_aspect_ratio(ratio: Option<AspectRatio>) -> String {
     }
 }
 
-fn format_color(c: Color) -> String {
+pub(super) fn format_color(c: Color) -> String {
     if c.a == 255 {
         return format!("rgb({}, {}, {})", c.r, c.g, c.b);
     }
@@ -627,6 +665,23 @@ pub(super) fn format_length(l: Length) -> String {
 
 pub(super) fn format_px(n: f32) -> String {
     format!("{}px", format_num(n))
+}
+
+fn format_gap(n: f32) -> String {
+    if n.abs() <= 1e-6 {
+        "normal".to_owned()
+    } else {
+        format_px(n)
+    }
+}
+
+fn parse_px_f64(value: &str) -> f64 {
+    value
+        .trim()
+        .strip_suffix("px")
+        .and_then(|s| s.trim().parse::<f64>().ok())
+        .filter(|v| v.is_finite())
+        .unwrap_or(0.0)
 }
 
 fn format_num(n: f32) -> String {

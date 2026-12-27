@@ -34,6 +34,8 @@ pub use super::types_values::*;
 pub struct ComputedStyle {
     /// Box generation type.
     pub display: Display,
+    /// Canonical CSS Display 3 computed keyword string when specified via Display 3 syntax.
+    pub display_computed: Option<Box<str>>,
     /// Inherited visibility state.
     pub visibility: Visibility,
     /// Opacity multiplier clamped to `0.0..=1.0`.
@@ -94,6 +96,8 @@ pub struct ComputedStyle {
     pub clip_path: ClipPath,
     /// Ordered CSS `filter` function list.
     pub filters: Vec<CssFilter>,
+    /// Ordered CSS `backdrop-filter` function list.
+    pub backdrop_filters: Vec<CssFilter>,
     /// Optional boxed CSS `mask-image` / `mask` spec.
     pub mask_image: Option<Box<MaskSpec>>,
     /// Optional boxed CSS `border-image` 9-slice spec.
@@ -164,6 +168,8 @@ pub struct ComputedStyle {
     pub unicode_bidi: UnicodeBidi,
     /// Optional boxed CSS Multi-column layout spec.
     pub multicol: Option<Box<MulticolSpec>>,
+    /// Canonical CSS Color 4 serializations for color properties that cannot serialize losslessly as `rgb()`.
+    pub computed_colors: Option<Box<std::collections::BTreeMap<String, String>>>,
     /// Inherited `text-transform` mode (default `none`).
     pub text_transform: TextTransform,
     /// Inherited `cursor` keyword (default `auto`).
@@ -310,6 +316,7 @@ impl Default for ComputedStyle {
     fn default() -> Self {
         Self {
             display: Display::Block,
+            display_computed: None,
             visibility: Visibility::Visible,
             opacity: 1.0,
             position: Position::Static,
@@ -340,6 +347,7 @@ impl Default for ComputedStyle {
             object_position: ObjectPosition::center(),
             clip_path: ClipPath::None,
             filters: Vec::new(),
+            backdrop_filters: Vec::new(),
             mask_image: None,
             border_image: None,
             list_style_image: None,
@@ -375,6 +383,7 @@ impl Default for ComputedStyle {
             writing_mode: WritingMode::HorizontalTb,
             unicode_bidi: UnicodeBidi::Normal,
             multicol: None,
+            computed_colors: None,
             text_transform: TextTransform::None,
             cursor: Cursor::Auto,
             webkit_text_security: false,

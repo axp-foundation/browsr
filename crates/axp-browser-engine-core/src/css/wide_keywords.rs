@@ -10,10 +10,11 @@ use super::background_props::{
     BorderImageSpec,
 };
 use super::border_props::BorderSideKey;
-use super::expand::{WideKeyword, canonical_name, physical_name, shorthand_longhands};
+use super::expand::{WideKeyword, canonical_name, physical_name_for_mode, shorthand_longhands};
 use super::keyframes::AnimationSpec;
 use super::parser_props::sync_legacy_border_fields;
 use super::property_table::lookup_property;
+use super::property_table_data::PropertyValueKind;
 use super::types::{ComputedStyle, GridTracks, InheritedFlags};
 
 const ALL_SIDES: [BorderSideKey; 4] = [
@@ -79,8 +80,11 @@ pub(crate) fn apply_wide_keyword_longhand_with_layer(
     }
 
     let rtl = style.direction == Some(TextDirection::Rtl);
-    let phys = physical_name(canonical, rtl);
-    copy_longhand(style, src, phys)
+    let phys = physical_name_for_mode(canonical, style.writing_mode, rtl);
+    if copy_longhand(style, src, phys) {
+        return true;
+    }
+    lookup_property(phys).is_some_and(|meta| meta.kind == PropertyValueKind::Wave4)
 }
 
 /// Apply a CSS-wide keyword via the `all` shorthand.
@@ -234,7 +238,10 @@ fn copy_longhand(dst: &mut ComputedStyle, src: &ComputedStyle, prop: &str) -> bo
 
 fn copy_box_prop(dst: &mut ComputedStyle, src: &ComputedStyle, prop: &str) -> bool {
     match prop {
-        "display" => dst.display = src.display,
+        "display" => {
+            dst.display = src.display;
+            dst.display_computed = src.display_computed.clone();
+        }
         "visibility" => dst.visibility = src.visibility,
         "opacity" => dst.opacity = src.opacity,
         "position" => dst.position = src.position,
@@ -405,6 +412,9 @@ fn copy_background_effect_prop(dst: &mut ComputedStyle, src: &ComputedStyle, pro
         "filter" => {
             dst.filters = src.filters.clone();
             dst.has_filter = src.has_filter;
+        }
+        "backdrop-filter" => {
+            dst.backdrop_filters = src.backdrop_filters.clone();
         }
         "transform" => {
             dst.transform = src.transform;

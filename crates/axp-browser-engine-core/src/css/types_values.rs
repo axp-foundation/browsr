@@ -103,6 +103,10 @@ pub struct GradientStop {
 pub struct LinearGradient {
     /// CSS gradient angle in degrees (`0.0` = to top, `90.0` = to right, `180.0` = to bottom).
     pub angle_deg: f32,
+    /// Optional side/corner direction keyword (e.g. `to right bottom`), preserved for serialization.
+    pub direction_keyword: Option<String>,
+    /// Canonical CSS Images 4 color interpolation method (e.g. `oklab`, `hsl longer hue`).
+    pub color_interpolation: Option<String>,
     /// Ordered color stops (at least two).
     pub stops: Vec<GradientStop>,
 }

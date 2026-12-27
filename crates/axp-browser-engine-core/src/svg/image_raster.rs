@@ -670,7 +670,7 @@ fn decode_base64(input: &[u8]) -> Option<Vec<u8>> {
         _ => {}
     }
     let mut out = Vec::with_capacity((clean.len() / 4) * 3);
-    for chunk in clean.chunks_exact(4) {
+    for chunk in clean.as_chunks::<4>().0 {
         let a = b64_val(chunk[0])?;
         let b = b64_val(chunk[1])?;
         out.push((a << 2) | (b >> 4));
@@ -747,7 +747,7 @@ mod tests {
 
     #[test]
     fn composites_data_uri_png_image_inside_clip_path() {
-        // 1x1 opaque red PNG.
+        // 1x1 semi-transparent red PNG (RGBA [255, 0, 0, 127]).
         let svg = r##"<svg width="16" height="16" viewBox="0 0 16 16" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
             <defs><clipPath id="c"><rect x="4" y="4" width="8" height="8"/></clipPath></defs>
             <g clip-path="url(#c)">
@@ -767,9 +767,9 @@ mod tests {
         ));
         // Outside clip rect remains transparent.
         assert_eq!(&rgba[0..4], &[0, 0, 0, 0]);
-        // Inside clip rect is red.
+        // Inside clip rect is red with source alpha 127.
         let idx = (8 * 16 + 8) * 4;
-        assert_eq!(&rgba[idx..idx + 4], &[255, 0, 0, 255]);
+        assert_eq!(&rgba[idx..idx + 4], &[255, 0, 0, 127]);
     }
 
     #[test]
@@ -795,8 +795,8 @@ mod tests {
         // Top-left pixel is outside triangle -> transparent.
         let out_idx = (2 * 16 + 2) * 4;
         assert_eq!(&rgba[out_idx..out_idx + 4], &[0, 0, 0, 0]);
-        // Bottom-right pixel is inside triangle -> red.
+        // Bottom-right pixel is inside triangle -> red with source alpha 127.
         let in_idx = (13 * 16 + 13) * 4;
-        assert_eq!(&rgba[in_idx..in_idx + 4], &[255, 0, 0, 255]);
+        assert_eq!(&rgba[in_idx..in_idx + 4], &[255, 0, 0, 127]);
     }
 }

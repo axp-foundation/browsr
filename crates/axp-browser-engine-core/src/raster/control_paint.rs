@@ -182,9 +182,8 @@ pub(super) fn paint_svg_box(
         rect.height() as f32,
     );
     let mut rgba = crate::svg::rasterize_svg_display_list_cpu(&list, target_w, target_h);
-    let drew_image = crate::svg::composite_svg_images_cpu(
-        dom, slot_index, &list, target_w, target_h, &mut rgba,
-    );
+    let drew_image =
+        crate::svg::composite_svg_images_cpu(dom, slot_index, &list, target_w, target_h, &mut rgba);
     if list.commands.is_empty() && !drew_image {
         return;
     }

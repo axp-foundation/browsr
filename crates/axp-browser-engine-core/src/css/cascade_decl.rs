@@ -65,6 +65,123 @@ pub(super) fn apply_cascaded_declaration_with_origins(
     apply_cascaded_declaration_normalized(style, flags, property, raw_value, normalized_value);
 }
 
+fn is_color4_property(property: &str) -> bool {
+    matches!(
+        property,
+        "color"
+            | "background-color"
+            | "border-top-color"
+            | "border-right-color"
+            | "border-bottom-color"
+            | "border-left-color"
+            | "outline-color"
+            | "text-decoration-color"
+            | "caret-color"
+            | "accent-color"
+            | "column-rule-color"
+    )
+}
+
+fn has_color4_syntax(normalized: &str) -> bool {
+    normalized.contains("color(")
+        || normalized.contains("lab(")
+        || normalized.contains("oklab(")
+        || normalized.contains("lch(")
+        || normalized.contains("oklch(")
+        || normalized.contains("hwb(")
+        || normalized.contains("color-mix(")
+        || normalized.contains(" from ")
+        || normalized.contains("none")
+        || normalized.contains("calc(")
+}
+
+fn record_computed_color(
+    style: &mut ComputedStyle,
+    flags: &InheritedFlags,
+    property: &str,
+    normalized_value: &str,
+) {
+    let fs = if flags.lengths.font_size.is_finite() && flags.lengths.font_size > 0.0 {
+        f64::from(flags.lengths.font_size)
+    } else {
+        16.0
+    };
+    if property == "background-image" {
+        if has_color4_syntax(normalized_value) {
+            let ctx = super::color_spaces::ColorParseContext {
+                current_color: style.color,
+                is_dark: false,
+            };
+            if let Some(formatted) =
+                super::gradient_canon::canonicalize_computed_gradient(normalized_value, ctx, fs)
+            {
+                style
+                    .computed_colors
+                    .get_or_insert_with(Box::default)
+                    .insert(property.to_owned(), formatted);
+                return;
+            }
+        }
+        if let Some(map) = &mut style.computed_colors {
+            map.remove(property);
+        }
+        return;
+    }
+    if !is_color4_property(property) {
+        return;
+    }
+    if has_color4_syntax(normalized_value) {
+        let ctx = super::color_spaces::ColorParseContext {
+            current_color: style.color,
+            is_dark: false,
+        };
+        if let Some(formatted) =
+            super::color_value::format_computed_color_with_font_size(normalized_value, ctx, fs)
+        {
+            style
+                .computed_colors
+                .get_or_insert_with(Box::default)
+                .insert(property.to_owned(), formatted);
+            return;
+        }
+    }
+    if let Some(map) = &mut style.computed_colors {
+        map.remove(property);
+    }
+}
+
+fn display_enum_from_canonical(norm: &str) -> super::types::Display {
+    use super::types::Display;
+    match norm {
+        "none" => Display::None,
+        "contents" => Display::Contents,
+        "flow-root" | "flow-root list-item" => Display::FlowRoot,
+        "flex" | "inline-flex" | "run-in flex" => Display::Flex,
+        "grid" | "inline-grid" | "run-in grid" => Display::Grid,
+        "table-row" => Display::TableRow,
+        "table-cell" => Display::TableCell,
+        "table" | "inline-table" | "run-in table" | "table-row-group" | "table-header-group"
+        | "table-footer-group" | "table-column-group" | "table-column" | "table-caption" => {
+            Display::Table
+        }
+        "inline"
+        | "inline-block"
+        | "inline list-item"
+        | "inline flow-root list-item"
+        | "run-in"
+        | "run-in flow-root"
+        | "run-in list-item"
+        | "run-in flow-root list-item"
+        | "ruby"
+        | "ruby-base"
+        | "ruby-text"
+        | "ruby-base-container"
+        | "ruby-text-container"
+        | "run-in ruby" => Display::Inline,
+        _ => Display::Block,
+    }
+}
+
 pub(super) fn apply_cascaded_declaration_normalized(
     style: &mut ComputedStyle,
     flags: &mut InheritedFlags,
@@ -72,7 +189,14 @@ pub(super) fn apply_cascaded_declaration_normalized(
     raw_value: &str,
     normalized_value: &str,
 ) {
+    record_computed_color(style, flags, property, normalized_value);
     match property {
+        "display" => {
+            if let Some(norm) = super::display_parse::normalize_display_value(normalized_value) {
+                style.display = display_enum_from_canonical(norm);
+                style.display_computed = Some(norm.into());
+            }
+        }
         "font-size" => {
             if let Some(px) = parse_font_size(normalized_value, &flags.lengths) {
                 style.font_size = px;
@@ -119,6 +243,12 @@ pub(super) fn apply_cascaded_declaration(
     value: &str,
 ) {
     match property {
+        "display" => {
+            if let Some(norm) = super::display_parse::normalize_display_value(value) {
+                style.display = display_enum_from_canonical(norm);
+                style.display_computed = Some(norm.into());
+            }
+        }
         "font-size" => {
             if let Some(px) = parse_font_size(value, &flags.lengths) {
                 style.font_size = px;
@@ -204,6 +334,16 @@ pub(super) fn apply_inherited_fallbacks(
     }
     if !flags.color_set {
         style.color = parent_style.color;
+        if let Some(parent_c4) = parent_style
+            .computed_colors
+            .as_deref()
+            .and_then(|m| m.get("color"))
+        {
+            style
+                .computed_colors
+                .get_or_insert_with(Box::default)
+                .insert("color".to_owned(), parent_c4.clone());
+        }
     }
     if !flags.font_size_set {
         style.font_size = parent_style.font_size;

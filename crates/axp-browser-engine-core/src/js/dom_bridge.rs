@@ -474,7 +474,6 @@ impl DomBridgeState {
             .then(|| f(&self.dom, index))
     }
 
-    /// Return the active document's URL (child iframe URL when executing in a child frame, else `base_url`).
     /// Return the active document's own URL (`about:srcdoc`, `about:blank`, child URL, or root URL).
     pub(crate) fn active_document_url(&self) -> Option<&str> {
         if let Some(doc_id) = self.active_doc
@@ -501,27 +500,6 @@ impl DomBridgeState {
             }
         }
         self.base_url.as_deref()
-    }
-
-    /// Return the serialized origin (`"scheme://host[:port]"` or `"null"`) for `doc_id`.
-    pub(crate) fn document_origin_for(&self, doc_id: Option<u32>) -> String {
-        if self.is_opaque_doc(doc_id) {
-            return "null".to_owned();
-        }
-        let Some(url) = self.document_base_url_for(doc_id) else {
-            return "null".to_owned();
-        };
-        url::Url::parse(url).map_or_else(
-            |_| "null".to_owned(),
-            |u| {
-                let o = u.origin();
-                if o.is_tuple() {
-                    o.ascii_serialization()
-                } else {
-                    "null".to_owned()
-                }
-            },
-        )
     }
 
     /// Return the serialized origin of the currently executing document.
@@ -618,6 +596,9 @@ impl DomBridgeState {
                         c.url.is_empty()
                             || c.url.eq_ignore_ascii_case("about:blank")
                             || c.url.eq_ignore_ascii_case("about:srcdoc")
+                            || c.url
+                                .get(..5)
+                                .is_some_and(|p| p.eq_ignore_ascii_case("blob:"))
                     })
         };
         oa == "null" && ob == "null" && is_inherited(doc_a) && is_inherited(doc_b)

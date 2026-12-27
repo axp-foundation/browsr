@@ -474,6 +474,87 @@ pub(super) fn capture_underlying_styles(
     (original_inline, underlying)
 }
 
+fn needs_keyword_resolution(val: &str) -> bool {
+    matches!(
+        val.trim().to_ascii_lowercase().as_str(),
+        "initial" | "inherit" | "unset" | "revert" | "revert-layer" | "currentcolor"
+    )
+}
+
+fn read_computed_prop(vm: &mut Vm, target_val: JsValue, prop: &str) -> Option<String> {
+    let global_val = vm
+        .get_global("globalThis")
+        .unwrap_or_else(JsValue::undefined);
+    let gcs_fn = global_val
+        .as_handle()
+        .and_then(|g| get_prop(vm, g, "getComputedStyle").ok())
+        .or_else(|| vm.get_global("getComputedStyle"))?;
+    if !is_callable(vm, gcs_fn) {
+        return None;
+    }
+    let gcs_obj = vm
+        .call_value(gcs_fn, global_val, &[target_val])
+        .ok()
+        .and_then(|v| v.as_handle())?;
+    let gpv_fn = get_prop(vm, gcs_obj, "getPropertyValue").ok()?;
+    if !is_callable(vm, gpv_fn) {
+        return None;
+    }
+    let key = js_str(vm, prop).ok()?;
+    let res = vm
+        .call_value(gpv_fn, JsValue::from_handle(gcs_obj), &[key])
+        .ok()?;
+    (!res.is_nullish()).then(|| vm.format_value(res))
+}
+
+pub(super) fn resolve_keyframe_keywords(
+    vm: &mut Vm,
+    target_val: JsValue,
+    target: &ElementHandle,
+    original_inline: &HashMap<String, String>,
+    keyframes: &mut [Keyframe],
+) {
+    let mut pending: Vec<(String, String)> = Vec::new();
+    for kf in keyframes.iter() {
+        for (prop, val) in &kf.styles {
+            let key = val.trim().to_ascii_lowercase();
+            if needs_keyword_resolution(&key)
+                && !pending.iter().any(|(p, v)| p == prop && v == &key)
+            {
+                pending.push((prop.clone(), key));
+            }
+        }
+    }
+    if pending.is_empty() {
+        return;
+    }
+    let mut cache: HashMap<(String, String), String> = HashMap::new();
+    let mut mutated: Vec<String> = Vec::new();
+    for (prop, kw) in pending {
+        set_style_prop(vm, target, &prop, &kw);
+        if !mutated.contains(&prop) {
+            mutated.push(prop.clone());
+        }
+        if let Some(resolved) = read_computed_prop(vm, target_val, &prop)
+            && !resolved.is_empty()
+        {
+            cache.insert((prop, kw), resolved);
+        }
+    }
+    for prop in mutated {
+        let orig = original_inline.get(&prop).map(String::as_str).unwrap_or("");
+        set_style_prop(vm, target, &prop, orig);
+    }
+    for kf in keyframes.iter_mut() {
+        for (prop, val) in &mut kf.styles {
+            let kw = val.trim().to_ascii_lowercase();
+            if let Some(resolved) = cache.get(&(prop.clone(), kw)) {
+                *val = resolved.clone();
+            }
+        }
+    }
+}
+
 pub(super) fn apply_styles(vm: &Vm, target: &ElementHandle, styles: &[(String, String)]) {
     for (prop, value) in styles {
         set_style_prop(vm, target, prop, value);

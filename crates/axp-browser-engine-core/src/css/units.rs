@@ -114,6 +114,98 @@ pub(super) fn parse_number(value: &str) -> Option<f32> {
     (parser.is_exhausted() && number.is_finite()).then_some(number)
 }
 
+/// Parse a `<number-percentage>` (including math functions like `calc(sign(...) * 180%)`).
+///
+/// Returns `(value, is_percentage)` where percentage values are scaled `0.0..=100.0`.
+pub(super) fn parse_number_or_percentage(value: &str, ctx: &LengthContext) -> Option<(f32, bool)> {
+    let mut parser = Parser::new(value);
+    let pair = match parser.next().ok()? {
+        Token::Number { value, .. } => (*value, false),
+        Token::Percentage { unit_value, .. } => (*unit_value * 100.0, true),
+        Token::Function(name) => {
+            let name = name.to_string();
+            match parse_math_function(&mut parser, &name, ctx, 0)? {
+                MathValue::Number(n) => (n, false),
+                MathValue::Linear { px: 0.0, pct } => (pct, true),
+                MathValue::Linear { .. } => return None,
+            }
+        }
+        _ => return None,
+    };
+    (parser.is_exhausted() && pair.0.is_finite()).then_some(pair)
+}
+
+/// Return `true` when `value` contains no invalid trig function call inside `rotate*()`.
+pub(super) fn has_valid_transform_angles(value: &str) -> bool {
+    let lower = value.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let Some(rel) = lower[i..].find("rotate") else {
+            break;
+        };
+        let pos = i + rel;
+        let prev_is_ident = pos > 0
+            && (bytes[pos - 1].is_ascii_alphanumeric() || matches!(bytes[pos - 1], b'-' | b'_'));
+        let after = pos + 6;
+        let open = match bytes.get(after) {
+            Some(b'(') => after,
+            Some(b'x' | b'y' | b'z') if bytes.get(after + 1) == Some(&b'(') => after + 1,
+            _ => {
+                i = after;
+                continue;
+            }
+        };
+        if prev_is_ident {
+            i = open + 1;
+            continue;
+        }
+        let Some(close) = find_matching_close_paren(&lower[open..]) else {
+            return false;
+        };
+        let arg = lower[open + 1..open + close].trim();
+        if contains_number_trig_fn(arg) {
+            return false;
+        }
+        i = open + close + 1;
+    }
+    true
+}
+
+fn find_matching_close_paren(src: &str) -> Option<usize> {
+    let mut depth = 0usize;
+    for (idx, b) in src.bytes().enumerate() {
+        match b {
+            b'(' => depth += 1,
+            b')' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return Some(idx);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn contains_number_trig_fn(arg: &str) -> bool {
+    for kw in ["sin(", "cos(", "tan("] {
+        let mut from = 0usize;
+        while let Some(rel) = arg[from..].find(kw) {
+            let pos = from + rel;
+            let prev = pos.checked_sub(1).map(|p| arg.as_bytes()[p]);
+            let is_standalone =
+                !prev.is_some_and(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'));
+            if is_standalone {
+                return true;
+            }
+            from = pos + kw.len();
+        }
+    }
+    false
+}
+
 /// Keep plain viewport units symbolic, so a resize resolves them again at layout time.
 fn viewport_length(value: f32, unit: &str) -> Option<Length> {
     match unit.to_ascii_lowercase().as_str() {
@@ -250,6 +342,25 @@ fn parse_math_function(
         } else {
             *value
         }),
+        ("sign", [value]) => {
+            let m = value.magnitude(ctx);
+            Some(MathValue::Number(if m > 0.0 {
+                1.0
+            } else if m < 0.0 {
+                -1.0
+            } else {
+                0.0
+            }))
+        }
+        ("progress", [value, start, end]) => {
+            let denom = end.magnitude(ctx) - start.magnitude(ctx);
+            if denom == 0.0 || !denom.is_finite() {
+                None
+            } else {
+                let p = (value.magnitude(ctx) - start.magnitude(ctx)) / denom;
+                p.is_finite().then_some(MathValue::Number(p))
+            }
+        }
         _ => None,
     }
 }

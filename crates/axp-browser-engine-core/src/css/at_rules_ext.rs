@@ -45,6 +45,8 @@ pub struct ScopeRule {
     pub(crate) root: SelectorList,
     /// Optional donut limit selector list (exclusive).
     pub(crate) limit: Option<SelectorList>,
+    /// Raw limit selector text (used when matching `:scope`-relative limits).
+    pub(crate) limit_raw: Option<String>,
 }
 
 /// Parse an `@import` prelude (without leading `@import` or trailing `;`).
@@ -149,10 +151,21 @@ pub fn eval_supports_query(query: &str) -> bool {
         }
         return eval_supports_query(inner_t);
     }
+    if !trimmed.starts_with('(')
+        && let Some((prop, val)) = trimmed.split_once(':')
+    {
+        return supports_declaration(prop.trim(), val.trim());
+    }
     false
 }
 
 fn supports_declaration(property: &str, value: &str) -> bool {
+    if value.eq_ignore_ascii_case("revert-rule")
+        && (super::property_table::is_supported_property(property)
+            || super::property_table::is_valid_custom_property_name(property))
+    {
+        return true;
+    }
     validate_property_value(property, value)
 }
 
@@ -274,34 +287,92 @@ fn eval_container_feature(feature: &str, size: &ContainerSize) -> bool {
 }
 
 fn eval_container_range(feature: &str, size: &ContainerSize) -> bool {
-    for op in [">=", "<=", ">", "<", "="] {
+    let ops = [">=", "<=", ">", "<", "="];
+    if let Some((lhs, op1, mid, op2, rhs)) = split_double_range(feature) {
+        let Some(actual) = container_range_actual(mid, size) else {
+            return false;
+        };
+        let is_ratio = mid.trim().eq_ignore_ascii_case("aspect-ratio");
+        let (Some(lo), Some(hi)) = (
+            parse_range_target(lhs, is_ratio),
+            parse_range_target(rhs, is_ratio),
+        ) else {
+            return false;
+        };
+        return cmp_range(lo, op1, actual) && cmp_range(actual, op2, hi);
+    }
+    for op in ops {
         if let Some((lhs, rhs)) = feature.split_once(op) {
-            let prop = lhs.trim().to_ascii_lowercase();
-            let actual = match prop.as_str() {
-                "width" | "inline-size" => size.width,
-                "height" | "block-size" => size.height,
-                "aspect-ratio" if size.height > 0.0 => size.width / size.height,
-                _ => return false,
-            };
-            let target = if prop == "aspect-ratio" {
-                parse_ratio(rhs.trim())
-            } else {
-                parse_px_len(rhs.trim())
-            };
-            let Some(t) = target else {
-                return false;
-            };
-            return match op {
-                ">=" => actual >= t,
-                "<=" => actual <= t,
-                ">" => actual > t,
-                "<" => actual < t,
-                "=" => (actual - t).abs() <= 0.5,
-                _ => false,
-            };
+            if let Some(actual) = container_range_actual(lhs, size) {
+                let is_ratio = lhs.trim().eq_ignore_ascii_case("aspect-ratio");
+                let Some(t) = parse_range_target(rhs, is_ratio) else {
+                    return false;
+                };
+                return cmp_range(actual, op, t);
+            }
+            if let Some(actual) = container_range_actual(rhs, size) {
+                let is_ratio = rhs.trim().eq_ignore_ascii_case("aspect-ratio");
+                let Some(t) = parse_range_target(lhs, is_ratio) else {
+                    return false;
+                };
+                return cmp_range(t, op, actual);
+            }
+            return false;
         }
     }
     false
+}
+
+fn container_range_actual(token: &str, size: &ContainerSize) -> Option<f32> {
+    match token.trim().to_ascii_lowercase().as_str() {
+        "width" | "inline-size" => Some(size.width),
+        "height" | "block-size" => Some(size.height),
+        "aspect-ratio" if size.height > 0.0 => Some(size.width / size.height),
+        _ => None,
+    }
+}
+
+fn parse_range_target(token: &str, is_ratio: bool) -> Option<f32> {
+    if is_ratio {
+        parse_ratio(token.trim())
+    } else {
+        parse_px_len(token.trim())
+    }
+}
+
+fn cmp_range(lhs: f32, op: &str, rhs: f32) -> bool {
+    match op {
+        ">=" => lhs >= rhs,
+        "<=" => lhs <= rhs,
+        ">" => lhs > rhs,
+        "<" => lhs < rhs,
+        "=" => (lhs - rhs).abs() <= 0.5,
+        _ => false,
+    }
+}
+
+fn split_double_range(feature: &str) -> Option<(&str, &str, &str, &str, &str)> {
+    let find_first_op = |s: &str| -> Option<(usize, &str)> {
+        let mut best: Option<(usize, &str)> = None;
+        for op in [">=", "<=", ">", "<", "="] {
+            if let Some(idx) = s.find(op)
+                && best.is_none_or(|(b, _)| idx < b)
+            {
+                best = Some((idx, op));
+            }
+        }
+        best
+    };
+    let (i1, op1) = find_first_op(feature)?;
+    let rest1 = &feature[i1 + op1.len()..];
+    let (i2, op2) = find_first_op(rest1)?;
+    Some((
+        feature[..i1].trim(),
+        op1,
+        rest1[..i2].trim(),
+        op2,
+        rest1[i2 + op2.len()..].trim(),
+    ))
 }
 
 fn has_range_op(s: &str) -> bool {
@@ -319,35 +390,107 @@ pub fn parse_scope_prelude(prelude: &str) -> Option<ScopeRule> {
     let root_raw = to_parts.first()?.trim();
     let root_sel = strip_outer_parens(root_raw).unwrap_or(root_raw).trim();
     let root = parse_selector_list_strict(root_sel).ok()?;
-    let limit = if let Some(limit_raw) = to_parts.get(1) {
-        let limit_sel = strip_outer_parens(limit_raw.trim())
-            .unwrap_or(limit_raw.trim())
-            .trim();
-        Some(parse_selector_list_strict(limit_sel).ok()?)
+    let (limit, limit_raw) = if let Some(raw) = to_parts.get(1) {
+        let limit_sel = strip_outer_parens(raw.trim()).unwrap_or(raw.trim()).trim();
+        let parsed = if limit_sel.contains(":scope") {
+            None
+        } else {
+            Some(parse_selector_list_strict(limit_sel).ok()?)
+        };
+        (parsed, Some(limit_sel.to_owned()))
     } else {
-        None
+        (None, None)
     };
-    Some(ScopeRule { root, limit })
+    Some(ScopeRule {
+        root,
+        limit,
+        limit_raw,
+    })
 }
 
-/// Return `true` when `slot_idx` lies inside `scope` (at or beneath `root`, not crossing `limit`).
+/// Return `true` when `slot_idx` lies inside `scope` (at or beneath an active root,
+/// without crossing any limit belonging to that root).
+#[cfg(test)]
 #[must_use]
 pub(crate) fn element_in_scope(dom: &SlabDom, slot_idx: u32, scope: &ScopeRule) -> bool {
+    scope_allows_element(dom, slot_idx, scope, true)
+}
+
+/// Return `true` when `slot_idx` is inside `scope`, optionally requiring `slot_idx`
+/// to be a strict descendant of the matching scoping root (`include_root_self = false`).
+#[must_use]
+pub(crate) fn scope_allows_element(
+    dom: &SlabDom,
+    slot_idx: u32,
+    scope: &ScopeRule,
+    include_root_self: bool,
+) -> bool {
+    let mut path = Vec::new();
     let mut cur = slot_idx;
     let mut steps = 0usize;
     while cur != NO_NODE && steps < 256 {
-        if let Some(ref limit) = scope.limit
-            && selector_list_matches(dom, cur, limit)
-        {
-            return false;
-        }
-        if selector_list_matches(dom, cur, &scope.root) {
-            return true;
+        path.push(cur);
+        if (include_root_self || cur != slot_idx) && selector_list_matches(dom, cur, &scope.root) {
+            let blocked = path
+                .iter()
+                .any(|&node| scope_limit_matches_at(dom, node, cur, scope));
+            if !blocked {
+                return true;
+            }
         }
         let Some(slot) = dom.get(cur) else {
             return false;
         };
         cur = slot.parent;
+        steps += 1;
+    }
+    false
+}
+
+fn scope_limit_matches_at(dom: &SlabDom, node: u32, root: u32, scope: &ScopeRule) -> bool {
+    if let Some(ref limit) = scope.limit {
+        return selector_list_matches(dom, node, limit);
+    }
+    let Some(ref raw) = scope.limit_raw else {
+        return false;
+    };
+    raw.split(',').any(|part| {
+        let sel = part.trim();
+        if sel.is_empty() {
+            return false;
+        }
+        if !sel.contains(":scope") {
+            return parse_selector_list_strict(sel)
+                .is_ok_and(|list| selector_list_matches(dom, node, &list));
+        }
+        if sel == ":scope" {
+            return node == root;
+        }
+        if let Some(rest) = sel.strip_prefix(":scope") {
+            let rest = rest.trim_start();
+            if let Some(child_sel) = rest.strip_prefix('>') {
+                let is_direct_child = dom.get(node).is_some_and(|s| s.parent == root);
+                return is_direct_child
+                    && parse_selector_list_strict(child_sel.trim())
+                        .is_ok_and(|list| selector_list_matches(dom, node, &list));
+            }
+            if is_strict_descendant(dom, node, root) {
+                return parse_selector_list_strict(rest)
+                    .is_ok_and(|list| selector_list_matches(dom, node, &list));
+            }
+        }
+        false
+    })
+}
+
+fn is_strict_descendant(dom: &SlabDom, node: u32, ancestor: u32) -> bool {
+    let mut cur = dom.get(node).map_or(NO_NODE, |s| s.parent);
+    let mut steps = 0usize;
+    while cur != NO_NODE && steps < 256 {
+        if cur == ancestor {
+            return true;
+        }
+        cur = dom.get(cur).map_or(NO_NODE, |s| s.parent);
         steps += 1;
     }
     false

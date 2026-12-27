@@ -13,6 +13,7 @@ mod table_bridge;
 mod table_layout;
 mod table_sizing;
 mod taffy_bridge;
+mod taffy_extract;
 mod taffy_measure;
 mod taffy_style;
 mod taffy_tracks;

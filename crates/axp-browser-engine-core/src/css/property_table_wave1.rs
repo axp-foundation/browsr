@@ -60,7 +60,7 @@ fn validate_gap1(name: &str, raw: &str, lower: &str) -> bool {
         }
         "list-style-image" => parse_list_style_image(raw).is_some(),
         "border-image-source" => parse_border_image_source(raw).is_some(),
-        "border-image-slice" => parse_border_image_slice(lower).is_some(),
+        "border-image-slice" => is_valid_border_image_slice(raw, lower),
         "border-image-width" => parse_border_image_width(lower).is_some(),
         "border-image-outset" => parse_border_image_outset(lower).is_some(),
         "border-image-repeat" => parse_border_image_repeat(lower).is_some(),
@@ -159,9 +159,9 @@ pub(super) fn validate_wave2_property(
         "transform-style" => TransformStyle::parse(lower).is_some(),
         "unicode-bidi" => UnicodeBidi::parse(lower).is_some(),
         "writing-mode" => WritingMode::parse(lower).is_some(),
-        "counter-reset" => super::pseudo_props::CounterOp::parse_reset(raw).is_some(),
-        "counter-increment" => super::pseudo_props::CounterOp::parse_increment(raw).is_some(),
-        "counter-set" => super::pseudo_props::CounterOp::parse_set(raw).is_some(),
+        "counter-reset" => canonicalize_counter_ops(raw, 0).is_some(),
+        "counter-increment" => canonicalize_counter_ops(raw, 1).is_some(),
+        "counter-set" => canonicalize_counter_ops(raw, 0).is_some(),
         "list-style" => super::pseudo_props::ParsedListStyle::parse(raw).is_some(),
         "list-style-type" => super::pseudo_props::ListStyleType::parse(raw).is_some(),
         "list-style-position" => super::pseudo_props::ListStylePosition::parse(lower).is_some(),
@@ -186,4 +186,86 @@ pub(super) fn validate_wave2_property(
         }
         _ => false,
     }
+}
+
+fn is_valid_border_image_slice(raw: &str, lower: &str) -> bool {
+    if parse_border_image_slice(lower).is_some() {
+        return true;
+    }
+    let ctx = LengthContext::default();
+    let mut count = 0usize;
+    let mut seen_fill = false;
+    for tok in split_top_level_whitespace(raw.trim()) {
+        if tok.eq_ignore_ascii_case("fill") {
+            if seen_fill {
+                return false;
+            }
+            seen_fill = true;
+            continue;
+        }
+        let Some((v, _)) = super::units::parse_number_or_percentage(tok, &ctx) else {
+            return false;
+        };
+        if !v.is_finite() || v < 0.0 {
+            return false;
+        }
+        count += 1;
+    }
+    (1..=4).contains(&count)
+}
+
+/// Validate and canonically serialize `counter-increment`/`counter-reset`/`counter-set` values.
+///
+/// Preserves raw identifier spellings (including CSS escapes) and `calc(...)` expressions.
+#[must_use]
+pub(crate) fn canonicalize_counter_ops(raw: &str, default_value: i32) -> Option<String> {
+    use cssparser::{Parser, Token};
+    let mut parser = Parser::new(raw.trim());
+    if parser.is_exhausted() {
+        return None;
+    }
+    let mut out = Vec::new();
+    while !parser.is_exhausted() {
+        let start = parser.position();
+        let id = match parser.next().ok()? {
+            Token::Ident(name) => name.to_string(),
+            _ => return None,
+        };
+        let raw_name = parser.slice_from(start).trim();
+        if id.eq_ignore_ascii_case("none") {
+            return (out.is_empty() && parser.is_exhausted()).then(|| "none".to_owned());
+        }
+        if id.eq_ignore_ascii_case("initial")
+            || id.eq_ignore_ascii_case("inherit")
+            || id.eq_ignore_ascii_case("unset")
+            || id.eq_ignore_ascii_case("revert")
+            || id.eq_ignore_ascii_case("revert-layer")
+            || id.eq_ignore_ascii_case("default")
+        {
+            return None;
+        }
+        let saved = parser.state();
+        let val_str = match parser.next() {
+            Ok(Token::Number {
+                int_value: Some(n), ..
+            }) => n.to_string(),
+            Ok(Token::Function(fn_name)) if fn_name.eq_ignore_ascii_case("calc") => {
+                let fn_start = saved.position();
+                parser
+                    .parse_nested_block(|nested| {
+                        while nested.next().is_ok() {}
+                        Ok::<_, cssparser::ParseError<()>>(())
+                    })
+                    .ok()?;
+                parser.slice_from(fn_start).trim().to_owned()
+            }
+            Ok(_) => {
+                parser.reset(&saved);
+                default_value.to_string()
+            }
+            Err(_) => default_value.to_string(),
+        };
+        out.push(format!("{raw_name} {val_str}"));
+    }
+    (!out.is_empty()).then(|| out.join(" "))
 }

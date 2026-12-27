@@ -10,7 +10,10 @@ use super::color::parse_color_with_current;
 use super::flex_grid::split_top_level_whitespace;
 use super::types::{Color, GradientStop, Length};
 use super::units::{LengthContext, parse_length_percentage, parse_number};
-use super::values::{parse_linear_gradient, split_top_level_commas};
+use super::values::{
+    extract_color_interpolation, normalize_gradient_interpolation, parse_linear_gradient,
+    split_top_level_commas,
+};
 use super::values_ext::parse_image_set;
 
 const MAX_BG_LAYERS: usize = 16;
@@ -407,27 +410,32 @@ fn parse_radial_gradient(value: &str) -> Option<RadialGradient> {
         return None;
     }
     let args = split_top_level_commas(inner);
-    let (shape, size, center, stop_args) = if let Some(p) = parse_radial_prelude(args.first()?) {
-        (p.0, p.1, p.2, &args[1..])
-    } else {
-        (
-            RadialShape::Ellipse,
-            RadialSize::FarthestCorner,
-            BackgroundPosition::center(),
-            &args[..],
-        )
-    };
+    let (shape, size, center, raw_interp, stop_args) =
+        if let Some(p) = parse_radial_prelude(args.first()?) {
+            (p.0, p.1, p.2, p.3, &args[1..])
+        } else {
+            (
+                RadialShape::Ellipse,
+                RadialSize::FarthestCorner,
+                BackgroundPosition::center(),
+                None,
+                &args[..],
+            )
+        };
     Some(RadialGradient {
         shape,
         size,
         center,
+        color_interpolation: normalize_gradient_interpolation(raw_interp, stop_args),
         stops: parse_stops_ext(stop_args, false)?,
     })
 }
 
-fn parse_radial_prelude(prelude: &str) -> Option<(RadialShape, RadialSize, BackgroundPosition)> {
-    let (before_in, in_part) = split_keyword(prelude, "in");
-    let (spec_part, pos_part) = split_keyword(before_in, "at");
+fn parse_radial_prelude(
+    prelude: &str,
+) -> Option<(RadialShape, RadialSize, BackgroundPosition, Option<String>)> {
+    let (in_part, rest) = extract_color_interpolation(prelude)?;
+    let (spec_part, pos_part) = split_keyword(&rest, "at");
     let center = match pos_part {
         Some(p) => parse_position_tokens(&split_top_level_whitespace(p))?,
         None => BackgroundPosition::center(),
@@ -471,6 +479,7 @@ fn parse_radial_prelude(prelude: &str) -> Option<(RadialShape, RadialSize, Backg
         resolved_shape,
         size.unwrap_or(RadialSize::FarthestCorner),
         center,
+        in_part,
     ))
 }
 
@@ -482,21 +491,23 @@ fn parse_conic_gradient(value: &str) -> Option<ConicGradient> {
         return None;
     }
     let args = split_top_level_commas(inner);
-    let (angle_deg, center, stop_args) = if let Some((a, c)) = parse_conic_prelude(args.first()?) {
-        (a, c, &args[1..])
-    } else {
-        (0.0, BackgroundPosition::center(), &args[..])
-    };
+    let (angle_deg, center, raw_interp, stop_args) =
+        if let Some((a, c, interp)) = parse_conic_prelude(args.first()?) {
+            (a, c, interp, &args[1..])
+        } else {
+            (0.0, BackgroundPosition::center(), None, &args[..])
+        };
     Some(ConicGradient {
         angle_deg,
         center,
+        color_interpolation: normalize_gradient_interpolation(raw_interp, stop_args),
         stops: parse_stops_ext(stop_args, true)?,
     })
 }
 
-fn parse_conic_prelude(prelude: &str) -> Option<(f32, BackgroundPosition)> {
-    let (before_in, in_part) = split_keyword(prelude, "in");
-    let (spec, pos_part) = split_keyword(before_in, "at");
+fn parse_conic_prelude(prelude: &str) -> Option<(f32, BackgroundPosition, Option<String>)> {
+    let (in_part, rest) = extract_color_interpolation(prelude)?;
+    let (spec, pos_part) = split_keyword(&rest, "at");
     let center = match pos_part {
         Some(p) => parse_position_tokens(&split_top_level_whitespace(p))?,
         None => BackgroundPosition::center(),
@@ -510,7 +521,7 @@ fn parse_conic_prelude(prelude: &str) -> Option<(f32, BackgroundPosition)> {
     if toks.is_empty() && pos_part.is_none() && in_part.is_none() {
         return None;
     }
-    Some((angle, center))
+    Some((angle, center, in_part))
 }
 
 fn parse_stops_ext(stop_args: &[&str], conic: bool) -> Option<Vec<GradientStop>> {
@@ -669,6 +680,12 @@ pub(super) fn parse_len_non_auto(tok: &str) -> Option<Length> {
 
 pub(super) fn parse_angle_deg(tok: &str) -> Option<f32> {
     let lower = tok.trim().to_ascii_lowercase();
+    if let Some(inner) = lower
+        .strip_prefix("calc(")
+        .and_then(|s| s.strip_suffix(')'))
+    {
+        return parse_angle_deg(inner);
+    }
     let deg = if let Some(v) = lower.strip_suffix("deg") {
         v.trim().parse::<f32>().ok()?
     } else if let Some(v) = lower.strip_suffix("turn") {

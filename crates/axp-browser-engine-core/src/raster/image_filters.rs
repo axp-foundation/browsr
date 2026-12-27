@@ -31,7 +31,7 @@ pub fn apply_filters_to_rgba(
     } else {
         1.0
     };
-    for &filter in filters {
+    for filter in filters {
         match filter {
             CssFilter::Blur(px) => {
                 let radius = ((px * scale).round().max(0.0) as usize).min(MAX_BLUR_RADIUS_PX);
@@ -40,25 +40,26 @@ pub fn apply_filters_to_rgba(
                 }
             }
             CssFilter::DropShadow(spec) => {
-                apply_drop_shadow(rgba, width as usize, height as usize, spec, scale);
+                apply_drop_shadow(rgba, width as usize, height as usize, *spec, scale);
             }
+            CssFilter::Url(_) | CssFilter::DropShadowCurrent { .. } => {}
             other => apply_color_filter(rgba, other),
         }
     }
 }
 
-fn apply_color_filter(rgba: &mut [u8], filter: CssFilter) {
+fn apply_color_filter(rgba: &mut [u8], filter: &CssFilter) {
     for px in rgba.as_chunks_mut::<4>().0 {
         let mut r = f32::from(px[0]) / 255.0;
         let mut g = f32::from(px[1]) / 255.0;
         let mut b = f32::from(px[2]) / 255.0;
         let mut a = f32::from(px[3]) / 255.0;
         match filter {
-            CssFilter::Brightness(m) => (r, g, b) = (r * m, g * m, b * m),
+            CssFilter::Brightness(m) => (r, g, b) = (r * *m, g * *m, b * *m),
             CssFilter::Contrast(m) => {
-                r = (r - 0.5) * m + 0.5;
-                g = (g - 0.5) * m + 0.5;
-                b = (b - 0.5) * m + 0.5;
+                r = (r - 0.5) * *m + 0.5;
+                g = (g - 0.5) * *m + 0.5;
+                b = (b - 0.5) * *m + 0.5;
             }
             CssFilter::Grayscale(amt) => {
                 let s = 1.0 - amt.clamp(0.0, 1.0);
@@ -72,9 +73,9 @@ fn apply_color_filter(rgba: &mut [u8], filter: CssFilter) {
             CssFilter::Saturate(s) => {
                 let lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
                 (r, g, b) = (
-                    lum + (r - lum) * s,
-                    lum + (g - lum) * s,
-                    lum + (b - lum) * s,
+                    lum + (r - lum) * *s,
+                    lum + (g - lum) * *s,
+                    lum + (b - lum) * *s,
                 );
             }
             CssFilter::Sepia(amt) => {
@@ -93,8 +94,11 @@ fn apply_color_filter(rgba: &mut [u8], filter: CssFilter) {
                 );
             }
             CssFilter::Opacity(amt) => a *= amt.clamp(0.0, 1.0),
-            CssFilter::HueRotate(deg) => (r, g, b) = rotate_hue(r, g, b, deg),
-            CssFilter::Blur(_) | CssFilter::DropShadow(_) => {}
+            CssFilter::HueRotate(deg) => (r, g, b) = rotate_hue(r, g, b, *deg),
+            CssFilter::Blur(_)
+            | CssFilter::DropShadow(_)
+            | CssFilter::DropShadowCurrent { .. }
+            | CssFilter::Url(_) => {}
         }
         px[0] = (r.clamp(0.0, 1.0) * 255.0).round() as u8;
         px[1] = (g.clamp(0.0, 1.0) * 255.0).round() as u8;

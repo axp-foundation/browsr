@@ -169,7 +169,8 @@ mod tests {
             function check(cond, label) { if (!cond) failed.push(label); }
 
             check(Object.getPrototypeOf(XMLDocument.prototype) === Document.prototype, "XMLDocument->Document");
-            check(Object.getPrototypeOf(CSSStyleRule.prototype) === CSSRule.prototype, "CSSStyleRule->CSSRule");
+            check(Object.getPrototypeOf(CSSStyleRule.prototype) === CSSGroupingRule.prototype, "CSSStyleRule->CSSGroupingRule");
+            check(Object.getPrototypeOf(CSSGroupingRule.prototype) === CSSRule.prototype, "CSSGroupingRule->CSSRule");
             check(Object.getPrototypeOf(MediaQueryList.prototype) === EventTarget.prototype, "MediaQueryList->EventTarget");
             check(Object.getPrototypeOf(VisualViewport.prototype) === EventTarget.prototype, "VisualViewport->EventTarget");
             check(Object.getPrototypeOf(Performance.prototype) === EventTarget.prototype, "Performance->EventTarget");

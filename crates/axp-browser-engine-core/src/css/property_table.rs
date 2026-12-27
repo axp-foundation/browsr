@@ -3,6 +3,7 @@
 use std::borrow::Cow;
 
 use super::alignment::{AlignProperty, Alignment};
+use super::background_props_effects::parse_filter;
 use super::color::parse_color_with_current;
 use super::custom_props::contains_var_call;
 use super::expand::{WideKeyword, canonical_name, expand_shorthand, shorthand_longhands};
@@ -11,11 +12,15 @@ use super::presentation::{
     Float, TextTransform, WhiteSpace, parse_css_direction, parse_font_family_list,
 };
 pub use super::property_table_data::{PROPERTY_TABLE, PropertyMeta, PropertyValueKind};
+use super::property_table_wave5::PROPERTY_TABLE_WAVE5;
 use super::types::{Color, Length, Overflow};
 use super::ua_defaults::{parse_font_size, parse_font_stretch, parse_font_weight};
-use super::units::{LengthContext, parse_length_percentage, parse_number, parse_px_length};
+use super::units::{
+    LengthContext, has_valid_transform_angles, parse_length_percentage, parse_number,
+    parse_px_length,
+};
 use super::values::{parse_linear_gradient, parse_transform, split_top_level_commas};
-use super::values_ext::{SafeAreaInsets, parse_image_set, resolve_env_references};
+use super::values_ext::{SafeAreaInsets, resolve_env_references};
 
 const DUMMY_CURRENT_COLOR: Color = Color {
     r: 0,
@@ -44,10 +49,18 @@ pub fn lookup_property(name: &str) -> Option<&'static PropertyMeta> {
     }
     let lower = trimmed.to_ascii_lowercase();
     let canonical = canonical_name(&lower);
-    let idx = PROPERTY_TABLE
+    if let Ok(idx) = PROPERTY_TABLE.binary_search_by_key(&canonical, |meta| meta.name) {
+        return Some(&PROPERTY_TABLE[idx]);
+    }
+    let idx = PROPERTY_TABLE_WAVE5
         .binary_search_by_key(&canonical, |meta| meta.name)
         .ok()?;
-    Some(&PROPERTY_TABLE[idx])
+    Some(&PROPERTY_TABLE_WAVE5[idx])
+}
+
+/// Iterate over every canonical CSS property in both `PROPERTY_TABLE` and `PROPERTY_TABLE_WAVE5`.
+pub fn all_properties() -> impl Iterator<Item = &'static PropertyMeta> {
+    PROPERTY_TABLE.iter().chain(PROPERTY_TABLE_WAVE5.iter())
 }
 
 /// Return `true` when `name` is a supported CSS property (excluding custom properties).
@@ -147,8 +160,8 @@ fn validate_typed_value(name: &str, kind: PropertyValueKind, raw: &str, lower: &
         K::Cursor => is_valid_cursor(lower),
         K::TextSecurity => matches!(lower, "none" | "circle" | "disc" | "square"),
         K::Isolation => matches!(lower, "auto" | "isolate"),
-        K::Transform => parse_transform(raw, &ctx).is_some(),
-        K::Filter => is_valid_fn_list(lower, FILTER_FNS, &[]),
+        K::Transform => has_valid_transform_angles(raw) && parse_transform(raw, &ctx).is_some(),
+        K::Filter => parse_filter(raw).is_some(),
         K::ClipPath => is_valid_fn_list(lower, CLIP_SHAPE_FNS, CLIP_BOX_KWS),
         K::Contain => is_valid_contain(lower),
         K::AspectRatio => is_valid_aspect_ratio(lower),
@@ -181,19 +194,6 @@ fn validate_typed_value(name: &str, kind: PropertyValueKind, raw: &str, lower: &
     }
 }
 
-const FILTER_FNS: &[&str] = &[
-    "blur",
-    "brightness",
-    "contrast",
-    "drop-shadow",
-    "grayscale",
-    "hue-rotate",
-    "invert",
-    "opacity",
-    "saturate",
-    "sepia",
-    "url",
-];
 const CLIP_SHAPE_FNS: &[&str] = &[
     "inset", "circle", "ellipse", "polygon", "path", "rect", "xywh", "shape", "url",
 ];
@@ -341,12 +341,15 @@ fn is_valid_background_image(lower: &str) -> bool {
     }
     split_top_level_commas(lower).into_iter().all(|part| {
         let p = part.trim();
+        if p.starts_with("image-set(") || p.starts_with("-webkit-image-set(") {
+            return super::image_set::canonicalize_image_set(p, true).is_some();
+        }
         super::property_table_wave4::is_valid_image_value(p)
+            || super::gradient_canon::canonicalize_gradient(p).is_some()
             || parse_linear_gradient(p, |c| {
                 parse_color_with_current(c, Some(DUMMY_CURRENT_COLOR))
             })
             .is_some()
-            || (p.starts_with("image-set(") && parse_image_set(p).is_some_and(|c| !c.is_empty()))
     })
 }
 
@@ -370,7 +373,8 @@ fn is_valid_background_token(tok: &str, ctx: &LengthContext) -> bool {
         || is_valid_color(tok)
         || is_url_fn(tok)
         || super::property_table_wave4::is_valid_image_value(tok)
-        || (tok.starts_with("image-set(") && parse_image_set(tok).is_some_and(|c| !c.is_empty()))
+        || super::image_set::canonicalize_image_set(tok, true).is_some()
+        || super::gradient_canon::canonicalize_gradient(tok).is_some()
         || parse_linear_gradient(tok, |c| {
             parse_color_with_current(c, Some(DUMMY_CURRENT_COLOR))
         })
@@ -526,8 +530,11 @@ fn is_valid_cursor(lower: &str) -> bool {
         return false;
     }
     fallbacks.iter().all(|fb| {
-        let is_img =
-            |s: &str| is_url_fn(s) || s.starts_with("image-set(") || s.starts_with("light-dark(");
+        let is_img = |s: &str| {
+            is_url_fn(s)
+                || super::image_set::canonicalize_image_set(s, false).is_some()
+                || s.starts_with("light-dark(")
+        };
         let is_coord = |s: &str| s.parse::<f32>().is_ok() || s.starts_with("calc(");
         match split_top_level_whitespace(fb.trim()).as_slice() {
             [img] => is_img(img),
@@ -792,6 +799,32 @@ mod tests {
                 pair[0].name,
                 pair[1].name
             );
+        }
+        for pair in PROPERTY_TABLE_WAVE5.windows(2) {
+            assert!(
+                pair[0].name < pair[1].name,
+                "PROPERTY_TABLE_WAVE5 must be strictly sorted: {} >= {}",
+                pair[0].name,
+                pair[1].name
+            );
+        }
+        for meta in PROPERTY_TABLE_WAVE5 {
+            assert!(
+                PROPERTY_TABLE
+                    .binary_search_by_key(&meta.name, |m| m.name)
+                    .is_err(),
+                "duplicate property across tables: {}",
+                meta.name
+            );
+        }
+        for meta in all_properties() {
+            if !meta.is_shorthand {
+                assert!(
+                    !meta.initial_value.is_empty(),
+                    "non-shorthand {} has empty initial_value",
+                    meta.name
+                );
+            }
         }
     }
 

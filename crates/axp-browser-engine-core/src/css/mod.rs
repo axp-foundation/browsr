@@ -1,6 +1,7 @@
 //! CSS stylesheet parser, selector matcher, and style cascade over `SlabDom`.
 
 mod alignment;
+mod anim_eval;
 mod at_rules;
 mod at_rules_ext;
 mod background_props;
@@ -12,17 +13,25 @@ mod border_props;
 mod cascade;
 mod cascade_decl;
 mod color;
+mod color_convert;
 mod color_spaces;
+mod color_value;
+mod color_value_parse;
 mod counters;
 mod custom_props;
+mod display_parse;
 mod expand;
+mod filter_canon;
 mod flex_grid;
+mod gradient_canon;
 mod grid_areas;
+mod image_set;
 mod incremental;
 mod intern;
 mod intern_match;
 mod keyframes;
 mod keyframes_interp;
+mod keyframes_interp_ext;
 mod nesting;
 mod parser;
 mod parser_edges;
@@ -33,16 +42,20 @@ mod property_table;
 mod property_table_data;
 mod property_table_wave1;
 mod property_table_wave4;
+mod property_table_wave5;
 mod pseudo_props;
 mod rule_index;
 mod selector;
 mod selector_match;
 mod selectors_ext;
+mod selectors_validity;
+mod shorthand_expand;
 mod single_style;
 mod style_eq;
 mod style_map;
 mod table_props;
 mod text_props;
+mod token_serialize;
 mod transform_props;
 mod transitions;
 mod types;
@@ -67,7 +80,7 @@ pub use background_props::{
 pub use background_props_fmt::{
     format_background_box, format_background_image, format_background_position,
     format_background_repeat, format_background_size, format_border_image_repeat, format_clip_path,
-    format_filter, format_mask_image, format_object_fit, format_object_position,
+    format_filter_with_current, format_mask_image, format_object_fit, format_object_position,
     format_single_background_image,
 };
 pub use background_props_parse::extract_css_url_refs;
@@ -85,6 +98,7 @@ pub use cascade::{
     compute_styles, compute_styles_with_cosmetic, compute_styles_with_media,
     compute_styles_with_state,
 };
+pub(crate) use color::canonicalize_inline_color;
 pub use color_spaces::{
     ColorInterpolationSpace, ColorParseContext, HueInterpolation, hwb_to_srgb_u8, lab_to_srgb_u8,
     lch_to_srgb_u8, mix_colors, oklab_to_srgb_u8, oklch_to_srgb_u8, parse_color_ext_with_context,
@@ -94,7 +108,11 @@ pub use counters::{
     CounterScope, evaluate_content, evaluate_content_with_quotes, format_counter_value,
 };
 pub use custom_props::CustomPropScope;
+pub use display_parse::{blockify_display_str, normalize_display_value};
+pub(crate) use filter_canon::canonicalize_filter_value;
 pub use flex_grid::format_grid_auto_tracks;
+pub use gradient_canon::canonicalize_gradient;
+pub use image_set::canonicalize_image_set;
 pub use incremental::recompute_styles_incremental;
 pub(crate) use incremental::recompute_styles_incremental_with_extra;
 pub use keyframes::{AnimationFillMode, AnimationSpec};
@@ -109,8 +127,11 @@ pub use property_registry::{
     PropertyRegistry, PropertySyntax, RegisteredProperty, validate_syntax_value,
 };
 pub(crate) use property_table::{
-    is_supported_property, is_valid_custom_property_name, lookup_property, validate_property_value,
+    all_properties, is_supported_property, is_valid_custom_property_name, lookup_property,
+    validate_property_value,
 };
+pub(crate) use property_table_wave1::canonicalize_counter_ops;
+pub(crate) use property_table_wave5::canonicalize_palette_mix;
 pub use pseudo_props::{
     ContentItem, ContentValue, CounterOp, ListStylePosition, ListStyleType, ParsedListStyle,
     PseudoElementKind, QuotesSpec, format_css_string, format_list_style,
@@ -120,6 +141,7 @@ pub(crate) use selector::{
     selector_list_matches_with_scope,
 };
 pub use selectors_ext::{AnPlusB, NthExpr, parse_an_plus_b, parse_lang_ranges};
+pub(crate) use shorthand_expand::{expand_background_shorthand, expand_flex_shorthand};
 pub use single_style::{CompiledStylesheet, compute_single_element_style};
 pub use style_map::StyleMap;
 #[cfg(test)]
@@ -132,7 +154,8 @@ pub use text_props::{
     VerticalAlign, apply_text_transform, chrome_normal_line_height,
 };
 pub use transform_props::{
-    Isolation, MixBlendMode, TransformOp, TransformOrigin, compose_affine, format_transform_origin,
+    Isolation, MixBlendMode, TransformOp, TransformOrigin, compose_affine, format_transform_matrix,
+    format_transform_origin,
 };
 pub use transitions::{
     AnimationDirection, AnimationIterationCount, AnimationPlayState, StepPosition, TimingFunction,
@@ -151,4 +174,4 @@ pub use types::{
 pub use values_ext::{
     ImageSetCandidate, SafeAreaInsets, parse_image_set, resolve_env_references, resolve_image_set,
 };
-pub use writing_bidi::ClearMode;
+pub use writing_bidi::{ClearMode, ColumnFill, ColumnSpan, MulticolSpec};

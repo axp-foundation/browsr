@@ -191,9 +191,7 @@ fn element_click_with_invoker(
 ) -> EcmaResult<JsValue> {
     let handle = require_live_handle(vm, this)?;
     let invoker = with_doc_dom(vm, handle.doc_id, |state| {
-        let Some(node) = state.dom.get_checked(handle.slot, handle.generation) else {
-            return None;
-        };
+        let node = state.dom.get_checked(handle.slot, handle.generation)?;
         let cmd = node.attr("command").map(str::to_owned);
         let cmd_for = node.attr("commandfor").map(str::to_owned);
         match (cmd, cmd_for) {

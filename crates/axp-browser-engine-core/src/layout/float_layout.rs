@@ -1,7 +1,5 @@
 //! CSS float exclusion context (`float: left | right` and `clear: left | right | both | none`).
 
-#![allow(dead_code)]
-
 /// Physical side to which a floated box is shifted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FloatSide {
@@ -9,20 +7,6 @@ pub enum FloatSide {
     Left,
     /// Float aligned to the right edge of the available line band.
     Right,
-}
-
-impl FloatSide {
-    /// Resolve a logical or physical float specification against inline direction (`is_rtl`).
-    ///
-    /// Pass `(is_none, is_right)` or map directly from `FloatMode::resolve_is_right`.
-    #[must_use]
-    pub const fn from_resolved(is_right: Option<bool>) -> Option<Self> {
-        match is_right {
-            Some(false) => Some(Self::Left),
-            Some(true) => Some(Self::Right),
-            None => None,
-        }
-    }
 }
 
 /// Physical side clearance constraint applied before placing a block or float.
@@ -40,14 +24,218 @@ pub enum ClearSide {
 }
 
 impl ClearSide {
-    /// Construct from resolved physical `(clear_left, clear_right)` flags.
+    /// Map a CSS `clear` mode to a physical [`ClearSide`].
     #[must_use]
-    pub const fn from_flags(left: bool, right: bool) -> Self {
-        match (left, right) {
-            (false, false) => Self::None,
-            (true, false) => Self::Left,
-            (false, true) => Self::Right,
-            (true, true) => Self::Both,
+    pub const fn from_css(mode: crate::css::ClearMode) -> Self {
+        match mode {
+            crate::css::ClearMode::None => Self::None,
+            crate::css::ClearMode::Left | crate::css::ClearMode::InlineStart => Self::Left,
+            crate::css::ClearMode::Right | crate::css::ClearMode::InlineEnd => Self::Right,
+            crate::css::ClearMode::Both => Self::Both,
+        }
+    }
+}
+
+/// Map a CSS `float` value to a physical [`FloatSide`].
+#[must_use]
+pub const fn float_side_from_css(float: crate::css::Float) -> Option<FloatSide> {
+    match float {
+        crate::css::Float::None => None,
+        crate::css::Float::Left | crate::css::Float::InlineStart => Some(FloatSide::Left),
+        crate::css::Float::Right | crate::css::Float::InlineEnd => Some(FloatSide::Right),
+    }
+}
+
+/// Shift all layout boxes and clip rectangles in `boxes` by `(dx, dy)`.
+pub(super) fn translate_boxes(boxes: &mut [super::tree::LayoutBox], dx: f32, dy: f32) {
+    if dx.abs() < 1e-4 && dy.abs() < 1e-4 {
+        return;
+    }
+    for b in boxes {
+        b.bounds.x += dx;
+        b.bounds.y += dy;
+        if let Some(clip) = &mut b.clip_rect {
+            clip.x += dx;
+            clip.y += dy;
+        }
+    }
+}
+
+/// Return `true` when `style` establishes a new block formatting context.
+pub(super) fn establishes_bfc(style: &crate::css::ComputedStyle) -> bool {
+    style.clips_overflow()
+        || matches!(
+            style.display,
+            crate::css::Display::FlowRoot
+                | crate::css::Display::Flex
+                | crate::css::Display::Grid
+                | crate::css::Display::Table
+        )
+        || matches!(
+            style.position,
+            crate::css::Position::Absolute | crate::css::Position::Fixed
+        )
+        || style.float != crate::css::Float::None
+}
+
+/// Compute the adjusted border-box `(target_x, target_y, new_cursor_y, new_width)` for one
+/// child inside a block formatting context tracked by `float_ctx`.
+pub(super) fn place_bfc_child(
+    float_ctx: &mut FloatContext,
+    slot_idx: u32,
+    style: &crate::css::ComputedStyle,
+    child_w: f32,
+    child_h: f32,
+    cursor_y: f32,
+) -> (f32, f32, f32, Option<f32>) {
+    let ml = if style.margin.left.is_finite() {
+        style.margin.left
+    } else {
+        0.0
+    };
+    let mr = if style.margin.right.is_finite() {
+        style.margin.right
+    } else {
+        0.0
+    };
+    let mt = if style.margin.top.is_finite() {
+        style.margin.top
+    } else {
+        0.0
+    };
+    let mb = if style.margin.bottom.is_finite() {
+        style.margin.bottom
+    } else {
+        0.0
+    };
+    let clear = ClearSide::from_css(style.clear);
+    if let Some(side) = float_side_from_css(style.float) {
+        let placed = float_ctx.place_float(
+            slot_idx,
+            side,
+            (child_w + ml + mr).max(0.0),
+            (child_h + mt + mb).max(0.0),
+            cursor_y + mt,
+            clear,
+        );
+        return (placed.x + ml, placed.y + mt, cursor_y, None);
+    }
+    let cleared_y = float_ctx.clear_y(cursor_y + mt, clear);
+    if establishes_bfc(style) {
+        let need_w = if style.width == crate::css::Length::Auto {
+            0.0
+        } else {
+            (child_w + ml + mr).max(0.0)
+        };
+        let (band_y, band) = float_ctx.find_line_band(cleared_y, need_w, child_h.max(1.0));
+        let narrowed = (style.width == crate::css::Length::Auto
+            && band.width + 0.01 < child_w + ml + mr)
+            .then(|| (band.width - ml - mr).max(0.0));
+        let used_h = child_h.max(0.0);
+        return (band.left + ml, band_y, band_y + used_h + mb, narrowed);
+    }
+    (
+        float_ctx.origin_x() + ml,
+        cleared_y,
+        cleared_y + child_h.max(0.0) + mb,
+        None,
+    )
+}
+
+/// Recorded slice and initial dimensions of one extracted child inside a float container.
+pub(super) struct FloatChildRecord {
+    pub(super) start_idx: usize,
+    pub(super) end_idx: usize,
+    pub(super) slot_idx: u32,
+    pub(super) is_out_of_flow: bool,
+}
+
+/// Return `true` when any child slot carries `float != none` or `clear != none`.
+pub(super) fn has_float_or_clear(
+    parent_style: &crate::css::ComputedStyle,
+    styles: &crate::css::StyleMap,
+    child_slots: impl Iterator<Item = u32>,
+) -> bool {
+    if !matches!(
+        parent_style.display,
+        crate::css::Display::Block | crate::css::Display::FlowRoot
+    ) {
+        return false;
+    }
+    for slot in child_slots {
+        if let Some(s) = styles.get(&slot)
+            && (s.float != crate::css::Float::None || s.clear != crate::css::ClearMode::None)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Reflow extracted block children according to CSS 2.1 float and clear rules.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn reflow_float_children(
+    parent_style: &crate::css::ComputedStyle,
+    parent_box_idx: usize,
+    parent_x: f32,
+    parent_y: f32,
+    container_w: f32,
+    styles: &crate::css::StyleMap,
+    records: &[FloatChildRecord],
+    boxes: &mut [super::tree::LayoutBox],
+) {
+    let default_style = crate::css::ComputedStyle::default();
+    let bw = if parent_style.border_width.is_finite() {
+        parent_style.border_width.max(0.0)
+    } else {
+        0.0
+    };
+    let start_x = parent_style.padding.left.max(0.0) + bw;
+    let start_y = parent_style.padding.top.max(0.0) + bw;
+    let mut float_ctx = FloatContext::with_origin(start_x, container_w);
+    let mut cursor_y = start_y;
+
+    for rec in records {
+        if rec.is_out_of_flow || rec.start_idx >= rec.end_idx {
+            continue;
+        }
+        let Some(first) = boxes.get(rec.start_idx) else {
+            continue;
+        };
+        let (orig_x, orig_y, orig_w, orig_h) = (
+            first.bounds.x,
+            first.bounds.y,
+            first.bounds.width,
+            first.bounds.height,
+        );
+        let style = styles.get(&rec.slot_idx).unwrap_or(&default_style);
+        let (tx, ty, next_y, new_w) = place_bfc_child(
+            &mut float_ctx,
+            rec.slot_idx,
+            style,
+            orig_w,
+            orig_h,
+            cursor_y,
+        );
+        cursor_y = next_y;
+        let dx = (parent_x + tx) - orig_x;
+        let dy = (parent_y + ty) - orig_y;
+        if let Some(slice) = boxes.get_mut(rec.start_idx..rec.end_idx) {
+            translate_boxes(slice, dx, dy);
+            if let Some(w) = new_w
+                && let Some(b) = slice.first_mut()
+            {
+                b.bounds.width = w;
+            }
+        }
+    }
+
+    if parent_style.height == crate::css::Length::Auto && establishes_bfc(parent_style) {
+        let content_bottom = cursor_y.max(float_ctx.lowest_float_bottom(None));
+        let pad_b = parent_style.padding.bottom.max(0.0);
+        let total_h = (content_bottom + pad_b + bw).max(0.0);
+        if let Some(pbox) = boxes.get_mut(parent_box_idx) {
+            pbox.bounds.height = pbox.bounds.height.max(total_h);
         }
     }
 }
@@ -121,6 +309,7 @@ pub struct FloatContext {
 
 impl FloatContext {
     /// Create a float exclusion context spanning `[0.0, containing_width]`.
+    #[cfg(test)]
     #[must_use]
     pub fn new(containing_width: f32) -> Self {
         Self::with_origin(0.0, containing_width)
@@ -147,42 +336,6 @@ impl FloatContext {
     #[must_use]
     pub const fn origin_x(&self) -> f32 {
         self.origin_x
-    }
-
-    /// Return the containing block's inline width.
-    #[must_use]
-    pub const fn containing_width(&self) -> f32 {
-        self.containing_width
-    }
-
-    /// Return all placed floats in insertion order.
-    #[must_use]
-    pub fn floats(&self) -> &[PlacedFloat] {
-        &self.floats
-    }
-
-    /// Return `true` when no floats have been placed yet.
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.floats.is_empty()
-    }
-
-    /// Remove all tracked floats.
-    pub fn reset(&mut self) {
-        self.floats.clear();
-        self.last_float_top = f32::NEG_INFINITY;
-    }
-
-    /// Shift all placed floats and the containing origin by `(dx, dy)`.
-    pub fn translate(&mut self, dx: f32, dy: f32) {
-        self.origin_x += dx;
-        if self.last_float_top.is_finite() {
-            self.last_float_top += dy;
-        }
-        for fl in &mut self.floats {
-            fl.x += dx;
-            fl.y += dy;
-        }
     }
 
     /// Advance `current_y` past all active floats matching `clear` (CSS 2.1 §9.5.2).

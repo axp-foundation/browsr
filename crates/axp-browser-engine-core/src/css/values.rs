@@ -24,6 +24,84 @@ pub(super) fn split_top_level_commas(src: &str) -> Vec<&str> {
     out
 }
 
+/// Extract `in <color-space> [<hue-interp> hue]` from before or after a gradient specifier.
+///
+/// Returns `Some((canonical_method, remaining_specifier))`, or `None` if the `in` clause is invalid.
+pub(super) fn extract_color_interpolation(prelude: &str) -> Option<(Option<String>, String)> {
+    let toks = super::flex_grid::split_top_level_whitespace(prelude);
+    let Some(in_idx) = toks.iter().position(|t| t.eq_ignore_ascii_case("in")) else {
+        return Some((None, prelude.trim().to_owned()));
+    };
+    let (method, consumed) = parse_color_interpolation_method(toks.get(in_idx + 1..)?)?;
+    let after_idx = in_idx + 1 + consumed;
+    if in_idx > 0 && after_idx < toks.len() {
+        return None;
+    }
+    let mut rem = Vec::with_capacity(toks.len().saturating_sub(1 + consumed));
+    rem.extend_from_slice(&toks[..in_idx]);
+    rem.extend_from_slice(&toks[after_idx..]);
+    Some((Some(method), rem.join(" ")))
+}
+
+/// Omit the default interpolation space (`oklab` for non-legacy stops, `srgb` for legacy stops).
+pub(super) fn normalize_gradient_interpolation(
+    interp: Option<String>,
+    stop_args: &[&str],
+) -> Option<String> {
+    let method = interp?;
+    let has_non_legacy = stop_args.iter().any(|stop| {
+        super::flex_grid::split_top_level_whitespace(stop)
+            .first()
+            .is_some_and(|tok| is_non_legacy_color(tok))
+    });
+    let default = if has_non_legacy { "oklab" } else { "srgb" };
+    (method != default).then_some(method)
+}
+
+fn is_non_legacy_color(tok: &str) -> bool {
+    let lower = tok.trim().to_ascii_lowercase();
+    lower.starts_with("color(")
+        || lower.starts_with("lab(")
+        || lower.starts_with("lch(")
+        || lower.starts_with("oklab(")
+        || lower.starts_with("oklch(")
+        || lower.starts_with("color-mix(")
+}
+
+fn parse_color_interpolation_method(tokens: &[&str]) -> Option<(String, usize)> {
+    let cs_lower = tokens.first()?.to_ascii_lowercase();
+    let (canonical_cs, is_polar) = match cs_lower.as_str() {
+        "lab" => ("lab", false),
+        "oklab" => ("oklab", false),
+        "srgb" => ("srgb", false),
+        "srgb-linear" => ("srgb-linear", false),
+        "display-p3" => ("display-p3", false),
+        "a98-rgb" => ("a98-rgb", false),
+        "prophoto-rgb" => ("prophoto-rgb", false),
+        "rec2020" => ("rec2020", false),
+        "xyz" | "xyz-d65" => ("xyz-d65", false),
+        "xyz-d50" => ("xyz-d50", false),
+        "hsl" => ("hsl", true),
+        "hwb" => ("hwb", true),
+        "lch" => ("lch", true),
+        "oklch" => ("oklch", true),
+        _ => return None,
+    };
+    if is_polar
+        && let (Some(hue_mode), Some(hue_kw)) = (tokens.get(1), tokens.get(2))
+        && hue_kw.eq_ignore_ascii_case("hue")
+    {
+        return match hue_mode.to_ascii_lowercase().as_str() {
+            "shorter" => Some((canonical_cs.to_owned(), 3)),
+            "longer" => Some((format!("{canonical_cs} longer hue"), 3)),
+            "increasing" => Some((format!("{canonical_cs} increasing hue"), 3)),
+            "decreasing" => Some((format!("{canonical_cs} decreasing hue"), 3)),
+            _ => None,
+        };
+    }
+    Some((canonical_cs.to_owned(), 1))
+}
+
 /// Parse a CSS `linear-gradient(...)` expression.
 pub(super) fn parse_linear_gradient(
     value: &str,
@@ -39,11 +117,12 @@ pub(super) fn parse_linear_gradient(
     if args.len() < 2 {
         return None;
     }
-    let (angle_deg, stop_args) = if let Some(angle) = parse_gradient_direction(args[0]) {
-        (angle, &args[1..])
-    } else {
-        (180.0, &args[..])
-    };
+    let (angle_deg, direction_keyword, color_interp, stop_args) =
+        if let Some((ang, kw, interp)) = parse_linear_prelude(args[0]) {
+            (ang, kw, interp, &args[1..])
+        } else {
+            (180.0, None, None, &args[..])
+        };
     if stop_args.len() < 2 {
         return None;
     }
@@ -71,26 +150,42 @@ pub(super) fn parse_linear_gradient(
             }
         })
         .collect();
-    Some(LinearGradient { angle_deg, stops })
+    let color_interpolation = normalize_gradient_interpolation(color_interp, stop_args);
+    Some(LinearGradient {
+        angle_deg,
+        direction_keyword,
+        color_interpolation,
+        stops,
+    })
 }
 
-fn parse_gradient_direction(dir: &str) -> Option<f32> {
+fn parse_linear_prelude(prelude: &str) -> Option<(f32, Option<String>, Option<String>)> {
+    let (interp, rest) = extract_color_interpolation(prelude)?;
+    if rest.is_empty() {
+        return interp.map(|m| (180.0, None, Some(m)));
+    }
+    let (angle, kw) = parse_gradient_direction(&rest)?;
+    Some((angle, kw, interp))
+}
+
+fn parse_gradient_direction(dir: &str) -> Option<(f32, Option<String>)> {
     let d = dir.trim();
     if let Some(deg) = d.strip_suffix("deg") {
         let n = deg.trim().parse::<f32>().ok()?;
-        return n.is_finite().then_some(n);
+        return n.is_finite().then_some((n, None));
     }
-    match d {
-        "to top" => Some(0.0),
-        "to top right" | "to right top" => Some(45.0),
-        "to right" => Some(90.0),
-        "to bottom right" | "to right bottom" => Some(135.0),
-        "to bottom" => Some(180.0),
-        "to bottom left" | "to left bottom" => Some(225.0),
-        "to left" => Some(270.0),
-        "to top left" | "to left top" => Some(315.0),
-        _ => None,
-    }
+    let angle = match d {
+        "to top" => 0.0,
+        "to top right" | "to right top" => 45.0,
+        "to right" => 90.0,
+        "to bottom right" | "to right bottom" => 135.0,
+        "to bottom" => 180.0,
+        "to bottom left" | "to left bottom" => 225.0,
+        "to left" => 270.0,
+        "to top left" | "to left top" => 315.0,
+        _ => return None,
+    };
+    Some((angle, Some(d.to_owned())))
 }
 
 fn parse_stop_position(tok: &str) -> Option<f32> {

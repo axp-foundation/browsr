@@ -32,7 +32,7 @@ use super::node_ops::{
 use super::outer_html::{
     element_get_node_value, element_is_hidden_or_detached, element_set_node_value,
 };
-use super::style::element_get_style;
+use super::style::{element_get_style, element_set_style};
 use super::traversal::{
     el_get_elements_by_class_name, el_get_elements_by_tag_name, el_get_is_connected,
     el_get_last_child, el_get_last_el_child, el_get_local_name, el_get_namespace_uri,
@@ -123,7 +123,13 @@ fn attach_value_accessors(vm: &mut Vm, proto: Handle) -> EcmaResult<()> {
         Some(super::outer_html::element_get_outer_text),
         Some(super::outer_html::element_set_outer_text),
     )?;
-    define_stateless_accessor(vm, proto, "style", Some(element_get_style), None)?;
+    define_stateless_accessor(
+        vm,
+        proto,
+        "style",
+        Some(element_get_style),
+        Some(element_set_style),
+    )?;
     define_stateless_accessor(
         vm,
         proto,
