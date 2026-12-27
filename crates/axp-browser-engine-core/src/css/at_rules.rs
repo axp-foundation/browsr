@@ -159,12 +159,16 @@ fn eval_media_feature(inner: &str, env: &MediaEnv) -> bool {
 
 fn eval_media_feature_pair(name: &str, val: &str, env: &MediaEnv) -> bool {
     match name {
-        "min-width" => parse_media_px(val).is_some_and(|px| env.viewport_width >= px),
-        "max-width" => parse_media_px(val).is_some_and(|px| env.viewport_width <= px),
-        "width" => parse_media_px(val).is_some_and(|px| (env.viewport_width - px).abs() <= 0.5),
-        "min-height" => parse_media_px(val).is_some_and(|px| env.viewport_height >= px),
-        "max-height" => parse_media_px(val).is_some_and(|px| env.viewport_height <= px),
-        "height" => parse_media_px(val).is_some_and(|px| (env.viewport_height - px).abs() <= 0.5),
+        "min-width" => parse_media_px(val, env).is_some_and(|px| env.viewport_width >= px),
+        "max-width" => parse_media_px(val, env).is_some_and(|px| env.viewport_width <= px),
+        "width" => {
+            parse_media_px(val, env).is_some_and(|px| (env.viewport_width - px).abs() <= 0.5)
+        }
+        "min-height" => parse_media_px(val, env).is_some_and(|px| env.viewport_height >= px),
+        "max-height" => parse_media_px(val, env).is_some_and(|px| env.viewport_height <= px),
+        "height" => {
+            parse_media_px(val, env).is_some_and(|px| (env.viewport_height - px).abs() <= 0.5)
+        }
         "orientation" => match val {
             "landscape" => env.viewport_width >= env.viewport_height,
             "portrait" => env.viewport_height > env.viewport_width,
@@ -280,9 +284,9 @@ fn eval_media_range_feature(inner: &str, env: &MediaEnv) -> bool {
         let mid = rest[..pos2].trim();
         let part3 = rest[end2..].trim();
         let (Some(lo), Some(actual), Some(hi)) = (
-            parse_media_px(part1),
+            parse_media_px(part1, env),
             media_feature_length(mid, env),
-            parse_media_px(part3),
+            parse_media_px(part3, env),
         ) else {
             return false;
         };
@@ -290,29 +294,56 @@ fn eval_media_range_feature(inner: &str, env: &MediaEnv) -> bool {
     }
     let part2 = rest.trim();
     if let Some(actual) = media_feature_length(part1, env) {
-        return parse_media_px(part2).is_some_and(|val| op1.eval(actual, val));
+        return parse_media_px(part2, env).is_some_and(|val| op1.eval(actual, val));
     }
     if let Some(actual) = media_feature_length(part2, env) {
-        return parse_media_px(part1).is_some_and(|val| op1.flip().eval(actual, val));
+        return parse_media_px(part1, env).is_some_and(|val| op1.flip().eval(actual, val));
     }
     false
 }
 
-fn parse_media_px(value: &str) -> Option<f32> {
+fn parse_media_px(value: &str, env: &MediaEnv) -> Option<f32> {
     let trimmed = value.trim();
-    if let Some(px) = trimmed.strip_suffix("px") {
+    let lower = trimmed.to_ascii_lowercase();
+    if let Some(px) = lower.strip_suffix("px") {
         let n = px.trim().parse::<f32>().ok()?;
         return n.is_finite().then_some(n);
     }
-    if let Some(em) = trimmed
+    if let Some(em) = lower
         .strip_suffix("rem")
-        .or_else(|| trimmed.strip_suffix("em"))
+        .or_else(|| lower.strip_suffix("em"))
     {
         let n = em.trim().parse::<f32>().ok()?;
         let scaled = n * 16.0;
         return scaled.is_finite().then_some(scaled);
     }
-    let n = trimmed.parse::<f32>().ok()?;
+    if let Some(cq) = lower
+        .strip_suffix("cqw")
+        .or_else(|| lower.strip_suffix("cqi"))
+    {
+        let n = cq.trim().parse::<f32>().ok()?;
+        let scaled = n * env.viewport_width / 100.0;
+        return scaled.is_finite().then_some(scaled);
+    }
+    if let Some(cq) = lower
+        .strip_suffix("cqh")
+        .or_else(|| lower.strip_suffix("cqb"))
+    {
+        let n = cq.trim().parse::<f32>().ok()?;
+        let scaled = n * env.viewport_height / 100.0;
+        return scaled.is_finite().then_some(scaled);
+    }
+    if let Some(cq) = lower.strip_suffix("cqmin") {
+        let n = cq.trim().parse::<f32>().ok()?;
+        let scaled = n * env.viewport_width.min(env.viewport_height) / 100.0;
+        return scaled.is_finite().then_some(scaled);
+    }
+    if let Some(cq) = lower.strip_suffix("cqmax") {
+        let n = cq.trim().parse::<f32>().ok()?;
+        let scaled = n * env.viewport_width.max(env.viewport_height) / 100.0;
+        return scaled.is_finite().then_some(scaled);
+    }
+    let n = lower.parse::<f32>().ok()?;
     n.is_finite().then_some(n)
 }
 
@@ -510,5 +541,24 @@ mod tests {
         assert!(!media_query_matches("(min-resolution:2dppx)", &desktop));
         assert!(media_query_matches("(width)", &desktop));
         assert!(media_query_matches("(height)", &desktop));
+    }
+
+    #[test]
+    fn evaluates_container_units_in_media_queries() {
+        let env = MediaEnv {
+            viewport_width: 200.0,
+            viewport_height: 100.0,
+            color_scheme: ColorScheme::Light,
+        };
+        assert!(media_query_matches("(width:100cqw)", &env));
+        assert!(media_query_matches("(width:100cqi)", &env));
+        assert!(media_query_matches("(width:100cqmax)", &env));
+        assert!(media_query_matches("(height:100cqh)", &env));
+        assert!(media_query_matches("(height:100cqb)", &env));
+        assert!(media_query_matches("(height:100cqmin)", &env));
+        assert!(!media_query_matches("(width:90cqw)", &env));
+        assert!(!media_query_matches("(height:90cqh)", &env));
+        assert!(media_query_matches("(width >= 100cqw)", &env));
+        assert!(media_query_matches("(height <= 100cqmin)", &env));
     }
 }

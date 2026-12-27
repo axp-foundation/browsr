@@ -264,6 +264,9 @@ fn eval_container_condition(cond: &str, size: &ContainerSize) -> bool {
         if inner_t.contains(':') || has_range_op(inner_t) {
             return eval_container_feature(inner_t, size);
         }
+        if inner_t.eq_ignore_ascii_case("orientation") {
+            return size.width > 0.0 && size.height > 0.0;
+        }
         return eval_container_condition(inner_t, size);
     }
     false
@@ -284,6 +287,11 @@ fn eval_container_feature(feature: &str, size: &ContainerSize) -> bool {
             "height" | "block-size" => {
                 parse_px_len(&v).is_some_and(|px| (size.height - px).abs() <= 0.5)
             }
+            "orientation" => match v.as_str() {
+                "landscape" => size.width >= size.height,
+                "portrait" => size.height > size.width,
+                _ => false,
+            },
             "aspect-ratio" => {
                 size.height > 0.0
                     && parse_ratio(&v)
@@ -866,5 +874,20 @@ mod tests {
         rel.parent = Some(Box::new(outer));
         assert!(element_in_scope(&dom, slot_by_id(&dom, "s1"), &rel));
         assert!(!element_in_scope(&dom, slot_by_id(&dom, "s2"), &rel));
+    }
+
+    #[test]
+    fn evaluates_container_orientation_feature() {
+        let landscape = vec![ContainerSize {
+            name: None,
+            width: 200.0,
+            height: 100.0,
+        }];
+        let q_land = parse_container_prelude("(orientation: landscape)").expect("q_land");
+        assert!(eval_container_query(&q_land, &landscape));
+        let q_port = parse_container_prelude("(orientation: portrait)").expect("q_port");
+        assert!(!eval_container_query(&q_port, &landscape));
+        let q_bool = parse_container_prelude("(orientation)").expect("q_bool");
+        assert!(eval_container_query(&q_bool, &landscape));
     }
 }
