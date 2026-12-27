@@ -1805,7 +1805,7 @@ function buildComparisonSheet(rows, opts) {
     }
 
     const dest = numSheets === 1 ? opts.sheetOut : `${base}${s + 1}${ext}`;
-    fs.mkdirSync(path.dirname(path.resolve(dest)), exist_ok=True);
+    fs.mkdirSync(path.dirname(path.resolve(dest)), { recursive: true });
     args.push("-filter_complex", filters.join(";"), "-map", `[${prevLabel}]`, "-frames:v", "1", dest);
     const res = spawnSync("ffmpeg", args, { encoding: "utf8" });
     if (res.status !== 0) {
