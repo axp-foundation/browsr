@@ -127,9 +127,8 @@ pub(crate) fn install_window_extras(vm: &mut Vm, window: Handle) -> EcmaResult<(
 pub(crate) fn install_console_extras(vm: &mut Vm, console_obj: Handle) -> EcmaResult<()> {
     define_method(vm, console_obj, "error", Box::new(console_error))?;
     define_method(vm, console_obj, "warn", Box::new(console_warn))?;
-    for name in ["info", "debug"] {
-        define_method(vm, console_obj, name, Box::new(console_noop))?;
-    }
+    define_method(vm, console_obj, "info", Box::new(console_info))?;
+    define_method(vm, console_obj, "debug", Box::new(console_debug))?;
     define_method(vm, console_obj, "assert", Box::new(console_assert))?;
     Ok(())
 }
@@ -140,6 +139,14 @@ fn console_error(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResult<Js
 
 fn console_warn(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
     record_console_entry(vm, "warn", args)
+}
+
+fn console_info(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
+    record_console_entry(vm, "info", args)
+}
+
+fn console_debug(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
+    record_console_entry(vm, "debug", args)
 }
 
 pub(crate) fn format_console_arg(vm: &mut Vm, val: JsValue) -> String {
@@ -255,12 +262,16 @@ fn window_scroll_by(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResult
     Ok(js_undef())
 }
 
-fn console_noop(_vm: &mut Vm, _this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
-    Ok(js_undef())
-}
-
-fn console_assert(_vm: &mut Vm, _this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
-    Ok(js_undef())
+fn console_assert(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
+    if args.first().is_some_and(|v| vm.is_truthy(*v)) {
+        return Ok(js_undef());
+    }
+    let mut assert_args = Vec::with_capacity(args.len().max(1));
+    assert_args.push(crate::js::ecmar_rt::js_str(vm, "Assertion failed")?);
+    if args.len() > 1 {
+        assert_args.extend_from_slice(&args[1..]);
+    }
+    record_console_entry(vm, "error", &assert_args)
 }
 
 /// Property getter for `document.documentElement`.
@@ -748,5 +759,35 @@ mod tests {
             )
             .expect("eval devicePixelRatio");
         assert_eq!(logs.console_logs, vec!["number 1 true"]);
+    }
+
+    #[test]
+    fn console_info_debug_and_assert_record_messages() {
+        let mut dom = parse_html_chunked("<!doctype html><html><body></body></html>");
+        let mut realm = FrameJsRealm::new(1);
+        let cache = crate::js::FetchCacheMap::default();
+        let out = realm
+            .eval_script(
+                &mut dom,
+                r#"
+                console.info("hi", 1);
+                console.debug("dbg");
+                console.assert(true, "should not appear");
+                console.assert(false, "boom", 42);
+                "#,
+                JsLimits::default(),
+                Some("http://127.0.0.1:8080/index.html"),
+                None,
+                &cache,
+            )
+            .expect("eval console methods");
+        assert_eq!(
+            out.console_logs,
+            vec![
+                "[info] hi 1",
+                "[debug] dbg",
+                "[error] Assertion failed boom 42"
+            ]
+        );
     }
 }
