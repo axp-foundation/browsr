@@ -160,6 +160,14 @@ fn extract_box_and_border_prop(s: &ComputedStyle, prop: &str, cur: Color) -> Opt
         "margin-bottom" => fmt_px(s.margin.bottom),
         "margin-left" => fmt_px(s.margin.left),
         "padding" => fmt_padding_shorthand(s.padding),
+        "padding-inline" => fmt_pair_px(
+            logical_padding(s, "padding-inline-start"),
+            logical_padding(s, "padding-inline-end"),
+        ),
+        "padding-block" => fmt_pair_px(
+            logical_padding(s, "padding-block-start"),
+            logical_padding(s, "padding-block-end"),
+        ),
         "padding-top" => fmt_px(s.padding.top),
         "padding-right" => fmt_px(s.padding.right),
         "padding-bottom" => fmt_px(s.padding.bottom),
@@ -275,6 +283,11 @@ fn logical_padding(s: &ComputedStyle, prop: &str) -> f32 {
         s.padding.bottom,
         s.padding.left,
     ][idx]
+}
+
+fn fmt_pair_px(start: f32, end: f32) -> String {
+    let (a, b) = (fmt_px(start), fmt_px(end));
+    if a == b { a } else { format!("{a} {b}") }
 }
 
 fn fmt_padding_shorthand(p: super::types::BoxEdges) -> String {
@@ -447,9 +460,17 @@ pub(super) fn initial_kw_value(prop: &str) -> Option<&'static str> {
         "row-gap" | "column-gap" => Some("normal"),
         "text-shadow" | "clip-path" | "filter" | "backdrop-filter" | "font-size-adjust"
         | "object-view-box" | "background-image" => Some("none"),
-        "padding" | "padding-top" | "padding-right" | "padding-bottom" | "padding-left" => {
-            Some("0px")
-        }
+        "padding"
+        | "padding-top"
+        | "padding-right"
+        | "padding-bottom"
+        | "padding-left"
+        | "padding-inline"
+        | "padding-block"
+        | "padding-inline-start"
+        | "padding-inline-end"
+        | "padding-block-start"
+        | "padding-block-end" => Some("0px"),
         "position" => Some("static"),
         "width" | "height" | "block-size" | "inline-size" | "min-width" | "min-height"
         | "min-block-size" | "min-inline-size" | "column-width" | "column-height"
@@ -664,6 +685,33 @@ pub(super) fn sync_transition_computed_prop(
         }
         _ => {}
     }
+}
+
+/// Interpolate a 1..2-value logical padding shorthand (`padding-inline` / `padding-block`).
+pub(super) fn try_interp_pair_padding(from: &str, to: &str, t: f32) -> Option<String> {
+    let ctx = super::units::LengthContext::default();
+    let parse_two = |raw: &str| {
+        let parts: Vec<Length> = raw
+            .split_ascii_whitespace()
+            .map(|tok| parse_interp_length("padding", tok, &ctx))
+            .collect::<Option<_>>()?;
+        match parts.as_slice() {
+            [a] => Some([*a, *a]),
+            [a, b] => Some([*a, *b]),
+            _ => None,
+        }
+    };
+    let (a, b) = (parse_two(from)?, parse_two(to)?);
+    let sides: [String; 2] = std::array::from_fn(|i| {
+        let mid = match super::keyframes_interp::interpolate_length(a[i], b[i], t) {
+            Length::Px(px) => Length::Px(px.max(0.0)),
+            Length::Percent(pct) => Length::Percent(pct.max(0.0)),
+            other => other,
+        };
+        fmt_len(mid)
+    });
+    let [s, e] = sides;
+    Some(if s == e { s } else { format!("{s} {e}") })
 }
 
 /// Interpolate a 1..4-value `padding` shorthand list component-wise, clamping negative values.

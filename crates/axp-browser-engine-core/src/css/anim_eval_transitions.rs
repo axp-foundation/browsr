@@ -215,7 +215,11 @@ fn has_matching_spec(specs: &[TransitionSpec], entry: &ActiveTransition) -> bool
             && (spec.property.eq_ignore_ascii_case(&entry.property)
                 || spec.property.eq_ignore_ascii_case("all")
                 || (spec.property.eq_ignore_ascii_case("padding")
-                    && entry.property.starts_with("padding-")))
+                    && entry.property.starts_with("padding-"))
+                || (spec.property.eq_ignore_ascii_case("padding-inline")
+                    && entry.property.starts_with("padding-inline-"))
+                || (spec.property.eq_ignore_ascii_case("padding-block")
+                    && entry.property.starts_with("padding-block-")))
             && (f64::from(spec.duration_ms.max(0.0)) - entry.duration_ms).abs() < 1e-6
             && (f64::from(spec.delay_ms) - entry.delay_ms).abs() < 1e-6
             && spec.timing_function.eq_bits(&entry.timing_function)
@@ -607,13 +611,19 @@ fn apply_single_transition(
     prop: &str,
     eased: f32,
 ) {
-    if prop == "padding" {
-        for side in [
+    let expanded: &[&str] = match prop {
+        "padding" => &[
             "padding-top",
             "padding-right",
             "padding-bottom",
             "padding-left",
-        ] {
+        ],
+        "padding-inline" => &["padding-inline-start", "padding-inline-end"],
+        "padding-block" => &["padding-block-start", "padding-block-end"],
+        _ => &[],
+    };
+    if !expanded.is_empty() {
+        for &side in expanded {
             apply_single_transition(
                 dom_ptr,
                 slot_index,

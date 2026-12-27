@@ -138,7 +138,20 @@ fn apply_computed_color_wide_keyword(
     property: &str,
     kw: WideKeyword,
 ) {
-    if !is_color4_property(property) && !matches!(property, "box-shadow" | "text-shadow") {
+    if !is_color4_property(property)
+        && !matches!(
+            property,
+            "box-shadow"
+                | "text-shadow"
+                | "column-count"
+                | "column-width"
+                | "column-height"
+                | "column-rule-width"
+                | "column-rule-color"
+                | "font-size-adjust"
+                | "object-view-box"
+        )
+    {
         return;
     }
     let inherited = match kw {

@@ -141,8 +141,32 @@ pub(super) fn apply_active_keyframes(
         } else if val.starts_with("calc-size(") {
             set_computed_custom_prop(style, logical_to_physical_sizing(style, &prop), val);
         } else {
-            apply_cascaded_declaration(style, &mut flags, &prop, &val);
+            apply_anim_declaration(style, &mut flags, &prop, &val);
         }
+    }
+}
+
+fn apply_anim_declaration(
+    style: &mut ComputedStyle,
+    flags: &mut InheritedFlags,
+    prop: &str,
+    val: &str,
+) {
+    if matches!(prop, "padding-inline" | "padding-block") {
+        let mut parts = val.split_ascii_whitespace();
+        let Some(first) = parts.next() else {
+            return;
+        };
+        let second = parts.next().unwrap_or(first);
+        let (start_p, end_p) = if prop == "padding-inline" {
+            ("padding-inline-start", "padding-inline-end")
+        } else {
+            ("padding-block-start", "padding-block-end")
+        };
+        apply_cascaded_declaration(style, flags, start_p, first);
+        apply_cascaded_declaration(style, flags, end_p, second);
+    } else {
+        apply_cascaded_declaration(style, flags, prop, val);
     }
 }
 
@@ -173,7 +197,7 @@ fn apply_final_keyframe_direct(
         if decl.property.starts_with("--") {
             set_computed_custom_prop(style, &decl.property, val);
         } else {
-            apply_cascaded_declaration(style, flags, &decl.property, &val);
+            apply_anim_declaration(style, flags, &decl.property, &val);
         }
     }
 }
@@ -1211,6 +1235,112 @@ mod tests {
         assert_eq!(
             extract_computed_prop(&s1, "padding").as_deref(),
             Some("10px 20px 30px 40px")
+        );
+    }
+
+    #[test]
+    fn padding_inline_interpolation_and_transition_expansion() {
+        assert_eq!(
+            interpolate_css_value_with_options("padding-inline", "10px", "20px", 0.3, false),
+            "13px"
+        );
+        assert_eq!(
+            interpolate_css_value_with_options("padding-inline", "10px", "20px", -0.3, false),
+            "7px"
+        );
+        assert_eq!(
+            interpolate_css_value_with_options(
+                "padding-inline",
+                "10px 20px",
+                "30px 40px",
+                0.5,
+                false
+            ),
+            "20px 30px"
+        );
+        let mut style = ComputedStyle::default();
+        let mut flags = InheritedFlags::default();
+        apply_anim_declaration(&mut style, &mut flags, "padding-inline", "15px");
+        assert_eq!(style.padding.left, 15.0);
+        assert_eq!(style.padding.right, 15.0);
+        assert_eq!(
+            extract_computed_prop(&style, "padding-inline").as_deref(),
+            Some("15px")
+        );
+
+        let dom = parse_html_chunked(r#"<html><body><div id="pi"></div></body></html>"#);
+        let slot_idx = (0..dom.len() as u32)
+            .find(|&i| dom.get(i).and_then(|s| s.attr("id")) == Some("pi"))
+            .expect("target slot");
+        let slot = dom.get(slot_idx).expect("slot");
+        let mut p0 = ComputedStyle {
+            padding: super::super::types::BoxEdges {
+                top: 0.0,
+                right: 10.0,
+                bottom: 0.0,
+                left: 10.0,
+            },
+            ..ComputedStyle::default()
+        };
+        apply_css_transitions(&dom, slot, &mut p0, flags);
+        let mut p1 = ComputedStyle {
+            padding: super::super::types::BoxEdges {
+                top: 0.0,
+                right: 20.0,
+                bottom: 0.0,
+                left: 20.0,
+            },
+            transitions: vec![TransitionSpec {
+                property: "padding-inline".to_owned(),
+                duration_ms: 100_000.0,
+                timing_function: super::super::transitions::TimingFunction::Linear,
+                delay_ms: -30_000.0,
+                behavior: TransitionBehavior::Normal,
+            }],
+            ..ComputedStyle::default()
+        };
+        apply_css_transitions(&dom, slot, &mut p1, flags);
+        assert_eq!(
+            extract_computed_prop(&p1, "padding-inline").as_deref(),
+            Some("13px")
+        );
+    }
+
+    #[test]
+    fn column_count_wide_keyword_clears_computed_colors() {
+        use super::super::cascade_decl::{CascadeOrigins, apply_cascaded_declaration_with_origins};
+        let ua = ComputedStyle::default();
+        let parent = ComputedStyle::default();
+        let mut style = ComputedStyle::default();
+        let mut flags = InheritedFlags::default();
+        let origins = CascadeOrigins {
+            parent: &parent,
+            ua: &ua,
+            prev_layer: None,
+        };
+        apply_cascaded_declaration(&mut style, &mut flags, "column-count", "10");
+        assert_eq!(
+            style
+                .computed_colors
+                .as_deref()
+                .and_then(|m| m.get("column-count"))
+                .map(String::as_str),
+            Some("10")
+        );
+        apply_cascaded_declaration_with_origins(
+            &mut style,
+            &mut flags,
+            &origins,
+            "column-count",
+            "initial",
+            "initial",
+        );
+        assert!(
+            style
+                .computed_colors
+                .as_deref()
+                .and_then(|m| m.get("column-count"))
+                .is_none()
         );
     }
 }
