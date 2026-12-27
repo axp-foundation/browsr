@@ -11,8 +11,9 @@ use super::border_props::BoxShadow;
 use super::color::parse_color_with_current;
 use super::keyframes_interp_ext::{
     add_lengths, compose_transform, compose_transform_origin, fmt_length_clean, fmt_num_clean,
-    is_color_prop, try_interp_box_shadow, try_interp_color, try_interp_filter, try_interp_length,
-    try_interp_number, try_interp_position, try_interp_transform, try_interp_transform_origin,
+    is_color_prop, try_interp_angle, try_interp_bg_pos_axis, try_interp_box_shadow,
+    try_interp_color, try_interp_filter, try_interp_length, try_interp_number, try_interp_position,
+    try_interp_transform, try_interp_transform_origin,
 };
 pub(super) use super::keyframes_interp_ext::{format_transform_ops, format_transform_origin_css};
 use super::transform_props::{TransformOp, parse_transform_origin};
@@ -698,22 +699,15 @@ pub fn compose_css_value(
     if p == "box-shadow" || p == "text-shadow" {
         return join_non_none(base, val, ", ");
     }
-    if let (Some(c0), Some(c1)) = (
-        parse_color_with_current(base, None),
-        parse_color_with_current(val, None),
-    ) {
+    if let (Some(c0), Some(c1)) = (parse_color_with_current(base, None), parse_color_with_current(val, None)) {
         return format_color_css(Color {
-            r: c0.r.saturating_add(c1.r),
-            g: c0.g.saturating_add(c1.g),
-            b: c0.b.saturating_add(c1.b),
-            a: c0.a.saturating_add(c1.a),
+            r: c0.r.saturating_add(c1.r), g: c0.g.saturating_add(c1.g),
+            b: c0.b.saturating_add(c1.b), a: c0.a.saturating_add(c1.a),
         });
     }
     let ctx = LengthContext::default();
-    if let (Some(l0), Some(l1)) = (
-        parse_length_percentage(base, &ctx),
-        parse_length_percentage(val, &ctx),
-    ) && let Some(sum) = add_lengths(l0, l1)
+    if let (Some(l0), Some(l1)) = (parse_length_percentage(base, &ctx), parse_length_percentage(val, &ctx))
+        && let Some(sum) = add_lengths(l0, l1)
     {
         return fmt_length_clean(sum);
     }
@@ -735,6 +729,7 @@ pub fn interpolate_css_value(prop: &str, from: &str, to: &str, t: f32) -> String
         && !matches!(
             p.as_str(),
             "box-shadow" | "filter" | "backdrop-filter" | "transform"
+                | "background-position-x" | "background-position-y"
         )
     {
         let raw = if t == 0.0 { f } else { b };
@@ -747,10 +742,13 @@ pub fn interpolate_css_value(prop: &str, from: &str, to: &str, t: f32) -> String
         "text-shadow" => super::anim_eval::try_interp_text_shadow(f, b, t),
         "filter" | "backdrop-filter" => try_interp_filter(f, b, t),
         "background-position" | "object-position" => try_interp_position(f, b, t),
+        "background-position-x" => try_interp_bg_pos_axis(f, b, t, true),
+        "background-position-y" => try_interp_bg_pos_axis(f, b, t, false),
         _ if is_color_prop(&p) => try_interp_color(f, b, t),
         _ => None,
     };
-    out.or_else(|| try_interp_length(&p, f, b, t))
+    out.or_else(|| try_interp_angle(f, b, t))
+        .or_else(|| try_interp_length(&p, f, b, t))
         .or_else(|| try_interp_number(&p, f, b, t))
         .or_else(|| try_interp_color(f, b, t))
         .unwrap_or_else(|| if t < 0.5 { f } else { b }.to_owned())
@@ -994,6 +992,24 @@ mod tests {
                 0.5
             ),
             "matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 2, -0.001, 0, 0, 0, 1)"
+        );
+        assert_eq!(
+            interpolate_css_value(
+                "background-position-y",
+                "300px, 400px",
+                "500px, 600px, 700px",
+                0.25
+            ),
+            "350px, 450px, 400px, 425px, 375px, 475px"
+        );
+        assert_eq!(
+            interpolate_css_value(
+                "--my-angle",
+                "100deg",
+                "calc(sign(20rem - 20px) * 180deg)",
+                0.125
+            ),
+            "110deg"
         );
         assert_eq!(
             interpolate_css_value(
