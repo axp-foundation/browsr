@@ -116,6 +116,9 @@ const LAM_ALEF_LIGATURES: &[(char, char, char)] = &[
 /// Return `true` when `text` contains any complex, RTL, CJK, Devanagari, or Emoji script.
 #[must_use]
 pub fn needs_shaping(text: &str) -> bool {
+    if text.is_ascii() {
+        return false;
+    }
     text.chars().any(|ch| {
         matches!(
             classify_char(ch),
@@ -227,7 +230,15 @@ pub fn shape_paragraph(text: &str, base_dir: TextDirection, font_size: f32) -> V
         .collect()
 }
 
+#[inline]
 fn classify_char(ch: char) -> ScriptKind {
+    if ch.is_ascii() {
+        return if ch.is_ascii_alphabetic() {
+            ScriptKind::Latin
+        } else {
+            ScriptKind::Common
+        };
+    }
     match ch {
         '\u{0600}'..='\u{06FF}'
         | '\u{0750}'..='\u{077F}'

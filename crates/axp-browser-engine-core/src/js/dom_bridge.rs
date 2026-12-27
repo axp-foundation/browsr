@@ -31,6 +31,7 @@ pub(crate) use super::dom_bridge_wrappers::promote_subtree_wrappers;
 use crate::js::element::{ElementHandle, make_element_object};
 use crate::js::iframe::ChildFrameDoc;
 use crate::js::web_apis::DomLookupIndex;
+use crate::js::window_named_index::WindowNamedIndex;
 
 /// Look up a cached JS element wrapper by `(doc_id, slot, generation)`.
 #[must_use]
@@ -109,11 +110,13 @@ pub(crate) struct DomBridgeState {
     pub(crate) child_frames: HashMap<u32, ChildFrameDoc>,
     pub(crate) frame_tree: EngineFrameTree,
     pub(crate) dom_indices: FxHashMap<Option<u32>, DomLookupIndex>,
+    pub(crate) window_named_indices: FxHashMap<Option<u32>, WindowNamedIndex>,
     pub(crate) element_namespaces: FxHashMap<(Option<u32>, u32, u32), Option<String>>,
     /// Documents created as XML documents (`new Document()`, `createDocument()`, XML `DOMParser`).
     pub(crate) xml_docs: HashSet<Option<u32>>,
     /// Explicit effective domain overrides set via `document.domain = ...`, keyed by `doc_id`.
     pub(crate) effective_domains: FxHashMap<Option<u32>, String>,
+    pub(crate) doc_meta: super::dom_extras::DocMetadata,
     pub(crate) active_doc: Option<u32>,
     /// Document of removed frames. Holds the main document while a removed document is active.
     pub(crate) detached_dom: SlabDom,
@@ -123,6 +126,8 @@ pub(crate) struct DomBridgeState {
     pub(crate) detached_opaque: bool,
     /// Active `<script>` element `(doc_id, slot, generation)` while executing a classic script.
     pub(crate) current_script: Option<(Option<u32>, u32, u32)>,
+    /// Shared image and `@font-face` snapshot for script-driven layout queries.
+    pub(crate) layout_resources: super::doc_layout_cache::LayoutResources,
     origin: Instant,
     virtual_elapsed_ms: Option<f64>,
     time_origin_ms: f64,
@@ -153,6 +158,7 @@ impl DomBridgeState {
         local_storage_by_origin.insert(top_origin.clone(), local_storage);
         session_storage_by_origin.insert(top_origin.clone(), session_storage);
         let cached_origin = base_url.as_ref().map(|u| (u.clone(), top_origin));
+        let doc_meta = super::dom_extras::DocMetadata::for_top_dom(&dom, time_origin_ms);
         Self {
             dom,
             limits,
@@ -183,14 +189,17 @@ impl DomBridgeState {
             child_frames: HashMap::new(),
             frame_tree,
             dom_indices: FxHashMap::default(),
+            window_named_indices: FxHashMap::default(),
             element_namespaces: FxHashMap::default(),
             xml_docs: HashSet::new(),
             effective_domains: FxHashMap::default(),
+            doc_meta,
             active_doc: None,
             detached_dom: SlabDom::new(),
             detached_origin: String::new(),
             detached_opaque: true,
             current_script: None,
+            layout_resources: super::doc_layout_cache::LayoutResources::default(),
             origin: Instant::now(),
             virtual_elapsed_ms: None,
             time_origin_ms,
@@ -590,6 +599,7 @@ pub(super) fn alloc_dom_node(
 }
 
 /// Promote or merge tree-group lifetimes for nodes inserted into `parent`.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn sync_inserted_wrapper_lifetimes(
     vm: &mut Vm,
     parent: &ElementHandle,
@@ -597,6 +607,7 @@ pub(crate) fn sync_inserted_wrapper_lifetimes(
     parent_connected: bool,
     is_single_leaf: bool,
     merge_ctx: Option<crate::js::ecmar_rt::MergeDetachedCtx>,
+    source_fragment: Option<(u32, u32)>,
 ) {
     if parent_connected {
         if is_single_leaf && let Some(h) = moved.first() {
@@ -610,7 +621,7 @@ pub(crate) fn sync_inserted_wrapper_lifetimes(
             return;
         }
         let slots: Vec<u32> = moved.iter().map(|h| h.slot).collect();
-        promote_subtree_wrappers(vm, parent.doc_id, &slots);
+        promote_subtree_wrappers(vm, parent.doc_id, &slots, source_fragment);
         return;
     }
     if let Some(ctx) = merge_ctx {

@@ -5,11 +5,14 @@ use skrifa::{FontRef, MetadataProvider};
 
 use skrifa::raw::TableProvider;
 
-use super::super::text_wrap_shaped::ShapedParagraph;
 use crate::css::WhiteSpace;
+use crate::fonts::FontId;
+use crate::layout::text_wrap_shaped::ShapedParagraph;
 use crate::line_break::{WhiteSpaceMode, wrap_with_uax14};
 use crate::opentype_shaper::measure_run_width_opentype_cached;
-use crate::shaping_metrics::{VariableAxisConfig, default_metrics_for, measure_shaped_width};
+use crate::shaping_metrics::{
+    VariableAxisConfig, default_metrics_for, measure_shaped_width_identified,
+};
 use crate::text_shaping::{
     ScriptKind, ShapedRun, TextDirection, detect_base_direction, needs_shaping, shape_paragraph,
 };
@@ -47,6 +50,14 @@ pub(crate) fn is_ignorable_control_char(ch: char) -> bool {
 /// single `' '` (optionally trimming leading/trailing spaces when `trim_edges` is `true`).
 #[must_use]
 pub(crate) fn normalize_whitespace(
+    text: &str,
+    white_space: WhiteSpace,
+    trim_edges: bool,
+) -> String {
+    super::props::normalize_whitespace_cow(text, white_space, trim_edges).into_owned()
+}
+
+pub(super) fn normalize_whitespace_owned(
     text: &str,
     white_space: WhiteSpace,
     trim_edges: bool,
@@ -151,7 +162,7 @@ pub(crate) fn char_advance(
     let size = Size::new(font_px);
     let loc = axes.skrifa_location(f);
     let location = LocationRef::from(&loc);
-    let glyph_id = f.charmap().map(ch).unwrap_or_default();
+    let glyph_id = crate::opentype_cache::prepared_font_meta_for_ref(f).map_char(f, ch);
     let adv = f.glyph_metrics(size, location).advance_width(glyph_id);
     match adv {
         Some(w) if w.is_finite() && w >= 0.0 => w,
@@ -197,7 +208,18 @@ pub(crate) fn measure_line_width(
     font_px: f32,
     axes: VariableAxisConfig,
 ) -> f32 {
-    measure_line_width_with_direction_and_axes(font, line, font_px, None, axes)
+    measure_line_width_with_direction_and_axes(font, None, line, font_px, None, axes)
+}
+
+#[must_use]
+pub(crate) fn measure_line_width_identified(
+    font: Option<&FontRef<'_>>,
+    font_id: Option<FontId>,
+    line: &str,
+    font_px: f32,
+    axes: VariableAxisConfig,
+) -> f32 {
+    measure_line_width_with_direction_and_axes(font, font_id, line, font_px, None, axes)
 }
 
 /// Measure a single line's horizontal advance width using an optional explicit base direction.
@@ -211,6 +233,7 @@ pub(crate) fn measure_line_width_with_direction(
 ) -> f32 {
     measure_line_width_with_direction_and_axes(
         font,
+        None,
         line,
         font_px,
         explicit_dir,
@@ -220,6 +243,7 @@ pub(crate) fn measure_line_width_with_direction(
 
 fn measure_line_width_with_direction_and_axes(
     font: Option<&FontRef<'_>>,
+    font_id: Option<FontId>,
     line: &str,
     font_px: f32,
     explicit_dir: Option<TextDirection>,
@@ -233,14 +257,15 @@ fn measure_line_width_with_direction_and_axes(
         let runs = shape_paragraph(line, base_dir, font_px);
         return runs
             .iter()
-            .map(|run| shaped_run_width(font, run, font_px, axes))
+            .map(|run| shaped_run_width(font, font_id, run, font_px, axes))
             .sum();
     }
-    measure_shaped_width(line, font, font_px, axes)
+    measure_shaped_width_identified(line, font, font_id, font_px, axes)
 }
 
 fn shaped_run_width(
     font: Option<&FontRef<'_>>,
+    font_id: Option<FontId>,
     run: &ShapedRun,
     font_px: f32,
     axes: VariableAxisConfig,
@@ -274,13 +299,13 @@ fn shaped_run_width(
             .map(|ch| m.char_advance_or(ch, font_px, fallback))
             .sum();
     }
-    let charmap = f.charmap();
     if is_complex {
+        let meta = crate::opentype_cache::prepared_font_meta_for_ref(f);
         let all_mapped = run
             .text
             .chars()
             .filter(|ch| !ch.is_control())
-            .all(|ch| charmap.map(ch).is_some_and(|gid| gid.to_u32() != 0));
+            .all(|ch| meta.map_char(f, ch).to_u32() != 0);
         if !all_mapped {
             return run.advance_px;
         }
@@ -288,6 +313,7 @@ fn shaped_run_width(
     if f.gsub().is_ok() || f.gpos().is_ok() {
         return measure_run_width_opentype_cached(
             f,
+            font_id,
             &run.text,
             run.script,
             run.direction,
@@ -333,10 +359,19 @@ pub(crate) fn wrap_text_lines_with_axes<'a>(
     axes: VariableAxisConfig,
     white_space: WhiteSpace,
 ) -> Vec<&'a str> {
-    wrap_text_lines_with_widths(font, text, font_px, max_width, false, axes, white_space)
-        .into_iter()
-        .map(|(line, _)| line)
-        .collect()
+    wrap_text_lines_with_widths(
+        font,
+        None,
+        text,
+        font_px,
+        max_width,
+        false,
+        axes,
+        white_space,
+    )
+    .into_iter()
+    .map(|(line, _)| line)
+    .collect()
 }
 
 /// Normalize whitespace/control characters and wrap `text` into owned line strings.
@@ -356,6 +391,7 @@ pub(crate) fn wrap_normalized_lines_with_axes(
     }
     wrap_text_lines_with_widths(
         font,
+        None,
         &normalized,
         font_px,
         max_width,
@@ -368,8 +404,10 @@ pub(crate) fn wrap_normalized_lines_with_axes(
     .collect()
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn wrap_text_lines_with_widths<'a>(
     font: Option<&FontRef<'_>>,
+    font_id: Option<FontId>,
     text: &'a str,
     font_px: f32,
     max_width: f64,
@@ -383,7 +421,7 @@ pub(super) fn wrap_text_lines_with_widths<'a>(
     if white_space == WhiteSpace::NoWrap {
         let trimmed = text.trim_end_matches(['\r', '\n']);
         let w = if measure_unbounded {
-            measure_line_width(font, trimmed, font_px, axes)
+            measure_line_width_identified(font, font_id, trimmed, font_px, axes)
         } else {
             0.0
         };
@@ -404,14 +442,22 @@ pub(super) fn wrap_text_lines_with_widths<'a>(
         }
         if unbounded {
             let w = if measure_unbounded {
-                measure_line_width(font, trimmed_para, font_px, axes)
+                measure_line_width_identified(font, font_id, trimmed_para, font_px, axes)
             } else {
                 0.0
             };
             lines.push((trimmed_para, w));
             continue;
         }
-        wrap_paragraph(font, trimmed_para, font_px, max_width, axes, &mut lines);
+        wrap_paragraph(
+            font,
+            font_id,
+            trimmed_para,
+            font_px,
+            max_width,
+            axes,
+            &mut lines,
+        );
     }
     lines
 }
@@ -436,6 +482,7 @@ fn start_line_with_word<'a>(
 
 fn wrap_paragraph<'a>(
     font: Option<&FontRef<'_>>,
+    font_id: Option<FontId>,
     para: &'a str,
     font_px: f32,
     max_width: f64,
@@ -447,7 +494,7 @@ fn wrap_paragraph<'a>(
         return;
     }
     let effective_max = max_width + WRAP_SUBPIXEL_EPSILON;
-    let mut shaped = ShapedParagraph::new(font, trimmed_full, font_px, axes);
+    let mut shaped = ShapedParagraph::new(font, font_id, trimmed_full, font_px, axes);
     let full_w = shaped.full_width();
     if f64::from(full_w) <= effective_max {
         out.push((trimmed_full, full_w));
@@ -619,8 +666,9 @@ pub(crate) fn measure_min_content_width(
     text: &str,
     font_px: f32,
 ) -> f32 {
-    measure_min_content_width_with_axes(
+    measure_min_content_width_with_axes_identified(
         font,
+        None,
         text,
         font_px,
         VariableAxisConfig::default(),
@@ -630,8 +678,9 @@ pub(crate) fn measure_min_content_width(
 
 /// Compute `min-content` width using explicit variable font `axes` and `white_space`.
 #[must_use]
-pub(crate) fn measure_min_content_width_with_axes(
+pub(crate) fn measure_min_content_width_with_axes_identified(
     font: Option<&FontRef<'_>>,
+    font_id: Option<FontId>,
     text: &str,
     font_px: f32,
     axes: VariableAxisConfig,
@@ -645,23 +694,25 @@ pub(crate) fn measure_min_content_width_with_axes(
         return 0.0;
     }
     let raw = match white_space {
-        WhiteSpace::NoWrap => measure_line_width(font, &normalized, font_px, axes),
+        WhiteSpace::NoWrap => {
+            measure_line_width_identified(font, font_id, &normalized, font_px, axes)
+        }
         WhiteSpace::Pre => normalized
             .split('\n')
-            .map(|line| measure_line_width(font, line, font_px, axes))
+            .map(|line| measure_line_width_identified(font, font_id, line, font_px, axes))
             .fold(0.0f32, f32::max),
         WhiteSpace::Normal
         | WhiteSpace::PreWrap
         | WhiteSpace::PreLine
         | WhiteSpace::BreakSpaces => normalized
             .split_whitespace()
-            .map(|word| measure_line_width(font, word, font_px, axes))
+            .map(|word| measure_line_width_identified(font, font_id, word, font_px, axes))
             .fold(0.0f32, f32::max),
     };
     if raw > 0.0 { raw.ceil() } else { 0.0 }
 }
 
-/// Measure `(width, height)` in CSS pixels for a text block under optional `max_width`.
+/// Compute `(width, height)` in CSS pixels for a text block under optional `max_width`.
 #[must_use]
 pub fn measure_text_block(
     font: Option<&FontRef<'_>>,
@@ -669,8 +720,9 @@ pub fn measure_text_block(
     font_px: f32,
     max_width: Option<f32>,
 ) -> (f32, f32) {
-    measure_text_block_with_axes(
+    measure_text_block_with_axes_identified(
         font,
+        None,
         text,
         font_px,
         max_width,
@@ -681,8 +733,23 @@ pub fn measure_text_block(
 
 /// Measure `(width, height)` in CSS pixels for a text block using explicit `axes` and `white_space`.
 #[must_use]
+#[allow(dead_code)]
 pub(crate) fn measure_text_block_with_axes(
     font: Option<&FontRef<'_>>,
+    text: &str,
+    font_px: f32,
+    max_width: Option<f32>,
+    axes: VariableAxisConfig,
+    white_space: WhiteSpace,
+) -> (f32, f32) {
+    measure_text_block_with_axes_identified(font, None, text, font_px, max_width, axes, white_space)
+}
+
+/// Measure `(width, height)` in CSS pixels using an optional load-time [`FontId`].
+#[must_use]
+pub(crate) fn measure_text_block_with_axes_identified(
+    font: Option<&FontRef<'_>>,
+    font_id: Option<FontId>,
     text: &str,
     font_px: f32,
     max_width: Option<f32>,
@@ -701,8 +768,16 @@ pub(crate) fn measure_text_block_with_axes(
         Some(w) if w.is_finite() && w > 0.0 => f64::from(w),
         _ => f64::INFINITY,
     };
-    let lines =
-        wrap_text_lines_with_widths(font, &normalized, font_px, max_w, true, axes, white_space);
+    let lines = wrap_text_lines_with_widths(
+        font,
+        font_id,
+        &normalized,
+        font_px,
+        max_w,
+        true,
+        axes,
+        white_space,
+    );
     if lines.is_empty() {
         return (0.0, lh);
     }

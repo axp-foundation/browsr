@@ -62,9 +62,9 @@ pub(crate) use interaction::{
 };
 pub(crate) use node_iterator::document_create_node_iterator;
 pub(crate) use range_live::{
-    SplitTextInfo, notify_ranges_insert, notify_ranges_remove, notify_ranges_remove_children,
-    notify_ranges_remove_from_current_parent, notify_ranges_replace_data, notify_ranges_split_text,
-    register_live_range,
+    SplitTextInfo, has_live_ranges, notify_ranges_insert, notify_ranges_remove,
+    notify_ranges_remove_children, notify_ranges_remove_from_current_parent,
+    notify_ranges_replace_data, notify_ranges_split_text, register_live_range,
 };
 pub(crate) use range_ops::{
     install_range_constants, range_clone_contents, range_clone_range, range_collapse,

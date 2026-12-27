@@ -13,22 +13,24 @@ use super::at_rules_ext::{
     ContainerSize, eval_container_query_full, matching_scope_roots_with_distance,
     selector_uses_scope,
 };
+use super::bloom::AncestorBloomFilter;
 use super::cascade_decl::{apply_inherited_fallbacks, has_list_ancestor, partition_inline_decls};
-use super::cascade_pseudo::{apply_cosmetic_rules, insert_pseudo_boxes};
+use super::cascade_pseudo::{apply_cosmetic_rules, filter_reverted_rules, insert_pseudo_boxes};
 pub(super) use super::container_style::compute_container_size;
 use super::container_style::{LayerKey, StyleQueryMetrics, apply_two_pass_layered_decls};
 use super::custom_props::{CustomPropScope, collect_custom_props};
 use super::intern::ElementAtomCache;
-use super::intern_match::selector_matches_slot_indexed;
-use super::keyframes::{KeyframeMap, animation_elapsed_ms, collect_keyframes_for_dom};
+use super::intern_match::{HasMatchCache, selector_matches_slot_indexed};
+use super::keyframes::{KeyframeMap, animation_elapsed_ms, collect_keyframes_for_texts};
 use super::parser::parse_declaration_list;
+use super::presentational::apply_presentational_attributes;
 use super::property_registry::PropertyRegistry;
 use super::rule_index::{RuleScratch, RuleSet, get_or_compile_ruleset};
-use super::style_map::{FxHashMap, StyleInterner, StyleMap};
+use super::style_map::{StyleInterner, StyleMap};
 use super::types::{
     ComputedStyle, Declaration, Display, InheritedFlags, InteractionState, StyleRule,
 };
-use super::ua_defaults::ua_default_style;
+use super::ua_defaults::ua_default_style_in_dom;
 use crate::layout::Viewport;
 
 pub(super) struct CascadeContext<'a> {
@@ -43,9 +45,13 @@ pub(super) struct CascadeContext<'a> {
 pub(super) struct CascadeScratch {
     pub(super) rule_scratch: RuleScratch,
     pub(super) atom_cache: ElementAtomCache,
+    has_cache: HasMatchCache,
+    ancestor_bloom: AncestorBloomFilter,
     pub(super) matched_rules: Vec<(usize, usize)>,
     normal_sheet: Vec<(NormalSortKey, usize, usize)>,
     important_sheet: Vec<(ImportantSortKey, usize, usize)>,
+    normal_inline_idx: Vec<usize>,
+    important_inline_idx: Vec<usize>,
     root_line_height: Option<f32>,
 }
 
@@ -104,7 +110,7 @@ pub(super) fn compute_styles_with_state_and_extra(
     extra_css: &[&str],
 ) -> StyleMap {
     let compiled = get_or_compile_ruleset(dom, env, extra_css);
-    let keyframes = collect_keyframes_for_dom(dom, env, extra_css);
+    let keyframes = &compiled.keyframes;
     let cctx = CascadeContext {
         rules: &compiled.rules,
         rule_set: &compiled.rule_set,
@@ -117,6 +123,7 @@ pub(super) fn compute_styles_with_state_and_extra(
     let mut containers: Vec<ContainerSize> = Vec::new();
     let mut scratch = CascadeScratch::default();
     scratch.rule_scratch.ensure_len(compiled.rules.len());
+    scratch.ancestor_bloom.activate();
     let _full_cascade = FullCascadeGuard::enter();
     walk_cascade(
         dom,
@@ -125,7 +132,7 @@ pub(super) fn compute_styles_with_state_and_extra(
         &root_style,
         None,
         &cctx,
-        &keyframes,
+        keyframes,
         &mut containers,
         &mut scratch,
         &mut styles,
@@ -148,6 +155,7 @@ fn viewport_from_env(env: &MediaEnv) -> Viewport {
 }
 
 #[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_lines)]
 fn walk_cascade(
     dom: &SlabDom,
     slot_idx: u32,
@@ -227,6 +235,13 @@ fn walk_cascade(
     let child_props = own_props.as_ref().or(parent_props);
     let next_depth = depth.saturating_add(1);
 
+    let bloom_mark =
+        if !cctx.rules.is_empty() && slot.is_real_element() && !slot.children.is_empty() {
+            let (el_tag, el_id, el_classes) = scratch.atom_cache.get_cached_atoms(slot_idx);
+            Some(scratch.ancestor_bloom.push_atoms(el_tag, el_id, el_classes))
+        } else {
+            None
+        };
     for &child in &slot.children {
         walk_cascade(
             dom,
@@ -241,6 +256,9 @@ fn walk_cascade(
             out,
             next_depth,
         );
+    }
+    if let Some(mark) = bloom_mark {
+        scratch.ancestor_bloom.pop_to(mark);
     }
     if slot.is_real_element()
         && let Some(sr_slot) = open_shadow
@@ -293,6 +311,7 @@ pub(super) fn text_child_style(parent_style: &ComputedStyle) -> ComputedStyle {
         writing_mode: parent_style.writing_mode,
         text_transform: parent_style.text_transform,
         cursor: parent_style.cursor,
+        rare: super::rare_style::inherit_rare_from_parent(&parent_style.rare),
         line_height: parent_style.line_height,
         text_align: parent_style.text_align,
         letter_spacing: parent_style.letter_spacing,
@@ -346,7 +365,7 @@ pub(super) fn important_sort_key(rule: &StyleRule, scope_proximity: usize) -> Im
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 pub(super) fn resolve_element_style(
     dom: &SlabDom,
     slot: &NodeSlot,
@@ -409,14 +428,21 @@ pub(super) fn resolve_element_style_with_after_change(
     scratch: &mut CascadeScratch,
 ) -> (ComputedStyle, ComputedStyle, Option<Arc<CustomPropScope>>) {
     let nested_list = matches!(tag, "ul" | "ol" | "menu" | "dir") && has_list_ancestor(dom, slot);
-    let (mut style, direction_set) = ua_default_style(tag, slot, parent_style, nested_list);
+    let (mut style, direction_set) =
+        ua_default_style_in_dom(dom, tag, slot, parent_style, nested_list);
+    style.rare = super::rare_style::inherit_rare_from_parent(&parent_style.rare);
     let ua_style = style.clone();
     let mut flags = InheritedFlags {
         direction_set,
+        color_set: style.color.is_some(),
+        text_align_set: matches!(tag, "center" | "th" | "caption" | "table" | "button"),
+        line_height_set: matches!(tag, "input" | "button" | "select"),
         font_size_set: (style.font_size - parent_style.font_size).abs() > f32::EPSILON,
         white_space_set: style.white_space != parent_style.white_space,
         ..InheritedFlags::default()
     };
+    // Presentational HTML attributes apply at lowest author priority (override UA, yield to author CSS).
+    apply_presentational_attributes(dom, slot, tag, &mut style, &mut flags);
 
     collect_matching_rules(
         dom,
@@ -434,27 +460,21 @@ pub(super) fn resolve_element_style_with_after_change(
         .attr("style")
         .map(parse_declaration_list)
         .unwrap_or_default();
-    let (normal_inline, important_inline) = partition_inline_decls(&inline_decls);
+    scratch.normal_inline_idx.clear();
+    scratch.important_inline_idx.clear();
+    for (idx, decl) in inline_decls.iter().enumerate() {
+        if decl.important {
+            scratch.important_inline_idx.push(idx);
+        } else {
+            scratch.normal_inline_idx.push(idx);
+        }
+    }
 
     let parent_map = parent_props.map(Arc::as_ref);
-    let own_props = collect_custom_props(
-        parent_props,
-        cctx.properties,
-        scratch.normal_sheet.iter().filter_map(|(_, r, d)| {
-            let rule = cctx.rules.get(*r)?;
-            let decl = rule.declarations.get(*d)?;
-            Some((decl, rule.layer_rank))
-        }),
-        normal_inline.iter().map(|&d| (d, None)),
-        scratch.important_sheet.iter().filter_map(|(_, r, d)| {
-            let rule = cctx.rules.get(*r)?;
-            let decl = rule.declarations.get(*d)?;
-            Some((decl, rule.layer_rank))
-        }),
-        important_inline.iter().map(|&d| (d, None)),
-    );
+    let own_props = resolve_element_custom_props(parent_props, cctx, &inline_decls, scratch);
     let effective_props = own_props.as_deref().or(parent_map);
 
+    let (normal_inline, important_inline) = partition_inline_decls(&inline_decls);
     let ordered_decls =
         collect_ordered_decls(cctx.rules, scratch, &normal_inline, &important_inline);
 
@@ -506,6 +526,36 @@ pub(super) fn resolve_element_style_with_after_change(
         is_root,
     );
     (style, after_change, own_props)
+}
+
+fn resolve_element_custom_props(
+    parent_props: Option<&Arc<CustomPropScope>>,
+    cctx: &CascadeContext<'_>,
+    inline_decls: &[Declaration],
+    scratch: &CascadeScratch,
+) -> Option<Arc<CustomPropScope>> {
+    collect_custom_props(
+        parent_props,
+        cctx.properties,
+        scratch.normal_sheet.iter().filter_map(|(_, r, d)| {
+            let rule = cctx.rules.get(*r)?;
+            let decl = rule.declarations.get(*d)?;
+            Some((decl, rule.layer_rank))
+        }),
+        scratch
+            .normal_inline_idx
+            .iter()
+            .filter_map(|&i| inline_decls.get(i).map(|d| (d, None))),
+        scratch.important_sheet.iter().filter_map(|(_, r, d)| {
+            let rule = cctx.rules.get(*r)?;
+            let decl = rule.declarations.get(*d)?;
+            Some((decl, rule.layer_rank))
+        }),
+        scratch
+            .important_inline_idx
+            .iter()
+            .filter_map(|&i| inline_decls.get(i).map(|d| (d, None))),
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -563,7 +613,9 @@ fn apply_starting_and_animations(
     if style.animation.as_deref().is_some_and(|a| a.name.is_some())
         && !super::anim_eval::in_full_cascade()
     {
-        let keyframes = collect_keyframes_for_dom(dom, cctx.env, &[]);
+        let texts = super::single_style::collect_style_texts_fast(dom);
+        let env_key = super::rule_index::media_env_key(cctx.env);
+        let keyframes = collect_keyframes_for_texts(&texts, &[], cctx.env, env_key);
         apply_active_keyframes(
             style,
             &keyframes,
@@ -645,6 +697,17 @@ fn collect_matching_rules(
     );
     let slot_idx = slot.slot_index;
     for &rule_idx in candidates {
+        let Some(compiled_sel) = cctx.rule_set.compiled.get(rule_idx) else {
+            continue;
+        };
+        if compiled_sel.subject.never_match {
+            continue;
+        }
+        if let Some(bloom) = cctx.rule_set.ancestor_blooms.get(rule_idx)
+            && !scratch.ancestor_bloom.might_contain(bloom)
+        {
+            continue;
+        }
         let Some(rule) = cctx.rules.get(rule_idx) else {
             continue;
         };
@@ -678,9 +741,6 @@ fn collect_matching_rules(
             }
             scope_proximity = nearest_dist;
         }
-        let Some(compiled_sel) = cctx.rule_set.compiled.get(rule_idx) else {
-            continue;
-        };
         if selector_matches_slot_indexed(
             dom,
             slot_idx,
@@ -688,6 +748,7 @@ fn collect_matching_rules(
             &cctx.rule_set.interner,
             &mut scratch.atom_cache,
             cctx.state,
+            Some(&mut scratch.has_cache),
         ) {
             scratch.matched_rules.push((rule_idx, scope_proximity));
         }
@@ -728,27 +789,6 @@ fn partition_rule_decls(
     scratch.normal_sheet.sort_by_key(|(key, _, _)| *key);
     scratch.important_sheet.sort_by_key(|(key, _, _)| *key);
     has_starting
-}
-
-/// Remove declarations from rules whose winning declaration for a property is `revert-rule`.
-fn filter_reverted_rules<'a>(
-    ordered: &[(usize, LayerKey, &'a Declaration)],
-) -> Vec<(LayerKey, &'a Declaration)> {
-    let mut winning_per_rule_prop: FxHashMap<(usize, &str), bool> = FxHashMap::default();
-    for &(group, _, decl) in ordered {
-        let is_revert_rule = decl.value.trim().eq_ignore_ascii_case("revert-rule");
-        winning_per_rule_prop.insert((group, decl.property.as_ref()), is_revert_rule);
-    }
-    ordered
-        .iter()
-        .filter_map(|&(group, layer_key, decl)| {
-            (!winning_per_rule_prop
-                .get(&(group, decl.property.as_ref()))
-                .copied()
-                .unwrap_or(false))
-            .then_some((layer_key, decl))
-        })
-        .collect()
 }
 
 #[cfg(test)]

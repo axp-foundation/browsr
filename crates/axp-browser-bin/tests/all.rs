@@ -1,5 +1,6 @@
 //! Consolidated integration tests for `axp-browser-bin`.
 
+#[cfg(target_os = "linux")]
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -13,6 +14,7 @@ use axp_browser_host::serve_browser_unix_with_shutdown;
 use axp_browser_host::{BROWSER_CAPABILITIES, SocketPairAdapter};
 use axp_browser_ipc::FramedTransport;
 use axp_browser_net::sha256_hex;
+#[cfg(target_os = "linux")]
 use axp_browser_present::{
     DamageRect, SidebandClient, SidebandFrameMeta, SidebandServer, ViewerInputEvent,
 };
@@ -5665,6 +5667,7 @@ fn ai_cli_status_and_frame_commands() -> TestResult {
     Ok(())
 }
 
+#[allow(clippy::too_many_lines)]
 #[tokio::test(flavor = "multi_thread")]
 async fn bench_mode_defer_script_click_and_tick_loop_updates_score() -> TestResult {
     use axp_browser_host::EngineAdapter;
@@ -5757,6 +5760,18 @@ async fn bench_mode_defer_script_click_and_tick_loop_updates_score() -> TestResu
         browser_headers: false,
         #[cfg(feature = "bench-cpu-clock")]
         cpu_clock: false,
+        #[cfg(feature = "site-replay")]
+        replay_har: None,
+        #[cfg(feature = "site-replay")]
+        screenshot_out: None,
+        #[cfg(feature = "site-replay")]
+        user_agent: None,
+        #[cfg(feature = "site-replay")]
+        clock_start_ms: None,
+        #[cfg(feature = "site-replay")]
+        random_seed: None,
+        #[cfg(feature = "site-replay")]
+        dump_boxes: false,
     })
     .await?;
     assert_eq!(report.status, "ok");

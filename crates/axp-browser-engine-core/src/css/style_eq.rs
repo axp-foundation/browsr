@@ -10,8 +10,8 @@ use super::text_props::{FontFeatureSetting, TextShadow};
 use super::transform_props::{hash_transform_ops, transform_ops_eq_bits};
 use super::transitions::{hash_transitions, transitions_eq_bits};
 use super::types::{
-    BoxEdges, ComputedStyle, ContainIntrinsicAxis, GradientStop, GridTrack, GridTrackBound,
-    GridTracks, Length, LinearGradient, Transform2D,
+    BoxEdges, ComputedStyle, ContainIntrinsicAxis, GradientStop, GridAutoRepeat, GridTrack,
+    GridTrackBound, GridTracks, Length, LinearGradient, Transform2D,
 };
 
 pub(super) fn hash_computed_style(s: &ComputedStyle) -> u64 {
@@ -62,6 +62,7 @@ fn hash_paint_and_text_fields<H: Hasher>(s: &ComputedStyle, h: &mut H) {
     s.object_fit.hash_into(h);
     s.object_position.hash_into(h);
     s.clip_path.hash_into(h);
+    s.clip_rect.map(|r| r.map(|v| v.map(f32::to_bits))).hash(h);
     hash_filters(&s.filters, h);
     hash_filters(&s.backdrop_filters, h);
     s.mask_image.is_some().hash(h);
@@ -169,6 +170,7 @@ fn hash_flex_grid_fields<H: Hasher>(s: &ComputedStyle, h: &mut H) {
     }
     s.grid_column.hash(h);
     s.grid_row.hash(h);
+    s.grid_area.hash(h);
     s.grid_named_lines.hash(h);
     s.table_props.hash_into(h);
     s.container_type.hash(h);
@@ -185,6 +187,7 @@ fn hash_flex_grid_fields<H: Hasher>(s: &ComputedStyle, h: &mut H) {
     s.list_style_type.hash_into(h);
     s.list_style_position.hash_into(h);
     s.quotes.hash_into(h);
+    super::rare_style::hash_rare(s.rare.as_deref(), h);
 }
 
 fn hash_contain_axis<H: Hasher>(axis: ContainIntrinsicAxis, h: &mut H) {
@@ -244,6 +247,16 @@ fn hash_length<H: Hasher>(len: Length, h: &mut H) {
             7u8.hash(h);
             v.to_bits().hash(h);
         }
+        Length::Math(id) => {
+            8u8.hash(h);
+            id.hash(h);
+        }
+        Length::MinContent => 9u8.hash(h),
+        Length::MaxContent => 10u8.hash(h),
+        Length::FitContent(bound) => {
+            11u8.hash(h);
+            bound.hash(h);
+        }
     }
 }
 
@@ -297,6 +310,8 @@ fn hash_opt_grid_tracks<H: Hasher>(tracks: Option<&GridTracks>, h: &mut H) {
             1u8.hash(h);
             hash_grid_track_slice(&gt.columns, h);
             hash_grid_track_slice(&gt.rows, h);
+            hash_opt_auto_repeat(gt.columns_auto_repeat.as_ref(), h);
+            hash_opt_auto_repeat(gt.rows_auto_repeat.as_ref(), h);
             match &gt.col_template {
                 None => 0u8.hash(h),
                 Some(t) => {
@@ -311,6 +326,18 @@ fn hash_opt_grid_tracks<H: Hasher>(tracks: Option<&GridTracks>, h: &mut H) {
                     t.hash_into(h);
                 }
             }
+        }
+    }
+}
+
+fn hash_opt_auto_repeat<H: Hasher>(rep: Option<&(usize, GridAutoRepeat)>, h: &mut H) {
+    match rep {
+        None => 0u8.hash(h),
+        Some((idx, ar)) => {
+            1u8.hash(h);
+            idx.hash(h);
+            ar.kind.hash(h);
+            hash_grid_track_slice(&ar.tracks, h);
         }
     }
 }
@@ -404,6 +431,8 @@ fn paint_and_text_fields_eq(a: &ComputedStyle, b: &ComputedStyle) -> bool {
         && a.object_fit == b.object_fit
         && a.object_position == b.object_position
         && a.clip_path == b.clip_path
+        && a.clip_rect.map(|r| r.map(|v| v.map(f32::to_bits)))
+            == b.clip_rect.map(|r| r.map(|v| v.map(f32::to_bits)))
         && a.filters == b.filters
         && a.backdrop_filters == b.backdrop_filters
         && a.mask_image == b.mask_image
@@ -496,6 +525,7 @@ fn flex_grid_fields_eq(a: &ComputedStyle, b: &ComputedStyle) -> bool {
         && a.grid_template_areas == b.grid_template_areas
         && a.grid_column == b.grid_column
         && a.grid_row == b.grid_row
+        && a.grid_area == b.grid_area
         && a.grid_named_lines == b.grid_named_lines
         && a.table_props.eq_bits(&b.table_props)
         && a.container_type == b.container_type
@@ -511,6 +541,7 @@ fn flex_grid_fields_eq(a: &ComputedStyle, b: &ComputedStyle) -> bool {
         && counter_ops_eq_bits(&a.counter_increment, &b.counter_increment)
         && counter_ops_eq_bits(&a.counter_set, &b.counter_set)
         && a.list_style_type.eq_bits(&b.list_style_type)
+        && super::rare_style::rare_eq_bits(a.rare.as_ref(), b.rare.as_ref())
         && a.list_style_position.eq_bits(&b.list_style_position)
         && a.quotes.eq_bits(&b.quotes)
 }
@@ -527,6 +558,9 @@ fn length_eq_bits(a: Length, b: Length) -> bool {
         (Length::Calc { px: ax, pct: ap }, Length::Calc { px: bx, pct: bp }) => {
             ax.to_bits() == bx.to_bits() && ap.to_bits() == bp.to_bits()
         }
+        (Length::Math(a), Length::Math(b)) => a == b,
+        (Length::MinContent, Length::MinContent) | (Length::MaxContent, Length::MaxContent) => true,
+        (Length::FitContent(a), Length::FitContent(b)) => a == b,
         _ => false,
     }
 }
@@ -597,6 +631,11 @@ fn opt_grid_tracks_eq_bits(a: Option<&GridTracks>, b: Option<&GridTracks>) -> bo
         (Some(x), Some(y)) => {
             grid_track_slice_eq_bits(&x.columns, &y.columns)
                 && grid_track_slice_eq_bits(&x.rows, &y.rows)
+                && opt_auto_repeat_eq_bits(
+                    x.columns_auto_repeat.as_ref(),
+                    y.columns_auto_repeat.as_ref(),
+                )
+                && opt_auto_repeat_eq_bits(x.rows_auto_repeat.as_ref(), y.rows_auto_repeat.as_ref())
                 && match (&x.col_template, &y.col_template) {
                     (None, None) => true,
                     (Some(a), Some(b)) => a.eq_bits(b),
@@ -607,6 +646,19 @@ fn opt_grid_tracks_eq_bits(a: Option<&GridTracks>, b: Option<&GridTracks>) -> bo
                     (Some(a), Some(b)) => a.eq_bits(b),
                     _ => false,
                 }
+        }
+        _ => false,
+    }
+}
+
+fn opt_auto_repeat_eq_bits(
+    a: Option<&(usize, GridAutoRepeat)>,
+    b: Option<&(usize, GridAutoRepeat)>,
+) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some((ai, aa)), Some((bi, bb))) => {
+            ai == bi && aa.kind == bb.kind && grid_track_slice_eq_bits(&aa.tracks, &bb.tracks)
         }
         _ => false,
     }

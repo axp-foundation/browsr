@@ -322,6 +322,10 @@ fn dispatch_bench_or_stream(command: HostToRenderer) -> Result<RendererToHost, H
         HostToRenderer::QueryFrameDiagnostics { .. } => {
             Ok(RendererToHost::FrameDiagnosticsResult { frames: Vec::new() })
         }
+        #[cfg(feature = "site-replay")]
+        HostToRenderer::QueryVisibleBoxes { .. } => {
+            Ok(RendererToHost::VisibleBoxesResult { boxes: Vec::new() })
+        }
         _ => Err(HostError::UnexpectedReply("SubresourceStream")),
     }
 }

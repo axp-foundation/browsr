@@ -4,6 +4,7 @@ mod builder;
 mod cpu_raster;
 mod image_raster;
 mod path_parser;
+mod raster_cache;
 mod transform_parser;
 
 pub use builder::{build_svg_display_list, compute_svg_bbox};

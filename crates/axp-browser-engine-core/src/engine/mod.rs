@@ -46,15 +46,19 @@ mod oopif_wire;
 mod plan19_async_modules_tests;
 mod port_table;
 mod renderer;
+mod renderer_init;
 mod renderer_ops;
 mod repl;
 mod script_manifest;
+mod subresource_hints;
 mod subresource_ingest;
 mod subresource_ingest_doc;
 mod subresource_ingest_helpers;
 mod viewport;
 #[cfg(test)]
 mod viewport_tests;
+#[cfg(feature = "site-replay")]
+mod visible_boxes;
 
 #[allow(unused_imports)]
 pub(crate) use agent_pool::{

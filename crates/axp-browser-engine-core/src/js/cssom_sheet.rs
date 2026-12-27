@@ -8,18 +8,14 @@ use std::collections::HashMap;
 use ecmar::{EcmaResult, Handle, HostData, JsValue, Vm};
 
 use crate::dom::SlabDom;
-use crate::js::doc_layout_cache::{
-    compute_doc_layout, compute_doc_layout_with_scroll, invalidate_doc_layout_cache,
-};
+use crate::js::doc_layout_cache::{compute_doc_layout, invalidate_doc_layout_cache};
 use crate::js::dom_bridge::{check_string_limit, with_bridge};
-use crate::js::dom_extras::ancestor_scroll_offset;
 use crate::js::ecmar_rt::{
     arg, arg_str, define_accessor, define_method, get_prop, get_this_data, get_this_data_mut,
-    get_vm_data, install_host_data_object, js_bool, js_null, js_num, js_undef,
-    make_resolved_promise, pin_internal_gc_root, range_error, set_prop, set_vm_data,
-    throw_dom_exception, type_error,
+    get_vm_data, install_host_data_object, js_bool, js_num, js_undef, make_resolved_promise,
+    pin_internal_gc_root, range_error, set_prop, set_vm_data, throw_dom_exception, type_error,
 };
-use crate::js::element::{ElementHandle, make_element_object, require_live_handle};
+use crate::js::element::{ElementHandle, require_live_handle};
 use crate::js::iframe::read_doc_id;
 
 use super::cssom_nested_helpers::{
@@ -118,6 +114,18 @@ pub(crate) fn install_cssom_and_geometry_apis(
     super::cssom_fonts::install_font_apis(vm, window, doc)
 }
 
+/// Return `true` if `doc_id` has any active (non-disabled, non-empty) adopted stylesheet.
+#[must_use]
+pub(crate) fn has_adopted_css_for_doc(vm: &Vm, doc_id: Option<u32>) -> bool {
+    let Some(handles) = adopted_gc_root(vm).and_then(|gc| gc.sheets.get(&doc_id)) else {
+        return false;
+    };
+    handles.iter().any(|&h| {
+        vm.host_data::<CssStyleSheetData>(h)
+            .is_some_and(|s| !s.disabled && !s.rules.is_empty())
+    })
+}
+
 /// Return active (non-disabled) CSS rule texts from `document.adoptedStyleSheets` for `doc_id`.
 #[must_use]
 pub(crate) fn active_adopted_css_for_doc(vm: &Vm, doc_id: Option<u32>) -> Vec<String> {
@@ -137,7 +145,11 @@ fn adopted_gc_root(vm: &Vm) -> Option<&AdoptedSheetsGcRoot> {
     vm.host_data::<AdoptedSheetsGcRoot>(root)
 }
 
-fn slot_to_el_handle(dom: &SlabDom, slot: u32, doc_id: Option<u32>) -> Option<ElementHandle> {
+pub(super) fn slot_to_el_handle(
+    dom: &SlabDom,
+    slot: u32,
+    doc_id: Option<u32>,
+) -> Option<ElementHandle> {
     let node = dom.get(slot)?;
     Some(ElementHandle {
         slot: node.slot_index,
@@ -658,7 +670,44 @@ fn install_geometry_apis(vm: &mut Vm, doc: Handle, el_proto: Handle) -> EcmaResu
     Ok(())
 }
 
-fn el_get_bcr(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
+pub(super) fn el_client_rects_from_layout(
+    vm: &mut Vm,
+    handle: &ElementHandle,
+) -> EcmaResult<Option<Vec<JsValue>>> {
+    let (sx, sy) = with_bridge(vm, |s| s.scroll_to.unwrap_or((0.0, 0.0))).unwrap_or((0.0, 0.0));
+    let frags = compute_doc_layout(vm, handle.doc_id, |_dom, tree| {
+        let frags = tree.inline_fragments(handle.slot);
+        if frags.is_empty() {
+            None
+        } else {
+            Some(
+                frags
+                    .iter()
+                    .map(|r| {
+                        (
+                            f64::from(r.x - sx),
+                            f64::from(r.y - sy),
+                            f64::from(r.width),
+                            f64::from(r.height),
+                        )
+                    })
+                    .collect::<Vec<_>>(),
+            )
+        }
+    })?;
+    let Some(frags) = frags else {
+        return Ok(None);
+    };
+    let mut out = Vec::with_capacity(frags.len());
+    for (x, y, w, h) in frags {
+        out.push(JsValue::from_handle(crate::js::dom_ranges::build_dom_rect(
+            vm, x, y, w, h,
+        )?));
+    }
+    Ok(Some(out))
+}
+
+pub(super) fn el_get_bcr(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
     let handle = require_live_handle(vm, this)?;
     let (sx, sy) = with_bridge(vm, |s| s.scroll_to.unwrap_or((0.0, 0.0))).unwrap_or((0.0, 0.0));
     let (x, y, w, h) = compute_doc_layout(vm, handle.doc_id, |_dom, tree| {
@@ -671,98 +720,11 @@ fn el_get_bcr(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsVal
     Ok(JsValue::from_handle(obj))
 }
 
-fn el_metric(vm: &mut Vm, this: JsValue, kind: u8) -> EcmaResult<JsValue> {
-    let handle = require_live_handle(vm, this)?;
-    let scroll = if kind <= 3 {
-        ancestor_scroll_offset(vm, handle.doc_id, handle.slot).unwrap_or((0.0, 0.0))
-    } else {
-        (0.0, 0.0)
-    };
-    let val = compute_doc_layout_with_scroll(vm, handle.doc_id, scroll, |_dom, tree| {
-        match kind {
-            0 => tree.offset_metrics(handle.slot).map(|m| m.offset_top),
-            1 => tree.offset_metrics(handle.slot).map(|m| m.offset_left),
-            2 => tree.offset_metrics(handle.slot).map(|m| m.offset_width),
-            3 => tree.offset_metrics(handle.slot).map(|m| m.offset_height),
-            4 => tree.client_metrics(handle.slot).map(|m| m.client_top),
-            5 => tree.client_metrics(handle.slot).map(|m| m.client_left),
-            6 => tree.client_metrics(handle.slot).map(|m| m.client_width),
-            7 => tree.client_metrics(handle.slot).map(|m| m.client_height),
-            8 => tree.scroll_metrics(handle.slot).map(|m| m.scroll_width),
-            _ => tree.scroll_metrics(handle.slot).map(|m| m.scroll_height),
-        }
-        .unwrap_or(0.0)
-    })?;
-    Ok(js_num(f64::from(val)))
-}
-
-pub(super) fn opt_handle_to_js(vm: &mut Vm, hit: Option<ElementHandle>) -> EcmaResult<JsValue> {
-    match hit {
-        Some(h) => Ok(JsValue::from_handle(make_element_object(h, vm)?)),
-        None => Ok(js_null()),
-    }
-}
-
-fn is_null_offset_parent_element(dom: &SlabDom, slot: u32) -> bool {
-    let Some(node) = dom.get(slot) else {
-        return true;
-    };
-    let Some(tag) = node.element_tag() else {
-        return true;
-    };
-    if tag.eq_ignore_ascii_case("body") {
-        return true;
-    }
-    tag.eq_ignore_ascii_case("html") && dom.get(node.parent).is_none_or(|p| !p.is_real_element())
-}
-
-fn el_offset_parent(vm: &mut Vm, this: JsValue, _a: &[JsValue]) -> EcmaResult<JsValue> {
-    let handle = require_live_handle(vm, this)?;
-    let parent = compute_doc_layout(vm, handle.doc_id, |dom, tree| {
-        if is_null_offset_parent_element(dom, handle.slot) {
-            return None;
-        }
-        let pslot = tree.offset_metrics(handle.slot)?.offset_parent_slot?;
-        slot_to_el_handle(dom, pslot, handle.doc_id)
-    })?;
-    opt_handle_to_js(vm, parent)
-}
-
-fn doc_element_from_point(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
-    let doc_id = read_doc_id(vm, this);
-    let (x, y) = (
-        vm.to_number(arg(args, 0)) as f32,
-        vm.to_number(arg(args, 1)) as f32,
-    );
-    let hit =
-        super::doc_layout_cache::compute_doc_layout_and_styles(vm, doc_id, |dom, tree, styles| {
-            let slot = super::hit_test_3d::element_from_point_3d(dom, tree, styles, x, y)?;
-            slot_to_el_handle(dom, slot, doc_id)
-        })?;
-    opt_handle_to_js(vm, hit)
-}
-
-fn doc_elements_from_point(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
-    let doc_id = read_doc_id(vm, this);
-    let (x, y) = (
-        vm.to_number(arg(args, 0)) as f32,
-        vm.to_number(arg(args, 1)) as f32,
-    );
-    let hits =
-        super::doc_layout_cache::compute_doc_layout_and_styles(vm, doc_id, |dom, tree, styles| {
-            super::hit_test_3d::elements_from_point_3d(dom, tree, styles, x, y)
-                .into_iter()
-                .filter_map(|slot| slot_to_el_handle(dom, slot, doc_id))
-                .collect::<Vec<_>>()
-        })?;
-    let mut vals = Vec::with_capacity(hits.len());
-    for h in hits {
-        vals.push(JsValue::from_handle(make_element_object(h, vm)?));
-    }
-    Ok(JsValue::from_handle(
-        crate::js::class_list::alloc_dom_collection(vm, vals)?,
-    ))
-}
+#[cfg(test)]
+use super::cssom_hit::is_null_offset_parent_element;
+pub(super) use super::cssom_hit::{
+    doc_element_from_point, doc_elements_from_point, el_metric, el_offset_parent, opt_handle_to_js,
+};
 
 #[cfg(test)]
 mod tests {

@@ -1,8 +1,6 @@
 //! CSSOM View Module layout geometry queries backed by [`LayoutTree`].
 
-use std::collections::{HashMap, HashSet};
-
-use super::taffy_bridge::finite_or;
+use super::entry::finite_or;
 use super::tree::{LayoutBox, LayoutTree, Rect};
 
 /// Resolve `[top, right, bottom, left]` used border widths for `b`.
@@ -122,27 +120,31 @@ impl LayoutTree {
         let mut max_w = (b.bounds.width - bl - br).max(0.0);
         let mut max_h = (b.bounds.height - bt - bb).max(0.0);
 
-        let mut children_by_parent: HashMap<u32, Vec<usize>> = HashMap::new();
-        for (idx, item) in self.boxes().iter().enumerate() {
-            if let Some(parent) = item.parent_slot {
-                children_by_parent.entry(parent).or_default().push(idx);
-            }
+        let index = self.child_index();
+        if index.first_child(slot).is_none() {
+            return Some(ScrollMetrics {
+                scroll_width: max_w,
+                scroll_height: max_h,
+            });
         }
 
+        let boxes = self.boxes();
         let mut stack: Vec<(u32, usize)> = vec![(slot, 0)];
-        let mut visited: HashSet<u32> = HashSet::new();
-        visited.insert(slot);
+        let mut visited: crate::opentype_cache::FxHashMap<u32, ()> =
+            crate::opentype_cache::FxHashMap::default();
+        visited.insert(slot, ());
 
         while let Some((curr, depth)) = stack.pop() {
             if depth >= MAX_SCROLL_DEPTH {
                 continue;
             }
-            let Some(children) = children_by_parent.get(&curr) else {
-                continue;
-            };
-            for &child_idx in children {
-                let child = &self.boxes()[child_idx];
-                if !visited.insert(child.slot_index) {
+            let mut cur_child = index.first_child(curr);
+            while let Some(child_idx) = cur_child {
+                cur_child = index.next_sibling(child_idx);
+                let Some(child) = boxes.get(child_idx) else {
+                    continue;
+                };
+                if visited.insert(child.slot_index, ()).is_some() {
                     continue;
                 }
                 let right = child.bounds.x + child.bounds.width - origin_x;
@@ -153,16 +155,9 @@ impl LayoutTree {
                 if bottom.is_finite() && bottom > max_h {
                     max_h = bottom;
                 }
-                stack.push((child.slot_index, depth + 1));
-            }
-        }
-
-        if let Some((ext_w, ext_h)) = self.scroll_overflow_extent(slot) {
-            if ext_w.is_finite() && ext_w > max_w {
-                max_w = ext_w;
-            }
-            if ext_h.is_finite() && ext_h > max_h {
-                max_h = ext_h;
+                if index.first_child(child.slot_index).is_some() {
+                    stack.push((child.slot_index, depth + 1));
+                }
             }
         }
 

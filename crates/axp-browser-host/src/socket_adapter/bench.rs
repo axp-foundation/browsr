@@ -268,6 +268,21 @@ impl SocketPairAdapter {
         }
     }
 
+    /// Query visible layout boxes touching the first two `1280x720` screens.
+    #[cfg(feature = "site-replay")]
+    pub async fn query_visible_boxes(
+        &self,
+        frame_id: u64,
+    ) -> Result<Vec<axp_browser_ipc::WireVisibleBox>, HostError> {
+        let reply = self
+            .call(HostToRenderer::QueryVisibleBoxes { frame_id })
+            .await?;
+        match reply {
+            RendererToHost::VisibleBoxesResult { boxes } => Ok(boxes),
+            other => Err(unexpected_or_error(other, "VisibleBoxesResult")),
+        }
+    }
+
     /// Open `url` with pre-supplied `html` directly in the renderer (bypassing the initial fetch).
     pub async fn open_url_with_html(
         &self,

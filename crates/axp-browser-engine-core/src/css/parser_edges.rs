@@ -347,3 +347,34 @@ fn parse_cursor(value: &str) -> Option<Cursor> {
         _ => None,
     }
 }
+
+pub(super) fn apply_gap5_declaration(
+    style: &mut ComputedStyle,
+    property: &str,
+    v: &str,
+    ctx: &LengthContext,
+) -> bool {
+    use super::border_format::{
+        apply_border_property, apply_border_radius_property, apply_outline_property,
+        parse_box_shadows_css,
+    };
+    if apply_border_property(&mut style.border_sides, property, v, style.color, ctx) {
+        sync_legacy_border_fields(style);
+        return true;
+    }
+    if apply_border_radius_property(&mut style.border_radii, property, v, None, ctx) {
+        style.border_radius = style.border_radii.top_left.rx;
+        return true;
+    }
+    if apply_outline_property(&mut style.outline, property, v, style.color, ctx) {
+        return true;
+    }
+    if property == "box-shadow" {
+        if let Some(shadows) = parse_box_shadows_css(v, style.color, ctx) {
+            style.box_shadow = shadows.first().copied();
+            style.box_shadows = shadows;
+        }
+        return true;
+    }
+    false
+}

@@ -7,14 +7,10 @@ use std::sync::Arc;
 
 use cssparser::{ParseError, Parser, Token};
 
-use crate::dom::SlabDom;
-
 use super::at_rules::{MediaEnv, media_query_matches};
 use super::at_rules_ext::eval_supports_query;
 use super::flex_grid::split_top_level_whitespace;
 use super::parser::parse_declaration_list;
-use super::rule_index::media_env_key;
-use super::single_style::collect_style_texts_fast;
 use super::style_map::FxHashMap;
 use super::transitions::{
     AnimationDirection, AnimationIterationCount, AnimationPlayState, TimingFunction,
@@ -165,15 +161,16 @@ pub fn animation_elapsed_ms() -> Option<f64> {
     ANIMATION_ELAPSED_MS.with(Cell::get)
 }
 
-/// Collect all `@keyframes` rules from connected `<style>` sheets and `extra_css`.
-pub(super) fn collect_keyframes_for_dom(
-    dom: &SlabDom,
-    env: &MediaEnv,
+/// Collect all `@keyframes` rules from pre-collected stylesheet slices and `extra_css`.
+/// Scans each sheet at most once for `@keyframes`.
+pub(super) fn collect_keyframes_for_texts(
+    style_texts: &[String],
     extra_css: &[&str],
+    env: &MediaEnv,
+    env_key: u64,
 ) -> KeyframeMap {
-    let texts = collect_style_texts_fast(dom);
-    let (mut combined, env_key) = (KeyframeMap::default(), media_env_key(env));
-    for css in texts
+    let mut combined = KeyframeMap::default();
+    for css in style_texts
         .iter()
         .map(String::as_str)
         .chain(extra_css.iter().copied())

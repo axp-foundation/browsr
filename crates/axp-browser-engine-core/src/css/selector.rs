@@ -3,9 +3,10 @@
 use cssparser::{ParseError, Parser, Token};
 
 use super::pseudo_props::PseudoElementKind;
+use super::selector_pseudo::parse_scroll_button_pseudo;
 use super::selectors_ext::{
     NthExpr, ParsedPseudoElem, check_pseudo_class_after_pe, check_pseudo_elem_transition,
-    has_non_printable, nth_specificity, parse_lang_ranges, parse_nth_expr,
+    has_non_printable,
 };
 
 /// Maximum nesting depth for functional pseudo-classes (`:is`, `:where`, `:not`).
@@ -96,6 +97,10 @@ pub(crate) enum PseudoClass {
     PlaceholderShown,
     /// `:popover-open` — matches an element currently shown as a popover.
     PopoverOpen,
+    /// `:link` — matches an unvisited `<a>` or `<area>` element with an `href` attribute.
+    Link,
+    /// `:visited` — always `false` because visited history is not exposed.
+    Visited,
 }
 
 /// Single compound selector matching one element.
@@ -212,7 +217,7 @@ fn add_spec(a: (u32, u32, u32), b: (u32, u32, u32)) -> (u32, u32, u32) {
     )
 }
 
-fn max_list_spec(list: &[Selector]) -> (u32, u32, u32) {
+pub(super) fn max_list_spec(list: &[Selector]) -> (u32, u32, u32) {
     list.iter()
         .map(|s| s.specificity)
         .max()
@@ -240,7 +245,18 @@ enum SelectorStep {
 }
 
 fn parse_selector_with_pe(src: &str, depth: usize, allow_pe: bool) -> Option<Selector> {
+    let mut hit_depth = false;
+    parse_selector_with_pe_inner(src, depth, allow_pe, &mut hit_depth)
+}
+
+pub(super) fn parse_selector_with_pe_inner(
+    src: &str,
+    depth: usize,
+    allow_pe: bool,
+    hit_depth: &mut bool,
+) -> Option<Selector> {
     if depth > MAX_SELECTOR_DEPTH {
+        *hit_depth = true;
         return None;
     }
     let mut parser = Parser::new(src);
@@ -254,7 +270,7 @@ fn parse_selector_with_pe(src: &str, depth: usize, allow_pe: bool) -> Option<Sel
     };
 
     loop {
-        match parse_selector_token(&mut parser, &mut st, allow_pe, depth) {
+        match parse_selector_token(&mut parser, &mut st, allow_pe, depth, hit_depth) {
             SelectorStep::Done => break,
             SelectorStep::Invalid => return None,
             SelectorStep::Skip => {}
@@ -286,6 +302,7 @@ fn parse_selector_token(
     st: &mut SelectorParseState,
     allow_pe: bool,
     depth: usize,
+    hit_depth: &mut bool,
 ) -> SelectorStep {
     let Ok(tok) = parser.next_including_whitespace() else {
         return SelectorStep::Done;
@@ -369,9 +386,14 @@ fn parse_selector_token(
                     .push((st.pending_comb.take(), std::mem::take(&mut st.current)));
                 st.last_pe = None;
             }
-            let Some(d) =
-                parse_pseudo_selector(parser, &mut st.current, &mut st.last_pe, allow_pe, depth)
-            else {
+            let Some(d) = parse_pseudo_selector(
+                parser,
+                &mut st.current,
+                &mut st.last_pe,
+                allow_pe,
+                depth,
+                hit_depth,
+            ) else {
                 return SelectorStep::Invalid;
             };
             d
@@ -501,6 +523,7 @@ fn parse_pseudo_selector(
     last_pe: &mut Option<ParsedPseudoElem>,
     allow_pe: bool,
     depth: usize,
+    hit_depth: &mut bool,
 ) -> Option<(u32, u32, u32)> {
     let fn_name = match parser.next_including_whitespace() {
         Ok(Token::Colon) => None,
@@ -536,7 +559,7 @@ fn parse_pseudo_selector(
         _ => return None,
     };
     if let Some(name) = fn_name {
-        return parse_functional_pseudo(&name, parser, current, depth);
+        return parse_functional_pseudo(&name, parser, current, depth, hit_depth);
     }
     if !allow_pe {
         return None;
@@ -562,7 +585,12 @@ fn parse_double_colon_pseudo_elem(
             if let Some(kind) = PseudoElementKind::parse(name) {
                 current.pseudo_element = Some(kind);
             } else {
-                current.never_match = true;
+                let lower = name.to_ascii_lowercase();
+                if is_known_pseudo_element(&lower) || lower.starts_with("-webkit-") {
+                    current.never_match = true;
+                } else {
+                    return None;
+                }
             }
         }
         Ok(Token::Function(name)) => {
@@ -616,7 +644,10 @@ fn parse_double_colon_pseudo_elem(
                     return None;
                 }
             } else {
-                if !check_pseudo_elem_transition(*last_pe, ParsedPseudoElem::Other) {
+                let lower = name.to_ascii_lowercase();
+                if (!is_known_functional_pseudo_element(&lower) && !lower.starts_with("-webkit-"))
+                    || !check_pseudo_elem_transition(*last_pe, ParsedPseudoElem::Other)
+                {
                     return None;
                 }
                 let _ = parser.parse_nested_block(|nested| {
@@ -632,165 +663,110 @@ fn parse_double_colon_pseudo_elem(
     Some((0, 0, 1))
 }
 
-fn parse_scroll_button_pseudo(
-    parser: &mut Parser<'_>,
-    last_pe: &mut Option<ParsedPseudoElem>,
-) -> bool {
-    if !check_pseudo_elem_transition(*last_pe, ParsedPseudoElem::Other) {
-        return false;
-    }
-    let valid = parser
-        .parse_nested_block(|nested| {
-            nested.skip_whitespace();
-            let ok = match nested.next() {
-                Ok(Token::Delim('*')) => true,
-                Ok(Token::Ident(id)) => matches!(
-                    id.to_ascii_lowercase().as_str(),
-                    "up" | "down"
-                        | "left"
-                        | "right"
-                        | "block-start"
-                        | "block-end"
-                        | "inline-start"
-                        | "inline-end"
-                ),
-                _ => false,
-            };
-            nested.skip_whitespace();
-            Ok::<_, ParseError<()>>(ok && nested.is_exhausted())
-        })
-        .unwrap_or(false);
-    if valid {
-        *last_pe = Some(ParsedPseudoElem::Other);
-    }
-    valid
+fn is_known_pseudo_element(name: &str) -> bool {
+    matches!(
+        name,
+        "after"
+            | "before"
+            | "first-line"
+            | "first-letter"
+            | "selection"
+            | "placeholder"
+            | "marker"
+            | "backdrop"
+            | "file-selector-button"
+            | "target-text"
+            | "spelling-error"
+            | "grammar-error"
+            | "cue"
+            | "cue-region"
+            | "details-content"
+            | "search-text"
+            | "checkmark"
+            | "picker-icon"
+            | "view-transition"
+            | "view-transition-group"
+            | "view-transition-image-pair"
+            | "view-transition-old"
+            | "view-transition-new"
+            | "scroll-marker"
+            | "scroll-marker-group"
+            | "column"
+    )
 }
 
-fn parse_simple_pseudo(name: &str, current: &mut CompoundSelector) -> Option<(u32, u32, u32)> {
-    if let Some(kind) = PseudoElementKind::parse_legacy_single_colon(name) {
-        current.pseudo_element = Some(kind);
-        return Some((0, 0, 1));
-    }
-    let pseudo = match name {
-        "root" => PseudoClass::Root,
-        "scope" => PseudoClass::Scope,
-        "first-child" => PseudoClass::FirstChild,
-        "last-child" => PseudoClass::LastChild,
-        "only-child" => PseudoClass::OnlyChild,
-        "first-of-type" => PseudoClass::FirstOfType,
-        "last-of-type" => PseudoClass::LastOfType,
-        "only-of-type" => PseudoClass::OnlyOfType,
-        "empty" => PseudoClass::Empty,
-        "enabled" => PseudoClass::Enabled,
-        "disabled" => PseudoClass::Disabled,
-        "required" => PseudoClass::Required,
-        "optional" => PseudoClass::Optional,
-        "valid" => PseudoClass::Valid,
-        "invalid" => PseudoClass::Invalid,
-        "read-only" => PseudoClass::ReadOnly,
-        "read-write" => PseudoClass::ReadWrite,
-        "indeterminate" => PseudoClass::Indeterminate,
-        "hover" => PseudoClass::Hover,
-        "focus" => PseudoClass::Focus,
-        "active" => PseudoClass::Active,
-        "checked" => PseudoClass::Checked,
-        "default" => PseudoClass::Default,
-        "in-range" => PseudoClass::InRange,
-        "out-of-range" => PseudoClass::OutOfRange,
-        "placeholder-shown" => PseudoClass::PlaceholderShown,
-        "popover-open" => PseudoClass::PopoverOpen,
-        _ => {
-            current.never_match = true;
-            return Some((0, 1, 0));
-        }
-    };
-    current.pseudos.push(pseudo);
-    Some((0, 1, 0))
+fn is_known_functional_pseudo_element(name: &str) -> bool {
+    matches!(
+        name,
+        "part"
+            | "slotted"
+            | "cue"
+            | "cue-region"
+            | "highlight"
+            | "view-transition-group"
+            | "view-transition-image-pair"
+            | "view-transition-old"
+            | "view-transition-new"
+            | "picker"
+            | "scroll-button"
+    )
 }
 
-fn parse_functional_pseudo(
-    name: &str,
-    parser: &mut Parser<'_>,
-    current: &mut CompoundSelector,
-    depth: usize,
-) -> Option<(u32, u32, u32)> {
-    let raw_inner = parser
-        .parse_nested_block(|nested| {
-            let start = nested.position();
-            while nested.next().is_ok() {}
-            Ok::<_, ParseError<()>>(nested.slice_from(start).to_owned())
-        })
-        .ok()?;
-    match name {
-        "is" | "where" | "not" => {
-            if depth >= MAX_SELECTOR_DEPTH {
-                return None;
-            }
-            let mut nested_sels = Vec::new();
-            for raw in split_selector_list(&raw_inner) {
-                let part = raw.trim();
-                if part.is_empty() {
-                    continue;
-                }
-                nested_sels.push(parse_selector_with_pe(part, depth + 1, false)?);
-            }
-            if nested_sels.is_empty() {
-                return None;
-            }
-            let spec = if name == "where" {
-                (0, 0, 0)
-            } else {
-                max_list_spec(&nested_sels)
-            };
-            let pseudo = match name {
-                "is" => PseudoClass::Is(nested_sels),
-                "where" => PseudoClass::Where(nested_sels),
-                _ => PseudoClass::Not(nested_sels),
-            };
-            current.pseudos.push(pseudo);
-            Some(spec)
-        }
-        "has" => parse_has_pseudo(&raw_inner, current, depth),
-        "nth-child" | "nth-last-child" => {
-            let expr = parse_nth_expr(&raw_inner)?;
-            let spec = nth_specificity(&expr);
-            let pseudo = if expr.of_selectors.is_some() {
-                if name == "nth-child" {
-                    PseudoClass::NthChildOf(expr)
-                } else {
-                    PseudoClass::NthLastChildOf(expr)
-                }
-            } else if name == "nth-child" {
-                PseudoClass::NthChild(expr.an_plus_b.a, expr.an_plus_b.b)
-            } else {
-                PseudoClass::NthLastChild(expr.an_plus_b.a, expr.an_plus_b.b)
-            };
-            current.pseudos.push(pseudo);
-            Some(spec)
-        }
-        "nth-of-type" | "nth-last-of-type" => {
-            let (a, b) = parse_an_plus_b(&raw_inner)?;
-            let pseudo = if name == "nth-of-type" {
-                PseudoClass::NthOfType(a, b)
-            } else {
-                PseudoClass::NthLastOfType(a, b)
-            };
-            current.pseudos.push(pseudo);
-            Some((0, 1, 0))
-        }
-        "lang" => {
-            let ranges = parse_lang_ranges(&raw_inner)?;
-            current.pseudos.push(PseudoClass::Lang(ranges));
-            Some((0, 1, 0))
-        }
-        _ => {
-            current.never_match = true;
-            Some((0, 1, 0))
-        }
-    }
+pub(super) fn is_known_pseudo_class(name: &str) -> bool {
+    matches!(
+        name,
+        "link"
+            | "visited"
+            | "any-link"
+            | "local-link"
+            | "target"
+            | "target-within"
+            | "focus-visible"
+            | "focus-within"
+            | "valid"
+            | "invalid"
+            | "user-valid"
+            | "user-invalid"
+            | "required"
+            | "optional"
+            | "read-only"
+            | "read-write"
+            | "in-range"
+            | "out-of-range"
+            | "default"
+            | "autofill"
+            | "defined"
+            | "host"
+            | "modal"
+            | "open"
+            | "closed"
+            | "fullscreen"
+            | "picture-in-picture"
+            | "playing"
+            | "paused"
+            | "seeking"
+            | "buffering"
+            | "stalled"
+            | "muted"
+            | "volume-locked"
+            | "blank"
+            | "current"
+            | "past"
+            | "future"
+            | "heading"
+    )
 }
 
-pub(super) use super::selector_pseudo::{is_placeholder_shown, parse_an_plus_b, parse_has_pseudo};
+pub(super) fn is_known_functional_pseudo_class(name: &str) -> bool {
+    matches!(
+        name,
+        "dir" | "state" | "host" | "host-context" | "nth-col" | "nth-last-col" | "heading"
+    )
+}
+
+pub(super) use super::selector_pseudo::{
+    is_placeholder_shown, parse_functional_pseudo, parse_simple_pseudo,
+};
 
 #[cfg(test)]
 mod tests {
@@ -1018,6 +994,54 @@ mod tests {
         assert!(parse_selector_list_strict(":where( , )").is_err());
         assert!(parse_selector_list_strict(":not()").is_err());
         assert!(parse_selector_list_strict(".a[x]div").is_err());
+        assert!(parse_selector_list_strict("::gibberish").is_err());
+        assert!(parse_selector_list_strict(":gibberish").is_err());
+        assert!(parse_selector_list_strict(":gibberish(foo)").is_err());
+        assert!(parse_selector_list_strict("::gibberish(foo)").is_err());
+    }
+
+    #[test]
+    fn accepts_known_and_webkit_pseudo_selectors() {
+        let valid = [
+            "::before",
+            "::after",
+            "::first-line",
+            "::first-letter",
+            "::selection",
+            "::placeholder",
+            "::marker",
+            "::backdrop",
+            "::file-selector-button",
+            "::part(btn)",
+            "::slotted(span)",
+            "::cue",
+            "::target-text",
+            "::highlight(search)",
+            "::view-transition",
+            "::view-transition-group(root)",
+            "::details-content",
+            "::search-text",
+            "::spelling-error",
+            "::grammar-error",
+            ":before",
+            ":after",
+            ":first-line",
+            ":first-letter",
+            ":link",
+            ":visited",
+            ":focus-visible",
+            ":dir(rtl)",
+            "::-webkit-foobar",
+            "::-webkit-scrollbar",
+            "::-webkit-inner-spin-button",
+            "::-webkit-custom-fn(arg)",
+        ];
+        for sel in valid {
+            assert!(
+                parse_selector_list_strict(sel).is_ok(),
+                "expected valid selector: {sel}"
+            );
+        }
     }
 
     #[test]
@@ -1215,6 +1239,46 @@ mod tests {
         assert_eq!(
             matches_selector_str(&dom, slot_by_id(&dom, "in-fs"), ":disabled"),
             Ok(true)
+        );
+    }
+
+    #[test]
+    fn heading_pseudo_classes_accepted_without_syntax_error() {
+        let dom = parse_html_chunked(r#"<div><h2 id="h">Title</h2></div>"#);
+        let h = slot_by_id(&dom, "h");
+        assert_eq!(matches_selector_str(&dom, h, ":heading"), Ok(false));
+        assert_eq!(matches_selector_str(&dom, h, ":heading(2)"), Ok(false));
+        assert_eq!(matches_selector_str(&dom, h, ":heading(1, 2)"), Ok(false));
+    }
+
+    #[test]
+    fn forgiving_is_and_where_drop_invalid_comma_blocks() {
+        let dom = parse_html_chunked(r#"<div id="target" class="b c"></div>"#);
+        let target = slot_by_id(&dom, "target");
+        for pseudo in ["is", "where"] {
+            for invalid in [
+                ":unknown-pseudo(1, .b, .c)",
+                ":unknown-pseudo(.b, .c, .b)",
+                ":unknown-pseudo(.b, .c) .b",
+                ".x[a, .b, .c]",
+            ] {
+                let sel = format!(":{pseudo}({invalid})");
+                assert_eq!(
+                    matches_selector_str(&dom, target, &sel),
+                    Ok(false),
+                    "{sel} must parse forgivingly and not match"
+                );
+            }
+            let mixed = format!(":{pseudo}(:unknown-pseudo(1, .x), .b)");
+            assert_eq!(
+                matches_selector_str(&dom, target, &mixed),
+                Ok(true),
+                "{mixed} must still match valid branch"
+            );
+        }
+        assert_eq!(
+            matches_selector_str(&dom, target, ":not(:unknown-pseudo(1, .b, .c))"),
+            Err(())
         );
     }
 

@@ -1,61 +1,253 @@
 //! Pure-Rust OpenType `GPOS` table evaluator (types 1, 2, 4, 5, 6, 7/extension).
 
 use skrifa::raw::TableProvider;
-use skrifa::raw::tables::gdef::{Gdef, GlyphClassDef};
+use skrifa::raw::tables::gdef::{Gdef, GlyphClassDef, MarkGlyphSets};
 use skrifa::raw::tables::gpos::{
     AnchorTable, MarkBasePos, MarkLigPos, MarkMarkPos, PairPos, PositionLookup, PositionSubtables,
     SinglePos, ValueRecord,
 };
-use skrifa::raw::tables::layout::LookupFlag;
-use skrifa::{FontRef, GlyphId16};
+use skrifa::raw::tables::layout::{ClassDef, LookupFlag};
+use skrifa::{FontRef, GlyphId, GlyphId16};
 
-use crate::opentype_cache::{CoverageFilter, PreparedLookup};
+use crate::opentype_cache::{CoverageFilter, PreparedFontMeta, PreparedLookup};
 use crate::opentype_shaper::{
-    MAX_LOOKUP_STEPS, PositionedGlyph, collect_active_lookups, lookup_should_skip,
-    next_active_glyph, prev_active_glyph, upem_scale,
+    MAX_LOOKUP_STEPS, PositionedGlyph, collect_active_lookups, upem_scale,
 };
 use crate::text_shaping::ScriptKind;
+
+pub(crate) struct HoistedGdef<'a> {
+    meta: Option<&'a PreparedFontMeta>,
+    raw: Option<Gdef<'a>>,
+    glyph_classes: Option<ClassDef<'a>>,
+    mark_attach: Option<ClassDef<'a>>,
+    mark_sets: Option<MarkGlyphSets<'a>>,
+}
+
+impl<'a> HoistedGdef<'a> {
+    pub(crate) fn from_font(font: &FontRef<'a>, meta: Option<&'a PreparedFontMeta>) -> Self {
+        if let Some(m) = meta {
+            let (raw, mark_sets) = if m.has_gdef_mark_sets {
+                let raw = font.gdef().ok();
+                let mark_sets = raw
+                    .as_ref()
+                    .and_then(Gdef::mark_glyph_sets_def)
+                    .and_then(Result::ok);
+                (raw, mark_sets)
+            } else {
+                (None, None)
+            };
+            return Self {
+                meta,
+                raw,
+                glyph_classes: None,
+                mark_attach: None,
+                mark_sets,
+            };
+        }
+        let raw = font.gdef().ok();
+        let glyph_classes = raw
+            .as_ref()
+            .and_then(Gdef::glyph_class_def)
+            .and_then(Result::ok);
+        let mark_attach = raw
+            .as_ref()
+            .and_then(Gdef::mark_attach_class_def)
+            .and_then(Result::ok);
+        let mark_sets = raw
+            .as_ref()
+            .and_then(Gdef::mark_glyph_sets_def)
+            .and_then(Result::ok);
+        Self {
+            meta,
+            raw,
+            glyph_classes,
+            mark_attach,
+            mark_sets,
+        }
+    }
+
+    #[inline]
+    fn glyph_class(&self, gid16: u16) -> u8 {
+        if let Some(meta) = self.meta {
+            return meta.glyph_class(gid16);
+        }
+        self.glyph_classes
+            .as_ref()
+            .map_or(0, |cd| cd.get(gid16) as u8)
+    }
+
+    #[inline]
+    fn is_mark_class_def_present(&self) -> bool {
+        self.meta
+            .map_or(self.glyph_classes.is_some(), |m| !m.gdef_classes.is_empty())
+    }
+
+    #[inline]
+    fn mark_attach_matches(&self, gid16: u16, expected: u8) -> bool {
+        if let Some(meta) = self.meta {
+            if meta.gdef_mark_attach.is_empty() {
+                return true;
+            }
+            return meta.mark_attach_class(gid16) == expected;
+        }
+        self.mark_attach
+            .as_ref()
+            .is_none_or(|cd| cd.get(gid16) == u32::from(expected))
+    }
+
+    #[inline]
+    pub(crate) fn should_skip(
+        &self,
+        flag: LookupFlag,
+        mark_filtering_set: Option<u16>,
+        gid: GlyphId,
+    ) -> bool {
+        let bits = flag.to_bits();
+        let ignore_base = bits & LookupFlag::IGNORE_BASE_GLYPHS.to_bits() != 0;
+        let ignore_lig = bits & LookupFlag::IGNORE_LIGATURES.to_bits() != 0;
+        let ignore_marks = bits & LookupFlag::IGNORE_MARKS.to_bits() != 0;
+        let mark_att_type = (bits >> 8) as u8;
+        let use_mark_set = bits & 0x0010 != 0;
+
+        if !ignore_base && !ignore_lig && !ignore_marks && mark_att_type == 0 && !use_mark_set {
+            return false;
+        }
+        if self.meta.map_or(self.raw.is_none(), |m| !m.has_gdef)
+            && !self.is_mark_class_def_present()
+        {
+            return false;
+        }
+        let gid16 = gid.to_u32() as u16;
+        let class = self.glyph_class(gid16);
+        if ignore_base && class == GlyphClassDef::Base as u8 {
+            return true;
+        }
+        if ignore_lig && class == GlyphClassDef::Ligature as u8 {
+            return true;
+        }
+        if class == GlyphClassDef::Mark as u8 {
+            if ignore_marks {
+                return true;
+            }
+            if mark_att_type != 0 && !self.mark_attach_matches(gid16, mark_att_type) {
+                return true;
+            }
+            if use_mark_set
+                && let Some(set_idx) = mark_filtering_set
+                && let Some(sets) = self.mark_sets.as_ref()
+                && let Ok(cov) = sets.coverages().get(usize::from(set_idx))
+                && cov.get(gid16).is_none()
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    #[inline]
+    pub(crate) fn next_active(
+        &self,
+        flag: LookupFlag,
+        mark_filtering_set: Option<u16>,
+        len: usize,
+        pos: usize,
+        mut glyph_at: impl FnMut(usize) -> GlyphId,
+    ) -> Option<usize> {
+        let mut i = pos.checked_add(1)?;
+        while i < len {
+            if !self.should_skip(flag, mark_filtering_set, glyph_at(i)) {
+                return Some(i);
+            }
+            i += 1;
+        }
+        None
+    }
+
+    #[inline]
+    pub(crate) fn prev_active(
+        &self,
+        flag: LookupFlag,
+        mark_filtering_set: Option<u16>,
+        pos: usize,
+        mut glyph_at: impl FnMut(usize) -> GlyphId,
+    ) -> Option<usize> {
+        let mut i = pos;
+        while i > 0 {
+            i -= 1;
+            if !self.should_skip(flag, mark_filtering_set, glyph_at(i)) {
+                return Some(i);
+            }
+        }
+        None
+    }
+}
 
 /// Apply pre-resolved `GPOS` lookups to `glyphs`, skipping lookups whose coverage misses the run.
 ///
 /// Returns `true` if any active pair/contextual GPOS lookup matched a glyph in the run.
 pub(crate) fn apply_gpos_prepared(
     font: &FontRef<'_>,
+    meta: &PreparedFontMeta,
     glyphs: &mut [PositionedGlyph],
     lookups: &[PreparedLookup],
     units_per_em: u16,
     font_px: f32,
 ) -> bool {
-    if lookups.is_empty() || glyphs.is_empty() || units_per_em == 0 {
+    if !meta.has_gpos || lookups.is_empty() || glyphs.is_empty() || units_per_em == 0 {
         return false;
     }
     let scale = font_px / f32::from(units_per_em);
     if !scale.is_finite() {
         return false;
     }
-    let any_match = lookups
-        .iter()
-        .any(|entry| entry.coverage.matches_any_glyph(glyphs));
-    if !any_match {
-        return false;
+    let mut steps = 0usize;
+    let mut hit_pair_or_context = false;
+    let mut first_idx = None;
+    let mut first_hit = 0usize;
+    for (idx, entry) in lookups.iter().enumerate() {
+        if let Some(pos) = glyphs
+            .iter()
+            .position(|g| entry.coverage.matches_gid(g.glyph_id.to_u32() as u16))
+        {
+            first_idx = Some(idx);
+            first_hit = pos;
+            break;
+        }
     }
-    let Ok(gpos) = font.gpos() else {
+    let Some(start_lookup_idx) = first_idx else {
+        return false;
+    };
+    let gpos_opt = meta
+        .gpos_range
+        .and_then(|(s, e)| font.data().as_bytes().get(s..e))
+        .map(skrifa::raw::FontData::new)
+        .and_then(|d| {
+            <skrifa::raw::tables::gpos::Gpos<'_> as skrifa::raw::FontRead<'_>>::read(d).ok()
+        })
+        .or_else(|| font.gpos().ok());
+    let Some(gpos) = gpos_opt else {
         return false;
     };
     let Ok(lookup_list) = gpos.lookup_list() else {
         return false;
     };
-    let gdef = font.gdef().ok();
-    let mut steps = 0usize;
-    let mut hit_pair_or_context = false;
+    let gdef_cache = HoistedGdef::from_font(font, Some(meta));
 
-    for entry in lookups {
+    for (offset, entry) in lookups[start_lookup_idx..].iter().enumerate() {
         if steps >= MAX_LOOKUP_STEPS {
             break;
         }
-        if !entry.coverage.matches_any_glyph(glyphs) {
-            continue;
-        }
+        let start_pos = if offset == 0 {
+            first_hit
+        } else {
+            let Some(pos) = glyphs
+                .iter()
+                .position(|g| entry.coverage.matches_gid(g.glyph_id.to_u32() as u16))
+            else {
+                continue;
+            };
+            pos
+        };
         if entry.is_pair_or_context {
             hit_pair_or_context = true;
         }
@@ -63,10 +255,11 @@ pub(crate) fn apply_gpos_prepared(
             continue;
         };
         apply_lookup(
-            gdef.as_ref(),
+            &gdef_cache,
             &lookup,
             Some(&entry.coverage),
             glyphs,
+            start_pos,
             scale,
             &mut steps,
         );
@@ -93,7 +286,7 @@ pub(crate) fn apply_gpos(
     else {
         return;
     };
-    let gdef = font.gdef().ok();
+    let gdef_cache = HoistedGdef::from_font(font, None);
     let active = collect_active_lookups(&script_list, &feature_list, script);
     let mut steps = 0usize;
 
@@ -104,15 +297,16 @@ pub(crate) fn apply_gpos(
         let Ok(lookup) = lookup_list.lookups().get(usize::from(entry.lookup_index)) else {
             continue;
         };
-        apply_lookup(gdef.as_ref(), &lookup, None, glyphs, scale, &mut steps);
+        apply_lookup(&gdef_cache, &lookup, None, glyphs, 0, scale, &mut steps);
     }
 }
 
 fn apply_lookup(
-    gdef: Option<&Gdef<'_>>,
+    gdef: &HoistedGdef<'_>,
     lookup: &PositionLookup<'_>,
     coverage: Option<&CoverageFilter>,
     glyphs: &mut [PositionedGlyph],
+    start_pos: usize,
     scale: f32,
     steps: &mut usize,
 ) {
@@ -121,12 +315,12 @@ fn apply_lookup(
     let Ok(subtables) = lookup.subtables() else {
         return;
     };
-    let mut i = 0usize;
+    let mut i = start_pos;
     while i < glyphs.len() && *steps < MAX_LOOKUP_STEPS {
         *steps += 1;
         let gid = glyphs[i].glyph_id;
         if coverage.is_some_and(|cov| !cov.matches_gid(gid.to_u32() as u16))
-            || lookup_should_skip(gdef, flag, mark_set, gid)
+            || gdef.should_skip(flag, mark_set, gid)
         {
             i += 1;
             continue;
@@ -137,7 +331,7 @@ fn apply_lookup(
 }
 
 fn apply_subtables_at(
-    gdef: Option<&Gdef<'_>>,
+    gdef: &HoistedGdef<'_>,
     subtables: &PositionSubtables<'_>,
     flag: LookupFlag,
     mark_set: Option<u16>,
@@ -156,9 +350,9 @@ fn apply_subtables_at(
             1
         }
         PositionSubtables::Pair(subs) => {
-            let Some(next_pos) = next_active_glyph(gdef, flag, mark_set, glyphs.len(), pos, |k| {
-                glyphs[k].glyph_id
-            }) else {
+            let Some(next_pos) =
+                gdef.next_active(flag, mark_set, glyphs.len(), pos, |k| glyphs[k].glyph_id)
+            else {
                 return 1;
             };
             for sub in subs.iter().flatten() {
@@ -309,7 +503,7 @@ fn attach_to_anchor(
 }
 
 fn eval_mark_to_base(
-    gdef: Option<&Gdef<'_>>,
+    gdef: &HoistedGdef<'_>,
     sub: &MarkBasePos<'_>,
     glyphs: &mut [PositionedGlyph],
     mark_pos: usize,
@@ -322,7 +516,7 @@ fn eval_mark_to_base(
     let Some(mark_idx) = sub.mark_coverage().ok().and_then(|c| c.get(mark_gid)) else {
         return false;
     };
-    let Some(base_pos) = prev_active_glyph(gdef, LookupFlag::IGNORE_MARKS, None, mark_pos, |k| {
+    let Some(base_pos) = gdef.prev_active(LookupFlag::IGNORE_MARKS, None, mark_pos, |k| {
         glyphs[k].glyph_id
     }) else {
         return false;
@@ -359,7 +553,7 @@ fn eval_mark_to_base(
 }
 
 fn eval_mark_to_lig(
-    gdef: Option<&Gdef<'_>>,
+    gdef: &HoistedGdef<'_>,
     sub: &MarkLigPos<'_>,
     glyphs: &mut [PositionedGlyph],
     mark_pos: usize,
@@ -372,7 +566,7 @@ fn eval_mark_to_lig(
     let Some(mark_idx) = sub.mark_coverage().ok().and_then(|c| c.get(mark_gid)) else {
         return false;
     };
-    let Some(lig_pos) = prev_active_glyph(gdef, LookupFlag::IGNORE_MARKS, None, mark_pos, |k| {
+    let Some(lig_pos) = gdef.prev_active(LookupFlag::IGNORE_MARKS, None, mark_pos, |k| {
         glyphs[k].glyph_id
     }) else {
         return false;
@@ -414,7 +608,7 @@ fn eval_mark_to_lig(
 }
 
 fn eval_mark_to_mark(
-    gdef: Option<&Gdef<'_>>,
+    gdef: &HoistedGdef<'_>,
     flag: LookupFlag,
     mark_set: Option<u16>,
     sub: &MarkMarkPos<'_>,
@@ -429,14 +623,12 @@ fn eval_mark_to_mark(
     let Some(mark1_idx) = sub.mark1_coverage().ok().and_then(|c| c.get(mark1_gid)) else {
         return false;
     };
-    let Some(mark2_pos) =
-        prev_active_glyph(gdef, flag, mark_set, mark1_pos, |k| glyphs[k].glyph_id)
+    let Some(mark2_pos) = gdef.prev_active(flag, mark_set, mark1_pos, |k| glyphs[k].glyph_id)
     else {
         return false;
     };
-    if let Some(gdef) = gdef
-        && let Some(Ok(cd)) = gdef.glyph_class_def()
-        && cd.get(glyphs[mark2_pos].glyph_id.to_u32() as u16) != GlyphClassDef::Mark as u32
+    if gdef.is_mark_class_def_present()
+        && gdef.glyph_class(glyphs[mark2_pos].glyph_id.to_u32() as u16) != GlyphClassDef::Mark as u8
     {
         return false;
     }

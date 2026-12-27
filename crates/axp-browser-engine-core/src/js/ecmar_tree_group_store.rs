@@ -117,6 +117,18 @@ pub(super) fn set_wrapper_tree_group_no_flag(
     true
 }
 
+/// Clear `wrapper`'s direct `tree_group` edge and return its cache key if it had a group edge.
+#[inline]
+pub(super) fn clear_wrapper_tree_group_get_key(
+    vm: &mut Vm,
+    wrapper: Handle,
+) -> Option<WrapperCacheKey> {
+    let target = element_host_data_target(vm, wrapper);
+    let data = vm.host_data_mut::<ElementWrapperData>(target)?;
+    data.tree_group.take()?;
+    Some((data.handle.doc_id, data.handle.slot, data.handle.generation))
+}
+
 /// Set `wrapper`'s direct `tree_group` edge and fire the generational write barrier via `host_data_mut`.
 pub(super) fn set_wrapper_tree_group(
     vm: &mut Vm,
@@ -124,12 +136,14 @@ pub(super) fn set_wrapper_tree_group(
     group: Option<Handle>,
 ) -> Option<Handle> {
     let target = element_host_data_target(vm, wrapper);
-    let prev = {
+    let (prev, key) = {
         let data = vm.host_data_mut::<ElementWrapperData>(target)?;
-        std::mem::replace(&mut data.tree_group, group)
+        let prev = std::mem::replace(&mut data.tree_group, group);
+        let key = (data.handle.doc_id, data.handle.slot, data.handle.generation);
+        (prev, key)
     };
     if prev.is_some() != group.is_some() {
-        crate::js::ecmar_cache::set_wrapper_in_group(vm, wrapper, group.is_some());
+        crate::js::ecmar_cache::set_cache_in_group(vm, key, group.is_some());
     }
     prev
 }

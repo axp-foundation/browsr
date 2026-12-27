@@ -3,10 +3,11 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-use crate::css::{ComputedStyle, Display, Length};
+use crate::css::{ComputedStyle, Display, Length, StyleMap};
 use crate::dom::{NO_NODE, NodeSlot, SlabDom};
 
 use super::taffy_style::{BoxInsets, content_to_style_px};
+use super::tree::LayoutTree;
 
 const MAX_REMEMBERED_SIZES: usize = 4096;
 
@@ -80,6 +81,7 @@ fn cis_connected(dom: &SlabDom, slot_idx: u32, generation: u32) -> bool {
 }
 
 /// Override `out.size` with the last remembered logical content-box size when size-contained.
+#[allow(dead_code)] // Pending re-wire into box_tree after taffy_bridge removal.
 pub(super) fn apply_remembered_cis(
     dom: &SlabDom,
     slot: &NodeSlot,
@@ -119,6 +121,7 @@ pub(super) fn apply_remembered_cis(
 }
 
 /// Record the logical content-box size for `auto` axes, or clear axes that lost `auto`.
+#[allow(dead_code)] // Pending re-wire into box_tree after taffy_bridge removal.
 pub(super) fn record_remembered_cis(
     dom: &SlabDom,
     slot: &NodeSlot,
@@ -191,6 +194,97 @@ pub(super) fn record_remembered_cis(
         }
         map.insert(key, (ai.then_some(ci), ab.then_some(cb)));
     });
+}
+
+fn is_intrinsic_or_auto(len: Length) -> bool {
+    matches!(
+        len,
+        Length::Auto | Length::MinContent | Length::MaxContent | Length::FitContent(_)
+    )
+}
+
+/// Apply `contain-intrinsic-size` / remembered CIS sizes to size-contained elements before layout.
+///
+/// Returns `None` when no element in `styles` requires a CIS override, avoiding any map clone.
+pub(super) fn prepare_cis_styles(dom: &SlabDom, styles: &StyleMap) -> Option<StyleMap> {
+    let mut overrides: Option<StyleMap> = None;
+    let dom_ptr = dom as *const SlabDom as usize;
+    for (slot_idx, style) in styles.iter() {
+        let aw = style.contain_intrinsic_width.is_auto();
+        let ah = style.contain_intrinsic_height.is_auto();
+        let Some(slot) = dom.get(slot_idx) else {
+            continue;
+        };
+        let key = (dom_ptr, slot.slot_index, slot.generation);
+        if !aw && !ah {
+            LAST_REMEMBERED_SIZE.with(|cell| {
+                cell.borrow_mut().remove(&key);
+            });
+            PENDING_REMEMBERED_SIZE.with(|cell| {
+                cell.borrow_mut().remove(&key);
+            });
+        }
+        if !style.is_size_contained() {
+            continue;
+        }
+        let remembered = if aw || ah {
+            LAST_REMEMBERED_SIZE.with(|cell| cell.borrow().get(&key).copied())
+        } else {
+            None
+        };
+        let (inl, blk) = remembered.unwrap_or((None, None));
+        let (rw, rh) = if style.writing_mode.is_vertical() {
+            (blk, inl)
+        } else {
+            (inl, blk)
+        };
+        let override_w = is_intrinsic_or_auto(style.width);
+        let override_h = is_intrinsic_or_auto(style.height);
+        if !override_w && !override_h {
+            continue;
+        }
+        let insets = BoxInsets::of(style);
+        let mut cloned = style.clone();
+        if override_w {
+            let cw = if aw {
+                rw.unwrap_or_else(|| style.contain_intrinsic_width.fallback_px())
+            } else {
+                style.contain_intrinsic_width.fallback_px()
+            };
+            cloned.width = Length::Px(content_to_style_px(cw, insets.x, style));
+        }
+        if override_h {
+            let ch = if ah {
+                rh.unwrap_or_else(|| style.contain_intrinsic_height.fallback_px())
+            } else {
+                style.contain_intrinsic_height.fallback_px()
+            };
+            cloned.height = Length::Px(content_to_style_px(ch, insets.y, style));
+        }
+        overrides
+            .get_or_insert_with(|| styles.clone())
+            .insert(slot_idx, cloned);
+    }
+    overrides
+}
+
+/// Record last-remembered sizes for all `contain-intrinsic-size: auto` elements after layout.
+pub(super) fn record_cis_from_layout(dom: &SlabDom, styles: &StyleMap, layout: &LayoutTree) {
+    for (slot_idx, style) in styles.iter() {
+        if !style.is_size_contained()
+            && !style.contain_intrinsic_width.is_auto()
+            && !style.contain_intrinsic_height.is_auto()
+        {
+            continue;
+        }
+        let Some(slot) = dom.get(slot_idx) else {
+            continue;
+        };
+        let (w, h) = layout
+            .get(slot_idx)
+            .map_or((0.0, 0.0), |b| (b.bounds.width, b.bounds.height));
+        record_remembered_cis(dom, slot, style, w, h);
+    }
 }
 
 #[cfg(test)]

@@ -2,6 +2,7 @@
 
 use cssparser::{ParseError, Parser, Token};
 
+use super::calc_expr::{CalcId, CalcOp, eval_calc, intern_calc};
 use super::types::Length;
 
 /// Nesting limit for parentheses and math functions in one value.
@@ -75,10 +76,23 @@ pub(super) fn parse_length_percentage(value: &str, ctx: &LengthContext) -> Optio
     let mut parser = Parser::new(value);
     let length = match parser.next().ok()? {
         Token::Ident(name) if name.eq_ignore_ascii_case("auto") => Length::Auto,
+        Token::Ident(name) if name.eq_ignore_ascii_case("min-content") => Length::MinContent,
+        Token::Ident(name) if name.eq_ignore_ascii_case("max-content") => Length::MaxContent,
+        Token::Ident(name) if name.eq_ignore_ascii_case("fit-content") => Length::FitContent(None),
         Token::Percentage { unit_value, .. } => Length::Percent(unit_value * 100.0),
         Token::Dimension { value, unit, .. } => viewport_length(*value, unit)
             .or_else(|| unit_to_px(*value, unit, ctx).map(Length::Px))?,
         Token::Number { value, .. } if *value == 0.0 => Length::Px(0.0),
+        Token::Function(name) if name.eq_ignore_ascii_case("fit-content") => {
+            let inner = parser
+                .parse_nested_block(|nested| {
+                    Ok::<_, ParseError<()>>(
+                        parse_sum(nested, ctx, 1).and_then(|v| v.into_calc_id()),
+                    )
+                })
+                .ok()??;
+            Length::FitContent(Some(inner))
+        }
         Token::Function(name) => {
             let name = name.to_string();
             let node = parse_math_function(&mut parser, &name, ctx, 0)?;
@@ -142,6 +156,7 @@ pub(crate) fn canonicalize_calc_length(value: &str) -> Option<String> {
                 None
             }
         }
+        MathValue::Expr(id) => Some(super::calc_expr::format_calc(id)),
     }
 }
 
@@ -200,7 +215,7 @@ pub(super) fn parse_number_allow_nonfinite(value: &str) -> Option<f32> {
             let name = name.to_string();
             match parse_math_function(&mut parser, &name, &LengthContext::default(), 0)? {
                 MathValue::Number(n) => n,
-                MathValue::Linear { .. } => return None,
+                MathValue::Linear { .. } | MathValue::Expr(_) => return None,
             }
         }
         _ => return None,
@@ -230,7 +245,7 @@ pub(super) fn parse_number_with_ctx(value: &str, ctx: &LengthContext) -> Option<
             let name = name.to_string();
             match parse_math_function(&mut parser, &name, ctx, 0)? {
                 MathValue::Number(n) => n,
-                MathValue::Linear { .. } => return None,
+                MathValue::Linear { .. } | MathValue::Expr(_) => return None,
             }
         }
         _ => return None,
@@ -278,7 +293,7 @@ pub(super) fn parse_number_or_percentage(value: &str, ctx: &LengthContext) -> Op
             match parse_math_function(&mut parser, &name, ctx, 0)? {
                 MathValue::Number(n) => (n, false),
                 MathValue::Linear { px: 0.0, pct } => (pct, true),
-                MathValue::Linear { .. } => return None,
+                MathValue::Linear { .. } | MathValue::Expr(_) => return None,
             }
         }
         _ => return None,
@@ -301,7 +316,7 @@ pub(super) fn has_valid_transform_angles(value: &str) -> bool {
         let after = pos + 6;
         let open = match bytes.get(after) {
             Some(b'(') => after,
-            Some(b'x' | b'y' | b'z') if bytes.get(after + 1) == Some(&b'(') => after + 1,
+            Some(b'x'..=b'z') if bytes.get(after + 1) == Some(&b'(') => after + 1,
             _ => {
                 i = after;
                 continue;
@@ -375,9 +390,21 @@ enum MathValue {
     Number(f32),
     /// `<length-percentage>` equal to `px + pct%`.
     Linear { px: f32, pct: f32 },
+    /// Deferred `<length-percentage>` expression tree (`min`, `max`, `clamp`, mixed `%` + `px`).
+    Expr(CalcId),
 }
 
 impl MathValue {
+    fn into_calc_id(self) -> Option<CalcId> {
+        match self {
+            Self::Linear { px, pct } if px.is_finite() && pct.is_finite() => {
+                Some(intern_calc(CalcOp::Linear { px, pct }))
+            }
+            Self::Expr(id) => Some(id),
+            _ => None,
+        }
+    }
+
     fn into_length(self) -> Option<Length> {
         match self {
             Self::Linear { px, pct } if px.is_finite() && pct.is_finite() => Some(if pct == 0.0 {
@@ -387,6 +414,7 @@ impl MathValue {
             } else {
                 Length::Calc { px, pct }
             }),
+            Self::Expr(id) => Some(Length::Math(id)),
             _ => None,
         }
     }
@@ -406,6 +434,7 @@ impl MathValue {
                     pct * factor
                 },
             },
+            Self::Expr(id) => Self::Expr(intern_calc(CalcOp::Scale(id, factor))),
         }
     }
 
@@ -418,7 +447,10 @@ impl MathValue {
                     pct: ac + bc,
                 })
             }
-            _ => None,
+            (a, b) => {
+                let (la, lb) = (a.into_calc_id()?, b.into_calc_id()?);
+                Some(Self::Expr(intern_calc(CalcOp::Add(la, lb))))
+            }
         }
     }
 
@@ -445,6 +477,7 @@ impl MathValue {
                         pct / n
                     },
                 },
+                Self::Expr(_) => return None,
             }),
             (Self::Linear { px: a, pct: 0.0 }, Self::Linear { px: b, pct: 0.0 }) if b != 0.0 => {
                 Some(Self::Number(a / b))
@@ -453,21 +486,39 @@ impl MathValue {
         }
     }
 
+    /// Return `true` when both values are guaranteed comparable without a containing block base.
+    fn comparable_static(self, rhs: Self) -> bool {
+        matches!(
+            (self, rhs),
+            (Self::Number(_), Self::Number(_))
+                | (
+                    Self::Linear { px: _, pct: 0.0 },
+                    Self::Linear { px: _, pct: 0.0 }
+                )
+                | (
+                    Self::Linear { px: 0.0, pct: _ },
+                    Self::Linear { px: 0.0, pct: _ }
+                )
+        )
+    }
+
     /// Magnitude used to order two values of the same type.
-    ///
-    /// A mixed pixel and percentage comparison depends on the containing block. The viewport
-    /// width stands in for it here.
     fn magnitude(self, ctx: &LengthContext) -> f32 {
         match self {
             Self::Number(n) => n,
             Self::Linear { px, pct } => px + pct * ctx.viewport_width / 100.0,
+            Self::Expr(id) => eval_calc(id, ctx.viewport_width),
         }
     }
 
     fn same_type(self, rhs: Self) -> bool {
         matches!(
             (self, rhs),
-            (Self::Number(_), Self::Number(_)) | (Self::Linear { .. }, Self::Linear { .. })
+            (Self::Number(_), Self::Number(_))
+                | (
+                    Self::Linear { .. } | Self::Expr(_),
+                    Self::Linear { .. } | Self::Expr(_)
+                )
         )
     }
 }
@@ -501,7 +552,16 @@ fn parse_math_function(
     if !args.iter().all(|arg| arg.same_type(first)) {
         return None;
     }
-    let pick = |a: MathValue, b: MathValue, want_min: bool| {
+    eval_math_function(name, &args, ctx)
+}
+
+fn pick_math_extremum(
+    a: MathValue,
+    b: MathValue,
+    want_min: bool,
+    ctx: &LengthContext,
+) -> MathValue {
+    if a.comparable_static(b) {
         let ma = a.magnitude(ctx);
         let mb = b.magnitude(ctx);
         if ma.is_nan() {
@@ -511,17 +571,56 @@ fn parse_math_function(
             return b;
         }
         if (ma <= mb) == want_min { a } else { b }
-    };
-    match (name.to_ascii_lowercase().as_str(), args.as_slice()) {
-        ("calc" | "-webkit-calc" | "-moz-calc", [value]) => Some(*value),
-        ("min", values) => values.iter().copied().reduce(|a, b| pick(a, b, true)),
-        ("max", values) => values.iter().copied().reduce(|a, b| pick(a, b, false)),
-        ("clamp", [low, value, high]) => Some(pick(*low, pick(*value, *high, true), false)),
-        ("abs", [value]) => Some(if value.magnitude(ctx) < 0.0 {
-            value.scale(-1.0)
+    } else if let (Some(la), Some(lb)) = (a.into_calc_id(), b.into_calc_id()) {
+        let op = if want_min {
+            CalcOp::Min(la, lb)
         } else {
-            *value
-        }),
+            CalcOp::Max(la, lb)
+        };
+        MathValue::Expr(intern_calc(op))
+    } else {
+        a
+    }
+}
+
+fn eval_math_function(name: &str, args: &[MathValue], ctx: &LengthContext) -> Option<MathValue> {
+    match (name.to_ascii_lowercase().as_str(), args) {
+        ("calc" | "-webkit-calc" | "-moz-calc", [value]) => Some(*value),
+        ("min", values) => values
+            .iter()
+            .copied()
+            .reduce(|a, b| pick_math_extremum(a, b, true, ctx)),
+        ("max", values) => values
+            .iter()
+            .copied()
+            .reduce(|a, b| pick_math_extremum(a, b, false, ctx)),
+        ("clamp", [low, value, high]) => {
+            if low.comparable_static(*value) && value.comparable_static(*high) {
+                let upper = pick_math_extremum(*value, *high, true, ctx);
+                Some(pick_math_extremum(*low, upper, false, ctx))
+            } else {
+                let (l, v, h) = (
+                    low.into_calc_id()?,
+                    value.into_calc_id()?,
+                    high.into_calc_id()?,
+                );
+                Some(MathValue::Expr(intern_calc(CalcOp::Clamp {
+                    low: l,
+                    value: v,
+                    high: h,
+                })))
+            }
+        }
+        ("abs", [value]) => match *value {
+            MathValue::Number(n) => Some(MathValue::Number(n.abs())),
+            MathValue::Linear { px, pct: 0.0 } => Some(MathValue::Linear {
+                px: px.abs(),
+                pct: 0.0,
+            }),
+            other => Some(MathValue::Expr(intern_calc(CalcOp::Abs(
+                other.into_calc_id()?,
+            )))),
+        },
         ("sign", [value]) => {
             let m = value.magnitude(ctx);
             Some(MathValue::Number(if m > 0.0 {
@@ -602,6 +701,7 @@ fn eval_hypot(values: &[MathValue]) -> Option<MathValue> {
                 pct: 0.0,
             })
         }
+        MathValue::Expr(_) => None,
     }
 }
 
@@ -755,6 +855,33 @@ mod tests {
     fn deep_nesting_is_rejected_without_overflow() {
         let value = format!("{}1px{}", "calc(".repeat(500), ")".repeat(500));
         assert_eq!(parse(&value), None);
+    }
+
+    #[test]
+    fn mixed_min_max_clamp_and_intrinsic_keywords_preserve_base_resolution() {
+        let min_len = parse("min(100%, 250px)").unwrap();
+        assert_eq!(min_len.resolve(400.0), 250.0);
+        assert_eq!(min_len.resolve(200.0), 200.0);
+
+        let max_len = parse("max(10%, 50px)").unwrap();
+        assert_eq!(max_len.resolve(400.0), 50.0);
+        assert_eq!(max_len.resolve(800.0), 80.0);
+
+        let clamp_len = parse("clamp(10px, 50%, 120px)").unwrap();
+        assert_eq!(clamp_len.resolve(400.0), 120.0);
+        assert_eq!(clamp_len.resolve(100.0), 50.0);
+        assert_eq!(clamp_len.resolve(10.0), 10.0);
+
+        assert_eq!(parse("min-content"), Some(Length::MinContent));
+        assert_eq!(parse("max-content"), Some(Length::MaxContent));
+        assert_eq!(parse("fit-content"), Some(Length::FitContent(None)));
+        assert!(matches!(
+            parse("fit-content(200px)"),
+            Some(Length::FitContent(Some(_)))
+        ));
+        assert!(Length::MinContent.is_intrinsic_keyword());
+        assert!(Length::FitContent(None).is_intrinsic_keyword());
+        assert!(!Length::Auto.is_intrinsic_keyword());
     }
 
     #[test]

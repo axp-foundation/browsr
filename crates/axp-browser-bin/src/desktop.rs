@@ -771,12 +771,14 @@ mod tests {
             format!("http://{addr}/start"),
         );
         let endpoints = &host.endpoints;
+        #[allow(clippy::infallible_destructuring_match)]
         let sideband_addr = match endpoints
             .sideband_endpoint
             .clone()
             .expect("tcp sideband endpoint")
         {
             axp_browser_shell::SidebandEndpoint::Tcp(addr) => addr,
+            #[cfg(target_os = "linux")]
             other => panic!("expected tcp sideband endpoint, got {other:?}"),
         };
         let control_endpoint = endpoints
@@ -853,6 +855,7 @@ mod tests {
         let endpoints = &host.endpoints;
         let sideband_addr = match endpoints.sideband_endpoint.clone().expect("sideband") {
             axp_browser_shell::SidebandEndpoint::Tcp(addr) => addr,
+            #[cfg(target_os = "linux")]
             other => panic!("expected tcp sideband endpoint, got {other:?}"),
         };
         let control_endpoint = endpoints.control_endpoint.clone().expect("control");
@@ -1905,6 +1908,39 @@ mod tests {
         loop_task: tokio::task::JoinHandle<Result<(), String>>,
     }
 
+    fn spawn_harness_stream_loop(
+        listener: BoundSidebandListener,
+        ctrl_rx: tokio::sync::mpsc::Receiver<ShellControlCommand>,
+        downloads: DesktopDownloads,
+        token: String,
+        state_bg: Arc<BrowserServerState<CountingAdapter>>,
+        renderer_task: tokio::task::JoinHandle<()>,
+        shutdown_rx: tokio::sync::watch::Receiver<bool>,
+    ) -> tokio::task::JoinHandle<Result<(), String>> {
+        tokio::spawn(async move {
+            let mut renderer = RendererWatch::Task(Some(renderer_task));
+            let mut crashes =
+                CrashLog::new(std::env::temp_dir().join("axp-desktop-harness-crashes"));
+            let res = stream_frames_to_viewer(
+                listener,
+                ctrl_rx,
+                downloads,
+                None,
+                "default",
+                &token,
+                &state_bg,
+                &mut renderer,
+                &mut crashes,
+                320,
+                200,
+                shutdown_rx,
+            )
+            .await;
+            renderer.shutdown().await;
+            res
+        })
+    }
+
     async fn spawn_live_desktop_harness(start_url: &str) -> LiveDesktopHarness {
         let (host_tx, renderer_tx) = FramedTransport::pair().expect("pair");
         let mut renderer = CoreRenderer::new();
@@ -1914,12 +1950,16 @@ mod tests {
         let inner = SocketPairAdapter::connect_loopback(host_tx, DESKTOP_BUILD_ID)
             .await
             .expect("connect loopback");
-        let tick_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let capture_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let fail_next_capture = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let fail_next_ticks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let tick_handler_delay_ms = Arc::new(std::sync::atomic::AtomicU64::new(0));
-        let nav_commit_delay_ms = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let (tick_count, capture_count, fail_next_capture) = (
+            Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        );
+        let (fail_next_ticks, tick_handler_delay_ms, nav_commit_delay_ms) = (
+            Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            Arc::new(std::sync::atomic::AtomicU64::new(0)),
+        );
         let adapter = Arc::new(CountingAdapter {
             inner,
             tick_count: Arc::clone(&tick_count),
@@ -1954,8 +1994,10 @@ mod tests {
             bind_desktop_endpoints(DesktopTransportConfig::loopback_tcp())
                 .await
                 .expect("bind");
+        #[allow(clippy::infallible_destructuring_match)]
         let sideband_addr = match endpoints.sideband_endpoint.clone().expect("tcp endpoint") {
             axp_browser_shell::SidebandEndpoint::Tcp(a) => a,
+            #[cfg(target_os = "linux")]
             other => panic!("expected tcp, got {other:?}"),
         };
         let (ctrl_tx, ctrl_rx) = tokio::sync::mpsc::channel(32);
@@ -1963,30 +2005,15 @@ mod tests {
         let downloads =
             desktop_downloads::create_host_backed_downloads(state.download_manager(), true)
                 .expect("downloads");
-        let token = endpoints.surface_token.clone();
-        let state_bg = Arc::clone(&state);
-        let loop_task = tokio::spawn(async move {
-            let mut renderer = RendererWatch::Task(Some(renderer_task));
-            let mut crashes =
-                CrashLog::new(std::env::temp_dir().join("axp-desktop-harness-crashes"));
-            let res = stream_frames_to_viewer(
-                listener,
-                ctrl_rx,
-                downloads,
-                None,
-                "default",
-                &token,
-                &state_bg,
-                &mut renderer,
-                &mut crashes,
-                320,
-                200,
-                shutdown_rx,
-            )
-            .await;
-            renderer.shutdown().await;
-            res
-        });
+        let loop_task = spawn_harness_stream_loop(
+            listener,
+            ctrl_rx,
+            downloads,
+            endpoints.surface_token.clone(),
+            Arc::clone(&state),
+            renderer_task,
+            shutdown_rx,
+        );
 
         let client = AckingViewerClient(
             TcpSidebandClient::connect_authenticated(sideband_addr, &endpoints.surface_token)

@@ -27,6 +27,19 @@ pub(crate) struct TextLayoutProps<'a> {
     pub(crate) features: &'a [([u8; 4], u32)],
 }
 
+use std::cell::RefCell;
+
+use crate::opentype_cache::{FxHashMap, font_ref_cache_key};
+
+const MAX_LINE_HEIGHT_CACHE_ENTRIES: usize = 4_096;
+
+type LineHeightCacheKey = (usize, u64, u32, u32, u32, u32, Option<u32>);
+
+thread_local! {
+    static LINE_HEIGHT_CACHE: RefCell<FxHashMap<LineHeightCacheKey, f32>> =
+        RefCell::new(FxHashMap::default());
+}
+
 /// Return Chrome-rounded `line-height: normal` in CSS pixels for `font_px`.
 #[must_use]
 pub(crate) fn line_height_normal_rounded_px(
@@ -41,10 +54,31 @@ pub(crate) fn line_height_normal_rounded_px(
     let Some(f) = font else {
         return fallback;
     };
+    let (font_len_tag, font_hash) = font_ref_cache_key(f);
+    let key: LineHeightCacheKey = (
+        font_len_tag,
+        font_hash,
+        font_px.to_bits(),
+        axes.weight.to_bits(),
+        axes.width.to_bits(),
+        axes.italic.to_bits(),
+        axes.optical_size.map(f32::to_bits),
+    );
+    if let Some(cached) = LINE_HEIGHT_CACHE.with(|cache| cache.borrow().get(&key).copied()) {
+        return cached;
+    }
     let loc = axes.skrifa_location(f);
     let m = f.metrics(Size::new(font_px), LocationRef::from(&loc));
     let rounded = chrome_normal_line_height(m.ascent, m.descent, m.leading);
-    if rounded > 0.0 { rounded } else { fallback }
+    let result = if rounded > 0.0 { rounded } else { fallback };
+    LINE_HEIGHT_CACHE.with(|cache| {
+        let mut map = cache.borrow_mut();
+        if map.len() >= MAX_LINE_HEIGHT_CACHE_ENTRIES {
+            map.clear();
+        }
+        map.insert(key, result);
+    });
+    result
 }
 
 /// Resolve an explicit or `normal` CSS [`LineHeight`] to CSS pixels.
@@ -58,8 +92,10 @@ pub(crate) fn resolve_line_height_px(
     if !font_px.is_finite() || font_px <= 0.0 {
         return 0.0;
     }
-    let normal = line_height_normal_rounded_px(font, font_px, axes);
-    line_height.resolve_px(font_px, normal)
+    match line_height {
+        LineHeight::Normal => line_height_normal_rounded_px(font, font_px, axes),
+        other => other.resolve_px(font_px, 0.0),
+    }
 }
 
 /// Return extra horizontal advance contributed by `letter_spacing` and `word_spacing`.
@@ -153,6 +189,7 @@ pub(crate) fn wrap_normalized_lines_with_props(
     if !has_props {
         return wrap_text_lines_with_widths(
             font,
+            None,
             &transformed,
             font_px,
             max_width,
@@ -250,6 +287,7 @@ pub(crate) fn measure_text_block_with_props(
 /// Measure `(inline_size, block_size)` for a vertical writing-mode text block,
 /// absorbing 16.16 fixed-point scale overshoot before ceiling-rounding the inline axis.
 #[must_use]
+#[allow(dead_code)]
 pub(crate) fn measure_vertical_text_block_with_props(
     font: Option<&FontRef<'_>>,
     text: &str,
@@ -281,6 +319,53 @@ pub(crate) fn measure_vertical_text_block_with_props(
         acc.max(measure_line_width_with_props(font, l, font_px, axes, props) + extra)
     });
     (ceil_inline_px(raw_w), (lines.len() as f32) * lh)
+}
+
+/// Borrow `text` directly when whitespace and control characters are already normalized.
+#[must_use]
+pub(crate) fn normalize_whitespace_cow(
+    text: &str,
+    white_space: WhiteSpace,
+    trim_edges: bool,
+) -> std::borrow::Cow<'_, str> {
+    if is_clean_normalized_ascii(text, white_space, trim_edges) {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    std::borrow::Cow::Owned(super::core::normalize_whitespace_owned(
+        text,
+        white_space,
+        trim_edges,
+    ))
+}
+
+#[inline]
+fn is_clean_normalized_ascii(text: &str, white_space: WhiteSpace, trim_edges: bool) -> bool {
+    let bytes = text.as_bytes();
+    if bytes.is_empty() {
+        return true;
+    }
+    let collapse = matches!(
+        white_space,
+        WhiteSpace::Normal | WhiteSpace::NoWrap | WhiteSpace::PreLine
+    );
+    if trim_edges && collapse && (bytes[0] == b' ' || bytes[bytes.len() - 1] == b' ') {
+        return false;
+    }
+    let mut prev_space = false;
+    for &b in bytes {
+        if !(0x20..0x7F).contains(&b) {
+            return false;
+        }
+        if b == b' ' {
+            if collapse && prev_space {
+                return false;
+            }
+            prev_space = true;
+        } else {
+            prev_space = false;
+        }
+    }
+    true
 }
 
 #[cfg(test)]

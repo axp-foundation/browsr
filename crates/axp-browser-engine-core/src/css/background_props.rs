@@ -726,6 +726,16 @@ fn hash_length<H: Hasher>(len: Length, h: &mut H) {
             px.to_bits().hash(h);
             pct.to_bits().hash(h);
         }
+        Length::Math(id) => {
+            8u8.hash(h);
+            id.hash(h);
+        }
+        Length::MinContent => 9u8.hash(h),
+        Length::MaxContent => 10u8.hash(h),
+        Length::FitContent(bound) => {
+            11u8.hash(h);
+            bound.hash(h);
+        }
     }
 }
 

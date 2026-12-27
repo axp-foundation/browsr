@@ -14,6 +14,7 @@ fuzz/target/
 # Machine-local cargo config (copy from .cargo/config.toml.example)
 .cargo/*
 !.cargo/config.toml.example
+!.cargo/audit.toml
 
 # Editor, OS, and scratch files
 .DS_Store

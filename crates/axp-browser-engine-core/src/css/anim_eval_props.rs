@@ -11,7 +11,7 @@ use super::border_props::BORDER_WIDTH_MEDIUM;
 use super::keyframes_interp::{filter_identity, format_transform_ops, format_transform_origin_css};
 use super::style_map::FxHashMap;
 use super::text_props::LineHeight;
-use super::types::{Color, ComputedStyle, Display, InheritedFlags, Length, Position, Visibility};
+use super::types::{Color, ComputedStyle, InheritedFlags, Length, Position, Visibility};
 use super::units::parse_px_length;
 
 pub(super) const DEFAULT_COLOR: Color = Color {
@@ -362,6 +362,13 @@ pub(super) fn fmt_len(len: Length) -> String {
         Length::Calc { px, pct } => {
             let sign = if px >= 0.0 { "+" } else { "-" };
             format!("calc({}% {sign} {}px)", fmt_num(pct), fmt_num(px.abs()))
+        }
+        Length::Math(id) => super::calc_expr::format_calc(id),
+        Length::MinContent => "min-content".to_owned(),
+        Length::MaxContent => "max-content".to_owned(),
+        Length::FitContent(None) => "fit-content".to_owned(),
+        Length::FitContent(Some(id)) => {
+            format!("fit-content({})", super::calc_expr::format_calc(id))
         }
         Length::Auto => "auto".to_owned(),
     }
@@ -754,41 +761,28 @@ pub(super) fn sync_transition_computed_prop(
             }
         }
         "object-view-box"
-            if norm == "none"
-                || norm.starts_with("inset(")
-                || norm.starts_with("rect(")
-                || norm.starts_with("xywh(") =>
+            if matches!(
+                norm.split('(').next(),
+                Some("none" | "inset" | "rect" | "xywh")
+            ) =>
         {
             set("object-view-box", norm.to_owned());
         }
         "perspective-origin" => super::anim_eval::sync_perspective_origin_prop(style, norm),
         "clip-path" => super::anim_eval::sync_clip_path_prop(style, norm),
         "dominant-baseline" | "color-interpolation-filters" => {
-            if matches!(norm, "initial" | "unset") {
-                if let Some(init) = initial_kw_value(property) {
-                    set(property, init.to_owned());
-                }
-            } else if super::validate_property_value(property, norm) {
-                set(property, norm.to_owned());
+            if let Some(v) = if matches!(norm, "initial" | "unset") {
+                initial_kw_value(property)
+            } else {
+                super::validate_property_value(property, norm).then_some(norm)
+            } {
+                set(property, v.to_owned());
             }
         }
         _ => {}
     }
 }
 
-pub(super) use super::anim_eval_css::{try_interp_padding_shorthand, try_interp_pair_padding};
-
-fn fmt_display(d: Display) -> &'static str {
-    match d {
-        Display::None => "none",
-        Display::Block => "block",
-        Display::Inline => "inline",
-        Display::Flex => "flex",
-        Display::Grid => "grid",
-        Display::Table => "table",
-        Display::TableRow => "table-row",
-        Display::TableCell => "table-cell",
-        Display::Contents => "contents",
-        Display::FlowRoot => "flow-root",
-    }
-}
+pub(super) use super::anim_eval_css::{
+    fmt_display, try_interp_padding_shorthand, try_interp_pair_padding,
+};

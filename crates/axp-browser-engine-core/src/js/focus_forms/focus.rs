@@ -353,3 +353,30 @@ pub(crate) fn dispatch_invoker_command(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::dom::parse_html_chunked;
+    use crate::js::backend::JsLimits;
+
+    #[test]
+    fn document_active_element_is_configurable_and_redefinable() {
+        let mut dom = parse_html_chunked(
+            r#"<!doctype html><html><body><script>
+                var protoDesc = Object.getOwnPropertyDescriptor(Document.prototype, "activeElement");
+                var ownDesc = Object.getOwnPropertyDescriptor(document, "activeElement");
+                Object.defineProperty(document, "activeElement", {
+                    get() { return protoDesc.get.call(this); }
+                });
+                console.log([
+                    !!(protoDesc && protoDesc.configurable),
+                    !ownDesc || !!ownDesc.configurable,
+                    document.activeElement === document.body
+                ].join("|"));
+            </script></body></html>"#,
+        );
+        let out = crate::js::execute_document_scripts(&mut dom, JsLimits::default())
+            .expect("activeElement redefine");
+        assert_eq!(out.console_logs, vec!["true|true|true"]);
+    }
+}

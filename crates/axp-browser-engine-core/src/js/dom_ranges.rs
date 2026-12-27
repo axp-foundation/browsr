@@ -5,20 +5,14 @@ use std::{any::Any, cell::RefCell, rc::Rc};
 use ecmar::{EcmaResult, Handle, HostData, JsValue, Vm};
 
 use crate::dom::{NO_NODE, NodeKind, SlabDom};
-use crate::js::dom_bridge::sync_inserted_wrapper_lifetimes;
 use crate::js::dom_bridge::{cache_element_wrapper, evict_element_wrappers};
-use crate::js::dom_constructors::{
-    notify_custom_elements_connected, upgrade_custom_elements_in_subtree,
-};
+use crate::js::dom_constructors::upgrade_custom_elements_in_subtree;
 use crate::js::dom_extras::validate_document_child_insert;
-use crate::js::dom_insert_helpers::{
-    build_merge_ctx, clone_node_across_docs, compute_insert_tree_meta, finish_dom_append,
-    inspect_insert_handles, notify_removed_ranges,
-};
+use crate::js::dom_insert_helpers::clone_node_across_docs;
 use crate::js::ecmar_rt::{
     StatelessMethodFn, alloc_array, alloc_object_with_proto, arg, arg_f64,
     define_stateless_accessor, define_stateless_method, get_this_data, install_host_data_object,
-    js_null, range_error, throw_dom_exception, type_error,
+    js_null, range_error, type_error,
 };
 use crate::js::element::{
     ElementHandle, collect_subtree_handles, is_ancestor_or_too_deep, make_element_object,
@@ -26,16 +20,14 @@ use crate::js::element::{
 };
 pub(crate) use crate::js::focus_forms::document_create_tree_walker;
 use crate::js::focus_forms::{
-    install_range_constants, notify_ranges_insert, range_clone_contents, range_clone_range,
-    range_collapse, range_compare_boundary_points, range_compare_point, range_delete_contents,
-    range_detach, range_extract_contents, range_insert_node, range_intersects_node,
-    range_is_point_in_range, range_select_node_contents_spec, range_select_node_spec,
-    range_set_end_after, range_set_end_before, range_set_end_spec, range_set_start_after,
-    range_set_start_before, range_set_start_spec, range_surround_contents, range_to_string,
-    register_live_range,
+    install_range_constants, range_clone_contents, range_clone_range, range_collapse,
+    range_compare_boundary_points, range_compare_point, range_delete_contents, range_detach,
+    range_extract_contents, range_insert_node, range_intersects_node, range_is_point_in_range,
+    range_select_node_contents_spec, range_select_node_spec, range_set_end_after,
+    range_set_end_before, range_set_end_spec, range_set_start_after, range_set_start_before,
+    range_set_start_spec, range_surround_contents, range_to_string, register_live_range,
 };
 use crate::js::iframe::{read_doc_id, with_doc_dom};
-use crate::js::observer::record_child_list_mutation;
 
 const MAX_ANCESTOR_HOPS: usize = 512;
 
@@ -121,45 +113,6 @@ fn validate_child_insert(
     Err((h, err))
 }
 
-enum InsertHandles {
-    Single(ElementHandle),
-    Many(Vec<ElementHandle>),
-}
-
-impl InsertHandles {
-    fn as_slice(&self) -> &[ElementHandle] {
-        match self {
-            Self::Single(h) => std::slice::from_ref(h),
-            Self::Many(v) => v.as_slice(),
-        }
-    }
-}
-
-fn collect_insert_handles(
-    dom: &SlabDom,
-    parent_slot: u32,
-    child: ElementHandle,
-) -> Result<InsertHandles, (&'static str, &'static str)> {
-    if !is_fragment_node(dom, child.slot) {
-        validate_child_insert(dom, parent_slot, child.slot)?;
-        return Ok(InsertHandles::Single(child));
-    }
-    let slots = dom
-        .get(child.slot)
-        .map_or_else(Vec::new, |n| n.children.clone());
-    let mut handles = Vec::with_capacity(slots.len());
-    for slot in slots {
-        validate_child_insert(dom, parent_slot, slot)?;
-        let generation = dom.get(slot).map_or(0, |n| n.generation);
-        handles.push(ElementHandle {
-            slot,
-            generation,
-            doc_id: child.doc_id,
-        });
-    }
-    Ok(InsertHandles::Many(handles))
-}
-
 /// Append `child_slot` to `parent_slot`, expanding `DocumentFragment` children per DOM spec.
 pub(crate) fn append_node_or_fragment(
     dom: &mut SlabDom,
@@ -194,159 +147,16 @@ pub(crate) fn element_append_child_impl(
 ) -> EcmaResult<JsValue> {
     let parent = require_live_handle(vm, this)?;
     let child_val = arg(args, 0);
-    let child = crate::js::focus_forms::resolve_node_handle(vm, child_val)
-        .ok_or_else(|| type_error("appendChild requires a DOM node"))?;
-    let child = adopt_node_into_doc(vm, child_val, child, parent.doc_id)?;
-    let outcome = with_doc_dom(vm, parent.doc_id, |state| {
-        if state
-            .dom
-            .get_checked(child.slot, child.generation)
-            .is_none()
-        {
-            return Err((
-                "NotFoundError",
-                "appendChild target child is stale or removed",
-            ));
-        }
-        let handles = collect_insert_handles(&state.dom, parent.slot, child)?;
-        let slice = handles.as_slice();
-        let (base_idx, parent_has_shadow) = state
-            .dom
-            .get(parent.slot)
-            .map_or((0, false), |n| (n.children.len(), n.shadow_root.is_some()));
-        let (is_single_leaf, any_script, removed_list) = inspect_insert_handles(&state.dom, slice);
-        for h in slice {
-            state.dom.append_child(parent.slot, h.slot);
-        }
-        state.dom_mutated |= !slice.is_empty();
-        let (parent_connected, parent_detached_root, parent_only_has_moved) =
-            compute_insert_tree_meta(vm, &state.dom, &parent, slice.len());
-        Ok((
-            handles,
-            removed_list,
-            base_idx,
-            any_script,
-            parent_has_shadow,
-            parent_connected,
-            is_single_leaf,
-            parent_detached_root,
-            parent_only_has_moved,
-        ))
-    })?;
-    let (
-        moved,
-        removed_list,
-        base_idx,
-        any_script,
-        parent_has_shadow,
-        parent_connected,
-        is_single_leaf,
-        parent_detached_root,
-        parent_only_has_moved,
-    ) = outcome.map_err(|(name, msg)| throw_dom_exception(vm, name, msg))?;
-    let merge_ctx = build_merge_ctx(
-        &parent,
-        this,
-        child_val,
-        matches!(&moved, InsertHandles::Single(_)),
-        parent_detached_root,
-        parent_only_has_moved,
-    );
-    finish_dom_append(
+    crate::js::dom_insert::dom_insert_nodes(
         vm,
+        this,
         parent,
-        moved.as_slice(),
-        removed_list,
-        base_idx,
-        any_script,
-        parent_has_shadow,
-        parent_connected,
-        is_single_leaf,
-        merge_ctx,
+        crate::js::dom_insert::InsertMode::Append,
+        &[child_val],
+        false,
+        "appendChild",
     )?;
     Ok(child_val)
-}
-
-struct InsertBeforeOutcome {
-    mutated: bool,
-    handles: InsertHandles,
-    removed_list: Vec<(u32, u32, usize)>,
-    insert_idx: usize,
-    connected: bool,
-    single_leaf: bool,
-    root: Option<(u32, u32)>,
-    only_moved: bool,
-}
-
-fn insert_before_in_dom(
-    vm: &Vm,
-    state: &mut crate::js::dom_bridge::DomBridgeState,
-    parent: &ElementHandle,
-    new_child: ElementHandle,
-    ref_child: Option<&ElementHandle>,
-) -> Result<InsertBeforeOutcome, (&'static str, &'static str)> {
-    if let Some(before) = ref_child {
-        let is_child = before.doc_id == parent.doc_id
-            && state
-                .dom
-                .get_checked(parent.slot, parent.generation)
-                .is_some()
-            && state
-                .dom
-                .get(before.slot)
-                .is_some_and(|n| n.parent == parent.slot);
-        if !is_child {
-            return Err(("NotFoundError", "refChild is not a child of this node"));
-        }
-    }
-    if state
-        .dom
-        .get_checked(new_child.slot, new_child.generation)
-        .is_none()
-    {
-        return Err((
-            "NotFoundError",
-            "insertBefore target child is stale or removed",
-        ));
-    }
-    let handles = collect_insert_handles(&state.dom, parent.slot, new_child)?;
-    let slice = handles.as_slice();
-    let (is_single_leaf, _any_script, removed_list) = inspect_insert_handles(&state.dom, slice);
-    let insert_idx = if let Some(before) = ref_child {
-        state
-            .dom
-            .get(parent.slot)
-            .and_then(|p| p.children.iter().position(|&c| c == before.slot))
-            .unwrap_or(0)
-    } else {
-        state.dom.get(parent.slot).map_or(0, |p| p.children.len())
-    };
-    let mutated = if let Some(before) = ref_child {
-        for h in slice {
-            state.dom.insert_before(parent.slot, h.slot, before.slot);
-        }
-        !slice.is_empty() && !(slice.len() == 1 && slice[0].slot == before.slot)
-    } else {
-        for h in slice {
-            state.dom.append_child(parent.slot, h.slot);
-        }
-        !slice.is_empty()
-    };
-    if mutated {
-        state.dom_mutated = true;
-    }
-    let (connected, root, only_moved) =
-        compute_insert_tree_meta(vm, &state.dom, parent, slice.len());
-    Ok(InsertBeforeOutcome {
-        mutated,
-        handles,
-        removed_list,
-        insert_idx,
-        connected,
-        single_leaf: is_single_leaf,
-        root,
-        only_moved,
-    })
 }
 
 /// Fragment-aware `Node.prototype.insertBefore(newChild, refChild)` scoped to `parent.doc_id`.
@@ -357,76 +167,25 @@ pub(crate) fn element_insert_before_impl(
 ) -> EcmaResult<JsValue> {
     let parent = require_live_handle(vm, this)?;
     let new_child_val = arg(args, 0);
-    let new_child = crate::js::focus_forms::resolve_node_handle(vm, new_child_val)
-        .ok_or_else(|| type_error("insertBefore requires a DOM node"))?;
     let ref_val = arg(args, 1);
-    let ref_child = if ref_val.is_nullish() {
-        None
+    let mode = if ref_val.is_nullish() {
+        crate::js::dom_insert::InsertMode::Append
     } else {
-        Some(
-            crate::js::focus_forms::resolve_node_handle(vm, ref_val)
-                .ok_or_else(|| type_error("insertBefore refChild requires a DOM node"))?,
-        )
+        let ref_child = crate::js::focus_forms::resolve_node_handle(vm, ref_val)
+            .ok_or_else(|| type_error("insertBefore refChild requires a DOM node"))?;
+        crate::js::dom_insert::InsertMode::Before(ref_child)
     };
-    let new_child = adopt_node_into_doc(vm, new_child_val, new_child, parent.doc_id)?;
-    let outcome = with_doc_dom(vm, parent.doc_id, |state| {
-        insert_before_in_dom(vm, state, &parent, new_child, ref_child.as_ref())
-    })?
-    .map_err(|(name, msg)| throw_dom_exception(vm, name, msg))?;
-    if outcome.mutated {
-        let single_node = matches!(&outcome.handles, InsertHandles::Single(_));
-        let merge_ctx = build_merge_ctx(
-            &parent,
-            this,
-            new_child_val,
-            single_node,
-            outcome.root,
-            outcome.only_moved,
-        );
-        let moved = outcome.handles.as_slice();
-        sync_inserted_wrapper_lifetimes(
-            vm,
-            &parent,
-            moved,
-            outcome.connected,
-            outcome.single_leaf,
-            merge_ctx,
-        );
-        notify_insert_before(
-            vm,
-            parent,
-            moved,
-            outcome.removed_list,
-            outcome.insert_idx,
-            outcome.connected,
-        )?;
-    }
+    crate::js::dom_insert::dom_insert_nodes(
+        vm,
+        this,
+        parent,
+        mode,
+        &[new_child_val],
+        false,
+        "insertBefore",
+    )?;
     Ok(new_child_val)
 }
-
-fn notify_insert_before(
-    vm: &mut Vm,
-    parent: ElementHandle,
-    moved: &[ElementHandle],
-    removed_list: Vec<(u32, u32, usize)>,
-    insert_idx: usize,
-    connected: bool,
-) -> EcmaResult<()> {
-    notify_removed_ranges(vm, &parent, removed_list);
-    notify_ranges_insert(vm, parent.doc_id, parent.slot, insert_idx, moved.len());
-    notify_custom_elements_connected(vm, parent.clone(), moved)?;
-    if connected {
-        let moved_slots: Vec<u32> = moved.iter().map(|h| h.slot).collect();
-        crate::js::dom_bridge_install::sync_window_named_for_slots(vm, parent.doc_id, &moved_slots);
-        crate::js::iframe_src::maybe_load_connected_blob_iframes(vm, parent.doc_id, moved);
-        crate::js::dom_insert_helpers::maybe_fire_connected_style_load(vm, parent.doc_id, moved);
-    }
-    if crate::js::observer::has_active_child_list_observer(vm) {
-        record_child_list_mutation(vm, parent, moved.to_vec(), Vec::new());
-    }
-    Ok(())
-}
-
 /// Native `document.createDocumentFragment()` returning an element-backed fragment handle.
 pub(crate) fn document_create_document_fragment(
     vm: &mut Vm,

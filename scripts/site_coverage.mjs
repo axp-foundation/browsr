@@ -46,6 +46,11 @@ Options:
   --refresh-chrome           Ignore cached Chrome results and re-run Chrome for selected sites.
   --verify-chrome-cache      Capture each site twice in Chrome, reject differing captures, and update the cache.
   --check-chrome-stability   Alias for --verify-chrome-cache.
+  --record-chrome-boxes      Record Chrome visible boxes once into chrome-boxes-<snapshot>-<chromeVersion>.json.
+  --first-diff <site>        Print the first elements in document order that differ while their parent matches.
+  --results <path>           Result JSON file to inspect with --first-diff (default: latest in ${RESULTS_ROOT}).
+  --limit <n>                Maximum diffs printed by --first-diff (default: 25).
+  --sheet <out.png>          Build side-by-side Chrome vs axp-browser comparison sheet image(s) using ffmpeg.
   --help, -h                 Show this help message.
 `);
 }
@@ -88,6 +93,11 @@ function parseArgs(argv) {
     timeoutSecs: 20,
     refreshChrome: false,
     verifyChromeCache: false,
+    recordChromeBoxes: false,
+    firstDiff: null,
+    resultsPath: null,
+    limit: 25,
+    sheetOut: null,
   };
 
   for (let i = 0; i < argv.length; i += 1) {
@@ -131,6 +141,27 @@ function parseArgs(argv) {
       opts.refreshChrome = true;
     } else if (arg === "--verify-chrome-cache" || arg === "--check-chrome-stability") {
       opts.verifyChromeCache = true;
+    } else if (arg === "--record-chrome-boxes") {
+      opts.recordChromeBoxes = true;
+    } else if (arg === "--first-diff") {
+      const val = argv[++i];
+      if (!val) throw new Error("Missing value for --first-diff");
+      opts.firstDiff = val.trim();
+    } else if (arg === "--results") {
+      const val = argv[++i];
+      if (!val) throw new Error("Missing value for --results");
+      opts.resultsPath = val;
+    } else if (arg === "--limit") {
+      const val = argv[++i];
+      const n = Number(val);
+      if (!Number.isInteger(n) || n <= 0) {
+        throw new Error(`Invalid --limit value: ${val}`);
+      }
+      opts.limit = n;
+    } else if (arg === "--sheet") {
+      const val = argv[++i];
+      if (!val) throw new Error("Missing value for --sheet");
+      opts.sheetOut = val;
     } else {
       throw new Error(`Unknown option: ${arg}`);
     }
@@ -463,7 +494,8 @@ async function runChromeSite(
   screenshotPath,
   timeoutSecs,
   chromeExecutable,
-  settleMs = CHROME_SETTLE_WAIT_SCHEDULE_MS[0]
+  settleMs = CHROME_SETTLE_WAIT_SCHEDULE_MS[0],
+  captureBoxes = false
 ) {
   const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "axp-site-cov-chrome-"));
   const homeDir = path.join(tempRoot, "home");
@@ -485,6 +517,7 @@ async function runChromeSite(
   let sampler = null;
   let status = "ok";
   let visibleText = "";
+  let visibleBoxes = null;
   let loadTimeMs = 0;
 
   const startMs = Date.now();
@@ -588,6 +621,9 @@ async function runChromeSite(
     samplePss();
 
     visibleText = await page.evaluate(() => (document.body ? document.body.innerText : ""));
+    if (captureBoxes) {
+      visibleBoxes = await page.evaluate(extractVisibleBoxesInPage);
+    }
     loadTimeMs = Date.now() - startMs;
 
     await page.screenshot({
@@ -617,6 +653,7 @@ async function runChromeSite(
     peak_pss_mib: kbToMib(peakPssKb),
     peak_rss_kb: peakPssKb ?? 0,
     visible_text: visibleText,
+    ...(captureBoxes ? { visible_boxes: Array.isArray(visibleBoxes) ? visibleBoxes : [] } : {}),
     first_script_error: firstScriptError,
     unrecorded_requests: unrecordedRequests,
     screenshot: screenshotPath,
@@ -696,6 +733,7 @@ async function runAxpBrowserSite(binaryPath, row, harPath, screenshotPath, timeo
     harPath,
     "--screenshot-out",
     screenshotPath,
+    "--dump-boxes",
     "--user-agent",
     USER_AGENT,
     "--clock-start-ms",
@@ -750,6 +788,7 @@ async function runAxpBrowserSite(binaryPath, row, harPath, screenshotPath, timeo
     peak_pss_mib: kbToMib(peakPssKb),
     peak_rss_kb: peakPssKb ?? 0,
     visible_text: typeof parsed?.visible_text === "string" ? parsed.visible_text : "",
+    visible_boxes: Array.isArray(parsed?.visible_boxes) ? parsed.visible_boxes : [],
     first_script_error: parsed?.first_script_error ?? null,
     last_script_error: parsed?.last_script_error ?? null,
     unrecorded_requests: Array.isArray(parsed?.unrecorded_requests)
@@ -787,6 +826,201 @@ function computeWordOverlap(chromeText, browsrText) {
   return intersection / chromeWords.size;
 }
 
+const BOX_TOLERANCE_PX = 4;
+const BOX_PASS_THRESHOLD = 0.9;
+
+function extractVisibleBoxesInPage() {
+  const VIEWPORT_WIDTH = 1280;
+  const TWO_SCREEN_HEIGHT = 1440;
+  const MAX_TEXT_CHARS = 60;
+  const SKIP_TAGS = new Set([
+    "script",
+    "style",
+    "noscript",
+    "template",
+    "head",
+    "meta",
+    "link",
+    "title",
+  ]);
+
+  function round1(value) {
+    const r = Math.round(value * 10) / 10;
+    return r === 0 ? 0 : r;
+  }
+
+  function normalizedTextSnippet(root) {
+    const stack = [root];
+    let out = "";
+    let pendingSpace = false;
+    let count = 0;
+    let visited = 0;
+    while (stack.length > 0 && visited < 200000 && count < MAX_TEXT_CHARS) {
+      visited += 1;
+      const node = stack.pop();
+      if (!node) continue;
+      if (node.nodeType === 3) {
+        const text = node.nodeValue || "";
+        for (const ch of text) {
+          if (/\s/.test(ch)) {
+            if (count > 0) pendingSpace = true;
+            continue;
+          }
+          if (pendingSpace) {
+            out += " ";
+            count += 1;
+            pendingSpace = false;
+            if (count >= MAX_TEXT_CHARS) break;
+          }
+          out += ch;
+          count += 1;
+          if (count >= MAX_TEXT_CHARS) break;
+        }
+      } else if (node.nodeType === 1) {
+        const tag = (node.localName || node.tagName || "").toLowerCase();
+        if (SKIP_TAGS.has(tag)) continue;
+        const kids = node.childNodes;
+        for (let i = kids.length - 1; i >= 0; i -= 1) {
+          stack.push(kids[i]);
+        }
+      }
+    }
+    return out;
+  }
+
+  const body = document.body;
+  if (!body) return [];
+
+  const results = [];
+  const stack = [{ el: body, path: "body" }];
+  let visited = 0;
+  while (stack.length > 0 && visited < 200000) {
+    visited += 1;
+    const { el, path: elPath } = stack.pop();
+    const cs = getComputedStyle(el);
+    if (cs.display === "none") continue;
+    const opacity = Number.parseFloat(cs.opacity);
+    if (Number.isFinite(opacity) && opacity <= 0) continue;
+
+    if (cs.visibility !== "hidden") {
+      const rect = el.getBoundingClientRect();
+      const x = rect.x;
+      const y = rect.y;
+      const w = rect.width;
+      const h = rect.height;
+      if (
+        w > 0 &&
+        h > 0 &&
+        x < VIEWPORT_WIDTH &&
+        x + w > 0 &&
+        y < TWO_SCREEN_HEIGHT &&
+        y + h > 0
+      ) {
+        results.push({
+          path: elPath,
+          text: normalizedTextSnippet(el),
+          x: round1(x),
+          y: round1(y),
+          w: round1(w),
+          h: round1(h),
+        });
+      }
+    }
+
+    const counts = new Map();
+    const kids = [];
+    for (const child of el.children) {
+      const tag = (child.localName || child.tagName || "").toLowerCase();
+      const nth = counts.get(tag) ?? 0;
+      counts.set(tag, nth + 1);
+      if (SKIP_TAGS.has(tag)) continue;
+      kids.push({ el: child, path: `${elPath}>${tag}:nth(${nth})` });
+    }
+    for (let i = kids.length - 1; i >= 0; i -= 1) {
+      stack.push(kids[i]);
+    }
+  }
+  return results;
+}
+
+function computeBoxMatch(chromeBoxes, browsrBoxes) {
+  if (!Array.isArray(chromeBoxes)) {
+    return null;
+  }
+  if (chromeBoxes.length === 0) {
+    return {
+      match_rate: 1.0,
+      present_rate: 1.0,
+      local_rate: 1.0,
+      matched: 0,
+      present: 0,
+      local_matched: 0,
+      total: 0,
+      missing: 0,
+      mismatched: 0,
+    };
+  }
+  const chromeByPath = new Map();
+  for (const cb of chromeBoxes) {
+    if (cb && typeof cb.path === "string" && !chromeByPath.has(cb.path)) {
+      chromeByPath.set(cb.path, cb);
+    }
+  }
+  const browsrByPath = new Map();
+  for (const b of Array.isArray(browsrBoxes) ? browsrBoxes : []) {
+    if (b && typeof b.path === "string" && !browsrByPath.has(b.path)) {
+      browsrByPath.set(b.path, b);
+    }
+  }
+  let matched = 0;
+  let present = 0;
+  let localMatched = 0;
+  let missing = 0;
+  let mismatched = 0;
+  for (const cb of chromeBoxes) {
+    const bb = browsrByPath.get(cb.path);
+    if (!bb) {
+      missing += 1;
+      continue;
+    }
+    present += 1;
+    const sizeOk =
+      Math.abs(bb.w - cb.w) <= BOX_TOLERANCE_PX &&
+      Math.abs(bb.h - cb.h) <= BOX_TOLERANCE_PX;
+    const absPosOk =
+      Math.abs(bb.x - cb.x) <= BOX_TOLERANCE_PX &&
+      Math.abs(bb.y - cb.y) <= BOX_TOLERANCE_PX;
+    if (sizeOk && absPosOk) {
+      matched += 1;
+    } else {
+      mismatched += 1;
+    }
+    const sep = cb.path.lastIndexOf(">");
+    const parentPath = sep > 0 ? cb.path.slice(0, sep) : null;
+    const cp = parentPath ? chromeByPath.get(parentPath) : null;
+    const bp = parentPath ? browsrByPath.get(parentPath) : null;
+    const dx = cp && bp ? bp.x - cp.x : 0;
+    const dy = cp && bp ? bp.y - cp.y : 0;
+    const localPosOk =
+      Math.abs(bb.x - cb.x - dx) <= BOX_TOLERANCE_PX &&
+      Math.abs(bb.y - cb.y - dy) <= BOX_TOLERANCE_PX;
+    if (sizeOk && localPosOk) {
+      localMatched += 1;
+    }
+  }
+  return {
+    match_rate: Number((matched / chromeBoxes.length).toFixed(4)),
+    present_rate: Number((present / chromeBoxes.length).toFixed(4)),
+    local_rate: Number((localMatched / chromeBoxes.length).toFixed(4)),
+    matched,
+    present,
+    local_matched: localMatched,
+    total: chromeBoxes.length,
+    missing,
+    mismatched,
+  };
+}
+
 function extractMissingWebApi(firstErr, lastErr) {
   const patterns = [
     /property '([^']+)'\) is not a function/i,
@@ -818,7 +1052,7 @@ function isCrashedOrTimedOut(entry) {
   return false;
 }
 
-function gradeSite(row, chrome, browsr) {
+function gradeSite(row, chrome, browsr, chromeBoxes = null) {
   if (row.status === "blocked") {
     return {
       result: "blocked",
@@ -827,6 +1061,10 @@ function gradeSite(row, chrome, browsr) {
       chrome_required_present: false,
       extra_script_error: false,
       word_overlap: 0,
+      box_match_rate: null,
+      present_rate: null,
+      local_rate: null,
+      box_match: null,
       missing_web_api: null,
       first_cause: "blocked",
     };
@@ -839,6 +1077,10 @@ function gradeSite(row, chrome, browsr) {
       chrome_required_present: false,
       extra_script_error: false,
       word_overlap: 0,
+      box_match_rate: null,
+      present_rate: null,
+      local_rate: null,
+      box_match: null,
       missing_web_api: null,
       first_cause: "recording_incomplete",
     };
@@ -856,13 +1098,18 @@ function gradeSite(row, chrome, browsr) {
 
   const chromePass = chromeRequiredPresent && !chromeFailed;
   const wordOverlap = computeWordOverlap(chrome.visible_text, browsr.visible_text);
+  const boxMatch = computeBoxMatch(chromeBoxes, browsr.visible_boxes);
+  const boxMatchRate = boxMatch ? boxMatch.match_rate : null;
+  const presentRate = boxMatch ? boxMatch.present_rate : null;
+  const localRate = boxMatch ? boxMatch.local_rate : null;
+  const boxesOk = boxMatchRate === null || boxMatchRate >= BOX_PASS_THRESHOLD;
   const extraScriptError = Boolean(browsr.first_script_error && !chrome.first_script_error);
   const missingWebApi = extractMissingWebApi(browsr.first_script_error, browsr.last_script_error);
 
   let result;
   if (!requiredPresent || browsrFailed) {
     result = "fail";
-  } else if (extraScriptError || wordOverlap < 0.9) {
+  } else if (extraScriptError || wordOverlap < 0.9 || !boxesOk) {
     result = "partial";
   } else {
     result = "pass";
@@ -884,6 +1131,8 @@ function gradeSite(row, chrome, browsr) {
     firstCause = "missing_required_text";
   } else if (wordOverlap < 0.9) {
     firstCause = `word_overlap (${Math.round(wordOverlap * 100)}%)`;
+  } else if (!boxesOk) {
+    firstCause = `box_match (${Math.round(boxMatchRate * 100)}%)`;
   }
 
   return {
@@ -893,6 +1142,10 @@ function gradeSite(row, chrome, browsr) {
     chrome_required_present: chromeRequiredPresent,
     extra_script_error: extraScriptError,
     word_overlap: Number(wordOverlap.toFixed(4)),
+    box_match_rate: boxMatchRate,
+    present_rate: presentRate,
+    local_rate: localRate,
+    box_match: boxMatch,
     missing_web_api: missingWebApi,
     first_cause: firstCause,
   };
@@ -917,6 +1170,27 @@ function sanitizeChromeVersion(rawVersion) {
 
 function getChromeCachePath(snapshot, chromeVer) {
   return path.join(SITE_COVERAGE_ROOT, `chrome-cache-${snapshot}-${chromeVer}.json`);
+}
+
+function getChromeBoxesPath(snapshot, chromeVer) {
+  return path.join(SITE_COVERAGE_ROOT, `chrome-boxes-${snapshot}-${chromeVer}.json`);
+}
+
+function loadChromeBoxesCache(snapshot, chromeVer) {
+  const boxesPath = getChromeBoxesPath(snapshot, chromeVer);
+  if (!fs.existsSync(boxesPath)) {
+    return { boxesPath, cache: null };
+  }
+  const existing = JSON.parse(fs.readFileSync(boxesPath, "utf8"));
+  return {
+    boxesPath,
+    cache: {
+      snapshot: existing?.snapshot ?? snapshot,
+      chrome_version: existing?.chrome_version ?? chromeVer,
+      generated_at: existing?.generated_at ?? null,
+      sites: existing?.sites && typeof existing.sites === "object" ? existing.sites : {},
+    },
+  };
 }
 
 function writeChromeCache(cachePath, cache) {
@@ -1025,6 +1299,10 @@ function buildSummary(results) {
   let recordingIncomplete = 0;
   let chromePass = 0;
   let overlapSum = 0;
+  let boxRateSum = 0;
+  let presentRateSum = 0;
+  let localRateSum = 0;
+  let boxScoredCount = 0;
   let scoredCount = 0;
 
   for (const r of results) {
@@ -1037,6 +1315,12 @@ function buildSummary(results) {
     if (r.result !== "blocked" && r.result !== "recording_incomplete") {
       scoredCount += 1;
       overlapSum += r.word_overlap;
+      if (typeof r.box_match_rate === "number") {
+        boxScoredCount += 1;
+        boxRateSum += r.box_match_rate;
+        presentRateSum += typeof r.present_rate === "number" ? r.present_rate : 0;
+        localRateSum += typeof r.local_rate === "number" ? r.local_rate : 0;
+      }
       if (r.chrome_pass) chromePass += 1;
     }
   }
@@ -1051,6 +1335,13 @@ function buildSummary(results) {
     recording_incomplete: recordingIncomplete,
     chrome_pass: chromePass,
     avg_word_overlap: scoredCount > 0 ? Number((overlapSum / scoredCount).toFixed(4)) : 0,
+    avg_present_rate:
+      boxScoredCount > 0 ? Number((presentRateSum / boxScoredCount).toFixed(4)) : null,
+    avg_local_rate:
+      boxScoredCount > 0 ? Number((localRateSum / boxScoredCount).toFixed(4)) : null,
+    avg_box_match_rate:
+      boxScoredCount > 0 ? Number((boxRateSum / boxScoredCount).toFixed(4)) : null,
+    box_scored: boxScoredCount,
   };
 }
 
@@ -1304,6 +1595,226 @@ async function runVerifyChromeCache(rows, opts, chromeCachePath, chromeCache, ch
   }
 }
 
+async function runRecordChromeBoxes(rows, opts, chromeVer, chromeExecutable) {
+  const { boxesPath, cache: existing } = loadChromeBoxesCache(opts.snapshot, chromeVer);
+  const cache = existing ?? {
+    snapshot: opts.snapshot,
+    chrome_version: chromeVer,
+    generated_at: new Date().toISOString(),
+    sites: {},
+  };
+  let recorded = 0;
+  let skipped = 0;
+  let failed = 0;
+  const tmpPng = path.join(os.tmpdir(), `axp-boxes-${process.pid}.png`);
+
+  for (const row of rows) {
+    if (row.status === "blocked" || row.status === "recording incomplete") {
+      skipped += 1;
+      console.log(`${row.id}: skipped (${row.status})`);
+      continue;
+    }
+    const har = resolveHar(opts.snapshot, row.id);
+    if (!har.snapshot) {
+      skipped += 1;
+      console.log(`${row.id}: skipped (missing HAR ${har.path})`);
+      continue;
+    }
+    const res = await runChromeSite(
+      row,
+      har.path,
+      tmpPng,
+      opts.timeoutSecs,
+      chromeExecutable,
+      CHROME_SETTLE_WAIT_SCHEDULE_MS[0],
+      true
+    );
+    removeFileQuietly(tmpPng);
+    if (isCrashedOrTimedOut(res)) {
+      failed += 1;
+      console.log(`${row.id}: failed (${res.status})`);
+      continue;
+    }
+    const boxes = Array.isArray(res.visible_boxes) ? res.visible_boxes : [];
+    cache.sites[row.id] = {
+      har_snapshot: har.snapshot,
+      boxes,
+    };
+    cache.generated_at = new Date().toISOString();
+    writeChromeCache(boxesPath, cache);
+    recorded += 1;
+    console.log(`${row.id}: recorded ${boxes.length} boxes`);
+  }
+
+  console.log(`\nChrome boxes recorded: ok=${recorded} failed=${failed} skipped=${skipped}`);
+  console.log(`Boxes cache: ${boxesPath}`);
+  if (failed > 0) process.exitCode = 1;
+}
+
+function findLatestResultJson() {
+  if (!fs.existsSync(RESULTS_ROOT)) {
+    throw new Error(`Results directory not found: ${RESULTS_ROOT}`);
+  }
+  const files = fs
+    .readdirSync(RESULTS_ROOT)
+    .filter((f) => f.endsWith(".json"))
+    .map((f) => {
+      const full = path.join(RESULTS_ROOT, f);
+      return { full, mtimeMs: fs.statSync(full).mtimeMs };
+    })
+    .sort((a, b) => b.mtimeMs - a.mtimeMs);
+  if (files.length === 0) {
+    throw new Error(`No result JSON files found in ${RESULTS_ROOT}`);
+  }
+  return files[0].full;
+}
+
+function fmtRect(r) {
+  return r ? `(${r.x}, ${r.y}, ${r.w}, ${r.h})` : "none";
+}
+
+function runFirstDiff(siteId, opts, chromeVer) {
+  const { boxesPath, cache: chromeBoxesCache } = loadChromeBoxesCache(opts.snapshot, chromeVer);
+  if (!chromeBoxesCache) {
+    throw new Error(`Chrome boxes cache not found: ${boxesPath}`);
+  }
+  const chromeEntry = chromeBoxesCache.sites?.[siteId];
+  if (!chromeEntry || !Array.isArray(chromeEntry.boxes)) {
+    throw new Error(`No Chrome boxes recorded for ${siteId} in ${boxesPath}`);
+  }
+  const resultsPath = opts.resultsPath ? path.resolve(opts.resultsPath) : findLatestResultJson();
+  const resultsData = JSON.parse(fs.readFileSync(resultsPath, "utf8"));
+  const siteResult = (resultsData.results ?? []).find((r) => r.id === siteId);
+  if (!siteResult) {
+    throw new Error(`Site ${siteId} not found in ${resultsPath}`);
+  }
+  const browsrBoxes = Array.isArray(siteResult.browsr?.visible_boxes)
+    ? siteResult.browsr.visible_boxes
+    : [];
+
+  const chromeByPath = new Map();
+  for (const cb of chromeEntry.boxes) {
+    if (cb && typeof cb.path === "string" && !chromeByPath.has(cb.path)) {
+      chromeByPath.set(cb.path, cb);
+    }
+  }
+  const browsrByPath = new Map();
+  for (const bb of browsrBoxes) {
+    if (bb && typeof bb.path === "string" && !browsrByPath.has(bb.path)) {
+      browsrByPath.set(bb.path, bb);
+    }
+  }
+
+  console.log(
+    `== ${siteId} ${siteResult.url} (chrome=${chromeByPath.size} browsr=${browsrByPath.size} results=${path.basename(resultsPath)})`
+  );
+  let shown = 0;
+  for (const [elPath, cb] of chromeByPath.entries()) {
+    const sep = elPath.lastIndexOf(">");
+    const parentPath = sep > 0 ? elPath.slice(0, sep) : elPath;
+    const bb = browsrByPath.get(elPath);
+    const cp = chromeByPath.get(parentPath);
+    const bp = browsrByPath.get(parentPath);
+    const tail = elPath.slice(-70);
+    const snippet = JSON.stringify(String(cb.text || "").slice(0, 25));
+
+    if (!bb) {
+      if (parentPath !== elPath && !bp) continue;
+      console.log(`  MISS ${tail} ${fmtRect(cb)} ${snippet}`);
+      shown += 1;
+    } else {
+      const dx = cp && bp && parentPath !== elPath ? bp.x - cp.x : 0;
+      const dy = cp && bp && parentPath !== elPath ? bp.y - cp.y : 0;
+      if (
+        Math.abs(bb.x - cb.x - dx) > BOX_TOLERANCE_PX ||
+        Math.abs(bb.y - cb.y - dy) > BOX_TOLERANCE_PX ||
+        Math.abs(bb.w - cb.w) > BOX_TOLERANCE_PX ||
+        Math.abs(bb.h - cb.h) > BOX_TOLERANCE_PX
+      ) {
+        console.log(`  DIFF ${tail} C ${fmtRect(cb)} B ${fmtRect(bb)} ${snippet}`);
+        shown += 1;
+      }
+    }
+    if (shown >= opts.limit) break;
+  }
+  if (shown === 0) {
+    console.log("  (no first diffs within tolerance)");
+  }
+}
+
+function escapeDrawtext(text) {
+  return String(text).replace(/\\/g, "\\\\").replace(/:/g, "\\:").replace(/'/g, "\\'");
+}
+
+function buildComparisonSheet(rows, opts) {
+  const shotDir = path.join(SCREENSHOTS_ROOT, opts.snapshot);
+  const pairs = [];
+  for (const row of rows) {
+    const chromePng = path.join(shotDir, `${row.id}-chrome.png`);
+    const browsrPng = path.join(shotDir, `${row.id}-browsr.png`);
+    if (fs.existsSync(chromePng) && fs.existsSync(browsrPng)) {
+      pairs.push([row.id, chromePng, browsrPng]);
+    }
+  }
+  if (pairs.length === 0) {
+    throw new Error(`No Chrome+axp-browser screenshot pairs found in ${shotDir}`);
+  }
+  const perSheet = 18;
+  const cols = 3;
+  const thumbW = 320;
+  const thumbH = 180;
+  const gap = 8;
+  const labelH = 20;
+  const cellW = thumbW * 2 + gap;
+  const cellH = thumbH + labelH;
+  const numSheets = Math.ceil(pairs.length / perSheet);
+  const ext = path.extname(opts.sheetOut) || ".png";
+  const base = opts.sheetOut.slice(0, opts.sheetOut.length - path.extname(opts.sheetOut).length);
+
+  for (let s = 0; s < numSheets; s += 1) {
+    const chunk = pairs.slice(s * perSheet, (s + 1) * perSheet);
+    const rowsN = Math.ceil(chunk.length / cols);
+    const sheetW = cols * (cellW + gap) + gap;
+    const sheetH = rowsN * (cellH + gap) + gap;
+
+    const args = ["-y", "-f", "lavfi", "-i", `color=c=#1e1e1e:s=${sheetW}x${sheetH}:d=1`];
+    const filters = [];
+    let inputIdx = 1;
+    let prevLabel = "0:v";
+
+    for (let idx = 0; idx < chunk.length; idx += 1) {
+      const [sid, cpath, bpath] = chunk[idx];
+      args.push("-i", cpath, "-i", bpath);
+      const ci = inputIdx++;
+      const bi = inputIdx++;
+      const r = Math.floor(idx / cols);
+      const c = idx % cols;
+      const x = gap + c * (cellW + gap);
+      const y = gap + r * (cellH + gap);
+      const label = escapeDrawtext(`${sid} (Chrome left | axp-browser right)`);
+
+      filters.push(
+        `[${ci}:v]scale=${thumbW}:${thumbH},format=rgb24[c${idx}]`,
+        `[${bi}:v]scale=${thumbW}:${thumbH},format=rgb24[b${idx}]`,
+        `[c${idx}]pad=${cellW}:${thumbH}:0:0:color=#1e1e1e[cp${idx}]`,
+        `[cp${idx}][b${idx}]overlay=${thumbW + gap}:0[pair${idx}]`,
+        `[pair${idx}]pad=${cellW}:${cellH}:0:${labelH}:color=#1e1e1e,drawtext=text='${label}':x=4:y=3:fontsize=12:fontcolor=#f0f0f0[cell${idx}]`,
+        `[${prevLabel}][cell${idx}]overlay=${x}:${y}[s${idx}]`
+      );
+      prevLabel = `s${idx}`;
+    }
+
+    const dest = numSheets === 1 ? opts.sheetOut : `${base}${s + 1}${ext}`;
+    fs.mkdirSync(path.dirname(path.resolve(dest)), { recursive: true });
+    args.push("-filter_complex", filters.join(";"), "-map", `[${prevLabel}]`, "-frames:v", "1", dest);
+    const res = spawnSync("ffmpeg", args, { encoding: "utf8" });
+    if (res.status !== 0) {
+      throw new Error(`Failed to build comparison sheet with ffmpeg: ${res.stderr || res.stdout}`);
+    }
+    console.log(dest);
+  }
+}
+
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
   const sha = getGitShortSha();
@@ -1335,6 +1846,21 @@ async function main() {
     rows = rows.filter((r) => opts.only.has(r.id));
   }
 
+  if (opts.sheetOut) {
+    buildComparisonSheet(rows, opts);
+    return;
+  }
+
+  if (opts.firstDiff) {
+    runFirstDiff(opts.firstDiff, opts, chromeVer);
+    return;
+  }
+
+  if (opts.recordChromeBoxes) {
+    await runRecordChromeBoxes(rows, opts, chromeVer, chromeExecutable);
+    return;
+  }
+
   if (opts.verifyChromeCache) {
     await runVerifyChromeCache(
       rows,
@@ -1345,6 +1871,14 @@ async function main() {
       chromeExecutable
     );
     return;
+  }
+
+  const { boxesPath: chromeBoxesPath, cache: chromeBoxesCache } = loadChromeBoxesCache(
+    opts.snapshot,
+    chromeVer
+  );
+  if (!chromeBoxesCache) {
+    console.log(`Note: Chrome boxes cache not found (${chromeBoxesPath}); reporting boxes=n/a.`);
   }
 
   const binaryPath = opts.binary ?? `/mnt/tmp/axp-bench/${sha}/axp-browser`;
@@ -1484,7 +2018,12 @@ async function main() {
       browsrPng,
       opts.timeoutSecs
     );
-    const grade = gradeSite(row, chrome, browsr);
+    const chromeBoxesEntry = chromeBoxesCache?.sites?.[row.id];
+    const chromeBoxes =
+      chromeBoxesEntry && chromeBoxesEntry.har_snapshot === har.snapshot
+        ? chromeBoxesEntry.boxes
+        : null;
+    const grade = gradeSite(row, chrome, browsr, chromeBoxes);
     const note = buildUnrecordedNote(browsr, chrome);
 
     results.push({
@@ -1502,8 +2041,14 @@ async function main() {
 
     const chromePss = chrome.peak_pss_mib !== null ? `${chrome.peak_pss_mib.toFixed(1)}MiB` : "n/a";
     const browsrPss = browsr.peak_pss_mib !== null ? `${browsr.peak_pss_mib.toFixed(1)}MiB` : "n/a";
+    const presentLabel =
+      grade.present_rate !== null ? `${(grade.present_rate * 100).toFixed(1)}%` : "n/a";
+    const localLabel =
+      grade.local_rate !== null ? `${(grade.local_rate * 100).toFixed(1)}%` : "n/a";
+    const boxesLabel =
+      grade.box_match_rate !== null ? `${(grade.box_match_rate * 100).toFixed(1)}%` : "n/a";
     console.log(
-      `${row.id}: ${grade.result} | overlap=${(grade.word_overlap * 100).toFixed(1)}% | pss(chrome=${chromePss} [${chromeSource}], browsr=${browsrPss}) | cause=${grade.first_cause}`
+      `${row.id}: ${grade.result} | words=${(grade.word_overlap * 100).toFixed(1)}% | present=${presentLabel} | local=${localLabel} | boxes=${boxesLabel} | pss(chrome=${chromePss} [${chromeSource}], browsr=${browsrPss}) | cause=${grade.first_cause}`
     );
   }
 
@@ -1529,8 +2074,20 @@ async function main() {
   fs.mkdirSync(path.dirname(outPath), { recursive: true });
   fs.writeFileSync(outPath, `${JSON.stringify(output, null, 2)}\n`, "utf8");
 
+  const avgPresent =
+    summary.avg_present_rate !== null
+      ? `${(summary.avg_present_rate * 100).toFixed(1)}%`
+      : "n/a";
+  const avgLocal =
+    summary.avg_local_rate !== null
+      ? `${(summary.avg_local_rate * 100).toFixed(1)}%`
+      : "n/a";
+  const avgBoxes =
+    summary.avg_box_match_rate !== null
+      ? `${(summary.avg_box_match_rate * 100).toFixed(1)}%`
+      : "n/a";
   console.log(
-    `\nSummary: pass=${summary.pass} partial=${summary.partial} fail=${summary.fail} blocked=${summary.blocked} recording_incomplete=${summary.recording_incomplete} chrome_pass=${summary.chrome_pass}/${summary.scored}`
+    `\nSummary: pass=${summary.pass} partial=${summary.partial} fail=${summary.fail} blocked=${summary.blocked} recording_incomplete=${summary.recording_incomplete} chrome_pass=${summary.chrome_pass}/${summary.scored} avg_words=${(summary.avg_word_overlap * 100).toFixed(1)}% avg_present=${avgPresent} avg_local=${avgLocal} avg_boxes=${avgBoxes}`
   );
   console.log(`Output: ${outPath}`);
 

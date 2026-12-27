@@ -82,7 +82,16 @@ mod tests {
     fn css_supports_handles_declarations_and_conditions() {
         assert!(supports_declaration("display", "grid"));
         assert!(!supports_declaration("display", "not-a-display"));
+        assert!(!supports_declaration("not-a-real-prop", "10px"));
+        assert!(supports_declaration("backdrop-filter", "blur(4px)"));
+        assert!(supports_declaration("color", "#fff"));
+        assert!(supports_declaration("color", "rebeccapurple"));
+        assert!(!supports_declaration("color", "not-a-color"));
+        assert!(supports_declaration("opacity", "0.5"));
+        assert!(!supports_declaration("opacity", "bogus"));
+        assert!(supports_declaration("width", "calc(100% - 20px)"));
         assert!(supports_declaration("--custom-prop", "123px"));
+        assert!(!supports_declaration("--bad", "calc(10px"));
         assert!(eval_supports_condition(
             "(display: flex) and (position: sticky)"
         ));
@@ -91,6 +100,8 @@ mod tests {
             "(display: bogus) or (display: grid)"
         ));
         assert!(!eval_supports_condition("(display: bogus)"));
+        assert!(eval_supports_condition("selector(:has(div))"));
+        assert!(!eval_supports_condition("selector(div > )"));
         assert!(!supports_declaration("width", "\u{000b}5px"));
         assert!(!supports_declaration("opacity", "\u{000b}0.5"));
         assert!(supports_declaration("width", " 5px"));

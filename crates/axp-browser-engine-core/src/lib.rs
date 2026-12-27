@@ -8,6 +8,7 @@ mod dom_offsets;
 mod dom_ops;
 mod dom_readiness;
 mod dom_simple_fragment;
+mod dom_style_dirty;
 mod engine;
 mod error;
 mod font_decode;
@@ -22,6 +23,7 @@ mod layout;
 mod line_break;
 mod multipart;
 mod opentype_cache;
+mod opentype_font_meta;
 mod opentype_gpos;
 mod opentype_gsub;
 mod opentype_shaper;
@@ -85,7 +87,7 @@ pub use font_face::{
 pub use font_fallback::{GenericFontFamily, SystemFontEntry, SystemFontFallback};
 #[cfg(target_os = "linux")]
 pub use fonts::build_bundled_orlo_font_slab;
-pub use fonts::{BUNDLED_ORLO_FONTS, BundledFontFace, resolve_bundled_orlo_font};
+pub use fonts::{BUNDLED_ORLO_FONTS, BundledFontFace, FontId, resolve_bundled_orlo_font};
 pub use images::{
     DEFAULT_IMAGE_CACHE_BYTES, DecodedImage, DecodedImageCache, ImageDimensions, MAX_IMAGE_DIM,
     decode_image_rgba, is_svg_bytes, probe_image_dimensions,
@@ -104,10 +106,16 @@ pub use js::{
     execute_isolated_content_scripts, has_transient_user_activation, same_origin_or_cors,
 };
 pub use layout::{
-    BoxPaintEffects, ClientMetrics, HitLayer, HitTestOutcome, InlineRun, LayoutBox,
-    LayoutFontResolver, LayoutTree, OffsetMetrics, Rect, ScrollMetrics, Viewport, compute_layout,
-    compute_layout_with_fonts, compute_layout_with_images, compute_layout_with_resources,
-    measure_text_block, render_wrapped_line, wrap_text_lines, wrap_text_lines_with_mode,
+    AvailableSize, BoxId, BoxKind, BoxPaintEffects, BoxTree, CachedBoxTree, CachedFragment,
+    ClientMetrics, ConstraintSpace, FloatRect, FloatSide, FloatSpace, FontContext,
+    FormattingContext, Fragment, FragmentCache, HitLayer, HitTestOutcome, InlineRun, LayoutBox,
+    LayoutBoxNode, LayoutFontResolver, LayoutTree, OffsetMetrics, PlacedChild, PseudoKind,
+    PseudoStyleMap, Rect, ScrollMetrics, SizingMode, StyleDamage, Viewport, build_box_tree,
+    build_box_tree_with_pseudos, compute_layout, compute_layout_with_fonts,
+    compute_layout_with_images, compute_layout_with_resources, compute_style_damage,
+    fragment_to_layout_tree, is_relayout_boundary, layout_block_box, layout_block_box_cached,
+    layout_box_tree, layout_box_tree_cached, layout_inline_box, mark_box_dirty, measure_text_block,
+    render_wrapped_line, wrap_text_lines, wrap_text_lines_with_mode,
 };
 pub use line_break::{BreakOpportunity, WhiteSpaceMode, find_line_breaks, wrap_with_uax14};
 pub use multipart::{

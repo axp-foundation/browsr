@@ -658,4 +658,24 @@ mod tests {
         );
         assert_eq!(logs, vec!["true,true,true,true"]);
     }
+
+    #[test]
+    fn visual_viewport_event_target_stores_and_removes_listeners() {
+        let logs = run(
+            r#"<html><body></body></html>"#,
+            r#"
+            var hits = 0;
+            function onResize(ev) {
+                hits += 1;
+                console.log("hit:" + ev.type + ":" + hits);
+            }
+            visualViewport.addEventListener("resize", onResize);
+            visualViewport.dispatchEvent(new Event("resize"));
+            visualViewport.removeEventListener("resize", onResize);
+            visualViewport.dispatchEvent(new Event("resize"));
+            console.log("total:" + hits);
+            "#,
+        );
+        assert_eq!(logs, vec!["hit:resize:1", "total:1"]);
+    }
 }

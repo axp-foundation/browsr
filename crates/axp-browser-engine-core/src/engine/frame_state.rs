@@ -32,6 +32,16 @@ pub(super) struct PendingIframeLoad {
     pub(super) import_map: Arc<ImportMap>,
 }
 
+/// Queued dynamic `<script src="...">` awaiting its source (or ordered execution).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct PendingDynamicScript {
+    pub(super) slot: u32,
+    pub(super) generation: u32,
+    pub(super) resolved_url: String,
+    pub(super) ordered: bool,
+    pub(super) is_module: bool,
+}
+
 #[derive(Debug)]
 pub(super) struct FrameState {
     pub(super) tab_id: u64,
@@ -76,11 +86,13 @@ pub(super) struct FrameState {
     pub(super) failed_script_urls: HashSet<String>,
     pub(super) pending_script_order: Vec<PendingScriptEntry>,
     pub(super) script_sources: HashMap<String, Arc<str>>,
+    pub(super) stylesheet_sources: HashMap<String, Arc<str>>,
     pub(super) import_map: Arc<ImportMap>,
     pub(super) lifecycle_dispatched: bool,
     pub(super) seen_subresource_urls: HashSet<String>,
     pub(super) completed_script_slots: HashSet<(u32, u32)>,
     pub(super) executed_script_slots: HashSet<(u32, u32)>,
+    pub(super) pending_dynamic_scripts: Vec<PendingDynamicScript>,
     pub(super) pending_tick_subresources: Vec<WireSubresourceHint>,
     pub(super) pending_cancelled_fetch_ids: Vec<u64>,
     pub(super) pending_cookie_writes: Vec<(String, String)>,
@@ -117,7 +129,9 @@ pub(super) struct FrameState {
     pub(super) cosmetic_selectors: Vec<String>,
     pub(super) font_faces: crate::font_face::FontFaceRegistry,
     pub(super) font_faces_epoch: u64,
-    pub(super) images: Option<(u64, Arc<crate::images::DecodedImageCache>)>,
+    pub(super) resource_epoch: u64,
+    pub(super) shared_images: Option<Arc<crate::images::DecodedImageCache>>,
+    pub(super) shared_layout: Option<crate::js::SharedLayoutSnapshot>,
     pub(super) pending_font_urls: HashSet<String>,
     pub(super) pending_stylesheet_urls: HashSet<String>,
     pub(super) pending_image_urls: HashSet<String>,
@@ -138,6 +152,7 @@ impl FrameState {
         self.renavigated_iframes.clear();
         self.completed_script_slots.clear();
         self.executed_script_slots.clear();
+        self.pending_dynamic_scripts.clear();
         self.pending_cancelled_fetch_ids.clear();
         self.pending_cookie_writes.clear();
         self.pending_cross_process_messages.clear();
@@ -176,7 +191,35 @@ impl FrameState {
         self.styles_dirty = false;
     }
 
+    pub(super) fn layout_resources(&self) -> crate::js::LayoutResources {
+        crate::js::LayoutResources {
+            images: self.shared_images.clone(),
+            font_faces: (!self.font_faces.faces().is_empty())
+                .then(|| Arc::new(self.font_faces.clone())),
+            resource_epoch: self.resource_epoch,
+        }
+    }
+
+    pub(super) fn try_reuse_shared_layout(&mut self) -> bool {
+        let Some(snap) = self.shared_layout.as_ref() else {
+            return false;
+        };
+        if !snap.matches(&self.dom, self.resource_epoch, self.viewport) {
+            return false;
+        }
+        self.layout = (*snap.layout).clone();
+        self.styles = (*snap.styles).clone();
+        self.styles_dirty = false;
+        self.layout_dirty = false;
+        self.layout_partial = false;
+        self.dom.clear_style_dirty();
+        true
+    }
+
     pub(crate) fn ensure_layout_fresh(&mut self) {
+        if self.try_reuse_shared_layout() {
+            return;
+        }
         if self.styles_dirty {
             self.recompute_styles();
         }
@@ -241,16 +284,16 @@ pub(super) fn take_frame_turn(
     frame: &mut FrameState,
     local_storage: &mut HashMap<String, String>,
 ) -> TurnState {
-    let font_faces = (!frame.font_faces.faces().is_empty())
-        .then(|| (frame.font_faces_epoch, Arc::new(frame.font_faces.clone())));
     TurnState {
         dom: std::mem::take(&mut frame.dom),
         local_storage: std::mem::take(local_storage),
         session_storage: std::mem::take(&mut frame.session_storage),
         child_frames: std::mem::take(&mut frame.child_frames),
         frame_tree: std::mem::take(&mut frame.frame_tree),
-        font_faces,
-        images: frame.images.clone(),
+        layout_resources: frame.layout_resources(),
+        shared_layout: None,
+        font_faces: None,
+        images: None,
     }
 }
 
@@ -288,6 +331,8 @@ pub(super) fn build_document_state(
             session_storage: std::mem::take(session_storage),
             child_frames: HashMap::new(),
             frame_tree: initial_tree,
+            layout_resources: crate::js::LayoutResources::default(),
+            shared_layout: None,
             font_faces: None,
             images: None,
         };
@@ -705,7 +750,7 @@ fn pick_best_candidate(cands: &[(f32, &str)], target: f32) -> Option<String> {
         .map(|(_, url)| (*url).to_owned())
 }
 
-pub(super) fn append_external_stylesheet(dom: &mut SlabDom, css: &str) {
+pub(super) fn append_external_stylesheet(dom: &mut SlabDom, css: &str) -> u32 {
     let parent = find_element_slot(dom, "head")
         .or_else(|| find_element_slot(dom, "html"))
         .unwrap_or_else(|| dom.document_slot());
@@ -718,54 +763,11 @@ pub(super) fn append_external_stylesheet(dom: &mut SlabDom, css: &str) {
     let text_slot = dom.alloc_slot(NodeKind::Text(css.to_owned()), Vec::new());
     dom.append_child(style_slot, text_slot);
     dom.append_child(parent, style_slot);
-}
-
-/// Wrap external stylesheet CSS in `@media <query> { ... }` when every matching
-/// `<link rel="stylesheet" href="...">` element restricts its media attribute.
-pub(super) fn wrap_stylesheet_media_query(
-    dom: &SlabDom,
-    base_url: &str,
-    raw_url: &str,
-    css: &str,
-) -> Option<String> {
-    let resolved = super::subresource_ingest::resolve_url_against_base(base_url, raw_url);
-    let mut media_queries = Vec::new();
-    let mut matched = false;
-    for slot in dom.iter_slots() {
-        if !slot.tag().is_some_and(|t| t.eq_ignore_ascii_case("link")) {
-            continue;
-        }
-        if !is_stylesheet_rel(slot.attr("rel")) {
-            continue;
-        }
-        let Some(href) = slot.attr("href").map(str::trim).filter(|s| !s.is_empty()) else {
-            continue;
-        };
-        if href != raw_url
-            && super::subresource_ingest::resolve_url_against_base(base_url, href) != resolved
-        {
-            continue;
-        }
-        matched = true;
-        let media = slot.attr("media").map(str::trim).unwrap_or("");
-        if media.is_empty() || media.eq_ignore_ascii_case("all") {
-            return None;
-        }
-        if !media_queries
-            .iter()
-            .any(|m: &String| m.eq_ignore_ascii_case(media))
-        {
-            media_queries.push(media.to_owned());
-        }
-    }
-    if !matched || media_queries.is_empty() {
-        return None;
-    }
-    let query = media_queries.join(", ");
-    Some(format!("@media {query} {{\n{css}\n}}"))
+    style_slot
 }
 
 pub(super) use super::frame_font::primary_document_font_style;
+pub(super) use super::subresource_hints::wrap_stylesheet_media_query;
 
 pub(super) use super::fetch_hints::{append_pending_fetch_hints, drain_subresource_hints};
 pub(super) use super::frame_state_scripts::{

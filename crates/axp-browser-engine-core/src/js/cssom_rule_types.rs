@@ -504,3 +504,44 @@ fn grouping_css_text(vm: &Vm, this: JsValue) -> String {
         })
         .unwrap_or_default()
 }
+
+pub(super) fn define_nested_rules(
+    vm: &mut Vm,
+    obj: Handle,
+    d: super::cssom_rules::SheetRefData,
+) -> EcmaResult<()> {
+    let nested_list = super::cssom_rules::build_nested_rule_list_proxy(vm, d, obj)?;
+    define_readonly_prop(vm, obj, "cssRules", JsValue::from_handle(nested_list))?;
+    define_method(
+        vm,
+        obj,
+        "insertRule",
+        Box::new(super::cssom_nested_helpers::style_rule_insert_rule),
+    )?;
+    define_method(
+        vm,
+        obj,
+        "deleteRule",
+        Box::new(super::cssom_nested_helpers::style_rule_delete_rule),
+    )
+}
+
+pub(super) fn define_style_accessor(
+    vm: &mut Vm,
+    obj: Handle,
+    d: super::cssom_rules::SheetRefData,
+) -> EcmaResult<()> {
+    let st = super::cssom_rules::style_decl_proxy(vm, d)?;
+    define_accessor(
+        vm,
+        obj,
+        "style",
+        Some(Box::new(move |_, _, _| Ok(JsValue::from_handle(st)))),
+        Some(Box::new(|vm, this, args| {
+            if let Some(d) = super::cssom_rules::read_ref_data(vm, this) {
+                super::cssom_rules::write_rule_decls(vm, d, &arg_str(vm, args, 0))?;
+            }
+            Ok(js_undef())
+        })),
+    )
+}

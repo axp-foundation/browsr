@@ -385,3 +385,109 @@ window.__refs = refs;
         );
     }
 }
+
+#[test]
+fn large_fragment_insert_preserves_order_clears_group_and_keeps_connected_wrappers() {
+    let mut dom = parse_html_chunked("<!doctype html><body><div id=host></div></body>");
+    let mut realm = FrameJsRealm::new(1);
+    let cache = FetchCacheMap::default();
+    let limits = JsLimits::benchmark();
+
+    let script = r#"
+var host = document.getElementById('host');
+var frag = document.createDocumentFragment();
+for (var i = 0; i < 4000; i++) {
+    var d = document.createElement('div');
+    d.idx = i;
+    frag.appendChild(d);
+}
+host.appendChild(frag);
+console.log([
+    frag.childNodes.length,
+    host.children.length,
+    host.firstChild.idx,
+    host.children[2000].idx,
+    host.lastChild.idx
+].join(','));
+"#;
+    let out = realm
+        .eval_script(
+            &mut dom,
+            script,
+            limits,
+            Some("https://example.test/"),
+            None,
+            &cache,
+        )
+        .expect("large fragment insert");
+    assert_eq!(
+        out.console_logs.last().map(String::as_str),
+        Some("0,4000,0,2000,3999")
+    );
+
+    if let Some(r) = realm.realm.as_mut() {
+        assert!(
+            !crate::js::ecmar_tree_group::has_any_tree_groups(r.vm_mut()),
+            "fragment TreeGroup should be cleared after moving all children into connected document"
+        );
+        let _ = r.collect_garbage();
+        reclaim_dead_detached_dom_nodes(r.vm_mut());
+    }
+    let after_gc = realm
+        .eval_script(
+            &mut dom,
+            "var h=document.getElementById('host');console.log([h.children.length,h.firstChild.idx,h.children[1234].idx,h.lastChild.idx].join(','));",
+            limits,
+            Some("https://example.test/"),
+            None,
+            &cache,
+        )
+        .expect("check after gc");
+    assert_eq!(
+        after_gc.console_logs.last().map(String::as_str),
+        Some("4000,0,1234,3999")
+    );
+}
+
+#[test]
+fn fragment_insert_with_live_range_updates_range_and_preserves_siblings() {
+    let mut dom = parse_html_chunked("<!doctype html><body><div id=host></div></body>");
+    let mut realm = FrameJsRealm::new(1);
+    let cache = FetchCacheMap::default();
+    let limits = JsLimits::benchmark();
+
+    let script = r#"
+var host = document.getElementById('host');
+var frag = document.createDocumentFragment();
+for (var i = 0; i < 64; i++) {
+    var d = document.createElement('span');
+    d.n = i;
+    frag.appendChild(d);
+}
+var r = document.createRange();
+r.setStart(frag, 10);
+r.setEnd(frag, 20);
+host.appendChild(frag);
+console.log([
+    frag.childNodes.length,
+    host.children.length,
+    host.firstChild.n,
+    host.lastChild.n,
+    r.collapsed
+].join(','));
+"#;
+    let out = realm
+        .eval_script(
+            &mut dom,
+            script,
+            limits,
+            Some("https://example.test/"),
+            None,
+            &cache,
+        )
+        .expect("fragment insert with live range");
+    assert_eq!(
+        out.console_logs.last().map(String::as_str),
+        Some("0,64,0,63,true")
+    );
+}

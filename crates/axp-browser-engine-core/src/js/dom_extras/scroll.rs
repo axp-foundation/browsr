@@ -22,6 +22,7 @@ use crate::layout::LayoutTree;
 
 use super::computed_style::resolve_computed_style_data;
 use super::media_query::viewport_size_of;
+use super::scroll_bounds::{doc_padding_end_overflow, read_own_scroll_bounds, scrollable_axes};
 use super::window::sync_scroll_globals;
 
 const MAX_SCROLL_COORD: f64 = 1_000_000.0;
@@ -125,7 +126,7 @@ fn clamp_scroll_axis_signed(val: f64, max_scroll: f64, reversed: bool) -> f64 {
     }
 }
 
-fn is_root_scrolling_element(vm: &Vm, handle: &ElementHandle) -> bool {
+pub(super) fn is_root_scrolling_element(vm: &Vm, handle: &ElementHandle) -> bool {
     with_doc_dom(vm, handle.doc_id, |state| {
         let Some(doc) = state.dom.get(state.dom.document_slot()) else {
             return false;
@@ -366,42 +367,6 @@ fn subtree_scroll_bounds(tree: &LayoutTree, root_slot: u32) -> Option<(f64, f64,
     Some((min_l, max_r, max_b, cw, ch))
 }
 
-fn parse_computed_px(raw: &str) -> Option<f64> {
-    let px = raw.trim().strip_suffix("px")?.trim().parse::<f64>().ok()?;
-    px.is_finite().then_some(px.max(0.0))
-}
-
-fn doc_padding_end_overflow(
-    vm: &mut Vm,
-    doc_id: Option<u32>,
-    root_slots: &[(u32, u32)],
-) -> (f64, f64) {
-    let (mut pad_r, mut pad_b) = (0.0_f64, 0.0_f64);
-    for &(slot, generation) in root_slots {
-        let handle = ElementHandle {
-            slot,
-            generation,
-            doc_id,
-        };
-        let data = resolve_computed_style_data(vm, &handle);
-        if let Some(px) = data
-            .props
-            .get("padding-right")
-            .and_then(|s| parse_computed_px(s))
-        {
-            pad_r = pad_r.max(px);
-        }
-        if let Some(px) = data
-            .props
-            .get("padding-bottom")
-            .and_then(|s| parse_computed_px(s))
-        {
-            pad_b = pad_b.max(px);
-        }
-    }
-    (pad_r, pad_b)
-}
-
 fn max_scroll_for_doc(vm: &mut Vm, doc_id: Option<u32>) -> (f64, f64) {
     let (vp_w, vp_h) = viewport_size_of(vm, doc_id);
     let (max_w, max_h, child_max_w, child_max_h, root_slots) =
@@ -496,13 +461,41 @@ fn perform_element_scroll(
     target_y: f64,
     behavior: ScrollBehaviorKind,
 ) -> EcmaResult<JsValue> {
+    perform_element_scroll_for(vm, handle, None, target_x, target_y, behavior)
+}
+
+fn perform_element_scroll_for(
+    vm: &mut Vm,
+    handle: &ElementHandle,
+    this_obj: Option<JsValue>,
+    target_x: f64,
+    target_y: f64,
+    behavior: ScrollBehaviorKind,
+) -> EcmaResult<JsValue> {
     ensure_scroll_state(vm)?;
     let key = node_key(handle);
     cancel_pending_scroll(vm, key)?;
-    let (max_x, max_y) = max_scroll_for_element(vm, handle);
+    let own_bounds = this_obj.and_then(|v| read_own_scroll_bounds(vm, v));
+    let (raw_max_x, raw_max_y) = own_bounds.unwrap_or_else(|| max_scroll_for_element(vm, handle));
     let axes = scroll_axes_for_element(vm, handle);
-    let tx = clamp_scroll_axis_signed(target_x, max_x, axes.x_reversed);
-    let ty = clamp_scroll_axis(target_y, max_y);
+    let (tx, ty) = if own_bounds.is_some() {
+        let (can_x, can_y) = scrollable_axes(vm, handle);
+        let max_x = if can_x { raw_max_x } else { 0.0 };
+        let max_y = if can_y { raw_max_y } else { 0.0 };
+        (
+            if axes.x_reversed {
+                sanitize_coord(target_x).clamp(-max_x, 0.0)
+            } else {
+                sanitize_coord(target_x).clamp(0.0, max_x)
+            },
+            sanitize_coord(target_y).clamp(0.0, max_y),
+        )
+    } else {
+        (
+            clamp_scroll_axis_signed(target_x, raw_max_x, axes.x_reversed),
+            clamp_scroll_axis(target_y, raw_max_y),
+        )
+    };
     let smooth = effective_is_smooth(vm, handle, behavior);
     if !smooth {
         write_element_scroll_offset(vm, handle, tx, ty)?;
@@ -573,9 +566,10 @@ pub(super) fn el_scroll_to(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> Ecma
     let handle = require_live_handle(vm, this)?;
     let cur = read_element_scroll_offset(vm, &handle);
     let (left, top, behavior) = parse_scroll_args(vm, args);
-    perform_element_scroll(
+    perform_element_scroll_for(
         vm,
         &handle,
+        Some(this),
         left.unwrap_or(cur.0),
         top.unwrap_or(cur.1),
         behavior,
@@ -587,9 +581,10 @@ pub(super) fn el_scroll_by(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> Ecma
     let handle = require_live_handle(vm, this)?;
     let cur = read_element_scroll_offset(vm, &handle);
     let (left, top, behavior) = parse_scroll_args(vm, args);
-    perform_element_scroll(
+    perform_element_scroll_for(
         vm,
         &handle,
+        Some(this),
         cur.0 + left.unwrap_or(0.0),
         cur.1 + top.unwrap_or(0.0),
         behavior,

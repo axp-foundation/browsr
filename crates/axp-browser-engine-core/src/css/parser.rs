@@ -340,7 +340,11 @@ pub(super) fn parse_declaration_list_pooled(
             } else {
                 Arc::clone(&value)
             };
-            if !has_var && shorthand_longhands(&property).is_some() {
+            let is_named_grid_area = property.as_ref() == "grid-area"
+                && !normalized_value.contains('/')
+                && normalized_value.as_ref() != "auto"
+                && super::grid_areas::is_css_ident(&normalized_value);
+            if !has_var && !is_named_grid_area && shorthand_longhands(&property).is_some() {
                 let expanded = expand_shorthand(&property, &normalized_value).unwrap_or_default();
                 if property.as_ref() == "gap"
                     && expanded.iter().any(|(name, val)| {
@@ -351,23 +355,23 @@ pub(super) fn parse_declaration_list_pooled(
                 }
                 for (name, longhand) in expanded {
                     let value = intern_arc_str(pool, &longhand);
-                    decls.push(Declaration {
-                        property: intern_arc_str(pool, name),
-                        value: Arc::clone(&value),
-                        normalized_value: value,
+                    decls.push(super::cascade_decl::build_declaration(
+                        intern_arc_str(pool, name),
+                        Arc::clone(&value),
+                        value,
                         important,
                         has_var,
-                    });
+                    ));
                 }
                 continue;
             }
-            decls.push(Declaration {
+            decls.push(super::cascade_decl::build_declaration(
                 property,
                 value,
                 normalized_value,
                 important,
                 has_var,
-            });
+            ));
         }
     }
     decls
@@ -709,6 +713,10 @@ pub(super) fn clamp_non_negative_length(len: Length) -> Length {
         Length::Vmin(n) => Length::Vmin(n.max(0.0)),
         Length::Vmax(n) => Length::Vmax(n.max(0.0)),
         Length::Calc { px, pct } => Length::Calc { px, pct },
+        other @ (Length::Math(_)
+        | Length::MinContent
+        | Length::MaxContent
+        | Length::FitContent(_)) => other,
     }
 }
 

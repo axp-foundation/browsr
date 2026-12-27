@@ -24,6 +24,7 @@ const DEFAULT_COLOR: Color = Color {
     a: 255,
 };
 
+#[allow(clippy::too_many_lines)]
 pub(super) fn serialize_computed_style(
     s: &ComputedStyle,
     resolved_width: String,
@@ -225,7 +226,12 @@ fn lookup_box_style_prop(
     push("bottom", format_length(s.bottom));
     push("left", format_length(s.left));
     push("font-size", format_px(s.font_size));
-    push("font-family", s.font_family.clone().unwrap_or_default());
+    push(
+        "font-family",
+        s.font_family
+            .clone()
+            .unwrap_or_else(|| "sans-serif".to_owned()),
+    );
     push("font-weight", s.font_weight.to_string());
     push("font-stretch", format!("{}%", format_num(s.font_stretch)));
     push(
@@ -691,7 +697,8 @@ pub(super) fn format_color(c: Color) -> String {
     if c.a == 255 {
         return format!("rgb({}, {}, {})", c.r, c.g, c.b);
     }
-    let a = format_num(f32::from(c.a) / 255.0);
+    let rounded = ((f32::from(c.a) / 255.0) * 100.0).round() / 100.0;
+    let a = format_num(rounded);
     format!("rgba({}, {}, {}, {a})", c.r, c.g, c.b)
 }
 
@@ -726,6 +733,11 @@ pub(super) fn format_length(l: Length) -> String {
                 )
             }
         }
+        Length::Math(id) => crate::css::format_calc(id),
+        Length::MinContent => "min-content".to_owned(),
+        Length::MaxContent => "max-content".to_owned(),
+        Length::FitContent(None) => "fit-content".to_owned(),
+        Length::FitContent(Some(id)) => format!("fit-content({})", crate::css::format_calc(id)),
     }
 }
 

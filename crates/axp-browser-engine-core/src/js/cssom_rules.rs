@@ -19,11 +19,12 @@ use crate::js::idl_core_ctors::core_iface_proto;
 use super::cssom_keyframes::build_live_keyframes_rule;
 use super::cssom_nested_helpers::{
     normalize_container_query_text, read_rule_nested_css_text, read_rule_nested_decls,
-    read_rule_nested_items, style_rule_delete_rule, style_rule_insert_rule,
+    read_rule_nested_items,
 };
 use super::cssom_owner_sheet::sync_owner_style_element;
 use super::cssom_rule_types::{
     FONT_FACE_RULE, MEDIA_RULE, STYLE_RULE, at_rule_keyword, attach_rule_common, build_sheet_rule,
+    define_nested_rules, define_style_accessor,
 };
 pub(super) use super::cssom_rules_fmt::build_css_rule_list_proxy;
 use super::cssom_rules_fmt::{
@@ -75,7 +76,7 @@ fn read_rule_decls(vm: &Vm, d: SheetRefData) -> String {
         .unwrap_or_default()
 }
 
-fn write_rule_decls(vm: &mut Vm, d: SheetRefData, new_decls: &str) -> EcmaResult<()> {
+pub(super) fn write_rule_decls(vm: &mut Vm, d: SheetRefData, new_decls: &str) -> EcmaResult<()> {
     let cleaned = strip_nested_blocks(new_decls);
     let (owner, joined) = {
         let Some(data) = vm.host_data_mut::<CssStyleSheetData>(d.sheet) else {
@@ -129,9 +130,12 @@ fn write_rule_decls(vm: &mut Vm, d: SheetRefData, new_decls: &str) -> EcmaResult
 }
 
 fn rewrite_rule_selector(vm: &mut Vm, d: SheetRefData, new_sel: &str) -> EcmaResult<()> {
-    let preprocessed = new_sel.replace('\0', "\u{FFFD}");
-    let Some(trimmed) = normalize_nth_selectors(preprocessed.trim()).filter(|s| !s.is_empty())
-    else {
+    let raw_trimmed = new_sel.replace('\0', "\u{FFFD}");
+    let raw_trimmed = raw_trimmed.trim();
+    if raw_trimmed.is_empty() || crate::css::parse_selector_list_strict(raw_trimmed).is_err() {
+        return Ok(());
+    }
+    let Some(trimmed) = normalize_nth_selectors(raw_trimmed).filter(|s| !s.is_empty()) else {
         return Ok(());
     };
     let trimmed = trimmed.as_str();
@@ -398,7 +402,7 @@ fn nested_rule_at(
     }
 }
 
-fn build_nested_rule_list_proxy(
+pub(super) fn build_nested_rule_list_proxy(
     vm: &mut Vm,
     parent_d: SheetRefData,
     parent_obj: Handle,
@@ -720,27 +724,4 @@ pub(super) fn build_css_rule_obj(
         define_nested_rules(vm, obj, d)?;
     }
     Ok(obj)
-}
-
-fn define_nested_rules(vm: &mut Vm, obj: Handle, d: SheetRefData) -> EcmaResult<()> {
-    let nested_list = build_nested_rule_list_proxy(vm, d, obj)?;
-    define_readonly_prop(vm, obj, "cssRules", JsValue::from_handle(nested_list))?;
-    define_method(vm, obj, "insertRule", Box::new(style_rule_insert_rule))?;
-    define_method(vm, obj, "deleteRule", Box::new(style_rule_delete_rule))
-}
-
-fn define_style_accessor(vm: &mut Vm, obj: Handle, d: SheetRefData) -> EcmaResult<()> {
-    let st = style_decl_proxy(vm, d)?;
-    define_accessor(
-        vm,
-        obj,
-        "style",
-        Some(Box::new(move |_, _, _| Ok(JsValue::from_handle(st)))),
-        Some(Box::new(|vm, this, args| {
-            if let Some(d) = read_ref_data(vm, this) {
-                write_rule_decls(vm, d, &arg_str(vm, args, 0))?;
-            }
-            Ok(js_undef())
-        })),
-    )
 }

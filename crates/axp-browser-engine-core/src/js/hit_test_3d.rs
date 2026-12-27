@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use crate::css::{StyleMap, TransformStyle, compose_matrix3d_with_origin};
+use crate::css::{StyleMap, TransformStyle, compose_affine, compose_matrix3d_with_origin};
 use crate::dom::{NO_NODE, SlabDom};
 use crate::layout::{LayoutBox, LayoutTree};
 
@@ -144,10 +144,20 @@ fn accumulated_matrix(
     let mut acc = IDENTITY;
     let mut parent_origin = (0.0f64, 0.0f64);
     for (idx, &id) in chain.iter().enumerate() {
-        let (x, y, w, h) = *bounds_map.get(&id)?;
+        let (bx, by, w, h) = *bounds_map.get(&id)?;
+        let style = styles.get(&id);
+        let (tx, ty) = style
+            .filter(|s| !s.transform_ops.is_empty())
+            .map_or((0.0, 0.0), |s| {
+                let m = compose_affine(&s.transform_ops, w, h, s.transform_origin);
+                (
+                    if m[4].is_finite() { m[4] } else { 0.0 },
+                    if m[5].is_finite() { m[5] } else { 0.0 },
+                )
+            });
+        let (x, y) = (bx - tx, by - ty);
         let dx = x - parent_origin.0;
         let dy = y - parent_origin.1;
-        let style = styles.get(&id);
         let local = style
             .filter(|s| !s.transform_ops.is_empty())
             .map_or(IDENTITY, |s| {
@@ -217,6 +227,18 @@ pub(super) fn elements_from_point_3d(
         }
     }
     hits.sort_by(|a, b| {
+        let a_flat = !styles
+            .get(&a.2)
+            .is_some_and(|s| s.transform_style == TransformStyle::Preserve3d);
+        let b_flat = !styles
+            .get(&b.2)
+            .is_some_and(|s| s.transform_style == TransformStyle::Preserve3d);
+        if a_flat && is_dom_ancestor(dom, a.2, b.2) {
+            return std::cmp::Ordering::Greater;
+        }
+        if b_flat && is_dom_ancestor(dom, b.2, a.2) {
+            return std::cmp::Ordering::Less;
+        }
         if (b.0 - a.0).abs() > 1e-3 {
             b.0.total_cmp(&a.0)
         } else {
@@ -224,6 +246,26 @@ pub(super) fn elements_from_point_3d(
         }
     });
     hits.into_iter().map(|(_, _, slot)| slot).collect()
+}
+
+fn is_dom_ancestor(dom: &SlabDom, anc: u32, desc: u32) -> bool {
+    let mut cur = dom
+        .get(desc)
+        .and_then(|n| (n.parent != NO_NODE).then_some(n.parent));
+    let mut guard = 0usize;
+    while let Some(id) = cur {
+        if id == anc {
+            return true;
+        }
+        if guard > 256 {
+            return false;
+        }
+        guard += 1;
+        cur = dom
+            .get(id)
+            .and_then(|n| (n.parent != NO_NODE).then_some(n.parent));
+    }
+    false
 }
 
 /// Return the topmost visible element slot hit at `(x, y)` with 3D transform mapping.

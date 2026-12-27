@@ -1,5 +1,7 @@
 //! Primitive CSS style value enums and structs shared across layout and cascade.
 
+use super::calc_expr::{CalcId, eval_calc};
+
 /// CSS `display` keyword supported by the core layout engine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Display {
@@ -73,6 +75,14 @@ pub enum Length {
         /// Percentage term relative to the containing block (`0.0..=100.0`).
         pct: f32,
     },
+    /// Deferred CSS math expression (`min`, `max`, `clamp`, nested `calc`) preserving `%` + `px`.
+    Math(CalcId),
+    /// Intrinsic minimum content sizing keyword (`min-content`).
+    MinContent,
+    /// Intrinsic maximum content sizing keyword (`max-content`).
+    MaxContent,
+    /// Intrinsic fit-content sizing keyword (`fit-content` or `fit-content(<length-percentage>)`).
+    FitContent(Option<CalcId>),
 }
 
 impl Length {
@@ -85,6 +95,89 @@ impl Length {
             Self::Vmin(v) => Some(viewport_w.min(viewport_h) * v / 100.0),
             Self::Vmax(v) => Some(viewport_w.max(viewport_h) * v / 100.0),
             _ => None,
+        }
+    }
+
+    /// Resolve a length against a containing-block `base` in CSS pixels.
+    ///
+    /// Returns `0.0` for `auto`, intrinsic sizing keywords, and unresolved viewport units.
+    #[must_use]
+    pub fn resolve(self, base: f32) -> f32 {
+        let val = match self {
+            Self::Px(px) => px,
+            Self::Percent(pct) => base * pct / 100.0,
+            Self::Calc { px, pct } => base * pct / 100.0 + px,
+            Self::Math(id) => eval_calc(id, base),
+            Self::Auto
+            | Self::MinContent
+            | Self::MaxContent
+            | Self::FitContent(_)
+            | Self::Vw(_)
+            | Self::Vh(_)
+            | Self::Vmin(_)
+            | Self::Vmax(_) => 0.0,
+        };
+        if val.is_finite() { val } else { 0.0 }
+    }
+
+    /// Resolve a length against `base` and viewport dimensions, returning `None` for keywords.
+    #[must_use]
+    pub fn resolve_with_viewport(self, base: f32, viewport_w: f32, viewport_h: f32) -> Option<f32> {
+        let val = match self {
+            Self::Px(px) => px,
+            Self::Percent(pct) => base * pct / 100.0,
+            Self::Calc { px, pct } => base * pct / 100.0 + px,
+            Self::Math(id) => eval_calc(id, base),
+            Self::Vw(_) | Self::Vh(_) | Self::Vmin(_) | Self::Vmax(_) => {
+                self.resolve_viewport_px(viewport_w, viewport_h)?
+            }
+            Self::Auto | Self::MinContent | Self::MaxContent | Self::FitContent(_) => return None,
+        };
+        val.is_finite().then_some(val)
+    }
+
+    /// Return `true` when this value is `min-content`, `max-content`, or `fit-content(...)`.
+    #[must_use]
+    pub const fn is_intrinsic_keyword(self) -> bool {
+        matches!(
+            self,
+            Self::MinContent | Self::MaxContent | Self::FitContent(_)
+        )
+    }
+
+    /// Format `Math` or intrinsic sizing keyword variants for CSSOM serialization.
+    #[must_use]
+    pub fn format_keyword_or_math(self) -> Option<String> {
+        match self {
+            Self::Math(id) => Some(super::calc_expr::format_calc(id)),
+            Self::MinContent => Some("min-content".to_owned()),
+            Self::MaxContent => Some("max-content".to_owned()),
+            Self::FitContent(None) => Some("fit-content".to_owned()),
+            Self::FitContent(Some(id)) => Some(format!(
+                "fit-content({})",
+                super::calc_expr::format_calc(id)
+            )),
+            _ => None,
+        }
+    }
+
+    /// Return a stable 128-bit bit-exact key for hashing and equality.
+    #[must_use]
+    pub const fn hash_key(self) -> [u64; 2] {
+        match self {
+            Self::Auto => [0, 0],
+            Self::Px(v) => [1, v.to_bits() as u64],
+            Self::Percent(v) => [2, v.to_bits() as u64],
+            Self::Vw(v) => [3, v.to_bits() as u64],
+            Self::Vh(v) => [4, v.to_bits() as u64],
+            Self::Vmin(v) => [5, v.to_bits() as u64],
+            Self::Vmax(v) => [6, v.to_bits() as u64],
+            Self::Calc { px, pct } => [7, (px.to_bits() as u64) | ((pct.to_bits() as u64) << 32)],
+            Self::Math(id) => [8, id.raw() as u64],
+            Self::MinContent => [9, 0],
+            Self::MaxContent => [10, 0],
+            Self::FitContent(None) => [11, 0],
+            Self::FitContent(Some(id)) => [12, id.raw() as u64],
         }
     }
 }
@@ -328,6 +421,24 @@ pub struct GridPlacement {
     pub end: GridLine,
 }
 
+/// CSS Grid auto-repetition mode (`auto-fill` or `auto-fit`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum GridAutoRepeatKind {
+    /// `repeat(auto-fill, ...)` keeps empty repeated tracks.
+    AutoFill,
+    /// `repeat(auto-fit, ...)` collapses empty repeated tracks.
+    AutoFit,
+}
+
+/// Repeated track list attached to `repeat(auto-fill | auto-fit, ...)`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GridAutoRepeat {
+    /// Repetition mode (`auto-fill` or `auto-fit`).
+    pub kind: GridAutoRepeatKind,
+    /// Track sizing functions inside the repeat block.
+    pub tracks: Vec<GridTrack>,
+}
+
 /// Boxed explicit CSS Grid track lists attached lazily to [`super::types::ComputedStyle`].
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct GridTracks {
@@ -335,6 +446,10 @@ pub struct GridTracks {
     pub columns: Vec<GridTrack>,
     /// Explicit CSS Grid row track definitions (capped at `MAX_GRID_TRACKS`).
     pub rows: Vec<GridTrack>,
+    /// Optional `repeat(auto-fill | auto-fit, ...)` column repetition and insertion index.
+    pub columns_auto_repeat: Option<(usize, GridAutoRepeat)>,
+    /// Optional `repeat(auto-fill | auto-fit, ...)` row repetition and insertion index.
+    pub rows_auto_repeat: Option<(usize, GridAutoRepeat)>,
     /// Optional column template preserving named lines and deferred `auto-fit`/`auto-fill`.
     pub col_template: Option<super::grid_lines::GridTrackTemplate>,
     /// Optional row template preserving named lines and deferred `auto-fit`/`auto-fill`.

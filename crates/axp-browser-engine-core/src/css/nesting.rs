@@ -198,11 +198,12 @@ fn scan_braced_body(
 #[must_use]
 pub(super) fn resolve_nested_selector(parent: &str, nested: &str) -> String {
     let parent_trimmed = parent.trim();
-    let parent_sub = if has_top_level_comma(parent_trimmed) {
-        format!(":is({parent_trimmed})")
-    } else {
-        parent_trimmed.to_owned()
-    };
+    let parent_sub =
+        if has_top_level_comma(parent_trimmed) || has_top_level_combinator(parent_trimmed) {
+            format!(":is({parent_trimmed})")
+        } else {
+            parent_trimmed.to_owned()
+        };
 
     let mut resolved = Vec::new();
     for raw in super::values::split_top_level_commas(nested) {
@@ -263,6 +264,34 @@ fn has_top_level_comma(s: &str) -> bool {
             '(' | '[' => depth = depth.saturating_add(1),
             ')' | ']' => depth = depth.saturating_sub(1),
             ',' if depth == 0 => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
+fn has_top_level_combinator(s: &str) -> bool {
+    let mut depth = 0usize;
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    for ch in s.chars() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if let Some(q) = quote {
+            if ch == '\\' {
+                escaped = true;
+            } else if ch == q {
+                quote = None;
+            }
+            continue;
+        }
+        match ch {
+            '"' | '\'' => quote = Some(ch),
+            '(' | '[' => depth = depth.saturating_add(1),
+            ')' | ']' => depth = depth.saturating_sub(1),
+            ' ' | '\t' | '\n' | '\r' | '>' | '+' | '~' if depth == 0 => return true,
             _ => {}
         }
     }

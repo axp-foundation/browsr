@@ -13,6 +13,7 @@ use super::flex_grid::{GridAutoFlow, GridTemplateAreas};
 use super::keyframes::AnimationSpec;
 pub use super::presentation::{Cursor, Float, TextTransform, WhiteSpace};
 use super::pseudo_props::{ContentValue, CounterOp, ListStylePosition, ListStyleType, QuotesSpec};
+use super::rare_style::RareStyle;
 use super::selector::Selector;
 use super::table_props::TableStyleProps;
 use super::text_props::{
@@ -96,6 +97,8 @@ pub struct ComputedStyle {
     pub object_position: ObjectPosition,
     /// Basic-shape CSS `clip-path`.
     pub clip_path: ClipPath,
+    /// Legacy CSS `clip: rect(top, right, bottom, left)` offsets in CSS pixels (`None` = `auto`).
+    pub clip_rect: Option<[Option<f32>; 4]>,
     /// Ordered CSS `filter` function list.
     pub filters: Vec<CssFilter>,
     /// Ordered CSS `backdrop-filter` function list.
@@ -277,6 +280,8 @@ pub struct ComputedStyle {
     pub grid_column: GridPlacement,
     /// CSS Grid item row placement (`grid-row`).
     pub grid_row: GridPlacement,
+    /// Named CSS Grid area placement (`grid-area: <ident>`).
+    pub grid_area: Option<Box<str>>,
     /// Optional raw `<grid-line>` tokens for placements referencing named lines.
     pub grid_named_lines: Option<Box<super::grid_lines::GridNamedLineRefs>>,
     /// Grouped CSS table formatting properties.
@@ -287,6 +292,8 @@ pub struct ComputedStyle {
     pub container_name: Option<String>,
     /// Optional CSS `animation` shorthand/longhand state for forwards-fill keyframes.
     pub animation: Option<Box<AnimationSpec>>,
+    /// Lazily allocated copy-on-write rare longhand property overrides (`None` for common nodes).
+    pub(crate) rare: Option<Arc<RareStyle>>,
     /// CSS `transition` specifications.
     pub transitions: Vec<TransitionSpec>,
     /// CSS `content` value for pseudo-elements.
@@ -419,13 +426,19 @@ impl ComputedStyle {
         if let Some(bit) = stretch_bit {
             self.stretch_size_flags &= !(1 << bit);
         }
+        let len = match kind {
+            Self::INTRINSIC_MIN_CONTENT => Length::MinContent,
+            Self::INTRINSIC_MAX_CONTENT => Length::MaxContent,
+            Self::INTRINSIC_FIT_CONTENT => Length::FitContent(None),
+            _ => Length::Auto,
+        };
         match property {
-            "width" => self.width = Length::Auto,
-            "height" => self.height = Length::Auto,
-            "min-width" => self.min_width = Length::Auto,
-            "max-width" => self.max_width = Length::Auto,
-            "min-height" => self.min_height = Length::Auto,
-            "max-height" => self.max_height = Length::Auto,
+            "width" => self.width = len,
+            "height" => self.height = len,
+            "min-width" => self.min_width = len,
+            "max-width" => self.max_width = len,
+            "min-height" => self.min_height = len,
+            "max-height" => self.max_height = len,
             _ => {}
         }
         true
@@ -496,6 +509,7 @@ impl Default for ComputedStyle {
             object_fit: ObjectFit::Fill,
             object_position: ObjectPosition::center(),
             clip_path: ClipPath::None,
+            clip_rect: None,
             filters: Vec::new(),
             backdrop_filters: Vec::new(),
             mask_image: None,
@@ -585,11 +599,13 @@ impl Default for ComputedStyle {
             grid_template_areas: None,
             grid_column: GridPlacement::default(),
             grid_row: GridPlacement::default(),
+            grid_area: None,
             grid_named_lines: None,
             table_props: TableStyleProps::default(),
             container_type: None,
             container_name: None,
             animation: None,
+            rare: None,
             transitions: Vec::new(),
             content: ContentValue::Normal,
             counter_reset: Vec::new(),
@@ -664,6 +680,50 @@ impl InheritedFlags {
     }
 }
 
+/// Sentinel value for [`Declaration::longhand_id`] when a property has no longhand table entry.
+pub(super) const NO_LONGHAND: u16 = u16::MAX;
+
+/// Pre-parsed CSS-wide keyword attached to a [`Declaration`] at parse time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub(super) enum CssWideKeyword {
+    None = 0,
+    Initial = 1,
+    Inherit = 2,
+    Unset = 3,
+}
+
+impl CssWideKeyword {
+    pub(super) fn parse(normalized_value: &str) -> Self {
+        match normalized_value {
+            "initial" => Self::Initial,
+            "inherit" => Self::Inherit,
+            "unset" | "revert" | "revert-layer" => Self::Unset,
+            _ => Self::None,
+        }
+    }
+}
+
+/// Compact pre-resolved metadata flags for a [`Declaration`].
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct DeclFlags(u8);
+
+impl DeclFlags {
+    pub(super) const IS_CUSTOM: u8 = 1 << 0;
+    pub(super) const IS_SHORTHAND: u8 = 1 << 1;
+    pub(super) const IS_CORE_ONLY: u8 = 1 << 2;
+    pub(super) const IS_ANIMATION: u8 = 1 << 3;
+    pub(super) const RARE_USE_RAW: u8 = 1 << 4;
+
+    pub(super) const fn from_bits(bits: u8) -> Self {
+        Self(bits)
+    }
+
+    pub(super) const fn has(self, bit: u8) -> bool {
+        (self.0 & bit) != 0
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(super) struct Declaration {
     pub(super) property: Arc<str>,
@@ -671,6 +731,10 @@ pub(super) struct Declaration {
     pub(super) normalized_value: Arc<str>,
     pub(super) important: bool,
     pub(super) has_var: bool,
+    #[allow(dead_code)]
+    pub(super) wide: CssWideKeyword,
+    pub(super) flags: DeclFlags,
+    pub(super) longhand_id: u16,
 }
 
 #[derive(Debug, Clone)]

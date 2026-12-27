@@ -174,6 +174,11 @@ fn fmt_margin_length(len: Length) -> String {
                 fmt_margin_num(px.abs())
             )
         }
+        Length::Math(id) => crate::css::format_calc(id),
+        Length::MinContent => "min-content".to_owned(),
+        Length::MaxContent => "max-content".to_owned(),
+        Length::FitContent(None) => "fit-content".to_owned(),
+        Length::FitContent(Some(id)) => format!("fit-content({})", crate::css::format_calc(id)),
         Length::Auto => "auto".to_owned(),
     }
 }

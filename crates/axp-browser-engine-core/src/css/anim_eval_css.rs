@@ -239,3 +239,19 @@ pub(super) fn try_interp_padding_shorthand(from: &str, to: &str, t: f32) -> Opti
         format!("{top} {right} {bottom} {left}")
     })
 }
+
+pub(super) fn fmt_display(d: super::types::Display) -> &'static str {
+    use super::types::Display;
+    match d {
+        Display::None => "none",
+        Display::Block => "block",
+        Display::Inline => "inline",
+        Display::Flex => "flex",
+        Display::Grid => "grid",
+        Display::Table => "table",
+        Display::TableRow => "table-row",
+        Display::TableCell => "table-cell",
+        Display::Contents => "contents",
+        Display::FlowRoot => "flow-root",
+    }
+}

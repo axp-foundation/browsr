@@ -459,6 +459,8 @@ fn simple_pseudo_matches(
         PseudoClass::OutOfRange => super::selectors_validity::is_out_of_range(dom, slot),
         PseudoClass::PlaceholderShown => super::selector::is_placeholder_shown(dom, slot),
         PseudoClass::PopoverOpen => slot.popover_open,
+        PseudoClass::Link => is_link_element(slot),
+        PseudoClass::Visited => false,
         PseudoClass::Is(_) | PseudoClass::Where(_) | PseudoClass::Not(_) | PseudoClass::Has(_) => {
             false
         }
@@ -517,6 +519,12 @@ pub(super) fn next_matching_type_sibling(dom: &SlabDom, slot: &NodeSlot) -> Opti
     None
 }
 
+pub(super) fn is_link_element(slot: &NodeSlot) -> bool {
+    slot.element_tag()
+        .is_some_and(|tag| tag.eq_ignore_ascii_case("a") || tag.eq_ignore_ascii_case("area"))
+        && slot.attr("href").is_some()
+}
+
 pub(super) fn is_checked_element(slot: &NodeSlot) -> bool {
     let Some(tag) = slot.element_tag() else {
         return false;
@@ -525,10 +533,12 @@ pub(super) fn is_checked_element(slot: &NodeSlot) -> bool {
         let is_checkable = slot
             .attr("type")
             .is_some_and(|t| t.eq_ignore_ascii_case("checkbox") || t.eq_ignore_ascii_case("radio"));
-        return is_checkable && slot.is_checked();
+        return is_checkable && slot.dirty_checked.unwrap_or_else(|| slot.is_checked());
     }
     if tag.eq_ignore_ascii_case("option") {
-        return slot.attr("selected").is_some();
+        return slot
+            .dirty_selected
+            .unwrap_or_else(|| slot.attr("selected").is_some());
     }
     false
 }
@@ -594,16 +604,17 @@ fn matches_has_relative(
     };
     match rel.leading_combinator {
         Combinator::Child => anchor.children.iter().any(|&child_idx| {
-            dom.get(child_idx).is_some_and(NodeSlot::is_real_element)
-                && selector_matches_at_depth(
-                    dom,
-                    child_idx,
-                    &rel.selector,
-                    state,
-                    scope_slot,
-                    depth,
-                    remaining_steps,
-                )
+            dom.get(child_idx).is_some_and(|child| {
+                !super::has_index::is_shadow_boundary(child) && child.is_real_element()
+            }) && selector_matches_at_depth(
+                dom,
+                child_idx,
+                &rel.selector,
+                state,
+                scope_slot,
+                depth,
+                remaining_steps,
+            )
         }),
         Combinator::Descendant => has_descendant_match(
             dom,
@@ -669,6 +680,9 @@ fn has_descendant_match(
         let Some(slot) = dom.get(cur) else {
             continue;
         };
+        if super::has_index::is_shadow_boundary(slot) {
+            continue;
+        }
         if slot.is_real_element()
             && selector_matches_at_depth(
                 dom,

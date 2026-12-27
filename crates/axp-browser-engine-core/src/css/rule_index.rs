@@ -7,8 +7,11 @@ use std::sync::Arc;
 use crate::dom::{NO_NODE, SlabDom};
 use crate::font_face::FontFaceRegistry;
 
-use super::at_rules::{LayerRegistry, MediaEnv};
-use super::at_rules_ext::ImportRule;
+use super::at_rules::{LayerRegistry, MediaEnv, media_query_matches};
+use super::at_rules_ext::{ImportRule, eval_supports_query};
+use super::bloom::SelectorAncestorBloom;
+use super::has_index::HasInvalidationIndex;
+use super::imports::{CssImportStore, MAX_IMPORT_DEPTH, resolve_import_url};
 use super::intern::{
     CssAtom, CssInterner, InternedSelector, RuleInvalidationFlags, compile_selector,
 };
@@ -33,6 +36,7 @@ pub(super) struct ParsedSheet {
     pub(super) local_layers: Vec<String>,
     pub(super) properties: PropertyRegistry,
     pub(crate) font_faces: FontFaceRegistry,
+    pub(super) imports: Vec<ImportRule>,
 }
 
 impl ParsedSheet {
@@ -82,13 +86,15 @@ impl SheetCache {
     }
 }
 
-/// Pre-compiled combined stylesheet rules, interned selector index, and `@property` registry.
+/// Pre-compiled combined stylesheet rules, interned selector index, `@keyframes`, and `@property` registry.
 pub(super) struct CompiledRuleSet {
     pub(super) rules: Vec<StyleRule>,
     pub(super) rule_set: RuleSet,
     pub(super) properties: PropertyRegistry,
+    pub(super) keyframes: super::keyframes::KeyframeMap,
     pub(super) has_custom_props: bool,
     pub(super) has_container_queries: bool,
+    pub(super) has_pseudo_element_rules: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -99,8 +105,18 @@ struct RuleSetCacheKey {
     total_bytes: usize,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct RuleSetEpochKey {
+    dom_id: u64,
+    style_epoch: u64,
+    media_env_key: u64,
+    extra_hash: u64,
+}
+
 struct RuleSetCache {
     entries: FxHashMap<RuleSetCacheKey, Arc<CompiledRuleSet>>,
+    epoch_entries: FxHashMap<RuleSetEpochKey, Arc<CompiledRuleSet>>,
+    epoch_order: VecDeque<RuleSetEpochKey>,
     order: VecDeque<RuleSetCacheKey>,
 }
 
@@ -108,12 +124,32 @@ impl RuleSetCache {
     fn new() -> Self {
         Self {
             entries: FxHashMap::default(),
+            epoch_entries: FxHashMap::default(),
+            epoch_order: VecDeque::new(),
             order: VecDeque::new(),
         }
     }
 
     fn get(&self, key: &RuleSetCacheKey) -> Option<Arc<CompiledRuleSet>> {
         self.entries.get(key).cloned()
+    }
+
+    fn get_by_epoch(&self, key: &RuleSetEpochKey) -> Option<Arc<CompiledRuleSet>> {
+        self.epoch_entries.get(key).cloned()
+    }
+
+    fn insert_epoch(&mut self, key: RuleSetEpochKey, compiled: Arc<CompiledRuleSet>) {
+        if self.epoch_entries.contains_key(&key) {
+            return;
+        }
+        while self.epoch_order.len() >= MAX_CACHED_RULESETS {
+            let Some(oldest) = self.epoch_order.pop_front() else {
+                break;
+            };
+            self.epoch_entries.remove(&oldest);
+        }
+        self.epoch_order.push_back(key);
+        self.epoch_entries.insert(key, compiled);
     }
 
     fn insert(&mut self, key: RuleSetCacheKey, compiled: Arc<CompiledRuleSet>) {
@@ -144,14 +180,82 @@ pub(super) fn get_or_compile_ruleset(
     extra_css: &[&str],
 ) -> Arc<CompiledRuleSet> {
     let env_key = media_env_key(env);
-    let style_sheets = collect_style_sheets_with_owners(dom);
+    let extra_hash = hash_extra_css(extra_css);
+    let epoch_key = RuleSetEpochKey {
+        dom_id: dom.instance_id(),
+        style_epoch: dom.style_epoch(),
+        media_env_key: env_key,
+        extra_hash,
+    };
+    if let Some(hit) = RULESET_CACHE.with(|cache| cache.borrow().get_by_epoch(&epoch_key)) {
+        return hit;
+    }
 
+    let style_slot_texts: Vec<(u32, String, Option<u32>)> =
+        super::single_style::collect_style_slot_texts_fast(dom)
+            .into_iter()
+            .map(|(slot_idx, css)| {
+                let owner_parent = dom
+                    .get(slot_idx)
+                    .map(|s| s.parent)
+                    .filter(|&p| p != NO_NODE);
+                (slot_idx, css, owner_parent)
+            })
+            .collect();
+    let import_store = dom.css_imports.as_deref();
+    let import_rev = import_store.map_or(0, CssImportStore::revision);
+    let key = compute_ruleset_cache_key(&style_slot_texts, extra_css, env_key, import_rev);
+    if import_rev == 0
+        && let Some(hit) = RULESET_CACHE.with(|cache| cache.borrow().get(&key))
+    {
+        RULESET_CACHE.with(|cache| cache.borrow_mut().insert_epoch(epoch_key, Arc::clone(&hit)));
+        return hit;
+    }
+
+    let compiled = Arc::new(compile_ruleset_from_sheets(
+        &style_slot_texts,
+        extra_css,
+        import_store,
+        env,
+        env_key,
+    ));
+    RULESET_CACHE.with(|cache| {
+        let mut c = cache.borrow_mut();
+        if import_rev == 0 {
+            c.insert(key, Arc::clone(&compiled));
+        }
+        c.insert_epoch(epoch_key, Arc::clone(&compiled));
+    });
+    compiled
+}
+
+fn hash_extra_css(extra_css: &[&str]) -> u64 {
+    if extra_css.is_empty() {
+        return 0;
+    }
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for css in extra_css {
+        let ch = fnv1a_hash(css.as_bytes());
+        for b in ch.to_le_bytes().into_iter().chain(css.len().to_le_bytes()) {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+    h
+}
+
+fn compute_ruleset_cache_key(
+    style_slot_texts: &[(u32, String, Option<u32>)],
+    extra_css: &[&str],
+    media_env_key: u64,
+    import_rev: u64,
+) -> RuleSetCacheKey {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     let mut sheet_count = 0usize;
     let mut total_bytes = 0usize;
-    for (css, owner_parent) in style_sheets
+    for (css, owner_parent) in style_slot_texts
         .iter()
-        .map(|(css, owner)| (css.as_str(), *owner))
+        .map(|(_, css, owner)| (css.as_str(), *owner))
         .chain(extra_css.iter().copied().map(|css| (css, None)))
     {
         let h = fnv1a_hash(css.as_bytes());
@@ -168,33 +272,58 @@ pub(super) fn get_or_compile_ruleset(
         sheet_count = sheet_count.saturating_add(1);
         total_bytes = total_bytes.saturating_add(css.len());
     }
-
-    let key = RuleSetCacheKey {
-        media_env_key: env_key,
+    if import_rev != 0 {
+        for b in import_rev.to_le_bytes() {
+            hash ^= u64::from(b);
+            hash = hash.wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+    RuleSetCacheKey {
+        media_env_key,
         sheets_hash: hash,
         sheet_count,
         total_bytes,
-    };
-    if let Some(hit) = RULESET_CACHE.with(|cache| cache.borrow().get(&key)) {
-        return hit;
     }
+}
 
+fn compile_ruleset_from_sheets(
+    style_slot_texts: &[(u32, String, Option<u32>)],
+    extra_css: &[&str],
+    import_store: Option<&CssImportStore>,
+    env: &MediaEnv,
+    env_key: u64,
+) -> CompiledRuleSet {
     let mut rules = Vec::new();
     let mut layers = LayerRegistry::default();
     let mut properties = PropertyRegistry::new();
     let mut next_order = 0usize;
-    for (css, owner_parent) in style_sheets
-        .iter()
-        .map(|(css, owner)| (css.as_str(), *owner))
-        .chain(extra_css.iter().copied().map(|css| (css, None)))
-    {
+    let mut ancestors = Vec::new();
+    for (slot_idx, css, owner_parent) in style_slot_texts {
+        let sheet = parse_stylesheet_cached(css, env, env_key);
+        let base_url = import_store.and_then(|s| {
+            s.style_base_url(*slot_idx)
+                .or_else(|| s.document_base_url())
+        });
+        let mut ctx = ImportMergeContext {
+            env,
+            env_key,
+            import_store,
+            layers: &mut layers,
+            properties: &mut properties,
+            out_rules: &mut rules,
+            next_order: &mut next_order,
+            ancestors: &mut ancestors,
+        };
+        merge_sheet_with_imports(&sheet, base_url, *owner_parent, 0, &mut ctx);
+    }
+    for css in extra_css {
         let sheet = parse_stylesheet_cached(css, env, env_key);
         merge_parsed_sheet(
             &sheet,
             &mut layers,
             &mut properties,
             None,
-            owner_parent,
+            None,
             &mut rules,
             &mut next_order,
         );
@@ -207,86 +336,33 @@ pub(super) fn get_or_compile_ruleset(
                 .any(|d| d.has_var || d.property.starts_with("--"))
         });
     let has_container_queries = rules.iter().any(|r| r.container_query.is_some());
+    let has_pseudo_element_rules = rules_have_pseudo_elements(&rules);
     let rule_set = RuleSet::from_rules(&rules);
-    let compiled = Arc::new(CompiledRuleSet {
+    let style_texts: Vec<String> = style_slot_texts.iter().map(|(_, s, _)| s.clone()).collect();
+    let keyframes =
+        super::keyframes::collect_keyframes_for_texts(&style_texts, extra_css, env, env_key);
+    CompiledRuleSet {
         rules,
         rule_set,
         properties,
+        keyframes,
         has_custom_props,
         has_container_queries,
-    });
-    RULESET_CACHE.with(|cache| cache.borrow_mut().insert(key, Arc::clone(&compiled)));
-    compiled
+        has_pseudo_element_rules,
+    }
 }
 
-fn collect_style_sheets_with_owners(dom: &SlabDom) -> Vec<(String, Option<u32>)> {
-    let style_slots = dom.style_slots();
-    if style_slots.is_empty() {
-        return Vec::new();
-    }
-    let doc_slot = dom.document_slot();
-    let mut connected: Vec<(Vec<u32>, u32)> = Vec::with_capacity(style_slots.len());
-    for &slot_idx in style_slots {
-        if let Some(chain) = connected_style_chain_local(dom, doc_slot, slot_idx) {
-            connected.push((chain, slot_idx));
-        }
-    }
-    if connected.len() > 1 {
-        connected.sort_by(|(a, _), (b, _)| compare_doc_order_local(dom, a, b));
-    }
-    connected
-        .into_iter()
-        .map(|(_, slot_idx)| {
-            let owner_parent = dom
-                .get(slot_idx)
-                .map(|s| s.parent)
-                .filter(|&p| p != NO_NODE);
-            (dom.text_content(slot_idx), owner_parent)
-        })
-        .collect()
-}
-
-fn connected_style_chain_local(dom: &SlabDom, doc_slot: u32, style_slot: u32) -> Option<Vec<u32>> {
-    let mut chain = Vec::new();
-    let mut cur = style_slot;
-    while chain.len() <= 257 {
-        let slot = dom.get(cur)?;
-        if cur != style_slot
-            && slot.tag().is_some_and(|tag| {
-                tag.eq_ignore_ascii_case("style") || tag.eq_ignore_ascii_case("template")
-            })
-        {
-            return None;
-        }
-        chain.push(cur);
-        if cur == doc_slot {
-            chain.reverse();
-            return Some(chain);
-        }
-        if slot.parent == NO_NODE {
-            return None;
-        }
-        cur = slot.parent;
-    }
-    None
-}
-
-fn compare_doc_order_local(dom: &SlabDom, a: &[u32], b: &[u32]) -> std::cmp::Ordering {
-    let common = a.len().min(b.len());
-    for i in 0..common {
-        if a[i] != b[i] {
-            let Some(parent_idx) = i.checked_sub(1) else {
-                return a[i].cmp(&b[i]);
-            };
-            let Some(parent) = dom.get(a[parent_idx]) else {
-                return a[i].cmp(&b[i]);
-            };
-            let pos_a = parent.children.iter().position(|&c| c == a[i]);
-            let pos_b = parent.children.iter().position(|&c| c == b[i]);
-            return pos_a.cmp(&pos_b);
-        }
-    }
-    a.len().cmp(&b.len())
+fn rules_have_pseudo_elements(rules: &[StyleRule]) -> bool {
+    rules.iter().any(|r| {
+        matches!(
+            r.selector.pseudo_element,
+            Some(
+                super::pseudo_props::PseudoElementKind::Before
+                    | super::pseudo_props::PseudoElementKind::After
+                    | super::pseudo_props::PseudoElementKind::Marker
+            )
+        )
+    })
 }
 
 fn fnv1a_hash(bytes: &[u8]) -> u64 {
@@ -347,9 +423,79 @@ pub(super) fn parse_stylesheet_cached(css: &str, env: &MediaEnv, env_key: u64) -
         local_layers: layers.into_names(),
         properties,
         font_faces,
+        imports,
     });
     SHEET_CACHE.with(|cache| cache.borrow_mut().insert(key, Arc::clone(&sheet)));
     sheet
+}
+
+struct ImportMergeContext<'a> {
+    env: &'a MediaEnv,
+    env_key: u64,
+    import_store: Option<&'a CssImportStore>,
+    layers: &'a mut LayerRegistry,
+    properties: &'a mut PropertyRegistry,
+    out_rules: &'a mut Vec<StyleRule>,
+    next_order: &'a mut usize,
+    ancestors: &'a mut Vec<String>,
+}
+
+fn merge_sheet_with_imports(
+    sheet: &ParsedSheet,
+    base_url: Option<&str>,
+    owner_parent: Option<u32>,
+    depth: usize,
+    ctx: &mut ImportMergeContext<'_>,
+) {
+    if !sheet.imports.is_empty()
+        && depth < MAX_IMPORT_DEPTH
+        && let (Some(store), Some(base)) = (ctx.import_store, base_url)
+    {
+        if depth == 0 {
+            ctx.ancestors.push(base.to_owned());
+        }
+        for imp in &sheet.imports {
+            if let Some(ref media) = imp.media
+                && !media_query_matches(media, ctx.env)
+            {
+                continue;
+            }
+            if let Some(ref cond) = imp.supports
+                && !eval_supports_query(cond)
+            {
+                continue;
+            }
+            let resolved = resolve_import_url(base, &imp.url);
+            if ctx.ancestors.iter().any(|existing| existing == &resolved) {
+                continue;
+            }
+            let Some(imported_css) = store.imported_stylesheet(&resolved) else {
+                continue;
+            };
+            let imported_sheet = parse_stylesheet_cached(imported_css, ctx.env, ctx.env_key);
+            ctx.ancestors.push(resolved.clone());
+            merge_sheet_with_imports(
+                &imported_sheet,
+                Some(&resolved),
+                owner_parent,
+                depth + 1,
+                ctx,
+            );
+            ctx.ancestors.pop();
+        }
+        if depth == 0 {
+            ctx.ancestors.pop();
+        }
+    }
+    merge_parsed_sheet(
+        sheet,
+        ctx.layers,
+        ctx.properties,
+        None,
+        owner_parent,
+        ctx.out_rules,
+        ctx.next_order,
+    );
 }
 
 /// Merge a cached [`ParsedSheet`] into the document's combined rule list, layers, properties,
@@ -432,7 +578,9 @@ impl RuleScratch {
 pub(super) struct RuleSet {
     pub(super) interner: CssInterner,
     pub(super) compiled: Vec<InternedSelector>,
+    pub(super) ancestor_blooms: Vec<SelectorAncestorBloom>,
     pub(super) invalidation: RuleInvalidationFlags,
+    pub(super) has_index: HasInvalidationIndex,
     by_id: FxHashMap<CssAtom, Vec<usize>>,
     by_class: FxHashMap<CssAtom, Vec<usize>>,
     by_tag: FxHashMap<CssAtom, Vec<usize>>,
@@ -444,11 +592,19 @@ impl RuleSet {
     pub(super) fn from_rules(rules: &[StyleRule]) -> Self {
         let mut set = Self {
             compiled: Vec::with_capacity(rules.len()),
+            ancestor_blooms: Vec::with_capacity(rules.len()),
             ..Self::default()
         };
+        let mut next_has_id = 0u32;
         for (idx, rule) in rules.iter().enumerate() {
-            let compiled =
-                compile_selector(&rule.selector, &mut set.interner, &mut set.invalidation);
+            let compiled = compile_selector(
+                &rule.selector,
+                &mut set.interner,
+                &mut set.invalidation,
+                &mut next_has_id,
+                &mut set.has_index,
+            );
+            let bloom = SelectorAncestorBloom::from_selector(&compiled);
             let subject = &compiled.subject;
             if let Some(id_atom) = subject.id {
                 set.by_id.entry(id_atom).or_default().push(idx);
@@ -460,6 +616,7 @@ impl RuleSet {
                 set.universal.push(idx);
             }
             set.compiled.push(compiled);
+            set.ancestor_blooms.push(bloom);
         }
         set
     }
@@ -651,5 +808,19 @@ mod tests {
             cached_count <= MAX_CACHED_RULESETS,
             "expected <= {MAX_CACHED_RULESETS} cached rulesets, got {cached_count}"
         );
+    }
+
+    #[test]
+    fn compiled_ruleset_caches_keyframes_from_style_and_extra_css() {
+        let env = MediaEnv::default();
+        let dom = parse_html_chunked(
+            "<!doctype html><html><head><style>@keyframes fade { from { opacity: 0; } to { opacity: 1; } }</style></head><body><div></div></body></html>",
+        );
+        let extra = ["@keyframes slide { 100% { opacity: 0.5; } }"];
+        let first = get_or_compile_ruleset(&dom, &env, &extra);
+        let second = get_or_compile_ruleset(&dom, &env, &extra);
+        assert!(Arc::ptr_eq(&first, &second));
+        assert!(first.keyframes.contains_key("fade"));
+        assert!(first.keyframes.contains_key("slide"));
     }
 }

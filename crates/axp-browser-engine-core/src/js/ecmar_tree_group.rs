@@ -20,9 +20,10 @@ use crate::js::ecmar_cache::{
     get_cached_wrapper,
 };
 use crate::js::ecmar_tree_group_store::{
-    TreeGroupData, TreeGroupTable, get_live_group, get_or_create_tree_group, insert_group_member,
-    is_live_tree_group, merge_two_groups, move_wrapper_to_group, move_wrapper_to_group_with_key,
-    remove_group_member, remove_wrapper_from_group, set_table_entry, set_wrapper_tree_group,
+    TreeGroupData, TreeGroupTable, clear_wrapper_tree_group_get_key, get_live_group,
+    get_or_create_tree_group, insert_group_member, is_live_tree_group, merge_two_groups,
+    move_wrapper_to_group, move_wrapper_to_group_with_key, remove_group_member,
+    remove_wrapper_from_group, set_table_entry, set_wrapper_tree_group,
     set_wrapper_tree_group_no_flag, take_all_group_members,
 };
 use crate::js::element::ElementHandle;
@@ -51,6 +52,13 @@ pub(crate) struct MergeDetachedCtx {
     pub(crate) parent_only_has_moved: bool,
     pub(crate) parent_wrapper: Option<Handle>,
     pub(crate) single_child_wrapper: Option<Handle>,
+}
+
+/// Return `true` when the untraced `TreeGroupTable` contains at least one entry.
+#[must_use]
+pub(crate) fn has_any_tree_groups(vm: &Vm) -> bool {
+    vm.host_state::<TreeGroupTable>()
+        .is_some_and(|t| !t.groups.is_empty())
 }
 
 /// Return `true` when `(doc_id, root_slot, root_gen)` currently has a live `TreeGroup`.
@@ -145,9 +153,13 @@ pub(crate) fn clear_root_tree_group(
     };
     remove_tree_group_entry(vm, doc_id, root_slot, root_gen);
     let members = take_all_group_members(vm, group);
+    let mut cleared_keys = Vec::with_capacity(members.len());
     for wrapper in members {
-        set_wrapper_tree_group(vm, wrapper, None);
+        if let Some(member_key) = clear_wrapper_tree_group_get_key(vm, wrapper) {
+            cleared_keys.push(member_key);
+        }
     }
+    crate::js::ecmar_cache::clear_cache_in_group_batch(vm, &cleared_keys);
     true
 }
 

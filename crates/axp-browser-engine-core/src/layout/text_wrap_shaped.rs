@@ -3,9 +3,10 @@
 use skrifa::FontRef;
 use skrifa::raw::TableProvider;
 
-use super::text_measure::measure_line_width;
-use crate::opentype_shaper::shape_run_opentype_detailed;
-use crate::shaping_metrics::{VariableAxisConfig, shape_clusters};
+use super::text_measure::measure_line_width_identified;
+use crate::fonts::FontId;
+use crate::opentype_shaper::shape_run_opentype_detailed_identified;
+use crate::shaping_metrics::{VariableAxisConfig, for_each_ascii_cluster, shape_clusters};
 use crate::text_shaping::{ScriptKind, TextDirection, needs_shaping};
 
 /// Per-glyph metadata captured once for a paragraph to answer sub-slice width queries.
@@ -19,6 +20,7 @@ struct ShapedSpanEntry {
 /// A paragraph shaped once with exact boundary checks for ligatures and GPOS kerning.
 pub(crate) struct ShapedParagraph<'a> {
     font: Option<&'a FontRef<'a>>,
+    font_id: Option<FontId>,
     text: &'a str,
     font_px: f32,
     axes: VariableAxisConfig,
@@ -34,6 +36,7 @@ impl<'a> ShapedParagraph<'a> {
     #[must_use]
     pub(crate) fn new(
         font: Option<&'a FontRef<'a>>,
+        font_id: Option<FontId>,
         text: &'a str,
         font_px: f32,
         axes: VariableAxisConfig,
@@ -41,6 +44,7 @@ impl<'a> ShapedParagraph<'a> {
         if text.is_empty() || !font_px.is_finite() || font_px <= 0.0 {
             return Self {
                 font,
+                font_id,
                 text,
                 font_px,
                 axes,
@@ -56,8 +60,9 @@ impl<'a> ShapedParagraph<'a> {
             && !needs_shaping(text)
             && (f.gsub().is_ok() || f.gpos().is_ok())
         {
-            let detailed = shape_run_opentype_detailed(
+            let detailed = shape_run_opentype_detailed_identified(
                 f,
+                font_id,
                 text,
                 ScriptKind::Latin,
                 TextDirection::Ltr,
@@ -77,6 +82,7 @@ impl<'a> ShapedParagraph<'a> {
             }
             return Self {
                 font,
+                font_id,
                 text,
                 font_px,
                 axes,
@@ -89,6 +95,9 @@ impl<'a> ShapedParagraph<'a> {
         }
 
         if !needs_shaping(text) {
+            if text.is_ascii() {
+                return Self::from_ascii_clusters(font, font_id, text, font_px, axes);
+            }
             let clusters = shape_clusters(text, font, font_px, axes);
             let mut entries = Vec::with_capacity(clusters.len());
             let mut byte_pos = 0usize;
@@ -105,6 +114,7 @@ impl<'a> ShapedParagraph<'a> {
             }
             return Self {
                 font,
+                font_id,
                 text,
                 font_px,
                 axes,
@@ -116,15 +126,53 @@ impl<'a> ShapedParagraph<'a> {
             };
         }
 
-        let full_width = measure_line_width(font, text, font_px, axes);
+        let full_width = measure_line_width_identified(font, font_id, text, font_px, axes);
         Self {
             font,
+            font_id,
             text,
             font_px,
             axes,
             full_width,
             entries: Vec::new(),
             has_entries: false,
+            hit_pair_or_context_gpos: true,
+            single_space_w: None,
+        }
+    }
+
+    fn from_ascii_clusters(
+        font: Option<&'a FontRef<'a>>,
+        font_id: Option<FontId>,
+        text: &'a str,
+        font_px: f32,
+        axes: VariableAxisConfig,
+    ) -> Self {
+        let mut entries = Vec::with_capacity(text.len());
+        let mut full_width = 0.0f32;
+        for_each_ascii_cluster(
+            text.as_bytes(),
+            font,
+            font_px,
+            axes,
+            |byte_pos, byte_len, adv, is_lig| {
+                entries.push(ShapedSpanEntry {
+                    cluster: byte_pos,
+                    x_advance: adv,
+                    gpos_adjusted: is_lig || byte_len > 1,
+                });
+                full_width += adv;
+            },
+        );
+        Self {
+            font,
+            font_id,
+            text,
+            font_px,
+            axes,
+            full_width,
+            entries,
+            has_entries: true,
             hit_pair_or_context_gpos: true,
             single_space_w: None,
         }
@@ -143,7 +191,8 @@ impl<'a> ShapedParagraph<'a> {
         if let Some(w) = self.single_space_w {
             return w;
         }
-        let w = measure_line_width(self.font, " ", self.font_px, self.axes);
+        let w =
+            measure_line_width_identified(self.font, self.font_id, " ", self.font_px, self.axes);
         self.single_space_w = Some(w);
         w
     }
@@ -159,14 +208,26 @@ impl<'a> ShapedParagraph<'a> {
             return self.full_width;
         }
         if !self.has_entries {
-            return measure_line_width(self.font, &self.text[start..end], self.font_px, self.axes);
+            return measure_line_width_identified(
+                self.font,
+                self.font_id,
+                &self.text[start..end],
+                self.font_px,
+                self.axes,
+            );
         }
 
         let lo = self.entries.partition_point(|e| e.cluster < start);
         let hi = self.entries.partition_point(|e| e.cluster < end);
 
         if self.boundary_needs_reshape(start, end, lo, hi) {
-            return measure_line_width(self.font, &self.text[start..end], self.font_px, self.axes);
+            return measure_line_width_identified(
+                self.font,
+                self.font_id,
+                &self.text[start..end],
+                self.font_px,
+                self.axes,
+            );
         }
 
         let mut sum = 0.0f32;
