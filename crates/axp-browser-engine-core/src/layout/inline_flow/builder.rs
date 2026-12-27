@@ -50,6 +50,7 @@ struct LineBuilder<'f, 'c> {
     line_avail: f32,
     line_y: f32,
     max_line_w: f32,
+    first_baseline: Option<f32>,
     last_baseline: Option<f32>,
     parent_metrics: LineMetrics,
     float_ctx: Option<&'c FloatContext>,
@@ -74,6 +75,7 @@ impl<'f, 'c> LineBuilder<'f, 'c> {
             line_avail: base_max_w,
             line_y: 0.0,
             max_line_w: 0.0,
+            first_baseline: None,
             last_baseline: None,
             parent_metrics,
             float_ctx,
@@ -143,7 +145,11 @@ impl<'f, 'c> LineBuilder<'f, 'c> {
         let (offsets, raw_h) = align_line_items(&aligns, self.parent_metrics);
         let h = raw_h.max(min_height);
         if !self.items.is_empty() {
-            self.last_baseline = Some(self.line_y + self.parent_metrics.baseline_from_top());
+            let bl = self.line_y + self.parent_metrics.baseline_from_top();
+            if self.first_baseline.is_none() {
+                self.first_baseline = Some(bl);
+            }
+            self.last_baseline = Some(bl);
         }
         for (item, off_y) in self.items.drain(..).zip(offsets) {
             match item {
@@ -334,6 +340,7 @@ fn record_elem_rect(
 
 pub(super) struct SubInlineResult {
     pub(super) layout: InlineGroupLayout,
+    pub(super) first_baseline: Option<f32>,
     pub(super) last_baseline: Option<f32>,
 }
 
@@ -433,6 +440,7 @@ pub(super) fn layout_pieces<'f>(
                 width: 0.0,
                 height: 0.0,
             },
+            first_baseline: None,
             last_baseline: None,
         };
     }
@@ -497,6 +505,7 @@ pub(super) fn layout_pieces<'f>(
             },
             height: lb.line_y,
         },
+        first_baseline: lb.first_baseline,
         last_baseline: lb.last_baseline,
     }
 }
@@ -1119,5 +1128,41 @@ mod tests {
             "tw1={}",
             tw1.bounds.width
         );
+    }
+
+    #[test]
+    fn inline_grid_and_inline_flex_sit_side_by_side_on_same_line() {
+        let html = r#"<!doctype html><html><head><style>
+            body { margin: 0; }
+            .container { width: 470px; border: 5px solid; }
+            .grid { display: inline-grid; grid-template-columns: 50px 50px; width: 150px; height: 25px; }
+            .flex { display: inline-flex; width: 120px; height: 40px; }
+        </style></head><body>
+            <div class="container">
+                <div id="g1" class="grid">a</div>
+                <div id="g2" class="grid">b</div>
+                <div id="g3" class="grid">c</div>
+            </div>
+            <div class="container">
+                <div id="f1" class="flex">x</div>
+                <div id="f2" class="flex">y</div>
+            </div>
+        </body></html>"#;
+        let dom = parse_html_chunked(html);
+        let styles = compute_styles(&dom);
+        let layout = compute_layout(&dom, &styles, Viewport::default());
+
+        let g1 = layout.get(find_slot_by_id(&dom, "g1")).expect("g1 box");
+        let g2 = layout.get(find_slot_by_id(&dom, "g2")).expect("g2 box");
+        let g3 = layout.get(find_slot_by_id(&dom, "g3")).expect("g3 box");
+        assert!(g2.bounds.x >= g1.bounds.x + g1.bounds.width - 0.5);
+        assert!(g3.bounds.x >= g2.bounds.x + g2.bounds.width - 0.5);
+        assert!((g1.bounds.y - g2.bounds.y).abs() < 0.5);
+        assert!((g2.bounds.y - g3.bounds.y).abs() < 0.5);
+
+        let f1 = layout.get(find_slot_by_id(&dom, "f1")).expect("f1 box");
+        let f2 = layout.get(find_slot_by_id(&dom, "f2")).expect("f2 box");
+        assert!(f2.bounds.x >= f1.bounds.x + f1.bounds.width - 0.5);
+        assert!((f1.bounds.y - f2.bounds.y).abs() < 0.5);
     }
 }
