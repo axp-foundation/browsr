@@ -229,3 +229,21 @@ fn respects_min_width_max_width_and_box_sizing() {
     assert!((cmin - 120.0).abs() <= 0.5, "cmin={cmin}");
     assert!((cmax - 40.0).abs() <= 0.5, "cmax={cmax}");
 }
+
+#[test]
+fn pre_wrap_min_content_breaks_at_spaces() {
+    let html = r#"<!doctype html><html><body style="margin:0">
+      <div id="pw" style="white-space:pre-wrap;font-size:16px">alpha beta gamma delta epsilon</div>
+      <div id="pr" style="white-space:pre;font-size:16px">alpha beta gamma delta epsilon</div>
+    </body></html>"#;
+    let (pw_min, pw_max) = intrinsic_pair(html, "pw");
+    let (pr_min, pr_max) = intrinsic_pair(html, "pr");
+    assert!(
+        pw_min < pw_max * 0.5,
+        "pre-wrap min-content ({pw_min}) must break at spaces (< max-content {pw_max})"
+    );
+    assert!(
+        (pr_min - pr_max).abs() <= 0.5,
+        "pre min-content ({pr_min}) must equal max-content ({pr_max})"
+    );
+}

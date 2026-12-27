@@ -506,11 +506,11 @@ impl InlineMeasureAcc {
             let tok = &rest[..len];
             start += len;
             let w = measure_token(tok, style, fonts);
-            if is_ws && !preserve_ws {
-                if self.is_min {
-                    self.max_w = self.max_w.max(self.cur_run_w);
-                    self.cur_run_w = 0.0;
-                } else if self.cur_line_w > 0.0 {
+            if is_ws && self.is_min {
+                self.max_w = self.max_w.max(self.cur_run_w);
+                self.cur_run_w = 0.0;
+            } else if is_ws && !preserve_ws {
+                if self.cur_line_w > 0.0 {
                     self.pending_space_w += w;
                 }
             } else if self.is_min {
