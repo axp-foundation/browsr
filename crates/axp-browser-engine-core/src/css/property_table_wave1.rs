@@ -144,7 +144,7 @@ pub(super) fn validate_wave2_property(
         "column-rule" => ColumnRule::parse(lower, Some(BLACK), ctx).is_some(),
         "column-rule-style" => super::border_props::BorderSideStyle::parse(lower).is_some(),
         "column-span" => ColumnSpan::parse(lower).is_some(),
-        "columns" => MulticolSpec::parse_columns_shorthand(lower, ctx).is_some(),
+        "columns" => is_valid_columns_shorthand(lower, ctx),
         "empty-cells" => matches!(lower, "show" | "hide"),
         "grid-auto-columns" | "grid-auto-rows" => parse_grid_auto_tracks(lower, ctx).is_some(),
         "grid-auto-flow" => GridAutoFlow::parse(lower).is_some(),
@@ -190,6 +190,28 @@ pub(super) fn validate_wave2_property(
         }
         _ => false,
     }
+}
+
+fn is_valid_columns_shorthand(lower: &str, ctx: &LengthContext) -> bool {
+    use super::writing_bidi::MulticolSpec;
+    let tokens = split_top_level_whitespace(lower.trim());
+    if tokens.is_empty() {
+        return false;
+    }
+    let Some(slash_idx) = tokens.iter().position(|&t| t == "/") else {
+        return MulticolSpec::parse_columns_shorthand(lower, ctx).is_some();
+    };
+    let head = &tokens[..slash_idx];
+    let tail = &tokens[slash_idx + 1..];
+    if head.is_empty() || head.len() > 2 || tail.len() != 1 {
+        return false;
+    }
+    if MulticolSpec::parse_columns_shorthand(&head.join(" "), ctx).is_none() {
+        return false;
+    }
+    let h = tail[0];
+    h.eq_ignore_ascii_case("auto")
+        || (!h.starts_with('-') && super::units::parse_px_length(h, ctx).is_some_and(|v| v >= 0.0))
 }
 
 fn is_valid_border_image_slice(raw: &str, lower: &str) -> bool {

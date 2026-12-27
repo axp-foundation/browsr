@@ -732,6 +732,7 @@ pub(super) fn is_valid_intrinsic_size(lower: &str, ctx: &LengthContext) -> bool 
         return false;
     }
     parse_length_percentage(lower, ctx).is_some()
+        || super::units::is_valid_calc_length_percentage(lower, ctx)
 }
 
 /// Return `true` when `lower` is a CSS Fonts system font keyword.

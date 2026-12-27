@@ -173,6 +173,7 @@ pub use types::{
     InteractionState, Length, LinearGradient, MAX_GRID_TRACKS, Overflow, Position, Transform2D,
     Visibility,
 };
+pub(crate) use units::canonicalize_calc_length;
 pub use values_ext::{
     ImageSetCandidate, SafeAreaInsets, parse_image_set, resolve_env_references, resolve_image_set,
 };

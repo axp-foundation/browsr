@@ -423,6 +423,14 @@ fn canonicalize_inline_value(key: &str, value: &str) -> Cow<'static, str> {
     {
         return Cow::Owned(canon);
     }
+    if key.eq_ignore_ascii_case("columns")
+        && let Some(canon) = canonicalize_columns_shorthand(value)
+    {
+        return Cow::Owned(canon);
+    }
+    if let Some(canon) = crate::css::canonicalize_calc_length(value) {
+        return Cow::Owned(canon);
+    }
     if let Some(canon) = canonicalize_logical_border_prop(key, value) {
         return Cow::Owned(canon);
     }
@@ -505,6 +513,48 @@ fn collapse_pair(a: &str, b: &str) -> String {
     } else {
         format!("{a} {b}")
     }
+}
+
+fn canonicalize_columns_shorthand(value: &str) -> Option<String> {
+    let trimmed = value.trim();
+    let (head_str, tail_str) = match trimmed.split_once('/') {
+        Some((h, t)) => (h.trim(), Some(t.trim())),
+        None => (trimmed, None),
+    };
+    let toks = split_top_level_ws(head_str);
+    if toks.is_empty() || toks.len() > 2 {
+        return None;
+    }
+    let mut width: Option<String> = None;
+    let mut count: Option<String> = None;
+    for tok in toks {
+        let lower = tok.to_ascii_lowercase();
+        if lower == "auto" {
+            continue;
+        }
+        if count.is_none()
+            && !tok.is_empty()
+            && tok.bytes().all(|b| b.is_ascii_digit())
+            && tok.parse::<u32>().is_ok_and(|n| n >= 1)
+        {
+            count = Some(lower);
+        } else if width.is_none() {
+            width = Some(canonicalize_width_token(tok));
+        } else {
+            return None;
+        }
+    }
+    let mut out = match (width, count) {
+        (Some(w), Some(c)) => format!("{w} {c}"),
+        (Some(w), None) => w,
+        (None, Some(c)) => c,
+        (None, None) => "auto".to_owned(),
+    };
+    if let Some(tail) = tail_str {
+        out.push_str(" / ");
+        out.push_str(&canonicalize_width_token(tail));
+    }
+    Some(out)
 }
 
 fn canonicalize_logical_border_prop(key: &str, value: &str) -> Option<String> {

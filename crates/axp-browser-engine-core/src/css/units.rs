@@ -89,6 +89,60 @@ pub(super) fn parse_length_percentage(value: &str, ctx: &LengthContext) -> Optio
     parser.is_exhausted().then_some(length)
 }
 
+/// Return `true` when `value` is a syntactically valid `<length-percentage>` math function
+/// (including expressions that evaluate to `infinity`, `-infinity`, or `NaN` per CSS Values 4).
+pub(super) fn is_valid_calc_length_percentage(value: &str, ctx: &LengthContext) -> bool {
+    let mut parser = Parser::new(value);
+    let ok = match parser.next() {
+        Ok(Token::Function(name)) => {
+            let name = name.to_string();
+            matches!(
+                parse_math_function(&mut parser, &name, ctx, 0),
+                Some(MathValue::Linear { .. })
+            )
+        }
+        _ => false,
+    };
+    ok && parser.is_exhausted()
+}
+
+/// Canonicalize a `calc()` `<length-percentage>` value with non-finite or division arithmetic
+/// into CSS Values 4 serialization form (e.g. `calc(infinity * 1px)`, `calc(NaN * 1px)`).
+pub(crate) fn canonicalize_calc_length(value: &str) -> Option<String> {
+    let trimmed = value.trim();
+    if trimmed.len() < 6 || !trimmed[..5].eq_ignore_ascii_case("calc(") || !trimmed.ends_with(')') {
+        return None;
+    }
+    let ctx = LengthContext::default();
+    let mut parser = Parser::new(trimmed);
+    let Token::Function(name) = parser.next().ok()? else {
+        return None;
+    };
+    let name = name.to_string();
+    let MathValue::Linear { px, pct } = parse_math_function(&mut parser, &name, &ctx, 0)? else {
+        return None;
+    };
+    if !parser.is_exhausted() {
+        return None;
+    }
+    if px.is_nan() || pct.is_nan() {
+        return Some("calc(NaN * 1px)".to_owned());
+    }
+    if px == f32::INFINITY && pct == 0.0 {
+        return Some("calc(infinity * 1px)".to_owned());
+    }
+    if px == f32::NEG_INFINITY && pct == 0.0 {
+        return Some("calc(-infinity * 1px)".to_owned());
+    }
+    if trimmed.contains('/') && px.is_finite() && pct == 0.0 {
+        let norm = if px == 0.0 { 0.0 } else { px };
+        let s = format!("{norm:.6}");
+        let s = s.trim_end_matches('0').trim_end_matches('.');
+        return Some(format!("calc({s}px)"));
+    }
+    None
+}
+
 /// Parse a `<length>` that must not contain a percentage, in CSS pixels.
 pub(super) fn parse_px_length(value: &str, ctx: &LengthContext) -> Option<f32> {
     match parse_length_percentage(value, ctx)? {
@@ -244,8 +298,16 @@ impl MathValue {
         match self {
             Self::Number(n) => Self::Number(n * factor),
             Self::Linear { px, pct } => Self::Linear {
-                px: px * factor,
-                pct: pct * factor,
+                px: if pct != 0.0 && px == 0.0 && !factor.is_nan() {
+                    0.0
+                } else {
+                    px * factor
+                },
+                pct: if px != 0.0 && pct == 0.0 && !factor.is_nan() {
+                    0.0
+                } else {
+                    pct * factor
+                },
             },
         }
     }
@@ -272,7 +334,21 @@ impl MathValue {
 
     fn div(self, rhs: Self) -> Option<Self> {
         match rhs {
-            Self::Number(n) if n != 0.0 => Some(self.scale(1.0 / n)),
+            Self::Number(n) => Some(match self {
+                Self::Number(v) => Self::Number(v / n),
+                Self::Linear { px, pct } => Self::Linear {
+                    px: if pct != 0.0 && px == 0.0 && !n.is_nan() {
+                        0.0
+                    } else {
+                        px / n
+                    },
+                    pct: if px != 0.0 && pct == 0.0 && !n.is_nan() {
+                        0.0
+                    } else {
+                        pct / n
+                    },
+                },
+            }),
             _ => None,
         }
     }
@@ -326,11 +402,15 @@ fn parse_math_function(
         return None;
     }
     let pick = |a: MathValue, b: MathValue, want_min: bool| {
-        if (a.magnitude(ctx) <= b.magnitude(ctx)) == want_min {
-            a
-        } else {
-            b
+        let ma = a.magnitude(ctx);
+        let mb = b.magnitude(ctx);
+        if ma.is_nan() {
+            return a;
         }
+        if mb.is_nan() {
+            return b;
+        }
+        if (ma <= mb) == want_min { a } else { b }
     };
     match (name.to_ascii_lowercase().as_str(), args.as_slice()) {
         ("calc" | "-webkit-calc" | "-moz-calc", [value]) => Some(*value),

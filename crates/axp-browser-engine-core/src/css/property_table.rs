@@ -343,6 +343,7 @@ fn is_non_neg_size_or_auto(lower: &str, ctx: &LengthContext) -> bool {
 
 fn is_non_neg_px(lower: &str, ctx: &LengthContext) -> bool {
     parse_px_length(lower, ctx).is_some_and(|px| px >= 0.0 || lower.contains('('))
+        || super::units::is_valid_calc_length_percentage(lower, ctx)
 }
 
 fn is_non_neg_len_pct(lower: &str, ctx: &LengthContext) -> bool {
@@ -350,6 +351,7 @@ fn is_non_neg_len_pct(lower: &str, ctx: &LengthContext) -> bool {
         return false;
     }
     matches!(parse_length_percentage(lower, ctx), Some(len) if len != Length::Auto)
+        || super::units::is_valid_calc_length_percentage(lower, ctx)
 }
 
 fn is_valid_color(value: &str) -> bool {
