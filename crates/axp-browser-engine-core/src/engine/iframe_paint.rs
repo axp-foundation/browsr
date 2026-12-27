@@ -6,9 +6,7 @@ use axp_browser_ipc::{MAX_NODES_PER_PATCH, WireNodeRef, WireProjectionPatch, Wir
 
 use crate::css::{ComputedStyle, StyleMap, compute_styles};
 use crate::dom::{SlabDom, parse_html_chunked};
-use crate::js::{
-    ChildFrameDoc, collect_script_items, has_body_onload_attr, parse_iframe_sandbox_flags,
-};
+use crate::js::{ChildFrameDoc, parse_iframe_sandbox_flags};
 use crate::layout::{LayoutBox, LayoutTree, Rect, Viewport, compute_layout};
 use crate::project::{
     collect_sensitive_wire_rects, find_wire_refs_with_layout,
@@ -44,8 +42,6 @@ pub(super) fn populate_static_srcdoc_children(
         };
         let (opaque_origin, allow_scripts) = parse_iframe_sandbox_flags(slot.attr("sandbox"));
         let child_dom = parse_html_chunked(srcdoc);
-        let has_scripts = allow_scripts
-            && (!collect_script_items(&child_dom).is_empty() || has_body_onload_attr(&child_dom));
         let name = slot.attr("name").unwrap_or("");
         let (child_fid, _doc_id) = frame_tree.resolve_or_attach_child(None, slot.slot_index, name);
         let child_origin = if opaque_origin {
@@ -66,7 +62,7 @@ pub(super) fn populate_static_srcdoc_children(
                 dom: child_dom,
                 url: "about:srcdoc".to_owned(),
                 generation: slot.generation,
-                loaded: !has_scripts,
+                loaded: false,
                 write_buf: String::new(),
                 opaque_origin,
                 allow_scripts,
