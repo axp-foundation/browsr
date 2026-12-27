@@ -58,8 +58,8 @@ pub(super) fn collect_oopif_rects(frame: &FrameState) -> Vec<WireOopifRect> {
         if content.width < 1.0 || content.height < 1.0 {
             continue;
         }
-        let x = (content.x - frame.viewport.scroll_x).round().max(0.0) as u32;
-        let y = (content.y - frame.viewport.scroll_y).round().max(0.0) as u32;
+        let x = (content.x - frame.viewport.scroll_x).round() as i32;
+        let y = (content.y - frame.viewport.scroll_y).round() as i32;
         let width = content.width.round().max(1.0) as u32;
         let height = content.height.round().max(1.0) as u32;
         out.push(WireOopifRect {
@@ -311,8 +311,8 @@ impl CoreRenderer {
                 fetch_cache,
                 &mut outbound,
             ),
-            WireCrossProcessMessage::Navigate { url, replace, .. } => {
-                frame.pending_navigation = Some((url, replace));
+            WireCrossProcessMessage::Navigate { navigation, .. } => {
+                frame.pending_navigation = Some(navigation);
             }
             WireCrossProcessMessage::TreeChanged {
                 target_frame_id,
@@ -419,7 +419,7 @@ struct ChildInitialScriptsResult {
     console_errors: Vec<(Option<u32>, String)>,
     unhandled_rejections: Vec<(Option<u32>, String)>,
     pending_cookie_writes: Vec<(String, String)>,
-    pending_navigation: Option<(String, bool)>,
+    pending_navigation: Option<axp_browser_ipc::WireNavigation>,
     pending_cross_process_messages: Vec<WireCrossProcessMessage>,
     canvas_frames: HashMap<u32, (u32, u32, Vec<u8>)>,
     child_frames: HashMap<u32, crate::js::ChildFrameDoc>,
@@ -480,9 +480,7 @@ fn run_child_initial_scripts(
     *session_storage = returned.session_storage;
     *frame_tree = returned.frame_tree;
     super::frame_state::append_pending_fetch_hints(all_hints, &outcome.pending_fetches);
-    let pending_navigation = outcome
-        .pending_navigation_url
-        .map(|nav_url| (nav_url, outcome.pending_navigation_replace));
+    let pending_navigation = outcome.pending_navigation;
     let pending_cross_process_messages = outcome
         .outbound_agent_messages
         .iter()
@@ -665,7 +663,7 @@ fn build_child_frame_state(
         ime_seq: 0,
         ime_cancelled: false,
         focused_slot: None,
-        focused_frame_id: None,
+        child_input: super::child_frames::ChildInput::default(),
         last_pointer_xy: None,
         hovered_slot: None,
         pointer_down_slot: None,
@@ -718,6 +716,9 @@ fn build_child_frame_state(
         allow_jit,
         pending_dialogs: Vec::new(),
         pending_navigation: init.pending_navigation,
+        queued_agent_messages: Vec::new(),
+        queued_fetches: Vec::new(),
+        renavigated_iframes: std::collections::HashSet::new(),
         cosmetic_selectors: Vec::new(),
         font_faces: crate::font_face::FontFaceRegistry::new(),
         font_faces_epoch: 0,

@@ -349,7 +349,6 @@ fn proto_radio_node_list_get_value(
     };
     let handles = snapshot_handles(vm, &spec)?;
     for h in handles {
-        let dirty = crate::js::focus_forms::read_dirty_checked(vm, &h);
         let found = crate::js::iframe::with_doc_dom(vm, h.doc_id, |state| {
             let n = state.dom.get_checked(h.slot, h.generation)?;
             let is_radio = n.tag().is_some_and(|t| t.eq_ignore_ascii_case("input"))
@@ -358,8 +357,7 @@ fn proto_radio_node_list_get_value(
             if !is_radio {
                 return None;
             }
-            let checked = dirty.unwrap_or_else(|| n.attr("checked").is_some());
-            if !checked {
+            if !n.is_checked() {
                 return None;
             }
             Some(
@@ -409,7 +407,7 @@ fn proto_radio_node_list_set_value(
         }
     }
     for (h, is_match) in radios {
-        crate::js::focus_forms::set_dirty_checked(vm, &h, is_match);
+        crate::js::focus_forms::set_checkedness(vm, &h, is_match)?;
     }
     Ok(js_undef())
 }

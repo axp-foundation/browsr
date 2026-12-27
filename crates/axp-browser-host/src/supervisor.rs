@@ -248,14 +248,14 @@ impl SupervisedRenderer {
         Ok(())
     }
 
-    /// Fetch the document at `url`. Returns `Ok(None)` when `cancel` stops the fetch.
+    /// Fetch the document that `request` names. Returns `Ok(None)` when `cancel` stops the fetch.
     pub(crate) async fn fetch_document(
         &self,
-        url: &str,
+        request: &axp_browser_ipc::WireNavigation,
         cancel: Option<tokio::sync::watch::Receiver<bool>>,
     ) -> Result<Option<FetchedDocument>, HostError> {
         let (_, adapter) = self.current_adapter().await?;
-        Box::pin(adapter.fetch_document(url, cancel)).await
+        Box::pin(adapter.fetch_document(request, cancel)).await
     }
 
     /// Load `doc` into `frame_id`, or into a new root frame when `frame_id` is `None`.
@@ -439,6 +439,27 @@ impl EngineAdapter for SupervisedRenderer {
         self.record_if_transport_error(call_gen, result).await
     }
 
+    async fn navigate_page_request(
+        &self,
+        tab_id: u64,
+        frame_id: u64,
+        profile_id: &str,
+        request: &axp_browser_ipc::WireNavigation,
+        cancel: Option<tokio::sync::watch::Receiver<bool>>,
+    ) -> Result<Option<crate::adapter::NavigatedState>, HostError> {
+        let (call_gen, adapter) = self.current_adapter().await?;
+        let result = EngineAdapter::navigate_page_request(
+            adapter.as_ref(),
+            tab_id,
+            frame_id,
+            profile_id,
+            request,
+            cancel,
+        )
+        .await;
+        self.record_if_transport_error(call_gen, result).await
+    }
+
     async fn tick_frame(
         &self,
         frame_id: u64,
@@ -466,7 +487,7 @@ impl EngineAdapter for SupervisedRenderer {
         &self,
         frame_id: u64,
         initial_hints: Vec<axp_browser_ipc::WireSubresourceHint>,
-    ) -> Result<(u64, Option<(String, bool)>), HostError> {
+    ) -> Result<(u64, Option<axp_browser_ipc::WireNavigation>), HostError> {
         let (call_gen, adapter) = self.current_adapter().await?;
         let result =
             EngineAdapter::drain_frame_subresources(adapter.as_ref(), frame_id, initial_hints)

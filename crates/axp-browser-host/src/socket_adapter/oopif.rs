@@ -133,8 +133,7 @@ impl SocketPairAdapter {
         {
             RendererToHost::InputOutcome(outcome) => Ok(InputResult {
                 applied: outcome.applied,
-                navigate_url: outcome.navigate_url,
-                navigate_replace: outcome.navigate_replace,
+                navigation: outcome.navigation,
                 mutation_seq: outcome.mutation_seq,
                 cursor: outcome.cursor,
             }),
@@ -366,40 +365,68 @@ impl SocketPairAdapter {
     }
 }
 
-/// Blit a child RGBA8 image onto a parent RGBA8 buffer at `(dst_x, dst_y)`, clipping cleanly.
+/// Draw a child RGBA8 image onto a parent RGBA8 buffer at `(dst_x, dst_y)`.
+///
+/// Parts outside the parent are cut off.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn blit_rgba_rect(
     parent_rgba: &mut [u8],
     parent_w: u32,
     parent_h: u32,
-    dst_x: u32,
-    dst_y: u32,
+    dst_x: i32,
+    dst_y: i32,
     child_rgba: &[u8],
     child_w: u32,
     child_h: u32,
 ) {
-    let max_rows = child_h.min(parent_h.saturating_sub(dst_y));
-    let max_cols = child_w.min(parent_w.saturating_sub(dst_x));
-    let row_bytes = (max_cols as usize).saturating_mul(4);
-    if row_bytes == 0 || max_rows == 0 {
+    // `(first source pixel, first destination pixel, count)` along one axis.
+    let clip = |dst: i32, child: u32, parent: u32| {
+        let skipped = if dst < 0 { dst.unsigned_abs() } else { 0 };
+        let start = u32::try_from(dst).unwrap_or(0);
+        let count = child
+            .saturating_sub(skipped)
+            .min(parent.saturating_sub(start));
+        (skipped as usize, start as usize, count as usize)
+    };
+    let (src_x, dst_x, cols) = clip(dst_x, child_w, parent_w);
+    let (src_y, dst_y, rows) = clip(dst_y, child_h, parent_h);
+    let row_bytes = cols.saturating_mul(4);
+    if row_bytes == 0 {
         return;
     }
-    for row in 0..max_rows {
-        let src_off = (row as usize)
-            .saturating_mul(child_w as usize)
-            .saturating_mul(4);
-        let dst_off = ((dst_y.saturating_add(row) as usize)
-            .saturating_mul(parent_w as usize)
-            .saturating_add(dst_x as usize))
-        .saturating_mul(4);
-        let Some(src_end) = src_off.checked_add(row_bytes) else {
-            break;
-        };
-        let Some(dst_end) = dst_off.checked_add(row_bytes) else {
-            break;
-        };
-        if src_end <= child_rgba.len() && dst_end <= parent_rgba.len() {
-            parent_rgba[dst_off..dst_end].copy_from_slice(&child_rgba[src_off..src_end]);
+    let offset = |x: usize, y: usize, width: u32| {
+        y.saturating_mul(width as usize)
+            .saturating_add(x)
+            .saturating_mul(4)
+    };
+    for row in 0..rows {
+        let src = offset(src_x, src_y + row, child_w);
+        let dst = offset(dst_x, dst_y + row, parent_w);
+        if let Some(from) = child_rgba.get(src..src.saturating_add(row_bytes))
+            && let Some(to) = parent_rgba.get_mut(dst..dst.saturating_add(row_bytes))
+        {
+            to.copy_from_slice(from);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::blit_rgba_rect;
+
+    #[test]
+    fn a_child_image_that_is_partly_scrolled_out_keeps_its_place() {
+        // 2x2 child with one value per pixel, on a 3x3 parent.
+        let child: Vec<u8> = [1u8, 2, 3, 4].iter().flat_map(|&v| [v; 4]).collect();
+        let draw = |x, y| {
+            let mut parent = vec![0u8; 3 * 3 * 4];
+            blit_rgba_rect(&mut parent, 3, 3, x, y, &child, 2, 2);
+            parent.chunks(4).map(|p| p[0]).collect::<Vec<_>>()
+        };
+        assert_eq!(draw(1, 1), [0, 0, 0, 0, 1, 2, 0, 3, 4]);
+        assert_eq!(draw(-1, -1), [4, 0, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(draw(2, 0), [0, 0, 1, 0, 0, 3, 0, 0, 0]);
+        assert_eq!(draw(-2, 0), [0; 9]);
+        assert_eq!(draw(0, 5), [0; 9]);
     }
 }

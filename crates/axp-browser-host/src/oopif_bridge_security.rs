@@ -417,21 +417,29 @@ pub(super) fn validate_and_prepare_delivery(
         ),
         WireCrossProcessMessage::Navigate {
             target_frame_id,
-            url,
-            replace,
+            mut navigation,
             source_frame_id: _,
         } => {
             if !verify_same_tab(state, sender_fid, target_frame_id)
-                || !validate_navigate(state, sender_fid, target_frame_id, &url)
+                || !validate_navigate(state, sender_fid, target_frame_id, &navigation.url)
             {
                 return None;
             }
+            let sender_url = state
+                .bindings
+                .get(&sender_fid)
+                .map(|binding| &binding.final_url)
+                .or_else(|| state.parent_urls.get(&sender_fid));
+            navigation.source_origin = Some(crate::process_pool::vouched_origin(
+                navigation.source_origin.as_deref(),
+                sender_url.map_or("", String::as_str),
+            ));
             if state.bindings.contains_key(&target_frame_id) {
                 // The host fetches and places the document of a child frame itself.
                 state.child_navigations.push(ChildNavigation {
                     child_frame_id: target_frame_id,
                     source_frame_id: sender_fid,
-                    url,
+                    request: navigation,
                 });
                 return None;
             }
@@ -441,8 +449,7 @@ pub(super) fn validate_and_prepare_delivery(
                 remote_fid,
                 WireCrossProcessMessage::Navigate {
                     target_frame_id,
-                    url,
-                    replace,
+                    navigation,
                     source_frame_id: sender_fid,
                 },
                 Vec::new(),
@@ -634,7 +641,7 @@ mod tests {
     use super::*;
     use crate::oopif_bridge::OopifProcessPoolBridge;
     use crate::socket_adapter::SocketPairAdapter;
-    use axp_browser_ipc::FramedTransport;
+    use axp_browser_ipc::{FramedTransport, WireNavigation};
 
     fn dummy_adapter() -> SocketPairAdapter {
         let (host_tx, _child_tx) = FramedTransport::pair().expect("transport pair");
@@ -909,8 +916,7 @@ mod tests {
                 child1_fid,
                 WireCrossProcessMessage::Navigate {
                     target_frame_id: 20,
-                    url: "https://evil.example/pwn".to_owned(),
-                    replace: false,
+                    navigation: WireNavigation::get("https://evil.example/pwn"),
                     source_frame_id: child1_fid,
                 },
                 false,
@@ -943,8 +949,7 @@ mod tests {
                 child1_fid,
                 WireCrossProcessMessage::Navigate {
                     target_frame_id: 10,
-                    url: "  JaVaScRiPt:alert(1)".to_owned(),
-                    replace: false,
+                    navigation: WireNavigation::get("  JaVaScRiPt:alert(1)"),
                     source_frame_id: 10,
                 },
                 false,
@@ -959,8 +964,7 @@ mod tests {
                 child1_fid,
                 WireCrossProcessMessage::Navigate {
                     target_frame_id: 10,
-                    url: "file:///etc/passwd".to_owned(),
-                    replace: false,
+                    navigation: WireNavigation::get("file:///etc/passwd"),
                     source_frame_id: 10,
                 },
                 false,
@@ -976,8 +980,7 @@ mod tests {
                 child1_fid,
                 WireCrossProcessMessage::Navigate {
                     target_frame_id: 10,
-                    url: "https://example.org/escaped".to_owned(),
-                    replace: false,
+                    navigation: WireNavigation::get("https://example.org/escaped"),
                     source_frame_id: 10,
                 },
                 false,
@@ -993,8 +996,7 @@ mod tests {
                 child1_fid,
                 WireCrossProcessMessage::Navigate {
                     target_frame_id: 10,
-                    url: "https://example.org/ok".to_owned(),
-                    replace: false,
+                    navigation: WireNavigation::get("https://example.org/ok"),
                     source_frame_id: 999_999,
                 },
                 false,
@@ -1015,8 +1017,7 @@ mod tests {
                 10,
                 WireCrossProcessMessage::Navigate {
                     target_frame_id: 10,
-                    url: "javascript:void(0)".to_owned(),
-                    replace: false,
+                    navigation: WireNavigation::get("javascript:void(0)"),
                     source_frame_id: 777,
                 },
                 false,
@@ -1070,8 +1071,7 @@ mod tests {
                     sender,
                     WireCrossProcessMessage::Navigate {
                         target_frame_id: target,
-                        url: "https://evil.example/fake".to_owned(),
-                        replace: false,
+                        navigation: WireNavigation::get("https://evil.example/fake"),
                         source_frame_id: 10,
                     },
                     false,

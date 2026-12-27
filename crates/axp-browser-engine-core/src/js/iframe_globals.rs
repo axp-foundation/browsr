@@ -571,7 +571,7 @@ mod tests {
             "FormControlState template_fragments and custom_validity should be evicted"
         );
         assert_eq!(
-            crate::js::focus_forms::focus_active_count(vm),
+            crate::js::focus_forms::focus_active_iframe_count(vm),
             0,
             "FocusState.active should not retain torn-down child iframe"
         );
@@ -626,7 +626,7 @@ mod tests {
             "reset_iframe_for_src should evict FormControlState"
         );
         assert_eq!(
-            crate::js::focus_forms::focus_active_count(vm),
+            crate::js::focus_forms::focus_active_iframe_count(vm),
             0,
             "reset_iframe_for_src should evict FocusState"
         );

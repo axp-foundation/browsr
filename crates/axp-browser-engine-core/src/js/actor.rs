@@ -28,8 +28,10 @@ use super::actor_ops::{
     apply_turn_config, execute_command_on_realm, run_actor_loop, run_guarded_turn,
 };
 use crate::error::CoreEngineError;
+use crate::js::activation::UserEvent;
 use crate::js::backend::{FarblingSeed, JsLimits, JsRunOutcome, RafMode};
 use crate::js::dom_bridge::FetchCacheMap;
+use crate::js::element::ElementHandle;
 use crate::js::modules::{ImportMap, ModuleFetchResponse};
 use crate::js::realm::FrameJsRealm;
 use crate::js::realm_ops::TickOutcome;
@@ -337,18 +339,55 @@ impl JsRealmActor {
         raf_mode: RafMode,
         farbling_seed: Option<FarblingSeed>,
     ) -> (TurnState, Result<JsRunOutcome, CoreEngineError>) {
-        if !self.has_realm() && !crate::js::has_inline_handler(&state.dom, target_slot, &event_type)
-        {
-            return (state, Ok(JsRunOutcome::default()));
-        }
-        let reply = self.send_or_run(RealmCommand::DispatchDomEvent {
-            state,
-            target_slot,
-            target_gen,
+        let target = ElementHandle {
+            slot: target_slot,
+            generation: target_gen,
+            doc_id: None,
+        };
+        let event = UserEvent::Event {
             event_type,
             bubbles,
             cancelable,
             key,
+        };
+        self.dispatch_user_event(
+            state,
+            target,
+            event,
+            limits,
+            base_url,
+            fetch_cache,
+            raf_mode,
+            farbling_seed,
+        )
+    }
+
+    /// Deliver user input inside the persistent realm and always return `TurnState`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn dispatch_user_event(
+        &mut self,
+        state: TurnState,
+        target: ElementHandle,
+        event: UserEvent,
+        limits: JsLimits,
+        base_url: Option<String>,
+        fetch_cache: Arc<FetchCacheMap>,
+        raf_mode: RafMode,
+        farbling_seed: Option<FarblingSeed>,
+    ) -> (TurnState, Result<JsRunOutcome, CoreEngineError>) {
+        if !self.has_realm() {
+            let dom = match target.doc_id {
+                None => Some(&state.dom),
+                Some(id) => state.child_frames.get(&id).map(|child| &child.dom),
+            };
+            if !dom.is_some_and(|dom| event.needs_realm(dom, target.slot)) {
+                return (state, Ok(JsRunOutcome::default()));
+            }
+        }
+        let reply = self.send_or_run(RealmCommand::DispatchUserEvent {
+            state,
+            target,
+            event,
             limits,
             base_url,
             fetch_cache,

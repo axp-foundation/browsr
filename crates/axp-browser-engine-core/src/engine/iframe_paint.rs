@@ -14,6 +14,7 @@ use crate::project::{
 };
 use crate::raster::{PaintContext, render_rgba_with_text_font_resolver};
 
+use super::child_frames::{ChildRef, child_at, child_view};
 use super::frame_state::FrameState;
 use super::frame_tree::EngineFrameTree;
 
@@ -64,6 +65,7 @@ pub(super) fn populate_static_srcdoc_children(
                 generation: slot.generation,
                 loaded: false,
                 refetch: false,
+                scroll: (0.0, 0.0),
                 write_buf: String::new(),
                 opaque_origin,
                 allow_scripts,
@@ -147,51 +149,6 @@ pub(super) fn iframe_attr_viewport_size(dom: &SlabDom, iframe_slot: u32) -> (u32
     (parse_dim("width", 300), parse_dim("height", 150))
 }
 
-/// Look up the live DOM for an `<iframe>` slot across same-origin and cross-origin stores.
-#[must_use]
-pub(super) fn lookup_child_dom(
-    frame: &FrameState,
-    iframe_slot: u32,
-    generation: u32,
-) -> Option<&SlabDom> {
-    if let Some(child) = frame.child_frames.get(&iframe_slot)
-        && child.generation == generation
-    {
-        return Some(&child.dom);
-    }
-    if let Some(child_fid) = frame.frame_tree.frame_id_for_parent_slot(None, iframe_slot)
-        && let Some(key) = frame.agent_pool.key_for_frame(child_fid)
-        && let Some(agent) = frame.agent_pool.get_agent(key)
-        && let Some(doc) = agent.docs.get(&child_fid)
-    {
-        return Some(&doc.dom);
-    }
-    frame
-        .agent_pool
-        .doc_for_iframe_slot(iframe_slot, generation)
-        .map(|doc| &doc.dom)
-}
-
-/// Look up the scroll offset `(scroll_x, scroll_y)` for an `<iframe>` slot backed by an agent.
-#[must_use]
-pub(super) fn lookup_child_scroll(
-    frame: &FrameState,
-    iframe_slot: u32,
-    generation: u32,
-) -> (f32, f32) {
-    if let Some(child_fid) = frame.frame_tree.frame_id_for_parent_slot(None, iframe_slot)
-        && let Some(key) = frame.agent_pool.key_for_frame(child_fid)
-        && let Some(agent) = frame.agent_pool.get_agent(key)
-        && let Some(doc) = agent.docs.get(&child_fid)
-    {
-        return (doc.scroll_x, doc.scroll_y);
-    }
-    frame
-        .agent_pool
-        .doc_for_iframe_slot(iframe_slot, generation)
-        .map_or((0.0, 0.0), |doc| (doc.scroll_x, doc.scroll_y))
-}
-
 /// Render `frame` at `(max_width, max_height)` CSS pixels, composite all visible child iframes,
 /// and return [`axp_browser_ipc::RendererToHost::CaptureFrame`].
 #[allow(clippy::too_many_arguments)]
@@ -255,6 +212,7 @@ pub(super) fn composite_child_iframes<'f, F>(
 {
     composite_child_iframes_inner(
         frame,
+        None,
         &frame.dom,
         parent_layout,
         &frame.styles,
@@ -271,6 +229,7 @@ pub(super) fn composite_child_iframes<'f, F>(
 #[allow(clippy::too_many_arguments)]
 fn composite_child_iframes_inner<'f, F>(
     frame: &FrameState,
+    parent: Option<&ChildRef>,
     parent_dom: &SlabDom,
     parent_layout: &LayoutTree,
     parent_styles: &StyleMap,
@@ -305,7 +264,10 @@ fn composite_child_iframes_inner<'f, F>(
         if content.width < 1.0 || content.height < 1.0 {
             continue;
         }
-        let Some(child_dom) = lookup_child_dom(frame, b.slot_index, b.slot_generation) else {
+        let Some(child) = child_at(frame, parent, b.slot_index, b.slot_generation) else {
+            continue;
+        };
+        let Some((child_dom, (child_scroll_x, child_scroll_y))) = child_view(frame, &child) else {
             continue;
         };
 
@@ -317,8 +279,6 @@ fn composite_child_iframes_inner<'f, F>(
             continue;
         };
 
-        let (child_scroll_x, child_scroll_y) =
-            lookup_child_scroll(frame, b.slot_index, b.slot_generation);
         let child_vp = Viewport {
             width: content.width,
             height: content.height,
@@ -348,6 +308,7 @@ fn composite_child_iframes_inner<'f, F>(
         );
         composite_child_iframes_inner(
             frame,
+            Some(&child),
             child_dom,
             &child_layout,
             &child_styles,
@@ -405,15 +366,16 @@ pub(super) fn append_child_frame_observations(
             continue;
         }
         let content = iframe_content_box(b, frame.styles.get(&b.slot_index));
-        let Some(child_dom) = lookup_child_dom(frame, b.slot_index, b.slot_generation) else {
+        let Some(child) = child_at(frame, None, b.slot_index, b.slot_generation) else {
+            continue;
+        };
+        let Some((child_dom, (child_scroll_x, child_scroll_y))) = child_view(frame, &child) else {
             continue;
         };
         let remaining = cap.saturating_sub(patch.nodes.len());
         if remaining == 0 {
             break;
         }
-        let (child_scroll_x, child_scroll_y) =
-            lookup_child_scroll(frame, b.slot_index, b.slot_generation);
         let child_vp = Viewport {
             width: content.width.max(1.0),
             height: content.height.max(1.0),
@@ -422,15 +384,7 @@ pub(super) fn append_child_frame_observations(
         };
         let child_styles = compute_styles(child_dom);
         let child_layout = compute_layout(child_dom, &child_styles, child_vp);
-        let child_fid = frame
-            .frame_tree
-            .frame_id_for_parent_slot(None, b.slot_index)
-            .or_else(|| {
-                frame
-                    .agent_pool
-                    .frame_id_for_iframe_slot(b.slot_index, b.slot_generation)
-            })
-            .unwrap_or(frame.frame_id);
+        let child_fid = child.frame_id;
         let child_patch = project_snapshot_with_layout_and_focus(
             child_dom,
             &child_layout,
@@ -475,7 +429,10 @@ pub(super) fn append_child_frame_find_matches(
         if !slot.tag().is_some_and(|t| t.eq_ignore_ascii_case("iframe")) {
             continue;
         }
-        let Some(child_dom) = lookup_child_dom(frame, b.slot_index, b.slot_generation) else {
+        let Some(child) = child_at(frame, None, b.slot_index, b.slot_generation) else {
+            continue;
+        };
+        let Some((child_dom, _)) = child_view(frame, &child) else {
             continue;
         };
         let remaining = cap.saturating_sub(matches.len());
@@ -483,15 +440,7 @@ pub(super) fn append_child_frame_find_matches(
             break;
         }
         let child_styles = compute_styles(child_dom);
-        let child_fid = frame
-            .frame_tree
-            .frame_id_for_parent_slot(None, b.slot_index)
-            .or_else(|| {
-                frame
-                    .agent_pool
-                    .frame_id_for_iframe_slot(b.slot_index, b.slot_generation)
-            })
-            .unwrap_or(frame.frame_id);
+        let child_fid = child.frame_id;
         let found = find_wire_refs_with_layout(
             child_dom,
             &child_styles,

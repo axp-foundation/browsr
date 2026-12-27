@@ -291,8 +291,7 @@ fn dispatch_bench_or_stream(command: HostToRenderer) -> Result<RendererToHost, H
             mutation_seq: 0,
             next_due_ms: None,
             last_script_error: None,
-            navigate_url: None,
-            navigate_replace: false,
+            navigation: None,
             cancelled_fetch_ids: Vec::new(),
             cookie_writes: Vec::new(),
             child_storage_writes: Vec::new(),
@@ -303,8 +302,7 @@ fn dispatch_bench_or_stream(command: HostToRenderer) -> Result<RendererToHost, H
         HostToRenderer::ClickSelector { .. } => Ok(RendererToHost::ClickSelectorResult {
             clicked: false,
             last_script_error: None,
-            navigate_url: None,
-            navigate_replace: false,
+            navigation: None,
         }),
         HostToRenderer::QuerySelectorText { .. } => Ok(RendererToHost::QuerySelectorTextResult {
             found: false,
@@ -340,8 +338,7 @@ async fn dispatch_input<A: EngineAdapter>(
     adapter.send_input(frame_id, event).await.map(|o| {
         RendererToHost::InputOutcome(axp_browser_ipc::WireInputOutcome {
             applied: o.applied,
-            navigate_url: o.navigate_url,
-            navigate_replace: o.navigate_replace,
+            navigation: o.navigation,
             mutation_seq: o.mutation_seq,
             cursor: o.cursor,
         })

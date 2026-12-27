@@ -27,7 +27,9 @@ mod reflect_attrs;
 mod reflect_attrs_tests;
 mod reflect_parse;
 mod reflect_table;
+mod reset;
 mod selection;
+mod validity;
 mod window_env;
 
 pub(crate) use animate::element_animate;
@@ -35,8 +37,11 @@ pub(crate) use animate_transitions::{document_get_animations, element_get_animat
 pub(crate) use dialogs::{MAX_DIALOG_EVENTS, drain_vm_dialogs};
 pub(crate) use dom_tools::{document_create_tree_walker, set_tree_walker_proto};
 #[cfg(test)]
-pub(crate) use focus::focus_active_count;
-pub(crate) use focus::{evict_doc_focus, evict_doc_selection};
+pub(crate) use focus::focus_active_iframe_count;
+pub(crate) use focus::{
+    FocusChange, blur_document, commit_user_edit, dispatch_invoker_command, evict_doc_focus,
+    evict_doc_selection, focus_element, note_user_edit, take_focus_change,
+};
 #[cfg(test)]
 pub(crate) use forms::form_control_state_counts;
 pub(crate) use forms::{
@@ -76,8 +81,10 @@ pub(crate) use range_static::{
     install_abstract_range_proto, static_range_ctor, store_static_range_proto,
 };
 pub(crate) use reflect_attrs::{
-    mark_script_force_async, read_dirty_checked, read_dirty_selected, resolve_url_attr,
-    set_dirty_checked, set_dirty_selected,
+    mark_script_force_async, radio_group, read_dirty_selected, resolve_url_attr, set_checkedness,
+    set_dirty_selected,
 };
+pub(crate) use reset::form_reset;
 pub(crate) use selection::{active_selection_range, set_selection_range};
+pub(crate) use validity::form_is_valid;
 pub(crate) use window_env::{cancel_doc_idle_callbacks, install_section5_apis};

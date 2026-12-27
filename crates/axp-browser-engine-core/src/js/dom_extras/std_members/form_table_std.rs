@@ -16,9 +16,7 @@ use crate::js::focus_forms::{
 };
 use crate::js::iframe::with_doc_dom;
 
-use super::form_submit_std::{
-    form_request_submit, option_get_text, option_set_text, table_create_tbody,
-};
+use super::form_submit_std::{option_get_text, option_set_text, table_create_tbody};
 
 const MAX_ANCESTOR_HOPS: usize = 512;
 const MAX_TRAVERSAL_NODES: usize = 16_384;
@@ -90,7 +88,11 @@ pub(super) fn install_form_table_std_members(vm: &mut Vm, _html_proto: Handle) -
         ),
         (&["HTMLInputElement"], "stepUp", input_step_up),
         (&["HTMLInputElement"], "stepDown", input_step_down),
-        (&["HTMLFormElement"], "requestSubmit", form_request_submit),
+        (
+            &["HTMLFormElement"],
+            "requestSubmit",
+            crate::js::activation::form_request_submit,
+        ),
         (&["HTMLSelectElement"], "item", select_item),
         (&["HTMLSelectElement"], "namedItem", select_named_item),
         (&["HTMLTableElement"], "createTBody", table_create_tbody),

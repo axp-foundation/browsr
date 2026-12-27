@@ -14,6 +14,7 @@ use crate::client_cache::{
     cache_key_for_request, finalize_cache_response, pre_check_cache, unix_now_secs,
 };
 use crate::client_http::{RequestOptions, TargetUrl, build_request, parse_target_url, send_http1};
+use crate::client_navigation::NavigationHops;
 use crate::client_pool::H2Pool;
 use crate::client_privacy::{
     apply_cors_set_cookie_policy, apply_post_response_privacy, apply_pre_resolve_privacy,
@@ -237,7 +238,9 @@ impl NetworkClient {
     pub async fn send(&self, request: NetworkRequest) -> Result<NetworkResponse, NetError> {
         let max_body_bytes = request.max_body_bytes.unwrap_or(self.config.max_body_bytes);
         let timeout = self.config.request_timeout;
-        tokio::time::timeout(timeout, self.send_with_redirects(request, max_body_bytes))
+        // The box keeps this large future out of the stack frame of every caller.
+        let exchange = Box::pin(self.send_with_redirects(request, max_body_bytes));
+        tokio::time::timeout(timeout, exchange)
             .await
             .map_err(|_| NetError::Http("request timed out".to_owned()))?
     }
@@ -271,10 +274,13 @@ impl NetworkClient {
         request: NetworkRequest,
         max_body_bytes: usize,
     ) -> Result<NetworkResponse, NetError> {
-        let cookie_context = request.cookie_context;
-        let top_site = cookie_context.as_ref().map(|(_, s)| s.as_str());
-        let replay_active = self.is_replay_active();
-        let initial_url = self.resolve_initial_url(&request.url, top_site)?;
+        let mut cookie_context = request.cookie_context;
+        let mut navigation = request.top_level.map(NavigationHops::new);
+        let top_site = cookie_context
+            .as_ref()
+            .filter(|_| navigation.is_none())
+            .map(|(_, s)| s.clone());
+        let initial_url = self.resolve_initial_url(&request.url, top_site.as_deref())?;
         let mut target = parse_target_url(&initial_url)?;
         let mut method = request.method;
         let mut headers = request.headers;
@@ -285,14 +291,25 @@ impl NetworkClient {
         loop {
             let is_top_level_safe_navigation =
                 (method == Method::GET || method == Method::HEAD) && cors_request_origin.is_none();
+            if navigation.is_some()
+                && let Some((_, site)) = cookie_context.as_mut()
+            {
+                site.clone_from(&target.origin);
+            }
             let cache_key =
                 cache_key_for_request(&method, cookie_context.as_ref(), target.url.as_str());
-            let mut hop_headers = self.headers_with_jar_cookies(
-                &target,
-                cookie_context.as_ref(),
-                &headers,
-                is_top_level_safe_navigation,
-            );
+            let profile = cookie_context.as_ref().map(|(p, _)| p.as_str());
+            let mut hop_headers = match navigation.as_mut() {
+                Some(hops) => {
+                    self.navigation_hop_headers(hops, &target, profile, &method, &headers)
+                }
+                None => self.headers_with_jar_cookies(
+                    &target,
+                    cookie_context.as_ref(),
+                    &headers,
+                    is_top_level_safe_navigation,
+                ),
+            };
             if let Some(cached) = pre_check_cache(
                 self.http_cache.as_ref(),
                 cache_key.as_ref(),
@@ -312,10 +329,10 @@ impl NetworkClient {
                     &hop_headers,
                     body.as_deref(),
                     max_body_bytes,
-                    cookie_context.as_ref().map(|(p, _)| p.as_str()),
+                    profile,
                 )
                 .await?;
-            if !replay_active && should_decode_body(&method, status) {
+            if !self.is_replay_active() && should_decode_body(&method, status) {
                 let _ = decode_response_headers_and_body(
                     &mut resp_headers,
                     &mut resp_body,
@@ -347,24 +364,26 @@ impl NetworkClient {
                 });
             };
 
-            if redirects_followed >= self.config.max_redirects {
-                return Err(NetError::Http(format!(
-                    "redirect limit exceeded ({})",
-                    self.config.max_redirects
-                )));
-            }
-
+            self.check_redirect_limit(redirects_followed)?;
             target = self.prepare_next_hop(
                 &target,
                 &location,
                 status,
-                top_site,
+                top_site.as_deref(),
                 &mut method,
                 &mut body,
                 &mut headers,
             )?;
             redirects_followed = redirects_followed.saturating_add(1);
         }
+    }
+
+    fn check_redirect_limit(&self, followed: usize) -> Result<(), NetError> {
+        let limit = self.config.max_redirects;
+        if followed >= limit {
+            return Err(NetError::Http(format!("redirect limit exceeded ({limit})")));
+        }
+        Ok(())
     }
 
     #[allow(clippy::too_many_arguments)]

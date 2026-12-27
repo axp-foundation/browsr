@@ -43,7 +43,8 @@ pub(super) fn register_matching_iframe_slots(
                 && (strip_url_fragment(&p.resolved_url) == resolved_no_frag
                     || strip_url_fragment(&p.resolved_url) == effective_no_frag)
         });
-        if loaded || pending {
+        let renavigated = frame.renavigated_iframes.remove(&iframe_slot);
+        if (loaded || pending) && !renavigated {
             continue;
         }
         frame.frame_tree.make_remote_child_local(iframe_slot);
@@ -79,6 +80,7 @@ pub(super) fn register_matching_iframe_slots(
                 generation,
                 loaded: false,
                 refetch: false,
+                scroll: (0.0, 0.0),
                 write_buf: String::new(),
                 opaque_origin,
                 allow_scripts,
@@ -118,6 +120,7 @@ pub(super) fn replace_crashed_iframe_slots(
                 generation,
                 loaded: true,
                 refetch: false,
+                scroll: (0.0, 0.0),
                 write_buf: String::new(),
                 opaque_origin: true,
                 allow_scripts: false,

@@ -6,15 +6,9 @@ use crate::css::selector_list_matches_with_scope;
 use crate::dom::{NO_NODE, NodeKind, NodeSlot, SlabDom};
 use crate::js::dom_bridge::{check_string_limit, with_bridge};
 use crate::js::ecmar_rt::{arg_str, js_bool, throw_dom_exception};
-use crate::js::events::dispatch_event_on_handle;
 use crate::js::web_apis::parse_selector_cached;
 
 use super::element::{ElementHandle, MAX_PARENT_HOPS, make_element_object, with_live_node};
-
-pub(super) fn element_click(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
-    let handle = with_live_node(vm, this, |_, handle, _| handle)?;
-    dispatch_event_on_handle(handle, "click", vm)
-}
 
 fn parse_element_selector(vm: &mut Vm, args: &[JsValue]) -> EcmaResult<crate::css::SelectorList> {
     let selector = arg_str(vm, args, 0);

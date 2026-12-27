@@ -6,6 +6,7 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
+use axp_browser_ipc::WireNavigation;
 use tokio::sync::watch;
 
 use crate::adapter::{EngineAdapter as _, NavigatedState};
@@ -44,7 +45,11 @@ impl MultiProcessEngine {
         let lease = self
             .resolve_or_spawn_slot(site_key_for_url(profile_id, url)?)
             .await?;
-        let doc = match lease.renderer.fetch_document(url, None).await {
+        let doc = match lease
+            .renderer
+            .fetch_document(&WireNavigation::get(url), None)
+            .await
+        {
             Ok(Some(doc)) => doc,
             Ok(None) => {
                 self.release_lease(lease).await;
@@ -79,7 +84,7 @@ impl MultiProcessEngine {
         Ok(NavigatedState { frame_id, ..nav })
     }
 
-    /// Navigate `frame_id` to `url`, moving it to another process when the origin changes.
+    /// Load `request` in `frame_id`, moving it to another process when the origin changes.
     ///
     /// Returns `Ok(None)` when `cancel` becomes `true` during the network fetch. The frame
     /// keeps its current document in that case.
@@ -88,7 +93,7 @@ impl MultiProcessEngine {
         tab_id: u64,
         frame_id: u64,
         profile_id: &str,
-        url: &str,
+        request: &WireNavigation,
         cancel: Option<watch::Receiver<bool>>,
     ) -> Result<Option<NavigatedState>, HostError> {
         let (old_slot, route) = self.route_for_frame(frame_id).await?;
@@ -98,13 +103,13 @@ impl MultiProcessEngine {
         let fetch_lease = if route.renderer.is_alive().await {
             None
         } else {
-            let key = site_key_for_url(profile_id, url)?;
+            let key = site_key_for_url(profile_id, &request.url)?;
             Some(self.resolve_or_spawn_slot(key).await?)
         };
         let fetcher = fetch_lease
             .as_ref()
             .map_or(&route.renderer, |lease| &lease.renderer);
-        let fetched = fetcher.fetch_document(url, cancel).await;
+        let fetched = fetcher.fetch_document(request, cancel).await;
         let doc = match fetched {
             Ok(Some(doc)) => doc,
             other => {

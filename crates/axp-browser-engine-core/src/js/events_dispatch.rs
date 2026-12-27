@@ -659,19 +659,30 @@ pub(crate) fn dispatch_event_args_on_handle(
 ) -> EcmaResult<JsValue> {
     let (event_type, bubbles, cancelable, composed, source_obj) =
         parse_dispatch_event_args(vm, args)?;
-    enter_dispatch(vm)?;
-    let result = dispatch_three_phase(
-        handle,
-        &event_type,
-        bubbles,
-        cancelable,
-        composed,
-        None,
-        source_obj,
-        vm,
-    );
-    exit_dispatch(vm);
-    Ok(js_bool(!result?))
+    let is_click = event_type == "click"
+        && source_obj.is_some_and(|event| crate::js::event_ctors::is_mouse_event(vm, event));
+    let target = handle.clone();
+    let dispatch = |vm: &mut Vm| {
+        enter_dispatch(vm)?;
+        let result = dispatch_three_phase(
+            target,
+            &event_type,
+            bubbles,
+            cancelable,
+            composed,
+            None,
+            source_obj,
+            vm,
+        );
+        exit_dispatch(vm);
+        result
+    };
+    let prevented = if is_click {
+        crate::js::activation::click_with_event(vm, &handle, dispatch)?
+    } else {
+        dispatch(vm)?
+    };
+    Ok(js_bool(!prevented))
 }
 
 #[cfg(test)]

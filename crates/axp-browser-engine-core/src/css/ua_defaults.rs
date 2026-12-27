@@ -459,6 +459,7 @@ mod tests {
                 .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
                 .collect(),
             value: None,
+            checked: None,
             disabled: false,
             popover_open: false,
             shadow_root: None,

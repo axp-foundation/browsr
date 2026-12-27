@@ -9,7 +9,7 @@ use super::agent_ports::{
 };
 use super::agent_routing::{
     MAX_AGENT_MESSAGE_HOPS, PendingAgentOutcome, PendingFetchMetaMap, child_agent_limits,
-    is_javascript_url, record_child_outcome, restore_agent_turn_state, sync_agent_local_storage,
+    record_child_outcome, restore_agent_turn_state, sync_agent_local_storage,
     take_agent_turn_state,
 };
 use super::bench_subresources::{restore_turn_state, take_turn_state};
@@ -70,11 +70,14 @@ pub(super) fn drain_agent_messages(
                 ),
                 CrossAgentMessage::Navigate {
                     target_frame_id,
-                    url,
-                    replace,
+                    navigation,
                     source_frame_id,
-                    source_origin: _,
-                } => handle_navigate_msg(frame, target_frame_id, url, replace, source_frame_id),
+                } => super::frame_navigation::navigate_frame(
+                    frame,
+                    target_frame_id,
+                    navigation,
+                    source_frame_id,
+                ),
                 CrossAgentMessage::FrameLoaded {
                     parent_frame_id,
                     child_frame_id: _,
@@ -151,29 +154,6 @@ fn handle_port_message_msg(
             pending_fetch_meta,
             queue,
         );
-    }
-}
-
-fn handle_navigate_msg(
-    frame: &mut FrameState,
-    target_frame_id: u64,
-    url: String,
-    replace: bool,
-    source_frame_id: u64,
-) {
-    let src_origin = frame
-        .frame_tree
-        .node(source_frame_id)
-        .map_or_else(|| "null".to_owned(), |n| n.origin.clone());
-    let dst_origin = frame
-        .frame_tree
-        .node(target_frame_id)
-        .map_or_else(|| "null".to_owned(), |n| n.origin.clone());
-    if is_javascript_url(&url) && (src_origin == "null" || src_origin != dst_origin) {
-        return;
-    }
-    if target_frame_id == frame.frame_tree.root_frame_id() {
-        frame.pending_navigation = Some((url, replace));
     }
 }
 

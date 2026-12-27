@@ -311,18 +311,25 @@ impl SocketPairAdapter {
         &self,
         frame_id: u64,
         initial_hints: Vec<WireSubresourceHint>,
-    ) -> Result<(u64, Option<(String, bool)>, Vec<WireSubresourceHint>), HostError> {
+    ) -> Result<
+        (
+            u64,
+            Option<axp_browser_ipc::WireNavigation>,
+            Vec<WireSubresourceHint>,
+        ),
+        HostError,
+    > {
         let base_url = self.frame_url(frame_id).await.unwrap_or_default();
         let mut seen: HashSet<(String, String)> = HashSet::new();
         let mut queue = initial_hints;
         let mut total_pushed = 0u64;
-        let mut pending_nav: Option<(String, bool)> = None;
+        let mut pending_nav: Option<axp_browser_ipc::WireNavigation> = None;
 
         for _ in 0..MAX_SUBRESOURCE_ROUNDS {
             if queue.is_empty() {
                 let tick = self.tick_frame(frame_id, 0).await?;
-                if let Some(url) = tick.navigate_url {
-                    pending_nav = Some((url, tick.navigate_replace));
+                if tick.navigation.is_some() {
+                    pending_nav = tick.navigation;
                     break;
                 }
                 queue = tick.pending_subresources;
@@ -373,8 +380,8 @@ impl SocketPairAdapter {
             if !tick.cancelled_fetch_ids.is_empty() {
                 self.cancel_fetches_sync(frame_id, &tick.cancelled_fetch_ids);
             }
-            if let Some(url) = tick.navigate_url {
-                pending_nav = Some((url, tick.navigate_replace));
+            if tick.navigation.is_some() {
+                pending_nav = tick.navigation;
                 break;
             }
             queue.extend(tick.pending_subresources);
@@ -391,7 +398,7 @@ impl SocketPairAdapter {
         &self,
         frame_id: u64,
         initial_hints: Vec<WireSubresourceHint>,
-    ) -> Result<(u64, Option<(String, bool)>), HostError> {
+    ) -> Result<(u64, Option<axp_browser_ipc::WireNavigation>), HostError> {
         const MAX_DRAIN_CONTINUATIONS: usize = 16;
         let mut total_pushed = 0u64;
         let mut queue = initial_hints;

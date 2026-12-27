@@ -778,5 +778,5 @@ pub(crate) fn element_remove(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> E
 }
 
 pub(super) use super::element_match::{
-    collect_select_options, element_click, element_closest, element_matches, has_tag,
+    collect_select_options, element_closest, element_matches, has_tag,
 };

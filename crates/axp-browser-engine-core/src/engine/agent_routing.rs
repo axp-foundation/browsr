@@ -92,6 +92,7 @@ pub(super) fn take_agent_turn_state(
                     generation: doc.generation,
                     loaded: true,
                     refetch: false,
+                    scroll: (0.0, 0.0),
                     write_buf: String::new(),
                     opaque_origin: doc.opaque_origin,
                     allow_scripts: doc.allow_scripts,
@@ -169,6 +170,13 @@ pub(super) fn record_child_outcome(
     }
     append_pending_fetch_hints(&mut frame.pending_tick_subresources, &fetches);
     outbound_queue.extend(outcome.outbound_agent_messages.iter().cloned());
+    if let Some(navigation) = &outcome.pending_navigation {
+        outbound_queue.push(CrossAgentMessage::Navigate {
+            target_frame_id: outcome.document_frame_id,
+            navigation: navigation.clone(),
+            source_frame_id: outcome.document_frame_id,
+        });
+    }
 }
 
 /// Sync an [`OriginAgent`]'s `localStorage` into the engine's double-keyed store
@@ -496,6 +504,7 @@ fn insert_agent_limit_error_doc(
             generation,
             loaded: true,
             refetch: false,
+            scroll: (0.0, 0.0),
             write_buf: String::new(),
             opaque_origin: true,
             allow_scripts: false,

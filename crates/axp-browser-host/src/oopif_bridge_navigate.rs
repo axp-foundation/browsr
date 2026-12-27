@@ -5,7 +5,7 @@
 
 use std::collections::HashSet;
 
-use axp_browser_ipc::{WireSubresourceHint, WireSubresourceKind};
+use axp_browser_ipc::{WireNavigation, WireSubresourceHint, WireSubresourceKind};
 
 use crate::process_pool::schemeful_site;
 use crate::socket_adapter::{FetchedSubresource, SocketPairAdapter};
@@ -19,8 +19,8 @@ pub(super) struct ChildNavigation {
     pub(super) child_frame_id: u64,
     /// Host ID of the frame that asked for the navigation.
     pub(super) source_frame_id: u64,
-    /// Absolute URL of the new document.
-    pub(super) url: String,
+    /// URL and form data of the new document.
+    pub(super) request: WireNavigation,
 }
 
 /// The child frame of a navigation and the document that contains its `<iframe>`.
@@ -71,7 +71,7 @@ impl OopifProcessPoolBridge {
         let Some(target) = self.navigation_target(&navigation).await else {
             return false;
         };
-        let Some((item, final_url)) = fetch_navigation(&target, &navigation.url).await else {
+        let Some((item, final_url)) = fetch_navigation(&target, navigation.request).await else {
             return false;
         };
         let current = self.binding_of(navigation.child_frame_id).await;
@@ -103,7 +103,7 @@ impl OopifProcessPoolBridge {
     }
 
     async fn navigation_target(&self, navigation: &ChildNavigation) -> Option<NavigationTarget> {
-        let scheme = navigation.url.split(':').next().unwrap_or("");
+        let scheme = navigation.request.url.split(':').next().unwrap_or("");
         if !matches!(scheme, "http" | "https") {
             return None;
         }
@@ -176,13 +176,14 @@ impl OopifProcessPoolBridge {
     }
 }
 
-/// Fetch the document at `url` and address it to the `<iframe>` of `target`.
+/// Fetch the document of `request` and address it to the `<iframe>` of `target`.
 ///
 /// Return `None` when the response keeps the current document.
 async fn fetch_navigation(
     target: &NavigationTarget,
-    url: &str,
+    request: WireNavigation,
 ) -> Option<(FetchedSubresource, String)> {
+    let url = request.url.as_str();
     let (parent, parent_id) = &target.parent;
     let parent_site = schemeful_site(&target.parent_url);
     // A page outside the site of the parent must not send the `SameSite` cookies of that site.
@@ -193,7 +194,12 @@ async fn fetch_navigation(
     } else {
         &target.parent
     };
-    let hint = WireSubresourceHint::get(WireSubresourceKind::Document, url);
+    let mut hint = WireSubresourceHint::get(WireSubresourceKind::Document, url);
+    if let Some(post) = request.post {
+        hint.method = Some("POST".to_owned());
+        hint.headers = vec![("content-type".to_owned(), post.content_type)];
+        hint.body = Some(post.body);
+    }
     let (_, mut item) = requester.fetch_document_hint(*requester_id, hint).await?;
     if matches!(item.status, 204 | 205) {
         return None;

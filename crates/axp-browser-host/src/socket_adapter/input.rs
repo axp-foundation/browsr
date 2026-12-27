@@ -1,38 +1,122 @@
 //! Interactive user input RPC helpers for `SocketPairAdapter`.
 
-use axp_browser_ipc::{HostToRenderer, RendererToHost, WireInputEvent};
+use axp_browser_ipc::{HostToRenderer, RendererToHost, WireInputEvent, WireOopifRect};
 use axp_browser_proto::DevToolsSnapshot;
 
 use super::adapter::SocketPairAdapter;
 use super::wire_codec::{MAX_DEVTOOLS_JSON_BYTES, unexpected_or_error};
 use crate::adapter::InputResult;
 use crate::error::HostError;
+use crate::oopif_bridge::OopifProcessPoolBridge;
+
+/// Iframes of other processes that take part in the input of one page.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct ChildInput {
+    /// Iframe that receives keys and text. `None` is the page.
+    focused: Option<u64>,
+    /// Iframe under the pointer.
+    under_pointer: Option<u64>,
+}
 
 impl SocketPairAdapter {
+    /// Send `event` to the page at `frame_id`, or to the iframe in another process that it is for.
     pub(super) async fn send_input_rpc(
         &self,
         frame_id: u64,
         event: WireInputEvent,
     ) -> Result<InputResult, HostError> {
-        if let Some(bridge) = self.oopif_bridge.as_ref()
-            && let Some((px, py)) = pointer_coords(&event)
-            && let Ok(rects) = self.query_oopif_rects(frame_id).await
-            && let Some(hit) = rects.into_iter().rev().find(|r| {
-                px >= r.x
-                    && py >= r.y
-                    && px < r.x.saturating_add(r.width)
-                    && py < r.y.saturating_add(r.height)
-            })
-        {
-            let translated = translate_pointer(&event, hit.x, hit.y);
-            if let Ok(Some(outcome)) = bridge
-                .send_input_to_child(hit.child_frame_id, translated)
-                .await
-            {
-                return Ok(outcome);
+        let Some(bridge) = self.oopif_bridge.clone() else {
+            return self.send_input_single_process(frame_id, event).await;
+        };
+        let input = self.child_input(frame_id).await;
+        if let Some((x, y)) = pointer_coords(&event) {
+            let hit = self.child_at(frame_id, x, y).await;
+            let under_pointer = hit.map(|rect| rect.child_frame_id);
+            let is_down = matches!(event, WireInputEvent::PointerDown { .. });
+            let focused = if is_down {
+                under_pointer
+            } else {
+                input.focused
+            };
+            self.set_child_input(
+                frame_id,
+                ChildInput {
+                    focused,
+                    under_pointer,
+                },
+            )
+            .await;
+            if focused != input.focused {
+                self.blur_frame(&bridge, frame_id, input.focused).await;
             }
+            if let Some(rect) = hit {
+                let translated = translate_pointer(&event, rect.x, rect.y);
+                if let Some(outcome) = bridge
+                    .send_input_to_child(rect.child_frame_id, translated)
+                    .await?
+                {
+                    return Ok(outcome);
+                }
+            }
+            return self.send_input_single_process(frame_id, event).await;
+        }
+        let is_wheel = matches!(event, WireInputEvent::Wheel { .. });
+        let target = if is_wheel {
+            input.under_pointer
+        } else {
+            input.focused
+        };
+        if let Some(child) = target
+            && let Some(outcome) = bridge.send_input_to_child(child, event.clone()).await?
+            // The page scrolls when the iframe is at its end.
+            && (outcome.applied || !is_wheel)
+        {
+            return Ok(outcome);
         }
         self.send_input_single_process(frame_id, event).await
+    }
+
+    /// Tell the frame that had the focus that it lost it. `None` is the page.
+    async fn blur_frame(&self, bridge: &OopifProcessPoolBridge, frame_id: u64, child: Option<u64>) {
+        // The new target still receives its event when the old one is gone.
+        let _ = match child {
+            Some(child) => bridge
+                .send_input_to_child(child, WireInputEvent::Blur)
+                .await
+                .map(|_| ()),
+            None => self
+                .send_input_single_process(frame_id, WireInputEvent::Blur)
+                .await
+                .map(|_| ()),
+        };
+    }
+
+    /// Return the iframe of another process at `(x, y)` in the viewport of the page.
+    async fn child_at(&self, frame_id: u64, x: u32, y: u32) -> Option<WireOopifRect> {
+        let rects = self.query_oopif_rects(frame_id).await.ok()?;
+        let inside = |at: u32, start: i32, size: u32| {
+            let offset = i64::from(at) - i64::from(start);
+            (0..i64::from(size)).contains(&offset)
+        };
+        rects
+            .into_iter()
+            .rev()
+            .find(|r| inside(x, r.x, r.width) && inside(y, r.y, r.height))
+    }
+
+    async fn child_input(&self, frame_id: u64) -> ChildInput {
+        let state = self.state.lock().await;
+        state
+            .frames
+            .get(&frame_id)
+            .map(|meta| meta.child_input)
+            .unwrap_or_default()
+    }
+
+    async fn set_child_input(&self, frame_id: u64, input: ChildInput) {
+        if let Some(meta) = self.state.lock().await.frames.get_mut(&frame_id) {
+            meta.child_input = input;
+        }
     }
 
     pub(super) async fn query_devtools_rpc(
@@ -83,26 +167,22 @@ fn pointer_coords(event: &WireInputEvent) -> Option<(u32, u32)> {
         | WireInputEvent::PointerMove { x, y } => Some((x, y)),
         WireInputEvent::KeyDown { .. }
         | WireInputEvent::TextInput { .. }
-        | WireInputEvent::Wheel { .. } => None,
+        | WireInputEvent::Wheel { .. }
+        | WireInputEvent::Blur => None,
     }
 }
 
-fn translate_pointer(event: &WireInputEvent, origin_x: u32, origin_y: u32) -> WireInputEvent {
-    match event.clone() {
-        WireInputEvent::PointerDown { x, y, button } => WireInputEvent::PointerDown {
-            x: x.saturating_sub(origin_x),
-            y: y.saturating_sub(origin_y),
-            button,
-        },
-        WireInputEvent::PointerUp { x, y, button } => WireInputEvent::PointerUp {
-            x: x.saturating_sub(origin_x),
-            y: y.saturating_sub(origin_y),
-            button,
-        },
-        WireInputEvent::PointerMove { x, y } => WireInputEvent::PointerMove {
-            x: x.saturating_sub(origin_x),
-            y: y.saturating_sub(origin_y),
-        },
-        other => other,
+/// Move the position of a pointer event into a frame that starts at `(left, top)`.
+fn translate_pointer(event: &WireInputEvent, left: i32, top: i32) -> WireInputEvent {
+    let shift = |at: u32, start: i32| {
+        u32::try_from((i64::from(at) - i64::from(start)).max(0)).unwrap_or(u32::MAX)
+    };
+    let mut event = event.clone();
+    if let WireInputEvent::PointerDown { x, y, .. }
+    | WireInputEvent::PointerUp { x, y, .. }
+    | WireInputEvent::PointerMove { x, y } = &mut event
+    {
+        (*x, *y) = (shift(*x, left), shift(*y, top));
     }
+    event
 }

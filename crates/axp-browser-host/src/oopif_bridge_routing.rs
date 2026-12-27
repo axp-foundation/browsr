@@ -370,10 +370,10 @@ impl OopifProcessPoolBridge {
                     )
                     .await;
                 }
-                navigations.extend(tick.navigate_url.map(|url| ChildNavigation {
+                navigations.extend(tick.navigation.map(|request| ChildNavigation {
                     child_frame_id: child_fid,
                     source_frame_id: child_fid,
-                    url,
+                    request,
                 }));
             }
         }
@@ -773,13 +773,12 @@ impl OopifProcessPoolBridge {
             (proc.adapter().clone(), fid)
         };
         let mut outcome = target.0.send_input_single_process(target.1, event).await?;
-        if let Some(url) = outcome.navigate_url.take() {
-            // The link belongs to the iframe, so the page around it stays.
-            outcome.navigate_replace = false;
+        // The link belongs to the iframe, so the page around it stays.
+        if let Some(request) = outcome.navigation.take() {
             Box::pin(self.navigate_child(ChildNavigation {
                 child_frame_id,
                 source_frame_id: child_frame_id,
-                url,
+                request,
             }))
             .await;
         }

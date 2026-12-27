@@ -554,10 +554,10 @@ async fn process_viewer_input<A: EngineAdapter + 'static>(
     ) {
         return Ok(());
     }
-    if let Some((tab_id, url, replace)) =
+    if let Some((tab_id, request)) =
         handle_viewer_input(server, state, event, size, frame_seq, devtools_open).await?
     {
-        scheduler.spawn_user_navigation(tab_id, url, replace);
+        scheduler.spawn_user_navigation(tab_id, request);
     } else {
         sync_rendered_active(state, scheduler, true).await;
     }
@@ -1256,7 +1256,7 @@ mod tests {
             .await
             .expect("agent pointer up");
         assert_eq!(
-            out.navigate_url.as_deref(),
+            out.navigation.as_ref().map(|n| n.url.as_str()),
             Some(format!("{base}/agent-dest").as_str())
         );
         let after = state.get_tab(tab.tab_id).await.expect("tab");
@@ -1314,7 +1314,7 @@ mod tests {
             .await
             .expect("up");
         assert_eq!(
-            up.navigate_url, None,
+            up.navigation, None,
             "unrelated click must never reopen a previously rejected script redirect"
         );
         assert_eq!(
@@ -1518,7 +1518,8 @@ mod tests {
             &self,
             frame_id: u64,
             initial_hints: Vec<axp_browser_ipc::WireSubresourceHint>,
-        ) -> Result<(u64, Option<(String, bool)>), axp_browser_host::HostError> {
+        ) -> Result<(u64, Option<axp_browser_ipc::WireNavigation>), axp_browser_host::HostError>
+        {
             axp_browser_host::EngineAdapter::drain_frame_subresources(
                 &self.inner,
                 frame_id,
@@ -1605,7 +1606,7 @@ mod tests {
             )
             .await
             .expect("up");
-        assert_eq!(up.navigate_url, None);
+        assert_eq!(up.navigation, None);
         assert_eq!(hits.load(std::sync::atomic::Ordering::Relaxed), 0);
 
         srv.abort();
@@ -1797,7 +1798,8 @@ mod tests {
             &self,
             frame_id: u64,
             initial_hints: Vec<axp_browser_ipc::WireSubresourceHint>,
-        ) -> Result<(u64, Option<(String, bool)>), axp_browser_host::HostError> {
+        ) -> Result<(u64, Option<axp_browser_ipc::WireNavigation>), axp_browser_host::HostError>
+        {
             axp_browser_host::EngineAdapter::drain_frame_subresources(
                 &self.inner,
                 frame_id,

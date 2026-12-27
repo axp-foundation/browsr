@@ -10,8 +10,7 @@ fn control_valid(dom: &SlabDom, slot: &NodeSlot) -> bool {
         .attr("type")
         .map_or_else(|| "text".to_owned(), str::to_ascii_lowercase);
     if slot.attr("required").is_some()
-        && ((ty == "checkbox" && slot.attr("checked").is_none())
-            || (ty != "checkbox" && val.is_empty()))
+        && ((ty == "checkbox" && !slot.is_checked()) || (ty != "checkbox" && val.is_empty()))
     {
         return false;
     }

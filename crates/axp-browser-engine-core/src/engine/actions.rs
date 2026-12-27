@@ -5,10 +5,21 @@ use url::Url;
 
 use crate::dom::{NO_NODE, NodeKind, SlabDom};
 use crate::error::CoreEngineError;
+use crate::js::activation::UserEvent;
+use crate::js::element::ElementHandle;
 use crate::layout::HitTestOutcome;
 
 use super::frame_state::{FrameState, dispatch_dom_event_to_frame, record_ime_sequence};
+use super::frame_state_scripts::dispatch_user_event_to_frame;
 use super::renderer::CoreRenderer;
+
+fn page_element(slot: u32, generation: u32) -> ElementHandle {
+    ElementHandle {
+        slot,
+        generation,
+        doc_id: None,
+    }
+}
 
 impl CoreRenderer {
     #[allow(clippy::too_many_arguments)]
@@ -120,14 +131,10 @@ impl CoreRenderer {
         frame.focused_slot = Some((slot_index, slot_gen));
         let ls_key = frame.storage_key();
         let local_storage = self.local_storage_by_origin.entry(ls_key).or_default();
-        let _ = dispatch_dom_event_to_frame(
+        dispatch_user_event_to_frame(
             frame,
-            slot_index,
-            slot_gen,
-            "focus",
-            false,
-            false,
-            None,
+            page_element(slot_index, slot_gen),
+            UserEvent::Focus,
             &self.fetch_cache,
             local_storage,
         );
@@ -474,20 +481,25 @@ impl CoreRenderer {
             .ok_or(CoreEngineError::UnknownFrame(frame_id))?;
         let ls_key = frame.storage_key();
         let local_storage = self.local_storage_by_origin.entry(ls_key).or_default();
-        let default_prevented = dispatch_dom_event_to_frame(
+        let (x, y) = frame.layout.get(slot_index).map_or((0.0, 0.0), |b| {
+            (
+                b.bounds.x + b.bounds.width * 0.5 - frame.viewport.scroll_x,
+                b.bounds.y + b.bounds.height * 0.5 - frame.viewport.scroll_y,
+            )
+        });
+        let default_prevented = dispatch_user_event_to_frame(
             frame,
-            slot_index,
-            slot_gen,
-            "click",
-            true,
-            true,
-            None,
+            page_element(slot_index, slot_gen),
+            UserEvent::Click { x, y },
             &self.fetch_cache,
             local_storage,
-        );
+        )
+        .prevented;
         frame.mutation_seq = frame.mutation_seq.saturating_add(1);
         frame.cursor = frame.cursor.saturating_add(1);
         if !default_prevented && let Some((target_url, payload)) = pending_post {
+            // The benchmark request replaces the page load of the form.
+            frame.pending_navigation = None;
             let payload_json = serde_json::to_string(&payload)
                 .map_err(|e| CoreEngineError::Json(e.to_string()))?;
             return Ok(RendererToHost::HttpPostRequest {
@@ -690,21 +702,6 @@ pub(super) fn build_activation_post(
             });
             return Ok(Some((submit_url.to_string(), payload)));
         }
-        if super::actions_form::is_submit_control(&frame.dom, slot_index)
-            && let Some(action) = frame
-                .dom
-                .attr(form_slot, "action")
-                .map(str::trim)
-                .filter(|a| !a.is_empty())
-        {
-            let submit_url = base.join(action).map_err(|e| CoreEngineError::InvalidUrl {
-                url: frame_url.to_owned(),
-                reason: e.to_string(),
-            })?;
-            let payload = super::actions_form::collect_generic_form_fields(&frame.dom, form_slot);
-            return Ok(Some((submit_url.to_string(), payload)));
-        }
-        return Ok(None);
     }
 
     Ok(None)

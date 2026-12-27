@@ -4,8 +4,10 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::error::CoreEngineError;
+use crate::js::activation::UserEvent;
 use crate::js::backend::{FarblingSeed, JsLimits, JsRunOutcome, RafMode};
 use crate::js::dom_bridge::FetchCacheMap;
+use crate::js::element::ElementHandle;
 use crate::js::modules::{ImportMap, ModuleFetchResponse};
 use crate::js::realm::FrameJsRealm;
 
@@ -156,16 +158,12 @@ fn run_eval_script(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn run_dispatch_dom_event(
+fn run_dispatch_user_event(
     realm: &mut FrameJsRealm,
     epoch: u64,
     state: TurnState,
-    target_slot: u32,
-    target_gen: u32,
-    event_type: String,
-    bubbles: bool,
-    cancelable: bool,
-    key: Option<String>,
+    target: ElementHandle,
+    event: &UserEvent,
     limits: JsLimits,
     base_url: Option<String>,
     fetch_cache: Arc<FetchCacheMap>,
@@ -174,14 +172,10 @@ fn run_dispatch_dom_event(
 ) -> TurnReply {
     run_guarded_turn(realm, epoch, state, |realm, state| {
         apply_turn_config(realm, raf_mode, Arc::new(HashMap::new()), farbling_seed);
-        match realm.dispatch_dom_event(
+        match realm.dispatch_user_event(
             &mut state.dom,
-            target_slot,
-            target_gen,
-            &event_type,
-            bubbles,
-            cancelable,
-            key.as_deref(),
+            target,
+            event,
             limits,
             base_url.as_deref(),
             Some((&mut state.local_storage, &mut state.session_storage)),
@@ -272,29 +266,21 @@ pub(super) fn execute_command_on_realm(
             drain_timers,
             current_script,
         ),
-        RealmCommand::DispatchDomEvent {
+        RealmCommand::DispatchUserEvent {
             state,
-            target_slot,
-            target_gen,
-            event_type,
-            bubbles,
-            cancelable,
-            key,
+            target,
+            event,
             limits,
             base_url,
             fetch_cache,
             raf_mode,
             farbling_seed,
-        } => run_dispatch_dom_event(
+        } => run_dispatch_user_event(
             realm,
             *epoch,
             state,
-            target_slot,
-            target_gen,
-            event_type,
-            bubbles,
-            cancelable,
-            key,
+            target,
+            &event,
             limits,
             base_url,
             fetch_cache,

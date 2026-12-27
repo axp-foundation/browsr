@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use axp_browser_ipc::{WireSubresourceHint, WireSubresourceKind};
+use axp_browser_ipc::{WireNavigation, WireSubresourceHint, WireSubresourceKind};
 use tokio::sync::{mpsc, watch};
 
 use axp_browser_net::IpFilterPolicy;
@@ -460,13 +460,12 @@ impl<A: EngineAdapter + 'static> LiveTabScheduler<A> {
                 tick.pending_subresources,
             );
         }
-        if let Some(url) = tick.navigate_url {
+        if let Some(navigation) = tick.navigation {
             self.spawn_script_navigation(
                 tab.tab_id,
                 tab.root_frame_id,
                 tab.document_epoch,
-                url,
-                tick.navigate_replace,
+                navigation,
             );
         }
     }
@@ -645,19 +644,20 @@ impl<A: EngineAdapter + 'static> LiveTabScheduler<A> {
         });
     }
 
-    /// Spawn a non-blocking user-initiated navigation (link click or address bar) for `tab_id`.
+    /// Spawn the page load that user input in the page of `tab_id` asked for.
     /// Cancels only the network phase of any older navigation on the same tab.
-    pub fn spawn_user_navigation(&mut self, tab_id: u64, url: String, replace: bool) {
+    pub fn spawn_user_navigation(&mut self, tab_id: u64, request: WireNavigation) {
         let state = Arc::clone(&self.state);
         self.spawn_navigation_future(tab_id, move |cancel| async move {
             let opts = ExecOptions::default();
             state
                 .commands()
-                .navigate_cancellable(&ActorContext::Human, tab_id, &url, replace, &opts, cancel)
+                .navigate_page_cancellable(&ActorContext::Human, tab_id, &request, &opts, cancel)
                 .await
                 .unwrap_or_else(|err| {
                     eprintln!(
-                        "axp-browser live loop: navigate(tab={tab_id}, url={url}) failed: {err}"
+                        "axp-browser live loop: navigate(tab={tab_id}, url={}) failed: {err}",
+                        request.url
                     );
                     None
                 })
@@ -687,8 +687,7 @@ impl<A: EngineAdapter + 'static> LiveTabScheduler<A> {
         tab_id: u64,
         expected_frame_id: u64,
         expected_epoch: u64,
-        url: String,
-        replace: bool,
+        request: WireNavigation,
     ) {
         let allowed = self
             .state
@@ -708,8 +707,7 @@ impl<A: EngineAdapter + 'static> LiveTabScheduler<A> {
                     tab_id,
                     expected_frame_id,
                     expected_epoch,
-                    &url,
-                    replace,
+                    &request,
                     cancel,
                 )
                 .await
@@ -717,7 +715,8 @@ impl<A: EngineAdapter + 'static> LiveTabScheduler<A> {
                 Ok(nav) => nav,
                 Err(err) => {
                     eprintln!(
-                        "axp-browser live loop: script navigation(tab={tab_id}, url={url}) rejected: {err}"
+                        "axp-browser live loop: script navigation(tab={tab_id}, url={}) rejected: {err}",
+                        request.url
                     );
                     None
                 }

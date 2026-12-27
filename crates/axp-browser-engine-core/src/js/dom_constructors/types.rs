@@ -8,8 +8,8 @@ use crate::js::dom_bridge::{check_string_limit, with_bridge};
 use crate::js::dom_constructors::ctor_table::DOM_CTORS;
 use crate::js::dom_constructors::registry::{html_element_ctor, pop_upgrade_el};
 use crate::js::ecmar_rt::{
-    arg_bool, arg_str, define_accessor, define_ctor_meta, define_readonly_prop, js_bool, js_num,
-    js_str, js_undef, set_prop, type_error,
+    arg_str, define_accessor, define_ctor_meta, define_readonly_prop, js_num, js_str, js_undef,
+    set_prop, type_error,
 };
 use crate::js::element::{ElementHandle, require_live_handle};
 use crate::js::iframe::with_doc_dom;
@@ -92,45 +92,6 @@ fn proto_set_value(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<J
             state.dom_mutated = true;
         }
         valid
-    })?;
-    if !ok {
-        return Err(type_error("Illegal invocation"));
-    }
-    Ok(js_undef())
-}
-
-fn proto_get_checked(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
-    let handle = require_live_handle(vm, this)?;
-    let checked = with_doc_dom(vm, handle.doc_id, |state| {
-        let node = state.dom.get_checked(handle.slot, handle.generation)?;
-        if !node.tag().is_some_and(|t| t.eq_ignore_ascii_case("input")) {
-            return None;
-        }
-        Some(node.attr("checked").is_some())
-    })?
-    .ok_or_else(|| type_error("Illegal invocation"))?;
-    Ok(js_bool(checked))
-}
-
-fn proto_set_checked(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
-    let handle = require_live_handle(vm, this)?;
-    let checked = arg_bool(vm, args, 0);
-    let ok = with_doc_dom(vm, handle.doc_id, |state| {
-        let Some(n) = state.dom.get_mut(handle.slot) else {
-            return false;
-        };
-        if n.generation != handle.generation
-            || !n.tag().is_some_and(|t| t.eq_ignore_ascii_case("input"))
-        {
-            return false;
-        }
-        if checked {
-            n.set_attr("checked", String::new());
-        } else {
-            n.remove_attr("checked");
-        }
-        state.dom_mutated = true;
-        true
     })?;
     if !ok {
         return Err(type_error("Illegal invocation"));
@@ -331,13 +292,6 @@ fn install_ctor_extras(vm: &mut Vm, name: &str, ctor: Handle, proto: Handle) -> 
                 "value",
                 Some(Box::new(proto_get_value)),
                 Some(Box::new(proto_set_value)),
-            )?;
-            define_accessor(
-                vm,
-                proto,
-                "checked",
-                Some(Box::new(proto_get_checked)),
-                Some(Box::new(proto_set_checked)),
             )?;
         }
         "HTMLTextAreaElement" => {

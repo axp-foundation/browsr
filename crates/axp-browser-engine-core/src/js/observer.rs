@@ -26,7 +26,7 @@ use crate::js::iframe::with_doc_dom;
 use crate::js::iframe_lifecycle::{active_doc_id, call_in_doc};
 pub(crate) use crate::js::observer_proto::{
     element_get_children, element_get_first_element_child, element_get_id, element_get_parent_node,
-    element_get_tag_name, element_set_id, element_submit,
+    element_get_tag_name, element_set_id,
 };
 
 const MAX_PARENT_HOPS: usize = 512;

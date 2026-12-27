@@ -82,6 +82,8 @@ pub struct NodeSlot {
     pub attrs: Vec<(String, String)>,
     /// Live control value for `<input>` or `<textarea>`.
     pub value: Option<String>,
+    /// Live state of a checkbox or radio button. `None` follows the `checked` attribute.
+    pub checked: Option<bool>,
     /// Whether the control is disabled.
     pub disabled: bool,
     /// Whether open as a popover (`:popover-open`).
@@ -93,6 +95,13 @@ pub struct NodeSlot {
 }
 
 impl NodeSlot {
+    /// Return whether the checkbox or radio button is checked.
+    #[must_use]
+    pub fn is_checked(&self) -> bool {
+        self.checked
+            .unwrap_or_else(|| self.attr("checked").is_some())
+    }
+
     /// Return the element tag name if this node is an element.
     #[must_use]
     pub fn tag(&self) -> Option<&str> {
@@ -260,6 +269,25 @@ impl SlabDom {
         self.slots.get(slot_index as usize)?.as_ref()
     }
 
+    /// Set the live checked state of `slot`. Return whether the visible state changed.
+    ///
+    /// Later changes of the `checked` attribute no longer affect the control.
+    pub(crate) fn set_checked(&mut self, slot: u32, checked: bool) -> bool {
+        let Some(changed) = self.get(slot).map(|node| node.is_checked() != checked) else {
+            return false;
+        };
+        let node = if changed {
+            self.get_mut(slot)
+        } else {
+            // No style or layout depends on this write, so the epochs stay.
+            self.slots.get_mut(slot as usize).and_then(Option::as_mut)
+        };
+        if let Some(node) = node {
+            node.checked = Some(checked);
+        }
+        changed
+    }
+
     /// Return a mutable reference to the live slot at `slot_index`.
     #[must_use]
     pub fn get_mut(&mut self, slot_index: u32) -> Option<&mut NodeSlot> {
@@ -316,6 +344,7 @@ impl SlabDom {
             kind,
             attrs,
             value,
+            checked: None,
             disabled,
             popover_open: false,
             shadow_root: None,

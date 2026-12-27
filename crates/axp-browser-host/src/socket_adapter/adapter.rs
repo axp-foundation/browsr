@@ -12,7 +12,7 @@ use axp_browser_net::{CookieJar, NetworkClient, PartitionedStorage};
 use tokio::sync::{Mutex, oneshot};
 
 use super::net_bridge::{
-    OriginTuple, build_network_client_with_options, check_same_origin_post, fetch_document_html,
+    OriginTuple, build_network_client_with_options, check_same_origin_post, fetch_document_request,
     parse_origin, require_network_client, should_fetch_url,
 };
 pub use super::wire_codec::serve_renderer_loop;
@@ -63,6 +63,7 @@ pub(super) struct FrameMeta {
     pub(super) committed_origins: std::collections::HashSet<String>,
     /// URL of the top-level page for a child frame in its own process.
     pub(super) top_url: Option<String>,
+    pub(super) child_input: super::input::ChildInput,
 }
 
 #[derive(Debug, Default)]
@@ -303,6 +304,7 @@ impl SocketPairAdapter {
                 origin: None,
                 committed_origins: HashSet::new(),
                 top_url: None,
+                child_input: super::input::ChildInput::default(),
             },
         );
     }
@@ -428,10 +430,11 @@ impl SocketPairAdapter {
         Ok(())
     }
 
-    pub(super) async fn fetch_html_for_url(
+    pub(super) async fn fetch_html_for(
         &self,
-        url: &str,
+        request: &axp_browser_ipc::WireNavigation,
     ) -> Result<(String, Option<String>), HostError> {
+        let url = request.url.as_str();
         if !url.eq_ignore_ascii_case("about:blank")
             && !super::url_util::is_internal_browsr_url(url)
             && !super::url_util::is_data_html_url(url)
@@ -442,7 +445,7 @@ impl SocketPairAdapter {
         }
         let client = require_network_client(&self.net_client)?;
         let Some(doc) =
-            fetch_document_html(client, url, self.fetch_https, &self.profile_id).await?
+            fetch_document_request(client, request, self.fetch_https, &self.profile_id).await?
         else {
             self.last_http_status.store(0, Ordering::Relaxed);
             return Ok((url.to_owned(), None));
@@ -538,6 +541,7 @@ impl SocketPairAdapter {
                 origin,
                 committed_origins,
                 top_url: None,
+                child_input: super::input::ChildInput::default(),
             },
         );
         state.cache.invalidate_frame(nav.frame_id);

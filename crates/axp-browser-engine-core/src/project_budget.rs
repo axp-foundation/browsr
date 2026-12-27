@@ -55,7 +55,7 @@ fn is_focusable_slot(slot: &NodeSlot) -> bool {
 
 fn node_selected_state(slot: &NodeSlot) -> Option<bool> {
     if slot.attr("selected").is_some()
-        || slot.attr("checked").is_some()
+        || slot.is_checked()
         || slot
             .attr("aria-selected")
             .is_some_and(|v| v.eq_ignore_ascii_case("true"))

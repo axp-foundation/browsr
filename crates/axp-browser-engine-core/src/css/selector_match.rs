@@ -522,7 +522,7 @@ pub(super) fn is_checked_element(slot: &NodeSlot) -> bool {
         let is_checkable = slot
             .attr("type")
             .is_some_and(|t| t.eq_ignore_ascii_case("checkbox") || t.eq_ignore_ascii_case("radio"));
-        return is_checkable && slot.attr("checked").is_some();
+        return is_checkable && slot.is_checked();
     }
     if tag.eq_ignore_ascii_case("option") {
         return slot.attr("selected").is_some();
