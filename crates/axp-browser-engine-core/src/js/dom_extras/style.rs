@@ -399,7 +399,36 @@ fn get_style_prop(vm: &Vm, handle: &ElementHandle, name: &str) -> String {
     .unwrap_or_default()
 }
 
+fn is_inline_color_prop(key: &str) -> bool {
+    key.eq_ignore_ascii_case("color")
+        || key.eq_ignore_ascii_case("background-color")
+        || key.eq_ignore_ascii_case("border-top-color")
+        || key.eq_ignore_ascii_case("border-right-color")
+        || key.eq_ignore_ascii_case("border-bottom-color")
+        || key.eq_ignore_ascii_case("border-left-color")
+        || key.eq_ignore_ascii_case("outline-color")
+        || key.eq_ignore_ascii_case("text-decoration-color")
+        || key.eq_ignore_ascii_case("caret-color")
+        || key.eq_ignore_ascii_case("accent-color")
+        || key.eq_ignore_ascii_case("column-rule-color")
+}
+
 fn canonicalize_inline_value(key: &str, value: &str) -> Cow<'static, str> {
+    if is_inline_color_prop(key)
+        && let Some(canon) = crate::css::canonicalize_inline_color(value)
+    {
+        return Cow::Owned(canon);
+    }
+    if (key.eq_ignore_ascii_case("filter") || key.eq_ignore_ascii_case("backdrop-filter"))
+        && let Some(canon) = crate::css::canonicalize_filter_value(value)
+    {
+        return Cow::Owned(canon);
+    }
+    if key.eq_ignore_ascii_case("display")
+        && let Some(canon) = crate::css::normalize_display_value(value)
+    {
+        return Cow::Borrowed(canon);
+    }
     let is_image_prop = key.eq_ignore_ascii_case("background-image")
         || key.eq_ignore_ascii_case("content")
         || key.eq_ignore_ascii_case("border-image-source")
@@ -418,12 +447,73 @@ fn canonicalize_inline_value(key: &str, value: &str) -> Cow<'static, str> {
     Cow::Owned(value.to_owned())
 }
 
+fn expand_inline_shorthand(key: &str, value: &str) -> Option<Vec<(&'static str, String)>> {
+    if key.eq_ignore_ascii_case("flex") {
+        return crate::css::expand_flex_shorthand(value);
+    }
+    if key.eq_ignore_ascii_case("background") {
+        return crate::css::expand_background_shorthand(value);
+    }
+    None
+}
+
+fn replace_inline_decls(css: &str, pairs: &[(&str, String)], is_custom: bool) -> String {
+    let mut next = String::with_capacity(css.len() + pairs.len() * 16);
+    for part in css.split(';') {
+        let Some((k, v)) = part.trim().split_once(':') else {
+            continue;
+        };
+        let (k, v) = (k.trim(), v.trim());
+        let replaced = pairs
+            .iter()
+            .any(|(target, _)| style_key_matches(k, target, is_custom));
+        if !k.is_empty() && !v.is_empty() && !replaced {
+            append_style_decl(&mut next, k, v);
+        }
+    }
+    for (k, v) in pairs {
+        if !v.is_empty() {
+            append_style_decl(&mut next, k, v);
+        }
+    }
+    next
+}
+
 pub(crate) fn set_style_prop(vm: &Vm, handle: &ElementHandle, name: &str, value: &str) {
     let key = name.trim();
     let new_val = value.trim();
     let is_custom = key.starts_with("--");
+    if !new_val.is_empty()
+        && !is_custom
+        && let Some(expanded) = expand_inline_shorthand(key, new_val)
+    {
+        let _ = with_doc_dom(vm, handle.doc_id, |state| {
+            let Some(node) = state.dom.get_mut(handle.slot) else {
+                return;
+            };
+            if node.generation != handle.generation {
+                return;
+            }
+            let css = node.attr("style").unwrap_or("");
+            let next = replace_inline_decls(css, &expanded, false);
+            node.set_attr("style", next);
+            state.dom_mutated = true;
+        });
+        return;
+    }
+    let is_filter_prop =
+        key.eq_ignore_ascii_case("filter") || key.eq_ignore_ascii_case("backdrop-filter");
     let valid = if new_val.is_empty() {
         is_supported_property(key) || is_valid_custom_property_name(key)
+    } else if is_inline_color_prop(key) && crate::css::canonicalize_inline_color(new_val).is_some()
+    {
+        true
+    } else if is_filter_prop && crate::css::canonicalize_filter_value(new_val).is_some() {
+        true
+    } else if key.eq_ignore_ascii_case("display")
+        && crate::css::normalize_display_value(new_val).is_some()
+    {
+        true
     } else {
         validate_property_value(key, new_val)
     };
@@ -443,24 +533,8 @@ pub(crate) fn set_style_prop(vm: &Vm, handle: &ElementHandle, name: &str, value:
             return;
         }
         let css = node.attr("style").unwrap_or("");
-        let extra = if stored_val.is_empty() {
-            0
-        } else {
-            key.len() + stored_val.len() + 4
-        };
-        let mut next = String::with_capacity(css.len() + extra);
-        for part in css.split(';') {
-            let Some((k, v)) = part.trim().split_once(':') else {
-                continue;
-            };
-            let (k, v) = (k.trim(), v.trim());
-            if !k.is_empty() && !v.is_empty() && !style_key_matches(k, key, is_custom) {
-                append_style_decl(&mut next, k, v);
-            }
-        }
-        if !stored_val.is_empty() {
-            append_style_decl(&mut next, key, &stored_val);
-        }
+        let pair = [(key, stored_val.into_owned())];
+        let next = replace_inline_decls(css, &pair, is_custom);
         node.set_attr("style", next);
         state.dom_mutated = true;
     });

@@ -41,11 +41,13 @@ pub(super) fn parse_pseudo_elt_arg(raw: &str) -> PseudoEltKind {
             }
             return PseudoEltKind::Invalid;
         }
+        if lower == "first-line" {
+            return PseudoEltKind::Highlight("::first-line".to_owned());
+        }
         if matches!(
             lower.as_str(),
             "before"
                 | "after"
-                | "first-line"
                 | "first-letter"
                 | "marker"
                 | "placeholder"
@@ -64,15 +66,58 @@ pub(super) fn parse_pseudo_elt_arg(raw: &str) -> PseudoEltKind {
     }
     if let Some(rest) = s.strip_prefix(':') {
         let lower = rest.to_ascii_lowercase();
-        if matches!(
-            lower.as_str(),
-            "before" | "after" | "first-line" | "first-letter"
-        ) {
+        if lower == "first-line" {
+            return PseudoEltKind::Highlight("::first-line".to_owned());
+        }
+        if matches!(lower.as_str(), "before" | "after" | "first-letter") {
             return PseudoEltKind::Other;
         }
         return PseudoEltKind::Invalid;
     }
     PseudoEltKind::Invalid
+}
+
+/// CSS Pseudo-Elements 4 §2.2 allowed-property whitelist for `::first-line`.
+fn is_first_line_allowed_property(prop: &str) -> bool {
+    matches!(
+        prop,
+        "color"
+            | "opacity"
+            | "word-spacing"
+            | "letter-spacing"
+            | "line-height"
+            | "vertical-align"
+            | "text-transform"
+            | "text-shadow"
+            | "text-justify"
+            | "text-underline-position"
+            | "text-indent"
+            | "white-space"
+            | "tab-size"
+            | "word-wrap"
+            | "overflow-wrap"
+    ) || prop == "font"
+        || prop.starts_with("font-")
+        || prop == "background"
+        || prop.starts_with("background-")
+        || prop == "text-decoration"
+        || prop.starts_with("text-decoration-")
+        || prop == "animation"
+        || prop.starts_with("animation-")
+}
+
+fn strip_pseudo_suffix<'a>(selector: &'a str, pseudo: &str) -> Option<&'a str> {
+    let trimmed = selector.trim();
+    if let Some(base) = trimmed.strip_suffix(pseudo) {
+        return Some(base.trim());
+    }
+    if pseudo == "::first-line"
+        && let Some(base) = trimmed.strip_suffix(":first-line")
+        && !base.ends_with(':')
+    {
+        return Some(base.trim());
+    }
+    None
 }
 
 fn is_valid_pseudo_ident(ident: &str) -> bool {
@@ -91,6 +136,7 @@ pub(super) fn apply_highlight_pseudo_rules(
     adopted: &[String],
     data: &mut ComputedStyleData,
 ) {
+    let is_first_line = pseudo == "::first-line";
     let mut sheets: Vec<String> = dom
         .style_slots()
         .iter()
@@ -108,10 +154,9 @@ pub(super) fn apply_highlight_pseudo_rules(
             let body = &after_open[..close];
             rest = &after_open[close + 1..];
             let matched = prelude.split(',').any(|sel_part| {
-                let Some(base) = sel_part.trim().strip_suffix(pseudo) else {
+                let Some(base) = strip_pseudo_suffix(sel_part, pseudo) else {
                     return false;
                 };
-                let base = base.trim();
                 let target = if base.is_empty() { "*" } else { base };
                 parse_selector_list_strict(target)
                     .is_ok_and(|list| selector_list_matches(dom, slot, &list))
@@ -126,6 +171,9 @@ pub(super) fn apply_highlight_pseudo_rules(
                 let prop = prop.trim().to_ascii_lowercase();
                 let val = val.trim();
                 if prop.is_empty() || val.is_empty() {
+                    continue;
+                }
+                if is_first_line && !is_first_line_allowed_property(&prop) {
                     continue;
                 }
                 let serialized = if matches!(
