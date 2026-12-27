@@ -26,6 +26,8 @@ pub(crate) struct ChildFrameDoc {
     pub(crate) loaded: bool,
     /// Script set `src`, so the document is fetched again even from an earlier URL.
     pub(crate) refetch: bool,
+    /// Scroll offset in CSS pixels.
+    pub(crate) scroll: (f32, f32),
     pub(crate) write_buf: String,
     pub(crate) opaque_origin: bool,
     pub(crate) allow_scripts: bool,
@@ -41,6 +43,7 @@ impl ChildFrameDoc {
             generation,
             loaded: false,
             refetch: false,
+            scroll: (0.0, 0.0),
             write_buf: String::new(),
             opaque_origin: false,
             allow_scripts: true,

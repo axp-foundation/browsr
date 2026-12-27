@@ -334,8 +334,26 @@ pub enum HostToRenderer {
         /// New authoritative control generation from the host arbiter.
         control_generation: u64,
     },
-    /// Request a bounded RGBA capture of a frame.
+    /// Set the size of the page area for every open page and for pages that open later.
+    ///
+    /// The renderer replies with `ControlGenAck`.
+    SetViewport {
+        /// Width in CSS pixels.
+        width: u32,
+        /// Height in CSS pixels.
+        height: u32,
+    },
+    /// Request a bounded RGBA capture of a frame for the person at the screen.
     Capture {
+        /// Target frame identifier.
+        frame_id: u64,
+        /// Maximum capture width in pixels.
+        max_width: u32,
+        /// Maximum capture height in pixels.
+        max_height: u32,
+    },
+    /// Request a bounded RGBA capture of a frame without its sensitive content, for agents.
+    CaptureRedacted {
         /// Target frame identifier.
         frame_id: u64,
         /// Maximum capture width in pixels.

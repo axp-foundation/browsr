@@ -1,5 +1,6 @@
 //! Embedded pure-Rust JavaScript runtime (`ecmar`) with bounded DOM bridge.
 
+pub(crate) mod activation;
 mod actor;
 mod actor_cmds;
 mod actor_epoch;
@@ -18,10 +19,12 @@ mod cross_origin;
 mod crypto;
 mod css_api;
 mod cssom_at_rules;
+mod cssom_font_feature_values;
 mod cssom_fonts;
 mod cssom_hit;
 mod cssom_keyframes;
 mod cssom_media_list;
+mod cssom_nested_helpers;
 mod cssom_owner_sheet;
 mod cssom_rule_style;
 mod cssom_rule_types;
@@ -58,7 +61,7 @@ mod ecmar_rt;
 mod ecmar_rt_iter;
 mod ecmar_tree_group;
 mod ecmar_tree_group_store;
-mod element;
+pub(crate) mod element;
 mod element_match;
 mod element_proto;
 mod element_select;
@@ -122,6 +125,7 @@ mod stop_timer;
 mod streams;
 #[cfg(test)]
 mod task_microtask_order_tests;
+pub(crate) mod viewport_events;
 mod wasm;
 mod web_apis;
 mod web_modern;

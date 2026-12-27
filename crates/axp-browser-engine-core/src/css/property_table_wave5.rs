@@ -657,6 +657,17 @@ pub(super) fn validate_wave7_property(name: &str, lower: &str) -> bool {
                 )
                 .is_some()
         }
+        "baseline-shift" => {
+            matches!(lower, "sub" | "super" | "top" | "center" | "bottom")
+                || super::units::parse_length_percentage(
+                    lower,
+                    &super::units::LengthContext::default(),
+                )
+                .is_some_and(|l| !matches!(l, super::types::Length::Auto))
+        }
+        "flood-opacity" => {
+            super::units::parse_number(lower.strip_suffix('%').unwrap_or(lower)).is_some()
+        }
         "perspective" => {
             lower == "none"
                 || (!lower.starts_with('-')

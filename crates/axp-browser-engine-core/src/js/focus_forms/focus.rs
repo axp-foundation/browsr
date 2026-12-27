@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use ecmar::{EcmaResult, Handle, JsValue, Vm};
 
 use super::dom_tools::{SelectionRoot, SelectionState};
+use crate::js::activation::is_focusable;
 use crate::js::dom_bridge::with_bridge;
 use crate::js::dom_ranges::read_range;
 use crate::js::ecmar_rt::{
@@ -14,7 +15,7 @@ use crate::js::ecmar_rt::{
 };
 use crate::js::element::{ElementHandle, make_element_object, require_live_handle};
 use crate::js::event_ctors::build_event_object;
-use crate::js::events::{dispatch_event_on_handle, dispatch_event_with_options};
+use crate::js::events::dispatch_event_with_options;
 use crate::js::iframe::{read_doc_id, with_doc_dom};
 use crate::js::web_apis::find_first_matching;
 
@@ -23,13 +24,32 @@ use crate::js::web_apis::find_first_matching;
 pub(crate) struct FocusState {
     active: HashMap<Option<u32>, ElementHandle>,
     has_focus: bool,
+    /// Element that receives key input.
+    current: Option<ElementHandle>,
+    /// Text control that the user changed since its last `change` event.
+    edited: Option<ElementHandle>,
+    change: FocusChange,
 }
+
+/// Focus change that a script turn reports to the engine.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) enum FocusChange {
+    /// The focus stayed.
+    #[default]
+    Unchanged,
+    /// No element has the focus.
+    Cleared,
+    /// This element has the focus.
+    To(ElementHandle),
+}
+
+const MAX_FRAME_DEPTH: usize = 64;
 
 impl FocusState {
     pub(crate) fn new() -> Self {
         Self {
-            active: HashMap::new(),
             has_focus: true,
+            ..Self::default()
         }
     }
 }
@@ -38,6 +58,9 @@ impl FocusState {
 pub(crate) fn evict_doc_focus(vm: &mut Vm, doc_id: u32) {
     if let Some(state) = get_vm_data_mut::<FocusState>(vm) {
         state.active.remove(&Some(doc_id));
+        for slot in [&mut state.current, &mut state.edited] {
+            slot.take_if(|h| h.doc_id == Some(doc_id));
+        }
     }
     super::editing::evict_doc_input_selection(vm, doc_id);
     super::interaction::evict_doc_interaction(vm, doc_id);
@@ -48,9 +71,10 @@ pub(super) fn active_element_for_doc(vm: &Vm, doc_id: Option<u32>) -> Option<Ele
     get_vm_data::<FocusState>(vm).and_then(|s| s.active.get(&doc_id).cloned())
 }
 
+/// Return how many iframe documents have an active element.
 #[cfg(test)]
-pub(crate) fn focus_active_count(vm: &Vm) -> usize {
-    get_vm_data::<FocusState>(vm).map_or(0, |s| s.active.len())
+pub(crate) fn focus_active_iframe_count(vm: &Vm) -> usize {
+    get_vm_data::<FocusState>(vm).map_or(0, |s| s.active.keys().flatten().count())
 }
 
 /// Remove selection ranges belonging to torn-down child iframe `doc_id`.
@@ -95,7 +119,6 @@ pub(crate) fn install_focus_and_invoker_apis(
     crate::js::ecmar_rt::init_vm_data(vm, FocusState::new());
     define_method(vm, el_proto, "focus", Box::new(element_focus))?;
     define_method(vm, el_proto, "blur", Box::new(element_blur))?;
-    define_method(vm, el_proto, "click", Box::new(element_click_with_invoker))?;
     define_accessor(
         vm,
         doc,
@@ -109,41 +132,140 @@ pub(crate) fn install_focus_and_invoker_apis(
 
 fn element_focus(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
     let handle = require_live_handle(vm, this)?;
-    let prev = {
-        let Some(state) = get_vm_data_mut::<FocusState>(vm) else {
-            return Ok(js_undef());
-        };
-        let existing = state.active.get(&handle.doc_id).cloned();
-        if existing.as_ref() == Some(&handle) {
-            return Ok(js_undef());
-        }
-        state.active.insert(handle.doc_id, handle.clone());
-        state.has_focus = true;
-        existing
-    };
-    if let Some(old) = prev {
-        let _ = dispatch_event_with_options(old.clone(), "blur", false, false, vm)?;
-        let _ = dispatch_event_with_options(old, "focusout", true, false, vm)?;
+    let focusable = with_doc_dom(vm, handle.doc_id, |state| {
+        state.dom.is_connected(handle.slot) && is_focusable(&state.dom, handle.slot)
+    })?;
+    if focusable {
+        focus_element(vm, &handle)?;
     }
-    let _ = dispatch_event_with_options(handle.clone(), "focus", false, false, vm)?;
-    let _ = dispatch_event_with_options(handle, "focusin", true, false, vm)?;
     Ok(js_undef())
 }
 
 fn element_blur(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
     let handle = require_live_handle(vm, this)?;
-    let was_focused = match get_vm_data_mut::<FocusState>(vm) {
-        Some(state) if state.active.get(&handle.doc_id) == Some(&handle) => {
-            state.active.remove(&handle.doc_id);
-            true
-        }
-        _ => false,
-    };
-    if was_focused {
-        let _ = dispatch_event_with_options(handle.clone(), "blur", false, false, vm)?;
-        let _ = dispatch_event_with_options(handle, "focusout", true, false, vm)?;
+    if active_element_for_doc(vm, handle.doc_id).as_ref() == Some(&handle) {
+        blur_document(vm, handle.doc_id)?;
     }
     Ok(js_undef())
+}
+
+/// Move the focus to `handle` and fire `blur`, `focusout`, `focus`, and `focusin`.
+pub(crate) fn focus_element(vm: &mut Vm, handle: &ElementHandle) -> EcmaResult<()> {
+    let Some(state) = get_vm_data_mut::<FocusState>(vm) else {
+        return Ok(());
+    };
+    if state.current.as_ref() == Some(handle) {
+        return Ok(());
+    }
+    let previous = state.current.replace(handle.clone());
+    state.active.insert(handle.doc_id, handle.clone());
+    state.has_focus = true;
+    state.change = FocusChange::To(handle.clone());
+    if let Some(old) = previous {
+        fire_blur(vm, &old)?;
+    }
+    if active_element_for_doc(vm, handle.doc_id).as_ref() != Some(handle) {
+        // A `blur` listener moved the focus somewhere else.
+        return Ok(());
+    }
+    mark_iframes_active(vm, handle.doc_id)?;
+    dispatch_event_with_options(handle.clone(), "focus", false, false, vm)?;
+    dispatch_event_with_options(handle.clone(), "focusin", true, false, vm)?;
+    Ok(())
+}
+
+/// Remove the focus from the active element of `doc_id`.
+pub(crate) fn blur_document(vm: &mut Vm, doc_id: Option<u32>) -> EcmaResult<()> {
+    let Some(state) = get_vm_data_mut::<FocusState>(vm) else {
+        return Ok(());
+    };
+    let active = state.active.remove(&doc_id);
+    let current = state.current.take();
+    if active.is_some() || current.is_some() {
+        state.change = FocusChange::Cleared;
+    }
+    match current.or(active) {
+        Some(old) => fire_blur(vm, &old),
+        None => Ok(()),
+    }
+}
+
+/// Make each `<iframe>` around `doc_id` the active element of its document.
+fn mark_iframes_active(vm: &mut Vm, doc_id: Option<u32>) -> EcmaResult<()> {
+    let mut cur = doc_id;
+    for _ in 0..MAX_FRAME_DEPTH {
+        let Some(id) = cur else {
+            return Ok(());
+        };
+        let (parent, slot) = with_bridge(vm, |st| st.frame_tree.lookup_parent_and_slot(id))?;
+        if parent == cur {
+            return Ok(());
+        }
+        let iframe = with_doc_dom(vm, parent, |st| {
+            st.dom.get(slot).map(|node| ElementHandle {
+                slot,
+                generation: node.generation,
+                doc_id: parent,
+            })
+        })?;
+        if let (Some(iframe), Some(state)) = (iframe, get_vm_data_mut::<FocusState>(vm)) {
+            state.active.insert(parent, iframe);
+        }
+        cur = parent;
+    }
+    Ok(())
+}
+
+fn fire_blur(vm: &mut Vm, old: &ElementHandle) -> EcmaResult<()> {
+    let alive = with_doc_dom(vm, old.doc_id, |state| {
+        state.dom.get_checked(old.slot, old.generation).is_some()
+    })
+    .unwrap_or(false);
+    if !alive {
+        return Ok(());
+    }
+    commit_user_edit(vm, old)?;
+    dispatch_event_with_options(old.clone(), "blur", false, false, vm)?;
+    dispatch_event_with_options(old.clone(), "focusout", true, false, vm)?;
+    Ok(())
+}
+
+/// Remember that the user typed into `target`, so that leaving it fires `change`.
+pub(crate) fn note_user_edit(vm: &mut Vm, target: &ElementHandle, event_type: &str) {
+    if let Some(state) = get_vm_data_mut::<FocusState>(vm) {
+        match event_type {
+            "input" => state.edited = Some(target.clone()),
+            "change" => state.edited = None,
+            _ => {}
+        }
+    }
+}
+
+/// Fire `change` on `element` when the user typed into it since the last `change`.
+pub(crate) fn commit_user_edit(vm: &mut Vm, element: &ElementHandle) -> EcmaResult<()> {
+    let edited = get_vm_data_mut::<FocusState>(vm)
+        .is_some_and(|state| state.edited.take_if(|e| e == element).is_some());
+    let has_value = edited
+        && with_doc_dom(vm, element.doc_id, |state| {
+            state
+                .dom
+                .get(element.slot)
+                .and_then(|n| n.tag())
+                .is_some_and(|t| {
+                    t.eq_ignore_ascii_case("input") || t.eq_ignore_ascii_case("textarea")
+                })
+        })?;
+    if has_value {
+        dispatch_event_with_options(element.clone(), "change", true, false, vm)?;
+    }
+    Ok(())
+}
+
+/// Return the focus change since the last call.
+pub(crate) fn take_focus_change(vm: &mut Vm) -> FocusChange {
+    get_vm_data_mut::<FocusState>(vm)
+        .map(|state| std::mem::take(&mut state.change))
+        .unwrap_or_default()
 }
 
 fn document_get_active_element(
@@ -155,10 +277,9 @@ fn document_get_active_element(
     let active = get_vm_data::<FocusState>(vm).and_then(|s| s.active.get(&doc_id).cloned());
     if let Some(handle) = active {
         let is_live = with_doc_dom(vm, handle.doc_id, |state| {
-            state
-                .dom
-                .get_checked(handle.slot, handle.generation)
-                .is_some()
+            let dom = &state.dom;
+            dom.get_checked(handle.slot, handle.generation).is_some()
+                && dom.is_connected(handle.slot)
         })?;
         if is_live {
             return Ok(JsValue::from_handle(make_element_object(handle, vm)?));
@@ -184,29 +305,8 @@ fn document_has_focus(vm: &mut Vm, _this: JsValue, _args: &[JsValue]) -> EcmaRes
     Ok(js_bool(focused))
 }
 
-fn element_click_with_invoker(
-    vm: &mut Vm,
-    this: JsValue,
-    _args: &[JsValue],
-) -> EcmaResult<JsValue> {
-    let handle = require_live_handle(vm, this)?;
-    let invoker = with_doc_dom(vm, handle.doc_id, |state| {
-        let node = state.dom.get_checked(handle.slot, handle.generation)?;
-        let cmd = node.attr("command").map(str::to_owned);
-        let cmd_for = node.attr("commandfor").map(str::to_owned);
-        match (cmd, cmd_for) {
-            (Some(c), Some(t)) if !c.is_empty() && !t.is_empty() => Some((c, t)),
-            _ => None,
-        }
-    })?;
-    let click_res = dispatch_event_on_handle(handle.clone(), "click", vm)?;
-    if let Some((cmd, target_id)) = invoker {
-        dispatch_invoker_command(vm, &handle, &cmd, &target_id)?;
-    }
-    Ok(click_res)
-}
-
-fn dispatch_invoker_command(
+/// Fire `command` on the element with id `target_id` and run the built-in dialog commands.
+pub(crate) fn dispatch_invoker_command(
     vm: &mut Vm,
     source: &ElementHandle,
     command: &str,

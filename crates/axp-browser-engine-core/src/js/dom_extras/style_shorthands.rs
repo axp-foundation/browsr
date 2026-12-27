@@ -165,3 +165,232 @@ pub(super) fn canonicalize_timing_function_list(value: &str) -> Option<String> {
     }
     Some(out.join(", "))
 }
+
+pub(super) fn has_deferred_color_fn_cqw(value: &str) -> bool {
+    let lower = value.to_ascii_lowercase();
+    let is_non_hsl_fn = [
+        "lab(",
+        "oklab(",
+        "lch(",
+        "oklch(",
+        "color(",
+        "rgb(",
+        "rgba(",
+        "hwb(",
+        "color-mix(",
+    ]
+    .iter()
+    .any(|p| lower.starts_with(p));
+    is_non_hsl_fn
+        && ["cqw", "cqh", "cqi", "cqb", "cqmin", "cqmax"]
+            .iter()
+            .any(|u| lower.contains(u))
+}
+
+fn split_top_level_char(value: &str, delim: char) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut depth = 0usize;
+    let mut start = 0usize;
+    for (idx, ch) in value.char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' => depth = depth.saturating_sub(1),
+            c if c == delim && depth == 0 => {
+                parts.push(trim_css_ws(&value[start..idx]));
+                start = idx + c.len_utf8();
+            }
+            _ => {}
+        }
+    }
+    parts.push(trim_css_ws(&value[start..]));
+    parts
+}
+
+pub(super) fn split_top_level_ws_items(value: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut depth = 0usize;
+    let mut start: Option<usize> = None;
+    for (idx, ch) in value.char_indices() {
+        match ch {
+            '(' => {
+                depth += 1;
+                start.get_or_insert(idx);
+            }
+            ')' => {
+                depth = depth.saturating_sub(1);
+                start.get_or_insert(idx);
+            }
+            c if c.is_ascii_whitespace() && depth == 0 => {
+                if let Some(s) = start.take() {
+                    parts.push(&value[s..idx]);
+                }
+            }
+            _ => {
+                start.get_or_insert(idx);
+            }
+        }
+    }
+    if let Some(s) = start {
+        parts.push(&value[s..]);
+    }
+    parts
+}
+
+fn canonicalize_cursor_image(img: &str) -> Option<String> {
+    let t = trim_css_ws(img);
+    let lower = t.to_ascii_lowercase();
+    if lower.starts_with("image-set(") || lower.starts_with("-webkit-image-set(") {
+        return crate::css::canonicalize_image_set(t, false);
+    }
+    if lower.starts_with("light-dark(")
+        && let Some(inner) = t
+            .get("light-dark(".len()..)
+            .and_then(|s| s.strip_suffix(')'))
+    {
+        let branches = split_top_level_char(inner, ',');
+        if branches.len() == 2 {
+            let mut changed = false;
+            let mapped: Vec<String> = branches
+                .into_iter()
+                .map(|b| {
+                    if let Some(c) = canonicalize_cursor_image(b) {
+                        changed = true;
+                        c
+                    } else {
+                        b.to_owned()
+                    }
+                })
+                .collect();
+            if changed {
+                return Some(format!("light-dark({}, {})", mapped[0], mapped[1]));
+            }
+        }
+    }
+    None
+}
+
+pub(super) fn canonicalize_cursor_value(value: &str) -> Option<String> {
+    let parts = split_top_level_char(value, ',');
+    if parts.len() < 2 {
+        return crate::css::canonicalize_image_set(value, false);
+    }
+    let last_idx = parts.len() - 1;
+    let mut changed = false;
+    let mut out = Vec::with_capacity(parts.len());
+    for (i, part) in parts.into_iter().enumerate() {
+        if i == last_idx {
+            out.push(part.to_owned());
+            continue;
+        }
+        let toks = split_top_level_ws_items(part);
+        if let Some((first, rest)) = toks.split_first()
+            && let Some(canon_img) = canonicalize_cursor_image(first)
+        {
+            changed = true;
+            let mut item = canon_img;
+            for r in rest {
+                item.push(' ');
+                item.push_str(r);
+            }
+            out.push(item);
+        } else {
+            out.push(part.to_owned());
+        }
+    }
+    changed.then(|| out.join(", "))
+}
+
+pub(super) fn canonicalize_decimal_token(key: &str, value: &str) -> Option<String> {
+    let t = trim_css_ws(value);
+    if t.is_empty() || t.contains(char::is_whitespace) || t.contains('(') {
+        return None;
+    }
+    let is_line_height = key.eq_ignore_ascii_case("line-height");
+    let num_end = t
+        .bytes()
+        .position(|b| !(b.is_ascii_digit() || matches!(b, b'.' | b'+' | b'-')))
+        .unwrap_or(t.len());
+    let (num_str, unit) = (&t[..num_end], &t[num_end..]);
+    if num_str.is_empty() || (unit.is_empty() && !is_line_height) {
+        return None;
+    }
+    if !unit.is_empty() && !unit.bytes().all(|b| b.is_ascii_alphabetic() || b == b'%') {
+        return None;
+    }
+    let unsigned = num_str
+        .strip_prefix('+')
+        .or_else(|| num_str.strip_prefix('-'))
+        .unwrap_or(num_str);
+    let (int_part, frac_part) = unsigned.split_once('.')?;
+    if frac_part.is_empty() || frac_part.contains('.') {
+        return None;
+    }
+    let needs_canon = int_part.is_empty() || frac_part.ends_with('0');
+    if !needs_canon {
+        return None;
+    }
+    let n = num_str.parse::<f64>().ok()?;
+    if !n.is_finite() {
+        return None;
+    }
+    let norm = if n == 0.0 { 0.0 } else { n };
+    let formatted = format!("{norm:.8}");
+    let trimmed = formatted.trim_end_matches('0').trim_end_matches('.');
+    Some(format!("{trimmed}{unit}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn canonicalizes_cursor_image_set_and_light_dark() {
+        assert_eq!(
+            canonicalize_cursor_value(r#"image-set("https://example.com/" 1x) 5 6, grab"#)
+                .as_deref(),
+            Some(r#"image-set(url("https://example.com/") 1x) 5 6, grab"#)
+        );
+        assert_eq!(
+            canonicalize_cursor_value(
+                r#"light-dark(image-set("https://example.com/" 1x), url("https://example.com/")) 5 6, grab"#
+            )
+            .as_deref(),
+            Some(
+                r#"light-dark(image-set(url("https://example.com/") 1x), url("https://example.com/")) 5 6, grab"#
+            )
+        );
+    }
+
+    #[test]
+    fn canonicalizes_decimal_numbers_and_dimensions() {
+        assert_eq!(
+            canonicalize_decimal_token("line-height", "1.0").as_deref(),
+            Some("1")
+        );
+        assert_eq!(
+            canonicalize_decimal_token("line-height", ".1").as_deref(),
+            Some("0.1")
+        );
+        assert_eq!(canonicalize_decimal_token("line-height", "1."), None);
+        assert_eq!(
+            canonicalize_decimal_token("width", "1.0px").as_deref(),
+            Some("1px")
+        );
+        assert_eq!(
+            canonicalize_decimal_token("width", ".1px").as_deref(),
+            Some("0.1px")
+        );
+        assert_eq!(canonicalize_decimal_token("width", "1.px"), None);
+    }
+
+    #[test]
+    fn detects_deferred_color_fn_with_cqw() {
+        assert!(has_deferred_color_fn_cqw(
+            "lab(calc(50 + (sign(2cqw - 10px) * 10)) 30 50 / 0.51)"
+        ));
+        assert!(!has_deferred_color_fn_cqw(
+            "hsl(calc(50 + (sign(2cqw - 10px) * 10)) 30% 50%)"
+        ));
+        assert!(!has_deferred_color_fn_cqw("lab(50 30 50)"));
+    }
+}

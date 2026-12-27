@@ -132,3 +132,310 @@ pub(super) fn try_apply_font_relative_prop(
     }
     false
 }
+
+/// Return `true` when `lower` is a valid CSS Text 3 `text-indent` value.
+pub(super) fn is_valid_text_indent(lower: &str, ctx: &LengthContext) -> bool {
+    parse_text_indent_parts(lower, ctx).is_some()
+}
+
+fn parse_text_indent_parts(
+    lower: &str,
+    ctx: &LengthContext,
+) -> Option<(super::types::Length, bool, bool)> {
+    let mut len = None;
+    let mut hanging = false;
+    let mut each_line = false;
+    for tok in super::flex_grid::split_top_level_whitespace(lower) {
+        match tok {
+            "hanging" if !hanging => hanging = true,
+            "each-line" if !each_line => each_line = true,
+            _ if len.is_none() => {
+                let parsed = super::units::parse_length_percentage(tok, ctx)?;
+                if matches!(parsed, super::types::Length::Auto) {
+                    return None;
+                }
+                len = Some(parsed);
+            }
+            _ => return None,
+        }
+    }
+    Some((len?, hanging, each_line))
+}
+
+fn format_indent_length(len: super::types::Length) -> String {
+    match len {
+        super::types::Length::Px(px) => format!("{}px", format_finite_css_num(px)),
+        super::types::Length::Percent(pct) => format!("{}%", format_finite_css_num(pct)),
+        super::types::Length::Calc { px, pct } => {
+            if pct.abs() < 1e-4 {
+                format!("{}px", format_finite_css_num(px))
+            } else if px.abs() < 1e-4 {
+                format!("{}%", format_finite_css_num(pct))
+            } else if px < 0.0 {
+                format!(
+                    "calc({}% - {}px)",
+                    format_finite_css_num(pct),
+                    format_finite_css_num(-px)
+                )
+            } else {
+                format!(
+                    "calc({}% + {}px)",
+                    format_finite_css_num(pct),
+                    format_finite_css_num(px)
+                )
+            }
+        }
+        _ => "0px".to_owned(),
+    }
+}
+
+/// Return the CSS initial value for masking or wave properties tracked in `computed_colors`.
+pub(super) fn wave_computed_initial(property: &str) -> Option<&'static str> {
+    match property {
+        "baseline-shift" | "text-indent" => Some("0px"),
+        "color-interpolation-filters" => Some("linearrgb"),
+        "flood-color" => Some("rgb(0, 0, 0)"),
+        "flood-opacity" => Some("1"),
+        "lighting-color" => Some("rgb(255, 255, 255)"),
+        "clip" => Some("auto"),
+        "clip-rule" => Some("nonzero"),
+        "mask-clip" => Some("border-box"),
+        "mask-composite" => Some("add"),
+        "mask-mode" => Some("match-source"),
+        "mask-origin" => Some("border-box"),
+        "mask-position" => Some("0% 0%"),
+        "mask-size" => Some("auto"),
+        "mask-type" => Some("luminance"),
+        _ => None,
+    }
+}
+
+/// Apply masking properties (`clip-rule`, `mask-*`) into `computed_colors`.
+pub(super) fn apply_masking_computed_prop(
+    style: &mut ComputedStyle,
+    property: &str,
+    normalized_value: &str,
+) {
+    let valid = match property {
+        "clip-rule" => matches!(normalized_value, "nonzero" | "evenodd"),
+        "mask-type" => matches!(normalized_value, "luminance" | "alpha"),
+        "mask-clip" | "mask-composite" | "mask-mode" | "mask-origin" | "mask-position"
+        | "mask-size" => super::validate_property_value(property, normalized_value),
+        _ => return,
+    };
+    if valid {
+        style
+            .computed_colors
+            .get_or_insert_with(Box::default)
+            .insert(property.to_owned(), normalized_value.to_owned());
+    }
+}
+
+/// Return `true` when `property` is a non-inherited masking or wave property.
+pub(super) fn is_wave_computed_non_inherited(property: &str) -> bool {
+    matches!(
+        property,
+        "clip"
+            | "mask-clip"
+            | "mask-composite"
+            | "mask-mode"
+            | "mask-origin"
+            | "mask-position"
+            | "mask-size"
+            | "mask-type"
+            | "appearance"
+            | "resize"
+            | "user-select"
+            | "transform-box"
+            | "baseline-shift"
+            | "flood-color"
+            | "flood-opacity"
+            | "lighting-color"
+    )
+}
+
+/// Return `true` when `property` is an inherited wave property tracked in `computed_colors`.
+pub(super) fn is_wave_computed_inherited(property: &str) -> bool {
+    matches!(property, "color-interpolation-filters" | "text-indent")
+}
+
+/// Apply `baseline-shift`, `text-indent`, and filter-effects properties into `computed_colors`.
+pub(super) fn apply_wave_computed_prop(
+    style: &mut ComputedStyle,
+    flags: &mut InheritedFlags,
+    property: &str,
+    raw_value: &str,
+    normalized_value: &str,
+) -> bool {
+    match property {
+        "baseline-shift" => {
+            let formatted = if matches!(
+                normalized_value,
+                "sub" | "super" | "top" | "center" | "bottom"
+            ) {
+                normalized_value.to_owned()
+            } else if let Some(len) =
+                super::units::parse_length_percentage(normalized_value, &flags.lengths)
+                    .filter(|l| !matches!(l, super::types::Length::Auto))
+            {
+                format_indent_length(len)
+            } else {
+                return true;
+            };
+            style
+                .computed_colors
+                .get_or_insert_with(Box::default)
+                .insert(property.to_owned(), formatted);
+            true
+        }
+        "text-indent" => {
+            if let Some((len, hanging, each_line)) =
+                parse_text_indent_parts(normalized_value, &flags.lengths)
+            {
+                style.text_indent = len;
+                flags.text_indent_set = true;
+                if hanging || each_line {
+                    let mut out = format_indent_length(len);
+                    if hanging {
+                        out.push_str(" hanging");
+                    }
+                    if each_line {
+                        out.push_str(" each-line");
+                    }
+                    style
+                        .computed_colors
+                        .get_or_insert_with(Box::default)
+                        .insert(property.to_owned(), out);
+                } else if let Some(map) = &mut style.computed_colors {
+                    map.remove(property);
+                }
+            }
+            true
+        }
+        "color-interpolation-filters" => {
+            if matches!(normalized_value, "auto" | "srgb" | "linearrgb") {
+                style
+                    .computed_colors
+                    .get_or_insert_with(Box::default)
+                    .insert(property.to_owned(), normalized_value.to_owned());
+            }
+            true
+        }
+        "flood-color" | "lighting-color" => {
+            if let Some(c) = super::color::parse_color_with_current(raw_value, style.color) {
+                style
+                    .computed_colors
+                    .get_or_insert_with(Box::default)
+                    .insert(
+                        property.to_owned(),
+                        super::border_format::format_color_css(c),
+                    );
+            }
+            true
+        }
+        "flood-opacity" => {
+            let parsed = if let Some(pct) = normalized_value.strip_suffix('%') {
+                super::units::parse_number(pct).map(|n| n / 100.0)
+            } else {
+                super::units::parse_number(normalized_value)
+            };
+            if let Some(op) = parsed {
+                let clamped = op.clamp(0.0, 1.0);
+                style
+                    .computed_colors
+                    .get_or_insert_with(Box::default)
+                    .insert(property.to_owned(), format_finite_css_num(clamped));
+            }
+            true
+        }
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn computes_baseline_shift_text_indent_and_filter_effects() {
+        let mut style = ComputedStyle::default();
+        let mut flags = InheritedFlags::default();
+        flags.lengths.font_size = 40.0;
+        fn get<'a>(s: &'a ComputedStyle, k: &str) -> Option<&'a str> {
+            s.computed_colors
+                .as_deref()
+                .and_then(|m| m.get(k))
+                .map(String::as_str)
+        }
+        assert!(apply_wave_computed_prop(
+            &mut style,
+            &mut flags,
+            "baseline-shift",
+            "calc(10px - 0.5em)",
+            "calc(10px - 0.5em)"
+        ));
+        assert_eq!(get(&style, "baseline-shift"), Some("-10px"));
+        assert!(apply_wave_computed_prop(
+            &mut style,
+            &mut flags,
+            "baseline-shift",
+            "super",
+            "super"
+        ));
+        assert_eq!(get(&style, "baseline-shift"), Some("super"));
+
+        assert!(is_valid_text_indent(
+            "each-line hanging calc(10px + 0.5em)",
+            &flags.lengths
+        ));
+        assert!(apply_wave_computed_prop(
+            &mut style,
+            &mut flags,
+            "text-indent",
+            "each-line hanging calc(10px + 0.5em)",
+            "each-line hanging calc(10px + 0.5em)"
+        ));
+        assert_eq!(get(&style, "text-indent"), Some("30px hanging each-line"));
+        assert!(apply_wave_computed_prop(
+            &mut style,
+            &mut flags,
+            "text-indent",
+            "10px",
+            "10px"
+        ));
+        assert_eq!(get(&style, "text-indent"), None);
+
+        assert!(apply_wave_computed_prop(
+            &mut style,
+            &mut flags,
+            "flood-opacity",
+            "0.5",
+            "0.5"
+        ));
+        assert_eq!(get(&style, "flood-opacity"), Some("0.5"));
+        assert!(apply_wave_computed_prop(
+            &mut style,
+            &mut flags,
+            "color-interpolation-filters",
+            "srgb",
+            "srgb"
+        ));
+        assert_eq!(get(&style, "color-interpolation-filters"), Some("srgb"));
+        assert!(apply_wave_computed_prop(
+            &mut style,
+            &mut flags,
+            "flood-color",
+            "rgb(42, 53, 64)",
+            "rgb(42, 53, 64)"
+        ));
+        assert_eq!(get(&style, "flood-color"), Some("rgb(42, 53, 64)"));
+        assert!(apply_wave_computed_prop(
+            &mut style,
+            &mut flags,
+            "lighting-color",
+            "rgb(42, 53, 64)",
+            "rgb(42, 53, 64)"
+        ));
+        assert_eq!(get(&style, "lighting-color"), Some("rgb(42, 53, 64)"));
+    }
+}

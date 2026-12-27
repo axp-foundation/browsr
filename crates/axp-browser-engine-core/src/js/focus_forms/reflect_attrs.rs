@@ -9,7 +9,7 @@ use super::reflect_table::{
     REFLECT_TABLE, ReflectKind, ReflectSpec, lookup_reflect_spec, normalize_enum,
     parse_html_double, parse_html_int, parse_html_nonneg,
 };
-use crate::dom::NodeKind;
+use crate::dom::{NodeKind, NodeSlot, SlabDom};
 use crate::js::class_list::element_get_token_list;
 use crate::js::dom_bridge::{DomBridgeState, check_string_limit, with_bridge};
 use crate::js::ecmar_rt::{
@@ -24,7 +24,6 @@ type ElementKey = (Option<u32>, u32, u32);
 /// Per-VM dirty reflection state for properties that diverge from content attributes.
 #[derive(Default)]
 struct ReflectState {
-    dirty_checked: HashMap<ElementKey, bool>,
     dirty_selected: HashMap<ElementKey, bool>,
     script_async_forced: HashSet<ElementKey>,
 }
@@ -114,8 +113,8 @@ pub(crate) fn install_reflected_attrs(vm: &mut Vm, el_proto: Handle) -> EcmaResu
             vm,
             proto,
             "checked",
-            Some(el_get_dirty_checked),
-            Some(el_set_dirty_checked),
+            Some(el_get_checked),
+            Some(el_set_checked),
         )?;
     }
     if let Some(proto) = html_proto_for_ctor(vm, "HTMLOptionElement") {
@@ -315,40 +314,75 @@ fn require_tag(vm: &Vm, handle: &ElementHandle, expected: &str) -> EcmaResult<()
     Ok(())
 }
 
-pub(crate) fn read_dirty_checked(vm: &Vm, handle: &ElementHandle) -> Option<bool> {
-    let key = key_of(handle);
-    crate::js::ecmar_rt::get_vm_data::<ReflectState>(vm)
-        .and_then(|s| s.dirty_checked.get(&key).copied())
-}
-
-pub(crate) fn set_dirty_checked(vm: &mut Vm, handle: &ElementHandle, val: bool) {
-    if let Some(st) = get_vm_data_mut::<ReflectState>(vm) {
-        st.dirty_checked.insert(key_of(handle), val);
-    }
-    let _ = with_doc_dom(vm, handle.doc_id, |state| {
-        if state
-            .dom
-            .set_dirty_checked_state(handle.slot, handle.generation, val)
+/// Set the live checked state of a checkbox or radio button.
+///
+/// Checking a radio button unchecks the other buttons of its group.
+pub(crate) fn set_checkedness(vm: &Vm, handle: &ElementHandle, val: bool) -> EcmaResult<()> {
+    with_doc_dom(vm, handle.doc_id, |state| {
+        let others = if val {
+            radio_group(&state.dom, handle.slot)
+        } else {
+            Vec::new()
+        };
+        let own = (handle.slot, val);
+        for (slot, checked) in others
+            .into_iter()
+            .filter(|&slot| slot != handle.slot)
+            .map(|slot| (slot, false))
+            .chain([own])
         {
-            state.dom_mutated = true;
+            if let Some(generation) = state.dom.get(slot).map(|n| n.generation) {
+                state.dom_mutated |= state.dom.set_dirty_checked_state(slot, generation, checked);
+            }
+            state.dom_mutated |= state.dom.set_checked(slot, checked);
         }
-    });
+    })
 }
 
-fn el_get_dirty_checked(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
+/// Return the radio buttons that share a group with `slot`, `slot` included.
+///
+/// Return an empty list when `slot` is not a radio button.
+pub(crate) fn radio_group(dom: &SlabDom, slot: u32) -> Vec<u32> {
+    let is_radio = |n: &NodeSlot| {
+        n.tag().is_some_and(|t| t.eq_ignore_ascii_case("input"))
+            && n.attr("type")
+                .is_some_and(|t| t.eq_ignore_ascii_case("radio"))
+    };
+    let Some(node) = dom.get(slot).filter(|n| is_radio(n)) else {
+        return Vec::new();
+    };
+    let Some(name) = node.attr("name").filter(|n| !n.is_empty()) else {
+        return vec![slot];
+    };
+    let owner = super::find_form_owner_slot(dom, slot);
+    let root = super::html_forms::tree_root_slot(dom, slot);
+    dom.iter_slots()
+        .filter(|n| is_radio(n) && n.attr("name") == Some(name))
+        .map(|n| n.slot_index)
+        .filter(|&other| {
+            super::find_form_owner_slot(dom, other) == owner
+                && super::html_forms::tree_root_slot(dom, other) == root
+        })
+        .collect()
+}
+
+fn el_get_checked(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
     let handle = require_live_handle(vm, this)?;
     require_tag(vm, &handle, "input")?;
-    if let Some(val) = read_dirty_checked(vm, &handle) {
-        return Ok(js_bool(val));
-    }
-    get_bool_attr_any(vm, this, "checked")
+    let checked = with_doc_dom(vm, handle.doc_id, |state| {
+        state
+            .dom
+            .get_checked(handle.slot, handle.generation)
+            .is_some_and(NodeSlot::is_checked)
+    })?;
+    Ok(js_bool(checked))
 }
 
-fn el_set_dirty_checked(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
+fn el_set_checked(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
     let handle = require_live_handle(vm, this)?;
     require_tag(vm, &handle, "input")?;
     let val = arg_bool(vm, args, 0);
-    set_dirty_checked(vm, &handle, val);
+    set_checkedness(vm, &handle, val)?;
     Ok(js_undef())
 }
 

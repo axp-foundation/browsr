@@ -447,35 +447,36 @@ impl CookieJar {
         is_top_level_safe_navigation: bool,
     ) -> Option<String> {
         let is_cross_site = schemeful_site(top_site) != schemeful_site(origin);
-        let mut matching: Vec<&Cookie> = self
-            .visible_cookies_for(profile_id, top_site, origin)
-            .into_iter()
-            .filter(|c| {
-                (!c.secure || is_https)
-                    && path_matches(&c.path, path)
-                    && (!is_cross_site || third_party_allows(self.third_party_policy, c))
-                    && same_site_allows(
-                        c.same_site,
-                        is_cross_site,
-                        is_https,
-                        is_top_level_safe_navigation,
-                    )
-            })
-            .collect();
-        // RFC 6265 §5.4: cookies with longer paths are listed before shorter paths.
-        matching.sort_by_key(|c| std::cmp::Reverse(c.path.len()));
-        let parts: Vec<String> = matching
-            .into_iter()
-            .map(|c| {
-                if c.name.is_empty() {
-                    c.value.clone()
-                } else {
-                    format!("{}={}", c.name, c.value)
-                }
-            })
-            .filter(|part| http::HeaderValue::from_bytes(part.as_bytes()).is_ok())
-            .collect();
-        (!parts.is_empty()).then(|| parts.join("; "))
+        let cookies = self.visible_cookies_for(profile_id, top_site, origin);
+        cookie_header_from(cookies, path, is_https, |c| {
+            (!is_cross_site || third_party_allows(self.third_party_policy, c))
+                && same_site_allows(
+                    c.same_site,
+                    is_cross_site,
+                    is_https,
+                    is_top_level_safe_navigation,
+                )
+        })
+    }
+
+    /// Format a `Cookie` request header value for the document of a tab at `origin`.
+    ///
+    /// The document is first-party. `from_other_site` tells whether a page of another site
+    /// asked for it, so `SameSite=Strict` cookies stay out and `Lax` ones need a safe method.
+    #[must_use]
+    pub fn cookie_header_for_navigation(
+        &self,
+        profile_id: &str,
+        origin: &str,
+        path: &str,
+        is_https: bool,
+        from_other_site: bool,
+        is_safe_method: bool,
+    ) -> Option<String> {
+        let cookies = self.visible_cookies_for(profile_id, origin, origin);
+        cookie_header_from(cookies, path, is_https, |c| {
+            same_site_allows(c.same_site, from_other_site, is_https, is_safe_method)
+        })
     }
 
     /// Remove a cookie by name from `(profile_id, top_site, origin)`.
@@ -736,6 +737,33 @@ fn origin_in_allowlist(origin: &str, allowlist: &[&str]) -> bool {
         let norm = entry.trim().trim_end_matches('.').to_ascii_lowercase();
         origin == norm || origin_host == norm || origin_host.ends_with(&format!(".{norm}"))
     })
+}
+
+/// Join the cookies that match `path`, the transport, and `allows` to a header value.
+fn cookie_header_from(
+    cookies: Vec<&Cookie>,
+    path: &str,
+    is_https: bool,
+    allows: impl Fn(&Cookie) -> bool,
+) -> Option<String> {
+    let mut matching: Vec<&Cookie> = cookies
+        .into_iter()
+        .filter(|c| (!c.secure || is_https) && path_matches(&c.path, path) && allows(c))
+        .collect();
+    // RFC 6265 §5.4: cookies with longer paths are listed before shorter paths.
+    matching.sort_by_key(|c| std::cmp::Reverse(c.path.len()));
+    let parts: Vec<String> = matching
+        .into_iter()
+        .map(|c| {
+            if c.name.is_empty() {
+                c.value.clone()
+            } else {
+                format!("{}={}", c.name, c.value)
+            }
+        })
+        .filter(|part| http::HeaderValue::from_bytes(part.as_bytes()).is_ok())
+        .collect();
+    (!parts.is_empty()).then(|| parts.join("; "))
 }
 
 const fn same_site_allows(

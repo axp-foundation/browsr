@@ -4,6 +4,7 @@ use std::sync::atomic::Ordering;
 
 use axp_browser_ipc::{
     HostToRenderer, RendererToHost, WireCrossProcessMessage, WireInputEvent, WireOopifRect,
+    WireRect,
 };
 
 use super::adapter::SocketPairAdapter;
@@ -90,33 +91,86 @@ impl SocketPairAdapter {
         }
     }
 
-    /// Capture a frame directly from its own renderer process without recursing into OOPIF children.
-    pub(crate) async fn capture_single_process(
+    /// Capture `frame_id` with the iframes that run in other processes.
+    pub(super) async fn capture_page(
         &self,
         frame_id: u64,
         max_width: u32,
         max_height: u32,
+        redact: bool,
     ) -> Result<CaptureResult, HostError> {
-        match self
-            .call(HostToRenderer::Capture {
+        let (mut page, oopif_rects) = self
+            .capture_own_process(frame_id, max_width, max_height, redact)
+            .await?;
+        let Some(bridge) = self.oopif_bridge.as_ref() else {
+            return Ok(page);
+        };
+        for rect in oopif_rects {
+            let Ok(Some(child)) = bridge
+                .capture_child(rect.child_frame_id, rect.width, rect.height, redact)
+                .await
+            else {
+                continue;
+            };
+            blit_rgba_rect(
+                &mut page.rgba,
+                page.width,
+                page.height,
+                rect.x,
+                rect.y,
+                &child.rgba,
+                child.width,
+                child.height,
+            );
+            push_child_rects(
+                &mut page.sensitive_rects,
+                (page.width, page.height),
+                (rect.x, rect.y),
+                &child.sensitive_rects,
+            );
+        }
+        Ok(page)
+    }
+
+    /// Capture a frame directly from its own renderer process without recursing into OOPIF children.
+    ///
+    /// Also returns the places of those children.
+    pub(crate) async fn capture_own_process(
+        &self,
+        frame_id: u64,
+        max_width: u32,
+        max_height: u32,
+        redact: bool,
+    ) -> Result<(CaptureResult, Vec<WireOopifRect>), HostError> {
+        let command = if redact {
+            HostToRenderer::CaptureRedacted {
                 frame_id,
                 max_width,
                 max_height,
-            })
-            .await?
-        {
+            }
+        } else {
+            HostToRenderer::Capture {
+                frame_id,
+                max_width,
+                max_height,
+            }
+        };
+        match self.call(command).await? {
             RendererToHost::CaptureFrame {
                 width,
                 height,
                 rgba,
                 sensitive_rects,
-                ..
-            } => Ok(CaptureResult {
-                width,
-                height,
-                rgba,
-                sensitive_rects,
-            }),
+                oopif_rects,
+            } => Ok((
+                CaptureResult {
+                    width,
+                    height,
+                    rgba,
+                    sensitive_rects,
+                },
+                oopif_rects,
+            )),
             other => Err(unexpected_or_error(other, "CaptureFrame")),
         }
     }
@@ -133,8 +187,7 @@ impl SocketPairAdapter {
         {
             RendererToHost::InputOutcome(outcome) => Ok(InputResult {
                 applied: outcome.applied,
-                navigate_url: outcome.navigate_url,
-                navigate_replace: outcome.navigate_replace,
+                navigation: outcome.navigation,
                 mutation_seq: outcome.mutation_seq,
                 cursor: outcome.cursor,
             }),
@@ -366,40 +419,117 @@ impl SocketPairAdapter {
     }
 }
 
-/// Blit a child RGBA8 image onto a parent RGBA8 buffer at `(dst_x, dst_y)`, clipping cleanly.
+/// Draw a child RGBA8 image onto a parent RGBA8 buffer at `(dst_x, dst_y)`.
+///
+/// Parts outside the parent are cut off.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn blit_rgba_rect(
+fn blit_rgba_rect(
     parent_rgba: &mut [u8],
     parent_w: u32,
     parent_h: u32,
-    dst_x: u32,
-    dst_y: u32,
+    dst_x: i32,
+    dst_y: i32,
     child_rgba: &[u8],
     child_w: u32,
     child_h: u32,
 ) {
-    let max_rows = child_h.min(parent_h.saturating_sub(dst_y));
-    let max_cols = child_w.min(parent_w.saturating_sub(dst_x));
-    let row_bytes = (max_cols as usize).saturating_mul(4);
-    if row_bytes == 0 || max_rows == 0 {
+    // `(first source pixel, first destination pixel, count)` along one axis.
+    let clip = |dst: i32, child: u32, parent: u32| {
+        let skipped = if dst < 0 { dst.unsigned_abs() } else { 0 };
+        let start = u32::try_from(dst).unwrap_or(0);
+        let count = child
+            .saturating_sub(skipped)
+            .min(parent.saturating_sub(start));
+        (skipped as usize, start as usize, count as usize)
+    };
+    let (src_x, dst_x, cols) = clip(dst_x, child_w, parent_w);
+    let (src_y, dst_y, rows) = clip(dst_y, child_h, parent_h);
+    let row_bytes = cols.saturating_mul(4);
+    if row_bytes == 0 {
         return;
     }
-    for row in 0..max_rows {
-        let src_off = (row as usize)
-            .saturating_mul(child_w as usize)
-            .saturating_mul(4);
-        let dst_off = ((dst_y.saturating_add(row) as usize)
-            .saturating_mul(parent_w as usize)
-            .saturating_add(dst_x as usize))
-        .saturating_mul(4);
-        let Some(src_end) = src_off.checked_add(row_bytes) else {
-            break;
-        };
-        let Some(dst_end) = dst_off.checked_add(row_bytes) else {
-            break;
-        };
-        if src_end <= child_rgba.len() && dst_end <= parent_rgba.len() {
-            parent_rgba[dst_off..dst_end].copy_from_slice(&child_rgba[src_off..src_end]);
+    let offset = |x: usize, y: usize, width: u32| {
+        y.saturating_mul(width as usize)
+            .saturating_add(x)
+            .saturating_mul(4)
+    };
+    for row in 0..rows {
+        let src = offset(src_x, src_y + row, child_w);
+        let dst = offset(dst_x, dst_y + row, parent_w);
+        if let Some(from) = child_rgba.get(src..src.saturating_add(row_bytes))
+            && let Some(to) = parent_rgba.get_mut(dst..dst.saturating_add(row_bytes))
+        {
+            to.copy_from_slice(from);
         }
+    }
+}
+
+/// Add the sensitive areas of a child image at `origin` to those of its parent image.
+///
+/// Parts outside the parent are cut off.
+fn push_child_rects(
+    parent: &mut Vec<WireRect>,
+    parent_size: (u32, u32),
+    origin: (i32, i32),
+    child: &[WireRect],
+) {
+    // `(start, length)` along one axis.
+    let clip = |origin: i32, start: u32, len: u32, max: u32| {
+        let from = i64::from(origin) + i64::from(start);
+        let first = from.clamp(0, i64::from(max));
+        let last = (from + i64::from(len)).clamp(0, i64::from(max));
+        (first as u32, (last - first) as u32)
+    };
+    for rect in child {
+        let (x, width) = clip(origin.0, rect.x, rect.width, parent_size.0);
+        let (y, height) = clip(origin.1, rect.y, rect.height, parent_size.1);
+        if width > 0 && height > 0 {
+            parent.push(WireRect {
+                x,
+                y,
+                width,
+                height,
+            });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use axp_browser_ipc::WireRect;
+
+    use super::{blit_rgba_rect, push_child_rects};
+
+    #[test]
+    fn sensitive_areas_of_a_child_move_to_its_place_and_stay_inside_the_parent() {
+        let rect = |x, y, width, height| WireRect {
+            x,
+            y,
+            width,
+            height,
+        };
+        let mut rects = vec![rect(1, 1, 2, 2)];
+        let child = [rect(5, 5, 20, 10), rect(90, 0, 10, 10)];
+        push_child_rects(&mut rects, (100, 50), (-10, 42), &child);
+        assert_eq!(
+            rects,
+            [rect(1, 1, 2, 2), rect(0, 47, 15, 3), rect(80, 42, 10, 8)]
+        );
+    }
+
+    #[test]
+    fn a_child_image_that_is_partly_scrolled_out_keeps_its_place() {
+        // 2x2 child with one value per pixel, on a 3x3 parent.
+        let child: Vec<u8> = [1u8, 2, 3, 4].iter().flat_map(|&v| [v; 4]).collect();
+        let draw = |x, y| {
+            let mut parent = vec![0u8; 3 * 3 * 4];
+            blit_rgba_rect(&mut parent, 3, 3, x, y, &child, 2, 2);
+            parent.chunks(4).map(|p| p[0]).collect::<Vec<_>>()
+        };
+        assert_eq!(draw(1, 1), [0, 0, 0, 0, 1, 2, 0, 3, 4]);
+        assert_eq!(draw(-1, -1), [4, 0, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(draw(2, 0), [0, 0, 1, 0, 0, 3, 0, 0, 0]);
+        assert_eq!(draw(-2, 0), [0; 9]);
+        assert_eq!(draw(0, 5), [0; 9]);
     }
 }

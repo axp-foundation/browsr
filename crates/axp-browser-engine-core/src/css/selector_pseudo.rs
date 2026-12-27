@@ -145,6 +145,9 @@ pub(super) fn parse_simple_pseudo(
         "focus" => PseudoClass::Focus,
         "active" => PseudoClass::Active,
         "checked" => PseudoClass::Checked,
+        "default" => PseudoClass::Default,
+        "in-range" => PseudoClass::InRange,
+        "out-of-range" => PseudoClass::OutOfRange,
         "placeholder-shown" => PseudoClass::PlaceholderShown,
         "popover-open" => PseudoClass::PopoverOpen,
         "link" => PseudoClass::Link,
@@ -305,6 +308,41 @@ pub(super) fn parse_an_plus_b(raw: &str) -> Option<(i32, i32)> {
         return Some((a, b));
     }
     Some((0, s.parse::<i32>().ok()?))
+}
+
+pub(super) fn parse_scroll_button_pseudo(
+    parser: &mut cssparser::Parser<'_>,
+    last_pe: &mut Option<ParsedPseudoElem>,
+) -> bool {
+    use cssparser::{ParseError, Token};
+    if !check_pseudo_elem_transition(*last_pe, ParsedPseudoElem::Other) {
+        return false;
+    }
+    let valid = parser
+        .parse_nested_block(|nested| {
+            nested.skip_whitespace();
+            let ok = match nested.next() {
+                Ok(Token::Delim('*')) => true,
+                Ok(Token::Ident(id)) => matches!(
+                    id.to_ascii_lowercase().as_str(),
+                    "up" | "down"
+                        | "left"
+                        | "right"
+                        | "block-start"
+                        | "block-end"
+                        | "inline-start"
+                        | "inline-end"
+                ),
+                _ => false,
+            };
+            nested.skip_whitespace();
+            Ok::<_, ParseError<()>>(ok && nested.is_exhausted())
+        })
+        .unwrap_or(false);
+    if valid {
+        *last_pe = Some(ParsedPseudoElem::Other);
+    }
+    valid
 }
 
 pub(super) fn is_placeholder_shown(dom: &crate::dom::SlabDom, slot: &crate::dom::NodeSlot) -> bool {

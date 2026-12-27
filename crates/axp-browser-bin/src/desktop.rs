@@ -15,6 +15,7 @@ use crate::desktop_control::{
     DesktopControlCtx, handle_desktop_control, handle_viewer_input, send_captured_frame,
 };
 use crate::desktop_downloads::{self, DesktopDownloads};
+use crate::desktop_page_area::{PageArea, WindowPageSize};
 use crate::desktop_session::{
     CrashLog, DesktopSessionConfig, RendererWatch, end_tabs, start_desktop_session,
 };
@@ -365,6 +366,8 @@ async fn stream_frames_to_viewer<A: EngineAdapter + 'static>(
     };
 
     state.set_measured_viewport(width, height, true);
+    let page = state.commands().page_area().map_err(|e| e.to_string())?;
+    let mut area = PageArea::new(page);
     let mut frame_seq = 1u64;
     let (mut dl_open, mut apply_update_on_restart, mut devtools_open) = (true, false, false);
     let mut control_state = DesktopControlState::from_host_state(state, profile_dir);
@@ -374,13 +377,13 @@ async fn stream_frames_to_viewer<A: EngineAdapter + 'static>(
         &mut server,
         state,
         &mut scheduler,
-        (width, height),
+        area.image(),
         frame_seq,
         devtools_open,
     )
     .await?;
 
-    while !*shutdown.borrow() {
+    loop {
         let deadline = scheduler.next_deadline();
         tokio::select! {
             biased;
@@ -388,19 +391,22 @@ async fn stream_frames_to_viewer<A: EngineAdapter + 'static>(
             failure = renderer.next_failure() => {
                 report_page_process_failure(&mut server, state, crashes, failure).await?;
             }
-            input_res = server.recv_input() => match input_res {
-                Ok(event) => Box::pin(process_viewer_input(
-                    &mut server, state, &mut scheduler, event, (width, height), &mut frame_seq, devtools_open,
-                )).await?,
-                Err(err) => {
-                    eprintln!("axp-browser desktop: sideband recv_input ended: {err}");
+            input = server.recv_input() => {
+                let connected = Box::pin(process_viewer_input(
+                    &mut server, state, &mut scheduler, input, &mut area, &mut frame_seq, devtools_open,
+                )).await?;
+                if !connected {
                     break;
                 }
-            },
-            dl_ev = downloads.event_rx.recv(), if dl_open => match dl_ev {
-                Some(ev) => forward_download_event(&mut server, state, &control_state, ev).await?,
-                None => dl_open = false,
-            },
+            }
+            () = sleep_until_or_pending(area.deadline()) => {
+                Box::pin(area.apply(
+                    &mut server, state, &mut scheduler, &mut frame_seq, devtools_open,
+                )).await?;
+            }
+            dl_ev = downloads.event_rx.recv(), if dl_open => {
+                dl_open = forward_download_event(&mut server, state, &control_state, dl_ev).await?;
+            }
             ctrl_cmd = ctrl_rx.recv() => {
                 let Some(command) = ctrl_cmd else { break; };
                 Box::pin(handle_desktop_control(
@@ -415,7 +421,7 @@ async fn stream_frames_to_viewer<A: EngineAdapter + 'static>(
                         control_state: &mut control_state,
                         apply_update_on_restart: &mut apply_update_on_restart,
                         devtools_open: &mut devtools_open,
-                        size: (width, height),
+                        size: area.image(),
                         frame_seq: &mut frame_seq,
                     },
                 )).await?;
@@ -424,13 +430,13 @@ async fn stream_frames_to_viewer<A: EngineAdapter + 'static>(
             Some(bg_ev) = scheduler.recv_bg_event() => {
                 let updates = Box::pin(scheduler.handle_bg_event(bg_ev)).await;
                 Box::pin(emit_active_updates(
-                    &mut server, state, &updates, (width, height), &mut frame_seq, devtools_open,
+                    &mut server, state, &updates, area.image(), &mut frame_seq, devtools_open,
                 )).await?;
             }
             () = sleep_until_or_pending(deadline) => {
                 let updates = Box::pin(scheduler.run_due_tabs()).await;
                 Box::pin(emit_active_updates(
-                    &mut server, state, &updates, (width, height), &mut frame_seq, devtools_open,
+                    &mut server, state, &updates, area.image(), &mut frame_seq, devtools_open,
                 )).await?;
             }
         }
@@ -454,12 +460,16 @@ async fn report_page_process_failure<A: EngineAdapter + 'static>(
     Ok(())
 }
 
+/// Send `event` to the viewer. Return `false` when no more events come.
 async fn forward_download_event<A: EngineAdapter + 'static>(
     server: &mut DesktopSidebandSession,
     state: &Arc<BrowserServerState<A>>,
     control_state: &DesktopControlState,
-    event: axp_browser_proto::HostEvent,
-) -> Result<(), String> {
+    event: Option<axp_browser_proto::HostEvent>,
+) -> Result<bool, String> {
+    let Some(event) = event else {
+        return Ok(false);
+    };
     let event = match event {
         axp_browser_proto::HostEvent::StateChanged { uri, revision } => {
             if uri == "state://browser/settings" {
@@ -485,7 +495,8 @@ async fn forward_download_event<A: EngineAdapter + 'static>(
     server
         .send_event(&event)
         .await
-        .map_err(|err| format!("send event failed: {err}"))
+        .map_err(|err| format!("send event failed: {err}"))?;
+    Ok(true)
 }
 
 async fn emit_initial_active_frame<A: EngineAdapter + 'static>(
@@ -538,30 +549,56 @@ async fn sync_rendered_active<A: EngineAdapter + 'static>(
     }
 }
 
+/// Handle one message of the viewer. Return `false` when the viewer is gone.
 #[allow(clippy::too_many_arguments)]
 async fn process_viewer_input<A: EngineAdapter + 'static>(
     server: &mut DesktopSidebandSession,
     state: &Arc<BrowserServerState<A>>,
     scheduler: &mut LiveTabScheduler<A>,
-    event: ViewerInputEvent,
-    size: (u32, u32),
+    input: Result<ViewerInputEvent, String>,
+    area: &mut PageArea,
     frame_seq: &mut u64,
     devtools_open: bool,
-) -> Result<(), String> {
+) -> Result<bool, String> {
+    let event = match input {
+        Ok(event) => event,
+        Err(err) => {
+            eprintln!("axp-browser desktop: sideband recv_input ended: {err}");
+            return Ok(false);
+        }
+    };
     if matches!(
         event,
         ViewerInputEvent::AckFrame { .. } | ViewerInputEvent::PointerMove { .. }
     ) {
-        return Ok(());
+        return Ok(true);
     }
-    if let Some((tab_id, url, replace)) =
-        handle_viewer_input(server, state, event, size, frame_seq, devtools_open).await?
+    if let ViewerInputEvent::PageResize {
+        width,
+        height,
+        scale,
+        window_width,
+        window_height,
+    } = event
     {
-        scheduler.spawn_user_navigation(tab_id, url, replace);
+        area.queue(WindowPageSize {
+            page: (width, height),
+            scale,
+            window: (window_width, window_height),
+        });
+        return Ok(true);
+    }
+    // Input that follows a resize belongs to the resized page.
+    Box::pin(area.apply(server, state, scheduler, frame_seq, devtools_open)).await?;
+    let image = area.image();
+    if let Some((tab_id, request)) =
+        handle_viewer_input(server, state, event, image, frame_seq, devtools_open).await?
+    {
+        scheduler.spawn_user_navigation(tab_id, request);
     } else {
         sync_rendered_active(state, scheduler, true).await;
     }
-    Ok(())
+    Ok(true)
 }
 
 async fn emit_active_updates<A: EngineAdapter + 'static>(
@@ -1259,7 +1296,7 @@ mod tests {
             .await
             .expect("agent pointer up");
         assert_eq!(
-            out.navigate_url.as_deref(),
+            out.navigation.as_ref().map(|n| n.url.as_str()),
             Some(format!("{base}/agent-dest").as_str())
         );
         let after = state.get_tab(tab.tab_id).await.expect("tab");
@@ -1317,7 +1354,7 @@ mod tests {
             .await
             .expect("up");
         assert_eq!(
-            up.navigate_url, None,
+            up.navigation, None,
             "unrelated click must never reopen a previously rejected script redirect"
         );
         assert_eq!(
@@ -1521,7 +1558,8 @@ mod tests {
             &self,
             frame_id: u64,
             initial_hints: Vec<axp_browser_ipc::WireSubresourceHint>,
-        ) -> Result<(u64, Option<(String, bool)>), axp_browser_host::HostError> {
+        ) -> Result<(u64, Option<axp_browser_ipc::WireNavigation>), axp_browser_host::HostError>
+        {
             axp_browser_host::EngineAdapter::drain_frame_subresources(
                 &self.inner,
                 frame_id,
@@ -1608,7 +1646,7 @@ mod tests {
             )
             .await
             .expect("up");
-        assert_eq!(up.navigate_url, None);
+        assert_eq!(up.navigation, None);
         assert_eq!(hits.load(std::sync::atomic::Ordering::Relaxed), 0);
 
         srv.abort();
@@ -1719,6 +1757,13 @@ mod tests {
         ) -> Result<u64, axp_browser_host::HostError> {
             self.inner.push_control_generation(control_generation).await
         }
+        async fn set_page_size(
+            &self,
+            width: u32,
+            height: u32,
+        ) -> Result<(), axp_browser_host::HostError> {
+            self.inner.set_page_size(width, height).await
+        }
         async fn capture(
             &self,
             frame_id: u64,
@@ -1800,7 +1845,8 @@ mod tests {
             &self,
             frame_id: u64,
             initial_hints: Vec<axp_browser_ipc::WireSubresourceHint>,
-        ) -> Result<(u64, Option<(String, bool)>), axp_browser_host::HostError> {
+        ) -> Result<(u64, Option<axp_browser_ipc::WireNavigation>), axp_browser_host::HostError>
+        {
             axp_browser_host::EngineAdapter::drain_frame_subresources(
                 &self.inner,
                 frame_id,
@@ -1890,6 +1936,11 @@ mod tests {
             BrowserServerState::with_options(adapter, BrowserServerOptions::default())
                 .expect("state"),
         );
+        state
+            .commands()
+            .resize_page_area(320, 200)
+            .await
+            .expect("page area");
         state
             .commands()
             .create_tab(
@@ -2025,6 +2076,61 @@ mod tests {
             rgba1, rgba2,
             "viewer must receive updated pixels from final setTimeout"
         );
+
+        let _ = h.shutdown_tx.send(true);
+        drop(h.client);
+        let _ = h.loop_task.await;
+        srv.abort();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn window_resizes_lay_the_page_out_once_at_the_last_size() {
+        let routes = Arc::new(vec![(
+            "/size",
+            0,
+            r#"<!doctype html><html><body><p id="log">start</p><script>addEventListener('resize', function(){ document.getElementById('log').textContent += ' ' + innerWidth + 'x' + innerHeight; });</script></body></html>"#.to_owned(),
+        )]);
+        let (base, srv) = serve_delayed_routes(routes).await;
+        let mut h = spawn_live_desktop_harness(&format!("{base}/size")).await;
+        let (first, _) = h.client.recv_frame().await.expect("initial frame");
+        assert_eq!((first.width, first.height), (320, 200));
+
+        for (width, height) in [(330, 210), (360, 240), (400, 300)] {
+            h.client
+                .send_input(&ViewerInputEvent::PageResize {
+                    width,
+                    height,
+                    scale: 1.5,
+                    window_width: 640,
+                    window_height: 480,
+                })
+                .await
+                .expect("resize");
+        }
+        let (second, _) = tokio::time::timeout(Duration::from_secs(3), h.client.recv_frame())
+            .await
+            .expect("timeout waiting for the resized page")
+            .expect("resized frame");
+        assert_eq!((second.width, second.height), (600, 450));
+        assert_eq!(h._state.commands().page_area().expect("area"), (400, 300));
+        let frame_id = h._state.list_snapshots()[0].root_frame_id;
+
+        let mut log = None;
+        for _ in 0..100 {
+            log = h
+                ._state
+                .adapter()
+                .inner
+                .query_selector_text(frame_id, "#log")
+                .await
+                .expect("query")
+                .text;
+            if log.as_deref() != Some("start") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(log.as_deref(), Some("start 400x300"));
 
         let _ = h.shutdown_tx.send(true);
         drop(h.client);

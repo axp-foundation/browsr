@@ -13,13 +13,13 @@ use crate::dom::{NodeSlot, SlabDom};
 use crate::dom_readiness::DocumentReadiness;
 use crate::engine::EngineFrameTree;
 use crate::error::CoreEngineError;
+use crate::js::activation::UserEvent;
 use crate::js::backend::{
     FarblingSeed, JsLimits, JsRunOutcome, RafMode, StoragePair, WatchdogTimer,
 };
 use crate::js::dom_bridge::{DomBridgeState, FetchCacheMap, dispatch_dom_content_loaded};
 use crate::js::dom_constructors::advance_readiness;
 use crate::js::element::ElementHandle;
-use crate::js::events::dispatch_event_with_key;
 use crate::js::iframe::ChildFrameDoc;
 use crate::js::modules::{ImportMap, ImportMapModuleLoader, ModuleFetchResponse, ScriptItem};
 use crate::js::runtime::{
@@ -363,24 +363,20 @@ impl FrameJsRealm {
         Ok(outcome)
     }
 
-    /// Dispatch a DOM event on `(target_slot, target_gen)` inside this persistent realm.
+    /// Deliver `event` to `target` inside this persistent realm.
     #[allow(clippy::too_many_arguments)]
-    pub fn dispatch_dom_event(
+    pub(crate) fn dispatch_user_event(
         &mut self,
         dom: &mut SlabDom,
-        target_slot: u32,
-        target_gen: u32,
-        event_type: &str,
-        bubbles: bool,
-        cancelable: bool,
-        key: Option<&str>,
+        target: ElementHandle,
+        event: &UserEvent,
         limits: JsLimits,
         base_url: Option<&str>,
         mut storage: Option<StoragePair<'_>>,
         fetch_cache: &FetchCacheMap,
     ) -> Result<JsRunOutcome, CoreEngineError> {
         let needs_realm = self.realm.is_none();
-        if needs_realm && !crate::js::has_inline_handler(dom, target_slot, event_type) {
+        if needs_realm && target.doc_id.is_none() && !event.needs_realm(dom, target.slot) {
             return Ok(JsRunOutcome::default());
         }
         let watchdog = WatchdogTimer::new(limits);
@@ -399,11 +395,6 @@ impl FrameJsRealm {
             ));
         };
 
-        let handle = ElementHandle {
-            slot: target_slot,
-            generation: target_gen,
-            doc_id: None,
-        };
         let effective_raf_mode =
             if limits.raf_mode == RafMode::Faithful && self.raf_mode == RafMode::Efficient {
                 RafMode::Faithful
@@ -411,7 +402,7 @@ impl FrameJsRealm {
                 self.raf_mode
             };
         let turn_res = with_turn_stop(realm.vm_mut(), limits, |vm| {
-            dispatch_event_with_key(handle, event_type, bubbles, cancelable, key, vm)
+            crate::js::activation::deliver(vm, target, event)
                 .map_err(|js_err| CoreEngineError::Script(js_err.to_string()))
                 .and_then(|prevented| {
                     drain_queues(shared, vm, effective_raf_mode, Some(0), &watchdog)?;

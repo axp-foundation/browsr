@@ -36,6 +36,8 @@ pub struct CoreRenderer {
     pub(super) next_origin_id: u64,
     pub(super) last_active_frame_id: Option<u64>,
     pub(super) live_control_generation: u64,
+    /// Size of the page area in CSS pixels.
+    pub(super) page_size: (u32, u32),
     pub(super) subresources: SubresourceBuffer,
     font_bytes: Option<Vec<u8>>,
     font_bytes_id: Option<FontId>,
@@ -74,6 +76,7 @@ impl CoreRenderer {
             next_origin_id: 0,
             last_active_frame_id: None,
             live_control_generation: 0,
+            page_size: super::viewport::DEFAULT_PAGE_SIZE,
             subresources: SubresourceBuffer::default(),
             font_bytes: None,
             font_bytes_id: None,
@@ -410,11 +413,13 @@ impl CoreRenderer {
             subresources.extend(drained);
         }
         super::subresource_ingest_helpers::seed_pending_stylesheet_urls(&mut frame, &subresources);
+        super::subresource_ingest_helpers::seed_pending_image_urls(&mut frame, &subresources);
         let overflow_sheets = frame.pending_tick_subresources.clone();
         super::subresource_ingest_helpers::seed_pending_stylesheet_urls(
             &mut frame,
             &overflow_sheets,
         );
+        super::subresource_ingest_helpers::seed_pending_image_urls(&mut frame, &overflow_sheets);
         let no_pending_scripts = frame.pending_script_urls.is_empty();
         self.frames.insert(frame_id, frame);
         self.last_active_frame_id = Some(frame_id);
@@ -523,8 +528,10 @@ impl CoreRenderer {
             prep.subresources.extend(drained);
         }
         super::subresource_ingest_helpers::seed_pending_stylesheet_urls(frame, &prep.subresources);
+        super::subresource_ingest_helpers::seed_pending_image_urls(frame, &prep.subresources);
         let overflow_sheets = frame.pending_tick_subresources.clone();
         super::subresource_ingest_helpers::seed_pending_stylesheet_urls(frame, &overflow_sheets);
+        super::subresource_ingest_helpers::seed_pending_image_urls(frame, &overflow_sheets);
         let no_pending_scripts = frame.pending_script_urls.is_empty();
         let (doc_epoch, frame_url) = (frame.document_epoch, frame.url.clone());
         self.last_active_frame_id = Some(frame_id);
@@ -547,6 +554,16 @@ impl CoreRenderer {
             outbound_cross_process_messages: Vec::new(),
             idb_ops,
         })
+    }
+
+    /// Drop everything that the previous document fetched.
+    fn clear_document_caches(&mut self) {
+        self.subresources.clear();
+        self.image_cache.evict_all();
+        self.image_cache_epoch = self.image_cache_epoch.saturating_add(1);
+        self.image_cache_snapshot = None;
+        Arc::make_mut(&mut self.fetch_cache).clear();
+        self.pending_fetch_meta.clear();
     }
 
     fn navigation_scope(
@@ -590,12 +607,7 @@ impl CoreRenderer {
         })?;
         let html = resolve_navigation_html(url, raw_html)?;
         let html = html.as_ref();
-        self.subresources.clear();
-        self.image_cache.evict_all();
-        self.image_cache_epoch = self.image_cache_epoch.saturating_add(1);
-        self.image_cache_snapshot = None;
-        Arc::make_mut(&mut self.fetch_cache).clear();
-        self.pending_fetch_meta.clear();
+        self.clear_document_caches();
         let limits = self.active_js_limits();
         let max_hints = self.max_subresource_hints();
         let key = (
@@ -621,6 +633,7 @@ impl CoreRenderer {
             session_storage,
             preserved_root_name,
             idb_seed,
+            self.page_size,
         );
         for missing_url in &built.missing_module_urls {
             if manifest.module_urls.len() >= super::bench::MAX_MODULE_GRAPH_SCRIPTS {

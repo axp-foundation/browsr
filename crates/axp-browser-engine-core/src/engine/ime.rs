@@ -7,9 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::dom::{NodeKind, SlabDom};
 
-use super::frame_state::{
-    FetchCacheMap, FrameState, apply_script_to_frame, dispatch_dom_event_to_frame,
-};
+use super::frame_state::{FetchCacheMap, FrameState, apply_script_to_frame};
 
 /// Canonical IME or input trace event recorded during `InputText`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -89,42 +87,6 @@ pub(super) fn try_exec_command_on_selection(
     );
     apply_script_to_frame(frame, &script, fetch_cache, local_storage)
         .is_ok_and(|outcome| outcome.dom_mutated)
-}
-
-/// Dispatch a cancelable `beforeinput` event for `contenteditable`; returns `true` if prevented.
-pub(super) fn dispatch_beforeinput_prevented(
-    frame: &mut FrameState,
-    slot_index: u32,
-    slot_gen: u32,
-    fetch_cache: &Arc<FetchCacheMap>,
-    local_storage: &mut HashMap<String, String>,
-) -> bool {
-    dispatch_dom_event_to_frame(
-        frame,
-        slot_index,
-        slot_gen,
-        "beforeinput",
-        true,
-        true,
-        None,
-        fetch_cache,
-        local_storage,
-    )
-}
-
-/// Record IME trace events and apply text mutation to the active `contenteditable` node
-/// at the current selection caret (falling back to end-of-node).
-pub(super) fn commit_ime_to_contenteditable(
-    frame: &mut FrameState,
-    slot_index: u32,
-    text: &str,
-    fetch_cache: &Arc<FetchCacheMap>,
-    local_storage: &mut HashMap<String, String>,
-) {
-    record_ime_sequence(frame, text);
-    if !try_exec_command_on_selection(frame, "insertText", text, fetch_cache, local_storage) {
-        append_text_to_contenteditable(&mut frame.dom, slot_index, text);
-    }
 }
 
 pub(super) fn append_text_to_contenteditable(dom: &mut SlabDom, slot_index: u32, text: &str) {

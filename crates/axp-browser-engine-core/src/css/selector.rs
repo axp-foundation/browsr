@@ -3,6 +3,7 @@
 use cssparser::{ParseError, Parser, Token};
 
 use super::pseudo_props::PseudoElementKind;
+use super::selector_pseudo::parse_scroll_button_pseudo;
 use super::selectors_ext::{
     NthExpr, ParsedPseudoElem, check_pseudo_class_after_pe, check_pseudo_elem_transition,
     has_non_printable,
@@ -90,6 +91,9 @@ pub(crate) enum PseudoClass {
     Focus,
     Active,
     Checked,
+    Default,
+    InRange,
+    OutOfRange,
     PlaceholderShown,
     /// `:popover-open` — matches an element currently shown as a popover.
     PopoverOpen,
@@ -758,40 +762,6 @@ pub(super) fn is_known_functional_pseudo_class(name: &str) -> bool {
         name,
         "dir" | "state" | "host" | "host-context" | "nth-col" | "nth-last-col" | "heading"
     )
-}
-
-fn parse_scroll_button_pseudo(
-    parser: &mut Parser<'_>,
-    last_pe: &mut Option<ParsedPseudoElem>,
-) -> bool {
-    if !check_pseudo_elem_transition(*last_pe, ParsedPseudoElem::Other) {
-        return false;
-    }
-    let valid = parser
-        .parse_nested_block(|nested| {
-            nested.skip_whitespace();
-            let ok = match nested.next() {
-                Ok(Token::Delim('*')) => true,
-                Ok(Token::Ident(id)) => matches!(
-                    id.to_ascii_lowercase().as_str(),
-                    "up" | "down"
-                        | "left"
-                        | "right"
-                        | "block-start"
-                        | "block-end"
-                        | "inline-start"
-                        | "inline-end"
-                ),
-                _ => false,
-            };
-            nested.skip_whitespace();
-            Ok::<_, ParseError<()>>(ok && nested.is_exhausted())
-        })
-        .unwrap_or(false);
-    if valid {
-        *last_pe = Some(ParsedPseudoElem::Other);
-    }
-    valid
 }
 
 pub(super) use super::selector_pseudo::{

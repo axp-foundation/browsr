@@ -372,7 +372,7 @@ pub(crate) fn is_form_named_element(dom: &SlabDom, slot: u32) -> bool {
             .is_some_and(|t| t.eq_ignore_ascii_case("img"))
 }
 
-fn tree_root_slot(dom: &SlabDom, slot: u32) -> u32 {
+pub(super) fn tree_root_slot(dom: &SlabDom, slot: u32) -> u32 {
     let mut cur = slot;
     for _ in 0..512 {
         let Some(parent) = dom.get(cur).map(|n| n.parent) else {

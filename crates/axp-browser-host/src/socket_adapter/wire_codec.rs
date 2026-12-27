@@ -2,7 +2,7 @@
 
 use axp_browser_ipc::{HostToRenderer, IpcError, RendererToHost, WireIdbOp, WireSubresourceHint};
 
-use crate::adapter::{ActRequest, EngineAdapter, NavigatedState};
+use crate::adapter::{ActRequest, CaptureResult, EngineAdapter, NavigatedState};
 use crate::error::HostError;
 
 pub(super) const MAX_DEVTOOLS_JSON_BYTES: usize = 200 * 1024;
@@ -255,11 +255,22 @@ pub(crate) async fn dispatch_command<A: EngineAdapter>(
             .push_control_generation(control_generation)
             .await
             .map(|control_generation| RendererToHost::ControlGenAck { control_generation }),
+        HostToRenderer::SetViewport { width, height } => adapter
+            .set_page_size(width, height)
+            .await
+            .map(|()| RendererToHost::ControlGenAck {
+                control_generation: 0,
+            }),
         HostToRenderer::Capture {
             frame_id: f,
             max_width: w,
             max_height: h,
-        } => dispatch_capture(adapter, f, w, h).await,
+        } => dispatch_capture(adapter, f, w, h, false).await,
+        HostToRenderer::CaptureRedacted {
+            frame_id: f,
+            max_width: w,
+            max_height: h,
+        } => dispatch_capture(adapter, f, w, h, true).await,
         HostToRenderer::QueryDevTools { frame_id } => {
             dispatch_query_devtools(adapter, frame_id).await
         }
@@ -291,8 +302,7 @@ fn dispatch_bench_or_stream(command: HostToRenderer) -> Result<RendererToHost, H
             mutation_seq: 0,
             next_due_ms: None,
             last_script_error: None,
-            navigate_url: None,
-            navigate_replace: false,
+            navigation: None,
             cancelled_fetch_ids: Vec::new(),
             cookie_writes: Vec::new(),
             child_storage_writes: Vec::new(),
@@ -303,8 +313,7 @@ fn dispatch_bench_or_stream(command: HostToRenderer) -> Result<RendererToHost, H
         HostToRenderer::ClickSelector { .. } => Ok(RendererToHost::ClickSelectorResult {
             clicked: false,
             last_script_error: None,
-            navigate_url: None,
-            navigate_replace: false,
+            navigation: None,
         }),
         HostToRenderer::QuerySelectorText { .. } => Ok(RendererToHost::QuerySelectorTextResult {
             found: false,
@@ -344,8 +353,7 @@ async fn dispatch_input<A: EngineAdapter>(
     adapter.send_input(frame_id, event).await.map(|o| {
         RendererToHost::InputOutcome(axp_browser_ipc::WireInputOutcome {
             applied: o.applied,
-            navigate_url: o.navigate_url,
-            navigate_replace: o.navigate_replace,
+            navigation: o.navigation,
             mutation_seq: o.mutation_seq,
             cursor: o.cursor,
         })
@@ -357,17 +365,22 @@ async fn dispatch_capture<A: EngineAdapter>(
     frame_id: u64,
     max_width: u32,
     max_height: u32,
+    redact: bool,
 ) -> Result<RendererToHost, HostError> {
-    adapter
-        .capture(frame_id, max_width, max_height)
-        .await
-        .map(|frame| RendererToHost::CaptureFrame {
-            width: frame.width,
-            height: frame.height,
-            rgba: frame.rgba,
-            sensitive_rects: frame.sensitive_rects,
-            oopif_rects: Vec::new(),
-        })
+    let frame: CaptureResult = if redact {
+        adapter
+            .capture_redacted(frame_id, max_width, max_height)
+            .await?
+    } else {
+        adapter.capture(frame_id, max_width, max_height).await?
+    };
+    Ok(RendererToHost::CaptureFrame {
+        width: frame.width,
+        height: frame.height,
+        rgba: frame.rgba,
+        sensitive_rects: frame.sensitive_rects,
+        oopif_rects: Vec::new(),
+    })
 }
 
 pub(crate) fn map_ipc(err: IpcError) -> HostError {

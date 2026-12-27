@@ -12,19 +12,25 @@ mod bench_agent_tick;
 mod bench_scripts;
 mod bench_subresources;
 mod bench_subresources_dynamic;
+mod child_frames;
 mod cosmetic;
 mod devtools;
 mod ecmar_runner;
+mod fetch_hints;
 mod find_in_page;
 mod frame_font;
+mod frame_navigation;
 mod frame_state;
 mod frame_state_scripts;
 mod frame_tree;
 mod iframe_ingest;
-mod iframe_input;
+#[cfg(test)]
+mod iframe_input_tests;
 mod iframe_paint;
 mod ime;
 mod input;
+mod input_context;
+mod input_edit;
 mod input_helpers;
 mod ipc_loop;
 mod load_event;
@@ -48,6 +54,9 @@ mod subresource_hints;
 mod subresource_ingest;
 mod subresource_ingest_doc;
 mod subresource_ingest_helpers;
+mod viewport;
+#[cfg(test)]
+mod viewport_tests;
 #[cfg(feature = "site-replay")]
 mod visible_boxes;
 

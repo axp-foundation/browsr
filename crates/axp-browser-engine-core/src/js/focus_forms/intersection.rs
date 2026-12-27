@@ -141,8 +141,13 @@ fn intersection_observer_ctor(
 fn io_observe(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
     let target = require_live_handle(vm, arg(args, 0))?;
     let (w, h) = measure_element_box(vm, &target);
-    let iw = w.min(1280.0);
-    let ih = h.min(720.0);
+    let env = crate::js::dom_extras::media_env_for_doc(vm, target.doc_id);
+    let (vw, vh) = (
+        f64::from(env.viewport_width),
+        f64::from(env.viewport_height),
+    );
+    let iw = w.min(vw);
+    let ih = h.min(vh);
     let ratio = if w > 0.0 && h > 0.0 {
         ((iw * ih) / (w * h)).clamp(0.0, 1.0)
     } else {
@@ -151,7 +156,7 @@ fn io_observe(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValu
     let time = with_bridge(vm, |s| s.elapsed_ms()).unwrap_or(0.0);
     let b_rect = build_dom_rect(vm, 0.0, 0.0, w, h)?;
     let i_rect = build_dom_rect(vm, 0.0, 0.0, iw, ih)?;
-    let r_rect = build_dom_rect(vm, 0.0, 0.0, 1280.0, 720.0)?;
+    let r_rect = build_dom_rect(vm, 0.0, 0.0, vw, vh)?;
     let t_val = JsValue::from_handle(make_element_object(target.clone(), vm)?);
     let entry = alloc_object(vm)?;
     crate::js::idl_core_ctors::set_instance_proto(vm, entry, "IntersectionObserverEntry");

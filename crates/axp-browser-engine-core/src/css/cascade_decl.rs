@@ -108,37 +108,6 @@ pub(super) fn apply_cascaded_declaration_with_origins(
     apply_cascaded_declaration_normalized(style, flags, property, raw_value, normalized_value);
 }
 
-fn masking_initial_value(property: &str) -> Option<&'static str> {
-    match property {
-        "clip" => Some("auto"),
-        "clip-rule" => Some("nonzero"),
-        "mask-clip" => Some("border-box"),
-        "mask-composite" => Some("add"),
-        "mask-mode" => Some("match-source"),
-        "mask-origin" => Some("border-box"),
-        "mask-position" => Some("0% 0%"),
-        "mask-size" => Some("auto"),
-        "mask-type" => Some("luminance"),
-        _ => None,
-    }
-}
-
-fn apply_masking_computed_prop(style: &mut ComputedStyle, property: &str, normalized_value: &str) {
-    let valid = match property {
-        "clip-rule" => matches!(normalized_value, "nonzero" | "evenodd"),
-        "mask-type" => matches!(normalized_value, "luminance" | "alpha"),
-        "mask-clip" | "mask-composite" | "mask-mode" | "mask-origin" | "mask-position"
-        | "mask-size" => super::validate_property_value(property, normalized_value),
-        _ => return,
-    };
-    if valid {
-        style
-            .computed_colors
-            .get_or_insert_with(Box::default)
-            .insert(property.to_owned(), normalized_value.to_owned());
-    }
-}
-
 fn apply_computed_color_wide_keyword(
     style: &mut ComputedStyle,
     origins: &CascadeOrigins<'_>,
@@ -169,24 +138,11 @@ fn apply_computed_color_wide_keyword(
         "transform-box" => Some("view-box"),
         "text-orientation" => Some("mixed"),
         "text-emphasis-color" => Some("currentcolor"),
-        other => masking_initial_value(other),
+        other => super::units_font::wave_computed_initial(other),
     };
-    let is_inherited_extra = text_decor_initial.is_some()
-        && !matches!(
-            property,
-            "clip"
-                | "mask-clip"
-                | "mask-composite"
-                | "mask-mode"
-                | "mask-origin"
-                | "mask-position"
-                | "mask-size"
-                | "mask-type"
-                | "appearance"
-                | "resize"
-                | "user-select"
-                | "transform-box"
-        );
+    let is_inherited_extra = super::units_font::is_wave_computed_inherited(property)
+        || (text_decor_initial.is_some()
+            && !super::units_font::is_wave_computed_non_inherited(property));
     if !is_color4_property(property)
         && text_decor_initial.is_none()
         && !matches!(
@@ -331,7 +287,16 @@ pub(super) fn apply_cascaded_declaration_normalized(
     normalized_value: &str,
 ) {
     record_computed_color(style, flags, property, normalized_value);
-    apply_masking_computed_prop(style, property, normalized_value);
+    if super::units_font::apply_wave_computed_prop(
+        style,
+        flags,
+        property,
+        raw_value,
+        normalized_value,
+    ) {
+        return;
+    }
+    super::units_font::apply_masking_computed_prop(style, property, normalized_value);
     if (matches!(
         property,
         "text-align-last"
@@ -747,6 +712,7 @@ pub(super) fn apply_inherited_fallbacks(
     }
     if !flags.text_indent_set {
         style.text_indent = parent_style.text_indent;
+        super::color_value::copy_computed_color_key(style, Some(parent_style), "text-indent", None);
     }
     if !flags.text_shadows_set {
         style.text_shadows = parent_style.text_shadows.clone();

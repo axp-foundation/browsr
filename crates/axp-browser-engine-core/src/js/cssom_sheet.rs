@@ -18,6 +18,9 @@ use crate::js::ecmar_rt::{
 use crate::js::element::{ElementHandle, require_live_handle};
 use crate::js::iframe::read_doc_id;
 
+use super::cssom_nested_helpers::{
+    RuleCascadeClass, classify_rule_cascade, validate_and_canonicalize_style_rule,
+};
 use super::cssom_owner_sheet::{
     doc_get_stylesheets, el_get_sheet, sheet_get_owner_node, sync_owner_style_element,
 };
@@ -31,6 +34,7 @@ const MAX_ADOPTED_SHEETS: usize = 64;
 pub(super) struct CssStyleSheetData {
     pub(super) rules: Vec<String>,
     pub(super) rule_objects: Vec<Option<Handle>>,
+    pub(super) inserted_nested_decls: HashMap<usize, Vec<String>>,
     disabled: bool,
     pub(super) owner: Option<ElementHandle>,
     css_rules_proxy: Option<Handle>,
@@ -319,6 +323,7 @@ fn sheet_replace_sync(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResul
         };
         data.rules = parsed;
         data.rule_objects.clear();
+        data.inserted_nested_decls.clear();
         let joined = data.owner.is_some().then(|| data.rules.join("\n"));
         (data.owner.clone(), joined)
     };
@@ -331,54 +336,6 @@ fn sheet_replace_sync(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResul
 fn sheet_replace(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
     let _ = sheet_replace_sync(vm, this, args)?;
     make_resolved_promise(vm, this)
-}
-
-fn validate_and_canonicalize_style_rule(rule: &str) -> Result<String, ()> {
-    let Some((sel_raw, rest)) = rule.split_once('{') else {
-        return Ok(rule.to_owned());
-    };
-    let sel = sel_raw.trim();
-    if sel.is_empty() || sel.starts_with('@') {
-        return Ok(rule.to_owned());
-    }
-    crate::css::parse_selector_list_strict(sel)?;
-    let canon = canonicalize_universal_pseudo(sel);
-    if canon == sel {
-        return Ok(rule.to_owned());
-    }
-    Ok(format!("{canon} {{{rest}"))
-}
-
-fn canonicalize_universal_pseudo(sel: &str) -> String {
-    let mut out = String::with_capacity(sel.len());
-    let mut quote: Option<char> = None;
-    let mut escaped = false;
-    let mut prev: Option<char> = None;
-    for (i, ch) in sel.char_indices() {
-        let drop_star = ch == '*'
-            && !escaped
-            && quote.is_none()
-            && sel[i + 1..].starts_with("::")
-            && is_compound_start(prev);
-        if escaped {
-            escaped = false;
-        } else if ch == '\\' {
-            escaped = true;
-        } else if quote == Some(ch) {
-            quote = None;
-        } else if quote.is_none() && matches!(ch, '"' | '\'') {
-            quote = Some(ch);
-        }
-        if !drop_star {
-            out.push(ch);
-        }
-        prev = Some(ch);
-    }
-    out
-}
-
-fn is_compound_start(prev: Option<char>) -> bool {
-    prev.is_none_or(|p| p.is_ascii_whitespace() || matches!(p, ',' | '>' | '+' | '~' | '('))
 }
 
 fn shift_cached_rule_indices(vm: &mut Vm, cached: &[Option<Handle>], delta: isize) {
@@ -397,39 +354,6 @@ fn shift_cached_rule_indices(vm: &mut Vm, cached: &[Option<Handle>], delta: isiz
             };
             d.rule_idx = Some(next);
         }
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum RuleCascadeClass {
-    Charset,
-    LayerStatement,
-    Import,
-    Other,
-}
-
-fn starts_with_at_keyword(rule: &str, kw: &str) -> bool {
-    let Some(rest) = rule.get(..kw.len()) else {
-        return false;
-    };
-    if !rest.eq_ignore_ascii_case(kw) {
-        return false;
-    }
-    rule.as_bytes()
-        .get(kw.len())
-        .is_none_or(|b| b.is_ascii_whitespace() || matches!(b, b';' | b'"' | b'\'' | b'('))
-}
-
-fn classify_rule_cascade(rule: &str) -> RuleCascadeClass {
-    let s = rule.trim();
-    if starts_with_at_keyword(s, "@charset") {
-        RuleCascadeClass::Charset
-    } else if starts_with_at_keyword(s, "@import") {
-        RuleCascadeClass::Import
-    } else if starts_with_at_keyword(s, "@layer") && !s.contains('{') {
-        RuleCascadeClass::LayerStatement
-    } else {
-        RuleCascadeClass::Other
     }
 }
 
@@ -488,6 +412,14 @@ fn sheet_insert_rule(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult
             return Err(range_error("CSSStyleSheet rule limit exceeded"));
         }
         data.rules.insert(idx, rule);
+        if !data.inserted_nested_decls.is_empty() {
+            let shifted = data
+                .inserted_nested_decls
+                .drain()
+                .map(|(k, v)| (if k >= idx { k + 1 } else { k }, v))
+                .collect();
+            data.inserted_nested_decls = shifted;
+        }
         if data.rule_objects.len() < data.rules.len() - 1 {
             data.rule_objects.resize(data.rules.len() - 1, None);
         }
@@ -543,6 +475,18 @@ fn delete_rule_at(vm: &mut Vm, this: JsValue, n: f64) -> EcmaResult<JsValue> {
         };
         let idx = n as usize;
         data.rules.remove(idx);
+        if !data.inserted_nested_decls.is_empty() {
+            let shifted = data
+                .inserted_nested_decls
+                .drain()
+                .filter_map(|(k, v)| match k.cmp(&idx) {
+                    std::cmp::Ordering::Less => Some((k, v)),
+                    std::cmp::Ordering::Equal => None,
+                    std::cmp::Ordering::Greater => Some((k - 1, v)),
+                })
+                .collect();
+            data.inserted_nested_decls = shifted;
+        }
         let to_shift = if idx < data.rule_objects.len() {
             data.rule_objects.remove(idx);
             data.rule_objects[idx..].to_vec()
@@ -776,6 +720,8 @@ pub(super) fn el_get_bcr(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaR
     Ok(JsValue::from_handle(obj))
 }
 
+#[cfg(test)]
+use super::cssom_hit::is_null_offset_parent_element;
 pub(super) use super::cssom_hit::{
     doc_element_from_point, doc_elements_from_point, el_metric, el_offset_parent, opt_handle_to_js,
 };
@@ -1197,5 +1143,39 @@ mod tests {
         );
         assert_eq!(normalize_escaped_eof(r#""foo\"#).as_ref(), r#""foo""#);
         assert_eq!(normalize_escaped_eof(r"foo\\").as_ref(), r"foo\\");
+    }
+
+    #[test]
+    fn offset_parent_is_null_for_root_html_and_all_body_elements() {
+        use crate::dom::NodeKind;
+        let mut dom = SlabDom::new();
+        let el = |d: &mut SlabDom, tag: &str| {
+            d.alloc_slot(
+                NodeKind::Element {
+                    tag: tag.to_owned(),
+                },
+                Vec::new(),
+            )
+        };
+        let doc = dom.document_slot();
+        let root_html = el(&mut dom, "html");
+        dom.append_child(doc, root_html);
+        let body = el(&mut dom, "body");
+        dom.append_child(root_html, body);
+        let other_html = el(&mut dom, "html");
+        let other_body_1 = el(&mut dom, "body");
+        let other_body_2 = el(&mut dom, "body");
+        let other_body_3 = el(&mut dom, "body");
+        dom.append_child(other_body_2, other_body_3);
+        dom.append_child(other_html, other_body_2);
+        dom.append_child(root_html, other_html);
+        dom.append_child(root_html, other_body_1);
+
+        assert!(is_null_offset_parent_element(&dom, root_html));
+        assert!(!is_null_offset_parent_element(&dom, other_html));
+        assert!(is_null_offset_parent_element(&dom, body));
+        assert!(is_null_offset_parent_element(&dom, other_body_1));
+        assert!(is_null_offset_parent_element(&dom, other_body_2));
+        assert!(is_null_offset_parent_element(&dom, other_body_3));
     }
 }

@@ -177,6 +177,7 @@ impl<'a, A: EngineAdapter + 'static> BrowserCommandService<'a, A> {
         self.state.with_ui_state(|ui| {
             ui.set_measured_viewport(width, height, ui.is_attached());
         })?;
+        self.fit_page_area_without_viewer().await?;
         self.state.notify_state_changed(UI_URI, revision);
         self.state
             .notify_state_changed("state://browser/windows", revision);
@@ -248,6 +249,7 @@ impl<'a, A: EngineAdapter + 'static> BrowserCommandService<'a, A> {
         self.state.with_ui_state(|ui| {
             ui.set_measured_viewport(record.width, record.height, ui.is_attached());
         })?;
+        self.fit_page_area_without_viewer().await?;
         self.state.notify_state_changed(UI_URI, revision);
         self.state
             .notify_state_changed("state://browser/windows", revision);
@@ -316,6 +318,7 @@ impl<'a, A: EngineAdapter + 'static> BrowserCommandService<'a, A> {
             self.state.with_ui_state(|ui| {
                 ui.set_measured_viewport(width, height, ui.is_attached());
             })?;
+            self.fit_page_area_without_viewer().await?;
         }
         self.state.notify_state_changed(UI_URI, revision);
         self.state
@@ -400,6 +403,7 @@ impl<'a, A: EngineAdapter + 'static> BrowserCommandService<'a, A> {
             self.state.with_ui_state(|ui| {
                 ui.set_measured_viewport(w, h, ui.is_attached());
             })?;
+            self.fit_page_area_without_viewer().await?;
         }
         let revision = self.state.next_rev();
         self.state.notify_state_changed(UI_URI, revision);

@@ -10,11 +10,10 @@ use crate::css::{parse_selector_list_strict, selector_list_matches};
 use crate::dom::SlabDom;
 use crate::dom_readiness::DocumentReadiness;
 use crate::error::CoreEngineError;
+use crate::js::activation::UserEvent;
 use crate::js::backend::{JsLimits, JsRunOutcome, StoragePair, WatchdogTimer};
 use crate::js::dom_bridge::{DomBridgeState, FetchCacheMap, with_bridge};
 use crate::js::dom_constructors::{advance_readiness, begin_document_load, fire_pending_lifecycle};
-use crate::js::ecmar_rt::rejected_promise_reason;
-use crate::js::events::dispatch_event_with_key;
 use crate::js::iframe::{dispatch_iframe_lifecycle_and_load, eval_child_script_in_context};
 use crate::js::iframe_lifecycle::eval_child_module_in_context;
 use crate::js::modules::evaluate_module_source_with_loader;
@@ -153,6 +152,9 @@ impl FrameJsRealm {
                         .map_err(|e| CoreEngineError::Script(e.to_string()))?;
                     drain_all_microtasks_watched(shared, vm, Some(&watchdog))?;
                     drain_mutation_observers(vm, Some(&watchdog))?;
+                    crate::js::viewport_events::run_resize_steps(vm)
+                        .map_err(|e| CoreEngineError::Script(e.to_string()))?;
+                    drain_all_microtasks_watched(shared, vm, Some(&watchdog))?;
                     if run_raf {
                         let ts_ms = with_bridge(vm, |state| state.elapsed_ms()).unwrap_or(0.0);
                         drain_one_raf_wave(vm, ts_ms, Some(&watchdog))?;
@@ -223,18 +225,9 @@ impl FrameJsRealm {
             return (JsRunOutcome::default(), false, None);
         };
         let has_onclick = crate::js::has_inline_handler(dom, handle.slot, "click");
-        let js_href_src = dom
-            .get_checked(handle.slot, handle.generation)
-            .and_then(|node| {
-                let tag = node.tag()?;
-                if !tag.eq_ignore_ascii_case("a") {
-                    return None;
-                }
-                extract_javascript_href(node.attr("href")?)
-            });
-
         if self.realm.is_none() {
-            if !has_onclick && js_href_src.is_none() {
+            if !has_onclick && !(UserEvent::Click { x: 0.0, y: 0.0 }).needs_realm(dom, handle.slot)
+            {
                 return (JsRunOutcome::default(), true, None);
             }
             if let Err(err) = self.init_context(dom, limits, base_url, &mut storage, fetch_cache) {
@@ -257,7 +250,7 @@ impl FrameJsRealm {
             );
         };
         let (prevented, error) = with_turn_stop(realm.vm_mut(), limits, |vm| {
-            run_click_turn(handle, js_href_src.as_deref(), shared, vm, &watchdog)
+            run_click_turn(handle, shared, vm, &watchdog)
         });
         let outcome = match self.take_turn_outcome(dom, &mut storage, 0, prevented) {
             Ok(o) => o,
@@ -623,7 +616,7 @@ impl FrameJsRealm {
     }
 }
 
-fn extract_javascript_href(href: &str) -> Option<String> {
+pub(crate) fn extract_javascript_href(href: &str) -> Option<String> {
     let trimmed = href.trim_start();
     if !trimmed
         .get(..11)
@@ -643,7 +636,7 @@ fn extract_javascript_href(href: &str) -> Option<String> {
     Some(decoded)
 }
 
-fn percent_decode_utf8(input: &str) -> String {
+pub(crate) fn percent_decode_utf8(input: &str) -> String {
     let bytes = input.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut idx = 0usize;
@@ -675,28 +668,21 @@ fn record_turn_error(slot: &mut Option<CoreEngineError>, err: CoreEngineError) -
 
 fn run_click_turn(
     handle: crate::js::element::ElementHandle,
-    js_href_src: Option<&str>,
     shared: &Rc<RefCell<DomBridgeState>>,
     vm: &mut Vm,
     watchdog: &WatchdogTimer,
 ) -> (bool, Option<CoreEngineError>) {
     let mut error = None;
-    let prevented = match dispatch_event_with_key(handle, "click", true, true, None, vm) {
-        Ok(p) => p,
-        Err(err) => {
-            if record_turn_error(&mut error, CoreEngineError::Script(err.to_string())) {
-                return (false, error);
+    let prevented =
+        match crate::js::activation::deliver(vm, handle, &UserEvent::Click { x: 0.0, y: 0.0 }) {
+            Ok(p) => p,
+            Err(err) => {
+                if record_turn_error(&mut error, CoreEngineError::Script(err.to_string())) {
+                    return (false, error);
+                }
+                false
             }
-            false
-        }
-    };
-    if !prevented
-        && let Some(href_src) = js_href_src
-        && let Some(href_err) = run_javascript_url(href_src, shared, vm, watchdog)
-        && record_turn_error(&mut error, href_err)
-    {
-        return (prevented, error);
-    }
+        };
     if let Err(err) = drain_all_microtasks_watched(shared, vm, Some(watchdog))
         && record_turn_error(&mut error, err)
     {
@@ -706,38 +692,4 @@ fn run_click_turn(
         let _ = record_turn_error(&mut error, err);
     }
     (prevented, error)
-}
-
-fn run_javascript_url(
-    src: &str,
-    shared: &Rc<RefCell<DomBridgeState>>,
-    vm: &mut Vm,
-    watchdog: &WatchdogTimer,
-) -> Option<CoreEngineError> {
-    let mut error = None;
-    let returned_val = match vm
-        .eval_source(src)
-        .map_err(|e| CoreEngineError::Script(e.to_string()))
-    {
-        Ok(val) => Some(val),
-        Err(err) => {
-            if is_timeout_error(&err) {
-                return Some(err);
-            }
-            error = Some(err);
-            None
-        }
-    };
-    if let Err(err) = drain_all_microtasks_watched(shared, vm, Some(watchdog))
-        && error.is_none()
-    {
-        error = Some(err);
-    }
-    if error.is_none()
-        && let Some(val) = returned_val
-        && let Some(reason) = rejected_promise_reason(vm, val)
-    {
-        error = Some(CoreEngineError::Script(reason));
-    }
-    error
 }

@@ -34,9 +34,25 @@ pub(super) fn opt_handle_to_js(vm: &mut Vm, hit: Option<ElementHandle>) -> EcmaR
     }
 }
 
+pub(super) fn is_null_offset_parent_element(dom: &crate::dom::SlabDom, slot: u32) -> bool {
+    let Some(node) = dom.get(slot) else {
+        return true;
+    };
+    let Some(tag) = node.element_tag() else {
+        return true;
+    };
+    if tag.eq_ignore_ascii_case("body") {
+        return true;
+    }
+    tag.eq_ignore_ascii_case("html") && dom.get(node.parent).is_none_or(|p| !p.is_real_element())
+}
+
 pub(super) fn el_offset_parent(vm: &mut Vm, this: JsValue, _a: &[JsValue]) -> EcmaResult<JsValue> {
     let handle = require_live_handle(vm, this)?;
     let parent = compute_doc_layout(vm, handle.doc_id, |dom, tree| {
+        if is_null_offset_parent_element(dom, handle.slot) {
+            return None;
+        }
         let pslot = tree.offset_metrics(handle.slot)?.offset_parent_slot?;
         super::cssom_sheet::slot_to_el_handle(dom, pslot, handle.doc_id)
     })?;

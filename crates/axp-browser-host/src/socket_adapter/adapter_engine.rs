@@ -14,7 +14,7 @@ use crate::error::HostError;
 impl EngineAdapter for SocketPairAdapter {
     async fn open_url(&self, tab_id: u64, url: &str) -> Result<NavigatedState, HostError> {
         let doc = self
-            .fetch_document(url, None)
+            .fetch_document(&axp_browser_ipc::WireNavigation::get(url), None)
             .await?
             .ok_or_else(|| cancelled_fetch(url))?;
         self.commit_document(tab_id, None, doc).await
@@ -27,7 +27,7 @@ impl EngineAdapter for SocketPairAdapter {
         url: &str,
     ) -> Result<NavigatedState, HostError> {
         let doc = self
-            .fetch_document(url, None)
+            .fetch_document(&axp_browser_ipc::WireNavigation::get(url), None)
             .await?
             .ok_or_else(|| cancelled_fetch(url))?;
         self.commit_document(tab_id, Some(frame_id), doc).await
@@ -41,7 +41,20 @@ impl EngineAdapter for SocketPairAdapter {
         url: &str,
         cancel: tokio::sync::watch::Receiver<bool>,
     ) -> Result<Option<NavigatedState>, HostError> {
-        let Some(doc) = self.fetch_document(url, Some(cancel)).await? else {
+        let request = axp_browser_ipc::WireNavigation::get(url);
+        self.navigate_page_request(tab_id, frame_id, "", &request, Some(cancel))
+            .await
+    }
+
+    async fn navigate_page_request(
+        &self,
+        tab_id: u64,
+        frame_id: u64,
+        _profile_id: &str,
+        request: &axp_browser_ipc::WireNavigation,
+        cancel: Option<tokio::sync::watch::Receiver<bool>>,
+    ) -> Result<Option<NavigatedState>, HostError> {
+        let Some(doc) = self.fetch_document(request, cancel).await? else {
             return Ok(None);
         };
         self.commit_document(tab_id, Some(frame_id), doc)
@@ -172,57 +185,37 @@ impl EngineAdapter for SocketPairAdapter {
         }
     }
 
+    async fn set_page_size(&self, width: u32, height: u32) -> Result<(), HostError> {
+        match self
+            .call(HostToRenderer::SetViewport { width, height })
+            .await?
+        {
+            RendererToHost::ControlGenAck { .. } => Ok(()),
+            other => Err(unexpected_or_error(other, "ControlGenAck")),
+        }
+    }
+
     async fn capture(
         &self,
         frame_id: u64,
         max_width: u32,
         max_height: u32,
     ) -> Result<CaptureResult, HostError> {
-        let reply = self
-            .call(HostToRenderer::Capture {
-                frame_id,
-                max_width,
-                max_height,
-            })
+        self.capture_page(frame_id, max_width, max_height, false)
+            .await
+    }
+
+    async fn capture_redacted(
+        &self,
+        frame_id: u64,
+        max_width: u32,
+        max_height: u32,
+    ) -> Result<CaptureResult, HostError> {
+        let mut capture = self
+            .capture_page(frame_id, max_width, max_height, true)
             .await?;
-        match reply {
-            RendererToHost::CaptureFrame {
-                width,
-                height,
-                mut rgba,
-                sensitive_rects,
-                oopif_rects,
-            } => {
-                if !oopif_rects.is_empty()
-                    && let Some(bridge) = self.oopif_bridge.as_ref()
-                {
-                    for rect in oopif_rects {
-                        if let Ok(Some(child)) = bridge
-                            .capture_child(rect.child_frame_id, rect.width, rect.height)
-                            .await
-                        {
-                            super::oopif::blit_rgba_rect(
-                                &mut rgba,
-                                width,
-                                height,
-                                rect.x,
-                                rect.y,
-                                &child.rgba,
-                                child.width,
-                                child.height,
-                            );
-                        }
-                    }
-                }
-                Ok(CaptureResult {
-                    width,
-                    height,
-                    rgba,
-                    sensitive_rects,
-                })
-            }
-            other => Err(unexpected_or_error(other, "CaptureFrame")),
-        }
+        capture.mask_sensitive()?;
+        Ok(capture)
     }
 
     async fn send_input(
@@ -276,7 +269,7 @@ impl EngineAdapter for SocketPairAdapter {
         &self,
         frame_id: u64,
         initial_hints: Vec<axp_browser_ipc::WireSubresourceHint>,
-    ) -> Result<(u64, Option<(String, bool)>), HostError> {
+    ) -> Result<(u64, Option<axp_browser_ipc::WireNavigation>), HostError> {
         self.drain_subresources_or_nav(frame_id, initial_hints)
             .await
     }

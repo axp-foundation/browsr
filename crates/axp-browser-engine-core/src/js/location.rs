@@ -1,5 +1,6 @@
 //! Full `window.location` object backed by `url::Url` parsing over frame URL state.
 
+use axp_browser_ipc::WireNavigation;
 use ecmar::{EcmaResult, Handle, JsValue, Vm};
 use url::Url;
 
@@ -130,18 +131,26 @@ fn window_set_location(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResu
 }
 
 #[derive(Default)]
-struct PendingNavigationUrl(Option<(String, bool)>);
+struct PendingNavigation(Option<WireNavigation>);
 
-/// Drain any script-requested navigation `(url, replace)` recorded in `vm` during the current turn.
-pub(crate) fn take_pending_navigation(vm: &mut Vm) -> Option<(String, bool)> {
-    get_vm_data_mut::<PendingNavigationUrl>(vm).and_then(|p| p.0.take())
+/// Take the page load that the current turn asked for.
+pub(crate) fn take_pending_navigation(vm: &mut Vm) -> Option<WireNavigation> {
+    get_vm_data_mut::<PendingNavigation>(vm).and_then(|p| p.0.take())
 }
 
 pub(crate) fn record_pending_navigation(vm: &mut Vm, url: String, replace: bool) {
-    if let Some(slot) = get_vm_data_mut::<PendingNavigationUrl>(vm) {
-        slot.0 = Some((url, replace));
+    let source_origin =
+        crate::js::realm_document::with_caller_bridge(vm, |st| st.active_document_origin())
+            .unwrap_or_else(|_| "null".to_owned());
+    record_navigation(vm, WireNavigation::from_script(url, replace, source_origin));
+}
+
+/// Ask for a page load. The last request of a turn wins.
+pub(crate) fn record_navigation(vm: &mut Vm, navigation: WireNavigation) {
+    if let Some(slot) = get_vm_data_mut::<PendingNavigation>(vm) {
+        slot.0 = Some(navigation);
     } else {
-        set_vm_data(vm, PendingNavigationUrl(Some((url, replace))));
+        set_vm_data(vm, PendingNavigation(Some(navigation)));
     }
 }
 
@@ -295,8 +304,8 @@ pub(crate) fn compute_next_hash(current: &str, raw: &str) -> String {
 fn apply_location_navigation(vm: &mut Vm, raw: String, replace: bool) -> EcmaResult<JsValue> {
     let current = current_url_string(vm)?;
     let next = compute_next_href(&current, raw.clone());
-    if is_hash_only_change(&current, &next) {
-        let _ = update_document_url(vm, next)?;
+    if next.contains('#') && is_hash_only_change(&current, &next) {
+        navigate_to_fragment(vm, next)?;
     } else if let Some(valid) = validate_script_navigation_url(&current, &raw) {
         record_pending_navigation(vm, valid, replace);
     }
@@ -387,15 +396,60 @@ fn location_set_hash(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResul
     let raw = arg_str(vm, args, 0);
     let current = current_url_string(vm)?;
     let next = compute_next_hash(&current, &raw);
-    if update_document_url(vm, next.clone())? {
-        dispatch_hashchange(
-            vm,
-            crate::js::iframe_lifecycle::active_doc_id(vm),
-            &current,
-            &next,
-        );
+    if next != current {
+        navigate_to_fragment(vm, next)?;
     }
     Ok(js_undef())
+}
+
+/// Move the running document to `next`, which differs from its URL only in the fragment.
+///
+/// Scroll to the fragment and fire `hashchange`.
+pub(crate) fn navigate_to_fragment(vm: &mut Vm, next: String) -> EcmaResult<()> {
+    let current = current_url_string(vm)?;
+    if !update_document_url(vm, next.clone())? {
+        return Ok(());
+    }
+    let doc_id = crate::js::iframe_lifecycle::active_doc_id(vm);
+    scroll_to_fragment(vm, doc_id, &next)?;
+    dispatch_hashchange(vm, doc_id, &current, &next);
+    Ok(())
+}
+
+fn scroll_to_fragment(vm: &mut Vm, doc_id: Option<u32>, url: &str) -> EcmaResult<()> {
+    let Some((_, fragment)) = url.split_once('#') else {
+        return Ok(());
+    };
+    let decoded = crate::js::realm_ops::percent_decode_utf8(fragment);
+    let found = with_bridge(vm, |state| {
+        state
+            .dom
+            .iter_slots()
+            .find(|n| {
+                let id = n.attr("id");
+                !fragment.is_empty()
+                    && (id == Some(fragment)
+                        || id == Some(decoded.as_str())
+                        || (n.tag() == Some("a") && n.attr("name") == Some(decoded.as_str())))
+            })
+            .map(|n| crate::js::element::ElementHandle {
+                slot: n.slot_index,
+                generation: n.generation,
+                doc_id,
+            })
+    })?;
+    if let Some(handle) = found {
+        let element = crate::js::element::make_element_object(handle, vm)?;
+        let element = JsValue::from_handle(element);
+        let scroll = vm.get_property(element, "scrollIntoView")?;
+        vm.call_value(scroll, element, &[])?;
+    } else if (fragment.is_empty() || decoded.eq_ignore_ascii_case("top"))
+        && let Some(scroll) = vm.get_global("scrollTo")
+    {
+        let zero = crate::js::ecmar_rt::js_num(0.0);
+        vm.call_value(scroll, js_undef(), &[zero, zero])?;
+    }
+    Ok(())
 }
 
 /// Property getter for `document.URL`, `document.documentURI`, and `document.baseURI`.
@@ -701,9 +755,9 @@ mod tests {
                 "{label} must not update document last_url"
             );
             assert_eq!(
-                outcome.pending_navigation_url.as_deref(),
+                outcome.pending_navigation.as_ref().map(|n| n.url.as_str()),
                 Some(expected_nav),
-                "{label} must record pending_navigation_url"
+                "{label} must record a pending navigation"
             );
             let (tick_outcome, err) =
                 realm.tick_frame(&mut dom, 20, JsLimits::default(), base, None, &cache);
@@ -741,7 +795,7 @@ mod tests {
             outcome.last_url.as_deref(),
             Some("https://site-a.example/page#sec1")
         );
-        assert_eq!(outcome.pending_navigation_url, None);
+        assert_eq!(outcome.pending_navigation, None);
         let outcome2 = realm
             .eval_script(
                 &mut dom,
@@ -790,8 +844,13 @@ mod tests {
                 &cache,
             )
             .expect("eval disallowed schemes");
-        assert_eq!(outcome.pending_navigation_url, None);
-        assert!(!outcome.pending_navigation_replace);
+        assert_eq!(outcome.pending_navigation, None);
+        assert!(
+            !outcome
+                .pending_navigation
+                .as_ref()
+                .is_some_and(|n| n.replace)
+        );
 
         let outcome2 = realm
             .eval_script(
@@ -808,10 +867,10 @@ mod tests {
             )
             .expect("eval multiple requests");
         assert_eq!(
-            outcome2.pending_navigation_url.as_deref(),
+            outcome2.pending_navigation.as_ref().map(|n| n.url.as_str()),
             Some("https://site-a.example/final?ok=1")
         );
-        assert!(outcome2.pending_navigation_replace);
+        assert!(outcome2.pending_navigation.is_some_and(|n| n.replace));
     }
 
     #[test]
@@ -836,8 +895,14 @@ mod tests {
                     &cache,
                 )
                 .expect("eval reload");
-            assert_eq!(outcome.pending_navigation_url.as_deref(), expected);
-            assert_eq!(outcome.pending_navigation_replace, expected.is_some());
+            assert_eq!(
+                outcome.pending_navigation.as_ref().map(|n| n.url.as_str()),
+                expected
+            );
+            assert_eq!(
+                outcome.pending_navigation.is_some_and(|n| n.replace),
+                expected.is_some()
+            );
         }
     }
 
@@ -864,10 +929,15 @@ mod tests {
             )
             .expect("eval window/document.location assignment");
         assert_eq!(
-            outcome.pending_navigation_url.as_deref(),
+            outcome.pending_navigation.as_ref().map(|n| n.url.as_str()),
             Some("https://site-a.example/from-doc")
         );
-        assert!(!outcome.pending_navigation_replace);
+        assert!(
+            !outcome
+                .pending_navigation
+                .as_ref()
+                .is_some_and(|n| n.replace)
+        );
         let out_slot = dom
             .iter_slots()
             .find(|s| s.attr("id") == Some("out"))
@@ -940,7 +1010,7 @@ mod tests {
             )
             .expect("eval iframe location navigation");
         // Parent must NOT navigate.
-        assert_eq!(outcome.pending_navigation_url, None);
+        assert_eq!(outcome.pending_navigation, None);
         let f_slot = dom
             .iter_slots()
             .find(|s| s.attr("id") == Some("f"))

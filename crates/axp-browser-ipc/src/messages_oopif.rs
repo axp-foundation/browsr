@@ -1,6 +1,8 @@
 //! Out-of-process iframe (OOPIF) wire message types shared between
 //! `axp-browser-host` and sandboxed renderers.
 
+use crate::navigation_wire::WireNavigation;
+
 /// Cross-process message routed by `axp-browser-host` between parent and child
 /// site renderer processes.
 // SAFETY: `rkyv` derives emit internal unsafe code for archived byte layout;
@@ -42,10 +44,8 @@ pub enum WireCrossProcessMessage {
     Navigate {
         /// Destination frame identifier.
         target_frame_id: u64,
-        /// Target URL string.
-        url: String,
-        /// `true` when initiated by `location.replace(...)`.
-        replace: bool,
+        /// Requested document.
+        navigation: WireNavigation,
         /// Originating frame identifier.
         source_frame_id: u64,
     },
@@ -99,10 +99,10 @@ pub enum WireCrossProcessMessage {
 pub struct WireOopifRect {
     /// Host-assigned OOPIF child frame identifier.
     pub child_frame_id: u64,
-    /// Left pixel coordinate relative to the parent frame viewport.
-    pub x: u32,
-    /// Top pixel coordinate relative to the parent frame viewport.
-    pub y: u32,
+    /// Left pixel coordinate relative to the parent frame viewport. Negative when scrolled out.
+    pub x: i32,
+    /// Top pixel coordinate relative to the parent frame viewport. Negative when scrolled out.
+    pub y: i32,
     /// Content-box width in pixels.
     pub width: u32,
     /// Content-box height in pixels.

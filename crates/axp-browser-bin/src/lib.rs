@@ -19,6 +19,8 @@ mod desktop_frame;
 #[cfg(feature = "desktop")]
 mod desktop_handoff;
 #[cfg(feature = "desktop")]
+mod desktop_page_area;
+#[cfg(feature = "desktop")]
 mod desktop_permissions;
 #[cfg(feature = "desktop")]
 mod desktop_session;

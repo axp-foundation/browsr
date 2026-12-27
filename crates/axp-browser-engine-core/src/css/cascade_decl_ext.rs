@@ -74,6 +74,7 @@ pub(super) fn inherit_text_decor_props(
         "caret-shape",
         "text-orientation",
         "line-break",
+        "color-interpolation-filters",
     ] {
         let child_has = style
             .computed_colors

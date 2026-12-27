@@ -8,6 +8,7 @@ use crate::codec::{
 use crate::error::IpcError;
 use crate::input_wire::WireInputOutcome;
 use crate::messages_oopif::{WireCrossProcessMessage, WireOopifRect};
+use crate::navigation_wire::WireNavigation;
 
 /// Single semantic node entry transported inside a `WireProjectionPatch`.
 // SAFETY: `rkyv` derives emit internal unsafe code for archived byte layout;
@@ -347,10 +348,8 @@ pub enum RendererToHost {
         next_due_ms: Option<u64>,
         /// Most recent JavaScript error recorded on the frame, if any.
         last_script_error: Option<String>,
-        /// Optional script-initiated navigation URL (`http`/`https`) requested during this or an earlier turn.
-        navigate_url: Option<String>,
-        /// `true` when the script navigation came from `location.replace(...)`.
-        navigate_replace: bool,
+        /// Navigation (`http`/`https`) that the page requested during this or an earlier turn.
+        navigation: Option<WireNavigation>,
         /// Unique request IDs of in-flight fetches or XHRs aborted during this tick.
         cancelled_fetch_ids: Vec<u64>,
         /// Pending `document.cookie` writes `(document_url, raw_assignment)` recorded during this tick.
@@ -370,10 +369,8 @@ pub enum RendererToHost {
         clicked: bool,
         /// Most recent JavaScript error recorded on the frame, if any.
         last_script_error: Option<String>,
-        /// Optional script-initiated navigation URL (`http`/`https`) requested by the click handler.
-        navigate_url: Option<String>,
-        /// `true` when the script navigation came from `location.replace(...)`.
-        navigate_replace: bool,
+        /// Navigation (`http`/`https`) that the click caused.
+        navigation: Option<WireNavigation>,
     },
     /// Result of `QuerySelectorText`.
     QuerySelectorTextResult {

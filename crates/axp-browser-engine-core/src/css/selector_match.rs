@@ -454,6 +454,9 @@ fn simple_pseudo_matches(
         PseudoClass::Focus => state.focused_slot == Some(slot.slot_index),
         PseudoClass::Active => is_same_or_ancestor(dom, state.active_slot, slot.slot_index),
         PseudoClass::Checked => is_checked_element(slot),
+        PseudoClass::Default => super::selectors_validity::is_default(slot),
+        PseudoClass::InRange => super::selectors_validity::is_in_range(dom, slot),
+        PseudoClass::OutOfRange => super::selectors_validity::is_out_of_range(dom, slot),
         PseudoClass::PlaceholderShown => super::selector::is_placeholder_shown(dom, slot),
         PseudoClass::PopoverOpen => slot.popover_open,
         PseudoClass::Link => is_link_element(slot),
@@ -530,10 +533,7 @@ pub(super) fn is_checked_element(slot: &NodeSlot) -> bool {
         let is_checkable = slot
             .attr("type")
             .is_some_and(|t| t.eq_ignore_ascii_case("checkbox") || t.eq_ignore_ascii_case("radio"));
-        return is_checkable
-            && slot
-                .dirty_checked
-                .unwrap_or_else(|| slot.attr("checked").is_some());
+        return is_checkable && slot.dirty_checked.unwrap_or_else(|| slot.is_checked());
     }
     if tag.eq_ignore_ascii_case("option") {
         return slot

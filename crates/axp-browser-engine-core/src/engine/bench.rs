@@ -15,7 +15,7 @@ use crate::js::{
     JsLimits, JsRealmActor, parse_dynamic_module_imports, parse_static_module_imports,
 };
 
-use super::bench_agent_tick::{finish_turn_outcome, run_top_agent_tick, take_pending_nav};
+use super::bench_agent_tick::{finish_turn_outcome, run_top_agent_tick};
 use super::bench_scripts::{
     run_ordered_script_phases, run_unblocked_classic_entries, take_unblocked_classic_entries,
 };
@@ -155,7 +155,7 @@ impl CoreRenderer {
             mut pending_timers,
             mut pending_raf,
             mut next_due_ms,
-            pending_fetches,
+            mut pending_fetches,
             settled_fetch_ids,
             missing_modules,
             mut outbound_agent_messages,
@@ -167,6 +167,8 @@ impl CoreRenderer {
             &self.fetch_cache,
             &mut self.local_storage_by_origin,
         );
+        outbound_agent_messages.splice(..0, std::mem::take(&mut frame.queued_agent_messages));
+        pending_fetches.splice(..0, std::mem::take(&mut frame.queued_fetches));
 
         if !outbound_agent_messages.is_empty() {
             super::agent_routing::drain_agent_messages(
@@ -219,6 +221,9 @@ impl CoreRenderer {
         let _ = self.drain_ready_dynamic_scripts(frame_id, limits);
         self.expire_stale_font_waits(frame_id);
         let _ = self.try_fire_load_event(frame_id);
+        if self.refresh_iframe_sizes(frame_id) {
+            next_due_ms = Some(0);
+        }
         self.build_tick_frame_result(
             frame_id,
             max_hints,
@@ -232,14 +237,19 @@ impl CoreRenderer {
 
     fn expire_stale_font_waits(&mut self, frame_id: u64) {
         let expire_fonts = self.frames.get_mut(&frame_id).is_some_and(|frame| {
-            if frame.pending_font_urls.is_empty() && frame.pending_stylesheet_urls.is_empty() {
+            if frame.pending_font_urls.is_empty()
+                && frame.pending_stylesheet_urls.is_empty()
+                && frame.pending_image_urls.is_empty()
+            {
                 frame.font_wait_ticks = 0;
                 return false;
             }
             let has_queued = frame.pending_tick_subresources.iter().any(|h| {
                 matches!(
                     h.kind,
-                    WireSubresourceKind::Font | WireSubresourceKind::Stylesheet
+                    WireSubresourceKind::Font
+                        | WireSubresourceKind::Stylesheet
+                        | WireSubresourceKind::Image
                 )
             });
             if has_queued {
@@ -250,6 +260,7 @@ impl CoreRenderer {
             if frame.font_wait_ticks >= 2 {
                 frame.pending_font_urls.clear();
                 frame.pending_stylesheet_urls.clear();
+                frame.pending_image_urls.clear();
                 frame.font_wait_ticks = 0;
                 return true;
             }
@@ -284,7 +295,7 @@ impl CoreRenderer {
         } else {
             next_due_ms
         };
-        let (navigate_url, navigate_replace) = take_pending_nav(frame, true);
+        let navigation = frame.pending_navigation.take();
         let cancelled_fetch_ids = std::mem::take(&mut frame.pending_cancelled_fetch_ids);
         let cookie_writes = std::mem::take(&mut frame.pending_cookie_writes);
         let mut child_storage_writes = std::mem::take(&mut frame.pending_child_storage_writes);
@@ -317,8 +328,7 @@ impl CoreRenderer {
             mutation_seq,
             next_due_ms,
             last_script_error,
-            navigate_url,
-            navigate_replace,
+            navigation,
             cancelled_fetch_ids,
             cookie_writes,
             child_storage_writes,
@@ -390,12 +400,11 @@ impl CoreRenderer {
         }
         finish_turn_outcome(frame, &outcome, max_hints);
         discover_dynamic_dom_subresources(frame, max_hints);
-        let (navigate_url, navigate_replace) = take_pending_nav(frame, true);
+        let navigation = frame.pending_navigation.take();
         Ok(RendererToHost::ClickSelectorResult {
             clicked,
             last_script_error: frame.last_script_error.clone(),
-            navigate_url,
-            navigate_replace,
+            navigation,
         })
     }
 

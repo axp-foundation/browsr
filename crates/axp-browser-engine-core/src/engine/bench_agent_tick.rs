@@ -20,15 +20,6 @@ pub(super) type TopAgentTickResult = (
     Vec<super::agent_pool::CrossAgentMessage>,
 );
 
-pub(super) fn take_pending_nav(frame: &mut FrameState, consume: bool) -> (Option<String>, bool) {
-    let nav = if consume {
-        frame.pending_navigation.take()
-    } else {
-        frame.pending_navigation.clone()
-    };
-    nav.map_or((None, false), |(u, r)| (Some(u), r))
-}
-
 pub(super) fn run_top_agent_tick(
     frame: &mut FrameState,
     advance_ms: u64,
@@ -89,5 +80,8 @@ pub(super) fn finish_turn_outcome(
     max_hints: usize,
 ) {
     apply_turn_side_effects(frame, outcome);
+    frame
+        .queued_agent_messages
+        .extend(outcome.outbound_agent_messages.iter().cloned());
     record_turn_subresource_hints(frame, outcome, max_hints);
 }

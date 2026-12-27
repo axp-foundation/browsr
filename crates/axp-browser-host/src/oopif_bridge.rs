@@ -195,6 +195,7 @@ pub(super) struct BridgeState {
     pub(super) child_navigations: Vec<ChildNavigation>,
     /// Mutation sequence of each child frame at its last tick.
     pub(super) child_mutation_seqs: HashMap<u64, u64>,
+    pub(super) iframe_sizes: super::oopif_bridge_resize::IframeSizes,
     /// Set by [`OopifProcessPoolBridge::terminate_all`]. Work that still runs then adds nothing.
     terminated: bool,
     next_child_frame_id: u64,
@@ -240,6 +241,7 @@ impl BridgeState {
             process_queued_counts: HashMap::new(),
             child_navigations: Vec::new(),
             child_mutation_seqs: HashMap::new(),
+            iframe_sizes: Default::default(),
             next_child_frame_id: FIRST_OOPIF_FRAME_ID,
             next_synthetic_pid: 50_000,
         }
@@ -730,6 +732,7 @@ impl OopifProcessPoolBridge {
             state.slot_origins.clear();
             state.bindings.clear();
             state.child_mutation_seqs.clear();
+            state.iframe_sizes.clear();
             state.parent_slot_to_child.clear();
             state.parent_slots.clear();
             state.parent_adapters.clear();

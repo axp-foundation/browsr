@@ -610,6 +610,28 @@ pub(super) fn seed_pending_stylesheet_urls(
     }
 }
 
+/// Record resolved URLs of pending `<img>` and CSS image hints on `frame`.
+pub(super) fn seed_pending_image_urls(
+    frame: &mut FrameState,
+    hints: &[axp_browser_ipc::WireSubresourceHint],
+) {
+    for hint in hints {
+        if hint.kind != axp_browser_ipc::WireSubresourceKind::Image {
+            continue;
+        }
+        let raw = hint.raw_url.trim();
+        if raw.is_empty()
+            || raw
+                .get(..5)
+                .is_some_and(|p| p.eq_ignore_ascii_case("data:"))
+        {
+            continue;
+        }
+        let resolved = resolve_url_against_base(&frame.url, raw);
+        frame.pending_image_urls.insert(resolved);
+    }
+}
+
 /// Insert an external stylesheet `<style>` element immediately after the last matching
 /// `<link rel="stylesheet" href="...">` element so cascade order matches DOM document order.
 pub(super) fn insert_external_stylesheet_in_order(
@@ -727,57 +749,6 @@ pub(super) fn ingest_stylesheet_into_child_frames(
     matched
 }
 
-/// Store an ingested stylesheet (inline `<link>` vs `@import`-only) on `frame.dom`
-/// and queue any nested `@import` stylesheet URLs within depth and cycle limits.
-pub(super) fn ingest_stylesheet_body_and_imports(
-    frame: &mut FrameState,
-    raw_url: Option<&str>,
-    stylesheet_base_url: &str,
-    effective_css: &str,
-    max_hints: usize,
-) {
-    let is_pending_import = frame
-        .dom
-        .css_imports
-        .as_deref()
-        .is_some_and(|s| s.is_pending_import(stylesheet_base_url));
-    let matches_link =
-        raw_url.is_some_and(|raw| has_matching_stylesheet_link(&frame.dom, &frame.url, raw));
-    let parent_depth = frame
-        .dom
-        .css_imports
-        .as_deref()
-        .and_then(|s| s.import_depth(stylesheet_base_url))
-        .unwrap_or(0);
-
-    if is_pending_import && !matches_link {
-        crate::css::insert_imported_stylesheet(
-            &mut frame.dom,
-            stylesheet_base_url.to_owned(),
-            effective_css.to_owned(),
-        );
-    } else {
-        let style_slot =
-            insert_external_stylesheet_in_order(&mut frame.dom, &frame.url, raw_url, effective_css);
-        crate::css::set_style_base_url(&mut frame.dom, style_slot, stylesheet_base_url.to_owned());
-        if is_pending_import {
-            crate::css::insert_imported_stylesheet(
-                &mut frame.dom,
-                stylesheet_base_url.to_owned(),
-                effective_css.to_owned(),
-            );
-        }
-    }
-
-    let env = crate::css::MediaEnv::default();
-    let nested = crate::css::collect_nested_import_hints(
-        &mut frame.dom,
-        effective_css,
-        stylesheet_base_url,
-        parent_depth,
-        &env,
-    );
-    queue_nested_import_hints(frame, nested, max_hints);
-}
-
-use super::subresource_hints::queue_nested_import_hints;
+pub(super) use super::subresource_hints::{
+    ingest_stylesheet_body_and_imports, queue_nested_import_hints,
+};

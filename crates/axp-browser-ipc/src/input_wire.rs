@@ -1,5 +1,7 @@
 //! `rkyv` + `bytecheck` wire types for interactive user input forwarding.
 
+use crate::navigation_wire::WireNavigation;
+
 /// Interactive input event forwarded from the host shell to a renderer frame.
 // SAFETY: `rkyv` derives emit internal unsafe code for archived byte layout;
 // all untrusted buffers are checked with `bytecheck` via `rkyv::access`.
@@ -48,6 +50,8 @@ pub enum WireInputEvent {
         /// Text string to insert into the focused control.
         text: String,
     },
+    /// The user moved the focus to a frame of another process.
+    Blur,
 }
 
 /// Result returned by a renderer after handling a [`WireInputEvent`].
@@ -58,10 +62,8 @@ pub enum WireInputEvent {
 pub struct WireInputOutcome {
     /// `true` when the input changed DOM, focus, scroll, or requested navigation.
     pub applied: bool,
-    /// Optional resolved URL when the input activated a link, submitted a GET form, or triggered script navigation.
-    pub navigate_url: Option<String>,
-    /// `true` when the navigation came from `location.replace(...)` and must not push a history entry.
-    pub navigate_replace: bool,
+    /// Navigation that the input caused by a link, form, or script.
+    pub navigation: Option<WireNavigation>,
     /// Renderer mutation sequence after handling the event.
     pub mutation_seq: u64,
     /// Renderer projection cursor after handling the event.

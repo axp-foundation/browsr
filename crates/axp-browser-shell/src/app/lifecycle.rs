@@ -215,6 +215,7 @@ impl ShellApp {
             event_loop.exit();
             return;
         }
+        self.sync_page_area(&ctx);
         self.windows.insert(window_id, ctx);
     }
 }

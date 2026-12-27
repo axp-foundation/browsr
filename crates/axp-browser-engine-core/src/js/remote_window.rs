@@ -402,13 +402,13 @@ fn queue_cross_agent_navigation(
         return Ok(());
     };
     with_bridge(vm, |st| {
+        let navigation =
+            axp_browser_ipc::WireNavigation::from_script(valid, replace, source_origin);
         st.outbound_agent_messages
             .push(CrossAgentMessage::Navigate {
                 target_frame_id,
-                url: valid,
-                replace,
+                navigation,
                 source_frame_id,
-                source_origin,
             });
     })
 }
@@ -962,11 +962,11 @@ mod tests {
         ));
         assert!(matches!(
             &msgs[1],
-            CrossAgentMessage::Navigate { target_frame_id: 77, url, replace: false, .. } if url == "https://b.example/next"
+            CrossAgentMessage::Navigate { target_frame_id: 77, navigation, .. } if navigation.url == "https://b.example/next" && !navigation.replace
         ));
         assert!(matches!(
             &msgs[2],
-            CrossAgentMessage::Navigate { target_frame_id: 77, url, replace: true, .. } if url == "https://b.example/replaced"
+            CrossAgentMessage::Navigate { target_frame_id: 77, navigation, .. } if navigation.url == "https://b.example/replaced" && navigation.replace
         ));
     }
 }

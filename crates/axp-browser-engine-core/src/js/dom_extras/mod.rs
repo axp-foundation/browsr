@@ -40,11 +40,12 @@ pub(crate) use inline_script::{
     evict_doc_inline_scripts, mark_inline_script_executed, maybe_exec_inline_script,
     notify_slotchange,
 };
-pub(crate) use media_query::{
-    current_media_env, evict_doc_media_queries, sync_active_viewport_globals,
-};
 #[cfg(test)]
-pub(crate) use media_query::{notify_media_query_changes, set_viewport_media};
+pub(crate) use media_query::set_viewport_media;
+pub(crate) use media_query::{
+    active_viewport_size, current_media_env, evict_doc_media_queries, media_env_for_doc,
+    notify_media_query_changes, sync_active_viewport_globals,
+};
 pub(crate) use node_ops::{
     document_create_document, document_create_document_type, document_create_html_document,
     document_get_elements_by_class_name, document_get_elements_by_name,
@@ -56,7 +57,9 @@ pub(crate) use node_std::{
     DocMetadata, ElementNsKind, build_dom_rect_obj, inferred_element_ns, inferred_element_ns_kind,
     install_std_node_protos, validate_document_child_insert,
 };
-pub(crate) use std_members::{form_associated_value, install_std_members_apis};
+pub(crate) use std_members::{
+    construct_js, form_associated_value, install_std_members_apis, make_toggle_event,
+};
 pub(crate) use style::{camel_to_kebab, evict_doc_style_proxies, set_style_prop};
 pub(crate) use traversal::{el_query_selector, el_query_selector_all, el_replace_child};
 pub(crate) use typed_om::element_computed_style_map;

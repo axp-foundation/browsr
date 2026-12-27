@@ -1,5 +1,6 @@
 //! Authoritative navigation commands (`navigate`, `go_back`, `go_forward`, `reload`).
 
+use axp_browser_ipc::WireNavigation;
 use serde_json::json;
 
 use crate::adapter::EngineAdapter;
@@ -9,6 +10,7 @@ use crate::commands::envelope::{
 use crate::commands::idempotency::CommandIdempotencyStore;
 use crate::commands::tabs::validate_navigation_url_scheme;
 use crate::error::HostError;
+use crate::process_pool::vouched_origin;
 use crate::server::provider::observe_cache::invalidate_tab_cache;
 use crate::server::state::TabRecord;
 use crate::server::tab_history::HistoryState;
@@ -36,6 +38,8 @@ pub struct TabTickOutcome {
 pub(crate) enum NavKind<'u> {
     Push(&'u str),
     Replace(&'u str),
+    /// Page load that the current page asked for.
+    Page(&'u WireNavigation),
     Back,
     Forward,
     Reload,
@@ -57,6 +61,22 @@ pub(crate) struct NavDetailedOutcome {
     pub(crate) previous_url: String,
     pub(crate) viewport_rev: u64,
     pub(crate) history: HistoryState,
+}
+
+/// Build the request of a page load that the page at `page_url` asked for.
+///
+/// Return `None` when the user or the host asked. A renderer can lie about the origin, so the host
+/// keeps it only when it belongs to the site of the page.
+fn page_request(kind: &NavKind<'_>, page_url: &str, target_url: &str) -> Option<WireNavigation> {
+    let NavKind::Page(request) = kind else {
+        return None;
+    };
+    Some(WireNavigation {
+        url: target_url.to_owned(),
+        replace: request.replace,
+        source_origin: Some(vouched_origin(request.source_origin.as_deref(), page_url)),
+        post: request.post.clone(),
+    })
 }
 
 impl<'a, A: EngineAdapter + 'static> BrowserCommandService<'a, A> {
@@ -111,16 +131,44 @@ impl<'a, A: EngineAdapter + 'static> BrowserCommandService<'a, A> {
         tab_id: u64,
         expected_frame_id: u64,
         expected_epoch: u64,
-        url: &str,
-        replace: bool,
+        request: &WireNavigation,
         cancel: tokio::sync::watch::Receiver<bool>,
     ) -> Result<Option<NavCommandResult>, HostError> {
         let tab = self.state.get_tab(tab_id).await?;
         if tab.root_frame_id != expected_frame_id || tab.document_epoch != expected_epoch {
             return Ok(None);
         }
-        self.navigate_cancellable(actor, tab_id, url, replace, &ExecOptions::default(), cancel)
+        self.navigate_page_cancellable(actor, tab_id, request, &ExecOptions::default(), cancel)
             .await
+    }
+
+    /// Load the page that the current page of `tab_id` asked for, with its form data.
+    ///
+    /// Allows cancellation ONLY during the network fetch.
+    pub async fn navigate_page_cancellable(
+        &self,
+        actor: &ActorContext,
+        tab_id: u64,
+        request: &WireNavigation,
+        opts: &ExecOptions,
+        cancel: tokio::sync::watch::Receiver<bool>,
+    ) -> Result<Option<NavCommandResult>, HostError> {
+        self.execute_navigation_cancellable(actor, tab_id, NavKind::Page(request), opts, cancel)
+            .await
+    }
+
+    /// Load the page that the current page of `tab_id` asked for, with its form data.
+    pub async fn navigate_page(
+        &self,
+        actor: &ActorContext,
+        tab_id: u64,
+        request: &WireNavigation,
+        opts: &ExecOptions,
+    ) -> Result<NavCommandResult, HostError> {
+        Ok(self
+            .execute_navigation(actor, tab_id, NavKind::Page(request), opts)
+            .await?
+            .command)
     }
 
     /// Navigate `tab_id` to `url` and push a new session history entry.
@@ -204,7 +252,7 @@ impl<'a, A: EngineAdapter + 'static> BrowserCommandService<'a, A> {
             .adapter()
             .tick_frame(tab.root_frame_id, advance_ms, true)
             .await?;
-        let mut pending_nav = tick.navigate_url.map(|u| (u, tick.navigate_replace));
+        let mut pending_nav = tick.navigation;
         if pending_nav.is_none()
             && !tick.pending_subresources.is_empty()
             && let Ok((_, sub_nav)) = self
@@ -215,17 +263,13 @@ impl<'a, A: EngineAdapter + 'static> BrowserCommandService<'a, A> {
         {
             pending_nav = sub_nav;
         }
-        let navigated = if let Some((url, replace)) = pending_nav {
+        let navigated = if let Some(request) = pending_nav {
             let allowed =
                 self.state.tab_history.lock().ok().is_some_and(|mut h| {
                     h.try_consume_script_redirect(tab_id, MAX_SCRIPT_REDIRECTS)
                 });
             if allowed {
-                let kind = if replace {
-                    NavKind::Replace(&url)
-                } else {
-                    NavKind::Push(&url)
-                };
+                let kind = NavKind::Page(&request);
                 match self
                     .execute_navigation_once(actor, tab_id, kind, &ExecOptions::default())
                     .await
@@ -279,7 +323,7 @@ impl<'a, A: EngineAdapter + 'static> BrowserCommandService<'a, A> {
             else {
                 break;
             };
-            let mut pending_nav = tick.navigate_url.map(|u| (u, tick.navigate_replace));
+            let mut pending_nav = tick.navigation;
             if pending_nav.is_none()
                 && !tick.pending_subresources.is_empty()
                 && let Ok((_, sub_nav)) = self
@@ -290,7 +334,7 @@ impl<'a, A: EngineAdapter + 'static> BrowserCommandService<'a, A> {
             {
                 pending_nav = sub_nav;
             }
-            let Some((url, replace)) = pending_nav else {
+            let Some(request) = pending_nav else {
                 break;
             };
             let allowed =
@@ -300,11 +344,7 @@ impl<'a, A: EngineAdapter + 'static> BrowserCommandService<'a, A> {
             if !allowed {
                 break;
             }
-            let kind = if replace {
-                NavKind::Replace(&url)
-            } else {
-                NavKind::Push(&url)
-            };
+            let kind = NavKind::Page(&request);
             match self
                 .execute_navigation_once(actor, tab_id, kind, &ExecOptions::default())
                 .await
@@ -355,7 +395,8 @@ impl<'a, A: EngineAdapter + 'static> BrowserCommandService<'a, A> {
         };
         let command_name = match kind {
             NavKind::Push(_) => "nav.navigate",
-            NavKind::Replace(_) => "nav.replace",
+            NavKind::Page(request) if !request.replace => "nav.navigate",
+            NavKind::Replace(_) | NavKind::Page(_) => "nav.replace",
             NavKind::Back => "nav.back",
             NavKind::Forward => "nav.forward",
             NavKind::Reload => "nav.reload",
@@ -389,7 +430,8 @@ impl<'a, A: EngineAdapter + 'static> BrowserCommandService<'a, A> {
             });
         }
 
-        self.commit_navigation(tab, &resolved, opts, digest).await
+        let request = page_request(&kind, &tab.url, target_url);
+        Box::pin(self.commit_navigation(tab, &resolved, request.as_ref(), opts, digest)).await
     }
 
     async fn execute_navigation_cancellable(
@@ -415,7 +457,8 @@ impl<'a, A: EngineAdapter + 'static> BrowserCommandService<'a, A> {
         };
         let command_name = match kind {
             NavKind::Push(_) => "nav.navigate",
-            NavKind::Replace(_) => "nav.replace",
+            NavKind::Page(request) if !request.replace => "nav.navigate",
+            NavKind::Replace(_) | NavKind::Page(_) => "nav.replace",
             NavKind::Back => "nav.back",
             NavKind::Forward => "nav.forward",
             NavKind::Reload => "nav.reload",
@@ -427,7 +470,18 @@ impl<'a, A: EngineAdapter + 'static> BrowserCommandService<'a, A> {
         if let Some(replayed) = self.lookup_idempotency::<NavCommandResult>(opts, &digest)? {
             return Ok(Some(replayed));
         }
-        let nav = if tab.has_page() {
+        let nav = if let Some(request) = page_request(&kind, &tab.url, target_url) {
+            self.state
+                .adapter()
+                .navigate_page_request(
+                    tab_id,
+                    tab.root_frame_id,
+                    &tab.profile_id,
+                    &request,
+                    Some(cancel),
+                )
+                .await?
+        } else if tab.has_page() {
             self.state
                 .adapter()
                 .navigate_cancellable_in_profile(
@@ -461,6 +515,7 @@ impl<'a, A: EngineAdapter + 'static> BrowserCommandService<'a, A> {
         &self,
         tab: TabRecord,
         resolved: &ResolvedTarget,
+        request: Option<&WireNavigation>,
         opts: &ExecOptions,
         digest: String,
     ) -> Result<NavDetailedOutcome, HostError> {
@@ -471,7 +526,15 @@ impl<'a, A: EngineAdapter + 'static> BrowserCommandService<'a, A> {
             | ResolvedTarget::Step(_, url)
             | ResolvedTarget::Reload(url) => url.as_str(),
         };
-        let nav = if tab.has_page() {
+        let nav = if let Some(request) = request {
+            self.state
+                .adapter()
+                .navigate_page_request(tab_id, tab.root_frame_id, &tab.profile_id, request, None)
+                .await?
+                .ok_or_else(|| {
+                    HostError::Server(format!("navigation to {target_url} was cancelled"))
+                })?
+        } else if tab.has_page() {
             self.state
                 .adapter()
                 .navigate_in_profile(tab_id, tab.root_frame_id, &tab.profile_id, target_url)
@@ -585,6 +648,14 @@ impl<'a, A: EngineAdapter + 'static> BrowserCommandService<'a, A> {
         match kind {
             NavKind::Push(url) => Ok(ResolvedTarget::Push(self.prepare_url(tab, url)?)),
             NavKind::Replace(url) => Ok(ResolvedTarget::Replace(self.prepare_url(tab, url)?)),
+            NavKind::Page(request) => {
+                let url = self.prepare_url(tab, &request.url)?;
+                Ok(if request.replace {
+                    ResolvedTarget::Replace(url)
+                } else {
+                    ResolvedTarget::Push(url)
+                })
+            }
             NavKind::Back => {
                 let entry = self
                     .state

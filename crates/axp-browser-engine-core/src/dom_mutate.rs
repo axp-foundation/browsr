@@ -4,7 +4,7 @@ use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::dom::{NO_NODE, NodeSlot, SlabDom};
+use crate::dom::{NO_NODE, NodeKind, NodeSlot, SlabDom};
 
 /// Per-DOM atomic mirror of `form_named_epoch` cloned with a fresh counter.
 pub(crate) struct SharedEpoch(Arc<AtomicU64>);
@@ -175,6 +175,55 @@ impl SlabDom {
             self.bump_mutation_epoch();
         }
         removed
+    }
+
+    pub(crate) fn insert_before_sibling(
+        &mut self,
+        sibling: u32,
+        child: html5ever::tree_builder::NodeOrText<crate::dom::DomHandle>,
+    ) {
+        use html5ever::tree_builder::NodeOrText;
+        let parent = self.get(sibling).map_or(crate::dom::NO_NODE, |s| s.parent);
+        if parent == crate::dom::NO_NODE {
+            return;
+        }
+
+        let (child_slot, insert_at) = match child {
+            NodeOrText::AppendNode(handle) => {
+                self.detach(handle.slot);
+                let Some(pos) = self
+                    .get(parent)
+                    .and_then(|p| p.children.iter().position(|&c| c == sibling))
+                else {
+                    return;
+                };
+                (handle.slot, pos)
+            }
+            NodeOrText::AppendText(tendril) => {
+                let prev_idx = self
+                    .get(sibling)
+                    .map_or(crate::dom::NO_NODE, |s| s.prev_sibling);
+                if prev_idx != crate::dom::NO_NODE
+                    && let Some(prev_slot) = self.get_mut(prev_idx)
+                    && let NodeKind::Text(existing) = &mut prev_slot.kind
+                {
+                    existing.push_str(&tendril);
+                    return;
+                }
+                let Some(pos) = self
+                    .get(parent)
+                    .and_then(|p| p.children.iter().position(|&c| c == sibling))
+                else {
+                    return;
+                };
+                (
+                    self.alloc_slot(NodeKind::Text(tendril.to_string()), Vec::new()),
+                    pos,
+                )
+            }
+        };
+
+        self.insert_child_at(parent, child_slot, insert_at);
     }
 
     /// Update an `<input>` slot's dirty checked state without mutating attributes.

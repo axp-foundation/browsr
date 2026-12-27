@@ -427,13 +427,9 @@ fn extract_script_outcome(
     watchdog: &WatchdogTimer,
     canvas_frames: HashMap<u32, (u32, u32, Vec<u8>)>,
     dialogs: Vec<axp_browser_ipc::WireDialogEvent>,
-    pending_navigation: Option<(String, bool)>,
+    pending_navigation: Option<axp_browser_ipc::WireNavigation>,
     missing_module_urls: Vec<String>,
 ) -> (JsRunOutcome, Option<CoreEngineError>) {
-    let (pending_navigation_url, pending_navigation_replace) = match pending_navigation {
-        Some((url, replace)) => (Some(url), replace),
-        None => (None, false),
-    };
     match shared.try_borrow_mut() {
         Ok(mut guard) => {
             crate::js::iframe::swap_active_doc(&mut guard, None);
@@ -451,8 +447,9 @@ fn extract_script_outcome(
                 unhandled_rejections: std::mem::take(&mut guard.unhandled_rejections),
                 scroll_to: guard.scroll_to,
                 last_url: guard.last_url.take(),
-                pending_navigation_url,
-                pending_navigation_replace,
+                pending_navigation,
+                document_frame_id: guard.frame_tree.current_doc_frame_id(),
+                focus_change: crate::js::focus_forms::FocusChange::Unchanged,
                 history_entries: std::mem::take(&mut guard.history_entries),
                 submitted_forms: std::mem::take(&mut guard.submitted_forms),
                 pending_fetches: std::mem::take(&mut guard.pending_fetches),

@@ -1,25 +1,14 @@
 //! Interactive pointer, wheel, keyboard, and text input dispatch for [`CoreRenderer`].
 
-use std::sync::Arc;
+use axp_browser_ipc::{RendererToHost, WireInputEvent, WireInputOutcome};
 
-use axp_browser_ipc::{RendererToHost, WireCrossProcessMessage, WireInputEvent, WireInputOutcome};
-
-use crate::css::{MediaEnv, compute_styles_with_state};
-use crate::dom::NodeSlot;
 use crate::error::CoreEngineError;
+use crate::js::activation::UserEvent;
 use crate::layout::HitTestOutcome;
 
-use super::frame_state::{
-    FetchCacheMap, FrameState, dispatch_dom_event_to_frame, record_ime_sequence,
-};
-use super::ime::{
-    commit_ime_to_contenteditable, dispatch_beforeinput_prevented, insert_br_in_contenteditable,
-    pop_char_from_contenteditable, try_exec_command_on_selection,
-};
-use super::input_helpers::{
-    EditableKind, editable_kind, find_editable_ancestor, is_interactive_slot,
-    resolve_get_form_action, resolve_navigation_url, shared_interactive_ancestor,
-};
+use super::child_frames::{ChildElement, Target, child_view, locate, max_scroll, set_child_scroll};
+use super::frame_state::FrameState;
+use super::input_context::{ElementRef, InputContext, bump_version, restyle_for_interaction};
 use super::renderer::CoreRenderer;
 
 impl CoreRenderer {
@@ -38,38 +27,33 @@ impl CoreRenderer {
         ) {
             self.refresh_frame_layout_with_resources(frame_id)?;
         }
-        let outcome = {
-            let frame = self
-                .frames
-                .get_mut(&frame_id)
-                .ok_or(CoreEngineError::UnknownFrame(frame_id))?;
-            let key = frame.storage_key();
-            if let Some(routed) = super::iframe_input::try_route_iframe_input(
-                frame,
-                &event,
-                &self.fetch_cache,
-                &mut self.local_storage_by_origin,
-                &mut self.pending_fetch_meta,
-            ) {
-                return Ok(RendererToHost::InputOutcome(routed));
+        let frame = self
+            .frames
+            .get_mut(&frame_id)
+            .ok_or(CoreEngineError::UnknownFrame(frame_id))?;
+        if let WireInputEvent::PointerMove { x, y }
+        | WireInputEvent::PointerDown { x, y, .. }
+        | WireInputEvent::PointerUp { x, y, .. } = event
+        {
+            frame.last_pointer_xy = Some((x, y));
+        }
+        let mut input = InputContext {
+            frame,
+            fetch_cache: &self.fetch_cache,
+            storage: &mut self.local_storage_by_origin,
+            fetch_meta: &mut self.pending_fetch_meta,
+        };
+        let outcome = match event {
+            WireInputEvent::PointerMove { x, y } => input.pointer_move(x, y),
+            WireInputEvent::PointerDown { x, y, button: 0 } => input.pointer_down(x, y),
+            WireInputEvent::PointerUp { x, y, button: 0 } => input.pointer_up(x, y),
+            WireInputEvent::PointerDown { .. } | WireInputEvent::PointerUp { .. } => {
+                input.outcome(false)
             }
-            let local_storage = self.local_storage_by_origin.entry(key).or_default();
-            match event {
-                WireInputEvent::PointerMove { x, y } => handle_pointer_move(frame, x, y),
-                WireInputEvent::PointerDown { x, y, button } => {
-                    handle_pointer_down(frame, x, y, button)
-                }
-                WireInputEvent::PointerUp { x, y, button } => {
-                    handle_pointer_up(frame, x, y, button, &self.fetch_cache, local_storage)
-                }
-                WireInputEvent::Wheel { dx, dy } => handle_wheel(frame, dx, dy),
-                WireInputEvent::TextInput { text } => {
-                    handle_text_input(frame, &text, &self.fetch_cache, local_storage)
-                }
-                WireInputEvent::KeyDown { key } => {
-                    handle_key_down(frame, &key, &self.fetch_cache, local_storage)
-                }
-            }
+            WireInputEvent::Wheel { dx, dy } => input.wheel(dx, dy),
+            WireInputEvent::TextInput { text } => input.text_input(&text),
+            WireInputEvent::KeyDown { key } => input.key_down(&key),
+            WireInputEvent::Blur => input.blur(),
         };
         if self
             .frames
@@ -82,31 +66,6 @@ impl CoreRenderer {
     }
 }
 
-fn unchanged_outcome(frame: &FrameState) -> WireInputOutcome {
-    WireInputOutcome {
-        applied: false,
-        navigate_url: None,
-        navigate_replace: false,
-        mutation_seq: frame.mutation_seq,
-        cursor: frame.cursor,
-    }
-}
-
-fn applied_outcome(frame: &FrameState) -> WireInputOutcome {
-    WireInputOutcome {
-        applied: true,
-        navigate_url: None,
-        navigate_replace: false,
-        mutation_seq: frame.mutation_seq,
-        cursor: frame.cursor,
-    }
-}
-
-fn bump_version(frame: &mut FrameState) {
-    frame.mutation_seq = frame.mutation_seq.saturating_add(1);
-    frame.cursor = frame.cursor.saturating_add(1);
-}
-
 fn hit_test_viewport(frame: &mut FrameState, x: u32, y: u32) -> HitTestOutcome {
     frame.ensure_layout_fresh();
     let px = x as f32 + frame.viewport.scroll_x;
@@ -114,591 +73,168 @@ fn hit_test_viewport(frame: &mut FrameState, x: u32, y: u32) -> HitTestOutcome {
     frame.layout.hit_test_point(px, py)
 }
 
-fn restyle_for_interaction(frame: &mut FrameState) {
-    let interaction = frame.interaction_state();
-    frame.styles = compute_styles_with_state(
-        &frame.dom,
-        &MediaEnv::default(),
-        &frame.cosmetic_selectors,
-        &interaction,
-    );
-    frame.styles_dirty = false;
-    frame.layout_dirty = true;
-    bump_version(frame);
-}
-
-fn handle_pointer_move(frame: &mut FrameState, x: u32, y: u32) -> WireInputOutcome {
-    let next_hover = match hit_test_viewport(frame, x, y) {
-        HitTestOutcome::Hit { slot_index } => frame
-            .dom
-            .get(slot_index)
-            .map(|slot| (slot_index, slot.generation)),
-        HitTestOutcome::Miss | HitTestOutcome::BlockedByInert { .. } => None,
-    };
-    if next_hover == frame.hovered_slot {
-        return unchanged_outcome(frame);
-    }
-    frame.hovered_slot = next_hover;
-    restyle_for_interaction(frame);
-    WireInputOutcome {
-        applied: true,
-        navigate_url: None,
-        navigate_replace: false,
-        mutation_seq: frame.mutation_seq,
-        cursor: frame.cursor,
+fn element_of(target: &Target) -> ElementRef {
+    ElementRef {
+        child: target.child.clone(),
+        slot: target.slot,
+        generation: target.generation,
     }
 }
 
-fn handle_pointer_down(frame: &mut FrameState, x: u32, y: u32, button: u8) -> WireInputOutcome {
-    if button != 0 {
-        return unchanged_outcome(frame);
+impl InputContext<'_> {
+    fn pointer_move(&mut self, x: u32, y: u32) -> WireInputOutcome {
+        let next_hover = match hit_test_viewport(self.frame, x, y) {
+            HitTestOutcome::Hit { slot_index } => self
+                .frame
+                .dom
+                .get(slot_index)
+                .map(|slot| (slot_index, slot.generation)),
+            HitTestOutcome::Miss | HitTestOutcome::BlockedByInert { .. } => None,
+        };
+        let changed = next_hover != self.frame.hovered_slot;
+        if changed {
+            self.frame.hovered_slot = next_hover;
+            restyle_for_interaction(self.frame);
+        }
+        self.outcome(changed)
     }
-    if let Some(actor) = frame.js_actor.as_mut() {
-        actor.record_user_activation(crate::js::monotonic_now_ms());
-    }
-    match hit_test_viewport(frame, x, y) {
-        HitTestOutcome::Hit { slot_index } => {
-            let Some(slot_gen) = frame.dom.get(slot_index).map(|slot| slot.generation) else {
-                let changed =
-                    frame.focused_slot.take().is_some() || frame.pointer_down_slot.take().is_some();
-                if changed {
-                    restyle_for_interaction(frame);
+
+    fn pointer_down(&mut self, x: u32, y: u32) -> WireInputOutcome {
+        let before = (
+            self.frame.focused_slot,
+            self.frame.pointer_down_slot.take(),
+            self.frame.child_input,
+        );
+        self.frame.child_input.pressed = None;
+        let old_focus = self.focused();
+        let target = locate(self.frame, x, y);
+        self.record_activation(target.as_ref().and_then(|t| t.child.as_ref()));
+        match &target {
+            Some(target) => self.press(target, old_focus.as_ref()),
+            None => {
+                self.set_focus(None);
+                if let Some(old) = &old_focus {
+                    self.blur_other_realm(old, None);
                 }
-                return unchanged_outcome(frame);
+            }
+        }
+        let after = (
+            self.frame.focused_slot,
+            self.frame.pointer_down_slot,
+            self.frame.child_input,
+        );
+        if before != after {
+            restyle_for_interaction(self.frame);
+        }
+        self.outcome(target.is_some() || before != after)
+    }
+
+    fn press(&mut self, target: &Target, old_focus: Option<&ElementRef>) {
+        let element = element_of(target);
+        match &target.child {
+            None => self.frame.pointer_down_slot = Some((target.slot, target.generation)),
+            Some(child) => {
+                self.frame.child_input.pressed = Some(ChildElement {
+                    frame_id: child.frame_id,
+                    slot: target.slot,
+                    generation: target.generation,
+                });
+            }
+        }
+        let (x, y) = target.at;
+        let sent = self.send(&element, UserEvent::PointerDown { x, y });
+        if sent.prevented {
+            return;
+        }
+        if !sent.focus_moved {
+            // A document without scripts has no focus of its own, so the engine keeps it. Keys go
+            // to the body of the iframe when nothing in it takes the focus.
+            let next = self
+                .focusable(&element)
+                .or_else(|| element.child.is_some().then(|| element.clone()));
+            self.set_focus(next.as_ref());
+        }
+        if let Some(old) = old_focus {
+            self.blur_other_realm(old, Some(&element));
+        }
+    }
+
+    fn pointer_up(&mut self, x: u32, y: u32) -> WireInputOutcome {
+        let page_down = self.frame.pointer_down_slot.take();
+        let child_down = self.frame.child_input.pressed.take();
+        if page_down.is_none() && child_down.is_none() {
+            return self.outcome(false);
+        }
+        let Some(target) = locate(self.frame, x, y) else {
+            restyle_for_interaction(self.frame);
+            return self.outcome(false);
+        };
+        let down = match &target.child {
+            None => page_down,
+            Some(child) => child_down
+                .filter(|d| d.frame_id == child.frame_id)
+                .map(|d| (d.slot, d.generation)),
+        };
+        self.frame.pending_navigation = None;
+        let before = self.frame.mutation_seq;
+        let (x, y) = target.at;
+        self.send(&element_of(&target), UserEvent::PointerUp { x, y, down });
+        if self.frame.mutation_seq == before {
+            restyle_for_interaction(self.frame);
+        }
+        self.outcome(down.is_some() && (self.frame.js_actor.is_some() || self.focused().is_some()))
+    }
+
+    /// Take the focus away, because a frame of another process has it now.
+    fn blur(&mut self) -> WireInputOutcome {
+        let Some(old) = self.focused() else {
+            return self.outcome(false);
+        };
+        self.send(&old, UserEvent::Blur);
+        self.set_focus(None);
+        restyle_for_interaction(self.frame);
+        self.outcome(true)
+    }
+
+    /// Scroll the innermost document under the pointer that can still scroll.
+    fn wheel(&mut self, dx: f32, dy: f32) -> WireInputOutcome {
+        let finite = |v: f32| if v.is_finite() { v } else { 0.0 };
+        let (dx, dy) = (finite(dx), finite(dy));
+        let scrollers = self
+            .frame
+            .last_pointer_xy
+            .and_then(|(x, y)| locate(self.frame, x, y))
+            .map(|target| target.scrollers)
+            .unwrap_or_default();
+        for (child, limit) in scrollers.iter().rev() {
+            let Some((_, from)) = child_view(self.frame, child) else {
+                continue;
             };
-            let focus_target = find_editable_ancestor(&frame.dom, slot_index)
-                .and_then(|idx| frame.dom.get(idx).map(|slot| (idx, slot.generation)))
-                .unwrap_or((slot_index, slot_gen));
-            let changed = frame.focused_slot != Some(focus_target)
-                || frame.pointer_down_slot != Some((slot_index, slot_gen));
-            frame.focused_slot = Some(focus_target);
-            frame.pointer_down_slot = Some((slot_index, slot_gen));
-            if changed {
-                restyle_for_interaction(frame);
-            }
-            WireInputOutcome {
-                applied: true,
-                navigate_url: None,
-                navigate_replace: false,
-                mutation_seq: frame.mutation_seq,
-                cursor: frame.cursor,
-            }
-        }
-        HitTestOutcome::Miss | HitTestOutcome::BlockedByInert { .. } => {
-            let changed =
-                frame.focused_slot.take().is_some() || frame.pointer_down_slot.take().is_some();
-            if changed {
-                restyle_for_interaction(frame);
-            }
-            WireInputOutcome {
-                applied: changed,
-                navigate_url: None,
-                navigate_replace: false,
-                mutation_seq: frame.mutation_seq,
-                cursor: frame.cursor,
-            }
-        }
-    }
-}
-
-fn handle_pointer_up(
-    frame: &mut FrameState,
-    x: u32,
-    y: u32,
-    button: u8,
-    fetch_cache: &Arc<FetchCacheMap>,
-    local_storage: &mut std::collections::HashMap<String, String>,
-) -> WireInputOutcome {
-    if button != 0 {
-        return unchanged_outcome(frame);
-    }
-    let Some((down_slot, down_gen)) = frame.pointer_down_slot.take() else {
-        return unchanged_outcome(frame);
-    };
-    let HitTestOutcome::Hit {
-        slot_index: up_slot,
-    } = hit_test_viewport(frame, x, y)
-    else {
-        restyle_for_interaction(frame);
-        return unchanged_outcome(frame);
-    };
-    if frame.dom.get_checked(down_slot, down_gen).is_none() {
-        restyle_for_interaction(frame);
-        return unchanged_outcome(frame);
-    }
-
-    let same_target = up_slot == down_slot
-        || shared_interactive_ancestor(&frame.dom, down_slot, up_slot).is_some();
-    if !same_target {
-        restyle_for_interaction(frame);
-        return unchanged_outcome(frame);
-    }
-
-    let prev_seq = frame.mutation_seq;
-    let mut applied = false;
-    let mut focus_changed = false;
-    let mut navigate_url = None;
-    let mut navigate_replace = false;
-    frame.pending_navigation = None;
-
-    if let Some(editable_idx) = find_editable_ancestor(&frame.dom, up_slot)
-        && let Some(slot) = frame.dom.get(editable_idx)
-    {
-        let next_focus = (editable_idx, slot.generation);
-        focus_changed = frame.focused_slot != Some(next_focus);
-        frame.focused_slot = Some(next_focus);
-        applied = true;
-    }
-
-    let up_gen = frame
-        .dom
-        .get(up_slot)
-        .map_or(down_gen, |slot| slot.generation);
-
-    let click_prevented = dispatch_dom_event_to_frame(
-        frame,
-        up_slot,
-        up_gen,
-        "click",
-        true,
-        true,
-        None,
-        fetch_cache,
-        local_storage,
-    );
-    if frame.js_actor.is_some() {
-        applied = true;
-    }
-
-    if focus_changed || frame.mutation_seq == prev_seq {
-        restyle_for_interaction(frame);
-    }
-
-    if !click_prevented
-        && let Some(anchor_idx) = frame.dom.ancestor_with_tag(up_slot, "a")
-        && let Some(href) = frame.dom.attr(anchor_idx, "href")
-        && let Some(resolved) = resolve_navigation_url(&frame.url, href)
-    {
-        if !open_link_outside_frame(frame, anchor_idx, &resolved) {
-            navigate_url = Some(resolved);
-        }
-        applied = true;
-    } else if let Some((url, replace)) = frame.pending_navigation.take() {
-        navigate_url = Some(url);
-        navigate_replace = replace;
-        applied = true;
-    }
-
-    WireInputOutcome {
-        applied,
-        navigate_url,
-        navigate_replace,
-        mutation_seq: frame.mutation_seq,
-        cursor: frame.cursor,
-    }
-}
-
-/// Ask the host to open `url` in another frame when the link at `anchor` in a child frame names one.
-///
-/// A new window is not supported, so its link opens in the page.
-fn open_link_outside_frame(frame: &mut FrameState, anchor: u32, url: &str) -> bool {
-    let self_id = frame.frame_tree.current_doc_frame_id();
-    let top_id = frame.frame_tree.root_frame_id();
-    let target = frame.dom.attr(anchor, "target").unwrap_or("").trim();
-    if self_id == top_id || target.is_empty() || target.eq_ignore_ascii_case("_self") {
-        return false;
-    }
-    let target_frame_id = if target.eq_ignore_ascii_case("_parent") {
-        frame.frame_tree.parent_of(self_id).unwrap_or(top_id)
-    } else {
-        top_id
-    };
-    frame
-        .pending_cross_process_messages
-        .push(WireCrossProcessMessage::Navigate {
-            target_frame_id,
-            url: url.to_owned(),
-            replace: false,
-            source_frame_id: self_id,
-        });
-    true
-}
-
-fn handle_wheel(frame: &mut FrameState, dx: f32, dy: f32) -> WireInputOutcome {
-    frame.ensure_layout_fresh();
-    let valid_dx = if dx.is_finite() { dx } else { 0.0 };
-    let valid_dy = if dy.is_finite() { dy } else { 0.0 };
-    let (content_w, content_h) =
-        frame
-            .layout
-            .boxes()
-            .iter()
-            .fold((0.0_f32, 0.0_f32), |(mw, mh), b| {
-                let right = b.bounds.x + b.bounds.width;
-                let bottom = b.bounds.y + b.bounds.height;
-                (
-                    if right.is_finite() { mw.max(right) } else { mw },
-                    if bottom.is_finite() {
-                        mh.max(bottom)
-                    } else {
-                        mh
-                    },
-                )
-            });
-    let max_scroll_x = (content_w - frame.viewport.width).max(0.0);
-    let max_scroll_y = (content_h - frame.viewport.height).max(0.0);
-    let next_x = (frame.viewport.scroll_x + valid_dx).clamp(0.0, max_scroll_x);
-    let next_y = (frame.viewport.scroll_y + valid_dy).clamp(0.0, max_scroll_y);
-    if next_x == frame.viewport.scroll_x && next_y == frame.viewport.scroll_y {
-        return unchanged_outcome(frame);
-    }
-    frame.viewport.scroll_x = next_x;
-    frame.viewport.scroll_y = next_y;
-    frame.layout_dirty = true;
-    bump_version(frame);
-    WireInputOutcome {
-        applied: true,
-        navigate_url: None,
-        navigate_replace: false,
-        mutation_seq: frame.mutation_seq,
-        cursor: frame.cursor,
-    }
-}
-
-fn handle_text_input(
-    frame: &mut FrameState,
-    text: &str,
-    fetch_cache: &Arc<FetchCacheMap>,
-    local_storage: &mut std::collections::HashMap<String, String>,
-) -> WireInputOutcome {
-    let filtered: String = text.chars().filter(|ch| !ch.is_control()).collect();
-    if filtered.is_empty() {
-        return unchanged_outcome(frame);
-    }
-    let Some((slot_index, slot_gen)) = frame.focused_slot else {
-        return unchanged_outcome(frame);
-    };
-    let Some(kind) = editable_kind(&frame.dom, slot_index, slot_gen) else {
-        return unchanged_outcome(frame);
-    };
-
-    match kind {
-        EditableKind::FormControl => {
-            let mut next = frame
-                .dom
-                .get(slot_index)
-                .and_then(|slot| slot.value.clone())
-                .unwrap_or_default();
-            next.push_str(&filtered);
-            frame.dom.set_value(slot_index, next);
-            record_ime_sequence(frame, &filtered);
-            bump_version(frame);
-        }
-        EditableKind::ContentEditable => {
-            if dispatch_beforeinput_prevented(
-                frame,
-                slot_index,
-                slot_gen,
-                fetch_cache,
-                local_storage,
-            ) {
-                return applied_outcome(frame);
-            }
-            commit_ime_to_contenteditable(frame, slot_index, &filtered, fetch_cache, local_storage);
-            restyle_for_interaction(frame);
-        }
-    }
-
-    let _ = dispatch_dom_event_to_frame(
-        frame,
-        slot_index,
-        slot_gen,
-        "input",
-        true,
-        false,
-        None,
-        fetch_cache,
-        local_storage,
-    );
-
-    WireInputOutcome {
-        applied: true,
-        navigate_url: None,
-        navigate_replace: false,
-        mutation_seq: frame.mutation_seq,
-        cursor: frame.cursor,
-    }
-}
-
-fn handle_key_down(
-    frame: &mut FrameState,
-    key: &str,
-    fetch_cache: &Arc<FetchCacheMap>,
-    local_storage: &mut std::collections::HashMap<String, String>,
-) -> WireInputOutcome {
-    if let Some(actor) = frame.js_actor.as_mut() {
-        actor.record_user_activation(crate::js::monotonic_now_ms());
-    }
-    if let Some((slot_index, slot_gen)) = frame.focused_slot {
-        let prevented = dispatch_dom_event_to_frame(
-            frame,
-            slot_index,
-            slot_gen,
-            "keydown",
-            true,
-            true,
-            Some(key),
-            fetch_cache,
-            local_storage,
-        );
-        if prevented {
-            return WireInputOutcome {
-                applied: true,
-                navigate_url: None,
-                navigate_replace: false,
-                mutation_seq: frame.mutation_seq,
-                cursor: frame.cursor,
-            };
-        }
-    }
-    match key {
-        "Backspace" => handle_backspace(frame, fetch_cache, local_storage),
-        "Delete" => handle_delete(frame, fetch_cache, local_storage),
-        "Enter" => handle_enter(frame, fetch_cache, local_storage),
-        "Tab" => handle_tab(frame),
-        _ => unchanged_outcome(frame),
-    }
-}
-
-fn handle_backspace(
-    frame: &mut FrameState,
-    fetch_cache: &Arc<FetchCacheMap>,
-    local_storage: &mut std::collections::HashMap<String, String>,
-) -> WireInputOutcome {
-    let Some((slot_index, slot_gen)) = frame.focused_slot else {
-        return unchanged_outcome(frame);
-    };
-    let Some(kind) = editable_kind(&frame.dom, slot_index, slot_gen) else {
-        return unchanged_outcome(frame);
-    };
-
-    let changed = match kind {
-        EditableKind::FormControl => {
-            let mut value = frame
-                .dom
-                .get(slot_index)
-                .and_then(|slot| slot.value.clone())
-                .unwrap_or_default();
-            if value.pop().is_some() {
-                frame.dom.set_value(slot_index, value);
-                bump_version(frame);
-                true
-            } else {
-                false
-            }
-        }
-        EditableKind::ContentEditable => {
-            if dispatch_beforeinput_prevented(
-                frame,
-                slot_index,
-                slot_gen,
-                fetch_cache,
-                local_storage,
-            ) {
-                return applied_outcome(frame);
-            }
-            let mutated =
-                try_exec_command_on_selection(frame, "delete", "", fetch_cache, local_storage)
-                    || pop_char_from_contenteditable(&mut frame.dom, slot_index);
-            if mutated {
-                restyle_for_interaction(frame);
-            }
-            mutated
-        }
-    };
-
-    if changed {
-        let _ = dispatch_dom_event_to_frame(
-            frame,
-            slot_index,
-            slot_gen,
-            "input",
-            true,
-            false,
-            None,
-            fetch_cache,
-            local_storage,
-        );
-    }
-
-    WireInputOutcome {
-        applied: changed,
-        navigate_url: None,
-        navigate_replace: false,
-        mutation_seq: frame.mutation_seq,
-        cursor: frame.cursor,
-    }
-}
-
-fn handle_delete(
-    frame: &mut FrameState,
-    fetch_cache: &Arc<FetchCacheMap>,
-    local_storage: &mut std::collections::HashMap<String, String>,
-) -> WireInputOutcome {
-    let Some((slot_index, slot_gen)) = frame.focused_slot else {
-        return unchanged_outcome(frame);
-    };
-    let Some(EditableKind::ContentEditable) = editable_kind(&frame.dom, slot_index, slot_gen)
-    else {
-        return unchanged_outcome(frame);
-    };
-    if dispatch_beforeinput_prevented(frame, slot_index, slot_gen, fetch_cache, local_storage) {
-        return applied_outcome(frame);
-    }
-    let changed =
-        try_exec_command_on_selection(frame, "forwardDelete", "", fetch_cache, local_storage);
-    if changed {
-        restyle_for_interaction(frame);
-        let _ = dispatch_dom_event_to_frame(
-            frame,
-            slot_index,
-            slot_gen,
-            "input",
-            true,
-            false,
-            None,
-            fetch_cache,
-            local_storage,
-        );
-    }
-    WireInputOutcome {
-        applied: changed,
-        navigate_url: None,
-        navigate_replace: false,
-        mutation_seq: frame.mutation_seq,
-        cursor: frame.cursor,
-    }
-}
-
-fn handle_enter(
-    frame: &mut FrameState,
-    fetch_cache: &Arc<FetchCacheMap>,
-    local_storage: &mut std::collections::HashMap<String, String>,
-) -> WireInputOutcome {
-    let Some((slot_index, slot_gen)) = frame.focused_slot else {
-        return unchanged_outcome(frame);
-    };
-    let Some(kind) = editable_kind(&frame.dom, slot_index, slot_gen) else {
-        return unchanged_outcome(frame);
-    };
-    match kind {
-        EditableKind::ContentEditable => {
-            if dispatch_beforeinput_prevented(
-                frame,
-                slot_index,
-                slot_gen,
-                fetch_cache,
-                local_storage,
-            ) {
-                return applied_outcome(frame);
-            }
-            if !try_exec_command_on_selection(
-                frame,
-                "insertLineBreak",
-                "",
-                fetch_cache,
-                local_storage,
-            ) {
-                insert_br_in_contenteditable(&mut frame.dom, slot_index);
-            }
-            restyle_for_interaction(frame);
-            let _ = dispatch_dom_event_to_frame(
-                frame,
-                slot_index,
-                slot_gen,
-                "input",
-                true,
-                false,
-                None,
-                fetch_cache,
-                local_storage,
+            let to = (
+                (from.0 + dx).clamp(0.0, limit.0),
+                (from.1 + dy).clamp(0.0, limit.1),
             );
-            WireInputOutcome {
-                applied: true,
-                navigate_url: None,
-                navigate_replace: false,
-                mutation_seq: frame.mutation_seq,
-                cursor: frame.cursor,
+            if to != from {
+                set_child_scroll(self.frame, child, to);
+                bump_version(self.frame);
+                return self.outcome(true);
             }
         }
-        EditableKind::FormControl => {
-            let is_input = frame
-                .dom
-                .get(slot_index)
-                .and_then(NodeSlot::tag)
-                .is_some_and(|tag| tag.eq_ignore_ascii_case("input"));
-            if !is_input {
-                return unchanged_outcome(frame);
-            }
-            frame.pending_navigation = None;
-            let _ = dispatch_dom_event_to_frame(
-                frame,
-                slot_index,
-                slot_gen,
-                "change",
-                true,
-                false,
-                None,
-                fetch_cache,
-                local_storage,
-            );
-            let (navigate_url, navigate_replace) = match resolve_get_form_action(frame, slot_index)
-            {
-                Some(url) => (Some(url), false),
-                None => frame
-                    .pending_navigation
-                    .take()
-                    .map_or((None, false), |(u, r)| (Some(u), r)),
-            };
-            WireInputOutcome {
-                applied: navigate_url.is_some(),
-                navigate_url,
-                navigate_replace,
-                mutation_seq: frame.mutation_seq,
-                cursor: frame.cursor,
-            }
+        let frame = &mut *self.frame;
+        frame.ensure_layout_fresh();
+        let limit = max_scroll(&frame.layout, frame.viewport.width, frame.viewport.height);
+        let from = (frame.viewport.scroll_x, frame.viewport.scroll_y);
+        let to = (
+            (from.0 + dx).clamp(0.0, limit.0),
+            (from.1 + dy).clamp(0.0, limit.1),
+        );
+        if to == from {
+            return self.outcome(false);
         }
-    }
-}
-
-fn handle_tab(frame: &mut FrameState) -> WireInputOutcome {
-    let candidates: Vec<(u32, u32)> = frame
-        .dom
-        .iter_slots()
-        .filter(|slot| is_interactive_slot(slot) && !slot.disabled)
-        .map(|slot| (slot.slot_index, slot.generation))
-        .collect();
-    if candidates.is_empty() {
-        return unchanged_outcome(frame);
-    }
-    let next = match frame
-        .focused_slot
-        .and_then(|cur| candidates.iter().position(|c| *c == cur))
-    {
-        Some(idx) => candidates[(idx + 1) % candidates.len()],
-        None => candidates[0],
-    };
-    let changed = frame.focused_slot != Some(next);
-    frame.focused_slot = Some(next);
-    if changed {
-        restyle_for_interaction(frame);
-    }
-    WireInputOutcome {
-        applied: changed,
-        navigate_url: None,
-        navigate_replace: false,
-        mutation_seq: frame.mutation_seq,
-        cursor: frame.cursor,
+        (frame.viewport.scroll_x, frame.viewport.scroll_y) = to;
+        frame.layout_dirty = true;
+        bump_version(frame);
+        self.outcome(true)
     }
 }
 
@@ -762,7 +298,7 @@ mod tests {
         );
         assert!(up.applied);
         assert_eq!(
-            up.navigate_url.as_deref(),
+            up.navigation.as_ref().map(|n| n.url.as_str()),
             Some("https://example.test/next")
         );
     }

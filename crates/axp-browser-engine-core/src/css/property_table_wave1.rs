@@ -14,7 +14,7 @@ use super::color::parse_color_with_current;
 use super::flex_grid::split_top_level_whitespace;
 use super::text_props::{
     FontFeatureSetting, FontVariant, LineHeight, TextAlign, TextDecoration, TextDecorationLine,
-    TextDecorationStyle, TextShadow, VerticalAlign, parse_spacing, parse_text_indent,
+    TextDecorationStyle, TextShadow, VerticalAlign, parse_spacing,
 };
 use super::types::Color;
 use super::units::LengthContext;
@@ -85,7 +85,7 @@ fn validate_gap2(name: &str, raw: &str, lower: &str, ctx: &LengthContext) -> boo
                     Some(l) if l != super::types::Length::Auto
                 )
         }
-        "text-indent" => parse_text_indent(lower, ctx).is_some(),
+        "text-indent" => super::units_font::is_valid_text_indent(lower, ctx),
         "text-decoration" => TextDecoration::parse(lower, ctx, Some(BLACK)).is_some(),
         "text-decoration-line" => TextDecorationLine::parse(lower).is_some(),
         "text-decoration-style" => TextDecorationStyle::parse(lower).is_some(),

@@ -58,8 +58,8 @@ pub(super) fn collect_oopif_rects(frame: &FrameState) -> Vec<WireOopifRect> {
         if content.width < 1.0 || content.height < 1.0 {
             continue;
         }
-        let x = (content.x - frame.viewport.scroll_x).round().max(0.0) as u32;
-        let y = (content.y - frame.viewport.scroll_y).round().max(0.0) as u32;
+        let x = (content.x - frame.viewport.scroll_x).round() as i32;
+        let y = (content.y - frame.viewport.scroll_y).round() as i32;
         let width = content.width.round().max(1.0) as u32;
         let height = content.height.round().max(1.0) as u32;
         out.push(WireOopifRect {
@@ -116,7 +116,7 @@ impl CoreRenderer {
             );
         }
         let (vp_w, vp_h) = (viewport_width.max(1), viewport_height.max(1));
-        let viewport = unscrolled_viewport(vp_w, vp_h);
+        let viewport = super::viewport::viewport_of_size((vp_w, vp_h));
         let max_hints = self.max_subresource_hints();
         let limits = self.active_js_limits();
         let top_site = schemeful_site(&top_url);
@@ -311,8 +311,8 @@ impl CoreRenderer {
                 fetch_cache,
                 &mut outbound,
             ),
-            WireCrossProcessMessage::Navigate { url, replace, .. } => {
-                frame.pending_navigation = Some((url, replace));
+            WireCrossProcessMessage::Navigate { navigation, .. } => {
+                frame.pending_navigation = Some(navigation);
             }
             WireCrossProcessMessage::TreeChanged {
                 target_frame_id,
@@ -419,7 +419,7 @@ struct ChildInitialScriptsResult {
     console_errors: Vec<(Option<u32>, String)>,
     unhandled_rejections: Vec<(Option<u32>, String)>,
     pending_cookie_writes: Vec<(String, String)>,
-    pending_navigation: Option<(String, bool)>,
+    pending_navigation: Option<axp_browser_ipc::WireNavigation>,
     pending_cross_process_messages: Vec<WireCrossProcessMessage>,
     canvas_frames: HashMap<u32, (u32, u32, Vec<u8>)>,
     child_frames: HashMap<u32, crate::js::ChildFrameDoc>,
@@ -483,9 +483,7 @@ fn run_child_initial_scripts(
     *session_storage = returned.session_storage;
     *frame_tree = returned.frame_tree;
     super::frame_state::append_pending_fetch_hints(all_hints, &outcome.pending_fetches);
-    let pending_navigation = outcome
-        .pending_navigation_url
-        .map(|nav_url| (nav_url, outcome.pending_navigation_replace));
+    let pending_navigation = outcome.pending_navigation;
     let pending_cross_process_messages = outcome
         .outbound_agent_messages
         .iter()
@@ -595,21 +593,11 @@ fn deliver_remote_frame_loaded(
 }
 
 fn apply_remote_resize(frame: &mut FrameState, target_frame_id: u64, width: u32, height: u32) {
-    let w = width.max(1);
-    let h = height.max(1);
-    frame.frame_tree.set_viewport_size(target_frame_id, (w, h));
-    frame.viewport.width = w as f32;
-    frame.viewport.height = h as f32;
-    frame.styles_dirty = true;
-    frame.layout_dirty = true;
-}
-
-fn unscrolled_viewport(width: u32, height: u32) -> Viewport {
-    Viewport {
-        width: width as f32,
-        height: height as f32,
-        scroll_x: 0.0,
-        scroll_y: 0.0,
+    let size = (width.max(1), height.max(1));
+    if target_frame_id == frame.frame_tree.current_doc_frame_id() {
+        frame.resize_viewport(size);
+    } else {
+        frame.frame_tree.set_viewport_size(target_frame_id, size);
     }
 }
 
@@ -663,12 +651,13 @@ fn build_child_frame_state(
         styles_dirty: false,
         layout_dirty: false,
         layout_partial: false,
+        iframe_sizes_seq: None,
         viewport,
         ime_events: Vec::new(),
         ime_seq: 0,
         ime_cancelled: false,
         focused_slot: None,
-        focused_frame_id: None,
+        child_input: super::child_frames::ChildInput::default(),
         last_pointer_xy: None,
         hovered_slot: None,
         pointer_down_slot: None,
@@ -723,6 +712,9 @@ fn build_child_frame_state(
         allow_jit,
         pending_dialogs: Vec::new(),
         pending_navigation: init.pending_navigation,
+        queued_agent_messages: Vec::new(),
+        queued_fetches: Vec::new(),
+        renavigated_iframes: std::collections::HashSet::new(),
         cosmetic_selectors: Vec::new(),
         font_faces: crate::font_face::FontFaceRegistry::new(),
         font_faces_epoch: 0,
@@ -731,6 +723,7 @@ fn build_child_frame_state(
         shared_layout: None,
         pending_font_urls: std::collections::HashSet::new(),
         pending_stylesheet_urls: std::collections::HashSet::new(),
+        pending_image_urls: std::collections::HashSet::new(),
         font_wait_ticks: 0,
     }
 }

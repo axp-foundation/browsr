@@ -1,0 +1,503 @@
+//! Default actions of a click and of the Enter and Space keys.
+
+use ecmar::{EcmaResult, JsValue, Vm};
+
+use super::frame_nav::{base_url, first_base_attr, navigate_target, scripts_allowed};
+use super::submit::{form_entry_owner, is_disabled, is_submit_button, submit_form};
+use crate::dom::{NO_NODE, NodeSlot, SlabDom};
+use crate::js::dom_extras::make_toggle_event;
+use crate::js::ecmar_rt::js_undef;
+use crate::js::element::{ElementHandle, make_element_object, require_live_handle};
+use crate::js::events::{
+    dispatch_event_with_key, dispatch_event_with_options, element_dispatch_event,
+};
+use crate::js::focus_forms::{
+    collect_listed_form_controls, commit_user_edit, dispatch_invoker_command, form_reset,
+    radio_group, set_checkedness,
+};
+use crate::js::iframe::with_doc_dom;
+use crate::js::location::{
+    compute_next_href, is_hash_only_change, navigate_to_fragment, validate_script_navigation_url,
+};
+
+const MAX_ANCESTOR_HOPS: usize = 512;
+
+/// What a click on an element does when no listener cancels it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Action {
+    Link,
+    Button,
+    Checkbox,
+    Radio,
+    Label,
+    Summary,
+}
+
+fn is_tag(node: &NodeSlot, tag: &str) -> bool {
+    node.tag().is_some_and(|t| t.eq_ignore_ascii_case(tag))
+}
+
+fn action_of(dom: &SlabDom, node: &NodeSlot) -> Option<Action> {
+    let tag = node.tag()?.to_ascii_lowercase();
+    match tag.as_str() {
+        "a" | "area" => node.attr("href").map(|_| Action::Link),
+        "button" => Some(Action::Button),
+        "label" => Some(Action::Label),
+        "input" => {
+            let kind = node.attr("type").unwrap_or_default().trim();
+            match kind.to_ascii_lowercase().as_str() {
+                "checkbox" => Some(Action::Checkbox),
+                "radio" => Some(Action::Radio),
+                "submit" | "image" | "reset" | "button" => Some(Action::Button),
+                // Other inputs only take the focus. They stop the search for an outer element.
+                _ => None,
+            }
+        }
+        "summary" => {
+            let parent = dom.get(node.parent)?;
+            let first = parent
+                .children
+                .iter()
+                .find(|&&c| dom.get(c).is_some_and(|n| is_tag(n, "summary")));
+            (is_tag(parent, "details") && first == Some(&node.slot_index))
+                .then_some(Action::Summary)
+        }
+        _ => None,
+    }
+}
+
+/// Return the nearest element at or above `slot` that acts on a click.
+fn find_action(dom: &SlabDom, slot: u32) -> Option<(u32, u32, Action)> {
+    let mut cur = slot;
+    for _ in 0..MAX_ANCESTOR_HOPS {
+        let node = dom.get(cur)?;
+        if let Some(action) = action_of(dom, node) {
+            return Some((cur, node.generation, action));
+        }
+        let ends_label = ["input", "select", "textarea"]
+            .iter()
+            .any(|tag| is_tag(node, tag));
+        if ends_label {
+            return None;
+        }
+        cur = if node.parent == NO_NODE {
+            node.shadow_host?
+        } else {
+            node.parent
+        };
+    }
+    None
+}
+
+/// Return whether `event_type` on `slot` does something without any page script.
+pub(crate) fn has_default_action(
+    dom: &SlabDom,
+    slot: u32,
+    event_type: &str,
+    key: Option<&str>,
+) -> bool {
+    match event_type {
+        "click" => find_action(dom, slot).is_some(),
+        "keydown" => key_action(dom, slot, key).is_some(),
+        _ => false,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KeyAction {
+    Click,
+    ImplicitSubmit,
+}
+
+fn key_action(dom: &SlabDom, slot: u32, key: Option<&str>) -> Option<KeyAction> {
+    let key = key?;
+    let node = dom.get(slot)?;
+    if is_disabled(dom, slot) {
+        return None;
+    }
+    let action = action_of(dom, node);
+    match (key, action) {
+        ("Enter", Some(Action::Link | Action::Button | Action::Summary)) => Some(KeyAction::Click),
+        (" ", Some(Action::Button | Action::Checkbox | Action::Radio | Action::Summary)) => {
+            Some(KeyAction::Click)
+        }
+        ("Enter", _) if is_tag(node, "input") => Some(KeyAction::ImplicitSubmit),
+        _ => None,
+    }
+}
+
+/// Dispatch an event that comes from the user or an agent, then run its default action.
+///
+/// Return whether a listener canceled the event.
+pub(crate) fn dispatch_user_event(
+    vm: &mut Vm,
+    handle: ElementHandle,
+    event_type: &str,
+    bubbles: bool,
+    cancelable: bool,
+    key: Option<&str>,
+) -> EcmaResult<bool> {
+    if event_type == "click" {
+        let disabled = with_doc_dom(vm, handle.doc_id, |st| is_disabled(&st.dom, handle.slot))?;
+        if disabled {
+            return Ok(false);
+        }
+        let target = handle.clone();
+        return click_with_event(vm, &handle, |vm| {
+            dispatch_event_with_key(target, "click", bubbles, cancelable, key, vm)
+        });
+    }
+    let prevented =
+        dispatch_event_with_key(handle.clone(), event_type, bubbles, cancelable, key, vm)?;
+    if prevented || event_type != "keydown" {
+        return Ok(prevented);
+    }
+    match with_doc_dom(vm, handle.doc_id, |st| {
+        key_action(&st.dom, handle.slot, key)
+    })? {
+        Some(KeyAction::Click) => {
+            click_element(vm, &handle)?;
+        }
+        Some(KeyAction::ImplicitSubmit) => implicit_submit(vm, &handle)?,
+        None => {}
+    }
+    Ok(false)
+}
+
+/// Implementation of `element.click()`.
+pub(crate) fn element_click(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
+    let handle = require_live_handle(vm, this)?;
+    click_element(vm, &handle)?;
+    Ok(js_undef())
+}
+
+/// Click `handle`. Return whether a listener canceled the click.
+pub(crate) fn click_element(vm: &mut Vm, handle: &ElementHandle) -> EcmaResult<bool> {
+    dispatch_user_event(vm, handle.clone(), "click", true, true, None)
+}
+
+/// Dispatch a click on `target` through `dispatch`, then run the default action of the click.
+///
+/// `dispatch` returns whether a listener canceled the event.
+pub(crate) fn click_with_event(
+    vm: &mut Vm,
+    target: &ElementHandle,
+    dispatch: impl FnOnce(&mut Vm) -> EcmaResult<bool>,
+) -> EcmaResult<bool> {
+    let found = with_doc_dom(vm, target.doc_id, |st| {
+        let (slot, generation, action) = find_action(&st.dom, target.slot)?;
+        (!is_disabled(&st.dom, slot)).then_some((
+            ElementHandle {
+                slot,
+                generation,
+                doc_id: target.doc_id,
+            },
+            action,
+        ))
+    })?;
+    let Some((element, action)) = found else {
+        return dispatch(vm);
+    };
+    // A checkbox changes before the listeners run, so they read the new state.
+    let previous = toggle(vm, &element, action)?;
+    let prevented = match dispatch(vm) {
+        Ok(prevented) => prevented,
+        Err(err) => {
+            restore(vm, &element, previous)?;
+            return Err(err);
+        }
+    };
+    if prevented {
+        restore(vm, &element, previous)?;
+        return Ok(true);
+    }
+    let alive = with_doc_dom(vm, element.doc_id, |st| {
+        st.dom
+            .get_checked(element.slot, element.generation)
+            .is_some()
+    })?;
+    if alive {
+        run_action(vm, &element, target, action, !previous.is_empty())?;
+    }
+    Ok(false)
+}
+
+/// Checked states before a click: `(slot, generation, state)`.
+type CheckedStates = Vec<(u32, u32, Option<bool>)>;
+
+/// Change the checked state for a click. Return the old states, or nothing when none changed.
+fn toggle(vm: &mut Vm, element: &ElementHandle, action: Action) -> EcmaResult<CheckedStates> {
+    let next = match action {
+        Action::Checkbox | Action::Radio => with_doc_dom(vm, element.doc_id, |st| {
+            let node = st.dom.get(element.slot)?;
+            let checked = node.is_checked();
+            if action == Action::Radio && checked {
+                return None;
+            }
+            let slots = if action == Action::Radio {
+                radio_group(&st.dom, element.slot)
+            } else {
+                vec![element.slot]
+            };
+            let states = slots
+                .into_iter()
+                .filter_map(|slot| st.dom.get(slot).map(|n| (slot, n.generation, n.checked)))
+                .collect::<Vec<_>>();
+            Some((states, !checked))
+        })?,
+        _ => None,
+    };
+    let Some((states, checked)) = next else {
+        return Ok(Vec::new());
+    };
+    set_checkedness(vm, element, checked)?;
+    Ok(states)
+}
+
+fn restore(vm: &mut Vm, element: &ElementHandle, states: CheckedStates) -> EcmaResult<()> {
+    if states.is_empty() {
+        return Ok(());
+    }
+    with_doc_dom(vm, element.doc_id, |st| {
+        for (slot, generation, checked) in states {
+            if let Some(node) = st.dom.get_mut(slot)
+                && node.generation == generation
+            {
+                node.checked = checked;
+            }
+        }
+        st.dom.bump_mutation_epoch();
+        st.dom_mutated = true;
+    })
+}
+
+fn run_action(
+    vm: &mut Vm,
+    element: &ElementHandle,
+    target: &ElementHandle,
+    action: Action,
+    checked_changed: bool,
+) -> EcmaResult<()> {
+    match action {
+        Action::Link => follow_link(vm, element),
+        Action::Button => press_button(vm, element),
+        Action::Checkbox | Action::Radio => {
+            let connected =
+                with_doc_dom(vm, element.doc_id, |st| st.dom.is_connected(element.slot))?;
+            if checked_changed && connected {
+                dispatch_event_with_options(element.clone(), "input", true, false, vm)?;
+                dispatch_event_with_options(element.clone(), "change", true, false, vm)?;
+            }
+            Ok(())
+        }
+        Action::Label => match labeled_control(vm, element)? {
+            Some(control) if control.slot != target.slot => click_element(vm, &control).map(|_| ()),
+            _ => Ok(()),
+        },
+        Action::Summary => toggle_details(vm, element),
+    }
+}
+
+/// Return the control that `label` names in `for`, or its first control inside.
+fn labeled_control(vm: &Vm, label: &ElementHandle) -> EcmaResult<Option<ElementHandle>> {
+    let is_labelable = |n: &NodeSlot| {
+        [
+            "button", "input", "meter", "output", "progress", "select", "textarea",
+        ]
+        .iter()
+        .any(|tag| is_tag(n, tag))
+            && !n
+                .attr("type")
+                .is_some_and(|t| is_tag(n, "input") && t.eq_ignore_ascii_case("hidden"))
+    };
+    with_doc_dom(vm, label.doc_id, |st| {
+        let node = st.dom.get(label.slot)?;
+        let found = if let Some(id) = node.attr("for") {
+            st.dom.iter_slots().find(|n| {
+                !id.is_empty() && n.attr("id") == Some(id) && st.dom.is_connected(n.slot_index)
+            })
+        } else {
+            let mut stack: Vec<u32> = node.children.iter().rev().copied().collect();
+            let mut found = None;
+            while let Some(slot) = stack.pop() {
+                let Some(child) = st.dom.get(slot) else {
+                    continue;
+                };
+                if is_labelable(child) {
+                    found = Some(child);
+                    break;
+                }
+                stack.extend(child.children.iter().rev().copied());
+            }
+            found
+        };
+        found.filter(|n| is_labelable(n)).map(|n| ElementHandle {
+            slot: n.slot_index,
+            generation: n.generation,
+            doc_id: label.doc_id,
+        })
+    })
+}
+
+fn toggle_details(vm: &mut Vm, summary: &ElementHandle) -> EcmaResult<()> {
+    let toggled = with_doc_dom(vm, summary.doc_id, |st| {
+        let details = st.dom.get(summary.slot)?.parent;
+        let node = st.dom.get_mut(details)?;
+        let was_open = node.attr("open").is_some();
+        if was_open {
+            node.remove_attr("open");
+        } else {
+            node.set_attr("open", String::new());
+        }
+        let generation = node.generation;
+        st.dom.bump_mutation_epoch();
+        st.dom_mutated = true;
+        let handle = ElementHandle {
+            slot: details,
+            generation,
+            doc_id: summary.doc_id,
+        };
+        Some((handle, was_open))
+    })?;
+    let Some((details, was_open)) = toggled else {
+        return Ok(());
+    };
+    let (old, new) = if was_open {
+        ("open", "closed")
+    } else {
+        ("closed", "open")
+    };
+    let event = make_toggle_event(vm, "toggle", old, new)?;
+    let target = JsValue::from_handle(make_element_object(details, vm)?);
+    element_dispatch_event(vm, target, &[event])?;
+    Ok(())
+}
+
+fn press_button(vm: &mut Vm, button: &ElementHandle) -> EcmaResult<()> {
+    let info = with_doc_dom(vm, button.doc_id, |st| {
+        let node = st.dom.get(button.slot)?;
+        let form = form_entry_owner(&st.dom, button);
+        let resets = node
+            .attr("type")
+            .is_some_and(|t| t.trim().eq_ignore_ascii_case("reset"));
+        let command = node
+            .attr("command")
+            .filter(|c| !c.is_empty())
+            .map(str::to_owned);
+        let target = node
+            .attr("commandfor")
+            .filter(|t| !t.is_empty())
+            .map(str::to_owned);
+        Some((form, is_submit_button(node), resets, command.zip(target)))
+    })?;
+    let Some((form, submits, resets, command)) = info else {
+        return Ok(());
+    };
+    match form {
+        Some(form) if resets => form_reset(vm, &form),
+        Some(form) if submits => submit_form(vm, &form, Some(button)),
+        _ => match command {
+            Some((command, target_id)) => {
+                dispatch_invoker_command(vm, button, &command, &target_id)
+            }
+            None => Ok(()),
+        },
+    }
+}
+
+fn follow_link(vm: &mut Vm, link: &ElementHandle) -> EcmaResult<()> {
+    let Some((href, base, document_url, target)) = with_doc_dom(vm, link.doc_id, |st| {
+        let node = st.dom.get(link.slot)?;
+        let href = node.attr("href")?.trim().to_owned();
+        let target = node
+            .attr("target")
+            .map(str::to_owned)
+            .or_else(|| first_base_attr(&st.dom, "target"))
+            .unwrap_or_default();
+        let document_url = st
+            .document_base_url_for(link.doc_id)
+            .unwrap_or("about:blank")
+            .to_owned();
+        Some((href, base_url(st, link.doc_id), document_url, target))
+    })?
+    else {
+        return Ok(());
+    };
+    if let Some(script) = crate::js::realm_ops::extract_javascript_href(&href) {
+        return run_script_link(vm, link.doc_id, &script);
+    }
+    let next = compute_next_href(&base, href);
+    let own_frame = {
+        let target = target.trim();
+        target.is_empty() || target.eq_ignore_ascii_case("_self")
+    };
+    if own_frame && next.contains('#') && is_hash_only_change(&document_url, &next) {
+        return crate::js::child_realm::with_doc_realm(vm, link.doc_id, |vm| {
+            navigate_to_fragment(vm, next)
+        });
+    }
+    match validate_script_navigation_url(&base, &next) {
+        Some(url) => navigate_target(vm, link.doc_id, &target, url, None),
+        None => Ok(()),
+    }
+}
+
+/// Run the script of a `javascript:` link. An error goes to `window.onerror`.
+fn run_script_link(vm: &mut Vm, doc_id: Option<u32>, script: &str) -> EcmaResult<()> {
+    if !scripts_allowed(vm, doc_id)? {
+        return Ok(());
+    }
+    crate::js::child_realm::with_doc_realm(vm, doc_id, |vm| {
+        if let Err(err) = vm.eval_source(script) {
+            crate::js::window_events::fire_window_error(vm, doc_id, &err.to_string(), None)?;
+        }
+        Ok(())
+    })
+}
+
+/// Submit the form of `input` for the Enter key.
+fn implicit_submit(vm: &mut Vm, input: &ElementHandle) -> EcmaResult<()> {
+    commit_user_edit(vm, input)?;
+    let found = with_doc_dom(vm, input.doc_id, |st| {
+        let form = form_entry_owner(&st.dom, input)?;
+        let button = st
+            .dom
+            .iter_slots()
+            .filter(|n| is_submit_button(n))
+            .map(|n| n.slot_index)
+            .collect::<Vec<_>>();
+        let controls = collect_listed_form_controls(&st.dom, form.slot, form.doc_id);
+        let default = controls
+            .iter()
+            .map(|(h, _, _)| h.clone())
+            .find(|h| button.contains(&h.slot));
+        let text_fields = controls
+            .iter()
+            .filter_map(|(h, _, _)| st.dom.get(h.slot))
+            .filter(|n| is_tag(n, "input") && blocks_implicit_submit(n))
+            .count();
+        let default_disabled = default
+            .as_ref()
+            .is_some_and(|h| is_disabled(&st.dom, h.slot));
+        Some((form, default, default_disabled, text_fields))
+    })?;
+    let Some((form, default, default_disabled, text_fields)) = found else {
+        return Ok(());
+    };
+    match default {
+        Some(_) if default_disabled => Ok(()),
+        Some(button) => click_element(vm, &button).map(|_| ()),
+        None if text_fields <= 1 => submit_form(vm, &form, None),
+        None => Ok(()),
+    }
+}
+
+/// Return whether two inputs of this kind stop Enter from submitting a form without a button.
+fn blocks_implicit_submit(node: &NodeSlot) -> bool {
+    const OTHER_KINDS: [&str; 10] = [
+        "checkbox", "radio", "hidden", "file", "range", "color", "button", "submit", "reset",
+        "image",
+    ];
+    let kind = node.attr("type").unwrap_or_default().trim();
+    !OTHER_KINDS.iter().any(|k| kind.eq_ignore_ascii_case(k))
+}

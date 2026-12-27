@@ -3,6 +3,7 @@
 mod handler;
 mod lifecycle;
 mod overlay_click;
+mod page_area;
 mod pointer;
 
 pub use crate::app_windows::ShellLaunchConfig;

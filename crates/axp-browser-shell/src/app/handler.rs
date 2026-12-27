@@ -87,6 +87,7 @@ pub struct ShellApp {
     pub(super) ime_preedit_active: bool,
     pub(super) last_a11y_tree: Option<(u64, accesskit::TreeUpdate)>,
     pub(super) pending_inputs: Vec<ViewerInputEvent>,
+    pub(super) page_area: Option<super::page_area::SentPageArea>,
     pub(super) next_dialog_request_id: u64,
     pub(super) host_revision: u64,
     pub(super) render_pass_count: u64,
@@ -173,6 +174,7 @@ impl ShellApp {
             ime_preedit_active: false,
             last_a11y_tree: None,
             pending_inputs: Vec::new(),
+            page_area: None,
             next_dialog_request_id: 1,
             host_revision: 0,
             render_pass_count: 0,
@@ -485,6 +487,7 @@ impl ShellApp {
             &mut self.render_pass_count,
             &mut self.skipped_present_retry,
         );
+        self.sync_page_area(&ctx);
         ctx.window.set_visible(true);
         ctx.visible = true;
         ctx.schedule_redraw();

@@ -80,7 +80,9 @@ pub async fn attach_and_takeover<E: EngineAdapter>(
     let control_generation = arbiter.request_human_control();
     engine.push_control_generation(control_generation).await?;
 
-    let capture = engine.capture(frame_id, max_width, max_height).await?;
+    let capture = engine
+        .capture_redacted(frame_id, max_width, max_height)
+        .await?;
     let byte_len = publish_live_frame(
         server,
         frame_id,
@@ -233,7 +235,7 @@ impl ViewerBridge {
 
 /// Translate a sideband [`ViewerInputEvent`] into an IPC [`WireInputEvent`].
 ///
-/// Returns `Ok(None)` for `AckFrame`, and rejects non-finite wheel deltas or
+/// Returns `Ok(None)` for `AckFrame` and `PageResize`, and rejects non-finite wheel deltas or
 /// invalid `KeyDown` key lengths (`1..=64` bytes).
 pub fn translate_viewer_input(
     event: ViewerInputEvent,
@@ -263,7 +265,7 @@ pub fn translate_viewer_input(
             Ok(Some(WireInputEvent::KeyDown { key }))
         }
         ViewerInputEvent::TextInput { text } => Ok(Some(WireInputEvent::TextInput { text })),
-        ViewerInputEvent::AckFrame { .. } => Ok(None),
+        ViewerInputEvent::AckFrame { .. } | ViewerInputEvent::PageResize { .. } => Ok(None),
     }
 }
 

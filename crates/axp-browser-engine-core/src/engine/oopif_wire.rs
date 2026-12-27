@@ -41,14 +41,11 @@ pub(super) fn cross_agent_to_wire(msg: &CrossAgentMessage) -> WireCrossProcessMe
         },
         CrossAgentMessage::Navigate {
             target_frame_id,
-            url,
-            replace,
+            navigation,
             source_frame_id,
-            ..
         } => WireCrossProcessMessage::Navigate {
             target_frame_id: *target_frame_id,
-            url: url.clone(),
-            replace: *replace,
+            navigation: navigation.clone(),
             source_frame_id: *source_frame_id,
         },
         CrossAgentMessage::Focus { target_frame_id } => WireCrossProcessMessage::Focus {

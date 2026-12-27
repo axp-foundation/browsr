@@ -95,7 +95,7 @@ impl CoreRenderer {
                 let interaction = frame.interaction_state();
                 frame.styles = crate::css::compute_styles_with_state(
                     &frame.dom,
-                    &crate::css::MediaEnv::default(),
+                    &frame.media_env(),
                     &frame.cosmetic_selectors,
                     &interaction,
                 );
@@ -190,6 +190,17 @@ impl CoreRenderer {
         max_width: u32,
         max_height: u32,
     ) -> Result<RendererToHost, CoreEngineError> {
+        self.capture_page(frame_id, max_width, max_height, false)
+    }
+
+    /// Paint `frame_id`. With `redact`, sensitive content is never painted.
+    pub(super) fn capture_page(
+        &mut self,
+        frame_id: u64,
+        max_width: u32,
+        max_height: u32,
+        redact: bool,
+    ) -> Result<RendererToHost, CoreEngineError> {
         self.refresh_frame_layout_with_resources(frame_id)?;
         let frame = self
             .frames
@@ -219,6 +230,7 @@ impl CoreRenderer {
             frame,
             max_width,
             max_height,
+            redact,
             &paint_ctx,
             resolve_font,
         )

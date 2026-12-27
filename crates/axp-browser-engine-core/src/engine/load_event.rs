@@ -59,6 +59,7 @@ impl CoreRenderer {
         };
         if frame.dom.readiness == DocumentReadiness::Complete
             || !frame.lifecycle_dispatched
+            || !frame.pending_image_urls.is_empty()
             || frame
                 .dom
                 .load_delaying_iframes()

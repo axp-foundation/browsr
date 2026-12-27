@@ -367,3 +367,47 @@ fn throwing_iframe_handler_does_not_block_the_window_load() {
     deliver(&mut renderer, frame, "document", url, 200, "<p>a</p>");
     assert_eq!(text(&mut renderer, frame, "#log"), WITH_LOAD);
 }
+
+#[test]
+fn window_load_waits_for_image_decode_and_exposes_intrinsic_size() {
+    let mut renderer = CoreRenderer::new();
+    let html = r#"<!doctype html><html><body style="margin:0">
+        <div id="log"></div>
+        <img id="i" src="support/solidblue.png">
+        <script>
+            window.addEventListener('load', function () {
+                const img = document.getElementById('i');
+                document.getElementById('log').textContent = img.offsetWidth + 'x' + img.offsetHeight;
+            });
+        </script>
+    </body></html>"#;
+    let frame = open(&mut renderer, html);
+    assert_eq!(text(&mut renderer, frame, "#log"), "");
+
+    let mut png = Vec::new();
+    image::DynamicImage::new_rgba8(16, 16)
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .expect("encode 16x16 png");
+    let _ = renderer.ingest_completed_subresource(CompletedSubresource {
+        stream_id: 1,
+        status: 200,
+        headers: vec![
+            ("x-axp-frame-id".to_owned(), frame.to_string()),
+            ("x-axp-kind".to_owned(), "image".to_owned()),
+            ("x-axp-url".to_owned(), "support/solidblue.png".to_owned()),
+            ("content-type".to_owned(), "image/png".to_owned()),
+        ],
+        body: png,
+    });
+    assert_eq!(text(&mut renderer, frame, "#log"), "16x16");
+}
+
+#[test]
+fn failed_image_does_not_block_window_load() {
+    let mut renderer = CoreRenderer::new();
+    let html = format!("{LOGGER}<img src='missing.png'>");
+    let frame = open(&mut renderer, &html);
+    assert_eq!(text(&mut renderer, frame, "#log"), BEFORE_LOAD);
+    deliver(&mut renderer, frame, "image", "missing.png", 404, "");
+    assert_eq!(text(&mut renderer, frame, "#log"), WITH_LOAD);
+}

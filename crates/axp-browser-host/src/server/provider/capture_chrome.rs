@@ -2,8 +2,7 @@
 
 use axp_browser_compositor::{CompositorFrameInput, WebPaneSurface, composite_frame};
 use axp_browser_present::{
-    CaptureBarrier, DEFAULT_VIEWPORT_HEIGHT, DEFAULT_VIEWPORT_WIDTH, DamageRect, MAX_CANVAS_DIM,
-    mask_rgba_for_agent, validate_canvas_budget,
+    CaptureBarrier, DamageRect, MAX_CANVAS_DIM, mask_rgba_for_agent, validate_canvas_budget,
 };
 use axp_browser_ui::{build_chrome_control_tree, compute_chrome_layout};
 use axp_core::Error as AxpError;
@@ -39,11 +38,12 @@ pub(crate) async fn capture_chrome_or_window_surface<A: EngineAdapter + 'static>
 ) -> Result<CapturedSurface, AxpError> {
     let live_tabs = state.list_snapshots();
     let active_tab_id = state.active_tab_id(tab.window_id).or(Some(tab.tab_id));
-    let (mut layout_input, ui_viewport) = state
+    let (mut layout_input, ui_viewport, page_size) = state
         .with_ui_state(|ui| {
             (
                 ui.layout_input_with_tabs(&live_tabs, active_tab_id),
                 ui.viewport(),
+                ui.page_size(),
             )
         })
         .map_err(map_host_err)?;
@@ -92,7 +92,7 @@ pub(crate) async fn capture_chrome_or_window_surface<A: EngineAdapter + 'static>
     };
 
     let (active_pane, mut redacted, web_pane_rect) = if include_web_pane && !skip_web_pane_capture {
-        let (cap_w, cap_h) = fit_capture_dims_to_pane(pane_w, pane_h);
+        let (cap_w, cap_h) = fit_capture_dims_to_pane(pane_w, pane_h, page_size);
         let (pw, ph, rgba, pane_redacted) =
             capture_masked_tab_rgba(state, tab, cap_w, cap_h).await?;
         let x_off = pane_w.saturating_sub(pw) / 2;
@@ -267,14 +267,14 @@ fn render_chrome_pixels<A: EngineAdapter + 'static>(
     .rgba)
 }
 
-/// Compute capture dimensions preserving the renderer's `DEFAULT_VIEWPORT_WIDTH:DEFAULT_VIEWPORT_HEIGHT`
-/// aspect ratio inside `(pane_w, pane_h)` and [`MAX_CANVAS_DIM`] so web content never stretches.
+/// Compute capture dimensions preserving the aspect ratio of the page area
+/// inside `(pane_w, pane_h)` and [`MAX_CANVAS_DIM`] so web content never stretches.
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-fn fit_capture_dims_to_pane(pane_w: u32, pane_h: u32) -> (u32, u32) {
+fn fit_capture_dims_to_pane(pane_w: u32, pane_h: u32, page_size: (u32, u32)) -> (u32, u32) {
     let pw = pane_w.clamp(1, MAX_CANVAS_DIM);
     let ph = pane_h.clamp(1, MAX_CANVAS_DIM);
-    let vw = f64::from(DEFAULT_VIEWPORT_WIDTH);
-    let vh = f64::from(DEFAULT_VIEWPORT_HEIGHT);
+    let vw = f64::from(page_size.0);
+    let vh = f64::from(page_size.1);
     let scale = (f64::from(pw) / vw).min(f64::from(ph) / vh);
     let cap_w = ((vw * scale).round() as u32).clamp(1, pw);
     let cap_h = ((vh * scale).round() as u32).clamp(1, ph);
@@ -392,9 +392,14 @@ mod tests {
 
     #[test]
     fn fit_capture_dims_to_pane_preserves_viewport_aspect_ratio() {
-        assert_eq!(fit_capture_dims_to_pane(600, 948), (600, 338));
-        assert_eq!(fit_capture_dims_to_pane(1040, 748), (1040, 585));
-        assert_eq!(fit_capture_dims_to_pane(2080, 1496), (2080, 1170));
+        let page = (1280, 720);
+        assert_eq!(fit_capture_dims_to_pane(600, 948, page), (600, 338));
+        assert_eq!(fit_capture_dims_to_pane(1040, 748, page), (1040, 585));
+        assert_eq!(fit_capture_dims_to_pane(2080, 1496, page), (2080, 1170));
+        assert_eq!(
+            fit_capture_dims_to_pane(1040, 748, (1040, 748)),
+            (1040, 748)
+        );
     }
 
     #[test]

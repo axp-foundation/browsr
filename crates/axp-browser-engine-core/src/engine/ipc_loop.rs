@@ -186,6 +186,7 @@ impl CoreRenderer {
             HostToRenderer::InputEvent { frame_id, event } => {
                 self.handle_input_event(frame_id, event)
             }
+            HostToRenderer::SetViewport { width, height } => Ok(self.set_page_size(width, height)),
             HostToRenderer::PushControlGeneration { control_generation } => {
                 if control_generation > self.live_control_generation {
                     self.live_control_generation = control_generation;
@@ -199,6 +200,11 @@ impl CoreRenderer {
                 max_width,
                 max_height,
             } => self.capture(frame_id, max_width, max_height),
+            HostToRenderer::CaptureRedacted {
+                frame_id,
+                max_width,
+                max_height,
+            } => self.capture_page(frame_id, max_width, max_height, true),
             HostToRenderer::QueryDevTools { frame_id } => self.query_devtools_json(frame_id),
             HostToRenderer::SetCosmeticRules {
                 frame_id,

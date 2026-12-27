@@ -195,15 +195,14 @@ impl CoreRenderer {
             .unwrap_or_default();
         if let Ok(axp_browser_ipc::RendererToHost::TickFrameResult {
             pending_subresources,
-            navigate_url,
-            navigate_replace,
+            navigation,
             ..
         }) = self.tick_frame_with_raf(frame_id, 0, false)
             && let Some(frame) = self.frames.get_mut(&frame_id)
         {
             frame.pending_tick_subresources.extend(pending_subresources);
-            if let Some(url) = navigate_url {
-                frame.pending_navigation = Some((url, navigate_replace));
+            if navigation.is_some() {
+                frame.pending_navigation = navigation;
             }
         }
         let after_ls = self
@@ -235,6 +234,11 @@ impl CoreRenderer {
                 super::bench_subresources::subresource_url_header(&completed.headers)
             && let Some(frame) = self.frames.get_mut(&frame_id)
         {
+            let resolved = resolve_url_against_base(&frame.url, &raw_url);
+            let base_url = frame.url.clone();
+            frame.pending_image_urls.retain(|candidate| {
+                candidate != &raw_url && resolve_url_against_base(&base_url, candidate) != resolved
+            });
             if decoded_ok {
                 frame.layout_dirty = true;
                 frame.resource_epoch = frame.resource_epoch.wrapping_add(1);

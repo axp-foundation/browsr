@@ -15,8 +15,18 @@ use crate::js::iframe::{read_doc_id, with_doc_dom};
 use super::computed_style::window_get_computed_style;
 pub(super) use super::media_query::{DEFAULT_VIEWPORT_HEIGHT, DEFAULT_VIEWPORT_WIDTH};
 use super::media_query::{
-    active_viewport_size, ensure_mql_store, sync_active_viewport_globals, window_match_media,
+    active_viewport_size, ensure_mql_store, sync_active_viewport_globals, viewport_size_of,
+    window_match_media,
 };
+
+/// Return the screen size: 1280x720, or the page size where the page is larger.
+fn screen_size(vm: &Vm) -> (f64, f64) {
+    let (w, h) = viewport_size_of(vm, None);
+    (
+        w.max(DEFAULT_VIEWPORT_WIDTH),
+        h.max(DEFAULT_VIEWPORT_HEIGHT),
+    )
+}
 
 /// Register `matchMedia`, `getComputedStyle`, viewport metrics, and `screen` on `window`.
 pub(crate) fn install_window_extras(vm: &mut Vm, window: Handle) -> EcmaResult<()> {
@@ -67,8 +77,6 @@ pub(crate) fn install_window_extras(vm: &mut Vm, window: Handle) -> EcmaResult<(
         define_accessor(vm, window, name, Some(Box::new(getter)), None)?;
     }
 
-    let w = js_num(DEFAULT_VIEWPORT_WIDTH);
-    let h = js_num(DEFAULT_VIEWPORT_HEIGHT);
     for (name, getter) in [
         (
             "innerWidth",
@@ -102,6 +110,10 @@ pub(crate) fn install_window_extras(vm: &mut Vm, window: Handle) -> EcmaResult<(
         vm.set_global("devicePixelRatio", dpr);
     }
 
+    install_screen(vm, window)
+}
+
+fn install_screen(vm: &mut Vm, window: Handle) -> EcmaResult<()> {
     if let Ok(existing) = get_prop(vm, window, "screen")
         && !existing.is_undefined()
     {
@@ -110,10 +122,14 @@ pub(crate) fn install_window_extras(vm: &mut Vm, window: Handle) -> EcmaResult<(
         }
     } else {
         let screen = alloc_object(vm)?;
-        define_readonly_prop(vm, screen, "width", w)?;
-        define_readonly_prop(vm, screen, "height", h)?;
-        define_readonly_prop(vm, screen, "availWidth", w)?;
-        define_readonly_prop(vm, screen, "availHeight", h)?;
+        for name in ["width", "availWidth"] {
+            let getter = |vm: &mut Vm, _: JsValue, _: &[JsValue]| Ok(js_num(screen_size(vm).0));
+            define_accessor(vm, screen, name, Some(Box::new(getter)), None)?;
+        }
+        for name in ["height", "availHeight"] {
+            let getter = |vm: &mut Vm, _: JsValue, _: &[JsValue]| Ok(js_num(screen_size(vm).1));
+            define_accessor(vm, screen, name, Some(Box::new(getter)), None)?;
+        }
         define_readonly_prop(vm, screen, "colorDepth", js_num(24.0))?;
         define_readonly_prop(vm, screen, "pixelDepth", js_num(24.0))?;
         let screen_val = JsValue::from_handle(screen);

@@ -15,7 +15,8 @@ use crate::dom::SlabDom;
 use crate::font_face::FontFaceRegistry;
 use crate::images::DecodedImageCache;
 use crate::js::cssom_sheet::{active_adopted_css_for_doc, has_adopted_css_for_doc};
-use crate::js::dom_extras::current_media_env;
+use crate::js::dom_bridge::with_bridge;
+use crate::js::dom_extras::media_env_for_doc;
 use crate::js::ecmar_rt::{get_vm_data, get_vm_data_mut, set_vm_data, type_error};
 use crate::js::iframe::with_doc_dom;
 use crate::layout::{
@@ -157,6 +158,31 @@ pub(crate) fn set_vm_images(vm: &mut Vm, epoch: u64, cache: Arc<DecodedImageCach
     set_vm_data(vm, ActiveImages { epoch, cache });
 }
 
+/// Return whether the main document has any non-`data:` `<img>` element not yet in `ActiveImages`.
+pub(crate) fn main_document_has_pending_images(vm: &Vm) -> EcmaResult<bool> {
+    let base_url = with_bridge(vm, |s| s.base_url.clone()).ok().flatten();
+    let cache = get_vm_data::<ActiveImages>(vm).map(|i| Arc::clone(&i.cache));
+    with_doc_dom(vm, None, |state| {
+        state.dom.iter_slots().any(|slot| {
+            if !slot.tag().is_some_and(|t| t.eq_ignore_ascii_case("img")) {
+                return false;
+            }
+            let Some(raw) = slot.attr("src").map(str::trim).filter(|s| !s.is_empty()) else {
+                return false;
+            };
+            if raw
+                .get(..5)
+                .is_some_and(|p| p.eq_ignore_ascii_case("data:"))
+            {
+                return false;
+            }
+            cache
+                .as_ref()
+                .is_none_or(|c| c.peek_resolved(base_url.as_deref(), raw).is_none())
+        })
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 fn layout_cache_key(
     env: &MediaEnv,
@@ -261,7 +287,7 @@ pub(crate) fn compute_doc_layout_and_styles<R>(
     doc_id: Option<u32>,
     f: impl FnOnce(&SlabDom, &LayoutTree, &StyleMap) -> R,
 ) -> EcmaResult<R> {
-    let env = current_media_env(vm);
+    let env = media_env_for_doc(vm, doc_id);
     let vw = env.viewport_width.to_bits();
     let vh = env.viewport_height.to_bits();
     let scheme = color_scheme_tag(env.color_scheme);

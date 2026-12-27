@@ -13,9 +13,9 @@ use axp_browser_net::{
     Cookie, CookieJar, CorsRequest, CorsResponseHeaders, FilterEngine, HstsStore, IpFilterPolicy,
     MAX_COOKIE_BYTES, MAX_COOKIES_PER_ORIGIN, MAX_TRANSFER_ID_BYTES, NetError, NetworkClient,
     NetworkClientConfig, NetworkRequest, PartitionedStorage, SingleFlight, SingleFlightKey,
-    StorageQuotas, TransferBroker, TransferLimits, check_ip_allowed, evaluate_cors,
-    is_public_suffix, parse_clear_site_data, resolve_and_filter_host, sanitize_filename,
-    sanitize_redirect_headers, sha256_hex, validate_transfer_id,
+    StorageQuotas, TopLevelNavigation, TransferBroker, TransferLimits, check_ip_allowed,
+    evaluate_cors, is_public_suffix, parse_clear_site_data, resolve_and_filter_host,
+    sanitize_filename, sanitize_redirect_headers, sha256_hex, validate_transfer_id,
 };
 use http::Method;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -902,6 +902,7 @@ async fn network_client_redirect_strips_sensitive_headers_and_enforces_limits()
             max_body_bytes: None,
             cookie_context: None,
             cors_request_origin: None,
+            top_level: None,
         })
         .await?;
 
@@ -1990,5 +1991,119 @@ async fn http2_protocol_error_falls_back_to_http1_over_fresh_tls()
     assert_eq!(h1_hits.load(Ordering::SeqCst), 1);
 
     let _ = srv.await;
+    Ok(())
+}
+
+/// Answer each request with the next entry of `replies` and record what the browser sent.
+fn spawn_scripted_server(
+    listener: TcpListener,
+    replies: Vec<String>,
+) -> Arc<tokio::sync::Mutex<Vec<String>>> {
+    let seen = Arc::new(tokio::sync::Mutex::new(Vec::new()));
+    let log = Arc::clone(&seen);
+    tokio::spawn(async move {
+        for reply in replies {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                return;
+            };
+            let head = read_http_request_head(&mut stream)
+                .await
+                .unwrap_or_default();
+            log.lock().await.push(head.to_ascii_lowercase());
+            let _ = stream.write_all(reply.as_bytes()).await;
+        }
+    });
+    seen
+}
+
+fn scripted_reply(status: &str, headers: &str) -> String {
+    format!("HTTP/1.1 {status}\r\n{headers}content-length: 0\r\nconnection: close\r\n\r\n")
+}
+
+#[tokio::test]
+async fn form_post_keeps_its_body_on_307_and_hides_the_origin_from_a_third_origin()
+-> Result<(), Box<dyn std::error::Error>> {
+    let (first, second) = (
+        TcpListener::bind("127.0.0.1:0").await?,
+        TcpListener::bind("127.0.0.1:0").await?,
+    );
+    let (first_addr, second_addr) = (first.local_addr()?, second.local_addr()?);
+    let to_second = scripted_reply(
+        "307 Temporary Redirect",
+        &format!("location: http://{second_addr}/end\r\n"),
+    );
+    let first_log = spawn_scripted_server(first, vec![to_second]);
+    let second_log = spawn_scripted_server(second, vec![scripted_reply("200 OK", "")]);
+    let client = NetworkClient::new(NetworkClientConfig {
+        ip_policy: IpFilterPolicy::AllowLoopback,
+        ..NetworkClientConfig::default()
+    })?;
+    let mut request = NetworkRequest::get(format!("http://{first_addr}/start"));
+    request.method = Method::POST;
+    request.body = Some(b"a=1".to_vec());
+    request.top_level = Some(TopLevelNavigation {
+        initiator_origin: Some("http://localhost:1".to_owned()),
+    });
+    assert_eq!(client.send(request).await?.status, 200);
+
+    let first_head = first_log.lock().await.join("");
+    assert!(first_head.starts_with("post /start "), "{first_head}");
+    assert!(first_head.contains("origin: http://localhost:1\r\n"));
+    let second_head = second_log.lock().await.join("");
+    assert!(second_head.starts_with("post /end "), "{second_head}");
+    assert!(second_head.contains("origin: null\r\n"));
+    assert!(second_head.contains("content-length: 3\r\n"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn cookies_of_a_page_load_follow_same_site_rules() -> Result<(), Box<dyn std::error::Error>> {
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let origin = format!("http://{}", listener.local_addr()?);
+    let cookies = "set-cookie: lax=1; SameSite=Lax\r\nset-cookie: strict=1; SameSite=Strict\r\n";
+    let log = spawn_scripted_server(
+        listener,
+        vec![
+            scripted_reply("200 OK", cookies),
+            scripted_reply("200 OK", ""),
+            scripted_reply("200 OK", ""),
+            scripted_reply("200 OK", ""),
+        ],
+    );
+    let client = NetworkClient::new(NetworkClientConfig {
+        ip_policy: IpFilterPolicy::AllowLoopback,
+        ..NetworkClientConfig::default()
+    })?
+    .with_cookie_jar(Arc::new(Mutex::new(CookieJar::new())));
+    let load = |method: Method, initiator: Option<&str>| {
+        let mut request = NetworkRequest::get(format!("{origin}/"));
+        request.method = method;
+        request.cookie_context = Some(("p1".to_owned(), origin.clone()));
+        request.top_level = Some(TopLevelNavigation {
+            initiator_origin: initiator.map(str::to_owned),
+        });
+        client.send(request)
+    };
+    load(Method::GET, None).await?;
+    load(Method::POST, Some(&origin)).await?;
+    load(Method::GET, Some("https://other.example")).await?;
+    load(Method::POST, Some("https://other.example")).await?;
+
+    let log = log.lock().await;
+    assert!(
+        log[1].contains("lax=1") && log[1].contains("strict=1"),
+        "{}",
+        log[1]
+    );
+    assert!(
+        log[2].contains("lax=1") && !log[2].contains("strict=1"),
+        "{}",
+        log[2]
+    );
+    assert!(
+        !log[3].contains("lax=1") && !log[3].contains("strict=1"),
+        "{}",
+        log[3]
+    );
     Ok(())
 }

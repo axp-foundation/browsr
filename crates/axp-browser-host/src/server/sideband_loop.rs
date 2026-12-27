@@ -11,10 +11,6 @@ use crate::error::HostError;
 use crate::server::state::BrowserServerState;
 use crate::viewer::ViewerBridge;
 
-/// Default maximum capture width used when publishing live viewer frames.
-pub const DEFAULT_SIDEBAND_CAPTURE_WIDTH: u32 = 1280;
-/// Default maximum capture height used when publishing live viewer frames.
-pub const DEFAULT_SIDEBAND_CAPTURE_HEIGHT: u32 = 720;
 /// Hard cap on concurrent viewer sideband connections.
 pub const MAX_CONCURRENT_VIEWERS: usize = 16;
 
@@ -92,13 +88,11 @@ async fn capture_and_publish<A: EngineAdapter + 'static>(
     frame_id: u64,
     viewport_rev: u64,
 ) -> Result<(), HostError> {
+    let (width, height) = state.commands().page_area()?;
+    // An agent can hold the token of this stream.
     let capture = state
         .adapter()
-        .capture(
-            frame_id,
-            DEFAULT_SIDEBAND_CAPTURE_WIDTH,
-            DEFAULT_SIDEBAND_CAPTURE_HEIGHT,
-        )
+        .capture_redacted(frame_id, width, height)
         .await?;
     let _ = bridge
         .publish_frame(

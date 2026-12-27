@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use axp_browser_ipc::{WireNodeRef, WireObservation};
+use axp_browser_ipc::{WireNavigation, WireNodeRef, WireObservation};
 use axp_browser_net::{CookieJar, PartitionedStorage, TransferBroker, TransferLimits};
 use tokio::sync::Mutex;
 
@@ -56,6 +56,8 @@ pub(crate) struct MultiProcessState {
     pub(crate) frame_routes: HashMap<u64, FrameRoute>,
     next_frame_id: u64,
     pub(crate) live_control_generation: u64,
+    /// Page size of every renderer process, once the host set one.
+    pub(crate) page_size: Option<(u32, u32)>,
 }
 
 impl MultiProcessState {
@@ -69,6 +71,7 @@ impl MultiProcessState {
             frame_routes: HashMap::new(),
             next_frame_id: 1,
             live_control_generation: 0,
+            page_size: None,
         }
     }
 
@@ -313,7 +316,8 @@ impl EngineAdapter for MultiProcessEngine {
         profile_id: &str,
         url: &str,
     ) -> Result<NavigatedState, HostError> {
-        Box::pin(self.navigate_document(tab_id, frame_id, profile_id, url, None))
+        let request = WireNavigation::get(url);
+        Box::pin(self.navigate_document(tab_id, frame_id, profile_id, &request, None))
             .await?
             .ok_or_else(|| HostError::Server(format!("navigation to {url} was cancelled")))
     }
@@ -410,6 +414,24 @@ impl EngineAdapter for MultiProcessEngine {
         }
     }
 
+    async fn set_page_size(&self, width: u32, height: u32) -> Result<(), HostError> {
+        let renderers: Vec<Arc<SupervisedRenderer>> = {
+            let mut state = self.state.lock().await;
+            state.page_size = Some((width, height));
+            state.processes.values().cloned().collect()
+        };
+        let mut result = Ok(());
+        for renderer in renderers {
+            // A dead process gets the size when it starts again.
+            if let Err(err) = renderer.set_page_size(width, height).await
+                && !matches!(err, HostError::TransportClosed)
+            {
+                result = Err(err);
+            }
+        }
+        result
+    }
+
     async fn capture(
         &self,
         frame_id: u64,
@@ -420,6 +442,19 @@ impl EngineAdapter for MultiProcessEngine {
         route
             .renderer
             .capture(route.child_frame_id, max_width, max_height)
+            .await
+    }
+
+    async fn capture_redacted(
+        &self,
+        frame_id: u64,
+        max_width: u32,
+        max_height: u32,
+    ) -> Result<CaptureResult, HostError> {
+        let (_, route) = self.route_for_frame(frame_id).await?;
+        route
+            .renderer
+            .capture_redacted(route.child_frame_id, max_width, max_height)
             .await
     }
 
@@ -448,7 +483,19 @@ impl EngineAdapter for MultiProcessEngine {
         url: &str,
         cancel: tokio::sync::watch::Receiver<bool>,
     ) -> Result<Option<NavigatedState>, HostError> {
-        Box::pin(self.navigate_document(tab_id, frame_id, profile_id, url, Some(cancel))).await
+        let request = WireNavigation::get(url);
+        Box::pin(self.navigate_document(tab_id, frame_id, profile_id, &request, Some(cancel))).await
+    }
+
+    async fn navigate_page_request(
+        &self,
+        tab_id: u64,
+        frame_id: u64,
+        profile_id: &str,
+        request: &WireNavigation,
+        cancel: Option<tokio::sync::watch::Receiver<bool>>,
+    ) -> Result<Option<NavigatedState>, HostError> {
+        Box::pin(self.navigate_document(tab_id, frame_id, profile_id, request, cancel)).await
     }
 
     async fn tick_frame(
@@ -487,7 +534,7 @@ impl EngineAdapter for MultiProcessEngine {
         &self,
         frame_id: u64,
         initial_hints: Vec<axp_browser_ipc::WireSubresourceHint>,
-    ) -> Result<(u64, Option<(String, bool)>), HostError> {
+    ) -> Result<(u64, Option<axp_browser_ipc::WireNavigation>), HostError> {
         let (_, route) = self.route_for_frame(frame_id).await?;
         EngineAdapter::drain_frame_subresources(
             route.renderer.as_ref(),

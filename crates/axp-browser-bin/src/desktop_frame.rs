@@ -11,7 +11,7 @@ use crate::desktop_transport::DesktopSidebandSession;
 
 fn viewer_to_wire_input(event: ViewerInputEvent) -> Option<WireInputEvent> {
     match event {
-        ViewerInputEvent::AckFrame { .. } => None,
+        ViewerInputEvent::AckFrame { .. } | ViewerInputEvent::PageResize { .. } => None,
         ViewerInputEvent::PointerMove { x, y } => Some(WireInputEvent::PointerMove { x, y }),
         ViewerInputEvent::PointerDown { x, y, button } => {
             Some(WireInputEvent::PointerDown { x, y, button })
@@ -50,7 +50,7 @@ pub(crate) async fn push_frame_for<A: EngineAdapter + 'static>(
 
 /// Forward a viewer input event to the active tab without blocking on network navigation.
 ///
-/// Returns `Ok(Some((tab_id, url, replace)))` when the input triggered a link/script navigation
+/// Returns `Ok(Some((tab_id, request)))` when the input triggered a link/script navigation
 /// that the caller should spawn asynchronously via `LiveTabScheduler::spawn_user_navigation`.
 pub(crate) async fn handle_viewer_input<A: EngineAdapter + 'static>(
     server: &mut DesktopSidebandSession,
@@ -59,7 +59,7 @@ pub(crate) async fn handle_viewer_input<A: EngineAdapter + 'static>(
     size: (u32, u32),
     frame_seq: &mut u64,
     include_devtools: bool,
-) -> Result<Option<(u64, String, bool)>, String> {
+) -> Result<Option<(u64, axp_browser_ipc::WireNavigation)>, String> {
     if matches!(
         event,
         ViewerInputEvent::AckFrame { .. } | ViewerInputEvent::PointerMove { .. }
@@ -83,8 +83,8 @@ pub(crate) async fn handle_viewer_input<A: EngineAdapter + 'static>(
             return Ok(None);
         }
     };
-    if let Some(target_url) = outcome.navigate_url {
-        return Ok(Some((tab_id, target_url, outcome.navigate_replace)));
+    if let Some(request) = outcome.navigation {
+        return Ok(Some((tab_id, request)));
     }
     if outcome.applied {
         let (fid, next_url) = active_tab_frame(state)

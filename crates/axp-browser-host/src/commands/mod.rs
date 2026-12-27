@@ -9,6 +9,7 @@ mod groups_workspaces;
 mod idempotency;
 mod interaction;
 mod navigation;
+mod page_area;
 mod permissions;
 mod presentation;
 mod privacy_creds;

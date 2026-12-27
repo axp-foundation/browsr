@@ -33,7 +33,7 @@ pub(crate) use cache_api::install_cache_api;
 pub(crate) use canvas::{element_get_context, evict_doc_canvas_contexts, snapshot_canvas_frames};
 pub(crate) use canvas_export::{element_to_blob, element_to_data_url};
 pub(crate) use channel::{deliver_remote_port_message, materialize_remote_ports};
-pub(crate) use collections::extract_headers_entries;
+pub(crate) use collections::{extract_headers_entries, validate_submitter};
 pub(crate) use eme::is_media_keys_object;
 pub(crate) use helpers::{
     alloc_typed_array, collect_pairs_from_object, install_web_std_apis, is_callable,

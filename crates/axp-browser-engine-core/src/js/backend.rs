@@ -188,10 +188,12 @@ pub struct JsRunOutcome {
     pub scroll_to: Option<(f32, f32)>,
     /// Most recent same-document URL update via `history.pushState`, `replaceState`, `back`/`forward`, or hash change.
     pub last_url: Option<String>,
-    /// Navigation URL requested by script via `location.href`, `assign()`, `replace()`, or `location.search`.
-    pub pending_navigation_url: Option<String>,
-    /// `true` when `pending_navigation_url` came from `location.replace(...)` (adds no history entry).
-    pub pending_navigation_replace: bool,
+    /// Page load that a script, link, or form asked for.
+    pub pending_navigation: Option<axp_browser_ipc::WireNavigation>,
+    /// Focus change that scripts or user input made in this turn.
+    pub(crate) focus_change: crate::js::focus_forms::FocusChange,
+    /// Frame of the main document of this turn.
+    pub document_frame_id: u64,
     /// Ordered history URLs recorded via `history.pushState` / `history.replaceState`.
     pub history_entries: Vec<String>,
     /// Form ids (or `slot:<n>`) submitted via `form.submit()`.

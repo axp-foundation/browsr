@@ -4,7 +4,7 @@ use std::borrow::Cow;
 
 use axp_browser_ipc::WireRect;
 
-use crate::css::{Display, MediaEnv, Visibility, compute_styles_with_state};
+use crate::css::{Display, Visibility, compute_styles_with_state};
 use crate::dom::{NodeKind, SlabDom};
 use crate::error::CoreEngineError;
 use crate::layout::LayoutTree;
@@ -55,7 +55,7 @@ impl CoreRenderer {
             let interaction = frame.interaction_state();
             Cow::Owned(compute_styles_with_state(
                 &frame.dom,
-                &MediaEnv::default(),
+                &frame.media_env(),
                 &frame.cosmetic_selectors,
                 &interaction,
             ))

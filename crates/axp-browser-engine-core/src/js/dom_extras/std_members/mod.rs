@@ -10,4 +10,4 @@ mod nav_window_std;
 
 pub(crate) use html_element_std::form_associated_value;
 pub(crate) use install::install_std_members_apis;
-pub(crate) use nav_window_std::make_toggle_event;
+pub(crate) use nav_window_std::{construct_js, make_toggle_event};

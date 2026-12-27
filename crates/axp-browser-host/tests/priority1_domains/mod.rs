@@ -82,6 +82,17 @@ async fn windows_create_focus_resize_and_close_closes_live_tabs() -> TestResult 
     assert_eq!(ui.value["viewport"]["width"].as_u64(), Some(1024));
     assert_eq!(ui.value["viewport"]["height"].as_u64(), Some(640));
 
+    // Without a window on screen, the page area follows the window size.
+    let (page_width, page_height) = state.commands().page_area()?;
+    assert!(page_width < 1024 && page_height < 640);
+    state.set_measured_viewport(1024, 640, true);
+    state
+        .commands()
+        .resize_window(&human, win2.window_id, 800, 500, &opts)
+        .await?;
+    assert_eq!(state.commands().page_area()?, (page_width, page_height));
+    state.set_measured_viewport(800, 500, false);
+
     let closed = state
         .commands()
         .close_window(&human, win2.window_id, &opts)

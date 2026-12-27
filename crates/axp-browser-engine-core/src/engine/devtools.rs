@@ -8,7 +8,7 @@ use axp_browser_proto::{
     DevToolsSourceEntry, DevToolsStorageEntry, MAX_DEVTOOLS_ROWS,
 };
 
-use crate::css::{MediaEnv, compute_styles_with_state};
+use crate::css::compute_styles_with_state;
 use crate::dom::{NodeKind, SlabDom};
 use crate::error::CoreEngineError;
 
@@ -109,7 +109,7 @@ fn populate_dom_and_styles(frame: &FrameState, snap: &mut DevToolsSnapshot) {
         let interaction = frame.interaction_state();
         Cow::Owned(compute_styles_with_state(
             &frame.dom,
-            &MediaEnv::default(),
+            &frame.media_env(),
             &frame.cosmetic_selectors,
             &interaction,
         ))

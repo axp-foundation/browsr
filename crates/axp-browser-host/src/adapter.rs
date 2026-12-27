@@ -92,10 +92,8 @@ pub struct ActionResult {
 pub struct InputResult {
     /// `true` when the input changed DOM, focus, scroll, or requested navigation.
     pub applied: bool,
-    /// Optional resolved URL when the input activated a link, submitted a GET form, or triggered script navigation.
-    pub navigate_url: Option<String>,
-    /// `true` when the navigation came from `location.replace(...)` (adds no history entry).
-    pub navigate_replace: bool,
+    /// Page load that the input asked for through a link, form, or script.
+    pub navigation: Option<axp_browser_ipc::WireNavigation>,
     /// Renderer mutation sequence after handling the event.
     pub mutation_seq: u64,
     /// Renderer projection cursor after handling the event.
@@ -119,10 +117,8 @@ pub struct FrameTickResult {
     pub next_due_ms: Option<u64>,
     /// Most recent JavaScript error recorded on the frame, if any.
     pub last_script_error: Option<String>,
-    /// Optional script-initiated navigation URL (`http`/`https`).
-    pub navigate_url: Option<String>,
-    /// `true` when the script navigation came from `location.replace(...)`.
-    pub navigate_replace: bool,
+    /// Page load that the page asked for.
+    pub navigation: Option<axp_browser_ipc::WireNavigation>,
     /// Unique request IDs of in-flight fetches or XHRs aborted during this tick.
     pub cancelled_fetch_ids: Vec<u64>,
     /// Outbound realtime/WebSocket commands emitted by the frame during this tick.
@@ -235,13 +231,38 @@ pub trait EngineAdapter: Send + Sync {
         control_generation: u64,
     ) -> impl Future<Output = Result<u64, HostError>> + Send;
 
-    /// Capture a bounded RGBA8 visual snapshot of `frame_id`.
+    /// Lay every page out at `width` x `height` CSS pixels, also pages that open later.
+    ///
+    /// Adapters without a layout engine keep the default, which does nothing.
+    fn set_page_size(
+        &self,
+        _width: u32,
+        _height: u32,
+    ) -> impl Future<Output = Result<(), HostError>> + Send {
+        async { Ok(()) }
+    }
+
+    /// Capture a bounded RGBA8 visual snapshot of `frame_id`. Only the person at the screen sees it.
     fn capture(
         &self,
         frame_id: u64,
         max_width: u32,
         max_height: u32,
     ) -> impl Future<Output = Result<CaptureResult, HostError>> + Send;
+
+    /// Capture `frame_id` without its sensitive content. Every image for an agent uses this.
+    fn capture_redacted(
+        &self,
+        frame_id: u64,
+        max_width: u32,
+        max_height: u32,
+    ) -> impl Future<Output = Result<CaptureResult, HostError>> + Send {
+        async move {
+            let mut capture = self.capture(frame_id, max_width, max_height).await?;
+            capture.mask_sensitive()?;
+            Ok(capture)
+        }
+    }
 
     /// Query live DevTools telemetry snapshot for `frame_id`.
     fn query_devtools(
@@ -271,6 +292,43 @@ pub trait EngineAdapter: Send + Sync {
             self.navigate_in_profile(tab_id, frame_id, profile_id, url)
                 .await
                 .map(Some)
+        }
+    }
+
+    /// Load the document that a page asked for, with the form data of a `POST` request.
+    ///
+    /// Returns `Ok(None)` when `cancel` stops the network fetch.
+    fn navigate_page_request(
+        &self,
+        tab_id: u64,
+        frame_id: u64,
+        profile_id: &str,
+        request: &axp_browser_ipc::WireNavigation,
+        cancel: Option<tokio::sync::watch::Receiver<bool>>,
+    ) -> impl Future<Output = Result<Option<NavigatedState>, HostError>> + Send {
+        async move {
+            if request.post.is_some() {
+                return Err(HostError::Server(format!(
+                    "cannot send the form to {}: this engine adapter has no POST support",
+                    request.url
+                )));
+            }
+            match cancel {
+                Some(cancel) => {
+                    self.navigate_cancellable_in_profile(
+                        tab_id,
+                        frame_id,
+                        profile_id,
+                        &request.url,
+                        cancel,
+                    )
+                    .await
+                }
+                None => self
+                    .navigate_in_profile(tab_id, frame_id, profile_id, &request.url)
+                    .await
+                    .map(Some),
+            }
         }
     }
 
@@ -305,7 +363,8 @@ pub trait EngineAdapter: Send + Sync {
         &self,
         _frame_id: u64,
         _initial_hints: Vec<axp_browser_ipc::WireSubresourceHint>,
-    ) -> impl Future<Output = Result<(u64, Option<(String, bool)>), HostError>> + Send {
+    ) -> impl Future<Output = Result<(u64, Option<axp_browser_ipc::WireNavigation>), HostError>> + Send
+    {
         async move { Ok((0, None)) }
     }
 
@@ -681,8 +740,7 @@ impl EngineAdapter for InProcessTestAdapter {
             .ok_or(HostError::UnknownFrame(frame_id))?;
         Ok(InputResult {
             applied: false,
-            navigate_url: None,
-            navigate_replace: false,
+            navigation: None,
             mutation_seq: frame.mutation_seq,
             cursor: frame.cursor,
         })

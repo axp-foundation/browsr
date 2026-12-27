@@ -18,7 +18,7 @@ use crate::js::ecmar_rt::{
 use crate::js::http_cache::{FetchCacheMode, next_fetch_request_id};
 
 /// Construct an instance of a JS constructor via `Reflect.construct`.
-pub(super) fn construct_js(vm: &mut Vm, ctor: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
+pub(crate) fn construct_js(vm: &mut Vm, ctor: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
     if let Some(reflect) = crate::js::ecmar_rt::original_reflect(vm)
         && let Some(rh) = reflect.as_handle()
         && let Ok(construct_fn) = get_prop(vm, rh, "construct")

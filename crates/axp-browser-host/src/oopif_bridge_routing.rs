@@ -345,6 +345,12 @@ impl OopifProcessPoolBridge {
                         != Some(tick.mutation_seq)
                 };
                 total.add(&tick, changed);
+                if self
+                    .resize_children(child_fid, &adapter, target_fid, tick.mutation_seq)
+                    .await
+                {
+                    total.next_due_ms = Some(0);
+                }
                 if !tick.pending_subresources.is_empty() {
                     let (doc_hints, other_hints): (Vec<_>, Vec<_>) = tick
                         .pending_subresources
@@ -370,10 +376,10 @@ impl OopifProcessPoolBridge {
                     )
                     .await;
                 }
-                navigations.extend(tick.navigate_url.map(|url| ChildNavigation {
+                navigations.extend(tick.navigation.map(|request| ChildNavigation {
                     child_frame_id: child_fid,
                     source_frame_id: child_fid,
-                    url,
+                    request,
                 }));
             }
         }
@@ -728,6 +734,7 @@ impl OopifProcessPoolBridge {
         child_frame_id: u64,
         width: u32,
         height: u32,
+        redact: bool,
     ) -> Result<Option<CaptureResult>, HostError> {
         let target = {
             let state = self.state.lock().await;
@@ -746,9 +753,9 @@ impl OopifProcessPoolBridge {
         };
         target
             .0
-            .capture_single_process(target.1, width, height)
+            .capture_own_process(target.1, width, height, redact)
             .await
-            .map(Some)
+            .map(|(capture, _)| Some(capture))
     }
 
     /// Forward an input event to an OOPIF child frame's dedicated site process.
@@ -773,13 +780,12 @@ impl OopifProcessPoolBridge {
             (proc.adapter().clone(), fid)
         };
         let mut outcome = target.0.send_input_single_process(target.1, event).await?;
-        if let Some(url) = outcome.navigate_url.take() {
-            // The link belongs to the iframe, so the page around it stays.
-            outcome.navigate_replace = false;
+        // The link belongs to the iframe, so the page around it stays.
+        if let Some(request) = outcome.navigation.take() {
             Box::pin(self.navigate_child(ChildNavigation {
                 child_frame_id,
                 source_frame_id: child_frame_id,
-                url,
+                request,
             }))
             .await;
         }

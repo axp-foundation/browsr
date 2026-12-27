@@ -69,6 +69,8 @@ struct SupervisedState {
     crashed_this_gen: bool,
     last_exit_status: Option<ChildExitStatus>,
     last_auto_restart_at: Option<Instant>,
+    /// Page size that a restarted process gets.
+    page_size: Option<(u32, u32)>,
 }
 
 /// Supervises a live out-of-process renderer child and its IPC adapter.
@@ -127,6 +129,7 @@ impl SupervisedRenderer {
             crashed_this_gen: false,
             last_exit_status: None,
             last_auto_restart_at: None,
+            page_size: None,
         };
         Ok(Self {
             config,
@@ -217,6 +220,10 @@ impl SupervisedRenderer {
             self.web_storage.as_ref(),
         )
         .await?;
+        let page_size = self.state.lock().await.page_size;
+        if let Some((width, height)) = page_size {
+            active.adapter.set_page_size(width, height).await?;
+        }
         let new_pid = active.child.pid();
         let mut state = self.state.lock().await;
         state.crashed_this_gen = false;
@@ -248,14 +255,14 @@ impl SupervisedRenderer {
         Ok(())
     }
 
-    /// Fetch the document at `url`. Returns `Ok(None)` when `cancel` stops the fetch.
+    /// Fetch the document that `request` names. Returns `Ok(None)` when `cancel` stops the fetch.
     pub(crate) async fn fetch_document(
         &self,
-        url: &str,
+        request: &axp_browser_ipc::WireNavigation,
         cancel: Option<tokio::sync::watch::Receiver<bool>>,
     ) -> Result<Option<FetchedDocument>, HostError> {
         let (_, adapter) = self.current_adapter().await?;
-        Box::pin(adapter.fetch_document(url, cancel)).await
+        Box::pin(adapter.fetch_document(request, cancel)).await
     }
 
     /// Load `doc` into `frame_id`, or into a new root frame when `frame_id` is `None`.
@@ -382,6 +389,13 @@ impl EngineAdapter for SupervisedRenderer {
         self.record_if_transport_error(call_gen, result).await
     }
 
+    async fn set_page_size(&self, width: u32, height: u32) -> Result<(), HostError> {
+        self.state.lock().await.page_size = Some((width, height));
+        let (call_gen, adapter) = self.current_adapter().await?;
+        let result = adapter.set_page_size(width, height).await;
+        self.record_if_transport_error(call_gen, result).await
+    }
+
     async fn capture(
         &self,
         frame_id: u64,
@@ -390,6 +404,19 @@ impl EngineAdapter for SupervisedRenderer {
     ) -> Result<CaptureResult, HostError> {
         let (call_gen, adapter) = self.current_adapter().await?;
         let result = adapter.capture(frame_id, max_width, max_height).await;
+        self.record_if_transport_error(call_gen, result).await
+    }
+
+    async fn capture_redacted(
+        &self,
+        frame_id: u64,
+        max_width: u32,
+        max_height: u32,
+    ) -> Result<CaptureResult, HostError> {
+        let (call_gen, adapter) = self.current_adapter().await?;
+        let result = adapter
+            .capture_redacted(frame_id, max_width, max_height)
+            .await;
         self.record_if_transport_error(call_gen, result).await
     }
 
@@ -439,6 +466,27 @@ impl EngineAdapter for SupervisedRenderer {
         self.record_if_transport_error(call_gen, result).await
     }
 
+    async fn navigate_page_request(
+        &self,
+        tab_id: u64,
+        frame_id: u64,
+        profile_id: &str,
+        request: &axp_browser_ipc::WireNavigation,
+        cancel: Option<tokio::sync::watch::Receiver<bool>>,
+    ) -> Result<Option<crate::adapter::NavigatedState>, HostError> {
+        let (call_gen, adapter) = self.current_adapter().await?;
+        let result = EngineAdapter::navigate_page_request(
+            adapter.as_ref(),
+            tab_id,
+            frame_id,
+            profile_id,
+            request,
+            cancel,
+        )
+        .await;
+        self.record_if_transport_error(call_gen, result).await
+    }
+
     async fn tick_frame(
         &self,
         frame_id: u64,
@@ -466,7 +514,7 @@ impl EngineAdapter for SupervisedRenderer {
         &self,
         frame_id: u64,
         initial_hints: Vec<axp_browser_ipc::WireSubresourceHint>,
-    ) -> Result<(u64, Option<(String, bool)>), HostError> {
+    ) -> Result<(u64, Option<axp_browser_ipc::WireNavigation>), HostError> {
         let (call_gen, adapter) = self.current_adapter().await?;
         let result =
             EngineAdapter::drain_frame_subresources(adapter.as_ref(), frame_id, initial_hints)

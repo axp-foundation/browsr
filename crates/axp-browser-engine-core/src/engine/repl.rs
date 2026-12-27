@@ -104,6 +104,9 @@ impl CoreRenderer {
         frame.frame_tree = returned.frame_tree;
 
         apply_turn_side_effects(frame, &outcome);
+        frame
+            .queued_agent_messages
+            .extend(outcome.outbound_agent_messages.iter().cloned());
         super::bench_subresources::record_turn_subresource_hints(frame, &outcome, max_hints);
 
         let mut console_entries: Vec<DevToolsConsoleEntry> = outcome

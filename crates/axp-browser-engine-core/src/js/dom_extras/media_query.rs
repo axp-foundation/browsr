@@ -169,10 +169,16 @@ pub(crate) fn evict_doc_media_queries(vm: &mut Vm, doc_id: u32) {
 /// Return the active document's viewport `(width, height)` in CSS pixels.
 #[must_use]
 pub(crate) fn active_viewport_size(vm: &Vm) -> (f64, f64) {
+    viewport_size_of(vm, active_doc_id(vm))
+}
+
+/// Return the viewport `(width, height)` of `doc_id` in CSS pixels.
+#[must_use]
+pub(super) fn viewport_size_of(vm: &Vm, doc_id: Option<u32>) -> (f64, f64) {
     let from_tree = crate::js::dom_bridge::with_bridge(vm, |state| {
         let fid = state
             .frame_tree
-            .frame_id_for_doc(state.active_doc)
+            .frame_id_for_doc(doc_id)
             .unwrap_or_else(|| state.frame_tree.root_frame_id());
         state.frame_tree.node(fid).map(|n| n.viewport_size)
     })
@@ -205,7 +211,13 @@ pub(crate) fn sync_active_viewport_globals(vm: &mut Vm) {
 /// Return the current viewport and color-scheme [`MediaEnv`] for `vm`.
 #[must_use]
 pub(crate) fn current_media_env(vm: &Vm) -> MediaEnv {
-    let (w, h) = active_viewport_size(vm);
+    media_env_for_doc(vm, active_doc_id(vm))
+}
+
+/// Return the viewport and color-scheme [`MediaEnv`] of `doc_id`.
+#[must_use]
+pub(crate) fn media_env_for_doc(vm: &Vm, doc_id: Option<u32>) -> MediaEnv {
+    let (w, h) = viewport_size_of(vm, doc_id);
     let store = get_vm_data::<MediaQueryStore>(vm);
     MediaEnv {
         viewport_width: w as f32,
@@ -263,16 +275,28 @@ type MediaQueryChange = (
 
 /// Re-evaluate all registered `MediaQueryList` objects and dispatch `change` events on flips.
 pub(crate) fn notify_media_query_changes(vm: &mut Vm) -> EcmaResult<()> {
-    let env = current_media_env(vm);
+    let mut envs: HashMap<Option<u32>, MediaEnv> = HashMap::new();
+    if let Some(store) = get_vm_data::<MediaQueryStore>(vm) {
+        for doc_id in store.entries.iter().map(|e| e.doc_id) {
+            envs.entry(doc_id)
+                .or_insert_with(|| media_env_for_doc(vm, doc_id));
+        }
+    }
     let mut changed: Vec<MediaQueryChange> = Vec::new();
     let root = {
         let Some(store) = get_vm_data_mut::<MediaQueryStore>(vm) else {
             return Ok(());
         };
-        let w = f64::from(env.viewport_width);
-        let h = f64::from(env.viewport_height);
         for entry in &mut store.entries {
-            let now = eval_media_query(&entry.media, w, h, env.color_scheme);
+            let Some(env) = envs.get(&entry.doc_id) else {
+                continue;
+            };
+            let now = eval_media_query(
+                &entry.media,
+                f64::from(env.viewport_width),
+                f64::from(env.viewport_height),
+                env.color_scheme,
+            );
             if now != entry.matches {
                 entry.matches = now;
                 changed.push((

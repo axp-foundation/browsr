@@ -11,6 +11,7 @@ mod client;
 mod client_cache;
 mod client_cookies;
 mod client_http;
+mod client_navigation;
 mod client_pool;
 mod client_privacy;
 mod client_proxy;
@@ -49,6 +50,7 @@ pub use byte_range::{
     parse_response_content_range,
 };
 pub use client::NetworkClient;
+pub use client_navigation::TopLevelNavigation;
 pub use client_stream::StreamingResponse;
 pub use client_types::{DEFAULT_USER_AGENT, NetworkClientConfig, NetworkRequest, NetworkResponse};
 pub use content_encoding::{

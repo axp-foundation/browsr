@@ -133,6 +133,11 @@ async fn open_first_tab(
     let state =
         Arc::new(BrowserServerState::with_options(engine, options).map_err(|err| err.to_string())?);
     state.set_measured_viewport(config.width, config.height, true);
+    state
+        .commands()
+        .fit_page_area_to_window()
+        .await
+        .map_err(|err| err.to_string())?;
     let extra = profile_dir.map(load_extra_settings).unwrap_or_default();
     let first = if config.explicit_url {
         FirstTab::New

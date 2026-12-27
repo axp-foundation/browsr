@@ -32,10 +32,8 @@ pub struct TickFrameOutcome {
     pub next_due_ms: Option<u64>,
     /// Most recent JavaScript error recorded on the frame, if any.
     pub last_script_error: Option<String>,
-    /// Optional script-initiated navigation URL (`http`/`https`) requested during this or an earlier turn.
-    pub navigate_url: Option<String>,
-    /// `true` when the script navigation came from `location.replace(...)`.
-    pub navigate_replace: bool,
+    /// Page load that the page asked for during this or an earlier turn.
+    pub navigation: Option<axp_browser_ipc::WireNavigation>,
     /// Unique request IDs of in-flight fetches or XHRs aborted during this tick.
     pub cancelled_fetch_ids: Vec<u64>,
     /// Pending `document.cookie` writes `(document_url, raw_assignment)` recorded during this tick.
@@ -57,10 +55,8 @@ pub struct ClickSelectorOutcome {
     pub clicked: bool,
     /// Most recent JavaScript error recorded on the frame, if any.
     pub last_script_error: Option<String>,
-    /// Optional script-initiated navigation URL (`http`/`https`) requested by the click handler.
-    pub navigate_url: Option<String>,
-    /// `true` when the script navigation came from `location.replace(...)`.
-    pub navigate_replace: bool,
+    /// Page load that the click asked for.
+    pub navigation: Option<axp_browser_ipc::WireNavigation>,
 }
 
 /// Result returned by [`SocketPairAdapter::query_selector_text`].
@@ -135,8 +131,7 @@ impl SocketPairAdapter {
                 mutation_seq,
                 next_due_ms,
                 last_script_error,
-                navigate_url,
-                navigate_replace,
+                navigation,
                 cancelled_fetch_ids,
                 cookie_writes,
                 child_storage_writes,
@@ -168,8 +163,7 @@ impl SocketPairAdapter {
                     mutation_seq,
                     next_due_ms,
                     last_script_error,
-                    navigate_url,
-                    navigate_replace,
+                    navigation,
                     cancelled_fetch_ids,
                     cookie_writes,
                     child_storage_writes,
@@ -204,6 +198,9 @@ impl SocketPairAdapter {
                     .await;
             }
             bridge
+                .resize_children(frame_id, self, frame_id, out.mutation_seq)
+                .await;
+            bridge
                 .tick_children_and_route(frame_id, advance_ms, run_raf)
                 .await
                 .merge_into(&mut out);
@@ -227,13 +224,11 @@ impl SocketPairAdapter {
             RendererToHost::ClickSelectorResult {
                 clicked,
                 last_script_error,
-                navigate_url,
-                navigate_replace,
+                navigation,
             } => Ok(ClickSelectorOutcome {
                 clicked,
                 last_script_error,
-                navigate_url,
-                navigate_replace,
+                navigation,
             }),
             other => Err(unexpected_or_error(other, "ClickSelectorResult")),
         }
@@ -326,8 +321,7 @@ impl SocketPairAdapter {
             mutation_seq: out.mutation_seq,
             next_due_ms: out.next_due_ms,
             last_script_error: out.last_script_error,
-            navigate_url: out.navigate_url,
-            navigate_replace: out.navigate_replace,
+            navigation: out.navigation,
             cancelled_fetch_ids: out.cancelled_fetch_ids,
             realtime_commands: out.realtime_commands,
             child_frames_changed: out.child_frames_changed,

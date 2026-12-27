@@ -12,10 +12,12 @@ use crate::project::{
     collect_sensitive_wire_rects, find_wire_refs_with_layout,
     project_snapshot_with_layout_and_focus,
 };
-use crate::raster::{PaintContext, render_rgba_with_text_font_resolver};
+use crate::raster::{PaintContext, render_rgba_with_text_font_resolver_inner};
 
+use super::child_frames::{ChildRef, child_at, child_view};
 use super::frame_state::FrameState;
 use super::frame_tree::EngineFrameTree;
+use super::viewport::styles_in_viewport;
 
 const MAX_IFRAME_PAINT_DEPTH: usize = 4;
 
@@ -64,6 +66,7 @@ pub(super) fn populate_static_srcdoc_children(
                 generation: slot.generation,
                 loaded: false,
                 refetch: false,
+                scroll: (0.0, 0.0),
                 write_buf: String::new(),
                 opaque_origin,
                 allow_scripts,
@@ -147,58 +150,16 @@ pub(super) fn iframe_attr_viewport_size(dom: &SlabDom, iframe_slot: u32) -> (u32
     (parse_dim("width", 300), parse_dim("height", 150))
 }
 
-/// Look up the live DOM for an `<iframe>` slot across same-origin and cross-origin stores.
-#[must_use]
-pub(super) fn lookup_child_dom(
-    frame: &FrameState,
-    iframe_slot: u32,
-    generation: u32,
-) -> Option<&SlabDom> {
-    if let Some(child) = frame.child_frames.get(&iframe_slot)
-        && child.generation == generation
-    {
-        return Some(&child.dom);
-    }
-    if let Some(child_fid) = frame.frame_tree.frame_id_for_parent_slot(None, iframe_slot)
-        && let Some(key) = frame.agent_pool.key_for_frame(child_fid)
-        && let Some(agent) = frame.agent_pool.get_agent(key)
-        && let Some(doc) = agent.docs.get(&child_fid)
-    {
-        return Some(&doc.dom);
-    }
-    frame
-        .agent_pool
-        .doc_for_iframe_slot(iframe_slot, generation)
-        .map(|doc| &doc.dom)
-}
-
-/// Look up the scroll offset `(scroll_x, scroll_y)` for an `<iframe>` slot backed by an agent.
-#[must_use]
-pub(super) fn lookup_child_scroll(
-    frame: &FrameState,
-    iframe_slot: u32,
-    generation: u32,
-) -> (f32, f32) {
-    if let Some(child_fid) = frame.frame_tree.frame_id_for_parent_slot(None, iframe_slot)
-        && let Some(key) = frame.agent_pool.key_for_frame(child_fid)
-        && let Some(agent) = frame.agent_pool.get_agent(key)
-        && let Some(doc) = agent.docs.get(&child_fid)
-    {
-        return (doc.scroll_x, doc.scroll_y);
-    }
-    frame
-        .agent_pool
-        .doc_for_iframe_slot(iframe_slot, generation)
-        .map_or((0.0, 0.0), |doc| (doc.scroll_x, doc.scroll_y))
-}
-
 /// Render `frame` at `(max_width, max_height)` CSS pixels, composite all visible child iframes,
 /// and return [`axp_browser_ipc::RendererToHost::CaptureFrame`].
+///
+/// With `redact`, sensitive content is never painted, also in child iframes.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn capture_frame_with_iframes<'f, F>(
     frame: &FrameState,
     max_width: u32,
     max_height: u32,
+    redact: bool,
     paint_ctx: &PaintContext<'_>,
     resolve_font: F,
 ) -> Result<axp_browser_ipc::RendererToHost, crate::error::CoreEngineError>
@@ -206,7 +167,7 @@ where
     F: Fn(Option<&str>, u16, bool, Option<&str>) -> Option<&'f [u8]>,
 {
     let capture_layout = &frame.layout;
-    let mut raster = render_rgba_with_text_font_resolver(
+    let mut raster = render_rgba_with_text_font_resolver_inner(
         &frame.dom,
         capture_layout,
         &frame.styles,
@@ -214,6 +175,7 @@ where
         &resolve_font,
         max_width,
         max_height,
+        redact,
     )?;
     let (width, height) = (raster.width, raster.height);
     let mut sensitive_rects =
@@ -225,10 +187,19 @@ where
         width,
         height,
         &mut sensitive_rects,
+        redact,
         paint_ctx,
         &resolve_font,
     );
-    let oopif_rects = super::oopif_routing::collect_oopif_rects(frame);
+    let mut oopif_rects = super::oopif_routing::collect_oopif_rects(frame);
+    let sx = width as f32 / frame.viewport.width.max(1.0);
+    let sy = height as f32 / frame.viewport.height.max(1.0);
+    for rect in &mut oopif_rects {
+        rect.x = (rect.x as f32 * sx).round() as i32;
+        rect.y = (rect.y as f32 * sy).round() as i32;
+        rect.width = (rect.width as f32 * sx).round().max(1.0) as u32;
+        rect.height = (rect.height as f32 * sy).round().max(1.0) as u32;
+    }
     Ok(axp_browser_ipc::RendererToHost::CaptureFrame {
         width,
         height,
@@ -248,6 +219,7 @@ pub(super) fn composite_child_iframes<'f, F>(
     parent_w: u32,
     parent_h: u32,
     sensitive_rects: &mut Vec<WireRect>,
+    redact: bool,
     paint_ctx: &PaintContext<'_>,
     resolve_font: &F,
 ) where
@@ -255,6 +227,7 @@ pub(super) fn composite_child_iframes<'f, F>(
 {
     composite_child_iframes_inner(
         frame,
+        None,
         &frame.dom,
         parent_layout,
         &frame.styles,
@@ -262,6 +235,7 @@ pub(super) fn composite_child_iframes<'f, F>(
         parent_w,
         parent_h,
         sensitive_rects,
+        redact,
         paint_ctx,
         resolve_font,
         0,
@@ -271,6 +245,7 @@ pub(super) fn composite_child_iframes<'f, F>(
 #[allow(clippy::too_many_arguments)]
 fn composite_child_iframes_inner<'f, F>(
     frame: &FrameState,
+    parent: Option<&ChildRef>,
     parent_dom: &SlabDom,
     parent_layout: &LayoutTree,
     parent_styles: &StyleMap,
@@ -278,6 +253,7 @@ fn composite_child_iframes_inner<'f, F>(
     parent_w: u32,
     parent_h: u32,
     sensitive_rects: &mut Vec<WireRect>,
+    redact: bool,
     paint_ctx: &PaintContext<'_>,
     resolve_font: &F,
     depth: usize,
@@ -305,7 +281,10 @@ fn composite_child_iframes_inner<'f, F>(
         if content.width < 1.0 || content.height < 1.0 {
             continue;
         }
-        let Some(child_dom) = lookup_child_dom(frame, b.slot_index, b.slot_generation) else {
+        let Some(child) = child_at(frame, parent, b.slot_index, b.slot_generation) else {
+            continue;
+        };
+        let Some((child_dom, (child_scroll_x, child_scroll_y))) = child_view(frame, &child) else {
             continue;
         };
 
@@ -317,17 +296,15 @@ fn composite_child_iframes_inner<'f, F>(
             continue;
         };
 
-        let (child_scroll_x, child_scroll_y) =
-            lookup_child_scroll(frame, b.slot_index, b.slot_generation);
         let child_vp = Viewport {
             width: content.width,
             height: content.height,
             scroll_x: child_scroll_x,
             scroll_y: child_scroll_y,
         };
-        let child_styles = compute_styles(child_dom);
+        let child_styles = styles_in_viewport(child_dom, child_vp);
         let child_layout = compute_layout(child_dom, &child_styles, child_vp);
-        let Ok(mut child_raster) = render_rgba_with_text_font_resolver(
+        let Ok(mut child_raster) = render_rgba_with_text_font_resolver_inner(
             child_dom,
             &child_layout,
             &child_styles,
@@ -335,6 +312,7 @@ fn composite_child_iframes_inner<'f, F>(
             resolve_font,
             dst_w,
             dst_h,
+            redact,
         ) else {
             continue;
         };
@@ -348,6 +326,7 @@ fn composite_child_iframes_inner<'f, F>(
         );
         composite_child_iframes_inner(
             frame,
+            Some(&child),
             child_dom,
             &child_layout,
             &child_styles,
@@ -355,6 +334,7 @@ fn composite_child_iframes_inner<'f, F>(
             child_raster.width,
             child_raster.height,
             &mut child_sensitive,
+            redact,
             paint_ctx,
             resolve_font,
             depth.saturating_add(1),
@@ -405,32 +385,25 @@ pub(super) fn append_child_frame_observations(
             continue;
         }
         let content = iframe_content_box(b, frame.styles.get(&b.slot_index));
-        let Some(child_dom) = lookup_child_dom(frame, b.slot_index, b.slot_generation) else {
+        let Some(child) = child_at(frame, None, b.slot_index, b.slot_generation) else {
+            continue;
+        };
+        let Some((child_dom, (child_scroll_x, child_scroll_y))) = child_view(frame, &child) else {
             continue;
         };
         let remaining = cap.saturating_sub(patch.nodes.len());
         if remaining == 0 {
             break;
         }
-        let (child_scroll_x, child_scroll_y) =
-            lookup_child_scroll(frame, b.slot_index, b.slot_generation);
         let child_vp = Viewport {
             width: content.width.max(1.0),
             height: content.height.max(1.0),
             scroll_x: child_scroll_x,
             scroll_y: child_scroll_y,
         };
-        let child_styles = compute_styles(child_dom);
+        let child_styles = styles_in_viewport(child_dom, child_vp);
         let child_layout = compute_layout(child_dom, &child_styles, child_vp);
-        let child_fid = frame
-            .frame_tree
-            .frame_id_for_parent_slot(None, b.slot_index)
-            .or_else(|| {
-                frame
-                    .agent_pool
-                    .frame_id_for_iframe_slot(b.slot_index, b.slot_generation)
-            })
-            .unwrap_or(frame.frame_id);
+        let child_fid = child.frame_id;
         let child_patch = project_snapshot_with_layout_and_focus(
             child_dom,
             &child_layout,
@@ -475,7 +448,10 @@ pub(super) fn append_child_frame_find_matches(
         if !slot.tag().is_some_and(|t| t.eq_ignore_ascii_case("iframe")) {
             continue;
         }
-        let Some(child_dom) = lookup_child_dom(frame, b.slot_index, b.slot_generation) else {
+        let Some(child) = child_at(frame, None, b.slot_index, b.slot_generation) else {
+            continue;
+        };
+        let Some((child_dom, _)) = child_view(frame, &child) else {
             continue;
         };
         let remaining = cap.saturating_sub(matches.len());
@@ -483,15 +459,7 @@ pub(super) fn append_child_frame_find_matches(
             break;
         }
         let child_styles = compute_styles(child_dom);
-        let child_fid = frame
-            .frame_tree
-            .frame_id_for_parent_slot(None, b.slot_index)
-            .or_else(|| {
-                frame
-                    .agent_pool
-                    .frame_id_for_iframe_slot(b.slot_index, b.slot_generation)
-            })
-            .unwrap_or(frame.frame_id);
+        let child_fid = child.frame_id;
         let found = find_wire_refs_with_layout(
             child_dom,
             &child_styles,
@@ -661,6 +629,52 @@ mod tests {
         assert!(
             red[0] > 200 && red[1] < 40 && red[2] < 40,
             "expected red at (100,100), got {red:?}"
+        );
+    }
+
+    #[test]
+    fn revealed_password_input_paints_unmasked_and_emits_sensitive_rect() {
+        let html = r#"<!doctype html><body style="margin:0;background:#ffffff">
+            <input id="pw" type="password" value="hunter2" style="display:none;width:160px;height:36px;background:#eef4ff;border:2px solid #224488;box-sizing:border-box;">
+            <script>document.getElementById('pw').style.display = 'block';</script>
+        </body>"#;
+        let mut renderer = CoreRenderer::new();
+        let reply = renderer
+            .open_url(1, "http://127.0.0.1:8080/pw.html", Some(html), Vec::new())
+            .expect("open url");
+        let frame_id = match reply {
+            RendererToHost::Navigated { frame_id, .. } => frame_id,
+            other => panic!("unexpected reply: {other:?}"),
+        };
+        let cap = renderer.capture(frame_id, 1280, 720).expect("capture");
+        let (w, rgba, sensitive_rects) = match cap {
+            RendererToHost::CaptureFrame {
+                width,
+                rgba,
+                sensitive_rects,
+                ..
+            } => (width as usize, rgba, sensitive_rects),
+            other => panic!("unexpected reply: {other:?}"),
+        };
+        assert!(
+            !sensitive_rects.is_empty(),
+            "expected sensitive_rects to contain the revealed password input"
+        );
+        let rect = sensitive_rects[0];
+        assert!(rect.width > 0 && rect.height > 0, "empty sensitive rect");
+        let cx = (rect.x + rect.width / 2) as usize;
+        let cy = (rect.y + rect.height / 2) as usize;
+        let i = (cy * w + cx) * 4;
+        let center = [rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]];
+        assert_ne!(
+            center,
+            [0x18, 0x18, 0x18, 0xFF],
+            "revealed password input must not paint solid redaction black"
+        );
+        assert_eq!(
+            center,
+            [0xEE, 0xF4, 0xFF, 0xFF],
+            "expected revealed password input background #eef4ff, got {center:?}"
         );
     }
 }

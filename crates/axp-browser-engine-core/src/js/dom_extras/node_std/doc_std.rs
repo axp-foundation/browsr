@@ -231,6 +231,7 @@ pub(crate) fn clone_document_node(
                 generation: 0,
                 loaded: true,
                 refetch: false,
+                scroll: (0.0, 0.0),
                 write_buf: String::new(),
                 opaque_origin: false,
                 allow_scripts: true,

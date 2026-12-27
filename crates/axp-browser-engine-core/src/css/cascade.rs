@@ -10,7 +10,7 @@ use super::anim_eval::{
 };
 use super::at_rules::MediaEnv;
 use super::at_rules_ext::{
-    ContainerSize, eval_container_query_with_style, matching_scope_roots_with_distance,
+    ContainerSize, eval_container_query_full, matching_scope_roots_with_distance,
     selector_uses_scope,
 };
 use super::bloom::AncestorBloomFilter;
@@ -444,7 +444,16 @@ pub(super) fn resolve_element_style_with_after_change(
     // Presentational HTML attributes apply at lowest author priority (override UA, yield to author CSS).
     apply_presentational_attributes(dom, slot, tag, &mut style, &mut flags);
 
-    collect_matching_rules(dom, slot, tag, parent_style, cctx, containers, scratch);
+    collect_matching_rules(
+        dom,
+        slot,
+        tag,
+        parent_style,
+        parent_props.map(Arc::as_ref),
+        cctx,
+        containers,
+        scratch,
+    );
     let has_starting = partition_rule_decls(cctx.rules, scratch, false);
 
     let inline_decls = slot
@@ -653,11 +662,13 @@ fn collect_ordered_decls<'a>(
     filter_reverted_rules(&raw_ordered)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn collect_matching_rules(
     dom: &SlabDom,
     slot: &NodeSlot,
     tag: &str,
     parent_style: &ComputedStyle,
+    parent_props: Option<&CustomPropScope>,
     cctx: &CascadeContext<'_>,
     containers: &[ContainerSize],
     scratch: &mut CascadeScratch,
@@ -701,7 +712,7 @@ fn collect_matching_rules(
             continue;
         };
         if let Some(ref cq) = rule.container_query
-            && !eval_container_query_with_style(cq, containers, Some(style_metrics))
+            && !eval_container_query_full(cq, containers, Some(style_metrics), parent_props)
         {
             continue;
         }

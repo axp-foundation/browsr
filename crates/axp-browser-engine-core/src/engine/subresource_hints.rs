@@ -5,6 +5,62 @@ use axp_browser_ipc::{WireSubresourceHint, WireSubresourceKind};
 use super::frame_state::{FrameState, extract_css_image_urls};
 use super::subresource_ingest_helpers::resolve_url_against_base;
 
+/// Store an ingested stylesheet (inline `<link>` vs `@import`-only) on `frame.dom`
+/// and queue any nested `@import` stylesheet URLs within depth and cycle limits.
+pub(super) fn ingest_stylesheet_body_and_imports(
+    frame: &mut FrameState,
+    raw_url: Option<&str>,
+    stylesheet_base_url: &str,
+    effective_css: &str,
+    max_hints: usize,
+) {
+    use super::subresource_ingest_helpers::{
+        has_matching_stylesheet_link, insert_external_stylesheet_in_order,
+    };
+    let is_pending_import = frame
+        .dom
+        .css_imports
+        .as_deref()
+        .is_some_and(|s| s.is_pending_import(stylesheet_base_url));
+    let matches_link =
+        raw_url.is_some_and(|raw| has_matching_stylesheet_link(&frame.dom, &frame.url, raw));
+    let parent_depth = frame
+        .dom
+        .css_imports
+        .as_deref()
+        .and_then(|s| s.import_depth(stylesheet_base_url))
+        .unwrap_or(0);
+
+    if is_pending_import && !matches_link {
+        crate::css::insert_imported_stylesheet(
+            &mut frame.dom,
+            stylesheet_base_url.to_owned(),
+            effective_css.to_owned(),
+        );
+    } else {
+        let style_slot =
+            insert_external_stylesheet_in_order(&mut frame.dom, &frame.url, raw_url, effective_css);
+        crate::css::set_style_base_url(&mut frame.dom, style_slot, stylesheet_base_url.to_owned());
+        if is_pending_import {
+            crate::css::insert_imported_stylesheet(
+                &mut frame.dom,
+                stylesheet_base_url.to_owned(),
+                effective_css.to_owned(),
+            );
+        }
+    }
+
+    let env = crate::css::MediaEnv::default();
+    let nested = crate::css::collect_nested_import_hints(
+        &mut frame.dom,
+        effective_css,
+        stylesheet_base_url,
+        parent_depth,
+        &env,
+    );
+    queue_nested_import_hints(frame, nested, max_hints);
+}
+
 pub(super) fn queue_nested_import_hints(
     frame: &mut FrameState,
     nested: Vec<String>,

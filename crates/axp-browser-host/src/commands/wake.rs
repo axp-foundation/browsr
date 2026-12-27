@@ -25,8 +25,14 @@ impl<A: EngineAdapter + 'static> BrowserCommandService<'_, A> {
             return Ok(tab);
         }
         let target = self.resolve_nav_target(&tab, &NavKind::Reload)?;
-        Box::pin(self.commit_navigation(tab, &target, &ExecOptions::default(), String::new()))
-            .await?;
+        Box::pin(self.commit_navigation(
+            tab,
+            &target,
+            None,
+            &ExecOptions::default(),
+            String::new(),
+        ))
+        .await?;
         drop(load);
         Box::pin(self.drain_load_script_navigations(&ActorContext::System, tab_id)).await;
         self.state.get_tab(tab_id).await

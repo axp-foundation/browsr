@@ -3,11 +3,11 @@
 use ecmar::{EcmaResult, Handle, JsValue, Vm};
 
 use super::element::{
-    element_append_child, element_click, element_closest, element_get_attribute,
-    element_get_attribute_names, element_get_inner_text, element_get_text, element_get_value,
-    element_has_attributes, element_is_disabled, element_matches, element_remove,
-    element_set_attribute, element_set_disabled, element_set_inner_text, element_set_text,
-    element_set_value, element_toggle_attribute,
+    element_append_child, element_closest, element_get_attribute, element_get_attribute_names,
+    element_get_inner_text, element_get_text, element_get_value, element_has_attributes,
+    element_is_disabled, element_matches, element_remove, element_set_attribute,
+    element_set_disabled, element_set_inner_text, element_set_text, element_set_value,
+    element_toggle_attribute,
 };
 use super::element_select::{
     element_get_options, element_get_selected_index, element_set_selected_index, get_bool_attr,
@@ -22,7 +22,7 @@ use crate::js::events::{
 };
 use crate::js::observer::{
     element_get_children, element_get_first_element_child, element_get_id, element_get_parent_node,
-    element_get_tag_name, element_set_id, element_submit,
+    element_get_tag_name, element_set_id,
 };
 use crate::js::shadow::{element_attach_shadow, element_get_shadow_root};
 use crate::js::web_apis::{element_get_class_list, element_remove_attribute};
@@ -159,7 +159,7 @@ fn attach_element_proto_methods(vm: &mut Vm, proto: Handle) -> EcmaResult<()> {
         ("getText", element_get_text),
         ("setText", element_set_text),
         ("remove", element_remove),
-        ("click", element_click),
+        ("click", crate::js::activation::element_click),
         ("attachShadow", element_attach_shadow),
         ("matches", element_matches),
         ("webkitMatchesSelector", element_matches),
@@ -314,7 +314,7 @@ fn install_form_and_svg_proto_members(vm: &mut Vm) -> EcmaResult<()> {
     use crate::js::dom_constructors::html_proto_for_ctor;
 
     if let Some(proto) = html_proto_for_ctor(vm, "HTMLFormElement") {
-        define_stateless_method(vm, proto, "submit", element_submit)?;
+        define_stateless_method(vm, proto, "submit", crate::js::activation::form_submit)?;
         if let Some(sym_key) = crate::js::live_collections::collection_sym_iterator_key(vm)
             && let Some(values_fn) = crate::js::live_collections::collection_array_values(vm)
         {

@@ -375,8 +375,8 @@ async fn drain_all_subresources(
             .drain_subresources_step(*frame_id, queue)
             .await
             .map_err(|err| err.to_string())?;
-        if let Some((target_url, _)) = nav {
-            return follow_script_navigation(adapter, frame_id, current_url, &target_url, st).await;
+        if let Some(request) = nav {
+            return follow_script_navigation(adapter, frame_id, current_url, request, st).await;
         }
         if remaining.is_empty() || Instant::now() >= st.deadline {
             return Ok(false);
@@ -389,12 +389,13 @@ async fn follow_script_navigation(
     adapter: &SocketPairAdapter,
     frame_id: &mut u64,
     current_url: &mut String,
-    target_url: &str,
+    request: axp_browser_ipc::WireNavigation,
     st: &mut BenchState,
 ) -> Result<bool, String> {
-    let mut next_url = Some(target_url.to_owned());
+    let mut next = Some(request);
     let mut navigated = false;
-    while let Some(url) = next_url.take() {
+    while let Some(request) = next.take() {
+        let url = request.url.as_str();
         if st.script_navigations >= MAX_SCRIPT_NAVIGATIONS {
             break;
         }
@@ -408,8 +409,12 @@ async fn follow_script_navigation(
             break;
         }
         st.script_navigations = st.script_navigations.saturating_add(1);
-        match adapter.navigate(BENCH_TAB_ID, *frame_id, &url).await {
-            Ok(nav) => {
+        match adapter
+            .navigate_page_request(BENCH_TAB_ID, *frame_id, "", &request, None)
+            .await
+        {
+            Ok(None) => break,
+            Ok(Some(nav)) => {
                 *frame_id = nav.frame_id;
                 *current_url = nav.url;
                 navigated = true;
@@ -419,8 +424,8 @@ async fn follow_script_navigation(
                         .drain_subresources_step(*frame_id, queue)
                         .await
                         .map_err(|err| err.to_string())?;
-                    if let Some((chained_url, _)) = chained_nav {
-                        next_url = Some(chained_url);
+                    if chained_nav.is_some() {
+                        next = chained_nav;
                         break;
                     }
                     if remaining.is_empty() || Instant::now() >= st.deadline {
@@ -452,8 +457,8 @@ async fn step_tick(
     st.pending_timers = tick.pending_timers;
     st.pending_raf = tick.pending_raf;
     st.record_script_error(tick.last_script_error);
-    if let Some(target_url) = tick.navigate_url
-        && follow_script_navigation(adapter, frame_id, current_url, &target_url, st).await?
+    if let Some(request) = tick.navigation
+        && follow_script_navigation(adapter, frame_id, current_url, request, st).await?
     {
         return Ok(true);
     }
@@ -707,9 +712,8 @@ async fn wait_and_click(
             .await
             .map_err(|err| err.to_string())?;
         st.record_script_error(click.last_script_error);
-        if let Some(target_url) = click.navigate_url {
-            let _ =
-                follow_script_navigation(adapter, frame_id, current_url, &target_url, st).await?;
+        if let Some(request) = click.navigation {
+            let _ = follow_script_navigation(adapter, frame_id, current_url, request, st).await?;
         }
         if click.clicked {
             return Ok(true);

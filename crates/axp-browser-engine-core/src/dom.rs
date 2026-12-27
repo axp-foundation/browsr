@@ -82,6 +82,8 @@ pub struct NodeSlot {
     pub attrs: Vec<(String, String)>,
     /// Live control value for `<input>` or `<textarea>`.
     pub value: Option<String>,
+    /// Live state of a checkbox or radio button. `None` follows the `checked` attribute.
+    pub checked: Option<bool>,
     /// Whether the control is disabled.
     pub disabled: bool,
     /// Whether open as a popover (`:popover-open`).
@@ -99,6 +101,13 @@ pub struct NodeSlot {
 }
 
 impl NodeSlot {
+    /// Return whether the checkbox or radio button is checked.
+    #[must_use]
+    pub fn is_checked(&self) -> bool {
+        self.checked
+            .unwrap_or_else(|| self.attr("checked").is_some())
+    }
+
     /// Return the element tag name if this node is an element.
     #[must_use]
     pub fn tag(&self) -> Option<&str> {
@@ -269,6 +278,25 @@ impl SlabDom {
         self.slots.get(slot_index as usize)?.as_ref()
     }
 
+    /// Set the live checked state of `slot`. Return whether the visible state changed.
+    ///
+    /// Later changes of the `checked` attribute no longer affect the control.
+    pub(crate) fn set_checked(&mut self, slot: u32, checked: bool) -> bool {
+        let Some(changed) = self.get(slot).map(|node| node.is_checked() != checked) else {
+            return false;
+        };
+        let node = if changed {
+            self.get_mut(slot)
+        } else {
+            // No style or layout depends on this write, so the epochs stay.
+            self.slots.get_mut(slot as usize).and_then(Option::as_mut)
+        };
+        if let Some(node) = node {
+            node.checked = Some(checked);
+        }
+        changed
+    }
+
     /// Return a mutable reference to the live slot at `slot_index`.
     #[must_use]
     pub fn get_mut(&mut self, slot_index: u32) -> Option<&mut NodeSlot> {
@@ -330,6 +358,7 @@ impl SlabDom {
             kind,
             attrs,
             value,
+            checked: None,
             disabled,
             popover_open: false,
             dirty_checked: None,
@@ -452,7 +481,7 @@ impl SlabDom {
         true
     }
 
-    fn insert_child_at(&mut self, parent: u32, child: u32, pos: usize) {
+    pub(super) fn insert_child_at(&mut self, parent: u32, child: u32, pos: usize) {
         if self.is_fragment(child) {
             return;
         }
@@ -521,48 +550,6 @@ impl SlabDom {
     /// Iterate over all live slots in ascending slot-index order.
     pub fn iter_slots(&self) -> impl Iterator<Item = &NodeSlot> {
         self.slots.iter().filter_map(Option::as_ref)
-    }
-
-    fn insert_before_sibling(&mut self, sibling: u32, child: NodeOrText<DomHandle>) {
-        let parent = self.get(sibling).map_or(NO_NODE, |s| s.parent);
-        if parent == NO_NODE {
-            return;
-        }
-
-        let (child_slot, insert_at) = match child {
-            NodeOrText::AppendNode(handle) => {
-                self.detach(handle.slot);
-                let Some(pos) = self
-                    .get(parent)
-                    .and_then(|p| p.children.iter().position(|&c| c == sibling))
-                else {
-                    return;
-                };
-                (handle.slot, pos)
-            }
-            NodeOrText::AppendText(tendril) => {
-                let prev_idx = self.get(sibling).map_or(NO_NODE, |s| s.prev_sibling);
-                if prev_idx != NO_NODE
-                    && let Some(prev_slot) = self.get_mut(prev_idx)
-                    && let NodeKind::Text(existing) = &mut prev_slot.kind
-                {
-                    existing.push_str(&tendril);
-                    return;
-                }
-                let Some(pos) = self
-                    .get(parent)
-                    .and_then(|p| p.children.iter().position(|&c| c == sibling))
-                else {
-                    return;
-                };
-                (
-                    self.alloc_slot(NodeKind::Text(tendril.to_string()), Vec::new()),
-                    pos,
-                )
-            }
-        };
-
-        self.insert_child_at(parent, child_slot, insert_at);
     }
 }
 

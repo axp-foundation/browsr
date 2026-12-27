@@ -416,5 +416,8 @@ pub(super) fn finish_turn_outcome(
     max_hints: usize,
 ) {
     apply_turn_side_effects(frame, outcome);
+    frame
+        .queued_agent_messages
+        .extend(outcome.outbound_agent_messages.iter().cloned());
     record_turn_subresource_hints(frame, outcome, max_hints);
 }

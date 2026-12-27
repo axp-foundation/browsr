@@ -215,6 +215,9 @@ impl FrameJsRealm {
         default_prevented: bool,
         snapshot_canvas: bool,
     ) -> Result<JsRunOutcome, CoreEngineError> {
+        if let Some(realm) = self.realm.as_mut() {
+            crate::js::viewport_events::note_new_viewports(realm.vm_mut());
+        }
         let canvas_frames = if snapshot_canvas {
             self.realm
                 .as_mut()
@@ -237,10 +240,11 @@ impl FrameJsRealm {
             .realm
             .as_mut()
             .and_then(|r| crate::js::location::take_pending_navigation(r.vm_mut()));
-        let (pending_navigation_url, pending_navigation_replace) = match pending_navigation {
-            Some((url, replace)) => (Some(url), replace),
-            None => (None, false),
-        };
+        let focus_change = self
+            .realm
+            .as_mut()
+            .map(|r| crate::js::focus_forms::take_focus_change(r.vm_mut()))
+            .unwrap_or_default();
         if let Some(realm) = self.realm.as_mut() {
             crate::js::child_realm::drop_retired_realms(realm.vm_mut());
         }
@@ -260,6 +264,7 @@ impl FrameJsRealm {
         crate::js::iframe::swap_active_doc(&mut guard, None);
         *dom = std::mem::take(&mut guard.dom);
         self.pending_child_frames = Some(std::mem::take(&mut guard.child_frames));
+        let document_frame_id = guard.frame_tree.current_doc_frame_id();
         self.pending_frame_tree = Some(std::mem::take(&mut guard.frame_tree));
         if let Some((local, session)) = storage.as_mut() {
             let (l, s) = guard.sync_top_storage_out();
@@ -282,8 +287,9 @@ impl FrameJsRealm {
             unhandled_rejections: std::mem::take(&mut guard.unhandled_rejections),
             scroll_to: guard.scroll_to.take(),
             last_url,
-            pending_navigation_url,
-            pending_navigation_replace,
+            pending_navigation,
+            document_frame_id,
+            focus_change,
             history_entries: std::mem::take(&mut guard.history_entries),
             submitted_forms: std::mem::take(&mut guard.submitted_forms),
             pending_fetches: std::mem::take(&mut guard.pending_fetches),

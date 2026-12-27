@@ -246,11 +246,13 @@ pub(crate) fn dispatch_document_load_event(vm: &mut Vm) -> EcmaResult<()> {
     Ok(())
 }
 
-/// Fire the window `load` event unless a child frame still loads.
+/// Fire the window `load` event unless a child frame or image still loads.
 ///
-/// The engine fires a held event once every child frame has settled.
+/// The engine fires a held event once every child frame and image has settled.
 pub(crate) fn fire_load_unless_iframes_load(vm: &mut Vm) -> EcmaResult<()> {
-    if crate::js::dom_constructors::main_document_has_loading_iframes(vm)? {
+    if crate::js::dom_constructors::main_document_has_loading_iframes(vm)?
+        || crate::js::doc_layout_cache::main_document_has_pending_images(vm)?
+    {
         return Ok(());
     }
     dispatch_document_load_event(vm)
