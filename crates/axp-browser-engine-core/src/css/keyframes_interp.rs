@@ -9,10 +9,12 @@ use super::background_props_parse::parse_background_position;
 use super::border_format::{format_box_shadows, format_color_css, parse_box_shadows_css};
 use super::border_props::BoxShadow;
 use super::color::parse_color_with_current;
-pub(super) use super::keyframes_interp_ext::format_transform_origin_css;
+pub(super) use super::keyframes_interp_ext::{
+    format_transform_ops, format_transform_origin_css,
+};
 use super::keyframes_interp_ext::{
-    add_lengths, compose_transform_origin, fmt_length_clean, fmt_num_clean, is_color_prop,
-    try_interp_box_shadow, try_interp_color, try_interp_filter, try_interp_length,
+    add_lengths, compose_transform, compose_transform_origin, fmt_length_clean, fmt_num_clean,
+    is_color_prop, try_interp_box_shadow, try_interp_color, try_interp_filter, try_interp_length,
     try_interp_number, try_interp_position, try_interp_transform, try_interp_transform_origin,
 };
 use super::transform_props::{TransformOp, parse_transform_origin};
@@ -570,7 +572,7 @@ pub fn compose_css_value(
         return join_non_none(base, val, " ");
     }
     if p == "transform" {
-        return join_non_none(base, val, " ");
+        return compose_transform(base, val, composite);
     }
     if p == "transform-origin"
         && let Some(composed) = compose_transform_origin(base, val)

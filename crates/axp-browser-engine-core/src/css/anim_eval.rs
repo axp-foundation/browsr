@@ -16,12 +16,11 @@ use super::cascade_decl::apply_cascaded_declaration;
 use super::custom_props::CustomPropScope;
 use super::keyframes::{AnimationFillMode, AnimationSpec, KeyframeMap};
 use super::keyframes_interp::{
-    KeyframeComposite, compose_css_value, filter_identity, format_transform_origin_css,
-    interpolate_color, interpolate_css_value, interpolate_number,
+    KeyframeComposite, compose_css_value, filter_identity, format_transform_ops,
+    format_transform_origin_css, interpolate_color, interpolate_css_value, interpolate_number,
 };
 use super::style_map::FxHashMap;
 use super::text_props::{LineHeight, TextShadow};
-use super::transform_props::format_transform_matrix;
 use super::transitions::{
     AnimationDirection, AnimationIterationCount, TransitionBehavior, TransitionSpec,
 };
@@ -275,19 +274,27 @@ fn apply_direction(raw: f64, iter: f64, direction: AnimationDirection) -> f64 {
     if rev { 1.0 - raw } else { raw }
 }
 
+const FONT_LONGHANDS: &[&str] = &[
+    "font-style",
+    "font-weight",
+    "font-variant",
+    "font-stretch",
+    "font-size",
+    "line-height",
+    "font-family",
+];
+
 fn collect_animated_props(stops: &[super::keyframes::KeyframeStop]) -> Vec<String> {
     let mut props = Vec::new();
-    for stop in stops {
-        for decl in &stop.declarations {
-            let p = decl.property.as_ref();
-            if p.starts_with("--")
-                || p == "animation-composition"
-                || p == "animation-timing-function"
-            {
-                continue;
-            }
-            if !props.iter().any(|existing: &String| existing == p) {
-                props.push(p.to_owned());
+    for decl in stops.iter().flat_map(|s| &s.declarations) {
+        let p = decl.property.as_ref();
+        if p.starts_with("--") || matches!(p, "animation-composition" | "animation-timing-function") {
+            continue;
+        }
+        let items: &[&str] = if p == "font" { FONT_LONGHANDS } else { &[p] };
+        for &item in items {
+            if !props.iter().any(|existing: &String| existing == item) {
+                props.push(item.to_owned());
             }
         }
     }
@@ -305,26 +312,26 @@ fn build_prop_stops(
     let mut out = Vec::new();
     for stop in stops {
         let mut comp = KeyframeComposite::Replace;
-        let mut found_raw: Option<String> = None;
+        let mut found: Option<(&str, String)> = None;
         for decl in &stop.declarations {
-            if decl.property.as_ref() == "animation-composition" {
+            let dp = decl.property.as_ref();
+            if dp == "animation-composition" {
                 if let Some(c) = KeyframeComposite::parse(&decl.value) {
                     comp = c;
                 }
-            } else if decl.property.as_ref() == prop {
-                if decl.has_var {
-                    if let Some(v) =
-                        super::custom_props::resolve_var_references(&decl.value, custom_props)
-                    {
-                        found_raw = Some(v);
-                    }
+            } else if dp == prop || (dp == "font" && FONT_LONGHANDS.contains(&prop)) {
+                let raw = if decl.has_var {
+                    super::custom_props::resolve_var_references(&decl.value, custom_props)
                 } else {
-                    found_raw = Some(decl.value.to_string());
+                    Some(decl.value.to_string())
+                };
+                if let Some(v) = raw {
+                    found = Some((if dp == "font" { "font" } else { prop }, v));
                 }
             }
         }
-        if let Some(raw) = found_raw {
-            let resolved = resolve_kf_value(base, flags, prop, &raw);
+        if let Some((src_prop, raw)) = found {
+            let resolved = resolve_kf_value(base, flags, prop, src_prop, &raw);
             let composed = compose_css_value(prop, &base_val, &resolved, comp);
             out.push((stop.offset, composed));
         }
@@ -341,11 +348,20 @@ fn build_prop_stops(
     out
 }
 
-fn resolve_kf_value(base: &ComputedStyle, flags: InheritedFlags, prop: &str, raw: &str) -> String {
+fn resolve_kf_value(
+    base: &ComputedStyle,
+    flags: InheritedFlags,
+    prop: &str,
+    src_prop: &str,
+    raw: &str,
+) -> String {
     let lower = raw.trim().to_ascii_lowercase();
-    if matches!(prop, "row-gap" | "column-gap")
-        && matches!(lower.as_str(), "initial" | "unset" | "normal")
+    if matches!(lower.as_str(), "initial" | "unset")
+        && let Some(init) = initial_kw_value(prop)
     {
+        return init.to_owned();
+    }
+    if matches!(prop, "row-gap" | "column-gap") && lower == "normal" {
         return "normal".to_owned();
     }
     if preserves_raw_list_syntax(prop)
@@ -358,8 +374,18 @@ fn resolve_kf_value(base: &ComputedStyle, flags: InheritedFlags, prop: &str, raw
     }
     let mut tmp = base.clone();
     let mut f = flags;
-    apply_cascaded_declaration(&mut tmp, &mut f, prop, raw);
+    apply_cascaded_declaration(&mut tmp, &mut f, src_prop, raw);
     extract_computed_prop(&tmp, prop).unwrap_or_else(|| raw.to_owned())
+}
+
+fn initial_kw_value(prop: &str) -> Option<&'static str> {
+    match prop {
+        "row-gap" | "column-gap" => Some("normal"),
+        "width" | "height" => Some("auto"),
+        "min-width" | "min-height" => Some("0px"),
+        "max-width" | "max-height" => Some("none"),
+        _ => None,
+    }
 }
 
 fn preserves_raw_list_syntax(prop: &str) -> bool {
@@ -592,13 +618,7 @@ pub(super) fn extract_computed_prop(s: &ComputedStyle, prop: &str) -> Option<Str
             .thickness
             .map_or_else(|| "auto".to_owned(), fmt_px),
         "z-index" => s.z_index.map_or_else(|| "auto".to_owned(), |z| z.to_string()),
-        "transform" => {
-            if s.transform_ops.is_empty() {
-                "none".to_owned()
-            } else {
-                format_transform_matrix(&s.transform_ops, 0.0, 0.0)
-            }
-        }
+        "transform" => format_transform_ops(&s.transform_ops),
         "transform-origin" => format_transform_origin_css(s.transform_origin),
         "filter" => format_filter_with_current(&s.filters, Some(cur)),
         "backdrop-filter" => format_filter_with_current(&s.backdrop_filters, Some(cur)),
