@@ -36,6 +36,7 @@ mod keyframes;
 mod keyframes_interp;
 mod keyframes_interp_ext;
 mod keyframes_interp_matrix;
+mod list_style_symbols;
 mod nesting;
 mod parser;
 mod parser_edges;

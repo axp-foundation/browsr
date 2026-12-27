@@ -2458,6 +2458,14 @@ window.addEventListener('message', function (e) {{
         (&origin_a, "top=T|frame=F"),
         (&origin_b, "direct=null"),
     ] {
+        // Tasks of the previous session release the database files shortly after it ends.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while tokio::time::Instant::now() < deadline
+            && (axp_browser_net::PartitionedStorage::open(&storage).is_err()
+                || axp_browser_net::CookieJar::open_persistent(&cookies, "p_timer").is_err())
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
         let got = run_shared_profile_session(&cookies, &storage, "p_timer", false, origin, port_b)
             .await
             .expect("session");

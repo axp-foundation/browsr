@@ -721,8 +721,8 @@ pub(super) fn try_interp_length(
     }
     let ctx = LengthContext::default();
     let (l0, l1) = (
-        parse_length_percentage(from, &ctx)?,
-        parse_length_percentage(to, &ctx)?,
+        super::anim_eval_props::parse_interp_length(prop, from, &ctx)?,
+        super::anim_eval_props::parse_interp_length(prop, to, &ctx)?,
     );
     if matches!((l0, l1), (Length::Auto, _) | (_, Length::Auto)) {
         return Some(if t < 0.5 { from } else { to }.to_owned());

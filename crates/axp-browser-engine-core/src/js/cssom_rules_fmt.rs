@@ -92,8 +92,37 @@ pub(super) fn parse_keyframes_rule(rule: &str) -> Option<(String, &str)> {
 }
 
 pub(super) fn split_rule_block(rule: &str) -> Option<(&str, &str, &str)> {
-    let (open, close) = (rule.find('{')?, rule.rfind('}')?);
-    (close > open).then_some((&rule[..=open], &rule[open + 1..close], &rule[close..]))
+    let open = rule.find('{')?;
+    let mut depth = 1usize;
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    for (rel_idx, ch) in rule[open + 1..].char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if let Some(q) = quote {
+            if ch == '\\' {
+                escaped = true;
+            } else if ch == q {
+                quote = None;
+            }
+            continue;
+        }
+        match ch {
+            '"' | '\'' => quote = Some(ch),
+            '{' => depth = depth.saturating_add(1),
+            '}' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    let close = open + 1 + rel_idx;
+                    return Some((&rule[..=open], &rule[open + 1..close], &rule[close..]));
+                }
+            }
+            _ => {}
+        }
+    }
+    Some((&rule[..=open], &rule[open + 1..], ""))
 }
 
 pub(super) fn decl_entries(decls: &str) -> impl DoubleEndedIterator<Item = (&str, &str)> {
@@ -161,17 +190,48 @@ pub(super) fn split_body_parts(body: &str) -> (Vec<String>, Vec<String>) {
     (decls, nested)
 }
 
+fn is_group_at_rule_selector(selector: &str) -> bool {
+    let Some(rest) = selector.trim_start().strip_prefix('@') else {
+        return false;
+    };
+    let kw = rest
+        .split(|c: char| c.is_ascii_whitespace() || c == '(')
+        .next()
+        .unwrap_or_default();
+    kw.eq_ignore_ascii_case("media")
+        || kw.eq_ignore_ascii_case("supports")
+        || kw.eq_ignore_ascii_case("container")
+        || kw.eq_ignore_ascii_case("scope")
+        || kw.eq_ignore_ascii_case("layer")
+        || kw.eq_ignore_ascii_case("starting-style")
+        || kw.eq_ignore_ascii_case("document")
+}
+
 pub(super) fn format_rule_css_text(selector: &str, decls: &[String], nested: &[String]) -> String {
+    let is_group = is_group_at_rule_selector(selector);
     if nested.is_empty() {
         if decls.is_empty() {
-            return format!("{selector} {{ }}");
+            return if is_group {
+                format!("{selector} {{\n}}")
+            } else {
+                format!("{selector} {{ }}")
+            };
+        }
+        if is_group {
+            return format!("{selector} {{\n  {}\n}}", decls.join(" "));
         }
         return format!("{selector} {{ {} }}", decls.join(" "));
     }
     let mut lines = Vec::with_capacity(decls.len() + nested.len() + 2);
     lines.push(format!("{selector} {{"));
-    for d in decls {
-        lines.push(format!("  {d}"));
+    if is_group {
+        if !decls.is_empty() {
+            lines.push(format!("  {}", decls.join(" ")));
+        }
+    } else {
+        for d in decls {
+            lines.push(format!("  {d}"));
+        }
     }
     for n in nested {
         lines.push(format!("  {}", format_nested_block(n)));
@@ -186,19 +246,7 @@ pub(super) fn format_nested_block(css: &str) -> String {
     };
     let sel = prelude.trim_end_matches('{').trim();
     let (decls, nested) = split_body_parts(body);
-    if nested.is_empty() {
-        return format_rule_css_text(sel, &decls, &[]);
-    }
-    let mut lines = Vec::with_capacity(decls.len() + nested.len() + 2);
-    lines.push(format!("{sel} {{"));
-    for d in decls {
-        lines.push(format!("  {d}"));
-    }
-    for n in nested {
-        lines.push(format!("  {}", format_nested_block(&n)));
-    }
-    lines.push("}".to_owned());
-    lines.join("\n")
+    format_rule_css_text(sel, &decls, &nested)
 }
 
 pub(super) fn strip_nested_blocks(input: &str) -> String {
@@ -485,4 +533,34 @@ fn rule_list_proxy_get(
         return rule_at(vm, d.sheet, idx, js_undef());
     }
     get_prop(vm, tobj, &prop)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn serializes_group_rules_with_decls_and_missing_braces() {
+        assert_eq!(
+            format_nested_block("@media screen {}"),
+            "@media screen {\n}"
+        );
+        assert_eq!(format_nested_block("div { }"), "div { }");
+        assert_eq!(
+            format_nested_block("div { @media screen { color: red; background-color: green; } }"),
+            "div {\n  @media screen {\n  color: red; background-color: green;\n}\n}"
+        );
+        assert_eq!(
+            format_nested_block("div { @media screen { color: red; & { color: blue; }"),
+            "div {\n  @media screen {\n  color: red;\n  & { color: blue; }\n}\n}"
+        );
+        assert_eq!(
+            format_nested_block("div { @media screen { & { color: red; &:hover { } } }"),
+            "div {\n  @media screen {\n  & {\n  color: red;\n  &:hover { }\n}\n}\n}"
+        );
+        assert_eq!(
+            format_nested_block("div {\n  @media screen {\n}\n}"),
+            "div {\n  @media screen {\n}\n}"
+        );
+    }
 }

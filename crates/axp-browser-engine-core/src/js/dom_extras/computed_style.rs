@@ -607,11 +607,15 @@ fn make_fresh_style_cache(
 }
 
 fn layout_style_if_needed(style: &ComputedStyle) -> Option<ComputedStyle> {
+    let has_pct_padding = style.padding_lengths.iter().any(|l| {
+        matches!(l, Length::Percent(_)) || matches!(l, Length::Calc { pct, .. } if *pct != 0.0)
+    });
     let needs_layout = style.display != Display::None
         && (style.position != Position::Static
             || style.width == Length::Auto
             || style.height == Length::Auto
-            || style.display == Display::Grid);
+            || style.display == Display::Grid
+            || has_pct_padding);
     needs_layout.then(|| style.clone())
 }
 

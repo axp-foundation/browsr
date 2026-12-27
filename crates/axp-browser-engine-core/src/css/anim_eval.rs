@@ -980,4 +980,130 @@ mod tests {
         apply_css_transitions(&dom, slot, &mut after_full, flags);
         assert!((after_full.opacity - 0.5).abs() < 1e-4);
     }
+
+    #[test]
+    fn outline_width_initial_unset_resolve_to_medium_and_text_decoration_color_extracts() {
+        let base = ComputedStyle {
+            outline: crate::css::Outline {
+                width: 10.0,
+                ..crate::css::Outline::default()
+            },
+            ..ComputedStyle::default()
+        };
+        let flags = InheritedFlags::default();
+        assert_eq!(
+            resolve_kf_value(&base, flags, "outline-width", "outline-width", "initial"),
+            "3px"
+        );
+        assert_eq!(
+            resolve_kf_value(&base, flags, "outline-width", "outline-width", "unset"),
+            "3px"
+        );
+        assert_eq!(
+            resolve_kf_value(
+                &base,
+                flags,
+                "border-top-width",
+                "border-top-width",
+                "initial"
+            ),
+            "3px"
+        );
+        assert_eq!(
+            resolve_kf_value(
+                &base,
+                flags,
+                "column-rule-width",
+                "column-rule-width",
+                "initial"
+            ),
+            "3px"
+        );
+        let mut deco_style = ComputedStyle::default();
+        deco_style.text_decoration.color = Some(Color {
+            r: 10,
+            g: 20,
+            b: 30,
+            a: 255,
+        });
+        assert_eq!(
+            extract_computed_prop(&deco_style, "text-decoration-color").as_deref(),
+            Some("rgb(10, 20, 30)")
+        );
+    }
+
+    #[test]
+    fn multicol_font_size_adjust_object_view_box_and_bg_props_transition() {
+        let mut style = ComputedStyle::default();
+        let flags = InheritedFlags::default();
+        for (prop, val, expect) in [
+            ("column-rule-width", "10px", "10px"),
+            ("column-width", "120px", "120px"),
+            ("column-count", "3", "3"),
+            (
+                "column-rule-color",
+                "rgba(255, 0, 0, 0.5)",
+                "rgba(255, 0, 0, 0.5)",
+            ),
+            ("column-height", "80px", "80px"),
+            ("font-size-adjust", "0.5", "0.5"),
+            (
+                "object-view-box",
+                "inset(10% 10% 20% 20%)",
+                "inset(10% 10% 20% 20%)",
+            ),
+            ("background-size", "contain", "contain"),
+            ("background-image", "url(\"a.gif\")", "url(\"a.gif\")"),
+        ] {
+            let mut s = style.clone();
+            let mut f = flags;
+            apply_cascaded_declaration(&mut s, &mut f, prop, val);
+            assert_eq!(
+                extract_computed_prop(&s, prop).as_deref(),
+                Some(expect),
+                "{prop}"
+            );
+        }
+
+        // Default extraction when unset.
+        assert_eq!(
+            extract_computed_prop(&style, "column-rule-width").as_deref(),
+            Some("3px")
+        );
+        assert_eq!(
+            extract_computed_prop(&style, "column-width").as_deref(),
+            Some("auto")
+        );
+        assert_eq!(
+            extract_computed_prop(&style, "column-count").as_deref(),
+            Some("auto")
+        );
+        assert_eq!(
+            extract_computed_prop(&style, "column-height").as_deref(),
+            Some("auto")
+        );
+        assert_eq!(
+            extract_computed_prop(&style, "font-size-adjust").as_deref(),
+            Some("none")
+        );
+        assert_eq!(
+            extract_computed_prop(&style, "object-view-box").as_deref(),
+            Some("none")
+        );
+        assert_eq!(
+            extract_computed_prop(&style, "background-size").as_deref(),
+            Some("auto")
+        );
+        assert_eq!(
+            extract_computed_prop(&style, "background-image").as_deref(),
+            Some("none")
+        );
+
+        // Interpolate column-rule-width from default medium (3px) to 13px at 0.5 -> 8px.
+        let mut f = flags;
+        apply_cascaded_declaration(&mut style, &mut f, "column-rule-width", "13px");
+        let mid =
+            interpolate_css_value_with_options("column-rule-width", "3px", "13px", 0.5, false);
+        assert_eq!(mid, "8px");
+    }
 }

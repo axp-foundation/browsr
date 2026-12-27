@@ -3,8 +3,8 @@
 use super::color_convert::{convert_with_powerless, interp_hue};
 use super::color_spaces::{ColorParseContext, HueInterpolation};
 use super::color_value::{
-    ColorSpace, ComputedColor, find_split_op, parse_angle_f64, space_scales, space_var_names,
-    split_slash, split_top_ws, strip_fn,
+    ColorSpace, ComputedColor, parse_angle_f64, space_scales, space_var_names, split_slash,
+    split_top_ws, strip_fn,
 };
 
 const MAX_DEPTH: usize = 8;
@@ -125,9 +125,22 @@ fn parse_hwb_lossless(inner: &str, font_size_px: f64) -> Option<ComputedColor> {
     ))
 }
 
+pub(super) fn has_top_level_comma(s: &str) -> bool {
+    let mut depth = 0usize;
+    for b in s.bytes() {
+        match b {
+            b'(' => depth += 1,
+            b')' => depth = depth.saturating_sub(1),
+            b',' if depth == 0 => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
 fn split_lossless_color_args(trimmed: &str) -> Option<([&str; 3], Option<&str>, bool)> {
     let (lhs, slash_alpha) = split_slash(trimmed);
-    let has_comma = lhs.contains(',');
+    let has_comma = has_top_level_comma(lhs);
     if has_comma {
         if slash_alpha.is_some() {
             return None;
@@ -277,6 +290,12 @@ fn parse_relative_color(
     }
     let origin = parse_computed_color_depth(toks[0], ctx, font_size_px, depth + 1)?;
     let (ov, powerless) = convert_with_powerless(origin, target);
+    let is_rgb = target == ColorSpace::Srgb;
+    let ov = if is_rgb {
+        ov.map(|c| c.map(|v| v * 255.0))
+    } else {
+        ov
+    };
     let names = space_var_names(target);
     let vars = [
         (names[0], ov[0]),
@@ -284,7 +303,11 @@ fn parse_relative_color(
         (names[2], ov[2]),
         ("alpha", origin.alpha),
     ];
-    let scales = space_scales(target);
+    let scales = if is_rgb {
+        [255.0, 255.0, 255.0]
+    } else {
+        space_scales(target)
+    };
     let mut out = [
         eval_rel_chan(
             toks[1],
@@ -306,6 +329,9 @@ fn parse_relative_color(
         if is_p && toks[i + 1].eq_ignore_ascii_case(names[i]) {
             out[i] = None;
         }
+    }
+    if is_rgb {
+        out = out.map(|c| c.map(|v| v / 255.0));
     }
     let alpha = eval_opt_rel_alpha(a_tok, &vars, origin.alpha, font_size_px)?;
     Some(maybe_collapse_cylindrical(target, out, alpha))
@@ -492,13 +518,23 @@ fn parse_opt_alpha(tok: Option<&str>, font_size_px: f64) -> Option<Option<f64>> 
     }
 }
 
+fn is_math_fn(t: &str) -> bool {
+    ["clamp(", "min(", "max(", "abs(", "sign("]
+        .iter()
+        .any(|p| strip_fn(t, p).is_some())
+}
+
 fn parse_chan(tok: &str, scale: f64, font_size_px: f64, is_hue: bool) -> Option<Option<f64>> {
     let t = tok.trim();
     if t.eq_ignore_ascii_case("none") {
         return Some(None);
     }
     if let Some(inner) = strip_fn(t, "calc(") {
-        let v = eval_color_calc(inner, scale, font_size_px, is_hue, &[])?;
+        let v = super::color_value::eval_color_calc(inner, scale, font_size_px, is_hue, &[])?;
+        return Some(Some(sanitize_nan(v)));
+    }
+    if is_math_fn(t) {
+        let v = super::color_value::eval_color_calc(t, scale, font_size_px, is_hue, &[])?;
         return Some(Some(sanitize_nan(v)));
     }
     if is_hue && let Some(deg) = parse_angle_f64(t) {
@@ -529,7 +565,11 @@ fn eval_rel_chan(
         }
     }
     if let Some(inner) = strip_fn(t, "calc(") {
-        let v = eval_color_calc(inner, scale, font_size_px, is_hue, vars)?;
+        let v = super::color_value::eval_color_calc(inner, scale, font_size_px, is_hue, vars)?;
+        return Some(Some(sanitize_nan(v)));
+    }
+    if is_math_fn(t) {
+        let v = super::color_value::eval_color_calc(t, scale, font_size_px, is_hue, vars)?;
         return Some(Some(sanitize_nan(v)));
     }
     parse_chan(t, scale, font_size_px, is_hue)
@@ -689,97 +729,4 @@ fn fmt_deferred_alpha(tok: &str) -> String {
         Ok(n) if n.is_finite() => fmt_deferred_num((n / div).clamp(0.0, 1.0)),
         _ => t.to_owned(),
     }
-}
-
-fn eval_color_calc(
-    expr: &str,
-    scale: f64,
-    font_size_px: f64,
-    is_hue: bool,
-    vars: &[(&str, Option<f64>)],
-) -> Option<f64> {
-    let s = expr.trim();
-    if let Some(inner) = strip_fn(s, "sign(") {
-        let v = eval_color_calc(inner, 1.0, font_size_px, false, vars)?;
-        return Some(if v > 0.0 {
-            1.0
-        } else if v < 0.0 {
-            -1.0
-        } else {
-            0.0
-        });
-    }
-    if let Some(inner) = strip_fn(s, "abs(") {
-        return eval_color_calc(inner, scale, font_size_px, is_hue, vars).map(f64::abs);
-    }
-    if let Some(inner) = strip_fn(s, "min(") {
-        let vals = super::values::split_top_level_commas(inner)
-            .into_iter()
-            .map(|p| eval_color_calc(p, scale, font_size_px, is_hue, vars))
-            .collect::<Option<Vec<_>>>()?;
-        return vals.into_iter().reduce(f64::min);
-    }
-    if let Some(inner) = strip_fn(s, "max(") {
-        let vals = super::values::split_top_level_commas(inner)
-            .into_iter()
-            .map(|p| eval_color_calc(p, scale, font_size_px, is_hue, vars))
-            .collect::<Option<Vec<_>>>()?;
-        return vals.into_iter().reduce(f64::max);
-    }
-    if let Some(inner) = strip_fn(s, "clamp(") {
-        let parts = super::values::split_top_level_commas(inner);
-        if parts.len() != 3 {
-            return None;
-        }
-        let lo = eval_color_calc(parts[0], scale, font_size_px, is_hue, vars)?;
-        let val = eval_color_calc(parts[1], scale, font_size_px, is_hue, vars)?;
-        let hi = eval_color_calc(parts[2], scale, font_size_px, is_hue, vars)?;
-        return Some(lo.max(val.min(hi)));
-    }
-    if let Some((i, op)) = find_split_op(s, b"+-").or_else(|| find_split_op(s, b"*/")) {
-        let l = eval_color_calc(&s[..i], scale, font_size_px, is_hue, vars)?;
-        let r = eval_color_calc(&s[i + 1..], scale, font_size_px, is_hue, vars)?;
-        return Some(match op {
-            b'+' => l + r,
-            b'-' => l - r,
-            b'*' => l * r,
-            _ => l / r,
-        });
-    }
-    if let Some(inner) = s.strip_prefix('(').and_then(|x| x.strip_suffix(')')) {
-        return eval_color_calc(inner, scale, font_size_px, is_hue, vars);
-    }
-    if let Some(rest) = s.strip_prefix('-') {
-        return eval_color_calc(rest, scale, font_size_px, is_hue, vars).map(|v| -v);
-    }
-    if let Some(rest) = s.strip_prefix('+') {
-        return eval_color_calc(rest, scale, font_size_px, is_hue, vars);
-    }
-    if s.eq_ignore_ascii_case("nan") {
-        return Some(f64::NAN);
-    }
-    if s.eq_ignore_ascii_case("infinity") {
-        return Some(f64::INFINITY);
-    }
-    if s.eq_ignore_ascii_case("-infinity") {
-        return Some(f64::NEG_INFINITY);
-    }
-    for &(name, val) in vars {
-        if s.eq_ignore_ascii_case(name) {
-            return Some(val.unwrap_or(0.0));
-        }
-    }
-    if let Some(px) = s.strip_suffix("px") {
-        return px.trim().parse::<f64>().ok();
-    }
-    if let Some(em) = s.strip_suffix("em") {
-        return em.trim().parse::<f64>().ok().map(|v| v * font_size_px);
-    }
-    if is_hue && let Some(deg) = parse_angle_f64(s) {
-        return Some(deg);
-    }
-    if let Some(p) = s.strip_suffix('%') {
-        return p.trim().parse::<f64>().ok().map(|v| v * (scale / 100.0));
-    }
-    s.parse::<f64>().ok()
 }

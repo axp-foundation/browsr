@@ -252,6 +252,7 @@ fn resolve_ancestor_context(
         return (None, Vec::new());
     };
 
+    let _full_guard = super::anim_eval::FullCascadeGuard::enter();
     let mut parent_style = ComputedStyle::default();
     let mut parent_props: Option<Arc<CustomPropScope>> = None;
     let mut containers: Vec<ContainerSize> = Vec::new();

@@ -887,7 +887,7 @@ mod tests {
         assert!(!shadows[0].inset && shadows[1].inset);
         assert_eq!(
             format_box_shadows(&shadows),
-            "rgba(0, 0, 0, 0.502) 0px 2px 4px 0px, rgb(255, 0, 0) 1px 2px 3px 4px inset"
+            "rgba(0, 0, 0, 0.5) 0px 2px 4px 0px, rgb(255, 0, 0) 1px 2px 3px 4px inset"
         );
         assert_eq!(
             parse_box_shadows("none", None, &px_len, &css_color),

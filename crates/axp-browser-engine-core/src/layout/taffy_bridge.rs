@@ -5,10 +5,8 @@ use std::cell::RefCell;
 
 use taffy::{AvailableSpace, NodeId, Size};
 
-use crate::css::{
-    AlignKeyword, ComputedStyle, ContainIntrinsicAxis, Display, Position, StyleMap, Visibility,
-};
-use crate::dom::{NodeKind, NodeSlot, ShadowMode, SlabDom};
+use crate::css::{AlignKeyword, ComputedStyle, Display, Position, StyleMap};
+use crate::dom::{NodeKind, ShadowMode, SlabDom};
 use crate::font_face::FontFaceRegistry;
 use crate::images::DecodedImageCache;
 
@@ -20,26 +18,13 @@ use super::inline_flow::{
 };
 use super::layout_arena::{LayoutArena, LayoutNodeCtx};
 pub(super) use super::taffy_extract::{
-    build_child_ctx, resolve_stacking, resolve_viewport_origin, should_skip_slot,
+    build_child_ctx, make_layout_box, resolve_stacking, resolve_viewport_origin, should_skip_slot,
 };
-use super::taffy_measure::measure_node;
+use super::taffy_measure::{measure_node, requires_taffy_for_sizing, translate_pseudo_style};
 use super::taffy_style::{
     FontRefCache, is_collapsed_select, is_open_dialog_slot, is_sensitive_slot, translate_style,
 };
-use super::tree::{BoxPaintEffects, HitLayer, LayoutBox, LayoutTree, Rect, Viewport};
-
-fn requires_taffy_for_sizing(styles: &StyleMap) -> bool {
-    styles.values().any(|s| {
-        s.display != Display::None
-            && (s.is_size_contained()
-                || s.contain_intrinsic_width != ContainIntrinsicAxis::None
-                || s.contain_intrinsic_height != ContainIntrinsicAxis::None
-                || s.intrinsic_size_for(0) != ComputedStyle::INTRINSIC_NONE
-                || s.intrinsic_size_for(3) != ComputedStyle::INTRINSIC_NONE
-                || s.writing_mode.is_vertical()
-                || super::taffy_block_align::needs_block_alignment_taffy(s))
-    })
-}
+use super::tree::{HitLayer, LayoutBox, LayoutTree, Rect, Viewport};
 
 pub(super) const MAX_LAYOUT_DEPTH: usize = 256;
 pub(super) const DEFAULT_CONTROL_WIDTH: f32 = 120.0;
@@ -279,6 +264,30 @@ impl<'a, 'f> Bridge<'a, 'f> {
         result
     }
 
+    /// Add the layout node of `::before` or `::after` when `owner` generates one.
+    fn push_pseudo_node(
+        &mut self,
+        owner: u32,
+        is_before: bool,
+        owner_display: Display,
+        is_vertical: bool,
+    ) -> Option<NodeId> {
+        let pseudo = if is_before {
+            self.styles.pseudo_before(owner)
+        } else {
+            self.styles.pseudo_after(owner)
+        }?;
+        let style = translate_pseudo_style(
+            pseudo,
+            owner_display,
+            is_vertical,
+            self.viewport,
+            &mut self.arena.calc,
+        );
+        let ctx = LayoutNodeCtx::Pseudo { owner, is_before };
+        Some(self.arena.push(style, ctx, Vec::new()))
+    }
+
     fn build_node_inner(
         &mut self,
         slot_idx: u32,
@@ -320,18 +329,13 @@ impl<'a, 'f> Bridge<'a, 'f> {
         ) {
             taffy_style.size.width = taffy::Dimension::length(vw);
         }
-        // Floated and inline-grid containers shrink-to-fit when width is auto.
-        if style.display == Display::Grid
-            && (style.float != crate::css::Float::None
-                || style.display_computed.as_deref() == Some("inline-grid"))
-            && style.width == crate::css::Length::Auto
-            && style.intrinsic_size_for(0) == ComputedStyle::INTRINSIC_NONE
-        {
+        if is_shrink_to_fit_grid(style) {
             taffy_style.size.width = taffy::Dimension::fit_content();
         }
         let next_depth = depth.saturating_add(1);
 
         let mut child_ids = Vec::new();
+        child_ids.extend(self.push_pseudo_node(slot_idx, true, style.display, is_vertical));
         if !is_collapsed_select(slot) {
             if can_host_inline_flow(self.dom, self.styles, slot_idx) {
                 self.build_inline_aware_children(
@@ -382,6 +386,8 @@ impl<'a, 'f> Bridge<'a, 'f> {
         {
             child_ids.push(sr_id);
         }
+
+        child_ids.extend(self.push_pseudo_node(slot_idx, false, style.display, is_vertical));
 
         Some(
             self.arena
@@ -506,6 +512,7 @@ impl<'a, 'f> Bridge<'a, 'f> {
                 self.extract_inline_group(group_idx, layout, ctx, font_cache);
                 return;
             }
+            LayoutNodeCtx::Pseudo { .. } => return,
             LayoutNodeCtx::Slot(s) => s,
         };
         let Some(slot) = self.dom.get(slot_idx) else {
@@ -600,7 +607,7 @@ impl<'a, 'f> Bridge<'a, 'f> {
             .iter()
             .map(|&cid| match self.arena.ctx(cid) {
                 LayoutNodeCtx::Slot(s) => Some(s),
-                LayoutNodeCtx::InlineGroup(_) => None,
+                LayoutNodeCtx::InlineGroup(_) | LayoutNodeCtx::Pseudo { .. } => None,
             })
             .collect();
         let use_floats = !is_mc
@@ -758,44 +765,17 @@ impl<'a, 'f> Bridge<'a, 'f> {
     }
 }
 
-fn make_layout_box(
-    slot: &NodeSlot,
-    style: &ComputedStyle,
-    ctx: ExtractCtx,
-    bounds: Rect,
-    flags: (HitLayer, i32, u32, bool, bool),
-) -> LayoutBox {
-    let (layer, z_index, paint_order, inert_or_disabled, is_sensitive) = flags;
-    LayoutBox {
-        slot_index: slot.slot_index,
-        slot_generation: slot.generation,
-        parent_slot: ctx.parent_slot,
-        offset_parent_slot: ctx.offset_parent_slot,
-        bounds,
-        clip_rect: ctx.clip,
-        layer,
-        z_index,
-        paint_order,
-        visible: style.visibility == Visibility::Visible,
-        pointer_events_none: style.pointer_events_none,
-        is_text: matches!(slot.kind, NodeKind::Text(_)),
-        inert_or_disabled,
-        is_sensitive,
-        is_sticky: style.position == Position::Sticky,
-        is_fixed: style.position == Position::Fixed,
-        background: style.background,
-        color: style.color,
-        border_color: style.border_color,
-        border_width: style.border_width,
-        border_radius: style.border_radius,
-        font_size: style.font_size,
-        opacity: style.opacity,
-        effects: BoxPaintEffects::from_style(style),
-    }
-}
-
 pub(super) fn finite_or(v: f32, fallback: f32) -> f32 {
     if v.is_finite() { v } else { fallback }
+}
+
+/// Return whether `style` is a floated or inline grid container with automatic width.
+fn is_shrink_to_fit_grid(style: &ComputedStyle) -> bool {
+    style.display == Display::Grid
+        && (style.float != crate::css::Float::None
+            || style.display_computed.as_deref() == Some("inline-grid"))
+        && style.width == crate::css::Length::Auto
+        && style.intrinsic_size_for(0) == ComputedStyle::INTRINSIC_NONE
 }
 
 #[cfg(test)]

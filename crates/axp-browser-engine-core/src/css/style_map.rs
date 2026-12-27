@@ -83,6 +83,8 @@ pub struct StyleMap {
     slot_to_id: Vec<u32>,
     pool: Vec<ComputedStyle>,
     populated: usize,
+    pseudo_before: FxHashMap<u32, Box<ComputedStyle>>,
+    pseudo_after: FxHashMap<u32, Box<ComputedStyle>>,
 }
 
 impl StyleMap {
@@ -99,7 +101,27 @@ impl StyleMap {
             slot_to_id: Vec::with_capacity(slot_capacity),
             pool: Vec::new(),
             populated: 0,
+            pseudo_before: FxHashMap::default(),
+            pseudo_after: FxHashMap::default(),
         }
+    }
+
+    /// Return the computed style for the active `::before` pseudo-element of `slot`, if any.
+    #[must_use]
+    pub fn pseudo_before(&self, slot: u32) -> Option<&ComputedStyle> {
+        self.pseudo_before.get(&slot).map(Box::as_ref)
+    }
+
+    /// Return the computed style for the active `::after` pseudo-element of `slot`, if any.
+    #[must_use]
+    pub fn pseudo_after(&self, slot: u32) -> Option<&ComputedStyle> {
+        self.pseudo_after.get(&slot).map(Box::as_ref)
+    }
+
+    /// Return `true` when any slot has an active `::before` or `::after` pseudo-element style.
+    #[must_use]
+    pub fn has_pseudo_boxes(&self) -> bool {
+        !self.pseudo_before.is_empty() || !self.pseudo_after.is_empty()
     }
 
     /// Return the computed style for `slot`, if present.
@@ -249,6 +271,14 @@ impl StyleInterner {
         self.map.pool.push(style);
         self.buckets.entry(hash).or_default().push(next_id);
         self.map.set_slot_pool_id(slot, next_id);
+    }
+
+    pub(super) fn insert_pseudo_before(&mut self, slot: u32, style: ComputedStyle) {
+        self.map.pseudo_before.insert(slot, Box::new(style));
+    }
+
+    pub(super) fn insert_pseudo_after(&mut self, slot: u32, style: ComputedStyle) {
+        self.map.pseudo_after.insert(slot, Box::new(style));
     }
 
     pub(super) fn into_map(self) -> StyleMap {

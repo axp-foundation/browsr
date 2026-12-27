@@ -306,6 +306,189 @@ fn parse_scale(value: &str) -> Option<f32> {
     }
 }
 
+/// Evaluate a unitless CSS `<number>` or `<percentage>` math expression (`calc`, `min`, `max`,
+/// `clamp`, `abs`, `sign`). Percentages are divided by 100.
+pub(super) fn eval_math_number(expr: &str) -> Option<f64> {
+    let s = expr.trim();
+    if s.is_empty() {
+        return None;
+    }
+    if let Some(inner) = strip_math_fn(s, "calc(") {
+        return eval_math_number(inner);
+    }
+    if let Some(inner) = strip_math_fn(s, "abs(") {
+        return eval_math_number(inner).map(f64::abs);
+    }
+    if let Some(inner) = strip_math_fn(s, "sign(") {
+        let v = eval_math_number(inner)?;
+        return Some(if v > 0.0 {
+            1.0
+        } else if v < 0.0 {
+            -1.0
+        } else {
+            0.0
+        });
+    }
+    if let Some(inner) = strip_math_fn(s, "min(") {
+        let vals = split_top_level_commas(inner)
+            .into_iter()
+            .map(eval_math_number)
+            .collect::<Option<Vec<_>>>()?;
+        return vals.into_iter().reduce(f64::min);
+    }
+    if let Some(inner) = strip_math_fn(s, "max(") {
+        let vals = split_top_level_commas(inner)
+            .into_iter()
+            .map(eval_math_number)
+            .collect::<Option<Vec<_>>>()?;
+        return vals.into_iter().reduce(f64::max);
+    }
+    if let Some(inner) = strip_math_fn(s, "clamp(") {
+        let parts = split_top_level_commas(inner);
+        if parts.len() != 3 {
+            return None;
+        }
+        let lo = eval_math_number(parts[0])?;
+        let val = eval_math_number(parts[1])?;
+        let hi = eval_math_number(parts[2])?;
+        return Some(lo.max(val.min(hi)));
+    }
+    if let Some((i, op)) = find_math_split_op(s, b"+-").or_else(|| find_math_split_op(s, b"*/")) {
+        let l = eval_math_number(&s[..i])?;
+        let r = eval_math_number(&s[i + 1..])?;
+        return Some(match op {
+            b'+' => l + r,
+            b'-' => l - r,
+            b'*' => l * r,
+            _ => l / r,
+        });
+    }
+    if let Some(inner) = strip_balanced_parens(s) {
+        return eval_math_number(inner);
+    }
+    if let Some(rest) = s.strip_prefix('-') {
+        return eval_math_number(rest).map(|v| -v);
+    }
+    if let Some(rest) = s.strip_prefix('+') {
+        return eval_math_number(rest);
+    }
+    if s.eq_ignore_ascii_case("nan") {
+        return Some(f64::NAN);
+    }
+    if s.eq_ignore_ascii_case("infinity") {
+        return Some(f64::INFINITY);
+    }
+    if let Some(pct) = s.strip_suffix('%') {
+        return pct.trim().parse::<f64>().ok().map(|v| v / 100.0);
+    }
+    s.parse::<f64>().ok()
+}
+
+/// Validate and serialize a CSS `scale` property value (`none | [<number> | <percentage>]{1,3}`).
+pub(super) fn canonicalize_scale(value: &str) -> Option<String> {
+    let t = value.trim();
+    if t.eq_ignore_ascii_case("none") {
+        return Some("none".to_owned());
+    }
+    let parts = super::flex_grid::split_top_level_whitespace(t);
+    if !(1..=3).contains(&parts.len()) {
+        return None;
+    }
+    let nums: Vec<f64> = parts
+        .into_iter()
+        .map(eval_math_number)
+        .collect::<Option<Vec<_>>>()?;
+    let mut keep = nums.len();
+    while keep > 1 && nums.get(keep - 1).is_some_and(|v| (*v - 1.0).abs() < 1e-9) {
+        keep -= 1;
+    }
+    Some(
+        nums[..keep]
+            .iter()
+            .map(|&v| fmt_math_number(v))
+            .collect::<Vec<_>>()
+            .join(" "),
+    )
+}
+
+fn fmt_math_number(v: f64) -> String {
+    if v.is_nan() {
+        return "calc(NaN)".to_owned();
+    }
+    if v.is_infinite() {
+        return if v.is_sign_negative() {
+            "calc(-infinity)".to_owned()
+        } else {
+            "calc(infinity)".to_owned()
+        };
+    }
+    let v = if v.abs() < 1e-12 { 0.0 } else { v };
+    if (v - v.round()).abs() < 1e-9 && v.abs() < 1e12 {
+        return format!("{}", v.round() as i64);
+    }
+    format!("{v:.6}")
+        .trim_end_matches('0')
+        .trim_end_matches('.')
+        .to_owned()
+}
+
+fn strip_math_fn<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
+    if s.len() > prefix.len()
+        && s.get(..prefix.len())
+            .is_some_and(|p| p.eq_ignore_ascii_case(prefix))
+    {
+        let inner = s.get(prefix.len()..)?;
+        let rest = inner.strip_suffix(')')?;
+        let mut depth = 0usize;
+        for ch in rest.chars() {
+            match ch {
+                '(' => depth += 1,
+                ')' if depth == 0 => return None,
+                ')' => depth -= 1,
+                _ => {}
+            }
+        }
+        (depth == 0).then_some(rest)
+    } else {
+        None
+    }
+}
+
+fn strip_balanced_parens(s: &str) -> Option<&str> {
+    let rest = s.strip_prefix('(')?.strip_suffix(')')?;
+    let mut depth = 0usize;
+    for ch in rest.chars() {
+        match ch {
+            '(' => depth += 1,
+            ')' if depth == 0 => return None,
+            ')' => depth -= 1,
+            _ => {}
+        }
+    }
+    (depth == 0).then_some(rest)
+}
+
+fn find_math_split_op(src: &str, ops: &[u8]) -> Option<(usize, u8)> {
+    let mut depth = 0usize;
+    let bytes = src.as_bytes();
+    for (i, &b) in bytes.iter().enumerate().rev() {
+        match b {
+            b')' => depth += 1,
+            b'(' => depth = depth.saturating_sub(1),
+            c if depth == 0 && ops.contains(&c) => {
+                let prev = src[..i].trim_end();
+                if prev.ends_with(|x: char| x.is_ascii_alphanumeric() || matches!(x, ')' | '%'))
+                    && (c != b'+' && c != b'-' || i > 0 && bytes[i - 1].is_ascii_whitespace())
+                {
+                    return Some((i, c));
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -326,6 +509,37 @@ mod tests {
             "scale()",
         ] {
             assert_eq!(parse_transform(invalid, &ctx), None, "{invalid}");
+        }
+    }
+
+    #[test]
+    fn minmax_number_scale_canonicalization() {
+        let cases = [
+            ("min(1)", "1"),
+            ("max(1)", "1"),
+            ("min(0.2, max(0.1, 0.15))", "0.15"),
+            ("max(0.1, min(0.2, 0.15))", "0.15"),
+            ("calc(min(0.1, 0.2) + 0.05)", "0.15"),
+            ("calc(min(0.1, 0.2) - 0.05)", "0.05"),
+            ("calc(min(0.1, 0.2) * 2)", "0.2"),
+            ("calc(min(0.1, 0.2) / 2)", "0.05"),
+            ("calc(max(0.1, 0.2) + 0.05)", "0.25"),
+            ("calc(max(0.1, 0.2) - 0.05)", "0.15"),
+            ("calc(max(0.1, 0.2) * 2)", "0.4"),
+            ("calc(max(0.1, 0.2) / 2)", "0.1"),
+            ("calc(min(0.1, 0.2) + max(0.1, 0.05))", "0.2"),
+            ("calc(min(0.1, 0.2) - max(0.1, 0.05))", "0"),
+            ("2 1", "2"),
+            ("2 3 1", "2 3"),
+            ("200% 50%", "2 0.5"),
+            ("none", "none"),
+        ];
+        for (input, expected) in cases {
+            assert_eq!(
+                canonicalize_scale(input).as_deref(),
+                Some(expected),
+                "input: {input}"
+            );
         }
     }
 }

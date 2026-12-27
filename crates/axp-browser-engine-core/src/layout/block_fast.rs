@@ -27,6 +27,9 @@ use super::tree::{BoxPaintEffects, HitLayer, LayoutBox, LayoutTree, Rect, Viewpo
 
 /// Return `true` when any styled node needs Flexbox, Grid, size limits, or out-of-flow layout.
 pub(super) fn needs_taffy_layout(styles: &StyleMap) -> bool {
+    if styles.has_pseudo_boxes() {
+        return true;
+    }
     styles.values().any(|s| {
         s.display != Display::None
             && (matches!(
