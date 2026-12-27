@@ -652,3 +652,29 @@ fn validate_rect_fn(inner: &str, ctx: &LengthContext) -> bool {
         .all(|t| t.eq_ignore_ascii_case("auto") || is_clip_len_pct(t, ctx, false));
     ok && round.is_none_or(|r| validate_round_radii(r, ctx))
 }
+
+pub(super) fn is_valid_content(raw: &str) -> bool {
+    use super::pseudo_props::{ContentItem, ContentValue, ListStyleType};
+    if raw.is_empty() {
+        return false;
+    }
+    match ContentValue::parse(raw) {
+        Some(ContentValue::Items(items)) => items.iter().all(|item| {
+            !matches!(
+                item,
+                ContentItem::Counter {
+                    style: ListStyleType::None,
+                    ..
+                } | ContentItem::Counters {
+                    style: ListStyleType::None,
+                    ..
+                }
+            )
+        }),
+        Some(_) => true,
+        None => {
+            let lower = raw.to_ascii_lowercase();
+            !(lower.contains("counter(") || lower.contains("counters("))
+        }
+    }
+}
