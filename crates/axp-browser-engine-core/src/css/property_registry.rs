@@ -244,42 +244,23 @@ fn is_valid_length_token(v: &str) -> bool {
 }
 
 fn is_valid_color_token(v: &str) -> bool {
-    let lower = v.to_ascii_lowercase();
-    if let Some(hex) = lower.strip_prefix('#') {
-        return matches!(hex.len(), 3 | 4 | 6 | 8) && hex.chars().all(|c| c.is_ascii_hexdigit());
+    let trimmed = v.trim();
+    if trimmed.is_empty() {
+        return false;
     }
-    if lower.starts_with("rgb(")
-        || lower.starts_with("rgba(")
-        || lower.starts_with("hsl(")
-        || lower.starts_with("hsla(")
-    {
-        return lower.ends_with(')');
+    if trimmed.eq_ignore_ascii_case("currentcolor") {
+        return true;
     }
-    matches!(
-        lower.as_str(),
-        "transparent"
-            | "currentcolor"
-            | "black"
-            | "white"
-            | "red"
-            | "green"
-            | "blue"
-            | "gray"
-            | "grey"
-            | "silver"
-            | "yellow"
-            | "orange"
-            | "purple"
-            | "cyan"
-            | "aqua"
-            | "magenta"
-            | "fuchsia"
-            | "navy"
-            | "teal"
-            | "lime"
-            | "maroon"
-            | "olive"
+    super::color::parse_color_with_current(
+        trimmed,
+        Some(super::types::Color {
+            r: 0,
+            g: 0,
+            b: 0,
+            a: 255,
+        }),
     )
+    .is_some()
 }
 
 #[cfg(test)]
@@ -341,5 +322,26 @@ mod tests {
             "--bad",
             r#"syntax: "<integer>"; inherits: false; initial-value: nope;"#
         ));
+    }
+
+    #[test]
+    fn accepts_full_named_color_palette_for_color_syntax() {
+        let mut reg = PropertyRegistry::new();
+        assert!(reg.parse_and_register(
+            "--c1",
+            r#"syntax: "<color>"; inherits: false; initial-value: lightgreen;"#
+        ));
+        assert!(reg.parse_and_register(
+            "--c2",
+            r#"syntax: "<color>"; inherits: true; initial-value: tomato;"#
+        ));
+        assert!(validate_syntax_value(PropertySyntax::Color, "lightgreen"));
+        assert!(validate_syntax_value(PropertySyntax::Color, "tomato"));
+        assert!(validate_syntax_value(PropertySyntax::Color, "currentcolor"));
+        assert!(validate_syntax_value(
+            PropertySyntax::Color,
+            "rebeccapurple"
+        ));
+        assert!(!validate_syntax_value(PropertySyntax::Color, "notacolor"));
     }
 }
