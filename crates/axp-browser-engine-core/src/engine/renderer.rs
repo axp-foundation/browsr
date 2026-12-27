@@ -582,40 +582,8 @@ impl CoreRenderer {
                 Some(format!("{doc_url}\t{raw}")),
             ));
         }
-        let mut all_subresources = discover_subresource_hints(&built.dom, usize::MAX);
-        for import_url in crate::css::collect_doc_import_hints(
-            &mut built.dom,
-            url,
-            &crate::css::MediaEnv::default(),
-        ) {
-            all_subresources.push(axp_browser_ipc::WireSubresourceHint::get(
-                axp_browser_ipc::WireSubresourceKind::Stylesheet,
-                import_url,
-            ));
-        }
-        super::iframe_paint::apply_layout_iframe_sizes(
-            &mut all_subresources,
-            &built.layout,
-            &built.styles,
-        );
-        append_module_url_hints(
-            &mut all_subresources,
-            url,
-            &manifest.module_urls,
-            usize::MAX,
-        );
-        append_pending_fetch_hints(&mut all_subresources, &built.pending_fetches);
-        let default_origin = normalized_origin(url);
-        for pf in &built.pending_fetches {
-            let req_origin = pf
-                .request_origin
-                .clone()
-                .unwrap_or_else(|| default_origin.clone());
-            self.pending_fetch_meta.insert(
-                pf.request_id,
-                (pf.cache_mode, pf.headers.clone(), req_origin),
-            );
-        }
+        let mut all_subresources =
+            self.collect_navigation_subresources(url, &mut built, &manifest.module_urls);
         let seen_subresource_urls = seed_seen_subresources(url, &built.dom, &all_subresources);
         let pending_fetch_urls = collect_pending_fetch_keys(&all_subresources);
         let subresources = drain_subresource_hints(&mut all_subresources, max_hints);
@@ -639,6 +607,44 @@ impl CoreRenderer {
             replay_local_storage: has_pending.then_some(before_local_storage),
             replay_session_storage: has_pending.then_some(before_session_storage),
         })
+    }
+
+    fn collect_navigation_subresources(
+        &mut self,
+        url: &str,
+        built: &mut super::frame_state::BuiltDocumentState,
+        module_urls: &std::collections::HashSet<String>,
+    ) -> Vec<axp_browser_ipc::WireSubresourceHint> {
+        let mut all_subresources = discover_subresource_hints(&built.dom, usize::MAX);
+        for import_url in crate::css::collect_doc_import_hints(
+            &mut built.dom,
+            url,
+            &crate::css::MediaEnv::default(),
+        ) {
+            all_subresources.push(axp_browser_ipc::WireSubresourceHint::get(
+                axp_browser_ipc::WireSubresourceKind::Stylesheet,
+                import_url,
+            ));
+        }
+        super::iframe_paint::apply_layout_iframe_sizes(
+            &mut all_subresources,
+            &built.layout,
+            &built.styles,
+        );
+        append_module_url_hints(&mut all_subresources, url, module_urls, usize::MAX);
+        append_pending_fetch_hints(&mut all_subresources, &built.pending_fetches);
+        let default_origin = normalized_origin(url);
+        for pf in &built.pending_fetches {
+            let req_origin = pf
+                .request_origin
+                .clone()
+                .unwrap_or_else(|| default_origin.clone());
+            self.pending_fetch_meta.insert(
+                pf.request_id,
+                (pf.cache_mode, pf.headers.clone(), req_origin),
+            );
+        }
+        all_subresources
     }
 }
 

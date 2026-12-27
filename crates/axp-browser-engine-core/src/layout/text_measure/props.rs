@@ -320,7 +320,7 @@ fn is_clean_normalized_ascii(text: &str, white_space: WhiteSpace, trim_edges: bo
     }
     let mut prev_space = false;
     for &b in bytes {
-        if b < 0x20 || b >= 0x7F {
+        if !(0x20..0x7F).contains(&b) {
             return false;
         }
         if b == b' ' {

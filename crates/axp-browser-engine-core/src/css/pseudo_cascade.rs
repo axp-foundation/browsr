@@ -133,7 +133,7 @@ fn compute_pseudo_styles_inner(
                     dom,
                     slot_idx,
                     parent_style,
-                    &compiled,
+                    compiled,
                     &buckets,
                     env,
                     state,

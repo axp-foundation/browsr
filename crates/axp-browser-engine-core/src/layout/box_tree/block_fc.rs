@@ -6,17 +6,14 @@ use crate::css::{ComputedStyle, Position, StyleMap};
 use crate::text_shaping::TextDirection;
 
 use super::cache::FragmentCache;
-use super::fc::{
-    AvailableSize, ConstraintSpace, FloatRect, FloatSide, FloatSpace, Fragment, PlacedChild,
-    SizingMode,
-};
+use super::fc::{ConstraintSpace, FloatSpace, Fragment, PlacedChild};
 use super::flex_grid_fc::{FlexGridContainerSize, layout_flex_grid_box};
 use super::inline_fc::layout_inline_box_with_memo;
 use super::memo::LayoutMemo;
 use super::multicol_fc::layout_multicol_box;
 use super::positioned_fc::{
     OutOfFlowEntry, apply_relative_offset, is_abs_containing_block, layout_out_of_flow_box,
-    padding_box_rect, shift_oof_entries,
+    padding_box_rect, place_and_record_float, shift_oof_entries,
 };
 use super::replaced_fc::{apply_aspect_ratio_to_block, layout_replaced_box};
 pub use super::sizing::FontContext;
@@ -540,8 +537,7 @@ fn layout_block_children(
         let cstyle = tree.node_style(cnode, styles, &default_style);
         let cedges = resolve_edges(cstyle, child_space);
         if let Some(side) = resolve_float_side(cnode.float, is_rtl) {
-            let mut float_oof = Vec::new();
-            let mut float_child = place_float_child(
+            place_and_record_float(
                 tree,
                 cid,
                 cstyle,
@@ -555,15 +551,13 @@ fn layout_block_children(
                 is_rtl,
                 styles,
                 space,
+                child_space,
                 floats,
                 fonts,
-                &mut float_oof,
+                deferred_oof,
                 memo,
+                &mut flow.placed,
             );
-            apply_relative_offset(&mut float_child, cstyle, child_space);
-            shift_oof_entries(&mut float_oof, float_child.x, float_child.y);
-            deferred_oof.extend(float_oof);
-            flow.placed.push(float_child);
             continue;
         }
         let is_first_legend = is_fieldset
@@ -598,20 +592,35 @@ fn layout_block_children(
     if let Some(prev) = saved_origin {
         floats.pop_origin(prev);
     }
+    finish_block_children(
+        flow,
+        can_collapse_bottom,
+        is_fieldset,
+        first_legend_h,
+        parent_edges.border[0],
+    )
+}
+
+fn finish_block_children(
+    mut flow: BlockFlowState,
+    can_collapse_bottom: bool,
+    is_fieldset: bool,
+    first_legend_h: f32,
+    border_top: f32,
+) -> BlockChildrenOutput {
     let trailing_collapsed = if can_collapse_bottom && flow.seen_in_flow {
         flow.pending_margin.resolve()
     } else {
         flow.y += flow.pending_margin.resolve();
         0.0
     };
-    if is_fieldset && first_legend_h > 0.0 && parent_edges.border[0] > 0.0 {
-        let overlap = first_legend_h.min(parent_edges.border[0]);
+    if is_fieldset && first_legend_h > 0.0 && border_top > 0.0 {
+        let overlap = first_legend_h.min(border_top);
         for pc in &mut flow.placed {
             pc.y -= overlap;
         }
         flow.y = (flow.y - overlap).max(0.0);
     }
-
     BlockChildrenOutput {
         content_h: flow.y.max(0.0),
         children: flow.placed,
@@ -720,64 +729,4 @@ fn place_in_flow_child(
     shift_oof_entries(&mut child_oof, pc.x, pc.y);
     deferred_oof.extend(child_oof);
     flow.placed.push(pc);
-}
-
-#[allow(clippy::too_many_arguments)]
-fn place_float_child(
-    tree: &BoxTree,
-    cid: BoxId,
-    cstyle: &ComputedStyle,
-    cedges: BoxEdgesResolved,
-    side: FloatSide,
-    content_w: f32,
-    explicit_h: Option<f32>,
-    content_x0: f32,
-    content_y0: f32,
-    flow_y: f32,
-    is_rtl: bool,
-    styles: &StyleMap,
-    space: ConstraintSpace,
-    floats: &mut FloatSpace,
-    fonts: FontContext<'_>,
-    float_oof: &mut Vec<OutOfFlowEntry>,
-    memo: &mut LayoutMemo,
-) -> PlacedChild {
-    let fspace = ConstraintSpace {
-        available_width: AvailableSize::Definite(content_w),
-        available_height: explicit_h.map_or(AvailableSize::Indefinite, AvailableSize::Definite),
-        pct_base_width: Some(content_w),
-        pct_base_height: explicit_h,
-        sizing_mode: SizingMode::FitContent,
-        viewport: space.viewport,
-    };
-    let mut empty_floats = FloatSpace::new();
-    let frag = layout_block_box_with_memo(
-        tree,
-        cid,
-        styles,
-        fspace,
-        &mut empty_floats,
-        fonts,
-        float_oof,
-        memo,
-    );
-    let fw = frag.width + cedges.h_margin();
-    let fh = frag.height + cedges.v_margin();
-    let start_y = floats
-        .clear_y(cstyle.clear, flow_y, is_rtl)
-        .max(floats.last_float_top());
-    let (fx, fy) = floats.place_float(side, start_y, fw, fh, content_w);
-    floats.push(FloatRect {
-        x: fx,
-        y: fy,
-        width: fw,
-        height: fh,
-        side,
-    });
-    PlacedChild {
-        box_id: cid,
-        x: content_x0 + fx + cedges.margin[3],
-        y: content_y0 + fy + cedges.margin[0],
-        fragment: Arc::new(frag),
-    }
 }

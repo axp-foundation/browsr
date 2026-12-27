@@ -180,19 +180,7 @@ pub(super) fn get_or_compile_ruleset(
     extra_css: &[&str],
 ) -> Arc<CompiledRuleSet> {
     let env_key = media_env_key(env);
-    let extra_hash = if extra_css.is_empty() {
-        0
-    } else {
-        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-        for css in extra_css {
-            let ch = fnv1a_hash(css.as_bytes());
-            for b in ch.to_le_bytes().into_iter().chain(css.len().to_le_bytes()) {
-                h ^= u64::from(b);
-                h = h.wrapping_mul(0x0100_0000_01b3);
-            }
-        }
-        h
-    };
+    let extra_hash = hash_extra_css(extra_css);
     let epoch_key = RuleSetEpochKey {
         dom_id: dom.instance_id(),
         style_epoch: dom.style_epoch(),
@@ -206,7 +194,52 @@ pub(super) fn get_or_compile_ruleset(
     let style_slot_texts = super::single_style::collect_style_slot_texts_fast(dom);
     let import_store = dom.css_imports.as_deref();
     let import_rev = import_store.map_or(0, CssImportStore::revision);
+    let key = compute_ruleset_cache_key(&style_slot_texts, extra_css, env_key, import_rev);
+    if import_rev == 0
+        && let Some(hit) = RULESET_CACHE.with(|cache| cache.borrow().get(&key))
+    {
+        RULESET_CACHE.with(|cache| cache.borrow_mut().insert_epoch(epoch_key, Arc::clone(&hit)));
+        return hit;
+    }
 
+    let compiled = Arc::new(compile_ruleset_from_sheets(
+        &style_slot_texts,
+        extra_css,
+        import_store,
+        env,
+        env_key,
+    ));
+    RULESET_CACHE.with(|cache| {
+        let mut c = cache.borrow_mut();
+        if import_rev == 0 {
+            c.insert(key, Arc::clone(&compiled));
+        }
+        c.insert_epoch(epoch_key, Arc::clone(&compiled));
+    });
+    compiled
+}
+
+fn hash_extra_css(extra_css: &[&str]) -> u64 {
+    if extra_css.is_empty() {
+        return 0;
+    }
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for css in extra_css {
+        let ch = fnv1a_hash(css.as_bytes());
+        for b in ch.to_le_bytes().into_iter().chain(css.len().to_le_bytes()) {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+    h
+}
+
+fn compute_ruleset_cache_key(
+    style_slot_texts: &[(u32, String)],
+    extra_css: &[&str],
+    media_env_key: u64,
+    import_rev: u64,
+) -> RuleSetCacheKey {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     let mut sheet_count = 0usize;
     let mut total_bytes = 0usize;
@@ -229,26 +262,27 @@ pub(super) fn get_or_compile_ruleset(
             hash = hash.wrapping_mul(0x0100_0000_01b3);
         }
     }
-
-    let key = RuleSetCacheKey {
-        media_env_key: env_key,
+    RuleSetCacheKey {
+        media_env_key,
         sheets_hash: hash,
         sheet_count,
         total_bytes,
-    };
-    if import_rev == 0
-        && let Some(hit) = RULESET_CACHE.with(|cache| cache.borrow().get(&key))
-    {
-        RULESET_CACHE.with(|cache| cache.borrow_mut().insert_epoch(epoch_key, Arc::clone(&hit)));
-        return hit;
     }
+}
 
+fn compile_ruleset_from_sheets(
+    style_slot_texts: &[(u32, String)],
+    extra_css: &[&str],
+    import_store: Option<&CssImportStore>,
+    env: &MediaEnv,
+    env_key: u64,
+) -> CompiledRuleSet {
     let mut rules = Vec::new();
     let mut layers = LayerRegistry::default();
     let mut properties = PropertyRegistry::new();
     let mut next_order = 0usize;
     let mut ancestors = Vec::new();
-    for (slot_idx, css) in &style_slot_texts {
+    for (slot_idx, css) in style_slot_texts {
         let sheet = parse_stylesheet_cached(css, env, env_key);
         let base_url = import_store.and_then(|s| {
             s.style_base_url(*slot_idx)
@@ -287,10 +321,10 @@ pub(super) fn get_or_compile_ruleset(
     let has_container_queries = rules.iter().any(|r| r.container_query.is_some());
     let has_pseudo_element_rules = rules_have_pseudo_elements(&rules);
     let rule_set = RuleSet::from_rules(&rules);
-    let style_texts: Vec<String> = style_slot_texts.into_iter().map(|(_, s)| s).collect();
+    let style_texts: Vec<String> = style_slot_texts.iter().map(|(_, s)| s.clone()).collect();
     let keyframes =
         super::keyframes::collect_keyframes_for_texts(&style_texts, extra_css, env, env_key);
-    let compiled = Arc::new(CompiledRuleSet {
+    CompiledRuleSet {
         rules,
         rule_set,
         properties,
@@ -298,15 +332,7 @@ pub(super) fn get_or_compile_ruleset(
         has_custom_props,
         has_container_queries,
         has_pseudo_element_rules,
-    });
-    RULESET_CACHE.with(|cache| {
-        let mut c = cache.borrow_mut();
-        if import_rev == 0 {
-            c.insert(key, Arc::clone(&compiled));
-        }
-        c.insert_epoch(epoch_key, Arc::clone(&compiled));
-    });
-    compiled
+    }
 }
 
 fn rules_have_pseudo_elements(rules: &[StyleRule]) -> bool {

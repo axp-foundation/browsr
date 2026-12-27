@@ -269,7 +269,7 @@ impl<'a, 'f, 'c, 'm> BoxTreeTaffyAdapter<'a, 'f, 'c, 'm> {
                 children: Vec::new(),
             };
         }
-        parent_oof.extend(self.direct_oof.drain(..));
+        parent_oof.append(&mut self.direct_oof);
         let len = self.ordered_children.len();
         let mut children = Vec::with_capacity(len);
         let mut overflow_w = self.root_layout.size.width;

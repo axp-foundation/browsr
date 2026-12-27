@@ -379,31 +379,19 @@ fn build_or_update_doc_layout(
     if let Some(old_map) = style_only_snapshot
         && let Some(kept_layout) = prev_layout
     {
-        let dirty_slots = collect_dirty_reposition_slots(&roots, &old_map, &styles);
-        if dirty_slots.is_empty() {
-            return DocLayoutEntry {
-                key,
-                structure_epoch,
-                styles,
-                layout: kept_layout,
-                cached_box_tree: prev_cbt,
-                relayout_runs: prev_runs,
-            };
-        }
-        if let Some(mut cbt) = prev_cbt {
-            for slot in dirty_slots {
-                let _ = cbt.mark_slot_dirty(slot, &styles);
-            }
-            let layout = run_cached_layout(doc_id, state, &styles, vp, &mut cbt);
-            return DocLayoutEntry {
-                key,
-                structure_epoch,
-                styles,
-                layout,
-                cached_box_tree: Some(cbt),
-                relayout_runs: prev_runs.saturating_add(1),
-            };
-        }
+        return finish_style_only_layout(
+            doc_id,
+            state,
+            styles,
+            &roots,
+            &old_map,
+            kept_layout,
+            prev_cbt,
+            key,
+            structure_epoch,
+            prev_runs,
+            vp,
+        );
     }
 
     let (images, base_url) = if doc_id.is_none() {
@@ -434,6 +422,55 @@ fn build_or_update_doc_layout(
         layout,
         cached_box_tree: Some(cbt),
         relayout_runs: prev_runs.saturating_add(1),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn finish_style_only_layout(
+    doc_id: Option<u32>,
+    state: &mut crate::js::dom_bridge::DomBridgeState,
+    styles: Arc<StyleMap>,
+    roots: &[u32],
+    old_map: &HashMap<u32, Option<ComputedStyle>>,
+    kept_layout: Arc<LayoutTree>,
+    prev_cbt: Option<CachedBoxTree>,
+    key: LayoutCacheKey,
+    structure_epoch: u64,
+    prev_runs: u64,
+    vp: Viewport,
+) -> DocLayoutEntry {
+    let dirty_slots = collect_dirty_reposition_slots(roots, old_map, &styles);
+    if dirty_slots.is_empty() {
+        return DocLayoutEntry {
+            key,
+            structure_epoch,
+            styles,
+            layout: kept_layout,
+            cached_box_tree: prev_cbt,
+            relayout_runs: prev_runs,
+        };
+    }
+    if let Some(mut cbt) = prev_cbt {
+        for slot in dirty_slots {
+            let _ = cbt.mark_slot_dirty(slot, &styles);
+        }
+        let layout = run_cached_layout(doc_id, state, &styles, vp, &mut cbt);
+        return DocLayoutEntry {
+            key,
+            structure_epoch,
+            styles,
+            layout,
+            cached_box_tree: Some(cbt),
+            relayout_runs: prev_runs.saturating_add(1),
+        };
+    }
+    DocLayoutEntry {
+        key,
+        structure_epoch,
+        styles,
+        layout: kept_layout,
+        cached_box_tree: None,
+        relayout_runs: prev_runs,
     }
 }
 

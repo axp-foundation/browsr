@@ -224,66 +224,32 @@ fn collect_inline_items(
             | BoxKind::Flex
             | BoxKind::Grid
             | BoxKind::Table => {
-                let edges = resolve_edges(cstyle, space);
-                let ib_space = ConstraintSpace {
-                    available_width: space.available_width,
-                    available_height: AvailableSize::Indefinite,
-                    pct_base_width: space.pct_base_width,
-                    pct_base_height: space.pct_base_height,
-                    sizing_mode: SizingMode::FitContent,
-                    viewport: space.viewport,
-                };
-                let mut local_floats = FloatSpace::new();
-                let frag = layout_block_box_with_memo(
+                push_atomic_inline_item(
                     tree,
                     cid,
+                    cstyle,
                     styles,
-                    ib_space,
-                    &mut local_floats,
+                    space,
+                    SizingMode::FitContent,
                     fonts,
                     out_oof,
                     memo,
+                    out,
                 );
-                out.push(InlineItem::Atomic {
-                    box_id: cid,
-                    fragment: frag,
-                    margin_top: edges.margin[0],
-                    margin_right: edges.margin[1],
-                    margin_bottom: edges.margin[2],
-                    margin_left: edges.margin[3],
-                    vertical_align: cstyle.vertical_align,
-                });
             }
             BoxKind::Block => {
-                let edges = resolve_edges(cstyle, space);
-                let block_space = ConstraintSpace {
-                    available_width: space.available_width,
-                    available_height: AvailableSize::Indefinite,
-                    pct_base_width: space.pct_base_width,
-                    pct_base_height: space.pct_base_height,
-                    sizing_mode: SizingMode::Normal,
-                    viewport: space.viewport,
-                };
-                let mut local_floats = FloatSpace::new();
-                let frag = layout_block_box_with_memo(
+                push_atomic_inline_item(
                     tree,
                     cid,
+                    cstyle,
                     styles,
-                    block_space,
-                    &mut local_floats,
+                    space,
+                    SizingMode::Normal,
                     fonts,
                     out_oof,
                     memo,
+                    out,
                 );
-                out.push(InlineItem::Atomic {
-                    box_id: cid,
-                    fragment: frag,
-                    margin_top: edges.margin[0],
-                    margin_right: edges.margin[1],
-                    margin_bottom: edges.margin[2],
-                    margin_left: edges.margin[3],
-                    vertical_align: cstyle.vertical_align,
-                });
             }
             _ => {
                 for &grand in tree.children(cid).iter().rev() {
@@ -292,6 +258,50 @@ fn collect_inline_items(
             }
         }
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn push_atomic_inline_item(
+    tree: &BoxTree,
+    cid: BoxId,
+    cstyle: &ComputedStyle,
+    styles: &StyleMap,
+    space: ConstraintSpace,
+    sizing_mode: SizingMode,
+    fonts: FontContext<'_>,
+    out_oof: &mut Vec<OutOfFlowEntry>,
+    memo: &mut LayoutMemo,
+    out: &mut Vec<InlineItem>,
+) {
+    let edges = resolve_edges(cstyle, space);
+    let atomic_space = ConstraintSpace {
+        available_width: space.available_width,
+        available_height: AvailableSize::Indefinite,
+        pct_base_width: space.pct_base_width,
+        pct_base_height: space.pct_base_height,
+        sizing_mode,
+        viewport: space.viewport,
+    };
+    let mut local_floats = FloatSpace::new();
+    let frag = layout_block_box_with_memo(
+        tree,
+        cid,
+        styles,
+        atomic_space,
+        &mut local_floats,
+        fonts,
+        out_oof,
+        memo,
+    );
+    out.push(InlineItem::Atomic {
+        box_id: cid,
+        fragment: frag,
+        margin_top: edges.margin[0],
+        margin_right: edges.margin[1],
+        margin_bottom: edges.margin[2],
+        margin_left: edges.margin[3],
+        vertical_align: cstyle.vertical_align,
+    });
 }
 
 fn make_inline_open_close(

@@ -9,7 +9,10 @@ use crate::layout::tree::Rect;
 use crate::text_shaping::TextDirection;
 
 use super::block_fc::{BoxEdgesResolved, FontContext, resolve_edges};
-use super::fc::{AvailableSize, ConstraintSpace, FloatSpace, Fragment, PlacedChild, SizingMode};
+use super::fc::{
+    AvailableSize, ConstraintSpace, FloatRect, FloatSide, FloatSpace, Fragment, PlacedChild,
+    SizingMode,
+};
 use super::memo::LayoutMemo;
 use super::tree::{BoxId, BoxTree};
 
@@ -361,4 +364,113 @@ pub(super) fn padding_box_rect(
 
 fn finite_or_zero(v: f32) -> f32 {
     if v.is_finite() { v } else { 0.0 }
+}
+
+/// Lay out a floated child box, apply relative offset, shift its OOF entries, and record it.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn place_and_record_float(
+    tree: &BoxTree,
+    cid: BoxId,
+    cstyle: &ComputedStyle,
+    cedges: BoxEdgesResolved,
+    side: FloatSide,
+    content_w: f32,
+    explicit_h: Option<f32>,
+    content_x0: f32,
+    content_y0: f32,
+    flow_y: f32,
+    is_rtl: bool,
+    styles: &StyleMap,
+    space: ConstraintSpace,
+    child_space: ConstraintSpace,
+    floats: &mut FloatSpace,
+    fonts: FontContext<'_>,
+    deferred_oof: &mut Vec<OutOfFlowEntry>,
+    memo: &mut LayoutMemo,
+    placed: &mut Vec<PlacedChild>,
+) {
+    let mut float_oof = Vec::new();
+    let mut float_child = place_float_child(
+        tree,
+        cid,
+        cstyle,
+        cedges,
+        side,
+        content_w,
+        explicit_h,
+        content_x0,
+        content_y0,
+        flow_y,
+        is_rtl,
+        styles,
+        space,
+        floats,
+        fonts,
+        &mut float_oof,
+        memo,
+    );
+    apply_relative_offset(&mut float_child, cstyle, child_space);
+    shift_oof_entries(&mut float_oof, float_child.x, float_child.y);
+    deferred_oof.extend(float_oof);
+    placed.push(float_child);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn place_float_child(
+    tree: &BoxTree,
+    cid: BoxId,
+    cstyle: &ComputedStyle,
+    cedges: BoxEdgesResolved,
+    side: FloatSide,
+    content_w: f32,
+    explicit_h: Option<f32>,
+    content_x0: f32,
+    content_y0: f32,
+    flow_y: f32,
+    is_rtl: bool,
+    styles: &StyleMap,
+    space: ConstraintSpace,
+    floats: &mut FloatSpace,
+    fonts: FontContext<'_>,
+    float_oof: &mut Vec<OutOfFlowEntry>,
+    memo: &mut LayoutMemo,
+) -> PlacedChild {
+    let fspace = ConstraintSpace {
+        available_width: AvailableSize::Definite(content_w),
+        available_height: explicit_h.map_or(AvailableSize::Indefinite, AvailableSize::Definite),
+        pct_base_width: Some(content_w),
+        pct_base_height: explicit_h,
+        sizing_mode: SizingMode::FitContent,
+        viewport: space.viewport,
+    };
+    let mut empty_floats = FloatSpace::new();
+    let frag = super::block_fc::layout_block_box_with_memo(
+        tree,
+        cid,
+        styles,
+        fspace,
+        &mut empty_floats,
+        fonts,
+        float_oof,
+        memo,
+    );
+    let fw = frag.width + cedges.h_margin();
+    let fh = frag.height + cedges.v_margin();
+    let start_y = floats
+        .clear_y(cstyle.clear, flow_y, is_rtl)
+        .max(floats.last_float_top());
+    let (fx, fy) = floats.place_float(side, start_y, fw, fh, content_w);
+    floats.push(FloatRect {
+        x: fx,
+        y: fy,
+        width: fw,
+        height: fh,
+        side,
+    });
+    PlacedChild {
+        box_id: cid,
+        x: content_x0 + fx + cedges.margin[3],
+        y: content_y0 + fy + cedges.margin[0],
+        fragment: Arc::new(frag),
+    }
 }

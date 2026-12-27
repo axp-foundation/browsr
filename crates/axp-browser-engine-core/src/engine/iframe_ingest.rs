@@ -632,8 +632,16 @@ mod tests {
         assert!(Arc::ptr_eq(&mod_resolved.source, &loaded));
     }
 
-    #[test]
-    fn iframe_loads_and_applies_external_stylesheet_and_caches_for_reuse() {
+    fn count_injected_style(dom: &crate::dom::SlabDom, src_url: &str) -> usize {
+        dom.iter_slots()
+            .filter(|s| {
+                s.tag().is_some_and(|t| t.eq_ignore_ascii_case("style"))
+                    && s.attr("data-axp-src") == Some(src_url)
+            })
+            .count()
+    }
+
+    fn setup_iframe_stylesheet_scenario() -> (CoreRenderer, u64, &'static str, &'static str) {
         use crate::subresource::CompletedSubresource;
 
         let mut renderer = CoreRenderer::new();
@@ -695,36 +703,26 @@ mod tests {
         };
         let _ = renderer.ingest_completed_subresource(completed_css.clone());
         let _ = renderer.ingest_completed_subresource(completed_css);
+        (renderer, frame_id, expected_css_url, child_html)
+    }
 
+    #[test]
+    fn iframe_loads_and_applies_external_stylesheet() {
+        let (renderer, frame_id, expected_css_url, _) = setup_iframe_stylesheet_scenario();
         let frame = renderer.frames.get(&frame_id).expect("frame");
-        let top_injected = frame
-            .dom
-            .iter_slots()
-            .filter(|s| {
-                s.tag().is_some_and(|t| t.eq_ignore_ascii_case("style"))
-                    && s.attr("data-axp-src") == Some(expected_css_url)
-            })
-            .count();
         assert_eq!(
-            top_injected, 0,
+            count_injected_style(&frame.dom, expected_css_url),
+            0,
             "iframe-only stylesheet must not leak into top dom"
         );
-
         let child = frame
             .child_frames
             .values()
             .find(|c| c.url == "http://example.com/sub/page.html")
             .expect("child frame f1");
-        let injected_count = child
-            .dom
-            .iter_slots()
-            .filter(|s| {
-                s.tag().is_some_and(|t| t.eq_ignore_ascii_case("style"))
-                    && s.attr("data-axp-src") == Some(expected_css_url)
-            })
-            .count();
         assert_eq!(
-            injected_count, 1,
+            count_injected_style(&child.dom, expected_css_url),
+            1,
             "stylesheet must be injected exactly once"
         );
 
@@ -766,7 +764,14 @@ mod tests {
             "expected #editor height ~600px, got {}",
             editor_box.bounds.height
         );
+    }
 
+    #[test]
+    fn iframe_caches_external_stylesheet_for_reuse() {
+        use crate::subresource::CompletedSubresource;
+
+        let (mut renderer, frame_id, expected_css_url, child_html) =
+            setup_iframe_stylesheet_scenario();
         let _ = renderer.ingest_completed_subresource(CompletedSubresource {
             stream_id: 3,
             status: 200,
@@ -797,16 +802,9 @@ mod tests {
             .values()
             .find(|c| c.url == "http://example.com/sub/page2.html")
             .expect("child frame f2");
-        let injected2 = child2
-            .dom
-            .iter_slots()
-            .filter(|s| {
-                s.tag().is_some_and(|t| t.eq_ignore_ascii_case("style"))
-                    && s.attr("data-axp-src") == Some(expected_css_url)
-            })
-            .count();
         assert_eq!(
-            injected2, 1,
+            count_injected_style(&child2.dom, expected_css_url),
+            1,
             "second iframe must receive cached stylesheet immediately"
         );
     }

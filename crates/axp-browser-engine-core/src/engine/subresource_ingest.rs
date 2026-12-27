@@ -332,31 +332,7 @@ impl CoreRenderer {
                 effective_css,
                 &stylesheet_base_url,
             );
-            for raw_img_url in super::frame_state::extract_css_image_urls(effective_css) {
-                if frame.pending_tick_subresources.len() >= max_hints {
-                    break;
-                }
-                let trimmed = raw_img_url.trim();
-                if trimmed.is_empty()
-                    || trimmed
-                        .get(..5)
-                        .is_some_and(|p| p.eq_ignore_ascii_case("data:"))
-                {
-                    continue;
-                }
-                let resolved = resolve_url_against_base(&stylesheet_base_url, trimmed);
-                if frame
-                    .seen_subresource_urls
-                    .insert(format!("img:{resolved}"))
-                {
-                    frame.pending_tick_subresources.push(
-                        axp_browser_ipc::WireSubresourceHint::get(
-                            axp_browser_ipc::WireSubresourceKind::Image,
-                            resolved,
-                        ),
-                    );
-                }
-            }
+            queue_css_image_hints(frame, effective_css, &stylesheet_base_url, max_hints);
             frame.styles_dirty = true;
             frame.layout_dirty = true;
             frame.mutation_seq = frame.mutation_seq.saturating_add(1);
@@ -765,6 +741,39 @@ impl CoreRenderer {
 
 pub(super) use super::subresource_ingest_helpers::resolve_url_against_base;
 pub(super) use crate::js::http_cache::strip_url_fragment;
+
+fn queue_css_image_hints(
+    frame: &mut super::frame_state::FrameState,
+    effective_css: &str,
+    stylesheet_base_url: &str,
+    max_hints: usize,
+) {
+    for raw_img_url in super::frame_state::extract_css_image_urls(effective_css) {
+        if frame.pending_tick_subresources.len() >= max_hints {
+            break;
+        }
+        let trimmed = raw_img_url.trim();
+        if trimmed.is_empty()
+            || trimmed
+                .get(..5)
+                .is_some_and(|p| p.eq_ignore_ascii_case("data:"))
+        {
+            continue;
+        }
+        let resolved = resolve_url_against_base(stylesheet_base_url, trimmed);
+        if frame
+            .seen_subresource_urls
+            .insert(format!("img:{resolved}"))
+        {
+            frame
+                .pending_tick_subresources
+                .push(axp_browser_ipc::WireSubresourceHint::get(
+                    axp_browser_ipc::WireSubresourceKind::Image,
+                    resolved,
+                ));
+        }
+    }
+}
 
 #[cfg(test)]
 mod tests {
