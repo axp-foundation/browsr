@@ -22,6 +22,7 @@ pub(super) fn is_inline_color_prop(key: &str) -> bool {
 
 pub(super) fn canonicalize_inline_value(key: &str, value: &str) -> Cow<'static, str> {
     if is_inline_color_prop(key)
+        && !super::style_shorthands::has_deferred_color_fn_cqw(value)
         && let Some(canon) = crate::css::canonicalize_inline_color(value)
     {
         return Cow::Owned(canon);
@@ -105,47 +106,24 @@ pub(super) fn canonicalize_inline_value(key: &str, value: &str) -> Cow<'static, 
         || key.eq_ignore_ascii_case("list-style-image")
         || key.eq_ignore_ascii_case("mask-image");
     let is_cursor = key.eq_ignore_ascii_case("cursor");
-    if is_image_prop || is_cursor {
-        let allow_gradients = !is_cursor;
-        if let Some(canon) = crate::css::canonicalize_image_set(value, allow_gradients) {
+    if is_cursor && let Some(c) = super::style_shorthands::canonicalize_cursor_value(value) {
+        return Cow::Owned(c);
+    }
+    if is_image_prop {
+        if let Some(canon) = crate::css::canonicalize_image_set(value, true) {
             return Cow::Owned(canon);
         }
-        if allow_gradients && let Some(canon) = crate::css::canonicalize_gradient(value) {
+        if let Some(canon) = crate::css::canonicalize_gradient(value) {
             return Cow::Owned(canon);
         }
+    }
+    if let Some(canon) = super::style_shorthands::canonicalize_decimal_token(key, value) {
+        return Cow::Owned(canon);
     }
     Cow::Owned(value.to_owned())
 }
 
-fn split_top_level_ws(value: &str) -> Vec<&str> {
-    let mut parts = Vec::new();
-    let mut depth = 0usize;
-    let mut start: Option<usize> = None;
-    for (idx, ch) in value.char_indices() {
-        match ch {
-            '(' => {
-                depth = depth.saturating_add(1);
-                start.get_or_insert(idx);
-            }
-            ')' => {
-                depth = depth.saturating_sub(1);
-                start.get_or_insert(idx);
-            }
-            c if c.is_ascii_whitespace() && depth == 0 => {
-                if let Some(s) = start.take() {
-                    parts.push(&value[s..idx]);
-                }
-            }
-            _ => {
-                start.get_or_insert(idx);
-            }
-        }
-    }
-    if let Some(s) = start {
-        parts.push(&value[s..]);
-    }
-    parts
-}
+use super::style_shorthands::split_top_level_ws_items as split_top_level_ws;
 
 fn collapse_pair(a: &str, b: &str) -> String {
     if a == b {
