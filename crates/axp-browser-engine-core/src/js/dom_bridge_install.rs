@@ -17,8 +17,8 @@ use crate::js::dom_constructors::{
 };
 use crate::js::dom_extras::{install_console_extras, install_window_extras};
 use crate::js::ecmar_rt::{
-    alloc_object, arg_str, define_method, define_stateless_method, js_bool, js_num, js_undef,
-    pin_internal_gc_root, range_error, set_prop, set_vm_data,
+    alloc_object, arg_str, call_reflect_method, define_method, define_stateless_method, js_bool,
+    js_num, js_undef, pin_internal_gc_root, range_error, set_prop, set_vm_data,
 };
 use crate::js::element::{ElementHandle, install_dom_prototypes, make_element_object};
 use crate::js::events::{ListenerStore, install_event_constructors};
@@ -42,6 +42,7 @@ pub(crate) fn install_dom_globals(
     state: Rc<RefCell<DomBridgeState>>,
 ) -> EcmaResult<Handle> {
     set_vm_data(vm, BridgeData::new(state));
+    crate::js::ecmar_rt::capture_original_intrinsics(vm)?;
     set_vm_data(vm, ListenerStore::default());
     set_vm_data(vm, LifecycleListenerStore::default());
     let _ = crate::js::iframe::ensure_child_window_store_root(vm);
@@ -114,6 +115,24 @@ pub(crate) fn install_dom_globals(
     install_extended_web_apis(vm, window_obj, document_obj)?;
     crate::js::idl_core_ctors::install_core_idl_constructors(vm, window_obj)?;
     crate::js::idl_ctor_apply::apply_idl_ctor_metadata(vm, window_obj)?;
+    install_inherited_object_globals(vm);
+    vm.set_global("globalThis", JsValue::from_handle(window_obj));
+    crate::js::iframe_globals::record_builtin_global_names(vm, window_obj)?;
+    let win_proxy = wrap_global_window_proxy(vm, window_obj)?;
+    let win_val = JsValue::from_handle(win_proxy);
+    let doc_val = JsValue::from_handle(document_obj);
+    let loc_val = vm.get_global("location").unwrap_or_else(js_undef);
+    crate::js::iframe_globals::record_parent_window_handles(vm, win_val, doc_val, loc_val);
+    install_window_global_bindings(vm, window_obj, win_val, doc_val)?;
+    install_window_named_globals(vm, window_obj)?;
+    crate::js::frame_promise::install_frame_promise_then_wrapper(vm)?;
+    #[cfg(feature = "site-replay")]
+    crate::js::replay_env::install_replay_env(vm, window_obj)?;
+    Ok(win_proxy)
+}
+
+/// Expose `Object.prototype` methods as bare globals, because `window` inherits them.
+fn install_inherited_object_globals(vm: &mut Vm) {
     if let Some(obj_proto) = vm.object_proto() {
         for name in [
             "hasOwnProperty",
@@ -131,19 +150,6 @@ pub(crate) fn install_dom_globals(
             }
         }
     }
-    vm.set_global("globalThis", JsValue::from_handle(window_obj));
-    crate::js::iframe_globals::record_builtin_global_names(vm, window_obj)?;
-    let win_proxy = wrap_global_window_proxy(vm, window_obj)?;
-    let win_val = JsValue::from_handle(win_proxy);
-    let doc_val = JsValue::from_handle(document_obj);
-    let loc_val = vm.get_global("location").unwrap_or_else(js_undef);
-    crate::js::iframe_globals::record_parent_window_handles(vm, win_val, doc_val, loc_val);
-    install_window_global_bindings(vm, window_obj, win_val, doc_val)?;
-    install_window_named_globals(vm, window_obj)?;
-    crate::js::frame_promise::install_frame_promise_then_wrapper(vm)?;
-    #[cfg(feature = "site-replay")]
-    crate::js::replay_env::install_replay_env(vm, window_obj)?;
-    Ok(win_proxy)
 }
 
 /// Pinned handle to the agent's true root `window` object (unaffected by `with_child_frame_globals` swaps).
@@ -342,11 +348,65 @@ fn window_proxy_has(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResult
     Ok(js_bool(has_window_named_access(vm, &key)?))
 }
 
+/// Read the value of the own data property `key` that must also be visible as a bare global.
+///
+/// The VM resolves bare identifiers from its global table, not through the `window` proxy, so a
+/// property created by `Object.defineProperty(window, ...)` needs an explicit mirror. Returns
+/// `None` for accessors (their getter must run on every read) and for names the host owns.
+pub(crate) fn defined_global_value(vm: &Vm, target: JsValue, key: &str) -> Option<JsValue> {
+    if matches!(key, "location" | "globalThis") || key.starts_with("__axp_") {
+        return None;
+    }
+    let (val, desc) = vm
+        .heap
+        .get_property_descriptor(target.as_handle()?, key, &vm.shapes)?;
+    matches!(desc.kind, ecmar::PropertyKind::Data).then_some(val)
+}
+
+fn window_proxy_define_property(
+    vm: &mut Vm,
+    _this: JsValue,
+    args: &[JsValue],
+) -> EcmaResult<JsValue> {
+    let target = args.first().copied().unwrap_or_else(js_undef);
+    let key_val = args.get(1).copied().unwrap_or_else(js_undef);
+    let desc = args.get(2).copied().unwrap_or_else(js_undef);
+    let defined = call_reflect_method(vm, "defineProperty", &[target, key_val, desc])?;
+    if defined.as_bool() == Some(true) && window_symbol_key(vm, key_val).is_none() {
+        let key = arg_str(vm, args, 1);
+        if let Some(val) = defined_global_value(vm, target, &key) {
+            vm.set_global(key, val);
+        }
+    }
+    Ok(defined)
+}
+
+/// Remove `window[key]` and its bare global mirror, as one property.
+fn window_proxy_delete_property(
+    vm: &mut Vm,
+    _this: JsValue,
+    args: &[JsValue],
+) -> EcmaResult<JsValue> {
+    let target = args.first().copied().unwrap_or_else(js_undef);
+    let key_val = args.get(1).copied().unwrap_or_else(js_undef);
+    let deleted = call_reflect_method(vm, "deleteProperty", &[target, key_val])?;
+    if deleted.as_bool() == Some(true) && window_symbol_key(vm, key_val).is_none() {
+        let key = arg_str(vm, args, 1);
+        // The VM finds well-known symbols through this table entry on every `toString` tag lookup.
+        if key != "Symbol" && !key.starts_with("__axp_") {
+            vm.remove_global(&key);
+        }
+    }
+    Ok(deleted)
+}
+
 pub(crate) fn wrap_global_window_proxy(vm: &mut Vm, window_obj: Handle) -> EcmaResult<Handle> {
     let handler = alloc_object(vm)?;
     define_stateless_method(vm, handler, "get", window_proxy_get)?;
     define_stateless_method(vm, handler, "set", window_proxy_set)?;
     define_stateless_method(vm, handler, "has", window_proxy_has)?;
+    define_stateless_method(vm, handler, "defineProperty", window_proxy_define_property)?;
+    define_stateless_method(vm, handler, "deleteProperty", window_proxy_delete_property)?;
     vm.heap.alloc(HeapObject::Proxy(JsProxy {
         target: JsValue::from_handle(window_obj),
         handler: JsValue::from_handle(handler),
@@ -626,6 +686,65 @@ mod tests {
         assert_eq!(
             dom.text_content(out_slot.slot_index),
             "hi|true|PRE|true|2|one|two|A|true|true|1|2"
+        );
+    }
+
+    #[test]
+    fn define_property_on_window_creates_bare_global() {
+        let mut dom = parse_html_chunked(r#"<!doctype html><body></body>"#);
+        let mut realm = FrameJsRealm::new(1);
+        let cache = crate::js::FetchCacheMap::default();
+        let logs = realm
+            .eval_script(
+                &mut dom,
+                r#"
+                function kind() { return typeof Poly; }
+                var before = kind();
+                Object.defineProperty(globalThis, "Poly", {
+                    configurable: true, writable: true, value: { Snapshot: 1 }
+                });
+                Reflect.defineProperty(window, "viaReflect", { value: 2, configurable: true });
+                Object.defineProperties(self, { viaPlural: { value: 3, configurable: true } });
+                window.redefined = 1;
+                Object.defineProperty(window, "redefined", { value: 4, configurable: true });
+                Object.defineProperty(window, Symbol.for("s"), { value: 5 });
+                console.log(before, kind(), Poly.Snapshot, viaReflect, viaPlural, redefined,
+                    window[Symbol.for("s")], "Poly" in window);
+                "#,
+                JsLimits::default(),
+                Some("https://example.test/"),
+                None,
+                &cache,
+            )
+            .expect("eval window defineProperty");
+        assert_eq!(logs.console_logs, vec!["undefined object 1 2 3 4 5 true"]);
+    }
+
+    #[test]
+    fn deleting_a_window_property_removes_the_bare_global() {
+        let mut dom = parse_html_chunked(r#"<!doctype html><body></body>"#);
+        let mut realm = FrameJsRealm::new(1);
+        let logs = realm
+            .eval_script(
+                &mut dom,
+                r#"
+                function kind() { return typeof temp; }
+                window.temp = 1;
+                var before = kind();
+                var removed = delete window.temp;
+                Object.defineProperty(window, "fixed", { value: 2 });
+                var kept = Reflect.deleteProperty(window, "fixed");
+                console.log(before, removed, kind(), "temp" in window, kept, fixed);
+                "#,
+                JsLimits::default(),
+                Some("https://example.test/"),
+                None,
+                &FetchCacheMap::default(),
+            )
+            .expect("eval window delete");
+        assert_eq!(
+            logs.console_logs,
+            vec!["number true undefined false false 2"]
         );
     }
 

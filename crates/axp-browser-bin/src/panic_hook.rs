@@ -6,8 +6,6 @@ use std::io::Write as _;
 use std::panic::PanicHookInfo;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-#[cfg(feature = "desktop")]
-use std::time::{Duration, Instant};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const PANIC_BUF_CAP: usize = 4096;
@@ -271,75 +269,13 @@ fn write_panic_report(crashes_dir: &Path, info: &PanicHookInfo<'_>) {
     }
 }
 
-#[cfg(feature = "desktop")]
-const CRASH_COOLDOWN: Duration = Duration::from_secs(60);
-
-/// Record a renderer task termination as a crash report and return the corresponding host event.
-#[cfg(feature = "desktop")]
-pub(crate) fn record_renderer_crash(
-    tab_id: u64,
-    join_res: Result<(), tokio::task::JoinError>,
-    url: Option<String>,
-    crash_count: &mut u64,
-    last_crash_at: &mut Option<Instant>,
-) -> axp_browser_proto::HostEvent {
-    let now = Instant::now();
-    let in_cooldown = last_crash_at.is_some_and(|t| now.duration_since(t) < CRASH_COOLDOWN);
-    *crash_count = crash_count.saturating_add(1);
-    *last_crash_at = Some(now);
-    let can_auto_restart = *crash_count == 1 || !in_cooldown;
-    let (kind, msg) = match join_res {
-        Err(e) if e.is_panic() => (
-            axp_browser_proto::CrashKind::RendererTaskPanic,
-            "renderer task panicked",
-        ),
-        Err(_) => (
-            axp_browser_proto::CrashKind::RendererExit {
-                exit_code: None,
-                signal: None,
-            },
-            "renderer task cancelled",
-        ),
-        Ok(()) => (
-            axp_browser_proto::CrashKind::RendererExit {
-                exit_code: Some(0),
-                signal: None,
-            },
-            "renderer task exited",
-        ),
-    };
-    let ts_ms = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as u64);
-    let report_id = format!("renderer-{ts_ms}-{}", *crash_count);
-    let report = axp_browser_proto::CrashReport {
-        report_id: report_id.clone(),
-        timestamp_ms: ts_ms,
-        kind,
-        app_version: env!("CARGO_PKG_VERSION").to_owned(),
-        message: msg.to_owned(),
-        renderer_slot: Some(tab_id),
-        sanitized_url: url
-            .as_deref()
-            .and_then(axp_browser_proto::sanitize_report_url),
-    };
-    if let Err(err) = axp_browser_host::CrashStore::new(default_crashes_dir(None)).write(&report) {
-        eprintln!("axp-browser desktop: crash report write failed: {err}");
-    }
-    axp_browser_proto::HostEvent::RendererCrashed {
-        tab_id,
-        report_id,
-        crash_count: *crash_count,
-        can_auto_restart,
-    }
-}
-
 /// Load persisted crash reports and forward them to `event_tx` as `RendererCrashed` events.
 #[cfg(feature = "desktop")]
 pub(crate) async fn forward_persisted_crashes(
+    crashes_dir: &Path,
     event_tx: &tokio::sync::mpsc::Sender<axp_browser_proto::HostEvent>,
 ) {
-    let crashes_dir = default_crashes_dir(None);
+    let crashes_dir = crashes_dir.to_path_buf();
     let Ok(Ok(reports)) =
         tokio::task::spawn_blocking(move || axp_browser_host::CrashStore::new(crashes_dir).list())
             .await
@@ -361,8 +297,11 @@ pub(crate) async fn forward_persisted_crashes(
 
 /// Dispatch crash-report [`ShellControlCommand`] variants to [`axp_browser_host::CrashStore`].
 #[cfg(feature = "desktop")]
-pub(crate) async fn handle_crash_control(cmd: &axp_browser_proto::ShellControlCommand) -> bool {
-    let crashes_dir = default_crashes_dir(None);
+pub(crate) async fn handle_crash_control(
+    cmd: &axp_browser_proto::ShellControlCommand,
+    crashes_dir: &Path,
+) -> bool {
+    let crashes_dir = crashes_dir.to_path_buf();
     match cmd {
         axp_browser_proto::ShellControlCommand::DeleteCrashReport { report_id } => {
             let id = report_id.clone();

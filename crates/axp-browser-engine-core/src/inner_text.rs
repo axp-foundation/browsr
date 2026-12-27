@@ -357,9 +357,11 @@ fn classify_element_display(tag: &str, computed: Option<Display>) -> (u8, bool, 
     if let Some(display) = computed {
         return match display {
             Display::Flex | Display::Grid => (p_break, false, true),
-            Display::Block | Display::Table | Display::TableRow => (p_break, false, false),
+            Display::Block | Display::FlowRoot | Display::Table | Display::TableRow => {
+                (p_break, false, false)
+            }
             Display::TableCell => (0, true, false),
-            Display::Inline | Display::None => (0, false, false),
+            Display::Inline | Display::Contents | Display::None => (0, false, false),
         };
     }
     if tag.eq_ignore_ascii_case("td") || tag.eq_ignore_ascii_case("th") {

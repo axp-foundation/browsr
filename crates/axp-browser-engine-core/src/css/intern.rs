@@ -225,11 +225,19 @@ pub(super) enum InternedPseudoClass {
     Empty,
     NthChild(i32, i32),
     NthLastChild(i32, i32),
+    NthChildOf(super::selectors_ext::NthExpr),
+    NthLastChildOf(super::selectors_ext::NthExpr),
     NthOfType(i32, i32),
     NthLastOfType(i32, i32),
-    Lang(String),
+    Lang(Vec<String>),
     Enabled,
     Disabled,
+    Required,
+    Optional,
+    Valid,
+    Invalid,
+    ReadOnly,
+    ReadWrite,
     Indeterminate,
     Hover,
     Focus,
@@ -255,7 +263,7 @@ pub(super) struct InternedCompound {
 pub(super) struct InternedSelector {
     pub(super) subject: InternedCompound,
     pub(super) links: Vec<(Combinator, InternedCompound)>,
-    pub(super) is_after_pseudo: bool,
+    pub(super) pseudo_element: Option<super::pseudo_props::PseudoElementKind>,
 }
 
 /// Compile a parsed [`Selector`] into an [`InternedSelector`], updating `interner`, `flags`,
@@ -284,7 +292,7 @@ pub(super) fn compile_selector(
     InternedSelector {
         subject,
         links,
-        is_after_pseudo: selector.is_after_pseudo,
+        pseudo_element: selector.pseudo_element,
     }
 }
 
@@ -331,6 +339,7 @@ fn compile_compound(
     compiled_compound
 }
 
+#[allow(clippy::too_many_lines)]
 fn compile_pseudo(
     pseudo: &PseudoClass,
     anchor: &InternedCompound,
@@ -410,6 +419,14 @@ fn compile_pseudo(
             flags.has_structural_pseudo = true;
             InternedPseudoClass::NthLastChild(*a, *b)
         }
+        PseudoClass::NthChildOf(expr) => {
+            flags.has_structural_pseudo = true;
+            InternedPseudoClass::NthChildOf(expr.clone())
+        }
+        PseudoClass::NthLastChildOf(expr) => {
+            flags.has_structural_pseudo = true;
+            InternedPseudoClass::NthLastChildOf(expr.clone())
+        }
         PseudoClass::NthOfType(a, b) => {
             flags.has_structural_pseudo = true;
             InternedPseudoClass::NthOfType(*a, *b)
@@ -421,6 +438,12 @@ fn compile_pseudo(
         PseudoClass::Lang(l) => InternedPseudoClass::Lang(l.clone()),
         PseudoClass::Enabled => InternedPseudoClass::Enabled,
         PseudoClass::Disabled => InternedPseudoClass::Disabled,
+        PseudoClass::Required => InternedPseudoClass::Required,
+        PseudoClass::Optional => InternedPseudoClass::Optional,
+        PseudoClass::Valid => InternedPseudoClass::Valid,
+        PseudoClass::Invalid => InternedPseudoClass::Invalid,
+        PseudoClass::ReadOnly => InternedPseudoClass::ReadOnly,
+        PseudoClass::ReadWrite => InternedPseudoClass::ReadWrite,
         PseudoClass::Indeterminate => InternedPseudoClass::Indeterminate,
         PseudoClass::Hover => InternedPseudoClass::Hover,
         PseudoClass::Focus => InternedPseudoClass::Focus,

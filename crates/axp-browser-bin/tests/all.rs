@@ -28,6 +28,8 @@ type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 mod frame_isolation;
 mod graphical_parity;
+#[cfg(unix)]
+mod process_isolation;
 mod real_w01_and_capture;
 
 const DEMO_BUILD_ID: &str = "axp-browser-m4-demo";
@@ -4778,6 +4780,25 @@ async fn spawn_unit9a_http_server(
         }
     });
     Ok((format!("http://{addr}/"), shutdown_tx, task))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn extract_waits_for_content_that_a_page_timer_adds() -> TestResult {
+    let html = r#"<!doctype html><html><body><p>Loading</p><script>
+setInterval(function () {}, 100);
+setTimeout(function () {
+  document.querySelector('p').textContent = 'First';
+  setTimeout(function () { document.querySelector('p').textContent = 'Ready'; }, 300);
+}, 300);
+</script></body></html>"#;
+    let (url, shutdown_tx, server_task) = spawn_unit9a_http_server(html).await?;
+    let text =
+        axp_browser_bin::extract_async(&url, axp_browser_bin::ExtractFormat::Text, true, 512)
+            .await?;
+    assert!(text.contains("Ready"), "unexpected text: {text}");
+    let _ = shutdown_tx.send(());
+    let _ = server_task.await;
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread")]

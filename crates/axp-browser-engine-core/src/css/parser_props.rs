@@ -1,0 +1,785 @@
+//! Wave 1 CSS declaration dispatchers for backgrounds, images, effects, text, borders, and outlines.
+
+use super::background_props::{
+    BackgroundBox, BackgroundImage, BackgroundLayer, BackgroundPosition, BackgroundRepeat,
+    BackgroundSize, BorderImageSpec,
+};
+use super::background_props_effects::{parse_clip_path, parse_filter};
+use super::background_props_parse::{
+    assemble_background_layers, parse_background_box, parse_background_image,
+    parse_background_position, parse_background_position_axis, parse_background_repeat,
+    parse_background_size, parse_border_image_outset, parse_border_image_repeat,
+    parse_border_image_slice, parse_border_image_source, parse_border_image_width,
+    parse_list_style_image, parse_mask_image, parse_object_fit, parse_object_position,
+    parse_single_background_image,
+};
+use super::border_format::{
+    apply_border_property, apply_border_radius_property, apply_outline_property,
+    parse_box_shadows_css,
+};
+use super::color::parse_color_with_current;
+use super::flex_grid::split_top_level_whitespace;
+use super::text_props::{
+    FontFeatureSetting, FontShorthand, FontVariant, LineHeight, TextAlign, TextDecoration,
+    TextDecorationLine, TextDecorationStyle, TextShadow, VerticalAlign, parse_spacing,
+    parse_text_indent,
+};
+use super::types::{ComputedStyle, InheritedFlags};
+use super::units::LengthContext;
+use super::values::{parse_linear_gradient, split_top_level_commas};
+
+/// Dispatch Wave 1 property declarations (`Gap 1`, `Gap 2`, `Gap 5`).
+///
+/// Returns `true` when `property` belongs to one of these groups (even if `value` is ignored as invalid).
+pub(super) fn apply_wave1_declaration(
+    style: &mut ComputedStyle,
+    flags: &mut InheritedFlags,
+    property: &str,
+    raw_value: &str,
+    v: &str,
+) -> bool {
+    if apply_gap1_declaration(style, property, raw_value, v) {
+        return true;
+    }
+    if apply_gap2_declaration(style, flags, property, raw_value, v) {
+        return true;
+    }
+    if apply_gap5_declaration(style, property, v, &flags.lengths) {
+        return true;
+    }
+    apply_gap10_declaration(style, property, raw_value, v)
+        || apply_gap11_declaration(style, property, raw_value)
+}
+
+fn apply_gap10_declaration(
+    style: &mut ComputedStyle,
+    property: &str,
+    raw_value: &str,
+    v: &str,
+) -> bool {
+    use super::pseudo_props::{
+        ContentValue, CounterOp, ListStylePosition, ListStyleType, ParsedListStyle, QuotesSpec,
+    };
+    match property {
+        "content" => {
+            if let Some(c) = ContentValue::parse(raw_value) {
+                style.content = c;
+            }
+        }
+        "counter-reset" => {
+            if let Some(ops) = CounterOp::parse_reset(raw_value) {
+                style.counter_reset = ops;
+            }
+        }
+        "counter-increment" => {
+            if let Some(ops) = CounterOp::parse_increment(raw_value) {
+                style.counter_increment = ops;
+            }
+        }
+        "counter-set" => {
+            if let Some(ops) = CounterOp::parse_set(raw_value) {
+                style.counter_set = ops;
+            }
+        }
+        "list-style" => {
+            if let Some(parsed) = ParsedListStyle::parse(raw_value) {
+                style.list_style_type = parsed.list_type;
+                style.list_style_position = parsed.position;
+                style.list_style_image = (!matches!(parsed.image, BackgroundImage::None))
+                    .then(|| Box::new(parsed.image));
+            }
+        }
+        "list-style-type" => {
+            if let Some(t) = ListStyleType::parse(raw_value) {
+                style.list_style_type = t;
+            }
+        }
+        "list-style-position" => {
+            if let Some(p) = ListStylePosition::parse(v) {
+                style.list_style_position = p;
+            }
+        }
+        "quotes" => {
+            if let Some(q) = QuotesSpec::parse(raw_value) {
+                style.quotes = q;
+            }
+        }
+        _ => return false,
+    }
+    true
+}
+
+fn apply_gap11_declaration(style: &mut ComputedStyle, property: &str, raw_value: &str) -> bool {
+    use super::transitions::{
+        TransitionSpec, parse_transition_behavior, parse_transition_delay,
+        parse_transition_duration, parse_transition_property, parse_transition_shorthand,
+        parse_transition_timing_function,
+    };
+    match property {
+        "transition" => {
+            if let Some(specs) = parse_transition_shorthand(raw_value) {
+                style.transitions = specs;
+            }
+        }
+        "transition-property" => {
+            if let Some(props) = parse_transition_property(raw_value) {
+                if style.transitions.len() < props.len() {
+                    style
+                        .transitions
+                        .resize_with(props.len(), TransitionSpec::default);
+                }
+                for (i, spec) in style.transitions.iter_mut().enumerate() {
+                    spec.property.clone_from(&props[i % props.len()]);
+                }
+            }
+        }
+        "transition-duration" => {
+            if let Some(durs) = parse_transition_duration(raw_value) {
+                if style.transitions.is_empty() {
+                    style.transitions.push(TransitionSpec::default());
+                }
+                for (i, spec) in style.transitions.iter_mut().enumerate() {
+                    spec.duration_ms = durs[i % durs.len()];
+                }
+            }
+        }
+        "transition-timing-function" => {
+            if let Some(fns) = parse_transition_timing_function(raw_value) {
+                if style.transitions.is_empty() {
+                    style.transitions.push(TransitionSpec::default());
+                }
+                for (i, spec) in style.transitions.iter_mut().enumerate() {
+                    spec.timing_function = fns[i % fns.len()];
+                }
+            }
+        }
+        "transition-delay" => {
+            if let Some(delays) = parse_transition_delay(raw_value) {
+                if style.transitions.is_empty() {
+                    style.transitions.push(TransitionSpec::default());
+                }
+                for (i, spec) in style.transitions.iter_mut().enumerate() {
+                    spec.delay_ms = delays[i % delays.len()];
+                }
+            }
+        }
+        "transition-behavior" => {
+            if let Some(behs) = parse_transition_behavior(raw_value) {
+                if style.transitions.is_empty() {
+                    style.transitions.push(TransitionSpec::default());
+                }
+                for (i, spec) in style.transitions.iter_mut().enumerate() {
+                    spec.behavior = behs[i % behs.len()];
+                }
+            }
+        }
+        _ => return false,
+    }
+    true
+}
+
+fn apply_gap1_declaration(
+    style: &mut ComputedStyle,
+    property: &str,
+    raw_value: &str,
+    v: &str,
+) -> bool {
+    if apply_background_longhand(style, property, raw_value, v) {
+        return true;
+    }
+    if apply_visual_effect_decl(style, property, raw_value, v) {
+        return true;
+    }
+    property.starts_with("border-image") && apply_border_image_decl(style, property, raw_value, v)
+}
+
+fn apply_background_longhand(
+    style: &mut ComputedStyle,
+    property: &str,
+    raw_value: &str,
+    v: &str,
+) -> bool {
+    match property {
+        "background" => apply_background_shorthand_ext(style, raw_value, v),
+        "background-image" => apply_background_image(style, raw_value, v),
+        "background-size" => {
+            if let Some(sizes) = parse_background_size(v) {
+                ensure_bg_layers(style, sizes.len());
+                for (i, layer) in style.background_layers.iter_mut().enumerate() {
+                    layer.size = sizes[i % sizes.len()];
+                }
+            }
+        }
+        "background-position" => {
+            if let Some(positions) = parse_background_position(v) {
+                ensure_bg_layers(style, positions.len());
+                for (i, layer) in style.background_layers.iter_mut().enumerate() {
+                    layer.position = positions[i % positions.len()];
+                }
+            }
+        }
+        "background-position-x" => apply_bg_pos_axis(style, v, true),
+        "background-position-y" => apply_bg_pos_axis(style, v, false),
+        "background-repeat" => {
+            if let Some(repeats) = parse_background_repeat(v) {
+                ensure_bg_layers(style, repeats.len());
+                for (i, layer) in style.background_layers.iter_mut().enumerate() {
+                    layer.repeat = repeats[i % repeats.len()];
+                }
+            }
+        }
+        "background-origin" | "background-clip" => {
+            if let Some(boxes) = parse_background_box(v) {
+                ensure_bg_layers(style, boxes.len());
+                let is_origin = property == "background-origin";
+                for (i, layer) in style.background_layers.iter_mut().enumerate() {
+                    let b = boxes[i % boxes.len()];
+                    if is_origin {
+                        layer.origin = b;
+                    } else {
+                        layer.clip = b;
+                    }
+                }
+            }
+        }
+        _ => return false,
+    }
+    true
+}
+
+fn apply_bg_pos_axis(style: &mut ComputedStyle, v: &str, is_x: bool) {
+    let Some(vals) = parse_background_position_axis(v) else {
+        return;
+    };
+    ensure_bg_layers(style, vals.len());
+    for (i, layer) in style.background_layers.iter_mut().enumerate() {
+        let len = vals[i % vals.len()];
+        if is_x {
+            layer.position.x = len;
+        } else {
+            layer.position.y = len;
+        }
+    }
+}
+
+fn apply_visual_effect_decl(
+    style: &mut ComputedStyle,
+    property: &str,
+    raw_value: &str,
+    v: &str,
+) -> bool {
+    match property {
+        "object-fit" => {
+            if let Some(fit) = parse_object_fit(v) {
+                style.object_fit = fit;
+            }
+        }
+        "object-position" => {
+            if let Some(pos) = parse_object_position(v) {
+                style.object_position = pos;
+            }
+        }
+        "clip-path" => {
+            if let Some(clip) = parse_clip_path(raw_value) {
+                style.has_clip_path = clip.is_active();
+                style.clip_path = clip;
+            } else {
+                style.has_clip_path = v != "none";
+            }
+        }
+        "filter" => {
+            if let Some(filters) = parse_filter(raw_value) {
+                style.has_filter = !filters.is_empty();
+                style.filters = filters;
+            } else {
+                style.has_filter = v != "none";
+            }
+        }
+        "backdrop-filter" => {
+            if let Some(filters) = parse_filter(raw_value) {
+                style.backdrop_filters = filters;
+            }
+        }
+        "mask-image" | "mask" => {
+            if let Some(mask) = parse_mask_image(raw_value) {
+                style.mask_image = mask.has_image().then(|| Box::new(mask));
+            }
+        }
+        "list-style-image" => {
+            if let Some(img) = parse_list_style_image(raw_value) {
+                style.list_style_image =
+                    (!matches!(img, BackgroundImage::None)).then(|| Box::new(img));
+            }
+        }
+        _ => return false,
+    }
+    true
+}
+
+fn ensure_bg_layers(style: &mut ComputedStyle, min_len: usize) {
+    if style.background_layers.len() < min_len {
+        style
+            .background_layers
+            .resize_with(min_len, BackgroundLayer::default);
+    }
+}
+
+fn apply_background_image(style: &mut ComputedStyle, raw_value: &str, v: &str) {
+    if v == "none" {
+        style.background_gradient = None;
+        style.background_layers.clear();
+        return;
+    }
+    if let Some(images) = parse_background_image(raw_value) {
+        let sizes: Vec<BackgroundSize> = style.background_layers.iter().map(|l| l.size).collect();
+        let positions: Vec<BackgroundPosition> =
+            style.background_layers.iter().map(|l| l.position).collect();
+        let repeats: Vec<BackgroundRepeat> =
+            style.background_layers.iter().map(|l| l.repeat).collect();
+        let origins: Vec<BackgroundBox> =
+            style.background_layers.iter().map(|l| l.origin).collect();
+        let clips: Vec<BackgroundBox> = style.background_layers.iter().map(|l| l.clip).collect();
+        style.background_layers =
+            assemble_background_layers(&images, &sizes, &positions, &repeats, &origins, &clips);
+        style.background_gradient = images.iter().find_map(|img| match img {
+            BackgroundImage::LinearGradient(g) => Some(g.clone()),
+            _ => None,
+        });
+    } else if let Some(grad) =
+        parse_linear_gradient(v, |c| parse_color_with_current(c, style.color))
+    {
+        style.background_gradient = Some(grad);
+    }
+}
+
+fn apply_background_shorthand_ext(style: &mut ComputedStyle, raw_value: &str, v: &str) {
+    if v == "none" {
+        style.background = None;
+        style.background_gradient = None;
+        style.background_layers.clear();
+        return;
+    }
+    if v == "currentcolor" {
+        style.background = style.color;
+        style.background_gradient = None;
+        style.background_layers.clear();
+        return;
+    }
+    if let Some(color) = parse_color_with_current(v, style.color) {
+        style.background = Some(color);
+        style.background_gradient = None;
+        style.background_layers.clear();
+        return;
+    }
+    let mut found_color = None;
+    let mut found_grad = None;
+    let mut found_layers = Vec::new();
+    for layer_raw in split_top_level_commas(raw_value) {
+        let mut layer = BackgroundLayer::default();
+        let mut has_layer_image = false;
+        let mut pending_pos = Vec::new();
+        let mut after_slash = false;
+        for token in split_top_level_whitespace(layer_raw) {
+            let lower = token.to_ascii_lowercase();
+            if token == "/" {
+                after_slash = true;
+                continue;
+            }
+            if !after_slash
+                && let Some(img) = parse_single_background_image(token)
+                && !matches!(img, BackgroundImage::None)
+            {
+                if found_grad.is_none()
+                    && let BackgroundImage::LinearGradient(ref g) = img
+                {
+                    found_grad = Some(g.clone());
+                }
+                layer.image = img;
+                has_layer_image = true;
+            } else if lower == "currentcolor" {
+                found_color = style.color;
+            } else if let Some(color) = parse_color_with_current(&lower, style.color) {
+                found_color = Some(color);
+            } else if let Some(rep) = parse_background_repeat(&lower).and_then(|mut r| r.pop()) {
+                layer.repeat = rep;
+            } else if after_slash
+                && let Some(sz) = parse_background_size(&lower).and_then(|mut s| s.pop())
+            {
+                layer.size = sz;
+            } else if matches!(lower.as_str(), "border-box" | "padding-box" | "content-box")
+                && let Some(b) = parse_background_box(&lower).and_then(|mut bs| bs.pop())
+            {
+                layer.clip = b;
+            } else if !after_slash {
+                pending_pos.push(lower);
+            }
+        }
+        if !pending_pos.is_empty() {
+            let pos_str = pending_pos.join(" ");
+            if let Some(pos) = parse_background_position(&pos_str).and_then(|mut p| p.pop()) {
+                layer.position = pos;
+            }
+        }
+        if has_layer_image {
+            found_layers.push(layer);
+        }
+    }
+    if found_grad.is_some() || found_color.is_some() || !found_layers.is_empty() {
+        style.background_gradient = found_grad;
+        style.background = found_color;
+        style.background_layers = found_layers;
+    }
+}
+
+fn apply_border_image_decl(
+    style: &mut ComputedStyle,
+    property: &str,
+    raw_value: &str,
+    v: &str,
+) -> bool {
+    match property {
+        "border-image-source" => {
+            if let Some(src) = parse_border_image_source(raw_value) {
+                if matches!(src, BackgroundImage::None) {
+                    if let Some(ref mut spec) = style.border_image {
+                        spec.source = BackgroundImage::None;
+                    }
+                } else {
+                    style
+                        .border_image
+                        .get_or_insert_with(|| Box::new(BorderImageSpec::default()))
+                        .source = src;
+                }
+            }
+            true
+        }
+        "border-image-slice" => {
+            if let Some((slice, slice_pct, fill)) = parse_border_image_slice(v) {
+                let spec = style
+                    .border_image
+                    .get_or_insert_with(|| Box::new(BorderImageSpec::default()));
+                spec.slice = slice;
+                spec.slice_pct = slice_pct;
+                spec.slice_fill = fill;
+            }
+            true
+        }
+        "border-image-width" => {
+            if let Some(width) = parse_border_image_width(v) {
+                style
+                    .border_image
+                    .get_or_insert_with(|| Box::new(BorderImageSpec::default()))
+                    .width = width;
+            }
+            true
+        }
+        "border-image-outset" => {
+            if let Some(outset) = parse_border_image_outset(v) {
+                style
+                    .border_image
+                    .get_or_insert_with(|| Box::new(BorderImageSpec::default()))
+                    .outset = outset;
+            }
+            true
+        }
+        "border-image-repeat" => {
+            if let Some((rx, ry)) = parse_border_image_repeat(v) {
+                let spec = style
+                    .border_image
+                    .get_or_insert_with(|| Box::new(BorderImageSpec::default()));
+                spec.repeat_x = rx;
+                spec.repeat_y = ry;
+            }
+            true
+        }
+        "border-image" => {
+            if v == "none" {
+                style.border_image = None;
+            } else {
+                let mut spec = BorderImageSpec::default();
+                let mut found_src = false;
+                for tok in split_top_level_whitespace(raw_value) {
+                    if let Some(src) = parse_border_image_source(tok)
+                        && !matches!(src, BackgroundImage::None)
+                    {
+                        spec.source = src;
+                        found_src = true;
+                    } else if let Some((rx, ry)) = parse_border_image_repeat(tok) {
+                        spec.repeat_x = rx;
+                        spec.repeat_y = ry;
+                    }
+                }
+                if found_src {
+                    style.border_image = Some(Box::new(spec));
+                }
+            }
+            true
+        }
+        _ => false,
+    }
+}
+
+fn apply_gap2_declaration(
+    style: &mut ComputedStyle,
+    flags: &mut InheritedFlags,
+    property: &str,
+    raw_value: &str,
+    v: &str,
+) -> bool {
+    if apply_text_decoration_decl(style, property, v, &flags.lengths) {
+        return true;
+    }
+    match property {
+        "line-height" => {
+            if let Some(lh) = LineHeight::parse(v, &flags.lengths) {
+                style.line_height = lh;
+                flags.line_height_set = true;
+            }
+        }
+        "text-align" => {
+            if let Some(ta) = TextAlign::parse(v) {
+                style.text_align = ta;
+                flags.text_align_set = true;
+            }
+        }
+        "letter-spacing" => {
+            if let Some(px) = parse_spacing(v, &flags.lengths) {
+                style.letter_spacing = px;
+                flags.letter_spacing_set = true;
+            }
+        }
+        "word-spacing" => {
+            if let Some(px) = parse_spacing(v, &flags.lengths) {
+                style.word_spacing = px;
+                flags.word_spacing_set = true;
+            }
+        }
+        "text-indent" => {
+            if let Some(ind) = parse_text_indent(v, &flags.lengths) {
+                style.text_indent = ind;
+                flags.text_indent_set = true;
+            }
+        }
+        "vertical-align" => {
+            if let Some(va) = VerticalAlign::parse(v, &flags.lengths) {
+                style.vertical_align = va;
+            }
+        }
+        "text-shadow" => {
+            if let Some(shadows) = TextShadow::parse_list(v, &flags.lengths, style.color) {
+                style.text_shadows = shadows;
+                flags.text_shadows_set = true;
+            }
+        }
+        "font-variant" => {
+            if let Some(fv) = FontVariant::parse(v) {
+                style.font_variant = fv;
+                flags.font_variant_set = true;
+            }
+        }
+        "font-feature-settings" => {
+            if let Some(feats) = FontFeatureSetting::parse_list(raw_value) {
+                style.font_feature_settings = feats;
+                flags.font_feature_settings_set = true;
+            }
+        }
+        "font" => apply_font_shorthand(style, flags, raw_value),
+        _ => return false,
+    }
+    true
+}
+
+fn apply_text_decoration_decl(
+    style: &mut ComputedStyle,
+    property: &str,
+    v: &str,
+    ctx: &LengthContext,
+) -> bool {
+    match property {
+        "text-decoration" => {
+            if let Some(td) = TextDecoration::parse(v, ctx, style.color) {
+                style.text_decoration = td;
+            }
+        }
+        "text-decoration-line" => {
+            if let Some(line) = TextDecorationLine::parse(v) {
+                style.text_decoration.line = line;
+            }
+        }
+        "text-decoration-style" => {
+            if let Some(ds) = TextDecorationStyle::parse(v) {
+                style.text_decoration.style = ds;
+            }
+        }
+        "text-decoration-color" => {
+            if let Some(c) = parse_color_with_current(v, style.color) {
+                style.text_decoration.color = Some(c);
+            }
+        }
+        "text-decoration-thickness" => {
+            if let Some(th) = TextDecoration::parse_thickness(v, ctx) {
+                style.text_decoration.thickness = th;
+            }
+        }
+        "text-underline-offset" => {
+            if let Some(off) = TextDecoration::parse_underline_offset(v, ctx) {
+                style.text_decoration.underline_offset = off;
+            }
+        }
+        _ => return false,
+    }
+    true
+}
+
+pub(super) fn apply_font_shorthand(
+    style: &mut ComputedStyle,
+    flags: &mut InheritedFlags,
+    raw_value: &str,
+) {
+    let Some(parsed) = FontShorthand::parse(raw_value, &flags.lengths, style.font_weight) else {
+        return;
+    };
+    style.font_italic = parsed.style_italic;
+    style.font_variant = parsed.variant;
+    flags.font_variant_set = true;
+    style.font_weight = parsed.weight;
+    style.font_stretch = parsed.stretch;
+    style.font_size = parsed.size_px;
+    flags.font_size_set = true;
+    style.line_height = parsed.line_height;
+    flags.line_height_set = true;
+    if let Some(family) = parsed.family {
+        style.font_family = Some(family);
+    }
+}
+
+fn apply_gap5_declaration(
+    style: &mut ComputedStyle,
+    property: &str,
+    v: &str,
+    ctx: &LengthContext,
+) -> bool {
+    if apply_border_property(&mut style.border_sides, property, v, style.color, ctx) {
+        sync_legacy_border_fields(style);
+        return true;
+    }
+    if apply_border_radius_property(&mut style.border_radii, property, v, None, ctx) {
+        style.border_radius = style.border_radii.top_left.rx;
+        return true;
+    }
+    if apply_outline_property(&mut style.outline, property, v, style.color, ctx) {
+        return true;
+    }
+    if property == "box-shadow" {
+        if let Some(shadows) = parse_box_shadows_css(v, style.color, ctx) {
+            style.box_shadow = shadows.first().copied();
+            style.box_shadows = shadows;
+        }
+        return true;
+    }
+    false
+}
+
+/// Synchronize legacy uniform `border_width` / `border_color` fields from authoritative `border_sides`.
+pub(super) fn sync_legacy_border_fields(style: &mut ComputedStyle) {
+    let widths = style.border_sides.used_widths();
+    let max_w = widths.into_iter().fold(0.0_f32, f32::max);
+    style.border_width = max_w;
+    style.border_color = if max_w > 0.0 {
+        [
+            style.border_sides.top,
+            style.border_sides.right,
+            style.border_sides.bottom,
+            style.border_sides.left,
+        ]
+        .into_iter()
+        .find(|s| s.used_width() > 0.0)
+        .and_then(|s| s.color)
+        .or(style.color)
+    } else {
+        None
+    };
+}
+
+pub(super) fn apply_overscroll_decl(style: &mut ComputedStyle, property: &str, v: &str) {
+    use super::transform_props::{OverscrollBehavior, OverscrollBehaviorPair};
+    match property {
+        "overscroll-behavior" => {
+            if let Some(pair) = OverscrollBehaviorPair::parse(v) {
+                style.overscroll_behavior = pair;
+            }
+        }
+        "overscroll-behavior-x" => {
+            if let Some(x) = OverscrollBehavior::parse(v) {
+                style.overscroll_behavior.x = x;
+            }
+        }
+        _ => {
+            if let Some(y) = OverscrollBehavior::parse(v) {
+                style.overscroll_behavior.y = y;
+            }
+        }
+    }
+}
+
+pub(super) fn apply_multicol_decl(
+    style: &mut ComputedStyle,
+    property: &str,
+    v: &str,
+    ctx: &LengthContext,
+) {
+    use super::border_props::BorderSideStyle;
+    use super::writing_bidi::{ColumnFill, ColumnRule, ColumnSpan, MulticolSpec};
+    let mc = style
+        .multicol
+        .get_or_insert_with(|| Box::new(MulticolSpec::default()));
+    match property {
+        "column-count" => {
+            if let Some(c) = MulticolSpec::parse_column_count(v) {
+                mc.column_count = c;
+            }
+        }
+        "column-width" => {
+            if let Some(w) = MulticolSpec::parse_column_width(v, ctx) {
+                mc.column_width = w;
+            }
+        }
+        "columns" => {
+            if let Some((w, c)) = MulticolSpec::parse_columns_shorthand(v, ctx) {
+                mc.column_width = w;
+                mc.column_count = c;
+            }
+        }
+        "column-rule" => {
+            if let Some(rule) = ColumnRule::parse(v, style.color, ctx) {
+                mc.column_rule = rule;
+            }
+        }
+        "column-rule-width" => {
+            if let Some(rule) = ColumnRule::parse(v, style.color, ctx) {
+                mc.column_rule.width = rule.width;
+            }
+        }
+        "column-rule-style" => {
+            if let Some(s) = BorderSideStyle::parse(v) {
+                mc.column_rule.style = s;
+            }
+        }
+        "column-rule-color" => {
+            if let Some(c) = parse_color_with_current(v, style.color) {
+                mc.column_rule.color = Some(c);
+            }
+        }
+        "column-span" => {
+            if let Some(s) = ColumnSpan::parse(v) {
+                mc.column_span = s;
+            }
+        }
+        "column-fill" => {
+            if let Some(f) = ColumnFill::parse(v) {
+                mc.column_fill = f;
+            }
+        }
+        _ => {}
+    }
+}

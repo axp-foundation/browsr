@@ -2,7 +2,11 @@
 
 use crate::dom::{NO_NODE, SlabDom};
 
-use super::selector::{SelectorList, parse_selector_list_strict, selector_list_matches};
+use super::property_table::validate_property_value;
+use super::selector::{
+    SelectorList, parse_selector_list_strict, selector_list_matches,
+    selector_list_matches_with_scope,
+};
 
 /// Parsed CSS `@import` rule metadata.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -44,6 +48,8 @@ pub struct ScopeRule {
     pub(crate) root: SelectorList,
     /// Optional donut limit selector list (exclusive).
     pub(crate) limit: Option<SelectorList>,
+    /// Raw limit selector text (used when matching `:scope`-relative limits).
+    pub(crate) limit_raw: Option<String>,
 }
 
 /// Parse an `@import` prelude (without leading `@import` or trailing `;`).
@@ -141,108 +147,29 @@ pub fn eval_supports_query(query: &str) -> bool {
     }
     if let Some(inner) = strip_outer_parens(trimmed) {
         let inner_t = inner.trim();
-        if let Some((prop, val)) = inner_t.split_once(':') {
+        if !inner_t.starts_with('(')
+            && let Some((prop, val)) = inner_t.split_once(':')
+        {
             return supports_declaration(prop.trim(), val.trim());
         }
         return eval_supports_query(inner_t);
+    }
+    if !trimmed.starts_with('(')
+        && let Some((prop, val)) = trimmed.split_once(':')
+    {
+        return supports_declaration(prop.trim(), val.trim());
     }
     false
 }
 
 fn supports_declaration(property: &str, value: &str) -> bool {
-    let prop = property.to_ascii_lowercase();
-    let val = value.trim().to_ascii_lowercase();
-    if val.is_empty() {
-        return false;
-    }
-    if prop.starts_with("--") {
+    if value.eq_ignore_ascii_case("revert-rule")
+        && (super::property_table::is_supported_property(property)
+            || super::property_table::is_valid_custom_property_name(property))
+    {
         return true;
     }
-    match prop.as_str() {
-        "display" => matches!(
-            val.as_str(),
-            "none"
-                | "block"
-                | "inline"
-                | "inline-block"
-                | "flex"
-                | "inline-flex"
-                | "grid"
-                | "inline-grid"
-                | "table"
-                | "table-row"
-                | "table-cell"
-                | "flow-root"
-                | "list-item"
-        ),
-        "position" => matches!(
-            val.as_str(),
-            "static" | "relative" | "absolute" | "fixed" | "sticky"
-        ),
-        "visibility" => matches!(val.as_str(), "visible" | "hidden" | "collapse"),
-        "flex-direction" => matches!(
-            val.as_str(),
-            "row" | "column" | "row-reverse" | "column-reverse"
-        ),
-        "flex-wrap" => matches!(val.as_str(), "nowrap" | "wrap" | "wrap-reverse"),
-        "opacity"
-        | "z-index"
-        | "width"
-        | "height"
-        | "min-width"
-        | "max-width"
-        | "min-height"
-        | "max-height"
-        | "top"
-        | "left"
-        | "margin"
-        | "margin-top"
-        | "margin-right"
-        | "margin-bottom"
-        | "margin-left"
-        | "padding"
-        | "padding-top"
-        | "padding-right"
-        | "padding-bottom"
-        | "padding-left"
-        | "color"
-        | "background"
-        | "background-color"
-        | "background-image"
-        | "border"
-        | "border-color"
-        | "border-width"
-        | "border-radius"
-        | "box-shadow"
-        | "font-size"
-        | "font-family"
-        | "font-weight"
-        | "font-style"
-        | "overflow"
-        | "overflow-x"
-        | "overflow-y"
-        | "transform"
-        | "filter"
-        | "clip-path"
-        | "contain"
-        | "isolation"
-        | "pointer-events"
-        | "justify-content"
-        | "align-items"
-        | "flex-grow"
-        | "flex-shrink"
-        | "gap"
-        | "row-gap"
-        | "column-gap"
-        | "grid-template-columns"
-        | "grid-template-rows"
-        | "grid-column"
-        | "grid-row"
-        | "container-type"
-        | "container-name"
-        | "container" => true,
-        _ => false,
-    }
+    validate_property_value(property, value)
 }
 
 /// Parse an `@container` rule prelude into an optional container name and condition.
@@ -363,34 +290,92 @@ fn eval_container_feature(feature: &str, size: &ContainerSize) -> bool {
 }
 
 fn eval_container_range(feature: &str, size: &ContainerSize) -> bool {
-    for op in [">=", "<=", ">", "<", "="] {
+    let ops = [">=", "<=", ">", "<", "="];
+    if let Some((lhs, op1, mid, op2, rhs)) = split_double_range(feature) {
+        let Some(actual) = container_range_actual(mid, size) else {
+            return false;
+        };
+        let is_ratio = mid.trim().eq_ignore_ascii_case("aspect-ratio");
+        let (Some(lo), Some(hi)) = (
+            parse_range_target(lhs, is_ratio),
+            parse_range_target(rhs, is_ratio),
+        ) else {
+            return false;
+        };
+        return cmp_range(lo, op1, actual) && cmp_range(actual, op2, hi);
+    }
+    for op in ops {
         if let Some((lhs, rhs)) = feature.split_once(op) {
-            let prop = lhs.trim().to_ascii_lowercase();
-            let actual = match prop.as_str() {
-                "width" | "inline-size" => size.width,
-                "height" | "block-size" => size.height,
-                "aspect-ratio" if size.height > 0.0 => size.width / size.height,
-                _ => return false,
-            };
-            let target = if prop == "aspect-ratio" {
-                parse_ratio(rhs.trim())
-            } else {
-                parse_px_len(rhs.trim())
-            };
-            let Some(t) = target else {
-                return false;
-            };
-            return match op {
-                ">=" => actual >= t,
-                "<=" => actual <= t,
-                ">" => actual > t,
-                "<" => actual < t,
-                "=" => (actual - t).abs() <= 0.5,
-                _ => false,
-            };
+            if let Some(actual) = container_range_actual(lhs, size) {
+                let is_ratio = lhs.trim().eq_ignore_ascii_case("aspect-ratio");
+                let Some(t) = parse_range_target(rhs, is_ratio) else {
+                    return false;
+                };
+                return cmp_range(actual, op, t);
+            }
+            if let Some(actual) = container_range_actual(rhs, size) {
+                let is_ratio = rhs.trim().eq_ignore_ascii_case("aspect-ratio");
+                let Some(t) = parse_range_target(lhs, is_ratio) else {
+                    return false;
+                };
+                return cmp_range(t, op, actual);
+            }
+            return false;
         }
     }
     false
+}
+
+fn container_range_actual(token: &str, size: &ContainerSize) -> Option<f32> {
+    match token.trim().to_ascii_lowercase().as_str() {
+        "width" | "inline-size" => Some(size.width),
+        "height" | "block-size" => Some(size.height),
+        "aspect-ratio" if size.height > 0.0 => Some(size.width / size.height),
+        _ => None,
+    }
+}
+
+fn parse_range_target(token: &str, is_ratio: bool) -> Option<f32> {
+    if is_ratio {
+        parse_ratio(token.trim())
+    } else {
+        parse_px_len(token.trim())
+    }
+}
+
+fn cmp_range(lhs: f32, op: &str, rhs: f32) -> bool {
+    match op {
+        ">=" => lhs >= rhs,
+        "<=" => lhs <= rhs,
+        ">" => lhs > rhs,
+        "<" => lhs < rhs,
+        "=" => (lhs - rhs).abs() <= 0.5,
+        _ => false,
+    }
+}
+
+fn split_double_range(feature: &str) -> Option<(&str, &str, &str, &str, &str)> {
+    let find_first_op = |s: &str| -> Option<(usize, &str)> {
+        let mut best: Option<(usize, &str)> = None;
+        for op in [">=", "<=", ">", "<", "="] {
+            if let Some(idx) = s.find(op)
+                && best.is_none_or(|(b, _)| idx < b)
+            {
+                best = Some((idx, op));
+            }
+        }
+        best
+    };
+    let (i1, op1) = find_first_op(feature)?;
+    let rest1 = &feature[i1 + op1.len()..];
+    let (i2, op2) = find_first_op(rest1)?;
+    Some((
+        feature[..i1].trim(),
+        op1,
+        rest1[..i2].trim(),
+        op2,
+        rest1[i2 + op2.len()..].trim(),
+    ))
 }
 
 fn has_range_op(s: &str) -> bool {
@@ -408,38 +393,71 @@ pub fn parse_scope_prelude(prelude: &str) -> Option<ScopeRule> {
     let root_raw = to_parts.first()?.trim();
     let root_sel = strip_outer_parens(root_raw).unwrap_or(root_raw).trim();
     let root = parse_selector_list_strict(root_sel).ok()?;
-    let limit = if let Some(limit_raw) = to_parts.get(1) {
-        let limit_sel = strip_outer_parens(limit_raw.trim())
-            .unwrap_or(limit_raw.trim())
-            .trim();
-        Some(parse_selector_list_strict(limit_sel).ok()?)
+    let (limit, limit_raw) = if let Some(raw) = to_parts.get(1) {
+        let limit_sel = strip_outer_parens(raw.trim()).unwrap_or(raw.trim()).trim();
+        let parsed = Some(parse_selector_list_strict(limit_sel).ok()?);
+        (parsed, Some(limit_sel.to_owned()))
     } else {
-        None
+        (None, None)
     };
-    Some(ScopeRule { root, limit })
+    Some(ScopeRule {
+        root,
+        limit,
+        limit_raw,
+    })
 }
 
-/// Return `true` when `slot_idx` lies inside `scope` (at or beneath `root`, not crossing `limit`).
+/// Return `true` when `slot_idx` lies inside `scope` (at or beneath an active root,
+/// without crossing any limit belonging to that root).
+#[cfg(test)]
 #[must_use]
 pub(crate) fn element_in_scope(dom: &SlabDom, slot_idx: u32, scope: &ScopeRule) -> bool {
+    !matching_scope_roots(dom, slot_idx, scope, true).is_empty()
+}
+
+/// Return all active `@scope` root slots containing `slot_idx` (nearest first).
+///
+/// When `include_root_self` is `true`, `slot_idx` itself is included if it matches `scope.root`
+/// and is not blocked by `scope`'s limit.
+#[must_use]
+pub(crate) fn matching_scope_roots(
+    dom: &SlabDom,
+    slot_idx: u32,
+    scope: &ScopeRule,
+    include_root_self: bool,
+) -> Vec<u32> {
+    let mut roots = Vec::new();
+    let mut path = Vec::new();
     let mut cur = slot_idx;
     let mut steps = 0usize;
     while cur != NO_NODE && steps < 256 {
-        if let Some(ref limit) = scope.limit
-            && selector_list_matches(dom, cur, limit)
-        {
-            return false;
-        }
-        if selector_list_matches(dom, cur, &scope.root) {
-            return true;
+        path.push(cur);
+        if (include_root_self || cur != slot_idx) && selector_list_matches(dom, cur, &scope.root) {
+            let blocked = path
+                .iter()
+                .any(|&node| scope_limit_matches_at(dom, node, cur, scope));
+            if !blocked {
+                roots.push(cur);
+            }
         }
         let Some(slot) = dom.get(cur) else {
-            return false;
+            break;
         };
         cur = slot.parent;
         steps += 1;
     }
-    false
+    roots
+}
+
+fn scope_limit_matches_at(dom: &SlabDom, node: u32, root: u32, scope: &ScopeRule) -> bool {
+    if let Some(ref limit) = scope.limit {
+        return selector_list_matches_with_scope(dom, node, limit, Some(root));
+    }
+    let Some(ref raw) = scope.limit_raw else {
+        return false;
+    };
+    parse_selector_list_strict(raw)
+        .is_ok_and(|list| selector_list_matches_with_scope(dom, node, &list, Some(root)))
 }
 
 fn parse_px_len(value: &str) -> Option<f32> {

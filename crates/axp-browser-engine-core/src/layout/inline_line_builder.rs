@@ -1,4 +1,5 @@
 //! Line-box accumulator and inline element bounds tracking for inline flow layout.
+#![allow(dead_code)]
 
 use std::collections::HashMap;
 

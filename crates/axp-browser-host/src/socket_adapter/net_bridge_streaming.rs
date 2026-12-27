@@ -37,7 +37,7 @@ pub(crate) async fn fetch_page_subresources_streaming(
     fetch_https: bool,
     profile_id: &str,
     max_body_bytes: usize,
-    tx: tokio::sync::mpsc::UnboundedSender<(usize, FetchedSubresource)>,
+    tx: tokio::sync::mpsc::UnboundedSender<(usize, Option<FetchedSubresource>)>,
 ) -> u64 {
     if hints.is_empty() {
         return 0;
@@ -60,26 +60,26 @@ pub(crate) async fn fetch_page_subresources_streaming(
 
     for (idx, hint) in hints.into_iter().enumerate() {
         if is_data_url(&hint.raw_url) {
-            if hint.kind == WireSubresourceKind::Fetch
-                && let Some(failed) = failed_non_fetchable_hint(&hint)
-            {
+            let failed = (hint.kind == WireSubresourceKind::Fetch)
+                .then(|| failed_non_fetchable_hint(&hint))
+                .flatten();
+            if failed.is_some() {
                 failures = failures.saturating_add(1);
-                let _ = tx.send((idx, failed));
             }
+            let _ = tx.send((idx, failed));
             continue;
         }
         let Some(resolved) = resolve_subresource_url(base_url, &hint.raw_url) else {
             failures = failures.saturating_add(1);
-            if let Some(failed) = failed_non_fetchable_hint(&hint) {
-                let _ = tx.send((idx, failed));
-            }
+            let _ = tx.send((idx, failed_non_fetchable_hint(&hint)));
             continue;
         };
         if !should_fetch_url(&resolved, fetch_https) {
-            if let Some(failed) = failed_non_fetchable_hint(&hint) {
+            let failed = failed_non_fetchable_hint(&hint);
+            if failed.is_some() {
                 failures = failures.saturating_add(1);
-                let _ = tx.send((idx, failed));
             }
+            let _ = tx.send((idx, failed));
             continue;
         }
         let host_key = parse_origin(&resolved)
@@ -90,6 +90,7 @@ pub(crate) async fn fetch_page_subresources_streaming(
         let tx_clone = tx.clone();
         join_set.spawn(async move {
             let Some(_permits) = acquire_fetch_permits(host_sem, tab_sem).await else {
+                let _ = tx_clone.send((idx, None));
                 return false;
             };
             match fetch_single_subresource(ctx_clone, hint, resolved, max_body_bytes).await {
@@ -99,10 +100,13 @@ pub(crate) async fn fetch_page_subresources_streaming(
                     } else {
                         (200..300).contains(&item.status)
                     };
-                    let _ = tx_clone.send((idx, item));
+                    let _ = tx_clone.send((idx, Some(item)));
                     ok
                 }
-                None => false,
+                None => {
+                    let _ = tx_clone.send((idx, None));
+                    false
+                }
             }
         });
     }

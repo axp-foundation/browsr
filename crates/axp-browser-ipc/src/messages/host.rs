@@ -19,8 +19,11 @@ pub const MAX_SUBRESOURCE_CHUNK_BYTES: usize = 1024 * 1024;
 /// Maximum concurrent in-flight subresource chunks permitted per stream.
 pub const MAX_SUBRESOURCE_CREDITS: u32 = 4;
 
-/// Maximum number of subresource hints reported in a single `Navigated` reply.
-pub const MAX_SUBRESOURCE_HINTS: usize = 32;
+/// Maximum number of subresource hints reported in a single renderer reply.
+///
+/// Web apps queue dozens of fonts next to the script that boots them. Hints above this cap wait for
+/// a later reply. The host separately limits fetch concurrency.
+pub const MAX_SUBRESOURCE_HINTS: usize = 1024;
 
 /// Maximum number of `localStorage` writes reported in a single `Navigated` reply.
 pub const MAX_LOCAL_STORAGE_WRITES: usize = 256;

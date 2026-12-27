@@ -10,6 +10,15 @@ impl JsRealmActor {
         }
     }
 
+    /// Cancel timers, frame callbacks and observers of a document that left this agent.
+    ///
+    /// `None` selects the primary document.
+    pub(crate) fn cancel_doc_work(&mut self, doc_id: Option<u32>) {
+        if self.has_realm() {
+            let _ = self.send_or_run(RealmCommand::CancelDocWork { doc_id });
+        }
+    }
+
     /// Enqueue inbound WebSocket/realtime events for delivery on the next frame tick.
     pub(crate) fn queue_realtime_events(
         &mut self,

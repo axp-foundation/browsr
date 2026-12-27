@@ -12,11 +12,11 @@ use crate::js::ecmar_rt::{
 use crate::js::idl_core_ctors::{alloc_dom_list, core_iface_proto};
 
 use super::cssom_media_list::{build_media_list, read_media_list_text};
-use super::cssom_rule_style::{build_rule_style_decl, read_rule_style_css};
-use super::cssom_rules::{
+use super::cssom_rule_common::{
     FONT_FACE_RULE, IMPORT_RULE, KEYFRAME_RULE, KEYFRAMES_RULE, NAMESPACE_RULE, at_rule_keyword,
-    attach_rule_common, split_rule_block, strip_at_prefix,
+    attach_rule_common, split_rule_block_pair as split_rule_block, strip_at_prefix,
 };
+use super::cssom_rule_style::{build_rule_style_decl, read_rule_style_css};
 use super::cssom_sheet::{MAX_CSS_RULES, split_top_level_rules};
 
 struct KeyframesRuleData {

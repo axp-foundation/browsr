@@ -1,6 +1,9 @@
 //! Zero-`taffy::Style` fast-path layout for pure Block/Inline/Table documents.
 
-use crate::css::{ComputedStyle, Display, Length, Position, StyleMap, Visibility};
+use crate::css::{
+    ClearMode, ComputedStyle, Display, Float, Isolation, Length, MixBlendMode, Position, StyleMap,
+    Visibility,
+};
 use crate::dom::{NodeKind, NodeSlot, ShadowMode, SlabDom};
 use crate::images::DecodedImageCache;
 use crate::shaping_metrics::VariableAxisConfig;
@@ -9,27 +12,49 @@ use super::inline_cache::{
     InlineFlowCache, inline_phrasing_run_end_cached, should_group_inline_run_cached,
 };
 use super::inline_flow::{can_host_inline_flow, commit_inline_group_boxes, layout_inline_group};
-use super::intrinsic::intrinsic_media_size;
+use super::intrinsic::natural_size;
 use super::taffy_bridge::{
-    DEFAULT_CONTROL_HEIGHT, DEFAULT_CONTROL_WIDTH, DEFAULT_TEXT_HEIGHT, ExtractCtx,
-    LayoutFontResolver, MAX_LAYOUT_DEPTH, build_child_ctx, finite_or, resolve_length_px,
-    resolve_stacking, resolve_viewport_origin, should_skip_slot,
+    ContainingBlock, DEFAULT_CONTROL_WIDTH, ExtractCtx, LayoutFontResolver, MAX_LAYOUT_DEPTH,
+    build_child_ctx, finite_or, resolve_stacking, resolve_viewport_origin, should_skip_slot,
 };
 use super::taffy_style::{
-    FontRefCache, cached_bundled_font_identified, is_collapsed_select, is_form_control,
-    is_open_dialog_slot, is_sensitive_slot,
+    BoxInsets, FontRefCache, cached_bundled_font, default_control_content_height,
+    is_collapsed_select, is_form_control, is_open_dialog_slot, is_sensitive_slot,
+    style_to_border_box_px,
 };
-use super::text_measure::measure_text_block_with_axes_identified;
+use super::text_measure::{TextLayoutProps, measure_text_block_with_props};
 use super::tree::{BoxPaintEffects, HitLayer, LayoutBox, LayoutTree, Rect, Viewport};
 
-/// Return `true` when any styled node in `styles` uses Flexbox or Grid layout.
-pub(super) fn uses_flex_or_grid(styles: &StyleMap) -> bool {
+/// Return `true` when any styled node needs Flexbox, Grid, size limits, or out-of-flow layout.
+pub(super) fn needs_taffy_layout(styles: &StyleMap) -> bool {
     styles.values().any(|s| {
-        matches!(s.display, Display::Flex | Display::Grid)
-            || s.min_width != Length::Auto
-            || s.max_width != Length::Auto
-            || s.min_height != Length::Auto
-            || s.max_height != Length::Auto
+        s.display != Display::None
+            && (matches!(
+                s.display,
+                Display::Flex
+                    | Display::Grid
+                    | Display::Contents
+                    | Display::FlowRoot
+                    | Display::Table
+            ) || matches!(s.position, Position::Absolute | Position::Fixed)
+                || s.min_width != Length::Auto
+                || s.max_width != Length::Auto
+                || s.min_height != Length::Auto
+                || s.max_height != Length::Auto
+                || s.aspect_ratio.is_some()
+                || s.has_transform
+                || !s.transform_ops.is_empty()
+                || s.mix_blend_mode != MixBlendMode::Normal
+                || s.isolation != Isolation::Auto
+                || s.float != Float::None
+                || s.clear != ClearMode::None
+                || s.multicol.is_some()
+                || s.margin_lengths
+                    .iter()
+                    .chain(s.padding_lengths.iter())
+                    .any(|len| !matches!(len, Length::Auto | Length::Px(_)))
+                || !s.border_sides.is_uniform()
+                || s.border_image.is_some())
     })
 }
 
@@ -49,7 +74,7 @@ struct FastLayouter<'a, 'f> {
     needs_sort: bool,
 }
 
-/// Compute a paint-ordered `LayoutTree` for documents with no Flexbox or Grid containers.
+/// Compute a paint-ordered `LayoutTree` for documents that [`needs_taffy_layout`] rejects.
 pub(super) fn compute_block_fast_layout<'f>(
     dom: &SlabDom,
     styles: &StyleMap,
@@ -89,6 +114,8 @@ pub(super) fn compute_block_fast_layout<'f>(
         parent_slot: None,
         parent_box_idx: None,
         offset_parent_slot: None,
+        containing: ContainingBlock::default(),
+        in_table_part: false,
         depth: 0,
     };
 
@@ -226,7 +253,8 @@ impl<'a> FastLayouter<'a, '_> {
         let bw = finite_or(style.border_width, 0.0).max(0.0);
         let pad_t = finite_or(style.padding.top, 0.0).max(0.0);
         let pad_b = finite_or(style.padding.bottom, 0.0).max(0.0);
-        let child_container_h = explicit_h.unwrap_or(ctx.container_h);
+        let child_container_h =
+            explicit_h.map_or(ctx.container_h, |h| (h - BoxInsets::of(style).y).max(0.0));
         let mut child_ctx = build_child_ctx(
             style,
             ctx,
@@ -344,30 +372,14 @@ impl<'a> FastLayouter<'a, '_> {
         let mar_l = finite_or(style.margin.left, 0.0);
         let mar_t = finite_or(style.margin.top, 0.0);
         let mar_b = finite_or(style.margin.bottom, 0.0);
-        let position = style.position;
-        let left_px = resolve_length_px(style.left, child_ctx.container_w).unwrap_or(0.0);
-        let top_px = resolve_length_px(style.top, child_ctx.container_h).unwrap_or(0.0);
-
-        match position {
-            Position::Absolute | Position::Fixed => {
-                let _ =
-                    self.layout_node(child_idx, child_ctx, left_px + mar_l, top_px + mar_t, None);
-                cursor_y
-            }
-            Position::Static | Position::Relative | Position::Sticky => {
-                if let Some((_, child_h)) = self.layout_node(
-                    child_idx,
-                    child_ctx,
-                    start_x + mar_l,
-                    cursor_y + mar_t,
-                    None,
-                ) {
-                    cursor_y + mar_t + child_h + mar_b
-                } else {
-                    cursor_y
-                }
-            }
-        }
+        self.layout_node(
+            child_idx,
+            child_ctx,
+            start_x + mar_l,
+            cursor_y + mar_t,
+            None,
+        )
+        .map_or(cursor_y, |(_, child_h)| cursor_y + mar_t + child_h + mar_b)
     }
 
     fn layout_table_row_children(
@@ -434,28 +446,28 @@ impl<'a> FastLayouter<'a, '_> {
             }
             let style = self.style_for(child_idx);
             let mar_x = finite_or(style.margin.left, 0.0) + finite_or(style.margin.right, 0.0);
-            match style.width {
-                Length::Auto => {
-                    auto_count += 1;
-                    fixed_used += mar_x;
+            fixed_used += mar_x;
+            match resolve_explicit_px(style.width, container_w, self.viewport) {
+                Some(px) => {
+                    fixed_used += style_to_border_box_px(px, BoxInsets::of(style).x, style);
                 }
-                Length::Px(px) => fixed_used += px.max(0.0) + mar_x,
-                Length::Percent(pct) => {
-                    fixed_used += (container_w * pct / 100.0).max(0.0) + mar_x;
-                }
-                Length::Calc { px, pct } => {
-                    fixed_used += (container_w * pct / 100.0 + px).max(0.0) + mar_x;
-                }
-                other => {
-                    let vp = other
-                        .resolve_viewport_px(self.viewport.width, self.viewport.height)
-                        .unwrap_or(0.0);
-                    fixed_used += vp.max(0.0) + mar_x;
-                }
+                None => auto_count += 1,
             }
         }
         (auto_count, fixed_used)
     }
+}
+
+/// Resolve an explicit `width` or `height` against `basis`. Return `None` for `auto`.
+fn resolve_explicit_px(len: Length, basis: f32, viewport: Viewport) -> Option<f32> {
+    let px = match len {
+        Length::Auto => return None,
+        Length::Px(px) => px,
+        Length::Percent(pct) => basis * pct / 100.0,
+        Length::Calc { px, pct } => basis * pct / 100.0 + px,
+        other => other.resolve_viewport_px(viewport.width, viewport.height)?,
+    };
+    Some(finite_or(px, 0.0).max(0.0))
 }
 
 fn resolve_fast_width(
@@ -466,33 +478,35 @@ fn resolve_fast_width(
     images: Option<&DecodedImageCache>,
     base_url: Option<&str>,
 ) -> f32 {
-    if let Some(vp_px) = style
-        .width
-        .resolve_viewport_px(viewport.width, viewport.height)
-    {
-        return finite_or(vp_px, 0.0).max(0.0);
+    let insets = BoxInsets::of(style).x;
+    if let Some(px) = resolve_explicit_px(style.width, container_w, viewport) {
+        return style_to_border_box_px(px, insets, style);
     }
-    match style.width {
-        Length::Px(px) => finite_or(px, 0.0).max(0.0),
-        Length::Percent(pct) => finite_or(container_w * pct / 100.0, 0.0).max(0.0),
-        Length::Calc { px, pct } => finite_or(container_w * pct / 100.0 + px, 0.0).max(0.0),
-        Length::Vw(_) | Length::Vh(_) | Length::Vmin(_) | Length::Vmax(_) => 0.0,
-        Length::Auto => {
-            if matches!(slot.kind, NodeKind::Document) {
-                viewport.width.max(1.0)
-            } else if let Some((w, _)) = intrinsic_media_size(slot, images, base_url) {
-                w
-            } else if style.display == Display::Inline && is_form_control(slot) {
-                DEFAULT_CONTROL_WIDTH
-            } else {
-                let mar_x = finite_or(style.margin.left, 0.0) + finite_or(style.margin.right, 0.0);
-                finite_or(container_w - mar_x, 0.0).max(0.0)
-            }
-        }
+    if matches!(slot.kind, NodeKind::Document) {
+        viewport.width.max(1.0)
+    } else if let Some(natural) = natural_size(slot, images, base_url) {
+        let fixed_height = match (style.height, natural.ratio) {
+            (Length::Auto | Length::Percent(_) | Length::Calc { .. }, _) | (_, None) => None,
+            (height, Some(ratio)) => resolve_explicit_px(height, 0.0, viewport)
+                .map(|px| content_px(px, BoxInsets::of(style).y, style) * ratio),
+        };
+        let available = finite_or(container_w, 0.0) - insets;
+        fixed_height.unwrap_or_else(|| natural.default_content_size(available).0) + insets
+    } else if style.display == Display::Inline && is_form_control(slot) {
+        DEFAULT_CONTROL_WIDTH + insets
+    } else {
+        let mar_x = finite_or(style.margin.left, 0.0) + finite_or(style.margin.right, 0.0);
+        finite_or(container_w - mar_x, 0.0).max(0.0)
     }
 }
 
+/// Convert a used `height` value into the content height it produces.
+fn content_px(value: f32, insets: f32, style: &ComputedStyle) -> f32 {
+    (style_to_border_box_px(value, insets, style) - insets).max(0.0)
+}
+
 impl FastLayouter<'_, '_> {
+    /// Return the border-box height of `slot`, or `None` when its children decide it.
     fn resolve_fast_height(
         &mut self,
         slot: &NodeSlot,
@@ -500,67 +514,61 @@ impl FastLayouter<'_, '_> {
         container_h: f32,
         avail_w: f32,
     ) -> Option<f32> {
-        if let Some(vp_px) = style
-            .height
-            .resolve_viewport_px(self.viewport.width, self.viewport.height)
-        {
-            return Some(finite_or(vp_px, 0.0).max(0.0));
+        let BoxInsets {
+            x: insets_x,
+            y: insets,
+        } = BoxInsets::of(style);
+        if let Some(px) = resolve_explicit_px(style.height, container_h, self.viewport) {
+            return Some(style_to_border_box_px(px, insets, style));
         }
-        match style.height {
-            Length::Px(px) => Some(finite_or(px, 0.0).max(0.0)),
-            Length::Percent(pct) => Some(finite_or(container_h * pct / 100.0, 0.0).max(0.0)),
-            Length::Calc { px, pct } => {
-                Some(finite_or(container_h * pct / 100.0 + px, 0.0).max(0.0))
+        match &slot.kind {
+            NodeKind::Text(t) | NodeKind::CDataSection(t) if !t.trim().is_empty() => {
+                Some(self.measure_text_height(t, style, avail_w))
             }
-            Length::Vw(_) | Length::Vh(_) | Length::Vmin(_) | Length::Vmax(_) => None,
-            Length::Auto => match &slot.kind {
-                NodeKind::Text(t) | NodeKind::CDataSection(t) if !t.trim().is_empty() => {
-                    let font_px = finite_or(style.font_size, 16.0).max(0.0);
-                    let max_w = (avail_w.is_finite() && avail_w > 0.0).then_some(avail_w);
-                    let axes = VariableAxisConfig::from_css(style.font_weight, style.font_stretch)
-                        .with_italic(style.font_italic)
-                        .with_optical_size(font_px);
-                    let custom_font = self.resolve_font.and_then(|resolver| {
-                        let (id, bytes) = resolver(style, t)?;
-                        self.font_cache.get_or_parse(id, bytes).map(|f| (id, f))
-                    });
-                    let bundled = if custom_font.is_none() {
-                        cached_bundled_font_identified(style)
-                    } else {
-                        None
-                    };
-                    let (font_ref, font_id) = match (&custom_font, bundled) {
-                        (Some((id, f)), _) => (Some(f), Some(*id)),
-                        (None, Some((id, f))) => (Some(f), Some(id)),
-                        (None, None) => (None, None),
-                    };
-                    let (_, measured_h) = measure_text_block_with_axes_identified(
-                        font_ref,
-                        font_id,
-                        t,
-                        font_px,
-                        max_w,
-                        axes,
-                        style.white_space,
-                    );
-                    Some(finite_or(measured_h, 0.0).max(0.0))
-                }
-                NodeKind::Element { .. }
-                    if intrinsic_media_size(slot, self.images, self.base_url).is_some() =>
-                {
-                    intrinsic_media_size(slot, self.images, self.base_url).map(|(_, h)| h)
-                }
-                NodeKind::Element { .. } if is_form_control(slot) => Some(DEFAULT_CONTROL_HEIGHT),
-                _ if slot.children.is_empty()
-                    && slot.shadow_root.is_none()
-                    && (style.border_width > 0.0
-                        || style.background.is_some()
-                        || style.background_gradient.is_some()) =>
-                {
-                    Some(DEFAULT_TEXT_HEIGHT)
-                }
-                _ => None,
-            },
+            NodeKind::Element { .. } => natural_size(slot, self.images, self.base_url)
+                .map(|natural| match natural.ratio {
+                    Some(ratio) => ((avail_w - insets_x) / ratio).max(0.0),
+                    None => natural.default_content_size(avail_w).1,
+                })
+                .or_else(|| is_form_control(slot).then(|| default_control_content_height(style)))
+                .map(|content| content + insets),
+            _ => None,
         }
+    }
+
+    fn measure_text_height(&mut self, text: &str, style: &ComputedStyle, avail_w: f32) -> f32 {
+        let font_px = finite_or(style.font_size, 16.0).max(0.0);
+        let max_w = (avail_w.is_finite() && avail_w > 0.0).then_some(avail_w);
+        let axes = VariableAxisConfig::from_css(style.font_weight, style.font_stretch)
+            .with_italic(style.font_italic)
+            .with_optical_size(font_px);
+        let custom_font = self
+            .resolve_font
+            .and_then(|resolver| resolver(style, text))
+            .and_then(|(id, bytes)| self.font_cache.get_or_parse(id, bytes));
+        let font_ref = custom_font.as_ref().or_else(|| cached_bundled_font(style));
+        let features: Vec<([u8; 4], u32)> = style
+            .font_feature_settings
+            .iter()
+            .map(|f| (f.tag, f.value))
+            .collect();
+        let props = TextLayoutProps {
+            line_height: style.line_height,
+            text_transform: style.text_transform,
+            letter_spacing: style.letter_spacing,
+            word_spacing: style.word_spacing,
+            text_indent: 0.0,
+            features: &features,
+        };
+        let (_, measured_h) = measure_text_block_with_props(
+            font_ref,
+            text,
+            font_px,
+            max_w,
+            axes,
+            style.white_space,
+            props,
+        );
+        finite_or(measured_h, 0.0).max(0.0)
     }
 }

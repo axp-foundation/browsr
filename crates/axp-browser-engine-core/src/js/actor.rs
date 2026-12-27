@@ -337,7 +337,8 @@ impl JsRealmActor {
         raf_mode: RafMode,
         farbling_seed: Option<FarblingSeed>,
     ) -> (TurnState, Result<JsRunOutcome, CoreEngineError>) {
-        if !self.use_thread_local && self.tx.is_none() {
+        if !self.has_realm() && !crate::js::has_inline_handler(&state.dom, target_slot, &event_type)
+        {
             return (state, Ok(JsRunOutcome::default()));
         }
         let reply = self.send_or_run(RealmCommand::DispatchDomEvent {

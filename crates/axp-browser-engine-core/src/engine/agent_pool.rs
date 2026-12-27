@@ -94,6 +94,31 @@ pub(crate) struct OriginAgent {
     pub(crate) primary_frame_id: u64,
     pub(crate) docs: HashMap<u64, HostedAgentDoc>,
     pub(crate) local_storage: HashMap<String, String>,
+    /// Cookie snapshot that the next script turn applies to `document.cookie`.
+    pub(crate) pending_cookie_sync: Option<Vec<String>>,
+}
+
+impl OriginAgent {
+    /// Return the document that stands for this agent.
+    ///
+    /// This is the primary document, or the oldest remaining one after the primary left the page.
+    pub(crate) fn lead_doc(&self) -> Option<&HostedAgentDoc> {
+        self.docs.get(&self.primary_frame_id).or_else(|| {
+            self.docs
+                .iter()
+                .min_by_key(|(frame_id, _)| **frame_id)
+                .map(|(_, doc)| doc)
+        })
+    }
+
+    /// Return the document ID that the script realm uses for `doc`. The primary document is `None`.
+    fn realm_doc_id(&self, doc: &HostedAgentDoc) -> Option<u32> {
+        if doc.frame_id == self.primary_frame_id {
+            None
+        } else {
+            doc.doc_id
+        }
+    }
 }
 
 /// Pool of [`OriginAgent`]s scoped to a single top-level page.
@@ -101,6 +126,7 @@ pub(crate) struct OriginAgent {
 pub(crate) struct AgentPool {
     agents: HashMap<AgentKey, OriginAgent>,
     frame_to_key: HashMap<u64, AgentKey>,
+    cookies_by_origin: HashMap<String, Vec<String>>,
 }
 
 impl AgentPool {
@@ -139,7 +165,10 @@ impl AgentPool {
             self.detach_frame(frame_id);
         }
         if let Some(agent) = self.agents.get_mut(&key) {
-            agent.docs.insert(frame_id, doc);
+            if let Some(replaced) = agent.docs.insert(frame_id, doc) {
+                let realm_doc = agent.realm_doc_id(&replaced);
+                agent.actor.cancel_doc_work(realm_doc);
+            }
             self.frame_to_key.insert(frame_id, key);
             return Ok(false);
         }
@@ -147,6 +176,10 @@ impl AgentPool {
             return Err("agent limit exceeded");
         }
         let actor = JsRealmActor::new(doc.epoch);
+        let pending_cookie_sync = match &key {
+            AgentKey::Origin(origin) => self.cookies_by_origin.get(origin).cloned(),
+            AgentKey::Opaque(_) => None,
+        };
         let mut docs = HashMap::new();
         docs.insert(frame_id, doc);
         let agent = OriginAgent {
@@ -155,6 +188,7 @@ impl AgentPool {
             primary_frame_id: frame_id,
             docs,
             local_storage: HashMap::new(),
+            pending_cookie_sync,
         };
         self.agents.insert(key.clone(), agent);
         self.frame_to_key.insert(frame_id, key);
@@ -166,7 +200,12 @@ impl AgentPool {
     pub(crate) fn detach_frame(&mut self, frame_id: u64) -> Option<AgentKey> {
         let key = self.frame_to_key.remove(&frame_id)?;
         let is_empty = if let Some(agent) = self.agents.get_mut(&key) {
-            agent.docs.remove(&frame_id);
+            if let Some(removed) = agent.docs.remove(&frame_id)
+                && !agent.docs.is_empty()
+            {
+                let realm_doc = agent.realm_doc_id(&removed);
+                agent.actor.cancel_doc_work(realm_doc);
+            }
             agent.docs.is_empty()
         } else {
             false
@@ -176,6 +215,35 @@ impl AgentPool {
             return Some(key);
         }
         None
+    }
+
+    /// Apply the cookie snapshots that the host attached to a subresource reply.
+    ///
+    /// Each `x-axp-agent-cookie-origin` header names one origin. Each `x-axp-agent-cookie`
+    /// header holds the origin, a tab, and one cookie line.
+    pub(crate) fn apply_cookie_headers(&mut self, headers: &[(String, String)]) {
+        let mut snapshots: HashMap<String, Vec<String>> = headers
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("x-axp-agent-cookie-origin"))
+            .map(|(_, origin)| (origin.clone(), Vec::new()))
+            .collect();
+        if snapshots.is_empty() {
+            return;
+        }
+        for (name, value) in headers {
+            if name.eq_ignore_ascii_case("x-axp-agent-cookie")
+                && let Some((origin, line)) = value.split_once('\t')
+                && let Some(lines) = snapshots.get_mut(origin)
+            {
+                lines.push(line.to_owned());
+            }
+        }
+        for (origin, lines) in snapshots {
+            if let Some(agent) = self.agents.get_mut(&AgentKey::Origin(origin.clone())) {
+                agent.pending_cookie_sync = Some(lines.clone());
+            }
+            self.cookies_by_origin.insert(origin, lines);
+        }
     }
 
     /// Immutable borrow of the [`OriginAgent`] for `key`, if present.
@@ -327,6 +395,26 @@ mod tests {
         assert_eq!(pool.agent_count(), 1);
         assert_eq!(pool.key_for_frame(1), Some(&key));
         assert_eq!(pool.key_for_frame(2), Some(&key));
+    }
+
+    #[test]
+    fn agent_keeps_a_lead_document_after_the_primary_leaves() {
+        let mut pool = AgentPool::new();
+        let key = AgentKey::Origin("https://a.example".to_owned());
+        for frame_id in [1, 2, 3] {
+            pool.attach_doc(
+                key.clone(),
+                sample_doc(frame_id, "https://a.example", false),
+            )
+            .expect("attach");
+        }
+        let lead = |pool: &AgentPool| {
+            pool.get_agent(&key)
+                .and_then(|a| Some(a.lead_doc()?.frame_id))
+        };
+        assert_eq!(lead(&pool), Some(1));
+        assert_eq!(pool.detach_frame(1), None);
+        assert_eq!(lead(&pool), Some(2));
     }
 
     #[test]

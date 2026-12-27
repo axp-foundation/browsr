@@ -25,8 +25,8 @@ use crate::socket_adapter::url_util::{
 
 pub(crate) const MAX_IPC_HTML_BYTES: usize = MAX_FRAME_BYTES - 64 * 1024;
 const MAX_POST_RESPONSE_BYTES: usize = 64 * 1024;
-pub(crate) const MAX_SUBRESOURCE_BYTES: usize = 1024 * 1024;
-pub(crate) const MAX_BENCH_SUBRESOURCE_BYTES: usize = 12 * 1024 * 1024;
+/// Decoded byte cap per subresource. Large web apps ship single bundles of several MiB.
+pub(crate) const MAX_SUBRESOURCE_BYTES: usize = 12 * 1024 * 1024;
 const MIN_FETCH_TIMEOUT_MS: u32 = 1;
 const MAX_FETCH_TIMEOUT_MS: u32 = 30_000;
 const CORS_SAFELISTED_RESPONSE_HEADERS: &[&str] = &[
@@ -821,8 +821,8 @@ mod tests {
         )
         .await;
         let mut indexed = Vec::new();
-        while let Ok(pair) = rx.try_recv() {
-            indexed.push(pair);
+        while let Ok((idx, item)) = rx.try_recv() {
+            indexed.extend(item.map(|item| (idx, item)));
         }
         indexed.sort_by_key(|(idx, _)| *idx);
         (
@@ -2402,6 +2402,7 @@ mod tests {
         .await;
 
         let (_, fetched) = rx.recv().await.expect("expected fetched outcome");
+        let fetched = fetched.expect("expected fetched item");
         assert_eq!(fetched.status, 0, "forged null-origin fetch must fail");
         assert_eq!(
             hits.load(Ordering::Relaxed),

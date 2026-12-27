@@ -4,7 +4,7 @@ use crate::css::{ComputedStyle, Display, Length, Position, StyleMap};
 use crate::dom::{NodeKind, SlabDom};
 use crate::images::DecodedImageCache;
 
-use super::intrinsic::intrinsic_media_size;
+use super::intrinsic::natural_size;
 use super::taffy_bridge::{MAX_LAYOUT_DEPTH, should_skip_slot};
 use super::taffy_style::{is_form_control, is_sensitive_slot};
 
@@ -148,7 +148,7 @@ fn is_inline_element_phrasing(
     if style.display != Display::Inline
         || !matches!(style.position, Position::Static | Position::Relative)
         || is_form_control(slot)
-        || intrinsic_media_size(slot, images, base_url).is_some()
+        || natural_size(slot, images, base_url).is_some()
         || slot.shadow_root.is_some()
         || is_sensitive_slot(slot)
         || style.webkit_text_security

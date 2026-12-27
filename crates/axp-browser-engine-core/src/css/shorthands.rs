@@ -2,9 +2,9 @@
 
 use super::color::parse_color_with_current;
 use super::flex_grid::{apply_flex_grid_declaration, split_top_level_whitespace};
-use super::parser::{parse_length, parse_px};
 use super::rare_style::set_rare_value;
 use super::types::{ComputedStyle, InheritedFlags};
+use super::units::{LengthContext, parse_length_percentage, parse_px_length};
 
 /// Apply a shorthand declaration that expands into multiple longhands.
 ///
@@ -28,7 +28,9 @@ pub(super) fn apply_shorthand_declaration(
         "border-width" => {
             expand_border_four_side(style, "width", v);
             if let Some(first) = split_top_level_whitespace(v).into_iter().next() {
-                style.border_width = parse_px(first).max(0.0);
+                style.border_width = parse_px_length(first, &LengthContext::default())
+                    .unwrap_or(0.0)
+                    .max(0.0);
             }
         }
         "border" => apply_border_all(style, v),
@@ -131,7 +133,9 @@ fn parse_line_width_px(tok: &str) -> f32 {
         "thin" => 1.0,
         "medium" => 3.0,
         "thick" => 5.0,
-        _ => parse_px(tok).max(0.0),
+        _ => parse_px_length(tok, &LengthContext::default())
+            .unwrap_or(0.0)
+            .max(0.0),
     }
 }
 
@@ -257,7 +261,15 @@ fn apply_overflow_shorthand(style: &mut ComputedStyle, v: &str) {
         [x, y, ..] => (*x, *y),
         [] => return,
     };
-    style.overflow_hidden = ox == "hidden" || ox == "clip" || oy == "hidden" || oy == "clip";
+    let parse_ov = |s: &str| match s {
+        "hidden" => super::types::Overflow::Hidden,
+        "clip" => super::types::Overflow::Clip,
+        "scroll" => super::types::Overflow::Scroll,
+        "auto" => super::types::Overflow::Auto,
+        _ => super::types::Overflow::Visible,
+    };
+    style.overflow_x = parse_ov(ox);
+    style.overflow_y = parse_ov(oy);
     let _ = set_rare_value(&mut style.rare, "overflow-x", ox, style.color);
     let _ = set_rare_value(&mut style.rare, "overflow-y", oy, style.color);
 }
@@ -271,18 +283,20 @@ fn apply_inset_shorthand(style: &mut ComputedStyle, v: &str) {
         [t, r, b, l, ..] => (*t, *r, *b, *l),
         [] => return,
     };
-    style.top = parse_length(t);
-    style.right = parse_length(r);
-    style.bottom = parse_length(b);
-    style.left = parse_length(l);
+    let ctx = LengthContext::default();
+    style.top = parse_length_percentage(t, &ctx).unwrap_or(super::types::Length::Auto);
+    style.right = parse_length_percentage(r, &ctx).unwrap_or(super::types::Length::Auto);
+    style.bottom = parse_length_percentage(b, &ctx).unwrap_or(super::types::Length::Auto);
+    style.left = parse_length_percentage(l, &ctx).unwrap_or(super::types::Length::Auto);
 }
 
 fn apply_flex_flow(style: &mut ComputedStyle, v: &str) {
+    let ctx = LengthContext::default();
     for tok in split_top_level_whitespace(v) {
         if matches!(tok, "row" | "column" | "row-reverse" | "column-reverse") {
-            apply_flex_grid_declaration(style, "flex-direction", tok);
+            apply_flex_grid_declaration(style, "flex-direction", tok, &ctx);
         } else if matches!(tok, "nowrap" | "wrap" | "wrap-reverse") {
-            apply_flex_grid_declaration(style, "flex-wrap", tok);
+            apply_flex_grid_declaration(style, "flex-wrap", tok, &ctx);
         }
     }
 }
@@ -293,8 +307,9 @@ fn apply_grid_area(style: &mut ComputedStyle, v: &str) {
     let cs = parts.get(1).copied().unwrap_or("auto");
     let re = parts.get(2).copied().unwrap_or("auto");
     let ce = parts.get(3).copied().unwrap_or("auto");
-    apply_flex_grid_declaration(style, "grid-row", &format!("{rs} / {re}"));
-    apply_flex_grid_declaration(style, "grid-column", &format!("{cs} / {ce}"));
+    let ctx = LengthContext::default();
+    apply_flex_grid_declaration(style, "grid-row", &format!("{rs} / {re}"), &ctx);
+    apply_flex_grid_declaration(style, "grid-column", &format!("{cs} / {ce}"), &ctx);
     let _ = set_rare_value(&mut style.rare, "grid-row-start", rs, style.color);
     let _ = set_rare_value(&mut style.rare, "grid-column-start", cs, style.color);
     let _ = set_rare_value(&mut style.rare, "grid-row-end", re, style.color);
@@ -325,13 +340,14 @@ fn apply_two_value_core_rare(
         [x, y, ..] => (*x, *y),
         [] => return,
     };
+    let ctx = LengthContext::default();
     if first == "align-items" {
-        apply_flex_grid_declaration(style, first, a);
+        apply_flex_grid_declaration(style, first, a, &ctx);
     } else {
         let _ = set_rare_value(&mut style.rare, first, a, style.color);
     }
     if second == "justify-content" {
-        apply_flex_grid_declaration(style, second, b);
+        apply_flex_grid_declaration(style, second, b, &ctx);
     } else {
         let _ = set_rare_value(&mut style.rare, second, b, style.color);
     }
@@ -477,7 +493,7 @@ fn apply_font_shorthand(style: &mut ComputedStyle, flags: &mut InheritedFlags, v
         Some((s, lh)) => (s, Some(lh)),
         None => (size_tok, None),
     };
-    if let Some(px) = super::ua_defaults::parse_font_size(size_str, style.font_size) {
+    if let Some(px) = super::ua_defaults::parse_font_size(size_str, &flags.lengths) {
         style.font_size = px;
         flags.font_size_set = true;
     }

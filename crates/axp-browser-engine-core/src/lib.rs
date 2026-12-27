@@ -46,15 +46,26 @@ pub use canvas2d::{
     MAX_CANVAS_BYTES, MAX_CANVAS_DIM, MAX_TOTAL_CANVAS_BYTES,
 };
 pub use css::{
-    AlignItems, BoxEdges, Color, ColorScheme, CompiledStylesheet, ComputedStyle, ContainerQuery,
-    ContainerSize, Cursor, Display, FlexDirection, FlexWrap, Float, GridLine, GridPlacement,
-    GridTrack, GridTrackBound, GridTracks, ImageSetCandidate, ImportRule, JustifyContent, Length,
-    MAX_GRID_TRACKS, MediaEnv, Position, PropertyRegistry, PropertySyntax, RegisteredProperty,
-    SafeAreaInsets, ScopeRule, StyleMap, TextTransform, Visibility, WhiteSpace,
-    compute_single_element_style, compute_styles, compute_styles_with_cosmetic,
-    compute_styles_with_media, eval_container_query, eval_supports_query, parse_container_prelude,
-    parse_image_set, parse_import_rule, parse_scope_prelude, resolve_env_references,
-    resolve_image_set, validate_syntax_value,
+    AlignKeyword, Alignment, AnPlusB, AnimationDirection, AnimationFillMode,
+    AnimationIterationCount, AnimationPlayState, AnimationSpec, AspectRatio, BoxEdges, Color,
+    ColorInterpolationSpace, ColorParseContext, ColorScheme, CompiledStylesheet, ComputedStyle,
+    ContainerQuery, ContainerSize, ContentItem, ContentValue, CounterOp, CounterScope, Cursor,
+    Display, FlexDirection, FlexWrap, Float, GridLine, GridPlacement, GridTrack, GridTrackBound,
+    GridTracks, HueInterpolation, ImageSetCandidate, ImportRule, Length, ListStylePosition,
+    ListStyleType, MAX_GRID_TRACKS, MediaEnv, NthExpr, Overflow, ParsedListStyle, Position,
+    PropertyRegistry, PropertySyntax, PseudoElementKind, QuotesSpec, RegisteredProperty,
+    SafeAreaInsets, ScopeRule, StepPosition, StyleMap, TextTransform, TimingFunction,
+    TransitionBehavior, TransitionSpec, Visibility, WhiteSpace, compute_single_element_style,
+    compute_styles, compute_styles_with_cosmetic, compute_styles_with_media, eval_container_query,
+    eval_cubic_bezier, eval_steps, eval_supports_query, eval_timing_function, evaluate_content,
+    evaluate_content_with_quotes, format_counter_value, format_css_string, hwb_to_srgb_u8,
+    interpolate_box_shadows, interpolate_color, interpolate_filters, interpolate_length,
+    interpolate_length_with_viewport, interpolate_number, interpolate_transform_ops,
+    lab_to_srgb_u8, lch_to_srgb_u8, mix_colors, oklab_to_srgb_u8, oklch_to_srgb_u8,
+    parse_an_plus_b, parse_color_ext_with_context, parse_container_prelude, parse_image_set,
+    parse_import_rule, parse_lang_ranges, parse_scope_prelude, resolve_env_references,
+    resolve_image_set, solve_cubic_bezier, srgb_to_hwb, srgb_to_lab, srgb_to_oklab,
+    validate_syntax_value,
 };
 pub use dom::{
     HTML_CHUNK_BYTES, NO_NODE, NodeKind, NodeSlot, ShadowMode, ShadowRootMeta, SlabDom,
@@ -76,7 +87,7 @@ pub use fonts::build_bundled_orlo_font_slab;
 pub use fonts::{BUNDLED_ORLO_FONTS, BundledFontFace, FontId, resolve_bundled_orlo_font};
 pub use images::{
     DEFAULT_IMAGE_CACHE_BYTES, DecodedImage, DecodedImageCache, ImageDimensions, MAX_IMAGE_DIM,
-    decode_image_rgba, probe_image_dimensions,
+    decode_image_rgba, is_svg_bytes, probe_image_dimensions,
 };
 #[cfg(feature = "bench-cpu-clock")]
 pub use js::set_performance_cpu_clock_enabled;
@@ -101,7 +112,7 @@ pub use line_break::{BreakOpportunity, WhiteSpaceMode, find_line_breaks, wrap_wi
 pub use multipart::{
     MultipartPart, MultipartPayload, encode_multipart, escape_header_param, generate_boundary,
 };
-pub use opentype_shaper::{PositionedGlyph, shape_run_opentype};
+pub use opentype_shaper::{PositionedGlyph, shape_run_opentype, shape_run_opentype_with_features};
 pub use pdf_viewer::{
     MAX_PDF_BYTES, MAX_PDF_PAGES, PdfDocumentSummary, PdfPageSummary, is_pdf_bytes,
     parse_pdf_document, render_pdf_viewer_html,

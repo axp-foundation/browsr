@@ -8,6 +8,10 @@ use super::selector::{
     AttrOp, AttrSelector, Combinator, CompoundSelector, MAX_SELECTOR_DEPTH, PseudoClass,
     RelativeSelector, Selector, SelectorList,
 };
+use super::selectors_ext::{
+    is_empty_element, is_invalid, is_optional, is_read_only, is_read_write, is_required,
+    is_root_element, is_valid, match_nth_child_of, matches_lang_ranges,
+};
 use super::types::InteractionState;
 
 const MAX_MATCH_STEPS: usize = 4_096;
@@ -69,7 +73,10 @@ fn selector_matches_at_depth(
     depth: usize,
     remaining_steps: &mut usize,
 ) -> bool {
-    if depth > MAX_SELECTOR_DEPTH || selector.is_after_pseudo || !take_step(remaining_steps) {
+    if depth > MAX_SELECTOR_DEPTH
+        || selector.pseudo_element.is_some()
+        || !take_step(remaining_steps)
+    {
         return false;
     }
     let Some(slot) = dom.get(slot_idx) else {
@@ -385,13 +392,7 @@ fn simple_pseudo_matches(
     scope_slot: Option<u32>,
 ) -> bool {
     match pseudo {
-        PseudoClass::Root => {
-            slot.is_real_element()
-                && slot.parent != NO_NODE
-                && dom
-                    .get(slot.parent)
-                    .is_some_and(|p| matches!(p.kind, NodeKind::Document))
-        }
+        PseudoClass::Root => is_root_element(dom, slot),
         PseudoClass::Scope => match scope_slot {
             Some(scope) => slot.slot_index == scope,
             None => {
@@ -428,24 +429,22 @@ fn simple_pseudo_matches(
                 && prev_matching_type_sibling(dom, slot).is_none()
                 && next_matching_type_sibling(dom, slot).is_none()
         }
-        PseudoClass::Empty => slot.children.iter().all(|&child_idx| {
-            let Some(child) = dom.get(child_idx) else {
-                return true;
-            };
-            match &child.kind {
-                NodeKind::Comment(_) | NodeKind::ProcessingInstruction { .. } => true,
-                NodeKind::Element { tag } if tag.starts_with('#') => true,
-                NodeKind::Text(t) | NodeKind::CDataSection(t) => t.is_empty(),
-                NodeKind::Element { .. } | NodeKind::Document | NodeKind::ShadowRoot(_) => false,
-            }
-        }),
+        PseudoClass::Empty => is_empty_element(dom, slot),
         PseudoClass::NthChild(a, b) => match_nth_pseudo(dom, slot, *a, *b, false, false),
         PseudoClass::NthLastChild(a, b) => match_nth_pseudo(dom, slot, *a, *b, true, false),
+        PseudoClass::NthChildOf(expr) => match_nth_child_of(dom, slot, expr, false, scope_slot),
+        PseudoClass::NthLastChildOf(expr) => match_nth_child_of(dom, slot, expr, true, scope_slot),
         PseudoClass::NthOfType(a, b) => match_nth_pseudo(dom, slot, *a, *b, false, true),
         PseudoClass::NthLastOfType(a, b) => match_nth_pseudo(dom, slot, *a, *b, true, true),
-        PseudoClass::Lang(target) => matches_lang(dom, slot, target),
+        PseudoClass::Lang(ranges) => matches_lang_ranges(dom, slot, ranges),
         PseudoClass::Enabled => is_form_control(slot) && !is_disabled_form_control(dom, slot),
         PseudoClass::Disabled => is_form_control(slot) && is_disabled_form_control(dom, slot),
+        PseudoClass::Required => is_required(slot),
+        PseudoClass::Optional => is_optional(slot),
+        PseudoClass::Valid => is_valid(dom, slot),
+        PseudoClass::Invalid => is_invalid(dom, slot),
+        PseudoClass::ReadOnly => is_read_only(dom, slot),
+        PseudoClass::ReadWrite => is_read_write(dom, slot),
         PseudoClass::Indeterminate => {
             slot.tag()
                 .is_some_and(|t| t.eq_ignore_ascii_case("progress"))
@@ -513,42 +512,6 @@ pub(super) fn next_matching_type_sibling(dom: &SlabDom, slot: &NodeSlot) -> Opti
         cur = s.next_sibling;
     }
     None
-}
-
-pub(super) fn matches_lang(dom: &SlabDom, start: &NodeSlot, target: &str) -> bool {
-    if target.is_empty() {
-        return false;
-    }
-    let mut cur = Some(start.slot_index);
-    let mut steps = 0usize;
-    while let Some(idx) = cur
-        && steps < 256
-    {
-        let Some(node) = dom.get(idx) else {
-            break;
-        };
-        let lang_attr = node
-            .attrs
-            .iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case("xml:lang"))
-            .or_else(|| {
-                node.attrs
-                    .iter()
-                    .find(|(k, _)| k.eq_ignore_ascii_case("lang"))
-            })
-            .map(|(_, v)| v.as_str());
-        if let Some(actual) = lang_attr {
-            return actual.eq_ignore_ascii_case(target)
-                || (actual.len() > target.len()
-                    && actual.as_bytes().get(target.len()) == Some(&b'-')
-                    && actual
-                        .get(..target.len())
-                        .is_some_and(|head| head.eq_ignore_ascii_case(target)));
-        }
-        cur = (node.parent != NO_NODE).then_some(node.parent);
-        steps += 1;
-    }
-    false
 }
 
 pub(super) fn is_checked_element(slot: &NodeSlot) -> bool {

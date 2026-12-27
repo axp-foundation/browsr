@@ -8,7 +8,7 @@ use super::at_rules::MediaEnv;
 use super::at_rules_ext::ContainerSize;
 use super::cascade::{
     CascadeContext, CascadeScratch, compute_container_size, compute_styles_with_state_and_extra,
-    resolve_element_style, text_child_style,
+    resolve_element_style, shadow_root_style, text_child_style,
 };
 use super::custom_props::CustomPropScope;
 use super::rule_index::{CompiledRuleSet, get_or_compile_ruleset};
@@ -295,9 +295,8 @@ fn resolve_ancestor_context(
                     parent_props = Some(own);
                 }
             }
-            NodeKind::Document | NodeKind::ShadowRoot(_) => {
-                parent_style = ComputedStyle::default();
-            }
+            NodeKind::Document => parent_style = ComputedStyle::default(),
+            NodeKind::ShadowRoot(_) => parent_style = shadow_root_style(&parent_style),
             NodeKind::Text(_)
             | NodeKind::CDataSection(_)
             | NodeKind::Comment(_)
@@ -323,7 +322,8 @@ fn resolve_slot_style_for_walk(
     out: &mut StyleMap,
 ) -> Option<ResolvedWalkStyle> {
     let (mut style, own_props) = match &slot.kind {
-        NodeKind::Document | NodeKind::ShadowRoot(_) => (ComputedStyle::default(), None),
+        NodeKind::Document => (ComputedStyle::default(), None),
+        NodeKind::ShadowRoot(_) => (shadow_root_style(parent_style), None),
         NodeKind::Comment(_) | NodeKind::ProcessingInstruction { .. } => return None,
         NodeKind::Text(_) | NodeKind::CDataSection(_) => {
             let new_st = text_child_style(parent_style);

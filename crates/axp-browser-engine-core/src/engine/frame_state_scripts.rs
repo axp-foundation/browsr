@@ -271,7 +271,11 @@ pub(super) fn dispatch_dom_event_to_frame(
     local_storage: &mut HashMap<String, String>,
 ) -> bool {
     if frame.js_actor.is_none() {
-        return false;
+        // A page without scripts still needs a realm when an inline handler listens.
+        if !crate::js::has_inline_handler(&frame.dom, target_slot, event_type) {
+            return false;
+        }
+        frame.js_actor = Some(JsRealmActor::new(frame.document_epoch));
     }
     let url = frame.url.clone();
     let raf_mode = frame.js_raf_mode;

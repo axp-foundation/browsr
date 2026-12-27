@@ -13,7 +13,6 @@ use crate::js::ecmar_rt::{
 };
 use crate::js::iframe::{
     child_window_store, get_or_create_child_window, is_iframe_tag, navigate_child_iframe,
-    resolve_child_doc_id,
 };
 use crate::js::iframe_nav::wrap_frame_window_proxy;
 use crate::js::location::{compute_next_href, validate_script_navigation_url};
@@ -98,7 +97,7 @@ pub(crate) fn is_allowed_cross_origin_symbol(vm: &mut Vm, key: JsValue) -> bool 
     let Some(key_h) = key.as_handle().filter(|h| h.kind() == HeapKind::Symbol) else {
         return false;
     };
-    let Some(sym_ctor) = vm.get_global("Symbol") else {
+    let Some(sym_ctor) = crate::js::ecmar_rt::original_symbol(vm) else {
         return false;
     };
     for name in ["toStringTag", "hasInstance", "isConcatSpreadable"] {
@@ -528,15 +527,20 @@ pub(crate) fn connected_iframe_window_at(
 ) -> EcmaResult<JsValue> {
     let target = with_bridge(vm, |st| {
         let dom = st.dom_for(doc_id)?;
-        dom.iter_slots()
+        let (slot, generation) = dom
+            .iter_slots()
             .filter(|s| s.tag().is_some_and(is_iframe_tag) && dom.is_connected(s.slot_index))
             .nth(index)
-            .map(|s| (s.slot_index, s.generation))
+            .map(|s| (s.slot_index, s.generation))?;
+        let (frame_id, child_doc_id) = st.frame_tree.resolve_or_attach_child(doc_id, slot, "");
+        let is_local = st.frame_tree.is_local_frame(frame_id);
+        Some((frame_id, child_doc_id, generation, is_local))
     })?;
-    let Some((slot, generation)) = target else {
+    let Some((frame_id, child_doc_id, generation, is_local)) = target else {
         return Ok(js_undef());
     };
-    let child_doc_id = resolve_child_doc_id(vm, doc_id, slot);
-    let win = get_or_create_child_window(vm, child_doc_id, generation)?;
-    wrap_frame_window_proxy(vm, win, Some(child_doc_id))
+    if is_local {
+        let _ = get_or_create_child_window(vm, child_doc_id, generation)?;
+    }
+    crate::js::remote_window::get_or_create_remote_window(vm, frame_id)
 }

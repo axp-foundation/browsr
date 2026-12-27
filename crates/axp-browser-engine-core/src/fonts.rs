@@ -66,14 +66,17 @@ pub(crate) fn bundled_font_id_for_bytes(bytes: &[u8]) -> Option<FontId> {
     None
 }
 
-const ORLO_SANS_REGULAR: &[u8] = include_bytes!("../assets/fonts/orlo/OrloSans-Regular.ttf");
-const ORLO_SANS_BOLD: &[u8] = include_bytes!("../assets/fonts/orlo/OrloSans-Bold.ttf");
-const ORLO_SANS_ITALIC: &[u8] = include_bytes!("../assets/fonts/orlo/OrloSans-Italic.ttf");
-const ORLO_SANS_BOLD_ITALIC: &[u8] = include_bytes!("../assets/fonts/orlo/OrloSans-BoldItalic.ttf");
-const ORLO_MONO_REGULAR: &[u8] = include_bytes!("../assets/fonts/orlo/OrloMono-Regular.ttf");
-const ORLO_MONO_BOLD: &[u8] = include_bytes!("../assets/fonts/orlo/OrloMono-Bold.ttf");
-const ORLO_MONO_ITALIC: &[u8] = include_bytes!("../assets/fonts/orlo/OrloMono-Italic.ttf");
-const ORLO_MONO_BOLD_ITALIC: &[u8] = include_bytes!("../assets/fonts/orlo/OrloMono-BoldItalic.ttf");
+// Fonts are `static` because glyph caches compare them by address, and a `const` has no fixed one.
+static ORLO_SANS_REGULAR: &[u8] = include_bytes!("../assets/fonts/orlo/OrloSans-Regular.ttf");
+static ORLO_SANS_BOLD: &[u8] = include_bytes!("../assets/fonts/orlo/OrloSans-Bold.ttf");
+static ORLO_SANS_ITALIC: &[u8] = include_bytes!("../assets/fonts/orlo/OrloSans-Italic.ttf");
+static ORLO_SANS_BOLD_ITALIC: &[u8] =
+    include_bytes!("../assets/fonts/orlo/OrloSans-BoldItalic.ttf");
+static ORLO_MONO_REGULAR: &[u8] = include_bytes!("../assets/fonts/orlo/OrloMono-Regular.ttf");
+static ORLO_MONO_BOLD: &[u8] = include_bytes!("../assets/fonts/orlo/OrloMono-Bold.ttf");
+static ORLO_MONO_ITALIC: &[u8] = include_bytes!("../assets/fonts/orlo/OrloMono-Italic.ttf");
+static ORLO_MONO_BOLD_ITALIC: &[u8] =
+    include_bytes!("../assets/fonts/orlo/OrloMono-BoldItalic.ttf");
 
 /// Static metadata and embedded TrueType bytes for one bundled font face.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -89,7 +92,7 @@ pub struct BundledFontFace {
 }
 
 /// Complete set of bundled Orlo Sans and Orlo Mono font faces embedded in the renderer.
-pub const BUNDLED_ORLO_FONTS: &[BundledFontFace] = &[
+pub static BUNDLED_ORLO_FONTS: &[BundledFontFace] = &[
     BundledFontFace {
         family: "Orlo Sans",
         weight: 400,

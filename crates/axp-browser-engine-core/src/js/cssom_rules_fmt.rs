@@ -1,0 +1,487 @@
+//! Rule block splitting, nested rule formatting, and declaration helpers for CSSOM rules.
+
+use crate::css::{
+    is_supported_property, is_valid_custom_property_name, parse_an_plus_b, validate_property_value,
+};
+
+use super::cssom_sheet::split_top_level_rules;
+
+/// Validate and canonically serialize `:nth-child(...)` / `:nth-of-type(...)` /
+/// `:nth-last-child(...)` / `:nth-last-of-type(...)` `An+B` expressions in a selector.
+pub(super) fn normalize_nth_selectors(selector: &str) -> Option<String> {
+    const NTH_FNS: [&str; 4] = [
+        ":nth-last-of-type(",
+        ":nth-last-child(",
+        ":nth-of-type(",
+        ":nth-child(",
+    ];
+    let mut out = String::with_capacity(selector.len());
+    let mut rest = selector;
+    while !rest.is_empty() {
+        let mut found: Option<(usize, usize)> = None;
+        let lower = rest.to_ascii_lowercase();
+        for f in NTH_FNS {
+            if let Some(pos) = lower.find(f)
+                && found.is_none_or(|(best, _)| pos < best)
+            {
+                found = Some((pos, f.len()));
+            }
+        }
+        let Some((pos, prefix_len)) = found else {
+            out.push_str(rest);
+            break;
+        };
+        out.push_str(&rest[..pos + prefix_len]);
+        let after = &rest[pos + prefix_len..];
+        let close = after.find(')')?;
+        let arg = after[..close].trim();
+        let (anb_part, of_part) = split_nth_of_clause(arg);
+        let parsed = parse_an_plus_b(anb_part)?;
+        out.push_str(&parsed.to_css_string());
+        if let Some(of_sel) = of_part {
+            out.push_str(" of ");
+            out.push_str(of_sel.trim());
+        }
+        out.push(')');
+        rest = &after[close + 1..];
+    }
+    Some(out)
+}
+
+fn split_nth_of_clause(arg: &str) -> (&str, Option<&str>) {
+    let lower = arg.to_ascii_lowercase();
+    if let Some(idx) = lower.find(" of ") {
+        (&arg[..idx], Some(&arg[idx + 4..]))
+    } else {
+        (arg, None)
+    }
+}
+
+pub(super) fn extract_selector_text(rule: &str) -> &str {
+    rule.split_once('{').map_or("", |(sel, _)| sel.trim())
+}
+
+pub(super) fn parse_array_index(key: &str) -> Option<usize> {
+    (!key.is_empty()
+        && key.bytes().all(|b| b.is_ascii_digit())
+        && (key.len() == 1 || !key.starts_with('0')))
+    .then(|| key.parse().ok())
+    .flatten()
+}
+
+#[allow(dead_code)]
+pub(super) fn parse_keyframes_rule(rule: &str) -> Option<(String, &str)> {
+    let rest = rule.trim().strip_prefix('@')?;
+    let kw_len = rest
+        .bytes()
+        .position(|b| b.is_ascii_whitespace() || matches!(b, b'{' | b'"' | b'\''))?;
+    let kw = &rest[..kw_len];
+    if !kw.eq_ignore_ascii_case("keyframes") && !kw.eq_ignore_ascii_case("-webkit-keyframes") {
+        return None;
+    }
+    let (prelude, body_plus) = rest[kw_len..].split_once('{')?;
+    let body = body_plus.rsplit_once('}')?.0;
+    let raw = prelude.trim();
+    let name = raw
+        .strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))
+        .or_else(|| raw.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')))
+        .unwrap_or(raw);
+    Some((name.to_owned(), body))
+}
+
+pub(super) fn split_rule_block(rule: &str) -> Option<(&str, &str, &str)> {
+    let (open, close) = (rule.find('{')?, rule.rfind('}')?);
+    (close > open).then_some((&rule[..=open], &rule[open + 1..close], &rule[close..]))
+}
+
+pub(super) fn decl_entries(decls: &str) -> impl DoubleEndedIterator<Item = (&str, &str)> {
+    decls.split(';').filter_map(|p| {
+        let (k, v) = p.trim().split_once(':')?;
+        let (k, v) = (k.trim(), v.trim());
+        (!k.is_empty() && !v.is_empty()).then_some((k, v))
+    })
+}
+
+pub(super) fn key_eq(a: &str, b: &str) -> bool {
+    if b.starts_with("--") {
+        a == b
+    } else {
+        a.eq_ignore_ascii_case(b)
+    }
+}
+
+pub(super) fn get_decl(decls: &str, name: &str) -> String {
+    let key = name.trim();
+    decl_entries(decls)
+        .rev()
+        .find(|(k, _)| key_eq(k, key))
+        .map_or_else(String::new, |(_, v)| v.to_owned())
+}
+
+pub(super) fn set_decl(decls: &str, name: &str, value: &str) -> Option<String> {
+    let (key, val) = (name.trim(), value.trim());
+    let ok = if val.is_empty() {
+        is_supported_property(key) || is_valid_custom_property_name(key)
+    } else {
+        validate_property_value(key, val)
+    };
+    if !ok {
+        return None;
+    }
+    let mut parts: Vec<String> = decl_entries(decls)
+        .filter(|(k, _)| !key_eq(k, key))
+        .map(|(k, v)| format!("{k}: {v}"))
+        .collect();
+    if !val.is_empty() {
+        let k = if key.starts_with("--") {
+            key.to_owned()
+        } else {
+            key.to_ascii_lowercase()
+        };
+        parts.push(format!("{k}: {val}"));
+    }
+    Some(parts.join("; "))
+}
+
+pub(super) fn split_body_parts(body: &str) -> (Vec<String>, Vec<String>) {
+    let mut decls = Vec::new();
+    let mut nested = Vec::new();
+    for part in split_top_level_rules(body) {
+        if part.contains('{') {
+            nested.push(part);
+        } else {
+            let trimmed = part.trim_end_matches(';').trim();
+            if !trimmed.is_empty() {
+                decls.push(format!("{trimmed};"));
+            }
+        }
+    }
+    (decls, nested)
+}
+
+pub(super) fn format_rule_css_text(selector: &str, decls: &[String], nested: &[String]) -> String {
+    if nested.is_empty() {
+        if decls.is_empty() {
+            return format!("{selector} {{ }}");
+        }
+        return format!("{selector} {{ {} }}", decls.join(" "));
+    }
+    let mut lines = Vec::with_capacity(decls.len() + nested.len() + 2);
+    lines.push(format!("{selector} {{"));
+    for d in decls {
+        lines.push(format!("  {d}"));
+    }
+    for n in nested {
+        lines.push(format!("  {}", format_nested_block(n)));
+    }
+    lines.push("}".to_owned());
+    lines.join("\n")
+}
+
+pub(super) fn format_nested_block(css: &str) -> String {
+    let Some((prelude, body, _)) = split_rule_block(css) else {
+        return css.trim().to_owned();
+    };
+    let sel = prelude.trim_end_matches('{').trim();
+    let (decls, nested) = split_body_parts(body);
+    if nested.is_empty() {
+        return format_rule_css_text(sel, &decls, &[]);
+    }
+    let mut lines = Vec::with_capacity(decls.len() + nested.len() + 2);
+    lines.push(format!("{sel} {{"));
+    for d in decls {
+        lines.push(format!("  {d}"));
+    }
+    for n in nested {
+        lines.push(format!("  {}", format_nested_block(&n)));
+    }
+    lines.push("}".to_owned());
+    lines.join("\n")
+}
+
+pub(super) fn strip_nested_blocks(input: &str) -> String {
+    let mut out = String::new();
+    let mut depth = 0usize;
+    let mut seg_start = 0usize;
+    for (idx, ch) in input.char_indices() {
+        match ch {
+            '{' => {
+                if depth == 0 {
+                    let head = &input[seg_start..idx];
+                    if let Some(semi) = head.rfind(';') {
+                        out.push_str(&head[..=semi]);
+                    }
+                }
+                depth = depth.saturating_add(1);
+            }
+            '}' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    seg_start = idx + 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    if depth == 0 && seg_start < input.len() {
+        out.push_str(&input[seg_start..]);
+    }
+    out.trim().to_owned()
+}
+
+pub(super) fn is_valid_nested_insert(rule: &str) -> bool {
+    let trimmed = rule.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if let Some((prelude, _)) = trimmed.split_once('{') {
+        let sel = prelude.trim();
+        if sel.is_empty() || !trimmed.ends_with('}') {
+            return false;
+        }
+        return !sel.starts_with('%');
+    }
+    decl_entries(trimmed).any(|(k, v)| validate_property_value(k, v))
+}
+
+pub(super) fn css_text_for_rule(rule: &str, nested_idx: Option<usize>) -> String {
+    match nested_idx {
+        Some(ni) => split_rule_block(rule)
+            .and_then(|(_, body, _)| split_body_parts(body).1.get(ni).cloned())
+            .map(|sub| format_nested_block(&sub))
+            .unwrap_or_default(),
+        None => format_nested_block(rule),
+    }
+}
+
+pub(super) fn selector_for_rule(rule: &str, nested_idx: Option<usize>) -> String {
+    match nested_idx {
+        Some(ni) => split_rule_block(rule)
+            .and_then(|(_, body, _)| split_body_parts(body).1.get(ni).cloned())
+            .map(|sub| extract_selector_text(&sub).to_owned())
+            .unwrap_or_default(),
+        None => extract_selector_text(rule).to_owned(),
+    }
+}
+
+/// Return `true` when `name` is `@font-face` `font-stretch` or its alias `font-width`.
+pub(super) fn is_font_face_width_desc(name: &str) -> bool {
+    let k = name.trim();
+    k.eq_ignore_ascii_case("font-stretch") || k.eq_ignore_ascii_case("font-width")
+}
+
+/// Validate a `@font-face` `font-stretch` / `font-width` descriptor value.
+pub(super) fn is_valid_font_face_width(value: &str) -> bool {
+    let trimmed = value.trim();
+    if trimmed.is_empty() || trimmed.contains(',') {
+        return false;
+    }
+    let toks: Vec<&str> = trimmed.split_ascii_whitespace().collect();
+    match toks.as_slice() {
+        [single] => is_font_face_width_keyword(single) || is_non_neg_pct(single),
+        [a, b] => is_non_neg_pct(a) && is_non_neg_pct(b),
+        _ => false,
+    }
+}
+
+fn is_font_face_width_keyword(tok: &str) -> bool {
+    matches!(
+        tok.to_ascii_lowercase().as_str(),
+        "auto"
+            | "normal"
+            | "ultra-condensed"
+            | "extra-condensed"
+            | "condensed"
+            | "semi-condensed"
+            | "semi-expanded"
+            | "expanded"
+            | "extra-expanded"
+            | "ultra-expanded"
+    )
+}
+
+fn is_non_neg_pct(tok: &str) -> bool {
+    tok.strip_suffix('%')
+        .and_then(|n| n.trim().parse::<f64>().ok())
+        .is_some_and(|v| v.is_finite() && v >= 0.0)
+}
+
+/// Read the effective `@font-face` `font-stretch` / `font-width` descriptor value.
+pub(super) fn read_font_face_width_decl(decls: &str) -> String {
+    decl_entries(decls)
+        .rev()
+        .find(|(k, v)| is_font_face_width_desc(k) && is_valid_font_face_width(v))
+        .map_or_else(String::new, |(_, v)| v.to_owned())
+}
+
+/// Write or remove a `@font-face` `font-stretch` / `font-width` descriptor.
+pub(super) fn set_font_face_width_decl(decls: &str, value: &str) -> Option<String> {
+    let val = value.trim();
+    if !val.is_empty() && !is_valid_font_face_width(val) {
+        return None;
+    }
+    let mut parts: Vec<String> = decl_entries(decls)
+        .filter(|(k, _)| !is_font_face_width_desc(k))
+        .map(|(k, v)| format!("{k}: {v}"))
+        .collect();
+    if !val.is_empty() {
+        parts.push(format!("font-stretch: {val}"));
+    }
+    Some(parts.join("; "))
+}
+
+pub(super) fn serialize_font_feature_settings(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.eq_ignore_ascii_case("normal") {
+        return Some("normal".to_owned());
+    }
+    let mut out = Vec::new();
+    for part in trimmed.split(',') {
+        let seg = part.trim();
+        let first = seg.as_bytes().first().copied()?;
+        if first != b'"' && first != b'\'' {
+            return None;
+        }
+        let close = seg[1..].find(first as char)? + 1;
+        let tag = &seg[1..close];
+        if tag.len() != 4 || !tag.bytes().all(|b| (0x20..=0x7e).contains(&b)) {
+            return None;
+        }
+        let rest = seg[close + 1..].trim();
+        if rest.is_empty() || rest.eq_ignore_ascii_case("on") {
+            out.push(format!("\"{tag}\""));
+        } else if rest.eq_ignore_ascii_case("off") {
+            out.push(format!("\"{tag}\" 0"));
+        } else if let Ok(n) = rest.parse::<u32>() {
+            out.push(if n == 1 {
+                format!("\"{tag}\"")
+            } else {
+                format!("\"{tag}\" {n}")
+            });
+        } else {
+            return None;
+        }
+    }
+    (!out.is_empty()).then(|| out.join(", "))
+}
+
+fn rule_at(
+    vm: &mut ecmar::Vm,
+    sheet: ecmar::Handle,
+    idx: usize,
+    missing: ecmar::JsValue,
+) -> ecmar::EcmaResult<ecmar::JsValue> {
+    let text = vm
+        .host_data::<super::cssom_sheet::CssStyleSheetData>(sheet)
+        .and_then(|d| d.rules.get(idx).cloned());
+    match text {
+        Some(t) => super::cssom_rules::build_css_rule_obj(vm, sheet, idx, &t)
+            .map(ecmar::JsValue::from_handle),
+        None => Ok(missing),
+    }
+}
+
+/// Build a live `CSSRuleList` proxy backed by `sheet`.
+pub(super) fn build_css_rule_list_proxy(
+    vm: &mut ecmar::Vm,
+    sheet: ecmar::Handle,
+) -> ecmar::EcmaResult<ecmar::Handle> {
+    use super::cssom_rules::{SheetRefData, read_ref_data, wrap_proxy};
+    use super::cssom_sheet::CssStyleSheetData;
+    use crate::js::ecmar_rt::{
+        alloc_array, arg, define_method, define_symbol_iterator, install_host_data_object, js_null,
+        js_undef,
+    };
+    use crate::js::idl_core_ctors::core_iface_proto;
+
+    let proto = core_iface_proto(vm, "CSSRuleList").or_else(|| vm.object_proto());
+    let data = SheetRefData {
+        sheet,
+        rule_idx: None,
+        kf_idx: None,
+        nested_idx: None,
+        is_font_face: false,
+    };
+    let target = install_host_data_object(vm, proto, data)?;
+    define_method(
+        vm,
+        target,
+        "item",
+        Box::new(|vm, this, args| {
+            let Some(d) = read_ref_data(vm, this) else {
+                return Ok(js_null());
+            };
+            let n = vm.to_number(arg(args, 0));
+            if !n.is_finite() || n < 0.0 {
+                return Ok(js_null());
+            }
+            rule_at(vm, d.sheet, n.trunc() as usize, js_null())
+        }),
+    )?;
+    define_symbol_iterator(
+        vm,
+        target,
+        Box::new(|vm, this, _args| {
+            let Some(d) = read_ref_data(vm, this) else {
+                return Ok(js_undef());
+            };
+            let len = vm
+                .host_data::<CssStyleSheetData>(d.sheet)
+                .map_or(0, |s| s.rules.len());
+            let mut vals = Vec::with_capacity(len);
+            for i in 0..len {
+                vals.push(rule_at(vm, d.sheet, i, js_undef())?);
+            }
+            let arr = alloc_array(vm, vals)?;
+            if let Ok(iter_fn) = vm.get_property(ecmar::JsValue::from_handle(arr), "values") {
+                return vm.call_value(iter_fn, ecmar::JsValue::from_handle(arr), &[]);
+            }
+            Ok(ecmar::JsValue::from_handle(arr))
+        }),
+    )?;
+    wrap_proxy(vm, target, rule_list_proxy_get, None)
+}
+
+fn rule_list_proxy_get(
+    vm: &mut ecmar::Vm,
+    _this: ecmar::JsValue,
+    args: &[ecmar::JsValue],
+) -> ecmar::EcmaResult<ecmar::JsValue> {
+    use super::cssom_rules::read_ref_data;
+    use super::cssom_sheet::CssStyleSheetData;
+    use crate::js::ecmar_rt::{
+        arg, arg_str, get_prop, get_property_with_receiver, js_num, js_undef,
+    };
+
+    let target = arg(args, 0);
+    let Some(tobj) = target.as_handle() else {
+        return Ok(js_undef());
+    };
+    if let Some(h) = arg(args, 1).as_handle()
+        && h.kind() == ecmar::HeapKind::Symbol
+        && let Some(sym) = vm.heap.symbol(h)
+    {
+        let receiver = args.get(2).copied().unwrap_or(target);
+        return get_property_with_receiver(
+            vm,
+            tobj,
+            &format!("\u{0001}__sym_{}", sym.id),
+            receiver,
+        );
+    }
+    let Some(d) = read_ref_data(vm, target) else {
+        return Ok(js_undef());
+    };
+    let prop = arg_str(vm, args, 1);
+    if prop == "length" {
+        let len = vm
+            .host_data::<CssStyleSheetData>(d.sheet)
+            .map_or(0, |s| s.rules.len());
+        return Ok(js_num(len as f64));
+    }
+    if let Some(idx) = parse_array_index(&prop) {
+        return rule_at(vm, d.sheet, idx, js_undef());
+    }
+    get_prop(vm, tobj, &prop)
+}

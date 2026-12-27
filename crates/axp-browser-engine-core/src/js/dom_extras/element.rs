@@ -30,7 +30,7 @@ use super::node_ops::{
 use super::outer_html::{
     element_get_node_value, element_is_hidden_or_detached, element_set_node_value,
 };
-use super::style::element_get_style;
+use super::style::{element_get_style, element_set_style};
 use super::traversal::{
     el_get_elements_by_class_name, el_get_elements_by_tag_name, el_get_is_connected,
     el_get_last_child, el_get_last_el_child, el_get_local_name, el_get_namespace_uri,
@@ -121,7 +121,13 @@ fn attach_value_accessors(vm: &mut Vm, proto: Handle) -> EcmaResult<()> {
         Some(super::outer_html::element_get_outer_text),
         Some(super::outer_html::element_set_outer_text),
     )?;
-    define_stateless_accessor(vm, proto, "style", Some(element_get_style), None)?;
+    define_stateless_accessor(
+        vm,
+        proto,
+        "style",
+        Some(element_get_style),
+        Some(element_set_style),
+    )?;
     define_stateless_accessor(
         vm,
         proto,
@@ -452,7 +458,7 @@ pub(crate) fn element_remove_child(
             return None;
         }
         let parent_connected = crate::js::dom_bridge::is_node_connected(&state.dom, parent.slot);
-        let iframes = if state.child_frames.is_empty() {
+        let iframes = if !state.has_iframes() {
             Vec::new()
         } else {
             crate::js::iframe_globals::collect_removed_iframes(&state.dom, &[child.slot])
@@ -554,7 +560,7 @@ fn element_set_inner_html(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaR
                 );
             }
             let existing_children = state.dom.clear_children(target_slot);
-            let iframes = if !state.child_frames.is_empty() && !existing_children.is_empty() {
+            let iframes = if state.has_iframes() && !existing_children.is_empty() {
                 crate::js::iframe_globals::collect_removed_iframes(&state.dom, &existing_children)
             } else {
                 Vec::new()
@@ -814,6 +820,8 @@ mod tests {
                 box.innerHTML = "<span id='s'>hi</span>";
                 var extra = document.createElementNS("http://www.w3.org/2000/svg", "svg");
                 extra.setAttributeNS("http://www.w3.org/1999/xlink", "xlink:href", "#r");
+                extra.setAttribute("width", "0");
+                extra.setAttribute("height", "0");
                 box.append(" ", extra);
                 var m1 = window.matchMedia("(orientation: landscape)").matches;
                 var m2 = window.matchMedia("(max-width: 760px)").matches;
@@ -843,7 +851,7 @@ mod tests {
         assert_eq!(parts.len(), 9, "unexpected output: {out_text}");
         assert_eq!(
             &parts[..7],
-            ["alpha beta", "red", "true", "false", "true", "true", "1280"]
+            ["alpha beta", "red", "true", "false", "true", "true", "1264"]
         );
         let rect_h: f64 = parts[7].parse().expect("rect height f64");
         assert!(

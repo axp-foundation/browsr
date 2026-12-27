@@ -10,7 +10,7 @@ use super::intern::{
 use super::selector::{Combinator, MAX_SELECTOR_DEPTH};
 use super::selector_match::{
     attr_matches, has_parent_element_or_shadow_root, is_checked_element, is_disabled_form_control,
-    is_form_control, is_same_or_ancestor, match_nth_pseudo, matches_lang, next_element_sibling,
+    is_form_control, is_same_or_ancestor, match_nth_pseudo, next_element_sibling,
     next_matching_type_sibling, prev_element_sibling, prev_matching_type_sibling, take_step,
 };
 use super::style_map::FxHashMap;
@@ -59,7 +59,7 @@ fn selector_matches_indexed_at_depth(
     mut has_cache: Option<&mut HasMatchCache>,
 ) -> bool {
     if depth > MAX_SELECTOR_DEPTH
-        || (depth > 0 && selector.is_after_pseudo)
+        || (depth > 0 && selector.pseudo_element.is_some())
         || !take_step(remaining_steps)
     {
         return false;
@@ -441,15 +441,29 @@ fn simple_pseudo_matches(
         }),
         InternedPseudoClass::NthChild(a, b) => match_nth_pseudo(dom, slot, *a, *b, false, false),
         InternedPseudoClass::NthLastChild(a, b) => match_nth_pseudo(dom, slot, *a, *b, true, false),
+        InternedPseudoClass::NthChildOf(expr) => {
+            super::selectors_ext::match_nth_child_of(dom, slot, expr, false, None)
+        }
+        InternedPseudoClass::NthLastChildOf(expr) => {
+            super::selectors_ext::match_nth_child_of(dom, slot, expr, true, None)
+        }
         InternedPseudoClass::NthOfType(a, b) => match_nth_pseudo(dom, slot, *a, *b, false, true),
         InternedPseudoClass::NthLastOfType(a, b) => match_nth_pseudo(dom, slot, *a, *b, true, true),
-        InternedPseudoClass::Lang(target) => matches_lang(dom, slot, target),
+        InternedPseudoClass::Lang(ranges) => {
+            super::selectors_ext::matches_lang_ranges(dom, slot, ranges)
+        }
         InternedPseudoClass::Enabled => {
             is_form_control(slot) && !is_disabled_form_control(dom, slot)
         }
         InternedPseudoClass::Disabled => {
             is_form_control(slot) && is_disabled_form_control(dom, slot)
         }
+        InternedPseudoClass::Required => super::selectors_ext::is_required(slot),
+        InternedPseudoClass::Optional => super::selectors_ext::is_optional(slot),
+        InternedPseudoClass::Valid => super::selectors_ext::is_valid(dom, slot),
+        InternedPseudoClass::Invalid => super::selectors_ext::is_invalid(dom, slot),
+        InternedPseudoClass::ReadOnly => super::selectors_ext::is_read_only(dom, slot),
+        InternedPseudoClass::ReadWrite => super::selectors_ext::is_read_write(dom, slot),
         InternedPseudoClass::Indeterminate => {
             slot.tag()
                 .is_some_and(|t| t.eq_ignore_ascii_case("progress"))

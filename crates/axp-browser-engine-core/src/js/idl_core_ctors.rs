@@ -6,8 +6,9 @@
 use ecmar::{EcmaResult, Handle, HeapKind, JsValue, Vm};
 
 use crate::js::ecmar_rt::{
-    alloc_object, arg, arg_str, define_ctor_meta, define_method, define_readonly_prop,
-    define_to_string_tag, get_prop, js_bool, js_null, js_num, js_str, set_prop, type_error,
+    alloc_array, alloc_object, arg, arg_str, define_ctor_meta, define_method, define_readonly_prop,
+    define_symbol_iterator, define_to_string_tag, get_prop, js_bool, js_null, js_num, js_str,
+    js_undef, set_prop, type_error,
 };
 use crate::js::event_ctors::build_event_object;
 use crate::js::idl_ctor_meta::IDL_WINDOW_INTERFACES;
@@ -27,6 +28,7 @@ const NON_CONSTRUCTABLE_CORE: &[&str] = &[
     "StyleSheetList",
     "MediaList",
     "CSSRule",
+    "CSSGroupingRule",
     "CSSRuleList",
     "CSSStyleRule",
     "CSSImportRule",
@@ -123,6 +125,32 @@ pub(crate) fn alloc_dom_list(
             }
             let val = get_prop(vm, h, &(idx.trunc() as usize).to_string())?;
             Ok(if val.is_undefined() { js_null() } else { val })
+        }),
+    )?;
+    define_symbol_iterator(
+        vm,
+        obj,
+        Box::new(|vm, this, _args| {
+            let Some(h) = this.as_handle() else {
+                return Ok(js_undef());
+            };
+            let len_num = get_prop(vm, h, "length")
+                .map(|v| vm.to_number(v))
+                .unwrap_or(0.0);
+            let len = if len_num.is_finite() && len_num >= 0.0 {
+                len_num as usize
+            } else {
+                0
+            };
+            let mut vals = Vec::with_capacity(len);
+            for i in 0..len {
+                vals.push(get_prop(vm, h, &i.to_string())?);
+            }
+            let arr = alloc_array(vm, vals)?;
+            if let Ok(iter_fn) = vm.get_property(JsValue::from_handle(arr), "values") {
+                return vm.call_value(iter_fn, JsValue::from_handle(arr), &[]);
+            }
+            Ok(JsValue::from_handle(arr))
         }),
     )?;
     Ok(obj)
@@ -291,6 +319,51 @@ fn promise_rejection_event_ctor(
     Ok(JsValue::from_handle(ev))
 }
 
+fn animation_event_ctor(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
+    if args.is_empty() {
+        return Err(type_error("AnimationEvent requires 1 argument (type)"));
+    }
+    let ev_type = arg_str(vm, args, 0);
+    let init = arg(args, 1).as_handle();
+    let ev = build_core_event(vm, &ev_type, init, "AnimationEvent")?;
+    let empty = js_str(vm, "")?;
+    let name_raw = init_prop(vm, init, "animationName", empty);
+    let name = if name_raw.is_undefined() {
+        empty
+    } else {
+        js_str(vm, &vm.format_value(name_raw))?
+    };
+    let pseudo_raw = init_prop(vm, init, "pseudoElement", empty);
+    let pseudo = if pseudo_raw.is_undefined() {
+        empty
+    } else {
+        js_str(vm, &vm.format_value(pseudo_raw))?
+    };
+    let elapsed = match init
+        .and_then(|h| get_prop(vm, h, "elapsedTime").ok())
+        .filter(|v| !v.is_undefined())
+    {
+        Some(v) => {
+            let n = vm.to_number(v);
+            if !n.is_finite() {
+                return Err(type_error("AnimationEvent elapsedTime must be finite"));
+            }
+            n
+        }
+        None => 0.0,
+    };
+    define_readonly_prop(vm, ev, "animationName", name)?;
+    define_readonly_prop(vm, ev, "elapsedTime", js_num(elapsed))?;
+    define_readonly_prop(vm, ev, "pseudoElement", pseudo)?;
+    if let Some(h) = init
+        && let Ok(anim) = get_prop(vm, h, "animation")
+        && !anim.is_undefined()
+    {
+        define_readonly_prop(vm, ev, "animation", anim)?;
+    }
+    Ok(JsValue::from_handle(ev))
+}
+
 fn page_transition_event_ctor(
     vm: &mut Vm,
     _this: JsValue,
@@ -447,13 +520,14 @@ pub(crate) fn install_core_idl_constructors(vm: &mut Vm, window: Handle) -> Ecma
     for &name in NON_CONSTRUCTABLE_CORE {
         let _ = install_one_ctor(vm, window, name, illegal_ctor)?;
     }
-    crate::js::cssom_rules::install_css_rule_constants(vm, window)?;
+    crate::js::cssom_rule_common::install_css_rule_constants(vm, window)?;
     if let Some((ctor, _)) =
         install_one_ctor(vm, window, "DOMRectReadOnly", dom_rect_readonly_ctor)?
     {
         define_method(vm, ctor, "fromRect", Box::new(dom_rect_readonly_from_rect))?;
     }
     let constructable: &[(&str, NativeCtor)] = &[
+        ("AnimationEvent", animation_event_ctor),
         ("PromiseRejectionEvent", promise_rejection_event_ctor),
         ("PageTransitionEvent", page_transition_event_ctor),
         ("StorageEvent", storage_event_ctor),

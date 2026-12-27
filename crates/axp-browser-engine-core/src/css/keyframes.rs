@@ -1,18 +1,22 @@
-//! CSS `@keyframes` rule parsing, `animation` shorthand/longhand parsing, and forwards-fill evaluation.
+//! CSS `@keyframes` parsing and `animation` shorthand evaluation.
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
+use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use cssparser::{ParseError, Parser, Token};
 
 use super::at_rules::{MediaEnv, media_query_matches};
 use super::at_rules_ext::eval_supports_query;
-use super::custom_props::{CustomPropScope, resolve_var_references};
 use super::flex_grid::split_top_level_whitespace;
-use super::parser::{apply_declaration, parse_declaration_list};
+use super::parser::parse_declaration_list;
 use super::style_map::FxHashMap;
-use super::types::{ComputedStyle, Declaration, InheritedFlags};
+use super::transitions::{
+    AnimationDirection, AnimationIterationCount, AnimationPlayState, TimingFunction,
+};
+use super::types::{ComputedStyle, Declaration};
+use super::values::split_top_level_commas;
 
 const MAX_KEYFRAME_DEPTH: usize = 16;
 const MAX_CACHED_KEYFRAME_SHEETS: usize = 128;
@@ -31,6 +35,37 @@ pub enum AnimationFillMode {
     Both,
 }
 
+impl AnimationFillMode {
+    /// Parse a CSS `animation-fill-mode` keyword (ASCII case-insensitive).
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "none" => Some(Self::None),
+            "forwards" => Some(Self::Forwards),
+            "backwards" => Some(Self::Backwards),
+            "both" => Some(Self::Both),
+            _ => None,
+        }
+    }
+    /// Return the canonical CSS keyword.
+    #[must_use]
+    #[allow(dead_code)]
+    pub const fn as_str(self) -> &'static str {
+        ["none", "forwards", "backwards", "both"][self as usize]
+    }
+    /// Hash discriminant into `h`.
+    #[allow(dead_code)]
+    pub fn hash_into<H: Hasher>(&self, h: &mut H) {
+        (*self as u8).hash(h);
+    }
+    /// Compare two fill modes using exact discriminant equality.
+    #[must_use]
+    #[allow(dead_code)]
+    pub const fn eq_bits(&self, other: &Self) -> bool {
+        *self as u8 == *other as u8
+    }
+}
+
 /// Subset of CSS `animation-*` properties needed for forwards-fill keyframe evaluation.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct AnimationSpec {
@@ -42,6 +77,14 @@ pub struct AnimationSpec {
     pub delay_ms: f32,
     /// Fill mode controlling whether the final keyframe persists after completion.
     pub fill_mode: AnimationFillMode,
+    /// Easing timing function for keyframe progression.
+    pub timing_function: TimingFunction,
+    /// Number of iterations (`1.0` default, or `infinite`).
+    pub iteration_count: AnimationIterationCount,
+    /// Playback direction across iterations.
+    pub direction: AnimationDirection,
+    /// Running or paused state.
+    pub play_state: AnimationPlayState,
 }
 
 impl AnimationSpec {
@@ -50,7 +93,6 @@ impl AnimationSpec {
     pub fn total_ms(&self) -> f32 {
         (self.delay_ms + self.duration_ms).max(0.0)
     }
-
     /// Return `true` when this animation retains its final keyframe after finishing.
     #[must_use]
     pub fn fills_forwards(&self) -> bool {
@@ -58,6 +100,32 @@ impl AnimationSpec {
             self.fill_mode,
             AnimationFillMode::Forwards | AnimationFillMode::Both
         )
+    }
+    /// Hash this animation spec bit-exactly into `h`.
+    pub fn hash_into<H: Hasher>(&self, h: &mut H) {
+        (
+            self.name.as_deref(),
+            self.duration_ms.to_bits(),
+            self.delay_ms.to_bits(),
+        )
+            .hash(h);
+        self.fill_mode.hash_into(h);
+        self.timing_function.hash_into(h);
+        self.iteration_count.hash_into(h);
+        self.direction.hash_into(h);
+        self.play_state.hash_into(h);
+    }
+    /// Compare two animation specs using float bit equality.
+    #[must_use]
+    pub fn eq_bits(&self, other: &Self) -> bool {
+        self.name == other.name
+            && self.duration_ms.to_bits() == other.duration_ms.to_bits()
+            && self.delay_ms.to_bits() == other.delay_ms.to_bits()
+            && self.fill_mode.eq_bits(&other.fill_mode)
+            && self.timing_function.eq_bits(&other.timing_function)
+            && self.iteration_count.eq_bits(&other.iteration_count)
+            && self.direction.eq_bits(&other.direction)
+            && self.play_state.eq_bits(&other.play_state)
     }
 }
 
@@ -67,56 +135,21 @@ pub(super) struct KeyframeStop {
     pub(super) offset: f32,
     pub(super) declarations: Vec<Declaration>,
 }
-
 /// Case-sensitive map from `@keyframes` name to ordered stops.
 pub(super) type KeyframeMap = FxHashMap<String, Vec<KeyframeStop>>;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-struct KeyframeCacheKey {
-    content_hash: u64,
-    text_len: usize,
-    media_env_key: u64,
-}
-
+#[derive(Default)]
 struct KeyframeCache {
-    entries: FxHashMap<KeyframeCacheKey, Arc<KeyframeMap>>,
-    order: VecDeque<KeyframeCacheKey>,
-}
-
-impl KeyframeCache {
-    fn new() -> Self {
-        Self {
-            entries: FxHashMap::default(),
-            order: VecDeque::new(),
-        }
-    }
-
-    fn get(&self, key: &KeyframeCacheKey) -> Option<Arc<KeyframeMap>> {
-        self.entries.get(key).cloned()
-    }
-
-    fn insert(&mut self, key: KeyframeCacheKey, map: Arc<KeyframeMap>) {
-        if self.entries.contains_key(&key) {
-            return;
-        }
-        while self.order.len() >= MAX_CACHED_KEYFRAME_SHEETS {
-            if let Some(oldest) = self.order.pop_front() {
-                self.entries.remove(&oldest);
-            }
-        }
-        self.order.push_back(key);
-        self.entries.insert(key, map);
-    }
+    entries: FxHashMap<(u64, usize, u64), Arc<KeyframeMap>>,
+    order: VecDeque<(u64, usize, u64)>,
 }
 
 thread_local! {
-    static KEYFRAME_CACHE: RefCell<KeyframeCache> = RefCell::new(KeyframeCache::new());
+    static KEYFRAME_CACHE: RefCell<KeyframeCache> = RefCell::new(KeyframeCache::default());
     static ANIMATION_ELAPSED_MS: Cell<Option<f64>> = const { Cell::new(None) };
 }
 
 /// Set the elapsed animation clock in milliseconds for forwards-fill evaluation.
-///
-/// Passing `None` evaluates `forwards`/`both` animations in their settled final state.
 #[cfg(test)]
 pub fn set_animation_elapsed_ms(elapsed_ms: Option<f64>) {
     ANIMATION_ELAPSED_MS.with(|cell| cell.set(elapsed_ms));
@@ -142,11 +175,14 @@ pub(super) fn collect_keyframes_for_texts(
         .map(String::as_str)
         .chain(extra_css.iter().copied())
     {
-        if !contains_keyframes_ascii(css) {
+        if !css
+            .as_bytes()
+            .windows(9)
+            .any(|w| w.eq_ignore_ascii_case(b"keyframes"))
+        {
             continue;
         }
-        let parsed = parse_keyframes_cached(css, env, env_key);
-        for (name, stops) in parsed.iter() {
+        for (name, stops) in parse_keyframes_cached(css, env, env_key).iter() {
             combined.insert(name.clone(), stops.clone());
         }
     }
@@ -161,35 +197,30 @@ pub(super) fn parse_keyframes_from_stylesheet(css: &str, env: &MediaEnv) -> Keyf
     out
 }
 
-fn contains_keyframes_ascii(css: &str) -> bool {
-    let needle = b"keyframes";
-    css.as_bytes()
-        .windows(needle.len())
-        .any(|w| w.eq_ignore_ascii_case(needle))
-}
-
-fn fnv1a_hash(bytes: &[u8]) -> u64 {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for &b in bytes {
-        hash ^= u64::from(b);
-        hash = hash.wrapping_mul(0x0100_0000_01b3);
-    }
-    hash
-}
-
 fn parse_keyframes_cached(css: &str, env: &MediaEnv, env_key: u64) -> Arc<KeyframeMap> {
-    let key = KeyframeCacheKey {
-        content_hash: fnv1a_hash(css.as_bytes()),
-        text_len: css.len(),
-        media_env_key: env_key,
-    };
-    if let Some(hit) = KEYFRAME_CACHE.with(|cache| cache.borrow().get(&key)) {
+    let hash = css
+        .as_bytes()
+        .iter()
+        .fold(0xcbf2_9ce4_8422_2325_u64, |h, &b| {
+            (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+        });
+    let key = (hash, css.len(), env_key);
+    if let Some(hit) = KEYFRAME_CACHE.with(|c| c.borrow().entries.get(&key).cloned()) {
         return hit;
     }
     let mut out = KeyframeMap::default();
     parse_keyframes_inner(css, env, 0, &mut out);
     let arc = Arc::new(out);
-    KEYFRAME_CACHE.with(|cache| cache.borrow_mut().insert(key, Arc::clone(&arc)));
+    KEYFRAME_CACHE.with(|c| {
+        let mut cache = c.borrow_mut();
+        while cache.order.len() >= MAX_CACHED_KEYFRAME_SHEETS {
+            if let Some(old) = cache.order.pop_front() {
+                cache.entries.remove(&old);
+            }
+        }
+        cache.order.push_back(key);
+        cache.entries.insert(key, Arc::clone(&arc));
+    });
     arc
 }
 
@@ -197,144 +228,109 @@ fn parse_keyframes_inner(css: &str, env: &MediaEnv, depth: usize, out: &mut Keyf
     if depth > MAX_KEYFRAME_DEPTH {
         return;
     }
-    let mut parser = Parser::new(css);
-    while !parser.is_exhausted() {
-        parser.skip_whitespace();
-        if parser.is_exhausted() {
-            break;
-        }
-        let prelude_start = parser.position();
-        let mut at_keyword: Option<String> = None;
-        let mut found_block = false;
-        loop {
-            match parser.next() {
-                Ok(Token::AtKeyword(kw)) if at_keyword.is_none() => {
-                    at_keyword = Some(kw.to_ascii_lowercase());
-                }
-                Ok(Token::CurlyBracketBlock) => {
-                    found_block = true;
-                    break;
-                }
-                Ok(Token::Semicolon) => break,
-                Ok(_) => {}
-                Err(_) => break,
-            }
-        }
-        if !found_block {
-            continue;
-        }
-        let raw_prelude = parser.slice_from(prelude_start);
-        let prelude = raw_prelude.trim_end_matches(['{', ';']).trim();
-        let block_text = parser
-            .parse_nested_block(|nested| {
-                let block_start = nested.position();
-                while nested.next().is_ok() {}
-                Ok::<_, ParseError<()>>(nested.slice_from(block_start).to_owned())
-            })
-            .unwrap_or_default();
-
-        let Some(kw) = at_keyword.as_deref() else {
-            continue;
-        };
-        match kw {
+    let mut p = Parser::new(css);
+    while let Some((kw, prelude, block)) = next_block(&mut p, true) {
+        let arg = strip_at_prefix(&prelude, &kw);
+        match kw.as_str() {
             "keyframes" | "-webkit-keyframes" => {
-                let name = strip_at_prefix(prelude, kw);
-                if !name.is_empty() {
-                    let unquoted = unquote_ident(name);
-                    let stops = parse_keyframe_block(&block_text);
-                    if !stops.is_empty() {
-                        out.insert(unquoted.to_owned(), stops);
-                    }
+                let (name, stops) = (unquote_ident(arg), parse_keyframe_block(&block));
+                if !name.is_empty() && !stops.is_empty() {
+                    out.insert(name.to_owned(), stops);
                 }
             }
-            "media" => {
-                let query = strip_at_prefix(prelude, "media");
-                if media_query_matches(query, env) {
-                    parse_keyframes_inner(&block_text, env, depth.saturating_add(1), out);
-                }
+            "media" if media_query_matches(arg, env) => {
+                parse_keyframes_inner(&block, env, depth + 1, out)
             }
-            "supports" => {
-                let query = strip_at_prefix(prelude, "supports");
-                if eval_supports_query(query) {
-                    parse_keyframes_inner(&block_text, env, depth.saturating_add(1), out);
-                }
+            "supports" if eval_supports_query(arg) => {
+                parse_keyframes_inner(&block, env, depth + 1, out)
             }
-            "layer" => {
-                parse_keyframes_inner(&block_text, env, depth.saturating_add(1), out);
-            }
+            "layer" => parse_keyframes_inner(&block, env, depth + 1, out),
             _ => {}
         }
     }
 }
 
+fn next_block(parser: &mut Parser<'_>, require_at: bool) -> Option<(String, String, String)> {
+    while !parser.is_exhausted() {
+        parser.skip_whitespace();
+        let (start, mut kw, mut found) = (parser.position(), String::new(), false);
+        while let Ok(tok) = parser.next() {
+            match tok {
+                Token::AtKeyword(k) if require_at && kw.is_empty() => kw = k.to_ascii_lowercase(),
+                Token::CurlyBracketBlock => {
+                    found = true;
+                    break;
+                }
+                Token::Semicolon if require_at => break,
+                _ => {}
+            }
+        }
+        if !found {
+            if require_at {
+                continue;
+            } else {
+                return None;
+            }
+        }
+        let head = parser
+            .slice_from(start)
+            .trim_end_matches(['{', ';'])
+            .trim()
+            .to_owned();
+        let body = parser
+            .parse_nested_block(|n| {
+                let s = n.position();
+                while n.next().is_ok() {}
+                Ok::<_, ParseError<()>>(n.slice_from(s).to_owned())
+            })
+            .unwrap_or_default();
+        if !require_at || !kw.is_empty() {
+            return Some((kw, head, body));
+        }
+    }
+    None
+}
+
 fn strip_at_prefix<'a>(prelude: &'a str, kw: &str) -> &'a str {
-    let trimmed = prelude.trim_start();
-    let Some(after_at) = trimmed.strip_prefix('@') else {
-        return trimmed;
-    };
-    if after_at.len() >= kw.len()
-        && after_at
-            .get(..kw.len())
-            .is_some_and(|head| head.eq_ignore_ascii_case(kw))
+    let t = prelude.trim_start();
+    match t
+        .strip_prefix('@')
+        .and_then(|s| s.get(..kw.len()).zip(s.get(kw.len()..)))
     {
-        after_at[kw.len()..].trim()
-    } else {
-        trimmed
+        Some((head, rest)) if head.eq_ignore_ascii_case(kw) => rest.trim(),
+        _ => t,
     }
 }
 
-fn unquote_ident(raw: &str) -> &str {
-    let trimmed = raw.trim();
-    trimmed
-        .strip_prefix('"')
+pub(super) fn unquote_ident(raw: &str) -> &str {
+    let t = raw.trim();
+    t.strip_prefix('"')
         .and_then(|s| s.strip_suffix('"'))
-        .or_else(|| {
-            trimmed
-                .strip_prefix('\'')
-                .and_then(|s| s.strip_suffix('\''))
-        })
-        .unwrap_or(trimmed)
+        .or_else(|| t.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')))
+        .unwrap_or(t)
         .trim()
 }
 
 fn parse_keyframe_block(block: &str) -> Vec<KeyframeStop> {
-    let mut parser = Parser::new(block);
-    let mut stops = Vec::new();
-    while !parser.is_exhausted() {
-        parser.skip_whitespace();
-        if parser.is_exhausted() {
-            break;
-        }
-        let sel_start = parser.position();
-        let mut found_block = false;
-        loop {
-            match parser.next() {
-                Ok(Token::CurlyBracketBlock) => {
-                    found_block = true;
-                    break;
-                }
-                Ok(_) => {}
-                Err(_) => break,
-            }
-        }
-        if !found_block {
-            break;
-        }
-        let raw_sel = parser.slice_from(sel_start);
-        let sel_str = raw_sel.trim_end_matches('{').trim();
-        let body = parser
-            .parse_nested_block(|nested| {
-                let start = nested.position();
-                while nested.next().is_ok() {}
-                Ok::<_, ParseError<()>>(nested.slice_from(start).to_owned())
-            })
-            .unwrap_or_default();
+    let (mut p, mut stops) = (Parser::new(block), Vec::new());
+    while let Some((_, sel, body)) = next_block(&mut p, false) {
         let decls = parse_declaration_list(&body);
         if decls.is_empty() {
             continue;
         }
-        for part in sel_str.split(',') {
-            if let Some(offset) = parse_keyframe_offset(part) {
+        for part in sel.split(',') {
+            let t = part.trim();
+            let offset = if t.eq_ignore_ascii_case("from") {
+                Some(0.0)
+            } else if t.eq_ignore_ascii_case("to") {
+                Some(1.0)
+            } else {
+                t.strip_suffix('%')
+                    .and_then(|s| s.trim().parse::<f32>().ok())
+                    .filter(|n| n.is_finite())
+                    .map(|n| (n / 100.0).clamp(0.0, 1.0))
+            };
+            if let Some(offset) = offset {
                 stops.push(KeyframeStop {
                     offset,
                     declarations: decls.clone(),
@@ -346,71 +342,82 @@ fn parse_keyframe_block(block: &str) -> Vec<KeyframeStop> {
     stops
 }
 
-fn parse_keyframe_offset(raw: &str) -> Option<f32> {
-    let trimmed = raw.trim();
-    if trimmed.eq_ignore_ascii_case("from") {
-        return Some(0.0);
-    }
-    if trimmed.eq_ignore_ascii_case("to") {
-        return Some(1.0);
-    }
-    let pct = trimmed.strip_suffix('%')?;
-    let num = pct.trim().parse::<f32>().ok()?;
-    num.is_finite().then_some((num / 100.0).clamp(0.0, 1.0))
-}
-
 /// Apply an `animation` shorthand or longhand declaration while preserving `animation-name` case.
 pub(super) fn apply_animation_declaration(
     style: &mut ComputedStyle,
-    property: &str,
-    raw_value: &str,
+    prop: &str,
+    raw: &str,
 ) -> bool {
-    match property {
-        "animation" => {
-            let spec = parse_animation_shorthand(raw_value);
-            style.animation = spec.map(Box::new);
-            true
-        }
+    let first = split_top_level_commas(raw)
+        .into_iter()
+        .next()
+        .unwrap_or(raw);
+    match prop {
+        "animation" => style.animation = parse_animation_shorthand(raw).map(Box::new),
         "animation-name" => {
-            let name = parse_animation_name(raw_value);
-            let spec = style.animation.get_or_insert_with(Default::default);
-            spec.name = name;
-            true
+            let u = unquote_ident(first);
+            style.animation.get_or_insert_with(Default::default).name =
+                (!u.is_empty() && !u.eq_ignore_ascii_case("none")).then(|| u.to_owned());
         }
         "animation-duration" => {
-            if let Some(ms) = parse_time_ms(raw_value.split(',').next().unwrap_or(raw_value)) {
-                let spec = style.animation.get_or_insert_with(Default::default);
-                spec.duration_ms = ms.max(0.0);
+            if let Some(ms) = parse_time_ms(first) {
+                style
+                    .animation
+                    .get_or_insert_with(Default::default)
+                    .duration_ms = ms.max(0.0);
             }
-            true
         }
         "animation-delay" => {
-            if let Some(ms) = parse_time_ms(raw_value.split(',').next().unwrap_or(raw_value)) {
-                let spec = style.animation.get_or_insert_with(Default::default);
-                spec.delay_ms = ms;
+            if let Some(ms) = parse_time_ms(first) {
+                style
+                    .animation
+                    .get_or_insert_with(Default::default)
+                    .delay_ms = ms;
             }
-            true
         }
         "animation-fill-mode" => {
-            if let Some(mode) =
-                parse_fill_mode(raw_value.split(',').next().unwrap_or(raw_value).trim())
-            {
-                let spec = style.animation.get_or_insert_with(Default::default);
-                spec.fill_mode = mode;
+            if let Some(mode) = AnimationFillMode::parse(first) {
+                style
+                    .animation
+                    .get_or_insert_with(Default::default)
+                    .fill_mode = mode;
             }
-            true
         }
-        _ => false,
+        "animation-timing-function" => {
+            if let Some(tf) = TimingFunction::parse(first) {
+                style
+                    .animation
+                    .get_or_insert_with(Default::default)
+                    .timing_function = tf;
+            }
+        }
+        "animation-iteration-count" => {
+            if let Some(ic) = AnimationIterationCount::parse(first) {
+                style
+                    .animation
+                    .get_or_insert_with(Default::default)
+                    .iteration_count = ic;
+            }
+        }
+        "animation-direction" => {
+            if let Some(dir) = AnimationDirection::parse(first) {
+                style
+                    .animation
+                    .get_or_insert_with(Default::default)
+                    .direction = dir;
+            }
+        }
+        "animation-play-state" => {
+            if let Some(ps) = AnimationPlayState::parse(first) {
+                style
+                    .animation
+                    .get_or_insert_with(Default::default)
+                    .play_state = ps;
+            }
+        }
+        _ => return false,
     }
-}
-
-fn parse_animation_name(raw: &str) -> Option<String> {
-    let first = raw.split(',').next()?.trim();
-    if first.is_empty() || first.eq_ignore_ascii_case("none") {
-        return None;
-    }
-    let unquoted = unquote_ident(first);
-    (!unquoted.is_empty() && !unquoted.eq_ignore_ascii_case("none")).then(|| unquoted.to_owned())
+    true
 }
 
 fn parse_animation_shorthand(raw: &str) -> Option<AnimationSpec> {
@@ -419,165 +426,136 @@ fn parse_animation_shorthand(raw: &str) -> Option<AnimationSpec> {
         return None;
     }
     let first_item = split_top_level_commas(trimmed).into_iter().next()?;
-    let tokens = split_top_level_whitespace(first_item.trim());
-    let mut spec = AnimationSpec::default();
-    let mut time_count = 0u8;
-
-    for token in tokens {
+    let (mut spec, mut times) = (AnimationSpec::default(), 0u8);
+    for token in split_top_level_whitespace(first_item) {
         let lower = token.to_ascii_lowercase();
         if let Some(ms) = parse_time_ms(&lower) {
-            if time_count == 0 {
+            if times == 0 {
                 spec.duration_ms = ms.max(0.0);
-            } else if time_count == 1 {
+            } else if times == 1 {
                 spec.delay_ms = ms;
             }
-            time_count = time_count.saturating_add(1);
-            continue;
-        }
-        if let Some(mode) = parse_fill_mode(&lower) {
+            times = times.saturating_add(1);
+        } else if let Some(mode) = AnimationFillMode::parse(&lower) {
             spec.fill_mode = mode;
-            continue;
-        }
-        if is_animation_keyword_or_fn(&lower) {
-            continue;
-        }
-        if spec.name.is_none() {
-            let unquoted = unquote_ident(token);
-            if !unquoted.is_empty() {
-                spec.name = Some(unquoted.to_owned());
+        } else if let Some(tf) = TimingFunction::parse(&lower) {
+            spec.timing_function = tf;
+        } else if let Some(dir) = AnimationDirection::parse(&lower) {
+            spec.direction = dir;
+        } else if let Some(ps) = AnimationPlayState::parse(&lower) {
+            spec.play_state = ps;
+        } else if let Some(ic) = AnimationIterationCount::parse(&lower) {
+            spec.iteration_count = ic;
+        } else if !is_animation_keyword_or_fn(&lower) && spec.name.is_none() {
+            let u = unquote_ident(token);
+            if !u.is_empty() {
+                spec.name = Some(u.to_owned());
             }
         }
     }
     (spec.name.is_some() || spec.fill_mode != AnimationFillMode::None).then_some(spec)
 }
 
-fn parse_fill_mode(value: &str) -> Option<AnimationFillMode> {
-    if value.eq_ignore_ascii_case("forwards") {
-        Some(AnimationFillMode::Forwards)
-    } else if value.eq_ignore_ascii_case("backwards") {
-        Some(AnimationFillMode::Backwards)
-    } else if value.eq_ignore_ascii_case("both") {
-        Some(AnimationFillMode::Both)
-    } else if value.eq_ignore_ascii_case("none") {
-        Some(AnimationFillMode::None)
-    } else {
-        None
+pub(super) fn parse_time_ms(value: &str) -> Option<f32> {
+    let t = value.trim();
+    if let Some(ms) = t.strip_suffix("ms").or_else(|| t.strip_suffix("MS")) {
+        return ms.trim().parse::<f32>().ok().filter(|n| n.is_finite());
     }
-}
-
-fn parse_time_ms(value: &str) -> Option<f32> {
-    let trimmed = value.trim();
-    if let Some(ms) = trimmed
-        .strip_suffix("ms")
-        .or_else(|| trimmed.strip_suffix("MS"))
-    {
-        let num = ms.trim().parse::<f32>().ok()?;
-        return num.is_finite().then_some(num);
-    }
-    if let Some(secs) = trimmed
-        .strip_suffix('s')
-        .or_else(|| trimmed.strip_suffix('S'))
-    {
-        let num = secs.trim().parse::<f32>().ok()?;
-        let ms = num * 1000.0;
-        return ms.is_finite().then_some(ms);
-    }
-    None
+    let s = t.strip_suffix('s').or_else(|| t.strip_suffix('S'))?;
+    s.trim()
+        .parse::<f32>()
+        .ok()
+        .map(|n| n * 1000.0)
+        .filter(|n| n.is_finite())
 }
 
 fn is_animation_keyword_or_fn(lower: &str) -> bool {
-    if lower.starts_with("cubic-bezier(")
+    lower.starts_with("cubic-bezier(")
         || lower.starts_with("steps(")
         || lower.starts_with("linear(")
-    {
-        return true;
-    }
-    if matches!(
-        lower,
-        "linear"
-            | "ease"
-            | "ease-in"
-            | "ease-out"
-            | "ease-in-out"
-            | "step-start"
-            | "step-end"
-            | "infinite"
-            | "normal"
-            | "reverse"
-            | "alternate"
-            | "alternate-reverse"
-            | "running"
-            | "paused"
-            | "auto"
-    ) {
-        return true;
-    }
-    lower.parse::<f32>().is_ok()
+        || matches!(
+            lower,
+            "linear"
+                | "ease"
+                | "ease-in"
+                | "ease-out"
+                | "ease-in-out"
+                | "step-start"
+                | "step-end"
+                | "infinite"
+                | "normal"
+                | "reverse"
+                | "alternate"
+                | "alternate-reverse"
+                | "running"
+                | "paused"
+                | "auto"
+        )
+        || lower.parse::<f32>().is_ok()
 }
 
-fn split_top_level_commas(src: &str) -> Vec<&str> {
-    let mut parts = Vec::new();
-    let mut start = 0usize;
-    let mut depth = 0usize;
-    for (idx, ch) in src.char_indices() {
-        match ch {
-            '(' => depth = depth.saturating_add(1),
-            ')' => depth = depth.saturating_sub(1),
-            ',' if depth == 0 => {
-                parts.push(&src[start..idx]);
-                start = idx + 1;
-            }
-            _ => {}
-        }
-    }
-    parts.push(&src[start..]);
-    parts
-}
-
-/// Apply the final (`100%`/`to`) keyframe declarations for completed `forwards`/`both` animations.
+/// Apply the final (`100%`/`to`) keyframe declarations using the default viewport (`1280x720`).
+#[cfg(test)]
 pub(super) fn apply_forwards_keyframes(
     style: &mut ComputedStyle,
     keyframes: &KeyframeMap,
-    props: Option<&CustomPropScope>,
+    props: Option<&super::custom_props::CustomPropScope>,
     elapsed_ms: Option<f64>,
 ) {
-    if keyframes.is_empty() {
-        return;
-    }
+    apply_forwards_keyframes_with_viewport(
+        style,
+        keyframes,
+        props,
+        elapsed_ms,
+        crate::layout::Viewport::default(),
+    );
+}
+
+/// Apply the final (`100%`/`to`) keyframe declarations resolved against `vp`.
+#[cfg(test)]
+pub(super) fn apply_forwards_keyframes_with_viewport(
+    style: &mut ComputedStyle,
+    keyframes: &KeyframeMap,
+    props: Option<&super::custom_props::CustomPropScope>,
+    elapsed_ms: Option<f64>,
+    vp: crate::layout::Viewport,
+) {
     let Some(spec) = style.animation.as_deref() else {
         return;
     };
-    if !spec.fills_forwards() {
+    if keyframes.is_empty() || !spec.fills_forwards() {
         return;
     }
     let Some(name) = spec.name.as_deref() else {
         return;
     };
-    let finished = match elapsed_ms {
-        Some(ms) => ms >= f64::from(spec.total_ms()),
-        None => true,
-    };
-    if !finished {
+    if elapsed_ms.is_some_and(|ms| ms < f64::from(spec.total_ms())) {
         return;
     }
     let Some(stops) = keyframes.get(name) else {
         return;
     };
-    let mut flags = InheritedFlags::default();
-    for stop in stops {
-        if stop.offset >= 1.0 - f32::EPSILON {
-            for decl in &stop.declarations {
-                if decl.property.starts_with("--") {
-                    continue;
-                }
-                if decl.has_var {
-                    if let Some(resolved) = resolve_var_references(&decl.value, props) {
-                        apply_declaration(style, &mut flags, &decl.property, &resolved);
-                    }
-                } else {
-                    apply_declaration(style, &mut flags, &decl.property, &decl.value);
-                }
+    let mut flags = super::types::InheritedFlags {
+        lengths: super::units::LengthContext {
+            font_size: style.font_size,
+            root_font_size: style.root_font_size,
+            viewport_width: vp.width,
+            viewport_height: vp.height,
+        },
+        ..super::types::InheritedFlags::default()
+    };
+    for decl in stops
+        .iter()
+        .filter(|s| s.offset >= 1.0 - f32::EPSILON)
+        .flat_map(|s| &s.declarations)
+        .filter(|d| !d.property.starts_with("--"))
+    {
+        if decl.has_var {
+            if let Some(v) = super::custom_props::resolve_var_references(&decl.value, props) {
+                super::parser::apply_declaration(style, &mut flags, &decl.property, &v);
             }
+        } else {
+            super::parser::apply_declaration(style, &mut flags, &decl.property, &decl.value);
         }
     }
 }
@@ -585,7 +563,8 @@ pub(super) fn apply_forwards_keyframes(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::css::types::Visibility;
+    use crate::css::types::{Length, Visibility};
+    use crate::layout::Viewport;
 
     #[test]
     fn parses_angular_fade_in_keyframes_and_shorthand() {
@@ -644,5 +623,63 @@ mod tests {
         assert!((stops[0].offset - 0.0).abs() <= f32::EPSILON);
         assert!((stops[1].offset - 0.5).abs() <= f32::EPSILON);
         assert!((stops[2].offset - 1.0).abs() <= f32::EPSILON);
+    }
+
+    #[test]
+    fn forwards_keyframes_resolve_viewport_units_against_real_viewport() {
+        let css = "@keyframes grow { to { width: 50vw; height: 25vh; } }";
+        let map = parse_keyframes_from_stylesheet(css, &MediaEnv::default());
+        let mut style = ComputedStyle::default();
+        assert!(apply_animation_declaration(
+            &mut style,
+            "animation",
+            "0.2s forwards grow"
+        ));
+        let vp = Viewport {
+            width: 800.0,
+            height: 600.0,
+            scroll_x: 0.0,
+            scroll_y: 0.0,
+        };
+        apply_forwards_keyframes_with_viewport(&mut style, &map, None, None, vp);
+        assert_eq!(style.width, Length::Vw(50.0));
+        assert_eq!(style.height, Length::Vh(25.0));
+
+        let css_calc = "@keyframes calcGrow { to { width: calc(50vw + 10px); } }";
+        let map_calc = parse_keyframes_from_stylesheet(css_calc, &MediaEnv::default());
+        let mut style_calc = ComputedStyle::default();
+        assert!(apply_animation_declaration(
+            &mut style_calc,
+            "animation",
+            "0.2s forwards calcGrow"
+        ));
+        apply_forwards_keyframes_with_viewport(&mut style_calc, &map_calc, None, None, vp);
+        assert_eq!(style_calc.width, Length::Px(410.0));
+    }
+
+    #[test]
+    fn parses_comma_bearing_animation_timing_functions() {
+        let mut style = ComputedStyle::default();
+        assert!(apply_animation_declaration(
+            &mut style,
+            "animation-timing-function",
+            "steps(1, end), linear"
+        ));
+        assert_eq!(
+            style.animation.as_deref().map(|s| s.timing_function),
+            Some(TimingFunction::Steps(
+                1,
+                super::super::transitions::StepPosition::End
+            ))
+        );
+        assert!(apply_animation_declaration(
+            &mut style,
+            "animation-timing-function",
+            "cubic-bezier(0, -0.4, 1, -0.4)"
+        ));
+        assert_eq!(
+            style.animation.as_deref().map(|s| s.timing_function),
+            Some(TimingFunction::CubicBezier(0.0, -0.4, 1.0, -0.4))
+        );
     }
 }

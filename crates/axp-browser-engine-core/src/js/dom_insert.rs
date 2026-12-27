@@ -479,7 +479,7 @@ fn plan_and_apply_in_dom(
         .is_some_and(|n| n.shadow_root.is_some());
     let (is_single_leaf, any_script, removed_list) =
         inspect_insert_handles(&state.dom, &moved, has_ranges, single_frag.map(|(s, _)| s));
-    let removed_iframes = if !state.child_frames.is_empty() && !dropped_slots.is_empty() {
+    let removed_iframes = if state.has_iframes() && !dropped_slots.is_empty() {
         collect_removed_iframes(&state.dom, &dropped_slots)
     } else {
         Vec::new()

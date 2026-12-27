@@ -205,12 +205,7 @@ pub(crate) fn collect_removed_iframes(dom: &SlabDom, roots: &[u32]) -> Vec<(u32,
 /// Collect and tear down any `<iframe>` elements inside `roots` (inclusive) in `doc_id`.
 pub(crate) fn cleanup_iframes_in_subtree(vm: &mut Vm, doc_id: Option<u32>, roots: &[u32]) {
     let Ok(iframes) = with_bridge(vm, |state| {
-        if state.child_frames.is_empty()
-            && state
-                .frame_tree
-                .children_of(state.frame_tree.root_frame_id())
-                .is_empty()
-        {
+        if !state.has_iframes() {
             return Vec::new();
         }
         let prev = swap_active_doc(state, doc_id);
@@ -226,12 +221,7 @@ pub(crate) fn cleanup_iframes_in_subtree(vm: &mut Vm, doc_id: Option<u32>, roots
 /// Collect and tear down any `<iframe>` elements among `parent`'s descendants in `doc_id`.
 pub(crate) fn cleanup_iframes_in_children(vm: &mut Vm, doc_id: Option<u32>, parent: u32) {
     let Ok(iframes) = with_bridge(vm, |state| {
-        if state.child_frames.is_empty()
-            && state
-                .frame_tree
-                .children_of(state.frame_tree.root_frame_id())
-                .is_empty()
-        {
+        if !state.has_iframes() {
             return Vec::new();
         }
         let prev = swap_active_doc(state, doc_id);
@@ -257,7 +247,7 @@ pub(crate) fn cleanup_removed_iframes(
     if iframes.is_empty() {
         return;
     }
-    let mut queue: Vec<(u32, Option<u32>)> = Vec::with_capacity(iframes.len());
+    let mut queue: Vec<(u32, Option<u32>, Option<u64>)> = Vec::with_capacity(iframes.len());
     for &(slot, generation) in iframes {
         let doc_id = match parent_doc_id {
             None => Some(slot),
@@ -266,11 +256,16 @@ pub(crate) fn cleanup_removed_iframes(
                 .flatten(),
         };
         if let Some(id) = doc_id {
-            queue.push((id, Some(generation)));
+            let frame_id = with_bridge(vm, |s| {
+                s.frame_tree.frame_id_for_parent_slot(parent_doc_id, slot)
+            })
+            .ok()
+            .flatten();
+            queue.push((id, Some(generation), frame_id));
         }
     }
     let mut visited = HashSet::new();
-    while let Some((doc_id, expected_gen)) = queue.pop() {
+    while let Some((doc_id, expected_gen, frame_id)) = queue.pop() {
         if !visited.insert(doc_id) {
             continue;
         }
@@ -285,18 +280,16 @@ pub(crate) fn cleanup_removed_iframes(
                 }
                 state.child_frames.remove(&doc_id);
                 state.dom_indices.remove(&Some(doc_id));
-                return true;
             }
-            // Cross-origin iframes live in AgentPool rather than child_frames; detach them from frame_tree.
-            if let Some(fid) = state
-                .frame_tree
-                .frame_id_for_parent_slot(parent_doc_id, doc_id)
+            // A cross-origin iframe runs in AgentPool. It can still have a local placeholder in
+            // child_frames, so release its frame_tree node in both cases.
+            if let Some(fid) = frame_id.filter(|&fid| !state.frame_tree.is_local_frame(fid))
                 && let Some(removed) = state.frame_tree.remove_frame_by_id(fid)
             {
                 state.removed_frame_ids.extend(removed);
                 return true;
             }
-            false
+            matches
         })
         .unwrap_or(false);
         if !removed_frame && expected_gen.is_some() {
@@ -331,7 +324,7 @@ pub(crate) fn cleanup_removed_iframes(
         }
         cleanup_child_frame_state(vm, doc_id);
         for cid in nested_children {
-            queue.push((cid, None));
+            queue.push((cid, None, None));
         }
     }
 }
@@ -959,6 +952,33 @@ mod tests {
             .find(|s| s.attr("id") == Some("out"))
             .expect("out div");
         assert_eq!(dom.text_content(out_slot.slot_index), "undefined:true");
+    }
+
+    #[test]
+    fn iframe_define_property_creates_bare_global_cleared_on_removal() {
+        let mut dom = parse_html_chunked(
+            r#"<html><body><div id="host"></div><div id="out"></div></body></html>"#,
+        );
+        let mut realm = FrameJsRealm::new(1);
+        let cache = crate::js::FetchCacheMap::default();
+        let script = r#"
+            var host = document.getElementById('host');
+            var f1 = document.createElement('iframe');
+            host.appendChild(f1);
+            var child = f1.contentWindow.eval(
+                'Object.defineProperty(globalThis, "Poly", { configurable: true, writable: true, value: 1 }); typeof Poly');
+            host.removeChild(f1);
+            document.getElementById('out').textContent =
+                child + ':' + typeof Poly;
+        "#;
+        realm
+            .eval_script(&mut dom, script, JsLimits::default(), None, None, &cache)
+            .expect("eval script");
+        let out_slot = dom
+            .iter_slots()
+            .find(|s| s.attr("id") == Some("out"))
+            .expect("out div");
+        assert_eq!(dom.text_content(out_slot.slot_index), "number:undefined");
     }
 
     #[test]

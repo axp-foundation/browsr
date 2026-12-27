@@ -4,15 +4,10 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use axp_browser_ipc::{
-    HostToRenderer, MAX_BENCH_SUBRESOURCE_HINTS, MAX_SUBRESOURCE_HINTS, RendererToHost,
-    WireSubresourceHint,
-};
+use axp_browser_ipc::{HostToRenderer, MAX_SUBRESOURCE_HINTS, RendererToHost, WireSubresourceHint};
 
 use super::adapter::SocketPairAdapter;
-use super::net_bridge::{
-    MAX_BENCH_SUBRESOURCE_BYTES, MAX_SUBRESOURCE_BYTES, fetch_single_hint, host_key_for_url,
-};
+use super::net_bridge::{MAX_SUBRESOURCE_BYTES, fetch_single_hint, host_key_for_url};
 use super::url_util::{TabFetchLimiter, acquire_fetch_permits};
 use super::wire_codec::unexpected_or_error;
 use crate::error::HostError;
@@ -78,8 +73,7 @@ pub struct QuerySelectorTextOutcome {
 impl SocketPairAdapter {
     /// Enable or disable opt-in benchmark mode on both host and renderer.
     ///
-    /// Benchmark mode raises the per-subresource fetch cap to 8 MiB, allows up to
-    /// 256 subresource hints per round, and configures `JsLimits::benchmark()`.
+    /// Benchmark mode configures `JsLimits::benchmark()`.
     pub async fn set_bench_mode(&self, enabled: bool) -> Result<bool, HostError> {
         let reply = self.call(HostToRenderer::SetBenchMode { enabled }).await?;
         match reply {
@@ -99,20 +93,12 @@ impl SocketPairAdapter {
 
     /// Return the active per-round subresource hint limit.
     pub(super) fn max_subresource_hints(&self) -> usize {
-        if self.is_bench_mode() {
-            MAX_BENCH_SUBRESOURCE_HINTS
-        } else {
-            MAX_SUBRESOURCE_HINTS
-        }
+        MAX_SUBRESOURCE_HINTS
     }
 
     /// Return the active per-subresource response byte limit.
     pub(super) fn max_subresource_bytes(&self) -> usize {
-        if self.is_bench_mode() {
-            MAX_BENCH_SUBRESOURCE_BYTES
-        } else {
-            MAX_SUBRESOURCE_BYTES
-        }
+        MAX_SUBRESOURCE_BYTES
     }
 
     /// Advance a frame's event loop, draining due timers and one `rAF` wave.
@@ -299,45 +285,6 @@ impl SocketPairAdapter {
             })
             .await?;
         self.finish_navigation(reply).await
-    }
-
-    pub(super) async fn navigate_cancellable_impl(
-        &self,
-        tab_id: u64,
-        frame_id: u64,
-        url: &str,
-        mut cancel: tokio::sync::watch::Receiver<bool>,
-    ) -> Result<Option<crate::adapter::NavigatedState>, HostError> {
-        if *cancel.borrow() {
-            return Ok(None);
-        }
-        let (effective_url, html) = tokio::select! {
-            biased;
-            () = async {
-                while !*cancel.borrow() {
-                    if cancel.changed().await.is_err() {
-                        std::future::pending::<()>().await;
-                    }
-                }
-            } => return Ok(None),
-            res = self.fetch_html_for_url(url) => res?,
-        };
-        if *cancel.borrow() {
-            return Ok(None);
-        }
-        let local_storage_seed = self.load_local_storage_seed(&effective_url);
-        let idb_seed = self.load_idb_seed(&effective_url);
-        let reply = self
-            .call(HostToRenderer::Navigate {
-                tab_id,
-                frame_id,
-                url: effective_url,
-                html,
-                local_storage_seed,
-                idb_seed,
-            })
-            .await?;
-        self.finish_navigation(reply).await.map(Some)
     }
 
     pub(super) async fn tick_frame_adapter_result(

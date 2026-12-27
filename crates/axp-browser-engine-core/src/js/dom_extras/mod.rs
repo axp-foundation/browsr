@@ -6,6 +6,9 @@
 mod attributes;
 mod child_nodes;
 mod computed_style;
+mod computed_style_ext;
+mod computed_style_layout;
+mod computed_style_pseudo;
 mod computed_style_serialize;
 mod dataset;
 mod element;

@@ -1,11 +1,15 @@
 //! Software RGBA8 paint backend powered by `vello_cpu` with `skrifa` glyph outlines.
 
 mod backend;
+mod border_paint;
 mod control_paint;
 mod glyphs;
+mod image_filters;
+mod image_paint;
 mod inline_paint;
 mod scaled;
 mod text_paint;
+mod transform_paint;
 
 pub use backend::{
     MAX_CAPTURE_BYTES, MAX_CAPTURE_DIM, PaintContext, RasterFrame, render_rgba_with_resources,

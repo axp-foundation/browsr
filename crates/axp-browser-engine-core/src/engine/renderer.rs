@@ -383,7 +383,7 @@ impl CoreRenderer {
         let origin_id = self.next_origin_id;
         let idb_ops = std::mem::take(&mut prep.built.pending_idb_ops);
         let subresources = std::mem::take(&mut prep.subresources);
-        let local_storage_writes = std::mem::take(&mut prep.local_storage_writes);
+        let mut local_storage_writes = std::mem::take(&mut prep.local_storage_writes);
         let frame = build_initial_frame_state(
             tab_id,
             frame_id,
@@ -395,6 +395,7 @@ impl CoreRenderer {
         );
         self.frames.insert(frame_id, frame);
         self.last_active_frame_id = Some(frame_id);
+        local_storage_writes.extend(self.try_finalize_pending_scripts(frame_id));
         Ok(RendererToHost::Navigated {
             tab_id,
             frame_id,
@@ -505,6 +506,8 @@ impl CoreRenderer {
         }
         let (doc_epoch, frame_url) = (frame.document_epoch, frame.url.clone());
         self.last_active_frame_id = Some(frame_id);
+        prep.local_storage_writes
+            .extend(self.try_finalize_pending_scripts(frame_id));
         Ok(RendererToHost::Navigated {
             tab_id,
             frame_id,
@@ -550,7 +553,7 @@ impl CoreRenderer {
         let before_local_storage = local_storage.clone();
         let parsed_dom = crate::dom::parse_html_chunked(html);
         let mut manifest = collect_ordered_scripts(&parsed_dom, url);
-        let defer_scripts = self.bench_mode && manifest.has_external;
+        let defer_scripts = manifest.has_external;
         let skip_initial_modules = !defer_scripts && manifest.has_module_deps;
         let built = build_document_state(
             url,
@@ -579,13 +582,18 @@ impl CoreRenderer {
                 Some(format!("{doc_url}\t{raw}")),
             ));
         }
-        let mut all_subresources = discover_subresource_hints(&built.dom, max_hints);
+        let mut all_subresources = discover_subresource_hints(&built.dom, usize::MAX);
         super::iframe_paint::apply_layout_iframe_sizes(
             &mut all_subresources,
             &built.layout,
             &built.styles,
         );
-        append_module_url_hints(&mut all_subresources, url, &manifest.module_urls, max_hints);
+        append_module_url_hints(
+            &mut all_subresources,
+            url,
+            &manifest.module_urls,
+            usize::MAX,
+        );
         append_pending_fetch_hints(&mut all_subresources, &built.pending_fetches);
         let default_origin = normalized_origin(url);
         for pf in &built.pending_fetches {

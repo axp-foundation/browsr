@@ -13,25 +13,26 @@ use super::at_rules_ext::{
     parse_import_rule, parse_scope_prelude,
 };
 use super::color::parse_color_with_current;
-use super::flex_grid::{apply_flex_grid_declaration, split_top_level_whitespace};
+use super::expand::{canonical_name, expand_shorthand, shorthand_longhands};
+use super::flex_grid::apply_flex_grid_declaration;
 use super::nesting::{resolve_nested_selector, split_style_block};
-pub(super) use super::parser_edges::parse_px;
-use super::parser_edges::{
-    apply_border_shorthand, clamp_non_negative_edges, parse_box_edges, parse_margin_edges,
-    parse_margin_side,
-};
+use super::parser_edges::parse_margin_side;
+use super::parser_props::{apply_multicol_decl, apply_overscroll_decl, apply_wave1_declaration};
 use super::property_registry::PropertyRegistry;
 use super::selector::parse_selector_list;
 use super::style_map::FxHashMap;
+use super::transform_props::{
+    BackfaceVisibility, Isolation, MixBlendMode, ScrollBehavior, TransformStyle,
+    parse_transform_list, parse_transform_origin,
+};
 use super::types::{
-    ComputedStyle, Cursor, Declaration, Display, Float, InheritedFlags, Length, Position,
+    ComputedStyle, Cursor, Declaration, Display, Float, InheritedFlags, Length, Overflow, Position,
     StyleRule, TextTransform, Visibility, WhiteSpace,
 };
-use super::values::{
-    parse_border_radii, parse_box_shadow, parse_linear_gradient, parse_math_length,
-    parse_transform, parse_viewport_length, split_top_level_commas,
-};
+use super::units::{LengthContext, parse_length_percentage, parse_px_length};
+use super::values::parse_transform;
 use super::values_ext::{SafeAreaInsets, resolve_env_references, resolve_image_set};
+use super::writing_bidi::{ClearMode, UnicodeBidi, WritingMode};
 
 const MAX_AT_RULE_DEPTH: usize = 16;
 
@@ -292,10 +293,8 @@ pub(super) fn parse_declaration_list_pooled(
         };
         let property = if name.starts_with("--") {
             intern_arc_str(pool, name)
-        } else if name.bytes().any(|b| b.is_ascii_uppercase()) {
-            intern_arc_str(pool, &name.to_ascii_lowercase())
         } else {
-            intern_arc_str(pool, name)
+            intern_arc_str(pool, canonical_name(&name.to_ascii_lowercase()))
         };
         if !matches!(parser.next(), Ok(Token::Colon)) {
             consume_until_semicolon(&mut parser);
@@ -323,6 +322,21 @@ pub(super) fn parse_declaration_list_pooled(
             } else {
                 Arc::clone(&value)
             };
+            if !has_var && shorthand_longhands(&property).is_some() {
+                for (name, longhand) in
+                    expand_shorthand(&property, &normalized_value).unwrap_or_default()
+                {
+                    let value = intern_arc_str(pool, &longhand);
+                    decls.push(super::cascade_decl::build_declaration(
+                        intern_arc_str(pool, name),
+                        Arc::clone(&value),
+                        value,
+                        important,
+                        has_var,
+                    ));
+                }
+                continue;
+            }
             decls.push(super::cascade_decl::build_declaration(
                 property,
                 value,
@@ -393,62 +407,36 @@ pub(super) fn apply_declaration_normalized(
             };
             flags.visibility_set = true;
         }
-        "opacity" => {
-            if let Some(pct) = v.strip_suffix('%') {
-                if let Ok(num) = pct.trim().parse::<f32>()
-                    && num.is_finite()
-                {
-                    style.opacity = (num / 100.0).clamp(0.0, 1.0);
-                }
-            } else if let Ok(num) = v.parse::<f32>()
-                && num.is_finite()
-            {
-                style.opacity = num.clamp(0.0, 1.0);
-            }
-        }
+        "opacity" => apply_opacity(style, v),
         "position" => style.position = parse_position(v, style.position),
         "z-index" => style.z_index = (v != "auto").then(|| v.parse::<i32>().ok()).flatten(),
         "pointer-events" => {
             style.pointer_events_none = v == "none";
             flags.pointer_events_set = true;
         }
-        "overflow" | "overflow-x" | "overflow-y" => {
-            style.overflow_hidden = v.contains("hidden") || v.contains("clip");
-        }
+        "overflow-x" => style.overflow_x = Overflow::parse(v).unwrap_or(style.overflow_x),
+        "overflow-y" => style.overflow_y = Overflow::parse(v).unwrap_or(style.overflow_y),
         "text-overflow" => {
             style.text_overflow_ellipsis = v == "ellipsis";
         }
-        "width" => style.width = clamp_non_negative_length(parse_length(v)),
-        "height" => style.height = clamp_non_negative_length(parse_length(v)),
-        "top" => style.top = parse_length(v),
-        "right" => style.right = parse_length(v),
-        "bottom" => style.bottom = parse_length(v),
-        "left" => style.left = parse_length(v),
-        "margin" => {
-            let (edges, auto_flags) = parse_margin_edges(v);
-            style.margin = edges;
-            style.margin_auto = auto_flags;
-        }
+        "box-sizing" => match v {
+            "border-box" => style.border_box_sizing = true,
+            "content-box" | "initial" | "unset" => style.border_box_sizing = false,
+            _ => {}
+        },
+        "width" => set_size(&mut style.width, v, &flags.lengths),
+        "height" => set_size(&mut style.height, v, &flags.lengths),
+        "top" => set_length(&mut style.top, v, &flags.lengths),
+        "right" => set_length(&mut style.right, v, &flags.lengths),
+        "bottom" => set_length(&mut style.bottom, v, &flags.lengths),
+        "left" => set_length(&mut style.left, v, &flags.lengths),
         "margin-top" | "margin-right" | "margin-bottom" | "margin-left" => {
-            apply_margin_side(style, property, v);
+            apply_margin_side(style, property, v, &flags.lengths);
         }
-        "padding" => style.padding = clamp_non_negative_edges(parse_box_edges(v)),
-        "padding-top" => style.padding.top = parse_px(v).max(0.0),
-        "padding-right" => style.padding.right = parse_px(v).max(0.0),
-        "padding-bottom" => style.padding.bottom = parse_px(v).max(0.0),
-        "padding-left" => style.padding.left = parse_px(v).max(0.0),
-        "background"
-        | "background-image"
-        | "background-color"
-        | "border-color"
-        | "border-width"
-        | "border-radius"
-        | "border-top-left-radius"
-        | "border-top-right-radius"
-        | "border-bottom-right-radius"
-        | "border-bottom-left-radius"
-        | "box-shadow"
-        | "border" => apply_decoration_declaration(style, property, v),
+        "padding-top" => apply_padding_side(style, 0, v, &flags.lengths),
+        "padding-right" => apply_padding_side(style, 1, v, &flags.lengths),
+        "padding-bottom" => apply_padding_side(style, 2, v, &flags.lengths),
+        "padding-left" => apply_padding_side(style, 3, v, &flags.lengths),
         "color" => {
             if let Some(color) = parse_color_with_current(v, style.color) {
                 style.color = Some(color);
@@ -456,40 +444,153 @@ pub(super) fn apply_declaration_normalized(
             }
         }
         "font-size" => {
-            let px = parse_px(v);
-            if px > 0.0 {
+            if let Some(px) = parse_px_length(v, &flags.lengths).filter(|px| *px >= 0.0) {
                 style.font_size = px;
                 flags.font_size_set = true;
             }
         }
-        "white-space" | "float" | "text-transform" | "cursor" | "-webkit-text-security" => {
+        "white-space"
+        | "float"
+        | "clear"
+        | "writing-mode"
+        | "unicode-bidi"
+        | "text-transform"
+        | "cursor"
+        | "-webkit-text-security" => {
             apply_text_presentation_decl(style, flags, property, v);
         }
-        "isolation" => style.isolation_isolate = v == "isolate",
-        "transform" => {
-            style.has_transform = v != "none";
-            style.transform = parse_transform(v, parse_px);
+        "isolation"
+        | "mix-blend-mode"
+        | "transform"
+        | "transform-origin"
+        | "transform-style"
+        | "backface-visibility"
+        | "scroll-behavior" => {
+            apply_transform_and_compositing_decl(style, property, v, &flags.lengths);
         }
-        "filter" => style.has_filter = v != "none",
-        "clip-path" => style.has_clip_path = v != "none",
+        "overscroll-behavior" | "overscroll-behavior-x" | "overscroll-behavior-y" => {
+            apply_overscroll_decl(style, property, v);
+        }
+        "column-count" | "column-width" | "columns" | "column-rule" | "column-rule-width"
+        | "column-rule-style" | "column-rule-color" | "column-span" | "column-fill" => {
+            apply_multicol_decl(style, property, v, &flags.lengths);
+        }
         "contain" => {
             style.contain_paint =
                 v.contains("paint") || v.contains("strict") || v.contains("content");
         }
-        _ => apply_flex_grid_declaration(style, property, v),
+        "background-color" => {
+            if v == "currentcolor" {
+                style.background = style.color;
+            } else if let Some(color) = parse_color_with_current(v, style.color) {
+                style.background = Some(color);
+            }
+        }
+        p if apply_wave1_declaration(style, flags, p, v, v) => {}
+        _ => apply_flex_grid_declaration(style, property, v, &flags.lengths),
     }
 }
 
-fn apply_margin_side(style: &mut ComputedStyle, property: &str, v: &str) {
-    let (px, is_auto) = parse_margin_side(v);
-    let (dst, flag) = match property {
-        "margin-top" => (&mut style.margin.top, &mut style.margin_auto.top),
-        "margin-right" => (&mut style.margin.right, &mut style.margin_auto.right),
-        "margin-bottom" => (&mut style.margin.bottom, &mut style.margin_auto.bottom),
+fn apply_opacity(style: &mut ComputedStyle, v: &str) {
+    if let Some(pct) = v.strip_suffix('%') {
+        if let Ok(num) = pct.trim().parse::<f32>()
+            && num.is_finite()
+        {
+            style.opacity = (num / 100.0).clamp(0.0, 1.0);
+        }
+    } else if let Ok(num) = v.parse::<f32>()
+        && num.is_finite()
+    {
+        style.opacity = num.clamp(0.0, 1.0);
+    }
+}
+
+fn apply_transform_and_compositing_decl(
+    style: &mut ComputedStyle,
+    property: &str,
+    v: &str,
+    ctx: &LengthContext,
+) {
+    match property {
+        "isolation" => {
+            if let Some(iso) = Isolation::parse(v) {
+                style.isolation = iso;
+                style.isolation_isolate = iso == Isolation::Isolate;
+            }
+        }
+        "mix-blend-mode" => {
+            if let Some(mode) = MixBlendMode::parse(v) {
+                style.mix_blend_mode = mode;
+            }
+        }
+        "transform" => {
+            if let Some(ops) = parse_transform_list(v, ctx) {
+                style.has_transform = !ops.is_empty();
+                style.transform_ops = ops;
+            }
+            if let Some(transform) = parse_transform(v, ctx) {
+                style.has_transform = style.has_transform || v != "none";
+                style.transform = transform;
+            }
+        }
+        "transform-origin" => {
+            if let Some(origin) = parse_transform_origin(v, ctx) {
+                style.transform_origin = origin;
+            }
+        }
+        "transform-style" => {
+            if let Some(ts) = TransformStyle::parse(v) {
+                style.transform_style = ts;
+            }
+        }
+        "backface-visibility" => {
+            if let Some(bv) = BackfaceVisibility::parse(v) {
+                style.backface_visibility = bv;
+            }
+        }
+        "scroll-behavior" => {
+            if let Some(sb) = ScrollBehavior::parse(v) {
+                style.scroll_behavior = sb;
+            }
+        }
+        _ => {}
+    }
+}
+
+fn apply_margin_side(style: &mut ComputedStyle, property: &str, v: &str, ctx: &LengthContext) {
+    let idx = match property {
+        "margin-top" => 0,
+        "margin-right" => 1,
+        "margin-bottom" => 2,
+        _ => 3,
+    };
+    if let Some(len) = parse_length_percentage(v, ctx) {
+        style.margin_lengths[idx] = len;
+    }
+    let Some((px, is_auto)) = parse_margin_side(v, ctx) else {
+        return;
+    };
+    let (dst, flag) = match idx {
+        0 => (&mut style.margin.top, &mut style.margin_auto.top),
+        1 => (&mut style.margin.right, &mut style.margin_auto.right),
+        2 => (&mut style.margin.bottom, &mut style.margin_auto.bottom),
         _ => (&mut style.margin.left, &mut style.margin_auto.left),
     };
     *dst = px;
     *flag = is_auto;
+}
+
+fn apply_padding_side(style: &mut ComputedStyle, idx: usize, v: &str, ctx: &LengthContext) {
+    if let Some(len) = parse_size(v, ctx) {
+        style.padding_lengths[idx] = len;
+    }
+    let dst = match idx {
+        0 => &mut style.padding.top,
+        1 => &mut style.padding.right,
+        2 => &mut style.padding.bottom,
+        _ => &mut style.padding.left,
+    };
+    set_non_negative_px(dst, v, ctx);
 }
 
 fn apply_text_presentation_decl(
@@ -508,6 +609,22 @@ fn apply_text_presentation_decl(
         "float" => {
             if let Some(fl) = Float::parse(v) {
                 style.float = fl;
+            }
+        }
+        "clear" => {
+            if let Some(cl) = ClearMode::parse(v) {
+                style.clear = cl;
+            }
+        }
+        "writing-mode" => {
+            if let Some(wm) = WritingMode::parse(v) {
+                style.writing_mode = wm;
+                flags.writing_mode_set = true;
+            }
+        }
+        "unicode-bidi" => {
+            if let Some(ub) = UnicodeBidi::parse(v) {
+                style.unicode_bidi = ub;
             }
         }
         "text-transform" => {
@@ -536,111 +653,12 @@ pub(super) fn resolve_background_image_set(value: &str, device_pixel_ratio: f32)
     resolve_image_set(value, device_pixel_ratio)
 }
 
-fn apply_decoration_declaration(style: &mut ComputedStyle, property: &str, v: &str) {
-    match property {
-        "background" => apply_background_shorthand(style, v),
-        "background-image" => {
-            if v == "none" {
-                style.background_gradient = None;
-            } else if let Some(grad) =
-                parse_linear_gradient(v, |c| parse_color_with_current(c, style.color))
-            {
-                style.background_gradient = Some(grad);
-            }
-        }
-        "background-color" => {
-            if v == "currentcolor" {
-                style.background = style.color;
-            } else if let Some(color) = parse_color_with_current(v, style.color) {
-                style.background = Some(color);
-            }
-        }
-        "border-color" => {
-            if v == "currentcolor" {
-                style.border_color = style.color;
-            } else if let Some(color) = parse_color_with_current(v, style.color) {
-                style.border_color = Some(color);
-            }
-        }
-        "border-width" => style.border_width = parse_px(v).max(0.0),
-        "border-radius" => {
-            let radii = parse_border_radii(v, parse_px);
-            style.border_radii = radii;
-            style.border_radius = radii.top_left;
-        }
-        "border-top-left-radius" => {
-            let r = parse_px(v).max(0.0);
-            style.border_radii.top_left = r;
-            style.border_radius = r;
-        }
-        "border-top-right-radius" => style.border_radii.top_right = parse_px(v).max(0.0),
-        "border-bottom-right-radius" => style.border_radii.bottom_right = parse_px(v).max(0.0),
-        "border-bottom-left-radius" => style.border_radii.bottom_left = parse_px(v).max(0.0),
-        "box-shadow" => {
-            let tokens = split_top_level_whitespace(v);
-            style.box_shadow = parse_box_shadow(v, &tokens, parse_px, |c| {
-                parse_color_with_current(c, style.color)
-            });
-        }
-        "border" => apply_border_shorthand(style, v),
-        _ => {}
-    }
-}
-
-fn apply_background_shorthand(style: &mut ComputedStyle, v: &str) {
-    if v == "none" {
-        style.background = None;
-        style.background_gradient = None;
-        return;
-    }
-    if v == "currentcolor" {
-        style.background = style.color;
-        style.background_gradient = None;
-        return;
-    }
-    if let Some(grad) = parse_linear_gradient(v, |c| parse_color_with_current(c, style.color)) {
-        style.background_gradient = Some(grad);
-        style.background = None;
-        return;
-    }
-    if let Some(color) = parse_color_with_current(v, style.color) {
-        style.background = Some(color);
-        style.background_gradient = None;
-        return;
-    }
-    let mut found_color = None;
-    let mut found_grad = None;
-    let mut found_image = false;
-    for layer in split_top_level_commas(v) {
-        for token in split_top_level_whitespace(layer) {
-            if found_grad.is_none()
-                && let Some(grad) =
-                    parse_linear_gradient(token, |c| parse_color_with_current(c, style.color))
-            {
-                found_grad = Some(grad);
-            } else if token == "currentcolor" {
-                found_color = style.color;
-            } else if let Some(color) = parse_color_with_current(token, style.color) {
-                found_color = Some(color);
-            } else if is_background_image_fn(token) {
-                found_image = true;
-            }
-        }
-    }
-    if found_grad.is_some() || found_color.is_some() || found_image {
-        style.background_gradient = found_grad;
-        style.background = found_color;
-    }
-}
-
-fn is_background_image_fn(token: &str) -> bool {
-    (token.starts_with("url(") || token.starts_with("image-set(")) && token.ends_with(')')
-}
-
 fn parse_display(value: &str, fallback: Display) -> Display {
     match value {
         "none" => Display::None,
-        "block" | "list-item" | "flow-root" => Display::Block,
+        "contents" => Display::Contents,
+        "flow-root" => Display::FlowRoot,
+        "block" | "list-item" => Display::Block,
         "inline" | "inline-block" => Display::Inline,
         "flex" | "inline-flex" => Display::Flex,
         "grid" | "inline-grid" => Display::Grid,
@@ -705,48 +723,35 @@ fn parse_cursor(value: &str) -> Option<Cursor> {
     }
 }
 
-pub(super) fn parse_length(value: &str) -> Length {
-    let trimmed = value.trim();
-    if trimmed == "auto" {
-        return Length::Auto;
+/// Assign a `<length-percentage>` or `auto`. An invalid value leaves `dst` unchanged.
+pub(super) fn set_length(dst: &mut Length, value: &str, ctx: &LengthContext) {
+    if let Some(length) = parse_length_percentage(value, ctx) {
+        *dst = length;
     }
-    if let Some(math_len) = parse_math_length(trimmed) {
-        return math_len;
+}
+
+/// Assign a size that rejects negative values and clamps negative `calc()` results.
+pub(super) fn set_size(dst: &mut Length, value: &str, ctx: &LengthContext) {
+    if let Some(length) = parse_size(value, ctx) {
+        *dst = length;
     }
-    if let Some(pct) = trimmed.strip_suffix('%')
-        && let Ok(n) = pct.trim().parse::<f32>()
-        && n.is_finite()
+}
+
+/// Parse a non-negative `<length-percentage>` or `auto`.
+pub(super) fn parse_size(value: &str, ctx: &LengthContext) -> Option<Length> {
+    if value.trim_start().starts_with('-') && !value.contains('(') {
+        return None;
+    }
+    parse_length_percentage(value, ctx).map(clamp_non_negative_length)
+}
+
+/// Assign a non-negative pixel length. An invalid value leaves `dst` unchanged.
+pub(super) fn set_non_negative_px(dst: &mut f32, value: &str, ctx: &LengthContext) {
+    if let Some(px) = parse_px_length(value, ctx)
+        && (px >= 0.0 || value.contains('('))
     {
-        return Length::Percent(n);
+        *dst = px.max(0.0);
     }
-    if let Some(px) = trimmed.strip_suffix("px")
-        && let Ok(n) = px.trim().parse::<f32>()
-        && n.is_finite()
-    {
-        return Length::Px(n);
-    }
-    if let Some(em) = trimmed
-        .strip_suffix("rem")
-        .or_else(|| trimmed.strip_suffix("em"))
-        && let Ok(n) = em.trim().parse::<f32>()
-        && n.is_finite()
-    {
-        let scaled = n * 16.0;
-        return if scaled.is_finite() {
-            Length::Px(scaled)
-        } else {
-            Length::Auto
-        };
-    }
-    if let Some(vp_len) = parse_viewport_length(trimmed) {
-        return vp_len;
-    }
-    if let Ok(n) = trimmed.parse::<f32>()
-        && n.is_finite()
-    {
-        return Length::Px(n);
-    }
-    Length::Auto
 }
 
 pub(super) fn clamp_non_negative_length(len: Length) -> Length {

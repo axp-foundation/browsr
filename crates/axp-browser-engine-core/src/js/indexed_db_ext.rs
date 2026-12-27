@@ -398,11 +398,7 @@ pub(super) fn db_object_store_names(
         .keys()
         .cloned()
         .collect();
-    let mut items = Vec::with_capacity(names.len());
-    for name in names {
-        items.push(js_str(vm, &name)?);
-    }
-    Ok(JsValue::from_handle(alloc_array(vm, items)?))
+    super::idb_string_list::make_string_list(vm, &names)
 }
 
 /// Implementation of `IDBDatabase.deleteObjectStore(name)`.
@@ -558,11 +554,7 @@ pub(super) fn store_index_names(
         .get(&store_name)
         .map(|s| s.indexes.keys().cloned().collect())
         .unwrap_or_default();
-    let mut items = Vec::with_capacity(names.len());
-    for name in names {
-        items.push(js_str(vm, &name)?);
-    }
-    Ok(JsValue::from_handle(alloc_array(vm, items)?))
+    super::idb_string_list::make_string_list(vm, &names)
 }
 
 /// Implementation of `IDBObjectStore.createIndex(name, keyPath, opts?)`.

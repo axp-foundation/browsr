@@ -137,20 +137,69 @@ fn eval_media_feature(inner: &str, env: &MediaEnv) -> bool {
     if let Some((raw_name, raw_val)) = inner.split_once(':') {
         let name = raw_name.trim().to_ascii_lowercase();
         let val = raw_val.trim().to_ascii_lowercase();
-        return match name.as_str() {
-            "min-width" => parse_media_px(&val).is_some_and(|px| env.viewport_width >= px),
-            "max-width" => parse_media_px(&val).is_some_and(|px| env.viewport_width <= px),
-            "min-height" => parse_media_px(&val).is_some_and(|px| env.viewport_height >= px),
-            "max-height" => parse_media_px(&val).is_some_and(|px| env.viewport_height <= px),
-            "prefers-color-scheme" => match val.as_str() {
-                "light" => env.color_scheme == ColorScheme::Light,
-                "dark" => env.color_scheme == ColorScheme::Dark,
-                _ => false,
-            },
-            _ => false,
-        };
+        return eval_media_feature_pair(&name, &val, env);
     }
-    eval_media_range_feature(inner, env)
+    if eval_media_range_feature(inner, env) {
+        return true;
+    }
+    matches!(
+        inner.trim().to_ascii_lowercase().as_str(),
+        "hover"
+            | "any-hover"
+            | "pointer"
+            | "any-pointer"
+            | "color"
+            | "resolution"
+            | "aspect-ratio"
+            | "orientation"
+    )
+}
+
+fn eval_media_feature_pair(name: &str, val: &str, env: &MediaEnv) -> bool {
+    match name {
+        "min-width" => parse_media_px(val).is_some_and(|px| env.viewport_width >= px),
+        "max-width" => parse_media_px(val).is_some_and(|px| env.viewport_width <= px),
+        "width" => parse_media_px(val).is_some_and(|px| (env.viewport_width - px).abs() <= 0.5),
+        "min-height" => parse_media_px(val).is_some_and(|px| env.viewport_height >= px),
+        "max-height" => parse_media_px(val).is_some_and(|px| env.viewport_height <= px),
+        "height" => parse_media_px(val).is_some_and(|px| (env.viewport_height - px).abs() <= 0.5),
+        "orientation" => match val {
+            "landscape" => env.viewport_width >= env.viewport_height,
+            "portrait" => env.viewport_height > env.viewport_width,
+            _ => false,
+        },
+        "aspect-ratio" => {
+            env.viewport_height > 0.0
+                && parse_media_ratio(val)
+                    .is_some_and(|r| ((env.viewport_width / env.viewport_height) - r).abs() <= 0.01)
+        }
+        "min-aspect-ratio" => {
+            env.viewport_height > 0.0
+                && parse_media_ratio(val)
+                    .is_some_and(|r| (env.viewport_width / env.viewport_height) >= r)
+        }
+        "max-aspect-ratio" => {
+            env.viewport_height > 0.0
+                && parse_media_ratio(val)
+                    .is_some_and(|r| (env.viewport_width / env.viewport_height) <= r)
+        }
+        "prefers-color-scheme" => match val {
+            "light" => env.color_scheme == ColorScheme::Light,
+            "dark" => env.color_scheme == ColorScheme::Dark,
+            _ => false,
+        },
+        "prefers-reduced-motion" | "prefers-contrast" => val == "no-preference",
+        "forced-colors" => val == "none",
+        "hover" | "any-hover" => val == "hover",
+        "pointer" | "any-pointer" => val == "fine",
+        "color" => val.parse::<u32>().is_ok_and(|n| n == 8),
+        "min-color" => val.parse::<u32>().is_ok_and(|n| 8 >= n),
+        "max-color" => val.parse::<u32>().is_ok_and(|n| 8 <= n),
+        "resolution" => parse_media_dpi(val).is_some_and(|dpi| (dpi - 96.0).abs() <= 0.5),
+        "min-resolution" => parse_media_dpi(val).is_some_and(|dpi| 96.0 >= dpi),
+        "max-resolution" => parse_media_dpi(val).is_some_and(|dpi| 96.0 <= dpi),
+        _ => false,
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -263,6 +312,34 @@ fn parse_media_px(value: &str) -> Option<f32> {
     }
     let n = trimmed.parse::<f32>().ok()?;
     n.is_finite().then_some(n)
+}
+
+fn parse_media_ratio(value: &str) -> Option<f32> {
+    let trimmed = value.trim();
+    if let Some((num, den)) = trimmed.split_once('/') {
+        let a = num.trim().parse::<f32>().ok()?;
+        let b = den.trim().parse::<f32>().ok()?;
+        return (a.is_finite() && b.is_finite() && a > 0.0 && b > 0.0).then_some(a / b);
+    }
+    let n = trimmed.parse::<f32>().ok()?;
+    (n.is_finite() && n > 0.0).then_some(n)
+}
+
+fn parse_media_dpi(value: &str) -> Option<f32> {
+    let trimmed = value.trim();
+    let (raw_num, scale) = if let Some(v) = trimmed.strip_suffix("dpi") {
+        (v, 1.0_f32)
+    } else if let Some(v) = trimmed.strip_suffix("dppx") {
+        (v, 96.0_f32)
+    } else if let Some(v) = trimmed.strip_suffix("dpcm") {
+        (v, 2.54_f32)
+    } else {
+        let v = trimmed.strip_suffix('x')?;
+        (v, 96.0_f32)
+    };
+    let n = raw_num.trim().parse::<f32>().ok()?;
+    let dpi = n * scale;
+    (dpi.is_finite() && dpi > 0.0).then_some(dpi)
 }
 
 fn split_top_level_commas(src: &str) -> Vec<&str> {
@@ -386,5 +463,48 @@ mod tests {
         assert!(!media_query_matches("(400px <= width >= 200px)", &desktop));
         assert!(media_query_matches("(height >= 600px)", &desktop));
         assert!(!media_query_matches("(height < 600px)", &desktop));
+    }
+
+    #[test]
+    fn evaluates_orientation_aspect_ratio_and_desktop_features() {
+        let desktop = MediaEnv {
+            viewport_width: 1280.0,
+            viewport_height: 720.0,
+            color_scheme: ColorScheme::Light,
+        };
+        let portrait = MediaEnv {
+            viewport_width: 390.0,
+            viewport_height: 844.0,
+            color_scheme: ColorScheme::Light,
+        };
+        assert!(media_query_matches(
+            "(min-width:960px) and (orientation:landscape)",
+            &desktop
+        ));
+        assert!(!media_query_matches("(orientation:portrait)", &desktop));
+        assert!(media_query_matches("(orientation:portrait)", &portrait));
+        assert!(!media_query_matches(
+            "(max-aspect-ratio:3/2) and (orientation:landscape)",
+            &portrait
+        ));
+        assert!(!media_query_matches(
+            "(max-aspect-ratio:3/2) and (orientation:landscape)",
+            &desktop
+        ));
+        assert!(media_query_matches("(min-aspect-ratio:16/9)", &desktop));
+        assert!(media_query_matches("(hover:hover)", &desktop));
+        assert!(media_query_matches("(pointer:fine)", &desktop));
+        assert!(media_query_matches("(forced-colors:none)", &desktop));
+        assert!(media_query_matches(
+            "not (prefers-reduced-motion)",
+            &desktop
+        ));
+        assert!(!media_query_matches(
+            "(prefers-reduced-motion:reduce)",
+            &desktop
+        ));
+        assert!(media_query_matches("(min-resolution:1dppx)", &desktop));
+        assert!(media_query_matches("(min-resolution:96dpi)", &desktop));
+        assert!(!media_query_matches("(min-resolution:2dppx)", &desktop));
     }
 }

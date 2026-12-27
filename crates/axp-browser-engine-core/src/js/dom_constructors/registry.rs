@@ -429,7 +429,7 @@ fn construct_custom_element(
     ctor: JsValue,
     el_obj: Handle,
 ) -> EcmaResult<JsValue> {
-    if let Some(reflect_val) = vm.get_global("Reflect")
+    if let Some(reflect_val) = crate::js::ecmar_rt::original_reflect(vm)
         && let Some(reflect_h) = reflect_val.as_handle()
         && let Ok(construct_fn) = get_prop(vm, reflect_h, "construct")
         && is_callable(construct_fn)

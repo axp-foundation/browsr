@@ -17,7 +17,7 @@ use crate::js::dom_extras::{attach_extra_element_apis, attach_extra_node_apis, n
 use crate::js::dom_ranges::element_insert_before_impl;
 use crate::js::ecmar_rt::{
     define_accessor, define_stateless_accessor, define_stateless_method, get_vm_data,
-    pin_internal_gc_root, set_prop, set_vm_data,
+    pin_internal_gc_root, set_vm_data,
 };
 use crate::js::events::{
     element_add_event_listener, element_dispatch_event, element_get_content_editable,
@@ -126,7 +126,7 @@ pub(crate) fn install_dom_prototypes(vm: &mut Vm) -> EcmaResult<DomPrototypes> {
     attach_element_proto_accessors(vm, element_proto)?;
     attach_extra_element_apis(vm, element_proto)?;
     for name in STANDARD_EVENT_HANDLER_PROPS.split_ascii_whitespace() {
-        set_prop(vm, html_element_proto, name, JsValue::null())?;
+        crate::js::inline_handlers::define_handler_property(vm, html_element_proto, name)?;
     }
     let protos = DomPrototypes {
         event_target_ctor,

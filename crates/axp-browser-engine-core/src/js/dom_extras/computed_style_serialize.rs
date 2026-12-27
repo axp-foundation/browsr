@@ -1,11 +1,12 @@
 //! Resolved CSS longhand serialization and shorthand synthesis for `getComputedStyle`.
+#![allow(dead_code)]
 
 use std::collections::HashMap;
 
 use crate::css::{
-    AlignItems, ComputedStyle, CustomPropScope, Display, FlexDirection, FlexWrap, GridLine,
-    GridTrack, GridTrackBound, JustifyContent, LONGHAND_PROPERTIES, Length, LonghandDef, Position,
-    Visibility, format_color, format_num, format_px,
+    Alignment, ComputedStyle, CustomPropScope, Display, FlexDirection, FlexWrap, GridLine,
+    GridTrack, GridTrackBound, LONGHAND_PROPERTIES, Length, LonghandDef, Position, Visibility,
+    format_color, format_corner_radius, format_num, format_px,
 };
 use crate::text_shaping::TextDirection;
 
@@ -34,7 +35,6 @@ pub(super) fn serialize_computed_style(
     ComputedStyleData {
         props,
         ordered_keys,
-        pending_layout: None,
     }
 }
 
@@ -138,10 +138,10 @@ fn resolve_core_longhand(
         "background-color" => s
             .background
             .map_or_else(|| "rgba(0, 0, 0, 0)".to_owned(), format_color),
-        "border-top-left-radius" => format_px(s.border_radii.top_left),
-        "border-top-right-radius" => format_px(s.border_radii.top_right),
-        "border-bottom-right-radius" => format_px(s.border_radii.bottom_right),
-        "border-bottom-left-radius" => format_px(s.border_radii.bottom_left),
+        "border-top-left-radius" => format_corner_radius(s.border_radii.top_left),
+        "border-top-right-radius" => format_corner_radius(s.border_radii.top_right),
+        "border-bottom-right-radius" => format_corner_radius(s.border_radii.bottom_right),
+        "border-bottom-left-radius" => format_corner_radius(s.border_radii.bottom_left),
         _ => return resolve_core_text_and_layout(s, name),
     };
     Some(val)
@@ -214,14 +214,8 @@ fn resolve_inherited_default(s: &ComputedStyle, name: &str) -> Option<String> {
             s.color
                 .map_or_else(|| "rgb(0, 0, 0)".to_owned(), format_color),
         ),
-        "overflow-x" | "overflow-y" => Some(
-            if s.overflow_hidden {
-                "hidden"
-            } else {
-                "visible"
-            }
-            .to_owned(),
-        ),
+        "overflow-x" => Some(s.overflow_x.as_str().to_owned()),
+        "overflow-y" => Some(s.overflow_y.as_str().to_owned()),
         _ => None,
     }
 }
@@ -458,6 +452,8 @@ fn display_str(d: Display) -> &'static str {
         Display::None => "none",
         Display::Block => "block",
         Display::Inline => "inline",
+        Display::Contents => "contents",
+        Display::FlowRoot => "flow-root",
         Display::Flex => "flex",
         Display::Grid => "grid",
         Display::Table => "table",
@@ -485,24 +481,12 @@ fn flex_dir_str(d: FlexDirection) -> &'static str {
     }
 }
 
-fn justify_content_str(j: JustifyContent) -> &'static str {
-    match j {
-        JustifyContent::FlexStart => "flex-start",
-        JustifyContent::Center => "center",
-        JustifyContent::FlexEnd => "flex-end",
-        JustifyContent::SpaceBetween => "space-between",
-        JustifyContent::SpaceAround => "space-around",
-        JustifyContent::SpaceEvenly => "space-evenly",
-    }
+fn justify_content_str(j: Alignment) -> String {
+    j.to_css()
 }
 
-fn align_items_str(a: AlignItems) -> &'static str {
-    match a {
-        AlignItems::Stretch => "stretch",
-        AlignItems::FlexStart => "flex-start",
-        AlignItems::Center => "center",
-        AlignItems::FlexEnd => "flex-end",
-    }
+fn align_items_str(a: Alignment) -> String {
+    a.to_css()
 }
 
 fn format_grid_line(line: GridLine) -> String {
@@ -562,4 +546,146 @@ fn format_grid_tracks(tracks: &[GridTrack]) -> String {
         })
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+#[allow(clippy::too_many_lines)]
+pub(super) fn populate_logical_properties(
+    s: &ComputedStyle,
+    props: &mut HashMap<String, String>,
+    ordered_keys: &mut Vec<String>,
+) {
+    let vertical = s.writing_mode.is_vertical();
+    let rtl = s.direction == Some(crate::text_shaping::TextDirection::Rtl);
+    let bs = match (vertical, s.writing_mode.is_block_rtl()) {
+        (true, true) => 1usize,
+        (true, false) => 3usize,
+        (false, _) => 0usize,
+    };
+    let is = match (vertical, s.writing_mode.is_inline_reversed() ^ rtl) {
+        (true, true) => 2usize,
+        (true, false) => 0usize,
+        (false, true) => 1usize,
+        (false, false) => 3usize,
+    };
+    let (be, ie) = ((bs + 2) % 4, (is + 2) % 4);
+    let copy = |props: &mut HashMap<String, String>, keys: &mut Vec<String>, l: &str, p: &str| {
+        if let Some(v) = props.get(p).cloned() {
+            if !props.contains_key(l) {
+                keys.push(l.to_owned());
+            }
+            props.insert(l.to_owned(), v);
+        }
+    };
+    for (l, h, v) in [
+        ("inline-size", "width", "height"),
+        ("block-size", "height", "width"),
+        ("min-inline-size", "min-width", "min-height"),
+        ("min-block-size", "min-height", "min-width"),
+        ("max-inline-size", "max-width", "max-height"),
+        ("max-block-size", "max-height", "max-width"),
+        ("overflow-inline", "overflow-x", "overflow-y"),
+        ("overflow-block", "overflow-y", "overflow-x"),
+    ] {
+        copy(props, ordered_keys, l, if vertical { v } else { h });
+    }
+    const SIDES: [&str; 4] = ["top", "right", "bottom", "left"];
+    for (suf, idx) in [
+        ("block-start", bs),
+        ("block-end", be),
+        ("inline-start", is),
+        ("inline-end", ie),
+    ] {
+        let side = SIDES[idx];
+        copy(props, ordered_keys, &format!("inset-{suf}"), side);
+        copy(
+            props,
+            ordered_keys,
+            &format!("margin-{suf}"),
+            &format!("margin-{side}"),
+        );
+        copy(
+            props,
+            ordered_keys,
+            &format!("padding-{suf}"),
+            &format!("padding-{side}"),
+        );
+        for tail in ["width", "style", "color"] {
+            copy(
+                props,
+                ordered_keys,
+                &format!("border-{suf}-{tail}"),
+                &format!("border-{side}-{tail}"),
+            );
+        }
+    }
+    let corner = |b: usize, i: usize| -> &'static str {
+        match if b == 0 || b == 2 { (b, i) } else { (i, b) } {
+            (0, 3) => "border-top-left-radius",
+            (0, 1) => "border-top-right-radius",
+            (2, 3) => "border-bottom-left-radius",
+            _ => "border-bottom-right-radius",
+        }
+    };
+    for (l, b, i) in [
+        ("border-start-start-radius", bs, is),
+        ("border-start-end-radius", bs, ie),
+        ("border-end-start-radius", be, is),
+        ("border-end-end-radius", be, ie),
+    ] {
+        copy(props, ordered_keys, l, corner(b, i));
+    }
+    for (sh, a, b) in [
+        ("inset-block", "inset-block-start", "inset-block-end"),
+        ("inset-inline", "inset-inline-start", "inset-inline-end"),
+        ("margin-block", "margin-block-start", "margin-block-end"),
+        ("margin-inline", "margin-inline-start", "margin-inline-end"),
+        ("padding-block", "padding-block-start", "padding-block-end"),
+        (
+            "padding-inline",
+            "padding-inline-start",
+            "padding-inline-end",
+        ),
+        (
+            "border-block-width",
+            "border-block-start-width",
+            "border-block-end-width",
+        ),
+        (
+            "border-inline-width",
+            "border-inline-start-width",
+            "border-inline-end-width",
+        ),
+        (
+            "border-block-style",
+            "border-block-start-style",
+            "border-block-end-style",
+        ),
+        (
+            "border-inline-style",
+            "border-inline-start-style",
+            "border-inline-end-style",
+        ),
+        (
+            "border-block-color",
+            "border-block-start-color",
+            "border-block-end-color",
+        ),
+        (
+            "border-inline-color",
+            "border-inline-start-color",
+            "border-inline-end-color",
+        ),
+    ] {
+        if let (Some(va), Some(vb)) = (props.get(a), props.get(b)) {
+            let val = if va == vb {
+                va.clone()
+            } else {
+                format!("{va} {vb}")
+            };
+            if !props.contains_key(sh) {
+                ordered_keys.push(sh.to_owned());
+            }
+            props.insert(sh.to_owned(), val);
+        }
+    }
 }

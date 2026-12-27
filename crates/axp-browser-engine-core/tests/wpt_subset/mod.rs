@@ -593,7 +593,7 @@ fn wpt_css_flexbox_row_justify_space_between_and_flex_grow() {
         #fg { display: flex; width: 300px; height: 40px; }
         #g1 { flex-grow: 1; height: 40px; }
         #g2 { flex-grow: 2; height: 40px; }
-    </style></head><body>
+    </style></head><body style="margin: 0;">
         <div id="sb"><div id="a"></div><div id="b"></div></div>
         <div id="fg"><div id="g1"></div><div id="g2"></div></div>
     </body></html>"#;
@@ -629,7 +629,7 @@ fn wpt_css_grid_two_column_fr_tracks_and_gap() {
         #rep { display: grid; grid-template-columns: repeat(2, 100px); gap: 10px; width: 210px; }
         #r1 { height: 30px; }
         #r2 { height: 30px; }
-    </style></head><body>
+    </style></head><body style="margin: 0;">
         <div id="grid"><div id="c1"></div><div id="c2"></div></div>
         <div id="rep"><div id="r1"></div><div id="r2"></div></div>
     </body></html>"#;
@@ -678,7 +678,7 @@ fn wpt_css_flexbox_column_gap_and_center_alignment() {
         #col { display: flex; flex-direction: column; align-items: center; gap: 12px; width: 200px; }
         #item1 { width: 100px; height: 30px; }
         #item2 { width: 60px; height: 20px; }
-    </style></head><body>
+    </style></head><body style="margin: 0;">
         <div id="col"><div id="item1"></div><div id="item2"></div></div>
     </body></html>"#;
     let dom = parse_html_chunked(html);

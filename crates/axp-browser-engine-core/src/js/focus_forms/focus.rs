@@ -190,25 +190,15 @@ fn element_click_with_invoker(
     _args: &[JsValue],
 ) -> EcmaResult<JsValue> {
     let handle = require_live_handle(vm, this)?;
-    let (onclick_src, invoker) = with_doc_dom(vm, handle.doc_id, |state| {
-        let Some(node) = state.dom.get_checked(handle.slot, handle.generation) else {
-            return (None, None);
-        };
-        let onclick = node
-            .attr("onclick")
-            .map(str::to_owned)
-            .filter(|s| !s.trim().is_empty());
+    let invoker = with_doc_dom(vm, handle.doc_id, |state| {
+        let node = state.dom.get_checked(handle.slot, handle.generation)?;
         let cmd = node.attr("command").map(str::to_owned);
         let cmd_for = node.attr("commandfor").map(str::to_owned);
-        let inv = match (cmd, cmd_for) {
+        match (cmd, cmd_for) {
             (Some(c), Some(t)) if !c.is_empty() && !t.is_empty() => Some((c, t)),
             _ => None,
-        };
-        (onclick, inv)
+        }
     })?;
-    if let Some(src) = onclick_src {
-        let _ = vm.eval_source(&src)?;
-    }
     let click_res = dispatch_event_on_handle(handle.clone(), "click", vm)?;
     if let Some((cmd, target_id)) = invoker {
         dispatch_invoker_command(vm, &handle, &cmd, &target_id)?;

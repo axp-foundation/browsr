@@ -1149,8 +1149,9 @@ setTimeout(function(){D('rows='+n*20000+' err='+err)},500);
     let oom_html = r#"<!doctype html><body><script>
 var keep=[];
 setTimeout(function(){
+  var block='x'.repeat(4*1024*1024);
   for(var i=0;i<5000;i++){
-    keep.push('x'.repeat(256*1024) + i);
+    keep.push(block + i);
   }
 },0);
 setTimeout(function(){

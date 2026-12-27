@@ -570,7 +570,7 @@ pub(crate) fn document_open(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> Ec
     let removed_iframes = with_doc_dom(vm, doc_id, |state| {
         let target = find_body_slot_fast(&state.dom).unwrap_or_else(|| state.dom.document_slot());
         let existing_children = state.dom.clear_children(target);
-        let iframes = if !state.child_frames.is_empty() && !existing_children.is_empty() {
+        let iframes = if state.has_iframes() && !existing_children.is_empty() {
             crate::js::iframe_globals::collect_removed_iframes(&state.dom, &existing_children)
         } else {
             Vec::new()

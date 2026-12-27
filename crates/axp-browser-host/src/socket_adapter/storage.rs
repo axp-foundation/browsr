@@ -42,6 +42,44 @@ impl SocketPairAdapter {
         })
     }
 
+    /// Add the script-visible cookies of `frame_id` and its in-process iframes to `headers`.
+    ///
+    /// Cross-site iframes run in their own process. Their cookies never enter this renderer.
+    pub(super) async fn append_cookie_sync_headers(
+        &self,
+        frame_id: u64,
+        base_url: &str,
+        headers: &mut Vec<(String, String)>,
+    ) {
+        let Some(lines) = self.cookie_snapshot_lines(base_url) else {
+            return;
+        };
+        headers.push(("x-axp-cookie-sync".to_owned(), "1".to_owned()));
+        headers.extend(
+            lines
+                .into_iter()
+                .map(|line| ("x-axp-cookie".to_owned(), line)),
+        );
+        let page_origin = parse_origin(base_url).as_ref().map(format_origin);
+        let page_site = schemeful_site(base_url);
+        for origin in self.frame_committed_origins(frame_id).await {
+            let in_other_process =
+                self.oopif_bridge.is_some() && schemeful_site(&origin) != page_site;
+            if in_other_process || page_origin.as_ref() == Some(&origin) {
+                continue;
+            }
+            let Some(lines) = self.cookie_snapshot_lines_for_top(base_url, &origin) else {
+                continue;
+            };
+            headers.extend(
+                lines
+                    .into_iter()
+                    .map(|line| ("x-axp-agent-cookie".to_owned(), format!("{origin}\t{line}"))),
+            );
+            headers.push(("x-axp-agent-cookie-origin".to_owned(), origin));
+        }
+    }
+
     pub(super) fn cookie_snapshot_lines(&self, url: &str) -> Option<Vec<String>> {
         self.cookie_snapshot_lines_for_top(url, url)
     }

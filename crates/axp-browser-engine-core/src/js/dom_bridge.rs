@@ -456,7 +456,7 @@ impl DomBridgeState {
         &mut self,
         doc_id: Option<u32>,
     ) -> Option<(&mut SlabDom, &mut bool, &JsLimits, bool)> {
-        let has_frames = !self.child_frames.is_empty();
+        let has_frames = self.has_iframes();
         let dom = if self.active_doc == doc_id {
             &mut self.dom
         } else {
@@ -477,7 +477,6 @@ impl DomBridgeState {
             .then(|| f(&self.dom, index))
     }
 
-    /// Return the active document's URL (child iframe URL when executing in a child frame, else `base_url`).
     /// Return the active document's own URL (`about:srcdoc`, `about:blank`, child URL, or root URL).
     pub(crate) fn active_document_url(&self) -> Option<&str> {
         if let Some(doc_id) = self.active_doc
@@ -504,30 +503,6 @@ impl DomBridgeState {
             }
         }
         self.base_url.as_deref()
-    }
-
-    /// Return the serialized origin (`"scheme://host[:port]"` or `"null"`) for `doc_id`.
-    pub(crate) fn document_origin_for(&self, doc_id: Option<u32>) -> String {
-        if let Some(id) = doc_id
-            && let Some(child) = self.child_frames.get(&id)
-            && child.opaque_origin
-        {
-            return "null".to_owned();
-        }
-        let Some(url) = self.document_base_url_for(doc_id) else {
-            return "null".to_owned();
-        };
-        url::Url::parse(url).map_or_else(
-            |_| "null".to_owned(),
-            |u| {
-                let o = u.origin();
-                if o.is_tuple() {
-                    o.ascii_serialization()
-                } else {
-                    "null".to_owned()
-                }
-            },
-        )
     }
 
     /// Return the serialized origin of the currently executing document.
@@ -608,11 +583,7 @@ impl DomBridgeState {
         if doc_a == doc_b {
             return true;
         }
-        let is_sandboxed = |doc: Option<u32>| {
-            doc.and_then(|id| self.child_frames.get(&id))
-                .is_some_and(|c| c.opaque_origin)
-        };
-        if is_sandboxed(doc_a) || is_sandboxed(doc_b) {
+        if self.is_opaque_doc(doc_a) || self.is_opaque_doc(doc_b) {
             return false;
         }
         let oa = self.document_origin_for(doc_a);
@@ -628,6 +599,9 @@ impl DomBridgeState {
                         c.url.is_empty()
                             || c.url.eq_ignore_ascii_case("about:blank")
                             || c.url.eq_ignore_ascii_case("about:srcdoc")
+                            || c.url
+                                .get(..5)
+                                .is_some_and(|p| p.eq_ignore_ascii_case("blob:"))
                     })
         };
         oa == "null" && ob == "null" && is_inherited(doc_a) && is_inherited(doc_b)
@@ -635,9 +609,29 @@ impl DomBridgeState {
 
     /// Return `true` when the currently active document has a sandboxed opaque origin.
     pub(crate) fn active_doc_is_opaque(&self) -> bool {
-        self.active_doc
-            .and_then(|id| self.child_frames.get(&id))
-            .is_some_and(|c| c.opaque_origin)
+        self.is_opaque_doc(self.active_doc)
+    }
+
+    /// Return `true` when a document in this agent has an `<iframe>` with a browsing context.
+    ///
+    /// Cross-origin iframes have a frame tree node and no `child_frames` entry.
+    pub(crate) fn has_iframes(&self) -> bool {
+        !self.child_frames.is_empty() || self.frame_tree.has_attached_children()
+    }
+
+    /// Return `true` when `doc_id` has a sandboxed opaque origin.
+    ///
+    /// A sandboxed iframe can be the primary document (`None`) of its own agent. The frame tree
+    /// then holds the flag, because `child_frames` lists only non-primary documents.
+    pub(crate) fn is_opaque_doc(&self, doc_id: Option<u32>) -> bool {
+        match doc_id {
+            Some(id) => self.child_frames.get(&id).is_some_and(|c| c.opaque_origin),
+            None => self
+                .frame_tree
+                .frame_id_for_doc(None)
+                .and_then(|fid| self.frame_tree.node(fid))
+                .is_some_and(|node| node.parent.is_some() && node.opaque_origin),
+        }
     }
 
     /// Check the RFC 9111 GET HTTP cache for this request; on miss, allocate a unique

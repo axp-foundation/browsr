@@ -1,0 +1,447 @@
+//! Layout-dependent `getComputedStyle` resolution (auto dimensions, grid tracks, and insets).
+
+use ecmar::Vm;
+
+use crate::css::{
+    ComputedStyle, Display, GridTrack, GridTrackBound, InteractionState, Length, MediaEnv, Position,
+};
+use crate::dom::{NO_NODE, SlabDom};
+use crate::js::ecmar_rt::get_vm_data;
+use crate::js::element::ElementHandle;
+use crate::js::iframe::with_doc_dom;
+use crate::layout::{LayoutTree, Rect};
+
+use super::computed_style::{ComputedStyleCache, ComputedStyleData};
+use super::computed_style_ext::format_px;
+
+type CbInfo = (bool, Rect, Option<(u32, Rect, f32)>);
+
+pub(super) fn resolve_layout_values(
+    vm: &mut Vm,
+    handle: &ElementHandle,
+    style: &ComputedStyle,
+    env: &MediaEnv,
+    data: &mut ComputedStyleData,
+) {
+    let raw_layout =
+        crate::js::doc_layout_cache::compute_doc_layout(vm, handle.doc_id, |dom, tree| {
+            let b = tree.get(handle.slot)?;
+            let [bt, br, bb, bl] = style.border_sides.used_widths();
+            let pad_x = style.padding.left.max(0.0) + style.padding.right.max(0.0);
+            let pad_y = style.padding.top.max(0.0) + style.padding.bottom.max(0.0);
+            let content_w = (b.bounds.width - pad_x - bl - br).max(0.0);
+            let content_h = (b.bounds.height - pad_y - bt - bb).max(0.0);
+            let width = (style.width == Length::Auto).then(|| format_px(content_w));
+            let height = (style.height == Length::Auto).then(|| format_px(content_h));
+            let grid_tpl = (style.display == Display::Grid).then(|| {
+                let inline = dom
+                    .get(handle.slot)
+                    .and_then(|n| n.attr("style"))
+                    .unwrap_or("");
+                let (col_max, row_max) = grid_child_max_sizes(dom, tree, handle.slot);
+                let cols = resolve_grid_template_css(
+                    inline,
+                    "grid-template-columns",
+                    style.grid_template_columns(),
+                    content_w,
+                    col_max,
+                    style,
+                    env,
+                );
+                let rows = resolve_grid_template_css(
+                    inline,
+                    "grid-template-rows",
+                    style.grid_template_rows(),
+                    content_h,
+                    row_max,
+                    style,
+                    env,
+                );
+                (cols, rows)
+            });
+            let cb_info = (style.position != Position::Static).then(|| {
+                let is_rel_or_sticky =
+                    matches!(style.position, Position::Relative | Position::Sticky);
+                let cb_slot = if style.position == Position::Fixed {
+                    None
+                } else if is_rel_or_sticky {
+                    dom.get(handle.slot)
+                        .map(|n| n.parent)
+                        .filter(|&p| p != NO_NODE)
+                } else {
+                    b.offset_parent_slot
+                };
+                let cb_rect = cb_slot.and_then(|sid| {
+                    let cb_box = tree.get(sid)?;
+                    Some((sid, cb_box.bounds, cb_box.border_width))
+                });
+                (is_rel_or_sticky, b.bounds, cb_rect)
+            });
+            Some((width, height, grid_tpl, cb_info))
+        });
+    let Ok(Some((width, height, grid_tpl, cb_info))) = raw_layout else {
+        return;
+    };
+    if let Some(w) = width {
+        data.props.insert("width".to_owned(), w);
+    }
+    if let Some(h) = height {
+        data.props.insert("height".to_owned(), h);
+    }
+    if let Some((cols, rows)) = grid_tpl {
+        if let Some(c) = cols {
+            data.props.insert("grid-template-columns".to_owned(), c);
+        }
+        if let Some(r) = rows {
+            data.props.insert("grid-template-rows".to_owned(), r);
+        }
+    }
+    if let Some(cb) = cb_info {
+        apply_inset_values(vm, handle.doc_id, style, env, cb, data);
+    }
+}
+
+fn apply_inset_values(
+    vm: &mut Vm,
+    doc_id: Option<u32>,
+    style: &ComputedStyle,
+    env: &MediaEnv,
+    (is_rel_or_sticky, b_bounds, cb_rect): CbInfo,
+    data: &mut ComputedStyleData,
+) {
+    let cb_borders =
+        cb_rect.map(|(sid, _, fallback)| lookup_slot_border_widths(vm, doc_id, sid, fallback));
+    let (cb_x, cb_y, cb_w, cb_h) = match (cb_rect, cb_borders) {
+        (Some((_, rect, _)), Some([ct, cr, cb_b, cl])) => (
+            rect.x + cl,
+            rect.y + ct,
+            (rect.width - cl - cr).max(0.0),
+            (rect.height - ct - cb_b).max(0.0),
+        ),
+        _ => (0.0, 0.0, env.viewport_width, env.viewport_height),
+    };
+    let [top, right, bottom, left] = if is_rel_or_sticky {
+        let (t, bt) = resolve_relative_inset_pair(style.top, style.bottom, cb_h, env);
+        let (l, r) = resolve_relative_inset_pair(style.left, style.right, cb_w, env);
+        [t, r, bt, l]
+    } else {
+        [
+            resolve_inset_side(style.top, cb_h, b_bounds.y - cb_y, env),
+            resolve_inset_side(
+                style.right,
+                cb_w,
+                (cb_x + cb_w) - (b_bounds.x + b_bounds.width),
+                env,
+            ),
+            resolve_inset_side(
+                style.bottom,
+                cb_h,
+                (cb_y + cb_h) - (b_bounds.y + b_bounds.height),
+                env,
+            ),
+            resolve_inset_side(style.left, cb_w, b_bounds.x - cb_x, env),
+        ]
+    };
+    data.props.insert("top".to_owned(), top);
+    data.props.insert("right".to_owned(), right);
+    data.props.insert("bottom".to_owned(), bottom);
+    data.props.insert("left".to_owned(), left);
+}
+
+fn lookup_slot_border_widths(
+    vm: &mut Vm,
+    doc_id: Option<u32>,
+    slot_id: u32,
+    fallback_bw: f32,
+) -> [f32; 4] {
+    let bw = fallback_bw.max(0.0);
+    let found = with_doc_dom(vm, doc_id, |state| {
+        let cache = get_vm_data::<ComputedStyleCache>(vm)?;
+        if !cache.valid || cache.key.doc_id != doc_id {
+            return None;
+        }
+        let (s, _) = cache.compiled.resolve_element_with_custom_props(
+            &state.dom,
+            slot_id,
+            &InteractionState::default(),
+        )?;
+        Some(s.border_sides.used_widths())
+    });
+    found.ok().flatten().unwrap_or([bw, bw, bw, bw])
+}
+
+fn grid_child_max_sizes(dom: &SlabDom, tree: &LayoutTree, slot: u32) -> (f32, f32) {
+    let Some(node) = dom.get(slot) else {
+        return (0.0, 0.0);
+    };
+    let (mut mw, mut mh) = (0.0_f32, 0.0_f32);
+    for &child in &node.children {
+        if let Some(cb) = tree.get(child) {
+            mw = mw.max(cb.bounds.width);
+            mh = mh.max(cb.bounds.height);
+        }
+    }
+    (mw, mh)
+}
+
+fn extract_inline_decl<'a>(inline: &'a str, prop: &str) -> Option<&'a str> {
+    let mut found = None;
+    for part in inline.split(';') {
+        if let Some((k, v)) = part.split_once(':')
+            && k.trim().eq_ignore_ascii_case(prop)
+        {
+            found = Some(v.trim());
+        }
+    }
+    found
+}
+
+fn resolve_grid_template_css(
+    inline: &str,
+    prop: &str,
+    tracks: &[GridTrack],
+    avail: f32,
+    first_auto_size: f32,
+    style: &ComputedStyle,
+    env: &MediaEnv,
+) -> Option<String> {
+    let raw = extract_inline_decl(inline, prop);
+    if let Some(val) = raw
+        && val.contains('[')
+        && let Some(resolved) = resolve_named_track_list(val, avail, first_auto_size, style, env)
+    {
+        return Some(resolved);
+    }
+    if tracks.is_empty() {
+        return None;
+    }
+    let resolved = resolve_track_slice(tracks, avail, first_auto_size);
+    Some(
+        resolved
+            .into_iter()
+            .map(format_px)
+            .collect::<Vec<_>>()
+            .join(" "),
+    )
+}
+
+fn resolve_track_slice(tracks: &[GridTrack], avail: f32, first_auto_size: f32) -> Vec<f32> {
+    let eval_bound = |b: GridTrackBound| match b {
+        GridTrackBound::Px(px) => Some(px.max(0.0)),
+        GridTrackBound::Percent(p) => Some((avail * p / 100.0).max(0.0)),
+        GridTrackBound::Auto | GridTrackBound::Fr(_) => None,
+    };
+    let mut sizes = vec![0.0_f32; tracks.len()];
+    let mut frs = vec![0.0_f32; tracks.len()];
+    let mut used = 0.0_f32;
+    let mut total_fr = 0.0_f32;
+    for (i, &tr) in tracks.iter().enumerate() {
+        match tr {
+            GridTrack::Px(px) => {
+                sizes[i] = px.max(0.0);
+                used += sizes[i];
+            }
+            GridTrack::Fr(fr) => {
+                frs[i] = fr.max(0.0);
+                total_fr += frs[i];
+            }
+            GridTrack::Auto => {
+                if i == 0 {
+                    sizes[i] = first_auto_size.max(0.0);
+                    used += sizes[i];
+                }
+            }
+            GridTrack::MinMax { min, max } => {
+                let mn = eval_bound(min).unwrap_or(0.0);
+                let mx = eval_bound(max).unwrap_or(mn);
+                sizes[i] = mn.max(mx);
+                used += sizes[i];
+            }
+        }
+    }
+    if total_fr > 0.0 {
+        let rem = (avail - used).max(0.0);
+        for (i, &fr) in frs.iter().enumerate() {
+            if fr > 0.0 {
+                sizes[i] = rem * (fr / total_fr);
+            }
+        }
+    }
+    sizes
+}
+
+fn resolve_named_track_list(
+    raw: &str,
+    avail: f32,
+    first_auto_size: f32,
+    style: &ComputedStyle,
+    env: &MediaEnv,
+) -> Option<String> {
+    let mut tokens = Vec::new();
+    let (mut start, mut paren, mut brk) = (None, 0usize, 0usize);
+    for (idx, ch) in raw.char_indices() {
+        match ch {
+            '(' => {
+                start.get_or_insert(idx);
+                paren = paren.saturating_add(1);
+            }
+            ')' => paren = paren.saturating_sub(1),
+            '[' => {
+                start.get_or_insert(idx);
+                brk = brk.saturating_add(1);
+            }
+            ']' => brk = brk.saturating_sub(1),
+            c if c.is_ascii_whitespace() && paren == 0 && brk == 0 => {
+                if let Some(s) = start.take() {
+                    tokens.push(&raw[s..idx]);
+                }
+            }
+            _ => {
+                start.get_or_insert(idx);
+            }
+        }
+    }
+    if let Some(s) = start {
+        tokens.push(&raw[s..]);
+    }
+    let mut line_names: Vec<Vec<String>> = vec![Vec::new()];
+    let mut tracks: Vec<GridTrack> = Vec::new();
+    let mut pending = false;
+    for tok in tokens {
+        if let Some(inner) = tok.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+            if pending {
+                return None;
+            }
+            let names: Vec<String> = inner.split_ascii_whitespace().map(str::to_owned).collect();
+            if let Some(last) = line_names.last_mut() {
+                last.extend(names);
+            }
+            pending = true;
+        } else {
+            let tr = parse_simple_track_for_css(tok, avail, style, env)?;
+            tracks.push(tr);
+            line_names.push(Vec::new());
+            pending = false;
+        }
+    }
+    if tracks.is_empty() {
+        return None;
+    }
+    let sizes = resolve_track_slice(&tracks, avail, first_auto_size);
+    let mut out = Vec::new();
+    for (i, sz) in sizes.into_iter().enumerate() {
+        if let Some(names) = line_names.get(i).filter(|n| !n.is_empty()) {
+            out.push(format!("[{}]", names.join(" ")));
+        }
+        out.push(format_px(sz));
+    }
+    if let Some(names) = line_names.get(tracks.len()).filter(|n| !n.is_empty()) {
+        out.push(format!("[{}]", names.join(" ")));
+    }
+    Some(out.join(" "))
+}
+
+fn parse_simple_track_for_css(
+    tok: &str,
+    avail: f32,
+    style: &ComputedStyle,
+    env: &MediaEnv,
+) -> Option<GridTrack> {
+    let t = tok.trim();
+    if matches!(t, "auto" | "min-content" | "max-content") {
+        return Some(GridTrack::Auto);
+    }
+    if let Some(fr) = t.strip_suffix("fr") {
+        let n = fr.trim().parse::<f32>().ok()?;
+        return n.is_finite().then_some(GridTrack::Fr(n.max(0.0)));
+    }
+    if let Some(inner) = t.strip_prefix("minmax(").and_then(|s| s.strip_suffix(')')) {
+        let (a, b) = inner.split_once(',')?;
+        let parse_b = |s: &str| {
+            let s = s.trim();
+            if matches!(s, "auto" | "min-content" | "max-content") {
+                return Some(GridTrackBound::Auto);
+            }
+            let px = eval_len_against(s, avail, style, env)?;
+            Some(GridTrackBound::Px(px))
+        };
+        return Some(GridTrack::MinMax {
+            min: parse_b(a)?,
+            max: parse_b(b)?,
+        });
+    }
+    Some(GridTrack::Px(eval_len_against(t, avail, style, env)?))
+}
+
+#[allow(clippy::question_mark)]
+fn eval_len_against(tok: &str, avail: f32, style: &ComputedStyle, env: &MediaEnv) -> Option<f32> {
+    let t = tok.trim().to_ascii_lowercase();
+    if let Some(inner) = t.strip_prefix("calc(").and_then(|s| s.strip_suffix(')')) {
+        if let Some((a, b)) = inner.split_once(" + ") {
+            return Some(
+                (eval_len_against(a, avail, style, env)? + eval_len_against(b, avail, style, env)?)
+                    .max(0.0),
+            );
+        }
+        if let Some((a, b)) = inner.split_once(" - ") {
+            return Some(
+                (eval_len_against(a, avail, style, env)? - eval_len_against(b, avail, style, env)?)
+                    .max(0.0),
+            );
+        }
+        return eval_len_against(inner, avail, style, env);
+    }
+    if t == "0" {
+        return Some(0.0);
+    }
+    let (num, mult) = if let Some(n) = t.strip_suffix("px") {
+        (n, 1.0)
+    } else if let Some(n) = t.strip_suffix('%') {
+        (n, avail / 100.0)
+    } else if let Some(n) = t.strip_suffix("rem") {
+        (n, style.root_font_size)
+    } else if let Some(n) = t.strip_suffix("em") {
+        (n, style.font_size)
+    } else if let Some(n) = t.strip_suffix("vw") {
+        (n, env.viewport_width / 100.0)
+    } else if let Some(n) = t.strip_suffix("vh") {
+        (n, env.viewport_height / 100.0)
+    } else {
+        return None;
+    };
+    let v = num.trim().parse::<f32>().ok()?;
+    v.is_finite().then_some((v * mult).max(0.0))
+}
+
+fn eval_inset_length(len: Length, basis: f32, env: &MediaEnv) -> Option<f32> {
+    if let Some(vp_px) = len.resolve_viewport_px(env.viewport_width, env.viewport_height) {
+        return Some(vp_px);
+    }
+    match len {
+        Length::Px(px) => Some(px),
+        Length::Percent(pct) => Some(basis * pct / 100.0),
+        Length::Calc { px, pct } => Some(basis * pct / 100.0 + px),
+        Length::Auto | Length::Vw(_) | Length::Vh(_) | Length::Vmin(_) | Length::Vmax(_) => None,
+    }
+}
+
+fn resolve_relative_inset_pair(
+    first: Length,
+    second: Length,
+    basis: f32,
+    env: &MediaEnv,
+) -> (String, String) {
+    match (
+        eval_inset_length(first, basis, env),
+        eval_inset_length(second, basis, env),
+    ) {
+        (None, None) => ("0px".to_owned(), "0px".to_owned()),
+        (Some(a), None) => (format_px(a), format_px(-a)),
+        (None, Some(b)) => (format_px(-b), format_px(b)),
+        (Some(a), Some(_b)) => (format_px(a), format_px(-a)),
+    }
+}
+
+fn resolve_inset_side(len: Length, basis: f32, auto_px: f32, env: &MediaEnv) -> String {
+    format_px(eval_inset_length(len, basis, env).unwrap_or(auto_px))
+}

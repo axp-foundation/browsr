@@ -38,6 +38,18 @@ pub(crate) struct TickOutcome {
 impl FrameJsRealm {
     /// Advance due timers by `advance_ms`, fire one `requestAnimationFrame` wave with
     /// monotonic elapsed timestamp, and drain microtasks and mutation observers.
+    /// Cancel queued callbacks that belong to `doc_id`.
+    pub(super) fn cancel_doc_work(&mut self, doc_id: Option<u32>) {
+        let Some(realm) = self.realm.as_mut() else {
+            return;
+        };
+        let vm = realm.vm_mut();
+        crate::js::web_apis::cancel_doc_timers(vm, doc_id);
+        crate::js::web_std::cancel_doc_raf_and_microtasks(vm, doc_id);
+        crate::js::focus_forms::cancel_doc_idle_callbacks(vm, doc_id);
+        crate::js::observer::remove_doc_observers(vm, doc_id);
+    }
+
     pub(super) fn apply_pending_idb_seed(vm: &mut Vm, seeds: &[axp_browser_ipc::WireIdbDbSeed]) {
         let origin =
             with_bridge(vm, |s| s.active_document_origin()).unwrap_or_else(|_| "null".to_owned());
@@ -209,11 +221,7 @@ impl FrameJsRealm {
         }) else {
             return (JsRunOutcome::default(), false, None);
         };
-        let onclick_src = dom
-            .get_checked(handle.slot, handle.generation)
-            .and_then(|node| node.attr("onclick"))
-            .map(str::to_owned)
-            .filter(|src| !src.trim().is_empty());
+        let has_onclick = crate::js::has_inline_handler(dom, handle.slot, "click");
         let js_href_src = dom
             .get_checked(handle.slot, handle.generation)
             .and_then(|node| {
@@ -225,7 +233,7 @@ impl FrameJsRealm {
             });
 
         if self.realm.is_none() {
-            if onclick_src.is_none() && js_href_src.is_none() {
+            if !has_onclick && js_href_src.is_none() {
                 return (JsRunOutcome::default(), true, None);
             }
             if let Err(err) = self.init_context(dom, limits, base_url, &mut storage, fetch_cache) {
@@ -248,14 +256,7 @@ impl FrameJsRealm {
             );
         };
         let (prevented, error) = with_turn_stop(realm.vm_mut(), limits, |vm| {
-            run_click_turn(
-                handle,
-                onclick_src.as_deref(),
-                js_href_src.as_deref(),
-                shared,
-                vm,
-                &watchdog,
-            )
+            run_click_turn(handle, js_href_src.as_deref(), shared, vm, &watchdog)
         });
         let outcome = match self.take_turn_outcome(dom, &mut storage, 0, prevented) {
             Ok(o) => o,
@@ -702,16 +703,12 @@ fn record_turn_error(slot: &mut Option<CoreEngineError>, err: CoreEngineError) -
 
 fn run_click_turn(
     handle: crate::js::element::ElementHandle,
-    onclick_src: Option<&str>,
     js_href_src: Option<&str>,
     shared: &Rc<RefCell<DomBridgeState>>,
     vm: &mut Vm,
     watchdog: &WatchdogTimer,
 ) -> (bool, Option<CoreEngineError>) {
-    let mut error = onclick_src.and_then(|src| run_onclick_handler(src, shared, vm, watchdog));
-    if error.as_ref().is_some_and(is_timeout_error) {
-        return (false, error);
-    }
+    let mut error = None;
     let prevented = match dispatch_event_with_key(handle, "click", true, true, None, vm) {
         Ok(p) => p,
         Err(err) => {
@@ -723,7 +720,7 @@ fn run_click_turn(
     };
     if !prevented
         && let Some(href_src) = js_href_src
-        && let Some(href_err) = run_onclick_handler(href_src, shared, vm, watchdog)
+        && let Some(href_err) = run_javascript_url(href_src, shared, vm, watchdog)
         && record_turn_error(&mut error, href_err)
     {
         return (prevented, error);
@@ -739,7 +736,7 @@ fn run_click_turn(
     (prevented, error)
 }
 
-fn run_onclick_handler(
+fn run_javascript_url(
     src: &str,
     shared: &Rc<RefCell<DomBridgeState>>,
     vm: &mut Vm,

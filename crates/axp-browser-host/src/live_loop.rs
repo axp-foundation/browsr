@@ -503,6 +503,12 @@ impl<A: EngineAdapter + 'static> LiveTabScheduler<A> {
             .unwrap_or(0)
     }
 
+    /// Return `true` while a fetch or a script navigation is in flight for any tab.
+    #[must_use]
+    pub(crate) fn has_background_work(&self) -> bool {
+        self.in_flight_fetch_entries() > 0 || !self.in_flight_navs.is_empty()
+    }
+
     fn spawn_subresources(
         &mut self,
         tab_id: u64,

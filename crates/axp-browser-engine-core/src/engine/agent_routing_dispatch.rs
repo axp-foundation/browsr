@@ -262,10 +262,8 @@ pub(super) fn tick_agent_pool(
     let mut outbound = Vec::new();
 
     for (_key, agent) in frame.agent_pool.iter_mut() {
-        let primary_fid = agent.primary_frame_id;
         let Some((child_url, child_origin, child_opaque)) = agent
-            .docs
-            .get(&primary_fid)
+            .lead_doc()
             .map(|d| (d.url.clone(), d.origin.clone(), d.opaque_origin))
         else {
             continue;

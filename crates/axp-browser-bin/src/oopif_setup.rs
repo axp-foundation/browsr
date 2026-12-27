@@ -70,6 +70,26 @@ fn resolve_renderer_child_binary_from(
     exe
 }
 
+/// Build the config for a sandboxed renderer child process.
+#[cfg(unix)]
+pub(crate) fn default_renderer_child_config(
+    allow_loopback: bool,
+    allow_degraded_sandbox: bool,
+    proxy_url: Option<String>,
+    browser_headers: bool,
+) -> ChildRendererConfig {
+    ChildRendererConfig {
+        binary: resolve_renderer_child_binary(),
+        sandbox: cfg!(target_os = "linux"),
+        allow_degraded_sandbox,
+        allow_jit: true,
+        open_timeout: DEFAULT_OOPIF_OPEN_TIMEOUT,
+        allow_loopback,
+        proxy_url,
+        browser_headers,
+    }
+}
+
 /// Construct a default [`OopifProcessPoolBridge`] sharing `cookie_jar` and matching
 /// the parent command's loopback, degraded-sandbox, proxy, and header settings.
 ///
@@ -89,17 +109,12 @@ pub(crate) fn default_oopif_bridge(
     proxy_url: Option<String>,
     browser_headers: bool,
 ) -> Arc<OopifProcessPoolBridge> {
-    let binary = resolve_renderer_child_binary();
-    let config = ChildRendererConfig {
-        binary,
-        sandbox: cfg!(target_os = "linux"),
-        allow_degraded_sandbox,
-        allow_jit: true,
-        open_timeout: DEFAULT_OOPIF_OPEN_TIMEOUT,
+    let config = default_renderer_child_config(
         allow_loopback,
+        allow_degraded_sandbox,
         proxy_url,
         browser_headers,
-    };
+    );
     Arc::new(OopifProcessPoolBridge::new(
         profile_id,
         config,
@@ -123,17 +138,12 @@ pub(crate) fn default_oopif_bridge_with_replay(
     har_replay: Option<Arc<axp_browser_net::HarReplayStore>>,
     user_agent: Option<String>,
 ) -> Arc<OopifProcessPoolBridge> {
-    let binary = resolve_renderer_child_binary();
-    let config = ChildRendererConfig {
-        binary,
-        sandbox: cfg!(target_os = "linux"),
-        allow_degraded_sandbox,
-        allow_jit: true,
-        open_timeout: DEFAULT_OOPIF_OPEN_TIMEOUT,
+    let config = default_renderer_child_config(
         allow_loopback,
+        allow_degraded_sandbox,
         proxy_url,
         browser_headers,
-    };
+    );
     let mut bridge = OopifProcessPoolBridge::new(profile_id, config, cookie_jar, web_storage);
     if let Some(store) = har_replay {
         bridge = bridge.with_har_replay(store);

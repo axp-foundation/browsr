@@ -7,7 +7,6 @@ use ecmar::heap::CellRef;
 use ecmar::{EcmaResult, Handle, HostData, JsValue, Vm};
 
 use crate::js::dom_bridge::with_bridge;
-use crate::js::dom_extras::{camel_to_kebab, set_style_prop};
 use crate::js::ecmar_rt::{
     arg, arg_str, define_accessor, define_method, get_prop, get_this_data, get_this_data_mut,
     get_vm_data, install_host_data_object, js_bool, js_null, js_num, js_str, js_undef,
@@ -17,6 +16,12 @@ use crate::js::ecmar_rt::{
 use crate::js::element::{ElementHandle, require_live_handle};
 use crate::js::event_ctors::build_event_object;
 use crate::js::web_apis::{TimerEntry, push_host_timer};
+
+use super::animate_interp::{
+    AnimationOptions, Keyframe, apply_styles, capture_underlying_styles, eval_styles_at,
+    expand_font_shorthand_keyframes, parse_keyframes, parse_options, resolve_keyframe_keywords,
+    restore_inline_styles,
+};
 
 const MAX_TIMER_DELAY_MS: f64 = 60_000.0;
 
@@ -90,43 +95,13 @@ fn unregister_animation(vm: &mut Vm, reg_id: u64) {
     }
 }
 
-struct AnimationOptions {
-    duration_ms: f64,
-    fill: String,
-    iterations: f64,
-    delay_ms: f64,
-    id: String,
-}
-
-impl Default for AnimationOptions {
-    fn default() -> Self {
-        Self {
-            duration_ms: 0.0,
-            fill: "none".to_owned(),
-            iterations: 1.0,
-            delay_ms: 0.0,
-            id: String::new(),
-        }
-    }
-}
-
-impl AnimationOptions {
-    fn active_end_time(&self) -> f64 {
-        if !self.iterations.is_finite() {
-            return f64::INFINITY;
-        }
-        self.delay_ms.max(0.0) + self.duration_ms * self.iterations
-    }
-
-    fn commits_on_finish(&self) -> bool {
-        self.fill == "forwards" || self.fill == "both"
-    }
-}
-
 struct AnimationState {
     reg_id: u64,
     target: ElementHandle,
-    final_styles: Vec<(String, String)>,
+    keyframes: Vec<Keyframe>,
+    props: Vec<String>,
+    underlying: HashMap<String, String>,
+    original_inline: HashMap<String, String>,
     opts: AnimationOptions,
     play_state: String,
     current_time: Option<f64>,
@@ -141,6 +116,22 @@ struct AnimationState {
     oncancel: JsValue,
     onremove: JsValue,
     listeners: HashMap<String, Vec<JsValue>>,
+}
+
+impl AnimationState {
+    fn styles_at_progress(&self, progress: f64) -> Vec<(String, String)> {
+        eval_styles_at(
+            &self.keyframes,
+            &self.props,
+            &self.underlying,
+            self.opts.composite,
+            progress,
+        )
+    }
+
+    fn final_styles(&self) -> Vec<(String, String)> {
+        self.styles_at_progress(1.0)
+    }
 }
 
 impl HostData for AnimationState {
@@ -177,120 +168,19 @@ fn is_callable(vm: &Vm, val: JsValue) -> bool {
     })
 }
 
-fn is_keyframe_meta(key: &str) -> bool {
-    matches!(key, "offset" | "easing" | "composite")
-}
-
-fn parse_keyframes(vm: &mut Vm, val: JsValue) -> Vec<(String, String)> {
-    let Some(h) = val.as_handle() else {
-        return Vec::new();
-    };
-    let mut final_map: HashMap<String, String> = HashMap::new();
-    if let Some(items) = vm.heap.array(h).map(|s| s.to_vec()) {
-        for item in items {
-            collect_object_frame_styles(vm, item, false, &mut final_map);
+fn apply_animation_at_current_time(vm: &Vm, anim: Handle) {
+    let update = vm.host_data::<AnimationState>(anim).map(|st| {
+        let styles = st
+            .current_time
+            .and_then(|ct| st.opts.active_progress(ct))
+            .map(|p| st.styles_at_progress(p));
+        (st.target.clone(), styles, st.original_inline.clone())
+    });
+    if let Some((target, styles, orig)) = update {
+        match styles {
+            Some(list) => apply_styles(vm, &target, &list),
+            None => restore_inline_styles(vm, &target, &orig),
         }
-    } else {
-        collect_object_frame_styles(vm, val, true, &mut final_map);
-    }
-    final_map.into_iter().collect()
-}
-
-fn collect_object_frame_styles(
-    vm: &mut Vm,
-    frame_val: JsValue,
-    unwrap_arrays: bool,
-    out: &mut HashMap<String, String>,
-) {
-    let Some(frame_h) = frame_val.as_handle() else {
-        return;
-    };
-    let keys: Vec<String> = match vm.heap.obj(frame_h) {
-        Some(obj) => vm
-            .shapes
-            .keys(obj.shape())
-            .iter()
-            .filter(|k| !k.is_private())
-            .map(|k| vm.shapes.key_name(*k).into_owned())
-            .collect(),
-        None => return,
-    };
-    for key in keys {
-        if is_keyframe_meta(&key) {
-            continue;
-        }
-        let Ok(raw_v) = get_prop(vm, frame_h, &key) else {
-            continue;
-        };
-        let picked = if unwrap_arrays {
-            raw_v
-                .as_handle()
-                .and_then(|arr_h| vm.heap.array(arr_h))
-                .and_then(|items| items.last().copied())
-                .unwrap_or(raw_v)
-        } else {
-            raw_v
-        };
-        if picked.is_nullish() {
-            continue;
-        }
-        let kebab = camel_to_kebab(&key).into_owned();
-        out.insert(kebab, vm.format_value(picked));
-    }
-}
-
-fn parse_options(vm: &mut Vm, val: JsValue) -> AnimationOptions {
-    let mut opts = AnimationOptions::default();
-    if val.is_nullish() {
-        return opts;
-    }
-    let Some(h) = val.as_handle() else {
-        let n = vm.to_number(val);
-        if n.is_finite() && n > 0.0 {
-            opts.duration_ms = n;
-        }
-        return opts;
-    };
-    if let Ok(d) = get_prop(vm, h, "duration")
-        && !d.is_nullish()
-    {
-        let n = vm.to_number(d);
-        if n.is_finite() && n > 0.0 {
-            opts.duration_ms = n;
-        }
-    }
-    if let Ok(f) = get_prop(vm, h, "fill")
-        && !f.is_nullish()
-    {
-        opts.fill = vm.format_value(f);
-    }
-    if let Ok(it) = get_prop(vm, h, "iterations")
-        && !it.is_nullish()
-    {
-        let n = vm.to_number(it);
-        if !n.is_nan() && n >= 0.0 {
-            opts.iterations = n;
-        }
-    }
-    if let Ok(delay) = get_prop(vm, h, "delay")
-        && !delay.is_nullish()
-    {
-        let n = vm.to_number(delay);
-        if n.is_finite() {
-            opts.delay_ms = n;
-        }
-    }
-    if let Ok(id) = get_prop(vm, h, "id")
-        && !id.is_nullish()
-    {
-        opts.id = vm.format_value(id);
-    }
-    opts
-}
-
-fn apply_final_styles(vm: &Vm, target: &ElementHandle, styles: &[(String, String)]) {
-    for (prop, value) in styles {
-        set_style_prop(vm, target, prop, value);
     }
 }
 
@@ -340,7 +230,7 @@ fn finish_animation(vm: &mut Vm, anim: Handle) -> EcmaResult<()> {
                 let should_settle = !st.settled;
                 st.settled = true;
                 let styles = if st.opts.commits_on_finish() {
-                    Some(st.final_styles.clone())
+                    Some(st.final_styles())
                 } else {
                     None
                 };
@@ -356,7 +246,7 @@ fn finish_animation(vm: &mut Vm, anim: Handle) -> EcmaResult<()> {
         };
     unregister_animation(vm, reg_id);
     if let Some(styles) = styles_to_apply {
-        apply_final_styles(vm, &target, &styles);
+        apply_styles(vm, &target, &styles);
     }
     if should_settle {
         let _ = vm.call_value(resolve, js_undef(), &[anim_val]);
@@ -366,21 +256,29 @@ fn finish_animation(vm: &mut Vm, anim: Handle) -> EcmaResult<()> {
 }
 
 fn cancel_animation(vm: &mut Vm, anim: Handle) -> EcmaResult<()> {
-    let (reg_id, reject, should_settle) = match vm.host_data_mut::<AnimationState>(anim) {
-        Some(st) => {
-            if st.play_state == "idle" && st.settled {
-                return Ok(());
+    let (reg_id, reject, should_settle, target, orig) =
+        match vm.host_data_mut::<AnimationState>(anim) {
+            Some(st) => {
+                if st.play_state == "idle" && st.settled {
+                    return Ok(());
+                }
+                st.play_state = "idle".to_owned();
+                st.current_time = None;
+                st.start_time = None;
+                let should_settle = !st.settled;
+                st.settled = true;
+                (
+                    st.reg_id,
+                    st.reject,
+                    should_settle,
+                    st.target.clone(),
+                    st.original_inline.clone(),
+                )
             }
-            st.play_state = "idle".to_owned();
-            st.current_time = None;
-            st.start_time = None;
-            let should_settle = !st.settled;
-            st.settled = true;
-            (st.reg_id, st.reject, should_settle)
-        }
-        None => return Ok(()),
-    };
+            None => return Ok(()),
+        };
     unregister_animation(vm, reg_id);
+    restore_inline_styles(vm, &target, &orig);
     if should_settle {
         let err = make_dom_exception_obj(vm, "AbortError", "The user aborted a request.")?;
         let _ = vm.call_value(reject, js_undef(), &[err]);
@@ -460,6 +358,9 @@ fn attach_animation_timing_props(vm: &mut Vm, anim: Handle) -> EcmaResult<()> {
             let next = parse_opt_finite(vm, args);
             if let Some(st) = get_this_data_mut::<AnimationState>(vm, this) {
                 st.current_time = next;
+            }
+            if let Some(h) = this.as_handle() {
+                apply_animation_at_current_time(vm, h);
             }
             Ok(js_undef())
         })),
@@ -657,9 +558,9 @@ fn attach_animation_methods(vm: &mut Vm, anim: Handle) -> EcmaResult<()> {
         "commitStyles",
         Box::new(|vm, this, _| {
             let target_and_styles = get_this_data::<AnimationState>(vm, this)
-                .map(|st| (st.target.clone(), st.final_styles.clone()));
+                .map(|st| (st.target.clone(), st.final_styles()));
             if let Some((target, styles)) = target_and_styles {
-                apply_final_styles(vm, &target, &styles);
+                apply_styles(vm, &target, &styles);
             }
             Ok(js_undef())
         }),
@@ -733,8 +634,11 @@ fn attach_animation_event_target(vm: &mut Vm, anim: Handle) -> EcmaResult<()> {
 /// Implementation of `Element.prototype.animate(keyframes, options)`.
 pub(crate) fn element_animate(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
     let target = require_live_handle(vm, this)?;
-    let final_styles = parse_keyframes(vm, arg(args, 0));
+    let (mut keyframes, mut props) = parse_keyframes(vm, arg(args, 0));
     let opts = parse_options(vm, arg(args, 1));
+    expand_font_shorthand_keyframes(vm, this, &target, &mut keyframes, &mut props);
+    let (original_inline, underlying) = capture_underlying_styles(vm, this, &target, &props);
+    resolve_keyframe_keywords(vm, this, &target, &original_inline, &mut keyframes);
     let doc_id = target.doc_id;
     let total_ms = opts.active_end_time();
     let instant_finish = total_ms == 0.0;
@@ -744,7 +648,10 @@ pub(crate) fn element_animate(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> E
     let state = AnimationState {
         reg_id: 0,
         target,
-        final_styles,
+        keyframes,
+        props,
+        underlying,
+        original_inline,
         opts,
         play_state: "running".to_owned(),
         current_time: Some(0.0),
@@ -777,9 +684,12 @@ pub(crate) fn element_animate(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> E
 
     if instant_finish {
         finish_animation(vm, anim)?;
-    } else if should_schedule_timer {
-        let clamped_ms = total_ms.round().clamp(0.0, MAX_TIMER_DELAY_MS) as u64;
-        schedule_finish_timer(vm, reg_id, clamped_ms, doc_id);
+    } else {
+        apply_animation_at_current_time(vm, anim);
+        if should_schedule_timer {
+            let clamped_ms = total_ms.round().clamp(0.0, MAX_TIMER_DELAY_MS) as u64;
+            schedule_finish_timer(vm, reg_id, clamped_ms, doc_id);
+        }
     }
     Ok(anim_val)
 }
@@ -852,9 +762,77 @@ mod tests {
                 "playing:running",
                 "after:finished:1:onfinish,ev-finish",
                 "cancel:idle:true",
-                "committed:scale(2)",
+                "committed:matrix(2, 0, 0, 2, 0, 0)",
                 "finished:true:finished",
                 "rejected:AbortError",
+            ]
+        );
+    }
+
+    #[test]
+    fn element_animate_interpolates_at_current_time_and_negative_delay() {
+        let logs = run(
+            r#"<html><body><div id="box" style="margin-left: 50px; background-color: rgb(0, 0, 0);"></div></body></html>"#,
+            r#"
+            const el = document.getElementById("box");
+            const a1 = el.animate([{ rowGap: "10px" }, { rowGap: "40px" }], { duration: 1000, fill: "forwards" });
+            a1.pause();
+            a1.currentTime = 500;
+            console.log("gap:" + el.style.rowGap);
+
+            const a2 = el.animate([{ backgroundColor: "rgb(0, 0, 0)" }, { backgroundColor: "green" }], { duration: 1000, delay: -300, fill: "both" });
+            console.log("bg:" + el.style.backgroundColor);
+
+            const a3 = el.animate(
+                [{ marginLeft: "100px", composite: "add" }, { marginLeft: "200px", composite: "add" }],
+                { duration: 1000, fill: "forwards" }
+            );
+            a3.pause();
+            a3.currentTime = 500;
+            console.log("ml:" + el.style.marginLeft);
+            a3.cancel();
+            console.log("ml-after-cancel:" + el.style.marginLeft);
+            "#,
+        );
+        assert_eq!(
+            logs,
+            vec![
+                "gap:25px",
+                "bg:rgb(0, 38, 0)",
+                "ml:200px",
+                "ml-after-cancel:50px",
+            ]
+        );
+    }
+
+    #[test]
+    fn element_animate_resolves_css_wide_and_currentcolor_keywords() {
+        let logs = run(
+            r#"<html><body><div id="p" style="row-gap: 90px; background-color: rgb(238, 238, 238);"><div id="c" style="color: rgba(0, 0, 255, 0.5);"></div></div></body></html>"#,
+            r#"
+            const el = document.getElementById("c");
+            const a1 = el.animate([{ rowGap: "inherit" }, { rowGap: "20px" }], { duration: 1000, fill: "both" });
+            a1.pause();
+            a1.currentTime = 300;
+            console.log("inherit-gap:" + el.style.rowGap);
+
+            const a2 = el.animate([{ backgroundColor: "initial" }, { backgroundColor: "green" }], { duration: 1000, fill: "both" });
+            a2.pause();
+            a2.currentTime = 300;
+            console.log("initial-bg:" + el.style.backgroundColor);
+
+            const a3 = el.animate([{ backgroundColor: "currentcolor" }, { backgroundColor: "rgba(0, 255, 0, 0.75)" }], { duration: 1000, fill: "both" });
+            a3.pause();
+            a3.currentTime = 500;
+            console.log("cc-bg:" + el.style.backgroundColor);
+            "#,
+        );
+        assert_eq!(
+            logs,
+            vec![
+                "inherit-gap:69px",
+                "initial-bg:rgba(0, 128, 0, 0.30196078)",
+                "cc-bg:rgba(0, 153, 102, 0.62745098)",
             ]
         );
     }

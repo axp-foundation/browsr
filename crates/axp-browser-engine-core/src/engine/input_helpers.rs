@@ -63,14 +63,6 @@ pub(super) fn find_editable_ancestor(dom: &SlabDom, start: u32) -> Option<u32> {
     None
 }
 
-pub(super) fn find_attr_ancestor(dom: &SlabDom, start: u32, name: &str) -> Option<String> {
-    let idx = dom.ancestor_with_attr(start, name)?;
-    dom.attr(idx, name)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
-}
-
 fn interactive_ancestors(dom: &SlabDom, start: u32) -> Vec<u32> {
     let mut out = Vec::new();
     let mut current = start;

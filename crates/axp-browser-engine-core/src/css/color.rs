@@ -20,7 +20,30 @@ fn parse_color(value: &str) -> Option<Color> {
 }
 
 fn parse_color_with_depth(value: &str, current: Option<Color>, depth: usize) -> Option<Color> {
+    if depth >= MAX_COLOR_MIX_DEPTH {
+        return None;
+    }
     let v = value.trim();
+    let ctx = super::color_spaces::ColorParseContext {
+        current_color: current,
+        is_dark: false,
+    };
+    if let Some(ext) = super::color_spaces::parse_extended_color_fn(v, ctx) {
+        return Some(ext);
+    }
+    if let Some(base) = parse_color_base_with_depth(v, current, depth) {
+        return Some(base);
+    }
+    super::color_value::parse_computed_color(v, ctx)
+        .map(super::color_value::ComputedColor::to_srgb_u8)
+}
+
+/// Parse only base CSS color forms (no extended Color 4/5 dispatch) to prevent recursion cycles.
+pub(super) fn parse_color_base(value: &str, current: Option<Color>) -> Option<Color> {
+    parse_color_base_with_depth(value.trim(), current, 0)
+}
+
+fn parse_color_base_with_depth(v: &str, current: Option<Color>, depth: usize) -> Option<Color> {
     if v.eq_ignore_ascii_case("currentcolor") {
         return current;
     }
@@ -31,7 +54,16 @@ fn parse_color_with_depth(value: &str, current: Option<Color>, depth: usize) -> 
         return parse_color_mix_fn(inner, current, depth);
     }
     if let Some(inner) = strip_color_fn(v, "color(") {
-        return parse_color_fn(inner);
+        return parse_color_fn(inner).or_else(|| {
+            super::color_value::parse_computed_color(
+                v,
+                super::color_spaces::ColorParseContext {
+                    current_color: current,
+                    is_dark: false,
+                },
+            )
+            .map(super::color_value::ComputedColor::to_srgb_u8)
+        });
     }
     if let Some(inner) = strip_color_fn(v, "rgba(").or_else(|| strip_color_fn(v, "rgb(")) {
         return parse_rgb_color(inner);
@@ -83,14 +115,14 @@ fn parse_hex_color(hex: &str) -> Option<Color> {
     }
 }
 
-fn split_color_args(inner: &str) -> Option<([&str; 3], Option<&str>)> {
+fn split_color_args(inner: &str) -> Option<([&str; 3], Option<&str>, bool)> {
     let trimmed = inner.trim();
     if trimmed.contains(',') {
         let parts: Vec<&str> = trimmed.split(',').map(str::trim).collect();
         if parts.len() < 3 || parts.len() > 4 {
             return None;
         }
-        return Some(([parts[0], parts[1], parts[2]], parts.get(3).copied()));
+        return Some(([parts[0], parts[1], parts[2]], parts.get(3).copied(), true));
     }
     let (channels_part, alpha_part) = match trimmed.split_once('/') {
         Some((lhs, rhs)) => (lhs.trim(), Some(rhs.trim())),
@@ -100,7 +132,11 @@ fn split_color_args(inner: &str) -> Option<([&str; 3], Option<&str>)> {
     if parts.len() != 3 {
         return None;
     }
-    Some(([parts[0], parts[1], parts[2]], alpha_part))
+    Some(([parts[0], parts[1], parts[2]], alpha_part, false))
+}
+
+fn is_none_tok(tok: &str) -> bool {
+    tok.eq_ignore_ascii_case("none")
 }
 
 fn parse_rgb_channel(tok: &str) -> Option<u8> {
@@ -133,7 +169,23 @@ fn parse_alpha_channel(tok: &str) -> Option<u8> {
 }
 
 fn parse_rgb_color(inner: &str) -> Option<Color> {
-    let ([r_tok, g_tok, b_tok], a_tok) = split_color_args(inner)?;
+    let ([r_tok, g_tok, b_tok], a_tok, has_comma) = split_color_args(inner)?;
+    if has_comma {
+        if [r_tok, g_tok, b_tok]
+            .into_iter()
+            .chain(a_tok)
+            .any(is_none_tok)
+        {
+            return None;
+        }
+        let pct_count = [r_tok, g_tok, b_tok]
+            .into_iter()
+            .filter(|t| t.ends_with('%'))
+            .count();
+        if pct_count != 0 && pct_count != 3 {
+            return None;
+        }
+    }
     let r = parse_rgb_channel(r_tok)?;
     let g = parse_rgb_channel(g_tok)?;
     let b = parse_rgb_channel(b_tok)?;
@@ -173,7 +225,17 @@ fn parse_hsl_component(tok: &str) -> Option<f32> {
 }
 
 fn parse_hsl_color(inner: &str) -> Option<Color> {
-    let ([h_tok, s_tok, l_tok], a_tok) = split_color_args(inner)?;
+    let ([h_tok, s_tok, l_tok], a_tok, has_comma) = split_color_args(inner)?;
+    if has_comma
+        && ([h_tok, s_tok, l_tok]
+            .into_iter()
+            .chain(a_tok)
+            .any(is_none_tok)
+            || !s_tok.ends_with('%')
+            || !l_tok.ends_with('%'))
+    {
+        return None;
+    }
     let h = parse_hue_deg(h_tok)?;
     let s = parse_hsl_component(s_tok)?;
     let l = parse_hsl_component(l_tok)?;
@@ -486,6 +548,87 @@ const NAMED_COLORS: &[(&str, [u8; 3])] = &[
     ("yellowgreen", [154, 205, 50]),
 ];
 
+const SYSTEM_COLORS: &[(&str, [u8; 3])] = &[
+    ("accentcolor", [0, 120, 212]),
+    ("accentcolortext", [255, 255, 255]),
+    ("activetext", [255, 0, 0]),
+    ("buttonborder", [118, 118, 118]),
+    ("buttonface", [240, 240, 240]),
+    ("buttontext", [0, 0, 0]),
+    ("canvas", [255, 255, 255]),
+    ("canvastext", [0, 0, 0]),
+    ("field", [255, 255, 255]),
+    ("fieldtext", [0, 0, 0]),
+    ("graytext", [109, 109, 109]),
+    ("highlight", [0, 120, 212]),
+    ("highlighttext", [255, 255, 255]),
+    ("linktext", [0, 0, 238]),
+    ("mark", [255, 255, 0]),
+    ("marktext", [0, 0, 0]),
+    ("selecteditem", [0, 120, 212]),
+    ("selecteditemtext", [255, 255, 255]),
+    ("visitedtext", [85, 26, 139]),
+];
+
+/// Return `true` when `name` matches a CSS Color 4 system color keyword (ASCII case-insensitive).
+pub(crate) fn is_system_color(name: &str) -> bool {
+    let trimmed = name.trim();
+    if trimmed.len() > 24 || !trimmed.is_ascii() {
+        return false;
+    }
+    let mut buf = [0u8; 24];
+    for (dst, &src) in buf.iter_mut().zip(trimmed.as_bytes()) {
+        *dst = src.to_ascii_lowercase();
+    }
+    let Ok(lower) = std::str::from_utf8(&buf[..trimmed.len()]) else {
+        return false;
+    };
+    SYSTEM_COLORS
+        .binary_search_by_key(&lower, |&(k, _)| k)
+        .is_ok()
+}
+
+/// Return `true` when `value` uses CSS Color 5 relative color syntax (`<fn>(from ...)`).
+fn is_relative_color_syntax(value: &str) -> bool {
+    let Some((_, rest)) = value.split_once('(') else {
+        return false;
+    };
+    let inner = rest.trim_start();
+    inner
+        .get(..4)
+        .is_some_and(|kw| kw.eq_ignore_ascii_case("from"))
+        && inner.as_bytes().get(4).is_some_and(u8::is_ascii_whitespace)
+}
+
+/// Canonicalize a CSS color value for inline `style` serialization.
+pub(crate) fn canonicalize_inline_color(value: &str) -> Option<String> {
+    let trimmed = value.trim();
+    if is_system_color(trimmed)
+        || parse_named_color(trimmed).is_some()
+        || trimmed.eq_ignore_ascii_case("currentcolor")
+    {
+        return Some(trimmed.to_ascii_lowercase());
+    }
+    if is_relative_color_syntax(trimmed) {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if (lower.starts_with("hsl(") || lower.starts_with("hsla("))
+        && lower.ends_with(')')
+        && super::color_value_parse::has_deferred_color_calc(trimmed)
+    {
+        return super::color_value_parse::format_deferred_hsl(trimmed);
+    }
+    let ctx = super::color_spaces::ColorParseContext {
+        current_color: None,
+        is_dark: false,
+    };
+    if let Some(parsed) = super::color_value::parse_computed_color(trimmed, ctx) {
+        return Some(parsed.to_css_string());
+    }
+    None
+}
+
 fn parse_named_color(name: &str) -> Option<Color> {
     if name.eq_ignore_ascii_case("transparent") {
         return Some(Color {
@@ -503,10 +646,16 @@ fn parse_named_color(name: &str) -> Option<Color> {
         *dst = src.to_ascii_lowercase();
     }
     let lower = std::str::from_utf8(&buf[..name.len()]).ok()?;
-    let idx = NAMED_COLORS
-        .binary_search_by_key(&lower, |&(k, _)| k)
-        .ok()?;
-    let [r, g, b] = NAMED_COLORS[idx].1;
+    let idx = NAMED_COLORS.binary_search_by_key(&lower, |&(k, _)| k).ok();
+    let [r, g, b] = match idx {
+        Some(i) => NAMED_COLORS[i].1,
+        None => {
+            let si = SYSTEM_COLORS
+                .binary_search_by_key(&lower, |&(k, _)| k)
+                .ok()?;
+            SYSTEM_COLORS[si].1
+        }
+    };
     Some(Color { r, g, b, a: 255 })
 }
 
@@ -583,6 +732,20 @@ mod tests {
                 a: 128,
             })
         );
+        for invalid in [
+            "hsl(none, none, none)",
+            "hsla(none, none, none, none)",
+            "hsl(none, 100%, 50%)",
+            "hsla(120, 100%, 50%, none)",
+            "hsl(10, 50%, 0)",
+            "hsl(0, 50, 30%)",
+            "hsl(0, 50%, 30)",
+            "hsla(10, 50%, 0, 1)",
+            "hsl(0, 50, 30%, 1)",
+            "hsl(0, 50%, 30, 1)",
+        ] {
+            assert_eq!(parse_color(invalid), None, "should reject {invalid}");
+        }
     }
 
     #[test]

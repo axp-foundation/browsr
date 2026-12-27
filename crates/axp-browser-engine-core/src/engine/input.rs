@@ -10,15 +10,14 @@ use crate::error::CoreEngineError;
 use crate::layout::HitTestOutcome;
 
 use super::frame_state::{
-    FetchCacheMap, FrameState, apply_script_to_frame, dispatch_dom_event_to_frame,
-    normalized_origin, record_ime_sequence,
+    FetchCacheMap, FrameState, dispatch_dom_event_to_frame, normalized_origin, record_ime_sequence,
 };
 use super::ime::{
     commit_ime_to_contenteditable, dispatch_beforeinput_prevented, insert_br_in_contenteditable,
     pop_char_from_contenteditable, try_exec_command_on_selection,
 };
 use super::input_helpers::{
-    EditableKind, editable_kind, find_attr_ancestor, find_editable_ancestor, is_interactive_slot,
+    EditableKind, editable_kind, find_editable_ancestor, is_interactive_slot,
     resolve_get_form_action, resolve_navigation_url, shared_interactive_ancestor,
 };
 use super::renderer::CoreRenderer;
@@ -259,11 +258,6 @@ fn handle_pointer_up(
         .get(up_slot)
         .map_or(down_gen, |slot| slot.generation);
 
-    if let Some(onclick_src) = find_attr_ancestor(&frame.dom, up_slot, "onclick") {
-        let _ = apply_script_to_frame(frame, &onclick_src, fetch_cache, local_storage);
-        applied = true;
-    }
-
     let click_prevented = dispatch_dom_event_to_frame(
         frame,
         up_slot,
@@ -362,11 +356,6 @@ fn handle_text_input(
     let Some(kind) = editable_kind(&frame.dom, slot_index, slot_gen) else {
         return unchanged_outcome(frame);
     };
-    let oninput = frame
-        .dom
-        .get(slot_index)
-        .and_then(|slot| slot.attr("oninput"))
-        .map(str::to_owned);
 
     match kind {
         EditableKind::FormControl => {
@@ -393,10 +382,6 @@ fn handle_text_input(
             commit_ime_to_contenteditable(frame, slot_index, &filtered, fetch_cache, local_storage);
             restyle_for_interaction(frame);
         }
-    }
-
-    if let Some(script) = oninput {
-        let _ = apply_script_to_frame(frame, &script, fetch_cache, local_storage);
     }
 
     let _ = dispatch_dom_event_to_frame(
@@ -471,11 +456,6 @@ fn handle_backspace(
     let Some(kind) = editable_kind(&frame.dom, slot_index, slot_gen) else {
         return unchanged_outcome(frame);
     };
-    let oninput = frame
-        .dom
-        .get(slot_index)
-        .and_then(|slot| slot.attr("oninput"))
-        .map(str::to_owned);
 
     let changed = match kind {
         EditableKind::FormControl => {
@@ -512,9 +492,6 @@ fn handle_backspace(
         }
     };
 
-    if changed && let Some(script) = oninput {
-        let _ = apply_script_to_frame(frame, &script, fetch_cache, local_storage);
-    }
     if changed {
         let _ = dispatch_dom_event_to_frame(
             frame,
@@ -556,15 +533,7 @@ fn handle_delete(
     let changed =
         try_exec_command_on_selection(frame, "forwardDelete", "", fetch_cache, local_storage);
     if changed {
-        let oninput = frame
-            .dom
-            .get(slot_index)
-            .and_then(|slot| slot.attr("oninput"))
-            .map(str::to_owned);
         restyle_for_interaction(frame);
-        if let Some(script) = oninput {
-            let _ = apply_script_to_frame(frame, &script, fetch_cache, local_storage);
-        }
         let _ = dispatch_dom_event_to_frame(
             frame,
             slot_index,
@@ -608,11 +577,6 @@ fn handle_enter(
             ) {
                 return applied_outcome(frame);
             }
-            let oninput = frame
-                .dom
-                .get(slot_index)
-                .and_then(|slot| slot.attr("oninput"))
-                .map(str::to_owned);
             if !try_exec_command_on_selection(
                 frame,
                 "insertLineBreak",
@@ -623,9 +587,6 @@ fn handle_enter(
                 insert_br_in_contenteditable(&mut frame.dom, slot_index);
             }
             restyle_for_interaction(frame);
-            if let Some(script) = oninput {
-                let _ = apply_script_to_frame(frame, &script, fetch_cache, local_storage);
-            }
             let _ = dispatch_dom_event_to_frame(
                 frame,
                 slot_index,

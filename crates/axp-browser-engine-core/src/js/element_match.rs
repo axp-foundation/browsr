@@ -12,16 +12,7 @@ use crate::js::web_apis::parse_selector_cached;
 use super::element::{ElementHandle, MAX_PARENT_HOPS, make_element_object, with_live_node};
 
 pub(super) fn element_click(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
-    let (handle, onclick_src) = with_live_node(vm, this, |_, handle, node| {
-        let src = node
-            .attr("onclick")
-            .map(str::to_owned)
-            .filter(|s| !s.trim().is_empty());
-        (handle, src)
-    })?;
-    if let Some(src) = onclick_src {
-        let _ = vm.eval_source(&src)?;
-    }
+    let handle = with_live_node(vm, this, |_, handle, _| handle)?;
     dispatch_event_on_handle(handle, "click", vm)
 }
 

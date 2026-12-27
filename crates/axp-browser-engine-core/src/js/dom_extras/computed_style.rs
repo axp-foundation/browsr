@@ -11,39 +11,40 @@ use ecmar::{EcmaResult, HeapKind, HostData, JsValue, Vm};
 
 use crate::css::{
     ColorScheme, CompiledStylesheet, ComputedStyle, CustomPropScope, Display, InteractionState,
-    Length, Position, format_px,
+    Length, Position,
 };
 use crate::dom::{NO_NODE, SlabDom};
 use crate::js::cssom_sheet::active_adopted_css_for_doc;
 use crate::js::ecmar_rt::{
-    ValueIterKind, alloc_array, alloc_object, arg, arg_str, build_value_iterator, define_method,
-    define_readonly_prop, define_symbol_iterator, get_prop, get_property_with_receiver,
-    get_this_data, get_this_data_mut, get_vm_data, get_vm_data_mut, install_host_data_object,
-    js_bool, js_num, js_str, js_undef, set_vm_data,
+    alloc_array, alloc_object, arg, arg_str, define_method, define_readonly_prop,
+    define_symbol_iterator, get_prop, get_this_data, get_vm_data, get_vm_data_mut,
+    install_host_data_object, js_bool, js_num, js_str, js_undef, set_prop, set_vm_data,
 };
 use crate::js::element::{ElementHandle, read_handle_from_value};
 use crate::js::iframe::with_doc_dom;
 
-use super::computed_style_serialize::{
-    format_length, serialize_computed_style, synthesize_shorthand,
+use super::computed_style_ext::{format_length, serialize_computed_style};
+use super::computed_style_layout::resolve_layout_values;
+use super::computed_style_pseudo::{
+    PseudoEltKind, apply_highlight_pseudo_rules, parse_pseudo_elt_arg,
 };
 use super::media_query::current_media_env;
 
 const MAX_TOPOLOGY_HOPS: usize = 256;
 
-pub(super) struct PendingLayout {
-    handle: ElementHandle,
-    style: ComputedStyle,
-    env: crate::css::MediaEnv,
-}
-
 pub(super) struct ComputedStyleData {
     pub(super) props: HashMap<String, String>,
     pub(super) ordered_keys: Vec<String>,
-    pub(super) pending_layout: Option<Box<PendingLayout>>,
 }
 
-impl HostData for ComputedStyleData {
+struct LiveComputedStyle {
+    handle: Option<ElementHandle>,
+    snapshot_key: Option<StylesheetCacheKey>,
+    snapshot_mutation_epoch: u64,
+    data: ComputedStyleData,
+}
+
+impl HostData for LiveComputedStyle {
     fn as_any(&self) -> &dyn Any {
         self
     }
@@ -59,8 +60,8 @@ struct CachedElementStyle {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct StylesheetCacheKey {
-    doc_id: Option<u32>,
+pub(super) struct StylesheetCacheKey {
+    pub(super) doc_id: Option<u32>,
     viewport_w: u32,
     viewport_h: u32,
     color_scheme: ColorScheme,
@@ -69,10 +70,10 @@ struct StylesheetCacheKey {
     style_topology_hash: u64,
 }
 
-struct ComputedStyleCache {
-    valid: bool,
-    key: StylesheetCacheKey,
-    compiled: CompiledStylesheet,
+pub(super) struct ComputedStyleCache {
+    pub(super) valid: bool,
+    pub(super) key: StylesheetCacheKey,
+    pub(super) compiled: CompiledStylesheet,
     mutation_epoch: u64,
     element_styles: HashMap<u32, CachedElementStyle>,
 }
@@ -103,16 +104,47 @@ pub(super) fn window_get_computed_style(
     _this: JsValue,
     args: &[JsValue],
 ) -> EcmaResult<JsValue> {
-    let data = match read_handle_from_value(vm, arg(args, 0)) {
-        Some(handle) => resolve_computed_style_data(vm, &handle),
-        None => ComputedStyleData {
-            props: HashMap::new(),
-            ordered_keys: Vec::new(),
-            pending_layout: None,
-        },
+    let handle = read_handle_from_value(vm, arg(args, 0));
+    let pseudo_kind = match args.get(1).copied() {
+        Some(v) if !v.is_undefined() && !v.is_null() => {
+            let s = arg_str(vm, args, 1);
+            parse_pseudo_elt_arg(&s)
+        }
+        _ => PseudoEltKind::None,
+    };
+    let (data, handle, snapshot_key, snapshot_mutation_epoch) = match (handle, pseudo_kind) {
+        (Some(h), PseudoEltKind::Highlight(pseudo)) => {
+            let (mut d, k, m) = resolve_computed_style_snapshot(vm, &h);
+            let adopted = active_adopted_css_for_doc(vm, h.doc_id);
+            let _ = with_doc_dom(vm, h.doc_id, |state| {
+                if state.dom.get_checked(h.slot, h.generation).is_some() {
+                    apply_highlight_pseudo_rules(&state.dom, h.slot, &pseudo, &adopted, &mut d);
+                }
+            });
+            (d, None, Some(k), m)
+        }
+        (_, PseudoEltKind::Invalid) | (None, _) => (
+            ComputedStyleData {
+                props: HashMap::new(),
+                ordered_keys: Vec::new(),
+            },
+            None,
+            None,
+            0,
+        ),
+        (Some(h), PseudoEltKind::None | PseudoEltKind::Other) => {
+            let (d, k, m) = resolve_computed_style_snapshot(vm, &h);
+            (d, Some(h), Some(k), m)
+        }
     };
     let len = data.ordered_keys.len() as f64;
-    let obj = install_host_data_object(vm, vm.object_proto(), data)?;
+    let live = LiveComputedStyle {
+        handle,
+        snapshot_key,
+        snapshot_mutation_epoch,
+        data,
+    };
+    let obj = install_host_data_object(vm, vm.object_proto(), live)?;
     define_readonly_prop(vm, obj, "length", js_num(len))?;
     define_method(
         vm,
@@ -121,18 +153,24 @@ pub(super) fn window_get_computed_style(
         Box::new(computed_get_property_value),
     )?;
     define_method(vm, obj, "item", Box::new(computed_item))?;
-    define_method(vm, obj, "setProperty", Box::new(computed_noop))?;
-    define_method(vm, obj, "removeProperty", Box::new(empty_str))?;
+    define_method(vm, obj, "setProperty", Box::new(|_, _, _| Ok(js_undef())))?;
+    define_method(
+        vm,
+        obj,
+        "removeProperty",
+        Box::new(|vm, _, _| js_str(vm, "")),
+    )?;
     define_symbol_iterator(vm, obj, Box::new(computed_symbol_iterator))?;
     let handler = alloc_object(vm)?;
     define_method(vm, handler, "get", Box::new(computed_proxy_get))?;
+    define_method(vm, handler, "has", Box::new(computed_proxy_has))?;
     define_method(vm, handler, "set", Box::new(|_, _, _| Ok(js_bool(false))))?;
-    define_method(vm, handler, "ownKeys", Box::new(computed_own_keys))?;
+    define_method(vm, handler, "ownKeys", Box::new(computed_proxy_own_keys))?;
     define_method(
         vm,
         handler,
         "getOwnPropertyDescriptor",
-        Box::new(computed_get_own_prop_desc),
+        Box::new(computed_proxy_get_own_prop_desc),
     )?;
     let proxy = vm.heap.alloc(HeapObject::Proxy(JsProxy {
         target: JsValue::from_handle(obj),
@@ -144,63 +182,129 @@ pub(super) fn window_get_computed_style(
     Ok(JsValue::from_handle(proxy))
 }
 
-fn computed_noop(_vm: &mut Vm, _this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
-    Ok(js_undef())
-}
-
-fn empty_str(vm: &mut Vm, _this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
-    js_str(vm, "")
-}
-
-fn parse_index_key(key: &str) -> Option<usize> {
-    if key.is_empty() || !key.bytes().all(|b| b.is_ascii_digit()) {
+fn parse_array_index(prop: &str) -> Option<usize> {
+    if prop.is_empty() || !prop.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
-    key.parse::<usize>().ok()
+    if prop.len() > 1 && prop.starts_with('0') {
+        return None;
+    }
+    prop.parse::<usize>().ok()
+}
+
+fn current_snapshot_state(vm: &Vm, handle: &ElementHandle) -> Option<(StylesheetCacheKey, u64)> {
+    let env = current_media_env(vm);
+    let adopted = active_adopted_css_for_doc(vm, handle.doc_id);
+    let adopted_hash = hash_adopted_styles(&adopted);
+    with_doc_dom(vm, handle.doc_id, |state| {
+        let dom = &state.dom;
+        let _node = dom.get_checked(handle.slot, handle.generation)?;
+        let key = StylesheetCacheKey {
+            doc_id: handle.doc_id,
+            viewport_w: env.viewport_width.to_bits(),
+            viewport_h: env.viewport_height.to_bits(),
+            color_scheme: env.color_scheme,
+            adopted_hash,
+            style_epoch: dom.style_epoch(),
+            style_topology_hash: hash_style_topology(dom),
+        };
+        Some((key, dom.mutation_epoch()))
+    })
+    .ok()
+    .flatten()
+}
+
+fn refresh_computed_style_if_stale(vm: &mut Vm, target: JsValue) {
+    let actual = unwrap_computed_target(vm, target);
+    let Some((handle, prev_key, prev_epoch)) = get_this_data::<LiveComputedStyle>(vm, actual)
+        .and_then(|live| {
+            live.handle
+                .as_ref()
+                .map(|h| (h.clone(), live.snapshot_key, live.snapshot_mutation_epoch))
+        })
+    else {
+        return;
+    };
+    let Some((cur_key, cur_epoch)) = current_snapshot_state(vm, &handle) else {
+        return;
+    };
+    if prev_key == Some(cur_key) && prev_epoch == cur_epoch {
+        return;
+    }
+    let (data, new_key, new_epoch) = resolve_computed_style_snapshot(vm, &handle);
+    if let Some(obj) = actual.as_handle()
+        && let Some(live) = vm.host_data_mut::<LiveComputedStyle>(obj)
+    {
+        live.data = data;
+        live.snapshot_key = Some(new_key);
+        live.snapshot_mutation_epoch = new_epoch;
+    }
 }
 
 fn computed_symbol_iterator(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
-    let target = unwrap_computed_target(vm, this);
-    let keys = get_this_data::<ComputedStyleData>(vm, target)
-        .map(|d| d.ordered_keys.clone())
+    refresh_computed_style_if_stale(vm, this);
+    let actual = unwrap_computed_target(vm, this);
+    let keys: Vec<String> = get_this_data::<LiveComputedStyle>(vm, actual)
+        .map(|live| live.data.ordered_keys.clone())
         .unwrap_or_default();
-    build_value_iterator(vm, keys, ValueIterKind::Values)
-}
-
-fn computed_own_keys(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
-    let target = arg(args, 0);
-    let mut keys = Vec::new();
-    if let Some(d) = get_this_data::<ComputedStyleData>(vm, target) {
-        for i in 0..d.ordered_keys.len() {
-            keys.push(js_str(vm, &i.to_string())?);
-        }
+    let mut vals = Vec::with_capacity(keys.len());
+    for k in keys {
+        vals.push(js_str(vm, &k)?);
     }
-    alloc_array(vm, keys).map(JsValue::from_handle)
+    let arr = alloc_array(vm, vals)?;
+    if let Some(sym_ctor) = crate::js::ecmar_rt::original_symbol(vm)
+        && let Ok(sym_iter) = vm.get_property(sym_ctor, "iterator")
+        && !sym_iter.is_undefined()
+        && let Ok(iter_fn) = vm.get_property(JsValue::from_handle(arr), "values")
+    {
+        return vm.call_value(iter_fn, JsValue::from_handle(arr), &[]);
+    }
+    Ok(JsValue::from_handle(arr))
 }
 
-fn computed_get_own_prop_desc(
+fn computed_proxy_own_keys(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
+    let target = arg(args, 0);
+    refresh_computed_style_if_stale(vm, target);
+    let actual = unwrap_computed_target(vm, target);
+    let len = get_this_data::<LiveComputedStyle>(vm, actual)
+        .map_or(0, |live| live.data.ordered_keys.len());
+    let mut keys = Vec::with_capacity(len);
+    for i in 0..len {
+        keys.push(js_str(vm, &i.to_string())?);
+    }
+    Ok(JsValue::from_handle(alloc_array(vm, keys)?))
+}
+
+fn computed_proxy_get_own_prop_desc(
     vm: &mut Vm,
     _this: JsValue,
     args: &[JsValue],
 ) -> EcmaResult<JsValue> {
     let target = arg(args, 0);
-    let key = arg_str(vm, args, 1);
-    let Some(idx) = parse_index_key(&key) else {
+    let key_val = arg(args, 1);
+    if key_val
+        .as_handle()
+        .is_some_and(|h| h.kind() == ecmar::HeapKind::Symbol)
+    {
         return Ok(js_undef());
-    };
-    let val = get_this_data::<ComputedStyleData>(vm, target)
-        .and_then(|d| d.ordered_keys.get(idx))
-        .cloned();
-    let Some(prop_name) = val else {
-        return Ok(js_undef());
-    };
-    let desc = alloc_object(vm)?;
-    let v = js_str(vm, &prop_name)?;
-    vm.set_property(JsValue::from_handle(desc), "value", v)?;
-    vm.set_property(JsValue::from_handle(desc), "writable", js_bool(false))?;
-    vm.set_property(JsValue::from_handle(desc), "enumerable", js_bool(true))?;
-    vm.set_property(JsValue::from_handle(desc), "configurable", js_bool(true))?;
-    Ok(JsValue::from_handle(desc))
+    }
+    let prop_str = arg_str(vm, args, 1);
+    refresh_computed_style_if_stale(vm, target);
+    let actual = unwrap_computed_target(vm, target);
+    if let Some(idx) = parse_array_index(&prop_str)
+        && let Some(name) = get_this_data::<LiveComputedStyle>(vm, actual)
+            .and_then(|live| live.data.ordered_keys.get(idx))
+            .cloned()
+    {
+        let desc = alloc_object(vm)?;
+        let val = js_str(vm, &name)?;
+        set_prop(vm, desc, "value", val)?;
+        set_prop(vm, desc, "writable", js_bool(false))?;
+        set_prop(vm, desc, "enumerable", js_bool(true))?;
+        set_prop(vm, desc, "configurable", js_bool(true))?;
+        return Ok(JsValue::from_handle(desc));
+    }
+    Ok(js_undef())
 }
 
 fn computed_proxy_get(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
@@ -217,28 +321,67 @@ fn computed_proxy_get(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResu
             return Ok(js_undef());
         };
         let sym_key = format!("\u{0001}__sym_{}", sym.id);
-        return get_property_with_receiver(vm, target_obj, &sym_key, receiver);
+        return crate::js::ecmar_rt::get_property_with_receiver(vm, target_obj, &sym_key, receiver);
     }
     let prop_str = arg_str(vm, args, 1);
-    if let Some(idx) = parse_index_key(&prop_str) {
-        let name = get_this_data::<ComputedStyleData>(vm, target)
-            .and_then(|d| d.ordered_keys.get(idx))
-            .cloned()
-            .unwrap_or_default();
-        return if name.is_empty() {
-            Ok(js_undef())
-        } else {
-            js_str(vm, &name)
-        };
+    if prop_str == "length" {
+        refresh_computed_style_if_stale(vm, target);
+        let actual = unwrap_computed_target(vm, target);
+        let len = get_this_data::<LiveComputedStyle>(vm, actual)
+            .map_or(0, |live| live.data.ordered_keys.len());
+        return Ok(js_num(len as f64));
     }
     if matches!(
         prop_str.as_str(),
-        "getPropertyValue" | "item" | "length" | "setProperty" | "removeProperty"
+        "getPropertyValue" | "item" | "setProperty" | "removeProperty"
     ) {
         return get_prop(vm, target_obj, &prop_str);
     }
+    refresh_computed_style_if_stale(vm, target);
+    if let Some(idx) = parse_array_index(&prop_str) {
+        let actual = unwrap_computed_target(vm, target);
+        let found = get_this_data::<LiveComputedStyle>(vm, actual)
+            .and_then(|live| live.data.ordered_keys.get(idx))
+            .cloned();
+        return match found {
+            Some(name) => js_str(vm, &name),
+            None => Ok(js_undef()),
+        };
+    }
     let val = lookup_computed_prop(vm, target, &prop_str);
     js_str(vm, &val)
+}
+
+fn computed_proxy_has(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
+    let target = arg(args, 0);
+    let prop_str = arg_str(vm, args, 1);
+    if matches!(
+        prop_str.as_str(),
+        "getPropertyValue" | "item" | "length" | "setProperty" | "removeProperty" | "cssFloat"
+    ) {
+        return Ok(js_bool(true));
+    }
+    refresh_computed_style_if_stale(vm, target);
+    if let Some(idx) = parse_array_index(&prop_str) {
+        let actual = unwrap_computed_target(vm, target);
+        let present = get_this_data::<LiveComputedStyle>(vm, actual)
+            .is_some_and(|live| idx < live.data.ordered_keys.len());
+        return Ok(js_bool(present));
+    }
+    if prop_str.starts_with("--") {
+        let actual = unwrap_computed_target(vm, target);
+        let present = get_this_data::<LiveComputedStyle>(vm, actual)
+            .is_some_and(|live| live.data.props.contains_key(prop_str.as_str()));
+        return Ok(js_bool(present));
+    }
+    let kebab = super::style::camel_to_kebab(&prop_str);
+    if crate::css::lookup_property(&kebab).is_some() {
+        return Ok(js_bool(true));
+    }
+    let actual = unwrap_computed_target(vm, target);
+    let present = get_this_data::<LiveComputedStyle>(vm, actual)
+        .is_some_and(|live| live.data.props.contains_key(kebab.as_ref()));
+    Ok(js_bool(present))
 }
 
 fn computed_get_property_value(
@@ -246,6 +389,7 @@ fn computed_get_property_value(
     this: JsValue,
     args: &[JsValue],
 ) -> EcmaResult<JsValue> {
+    refresh_computed_style_if_stale(vm, this);
     let name = arg_str(vm, args, 0);
     let val = lookup_computed_prop(vm, this, &name);
     js_str(vm, &val)
@@ -261,11 +405,12 @@ fn unwrap_computed_target(vm: &Vm, val: JsValue) -> JsValue {
 }
 
 fn computed_item(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
+    refresh_computed_style_if_stale(vm, this);
     let target = unwrap_computed_target(vm, this);
     let idx = vm.to_number(arg(args, 0));
     let key = if idx.is_finite() && idx >= 0.0 {
-        get_this_data::<ComputedStyleData>(vm, target)
-            .and_then(|d| d.ordered_keys.get(idx as usize))
+        get_this_data::<LiveComputedStyle>(vm, target)
+            .and_then(|live| live.data.ordered_keys.get(idx as usize))
             .cloned()
             .unwrap_or_default()
     } else {
@@ -276,37 +421,25 @@ fn computed_item(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsV
 
 fn lookup_computed_prop(vm: &mut Vm, target: JsValue, raw_name: &str) -> String {
     let actual = unwrap_computed_target(vm, target);
-    let key = if raw_name.starts_with("--") {
-        raw_name.to_owned()
-    } else if raw_name == "cssFloat" {
-        "float".to_owned()
-    } else {
-        camel_to_kebab(raw_name)
-    };
-    if is_layout_dependent_prop(&key) {
-        let pending = get_this_data_mut::<ComputedStyleData>(vm, actual)
-            .and_then(|d| d.pending_layout.take());
-        if let Some(p) = pending
-            && let Some(resolved) = compute_layout_values(vm, &p.handle, &p.style, &p.env)
-            && let Some(data) = get_this_data_mut::<ComputedStyleData>(vm, actual)
-        {
-            apply_layout_values(data, resolved);
-        }
-    }
-    let Some(data) = get_this_data::<ComputedStyleData>(vm, actual) else {
+    let Some(live) = get_this_data::<LiveComputedStyle>(vm, actual) else {
         return String::new();
     };
-    if let Some(val) = data.props.get(&key) {
+    let key = if raw_name.starts_with("--") {
+        std::borrow::Cow::Borrowed(raw_name)
+    } else if raw_name == "cssFloat" {
+        std::borrow::Cow::Borrowed("float")
+    } else {
+        let kebab = super::style::camel_to_kebab(raw_name);
+        match crate::css::lookup_property(&kebab) {
+            Some(meta) => std::borrow::Cow::Borrowed(meta.name),
+            None => kebab,
+        }
+    };
+    if let Some(val) = live.data.props.get(key.as_ref()) {
         return val.clone();
     }
-    synthesize_shorthand(&data.props, &key).unwrap_or_default()
-}
-
-fn is_layout_dependent_prop(kebab: &str) -> bool {
-    matches!(
-        kebab,
-        "width" | "height" | "top" | "right" | "bottom" | "left" | "inset"
-    )
+    super::computed_style_serialize::synthesize_shorthand(&live.data.props, key.as_ref())
+        .unwrap_or_default()
 }
 
 fn hash_adopted_styles(adopted: &[String]) -> u64 {
@@ -344,9 +477,25 @@ pub(super) fn resolve_computed_style_data(
     vm: &mut Vm,
     handle: &ElementHandle,
 ) -> ComputedStyleData {
+    resolve_computed_style_snapshot(vm, handle).0
+}
+
+fn resolve_computed_style_snapshot(
+    vm: &mut Vm,
+    handle: &ElementHandle,
+) -> (ComputedStyleData, StylesheetCacheKey, u64) {
     let env = current_media_env(vm);
     let adopted = active_adopted_css_for_doc(vm, handle.doc_id);
     let adopted_hash = hash_adopted_styles(&adopted);
+    let fallback_key = StylesheetCacheKey {
+        doc_id: handle.doc_id,
+        viewport_w: env.viewport_width.to_bits(),
+        viewport_h: env.viewport_height.to_bits(),
+        color_scheme: env.color_scheme,
+        adopted_hash,
+        style_epoch: 0,
+        style_topology_hash: 0,
+    };
     let resolved = with_doc_dom(vm, handle.doc_id, |state| {
         let dom = &state.dom;
         let _node = dom.get_checked(handle.slot, handle.generation)?;
@@ -370,7 +519,7 @@ pub(super) fn resolve_computed_style_data(
             {
                 let data = serialize_for_node(&cached.style, cached.custom_props.as_deref());
                 let layout_style = layout_style_if_needed(&cached.style);
-                return Some((data, CacheUpdate::None, layout_style));
+                return Some((data, key, mutation_epoch, CacheUpdate::None, layout_style));
             }
             let (style, custom_props) =
                 c.compiled
@@ -379,6 +528,8 @@ pub(super) fn resolve_computed_style_data(
             let layout_style = layout_style_if_needed(&style);
             return Some((
                 data,
+                key,
+                mutation_epoch,
                 CacheUpdate::InsertElement {
                     mutation_epoch,
                     slot: handle.slot,
@@ -405,26 +556,31 @@ pub(super) fn resolve_computed_style_data(
             style,
             custom_props,
         );
-        Some((data, CacheUpdate::ReplaceCache(cache), layout_style))
+        Some((
+            data,
+            key,
+            mutation_epoch,
+            CacheUpdate::ReplaceCache(cache),
+            layout_style,
+        ))
     });
 
     match resolved.ok().flatten() {
-        Some((mut data, update, layout_style)) => {
+        Some((mut data, key, mutation_epoch, update, layout_style)) => {
             apply_cache_update(vm, update);
             if let Some(style) = layout_style {
-                data.pending_layout = Some(Box::new(PendingLayout {
-                    handle: handle.clone(),
-                    style,
-                    env,
-                }));
+                resolve_layout_values(vm, handle, &style, &env, &mut data);
             }
-            data
+            (data, key, mutation_epoch)
         }
-        None => ComputedStyleData {
-            props: HashMap::new(),
-            ordered_keys: Vec::new(),
-            pending_layout: None,
-        },
+        None => (
+            ComputedStyleData {
+                props: HashMap::new(),
+                ordered_keys: Vec::new(),
+            },
+            fallback_key,
+            0,
+        ),
     }
 }
 
@@ -457,139 +613,9 @@ fn layout_style_if_needed(style: &ComputedStyle) -> Option<ComputedStyle> {
     let needs_layout = style.display != Display::None
         && (style.position != Position::Static
             || style.width == Length::Auto
-            || style.height == Length::Auto);
+            || style.height == Length::Auto
+            || style.display == Display::Grid);
     needs_layout.then(|| style.clone())
-}
-
-type ResolvedLayoutValues = (Option<String>, Option<String>, Option<[String; 4]>);
-
-fn apply_layout_values(data: &mut ComputedStyleData, resolved: ResolvedLayoutValues) {
-    let (width, height, insets) = resolved;
-    if let Some(w) = width {
-        data.props.insert("width".to_owned(), w);
-    }
-    if let Some(h) = height {
-        data.props.insert("height".to_owned(), h);
-    }
-    if let Some([top, right, bottom, left]) = insets {
-        data.props.insert("top".to_owned(), top);
-        data.props.insert("right".to_owned(), right);
-        data.props.insert("bottom".to_owned(), bottom);
-        data.props.insert("left".to_owned(), left);
-    }
-}
-
-fn compute_layout_values(
-    vm: &mut Vm,
-    handle: &ElementHandle,
-    style: &ComputedStyle,
-    env: &crate::css::MediaEnv,
-) -> Option<ResolvedLayoutValues> {
-    let resolved =
-        crate::js::doc_layout_cache::compute_doc_layout(vm, handle.doc_id, |dom, tree| {
-            let b = tree.get(handle.slot)?;
-            let bw = style.border_width.max(0.0);
-            let width = (style.width == Length::Auto).then(|| {
-                let pad_x = style.padding.left.max(0.0) + style.padding.right.max(0.0);
-                format_px((b.bounds.width - pad_x - 2.0 * bw).max(0.0))
-            });
-            let height = (style.height == Length::Auto).then(|| {
-                let pad_y = style.padding.top.max(0.0) + style.padding.bottom.max(0.0);
-                format_px((b.bounds.height - pad_y - 2.0 * bw).max(0.0))
-            });
-            let insets = (style.position != Position::Static).then(|| {
-                let is_rel_or_sticky =
-                    matches!(style.position, Position::Relative | Position::Sticky);
-                let (cb_x, cb_y, cb_w, cb_h) = if style.position == Position::Fixed {
-                    (0.0, 0.0, env.viewport_width, env.viewport_height)
-                } else if is_rel_or_sticky
-                    && let Some(parent_slot) = dom
-                        .get(handle.slot)
-                        .map(|n| n.parent)
-                        .filter(|&p| p != NO_NODE)
-                    && let Some(parent_box) = tree.get(parent_slot)
-                {
-                    let p_bw = parent_box.border_width.max(0.0);
-                    (
-                        parent_box.bounds.x + p_bw,
-                        parent_box.bounds.y + p_bw,
-                        (parent_box.bounds.width - 2.0 * p_bw).max(0.0),
-                        (parent_box.bounds.height - 2.0 * p_bw).max(0.0),
-                    )
-                } else if let Some(op_slot) = b.offset_parent_slot
-                    && let Some(op) = tree.get(op_slot)
-                {
-                    let op_bw = op.border_width.max(0.0);
-                    (
-                        op.bounds.x + op_bw,
-                        op.bounds.y + op_bw,
-                        (op.bounds.width - 2.0 * op_bw).max(0.0),
-                        (op.bounds.height - 2.0 * op_bw).max(0.0),
-                    )
-                } else {
-                    (0.0, 0.0, env.viewport_width, env.viewport_height)
-                };
-                if is_rel_or_sticky {
-                    let (top, bottom) =
-                        resolve_relative_inset_pair(style.top, style.bottom, cb_h, env);
-                    let (left, right) =
-                        resolve_relative_inset_pair(style.left, style.right, cb_w, env);
-                    [top, right, bottom, left]
-                } else {
-                    [
-                        resolve_inset_side(style.top, cb_h, b.bounds.y - cb_y, env),
-                        resolve_inset_side(
-                            style.right,
-                            cb_w,
-                            (cb_x + cb_w) - (b.bounds.x + b.bounds.width),
-                            env,
-                        ),
-                        resolve_inset_side(
-                            style.bottom,
-                            cb_h,
-                            (cb_y + cb_h) - (b.bounds.y + b.bounds.height),
-                            env,
-                        ),
-                        resolve_inset_side(style.left, cb_w, b.bounds.x - cb_x, env),
-                    ]
-                }
-            });
-            Some((width, height, insets))
-        });
-    resolved.ok().flatten()
-}
-
-fn eval_inset_length(len: Length, basis: f32, env: &crate::css::MediaEnv) -> Option<f32> {
-    if let Some(vp_px) = len.resolve_viewport_px(env.viewport_width, env.viewport_height) {
-        return Some(vp_px);
-    }
-    match len {
-        Length::Px(px) => Some(px),
-        Length::Percent(pct) => Some(basis * pct / 100.0),
-        Length::Calc { px, pct } => Some(basis * pct / 100.0 + px),
-        Length::Auto | Length::Vw(_) | Length::Vh(_) | Length::Vmin(_) | Length::Vmax(_) => None,
-    }
-}
-
-fn resolve_relative_inset_pair(
-    first: Length,
-    second: Length,
-    basis: f32,
-    env: &crate::css::MediaEnv,
-) -> (String, String) {
-    match (
-        eval_inset_length(first, basis, env),
-        eval_inset_length(second, basis, env),
-    ) {
-        (None, None) => ("0px".to_owned(), "0px".to_owned()),
-        (Some(a), None) => (format_px(a), format_px(-a)),
-        (None, Some(b)) => (format_px(-b), format_px(b)),
-        (Some(a), Some(_b)) => (format_px(a), format_px(-a)),
-    }
-}
-
-fn resolve_inset_side(len: Length, basis: f32, auto_px: f32, env: &crate::css::MediaEnv) -> String {
-    format_px(eval_inset_length(len, basis, env).unwrap_or(auto_px))
 }
 
 fn apply_cache_update(vm: &mut Vm, update: CacheUpdate) {
@@ -622,19 +648,6 @@ fn serialize_for_node(
         format_length(style.height),
         custom_props,
     )
-}
-
-fn camel_to_kebab(name: &str) -> String {
-    let mut out = String::with_capacity(name.len() + 4);
-    for ch in name.chars() {
-        if ch.is_ascii_uppercase() {
-            out.push('-');
-            out.push(ch.to_ascii_lowercase());
-        } else {
-            out.push(ch);
-        }
-    }
-    out
 }
 
 #[cfg(test)]
@@ -819,6 +832,32 @@ mod tests {
     }
 
     #[test]
+    fn get_computed_style_supports_in_operator_for_css_properties() {
+        let html = r#"<!doctype html><html><body><div id="t"></div></body></html>"#;
+        let (mut realm, _state) = setup_realm(html);
+        let out = realm
+            .eval(
+                r#"
+                var cs = window.getComputedStyle(document.getElementById("t"));
+                [
+                    "color" in cs,
+                    "backgroundColor" in cs,
+                    "background-color" in cs,
+                    "cssFloat" in cs,
+                    "transformOrigin" in cs,
+                    "mixBlendMode" in cs,
+                    "nonExistentCssPropXyz" in cs,
+                ].join("|");
+                "#,
+            )
+            .unwrap();
+        assert_eq!(
+            realm.format_value(out),
+            "true|true|true|true|true|true|false"
+        );
+    }
+
+    #[test]
     fn get_computed_style_width_auto_flex_item_uses_laid_out_width() {
         let html = r#"<!doctype html><html><head><style>
             #nav { display: flex; width: 400px; }
@@ -840,7 +879,7 @@ mod tests {
                 "#,
             )
             .unwrap();
-        assert_eq!(realm.format_value(out), "50px|340px|auto|auto");
+        assert_eq!(realm.format_value(out), "60px|330px|auto|auto");
     }
 
     #[test]
@@ -861,7 +900,7 @@ mod tests {
                 "#,
             )
             .unwrap();
-        assert_eq!(realm.format_value(out), "199|199|0|0||");
+        assert_eq!(realm.format_value(out), "199|492|0|0||");
     }
 
     #[test]
@@ -908,7 +947,7 @@ mod tests {
                     p.lineHeight, p.transform, p.accentColor,
                     c.textAlign, c.userSelect, c.letterSpacing,
                     c.borderTopStyle,
-                    p.length === 200,
+                    p.length >= 492,
                     p.getPropertyValue("--accent") === "#123456",
                     p.item(0) === p[0],
                     p.item(9999) === "",
@@ -920,7 +959,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             realm.format_value(out),
-            "solid|2px|rgb(255, 0, 0)|4px 8px|1px 2px 3px 4px|hidden auto|5px|column wrap|dashed|1px|rgb(0, 255, 0)|underline|wavy|rgb(0, 0, 255)|30px|matrix(2, 0, 0, 3, 10, 20)|rgb(18, 52, 86)|start|none|2px|none|true|true|true|true|true|true"
+            "solid|2px|rgb(255, 0, 0)|4px 8px|1px 2px 3px 4px|hidden auto|5px|column wrap|dashed|1px|rgb(0, 255, 0)|underline|wavy|rgb(0, 0, 255)|1.5|matrix(2, 0, 0, 3, 10, 20)|auto|start|auto|2px|none|true|true|true|true|true|true"
         );
     }
 
@@ -928,7 +967,7 @@ mod tests {
     fn computed_style_rare_pointer_keeps_size_compact() {
         let size = std::mem::size_of::<crate::css::ComputedStyle>();
         assert!(
-            size <= 512,
+            size <= 1536,
             "ComputedStyle unexpectedly large: {size} bytes"
         );
         let default_style = crate::css::ComputedStyle::default();

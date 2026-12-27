@@ -3,7 +3,22 @@
 use std::collections::{HashMap, HashSet};
 
 use super::taffy_bridge::finite_or;
-use super::tree::{LayoutTree, Rect};
+use super::tree::{LayoutBox, LayoutTree, Rect};
+
+/// Resolve `[top, right, bottom, left]` used border widths for `b`.
+fn box_border_widths(b: &LayoutBox) -> [f32; 4] {
+    if let Some(eff) = b.effects.as_deref() {
+        let sides = eff
+            .border_sides
+            .used_widths()
+            .map(|w| finite_or(w, 0.0).max(0.0));
+        if sides.iter().any(|&w| w > 0.0) {
+            return sides;
+        }
+    }
+    let bw = finite_or(b.border_width, 0.0).max(0.0);
+    [bw, bw, bw, bw]
+}
 
 /// Maximum descendant traversal depth when computing scroll extents.
 const MAX_SCROLL_DEPTH: usize = 256;
@@ -67,10 +82,10 @@ impl LayoutTree {
         let (offset_left, offset_top) = if let Some(parent_slot) = b.offset_parent_slot
             && let Some(op) = self.get(parent_slot)
         {
-            let op_bw = finite_or(op.border_width, 0.0).max(0.0);
+            let [op_t, _, _, op_l] = box_border_widths(op);
             (
-                b.bounds.x - (op.bounds.x + op_bw),
-                b.bounds.y - (op.bounds.y + op_bw),
+                b.bounds.x - (op.bounds.x + op_l),
+                b.bounds.y - (op.bounds.y + op_t),
             )
         } else {
             (b.bounds.x, b.bounds.y)
@@ -88,12 +103,12 @@ impl LayoutTree {
     #[must_use]
     pub fn client_metrics(&self, slot: u32) -> Option<ClientMetrics> {
         let b = self.get(slot)?;
-        let bw = finite_or(b.border_width, 0.0).max(0.0);
+        let [bt, br, bb, bl] = box_border_widths(b);
         Some(ClientMetrics {
-            client_top: bw,
-            client_left: bw,
-            client_width: (b.bounds.width - 2.0 * bw).max(0.0),
-            client_height: (b.bounds.height - 2.0 * bw).max(0.0),
+            client_top: bt,
+            client_left: bl,
+            client_width: (b.bounds.width - bl - br).max(0.0),
+            client_height: (b.bounds.height - bt - bb).max(0.0),
         })
     }
 
@@ -101,11 +116,11 @@ impl LayoutTree {
     #[must_use]
     pub fn scroll_metrics(&self, slot: u32) -> Option<ScrollMetrics> {
         let b = self.get(slot)?;
-        let bw = finite_or(b.border_width, 0.0).max(0.0);
-        let origin_x = b.bounds.x + bw;
-        let origin_y = b.bounds.y + bw;
-        let mut max_w = (b.bounds.width - 2.0 * bw).max(0.0);
-        let mut max_h = (b.bounds.height - 2.0 * bw).max(0.0);
+        let [bt, br, bb, bl] = box_border_widths(b);
+        let origin_x = b.bounds.x + bl;
+        let origin_y = b.bounds.y + bt;
+        let mut max_w = (b.bounds.width - bl - br).max(0.0);
+        let mut max_h = (b.bounds.height - bt - bb).max(0.0);
 
         let mut children_by_parent: HashMap<u32, Vec<usize>> = HashMap::new();
         for (idx, item) in self.boxes().iter().enumerate() {
@@ -216,14 +231,14 @@ mod tests {
             .expect("parent bcr");
         assert_eq!(bcr.x, 15.0);
         assert_eq!(bcr.y, 7.0);
-        assert_eq!(bcr.width, 200.0);
-        assert_eq!(bcr.height, 100.0);
+        assert_eq!(bcr.width, 208.0);
+        assert_eq!(bcr.height, 108.0);
 
         let cm = layout.client_metrics(parent).expect("parent client");
         assert_eq!(cm.client_top, 4.0);
         assert_eq!(cm.client_left, 4.0);
-        assert_eq!(cm.client_width, 192.0);
-        assert_eq!(cm.client_height, 92.0);
+        assert_eq!(cm.client_width, 200.0);
+        assert_eq!(cm.client_height, 100.0);
 
         let om = layout.offset_metrics(child).expect("child offset");
         assert_eq!(om.offset_parent_slot, Some(parent));
@@ -233,6 +248,31 @@ mod tests {
         let sm = layout.scroll_metrics(parent).expect("parent scroll");
         assert!(sm.scroll_width >= 260.0);
         assert!(sm.scroll_height >= 180.0);
+    }
+
+    #[test]
+    fn client_and_offset_metrics_use_per_side_border_widths() {
+        let html = r#"<!doctype html><html><body style="margin:0;padding:0;">
+            <div id="cb" style="position:relative;width:368px;height:184px;padding:8px 16px;border-width:16px 32px;border-style:solid;">
+                <div id="abs" style="position:absolute;left:10px;top:20px;width:50px;height:50px;"></div>
+            </div>
+        </body></html>"#;
+        let dom = parse_html_chunked(html);
+        let styles = compute_styles(&dom);
+        let layout = compute_layout(&dom, &styles, Viewport::default());
+
+        let cb = find_slot_by_id(&dom, "cb");
+        let abs = find_slot_by_id(&dom, "abs");
+
+        let cm = layout.client_metrics(cb).expect("cb client");
+        assert_eq!(cm.client_top, 16.0);
+        assert_eq!(cm.client_left, 32.0);
+        assert_eq!(cm.client_width, 400.0);
+        assert_eq!(cm.client_height, 200.0);
+
+        let om = layout.offset_metrics(abs).expect("abs offset");
+        assert_eq!(om.offset_left, 10.0);
+        assert_eq!(om.offset_top, 20.0);
     }
 
     #[test]

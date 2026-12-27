@@ -84,7 +84,7 @@ pub(crate) fn with_target_dom<R>(
 ) -> EcmaResult<R> {
     with_bridge(vm, |state| {
         let dom = state.dom_for(doc_id)?;
-        Some(f(dom, &state.limits, !state.child_frames.is_empty()))
+        Some(f(dom, &state.limits, state.has_iframes()))
     })?
     .ok_or_else(|| type_error("detached iframe document"))
 }

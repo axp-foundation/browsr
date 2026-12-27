@@ -324,7 +324,7 @@ pub(crate) fn element_set_html_unsafe(
             return Vec::new();
         }
         let existing_children = state.dom.clear_children(handle.slot);
-        let iframes = if !state.child_frames.is_empty() && !existing_children.is_empty() {
+        let iframes = if state.has_iframes() && !existing_children.is_empty() {
             crate::js::iframe_globals::collect_removed_iframes(&state.dom, &existing_children)
         } else {
             Vec::new()

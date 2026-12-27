@@ -8,8 +8,8 @@ use std::sync::Arc;
 
 use super::color::parse_color_with_current;
 use super::longhands::{LONGHAND_PROPERTIES, LonghandDef, LonghandKind, lookup_longhand};
-use super::parser::parse_length;
 use super::types::{Color, Length};
+use super::units::{LengthContext, parse_length_percentage};
 
 /// Sparse, sorted table of overridden rare longhand property values.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -34,6 +34,7 @@ impl RareStyle {
     }
 
     /// Return the stored value for kebab-case longhand `name`, if overridden.
+    #[allow(dead_code)]
     #[must_use]
     pub fn get(&self, name: &str) -> Option<&str> {
         let (idx, _) = lookup_longhand(name)?;
@@ -131,6 +132,7 @@ pub(super) fn set_rare_by_index(
 
 /// Copy-on-write setter for a rare longhand property by pre-resolved index,
 /// reusing the caller's `Arc<str>` when no normalization rewriting is needed.
+#[allow(dead_code)]
 pub(super) fn set_rare_from_arc(
     rare: &mut Option<Arc<RareStyle>>,
     idx: u16,
@@ -280,7 +282,7 @@ fn normalize_length_value(trimmed: &str) -> String {
             other => other.to_owned(),
         };
     }
-    match parse_length(trimmed) {
+    match parse_length_percentage(trimmed, &LengthContext::default()).unwrap_or(Length::Auto) {
         Length::Px(px) => format_px(px),
         Length::Percent(pct) => format!("{}%", format_num(pct)),
         Length::Vw(v) => format!("{}vw", format_num(v)),

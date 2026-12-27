@@ -1,0 +1,952 @@
+//! CSS 2.1 / CSS Tables Level 3 layout computation over `SlabDom` and `StyleMap`.
+
+#![allow(dead_code)]
+
+use crate::css::{
+    BorderCollapse, BorderSide, BorderSideStyle, BorderSides, CaptionSide, ComputedStyle, Display,
+    Length, StyleMap, TableStyleProps,
+};
+use crate::dom::{NodeKind, NodeSlot, SlabDom};
+
+use super::table_sizing::{
+    build_cell_placements, build_row_placements, cell_borders, clean_pos, compute_row_heights,
+    layout_captions, prefix_positions, resolve_columns, resolve_length_px,
+};
+use super::tree::Rect;
+
+const MAX_TABLE_SPAN: usize = 1000;
+
+/// Intrinsic content measurements for a table cell or caption in CSS pixels.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct TableIntrinsicSize {
+    /// Minimum content width (longest unbreakable unit).
+    pub min_width: f32,
+    /// Maximum content width (unwrapped single line).
+    pub max_width: f32,
+    /// Intrinsic height when laid out at the measured width.
+    pub height: f32,
+}
+
+/// Row-group section matching CSS 2.1 visual table order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TableSection {
+    /// `<thead>` row group (rendered first).
+    Header,
+    /// `<tbody>` or anonymous row group.
+    Body,
+    /// `<tfoot>` row group (rendered last).
+    Footer,
+}
+
+/// Placed `<caption>` box in table-local coordinates.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TableCaptionPlacement {
+    /// DOM slot index of the `<caption>` element.
+    pub slot_index: u32,
+    /// Placement side (`top` or `bottom`).
+    pub side: CaptionSide,
+    /// Border-box bounds relative to table wrapper origin `(0, 0)`.
+    pub rect: Rect,
+}
+
+/// Placed table row in table-local coordinates.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TableRowPlacement {
+    /// DOM slot index of the `<tr>` element (`None` for anonymous rows).
+    pub slot_index: Option<u32>,
+    /// 0-based visual row index (`thead` -> `tbody` -> `tfoot`).
+    pub row_index: usize,
+    /// Owning row-group section.
+    pub section: TableSection,
+    /// Border-box bounds relative to table wrapper origin `(0, 0)`.
+    pub rect: Rect,
+}
+
+/// Placed table cell with grid coordinates, spans, and final bounds.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TableCellPlacement {
+    /// DOM slot index of the cell element (`None` for anonymous cells).
+    pub slot_index: Option<u32>,
+    /// 0-based starting row index.
+    pub row: usize,
+    /// 0-based starting column index.
+    pub col: usize,
+    /// Effective horizontal span (`>= 1`).
+    pub colspan: usize,
+    /// Effective vertical span (`>= 1`, clamped to the row group).
+    pub rowspan: usize,
+    /// Border-box bounds relative to table wrapper origin `(0, 0)`.
+    pub rect: Rect,
+    /// Resolved border widths `[top, right, bottom, left]` (halved when collapsed).
+    pub border_widths: [f32; 4],
+    /// Whether the cell has no visible content (`empty-cells: hide`).
+    pub is_empty: bool,
+    /// Whether this cell paints its background and borders.
+    pub paint_box: bool,
+    /// Whether this cell belongs to `<thead>`.
+    pub in_header: bool,
+    /// Whether this cell belongs to `<tfoot>`.
+    pub in_footer: bool,
+}
+
+/// Complete CSS 2.1 / CSS Tables 3 layout result for a `<table>` element.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TableLayoutResult {
+    /// Number of grid columns.
+    pub col_count: usize,
+    /// Number of grid rows.
+    pub row_count: usize,
+    /// Computed column widths in CSS pixels (excluding `border-spacing`).
+    pub col_widths: Vec<f32>,
+    /// Computed row heights in CSS pixels (excluding `border-spacing`).
+    pub row_heights: Vec<f32>,
+    /// Bounds of the table grid box (excluding captions).
+    pub grid_rect: Rect,
+    /// Total table wrapper width in CSS pixels.
+    pub total_width: f32,
+    /// Total table wrapper height in CSS pixels (including captions).
+    pub total_height: f32,
+    /// Placed captions (`top` first, `bottom` last).
+    pub captions: Vec<TableCaptionPlacement>,
+    /// Placed rows in visual order.
+    pub rows: Vec<TableRowPlacement>,
+    /// Placed cells in visual row/column order.
+    pub cells: Vec<TableCellPlacement>,
+    /// Resolved outer table border widths `[top, right, bottom, left]`.
+    pub outer_border: [f32; 4],
+}
+
+#[derive(Clone)]
+pub(super) struct RawCell {
+    pub(super) slot_index: Option<u32>,
+    pub(super) colspan: usize,
+    rowspan_attr: usize,
+    pub(super) style_width: Length,
+    pub(super) style_height: Length,
+    pub(super) padding: [f32; 4],
+    borders: BorderSides,
+    pub(super) is_empty: bool,
+}
+struct RawRow {
+    slot_index: Option<u32>,
+    style_height: Length,
+    cells: Vec<RawCell>,
+}
+struct RawRowGroup {
+    section: TableSection,
+    rows: Vec<RawRow>,
+}
+pub(super) struct PlacedCell {
+    pub(super) raw: RawCell,
+    pub(super) row: usize,
+    pub(super) col: usize,
+    pub(super) rowspan: usize,
+    pub(super) used_borders: [f32; 4],
+    pub(super) section: TableSection,
+}
+pub(super) struct PlacedRow {
+    pub(super) slot_index: Option<u32>,
+    pub(super) row_index: usize,
+    pub(super) section: TableSection,
+    pub(super) style_height: Length,
+}
+#[derive(Default)]
+struct TableParts {
+    captions: Vec<(u32, CaptionSide)>,
+    col_widths: Vec<Length>,
+    groups: Vec<RawRowGroup>,
+}
+pub(super) struct GridGeometry {
+    pub(super) h_space: f32,
+    pub(super) v_space: f32,
+    pub(super) gaps_y: f32,
+    collapse: bool,
+    outer: [f32; 4],
+    pad: [f32; 4],
+    gaps_x: f32,
+}
+
+/// Compute CSS 2.1 / CSS Tables 3 layout for the table element at `table_slot`.
+///
+/// `measure_node` returns `(min_width, max_width, height)` for a cell or caption
+/// slot given an optional resolved content width (`None` for width pass).
+#[must_use]
+pub fn compute_table_layout(
+    dom: &SlabDom,
+    styles: &StyleMap,
+    table_slot: u32,
+    available_width: f32,
+    props: TableStyleProps,
+    measure_node: &dyn Fn(u32, Option<f32>) -> TableIntrinsicSize,
+) -> TableLayoutResult {
+    let default_style = ComputedStyle::default();
+    let table_style = styles.get(&table_slot).unwrap_or(&default_style);
+    let parts = collect_table_parts(dom, styles, table_slot, props.caption_side);
+    let (rows, mut cells, col_count) = place_occupancy_grid(&parts.groups);
+    let geom = build_geometry(table_style, &mut cells, rows.len(), col_count, props);
+
+    let explicit_w = resolve_length_px(table_style.width, available_width);
+    let avail_cols_w =
+        (explicit_w.unwrap_or_else(|| clean_pos(available_width)) - geom.gaps_x).max(0.0);
+    let col_widths = resolve_columns(
+        col_count,
+        avail_cols_w,
+        explicit_w.is_some(),
+        &parts.col_widths,
+        &cells,
+        &geom,
+        props.table_layout,
+        measure_node,
+    );
+    let col_x = prefix_positions(
+        &col_widths,
+        geom.outer[3]
+            + if geom.collapse {
+                0.0
+            } else {
+                geom.pad[3] + geom.h_space
+            },
+        geom.h_space,
+    );
+    let row_heights = compute_row_heights(
+        &rows,
+        &cells,
+        &col_widths,
+        &geom,
+        resolve_length_px(table_style.height, 0.0),
+        measure_node,
+    );
+
+    let grid_w = col_widths.iter().copied().sum::<f32>() + geom.gaps_x;
+    let grid_h = row_heights.iter().copied().sum::<f32>() + geom.gaps_y;
+    let (captions, grid_y, total_height) =
+        layout_captions(&parts.captions, grid_w, grid_h, measure_node);
+    let row_y = prefix_positions(
+        &row_heights,
+        grid_y
+            + geom.outer[0]
+            + if geom.collapse {
+                0.0
+            } else {
+                geom.pad[0] + geom.v_space
+            },
+        geom.v_space,
+    );
+
+    TableLayoutResult {
+        col_count,
+        row_count: rows.len(),
+        rows: build_row_placements(&rows, &row_y, &row_heights, grid_w),
+        cells: build_cell_placements(
+            &cells,
+            &col_x,
+            &col_widths,
+            &row_y,
+            &row_heights,
+            &geom,
+            props,
+        ),
+        col_widths,
+        row_heights,
+        grid_rect: Rect {
+            x: 0.0,
+            y: grid_y,
+            width: grid_w,
+            height: grid_h,
+        },
+        total_width: grid_w,
+        total_height,
+        captions,
+        outer_border: geom.outer,
+    }
+}
+
+fn build_geometry(
+    ts: &ComputedStyle,
+    cells: &mut [PlacedCell],
+    rc: usize,
+    cc: usize,
+    props: TableStyleProps,
+) -> GridGeometry {
+    let collapse = props.border_collapse == BorderCollapse::Collapse;
+    let h_space = if collapse {
+        0.0
+    } else {
+        clean_pos(props.border_spacing.horizontal)
+    };
+    let v_space = if collapse {
+        0.0
+    } else {
+        clean_pos(props.border_spacing.vertical)
+    };
+    let outer = resolve_table_borders(ts, cells, rc, cc, collapse);
+    let p = ts.padding;
+    let pad = [
+        clean_pos(p.top),
+        clean_pos(p.right),
+        clean_pos(p.bottom),
+        clean_pos(p.left),
+    ];
+    let (gaps_x, gaps_y) = if collapse {
+        (outer[1] + outer[3], outer[0] + outer[2])
+    } else {
+        (
+            (cc as f32 + 1.0) * h_space + outer[1] + outer[3] + pad[1] + pad[3],
+            (rc as f32 + 1.0) * v_space + outer[0] + outer[2] + pad[0] + pad[2],
+        )
+    };
+    GridGeometry {
+        collapse,
+        h_space,
+        v_space,
+        outer,
+        pad,
+        gaps_x,
+        gaps_y,
+    }
+}
+
+fn collect_table_parts(
+    dom: &SlabDom,
+    styles: &StyleMap,
+    table_slot: u32,
+    side: CaptionSide,
+) -> TableParts {
+    let mut parts = TableParts::default();
+    let Some(table) = dom.get(table_slot) else {
+        return parts;
+    };
+    let (mut heads, mut bodies, mut foots) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut anon_rows, mut anon_cells) = (Vec::new(), Vec::new());
+    for &cid in &table.children {
+        let Some(ch) = dom.get(cid).filter(|n| !is_hidden(n, styles)) else {
+            continue;
+        };
+        let tag = ch.tag().unwrap_or("");
+        if tag.eq_ignore_ascii_case("caption") {
+            flush_anon(&mut anon_cells, &mut anon_rows, &mut bodies);
+            parts.captions.push((cid, side));
+        } else if tag.eq_ignore_ascii_case("colgroup") {
+            collect_colgroup(dom, styles, ch, &mut parts.col_widths);
+        } else if tag.eq_ignore_ascii_case("col") {
+            push_col_widths(ch, styles.get(&cid), &mut parts.col_widths);
+        } else if let Some(sec) = match_section(tag) {
+            flush_anon(&mut anon_cells, &mut anon_rows, &mut bodies);
+            let grp = collect_row_group(dom, styles, cid, sec);
+            match sec {
+                TableSection::Header => heads.push(grp),
+                TableSection::Body => bodies.push(grp),
+                TableSection::Footer => foots.push(grp),
+            }
+        } else if is_row_node(ch, styles.get(&cid).map(|s| s.display)) {
+            flush_cells(&mut anon_cells, &mut anon_rows);
+            anon_rows.push(collect_row(dom, styles, cid));
+        } else if !is_ignorable_text(ch) {
+            let anon = !is_cell_node(ch, styles.get(&cid).map(|s| s.display));
+            anon_cells.push(make_cell(dom, styles, cid, ch, anon));
+        }
+    }
+    flush_anon(&mut anon_cells, &mut anon_rows, &mut bodies);
+    parts.groups.extend(heads);
+    parts.groups.extend(bodies);
+    parts.groups.extend(foots);
+    parts
+}
+
+fn match_section(tag: &str) -> Option<TableSection> {
+    if tag.eq_ignore_ascii_case("thead") {
+        Some(TableSection::Header)
+    } else if tag.eq_ignore_ascii_case("tbody") {
+        Some(TableSection::Body)
+    } else if tag.eq_ignore_ascii_case("tfoot") {
+        Some(TableSection::Footer)
+    } else {
+        None
+    }
+}
+
+fn collect_colgroup(dom: &SlabDom, styles: &StyleMap, grp: &NodeSlot, out: &mut Vec<Length>) {
+    let mut saw_col = false;
+    for &cid in &grp.children {
+        if let Some(col) = dom
+            .get(cid)
+            .filter(|c| c.tag().is_some_and(|t| t.eq_ignore_ascii_case("col")))
+        {
+            saw_col = true;
+            push_col_widths(col, styles.get(&cid), out);
+        }
+    }
+    if !saw_col {
+        push_col_widths(grp, styles.get(&grp.slot_index), out);
+    }
+}
+
+fn push_col_widths(slot: &NodeSlot, style: Option<&ComputedStyle>, out: &mut Vec<Length>) {
+    let span = parse_span(slot.attr("span"), 1, MAX_TABLE_SPAN);
+    out.extend(std::iter::repeat_n(
+        style.map_or(Length::Auto, |s| s.width),
+        span,
+    ));
+}
+
+fn collect_row_group(
+    dom: &SlabDom,
+    styles: &StyleMap,
+    group_slot: u32,
+    section: TableSection,
+) -> RawRowGroup {
+    let (mut rows, mut anon_cells) = (Vec::new(), Vec::new());
+    if let Some(group) = dom.get(group_slot) {
+        for &cid in &group.children {
+            let Some(ch) = dom.get(cid).filter(|n| !is_hidden(n, styles)) else {
+                continue;
+            };
+            let disp = styles.get(&cid).map(|s| s.display);
+            if is_row_node(ch, disp) {
+                flush_cells(&mut anon_cells, &mut rows);
+                rows.push(collect_row(dom, styles, cid));
+            } else if !is_ignorable_text(ch) {
+                anon_cells.push(make_cell(dom, styles, cid, ch, !is_cell_node(ch, disp)));
+            }
+        }
+    }
+    flush_cells(&mut anon_cells, &mut rows);
+    RawRowGroup { section, rows }
+}
+
+fn collect_row(dom: &SlabDom, styles: &StyleMap, row_slot: u32) -> RawRow {
+    let style_height = styles.get(&row_slot).map_or(Length::Auto, |s| s.height);
+    let mut cells = Vec::new();
+    if let Some(row) = dom.get(row_slot) {
+        for &cid in &row.children {
+            let Some(ch) = dom.get(cid).filter(|n| !is_hidden(n, styles)) else {
+                continue;
+            };
+            if !is_ignorable_text(ch) {
+                let anon = !is_cell_node(ch, styles.get(&cid).map(|s| s.display));
+                cells.push(make_cell(dom, styles, cid, ch, anon));
+            }
+        }
+    }
+    RawRow {
+        slot_index: Some(row_slot),
+        style_height,
+        cells,
+    }
+}
+
+fn make_cell(dom: &SlabDom, styles: &StyleMap, slot: u32, node: &NodeSlot, anon: bool) -> RawCell {
+    let st = styles.get(&slot);
+    let (colspan, rowspan_attr) = if anon {
+        (1, 1)
+    } else {
+        (
+            parse_span(node.attr("colspan"), 1, MAX_TABLE_SPAN),
+            parse_rowspan(node.attr("rowspan")),
+        )
+    };
+    let padding = if anon {
+        [0.0; 4]
+    } else {
+        st.map_or([0.0; 4], |s| {
+            [
+                clean_pos(s.padding.top),
+                clean_pos(s.padding.right),
+                clean_pos(s.padding.bottom),
+                clean_pos(s.padding.left),
+            ]
+        })
+    };
+    let is_empty = if anon {
+        is_ignorable_text(node) && node.children.is_empty()
+    } else {
+        is_cell_empty(dom, styles, node)
+    };
+    RawCell {
+        slot_index: Some(slot),
+        colspan,
+        rowspan_attr,
+        style_width: st.map_or(Length::Auto, |s| s.width),
+        style_height: st.map_or(Length::Auto, |s| s.height),
+        padding,
+        borders: if anon {
+            BorderSides::default()
+        } else {
+            cell_borders(st)
+        },
+        is_empty,
+    }
+}
+
+fn flush_cells(cells: &mut Vec<RawCell>, rows: &mut Vec<RawRow>) {
+    if !cells.is_empty() {
+        rows.push(RawRow {
+            slot_index: None,
+            style_height: Length::Auto,
+            cells: std::mem::take(cells),
+        });
+    }
+}
+fn flush_anon(cells: &mut Vec<RawCell>, rows: &mut Vec<RawRow>, groups: &mut Vec<RawRowGroup>) {
+    flush_cells(cells, rows);
+    if !rows.is_empty() {
+        groups.push(RawRowGroup {
+            section: TableSection::Body,
+            rows: std::mem::take(rows),
+        });
+    }
+}
+
+fn place_occupancy_grid(groups: &[RawRowGroup]) -> (Vec<PlacedRow>, Vec<PlacedCell>, usize) {
+    let (mut rows, mut cells, mut col_count) = (Vec::new(), Vec::new(), 0usize);
+    for group in groups {
+        let (group_rows, group_start) = (group.rows.len(), rows.len());
+        let mut occupied: Vec<Vec<bool>> = vec![Vec::new(); group_rows];
+        for (lr, raw_row) in group.rows.iter().enumerate() {
+            let gr = group_start + lr;
+            rows.push(PlacedRow {
+                slot_index: raw_row.slot_index,
+                row_index: gr,
+                section: group.section,
+                style_height: raw_row.style_height,
+            });
+            let mut col = 0usize;
+            for raw in &raw_row.cells {
+                while occupied
+                    .get(lr)
+                    .and_then(|r| r.get(col))
+                    .copied()
+                    .unwrap_or(false)
+                {
+                    col += 1;
+                }
+                let rem = group_rows.saturating_sub(lr);
+                let rowspan = if raw.rowspan_attr == 0 {
+                    rem.max(1)
+                } else {
+                    raw.rowspan_attr.min(rem).max(1)
+                };
+                let end_col = col + raw.colspan.max(1);
+                for occ_row in occupied.iter_mut().take(lr + rowspan).skip(lr) {
+                    if occ_row.len() < end_col {
+                        occ_row.resize(end_col, false);
+                    }
+                    for f in occ_row.iter_mut().take(end_col).skip(col) {
+                        *f = true;
+                    }
+                }
+                col_count = col_count.max(end_col);
+                cells.push(PlacedCell {
+                    raw: raw.clone(),
+                    row: gr,
+                    col,
+                    rowspan,
+                    used_borders: raw.borders.used_widths(),
+                    section: group.section,
+                });
+                col = end_col;
+            }
+        }
+    }
+    (rows, cells, col_count)
+}
+
+fn resolve_table_borders(
+    ts: &ComputedStyle,
+    cells: &mut [PlacedCell],
+    rc: usize,
+    cc: usize,
+    collapse: bool,
+) -> [f32; 4] {
+    let table_sides = cell_borders(Some(ts));
+    if !collapse {
+        return table_sides.used_widths();
+    }
+    let mut h_e = vec![vec![0.0_f32; cc]; rc.saturating_add(1)];
+    let mut h_h = vec![vec![false; cc]; rc.saturating_add(1)];
+    let mut v_e = vec![vec![0.0_f32; cc.saturating_add(1)]; rc];
+    let mut v_h = vec![vec![false; cc.saturating_add(1)]; rc];
+    for c in 0..cc {
+        apply_edge(&mut h_e, &mut h_h, 0, c, table_sides.top);
+        apply_edge(&mut h_e, &mut h_h, rc, c, table_sides.bottom);
+    }
+    for r in 0..rc {
+        apply_edge(&mut v_e, &mut v_h, r, 0, table_sides.left);
+        apply_edge(&mut v_e, &mut v_h, r, cc, table_sides.right);
+    }
+    for cell in cells.iter() {
+        for c in cell.col..cell.col + cell.raw.colspan {
+            apply_edge(&mut h_e, &mut h_h, cell.row, c, cell.raw.borders.top);
+            apply_edge(
+                &mut h_e,
+                &mut h_h,
+                cell.row + cell.rowspan,
+                c,
+                cell.raw.borders.bottom,
+            );
+        }
+        for r in cell.row..cell.row + cell.rowspan {
+            apply_edge(&mut v_e, &mut v_h, r, cell.col, cell.raw.borders.left);
+            apply_edge(
+                &mut v_e,
+                &mut v_h,
+                r,
+                cell.col + cell.raw.colspan,
+                cell.raw.borders.right,
+            );
+        }
+    }
+    for cell in cells.iter_mut() {
+        let (sc, sr) = (
+            cell.col..cell.col + cell.raw.colspan,
+            cell.row..cell.row + cell.rowspan,
+        );
+        let top = sc
+            .clone()
+            .filter_map(|c| h_e.get(cell.row)?.get(c).copied())
+            .fold(0.0_f32, f32::max);
+        let bot = sc
+            .filter_map(|c| h_e.get(cell.row + cell.rowspan)?.get(c).copied())
+            .fold(0.0_f32, f32::max);
+        let left = sr
+            .clone()
+            .filter_map(|r| v_e.get(r)?.get(cell.col).copied())
+            .fold(0.0_f32, f32::max);
+        let right = sr
+            .filter_map(|r| v_e.get(r)?.get(cell.col + cell.raw.colspan).copied())
+            .fold(0.0_f32, f32::max);
+        cell.used_borders = [top * 0.5, right * 0.5, bot * 0.5, left * 0.5];
+    }
+    let mh = |r: usize| {
+        h_e.get(r)
+            .map_or(0.0, |row| row.iter().copied().fold(0.0, f32::max))
+            * 0.5
+    };
+    let mv = |c: usize| {
+        v_e.iter()
+            .filter_map(|r| r.get(c).copied())
+            .fold(0.0, f32::max)
+            * 0.5
+    };
+    [mh(0), mv(cc), mh(rc), mv(0)]
+}
+
+fn apply_edge(
+    edges: &mut [Vec<f32>],
+    hidden: &mut [Vec<bool>],
+    r: usize,
+    c: usize,
+    side: BorderSide,
+) {
+    let (Some(w), Some(h)) = (
+        edges.get_mut(r).and_then(|row| row.get_mut(c)),
+        hidden.get_mut(r).and_then(|row| row.get_mut(c)),
+    ) else {
+        return;
+    };
+    if side.style == BorderSideStyle::Hidden {
+        (*h, *w) = (true, 0.0);
+    } else if !*h {
+        *w = w.max(side.used_width());
+    }
+}
+
+fn parse_span(raw: Option<&str>, default: usize, max: usize) -> usize {
+    raw.and_then(|s| s.trim().parse::<usize>().ok())
+        .filter(|&n| n > 0)
+        .map_or(default, |n| n.min(max))
+}
+fn parse_rowspan(raw: Option<&str>) -> usize {
+    match raw.and_then(|s| s.trim().parse::<usize>().ok()) {
+        Some(0) => 0,
+        Some(n) => n.min(MAX_TABLE_SPAN),
+        None => 1,
+    }
+}
+fn is_hidden(slot: &NodeSlot, styles: &StyleMap) -> bool {
+    styles
+        .get(&slot.slot_index)
+        .is_some_and(|s| s.display == Display::None)
+}
+fn is_row_node(slot: &NodeSlot, d: Option<Display>) -> bool {
+    slot.tag().is_some_and(|t| t.eq_ignore_ascii_case("tr")) || d == Some(Display::TableRow)
+}
+fn is_cell_node(slot: &NodeSlot, d: Option<Display>) -> bool {
+    slot.tag()
+        .is_some_and(|t| t.eq_ignore_ascii_case("td") || t.eq_ignore_ascii_case("th"))
+        || d == Some(Display::TableCell)
+}
+fn is_ignorable_text(slot: &NodeSlot) -> bool {
+    match &slot.kind {
+        NodeKind::Comment(_) => true,
+        NodeKind::Text(t) | NodeKind::CDataSection(t) => t.trim().is_empty(),
+        _ => false,
+    }
+}
+fn is_cell_empty(dom: &SlabDom, styles: &StyleMap, cell: &NodeSlot) -> bool {
+    cell.children.iter().all(|&cid| {
+        dom.get(cid).is_none_or(|ch| {
+            is_hidden(ch, styles) || (is_ignorable_text(ch) && ch.children.is_empty())
+        })
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::css::{EmptyCells, TableLayoutMode};
+    use crate::dom::parse_html_chunked;
+
+    fn find_first_tag(dom: &SlabDom, tag: &str) -> Option<u32> {
+        let mut stack = vec![dom.document_slot()];
+        while let Some(id) = stack.pop() {
+            let slot = dom.get(id)?;
+            if slot.tag().is_some_and(|t| t.eq_ignore_ascii_case(tag)) {
+                return Some(id);
+            }
+            stack.extend(slot.children.iter().copied().rev());
+        }
+        None
+    }
+    fn collect_tags(dom: &SlabDom, tag: &str) -> Vec<u32> {
+        (0..dom.slot_capacity() as u32)
+            .filter(|&id| {
+                dom.get(id)
+                    .and_then(NodeSlot::tag)
+                    .is_some_and(|t| t.eq_ignore_ascii_case(tag))
+            })
+            .collect()
+    }
+    fn text_of(dom: &SlabDom, slot: u32) -> String {
+        let (mut out, mut stack) = (String::new(), vec![slot]);
+        while let Some(id) = stack.pop() {
+            if let Some(node) = dom.get(id) {
+                match &node.kind {
+                    NodeKind::Text(t) => out.push_str(t),
+                    _ => stack.extend(node.children.iter().copied().rev()),
+                }
+            }
+        }
+        out
+    }
+    fn approx(a: f32, b: f32) -> bool {
+        (a - b).abs() < 0.01
+    }
+
+    #[test]
+    fn colspan_rowspan_and_section_order() {
+        let html = "<table><tfoot><tr><td>F1</td><td>F2</td></tr></tfoot><tbody><tr><td rowspan=\"2\">R</td><td>B1</td></tr><tr><td>B2</td></tr></tbody><thead><tr><th colspan=\"2\">H</th></tr></thead></table>";
+        let dom = parse_html_chunked(html);
+        let styles = StyleMap::new();
+        let table = find_first_tag(&dom, "table").unwrap();
+        let res = compute_table_layout(
+            &dom,
+            &styles,
+            table,
+            200.0,
+            TableStyleProps::default(),
+            &|slot, _| {
+                let len = text_of(&dom, slot).len() as f32 * 10.0;
+                TableIntrinsicSize {
+                    min_width: len,
+                    max_width: len,
+                    height: 20.0,
+                }
+            },
+        );
+        assert_eq!((res.col_count, res.row_count), (2, 4));
+        let header = res.cells.iter().find(|c| c.in_header).unwrap();
+        assert_eq!((header.row, header.col, header.colspan), (0, 0, 2));
+        let spanning = res.cells.iter().find(|c| c.rowspan == 2).unwrap();
+        assert_eq!((spanning.row, spanning.col), (1, 0));
+        assert!(approx(spanning.rect.height, 40.0));
+        let b2 = res
+            .cells
+            .iter()
+            .find(|c| c.slot_index.is_some_and(|s| text_of(&dom, s) == "B2"))
+            .unwrap();
+        assert_eq!((b2.row, b2.col), (2, 1));
+        assert_eq!(res.cells.iter().find(|c| c.in_footer).unwrap().row, 3);
+    }
+
+    #[test]
+    fn border_spacing_and_empty_cells() {
+        let dom = parse_html_chunked(
+            "<table><tr><td>A</td><td></td></tr><tr><td>B</td><td>C</td></tr></table>",
+        );
+        let table = find_first_tag(&dom, "table").unwrap();
+        let props = TableStyleProps {
+            border_spacing: crate::css::BorderSpacing {
+                horizontal: 10.0,
+                vertical: 6.0,
+            },
+            empty_cells: EmptyCells::Hide,
+            ..TableStyleProps::default()
+        };
+        let res = compute_table_layout(&dom, &StyleMap::new(), table, 300.0, props, &|_, _| {
+            TableIntrinsicSize {
+                min_width: 40.0,
+                max_width: 40.0,
+                height: 20.0,
+            }
+        });
+        assert!(approx(res.cells[0].rect.x, 10.0) && approx(res.cells[0].rect.y, 6.0));
+        assert!(approx(res.cells[1].rect.x, 60.0) && approx(res.cells[2].rect.y, 32.0));
+        assert!(!res.cells[1].paint_box && res.cells[0].paint_box);
+        assert!(approx(res.grid_rect.width, 110.0) && approx(res.grid_rect.height, 58.0));
+    }
+
+    #[test]
+    fn border_collapse_merges_widest_and_hidden_wins() {
+        let dom = parse_html_chunked("<table><tr><td>A</td><td>B</td><td>C</td></tr></table>");
+        let mut styles = StyleMap::new();
+        let table = find_first_tag(&dom, "table").unwrap();
+        let tds = collect_tags(&dom, "td");
+        let mut s_a = ComputedStyle::default();
+        s_a.border_sides.right = BorderSide {
+            width: 4.0,
+            style: BorderSideStyle::Solid,
+            color: None,
+        };
+        let mut s_b = ComputedStyle::default();
+        s_b.border_sides.left = BorderSide {
+            width: 8.0,
+            style: BorderSideStyle::Solid,
+            color: None,
+        };
+        s_b.border_sides.right = BorderSide {
+            width: 8.0,
+            style: BorderSideStyle::Solid,
+            color: None,
+        };
+        let mut s_c = ComputedStyle::default();
+        s_c.border_sides.left = BorderSide {
+            width: 2.0,
+            style: BorderSideStyle::Hidden,
+            color: None,
+        };
+        styles.insert(tds[0], s_a);
+        styles.insert(tds[1], s_b);
+        styles.insert(tds[2], s_c);
+        let props = TableStyleProps {
+            border_collapse: BorderCollapse::Collapse,
+            border_spacing: crate::css::BorderSpacing {
+                horizontal: 20.0,
+                vertical: 20.0,
+            },
+            ..TableStyleProps::default()
+        };
+        let res = compute_table_layout(&dom, &styles, table, 300.0, props, &|_, _| {
+            TableIntrinsicSize {
+                min_width: 50.0,
+                max_width: 50.0,
+                height: 20.0,
+            }
+        });
+        assert!(
+            approx(res.cells[0].border_widths[1], 4.0)
+                && approx(res.cells[1].border_widths[3], 4.0)
+        );
+        assert!(
+            approx(res.cells[1].border_widths[1], 0.0)
+                && approx(res.cells[2].border_widths[3], 0.0)
+        );
+        assert!(
+            approx(res.cells[0].rect.x, 0.0)
+                && approx(res.cells[1].rect.x, res.cells[0].rect.width)
+        );
+    }
+
+    #[test]
+    fn fixed_table_layout_and_caption_sides() {
+        let dom = parse_html_chunked(
+            "<table><caption>Title</caption><tr><td>A</td><td>B</td><td>C</td></tr></table>",
+        );
+        let mut styles = StyleMap::new();
+        let table = find_first_tag(&dom, "table").unwrap();
+        let ts = ComputedStyle {
+            width: Length::Px(300.0),
+            ..ComputedStyle::default()
+        };
+        styles.insert(table, ts);
+        let first = ComputedStyle {
+            width: Length::Px(60.0),
+            ..ComputedStyle::default()
+        };
+        styles.insert(collect_tags(&dom, "td")[0], first);
+
+        let mut props = TableStyleProps {
+            table_layout: TableLayoutMode::Fixed,
+            caption_side: CaptionSide::Top,
+            ..TableStyleProps::default()
+        };
+        let res = compute_table_layout(&dom, &styles, table, 300.0, props, &|_, _| {
+            TableIntrinsicSize {
+                min_width: 100.0,
+                max_width: 150.0,
+                height: 24.0,
+            }
+        });
+        assert!(
+            approx(res.col_widths[0], 60.0)
+                && approx(res.col_widths[1], 120.0)
+                && approx(res.col_widths[2], 120.0)
+        );
+        assert!(approx(res.captions[0].rect.y, 0.0) && approx(res.grid_rect.y, 24.0));
+
+        props.caption_side = CaptionSide::Bottom;
+        let bottom = compute_table_layout(&dom, &styles, table, 300.0, props, &|_, _| {
+            TableIntrinsicSize {
+                min_width: 40.0,
+                max_width: 40.0,
+                height: 20.0,
+            }
+        });
+        assert!(
+            approx(bottom.grid_rect.y, 0.0)
+                && approx(bottom.captions[0].rect.y, 20.0)
+                && approx(bottom.total_height, 40.0)
+        );
+    }
+
+    #[test]
+    fn anonymous_rows_and_cells_wrapped() {
+        let mut dom = SlabDom::new();
+        let doc = dom.document_slot();
+        let table = dom.alloc_slot(
+            NodeKind::Element {
+                tag: "table".to_owned(),
+            },
+            Vec::new(),
+        );
+        let td = dom.alloc_slot(
+            NodeKind::Element {
+                tag: "td".to_owned(),
+            },
+            Vec::new(),
+        );
+        let div = dom.alloc_slot(
+            NodeKind::Element {
+                tag: "div".to_owned(),
+            },
+            Vec::new(),
+        );
+        dom.append_child(doc, table);
+        dom.append_child(table, td);
+        dom.append_child(table, div);
+        let res = compute_table_layout(
+            &dom,
+            &StyleMap::new(),
+            table,
+            200.0,
+            TableStyleProps::default(),
+            &|_, _| TableIntrinsicSize {
+                min_width: 30.0,
+                max_width: 30.0,
+                height: 15.0,
+            },
+        );
+        assert_eq!((res.row_count, res.col_count, res.cells.len()), (1, 2, 2));
+        assert!(res.rows[0].slot_index.is_none());
+    }
+}

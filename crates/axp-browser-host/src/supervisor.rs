@@ -12,7 +12,8 @@ use crate::adapter::{
     WatermarkState,
 };
 use crate::error::HostError;
-use crate::socket_adapter::SocketPairAdapter;
+use crate::oopif_bridge::OopifProcessPoolBridge;
+use crate::socket_adapter::{FetchedDocument, SocketPairAdapter};
 use crate::spawn::{
     ChildExitStatus, ChildRendererConfig, ChildRendererHandle,
     spawn_renderer_child_with_profile_and_storage,
@@ -23,6 +24,42 @@ const AUTO_RESTART_COOLDOWN: Duration = Duration::from_secs(60);
 struct ActiveRenderer {
     adapter: Arc<SocketPairAdapter>,
     child: ChildRendererHandle,
+    /// Owner of the processes that hold cross-site iframes of this renderer's pages.
+    iframes: Arc<OopifProcessPoolBridge>,
+}
+
+impl ActiveRenderer {
+    async fn launch(
+        config: &ChildRendererConfig,
+        cookie_jar: &Arc<std::sync::Mutex<CookieJar>>,
+        profile_id: &str,
+        web_storage: Option<&Arc<PartitionedStorage>>,
+    ) -> Result<Self, HostError> {
+        let (adapter, child) = spawn_renderer_child_with_profile_and_storage(
+            config,
+            Arc::clone(cookie_jar),
+            profile_id,
+            web_storage.cloned(),
+        )
+        .await?;
+        let iframes = Arc::new(OopifProcessPoolBridge::new(
+            profile_id,
+            config.clone(),
+            Arc::clone(cookie_jar),
+            web_storage.cloned(),
+        ));
+        Ok(Self {
+            adapter: Arc::new(adapter.with_oopif_bridge(Arc::clone(&iframes))),
+            child,
+            iframes,
+        })
+    }
+
+    /// End the iframe processes and return the page process for reaping.
+    async fn into_child(self) -> ChildRendererHandle {
+        self.iframes.terminate_all().await;
+        self.child
+    }
 }
 
 struct SupervisedState {
@@ -81,18 +118,10 @@ impl SupervisedRenderer {
         web_storage: Option<Arc<PartitionedStorage>>,
     ) -> Result<Self, HostError> {
         let profile_id = profile_id.into();
-        let (adapter, child) = spawn_renderer_child_with_profile_and_storage(
-            &config,
-            Arc::clone(&cookie_jar),
-            &profile_id,
-            web_storage.clone(),
-        )
-        .await?;
+        let active =
+            ActiveRenderer::launch(&config, &cookie_jar, &profile_id, web_storage.as_ref()).await?;
         let state = SupervisedState {
-            active: Some(ActiveRenderer {
-                adapter: Arc::new(adapter),
-                child,
-            }),
+            active: Some(active),
             generation: 1,
             crash_count: 0,
             crashed_this_gen: false,
@@ -145,20 +174,21 @@ impl SupervisedRenderer {
         let Some(active) = state.active.as_mut() else {
             return false;
         };
-        match active.child.try_exited_status() {
-            Ok(None) => true,
-            Ok(Some(status)) => {
-                state.last_exit_status = Some(status);
-                record_crash(&mut state);
-                state.active = None;
-                false
-            }
-            Err(_) => {
-                record_crash(&mut state);
-                state.active = None;
-                false
-            }
+        let exit_status = match active.child.try_exited_status() {
+            Ok(None) => return true,
+            Ok(Some(status)) => Some(status),
+            Err(_) => None,
+        };
+        if exit_status.is_some() {
+            state.last_exit_status = exit_status;
         }
+        record_crash(&mut state);
+        let dead = state.active.take();
+        drop(state);
+        if let Some(dead) = dead {
+            dead.iframes.terminate_all().await;
+        }
+        false
     }
 
     /// Kill and reap any existing child, spawn a fresh renderer child, and return its PID.
@@ -167,33 +197,30 @@ impl SupervisedRenderer {
     /// replaced child generation.
     pub async fn restart(&self) -> Result<u32, HostError> {
         let _restart_guard = self.restart_lock.lock().await;
-        let old_child = {
+        let old = {
             let mut state = self.state.lock().await;
-            let old_child = state.active.take().map(|active| active.child);
+            let old = state.active.take();
             state.generation = state.generation.saturating_add(1);
             record_crash(&mut state);
-            old_child
+            old
         };
-        if let Some(child) = old_child
-            && let Ok(Some(status)) = reap_child(child).await
+        if let Some(old) = old
+            && let Ok(Some(status)) = reap_child(old.into_child().await).await
         {
             self.state.lock().await.last_exit_status = Some(status);
         }
 
-        let (adapter, child) = spawn_renderer_child_with_profile_and_storage(
+        let active = ActiveRenderer::launch(
             &self.config,
-            Arc::clone(&self.cookie_jar),
+            &self.cookie_jar,
             &self.profile_id,
-            self.web_storage.clone(),
+            self.web_storage.as_ref(),
         )
         .await?;
-        let new_pid = child.pid();
+        let new_pid = active.child.pid();
         let mut state = self.state.lock().await;
         state.crashed_this_gen = false;
-        state.active = Some(ActiveRenderer {
-            adapter: Arc::new(adapter),
-            child,
-        });
+        state.active = Some(active);
         Ok(new_pid)
     }
 
@@ -201,24 +228,46 @@ impl SupervisedRenderer {
     ///
     /// Allows callers and tests to simulate a renderer crash (`B12`) without `unsafe`.
     pub async fn terminate_child(&self) -> Result<(), HostError> {
-        let old_child = {
+        let old = {
             let mut state = self.state.lock().await;
-            let old_child = state.active.take().map(|active| active.child);
-            if old_child.is_some() {
+            let old = state.active.take();
+            if old.is_some() {
                 record_crash(&mut state);
             }
-            old_child
+            old
         };
-        let Some(child) = old_child else {
+        let Some(old) = old else {
             return Ok(());
         };
-        let status = reap_child(child).await.map_err(|err| {
+        let status = reap_child(old.into_child().await).await.map_err(|err| {
             HostError::Server(format!("failed to terminate renderer child: {err}"))
         })?;
         if let Some(captured) = status {
             self.state.lock().await.last_exit_status = Some(captured);
         }
         Ok(())
+    }
+
+    /// Fetch the document at `url`. Returns `Ok(None)` when `cancel` stops the fetch.
+    pub(crate) async fn fetch_document(
+        &self,
+        url: &str,
+        cancel: Option<tokio::sync::watch::Receiver<bool>>,
+    ) -> Result<Option<FetchedDocument>, HostError> {
+        let (_, adapter) = self.current_adapter().await?;
+        Box::pin(adapter.fetch_document(url, cancel)).await
+    }
+
+    /// Load `doc` into `frame_id`, or into a new root frame when `frame_id` is `None`.
+    pub(crate) async fn commit_document(
+        &self,
+        tab_id: u64,
+        frame_id: Option<u64>,
+        doc: FetchedDocument,
+    ) -> Result<NavigatedState, HostError> {
+        let (call_gen, adapter) = self.current_adapter().await?;
+        let result = Box::pin(adapter.commit_document(tab_id, frame_id, doc)).await;
+        self.record_if_transport_error(call_gen, result).await
     }
 
     async fn current_adapter(&self) -> Result<(u64, Arc<SocketPairAdapter>), HostError> {
@@ -243,16 +292,16 @@ impl SupervisedRenderer {
     }
 
     async fn mark_dead(&self, call_gen: u64) {
-        let dead_child = {
+        let dead = {
             let mut state = self.state.lock().await;
             if state.generation != call_gen {
                 return;
             }
             record_crash(&mut state);
-            state.active.take().map(|active| active.child)
+            state.active.take()
         };
-        if let Some(child) = dead_child
-            && let Ok(Some(status)) = reap_child(child).await
+        if let Some(dead) = dead
+            && let Ok(Some(status)) = reap_child(dead.into_child().await).await
         {
             let mut state = self.state.lock().await;
             if state.generation == call_gen {
@@ -425,6 +474,18 @@ impl EngineAdapter for SupervisedRenderer {
         self.record_if_transport_error(call_gen, result).await
     }
 
+    async fn cancel_fetches(&self, frame_id: u64, request_ids: &[u64]) {
+        if let Ok((_, adapter)) = self.current_adapter().await {
+            EngineAdapter::cancel_fetches(adapter.as_ref(), frame_id, request_ids).await;
+        }
+    }
+
+    async fn cancel_all_fetches(&self, frame_id: u64) {
+        if let Ok((_, adapter)) = self.current_adapter().await {
+            EngineAdapter::cancel_all_fetches(adapter.as_ref(), frame_id).await;
+        }
+    }
+
     async fn send_realtime_event(
         &self,
         frame_id: u64,
@@ -433,6 +494,17 @@ impl EngineAdapter for SupervisedRenderer {
         let (call_gen, adapter) = self.current_adapter().await?;
         let result = EngineAdapter::send_realtime_event(adapter.as_ref(), frame_id, event).await;
         self.record_if_transport_error(call_gen, result).await
+    }
+}
+
+impl Drop for SupervisedRenderer {
+    fn drop(&mut self) {
+        // The bridge and the adapter refer to each other, so dropping them frees neither.
+        if let Some(active) = self.state.get_mut().active.take()
+            && let Ok(runtime) = tokio::runtime::Handle::try_current()
+        {
+            runtime.spawn(async move { active.iframes.terminate_all().await });
+        }
     }
 }
 

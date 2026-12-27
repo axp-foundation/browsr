@@ -6,6 +6,7 @@ use std::borrow::Cow;
 use ecmar::heap::{HeapObject, JsProxy};
 use ecmar::{EcmaResult, Handle, HostData, JsValue, Vm};
 
+use crate::css::{is_supported_property, is_valid_custom_property_name, validate_property_value};
 use crate::js::ecmar_rt::{
     EcmarWrapperCache, MAX_ELEMENT_WRAPPERS, WrapperCacheKey, alloc_object, arg, arg_str,
     define_method, define_readonly_prop, get_prop, get_vm_data, install_host_data_object, js_bool,
@@ -105,6 +106,18 @@ pub(crate) fn element_get_style(
     Ok(JsValue::from_handle(proxy))
 }
 
+/// Property setter for `el.style` (`[PutForwards=cssText]`).
+pub(crate) fn element_set_style(
+    vm: &mut Vm,
+    this: JsValue,
+    args: &[JsValue],
+) -> EcmaResult<JsValue> {
+    let handle = require_live_handle(vm, this)?;
+    let css = arg_str(vm, args, 0);
+    write_style_attr(vm, &handle, css);
+    Ok(js_undef())
+}
+
 struct StyleProxyData {
     element: ElementHandle,
     owner_wrapper: Option<Handle>,
@@ -195,7 +208,11 @@ fn style_proxy_get(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResult<
         let css = read_style_attr(vm, &handle);
         return js_str(vm, &css);
     }
-    let kebab = camel_to_kebab(&prop_str);
+    let kebab = if prop_str == "cssFloat" {
+        Cow::Borrowed("float")
+    } else {
+        camel_to_kebab(&prop_str)
+    };
     let val = get_style_prop(vm, &handle, &kebab);
     let val = if val.is_empty() && kebab.starts_with("padding") {
         "0px".to_owned()
@@ -228,7 +245,11 @@ fn style_proxy_set(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResult<
         write_style_attr(vm, &handle, val_str);
         return Ok(js_bool(true));
     }
-    let kebab = camel_to_kebab(&prop_str);
+    let kebab = if prop_str == "cssFloat" {
+        Cow::Borrowed("float")
+    } else {
+        camel_to_kebab(&prop_str)
+    };
     set_style_prop(vm, &handle, &kebab, &val_str);
     Ok(js_bool(true))
 }
@@ -332,8 +353,30 @@ fn find_declaration_key(css: &str, index: usize) -> &str {
     ""
 }
 
+fn style_key_matches(existing: &str, target: &str, is_custom: bool) -> bool {
+    if is_custom {
+        existing == target
+    } else {
+        existing.eq_ignore_ascii_case(target)
+    }
+}
+
+fn append_style_decl(out: &mut String, key: &str, val: &str) {
+    if !out.is_empty() {
+        out.push_str("; ");
+    }
+    if key.starts_with("--") {
+        out.push_str(key);
+    } else {
+        push_ascii_lowercase(out, key);
+    }
+    out.push_str(": ");
+    out.push_str(val);
+}
+
 fn get_style_prop(vm: &Vm, handle: &ElementHandle, name: &str) -> String {
     let key = name.trim();
+    let is_custom = key.starts_with("--");
     with_doc_dom(vm, handle.doc_id, |state| {
         let Some(css) = state
             .dom
@@ -346,9 +389,8 @@ fn get_style_prop(vm: &Vm, handle: &ElementHandle, name: &str) -> String {
             let Some((k, v)) = part.trim().split_once(':') else {
                 continue;
             };
-            let k = k.trim();
-            let v = v.trim();
-            if !k.is_empty() && !v.is_empty() && k.eq_ignore_ascii_case(key) {
+            let (k, v) = (k.trim(), v.trim());
+            if !k.is_empty() && !v.is_empty() && style_key_matches(k, key, is_custom) {
                 return v.to_owned();
             }
         }
@@ -357,9 +399,148 @@ fn get_style_prop(vm: &Vm, handle: &ElementHandle, name: &str) -> String {
     .unwrap_or_default()
 }
 
+fn is_inline_color_prop(key: &str) -> bool {
+    key.eq_ignore_ascii_case("color")
+        || key.eq_ignore_ascii_case("background-color")
+        || key.eq_ignore_ascii_case("border-top-color")
+        || key.eq_ignore_ascii_case("border-right-color")
+        || key.eq_ignore_ascii_case("border-bottom-color")
+        || key.eq_ignore_ascii_case("border-left-color")
+        || key.eq_ignore_ascii_case("outline-color")
+        || key.eq_ignore_ascii_case("text-decoration-color")
+        || key.eq_ignore_ascii_case("caret-color")
+        || key.eq_ignore_ascii_case("accent-color")
+        || key.eq_ignore_ascii_case("column-rule-color")
+}
+
+fn canonicalize_inline_value(key: &str, value: &str) -> Cow<'static, str> {
+    if is_inline_color_prop(key)
+        && let Some(canon) = crate::css::canonicalize_inline_color(value)
+    {
+        return Cow::Owned(canon);
+    }
+    if (key.eq_ignore_ascii_case("filter") || key.eq_ignore_ascii_case("backdrop-filter"))
+        && let Some(canon) = crate::css::canonicalize_filter_value(value)
+    {
+        return Cow::Owned(canon);
+    }
+    if key.eq_ignore_ascii_case("display")
+        && let Some(canon) = crate::css::normalize_display_value(value)
+    {
+        return Cow::Borrowed(canon);
+    }
+    if key.eq_ignore_ascii_case("font-palette")
+        && let Some(canon) = crate::css::canonicalize_palette_mix(value)
+    {
+        return Cow::Owned(canon);
+    }
+    if key.eq_ignore_ascii_case("counter-increment")
+        && let Some(canon) = crate::css::canonicalize_counter_ops(value, 1)
+    {
+        return Cow::Owned(canon);
+    }
+    if (key.eq_ignore_ascii_case("counter-reset") || key.eq_ignore_ascii_case("counter-set"))
+        && let Some(canon) = crate::css::canonicalize_counter_ops(value, 0)
+    {
+        return Cow::Owned(canon);
+    }
+    let is_image_prop = key.eq_ignore_ascii_case("background-image")
+        || key.eq_ignore_ascii_case("content")
+        || key.eq_ignore_ascii_case("border-image-source")
+        || key.eq_ignore_ascii_case("list-style-image")
+        || key.eq_ignore_ascii_case("mask-image");
+    let is_cursor = key.eq_ignore_ascii_case("cursor");
+    if is_image_prop || is_cursor {
+        let allow_gradients = !is_cursor;
+        if let Some(canon) = crate::css::canonicalize_image_set(value, allow_gradients) {
+            return Cow::Owned(canon);
+        }
+        if allow_gradients && let Some(canon) = crate::css::canonicalize_gradient(value) {
+            return Cow::Owned(canon);
+        }
+    }
+    Cow::Owned(value.to_owned())
+}
+
+fn expand_inline_shorthand(key: &str, value: &str) -> Option<Vec<(&'static str, String)>> {
+    if key.eq_ignore_ascii_case("flex") {
+        return crate::css::expand_flex_shorthand(value);
+    }
+    if key.eq_ignore_ascii_case("background") {
+        return crate::css::expand_background_shorthand(value);
+    }
+    if key.eq_ignore_ascii_case("animation") {
+        return crate::css::expand_animation_shorthand(value);
+    }
+    None
+}
+
+fn replace_inline_decls(css: &str, pairs: &[(&str, String)], is_custom: bool) -> String {
+    let mut next = String::with_capacity(css.len() + pairs.len() * 16);
+    for part in css.split(';') {
+        let Some((k, v)) = part.trim().split_once(':') else {
+            continue;
+        };
+        let (k, v) = (k.trim(), v.trim());
+        let replaced = pairs
+            .iter()
+            .any(|(target, _)| style_key_matches(k, target, is_custom));
+        if !k.is_empty() && !v.is_empty() && !replaced {
+            append_style_decl(&mut next, k, v);
+        }
+    }
+    for (k, v) in pairs {
+        if !v.is_empty() {
+            append_style_decl(&mut next, k, v);
+        }
+    }
+    next
+}
+
 pub(crate) fn set_style_prop(vm: &Vm, handle: &ElementHandle, name: &str, value: &str) {
     let key = name.trim();
     let new_val = value.trim();
+    let is_custom = key.starts_with("--");
+    if !new_val.is_empty()
+        && !is_custom
+        && let Some(expanded) = expand_inline_shorthand(key, new_val)
+    {
+        let _ = with_doc_dom(vm, handle.doc_id, |state| {
+            let Some(node) = state.dom.get_mut(handle.slot) else {
+                return;
+            };
+            if node.generation != handle.generation {
+                return;
+            }
+            let css = node.attr("style").unwrap_or("");
+            let next = replace_inline_decls(css, &expanded, false);
+            node.set_attr("style", next);
+            state.dom_mutated = true;
+        });
+        return;
+    }
+    let is_filter_prop =
+        key.eq_ignore_ascii_case("filter") || key.eq_ignore_ascii_case("backdrop-filter");
+    let valid = if new_val.is_empty() {
+        is_supported_property(key) || is_valid_custom_property_name(key)
+    } else if (is_inline_color_prop(key)
+        && crate::css::canonicalize_inline_color(new_val).is_some())
+        || (is_filter_prop && crate::css::canonicalize_filter_value(new_val).is_some())
+        || (key.eq_ignore_ascii_case("display")
+            && crate::css::normalize_display_value(new_val).is_some())
+    {
+        true
+    } else {
+        validate_property_value(key, new_val)
+    };
+    if !valid {
+        return;
+    }
+    let stored_val: Cow<'_, str> = if new_val.is_empty() {
+        Cow::Borrowed("")
+    } else {
+        canonicalize_inline_value(key, new_val)
+    };
     let _ = with_doc_dom(vm, handle.doc_id, |state| {
         let Some(node) = state.dom.get_mut(handle.slot) else {
             return;
@@ -368,36 +549,8 @@ pub(crate) fn set_style_prop(vm: &Vm, handle: &ElementHandle, name: &str, value:
             return;
         }
         let css = node.attr("style").unwrap_or("");
-        let extra = if new_val.is_empty() {
-            0
-        } else {
-            key.len() + new_val.len() + 4
-        };
-        let mut next = String::with_capacity(css.len() + extra);
-        for part in css.split(';') {
-            let Some((k, v)) = part.trim().split_once(':') else {
-                continue;
-            };
-            let k = k.trim();
-            let v = v.trim();
-            if k.is_empty() || v.is_empty() || k.eq_ignore_ascii_case(key) {
-                continue;
-            }
-            if !next.is_empty() {
-                next.push_str("; ");
-            }
-            push_ascii_lowercase(&mut next, k);
-            next.push_str(": ");
-            next.push_str(v);
-        }
-        if !new_val.is_empty() {
-            if !next.is_empty() {
-                next.push_str("; ");
-            }
-            push_ascii_lowercase(&mut next, key);
-            next.push_str(": ");
-            next.push_str(new_val);
-        }
+        let pair = [(key, stored_val.into_owned())];
+        let next = replace_inline_decls(css, &pair, is_custom);
         node.set_attr("style", next);
         state.dom_mutated = true;
     });

@@ -28,13 +28,13 @@ pub enum ClientError {
     },
 
     /// Capability job terminated with a non-`exited` status.
-    #[error("capability `{capability}` ended with status `{status}`")]
+    #[error("capability `{capability}` ended with status `{status}`: {detail}")]
     JobFailed {
         /// Capability name (for example `browser.act`).
         capability: String,
         /// Terminal job status (`failed` or `killed`).
         status: String,
-        /// Optional result payload emitted before failure.
+        /// Result payload emitted before the job ended, or the server's status object with its reason.
         detail: Value,
     },
 

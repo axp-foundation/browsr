@@ -21,11 +21,15 @@ mod har;
 mod lifecycle;
 mod link_router;
 mod live_loop;
+mod live_settle;
 #[cfg(unix)]
 mod multi_process_adapter;
+#[cfg(unix)]
+mod multi_process_nav;
 mod oopif;
 mod oopif_bridge;
 mod oopif_bridge_commit;
+mod oopif_bridge_release;
 mod oopif_bridge_routing;
 mod oopif_bridge_security;
 mod os_keyring;
@@ -124,8 +128,11 @@ pub use live_loop::{
     BACKGROUND_TAB_INTERVAL_MS, FOREGROUND_RAF_INTERVAL_MS, HistoryNavKind, LiveBgEvent,
     LiveTabScheduler, TabFrameUpdate, spawn_headless_live_loop,
 };
+pub use live_settle::run_tabs_until_quiet;
 #[cfg(unix)]
 pub use multi_process_adapter::MultiProcessEngine;
+#[cfg(unix)]
+pub use multi_process_nav::RendererCrash;
 pub use oopif::{OpenerEdge, OpenerOp, OpenerRegistry};
 pub use oopif_bridge::{
     CRASHED_SITE_ERROR_HTML, CrashedOopifSlot, OopifFrameBinding, OopifProcessPoolBridge,

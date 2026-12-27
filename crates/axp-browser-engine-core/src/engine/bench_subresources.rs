@@ -19,22 +19,27 @@ use super::bench::{
 use super::frame_state::FrameState;
 use super::subresource_ingest::{resolve_url_against_base, strip_url_fragment};
 
+/// Add a cookie snapshot from the host to the storage map of the next script turn.
+pub(super) fn insert_cookie_sync(storage: &mut HashMap<String, String>, lines: Vec<String>) {
+    storage.insert(
+        crate::js::dom_bridge_doc::COOKIE_SYNC_KEY.to_owned(),
+        "1".to_owned(),
+    );
+    for (idx, line) in lines.into_iter().enumerate() {
+        storage.insert(
+            format!("{}{idx}", crate::js::dom_bridge_doc::COOKIE_IN_PREFIX),
+            line,
+        );
+    }
+}
+
 pub(super) fn take_turn_state(
     frame: &mut FrameState,
     local_storage: &mut HashMap<String, String>,
 ) -> TurnState {
     let mut ls = std::mem::take(local_storage);
     if let Some(lines) = frame.pending_cookie_sync.take() {
-        ls.insert(
-            crate::js::dom_bridge_doc::COOKIE_SYNC_KEY.to_owned(),
-            "1".to_owned(),
-        );
-        for (idx, line) in lines.into_iter().enumerate() {
-            ls.insert(
-                format!("{}{idx}", crate::js::dom_bridge_doc::COOKIE_IN_PREFIX),
-                line,
-            );
-        }
+        insert_cookie_sync(&mut ls, lines);
     }
     TurnState {
         dom: std::mem::take(&mut frame.dom),
@@ -261,7 +266,7 @@ pub(super) fn discover_dynamic_dom_subresources(
         &frame.pending_tick_subresources,
         &mut newly_found,
     );
-    commit_dynamic_subresource_hints(frame, newly_found, max_hints, scan_epoch);
+    commit_dynamic_subresource_hints(frame, newly_found, scan_epoch);
     agent_srcdocs
 }
 
@@ -411,29 +416,23 @@ fn queue_dynamic_src_hint(
     }
 }
 
+/// Queue every newly found hint and record the scanned DOM state.
+///
+/// The scan already marked these hints as seen, so dropping one here loses it for good. A tick reply
+/// carries at most the per-reply cap and leaves the rest queued for the next tick.
 fn commit_dynamic_subresource_hints(
     frame: &mut FrameState,
     newly_found: Vec<WireSubresourceHint>,
-    max_hints: usize,
     scan_epoch: SubresourceScanEpoch,
 ) {
-    let mut truncated = false;
-    for hint in newly_found {
-        if frame.pending_tick_subresources.len() >= max_hints {
-            truncated = true;
-            break;
+    frame.pending_tick_subresources.extend(newly_found);
+    SUBRESOURCE_SCAN_EPOCHS.with(|c| {
+        let mut map = c.borrow_mut();
+        if map.len() > 256 && !map.contains_key(&frame.frame_id) {
+            map.clear();
         }
-        frame.pending_tick_subresources.push(hint);
-    }
-    if !truncated {
-        SUBRESOURCE_SCAN_EPOCHS.with(|c| {
-            let mut map = c.borrow_mut();
-            if map.len() > 256 && !map.contains_key(&frame.frame_id) {
-                map.clear();
-            }
-            map.insert(frame.frame_id, scan_epoch);
-        });
-    }
+        map.insert(frame.frame_id, scan_epoch);
+    });
 }
 
 fn queue_dynamic_srcdoc_iframe(

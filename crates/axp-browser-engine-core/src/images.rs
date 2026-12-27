@@ -17,6 +17,9 @@ pub const MAX_IMAGE_DIM: u32 = 4_096;
 pub const DEFAULT_IMAGE_CACHE_BYTES: usize = 32 * 1024 * 1024;
 
 const MAX_IMAGE_ALLOC_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_SVG_IMAGE_BYTES: usize = 4 * 1024 * 1024;
+const DEFAULT_SVG_WIDTH: f32 = 300.0;
+const DEFAULT_SVG_HEIGHT: f32 = 150.0;
 
 /// Pixel dimensions read from an encoded image header without decoding pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,7 +70,22 @@ impl PartialEq for DecodedImage {
 impl Eq for DecodedImage {}
 
 /// Probe image dimensions from header bytes only, rejecting zero or oversized dimensions.
+///
+/// Supports PNG, JPEG, GIF, WebP, and SVG documents (`<svg ...>`).
 pub fn probe_image_dimensions(bytes: &[u8]) -> Result<ImageDimensions, CoreEngineError> {
+    if is_avif_bytes(bytes) {
+        return Err(CoreEngineError::Image(
+            "AVIF decoding is not enabled in this build (missing avif feature/decoder dependency)"
+                .to_owned(),
+        ));
+    }
+    if is_svg_bytes(bytes) {
+        let (_dom, svg_slot) = parse_svg_dom(bytes)?;
+        let node = _dom
+            .get(svg_slot)
+            .ok_or_else(|| CoreEngineError::Image("SVG root element missing".to_owned()))?;
+        return extract_svg_dimensions(node);
+    }
     let reader = bounded_image_reader(bytes)?;
     let (width, height) = reader
         .into_dimensions()
@@ -76,8 +94,19 @@ pub fn probe_image_dimensions(bytes: &[u8]) -> Result<ImageDimensions, CoreEngin
     Ok(ImageDimensions { width, height })
 }
 
-/// Probe dimensions first, then decode PNG/JPEG/GIF/WebP bytes into a verified RGBA8 buffer.
+/// Probe dimensions first, then decode PNG/JPEG/GIF/WebP or SVG bytes into a verified RGBA8 buffer.
+///
+/// SVG images are parsed and rasterized purely in CPU memory inside the sandboxed renderer.
 pub fn decode_image_rgba(bytes: &[u8]) -> Result<DecodedImage, CoreEngineError> {
+    if is_avif_bytes(bytes) {
+        return Err(CoreEngineError::Image(
+            "AVIF decoding is not enabled in this build (missing avif feature/decoder dependency)"
+                .to_owned(),
+        ));
+    }
+    if is_svg_bytes(bytes) {
+        return decode_svg_image(bytes);
+    }
     let dims = probe_image_dimensions(bytes)?;
     let expected_len = expected_rgba_len(dims.width, dims.height)?;
 
@@ -326,9 +355,211 @@ fn check_dimensions(width: u32, height: u32) -> Result<(), CoreEngineError> {
     Ok(())
 }
 
+/// Return `true` when `bytes` appear to begin with an SVG document root (`<svg`).
+#[must_use]
+pub fn is_svg_bytes(bytes: &[u8]) -> bool {
+    let without_bom = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+    let mut rest = without_bom;
+    for _ in 0..8 {
+        rest = trim_ascii_start(rest);
+        if rest.starts_with(b"<?") {
+            let Some(end) = find_bytes(rest, b"?>") else {
+                return false;
+            };
+            rest = &rest[end + 2..];
+        } else if rest.starts_with(b"<!--") {
+            let Some(end) = find_bytes(rest, b"-->") else {
+                return false;
+            };
+            rest = &rest[end + 3..];
+        } else if rest.len() >= 9 && rest[..9].eq_ignore_ascii_case(b"<!doctype") {
+            let Some(end) = rest.iter().position(|&b| b == b'>') else {
+                return false;
+            };
+            rest = &rest[end + 1..];
+        } else {
+            break;
+        }
+    }
+    if rest.len() < 4 || !rest[..4].eq_ignore_ascii_case(b"<svg") {
+        return false;
+    }
+    matches!(
+        rest.get(4).copied(),
+        None | Some(b' ' | b'\t' | b'\n' | b'\r' | b'\x0c' | b'>' | b'/')
+    )
+}
+
+fn is_avif_bytes(bytes: &[u8]) -> bool {
+    bytes.len() >= 12
+        && &bytes[4..8] == b"ftyp"
+        && (&bytes[8..12] == b"avif" || &bytes[8..12] == b"avis")
+}
+
+fn trim_ascii_start(mut b: &[u8]) -> &[u8] {
+    while let Some((&first, rest)) = b.split_first() {
+        if first.is_ascii_whitespace() {
+            b = rest;
+        } else {
+            break;
+        }
+    }
+    b
+}
+
+fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || haystack.len() < needle.len() {
+        return None;
+    }
+    haystack
+        .windows(needle.len())
+        .position(|window| window == needle)
+}
+
+fn parse_svg_dom(bytes: &[u8]) -> Result<(crate::dom::SlabDom, u32), CoreEngineError> {
+    if bytes.is_empty() {
+        return Err(CoreEngineError::Image("empty SVG image bytes".to_owned()));
+    }
+    if bytes.len() > MAX_SVG_IMAGE_BYTES {
+        return Err(CoreEngineError::Image(format!(
+            "SVG image ({} bytes) exceeds max ({MAX_SVG_IMAGE_BYTES} bytes)",
+            bytes.len()
+        )));
+    }
+    let text = std::str::from_utf8(bytes)
+        .map_err(|err| CoreEngineError::Image(format!("SVG UTF-8 error: {err}")))?;
+    let dom = crate::dom::parse_html_chunked(text);
+    let svg_slot = dom
+        .iter_slots()
+        .find(|slot| slot.tag().is_some_and(|t| t.eq_ignore_ascii_case("svg")))
+        .map(|slot| slot.slot_index)
+        .ok_or_else(|| CoreEngineError::Image("SVG root element not found".to_owned()))?;
+    Ok((dom, svg_slot))
+}
+
+fn decode_svg_image(bytes: &[u8]) -> Result<DecodedImage, CoreEngineError> {
+    let (dom, svg_slot) = parse_svg_dom(bytes)?;
+    let node = dom
+        .get(svg_slot)
+        .ok_or_else(|| CoreEngineError::Image("SVG root element missing".to_owned()))?;
+    let dims = extract_svg_dimensions(node)?;
+    let expected_len = expected_rgba_len(dims.width, dims.height)?;
+    let list =
+        crate::svg::build_svg_display_list(&dom, svg_slot, dims.width as f32, dims.height as f32);
+    let mut rgba = crate::svg::rasterize_svg_display_list_cpu(&list, dims.width, dims.height);
+    let _ = crate::svg::composite_svg_images_cpu(
+        &dom,
+        svg_slot,
+        &list,
+        dims.width,
+        dims.height,
+        &mut rgba,
+    );
+    if rgba.len() != expected_len {
+        return Err(CoreEngineError::Image(format!(
+            "SVG raster length {} does not match expected {expected_len}",
+            rgba.len()
+        )));
+    }
+    let pixmap = build_cached_pixmap(dims.width, dims.height, &rgba);
+    Ok(DecodedImage {
+        width: dims.width,
+        height: dims.height,
+        rgba,
+        pixmap,
+    })
+}
+
+fn extract_svg_dimensions(node: &crate::dom::NodeSlot) -> Result<ImageDimensions, CoreEngineError> {
+    let w_attr = node.attr("width").and_then(parse_svg_intrinsic_length);
+    let h_attr = node.attr("height").and_then(parse_svg_intrinsic_length);
+    let vb = node.attr("viewbox").and_then(crate::svg::parse_viewbox);
+    let (w, h) = match (w_attr, h_attr, vb) {
+        (Some(w), Some(h), _) => (w, h),
+        (Some(w), None, Some(v)) if v.width > 0.0 => (w, w * v.height / v.width),
+        (None, Some(h), Some(v)) if v.height > 0.0 => (h * v.width / v.height, h),
+        (None, None, Some(v)) => (v.width, v.height),
+        (Some(w), None, _) => (w, DEFAULT_SVG_HEIGHT),
+        (None, Some(h), _) => (DEFAULT_SVG_WIDTH, h),
+        (None, None, None) => (DEFAULT_SVG_WIDTH, DEFAULT_SVG_HEIGHT),
+    };
+    if !w.is_finite() || !h.is_finite() {
+        return Err(CoreEngineError::Image(
+            "non-finite SVG intrinsic dimensions".to_owned(),
+        ));
+    }
+    let width = w.round().max(0.0) as u32;
+    let height = h.round().max(0.0) as u32;
+    check_dimensions(width, height)?;
+    Ok(ImageDimensions { width, height })
+}
+
+fn parse_svg_intrinsic_length(raw: &str) -> Option<f32> {
+    let s = raw.trim();
+    if s.is_empty() || s.ends_with('%') {
+        return None;
+    }
+    let (num_str, factor) = if let Some(n) = s.strip_suffix("px") {
+        (n, 1.0)
+    } else if let Some(n) = s.strip_suffix("pt") {
+        (n, 96.0 / 72.0)
+    } else if let Some(n) = s.strip_suffix("pc") {
+        (n, 16.0)
+    } else if let Some(n) = s.strip_suffix("in") {
+        (n, 96.0)
+    } else if let Some(n) = s.strip_suffix("cm") {
+        (n, 96.0 / 2.54)
+    } else if let Some(n) = s.strip_suffix("mm") {
+        (n, 96.0 / 25.4)
+    } else {
+        (s, 1.0)
+    };
+    let val = num_str.trim().parse::<f32>().ok()? * factor;
+    (val.is_finite() && val > 0.0).then_some(val)
+}
+
 fn expected_rgba_len(width: u32, height: u32) -> Result<usize, CoreEngineError> {
     (width as usize)
         .checked_mul(height as usize)
         .and_then(|pixels| pixels.checked_mul(4))
         .ok_or_else(|| CoreEngineError::Image("image RGBA buffer size overflow".to_owned()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decodes_svg_bytes_with_explicit_and_viewbox_dimensions() {
+        let svg = br##"<?xml version="1.0" encoding="UTF-8"?>
+            <!-- icon -->
+            <svg width="24" height="24" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">
+                <rect x="0" y="0" width="24" height="24" fill="#3366cc"/>
+            </svg>"##;
+        assert!(is_svg_bytes(svg));
+        let dims = probe_image_dimensions(svg).expect("probe svg");
+        assert_eq!(
+            dims,
+            ImageDimensions {
+                width: 24,
+                height: 24
+            }
+        );
+        let img = decode_image_rgba(svg).expect("decode svg");
+        assert_eq!((img.width, img.height), (24, 24));
+        let center = ((12 * 24 + 12) * 4) as usize;
+        assert_eq!(&img.rgba[center..center + 4], &[0x33, 0x66, 0xCC, 0xFF]);
+
+        let vb_only =
+            br##"<svg viewBox="0 0 40 20"><rect width="40" height="20" fill="#ff0000"/></svg>"##;
+        let img2 = decode_image_rgba(vb_only).expect("decode viewbox svg");
+        assert_eq!((img2.width, img2.height), (40, 20));
+    }
+
+    #[test]
+    fn rejects_avif_with_clear_dep_gap_error() {
+        let fake_avif = b"\x00\x00\x00\x18ftypavif\x00\x00\x00\x00mif1";
+        let err = decode_image_rgba(fake_avif).expect_err("avif unsupported");
+        assert!(err.to_string().contains("AVIF"));
+    }
 }

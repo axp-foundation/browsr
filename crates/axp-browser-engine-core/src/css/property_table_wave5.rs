@@ -1,0 +1,569 @@
+//! Remaining standard CSS properties from the Chrome property ledger (Wave 5).
+
+use super::property_table_data::{PropertyMeta, PropertyValueKind as K};
+
+const fn prop(
+    name: &'static str,
+    inherited: bool,
+    initial_value: &'static str,
+    is_shorthand: bool,
+    kind: K,
+) -> PropertyMeta {
+    PropertyMeta {
+        name,
+        inherited,
+        initial_value,
+        is_shorthand,
+        kind,
+    }
+}
+
+/// Sorted supplementary table of standard CSS properties complementing `PROPERTY_TABLE`.
+///
+/// Entries MUST remain strictly sorted in ASCII lexicographical order by `name`
+/// for binary search lookup.
+pub const PROPERTY_TABLE_WAVE5: &[PropertyMeta] = &[
+    prop("anchor-name", false, "none", false, K::Wave4),
+    prop("anchor-scope", false, "none", false, K::Wave4),
+    prop("animation-trigger", false, "none", false, K::Wave4),
+    prop("app-region", false, "none", false, K::Wave4),
+    prop("baseline-shift", false, "0px", false, K::Wave4),
+    prop("border-block", false, "none", true, K::Wave4),
+    prop("border-block-color", false, "currentcolor", true, K::Wave4),
+    prop("border-block-end", false, "none", true, K::Wave4),
+    prop(
+        "border-block-end-color",
+        false,
+        "currentcolor",
+        false,
+        K::Wave4,
+    ),
+    prop("border-block-end-style", false, "none", false, K::Wave4),
+    prop("border-block-end-width", false, "medium", false, K::Wave4),
+    prop("border-block-start", false, "none", true, K::Wave4),
+    prop(
+        "border-block-start-color",
+        false,
+        "currentcolor",
+        false,
+        K::Wave4,
+    ),
+    prop("border-block-start-style", false, "none", false, K::Wave4),
+    prop("border-block-start-width", false, "medium", false, K::Wave4),
+    prop("border-block-style", false, "none", true, K::Wave4),
+    prop("border-block-width", false, "medium", true, K::Wave4),
+    prop("border-inline", false, "none", true, K::Wave4),
+    prop("border-inline-color", false, "currentcolor", true, K::Wave4),
+    prop("border-inline-end", false, "none", true, K::Wave4),
+    prop(
+        "border-inline-end-color",
+        false,
+        "currentcolor",
+        false,
+        K::Wave4,
+    ),
+    prop("border-inline-end-style", false, "none", false, K::Wave4),
+    prop("border-inline-end-width", false, "medium", false, K::Wave4),
+    prop("border-inline-start", false, "none", true, K::Wave4),
+    prop(
+        "border-inline-start-color",
+        false,
+        "currentcolor",
+        false,
+        K::Wave4,
+    ),
+    prop("border-inline-start-style", false, "none", false, K::Wave4),
+    prop(
+        "border-inline-start-width",
+        false,
+        "medium",
+        false,
+        K::Wave4,
+    ),
+    prop("border-inline-style", false, "none", true, K::Wave4),
+    prop("border-inline-width", false, "medium", true, K::Wave4),
+    prop("border-shape", false, "none", false, K::Wave4),
+    prop("box-decoration-break", false, "slice", false, K::Wave4),
+    prop("break-after", false, "auto", false, K::Wave4),
+    prop("break-before", false, "auto", false, K::Wave4),
+    prop("break-inside", false, "auto", false, K::Wave4),
+    prop("buffered-rendering", false, "auto", false, K::Wave4),
+    prop("caret-animation", true, "auto", false, K::Wave4),
+    prop("caret-shape", true, "auto", false, K::Wave4),
+    prop("clip-rule", true, "nonzero", false, K::Wave4),
+    prop("color-interpolation", true, "srgb", false, K::Wave4),
+    prop("color-rendering", true, "auto", false, K::Wave4),
+    prop("column-height", false, "auto", false, K::Wave4),
+    prop("column-rule-break", false, "normal", false, K::Wave4),
+    prop("column-rule-inset", false, "0px", true, K::Wave4),
+    prop("column-rule-inset-cap", false, "0px", true, K::Wave4),
+    prop("column-rule-inset-cap-end", false, "0px", false, K::Wave4),
+    prop("column-rule-inset-cap-start", false, "0px", false, K::Wave4),
+    prop("column-rule-inset-end", false, "0px", false, K::Wave4),
+    prop("column-rule-inset-junction", false, "0px", true, K::Wave4),
+    prop(
+        "column-rule-inset-junction-end",
+        false,
+        "0px",
+        false,
+        K::Wave4,
+    ),
+    prop(
+        "column-rule-inset-junction-start",
+        false,
+        "0px",
+        false,
+        K::Wave4,
+    ),
+    prop("column-rule-inset-start", false, "0px", false, K::Wave4),
+    prop(
+        "column-rule-visibility-items",
+        false,
+        "all",
+        false,
+        K::Wave4,
+    ),
+    prop("column-wrap", false, "nowrap", false, K::Wave4),
+    prop(
+        "contain-intrinsic-block-size",
+        false,
+        "none",
+        false,
+        K::Wave4,
+    ),
+    prop("contain-intrinsic-height", false, "none", false, K::Wave4),
+    prop(
+        "contain-intrinsic-inline-size",
+        false,
+        "none",
+        false,
+        K::Wave4,
+    ),
+    prop("contain-intrinsic-size", false, "none", true, K::Wave4),
+    prop("contain-intrinsic-width", false, "none", false, K::Wave4),
+    prop("corner-block-end-shape", false, "round", true, K::Wave4),
+    prop("corner-block-start-shape", false, "round", true, K::Wave4),
+    prop("corner-bottom-left-shape", false, "round", false, K::Wave4),
+    prop("corner-bottom-right-shape", false, "round", false, K::Wave4),
+    prop("corner-bottom-shape", false, "round", true, K::Wave4),
+    prop("corner-end-end-shape", false, "round", false, K::Wave4),
+    prop("corner-end-start-shape", false, "round", false, K::Wave4),
+    prop("corner-inline-end-shape", false, "round", true, K::Wave4),
+    prop("corner-inline-start-shape", false, "round", true, K::Wave4),
+    prop("corner-left-shape", false, "round", true, K::Wave4),
+    prop("corner-right-shape", false, "round", true, K::Wave4),
+    prop("corner-shape", false, "round", true, K::Wave4),
+    prop("corner-start-end-shape", false, "round", false, K::Wave4),
+    prop("corner-start-start-shape", false, "round", false, K::Wave4),
+    prop("corner-top-left-shape", false, "round", false, K::Wave4),
+    prop("corner-top-right-shape", false, "round", false, K::Wave4),
+    prop("corner-top-shape", false, "round", true, K::Wave4),
+    prop("cx", false, "0px", false, K::Wave4),
+    prop("cy", false, "0px", false, K::Wave4),
+    prop("d", false, "none", false, K::Wave4),
+    prop("dynamic-range-limit", true, "no-limit", false, K::Wave4),
+    prop("field-sizing", false, "fixed", false, K::Wave4),
+    prop("fill", true, "rgb(0, 0, 0)", false, K::Wave4),
+    prop("fill-opacity", true, "1", false, K::Wave4),
+    prop("fill-rule", true, "nonzero", false, K::Wave4),
+    prop("flex-line-count", false, "none", false, K::Wave4),
+    prop("flood-opacity", false, "1", false, K::Wave4),
+    prop("font-language-override", true, "normal", false, K::Wave4),
+    prop("font-size-adjust", true, "none", false, K::Wave4),
+    prop("font-variant-alternates", true, "normal", false, K::Wave4),
+    prop("font-variant-emoji", true, "normal", false, K::Wave4),
+    prop("font-variation-settings", true, "normal", false, K::Wave4),
+    prop("forced-color-adjust", true, "auto", false, K::Wave4),
+    prop("frame-sizing", false, "auto", false, K::Wave4),
+    prop("grid", false, "none", true, K::Wave4),
+    prop("grid-template", false, "none", true, K::Wave4),
+    prop("interest-delay", false, "normal", true, K::Wave4),
+    prop("interest-delay-end", false, "normal", false, K::Wave4),
+    prop("interest-delay-start", false, "normal", false, K::Wave4),
+    prop("interpolate-size", true, "numeric-only", false, K::Wave4),
+    prop("marker", true, "none", true, K::Wave4),
+    prop("marker-end", true, "none", false, K::Wave4),
+    prop("marker-mid", true, "none", false, K::Wave4),
+    prop("marker-start", true, "none", false, K::Wave4),
+    prop("mask-type", false, "luminance", false, K::Wave4),
+    prop("math-depth", true, "0", false, K::Wave4),
+    prop("math-shift", true, "normal", false, K::Wave4),
+    prop("math-style", true, "normal", false, K::Wave4),
+    prop("object-view-box", false, "none", false, K::Wave4),
+    prop("overflow-clip-margin", false, "0px", false, K::Wave4),
+    prop("overlay", false, "none", false, K::Wave4),
+    prop("overscroll-behavior-block", false, "auto", false, K::Wave4),
+    prop("overscroll-behavior-inline", false, "auto", false, K::Wave4),
+    prop("page", false, "auto", false, K::Wave4),
+    prop("page-break-after", false, "auto", false, K::Wave4),
+    prop("page-break-before", false, "auto", false, K::Wave4),
+    prop("page-break-inside", false, "auto", false, K::Wave4),
+    prop("page-margin-safety", false, "auto", false, K::Wave4),
+    prop("page-orientation", false, "upright", false, K::Wave4),
+    prop("paint-order", true, "normal", false, K::Wave4),
+    prop("perspective", false, "none", false, K::Wave4),
+    prop("position-anchor", false, "none", false, K::Wave4),
+    prop("position-area", false, "none", false, K::Wave4),
+    prop("position-try", false, "none", true, K::Wave4),
+    prop("position-try-fallbacks", false, "none", false, K::Wave4),
+    prop("position-try-order", false, "normal", false, K::Wave4),
+    prop(
+        "position-visibility",
+        false,
+        "anchors-visible",
+        false,
+        K::Wave4,
+    ),
+    prop("print-color-adjust", true, "economy", false, K::Wave4),
+    prop("r", false, "0px", false, K::Wave4),
+    prop("reading-flow", false, "normal", false, K::Wave4),
+    prop("row-rule", false, "none", true, K::Wave4),
+    prop("row-rule-break", false, "normal", false, K::Wave4),
+    prop("row-rule-color", false, "currentcolor", false, K::Wave4),
+    prop("row-rule-inset", false, "0px", true, K::Wave4),
+    prop("row-rule-inset-cap", false, "0px", true, K::Wave4),
+    prop("row-rule-inset-cap-end", false, "0px", false, K::Wave4),
+    prop("row-rule-inset-cap-start", false, "0px", false, K::Wave4),
+    prop("row-rule-inset-end", false, "0px", false, K::Wave4),
+    prop("row-rule-inset-junction", false, "0px", true, K::Wave4),
+    prop("row-rule-inset-junction-end", false, "0px", false, K::Wave4),
+    prop(
+        "row-rule-inset-junction-start",
+        false,
+        "0px",
+        false,
+        K::Wave4,
+    ),
+    prop("row-rule-inset-start", false, "0px", false, K::Wave4),
+    prop("row-rule-style", false, "none", false, K::Wave4),
+    prop("row-rule-visibility-items", false, "all", false, K::Wave4),
+    prop("row-rule-width", false, "medium", false, K::Wave4),
+    prop("ruby-align", true, "space-around", false, K::Wave4),
+    prop("ruby-overhang", true, "auto", false, K::Wave4),
+    prop("ruby-position", true, "over", false, K::Wave4),
+    prop("rule", false, "none", true, K::Wave4),
+    prop("rule-break", false, "normal", true, K::Wave4),
+    prop("rule-color", false, "currentcolor", true, K::Wave4),
+    prop("rule-inset", false, "0px", true, K::Wave4),
+    prop("rule-inset-cap", false, "0px", true, K::Wave4),
+    prop("rule-inset-end", false, "0px", true, K::Wave4),
+    prop("rule-inset-junction", false, "0px", true, K::Wave4),
+    prop("rule-inset-start", false, "0px", true, K::Wave4),
+    prop("rule-overlap", false, "row-over-column", false, K::Wave4),
+    prop("rule-style", false, "none", true, K::Wave4),
+    prop("rule-visibility-items", false, "all", true, K::Wave4),
+    prop("rule-width", false, "medium", true, K::Wave4),
+    prop("rx", false, "auto", false, K::Wave4),
+    prop("ry", false, "auto", false, K::Wave4),
+    prop("scale", false, "none", false, K::Wave4),
+    prop("scroll-axis-lock", false, "none", false, K::Wave4),
+    prop("scroll-initial-target", false, "none", false, K::Wave4),
+    prop("scroll-marker-group", false, "none", false, K::Wave4),
+    prop("scroll-target-group", false, "none", false, K::Wave4),
+    prop("scroll-timeline", false, "none", true, K::Wave4),
+    prop("scroll-timeline-axis", false, "block", false, K::Wave4),
+    prop("scroll-timeline-name", false, "none", false, K::Wave4),
+    prop("scrollbar-color", true, "auto", false, K::Wave4),
+    prop("scrollbar-gutter", false, "auto", false, K::Wave4),
+    prop("scrollbar-width", false, "auto", false, K::Wave4),
+    prop("shape-image-threshold", false, "0", false, K::Wave4),
+    prop("shape-margin", false, "0px", false, K::Wave4),
+    prop("shape-outside", false, "none", false, K::Wave4),
+    prop("shape-rendering", true, "auto", false, K::Wave4),
+    prop("size", false, "auto", false, K::Wave4),
+    prop("speak", true, "normal", false, K::Wave4),
+    prop("stop-color", false, "rgb(0, 0, 0)", false, K::Wave4),
+    prop("stop-opacity", false, "1", false, K::Wave4),
+    prop("stroke", true, "none", false, K::Wave4),
+    prop("stroke-dasharray", true, "none", false, K::Wave4),
+    prop("stroke-dashoffset", true, "0px", false, K::Wave4),
+    prop("stroke-linecap", true, "butt", false, K::Wave4),
+    prop("stroke-linejoin", true, "miter", false, K::Wave4),
+    prop("stroke-miterlimit", true, "4", false, K::Wave4),
+    prop("stroke-opacity", true, "1", false, K::Wave4),
+    prop("stroke-width", true, "1px", false, K::Wave4),
+    prop("text-anchor", true, "start", false, K::Wave4),
+    prop("text-autospace", true, "normal", false, K::Wave4),
+    prop("text-combine-upright", true, "none", false, K::Wave4),
+    prop("text-decoration-inset", false, "0px", false, K::Wave4),
+    prop("text-decoration-skip-ink", true, "auto", false, K::Wave4),
+    prop("text-emphasis", true, "none", true, K::Wave4),
+    prop("text-emphasis-color", true, "currentcolor", false, K::Wave4),
+    prop("text-fit", false, "none", false, K::Wave4),
+    prop("text-justify", true, "auto", false, K::Wave4),
+    prop("text-orientation", true, "mixed", false, K::Wave4),
+    prop("text-size-adjust", true, "auto", false, K::Wave4),
+    prop("text-spacing-trim", true, "normal", false, K::Wave4),
+    prop("text-wrap", true, "wrap", true, K::Wave4),
+    prop("text-wrap-mode", true, "wrap", false, K::Wave4),
+    prop("text-wrap-style", true, "auto", false, K::Wave4),
+    prop("timeline-scope", false, "none", false, K::Wave4),
+    prop("timeline-trigger", false, "none", true, K::Wave4),
+    prop(
+        "timeline-trigger-activation-range",
+        false,
+        "normal",
+        true,
+        K::Wave4,
+    ),
+    prop(
+        "timeline-trigger-activation-range-end",
+        false,
+        "normal",
+        false,
+        K::Wave4,
+    ),
+    prop(
+        "timeline-trigger-activation-range-start",
+        false,
+        "normal",
+        false,
+        K::Wave4,
+    ),
+    prop(
+        "timeline-trigger-active-range",
+        false,
+        "auto",
+        true,
+        K::Wave4,
+    ),
+    prop(
+        "timeline-trigger-active-range-end",
+        false,
+        "auto",
+        false,
+        K::Wave4,
+    ),
+    prop(
+        "timeline-trigger-active-range-start",
+        false,
+        "auto",
+        false,
+        K::Wave4,
+    ),
+    prop("timeline-trigger-name", false, "none", false, K::Wave4),
+    prop("timeline-trigger-source", false, "auto", false, K::Wave4),
+    prop("transform-box", false, "view-box", false, K::Wave4),
+    prop("translate", false, "none", false, K::Wave4),
+    prop("trigger-scope", false, "none", false, K::Wave4),
+    prop("vector-effect", false, "none", false, K::Wave4),
+    prop("view-timeline", false, "none", true, K::Wave4),
+    prop("view-timeline-axis", false, "block", false, K::Wave4),
+    prop("view-timeline-inset", false, "auto", false, K::Wave4),
+    prop("view-timeline-name", false, "none", false, K::Wave4),
+    prop("view-transition-class", false, "none", false, K::Wave4),
+    prop("view-transition-group", false, "normal", false, K::Wave4),
+    prop("view-transition-scope", false, "none", false, K::Wave4),
+    prop("white-space-collapse", true, "collapse", false, K::Wave4),
+    prop("window-drag", false, "none", false, K::Wave4),
+    prop("x", false, "0px", false, K::Wave4),
+    prop("y", false, "0px", false, K::Wave4),
+];
+
+/// Validate and canonically serialize a CSS Fonts 4 `palette-mix()` value.
+#[must_use]
+pub(crate) fn canonicalize_palette_mix(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.len() < 13
+        || !trimmed
+            .get(..12)
+            .is_some_and(|p| p.eq_ignore_ascii_case("palette-mix("))
+        || !trimmed.ends_with(')')
+    {
+        return None;
+    }
+    let inner = trimmed.get(12..trimmed.len() - 1)?.trim();
+    let parts = super::values::split_top_level_commas(inner);
+    if parts.is_empty() {
+        return None;
+    }
+    let (method_prefix, comp_parts) = if starts_with_in_method(parts[0]) {
+        if parts.len() < 2 {
+            return None;
+        }
+        (parse_palette_mix_method(parts[0])?, &parts[1..])
+    } else {
+        (None, parts.as_slice())
+    };
+    let mut items = Vec::with_capacity(comp_parts.len());
+    for part in comp_parts {
+        items.push(parse_palette_mix_component(part)?);
+    }
+    let formatted_comps = format_palette_mix_components(&mut items);
+    match method_prefix {
+        Some(m) => Some(format!("palette-mix({m}, {formatted_comps})")),
+        None => Some(format!("palette-mix({formatted_comps})")),
+    }
+}
+
+fn starts_with_in_method(seg: &str) -> bool {
+    let t = seg.trim_start();
+    t.get(..2).is_some_and(|k| k.eq_ignore_ascii_case("in"))
+        && t.as_bytes().get(2).is_some_and(u8::is_ascii_whitespace)
+}
+
+fn parse_palette_mix_method(seg: &str) -> Option<Option<String>> {
+    let toks = super::flex_grid::split_top_level_whitespace(seg.trim());
+    if toks.len() < 2 || !toks[0].eq_ignore_ascii_case("in") {
+        return None;
+    }
+    let raw_space = toks[1].to_ascii_lowercase();
+    let (space, is_polar) = match raw_space.as_str() {
+        "oklab" => ("oklab", false),
+        "srgb" => ("srgb", false),
+        "srgb-linear" => ("srgb-linear", false),
+        "display-p3" => ("display-p3", false),
+        "display-p3-linear" => ("display-p3-linear", false),
+        "a98-rgb" => ("a98-rgb", false),
+        "prophoto-rgb" => ("prophoto-rgb", false),
+        "rec2020" => ("rec2020", false),
+        "lab" => ("lab", false),
+        "xyz" | "xyz-d65" => ("xyz-d65", false),
+        "xyz-d50" => ("xyz-d50", false),
+        "hsl" => ("hsl", true),
+        "hwb" => ("hwb", true),
+        "lch" => ("lch", true),
+        "oklch" => ("oklch", true),
+        _ => return None,
+    };
+    let hue_suffix = match toks.len() {
+        2 => None,
+        4 if is_polar && toks[3].eq_ignore_ascii_case("hue") => {
+            match toks[2].to_ascii_lowercase().as_str() {
+                "shorter" => None,
+                "longer" => Some("longer hue"),
+                "increasing" => Some("increasing hue"),
+                "decreasing" => Some("decreasing hue"),
+                _ => return None,
+            }
+        }
+        _ => return None,
+    };
+    if space == "oklab" && hue_suffix.is_none() {
+        return Some(None);
+    }
+    match hue_suffix {
+        Some(h) => Some(Some(format!("in {space} {h}"))),
+        None => Some(Some(format!("in {space}"))),
+    }
+}
+
+enum PalettePct {
+    Literal(f64),
+    Calc(String),
+}
+
+fn parse_palette_pct(tok: &str) -> Option<PalettePct> {
+    let t = tok.trim();
+    if t.len() > 5
+        && t.get(..5).is_some_and(|p| p.eq_ignore_ascii_case("calc("))
+        && t.ends_with(')')
+    {
+        return Some(PalettePct::Calc(t.to_owned()));
+    }
+    let num = t.strip_suffix('%')?.trim().parse::<f64>().ok()?;
+    (num.is_finite() && (0.0..=100.0).contains(&num)).then_some(PalettePct::Literal(num))
+}
+
+fn parse_palette_name(tok: &str) -> Option<String> {
+    let t = tok.trim();
+    let lower = t.to_ascii_lowercase();
+    if matches!(lower.as_str(), "normal" | "light" | "dark") {
+        return Some(lower);
+    }
+    if t.starts_with("--") && t.len() > 2 {
+        return Some(t.to_owned());
+    }
+    if lower.starts_with("palette-mix(") {
+        return canonicalize_palette_mix(t);
+    }
+    None
+}
+
+fn parse_palette_mix_component(seg: &str) -> Option<(String, Option<PalettePct>)> {
+    let toks = super::flex_grid::split_top_level_whitespace(seg.trim());
+    match toks.as_slice() {
+        [only] => Some((parse_palette_name(only)?, None)),
+        [a, b] => {
+            if let Some(p) = parse_palette_pct(b) {
+                Some((parse_palette_name(a)?, Some(p)))
+            } else if let Some(p) = parse_palette_pct(a) {
+                Some((parse_palette_name(b)?, Some(p)))
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+fn format_palette_mix_components(items: &mut [(String, Option<PalettePct>)]) -> String {
+    if items.len() == 1 {
+        if matches!(items[0].1, Some(PalettePct::Literal(v)) if (v - 100.0).abs() < 1e-9) {
+            items[0].1 = None;
+        }
+    } else if items.len() == 2 {
+        let p0 = &items[0].1;
+        let p1 = &items[1].1;
+        match (p0, p1) {
+            (Some(PalettePct::Literal(a)), Some(PalettePct::Literal(b)))
+                if (*a - 50.0).abs() < 1e-9 && (*b - 50.0).abs() < 1e-9 =>
+            {
+                items[0].1 = None;
+                items[1].1 = None;
+            }
+            (Some(PalettePct::Literal(a)), None) if (*a - 50.0).abs() < 1e-9 => {
+                items[0].1 = None;
+            }
+            (None, Some(PalettePct::Literal(b))) if (*b - 50.0).abs() < 1e-9 => {
+                items[1].1 = None;
+            }
+            (Some(PalettePct::Literal(a)), None) => {
+                items[1].1 = Some(PalettePct::Literal((100.0 - a).max(0.0)));
+            }
+            (None, Some(PalettePct::Literal(b))) => {
+                items[0].1 = Some(PalettePct::Literal((100.0 - b).max(0.0)));
+            }
+            _ => {}
+        }
+    } else {
+        let has_calc = items
+            .iter()
+            .any(|(_, p)| matches!(p, Some(PalettePct::Calc(_))));
+        let missing = items.iter().filter(|(_, p)| p.is_none()).count();
+        if !has_calc && missing > 0 && missing < items.len() {
+            let sum: f64 = items
+                .iter()
+                .filter_map(|(_, p)| match p {
+                    Some(PalettePct::Literal(v)) => Some(*v),
+                    _ => None,
+                })
+                .sum();
+            let fill = ((100.0 - sum).max(0.0)) / (missing as f64);
+            for (_, p) in items.iter_mut() {
+                if p.is_none() {
+                    *p = Some(PalettePct::Literal(fill));
+                }
+            }
+        }
+    }
+    items
+        .iter()
+        .map(|(name, pct)| match pct {
+            None => name.clone(),
+            Some(PalettePct::Calc(c)) => format!("{name} {c}"),
+            Some(PalettePct::Literal(v)) => {
+                let s = if (v - v.round()).abs() < 1e-9 {
+                    format!("{}", v.round() as i64)
+                } else {
+                    format!("{v:.6}")
+                        .trim_end_matches('0')
+                        .trim_end_matches('.')
+                        .to_owned()
+                };
+                format!("{name} {s}%")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}

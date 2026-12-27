@@ -21,6 +21,7 @@ use crate::js::iframe::read_doc_id;
 use super::cssom_owner_sheet::{
     doc_get_stylesheets, el_get_sheet, sheet_get_owner_node, sync_owner_style_element,
 };
+use super::cssom_rules::build_css_rule_list_proxy;
 
 pub(super) const MAX_CSS_RULES: usize = 4_096;
 const MAX_ADOPTED_SHEETS: usize = 64;
@@ -32,6 +33,7 @@ pub(super) struct CssStyleSheetData {
     disabled: bool,
     pub(super) owner: Option<ElementHandle>,
     media: Option<Handle>,
+    css_rules_proxy: Option<Handle>,
 }
 
 impl HostData for CssStyleSheetData {
@@ -43,6 +45,9 @@ impl HostData for CssStyleSheetData {
     }
     fn trace(&self, visitor: &mut dyn FnMut(JsValue)) {
         if let Some(h) = self.media {
+            visitor(JsValue::from_handle(h));
+        }
+        if let Some(h) = self.css_rules_proxy {
             visitor(JsValue::from_handle(h));
         }
     }
@@ -178,14 +183,18 @@ pub(super) fn build_css_stylesheet(
             disabled: false,
             owner,
             media: None,
+            css_rules_proxy: None,
         },
     )?;
     define_method(vm, obj, "replaceSync", Box::new(sheet_replace_sync))?;
     define_method(vm, obj, "replace", Box::new(sheet_replace))?;
     define_method(vm, obj, "insertRule", Box::new(sheet_insert_rule))?;
     define_method(vm, obj, "deleteRule", Box::new(sheet_delete_rule))?;
+    define_method(vm, obj, "removeRule", Box::new(sheet_delete_rule))?;
+    define_method(vm, obj, "addRule", Box::new(sheet_add_rule))?;
     define_accessor(vm, obj, "cssRules", Some(Box::new(sheet_get_rules)), None)?;
     define_accessor(vm, obj, "media", Some(Box::new(sheet_get_media)), None)?;
+    define_accessor(vm, obj, "rules", Some(Box::new(sheet_get_rules)), None)?;
     define_accessor(
         vm,
         obj,
@@ -289,6 +298,16 @@ fn sheet_insert_rule(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult
     Ok(js_num(idx as f64))
 }
 
+fn sheet_add_rule(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
+    let selector = arg_str(vm, args, 0);
+    let style = arg_str(vm, args, 1);
+    let rule = format!("{selector} {{ {style} }}");
+    let rule_v = crate::js::ecmar_rt::js_str(vm, &rule)?;
+    let idx_v = args.get(2).copied().unwrap_or_else(js_undef);
+    let _ = sheet_insert_rule(vm, this, &[rule_v, idx_v])?;
+    Ok(js_num(-1.0))
+}
+
 fn sheet_delete_rule(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
     let n = vm.to_number(arg(args, 0));
     let (owner, joined) = {
@@ -320,12 +339,23 @@ fn sheet_get_media(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<
 }
 
 fn sheet_get_rules(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
-    let rules = get_this_data::<CssStyleSheetData>(vm, this)
-        .map(|d| d.rules.clone())
-        .unwrap_or_default();
-    let parent_sheet = this.as_handle();
-    let arr = super::cssom_rules::build_css_rule_list(vm, &rules, parent_sheet, None)?;
-    Ok(JsValue::from_handle(arr))
+    let Some(sheet_h) = this.as_handle() else {
+        return Err(type_error("invalid CSSStyleSheet instance"));
+    };
+    if let Some(cached) = vm
+        .host_data::<CssStyleSheetData>(sheet_h)
+        .and_then(|d| d.css_rules_proxy)
+    {
+        return Ok(JsValue::from_handle(cached));
+    }
+    if vm.host_data::<CssStyleSheetData>(sheet_h).is_none() {
+        return Err(type_error("invalid CSSStyleSheet instance"));
+    }
+    let proxy = build_css_rule_list_proxy(vm, sheet_h)?;
+    if let Some(data) = vm.host_data_mut::<CssStyleSheetData>(sheet_h) {
+        data.css_rules_proxy = Some(proxy);
+    }
+    Ok(JsValue::from_handle(proxy))
 }
 
 fn sheet_get_disabled(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
@@ -660,7 +690,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             realm.format_value(out),
-            "200|100|192|92|4|4|true|true|true|true"
+            "208|108|200|100|4|4|true|true|true|true"
         );
     }
 

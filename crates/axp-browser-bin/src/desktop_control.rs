@@ -4,7 +4,6 @@ use std::sync::Arc;
 
 use axp_browser_host::{
     ActorContext, BrowserServerState, EngineAdapter, ExecOptions, HistoryNavKind, LiveTabScheduler,
-    SocketPairAdapter,
 };
 use axp_browser_proto::{
     HostEvent, LastTabCloseBehavior, ShellControlCommand, state_snapshot_bounded,
@@ -21,8 +20,9 @@ use crate::desktop_settings::{
 use crate::desktop_transport::DesktopSidebandSession;
 
 /// Borrowed context for handling a single [`ShellControlCommand`] in the desktop host loop.
-pub(crate) struct DesktopControlCtx<'a, A: EngineAdapter + 'static = SocketPairAdapter> {
+pub(crate) struct DesktopControlCtx<'a, A: EngineAdapter + 'static> {
     pub(crate) profile_id: &'a str,
+    pub(crate) crashes_dir: &'a std::path::Path,
     pub(crate) server: &'a mut DesktopSidebandSession,
     pub(crate) state: &'a Arc<BrowserServerState<A>>,
     pub(crate) scheduler: &'a mut LiveTabScheduler<A>,
@@ -58,7 +58,7 @@ pub(crate) async fn handle_desktop_control<A: EngineAdapter + 'static>(
     if desktop_downloads::handle_download_control(&command, &ctx.downloads.manager).await {
         return Ok(());
     }
-    if crate::panic_hook::handle_crash_control(&command).await {
+    if crate::panic_hook::handle_crash_control(&command, ctx.crashes_dir).await {
         return Ok(());
     }
     if desktop_permissions::handle_permission_control(
@@ -1308,7 +1308,7 @@ mod tests {
         .await;
         assert_eq!(
             focused,
-            Some((tab.frame_id, "https://example.com".to_owned()))
+            Some((tab.frame_id, "https://example.com/".to_owned()))
         );
 
         let mut saw_snapshot = false;

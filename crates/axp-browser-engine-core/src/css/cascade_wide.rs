@@ -5,9 +5,8 @@ use std::sync::Arc;
 use super::longhands::LONGHAND_PROPERTIES;
 use super::rare_style::{remove_rare_by_index, set_rare_by_index};
 use super::types::{
-    AlignItems, ComputedStyle, CssWideKeyword, Display, FlexDirection, FlexWrap, Float,
-    InheritedFlags, JustifyContent, Length, NO_LONGHAND, Position, TextTransform, Visibility,
-    WhiteSpace,
+    AlignKeyword, Alignment, ComputedStyle, CssWideKeyword, Display, FlexDirection, FlexWrap,
+    Float, InheritedFlags, Length, NO_LONGHAND, Position, TextTransform, Visibility, WhiteSpace,
 };
 
 /// Apply a pre-resolved CSS-wide keyword without any string lookup on `property`.
@@ -343,14 +342,14 @@ fn apply_core_flex_transform_css_wide(
             style.justify_content = if use_inherit {
                 parent.justify_content
             } else {
-                JustifyContent::FlexStart
+                Alignment::new(AlignKeyword::Normal)
             };
         }
         "align-items" => {
             style.align_items = if use_inherit {
                 parent.align_items
             } else {
-                AlignItems::Stretch
+                Alignment::new(AlignKeyword::Normal)
             };
         }
         "flex-grow" => style.flex_grow = if use_inherit { parent.flex_grow } else { 0.0 },

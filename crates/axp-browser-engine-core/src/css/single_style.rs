@@ -8,7 +8,8 @@ use crate::dom::{NO_NODE, NodeKind, ShadowMode, SlabDom};
 use super::at_rules::MediaEnv;
 use super::at_rules_ext::ContainerSize;
 use super::cascade::{
-    CascadeContext, CascadeScratch, compute_container_size, resolve_element_style, text_child_style,
+    CascadeContext, CascadeScratch, compute_container_size, resolve_element_style,
+    shadow_root_style, text_child_style,
 };
 use super::custom_props::CustomPropScope;
 use super::rule_index::{CompiledRuleSet, get_or_compile_ruleset};
@@ -75,7 +76,11 @@ impl CompiledStylesheet {
                     return is_target.then(|| (text_child_style(&parent_style), parent_props));
                 }
                 NodeKind::Document | NodeKind::ShadowRoot(_) => {
-                    let style = ComputedStyle::default();
+                    let style = if matches!(slot.kind, NodeKind::Document) {
+                        ComputedStyle::default()
+                    } else {
+                        shadow_root_style(&parent_style)
+                    };
                     if is_target {
                         return Some((style, parent_props));
                     }

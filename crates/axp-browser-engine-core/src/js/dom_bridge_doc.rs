@@ -447,9 +447,7 @@ pub(super) fn doc_is_opaque(
     state: &crate::js::dom_bridge::DomBridgeState,
     doc_id: Option<u32>,
 ) -> bool {
-    doc_id
-        .and_then(|id| state.child_frames.get(&id))
-        .is_some_and(|c| c.opaque_origin)
+    state.is_opaque_doc(doc_id)
 }
 
 pub(crate) fn extract_meta_referrer_policy(dom: &SlabDom) -> &str {
@@ -617,6 +615,43 @@ fn document_create_processing_instruction(
         NodeKind::ProcessingInstruction { target, data },
         "createProcessingInstruction limit exceeded",
     )
+}
+
+impl crate::js::dom_bridge::DomBridgeState {
+    /// Return the serialized origin (`"scheme://host[:port]"` or `"null"`) for `doc_id`.
+    pub(crate) fn document_origin_for(&self, doc_id: Option<u32>) -> String {
+        if self.is_opaque_doc(doc_id) {
+            return "null".to_owned();
+        }
+        if let Some(id) = doc_id
+            && let Some(child) = self.child_frames.get(&id)
+            && child
+                .url
+                .get(..5)
+                .is_some_and(|p| p.eq_ignore_ascii_case("blob:"))
+        {
+            let base = child
+                .inherited_origin_url
+                .as_deref()
+                .filter(|u| !u.is_empty())
+                .or(self.base_url.as_deref());
+            return origin_from_url_str(base);
+        }
+        let Some(url) = self.document_base_url_for(doc_id) else {
+            return "null".to_owned();
+        };
+        url::Url::parse(url).map_or_else(
+            |_| "null".to_owned(),
+            |u| {
+                let o = u.origin();
+                if o.is_tuple() {
+                    o.ascii_serialization()
+                } else {
+                    "null".to_owned()
+                }
+            },
+        )
+    }
 }
 
 #[cfg(test)]

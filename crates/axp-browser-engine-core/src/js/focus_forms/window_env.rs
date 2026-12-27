@@ -407,11 +407,12 @@ impl HostData for IdleCallbackStore {
 }
 
 /// Cancel every queued `requestIdleCallback` entry belonging to child iframe `doc_id`.
-pub(crate) fn cancel_doc_idle_callbacks(vm: &mut Vm, doc_id: u32) {
+pub(crate) fn cancel_doc_idle_callbacks(vm: &mut Vm, doc_id: impl Into<Option<u32>>) {
+    let doc_id = doc_id.into();
     if let Some(root) = get_vm_data::<IdleRoot>(vm).map(|r| r.0)
         && let Some(store) = vm.host_data_mut::<IdleCallbackStore>(root)
     {
-        store.entries.retain(|&(_, d, _)| d != Some(doc_id));
+        store.entries.retain(|&(_, d, _)| d != doc_id);
     }
 }
 

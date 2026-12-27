@@ -6,8 +6,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use axp_browser_ipc::{
-    MAX_BENCH_SUBRESOURCE_HINTS, MAX_SUBRESOURCE_HINTS, RendererToHost, WireSubresourceHint,
-    WireSubresourceKind,
+    MAX_SUBRESOURCE_HINTS, RendererToHost, WireSubresourceHint, WireSubresourceKind,
 };
 
 use crate::error::CoreEngineError;
@@ -17,7 +16,9 @@ use crate::js::{
 };
 
 use super::bench_agent_tick::{finish_turn_outcome, run_top_agent_tick, take_pending_nav};
-use super::bench_scripts::run_ordered_script_phases;
+use super::bench_scripts::{
+    run_ordered_script_phases, run_unblocked_classic_entries, take_unblocked_classic_entries,
+};
 use super::bench_subresources::{
     discover_dynamic_dom_subresources, find_selector_text, restore_turn_state, take_turn_state,
 };
@@ -109,19 +110,15 @@ impl CoreRenderer {
         let mut limits = if self.bench_mode {
             JsLimits::benchmark()
         } else {
-            JsLimits::default()
+            JsLimits::web_page()
         };
         limits.allow_jit = self.allow_jit;
         limits
     }
 
-    /// Return the active per-round subresource hint cap respecting opt-in benchmark mode.
+    /// Return the per-round subresource hint cap.
     pub(super) fn max_subresource_hints(&self) -> usize {
-        if self.bench_mode {
-            MAX_BENCH_SUBRESOURCE_HINTS
-        } else {
-            MAX_SUBRESOURCE_HINTS
-        }
+        MAX_SUBRESOURCE_HINTS
     }
 
     /// Toggle opt-in benchmark mode for subsequent script executions and subresource rounds.
@@ -521,11 +518,16 @@ impl CoreRenderer {
         let Some(frame) = self.frames.get_mut(&frame_id) else {
             return Vec::new();
         };
-        if frame.lifecycle_dispatched || !frame.pending_script_urls.is_empty() {
+        if frame.lifecycle_dispatched {
             return Vec::new();
         }
-        frame.lifecycle_dispatched = true;
-        let entries = std::mem::take(&mut frame.pending_script_order);
+        let all_loaded = frame.pending_script_urls.is_empty();
+        let entries = if all_loaded {
+            frame.lifecycle_dispatched = true;
+            std::mem::take(&mut frame.pending_script_order)
+        } else {
+            take_unblocked_classic_entries(frame)
+        };
         if entries.is_empty() {
             return Vec::new();
         }
@@ -537,7 +539,12 @@ impl CoreRenderer {
         let before_storage = local_storage.clone();
         let fetch_cache = Arc::clone(&self.fetch_cache);
 
-        run_ordered_script_phases(
+        let run_phases = if all_loaded {
+            run_ordered_script_phases
+        } else {
+            run_unblocked_classic_entries
+        };
+        run_phases(
             frame,
             &entries,
             limits,
