@@ -47,8 +47,27 @@ struct TransitionCache {
 
 thread_local! {
     static IN_FULL_CASCADE: Cell<bool> = const { Cell::new(false) };
+    static PARSER_TRANSITION_CUTOFF: Cell<Option<u32>> = const { Cell::new(None) };
     static TRANSITION_CACHE: RefCell<TransitionCache> = RefCell::new(TransitionCache::default());
     static CURRENT_PARENT_STYLE: RefCell<Option<ComputedStyle>> = const { RefCell::new(None) };
+}
+
+/// RAII guard preventing transition baselines from being seeded for elements
+/// that appear after a currently executing parser-blocking `<script>` slot.
+pub(crate) struct ParserTransitionCutoffGuard(Option<u32>);
+
+impl ParserTransitionCutoffGuard {
+    /// Enter a parser-script cutoff scope; elements with `slot_index > cutoff` skip transition seeding.
+    pub(crate) fn enter(cutoff: Option<u32>) -> Self {
+        let prev = PARSER_TRANSITION_CUTOFF.with(|cell| cell.replace(cutoff));
+        Self(prev)
+    }
+}
+
+impl Drop for ParserTransitionCutoffGuard {
+    fn drop(&mut self) {
+        PARSER_TRANSITION_CUTOFF.with(|cell| cell.set(self.0));
+    }
 }
 
 pub(super) fn set_current_parent_style(parent: Option<&ComputedStyle>) {
@@ -493,6 +512,13 @@ pub(super) fn apply_css_transitions_with_starting(
     starting: Option<&ComputedStyle>,
 ) {
     if !slot.is_real_element() {
+        set_pending_anim_elapsed_ms(None);
+        return;
+    }
+    if PARSER_TRANSITION_CUTOFF
+        .with(Cell::get)
+        .is_some_and(|cutoff| slot.slot_index > cutoff)
+    {
         set_pending_anim_elapsed_ms(None);
         return;
     }
