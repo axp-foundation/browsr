@@ -289,17 +289,44 @@ impl CoreRenderer {
                 .as_deref()
                 .map(|raw_url| resolve_url_against_base(&frame.url, raw_url))
                 .unwrap_or_else(|| frame.url.clone());
+            let (matched_child, matches_top) = if let Some(raw_url) = url_opt.as_deref() {
+                frame
+                    .stylesheet_sources
+                    .insert(stylesheet_base_url.clone(), Arc::from(css));
+                let matched_child =
+                    super::subresource_ingest_helpers::ingest_stylesheet_into_child_frames(
+                        frame,
+                        raw_url,
+                        &stylesheet_base_url,
+                        css,
+                        max_hints,
+                    );
+                let is_top_pending_import = frame
+                    .dom
+                    .css_imports
+                    .as_deref()
+                    .is_some_and(|s| s.is_pending_import(&stylesheet_base_url));
+                let matches_top = is_top_pending_import
+                    || super::subresource_ingest_helpers::has_matching_stylesheet_link(
+                        &frame.dom, &frame.url, raw_url,
+                    );
+                (matched_child, matches_top)
+            } else {
+                (false, true)
+            };
             let wrapped_css = url_opt.as_deref().and_then(|raw_url| {
                 wrap_stylesheet_media_query(&frame.dom, &frame.url, raw_url, css)
             });
             let effective_css = wrapped_css.as_deref().unwrap_or(css);
-            super::subresource_ingest_helpers::ingest_stylesheet_body_and_imports(
-                frame,
-                url_opt.as_deref(),
-                &stylesheet_base_url,
-                effective_css,
-                max_hints,
-            );
+            if !matched_child || matches_top {
+                super::subresource_ingest_helpers::ingest_stylesheet_body_and_imports(
+                    frame,
+                    url_opt.as_deref(),
+                    &stylesheet_base_url,
+                    effective_css,
+                    max_hints,
+                );
+            }
             super::subresource_ingest_helpers::register_font_faces_from_css(
                 frame,
                 effective_css,

@@ -51,7 +51,8 @@ pub(super) fn register_matching_iframe_slots(
         };
         let (opaque_origin, allow_scripts) =
             crate::js::parse_iframe_sandbox_flags(sandbox_attr.as_deref());
-        let child_dom = crate::dom::parse_html_chunked(html);
+        let mut child_dom = crate::dom::parse_html_chunked(html);
+        collect_iframe_stylesheets(frame, &mut child_dom, &effective_url, max_hints);
         let (missing_scripts, pending_script_order, iframe_import_map) = if allow_scripts {
             let manifest = super::bench::collect_ordered_scripts(&child_dom, &effective_url);
             let im = Arc::new(manifest.import_map);
@@ -154,6 +155,58 @@ pub(super) fn collect_matching_iframe_slots(
                 ))
         })
         .collect()
+}
+
+/// Collect `<link rel="stylesheet">` hints from a child iframe DOM.
+///
+/// Injects already-cached stylesheets immediately into `child_dom` and queues
+/// missing stylesheet URLs onto `frame.pending_tick_subresources`.
+fn collect_iframe_stylesheets(
+    frame: &mut FrameState,
+    child_dom: &mut crate::dom::SlabDom,
+    iframe_url: &str,
+    max_hints: usize,
+) {
+    let urls: Vec<String> = child_dom
+        .iter_slots()
+        .filter_map(|slot| {
+            if !slot.tag().is_some_and(|t| t.eq_ignore_ascii_case("link"))
+                || !super::bench_subresources::is_stylesheet_rel(slot.attr("rel"))
+            {
+                return None;
+            }
+            let href = slot.attr("href")?.trim();
+            if href.is_empty()
+                || href.get(..5).is_some_and(|p| {
+                    p.eq_ignore_ascii_case("data:") || p.eq_ignore_ascii_case("blob:")
+                })
+                || href
+                    .get(..11)
+                    .is_some_and(|p| p.eq_ignore_ascii_case("javascript:"))
+            {
+                return None;
+            }
+            Some(resolve_url_against_base(iframe_url, href))
+        })
+        .collect();
+    let mut new_hints = Vec::new();
+    let budget = max_hints.saturating_sub(frame.pending_tick_subresources.len());
+    for resolved in urls {
+        if let Some(cached) = frame.stylesheet_sources.get(&resolved) {
+            let css = Arc::clone(cached);
+            let _ = super::subresource_ingest_helpers::inject_external_stylesheet_into_dom(
+                child_dom, iframe_url, &resolved, &css,
+            );
+            continue;
+        }
+        if new_hints.len() < budget && frame.seen_subresource_urls.insert(resolved.clone()) {
+            new_hints.push(WireSubresourceHint::get(
+                WireSubresourceKind::Stylesheet,
+                resolved,
+            ));
+        }
+    }
+    frame.pending_tick_subresources.extend(new_hints);
 }
 
 /// Collect missing external classic and ES module script URLs required by a pending iframe.
@@ -577,5 +630,184 @@ mod tests {
             .fetch_module_source(resolved)
             .expect("fetch from loader");
         assert!(Arc::ptr_eq(&mod_resolved.source, &loaded));
+    }
+
+    #[test]
+    fn iframe_loads_and_applies_external_stylesheet_and_caches_for_reuse() {
+        use crate::subresource::CompletedSubresource;
+
+        let mut renderer = CoreRenderer::new();
+        let parent_html = r#"<!doctype html><html><body>
+            <iframe id="f1" src="http://example.com/sub/page.html"></iframe>
+            <iframe id="f2" src="http://example.com/sub/page2.html"></iframe>
+        </body></html>"#;
+        let axp_browser_ipc::RendererToHost::Navigated { frame_id, .. } = renderer
+            .open_url(
+                1,
+                "http://example.com/index.html",
+                Some(parent_html),
+                Vec::new(),
+            )
+            .expect("open parent")
+        else {
+            panic!("expected Navigated");
+        };
+
+        let child_html = r#"<!doctype html><html><head>
+            <link rel="stylesheet" href="./style.css">
+        </head><body><div id="app"><div id="editor"><div class="cm-editor">line</div></div></div></body></html>"#;
+        let _ = renderer.ingest_completed_subresource(CompletedSubresource {
+            stream_id: 1,
+            status: 200,
+            headers: vec![
+                ("x-axp-frame-id".to_owned(), frame_id.to_string()),
+                ("x-axp-kind".to_owned(), "document".to_owned()),
+                (
+                    "x-axp-url".to_owned(),
+                    "http://example.com/sub/page.html".to_owned(),
+                ),
+                ("content-type".to_owned(), "text/html".to_owned()),
+            ],
+            body: child_html.as_bytes().to_vec(),
+        });
+
+        let expected_css_url = "http://example.com/sub/style.css";
+        let frame = renderer.frames.get(&frame_id).expect("frame");
+        let css_hints: Vec<_> = frame
+            .pending_tick_subresources
+            .iter()
+            .filter(|h| h.kind == WireSubresourceKind::Stylesheet)
+            .collect();
+        assert_eq!(css_hints.len(), 1);
+        assert_eq!(css_hints[0].raw_url, expected_css_url);
+
+        let css_body = "body { margin: 0; display: flex; height: 100vh; } #app { flex: 1; display: flex; flex-direction: column; } #editor { flex: 1; overflow: auto; }";
+        let completed_css = CompletedSubresource {
+            stream_id: 2,
+            status: 200,
+            headers: vec![
+                ("x-axp-frame-id".to_owned(), frame_id.to_string()),
+                ("x-axp-kind".to_owned(), "stylesheet".to_owned()),
+                ("x-axp-url".to_owned(), expected_css_url.to_owned()),
+                ("content-type".to_owned(), "text/css".to_owned()),
+            ],
+            body: css_body.as_bytes().to_vec(),
+        };
+        let _ = renderer.ingest_completed_subresource(completed_css.clone());
+        let _ = renderer.ingest_completed_subresource(completed_css);
+
+        let frame = renderer.frames.get(&frame_id).expect("frame");
+        let top_injected = frame
+            .dom
+            .iter_slots()
+            .filter(|s| {
+                s.tag().is_some_and(|t| t.eq_ignore_ascii_case("style"))
+                    && s.attr("data-axp-src") == Some(expected_css_url)
+            })
+            .count();
+        assert_eq!(
+            top_injected, 0,
+            "iframe-only stylesheet must not leak into top dom"
+        );
+
+        let child = frame
+            .child_frames
+            .values()
+            .find(|c| c.url == "http://example.com/sub/page.html")
+            .expect("child frame f1");
+        let injected_count = child
+            .dom
+            .iter_slots()
+            .filter(|s| {
+                s.tag().is_some_and(|t| t.eq_ignore_ascii_case("style"))
+                    && s.attr("data-axp-src") == Some(expected_css_url)
+            })
+            .count();
+        assert_eq!(
+            injected_count, 1,
+            "stylesheet must be injected exactly once"
+        );
+
+        let styles = crate::css::compute_styles(&child.dom);
+        let body_slot = child
+            .dom
+            .iter_slots()
+            .find(|s| s.tag().is_some_and(|t| t.eq_ignore_ascii_case("body")))
+            .expect("body")
+            .slot_index;
+        let editor_slot = child
+            .dom
+            .iter_slots()
+            .find(|s| s.attr("id") == Some("editor"))
+            .expect("editor")
+            .slot_index;
+        assert_eq!(styles.get(&body_slot).expect("body style").margin.top, 0.0);
+        let editor_style = styles.get(&editor_slot).expect("editor style");
+        assert_eq!(editor_style.overflow_x, crate::css::Overflow::Auto);
+        assert_eq!(editor_style.overflow_y, crate::css::Overflow::Auto);
+
+        let layout = crate::layout::compute_layout(
+            &child.dom,
+            &styles,
+            crate::layout::Viewport {
+                width: 800.0,
+                height: 600.0,
+                scroll_x: 0.0,
+                scroll_y: 0.0,
+            },
+        );
+        let editor_box = layout
+            .boxes()
+            .iter()
+            .find(|b| b.slot_index == editor_slot)
+            .expect("editor box");
+        assert!(
+            (editor_box.bounds.height - 600.0).abs() < 1.0,
+            "expected #editor height ~600px, got {}",
+            editor_box.bounds.height
+        );
+
+        let _ = renderer.ingest_completed_subresource(CompletedSubresource {
+            stream_id: 3,
+            status: 200,
+            headers: vec![
+                ("x-axp-frame-id".to_owned(), frame_id.to_string()),
+                ("x-axp-kind".to_owned(), "document".to_owned()),
+                (
+                    "x-axp-url".to_owned(),
+                    "http://example.com/sub/page2.html".to_owned(),
+                ),
+                ("content-type".to_owned(), "text/html".to_owned()),
+            ],
+            body: child_html.as_bytes().to_vec(),
+        });
+        let frame = renderer.frames.get(&frame_id).expect("frame");
+        let css_hints_after: Vec<_> = frame
+            .pending_tick_subresources
+            .iter()
+            .filter(|h| h.kind == WireSubresourceKind::Stylesheet)
+            .collect();
+        assert_eq!(
+            css_hints_after.len(),
+            1,
+            "cached stylesheet must not emit a duplicate hint"
+        );
+        let child2 = frame
+            .child_frames
+            .values()
+            .find(|c| c.url == "http://example.com/sub/page2.html")
+            .expect("child frame f2");
+        let injected2 = child2
+            .dom
+            .iter_slots()
+            .filter(|s| {
+                s.tag().is_some_and(|t| t.eq_ignore_ascii_case("style"))
+                    && s.attr("data-axp-src") == Some(expected_css_url)
+            })
+            .count();
+        assert_eq!(
+            injected2, 1,
+            "second iframe must receive cached stylesheet immediately"
+        );
     }
 }

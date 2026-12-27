@@ -713,6 +713,7 @@ fn build_initial_frame_state(
         failed_script_urls: std::collections::HashSet::new(),
         pending_script_order: prep.pending_script_order,
         script_sources: HashMap::new(),
+        stylesheet_sources: HashMap::new(),
         import_map: Arc::new(prep.manifest.import_map),
         lifecycle_dispatched: !prep.manifest.has_external,
         seen_subresource_urls: prep.seen_subresource_urls,

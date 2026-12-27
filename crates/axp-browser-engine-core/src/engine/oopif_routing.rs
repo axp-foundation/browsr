@@ -674,6 +674,7 @@ fn build_child_frame_state(
         failed_script_urls: std::collections::HashSet::new(),
         pending_script_order: manifest.entries,
         script_sources: HashMap::new(),
+        stylesheet_sources: HashMap::new(),
         import_map: Arc::new(manifest.import_map),
         lifecycle_dispatched: !manifest.has_external,
         seen_subresource_urls,

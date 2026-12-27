@@ -190,6 +190,7 @@ pub(super) fn commit_navigation_frame(frame: &mut FrameState, commit: Navigation
     frame.failed_script_urls.clear();
     frame.pending_script_order = commit.pending_script_order;
     frame.script_sources.clear();
+    frame.stylesheet_sources.clear();
     frame.import_map = commit.import_map;
     frame.lifecycle_dispatched = commit.lifecycle_dispatched;
     frame.seen_subresource_urls = commit.seen_subresource_urls;

@@ -433,7 +433,11 @@ pub(super) fn register_font_faces_from_css(frame: &mut FrameState, css: &str, ba
     }
 }
 
-fn has_matching_stylesheet_link(dom: &crate::dom::SlabDom, doc_url: &str, raw_url: &str) -> bool {
+pub(super) fn has_matching_stylesheet_link(
+    dom: &crate::dom::SlabDom,
+    doc_url: &str,
+    raw_url: &str,
+) -> bool {
     let resolved = resolve_url_against_base(doc_url, raw_url);
     dom.iter_slots().any(|slot| {
         if !slot.tag().is_some_and(|t| t.eq_ignore_ascii_case("link"))
@@ -446,6 +450,131 @@ fn has_matching_stylesheet_link(dom: &crate::dom::SlabDom, doc_url: &str, raw_ur
         };
         href == raw_url || resolve_url_against_base(doc_url, href) == resolved
     })
+}
+
+pub(super) fn has_injected_stylesheet(dom: &crate::dom::SlabDom, resolved_url: &str) -> bool {
+    dom.iter_slots().any(|slot| {
+        slot.tag().is_some_and(|t| t.eq_ignore_ascii_case("style"))
+            && slot.attr("data-axp-src") == Some(resolved_url)
+    })
+}
+
+/// Append an external stylesheet into `dom` as `<style data-axp-src="...">` if not already present.
+pub(super) fn inject_external_stylesheet_into_dom(
+    dom: &mut crate::dom::SlabDom,
+    doc_url: &str,
+    stylesheet_base_url: &str,
+    raw_css: &str,
+) -> bool {
+    if has_injected_stylesheet(dom, stylesheet_base_url) {
+        return false;
+    }
+    let wrapped =
+        super::frame_state::wrap_stylesheet_media_query(dom, doc_url, stylesheet_base_url, raw_css);
+    let effective_css = wrapped.as_deref().unwrap_or(raw_css);
+    let parent = dom
+        .iter_slots()
+        .find(|s| s.tag().is_some_and(|t| t.eq_ignore_ascii_case("head")))
+        .or_else(|| {
+            dom.iter_slots()
+                .find(|s| s.tag().is_some_and(|t| t.eq_ignore_ascii_case("html")))
+        })
+        .map_or_else(|| dom.document_slot(), |s| s.slot_index);
+    let style_slot = dom.alloc_slot(
+        crate::dom::NodeKind::Element {
+            tag: "style".to_owned(),
+        },
+        vec![("data-axp-src".to_owned(), stylesheet_base_url.to_owned())],
+    );
+    let text_slot = dom.alloc_slot(
+        crate::dom::NodeKind::Text(effective_css.to_owned()),
+        Vec::new(),
+    );
+    dom.append_child(style_slot, text_slot);
+    dom.append_child(parent, style_slot);
+    crate::css::set_style_base_url(dom, style_slot, stylesheet_base_url.to_owned());
+    dom.mark_full_style_dirty();
+    true
+}
+
+/// Inject an arrived external stylesheet into any matching `child_frames` documents and queue
+/// nested `@import` hints discovered inside those child documents.
+pub(super) fn ingest_stylesheet_into_child_frames(
+    frame: &mut FrameState,
+    raw_url: &str,
+    stylesheet_base_url: &str,
+    raw_css: &str,
+    max_hints: usize,
+) -> bool {
+    let mut matched = false;
+    let mut nested_imports = Vec::new();
+    let env = crate::css::MediaEnv::default();
+    for child in frame.child_frames.values_mut() {
+        let is_pending_import = child
+            .dom
+            .css_imports
+            .as_deref()
+            .is_some_and(|s| s.is_pending_import(stylesheet_base_url));
+        let matches_link =
+            has_matching_stylesheet_link(&child.dom, &child.url, stylesheet_base_url)
+                || has_matching_stylesheet_link(&child.dom, &child.url, raw_url);
+        if !matches_link && !is_pending_import {
+            continue;
+        }
+        matched = true;
+        let parent_depth = child
+            .dom
+            .css_imports
+            .as_deref()
+            .and_then(|s| s.import_depth(stylesheet_base_url))
+            .unwrap_or(0);
+        if is_pending_import && !matches_link {
+            crate::css::insert_imported_stylesheet(
+                &mut child.dom,
+                stylesheet_base_url.to_owned(),
+                raw_css.to_owned(),
+            );
+            child.dom.mark_full_style_dirty();
+        } else {
+            let _ = inject_external_stylesheet_into_dom(
+                &mut child.dom,
+                &child.url,
+                stylesheet_base_url,
+                raw_css,
+            );
+            if is_pending_import {
+                crate::css::insert_imported_stylesheet(
+                    &mut child.dom,
+                    stylesheet_base_url.to_owned(),
+                    raw_css.to_owned(),
+                );
+            }
+        }
+        nested_imports.extend(crate::css::collect_nested_import_hints(
+            &mut child.dom,
+            raw_css,
+            stylesheet_base_url,
+            parent_depth,
+            &env,
+        ));
+    }
+    for resolved in nested_imports {
+        if frame.pending_tick_subresources.len() >= max_hints {
+            break;
+        }
+        if frame
+            .seen_subresource_urls
+            .insert(format!("cssimport:{resolved}"))
+        {
+            frame
+                .pending_tick_subresources
+                .push(axp_browser_ipc::WireSubresourceHint::get(
+                    axp_browser_ipc::WireSubresourceKind::Stylesheet,
+                    resolved,
+                ));
+        }
+    }
+    matched
 }
 
 /// Store an ingested stylesheet (inline `<link>` vs `@import`-only) on `frame.dom`
