@@ -140,7 +140,12 @@ pub(crate) fn parse_selector_list(src: &str) -> SelectorList {
 
 /// Parse a comma-separated CSS selector list strictly for DOM APIs.
 pub(crate) fn parse_selector_list_strict(src: &str) -> Result<SelectorList, ()> {
-    let trimmed = src.trim();
+    let preprocessed: std::borrow::Cow<'_, str> = if src.contains('\0') {
+        std::borrow::Cow::Owned(src.replace('\0', "\u{FFFD}"))
+    } else {
+        std::borrow::Cow::Borrowed(src)
+    };
+    let trimmed = preprocessed.trim();
     if trimmed.is_empty() {
         return Err(());
     }
