@@ -151,14 +151,93 @@ fn canonicalize_specified_stop(stop: &str) -> String {
     let Some(&first) = toks.first() else {
         return trimmed.to_owned();
     };
-    let Some(canon) = super::color::canonicalize_inline_color(first) else {
-        return trimmed.to_owned();
-    };
+    let canon_first = super::color::canonicalize_inline_color(first)
+        .or_else(|| canonicalize_stop_calc(first))
+        .unwrap_or_else(|| first.to_owned());
     if toks.len() == 1 {
-        canon
-    } else {
-        format!("{canon} {}", toks[1..].join(" "))
+        return canon_first;
     }
+    let mut out = Vec::with_capacity(toks.len());
+    out.push(canon_first);
+    for &tok in &toks[1..] {
+        out.push(canonicalize_stop_calc(tok).unwrap_or_else(|| tok.to_owned()));
+    }
+    out.join(" ")
+}
+
+fn canonicalize_stop_calc(tok: &str) -> Option<String> {
+    let lower = tok.trim().to_ascii_lowercase();
+    let inner = lower.strip_prefix("calc(")?.strip_suffix(')')?;
+    let mut terms: Vec<(bool, &str, &str)> = Vec::new();
+    let mut rest = inner.trim();
+    let mut neg = false;
+    while !rest.is_empty() {
+        let split = find_top_level_add_sub(rest);
+        let raw_term = match split {
+            Some((idx, _)) => &rest[..idx],
+            None => rest,
+        }
+        .trim();
+        let (t_neg, abs_term) = match raw_term.strip_prefix('-') {
+            Some(s) => (!neg, s.trim()),
+            None => match raw_term.strip_prefix('+') {
+                Some(s) => (neg, s.trim()),
+                None => (neg, raw_term),
+            },
+        };
+        let unit_idx = abs_term
+            .find(|c: char| c.is_ascii_alphabetic() || c == '%')
+            .unwrap_or(abs_term.len());
+        let unit = &abs_term[unit_idx..];
+        if unit.is_empty()
+            || abs_term.contains('(')
+            || abs_term.contains('*')
+            || abs_term.contains('/')
+        {
+            return None;
+        }
+        terms.push((t_neg, abs_term, unit));
+        match split {
+            Some((idx, next_neg)) => {
+                neg = next_neg;
+                rest = rest[idx + 1..].trim();
+            }
+            None => break,
+        }
+    }
+    if terms.is_empty() {
+        return None;
+    }
+    terms.sort_by_key(|(_, _, unit)| *unit);
+    let mut out = String::new();
+    for (i, (is_neg, abs_term, _)) in terms.into_iter().enumerate() {
+        if i == 0 {
+            if is_neg {
+                out.push('-');
+            }
+            out.push_str(abs_term);
+        } else if is_neg {
+            out.push_str(" - ");
+            out.push_str(abs_term);
+        } else {
+            out.push_str(" + ");
+            out.push_str(abs_term);
+        }
+    }
+    Some(format!("calc({out})"))
+}
+
+fn find_top_level_add_sub(s: &str) -> Option<(usize, bool)> {
+    let bytes = s.as_bytes();
+    for i in 1..bytes.len().saturating_sub(1) {
+        if matches!(bytes[i], b'+' | b'-')
+            && bytes[i - 1].is_ascii_whitespace()
+            && bytes[i + 1].is_ascii_whitespace()
+        {
+            return Some((i, bytes[i] == b'-'));
+        }
+    }
+    None
 }
 
 fn parse_computed_prelude(
@@ -766,6 +845,43 @@ mod tests {
             (
                 "conic-gradient(at center, blue, green)",
                 "conic-gradient(blue, green)",
+            ),
+        ];
+        for (input, expected) in cases {
+            assert_eq!(
+                canonicalize_gradient(input).as_deref(),
+                Some(expected),
+                "input: {input}"
+            );
+        }
+    }
+
+    #[test]
+    fn canonicalizes_conic_gradient_calc_angle_percentage_stops() {
+        let cases = [
+            (
+                "conic-gradient(red, calc(0deg + 100%), blue)",
+                "conic-gradient(red, calc(100% + 0deg), blue)",
+            ),
+            (
+                "conic-gradient(red calc(0deg + 100%), blue)",
+                "conic-gradient(red calc(100% + 0deg), blue)",
+            ),
+            (
+                "conic-gradient(red calc(90deg + 50%), blue)",
+                "conic-gradient(red calc(50% + 90deg), blue)",
+            ),
+            (
+                "conic-gradient(red calc(90deg + 0%), blue)",
+                "conic-gradient(red calc(0% + 90deg), blue)",
+            ),
+            (
+                "conic-gradient(red calc(100% - 45deg), blue)",
+                "conic-gradient(red calc(100% - 45deg), blue)",
+            ),
+            (
+                "repeating-conic-gradient(red calc(90deg + 50%), blue)",
+                "repeating-conic-gradient(red calc(50% + 90deg), blue)",
             ),
         ];
         for (input, expected) in cases {
