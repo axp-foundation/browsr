@@ -2,22 +2,34 @@
 
 use std::collections::HashMap;
 
-use axp_browser_proto::{SvgClipRect, SvgDisplayList, SvgTransform};
+use axp_browser_proto::{SvgClipRect, SvgDisplayList, SvgFillRule, SvgPathSegment, SvgTransform};
 
 use crate::dom::{NodeSlot, SlabDom};
 use crate::images::{DecodedImage, decode_image_rgba};
 
+use super::path_parser::parse_svg_path;
 use super::transform_parser::parse_svg_transform;
 
 const MAX_SVG_DEPTH: usize = 128;
 const MAX_DATA_IMAGE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_RASTER_DIM: u32 = 4096;
+const CURVE_STEPS: usize = 16;
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
+enum ClipShape {
+    Rect(SvgClipRect),
+    Path {
+        polys: Vec<Vec<(f32, f32)>>,
+        rule: SvgFillRule,
+        bbox: SvgClipRect,
+    },
+}
+
+#[derive(Clone)]
 struct ImageGroupState {
     ctm: SvgTransform,
     opacity: f32,
-    clip: Option<SvgClipRect>,
+    clips: Vec<ClipShape>,
 }
 
 /// Composite `<image href="data:...">` and `<image xlink:href="data:...">` elements in `svg_slot`
@@ -64,7 +76,7 @@ pub fn composite_svg_images_cpu(
     let root_state = ImageGroupState {
         ctm: base_ctm,
         opacity: 1.0,
-        clip: None,
+        clips: Vec::new(),
     };
 
     let mut target = ImageTarget {
@@ -75,7 +87,7 @@ pub fn composite_svg_images_cpu(
         svg_h: list.height.max(1.0),
         drew_any: false,
     };
-    walk_for_images(dom, svg_slot, root_state, &clips, &mut target, 0, true);
+    walk_for_images(dom, svg_slot, &root_state, &clips, &mut target, 0, true);
     target.drew_any
 }
 
@@ -91,7 +103,7 @@ struct ImageTarget<'a> {
 fn collect_clip_paths(
     dom: &SlabDom,
     node: &NodeSlot,
-    clips: &mut HashMap<String, SvgClipRect>,
+    clips: &mut HashMap<String, ClipShape>,
     depth: usize,
 ) {
     if depth > MAX_SVG_DEPTH {
@@ -102,7 +114,7 @@ fn collect_clip_paths(
     };
     if tag.eq_ignore_ascii_case("clippath")
         && let Some(id) = node.attr("id")
-        && let Some(clip) = parse_clip_rect(dom, node)
+        && let Some(clip) = parse_clip_shape(dom, node)
     {
         clips.insert(id.to_owned(), clip);
         return;
@@ -114,20 +126,55 @@ fn collect_clip_paths(
     }
 }
 
-fn parse_clip_rect(dom: &SlabDom, node: &NodeSlot) -> Option<SvgClipRect> {
+fn parse_clip_shape(dom: &SlabDom, node: &NodeSlot) -> Option<ClipShape> {
+    let parent_tf = node
+        .attr("transform")
+        .map_or_else(SvgTransform::identity, parse_svg_transform);
     for &child_idx in &node.children {
         let child = dom.get(child_idx)?;
-        if child.tag().is_some_and(|t| t.eq_ignore_ascii_case("rect")) {
+        let Some(tag) = child.tag() else {
+            continue;
+        };
+        if tag.eq_ignore_ascii_case("rect") {
             let x = parse_len(child.attr("x"), 0.0, 0.0);
             let y = parse_len(child.attr("y"), 0.0, 0.0);
             let width = parse_len(child.attr("width"), 0.0, 0.0).max(0.0);
             let height = parse_len(child.attr("height"), 0.0, 0.0).max(0.0);
-            return Some(SvgClipRect {
+            let rect = SvgClipRect {
                 x,
                 y,
                 width,
                 height,
-            });
+            };
+            let child_tf = child
+                .attr("transform")
+                .map_or_else(SvgTransform::identity, parse_svg_transform);
+            let combined = parent_tf.multiply(&child_tf);
+            return transform_clip_rect(rect, &combined).map(ClipShape::Rect);
+        }
+        if tag.eq_ignore_ascii_case("path")
+            && let Some(d) = child.attr("d")
+        {
+            let segments = parse_svg_path(d);
+            if segments.is_empty() {
+                continue;
+            }
+            let child_tf = child
+                .attr("transform")
+                .map_or_else(SvgTransform::identity, parse_svg_transform);
+            let combined = parent_tf.multiply(&child_tf);
+            let polys = flatten_path(&segments, &combined);
+            let Some(bbox) = polys_bbox(&polys) else {
+                continue;
+            };
+            let rule_attr = attr_or_inline_style(child, "clip-rule")
+                .or_else(|| attr_or_inline_style(node, "clip-rule"));
+            let rule = if rule_attr.is_some_and(|r| r.trim().eq_ignore_ascii_case("evenodd")) {
+                SvgFillRule::EvenOdd
+            } else {
+                SvgFillRule::NonZero
+            };
+            return Some(ClipShape::Path { polys, rule, bbox });
         }
     }
     None
@@ -136,8 +183,8 @@ fn parse_clip_rect(dom: &SlabDom, node: &NodeSlot) -> Option<SvgClipRect> {
 fn walk_for_images(
     dom: &SlabDom,
     slot_idx: u32,
-    parent: ImageGroupState,
-    clips: &HashMap<String, SvgClipRect>,
+    parent: &ImageGroupState,
+    clips: &HashMap<String, ClipShape>,
     target: &mut ImageTarget<'_>,
     depth: usize,
     is_root: bool,
@@ -171,36 +218,35 @@ fn walk_for_images(
         node.attr("transform")
             .map_or_else(SvgTransform::identity, parse_svg_transform)
     };
-    let local_clip = node
+    let mut next_clips = parent.clips.clone();
+    if let Some(local_clip) = node
         .attr("clip-path")
         .and_then(extract_url_id)
-        .and_then(|id| clips.get(id).copied())
-        .and_then(|c| transform_clip_rect(c, &parent.ctm));
-    let clip = match (parent.clip, local_clip) {
-        (Some(a), Some(b)) => Some(intersect_clip_rects(a, b)),
-        (None, Some(b)) => Some(b),
-        (a, None) => a,
-    };
+        .and_then(|id| clips.get(id))
+        .and_then(|c| transform_clip_shape(c, &parent.ctm))
+    {
+        next_clips.push(local_clip);
+    }
     let state = ImageGroupState {
         ctm: parent.ctm.multiply(&transform),
         opacity,
-        clip,
+        clips: next_clips,
     };
 
     if lower == "image" {
-        if draw_svg_image(node, state, target) {
+        if draw_svg_image(node, &state, target) {
             target.drew_any = true;
         }
         return;
     }
     if matches!(lower.as_str(), "g" | "svg" | "a") {
         for &child in &node.children {
-            walk_for_images(dom, child, state, clips, target, depth + 1, false);
+            walk_for_images(dom, child, &state, clips, target, depth + 1, false);
         }
     }
 }
 
-fn draw_svg_image(node: &NodeSlot, state: ImageGroupState, target: &mut ImageTarget<'_>) -> bool {
+fn draw_svg_image(node: &NodeSlot, state: &ImageGroupState, target: &mut ImageTarget<'_>) -> bool {
     if state.opacity <= 1e-4 {
         return false;
     }
@@ -234,7 +280,7 @@ fn blit_transformed_image(
     y: f32,
     w: f32,
     h: f32,
-    state: ImageGroupState,
+    state: &ImageGroupState,
 ) {
     let corners = [
         state.ctm.apply_point(x, y),
@@ -268,9 +314,7 @@ fn blit_transformed_image(
         let sy = py as f32 + 0.5;
         for px in x0..=x1 {
             let sx = px as f32 + 0.5;
-            if let Some(c) = state.clip
-                && (sx < c.x || sy < c.y || sx >= c.x + c.width || sy >= c.y + c.height)
-            {
+            if !point_in_clips(sx, sy, &state.clips) {
                 continue;
             }
             let (lx, ly) = inv.apply_point(sx, sy);
@@ -393,17 +437,181 @@ fn transform_clip_rect(clip: SvgClipRect, ctm: &SvgTransform) -> Option<SvgClipR
     })
 }
 
-fn intersect_clip_rects(a: SvgClipRect, b: SvgClipRect) -> SvgClipRect {
-    let x0 = a.x.max(b.x);
-    let y0 = a.y.max(b.y);
-    let x1 = (a.x + a.width).min(b.x + b.width);
-    let y1 = (a.y + a.height).min(b.y + b.height);
-    SvgClipRect {
-        x: x0,
-        y: y0,
-        width: (x1 - x0).max(0.0),
-        height: (y1 - y0).max(0.0),
+fn transform_clip_shape(clip: &ClipShape, ctm: &SvgTransform) -> Option<ClipShape> {
+    match clip {
+        ClipShape::Rect(r) => transform_clip_rect(*r, ctm).map(ClipShape::Rect),
+        ClipShape::Path { polys, rule, .. } => {
+            let transformed: Vec<Vec<(f32, f32)>> = polys
+                .iter()
+                .map(|poly| poly.iter().map(|&(x, y)| ctm.apply_point(x, y)).collect())
+                .collect();
+            let bbox = polys_bbox(&transformed)?;
+            Some(ClipShape::Path {
+                polys: transformed,
+                rule: *rule,
+                bbox,
+            })
+        }
     }
+}
+
+fn point_in_clips(x: f32, y: f32, clips: &[ClipShape]) -> bool {
+    for clip in clips {
+        match clip {
+            ClipShape::Rect(c) => {
+                if x < c.x || y < c.y || x >= c.x + c.width || y >= c.y + c.height {
+                    return false;
+                }
+            }
+            ClipShape::Path { polys, rule, bbox } => {
+                if x < bbox.x || y < bbox.y || x >= bbox.x + bbox.width || y >= bbox.y + bbox.height
+                {
+                    return false;
+                }
+                let inside = match rule {
+                    SvgFillRule::EvenOdd => point_in_polys_evenodd(x, y, polys),
+                    SvgFillRule::NonZero => point_in_polys_nonzero(x, y, polys),
+                };
+                if !inside {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
+fn polys_bbox(polys: &[Vec<(f32, f32)>]) -> Option<SvgClipRect> {
+    let (mut min_x, mut min_y) = (f32::INFINITY, f32::INFINITY);
+    let (mut max_x, mut max_y) = (f32::NEG_INFINITY, f32::NEG_INFINITY);
+    for poly in polys {
+        for &(x, y) in poly {
+            if !x.is_finite() || !y.is_finite() {
+                return None;
+            }
+            min_x = min_x.min(x);
+            min_y = min_y.min(y);
+            max_x = max_x.max(x);
+            max_y = max_y.max(y);
+        }
+    }
+    if !min_x.is_finite() || !min_y.is_finite() || !max_x.is_finite() || !max_y.is_finite() {
+        return None;
+    }
+    Some(SvgClipRect {
+        x: min_x,
+        y: min_y,
+        width: (max_x - min_x).max(0.0),
+        height: (max_y - min_y).max(0.0),
+    })
+}
+
+fn point_in_polys_evenodd(x: f32, y: f32, polys: &[Vec<(f32, f32)>]) -> bool {
+    let mut inside = false;
+    for poly in polys {
+        let n = poly.len();
+        if n < 3 {
+            continue;
+        }
+        let mut j = n - 1;
+        for i in 0..n {
+            let (xi, yi) = poly[i];
+            let (xj, yj) = poly[j];
+            if ((yi > y) != (yj > y)) && (x < (xj - xi) * (y - yi) / (yj - yi) + xi) {
+                inside = !inside;
+            }
+            j = i;
+        }
+    }
+    inside
+}
+
+fn point_in_polys_nonzero(x: f32, y: f32, polys: &[Vec<(f32, f32)>]) -> bool {
+    let mut winding = 0i32;
+    for poly in polys {
+        let n = poly.len();
+        if n < 3 {
+            continue;
+        }
+        for i in 0..n {
+            let (x1, y1) = poly[i];
+            let (x2, y2) = poly[(i + 1) % n];
+            if y1 <= y {
+                if y2 > y && (x2 - x1) * (y - y1) - (x - x1) * (y2 - y1) > 0.0 {
+                    winding += 1;
+                }
+            } else if y2 <= y && (x2 - x1) * (y - y1) - (x - x1) * (y2 - y1) < 0.0 {
+                winding -= 1;
+            }
+        }
+    }
+    winding != 0
+}
+
+fn flatten_path(segments: &[SvgPathSegment], ctm: &SvgTransform) -> Vec<Vec<(f32, f32)>> {
+    let mut polys: Vec<Vec<(f32, f32)>> = Vec::new();
+    let mut cur: Vec<(f32, f32)> = Vec::new();
+    let mut last = (0.0f32, 0.0f32);
+    let mut subpath_start = (0.0f32, 0.0f32);
+    for seg in segments {
+        match *seg {
+            SvgPathSegment::MoveTo { x, y } => {
+                if !cur.is_empty() {
+                    polys.push(std::mem::take(&mut cur));
+                }
+                last = (x, y);
+                subpath_start = (x, y);
+                cur.push(ctm.apply_point(x, y));
+            }
+            SvgPathSegment::LineTo { x, y } => {
+                last = (x, y);
+                cur.push(ctm.apply_point(x, y));
+            }
+            SvgPathSegment::QuadTo { x1, y1, x, y } => {
+                for i in 1..=CURVE_STEPS {
+                    let t = i as f32 / CURVE_STEPS as f32;
+                    let mt = 1.0 - t;
+                    let px = mt * mt * last.0 + 2.0 * mt * t * x1 + t * t * x;
+                    let py = mt * mt * last.1 + 2.0 * mt * t * y1 + t * t * y;
+                    cur.push(ctm.apply_point(px, py));
+                }
+                last = (x, y);
+            }
+            SvgPathSegment::CubicTo {
+                x1,
+                y1,
+                x2,
+                y2,
+                x,
+                y,
+            } => {
+                for i in 1..=CURVE_STEPS {
+                    let t = i as f32 / CURVE_STEPS as f32;
+                    let mt = 1.0 - t;
+                    let px = mt.powi(3) * last.0
+                        + 3.0 * mt.powi(2) * t * x1
+                        + 3.0 * mt * t.powi(2) * x2
+                        + t.powi(3) * x;
+                    let py = mt.powi(3) * last.1
+                        + 3.0 * mt.powi(2) * t * y1
+                        + 3.0 * mt * t.powi(2) * y2
+                        + t.powi(3) * y;
+                    cur.push(ctm.apply_point(px, py));
+                }
+                last = (x, y);
+            }
+            SvgPathSegment::Close => {
+                if !cur.is_empty() {
+                    polys.push(std::mem::take(&mut cur));
+                }
+                last = subpath_start;
+            }
+        }
+    }
+    if !cur.is_empty() {
+        polys.push(cur);
+    }
+    polys
 }
 
 fn decode_raster_data_uri(raw: &str, max_bytes: usize) -> Option<Vec<u8>> {
@@ -562,5 +770,33 @@ mod tests {
         // Inside clip rect is red.
         let idx = (8 * 16 + 8) * 4;
         assert_eq!(&rgba[idx..idx + 4], &[255, 0, 0, 255]);
+    }
+
+    #[test]
+    fn composites_data_uri_image_masked_by_clip_path_path() {
+        // Triangular path covering bottom-right half (0,16)-(16,16)-(16,0), plus a hole test.
+        let svg = r##"<svg width="16" height="16" viewBox="0 0 16 16" xmlns="http://www.w3.org/2000/svg">
+            <defs><clipPath id="tri"><path d="M0 16 L16 16 L16 0 Z"/></clipPath></defs>
+            <g clip-path="url(#tri)">
+                <image x="0" y="0" width="16" height="16" href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="/>
+            </g>
+        </svg>"##;
+        let dom = parse_html_chunked(svg);
+        let svg_slot = dom
+            .iter_slots()
+            .find(|s| s.tag().is_some_and(|t| t.eq_ignore_ascii_case("svg")))
+            .expect("svg slot")
+            .slot_index;
+        let list = build_svg_display_list(&dom, svg_slot, 16.0, 16.0);
+        let mut rgba = vec![0u8; 16 * 16 * 4];
+        assert!(composite_svg_images_cpu(
+            &dom, svg_slot, &list, 16, 16, &mut rgba
+        ));
+        // Top-left pixel is outside triangle -> transparent.
+        let out_idx = (2 * 16 + 2) * 4;
+        assert_eq!(&rgba[out_idx..out_idx + 4], &[0, 0, 0, 0]);
+        // Bottom-right pixel is inside triangle -> red.
+        let in_idx = (13 * 16 + 13) * 4;
+        assert_eq!(&rgba[in_idx..in_idx + 4], &[255, 0, 0, 255]);
     }
 }
