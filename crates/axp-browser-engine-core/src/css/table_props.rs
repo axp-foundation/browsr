@@ -58,7 +58,12 @@ impl BorderSpacing {
     /// Parse `<length>{1,2}`, rejecting percentages and negative lengths.
     #[must_use]
     pub fn parse(value: &str, parse_len: &impl Fn(&str) -> Option<f32>) -> Option<Self> {
-        let parts: Vec<&str> = value.split_ascii_whitespace().collect();
+        let cleaned = if value.contains("/**/") {
+            std::borrow::Cow::Owned(value.replace("/**/", " "))
+        } else {
+            std::borrow::Cow::Borrowed(value)
+        };
+        let parts: Vec<&str> = cleaned.split_ascii_whitespace().collect();
         let (h, v) = match parts.as_slice() {
             [both] => {
                 let px = parse_len(both)?;
@@ -85,14 +90,16 @@ impl BorderSpacing {
             == (other.horizontal.to_bits(), other.vertical.to_bits())
     }
 
-    /// Serialize to CSSOM form (`"hpx vpx"`).
+    /// Serialize to CSSOM form (`"hpx"` when equal, otherwise `"hpx vpx"`).
     #[must_use]
     pub fn to_css(self) -> String {
-        format!(
-            "{}px {}px",
-            fmt_num(self.horizontal),
-            fmt_num(self.vertical)
-        )
+        let h = fmt_num(self.horizontal);
+        let v = fmt_num(self.vertical);
+        if h == v {
+            format!("{h}px")
+        } else {
+            format!("{h}px {v}px")
+        }
     }
 }
 
@@ -283,5 +290,16 @@ mod tests {
         assert_eq!(t.serialize_property("empty-cells").as_deref(), Some("hide"));
         assert!(BorderSpacing::parse("-2px", &|s| parse_px_length(s, &ctx)).is_none());
         assert!(BorderSpacing::parse("10%", &|s| parse_px_length(s, &ctx)).is_none());
+        assert!(t.apply_declaration("border-spacing", "20px", &ctx));
+        assert_eq!(
+            t.serialize_property("border-spacing").as_deref(),
+            Some("20px")
+        );
+        assert!(t.apply_declaration("border-spacing", "23px/**/59px", &ctx));
+        assert_eq!(
+            t.serialize_property("border-spacing").as_deref(),
+            Some("23px 59px")
+        );
+        assert!(BorderSpacing::parse("20/**/px", &|s| parse_px_length(s, &ctx)).is_none());
     }
 }
