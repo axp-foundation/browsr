@@ -3,7 +3,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-use crate::css::{ComputedStyle, Length};
+use crate::css::{ComputedStyle, Display, Length};
 use crate::dom::{NO_NODE, NodeSlot, SlabDom};
 
 use super::taffy_style::{BoxInsets, content_to_style_px};
@@ -114,6 +114,9 @@ pub(super) fn record_remembered_cis(
         let mut map = cell.borrow_mut();
         if !ai && !ab {
             map.remove(&key);
+            return;
+        }
+        if style.display == Display::Inline {
             return;
         }
         if style.is_size_contained() {
@@ -242,5 +245,52 @@ mod tests {
         let _ = compute_layout(&dom, &styles, Viewport::default());
         dom.append_child(p, t);
         assert_eq!(size_of(&dom, "t"), (1.0, 2.0));
+    }
+
+    #[test]
+    fn cis_auto_survives_becoming_inline() {
+        let html = r#"<!doctype html><html><body>
+            <div id="t" style="width:max-content;height:max-content;contain-intrinsic-size:auto 1px auto 2px;"><div id="c" style="width:100px;height:50px;"></div></div>
+        </body></html>"#;
+        let mut dom = parse_html_chunked(html);
+        let t = slot_by_id(&dom, "t");
+        let c = slot_by_id(&dom, "c");
+
+        assert_eq!(size_of(&dom, "t"), (100.0, 50.0));
+
+        // Becoming non-atomic inline must not overwrite the remembered size with 0x0.
+        dom.get_mut(t).expect("t").set_attr(
+            "style",
+            "display:inline;width:max-content;height:max-content;contain-intrinsic-size:auto 1px auto 2px;"
+                .to_string(),
+        );
+        let _ = size_of(&dom, "t");
+
+        dom.get_mut(c)
+            .expect("c")
+            .set_attr("style", "width:0;height:0;".to_string());
+        dom.get_mut(t).expect("t").set_attr(
+            "style",
+            "width:max-content;height:max-content;contain-intrinsic-size:auto 1px auto 2px;content-visibility:hidden;"
+                .to_string(),
+        );
+        assert_eq!(size_of(&dom, "t"), (100.0, 50.0));
+
+        // After leaving inline and laying out normally at 0x0, 0x0 becomes the remembered size.
+        dom.get_mut(t).expect("t").set_attr(
+            "style",
+            "width:max-content;height:max-content;contain-intrinsic-size:auto 1px auto 2px;"
+                .to_string(),
+        );
+        assert_eq!(size_of(&dom, "t"), (0.0, 0.0));
+        dom.get_mut(c)
+            .expect("c")
+            .set_attr("style", "width:100px;height:50px;".to_string());
+        dom.get_mut(t).expect("t").set_attr(
+            "style",
+            "width:max-content;height:max-content;contain-intrinsic-size:auto 1px auto 2px;content-visibility:hidden;"
+                .to_string(),
+        );
+        assert_eq!(size_of(&dom, "t"), (0.0, 0.0));
     }
 }
