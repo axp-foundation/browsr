@@ -325,6 +325,13 @@ impl LayoutBox {
             .map_or(&[], |e| e.inline_runs.as_slice())
     }
 
+    /// Return mutable positioned inline text runs owned by this container box.
+    pub(crate) fn inline_runs_mut(&mut self) -> &mut [InlineRun] {
+        self.effects
+            .as_deref_mut()
+            .map_or(&mut [], |e| e.inline_runs.as_mut_slice())
+    }
+
     /// Return per-line inline element fragments owned by this container box.
     #[must_use]
     pub fn inline_fragments(&self) -> &[InlineElementFragment] {

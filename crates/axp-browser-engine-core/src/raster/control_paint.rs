@@ -1,7 +1,9 @@
 //! Inline `<svg>`, text box, and form control (`<input>` / `<textarea>`) paint helpers.
 
 use vello_cpu::RenderContext;
-use vello_cpu::kurbo::{BezPath, Rect as KRect};
+use vello_cpu::kurbo::{
+    BezPath, Circle, Rect as KRect, RoundedRect, RoundedRectRadii, Shape, Stroke,
+};
 
 use crate::css::{
     BorderRadii, BorderSide, BorderSideStyle, BorderSides, Color, ComputedStyle, Length, ObjectFit,
@@ -168,6 +170,7 @@ pub(super) fn paint_svg_box(
     dom: &SlabDom,
     slot_index: u32,
     rect: KRect,
+    color: Option<Color>,
     opacity: f32,
 ) {
     let target_w = (rect.width().round() as u32).clamp(0, MAX_CAPTURE_DIM);
@@ -175,11 +178,13 @@ pub(super) fn paint_svg_box(
     if target_w == 0 || target_h == 0 {
         return;
     }
-    let list = crate::svg::build_svg_display_list(
+    let fg = color.unwrap_or(DEFAULT_TEXT_COLOR);
+    let list = crate::svg::build_svg_display_list_with_color(
         dom,
         slot_index,
         rect.width() as f32,
         rect.height() as f32,
+        [fg.r, fg.g, fg.b, fg.a],
     );
     let mut rgba = crate::svg::rasterize_svg_display_list_cpu(&list, target_w, target_h);
     let drew_image =
@@ -245,6 +250,9 @@ pub(super) fn paint_form_control_text(
         paint_collapsed_select(ctx, slot, b, rect, scale_min, resources);
         return;
     }
+    if paint_checkable_input(ctx, slot, b, rect, scale_min, resources) {
+        return;
+    }
     let Some((text, is_placeholder)) = control_display_text(slot) else {
         return;
     };
@@ -286,6 +294,114 @@ pub(super) fn paint_form_control_text(
     } else {
         paint_text_box(ctx, text, b, text_rect, scale_min, resources);
     }
+}
+
+const CONTROL_ACCENT_BLUE: Color = Color {
+    r: 0x00,
+    g: 0x75,
+    b: 0xFF,
+    a: 0xFF,
+};
+const CONTROL_BORDER_GRAY: Color = Color {
+    r: 0x76,
+    g: 0x76,
+    b: 0x76,
+    a: 0xFF,
+};
+const CONTROL_WHITE: Color = Color {
+    r: 0xFF,
+    g: 0xFF,
+    b: 0xFF,
+    a: 0xFF,
+};
+
+fn paint_checkable_input(
+    ctx: &mut RenderContext,
+    slot: &NodeSlot,
+    b: &LayoutBox,
+    rect: KRect,
+    scale_min: f32,
+    resources: &SceneResources<'_, '_, '_>,
+) -> bool {
+    if !slot.tag().is_some_and(|t| t.eq_ignore_ascii_case("input")) {
+        return false;
+    }
+    let Some(ty) = slot.attr("type") else {
+        return false;
+    };
+    let is_radio = ty.eq_ignore_ascii_case("radio");
+    let is_checkbox = ty.eq_ignore_ascii_case("checkbox");
+    if !is_radio && !is_checkbox {
+        return false;
+    }
+    let appearance_none = resources
+        .styles
+        .and_then(|s| s.get(&b.slot_index))
+        .and_then(|st| st.computed_colors.as_deref())
+        .and_then(|m| m.get("appearance"))
+        .is_some_and(|v| v.eq_ignore_ascii_case("none"));
+    if appearance_none {
+        return true;
+    }
+    let checked = slot.is_checked();
+    let size = rect.width().min(rect.height()).max(6.0);
+    let cx = 0.5 * (rect.x0 + rect.x1);
+    let cy = 0.5 * (rect.y0 + rect.y1);
+    let stroke_w = (1.5 * f64::from(scale_min)).max(1.0);
+    if is_radio {
+        let r = (size * 0.5 - 0.5 * stroke_w).max(2.0);
+        let outer = Circle::new((cx, cy), r);
+        if let Some(bg) = color_with_opacity(CONTROL_WHITE, b.opacity) {
+            ctx.set_paint(bg);
+            ctx.fill_path(&outer.to_path(0.1));
+        }
+        let ring_color = if checked {
+            CONTROL_ACCENT_BLUE
+        } else {
+            CONTROL_BORDER_GRAY
+        };
+        if let Some(ring) = color_with_opacity(ring_color, b.opacity) {
+            ctx.set_paint(ring);
+            ctx.set_stroke(Stroke::new(stroke_w));
+            ctx.stroke_path(&outer.to_path(0.1));
+        }
+        if checked && let Some(dot) = color_with_opacity(CONTROL_ACCENT_BLUE, b.opacity) {
+            ctx.set_paint(dot);
+            ctx.fill_path(&Circle::new((cx, cy), (r * 0.52).max(1.5)).to_path(0.1));
+        }
+    } else {
+        let s = (size - stroke_w).max(4.0);
+        let box_rect = KRect::new(cx - 0.5 * s, cy - 0.5 * s, cx + 0.5 * s, cy + 0.5 * s);
+        let cr = (s * 0.18).clamp(1.5, 3.5);
+        let shape = RoundedRect::from_rect(box_rect, RoundedRectRadii::from_single_radius(cr));
+        let path = shape.to_path(0.1);
+        if checked {
+            if let Some(fill) = color_with_opacity(CONTROL_ACCENT_BLUE, b.opacity) {
+                ctx.set_paint(fill);
+                ctx.fill_path(&path);
+            }
+            let mut check = BezPath::new();
+            check.move_to((box_rect.x0 + 0.22 * s, box_rect.y0 + 0.52 * s));
+            check.line_to((box_rect.x0 + 0.42 * s, box_rect.y0 + 0.72 * s));
+            check.line_to((box_rect.x0 + 0.78 * s, box_rect.y0 + 0.28 * s));
+            if let Some(fg) = color_with_opacity(CONTROL_WHITE, b.opacity) {
+                ctx.set_paint(fg);
+                ctx.set_stroke(Stroke::new((s * 0.15).max(1.5)));
+                ctx.stroke_path(&check);
+            }
+        } else {
+            if let Some(bg) = color_with_opacity(CONTROL_WHITE, b.opacity) {
+                ctx.set_paint(bg);
+                ctx.fill_path(&path);
+            }
+            if let Some(border) = color_with_opacity(CONTROL_BORDER_GRAY, b.opacity) {
+                ctx.set_paint(border);
+                ctx.set_stroke(Stroke::new(stroke_w));
+                ctx.stroke_path(&path);
+            }
+        }
+    }
+    true
 }
 
 fn control_display_text(slot: &NodeSlot) -> Option<(&str, bool)> {

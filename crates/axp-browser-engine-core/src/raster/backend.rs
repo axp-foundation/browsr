@@ -28,7 +28,10 @@ use super::image_paint::{
     paint_background_layers, paint_linear_gradient_ext,
 };
 use super::inline_paint::paint_inline_runs;
-use super::mask_paint::{effective_canvas_color, legacy_clip_bounds, paint_masked_box};
+use super::mask_paint::{
+    effective_canvas_color, hides_text_only_by_style, legacy_clip_bounds,
+    paint_box_bg_or_text_clip, try_paint_masked_box,
+};
 use super::scaled::{SceneResources, checked_byte_len};
 use super::transform_paint::{
     box_transform_affine, pop_blend_or_isolation, pop_box_transform, push_blend_or_isolation,
@@ -331,17 +334,7 @@ fn paint_single_box(
         && let Some(ref mask) = st.mask_image
         && mask.has_image()
     {
-        let decoded_mask = resources.images.and_then(|cache| {
-            mask.images.iter().find_map(|img| {
-                img.resolved_url(1.0)
-                    .and_then(|u| cache.peek_resolved(resources.base_url, u))
-            })
-        });
-        if let Some(mask_img) = decoded_mask {
-            paint_masked_box(
-                ctx, b, st, &mask_img, box_origin, rect, sx, sy, scale_min, resources,
-            );
-        }
+        try_paint_masked_box(ctx, b, st, box_origin, rect, sx, sy, scale_min, resources);
         if pushed_legacy_clip {
             ctx.pop_clip();
         }
@@ -475,20 +468,17 @@ pub(super) fn paint_single_box_unfiltered(
             ctx, rect, raw_radii, shadows, b.opacity, scale_min,
         );
     }
-    if let Some(bg) = b.background
-        && let Some(paint) = color_with_opacity(bg, b.opacity)
-    {
-        ctx.set_paint(paint);
-        fill_rect_or_rounded(ctx, rect, radii);
-    }
     let border_sides = effective_border_sides(b, style);
-    paint_box_background(
+    paint_box_bg_or_text_clip(
         ctx,
         b,
         style,
+        box_origin,
         rect,
         radii,
         &border_sides,
+        sx,
+        sy,
         scale_min,
         resources,
     );
@@ -535,7 +525,7 @@ pub(super) fn paint_single_box_unfiltered(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn paint_box_background(
+pub(super) fn paint_box_background(
     ctx: &mut RenderContext,
     b: &LayoutBox,
     style: Option<&crate::css::ComputedStyle>,
@@ -615,7 +605,8 @@ fn paint_box_media(
     {
         draw_decoded_image_with_fit(ctx, &decoded, rect, obj_fit, obj_pos, b.opacity);
     } else if tag.eq_ignore_ascii_case("svg") {
-        paint_svg_box(ctx, dom, b.slot_index, rect, b.opacity);
+        let svg_color = style.and_then(|st| st.color).or(b.color);
+        paint_svg_box(ctx, dom, b.slot_index, rect, svg_color, b.opacity);
     } else if tag.eq_ignore_ascii_case("video") {
         paint_video_box(
             ctx,
@@ -637,7 +628,7 @@ fn paint_box_media(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn paint_box_text_and_inline(
+pub(super) fn paint_box_text_and_inline(
     ctx: &mut RenderContext,
     b: &LayoutBox,
     box_origin: (f64, f64),
@@ -741,27 +732,6 @@ pub(super) fn color_with_opacity(color: Color, opacity: f32) -> Option<AlphaColo
         return None;
     }
     Some(AlphaColor::from_rgba8(color.r, color.g, color.b, a))
-}
-
-/// Whether the text of `b` is secret only through `-webkit-text-security`.
-///
-/// Text painting has no dots for it, so such a box stays covered in every image. Password fields
-/// never paint their value and need no cover.
-fn hides_text_only_by_style(b: &LayoutBox, resources: &SceneResources<'_, '_, '_>) -> bool {
-    let (Some(dom), Some(styles)) = (resources.dom, resources.styles) else {
-        return true;
-    };
-    let mut slot_index = b.slot_index;
-    while let Some(slot) = dom.get(slot_index) {
-        if let Some(style) = styles.get(&slot_index) {
-            let is_password = slot
-                .attr("type")
-                .is_some_and(|ty| ty.eq_ignore_ascii_case("password"));
-            return style.webkit_text_security && !is_password;
-        }
-        slot_index = slot.parent;
-    }
-    true
 }
 
 fn project_box_rect(

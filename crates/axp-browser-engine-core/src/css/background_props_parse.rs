@@ -278,6 +278,38 @@ pub fn parse_mask_image(value: &str) -> Option<MaskSpec> {
     parse_background_image(value).map(|images| MaskSpec { images })
 }
 
+/// Parse CSS `mask` shorthand, extracting the mask image layer(s) and ignoring
+/// trailing position / size / repeat / box tokens such as `center/contain no-repeat`.
+#[must_use]
+pub fn parse_mask_shorthand(value: &str) -> Option<MaskSpec> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut images = Vec::new();
+    for layer in split_top_level_commas(trimmed)
+        .into_iter()
+        .take(MAX_BG_LAYERS)
+    {
+        let mut found = None;
+        let mut after_slash = false;
+        for token in split_top_level_whitespace(layer) {
+            if token == "/" {
+                after_slash = true;
+                continue;
+            }
+            if !after_slash
+                && found.is_none()
+                && let Some(img) = parse_single_background_image(token)
+            {
+                found = Some(img);
+            }
+        }
+        images.push(found?);
+    }
+    (!images.is_empty()).then_some(MaskSpec { images })
+}
+
 /// Parse CSS `list-style-image`.
 #[must_use]
 pub fn parse_list_style_image(value: &str) -> Option<BackgroundImage> {

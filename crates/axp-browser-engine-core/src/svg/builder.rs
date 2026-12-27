@@ -33,6 +33,19 @@ pub fn build_svg_display_list(
     viewport_w: f32,
     viewport_h: f32,
 ) -> SvgDisplayList {
+    build_svg_display_list_with_color(dom, svg_slot, viewport_w, viewport_h, [0, 0, 0, 255])
+}
+
+/// Build a GPU-free [`SvgDisplayList`] from an `<svg>` element subtree in `dom`,
+/// resolving `currentColor` to `current_color`.
+#[must_use]
+pub fn build_svg_display_list_with_color(
+    dom: &SlabDom,
+    svg_slot: u32,
+    viewport_w: f32,
+    viewport_h: f32,
+    current_color: [u8; 4],
+) -> SvgDisplayList {
     let Some(root) = dom.get(svg_slot) else {
         return SvgDisplayList::default();
     };
@@ -57,9 +70,9 @@ pub fn build_svg_display_list(
     let root_transform = el_transform.multiply(&vb_transform);
 
     let mut defs = SvgDefs::default();
-    collect_defs(dom, root, &mut defs, 0);
+    collect_defs(dom, root, &mut defs, current_color, 0);
 
-    let base_style = resolve_style(root, &SvgStyle::default(), &defs);
+    let base_style = resolve_style(root, &SvgStyle::default(), &defs, current_color);
     let root_clip = root
         .attr("clip-path")
         .and_then(extract_url_id)
@@ -79,7 +92,15 @@ pub fn build_svg_display_list(
         if commands.len() >= MAX_SVG_COMMANDS {
             break;
         }
-        walk_svg_node(dom, child, &child_base_style, &defs, &mut commands, 0);
+        walk_svg_node(
+            dom,
+            child,
+            &child_base_style,
+            &defs,
+            current_color,
+            &mut commands,
+            0,
+        );
     }
     if has_root_group && commands.len() < MAX_SVG_COMMANDS {
         commands.push(SvgDrawCmd::PopGroup);
@@ -94,7 +115,13 @@ pub fn build_svg_display_list(
     }
 }
 
-fn collect_defs(dom: &SlabDom, node: &NodeSlot, defs: &mut SvgDefs, depth: usize) {
+fn collect_defs(
+    dom: &SlabDom,
+    node: &NodeSlot,
+    defs: &mut SvgDefs,
+    current_color: [u8; 4],
+    depth: usize,
+) {
     if depth > MAX_SVG_DEPTH {
         return;
     }
@@ -104,15 +131,19 @@ fn collect_defs(dom: &SlabDom, node: &NodeSlot, defs: &mut SvgDefs, depth: usize
     if tag.eq_ignore_ascii_case("lineargradient")
         && let Some(id) = node.attr("id")
     {
-        defs.gradients
-            .insert(id.to_owned(), parse_linear_gradient(dom, node));
+        defs.gradients.insert(
+            id.to_owned(),
+            parse_linear_gradient(dom, node, current_color),
+        );
         return;
     }
     if tag.eq_ignore_ascii_case("radialgradient")
         && let Some(id) = node.attr("id")
     {
-        defs.gradients
-            .insert(id.to_owned(), parse_radial_gradient(dom, node));
+        defs.gradients.insert(
+            id.to_owned(),
+            parse_radial_gradient(dom, node, current_color),
+        );
         return;
     }
     if tag.eq_ignore_ascii_case("clippath")
@@ -124,12 +155,16 @@ fn collect_defs(dom: &SlabDom, node: &NodeSlot, defs: &mut SvgDefs, depth: usize
     }
     for &child_idx in &node.children {
         if let Some(child) = dom.get(child_idx) {
-            collect_defs(dom, child, defs, depth + 1);
+            collect_defs(dom, child, defs, current_color, depth + 1);
         }
     }
 }
 
-fn parse_gradient_stops(dom: &SlabDom, node: &NodeSlot) -> Vec<SvgGradientStop> {
+fn parse_gradient_stops(
+    dom: &SlabDom,
+    node: &NodeSlot,
+    current_color: [u8; 4],
+) -> Vec<SvgGradientStop> {
     let mut stops = Vec::new();
     for &child_idx in &node.children {
         let Some(child) = dom.get(child_idx) else {
@@ -149,7 +184,7 @@ fn parse_gradient_stops(dom: &SlabDom, node: &NodeSlot) -> Vec<SvgGradientStop> 
             .filter(|v| v.is_finite())
             .unwrap_or(1.0)
             .clamp(0.0, 1.0);
-        let mut color = parse_svg_color(color_str).unwrap_or([0, 0, 0, 0]);
+        let mut color = parse_svg_color(color_str, current_color).unwrap_or([0, 0, 0, 0]);
         color[3] = (f32::from(color[3]) * opacity).round().clamp(0.0, 255.0) as u8;
         stops.push(SvgGradientStop { offset, color });
     }
@@ -157,7 +192,7 @@ fn parse_gradient_stops(dom: &SlabDom, node: &NodeSlot) -> Vec<SvgGradientStop> 
     stops
 }
 
-fn parse_linear_gradient(dom: &SlabDom, node: &NodeSlot) -> SvgPaint {
+fn parse_linear_gradient(dom: &SlabDom, node: &NodeSlot, current_color: [u8; 4]) -> SvgPaint {
     let x1 = parse_coord(node.attr("x1"), 0.0);
     let y1 = parse_coord(node.attr("y1"), 0.0);
     let x2 = parse_coord(node.attr("x2"), 1.0);
@@ -170,12 +205,12 @@ fn parse_linear_gradient(dom: &SlabDom, node: &NodeSlot) -> SvgPaint {
         y1,
         x2,
         y2,
-        stops: parse_gradient_stops(dom, node),
+        stops: parse_gradient_stops(dom, node, current_color),
         transform,
     })
 }
 
-fn parse_radial_gradient(dom: &SlabDom, node: &NodeSlot) -> SvgPaint {
+fn parse_radial_gradient(dom: &SlabDom, node: &NodeSlot, current_color: [u8; 4]) -> SvgPaint {
     let cx = parse_coord(node.attr("cx"), 0.5);
     let cy = parse_coord(node.attr("cy"), 0.5);
     let r = parse_coord(node.attr("r"), 0.5).max(0.0);
@@ -190,7 +225,7 @@ fn parse_radial_gradient(dom: &SlabDom, node: &NodeSlot) -> SvgPaint {
         r,
         fx,
         fy,
-        stops: parse_gradient_stops(dom, node),
+        stops: parse_gradient_stops(dom, node, current_color),
         transform,
     })
 }
@@ -219,6 +254,7 @@ fn walk_svg_node(
     slot_idx: u32,
     parent_style: &SvgStyle,
     defs: &SvgDefs,
+    current_color: [u8; 4],
     out: &mut Vec<SvgDrawCmd>,
     depth: usize,
 ) {
@@ -239,7 +275,7 @@ fn walk_svg_node(
         return;
     }
 
-    let style = resolve_style(node, parent_style, defs);
+    let style = resolve_style(node, parent_style, defs, current_color);
     let transform = node
         .attr("transform")
         .map_or_else(SvgTransform::identity, parse_svg_transform);
@@ -269,7 +305,15 @@ fn walk_svg_node(
     match lower.as_str() {
         "g" | "svg" => {
             for &child in &node.children {
-                walk_svg_node(dom, child, &local_style, defs, out, depth + 1);
+                walk_svg_node(
+                    dom,
+                    child,
+                    &local_style,
+                    defs,
+                    current_color,
+                    out,
+                    depth + 1,
+                );
             }
         }
         other => emit_svg_primitive(dom, node, other, local_style, out),
@@ -381,13 +425,18 @@ fn collect_text_content(dom: &SlabDom, node: &NodeSlot) -> String {
     text
 }
 
-fn resolve_style(node: &NodeSlot, parent: &SvgStyle, defs: &SvgDefs) -> SvgStyle {
+fn resolve_style(
+    node: &NodeSlot,
+    parent: &SvgStyle,
+    defs: &SvgDefs,
+    current_color: [u8; 4],
+) -> SvgStyle {
     let mut out = parent.clone();
     if let Some(fill) = attr_or_inline_style(node, "fill") {
-        out.fill = parse_paint(fill, defs);
+        out.fill = parse_paint(fill, defs, current_color);
     }
     if let Some(stroke) = attr_or_inline_style(node, "stroke") {
-        out.stroke = parse_paint(stroke, defs);
+        out.stroke = parse_paint(stroke, defs, current_color);
     }
     if let Some(sw) = attr_or_inline_style(node, "stroke-width")
         && let Some(v) = parse_len_opt(Some(sw), out.stroke_width)
@@ -437,7 +486,7 @@ fn attr_or_inline_style<'a>(node: &'a NodeSlot, prop: &str) -> Option<&'a str> {
     node.attr(prop)
 }
 
-fn parse_paint(raw: &str, defs: &SvgDefs) -> SvgPaint {
+fn parse_paint(raw: &str, defs: &SvgDefs, current_color: [u8; 4]) -> SvgPaint {
     let trimmed = raw.trim();
     if trimmed.eq_ignore_ascii_case("none") || trimmed.eq_ignore_ascii_case("transparent") {
         return SvgPaint::None;
@@ -445,7 +494,7 @@ fn parse_paint(raw: &str, defs: &SvgDefs) -> SvgPaint {
     if let Some(id) = extract_url_id(trimmed) {
         return defs.gradients.get(id).cloned().unwrap_or(SvgPaint::None);
     }
-    parse_svg_color(trimmed).map_or(SvgPaint::None, SvgPaint::Solid)
+    parse_svg_color(trimmed, current_color).map_or(SvgPaint::None, SvgPaint::Solid)
 }
 
 fn extract_url_id(raw: &str) -> Option<&str> {
@@ -493,8 +542,11 @@ fn parse_len_opt(raw: Option<&str>, basis: f32) -> Option<f32> {
     v.is_finite().then_some(v)
 }
 
-fn parse_svg_color(raw: &str) -> Option<[u8; 4]> {
+fn parse_svg_color(raw: &str, current_color: [u8; 4]) -> Option<[u8; 4]> {
     let s = raw.trim().to_ascii_lowercase();
+    if s == "currentcolor" {
+        return Some(current_color);
+    }
     if let Some(hex) = s.strip_prefix('#') {
         return parse_hex_color(hex);
     }
