@@ -3,12 +3,9 @@
 use ecmar::{EcmaResult, JsValue, Vm};
 
 use crate::dom::{NO_NODE, NodeKind, SlabDom};
-use crate::js::dom_bridge::sync_inserted_wrapper_lifetimes;
-use crate::js::dom_constructors::notify_custom_elements_connected;
 use crate::js::element::ElementHandle;
-use crate::js::focus_forms::{notify_ranges_insert, notify_ranges_remove};
+use crate::js::focus_forms::notify_ranges_remove;
 use crate::js::iframe::with_doc_dom;
-use crate::js::observer::record_child_list_mutation;
 
 const MAX_IMPORT_DEPTH: usize = 64;
 
@@ -218,49 +215,4 @@ pub(crate) fn build_merge_ctx(
             .flatten(),
         single_child_wrapper: is_single_node.then(|| child_val.as_handle()).flatten(),
     })
-}
-
-/// Sync wrapper lifetimes and run post-insert notifications for `appendChild`.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn finish_dom_append(
-    vm: &mut Vm,
-    parent: ElementHandle,
-    moved: &[ElementHandle],
-    removed_list: Vec<(u32, u32, usize)>,
-    base_idx: usize,
-    any_script: bool,
-    parent_has_shadow: bool,
-    parent_connected: bool,
-    is_single_leaf: bool,
-    merge_ctx: Option<crate::js::ecmar_rt::MergeDetachedCtx>,
-    source_fragment: Option<(u32, u32)>,
-) -> EcmaResult<()> {
-    if !moved.is_empty() {
-        sync_inserted_wrapper_lifetimes(
-            vm,
-            &parent,
-            moved,
-            parent_connected,
-            is_single_leaf,
-            merge_ctx,
-            source_fragment,
-        );
-    }
-    notify_removed_ranges(vm, &parent, removed_list);
-    if !moved.is_empty() {
-        notify_ranges_insert(vm, parent.doc_id, parent.slot, base_idx, moved.len());
-        notify_custom_elements_connected(vm, parent.clone(), moved)?;
-        if any_script {
-            for h in moved {
-                crate::js::dom_extras::maybe_exec_inline_script(vm, h);
-            }
-        }
-        if parent_has_shadow {
-            crate::js::dom_extras::notify_slotchange(vm, &parent);
-        }
-        if crate::js::observer::has_active_child_list_observer(vm) {
-            record_child_list_mutation(vm, parent, moved.to_vec(), Vec::new());
-        }
-    }
-    Ok(())
 }

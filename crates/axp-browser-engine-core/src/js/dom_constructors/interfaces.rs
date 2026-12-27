@@ -8,7 +8,7 @@ use crate::js::ecmar_rt::{
     arg, arg_bool, arg_str, define_accessor, define_method, get_prop, js_bool, js_num, js_str,
     js_undef, set_prop,
 };
-use crate::js::element::{ElementHandle, read_element_handle, require_live_handle};
+use crate::js::element::{ElementHandle, require_live_handle};
 use crate::js::events::dispatch_event_on_handle;
 use crate::js::iframe::with_doc_dom;
 use crate::js::iframe_lifecycle::active_doc_id;
@@ -595,113 +595,30 @@ fn char_data_get_length(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaRe
     Ok(js_num(text.encode_utf16().count() as f64))
 }
 
-fn collect_arg_nodes(vm: &mut Vm, doc_id: Option<u32>, args: &[JsValue]) -> EcmaResult<Vec<u32>> {
-    let max_bytes = with_bridge(vm, |state| state.limits.max_string_bytes)?;
-    let mut slots = Vec::with_capacity(args.len());
-    for &arg_val in args {
-        if let Some(eh) = read_element_handle(vm, arg_val) {
-            slots.push(eh.slot);
-        } else {
-            let text = vm.format_value(arg_val);
-            check_string_limit(&text, max_bytes, "CharacterData text")?;
-            let slot = with_doc_dom(vm, doc_id, |state| {
-                state.dom_mutated = true;
-                state.dom.alloc_slot(NodeKind::Text(text), Vec::new())
-            })?;
-            slots.push(slot);
-        }
-    }
-    Ok(slots)
-}
-
 fn insert_relative_to(
     vm: &mut Vm,
     handle: &ElementHandle,
     args: &[JsValue],
-    after: bool,
-    remove_self: bool,
+    mode: crate::js::dom_insert::InsertMode,
+    method_name: &str,
 ) -> EcmaResult<JsValue> {
-    let parent_and_pos = with_doc_dom(vm, handle.doc_id, |state| {
+    let parent = with_doc_dom(vm, handle.doc_id, |state| {
         let node = state.dom.get_checked(handle.slot, handle.generation)?;
         if node.parent == NO_NODE {
             return None;
         }
-        let parent = node.parent;
-        let pos = state
-            .dom
-            .get(parent)?
-            .children
-            .iter()
-            .position(|&c| c == handle.slot)?;
-        Some((parent, pos))
+        let parent_node = state.dom.get(node.parent)?;
+        Some(ElementHandle {
+            slot: node.parent,
+            generation: parent_node.generation,
+            doc_id: handle.doc_id,
+        })
     })?;
-    let Some((parent, pos)) = parent_and_pos else {
+    let Some(parent) = parent else {
         return Ok(js_undef());
     };
-    let nodes = collect_arg_nodes(vm, handle.doc_id, args)?;
-    let parent_connected = with_doc_dom(vm, handle.doc_id, |state| {
-        let connected = crate::js::dom_bridge::is_node_connected(&state.dom, parent);
-        let remove_before_insert = remove_self && !nodes.contains(&handle.slot);
-        if remove_before_insert {
-            crate::js::focus_forms::notify_ranges_remove_from_current_parent(
-                vm,
-                &state.dom,
-                handle.doc_id,
-                handle.slot,
-            );
-            state.dom.detach(handle.slot);
-        }
-        let mut insert_at = if after { pos + 1 } else { pos };
-        for child_slot in nodes {
-            if child_slot == handle.slot {
-                continue;
-            }
-            crate::js::focus_forms::notify_ranges_remove_from_current_parent(
-                vm,
-                &state.dom,
-                handle.doc_id,
-                child_slot,
-            );
-            state.dom.detach(child_slot);
-            let cur_pos = state
-                .dom
-                .get(parent)
-                .and_then(|p| p.children.len().into())
-                .unwrap_or(0);
-            let clamped = insert_at.min(cur_pos);
-            let ref_slot = state
-                .dom
-                .get(parent)
-                .and_then(|p| p.children.get(clamped).copied())
-                .unwrap_or(NO_NODE);
-            if ref_slot == NO_NODE {
-                state.dom.append_child(parent, child_slot);
-            } else {
-                let _ = state.dom.insert_before(parent, child_slot, ref_slot);
-            }
-            insert_at = insert_at.saturating_add(1);
-        }
-        if remove_self && !remove_before_insert {
-            crate::js::focus_forms::notify_ranges_remove_from_current_parent(
-                vm,
-                &state.dom,
-                handle.doc_id,
-                handle.slot,
-            );
-            state.dom.detach(handle.slot);
-        }
-        state.dom_mutated = true;
-        connected
-    })?;
-    if remove_self {
-        crate::js::ecmar_rt::detach_subtree_tree_group(
-            vm,
-            handle.doc_id,
-            parent,
-            parent_connected,
-            handle.slot,
-        );
-    }
+    let parent_val = JsValue::undefined();
+    crate::js::dom_insert::dom_insert_nodes(vm, parent_val, parent, mode, args, true, method_name)?;
     Ok(js_undef())
 }
 
@@ -711,12 +628,14 @@ pub(crate) fn char_data_before(
     args: &[JsValue],
 ) -> EcmaResult<JsValue> {
     let handle = require_live_handle(vm, this)?;
-    insert_relative_to(vm, &handle, args, false, false)
+    let mode = crate::js::dom_insert::InsertMode::Before(handle.clone());
+    insert_relative_to(vm, &handle, args, mode, "before")
 }
 
 pub(crate) fn char_data_after(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
     let handle = require_live_handle(vm, this)?;
-    insert_relative_to(vm, &handle, args, true, false)
+    let mode = crate::js::dom_insert::InsertMode::After(handle.clone());
+    insert_relative_to(vm, &handle, args, mode, "after")
 }
 
 pub(crate) fn char_data_replace_with(
@@ -725,40 +644,22 @@ pub(crate) fn char_data_replace_with(
     args: &[JsValue],
 ) -> EcmaResult<JsValue> {
     let handle = require_live_handle(vm, this)?;
-    insert_relative_to(vm, &handle, args, false, true)
+    let mode = crate::js::dom_insert::InsertMode::ReplaceWith(handle.clone());
+    insert_relative_to(vm, &handle, args, mode, "replaceWith")
 }
 
 /// Insert `args` (nodes or strings) before the first child of `this`.
 pub(crate) fn node_prepend(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
     let parent = require_live_handle(vm, this)?;
-    let nodes = collect_arg_nodes(vm, parent.doc_id, args)?;
-    if nodes.is_empty() {
-        return Ok(js_undef());
-    }
-    with_doc_dom(vm, parent.doc_id, |state| {
-        let Some(first_child) = state
-            .dom
-            .get_checked(parent.slot, parent.generation)
-            .and_then(|n| n.children.first().copied())
-        else {
-            for child_slot in nodes {
-                state.dom.detach(child_slot);
-                state.dom.append_child(parent.slot, child_slot);
-            }
-            state.dom_mutated = true;
-            return;
-        };
-        for child_slot in nodes {
-            if child_slot == first_child || child_slot == parent.slot {
-                continue;
-            }
-            state.dom.detach(child_slot);
-            let _ = state
-                .dom
-                .insert_before(parent.slot, child_slot, first_child);
-        }
-        state.dom_mutated = true;
-    })?;
+    crate::js::dom_insert::dom_insert_nodes(
+        vm,
+        this,
+        parent,
+        crate::js::dom_insert::InsertMode::Prepend,
+        args,
+        true,
+        "prepend",
+    )?;
     Ok(js_undef())
 }
 

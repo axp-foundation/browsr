@@ -7,7 +7,6 @@ use ecmar::{EcmaResult, Handle, JsValue, Vm};
 use crate::dom::{NodeKind, NodeSlot};
 use crate::js::dom_bridge::{check_string_limit, with_bridge};
 use crate::js::dom_constructors::upgrade_custom_elements_in_subtree;
-use crate::js::dom_ranges::element_append_child_impl;
 use crate::js::ecmar_rt::{
     StatelessMethodFn, alloc_array, arg, define_method, define_stateless_accessor,
     define_stateless_method, dom_exception, get_prop, js_null, js_num, js_str, js_undef, set_prop,
@@ -491,25 +490,15 @@ pub(crate) fn element_remove_child(
 
 pub(crate) fn element_append(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
     let parent = require_live_handle(vm, this)?;
-    let mut appended_text = false;
-    for &item in args {
-        if read_handle_from_value(vm, item).is_some() {
-            element_append_child_impl(vm, this, &[item])?;
-        } else {
-            let text = vm.format_value(item);
-            let max_bytes = with_bridge(vm, |state| state.limits.max_string_bytes)?;
-            check_string_limit(&text, max_bytes, "append text")?;
-            with_doc_dom(vm, parent.doc_id, |state| {
-                let txt_slot = state.dom.alloc_slot(NodeKind::Text(text), Vec::new());
-                state.dom.append_child(parent.slot, txt_slot);
-                state.dom_mutated = true;
-            })?;
-            appended_text = true;
-        }
-    }
-    if appended_text {
-        super::inline_script::notify_slotchange(vm, &parent);
-    }
+    crate::js::dom_insert::dom_insert_nodes(
+        vm,
+        this,
+        parent,
+        crate::js::dom_insert::InsertMode::Append,
+        args,
+        true,
+        "append",
+    )?;
     Ok(js_undef())
 }
 

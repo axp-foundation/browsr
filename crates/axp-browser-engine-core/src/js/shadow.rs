@@ -314,10 +314,7 @@ fn shadow_contains(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<J
 }
 
 fn shadow_replace_child(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
-    let new_child = arg(args, 0);
-    let old_child = arg(args, 1);
-    crate::js::dom_ranges::element_insert_before_impl(vm, this, &[new_child, old_child])?;
-    crate::js::dom_extras::element_remove_child(vm, this, &[old_child])
+    crate::js::dom_extras::el_replace_child(vm, this, args)
 }
 
 fn shadow_clone_node(vm: &mut Vm, _this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {

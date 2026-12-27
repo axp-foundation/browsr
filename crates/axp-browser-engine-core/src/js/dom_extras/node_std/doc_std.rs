@@ -12,9 +12,7 @@ use crate::js::ecmar_rt::{
     get_vm_data, get_vm_data_mut, js_bool, js_null, js_num, js_str, js_undef, range_error,
     set_prop, set_vm_data, throw_dom_exception, type_error,
 };
-use crate::js::element::{
-    ElementHandle, is_ancestor_or_too_deep, make_element_object, read_handle_from_value,
-};
+use crate::js::element::{ElementHandle, make_element_object, read_handle_from_value};
 use crate::js::iframe::{ChildFrameDoc, child_window_store_mut, read_doc_id, with_doc_dom};
 use crate::js::web_apis::arg_str_cow;
 
@@ -635,70 +633,24 @@ fn doc_create_attribute_ns(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> Ecma
 
 fn doc_replace_children(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
     let doc_id = read_doc_id(vm, this);
-    let mut new_handles = Vec::with_capacity(args.len());
-    for &item in args {
-        let Some(child) = read_handle_from_value(vm, item) else {
-            return Err(throw_dom_exception(
-                vm,
-                "HierarchyRequestError",
-                "Cannot insert Text node as a child of Document.",
-            ));
-        };
-        let adopted = crate::js::dom_ranges::adopt_node_into_doc(vm, item, child, doc_id)?;
-        new_handles.push(adopted);
-    }
-    let outcome = with_doc_dom(vm, doc_id, |state| {
-        let doc_slot = state.dom.document_slot();
-        let mut elem_count = 0usize;
-        let mut doctype_count = 0usize;
-        for child in &new_handles {
-            let Some(node) = state.dom.get_checked(child.slot, child.generation) else {
-                return Err("child node is stale or removed");
-            };
-            if is_ancestor_or_too_deep(&state.dom, child.slot, doc_slot) {
-                return Err("cannot insert an ancestor of Document");
-            }
-            match &node.kind {
-                NodeKind::Text(_) | NodeKind::CDataSection(_) => {
-                    return Err("Cannot insert Text node as a child of Document.");
-                }
-                NodeKind::Element { tag } if tag == "#doctype" => {
-                    doctype_count += 1;
-                }
-                NodeKind::Element { tag } if tag != "#fragment" => {
-                    elem_count += 1;
-                }
-                NodeKind::Document | NodeKind::ShadowRoot(_) => {
-                    return Err("cannot insert Document or ShadowRoot as child");
-                }
-                _ => {}
-            }
+    let doc_handle = with_doc_dom(vm, doc_id, |state| {
+        let slot = state.dom.document_slot();
+        let generation = state.dom.get(slot).map_or(0, |n| n.generation);
+        ElementHandle {
+            slot,
+            generation,
+            doc_id,
         }
-        if elem_count > 1 || doctype_count > 1 {
-            return Err("Only one element and one doctype allowed on Document.");
-        }
-        if let Some(children) = state.dom.get(doc_slot).map(|n| n.children.clone()) {
-            crate::js::focus_forms::notify_ranges_remove_children(
-                vm, &state.dom, doc_id, doc_slot, &children,
-            );
-        }
-        let existing = state.dom.clear_children(doc_slot);
-        let kept_slots: Vec<u32> = new_handles.iter().map(|h| h.slot).collect();
-        let dropped: Vec<u32> = existing
-            .into_iter()
-            .filter(|s| !kept_slots.contains(s))
-            .collect();
-        for child in new_handles {
-            state.dom.append_child(doc_slot, child.slot);
-        }
-        state.dom_mutated = true;
-        Ok((doc_slot, dropped))
     })?;
-    let (doc_slot, dropped) =
-        outcome.map_err(|msg| throw_dom_exception(vm, "HierarchyRequestError", msg))?;
-    if !dropped.is_empty() {
-        crate::js::ecmar_rt::detach_subtrees_tree_group(vm, doc_id, doc_slot, true, &dropped);
-    }
+    crate::js::dom_insert::dom_insert_nodes(
+        vm,
+        this,
+        doc_handle,
+        crate::js::dom_insert::InsertMode::ReplaceChildren,
+        args,
+        true,
+        "replaceChildren",
+    )?;
     Ok(js_undef())
 }
 

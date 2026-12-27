@@ -340,7 +340,11 @@ impl SlabDom {
     }
 
     /// Append `child` as the last child of `parent`, detaching from any previous parent.
+    /// Refuses inserting a `DocumentFragment` node itself as a child (no-op).
     pub fn append_child(&mut self, parent: u32, child: u32) {
+        if self.is_fragment(child) {
+            return;
+        }
         let Some(child_parent) = self.get(child).map(|c| c.parent) else {
             return;
         };
@@ -397,9 +401,12 @@ impl SlabDom {
 
     /// Insert `child` immediately before direct child `before` under `parent`.
     ///
-    /// Returns `false` if `child` is missing or `before` is not a direct child of `parent`,
-    /// leaving the DOM unchanged.
+    /// Returns `false` if `child` is missing, is a `DocumentFragment`, or `before` is not a direct
+    /// child of `parent`, leaving the DOM unchanged.
     pub fn insert_before(&mut self, parent: u32, child: u32, before: u32) -> bool {
+        if self.is_fragment(child) {
+            return false;
+        }
         let (Some((cp, cprev, cnext)), Some((bp, bprev, bnext))) =
             (self.slot_links(child), self.slot_links(before))
         else {
@@ -439,6 +446,9 @@ impl SlabDom {
     }
 
     fn insert_child_at(&mut self, parent: u32, child: u32, pos: usize) {
+        if self.is_fragment(child) {
+            return;
+        }
         self.note_child_inserted_for_style(parent, child);
         self.note_child_form_named_change(child);
         let Some(parent_slot) = self.slots.get_mut(parent as usize).and_then(Option::as_mut) else {

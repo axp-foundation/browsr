@@ -4,7 +4,7 @@ use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::dom::{NO_NODE, SlabDom};
+use crate::dom::{NO_NODE, NodeSlot, SlabDom};
 
 /// Per-DOM atomic mirror of `form_named_epoch` cloned with a fresh counter.
 pub(crate) struct SharedEpoch(Arc<AtomicU64>);
@@ -37,13 +37,33 @@ impl Clone for SharedEpoch {
     }
 }
 
+impl NodeSlot {
+    /// Return `true` if this node is a `DocumentFragment` (`#fragment`).
+    #[must_use]
+    pub fn is_fragment(&self) -> bool {
+        self.tag() == Some("#fragment")
+    }
+}
+
 impl SlabDom {
+    /// Return `true` if `slot` is a live `DocumentFragment` (`#fragment`) node.
+    #[must_use]
+    pub fn is_fragment(&self, slot: u32) -> bool {
+        self.get(slot).is_some_and(NodeSlot::is_fragment)
+    }
+
     /// Move all direct children of `from_parent` to the end of `to_parent` in `O(n)`.
     ///
     /// Preserves child order and sibling links while avoiding per-child `children.remove(0)`
     /// shifts when draining a `DocumentFragment`.
     pub fn move_all_children(&mut self, from_parent: u32, to_parent: u32) -> usize {
         if from_parent == to_parent || self.get(to_parent).is_none() {
+            return 0;
+        }
+        let has_fragment_child = self
+            .get(from_parent)
+            .is_some_and(|slot| slot.children.iter().any(|&c| self.is_fragment(c)));
+        if has_fragment_child {
             return 0;
         }
         let moved = match self
