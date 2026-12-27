@@ -591,11 +591,34 @@ fn place_wrapped_tokens<'f>(
             lb.flush_line(m.line_height);
         }
         if tw > lb.line_avail && lb.cursor_x == 0.0 {
-            place_split_word(lb, p, tok, font, axes, m, props, lb.line_avail, strict_lb);
+            if tok.chars().any(is_non_breaking_glue) {
+                lb.push_text(p, font, tok, tw, m);
+            } else {
+                place_split_word(lb, p, tok, font, axes, m, props, lb.line_avail, strict_lb);
+            }
         } else {
             lb.push_text(p, font, tok, tw, m);
         }
     }
+}
+
+/// Return `true` for UAX #14 `GL` (non-breaking / glue) characters that prohibit line breaks
+/// on either side (e.g. U+0F0C Tibetan mark delimiter tsheg bstar, NBSP, word joiner).
+fn is_non_breaking_glue(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{00A0}'
+            | '\u{034F}'
+            | '\u{0F08}'
+            | '\u{0F0C}'
+            | '\u{0F12}'
+            | '\u{180E}'
+            | '\u{2007}'
+            | '\u{2011}'
+            | '\u{202F}'
+            | '\u{2060}'
+            | '\u{FEFF}'
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1273,6 +1296,27 @@ mod tests {
                 auto_group.runs[0].text, "文文文文文文",
                 "line-break: auto override must allow break before U+{:04X}",
                 ch as u32
+            );
+        }
+    }
+
+    #[test]
+    fn non_breaking_glue_prevents_line_split_across_white_space_modes() {
+        for ws in ["normal", "pre-line", "pre-wrap", "break-spaces"] {
+            let html = format!(
+                r#"<!doctype html><html><body><div id="t" style="font-family: monospace; font-size: 25px; width: 50ch; line-height: 30px; white-space: {ws};">aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&#x0F0C;bbbbbbbbbbbbbbbbbbbbbbbbbbbbbb</div></body></html>"#
+            );
+            let dom = parse_html_chunked(&html);
+            let styles = compute_styles(&dom);
+            let t_slot = find_slot_by_id(&dom, "t");
+            let children = dom.get(t_slot).expect("t slot").children.clone();
+            let mut cache = FontRefCache::new();
+            let group =
+                layout_inline_group(&dom, &styles, None, &mut cache, &children, Some(250.0));
+            assert!(
+                group.height < 35.0,
+                "white-space: {ws} with U+0F0C must stay on one line, got height {}",
+                group.height
             );
         }
     }
