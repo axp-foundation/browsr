@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::font_face::FontFaceRegistry;
-use crate::fonts::resolve_bundled_orlo_font;
+use crate::fonts::resolve_bundled_web_font;
 
 /// Maximum number of filesystem font entries collected during discovery.
 const MAX_DISCOVERED_FONTS: usize = 512;
@@ -167,7 +167,7 @@ impl SystemFontFallback {
         result
     }
 
-    /// Resolve font bytes using `@font-face` registry first, then bundled Orlo fallback.
+    /// Resolve font bytes using `@font-face` registry first, then bundled web font fallback.
     #[must_use]
     pub fn resolve_font_bytes<'a>(
         &self,
@@ -188,7 +188,7 @@ impl SystemFontFallback {
                 }
             }
         }
-        resolve_bundled_orlo_font(family_list, weight, italic)
+        resolve_bundled_web_font(family_list, weight, italic)
     }
 
     fn push_matching_family<'a>(

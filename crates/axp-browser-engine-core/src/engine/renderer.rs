@@ -9,7 +9,7 @@ use axp_browser_proto::PermissionDecision;
 use crate::css::StyleMap;
 use crate::dom::SlabDom;
 use crate::error::CoreEngineError;
-use crate::fonts::{FontId, bundled_font_id_for_bytes, resolve_bundled_orlo_font};
+use crate::fonts::{FontId, bundled_font_id_for_bytes, resolve_bundled_web_font};
 use crate::images::DecodedImageCache;
 use crate::js::{JsFetchResponse, JsRunOutcome};
 use crate::layout::LayoutTree;
@@ -173,16 +173,18 @@ impl CoreRenderer {
         }
     }
 
-    /// Resolve active font bytes for an optional CSS font family list, weight, and italic style.
-    ///
-    /// On Linux, splits comma-separated `family` candidates (mapping generic CSS keywords such as
-    /// `sans-serif`/`system-ui`/`ui-sans-serif`/`serif` to `"Orlo Sans"` and
-    /// `monospace`/`ui-monospace` to `"Orlo Mono"`) and returns the first match in the attached
-    /// `SharedFontSlab`. When `family` is `None`, queries `"Orlo Sans"` for `(weight, italic)` in
-    /// the slab before falling back to slot `0`, explicit `font_bytes`, or the bundled Orlo font
-    /// face matching `family`, `weight`, and `italic`.
     /// Resolve active font `(FontId, bytes)` for an optional CSS font family list, weight,
     /// and italic style.
+    ///
+    /// On Linux, splits comma-separated `family` candidates using web font aliases
+    /// (`Arial`/`Helvetica`/`sans-serif` -> `"Liberation Sans"`,
+    /// `Times New Roman`/`Times`/`Georgia`/`serif` -> `"Liberation Serif"`,
+    /// `Courier New`/`Courier` -> `"Liberation Mono"`,
+    /// `monospace` -> `"DejaVu Sans Mono"` then `"Liberation Mono"`,
+    /// `system-ui` -> `"DejaVu Sans"` then `"Liberation Sans"`) and returns the first match in
+    /// the attached `SharedFontSlab`. Explicit `"Orlo"` / `"Orlo Sans"` / `"Orlo Mono"` requests
+    /// are honored directly. When `family` is `None`, queries `"Liberation Serif"` before falling
+    /// back to slot `0`, explicit `font_bytes`, or [`resolve_bundled_web_font`].
     #[must_use]
     pub fn active_identified_font_for_style(
         &self,
@@ -196,10 +198,14 @@ impl CoreRenderer {
                 find_font_in_slab(slab, family_list, weight, italic)
             } else {
                 let normalized_weight = if weight >= 600 { 700 } else { 400 };
-                slab.find_font("Orlo Sans", weight, italic)
-                    .or_else(|| slab.find_font("Orlo Sans", normalized_weight, italic))
+                slab.find_font("Liberation Serif", weight, italic)
+                    .or_else(|| slab.find_font("Liberation Serif", normalized_weight, italic))
             }
-            .or_else(|| slab.font_bytes(0));
+            .or_else(|| {
+                let normalized_weight = if weight >= 600 { 700 } else { 400 };
+                slab.find_font("Liberation Serif", normalized_weight, italic)
+                    .or_else(|| slab.font_bytes(0))
+            });
             if let Some(bytes) = found {
                 let ptr = bytes.as_ptr();
                 let len = bytes.len();
@@ -216,7 +222,7 @@ impl CoreRenderer {
         if let (Some(bytes), Some(id)) = (self.font_bytes.as_deref(), self.font_bytes_id) {
             return Some((id, bytes));
         }
-        let bytes = resolve_bundled_orlo_font(family, weight, italic);
+        let bytes = resolve_bundled_web_font(family, weight, italic);
         let id = bundled_font_id_for_bytes(bytes)?;
         Some((id, bytes))
     }
@@ -754,19 +760,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn active_font_for_family_falls_back_to_bundled_orlo_and_font_bytes() {
+    fn active_font_for_family_falls_back_to_bundled_web_and_font_bytes() {
         let mut renderer = CoreRenderer::new();
         assert_eq!(
             renderer.active_font_for_family(None),
-            Some(resolve_bundled_orlo_font(None, 400, false))
+            Some(resolve_bundled_web_font(None, 400, false))
         );
         assert_eq!(
             renderer.active_font_for_family(Some("monospace")),
-            Some(resolve_bundled_orlo_font(Some("monospace"), 400, false))
+            Some(resolve_bundled_web_font(Some("monospace"), 400, false))
         );
         assert_eq!(
             renderer.active_font_for_style(Some("DejaVu Sans"), 700, true),
-            Some(resolve_bundled_orlo_font(Some("DejaVu Sans"), 700, true))
+            Some(resolve_bundled_web_font(Some("DejaVu Sans"), 700, true))
         );
 
         renderer.set_font_bytes(b"RAW-FONT".to_vec());
@@ -1695,38 +1701,78 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn active_font_for_style_maps_generic_families_in_bundled_orlo_slab() {
-        let slab = crate::fonts::build_bundled_orlo_font_slab().expect("build orlo slab");
+    fn active_font_for_style_maps_generic_families_in_bundled_web_slab() {
+        let slab = crate::fonts::build_bundled_web_font_slab().expect("build web slab");
         let mut renderer = CoreRenderer::new();
         renderer.set_font_slab(slab);
 
         assert_eq!(
             renderer.active_font_for_style(Some("sans-serif"), 400, false),
-            Some(resolve_bundled_orlo_font(Some("Orlo Sans"), 400, false))
+            Some(resolve_bundled_web_font(
+                Some("Liberation Sans"),
+                400,
+                false
+            ))
+        );
+        assert_eq!(
+            renderer.active_font_for_style(Some("Arial"), 700, true),
+            Some(resolve_bundled_web_font(Some("Liberation Sans"), 700, true))
         );
         assert_eq!(
             renderer.active_font_for_style(Some("system-ui"), 700, true),
-            Some(resolve_bundled_orlo_font(Some("Orlo Sans"), 700, true))
+            Some(resolve_bundled_web_font(Some("Liberation Sans"), 700, true))
         );
         assert_eq!(
             renderer.active_font_for_style(Some("monospace"), 400, false),
-            Some(resolve_bundled_orlo_font(Some("Orlo Mono"), 400, false))
+            Some(resolve_bundled_web_font(
+                Some("Liberation Mono"),
+                400,
+                false
+            ))
         );
         assert_eq!(
-            renderer.active_font_for_style(Some("ui-monospace"), 700, true),
-            Some(resolve_bundled_orlo_font(Some("Orlo Mono"), 700, true))
+            renderer.active_font_for_style(Some("Courier New"), 700, true),
+            Some(resolve_bundled_web_font(Some("Liberation Mono"), 700, true))
+        );
+        assert_eq!(
+            renderer.active_font_for_style(Some("Times New Roman"), 400, false),
+            Some(resolve_bundled_web_font(
+                Some("Liberation Serif"),
+                400,
+                false
+            ))
         );
         assert_eq!(
             renderer.active_font_for_style(None, 700, false),
-            Some(resolve_bundled_orlo_font(Some("Orlo Sans"), 700, false))
+            Some(resolve_bundled_web_font(
+                Some("Liberation Serif"),
+                700,
+                false
+            ))
         );
         assert_ne!(
             renderer.active_font_for_style(None, 700, false),
-            Some(resolve_bundled_orlo_font(Some("Orlo Sans"), 400, false))
+            Some(resolve_bundled_web_font(
+                Some("Liberation Serif"),
+                400,
+                false
+            ))
         );
         assert_eq!(
             renderer.active_font_for_style(None, 400, true),
-            Some(resolve_bundled_orlo_font(Some("Orlo Sans"), 400, true))
+            Some(resolve_bundled_web_font(
+                Some("Liberation Serif"),
+                400,
+                true
+            ))
+        );
+        assert_eq!(
+            renderer.active_font_for_style(Some("Orlo Sans"), 400, false),
+            Some(resolve_bundled_web_font(Some("Orlo Sans"), 400, false))
+        );
+        assert_eq!(
+            renderer.active_font_for_style(Some("Orlo Mono"), 400, false),
+            Some(resolve_bundled_web_font(Some("Orlo Mono"), 400, false))
         );
     }
 
