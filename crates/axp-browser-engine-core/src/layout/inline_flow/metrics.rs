@@ -305,6 +305,54 @@ pub(super) fn is_word_break_all(style: &crate::css::ComputedStyle) -> bool {
         .is_some_and(|v| v.eq_ignore_ascii_case("break-all"))
 }
 
+/// Return the raw `line-break` value stored on `style`, if any.
+pub(super) fn line_break_value(style: &crate::css::ComputedStyle) -> Option<&str> {
+    style
+        .computed_colors
+        .as_deref()
+        .and_then(|m| m.get("line-break"))
+        .map(String::as_str)
+}
+
+/// Return `true` when `style` sets `line-break: strict`.
+pub(super) fn is_line_break_strict(style: &crate::css::ComputedStyle) -> bool {
+    line_break_value(style).is_some_and(|v| v.eq_ignore_ascii_case("strict"))
+}
+
+/// Return `true` when `ch` must not start a wrapped line under CSS Text 3 `line-break: strict`.
+///
+/// Covers centered punctuation marks, iteration marks, and inseparable characters prohibited
+/// before a soft wrap opportunity.
+pub(super) fn is_no_break_before_strict(ch: char) -> bool {
+    matches!(
+        ch,
+        // Centered punctuation marks (CJ / non-CJK strict)
+        '\u{30FB}'
+            | '\u{FF1A}'
+            | '\u{FF1B}'
+            | '\u{FF65}'
+            | '\u{203C}'
+            | '\u{2047}'
+            | '\u{2048}'
+            | '\u{2049}'
+            | '\u{FF01}'
+            | '\u{FF1F}'
+            // Iteration marks (strict)
+            | '\u{3005}'
+            | '\u{303B}'
+            | '\u{309D}'
+            | '\u{309E}'
+            | '\u{30FD}'
+            | '\u{30FE}'
+            // Inseparable characters (IN, strict)
+            | '\u{2024}'
+            | '\u{2025}'
+            | '\u{2026}'
+            | '\u{22EF}'
+            | '\u{FE19}'
+    )
+}
+
 /// Return the inline padding + border offsets `(left, right)` for an `InlineFlow` element.
 pub(super) fn inline_flow_box_insets_x(style: &crate::css::ComputedStyle) -> (f32, f32) {
     let [_bt, br, _bb, bl] = style.border_sides.used_widths();

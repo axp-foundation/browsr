@@ -18,7 +18,10 @@ use super::flow::{
     FlatAtomic, FlatPiece, FlatText, InlineCtx, InlineGroupLayout, collapse_boundary_spaces,
     collect_feature_pairs, flatten_children, text_props_for,
 };
-use super::metrics::{LineItemAlign, LineMetrics, align_line_items, font_metrics};
+use super::metrics::{
+    LineItemAlign, LineMetrics, align_line_items, font_metrics, is_line_break_strict,
+    is_no_break_before_strict, line_break_value,
+};
 
 const INLINE_WRAP_EPSILON: f32 = 1.0;
 
@@ -485,7 +488,8 @@ pub(super) fn layout_pieces<'f>(
                 m.line_height = style.line_height.resolve_px(t.font_size, m.line_height);
                 let feats = collect_feature_pairs(&style.font_feature_settings);
                 let props = text_props_for(style, &feats);
-                place_text_piece(&mut lb, t, font_ref.as_ref(), axes, m, props);
+                let strict_lb = resolve_strict_line_break(style, &t.ancestors, styles, p_style);
+                place_text_piece(&mut lb, t, font_ref.as_ref(), axes, m, props, strict_lb);
             }
         }
     }
@@ -510,6 +514,25 @@ pub(super) fn layout_pieces<'f>(
     }
 }
 
+fn resolve_strict_line_break(
+    style: &ComputedStyle,
+    ancestors: &[u32],
+    styles: &StyleMap,
+    parent_style: &ComputedStyle,
+) -> bool {
+    if let Some(val) = line_break_value(style) {
+        return val.eq_ignore_ascii_case("strict");
+    }
+    if let Some(val) = ancestors
+        .iter()
+        .rev()
+        .find_map(|anc| styles.get(anc).and_then(line_break_value))
+    {
+        return val.eq_ignore_ascii_case("strict");
+    }
+    is_line_break_strict(parent_style)
+}
+
 fn place_text_piece<'f>(
     lb: &mut LineBuilder<'f, '_>,
     p: &FlatText,
@@ -517,6 +540,7 @@ fn place_text_piece<'f>(
     axes: VariableAxisConfig,
     m: LineMetrics,
     props: TextLayoutProps<'_>,
+    strict_lb: bool,
 ) {
     let no_wrap = matches!(p.white_space, WhiteSpace::NoWrap | WhiteSpace::Pre);
     for (li, para) in p.text.split('\n').enumerate() {
@@ -531,10 +555,11 @@ fn place_text_piece<'f>(
             lb.push_text(p, font, para, w, m);
             continue;
         }
-        place_wrapped_tokens(lb, p, para, font, axes, m, props);
+        place_wrapped_tokens(lb, p, para, font, axes, m, props, strict_lb);
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn place_wrapped_tokens<'f>(
     lb: &mut LineBuilder<'f, '_>,
     p: &FlatText,
@@ -543,6 +568,7 @@ fn place_wrapped_tokens<'f>(
     axes: VariableAxisConfig,
     m: LineMetrics,
     props: TextLayoutProps<'_>,
+    strict_lb: bool,
 ) {
     let bytes = para.as_bytes();
     let mut idx = 0usize;
@@ -565,7 +591,7 @@ fn place_wrapped_tokens<'f>(
             lb.flush_line(m.line_height);
         }
         if tw > lb.line_avail && lb.cursor_x == 0.0 {
-            place_split_word(lb, p, tok, font, axes, m, props, lb.line_avail);
+            place_split_word(lb, p, tok, font, axes, m, props, lb.line_avail, strict_lb);
         } else {
             lb.push_text(p, font, tok, tw, m);
         }
@@ -582,6 +608,7 @@ fn place_split_word<'f>(
     m: LineMetrics,
     props: TextLayoutProps<'_>,
     eff_max: f32,
+    strict_lb: bool,
 ) {
     let char_ends: Vec<usize> = word.char_indices().map(|(i, c)| i + c.len_utf8()).collect();
     let (mut start, mut ci) = (0usize, 0usize);
@@ -618,7 +645,25 @@ fn place_split_word<'f>(
                 }
             }
         }
-        let end = char_ends[best_ci];
+        let mut end = char_ends[best_ci];
+        if strict_lb && best_ci + 1 < char_ends.len() {
+            while best_ci > ci {
+                let next_ch = word[end..].chars().next();
+                if next_ch.is_some_and(is_no_break_before_strict) {
+                    best_ci -= 1;
+                    end = char_ends[best_ci];
+                    best_w = measure_line_width_with_props(
+                        font,
+                        &word[start..end],
+                        p.font_size,
+                        axes,
+                        props,
+                    );
+                } else {
+                    break;
+                }
+            }
+        }
         lb.push_text(p, font, &word[start..end], best_w, m);
         start = end;
         ci = best_ci + 1;
@@ -1164,5 +1209,71 @@ mod tests {
         let f2 = layout.get(find_slot_by_id(&dom, "f2")).expect("f2 box");
         assert!(f2.bounds.x >= f1.bounds.x + f1.bounds.width - 0.5);
         assert!((f1.bounds.y - f2.bounds.y).abs() < 0.5);
+    }
+
+    #[test]
+    fn line_break_strict_prohibits_breaks_before_cpm_iteration_and_inseparable_chars() {
+        let prohibited = [
+            // Centered punctuation marks (de-cpm-strict)
+            '\u{30FB}', '\u{FF1A}', '\u{FF1B}', '\u{FF65}', '\u{203C}', '\u{2047}', '\u{2048}',
+            '\u{2049}', '\u{FF01}', '\u{FF1F}', // Iteration marks (iteration-strict)
+            '\u{3005}', '\u{303B}', '\u{309D}', '\u{309E}', '\u{30FD}', '\u{30FE}',
+            // Inseparable characters (ja-in-strict)
+            '\u{2024}', '\u{2025}', '\u{2026}', '\u{22EF}', '\u{FE19}',
+        ];
+        let mut cache = FontRefCache::new();
+        for ch in prohibited {
+            let html = format!(
+                r#"<!doctype html><html><head><style>
+                    .test {{ font-size: 30px; line-break: strict; }}
+                    .override {{ font-size: 30px; line-break: strict; }}
+                    .override > span {{ line-break: auto; }}
+                </style></head><body>
+                    <div id="t" class="test">文文文文文文{ch}字</div>
+                    <div id="o" class="override"><span id="os">文文文文文文{ch}字</span></div>
+                </body></html>"#
+            );
+            let dom = parse_html_chunked(&html);
+            let styles = compute_styles(&dom);
+            let t_slot = find_slot_by_id(&dom, "t");
+            let t_children = dom.get(t_slot).expect("t slot").children.clone();
+            let t_style = styles.get(&t_slot).expect("t style");
+            let base_w = measure_line_width(
+                cached_bundled_font(t_style),
+                "文文文文文文",
+                30.0,
+                crate::shaping_metrics::VariableAxisConfig::default(),
+            );
+            // Width fits exactly 6 `文` glyphs, forcing a break before `ch` unless prohibited.
+            let strict_group =
+                layout_inline_group(&dom, &styles, None, &mut cache, &t_children, Some(base_w));
+            assert_eq!(
+                strict_group.runs.len(),
+                2,
+                "expected 2 wrapped lines for U+{:04X}",
+                ch as u32
+            );
+            assert_eq!(
+                strict_group.runs[0].text, "文文文文文",
+                "line-break: strict must pull 6th char down with U+{:04X}",
+                ch as u32
+            );
+            assert_eq!(
+                strict_group.runs[1].text,
+                format!("文{ch}字"),
+                "second line must start with previous char + U+{:04X}",
+                ch as u32
+            );
+
+            let o_slot = find_slot_by_id(&dom, "o");
+            let o_children = dom.get(o_slot).expect("o slot").children.clone();
+            let auto_group =
+                layout_inline_group(&dom, &styles, None, &mut cache, &o_children, Some(base_w));
+            assert_eq!(
+                auto_group.runs[0].text, "文文文文文文",
+                "line-break: auto override must allow break before U+{:04X}",
+                ch as u32
+            );
+        }
     }
 }
