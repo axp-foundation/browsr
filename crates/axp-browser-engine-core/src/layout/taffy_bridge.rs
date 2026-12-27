@@ -25,6 +25,18 @@ use super::taffy_style::{
 };
 use super::tree::{BoxPaintEffects, HitLayer, LayoutBox, LayoutTree, Rect, Viewport};
 
+fn requires_taffy_for_sizing(styles: &StyleMap) -> bool {
+    styles.values().any(|s| {
+        s.display != Display::None
+            && (s.is_size_contained()
+                || s.contain_intrinsic_width.fallback_px() > 0.0
+                || s.contain_intrinsic_height.fallback_px() > 0.0
+                || s.intrinsic_size_for(0) != ComputedStyle::INTRINSIC_NONE
+                || s.intrinsic_size_for(3) != ComputedStyle::INTRINSIC_NONE
+                || s.writing_mode.is_vertical())
+    })
+}
+
 pub(super) const MAX_LAYOUT_DEPTH: usize = 256;
 pub(super) const DEFAULT_CONTROL_WIDTH: f32 = 120.0;
 pub(super) const DEFAULT_CONTROL_HEIGHT: f32 = 24.0;
@@ -163,7 +175,7 @@ pub fn compute_layout_with_resources<'f>(
         scroll_y: finite_or(viewport.scroll_y, 0.0),
     };
 
-    if !needs_taffy_layout(styles) {
+    if !needs_taffy_layout(styles) && !requires_taffy_for_sizing(styles) {
         return compute_block_fast_layout(
             dom,
             styles,
@@ -301,9 +313,10 @@ impl<'a, 'f> Bridge<'a, 'f> {
         ) {
             taffy_style.size.width = taffy::Dimension::length(vw);
         }
-        // Floated grid containers shrink-to-fit when width is auto (CSS 2.1 §10.3.5).
+        // Floated and inline-grid containers shrink-to-fit when width is auto.
         if style.display == Display::Grid
-            && style.float != crate::css::Float::None
+            && (style.float != crate::css::Float::None
+                || style.display_computed.as_deref() == Some("inline-grid"))
             && style.width == crate::css::Length::Auto
             && style.intrinsic_size_for(0) == ComputedStyle::INTRINSIC_NONE
         {
