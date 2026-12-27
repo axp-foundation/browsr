@@ -183,7 +183,7 @@ fn validate_typed_value(name: &str, kind: PropertyValueKind, raw: &str, lower: &
         K::MarginSide => lower == "auto" || parse_length_percentage(lower, &ctx).is_some(),
         K::NonNegLength if name.starts_with("padding-") => is_non_neg_len_pct(lower, &ctx),
         K::NonNegLength => is_non_neg_px(lower, &ctx),
-        K::Gap => lower == "normal" || is_non_neg_px(lower, &ctx),
+        K::Gap => lower == "normal" || is_non_neg_len_pct(lower, &ctx),
         K::Color => is_valid_color(raw),
         K::Background => is_valid_background(lower, &ctx),
         K::BackgroundImage => is_valid_background_image(lower),
@@ -194,7 +194,8 @@ fn validate_typed_value(name: &str, kind: PropertyValueKind, raw: &str, lower: &
         K::FontSize => parse_font_size(lower, &ctx).is_some(),
         K::FontFamily => parse_font_family_list(raw).is_some(),
         K::FontWeight => {
-            parse_font_weight(lower).is_some() || super::units::parse_number(lower).is_some()
+            parse_font_weight(lower).is_some()
+                || (lower.contains('(') && super::units::parse_number(lower).is_some())
         }
         K::FontStyle => is_valid_font_style(lower),
         K::FontStretch => parse_font_stretch(lower).is_some(),
@@ -968,6 +969,15 @@ mod tests {
         ));
         assert!(eval_supports_query("(color: currentcolor) and (gap: 8px)"));
         assert!(eval_supports_query("(backdrop-filter: blur(4px))"));
+        assert!(validate_property_value("gap", "15%"));
+        assert!(validate_property_value("gap", "12px 10%"));
+        assert!(validate_property_value("gap", "calc(5px + 10%)"));
+        assert!(!validate_property_value("gap", "10px -5px"));
+        assert!(!validate_property_value("font-weight", "0"));
+        assert!(!validate_property_value("font-weight", "-7"));
+        assert!(!validate_property_value("font-weight", "1623"));
+        assert!(validate_property_value("font-weight", "calc(1em / 1px)"));
+        assert!(validate_property_value("font-weight", "400"));
     }
 
     #[test]

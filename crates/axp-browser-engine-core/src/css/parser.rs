@@ -340,9 +340,15 @@ pub(super) fn parse_declaration_list_pooled(
                 Arc::clone(&value)
             };
             if !has_var && shorthand_longhands(&property).is_some() {
-                for (name, longhand) in
-                    expand_shorthand(&property, &normalized_value).unwrap_or_default()
+                let expanded = expand_shorthand(&property, &normalized_value).unwrap_or_default();
+                if property.as_ref() == "gap"
+                    && expanded.iter().any(|(name, val)| {
+                        !super::property_table::validate_property_value(name, val)
+                    })
                 {
+                    continue;
+                }
+                for (name, longhand) in expanded {
                     let value = intern_arc_str(pool, &longhand);
                     decls.push(Declaration {
                         property: intern_arc_str(pool, name),
@@ -692,5 +698,17 @@ mod tests {
         apply_declaration(&mut style, &mut flags, "border", "1px solid currentcolor");
         assert_eq!(style.background, style.color);
         assert_eq!(style.border_color, style.color);
+    }
+
+    #[test]
+    fn grid_gap_rejects_partial_invalid_pair() {
+        let decls = parse_declaration_list("grid-gap: 10px -5px;");
+        assert!(decls.is_empty());
+        let valid = parse_declaration_list("grid-gap: 12px 10%;");
+        assert_eq!(valid.len(), 2);
+        assert_eq!(valid[0].property.as_ref(), "row-gap");
+        assert_eq!(valid[0].value.as_ref(), "12px");
+        assert_eq!(valid[1].property.as_ref(), "column-gap");
+        assert_eq!(valid[1].value.as_ref(), "10%");
     }
 }
