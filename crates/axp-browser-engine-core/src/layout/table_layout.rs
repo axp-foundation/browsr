@@ -241,9 +241,11 @@ pub(super) fn compute_table_layout_with_basis(
 ) -> TableLayoutResult {
     let default_style = ComputedStyle::default();
     let table_style = styles.get(&table_slot).unwrap_or(&default_style);
-    let parts = collect_table_parts(dom, styles, table_slot, props.caption_side);
+    let table_zoom = super::table_bridge::style_zoom(Some(table_style));
+    let parts = collect_table_parts(dom, styles, table_slot, props.caption_side, table_zoom);
     let (rows, mut cells, col_count) = place_occupancy_grid(&parts.groups);
     let geom = build_geometry(table_style, &mut cells, rows.len(), col_count, props);
+    let scaled_measure = |s, w| super::table_bridge::measure_zoomed(measure_node, table_zoom, s, w);
 
     let explicit_w =
         explicit_w_override.or_else(|| resolve_length_px(table_style.width, available_width));
@@ -258,16 +260,22 @@ pub(super) fn compute_table_layout_with_basis(
         &cells,
         &geom,
         props.table_layout,
-        measure_node,
+        &scaled_measure,
     );
-    let row_heights =
-        compute_row_heights(&rows, &cells, &col_widths, &geom, explicit_h, measure_node);
+    let row_heights = compute_row_heights(
+        &rows,
+        &cells,
+        &col_widths,
+        &geom,
+        explicit_h,
+        &scaled_measure,
+    );
 
     let raw_grid_w = col_widths.iter().copied().sum::<f32>() + geom.gaps_x;
     let cap_min_w = parts
         .captions
         .iter()
-        .map(|cap| caption_min_width(cap, measure_node))
+        .map(|cap| caption_min_width(cap, &scaled_measure))
         .fold(0.0_f32, f32::max);
     let grid_w = if explicit_w.is_some() {
         raw_grid_w
@@ -283,7 +291,7 @@ pub(super) fn compute_table_layout_with_basis(
     let col_x = prefix_positions(&col_widths, geom.outer[3] + pad_x, geom.h_space);
     let grid_h = row_heights.iter().copied().sum::<f32>() + geom.gaps_y;
     let (captions, grid_y, total_height) =
-        layout_captions(&parts.captions, grid_w, grid_h, measure_node);
+        layout_captions(&parts.captions, grid_w, grid_h, &scaled_measure);
     let row_y = prefix_positions(&row_heights, grid_y + geom.outer[0] + pad_y, geom.v_space);
 
     TableLayoutResult {
@@ -394,6 +402,7 @@ fn collect_table_parts(
     styles: &StyleMap,
     table_slot: u32,
     side: CaptionSide,
+    table_zoom: f32,
 ) -> TableParts {
     let mut parts = TableParts::default();
     let Some(table) = dom.get(table_slot) else {
@@ -432,10 +441,10 @@ fn collect_table_parts(
                 margin_right_auto: mr_auto,
             });
         } else if is_colgroup_node(tag, cst) {
-            collect_colgroup(dom, styles, ch, &mut parts);
+            collect_colgroup(dom, styles, ch, table_zoom, &mut parts);
         } else if is_col_node(tag, cst) {
             let start = parts.col_widths.len();
-            let span = push_col_widths(ch, cst, &mut parts.col_widths);
+            let span = push_col_widths(ch, cst, table_zoom, &mut parts.col_widths);
             parts.cols.push(RawCol {
                 slot_index: cid,
                 col_start: start,
@@ -464,17 +473,23 @@ fn collect_table_parts(
     parts
 }
 
-fn collect_colgroup(dom: &SlabDom, styles: &StyleMap, grp: &NodeSlot, parts: &mut TableParts) {
+fn collect_colgroup(
+    dom: &SlabDom,
+    styles: &StyleMap,
+    grp: &NodeSlot,
+    tz: f32,
+    parts: &mut TableParts,
+) {
     let grp_start = parts.col_widths.len();
+    let gz = tz * super::table_bridge::style_zoom(styles.get(&grp.slot_index));
     let mut saw_col = false;
     for &cid in &grp.children {
         if let Some(col) = dom.get(cid) {
-            let ctag = col.tag().unwrap_or("");
             let cst = styles.get(&cid);
-            if is_col_node(ctag, cst) {
+            if is_col_node(col.tag().unwrap_or(""), cst) {
                 saw_col = true;
                 let start = parts.col_widths.len();
-                let span = push_col_widths(col, cst, &mut parts.col_widths);
+                let span = push_col_widths(col, cst, gz, &mut parts.col_widths);
                 parts.cols.push(RawCol {
                     slot_index: cid,
                     col_start: start,
@@ -484,7 +499,7 @@ fn collect_colgroup(dom: &SlabDom, styles: &StyleMap, grp: &NodeSlot, parts: &mu
         }
     }
     if !saw_col {
-        let _ = push_col_widths(grp, styles.get(&grp.slot_index), &mut parts.col_widths);
+        let _ = push_col_widths(grp, styles.get(&grp.slot_index), tz, &mut parts.col_widths);
     }
     let grp_span = parts.col_widths.len().saturating_sub(grp_start).max(1);
     parts.colgroups.push(RawCol {
@@ -494,12 +509,19 @@ fn collect_colgroup(dom: &SlabDom, styles: &StyleMap, grp: &NodeSlot, parts: &mu
     });
 }
 
-fn push_col_widths(slot: &NodeSlot, style: Option<&ComputedStyle>, out: &mut Vec<Length>) -> usize {
+fn push_col_widths(
+    slot: &NodeSlot,
+    st: Option<&ComputedStyle>,
+    pz: f32,
+    out: &mut Vec<Length>,
+) -> usize {
     let span = parse_span(slot.attr("span"), 1, MAX_TABLE_SPAN);
-    out.extend(std::iter::repeat_n(
-        style.map_or(Length::Auto, |s| s.width),
-        span,
-    ));
+    let ez = pz * super::table_bridge::style_zoom(st);
+    let w = match st.map_or(Length::Auto, |s| s.width) {
+        Length::Px(px) if (ez - 1.0).abs() > 1e-6 => Length::Px(px * ez),
+        other => other,
+    };
+    out.extend(std::iter::repeat_n(w, span));
     span
 }
 
@@ -698,60 +720,41 @@ fn resolve_table_borders(
         apply_edge(&mut v_e, &mut v_h, r, cc, table_sides.right);
     }
     for cell in cells.iter() {
-        for c in cell.col..cell.col + cell.raw.colspan {
-            apply_edge(&mut h_e, &mut h_h, cell.row, c, cell.raw.borders.top);
-            apply_edge(
-                &mut h_e,
-                &mut h_h,
-                cell.row + cell.rowspan,
-                c,
-                cell.raw.borders.bottom,
-            );
+        let (r0, r1) = (cell.row, cell.row + cell.rowspan);
+        let (c0, c1) = (cell.col, cell.col + cell.raw.colspan);
+        let b = cell.raw.borders;
+        for c in c0..c1 {
+            apply_edge(&mut h_e, &mut h_h, r0, c, b.top);
+            apply_edge(&mut h_e, &mut h_h, r1, c, b.bottom);
         }
-        for r in cell.row..cell.row + cell.rowspan {
-            apply_edge(&mut v_e, &mut v_h, r, cell.col, cell.raw.borders.left);
-            apply_edge(
-                &mut v_e,
-                &mut v_h,
-                r,
-                cell.col + cell.raw.colspan,
-                cell.raw.borders.right,
-            );
+        for r in r0..r1 {
+            apply_edge(&mut v_e, &mut v_h, r, c0, b.left);
+            apply_edge(&mut v_e, &mut v_h, r, c1, b.right);
         }
     }
+    let mh = |r: usize, c0: usize, c1: usize| {
+        let s = h_e.get(r).and_then(|row| row.get(c0..c1)).unwrap_or(&[]);
+        s.iter().copied().fold(0.0_f32, f32::max) * 0.5
+    };
+    let mv = |c: usize, r0: usize, r1: usize| {
+        let rs = v_e.get(r0..r1).unwrap_or(&[]);
+        rs.iter()
+            .filter_map(|r| r.get(c))
+            .copied()
+            .fold(0.0_f32, f32::max)
+            * 0.5
+    };
     for cell in cells.iter_mut() {
-        let (sc, sr) = (
-            cell.col..cell.col + cell.raw.colspan,
-            cell.row..cell.row + cell.rowspan,
-        );
-        let top = sc
-            .clone()
-            .filter_map(|c| h_e.get(cell.row)?.get(c).copied())
-            .fold(0.0_f32, f32::max);
-        let bot = sc
-            .filter_map(|c| h_e.get(cell.row + cell.rowspan)?.get(c).copied())
-            .fold(0.0_f32, f32::max);
-        let left = sr
-            .clone()
-            .filter_map(|r| v_e.get(r)?.get(cell.col).copied())
-            .fold(0.0_f32, f32::max);
-        let right = sr
-            .filter_map(|r| v_e.get(r)?.get(cell.col + cell.raw.colspan).copied())
-            .fold(0.0_f32, f32::max);
-        cell.used_borders = [top * 0.5, right * 0.5, bot * 0.5, left * 0.5];
+        let (r0, r1) = (cell.row, cell.row + cell.rowspan);
+        let (c0, c1) = (cell.col, cell.col + cell.raw.colspan);
+        cell.used_borders = [
+            mh(r0, c0, c1),
+            mv(c1, r0, r1),
+            mh(r1, c0, c1),
+            mv(c0, r0, r1),
+        ];
     }
-    let mh = |r: usize| {
-        h_e.get(r)
-            .map_or(0.0, |row| row.iter().copied().fold(0.0, f32::max))
-            * 0.5
-    };
-    let mv = |c: usize| {
-        v_e.iter()
-            .filter_map(|r| r.get(c).copied())
-            .fold(0.0, f32::max)
-            * 0.5
-    };
-    [mh(0), mv(cc), mh(rc), mv(0)]
+    [mh(0, 0, cc), mv(cc, 0, rc), mh(rc, 0, cc), mv(0, 0, rc)]
 }
 
 fn parse_span(raw: Option<&str>, default: usize, max: usize) -> usize {

@@ -15,6 +15,34 @@ use super::taffy_style::{FontRefCache, cached_bundled_font};
 use super::text_measure::{TextLayoutProps, measure_text_block_with_props};
 use super::tree::{BoxPaintEffects, LayoutBox, Rect};
 
+/// Read the effective CSS `zoom` factor recorded on `style`, defaulting to `1.0`.
+pub(super) fn style_zoom(style: Option<&ComputedStyle>) -> f32 {
+    style
+        .and_then(|s| s.computed_colors.as_deref()?.get("zoom"))
+        .and_then(|v| v.parse::<f32>().ok())
+        .filter(|z| z.is_finite() && *z >= 0.0)
+        .unwrap_or(1.0)
+}
+
+/// Measure a table cell/caption while scaling inputs and outputs by `table_zoom`.
+pub(super) fn measure_zoomed(
+    measure_node: &dyn Fn(u32, Option<f32>) -> TableIntrinsicSize,
+    table_zoom: f32,
+    slot: u32,
+    opt_w: Option<f32>,
+) -> TableIntrinsicSize {
+    let mut m = measure_node(
+        slot,
+        opt_w.map(|w| if table_zoom > 0.0 { w / table_zoom } else { w }),
+    );
+    if (table_zoom - 1.0).abs() > 1e-6 {
+        m.min_width *= table_zoom;
+        m.max_width *= table_zoom;
+        m.height *= table_zoom;
+    }
+    m
+}
+
 /// Deferred table cell/caption subtree extraction request returned to `Bridge`.
 pub(super) struct TableSubtree {
     pub(super) node_id: NodeId,

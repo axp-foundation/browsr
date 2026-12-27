@@ -89,14 +89,19 @@ fn compute_auto_cols(
     h_space: f32,
     measure: &dyn Fn(u32, Option<f32>) -> TableIntrinsicSize,
 ) -> Vec<f32> {
-    let (mut min_w, mut max_w, mut pct) =
-        (vec![0.0_f32; cc], vec![0.0_f32; cc], vec![None::<f32>; cc]);
+    let (mut min_w, mut max_w, mut pct, mut fixed) = (
+        vec![0.0_f32; cc],
+        vec![0.0_f32; cc],
+        vec![None::<f32>; cc],
+        vec![false; cc],
+    );
     for (c, &hint) in hints.iter().enumerate().take(cc) {
         match hint {
             Length::Px(px) => {
                 let v = clean_pos(px);
                 min_w[c] = min_w[c].max(v);
                 max_w[c] = max_w[c].max(v);
+                fixed[c] = true;
             }
             Length::Percent(p) if p.is_finite() && p > 0.0 => {
                 pct[c] = Some(pct[c].unwrap_or(0.0).max(p));
@@ -134,7 +139,7 @@ fn compute_auto_cols(
                 max_w[c] = max_w[c].max((avail_w * p / 100.0).max(min_w[c]));
             }
         }
-        return resolve_auto_widths_with_pct(&min_w, &max_w, &pct, avail_w);
+        return resolve_auto_widths_with_pct(&min_w, &max_w, &pct, &fixed, avail_w);
     }
     let total_pct: f32 = pct.iter().flatten().copied().sum();
     if total_pct > 0.0 && total_pct <= 100.0 {
@@ -201,6 +206,7 @@ fn resolve_auto_widths_with_pct(
     min_w: &[f32],
     max_w: &[f32],
     pct: &[Option<f32>],
+    fixed: &[bool],
     avail_w: f32,
 ) -> Vec<f32> {
     let total_max: f32 = max_w.iter().copied().sum();
@@ -208,12 +214,22 @@ fn resolve_auto_widths_with_pct(
         let mut out = max_w.to_vec();
         let extra = avail_w - total_max;
         if extra > 0.0 {
-            let non_pct_idx: Vec<usize> = pct
+            let auto_idx: Vec<usize> = pct
                 .iter()
+                .zip(fixed)
                 .enumerate()
-                .filter(|(_, p)| p.is_none())
+                .filter(|(_, (p, f))| p.is_none() && !**f)
                 .map(|(i, _)| i)
                 .collect();
+            let non_pct_idx: Vec<usize> = if !auto_idx.is_empty() {
+                auto_idx
+            } else {
+                pct.iter()
+                    .enumerate()
+                    .filter(|(_, p)| p.is_none())
+                    .map(|(i, _)| i)
+                    .collect()
+            };
             if non_pct_idx.is_empty() {
                 distribute_proportional(&mut out, extra);
             } else {
@@ -867,5 +883,48 @@ mod tests {
                 "{id} expected width ~30, got {m:?}"
             );
         }
+    }
+
+    #[test]
+    fn fixed_col_width_applies_only_col_and_colgroup_zoom() {
+        let html = r#"<!doctype html><style>
+            body { margin: 0; }
+            table { width: 400px; border-spacing: 0; }
+            td { padding: 0; height: 10px; }
+            .content { width: 10px; height: 10px; }
+        </style>
+        <table id="t1"><col style="width: 50px"><tr><td style="zoom: 2"></td><td id="c1"><div class="content"></div></td></tr></table>
+        <table id="t2"><col style="width: 50px; zoom: 3"><tr><td style="zoom: 2"></td><td id="c2"><div class="content"></div></td></tr></table>
+        <table id="t3"><colgroup style="zoom: 3"><col style="width: 50px"></colgroup><tr><td style="zoom: 2"></td><td id="c3"><div class="content"></div></td></tr></table>
+        <table id="t4" style="width: auto; zoom: 2"><col style="width: 50px"><tr><td></td><td><div class="content"></div></td></tr></table>"#;
+        let dom = parse_html_chunked(html);
+        let styles = compute_styles(&dom);
+        let tree = compute_layout(&dom, &styles, Viewport::default());
+        let width_of = |id: &str| {
+            let slot = (0..dom.len() as u32)
+                .find(|&i| dom.get(i).and_then(|s| s.attr("id")) == Some(id))
+                .expect("slot");
+            tree.get(slot).expect("box").bounds.width
+        };
+        assert!(
+            (width_of("c1") - 350.0).abs() < 0.5,
+            "c1={}",
+            width_of("c1")
+        );
+        assert!(
+            (width_of("c2") - 250.0).abs() < 0.5,
+            "c2={}",
+            width_of("c2")
+        );
+        assert!(
+            (width_of("c3") - 250.0).abs() < 0.5,
+            "c3={}",
+            width_of("c3")
+        );
+        assert!(
+            (width_of("t4") - 120.0).abs() < 0.5,
+            "t4={}",
+            width_of("t4")
+        );
     }
 }
