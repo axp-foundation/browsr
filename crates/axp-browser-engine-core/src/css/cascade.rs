@@ -1315,4 +1315,151 @@ mod tests {
             crate::css::Visibility::Visible
         );
     }
+
+    #[test]
+    fn w25_scope_eval_and_nesting_repro() {
+        let html = r#"<!doctype html><html><head><style>
+            :where(main *) { background-color: black; }
+        </style></head><body><main id="main">
+            <style>@scope (.a) { .a { background-color: green; } }</style>
+            <div id="t2a" class="a"><span id="t2s">not green</span></div>
+        </main></body></html>"#;
+        let dom = parse_html_chunked(html);
+        let styles = compute_styles(&dom);
+        assert_eq!(
+            style_at(&styles, find_slot_by_id(&dom, "t2a")).background,
+            Some(super::super::types::Color {
+                r: 0,
+                g: 0,
+                b: 0,
+                a: 255
+            }),
+            "t2a must NOT match @scope (.a) {{ .a }}"
+        );
+
+        let html3 = r#"<!doctype html><html><head><style>
+            :where(main *) { background-color: black; }
+        </style></head><body><main id="main">
+            <style>@scope (.a) { :scope { background-color: green; } }</style>
+            <div id="t3a" class="a"><span id="t3s">not green</span></div>
+        </main></body></html>"#;
+        let dom3 = parse_html_chunked(html3);
+        let styles3 = compute_styles(&dom3);
+        assert_eq!(
+            style_at(&styles3, find_slot_by_id(&dom3, "t3a")).background,
+            Some(super::super::types::Color {
+                r: 0,
+                g: 128,
+                b: 0,
+                a: 255
+            }),
+            "t3a must match :scope"
+        );
+        assert_eq!(
+            style_at(&styles3, find_slot_by_id(&dom3, "t3s")).background,
+            Some(super::super::types::Color {
+                r: 0,
+                g: 0,
+                b: 0,
+                a: 255
+            }),
+            "t3s must NOT match :scope"
+        );
+
+        let html_n1 = r#"<!doctype html><html><body><main id="main">
+            <style>
+                @scope (.a) to (& > .b) { :scope { z-index: 1; } }
+                @scope (.a) to (.b&) { :scope { z-index: 42; } }
+            </style>
+            <div id="na" class="a b"><div id="nb" class="b"><div id="below"></div></div></div>
+        </main></body></html>"#;
+        let dom_n1 = parse_html_chunked(html_n1);
+        let styles_n1 = compute_styles(&dom_n1);
+        assert_eq!(
+            style_at(&styles_n1, find_slot_by_id(&dom_n1, "na")).z_index,
+            Some(1)
+        );
+        assert_eq!(
+            style_at(&styles_n1, find_slot_by_id(&dom_n1, "nb")).z_index,
+            None
+        );
+
+        let html_s = r#"<!doctype html><html><head><style>
+            :where(main *) { background-color: black; }
+        </style></head><body><main id="main">
+            <style>@scope (.a) { span { background-color: green; } }</style>
+            <style>@scope (.a) { .a { background-color: green; } }</style>
+            <div id="sa" class="a"><span id="ss">not green</span></div>
+        </main></body></html>"#;
+        let dom_s = parse_html_chunked(html_s);
+        let styles_s = compute_styles(&dom_s);
+        assert_eq!(
+            style_at(&styles_s, find_slot_by_id(&dom_s, "sa")).background,
+            Some(super::super::types::Color {
+                r: 0,
+                g: 0,
+                b: 0,
+                a: 255
+            }),
+            "sa with stacked scope styles"
+        );
+
+        let js_html = r#"<!doctype html><html><head><style>
+            :where(main *) { background-color: black; }
+        </style></head><body>
+            <main id="main"></main>
+            <div id="out"></div>
+            <template id="t1">
+                <style>@scope (.a) { span { background-color: green; } }</style>
+                <div class="a"><span>green</span></div>
+                <div class="b"><span>not green</span></div>
+                <span>not green</span>
+            </template>
+            <template id="t2">
+                <style>@scope (.a) { .a { background-color: green; } }</style>
+                <div class="a"><span>not green</span></div>
+            </template>
+            <template id="t3">
+                <style>@scope (.a) { :scope { background-color: green; } }</style>
+                <div class="a"><span>not green</span></div>
+            </template>
+        </body></html>"#;
+        let mut js_dom = parse_html_chunked(js_html);
+        let mut realm = crate::js::FrameJsRealm::new(1);
+        let cache = crate::js::FetchCacheMap::default();
+        realm
+            .eval_script(
+                &mut js_dom,
+                r#"
+                var main = document.getElementById('main');
+                var results = [];
+                main.append(document.getElementById('t2').content.cloneNode(true));
+                results.push('t2_ONLY_a=' + getComputedStyle(main.querySelector('.a')).backgroundColor);
+                results.push('t2_ONLY_as=' + getComputedStyle(main.querySelector('.a > span')).backgroundColor);
+                main.replaceChildren();
+                main.append(document.getElementById('t1').content.cloneNode(true));
+                results.push('t1_as=' + getComputedStyle(main.querySelector('.a > span')).backgroundColor);
+                results.push('t1_bs=' + getComputedStyle(main.querySelector('.b > span')).backgroundColor);
+                main.replaceChildren();
+                main.append(document.getElementById('t2').content.cloneNode(true));
+                results.push('t2_a=' + getComputedStyle(main.querySelector('.a')).backgroundColor);
+                results.push('t2_as=' + getComputedStyle(main.querySelector('.a > span')).backgroundColor);
+                main.replaceChildren();
+                main.append(document.getElementById('t3').content.cloneNode(true));
+                results.push('t3_a=' + getComputedStyle(main.querySelector('.a')).backgroundColor);
+                results.push('t3_as=' + getComputedStyle(main.querySelector('.a > span')).backgroundColor);
+                document.getElementById('out').textContent = results.join('|');
+                "#,
+                crate::js::JsLimits::default(),
+                Some("https://example.test/"),
+                None,
+                &cache,
+            )
+            .expect("eval scope repro");
+        let out = js_dom.text_content(find_slot_by_id(&js_dom, "out"));
+        assert_eq!(
+            out,
+            "t2_ONLY_a=rgb(0, 0, 0)|t2_ONLY_as=rgb(0, 0, 0)|t1_as=rgb(0, 128, 0)|t1_bs=rgb(0, 0, 0)|t2_a=rgb(0, 0, 0)|t2_as=rgb(0, 0, 0)|t3_a=rgb(0, 128, 0)|t3_as=rgb(0, 0, 0)"
+        );
+    }
 }
