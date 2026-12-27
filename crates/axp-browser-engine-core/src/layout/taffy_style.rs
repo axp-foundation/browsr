@@ -193,6 +193,7 @@ pub(super) fn translate_style(
     viewport: Viewport,
     images: Option<&DecodedImageCache>,
     base_url: Option<&str>,
+    cb: Option<super::taffy_measure::StretchCb>,
     calc: &mut CalcTable,
 ) -> taffy::Style {
     let display = match style.display {
@@ -226,7 +227,7 @@ pub(super) fn translate_style(
     let natural = natural_size(slot, images, base_url);
     let size_limit = |len: Length, bit: u8, horiz: bool, calc: &mut CalcTable| {
         if style.stretch_size_flags & (1 << bit) != 0 {
-            resolve_stretch_limit(style, horiz, calc)
+            super::taffy_measure::resolve_stretch_limit_with_cb(style, horiz, viewport, cb, calc)
         } else {
             to_size_limit(len, viewport, calc)
         }
@@ -767,27 +768,6 @@ fn resolve_taffy_height(
             .resolve_viewport_px(viewport.width, viewport.height)
             .map_or_else(Dimension::auto, |vp| Dimension::length(vp.max(0.0))),
     }
-}
-
-fn resolve_stretch_limit(
-    style: &ComputedStyle,
-    horizontal: bool,
-    calc: &mut CalcTable,
-) -> LengthPercentageAuto {
-    let [bt, br, bb, bl] = style.border_sides.used_widths();
-    let margin = if horizontal {
-        style.margin.left.max(0.0) + style.margin.right.max(0.0)
-    } else {
-        style.margin.top.max(0.0) + style.margin.bottom.max(0.0)
-    };
-    let extra = if style.border_box_sizing {
-        margin
-    } else if horizontal {
-        margin + style.padding.left.max(0.0) + style.padding.right.max(0.0) + bl + br
-    } else {
-        margin + style.padding.top.max(0.0) + style.padding.bottom.max(0.0) + bt + bb
-    };
-    LengthPercentageAuto::calc(calc.insert(-extra, 100.0, true))
 }
 
 #[cfg(test)]

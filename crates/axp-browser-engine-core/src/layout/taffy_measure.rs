@@ -1,19 +1,21 @@
 //! Taffy leaf text, pseudo-element, and inline-group measurement callbacks and pseudo style translation.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 
-use taffy::{AvailableSpace, Dimension, Size};
+use taffy::{AvailableSpace, Dimension, NodeId, Size};
 
 use crate::css::{
-    ComputedStyle, ContentItem, ContentValue, Display, Length, Position, StyleMap, TextTransform,
-    apply_text_transform,
+    AlignKeyword, ComputedStyle, ContentItem, ContentValue, Display, FlexDirection, FlexWrap,
+    Length, Position, StyleMap, TextTransform, apply_text_transform,
 };
 use crate::dom::{NodeKind, SlabDom};
 use crate::images::DecodedImageCache;
 use crate::shaping_metrics::VariableAxisConfig;
 
+use super::float_layout::FloatChildRecord;
 use super::inline_flow::measure_inline_group_node_with_resources;
-use super::layout_arena::{CalcTable, LayoutNodeCtx};
+use super::layout_arena::{CalcTable, LayoutArena, LayoutNodeCtx};
 use super::taffy_bridge::{LayoutFontResolver, finite_or};
 use super::taffy_extract::{map_grid_placement, to_inset, to_size_limit};
 use super::taffy_style::{
@@ -22,7 +24,324 @@ use super::taffy_style::{
 use super::text_measure::{
     TextLayoutProps, measure_line_width_with_props, measure_text_block_with_props,
 };
-use super::tree::Viewport;
+use super::tree::{LayoutBox, Viewport};
+
+/// Post-extraction reflow flags for a container's children.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct PostExtractFlags {
+    pub(super) is_mc: bool,
+    pub(super) use_floats: bool,
+    pub(super) align_c: bool,
+    pub(super) has_js: bool,
+}
+
+impl PostExtractFlags {
+    pub(super) fn needs_records(self) -> bool {
+        self.is_mc || self.use_floats || self.align_c || self.has_js
+    }
+}
+
+/// Compute which post-extraction reflow passes apply to `style`'s children.
+pub(super) fn compute_post_extract_flags(
+    style: &ComputedStyle,
+    styles: &StyleMap,
+    child_slots: &[Option<u32>],
+) -> PostExtractFlags {
+    let is_mc = super::multicol::is_multicol_container(style);
+    let use_floats = !is_mc
+        && super::float_layout::has_float_or_clear(
+            style,
+            styles,
+            child_slots.iter().copied().flatten(),
+        );
+    let is_blk = matches!(style.display, Display::Block | Display::FlowRoot);
+    let align_c = is_blk
+        && !matches!(
+            style.align_content.keyword,
+            AlignKeyword::Normal | AlignKeyword::Auto | AlignKeyword::Stretch
+        );
+    let has_js = is_blk
+        && child_slots.iter().flatten().any(|s| {
+            styles
+                .get(s)
+                .is_some_and(|cs| cs.justify_self.keyword != AlignKeyword::Auto)
+        });
+    PostExtractFlags {
+        is_mc,
+        use_floats,
+        align_c,
+        has_js,
+    }
+}
+
+/// Apply multicol, float, and block-alignment reflow after extracting a container's children.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn apply_post_extract_reflow(
+    flags: PostExtractFlags,
+    style: &ComputedStyle,
+    box_idx: usize,
+    x: f32,
+    y: f32,
+    cw: f32,
+    ch: f32,
+    styles: &StyleMap,
+    recs: &[FloatChildRecord],
+    boxes: &mut [LayoutBox],
+) {
+    if flags.is_mc {
+        super::multicol::reflow_multicol_children(
+            style, box_idx, x, y, cw, ch, styles, recs, boxes,
+        );
+    } else if flags.use_floats {
+        super::float_layout::reflow_float_children(style, box_idx, x, y, cw, styles, recs, boxes);
+    }
+    if !flags.is_mc && (flags.align_c || flags.has_js) {
+        super::taffy_block_align::apply_block_alignment(
+            style,
+            box_idx,
+            x,
+            y,
+            styles,
+            recs,
+            boxes,
+            flags.align_c,
+            flags.has_js,
+        );
+    }
+}
+
+/// Containing-block geometry used to resolve `stretch` sizing keywords on abspos boxes.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct StretchCb {
+    pub(super) display: Display,
+    pub(super) padding_left: f32,
+    pub(super) padding_top: f32,
+}
+
+/// Bitmask key for cross-axis flex-line `stretch` overrides: `(horizontal, is_max)`.
+pub(super) type FlexStretchOverrides = HashMap<(u32, bool, bool), f32>;
+
+/// Resolve a `min-*` or `max-*` `stretch` sizing keyword into a `taffy` `calc()` limit.
+///
+/// For in-flow boxes, `stretch` fills the containing block content box minus margins
+/// (and minus padding/border for `content-box`).
+/// For out-of-flow boxes, `100%` resolves against the containing block padding box, so
+/// definite insets on that axis are subtracted; when both insets are `auto` inside a
+/// non-grid/non-flex containing block, the containing block start padding is subtracted.
+pub(super) fn resolve_stretch_limit_with_cb(
+    style: &ComputedStyle,
+    horizontal: bool,
+    viewport: Viewport,
+    cb: Option<StretchCb>,
+    calc: &mut CalcTable,
+) -> taffy::LengthPercentageAuto {
+    let mut extra = stretch_box_extra(style, horizontal);
+    let mut pct = 100.0_f32;
+    if matches!(style.position, Position::Absolute | Position::Fixed) {
+        let (start, end) = if horizontal {
+            (style.left, style.right)
+        } else {
+            (style.top, style.bottom)
+        };
+        if start == Length::Auto && end == Length::Auto {
+            if style.position == Position::Absolute
+                && let Some(info) = cb
+                && !matches!(info.display, Display::Grid | Display::Flex)
+            {
+                let pad = if horizontal {
+                    info.padding_left
+                } else {
+                    info.padding_top
+                };
+                extra += finite_or(pad, 0.0).max(0.0);
+            }
+        } else {
+            for inset in [start, end] {
+                match inset {
+                    Length::Auto => {}
+                    Length::Px(px) => extra += finite_or(px, 0.0),
+                    Length::Percent(p) => pct -= finite_or(p, 0.0),
+                    Length::Calc { px, pct: p } => {
+                        extra += finite_or(px, 0.0);
+                        pct -= finite_or(p, 0.0);
+                    }
+                    other => {
+                        if let Some(vp) = other.resolve_viewport_px(viewport.width, viewport.height)
+                        {
+                            extra += finite_or(vp, 0.0);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    taffy::LengthPercentageAuto::calc(calc.insert(-extra, pct, true))
+}
+
+fn stretch_box_extra(style: &ComputedStyle, horizontal: bool) -> f32 {
+    let [bt, br, bb, bl] = style.border_sides.used_widths();
+    let margin = if horizontal {
+        style.margin.left.max(0.0) + style.margin.right.max(0.0)
+    } else {
+        style.margin.top.max(0.0) + style.margin.bottom.max(0.0)
+    };
+    if style.border_box_sizing {
+        margin
+    } else if horizontal {
+        margin + style.padding.left.max(0.0) + style.padding.right.max(0.0) + bl + br
+    } else {
+        margin + style.padding.top.max(0.0) + style.padding.bottom.max(0.0) + bt + bb
+    }
+}
+
+/// Apply precomputed cross-axis flex-line `stretch` overrides to a translated `taffy::Style`.
+pub(super) fn apply_flex_stretch_overrides(
+    out: &mut taffy::Style,
+    slot_idx: u32,
+    overrides: &FlexStretchOverrides,
+) {
+    if let Some(&v) = overrides.get(&(slot_idx, true, false)) {
+        out.min_size.width = taffy::LengthPercentageAuto::length(v);
+    }
+    if let Some(&v) = overrides.get(&(slot_idx, true, true)) {
+        out.max_size.width = taffy::LengthPercentageAuto::length(v);
+    }
+    if let Some(&v) = overrides.get(&(slot_idx, false, false)) {
+        out.min_size.height = taffy::LengthPercentageAuto::length(v);
+    }
+    if let Some(&v) = overrides.get(&(slot_idx, false, true)) {
+        out.max_size.height = taffy::LengthPercentageAuto::length(v);
+    }
+}
+
+/// Collect cross-axis `stretch` limit overrides where a multi-line flex line's cross size
+/// differs from the flex container's content-box cross size.
+pub(super) fn collect_flex_line_stretch_overrides(
+    arena: &LayoutArena,
+    styles: &StyleMap,
+    root_id: NodeId,
+) -> FlexStretchOverrides {
+    let mut out = FlexStretchOverrides::new();
+    let mut stack = vec![root_id];
+    while let Some(node_id) = stack.pop() {
+        for &child in arena.children(node_id) {
+            stack.push(child);
+        }
+        let LayoutNodeCtx::Slot(slot_idx) = arena.ctx(node_id) else {
+            continue;
+        };
+        let Some(style) = styles.get(&slot_idx) else {
+            continue;
+        };
+        if style.display != Display::Flex || style.flex_wrap == FlexWrap::NoWrap {
+            continue;
+        }
+        record_flex_container_stretch_overrides(arena, styles, node_id, style, &mut out);
+    }
+    out
+}
+
+fn record_flex_container_stretch_overrides(
+    arena: &LayoutArena,
+    styles: &StyleMap,
+    flex_id: NodeId,
+    style: &ComputedStyle,
+    out: &mut FlexStretchOverrides,
+) {
+    let horizontal_cross = matches!(
+        style.flex_direction,
+        FlexDirection::Column | FlexDirection::ColumnReverse
+    );
+    let reverse_main = matches!(
+        style.flex_direction,
+        FlexDirection::RowReverse | FlexDirection::ColumnReverse
+    );
+    let [bt, br, bb, bl] = style.border_sides.used_widths();
+    let cb = arena.layout(flex_id);
+    let container_cross = if horizontal_cross {
+        cb.size.width - (bl + br + style.padding.left.max(0.0) + style.padding.right.max(0.0))
+    } else {
+        cb.size.height - (bt + bb + style.padding.top.max(0.0) + style.padding.bottom.max(0.0))
+    };
+    let lines = partition_flex_lines(arena, styles, flex_id, horizontal_cross, reverse_main);
+    let (min_bit, max_bit) = if horizontal_cross { (0, 1) } else { (2, 3) };
+    for line in lines {
+        let line_cross = line.iter().map(|&(_, oc)| oc).fold(0.0_f32, f32::max);
+        if (line_cross - container_cross).abs() <= 0.5 {
+            continue;
+        }
+        for (cslot, _) in line {
+            let Some(cs) = styles.get(&cslot) else {
+                continue;
+            };
+            let target = (line_cross - stretch_box_extra(cs, horizontal_cross)).max(0.0);
+            if cs.stretch_size_flags & (1 << min_bit) != 0 {
+                out.insert((cslot, horizontal_cross, false), target);
+            }
+            if cs.stretch_size_flags & (1 << max_bit) != 0 {
+                out.insert((cslot, horizontal_cross, true), target);
+            }
+        }
+    }
+}
+
+fn partition_flex_lines(
+    arena: &LayoutArena,
+    styles: &StyleMap,
+    flex_id: NodeId,
+    horizontal_cross: bool,
+    reverse_main: bool,
+) -> Vec<Vec<(u32, f32)>> {
+    let mut lines: Vec<Vec<(u32, f32)>> = Vec::new();
+    let mut current: Vec<(u32, f32)> = Vec::new();
+    let (mut prev_start, mut prev_end) = (0.0_f32, 0.0_f32);
+    for &child_id in arena.children(flex_id) {
+        if arena.is_out_of_flow(child_id) {
+            continue;
+        }
+        let LayoutNodeCtx::Slot(cslot) = arena.ctx(child_id) else {
+            continue;
+        };
+        let Some(cs) = styles.get(&cslot).filter(|s| s.display != Display::None) else {
+            continue;
+        };
+        let (ms, me, oc) = flex_item_metrics(arena.layout(child_id), cs, horizontal_cross);
+        let wrapped = !current.is_empty()
+            && if reverse_main {
+                ms > prev_start + 0.5
+            } else {
+                ms < prev_end - 0.5
+            };
+        if wrapped {
+            lines.push(std::mem::take(&mut current));
+        }
+        prev_start = ms;
+        prev_end = me;
+        current.push((cslot, oc));
+    }
+    if !current.is_empty() {
+        lines.push(current);
+    }
+    lines
+}
+
+fn flex_item_metrics(
+    cl: taffy::Layout,
+    cs: &ComputedStyle,
+    horizontal_cross: bool,
+) -> (f32, f32, f32) {
+    if horizontal_cross {
+        let ms = cl.location.y - cs.margin.top.max(0.0);
+        let me = cl.location.y + cl.size.height + cs.margin.bottom.max(0.0);
+        let oc = cl.size.width + cs.margin.left.max(0.0) + cs.margin.right.max(0.0);
+        (ms, me, oc)
+    } else {
+        let ms = cl.location.x - cs.margin.left.max(0.0);
+        let me = cl.location.x + cl.size.width + cs.margin.right.max(0.0);
+        let oc = cl.size.height + cs.margin.top.max(0.0) + cs.margin.bottom.max(0.0);
+        (ms, me, oc)
+    }
+}
 
 /// Return `true` when any styled element requires `taffy_bridge` sizing, writing mode,
 /// block alignment, or pseudo-element box generation.
@@ -343,5 +662,88 @@ mod tests {
         assert_eq!(translated.display, taffy::Display::Block);
         assert_eq!(translated.size.width, Dimension::length(125.0));
         assert_eq!(translated.size.height, Dimension::length(75.0));
+    }
+
+    fn box_for_id(
+        dom: &SlabDom,
+        tree: &super::super::tree::LayoutTree,
+        id: &str,
+    ) -> super::super::tree::Rect {
+        let slot = dom
+            .iter_slots()
+            .find(|s| s.attr("id") == Some(id))
+            .map(|s| s.slot_index)
+            .expect("element with id");
+        tree.boxes()
+            .iter()
+            .find(|b| b.slot_index == slot)
+            .map(|b| b.bounds)
+            .expect("layout box")
+    }
+
+    #[test]
+    fn abspos_stretch_subtracts_insets_and_block_static_padding() {
+        let html = r#"<!DOCTYPE html>
+<style>
+  .cb { width: 50px; height: 40px; padding: 3px 5px; border: 2px solid black; position: relative; }
+  .grid { display: grid; }
+  .t { position: absolute; margin: 0 3px 0 2px; border: 3px solid blue; padding: 2px; width: 55px; height: 20px; max-width: stretch; }
+</style>
+<div class="cb"><div id="auto-blk" class="t"></div></div>
+<div class="cb"><div id="start-10" class="t" style="left: 10px"></div></div>
+<div class="cb"><div id="end-10" class="t" style="right: 10px"></div></div>
+<div class="cb"><div id="end-55" class="t" style="right: 55px"></div></div>
+<div class="cb"><div id="both-0" class="t" style="left: 0; right: 0"></div></div>
+<div class="cb grid"><div id="auto-grid" class="t"></div></div>
+<div class="cb grid"><div id="grid-10" class="t" style="left: 10px"></div></div>
+"#;
+        let dom = crate::dom::parse_html_chunked(html);
+        let styles = crate::css::compute_styles(&dom);
+        let tree = super::super::taffy_bridge::compute_layout(&dom, &styles, Viewport::default());
+        assert!((box_for_id(&dom, &tree, "auto-blk").width - 50.0).abs() < 0.5);
+        assert!((box_for_id(&dom, &tree, "start-10").width - 45.0).abs() < 0.5);
+        assert!((box_for_id(&dom, &tree, "end-10").width - 45.0).abs() < 0.5);
+        assert!((box_for_id(&dom, &tree, "end-55").width - 10.0).abs() < 0.5);
+        assert!((box_for_id(&dom, &tree, "both-0").width - 55.0).abs() < 0.5);
+        assert!((box_for_id(&dom, &tree, "auto-grid").width - 55.0).abs() < 0.5);
+        assert!((box_for_id(&dom, &tree, "grid-10").width - 45.0).abs() < 0.5);
+    }
+
+    #[test]
+    fn abspos_min_block_stretch_handles_border_box_and_insets() {
+        let html = r#"<!DOCTYPE html>
+<style>
+  .cb { height: 50px; width: 40px; padding: 5px 3px; border: 2px solid black; position: relative; }
+  .t { position: absolute; box-sizing: border-box; margin: 2px 0 3px 0; border: 3px solid blue; padding: 2px; height: 0; width: 20px; min-height: -webkit-fill-available; }
+</style>
+<div class="cb"><div id="auto-blk" class="t"></div></div>
+<div class="cb"><div id="top-10" class="t" style="top: 10px"></div></div>
+<div class="cb"><div id="bot-55" class="t" style="bottom: 55px"></div></div>
+"#;
+        let dom = crate::dom::parse_html_chunked(html);
+        let styles = crate::css::compute_styles(&dom);
+        let tree = super::super::taffy_bridge::compute_layout(&dom, &styles, Viewport::default());
+        assert!((box_for_id(&dom, &tree, "auto-blk").height - 50.0).abs() < 0.5);
+        assert!((box_for_id(&dom, &tree, "top-10").height - 45.0).abs() < 0.5);
+        assert!((box_for_id(&dom, &tree, "bot-55").height - 10.0).abs() < 0.5);
+    }
+
+    #[test]
+    fn flex_wrap_stretch_uses_flex_line_cross_size() {
+        let html = r#"<!DOCTYPE html>
+<style>
+  .col { display: inline-flex; flex-flow: column wrap; width: 50px; height: 40px; padding: 3px 5px; border: 2px solid black; }
+  .tc { margin: 0 3px 0 2px; border: 3px solid blue; padding: 2px; max-width: stretch; width: 55px; height: 20px; }
+  .row { display: inline-flex; flex-flow: row wrap; height: 50px; width: 40px; padding: 5px 3px; border: 2px solid black; }
+  .tr { margin: 2px 0 3px 0; border: 3px solid blue; padding: 2px; min-height: -webkit-fill-available; height: 0; width: 20px; }
+</style>
+<div class="col"><div id="col-item" class="tc"></div><div style="width: 60px"></div></div>
+<div class="row"><div id="row-item" class="tr"></div><div style="height: 60px"></div></div>
+"#;
+        let dom = crate::dom::parse_html_chunked(html);
+        let styles = crate::css::compute_styles(&dom);
+        let tree = super::super::taffy_bridge::compute_layout(&dom, &styles, Viewport::default());
+        assert!((box_for_id(&dom, &tree, "col-item").width - 55.0).abs() < 0.5);
+        assert!((box_for_id(&dom, &tree, "row-item").height - 55.0).abs() < 0.5);
     }
 }

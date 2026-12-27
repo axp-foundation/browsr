@@ -5,7 +5,7 @@ use std::cell::RefCell;
 
 use taffy::{AvailableSpace, NodeId, Size};
 
-use crate::css::{AlignKeyword, ComputedStyle, Display, Position, StyleMap};
+use crate::css::{ComputedStyle, Display, Position, StyleMap};
 use crate::dom::{NodeKind, ShadowMode, SlabDom};
 use crate::font_face::FontFaceRegistry;
 use crate::images::DecodedImageCache;
@@ -20,9 +20,14 @@ use super::layout_arena::{LayoutArena, LayoutNodeCtx};
 pub(super) use super::taffy_extract::{
     build_child_ctx, make_layout_box, resolve_stacking, resolve_viewport_origin, should_skip_slot,
 };
-use super::taffy_measure::{measure_node, requires_taffy_for_sizing, translate_pseudo_style};
+use super::taffy_measure::{
+    FlexStretchOverrides, StretchCb, apply_flex_stretch_overrides,
+    collect_flex_line_stretch_overrides, measure_node, requires_taffy_for_sizing,
+    translate_pseudo_style,
+};
 use super::taffy_style::{
-    FontRefCache, is_collapsed_select, is_open_dialog_slot, is_sensitive_slot, translate_style,
+    FontRefCache, establishes_containing_block, is_collapsed_select, is_open_dialog_slot,
+    is_sensitive_slot, translate_style,
 };
 use super::tree::{HitLayer, LayoutBox, LayoutTree, Rect, Viewport};
 
@@ -94,6 +99,8 @@ struct Bridge<'a, 'f> {
     viewport: Viewport,
     arena: LayoutArena,
     inline_groups: Vec<Vec<u32>>,
+    cb_stack: Vec<StretchCb>,
+    flex_overrides: FlexStretchOverrides,
     boxes: Vec<LayoutBox>,
     next_paint_order: u32,
 }
@@ -186,13 +193,15 @@ pub fn compute_layout_with_resources<'f>(
         viewport: safe_viewport,
         arena: LayoutArena::default(),
         inline_groups: Vec::new(),
+        cb_stack: Vec::new(),
+        flex_overrides: FlexStretchOverrides::new(),
         boxes: Vec::with_capacity(dom.len()),
         next_paint_order: 0,
     };
 
     let root_slot = dom.document_slot();
     let mut visiting = vec![false; dom.slot_capacity()];
-    let Some(root_id) = bridge.build_node(root_slot, None, false, 0, &mut visiting) else {
+    let Some(mut root_id) = bridge.build_node(root_slot, None, false, 0, &mut visiting) else {
         return LayoutTree::new(safe_viewport, Vec::new(), 0);
     };
 
@@ -201,10 +210,9 @@ pub fn compute_layout_with_resources<'f>(
         height: AvailableSpace::Definite(vp_h),
     };
     let font_cache = RefCell::new(FontRefCache::new());
-    let inline_groups = &bridge.inline_groups;
-    bridge
-        .arena
-        .compute(root_id, available, |inputs, node_ctx| {
+    let run_compute = |b: &mut Bridge<'_, '_>, rid: NodeId| {
+        let ig = &b.inline_groups;
+        b.arena.compute(rid, available, |inputs, node_ctx| {
             measure_node(
                 dom,
                 styles,
@@ -212,11 +220,25 @@ pub fn compute_layout_with_resources<'f>(
                 base_url,
                 resolve_font,
                 &font_cache,
-                inline_groups,
+                ig,
                 inputs,
                 node_ctx,
             )
         });
+    };
+    run_compute(&mut bridge, root_id);
+    let overrides = collect_flex_line_stretch_overrides(&bridge.arena, styles, root_id);
+    if !overrides.is_empty() {
+        bridge.arena = LayoutArena::default();
+        bridge.inline_groups.clear();
+        bridge.cb_stack.clear();
+        bridge.flex_overrides = overrides;
+        visiting.fill(false);
+        if let Some(rid) = bridge.build_node(root_slot, None, false, 0, &mut visiting) {
+            root_id = rid;
+            run_compute(&mut bridge, root_id);
+        }
+    }
 
     let root_ctx = ExtractCtx {
         origin_x: 0.0,
@@ -293,8 +315,18 @@ impl<'a, 'f> Bridge<'a, 'f> {
             self.viewport,
             self.images,
             self.base_url,
+            self.cb_stack.last().copied(),
             &mut self.arena.calc,
         );
+        apply_flex_stretch_overrides(&mut taffy_style, slot_idx, &self.flex_overrides);
+        let pushed_cb = establishes_containing_block(style) || is_open_dialog_slot(slot);
+        if pushed_cb {
+            self.cb_stack.push(StretchCb {
+                display: style.display,
+                padding_left: finite_or(style.padding.left, 0.0).max(0.0),
+                padding_top: finite_or(style.padding.top, 0.0).max(0.0),
+            });
+        }
         apply_remembered_cis(self.dom, slot, style, &mut taffy_style);
         if let Some(vw) = super::taffy_style::vertical_block_width(
             self.dom,
@@ -384,7 +416,6 @@ impl<'a, 'f> Bridge<'a, 'f> {
         {
             child_ids.push(sr_id);
         }
-
         if let Some(ps) = self.styles.pseudo_after(slot_idx) {
             let pst = translate_pseudo_style(
                 ps,
@@ -403,6 +434,9 @@ impl<'a, 'f> Bridge<'a, 'f> {
             ));
         }
 
+        if pushed_cb {
+            self.cb_stack.pop();
+        }
         if style.display == Display::Grid {
             super::taffy_tracks::resolve_grid_container_and_children(
                 style,
@@ -608,8 +642,25 @@ impl<'a, 'f> Bridge<'a, 'f> {
             };
         }
         if style.display == Display::Table && slot.is_real_element() {
-            let (sid, x0, y0) = (slot.slot_index, x, y);
-            self.extract_table_node(node_id, sid, box_idx, x0, y0, style, ctx, font_cache);
+            let subtrees = super::table_bridge::emit_table_boxes(
+                self.dom,
+                self.styles,
+                &self.arena,
+                self.resolve_font,
+                font_cache,
+                node_id,
+                slot.slot_index,
+                box_idx,
+                x,
+                y,
+                style,
+                ctx,
+                &mut self.boxes,
+                &mut self.next_paint_order,
+            );
+            for sub in subtrees {
+                self.extract_node(sub.node_id, sub.ctx, font_cache);
+            }
             return;
         }
         self.extract_children(node_id, style, box_idx, x, y, child_ctx, font_cache);
@@ -626,7 +677,6 @@ impl<'a, 'f> Bridge<'a, 'f> {
         child_ctx: ExtractCtx,
         font_cache: &RefCell<FontRefCache<'f>>,
     ) {
-        let is_mc = super::multicol::is_multicol_container(style);
         let child_ids: Vec<NodeId> = self.arena.children(node_id).to_vec();
         let child_slots: Vec<Option<u32>> = child_ids
             .iter()
@@ -635,26 +685,11 @@ impl<'a, 'f> Bridge<'a, 'f> {
                 LayoutNodeCtx::InlineGroup(_) | LayoutNodeCtx::Pseudo { .. } => None,
             })
             .collect();
-        let use_floats = !is_mc
-            && super::float_layout::has_float_or_clear(
-                style,
-                self.styles,
-                child_slots.iter().copied().flatten(),
-            );
-        let is_blk = matches!(style.display, Display::Block | Display::FlowRoot);
-        let align_c = is_blk
-            && !matches!(
-                style.align_content.keyword,
-                AlignKeyword::Normal | AlignKeyword::Auto | AlignKeyword::Stretch
-            );
-        let has_js = is_blk
-            && child_slots.iter().flatten().any(|s| {
-                self.styles
-                    .get(s)
-                    .is_some_and(|cs| cs.justify_self.keyword != AlignKeyword::Auto)
-            });
-        let mut records =
-            (is_mc || use_floats || align_c || has_js).then(|| Vec::with_capacity(child_ids.len()));
+        let flags =
+            super::taffy_measure::compute_post_extract_flags(style, self.styles, &child_slots);
+        let mut records = flags
+            .needs_records()
+            .then(|| Vec::with_capacity(child_ids.len()));
         for (child_id, slot_opt) in child_ids.into_iter().zip(child_slots) {
             let start_idx = self.boxes.len();
             self.extract_node(child_id, child_ctx, font_cache);
@@ -672,77 +707,18 @@ impl<'a, 'f> Bridge<'a, 'f> {
             }
         }
         if let Some(recs) = records {
-            let (cw, ch) = (child_ctx.container_w, child_ctx.container_h);
-            if is_mc {
-                super::multicol::reflow_multicol_children(
-                    style,
-                    box_idx,
-                    x,
-                    y,
-                    cw,
-                    ch,
-                    self.styles,
-                    &recs,
-                    &mut self.boxes,
-                );
-            } else if use_floats {
-                super::float_layout::reflow_float_children(
-                    style,
-                    box_idx,
-                    x,
-                    y,
-                    cw,
-                    self.styles,
-                    &recs,
-                    &mut self.boxes,
-                );
-            }
-            if !is_mc && (align_c || has_js) {
-                super::taffy_block_align::apply_block_alignment(
-                    style,
-                    box_idx,
-                    x,
-                    y,
-                    self.styles,
-                    &recs,
-                    &mut self.boxes,
-                    align_c,
-                    has_js,
-                );
-            }
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn extract_table_node(
-        &mut self,
-        node_id: NodeId,
-        slot_index: u32,
-        box_idx: usize,
-        x: f32,
-        y: f32,
-        style: &ComputedStyle,
-        ctx: ExtractCtx,
-        font_cache: &RefCell<FontRefCache<'f>>,
-    ) {
-        let subtrees = super::table_bridge::emit_table_boxes(
-            self.dom,
-            self.styles,
-            &self.arena,
-            self.resolve_font,
-            font_cache,
-            node_id,
-            slot_index,
-            box_idx,
-            x,
-            y,
-            style,
-            ctx,
-            &mut self.boxes,
-            &mut self.next_paint_order,
-        );
-        for sub in subtrees {
-            self.extract_node(sub.node_id, sub.ctx, font_cache);
+            super::taffy_measure::apply_post_extract_reflow(
+                flags,
+                style,
+                box_idx,
+                x,
+                y,
+                child_ctx.container_w,
+                child_ctx.container_h,
+                self.styles,
+                &recs,
+                &mut self.boxes,
+            );
         }
     }
 
