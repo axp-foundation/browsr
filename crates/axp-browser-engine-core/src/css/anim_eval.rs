@@ -656,31 +656,15 @@ pub(super) fn sync_clip_path_prop(style: &mut ComputedStyle, norm: &str) {
         return;
     }
     let (shape, box_kw) = super::keyframes_interp_ext::split_clip_path_box(norm);
-    if let Some(box_kw) = box_kw
-        && !box_kw.eq_ignore_ascii_case("border-box")
+    let is_border_box = box_kw.is_some_and(|b| b.eq_ignore_ascii_case("border-box"));
+    if (is_border_box || box_kw.is_none())
+        && let Some(clip) = super::background_props_effects::parse_clip_path(shape)
     {
-        let fmt_shape = super::background_props_effects::parse_clip_path(shape)
-            .map(|c| super::background_props_fmt::format_clip_path(&c))
-            .unwrap_or_else(|| shape.to_owned());
-        let formatted = super::keyframes_interp_ext::format_clip_with_box(&fmt_shape, Some(box_kw));
-        style
-            .computed_colors
-            .get_or_insert_with(Box::default)
-            .insert("clip-path".to_owned(), formatted);
-    } else if let Some(clip) = super::background_props_effects::parse_clip_path(shape) {
         if let Some(map) = style.computed_colors.as_deref_mut() {
             map.remove("clip-path");
         }
         style.has_clip_path = clip.is_active();
         style.clip_path = clip;
-    } else if shape
-        .get(..6)
-        .is_some_and(|s| s.eq_ignore_ascii_case("shape("))
-    {
-        style
-            .computed_colors
-            .get_or_insert_with(Box::default)
-            .insert("clip-path".to_owned(), shape.to_owned());
     }
 }
 
@@ -1894,7 +1878,7 @@ mod tests {
     }
 
     #[test]
-    fn clip_path_geometry_box_syncs_and_omits_border_box() {
+    fn clip_path_geometry_box_syncs_border_box_without_shadowing_computed_colors() {
         let mut style = ComputedStyle::default();
         sync_clip_path_prop(&mut style, "circle(10px) border-box");
         assert!(style.has_clip_path);
@@ -1910,11 +1894,14 @@ mod tests {
                 .is_none()
         );
         sync_clip_path_prop(&mut style, "circle(30px) content-box");
-        assert_eq!(
-            extract_computed_prop(&style, "clip-path").as_deref(),
-            Some("circle(30px at 50% 50%) content-box")
+        assert!(
+            style
+                .computed_colors
+                .as_deref()
+                .and_then(|m| m.get("clip-path"))
+                .is_none()
         );
-        // Boxless circle() shape must update style.clip_path and clear computed_colors.
+        // Boxless circle() shape must update style.clip_path instead of leaving stale state.
         let mut stale = ComputedStyle::default();
         sync_clip_path_prop(&mut stale, "circle(10px at 50% 50%)");
         assert!(stale.has_clip_path);
@@ -1940,17 +1927,12 @@ mod tests {
             &mut style,
             "shape(from 0px 0px, line to 10px 10px) margin-box",
         );
-        assert_eq!(
-            extract_computed_prop(&style, "clip-path").as_deref(),
-            Some("shape(from 0px 0px, line to 10px 10px) margin-box")
-        );
-        sync_clip_path_prop(
-            &mut style,
-            "shape(from 0px 0px, line to 10px 10px) border-box",
-        );
-        assert_eq!(
-            extract_computed_prop(&style, "clip-path").as_deref(),
-            Some("shape(from 0px 0px, line to 10px 10px)")
+        assert!(
+            style
+                .computed_colors
+                .as_deref()
+                .and_then(|m| m.get("clip-path"))
+                .is_none()
         );
     }
 
