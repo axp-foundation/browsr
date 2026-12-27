@@ -321,12 +321,53 @@ pub enum HitTestOutcome {
     Miss,
 }
 
+/// Flat parent-to-child box index built lazily for `scroll_metrics`.
+#[derive(Debug, Clone, Default)]
+pub(super) struct ChildIndex {
+    first_child: Vec<u32>,
+    next_sibling: Vec<u32>,
+}
+
+impl ChildIndex {
+    fn build(boxes: &[LayoutBox], slot_len: usize) -> Self {
+        let mut first_child = vec![ABSENT_BOX_INDEX; slot_len];
+        let mut next_sibling = vec![ABSENT_BOX_INDEX; boxes.len()];
+        for (idx, item) in boxes.iter().enumerate() {
+            let Some(parent) = item.parent_slot else {
+                continue;
+            };
+            let Ok(box_idx) = u32::try_from(idx) else {
+                continue;
+            };
+            if let Some(head) = first_child.get_mut(parent as usize) {
+                next_sibling[idx] = *head;
+                *head = box_idx;
+            }
+        }
+        Self {
+            first_child,
+            next_sibling,
+        }
+    }
+
+    pub(super) fn first_child(&self, parent_slot: u32) -> Option<usize> {
+        let &idx = self.first_child.get(parent_slot as usize)?;
+        (idx != ABSENT_BOX_INDEX).then_some(idx as usize)
+    }
+
+    pub(super) fn next_sibling(&self, box_idx: usize) -> Option<usize> {
+        let &idx = self.next_sibling.get(box_idx)?;
+        (idx != ABSENT_BOX_INDEX).then_some(idx as usize)
+    }
+}
+
 /// Computed layout tree sorted in paint order.
 #[derive(Debug, Clone, Default)]
 pub struct LayoutTree {
     viewport: Viewport,
     boxes: Vec<LayoutBox>,
     by_slot: Vec<u32>,
+    child_index: std::sync::OnceLock<ChildIndex>,
 }
 
 impl LayoutTree {
@@ -350,7 +391,13 @@ impl LayoutTree {
             viewport,
             boxes,
             by_slot,
+            child_index: std::sync::OnceLock::new(),
         }
+    }
+
+    pub(super) fn child_index(&self) -> &ChildIndex {
+        self.child_index
+            .get_or_init(|| ChildIndex::build(&self.boxes, self.by_slot.len()))
     }
 
     /// Return the viewport used to compute this layout tree.
