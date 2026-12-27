@@ -26,7 +26,9 @@ use super::keyframes_interp::{
 };
 use super::keyframes_interp_ext::{clip_path_is_discrete, filters_are_discrete};
 use super::style_map::FxHashMap;
-use super::transitions::{AnimationDirection, AnimationIterationCount, TransitionBehavior};
+use super::transitions::{
+    AnimationDirection, AnimationIterationCount, AnimationPlayState, TransitionBehavior,
+};
 use super::types::{ComputedStyle, InheritedFlags};
 use super::units::LengthContext;
 
@@ -117,7 +119,7 @@ pub(super) fn apply_active_keyframes(
 
     // Preserve static forwards-fill snapshot behavior when no clock is set and delay >= 0.
     if elapsed_ms.is_none() && spec.delay_ms >= 0.0 {
-        if spec.fills_forwards() {
+        if spec.fills_forwards() && spec.play_state != AnimationPlayState::Paused {
             apply_final_keyframe_direct(style, &mut flags, stops, props);
             return;
         }
@@ -741,6 +743,7 @@ pub(super) fn is_discrete_prop(prop: &str) -> bool {
             | "background-image"
             | "border-collapse"
             | "dominant-baseline"
+            | "color-interpolation-filters"
     )
 }
 
@@ -2057,6 +2060,105 @@ mod tests {
         assert_eq!(
             extract_computed_prop(&next, "dominant-baseline").as_deref(),
             Some("auto")
+        );
+    }
+
+    #[test]
+    fn color_interpolation_filters_discrete_anim_and_transition() {
+        assert!(is_discrete_prop("color-interpolation-filters"));
+        let css = "@keyframes cif { from { color-interpolation-filters: initial; } to { color-interpolation-filters: auto; } }";
+        let kf = parse_keyframes_from_stylesheet(css, &MediaEnv::default());
+        for (delay, expected) in [("-30s", "linearrgb"), ("-50s", "auto"), ("-70s", "auto")] {
+            let mut style = ComputedStyle::default();
+            super::super::keyframes::apply_animation_declaration(
+                &mut style,
+                "animation-name",
+                "cif",
+            );
+            super::super::keyframes::apply_animation_declaration(
+                &mut style,
+                "animation-duration",
+                "100s",
+            );
+            super::super::keyframes::apply_animation_declaration(
+                &mut style,
+                "animation-delay",
+                delay,
+            );
+            super::super::keyframes::apply_animation_declaration(
+                &mut style,
+                "animation-timing-function",
+                "linear",
+            );
+            apply_active_keyframes(&mut style, &kf, None, None, Viewport::default());
+            assert_eq!(
+                extract_computed_prop(&style, "color-interpolation-filters").as_deref(),
+                Some(expected),
+                "delay={delay}"
+            );
+        }
+
+        let dom = parse_html_chunked(r#"<html><body><div id="cif-el"></div></body></html>"#);
+        let slot_idx = (0..dom.len() as u32)
+            .find(|&i| dom.get(i).and_then(|s| s.attr("id")) == Some("cif-el"))
+            .expect("target slot");
+        let slot = dom.get(slot_idx).expect("slot");
+        let flags = InheritedFlags::default();
+        let mut prev = ComputedStyle::default();
+        apply_css_transitions(&dom, slot, &mut prev, flags);
+        let mut next = ComputedStyle {
+            transitions: vec![TransitionSpec {
+                property: "color-interpolation-filters".to_owned(),
+                duration_ms: 100_000.0,
+                timing_function: super::super::transitions::TimingFunction::Linear,
+                delay_ms: -30_000.0,
+                behavior: TransitionBehavior::AllowDiscrete,
+            }],
+            ..ComputedStyle::default()
+        };
+        next.computed_colors
+            .get_or_insert_with(Box::default)
+            .insert("color-interpolation-filters".to_owned(), "auto".to_owned());
+        apply_css_transitions(&dom, slot, &mut next, flags);
+        assert_eq!(
+            extract_computed_prop(&next, "color-interpolation-filters").as_deref(),
+            Some("linearrgb")
+        );
+    }
+
+    #[test]
+    fn paused_animation_with_both_fill_holds_from_keyframe() {
+        let css = "@keyframes valueanim { from { --value: blue; } to { --value: green; } }";
+        let kf = parse_keyframes_from_stylesheet(css, &MediaEnv::default());
+        let mut style = ComputedStyle::default();
+        super::super::keyframes::apply_animation_declaration(
+            &mut style,
+            "animation-name",
+            "valueanim",
+        );
+        super::super::keyframes::apply_animation_declaration(
+            &mut style,
+            "animation-duration",
+            "1s",
+        );
+        super::super::keyframes::apply_animation_declaration(
+            &mut style,
+            "animation-play-state",
+            "paused",
+        );
+        super::super::keyframes::apply_animation_declaration(
+            &mut style,
+            "animation-fill-mode",
+            "both",
+        );
+        apply_active_keyframes(&mut style, &kf, None, None, Viewport::default());
+        assert_eq!(
+            style
+                .computed_colors
+                .as_deref()
+                .and_then(|m| m.get("--value"))
+                .map(String::as_str),
+            Some("blue")
         );
     }
 }

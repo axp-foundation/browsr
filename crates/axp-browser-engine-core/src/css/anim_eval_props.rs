@@ -63,6 +63,7 @@ pub(super) fn extract_computed_prop(s: &ComputedStyle, prop: &str) -> Option<Str
         "text-emphasis-style" => computed_or(s, prop, "none"),
         "text-underline-position" => computed_or(s, prop, "auto"),
         "dominant-baseline" => computed_or(s, prop, "auto"),
+        "color-interpolation-filters" => computed_or(s, prop, "linearrgb"),
         "z-index" => s
             .z_index
             .map_or_else(|| "auto".to_owned(), |z| z.to_string()),
@@ -535,6 +536,7 @@ pub(super) fn initial_kw_value(prop: &str) -> Option<&'static str> {
         "text-decoration-thickness" | "text-underline-position" | "dominant-baseline" => {
             Some("auto")
         }
+        "color-interpolation-filters" => Some("linearrgb"),
         "text-emphasis-position" => Some("over"),
         "padding"
         | "padding-top"
@@ -761,11 +763,13 @@ pub(super) fn sync_transition_computed_prop(
         }
         "perspective-origin" => super::anim_eval::sync_perspective_origin_prop(style, norm),
         "clip-path" => super::anim_eval::sync_clip_path_prop(style, norm),
-        "dominant-baseline" => {
+        "dominant-baseline" | "color-interpolation-filters" => {
             if matches!(norm, "initial" | "unset") {
-                set("dominant-baseline", "auto".to_owned());
-            } else if super::validate_property_value("dominant-baseline", norm) {
-                set("dominant-baseline", norm.to_owned());
+                if let Some(init) = initial_kw_value(property) {
+                    set(property, init.to_owned());
+                }
+            } else if super::validate_property_value(property, norm) {
+                set(property, norm.to_owned());
             }
         }
         _ => {}
