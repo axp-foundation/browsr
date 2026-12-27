@@ -204,7 +204,7 @@ async fn fetch_navigation(
         .filter(|u| !u.is_empty())
         .unwrap_or_else(|| url.to_owned());
     if !(200..300).contains(&item.status) {
-        // An error response replaces the document too. Its text is not available here.
+        // A failed load replaces the document too.
         item.status = 200;
         item.body = Vec::new();
     }

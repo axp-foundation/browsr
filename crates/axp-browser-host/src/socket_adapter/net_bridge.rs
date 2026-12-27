@@ -569,6 +569,12 @@ pub(super) async fn fetch_single_subresource(
     {
         return fail(false);
     }
+    let status = if kind == WireSubresourceKind::Document && status >= 400 {
+        // An iframe shows the page that comes with an error status.
+        200
+    } else {
+        status
+    };
     if !is_fetch && !(200..300).contains(&status) {
         return non_ok_subresource_outcome(kind, raw_url, status);
     }
@@ -1455,6 +1461,41 @@ mod tests {
         assert_eq!(fetched[0].method.as_deref(), Some("GET"));
         assert_eq!(fetched[0].content_type.as_deref(), Some("application/json"));
         assert_eq!(fetched[0].body, br#"{"error":"not found"}"#);
+    }
+
+    #[tokio::test]
+    async fn iframe_documents_keep_the_page_of_an_error_status() {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind loopback listener");
+        let addr = listener.local_addr().expect("listener addr");
+        let server = tokio::spawn(async move {
+            if let Ok((mut stream, _)) = listener.accept().await {
+                let _ = read_full_http_request(&mut stream).await;
+                let body = "<p>gone</p>";
+                let resp = format!(
+                    "HTTP/1.1 404 Not Found\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+                let _ = stream.shutdown().await;
+            }
+        });
+
+        let client = build_loopback_network_client().expect("loopback client");
+        let base_url = format!("http://{addr}/index.html");
+        let hints = vec![WireSubresourceHint::get(
+            WireSubresourceKind::Document,
+            "/missing",
+        )];
+        let (fetched, failures) =
+            fetch_page_subresources(&client, &base_url, hints, false, "default").await;
+        server.abort();
+
+        assert_eq!(failures, 0);
+        assert_eq!(fetched.len(), 1);
+        assert_eq!(fetched[0].status, 200, "the engine commits the document");
+        assert_eq!(fetched[0].body, b"<p>gone</p>");
     }
 
     #[tokio::test]
