@@ -141,7 +141,9 @@ pub(crate) use selector::{
     selector_list_matches_with_scope,
 };
 pub use selectors_ext::{AnPlusB, NthExpr, parse_an_plus_b, parse_lang_ranges};
-pub(crate) use shorthand_expand::{expand_background_shorthand, expand_flex_shorthand};
+pub(crate) use shorthand_expand::{
+    expand_animation_shorthand, expand_background_shorthand, expand_flex_shorthand,
+};
 pub use single_style::{CompiledStylesheet, compute_single_element_style};
 pub use style_map::StyleMap;
 #[cfg(test)]

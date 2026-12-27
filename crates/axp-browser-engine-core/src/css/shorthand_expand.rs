@@ -2,6 +2,10 @@
 
 use super::color::parse_color_base;
 use super::flex_grid::split_top_level_whitespace;
+use super::keyframes::{AnimationFillMode, parse_time_ms, unquote_ident};
+use super::transitions::{
+    AnimationDirection, AnimationIterationCount, AnimationPlayState, TimingFunction,
+};
 use super::values::split_top_level_commas;
 
 /// Expand a `flex` shorthand value into `(flex-grow, flex-shrink, flex-basis)`.
@@ -330,6 +334,173 @@ fn normalize_bg_position(toks: &[String]) -> String {
     }
 }
 
+/// Expand a CSS `animation` shorthand value into its canonical longhand declarations.
+#[must_use]
+pub(crate) fn expand_animation_shorthand(value: &str) -> Option<Vec<(&'static str, String)>> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let layers = split_top_level_commas(trimmed);
+    if layers.is_empty() {
+        return None;
+    }
+    let mut durations = Vec::with_capacity(layers.len());
+    let mut timings = Vec::with_capacity(layers.len());
+    let mut delays = Vec::with_capacity(layers.len());
+    let mut counts = Vec::with_capacity(layers.len());
+    let mut dirs = Vec::with_capacity(layers.len());
+    let mut fills = Vec::with_capacity(layers.len());
+    let mut states = Vec::with_capacity(layers.len());
+    let mut names = Vec::with_capacity(layers.len());
+
+    for layer in layers {
+        let p = parse_single_animation_layer(layer)?;
+        durations.push(p.duration);
+        timings.push(p.timing);
+        delays.push(p.delay);
+        counts.push(p.count);
+        dirs.push(p.direction);
+        fills.push(p.fill_mode);
+        states.push(p.play_state);
+        names.push(p.name);
+    }
+
+    Some(vec![
+        ("animation-duration", durations.join(", ")),
+        ("animation-timing-function", timings.join(", ")),
+        ("animation-delay", delays.join(", ")),
+        ("animation-iteration-count", counts.join(", ")),
+        ("animation-direction", dirs.join(", ")),
+        ("animation-fill-mode", fills.join(", ")),
+        ("animation-play-state", states.join(", ")),
+        ("animation-name", names.join(", ")),
+        ("animation-timeline", "auto".to_owned()),
+        ("animation-range-start", "normal".to_owned()),
+        ("animation-range-end", "normal".to_owned()),
+    ])
+}
+
+struct AnimLayer {
+    duration: String,
+    timing: String,
+    delay: String,
+    count: String,
+    direction: String,
+    fill_mode: String,
+    play_state: String,
+    name: String,
+}
+
+fn format_anim_time(ms: f32) -> String {
+    let s = ms / 1000.0;
+    if !s.is_finite() || s.abs() < 5e-7 {
+        return "0s".to_owned();
+    }
+    let raw = format!("{s:.6}");
+    let t = raw.trim_end_matches('0').trim_end_matches('.');
+    if t == "-0" || t.is_empty() {
+        "0s".to_owned()
+    } else {
+        format!("{t}s")
+    }
+}
+
+fn is_valid_anim_name(tok: &str) -> bool {
+    let unq = unquote_ident(tok);
+    if unq.is_empty() {
+        return false;
+    }
+    let lower = unq.to_ascii_lowercase();
+    if matches!(
+        lower.as_str(),
+        "initial" | "inherit" | "unset" | "revert" | "revert-layer" | "default"
+    ) {
+        return false;
+    }
+    tok.starts_with('"')
+        || tok.starts_with('\'')
+        || unq
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+fn parse_single_animation_layer(layer: &str) -> Option<AnimLayer> {
+    let tokens = split_top_level_whitespace(layer.trim());
+    if tokens.is_empty() {
+        return None;
+    }
+    let mut duration: Option<String> = None;
+    let mut delay: Option<String> = None;
+    let mut timing: Option<String> = None;
+    let mut count: Option<String> = None;
+    let mut direction: Option<String> = None;
+    let mut fill_mode: Option<String> = None;
+    let mut play_state: Option<String> = None;
+    let mut name: Option<String> = None;
+
+    for tok in tokens {
+        let lower = tok.to_ascii_lowercase();
+        if let Some(ms) = parse_time_ms(&lower) {
+            if duration.is_none() {
+                if ms < 0.0 {
+                    return None;
+                }
+                duration = Some(format_anim_time(ms));
+            } else if delay.is_none() {
+                delay = Some(format_anim_time(ms));
+            } else {
+                return None;
+            }
+        } else if lower == "auto" {
+            if duration.is_some() {
+                return None;
+            }
+            duration = Some("auto".to_owned());
+        } else if let Some(tf) = TimingFunction::parse(&lower) {
+            if timing.replace(tf.to_css_string()).is_some() {
+                return None;
+            }
+        } else if let Some(ic) = AnimationIterationCount::parse(&lower) {
+            if count.replace(ic.to_css_string()).is_some() {
+                return None;
+            }
+        } else if let Some(dir) = AnimationDirection::parse(&lower) {
+            if direction.replace(dir.as_str().to_owned()).is_some() {
+                return None;
+            }
+        } else if let Some(fm) = AnimationFillMode::parse(&lower) {
+            if fill_mode.replace(fm.as_str().to_owned()).is_some() {
+                return None;
+            }
+        } else if let Some(ps) = AnimationPlayState::parse(&lower) {
+            if play_state.replace(ps.as_str().to_owned()).is_some() {
+                return None;
+            }
+        } else if name.is_none() && is_valid_anim_name(tok) {
+            let unq = unquote_ident(tok);
+            name = Some(if unq.eq_ignore_ascii_case("none") {
+                "none".to_owned()
+            } else {
+                unq.to_owned()
+            });
+        } else {
+            return None;
+        }
+    }
+
+    Some(AnimLayer {
+        duration: duration.unwrap_or_else(|| "auto".to_owned()),
+        timing: timing.unwrap_or_else(|| "ease".to_owned()),
+        delay: delay.unwrap_or_else(|| "0s".to_owned()),
+        count: count.unwrap_or_else(|| "1".to_owned()),
+        direction: direction.unwrap_or_else(|| "normal".to_owned()),
+        fill_mode: fill_mode.unwrap_or_else(|| "none".to_owned()),
+        play_state: play_state.unwrap_or_else(|| "running".to_owned()),
+        name: name.unwrap_or_else(|| "none".to_owned()),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -372,6 +543,46 @@ mod tests {
                 ("flex-basis", "auto".into()),
             ]))
         );
+    }
+
+    #[test]
+    fn expands_animation_shorthand_cases() {
+        let single =
+            expand_animation_shorthand("anim paused both reverse 4 1s -3s cubic-bezier(0, -2, 1, 3)")
+                .expect("single animation expands");
+        fn get<'a>(out: &'a [(&str, String)], k: &str) -> Option<&'a str> {
+            out.iter().find(|(p, _)| *p == k).map(|(_, v)| v.as_str())
+        }
+        assert_eq!(get(&single, "animation-name"), Some("anim"));
+        assert_eq!(get(&single, "animation-duration"), Some("1s"));
+        assert_eq!(get(&single, "animation-delay"), Some("-3s"));
+        assert_eq!(
+            get(&single, "animation-timing-function"),
+            Some("cubic-bezier(0, -2, 1, 3)")
+        );
+        assert_eq!(get(&single, "animation-iteration-count"), Some("4"));
+        assert_eq!(get(&single, "animation-direction"), Some("reverse"));
+        assert_eq!(get(&single, "animation-fill-mode"), Some("both"));
+        assert_eq!(get(&single, "animation-play-state"), Some("paused"));
+        assert_eq!(get(&single, "animation-timeline"), Some("auto"));
+        assert_eq!(get(&single, "animation-range-start"), Some("normal"));
+        assert_eq!(get(&single, "animation-range-end"), Some("normal"));
+
+        let multi = expand_animation_shorthand(
+            "anim paused both reverse, 4 1s -3s cubic-bezier(0, -2, 1, 3)",
+        )
+        .expect("multi animation expands");
+        assert_eq!(get(&multi, "animation-duration"), Some("auto, 1s"));
+        assert_eq!(
+            get(&multi, "animation-timing-function"),
+            Some("ease, cubic-bezier(0, -2, 1, 3)")
+        );
+        assert_eq!(get(&multi, "animation-delay"), Some("0s, -3s"));
+        assert_eq!(get(&multi, "animation-iteration-count"), Some("1, 4"));
+        assert_eq!(get(&multi, "animation-direction"), Some("reverse, normal"));
+        assert_eq!(get(&multi, "animation-fill-mode"), Some("both, none"));
+        assert_eq!(get(&multi, "animation-play-state"), Some("paused, running"));
+        assert_eq!(get(&multi, "animation-name"), Some("anim, none"));
     }
 
     #[test]
