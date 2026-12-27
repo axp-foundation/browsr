@@ -49,6 +49,7 @@ mod property_table_data;
 mod property_table_wave1;
 mod property_table_wave4;
 mod property_table_wave5;
+mod pseudo_cascade;
 mod pseudo_props;
 mod rare_style;
 mod rule_index;
@@ -142,6 +143,7 @@ pub(crate) use property_table::{
 };
 pub(crate) use property_table_wave1::canonicalize_counter_ops;
 pub(crate) use property_table_wave5::canonicalize_palette_mix;
+pub use pseudo_cascade::{PseudoStyleMap, compute_pseudo_styles};
 pub use pseudo_props::{
     ContentItem, ContentValue, CounterOp, ListStylePosition, ListStyleType, ParsedListStyle,
     PseudoElementKind, QuotesSpec, format_css_string, format_list_style,

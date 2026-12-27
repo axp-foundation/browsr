@@ -3,6 +3,7 @@
 mod block_fc;
 mod build;
 mod build_meta;
+mod build_pseudo;
 mod cache;
 #[cfg(test)]
 mod cache_tests;
@@ -31,7 +32,8 @@ mod tests;
 mod tree;
 
 pub use block_fc::{
-    FontContext, layout_block_box, layout_block_box_cached, layout_box_tree, layout_box_tree_cached,
+    FontContext, layout_block_box, layout_block_box_cached, layout_box_tree,
+    layout_box_tree_cached, layout_box_tree_with_fonts,
 };
 pub(crate) use build::build_box_tree_with_resources;
 pub use build::{PseudoStyleMap, build_box_tree, build_box_tree_with_pseudos};

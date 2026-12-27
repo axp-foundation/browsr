@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::ops::Range;
 
-use crate::css::{Float, Length, Position};
+use crate::css::{ComputedStyle, Float, Length, Position, StyleMap};
 
 /// Sentinel value indicating no box maps to a DOM slot.
 pub(super) const ABSENT_BOX: u32 = u32::MAX;
@@ -267,6 +267,7 @@ pub struct BoxTree {
     pub(super) table_cols: HashMap<u32, Vec<TableColSpec>>,
     pub(super) table_sections: HashMap<u32, TableSectionKind>,
     pub(super) replaced_meta: HashMap<u32, ReplacedMeta>,
+    pub(super) pseudo_styles: HashMap<(u32, PseudoKind), ComputedStyle>,
 }
 
 impl BoxTree {
@@ -338,6 +339,39 @@ impl BoxTree {
     #[must_use]
     pub fn replaced_meta(&self, id: BoxId) -> Option<&ReplacedMeta> {
         self.replaced_meta.get(&id.0)
+    }
+
+    /// Return the resolved [`ComputedStyle`] for `node`, checking pseudo-element styles first.
+    #[must_use]
+    pub(super) fn node_style<'a>(
+        &'a self,
+        node: &LayoutBoxNode,
+        styles: &'a StyleMap,
+        default_style: &'a ComputedStyle,
+    ) -> &'a ComputedStyle {
+        if let Some(pseudo) = node.pseudo
+            && let Some(slot) = node.dom_slot
+            && let Some(ps) = self.pseudo_styles.get(&(slot, pseudo))
+        {
+            return ps;
+        }
+        node.dom_slot
+            .and_then(|s| styles.get(&s))
+            .unwrap_or(default_style)
+    }
+
+    /// Return the resolved [`ComputedStyle`] for `box_id`, checking pseudo-element styles first.
+    #[must_use]
+    pub(super) fn box_style_of<'a>(
+        &'a self,
+        box_id: BoxId,
+        styles: &'a StyleMap,
+        default_style: &'a ComputedStyle,
+    ) -> &'a ComputedStyle {
+        let Some(node) = self.get(box_id) else {
+            return default_style;
+        };
+        self.node_style(node, styles, default_style)
     }
 
     /// Iterate over all boxes in arena allocation order.

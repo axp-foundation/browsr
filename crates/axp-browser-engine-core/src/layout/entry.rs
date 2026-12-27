@@ -1,13 +1,14 @@
 //! Public entry points dispatching layout exclusively through the unified [`super::BoxTree`] engine.
 
-use crate::css::{ComputedStyle, StyleMap};
+use crate::css::{ComputedStyle, InteractionState, MediaEnv, StyleMap, compute_pseudo_styles};
 use crate::dom::SlabDom;
 use crate::font_face::FontFaceRegistry;
 use crate::fonts::FontId;
 use crate::images::DecodedImageCache;
 
 use super::box_tree::{
-    ConstraintSpace, build_box_tree_with_resources, fragment_to_layout_tree, layout_box_tree,
+    ConstraintSpace, FontContext, build_box_tree_with_resources, fragment_to_layout_tree,
+    layout_box_tree_with_fonts,
 };
 use super::tree::{LayoutTree, Viewport};
 
@@ -90,12 +91,29 @@ pub fn compute_layout_with_resources<'f>(
     viewport: Viewport,
     images: Option<&DecodedImageCache>,
     base_url: Option<&str>,
-    _resolve_font: Option<LayoutFontResolver<'_, 'f>>,
+    resolve_font: Option<LayoutFontResolver<'_, 'f>>,
 ) -> LayoutTree {
     let safe_viewport = sanitize_viewport(viewport);
-    let tree = build_box_tree_with_resources(dom, styles, None, images, base_url);
+    let media_env = MediaEnv {
+        viewport_width: safe_viewport.width,
+        viewport_height: safe_viewport.height,
+        ..MediaEnv::default()
+    };
+    let pseudo_styles =
+        compute_pseudo_styles(dom, styles, &media_env, &InteractionState::default());
+    let pseudos = (!pseudo_styles.is_empty()).then_some(&pseudo_styles);
+    let tree = build_box_tree_with_resources(dom, styles, pseudos, images, base_url);
     let space = ConstraintSpace::from_viewport(safe_viewport);
-    let Some(placed) = layout_box_tree(&tree, styles, space) else {
+    let wrapped_resolver = |style: &ComputedStyle, text: &str| {
+        let resolver = resolve_font?;
+        resolver(style, text)
+    };
+    let fonts = FontContext {
+        font: None,
+        font_id: None,
+        resolve_font: resolve_font.is_some().then_some(&wrapped_resolver),
+    };
+    let Some(placed) = layout_box_tree_with_fonts(&tree, styles, space, fonts) else {
         return LayoutTree::new(safe_viewport, Vec::new(), dom.slot_capacity());
     };
     fragment_to_layout_tree(&tree, &placed, dom, styles, safe_viewport)

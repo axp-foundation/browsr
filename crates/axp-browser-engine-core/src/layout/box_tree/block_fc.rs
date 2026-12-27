@@ -35,6 +35,30 @@ pub struct FontContext<'a> {
     pub font: Option<&'a FontRef<'a>>,
     /// Stable font identifier for shaping caches.
     pub font_id: Option<FontId>,
+    /// Optional per-node font resolver returning `(FontId, sfnt bytes)`.
+    pub resolve_font: Option<super::super::entry::LayoutFontResolver<'a, 'a>>,
+}
+
+impl FontContext<'_> {
+    /// Run `f` with the resolved font for `(style, text)`, falling back to bundled fonts.
+    pub(super) fn with_font<R>(
+        self,
+        style: &ComputedStyle,
+        text: &str,
+        f: impl FnOnce(Option<&FontRef<'_>>, Option<FontId>) -> R,
+    ) -> R {
+        if let Some(resolver) = self.resolve_font
+            && let Some((id, bytes)) = resolver(style, text)
+            && let Ok(parsed) = FontRef::new(bytes)
+        {
+            return f(Some(&parsed), Some(id));
+        }
+        if self.font.is_some() {
+            return f(self.font, self.font_id);
+        }
+        let bundled = crate::layout::taffy_style::cached_bundled_font_identified(style);
+        f(bundled.map(|(_, rf)| rf), bundled.map(|(id, _)| id))
+    }
 }
 
 /// Accumulator implementing CSS 2.1 §8.3.1 positive/negative margin collapsing.
@@ -73,7 +97,18 @@ pub fn layout_box_tree(
     styles: &StyleMap,
     space: ConstraintSpace,
 ) -> Option<PlacedChild> {
-    layout_box_tree_impl(tree, styles, space, None)
+    layout_box_tree_impl(tree, styles, space, FontContext::default(), None)
+}
+
+/// Lay out the entire [`BoxTree`] starting at its root box using `fonts`.
+#[must_use]
+pub fn layout_box_tree_with_fonts(
+    tree: &BoxTree,
+    styles: &StyleMap,
+    space: ConstraintSpace,
+    fonts: FontContext<'_>,
+) -> Option<PlacedChild> {
+    layout_box_tree_impl(tree, styles, space, fonts, None)
 }
 
 /// Lay out the entire [`BoxTree`] reusing clean entries from `cache`.
@@ -85,13 +120,14 @@ pub fn layout_box_tree_cached(
     cache: &mut FragmentCache,
 ) -> Option<PlacedChild> {
     cache.ensure_capacity(tree.len());
-    layout_box_tree_impl(tree, styles, space, Some(cache))
+    layout_box_tree_impl(tree, styles, space, FontContext::default(), Some(cache))
 }
 
 fn layout_box_tree_impl(
     tree: &BoxTree,
     styles: &StyleMap,
     space: ConstraintSpace,
+    fonts: FontContext<'_>,
     cache: Option<&mut FragmentCache>,
 ) -> Option<PlacedChild> {
     let root_id = tree.root()?;
@@ -104,7 +140,7 @@ fn layout_box_tree_impl(
         styles,
         space,
         &mut floats,
-        FontContext::default(),
+        fonts,
         None,
         false,
         &mut deferred_oof,
@@ -120,16 +156,7 @@ fn layout_box_tree_impl(
             (0.0, 0.0)
         };
         let placed = layout_out_of_flow_box(
-            tree,
-            entry,
-            cb_ox,
-            cb_oy,
-            vp_w,
-            vp_h,
-            styles,
-            space,
-            FontContext::default(),
-            &mut memo,
+            tree, entry, cb_ox, cb_oy, vp_w, vp_h, styles, space, fonts, &mut memo,
         );
         fragment.overflow_width = fragment
             .overflow_width
@@ -288,7 +315,7 @@ fn layout_block_box_inner_cached(
         fc.record_relayout();
     }
     let default_style = ComputedStyle::default();
-    let style = box_style(node.dom_slot, styles, &default_style);
+    let style = tree.node_style(node, styles, &default_style);
     let edges = resolve_edges(style, space);
 
     let oof_before = parent_oof.len();
@@ -538,7 +565,7 @@ fn layout_block_children(
             });
             continue;
         }
-        let cstyle = box_style(cnode.dom_slot, styles, &default_style);
+        let cstyle = tree.node_style(cnode, styles, &default_style);
         let cedges = resolve_edges(cstyle, child_space);
         if let Some(side) = resolve_float_side(cnode.float, is_rtl) {
             let mut float_child = place_float_child(
@@ -758,14 +785,4 @@ fn place_float_child(
         y: content_y0 + fy + cedges.margin[0],
         fragment: frag,
     }
-}
-
-pub(super) fn box_style<'a>(
-    dom_slot: Option<u32>,
-    styles: &'a StyleMap,
-    default_style: &'a ComputedStyle,
-) -> &'a ComputedStyle {
-    dom_slot
-        .and_then(|s| styles.get(&s))
-        .unwrap_or(default_style)
 }

@@ -92,6 +92,7 @@ pub(super) struct CompiledRuleSet {
     pub(super) keyframes: super::keyframes::KeyframeMap,
     pub(super) has_custom_props: bool,
     pub(super) has_container_queries: bool,
+    pub(super) has_pseudo_element_rules: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -257,6 +258,7 @@ pub(super) fn get_or_compile_ruleset(
                 .any(|d| d.has_var || d.property.starts_with("--"))
         });
     let has_container_queries = rules.iter().any(|r| r.container_query.is_some());
+    let has_pseudo_element_rules = rules_have_pseudo_elements(&rules);
     let rule_set = RuleSet::from_rules(&rules);
     let keyframes =
         super::keyframes::collect_keyframes_for_texts(&style_texts, extra_css, env, env_key);
@@ -267,6 +269,7 @@ pub(super) fn get_or_compile_ruleset(
         keyframes,
         has_custom_props,
         has_container_queries,
+        has_pseudo_element_rules,
     });
     RULESET_CACHE.with(|cache| {
         let mut c = cache.borrow_mut();
@@ -274,6 +277,19 @@ pub(super) fn get_or_compile_ruleset(
         c.insert_epoch(epoch_key, Arc::clone(&compiled));
     });
     compiled
+}
+
+fn rules_have_pseudo_elements(rules: &[StyleRule]) -> bool {
+    rules.iter().any(|r| {
+        matches!(
+            r.selector.pseudo_element,
+            Some(
+                super::pseudo_props::PseudoElementKind::Before
+                    | super::pseudo_props::PseudoElementKind::After
+                    | super::pseudo_props::PseudoElementKind::Marker
+            )
+        )
+    })
 }
 
 fn fnv1a_hash(bytes: &[u8]) -> u64 {

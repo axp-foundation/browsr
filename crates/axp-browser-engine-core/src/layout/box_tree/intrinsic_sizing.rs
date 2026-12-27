@@ -6,7 +6,7 @@ use crate::css::{
 };
 use crate::layout::text_measure::normalize_whitespace;
 
-use super::block_fc::{BoxEdgesResolved, FontContext, box_style, resolve_edges};
+use super::block_fc::{BoxEdgesResolved, FontContext, resolve_edges};
 use super::fc::{ConstraintSpace, SizingMode};
 use super::inline_fc::measure_token;
 use super::memo::LayoutMemo;
@@ -41,7 +41,7 @@ pub(super) fn measure_intrinsic_width(
         return 0.0;
     };
     let default_style = ComputedStyle::default();
-    let style = box_style(node.dom_slot, styles, &default_style);
+    let style = tree.node_style(node, styles, &default_style);
     let edges = resolve_edges(style, space);
     let probe_space = ConstraintSpace {
         sizing_mode: mode,
@@ -146,7 +146,7 @@ fn child_outer_intrinsic_width(
         return 0.0;
     };
     let default_style = ComputedStyle::default();
-    let cstyle = box_style(cnode.dom_slot, styles, &default_style);
+    let cstyle = tree.node_style(cnode, styles, &default_style);
     let cedges = resolve_edges(cstyle, space);
     let inner = match cnode.kind {
         BoxKind::Text | BoxKind::Pseudo | BoxKind::Marker => {
@@ -183,7 +183,7 @@ fn measure_block_intrinsic_width(
         {
             continue;
         }
-        let cstyle = box_style(cnode.dom_slot, styles, &default_style);
+        let cstyle = tree.node_style(cnode, styles, &default_style);
         let cw = child_outer_intrinsic_width(tree, cid, styles, space, fonts, memo);
         if cnode.float != Float::None {
             if cstyle.clear != ClearMode::None {
@@ -296,11 +296,7 @@ fn measure_grid_intrinsic_width(
     let mut auto_cursor = 0usize;
     for &cid in &in_flow {
         let cw = child_outer_intrinsic_width(tree, cid, styles, space, fonts, memo);
-        let cstyle = box_style(
-            tree.get(cid).and_then(|n| n.dom_slot),
-            styles,
-            &default_style,
-        );
+        let cstyle = tree.box_style_of(cid, styles, &default_style);
         let col_idx = match cstyle.grid_column.start {
             GridLine::Line(n) if n > 0 => (n as usize - 1).min(num_cols - 1),
             _ => {
@@ -375,11 +371,7 @@ fn measure_table_intrinsic_width(
         ..space
     };
     for cell in &mut parts.cells {
-        let cstyle = box_style(
-            tree.get(cell.box_id).and_then(|n| n.dom_slot),
-            styles,
-            &default_style,
-        );
+        let cstyle = tree.box_style_of(cell.box_id, styles, &default_style);
         let cedges = resolve_edges(cstyle, space);
         let cmin = measure_intrinsic_width(tree, cell.box_id, styles, min_space, fonts, memo)
             + cedges.h_bp();
@@ -579,10 +571,14 @@ fn measure_inline_intrinsic_width(
         if cnode.out_of_flow.is_some() {
             continue;
         }
-        let cstyle = cnode
-            .dom_slot
-            .and_then(|s| styles.get(&s))
-            .unwrap_or(inherited);
+        let cstyle = if cnode.pseudo.is_some() {
+            tree.node_style(cnode, styles, inherited)
+        } else {
+            cnode
+                .dom_slot
+                .and_then(|s| styles.get(&s))
+                .unwrap_or(inherited)
+        };
         match cnode.kind {
             BoxKind::Text | BoxKind::Pseudo | BoxKind::Marker => {
                 if let Some(raw) = cnode.text.as_deref() {

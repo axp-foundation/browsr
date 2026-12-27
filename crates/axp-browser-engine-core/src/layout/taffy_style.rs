@@ -47,6 +47,7 @@ pub(super) fn cached_bundled_font_identified(
         .and_then(|(id, _, font)| font.as_ref().map(|f| (*id, f)))
 }
 
+#[cfg(test)]
 pub(super) fn cached_bundled_font(style: &ComputedStyle) -> Option<&'static FontRef<'static>> {
     cached_bundled_font_identified(style).map(|(_, f)| f)
 }

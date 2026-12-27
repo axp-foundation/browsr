@@ -380,17 +380,17 @@ pub(super) fn compute_container_size(
     }
 }
 
-type NormalSortKey = (u8, usize, (u32, u32, u32), usize);
-type ImportantSortKey = (u8, usize, (u32, u32, u32), usize);
+pub(super) type NormalSortKey = (u8, usize, (u32, u32, u32), usize);
+pub(super) type ImportantSortKey = (u8, usize, (u32, u32, u32), usize);
 
-fn normal_sort_key(rule: &StyleRule) -> NormalSortKey {
+pub(super) fn normal_sort_key(rule: &StyleRule) -> NormalSortKey {
     match rule.layer_rank {
         Some(rank) => (0, rank, rule.selector.specificity, rule.order),
         None => (1, 0, rule.selector.specificity, rule.order),
     }
 }
 
-fn important_sort_key(rule: &StyleRule) -> ImportantSortKey {
+pub(super) fn important_sort_key(rule: &StyleRule) -> ImportantSortKey {
     match rule.layer_rank {
         None => (0, 0, rule.selector.specificity, rule.order),
         Some(rank) => (

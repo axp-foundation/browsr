@@ -6,7 +6,7 @@ use crate::css::{
     BorderCollapse, CaptionSide, ComputedStyle, Length, StyleMap, TableLayoutMode, VerticalAlign,
 };
 
-use super::block_fc::{BoxEdgesResolved, FontContext, box_style, layout_block_box_with_memo};
+use super::block_fc::{BoxEdgesResolved, FontContext, layout_block_box_with_memo};
 use super::fc::{ConstraintSpace, FloatSpace, Fragment, PlacedChild};
 use super::memo::LayoutMemo;
 use super::table_widths::compute_column_widths;
@@ -211,7 +211,7 @@ pub(super) fn collect_table_parts(
         let Some(cnode) = tree.get(cid) else {
             continue;
         };
-        let cstyle = box_style(cnode.dom_slot, styles, default_style);
+        let cstyle = tree.node_style(cnode, styles, default_style);
         match cnode.kind {
             BoxKind::TableCaption => {
                 let side = if cstyle.table_props.caption_side != CaptionSide::Top {
@@ -305,11 +305,7 @@ fn build_occupancy_grid(
                     *slot = true;
                 }
             }
-            let cstyle = box_style(
-                tree.get(cid).and_then(|n| n.dom_slot),
-                styles,
-                default_style,
-            );
+            let cstyle = tree.box_style_of(cid, styles, default_style);
             let idx = cells.len();
             cells.push(GridCell {
                 box_id: cid,
@@ -465,11 +461,7 @@ fn emit_placed_rows(
             let end_r = (cell.row + cell.rowspan).min(num_rows);
             let span_h = row_heights[cell.row..end_r].iter().sum::<f32>()
                 + gap_v * end_r.saturating_sub(cell.row).saturating_sub(1) as f32;
-            let cstyle = box_style(
-                tree.get(cell.box_id).and_then(|n| n.dom_slot),
-                styles,
-                &default_style,
-            );
+            let cstyle = tree.box_style_of(cell.box_id, styles, &default_style);
             let align_dy = match cstyle.vertical_align {
                 VerticalAlign::Top | VerticalAlign::TextTop => 0.0,
                 VerticalAlign::Bottom | VerticalAlign::TextBottom => {

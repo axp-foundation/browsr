@@ -157,6 +157,7 @@ fn generates_before_after_and_marker_boxes() {
     pseudos.insert(
         (item_slot, PseudoElementKind::Before),
         ComputedStyle {
+            display: crate::css::Display::Inline,
             content: ContentValue::Items(vec![ContentItem::String("[".to_owned())]),
             ..ComputedStyle::default()
         },
@@ -164,6 +165,7 @@ fn generates_before_after_and_marker_boxes() {
     pseudos.insert(
         (item_slot, PseudoElementKind::After),
         ComputedStyle {
+            display: crate::css::Display::Inline,
             content: ContentValue::Items(vec![ContentItem::String("]".to_owned())]),
             ..ComputedStyle::default()
         },
@@ -474,4 +476,168 @@ fn deep_220_level_dom_builds_without_stack_overflow() {
     let tree = build_box_tree(&dom, &styles);
     assert!(tree.box_for_slot(slot_by_id(&dom, "leaf")).is_some());
     assert!(tree.len() > 220);
+}
+
+#[test]
+fn layout_with_custom_font_resolver_uses_page_font_metrics() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let html = r#"<!doctype html><html><body style="margin:0;font-size:16px"><div id="t" style="float:left">Hello World</div></body></html>"#;
+    let dom = parse_html_chunked(html);
+    let styles = compute_styles(&dom);
+    let vp = Viewport {
+        width: 800.0,
+        height: 600.0,
+        scroll_x: 0.0,
+        scroll_y: 0.0,
+    };
+    let calls = AtomicUsize::new(0);
+    let font_bytes = crate::fonts::resolve_bundled_orlo_font(None, 700, false);
+    let font_id = crate::fonts::FontId::bundled(0);
+    let resolver = |_: &ComputedStyle, _: &str| {
+        calls.fetch_add(1, Ordering::Relaxed);
+        Some((font_id, font_bytes))
+    };
+    let layout = crate::layout::compute_layout_with_resources(
+        &dom,
+        &styles,
+        vp,
+        None,
+        None,
+        Some(&resolver),
+    );
+    assert!(
+        calls.load(Ordering::Relaxed) > 0,
+        "layout must invoke custom font resolver during text measurement"
+    );
+    let t_box = layout.get(slot_by_id(&dom, "t")).expect("t box");
+    assert!(t_box.bounds.width > 0.0);
+}
+
+#[test]
+fn pseudo_element_layout_cases_from_layout_combined() {
+    let vp = Viewport {
+        width: 800.0,
+        height: 600.0,
+        scroll_x: 0.0,
+        scroll_y: 0.0,
+    };
+    let run = |html: &str| {
+        let dom = parse_html_chunked(html);
+        let styles = compute_styles(&dom);
+        let layout = crate::layout::compute_layout(&dom, &styles, vp);
+        (dom, layout)
+    };
+
+    // 1. ::before block takes room
+    let html1 = r#"<!doctype html><html><head><style>
+      body{margin:0;font:10px/12px Arial}
+      #h .p::before{content:'';display:block;height:15px}
+    </style></head><body><div id="h"><div id="m" class="p m">x</div></div></body></html>"#;
+    let (dom1, l1) = run(html1);
+    let m1 = l1.get(slot_by_id(&dom1, "m")).expect("m1");
+    assert!(
+        (m1.bounds.height - 27.0).abs() <= 1.0,
+        "::before block h = {}, want 27",
+        m1.bounds.height
+    );
+
+    // 2. ::before inline text pushes sibling right
+    let html2 = r#"<!doctype html><html><head><style>
+      body{margin:0;font:10px/12px Arial}
+      #h .p::before{content:'abc'}
+    </style></head><body><div id="h"><div style="width:400px"><span class="p"></span><b id="k" class="k">x</b></div></div></body></html>"#;
+    let (dom2, l2) = run(html2);
+    let k2 = l2.get(slot_by_id(&dom2, "k")).expect("k2");
+    assert!(
+        k2.bounds.x > 10.0,
+        "::before inline text should push k right, got x = {}",
+        k2.bounds.x
+    );
+
+    // 3. ::before inline-block icon takes 20x5px and pushes inline text right
+    let html3 = r#"<!doctype html><html><head><style>
+      body{margin:0;font:10px/12px Arial}
+      #h .p::before{content:'';display:inline-block;width:20px;height:5px}
+    </style></head><body><div id="h"><div style="width:400px"><span id="m" class="p m">x</span></div></div></body></html>"#;
+    let (dom3, l3) = run(html3);
+    let m_slot = slot_by_id(&dom3, "m");
+    let pseudo3 = l3
+        .boxes()
+        .iter()
+        .find(|b| b.is_pseudo && b.slot_index == m_slot)
+        .expect("::before inline-block pseudo box");
+    assert!(
+        (pseudo3.bounds.width - 20.0).abs() <= 1.0 && (pseudo3.bounds.height - 5.0).abs() <= 1.0,
+        "::before inline-block got {:?}, want 20x5",
+        pseudo3.bounds
+    );
+    let m3 = l3.get(m_slot).expect("m3");
+    assert!(
+        m3.bounds.x >= 19.5,
+        "::before inline-block should push 'x' right to >=20, got x = {}",
+        m3.bounds.x
+    );
+
+    // 4. clearfix ::after expands parent past float
+    let html4 = r#"<!doctype html><html><head><style>
+      body{margin:0;font:10px/12px Arial}
+      #h .p::after{content:'';display:table;clear:both}
+    </style></head><body><div id="h"><div id="m" class="p m"><i style="float:left;width:5px;height:33px"></i></div></div></body></html>"#;
+    let (dom4, l4) = run(html4);
+    let m4 = l4.get(slot_by_id(&dom4, "m")).expect("m4");
+    assert!(
+        (m4.bounds.height - 33.0).abs() <= 1.0,
+        "clearfix ::after h = {}, want 33",
+        m4.bounds.height
+    );
+
+    // 5. flex: ::before is a flex item
+    let html5 = r#"<!doctype html><html><head><style>
+      body{margin:0;font:10px/12px Arial}
+      #h .p{display:flex}
+      #h .p::before{content:'';width:25px}
+    </style></head><body><div id="h"><div class="p"><i id="k" class="k" style="width:5px;height:5px"></i></div></div></body></html>"#;
+    let (dom5, l5) = run(html5);
+    let k5 = l5.get(slot_by_id(&dom5, "k")).expect("k5");
+    assert!(
+        (k5.bounds.x - 25.0).abs() <= 1.0,
+        "flex ::before item k.x = {}, want 25",
+        k5.bounds.x
+    );
+}
+
+#[test]
+fn pseudo_element_content_evaluates_attr_and_counters() {
+    let html = r#"<!doctype html><html><head><style>
+      body{margin:0;font:10px/12px Arial;counter-reset:sec}
+      .item{counter-increment:sec}
+      .item::before{content:counter(sec) ". " attr(data-label)}
+    </style></head><body>
+      <div id="a" class="item" data-label="Alpha"></div>
+      <div id="b" class="item" data-label="Beta"></div>
+    </body></html>"#;
+    let dom = parse_html_chunked(html);
+    let styles = compute_styles(&dom);
+    let pseudos = crate::css::compute_pseudo_styles(
+        &dom,
+        &styles,
+        &crate::css::MediaEnv::default(),
+        &crate::css::InteractionState::default(),
+    );
+    let a = slot_by_id(&dom, "a");
+    let b = slot_by_id(&dom, "b");
+    let pa = pseudos
+        .get(&(a, PseudoElementKind::Before))
+        .expect("a::before");
+    let pb = pseudos
+        .get(&(b, PseudoElementKind::Before))
+        .expect("b::before");
+    assert_eq!(
+        pa.content,
+        ContentValue::Items(vec![ContentItem::String("1. Alpha".to_owned())])
+    );
+    assert_eq!(
+        pb.content,
+        ContentValue::Items(vec![ContentItem::String("2. Beta".to_owned())])
+    );
 }

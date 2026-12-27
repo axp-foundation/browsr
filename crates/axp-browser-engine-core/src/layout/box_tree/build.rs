@@ -3,19 +3,19 @@
 use std::collections::HashMap;
 
 use crate::css::{
-    ComputedStyle, ContentItem, ContentValue, Display, Float, ListStyleType, MulticolSpec,
-    Overflow, Position, PseudoElementKind, StyleMap,
+    ComputedStyle, Display, Float, ListStyleType, MulticolSpec, Overflow, Position,
+    PseudoElementKind, StyleMap,
 };
 use crate::dom::{NodeKind, NodeSlot, ShadowMode, SlabDom};
 use crate::images::DecodedImageCache;
 
 use super::build_meta::{collect_table_col_specs, record_element_metadata};
+use super::build_pseudo::{alloc_marker_box, alloc_pseudo_box};
 use super::tree::{
     ABSENT_BOX, BoxId, BoxKind, BoxTree, FormattingContext, LayoutBoxNode, PseudoKind,
 };
 
-/// Optional map supplying resolved styles for `::before`, `::after`, and `::marker` pseudo-elements.
-pub type PseudoStyleMap = HashMap<(u32, PseudoElementKind), ComputedStyle>;
+pub use crate::css::PseudoStyleMap;
 
 /// Build a [`BoxTree`] from `dom` and `styles` without external pseudo-element styles.
 #[must_use]
@@ -53,7 +53,20 @@ pub(crate) fn build_box_tree_with_resources(
         table_cols: HashMap::new(),
         table_sections: HashMap::new(),
         replaced_meta: HashMap::new(),
+        pseudo_styles: HashMap::new(),
     };
+    if let Some(ps_map) = pseudo_styles {
+        tree.pseudo_styles.reserve(ps_map.len());
+        for (&(slot, kind), style) in ps_map {
+            let pk = match kind {
+                PseudoElementKind::Before => PseudoKind::Before,
+                PseudoElementKind::After => PseudoKind::After,
+                PseudoElementKind::Marker => PseudoKind::Marker,
+                _ => continue,
+            };
+            tree.pseudo_styles.insert((slot, pk), style.clone());
+        }
+    }
 
     let doc_slot = dom.document_slot();
     let Some(doc_node) = dom.get(doc_slot) else {
@@ -240,12 +253,17 @@ fn visit_child_slot(
     record_element_metadata(
         tree, box_id, node_kind, node_fc, slot, style, images, base_url,
     );
+    let parent_is_flex_or_grid = matches!(
+        node_kind,
+        BoxKind::Flex | BoxKind::InlineFlex | BoxKind::Grid | BoxKind::InlineGrid
+    );
     let mut next_frame = Frame::new_box(child_slot, box_id);
     if let Some(before_id) = alloc_pseudo_box(
         tree,
         child_slot,
         slot.generation,
         PseudoKind::Before,
+        parent_is_flex_or_grid,
         pseudo_styles,
     ) {
         next_frame.collected_children.push(before_id);
@@ -277,17 +295,23 @@ fn finalize_frame(
     let Some(box_id) = done.box_id else {
         return;
     };
-    let generation = tree.get(box_id).map_or(0, |n| n.slot_generation);
+    let (generation, kind) = tree
+        .get(box_id)
+        .map_or((0, BoxKind::Block), |n| (n.slot_generation, n.kind));
+    let parent_is_flex_or_grid = matches!(
+        kind,
+        BoxKind::Flex | BoxKind::InlineFlex | BoxKind::Grid | BoxKind::InlineGrid
+    );
     if let Some(after_id) = alloc_pseudo_box(
         tree,
         done.dom_slot,
         generation,
         PseudoKind::After,
+        parent_is_flex_or_grid,
         pseudo_styles,
     ) {
         done.collected_children.push(after_id);
     }
-    let kind = tree.get(box_id).map_or(BoxKind::Block, |n| n.kind);
     let children = if matches!(
         kind,
         BoxKind::Flex | BoxKind::InlineFlex | BoxKind::Grid | BoxKind::InlineGrid
@@ -604,11 +628,15 @@ fn classify_element(
     };
     let out_of_flow = out_of_flow_of(s);
     let float = s.float;
+    let blockify = float != Float::None || out_of_flow.is_some();
     let disp_str = s.display_computed.as_deref();
     let kind = match (disp_str, s.display) {
+        (Some("inline-block"), _) if blockify => BoxKind::Block,
         (Some("inline-block"), _) => BoxKind::InlineBlock,
+        (Some("inline-flex"), _) if blockify => BoxKind::Flex,
         (Some("inline-flex"), _) => BoxKind::InlineFlex,
         (_, Display::Flex) => BoxKind::Flex,
+        (Some("inline-grid"), _) if blockify => BoxKind::Grid,
         (Some("inline-grid"), _) => BoxKind::InlineGrid,
         (_, Display::Grid) => BoxKind::Grid,
         (Some("inline-table"), _) | (_, Display::Table) => BoxKind::Table,
@@ -618,6 +646,7 @@ fn classify_element(
         (_, Display::TableRow) | (Some("table-row"), _) => BoxKind::TableRow,
         (_, Display::TableCell) | (Some("table-cell"), _) => BoxKind::TableCell,
         (Some("table-caption"), _) => BoxKind::TableCaption,
+        (_, Display::Inline) if blockify => BoxKind::Block,
         (_, Display::Inline) => BoxKind::Inline,
         (_, Display::FlowRoot) => BoxKind::Block,
         _ => match tag.to_ascii_lowercase().as_str() {
@@ -659,7 +688,7 @@ fn classify_element(
     (kind, fc, creates_bfc, out_of_flow, float)
 }
 
-fn out_of_flow_of(s: &ComputedStyle) -> Option<Position> {
+pub(super) fn out_of_flow_of(s: &ComputedStyle) -> Option<Position> {
     matches!(s.position, Position::Absolute | Position::Fixed).then_some(s.position)
 }
 
@@ -692,80 +721,4 @@ fn default_tag_box_kind(tag: &str) -> BoxKind {
         | "sub" | "sup" | "abbr" | "cite" | "q" | "mark" | "time" | "br" => BoxKind::Inline,
         _ => BoxKind::Block,
     }
-}
-
-fn alloc_pseudo_box(
-    tree: &mut BoxTree,
-    dom_slot: u32,
-    generation: u32,
-    pseudo: PseudoKind,
-    pseudo_styles: Option<&PseudoStyleMap>,
-) -> Option<BoxId> {
-    let kind_key = match pseudo {
-        PseudoKind::Before => PseudoElementKind::Before,
-        PseudoKind::After => PseudoElementKind::After,
-        PseudoKind::Marker => PseudoElementKind::Marker,
-    };
-    let style = pseudo_styles?.get(&(dom_slot, kind_key))?;
-    let text = content_to_plain_text(&style.content)?;
-    tree.alloc(LayoutBoxNode {
-        dom_slot: Some(dom_slot),
-        slot_generation: generation,
-        kind: BoxKind::Pseudo,
-        formatting_context: FormattingContext::None,
-        is_bfc: false,
-        out_of_flow: out_of_flow_of(style),
-        float: style.float,
-        pseudo: Some(pseudo),
-        text: Some(text),
-        parent: None,
-        children: 0..0,
-    })
-}
-
-fn alloc_marker_box(
-    tree: &mut BoxTree,
-    dom_slot: u32,
-    generation: u32,
-    style: Option<&ComputedStyle>,
-    pseudo_styles: Option<&PseudoStyleMap>,
-) -> Option<BoxId> {
-    let text = if let Some(ms) =
-        pseudo_styles.and_then(|m| m.get(&(dom_slot, PseudoElementKind::Marker)))
-    {
-        content_to_plain_text(&ms.content).unwrap_or_else(|| "\u{2022} ".to_owned())
-    } else {
-        match style.map(|s| &s.list_style_type) {
-            Some(ListStyleType::Circle) => "\u{25E6} ".to_owned(),
-            Some(ListStyleType::Square) => "\u{25AA} ".to_owned(),
-            Some(ListStyleType::None) => return None,
-            _ => "\u{2022} ".to_owned(),
-        }
-    };
-    tree.alloc(LayoutBoxNode {
-        dom_slot: Some(dom_slot),
-        slot_generation: generation,
-        kind: BoxKind::Marker,
-        formatting_context: FormattingContext::None,
-        is_bfc: false,
-        out_of_flow: None,
-        float: Float::None,
-        pseudo: Some(PseudoKind::Marker),
-        text: Some(text),
-        parent: None,
-        children: 0..0,
-    })
-}
-
-fn content_to_plain_text(content: &ContentValue) -> Option<String> {
-    let ContentValue::Items(items) = content else {
-        return None;
-    };
-    let mut out = String::new();
-    for item in items {
-        if let ContentItem::String(t) = item {
-            out.push_str(t);
-        }
-    }
-    Some(out)
 }

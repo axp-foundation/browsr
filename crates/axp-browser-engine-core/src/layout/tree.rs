@@ -203,6 +203,8 @@ pub struct LayoutBox {
     pub pointer_events_none: bool,
     /// Whether this box represents a raw text node (excluded from direct hit-test targeting).
     pub is_text: bool,
+    /// Whether this box represents a generated `::before`, `::after`, or `::marker` pseudo-element.
+    pub is_pseudo: bool,
     /// Whether this box is `disabled` or lies inside an `inert` subtree.
     pub inert_or_disabled: bool,
     /// Whether this box holds password or `-webkit-text-security` content requiring redaction.
@@ -369,7 +371,8 @@ impl LayoutTree {
         let len = slot_capacity.max(max_slot);
         let mut by_slot = vec![ABSENT_BOX_INDEX; len];
         for (idx, b) in boxes.iter().enumerate() {
-            if let Ok(box_idx) = u32::try_from(idx)
+            if !b.is_pseudo
+                && let Ok(box_idx) = u32::try_from(idx)
                 && box_idx != ABSENT_BOX_INDEX
                 && let Some(entry) = by_slot.get_mut(b.slot_index as usize)
             {

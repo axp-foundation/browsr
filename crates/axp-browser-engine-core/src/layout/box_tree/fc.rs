@@ -364,10 +364,7 @@ fn process_walk_frame<'a>(
         return;
     };
     let default_style = ComputedStyle::default();
-    let node_style = node
-        .dom_slot
-        .and_then(|s| styles.get(&s))
-        .unwrap_or(&default_style);
+    let node_style = tree.node_style(node, styles, &default_style);
     let (abs_x, abs_y, own_clip, child_clip, next_offset_parent) = resolve_frame_position(
         &frame,
         node.dom_slot,
@@ -381,11 +378,10 @@ fn process_walk_frame<'a>(
 
     let mut my_slot = frame.parent_slot;
     if let Some(slot_idx) = node.dom_slot
-        && node.pseudo.is_none()
         && let Some(lb) = build_layout_box(
             node,
             slot_idx,
-            styles.get(&slot_idx),
+            Some(node_style),
             &placed.fragment,
             abs_x,
             abs_y,
@@ -401,7 +397,9 @@ fn process_walk_frame<'a>(
     {
         *paint_order = paint_order.saturating_add(1);
         boxes.push(lb);
-        my_slot = Some(slot_idx);
+        if node.pseudo.is_none() {
+            my_slot = Some(slot_idx);
+        }
     }
     emit_inline_run_boxes(
         &placed.fragment.inline_runs,
@@ -584,6 +582,7 @@ fn emit_inline_run_boxes(
                 visible: pstyle.visibility == Visibility::Visible,
                 pointer_events_none: pstyle.pointer_events_none,
                 is_text: false,
+                is_pseudo: false,
                 inert_or_disabled: run_inert,
                 is_sensitive: run_sensitive,
                 is_sticky: false,
@@ -613,6 +612,7 @@ fn emit_inline_run_boxes(
             visible: tstyle.visibility == Visibility::Visible,
             pointer_events_none: tstyle.pointer_events_none,
             is_text: true,
+            is_pseudo: false,
             inert_or_disabled: run_inert,
             is_sensitive: run_sensitive,
             is_sticky: false,
@@ -747,6 +747,7 @@ fn build_layout_box(
         visible: s.visibility == Visibility::Visible,
         pointer_events_none: s.pointer_events_none,
         is_text: node.kind == BoxKind::Text,
+        is_pseudo: node.pseudo.is_some(),
         inert_or_disabled,
         is_sensitive,
         is_sticky: s.position == Position::Sticky,

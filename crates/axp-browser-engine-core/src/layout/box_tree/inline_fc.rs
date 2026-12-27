@@ -11,7 +11,7 @@ use crate::layout::tree::InlineRun;
 use crate::shaping_metrics::VariableAxisConfig;
 use crate::text_shaping::TextDirection;
 
-use super::block_fc::{FontContext, box_style, layout_block_box_with_memo, resolve_edges};
+use super::block_fc::{FontContext, layout_block_box_with_memo, resolve_edges};
 use super::fc::{AvailableSize, ConstraintSpace, FloatSpace, Fragment, PlacedChild, SizingMode};
 use super::memo::LayoutMemo;
 use super::tree::{BoxId, BoxKind, BoxTree};
@@ -133,7 +133,23 @@ pub(super) fn layout_inline_box_with_memo(
         return Fragment::default();
     };
     let default_style = ComputedStyle::default();
-    let container_style = box_style(node.dom_slot, styles, &default_style);
+    let container_style = if node.kind == BoxKind::AnonymousBlock {
+        let mut cur = node.parent;
+        let mut found = &default_style;
+        while let Some(pid) = cur {
+            let Some(pnode) = tree.get(pid) else {
+                break;
+            };
+            if pnode.dom_slot.is_some() {
+                found = tree.node_style(pnode, styles, &default_style);
+                break;
+            }
+            cur = pnode.parent;
+        }
+        found
+    } else {
+        tree.node_style(node, styles, &default_style)
+    };
     let avail_w = space
         .available_width
         .unwrap_or(space.pct_base_width.unwrap_or(0.0))
@@ -143,13 +159,19 @@ pub(super) fn layout_inline_box_with_memo(
         .text_indent
         .resolve_with_viewport(avail_w, space.viewport.width, space.viewport.height)
         .unwrap_or(0.0);
-    let default_lh = resolve_line_height_px(
-        fonts.font,
-        container_style.font_size,
-        VariableAxisConfig::default(),
-        container_style.line_height,
-    )
-    .max(container_style.font_size);
+    let default_lh = fonts
+        .with_font(container_style, " ", |font, _| {
+            resolve_line_height_px(
+                font,
+                container_style.font_size,
+                VariableAxisConfig::from_css(
+                    container_style.font_weight,
+                    container_style.font_stretch,
+                ),
+                container_style.line_height,
+            )
+        })
+        .max(container_style.font_size);
 
     let mut items = Vec::new();
     collect_inline_items(
@@ -208,10 +230,14 @@ fn collect_inline_items(
         let Some(cnode) = tree.get(cid) else {
             continue;
         };
-        let cstyle = cnode
-            .dom_slot
-            .and_then(|s| styles.get(&s))
-            .unwrap_or(cur_style);
+        let cstyle = if cnode.pseudo.is_some() {
+            tree.node_style(cnode, styles, cur_style)
+        } else {
+            cnode
+                .dom_slot
+                .and_then(|s| styles.get(&s))
+                .unwrap_or(cur_style)
+        };
         match cnode.kind {
             BoxKind::Text | BoxKind::Pseudo | BoxKind::Marker => {
                 if let Some(raw) = cnode.text.as_deref() {
@@ -284,13 +310,12 @@ fn emit_text_items(
     if normalized.is_empty() {
         return;
     }
-    let lh = resolve_line_height_px(
-        fonts.font,
-        style.font_size,
-        VariableAxisConfig::default(),
-        style.line_height,
-    )
-    .max(0.0);
+    let axes = VariableAxisConfig::from_css(style.font_weight, style.font_stretch);
+    let lh = fonts
+        .with_font(style, &normalized, |font, _| {
+            resolve_line_height_px(font, style.font_size, axes, style.line_height)
+        })
+        .max(0.0);
 
     let paint = TextRunPaint::from_style(style);
     let segments = normalized.split('\n');
@@ -352,12 +377,9 @@ pub(super) fn measure_token(tok: &str, style: &ComputedStyle, fonts: FontContext
         return 0.0;
     }
     let axes = VariableAxisConfig::from_css(style.font_weight, style.font_stretch);
-    let base = if fonts.font.is_some() {
-        measure_line_width_identified(fonts.font, fonts.font_id, tok, style.font_size, axes)
-    } else {
-        let bundled = crate::layout::taffy_style::cached_bundled_font(style);
-        measure_line_width_identified(bundled, None, tok, style.font_size, axes)
-    };
+    let base = fonts.with_font(style, tok, |font, font_id| {
+        measure_line_width_identified(font, font_id, tok, style.font_size, axes)
+    });
     let ls_extra = if style.letter_spacing.is_finite() && style.letter_spacing != 0.0 {
         style.letter_spacing * tok.chars().count() as f32
     } else {

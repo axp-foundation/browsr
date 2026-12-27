@@ -5,9 +5,7 @@ use crate::layout::multicol::{
     ColumnItem, MulticolConfig, layout_multicol, resolve_column_geometry,
 };
 
-use super::block_fc::{
-    BoxEdgesResolved, FontContext, box_style, layout_block_box_with_memo, resolve_edges,
-};
+use super::block_fc::{BoxEdgesResolved, FontContext, layout_block_box_with_memo, resolve_edges};
 use super::fc::{AvailableSize, ConstraintSpace, FloatSpace, Fragment, PlacedChild, SizingMode};
 use super::memo::LayoutMemo;
 use super::tree::{BoxId, BoxTree};
@@ -48,7 +46,7 @@ pub(super) fn layout_multicol_box(
         if cnode.out_of_flow.is_some() {
             continue;
         }
-        let cstyle = box_style(cnode.dom_slot, styles, &default_style);
+        let cstyle = tree.node_style(cnode, styles, &default_style);
         let span_all = cstyle
             .multicol
             .as_deref()

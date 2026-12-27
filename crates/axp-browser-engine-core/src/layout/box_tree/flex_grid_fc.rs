@@ -26,7 +26,7 @@ use crate::layout::text_measure::{
 use crate::layout::tree::{InlineRun, Viewport};
 use crate::shaping_metrics::VariableAxisConfig;
 
-use super::block_fc::{BoxEdgesResolved, FontContext, box_style, layout_block_box_with_known_size};
+use super::block_fc::{BoxEdgesResolved, FontContext, layout_block_box_with_known_size};
 use super::fc::{AvailableSize, ConstraintSpace, FloatSpace, Fragment, PlacedChild, SizingMode};
 use super::memo::LayoutMemo;
 use super::tree::{BoxId, BoxKind, BoxTree, FormattingContext};
@@ -75,11 +75,7 @@ impl<'a, 'f, 'm> BoxTreeTaffyAdapter<'a, 'f, 'm> {
         memo: &'m mut LayoutMemo,
     ) -> Self {
         let default_style = ComputedStyle::default();
-        let container_style = box_style(
-            tree.get(box_id).and_then(|n| n.dom_slot),
-            styles,
-            &default_style,
-        );
+        let container_style = tree.box_style_of(box_id, styles, &default_style);
         let parent_display = match tree.get(box_id).map(|n| n.formatting_context) {
             Some(FormattingContext::Grid) => Some(Display::Grid),
             Some(FormattingContext::Flex) => Some(Display::Flex),
@@ -118,11 +114,7 @@ impl<'a, 'f, 'm> BoxTreeTaffyAdapter<'a, 'f, 'm> {
         let mut child_styles = Vec::with_capacity(len);
 
         for (idx, cid) in in_flow.into_iter().enumerate() {
-            let cstyle = box_style(
-                tree.get(cid).and_then(|n| n.dom_slot),
-                styles,
-                &default_style,
-            );
+            let cstyle = tree.box_style_of(cid, styles, &default_style);
             let tstyle = translate_box_style(
                 cstyle,
                 Some(container_style),
@@ -183,7 +175,7 @@ impl<'a, 'f, 'm> BoxTreeTaffyAdapter<'a, 'f, 'm> {
             cnode.kind,
             BoxKind::Text | BoxKind::Pseudo | BoxKind::Marker
         ) {
-            return layout_text_item(cnode, self.styles, self.fonts, inputs);
+            return layout_text_item(self.tree, cnode, self.styles, self.fonts, inputs);
         }
         let child_space = ConstraintSpace {
             available_width: taffy_to_available(inputs.available_space.width),
@@ -649,33 +641,26 @@ fn taffy_to_available(avail: AvailableSpace) -> AvailableSize {
 }
 
 fn layout_text_item(
+    tree: &BoxTree,
     node: &super::tree::LayoutBoxNode,
     styles: &StyleMap,
     fonts: FontContext<'_>,
     inputs: LayoutInput,
 ) -> Fragment {
     let default_style = ComputedStyle::default();
-    let style = box_style(node.dom_slot, styles, &default_style);
+    let style = tree.node_style(node, styles, &default_style);
     let raw = node.text.as_deref().unwrap_or("");
     let text = normalize_whitespace(raw, style.white_space, false);
     if text.is_empty() {
         return Fragment::default();
     }
-    let measured_w = measure_line_width_identified(
-        fonts.font,
-        fonts.font_id,
-        &text,
-        style.font_size,
-        VariableAxisConfig::default(),
-    )
-    .max(0.0);
-    let lh = resolve_line_height_px(
-        fonts.font,
-        style.font_size,
-        VariableAxisConfig::default(),
-        style.line_height,
-    )
-    .max(style.font_size);
+    let axes = VariableAxisConfig::from_css(style.font_weight, style.font_stretch);
+    let (measured_w, lh) = fonts.with_font(style, &text, |font, font_id| {
+        let w = measure_line_width_identified(font, font_id, &text, style.font_size, axes).max(0.0);
+        let h = resolve_line_height_px(font, style.font_size, axes, style.line_height)
+            .max(style.font_size);
+        (w, h)
+    });
     let w = inputs.known_dimensions.width.unwrap_or(measured_w);
     let h = inputs.known_dimensions.height.unwrap_or(lh);
     let baseline = (h > 0.0).then_some(h * 0.8);

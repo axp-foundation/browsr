@@ -6,7 +6,7 @@ use crate::css::{ComputedStyle, Length, Position, StyleMap};
 use crate::layout::tree::Rect;
 use crate::text_shaping::TextDirection;
 
-use super::block_fc::{BoxEdgesResolved, FontContext, box_style, resolve_edges};
+use super::block_fc::{BoxEdgesResolved, FontContext, resolve_edges};
 use super::fc::{AvailableSize, ConstraintSpace, FloatSpace, Fragment, PlacedChild, SizingMode};
 use super::memo::LayoutMemo;
 use super::tree::{BoxId, BoxTree};
@@ -201,7 +201,7 @@ pub(super) fn layout_out_of_flow_box(
             fragment: Fragment::default(),
         };
     };
-    let style = box_style(node.dom_slot, styles, &default_style);
+    let style = tree.node_style(node, styles, &default_style);
     let cb_space = ConstraintSpace {
         available_width: AvailableSize::Definite(cb_w.max(0.0)),
         available_height: AvailableSize::Definite(cb_h.max(0.0)),
