@@ -388,6 +388,19 @@ fn build_css_rule_obj(vm: &mut Vm, sheet: Handle, ri: usize, css: &str) -> EcmaR
         };
         let st = style_decl_proxy(vm, d)?;
         define_readonly_prop(vm, obj, "style", JsValue::from_handle(st))?;
+        let mut nested = Vec::new();
+        if let Some((_, body, _)) = split_rule_block(css)
+            && body.contains('{')
+        {
+            for sub_css in split_top_level_rules(body) {
+                if sub_css.contains('{') {
+                    let sub_obj = build_css_rule_obj(vm, sheet, ri, &sub_css)?;
+                    nested.push(JsValue::from_handle(sub_obj));
+                }
+            }
+        }
+        let nested_list = alloc_dom_list(vm, nested, "CSSRuleList")?;
+        define_readonly_prop(vm, obj, "cssRules", JsValue::from_handle(nested_list))?;
     }
     Ok(obj)
 }

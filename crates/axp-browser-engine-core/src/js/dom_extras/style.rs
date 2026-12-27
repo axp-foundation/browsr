@@ -106,6 +106,18 @@ pub(crate) fn element_get_style(
     Ok(JsValue::from_handle(proxy))
 }
 
+/// Property setter for `el.style` (`[PutForwards=cssText]`).
+pub(crate) fn element_set_style(
+    vm: &mut Vm,
+    this: JsValue,
+    args: &[JsValue],
+) -> EcmaResult<JsValue> {
+    let handle = require_live_handle(vm, this)?;
+    let css = arg_str(vm, args, 0);
+    write_style_attr(vm, &handle, css);
+    Ok(js_undef())
+}
+
 struct StyleProxyData {
     element: ElementHandle,
     owner_wrapper: Option<Handle>,

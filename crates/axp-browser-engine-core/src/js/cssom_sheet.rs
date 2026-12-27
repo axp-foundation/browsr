@@ -185,7 +185,10 @@ pub(super) fn build_css_stylesheet(
     define_method(vm, obj, "replace", Box::new(sheet_replace))?;
     define_method(vm, obj, "insertRule", Box::new(sheet_insert_rule))?;
     define_method(vm, obj, "deleteRule", Box::new(sheet_delete_rule))?;
+    define_method(vm, obj, "removeRule", Box::new(sheet_delete_rule))?;
+    define_method(vm, obj, "addRule", Box::new(sheet_add_rule))?;
     define_accessor(vm, obj, "cssRules", Some(Box::new(sheet_get_rules)), None)?;
+    define_accessor(vm, obj, "rules", Some(Box::new(sheet_get_rules)), None)?;
     define_accessor(
         vm,
         obj,
@@ -287,6 +290,16 @@ fn sheet_insert_rule(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult
         sync_owner_style_element(vm, owner, &css)?;
     }
     Ok(js_num(idx as f64))
+}
+
+fn sheet_add_rule(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
+    let selector = arg_str(vm, args, 0);
+    let style = arg_str(vm, args, 1);
+    let rule = format!("{selector} {{ {style} }}");
+    let rule_v = crate::js::ecmar_rt::js_str(vm, &rule)?;
+    let idx_v = args.get(2).copied().unwrap_or_else(js_undef);
+    let _ = sheet_insert_rule(vm, this, &[rule_v, idx_v])?;
+    Ok(js_num(-1.0))
 }
 
 fn sheet_delete_rule(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
