@@ -17,8 +17,9 @@ use crate::js::iframe::with_doc_dom;
 
 use super::style_canon::{
     canonicalize_inline_value, expand_four_sides_inline, expand_grid_placement_inline,
-    four_sides_longhands, get_four_sides_shorthand, get_grid_placement_shorthand,
-    grid_placement_longhands, is_inline_color_prop,
+    expand_logical_pair_inline, four_sides_longhands, get_column_rule_shorthand,
+    get_four_sides_shorthand, get_grid_placement_shorthand, get_logical_pair_shorthand,
+    grid_placement_longhands, is_inline_color_prop, logical_pair_longhands,
 };
 
 #[derive(Clone, Copy)]
@@ -503,6 +504,12 @@ fn get_style_prop(vm: &Vm, handle: &ElementHandle, name: &str) -> String {
             if let Some(names) = four_sides_longhands(key) {
                 return get_four_sides_shorthand(css, key, names);
             }
+            if let Some((start_name, end_name)) = logical_pair_longhands(key) {
+                return get_logical_pair_shorthand(css, key, start_name, end_name);
+            }
+            if key.eq_ignore_ascii_case("column-rule") {
+                return get_column_rule_shorthand(css);
+            }
             if let Some((start_name, end_name)) = grid_placement_longhands(key) {
                 return get_grid_placement_shorthand(css, key, start_name, end_name);
             }
@@ -522,6 +529,7 @@ fn get_style_prop(vm: &Vm, handle: &ElementHandle, name: &str) -> String {
                 let expanded = expand_place_pair(k, v)
                     .map(|p| p.to_vec())
                     .or_else(|| expand_four_sides_inline(k, v))
+                    .or_else(|| expand_logical_pair_inline(k, v))
                     .or_else(|| expand_grid_placement_inline(k, v));
                 if let Some(pairs) = expanded
                     && let Some((_, val)) = pairs
@@ -554,6 +562,11 @@ fn expand_inline_shorthand(key: &str, value: &str) -> Option<Vec<(&'static str, 
         && validate_property_value(key, value)
     {
         return expand_four_sides_inline(key, value);
+    }
+    if (key.eq_ignore_ascii_case("margin-block") || key.eq_ignore_ascii_case("margin-inline"))
+        && validate_property_value(key, value)
+    {
+        return expand_logical_pair_inline(key, value);
     }
     if (key.eq_ignore_ascii_case("grid-row") || key.eq_ignore_ascii_case("grid-column"))
         && validate_property_value(key, value)
@@ -623,6 +636,11 @@ pub(crate) fn set_style_prop(vm: &Vm, handle: &ElementHandle, name: &str, value:
         || (is_filter_prop && crate::css::canonicalize_filter_value(new_val).is_some())
         || (key.eq_ignore_ascii_case("display")
             && crate::css::normalize_display_value(new_val).is_some())
+        || (key.eq_ignore_ascii_case("column-rule-width")
+            && matches!(
+                new_val.to_ascii_lowercase().as_str(),
+                "thin" | "medium" | "thick"
+            ))
     {
         true
     } else {
