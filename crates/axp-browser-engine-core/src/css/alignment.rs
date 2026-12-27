@@ -121,13 +121,17 @@ impl Alignment {
         valid.then_some(Self { keyword, safe })
     }
 
-    /// Return the CSS text of this value.
+    /// Return the CSS computed text of this value.
     #[must_use]
     pub fn to_css(self) -> String {
-        let name = KEYWORDS
-            .iter()
-            .find_map(|&(text, keyword)| (keyword == self.keyword).then_some(text))
-            .unwrap_or("normal");
+        let name = match self.keyword {
+            AlignKeyword::FlexStart => "flow-start",
+            AlignKeyword::FlexEnd => "flow-end",
+            _ => KEYWORDS
+                .iter()
+                .find_map(|&(text, keyword)| (keyword == self.keyword).then_some(text))
+                .unwrap_or("normal"),
+        };
         match self.safe {
             Some(true) => format!("safe {name}"),
             Some(false) => format!("unsafe {name}"),
@@ -198,5 +202,21 @@ mod tests {
         assert_eq!(ok("space-between", AlignProperty::AlignItems), None);
         assert_eq!(ok("safe stretch", AlignProperty::AlignSelf), None);
         assert_eq!(ok("center center", AlignProperty::AlignSelf), None);
+        assert_eq!(
+            ok("flex-start", AlignProperty::JustifySelf).as_deref(),
+            Some("flow-start")
+        );
+        assert_eq!(
+            ok("flex-end", AlignProperty::JustifySelf).as_deref(),
+            Some("flow-end")
+        );
+        assert_eq!(
+            ok("safe flex-end", AlignProperty::JustifyContent).as_deref(),
+            Some("safe flow-end")
+        );
+        assert_eq!(
+            ok("unsafe flex-start", AlignProperty::JustifyContent).as_deref(),
+            Some("unsafe flow-start")
+        );
     }
 }
