@@ -204,6 +204,7 @@ fn style_rule_selector_text_rejects_invalid_selectors() {
         var rule = document.styleSheets[0].cssRules[0];
         var invalid = [
             "", " ", "!!", "123", "-", "$", ":", "::", ":::",
+            "::gibberish", ":gibberish",
             ".", "#", "[]", "[", "()", "(", "{}", "{",
             "div > > p", "[href foo bar]", ":not()"
         ];
@@ -212,8 +213,23 @@ fn style_rule_selector_text_rejects_invalid_selectors() {
             check(rule.selectorText === ".style0", "reject:" + JSON.stringify(invalid[i]) + " got:" + rule.selectorText);
         }
 
-        rule.selectorText = "span > div";
-        check(rule.selectorText === "span > div", "accept:span > div");
+        var valid = [
+            "span > div",
+            "::before",
+            "::after",
+            "::first-line",
+            "::first-letter",
+            "::placeholder",
+            "::part(btn)",
+            "::slotted(span)",
+            "::-webkit-foobar",
+            "::-webkit-scrollbar"
+        ];
+        for (var j = 0; j < valid.length; j++) {
+            rule.selectorText = ".style0";
+            rule.selectorText = valid[j];
+            check(rule.selectorText === valid[j], "accept:" + valid[j] + " got:" + rule.selectorText);
+        }
 
         console.log(failed.length === 0 ? "ok" : "fail:" + failed.join(","));
         "##,

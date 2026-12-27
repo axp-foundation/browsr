@@ -391,15 +391,24 @@ fn parse_pseudo_selector(
     if let Some(name) = fn_name {
         return parse_functional_pseudo(&name, parser, current, depth);
     }
-    // Track `::after` for generated-content whitespace collapsing; other pseudo-elements never match.
+    // Track `::after` for generated-content whitespace collapsing; other known or
+    // `-webkit-` prefixed pseudo-elements are accepted as valid non-matching selectors.
     match parser.next_including_whitespace() {
-        Ok(Token::Ident(name)) if name.eq_ignore_ascii_case("after") => {
-            current.is_after_pseudo = true;
+        Ok(Token::Ident(name)) => {
+            let lower = name.to_ascii_lowercase();
+            if lower == "after" {
+                current.is_after_pseudo = true;
+            } else if is_known_pseudo_element(&lower) || lower.starts_with("-webkit-") {
+                current.never_match = true;
+            } else {
+                return None;
+            }
         }
-        Ok(Token::Ident(_)) => {
-            current.never_match = true;
-        }
-        Ok(Token::Function(_)) => {
+        Ok(Token::Function(name)) => {
+            let lower = name.to_ascii_lowercase();
+            if !is_known_functional_pseudo_element(&lower) && !lower.starts_with("-webkit-") {
+                return None;
+            }
             current.never_match = true;
             let _ = parser.parse_nested_block(|nested| {
                 while nested.next().is_ok() {}
@@ -409,6 +418,106 @@ fn parse_pseudo_selector(
         _ => return None,
     }
     Some((0, 0, 1))
+}
+
+fn is_known_pseudo_element(name: &str) -> bool {
+    matches!(
+        name,
+        "after"
+            | "before"
+            | "first-line"
+            | "first-letter"
+            | "selection"
+            | "placeholder"
+            | "marker"
+            | "backdrop"
+            | "file-selector-button"
+            | "target-text"
+            | "spelling-error"
+            | "grammar-error"
+            | "cue"
+            | "cue-region"
+            | "details-content"
+            | "search-text"
+            | "checkmark"
+            | "picker-icon"
+            | "view-transition"
+            | "view-transition-group"
+            | "view-transition-image-pair"
+            | "view-transition-old"
+            | "view-transition-new"
+            | "scroll-marker"
+            | "scroll-marker-group"
+            | "column"
+    )
+}
+
+fn is_known_functional_pseudo_element(name: &str) -> bool {
+    matches!(
+        name,
+        "part"
+            | "slotted"
+            | "cue"
+            | "cue-region"
+            | "highlight"
+            | "view-transition-group"
+            | "view-transition-image-pair"
+            | "view-transition-old"
+            | "view-transition-new"
+            | "picker"
+            | "scroll-button"
+    )
+}
+
+fn is_known_pseudo_class(name: &str) -> bool {
+    matches!(
+        name,
+        "link"
+            | "visited"
+            | "any-link"
+            | "local-link"
+            | "target"
+            | "target-within"
+            | "focus-visible"
+            | "focus-within"
+            | "valid"
+            | "invalid"
+            | "user-valid"
+            | "user-invalid"
+            | "required"
+            | "optional"
+            | "read-only"
+            | "read-write"
+            | "in-range"
+            | "out-of-range"
+            | "default"
+            | "autofill"
+            | "defined"
+            | "host"
+            | "modal"
+            | "open"
+            | "closed"
+            | "fullscreen"
+            | "picture-in-picture"
+            | "playing"
+            | "paused"
+            | "seeking"
+            | "buffering"
+            | "stalled"
+            | "muted"
+            | "volume-locked"
+            | "blank"
+            | "current"
+            | "past"
+            | "future"
+    )
+}
+
+fn is_known_functional_pseudo_class(name: &str) -> bool {
+    matches!(
+        name,
+        "dir" | "state" | "host" | "host-context" | "nth-col" | "nth-last-col"
+    )
 }
 
 fn parse_simple_pseudo(name: &str, current: &mut CompoundSelector) -> Option<(u32, u32, u32)> {
@@ -435,10 +544,15 @@ fn parse_simple_pseudo(name: &str, current: &mut CompoundSelector) -> Option<(u3
             current.is_after_pseudo = true;
             return Some((0, 0, 1));
         }
-        _ => {
+        "before" | "first-line" | "first-letter" => {
+            current.never_match = true;
+            return Some((0, 0, 1));
+        }
+        other if is_known_pseudo_class(other) => {
             current.never_match = true;
             return Some((0, 1, 0));
         }
+        _ => return None,
     };
     current.pseudos.push(pseudo);
     Some((0, 1, 0))
@@ -537,10 +651,11 @@ fn parse_functional_pseudo(
             current.pseudos.push(PseudoClass::Lang(lang));
             Some((0, 1, 0))
         }
-        _ => {
+        other if is_known_functional_pseudo_class(other) => {
             current.never_match = true;
             Some((0, 1, 0))
         }
+        _ => None,
     }
 }
 
@@ -863,6 +978,54 @@ mod tests {
         assert!(parse_selector_list_strict(":where( , )").is_err());
         assert!(parse_selector_list_strict(":not()").is_err());
         assert!(parse_selector_list_strict(".a[x]div").is_err());
+        assert!(parse_selector_list_strict("::gibberish").is_err());
+        assert!(parse_selector_list_strict(":gibberish").is_err());
+        assert!(parse_selector_list_strict(":gibberish(foo)").is_err());
+        assert!(parse_selector_list_strict("::gibberish(foo)").is_err());
+    }
+
+    #[test]
+    fn accepts_known_and_webkit_pseudo_selectors() {
+        let valid = [
+            "::before",
+            "::after",
+            "::first-line",
+            "::first-letter",
+            "::selection",
+            "::placeholder",
+            "::marker",
+            "::backdrop",
+            "::file-selector-button",
+            "::part(btn)",
+            "::slotted(span)",
+            "::cue",
+            "::target-text",
+            "::highlight(search)",
+            "::view-transition",
+            "::view-transition-group(root)",
+            "::details-content",
+            "::search-text",
+            "::spelling-error",
+            "::grammar-error",
+            ":before",
+            ":after",
+            ":first-line",
+            ":first-letter",
+            ":link",
+            ":visited",
+            ":focus-visible",
+            ":dir(rtl)",
+            "::-webkit-foobar",
+            "::-webkit-scrollbar",
+            "::-webkit-inner-spin-button",
+            "::-webkit-custom-fn(arg)",
+        ];
+        for sel in valid {
+            assert!(
+                parse_selector_list_strict(sel).is_ok(),
+                "expected valid selector: {sel}"
+            );
+        }
     }
 
     #[test]
