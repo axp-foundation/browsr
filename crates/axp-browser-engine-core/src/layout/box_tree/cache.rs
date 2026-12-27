@@ -1,12 +1,16 @@
 //! Kept fragment caching, relayout-boundary dirty marking, and persistent [`CachedBoxTree`].
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use crate::css::{ComputedStyle, Length, StyleMap};
 use crate::dom::SlabDom;
+use crate::images::DecodedImageCache;
 
-use super::block_fc::layout_box_tree_cached;
-use super::build::{PseudoStyleMap, build_box_tree, build_box_tree_with_pseudos};
+use super::block_fc::{FontContext, layout_box_tree_impl};
+use super::build::{
+    PseudoStyleMap, build_box_tree, build_box_tree_with_pseudos, build_box_tree_with_resources,
+};
 use super::damage::{StyleDamage, compute_style_damage};
 use super::fc::{ConstraintSpace, Fragment, PlacedChild};
 use super::tree::{BoxId, BoxTree, LayoutBoxNode};
@@ -163,6 +167,29 @@ impl FragmentCache {
             .as_ref()
             .map(|e| &e.fragment)
     }
+
+    /// Return the stored [`CachedFragment`] for `box_id` when it is marked clean.
+    #[must_use]
+    pub fn get_clean_entry(&self, box_id: BoxId) -> Option<&CachedFragment> {
+        if self.is_dirty(box_id) {
+            return None;
+        }
+        self.entries.get(box_id.index())?.as_ref()
+    }
+
+    /// Store a pre-built [`CachedFragment`] for `box_id` and mark it clean.
+    pub fn store_cached(&mut self, box_id: BoxId, cached: CachedFragment) {
+        let idx = box_id.index();
+        if idx >= self.entries.len() {
+            self.ensure_capacity(idx + 1);
+        }
+        if let Some(slot) = self.entries.get_mut(idx) {
+            *slot = Some(cached);
+        }
+        if let Some(flag) = self.dirty.get_mut(idx) {
+            *flag = false;
+        }
+    }
 }
 
 /// Return `true` when `node` acts as a relayout boundary.
@@ -263,6 +290,20 @@ impl CachedBoxTree {
         Self { tree, cache }
     }
 
+    /// Build a new [`CachedBoxTree`] with optional pseudo-element styles and image cache.
+    #[must_use]
+    pub(crate) fn build_with_resources(
+        dom: &SlabDom,
+        styles: &StyleMap,
+        pseudo_styles: Option<&PseudoStyleMap>,
+        images: Option<&DecodedImageCache>,
+        base_url: Option<&str>,
+    ) -> Self {
+        let tree = build_box_tree_with_resources(dom, styles, pseudo_styles, images, base_url);
+        let cache = FragmentCache::with_box_count(tree.len());
+        Self { tree, cache }
+    }
+
     /// Classify a style change on `dom_slot` and invalidate layout only when needed.
     ///
     /// [`StyleDamage::None`] and [`StyleDamage::PaintOnly`] leave the fragment cache intact.
@@ -301,9 +342,207 @@ impl CachedBoxTree {
         layout_box_tree_cached(&self.tree, styles, space, &mut self.cache)
     }
 
+    /// Lay out the tree using `fonts` and reusing kept fragments for every clean subtree.
+    #[must_use]
+    pub fn layout_with_fonts(
+        &mut self,
+        styles: &StyleMap,
+        space: ConstraintSpace,
+        fonts: FontContext<'_>,
+    ) -> Option<PlacedChild> {
+        layout_box_tree_with_fonts_cached(&self.tree, styles, space, fonts, &mut self.cache)
+    }
+
+    /// Carry over kept clean fragments from `prev` for every DOM subtree untouched by `dirty_roots`.
+    ///
+    /// Subtrees whose `BoxId`s shifted due to earlier sibling insertions are remapped in
+    /// lockstep by constant `BoxId` offset and verified against `(dom_slot, slot_generation)`.
+    /// Returns the number of top-level clean subtrees transferred.
+    pub fn transfer_clean_fragments(
+        &mut self,
+        prev: &CachedBoxTree,
+        dom: &SlabDom,
+        dirty_roots: &[u32],
+    ) -> usize {
+        if dirty_roots.is_empty() {
+            return 0;
+        }
+        let directly_dirty: HashSet<u32> = dirty_roots.iter().copied().collect();
+        let mut dirty_ancestors = HashSet::new();
+        for &root in dirty_roots {
+            let mut cur = dom.get(root).map(|n| n.parent);
+            while let Some(slot) = cur {
+                if !dirty_ancestors.insert(slot) {
+                    break;
+                }
+                let next = dom.get(slot).map(|n| n.parent);
+                if next == Some(slot) {
+                    break;
+                }
+                cur = next;
+            }
+        }
+        let Some(root_id) = self.tree.root() else {
+            return 0;
+        };
+        let mut transferred = 0usize;
+        let mut stack = vec![root_id];
+        while let Some(new_id) = stack.pop() {
+            let Some(new_node) = self.tree.get(new_id) else {
+                continue;
+            };
+            let Some(dom_slot) = new_node.dom_slot else {
+                for &cid in self.tree.children(new_id) {
+                    stack.push(cid);
+                }
+                continue;
+            };
+            if directly_dirty.contains(&dom_slot) {
+                continue;
+            }
+            if dirty_ancestors.contains(&dom_slot) {
+                for &cid in self.tree.children(new_id) {
+                    stack.push(cid);
+                }
+                continue;
+            }
+            if try_transfer_subtree(prev, dom_slot, new_node.slot_generation, new_id, self) {
+                transferred += 1;
+            }
+        }
+        transferred
+    }
+
     /// Rebuild the underlying box tree and reset all kept fragments.
     pub fn rebuild(&mut self, dom: &SlabDom, styles: &StyleMap) {
         self.tree = build_box_tree(dom, styles);
         self.cache = FragmentCache::with_box_count(self.tree.len());
     }
+}
+
+/// Lay out the entire [`BoxTree`] reusing clean entries from `cache`.
+#[must_use]
+pub fn layout_box_tree_cached(
+    tree: &BoxTree,
+    styles: &StyleMap,
+    space: ConstraintSpace,
+    cache: &mut FragmentCache,
+) -> Option<PlacedChild> {
+    layout_box_tree_with_fonts_cached(tree, styles, space, FontContext::default(), cache)
+}
+
+/// Lay out the entire [`BoxTree`] using `fonts` and reusing clean entries from `cache`.
+#[must_use]
+pub fn layout_box_tree_with_fonts_cached(
+    tree: &BoxTree,
+    styles: &StyleMap,
+    space: ConstraintSpace,
+    fonts: FontContext<'_>,
+    cache: &mut FragmentCache,
+) -> Option<PlacedChild> {
+    cache.ensure_capacity(tree.len());
+    layout_box_tree_impl(tree, styles, space, fonts, Some(cache))
+}
+
+fn try_transfer_subtree(
+    prev: &CachedBoxTree,
+    dom_slot: u32,
+    slot_generation: u32,
+    new_id: BoxId,
+    dst: &mut CachedBoxTree,
+) -> bool {
+    let Some(prev_id) = prev.tree.box_for_slot(dom_slot) else {
+        return false;
+    };
+    let Some(prev_node) = prev.tree.get(prev_id) else {
+        return false;
+    };
+    if prev_node.slot_generation != slot_generation {
+        return false;
+    }
+    let Some(prev_entry) = prev.cache.get_clean_entry(prev_id) else {
+        return false;
+    };
+    let delta = i64::from(new_id.0) - i64::from(prev_id.0);
+    let fragment = if delta == 0 {
+        if !verify_fragment_lockstep(&prev_entry.fragment, 0, &prev.tree, &dst.tree) {
+            return false;
+        }
+        Arc::clone(&prev_entry.fragment)
+    } else {
+        let Some(remapped) =
+            remap_fragment_with_delta(&prev_entry.fragment, delta, &prev.tree, &dst.tree)
+        else {
+            return false;
+        };
+        Arc::new(remapped)
+    };
+    dst.cache.store_cached(
+        new_id,
+        CachedFragment {
+            space: prev_entry.space,
+            known_w: prev_entry.known_w,
+            known_h: prev_entry.known_h,
+            fragment,
+        },
+    );
+    true
+}
+
+fn shift_box_id(id: BoxId, delta: i64, dst_len: usize) -> Option<BoxId> {
+    let shifted = i64::from(id.0).checked_add(delta)?;
+    if shifted < 0 || shifted as usize >= dst_len {
+        return None;
+    }
+    Some(BoxId(shifted as u32))
+}
+
+fn verify_box_pair(prev_tree: &BoxTree, new_tree: &BoxTree, prev_id: BoxId, new_id: BoxId) -> bool {
+    let (Some(a), Some(b)) = (prev_tree.get(prev_id), new_tree.get(new_id)) else {
+        return false;
+    };
+    a.dom_slot == b.dom_slot && a.slot_generation == b.slot_generation && a.kind == b.kind
+}
+
+fn verify_fragment_lockstep(
+    root: &Fragment,
+    delta: i64,
+    prev_tree: &BoxTree,
+    new_tree: &BoxTree,
+) -> bool {
+    let dst_len = new_tree.len();
+    let mut stack = vec![root];
+    while let Some(frag) = stack.pop() {
+        for child in &frag.children {
+            let Some(new_cid) = shift_box_id(child.box_id, delta, dst_len) else {
+                return false;
+            };
+            if !verify_box_pair(prev_tree, new_tree, child.box_id, new_cid) {
+                return false;
+            }
+            stack.push(&child.fragment);
+        }
+    }
+    true
+}
+
+fn remap_fragment_with_delta(
+    root: &Fragment,
+    delta: i64,
+    prev_tree: &BoxTree,
+    new_tree: &BoxTree,
+) -> Option<Fragment> {
+    if !verify_fragment_lockstep(root, delta, prev_tree, new_tree) {
+        return None;
+    }
+    let dst_len = new_tree.len();
+    let mut cloned = root.clone();
+    let mut stack = vec![&mut cloned];
+    while let Some(frag) = stack.pop() {
+        for child in &mut frag.children {
+            child.box_id = shift_box_id(child.box_id, delta, dst_len)?;
+            stack.push(&mut child.fragment);
+        }
+    }
+    Some(cloned)
 }

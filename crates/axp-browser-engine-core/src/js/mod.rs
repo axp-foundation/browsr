@@ -145,6 +145,7 @@ pub use autoplay::{
 
 pub use backend::{FarblingSeed, JsFetchResponse, JsLimits, JsRunOutcome, RafMode, WatchdogTimer};
 pub(crate) use data_url::{decode_data_url, decode_data_url_script};
+pub(crate) use doc_layout_cache::{LayoutResources, SharedLayoutSnapshot};
 pub(crate) use dom_bridge::FetchCacheMap;
 pub use dom_bridge::JsPendingFetch;
 pub use ecmar_backend::{EcmarEvalReport, JsEngineKind, eval_with_ecmar};

@@ -399,7 +399,7 @@ pub struct LayoutTree {
 }
 
 impl LayoutTree {
-    pub(super) fn new(viewport: Viewport, boxes: Vec<LayoutBox>, slot_capacity: usize) -> Self {
+    pub(crate) fn new(viewport: Viewport, boxes: Vec<LayoutBox>, slot_capacity: usize) -> Self {
         let max_slot = boxes
             .iter()
             .map(|b| b.slot_index as usize)

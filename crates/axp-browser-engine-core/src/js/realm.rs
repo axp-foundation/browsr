@@ -40,6 +40,7 @@ pub struct FrameJsRealm {
     pub(super) import_map: Arc<ImportMap>,
     pub(super) pending_child_frames: Option<HashMap<u32, ChildFrameDoc>>,
     pub(super) pending_frame_tree: Option<EngineFrameTree>,
+    pub(super) pending_layout_resources: Option<crate::js::doc_layout_cache::LayoutResources>,
     raf_mode: RafMode,
     /// Deterministic `(profile_id, eTLD+1)` noise seed ready for canvas/audio/font farbling consumers.
     farbling_seed: Option<FarblingSeed>,
@@ -86,6 +87,7 @@ impl FrameJsRealm {
             import_map: Arc::new(ImportMap::new()),
             pending_child_frames: None,
             pending_frame_tree: None,
+            pending_layout_resources: None,
             raf_mode: RafMode::default(),
             farbling_seed: None,
             origin_url: None,
@@ -103,6 +105,28 @@ impl FrameJsRealm {
     /// Replace the document [`ImportMap`] available to this realm's module loader.
     pub fn set_import_map(&mut self, import_map: Arc<ImportMap>) {
         self.import_map = import_map;
+    }
+
+    /// Update the image and `@font-face` snapshot used by script-driven layout queries.
+    pub(super) fn set_layout_resources(
+        &mut self,
+        resources: crate::js::doc_layout_cache::LayoutResources,
+    ) {
+        if let Some(bridge) = self.bridge_state.as_ref()
+            && let Ok(mut st) = bridge.try_borrow_mut()
+        {
+            st.layout_resources = resources;
+            return;
+        }
+        self.pending_layout_resources = Some(resources);
+    }
+
+    /// Export a fresh top-document layout snapshot if script layout recomputed during this turn.
+    pub(super) fn take_shared_layout(
+        &mut self,
+    ) -> Option<crate::js::doc_layout_cache::SharedLayoutSnapshot> {
+        let realm = self.realm.as_mut()?;
+        crate::js::doc_layout_cache::take_top_doc_shared_layout(realm.vm_mut())
     }
 
     /// Return whether an [`ecmar::Realm`] has been allocated for this epoch.

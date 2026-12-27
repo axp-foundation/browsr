@@ -27,6 +27,7 @@ pub(super) fn run_guarded_turn(
         if let Some(state) = state_slot.as_mut() {
             realm.pending_child_frames = Some(std::mem::take(&mut state.child_frames));
             realm.pending_frame_tree = Some(std::mem::take(&mut state.frame_tree));
+            realm.set_layout_resources(state.layout_resources.clone());
             let res = f(realm, state);
             if let Some(cf) = realm.pending_child_frames.take() {
                 state.child_frames = cf;
@@ -34,6 +35,7 @@ pub(super) fn run_guarded_turn(
             if let Some(ft) = realm.pending_frame_tree.take() {
                 state.frame_tree = ft;
             }
+            state.shared_layout = realm.take_shared_layout();
             res
         } else {
             (JsRunOutcome::default(), None, None)

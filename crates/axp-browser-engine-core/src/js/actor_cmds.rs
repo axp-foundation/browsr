@@ -7,6 +7,7 @@ use crate::dom::SlabDom;
 use crate::engine::EngineFrameTree;
 use crate::error::CoreEngineError;
 use crate::js::backend::{FarblingSeed, JsLimits, JsRunOutcome, RafMode};
+use crate::js::doc_layout_cache::{LayoutResources, SharedLayoutSnapshot};
 use crate::js::dom_bridge::FetchCacheMap;
 use crate::js::iframe::ChildFrameDoc;
 use crate::js::modules::{ImportMap, ModuleFetchResponse};
@@ -19,6 +20,8 @@ pub(crate) struct TurnState {
     pub(crate) session_storage: HashMap<String, String>,
     pub(crate) child_frames: HashMap<u32, ChildFrameDoc>,
     pub(crate) frame_tree: EngineFrameTree,
+    pub(crate) layout_resources: LayoutResources,
+    pub(crate) shared_layout: Option<SharedLayoutSnapshot>,
 }
 
 pub(super) struct TurnReply {
@@ -255,5 +258,7 @@ pub(super) fn empty_turn_state() -> TurnState {
         session_storage: HashMap::new(),
         child_frames: HashMap::new(),
         frame_tree: EngineFrameTree::default(),
+        layout_resources: LayoutResources::default(),
+        shared_layout: None,
     }
 }

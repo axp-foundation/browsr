@@ -118,6 +118,9 @@ pub(super) struct FrameState {
     pub(super) pending_navigation: Option<(String, bool)>,
     pub(super) cosmetic_selectors: Vec<String>,
     pub(super) font_faces: crate::font_face::FontFaceRegistry,
+    pub(super) resource_epoch: u64,
+    pub(super) shared_images: Option<Arc<crate::images::DecodedImageCache>>,
+    pub(super) shared_layout: Option<crate::js::SharedLayoutSnapshot>,
 }
 
 impl FrameState {
@@ -169,7 +172,35 @@ impl FrameState {
         self.styles_dirty = false;
     }
 
+    pub(super) fn layout_resources(&self) -> crate::js::LayoutResources {
+        crate::js::LayoutResources {
+            images: self.shared_images.clone(),
+            font_faces: (!self.font_faces.faces().is_empty())
+                .then(|| Arc::new(self.font_faces.clone())),
+            resource_epoch: self.resource_epoch,
+        }
+    }
+
+    pub(super) fn try_reuse_shared_layout(&mut self) -> bool {
+        let Some(snap) = self.shared_layout.as_ref() else {
+            return false;
+        };
+        if !snap.matches(&self.dom, self.resource_epoch, self.viewport) {
+            return false;
+        }
+        self.layout = (*snap.layout).clone();
+        self.styles = (*snap.styles).clone();
+        self.styles_dirty = false;
+        self.layout_dirty = false;
+        self.layout_partial = false;
+        self.dom.clear_style_dirty();
+        true
+    }
+
     pub(crate) fn ensure_layout_fresh(&mut self) {
+        if self.try_reuse_shared_layout() {
+            return;
+        }
         if self.styles_dirty {
             self.recompute_styles();
         }
@@ -239,6 +270,8 @@ pub(super) fn take_frame_turn(
         session_storage: std::mem::take(&mut frame.session_storage),
         child_frames: std::mem::take(&mut frame.child_frames),
         frame_tree: std::mem::take(&mut frame.frame_tree),
+        layout_resources: frame.layout_resources(),
+        shared_layout: None,
     }
 }
 
@@ -277,6 +310,8 @@ pub(super) fn build_document_state(
             session_storage: std::mem::take(session_storage),
             child_frames: HashMap::new(),
             frame_tree: initial_tree,
+            layout_resources: crate::js::LayoutResources::default(),
+            shared_layout: None,
         };
         let (returned, outcome, err) = actor.eval_document_scripts(
             turn_state,

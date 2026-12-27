@@ -8,22 +8,86 @@ use std::sync::Arc;
 use ecmar::{EcmaResult, Vm};
 
 use crate::css::{
-    ColorScheme, InteractionState, MediaEnv, StyleMap, recompute_styles_incremental_with_extra,
+    ColorScheme, ComputedStyle, InteractionState, MediaEnv, StyleMap, compute_pseudo_styles,
+    recompute_styles_incremental_with_extra,
 };
 use crate::dom::SlabDom;
+use crate::font_face::FontFaceRegistry;
+use crate::images::DecodedImageCache;
 use crate::js::cssom_sheet::{active_adopted_css_for_doc, has_adopted_css_for_doc};
 use crate::js::dom_extras::current_media_env;
 use crate::js::ecmar_rt::{get_vm_data_mut, set_vm_data, type_error};
 use crate::js::iframe::with_doc_dom;
-use crate::layout::{LayoutTree, Viewport, compute_layout};
+use crate::layout::{
+    CachedBoxTree, ConstraintSpace, FontContext, LayoutTree, Viewport, compute_style_damage,
+    fragment_to_layout_tree,
+};
 
 const MAX_LAYOUT_CACHE_DOCS: usize = 16;
+
+/// Shared read-only resource snapshot passed from the engine into the JS realm
+/// so script layout reads match the exact images and `@font-face` entries used by drawing.
+#[derive(Clone, Default)]
+pub(crate) struct LayoutResources {
+    pub(crate) images: Option<Arc<DecodedImageCache>>,
+    pub(crate) font_faces: Option<Arc<FontFaceRegistry>>,
+    pub(crate) resource_epoch: u64,
+}
+
+impl std::fmt::Debug for LayoutResources {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LayoutResources")
+            .field("has_images", &self.images.is_some())
+            .field("has_font_faces", &self.font_faces.is_some())
+            .field("resource_epoch", &self.resource_epoch)
+            .finish()
+    }
+}
+
+/// Completed top-document layout snapshot exported back to `FrameState` so
+/// drawing reuses script-computed layout in `O(1)` without recomputing it.
+#[derive(Clone)]
+pub(crate) struct SharedLayoutSnapshot {
+    pub(crate) dom_epoch: u64,
+    pub(crate) style_epoch: u64,
+    pub(crate) style_change_seq: u64,
+    pub(crate) resource_epoch: u64,
+    pub(crate) vw: u32,
+    pub(crate) vh: u32,
+    pub(crate) layout: Arc<LayoutTree>,
+    pub(crate) styles: Arc<StyleMap>,
+}
+
+impl SharedLayoutSnapshot {
+    pub(crate) fn matches(&self, dom: &SlabDom, resource_epoch: u64, viewport: Viewport) -> bool {
+        self.dom_epoch == dom.mutation_epoch()
+            && self.style_epoch == dom.style_epoch()
+            && self.style_change_seq == dom.style_change_seq()
+            && self.resource_epoch == resource_epoch
+            && self.vw == viewport.width.to_bits()
+            && self.vh == viewport.height.to_bits()
+    }
+}
+
+impl std::fmt::Debug for SharedLayoutSnapshot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SharedLayoutSnapshot")
+            .field("dom_epoch", &self.dom_epoch)
+            .field("style_epoch", &self.style_epoch)
+            .field("style_change_seq", &self.style_change_seq)
+            .field("resource_epoch", &self.resource_epoch)
+            .field("vw", &self.vw)
+            .field("vh", &self.vh)
+            .finish()
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct LayoutCacheKey {
     epoch: u64,
     style_epoch: u64,
     style_change_seq: u64,
+    resource_epoch: u64,
     vw: u32,
     vh: u32,
     color_scheme: u8,
@@ -40,17 +104,25 @@ impl LayoutCacheKey {
             && self.media == other.media
             && self.adopted == other.adopted
     }
+
+    fn same_layout_inputs(self, other: Self) -> bool {
+        self.same_style_inputs(other) && self.resource_epoch == other.resource_epoch
+    }
 }
 
 struct DocLayoutEntry {
     key: LayoutCacheKey,
+    structure_epoch: u64,
     styles: StyleMap,
     layout: Arc<LayoutTree>,
+    cached_box_tree: Option<CachedBoxTree>,
+    relayout_runs: u64,
 }
 
 #[derive(Default)]
 struct DocLayoutCache {
     entries: HashMap<Option<u32>, DocLayoutEntry>,
+    top_layout_dirty: bool,
 }
 
 #[inline]
@@ -64,6 +136,7 @@ fn layout_cache_key(
     epoch: u64,
     style_epoch: u64,
     style_change_seq: u64,
+    resource_epoch: u64,
 ) -> LayoutCacheKey {
     let scheme = color_scheme_tag(env.color_scheme);
     let mut mh = DefaultHasher::new();
@@ -81,6 +154,7 @@ fn layout_cache_key(
         epoch,
         style_epoch,
         style_change_seq,
+        resource_epoch,
         vw: env.viewport_width.to_bits(),
         vh: env.viewport_height.to_bits(),
         color_scheme: scheme,
@@ -89,7 +163,7 @@ fn layout_cache_key(
     }
 }
 
-fn store_doc_layout_cache(vm: &mut Vm, doc_id: Option<u32>, entry: DocLayoutEntry) {
+fn store_doc_layout_cache(vm: &mut Vm, doc_id: Option<u32>, entry: DocLayoutEntry, updated: bool) {
     if let Some(cache) = get_vm_data_mut::<DocLayoutCache>(vm) {
         if cache.entries.len() >= MAX_LAYOUT_CACHE_DOCS
             && !cache.entries.contains_key(&doc_id)
@@ -98,11 +172,37 @@ fn store_doc_layout_cache(vm: &mut Vm, doc_id: Option<u32>, entry: DocLayoutEntr
             cache.entries.remove(&evict);
         }
         cache.entries.insert(doc_id, entry);
+        if doc_id.is_none() && updated {
+            cache.top_layout_dirty = true;
+        }
         return;
     }
     let mut cache = DocLayoutCache::default();
     cache.entries.insert(doc_id, entry);
+    if doc_id.is_none() && updated {
+        cache.top_layout_dirty = true;
+    }
     set_vm_data(vm, cache);
+}
+
+/// Export a fresh top-document layout snapshot back to `FrameState` if script layout updated it.
+pub(crate) fn take_top_doc_shared_layout(vm: &mut Vm) -> Option<SharedLayoutSnapshot> {
+    let cache = get_vm_data_mut::<DocLayoutCache>(vm)?;
+    if !cache.top_layout_dirty {
+        return None;
+    }
+    cache.top_layout_dirty = false;
+    let entry = cache.entries.get(&None)?;
+    Some(SharedLayoutSnapshot {
+        dom_epoch: entry.key.epoch,
+        style_epoch: entry.key.style_epoch,
+        style_change_seq: entry.key.style_change_seq,
+        resource_epoch: entry.key.resource_epoch,
+        vw: entry.key.vw,
+        vh: entry.key.vh,
+        layout: Arc::clone(&entry.layout),
+        styles: Arc::new(entry.styles.clone()),
+    })
 }
 
 /// Remove any cached layout and style state for child document `doc_id`.
@@ -137,9 +237,15 @@ pub(crate) fn compute_doc_layout<R>(
         && entry.key.color_scheme == scheme
     {
         let hit = with_doc_dom(vm, doc_id, |state| {
+            let res_epoch = if doc_id.is_none() {
+                state.layout_resources.resource_epoch
+            } else {
+                0
+            };
             if entry.key.epoch == state.dom.mutation_epoch()
                 && entry.key.style_epoch == state.dom.style_epoch()
                 && entry.key.style_change_seq == state.dom.style_change_seq()
+                && entry.key.resource_epoch == res_epoch
             {
                 f.take().map(|cb| cb(&state.dom, &entry.layout))
             } else {
@@ -171,18 +277,24 @@ fn compute_doc_layout_slow<R>(
     };
     let prev = get_vm_data_mut::<DocLayoutCache>(vm).and_then(|c| c.entries.remove(&doc_id));
     let hit_or_miss = with_doc_dom(vm, doc_id, |state| {
+        let res_epoch = if doc_id.is_none() {
+            state.layout_resources.resource_epoch
+        } else {
+            0
+        };
         let key = layout_cache_key(
             env,
             &adopted,
             state.dom.mutation_epoch(),
             state.dom.style_epoch(),
             state.dom.style_change_seq(),
+            res_epoch,
         );
         if let Some(ref entry) = prev
             && entry.key == key
         {
             let out = f(&state.dom, &entry.layout);
-            return prev.map(|e| (e, out));
+            return prev.map(|e| (e, out, false));
         }
         let vp = Viewport {
             width: env.viewport_width,
@@ -190,39 +302,13 @@ fn compute_doc_layout_slow<R>(
             scroll_x: 0.0,
             scroll_y: 0.0,
         };
-        let (mut styles, can_inc) = match prev {
-            Some(entry) if entry.key.same_style_inputs(key) => (entry.styles, true),
-            _ => (StyleMap::new(), false),
-        };
-        // Advance only the independent script cursor so paint (frame_state)
-        // still sees every style-dirty node since its last repaint.
-        let (fd, roots) = state.dom.take_script_style_dirty();
-        let full_dirty = fd || !can_inc;
-        let extra: Vec<&str> = adopted.iter().map(String::as_str).collect();
-        let _ = recompute_styles_incremental_with_extra(
-            &state.dom,
-            &mut styles,
-            &roots,
-            full_dirty,
-            env,
-            &[],
-            &InteractionState::default(),
-            &extra,
-        );
-        let layout = Arc::new(compute_layout(&state.dom, &styles, vp));
-        let out = f(&state.dom, &layout);
-        Some((
-            DocLayoutEntry {
-                key,
-                styles,
-                layout,
-            },
-            out,
-        ))
+        let entry = build_or_update_doc_layout(doc_id, state, env, &adopted, prev, key, vp);
+        let out = f(&state.dom, &entry.layout);
+        Some((entry, out, true))
     });
     match hit_or_miss {
-        Ok(Some((entry, out))) => {
-            store_doc_layout_cache(vm, doc_id, entry);
+        Ok(Some((entry, out, updated))) => {
+            store_doc_layout_cache(vm, doc_id, entry, updated);
             Ok(out)
         }
         Ok(None) => Err(type_error("missing cached layout entry")),
@@ -230,8 +316,182 @@ fn compute_doc_layout_slow<R>(
     }
 }
 
+fn build_or_update_doc_layout(
+    doc_id: Option<u32>,
+    state: &mut crate::js::dom_bridge::DomBridgeState,
+    env: &MediaEnv,
+    adopted: &[String],
+    prev: Option<DocLayoutEntry>,
+    key: LayoutCacheKey,
+    vp: Viewport,
+) -> DocLayoutEntry {
+    let (prev_key, prev_structure_epoch, mut styles, prev_layout, prev_cbt, prev_runs, can_inc) =
+        match prev {
+            Some(entry) if entry.key.same_style_inputs(key) => (
+                Some(entry.key),
+                entry.structure_epoch,
+                entry.styles,
+                Some(entry.layout),
+                entry.cached_box_tree,
+                entry.relayout_runs,
+                true,
+            ),
+            _ => (None, 0u64, StyleMap::new(), None, None, 0u64, false),
+        };
+    let structure_epoch = state.dom.structure_epoch();
+    let same_layout_inputs = prev_key.is_some_and(|pk| pk.same_layout_inputs(key));
+    let same_structure = prev_key.is_some() && prev_structure_epoch == structure_epoch;
+    // Advance only the independent script cursor so paint (frame_state)
+    // still sees every style-dirty node since its last repaint.
+    let (fd, roots) = state.dom.take_script_style_dirty();
+    let full_dirty = fd || !can_inc;
+
+    let style_only_snapshot = if same_layout_inputs && same_structure && !full_dirty {
+        let mut map = HashMap::with_capacity(roots.len());
+        for &slot in &roots {
+            map.insert(slot, styles.get(&slot).cloned());
+        }
+        Some(map)
+    } else {
+        None
+    };
+
+    let extra: Vec<&str> = adopted.iter().map(String::as_str).collect();
+    let _ = recompute_styles_incremental_with_extra(
+        &state.dom,
+        &mut styles,
+        &roots,
+        full_dirty,
+        env,
+        &[],
+        &InteractionState::default(),
+        &extra,
+    );
+
+    if let Some(old_map) = style_only_snapshot
+        && let Some(kept_layout) = prev_layout
+    {
+        let dirty_slots = collect_dirty_reposition_slots(&roots, &old_map, &styles);
+        if dirty_slots.is_empty() {
+            return DocLayoutEntry {
+                key,
+                structure_epoch,
+                styles,
+                layout: kept_layout,
+                cached_box_tree: prev_cbt,
+                relayout_runs: prev_runs,
+            };
+        }
+        if let Some(mut cbt) = prev_cbt {
+            for slot in dirty_slots {
+                let _ = cbt.mark_slot_dirty(slot, &styles);
+            }
+            let layout = run_cached_layout(doc_id, state, &styles, vp, &mut cbt);
+            return DocLayoutEntry {
+                key,
+                structure_epoch,
+                styles,
+                layout,
+                cached_box_tree: Some(cbt),
+                relayout_runs: prev_runs.saturating_add(1),
+            };
+        }
+    }
+
+    let (images, base_url) = if doc_id.is_none() {
+        (
+            state.layout_resources.images.as_deref(),
+            state.base_url.as_deref(),
+        )
+    } else {
+        (None, None)
+    };
+    let pseudo_styles =
+        compute_pseudo_styles(&state.dom, &styles, env, &InteractionState::default());
+    let pseudos = (!pseudo_styles.is_empty()).then_some(&pseudo_styles);
+    let mut cbt =
+        CachedBoxTree::build_with_resources(&state.dom, &styles, pseudos, images, base_url);
+    if same_layout_inputs
+        && !full_dirty
+        && !roots.is_empty()
+        && let Some(prev_tree) = prev_cbt.as_ref()
+    {
+        let _ = cbt.transfer_clean_fragments(prev_tree, &state.dom, &roots);
+    }
+    let layout = run_cached_layout(doc_id, state, &styles, vp, &mut cbt);
+    DocLayoutEntry {
+        key,
+        structure_epoch,
+        styles,
+        layout,
+        cached_box_tree: Some(cbt),
+        relayout_runs: prev_runs.saturating_add(1),
+    }
+}
+
+fn collect_dirty_reposition_slots(
+    roots: &[u32],
+    old_map: &HashMap<u32, Option<ComputedStyle>>,
+    styles: &StyleMap,
+) -> Vec<u32> {
+    let default_style = ComputedStyle::default();
+    let mut dirty = Vec::new();
+    for &slot in roots {
+        let old_s = old_map
+            .get(&slot)
+            .and_then(|o| o.as_ref())
+            .unwrap_or(&default_style);
+        let new_s = styles.get(&slot).unwrap_or(&default_style);
+        if compute_style_damage(old_s, new_s).needs_reposition() {
+            dirty.push(slot);
+        }
+    }
+    dirty
+}
+
+fn run_cached_layout(
+    doc_id: Option<u32>,
+    state: &crate::js::dom_bridge::DomBridgeState,
+    styles: &StyleMap,
+    vp: Viewport,
+    cbt: &mut CachedBoxTree,
+) -> Arc<LayoutTree> {
+    let space = ConstraintSpace::from_viewport(vp);
+    let font_faces = doc_id
+        .is_none()
+        .then_some(state.layout_resources.font_faces.as_deref())
+        .flatten()
+        .filter(|ff| !ff.faces().is_empty());
+    let placed = if let Some(ff) = font_faces {
+        let resolver = |style: &ComputedStyle, text: &str| {
+            let fam = style.font_family.as_deref()?;
+            ff.resolve_family_list_identified_for_text(
+                fam,
+                style.font_weight,
+                style.font_italic,
+                Some(text),
+            )
+        };
+        let fonts = FontContext {
+            font: None,
+            font_id: None,
+            resolve_font: Some(&resolver),
+        };
+        cbt.layout_with_fonts(styles, space, fonts)
+    } else {
+        cbt.layout_with_fonts(styles, space, FontContext::default())
+    };
+    let Some(placed) = placed else {
+        return Arc::new(LayoutTree::new(vp, Vec::new(), state.dom.slot_capacity()));
+    };
+    Arc::new(fragment_to_layout_tree(
+        &cbt.tree, &placed, &state.dom, styles, vp,
+    ))
+}
+
 #[cfg(test)]
 mod tests {
+    use super::*;
     use std::cell::RefCell;
     use std::collections::HashMap;
     use std::rc::Rc;
@@ -340,5 +600,120 @@ mod tests {
         assert_eq!(w0.as_number(), Some(200.0));
         assert_eq!(w1.as_number(), Some(200.0));
         assert_eq!(h1.as_bool(), Some(true));
+
+        let cache = crate::js::ecmar_rt::get_vm_data::<DocLayoutCache>(vm).unwrap();
+        let entry = cache.entries.get(&None).unwrap();
+        let cbt = entry.cached_box_tree.as_ref().unwrap();
+        assert!(
+            cbt.cache.cache_hits > 0,
+            "expected kept fragment reuse for unchanged #big subtree, got 0 hits"
+        );
+    }
+
+    #[test]
+    fn img_rect_with_layout_resources_matches_drawing_layout() {
+        use crate::css::compute_styles;
+        use crate::images::DecodedImageCache;
+        use crate::layout::{Viewport, compute_layout_with_resources};
+        use std::sync::Arc;
+
+        let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="137" height="53"></svg>"#;
+        let mut images = DecodedImageCache::default();
+        images
+            .insert_or_decode("http://127.0.0.1:8080/logo.svg".to_owned(), svg)
+            .unwrap();
+        let images = Arc::new(images);
+
+        let html = r#"<!doctype html><html><body style="margin:0"><img id="logo" src="logo.svg"></body></html>"#;
+        let (mut realm, state) = setup(html);
+        state.borrow_mut().layout_resources = LayoutResources {
+            images: Some(Arc::clone(&images)),
+            font_faces: None,
+            resource_epoch: 1,
+        };
+
+        let out = realm
+            .eval(
+                r#"
+                var r = document.getElementById('logo').getBoundingClientRect();
+                [r.width, r.height];
+                "#,
+            )
+            .unwrap();
+        let vm = realm.vm_mut();
+        let arr = out.as_handle().unwrap();
+        let script_w = vm
+            .get_property(JsValue::from_handle(arr), "0")
+            .unwrap()
+            .as_number()
+            .unwrap();
+        let script_h = vm
+            .get_property(JsValue::from_handle(arr), "1")
+            .unwrap()
+            .as_number()
+            .unwrap();
+        assert_eq!(script_w, 137.0);
+        assert_eq!(script_h, 53.0);
+
+        let snap = take_top_doc_shared_layout(vm).expect("shared layout exported");
+        let st = state.borrow();
+        let styles = compute_styles(&st.dom);
+        let draw_layout = compute_layout_with_resources(
+            &st.dom,
+            &styles,
+            Viewport {
+                width: snap.layout.viewport().width,
+                height: snap.layout.viewport().height,
+                scroll_x: 0.0,
+                scroll_y: 0.0,
+            },
+            Some(&images),
+            st.base_url.as_deref(),
+            None,
+        );
+        let logo_slot = st
+            .dom
+            .iter_slots()
+            .find(|s| s.attr("id") == Some("logo"))
+            .unwrap()
+            .slot_index;
+        let draw_rect = draw_layout.box_for_slot(logo_slot).unwrap().bounds;
+        assert_eq!(script_w as f32, draw_rect.width);
+        assert_eq!(script_h as f32, draw_rect.height);
+    }
+
+    #[test]
+    fn paint_only_color_change_triggers_zero_relayout() {
+        let html = r#"<!doctype html><html><head><style>#b{width:120px;height:40px;color:rgb(0,0,0)}</style></head><body><div id="b">hi</div></body></html>"#;
+        let (mut realm, _state) = setup(html);
+        let _ = realm
+            .eval(r#"document.getElementById('b').offsetWidth"#)
+            .unwrap();
+        let runs_before = {
+            let vm = realm.vm_mut();
+            let cache = crate::js::ecmar_rt::get_vm_data::<DocLayoutCache>(vm).unwrap();
+            cache.entries.get(&None).unwrap().relayout_runs
+        };
+        assert_eq!(runs_before, 1);
+
+        let w = realm
+            .eval(
+                r#"
+                var b = document.getElementById('b');
+                b.setAttribute('style', 'color: rgb(255, 0, 0)');
+                b.offsetWidth;
+                "#,
+            )
+            .unwrap();
+        assert_eq!(w.as_number(), Some(120.0));
+        let runs_after = {
+            let vm = realm.vm_mut();
+            let cache = crate::js::ecmar_rt::get_vm_data::<DocLayoutCache>(vm).unwrap();
+            cache.entries.get(&None).unwrap().relayout_runs
+        };
+        assert_eq!(
+            runs_after, runs_before,
+            "paint-only color change must not trigger relayout"
+        );
     }
 }

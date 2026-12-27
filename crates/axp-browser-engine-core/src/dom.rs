@@ -2,8 +2,6 @@
 
 use std::borrow::Cow;
 use std::cell::RefCell;
-use std::sync::Arc;
-use std::sync::atomic::AtomicU64;
 
 use html5ever::{parse_document, tendril::TendrilSink};
 use markup5ever::interface::tree_builder::{ElementFlags, NodeOrText, QuirksMode, TreeSink};
@@ -164,8 +162,9 @@ pub struct SlabDom {
     pub(crate) live_count: usize,
     quirks_mode: QuirksMode,
     pub(crate) mutation_epoch: u64,
+    pub(crate) structure_epoch: u64,
     pub(crate) form_named_epoch: u64,
-    form_named_epoch_shared: crate::dom_mutate::SharedEpoch,
+    pub(crate) form_named_epoch_shared: crate::dom_mutate::SharedEpoch,
     pub(crate) style_slots: Vec<u32>,
     pub(crate) style_epoch: u64,
     pub(crate) has_element_in_style: bool,
@@ -193,6 +192,7 @@ impl SlabDom {
             live_count: 0,
             quirks_mode: QuirksMode::NoQuirks,
             mutation_epoch: 0,
+            structure_epoch: 0,
             form_named_epoch: 0,
             form_named_epoch_shared: crate::dom_mutate::SharedEpoch::new(0),
             style_slots: Vec::new(),
@@ -243,19 +243,6 @@ impl SlabDom {
         self.mutation_epoch
     }
 
-    /// Return the monotonic epoch incremented only when form-named elements or
-    /// `id`/`name`/`form` attributes change.
-    #[must_use]
-    pub fn form_named_epoch(&self) -> u64 {
-        self.form_named_epoch
-    }
-
-    /// Return a shared read-only handle mirroring [`Self::form_named_epoch`].
-    #[must_use]
-    pub(crate) fn form_named_epoch_handle(&self) -> Arc<AtomicU64> {
-        self.form_named_epoch_shared.handle()
-    }
-
     /// Increment the form-named epoch after a direct `id`/`name`/`form` attribute write.
     pub fn bump_form_named_epoch(&mut self) {
         let next = self.form_named_epoch.wrapping_add(1);
@@ -277,9 +264,15 @@ impl SlabDom {
     /// Return a mutable reference to the live slot at `slot_index`.
     #[must_use]
     pub fn get_mut(&mut self, slot_index: u32) -> Option<&mut NodeSlot> {
-        let _ = self.slots.get(slot_index as usize)?.as_ref()?;
+        let is_text = matches!(
+            self.slots.get(slot_index as usize)?.as_ref()?.kind,
+            NodeKind::Text(_)
+        );
         let affects_style = !self.style_slots.is_empty() && self.slot_affects_style(slot_index);
         self.mutation_epoch = self.mutation_epoch.wrapping_add(1);
+        if is_text {
+            self.structure_epoch = self.structure_epoch.wrapping_add(1);
+        }
         if affects_style {
             self.style_epoch = self.style_epoch.wrapping_add(1);
             self.mark_full_style_dirty();
@@ -506,6 +499,7 @@ impl SlabDom {
                 parent_slot.children.remove(pos);
             }
             self.mutation_epoch = self.mutation_epoch.wrapping_add(1);
+            self.structure_epoch = self.structure_epoch.wrapping_add(1);
             self.mark_style_dirty(parent);
             self.note_child_detached_for_style(parent, child);
             self.note_subtree_removed_for_index(parent, child);

@@ -229,6 +229,8 @@ impl CoreRenderer {
         {
             if decoded_ok {
                 frame.layout_dirty = true;
+                frame.resource_epoch = frame.resource_epoch.wrapping_add(1);
+                frame.shared_images = Some(Arc::new(self.image_cache.clone()));
             } else {
                 let ls_key = (
                     super::frame_state::schemeful_site(&frame.url),
@@ -387,6 +389,7 @@ impl CoreRenderer {
                 Ok(sfnt) => {
                     let updated = frame.font_faces.mark_loaded_by_url(match_fn, &sfnt);
                     if updated > 0 {
+                        frame.resource_epoch = frame.resource_epoch.wrapping_add(1);
                         frame.styles_dirty = true;
                         frame.layout_dirty = true;
                         frame.mutation_seq = frame.mutation_seq.saturating_add(1);

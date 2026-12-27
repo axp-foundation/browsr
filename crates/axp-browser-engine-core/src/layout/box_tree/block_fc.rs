@@ -111,19 +111,7 @@ pub fn layout_box_tree_with_fonts(
     layout_box_tree_impl(tree, styles, space, fonts, None)
 }
 
-/// Lay out the entire [`BoxTree`] reusing clean entries from `cache`.
-#[must_use]
-pub fn layout_box_tree_cached(
-    tree: &BoxTree,
-    styles: &StyleMap,
-    space: ConstraintSpace,
-    cache: &mut FragmentCache,
-) -> Option<PlacedChild> {
-    cache.ensure_capacity(tree.len());
-    layout_box_tree_impl(tree, styles, space, FontContext::default(), Some(cache))
-}
-
-fn layout_box_tree_impl(
+pub(super) fn layout_box_tree_impl(
     tree: &BoxTree,
     styles: &StyleMap,
     space: ConstraintSpace,
@@ -131,9 +119,8 @@ fn layout_box_tree_impl(
     cache: Option<&mut FragmentCache>,
 ) -> Option<PlacedChild> {
     let root_id = tree.root()?;
-    let mut floats = FloatSpace::new();
-    let mut deferred_oof = Vec::new();
-    let mut memo = LayoutMemo::new();
+    let (mut floats, mut deferred_oof, mut memo) =
+        (FloatSpace::new(), Vec::new(), LayoutMemo::new());
     let mut fragment = layout_block_box_inner_cached(
         tree,
         root_id,
@@ -147,8 +134,7 @@ fn layout_box_tree_impl(
         cache,
         &mut memo,
     );
-    let vp_w = space.viewport.width;
-    let vp_h = space.viewport.height;
+    let (vp_w, vp_h) = (space.viewport.width, space.viewport.height);
     for entry in deferred_oof {
         let (cb_ox, cb_oy) = if entry.position == Position::Fixed {
             (space.viewport.scroll_x, space.viewport.scroll_y)

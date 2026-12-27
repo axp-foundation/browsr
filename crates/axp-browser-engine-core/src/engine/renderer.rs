@@ -736,6 +736,9 @@ fn build_initial_frame_state(
         pending_navigation: prep.built.pending_navigation,
         cosmetic_selectors: Vec::new(),
         font_faces: crate::font_face::FontFaceRegistry::new(),
+        resource_epoch: 0,
+        shared_images: None,
+        shared_layout: None,
     }
 }
 

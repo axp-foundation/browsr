@@ -121,6 +121,7 @@ impl SlabDom {
             self.mark_style_dirty(to_parent);
         }
         self.mutation_epoch = self.mutation_epoch.wrapping_add(1);
+        self.structure_epoch = self.structure_epoch.wrapping_add(1);
         moved.len()
     }
 

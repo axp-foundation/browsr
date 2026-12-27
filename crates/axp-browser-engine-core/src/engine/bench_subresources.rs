@@ -47,6 +47,8 @@ pub(super) fn take_turn_state(
         session_storage: std::mem::take(&mut frame.session_storage),
         child_frames: std::mem::take(&mut frame.child_frames),
         frame_tree: std::mem::take(&mut frame.frame_tree),
+        layout_resources: frame.layout_resources(),
+        shared_layout: None,
     }
 }
 
@@ -55,19 +57,14 @@ pub(super) fn restore_turn_state(
     local_storage: &mut HashMap<String, String>,
     returned: TurnState,
 ) {
-    (
-        frame.dom,
-        *local_storage,
-        frame.session_storage,
-        frame.child_frames,
-        frame.frame_tree,
-    ) = (
-        returned.dom,
-        returned.local_storage,
-        returned.session_storage,
-        returned.child_frames,
-        returned.frame_tree,
-    );
+    frame.dom = returned.dom;
+    *local_storage = returned.local_storage;
+    frame.session_storage = returned.session_storage;
+    frame.child_frames = returned.child_frames;
+    frame.frame_tree = returned.frame_tree;
+    if returned.shared_layout.is_some() {
+        frame.shared_layout = returned.shared_layout;
+    }
 }
 
 pub(super) fn push_inline_data_script(

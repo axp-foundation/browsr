@@ -205,6 +205,26 @@ impl SlabDom {
         self.dom_id.get()
     }
 
+    /// Return the monotonic epoch incremented only on structural tree changes
+    /// (node link, insertion, removal, or text-content updates).
+    #[must_use]
+    pub fn structure_epoch(&self) -> u64 {
+        self.structure_epoch
+    }
+
+    /// Return the monotonic epoch incremented only when form-named elements or
+    /// `id`/`name`/`form` attributes change.
+    #[must_use]
+    pub fn form_named_epoch(&self) -> u64 {
+        self.form_named_epoch
+    }
+
+    /// Return a shared read-only handle mirroring [`Self::form_named_epoch`].
+    #[must_use]
+    pub(crate) fn form_named_epoch_handle(&self) -> std::sync::Arc<AtomicU64> {
+        self.form_named_epoch_shared.handle()
+    }
+
     /// Return the monotonic sequence incremented on every style-dirty mutation.
     #[must_use]
     pub fn style_change_seq(&self) -> u64 {

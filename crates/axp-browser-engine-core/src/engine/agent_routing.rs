@@ -109,6 +109,8 @@ pub(super) fn take_agent_turn_state(
         session_storage: primary_session,
         child_frames,
         frame_tree: agent_tree,
+        layout_resources: crate::js::LayoutResources::default(),
+        shared_layout: None,
     }
 }
 

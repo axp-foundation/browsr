@@ -34,12 +34,13 @@ mod tree;
 
 pub use block_fc::{
     FontContext, layout_block_box, layout_block_box_cached, layout_box_tree,
-    layout_box_tree_cached, layout_box_tree_with_fonts,
+    layout_box_tree_with_fonts,
 };
 pub(crate) use build::build_box_tree_with_resources;
 pub use build::{PseudoStyleMap, build_box_tree, build_box_tree_with_pseudos};
 pub use cache::{
-    CachedBoxTree, CachedFragment, FragmentCache, is_relayout_boundary, mark_box_dirty,
+    CachedBoxTree, CachedFragment, FragmentCache, is_relayout_boundary, layout_box_tree_cached,
+    mark_box_dirty,
 };
 pub use damage::{StyleDamage, compute_style_damage};
 pub use fc::{

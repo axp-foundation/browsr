@@ -87,6 +87,9 @@ impl CoreRenderer {
                 .frames
                 .get_mut(&frame_id)
                 .ok_or(CoreEngineError::UnknownFrame(frame_id))?;
+            if frame.try_reuse_shared_layout() {
+                return Ok(());
+            }
             let dirty = frame.styles_dirty || frame.layout_dirty || frame.layout_partial;
             if frame.styles_dirty {
                 let interaction = frame.interaction_state();

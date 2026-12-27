@@ -379,6 +379,7 @@ impl SlabDom {
         if let Some(s) = self.slots.get_mut(slot as usize).and_then(Option::as_mut) {
             (s.parent, s.prev_sibling, s.next_sibling) = (parent, prev, next);
             self.mutation_epoch = self.mutation_epoch.wrapping_add(1);
+            self.structure_epoch = self.structure_epoch.wrapping_add(1);
         }
     }
 
@@ -388,12 +389,14 @@ impl SlabDom {
         {
             s.next_sibling = next;
             self.mutation_epoch = self.mutation_epoch.wrapping_add(1);
+            self.structure_epoch = self.structure_epoch.wrapping_add(1);
         }
         if next != NO_NODE
             && let Some(s) = self.slots.get_mut(next as usize).and_then(Option::as_mut)
         {
             s.prev_sibling = prev;
             self.mutation_epoch = self.mutation_epoch.wrapping_add(1);
+            self.structure_epoch = self.structure_epoch.wrapping_add(1);
         }
     }
 
