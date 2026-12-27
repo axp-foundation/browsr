@@ -67,7 +67,7 @@ pub use background_props::{
 pub use background_props_fmt::{
     format_background_box, format_background_image, format_background_position,
     format_background_repeat, format_background_size, format_border_image_repeat, format_clip_path,
-    format_filter, format_mask_image, format_object_fit, format_object_position,
+    format_filter_with_current, format_mask_image, format_object_fit, format_object_position,
     format_single_background_image,
 };
 pub use background_props_parse::extract_css_url_refs;

@@ -532,6 +532,24 @@ mod tests {
         assert!(fmt.contains("brightness(1.2)"));
         assert!(fmt.contains("hue-rotate(90deg)"));
         assert!(fmt.contains("drop-shadow("));
+        assert!(parse_filter("blur (4px)").is_none());
+        assert!(parse_filter("brightness(-1)").is_none());
+        assert!(parse_filter("contrast(-10%)").is_none());
+        assert!(parse_filter("grayscale(-0.2)").is_none());
+        assert!(parse_filter("opacity(-0.5)").is_none());
+        assert!(parse_filter("saturate(-2)").is_none());
+        assert!(parse_filter("sepia(-0.1)").is_none());
+        assert!(parse_filter("invert(-0.5)").is_none());
+        assert!(parse_filter("drop-shadow(10px 10px -1px red)").is_none());
+        assert!(parse_filter("url(#a #b)").is_none());
+        assert_eq!(
+            parse_filter("url('#a')"),
+            Some(vec![CssFilter::Url("#a".to_owned())])
+        );
+        assert_eq!(
+            parse_filter("opacity(300%)"),
+            Some(vec![CssFilter::Opacity(1.0)])
+        );
     }
 
     #[test]

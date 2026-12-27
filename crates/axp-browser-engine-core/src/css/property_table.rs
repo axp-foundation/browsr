@@ -3,6 +3,7 @@
 use std::borrow::Cow;
 
 use super::alignment::{AlignProperty, Alignment};
+use super::background_props_effects::parse_filter;
 use super::color::parse_color_with_current;
 use super::custom_props::contains_var_call;
 use super::expand::{WideKeyword, canonical_name, expand_shorthand, shorthand_longhands};
@@ -148,7 +149,7 @@ fn validate_typed_value(name: &str, kind: PropertyValueKind, raw: &str, lower: &
         K::TextSecurity => matches!(lower, "none" | "circle" | "disc" | "square"),
         K::Isolation => matches!(lower, "auto" | "isolate"),
         K::Transform => parse_transform(raw, &ctx).is_some(),
-        K::Filter => is_valid_fn_list(lower, FILTER_FNS, &[]),
+        K::Filter => parse_filter(raw).is_some(),
         K::ClipPath => is_valid_fn_list(lower, CLIP_SHAPE_FNS, CLIP_BOX_KWS),
         K::Contain => is_valid_contain(lower),
         K::AspectRatio => is_valid_aspect_ratio(lower),
@@ -181,19 +182,6 @@ fn validate_typed_value(name: &str, kind: PropertyValueKind, raw: &str, lower: &
     }
 }
 
-const FILTER_FNS: &[&str] = &[
-    "blur",
-    "brightness",
-    "contrast",
-    "drop-shadow",
-    "grayscale",
-    "hue-rotate",
-    "invert",
-    "opacity",
-    "saturate",
-    "sepia",
-    "url",
-];
 const CLIP_SHAPE_FNS: &[&str] = &[
     "inset", "circle", "ellipse", "polygon", "path", "rect", "xywh", "shape", "url",
 ];

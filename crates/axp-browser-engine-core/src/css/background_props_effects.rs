@@ -44,7 +44,11 @@ pub fn parse_filter(value: &str) -> Option<Vec<CssFilter>> {
     while !rest.is_empty() && out.len() < MAX_FILTERS {
         let open = rest.find('(')?;
         let close = open + find_closing_paren(rest.get(open..)?)?;
-        let name = rest.get(..open)?.trim().to_ascii_lowercase();
+        let raw_name = rest.get(..open)?;
+        if raw_name.is_empty() || raw_name.chars().any(char::is_whitespace) {
+            return None;
+        }
+        let name = raw_name.to_ascii_lowercase();
         let inner = rest.get(open + 1..close)?.trim();
         out.push(parse_single_filter(&name, inner)?);
         rest = rest.get(close + 1..)?.trim_start();
@@ -156,36 +160,50 @@ fn parse_single_filter(name: &str, inner: &str) -> Option<CssFilter> {
             _ => None,
         },
         "brightness" if inner.is_empty() => Some(CssFilter::Brightness(1.0)),
-        "brightness" => Some(CssFilter::Brightness(parse_num_or_pct(inner)?.max(0.0))),
+        "brightness" => Some(CssFilter::Brightness(parse_non_neg_num_or_pct(inner)?)),
         "contrast" if inner.is_empty() => Some(CssFilter::Contrast(1.0)),
-        "contrast" => Some(CssFilter::Contrast(parse_num_or_pct(inner)?.max(0.0))),
+        "contrast" => Some(CssFilter::Contrast(parse_non_neg_num_or_pct(inner)?)),
         "grayscale" if inner.is_empty() => Some(CssFilter::Grayscale(1.0)),
         "grayscale" => Some(CssFilter::Grayscale(
-            parse_num_or_pct(inner)?.clamp(0.0, 1.0),
+            parse_non_neg_num_or_pct(inner)?.min(1.0),
         )),
         "opacity" if inner.is_empty() => Some(CssFilter::Opacity(1.0)),
-        "opacity" => Some(CssFilter::Opacity(parse_num_or_pct(inner)?.clamp(0.0, 1.0))),
+        "opacity" => Some(CssFilter::Opacity(parse_non_neg_num_or_pct(inner)?.min(1.0))),
         "saturate" if inner.is_empty() => Some(CssFilter::Saturate(1.0)),
-        "saturate" => Some(CssFilter::Saturate(parse_num_or_pct(inner)?.max(0.0))),
+        "saturate" => Some(CssFilter::Saturate(parse_non_neg_num_or_pct(inner)?)),
         "sepia" if inner.is_empty() => Some(CssFilter::Sepia(1.0)),
-        "sepia" => Some(CssFilter::Sepia(parse_num_or_pct(inner)?.clamp(0.0, 1.0))),
+        "sepia" => Some(CssFilter::Sepia(parse_non_neg_num_or_pct(inner)?.min(1.0))),
         "invert" if inner.is_empty() => Some(CssFilter::Invert(1.0)),
-        "invert" => Some(CssFilter::Invert(parse_num_or_pct(inner)?.clamp(0.0, 1.0))),
+        "invert" => Some(CssFilter::Invert(parse_non_neg_num_or_pct(inner)?.min(1.0))),
         "hue-rotate" if inner.is_empty() => Some(CssFilter::HueRotate(0.0)),
         "hue-rotate" => Some(CssFilter::HueRotate(parse_angle_deg(inner)?)),
         "drop-shadow" => parse_drop_shadow_filter(inner, &ctx),
-        "url" => {
-            let trimmed = inner.trim();
-            let unquoted = trimmed
-                .strip_prefix('"')
-                .and_then(|s| s.strip_suffix('"'))
-                .or_else(|| trimmed.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')))
-                .unwrap_or(trimmed)
-                .trim();
-            (!unquoted.is_empty()).then(|| CssFilter::Url(unquoted.to_owned()))
-        }
+        "url" => parse_filter_url(inner),
         _ => None,
     }
+}
+
+fn parse_filter_url(inner: &str) -> Option<CssFilter> {
+    let trimmed = inner.trim();
+    let parsed = if let Some(s) = trimmed.strip_prefix('"') {
+        s.strip_suffix('"')
+    } else if let Some(s) = trimmed.strip_prefix('\'') {
+        s.strip_suffix('\'')
+    } else if trimmed
+        .chars()
+        .any(|c| c.is_whitespace() || c == '"' || c == '\'')
+    {
+        None
+    } else {
+        Some(trimmed)
+    };
+    let unquoted = parsed?.trim();
+    (!unquoted.is_empty()).then(|| CssFilter::Url(unquoted.to_owned()))
+}
+
+fn parse_non_neg_num_or_pct(tok: &str) -> Option<f32> {
+    let v = parse_num_or_pct(tok)?;
+    (v >= 0.0).then_some(v)
 }
 
 fn parse_drop_shadow_filter(inner: &str, ctx: &LengthContext) -> Option<CssFilter> {
@@ -213,7 +231,11 @@ fn parse_drop_shadow_filter(inner: &str, ctx: &LengthContext) -> Option<CssFilte
     if lens.len() < 2 || lens.len() > 3 {
         return None;
     }
-    let (offset_x, offset_y, blur) = (lens[0], lens[1], lens.get(2).copied().unwrap_or(0.0).max(0.0));
+    let blur = lens.get(2).copied().unwrap_or(0.0);
+    if blur < 0.0 {
+        return None;
+    }
+    let (offset_x, offset_y) = (lens[0], lens[1]);
     match color {
         Some(c) => Some(CssFilter::DropShadow(DropShadowSpec {
             offset_x,

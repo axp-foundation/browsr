@@ -3,14 +3,14 @@
 use std::collections::HashMap;
 
 use crate::css::{
-    AspectRatio, BackgroundImage, Color, ComputedStyle, CssFilter, CustomPropScope, Display,
-    DropShadowSpec, FlexDirection, FlexWrap, FontFeatureSetting, GridTrack, GridTrackBound, Length,
-    Position, TextShadow, Visibility, format_background_box, format_background_image,
-    format_background_position, format_background_repeat, format_background_size,
-    format_border_image_repeat, format_border_radii, format_border_side, format_box_shadows,
-    format_clip_path, format_corner_radius, format_filter, format_grid_auto_tracks,
-    format_mask_image, format_object_fit, format_object_position, format_outline,
-    format_outline_offset, format_single_background_image, format_transform_origin,
+    AspectRatio, BackgroundImage, Color, ComputedStyle, CustomPropScope, Display, FlexDirection,
+    FlexWrap, FontFeatureSetting, GridTrack, GridTrackBound, Length, Position, TextShadow,
+    Visibility, format_background_box, format_background_image, format_background_position,
+    format_background_repeat, format_background_size, format_border_image_repeat,
+    format_border_radii, format_border_side, format_box_shadows, format_clip_path,
+    format_corner_radius, format_filter_with_current, format_grid_auto_tracks, format_mask_image,
+    format_object_fit, format_object_position, format_outline, format_outline_offset,
+    format_single_background_image, format_transform_origin,
 };
 
 use super::computed_style::ComputedStyleData;
@@ -279,10 +279,10 @@ fn lookup_wave1_background_and_effect_props(
     push("object-position", format_object_position(s.object_position));
     push("clip-path", format_clip_path(&s.clip_path));
     let cur = s.color.unwrap_or(DEFAULT_COLOR);
-    push("filter", format_filters_with_current(&s.filters, cur));
+    push("filter", format_filter_with_current(&s.filters, Some(cur)));
     push(
         "backdrop-filter",
-        format_filters_with_current(&s.backdrop_filters, cur),
+        format_filter_with_current(&s.backdrop_filters, Some(cur)),
     );
     push(
         "mask-image",
@@ -590,32 +590,6 @@ fn lookup_gap11_style_props(s: &ComputedStyle, push: &mut impl FnMut(&str, Strin
             format_animation_play_state_list(&[AnimationPlayState::Running]),
         );
     }
-}
-
-fn format_filters_with_current(filters: &[CssFilter], current: Color) -> String {
-    if !filters
-        .iter()
-        .any(|f| matches!(f, CssFilter::DropShadowCurrent { .. }))
-    {
-        return format_filter(filters);
-    }
-    let resolved: Vec<CssFilter> = filters
-        .iter()
-        .map(|f| match f {
-            CssFilter::DropShadowCurrent {
-                offset_x,
-                offset_y,
-                blur,
-            } => CssFilter::DropShadow(DropShadowSpec {
-                offset_x: *offset_x,
-                offset_y: *offset_y,
-                blur: *blur,
-                color: current,
-            }),
-            other => other.clone(),
-        })
-        .collect();
-    format_filter(&resolved)
 }
 
 fn format_aspect_ratio(ratio: Option<AspectRatio>) -> String {

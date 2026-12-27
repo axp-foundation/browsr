@@ -406,6 +406,9 @@ fn copy_background_effect_prop(dst: &mut ComputedStyle, src: &ComputedStyle, pro
             dst.filters = src.filters.clone();
             dst.has_filter = src.has_filter;
         }
+        "backdrop-filter" => {
+            dst.backdrop_filters = src.backdrop_filters.clone();
+        }
         "transform" => {
             dst.transform = src.transform;
             dst.has_transform = src.has_transform;
