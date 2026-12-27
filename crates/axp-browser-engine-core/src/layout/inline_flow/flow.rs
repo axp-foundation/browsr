@@ -480,7 +480,33 @@ fn resolve_atomic<'f>(
         }
         _ => None,
     };
-    let (ew, eh) = (explicit(style.width, ix), explicit(style.height, iy));
+    let clamp_axis = |val: Option<f32>, min_l: Length, max_l: Length, inset: f32| {
+        let min_v = explicit(min_l, inset);
+        let max_v = explicit(max_l, inset);
+        val.map(|mut v| {
+            if let Some(hi) = max_v {
+                v = v.min(hi);
+            }
+            if let Some(lo) = min_v {
+                v = v.max(lo);
+            }
+            v
+        })
+    };
+    let (ew, eh) = (
+        clamp_axis(
+            explicit(style.width, ix),
+            style.min_width,
+            style.max_width,
+            ix,
+        ),
+        clamp_axis(
+            explicit(style.height, iy),
+            style.min_height,
+            style.max_height,
+            iy,
+        ),
+    );
     let (mut inner_runs, mut inner_base) = (Vec::new(), None);
     let (cw, ch) = match kind {
         InlineBoxKind::Replaced => {
