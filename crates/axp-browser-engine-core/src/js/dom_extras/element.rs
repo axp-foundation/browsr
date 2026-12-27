@@ -1468,6 +1468,7 @@ mod tests {
         );
         let out = crate::js::execute_document_scripts(&mut dom, JsLimits::default())
             .expect("eval dom_rect_list");
-        assert_eq!(out.console_logs, vec!["1|1|2|1|function"]);
+        // `pre` preserves the line breaks before `line1`, before `line2`, and trailing whitespace.
+        assert_eq!(out.console_logs, vec!["1|1|3|1|function"]);
     }
 }
