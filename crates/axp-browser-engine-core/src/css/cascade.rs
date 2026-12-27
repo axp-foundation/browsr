@@ -11,9 +11,7 @@ use super::cascade_decl::{apply_cascaded_declaration_fast, apply_cascaded_declar
 use super::custom_props::{CustomPropScope, resolve_var_references};
 use super::intern::ElementAtomCache;
 use super::intern_match::{HasMatchCache, selector_matches_slot_indexed};
-use super::keyframes::{
-    KeyframeMap, animation_elapsed_ms, apply_forwards_keyframes, collect_keyframes_for_dom,
-};
+use super::keyframes::{KeyframeMap, animation_elapsed_ms, apply_forwards_keyframes};
 use super::parser::parse_declaration_list;
 use super::property_registry::{PropertyRegistry, validate_syntax_value};
 use super::rule_index::{RuleScratch, RuleSet, get_or_compile_ruleset};
@@ -103,7 +101,7 @@ pub(super) fn compute_styles_with_state_and_extra(
     extra_css: &[&str],
 ) -> StyleMap {
     let compiled = get_or_compile_ruleset(dom, env, extra_css);
-    let keyframes = collect_keyframes_for_dom(dom, env, extra_css);
+    let keyframes = &compiled.keyframes;
     let cctx = CascadeContext {
         rules: &compiled.rules,
         rule_set: &compiled.rule_set,
@@ -123,7 +121,7 @@ pub(super) fn compute_styles_with_state_and_extra(
         &root_style,
         None,
         &cctx,
-        &keyframes,
+        keyframes,
         &mut containers,
         &mut scratch,
         &mut styles,

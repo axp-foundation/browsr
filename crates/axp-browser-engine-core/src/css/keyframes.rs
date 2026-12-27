@@ -6,15 +6,11 @@ use std::sync::Arc;
 
 use cssparser::{ParseError, Parser, Token};
 
-use crate::dom::SlabDom;
-
 use super::at_rules::{MediaEnv, media_query_matches};
 use super::at_rules_ext::eval_supports_query;
 use super::custom_props::{CustomPropScope, resolve_var_references};
 use super::flex_grid::split_top_level_whitespace;
 use super::parser::{apply_declaration, parse_declaration_list};
-use super::rule_index::media_env_key;
-use super::single_style::collect_style_texts_fast;
 use super::style_map::FxHashMap;
 use super::types::{ComputedStyle, Declaration, InheritedFlags};
 
@@ -132,23 +128,14 @@ pub fn animation_elapsed_ms() -> Option<f64> {
     ANIMATION_ELAPSED_MS.with(Cell::get)
 }
 
-/// Collect all `@keyframes` rules from connected `<style>` sheets and `extra_css`.
-pub(super) fn collect_keyframes_for_dom(
-    dom: &SlabDom,
-    env: &MediaEnv,
+/// Collect all `@keyframes` rules from pre-collected stylesheet slices and `extra_css`.
+/// Scans each sheet at most once for `@keyframes`.
+pub(super) fn collect_keyframes_for_texts(
+    style_texts: &[String],
     extra_css: &[&str],
+    env: &MediaEnv,
+    env_key: u64,
 ) -> KeyframeMap {
-    let style_texts = collect_style_texts_fast(dom);
-    let any_keyframes = style_texts
-        .iter()
-        .map(String::as_str)
-        .chain(extra_css.iter().copied())
-        .any(contains_keyframes_ascii);
-    if !any_keyframes {
-        return KeyframeMap::default();
-    }
-
-    let env_key = media_env_key(env);
     let mut combined = KeyframeMap::default();
     for css in style_texts
         .iter()

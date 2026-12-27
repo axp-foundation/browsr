@@ -84,11 +84,12 @@ impl SheetCache {
     }
 }
 
-/// Pre-compiled combined stylesheet rules, interned selector index, and `@property` registry.
+/// Pre-compiled combined stylesheet rules, interned selector index, `@keyframes`, and `@property` registry.
 pub(super) struct CompiledRuleSet {
     pub(super) rules: Vec<StyleRule>,
     pub(super) rule_set: RuleSet,
     pub(super) properties: PropertyRegistry,
+    pub(super) keyframes: super::keyframes::KeyframeMap,
     pub(super) has_custom_props: bool,
     pub(super) has_container_queries: bool,
 }
@@ -203,10 +204,13 @@ pub(super) fn get_or_compile_ruleset(
         });
     let has_container_queries = rules.iter().any(|r| r.container_query.is_some());
     let rule_set = RuleSet::from_rules(&rules);
+    let keyframes =
+        super::keyframes::collect_keyframes_for_texts(&style_texts, extra_css, env, env_key);
     let compiled = Arc::new(CompiledRuleSet {
         rules,
         rule_set,
         properties,
+        keyframes,
         has_custom_props,
         has_container_queries,
     });
@@ -583,5 +587,19 @@ mod tests {
             cached_count <= MAX_CACHED_RULESETS,
             "expected <= {MAX_CACHED_RULESETS} cached rulesets, got {cached_count}"
         );
+    }
+
+    #[test]
+    fn compiled_ruleset_caches_keyframes_from_style_and_extra_css() {
+        let env = MediaEnv::default();
+        let dom = parse_html_chunked(
+            "<!doctype html><html><head><style>@keyframes fade { from { opacity: 0; } to { opacity: 1; } }</style></head><body><div></div></body></html>",
+        );
+        let extra = ["@keyframes slide { 100% { opacity: 0.5; } }"];
+        let first = get_or_compile_ruleset(&dom, &env, &extra);
+        let second = get_or_compile_ruleset(&dom, &env, &extra);
+        assert!(Arc::ptr_eq(&first, &second));
+        assert!(first.keyframes.contains_key("fade"));
+        assert!(first.keyframes.contains_key("slide"));
     }
 }
