@@ -80,7 +80,14 @@ fn validate_gap2(name: &str, raw: &str, lower: &str, ctx: &LengthContext) -> boo
     match name {
         "line-height" => LineHeight::parse(lower, ctx).is_some(),
         "text-align" => TextAlign::parse(lower).is_some(),
-        "letter-spacing" | "word-spacing" => parse_spacing(lower, ctx).is_some(),
+        "letter-spacing" => parse_spacing(lower, ctx).is_some(),
+        "word-spacing" => {
+            lower == "normal"
+                || matches!(
+                    super::units::parse_length_percentage(lower, ctx),
+                    Some(l) if l != super::types::Length::Auto
+                )
+        }
         "text-indent" => parse_text_indent(lower, ctx).is_some(),
         "text-decoration" => TextDecoration::parse(lower, ctx, Some(BLACK)).is_some(),
         "text-decoration-line" => TextDecorationLine::parse(lower).is_some(),

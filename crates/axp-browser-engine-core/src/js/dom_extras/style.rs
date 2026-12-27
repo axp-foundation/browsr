@@ -423,11 +423,8 @@ fn canonicalize_inline_value(key: &str, value: &str) -> Cow<'static, str> {
     {
         return Cow::Owned(canon);
     }
-    if key.eq_ignore_ascii_case("columns")
-        && let Some(canon) = canonicalize_columns_shorthand(value)
-    {
-        return Cow::Owned(canon);
-    }
+    if key.eq_ignore_ascii_case("columns") && let Some(c) = canonicalize_columns_shorthand(value) { return Cow::Owned(c); }
+    if key.eq_ignore_ascii_case("word-spacing") { return Cow::Owned(canonicalize_width_token(value)); }
     if let Some(canon) = crate::css::canonicalize_calc_length(value) {
         return Cow::Owned(canon);
     }
@@ -551,8 +548,8 @@ fn canonicalize_columns_shorthand(value: &str) -> Option<String> {
         (None, None) => "auto".to_owned(),
     };
     if let Some(tail) = tail_str {
-        out.push_str(" / ");
-        out.push_str(&canonicalize_width_token(tail));
+        let ct = canonicalize_width_token(tail);
+        if ct != "auto" { out.push_str(" / "); out.push_str(&ct); }
     }
     Some(out)
 }

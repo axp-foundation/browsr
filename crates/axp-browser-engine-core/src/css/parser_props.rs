@@ -294,6 +294,14 @@ fn apply_visual_effect_decl(
                 style.mask_image = mask.has_image().then(|| Box::new(mask));
             }
         }
+        "mask-repeat" => {
+            if let Some(repeats) = parse_background_repeat(v) {
+                style
+                    .computed_colors
+                    .get_or_insert_with(Box::default)
+                    .insert("mask-repeat".to_owned(), format_background_repeat(&repeats));
+            }
+        }
         "list-style-image" => {
             if let Some(img) = parse_list_style_image(raw_value) {
                 style.list_style_image =
