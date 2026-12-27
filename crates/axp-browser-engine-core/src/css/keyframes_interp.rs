@@ -755,7 +755,16 @@ pub fn interpolate_css_value_with_options(
         )
     {
         let raw = if t == 0.0 { f } else { b };
-        return try_canonical_endpoint(&p, raw).unwrap_or_else(|| raw.to_owned());
+        return try_canonical_endpoint(&p, raw)
+            .or_else(|| {
+                (p.starts_with("--")
+                    && raw
+                        .get(..5)
+                        .is_some_and(|s| s.eq_ignore_ascii_case("calc(")))
+                .then(|| try_interp_angle(raw, raw, 0.0))
+                .flatten()
+            })
+            .unwrap_or_else(|| raw.to_owned());
     }
     let out = match p.as_str() {
         "transform" => try_interp_transform(f, b, t),
@@ -1149,6 +1158,30 @@ mod tests {
         assert_eq!(
             interpolate_css_value_with_options("border-top-width", "thin", "medium", 0.5, false),
             "2px"
+        );
+    }
+
+    #[test]
+    fn custom_angle_calc_endpoints_canonicalize() {
+        assert_eq!(
+            interpolate_css_value_with_options(
+                "--my-angle",
+                "100deg",
+                "calc(sign(20rem - 20px) * 180deg)",
+                1.0,
+                false
+            ),
+            "180deg"
+        );
+        assert_eq!(
+            interpolate_css_value_with_options(
+                "--my-angle",
+                "calc(sign(20rem - 20px) * 100deg)",
+                "calc(sign(20rem - 20px) * 180deg)",
+                0.0,
+                false
+            ),
+            "100deg"
         );
     }
 }

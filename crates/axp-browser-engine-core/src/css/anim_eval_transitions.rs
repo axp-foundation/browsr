@@ -697,9 +697,13 @@ fn apply_single_transition(
     if is_sizing_prop(prop) {
         if let Some(kw) = prev_sizing.get(prop) {
             from_val = kw.clone();
+        } else if let Some(kw) = stretch_size_override(prev, prop) {
+            from_val = kw.to_owned();
         }
         if let Some(kw) = next_sizing.get(prop) {
             to_val = kw.clone();
+        } else if let Some(kw) = stretch_size_override(next, prop) {
+            to_val = kw.to_owned();
         }
     }
     if from_val == to_val {
@@ -751,6 +755,17 @@ fn apply_single_transition(
         let phys = logical_to_physical_prop(out, prop);
         apply_cascaded_declaration(out, flags, phys, &val);
     }
+}
+
+fn stretch_size_override(style: &ComputedStyle, prop: &str) -> Option<&'static str> {
+    let bit = match logical_to_physical_sizing(style, prop) {
+        "min-width" => 1u8 << 0,
+        "max-width" => 1u8 << 1,
+        "min-height" => 1u8 << 2,
+        "max-height" => 1u8 << 3,
+        _ => return None,
+    };
+    (style.stretch_size_flags & bit != 0).then_some("stretch")
 }
 
 #[cfg(test)]
@@ -818,5 +833,29 @@ mod tests {
         assert!((scrubbed_ovs[0].eased - 0.8).abs() < 1e-4);
 
         cancel_active_transition(dom_ptr, 1, 1, "opacity");
+    }
+
+    #[test]
+    fn stretch_size_flag_overrides_transition_endpoint() {
+        let stretched = ComputedStyle {
+            min_width: super::super::types::Length::Percent(100.0),
+            stretch_size_flags: 1u8 << 0,
+            ..ComputedStyle::default()
+        };
+        assert_eq!(
+            stretch_size_override(&stretched, "min-width"),
+            Some("stretch")
+        );
+        assert_eq!(
+            stretch_size_override(&stretched, "min-inline-size"),
+            Some("stretch")
+        );
+        assert_eq!(stretch_size_override(&stretched, "max-width"), None);
+        assert!(is_non_interpolable_keyword_transition(
+            "min-width",
+            "0px",
+            "stretch",
+            false
+        ));
     }
 }

@@ -373,10 +373,14 @@ fn resolve_kf_value(
     {
         return val;
     }
-    if matches!(lower.as_str(), "initial" | "unset")
-        && let Some(init) = initial_kw_value(prop)
-    {
-        return init.to_owned();
+    if matches!(lower.as_str(), "initial" | "unset") {
+        if prop == "outline-color" {
+            let cur = base.color.unwrap_or(super::anim_eval_props::DEFAULT_COLOR);
+            return super::border_format::format_color_css(cur);
+        }
+        if let Some(init) = initial_kw_value(prop) {
+            return init.to_owned();
+        }
     }
     if is_sizing_prop(prop)
         && matches!(
@@ -1494,5 +1498,63 @@ mod tests {
         apply_css_transitions(&dom, slot, &mut changed, flags);
         drop(_guard);
         assert_eq!(changed.height, Length::Auto);
+    }
+
+    #[test]
+    fn outline_color_initial_and_unset_resolve_to_current_color() {
+        let base = ComputedStyle {
+            color: Some(Color {
+                r: 0,
+                g: 0,
+                b: 0,
+                a: 255,
+            }),
+            outline: crate::css::Outline {
+                color: Some(Color {
+                    r: 0,
+                    g: 0,
+                    b: 255,
+                    a: 255,
+                }),
+                ..crate::css::Outline::default()
+            },
+            ..ComputedStyle::default()
+        };
+        let flags = InheritedFlags::default();
+        assert_eq!(
+            resolve_kf_value(&base, flags, "outline-color", "outline-color", "initial"),
+            "rgb(0, 0, 0)"
+        );
+        assert_eq!(
+            resolve_kf_value(&base, flags, "outline-color", "outline-color", "unset"),
+            "rgb(0, 0, 0)"
+        );
+    }
+
+    #[test]
+    fn margin_composition_preserves_percent_and_auto_values() {
+        let mut base = ComputedStyle::default();
+        let mut flags = InheritedFlags::default();
+        apply_anim_declaration(&mut base, &mut flags, "margin-top", "10%");
+        assert_eq!(
+            extract_computed_prop(&base, "margin-top").as_deref(),
+            Some("10%")
+        );
+        assert_eq!(
+            resolve_kf_value(&base, flags, "margin-top", "margin-top", "20%"),
+            "20%"
+        );
+        assert_eq!(
+            resolve_kf_value(&base, flags, "margin-top", "margin-top", "auto"),
+            "auto"
+        );
+        assert_eq!(
+            compose_css_value("margin-top", "10%", "100px", KeyframeComposite::Add),
+            "calc(10% + 100px)"
+        );
+        assert_eq!(
+            compose_css_value("margin-top", "100px", "auto", KeyframeComposite::Add),
+            "auto"
+        );
     }
 }

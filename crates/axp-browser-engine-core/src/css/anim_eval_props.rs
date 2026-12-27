@@ -155,10 +155,10 @@ fn extract_box_and_border_prop(s: &ComputedStyle, prop: &str, cur: Color) -> Opt
         "right" => fmt_len(s.right),
         "bottom" => fmt_len(s.bottom),
         "left" => fmt_len(s.left),
-        "margin-top" => fmt_px(s.margin.top),
-        "margin-right" => fmt_px(s.margin.right),
-        "margin-bottom" => fmt_px(s.margin.bottom),
-        "margin-left" => fmt_px(s.margin.left),
+        "margin-top" => fmt_margin_side(s, 0),
+        "margin-right" => fmt_margin_side(s, 1),
+        "margin-bottom" => fmt_margin_side(s, 2),
+        "margin-left" => fmt_margin_side(s, 3),
         "margin-inline" => fmt_pair_px(
             logical_edge_px(s.margin, s, "margin-inline-start"),
             logical_edge_px(s.margin, s, "margin-inline-end"),
@@ -324,6 +324,22 @@ fn fmt_px(px: f32) -> String {
 fn fmt_max_len(len: Length) -> String {
     match len {
         Length::Auto => "none".to_owned(),
+        other => fmt_len(other),
+    }
+}
+
+fn fmt_margin_side(s: &ComputedStyle, idx: usize) -> String {
+    let (px, is_auto) = match idx {
+        0 => (s.margin.top, s.margin_auto.top),
+        1 => (s.margin.right, s.margin_auto.right),
+        2 => (s.margin.bottom, s.margin_auto.bottom),
+        _ => (s.margin.left, s.margin_auto.left),
+    };
+    if is_auto {
+        return "auto".to_owned();
+    }
+    match s.margin_lengths[idx] {
+        Length::Px(_) => fmt_px(px),
         other => fmt_len(other),
     }
 }

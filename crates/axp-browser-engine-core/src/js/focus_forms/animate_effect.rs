@@ -1,13 +1,17 @@
 //! `KeyframeEffect` wrapper object (`getTiming`, `getKeyframes`) and logical/physical mixing.
 
+use std::collections::HashMap;
+
 use ecmar::{EcmaResult, Handle, JsValue, Vm};
 
-use crate::css::KeyframeComposite;
+use crate::css::{CompiledStylesheet, ComputedStyle, InteractionState, KeyframeComposite, Length};
+use crate::js::dom_extras::current_media_env;
 use crate::js::ecmar_rt::{
     alloc_array, alloc_object, define_method, define_readonly_prop, js_null, js_num, js_str,
     set_prop,
 };
 use crate::js::element::{ElementHandle, make_element_object};
+use crate::js::iframe::with_doc_dom;
 
 use super::animate_interp::{AnimationOptions, Keyframe};
 
@@ -144,6 +148,109 @@ pub(super) fn lookup_prop_or_logical_alias<'a>(
         }
     }
     None
+}
+
+fn fmt_margin_num(v: f32) -> String {
+    let s = format!("{:.4}", if v.abs() < 1e-6 { 0.0 } else { v });
+    let t = s.trim_end_matches('0').trim_end_matches('.');
+    if t.is_empty() || t == "-0" { "0" } else { t }.to_owned()
+}
+
+fn fmt_margin_length(len: Length) -> String {
+    match len {
+        Length::Px(px) => format!("{}px", fmt_margin_num(px)),
+        Length::Percent(pct) => format!("{}%", fmt_margin_num(pct)),
+        Length::Vw(v) => format!("{}vw", fmt_margin_num(v)),
+        Length::Vh(v) => format!("{}vh", fmt_margin_num(v)),
+        Length::Vmin(v) => format!("{}vmin", fmt_margin_num(v)),
+        Length::Vmax(v) => format!("{}vmax", fmt_margin_num(v)),
+        Length::Calc { px: 0.0, pct } => format!("{}%", fmt_margin_num(pct)),
+        Length::Calc { px, pct: 0.0 } => format!("{}px", fmt_margin_num(px)),
+        Length::Calc { px, pct } => {
+            let sign = if px >= 0.0 { "+" } else { "-" };
+            format!(
+                "calc({}% {sign} {}px)",
+                fmt_margin_num(pct),
+                fmt_margin_num(px.abs())
+            )
+        }
+        Length::Auto => "auto".to_owned(),
+    }
+}
+
+fn underlying_prop_override(style: &ComputedStyle, prop: &str) -> Option<String> {
+    let vertical = style.writing_mode.is_vertical();
+    match prop {
+        "width" if style.width == Length::Auto => Some("auto".to_owned()),
+        "height" if style.height == Length::Auto => Some("auto".to_owned()),
+        "inline-size" if (if vertical { style.height } else { style.width }) == Length::Auto => {
+            Some("auto".to_owned())
+        }
+        "block-size" if (if vertical { style.width } else { style.height }) == Length::Auto => {
+            Some("auto".to_owned())
+        }
+        "margin-top" | "margin-right" | "margin-bottom" | "margin-left" => {
+            let (idx, is_auto) = match prop {
+                "margin-top" => (0, style.margin_auto.top),
+                "margin-right" => (1, style.margin_auto.right),
+                "margin-bottom" => (2, style.margin_auto.bottom),
+                _ => (3, style.margin_auto.left),
+            };
+            if is_auto {
+                Some("auto".to_owned())
+            } else if !matches!(style.margin_lengths[idx], Length::Px(_)) {
+                Some(fmt_margin_length(style.margin_lengths[idx]))
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+pub(super) fn read_underlying_overrides(
+    vm: &Vm,
+    target: &ElementHandle,
+    props: &[String],
+) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    let needs = props.iter().any(|p| {
+        matches!(
+            p.as_str(),
+            "width"
+                | "height"
+                | "block-size"
+                | "inline-size"
+                | "margin-top"
+                | "margin-right"
+                | "margin-bottom"
+                | "margin-left"
+        )
+    });
+    if !needs {
+        return out;
+    }
+    let env = current_media_env(vm);
+    let _ = with_doc_dom(vm, target.doc_id, |state| {
+        let dom = &state.dom;
+        if dom.get_checked(target.slot, target.generation).is_none() {
+            return;
+        }
+        let compiled = CompiledStylesheet::compile(dom, &env, &[]);
+        let Some((style, _)) = compiled.resolve_element_with_custom_props(
+            dom,
+            target.slot,
+            &InteractionState::default(),
+        ) else {
+            return;
+        };
+        for p in props {
+            if let Some(v) = underlying_prop_override(&style, p) {
+                out.insert(p.clone(), v);
+            }
+        }
+    });
+    out
 }
 
 #[cfg(test)]
