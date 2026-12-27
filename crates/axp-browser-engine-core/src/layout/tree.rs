@@ -3,7 +3,8 @@
 use axp_browser_ipc::{MAX_NODES_PER_PATCH, WireGeometryScrollDelta};
 
 use crate::css::{
-    BorderRadii, BorderSides, BoxShadow, Color, ComputedStyle, LinearGradient, Outline, Transform2D,
+    BorderRadii, BorderSides, BoxShadow, Color, ComputedStyle, LinearGradient, Outline,
+    TextDecoration, Transform2D,
 };
 use crate::raster::render_boxes_rgba;
 
@@ -137,6 +138,8 @@ pub struct InlineRun {
     pub font_stretch: f32,
     /// Effective opacity clamped to `0.0..=1.0`.
     pub opacity: f32,
+    /// Effective text decoration (including ancestor inline/link propagation).
+    pub text_decoration: TextDecoration,
 }
 
 /// Per-line rectangle emitted for an inline element box.

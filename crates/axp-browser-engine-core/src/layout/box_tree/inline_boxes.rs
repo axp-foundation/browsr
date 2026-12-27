@@ -3,7 +3,9 @@
 use skrifa::MetadataProvider;
 use skrifa::instance::{LocationRef, Size};
 
-use crate::css::{ComputedStyle, StyleMap, VerticalAlign, Visibility};
+use crate::css::{
+    ComputedStyle, StyleMap, TextDecoration, TextDecorationStyle, VerticalAlign, Visibility,
+};
 use crate::dom::SlabDom;
 use crate::layout::tree::{BoxPaintEffects, HitLayer, InlineElementFragment, LayoutBox, Rect};
 use crate::shaping_metrics::VariableAxisConfig;
@@ -21,10 +23,11 @@ pub(super) struct TextRunPaint {
     pub(super) font_italic: bool,
     pub(super) font_stretch: f32,
     pub(super) opacity: f32,
+    pub(super) text_decoration: TextDecoration,
 }
 
 impl TextRunPaint {
-    pub(super) fn from_style(style: &ComputedStyle) -> Self {
+    pub(super) fn from_style(style: &ComputedStyle, text_decoration: TextDecoration) -> Self {
         Self {
             background: style.background,
             color: style.color,
@@ -33,7 +36,65 @@ impl TextRunPaint {
             font_italic: style.font_italic,
             font_stretch: style.font_stretch,
             opacity: style.opacity,
+            text_decoration,
         }
+    }
+}
+
+/// Combine propagating ancestor `text-decoration` with an inline element's own declaration.
+pub(super) fn merge_text_decoration(
+    parent: TextDecoration,
+    child: TextDecoration,
+) -> TextDecoration {
+    if child.is_none() {
+        return parent;
+    }
+    if parent.is_none() {
+        return child;
+    }
+    let mut out = parent;
+    out.line.underline |= child.line.underline;
+    out.line.overline |= child.line.overline;
+    out.line.line_through |= child.line.line_through;
+    out.line.blink |= child.line.blink;
+    if child.style != TextDecorationStyle::Solid {
+        out.style = child.style;
+    }
+    out.color = child.color.or(parent.color);
+    out.thickness = child.thickness.or(parent.thickness);
+    out.thickness_from_font |= child.thickness_from_font;
+    out.underline_offset = child.underline_offset.or(parent.underline_offset);
+    out
+}
+
+/// Build a forced line-break [`InlineItem`] for an HTML `<br>` element.
+pub(super) fn make_br_item(
+    dom_slot: u32,
+    style: &ComputedStyle,
+    fonts: super::block_fc::FontContext<'_>,
+) -> InlineItem {
+    let axes = VariableAxisConfig::from_css(style.font_weight, style.font_stretch);
+    let (lh, font_ascent, font_descent) = fonts.with_font(style, " ", |font, _| {
+        let lh = crate::layout::text_measure::resolve_line_height_px(
+            font,
+            style.font_size,
+            axes,
+            style.line_height,
+        )
+        .max(0.0);
+        let (asc, desc) = font_ascent_descent_for_ref(font, style.font_size, axes);
+        (lh, asc, desc)
+    });
+    InlineItem::Text {
+        dom_slot,
+        text: String::new(),
+        width: 0.0,
+        line_height: lh,
+        font_ascent,
+        font_descent,
+        paint: TextRunPaint::from_style(style, TextDecoration::default()),
+        is_space: false,
+        forced_break: true,
     }
 }
 

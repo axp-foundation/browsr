@@ -377,8 +377,12 @@ fn layout_bfc_or_inline_fragment(
         parent_floats
     };
     let out = if fc == FormattingContext::Inline && !tree.children(box_id).is_empty() {
+        let (content_x0, content_y0) = (
+            edges.border[3] + edges.padding[3],
+            edges.border[0] + edges.padding[0],
+        );
         let inline_space = space.for_child(content_w, explicit_h);
-        let f = layout_inline_box_with_memo(
+        let mut f = layout_inline_box_with_memo(
             tree,
             box_id,
             styles,
@@ -388,6 +392,20 @@ fn layout_bfc_or_inline_fragment(
             local_oof,
             memo,
         );
+        if content_x0 != 0.0 || content_y0 != 0.0 {
+            for run in &mut f.inline_runs {
+                run.x += content_x0;
+                run.y += content_y0;
+            }
+            for frag in &mut f.inline_fragments {
+                frag.rect.x += content_x0;
+                frag.rect.y += content_y0;
+            }
+            for child in &mut f.children {
+                child.x += content_x0;
+                child.y += content_y0;
+            }
+        }
         BlockChildrenOutput {
             content_h: f.height,
             children: f.children,
@@ -395,7 +413,7 @@ fn layout_bfc_or_inline_fragment(
             inline_fragments: f.inline_fragments,
             collapsed_top: 0.0,
             collapsed_bottom: 0.0,
-            baseline: f.baseline,
+            baseline: f.baseline.map(|b| content_y0 + b),
         }
     } else {
         layout_block_children(

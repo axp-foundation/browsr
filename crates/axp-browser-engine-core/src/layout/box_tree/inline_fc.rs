@@ -17,7 +17,7 @@ use super::block_fc::{FontContext, layout_block_box_with_memo, resolve_edges};
 use super::fc::{AvailableSize, ConstraintSpace, FloatSpace, Fragment, PlacedChild, SizingMode};
 use super::inline_boxes::{
     InlineCloseData, InlineItem, InlineOpenData, InlineSpanTracker, TextRunPaint,
-    font_ascent_descent_for_ref, resolve_vertical_align_y,
+    font_ascent_descent_for_ref, make_br_item, merge_text_decoration, resolve_vertical_align_y,
 };
 use super::memo::LayoutMemo;
 use super::positioned_fc::OutOfFlowEntry;
@@ -160,24 +160,25 @@ fn collect_inline_items(
     out: &mut Vec<InlineItem>,
 ) {
     enum Entry<'a> {
-        Visit(BoxId, &'a ComputedStyle),
+        Visit(BoxId, &'a ComputedStyle, crate::css::TextDecoration),
         Close(InlineCloseData),
     }
 
+    let root_dec = inherited.text_decoration;
     let mut stack: Vec<Entry<'_>> = tree
         .children(parent_id)
         .iter()
         .rev()
-        .map(|&cid| Entry::Visit(cid, inherited))
+        .map(|&cid| Entry::Visit(cid, inherited, root_dec))
         .collect();
 
     while let Some(entry) = stack.pop() {
-        let (cid, cur_style) = match entry {
+        let (cid, cur_style, parent_dec) = match entry {
             Entry::Close(data) => {
                 out.push(InlineItem::Close(data));
                 continue;
             }
-            Entry::Visit(cid, cur_style) => (cid, cur_style),
+            Entry::Visit(cid, cur_style, dec) => (cid, cur_style, dec),
         };
         let Some(cnode) = tree.get(cid) else {
             continue;
@@ -199,11 +200,15 @@ fn collect_inline_items(
                 .and_then(|s| styles.get(&s))
                 .unwrap_or(cur_style)
         };
+        let dec = merge_text_decoration(parent_dec, cstyle.text_decoration);
         match cnode.kind {
             BoxKind::Text | BoxKind::Pseudo | BoxKind::Marker => {
                 if let Some(raw) = cnode.text.as_deref() {
-                    emit_text_items(cnode.dom_slot.unwrap_or(0), raw, cstyle, fonts, out);
+                    emit_text_items(cnode.dom_slot.unwrap_or(0), raw, cstyle, dec, fonts, out);
                 }
+            }
+            BoxKind::Inline if tree.html_hint(cid) == Some(super::tree::HtmlLayoutHint::Br) => {
+                out.push(make_br_item(cnode.dom_slot.unwrap_or(0), cstyle, fonts));
             }
             BoxKind::Inline => {
                 if let Some(dom_slot) = cnode.dom_slot
@@ -214,46 +219,29 @@ fn collect_inline_items(
                     stack.push(Entry::Close(close));
                 }
                 for &grand in tree.children(cid).iter().rev() {
-                    stack.push(Entry::Visit(grand, cstyle));
+                    stack.push(Entry::Visit(grand, cstyle, dec));
                 }
             }
-            BoxKind::InlineBlock
+            kind @ (BoxKind::InlineBlock
             | BoxKind::InlineFlex
             | BoxKind::InlineGrid
             | BoxKind::Replaced
             | BoxKind::Flex
             | BoxKind::Grid
-            | BoxKind::Table => {
+            | BoxKind::Table
+            | BoxKind::Block) => {
+                let sizing = if kind == BoxKind::Block {
+                    SizingMode::Normal
+                } else {
+                    SizingMode::FitContent
+                };
                 push_atomic_inline_item(
-                    tree,
-                    cid,
-                    cstyle,
-                    styles,
-                    space,
-                    SizingMode::FitContent,
-                    fonts,
-                    out_oof,
-                    memo,
-                    out,
-                );
-            }
-            BoxKind::Block => {
-                push_atomic_inline_item(
-                    tree,
-                    cid,
-                    cstyle,
-                    styles,
-                    space,
-                    SizingMode::Normal,
-                    fonts,
-                    out_oof,
-                    memo,
-                    out,
+                    tree, cid, cstyle, styles, space, sizing, fonts, out_oof, memo, out,
                 );
             }
             _ => {
                 for &grand in tree.children(cid).iter().rev() {
-                    stack.push(Entry::Visit(grand, cstyle));
+                    stack.push(Entry::Visit(grand, cstyle, dec));
                 }
             }
         }
@@ -347,6 +335,7 @@ fn emit_text_items(
     dom_slot: u32,
     raw: &str,
     style: &ComputedStyle,
+    text_decoration: crate::css::TextDecoration,
     fonts: FontContext<'_>,
     out: &mut Vec<InlineItem>,
 ) {
@@ -360,7 +349,7 @@ fn emit_text_items(
         return;
     }
     let axes = VariableAxisConfig::from_css(style.font_weight, style.font_stretch);
-    let paint = TextRunPaint::from_style(style);
+    let paint = TextRunPaint::from_style(style, text_decoration);
 
     fonts.with_font(style, &normalized, |font, font_id| {
         let lh = resolve_line_height_px(font, style.font_size, axes, style.line_height).max(0.0);
@@ -692,6 +681,7 @@ fn place_single_line(
                         font_italic: paint.font_italic,
                         font_stretch: paint.font_stretch,
                         opacity: paint.opacity,
+                        text_decoration: paint.text_decoration,
                     });
                 }
                 x += advance;

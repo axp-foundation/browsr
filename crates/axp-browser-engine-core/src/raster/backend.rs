@@ -13,7 +13,7 @@ use vello_cpu::{
 };
 
 use crate::css::{BorderSides, Color, ObjectFit, ObjectPosition, Position, StyleMap, Transform2D};
-use crate::dom::{NodeKind, SlabDom};
+use crate::dom::SlabDom;
 use crate::error::CoreEngineError;
 use crate::images::DecodedImageCache;
 use crate::layout::{LayoutBox, LayoutTree, Viewport};
@@ -21,7 +21,7 @@ use crate::layout::{LayoutBox, LayoutTree, Viewport};
 use super::border_paint::{ScaledRadii, paint_outline, rounded_rect_path, scale_border_radii};
 use super::control_paint::{
     effective_border_sides, paint_box_borders, paint_form_control_text, paint_svg_box,
-    paint_text_box, paint_video_box,
+    paint_video_box,
 };
 use super::image_paint::{
     apply_clip_path, apply_filters_to_rgba, draw_decoded_image_with_fit, draw_raw_rgba_with_fit,
@@ -213,13 +213,9 @@ pub(super) fn render_scene(
     );
     let scale_min = sx.min(sy).max(0.01);
     let mut redact_rects: Vec<KRect> = Vec::new();
-    let covered_text: std::collections::HashSet<u32> = boxes
-        .iter()
-        .flat_map(|b| b.inline_runs().iter().map(|r| r.slot_index))
-        .collect();
 
     for b in boxes {
-        if !b.visible || (b.is_text && covered_text.contains(&b.slot_index)) {
+        if !b.visible || (b.is_text && b.inline_runs().is_empty()) {
             continue;
         }
         let Some(rect) = project_box_rect(b, viewport, sx, sy, width, height) else {
@@ -651,17 +647,11 @@ fn paint_box_text_and_inline(
     scale_min: f32,
     resources: &SceneResources<'_, '_, '_>,
 ) {
-    if let Some(dom) = resources.dom
+    if !b.is_text
+        && let Some(dom) = resources.dom
         && let Some(slot) = dom.get(b.slot_index)
     {
-        if b.is_text
-            && let NodeKind::Text(ref text) = slot.kind
-            && !text.trim().is_empty()
-        {
-            paint_text_box(ctx, text, b, rect, scale_min, resources);
-        } else if !b.is_text {
-            paint_form_control_text(ctx, slot, b, rect, scale_min, resources);
-        }
+        paint_form_control_text(ctx, slot, b, rect, scale_min, resources);
     }
 
     if !b.inline_runs().is_empty() || !b.inline_fragments().is_empty() {

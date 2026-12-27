@@ -239,9 +239,9 @@ fn resolve_display(tag: &str, slot: &NodeSlot) -> Display {
         "table" => Display::Table,
         "tr" => Display::TableRow,
         "td" | "th" => Display::TableCell,
-        "span" | "a" | "em" | "strong" | "b" | "i" | "cite" | "var" | "dfn" | "code" | "kbd"
-        | "samp" | "tt" | "label" | "small" | "big" | "sub" | "sup" | "q" | "input" | "button"
-        | "textarea" | "select" | "img" | "svg" | "video" | "canvas" => Display::Inline,
+        "span" | "a" | "br" | "em" | "strong" | "b" | "i" | "cite" | "var" | "dfn" | "code"
+        | "kbd" | "samp" | "tt" | "label" | "small" | "big" | "sub" | "sup" | "q" | "input"
+        | "button" | "textarea" | "select" | "img" | "svg" | "video" | "canvas" => Display::Inline,
         _ => Display::Block,
     }
 }

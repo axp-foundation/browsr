@@ -124,6 +124,9 @@ pub(super) fn record_element_metadata(
                 } else if tag.eq_ignore_ascii_case("legend") {
                     tree.html_hints
                         .insert(box_id.0, super::tree::HtmlLayoutHint::Legend);
+                } else if tag.eq_ignore_ascii_case("br") {
+                    tree.html_hints
+                        .insert(box_id.0, super::tree::HtmlLayoutHint::Br);
                 }
             }
         }
