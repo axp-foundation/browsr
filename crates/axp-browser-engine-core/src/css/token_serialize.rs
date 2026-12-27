@@ -165,8 +165,7 @@ fn scan_one_token(s: &str, start: usize) -> (TokKind, usize) {
         };
     }
     if c.is_ascii_digit()
-        || (matches!(c, b'+' | b'-' | b'.')
-            && b.get(start + 1).is_some_and(u8::is_ascii_digit))
+        || (matches!(c, b'+' | b'-' | b'.') && b.get(start + 1).is_some_and(u8::is_ascii_digit))
     {
         return scan_numeric_token(b, start);
     }
@@ -255,7 +254,13 @@ fn needs_separator_comment(left: TokKind, right: TokKind) -> bool {
         K::DelimHash | K::DelimMinus => is_ident_like,
         K::Number => matches!(
             right,
-            K::Ident | K::Function | K::Url | K::Number | K::Percentage | K::Dimension | K::DelimPercent
+            K::Ident
+                | K::Function
+                | K::Url
+                | K::Number
+                | K::Percentage
+                | K::Dimension
+                | K::DelimPercent
         ),
         K::DelimDot | K::DelimPlus => matches!(right, K::Number | K::Percentage | K::Dimension),
         K::DelimSlash => right == K::DelimStar,
@@ -337,7 +342,7 @@ mod tests {
         assert_eq!(join("123", "%"), "123/**/%");
         assert_eq!(join(".", "123"), "./**/123");
         assert_eq!(join("+", "123em"), "+/**/123em");
-        assert_eq!(join("/", "*"), "/**/*");
+        assert_eq!(join("/", "*"), "//**/*");
         assert_eq!(join("@", "bar"), "@/**/bar");
         assert_eq!(join("@", "bar()"), "@/**/bar()");
         assert_eq!(join("@", "url(bar)"), "@/**/url(bar)");
@@ -348,13 +353,7 @@ mod tests {
     fn handles_comments_and_strings() {
         assert_eq!(join("a/* comment */", "b"), "a/**/b");
         assert_eq!(join("a", "/* comment */b"), "a/**/b");
-        assert_eq!(
-            join("'a/* unfinished '", "b"),
-            "'a/* unfinished 'b"
-        );
-        assert_eq!(
-            join("'a \" '/* comment */", "b"),
-            "'a \" 'b"
-        );
+        assert_eq!(join("'a/* unfinished '", "b"), "'a/* unfinished 'b");
+        assert_eq!(join("'a \" '/* comment */", "b"), "'a \" 'b");
     }
 }

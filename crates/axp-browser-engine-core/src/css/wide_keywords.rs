@@ -14,6 +14,7 @@ use super::expand::{WideKeyword, canonical_name, physical_name_for_mode, shortha
 use super::keyframes::AnimationSpec;
 use super::parser_props::sync_legacy_border_fields;
 use super::property_table::lookup_property;
+use super::property_table_data::PropertyValueKind;
 use super::types::{ComputedStyle, GridTracks, InheritedFlags};
 
 const ALL_SIDES: [BorderSideKey; 4] = [
@@ -80,7 +81,10 @@ pub(crate) fn apply_wide_keyword_longhand_with_layer(
 
     let rtl = style.direction == Some(TextDirection::Rtl);
     let phys = physical_name_for_mode(canonical, style.writing_mode, rtl);
-    copy_longhand(style, src, phys)
+    if copy_longhand(style, src, phys) {
+        return true;
+    }
+    lookup_property(phys).is_some_and(|meta| meta.kind == PropertyValueKind::Wave4)
 }
 
 /// Apply a CSS-wide keyword via the `all` shorthand.

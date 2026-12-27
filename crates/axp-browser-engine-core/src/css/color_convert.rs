@@ -65,10 +65,13 @@ pub(super) fn convert_with_powerless(
         ColorSpace::Hsl => {
             let (h, s, l) = srgb_to_hsl(r, g, b);
             let s_pct = s * 100.0;
-            if s_pct <= 0.001 {
+            if s_pct <= 0.001 + 1e-6 {
                 ([None, Some(0.0), Some(l * 100.0)], [true, false, false])
             } else {
-                ([h, Some(s_pct), Some(l * 100.0)], [h.is_none(), false, false])
+                (
+                    [h, Some(s_pct), Some(l * 100.0)],
+                    [h.is_none(), false, false],
+                )
             }
         }
         ColorSpace::Hwb => {
@@ -100,7 +103,11 @@ pub(super) fn convert_with_powerless(
                 ([Some(l), Some(0.0), None], [false, false, true])
             } else {
                 (
-                    [Some(l), Some(ch), Some(bv.atan2(a).to_degrees().rem_euclid(360.0))],
+                    [
+                        Some(l),
+                        Some(ch),
+                        Some(bv.atan2(a).to_degrees().rem_euclid(360.0)),
+                    ],
                     [false; 3],
                 )
             }
@@ -113,7 +120,11 @@ pub(super) fn convert_with_powerless(
                 ([Some(l), Some(0.0), None], [false, false, true])
             } else {
                 (
-                    [Some(l), Some(ch), Some(bv.atan2(a).to_degrees().rem_euclid(360.0))],
+                    [
+                        Some(l),
+                        Some(ch),
+                        Some(bv.atan2(a).to_degrees().rem_euclid(360.0)),
+                    ],
                     [false; 3],
                 )
             }
@@ -142,7 +153,10 @@ pub(super) fn to_xyz65(space: ColorSpace, v: [f64; 3]) -> [f64; 3] {
         ColorSpace::Lab => mul3(&D50_TO_D65, lab_to_xyz50(v)),
         ColorSpace::Lch => {
             let r = v[2].to_radians();
-            mul3(&D50_TO_D65, lab_to_xyz50([v[0], v[1] * r.cos(), v[1] * r.sin()]))
+            mul3(
+                &D50_TO_D65,
+                lab_to_xyz50([v[0], v[1] * r.cos(), v[1] * r.sin()]),
+            )
         }
         ColorSpace::Oklab => oklab_to_xyz65(v),
         ColorSpace::Oklch => {
@@ -324,4 +338,36 @@ pub(super) fn interp_hue(h1: f64, h2: f64, w1: f64, w2: f64, method: HueInterpol
         _ => {}
     }
     (a * w1 + b * w2).rem_euclid(360.0)
+}
+
+/// Convert sRGB channels (`0.0..=1.0`) to Björn Ottosson OKLab `[L, a, b]`.
+#[must_use]
+pub fn srgb_to_oklab(r: f64, g: f64, b: f64) -> [f64; 3] {
+    let [lr, lg, lb] = [r, g, b].map(srgb_to_lin);
+    let l = (0.412_221_470_8 * lr + 0.536_332_536_3 * lg + 0.051_445_992_9 * lb).cbrt();
+    let m = (0.211_903_498_2 * lr + 0.680_699_545_1 * lg + 0.107_396_956_6 * lb).cbrt();
+    let s = (0.088_302_461_9 * lr + 0.281_718_837_6 * lg + 0.629_978_700_5 * lb).cbrt();
+    [
+        0.210_454_255_3 * l + 0.793_617_785_0 * m - 0.004_072_046_8 * s,
+        1.977_998_495_1 * l - 2.428_592_205_0 * m + 0.450_593_709_9 * s,
+        0.025_904_037_1 * l + 0.782_771_766_2 * m - 0.808_675_766_0 * s,
+    ]
+}
+
+pub(super) fn oklab_to_srgb(l_in: f64, a_ch: f64, b_ch: f64) -> [f64; 3] {
+    let l = (l_in + 0.396_337_777_4 * a_ch + 0.215_803_757_3 * b_ch).powi(3);
+    let m = (l_in - 0.105_561_345_8 * a_ch - 0.063_854_172_8 * b_ch).powi(3);
+    let s = (l_in - 0.089_484_177_5 * a_ch - 1.291_485_548_0 * b_ch).powi(3);
+    [
+        4.076_741_662_1 * l - 3.307_711_591_3 * m + 0.230_969_929_2 * s,
+        -1.268_438_004_6 * l + 2.609_757_401_1 * m - 0.341_319_396_5 * s,
+        -0.004_196_086_3 * l - 0.703_418_614_7 * m + 1.707_614_701_0 * s,
+    ]
+    .map(lin_to_srgb)
+}
+
+/// Convert OKLab (`L` in `0..=1`, `alpha` in `0..=1`) to RGBA bytes.
+#[must_use]
+pub fn oklab_to_srgb_u8(l: f64, a_ch: f64, b_ch: f64, alpha: f64) -> [u8; 4] {
+    super::color_spaces::to_u8(oklab_to_srgb(l, a_ch, b_ch), alpha)
 }

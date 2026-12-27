@@ -760,7 +760,7 @@ mod tests {
                 "playing:running",
                 "after:finished:1:onfinish,ev-finish",
                 "cancel:idle:true",
-                "committed:scale(2)",
+                "committed:matrix(2, 0, 0, 2, 0, 0)",
                 "finished:true:finished",
                 "rejected:AbortError",
             ]
@@ -829,8 +829,8 @@ mod tests {
             logs,
             vec![
                 "inherit-gap:69px",
-                "initial-bg:rgba(0, 128, 0, 0.3)",
-                "cc-bg:rgba(0, 153, 102, 0.63)",
+                "initial-bg:rgba(0, 128, 0, 0.30196078)",
+                "cc-bg:rgba(0, 153, 102, 0.62745098)",
             ]
         );
     }

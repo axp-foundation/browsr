@@ -439,32 +439,8 @@ pub(super) fn resolve_element_style(
     );
     let effective_props = own_props.as_deref().or(parent_map);
 
-    let sheet_decl = |rule: usize, decl: usize| {
-        cctx.rules
-            .get(rule)
-            .and_then(|rule| rule.declarations.get(decl))
-    };
-    const INLINE_NORMAL_GROUP: usize = usize::MAX - 1;
-    const INLINE_IMPORTANT_GROUP: usize = usize::MAX;
-    let raw_ordered: Vec<(usize, &Declaration)> = scratch
-        .normal_sheet
-        .iter()
-        .filter_map(|&(_, r, d)| sheet_decl(r, d).map(|decl| (r, decl)))
-        .chain(normal_inline.iter().map(|&decl| (INLINE_NORMAL_GROUP, decl)))
-        .chain(
-            scratch
-                .important_sheet
-                .iter()
-                .filter_map(|&(_, r, d)| sheet_decl(r, d).map(|decl| (r, decl))),
-        )
-        .chain(
-            important_inline
-                .iter()
-                .map(|&decl| (INLINE_IMPORTANT_GROUP, decl)),
-        )
-        .filter(|(_, decl)| !decl.property.starts_with("--"))
-        .collect();
-    let ordered_decls = filter_reverted_rules(&raw_ordered);
+    let ordered_decls =
+        collect_ordered_decls(cctx.rules, scratch, &normal_inline, &important_inline);
 
     // `font-size` resolves against the parent. Relative lengths then use its result, and
     // flow-relative names use `direction`.
@@ -506,10 +482,7 @@ pub(super) fn resolve_element_style(
         style.text_overflow_ellipsis = true;
     }
     apply_css_transitions(dom, slot, &mut style, flags);
-    if style
-        .animation
-        .as_deref()
-        .is_some_and(|a| a.name.is_some())
+    if style.animation.as_deref().is_some_and(|a| a.name.is_some())
         && !super::anim_eval::in_full_cascade()
     {
         let keyframes = collect_keyframes_for_dom(dom, cctx.env, &[]);
@@ -527,6 +500,41 @@ pub(super) fn resolve_element_style(
         );
     }
     (style, own_props)
+}
+
+fn collect_ordered_decls<'a>(
+    rules: &'a [StyleRule],
+    scratch: &CascadeScratch,
+    normal_inline: &[&'a Declaration],
+    important_inline: &[&'a Declaration],
+) -> Vec<&'a Declaration> {
+    let sheet_decl =
+        |rule: usize, decl: usize| rules.get(rule).and_then(|r| r.declarations.get(decl));
+    const INLINE_NORMAL_GROUP: usize = usize::MAX - 1;
+    const INLINE_IMPORTANT_GROUP: usize = usize::MAX;
+    let raw_ordered: Vec<(usize, &'a Declaration)> = scratch
+        .normal_sheet
+        .iter()
+        .filter_map(|&(_, r, d)| sheet_decl(r, d).map(|decl| (r, decl)))
+        .chain(
+            normal_inline
+                .iter()
+                .map(|&decl| (INLINE_NORMAL_GROUP, decl)),
+        )
+        .chain(
+            scratch
+                .important_sheet
+                .iter()
+                .filter_map(|&(_, r, d)| sheet_decl(r, d).map(|decl| (r, decl))),
+        )
+        .chain(
+            important_inline
+                .iter()
+                .map(|&decl| (INLINE_IMPORTANT_GROUP, decl)),
+        )
+        .filter(|(_, decl)| !decl.property.starts_with("--"))
+        .collect();
+    filter_reverted_rules(&raw_ordered)
 }
 
 fn collect_matching_rules(
@@ -1306,15 +1314,23 @@ mod tests {
         </style></head><body><div id="banner"><span id="label">Cookie notice</span></div></body></html>"#;
         let dom = parse_html_chunked(html);
 
-        crate::css::keyframes::set_animation_elapsed_ms(Some(1000.0));
-        let early = compute_styles(&dom);
+        crate::css::keyframes::set_animation_elapsed_ms(Some(400.0));
+        let pre_delay = compute_styles(&dom);
         let banner_slot = find_slot_by_id(&dom, "banner");
         let label_slot = find_slot_by_id(&dom, "label");
         assert_eq!(
-            style_at(&early, banner_slot).visibility,
+            style_at(&pre_delay, banner_slot).visibility,
             crate::css::Visibility::Hidden
         );
-        assert!((style_at(&early, banner_slot).opacity - 0.0).abs() <= f32::EPSILON);
+        assert!((style_at(&pre_delay, banner_slot).opacity - 0.0).abs() <= f32::EPSILON);
+
+        crate::css::keyframes::set_animation_elapsed_ms(Some(1000.0));
+        let mid = compute_styles(&dom);
+        assert_eq!(
+            style_at(&mid, banner_slot).visibility,
+            crate::css::Visibility::Visible
+        );
+        assert!((style_at(&mid, banner_slot).opacity - 0.5).abs() <= 1e-4);
 
         crate::css::keyframes::set_animation_elapsed_ms(None);
         let settled = compute_styles(&dom);

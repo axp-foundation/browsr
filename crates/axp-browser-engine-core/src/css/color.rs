@@ -603,7 +603,10 @@ fn is_relative_color_syntax(value: &str) -> bool {
 /// Canonicalize a CSS color value for inline `style` serialization.
 pub(crate) fn canonicalize_inline_color(value: &str) -> Option<String> {
     let trimmed = value.trim();
-    if is_system_color(trimmed) {
+    if is_system_color(trimmed)
+        || parse_named_color(trimmed).is_some()
+        || trimmed.eq_ignore_ascii_case("currentcolor")
+    {
         return Some(trimmed.to_ascii_lowercase());
     }
     if is_relative_color_syntax(trimmed) {
@@ -643,9 +646,7 @@ fn parse_named_color(name: &str) -> Option<Color> {
         *dst = src.to_ascii_lowercase();
     }
     let lower = std::str::from_utf8(&buf[..name.len()]).ok()?;
-    let idx = NAMED_COLORS
-        .binary_search_by_key(&lower, |&(k, _)| k)
-        .ok();
+    let idx = NAMED_COLORS.binary_search_by_key(&lower, |&(k, _)| k).ok();
     let [r, g, b] = match idx {
         Some(i) => NAMED_COLORS[i].1,
         None => {

@@ -12,15 +12,16 @@ use super::background_props_fmt::{
     format_background_position, format_filter, format_filter_with_current, format_object_position,
 };
 use super::border_format::{format_box_shadows, format_color_css, format_corner_radius};
+pub(super) use super::border_format::{format_text_shadows, try_interp_text_shadow};
 use super::cascade_decl::apply_cascaded_declaration;
 use super::custom_props::CustomPropScope;
 use super::keyframes::{AnimationFillMode, AnimationSpec, KeyframeMap};
 use super::keyframes_interp::{
     KeyframeComposite, compose_css_value, filter_identity, format_transform_ops,
-    format_transform_origin_css, interpolate_color, interpolate_css_value, interpolate_number,
+    format_transform_origin_css, interpolate_css_value,
 };
 use super::style_map::FxHashMap;
-use super::text_props::{LineHeight, TextShadow};
+use super::text_props::LineHeight;
 use super::transitions::{
     AnimationDirection, AnimationIterationCount, TransitionBehavior, TransitionSpec,
 };
@@ -288,7 +289,8 @@ fn collect_animated_props(stops: &[super::keyframes::KeyframeStop]) -> Vec<Strin
     let mut props = Vec::new();
     for decl in stops.iter().flat_map(|s| &s.declarations) {
         let p = decl.property.as_ref();
-        if p.starts_with("--") || matches!(p, "animation-composition" | "animation-timing-function") {
+        if p.starts_with("--") || matches!(p, "animation-composition" | "animation-timing-function")
+        {
             continue;
         }
         let items: &[&str] = if p == "font" { FONT_LONGHANDS } else { &[p] };
@@ -465,7 +467,9 @@ fn store_prev_style(key: (usize, u32), generation: u32, style: ComputedStyle) {
             }
             cache.order.push_back(key);
         }
-        cache.entries.insert(key, PrevStyleEntry { generation, style });
+        cache
+            .entries
+            .insert(key, PrevStyleEntry { generation, style });
     });
 }
 
@@ -617,7 +621,9 @@ pub(super) fn extract_computed_prop(s: &ComputedStyle, prop: &str) -> Option<Str
             .text_decoration
             .thickness
             .map_or_else(|| "auto".to_owned(), fmt_px),
-        "z-index" => s.z_index.map_or_else(|| "auto".to_owned(), |z| z.to_string()),
+        "z-index" => s
+            .z_index
+            .map_or_else(|| "auto".to_owned(), |z| z.to_string()),
         "transform" => format_transform_ops(&s.transform_ops),
         "transform-origin" => format_transform_origin_css(s.transform_origin),
         "filter" => format_filter_with_current(&s.filters, Some(cur)),
@@ -725,62 +731,6 @@ pub(super) fn try_accumulate_filter(base: &str, val: &str) -> Option<String> {
     Some(format_filter(&out))
 }
 
-/// Interpolate two CSS `text-shadow` lists component-wise at progress `t`.
-pub(super) fn try_interp_text_shadow(from: &str, to: &str, t: f32) -> Option<String> {
-    let ctx = LengthContext::default();
-    let (s0, s1) = (
-        TextShadow::parse_list(from, &ctx, None)?,
-        TextShadow::parse_list(to, &ctx, None)?,
-    );
-    let zero = Color { r: 0, g: 0, b: 0, a: 0 };
-    let max_len = s0.len().max(s1.len());
-    let mut mid = Vec::with_capacity(max_len);
-    for i in 0..max_len {
-        let a = s0.get(i).copied().unwrap_or(TextShadow {
-            offset_x: 0.0,
-            offset_y: 0.0,
-            blur: 0.0,
-            color: Some(zero),
-        });
-        let b = s1.get(i).copied().unwrap_or(TextShadow {
-            offset_x: 0.0,
-            offset_y: 0.0,
-            blur: 0.0,
-            color: Some(zero),
-        });
-        mid.push(TextShadow {
-            offset_x: interpolate_number(a.offset_x, b.offset_x, t),
-            offset_y: interpolate_number(a.offset_y, b.offset_y, t),
-            blur: interpolate_number(a.blur, b.blur, t).max(0.0),
-            color: Some(interpolate_color(
-                a.color.unwrap_or(zero),
-                b.color.unwrap_or(zero),
-                t,
-            )),
-        });
-    }
-    Some(format_text_shadows(&mid, zero))
-}
-
-fn format_text_shadows(shadows: &[TextShadow], current: Color) -> String {
-    if shadows.is_empty() {
-        return "none".to_owned();
-    }
-    shadows
-        .iter()
-        .map(|s| {
-            format!(
-                "{} {} {} {}",
-                format_color_css(s.color.unwrap_or(current)),
-                fmt_px(s.offset_x),
-                fmt_px(s.offset_y),
-                fmt_px(s.blur)
-            )
-        })
-        .collect::<Vec<_>>()
-        .join(", ")
-}
-
 fn fmt_display(d: Display) -> &'static str {
     match d {
         Display::None => "none",
@@ -813,21 +763,13 @@ mod tests {
         "#;
         let kf = parse_keyframes_from_stylesheet(css, &MediaEnv::default());
         let mut style = ComputedStyle::default();
-        super::super::keyframes::apply_animation_declaration(
-            &mut style,
-            "animation-name",
-            "anim0",
-        );
+        super::super::keyframes::apply_animation_declaration(&mut style, "animation-name", "anim0");
         super::super::keyframes::apply_animation_declaration(
             &mut style,
             "animation-duration",
             "100s",
         );
-        super::super::keyframes::apply_animation_declaration(
-            &mut style,
-            "animation-delay",
-            "-50s",
-        );
+        super::super::keyframes::apply_animation_declaration(&mut style, "animation-delay", "-50s");
         super::super::keyframes::apply_animation_declaration(
             &mut style,
             "animation-timing-function",

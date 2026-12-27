@@ -325,3 +325,69 @@ fn fmt_num(n: f32) -> String {
         .trim_end_matches('.')
         .to_owned()
 }
+
+/// Interpolate two CSS `text-shadow` lists component-wise at progress `t`.
+pub(super) fn try_interp_text_shadow(from: &str, to: &str, t: f32) -> Option<String> {
+    use super::keyframes_interp::{interpolate_color, interpolate_number};
+    use super::text_props::TextShadow;
+
+    let ctx = LengthContext::default();
+    let (s0, s1) = (
+        TextShadow::parse_list(from, &ctx, None)?,
+        TextShadow::parse_list(to, &ctx, None)?,
+    );
+    if s0.is_empty() && s1.is_empty() {
+        return Some("none".to_owned());
+    }
+    let zero = Color {
+        r: 0,
+        g: 0,
+        b: 0,
+        a: 0,
+    };
+    let fb = TextShadow {
+        offset_x: 0.0,
+        offset_y: 0.0,
+        blur: 0.0,
+        color: Some(zero),
+    };
+    let max_len = s0.len().max(s1.len());
+    let mut mid = Vec::with_capacity(max_len);
+    for i in 0..max_len {
+        let a = s0.get(i).copied().unwrap_or(fb);
+        let b = s1.get(i).copied().unwrap_or(fb);
+        mid.push(TextShadow {
+            offset_x: interpolate_number(a.offset_x, b.offset_x, t),
+            offset_y: interpolate_number(a.offset_y, b.offset_y, t),
+            blur: interpolate_number(a.blur, b.blur, t).max(0.0),
+            color: Some(interpolate_color(
+                a.color.unwrap_or(zero),
+                b.color.unwrap_or(zero),
+                t,
+            )),
+        });
+    }
+    Some(format_text_shadows(&mid, zero))
+}
+
+pub(super) fn format_text_shadows(
+    shadows: &[super::text_props::TextShadow],
+    current: Color,
+) -> String {
+    if shadows.is_empty() {
+        return "none".to_owned();
+    }
+    shadows
+        .iter()
+        .map(|s| {
+            format!(
+                "{} {} {} {}",
+                format_color_css(s.color.unwrap_or(current)),
+                fmt_px(s.offset_x),
+                fmt_px(s.offset_y),
+                fmt_px(s.blur)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
