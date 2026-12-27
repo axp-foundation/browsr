@@ -3,8 +3,8 @@
 use super::color_convert::{convert_with_powerless, interp_hue};
 use super::color_spaces::{ColorParseContext, HueInterpolation};
 use super::color_value::{
-    ColorSpace, ComputedColor, parse_angle_f64, space_scales, space_var_names, split_slash,
-    split_top_ws, strip_fn,
+    ColorSpace, ComputedColor, find_split_op, parse_angle_f64, space_scales, space_var_names,
+    split_slash, split_top_ws, strip_fn,
 };
 
 const MAX_DEPTH: usize = 8;
@@ -587,7 +587,7 @@ pub(super) fn format_deferred_hsl(value: &str) -> Option<String> {
     {
         return None;
     }
-    let h = ch[0].trim();
+    let h = fmt_deferred_hue(ch[0]);
     let s = fmt_deferred_hsl_comp(ch[1], true);
     let l = fmt_deferred_hsl_comp(ch[2], false);
     let alpha = match a_tok {
@@ -597,29 +597,83 @@ pub(super) fn format_deferred_hsl(value: &str) -> Option<String> {
     Some(format!("hsl({h} {s} {l}{alpha})"))
 }
 
+fn fmt_deferred_num(v: f64) -> String {
+    let v = if v.abs() < 1e-12 { 0.0 } else { v };
+    if (v - v.round()).abs() < 1e-9 && v.abs() < 1e12 {
+        format!("{}", v.round() as i64)
+    } else {
+        format!("{v:.6}")
+            .trim_end_matches('0')
+            .trim_end_matches('.')
+            .to_owned()
+    }
+}
+
+fn fmt_deferred_hue(tok: &str) -> String {
+    let t = tok.trim();
+    if t.eq_ignore_ascii_case("none") {
+        return "none".to_owned();
+    }
+    if t.to_ascii_lowercase().contains("calc(") {
+        return reorder_sign_mul(t);
+    }
+    parse_angle_f64(t).map_or_else(|| t.to_owned(), |d| fmt_deferred_num(normalize_hue(d)))
+}
+
+fn reorder_sign_mul(src: &str) -> String {
+    let Some(pos) = src.to_ascii_lowercase().find("(sign(") else {
+        return src.to_owned();
+    };
+    let sign_start = pos + 1;
+    let Some(sign_close) = find_matching_paren_at(src, sign_start + 5) else {
+        return src.to_owned();
+    };
+    let after = &src[sign_close + 1..];
+    let Some(after_star) = after.trim_start().strip_prefix('*') else {
+        return src.to_owned();
+    };
+    let rhs_start = sign_close + 1 + after.len() - after_star.trim_start().len();
+    let Some(outer_close) = find_matching_paren_at(src, sign_start) else {
+        return src.to_owned();
+    };
+    if outer_close <= rhs_start {
+        return src.to_owned();
+    }
+    format!(
+        "{}({} * {}){}",
+        &src[..pos],
+        src[rhs_start..outer_close].trim(),
+        &src[sign_start..=sign_close],
+        &src[outer_close + 1..]
+    )
+}
+
+fn find_matching_paren_at(src: &str, open_end: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    for (rel, ch) in src.get(open_end..)?.char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' if depth == 0 => return Some(open_end + rel),
+            ')' => depth -= 1,
+            _ => {}
+        }
+    }
+    None
+}
+
 fn fmt_deferred_hsl_comp(tok: &str, clamp_neg_to_zero: bool) -> String {
     let t = tok.trim();
     if t.eq_ignore_ascii_case("none") {
         return "none".to_owned();
     }
     if t.to_ascii_lowercase().contains("calc(") {
-        return t.to_owned();
+        return reorder_sign_mul(t);
     }
     let raw = t.strip_suffix('%').map_or(t, str::trim);
-    if let Ok(n) = raw.parse::<f64>()
-        && n.is_finite()
-    {
-        let v = if clamp_neg_to_zero { n.max(0.0) } else { n };
-        let v = if v.abs() < 1e-12 { 0.0 } else { v };
-        if (v - v.round()).abs() < 1e-9 && v.abs() < 1e12 {
-            return format!("{}", v.round() as i64);
-        }
-        return format!("{v:.6}")
-            .trim_end_matches('0')
-            .trim_end_matches('.')
-            .to_owned();
+    match raw.parse::<f64>() {
+        Ok(n) if n.is_finite() => fmt_deferred_num(if clamp_neg_to_zero { n.max(0.0) } else { n }),
+        _ => t.to_owned(),
     }
-    t.to_owned()
 }
 
 fn fmt_deferred_alpha(tok: &str) -> String {
@@ -628,25 +682,13 @@ fn fmt_deferred_alpha(tok: &str) -> String {
         return "none".to_owned();
     }
     if t.to_ascii_lowercase().contains("calc(") {
-        return t.to_owned();
+        return reorder_sign_mul(t);
     }
-    let (num, div) = match t.strip_suffix('%') {
-        Some(p) => (p.trim(), 100.0),
-        None => (t, 1.0),
-    };
-    if let Ok(n) = num.parse::<f64>()
-        && n.is_finite()
-    {
-        let v = (n / div).clamp(0.0, 1.0);
-        if (v - v.round()).abs() < 1e-9 {
-            return format!("{}", v.round() as i64);
-        }
-        return format!("{v:.6}")
-            .trim_end_matches('0')
-            .trim_end_matches('.')
-            .to_owned();
+    let (num, div) = t.strip_suffix('%').map_or((t, 1.0), |p| (p.trim(), 100.0));
+    match num.parse::<f64>() {
+        Ok(n) if n.is_finite() => fmt_deferred_num((n / div).clamp(0.0, 1.0)),
+        _ => t.to_owned(),
     }
-    t.to_owned()
 }
 
 fn eval_color_calc(
@@ -740,25 +782,4 @@ fn eval_color_calc(
         return p.trim().parse::<f64>().ok().map(|v| v * (scale / 100.0));
     }
     s.parse::<f64>().ok()
-}
-
-fn find_split_op(src: &str, ops: &[u8]) -> Option<(usize, u8)> {
-    let mut depth = 0usize;
-    let bytes = src.as_bytes();
-    for (i, &b) in bytes.iter().enumerate().rev() {
-        match b {
-            b')' => depth += 1,
-            b'(' => depth = depth.saturating_sub(1),
-            c if depth == 0 && ops.contains(&c) => {
-                let prev = src[..i].trim_end();
-                if prev.ends_with(|x: char| x.is_ascii_alphanumeric() || matches!(x, ')' | '%'))
-                    && (c != b'+' && c != b'-' || i > 0 && bytes[i - 1].is_ascii_whitespace())
-                {
-                    return Some((i, c));
-                }
-            }
-            _ => {}
-        }
-    }
-    None
 }

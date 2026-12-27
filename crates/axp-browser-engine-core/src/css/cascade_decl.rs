@@ -181,6 +181,7 @@ fn has_color4_syntax(normalized: &str) -> bool {
         || normalized.contains("color-mix(")
         || normalized.contains("light-dark(")
         || normalized.contains(" from ")
+        || normalized.contains("(from ")
         || normalized.contains("none")
         || normalized.contains("calc(")
         || super::color::is_system_color(normalized)
