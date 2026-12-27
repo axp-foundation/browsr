@@ -404,6 +404,16 @@ fn font_ref_fingerprint(bytes: &[u8]) -> (usize, u64) {
     (len, h.finish())
 }
 
+/// Return a stable, address-independent cache key for `font` (O(1) for bundled fonts).
+#[must_use]
+pub(crate) fn font_ref_cache_key(font: &FontRef<'_>) -> (usize, u64) {
+    let bytes = font.data().as_bytes();
+    if let Some(id) = bundled_font_id_for_bytes(bytes) {
+        return (0, id.as_u64());
+    }
+    font_ref_fingerprint(bytes)
+}
+
 /// Fetch or build cached [`PreparedFontMeta`] when the caller only holds a [`FontRef`].
 #[must_use]
 pub(crate) fn prepared_font_meta_for_ref(font: &FontRef<'_>) -> Arc<PreparedFontMeta> {

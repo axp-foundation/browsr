@@ -27,6 +27,19 @@ pub(crate) struct TextLayoutProps<'a> {
     pub(crate) features: &'a [([u8; 4], u32)],
 }
 
+use std::cell::RefCell;
+
+use crate::opentype_cache::{FxHashMap, font_ref_cache_key};
+
+const MAX_LINE_HEIGHT_CACHE_ENTRIES: usize = 4_096;
+
+type LineHeightCacheKey = (usize, u64, u32, u32, u32, u32, Option<u32>);
+
+thread_local! {
+    static LINE_HEIGHT_CACHE: RefCell<FxHashMap<LineHeightCacheKey, f32>> =
+        RefCell::new(FxHashMap::default());
+}
+
 /// Return Chrome-rounded `line-height: normal` in CSS pixels for `font_px`.
 #[must_use]
 pub(crate) fn line_height_normal_rounded_px(
@@ -41,10 +54,31 @@ pub(crate) fn line_height_normal_rounded_px(
     let Some(f) = font else {
         return fallback;
     };
+    let (font_len_tag, font_hash) = font_ref_cache_key(f);
+    let key: LineHeightCacheKey = (
+        font_len_tag,
+        font_hash,
+        font_px.to_bits(),
+        axes.weight.to_bits(),
+        axes.width.to_bits(),
+        axes.italic.to_bits(),
+        axes.optical_size.map(f32::to_bits),
+    );
+    if let Some(cached) = LINE_HEIGHT_CACHE.with(|cache| cache.borrow().get(&key).copied()) {
+        return cached;
+    }
     let loc = axes.skrifa_location(f);
     let m = f.metrics(Size::new(font_px), LocationRef::from(&loc));
     let rounded = chrome_normal_line_height(m.ascent, m.descent, m.leading);
-    if rounded > 0.0 { rounded } else { fallback }
+    let result = if rounded > 0.0 { rounded } else { fallback };
+    LINE_HEIGHT_CACHE.with(|cache| {
+        let mut map = cache.borrow_mut();
+        if map.len() >= MAX_LINE_HEIGHT_CACHE_ENTRIES {
+            map.clear();
+        }
+        map.insert(key, result);
+    });
+    result
 }
 
 /// Resolve an explicit or `normal` CSS [`LineHeight`] to CSS pixels.
@@ -58,8 +92,10 @@ pub(crate) fn resolve_line_height_px(
     if !font_px.is_finite() || font_px <= 0.0 {
         return 0.0;
     }
-    let normal = line_height_normal_rounded_px(font, font_px, axes);
-    line_height.resolve_px(font_px, normal)
+    match line_height {
+        LineHeight::Normal => line_height_normal_rounded_px(font, font_px, axes),
+        other => other.resolve_px(font_px, 0.0),
+    }
 }
 
 /// Return extra horizontal advance contributed by `letter_spacing` and `word_spacing`.

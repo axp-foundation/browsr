@@ -129,6 +129,7 @@ mod webrtc_dc;
 mod webrtc_sdp;
 mod webrtc_tracks;
 mod webtransport;
+mod window_named_index;
 mod worker;
 mod xhr;
 mod xhr_pending;

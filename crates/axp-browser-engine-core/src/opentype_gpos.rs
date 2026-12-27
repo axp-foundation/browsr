@@ -25,19 +25,34 @@ pub(crate) struct HoistedGdef<'a> {
 
 impl<'a> HoistedGdef<'a> {
     pub(crate) fn from_font(font: &FontRef<'a>, meta: Option<&'a PreparedFontMeta>) -> Self {
+        if let Some(m) = meta {
+            let (raw, mark_sets) = if m.has_gdef_mark_sets {
+                let raw = font.gdef().ok();
+                let mark_sets = raw
+                    .as_ref()
+                    .and_then(Gdef::mark_glyph_sets_def)
+                    .and_then(Result::ok);
+                (raw, mark_sets)
+            } else {
+                (None, None)
+            };
+            return Self {
+                meta,
+                raw,
+                glyph_classes: None,
+                mark_attach: None,
+                mark_sets,
+            };
+        }
         let raw = font.gdef().ok();
-        let (glyph_classes, mark_attach) = if meta.is_some() {
-            (None, None)
-        } else {
-            (
-                raw.as_ref()
-                    .and_then(Gdef::glyph_class_def)
-                    .and_then(Result::ok),
-                raw.as_ref()
-                    .and_then(Gdef::mark_attach_class_def)
-                    .and_then(Result::ok),
-            )
-        };
+        let glyph_classes = raw
+            .as_ref()
+            .and_then(Gdef::glyph_class_def)
+            .and_then(Result::ok);
+        let mark_attach = raw
+            .as_ref()
+            .and_then(Gdef::mark_attach_class_def)
+            .and_then(Result::ok);
         let mark_sets = raw
             .as_ref()
             .and_then(Gdef::mark_glyph_sets_def)
@@ -97,7 +112,9 @@ impl<'a> HoistedGdef<'a> {
         if !ignore_base && !ignore_lig && !ignore_marks && mark_att_type == 0 && !use_mark_set {
             return false;
         }
-        if self.raw.is_none() && !self.is_mark_class_def_present() {
+        if self.meta.map_or(self.raw.is_none(), |m| !m.has_gdef)
+            && !self.is_mark_class_def_present()
+        {
             return false;
         }
         let gid16 = gid.to_u32() as u16;
@@ -176,7 +193,7 @@ pub(crate) fn apply_gpos_prepared(
     units_per_em: u16,
     font_px: f32,
 ) -> bool {
-    if lookups.is_empty() || glyphs.is_empty() || units_per_em == 0 {
+    if !meta.has_gpos || lookups.is_empty() || glyphs.is_empty() || units_per_em == 0 {
         return false;
     }
     let scale = font_px / f32::from(units_per_em);
@@ -200,7 +217,15 @@ pub(crate) fn apply_gpos_prepared(
     let Some(start_lookup_idx) = first_idx else {
         return false;
     };
-    let Ok(gpos) = font.gpos() else {
+    let gpos_opt = meta
+        .gpos_range
+        .and_then(|(s, e)| font.data().as_bytes().get(s..e))
+        .map(skrifa::raw::FontData::new)
+        .and_then(|d| {
+            <skrifa::raw::tables::gpos::Gpos<'_> as skrifa::raw::FontRead<'_>>::read(d).ok()
+        })
+        .or_else(|| font.gpos().ok());
+    let Some(gpos) = gpos_opt else {
         return false;
     };
     let Ok(lookup_list) = gpos.lookup_list() else {

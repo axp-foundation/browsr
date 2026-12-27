@@ -2,7 +2,7 @@
 //! `white-space`, `text-indent`, `letter-spacing`, RTL ordering, and floats.
 
 use crate::css::{
-    ComputedStyle, StyleMap, TextAlign, VerticalAlign, WhiteSpace, apply_text_transform,
+    ComputedStyle, LineHeight, StyleMap, TextAlign, VerticalAlign, WhiteSpace, apply_text_transform,
 };
 use crate::layout::text_measure::{
     measure_line_width_identified, normalize_whitespace, resolve_line_height_px,
@@ -75,19 +75,26 @@ pub(super) fn layout_inline_box_with_memo(
         .text_indent
         .resolve_with_viewport(avail_w, space.viewport.width, space.viewport.height)
         .unwrap_or(0.0);
-    let default_lh = fonts
-        .with_font(container_style, " ", |font, _| {
-            resolve_line_height_px(
-                font,
-                container_style.font_size,
-                VariableAxisConfig::from_css(
-                    container_style.font_weight,
-                    container_style.font_stretch,
-                ),
-                container_style.line_height,
-            )
-        })
-        .max(container_style.font_size);
+    let default_lh = if matches!(container_style.line_height, LineHeight::Normal) {
+        fonts
+            .with_font(container_style, " ", |font, _| {
+                resolve_line_height_px(
+                    font,
+                    container_style.font_size,
+                    VariableAxisConfig::from_css(
+                        container_style.font_weight,
+                        container_style.font_stretch,
+                    ),
+                    container_style.line_height,
+                )
+            })
+            .max(container_style.font_size)
+    } else {
+        container_style
+            .line_height
+            .resolve_px(container_style.font_size, 0.0)
+            .max(container_style.font_size)
+    };
 
     let mut items = Vec::new();
     collect_inline_items(

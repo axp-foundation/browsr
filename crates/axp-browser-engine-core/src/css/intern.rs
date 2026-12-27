@@ -108,6 +108,17 @@ pub(super) struct ElementAtomCache {
 }
 
 impl ElementAtomCache {
+    /// Reset cached entries while retaining backing vector capacities across passes.
+    pub(super) fn clear(&mut self) {
+        self.entries.clear();
+        self.class_buf.clear();
+    }
+
+    /// Return the allocated slot capacity of the entry vector.
+    pub(super) fn entries_capacity(&self) -> usize {
+        self.entries.capacity()
+    }
+
     /// Intern (or reuse cached) atoms for `slot` with known `tag` and return
     /// `(tag_atom, id_atom, class_atoms)`.
     #[inline]

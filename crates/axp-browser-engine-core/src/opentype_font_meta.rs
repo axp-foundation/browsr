@@ -96,6 +96,9 @@ pub(crate) struct PreparedFontMeta {
     pub(crate) has_var_axes: bool,
     pub(crate) has_gsub: bool,
     pub(crate) has_gpos: bool,
+    pub(crate) has_gdef: bool,
+    pub(crate) has_gdef_mark_sets: bool,
+    pub(crate) gpos_range: Option<(usize, usize)>,
 }
 
 fn fill_class_table(cd: ClassDef<'_>, num_glyphs: usize) -> Box<[u8]> {
@@ -172,7 +175,13 @@ impl PreparedFontMeta {
             .ok()
             .map_or(0, |m| usize::from(m.num_glyphs()))
             .min(65_536);
-        let (gdef_classes, gdef_mark_attach) = match font.gdef().ok() {
+        let gdef = font.gdef().ok();
+        let has_gdef = gdef.is_some();
+        let has_gdef_mark_sets = gdef
+            .as_ref()
+            .and_then(skrifa::raw::tables::gdef::Gdef::mark_glyph_sets_def)
+            .is_some_and(|r| r.is_ok());
+        let (gdef_classes, gdef_mark_attach) = match gdef {
             Some(gdef) if num_glyphs > 0 => (
                 gdef.glyph_class_def()
                     .and_then(Result::ok)
@@ -183,6 +192,14 @@ impl PreparedFontMeta {
             ),
             _ => (Box::default(), Box::default()),
         };
+        let base_bytes = font.data().as_bytes();
+        let base_ptr = base_bytes.as_ptr() as usize;
+        let gpos_range = font.data_for_tag(Tag::new(b"GPOS")).and_then(|d| {
+            let bytes = d.as_bytes();
+            let start = (bytes.as_ptr() as usize).checked_sub(base_ptr)?;
+            let end = start.checked_add(bytes.len())?;
+            (end <= base_bytes.len()).then_some((start, end))
+        });
         let units_per_em = font.metrics(unscaled, loc).units_per_em;
         let has_var_axes = font.axes().iter().any(|axis| {
             let tag = axis.tag();
@@ -202,6 +219,9 @@ impl PreparedFontMeta {
             has_var_axes,
             has_gsub: font.gsub().is_ok(),
             has_gpos: font.gpos().is_ok(),
+            has_gdef,
+            has_gdef_mark_sets,
+            gpos_range,
         }
     }
 

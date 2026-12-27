@@ -1,6 +1,13 @@
 //! Cascade resolution for `::before`, `::after`, and `::marker` pseudo-elements.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
+
+const MAX_RETAINED_ATOM_CACHE_SLOTS: usize = 65_536;
+
+thread_local! {
+    static PSEUDO_ATOM_CACHE: RefCell<ElementAtomCache> = RefCell::new(ElementAtomCache::default());
+}
 
 use crate::dom::{NodeKind, ShadowMode, SlabDom};
 
@@ -69,10 +76,30 @@ pub fn compute_pseudo_styles(
     if !compiled.has_pseudo_element_rules {
         return PseudoStyleMap::new();
     }
+    PSEUDO_ATOM_CACHE.with(|cell| {
+        let mut atom_cache = cell.borrow_mut();
+        atom_cache.clear();
+        let out = compute_pseudo_styles_inner(dom, styles, env, state, &compiled, &mut atom_cache);
+        atom_cache.clear();
+        // Avoid retaining oversized allocations after an unusually large DOM.
+        if atom_cache.entries_capacity() > MAX_RETAINED_ATOM_CACHE_SLOTS {
+            *atom_cache = ElementAtomCache::default();
+        }
+        out
+    })
+}
+
+fn compute_pseudo_styles_inner(
+    dom: &SlabDom,
+    styles: &StyleMap,
+    env: &MediaEnv,
+    state: &InteractionState,
+    compiled: &CompiledRuleSet,
+    atom_cache: &mut ElementAtomCache,
+) -> PseudoStyleMap {
     let buckets = PseudoRuleBuckets::from_rules(&compiled.rules);
     let mut out = PseudoStyleMap::new();
     let mut counters = CounterScope::new();
-    let mut atom_cache = ElementAtomCache::default();
     let mut has_cache = HasMatchCache::default();
     let mut stack = vec![WalkStep::Enter(dom.document_slot())];
     let default_style = ComputedStyle::default();
@@ -111,7 +138,7 @@ pub fn compute_pseudo_styles(
                     env,
                     state,
                     &mut counters,
-                    &mut atom_cache,
+                    atom_cache,
                     &mut has_cache,
                     &mut out,
                 );
