@@ -671,9 +671,60 @@ pub(super) fn validate_wave7_property(name: &str, lower: &str) -> bool {
     }
 }
 
+/// Validate `font-variant-ligatures`, rejecting duplicates and mutually exclusive pairs.
+pub(super) fn is_valid_font_variant_ligatures(lower: &str) -> bool {
+    if matches!(lower, "normal" | "none") {
+        return true;
+    }
+    let parts = super::flex_grid::split_top_level_whitespace(lower);
+    if parts.is_empty() {
+        return false;
+    }
+    let mut seen: u8 = 0;
+    for part in parts {
+        let bit = match part {
+            "common-ligatures" | "no-common-ligatures" => 1 << 0,
+            "discretionary-ligatures" | "no-discretionary-ligatures" => 1 << 1,
+            "historical-ligatures" | "no-historical-ligatures" => 1 << 2,
+            "contextual" | "no-contextual" => 1 << 3,
+            _ => return false,
+        };
+        if seen & bit != 0 {
+            return false;
+        }
+        seen |= bit;
+    }
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn validates_font_variant_ligatures_mutual_exclusion() {
+        assert!(is_valid_font_variant_ligatures("normal"));
+        assert!(is_valid_font_variant_ligatures("none"));
+        assert!(is_valid_font_variant_ligatures(
+            "common-ligatures no-discretionary-ligatures historical-ligatures no-contextual"
+        ));
+        assert!(!is_valid_font_variant_ligatures("none normal"));
+        assert!(!is_valid_font_variant_ligatures("normal common-ligatures"));
+        assert!(!is_valid_font_variant_ligatures(
+            "common-ligatures no-common-ligatures"
+        ));
+        assert!(!is_valid_font_variant_ligatures(
+            "common-ligatures common-ligatures"
+        ));
+        assert!(!is_valid_font_variant_ligatures(
+            "discretionary-ligatures no-discretionary-ligatures"
+        ));
+        assert!(!is_valid_font_variant_ligatures(
+            "historical-ligatures no-historical-ligatures"
+        ));
+        assert!(!is_valid_font_variant_ligatures("contextual no-contextual"));
+        assert!(!is_valid_font_variant_ligatures("25px"));
+    }
 
     #[test]
     fn validates_linear_easing_timing_function_stops() {

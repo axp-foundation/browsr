@@ -72,17 +72,6 @@ const MASK_BOXES: &[&str] = &[
     "border-area",
 ];
 
-const FONT_LIGATURES: &[&str] = &[
-    "common-ligatures",
-    "no-common-ligatures",
-    "discretionary-ligatures",
-    "no-discretionary-ligatures",
-    "historical-ligatures",
-    "no-historical-ligatures",
-    "contextual",
-    "no-contextual",
-];
-
 const FONT_NUMERIC: &[&str] = &[
     "lining-nums",
     "oldstyle-nums",
@@ -137,7 +126,9 @@ pub(super) fn validate_wave4_property(
         "mask-border" => lower == "none" || !raw.is_empty(),
         "font-kerning" => matches!(lower, "auto" | "normal" | "none"),
         "font-optical-sizing" => matches!(lower, "auto" | "none"),
-        "font-variant-ligatures" => space_kw_list(lower, &["normal", "none"], FONT_LIGATURES),
+        "font-variant-ligatures" => {
+            super::property_table_wave5::is_valid_font_variant_ligatures(lower)
+        }
         "font-variant-caps" => matches!(
             lower,
             "normal"
