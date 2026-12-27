@@ -388,6 +388,10 @@ pub(super) fn expand_text_decoration_shorthand(value: &str) -> Option<Vec<(&'sta
     } else {
         lines.join(" ")
     };
+    let color_val = match color {
+        Some(c) if c != "currentcolor" => c,
+        _ => "initial".to_owned(),
+    };
     Some(vec![
         ("text-decoration-line", line_val),
         (
@@ -398,10 +402,7 @@ pub(super) fn expand_text_decoration_shorthand(value: &str) -> Option<Vec<(&'sta
             "text-decoration-style",
             style.unwrap_or_else(|| "solid".to_owned()),
         ),
-        (
-            "text-decoration-color",
-            color.unwrap_or_else(|| "currentcolor".to_owned()),
-        ),
+        ("text-decoration-color", color_val),
     ])
 }
 
@@ -477,7 +478,16 @@ mod tests {
                 ("text-decoration-line", "underline".into()),
                 ("text-decoration-thickness", "auto".into()),
                 ("text-decoration-style", "solid".into()),
-                ("text-decoration-color", "currentcolor".into()),
+                ("text-decoration-color", "initial".into()),
+            ])
+        );
+        assert_eq!(
+            expand_text_decoration_shorthand("currentcolor"),
+            Some(vec![
+                ("text-decoration-line", "none".into()),
+                ("text-decoration-thickness", "auto".into()),
+                ("text-decoration-style", "solid".into()),
+                ("text-decoration-color", "initial".into()),
             ])
         );
         assert_eq!(expand_text_decoration_shorthand("none underline"), None);
