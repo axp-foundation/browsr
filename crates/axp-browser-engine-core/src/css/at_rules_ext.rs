@@ -238,6 +238,15 @@ pub(super) fn eval_container_query_with_style(
     ancestors: &[ContainerSize],
     style_metrics: Option<StyleQueryMetrics>,
 ) -> bool {
+    eval_container_query_full(query, ancestors, style_metrics, None)
+}
+
+pub(super) fn eval_container_query_full(
+    query: &ContainerQuery,
+    ancestors: &[ContainerSize],
+    style_metrics: Option<StyleQueryMetrics>,
+    custom_props: Option<&super::custom_props::CustomPropScope>,
+) -> bool {
     let target = ancestors.iter().find(|c| match query.name.as_deref() {
         None => true,
         Some(want) => c
@@ -245,13 +254,14 @@ pub(super) fn eval_container_query_with_style(
             .as_deref()
             .is_some_and(|h| h.eq_ignore_ascii_case(want)),
     });
-    eval_container_condition(&query.condition, target, style_metrics) == Some(true)
+    eval_container_condition(&query.condition, target, style_metrics, custom_props) == Some(true)
 }
 
 fn eval_container_condition(
     cond: &str,
     size: Option<&ContainerSize>,
     sm: Option<StyleQueryMetrics>,
+    props: Option<&super::custom_props::CustomPropScope>,
 ) -> Option<bool> {
     let trimmed = cond.trim();
     if trimmed.is_empty() {
@@ -261,7 +271,7 @@ fn eval_container_condition(
     if or_parts.len() > 1 {
         let mut any_true = false;
         for p in or_parts {
-            any_true |= eval_container_condition(p, size, sm)?;
+            any_true |= eval_container_condition(p, size, sm, props)?;
         }
         return Some(any_true);
     }
@@ -269,17 +279,21 @@ fn eval_container_condition(
     if and_parts.len() > 1 {
         let mut all_true = true;
         for p in and_parts {
-            all_true &= eval_container_condition(p, size, sm)?;
+            all_true &= eval_container_condition(p, size, sm, props)?;
         }
         return Some(all_true);
     }
     if let Some(after) = strip_bare_keyword(trimmed, "not") {
-        return eval_container_condition(after, size, sm).map(|b| !b);
+        return eval_container_condition(after, size, sm, props).map(|b| !b);
     }
     if let Some((arg, after)) = strip_fn_call(trimmed, "style")
         && after.trim().is_empty()
     {
-        return eval_style_range(arg.trim(), sm.unwrap_or_default());
+        let inner = arg.trim();
+        if inner.starts_with("--") {
+            return super::container_style::eval_style_custom_prop(inner, props);
+        }
+        return eval_style_range(inner, sm.unwrap_or_default());
     }
     let inner = strip_outer_parens(trimmed)?.trim();
     if inner.contains(':') || has_range_op(inner) {
@@ -293,7 +307,7 @@ fn eval_container_condition(
             Some(s.width > 0.0 && s.height > 0.0)
         };
     }
-    eval_container_condition(inner, size, sm)
+    eval_container_condition(inner, size, sm, props)
 }
 
 fn eval_container_feature(feature: &str, size: &ContainerSize) -> Option<bool> {
