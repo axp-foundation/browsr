@@ -8,6 +8,7 @@ use crate::text_shaping::TextDirection;
 
 use super::block_fc::{BoxEdgesResolved, FontContext, box_style, resolve_edges};
 use super::fc::{AvailableSize, ConstraintSpace, FloatSpace, Fragment, PlacedChild, SizingMode};
+use super::memo::LayoutMemo;
 use super::tree::{BoxId, BoxTree};
 
 /// Deferred out-of-flow box awaiting layout against its containing block.
@@ -189,6 +190,7 @@ pub(super) fn layout_out_of_flow_box(
     styles: &StyleMap,
     space: ConstraintSpace,
     fonts: FontContext<'_>,
+    memo: &mut LayoutMemo,
 ) -> PlacedChild {
     let default_style = ComputedStyle::default();
     let Some(node) = tree.get(entry.box_id) else {
@@ -242,6 +244,8 @@ pub(super) fn layout_out_of_flow_box(
         &mut local_floats,
         fonts,
         known_size,
+        false,
+        memo,
     );
 
     let x = solve_axis_position(

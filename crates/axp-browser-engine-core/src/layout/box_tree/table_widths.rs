@@ -2,8 +2,9 @@
 
 use crate::css::{Length, StyleMap};
 
-use super::block_fc::{FontContext, layout_block_box};
+use super::block_fc::{FontContext, layout_block_box_with_memo};
 use super::fc::{AvailableSize, ConstraintSpace, FloatSpace, SizingMode};
+use super::memo::LayoutMemo;
 use super::table_fc::{GridCell, TableParts};
 use super::tree::{BoxId, BoxTree};
 
@@ -25,6 +26,7 @@ pub(super) fn compute_column_widths(
     styles: &StyleMap,
     space: ConstraintSpace,
     fonts: FontContext<'_>,
+    memo: &mut LayoutMemo,
 ) -> Vec<f32> {
     let cols_spec = tree.table_cols(table_id);
     let spec_cols: usize = cols_spec.iter().map(|c| c.span.max(1) as usize).sum();
@@ -69,6 +71,7 @@ pub(super) fn compute_column_widths(
         styles,
         space,
         fonts,
+        memo,
     )
 }
 
@@ -152,12 +155,13 @@ fn solve_auto_widths(
     styles: &StyleMap,
     space: ConstraintSpace,
     fonts: FontContext<'_>,
+    memo: &mut LayoutMemo,
 ) -> Vec<f32> {
     let mut min_w = vec![0.0f32; num_cols];
     let mut max_w = vec![0.0f32; num_cols];
 
     for cell in &mut parts.cells {
-        let (cmin, cmax) = measure_cell_widths(tree, cell.box_id, styles, space, fonts);
+        let (cmin, cmax) = measure_cell_widths(tree, cell.box_id, styles, space, fonts, memo);
         cell.min_w = cmin;
         cell.max_w = cmax.max(cmin);
         if cell.colspan == 1 && cell.col < num_cols {
@@ -282,6 +286,7 @@ fn measure_cell_widths(
     styles: &StyleMap,
     space: ConstraintSpace,
     fonts: FontContext<'_>,
+    memo: &mut LayoutMemo,
 ) -> (f32, f32) {
     let mut floats_min = FloatSpace::new();
     let min_space = ConstraintSpace {
@@ -292,7 +297,15 @@ fn measure_cell_widths(
         sizing_mode: SizingMode::MinContent,
         viewport: space.viewport,
     };
-    let min_frag = layout_block_box(tree, cell_id, styles, min_space, &mut floats_min, fonts);
+    let min_frag = layout_block_box_with_memo(
+        tree,
+        cell_id,
+        styles,
+        min_space,
+        &mut floats_min,
+        fonts,
+        memo,
+    );
     let mut floats_max = FloatSpace::new();
     let max_space = ConstraintSpace {
         available_width: AvailableSize::MaxContent,
@@ -302,6 +315,14 @@ fn measure_cell_widths(
         sizing_mode: SizingMode::MaxContent,
         viewport: space.viewport,
     };
-    let max_frag = layout_block_box(tree, cell_id, styles, max_space, &mut floats_max, fonts);
+    let max_frag = layout_block_box_with_memo(
+        tree,
+        cell_id,
+        styles,
+        max_space,
+        &mut floats_max,
+        fonts,
+        memo,
+    );
     (min_frag.width.max(0.0), max_frag.width.max(0.0))
 }

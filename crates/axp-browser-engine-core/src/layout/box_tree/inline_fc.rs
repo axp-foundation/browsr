@@ -11,8 +11,9 @@ use crate::layout::tree::InlineRun;
 use crate::shaping_metrics::VariableAxisConfig;
 use crate::text_shaping::TextDirection;
 
-use super::block_fc::{FontContext, box_style, layout_block_box, resolve_edges};
+use super::block_fc::{FontContext, box_style, layout_block_box_with_memo, resolve_edges};
 use super::fc::{AvailableSize, ConstraintSpace, FloatSpace, Fragment, PlacedChild, SizingMode};
+use super::memo::LayoutMemo;
 use super::tree::{BoxId, BoxKind, BoxTree};
 
 /// Compact paint style copied into each inline text item.
@@ -113,6 +114,21 @@ pub fn layout_inline_box(
     floats: &mut FloatSpace,
     fonts: FontContext<'_>,
 ) -> Fragment {
+    let mut memo = LayoutMemo::new();
+    layout_inline_box_with_memo(tree, box_id, styles, space, floats, fonts, &mut memo)
+}
+
+/// Lay out an inline formatting context box sharing the active per-pass [`LayoutMemo`].
+#[must_use]
+pub(super) fn layout_inline_box_with_memo(
+    tree: &BoxTree,
+    box_id: BoxId,
+    styles: &StyleMap,
+    space: ConstraintSpace,
+    floats: &mut FloatSpace,
+    fonts: FontContext<'_>,
+    memo: &mut LayoutMemo,
+) -> Fragment {
     let Some(node) = tree.get(box_id) else {
         return Fragment::default();
     };
@@ -143,6 +159,7 @@ pub fn layout_inline_box(
         styles,
         space,
         fonts,
+        memo,
         &mut items,
     );
 
@@ -169,6 +186,7 @@ pub fn layout_inline_box(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn collect_inline_items(
     tree: &BoxTree,
     parent_id: BoxId,
@@ -176,6 +194,7 @@ fn collect_inline_items(
     styles: &StyleMap,
     space: ConstraintSpace,
     fonts: FontContext<'_>,
+    memo: &mut LayoutMemo,
     out: &mut Vec<InlineItem>,
 ) {
     let mut stack: Vec<(BoxId, &ComputedStyle)> = tree
@@ -221,7 +240,15 @@ fn collect_inline_items(
                     viewport: space.viewport,
                 };
                 let mut local_floats = FloatSpace::new();
-                let frag = layout_block_box(tree, cid, styles, ib_space, &mut local_floats, fonts);
+                let frag = layout_block_box_with_memo(
+                    tree,
+                    cid,
+                    styles,
+                    ib_space,
+                    &mut local_floats,
+                    fonts,
+                    memo,
+                );
                 out.push(InlineItem::Atomic {
                     box_id: cid,
                     fragment: frag,

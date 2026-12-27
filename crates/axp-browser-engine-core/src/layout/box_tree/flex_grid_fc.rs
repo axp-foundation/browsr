@@ -7,10 +7,11 @@
 use std::collections::HashMap;
 
 use taffy::{
-    AvailableSpace, Baselines, CalcHandle, CoreStyle, DetailedGridInfo, Dimension, Layout,
-    LayoutFlexboxContainer, LayoutGridContainer, LayoutInput, LayoutOutput, LayoutPartialTree,
-    NodeId, RunMode, ScrollableOverflow, Size, SizingMode as TaffySizingMode, Style,
-    TraversePartialTree, TraverseTree, compute_flexbox_layout, compute_grid_layout,
+    AvailableSpace, Baselines, CacheTree, CalcHandle, CoreStyle, DetailedGridInfo, Dimension,
+    Layout, LayoutFlexboxContainer, LayoutGridContainer, LayoutInput, LayoutOutput,
+    LayoutPartialTree, NodeId, RunMode, ScrollableOverflow, Size, SizingMode as TaffySizingMode,
+    Style, TraversePartialTree, TraverseTree, compute_cached_layout, compute_flexbox_layout,
+    compute_grid_layout,
 };
 
 use crate::css::{ComputedStyle, Display, Length, StyleMap};
@@ -27,7 +28,11 @@ use crate::shaping_metrics::VariableAxisConfig;
 
 use super::block_fc::{BoxEdgesResolved, FontContext, box_style, layout_block_box_with_known_size};
 use super::fc::{AvailableSize, ConstraintSpace, FloatSpace, Fragment, PlacedChild, SizingMode};
+use super::memo::LayoutMemo;
 use super::tree::{BoxId, BoxKind, BoxTree, FormattingContext};
+
+/// Threshold above which `BoxTreeTaffyAdapter` allocates a `HashMap` for child lookup.
+const CHILD_INDEX_MAP_THRESHOLD: usize = 16;
 
 /// Map a [`BoxId`] directly to a `taffy::NodeId`.
 #[inline]
@@ -43,15 +48,16 @@ fn node_to_box(id: NodeId) -> BoxId {
 
 /// Thin adapter exposing a single flex/grid [`BoxTree`] container and its direct in-flow
 /// children directly to `taffy`'s low-level flexbox and grid algorithms.
-struct BoxTreeTaffyAdapter<'a, 'f> {
+struct BoxTreeTaffyAdapter<'a, 'f, 'm> {
     tree: &'a BoxTree,
     styles: &'a StyleMap,
     fonts: FontContext<'f>,
+    memo: &'m mut LayoutMemo,
     base_space: ConstraintSpace,
     root_id: NodeId,
     root_style: Style,
     ordered_children: Vec<NodeId>,
-    child_index: HashMap<u32, usize>,
+    child_index: Option<HashMap<u32, usize>>,
     child_styles: Vec<Style>,
     child_layouts: Vec<Layout>,
     child_fragments: Vec<Option<Fragment>>,
@@ -59,13 +65,14 @@ struct BoxTreeTaffyAdapter<'a, 'f> {
     calc: CalcTable,
 }
 
-impl<'a, 'f> BoxTreeTaffyAdapter<'a, 'f> {
+impl<'a, 'f, 'm> BoxTreeTaffyAdapter<'a, 'f, 'm> {
     fn new(
         tree: &'a BoxTree,
         box_id: BoxId,
         styles: &'a StyleMap,
         base_space: ConstraintSpace,
         fonts: FontContext<'f>,
+        memo: &'m mut LayoutMemo,
     ) -> Self {
         let default_style = ComputedStyle::default();
         let container_style = box_style(
@@ -104,11 +111,11 @@ impl<'a, 'f> BoxTreeTaffyAdapter<'a, 'f> {
             in_flow.sort_by_key(order_of);
         }
 
-        let mut ordered_children = Vec::with_capacity(in_flow.len());
-        let mut child_index = HashMap::with_capacity(in_flow.len());
-        let mut child_styles = Vec::with_capacity(in_flow.len());
-        let mut child_layouts = Vec::with_capacity(in_flow.len());
-        let mut child_fragments = Vec::with_capacity(in_flow.len());
+        let len = in_flow.len();
+        let mut ordered_children = Vec::with_capacity(len);
+        let mut child_index =
+            (len > CHILD_INDEX_MAP_THRESHOLD).then(|| HashMap::with_capacity(len));
+        let mut child_styles = Vec::with_capacity(len);
 
         for (idx, cid) in in_flow.into_iter().enumerate() {
             let cstyle = box_style(
@@ -125,27 +132,37 @@ impl<'a, 'f> BoxTreeTaffyAdapter<'a, 'f> {
                 &mut calc,
             );
             ordered_children.push(box_to_node(cid));
-            child_index.insert(cid.0, idx);
+            if let Some(map) = child_index.as_mut() {
+                map.insert(cid.0, idx);
+            }
             child_styles.push(tstyle);
-            child_layouts.push(Layout::new());
-            child_fragments.push(None);
         }
 
         Self {
             tree,
             styles,
             fonts,
+            memo,
             base_space,
             root_id: box_to_node(box_id),
             root_style,
             ordered_children,
             child_index,
             child_styles,
-            child_layouts,
-            child_fragments,
+            child_layouts: vec![Layout::new(); len],
+            child_fragments: (0..len).map(|_| None).collect(),
             root_layout: Layout::new(),
             calc,
         }
+    }
+
+    #[inline]
+    fn child_idx(&self, cid: BoxId) -> Option<usize> {
+        if let Some(map) = self.child_index.as_ref() {
+            return map.get(&cid.0).copied();
+        }
+        let target = box_to_node(cid);
+        self.ordered_children.iter().position(|&id| id == target)
     }
 
     fn style_for(&self, node_id: NodeId) -> &Style {
@@ -153,13 +170,12 @@ impl<'a, 'f> BoxTreeTaffyAdapter<'a, 'f> {
             return &self.root_style;
         }
         let cid = node_to_box(node_id);
-        self.child_index
-            .get(&cid.0)
-            .and_then(|&idx| self.child_styles.get(idx))
+        self.child_idx(cid)
+            .and_then(|idx| self.child_styles.get(idx))
             .unwrap_or(&self.root_style)
     }
 
-    fn layout_child_node(&self, cid: BoxId, inputs: LayoutInput) -> Fragment {
+    fn layout_child_node(&mut self, cid: BoxId, inputs: LayoutInput) -> Fragment {
         let Some(cnode) = self.tree.get(cid) else {
             return Fragment::default();
         };
@@ -197,44 +213,63 @@ impl<'a, 'f> BoxTreeTaffyAdapter<'a, 'f> {
                 inputs.known_dimensions.width,
                 inputs.known_dimensions.height,
             )),
+            inputs.run_mode == RunMode::ComputeSize,
+            self.memo,
         )
     }
 
-    fn finish(mut self, output: LayoutOutput) -> Fragment {
-        let mut children = Vec::with_capacity(self.ordered_children.len());
+    fn finish(mut self, output: LayoutOutput, run_mode: RunMode) -> Fragment {
+        if run_mode == RunMode::ComputeSize {
+            return Fragment {
+                width: output.size.width,
+                height: output.size.height,
+                baseline: output.baselines.first,
+                overflow_width: output.size.width,
+                overflow_height: output.size.height,
+                margin_collapsed_top: 0.0,
+                margin_collapsed_bottom: 0.0,
+                inline_runs: Vec::new(),
+                children: Vec::new(),
+            };
+        }
+        let len = self.ordered_children.len();
+        let mut children = Vec::with_capacity(len);
         let mut overflow_w = self.root_layout.size.width;
         let mut overflow_h = self.root_layout.size.height;
 
-        for (idx, &node_id) in self.ordered_children.iter().enumerate() {
-            let cid = node_to_box(node_id);
+        for idx in 0..len {
+            let cid = node_to_box(self.ordered_children[idx]);
             let layout = self.child_layouts[idx];
-            let frag = self.child_fragments[idx].take().unwrap_or_else(|| {
-                self.layout_child_node(
-                    cid,
-                    LayoutInput {
-                        run_mode: RunMode::PerformLayout,
-                        sizing_mode: TaffySizingMode::InherentSize,
-                        axis: taffy::RequestedAxis::Both,
-                        known_dimensions: Size {
-                            width: Some(layout.size.width),
-                            height: Some(layout.size.height),
+            let frag = self.child_fragments[idx]
+                .take()
+                .or_else(|| self.memo.get_perform_fragment(cid).cloned())
+                .unwrap_or_else(|| {
+                    self.layout_child_node(
+                        cid,
+                        LayoutInput {
+                            run_mode: RunMode::PerformLayout,
+                            sizing_mode: TaffySizingMode::InherentSize,
+                            axis: taffy::RequestedAxis::Both,
+                            known_dimensions: Size {
+                                width: Some(layout.size.width),
+                                height: Some(layout.size.height),
+                            },
+                            known_dimensions_are_definite: Size {
+                                width: true,
+                                height: true,
+                            },
+                            parent_size: Size {
+                                width: Some(self.root_layout.size.width),
+                                height: Some(self.root_layout.size.height),
+                            },
+                            available_space: Size {
+                                width: AvailableSpace::Definite(layout.size.width),
+                                height: AvailableSpace::Definite(layout.size.height),
+                            },
+                            vertical_margins_are_collapsible: taffy::Line::FALSE,
                         },
-                        known_dimensions_are_definite: Size {
-                            width: true,
-                            height: true,
-                        },
-                        parent_size: Size {
-                            width: Some(self.root_layout.size.width),
-                            height: Some(self.root_layout.size.height),
-                        },
-                        available_space: Size {
-                            width: AvailableSpace::Definite(layout.size.width),
-                            height: AvailableSpace::Definite(layout.size.height),
-                        },
-                        vertical_margins_are_collapsible: taffy::Line::FALSE,
-                    },
-                )
-            });
+                    )
+                });
             overflow_w = overflow_w.max(layout.location.x + frag.overflow_width.max(frag.width));
             overflow_h = overflow_h.max(layout.location.y + frag.overflow_height.max(frag.height));
             children.push(PlacedChild {
@@ -265,7 +300,7 @@ impl<'a, 'f> BoxTreeTaffyAdapter<'a, 'f> {
     }
 }
 
-impl TraversePartialTree for BoxTreeTaffyAdapter<'_, '_> {
+impl TraversePartialTree for BoxTreeTaffyAdapter<'_, '_, '_> {
     type ChildIter<'a>
         = std::iter::Copied<std::slice::Iter<'a, NodeId>>
     where
@@ -296,9 +331,24 @@ impl TraversePartialTree for BoxTreeTaffyAdapter<'_, '_> {
     }
 }
 
-impl TraverseTree for BoxTreeTaffyAdapter<'_, '_> {}
+impl TraverseTree for BoxTreeTaffyAdapter<'_, '_, '_> {}
 
-impl LayoutPartialTree for BoxTreeTaffyAdapter<'_, '_> {
+impl CacheTree for BoxTreeTaffyAdapter<'_, '_, '_> {
+    fn cache_get(&self, node_id: NodeId, input: &LayoutInput) -> Option<LayoutOutput> {
+        self.memo.taffy_cache_get(node_to_box(node_id), input)
+    }
+
+    fn cache_store(&mut self, node_id: NodeId, input: &LayoutInput, layout_output: LayoutOutput) {
+        self.memo
+            .taffy_cache_store(node_to_box(node_id), input, layout_output);
+    }
+
+    fn cache_clear(&mut self, node_id: NodeId) {
+        self.memo.taffy_cache_clear(node_to_box(node_id));
+    }
+}
+
+impl LayoutPartialTree for BoxTreeTaffyAdapter<'_, '_, '_> {
     type CoreContainerStyle<'a>
         = &'a Style
     where
@@ -319,7 +369,7 @@ impl LayoutPartialTree for BoxTreeTaffyAdapter<'_, '_> {
             return;
         }
         let cid = node_to_box(node_id);
-        if let Some(&idx) = self.child_index.get(&cid.0) {
+        if let Some(idx) = self.child_idx(cid) {
             self.child_layouts[idx] = *layout;
         }
     }
@@ -329,38 +379,55 @@ impl LayoutPartialTree for BoxTreeTaffyAdapter<'_, '_> {
             return LayoutOutput::HIDDEN;
         }
         let cid = node_to_box(node_id);
-        let Some(&idx) = self.child_index.get(&cid.0) else {
+        let Some(idx) = self.child_idx(cid) else {
             return LayoutOutput::HIDDEN;
         };
-        let frag = self.layout_child_node(cid, inputs);
-        let overflow = ScrollableOverflow::new(
-            taffy::Rect {
-                left: 0.0,
-                top: 0.0,
-                right: frag.overflow_width.max(0.0),
-                bottom: frag.overflow_height.max(0.0),
-            },
-            taffy::Point { x: false, y: false },
-        );
-        let output = LayoutOutput::from_sizes_and_baselines(
-            Size {
-                width: frag.width,
-                height: frag.height,
-            },
-            overflow,
-            Baselines {
-                first: frag.baseline,
-                last: frag.baseline,
-            },
-        );
-        if inputs.run_mode == RunMode::PerformLayout {
-            self.child_fragments[idx] = Some(frag);
+        let is_perform = inputs.run_mode == RunMode::PerformLayout;
+        let mut computed_frag: Option<Fragment> = None;
+        let output = compute_cached_layout(self, node_id, inputs, |tree, _nid, inp| {
+            let frag = tree.layout_child_node(cid, inp);
+            let out = fragment_to_layout_output(&frag);
+            if is_perform {
+                computed_frag = Some(frag);
+            }
+            out
+        });
+        if is_perform {
+            if let Some(frag) = computed_frag {
+                self.memo.store_perform_fragment(cid, frag.clone());
+                self.child_fragments[idx] = Some(frag);
+            } else if self.child_fragments[idx].is_none() {
+                self.child_fragments[idx] = self.memo.get_perform_fragment(cid).cloned();
+            }
         }
         output
     }
 }
 
-impl LayoutFlexboxContainer for BoxTreeTaffyAdapter<'_, '_> {
+fn fragment_to_layout_output(frag: &Fragment) -> LayoutOutput {
+    let overflow = ScrollableOverflow::new(
+        taffy::Rect {
+            left: 0.0,
+            top: 0.0,
+            right: frag.overflow_width.max(0.0),
+            bottom: frag.overflow_height.max(0.0),
+        },
+        taffy::Point { x: false, y: false },
+    );
+    LayoutOutput::from_sizes_and_baselines(
+        Size {
+            width: frag.width,
+            height: frag.height,
+        },
+        overflow,
+        Baselines {
+            first: frag.baseline,
+            last: frag.baseline,
+        },
+    )
+}
+
+impl LayoutFlexboxContainer for BoxTreeTaffyAdapter<'_, '_, '_> {
     type FlexboxContainerStyle<'a>
         = &'a Style
     where
@@ -379,7 +446,7 @@ impl LayoutFlexboxContainer for BoxTreeTaffyAdapter<'_, '_> {
     }
 }
 
-impl LayoutGridContainer for BoxTreeTaffyAdapter<'_, '_> {
+impl LayoutGridContainer for BoxTreeTaffyAdapter<'_, '_, '_> {
     type GridContainerStyle<'a>
         = &'a Style
     where
@@ -411,6 +478,7 @@ pub(super) struct FlexGridContainerSize {
 }
 
 /// Lay out a [`FormattingContext::Flex`] or [`FormattingContext::Grid`] box directly on [`BoxTree`].
+#[allow(clippy::too_many_arguments)]
 #[must_use]
 pub(super) fn layout_flex_grid_box(
     tree: &BoxTree,
@@ -419,11 +487,13 @@ pub(super) fn layout_flex_grid_box(
     space: ConstraintSpace,
     fonts: FontContext<'_>,
     container: FlexGridContainerSize,
+    compute_size_only: bool,
+    memo: &mut LayoutMemo,
 ) -> Fragment {
     let Some(node) = tree.get(box_id) else {
         return Fragment::default();
     };
-    let mut adapter = BoxTreeTaffyAdapter::new(tree, box_id, styles, space, fonts);
+    let mut adapter = BoxTreeTaffyAdapter::new(tree, box_id, styles, space, fonts, memo);
     let root_id = adapter.root_id;
 
     let (known_w, known_h) = if let Some((kw, kh)) = container.known_size {
@@ -439,9 +509,14 @@ pub(super) fn layout_flex_grid_box(
         (kw, kh)
     };
 
-    let run_mode = match space.sizing_mode {
-        SizingMode::MinContent | SizingMode::MaxContent => RunMode::ComputeSize,
-        SizingMode::Normal | SizingMode::FitContent => RunMode::PerformLayout,
+    let run_mode = if compute_size_only
+        || matches!(
+            space.sizing_mode,
+            SizingMode::MinContent | SizingMode::MaxContent
+        ) {
+        RunMode::ComputeSize
+    } else {
+        RunMode::PerformLayout
     };
 
     let inputs = LayoutInput {
@@ -472,7 +547,7 @@ pub(super) fn layout_flex_grid_box(
         _ => compute_flexbox_layout(&mut adapter, root_id, inputs),
     };
     adapter.root_layout.size = output.size;
-    adapter.finish(output)
+    adapter.finish(output, run_mode)
 }
 
 fn translate_box_style(

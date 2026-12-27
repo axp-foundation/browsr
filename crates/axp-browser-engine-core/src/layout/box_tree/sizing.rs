@@ -4,7 +4,8 @@ use crate::css::{ComputedStyle, Float, Length, StyleMap, eval_calc};
 
 use super::block_fc::{FontContext, box_style};
 use super::fc::{AvailableSize, ConstraintSpace, FloatSide, FloatSpace, SizingMode};
-use super::inline_fc::layout_inline_box;
+use super::inline_fc::layout_inline_box_with_memo;
+use super::memo::LayoutMemo;
 use super::replaced_fc::layout_replaced_box;
 use super::tree::{BoxId, BoxKind, BoxTree, FormattingContext};
 
@@ -89,6 +90,7 @@ pub(super) fn resolve_edges(style: &ComputedStyle, space: ConstraintSpace) -> Bo
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn resolve_content_width(
     tree: &BoxTree,
     box_id: BoxId,
@@ -97,6 +99,7 @@ pub(super) fn resolve_content_width(
     styles: &StyleMap,
     space: ConstraintSpace,
     fonts: FontContext<'_>,
+    memo: &mut LayoutMemo,
 ) -> (f32, bool) {
     let base_w = space.pct_base_width.unwrap_or(0.0);
     let vp_w = space.viewport.width;
@@ -106,7 +109,7 @@ pub(super) fn resolve_content_width(
     let (mut w, is_auto) = match style.width {
         Length::Auto => match space.sizing_mode {
             SizingMode::FitContent | SizingMode::MaxContent | SizingMode::MinContent => {
-                let intrinsic = measure_intrinsic_width(tree, box_id, styles, space, fonts);
+                let intrinsic = measure_intrinsic_width(tree, box_id, styles, space, fonts, memo);
                 let clamped = match space.sizing_mode {
                     SizingMode::FitContent => {
                         intrinsic.min((avail - edges.h_bp() - edges.h_margin()).max(0.0))
@@ -127,6 +130,7 @@ pub(super) fn resolve_content_width(
                     ..space
                 },
                 fonts,
+                memo,
             ),
             false,
         ),
@@ -140,6 +144,7 @@ pub(super) fn resolve_content_width(
                     ..space
                 },
                 fonts,
+                memo,
             ),
             false,
         ),
@@ -153,6 +158,7 @@ pub(super) fn resolve_content_width(
                     ..space
                 },
                 fonts,
+                memo,
             );
             let cap = opt_cap
                 .map(|id| eval_calc(id, base_w).max(0.0))
@@ -327,7 +333,11 @@ pub(super) fn measure_intrinsic_width(
     styles: &StyleMap,
     space: ConstraintSpace,
     fonts: FontContext<'_>,
+    memo: &mut LayoutMemo,
 ) -> f32 {
+    if let Some(cached) = memo.get_intrinsic_width(box_id, space.sizing_mode) {
+        return cached;
+    }
     let Some(node) = tree.get(box_id) else {
         return 0.0;
     };
@@ -336,10 +346,14 @@ pub(super) fn measure_intrinsic_width(
     if node.formatting_context == FormattingContext::Replaced || node.kind == BoxKind::Replaced {
         let edges = resolve_edges(style, space);
         let frag = layout_replaced_box(tree, box_id, style, edges, styles, space, fonts, None);
-        return (frag.width - edges.h_bp()).max(0.0);
+        let w = (frag.width - edges.h_bp()).max(0.0);
+        memo.store_intrinsic_width(box_id, space.sizing_mode, w);
+        return w;
     }
     if let Length::Px(px) = style.width {
-        return px.max(0.0);
+        let w = px.max(0.0);
+        memo.store_intrinsic_width(box_id, space.sizing_mode, w);
+        return w;
     }
     if node.formatting_context == FormattingContext::Inline && !tree.children(box_id).is_empty() {
         let mut floats = FloatSpace::new();
@@ -351,8 +365,11 @@ pub(super) fn measure_intrinsic_width(
             sizing_mode: SizingMode::MaxContent,
             viewport: space.viewport,
         };
-        let frag = layout_inline_box(tree, box_id, styles, wide, &mut floats, fonts);
-        return frag.overflow_width.max(0.0);
+        let frag =
+            layout_inline_box_with_memo(tree, box_id, styles, wide, &mut floats, fonts, memo);
+        let w = frag.overflow_width.max(0.0);
+        memo.store_intrinsic_width(box_id, space.sizing_mode, w);
+        return w;
     }
     let mut max_w = 0.0f32;
     for &cid in tree.children(box_id) {
@@ -362,17 +379,12 @@ pub(super) fn measure_intrinsic_width(
         let cstyle = box_style(cnode.dom_slot, styles, &default_style);
         let cedges = resolve_edges(cstyle, space);
         let cw = match cnode.kind {
-            BoxKind::InlineBlock | BoxKind::Block | BoxKind::AnonymousBlock | BoxKind::Replaced => {
-                measure_intrinsic_width(tree, cid, styles, space, fonts)
-                    + cedges.h_bp()
-                    + cedges.h_margin()
-            }
             BoxKind::Text | BoxKind::Pseudo | BoxKind::Marker => {
                 let text = cnode.text.as_deref().unwrap_or("");
                 text.len() as f32 * cstyle.font_size * 0.55
             }
             _ => {
-                measure_intrinsic_width(tree, cid, styles, space, fonts)
+                measure_intrinsic_width(tree, cid, styles, space, fonts, memo)
                     + cedges.h_bp()
                     + cedges.h_margin()
             }
@@ -381,6 +393,7 @@ pub(super) fn measure_intrinsic_width(
             max_w = cw;
         }
     }
+    memo.store_intrinsic_width(box_id, space.sizing_mode, max_w);
     max_w
 }
 

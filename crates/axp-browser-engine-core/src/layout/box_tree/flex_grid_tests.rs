@@ -368,3 +368,48 @@ fn flex_item_propagates_baseline() {
         f2.bounds
     );
 }
+
+#[test]
+fn nested_flex_and_grid_12_levels_avoids_exponential_blowup() {
+    let mut html = String::from(r#"<!doctype html><html><body style="margin:0">"#);
+    for depth in 0..12 {
+        if depth % 2 == 0 {
+            html.push_str(
+                r#"<div style="display:flex;flex-direction:row;align-items:stretch;gap:2px"><div style="flex:1">"#,
+            );
+        } else {
+            html.push_str(
+                r#"<div style="display:grid;grid-template-columns:1fr auto;gap:2px"><div>"#,
+            );
+        }
+    }
+    html.push_str(r#"<span id="leaf" style="display:block;width:40px;height:16px">ok</span>"#);
+    for _ in 0..12 {
+        html.push_str(r#"</div><div style="width:10px;height:10px"></div></div>"#);
+    }
+    html.push_str("</body></html>");
+
+    let dom = parse_html_chunked(&html);
+    let styles = compute_styles(&dom);
+    let tree = build_box_tree(&dom, &styles);
+    let vp = Viewport {
+        width: 800.0,
+        height: 600.0,
+        scroll_x: 0.0,
+        scroll_y: 0.0,
+    };
+    let space = ConstraintSpace::from_viewport(vp);
+
+    let start = std::time::Instant::now();
+    let placed = layout_box_tree(&tree, &styles, space).expect("root fragment");
+    let elapsed = start.elapsed();
+    let layout = fragment_to_layout_tree(&tree, &placed, &dom, &styles, vp);
+    let leaf = layout.get(slot_by_id(&dom, "leaf")).expect("leaf");
+    assert!((leaf.bounds.width - 40.0).abs() <= 1.0);
+    assert!((leaf.bounds.height - 16.0).abs() <= 1.0);
+    assert!(
+        elapsed.as_millis() < 20,
+        "12-level nested flex+grid layout took {} ms (expected < 20 ms)",
+        elapsed.as_millis()
+    );
+}

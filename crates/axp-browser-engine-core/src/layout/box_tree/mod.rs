@@ -14,6 +14,7 @@ mod flex_grid_tests;
 mod inline_fc;
 #[cfg(test)]
 mod layout_basics_tests;
+mod memo;
 mod multicol_fc;
 mod positioned_fc;
 mod replaced_fc;

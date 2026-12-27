@@ -6,8 +6,9 @@ use crate::css::{
     BorderCollapse, CaptionSide, ComputedStyle, Length, StyleMap, TableLayoutMode, VerticalAlign,
 };
 
-use super::block_fc::{BoxEdgesResolved, FontContext, box_style, layout_block_box};
+use super::block_fc::{BoxEdgesResolved, FontContext, box_style, layout_block_box_with_memo};
 use super::fc::{ConstraintSpace, FloatSpace, Fragment, PlacedChild};
+use super::memo::LayoutMemo;
 use super::table_widths::compute_column_widths;
 use super::tree::{BoxId, BoxKind, BoxTree, TableSectionKind};
 
@@ -53,22 +54,13 @@ pub(super) fn layout_table_box(
     styles: &StyleMap,
     space: ConstraintSpace,
     fonts: FontContext<'_>,
+    memo: &mut LayoutMemo,
 ) -> Fragment {
     let default_style = ComputedStyle::default();
     let content_x0 = edges.border[3] + edges.padding[3];
     let content_y0 = edges.border[0] + edges.padding[0];
 
-    let collapsed = style.table_props.border_collapse == BorderCollapse::Collapse;
-    let gap_h = if collapsed {
-        0.0
-    } else {
-        style.table_props.border_spacing.horizontal.max(0.0)
-    };
-    let gap_v = if collapsed {
-        0.0
-    } else {
-        style.table_props.border_spacing.vertical.max(0.0)
-    };
+    let (gap_h, gap_v) = table_border_gaps(style);
 
     let mut parts = collect_table_parts(tree, box_id, style, styles, &default_style);
     if parts.rows.is_empty() && parts.top_captions.is_empty() && parts.bottom_captions.is_empty() {
@@ -86,6 +78,7 @@ pub(super) fn layout_table_box(
     let is_fixed = style.table_props.table_layout == TableLayoutMode::Fixed;
     let col_widths = compute_column_widths(
         tree, box_id, &mut parts, content_w, !is_auto_w, is_fixed, gap_h, styles, space, fonts,
+        memo,
     );
     let num_cols = col_widths.len();
     let total_gap_h = if num_cols > 0 {
@@ -115,6 +108,7 @@ pub(super) fn layout_table_box(
         styles,
         space,
         fonts,
+        memo,
     );
     let (grid_h, placed_rows, grid_overflow_w) = layout_grid_rows(
         tree,
@@ -127,6 +121,7 @@ pub(super) fn layout_table_box(
         styles,
         space,
         fonts,
+        memo,
     );
     overflow_w = overflow_w.max(grid_overflow_w);
     children.extend(placed_rows);
@@ -142,6 +137,7 @@ pub(super) fn layout_table_box(
         styles,
         space,
         fonts,
+        memo,
     );
 
     let natural_h = (cursor_y - content_y0).max(0.0);
@@ -172,16 +168,18 @@ fn place_captions(
     styles: &StyleMap,
     space: ConstraintSpace,
     fonts: FontContext<'_>,
+    memo: &mut LayoutMemo,
 ) {
     for &cap_id in captions {
         let mut local_floats = FloatSpace::new();
-        let cap_frag = layout_block_box(
+        let cap_frag = layout_block_box_with_memo(
             tree,
             cap_id,
             styles,
             space.for_child(table_content_w, None),
             &mut local_floats,
             fonts,
+            memo,
         );
         let h = cap_frag.height;
         *overflow_w = overflow_w.max(content_x0 + cap_frag.overflow_width.max(cap_frag.width));
@@ -348,6 +346,7 @@ fn layout_grid_rows(
     styles: &StyleMap,
     space: ConstraintSpace,
     fonts: FontContext<'_>,
+    memo: &mut LayoutMemo,
 ) -> (f32, Vec<PlacedChild>, f32) {
     let num_rows = parts.rows.len();
     if num_rows == 0 {
@@ -372,13 +371,14 @@ fn layout_grid_rows(
         let cell_w =
             col_widths[cell.col..end].iter().sum::<f32>() + gap_h * span.saturating_sub(1) as f32;
         let mut local_floats = FloatSpace::new();
-        let frag = layout_block_box(
+        let frag = layout_block_box_with_memo(
             tree,
             cell.box_id,
             styles,
             space.for_child(cell_w, None),
             &mut local_floats,
             fonts,
+            memo,
         );
         if cell.rowspan == 1 && cell.row < num_rows {
             row_heights[cell.row] = row_heights[cell.row].max(frag.height);
@@ -522,4 +522,15 @@ fn emit_placed_rows(
         }
     }
     (placed_top, overflow_w)
+}
+
+fn table_border_gaps(style: &ComputedStyle) -> (f32, f32) {
+    if style.table_props.border_collapse == BorderCollapse::Collapse {
+        (0.0, 0.0)
+    } else {
+        (
+            style.table_props.border_spacing.horizontal.max(0.0),
+            style.table_props.border_spacing.vertical.max(0.0),
+        )
+    }
 }

@@ -5,8 +5,11 @@ use crate::layout::multicol::{
     ColumnItem, MulticolConfig, layout_multicol, resolve_column_geometry,
 };
 
-use super::block_fc::{BoxEdgesResolved, FontContext, box_style, layout_block_box, resolve_edges};
+use super::block_fc::{
+    BoxEdgesResolved, FontContext, box_style, layout_block_box_with_memo, resolve_edges,
+};
 use super::fc::{AvailableSize, ConstraintSpace, FloatSpace, Fragment, PlacedChild, SizingMode};
+use super::memo::LayoutMemo;
 use super::tree::{BoxId, BoxTree};
 
 /// Lay out a multi-column container box (`FormattingContext::Columns`).
@@ -25,33 +28,13 @@ pub(super) fn layout_multicol_box(
     styles: &StyleMap,
     space: ConstraintSpace,
     fonts: FontContext<'_>,
+    memo: &mut LayoutMemo,
 ) -> Fragment {
     let default_style = ComputedStyle::default();
     let content_x0 = edges.border[3] + edges.padding[3];
     let content_y0 = edges.border[0] + edges.padding[0];
 
-    let spec = style.multicol.as_deref();
-    let default_gap = if style.font_size.is_finite() && style.font_size > 0.0 {
-        style.font_size
-    } else {
-        16.0
-    };
-    let config = match spec {
-        Some(s) => MulticolConfig {
-            column_count: s.column_count,
-            column_width: s.column_width,
-            column_gap: s.column_gap.unwrap_or(default_gap),
-            rule_width: s.column_rule.used_width(),
-            rule_visible: s.column_rule.style.is_visible(),
-            balance: s.column_fill == ColumnFill::Balance,
-            max_height: explicit_h,
-        },
-        None => MulticolConfig {
-            column_gap: default_gap,
-            max_height: explicit_h,
-            ..MulticolConfig::default()
-        },
-    };
+    let config = build_multicol_config(style, explicit_h);
     let geometry = resolve_column_geometry(content_w, config);
 
     let child_ids = tree.children(box_id);
@@ -81,7 +64,15 @@ pub(super) fn layout_multicol_box(
         };
         let cedges = resolve_edges(cstyle, child_space);
         let mut local_floats = FloatSpace::new();
-        let frag = layout_block_box(tree, cid, styles, child_space, &mut local_floats, fonts);
+        let frag = layout_block_box_with_memo(
+            tree,
+            cid,
+            styles,
+            child_space,
+            &mut local_floats,
+            fonts,
+            memo,
+        );
         items.push(ColumnItem {
             id: idx as u32,
             height: frag.height,
@@ -131,5 +122,29 @@ pub(super) fn layout_multicol_box(
         margin_collapsed_bottom: 0.0,
         inline_runs: Vec::new(),
         children: placed_children,
+    }
+}
+
+fn build_multicol_config(style: &ComputedStyle, explicit_h: Option<f32>) -> MulticolConfig {
+    let default_gap = if style.font_size.is_finite() && style.font_size > 0.0 {
+        style.font_size
+    } else {
+        16.0
+    };
+    match style.multicol.as_deref() {
+        Some(s) => MulticolConfig {
+            column_count: s.column_count,
+            column_width: s.column_width,
+            column_gap: s.column_gap.unwrap_or(default_gap),
+            rule_width: s.column_rule.used_width(),
+            rule_visible: s.column_rule.style.is_visible(),
+            balance: s.column_fill == ColumnFill::Balance,
+            max_height: explicit_h,
+        },
+        None => MulticolConfig {
+            column_gap: default_gap,
+            max_height: explicit_h,
+            ..MulticolConfig::default()
+        },
     }
 }
