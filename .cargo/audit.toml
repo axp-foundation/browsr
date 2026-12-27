@@ -1,0 +1,5 @@
+[advisories]
+ignore = [
+    # Unmaintained notice, no security hole; remove when accesskit_unix uses zbus 6.
+    "RUSTSEC-2026-0372",
+]
