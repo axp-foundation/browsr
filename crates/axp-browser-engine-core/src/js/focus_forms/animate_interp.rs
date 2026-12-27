@@ -643,7 +643,9 @@ fn prop_initial_value(prop: &str) -> Option<&'static str> {
         }
         "text-decoration-line" | "text-emphasis-style" => Some("none"),
         "text-decoration-style" => Some("solid"),
-        "text-decoration-thickness" | "text-underline-position" => Some("auto"),
+        "text-decoration-thickness" | "text-underline-position" | "dominant-baseline" => {
+            Some("auto")
+        }
         "text-emphasis-position" => Some("over"),
         _ => None,
     }
@@ -761,5 +763,6 @@ mod tests {
             prop_initial_value("text-decoration-thickness"),
             Some("auto")
         );
+        assert_eq!(prop_initial_value("dominant-baseline"), Some("auto"));
     }
 }

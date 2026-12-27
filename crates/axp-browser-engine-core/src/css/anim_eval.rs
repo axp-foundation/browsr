@@ -718,6 +718,7 @@ pub(super) fn is_discrete_prop(prop: &str) -> bool {
             | "text-underline-position"
             | "background-image"
             | "border-collapse"
+            | "dominant-baseline"
     )
 }
 
@@ -1948,5 +1949,62 @@ mod tests {
                 "width at {ms}ms"
             );
         }
+    }
+
+    #[test]
+    fn dominant_baseline_animates_and_transitions_discretely() {
+        assert!(is_discrete_prop("dominant-baseline"));
+        assert_eq!(initial_kw_value("dominant-baseline"), Some("auto"));
+
+        let css = r#"
+            @keyframes db {
+                from { dominant-baseline: initial; }
+                to { dominant-baseline: middle; }
+            }
+        "#;
+        let kf = parse_keyframes_from_stylesheet(css, &MediaEnv::default());
+        let mut base = ComputedStyle::default();
+        super::super::keyframes::apply_animation_declaration(
+            &mut base,
+            "animation",
+            "db 1s linear forwards",
+        );
+        for (ms, expected) in [(300.0, "auto"), (500.0, "middle"), (1000.0, "middle")] {
+            let mut s = base.clone();
+            apply_active_keyframes(&mut s, &kf, None, Some(ms), Viewport::default());
+            assert_eq!(
+                extract_computed_prop(&s, "dominant-baseline").as_deref(),
+                Some(expected),
+                "dominant-baseline at {ms}ms"
+            );
+        }
+
+        let dom = parse_html_chunked(r#"<html><body><div id="db"></div></body></html>"#);
+        let slot_idx = (0..dom.len() as u32)
+            .find(|&i| dom.get(i).and_then(|s| s.attr("id")) == Some("db"))
+            .expect("target slot");
+        let slot = dom.get(slot_idx).expect("slot");
+        let flags = InheritedFlags::default();
+        let mut prev = ComputedStyle::default();
+        apply_css_transitions(&dom, slot, &mut prev, flags);
+
+        let mut next = ComputedStyle {
+            transitions: vec![TransitionSpec {
+                property: "dominant-baseline".to_owned(),
+                duration_ms: 100_000.0,
+                timing_function: super::super::transitions::TimingFunction::Linear,
+                delay_ms: -30_000.0,
+                behavior: TransitionBehavior::AllowDiscrete,
+            }],
+            ..ComputedStyle::default()
+        };
+        next.computed_colors
+            .get_or_insert_with(Box::default)
+            .insert("dominant-baseline".to_owned(), "middle".to_owned());
+        apply_css_transitions(&dom, slot, &mut next, flags);
+        assert_eq!(
+            extract_computed_prop(&next, "dominant-baseline").as_deref(),
+            Some("auto")
+        );
     }
 }

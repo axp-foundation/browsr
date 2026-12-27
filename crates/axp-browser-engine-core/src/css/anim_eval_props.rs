@@ -62,6 +62,7 @@ pub(super) fn extract_computed_prop(s: &ComputedStyle, prop: &str) -> Option<Str
         "text-emphasis-position" => computed_or(s, prop, "over"),
         "text-emphasis-style" => computed_or(s, prop, "none"),
         "text-underline-position" => computed_or(s, prop, "auto"),
+        "dominant-baseline" => computed_or(s, prop, "auto"),
         "z-index" => s
             .z_index
             .map_or_else(|| "auto".to_owned(), |z| z.to_string()),
@@ -518,7 +519,9 @@ pub(super) fn initial_kw_value(prop: &str) -> Option<&'static str> {
         | "text-decoration-line"
         | "text-emphasis-style" => Some("none"),
         "text-decoration-style" => Some("solid"),
-        "text-decoration-thickness" | "text-underline-position" => Some("auto"),
+        "text-decoration-thickness" | "text-underline-position" | "dominant-baseline" => {
+            Some("auto")
+        }
         "text-emphasis-position" => Some("over"),
         "padding"
         | "padding-top"
@@ -745,6 +748,13 @@ pub(super) fn sync_transition_computed_prop(
         }
         "perspective-origin" => super::anim_eval::sync_perspective_origin_prop(style, norm),
         "clip-path" => super::anim_eval::sync_clip_path_prop(style, norm),
+        "dominant-baseline" => {
+            if matches!(norm, "initial" | "unset") {
+                set("dominant-baseline", "auto".to_owned());
+            } else if super::validate_property_value("dominant-baseline", norm) {
+                set("dominant-baseline", norm.to_owned());
+            }
+        }
         _ => {}
     }
 }
