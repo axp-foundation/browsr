@@ -89,6 +89,9 @@ impl FrameJsRealm {
                 Arc::clone(registry),
             );
         }
+        if let Some((epoch, ref cache)) = self.pending_images {
+            crate::js::doc_layout_cache::set_vm_images(realm.vm_mut(), epoch, Arc::clone(cache));
+        }
         self.origin_url = base_url.map(str::to_owned);
         self.realm = Some(realm);
         self.bridge_state = Some(shared);
@@ -155,6 +158,13 @@ impl FrameJsRealm {
                     realm.vm_mut(),
                     epoch,
                     Arc::clone(registry),
+                );
+            }
+            if let Some((epoch, ref cache)) = self.pending_images {
+                crate::js::doc_layout_cache::set_vm_images(
+                    realm.vm_mut(),
+                    epoch,
+                    Arc::clone(cache),
                 );
             }
             if let Some(seeds) = self.pending_idb_seed.take() {

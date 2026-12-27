@@ -155,7 +155,11 @@ fn canonicalize_linear_math(trimmed: &str, px: f32, pct: f32, is_exp_fn: bool) -
     if px == f32::NEG_INFINITY && pct == 0.0 {
         return Some("calc(-infinity * 1px)".to_owned());
     }
-    if (is_exp_fn || trimmed.contains('/')) && px.is_finite() && pct == 0.0 {
+    if (is_exp_fn || trimmed.contains('/'))
+        && px.is_finite()
+        && pct == 0.0
+        && !super::calc_size::contains_font_relative_unit(trimmed)
+    {
         let s = format_finite_css_num(px);
         return Some(format!("calc({s}px)"));
     }
@@ -174,7 +178,7 @@ fn format_calc_number(n: f32) -> String {
     }
 }
 
-fn format_finite_css_num(n: f32) -> String {
+pub(super) fn format_finite_css_num(n: f32) -> String {
     let norm = if n == 0.0 { 0.0 } else { n };
     let s = format!("{norm:.6}");
     s.trim_end_matches('0').trim_end_matches('.').to_owned()
@@ -214,12 +218,17 @@ pub(super) fn parse_px_length(value: &str, ctx: &LengthContext) -> Option<f32> {
 
 /// Parse a `<number>`, including math functions that resolve to a number.
 pub(super) fn parse_number(value: &str) -> Option<f32> {
+    parse_number_with_ctx(value, &LengthContext::default())
+}
+
+/// Parse a `<number>`, evaluating relative units inside math functions against `ctx`.
+pub(super) fn parse_number_with_ctx(value: &str, ctx: &LengthContext) -> Option<f32> {
     let mut parser = Parser::new(value);
     let number = match parser.next().ok()? {
         Token::Number { value, .. } => *value,
         Token::Function(name) => {
             let name = name.to_string();
-            match parse_math_function(&mut parser, &name, &LengthContext::default(), 0)? {
+            match parse_math_function(&mut parser, &name, ctx, 0)? {
                 MathValue::Number(n) => n,
                 MathValue::Linear { .. } => return None,
             }
@@ -227,6 +236,33 @@ pub(super) fn parse_number(value: &str) -> Option<f32> {
         _ => return None,
     };
     (parser.is_exhausted() && number.is_finite()).then_some(number)
+}
+
+/// Parse an `<integer>`, including math functions that resolve to a finite number
+/// rounded to the nearest integer with ties rounded toward `+∞` (CSS Values 4).
+pub(super) fn parse_integer(value: &str) -> Option<i32> {
+    let mut parser = Parser::new(value);
+    let result = match parser.next().ok()? {
+        Token::Number {
+            int_value: Some(i), ..
+        } => *i,
+        Token::Function(name) => {
+            let name = name.to_string();
+            let MathValue::Number(n) =
+                parse_math_function(&mut parser, &name, &LengthContext::default(), 0)?
+            else {
+                return None;
+            };
+            if !n.is_finite() {
+                return None;
+            }
+            (f64::from(n) + 0.5)
+                .floor()
+                .clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32
+        }
+        _ => return None,
+    };
+    parser.is_exhausted().then_some(result)
 }
 
 /// Parse a `<number-percentage>` (including math functions like `calc(sign(...) * 180%)`).
@@ -394,8 +430,8 @@ impl MathValue {
     }
 
     fn div(self, rhs: Self) -> Option<Self> {
-        match rhs {
-            Self::Number(n) => Some(match self {
+        match (self, rhs) {
+            (lhs, Self::Number(n)) => Some(match lhs {
                 Self::Number(v) => Self::Number(v / n),
                 Self::Linear { px, pct } => Self::Linear {
                     px: if pct != 0.0 && px == 0.0 && !n.is_nan() {
@@ -410,6 +446,9 @@ impl MathValue {
                     },
                 },
             }),
+            (Self::Linear { px: a, pct: 0.0 }, Self::Linear { px: b, pct: 0.0 }) if b != 0.0 => {
+                Some(Self::Number(a / b))
+            }
             _ => None,
         }
     }
@@ -637,6 +676,10 @@ fn parse_operand(parser: &mut Parser<'_>, ctx: &LengthContext, depth: usize) -> 
     }
 }
 
+pub(super) use super::units_font::{
+    format_font_tag_calc_list, parse_scaled_calc_value, try_apply_font_relative_prop,
+};
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -753,5 +796,43 @@ mod tests {
                 "{input}"
             );
         }
+    }
+
+    #[test]
+    fn parses_calc_integers_with_positive_infinity_half_rounding() {
+        assert_eq!(parse_integer("42"), Some(42));
+        assert_eq!(parse_integer("-7"), Some(-7));
+        assert_eq!(parse_integer("1.5"), None);
+        assert_eq!(parse_integer("2.0"), None);
+        assert_eq!(parse_integer("auto"), None);
+        assert_eq!(parse_integer("calc(2)"), Some(2));
+        assert_eq!(parse_integer("calc(4 / 2)"), Some(2));
+        assert_eq!(parse_integer("calc(1 / 2)"), Some(1));
+        assert_eq!(parse_integer("calc(0.5)"), Some(1));
+        assert_eq!(parse_integer("calc(-0.5)"), Some(0));
+        assert_eq!(parse_integer("calc(6 / 2.0)"), Some(3));
+        assert_eq!(parse_integer("calc(1 / 3)"), Some(0));
+        assert_eq!(parse_integer("calc(calc(1 / 3) * 3)"), Some(1));
+        assert_eq!(parse_integer("calc(1px)"), None);
+        assert_eq!(parse_integer("calc(1 / 0)"), None);
+    }
+
+    #[test]
+    fn length_division_and_scaled_font_calc_resolve_against_ctx() {
+        assert_eq!(parse_number_with_ctx("calc(1em / 1px)", &CTX), Some(20.0));
+        assert_eq!(parse_px_length("calc(1em / 1)", &CTX), Some(20.0));
+        assert_eq!(
+            parse_scaled_calc_value("calc(1em / 1px * 1deg)", "deg", &CTX),
+            Some(20.0)
+        );
+        assert_eq!(
+            parse_scaled_calc_value("calc(1em / 1px * 1%)", "%", &CTX),
+            Some(20.0)
+        );
+        assert_eq!(
+            format_font_tag_calc_list("\"swsh\" calc(1em / 1px)", &CTX).as_deref(),
+            Some("\"swsh\" 20")
+        );
+        assert_eq!(parse("calc(1px / 0)"), None);
     }
 }

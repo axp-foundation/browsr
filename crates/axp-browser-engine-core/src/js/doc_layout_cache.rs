@@ -12,11 +12,13 @@ use crate::css::{
 };
 use crate::dom::SlabDom;
 use crate::font_face::FontFaceRegistry;
+use crate::images::DecodedImageCache;
 use crate::js::cssom_sheet::active_adopted_css_for_doc;
+use crate::js::dom_bridge::with_bridge;
 use crate::js::dom_extras::current_media_env;
 use crate::js::ecmar_rt::{get_vm_data, get_vm_data_mut, set_vm_data, type_error};
 use crate::js::iframe::with_doc_dom;
-use crate::layout::{LayoutTree, Viewport, compute_layout, compute_layout_with_fonts};
+use crate::layout::{LayoutTree, Viewport, compute_layout_with_resources};
 
 const MAX_LAYOUT_CACHE_DOCS: usize = 16;
 
@@ -25,6 +27,7 @@ struct LayoutCacheKey {
     epoch: u64,
     style_epoch: u64,
     font_epoch: u64,
+    image_epoch: u64,
     vw: u32,
     vh: u32,
     media: u64,
@@ -58,9 +61,20 @@ struct ActiveFontFaces {
     registry: Arc<FontFaceRegistry>,
 }
 
+/// Active decoded image cache snapshot synced from the renderer before each JS turn.
+struct ActiveImages {
+    epoch: u64,
+    cache: Arc<DecodedImageCache>,
+}
+
 /// Install or refresh the active `@font-face` registry on `vm`.
 pub(crate) fn set_vm_font_faces(vm: &mut Vm, epoch: u64, registry: Arc<FontFaceRegistry>) {
     set_vm_data(vm, ActiveFontFaces { epoch, registry });
+}
+
+/// Install or refresh the active decoded image cache snapshot on `vm`.
+pub(crate) fn set_vm_images(vm: &mut Vm, epoch: u64, cache: Arc<DecodedImageCache>) {
+    set_vm_data(vm, ActiveImages { epoch, cache });
 }
 
 fn layout_cache_key(
@@ -69,6 +83,7 @@ fn layout_cache_key(
     epoch: u64,
     style_epoch: u64,
     font_epoch: u64,
+    image_epoch: u64,
 ) -> LayoutCacheKey {
     let mut mh = DefaultHasher::new();
     env.viewport_width.to_bits().hash(&mut mh);
@@ -80,6 +95,7 @@ fn layout_cache_key(
         epoch,
         style_epoch,
         font_epoch,
+        image_epoch,
         vw: env.viewport_width.to_bits(),
         vh: env.viewport_height.to_bits(),
         media: mh.finish(),
@@ -117,10 +133,23 @@ pub(crate) fn compute_doc_layout<R>(
     doc_id: Option<u32>,
     f: impl FnOnce(&SlabDom, &LayoutTree) -> R,
 ) -> EcmaResult<R> {
+    compute_doc_layout_and_styles(vm, doc_id, |dom, tree, _| f(dom, tree))
+}
+
+/// Compute or reuse the cached [`LayoutTree`] and [`StyleMap`] for `doc_id`,
+/// calling `f` with the document DOM, fresh layout tree, and computed styles.
+pub(crate) fn compute_doc_layout_and_styles<R>(
+    vm: &mut Vm,
+    doc_id: Option<u32>,
+    f: impl FnOnce(&SlabDom, &LayoutTree, &StyleMap) -> R,
+) -> EcmaResult<R> {
     let env = current_media_env(vm);
     let adopted = active_adopted_css_for_doc(vm, doc_id);
     let font_faces = get_vm_data::<ActiveFontFaces>(vm).map(|f| (f.epoch, Arc::clone(&f.registry)));
     let font_epoch = font_faces.as_ref().map_or(0, |(e, _)| *e);
+    let active_images = get_vm_data::<ActiveImages>(vm).map(|i| (i.epoch, Arc::clone(&i.cache)));
+    let image_epoch = active_images.as_ref().map_or(0, |(e, _)| *e);
+    let base_url = with_bridge(vm, |s| s.base_url.clone()).ok().flatten();
     let prev = get_vm_data_mut::<DocLayoutCache>(vm).and_then(|c| c.entries.remove(&doc_id));
     let hit_or_miss = with_doc_dom(vm, doc_id, |state| {
         let key = layout_cache_key(
@@ -129,11 +158,12 @@ pub(crate) fn compute_doc_layout<R>(
             state.dom.mutation_epoch(),
             state.dom.style_epoch(),
             font_epoch,
+            image_epoch,
         );
         if let Some(ref entry) = prev
             && entry.key == key
         {
-            let out = f(&state.dom, &entry.layout);
+            let out = f(&state.dom, &entry.layout, &entry.styles);
             return prev.map(|e| (e, out));
         }
         let vp = Viewport {
@@ -165,11 +195,37 @@ pub(crate) fn compute_doc_layout<R>(
             &InteractionState::default(),
             &extra,
         );
+        let images_ref = active_images.as_ref().map(|(_, c)| c.as_ref());
         let layout = Arc::new(match font_faces.as_ref() {
-            Some((_, registry)) => compute_layout_with_fonts(&state.dom, &styles, vp, registry),
-            None => compute_layout(&state.dom, &styles, vp),
+            Some((_, registry)) if !registry.faces().is_empty() => {
+                let resolver = |style: &crate::css::ComputedStyle, text: &str| {
+                    let fam = style.font_family.as_deref()?;
+                    registry.resolve_family_list_for_text(
+                        fam,
+                        style.font_weight,
+                        style.font_italic,
+                        Some(text),
+                    )
+                };
+                compute_layout_with_resources(
+                    &state.dom,
+                    &styles,
+                    vp,
+                    images_ref,
+                    base_url.as_deref(),
+                    Some(&resolver),
+                )
+            }
+            _ => compute_layout_with_resources(
+                &state.dom,
+                &styles,
+                vp,
+                images_ref,
+                base_url.as_deref(),
+                None,
+            ),
         });
-        let out = f(&state.dom, &layout);
+        let out = f(&state.dom, &layout, &styles);
         Some((
             DocLayoutEntry {
                 key,
@@ -186,5 +242,78 @@ pub(crate) fn compute_doc_layout<R>(
         }
         Ok(None) => Err(type_error("missing cached layout entry")),
         Err(err) => Err(err),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    use std::rc::Rc;
+
+    use ecmar::Realm;
+
+    use crate::dom::parse_html_chunked;
+    use crate::js::backend::JsLimits;
+    use crate::js::dom_bridge::{DomBridgeState, install_dom_globals};
+    use crate::js::ecmar_rt::make_vm_config;
+
+    use super::*;
+
+    fn one_by_one_png() -> Vec<u8> {
+        let mut img = image::RgbaImage::new(16, 16);
+        for px in img.pixels_mut() {
+            *px = image::Rgba([0, 0, 255, 255]);
+        }
+        let mut out = Vec::new();
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
+            .unwrap();
+        out
+    }
+
+    #[test]
+    fn compute_doc_layout_uses_synced_image_cache_and_base_url() {
+        let html = r#"<!doctype html><html><body style="margin:0"><img id="i" src="support/solidblue.png"></body></html>"#;
+        let dom = parse_html_chunked(html);
+        let img_slot = dom
+            .iter_slots()
+            .find(|n| n.attr("id") == Some("i"))
+            .unwrap()
+            .slot_index;
+        let state = Rc::new(RefCell::new(DomBridgeState::new(
+            dom,
+            JsLimits::default(),
+            Some("http://127.0.0.1:8080/css/css-flexbox/test.html".to_owned()),
+            crate::js::FetchCacheMap::default(),
+            HashMap::new(),
+            HashMap::new(),
+        )));
+        let mut realm = Realm::with_config(make_vm_config(JsLimits::default())).unwrap();
+        let vm = realm.vm_mut();
+        let _ = install_dom_globals(vm, state).unwrap();
+
+        let h_before = compute_doc_layout(vm, None, |_dom, tree| {
+            tree.get(img_slot).map(|b| b.bounds.height).unwrap_or(0.0)
+        })
+        .unwrap();
+        assert_eq!(h_before, 0.0);
+
+        let mut cache = DecodedImageCache::default();
+        cache
+            .insert_or_decode(
+                "http://127.0.0.1:8080/css/css-flexbox/support/solidblue.png",
+                &one_by_one_png(),
+            )
+            .unwrap();
+        set_vm_images(vm, 1, Arc::new(cache));
+
+        let (w_after, h_after) = compute_doc_layout(vm, None, |_dom, tree| {
+            tree.get(img_slot)
+                .map(|b| (b.bounds.width, b.bounds.height))
+                .unwrap_or((0.0, 0.0))
+        })
+        .unwrap();
+        assert_eq!((w_after, h_after), (16.0, 16.0));
     }
 }

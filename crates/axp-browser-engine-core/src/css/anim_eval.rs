@@ -6,6 +6,9 @@ use std::collections::VecDeque;
 use crate::dom::{NodeSlot, SlabDom};
 use crate::layout::Viewport;
 
+use super::anim_eval_css::{
+    get_active_css_animation_time, set_pending_anim_elapsed_ms, take_pending_anim_elapsed_ms,
+};
 use super::anim_eval_props::{
     extract_computed_prop, extract_inline_anim_props, initial_kw_value, is_sizing_prop,
     logical_to_physical_prop, logical_to_physical_sizing,
@@ -108,6 +111,9 @@ pub(super) fn apply_active_keyframes(
         },
         ..InheritedFlags::default()
     };
+
+    // Consume any per-element scrubbed animation time prepared by `apply_css_transitions`.
+    let elapsed_ms = take_pending_anim_elapsed_ms().or(elapsed_ms);
 
     // Preserve static forwards-fill snapshot behavior when no clock is set and delay >= 0.
     if elapsed_ms.is_none() && spec.delay_ms >= 0.0 {
@@ -373,10 +379,20 @@ fn resolve_kf_value(
     {
         return val;
     }
-    if matches!(lower.as_str(), "initial" | "unset")
-        && let Some(init) = initial_kw_value(prop)
-    {
-        return init.to_owned();
+    if matches!(lower.as_str(), "initial" | "unset") {
+        if prop == "outline-color" {
+            let cur = base.color.unwrap_or(super::anim_eval_props::DEFAULT_COLOR);
+            return super::border_format::format_color_css(cur);
+        }
+        if prop == "background-color" {
+            return "rgba(0, 0, 0, 0)".to_owned();
+        }
+        if prop == "background-position" {
+            return "0% 0%".to_owned();
+        }
+        if let Some(init) = initial_kw_value(prop) {
+            return init.to_owned();
+        }
     }
     if is_sizing_prop(prop)
         && matches!(
@@ -395,6 +411,7 @@ fn resolve_kf_value(
             "currentcolor" | "initial" | "inherit" | "unset"
         )
         && !lower.contains("currentcolor")
+        && !(matches!(prop, "filter" | "backdrop-filter") && lower.contains("drop-shadow("))
     {
         return raw.to_owned();
     }
@@ -409,6 +426,7 @@ fn preserves_raw_list_syntax(prop: &str) -> bool {
         prop,
         "transform"
             | "transform-origin"
+            | "perspective-origin"
             | "filter"
             | "backdrop-filter"
             | "clip-path"
@@ -437,7 +455,7 @@ fn eval_prop_stops(
     } else {
         stops
             .windows(2)
-            .position(|w| progress >= w[0].0 && progress <= w[1].0)
+            .rposition(|w| progress >= w[0].0 && progress <= w[1].0)
             .unwrap_or(stops.len() - 2)
     };
     let (a, b) = (&stops[idx], &stops[idx + 1]);
@@ -452,16 +470,41 @@ fn eval_prop_stops(
 
 /// Track previous computed style per element and interpolate changed properties
 /// matching `style.transitions` at `elapsed = 0ms` (supporting negative `transition-delay`).
+#[cfg(test)]
 pub(super) fn apply_css_transitions(
     dom: &SlabDom,
     slot: &NodeSlot,
     style: &mut ComputedStyle,
+    flags: InheritedFlags,
+) {
+    apply_css_transitions_with_starting(dom, slot, style, flags, None);
+}
+
+/// Track previous computed style per element and interpolate changed properties
+/// matching `style.transitions` at `elapsed = 0ms` (supporting negative `transition-delay`).
+///
+/// When `starting` is provided and the element is newly rendered (`prev` is `None` or had
+/// `display: none`), `starting` is used as the before-change style per CSS Transitions 2.
+pub(super) fn apply_css_transitions_with_starting(
+    dom: &SlabDom,
+    slot: &NodeSlot,
+    style: &mut ComputedStyle,
     mut flags: InheritedFlags,
+    starting: Option<&ComputedStyle>,
 ) {
     if !slot.is_real_element() {
+        set_pending_anim_elapsed_ms(None);
         return;
     }
     let key = (dom as *const SlabDom as usize, slot.slot_index);
+    let scrubbed = style
+        .animation
+        .as_deref()
+        .and_then(|a| a.name.as_deref())
+        .and_then(|name| {
+            get_active_css_animation_time(key.0, slot.slot_index, slot.generation, name)
+        });
+    set_pending_anim_elapsed_ms(scrubbed);
     let full = in_full_cascade();
     let prev = TRANSITION_CACHE.with(|c| {
         c.borrow()
@@ -476,7 +519,13 @@ pub(super) fn apply_css_transitions(
                 )
             })
     });
-    if full && style.transitions.is_empty() && prev.is_none() {
+    let use_starting = starting.filter(|_| {
+        style.display != super::types::Display::None
+            && prev
+                .as_ref()
+                .is_none_or(|(ps, _, _)| ps.display == super::types::Display::None)
+    });
+    if full && style.transitions.is_empty() && prev.is_none() && use_starting.is_none() {
         return;
     }
     let next = style.clone();
@@ -502,7 +551,9 @@ pub(super) fn apply_css_transitions(
             );
         }
     }
-    if let Some((ref ps, ref pc, ref pk)) = prev
+    let owned_starting =
+        use_starting.map(|s| (s.clone(), next_custom.clone(), next_sizing.clone()));
+    if let Some((ps, pc, pk)) = owned_starting.as_ref().or(prev.as_ref())
         && !next.transitions.is_empty()
     {
         apply_matching_transitions(
@@ -556,6 +607,67 @@ fn store_prev_style(
     });
 }
 
+pub(super) fn compose_origin(prop: &str, base: &str, val: &str) -> Option<String> {
+    if prop == "transform-origin" {
+        return super::keyframes_interp_ext::compose_transform_origin(base, val);
+    }
+    if prop == "perspective-origin" {
+        let p0 = super::background_props_parse::parse_object_position(base)?;
+        let p1 = super::background_props_parse::parse_object_position(val)?;
+        let (x, y) = (
+            super::keyframes_interp_ext::add_lengths(p0.x, p1.x)?,
+            super::keyframes_interp_ext::add_lengths(p0.y, p1.y)?,
+        );
+        return Some(format!(
+            "{} {}",
+            super::keyframes_interp_ext::fmt_length_clean(x),
+            super::keyframes_interp_ext::fmt_length_clean(y)
+        ));
+    }
+    None
+}
+
+pub(super) fn sync_perspective_origin_prop(style: &mut ComputedStyle, norm: &str) {
+    if matches!(norm, "initial" | "unset") {
+        style
+            .computed_colors
+            .get_or_insert_with(Box::default)
+            .insert("perspective-origin".to_owned(), "50% 50%".to_owned());
+        return;
+    }
+    let cleaned = if norm.contains("/**/") {
+        std::borrow::Cow::Owned(norm.replace("/**/", " "))
+    } else {
+        std::borrow::Cow::Borrowed(norm)
+    };
+    if super::validate_property_value("perspective-origin", &cleaned) {
+        style
+            .computed_colors
+            .get_or_insert_with(Box::default)
+            .insert("perspective-origin".to_owned(), cleaned.into_owned());
+    }
+}
+
+pub(super) fn sync_clip_path_prop(style: &mut ComputedStyle, norm: &str) {
+    if matches!(norm, "none" | "initial" | "unset") {
+        if let Some(map) = style.computed_colors.as_deref_mut() {
+            map.remove("clip-path");
+        }
+        return;
+    }
+    let (shape, box_kw) = super::keyframes_interp_ext::split_clip_path_box(norm);
+    let is_border_box = box_kw.is_some_and(|b| b.eq_ignore_ascii_case("border-box"));
+    if (is_border_box || box_kw.is_none())
+        && let Some(clip) = super::background_props_effects::parse_clip_path(shape)
+    {
+        if let Some(map) = style.computed_colors.as_deref_mut() {
+            map.remove("clip-path");
+        }
+        style.has_clip_path = clip.is_active();
+        style.clip_path = clip;
+    }
+}
+
 pub(super) fn is_non_interpolable_keyword_transition(
     prop: &str,
     from_val: &str,
@@ -592,6 +704,29 @@ pub(super) fn is_non_interpolable_keyword_transition(
     is_sizing_prop(prop) && (is_kw(from_val) || is_kw(to_val))
 }
 
+pub(super) fn text_decor_zero_endpoint(
+    prop: &str,
+    from: &str,
+    to: &str,
+    t: f32,
+) -> Option<&'static str> {
+    if prop != "text-decoration-thickness" || (t != 0.0 && t != 1.0) {
+        return None;
+    }
+    let ctx = LengthContext::default();
+    let (l0, l1) = (
+        super::units::parse_length_percentage(from, &ctx)?,
+        super::units::parse_length_percentage(to, &ctx)?,
+    );
+    let is_pct = |l| {
+        matches!(l, super::types::Length::Percent(_))
+            || matches!(l, super::types::Length::Calc { pct, .. } if pct.abs() >= 1e-4)
+    };
+    let is_zero_len = |l| matches!(l, super::types::Length::Px(px) if px.abs() < 1e-6);
+    let (chosen, other) = if t == 0.0 { (l0, l1) } else { (l1, l0) };
+    (is_zero_len(chosen) && is_pct(other)).then_some("0%")
+}
+
 pub(super) fn is_discrete_prop(prop: &str) -> bool {
     matches!(
         prop,
@@ -600,7 +735,12 @@ pub(super) fn is_discrete_prop(prop: &str) -> bool {
             | "position"
             | "text-decoration-line"
             | "text-decoration-style"
+            | "text-emphasis-position"
+            | "text-emphasis-style"
+            | "text-underline-position"
             | "background-image"
+            | "border-collapse"
+            | "dominant-baseline"
     )
 }
 
@@ -1495,5 +1635,428 @@ mod tests {
         apply_css_transitions(&dom, slot, &mut changed, flags);
         drop(_guard);
         assert_eq!(changed.height, Length::Auto);
+    }
+
+    #[test]
+    fn outline_color_initial_and_unset_resolve_to_current_color() {
+        let base = ComputedStyle {
+            color: Some(Color {
+                r: 0,
+                g: 0,
+                b: 0,
+                a: 255,
+            }),
+            outline: crate::css::Outline {
+                color: Some(Color {
+                    r: 0,
+                    g: 0,
+                    b: 255,
+                    a: 255,
+                }),
+                ..crate::css::Outline::default()
+            },
+            ..ComputedStyle::default()
+        };
+        let flags = InheritedFlags::default();
+        assert_eq!(
+            resolve_kf_value(&base, flags, "outline-color", "outline-color", "initial"),
+            "rgb(0, 0, 0)"
+        );
+        assert_eq!(
+            resolve_kf_value(&base, flags, "outline-color", "outline-color", "unset"),
+            "rgb(0, 0, 0)"
+        );
+    }
+
+    #[test]
+    fn margin_composition_preserves_percent_and_auto_values() {
+        let mut base = ComputedStyle::default();
+        let mut flags = InheritedFlags::default();
+        apply_anim_declaration(&mut base, &mut flags, "margin-top", "10%");
+        assert_eq!(
+            extract_computed_prop(&base, "margin-top").as_deref(),
+            Some("10%")
+        );
+        assert_eq!(
+            resolve_kf_value(&base, flags, "margin-top", "margin-top", "20%"),
+            "20%"
+        );
+        assert_eq!(
+            resolve_kf_value(&base, flags, "margin-top", "margin-top", "auto"),
+            "auto"
+        );
+        assert_eq!(
+            compose_css_value("margin-top", "10%", "100px", KeyframeComposite::Add),
+            "calc(10% + 100px)"
+        );
+        assert_eq!(
+            compose_css_value("margin-top", "100px", "auto", KeyframeComposite::Add),
+            "auto"
+        );
+    }
+
+    #[test]
+    fn padding_composition_preserves_percent_lengths() {
+        let mut base = ComputedStyle::default();
+        let mut flags = InheritedFlags::default();
+        apply_anim_declaration(&mut base, &mut flags, "padding-right", "10%");
+        assert_eq!(
+            extract_computed_prop(&base, "padding-right").as_deref(),
+            Some("10%")
+        );
+        let from = compose_css_value("padding-right", "10%", "100px", KeyframeComposite::Add);
+        let to = compose_css_value("padding-right", "10%", "20%", KeyframeComposite::Add);
+        assert_eq!(from, "calc(10% + 100px)");
+        assert_eq!(to, "30%");
+        assert_eq!(
+            interpolate_css_value_with_options("padding-right", &from, &to, 0.5, false),
+            "calc(20% + 50px)"
+        );
+        assert_eq!(
+            interpolate_css_value_with_options("padding-right", &from, &to, 1.5, false),
+            "calc(40% - 50px)"
+        );
+    }
+
+    #[test]
+    fn wave33_bg_initial_unset_and_text_decor_from_font() {
+        let mut base = ComputedStyle {
+            background: Some(super::super::types::Color {
+                r: 0,
+                g: 0,
+                b: 0,
+                a: 255,
+            }),
+            ..ComputedStyle::default()
+        };
+        let flags = InheritedFlags::default();
+        assert_eq!(
+            resolve_kf_value(
+                &base,
+                flags,
+                "background-color",
+                "background-color",
+                "initial"
+            ),
+            "rgba(0, 0, 0, 0)"
+        );
+        assert_eq!(
+            resolve_kf_value(
+                &base,
+                flags,
+                "background-color",
+                "background-color",
+                "unset"
+            ),
+            "rgba(0, 0, 0, 0)"
+        );
+        assert_eq!(
+            resolve_kf_value(
+                &base,
+                flags,
+                "background-position",
+                "background-position",
+                "initial"
+            ),
+            "0% 0%"
+        );
+        assert_eq!(
+            resolve_kf_value(
+                &base,
+                flags,
+                "background-position",
+                "background-position",
+                "unset"
+            ),
+            "0% 0%"
+        );
+        base.text_decoration.thickness_from_font = true;
+        assert_eq!(
+            extract_computed_prop(&base, "text-decoration-thickness").as_deref(),
+            Some("from-font")
+        );
+    }
+
+    #[test]
+    fn wave35_discrete_text_decor_and_thickness_zero_endpoint_and_drop_shadow() {
+        for prop in [
+            "text-emphasis-position",
+            "text-emphasis-style",
+            "text-underline-position",
+        ] {
+            assert!(is_discrete_prop(prop), "{prop} should be discrete");
+        }
+        assert_eq!(
+            interpolate_css_value_with_options(
+                "text-decoration-thickness",
+                "100%",
+                "0px",
+                1.0,
+                false
+            ),
+            "0%"
+        );
+        assert_eq!(
+            interpolate_css_value_with_options(
+                "text-decoration-thickness",
+                "100%",
+                "0em",
+                1.0,
+                false
+            ),
+            "0%"
+        );
+        assert_eq!(
+            interpolate_css_value_with_options(
+                "text-decoration-thickness",
+                "16px",
+                "0px",
+                1.0,
+                false
+            ),
+            "0px"
+        );
+        assert_eq!(
+            interpolate_css_value_with_options(
+                "text-decoration-thickness",
+                "0px",
+                "100%",
+                0.0,
+                false
+            ),
+            "0%"
+        );
+        let base = ComputedStyle {
+            color: Some(Color {
+                r: 0,
+                g: 0,
+                b: 255,
+                a: 255,
+            }),
+            ..ComputedStyle::default()
+        };
+        assert_eq!(
+            resolve_kf_value(
+                &base,
+                InheritedFlags::default(),
+                "filter",
+                "filter",
+                "drop-shadow(0px 0px)"
+            ),
+            "drop-shadow(rgb(0, 0, 255) 0px 0px 0px)"
+        );
+        assert_eq!(
+            resolve_kf_value(
+                &base,
+                InheritedFlags::default(),
+                "backdrop-filter",
+                "backdrop-filter",
+                "drop-shadow(0px 0px)"
+            ),
+            "drop-shadow(rgb(0, 0, 255) 0px 0px 0px)"
+        );
+    }
+
+    #[test]
+    fn perspective_origin_composes_interpolates_and_syncs() {
+        assert_eq!(
+            compose_css_value(
+                "perspective-origin",
+                "40px 60px",
+                "60px 40px",
+                KeyframeComposite::Add
+            ),
+            "100px 100px"
+        );
+        assert_eq!(
+            compose_css_value(
+                "perspective-origin",
+                "top 20% left 40%",
+                "right 80% bottom 40%",
+                KeyframeComposite::Add
+            ),
+            "60% 80%"
+        );
+        assert_eq!(
+            interpolate_css_value_with_options(
+                "perspective-origin",
+                "100px 100px",
+                "200px 200px",
+                -0.25,
+                false
+            ),
+            "75px 75px"
+        );
+        let mut style = ComputedStyle::default();
+        sync_perspective_origin_prop(&mut style, "0% 50%");
+        assert_eq!(
+            extract_computed_prop(&style, "perspective-origin").as_deref(),
+            Some("0% 50%")
+        );
+        sync_perspective_origin_prop(&mut style, "initial");
+        assert_eq!(
+            extract_computed_prop(&style, "perspective-origin").as_deref(),
+            Some("50% 50%")
+        );
+    }
+
+    #[test]
+    fn clip_path_geometry_box_syncs_border_box_without_shadowing_computed_colors() {
+        let mut style = ComputedStyle::default();
+        sync_clip_path_prop(&mut style, "circle(10px) border-box");
+        assert!(style.has_clip_path);
+        assert_eq!(
+            extract_computed_prop(&style, "clip-path").as_deref(),
+            Some("circle(10px at 50% 50%)")
+        );
+        assert!(
+            style
+                .computed_colors
+                .as_deref()
+                .and_then(|m| m.get("clip-path"))
+                .is_none()
+        );
+        sync_clip_path_prop(&mut style, "circle(30px) content-box");
+        assert!(
+            style
+                .computed_colors
+                .as_deref()
+                .and_then(|m| m.get("clip-path"))
+                .is_none()
+        );
+        // Boxless circle() shape must update style.clip_path instead of leaving stale state.
+        let mut stale = ComputedStyle::default();
+        sync_clip_path_prop(&mut stale, "circle(10px at 50% 50%)");
+        assert!(stale.has_clip_path);
+        assert_eq!(
+            extract_computed_prop(&stale, "clip-path").as_deref(),
+            Some("circle(10px at 50% 50%)")
+        );
+        assert!(
+            stale
+                .computed_colors
+                .as_deref()
+                .and_then(|m| m.get("clip-path"))
+                .is_none()
+        );
+        // border-collapse is discrete with initial value "separate".
+        assert!(is_discrete_prop("border-collapse"));
+        assert_eq!(initial_kw_value("border-collapse"), Some("separate"));
+        assert_eq!(
+            extract_computed_prop(&stale, "border-collapse").as_deref(),
+            Some("separate")
+        );
+        sync_clip_path_prop(
+            &mut style,
+            "shape(from 0px 0px, line to 10px 10px) margin-box",
+        );
+        assert!(
+            style
+                .computed_colors
+                .as_deref()
+                .and_then(|m| m.get("clip-path"))
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn keyframes_apply_per_keyframe_animation_composition() {
+        let css = r#"
+            @keyframes anim {
+                from { animation-composition: add; filter: blur(10px); width: 100px; }
+                50% { animation-composition: accumulate; filter: blur(15px); width: 228px; }
+                to { animation-composition: replace; filter: blur(50px); width: 1337px; }
+            }
+        "#;
+        let kf = super::super::keyframes::parse_keyframes_from_stylesheet(
+            css,
+            &super::super::at_rules::MediaEnv::default(),
+        );
+        let mut base = ComputedStyle::default();
+        let mut flags = InheritedFlags::default();
+        super::super::parser::apply_declaration(&mut base, &mut flags, "filter", "blur(5px)");
+        super::super::parser::apply_declaration(&mut base, &mut flags, "width", "50px");
+        super::super::keyframes::apply_animation_declaration(
+            &mut base,
+            "animation",
+            "anim 1s linear forwards",
+        );
+        let cases = [
+            (0.0, "blur(5px) blur(10px)", "150px"),
+            (250.0, "blur(12.5px) blur(5px)", "214px"),
+            (500.0, "blur(20px)", "278px"),
+            (1000.0, "blur(50px)", "1337px"),
+        ];
+        for (ms, exp_filter, exp_width) in cases {
+            let mut s = base.clone();
+            apply_active_keyframes(&mut s, &kf, None, Some(ms), Viewport::default());
+            assert_eq!(
+                extract_computed_prop(&s, "filter").as_deref(),
+                Some(exp_filter),
+                "filter at {ms}ms"
+            );
+            assert_eq!(
+                extract_computed_prop(&s, "width").as_deref(),
+                Some(exp_width),
+                "width at {ms}ms"
+            );
+        }
+    }
+
+    #[test]
+    fn dominant_baseline_animates_and_transitions_discretely() {
+        assert!(is_discrete_prop("dominant-baseline"));
+        assert_eq!(initial_kw_value("dominant-baseline"), Some("auto"));
+
+        let css = r#"
+            @keyframes db {
+                from { dominant-baseline: initial; }
+                to { dominant-baseline: middle; }
+            }
+        "#;
+        let kf = parse_keyframes_from_stylesheet(css, &MediaEnv::default());
+        let mut base = ComputedStyle::default();
+        super::super::keyframes::apply_animation_declaration(
+            &mut base,
+            "animation",
+            "db 1s linear forwards",
+        );
+        for (ms, expected) in [(300.0, "auto"), (500.0, "middle"), (1000.0, "middle")] {
+            let mut s = base.clone();
+            apply_active_keyframes(&mut s, &kf, None, Some(ms), Viewport::default());
+            assert_eq!(
+                extract_computed_prop(&s, "dominant-baseline").as_deref(),
+                Some(expected),
+                "dominant-baseline at {ms}ms"
+            );
+        }
+
+        let dom = parse_html_chunked(r#"<html><body><div id="db"></div></body></html>"#);
+        let slot_idx = (0..dom.len() as u32)
+            .find(|&i| dom.get(i).and_then(|s| s.attr("id")) == Some("db"))
+            .expect("target slot");
+        let slot = dom.get(slot_idx).expect("slot");
+        let flags = InheritedFlags::default();
+        let mut prev = ComputedStyle::default();
+        apply_css_transitions(&dom, slot, &mut prev, flags);
+
+        let mut next = ComputedStyle {
+            transitions: vec![TransitionSpec {
+                property: "dominant-baseline".to_owned(),
+                duration_ms: 100_000.0,
+                timing_function: super::super::transitions::TimingFunction::Linear,
+                delay_ms: -30_000.0,
+                behavior: TransitionBehavior::AllowDiscrete,
+            }],
+            ..ComputedStyle::default()
+        };
+        next.computed_colors
+            .get_or_insert_with(Box::default)
+            .insert("dominant-baseline".to_owned(), "middle".to_owned());
+        apply_css_transitions(&dom, slot, &mut next, flags);
+        assert_eq!(
+            extract_computed_prop(&next, "dominant-baseline").as_deref(),
+            Some("auto")
+        );
     }
 }

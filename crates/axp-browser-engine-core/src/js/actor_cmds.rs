@@ -7,6 +7,7 @@ use crate::dom::SlabDom;
 use crate::engine::EngineFrameTree;
 use crate::error::CoreEngineError;
 use crate::font_face::FontFaceRegistry;
+use crate::images::DecodedImageCache;
 use crate::js::activation::UserEvent;
 use crate::js::backend::{FarblingSeed, JsLimits, JsRunOutcome, RafMode};
 use crate::js::dom_bridge::FetchCacheMap;
@@ -23,6 +24,7 @@ pub(crate) struct TurnState {
     pub(crate) child_frames: HashMap<u32, ChildFrameDoc>,
     pub(crate) frame_tree: EngineFrameTree,
     pub(crate) font_faces: Option<(u64, Arc<FontFaceRegistry>)>,
+    pub(crate) images: Option<(u64, Arc<DecodedImageCache>)>,
 }
 
 pub(super) struct TurnReply {
@@ -257,5 +259,6 @@ pub(super) fn empty_turn_state() -> TurnState {
         child_frames: HashMap::new(),
         frame_tree: EngineFrameTree::default(),
         font_faces: None,
+        images: None,
     }
 }

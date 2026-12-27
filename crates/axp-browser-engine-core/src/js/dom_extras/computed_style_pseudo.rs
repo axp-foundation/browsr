@@ -161,42 +161,45 @@ fn is_valid_pseudo_ident(ident: &str) -> bool {
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || !c.is_ascii())
 }
 
-pub(super) fn apply_highlight_pseudo_rules(
+fn is_highlight_pseudo(pseudo: &str) -> bool {
+    matches!(
+        pseudo,
+        "::selection" | "::target-text" | "::search-text" | "::spelling-error" | "::grammar-error"
+    ) || pseudo.starts_with("::highlight(")
+}
+
+fn ancestor_chain_root_to_self(dom: &SlabDom, slot: u32) -> Vec<u32> {
+    let mut chain = Vec::new();
+    let mut cur = slot;
+    let mut hops = 0usize;
+    while hops < 256 {
+        let Some(node) = dom.get(cur) else {
+            break;
+        };
+        if !matches!(node.kind, crate::dom::NodeKind::Element { .. }) {
+            break;
+        }
+        chain.push(cur);
+        if node.parent == cur {
+            break;
+        }
+        cur = node.parent;
+        hops = hops.saturating_add(1);
+    }
+    chain.reverse();
+    chain
+}
+
+fn apply_pseudo_rules_for_target(
     dom: &SlabDom,
-    slot: u32,
+    target_slot: u32,
     pseudo: &str,
-    adopted: &[String],
+    sheets: &[String],
+    highlight_ctx: ColorParseContext,
     data: &mut ComputedStyleData,
 ) {
     let is_first_line = pseudo == "::first-line";
     let is_first_letter = pseudo == "::first-letter";
-    if pseudo == "::marker" {
-        for (prop, val) in [
-            ("unicode-bidi", "isolate"),
-            ("font-variant-numeric", "tabular-nums"),
-            ("text-transform", "none"),
-            ("text-indent", "0px"),
-        ] {
-            if !data.props.contains_key(prop) {
-                data.ordered_keys.push(prop.to_owned());
-            }
-            data.props.insert(prop.to_owned(), val.to_owned());
-        }
-    }
-    let originating_color = data
-        .props
-        .get("color")
-        .and_then(|c| parse_color_ext_with_context(c, ColorParseContext::default()));
-    let highlight_ctx = ColorParseContext {
-        current_color: originating_color,
-        is_dark: false,
-    };
-    let mut sheets: Vec<String> = dom
-        .style_slots()
-        .iter()
-        .map(|&s| dom.text_content(s))
-        .collect();
-    sheets.extend(adopted.iter().cloned());
     for css in sheets {
         let mut rest = css.as_str();
         while let Some(open) = rest.find('{') {
@@ -213,7 +216,7 @@ pub(super) fn apply_highlight_pseudo_rules(
                 };
                 let target = if base.is_empty() { "*" } else { base };
                 parse_selector_list_strict(target)
-                    .is_ok_and(|list| selector_list_matches(dom, slot, &list))
+                    .is_ok_and(|list| selector_list_matches(dom, target_slot, &list))
             });
             if !matched {
                 continue;
@@ -258,6 +261,50 @@ pub(super) fn apply_highlight_pseudo_rules(
     }
 }
 
+pub(super) fn apply_highlight_pseudo_rules(
+    dom: &SlabDom,
+    slot: u32,
+    pseudo: &str,
+    adopted: &[String],
+    data: &mut ComputedStyleData,
+) {
+    if pseudo == "::marker" {
+        for (prop, val) in [
+            ("unicode-bidi", "isolate"),
+            ("font-variant-numeric", "tabular-nums"),
+            ("text-transform", "none"),
+            ("text-indent", "0px"),
+        ] {
+            if !data.props.contains_key(prop) {
+                data.ordered_keys.push(prop.to_owned());
+            }
+            data.props.insert(prop.to_owned(), val.to_owned());
+        }
+    }
+    let originating_color = data
+        .props
+        .get("color")
+        .and_then(|c| parse_color_ext_with_context(c, ColorParseContext::default()));
+    let highlight_ctx = ColorParseContext {
+        current_color: originating_color,
+        is_dark: false,
+    };
+    let mut sheets: Vec<String> = dom
+        .style_slots()
+        .iter()
+        .map(|&s| dom.text_content(s))
+        .collect();
+    sheets.extend(adopted.iter().cloned());
+    let targets = if is_highlight_pseudo(pseudo) {
+        ancestor_chain_root_to_self(dom, slot)
+    } else {
+        vec![slot]
+    };
+    for target_slot in targets {
+        apply_pseudo_rules_for_target(dom, target_slot, pseudo, &sheets, highlight_ctx, data);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -295,5 +342,51 @@ mod tests {
             data.props.get("background-color").map(String::as_str),
             Some("rgb(0, 255, 0)")
         );
+    }
+
+    #[test]
+    fn highlight_pseudo_inherits_currentcolor_from_ancestor() {
+        let dom = crate::dom::parse_html_chunked(
+            "<!doctype html><html><head><style>\
+             #target { background-color: green; color: lime; }\
+             #target::selection { color: currentcolor; background-color: currentcolor; }\
+             #target::target-text { color: currentcolor; background-color: currentcolor; }\
+             #target::search-text { color: currentcolor; background-color: currentcolor; }\
+             #target::search-text:current { color: red; background-color: red; }\
+             #target::spelling-error { color: currentcolor; background-color: currentcolor; }\
+             #target::grammar-error { color: currentcolor; background-color: currentcolor; }\
+             #target::highlight(foo) { color: currentcolor; background-color: currentcolor; }\
+             </style></head><body><div id=\"target\"><span id=\"child\"></span></div></body></html>",
+        );
+        let child = (0..dom.len() as u32)
+            .find(|&s| dom.attr(s, "id") == Some("child"))
+            .unwrap();
+        for pseudo in [
+            "::selection",
+            "::target-text",
+            "::search-text",
+            "::spelling-error",
+            "::grammar-error",
+            "::highlight(foo)",
+        ] {
+            let mut props = HashMap::new();
+            props.insert("color".to_owned(), "rgb(0, 255, 0)".to_owned());
+            props.insert("background-color".to_owned(), "rgba(0, 0, 0, 0)".to_owned());
+            let mut data = ComputedStyleData {
+                props,
+                ordered_keys: vec!["color".to_owned(), "background-color".to_owned()],
+            };
+            apply_highlight_pseudo_rules(&dom, child, pseudo, &[], &mut data);
+            assert_eq!(
+                data.props.get("color").map(String::as_str),
+                Some("rgb(0, 255, 0)"),
+                "{pseudo} color"
+            );
+            assert_eq!(
+                data.props.get("background-color").map(String::as_str),
+                Some("rgb(0, 255, 0)"),
+                "{pseudo} background-color"
+            );
+        }
     }
 }

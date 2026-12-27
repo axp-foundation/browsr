@@ -5,15 +5,43 @@ use std::collections::HashMap;
 
 use taffy::NodeId;
 
-use crate::css::{ComputedStyle, Display, StyleMap, Visibility};
+use crate::css::{ComputedStyle, Display, Length, Position, StyleMap, Visibility};
 use crate::dom::{NodeKind, SlabDom};
 
 use super::layout_arena::{LayoutArena, LayoutNodeCtx};
-use super::table_layout::{TableIntrinsicSize, compute_table_layout};
+use super::table_layout::{TableIntrinsicSize, compute_table_layout_with_basis};
 use super::taffy_bridge::{ExtractCtx, LayoutFontResolver, build_child_ctx, finite_or};
 use super::taffy_style::{FontRefCache, cached_bundled_font};
 use super::text_measure::{TextLayoutProps, measure_text_block_with_props};
 use super::tree::{BoxPaintEffects, LayoutBox, Rect};
+
+/// Read the effective CSS `zoom` factor recorded on `style`, defaulting to `1.0`.
+pub(super) fn style_zoom(style: Option<&ComputedStyle>) -> f32 {
+    style
+        .and_then(|s| s.computed_colors.as_deref()?.get("zoom"))
+        .and_then(|v| v.parse::<f32>().ok())
+        .filter(|z| z.is_finite() && *z >= 0.0)
+        .unwrap_or(1.0)
+}
+
+/// Measure a table cell/caption while scaling inputs and outputs by `table_zoom`.
+pub(super) fn measure_zoomed(
+    measure_node: &dyn Fn(u32, Option<f32>) -> TableIntrinsicSize,
+    table_zoom: f32,
+    slot: u32,
+    opt_w: Option<f32>,
+) -> TableIntrinsicSize {
+    let mut m = measure_node(
+        slot,
+        opt_w.map(|w| if table_zoom > 0.0 { w / table_zoom } else { w }),
+    );
+    if (table_zoom - 1.0).abs() > 1e-6 {
+        m.min_width *= table_zoom;
+        m.max_width *= table_zoom;
+        m.height *= table_zoom;
+    }
+    m
+}
 
 /// Deferred table cell/caption subtree extraction request returned to `Bridge`.
 pub(super) struct TableSubtree {
@@ -61,14 +89,23 @@ pub(super) fn measure_table_slot<'f>(
     let default_style = ComputedStyle::default();
     let style = styles.get(&slot_idx).unwrap_or(&default_style);
     let (desc_w, desc_h) = measure_descendant_explicit_sizes(dom, styles, slot_idx, 0);
+    if let Some(ortho) = super::table_sizing::measure_orthogonal_table_slot(
+        dom,
+        styles,
+        resolve_font,
+        slot_idx,
+        style,
+        desc_w,
+        desc_h,
+    ) {
+        return ortho;
+    }
     let text = collect_slot_text(dom, slot_idx, 0);
     if text.is_empty() {
-        let pad_x = finite_or(style.padding.left + style.padding.right, 0.0).max(0.0);
-        let pad_y = finite_or(style.padding.top + style.padding.bottom, 0.0).max(0.0);
         return TableIntrinsicSize {
-            min_width: desc_w.max(pad_x),
-            max_width: desc_w.max(pad_x),
-            height: desc_h.max(pad_y),
+            min_width: desc_w,
+            max_width: desc_w,
+            height: desc_h,
         };
     }
     let props = TextLayoutProps {
@@ -170,7 +207,7 @@ fn measure_descendant_explicit_sizes(
     (max_w, sum_h)
 }
 
-fn collect_slot_text(dom: &SlabDom, slot_idx: u32, depth: usize) -> String {
+pub(super) fn collect_slot_text(dom: &SlabDom, slot_idx: u32, depth: usize) -> String {
     if depth > 64 {
         return String::new();
     }
@@ -238,11 +275,15 @@ pub(super) fn emit_table_boxes<'f>(
     } else {
         800.0
     };
-    let result = compute_table_layout(
+    let (explicit_w_override, explicit_h_override) =
+        positioned_table_overrides(table_style, boxes, table_box_idx);
+    let result = compute_table_layout_with_basis(
         dom,
         styles,
         table_slot,
         avail_w,
+        explicit_w_override,
+        explicit_h_override,
         table_style.table_props,
         &|slot, opt_w| measure_table_slot(dom, styles, resolve_font, font_cache, slot, opt_w),
     );
@@ -255,31 +296,62 @@ pub(super) fn emit_table_boxes<'f>(
         }
     }
 
+    let mut part_ctx = table_ctx;
+    if table_style.position != Position::Static {
+        part_ctx.offset_parent_slot = Some(table_slot);
+    }
+
     let mut slot_nodes = HashMap::new();
     collect_arena_slot_map(arena, table_node_id, &mut slot_nodes);
     let mut subtrees = Vec::new();
+    let (caps, rows, cells) = (&result.captions, &result.rows, &result.cells);
+    emit_table_columns(
+        dom,
+        styles,
+        &result.colgroups,
+        &result.cols,
+        table_slot,
+        table_x,
+        table_y,
+        part_ctx,
+        boxes,
+        next_paint_order,
+    );
     emit_table_captions(
         dom,
         styles,
         arena,
         &slot_nodes,
-        &result.captions,
+        caps,
         table_slot,
         table_x,
         table_y,
-        table_ctx,
+        part_ctx,
         boxes,
         next_paint_order,
         &mut subtrees,
     );
+    emit_table_row_groups(
+        dom,
+        styles,
+        table_slot,
+        rows,
+        result.grid_rect,
+        result.outer_border,
+        table_x,
+        table_y,
+        part_ctx,
+        boxes,
+        next_paint_order,
+    );
     emit_table_rows(
         dom,
         styles,
-        &result.rows,
+        rows,
         table_slot,
         table_x,
         table_y,
-        table_ctx,
+        part_ctx,
         boxes,
         next_paint_order,
     );
@@ -288,16 +360,156 @@ pub(super) fn emit_table_boxes<'f>(
         styles,
         arena,
         &slot_nodes,
-        &result.cells,
+        cells,
         table_slot,
         table_x,
         table_y,
-        table_ctx,
+        part_ctx,
         boxes,
         next_paint_order,
         &mut subtrees,
     );
     subtrees
+}
+
+fn positioned_table_overrides(
+    table_style: &ComputedStyle,
+    boxes: &[LayoutBox],
+    table_box_idx: usize,
+) -> (Option<f32>, Option<f32>) {
+    if !matches!(table_style.position, Position::Absolute | Position::Fixed) {
+        return (None, None);
+    }
+    let (taffy_w, taffy_h) = boxes
+        .get(table_box_idx)
+        .map_or((0.0, 0.0), |b| (b.bounds.width, b.bounds.height));
+    let w = (matches!(table_style.width, Length::Percent(_) | Length::Calc { .. })
+        && taffy_w > 0.0)
+        .then_some(taffy_w);
+    let h = (matches!(table_style.height, Length::Percent(_) | Length::Calc { .. })
+        && taffy_h > 0.0)
+        .then_some(taffy_h);
+    (w, h)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_table_columns(
+    dom: &SlabDom,
+    styles: &StyleMap,
+    colgroups: &[super::table_layout::TableColPlacement],
+    cols: &[super::table_layout::TableColPlacement],
+    table_slot: u32,
+    table_x: f32,
+    table_y: f32,
+    table_ctx: ExtractCtx,
+    boxes: &mut Vec<LayoutBox>,
+    next_paint_order: &mut u32,
+) {
+    let default_style = ComputedStyle::default();
+    for item in colgroups.iter().chain(cols.iter()) {
+        let Some(slot) = dom.get(item.slot_index) else {
+            continue;
+        };
+        let style = styles.get(&item.slot_index).unwrap_or(&default_style);
+        let _ = push_table_part_box(
+            boxes,
+            next_paint_order,
+            slot,
+            style,
+            table_slot,
+            table_ctx,
+            Rect {
+                x: table_x + item.rect.x,
+                y: table_y + item.rect.y,
+                width: item.rect.width,
+                height: item.rect.height,
+            },
+            true,
+            None,
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_table_row_groups(
+    dom: &SlabDom,
+    styles: &StyleMap,
+    table_slot: u32,
+    rows: &[super::table_layout::TableRowPlacement],
+    grid_rect: Rect,
+    outer_border: [f32; 4],
+    table_x: f32,
+    table_y: f32,
+    table_ctx: ExtractCtx,
+    boxes: &mut Vec<LayoutBox>,
+    next_paint_order: &mut u32,
+) {
+    let Some(table) = dom.get(table_slot) else {
+        return;
+    };
+    let default_style = ComputedStyle::default();
+    let table_style = styles.get(&table_slot).unwrap_or(&default_style);
+    let collapse = table_style.table_props.border_collapse == crate::css::BorderCollapse::Collapse;
+    let h_space = if collapse {
+        0.0
+    } else {
+        table_style.table_props.border_spacing.horizontal.max(0.0)
+    };
+    let (pad_l, pad_r) = if collapse {
+        (0.0, 0.0)
+    } else {
+        (
+            table_style.padding.left.max(0.0) + h_space,
+            table_style.padding.right.max(0.0) + h_space,
+        )
+    };
+    let gx = table_x + grid_rect.x + outer_border[3] + pad_l;
+    let gw = (grid_rect.width - outer_border[1] - outer_border[3] - pad_l - pad_r).max(0.0);
+    for &cid in &table.children {
+        let Some(slot) = dom.get(cid) else {
+            continue;
+        };
+        let style = styles.get(&cid).unwrap_or(&default_style);
+        let is_group =
+            super::table_layout::match_section_for(slot.tag().unwrap_or(""), Some(style)).is_some();
+        if !is_group {
+            continue;
+        }
+        if style.display == Display::None {
+            continue;
+        }
+        let mut min_y = f32::INFINITY;
+        let mut max_y = f32::NEG_INFINITY;
+        for row in rows {
+            if let Some(rslot) = row.slot_index
+                && dom.get(rslot).is_some_and(|r| r.parent == cid)
+            {
+                min_y = min_y.min(row.rect.y);
+                max_y = max_y.max(row.rect.y + row.rect.height);
+            }
+        }
+        let (ry, rh) = if min_y.is_finite() && max_y >= min_y {
+            (min_y, max_y - min_y)
+        } else {
+            (grid_rect.y, 0.0)
+        };
+        let _ = push_table_part_box(
+            boxes,
+            next_paint_order,
+            slot,
+            style,
+            table_slot,
+            table_ctx,
+            Rect {
+                x: gx,
+                y: table_y + ry,
+                width: gw,
+                height: rh,
+            },
+            true,
+            None,
+        );
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -422,6 +634,26 @@ fn emit_table_cells(
         let style = styles.get(&cell_slot).unwrap_or(&default_style);
         let cx = table_x + cell.rect.x;
         let cy = table_y + cell.rect.y;
+        let is_replaced_anon = slot.tag().is_some_and(|t| {
+            t.eq_ignore_ascii_case("input")
+                || t.eq_ignore_ascii_case("img")
+                || t.eq_ignore_ascii_case("textarea")
+                || t.eq_ignore_ascii_case("select")
+                || t.eq_ignore_ascii_case("video")
+                || t.eq_ignore_ascii_case("canvas")
+                || t.eq_ignore_ascii_case("iframe")
+                || t.eq_ignore_ascii_case("object")
+                || t.eq_ignore_ascii_case("embed")
+        });
+        if is_replaced_anon && let Some(&node_id) = slot_nodes.get(&cell_slot) {
+            let mut cctx = table_ctx;
+            cctx.in_table_part = false;
+            cctx.container_w = cell.rect.width;
+            cctx.containing.x = cx;
+            cctx.containing.y = cy;
+            subtrees.push(TableSubtree { node_id, ctx: cctx });
+            continue;
+        }
         let max_bw = cell.border_widths.into_iter().fold(0.0_f32, f32::max);
         let cell_box_idx = push_table_part_box(
             boxes,
@@ -558,4 +790,96 @@ fn push_table_part_box(
         effects,
     });
     idx
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::css::compute_styles;
+    use crate::dom::{SlabDom, parse_html_chunked};
+    use crate::layout::{Viewport, compute_layout};
+
+    fn slot_by_id(dom: &SlabDom, id: &str) -> u32 {
+        (0..dom.len() as u32)
+            .find(|&i| dom.get(i).and_then(|s| s.attr("id")) == Some(id))
+            .expect("slot with id")
+    }
+
+    #[test]
+    fn abspos_table_resolves_percent_size_against_padding_box() {
+        let html = r#"<!doctype html><style>
+            body { margin: 0; }
+            #cb { position: relative; border: 5px solid black; width: 60px; height: 60px; padding: 5px 7px 11px 13px; }
+            #t { display: table; position: absolute; width: 50%; height: 50%; left: 0; top: 0; }
+            #c { display: table-cell; }
+        </style><div id="cb"><span id="t"><span id="c">abc</span></span></div>"#;
+        let dom = parse_html_chunked(html);
+        let styles = compute_styles(&dom);
+        let tree = compute_layout(&dom, &styles, Viewport::default());
+        let tb = tree.get(slot_by_id(&dom, "t")).expect("table box");
+        let cb = tree.get(slot_by_id(&dom, "c")).expect("cell box");
+        assert!((tb.bounds.width - 40.0).abs() < 0.5, "t={:?}", tb.bounds);
+        assert!((tb.bounds.height - 38.0).abs() < 0.5, "t={:?}", tb.bounds);
+        assert!((cb.bounds.width - 40.0).abs() < 0.5, "c={:?}", cb.bounds);
+        assert!((cb.bounds.height - 38.0).abs() < 0.5, "c={:?}", cb.bounds);
+    }
+
+    #[test]
+    fn positioned_table_sets_offset_parent_and_emits_tbody_box() {
+        let html = r#"<!doctype html><style>
+            body { margin: 0; }
+            #t { position: relative; border-spacing: 0; }
+            #cap { height: 100px; }
+            #td { height: 20px; }
+        </style><table id="t"><caption id="cap">c</caption><tbody id="tb"><tr><td id="td">x</td></tr></tbody></table>"#;
+        let dom = parse_html_chunked(html);
+        let styles = compute_styles(&dom);
+        let tree = compute_layout(&dom, &styles, Viewport::default());
+        let t_slot = slot_by_id(&dom, "t");
+        let cap = tree.get(slot_by_id(&dom, "cap")).expect("caption box");
+        let tb = tree.get(slot_by_id(&dom, "tb")).expect("tbody box");
+        let td = tree.get(slot_by_id(&dom, "td")).expect("cell box");
+        assert_eq!(cap.offset_parent_slot, Some(t_slot));
+        assert_eq!(tb.offset_parent_slot, Some(t_slot));
+        assert_eq!(td.offset_parent_slot, Some(t_slot));
+        assert!(
+            (tb.bounds.y - cap.bounds.y - 100.0).abs() < 0.5,
+            "tb={:?} cap={:?}",
+            tb.bounds,
+            cap.bounds
+        );
+    }
+
+    #[test]
+    fn custom_table_elements_compute_inner_bounding_boxes() {
+        let html = r#"<!doctype html><style>
+            body { margin: 0; }
+            x-table { display: table; width: 120px; height: 120px; border: 10px solid transparent; box-sizing: border-box; }
+            x-colgroup { display: table-column-group; }
+            x-col { display: table-column; }
+            x-tbody { display: table-row-group; }
+            x-tr { display: table-row; }
+            x-td { display: table-cell; padding: 0; }
+        </style>
+        <x-table id="t">
+            <x-colgroup id="cg"><x-col id="c"></x-col></x-colgroup>
+            <x-tbody id="tb"><x-tr id="tr"><x-td id="td"></x-td></x-tr></x-tbody>
+        </x-table>"#;
+        let dom = parse_html_chunked(html);
+        let styles = compute_styles(&dom);
+        let tree = compute_layout(&dom, &styles, Viewport::default());
+        let tbl = tree.get(slot_by_id(&dom, "t")).expect("table");
+        assert!((tbl.bounds.width - 120.0).abs() < 0.5, "t={:?}", tbl.bounds);
+        assert!(
+            (tbl.bounds.height - 120.0).abs() < 0.5,
+            "t={:?}",
+            tbl.bounds
+        );
+        for id in ["cg", "c", "tb", "tr", "td"] {
+            let b = tree.get(slot_by_id(&dom, id)).expect(id).bounds;
+            assert!(
+                (b.width - 100.0).abs() < 0.5 && (b.height - 100.0).abs() < 0.5,
+                "{id}={b:?}"
+            );
+        }
+    }
 }

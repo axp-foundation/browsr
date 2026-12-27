@@ -306,3 +306,40 @@ pub(super) fn lookup_wave1_background_props(
     );
     push("background-clip", pick_lh(clip_lh, &def_clip, clip_check));
 }
+
+pub(super) fn resolve_perspective_origin_computed(
+    props: &mut HashMap<String, String>,
+    ordered_keys: &mut Vec<String>,
+    box_w: f64,
+    box_h: f64,
+) {
+    use std::borrow::Cow;
+
+    use crate::css::Length as L;
+
+    let raw = props
+        .get("perspective-origin")
+        .map_or("50% 50%", String::as_str);
+    let cleaned = if raw.contains("/**/") {
+        Cow::Owned(raw.replace("/**/", " "))
+    } else {
+        Cow::Borrowed(raw)
+    };
+    let Some(pos) = crate::css::parse_object_position(&cleaned) else {
+        return;
+    };
+    let axis = |len: L, sz: f64| match len {
+        L::Px(px) => px,
+        L::Percent(pct) => (sz * f64::from(pct) / 100.0) as f32,
+        L::Calc { px, pct } => (f64::from(px) + sz * f64::from(pct) / 100.0) as f32,
+        _ => 0.0,
+    };
+    let fmt = super::computed_style_ext::format_px;
+    if !props.contains_key("perspective-origin") {
+        ordered_keys.push("perspective-origin".to_owned());
+    }
+    props.insert(
+        "perspective-origin".to_owned(),
+        format!("{} {}", fmt(axis(pos.x, box_w)), fmt(axis(pos.y, box_h))),
+    );
+}

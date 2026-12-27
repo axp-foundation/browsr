@@ -1,7 +1,6 @@
 //! CSS text layout, alignment, decoration, vertical-align, and text-shadow values.
 
 use std::borrow::Cow;
-use std::fmt::Write as _;
 use std::hash::{Hash, Hasher};
 
 use super::super::color::parse_color_with_current;
@@ -79,6 +78,35 @@ pub fn parse_text_indent(raw: &str, ctx: &LengthContext) -> Option<Length> {
         Length::Auto => None,
         other => Some(other),
     }
+}
+
+/// Compute canonical CSS string for percentage/calc `text-decoration-thickness` or
+/// `text-underline-offset` values, returning `None` when the fallback struct field suffices.
+pub(in crate::css) fn format_computed_length_pct(raw: &str, ctx: &LengthContext) -> Option<String> {
+    let t = raw.trim();
+    if t.eq_ignore_ascii_case("auto") || t.eq_ignore_ascii_case("from-font") {
+        return None;
+    }
+    match parse_length_percentage(t, ctx)? {
+        Length::Percent(pct) => Some(format!("{}%", format_num(pct))),
+        Length::Calc { px, pct } if pct.abs() >= 1e-4 => Some(format_calc_length_pct(px, pct)),
+        _ => None,
+    }
+}
+
+fn format_calc_length_pct(px: f32, pct: f32) -> String {
+    if px.abs() < 1e-4 {
+        return format!("{}%", format_num(pct));
+    }
+    if pct.abs() < 1e-4 {
+        return format!("{}px", format_num(px));
+    }
+    let sign = if px < 0.0 { "-" } else { "+" };
+    format!(
+        "calc({}% {sign} {}px)",
+        format_num(pct),
+        format_num(px.abs())
+    )
 }
 
 /// Resolve a `<length-percentage>` token relative to `ctx.font_size`.
@@ -273,6 +301,8 @@ pub struct TextDecorationLine {
     pub overline: bool,
     /// Draw strikethrough through glyph middle.
     pub line_through: bool,
+    /// Legacy `blink` keyword (serialized per CSS Text Decoration spec, not animated).
+    pub blink: bool,
 }
 
 impl TextDecorationLine {
@@ -281,12 +311,13 @@ impl TextDecorationLine {
         underline: false,
         overline: false,
         line_through: false,
+        blink: false,
     };
 
     /// Return `true` when no decoration lines are active.
     #[must_use]
     pub const fn is_none(self) -> bool {
-        !self.underline && !self.overline && !self.line_through
+        !self.underline && !self.overline && !self.line_through && !self.blink
     }
 
     /// Parse a CSS `text-decoration-line` value.
@@ -322,6 +353,9 @@ impl TextDecorationLine {
         if self.line_through {
             parts.push("line-through");
         }
+        if self.blink {
+            parts.push("blink");
+        }
         parts.join(" ")
     }
 
@@ -332,12 +366,14 @@ impl TextDecorationLine {
 }
 
 fn apply_line_tok(line: &mut TextDecorationLine, tok: &str) -> bool {
-    if tok.eq_ignore_ascii_case("underline") {
+    if tok.eq_ignore_ascii_case("underline") && !line.underline {
         line.underline = true;
-    } else if tok.eq_ignore_ascii_case("overline") {
+    } else if tok.eq_ignore_ascii_case("overline") && !line.overline {
         line.overline = true;
-    } else if tok.eq_ignore_ascii_case("line-through") {
+    } else if tok.eq_ignore_ascii_case("line-through") && !line.line_through {
         line.line_through = true;
+    } else if tok.eq_ignore_ascii_case("blink") && !line.blink {
+        line.blink = true;
     } else {
         return false;
     }
@@ -401,8 +437,10 @@ pub struct TextDecoration {
     pub style: TextDecorationStyle,
     /// Explicit color (`None` uses element `currentcolor`).
     pub color: Option<Color>,
-    /// Explicit thickness in CSS px (`None` uses `auto` / `from-font`).
+    /// Explicit thickness in CSS px (`None` uses `auto` or `from-font`).
     pub thickness: Option<f32>,
+    /// Whether `text-decoration-thickness` was specified as `from-font`.
+    pub thickness_from_font: bool,
     /// Explicit underline offset in CSS px (`None` uses `auto`).
     pub underline_offset: Option<f32>,
 }
@@ -438,7 +476,11 @@ impl TextDecoration {
                 style_seen = true;
             } else if !thick_seen && let Some(t) = Self::parse_thickness(tok, ctx) {
                 out.thickness = t;
+                out.thickness_from_font = tok.eq_ignore_ascii_case("from-font");
                 thick_seen = true;
+            } else if !color_seen && tok.eq_ignore_ascii_case("currentcolor") {
+                out.color = None;
+                color_seen = true;
             } else if !color_seen && let Some(c) = parse_color_with_current(tok, current_color) {
                 out.color = Some(c);
                 color_seen = true;
@@ -477,17 +519,31 @@ impl TextDecoration {
     /// Serialize for CSSOM `getComputedStyle().textDecoration`.
     #[must_use]
     pub fn to_css_string(self) -> String {
-        let mut out = self.line.to_css_string();
+        let mut parts: Vec<String> = Vec::with_capacity(4);
+        if !self.line.is_none() {
+            parts.push(self.line.to_css_string());
+        }
         if self.style != TextDecorationStyle::Solid {
-            let _ = write!(out, " {}", self.style.as_str());
+            parts.push(self.style.as_str().to_owned());
+        }
+        if self.thickness_from_font {
+            parts.push("from-font".to_owned());
+        } else if let Some(t) = self.thickness {
+            parts.push(format!("{}px", format_num(t)));
         }
         if let Some(c) = self.color {
-            let _ = write!(out, " {}", format_rgba(c));
+            let color_s = if c.a == 255 {
+                format!("rgb({}, {}, {})", c.r, c.g, c.b)
+            } else {
+                format_rgba(c)
+            };
+            parts.push(color_s);
         }
-        if let Some(t) = self.thickness {
-            let _ = write!(out, " {}px", format_num(t));
+        if parts.is_empty() {
+            "none".to_owned()
+        } else {
+            parts.join(" ")
         }
-        out
     }
 
     /// Hash bit-exact value into `h`.
@@ -496,6 +552,7 @@ impl TextDecoration {
         self.style.hash_into(h);
         self.color.hash(h);
         self.thickness.map(f32::to_bits).hash(h);
+        self.thickness_from_font.hash(h);
         self.underline_offset.map(f32::to_bits).hash(h);
     }
 }
@@ -784,6 +841,59 @@ mod tests {
     }
 
     #[test]
+    fn text_decoration_computed_serialization_matches_spec() {
+        let fmt = |raw: &str| {
+            TextDecoration::parse(
+                raw,
+                &ctx(),
+                Some(Color {
+                    r: 0,
+                    g: 0,
+                    b: 255,
+                    a: 255,
+                }),
+            )
+            .expect(raw)
+            .to_css_string()
+        };
+        assert_eq!(fmt("none"), "none");
+        assert_eq!(fmt("line-through"), "line-through");
+        assert_eq!(fmt("solid"), "none");
+        assert_eq!(fmt("currentcolor"), "none");
+        assert_eq!(
+            fmt("double overline underline"),
+            "underline overline double"
+        );
+        assert_eq!(
+            fmt("underline overline line-through red"),
+            "underline overline line-through rgb(255, 0, 0)"
+        );
+        assert_eq!(
+            fmt("rgba(10, 20, 30, 0.4) dotted"),
+            "dotted rgba(10, 20, 30, 0.4)"
+        );
+        assert_eq!(
+            fmt("underline dashed rgb(0, 255, 0)"),
+            "underline dashed rgb(0, 255, 0)"
+        );
+        assert_eq!(
+            fmt("underline overline line-through blink"),
+            "underline overline line-through blink"
+        );
+        assert_eq!(
+            fmt("underline overline line-through blink red"),
+            "underline overline line-through blink rgb(255, 0, 0)"
+        );
+        assert_eq!(fmt("auto"), "none");
+        assert_eq!(fmt("from-font"), "from-font");
+        assert_eq!(fmt("10px"), "10px");
+        assert_eq!(
+            fmt("underline red from-font"),
+            "underline from-font rgb(255, 0, 0)"
+        );
+    }
+
+    #[test]
     fn text_shadow_parses_multiple_layers_and_rejects_spread() {
         let shadows =
             TextShadow::parse_list("1px 2px 3px red, 0 1px #00ff00", &ctx(), None).expect("valid");
@@ -817,5 +927,35 @@ mod tests {
         assert_eq!(parse_spacing("normal", &ctx()), Some(0.0));
         assert_eq!(parse_spacing("1.5px", &ctx()), Some(1.5));
         assert_eq!(parse_text_indent("2em", &ctx()), Some(Length::Px(32.0)));
+    }
+
+    #[test]
+    fn computed_length_pct_preserves_percentages_and_simplifies_calc() {
+        let fmt = |s: &str| format_computed_length_pct(s, &ctx());
+        assert_eq!(fmt("auto"), None);
+        assert_eq!(fmt("from-font"), None);
+        assert_eq!(fmt("32px"), None);
+        assert_eq!(fmt("2em"), None);
+        assert_eq!(fmt("calc(10px - 8px)"), None);
+        assert_eq!(fmt("calc(2em - 0.5em)"), None);
+        assert_eq!(fmt("200%").as_deref(), Some("200%"));
+        assert_eq!(fmt("calc(200% - 0px)").as_deref(), Some("200%"));
+        assert_eq!(fmt("calc(50% - 0px)").as_deref(), Some("50%"));
+        assert_eq!(fmt("calc(2em - 50%)").as_deref(), Some("calc(-50% + 32px)"));
+        assert_eq!(fmt("calc(200% - 8px)").as_deref(), Some("calc(200% - 8px)"));
+        assert_eq!(
+            fmt("calc(200% - 0.5em)").as_deref(),
+            Some("calc(200% - 8px)")
+        );
+        assert_eq!(fmt("calc(200% - 50%)").as_deref(), Some("150%"));
+    }
+
+    #[test]
+    fn text_decoration_line_rejects_duplicates() {
+        assert_eq!(TextDecorationLine::parse("underline underline"), None);
+        assert_eq!(TextDecorationLine::parse("blink line-through blink"), None);
+        assert_eq!(TextDecorationLine::parse("none underline"), None);
+        let valid = TextDecorationLine::parse("underline overline").expect("valid");
+        assert!(valid.underline && valid.overline && !valid.line_through);
     }
 }

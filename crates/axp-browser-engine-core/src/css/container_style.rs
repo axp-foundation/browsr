@@ -1,0 +1,221 @@
+//! Helpers for `@container style()` range queries, axis checks, and layered cascade rollback.
+
+use super::at_rules::MediaEnv;
+use super::at_rules_ext::{ContainerSize, cmp_range, split_double_range};
+use super::cascade_decl::{
+    CascadeOrigins, apply_container_filters, apply_with_vars, resolves_first,
+};
+use super::custom_props::CustomPropScope;
+use super::types::{ComputedStyle, Declaration, InheritedFlags, Length};
+use super::units::LengthContext;
+
+/// Cascade layer identity tuple `(importance, layer_kind, rank)`.
+pub(super) type LayerKey = (u8, u8, usize);
+
+/// Font and line-height metrics used to evaluate `style()` container range queries.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct StyleQueryMetrics {
+    pub(super) font_size: f32,
+    pub(super) root_font_size: f32,
+    pub(super) line_height: f32,
+    pub(super) root_line_height: f32,
+}
+
+impl Default for StyleQueryMetrics {
+    fn default() -> Self {
+        Self {
+            font_size: 16.0,
+            root_font_size: 16.0,
+            line_height: 19.2,
+            root_line_height: 19.2,
+        }
+    }
+}
+
+/// Return `true` when `size` declares `container-type: inline-size`.
+pub(super) fn is_inline_size_only(size: &ContainerSize) -> bool {
+    size.container_type.as_deref().is_some_and(|t| {
+        t.split_ascii_whitespace()
+            .any(|k| k.eq_ignore_ascii_case("inline-size"))
+    })
+}
+
+/// Return `true` when `name` is a block-axis or aspect container query feature.
+pub(super) fn is_block_axis_feature(name: &str) -> bool {
+    matches!(
+        name,
+        "height"
+            | "min-height"
+            | "max-height"
+            | "block-size"
+            | "min-block-size"
+            | "max-block-size"
+            | "orientation"
+            | "aspect-ratio"
+            | "min-aspect-ratio"
+            | "max-aspect-ratio"
+    )
+}
+
+/// Evaluate a `style(<len> <op> <len>)` or double-range query against `m`.
+pub(super) fn eval_style_range(inner: &str, m: StyleQueryMetrics) -> Option<bool> {
+    if let Some((l, op1, mid, op2, r)) = split_double_range(inner) {
+        let (a, b, c) = (
+            parse_style_len(l, m)?,
+            parse_style_len(mid, m)?,
+            parse_style_len(r, m)?,
+        );
+        return Some(cmp_range(a, op1, b) && cmp_range(b, op2, c));
+    }
+    [">=", "<=", ">", "<", "="].into_iter().find_map(|op| {
+        let (l, r) = inner.split_once(op)?;
+        Some(cmp_range(
+            parse_style_len(l, m)?,
+            op,
+            parse_style_len(r, m)?,
+        ))
+    })
+}
+
+fn parse_style_len(value: &str, m: StyleQueryMetrics) -> Option<f32> {
+    let t = value.trim().to_ascii_lowercase();
+    let (num, unit) = [
+        ("rlh", m.root_line_height),
+        ("lh", m.line_height),
+        ("rem", m.root_font_size),
+        ("em", m.font_size),
+        ("px", 1.0),
+    ]
+    .into_iter()
+    .find_map(|(s, mul)| t.strip_suffix(s).map(|n| (n, mul)))
+    .unwrap_or((t.as_str(), 1.0));
+    let v = num.trim().parse::<f32>().ok()? * unit;
+    v.is_finite().then_some(v)
+}
+
+/// Compute the ancestor [`ContainerSize`] record for a containment element.
+pub(super) fn compute_container_size(
+    style: &ComputedStyle,
+    env: &MediaEnv,
+    containers: &[ContainerSize],
+) -> ContainerSize {
+    let parent_w = containers.first().map_or(env.viewport_width, |c| c.width);
+    let parent_h = containers.first().map_or(env.viewport_height, |c| c.height);
+    let width = match style.width {
+        Length::Px(px) => px,
+        Length::Percent(pct) => parent_w * pct / 100.0,
+        Length::Calc { px, pct } => parent_w * pct / 100.0 + px,
+        Length::Auto => parent_w,
+        other => other
+            .resolve_viewport_px(env.viewport_width, env.viewport_height)
+            .unwrap_or(parent_w),
+    };
+    let height = match style.height {
+        Length::Px(px) => px,
+        Length::Percent(pct) => parent_h * pct / 100.0,
+        Length::Calc { px, pct } => parent_h * pct / 100.0 + px,
+        Length::Auto => env.viewport_height,
+        other => other
+            .resolve_viewport_px(env.viewport_width, env.viewport_height)
+            .unwrap_or(env.viewport_height),
+    };
+    ContainerSize {
+        name: style.container_name.clone(),
+        width,
+        height,
+        container_type: style.container_type.clone(),
+    }
+}
+
+/// Apply declarations in two passes (`resolves_first` then the rest) plus container filters.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn apply_two_pass_layered_decls(
+    style: &mut ComputedStyle,
+    flags: &mut InheritedFlags,
+    parent_style: &ComputedStyle,
+    ua_style: &ComputedStyle,
+    ordered_decls: &[(LayerKey, &Declaration)],
+    effective_props: Option<&CustomPropScope>,
+    containers: &[ContainerSize],
+    env: &MediaEnv,
+    is_root: bool,
+) {
+    flags.lengths = LengthContext {
+        font_size: parent_style.font_size,
+        root_font_size: parent_style.root_font_size,
+        viewport_width: env.viewport_width,
+        viewport_height: env.viewport_height,
+    };
+    apply_layered_decls(
+        style,
+        flags,
+        parent_style,
+        ua_style,
+        ordered_decls,
+        effective_props,
+        resolves_first,
+    );
+    if !flags.font_size_set {
+        style.font_size = parent_style.font_size;
+        flags.font_size_set = true;
+    }
+    if is_root {
+        style.root_font_size = style.font_size;
+    }
+    flags.lengths.font_size = style.font_size;
+    flags.lengths.root_font_size = style.root_font_size;
+    if !flags.direction_set {
+        style.direction = parent_style.direction;
+    }
+    if !flags.writing_mode_set {
+        style.writing_mode = parent_style.writing_mode;
+    }
+    apply_layered_decls(
+        style,
+        flags,
+        parent_style,
+        ua_style,
+        ordered_decls,
+        effective_props,
+        |d| !resolves_first(d),
+    );
+    if let Some(container) = containers.first() {
+        let refs: Vec<&Declaration> = ordered_decls.iter().map(|(_, d)| *d).collect();
+        apply_container_filters(style, &refs, effective_props, container);
+    }
+}
+
+/// Apply ordered declarations while tracking previous-layer snapshots for `revert-layer`.
+pub(super) fn apply_layered_decls(
+    style: &mut ComputedStyle,
+    flags: &mut InheritedFlags,
+    parent: &ComputedStyle,
+    ua: &ComputedStyle,
+    decls: &[(LayerKey, &Declaration)],
+    props: Option<&CustomPropScope>,
+    filter: impl Fn(&Declaration) -> bool,
+) {
+    let mut cur_layer: Option<LayerKey> = None;
+    let mut prev_layer: Option<ComputedStyle> = None;
+    for &(layer_key, decl) in decls {
+        if !filter(decl) {
+            continue;
+        }
+        if cur_layer != Some(layer_key) {
+            if cur_layer.is_some() {
+                prev_layer = Some(style.clone());
+            }
+            cur_layer = Some(layer_key);
+        }
+        let origins = CascadeOrigins {
+            parent,
+            ua,
+            prev_layer: decl
+                .normalized_value
+                .eq_ignore_ascii_case("revert-layer")
+                .then_some(prev_layer.as_ref())
+                .flatten(),
+        };
+        apply_with_vars(style, flags, &origins, decl, props);
+    }
+}

@@ -8,22 +8,17 @@ use crate::css::{
 };
 use crate::dom::{NodeKind, NodeSlot, SlabDom};
 use crate::images::DecodedImageCache;
-use crate::shaping_metrics::VariableAxisConfig;
 
 use super::super::taffy_bridge::{
-    DEFAULT_CONTROL_WIDTH, ExtractCtx, LayoutFontResolver, MAX_LAYOUT_DEPTH, finite_or,
-    should_skip_slot,
+    ExtractCtx, LayoutFontResolver, MAX_LAYOUT_DEPTH, finite_or, should_skip_slot,
 };
 use super::super::taffy_style::{
-    FontRefCache, cached_bundled_font, default_control_content_height, is_collapsed_select,
-    is_form_control, is_sensitive_slot,
+    FontRefCache, cached_bundled_font, is_collapsed_select, is_form_control, is_sensitive_slot,
 };
-use super::super::text_measure::{
-    TextLayoutProps, measure_line_width_with_props, normalize_whitespace,
-};
+use super::super::text_measure::{TextLayoutProps, normalize_whitespace};
 use super::super::tree::{BoxPaintEffects, InlineRun, LayoutBox, Rect};
 use super::builder::layout_sub_group;
-use super::metrics::{InlineBoxKind, font_metrics};
+use super::metrics::{InlineBoxKind, edge_borders, font_axes, font_metrics};
 
 fn is_replaced_inline_tag(tag: &str) -> bool {
     ["img", "svg", "video", "canvas"]
@@ -52,7 +47,10 @@ fn classify_inline_element(
     images: Option<&DecodedImageCache>,
     base_url: Option<&str>,
 ) -> Option<InlineBoxKind> {
-    if style.display != Display::Inline
+    let is_atomic_display = super::metrics::is_atomic_inline_display(style);
+    if (style.display != Display::Inline
+        && !is_atomic_display
+        && !super::metrics::is_replaced_table_display_as_inline(slot, style))
         || !matches!(style.position, Position::Static | Position::Relative)
         || slot.shadow_root.is_some()
         || is_sensitive_slot(slot)
@@ -70,7 +68,7 @@ fn classify_inline_element(
     if is_replaced_inline_tag(tag) || natural_size_of(slot, images, base_url).is_some() {
         return Some(InlineBoxKind::Replaced);
     }
-    if style.display_computed.as_deref() == Some("inline-block")
+    if super::metrics::is_atomic_inline_display(style)
         || style.width != Length::Auto
         || style.height != Length::Auto
     {
@@ -212,18 +210,25 @@ pub(super) fn is_inline_phrasing_subtree(
     if should_skip_slot(slot, styles) {
         return true;
     }
+    let default_style = ComputedStyle::default();
+    let style = styles.get(&slot_idx).unwrap_or(&default_style);
+    if matches!(style.position, Position::Absolute | Position::Fixed) {
+        return true;
+    }
     match &slot.kind {
         NodeKind::Text(_) => true,
         NodeKind::Element { tag } => {
             if tag.eq_ignore_ascii_case("br") {
                 return true;
             }
-            let default_style = ComputedStyle::default();
-            let style = styles.get(&slot_idx).unwrap_or(&default_style);
             match classify_inline_element(slot, style, images, base_url) {
-                Some(InlineBoxKind::InlineFlow) => slot.children.iter().all(|&c| {
-                    is_inline_phrasing_subtree(dom, styles, images, base_url, c, depth + 1)
-                }),
+                Some(InlineBoxKind::InlineFlow) => {
+                    !super::super::taffy_extract::has_contained_oof_descendant(
+                        dom, styles, slot, style, depth,
+                    ) && slot.children.iter().all(|&c| {
+                        is_inline_phrasing_subtree(dom, styles, images, base_url, c, depth + 1)
+                    })
+                }
                 Some(InlineBoxKind::InlineBlock) => {
                     inline_block_can_be_atomic(dom, styles, images, base_url, slot, depth + 1)
                 }
@@ -431,22 +436,6 @@ pub(super) fn collect_feature_pairs(settings: &[FontFeatureSetting]) -> Vec<([u8
     settings.iter().map(|f| (f.tag, f.value)).collect()
 }
 
-fn edge_borders(style: &ComputedStyle) -> [f32; 4] {
-    let used = style.border_sides.used_widths();
-    if used.iter().any(|&w| w > 0.0) {
-        used
-    } else {
-        let bw = finite_or(style.border_width, 0.0).max(0.0);
-        [bw, bw, bw, bw]
-    }
-}
-
-fn font_axes(style: &ComputedStyle, px: f32) -> VariableAxisConfig {
-    VariableAxisConfig::from_css(style.font_weight, style.font_stretch)
-        .with_italic(style.font_italic)
-        .with_optical_size(px)
-}
-
 fn resolve_atomic<'f>(
     ctx: InlineCtx<'_, 'f>,
     font_cache: &mut FontRefCache<'f>,
@@ -466,19 +455,8 @@ fn resolve_atomic<'f>(
         finite_or(style.margin.bottom, 0.0),
         finite_or(style.margin.left, 0.0),
     ];
-    let explicit = |len: Length, inset: f32| match len {
-        Length::Px(px) if px.is_finite() => {
-            let v = px.max(0.0);
-            Some(if style.border_box_sizing {
-                (v - inset).max(0.0)
-            } else {
-                v
-            })
-        }
-        _ => None,
-    };
-    let (ew, eh) = (explicit(style.width, ix), explicit(style.height, iy));
-    let (mut inner_runs, mut inner_base) = (Vec::new(), None);
+    let (ew, eh) = super::metrics::resolve_explicit_content_sizes(style, ix, iy);
+    let (mut inner_runs, mut inner_first_base, mut inner_base) = (Vec::new(), None, None);
     let (cw, ch) = match kind {
         InlineBoxKind::Replaced => {
             let nat = natural_size_of(slot, ctx.images, ctx.base_url);
@@ -492,12 +470,12 @@ fn resolve_atomic<'f>(
                 (None, None, _) => (nw, nh),
             }
         }
-        InlineBoxKind::FormControl => (
-            ew.unwrap_or(DEFAULT_CONTROL_WIDTH),
-            eh.unwrap_or_else(|| default_control_content_height(style)),
-        ),
+        InlineBoxKind::FormControl => {
+            super::metrics::resolve_form_control_size(slot, style, ew, eh)
+        }
         InlineBoxKind::InlineBlock | InlineBoxKind::InlineFlow => {
             let sub = layout_sub_group(ctx, font_cache, &slot.children, ew, None);
+            inner_first_base = sub.first_baseline;
             inner_base = sub.last_baseline;
             inner_runs = sub.layout.runs;
             (
@@ -515,8 +493,13 @@ fn resolve_atomic<'f>(
             let fm = font_metrics(cached_bundled_font(style), px, font_axes(style, px));
             margin[0] + bt + pt + (ch - (fm.ascent + fm.descent)) * 0.5 + fm.ascent
         }
-        InlineBoxKind::InlineBlock if style.clips_overflow() => outer_h,
-        InlineBoxKind::InlineBlock => inner_base.map_or(outer_h, |b| margin[0] + bt + pt + b),
+        InlineBoxKind::InlineBlock => super::metrics::select_atomic_baseline(
+            style,
+            outer_h,
+            margin[0] + bt + pt,
+            inner_first_base,
+            inner_base,
+        ),
     };
     FlatAtomic {
         slot_index: slot.slot_index,
@@ -589,6 +572,9 @@ pub(super) fn flatten_children<'f>(
                 });
             }
             NodeKind::Element { .. } => {
+                if matches!(style.position, Position::Absolute | Position::Fixed) {
+                    continue;
+                }
                 let kind = classify_inline_element(slot, style, ctx.images, ctx.base_url)
                     .unwrap_or(InlineBoxKind::InlineFlow);
                 if kind == InlineBoxKind::InlineFlow {
@@ -597,10 +583,9 @@ pub(super) fn flatten_children<'f>(
                     } else {
                         va
                     };
-                    let (ml, mr) = (
-                        finite_or(style.margin.left, 0.0),
-                        finite_or(style.margin.right, 0.0),
-                    );
+                    let (il, ir) = super::metrics::inline_flow_box_insets_x(style);
+                    let ml = finite_or(style.margin.left, 0.0) + il;
+                    let mr = finite_or(style.margin.right, 0.0) + ir;
                     if ml != 0.0 {
                         out.push(FlatPiece::Margin(ml));
                     }
@@ -759,36 +744,5 @@ fn measure_min_content<'f>(
     resolve_font: Option<LayoutFontResolver<'_, 'f>>,
     font_cache: &mut FontRefCache<'f>,
 ) -> f32 {
-    let default_style = ComputedStyle::default();
-    let mut max_w = 0.0_f32;
-    for piece in pieces {
-        match piece {
-            FlatPiece::Break { .. } | FlatPiece::Anchor { .. } | FlatPiece::Margin(_) => {}
-            FlatPiece::Atomic(a) => max_w = max_w.max(a.outer_w()),
-            FlatPiece::Text(t) => {
-                let style = styles.get(&t.slot_index).unwrap_or(&default_style);
-                let axes = VariableAxisConfig::from_css(t.font_weight, t.font_stretch)
-                    .with_italic(t.font_italic)
-                    .with_optical_size(t.font_size);
-                let custom = resolve_font
-                    .and_then(|r| r(style, &t.text))
-                    .and_then(|b| font_cache.get_or_parse(b));
-                let font_ref = custom.as_ref().or_else(|| cached_bundled_font(style));
-                let feats = collect_feature_pairs(&style.font_feature_settings);
-                let props = text_props_for(style, &feats);
-                let w = if t.white_space == WhiteSpace::NoWrap {
-                    measure_line_width_with_props(font_ref, &t.text, t.font_size, axes, props)
-                } else {
-                    t.text
-                        .split_whitespace()
-                        .map(|s| {
-                            measure_line_width_with_props(font_ref, s, t.font_size, axes, props)
-                        })
-                        .fold(0.0, f32::max)
-                };
-                max_w = max_w.max(w);
-            }
-        }
-    }
-    if max_w > 0.0 { max_w.ceil() } else { 0.0 }
+    super::metrics::measure_min_content_pieces(pieces, styles, resolve_font, font_cache)
 }

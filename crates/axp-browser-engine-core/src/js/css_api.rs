@@ -23,7 +23,7 @@ fn css_supports(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResult<JsV
     if args.len() >= 2 {
         let prop = vm.format_value(arg(args, 0));
         let value = vm.format_value(arg(args, 1));
-        return Ok(js_bool(supports_declaration(prop.trim(), value.trim())));
+        return Ok(js_bool(supports_declaration(&prop, &value)));
     }
     let condition = vm.format_value(arg(args, 0));
     Ok(js_bool(eval_supports_condition(condition.trim())))
@@ -91,6 +91,9 @@ mod tests {
             "(display: bogus) or (display: grid)"
         ));
         assert!(!eval_supports_condition("(display: bogus)"));
+        assert!(!supports_declaration("width", "\u{000b}5px"));
+        assert!(!supports_declaration("opacity", "\u{000b}0.5"));
+        assert!(supports_declaration("width", " 5px"));
     }
 
     #[test]

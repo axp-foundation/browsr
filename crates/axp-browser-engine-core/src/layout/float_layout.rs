@@ -61,6 +61,115 @@ pub(super) fn translate_boxes(boxes: &mut [super::tree::LayoutBox], dx: f32, dy:
     }
 }
 
+/// Return the intrinsic or pseudo-element `aspect-ratio` for an abspos box.
+pub(super) fn abspos_ratio_for(
+    cs: &crate::css::ComputedStyle,
+    styles: &crate::css::StyleMap,
+    slot: u32,
+) -> Option<f32> {
+    cs.aspect_ratio
+        .map(|ar| ar.ratio)
+        .or_else(|| {
+            [styles.pseudo_before(slot), styles.pseudo_after(slot)]
+                .into_iter()
+                .flatten()
+                .find_map(|ps| ps.aspect_ratio.map(|ar| ar.ratio))
+        })
+        .filter(|r| r.is_finite() && *r > 0.0)
+}
+
+/// Return the relative-positioning vertical offset of `cs`, if any.
+pub(super) fn rel_offset_y(cs: &crate::css::ComputedStyle, content_h: f32) -> f32 {
+    if cs.position == crate::css::Position::Relative {
+        super::taffy_extract::resolve_length_px(cs.top, content_h)
+            .or_else(|| super::taffy_extract::resolve_length_px(cs.bottom, content_h).map(|v| -v))
+            .unwrap_or(0.0)
+    } else {
+        0.0
+    }
+}
+
+/// Return the cumulative ancestor `position: relative` vertical offset for a descendant float
+/// inside the same BFC as `stop_slot`, or `None` when an intermediate BFC contains the float.
+pub(super) fn descendant_float_rel_dy(
+    slice: &[super::tree::LayoutBox],
+    start: &super::tree::LayoutBox,
+    stop_slot: u32,
+    styles: &crate::css::StyleMap,
+    content_h: f32,
+) -> Option<f32> {
+    let mut rel_dy = 0.0_f32;
+    let mut cur = start.parent_slot;
+    for _ in 0..64 {
+        let pid = cur?;
+        if let Some(ps) = styles.get(&pid) {
+            if pid == stop_slot {
+                return Some(rel_dy + rel_offset_y(ps, content_h));
+            }
+            if establishes_bfc(ps) {
+                return None;
+            }
+            rel_dy += rel_offset_y(ps, content_h);
+        } else if pid == stop_slot {
+            return Some(rel_dy);
+        }
+        cur = slice
+            .iter()
+            .find(|b| b.slot_index == pid)
+            .and_then(|b| b.parent_slot);
+    }
+    None
+}
+
+/// Stretch an abspos box along one axis and propagate `aspect-ratio` to an unstretched auto cross axis.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn apply_abspos_stretch(
+    cs: &crate::css::ComputedStyle,
+    styles: &crate::css::StyleMap,
+    rec: &FloatChildRecord,
+    fb: super::tree::Rect,
+    is_inline_axis: bool,
+    physical_vert: bool,
+    imcb_start: f32,
+    imcb_size: f32,
+    m0: f32,
+    m1: f32,
+    boxes: &mut [super::tree::LayoutBox],
+) {
+    let stretched = (imcb_size - m0 - m1).max(0.0);
+    let (dx, dy) = if physical_vert {
+        (0.0, (imcb_start + m0) - fb.y)
+    } else {
+        ((imcb_start + m0) - fb.x, 0.0)
+    };
+    let other_align = if is_inline_axis {
+        cs.align_self.keyword
+    } else {
+        cs.justify_self.keyword
+    };
+    let other_size = if physical_vert { cs.width } else { cs.height };
+    let ratio = (other_size == crate::css::Length::Auto
+        && other_align != crate::css::AlignKeyword::Stretch)
+        .then(|| abspos_ratio_for(cs, styles, rec.slot_idx))
+        .flatten();
+    if let Some(slice) = boxes.get_mut(rec.start_idx..rec.end_idx) {
+        translate_boxes(slice, dx, dy);
+        if let Some(b) = slice.first_mut() {
+            if physical_vert {
+                b.bounds.height = stretched;
+                if let Some(r) = ratio {
+                    b.bounds.width = (stretched * r).max(0.0);
+                }
+            } else {
+                b.bounds.width = stretched;
+                if let Some(r) = ratio {
+                    b.bounds.height = (stretched / r).max(0.0);
+                }
+            }
+        }
+    }
+}
+
 /// Return `true` when `style` establishes a new block formatting context.
 pub(super) fn establishes_bfc(style: &crate::css::ComputedStyle) -> bool {
     style.clips_overflow()
@@ -131,8 +240,18 @@ pub(super) fn place_bfc_child(
         let narrowed = (style.width == crate::css::Length::Auto
             && band.width + 0.01 < child_w + ml + mr)
             .then(|| (band.width - ml - mr).max(0.0));
+        let used_ml = if style.width != crate::css::Length::Auto {
+            let free = (band.width - child_w - ml - mr).max(0.0);
+            match (style.margin_auto.left, style.margin_auto.right) {
+                (true, true) => ml + free * 0.5,
+                (true, false) => ml + free,
+                _ => ml,
+            }
+        } else {
+            ml
+        };
         let used_h = child_h.max(0.0);
-        return (band.left + ml, band_y, band_y + used_h + mb, narrowed);
+        return (band.left + used_ml, band_y, band_y + used_h + mb, narrowed);
     }
     (
         float_ctx.origin_x() + ml,
@@ -703,5 +822,30 @@ mod tests {
         let mut ctx = FloatContext::new(100.0);
         let big = ctx.place_float(1, FloatSide::Right, 180.0, 30.0, 0.0, ClearSide::None);
         assert_eq!((big.x, big.y), (0.0, 0.0));
+    }
+
+    #[test]
+    fn bfc_auto_margins_resolve_within_float_band() {
+        let mut ctx = FloatContext::new(90.0);
+        let _ = ctx.place_float(1, FloatSide::Right, 20.0, 40.0, 0.0, ClearSide::None);
+        let make_style = |left_auto: bool, right_auto: bool| {
+            let mut s = crate::css::ComputedStyle {
+                display: crate::css::Display::FlowRoot,
+                width: crate::css::Length::Px(40.0),
+                ..Default::default()
+            };
+            s.margin_auto.left = left_auto;
+            s.margin_auto.right = right_auto;
+            s
+        };
+        let (x_both, _, _, _) =
+            place_bfc_child(&mut ctx, 2, &make_style(true, true), 40.0, 10.0, 0.0);
+        let (x_left, _, _, _) =
+            place_bfc_child(&mut ctx, 3, &make_style(true, false), 40.0, 10.0, 10.0);
+        let (x_right, _, _, _) =
+            place_bfc_child(&mut ctx, 4, &make_style(false, true), 40.0, 10.0, 20.0);
+        assert!((x_both - 15.0).abs() < 0.01, "x_both={x_both}");
+        assert!((x_left - 30.0).abs() < 0.01, "x_left={x_left}");
+        assert!((x_right - 0.0).abs() < 0.01, "x_right={x_right}");
     }
 }

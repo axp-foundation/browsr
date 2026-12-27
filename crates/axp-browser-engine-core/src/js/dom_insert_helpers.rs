@@ -255,10 +255,38 @@ pub(crate) fn finish_dom_append(
                 &moved_slots,
             );
             crate::js::iframe_src::maybe_load_connected_blob_iframes(vm, parent.doc_id, moved);
+            maybe_fire_connected_style_load(vm, parent.doc_id, moved);
         }
         if crate::js::observer::has_active_child_list_observer(vm) {
             record_child_list_mutation(vm, parent, moved.to_vec(), Vec::new());
         }
     }
     Ok(())
+}
+
+/// Dispatch a non-bubbling `load` event on any directly inserted connected `<style>` elements.
+pub(crate) fn maybe_fire_connected_style_load(
+    vm: &mut Vm,
+    doc_id: Option<u32>,
+    moved: &[ElementHandle],
+) {
+    let style_handles: Vec<ElementHandle> = with_doc_dom(vm, doc_id, |state| {
+        moved
+            .iter()
+            .filter(|h| {
+                state
+                    .dom
+                    .get(h.slot)
+                    .and_then(|n| n.tag())
+                    .is_some_and(|t| t.eq_ignore_ascii_case("style"))
+            })
+            .cloned()
+            .collect()
+    })
+    .unwrap_or_default();
+    for handle in style_handles {
+        let _ = crate::js::events_dispatch::dispatch_event_with_options(
+            handle, "load", false, false, vm,
+        );
+    }
 }

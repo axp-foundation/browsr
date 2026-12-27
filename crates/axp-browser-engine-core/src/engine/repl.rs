@@ -81,6 +81,7 @@ impl CoreRenderer {
             child_frames: std::mem::take(&mut frame.child_frames),
             frame_tree: std::mem::take(&mut frame.frame_tree),
             font_faces,
+            images: frame.images.clone(),
         };
         let actor = frame
             .js_actor

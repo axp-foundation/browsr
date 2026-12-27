@@ -26,13 +26,32 @@ pub(super) fn canonicalize_inline_value(key: &str, value: &str) -> Cow<'static, 
     {
         return Cow::Owned(canon);
     }
+    if key.eq_ignore_ascii_case("-webkit-perspective") {
+        let t = value.trim();
+        if let Ok(n) = t.parse::<f64>()
+            && n.is_finite()
+            && n >= 0.0
+        {
+            return Cow::Owned(format!("{t}px"));
+        }
+    }
     if key.eq_ignore_ascii_case("columns")
         && let Some(c) = canonicalize_columns_shorthand(value)
     {
         return Cow::Owned(c);
     }
+    if key.eq_ignore_ascii_case("background-position")
+        && let Some(c) = canonicalize_background_position(value)
+    {
+        return Cow::Owned(c);
+    }
     if key.eq_ignore_ascii_case("word-spacing") {
         return Cow::Owned(canonicalize_width_token(value));
+    }
+    if key.eq_ignore_ascii_case("margin-trim")
+        && let Some(c) = canonicalize_margin_trim(value)
+    {
+        return Cow::Borrowed(c);
     }
     if key.eq_ignore_ascii_case("text-box")
         && let Some(c) = canonicalize_text_box(value)
@@ -146,8 +165,7 @@ fn canonicalize_columns_shorthand(value: &str) -> Option<String> {
     if toks.is_empty() || toks.len() > 2 {
         return None;
     }
-    let mut width: Option<String> = None;
-    let mut count: Option<String> = None;
+    let (mut width, mut count) = (None::<String>, None::<String>);
     for tok in toks {
         let lower = tok.to_ascii_lowercase();
         if lower == "auto" {
@@ -207,7 +225,7 @@ fn canonicalize_logical_border_prop(key: &str, value: &str) -> Option<String> {
                 _ => None,
             }
         }
-        "border-block-width" | "border-inline-width" => {
+        "border-block-width" | "border-inline-width" | "inset-block" | "inset-inline" => {
             let toks = split_top_level_ws(value.trim());
             match toks.as_slice() {
                 [a] => Some(canonicalize_width_token(a)),
@@ -222,7 +240,11 @@ fn canonicalize_logical_border_prop(key: &str, value: &str) -> Option<String> {
         "border-block-start-width"
         | "border-block-end-width"
         | "border-inline-start-width"
-        | "border-inline-end-width" => Some(canonicalize_width_token(value)),
+        | "border-inline-end-width"
+        | "inset-block-start"
+        | "inset-block-end"
+        | "inset-inline-start"
+        | "inset-inline-end" => Some(canonicalize_width_token(value)),
         _ => None,
     }
 }
@@ -353,6 +375,19 @@ fn canonicalize_transform_math(value: &str) -> Option<String> {
         parts.push(last.to_owned());
     }
     changed.then(|| format!("{}({})", trimmed[..open].trim(), parts.join(", ")))
+}
+
+fn canonicalize_margin_trim(value: &str) -> Option<&'static str> {
+    let lower = value.trim().to_ascii_lowercase();
+    let toks = split_top_level_ws(&lower);
+    match toks.as_slice() {
+        ["none"] => Some("none"),
+        ["block"] => Some("block"),
+        ["block-start"] => Some("block-start"),
+        ["block-end"] => Some("block-end"),
+        ["block-start", "block-end"] | ["block-end", "block-start"] => Some("block"),
+        _ => None,
+    }
 }
 
 fn canonicalize_text_box_edge(toks: &[&str]) -> Option<String> {
@@ -571,14 +606,164 @@ pub(super) fn format_grid_placement_shortest(start: &str, end: &str) -> String {
     }
 }
 
+fn canonicalize_background_position(value: &str) -> Option<String> {
+    let mut layers = Vec::new();
+    for raw_layer in value.split(',') {
+        let lower = raw_layer.trim().to_ascii_lowercase();
+        let toks = split_top_level_ws(&lower);
+        let is_x = |t: &str| matches!(t, "left" | "right");
+        let is_y = |t: &str| matches!(t, "top" | "bottom");
+        let is_c = |t: &str| t == "center";
+        let canon = match toks.as_slice() {
+            [only] => (*only).to_owned(),
+            [a, b] if is_y(a) && (is_x(b) || is_c(b)) => format!("{b} {a}"),
+            [a, b] if is_c(a) && is_x(b) => format!("{b} {a}"),
+            [a, b] => format!("{a} {b}"),
+            [c, k, o] if is_c(c) && is_x(k) => format!("{k} {o} center"),
+            [c, k, o] if is_c(c) && is_y(k) => format!("center {k} {o}"),
+            [k, o, c] if is_c(c) && is_x(k) => format!("{k} {o} center"),
+            [k, o, c] if is_c(c) && is_y(k) => format!("center {k} {o}"),
+            [yk, xk, xo] if is_y(yk) && is_x(xk) => format!("{xk} {xo} {yk}"),
+            [yk, yo, xk] if is_y(yk) && is_x(xk) => format!("{xk} {yk} {yo}"),
+            [xk, yk, yo] if is_x(xk) && is_y(yk) => format!("{xk} {yk} {yo}"),
+            [xk, xo, yk] if is_x(xk) && is_y(yk) => format!("{xk} {xo} {yk}"),
+            [yk, yo, xk, xo] if is_y(yk) && is_x(xk) => format!("{xk} {xo} {yk} {yo}"),
+            [xk, xo, yk, yo] if is_x(xk) && is_y(yk) => format!("{xk} {xo} {yk} {yo}"),
+            _ => return None,
+        };
+        layers.push(canon);
+    }
+    (!layers.is_empty()).then(|| layers.join(", "))
+}
+
+pub(super) fn logical_pair_longhands(shorthand: &str) -> Option<(&'static str, &'static str)> {
+    if shorthand.eq_ignore_ascii_case("margin-block") {
+        Some(("margin-block-start", "margin-block-end"))
+    } else if shorthand.eq_ignore_ascii_case("margin-inline") {
+        Some(("margin-inline-start", "margin-inline-end"))
+    } else {
+        None
+    }
+}
+
+pub(super) fn expand_logical_pair_inline(
+    shorthand: &str,
+    value: &str,
+) -> Option<Vec<(&'static str, String)>> {
+    if crate::css::contains_var_call(value) {
+        return None;
+    }
+    let (start_key, end_key) = logical_pair_longhands(shorthand)?;
+    let parts = split_top_level_ws(value.trim());
+    let (s, e) = match parts.as_slice() {
+        [a] => (*a, *a),
+        [a, b] => (*a, *b),
+        _ => return None,
+    };
+    Some(vec![(start_key, s.to_owned()), (end_key, e.to_owned())])
+}
+
+pub(super) fn get_logical_pair_shorthand(
+    css: &str,
+    key: &str,
+    start_name: &str,
+    end_name: &str,
+) -> String {
+    let (mut start, mut end) = (None::<String>, None::<String>);
+    for part in css.split(';').rev() {
+        let Some((k, v)) = part.trim().split_once(':') else {
+            continue;
+        };
+        let (k, v) = (k.trim(), v.trim());
+        if k.is_empty() || v.is_empty() {
+            continue;
+        }
+        if k.eq_ignore_ascii_case(key) {
+            if !crate::css::validate_property_value(k, v) {
+                continue;
+            }
+            if let Some(pairs) = expand_logical_pair_inline(k, v) {
+                let s = start.get_or_insert_with(|| pairs[0].1.clone());
+                let e = end.get_or_insert_with(|| pairs[1].1.clone());
+                return collapse_pair(s, e);
+            }
+        } else if start.is_none() && k.eq_ignore_ascii_case(start_name) {
+            start = Some(v.to_owned());
+        } else if end.is_none() && k.eq_ignore_ascii_case(end_name) {
+            end = Some(v.to_owned());
+        }
+        if let (Some(s), Some(e)) = (&start, &end) {
+            return collapse_pair(s, e);
+        }
+    }
+    String::new()
+}
+
+pub(super) fn get_column_rule_shorthand(css: &str) -> String {
+    let (mut width, mut style, mut color) = (None::<String>, None::<String>, None::<String>);
+    for part in css.split(';').rev() {
+        let Some((k, v)) = part.trim().split_once(':') else {
+            continue;
+        };
+        let (k, v) = (k.trim(), v.trim());
+        if k.is_empty() || v.is_empty() {
+            continue;
+        }
+        if k.eq_ignore_ascii_case("column-rule") {
+            if let Some(pairs) = crate::css::expand_column_rule_shorthand(v) {
+                for (lh, lv) in pairs {
+                    match lh {
+                        "column-rule-width" => {
+                            width.get_or_insert(lv);
+                        }
+                        "column-rule-style" => {
+                            style.get_or_insert(lv);
+                        }
+                        "column-rule-color" => {
+                            color.get_or_insert(lv);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        } else if width.is_none() && k.eq_ignore_ascii_case("column-rule-width") {
+            width = Some(v.to_owned());
+        } else if style.is_none() && k.eq_ignore_ascii_case("column-rule-style") {
+            style = Some(v.to_owned());
+        } else if color.is_none() && k.eq_ignore_ascii_case("column-rule-color") {
+            color = Some(v.to_owned());
+        }
+        if width.is_some() && style.is_some() && color.is_some() {
+            break;
+        }
+    }
+    let (Some(w), Some(s), Some(c)) = (width, style, color) else {
+        return String::new();
+    };
+    let mut parts = Vec::with_capacity(3);
+    if !w.eq_ignore_ascii_case("medium") {
+        parts.push(w);
+    }
+    if !s.eq_ignore_ascii_case("none") {
+        parts.push(s);
+    }
+    if !c.eq_ignore_ascii_case("currentcolor") {
+        parts.push(c);
+    }
+    if parts.is_empty() {
+        "medium".to_owned()
+    } else {
+        parts.join(" ")
+    }
+}
+
 pub(super) fn get_grid_placement_shorthand(
     css: &str,
     key: &str,
     start_name: &str,
     end_name: &str,
 ) -> String {
-    let mut start: Option<String> = None;
-    let mut end: Option<String> = None;
+    let (mut start, mut end) = (None::<String>, None::<String>);
     for part in css.split(';').rev() {
         let Some((k, v)) = part.trim().split_once(':') else {
             continue;
@@ -655,6 +840,156 @@ mod tests {
                 canonicalize_text_box(input).as_deref(),
                 Some(expected),
                 "{input}"
+            );
+        }
+    }
+
+    #[test]
+    fn canonicalizes_background_position_axis_order() {
+        for (input, expected) in [
+            ("center left", "left center"),
+            ("center right 7%", "right 7% center"),
+            ("top 15px center", "center top 15px"),
+            ("bottom 16% left", "left bottom 16%"),
+            ("top 17px right 18px", "right 18px top 17px"),
+            ("bottom center", "center bottom"),
+            ("top left", "left top"),
+            ("bottom right 19%", "right 19% bottom"),
+            ("left 12px top 13px", "left 12px top 13px"),
+            ("right 11% bottom", "right 11% bottom"),
+            ("1px", "1px"),
+            ("center", "center"),
+        ] {
+            assert_eq!(
+                canonicalize_background_position(input).as_deref(),
+                Some(expected),
+                "{input}"
+            );
+        }
+    }
+
+    #[test]
+    fn expands_and_reconstructs_margin_logical_pairs() {
+        assert_eq!(
+            expand_logical_pair_inline("margin-block", "10px"),
+            Some(vec![
+                ("margin-block-start", "10px".to_owned()),
+                ("margin-block-end", "10px".to_owned()),
+            ])
+        );
+        assert_eq!(
+            expand_logical_pair_inline("margin-inline", "auto 40px"),
+            Some(vec![
+                ("margin-inline-start", "auto".to_owned()),
+                ("margin-inline-end", "40px".to_owned()),
+            ])
+        );
+        assert_eq!(
+            get_logical_pair_shorthand(
+                "margin-block-start: 10px; margin-block-end: 10px",
+                "margin-block",
+                "margin-block-start",
+                "margin-block-end"
+            ),
+            "10px"
+        );
+    }
+
+    #[test]
+    fn reconstructs_column_rule_shorthand_omitting_defaults() {
+        assert_eq!(
+            get_column_rule_shorthand(
+                "column-rule-width: 10px; column-rule-style: none; column-rule-color: currentcolor"
+            ),
+            "10px"
+        );
+        assert_eq!(
+            get_column_rule_shorthand(
+                "column-rule-width: medium; column-rule-style: hidden; column-rule-color: currentcolor"
+            ),
+            "hidden"
+        );
+        assert_eq!(
+            get_column_rule_shorthand(
+                "column-rule-width: medium; column-rule-style: none; column-rule-color: currentcolor"
+            ),
+            "medium"
+        );
+    }
+
+    #[test]
+    fn canonicalizes_margin_trim_pairs_and_rejects_inline() {
+        assert_eq!(canonicalize_margin_trim("none"), Some("none"));
+        assert_eq!(canonicalize_margin_trim("block"), Some("block"));
+        assert_eq!(canonicalize_margin_trim("block-start"), Some("block-start"));
+        assert_eq!(canonicalize_margin_trim("block-end"), Some("block-end"));
+        assert_eq!(
+            canonicalize_margin_trim("block-start block-end"),
+            Some("block")
+        );
+        assert_eq!(
+            canonicalize_margin_trim("block-end block-start"),
+            Some("block")
+        );
+        assert_eq!(canonicalize_margin_trim("inline"), None);
+    }
+
+    #[test]
+    fn canonicalizes_webkit_perspective_unitless_lengths() {
+        assert_eq!(
+            canonicalize_inline_value("-webkit-perspective", "1000"),
+            "1000px"
+        );
+        assert_eq!(
+            canonicalize_inline_value("-webkit-perspective", "25"),
+            "25px"
+        );
+        assert_eq!(
+            canonicalize_inline_value("-webkit-perspective", "12px"),
+            "12px"
+        );
+        assert_eq!(
+            canonicalize_inline_value("-webkit-perspective", "3.5em"),
+            "3.5em"
+        );
+        assert_eq!(
+            canonicalize_inline_value("-webkit-perspective", "none"),
+            "none"
+        );
+    }
+
+    #[test]
+    fn canonicalizes_inset_block_and_inline_values() {
+        for (prop, input, expected) in [
+            ("inset-block-start", "auto", "auto"),
+            ("inset-block-end", "-10px", "-10px"),
+            ("inset-inline-start", "-20%", "-20%"),
+            (
+                "inset-inline-end",
+                "calc(10px - 0.5em)",
+                "calc(-0.5em + 10px)",
+            ),
+            ("inset-block", "auto", "auto"),
+            ("inset-block", "-10px", "-10px"),
+            (
+                "inset-block",
+                "calc(10px - 0.5em) -20%",
+                "calc(-0.5em + 10px) -20%",
+            ),
+            ("inset-block", "auto auto", "auto"),
+            ("inset-inline", "-20%", "-20%"),
+            ("inset-inline", "calc(10px - 0.5em)", "calc(-0.5em + 10px)"),
+            ("inset-inline", "-10px auto", "-10px auto"),
+            (
+                "inset-inline",
+                "auto calc(10px + 0.5em)",
+                "auto calc(0.5em + 10px)",
+            ),
+        ] {
+            assert_eq!(
+                canonicalize_inline_value(prop, input),
+                expected,
+                "{prop}: {input}"
             );
         }
     }

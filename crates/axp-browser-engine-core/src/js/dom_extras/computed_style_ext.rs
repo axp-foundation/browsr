@@ -94,13 +94,13 @@ pub(super) fn serialize_computed_style(
             props.insert(k.clone(), v.clone());
         }
     }
-    if !props.contains_key("caret-color") {
-        ordered_keys.push("caret-color".to_owned());
-        props.insert(
-            "caret-color".to_owned(),
-            format_color(s.color.unwrap_or(DEFAULT_COLOR)),
-        );
-    }
+    finalize_color_and_emphasis_defaults(s, &mut props, &mut ordered_keys);
+    super::computed_style_logical::resolve_perspective_origin_computed(
+        &mut props,
+        &mut ordered_keys,
+        box_w,
+        box_h,
+    );
     for meta in all_properties() {
         if meta.is_shorthand || props.contains_key(meta.name) {
             continue;
@@ -112,6 +112,33 @@ pub(super) fn serialize_computed_style(
     ComputedStyleData {
         props,
         ordered_keys,
+    }
+}
+
+fn finalize_color_and_emphasis_defaults(
+    s: &ComputedStyle,
+    props: &mut HashMap<String, String>,
+    ordered_keys: &mut Vec<String>,
+) {
+    let cur = format_color(s.color.unwrap_or(DEFAULT_COLOR));
+    for key in ["caret-color", "text-emphasis-color"] {
+        if !props.contains_key(key) {
+            ordered_keys.push(key.to_owned());
+            props.insert(key.to_owned(), cur.clone());
+        }
+    }
+    if !props.contains_key("text-emphasis") {
+        let emp_style = props
+            .get("text-emphasis-style")
+            .map_or("none", String::as_str);
+        let emp_color = props
+            .get("text-emphasis-color")
+            .map_or(cur.as_str(), String::as_str);
+        ordered_keys.push("text-emphasis".to_owned());
+        props.insert(
+            "text-emphasis".to_owned(),
+            format!("{emp_style} {emp_color}"),
+        );
     }
 }
 
@@ -379,9 +406,13 @@ fn lookup_wave1_text_props(s: &ComputedStyle, push: &mut impl FnMut(&str, String
     );
     push(
         "text-decoration-thickness",
-        s.text_decoration
-            .thickness
-            .map_or_else(|| "auto".to_owned(), format_px),
+        if s.text_decoration.thickness_from_font {
+            "from-font".to_owned()
+        } else {
+            s.text_decoration
+                .thickness
+                .map_or_else(|| "auto".to_owned(), format_px)
+        },
     );
     push(
         "text-underline-offset",
@@ -607,56 +638,44 @@ fn lookup_gap11_style_props(s: &ComputedStyle, push: &mut impl FnMut(&str, Strin
         );
     }
     if let Some(ref a) = s.animation {
+        let name = format_animation_name_list(std::slice::from_ref(&a.name));
+        let dur = format_time_list_ms(&[a.duration_ms]);
+        let delay = format_time_list_ms(&[a.delay_ms]);
+        let fill = format_animation_fill_mode_list(&[a.fill_mode]);
+        let tf = format_timing_function_list(&[a.timing_function]);
+        let iter = format_animation_iteration_count_list(&[a.iteration_count]);
+        let dir = format_animation_direction_list(&[a.direction]);
+        let play = format_animation_play_state_list(&[a.play_state]);
         push(
-            "animation-name",
-            format_animation_name_list(std::slice::from_ref(&a.name)),
+            "animation",
+            format!("{dur} {tf} {delay} {iter} {dir} {fill} {play} {name}"),
         );
-        push("animation-duration", format_time_list_ms(&[a.duration_ms]));
-        push("animation-delay", format_time_list_ms(&[a.delay_ms]));
-        push(
-            "animation-fill-mode",
-            format_animation_fill_mode_list(&[a.fill_mode]),
-        );
-        push(
-            "animation-timing-function",
-            format_timing_function_list(&[a.timing_function]),
-        );
-        push(
-            "animation-iteration-count",
-            format_animation_iteration_count_list(&[a.iteration_count]),
-        );
-        push(
-            "animation-direction",
-            format_animation_direction_list(&[a.direction]),
-        );
-        push(
-            "animation-play-state",
-            format_animation_play_state_list(&[a.play_state]),
-        );
+        push("animation-name", name);
+        push("animation-duration", dur);
+        push("animation-delay", delay);
+        push("animation-fill-mode", fill);
+        push("animation-timing-function", tf);
+        push("animation-iteration-count", iter);
+        push("animation-direction", dir);
+        push("animation-play-state", play);
     } else {
+        let fill = format_animation_fill_mode_list(&[AnimationFillMode::None]);
+        let tf = format_timing_function_list(&[TimingFunction::Ease]);
+        let iter = format_animation_iteration_count_list(&[AnimationIterationCount::Finite(1.0)]);
+        let dir = format_animation_direction_list(&[AnimationDirection::Normal]);
+        let play = format_animation_play_state_list(&[AnimationPlayState::Running]);
+        push(
+            "animation",
+            format!("0s {tf} 0s {iter} {dir} {fill} {play} none"),
+        );
         push("animation-name", "none".to_owned());
         push("animation-duration", "0s".to_owned());
         push("animation-delay", "0s".to_owned());
-        push(
-            "animation-fill-mode",
-            format_animation_fill_mode_list(&[AnimationFillMode::None]),
-        );
-        push(
-            "animation-timing-function",
-            format_timing_function_list(&[TimingFunction::Ease]),
-        );
-        push(
-            "animation-iteration-count",
-            format_animation_iteration_count_list(&[AnimationIterationCount::Finite(1.0)]),
-        );
-        push(
-            "animation-direction",
-            format_animation_direction_list(&[AnimationDirection::Normal]),
-        );
-        push(
-            "animation-play-state",
-            format_animation_play_state_list(&[AnimationPlayState::Running]),
-        );
+        push("animation-fill-mode", fill);
+        push("animation-timing-function", tf);
+        push("animation-iteration-count", iter);
+        push("animation-direction", dir);
+        push("animation-play-state", play);
     }
 }
 
@@ -693,7 +712,20 @@ pub(super) fn format_length(l: Length) -> String {
         Length::Vh(v) => format!("{}vh", format_num(v)),
         Length::Vmin(v) => format!("{}vmin", format_num(v)),
         Length::Vmax(v) => format!("{}vmax", format_num(v)),
-        Length::Calc { px, pct } => format!("calc({}% + {}px)", format_num(pct), format_num(px)),
+        Length::Calc { px, pct } => {
+            if px.abs() < 1e-4 {
+                format!("{}%", format_num(pct))
+            } else if pct.abs() < 1e-4 {
+                format_px(px)
+            } else {
+                let sign = if px < 0.0 { "-" } else { "+" };
+                format!(
+                    "calc({}% {sign} {}px)",
+                    format_num(pct),
+                    format_num(px.abs())
+                )
+            }
+        }
     }
 }
 

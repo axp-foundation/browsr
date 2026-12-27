@@ -6,10 +6,9 @@ use ecmar::heap::CellRef;
 use ecmar::{Handle, JsValue, Vm};
 
 use crate::css::{
-    CompiledStylesheet, InteractionState, KeyframeComposite, Length, compose_css_value,
-    eval_timing_function, interpolate_css_value_with_options,
+    KeyframeComposite, compose_css_value, eval_timing_function, interpolate_css_value_with_options,
 };
-use crate::js::dom_extras::{camel_to_kebab, current_media_env, set_style_prop};
+use crate::js::dom_extras::{camel_to_kebab, set_style_prop};
 use crate::js::ecmar_rt::{get_prop, js_str};
 use crate::js::element::ElementHandle;
 use crate::js::iframe::with_doc_dom;
@@ -491,60 +490,6 @@ fn read_inline_style(vm: &Vm, target: &ElementHandle, prop: &str) -> String {
     .unwrap_or_default()
 }
 
-fn is_box_sizing_prop(prop: &str) -> bool {
-    matches!(prop, "width" | "height" | "block-size" | "inline-size")
-}
-
-fn read_auto_sizing_props(
-    vm: &Vm,
-    target: &ElementHandle,
-    props: &[String],
-) -> HashMap<String, bool> {
-    let mut out = HashMap::new();
-    if !props.iter().any(|p| is_box_sizing_prop(p)) {
-        return out;
-    }
-    let env = current_media_env(vm);
-    let _ = with_doc_dom(vm, target.doc_id, |state| {
-        let dom = &state.dom;
-        if dom.get_checked(target.slot, target.generation).is_none() {
-            return;
-        }
-        let compiled = CompiledStylesheet::compile(dom, &env, &[]);
-        let Some((style, _)) = compiled.resolve_element_with_custom_props(
-            dom,
-            target.slot,
-            &InteractionState::default(),
-        ) else {
-            return;
-        };
-        let vertical = style.writing_mode.is_vertical();
-        for p in props {
-            let is_auto = match p.as_str() {
-                "width" => style.width == Length::Auto,
-                "height" => style.height == Length::Auto,
-                "inline-size" => {
-                    if vertical {
-                        style.height == Length::Auto
-                    } else {
-                        style.width == Length::Auto
-                    }
-                }
-                "block-size" => {
-                    if vertical {
-                        style.width == Length::Auto
-                    } else {
-                        style.height == Length::Auto
-                    }
-                }
-                _ => continue,
-            };
-            out.insert(p.clone(), is_auto);
-        }
-    });
-    out
-}
-
 pub(super) fn capture_underlying_styles(
     vm: &mut Vm,
     target_val: JsValue,
@@ -556,7 +501,7 @@ pub(super) fn capture_underlying_styles(
     for p in props {
         original_inline.insert(p.clone(), read_inline_style(vm, target, p));
     }
-    let auto_sizing = read_auto_sizing_props(vm, target, props);
+    let overrides = super::animate_effect::read_underlying_overrides(vm, target, props);
     let global_val = vm
         .get_global("globalThis")
         .unwrap_or_else(JsValue::undefined);
@@ -570,8 +515,8 @@ pub(super) fn capture_underlying_styles(
         .and_then(|v| v.as_handle());
     let gpv_fn = gcs_obj.and_then(|h| get_prop(vm, h, "getPropertyValue").ok());
     for p in props {
-        let val = if auto_sizing.get(p).copied().unwrap_or(false) {
-            "auto".to_owned()
+        let val = if let Some(ov) = overrides.get(p) {
+            ov.clone()
         } else if p == "transform"
             && let Some(inline) = original_inline.get(p)
             && !inline.is_empty()
@@ -601,6 +546,7 @@ fn needs_keyword_resolution(val: &str) -> bool {
         "initial" | "inherit" | "unset" | "revert" | "revert-layer" | "currentcolor"
     ) || lower.contains("currentcolor")
         || lower.contains("var(")
+        || lower.contains("drop-shadow(")
 }
 
 const FONT_LONGHANDS: &[&str] = &[
@@ -695,6 +641,12 @@ fn prop_initial_value(prop: &str) -> Option<&'static str> {
         "padding" | "padding-top" | "padding-right" | "padding-bottom" | "padding-left" => {
             Some("0px")
         }
+        "text-decoration-line" | "text-emphasis-style" => Some("none"),
+        "text-decoration-style" => Some("solid"),
+        "text-decoration-thickness" | "text-underline-position" | "dominant-baseline" => {
+            Some("auto")
+        }
+        "text-emphasis-position" => Some("over"),
         _ => None,
     }
 }
@@ -790,5 +742,27 @@ pub(super) fn restore_inline_styles(
 ) {
     for (prop, value) in orig {
         set_style_prop(vm, target, prop, value);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn drop_shadow_triggers_keyword_resolution_and_text_decor_initials_match() {
+        assert!(needs_keyword_resolution("drop-shadow(0px 0px)"));
+        assert!(needs_keyword_resolution("DROP-SHADOW(10px 5px green)"));
+        assert!(!needs_keyword_resolution("blur(5px)"));
+        assert_eq!(prop_initial_value("text-emphasis-position"), Some("over"));
+        assert_eq!(prop_initial_value("text-emphasis-style"), Some("none"));
+        assert_eq!(prop_initial_value("text-underline-position"), Some("auto"));
+        assert_eq!(prop_initial_value("text-decoration-line"), Some("none"));
+        assert_eq!(prop_initial_value("text-decoration-style"), Some("solid"));
+        assert_eq!(
+            prop_initial_value("text-decoration-thickness"),
+            Some("auto")
+        );
+        assert_eq!(prop_initial_value("dominant-baseline"), Some("auto"));
     }
 }

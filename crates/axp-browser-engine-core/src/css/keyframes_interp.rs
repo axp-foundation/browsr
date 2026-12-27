@@ -7,11 +7,11 @@ use super::border_format::format_color_css;
 use super::border_props::BoxShadow;
 use super::color::parse_color_with_current;
 use super::keyframes_interp_ext::{
-    add_lengths, compose_transform, compose_transform_origin, fmt_length_clean, fmt_num_clean,
-    is_color_prop, join_non_none, try_canonical_endpoint, try_interp_angle, try_interp_bg_pos_axis,
-    try_interp_border_radius, try_interp_box_shadow, try_interp_clip_path, try_interp_color,
-    try_interp_filter, try_interp_length, try_interp_number, try_interp_position,
-    try_interp_transform, try_interp_transform_origin,
+    add_lengths, compose_transform, fmt_length_clean, fmt_num_clean, is_color_prop, join_non_none,
+    try_canonical_endpoint, try_interp_angle, try_interp_bg_pos_axis, try_interp_border_radius,
+    try_interp_box_shadow, try_interp_clip_path, try_interp_color, try_interp_filter,
+    try_interp_length, try_interp_number, try_interp_position, try_interp_transform,
+    try_interp_transform_origin,
 };
 pub(super) use super::keyframes_interp_ext::{format_transform_ops, format_transform_origin_css};
 use super::transform_props::TransformOp;
@@ -682,9 +682,7 @@ pub fn compose_css_value(
     if p == "transform" {
         return compose_transform(base, val, composite);
     }
-    if p == "transform-origin"
-        && let Some(composed) = compose_transform_origin(base, val)
-    {
+    if let Some(composed) = super::anim_eval::compose_origin(&p, base, val) {
         return composed;
     }
     if p == "box-shadow" || p == "text-shadow" {
@@ -754,8 +752,20 @@ pub fn interpolate_css_value_with_options(
                 | "background-position-y"
         )
     {
+        if let Some(z) = super::anim_eval::text_decor_zero_endpoint(&p, f, b, t) {
+            return z.to_owned();
+        }
         let raw = if t == 0.0 { f } else { b };
-        return try_canonical_endpoint(&p, raw).unwrap_or_else(|| raw.to_owned());
+        return try_canonical_endpoint(&p, raw)
+            .or_else(|| {
+                (p.starts_with("--")
+                    && raw
+                        .get(..5)
+                        .is_some_and(|s| s.eq_ignore_ascii_case("calc(")))
+                .then(|| try_interp_angle(raw, raw, 0.0))
+                .flatten()
+            })
+            .unwrap_or_else(|| raw.to_owned());
     }
     let out = match p.as_str() {
         "transform" => try_interp_transform(f, b, t),
@@ -764,7 +774,9 @@ pub fn interpolate_css_value_with_options(
         "text-shadow" => super::anim_eval::try_interp_text_shadow(f, b, t),
         "filter" | "backdrop-filter" => try_interp_filter(f, b, t),
         "clip-path" => try_interp_clip_path(f, b, t),
-        "background-position" | "object-position" => try_interp_position(f, b, t),
+        "background-position" | "object-position" | "perspective-origin" => {
+            try_interp_position(f, b, t)
+        }
         "background-position-x" => try_interp_bg_pos_axis(f, b, t, true),
         "background-position-y" => try_interp_bg_pos_axis(f, b, t, false),
         "padding" => super::anim_eval_props::try_interp_padding_shorthand(f, b, t),
@@ -1149,6 +1161,30 @@ mod tests {
         assert_eq!(
             interpolate_css_value_with_options("border-top-width", "thin", "medium", 0.5, false),
             "2px"
+        );
+    }
+
+    #[test]
+    fn custom_angle_calc_endpoints_canonicalize() {
+        assert_eq!(
+            interpolate_css_value_with_options(
+                "--my-angle",
+                "100deg",
+                "calc(sign(20rem - 20px) * 180deg)",
+                1.0,
+                false
+            ),
+            "180deg"
+        );
+        assert_eq!(
+            interpolate_css_value_with_options(
+                "--my-angle",
+                "calc(sign(20rem - 20px) * 100deg)",
+                "calc(sign(20rem - 20px) * 180deg)",
+                0.0,
+                false
+            ),
+            "100deg"
         );
     }
 }

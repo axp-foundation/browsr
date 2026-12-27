@@ -41,6 +41,8 @@ pub struct CoreRenderer {
     #[cfg(target_os = "linux")]
     font_slab: Option<axp_browser_ipc::SharedFontSlab>,
     pub(super) image_cache: DecodedImageCache,
+    pub(super) image_cache_epoch: u64,
+    pub(super) image_cache_snapshot: Option<(u64, Arc<DecodedImageCache>)>,
     pub(super) fetch_cache: Arc<crate::js::FetchCacheMap>,
     pub(super) pending_fetch_meta: HashMap<u64, PendingFetchMeta>,
     pub(super) local_storage_by_origin: HashMap<(String, String), HashMap<String, String>>,
@@ -74,6 +76,8 @@ impl CoreRenderer {
             #[cfg(target_os = "linux")]
             font_slab: None,
             image_cache: DecodedImageCache::default(),
+            image_cache_epoch: 0,
+            image_cache_snapshot: None,
             fetch_cache: Arc::new(crate::js::FetchCacheMap::default()),
             pending_fetch_meta: HashMap::new(),
             local_storage_by_origin: HashMap::new(),
@@ -559,6 +563,8 @@ impl CoreRenderer {
         let html = html.as_ref();
         self.subresources.clear();
         self.image_cache.evict_all();
+        self.image_cache_epoch = self.image_cache_epoch.saturating_add(1);
+        self.image_cache_snapshot = None;
         Arc::make_mut(&mut self.fetch_cache).clear();
         self.pending_fetch_meta.clear();
         let limits = self.active_js_limits();
@@ -760,6 +766,7 @@ fn build_initial_frame_state(
         cosmetic_selectors: Vec::new(),
         font_faces: crate::font_face::FontFaceRegistry::new(),
         font_faces_epoch: 0,
+        images: None,
         pending_font_urls: std::collections::HashSet::new(),
         pending_stylesheet_urls: std::collections::HashSet::new(),
         font_wait_ticks: 0,

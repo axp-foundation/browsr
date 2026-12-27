@@ -239,6 +239,8 @@ impl CoreRenderer {
                 self.subresources.clear();
                 if self.frames.is_empty() {
                     self.image_cache.evict_all();
+                    self.image_cache_epoch = self.image_cache_epoch.saturating_add(1);
+                    self.image_cache_snapshot = None;
                 }
                 Ok(RendererToHost::Closed { tab_id })
             }

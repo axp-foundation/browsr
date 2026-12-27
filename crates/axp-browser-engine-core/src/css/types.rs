@@ -203,6 +203,8 @@ pub struct ComputedStyle {
     pub transform_origin: TransformOrigin,
     /// CSS `transform-style` (`flat` or `preserve-3d`).
     pub transform_style: TransformStyle,
+    /// CSS `perspective` distance in CSS px (`None` = `none`).
+    pub perspective: Option<f32>,
     /// CSS `backface-visibility` (`visible` or `hidden`).
     pub backface_visibility: BackfaceVisibility,
     /// CSS `mix-blend-mode` compositing mode.
@@ -362,6 +364,8 @@ impl ComputedStyle {
     pub const INTRINSIC_MAX_CONTENT: u32 = 2;
     /// Intrinsic sizing keyword code: `fit-content`.
     pub const INTRINSIC_FIT_CONTENT: u32 = 3;
+    /// Intrinsic sizing keyword code: `stretch` / `-webkit-fill-available`.
+    pub const INTRINSIC_STRETCH: u32 = 4;
 
     /// Return the intrinsic sizing keyword code packed at bit `shift`.
     #[must_use]
@@ -403,6 +407,9 @@ impl ComputedStyle {
             "min-content" => Self::INTRINSIC_MIN_CONTENT,
             "max-content" => Self::INTRINSIC_MAX_CONTENT,
             "fit-content" => Self::INTRINSIC_FIT_CONTENT,
+            "stretch" | "-webkit-fill-available" | "-moz-available" if stretch_bit.is_none() => {
+                Self::INTRINSIC_STRETCH
+            }
             _ => {
                 self.set_intrinsic_size_for(shift, Self::INTRINSIC_NONE);
                 return false;
@@ -541,6 +548,7 @@ impl Default for ComputedStyle {
             transform_ops: Vec::new(),
             transform_origin: TransformOrigin::default(),
             transform_style: TransformStyle::Flat,
+            perspective: None,
             backface_visibility: BackfaceVisibility::Visible,
             mix_blend_mode: MixBlendMode::Normal,
             isolation: Isolation::Auto,
@@ -617,8 +625,43 @@ pub(super) struct InheritedFlags {
     pub(super) text_shadows_set: bool,
     pub(super) font_variant_set: bool,
     pub(super) font_feature_settings_set: bool,
+    pub(super) list_style_position_set: bool,
+    pub(super) list_style_type_set: bool,
     /// Values that relative length units in the current declarations resolve against.
     pub(super) lengths: LengthContext,
+}
+
+impl InheritedFlags {
+    /// Mark every inherited flag except `direction_set` and `writing_mode_set`.
+    pub(super) fn mark_all_except_direction(&mut self) {
+        let (dir, wm, lengths) = (self.direction_set, self.writing_mode_set, self.lengths);
+        *self = Self {
+            visibility_set: true,
+            pointer_events_set: true,
+            text_security_set: true,
+            interpolate_size_set: true,
+            color_set: true,
+            color_scheme_set: true,
+            caret_color_set: true,
+            font_size_set: true,
+            white_space_set: true,
+            direction_set: dir,
+            writing_mode_set: wm,
+            text_transform_set: true,
+            cursor_set: true,
+            line_height_set: true,
+            text_align_set: true,
+            letter_spacing_set: true,
+            word_spacing_set: true,
+            text_indent_set: true,
+            text_shadows_set: true,
+            font_variant_set: true,
+            font_feature_settings_set: true,
+            list_style_position_set: true,
+            list_style_type_set: true,
+            lengths,
+        };
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -637,5 +680,6 @@ pub(super) struct StyleRule {
     pub(super) layer_rank: Option<usize>,
     pub(super) container_query: Option<ContainerQuery>,
     pub(super) scope: Option<ScopeRule>,
+    pub(super) is_starting_style: bool,
     pub(super) order: usize,
 }

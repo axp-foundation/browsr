@@ -32,6 +32,9 @@ pub(super) fn run_guarded_turn(
             if state.font_faces.is_some() {
                 realm.pending_font_faces = state.font_faces.clone();
             }
+            if state.images.is_some() {
+                realm.pending_images = state.images.clone();
+            }
             let res = f(realm, state);
             if let Some(cf) = realm.pending_child_frames.take() {
                 state.child_frames = cf;

@@ -5,7 +5,7 @@ use crate::css::{
     parse_selector_list_strict, validate_property_value,
 };
 
-use super::cssom_sheet::split_top_level_rules;
+use super::cssom_sheet::{normalize_escaped_eof, split_top_level_rules, step_css_quote};
 
 /// Validate and canonically serialize `:nth-child(...)` / `:nth-of-type(...)` /
 /// `:nth-last-child(...)` / `:nth-last-of-type(...)` `An+B` expressions in a selector.
@@ -146,7 +146,7 @@ pub(super) fn get_decl(decls: &str, name: &str) -> String {
     decl_entries(decls)
         .rev()
         .find(|(k, _)| key_eq(k, key))
-        .map_or_else(String::new, |(_, v)| v.to_owned())
+        .map_or_else(String::new, |(_, v)| normalize_escaped_eof(v).into_owned())
 }
 
 pub(super) fn set_decl(decls: &str, name: &str, value: &str) -> Option<String> {
@@ -314,8 +314,8 @@ pub(super) fn format_nested_item_ctx(
     };
     let raw_sel = prelude.trim_end_matches('{').trim();
     let is_at = raw_sel.starts_with('@');
-    let sel = if !is_at && inside_style_rule && !inside_scope && !raw_sel.contains('&') {
-        format!("& {raw_sel}")
+    let sel = if !is_at && inside_style_rule && !inside_scope {
+        crate::css::canonicalize_nested_selector(raw_sel)
     } else {
         raw_sel.to_owned()
     };
@@ -325,9 +325,11 @@ pub(super) fn format_nested_item_ctx(
 
 pub(super) fn strip_nested_blocks(input: &str) -> String {
     let mut out = String::new();
-    let mut depth = 0usize;
-    let mut seg_start = 0usize;
+    let (mut depth, mut seg_start, mut quote, mut escaped) = (0usize, 0usize, None, false);
     for (idx, ch) in input.char_indices() {
+        if step_css_quote(&mut quote, &mut escaped, ch) {
+            continue;
+        }
         match ch {
             '{' => {
                 if depth == 0 {
@@ -408,16 +410,32 @@ pub(super) fn selector_for_rule(
     let Some(ni) = nested_idx else {
         return extract_selector_text(rule).to_owned();
     };
+    let outer_sel = extract_selector_text(rule);
+    let outer_is_style = !outer_sel.is_empty() && !outer_sel.starts_with('@');
+    let outer_is_scope = is_scope_selector(outer_sel);
     let list = read_nested_list_at(rule, None);
     let Some(sub) = list.get(ni) else {
         return String::new();
     };
     let Some(si) = sub_nested_idx else {
-        return extract_selector_text(sub).to_owned();
+        let raw = extract_selector_text(sub);
+        if outer_is_style && !outer_is_scope && !raw.starts_with('@') {
+            return crate::css::canonicalize_nested_selector(raw);
+        }
+        return raw.to_owned();
     };
+    let sub_sel = extract_selector_text(sub);
+    let sub_is_scope = is_scope_selector(sub_sel);
     read_nested_list_at(sub, None)
         .get(si)
-        .map_or_else(String::new, |leaf| extract_selector_text(leaf).to_owned())
+        .map_or_else(String::new, |leaf| {
+            let raw = extract_selector_text(leaf);
+            if outer_is_style && !sub_is_scope && !raw.starts_with('@') {
+                crate::css::canonicalize_nested_selector(raw)
+            } else {
+                raw.to_owned()
+            }
+        })
 }
 
 /// Return `true` when `name` is `@font-face` `font-stretch` or its alias `font-width`.
@@ -705,7 +723,20 @@ pub(super) fn read_nested_list_at(rule: &str, nested_idx: Option<usize>) -> Vec<
         return Vec::new();
     };
     let sel = prelude.trim_end_matches('{').trim();
-    let (_, nested) = split_body_ordered(body, is_group_at_rule_selector(sel));
+    let is_style = !sel.is_empty() && !sel.starts_with('@');
+    let (_, mut nested) = split_body_ordered(body, is_group_at_rule_selector(sel));
+    if is_style {
+        nested.retain(|item| {
+            if !item.contains('{') {
+                return true;
+            }
+            let item_sel = extract_selector_text(item);
+            if item_sel.starts_with('@') {
+                return true;
+            }
+            crate::css::is_valid_nested_style_selector(item_sel)
+        });
+    }
     if let Some(ni) = nested_idx {
         let Some(sub) = nested.get(ni) else {
             return Vec::new();
@@ -806,5 +837,25 @@ mod tests {
             format_nested_item_ctx("color:hover {}", true, false),
             "& color:hover { }"
         );
+    }
+
+    #[test]
+    fn strip_nested_blocks_skips_braces_in_quoted_strings() {
+        assert_eq!(
+            strip_nested_blocks(r#"content: "}"; background-color: red;"#),
+            r#"content: "}"; background-color: red;"#
+        );
+        assert_eq!(
+            strip_nested_blocks(r#"content: "{"; span { color: blue; } color: green;"#),
+            r#"content: "{"; color: green;"#
+        );
+    }
+
+    #[test]
+    fn get_decl_normalizes_escaped_eof() {
+        assert_eq!(get_decl(r"--foo:foo\", "--foo"), "foo\u{FFFD}");
+        assert_eq!(get_decl(r"--foo:1foo\", "--foo"), "1foo\u{FFFD}");
+        assert_eq!(get_decl(r"--foo:url(foo\", "--foo"), "url(foo\u{FFFD})");
+        assert_eq!(get_decl(r#"--foo:"foo\"#, "--foo"), r#""foo""#);
     }
 }

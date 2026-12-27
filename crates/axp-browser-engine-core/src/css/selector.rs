@@ -140,7 +140,12 @@ pub(crate) fn parse_selector_list(src: &str) -> SelectorList {
 
 /// Parse a comma-separated CSS selector list strictly for DOM APIs.
 pub(crate) fn parse_selector_list_strict(src: &str) -> Result<SelectorList, ()> {
-    let trimmed = src.trim();
+    let preprocessed: std::borrow::Cow<'_, str> = if src.contains('\0') {
+        std::borrow::Cow::Owned(src.replace('\0', "\u{FFFD}"))
+    } else {
+        std::borrow::Cow::Borrowed(src)
+    };
+    let trimmed = preprocessed.trim();
     if trimmed.is_empty() {
         return Err(());
     }
@@ -543,7 +548,7 @@ fn parse_double_colon_pseudo_elem(
 ) -> Option<(u32, u32, u32)> {
     match parser.next_including_whitespace() {
         Ok(Token::Ident(name)) => {
-            if has_non_printable(name) {
+            if has_non_printable(name) || name.eq_ignore_ascii_case("scroll-button") {
                 return None;
             }
             let pe = ParsedPseudoElem::from_name(name);
@@ -603,6 +608,10 @@ fn parse_double_colon_pseudo_elem(
                     return None;
                 }
                 *last_pe = Some(ParsedPseudoElem::Part);
+            } else if name.eq_ignore_ascii_case("scroll-button") {
+                if !parse_scroll_button_pseudo(parser, last_pe) {
+                    return None;
+                }
             } else {
                 if !check_pseudo_elem_transition(*last_pe, ParsedPseudoElem::Other) {
                     return None;
@@ -618,6 +627,40 @@ fn parse_double_colon_pseudo_elem(
         _ => return None,
     }
     Some((0, 0, 1))
+}
+
+fn parse_scroll_button_pseudo(
+    parser: &mut Parser<'_>,
+    last_pe: &mut Option<ParsedPseudoElem>,
+) -> bool {
+    if !check_pseudo_elem_transition(*last_pe, ParsedPseudoElem::Other) {
+        return false;
+    }
+    let valid = parser
+        .parse_nested_block(|nested| {
+            nested.skip_whitespace();
+            let ok = match nested.next() {
+                Ok(Token::Delim('*')) => true,
+                Ok(Token::Ident(id)) => matches!(
+                    id.to_ascii_lowercase().as_str(),
+                    "up" | "down"
+                        | "left"
+                        | "right"
+                        | "block-start"
+                        | "block-end"
+                        | "inline-start"
+                        | "inline-end"
+                ),
+                _ => false,
+            };
+            nested.skip_whitespace();
+            Ok::<_, ParseError<()>>(ok && nested.is_exhausted())
+        })
+        .unwrap_or(false);
+    if valid {
+        *last_pe = Some(ParsedPseudoElem::Other);
+    }
+    valid
 }
 
 fn parse_simple_pseudo(name: &str, current: &mut CompoundSelector) -> Option<(u32, u32, u32)> {
@@ -1179,5 +1222,26 @@ mod tests {
         assert!(parse_selector_list_strict("::highlight()").is_err());
         assert!(parse_selector_list_strict("::highlight(123)").is_err());
         assert!(parse_selector_list_strict("::highlight(a b)").is_err());
+    }
+
+    #[test]
+    fn validates_scroll_button_pseudo_element() {
+        for invalid in [
+            "::scroll-button",
+            "::scroll-button)",
+            "::scroll-button(",
+            "::scroll-button()",
+            "::scroll-button('up')",
+            "::scroll-button(up, down)",
+            "::scroll-button(north)",
+            "::scroll-button(5051)",
+        ] {
+            assert!(
+                parse_selector_list_strict(invalid).is_err(),
+                "must reject: {invalid}"
+            );
+        }
+        assert!(parse_selector_list_strict("::scroll-button(up)").is_ok());
+        assert!(parse_selector_list_strict("::scroll-button(*)").is_ok());
     }
 }

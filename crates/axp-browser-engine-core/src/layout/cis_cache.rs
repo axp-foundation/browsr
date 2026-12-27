@@ -3,7 +3,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-use crate::css::{ComputedStyle, Length};
+use crate::css::{ComputedStyle, Display, Length};
 use crate::dom::{NO_NODE, NodeSlot, SlabDom};
 
 use super::taffy_style::{BoxInsets, content_to_style_px};
@@ -15,13 +15,41 @@ type CisVal = (Option<f32>, Option<f32>);
 
 thread_local! {
     static LAST_REMEMBERED_SIZE: RefCell<HashMap<CisKey, CisVal>> = Default::default();
+    static PENDING_REMEMBERED_SIZE: RefCell<HashMap<CisKey, CisVal>> = Default::default();
 }
 
-/// Remove entries belonging to `dom` whose slot is freed or disconnected from the document.
-pub(super) fn prune_disconnected_cis(dom: &SlabDom) {
+/// Commit pending last-remembered sizes and prune freed or disconnected entries for `dom`.
+///
+/// CSS Sizing 4 updates and prunes last remembered sizes once per rendering opportunity
+/// (around the `ResizeObserver` / `requestAnimationFrame` step), not on every synchronous layout.
+pub(crate) fn flush_cis_for_rendering(dom: &SlabDom) {
     let dom_ptr = dom as *const SlabDom as usize;
+    let pending: Vec<(CisKey, CisVal)> = PENDING_REMEMBERED_SIZE.with(|cell| {
+        let mut map = cell.borrow_mut();
+        let keys: Vec<CisKey> = map
+            .keys()
+            .copied()
+            .filter(|&(ptr, _, _)| ptr == dom_ptr)
+            .collect();
+        keys.into_iter()
+            .filter_map(|k| map.remove(&k).map(|v| (k, v)))
+            .collect()
+    });
     LAST_REMEMBERED_SIZE.with(|cell| {
-        cell.borrow_mut().retain(|&(ptr, slot_idx, generation), _| {
+        let mut map = cell.borrow_mut();
+        for (key, val) in pending {
+            if !cis_connected(dom, key.1, key.2) {
+                continue;
+            }
+            if !map.contains_key(&key)
+                && map.len() >= MAX_REMEMBERED_SIZES
+                && let Some(&old) = map.keys().next()
+            {
+                map.remove(&old);
+            }
+            map.insert(key, val);
+        }
+        map.retain(|&(ptr, slot_idx, generation), _| {
             ptr != dom_ptr || cis_connected(dom, slot_idx, generation)
         });
     });
@@ -110,13 +138,27 @@ pub(super) fn record_remembered_cis(
     } else {
         (aw, ah)
     };
-    LAST_REMEMBERED_SIZE.with(|cell| {
-        let mut map = cell.borrow_mut();
-        if !ai && !ab {
-            map.remove(&key);
-            return;
-        }
-        if style.is_size_contained() {
+    if !ai && !ab {
+        LAST_REMEMBERED_SIZE.with(|cell| {
+            cell.borrow_mut().remove(&key);
+        });
+        PENDING_REMEMBERED_SIZE.with(|cell| {
+            cell.borrow_mut().remove(&key);
+        });
+        return;
+    }
+    if style.display == Display::Inline {
+        PENDING_REMEMBERED_SIZE.with(|cell| {
+            cell.borrow_mut().remove(&key);
+        });
+        return;
+    }
+    if style.is_size_contained() {
+        PENDING_REMEMBERED_SIZE.with(|cell| {
+            cell.borrow_mut().remove(&key);
+        });
+        LAST_REMEMBERED_SIZE.with(|cell| {
+            let mut map = cell.borrow_mut();
             if let Some(entry) = map.get_mut(&key) {
                 if !ai {
                     entry.0 = None;
@@ -128,16 +170,19 @@ pub(super) fn record_remembered_cis(
                     map.remove(&key);
                 }
             }
-            return;
-        }
-        let insets = BoxInsets::of(style);
-        let cw = (border_box_w - insets.x).max(0.0);
-        let ch = (border_box_h - insets.y).max(0.0);
-        let (ci, cb) = if style.writing_mode.is_vertical() {
-            (ch, cw)
-        } else {
-            (cw, ch)
-        };
+        });
+        return;
+    }
+    let insets = BoxInsets::of(style);
+    let cw = (border_box_w - insets.x).max(0.0);
+    let ch = (border_box_h - insets.y).max(0.0);
+    let (ci, cb) = if style.writing_mode.is_vertical() {
+        (ch, cw)
+    } else {
+        (cw, ch)
+    };
+    PENDING_REMEMBERED_SIZE.with(|cell| {
+        let mut map = cell.borrow_mut();
         if !map.contains_key(&key)
             && map.len() >= MAX_REMEMBERED_SIZES
             && let Some(&old) = map.keys().next()
@@ -167,6 +212,12 @@ mod tests {
         (b.bounds.width, b.bounds.height)
     }
 
+    fn size_and_flush(dom: &SlabDom, id: &str) -> (f32, f32) {
+        let sz = size_of(dom, id);
+        super::flush_cis_for_rendering(dom);
+        sz
+    }
+
     #[test]
     fn cis_auto_remembers_logical_size_and_clears_on_loss_or_disconnect() {
         let html = r#"<!doctype html><html><body>
@@ -184,7 +235,7 @@ mod tests {
             "width:max-content;height:max-content;contain-intrinsic-size:auto 1px auto 2px;"
                 .to_string(),
         );
-        assert_eq!(size_of(&dom, "t"), (100.0, 50.0));
+        assert_eq!(size_and_flush(&dom, "t"), (100.0, 50.0));
 
         dom.get_mut(t).expect("t").set_attr(
             "style",
@@ -203,7 +254,7 @@ mod tests {
         );
         assert_eq!(size_of(&dom, "t"), (50.0, 100.0));
 
-        // Losing cis:auto clears the remembered size.
+        // Losing cis:auto clears the remembered size immediately.
         dom.get_mut(t).expect("t").set_attr(
             "style",
             "width:max-content;height:max-content;content-visibility:hidden;".to_string(),
@@ -216,7 +267,7 @@ mod tests {
         );
         assert_eq!(size_of(&dom, "t"), (1.0, 2.0));
 
-        // Re-record 0x0 and verify it overrides fallback.
+        // Re-record 0x0 and verify it overrides fallback after rendering flush.
         dom.get_mut(c)
             .expect("c")
             .set_attr("style", "width:0;height:0;".to_string());
@@ -225,7 +276,7 @@ mod tests {
             "width:max-content;height:max-content;contain-intrinsic-size:auto 1px auto 2px;"
                 .to_string(),
         );
-        assert_eq!(size_of(&dom, "t"), (0.0, 0.0));
+        assert_eq!(size_and_flush(&dom, "t"), (0.0, 0.0));
         dom.get_mut(c)
             .expect("c")
             .set_attr("style", "width:100px;height:50px;".to_string());
@@ -236,11 +287,97 @@ mod tests {
         );
         assert_eq!(size_of(&dom, "t"), (0.0, 0.0));
 
-        // Disconnect clears remembered size.
+        // Disconnect clears remembered size on rendering flush.
+        dom.detach(t);
+        let styles = compute_styles(&dom);
+        let _ = compute_layout(&dom, &styles, Viewport::default());
+        super::flush_cis_for_rendering(&dom);
+        dom.append_child(p, t);
+        assert_eq!(size_of(&dom, "t"), (1.0, 2.0));
+    }
+
+    #[test]
+    fn cis_auto_defers_commit_and_disconnect_prune_until_rendering_step() {
+        let html = r#"<!doctype html><html><body>
+            <div id="p"><div id="t" style="width:max-content;height:max-content;contain-intrinsic-size:auto 1px auto 2px;"><div id="c" style="width:100px;height:50px;"></div></div></div>
+        </body></html>"#;
+        let mut dom = parse_html_chunked(html);
+        let p = slot_by_id(&dom, "p");
+        let t = slot_by_id(&dom, "t");
+        let c = slot_by_id(&dom, "c");
+
+        assert_eq!(size_and_flush(&dom, "t"), (100.0, 50.0));
+
+        // Change normal size without flushing: going back to skip-contents must keep 100x50.
+        dom.get_mut(c)
+            .expect("c")
+            .set_attr("style", "width:75px;height:25px;".to_string());
+        assert_eq!(size_of(&dom, "t"), (75.0, 25.0));
+        dom.get_mut(t).expect("t").set_attr(
+            "style",
+            "width:max-content;height:max-content;contain-intrinsic-size:auto 1px auto 2px;content-visibility:hidden;"
+                .to_string(),
+        );
+        assert_eq!(size_of(&dom, "t"), (100.0, 50.0));
+
+        // Detach + layout without rendering flush: reattaching must still keep 100x50.
         dom.detach(t);
         let styles = compute_styles(&dom);
         let _ = compute_layout(&dom, &styles, Viewport::default());
         dom.append_child(p, t);
+        assert_eq!(size_of(&dom, "t"), (100.0, 50.0));
+
+        // Detach + rendering flush: reattaching falls back to 1x2.
+        dom.detach(t);
+        super::flush_cis_for_rendering(&dom);
+        dom.append_child(p, t);
         assert_eq!(size_of(&dom, "t"), (1.0, 2.0));
+    }
+
+    #[test]
+    fn cis_auto_survives_becoming_inline() {
+        let html = r#"<!doctype html><html><body>
+            <div id="t" style="width:max-content;height:max-content;contain-intrinsic-size:auto 1px auto 2px;"><div id="c" style="width:100px;height:50px;"></div></div>
+        </body></html>"#;
+        let mut dom = parse_html_chunked(html);
+        let t = slot_by_id(&dom, "t");
+        let c = slot_by_id(&dom, "c");
+
+        assert_eq!(size_and_flush(&dom, "t"), (100.0, 50.0));
+
+        // Becoming non-atomic inline must not overwrite the remembered size with 0x0.
+        dom.get_mut(t).expect("t").set_attr(
+            "style",
+            "display:inline;width:max-content;height:max-content;contain-intrinsic-size:auto 1px auto 2px;"
+                .to_string(),
+        );
+        let _ = size_and_flush(&dom, "t");
+
+        dom.get_mut(c)
+            .expect("c")
+            .set_attr("style", "width:0;height:0;".to_string());
+        dom.get_mut(t).expect("t").set_attr(
+            "style",
+            "width:max-content;height:max-content;contain-intrinsic-size:auto 1px auto 2px;content-visibility:hidden;"
+                .to_string(),
+        );
+        assert_eq!(size_of(&dom, "t"), (100.0, 50.0));
+
+        // After leaving inline and laying out normally at 0x0, 0x0 becomes the remembered size.
+        dom.get_mut(t).expect("t").set_attr(
+            "style",
+            "width:max-content;height:max-content;contain-intrinsic-size:auto 1px auto 2px;"
+                .to_string(),
+        );
+        assert_eq!(size_and_flush(&dom, "t"), (0.0, 0.0));
+        dom.get_mut(c)
+            .expect("c")
+            .set_attr("style", "width:100px;height:50px;".to_string());
+        dom.get_mut(t).expect("t").set_attr(
+            "style",
+            "width:max-content;height:max-content;contain-intrinsic-size:auto 1px auto 2px;content-visibility:hidden;"
+                .to_string(),
+        );
+        assert_eq!(size_of(&dom, "t"), (0.0, 0.0));
     }
 }

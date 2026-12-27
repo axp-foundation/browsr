@@ -60,12 +60,13 @@ pub(super) fn compute_post_extract_flags(
             style.align_content.keyword,
             AlignKeyword::Normal | AlignKeyword::Auto | AlignKeyword::Stretch
         );
-    let has_js = is_blk
+    let has_js = (is_blk || (style.display == Display::Flex && style.writing_mode.is_vertical()))
         && child_slots.iter().flatten().any(|s| {
             styles.get(s).is_some_and(|cs| {
                 cs.justify_self.keyword != AlignKeyword::Auto
                     || (matches!(cs.position, Position::Absolute | Position::Fixed)
-                        && cs.align_self.keyword != AlignKeyword::Auto)
+                        && (cs.align_self.keyword != AlignKeyword::Auto
+                            || style.display == Display::Flex))
             })
         });
     PostExtractFlags {
@@ -112,16 +113,77 @@ pub(super) fn apply_post_extract_reflow(
     }
 }
 
-/// Containing-block geometry used to resolve `stretch` sizing keywords on abspos boxes.
+/// Containing-block geometry used to resolve `stretch` sizing keywords.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct StretchCb {
     pub(super) display: Display,
     pub(super) padding_left: f32,
     pub(super) padding_top: f32,
+    pub(super) padding_bottom: f32,
+    pub(super) border_top: f32,
+    pub(super) border_bottom: f32,
+}
+
+impl StretchCb {
+    pub(super) fn from_style(style: &ComputedStyle) -> Self {
+        let [bt, _, bb, _] = style.border_sides.used_widths();
+        Self {
+            display: style.display,
+            padding_left: finite_or(style.padding.left, 0.0).max(0.0),
+            padding_top: finite_or(style.padding.top, 0.0).max(0.0),
+            padding_bottom: finite_or(style.padding.bottom, 0.0).max(0.0),
+            border_top: finite_or(bt, 0.0).max(0.0),
+            border_bottom: finite_or(bb, 0.0).max(0.0),
+        }
+    }
 }
 
 /// Bitmask key for cross-axis flex-line `stretch` overrides: `(horizontal, is_max)`.
 pub(super) type FlexStretchOverrides = HashMap<(u32, bool, bool), f32>;
+
+/// Resolved pixel sizes for `width` (`true`) and `height` (`false`) `calc-size()` values.
+pub(super) type CalcSizeOverrides = HashMap<(u32, bool), f32>;
+
+/// Return the raw `calc-size(...)` expression stored for `width` or `height`, if any.
+pub(super) fn style_calc_size_raw(style: &ComputedStyle, horizontal: bool) -> Option<&str> {
+    let key = if horizontal { "width" } else { "height" };
+    let v = style.computed_colors.as_deref()?.get(key)?.as_str();
+    v.get(..10)
+        .is_some_and(|p| p.eq_ignore_ascii_case("calc-size("))
+        .then_some(v)
+}
+
+/// Resolve a `width: stretch` or `height: stretch` keyword into a `taffy::Dimension`.
+pub(super) fn resolve_stretch_dimension_with_cb(
+    style: &ComputedStyle,
+    horizontal: bool,
+    viewport: Viewport,
+    cb: Option<StretchCb>,
+    calc: &mut CalcTable,
+) -> Dimension {
+    if matches!(style.position, Position::Absolute | Position::Fixed) {
+        let (extra, pct) = stretch_limit_terms(style, horizontal, viewport, cb);
+        return Dimension::calc(calc.insert(-extra, pct, true));
+    }
+    let extra = if !horizontal
+        && let Some(info) = cb
+        && matches!(info.display, Display::Block | Display::TableCell)
+    {
+        let sep = |b: f32, p: f32, m: f32| if b > 0.0 || p > 0.0 { m.max(0.0) } else { 0.0 };
+        let mt = sep(info.border_top, info.padding_top, style.margin.top);
+        let mb = sep(info.border_bottom, info.padding_bottom, style.margin.bottom);
+        let [bt, _, bb, _] = style.border_sides.used_widths();
+        let pb = if style.border_box_sizing {
+            0.0
+        } else {
+            style.padding.top.max(0.0) + style.padding.bottom.max(0.0) + bt + bb
+        };
+        mt + mb + pb
+    } else {
+        stretch_box_extra(style, horizontal)
+    };
+    Dimension::calc(calc.insert(-extra, 100.0, true))
+}
 
 /// Resolve a `min-*` or `max-*` `stretch` sizing keyword into a `taffy` `calc()` limit.
 ///
@@ -137,6 +199,16 @@ pub(super) fn resolve_stretch_limit_with_cb(
     cb: Option<StretchCb>,
     calc: &mut CalcTable,
 ) -> taffy::LengthPercentageAuto {
+    let (extra, pct) = stretch_limit_terms(style, horizontal, viewport, cb);
+    taffy::LengthPercentageAuto::calc(calc.insert(-extra, pct, true))
+}
+
+fn stretch_limit_terms(
+    style: &ComputedStyle,
+    horizontal: bool,
+    viewport: Viewport,
+    cb: Option<StretchCb>,
+) -> (f32, f32) {
     let mut extra = stretch_box_extra(style, horizontal);
     let mut pct = 100.0_f32;
     if matches!(style.position, Position::Absolute | Position::Fixed) {
@@ -177,7 +249,7 @@ pub(super) fn resolve_stretch_limit_with_cb(
             }
         }
     }
-    taffy::LengthPercentageAuto::calc(calc.insert(-extra, pct, true))
+    (extra, pct)
 }
 
 fn stretch_box_extra(style: &ComputedStyle, horizontal: bool) -> f32 {
@@ -345,8 +417,99 @@ fn flex_item_metrics(
     }
 }
 
+/// Apply a `calc-size()` probe dimension on pass 1, or the resolved pixel length on pass 2.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn apply_calc_size_overrides(
+    out: &mut taffy::Style,
+    slot_idx: u32,
+    style: &ComputedStyle,
+    viewport: Viewport,
+    cb: Option<StretchCb>,
+    overrides: &CalcSizeOverrides,
+    calc: &mut CalcTable,
+) {
+    for horizontal in [true, false] {
+        let Some(raw) = style_calc_size_raw(style, horizontal) else {
+            continue;
+        };
+        if let Some(&px) = overrides.get(&(slot_idx, horizontal)) {
+            let dim = Dimension::length(px.max(0.0));
+            if horizontal {
+                out.size.width = dim;
+            } else {
+                out.size.height = dim;
+            }
+            continue;
+        }
+        let basis = crate::css::calc_size_basis(raw).unwrap_or("auto");
+        let probe = match basis.trim().to_ascii_lowercase().as_str() {
+            "min-content" => Dimension::min_content(),
+            "max-content" => Dimension::max_content(),
+            "fit-content" => Dimension::fit_content(),
+            "stretch" | "-webkit-fill-available" | "-moz-available" => {
+                resolve_stretch_dimension_with_cb(style, horizontal, viewport, cb, calc)
+            }
+            _ => Dimension::auto(),
+        };
+        if horizontal {
+            out.size.width = probe;
+            out.min_size.width = taffy::LengthPercentageAuto::auto();
+            out.max_size.width = taffy::LengthPercentageAuto::auto();
+        } else {
+            out.size.height = probe;
+            out.min_size.height = taffy::LengthPercentageAuto::auto();
+            out.max_size.height = taffy::LengthPercentageAuto::auto();
+        }
+    }
+}
+
+/// Evaluate `width` / `height` `calc-size()` expressions from the pass-1 intrinsic layout.
+pub(super) fn collect_calc_size_overrides(
+    arena: &LayoutArena,
+    styles: &StyleMap,
+    root_id: NodeId,
+) -> CalcSizeOverrides {
+    let mut out = CalcSizeOverrides::new();
+    let mut stack = vec![root_id];
+    while let Some(node_id) = stack.pop() {
+        for &child in arena.children(node_id) {
+            stack.push(child);
+        }
+        let LayoutNodeCtx::Slot(slot_idx) = arena.ctx(node_id) else {
+            continue;
+        };
+        let Some(style) = styles.get(&slot_idx) else {
+            continue;
+        };
+        let layout = arena.layout(node_id);
+        let insets = super::taffy_style::BoxInsets::of(style);
+        let font_px = f64::from(finite_or(style.font_size, 16.0).max(1.0));
+        let root_px = f64::from(finite_or(style.root_font_size, 16.0).max(1.0));
+        for horizontal in [true, false] {
+            let Some(raw) = style_calc_size_raw(style, horizontal) else {
+                continue;
+            };
+            let outer = if horizontal {
+                layout.size.width
+            } else {
+                layout.size.height
+            };
+            let basis_px = if style.border_box_sizing {
+                f64::from(finite_or(outer, 0.0).max(0.0))
+            } else {
+                let inset = if horizontal { insets.x } else { insets.y };
+                f64::from((finite_or(outer, 0.0) - inset).max(0.0))
+            };
+            if let Some(val) = crate::css::eval_calc_size(raw, basis_px, font_px, root_px) {
+                out.insert((slot_idx, horizontal), (val as f32).max(0.0));
+            }
+        }
+    }
+    out
+}
+
 /// Return `true` when any styled element requires `taffy_bridge` sizing, writing mode,
-/// block alignment, or pseudo-element box generation.
+/// block alignment, `calc-size()`, or pseudo-element box generation.
 pub(super) fn requires_taffy_for_sizing(styles: &StyleMap) -> bool {
     styles.has_pseudo_boxes()
         || styles.values().any(|s| {
@@ -356,6 +519,8 @@ pub(super) fn requires_taffy_for_sizing(styles: &StyleMap) -> bool {
                     || s.contain_intrinsic_height != crate::css::ContainIntrinsicAxis::None
                     || s.intrinsic_size_for(0) != ComputedStyle::INTRINSIC_NONE
                     || s.intrinsic_size_for(3) != ComputedStyle::INTRINSIC_NONE
+                    || style_calc_size_raw(s, true).is_some()
+                    || style_calc_size_raw(s, false).is_some()
                     || s.writing_mode.is_vertical()
                     || super::taffy_block_align::needs_block_alignment_taffy(s))
         })
@@ -749,5 +914,98 @@ mod tests {
         let tree = super::super::taffy_bridge::compute_layout(&dom, &styles, Viewport::default());
         assert!((box_for_id(&dom, &tree, "col-item").width - 55.0).abs() < 0.5);
         assert!((box_for_id(&dom, &tree, "row-item").height - 55.0).abs() < 0.5);
+    }
+
+    #[test]
+    fn block_height_stretch_respects_container_borders_and_writing_modes() {
+        let mut html = String::from(
+            r#"<!DOCTYPE html>
+<style>
+  .container { width: 50px; height: 50px; margin: 3px; position: relative; }
+  .child { margin: 1px 3px 5px 7px; font-size: 10px; }
+</style>"#,
+        );
+        let modes = [
+            "horizontal-tb",
+            "vertical-rl",
+            "vertical-lr",
+            "sideways-rl",
+            "sideways-lr",
+        ];
+        for (i, wm) in modes.iter().enumerate() {
+            html.push_str(&format!(
+                r#"<div class="container" style="border-top: 5px solid;"><div id="ht-{i}" class="child" style="writing-mode: {wm}; width: 20px; height: stretch;">x</div></div>
+<div class="container" style="border-top: 5px solid;"><div id="wt-{i}" class="child" style="writing-mode: {wm}; width: stretch; height: 20px;">x</div></div>
+<div class="container" style="border-right: 5px solid;"><div id="hr-{i}" class="child" style="writing-mode: {wm}; width: 20px; height: stretch;">x</div></div>
+<div class="container" style="border-right: 5px solid;"><div id="wr-{i}" class="child" style="writing-mode: {wm}; width: stretch; height: 20px;">x</div></div>"#,
+            ));
+        }
+        let dom = crate::dom::parse_html_chunked(&html);
+        let styles = crate::css::compute_styles(&dom);
+        let tree = super::super::taffy_bridge::compute_layout(&dom, &styles, Viewport::default());
+        for (i, wm) in modes.iter().enumerate() {
+            let ht = box_for_id(&dom, &tree, &format!("ht-{i}"));
+            let wt = box_for_id(&dom, &tree, &format!("wt-{i}"));
+            let hr = box_for_id(&dom, &tree, &format!("hr-{i}"));
+            let wr = box_for_id(&dom, &tree, &format!("wr-{i}"));
+            assert!(
+                (ht.width - 20.0).abs() < 0.5 && (ht.height - 49.0).abs() < 0.5,
+                "{wm} ht: {ht:?}"
+            );
+            assert!(
+                (wt.width - 40.0).abs() < 0.5 && (wt.height - 20.0).abs() < 0.5,
+                "{wm} wt: {wt:?}"
+            );
+            assert!(
+                (hr.width - 20.0).abs() < 0.5 && (hr.height - 50.0).abs() < 0.5,
+                "{wm} hr: {hr:?}"
+            );
+            assert!(
+                (wr.width - 40.0).abs() < 0.5 && (wr.height - 20.0).abs() < 0.5,
+                "{wm} wr: {wr:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn calc_size_resolves_against_before_pseudo_intrinsic_size() {
+        let html = r#"<!DOCTYPE html>
+<style>
+  .target { width: 100px; height: 50px; max-height: 100px; }
+  .target::before { display: block; content: ""; width: 125px; height: 75px; }
+</style>
+<div id="h" class="target"></div>
+<div id="w" class="target"></div>"#;
+        let dom = crate::dom::parse_html_chunked(html);
+        let mut styles = crate::css::compute_styles(&dom);
+        let h_slot = dom
+            .iter_slots()
+            .find(|s| s.attr("id") == Some("h"))
+            .map(|s| s.slot_index)
+            .expect("h");
+        let w_slot = dom
+            .iter_slots()
+            .find(|s| s.attr("id") == Some("w"))
+            .map(|s| s.slot_index)
+            .expect("w");
+        if let Some(mut s) = styles.get(&h_slot).cloned() {
+            s.computed_colors.get_or_insert_with(Box::default).insert(
+                "height".to_owned(),
+                "calc-size(max-content, 7.5px + size * 0.7)".to_owned(),
+            );
+            styles.insert(h_slot, s);
+        }
+        if let Some(mut s) = styles.get(&w_slot).cloned() {
+            s.computed_colors.get_or_insert_with(Box::default).insert(
+                "width".to_owned(),
+                "calc-size(max-content, 30px + size * 0.7)".to_owned(),
+            );
+            styles.insert(w_slot, s);
+        }
+        let tree = super::super::taffy_bridge::compute_layout(&dom, &styles, Viewport::default());
+        let h_box = box_for_id(&dom, &tree, "h");
+        let w_box = box_for_id(&dom, &tree, "w");
+        assert!((h_box.height - 60.0).abs() <= 0.5, "h_box={h_box:?}");
+        assert!((w_box.width - 117.5).abs() <= 0.5, "w_box={w_box:?}");
     }
 }

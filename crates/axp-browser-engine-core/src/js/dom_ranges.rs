@@ -419,6 +419,7 @@ fn notify_insert_before(
         let moved_slots: Vec<u32> = moved.iter().map(|h| h.slot).collect();
         crate::js::dom_bridge_install::sync_window_named_for_slots(vm, parent.doc_id, &moved_slots);
         crate::js::iframe_src::maybe_load_connected_blob_iframes(vm, parent.doc_id, moved);
+        crate::js::dom_insert_helpers::maybe_fire_connected_style_load(vm, parent.doc_id, moved);
     }
     if crate::js::observer::has_active_child_list_observer(vm) {
         record_child_list_mutation(vm, parent, moved.to_vec(), Vec::new());

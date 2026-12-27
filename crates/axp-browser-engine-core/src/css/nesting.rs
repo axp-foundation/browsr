@@ -1,13 +1,18 @@
 //! CSS Nesting flattening (`&` parent selector substitution and implicit descendant nesting).
 
-/// Split a style rule block body into `(direct_declarations, nested_blocks)`.
-///
-/// Each entry in `nested_blocks` is `(prelude, block_body)` for either a nested selector
-/// rule or a nested `@media`/`@supports`/`@container`/`@scope` rule.
+/// One source-ordered item inside a CSS style rule or `@scope` block body.
+pub(super) enum StyleBlockItem {
+    /// Contiguous direct declarations appearing in source order.
+    Decls(String),
+    /// Nested style rule or nested at-rule block `(prelude, body)`.
+    Nested { prelude: String, body: String },
+}
+
+/// Split a style rule block body into source-ordered direct declaration runs and nested blocks.
 #[must_use]
-pub(super) fn split_style_block(block: &str) -> (String, Vec<(String, String)>) {
+pub(super) fn split_style_block_ordered(block: &str) -> Vec<StyleBlockItem> {
+    let mut items = Vec::new();
     let mut decls = String::new();
-    let mut nested = Vec::new();
     let chars: Vec<(usize, char)> = block.char_indices().collect();
     let mut i = 0usize;
     let mut seg_start = 0usize;
@@ -44,8 +49,11 @@ pub(super) fn split_style_block(block: &str) -> (String, Vec<(String, String)>) 
             '{' => {
                 let prelude = strip_css_comments(&block[seg_start..byte_idx]);
                 if let Some((body, next_i)) = scan_braced_body(block, &chars, i + 1) {
+                    if !decls.trim().is_empty() {
+                        items.push(StyleBlockItem::Decls(std::mem::take(&mut decls)));
+                    }
                     if !prelude.is_empty() {
-                        nested.push((prelude, body));
+                        items.push(StyleBlockItem::Nested { prelude, body });
                     }
                     i = next_i;
                     seg_start = chars.get(i).map_or(block.len(), |&(b, _)| b);
@@ -59,6 +67,27 @@ pub(super) fn split_style_block(block: &str) -> (String, Vec<(String, String)>) 
 
     if seg_start < block.len() {
         decls.push_str(&block[seg_start..]);
+    }
+    if !decls.trim().is_empty() {
+        items.push(StyleBlockItem::Decls(decls));
+    }
+    items
+}
+
+/// Split a style rule block body into `(direct_declarations, nested_blocks)`.
+///
+/// Each entry in `nested_blocks` is `(prelude, block_body)` for either a nested selector
+/// rule or a nested `@media`/`@supports`/`@container`/`@scope` rule.
+#[must_use]
+#[cfg_attr(not(test), allow(dead_code))]
+pub(super) fn split_style_block(block: &str) -> (String, Vec<(String, String)>) {
+    let mut decls = String::new();
+    let mut nested = Vec::new();
+    for item in split_style_block_ordered(block) {
+        match item {
+            StyleBlockItem::Decls(d) => decls.push_str(&d),
+            StyleBlockItem::Nested { prelude, body } => nested.push((prelude, body)),
+        }
     }
     (decls, nested)
 }
@@ -313,6 +342,71 @@ pub(super) fn resolve_nested_scope_prelude(parent_sel: &str, scope_prelude: &str
     }
 }
 
+/// Return `false` when a nested style rule selector contains invalid CSS Nesting syntax
+/// (such as `&div` where a type selector immediately follows `&`).
+#[must_use]
+pub(crate) fn is_valid_nested_style_selector(selector: &str) -> bool {
+    let trimmed = selector.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let mut chars = trimmed.chars().peekable();
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    while let Some(ch) = chars.next() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if let Some(q) = quote {
+            if ch == '\\' {
+                escaped = true;
+            } else if ch == q {
+                quote = None;
+            }
+            continue;
+        }
+        match ch {
+            '"' | '\'' => quote = Some(ch),
+            '&' => {
+                if let Some(&next) = chars.peek()
+                    && (next.is_ascii_alphabetic() || next == '_' || (!next.is_ascii()))
+                {
+                    return false;
+                }
+            }
+            _ => {}
+        }
+    }
+    true
+}
+
+/// Canonicalize a nested selector list for CSSOM `selectorText` inside a style rule.
+///
+/// Prepends `& ` to each comma-separated relative selector that either starts with a
+/// combinator (`>`, `+`, `~`) or contains no unquoted `&`.
+#[must_use]
+pub(crate) fn canonicalize_nested_selector(nested: &str) -> String {
+    let mut parts = Vec::new();
+    for raw in super::values::split_top_level_commas(nested) {
+        let part = raw.trim();
+        if part.is_empty() {
+            continue;
+        }
+        let starts_combinator = part
+            .chars()
+            .next()
+            .is_some_and(|c| matches!(c, '>' | '+' | '~'));
+        let (_, has_amp) = replace_ampersand_outside_quotes(part, "&");
+        if starts_combinator || !has_amp {
+            parts.push(format!("& {part}"));
+        } else {
+            parts.push(part.to_owned());
+        }
+    }
+    parts.join(", ")
+}
+
 /// Rewrite a nested at-rule prelude and body against its enclosing style rule selector.
 pub(super) fn rewrite_nested_at_rule(
     parent_sel: &str,
@@ -346,6 +440,18 @@ mod tests {
         assert_eq!(nested.len(), 2);
         assert_eq!(nested[0].0, "& .child");
         assert_eq!(nested[1].0, "&:hover");
+    }
+
+    #[test]
+    fn splits_declarations_and_nested_blocks_in_source_order() {
+        let block = "--x: FAIL; & { --x: FAIL; } --x: PASS; & { --z: FAIL; } --z: PASS;";
+        let items = split_style_block_ordered(block);
+        assert_eq!(items.len(), 5);
+        assert!(matches!(&items[0], StyleBlockItem::Decls(d) if d.contains("--x: FAIL;")));
+        assert!(matches!(&items[1], StyleBlockItem::Nested { prelude, .. } if prelude == "&"));
+        assert!(matches!(&items[2], StyleBlockItem::Decls(d) if d.contains("--x: PASS;")));
+        assert!(matches!(&items[3], StyleBlockItem::Nested { prelude, .. } if prelude == "&"));
+        assert!(matches!(&items[4], StyleBlockItem::Decls(d) if d.contains("--z: PASS;")));
     }
 
     #[test]
@@ -391,5 +497,39 @@ mod tests {
             resolve_nested_scope_prelude(".a", "to (.c)"),
             "(.a) to (.c)"
         );
+    }
+
+    #[test]
+    fn canonicalizes_and_validates_nested_selectors() {
+        assert_eq!(canonicalize_nested_selector("> .bar"), "& > .bar");
+        assert_eq!(canonicalize_nested_selector("> & .bar"), "& > & .bar");
+        assert_eq!(canonicalize_nested_selector("+ .bar &"), "& + .bar &");
+        assert_eq!(
+            canonicalize_nested_selector("+ .bar, .foo, > .baz"),
+            "& + .bar, & .foo, & > .baz"
+        );
+        assert_eq!(canonicalize_nested_selector(".foo"), "& .foo");
+        assert_eq!(
+            canonicalize_nested_selector(".foo, .foo &"),
+            "& .foo, .foo &"
+        );
+        assert_eq!(canonicalize_nested_selector(".foo, .bar"), "& .foo, & .bar");
+        assert_eq!(
+            canonicalize_nested_selector(":is(.bar, .baz)"),
+            "& :is(.bar, .baz)"
+        );
+        assert_eq!(
+            canonicalize_nested_selector(":is(.bar, &.baz)"),
+            ":is(.bar, &.baz)"
+        );
+        assert_eq!(canonicalize_nested_selector("div&"), "div&");
+        assert_eq!(canonicalize_nested_selector("&&"), "&&");
+        assert!(!is_valid_nested_style_selector("&div"));
+        assert!(is_valid_nested_style_selector("div&"));
+        assert!(is_valid_nested_style_selector("&.class"));
+        assert!(is_valid_nested_style_selector("&#id"));
+        assert!(is_valid_nested_style_selector("&:hover"));
+        assert!(is_valid_nested_style_selector("&[attr]"));
+        assert!(is_valid_nested_style_selector("&&"));
     }
 }

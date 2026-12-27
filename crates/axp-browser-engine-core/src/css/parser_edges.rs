@@ -1,8 +1,11 @@
 //! Margin side parsing, border field sync, overscroll, and multicol declaration helpers.
 
 use super::color::parse_color_with_current;
-use super::types::{ComputedStyle, InheritedFlags};
-use super::units::{LengthContext, parse_px_length};
+use super::types::{
+    ComputedStyle, Cursor, Display, Float, InheritedFlags, Position, TextTransform, WhiteSpace,
+};
+use super::units::{LengthContext, parse_number_allow_nonfinite, parse_px_length};
+use super::writing_bidi::{ClearMode, UnicodeBidi, WritingMode};
 
 /// Parse one margin side into its pixel length and `auto` flag.
 pub(super) fn parse_margin_side(value: &str, ctx: &LengthContext) -> Option<(f32, bool)> {
@@ -202,5 +205,145 @@ pub(super) fn apply_contain_decl(
             true
         }
         _ => false,
+    }
+}
+
+pub(super) fn apply_opacity(style: &mut ComputedStyle, v: &str) {
+    if let Some(pct) = v.strip_suffix('%') {
+        if let Ok(num) = pct.trim().parse::<f32>()
+            && num.is_finite()
+        {
+            style.opacity = (num / 100.0).clamp(0.0, 1.0);
+        }
+    } else if let Some(num) = parse_number_allow_nonfinite(v) {
+        style.opacity = if num.is_nan() {
+            0.0
+        } else {
+            num.clamp(0.0, 1.0)
+        };
+    }
+}
+
+pub(super) fn apply_text_presentation_decl(
+    style: &mut ComputedStyle,
+    flags: &mut InheritedFlags,
+    property: &str,
+    v: &str,
+) {
+    match property {
+        "white-space" => {
+            if let Some(ws) = WhiteSpace::parse(v) {
+                style.white_space = ws;
+                flags.white_space_set = true;
+            }
+        }
+        "float" => {
+            if let Some(fl) = Float::parse(v) {
+                style.float = fl;
+            }
+        }
+        "clear" => {
+            if let Some(cl) = ClearMode::parse(v) {
+                style.clear = cl;
+            }
+        }
+        "writing-mode" => {
+            if let Some(wm) = WritingMode::parse(v) {
+                style.writing_mode = wm;
+                flags.writing_mode_set = true;
+            }
+        }
+        "unicode-bidi" => {
+            if let Some(ub) = UnicodeBidi::parse(v) {
+                style.unicode_bidi = ub;
+            }
+        }
+        "text-transform" => {
+            if let Some(tt) = TextTransform::parse(v) {
+                style.text_transform = tt;
+                flags.text_transform_set = true;
+            }
+        }
+        "cursor" => {
+            if let Some(cur) = parse_cursor(v) {
+                style.cursor = cur;
+                flags.cursor_set = true;
+            }
+        }
+        "-webkit-text-security" => {
+            style.webkit_text_security = v != "none";
+            flags.text_security_set = true;
+        }
+        _ => {}
+    }
+}
+
+pub(super) fn parse_display(value: &str, fallback: Display) -> Display {
+    match value {
+        "none" => Display::None,
+        "contents" => Display::Contents,
+        "flow-root" => Display::FlowRoot,
+        "block" | "list-item" => Display::Block,
+        "inline" | "inline-block" => Display::Inline,
+        "flex" | "inline-flex" => Display::Flex,
+        "grid" | "inline-grid" => Display::Grid,
+        "table" => Display::Table,
+        "table-row" => Display::TableRow,
+        "table-cell" => Display::TableCell,
+        _ => fallback,
+    }
+}
+
+pub(super) fn parse_position(value: &str, fallback: Position) -> Position {
+    match value {
+        "static" => Position::Static,
+        "relative" => Position::Relative,
+        "absolute" => Position::Absolute,
+        "fixed" => Position::Fixed,
+        "sticky" => Position::Sticky,
+        _ => fallback,
+    }
+}
+
+fn parse_cursor(value: &str) -> Option<Cursor> {
+    let keyword = value.split(',').next_back()?.trim();
+    match keyword {
+        "auto" => Some(Cursor::Auto),
+        "default" => Some(Cursor::Default),
+        "none" => Some(Cursor::None),
+        "context-menu" => Some(Cursor::ContextMenu),
+        "help" => Some(Cursor::Help),
+        "pointer" => Some(Cursor::Pointer),
+        "progress" => Some(Cursor::Progress),
+        "wait" => Some(Cursor::Wait),
+        "cell" => Some(Cursor::Cell),
+        "crosshair" => Some(Cursor::Crosshair),
+        "text" => Some(Cursor::Text),
+        "vertical-text" => Some(Cursor::VerticalText),
+        "alias" => Some(Cursor::Alias),
+        "copy" => Some(Cursor::Copy),
+        "move" => Some(Cursor::Move),
+        "no-drop" => Some(Cursor::NoDrop),
+        "not-allowed" => Some(Cursor::NotAllowed),
+        "grab" => Some(Cursor::Grab),
+        "grabbing" => Some(Cursor::Grabbing),
+        "all-scroll" => Some(Cursor::AllScroll),
+        "col-resize" => Some(Cursor::ColResize),
+        "row-resize" => Some(Cursor::RowResize),
+        "n-resize" => Some(Cursor::NResize),
+        "e-resize" => Some(Cursor::EResize),
+        "s-resize" => Some(Cursor::SResize),
+        "w-resize" => Some(Cursor::WResize),
+        "ne-resize" => Some(Cursor::NeResize),
+        "nw-resize" => Some(Cursor::NwResize),
+        "se-resize" => Some(Cursor::SeResize),
+        "sw-resize" => Some(Cursor::SwResize),
+        "ew-resize" => Some(Cursor::EwResize),
+        "ns-resize" => Some(Cursor::NsResize),
+        "nesw-resize" => Some(Cursor::NeswResize),
+        "nwse-resize" => Some(Cursor::NwseResize),
+        "zoom-in" => Some(Cursor::ZoomIn),
+        "zoom-out" => Some(Cursor::ZoomOut),
+        _ => None,
     }
 }

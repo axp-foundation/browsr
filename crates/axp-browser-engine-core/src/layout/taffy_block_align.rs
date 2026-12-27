@@ -1,12 +1,17 @@
 //! CSS Box Alignment Level 3 (`align-content` and `justify-self`) for block containers.
 
-use crate::css::{AlignKeyword, ComputedStyle, Display, Length, Position, StyleMap};
+use crate::css::{
+    AlignKeyword, Alignment, ComputedStyle, Display, FlexDirection, FlexWrap, Float, Length,
+    LineHeight, Position, StyleMap,
+};
+use crate::dom::{NodeKind, SlabDom};
 use crate::text_shaping::TextDirection;
 
 use super::float_layout::{FloatChildRecord, translate_boxes};
 use super::taffy_bridge::finite_or;
-use super::taffy_extract::resolve_length_px;
-use super::tree::LayoutBox;
+use super::taffy_extract::{resolve_length_px, vertical_block_width};
+use super::taffy_style::{BoxInsets, content_to_style_px};
+use super::tree::{LayoutBox, Viewport};
 
 /// Return `true` when `style` is a block container (including `inline-block`).
 pub(super) fn is_block_container(style: &ComputedStyle) -> bool {
@@ -14,13 +19,15 @@ pub(super) fn is_block_container(style: &ComputedStyle) -> bool {
         || style.display_computed.as_deref() == Some("inline-block")
 }
 
-/// Return `true` when an abspos box with both insets definite on the given physical axis
-/// must shrink-to-fit (`fit-content`) instead of stretching to fill the IMCB.
-pub(super) fn abspos_fits_content_on_axis(
+/// Resolve the preferred `taffy::Dimension` on one physical axis for an abspos box with
+/// both insets definite, respecting `justify-self`/`align-self` and replaced/aspect-ratio sizing.
+pub(super) fn abspos_axis_dim(
     style: &ComputedStyle,
     parent_vertical: bool,
     horizontal: bool,
-) -> bool {
+    has_natural: bool,
+    fallback: taffy::Dimension,
+) -> taffy::Dimension {
     let (start, end, size, intrinsic) = if horizontal {
         (
             style.left,
@@ -41,17 +48,45 @@ pub(super) fn abspos_fits_content_on_axis(
         || size != Length::Auto
         || intrinsic != ComputedStyle::INTRINSIC_NONE
     {
-        return false;
+        return fallback;
     }
     let kw = if horizontal == parent_vertical {
         style.align_self.keyword
     } else {
         style.justify_self.keyword
     };
-    !matches!(
+    if matches!(
         kw,
         AlignKeyword::Auto | AlignKeyword::Normal | AlignKeyword::Stretch
-    )
+    ) {
+        return if has_natural && kw == AlignKeyword::Stretch {
+            taffy::Dimension::auto()
+        } else {
+            fallback
+        };
+    }
+    if has_natural {
+        let (os, oe, osz) = if horizontal {
+            (style.top, style.bottom, style.height)
+        } else {
+            (style.left, style.right, style.width)
+        };
+        let okw = if horizontal == parent_vertical {
+            style.justify_self.keyword
+        } else {
+            style.align_self.keyword
+        };
+        return if okw == AlignKeyword::Stretch
+            && os != Length::Auto
+            && oe != Length::Auto
+            && osz == Length::Auto
+        {
+            taffy::Dimension::auto()
+        } else {
+            fallback
+        };
+    }
+    taffy::Dimension::fit_content()
 }
 
 /// Return `true` when `style` uses block-level `align-content` or `justify-self`
@@ -98,6 +133,13 @@ pub(super) fn apply_block_alignment(
     let pad_w = (pb.width - bl - br).max(0.0);
     let pad_h = (pb.height - bt - bb).max(0.0);
 
+    if pstyle.display == Display::Flex && pstyle.writing_mode.is_vertical() {
+        apply_vert_flex_abspos_staticpos(
+            pstyle, content_x, content_y, content_w, content_h, styles, recs, boxes,
+        );
+        return;
+    }
+
     if has_js {
         apply_block_justify_self(
             pstyle, content_x, content_y, content_w, content_h, styles, recs, boxes,
@@ -107,6 +149,278 @@ pub(super) fn apply_block_alignment(
     if align_c {
         apply_block_align_content(pstyle, content_y, content_h, styles, recs, boxes);
     }
+}
+
+/// Reposition `position: absolute` children with `auto` insets inside a vertical writing-mode
+/// flex container using the container's true physical main and cross axes.
+#[allow(clippy::too_many_arguments)]
+fn apply_vert_flex_abspos_staticpos(
+    pstyle: &ComputedStyle,
+    content_x: f32,
+    content_y: f32,
+    content_w: f32,
+    content_h: f32,
+    styles: &StyleMap,
+    recs: &[FloatChildRecord],
+    boxes: &mut [LayoutBox],
+) {
+    let def = ComputedStyle::default();
+    for rec in recs.iter().filter(|r| r.is_out_of_flow) {
+        let cs = styles.get(&rec.slot_idx).unwrap_or(&def);
+        if cs.position != Position::Absolute {
+            continue;
+        }
+        let Some(fb) = boxes.get(rec.start_idx).map(|b| b.bounds) else {
+            continue;
+        };
+        let (dx, dy) =
+            vert_flex_abspos_delta(pstyle, cs, fb, content_x, content_y, content_w, content_h);
+        if (dx.abs() > 1e-4 || dy.abs() > 1e-4)
+            && let Some(slice) = boxes.get_mut(rec.start_idx..rec.end_idx)
+        {
+            translate_boxes(slice, dx, dy);
+        }
+    }
+}
+
+fn vert_flex_abspos_delta(
+    pstyle: &ComputedStyle,
+    cs: &ComputedStyle,
+    fb: super::tree::Rect,
+    content_x: f32,
+    content_y: f32,
+    content_w: f32,
+    content_h: f32,
+) -> (f32, f32) {
+    let is_row = matches!(
+        pstyle.flex_direction,
+        FlexDirection::Row | FlexDirection::RowReverse
+    );
+    let is_rev = matches!(
+        pstyle.flex_direction,
+        FlexDirection::RowReverse | FlexDirection::ColumnReverse
+    );
+    let wrap_rev = pstyle.flex_wrap == FlexWrap::WrapReverse;
+    let block_rtl = pstyle.writing_mode.is_block_rtl();
+    let dir_rtl = pstyle.direction == Some(TextDirection::Rtl);
+    let eff_align: Alignment = if cs.align_self.keyword == AlignKeyword::Auto {
+        pstyle.align_items
+    } else {
+        cs.align_self
+    };
+    let (ml, mr) = (
+        finite_or(cs.margin.left, 0.0),
+        finite_or(cs.margin.right, 0.0),
+    );
+    let (mt, mb) = (
+        finite_or(cs.margin.top, 0.0),
+        finite_or(cs.margin.bottom, 0.0),
+    );
+    let (mut dx, mut dy) = (0.0_f32, 0.0_f32);
+    if is_row {
+        if cs.top == Length::Auto && cs.bottom == Length::Auto {
+            let target_y = if dir_rtl ^ is_rev {
+                content_y + content_h - fb.height - mb
+            } else {
+                content_y + mt
+            };
+            dy = target_y - fb.y;
+        }
+        if cs.left == Length::Auto && cs.right == Length::Auto {
+            let mut free = content_w - (fb.width + ml + mr);
+            if eff_align.safe == Some(true) {
+                free = free.max(0.0);
+            }
+            let child_start_high = if cs.writing_mode.is_vertical() {
+                cs.writing_mode.is_block_rtl()
+            } else {
+                cs.direction == Some(TextDirection::Rtl)
+            };
+            let offset = flex_cross_align_offset(
+                eff_align.keyword,
+                block_rtl ^ wrap_rev,
+                child_start_high,
+                free,
+            );
+            dx = (content_x + ml + offset) - fb.x;
+        }
+    } else {
+        if cs.left == Length::Auto && cs.right == Length::Auto {
+            let target_x = if block_rtl ^ is_rev {
+                content_x + content_w - fb.width - mr
+            } else {
+                content_x + ml
+            };
+            dx = target_x - fb.x;
+        }
+        if cs.top == Length::Auto && cs.bottom == Length::Auto {
+            let mut free = content_h - (fb.height + mt + mb);
+            if eff_align.safe == Some(true) {
+                free = free.max(0.0);
+            }
+            let child_start_high = if cs.writing_mode.is_vertical() {
+                cs.direction == Some(TextDirection::Rtl)
+            } else {
+                cs.writing_mode.is_block_rtl()
+            };
+            let offset = flex_cross_align_offset(
+                eff_align.keyword,
+                dir_rtl ^ wrap_rev,
+                child_start_high,
+                free,
+            );
+            dy = (content_y + mt + offset) - fb.y;
+        }
+    }
+    (dx, dy)
+}
+
+/// Compute cross-axis offset from the low physical edge for `align-self`/`align-items` on a flex
+/// container. In CSS Align 3, `left`/`right` do not apply to `align-self` and fall back to `start`.
+fn flex_cross_align_offset(
+    kw: AlignKeyword,
+    container_start_high: bool,
+    child_start_high: bool,
+    free: f32,
+) -> f32 {
+    let start_offset = if container_start_high { free } else { 0.0 };
+    let end_offset = if container_start_high { 0.0 } else { free };
+    match kw {
+        AlignKeyword::Center | AlignKeyword::SpaceAround | AlignKeyword::SpaceEvenly => free * 0.5,
+        AlignKeyword::End | AlignKeyword::FlexEnd | AlignKeyword::LastBaseline => end_offset,
+        AlignKeyword::SelfStart => {
+            if child_start_high {
+                free
+            } else {
+                0.0
+            }
+        }
+        AlignKeyword::SelfEnd => {
+            if child_start_high {
+                0.0
+            } else {
+                free
+            }
+        }
+        _ => start_offset,
+    }
+}
+
+/// Apply vertical writing-mode or shrink-to-fit (`fit-content`) width overrides to `taffy_style`.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn apply_shrink_to_fit_width(
+    dom: &SlabDom,
+    styles: &StyleMap,
+    slot_idx: u32,
+    style: &ComputedStyle,
+    parent_display: Option<Display>,
+    vp: Viewport,
+    taffy_style: &mut taffy::Style,
+) {
+    if taffy_style.size.width == taffy::Dimension::auto()
+        && let Some(vw) = vertical_shrink_to_fit_width(dom, slot_idx, style, parent_display, vp)
+    {
+        taffy_style.size.width = taffy::Dimension::length(vw);
+    }
+    if super::taffy_tracks::is_shrink_to_fit_grid(style)
+        || is_shrink_to_fit_orthogonal_container(dom, styles, slot_idx, style)
+    {
+        taffy_style.size.width = taffy::Dimension::fit_content();
+    }
+}
+
+/// Return the shrink-to-fit physical width of a vertical writing-mode box (`width: auto`),
+/// covering both out-of-flow boxes (delegated to `vertical_block_width`) and in-flow boxes.
+pub(super) fn vertical_shrink_to_fit_width(
+    dom: &SlabDom,
+    slot_idx: u32,
+    style: &ComputedStyle,
+    parent_display: Option<Display>,
+    vp: Viewport,
+) -> Option<f32> {
+    if style.is_size_contained() || style.intrinsic_size_for(0) != ComputedStyle::INTRINSIC_NONE {
+        return None;
+    }
+    if let Some(w) = vertical_block_width(dom, slot_idx, style, parent_display, vp) {
+        return Some(w);
+    }
+    if !style.writing_mode.is_vertical()
+        || style.width != Length::Auto
+        || matches!(
+            style.display,
+            Display::Grid | Display::Flex | Display::Table | Display::TableRow | Display::TableCell
+        )
+        || matches!(parent_display, Some(Display::Grid | Display::Flex))
+        || matches!(style.position, Position::Absolute | Position::Fixed)
+    {
+        return None;
+    }
+    let fp = finite_or(style.font_size, 16.0).max(1.0);
+    let lh = match style.line_height {
+        LineHeight::Normal => fp * 1.2,
+        LineHeight::Number(n) => fp * finite_or(n, 1.2).max(0.0),
+        LineHeight::Px(px) => finite_or(px, fp * 1.2).max(0.0),
+        LineHeight::Percent(p) => fp * finite_or(p, 120.0).max(0.0) / 100.0,
+    };
+    let ah = match style.height {
+        Length::Px(px) => finite_or(px, vp.height).max(0.0),
+        Length::Percent(p) => finite_or(vp.height * p / 100.0, vp.height).max(0.0),
+        other => other
+            .resolve_viewport_px(vp.width, vp.height)
+            .unwrap_or(vp.height),
+    };
+    let (mut st, mut chars) = (vec![slot_idx], 0usize);
+    while let Some(id) = st.pop() {
+        let Some(node) = dom.get(id) else { continue };
+        match &node.kind {
+            NodeKind::Text(t) => chars += t.trim().chars().count(),
+            _ => st.extend(node.children.iter().rev().copied()),
+        }
+    }
+    let cols = if chars == 0 {
+        0
+    } else {
+        chars.div_ceil((ah / fp).floor().max(1.0) as usize)
+    };
+    Some(content_to_style_px(
+        cols as f32 * lh,
+        BoxInsets::of(style).x,
+        style,
+    ))
+}
+
+/// Return `true` when `style` is a shrink-to-fit `inline-block` or `float` container with
+/// `width: auto` that wraps a vertical writing-mode descendant.
+pub(super) fn is_shrink_to_fit_orthogonal_container(
+    dom: &SlabDom,
+    styles: &StyleMap,
+    slot_idx: u32,
+    style: &ComputedStyle,
+) -> bool {
+    let is_stf =
+        style.float != Float::None || style.display_computed.as_deref() == Some("inline-block");
+    if !is_stf
+        || style.width != Length::Auto
+        || style.intrinsic_size_for(0) != ComputedStyle::INTRINSIC_NONE
+    {
+        return false;
+    }
+    let mut stack = vec![slot_idx];
+    while let Some(id) = stack.pop() {
+        let Some(slot) = dom.get(id) else { continue };
+        for &child in &slot.children {
+            let Some(cs) = styles.get(&child) else {
+                continue;
+            };
+            if cs.writing_mode.is_vertical() {
+                return true;
+            }
+            if cs.display_computed.as_deref() == Some("inline-block") {
+                stack.push(child);
+            }
+        }
+    }
+    false
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -129,11 +443,11 @@ fn apply_abspos_alignment(
         }
         // Align along CB inline axis (`justify-self`).
         align_abspos_axis(
-            pstyle, cs, true, cb_vert, pad_x, pad_y, pad_w, pad_h, rec, boxes,
+            pstyle, cs, styles, true, cb_vert, pad_x, pad_y, pad_w, pad_h, rec, boxes,
         );
         // Align along CB block axis (`align-self`).
         align_abspos_axis(
-            pstyle, cs, false, cb_vert, pad_x, pad_y, pad_w, pad_h, rec, boxes,
+            pstyle, cs, styles, false, cb_vert, pad_x, pad_y, pad_w, pad_h, rec, boxes,
         );
     }
 }
@@ -169,6 +483,7 @@ fn clamp_abspos_overflow(
 fn align_abspos_axis(
     pstyle: &ComputedStyle,
     cs: &ComputedStyle,
+    styles: &StyleMap,
     is_inline_axis: bool,
     cb_vert: bool,
     pad_x: f32,
@@ -222,22 +537,19 @@ fn align_abspos_axis(
     let imcb_end = pad_origin + pad_size - in_end;
     let imcb_size = (imcb_end - imcb_start).max(0.0);
     if kw == AlignKeyword::Stretch && size_len == Length::Auto {
-        let stretched = (imcb_size - m0 - m1).max(0.0);
-        let (dx, dy) = if physical_vert {
-            (0.0, (imcb_start + m0) - fb.y)
-        } else {
-            ((imcb_start + m0) - fb.x, 0.0)
-        };
-        if let Some(slice) = boxes.get_mut(rec.start_idx..rec.end_idx) {
-            translate_boxes(slice, dx, dy);
-            if let Some(b) = slice.first_mut() {
-                if physical_vert {
-                    b.bounds.height = stretched;
-                } else {
-                    b.bounds.width = stretched;
-                }
-            }
-        }
+        super::float_layout::apply_abspos_stretch(
+            cs,
+            styles,
+            rec,
+            fb,
+            is_inline_axis,
+            physical_vert,
+            imcb_start,
+            imcb_size,
+            m0,
+            m1,
+            boxes,
+        );
         return;
     }
     let size = if physical_vert { fb.height } else { fb.width };
@@ -428,20 +740,33 @@ fn apply_block_align_content(
     let def = ComputedStyle::default();
     let (mut min_y, mut max_y) = (f32::INFINITY, f32::NEG_INFINITY);
     for rec in recs.iter().filter(|r| !r.is_out_of_flow) {
-        let Some(fb) = boxes.get(rec.start_idx).map(|b| b.bounds) else {
+        let Some(slice) = boxes.get(rec.start_idx..rec.end_idx) else {
+            continue;
+        };
+        let Some(fb_box) = slice.first() else {
             continue;
         };
         let cs = styles.get(&rec.slot_idx).unwrap_or(&def);
-        let rel_dy = if cs.position == Position::Relative {
-            resolve_length_px(cs.top, content_h)
-                .or_else(|| resolve_length_px(cs.bottom, content_h).map(|v| -v))
-                .unwrap_or(0.0)
-        } else {
-            0.0
-        };
-        let y0 = fb.y - rel_dy;
+        let y0 = fb_box.bounds.y - super::float_layout::rel_offset_y(cs, content_h);
         min_y = min_y.min(y0 - finite_or(cs.margin.top, 0.0).max(0.0));
-        max_y = max_y.max(y0 + fb.height + finite_or(cs.margin.bottom, 0.0).max(0.0));
+        max_y = max_y.max(y0 + fb_box.bounds.height + finite_or(cs.margin.bottom, 0.0).max(0.0));
+        for desc in slice.iter().skip(1) {
+            if let Some(ds) = styles.get(&desc.slot_index)
+                && ds.float != Float::None
+                && let Some(rdy) = super::float_layout::descendant_float_rel_dy(
+                    slice,
+                    desc,
+                    rec.slot_idx,
+                    styles,
+                    content_h,
+                )
+            {
+                let dy0 = desc.bounds.y - rdy;
+                min_y = min_y.min(dy0 - finite_or(ds.margin.top, 0.0).max(0.0));
+                max_y =
+                    max_y.max(dy0 + desc.bounds.height + finite_or(ds.margin.bottom, 0.0).max(0.0));
+            }
+        }
     }
     if !min_y.is_finite() || !max_y.is_finite() {
         return;
@@ -705,5 +1030,185 @@ mod tests {
             (tree.get(slot_by_id(&dom, "ov-neg")).expect("neg").bounds.y - (ovcb.y - 20.0)).abs()
                 < 0.5
         );
+    }
+
+    #[test]
+    fn vert_rl_flex_abspos_staticpos_align_self_matches_spec() {
+        let cases = [
+            ("auto", 10.0, -2.0),
+            ("normal", 10.0, -2.0),
+            ("stretch", 10.0, -2.0),
+            ("baseline", 10.0, -2.0),
+            ("last baseline", 2.0, 2.0),
+            ("center", 6.0, 0.0),
+            ("start", 10.0, -2.0),
+            ("end", 2.0, 2.0),
+            ("self-start", 2.0, 2.0),
+            ("self-end", 10.0, -2.0),
+            ("flex-start", 10.0, -2.0),
+            ("flex-end", 2.0, 2.0),
+            ("left", 10.0, -2.0),
+            ("right", 10.0, -2.0),
+        ];
+        let mut body = String::new();
+        for (i, (kw, _, _)) in cases.iter().enumerate() {
+            body.push_str(&format!(
+                r#"<div id="bp{i}" class="c big"><div id="bc{i}" class="a" style="align-self:{kw}"></div></div>
+                   <div id="sp{i}" class="c small"><div id="sc{i}" class="a" style="align-self:{kw}"></div></div>"#
+            ));
+        }
+        let html = format!(
+            r#"<!doctype html><html><head><style>
+                body {{ margin: 0; }}
+                .c {{ display: flex; position: relative; flex-flow: row; writing-mode: vertical-rl; padding: 1px 2px; border: 1px solid black; }}
+                .big {{ height: 10px; width: 16px; }}
+                .small {{ height: 2px; width: 4px; }}
+                .a {{ position: absolute; writing-mode: horizontal-tb; height: 6px; width: 8px; }}
+            </style></head><body>{body}</body></html>"#
+        );
+        let dom = parse_html_chunked(&html);
+        let styles = compute_styles(&dom);
+        let tree = compute_layout(&dom, &styles, Viewport::default());
+        for (i, (kw, exp_big_x, exp_small_x)) in cases.iter().enumerate() {
+            let bp = tree
+                .get(slot_by_id(&dom, &format!("bp{i}")))
+                .expect("bp")
+                .bounds;
+            let bc = tree
+                .get(slot_by_id(&dom, &format!("bc{i}")))
+                .expect("bc")
+                .bounds;
+            let off_x = bc.x - (bp.x + 1.0);
+            let off_y = bc.y - (bp.y + 1.0);
+            assert!(
+                (off_x - exp_big_x).abs() < 0.5,
+                "big {kw}: x={off_x} exp={exp_big_x}"
+            );
+            assert!((off_y - 1.0).abs() < 0.5, "big {kw}: y={off_y} exp=1.0");
+
+            let sp = tree
+                .get(slot_by_id(&dom, &format!("sp{i}")))
+                .expect("sp")
+                .bounds;
+            let sc = tree
+                .get(slot_by_id(&dom, &format!("sc{i}")))
+                .expect("sc")
+                .bounds;
+            let s_off_x = sc.x - (sp.x + 1.0);
+            let s_off_y = sc.y - (sp.y + 1.0);
+            assert!(
+                (s_off_x - exp_small_x).abs() < 0.5,
+                "small {kw}: x={s_off_x} exp={exp_small_x}"
+            );
+            assert!(
+                (s_off_y - 1.0).abs() < 0.5,
+                "small {kw}: y={s_off_y} exp=1.0"
+            );
+        }
+    }
+
+    #[test]
+    fn orthogonal_inflow_vertical_block_shrink_to_fit_width() {
+        let html = r#"<!doctype html><html><head><style>
+            body { margin: 0; font: 20px/1 sans-serif; }
+            .ib { display: inline-block; }
+            .fl { float: left; }
+            .target { writing-mode: vertical-rl; height: 3em; }
+            .b { border-right: 10px solid blue; }
+        </style></head><body>
+            <div id="ib1" class="ib"><div id="t1" class="target">HH</div></div>
+            <div id="ib2" class="ib"><div id="t2" class="target b">HHH</div></div>
+            <div id="fl1" class="fl"><div id="t3" class="target">HH</div></div>
+        </body></html>"#;
+        let dom = parse_html_chunked(html);
+        let styles = compute_styles(&dom);
+        let tree = compute_layout(&dom, &styles, Viewport::default());
+        let t1 = tree.get(slot_by_id(&dom, "t1")).expect("t1").bounds;
+        let t2 = tree.get(slot_by_id(&dom, "t2")).expect("t2").bounds;
+        let t3 = tree.get(slot_by_id(&dom, "t3")).expect("t3").bounds;
+        assert!((t1.width - 20.0).abs() < 0.5, "t1.width={}", t1.width);
+        assert!((t2.width - 30.0).abs() < 0.5, "t2.width={}", t2.width);
+        assert!((t3.width - 20.0).abs() < 0.5, "t3.width={}", t3.width);
+    }
+
+    #[test]
+    fn block_align_content_includes_descendant_float_height() {
+        let html = r#"<!doctype html><html><head><style>
+            html, body { margin: 0; padding: 0; font-size: 10px; }
+            .test { height: 50px; margin: 5px 10px; }
+            .float { float: right; height: 20px; width: 30px; }
+            .in-flow { margin-top: 10px; }
+        </style></head><body>
+            <div class="test" style="align-content: center;">
+                <div id="fc" class="float"></div>
+                <div class="in-flow"></div>
+                <div class="in-flow"><div id="fc2" class="float"></div></div>
+            </div>
+            <div class="test" style="align-content: end;">
+                <div id="fe" class="float"></div>
+                <div class="in-flow"></div>
+                <div class="in-flow"><div id="fe2" class="float"></div></div>
+            </div>
+        </body></html>"#;
+        let dom = parse_html_chunked(html);
+        let styles = compute_styles(&dom);
+        let tree = compute_layout(&dom, &styles, Viewport::default());
+        let fc = tree.get(slot_by_id(&dom, "fc")).expect("fc").bounds;
+        let fc2 = tree.get(slot_by_id(&dom, "fc2")).expect("fc2").bounds;
+        let fe = tree.get(slot_by_id(&dom, "fe")).expect("fe").bounds;
+        let fe2 = tree.get(slot_by_id(&dom, "fe2")).expect("fe2").bounds;
+        assert!((fc.y - 15.0).abs() < 0.5, "fc.y={}", fc.y);
+        assert!((fc2.y - 25.0).abs() < 0.5, "fc2.y={}", fc2.y);
+        assert!(
+            (fe.y - (fc.y + 65.0)).abs() < 0.5,
+            "fe.y={} fc.y={}",
+            fe.y,
+            fc.y
+        );
+        assert!(
+            (fe2.y - (fe.y + 10.0)).abs() < 0.5,
+            "fe2.y={} fe.y={}",
+            fe2.y,
+            fe.y
+        );
+    }
+
+    #[test]
+    fn abspos_stretch_propagates_aspect_ratio_and_preserves_replaced_size() {
+        let html = r#"<!doctype html><html><head><style>
+            body { margin: 0; }
+            .c { display: inline-block; position: relative; width: 60px; height: 60px; border: 4px solid; }
+            .i { position: absolute; inset: 5px 10px 5px 10px; }
+            .ch::before { aspect-ratio: 1/1; min-width: 20px; min-height: 20px; width: 100%; height: 100%; content: ''; display: block; }
+            .ar { aspect-ratio: 1/1; min-width: 20px; min-height: 20px; }
+        </style></head><body>
+            <div class="c"><div id="ch_s" class="i ch" style="justify-self:stretch;align-self:start;"></div></div>
+            <div class="c"><div id="ch_e" class="i ch" style="justify-self:start;align-self:stretch;"></div></div>
+            <div class="c"><div id="ar_s" class="i ar" style="justify-self:stretch;align-self:start;"></div></div>
+            <div class="c"><div id="ar_e" class="i ar" style="justify-self:start;align-self:stretch;"></div></div>
+            <div class="c"><canvas id="cv_0" width="10" height="10" class="i" style="justify-self:start;align-self:start;"></canvas></div>
+            <div class="c"><canvas id="cv_s" width="10" height="10" class="i" style="justify-self:stretch;align-self:start;"></canvas></div>
+            <div class="c"><canvas id="cv_e" width="10" height="10" class="i" style="justify-self:start;align-self:stretch;"></canvas></div>
+        </body></html>"#;
+        let dom = parse_html_chunked(html);
+        let styles = compute_styles(&dom);
+        let tree = compute_layout(&dom, &styles, Viewport::default());
+        for (id, ew, eh) in [
+            ("ch_s", 40.0, 40.0),
+            ("ch_e", 50.0, 50.0),
+            ("ar_s", 40.0, 40.0),
+            ("ar_e", 50.0, 50.0),
+            ("cv_0", 10.0, 10.0),
+            ("cv_s", 40.0, 40.0),
+            ("cv_e", 50.0, 50.0),
+        ] {
+            let b = tree.get(slot_by_id(&dom, id)).expect(id).bounds;
+            assert!(
+                (b.width - ew).abs() < 0.5 && (b.height - eh).abs() < 0.5,
+                "{id}: got {}x{}, expected {ew}x{eh}",
+                b.width,
+                b.height
+            );
+        }
     }
 }

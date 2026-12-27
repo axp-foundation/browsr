@@ -56,12 +56,13 @@ pub(super) fn apply_wave1_declaration(
         return true;
     }
     super::property_table_wave1::apply_grid_placement_computed(style, property, raw_value);
-    apply_gap10_declaration(style, property, raw_value, v)
+    apply_gap10_declaration(style, flags, property, raw_value, v)
         || apply_gap11_declaration(style, property, raw_value)
 }
 
 fn apply_gap10_declaration(
     style: &mut ComputedStyle,
+    flags: &mut InheritedFlags,
     property: &str,
     raw_value: &str,
     v: &str,
@@ -96,16 +97,17 @@ fn apply_gap10_declaration(
                 style.list_style_position = parsed.position;
                 style.list_style_image = (!matches!(parsed.image, BackgroundImage::None))
                     .then(|| Box::new(parsed.image));
+                (flags.list_style_type_set, flags.list_style_position_set) = (true, true);
             }
         }
         "list-style-type" => {
             if let Some(t) = ListStyleType::parse(raw_value) {
-                style.list_style_type = t;
+                (style.list_style_type, flags.list_style_type_set) = (t, true);
             }
         }
         "list-style-position" => {
             if let Some(p) = ListStylePosition::parse(v) {
-                style.list_style_position = p;
+                (style.list_style_position, flags.list_style_position_set) = (p, true);
             }
         }
         "quotes" => {
@@ -598,7 +600,9 @@ fn apply_gap2_declaration(
     raw_value: &str,
     v: &str,
 ) -> bool {
-    if apply_text_decoration_decl(style, property, v, &flags.lengths) {
+    if apply_text_decoration_decl(style, property, v, &flags.lengths)
+        || super::text_props::apply_text_decor_extra(style, property, raw_value, v)
+    {
         return true;
     }
     match property {
@@ -709,35 +713,30 @@ fn apply_text_decoration_decl(
     v: &str,
     ctx: &LengthContext,
 ) -> bool {
+    let td = &mut style.text_decoration;
     match property {
         "text-decoration" => {
-            if let Some(td) = TextDecoration::parse(v, ctx, style.color) {
-                style.text_decoration = td;
+            if let Some(parsed) = TextDecoration::parse(v, ctx, style.color) {
+                *td = parsed;
+                if let Some(map) = &mut style.computed_colors {
+                    map.remove("text-decoration-thickness");
+                }
             }
         }
-        "text-decoration-line" => {
-            if let Some(line) = TextDecorationLine::parse(v) {
-                style.text_decoration.line = line;
-            }
-        }
-        "text-decoration-style" => {
-            if let Some(ds) = TextDecorationStyle::parse(v) {
-                style.text_decoration.style = ds;
-            }
-        }
-        "text-decoration-color" => {
-            if let Some(c) = parse_color_with_current(v, style.color) {
-                style.text_decoration.color = Some(c);
-            }
-        }
+        "text-decoration-line" => td.line = TextDecorationLine::parse(v).unwrap_or(td.line),
+        "text-decoration-style" => td.style = TextDecorationStyle::parse(v).unwrap_or(td.style),
+        "text-decoration-color" => td.color = parse_color_with_current(v, style.color).or(td.color),
         "text-decoration-thickness" => {
             if let Some(th) = TextDecoration::parse_thickness(v, ctx) {
-                style.text_decoration.thickness = th;
+                td.thickness = th;
+                td.thickness_from_font = v.trim().eq_ignore_ascii_case("from-font");
+                super::text_props::set_computed_decor_length(style, property, v, ctx);
             }
         }
         "text-underline-offset" => {
-            if let Some(off) = TextDecoration::parse_underline_offset(v, ctx) {
-                style.text_decoration.underline_offset = off;
+            if let Some(uo) = TextDecoration::parse_underline_offset(v, ctx) {
+                td.underline_offset = uo;
+                super::text_props::set_computed_decor_length(style, property, v, ctx);
             }
         }
         _ => return false,

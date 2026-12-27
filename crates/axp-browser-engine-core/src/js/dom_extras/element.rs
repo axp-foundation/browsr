@@ -674,6 +674,28 @@ fn element_get_client_rects(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> Ecm
     if element_is_hidden_or_detached(vm, &handle) {
         return Ok(JsValue::from_handle(alloc_array(vm, Vec::new())?));
     }
+    let (sx, sy) = with_bridge(vm, |s| s.scroll_to.unwrap_or((0.0, 0.0))).unwrap_or((0.0, 0.0));
+    let fragmented = crate::js::doc_layout_cache::compute_doc_layout_and_styles(
+        vm,
+        handle.doc_id,
+        |dom, tree, styles| {
+            crate::layout::fragment_inline_rects_in_multicol(dom, styles, tree, None, handle.slot)
+        },
+    )?;
+    if let Some(rects) = fragmented {
+        let mut out = Vec::with_capacity(rects.len());
+        for r in rects {
+            let obj = crate::js::dom_ranges::build_dom_rect(
+                vm,
+                f64::from(r.x - sx),
+                f64::from(r.y - sy),
+                f64::from(r.width),
+                f64::from(r.height),
+            )?;
+            out.push(JsValue::from_handle(obj));
+        }
+        return Ok(JsValue::from_handle(alloc_array(vm, out)?));
+    }
     let rect = match this
         .as_handle()
         .and_then(|h| get_prop(vm, h, "getBoundingClientRect").ok())

@@ -16,8 +16,8 @@ use super::property_table_wave5::PROPERTY_TABLE_WAVE5;
 use super::types::{Color, Length, Overflow};
 use super::ua_defaults::{parse_font_size, parse_font_stretch, parse_font_weight};
 use super::units::{
-    LengthContext, has_valid_transform_angles, parse_length_percentage, parse_number,
-    parse_px_length,
+    LengthContext, has_valid_transform_angles, parse_integer, parse_length_percentage,
+    parse_number, parse_px_length,
 };
 use super::values::{parse_linear_gradient, parse_transform, split_top_level_commas};
 use super::values_ext::{SafeAreaInsets, resolve_env_references};
@@ -144,6 +144,11 @@ pub fn validate_property_value(name: &str, value: &str) -> bool {
     if lower.is_empty() {
         return false;
     }
+    if raw_name.eq_ignore_ascii_case("-webkit-perspective")
+        && super::units::parse_number(&lower).is_some_and(|n| n >= 0.0)
+    {
+        return true;
+    }
     if shorthand_longhands(meta.name).is_some() {
         let Some(expanded) = expand_shorthand(meta.name, &lower) else {
             return false;
@@ -166,7 +171,7 @@ fn validate_typed_value(name: &str, kind: PropertyValueKind, raw: &str, lower: &
             lower,
             "static" | "relative" | "absolute" | "fixed" | "sticky"
         ),
-        K::ZIndex => lower == "auto" || lower.parse::<i32>().is_ok(),
+        K::ZIndex => lower == "auto" || parse_integer(lower).is_some(),
         K::Order => lower.parse::<i32>().is_ok(),
         K::PointerEvents => matches!(lower, "auto" | "none" | "all"),
         K::Overflow => Overflow::parse(lower).is_some(),
@@ -178,7 +183,7 @@ fn validate_typed_value(name: &str, kind: PropertyValueKind, raw: &str, lower: &
         K::MarginSide => lower == "auto" || parse_length_percentage(lower, &ctx).is_some(),
         K::NonNegLength if name.starts_with("padding-") => is_non_neg_len_pct(lower, &ctx),
         K::NonNegLength => is_non_neg_px(lower, &ctx),
-        K::Gap => lower == "normal" || is_non_neg_px(lower, &ctx),
+        K::Gap => lower == "normal" || is_non_neg_len_pct(lower, &ctx),
         K::Color => is_valid_color(raw),
         K::Background => is_valid_background(lower, &ctx),
         K::BackgroundImage => is_valid_background_image(lower),
@@ -188,7 +193,10 @@ fn validate_typed_value(name: &str, kind: PropertyValueKind, raw: &str, lower: &
         K::BoxShadow => is_valid_box_shadow(lower, &ctx),
         K::FontSize => parse_font_size(lower, &ctx).is_some(),
         K::FontFamily => parse_font_family_list(raw).is_some(),
-        K::FontWeight => parse_font_weight(lower).is_some(),
+        K::FontWeight => {
+            parse_font_weight(lower).is_some()
+                || (lower.contains('(') && super::units::parse_number(lower).is_some())
+        }
         K::FontStyle => is_valid_font_style(lower),
         K::FontStretch => parse_font_stretch(lower).is_some(),
         K::WhiteSpace => WhiteSpace::parse(lower).is_some(),
@@ -572,7 +580,11 @@ fn is_valid_font_style(lower: &str) -> bool {
     let parts = split_top_level_whitespace(lower);
     match parts.as_slice() {
         ["normal" | "italic" | "oblique"] => true,
-        ["oblique", angle] => is_valid_angle(angle),
+        ["oblique", angle] => {
+            is_valid_angle(angle)
+                || super::units::parse_scaled_calc_value(angle, "deg", &LengthContext::default())
+                    .is_some()
+        }
         _ => false,
     }
 }
@@ -957,6 +969,15 @@ mod tests {
         ));
         assert!(eval_supports_query("(color: currentcolor) and (gap: 8px)"));
         assert!(eval_supports_query("(backdrop-filter: blur(4px))"));
+        assert!(validate_property_value("gap", "15%"));
+        assert!(validate_property_value("gap", "12px 10%"));
+        assert!(validate_property_value("gap", "calc(5px + 10%)"));
+        assert!(!validate_property_value("gap", "10px -5px"));
+        assert!(!validate_property_value("font-weight", "0"));
+        assert!(!validate_property_value("font-weight", "-7"));
+        assert!(!validate_property_value("font-weight", "1623"));
+        assert!(validate_property_value("font-weight", "calc(1em / 1px)"));
+        assert!(validate_property_value("font-weight", "400"));
     }
 
     #[test]
@@ -1013,5 +1034,32 @@ mod tests {
             node.attr("data-supports"),
             Some("true,false,true,true,false")
         );
+    }
+
+    #[test]
+    fn validates_transform_box_caret_shape_and_webkit_perspective() {
+        for val in [
+            "content-box",
+            "border-box",
+            "fill-box",
+            "stroke-box",
+            "view-box",
+        ] {
+            assert!(validate_property_value("transform-box", val), "{val}");
+        }
+        assert!(!validate_property_value("transform-box", "margin-box"));
+
+        for val in ["auto", "bar", "block", "underscore"] {
+            assert!(validate_property_value("caret-shape", val), "{val}");
+        }
+        assert!(!validate_property_value("caret-shape", "beam"));
+
+        for val in ["none", "1000", "25", "12px", "3.5em"] {
+            assert!(validate_property_value("-webkit-perspective", val), "{val}");
+        }
+        assert!(!validate_property_value("-webkit-perspective", "-5"));
+        assert!(!validate_property_value("-webkit-perspective", "50%"));
+        assert!(!validate_property_value("perspective", "1000"));
+        assert!(validate_property_value("perspective", "12px"));
     }
 }

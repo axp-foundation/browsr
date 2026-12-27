@@ -120,7 +120,9 @@ fn write_rule_decls(vm: &mut Vm, d: SheetRefData, new_decls: &str) -> EcmaResult
 }
 
 fn rewrite_rule_selector(vm: &mut Vm, d: SheetRefData, new_sel: &str) -> EcmaResult<()> {
-    let Some(trimmed) = normalize_nth_selectors(new_sel.trim()).filter(|s| !s.is_empty()) else {
+    let preprocessed = new_sel.replace('\0', "\u{FFFD}");
+    let Some(trimmed) = normalize_nth_selectors(preprocessed.trim()).filter(|s| !s.is_empty())
+    else {
         return Ok(());
     };
     let trimmed = trimmed.as_str();

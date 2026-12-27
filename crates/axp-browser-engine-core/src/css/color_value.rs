@@ -167,12 +167,7 @@ impl ComputedColor {
     #[must_use]
     pub fn to_css_string(self) -> String {
         if self.legacy_srgb {
-            let c = self.to_srgb_u8();
-            if c.a == 255 {
-                return format!("rgb({}, {}, {})", c.r, c.g, c.b);
-            }
-            let a = fmt_f64(f64::from(c.a) / 255.0);
-            return format!("rgba({}, {}, {}, {a})", c.r, c.g, c.b);
+            return super::border_format::format_color_css(self.to_srgb_u8());
         }
         let c0 = fmt_opt_chan(self.channels[0], false);
         let pct = matches!(self.space, ColorSpace::Hsl | ColorSpace::Hwb);
@@ -370,6 +365,64 @@ pub(super) fn is_color4_property(property: &str) -> bool {
     )
 }
 
+pub(super) fn normalize_display_with_math(normalized_value: &str) -> Option<&'static str> {
+    if let Some(norm) = super::display_parse::normalize_display_value(normalized_value) {
+        return Some(norm);
+    }
+    match normalized_value
+        .split_ascii_whitespace()
+        .collect::<Vec<_>>()
+        .as_slice()
+    {
+        ["math"] | ["inline", "math"] | ["math", "inline"] => Some("inline"),
+        ["block", "math"] | ["math", "block"] => Some("block"),
+        _ => None,
+    }
+}
+
+pub(super) fn record_zoom_factor(style: &mut super::types::ComputedStyle, normalized_value: &str) {
+    let raw = normalized_value.trim();
+    let parsed = raw.strip_suffix('%').map_or_else(
+        || raw.parse::<f32>().ok(),
+        |p| p.trim().parse::<f32>().ok().map(|v| v / 100.0),
+    );
+    let Some(z) = parsed.filter(|v| v.is_finite() && *v >= 0.0) else {
+        return;
+    };
+    if (z - 1.0).abs() < 1e-6 {
+        if let Some(map) = &mut style.computed_colors {
+            map.remove("zoom");
+        }
+    } else {
+        style
+            .computed_colors
+            .get_or_insert_with(Box::default)
+            .insert("zoom".to_owned(), z.to_string());
+    }
+}
+
+pub(super) fn copy_computed_color_key(
+    style: &mut super::types::ComputedStyle,
+    src: Option<&super::types::ComputedStyle>,
+    property: &str,
+    initial: Option<&'static str>,
+) {
+    let val = src.and_then(|s| s.computed_colors.as_deref()?.get(property).cloned());
+    if let Some(v) = val {
+        style
+            .computed_colors
+            .get_or_insert_with(Box::default)
+            .insert(property.to_owned(), v);
+    } else if let Some(init) = initial {
+        style
+            .computed_colors
+            .get_or_insert_with(Box::default)
+            .insert(property.to_owned(), init.to_owned());
+    } else if let Some(map) = &mut style.computed_colors {
+        map.remove(property);
+    }
+}
+
 pub(super) fn is_inherited_color_property(property: &str) -> bool {
     matches!(
         property,
@@ -485,6 +538,10 @@ pub(super) fn record_computed_color(
     property: &str,
     normalized_value: &str,
 ) {
+    if property == "zoom" {
+        record_zoom_factor(style, normalized_value);
+        return;
+    }
     if property == "caret-color" {
         record_caret_color(style, flags, normalized_value);
         return;
@@ -528,24 +585,7 @@ pub(super) fn record_computed_color(
     };
     let is_dark = is_dark_color_scheme(style);
     if property == "background-image" {
-        if has_color4_syntax(normalized_value) {
-            let ctx = ColorParseContext {
-                current_color: style.color,
-                is_dark,
-            };
-            if let Some(formatted) =
-                super::gradient_canon::canonicalize_computed_gradient(normalized_value, ctx, fs)
-            {
-                style
-                    .computed_colors
-                    .get_or_insert_with(Box::default)
-                    .insert(property.to_owned(), formatted);
-                return;
-            }
-        }
-        if let Some(map) = &mut style.computed_colors {
-            map.remove(property);
-        }
+        record_background_image_color(style, normalized_value, is_dark, fs);
         return;
     }
     if matches!(property, "box-shadow" | "text-shadow") {
@@ -561,10 +601,84 @@ pub(super) fn record_computed_color(
         }
         return;
     }
+    if property == "border-color" {
+        record_border_color_shorthand(style, normalized_value, is_dark, fs);
+        return;
+    }
     if !is_color4_property(property) {
         return;
     }
+    record_color4_property(style, property, normalized_value, is_dark, fs);
+}
+
+fn record_border_color_shorthand(
+    style: &mut super::types::ComputedStyle,
+    normalized_value: &str,
+    is_dark: bool,
+    fs: f64,
+) {
+    let toks = split_top_ws(normalized_value);
+    let expanded = match toks.as_slice() {
+        [a] => [*a, *a, *a, *a],
+        [v, h] => [*v, *h, *v, *h],
+        [t, h, b] => [*t, *h, *b, *h],
+        [t, r, b, l] => [*t, *r, *b, *l],
+        _ => return,
+    };
+    for (prop, val) in [
+        ("border-top-color", expanded[0]),
+        ("border-right-color", expanded[1]),
+        ("border-bottom-color", expanded[2]),
+        ("border-left-color", expanded[3]),
+    ] {
+        record_color4_property(style, prop, val, is_dark, fs);
+    }
+}
+
+fn record_background_image_color(
+    style: &mut super::types::ComputedStyle,
+    normalized_value: &str,
+    is_dark: bool,
+    fs: f64,
+) {
     if has_color4_syntax(normalized_value) {
+        let ctx = ColorParseContext {
+            current_color: style.color,
+            is_dark,
+        };
+        if let Some(formatted) =
+            super::gradient_canon::canonicalize_computed_gradient(normalized_value, ctx, fs)
+        {
+            style
+                .computed_colors
+                .get_or_insert_with(Box::default)
+                .insert("background-image".to_owned(), formatted);
+            return;
+        }
+    }
+    if let Some(map) = &mut style.computed_colors {
+        map.remove("background-image");
+    }
+}
+
+fn record_color4_property(
+    style: &mut super::types::ComputedStyle,
+    property: &str,
+    normalized_value: &str,
+    is_dark: bool,
+    fs: f64,
+) {
+    if property == "outline-color"
+        && (normalized_value == "currentcolor" || normalized_value == "invert")
+    {
+        if let Some(map) = &mut style.computed_colors {
+            map.remove(property);
+        }
+        return;
+    }
+    if has_color4_syntax(normalized_value)
+        || (property == "outline-color" && normalized_value.starts_with("rgba("))
+    {
         let ctx = ColorParseContext {
             current_color: style.color,
             is_dark,
@@ -850,5 +964,47 @@ mod tests {
         )
         .unwrap();
         assert_eq!(narrow.to_css_string(), "oklch(0.4 0.3 50 / 0.52)");
+    }
+
+    #[test]
+    fn legacy_rgba_alpha_rounds_to_cssom_precision() {
+        assert_eq!(fmt("rgba(42, 53, 64, 0.75)"), "rgba(42, 53, 64, 0.75)");
+        assert_eq!(fmt("rgba(0, 0, 0, 0.5)"), "rgba(0, 0, 0, 0.5)");
+        assert_eq!(fmt("rgba(0, 255, 0, 1)"), "rgb(0, 255, 0)");
+    }
+
+    #[test]
+    fn border_color_shorthand_resolves_system_color_by_scheme() {
+        let mut light = super::super::types::ComputedStyle::default();
+        let mut dark = super::super::types::ComputedStyle::default();
+        let mut flags = super::super::types::InheritedFlags::default();
+        record_computed_color(&mut light, &mut flags, "color-scheme", "light");
+        record_computed_color(&mut dark, &mut flags, "color-scheme", "dark");
+        record_computed_color(&mut light, &mut flags, "border-color", "menu");
+        record_computed_color(&mut dark, &mut flags, "border-color", "menu");
+        for prop in [
+            "border-top-color",
+            "border-right-color",
+            "border-bottom-color",
+            "border-left-color",
+        ] {
+            assert_eq!(
+                light
+                    .computed_colors
+                    .as_deref()
+                    .and_then(|m| m.get(prop))
+                    .map(String::as_str),
+                Some("rgb(255, 255, 255)"),
+                "light {prop}"
+            );
+            assert_eq!(
+                dark.computed_colors
+                    .as_deref()
+                    .and_then(|m| m.get(prop))
+                    .map(String::as_str),
+                Some("rgb(43, 43, 43)"),
+                "dark {prop}"
+            );
+        }
     }
 }

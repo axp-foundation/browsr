@@ -50,6 +50,7 @@ pub(super) fn take_turn_state(
         child_frames: std::mem::take(&mut frame.child_frames),
         frame_tree: std::mem::take(&mut frame.frame_tree),
         font_faces,
+        images: frame.images.clone(),
     }
 }
 

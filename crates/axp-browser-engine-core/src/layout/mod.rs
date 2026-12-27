@@ -10,6 +10,7 @@ mod inline_flow;
 mod intrinsic;
 mod layout_arena;
 mod multicol;
+mod multicol_fragment;
 mod table_bridge;
 mod table_layout;
 mod table_sizing;
@@ -23,7 +24,9 @@ mod text_measure;
 mod text_wrap_shaped;
 mod tree;
 
+pub(crate) use cis_cache::flush_cis_for_rendering;
 pub use geometry::{ClientMetrics, OffsetMetrics, ScrollMetrics};
+pub(crate) use multicol_fragment::fragment_inline_rects_in_multicol;
 pub use taffy_bridge::{
     LayoutFontResolver, compute_layout, compute_layout_with_fonts, compute_layout_with_images,
     compute_layout_with_resources,

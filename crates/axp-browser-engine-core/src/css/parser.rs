@@ -16,10 +16,12 @@ use super::color::parse_color_with_current;
 use super::expand::{canonical_name, expand_shorthand, shorthand_longhands};
 use super::flex_grid::apply_flex_grid_declaration;
 use super::nesting::{
-    extract_at_keyword, resolve_nested_selector, resolve_scoped_style_selector,
-    rewrite_nested_at_rule, split_style_block, strip_at_keyword,
+    StyleBlockItem, extract_at_keyword, resolve_nested_selector, resolve_scoped_style_selector,
+    rewrite_nested_at_rule, split_style_block_ordered, strip_at_keyword,
 };
-use super::parser_edges::parse_margin_side;
+use super::parser_edges::{
+    apply_opacity, apply_text_presentation_decl, parse_display, parse_margin_side, parse_position,
+};
 use super::parser_props::{apply_multicol_decl, apply_overscroll_decl, apply_wave1_declaration};
 use super::property_registry::PropertyRegistry;
 use super::selector::parse_selector_list;
@@ -29,15 +31,11 @@ use super::transform_props::{
     parse_transform_list, parse_transform_origin,
 };
 use super::types::{
-    ComputedStyle, Cursor, Declaration, Display, Float, InheritedFlags, Length, Overflow, Position,
-    StyleRule, TextTransform, Visibility, WhiteSpace,
+    ComputedStyle, Declaration, InheritedFlags, Length, Overflow, StyleRule, Visibility,
 };
-use super::units::{
-    LengthContext, parse_length_percentage, parse_number_allow_nonfinite, parse_px_length,
-};
+use super::units::{LengthContext, parse_integer, parse_length_percentage, parse_px_length};
 use super::values::parse_transform;
 use super::values_ext::{SafeAreaInsets, resolve_env_references, resolve_image_set};
-use super::writing_bidi::{ClearMode, UnicodeBidi, WritingMode};
 
 const MAX_AT_RULE_DEPTH: usize = 16;
 
@@ -67,6 +65,7 @@ struct RuleContext {
     layer_rank: Option<usize>,
     container_query: Option<ContainerQuery>,
     scope: Option<ScopeRule>,
+    is_starting_style: bool,
     depth: usize,
 }
 
@@ -76,6 +75,7 @@ pub(super) fn parse_stylesheet(css: &str, ctx: &mut ParseContext<'_>) {
         layer_rank: None,
         container_query: None,
         scope: None,
+        is_starting_style: false,
         depth: 0,
     };
     parse_stylesheet_inner(css, ctx, &root_rule_ctx);
@@ -164,42 +164,44 @@ fn emit_style_rule(
     ctx: &mut ParseContext<'_>,
     rule_ctx: &RuleContext,
 ) {
-    let (direct_decls, nested_blocks) = split_style_block(block_text);
-    let decls = parse_declaration_list_pooled(&direct_decls, &mut ctx.string_pool);
-    if !decls.is_empty() {
-        let decls: Arc<[Declaration]> = Arc::from(decls);
-        let scoped_sel;
-        let effective_sel = if rule_ctx.scope.is_some() {
-            scoped_sel = resolve_scoped_style_selector(selector_str);
-            scoped_sel.as_str()
-        } else {
-            selector_str
-        };
-        let selector_list = parse_selector_list(effective_sel);
-        for selector in selector_list.selectors {
-            ctx.out.push(StyleRule {
-                selector: Arc::new(selector),
-                declarations: Arc::clone(&decls),
-                layer_rank: rule_ctx.layer_rank,
-                container_query: rule_ctx.container_query.clone(),
-                scope: rule_ctx.scope.clone(),
-                order: *ctx.next_order,
-            });
-            *ctx.next_order = ctx.next_order.saturating_add(1);
-        }
-    }
-    if nested_blocks.is_empty() || rule_ctx.depth >= MAX_AT_RULE_DEPTH {
-        return;
-    }
     let mut nested_ctx = rule_ctx.clone();
     nested_ctx.depth = rule_ctx.depth.saturating_add(1);
-    for (nested_prelude, nested_body) in nested_blocks {
-        if let Some(kw) = extract_at_keyword(&nested_prelude) {
-            let (p, b) = rewrite_nested_at_rule(selector_str, &kw, &nested_prelude, &nested_body);
-            handle_at_rule_block(&kw, &p, &b, ctx, &nested_ctx);
-        } else {
-            let flat_sel = resolve_nested_selector(selector_str, &nested_prelude);
-            emit_style_rule(&flat_sel, &nested_body, ctx, &nested_ctx);
+    for item in split_style_block_ordered(block_text) {
+        match item {
+            StyleBlockItem::Decls(d) => {
+                let decls = parse_declaration_list_pooled(&d, &mut ctx.string_pool);
+                if decls.is_empty() {
+                    continue;
+                }
+                let decls: Arc<[Declaration]> = Arc::from(decls);
+                let scoped = rule_ctx
+                    .scope
+                    .is_some()
+                    .then(|| resolve_scoped_style_selector(selector_str));
+                let sel = scoped.as_deref().unwrap_or(selector_str);
+                for selector in parse_selector_list(sel).selectors {
+                    ctx.out.push(StyleRule {
+                        selector: Arc::new(selector),
+                        declarations: Arc::clone(&decls),
+                        layer_rank: rule_ctx.layer_rank,
+                        container_query: rule_ctx.container_query.clone(),
+                        scope: rule_ctx.scope.clone(),
+                        is_starting_style: rule_ctx.is_starting_style,
+                        order: *ctx.next_order,
+                    });
+                    *ctx.next_order = ctx.next_order.saturating_add(1);
+                }
+            }
+            StyleBlockItem::Nested { prelude, body } if rule_ctx.depth < MAX_AT_RULE_DEPTH => {
+                if let Some(kw) = extract_at_keyword(&prelude) {
+                    let (p, b) = rewrite_nested_at_rule(selector_str, &kw, &prelude, &body);
+                    handle_at_rule_block(&kw, &p, &b, ctx, &nested_ctx);
+                } else {
+                    let flat_sel = resolve_nested_selector(selector_str, &prelude);
+                    emit_style_rule(&flat_sel, &body, ctx, &nested_ctx);
+                }
+            }
+            StyleBlockItem::Nested { .. } => {}
         }
     }
 }
@@ -241,12 +243,17 @@ fn handle_at_rule_block(
                 emit_scope_body(block_text, ctx, &next_ctx);
             }
         }
+        "starting-style" => {
+            next_ctx.is_starting_style = true;
+            parse_stylesheet_inner(block_text, ctx, &next_ctx);
+        }
         "font-face" => {
             let _ = ctx.font_faces.register_from_block(block_text);
         }
         "property" => {
-            let prop_name = strip_at_keyword(prelude, "property");
-            let _ = ctx.properties.parse_and_register(prop_name, block_text);
+            let _ = ctx
+                .properties
+                .parse_and_register(strip_at_keyword(prelude, "property"), block_text);
         }
         "layer" => {
             let name = strip_at_keyword(prelude, "layer").trim();
@@ -269,15 +276,16 @@ fn emit_scope_body(block_text: &str, ctx: &mut ParseContext<'_>, scope_ctx: &Rul
     if scope_ctx.depth > MAX_AT_RULE_DEPTH {
         return;
     }
-    let (direct_decls, nested_blocks) = split_style_block(block_text);
-    if !direct_decls.trim().is_empty() {
-        emit_style_rule(":where(:scope)", &direct_decls, ctx, scope_ctx);
-    }
-    for (nested_prelude, nested_body) in nested_blocks {
-        if let Some(kw) = extract_at_keyword(&nested_prelude) {
-            handle_at_rule_block(&kw, &nested_prelude, &nested_body, ctx, scope_ctx);
-        } else {
-            emit_style_rule(&nested_prelude, &nested_body, ctx, scope_ctx);
+    for item in split_style_block_ordered(block_text) {
+        match item {
+            StyleBlockItem::Decls(d) => emit_style_rule(":where(:scope)", &d, ctx, scope_ctx),
+            StyleBlockItem::Nested { prelude, body } => {
+                if let Some(kw) = extract_at_keyword(&prelude) {
+                    handle_at_rule_block(&kw, &prelude, &body, ctx, scope_ctx);
+                } else {
+                    emit_style_rule(&prelude, &body, ctx, scope_ctx);
+                }
+            }
         }
     }
 }
@@ -318,23 +326,30 @@ pub(super) fn parse_declaration_list_pooled(
         }
         let raw_val = parser.slice_from(val_start);
         let (cleaned, important) = strip_important(trim_css_ws(raw_val.trim_end_matches(';')));
+        let cleaned = normalize_escaped_eof(cleaned);
         if !cleaned.is_empty() {
-            let has_var = super::custom_props::contains_var_call(cleaned);
-            let value = intern_arc_str(pool, cleaned);
+            let has_var = super::custom_props::contains_var_call(&cleaned);
+            let value = intern_arc_str(pool, &cleaned);
             let normalized_value = if has_var || property.starts_with("--") {
                 intern_arc_str(pool, "")
             } else if cleaned.contains("env(") || cleaned.contains("ENV(") {
-                let resolved = resolve_env_references(cleaned, SafeAreaInsets::default());
+                let resolved = resolve_env_references(&cleaned, SafeAreaInsets::default());
                 intern_arc_str(pool, &trim_css_ws(&resolved).to_ascii_lowercase())
             } else if cleaned.bytes().any(|b| b.is_ascii_uppercase()) {
-                intern_arc_str(pool, &trim_css_ws(cleaned).to_ascii_lowercase())
+                intern_arc_str(pool, &trim_css_ws(&cleaned).to_ascii_lowercase())
             } else {
                 Arc::clone(&value)
             };
             if !has_var && shorthand_longhands(&property).is_some() {
-                for (name, longhand) in
-                    expand_shorthand(&property, &normalized_value).unwrap_or_default()
+                let expanded = expand_shorthand(&property, &normalized_value).unwrap_or_default();
+                if property.as_ref() == "gap"
+                    && expanded.iter().any(|(name, val)| {
+                        !super::property_table::validate_property_value(name, val)
+                    })
                 {
+                    continue;
+                }
+                for (name, longhand) in expanded {
                     let value = intern_arc_str(pool, &longhand);
                     decls.push(Declaration {
                         property: intern_arc_str(pool, name),
@@ -356,6 +371,48 @@ pub(super) fn parse_declaration_list_pooled(
         }
     }
     decls
+}
+
+fn normalize_escaped_eof(val: &str) -> Cow<'_, str> {
+    if !val.ends_with('\\') || val.bytes().rev().take_while(|&b| b == b'\\').count() % 2 == 0 {
+        return Cow::Borrowed(val);
+    }
+    let (mut quote, mut escaped, mut in_url) = (None::<char>, false, false);
+    let bytes = val.as_bytes();
+    for (i, ch) in val.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if let Some(q) = quote {
+            if ch == '\\' {
+                escaped = true;
+            } else if ch == q {
+                quote = None;
+            }
+            continue;
+        }
+        match ch {
+            '\\' => escaped = true,
+            '"' | '\'' => quote = Some(ch),
+            ')' => in_url = false,
+            'u' | 'U'
+                if bytes
+                    .get(i..i + 4)
+                    .is_some_and(|s| s.eq_ignore_ascii_case(b"url("))
+                    && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric()) =>
+            {
+                in_url = true;
+            }
+            _ => {}
+        }
+    }
+    let stem = &val[..val.len() - 1];
+    Cow::Owned(match quote {
+        Some(q) => format!("{stem}{q}"),
+        None if in_url => format!("{stem}\u{FFFD})"),
+        None => format!("{stem}\u{FFFD}"),
+    })
 }
 
 fn is_css_ws(ch: char) -> bool {
@@ -426,7 +483,8 @@ pub(super) fn apply_declaration_normalized(
         }
         "opacity" => apply_opacity(style, v),
         "position" => style.position = parse_position(v, style.position),
-        "z-index" => style.z_index = (v != "auto").then(|| v.parse::<i32>().ok()).flatten(),
+        "z-index" if v == "auto" => style.z_index = None,
+        "z-index" => style.z_index = parse_integer(v).or(style.z_index),
         "pointer-events" => {
             style.pointer_events_none = v == "none";
             flags.pointer_events_set = true;
@@ -481,6 +539,7 @@ pub(super) fn apply_declaration_normalized(
         | "transform"
         | "transform-origin"
         | "transform-style"
+        | "perspective"
         | "backface-visibility"
         | "scroll-behavior" => {
             apply_transform_and_compositing_decl(style, property, v, &flags.lengths);
@@ -505,22 +564,6 @@ pub(super) fn apply_declaration_normalized(
         }
         p if apply_wave1_declaration(style, flags, p, v, v) => {}
         _ => apply_flex_grid_declaration(style, property, v, &flags.lengths),
-    }
-}
-
-fn apply_opacity(style: &mut ComputedStyle, v: &str) {
-    if let Some(pct) = v.strip_suffix('%') {
-        if let Ok(num) = pct.trim().parse::<f32>()
-            && num.is_finite()
-        {
-            style.opacity = (num / 100.0).clamp(0.0, 1.0);
-        }
-    } else if let Some(num) = parse_number_allow_nonfinite(v) {
-        style.opacity = if num.is_nan() {
-            0.0
-        } else {
-            num.clamp(0.0, 1.0)
-        };
     }
 }
 
@@ -560,6 +603,13 @@ fn apply_transform_and_compositing_decl(
         "transform-style" => {
             if let Some(ts) = TransformStyle::parse(v) {
                 style.transform_style = ts;
+            }
+        }
+        "perspective" => {
+            if v.eq_ignore_ascii_case("none") {
+                style.perspective = None;
+            } else if let Some(px) = parse_px_length(v, ctx).filter(|p| p.is_finite() && *p > 0.0) {
+                style.perspective = Some(px);
             }
         }
         "backface-visibility" => {
@@ -612,134 +662,10 @@ fn apply_padding_side(style: &mut ComputedStyle, idx: usize, v: &str, ctx: &Leng
     set_non_negative_px(dst, v, ctx);
 }
 
-fn apply_text_presentation_decl(
-    style: &mut ComputedStyle,
-    flags: &mut InheritedFlags,
-    property: &str,
-    v: &str,
-) {
-    match property {
-        "white-space" => {
-            if let Some(ws) = WhiteSpace::parse(v) {
-                style.white_space = ws;
-                flags.white_space_set = true;
-            }
-        }
-        "float" => {
-            if let Some(fl) = Float::parse(v) {
-                style.float = fl;
-            }
-        }
-        "clear" => {
-            if let Some(cl) = ClearMode::parse(v) {
-                style.clear = cl;
-            }
-        }
-        "writing-mode" => {
-            if let Some(wm) = WritingMode::parse(v) {
-                style.writing_mode = wm;
-                flags.writing_mode_set = true;
-            }
-        }
-        "unicode-bidi" => {
-            if let Some(ub) = UnicodeBidi::parse(v) {
-                style.unicode_bidi = ub;
-            }
-        }
-        "text-transform" => {
-            if let Some(tt) = TextTransform::parse(v) {
-                style.text_transform = tt;
-                flags.text_transform_set = true;
-            }
-        }
-        "cursor" => {
-            if let Some(cur) = parse_cursor(v) {
-                style.cursor = cur;
-                flags.cursor_set = true;
-            }
-        }
-        "-webkit-text-security" => {
-            style.webkit_text_security = v != "none";
-            flags.text_security_set = true;
-        }
-        _ => {}
-    }
-}
-
 /// Resolve an `image-set(...)` URL candidate from a CSS `background` or `background-image` value.
 #[allow(dead_code)]
 pub(super) fn resolve_background_image_set(value: &str, device_pixel_ratio: f32) -> Option<String> {
     resolve_image_set(value, device_pixel_ratio)
-}
-
-fn parse_display(value: &str, fallback: Display) -> Display {
-    match value {
-        "none" => Display::None,
-        "contents" => Display::Contents,
-        "flow-root" => Display::FlowRoot,
-        "block" | "list-item" => Display::Block,
-        "inline" | "inline-block" => Display::Inline,
-        "flex" | "inline-flex" => Display::Flex,
-        "grid" | "inline-grid" => Display::Grid,
-        "table" => Display::Table,
-        "table-row" => Display::TableRow,
-        "table-cell" => Display::TableCell,
-        _ => fallback,
-    }
-}
-
-fn parse_position(value: &str, fallback: Position) -> Position {
-    match value {
-        "static" => Position::Static,
-        "relative" => Position::Relative,
-        "absolute" => Position::Absolute,
-        "fixed" => Position::Fixed,
-        "sticky" => Position::Sticky,
-        _ => fallback,
-    }
-}
-
-fn parse_cursor(value: &str) -> Option<Cursor> {
-    let keyword = value.split(',').next_back()?.trim();
-    match keyword {
-        "auto" => Some(Cursor::Auto),
-        "default" => Some(Cursor::Default),
-        "none" => Some(Cursor::None),
-        "context-menu" => Some(Cursor::ContextMenu),
-        "help" => Some(Cursor::Help),
-        "pointer" => Some(Cursor::Pointer),
-        "progress" => Some(Cursor::Progress),
-        "wait" => Some(Cursor::Wait),
-        "cell" => Some(Cursor::Cell),
-        "crosshair" => Some(Cursor::Crosshair),
-        "text" => Some(Cursor::Text),
-        "vertical-text" => Some(Cursor::VerticalText),
-        "alias" => Some(Cursor::Alias),
-        "copy" => Some(Cursor::Copy),
-        "move" => Some(Cursor::Move),
-        "no-drop" => Some(Cursor::NoDrop),
-        "not-allowed" => Some(Cursor::NotAllowed),
-        "grab" => Some(Cursor::Grab),
-        "grabbing" => Some(Cursor::Grabbing),
-        "all-scroll" => Some(Cursor::AllScroll),
-        "col-resize" => Some(Cursor::ColResize),
-        "row-resize" => Some(Cursor::RowResize),
-        "n-resize" => Some(Cursor::NResize),
-        "e-resize" => Some(Cursor::EResize),
-        "s-resize" => Some(Cursor::SResize),
-        "w-resize" => Some(Cursor::WResize),
-        "ne-resize" => Some(Cursor::NeResize),
-        "nw-resize" => Some(Cursor::NwResize),
-        "se-resize" => Some(Cursor::SeResize),
-        "sw-resize" => Some(Cursor::SwResize),
-        "ew-resize" => Some(Cursor::EwResize),
-        "ns-resize" => Some(Cursor::NsResize),
-        "nesw-resize" => Some(Cursor::NeswResize),
-        "nwse-resize" => Some(Cursor::NwseResize),
-        "zoom-in" => Some(Cursor::ZoomIn),
-        "zoom-out" => Some(Cursor::ZoomOut),
-        _ => None,
-    }
 }
 
 /// Assign a `<length-percentage>` or `auto`. An invalid value leaves `dst` unchanged.
@@ -815,5 +741,32 @@ mod tests {
         apply_declaration(&mut style, &mut flags, "border", "1px solid currentcolor");
         assert_eq!(style.background, style.color);
         assert_eq!(style.border_color, style.color);
+    }
+
+    #[test]
+    fn grid_gap_rejects_partial_invalid_pair() {
+        let decls = parse_declaration_list("grid-gap: 10px -5px;");
+        assert!(decls.is_empty());
+        let valid = parse_declaration_list("grid-gap: 12px 10%;");
+        assert_eq!(valid.len(), 2);
+        assert_eq!(valid[0].property.as_ref(), "row-gap");
+        assert_eq!(valid[0].value.as_ref(), "12px");
+        assert_eq!(valid[1].property.as_ref(), "column-gap");
+        assert_eq!(valid[1].value.as_ref(), "10%");
+    }
+
+    #[test]
+    fn escaped_eof_in_declaration_value_matches_css_syntax_3() {
+        for (input, expected) in [
+            (r"--foo:foo\", "foo\u{FFFD}"),
+            (r"--foo:1foo\", "1foo\u{FFFD}"),
+            (r"--foo:url(foo\", "url(foo\u{FFFD})"),
+            (r#"--foo:"foo\"#, r#""foo""#),
+            (r"--foo:foo\\", r"foo\\"),
+        ] {
+            let decls = parse_declaration_list(input);
+            assert_eq!(decls.len(), 1, "{input}");
+            assert_eq!(decls[0].value.as_ref(), expected, "{input}");
+        }
     }
 }

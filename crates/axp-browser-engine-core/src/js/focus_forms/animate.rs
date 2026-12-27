@@ -873,8 +873,8 @@ mod tests {
             logs,
             vec![
                 "inherit-gap:69px",
-                "initial-bg:rgba(0, 128, 0, 0.30196078)",
-                "cc-bg:rgba(0, 153, 102, 0.62745098)",
+                "initial-bg:rgba(0, 128, 0, 0.3)",
+                "cc-bg:rgba(0, 153, 102, 0.627)",
             ]
         );
     }

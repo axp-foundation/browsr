@@ -173,6 +173,7 @@ pub const PROPERTY_TABLE_WAVE5: &[PropertyMeta] = &[
     prop("font-variant-alternates", true, "normal", false, K::Wave4),
     prop("font-variant-emoji", true, "normal", false, K::Wave4),
     prop("font-variation-settings", true, "normal", false, K::Wave4),
+    prop("font-width", true, "normal", false, K::Wave4),
     prop("forced-color-adjust", true, "auto", false, K::Wave4),
     prop("frame-sizing", false, "auto", false, K::Wave4),
     prop("grid", false, "none", true, K::Wave4),
@@ -587,4 +588,154 @@ pub(super) fn is_valid_clip(lower: &str, ctx: &super::units::LengthContext) -> b
         && parts
             .into_iter()
             .all(|p| super::units::parse_length_percentage(p.trim(), ctx).is_some())
+}
+
+pub(super) fn is_valid_timing_function_list_ext(raw: &str) -> bool {
+    let parts = super::values::split_top_level_commas(raw.trim());
+    !parts.is_empty()
+        && parts.into_iter().all(|part| {
+            let item = part.trim();
+            if super::transitions::TimingFunction::parse(item).is_some() {
+                return true;
+            }
+            let lower = item.to_ascii_lowercase();
+            let Some(inner) = lower
+                .strip_prefix("linear(")
+                .and_then(|s| s.strip_suffix(')'))
+            else {
+                return false;
+            };
+            let stops = super::values::split_top_level_commas(inner.trim());
+            stops.len() >= 2 && stops.into_iter().all(is_valid_linear_easing_stop)
+        })
+}
+
+fn is_valid_linear_easing_stop(raw: &str) -> bool {
+    let tokens: Vec<&str> = raw.split_ascii_whitespace().collect();
+    if tokens.is_empty() || tokens.len() > 3 || super::units::parse_number(tokens[0]).is_none() {
+        return false;
+    }
+    tokens[1..].iter().all(|tok| {
+        tok.strip_suffix('%')
+            .is_some_and(|n| super::units::parse_number(n).is_some())
+    })
+}
+
+/// Validate Wave 7 CSS properties (`transform-box`, `caret-shape`, `perspective`).
+pub(super) fn validate_wave7_property(name: &str, lower: &str) -> bool {
+    match name {
+        "transform-box" => matches!(
+            lower,
+            "content-box" | "border-box" | "fill-box" | "stroke-box" | "view-box"
+        ),
+        "caret-shape" => matches!(lower, "auto" | "bar" | "block" | "underscore"),
+        "font-size-adjust" => {
+            matches!(lower, "none" | "from-font") || super::units::parse_number(lower).is_some()
+        }
+        "font-width" => {
+            super::ua_defaults::parse_font_stretch(lower).is_some()
+                || super::units::parse_scaled_calc_value(
+                    lower,
+                    "%",
+                    &super::units::LengthContext::default(),
+                )
+                .is_some()
+        }
+        "font-variation-settings" => {
+            lower == "normal"
+                || super::units::format_font_tag_calc_list(
+                    lower,
+                    &super::units::LengthContext::default(),
+                )
+                .is_some()
+        }
+        "font-variant-alternates" => {
+            lower == "normal"
+                || super::calc_size::resolve_font_variant_alternates_ident(
+                    lower,
+                    &super::units::LengthContext::default(),
+                )
+                .is_some()
+        }
+        "perspective" => {
+            lower == "none"
+                || (!lower.starts_with('-')
+                    && !lower.ends_with('%')
+                    && super::units::parse_length_percentage(
+                        lower,
+                        &super::units::LengthContext::default(),
+                    )
+                    .is_some())
+        }
+        _ => false,
+    }
+}
+
+/// Validate `font-variant-ligatures`, rejecting duplicates and mutually exclusive pairs.
+pub(super) fn is_valid_font_variant_ligatures(lower: &str) -> bool {
+    if matches!(lower, "normal" | "none") {
+        return true;
+    }
+    let parts = super::flex_grid::split_top_level_whitespace(lower);
+    if parts.is_empty() {
+        return false;
+    }
+    let mut seen: u8 = 0;
+    for part in parts {
+        let bit = match part {
+            "common-ligatures" | "no-common-ligatures" => 1 << 0,
+            "discretionary-ligatures" | "no-discretionary-ligatures" => 1 << 1,
+            "historical-ligatures" | "no-historical-ligatures" => 1 << 2,
+            "contextual" | "no-contextual" => 1 << 3,
+            _ => return false,
+        };
+        if seen & bit != 0 {
+            return false;
+        }
+        seen |= bit;
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validates_font_variant_ligatures_mutual_exclusion() {
+        assert!(is_valid_font_variant_ligatures("normal"));
+        assert!(is_valid_font_variant_ligatures("none"));
+        assert!(is_valid_font_variant_ligatures(
+            "common-ligatures no-discretionary-ligatures historical-ligatures no-contextual"
+        ));
+        assert!(!is_valid_font_variant_ligatures("none normal"));
+        assert!(!is_valid_font_variant_ligatures("normal common-ligatures"));
+        assert!(!is_valid_font_variant_ligatures(
+            "common-ligatures no-common-ligatures"
+        ));
+        assert!(!is_valid_font_variant_ligatures(
+            "common-ligatures common-ligatures"
+        ));
+        assert!(!is_valid_font_variant_ligatures(
+            "discretionary-ligatures no-discretionary-ligatures"
+        ));
+        assert!(!is_valid_font_variant_ligatures(
+            "historical-ligatures no-historical-ligatures"
+        ));
+        assert!(!is_valid_font_variant_ligatures("contextual no-contextual"));
+        assert!(!is_valid_font_variant_ligatures("25px"));
+    }
+
+    #[test]
+    fn validates_linear_easing_timing_function_stops() {
+        assert!(is_valid_timing_function_list_ext(
+            "linear(0 0%, 0.5 50%, 1 100%)"
+        ));
+        assert!(is_valid_timing_function_list_ext(
+            "linear(0 0%, 10 10%, 10 50%, 25.4 75%, 100 100%)"
+        ));
+        assert!(is_valid_timing_function_list_ext("linear(0 0%, 1 100%)"));
+        assert!(!is_valid_timing_function_list_ext("linear(0 0%)"));
+        assert!(is_valid_timing_function_list_ext("linear, ease, linear"));
+    }
 }

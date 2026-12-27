@@ -1,7 +1,9 @@
 //! Parser and canonical serializer for CSS `calc-size()` expressions.
 
+use cssparser::{ParseError, Parser, Token};
+
 use super::types::ComputedStyle;
-use super::units::LengthContext;
+use super::units::{LengthContext, format_finite_css_num, parse_number_with_ctx};
 
 fn physical_sizing_prop(property: &str, vertical: bool) -> Option<&'static str> {
     match property {
@@ -69,6 +71,116 @@ enum CsExpr {
     Call(String, Vec<CsExpr>),
 }
 
+/// Extract the basis argument from a CSS `calc-size(<basis>, <expr>)` value.
+pub(crate) fn calc_size_basis(raw: &str) -> Option<&str> {
+    let trimmed = raw.trim();
+    if !trimmed
+        .get(..10)
+        .is_some_and(|p| p.eq_ignore_ascii_case("calc-size("))
+    {
+        return None;
+    }
+    let inner = trimmed[10..].strip_suffix(')')?;
+    let args = split_top_level_comma(inner);
+    (args.len() == 2).then_some(args[0])
+}
+
+/// Evaluate a CSS `calc-size(<basis>, <expr>)` expression in pixels against `basis_px`.
+///
+/// For keyword bases (`auto`, `min-content`, `max-content`, `fit-content`, `stretch`, `any`),
+/// `size` resolves to `basis_px`. Nested `calc-size()` bases evaluate recursively.
+/// Returns `None` if `raw` is invalid or depends on an unresolved percentage.
+pub(crate) fn eval_calc_size(
+    raw: &str,
+    basis_px: f64,
+    font_px: f64,
+    root_font_px: f64,
+) -> Option<f64> {
+    let trimmed = raw.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    let inner = lower
+        .strip_prefix("calc-size(")
+        .and_then(|s| s.strip_suffix(')'))?;
+    let args = split_top_level_comma(inner);
+    if args.len() != 2 {
+        return None;
+    }
+    let size_px = eval_cs_basis(args[0], basis_px, font_px, root_font_px)?;
+    let expr = parse_cs_expr(args[1], font_px, root_font_px)?;
+    let result = eval_cs_expr(&expr, size_px)?;
+    result.is_finite().then_some(result)
+}
+
+fn eval_cs_basis(raw: &str, basis_px: f64, font_px: f64, root_font_px: f64) -> Option<f64> {
+    let t = raw.trim();
+    if t.starts_with("calc-size(") {
+        return eval_calc_size(t, basis_px, font_px, root_font_px);
+    }
+    if matches!(
+        t,
+        "auto" | "min-content" | "max-content" | "fit-content" | "stretch" | "any"
+    ) {
+        return basis_px.is_finite().then_some(basis_px);
+    }
+    let expr = parse_cs_atom_len(t, font_px, root_font_px)?;
+    eval_cs_expr(&expr, basis_px)
+}
+
+fn eval_cs_expr(expr: &CsExpr, size_px: f64) -> Option<f64> {
+    let val = match expr {
+        CsExpr::Num(n) | CsExpr::Px(n) => *n,
+        CsExpr::Pct(_) => return None,
+        CsExpr::Size => size_px,
+        CsExpr::Add(terms) => {
+            let mut sum = 0.0;
+            for term in terms {
+                sum += eval_cs_expr(term, size_px)?;
+            }
+            sum
+        }
+        CsExpr::Mul(items) => {
+            let mut prod = 1.0;
+            for item in items {
+                prod *= eval_cs_expr(item, size_px)?;
+            }
+            prod
+        }
+        CsExpr::Scaled { factor, inner } => factor * eval_cs_expr(inner, size_px)?,
+        CsExpr::Div(a, b) => {
+            let denom = eval_cs_expr(b, size_px)?;
+            if denom == 0.0 {
+                return None;
+            }
+            eval_cs_expr(a, size_px)? / denom
+        }
+        CsExpr::Call(name, args) => match name.as_str() {
+            "calc" if args.len() == 1 => eval_cs_expr(&args[0], size_px)?,
+            "min" if !args.is_empty() => {
+                let mut m = f64::INFINITY;
+                for arg in args {
+                    m = m.min(eval_cs_expr(arg, size_px)?);
+                }
+                m
+            }
+            "max" if !args.is_empty() => {
+                let mut m = f64::NEG_INFINITY;
+                for arg in args {
+                    m = m.max(eval_cs_expr(arg, size_px)?);
+                }
+                m
+            }
+            "clamp" if args.len() == 3 => {
+                let lo = eval_cs_expr(&args[0], size_px)?;
+                let mid = eval_cs_expr(&args[1], size_px)?;
+                let hi = eval_cs_expr(&args[2], size_px)?;
+                mid.min(hi).max(lo)
+            }
+            _ => return None,
+        },
+    };
+    val.is_finite().then_some(val)
+}
+
 /// Parse and canonicalize a CSS `calc-size(<basis>, <expr>)` value.
 ///
 /// Returns `None` if `raw` is not a valid `calc-size()` expression.
@@ -128,7 +240,7 @@ fn canonicalize_cs_basis(raw: &str, font_px: f64, root_font_px: f64) -> Option<S
     }
     if matches!(
         t,
-        "auto" | "min-content" | "max-content" | "fit-content" | "any"
+        "auto" | "min-content" | "max-content" | "fit-content" | "stretch" | "any"
     ) {
         return Some(t.to_owned());
     }
@@ -373,5 +485,177 @@ fn fmt_cs_expr(expr: &CsExpr, in_add: bool) -> String {
                 .join(" + ");
             if in_add { format!("({s})") } else { s }
         }
+    }
+}
+
+/// Return `true` when `value` contains a CSS Values 4 font-relative length unit.
+pub(super) fn contains_font_relative_unit(value: &str) -> bool {
+    fn scan(p: &mut Parser<'_>) -> bool {
+        let mut found = false;
+        while let Ok(tok) = p.next() {
+            match tok {
+                Token::Dimension { unit, .. } => {
+                    let u = unit.to_ascii_lowercase();
+                    if matches!(
+                        u.as_str(),
+                        "em" | "rem"
+                            | "ex"
+                            | "rex"
+                            | "cap"
+                            | "rcap"
+                            | "ch"
+                            | "rch"
+                            | "ic"
+                            | "ric"
+                            | "lh"
+                            | "rlh"
+                    ) {
+                        found = true;
+                    }
+                }
+                Token::Function(_) | Token::ParenthesisBlock => {
+                    found |= p
+                        .parse_nested_block(|nested| Ok::<_, ParseError<()>>(scan(nested)))
+                        .unwrap_or(false);
+                }
+                _ => {}
+            }
+        }
+        found
+    }
+    let mut parser = Parser::new(value);
+    scan(&mut parser)
+}
+
+/// Resolve a CSS Values 5 `ident(...)` function (string literals and numeric `calc()` args)
+/// using `ctx` for relative length evaluation.
+pub(super) fn resolve_css_ident_fn(raw: &str, ctx: &LengthContext) -> Option<String> {
+    let trimmed = raw.trim();
+    if !trimmed.ends_with(')')
+        || !trimmed
+            .get(..6)
+            .is_some_and(|p| p.eq_ignore_ascii_case("ident("))
+    {
+        return None;
+    }
+    let inner = trimmed.get(6..trimmed.len() - 1)?.trim();
+    let mut out = String::new();
+    let mut parser = Parser::new(inner);
+    while !parser.is_exhausted() {
+        let start = parser.position();
+        let tok = parser.next().ok()?.clone();
+        match tok {
+            Token::QuotedString(s) => out.push_str(s.as_ref()),
+            Token::Number { value, .. } if value.is_finite() => {
+                out.push_str(&format_finite_css_num(value));
+            }
+            Token::Function(_) => {
+                let _ = parser.parse_nested_block(|n| {
+                    while n.next().is_ok() {}
+                    Ok::<_, ParseError<()>>(())
+                });
+                let slice = parser.slice_from(start);
+                let n = parse_number_with_ctx(slice, ctx)?;
+                out.push_str(&format_finite_css_num(n));
+            }
+            _ => return None,
+        }
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+/// Resolve `font-variant-alternates` functional forms containing `ident(...)` (e.g. `stylistic(ident(...))`).
+pub(super) fn resolve_font_variant_alternates_ident(
+    raw: &str,
+    ctx: &LengthContext,
+) -> Option<String> {
+    let trimmed = raw.trim();
+    let open = trimmed.find('(')?;
+    let fn_name = trimmed[..open].trim().to_ascii_lowercase();
+    if !matches!(
+        fn_name.as_str(),
+        "stylistic" | "styleset" | "character-variant" | "swash" | "ornaments" | "annotation"
+    ) || !trimmed.ends_with(')')
+    {
+        return None;
+    }
+    let inner = trimmed.get(open + 1..trimmed.len() - 1)?.trim();
+    let ident = resolve_css_ident_fn(inner, ctx)?;
+    Some(format!("{fn_name}({ident})"))
+}
+
+/// Resolve `font-palette` or `font-variant-alternates` values containing `ident(...)` + `calc()`.
+pub(super) fn try_apply_font_ident_prop(
+    style: &mut ComputedStyle,
+    property: &str,
+    raw_value: &str,
+    ctx: &LengthContext,
+) -> bool {
+    let resolved = match property {
+        "font-palette" => resolve_css_ident_fn(raw_value, ctx),
+        "font-variant-alternates" => resolve_font_variant_alternates_ident(raw_value, ctx),
+        _ => None,
+    };
+    if let Some(val) = resolved {
+        style
+            .computed_colors
+            .get_or_insert_with(Box::default)
+            .insert(property.to_owned(), val);
+        return true;
+    }
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolves_font_relative_ident_and_unit_detection() {
+        let ctx = LengthContext {
+            font_size: 10.0,
+            ..LengthContext::default()
+        };
+        assert!(contains_font_relative_unit("calc(1em / 1)"));
+        assert!(contains_font_relative_unit("calc(2rem + 1px)"));
+        assert!(!contains_font_relative_unit("calc(10px / 2)"));
+        assert_eq!(
+            resolve_css_ident_fn("ident(\"--test-\" calc(1em / 1px))", &ctx).as_deref(),
+            Some("--test-10")
+        );
+        assert_eq!(
+            resolve_font_variant_alternates_ident(
+                "stylistic(ident(\"test-\" calc(1em / 1px)))",
+                &ctx
+            )
+            .as_deref(),
+            Some("stylistic(test-10)")
+        );
+    }
+
+    #[test]
+    fn calc_size_basis_and_eval_resolve_linear_interpolation() {
+        assert_eq!(
+            calc_size_basis("calc-size(max-content, 7.5px + size * 0.7)"),
+            Some("max-content")
+        );
+        let approx = |raw: &str, basis: f64, expected: f64| {
+            let got = eval_calc_size(raw, basis, 16.0, 16.0).expect("eval");
+            assert!(
+                (got - expected).abs() < 1e-4,
+                "{raw}: got {got}, want {expected}"
+            );
+        };
+        approx("calc-size(max-content, -7.5px + size * 1.3)", 75.0, 90.0);
+        approx("calc-size(max-content, 0px + size * 1)", 75.0, 75.0);
+        approx("calc-size(max-content, 7.5px + size * 0.7)", 75.0, 60.0);
+        approx("calc-size(max-content, 15px + size * 0.4)", 75.0, 45.0);
+        approx("calc-size(max-content, 25px + size * 0)", 75.0, 25.0);
+        approx("calc-size(max-content, 37.5px + size * -0.5)", 75.0, 0.0);
+        approx("calc-size(max-content, -30px + size * 1.3)", 125.0, 132.5);
+        approx("calc-size(max-content, 30px + size * 0.7)", 125.0, 117.5);
+        approx("calc-size(max-content, 60px + size * 0.4)", 125.0, 110.0);
+        approx("calc-size(max-content, 150px + size * -0.5)", 125.0, 87.5);
+        approx("calc-size(100px, size * 0.5 + 10px)", 999.0, 60.0);
     }
 }

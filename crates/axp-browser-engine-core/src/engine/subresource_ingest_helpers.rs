@@ -400,3 +400,69 @@ pub(super) fn seed_pending_stylesheet_urls(
         frame.pending_stylesheet_urls.insert(resolved);
     }
 }
+
+/// Insert an external stylesheet `<style>` element immediately after the last matching
+/// `<link rel="stylesheet" href="...">` element so cascade order matches DOM document order.
+pub(super) fn insert_external_stylesheet_in_order(
+    dom: &mut crate::dom::SlabDom,
+    base_url: &str,
+    raw_url: Option<&str>,
+    css: &str,
+) {
+    let anchor = raw_url.and_then(|url| find_last_stylesheet_link_anchor(dom, base_url, url));
+    let Some((parent, next_sibling)) = anchor else {
+        super::frame_state::append_external_stylesheet(dom, css);
+        return;
+    };
+    let style_slot = dom.alloc_slot(
+        crate::dom::NodeKind::Element {
+            tag: "style".to_owned(),
+        },
+        Vec::new(),
+    );
+    let text_slot = dom.alloc_slot(crate::dom::NodeKind::Text(css.to_owned()), Vec::new());
+    dom.append_child(style_slot, text_slot);
+    if next_sibling != crate::dom::NO_NODE {
+        let _ = dom.insert_before(parent, style_slot, next_sibling);
+    } else {
+        dom.append_child(parent, style_slot);
+    }
+}
+
+fn find_last_stylesheet_link_anchor(
+    dom: &crate::dom::SlabDom,
+    base_url: &str,
+    raw_url: &str,
+) -> Option<(u32, u32)> {
+    let resolved = resolve_url_against_base(base_url, raw_url);
+    let mut last_match = None;
+    for slot in dom.iter_slots() {
+        if slot.parent == crate::dom::NO_NODE
+            || !slot.tag().is_some_and(|t| t.eq_ignore_ascii_case("link"))
+        {
+            continue;
+        }
+        let Some(rel) = slot.attr("rel") else {
+            continue;
+        };
+        let mut is_sheet = false;
+        let mut is_alt = false;
+        for w in rel.split_ascii_whitespace() {
+            if w.eq_ignore_ascii_case("stylesheet") {
+                is_sheet = true;
+            } else if w.eq_ignore_ascii_case("alternate") {
+                is_alt = true;
+            }
+        }
+        if !is_sheet || is_alt {
+            continue;
+        }
+        let Some(href) = slot.attr("href").map(str::trim).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        if href == raw_url || resolve_url_against_base(base_url, href) == resolved {
+            last_match = Some((slot.parent, slot.next_sibling));
+        }
+    }
+    last_match
+}

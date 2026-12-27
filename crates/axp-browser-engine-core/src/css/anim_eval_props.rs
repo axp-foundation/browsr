@@ -49,15 +49,26 @@ pub(super) fn extract_computed_prop(s: &ComputedStyle, prop: &str) -> Option<Str
         "text-decoration-line" => s.text_decoration.line.to_css_string(),
         "text-decoration-style" => s.text_decoration.style.as_str().to_owned(),
         "text-decoration-color" => format_color_css(s.text_decoration.color.unwrap_or(cur)),
-        "text-decoration-thickness" => s
-            .text_decoration
-            .thickness
-            .map_or_else(|| "auto".to_owned(), fmt_px),
+        "text-decoration-thickness" => {
+            let fallback = if s.text_decoration.thickness_from_font {
+                "from-font".to_owned()
+            } else {
+                s.text_decoration
+                    .thickness
+                    .map_or_else(|| "auto".to_owned(), fmt_px)
+            };
+            computed_or(s, prop, &fallback)
+        }
+        "text-emphasis-position" => computed_or(s, prop, "over"),
+        "text-emphasis-style" => computed_or(s, prop, "none"),
+        "text-underline-position" => computed_or(s, prop, "auto"),
+        "dominant-baseline" => computed_or(s, prop, "auto"),
         "z-index" => s
             .z_index
             .map_or_else(|| "auto".to_owned(), |z| z.to_string()),
         "transform" => format_transform_ops(&s.transform_ops),
         "transform-origin" => format_transform_origin_css(s.transform_origin),
+        "perspective-origin" => computed_or(s, prop, "50% 50%"),
         "filter" => format_filter_with_current(&s.filters, Some(cur)),
         "backdrop-filter" => format_filter_with_current(&s.backdrop_filters, Some(cur)),
         "clip-path" => s
@@ -95,6 +106,11 @@ pub(super) fn extract_computed_prop(s: &ComputedStyle, prop: &str) -> Option<Str
                 format_background_image(&imgs)
             }),
         "object-position" => format_object_position(s.object_position),
+        "border-collapse" => match s.table_props.border_collapse {
+            super::table_props::BorderCollapse::Collapse => "collapse",
+            super::table_props::BorderCollapse::Separate => "separate",
+        }
+        .to_owned(),
         "visibility" => if matches!(s.visibility, Visibility::Visible) {
             "visible"
         } else {
@@ -109,16 +125,8 @@ pub(super) fn extract_computed_prop(s: &ComputedStyle, prop: &str) -> Option<Str
 
 fn extract_multicol_and_misc_prop(s: &ComputedStyle, prop: &str, cur: Color) -> Option<String> {
     let out = match prop {
-        "object-view-box" => s
-            .computed_colors
-            .as_deref()
-            .and_then(|m| m.get("object-view-box").cloned())
-            .unwrap_or_else(|| "none".to_owned()),
-        "font-size-adjust" => s
-            .computed_colors
-            .as_deref()
-            .and_then(|m| m.get("font-size-adjust").cloned())
-            .unwrap_or_else(|| "none".to_owned()),
+        "object-view-box" => computed_or(s, prop, "none"),
+        "font-size-adjust" => computed_or(s, prop, "none"),
         "column-count" => s
             .multicol
             .as_deref()
@@ -129,11 +137,7 @@ fn extract_multicol_and_misc_prop(s: &ComputedStyle, prop: &str, cur: Color) -> 
             .as_deref()
             .and_then(|m| m.column_width)
             .map_or_else(|| "auto".to_owned(), fmt_px),
-        "column-height" => s
-            .computed_colors
-            .as_deref()
-            .and_then(|m| m.get("column-height").cloned())
-            .unwrap_or_else(|| "auto".to_owned()),
+        "column-height" => computed_or(s, prop, "auto"),
         "column-rule-width" => fmt_px(
             s.multicol
                 .as_deref()
@@ -163,10 +167,10 @@ fn extract_box_and_border_prop(s: &ComputedStyle, prop: &str, cur: Color) -> Opt
         "right" => fmt_len(s.right),
         "bottom" => fmt_len(s.bottom),
         "left" => fmt_len(s.left),
-        "margin-top" => fmt_px(s.margin.top),
-        "margin-right" => fmt_px(s.margin.right),
-        "margin-bottom" => fmt_px(s.margin.bottom),
-        "margin-left" => fmt_px(s.margin.left),
+        "margin-top" => fmt_margin_side(s, 0),
+        "margin-right" => fmt_margin_side(s, 1),
+        "margin-bottom" => fmt_margin_side(s, 2),
+        "margin-left" => fmt_margin_side(s, 3),
         "margin-inline" => fmt_pair_px(
             logical_edge_px(s.margin, s, "margin-inline-start"),
             logical_edge_px(s.margin, s, "margin-inline-end"),
@@ -187,10 +191,10 @@ fn extract_box_and_border_prop(s: &ComputedStyle, prop: &str, cur: Color) -> Opt
             logical_edge_px(s.padding, s, "padding-block-start"),
             logical_edge_px(s.padding, s, "padding-block-end"),
         ),
-        "padding-top" => fmt_px(s.padding.top),
-        "padding-right" => fmt_px(s.padding.right),
-        "padding-bottom" => fmt_px(s.padding.bottom),
-        "padding-left" => fmt_px(s.padding.left),
+        "padding-top" => fmt_padding_side(s, 0),
+        "padding-right" => fmt_padding_side(s, 1),
+        "padding-bottom" => fmt_padding_side(s, 2),
+        "padding-left" => fmt_padding_side(s, 3),
         "padding-inline-start"
         | "padding-inline-end"
         | "padding-block-start"
@@ -201,20 +205,8 @@ fn extract_box_and_border_prop(s: &ComputedStyle, prop: &str, cur: Color) -> Opt
         "min-inline-size" => fmt_len(if vertical { s.min_height } else { s.min_width }),
         "max-block-size" => fmt_max_len(if vertical { s.max_width } else { s.max_height }),
         "max-inline-size" => fmt_max_len(if vertical { s.max_height } else { s.max_width }),
-        "row-gap" => {
-            if s.row_gap_is_normal {
-                "normal".to_owned()
-            } else {
-                fmt_px(s.row_gap)
-            }
-        }
-        "column-gap" => {
-            if s.column_gap_is_normal {
-                "normal".to_owned()
-            } else {
-                fmt_px(s.column_gap)
-            }
-        }
+        "row-gap" => computed_or(s, prop, &fmt_gap(s.row_gap_is_normal, s.row_gap)),
+        "column-gap" => computed_or(s, prop, &fmt_gap(s.column_gap_is_normal, s.column_gap)),
         "border-top-width" => fmt_px(s.border_sides.top.width),
         "border-right-width" => fmt_px(s.border_sides.right.width),
         "border-bottom-width" => fmt_px(s.border_sides.bottom.width),
@@ -233,6 +225,13 @@ fn extract_box_and_border_prop(s: &ComputedStyle, prop: &str, cur: Color) -> Opt
         _ => return None,
     };
     Some(out)
+}
+
+fn computed_or(s: &ComputedStyle, prop: &str, default: &str) -> String {
+    s.computed_colors
+        .as_deref()
+        .and_then(|m| m.get(prop).cloned())
+        .unwrap_or_else(|| default.to_owned())
 }
 
 fn fmt_num(v: f32) -> String {
@@ -305,6 +304,14 @@ fn fmt_px(px: f32) -> String {
     format!("{}px", fmt_num(px))
 }
 
+fn fmt_gap(is_normal: bool, px: f32) -> String {
+    if is_normal {
+        "normal".to_owned()
+    } else {
+        fmt_px(px)
+    }
+}
+
 fn fmt_max_len(len: Length) -> String {
     match len {
         Length::Auto => "none".to_owned(),
@@ -312,7 +319,36 @@ fn fmt_max_len(len: Length) -> String {
     }
 }
 
-fn fmt_len(len: Length) -> String {
+fn fmt_margin_side(s: &ComputedStyle, idx: usize) -> String {
+    let (px, is_auto) = match idx {
+        0 => (s.margin.top, s.margin_auto.top),
+        1 => (s.margin.right, s.margin_auto.right),
+        2 => (s.margin.bottom, s.margin_auto.bottom),
+        _ => (s.margin.left, s.margin_auto.left),
+    };
+    if is_auto {
+        return "auto".to_owned();
+    }
+    match s.margin_lengths[idx] {
+        Length::Px(_) => fmt_px(px),
+        other => fmt_len(other),
+    }
+}
+
+fn fmt_padding_side(s: &ComputedStyle, idx: usize) -> String {
+    let px = [
+        s.padding.top,
+        s.padding.right,
+        s.padding.bottom,
+        s.padding.left,
+    ][idx];
+    match s.padding_lengths[idx] {
+        Length::Px(_) => fmt_px(px),
+        other => fmt_len(other),
+    }
+}
+
+pub(super) fn fmt_len(len: Length) -> String {
     match len {
         Length::Px(px) => fmt_px(px),
         Length::Percent(pct) => format!("{}%", fmt_num(pct)),
@@ -435,20 +471,50 @@ pub(super) fn logical_to_physical_prop<'a>(style: &ComputedStyle, prop: &'a str)
 }
 
 pub(super) fn logical_to_physical_sizing<'a>(style: &ComputedStyle, prop: &'a str) -> &'a str {
-    let vertical = style.writing_mode.is_vertical();
+    let v = style.writing_mode.is_vertical();
     match prop {
-        "inline-size" if vertical => "height",
-        "inline-size" => "width",
-        "block-size" if vertical => "width",
-        "block-size" => "height",
-        "min-inline-size" if vertical => "min-height",
-        "min-inline-size" => "min-width",
-        "min-block-size" if vertical => "min-width",
-        "min-block-size" => "min-height",
-        "max-inline-size" if vertical => "max-height",
-        "max-inline-size" => "max-width",
-        "max-block-size" if vertical => "max-width",
-        "max-block-size" => "max-height",
+        "inline-size" => {
+            if v {
+                "height"
+            } else {
+                "width"
+            }
+        }
+        "block-size" => {
+            if v {
+                "width"
+            } else {
+                "height"
+            }
+        }
+        "min-inline-size" => {
+            if v {
+                "min-height"
+            } else {
+                "min-width"
+            }
+        }
+        "min-block-size" => {
+            if v {
+                "min-width"
+            } else {
+                "min-height"
+            }
+        }
+        "max-inline-size" => {
+            if v {
+                "max-height"
+            } else {
+                "max-width"
+            }
+        }
+        "max-block-size" => {
+            if v {
+                "max-width"
+            } else {
+                "max-height"
+            }
+        }
         other => other,
     }
 }
@@ -456,8 +522,20 @@ pub(super) fn logical_to_physical_sizing<'a>(style: &ComputedStyle, prop: &'a st
 pub(super) fn initial_kw_value(prop: &str) -> Option<&'static str> {
     match prop {
         "row-gap" | "column-gap" => Some("normal"),
-        "text-shadow" | "clip-path" | "filter" | "backdrop-filter" | "font-size-adjust"
-        | "object-view-box" | "background-image" => Some("none"),
+        "text-shadow"
+        | "clip-path"
+        | "filter"
+        | "backdrop-filter"
+        | "font-size-adjust"
+        | "object-view-box"
+        | "background-image"
+        | "text-decoration-line"
+        | "text-emphasis-style" => Some("none"),
+        "text-decoration-style" => Some("solid"),
+        "text-decoration-thickness" | "text-underline-position" | "dominant-baseline" => {
+            Some("auto")
+        }
+        "text-emphasis-position" => Some("over"),
         "padding"
         | "padding-top"
         | "padding-right"
@@ -470,6 +548,7 @@ pub(super) fn initial_kw_value(prop: &str) -> Option<&'static str> {
         | "padding-block-start"
         | "padding-block-end" => Some("0px"),
         "position" => Some("static"),
+        "border-collapse" => Some("separate"),
         "width" | "height" | "block-size" | "inline-size" | "min-width" | "min-height"
         | "min-block-size" | "min-inline-size" | "column-width" | "column-height"
         | "column-count" => Some("auto"),
@@ -680,73 +759,20 @@ pub(super) fn sync_transition_computed_prop(
         {
             set("object-view-box", norm.to_owned());
         }
+        "perspective-origin" => super::anim_eval::sync_perspective_origin_prop(style, norm),
+        "clip-path" => super::anim_eval::sync_clip_path_prop(style, norm),
+        "dominant-baseline" => {
+            if matches!(norm, "initial" | "unset") {
+                set("dominant-baseline", "auto".to_owned());
+            } else if super::validate_property_value("dominant-baseline", norm) {
+                set("dominant-baseline", norm.to_owned());
+            }
+        }
         _ => {}
     }
 }
 
-/// Interpolate a 1..2-value logical padding shorthand (`padding-inline` / `padding-block`).
-pub(super) fn try_interp_pair_padding(from: &str, to: &str, t: f32) -> Option<String> {
-    let ctx = super::units::LengthContext::default();
-    let parse_two = |raw: &str| {
-        let parts: Vec<Length> = raw
-            .split_ascii_whitespace()
-            .map(|tok| parse_interp_length("padding", tok, &ctx))
-            .collect::<Option<_>>()?;
-        match parts.as_slice() {
-            [a] => Some([*a, *a]),
-            [a, b] => Some([*a, *b]),
-            _ => None,
-        }
-    };
-    let (a, b) = (parse_two(from)?, parse_two(to)?);
-    let sides: [String; 2] = std::array::from_fn(|i| {
-        let mid = match super::keyframes_interp::interpolate_length(a[i], b[i], t) {
-            Length::Px(px) => Length::Px(px.max(0.0)),
-            Length::Percent(pct) => Length::Percent(pct.max(0.0)),
-            other => other,
-        };
-        fmt_len(mid)
-    });
-    let [s, e] = sides;
-    Some(if s == e { s } else { format!("{s} {e}") })
-}
-
-/// Interpolate a 1..4-value `padding` shorthand list component-wise, clamping negative values.
-pub(super) fn try_interp_padding_shorthand(from: &str, to: &str, t: f32) -> Option<String> {
-    let ctx = super::units::LengthContext::default();
-    let parse_four = |raw: &str| {
-        let parts: Vec<Length> = raw
-            .split_ascii_whitespace()
-            .map(|tok| parse_interp_length("padding", tok, &ctx))
-            .collect::<Option<_>>()?;
-        match parts.as_slice() {
-            [a] => Some([*a, *a, *a, *a]),
-            [a, b] => Some([*a, *b, *a, *b]),
-            [a, b, c] => Some([*a, *b, *c, *b]),
-            [a, b, c, d] => Some([*a, *b, *c, *d]),
-            _ => None,
-        }
-    };
-    let (a, b) = (parse_four(from)?, parse_four(to)?);
-    let sides: [String; 4] = std::array::from_fn(|i| {
-        let mid = match super::keyframes_interp::interpolate_length(a[i], b[i], t) {
-            Length::Px(px) => Length::Px(px.max(0.0)),
-            Length::Percent(pct) => Length::Percent(pct.max(0.0)),
-            other => other,
-        };
-        fmt_len(mid)
-    });
-    let [top, right, bottom, left] = sides;
-    Some(if top == right && right == bottom && bottom == left {
-        top
-    } else if top == bottom && right == left {
-        format!("{top} {right}")
-    } else if right == left {
-        format!("{top} {right} {bottom}")
-    } else {
-        format!("{top} {right} {bottom} {left}")
-    })
-}
+pub(super) use super::anim_eval_css::{try_interp_padding_shorthand, try_interp_pair_padding};
 
 fn fmt_display(d: Display) -> &'static str {
     match d {
