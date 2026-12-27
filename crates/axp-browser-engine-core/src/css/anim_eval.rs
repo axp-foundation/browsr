@@ -11,8 +11,8 @@ use super::anim_eval_props::{
     logical_to_physical_sizing,
 };
 use super::anim_eval_transitions::{
-    apply_interpolated_transition, apply_matching_transitions, is_discrete_prop,
-    matching_active_overrides,
+    apply_interpolated_transition, apply_matching_transitions, has_active_transition,
+    is_discrete_prop, matching_active_overrides,
 };
 pub(super) use super::border_format::try_interp_text_shadow;
 use super::cascade_decl::apply_cascaded_declaration;
@@ -491,7 +491,10 @@ pub(super) fn apply_css_transitions(
             flags,
         );
     }
-    if !full {
+    if !full
+        || (next.transitions.is_empty()
+            && !has_active_transition(key.0, slot.slot_index, slot.generation))
+    {
         store_prev_style(key, slot.generation, next, next_custom, next_sizing);
     }
 }

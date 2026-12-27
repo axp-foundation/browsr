@@ -587,4 +587,73 @@ mod tests {
             ]
         );
     }
+
+    #[test]
+    fn reflow_between_style_probes_preserves_transition_start() {
+        let logs = run(
+            r#"<html><head><style>
+                .t { opacity: 0; }
+                .t.to { opacity: 1; }
+                .t.how { transition: all 2s linear 0s; }
+            </style></head><body><div class="t" id="box">hi</div></body></html>"#,
+            r#"
+            const el = document.getElementById("box");
+            el.offsetWidth;
+            const from = getComputedStyle(el).getPropertyValue("opacity");
+            el.classList.add("to");
+            el.offsetWidth;
+            const to = getComputedStyle(el).getPropertyValue("opacity");
+            el.classList.remove("to");
+            el.offsetWidth;
+            el.classList.add("how");
+            el.offsetWidth;
+            el.classList.add("to");
+            const start = getComputedStyle(el).getPropertyValue("opacity");
+            const anims = document.getAnimations();
+            console.log("from:" + from + "|to:" + to + "|start:" + start + "|count:" + anims.length);
+            "#,
+        );
+        assert_eq!(logs, vec!["from:0|to:1|start:0|count:1"]);
+    }
+
+    #[test]
+    fn height_allow_discrete_transition_holds_from_value() {
+        let logs = run(
+            r#"<html><head><style>
+                .parent { height: 200px; }
+                .target { width: 100px; height: 10px; display: inline-block; }
+            </style></head><body><div class="parent">
+                <div class="target" id="t1"></div>
+                <div class="target" id="t2"></div>
+                <div class="target" id="t3"></div>
+                <div class="target" id="t4"></div>
+            </div></body></html>"#,
+            r#"
+            function probe(id, from, to, easing, prop) {
+                const el = document.getElementById(id);
+                el.style.setProperty("height", from);
+                const f = getComputedStyle(el).getPropertyValue("height");
+                el.style.transitionDuration = "100s";
+                el.style.transitionDelay = "-50s";
+                el.style.transitionTimingFunction = easing;
+                el.style.transitionProperty = prop;
+                el.style.transitionBehavior = "allow-discrete";
+                el.style.setProperty("height", to);
+                const r = getComputedStyle(el).getPropertyValue("height");
+                return f + "->" + r;
+            }
+            const bNeg = (8 * -0.3 - 1) / 6;
+            const bPos = (8 * 0.3 - 1) / 6;
+            const r1 = probe("t1", "initial", "20px", "cubic-bezier(0, " + bNeg + ", 1, " + bNeg + ")", "height");
+            const r2 = probe("t2", "max-content", "stretch", "steps(1, end)", "height");
+            const r3 = probe("t3", "fit-content", "20px", "cubic-bezier(0, " + bPos + ", 1, " + bPos + ")", "all");
+            const r4 = probe("t4", "unset", "20px", "steps(1, end)", "all");
+            console.log("t1:" + r1 + "|t2:" + r2 + "|t3:" + r3 + "|t4:" + r4);
+            "#,
+        );
+        assert_eq!(
+            logs,
+            vec!["t1:0px->0px|t2:0px->0px|t3:0px->0px|t4:0px->0px"]
+        );
+    }
 }

@@ -333,6 +333,18 @@ pub(super) fn matching_active_overrides(
     })
 }
 
+/// Return whether an element currently has any non-finished tracked CSS transition.
+pub(super) fn has_active_transition(dom_ptr: usize, slot_index: u32, generation: u32) -> bool {
+    ACTIVE_TRANSITIONS.with(|cell| {
+        cell.borrow().iter().any(|e| {
+            e.dom_ptr == dom_ptr
+                && e.slot_index == slot_index
+                && e.generation == generation
+                && !e.finished
+        })
+    })
+}
+
 /// Return all active (non-finished) CSS transitions for the given `SlabDom` pointer.
 #[must_use]
 pub fn active_transitions_for_dom(dom_ptr: usize) -> Vec<ActiveTransitionSnapshot> {
@@ -558,6 +570,9 @@ pub(super) fn apply_interpolated_transition(
             "min-content" | "max-content" | "fit-content" | "stretch"
         )
     {
+        if matches!(prop, "width" | "height" | "block-size" | "inline-size") {
+            apply_cascaded_declaration(out, flags, prop, "auto");
+        }
     } else {
         apply_cascaded_declaration(out, flags, prop, &val);
     }
