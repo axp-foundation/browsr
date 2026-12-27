@@ -11,7 +11,7 @@ use crate::font_face::FontFaceRegistry;
 use crate::images::DecodedImageCache;
 
 use super::block_fast::{compute_block_fast_layout, needs_taffy_layout};
-use super::cis_cache::{apply_remembered_cis, prune_disconnected_cis, record_remembered_cis};
+use super::cis_cache::{apply_remembered_cis, record_remembered_cis};
 use super::inline_flow::{can_host_inline_flow, inline_phrasing_run_end, should_group_inline_run};
 use super::layout_arena::{LayoutArena, LayoutNodeCtx};
 pub(super) use super::taffy_extract::{
@@ -169,8 +169,6 @@ pub fn compute_layout_with_resources<'f>(
         scroll_x: finite_or(viewport.scroll_x, 0.0),
         scroll_y: finite_or(viewport.scroll_y, 0.0),
     };
-
-    prune_disconnected_cis(dom);
 
     if !needs_taffy_layout(styles) && !requires_taffy_for_sizing(styles) {
         return compute_block_fast_layout(

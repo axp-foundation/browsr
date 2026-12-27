@@ -343,6 +343,12 @@ fn drain_raf_batch(
     res
 }
 
+fn flush_cis_step(vm: &mut Vm) {
+    let _ = crate::js::doc_layout_cache::compute_doc_layout(vm, None, |dom, _tree| {
+        crate::layout::flush_cis_for_rendering(dom);
+    });
+}
+
 /// Fire exactly one wave of queued `requestAnimationFrame` and XR frame callbacks with `ts_ms`.
 pub(crate) fn drain_one_raf_wave(
     vm: &mut Vm,
@@ -352,6 +358,7 @@ pub(crate) fn drain_one_raf_wave(
     if let Some(wd) = watchdog {
         wd.check()?;
     }
+    flush_cis_step(vm);
     let batch: Vec<RafEntry> = match raf_store_mut(vm) {
         Some(store) => std::mem::take(&mut store.entries),
         None => Vec::new(),
@@ -388,6 +395,7 @@ pub(crate) fn drain_animation_frames_with_mode(
             return Ok(());
         }
         let ts_ms = with_bridge(vm, |state| state.elapsed_ms()).unwrap_or(RAF_TICK_MS);
+        flush_cis_step(vm);
         if !batch.is_empty() {
             drain_raf_batch(vm, batch, js_num(ts_ms), watchdog)?;
         }

@@ -23,6 +23,7 @@ mod text_measure;
 mod text_wrap_shaped;
 mod tree;
 
+pub(crate) use cis_cache::flush_cis_for_rendering;
 pub use geometry::{ClientMetrics, OffsetMetrics, ScrollMetrics};
 pub use taffy_bridge::{
     LayoutFontResolver, compute_layout, compute_layout_with_fonts, compute_layout_with_images,
