@@ -12,6 +12,7 @@ use super::presentation::{
     Float, TextTransform, WhiteSpace, parse_css_direction, parse_font_family_list,
 };
 pub use super::property_table_data::{PROPERTY_TABLE, PropertyMeta, PropertyValueKind};
+use super::property_table_wave5::PROPERTY_TABLE_WAVE5;
 use super::types::{Color, Length, Overflow};
 use super::ua_defaults::{parse_font_size, parse_font_stretch, parse_font_weight};
 use super::units::{LengthContext, parse_length_percentage, parse_number, parse_px_length};
@@ -45,10 +46,18 @@ pub fn lookup_property(name: &str) -> Option<&'static PropertyMeta> {
     }
     let lower = trimmed.to_ascii_lowercase();
     let canonical = canonical_name(&lower);
-    let idx = PROPERTY_TABLE
+    if let Ok(idx) = PROPERTY_TABLE.binary_search_by_key(&canonical, |meta| meta.name) {
+        return Some(&PROPERTY_TABLE[idx]);
+    }
+    let idx = PROPERTY_TABLE_WAVE5
         .binary_search_by_key(&canonical, |meta| meta.name)
         .ok()?;
-    Some(&PROPERTY_TABLE[idx])
+    Some(&PROPERTY_TABLE_WAVE5[idx])
+}
+
+/// Iterate over every canonical CSS property in both `PROPERTY_TABLE` and `PROPERTY_TABLE_WAVE5`.
+pub fn all_properties() -> impl Iterator<Item = &'static PropertyMeta> {
+    PROPERTY_TABLE.iter().chain(PROPERTY_TABLE_WAVE5.iter())
 }
 
 /// Return `true` when `name` is a supported CSS property (excluding custom properties).
@@ -787,6 +796,32 @@ mod tests {
                 pair[0].name,
                 pair[1].name
             );
+        }
+        for pair in PROPERTY_TABLE_WAVE5.windows(2) {
+            assert!(
+                pair[0].name < pair[1].name,
+                "PROPERTY_TABLE_WAVE5 must be strictly sorted: {} >= {}",
+                pair[0].name,
+                pair[1].name
+            );
+        }
+        for meta in PROPERTY_TABLE_WAVE5 {
+            assert!(
+                PROPERTY_TABLE
+                    .binary_search_by_key(&meta.name, |m| m.name)
+                    .is_err(),
+                "duplicate property across tables: {}",
+                meta.name
+            );
+        }
+        for meta in all_properties() {
+            if !meta.is_shorthand {
+                assert!(
+                    !meta.initial_value.is_empty(),
+                    "non-shorthand {} has empty initial_value",
+                    meta.name
+                );
+            }
         }
     }
 

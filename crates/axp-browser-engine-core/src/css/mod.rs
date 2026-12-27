@@ -16,6 +16,7 @@ mod color;
 mod color_convert;
 mod color_spaces;
 mod color_value;
+mod color_value_parse;
 mod counters;
 mod custom_props;
 mod expand;
@@ -38,6 +39,7 @@ mod property_table;
 mod property_table_data;
 mod property_table_wave1;
 mod property_table_wave4;
+mod property_table_wave5;
 mod pseudo_props;
 mod rule_index;
 mod selector;
@@ -116,7 +118,8 @@ pub use property_registry::{
     PropertyRegistry, PropertySyntax, RegisteredProperty, validate_syntax_value,
 };
 pub(crate) use property_table::{
-    is_supported_property, is_valid_custom_property_name, lookup_property, validate_property_value,
+    all_properties, is_supported_property, is_valid_custom_property_name, lookup_property,
+    validate_property_value,
 };
 pub use pseudo_props::{
     ContentItem, ContentValue, CounterOp, ListStylePosition, ListStyleType, ParsedListStyle,

@@ -88,9 +88,11 @@ fn has_color4_syntax(normalized: &str) -> bool {
         || normalized.contains("oklab(")
         || normalized.contains("lch(")
         || normalized.contains("oklch(")
+        || normalized.contains("hwb(")
         || normalized.contains("color-mix(")
         || normalized.contains(" from ")
         || normalized.contains("none")
+        || normalized.contains("calc(")
 }
 
 fn record_computed_color(
@@ -99,6 +101,32 @@ fn record_computed_color(
     property: &str,
     normalized_value: &str,
 ) {
+    let fs = if flags.lengths.font_size.is_finite() && flags.lengths.font_size > 0.0 {
+        f64::from(flags.lengths.font_size)
+    } else {
+        16.0
+    };
+    if property == "background-image" {
+        if has_color4_syntax(normalized_value) {
+            let ctx = super::color_spaces::ColorParseContext {
+                current_color: style.color,
+                is_dark: false,
+            };
+            if let Some(formatted) =
+                super::gradient_canon::canonicalize_computed_gradient(normalized_value, ctx, fs)
+            {
+                style
+                    .computed_colors
+                    .get_or_insert_with(Box::default)
+                    .insert(property.to_owned(), formatted);
+                return;
+            }
+        }
+        if let Some(map) = &mut style.computed_colors {
+            map.remove(property);
+        }
+        return;
+    }
     if !is_color4_property(property) {
         return;
     }
@@ -107,7 +135,9 @@ fn record_computed_color(
             current_color: style.color,
             is_dark: false,
         };
-        if let Some(formatted) = super::color_value::format_computed_color(normalized_value, ctx) {
+        if let Some(formatted) =
+            super::color_value::format_computed_color_with_font_size(normalized_value, ctx, fs)
+        {
             style
                 .computed_colors
                 .get_or_insert_with(Box::default)
@@ -115,7 +145,6 @@ fn record_computed_color(
             return;
         }
     }
-    let _ = flags;
     if let Some(map) = &mut style.computed_colors {
         map.remove(property);
     }

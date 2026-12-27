@@ -24,16 +24,18 @@ fn parse_color_with_depth(value: &str, current: Option<Color>, depth: usize) -> 
         return None;
     }
     let v = value.trim();
-    if let Some(ext) = super::color_spaces::parse_extended_color_fn(
-        v,
-        super::color_spaces::ColorParseContext {
-            current_color: current,
-            is_dark: false,
-        },
-    ) {
+    let ctx = super::color_spaces::ColorParseContext {
+        current_color: current,
+        is_dark: false,
+    };
+    if let Some(ext) = super::color_spaces::parse_extended_color_fn(v, ctx) {
         return Some(ext);
     }
-    parse_color_base_with_depth(v, current, depth)
+    if let Some(base) = parse_color_base_with_depth(v, current, depth) {
+        return Some(base);
+    }
+    super::color_value::parse_computed_color(v, ctx)
+        .map(super::color_value::ComputedColor::to_srgb_u8)
 }
 
 /// Parse only base CSS color forms (no extended Color 4/5 dispatch) to prevent recursion cycles.
