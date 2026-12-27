@@ -46,6 +46,7 @@ pub(super) fn extract_computed_prop(s: &ComputedStyle, prop: &str) -> Option<Str
         "text-indent" => fmt_len(s.text_indent),
         "text-decoration-line" => s.text_decoration.line.to_css_string(),
         "text-decoration-style" => s.text_decoration.style.as_str().to_owned(),
+        "text-decoration-color" => format_color_css(s.text_decoration.color.unwrap_or(cur)),
         "text-decoration-thickness" => s
             .text_decoration
             .thickness
@@ -372,6 +373,12 @@ pub(super) fn initial_kw_value(prop: &str) -> Option<&'static str> {
         "width" | "height" | "block-size" | "inline-size" | "min-width" | "min-height"
         | "min-block-size" | "min-inline-size" => Some("auto"),
         "max-width" | "max-height" | "max-block-size" | "max-inline-size" => Some("none"),
+        "outline-width"
+        | "border-top-width"
+        | "border-right-width"
+        | "border-bottom-width"
+        | "border-left-width"
+        | "column-rule-width" => Some("3px"),
         "background-position-x" | "background-position-y" => Some("0%"),
         _ => None,
     }
@@ -393,6 +400,24 @@ pub(super) fn is_sizing_prop(prop: &str) -> bool {
             | "max-block-size"
             | "max-inline-size"
     )
+}
+
+pub(super) fn parse_interp_length(
+    prop: &str,
+    raw: &str,
+    ctx: &super::units::LengthContext,
+) -> Option<Length> {
+    let is_width_kw = matches!(prop, "outline-width" | "border-width" | "column-rule-width")
+        || (prop.starts_with("border-") && prop.ends_with("-width"));
+    if is_width_kw {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "thin" => return Some(Length::Px(1.0)),
+            "medium" => return Some(Length::Px(3.0)),
+            "thick" => return Some(Length::Px(5.0)),
+            _ => {}
+        }
+    }
+    super::units::parse_length_percentage(raw, ctx)
 }
 
 /// Parse a CSS filter list without clamping amounts (preserves negative/over-1 intermediates).

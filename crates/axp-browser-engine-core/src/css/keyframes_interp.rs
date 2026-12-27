@@ -1119,4 +1119,32 @@ mod tests {
             "100px"
         );
     }
+
+    #[test]
+    fn outline_and_border_width_keywords_interpolate() {
+        assert_eq!(
+            interpolate_css_value_with_options("outline-width", "thick", "15px", -2.0, false),
+            "0px"
+        );
+        assert_eq!(
+            interpolate_css_value_with_options("outline-width", "thick", "15px", -0.3, false),
+            "2px"
+        );
+        assert_eq!(
+            interpolate_css_value_with_options("outline-width", "thick", "15px", 0.3, false),
+            "8px"
+        );
+        assert_eq!(
+            interpolate_css_value_with_options("outline-width", "thick", "15px", 0.6, false),
+            "11px"
+        );
+        assert_eq!(
+            interpolate_css_value_with_options("outline-width", "thick", "15px", 1.5, false),
+            "20px"
+        );
+        assert_eq!(
+            interpolate_css_value_with_options("border-top-width", "thin", "medium", 0.5, false),
+            "2px"
+        );
+    }
 }

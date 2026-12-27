@@ -980,4 +980,55 @@ mod tests {
         apply_css_transitions(&dom, slot, &mut after_full, flags);
         assert!((after_full.opacity - 0.5).abs() < 1e-4);
     }
+
+    #[test]
+    fn outline_width_initial_unset_resolve_to_medium_and_text_decoration_color_extracts() {
+        let base = ComputedStyle {
+            outline: crate::css::Outline {
+                width: 10.0,
+                ..crate::css::Outline::default()
+            },
+            ..ComputedStyle::default()
+        };
+        let flags = InheritedFlags::default();
+        assert_eq!(
+            resolve_kf_value(&base, flags, "outline-width", "outline-width", "initial"),
+            "3px"
+        );
+        assert_eq!(
+            resolve_kf_value(&base, flags, "outline-width", "outline-width", "unset"),
+            "3px"
+        );
+        assert_eq!(
+            resolve_kf_value(
+                &base,
+                flags,
+                "border-top-width",
+                "border-top-width",
+                "initial"
+            ),
+            "3px"
+        );
+        assert_eq!(
+            resolve_kf_value(
+                &base,
+                flags,
+                "column-rule-width",
+                "column-rule-width",
+                "initial"
+            ),
+            "3px"
+        );
+        let mut deco_style = ComputedStyle::default();
+        deco_style.text_decoration.color = Some(Color {
+            r: 10,
+            g: 20,
+            b: 30,
+            a: 255,
+        });
+        assert_eq!(
+            extract_computed_prop(&deco_style, "text-decoration-color").as_deref(),
+            Some("rgb(10, 20, 30)")
+        );
+    }
 }

@@ -80,6 +80,7 @@ const TRANSITIONABLE_PROPS: &[&str] = &[
     "text-indent",
     "text-decoration-line",
     "text-decoration-style",
+    "text-decoration-color",
     "text-decoration-thickness",
     "z-index",
     "transform",
