@@ -555,6 +555,12 @@ impl EngineFrameTree {
         }
     }
 
+    /// Return `true` when an iframe is attached to a document of this agent.
+    #[must_use]
+    pub(crate) fn has_attached_children(&self) -> bool {
+        !self.by_parent_slot.is_empty()
+    }
+
     /// Return the `frame_id` attached at `(parent_doc_id, iframe_slot)`, if any.
     #[must_use]
     pub fn frame_id_for_parent_slot(

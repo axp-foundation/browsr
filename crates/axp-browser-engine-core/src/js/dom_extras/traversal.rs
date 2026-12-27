@@ -65,7 +65,7 @@ pub(crate) fn el_replace_child(
                 return (parent.doc_id, parent.slot, false, None);
             }
             let parent_connected = crate::js::dom_bridge::is_node_connected(&st.dom, parent.slot);
-            let iframes = if !st.child_frames.is_empty() && new_c.slot != old_c.slot {
+            let iframes = if st.has_iframes() && new_c.slot != old_c.slot {
                 collect_removed_iframes(&st.dom, &[old_c.slot])
             } else {
                 Vec::new()
@@ -527,7 +527,7 @@ pub(crate) fn el_replace_children(
             .copied()
             .filter(|s| !kept_slots.contains(s))
             .collect();
-        let iframes = if !st.child_frames.is_empty() {
+        let iframes = if st.has_iframes() {
             collect_removed_iframes(&st.dom, &dropped)
         } else {
             Vec::new()

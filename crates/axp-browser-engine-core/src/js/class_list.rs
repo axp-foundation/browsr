@@ -113,10 +113,10 @@ fn define_stateless_symbol_iterator(
     f: StatelessMethodFn,
 ) -> EcmaResult<()> {
     let fn_val = vm.alloc_stateless_method(f)?;
-    if let Some(sym_ctor) = vm.get_global("Symbol")
+    if let Some(sym_ctor) = crate::js::ecmar_rt::original_symbol(vm)
         && let Ok(sym_iter) = vm.get_property(sym_ctor, "iterator")
         && !sym_iter.is_undefined()
-        && let Some(reflect) = vm.get_global("Reflect")
+        && let Some(reflect) = crate::js::ecmar_rt::original_reflect(vm)
         && let Ok(set_fn) = vm.get_property(reflect, "set")
     {
         let _ = vm.call_value(

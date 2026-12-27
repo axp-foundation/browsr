@@ -183,7 +183,7 @@ pub fn define_ctor_meta(vm: &mut Vm, ctor: Handle, name: &str, length: u32) -> E
 /// (non-writable, non-enumerable, configurable).
 pub fn define_to_string_tag(vm: &mut Vm, proto: Handle, tag: &str) -> EcmaResult<()> {
     let key = crate::js::live_collections::collection_sym_to_string_tag_key(vm).or_else(|| {
-        let sym_ctor = vm.get_global("Symbol")?;
+        let sym_ctor = original_symbol(vm)?;
         let sym_val = vm.get_property(sym_ctor, "toStringTag").ok()?;
         let h = sym_val.as_handle()?;
         if h.kind() != ecmar::HeapKind::Symbol {
@@ -291,12 +291,18 @@ pub fn install_host_data_object(
     Ok(obj)
 }
 
-fn unwrap_proxy_handle(vm: &Vm, mut val: JsValue) -> Option<Handle> {
+/// Return the object behind `val`, following `Proxy` targets.
+///
+/// A window proxy of a frame in this agent resolves to the window of that frame.
+pub(crate) fn unwrap_proxy_handle(vm: &Vm, mut val: JsValue) -> Option<Handle> {
     for _ in 0..8 {
         let h = val.as_handle()?;
         if let Some(p) = vm.heap.proxy(h) {
             if p.revoked {
                 return None;
+            }
+            if let Some(window) = crate::js::remote_window::local_window_handle(vm, p.handler) {
+                return Some(window);
             }
             val = p.target;
         } else {
@@ -353,10 +359,10 @@ pub fn to_dom_string(vm: &mut Vm, val: JsValue) -> EcmaResult<String> {
         }
         return Ok(vm.format_value(val));
     }
-    if let Some(sym_ctor) = vm.get_global("Symbol")
+    if let Some(sym_ctor) = original_symbol(vm)
         && let Ok(sym_tp) = vm.get_property(sym_ctor, "toPrimitive")
         && !sym_tp.is_undefined()
-        && let Some(reflect) = vm.get_global("Reflect")
+        && let Some(reflect) = original_reflect(vm)
         && let Ok(get_fn) = vm.get_property(reflect, "get")
         && let Ok(tp_method) = vm.call_value(get_fn, reflect, &[val, sym_tp])
         && !tp_method.is_nullish()
@@ -605,10 +611,10 @@ pub fn make_vm_config(limits: JsLimits) -> VmConfig {
 /// Attach a `[Symbol.iterator]` method onto `obj` using the realm's live `Symbol.iterator` key.
 pub fn define_symbol_iterator(vm: &mut Vm, obj: Handle, f: HostMethodFn) -> EcmaResult<()> {
     let fn_val = vm.alloc_host_method(f)?;
-    if let Some(sym_ctor) = vm.get_global("Symbol")
+    if let Some(sym_ctor) = original_symbol(vm)
         && let Ok(sym_iter) = vm.get_property(sym_ctor, "iterator")
         && !sym_iter.is_undefined()
-        && let Some(reflect) = vm.get_global("Reflect")
+        && let Some(reflect) = original_reflect(vm)
         && let Ok(set_fn) = vm.get_property(reflect, "set")
     {
         let _ = vm.call_value(
@@ -654,11 +660,76 @@ pub(crate) fn call_reflect_method(
     name: &str,
     args: &[JsValue],
 ) -> EcmaResult<JsValue> {
-    let reflect = vm
-        .get_global("Reflect")
-        .ok_or_else(|| type_error("Reflect global missing"))?;
+    let reflect = original_reflect(vm).ok_or_else(|| type_error("Reflect global missing"))?;
     let f = vm.get_property(reflect, name)?;
     vm.call_value(f, reflect, args)
+}
+
+/// Copies of `Reflect` and `Symbol` members, taken before page scripts can replace them.
+#[derive(Clone, Copy)]
+struct OriginalIntrinsics {
+    reflect: Handle,
+    symbol: Handle,
+}
+
+/// Return the original `Reflect` methods, or the global where nothing was captured.
+pub(crate) fn original_reflect(vm: &Vm) -> Option<JsValue> {
+    get_vm_data::<OriginalIntrinsics>(vm)
+        .map(|o| JsValue::from_handle(o.reflect))
+        .or_else(|| vm.get_global("Reflect"))
+}
+
+/// Return the original well-known symbols, or the `Symbol` global where nothing was captured.
+pub(crate) fn original_symbol(vm: &Vm) -> Option<JsValue> {
+    get_vm_data::<OriginalIntrinsics>(vm)
+        .map(|o| JsValue::from_handle(o.symbol))
+        .or_else(|| vm.get_global("Symbol"))
+}
+
+fn copy_members(vm: &mut Vm, global: &str, names: &[&str]) -> EcmaResult<Handle> {
+    // The VM installs some globals on first use from script, so a table lookup can miss them.
+    let source = vm.eval_source(global)?;
+    let copy = vm.heap.alloc_object(None)?;
+    pin_internal_gc_root(vm, copy);
+    for name in names {
+        let member = vm.get_property(source, name)?;
+        set_prop(vm, copy, name, member)?;
+    }
+    Ok(copy)
+}
+
+/// Keep the original `Reflect` and `Symbol` members, so host code works after a page removes them.
+pub(crate) fn capture_original_intrinsics(vm: &mut Vm) -> EcmaResult<()> {
+    let reflect = copy_members(
+        vm,
+        "Reflect",
+        &[
+            "construct",
+            "defineProperty",
+            "deleteProperty",
+            "get",
+            "getOwnPropertyDescriptor",
+            "getPrototypeOf",
+            "has",
+            "ownKeys",
+            "set",
+            "setPrototypeOf",
+        ],
+    )?;
+    let symbol = copy_members(
+        vm,
+        "Symbol",
+        &[
+            "asyncIterator",
+            "hasInstance",
+            "isConcatSpreadable",
+            "iterator",
+            "toPrimitive",
+            "toStringTag",
+        ],
+    )?;
+    set_vm_data(vm, OriginalIntrinsics { reflect, symbol });
+    Ok(())
 }
 
 #[cfg(test)]

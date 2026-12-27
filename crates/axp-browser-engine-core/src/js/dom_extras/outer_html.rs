@@ -126,7 +126,7 @@ pub(super) fn element_set_outer_html(
             }
         }
         let parent_connected = crate::js::dom_bridge::is_node_connected(&state.dom, parent);
-        let iframes = if !state.child_frames.is_empty() {
+        let iframes = if state.has_iframes() {
             crate::js::iframe_globals::collect_removed_iframes(&state.dom, &[handle.slot])
         } else {
             Vec::new()
@@ -197,7 +197,7 @@ pub(super) fn element_set_outer_text(
         }
         let txt_slot = state.dom.alloc_slot(NodeKind::Text(text), Vec::new());
         let _ = state.dom.insert_before(parent, txt_slot, handle.slot);
-        let iframes = if !state.child_frames.is_empty() {
+        let iframes = if state.has_iframes() {
             crate::js::iframe_globals::collect_removed_iframes(&state.dom, &[handle.slot])
         } else {
             Vec::new()

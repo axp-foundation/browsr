@@ -718,7 +718,7 @@ pub(crate) fn window_post_message(
         crate::js::web_std::structured_clone_with_ports(vm, raw_msg, transfer_val)?
     };
     let target_win = if this.as_handle().is_some() {
-        this
+        crate::js::ecmar_rt::unwrap_proxy_handle(vm, this).map_or(this, JsValue::from_handle)
     } else {
         vm.get_global("window").unwrap_or_else(js_undef)
     };
@@ -777,6 +777,27 @@ mod tests {
             .find(|s| s.attr("id") == Some("out"))
             .expect("#out");
         dom.text_content(out_slot.slot_index)
+    }
+
+    #[test]
+    fn post_message_to_a_content_window_reaches_the_iframe_and_replies_reach_the_parent() {
+        let script = r#"
+            var log = [];
+            var f = document.createElement("iframe");
+            document.body.appendChild(f);
+            window.addEventListener("message", function(e) {
+                log.push("parent:" + e.data);
+                document.getElementById("out").textContent = log.join("|");
+            });
+            f.contentWindow.eval(
+                "window.addEventListener('message', function(e) {" +
+                " window.parent.postMessage('reply-' + e.data, '*'); });");
+            f.contentWindow.postMessage("ping", "*");
+        "#;
+        assert_eq!(
+            eval_and_tick(script, "https://example.test/", 4),
+            "parent:reply-ping"
+        );
     }
 
     #[test]

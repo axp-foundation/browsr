@@ -447,9 +447,7 @@ pub(super) fn doc_is_opaque(
     state: &crate::js::dom_bridge::DomBridgeState,
     doc_id: Option<u32>,
 ) -> bool {
-    doc_id
-        .and_then(|id| state.child_frames.get(&id))
-        .is_some_and(|c| c.opaque_origin)
+    state.is_opaque_doc(doc_id)
 }
 
 pub(crate) fn extract_meta_referrer_policy(dom: &SlabDom) -> &str {

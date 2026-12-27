@@ -448,6 +448,7 @@ pub(crate) fn document_set_location(
 }
 
 fn check_main_location_receiver(vm: &mut Vm, this: JsValue, prop: &str) -> EcmaResult<()> {
+    crate::js::remote_window::deny_remote_location_receiver(vm, this, prop)?;
     if let Some(target_doc) = crate::js::cross_origin::is_cross_origin_location_proxy(vm, this) {
         return Err(crate::js::cross_origin::throw_cross_origin_security_error(
             vm,

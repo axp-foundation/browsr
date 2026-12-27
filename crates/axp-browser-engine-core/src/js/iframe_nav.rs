@@ -710,8 +710,7 @@ fn frame_proxy_fn_construct(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> Ecm
     let data = read_frame_data(vm, this)?;
     let target = arg(args, 0);
     let arg_array = arg(args, 1);
-    let reflect = vm
-        .get_global("Reflect")
+    let reflect = crate::js::ecmar_rt::original_reflect(vm)
         .ok_or_else(|| type_error("Reflect global missing"))?;
     let construct_fn = vm.get_property(reflect, "construct")?;
     let target_doc = get_prop(vm, data.target_win, "document")?;

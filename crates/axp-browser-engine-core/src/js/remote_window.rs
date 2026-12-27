@@ -191,6 +191,28 @@ pub(crate) fn sync_root_window_frame_bindings(vm: &mut Vm) -> EcmaResult<()> {
     Ok(())
 }
 
+/// Return the window object behind a window proxy `handler` when its frame is in this agent.
+pub(crate) fn local_window_handle(vm: &Vm, handler: JsValue) -> Option<Handle> {
+    let frame_id = vm
+        .host_data::<RemoteWindowTarget>(handler.as_handle()?)?
+        .frame_id;
+    let doc_id = with_bridge(vm, |st| {
+        st.frame_tree
+            .is_local_frame(frame_id)
+            .then(|| st.frame_tree.doc_id_for_frame(frame_id))
+            .flatten()
+    })
+    .ok()
+    .flatten()?;
+    match doc_id {
+        None => get_vm_data::<crate::js::dom_bridge::RootWindowRef>(vm).map(|r| r.0),
+        Some(id) => crate::js::iframe::child_window_store(vm)?
+            .windows
+            .get(&id)
+            .map(|(_, window)| *window),
+    }
+}
+
 fn local_window_for_frame(vm: &mut Vm, frame_id: u64) -> EcmaResult<Option<JsValue>> {
     let local = with_bridge(vm, |st| {
         if !st.frame_tree.is_local_frame(frame_id) {
@@ -454,7 +476,7 @@ fn remote_win_has(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<Js
     let key_val = arg(args, 1);
     let key = arg_str(vm, args, 1);
     if let Some(local) = local_window_for_frame(vm, target.frame_id)? {
-        if let Some(reflect) = vm.get_global("Reflect")
+        if let Some(reflect) = crate::js::ecmar_rt::original_reflect(vm)
             && let Ok(has_fn) = vm.get_property(reflect, "has")
         {
             return vm.call_value(has_fn, reflect, &[local, key_val]);
@@ -481,7 +503,7 @@ fn remote_win_desc(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<J
     let key_val = arg(args, 1);
     let key = arg_str(vm, args, 1);
     if let Some(local) = local_window_for_frame(vm, target.frame_id)? {
-        if let Some(reflect) = vm.get_global("Reflect")
+        if let Some(reflect) = crate::js::ecmar_rt::original_reflect(vm)
             && let Ok(gopd) = vm.get_property(reflect, "getOwnPropertyDescriptor")
         {
             return vm.call_value(gopd, reflect, &[local, key_val]);
@@ -520,7 +542,7 @@ fn remote_win_own_keys(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaRes
         .map(|t| t.frame_id)
         .unwrap_or(0);
     if let Some(local) = local_window_for_frame(vm, fid)?
-        && let Some(reflect) = vm.get_global("Reflect")
+        && let Some(reflect) = crate::js::ecmar_rt::original_reflect(vm)
         && let Ok(own_keys_fn) = vm.get_property(reflect, "ownKeys")
     {
         return vm.call_value(own_keys_fn, reflect, &[local]);
@@ -534,6 +556,27 @@ fn remote_win_own_keys(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaRes
         keys.push(js_str(vm, k)?);
     }
     Ok(JsValue::from_handle(alloc_array(vm, keys)?))
+}
+
+/// Throw a `SecurityError` when `this` is the `Location` of a frame in another agent.
+pub(crate) fn deny_remote_location_receiver(
+    vm: &mut Vm,
+    this: JsValue,
+    prop: &str,
+) -> EcmaResult<()> {
+    let target = this
+        .as_handle()
+        .and_then(|h| vm.heap.proxy(h)?.handler.as_handle())
+        .and_then(|h| vm.host_data::<RemoteLocationTarget>(h))
+        .copied();
+    match target {
+        Some(target) => Err(throw_remote_security_error(
+            vm,
+            target.frame_id,
+            &format!("location.{prop}"),
+        )),
+        None => Ok(()),
+    }
 }
 
 fn make_remote_location_proxy(vm: &mut Vm, frame_id: u64) -> EcmaResult<JsValue> {
@@ -725,6 +768,92 @@ mod tests {
         evict_remote_windows(realm.vm_mut(), &[42]);
         let p2 = get_or_create_remote_window(realm.vm_mut(), 42).unwrap();
         assert_ne!(p1, p2);
+    }
+
+    fn realm_with_cross_origin_iframe() -> (Realm, Rc<RefCell<DomBridgeState>>, u64) {
+        let (mut realm, state) = test_realm();
+        let frame_id = {
+            let mut st = state.borrow_mut();
+            st.dom = crate::dom::parse_html_chunked(
+                "<!doctype html><body><iframe src='https://b.example/'></iframe></body>",
+            );
+            let slot = st
+                .dom
+                .iter_slots()
+                .find(|s| s.tag() == Some("iframe"))
+                .unwrap()
+                .slot_index;
+            let (frame_id, _) = st.frame_tree.resolve_or_attach_child(None, slot, "");
+            st.frame_tree.update_navigation(
+                frame_id,
+                "https://b.example/",
+                "https://b.example",
+                false,
+                true,
+            );
+            st.frame_tree.detach_local_doc(frame_id);
+            frame_id
+        };
+        realm
+            .eval(
+                "function errName(f) { try { f(); return 'none'; } catch (e) { return e.name; } }",
+            )
+            .unwrap();
+        (realm, state, frame_id)
+    }
+
+    #[test]
+    fn indexed_frame_is_the_cross_origin_content_window() {
+        let (mut realm, _state, _) = realm_with_cross_origin_iframe();
+        let out = realm
+            .eval(
+                r#"
+                var cw = document.querySelector('iframe').contentWindow;
+                var href = Object.getOwnPropertyDescriptor(location, 'href')
+                    || Object.getOwnPropertyDescriptor(Object.getPrototypeOf(location), 'href');
+                [window.frames[0] === cw,
+                 errName(function () { return window.frames[0].document; }),
+                 errName(function () { return href.get.call(cw.location); })].join('|')
+                "#,
+            )
+            .unwrap();
+        assert_eq!(
+            realm.vm().format_value(out),
+            "true|SecurityError|SecurityError"
+        );
+    }
+
+    #[test]
+    fn removing_the_only_cross_origin_iframe_releases_its_frame() {
+        for script in [
+            "document.body.removeChild(document.querySelector('iframe'))",
+            "document.querySelector('iframe').remove()",
+            "document.body.innerHTML = ''",
+            "document.body.textContent = ''",
+            "document.body.replaceChildren()",
+            "document.querySelector('iframe').outerHTML = '<p></p>'",
+        ] {
+            let (mut realm, state, frame_id) = realm_with_cross_origin_iframe();
+            realm.eval(script).unwrap();
+            let st = state.borrow();
+            assert_eq!(st.removed_frame_ids, vec![frame_id], "{script}");
+            assert!(st.frame_tree.node(frame_id).is_none(), "{script}");
+        }
+    }
+
+    #[test]
+    fn sandboxed_primary_document_has_an_opaque_origin() {
+        let (mut realm, state, frame_id) = realm_with_cross_origin_iframe();
+        {
+            let mut st = state.borrow_mut();
+            st.frame_tree
+                .update_navigation(frame_id, "https://a.example/s", "null", true, true);
+            st.frame_tree = st.frame_tree.for_agent(&HashMap::from([(frame_id, None)]));
+        }
+        let out = realm
+            .eval("location.origin + '|' + errName(function () { return localStorage.length; })")
+            .unwrap();
+        assert_eq!(realm.vm().format_value(out), "null|SecurityError");
     }
 
     #[test]

@@ -138,7 +138,7 @@ fn capture_array_proto_method(vm: &mut Vm, name: &str) -> Option<JsValue> {
 }
 
 fn capture_well_known_symbol(vm: &mut Vm, name: &str) -> (Option<JsValue>, Option<String>) {
-    let Some(sym_ctor) = vm.get_global("Symbol") else {
+    let Some(sym_ctor) = crate::js::ecmar_rt::original_symbol(vm) else {
         return (None, None);
     };
     let Ok(sym_val) = vm.get_property(sym_ctor, name) else {

@@ -8,7 +8,7 @@ use crate::js::idl_ctor_meta::IDL_WINDOW_INTERFACES;
 
 fn sym_to_string_tag_key(vm: &mut Vm) -> Option<String> {
     crate::js::live_collections::collection_sym_to_string_tag_key(vm).or_else(|| {
-        let sym_ctor = vm.get_global("Symbol")?;
+        let sym_ctor = crate::js::ecmar_rt::original_symbol(vm)?;
         let sym_val = vm.get_property(sym_ctor, "toStringTag").ok()?;
         let h = sym_val.as_handle()?;
         if h.kind() != HeapKind::Symbol {

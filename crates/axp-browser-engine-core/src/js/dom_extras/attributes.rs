@@ -217,7 +217,7 @@ fn named_node_map_proxy_get(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> Ec
         };
     }
     if is_symbol_key(key_val) {
-        if let Some(reflect) = vm.get_global("Reflect")
+        if let Some(reflect) = crate::js::ecmar_rt::original_reflect(vm)
             && let Ok(get_fn) = vm.get_property(reflect, "get")
         {
             return vm.call_value(get_fn, reflect, &[target, key_val, receiver]);
