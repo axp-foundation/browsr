@@ -281,11 +281,11 @@ fn decode_base64(input: &[u8]) -> Option<Vec<u8>> {
         .copied()
         .filter(|b| !b.is_ascii_whitespace())
         .collect();
-    if filtered.is_empty() || filtered.len() % 4 != 0 {
+    if filtered.is_empty() || !filtered.len().is_multiple_of(4) {
         return None;
     }
     let mut out = Vec::with_capacity(filtered.len() / 4 * 3);
-    for chunk in filtered.chunks_exact(4) {
+    for chunk in filtered.as_chunks::<4>().0 {
         let a = val(chunk[0])?;
         let b = val(chunk[1])?;
         out.push((a << 2) | (b >> 4));

@@ -920,8 +920,10 @@ mod tests {
     #[test]
     fn abspos_viewbox_only_svg_subtracts_margins_and_insets() {
         let mut arena = LayoutArena::default();
-        let mut style = ComputedStyle::default();
-        style.position = Position::Absolute;
+        let mut style = ComputedStyle {
+            position: Position::Absolute,
+            ..ComputedStyle::default()
+        };
         style.bottom = Length::Px(0.0);
         style.right = Length::Px(0.0);
         style.margin = BoxEdges {
