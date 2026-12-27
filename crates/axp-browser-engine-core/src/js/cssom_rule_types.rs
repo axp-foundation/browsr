@@ -467,9 +467,18 @@ fn grouping_css_text(vm: &Vm, this: JsValue) -> String {
             let kw = if d.is_media { "@media" } else { "@supports" };
             let cond = grouping_condition(vm, d);
             if d.rules.is_empty() {
-                format!("{kw} {cond} {{ }}")
+                format!("{kw} {cond} {{\n}}")
             } else {
-                format!("{kw} {cond} {{ {} }}", d.rules.join(" "))
+                let mut lines = Vec::with_capacity(d.rules.len() + 2);
+                lines.push(format!("{kw} {cond} {{"));
+                for r in &d.rules {
+                    lines.push(format!(
+                        "  {}",
+                        super::cssom_rules_fmt::format_nested_block(r)
+                    ));
+                }
+                lines.push("}".to_owned());
+                lines.join("\n")
             }
         })
         .unwrap_or_default()
