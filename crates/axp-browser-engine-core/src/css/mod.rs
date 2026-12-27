@@ -120,6 +120,7 @@ pub use counters::{
     CounterScope, evaluate_content, evaluate_content_with_quotes, format_counter_value,
 };
 pub use custom_props::CustomPropScope;
+pub(crate) use custom_props::contains_var_call;
 pub use display_parse::{blockify_display_str, normalize_display_value};
 pub(crate) use filter_canon::canonicalize_filter_value;
 pub use flex_grid::format_grid_auto_tracks;

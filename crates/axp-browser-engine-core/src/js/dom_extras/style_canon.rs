@@ -408,6 +408,9 @@ pub(super) fn expand_four_sides_inline(
     shorthand: &str,
     value: &str,
 ) -> Option<Vec<(&'static str, String)>> {
+    if crate::css::contains_var_call(value) {
+        return None;
+    }
     let names = four_sides_longhands(shorthand)?;
     let parts = split_top_level_ws(value.trim());
     let [t, r, b, l] = match parts.as_slice() {
