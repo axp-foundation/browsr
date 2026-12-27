@@ -57,6 +57,29 @@ pub(super) fn is_block_axis_feature(name: &str) -> bool {
     )
 }
 
+/// Evaluate a `style(--prop: value)` or `style(--prop)` custom property query.
+pub(super) fn eval_style_custom_prop(inner: &str, props: Option<&CustomPropScope>) -> Option<bool> {
+    let trimmed = inner.trim();
+    if let Some((raw_name, raw_val)) = trimmed.split_once(':') {
+        let name = raw_name.trim();
+        if !name.starts_with("--") || name.len() <= 2 {
+            return None;
+        }
+        let Some(actual) = props.and_then(|p| p.get(name)).map(str::trim) else {
+            return Some(false);
+        };
+        let expected = raw_val.trim();
+        let Some(resolved) = super::custom_props::resolve_var_references(expected, props) else {
+            return Some(false);
+        };
+        return Some(actual == resolved.trim());
+    }
+    if trimmed.starts_with("--") && trimmed.len() > 2 {
+        return Some(props.and_then(|p| p.get(trimmed)).is_some());
+    }
+    None
+}
+
 /// Evaluate a `style(<len> <op> <len>)` or double-range query against `m`.
 pub(super) fn eval_style_range(inner: &str, m: StyleQueryMetrics) -> Option<bool> {
     if let Some((l, op1, mid, op2, r)) = split_double_range(inner) {
@@ -217,5 +240,38 @@ pub(super) fn apply_layered_decls(
                 .flatten(),
         };
         apply_with_vars(style, flags, &origins, decl, props);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::css::style_map::FxHashMap;
+    use std::sync::Arc;
+
+    #[test]
+    fn eval_style_custom_prop_matches_resolved_values_with_whitespace() {
+        let mut own = FxHashMap::default();
+        own.insert(
+            Arc::from("--my-container-var"),
+            Some(Arc::from("\n  \"my-default-value\"\n")),
+        );
+        let scope = CustomPropScope::new(None, own);
+        assert_eq!(
+            eval_style_custom_prop("--my-container-var: \"my-default-value\"", Some(&scope)),
+            Some(true)
+        );
+        assert_eq!(
+            eval_style_custom_prop("--my-container-var: \"other\"", Some(&scope)),
+            Some(false)
+        );
+        assert_eq!(
+            eval_style_custom_prop("--missing: \"my-default-value\"", Some(&scope)),
+            Some(false)
+        );
+        assert_eq!(
+            eval_style_custom_prop("--my-container-var", Some(&scope)),
+            Some(true)
+        );
     }
 }

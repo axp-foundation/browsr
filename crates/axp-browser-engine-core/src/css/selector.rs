@@ -90,6 +90,9 @@ pub(crate) enum PseudoClass {
     Focus,
     Active,
     Checked,
+    Default,
+    InRange,
+    OutOfRange,
     PlaceholderShown,
     /// `:popover-open` — matches an element currently shown as a popover.
     PopoverOpen,
@@ -691,6 +694,9 @@ fn parse_simple_pseudo(name: &str, current: &mut CompoundSelector) -> Option<(u3
         "focus" => PseudoClass::Focus,
         "active" => PseudoClass::Active,
         "checked" => PseudoClass::Checked,
+        "default" => PseudoClass::Default,
+        "in-range" => PseudoClass::InRange,
+        "out-of-range" => PseudoClass::OutOfRange,
         "placeholder-shown" => PseudoClass::PlaceholderShown,
         "popover-open" => PseudoClass::PopoverOpen,
         _ => {

@@ -120,6 +120,7 @@ pub(super) struct FrameState {
     pub(super) images: Option<(u64, Arc<crate::images::DecodedImageCache>)>,
     pub(super) pending_font_urls: HashSet<String>,
     pub(super) pending_stylesheet_urls: HashSet<String>,
+    pub(super) pending_image_urls: HashSet<String>,
     pub(super) font_wait_ticks: u8,
 }
 

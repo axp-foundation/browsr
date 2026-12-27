@@ -233,6 +233,11 @@ impl CoreRenderer {
                 super::bench_subresources::subresource_url_header(&completed.headers)
             && let Some(frame) = self.frames.get_mut(&frame_id)
         {
+            let resolved = resolve_url_against_base(&frame.url, &raw_url);
+            let base_url = frame.url.clone();
+            frame.pending_image_urls.retain(|candidate| {
+                candidate != &raw_url && resolve_url_against_base(&base_url, candidate) != resolved
+            });
             if decoded_ok {
                 frame.layout_dirty = true;
                 frame.images = image_snap;

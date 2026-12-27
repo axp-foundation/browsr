@@ -126,11 +126,19 @@ fn compute_auto_cols(
         let gap = (end - cell.col).saturating_sub(1) as f32 * h_space;
         let cur_lo = min_w[cell.col..end].iter().copied().sum::<f32>() + gap;
         if lo > cur_lo {
-            distribute_deficit(&mut min_w[cell.col..end], lo - cur_lo);
+            distribute_colspan_deficit(
+                &mut min_w[cell.col..end],
+                &fixed[cell.col..end],
+                lo - cur_lo,
+            );
         }
         let cur_hi = max_w[cell.col..end].iter().copied().sum::<f32>() + gap;
         if hi > cur_hi {
-            distribute_deficit(&mut max_w[cell.col..end], hi - cur_hi);
+            distribute_colspan_deficit(
+                &mut max_w[cell.col..end],
+                &fixed[cell.col..end],
+                hi - cur_hi,
+            );
         }
     }
     if explicit_w {
@@ -233,17 +241,7 @@ fn resolve_auto_widths_with_pct(
             if non_pct_idx.is_empty() {
                 distribute_proportional(&mut out, extra);
             } else {
-                let sum: f32 = non_pct_idx.iter().map(|&i| out[i]).sum();
-                if sum > 0.0 {
-                    for &i in &non_pct_idx {
-                        out[i] += extra * (out[i] / sum);
-                    }
-                } else {
-                    let each = extra / non_pct_idx.len() as f32;
-                    for &i in &non_pct_idx {
-                        out[i] += each;
-                    }
-                }
+                distribute_to_indices(&mut out, &non_pct_idx, extra);
             }
         }
         return out;
@@ -280,23 +278,30 @@ pub(super) fn compute_row_heights(
     explicit_h: Option<f32>,
     measure: &dyn Fn(u32, Option<f32>) -> TableIntrinsicSize,
 ) -> Vec<f32> {
-    let mut heights = vec![0.0_f32; rows.len()];
+    let (mut heights, mut fixed_row) = (vec![0.0_f32; rows.len()], vec![false; rows.len()]);
     for row in rows {
-        if let Length::Px(px) = row.style_height
-            && let Some(h) = heights.get_mut(row.row_index)
+        if let Some(h) = resolve_length_px(row.style_height, explicit_h.unwrap_or(0.0))
+            && let Some(slot) = heights.get_mut(row.row_index)
         {
-            *h = h.max(clean_pos(px));
+            *slot = slot.max(h);
+            fixed_row[row.row_index] |=
+                matches!(row.style_height, Length::Px(_) | Length::Calc { .. });
         }
     }
     for cell in cells
         .iter()
         .filter(|c| c.rowspan == 1 && c.row < rows.len())
     {
-        heights[cell.row] =
-            heights[cell.row].max(measure_cell_height(cell, col_widths, geom.h_space, measure));
+        heights[cell.row] = heights[cell.row].max(measure_cell_height(
+            cell,
+            col_widths,
+            geom.h_space,
+            explicit_h,
+            measure,
+        ));
     }
     for cell in cells.iter().filter(|c| c.rowspan > 1 && c.row < rows.len()) {
-        let h = measure_cell_height(cell, col_widths, geom.h_space, measure);
+        let h = measure_cell_height(cell, col_widths, geom.h_space, explicit_h, measure);
         let end = (cell.row + cell.rowspan).min(rows.len());
         let cur = heights[cell.row..end].iter().copied().sum::<f32>()
             + (end - cell.row).saturating_sub(1) as f32 * geom.v_space;
@@ -308,7 +313,16 @@ pub(super) fn compute_row_heights(
         let avail_h = (target_h - geom.gaps_y).max(0.0);
         let sum_h: f32 = heights.iter().copied().sum();
         if avail_h > sum_h && !heights.is_empty() {
-            distribute_proportional(&mut heights, avail_h - sum_h);
+            let auto: Vec<usize> = fixed_row
+                .iter()
+                .enumerate()
+                .filter_map(|(i, f)| (!f).then_some(i))
+                .collect();
+            if auto.is_empty() {
+                distribute_proportional(&mut heights, avail_h - sum_h);
+            } else {
+                distribute_to_indices(&mut heights, &auto, avail_h - sum_h);
+            }
         }
     }
     heights
@@ -318,6 +332,7 @@ fn measure_cell_height(
     c: &PlacedCell,
     col_w: &[f32],
     h_space: f32,
+    explicit_h: Option<f32>,
     measure: &dyn Fn(u32, Option<f32>) -> TableIntrinsicSize,
 ) -> f32 {
     let cw = (span_extent(col_w, c.col, c.raw.colspan, h_space) - cell_insets_x(c)).max(0.0);
@@ -326,13 +341,20 @@ fn measure_cell_height(
         .slot_index
         .map_or_else(TableIntrinsicSize::default, |s| measure(s, Some(cw)));
     let base = clean_pos(m.height) + cell_insets_y(c);
-    if let Length::Px(px) = c.raw.style_height {
-        let target = if c.raw.border_box_sizing {
-            clean_pos(px)
+    let resolved = match c.raw.style_height {
+        Length::Px(px) if px.is_finite() => Some(clean_pos(px)),
+        Length::Percent(p) if p.is_finite() => explicit_h.map(|th| (th * p / 100.0).max(0.0)),
+        Length::Calc { px, pct } if px.is_finite() && pct.is_finite() => {
+            Some((px + explicit_h.unwrap_or(0.0) * pct / 100.0).max(0.0))
+        }
+        _ => None,
+    };
+    if let Some(h) = resolved {
+        base.max(if c.raw.border_box_sizing {
+            h
         } else {
-            clean_pos(px) + cell_insets_y(c)
-        };
-        base.max(target)
+            h + cell_insets_y(c)
+        })
     } else {
         base
     }
@@ -442,77 +464,10 @@ pub(super) fn build_col_placements(
         .collect()
 }
 
-fn is_replaced_table_tag(tag: &str) -> bool {
-    tag.eq_ignore_ascii_case("input")
-        || tag.eq_ignore_ascii_case("img")
-        || tag.eq_ignore_ascii_case("textarea")
-        || tag.eq_ignore_ascii_case("select")
-        || tag.eq_ignore_ascii_case("video")
-        || tag.eq_ignore_ascii_case("canvas")
-        || tag.eq_ignore_ascii_case("iframe")
-        || tag.eq_ignore_ascii_case("object")
-        || tag.eq_ignore_ascii_case("embed")
-}
-
-pub(super) fn is_replaced_table_child(slot: &crate::dom::NodeSlot) -> bool {
-    slot.tag().is_some_and(is_replaced_table_tag)
-}
-
-pub(super) fn is_row_node(slot: &crate::dom::NodeSlot, d: Option<crate::css::Display>) -> bool {
-    slot.tag().is_some_and(|t| t.eq_ignore_ascii_case("tr"))
-        || (!is_replaced_table_child(slot) && d == Some(crate::css::Display::TableRow))
-}
-
-pub(super) fn is_cell_node(slot: &crate::dom::NodeSlot, d: Option<crate::css::Display>) -> bool {
-    slot.tag()
-        .is_some_and(|t| t.eq_ignore_ascii_case("td") || t.eq_ignore_ascii_case("th"))
-        || (!is_replaced_table_child(slot) && d == Some(crate::css::Display::TableCell))
-}
-
-pub(super) fn is_caption_node(tag: &str, style: Option<&ComputedStyle>) -> bool {
-    tag.eq_ignore_ascii_case("caption")
-        || (!is_replaced_table_tag(tag)
-            && style
-                .and_then(|s| s.display_computed.as_deref())
-                .is_some_and(|d| d.eq_ignore_ascii_case("table-caption")))
-}
-
-pub(super) fn is_colgroup_node(tag: &str, style: Option<&ComputedStyle>) -> bool {
-    tag.eq_ignore_ascii_case("colgroup")
-        || (!is_replaced_table_tag(tag)
-            && style
-                .and_then(|s| s.display_computed.as_deref())
-                .is_some_and(|d| d.eq_ignore_ascii_case("table-column-group")))
-}
-
-pub(super) fn is_col_node(tag: &str, style: Option<&ComputedStyle>) -> bool {
-    tag.eq_ignore_ascii_case("col")
-        || (!is_replaced_table_tag(tag)
-            && style
-                .and_then(|s| s.display_computed.as_deref())
-                .is_some_and(|d| d.eq_ignore_ascii_case("table-column")))
-}
-
-pub(super) fn match_section_for(tag: &str, style: Option<&ComputedStyle>) -> Option<TableSection> {
-    if tag.eq_ignore_ascii_case("thead") {
-        return Some(TableSection::Header);
-    }
-    if tag.eq_ignore_ascii_case("tbody") {
-        return Some(TableSection::Body);
-    }
-    if tag.eq_ignore_ascii_case("tfoot") {
-        return Some(TableSection::Footer);
-    }
-    if is_replaced_table_tag(tag) {
-        return None;
-    }
-    match style.and_then(|s| s.display_computed.as_deref()) {
-        Some(d) if d.eq_ignore_ascii_case("table-header-group") => Some(TableSection::Header),
-        Some(d) if d.eq_ignore_ascii_case("table-row-group") => Some(TableSection::Body),
-        Some(d) if d.eq_ignore_ascii_case("table-footer-group") => Some(TableSection::Footer),
-        _ => None,
-    }
-}
+pub(super) use super::table_helpers::{
+    is_caption_node, is_cell_node, is_col_node, is_colgroup_node, is_replaced_table_child,
+    is_row_node, match_section_for,
+};
 
 pub(super) fn build_row_placements(
     rows: &[PlacedRow],
@@ -635,6 +590,28 @@ fn distribute_deficit(slice: &mut [f32], deficit: f32) {
     let each = deficit / slice.len() as f32;
     for v in slice {
         *v += each;
+    }
+}
+
+fn distribute_colspan_deficit(slice: &mut [f32], fixed: &[bool], deficit: f32) {
+    if fixed.iter().all(|&f| f) {
+        distribute_proportional(slice, deficit);
+    } else {
+        distribute_deficit(slice, deficit);
+    }
+}
+
+fn distribute_to_indices(slice: &mut [f32], idxs: &[usize], extra: f32) {
+    let sum: f32 = idxs.iter().map(|&i| slice[i]).sum();
+    if sum > 0.0 {
+        for &i in idxs {
+            slice[i] += extra * (slice[i] / sum);
+        }
+    } else if !idxs.is_empty() {
+        let each = extra / idxs.len() as f32;
+        for &i in idxs {
+            slice[i] += each;
+        }
     }
 }
 
@@ -926,5 +903,101 @@ mod tests {
             "t4={}",
             width_of("t4")
         );
+    }
+
+    #[test]
+    fn colspan_fixed_col_zoom_distributes_proportionally() {
+        let html = r#"<!doctype html><style>
+            body { margin: 0; }
+            table { border-spacing: 0; }
+            td { padding: 0; height: 10px; }
+            .wrapper { width: 0; }
+            .content { width: 400px; height: 10px; }
+        </style>
+        <div class="wrapper"><table>
+            <col style="width: 50px">
+            <col style="width: 50px; zoom: 3">
+            <tr><td id="s1" colspan="2"><div class="content"></div></td></tr>
+            <tr><td id="a1"></td><td id="b1"></td></tr>
+        </table></div>
+        <div class="wrapper"><table>
+            <col style="width: 50px; zoom: 3">
+            <col style="width: 50px">
+            <tr><td id="s2" colspan="2"><div class="content"></div></td></tr>
+            <tr><td id="a2"></td><td id="b2"></td></tr>
+        </table></div>"#;
+        let dom = parse_html_chunked(html);
+        let styles = compute_styles(&dom);
+        let tree = compute_layout(&dom, &styles, Viewport::default());
+        let width_of = |id: &str| {
+            let slot = (0..dom.len() as u32)
+                .find(|&i| dom.get(i).and_then(|s| s.attr("id")) == Some(id))
+                .expect("slot");
+            tree.get(slot).expect("box").bounds.width
+        };
+        assert!(
+            (width_of("s1") - 400.0).abs() < 0.5,
+            "s1={}",
+            width_of("s1")
+        );
+        assert!(
+            (width_of("a1") - 100.0).abs() < 0.5,
+            "a1={}",
+            width_of("a1")
+        );
+        assert!(
+            (width_of("b1") - 300.0).abs() < 0.5,
+            "b1={}",
+            width_of("b1")
+        );
+        assert!(
+            (width_of("s2") - 400.0).abs() < 0.5,
+            "s2={}",
+            width_of("s2")
+        );
+        assert!(
+            (width_of("a2") - 300.0).abs() < 0.5,
+            "a2={}",
+            width_of("a2")
+        );
+        assert!(
+            (width_of("b2") - 100.0).abs() < 0.5,
+            "b2={}",
+            width_of("b2")
+        );
+    }
+
+    #[test]
+    fn row_fixed_height_percent_cell_matches_all_7_cases() {
+        let html = r#"<!doctype html><style>
+            body { margin: 0; }
+            table { border-spacing: 0; width: 100px; }
+            td { padding: 0; }
+        </style>
+        <table id="t1"><tr id="r1" style="height: 50px"><td style="height: 50%"></td></tr></table>
+        <table id="t2" style="height: 300px"><tr id="r2a" style="height: 50px"><td style="height: 10%"></td></tr><tr id="r2b"><td></td></tr></table>
+        <table id="t3" style="height: 300px"><tr id="r3a" style="height: 50px"><td style="height: 50%"></td></tr><tr id="r3b"><td></td></tr></table>
+        <table id="t4"><tr id="r4" style="height: calc(40px + 10px)"><td style="height: 100%"></td></tr></table>
+        <table id="t5"><tr id="r5" height="50"><td height="100%"></td></tr></table>
+        <table id="t6" style="writing-mode: vertical-lr; width: auto; height: 100px"><tr id="r6" style="width: 50px"><td style="width: 100%"></td></tr></table>
+        <table id="t7"><tr id="r7" style="height: 30px"><td style="height: 100%"></td><td style="height: 50px"></td></tr></table>"#;
+        let dom = parse_html_chunked(html);
+        let styles = compute_styles(&dom);
+        let tree = compute_layout(&dom, &styles, Viewport::default());
+        let box_of = |id: &str| {
+            let slot = (0..dom.len() as u32)
+                .find(|&i| dom.get(i).and_then(|s| s.attr("id")) == Some(id))
+                .expect("slot");
+            tree.get(slot).expect("box").bounds
+        };
+        assert!((box_of("r1").height - 50.0).abs() < 0.5);
+        assert!((box_of("r2a").height - 50.0).abs() < 0.5);
+        assert!((box_of("r2b").height - 250.0).abs() < 0.5);
+        assert!((box_of("r3a").height - 150.0).abs() < 0.5);
+        assert!((box_of("r3b").height - 150.0).abs() < 0.5);
+        assert!((box_of("r4").height - 50.0).abs() < 0.5);
+        assert!((box_of("r5").height - 50.0).abs() < 0.5);
+        assert!((box_of("r6").width - 50.0).abs() < 0.5);
+        assert!((box_of("r7").height - 50.0).abs() < 0.5);
     }
 }

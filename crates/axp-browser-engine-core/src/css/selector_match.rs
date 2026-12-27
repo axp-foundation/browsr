@@ -454,6 +454,9 @@ fn simple_pseudo_matches(
         PseudoClass::Focus => state.focused_slot == Some(slot.slot_index),
         PseudoClass::Active => is_same_or_ancestor(dom, state.active_slot, slot.slot_index),
         PseudoClass::Checked => is_checked_element(slot),
+        PseudoClass::Default => super::selectors_validity::is_default(slot),
+        PseudoClass::InRange => super::selectors_validity::is_in_range(dom, slot),
+        PseudoClass::OutOfRange => super::selectors_validity::is_out_of_range(dom, slot),
         PseudoClass::PlaceholderShown => super::selector::is_placeholder_shown(dom, slot),
         PseudoClass::PopoverOpen => slot.popover_open,
         PseudoClass::Is(_) | PseudoClass::Where(_) | PseudoClass::Not(_) | PseudoClass::Has(_) => {

@@ -236,14 +236,19 @@ impl CoreRenderer {
 
     fn expire_stale_font_waits(&mut self, frame_id: u64) {
         let expire_fonts = self.frames.get_mut(&frame_id).is_some_and(|frame| {
-            if frame.pending_font_urls.is_empty() && frame.pending_stylesheet_urls.is_empty() {
+            if frame.pending_font_urls.is_empty()
+                && frame.pending_stylesheet_urls.is_empty()
+                && frame.pending_image_urls.is_empty()
+            {
                 frame.font_wait_ticks = 0;
                 return false;
             }
             let has_queued = frame.pending_tick_subresources.iter().any(|h| {
                 matches!(
                     h.kind,
-                    WireSubresourceKind::Font | WireSubresourceKind::Stylesheet
+                    WireSubresourceKind::Font
+                        | WireSubresourceKind::Stylesheet
+                        | WireSubresourceKind::Image
                 )
             });
             if has_queued {
@@ -254,6 +259,7 @@ impl CoreRenderer {
             if frame.font_wait_ticks >= 2 {
                 frame.pending_font_urls.clear();
                 frame.pending_stylesheet_urls.clear();
+                frame.pending_image_urls.clear();
                 frame.font_wait_ticks = 0;
                 return true;
             }

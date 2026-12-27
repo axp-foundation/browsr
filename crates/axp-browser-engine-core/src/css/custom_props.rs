@@ -379,24 +379,123 @@ pub(super) fn collect_custom_props<'a>(
     }
 
     let mut delta = own?;
-    if delta
-        .values()
-        .any(|v| v.as_deref().is_some_and(contains_var_call))
-    {
-        let raw_scope = CustomPropScope::new(parent_props.cloned(), delta.clone());
-        for val in delta.values_mut() {
-            if let Some(raw) = val.as_deref()
-                && contains_var_call(raw)
-            {
-                *val = resolve_var_references(raw, Some(&raw_scope)).map(Arc::from);
-            }
-        }
-    }
+    resolve_delta_var_values(parent_props, &mut delta);
     delta.retain(|k, v| parent_scope.and_then(|p| p.get(k)) != v.as_deref());
     if delta.is_empty() {
         return None;
     }
     Some(CustomPropScope::new(parent_props.cloned(), delta))
+}
+
+fn resolve_delta_var_values(
+    parent_props: Option<&Arc<CustomPropScope>>,
+    delta: &mut FxHashMap<Arc<str>, Option<Arc<str>>>,
+) {
+    if !delta
+        .values()
+        .any(|v| v.as_deref().is_some_and(contains_var_call))
+    {
+        return;
+    }
+    for cyclic_name in find_cyclic_custom_props(delta) {
+        delta.insert(cyclic_name, None);
+    }
+    let raw_scope = CustomPropScope::new(parent_props.cloned(), delta.clone());
+    for (key, val) in delta.iter_mut() {
+        if let Some(raw) = val.as_deref()
+            && contains_var_call(raw)
+        {
+            let mut out = String::with_capacity(raw.len().min(MAX_VAR_OUTPUT_BYTES));
+            let mut active = vec![key.as_ref()];
+            let mut remaining_steps = MAX_VAR_STEPS;
+            *val = resolve_into(
+                raw,
+                Some(&raw_scope),
+                &mut active,
+                0,
+                &mut remaining_steps,
+                &mut out,
+            )
+            .map(|()| Arc::from(out));
+        }
+    }
+}
+
+fn find_cyclic_custom_props(delta: &FxHashMap<Arc<str>, Option<Arc<str>>>) -> Vec<Arc<str>> {
+    let mut deps: FxHashMap<&str, Vec<&str>> = FxHashMap::default();
+    for (name, val) in delta {
+        if let Some(raw) = val.as_deref()
+            && contains_var_call(raw)
+        {
+            let mut refs = Vec::new();
+            collect_top_level_var_refs(raw, &mut refs);
+            deps.insert(name.as_ref(), refs);
+        }
+    }
+    if deps.is_empty() {
+        return Vec::new();
+    }
+    let mut state: FxHashMap<&str, u8> = FxHashMap::default();
+    let mut stack: Vec<&str> = Vec::new();
+    let mut cyclic: FxHashMap<&str, ()> = FxHashMap::default();
+    for name in deps.keys().copied() {
+        if state.get(name).copied().unwrap_or(0) == 0 {
+            dfs_custom_prop_cycles(name, &deps, &mut state, &mut stack, &mut cyclic);
+        }
+    }
+    delta
+        .keys()
+        .filter(|k| cyclic.contains_key(k.as_ref()))
+        .cloned()
+        .collect()
+}
+
+fn dfs_custom_prop_cycles<'a>(
+    node: &'a str,
+    deps: &FxHashMap<&'a str, Vec<&'a str>>,
+    state: &mut FxHashMap<&'a str, u8>,
+    stack: &mut Vec<&'a str>,
+    cyclic: &mut FxHashMap<&'a str, ()>,
+) {
+    state.insert(node, 1);
+    stack.push(node);
+    if let Some(neighbors) = deps.get(node) {
+        for &next in neighbors {
+            let Some((&target, _)) = deps.get_key_value(next) else {
+                continue;
+            };
+            match state.get(target).copied().unwrap_or(0) {
+                1 => {
+                    if let Some(pos) = stack.iter().position(|&s| s == target) {
+                        for &c in &stack[pos..] {
+                            cyclic.insert(c, ());
+                        }
+                    }
+                }
+                0 => dfs_custom_prop_cycles(target, deps, state, stack, cyclic),
+                _ => {}
+            }
+        }
+    }
+    stack.pop();
+    state.insert(node, 2);
+}
+
+fn collect_top_level_var_refs<'a>(input: &'a str, out: &mut Vec<&'a str>) {
+    let mut rest = input;
+    while let Some(var_pos) = find_var_call(rest) {
+        let args_start = var_pos + 4;
+        let Some(close_rel) = find_matching_paren(&rest[args_start..]) else {
+            return;
+        };
+        let inner = &rest[args_start..args_start + close_rel];
+        let (raw_name, _) = split_first_top_level_comma(inner);
+        let name = raw_name.trim();
+        if name.starts_with("--") && name.len() > 2 && !out.contains(&name) {
+            out.push(name);
+        }
+        rest = &rest[args_start + close_rel + 1..];
+    }
 }
 
 fn apply_registry_custom_props(
@@ -540,5 +639,87 @@ mod tests {
             resolve_var_references("'escaped \\' var(--foo)'", None).as_deref(),
             Some("'escaped \\' var(--foo)'")
         );
+    }
+
+    #[test]
+    fn cyclic_custom_props_allow_non_cyclic_fallbacks() {
+        let reg = PropertyRegistry::default();
+        let make_decl = |p: &str, v: &str| Declaration {
+            property: Arc::from(p),
+            value: Arc::from(v),
+            normalized_value: Arc::from(v),
+            important: false,
+            has_var: contains_var_call(v),
+        };
+        // target4: A <-> B cycle; C falls back to 13px
+        let d4 = [
+            make_decl("--varA", "var(--varB)"),
+            make_decl("--varB", "var(--varA)"),
+            make_decl("--varC", "var(--varB,13px)"),
+        ];
+        let s4 = collect_custom_props(
+            None,
+            &reg,
+            d4.iter().map(|d| (d, None)),
+            std::iter::empty(),
+            std::iter::empty(),
+            std::iter::empty(),
+        )
+        .expect("scope 4");
+        assert_eq!(s4.get("--varA"), None);
+        assert_eq!(s4.get("--varB"), None);
+        assert_eq!(s4.get("--varC"), Some("13px"));
+
+        // target5: A <-> B <-> C all cyclic
+        let d5 = [
+            make_decl("--varA", "var(--varB)"),
+            make_decl("--varB", "var(--varA) var(--varC)"),
+            make_decl("--varC", "var(--varB,13px)"),
+        ];
+        let s5 = collect_custom_props(
+            None,
+            &reg,
+            d5.iter().map(|d| (d, None)),
+            std::iter::empty(),
+            std::iter::empty(),
+            std::iter::empty(),
+        );
+        assert!(s5.is_none());
+
+        // target6: C only referenced inside fallback of B -> C falls back to 13px
+        let d6 = [
+            make_decl("--varA", "var(--varB)"),
+            make_decl("--varB", "var(--varA) var(--varDoesNotExist,var(--varC))"),
+            make_decl("--varC", "var(--varB,13px)"),
+        ];
+        let s6 = collect_custom_props(
+            None,
+            &reg,
+            d6.iter().map(|d| (d, None)),
+            std::iter::empty(),
+            std::iter::empty(),
+            std::iter::empty(),
+        )
+        .expect("scope 6");
+        assert_eq!(s6.get("--varA"), None);
+        assert_eq!(s6.get("--varB"), None);
+        assert_eq!(s6.get("--varC"), Some("13px"));
+
+        // target8: self-cycle on A; B falls back to 7px
+        let d8 = [
+            make_decl("--varA", "var(--varA, 9px)"),
+            make_decl("--varB", "var(--varA, 7px)"),
+        ];
+        let s8 = collect_custom_props(
+            None,
+            &reg,
+            d8.iter().map(|d| (d, None)),
+            std::iter::empty(),
+            std::iter::empty(),
+            std::iter::empty(),
+        )
+        .expect("scope 8");
+        assert_eq!(s8.get("--varA"), None);
+        assert_eq!(s8.get("--varB"), Some("7px"));
     }
 }

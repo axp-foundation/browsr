@@ -224,6 +224,9 @@ pub(super) enum InternedPseudoClass {
     Focus,
     Active,
     Checked,
+    Default,
+    InRange,
+    OutOfRange,
     PlaceholderShown,
     PopoverOpen,
 }
@@ -389,6 +392,9 @@ fn compile_pseudo(
         PseudoClass::Focus => InternedPseudoClass::Focus,
         PseudoClass::Active => InternedPseudoClass::Active,
         PseudoClass::Checked => InternedPseudoClass::Checked,
+        PseudoClass::Default => InternedPseudoClass::Default,
+        PseudoClass::InRange => InternedPseudoClass::InRange,
+        PseudoClass::OutOfRange => InternedPseudoClass::OutOfRange,
         PseudoClass::PlaceholderShown => InternedPseudoClass::PlaceholderShown,
         PseudoClass::PopoverOpen => InternedPseudoClass::PopoverOpen,
     }

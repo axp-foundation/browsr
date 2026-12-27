@@ -77,6 +77,31 @@ pub(crate) fn set_vm_images(vm: &mut Vm, epoch: u64, cache: Arc<DecodedImageCach
     set_vm_data(vm, ActiveImages { epoch, cache });
 }
 
+/// Return whether the main document has any non-`data:` `<img>` element not yet in `ActiveImages`.
+pub(crate) fn main_document_has_pending_images(vm: &Vm) -> EcmaResult<bool> {
+    let base_url = with_bridge(vm, |s| s.base_url.clone()).ok().flatten();
+    let cache = get_vm_data::<ActiveImages>(vm).map(|i| Arc::clone(&i.cache));
+    with_doc_dom(vm, None, |state| {
+        state.dom.iter_slots().any(|slot| {
+            if !slot.tag().is_some_and(|t| t.eq_ignore_ascii_case("img")) {
+                return false;
+            }
+            let Some(raw) = slot.attr("src").map(str::trim).filter(|s| !s.is_empty()) else {
+                return false;
+            };
+            if raw
+                .get(..5)
+                .is_some_and(|p| p.eq_ignore_ascii_case("data:"))
+            {
+                return false;
+            }
+            cache
+                .as_ref()
+                .is_none_or(|c| c.peek_resolved(base_url.as_deref(), raw).is_none())
+        })
+    })
+}
+
 fn layout_cache_key(
     env: &MediaEnv,
     adopted: &[String],

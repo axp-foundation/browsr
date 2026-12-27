@@ -12,6 +12,7 @@ mod layout_arena;
 mod multicol;
 mod multicol_fragment;
 mod table_bridge;
+mod table_helpers;
 mod table_layout;
 mod table_sizing;
 mod taffy_block_align;

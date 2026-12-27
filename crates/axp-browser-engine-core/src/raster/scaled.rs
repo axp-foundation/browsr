@@ -130,6 +130,81 @@ pub fn render_rgba_with_resources_scaled(
         width,
         height,
         Some(safe_dpr),
+        true,
+    )?;
+    Ok(RasterFrame {
+        width,
+        height,
+        rgba,
+    })
+}
+
+/// Render `layout` over `dom` using `vello_cpu` without overpainting sensitive boxes.
+///
+/// Used by human-facing capture paths that return `sensitive_rects` separately so agent captures
+/// apply split-masking. Raw password values remain omitted by form-control paint.
+pub(crate) fn render_rgba_unmasked_with_text_font_resolver<'f, F>(
+    dom: &SlabDom,
+    layout: &LayoutTree,
+    styles: &StyleMap,
+    paint_ctx: &PaintContext<'_>,
+    resolve_font: F,
+    max_width: u32,
+    max_height: u32,
+) -> Result<RasterFrame, CoreEngineError>
+where
+    F: Fn(Option<&str>, u16, bool, Option<&str>) -> Option<&'f [u8]>,
+{
+    render_rgba_with_text_font_resolver_inner(
+        dom,
+        layout,
+        styles,
+        paint_ctx,
+        resolve_font,
+        max_width,
+        max_height,
+        false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn render_rgba_with_text_font_resolver_inner<'f, F>(
+    dom: &SlabDom,
+    layout: &LayoutTree,
+    styles: &StyleMap,
+    paint_ctx: &PaintContext<'_>,
+    resolve_font: F,
+    max_width: u32,
+    max_height: u32,
+    redact_sensitive: bool,
+) -> Result<RasterFrame, CoreEngineError>
+where
+    F: Fn(Option<&str>, u16, bool, Option<&str>) -> Option<&'f [u8]>,
+{
+    let (width, height) = checked_target_dims(max_width, max_height)?;
+    let font = match paint_ctx.font_bytes {
+        Some(bytes) => FontRef::new(bytes).ok(),
+        None => None,
+    };
+    let resources = SceneResources {
+        dom: Some(dom),
+        styles: Some(styles),
+        font: font.as_ref(),
+        resolve_font: Some(&resolve_font),
+        font_cache: RefCell::new(Vec::new()),
+        images: paint_ctx.images,
+        base_url: paint_ctx.base_url,
+        video_frames: paint_ctx.video_frames,
+        canvas_frames: paint_ctx.canvas_frames,
+    };
+    let rgba = render_scene(
+        layout.boxes(),
+        layout.viewport(),
+        &resources,
+        width,
+        height,
+        None,
+        redact_sensitive,
     )?;
     Ok(RasterFrame {
         width,
