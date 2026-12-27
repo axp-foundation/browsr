@@ -172,6 +172,9 @@ impl CoreRenderer {
         let Some(frame) = self.frames.get_mut(&frame_id) else {
             return Vec::new();
         };
+        if !frame.pending_script_urls.is_empty() && !frame.lifecycle_dispatched {
+            return Vec::new();
+        }
         let mut ready_slots: Vec<u32> = frame
             .pending_iframes
             .iter()
