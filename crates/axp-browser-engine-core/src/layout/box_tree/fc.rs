@@ -325,13 +325,23 @@ pub fn fragment_to_layout_tree(
 
     while let Some(frame) = stack.pop() {
         let placed = frame.placed;
-        let abs_x = frame.parent_x + placed.x;
-        let abs_y = frame.parent_y + placed.y;
-        let parent_slot = frame.parent_slot;
-        let offset_parent = frame.offset_parent;
         let Some(node) = tree.get(placed.box_id) else {
             continue;
         };
+        let default_style = ComputedStyle::default();
+        let node_style = node
+            .dom_slot
+            .and_then(|s| styles.get(&s))
+            .unwrap_or(&default_style);
+        let (tx, ty) = super::positioned_fc::resolve_transform_translation(
+            node_style,
+            placed.fragment.width,
+            placed.fragment.height,
+        );
+        let abs_x = frame.parent_x + placed.x + tx;
+        let abs_y = frame.parent_y + placed.y + ty;
+        let parent_slot = frame.parent_slot;
+        let offset_parent = frame.offset_parent;
         let next_offset_parent = if let Some(slot) = node.dom_slot
             && styles
                 .get(&slot)

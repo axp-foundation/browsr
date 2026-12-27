@@ -57,8 +57,21 @@ pub(super) fn apply_flex_grid_declaration(
         "flex" => apply_flex_shorthand(style, v, ctx),
         "row-gap" if v == "normal" => style.row_gap = 0.0,
         "row-gap" => set_non_negative_px(&mut style.row_gap, v, ctx),
-        "column-gap" if v == "normal" => style.column_gap = 0.0,
-        "column-gap" => set_non_negative_px(&mut style.column_gap, v, ctx),
+        "column-gap" if v == "normal" => {
+            style.column_gap = 0.0;
+            if let Some(mc) = style.multicol.as_deref_mut() {
+                mc.column_gap = None;
+            }
+        }
+        "column-gap" => {
+            set_non_negative_px(&mut style.column_gap, v, ctx);
+            if let Some(gap) = super::writing_bidi::MulticolSpec::parse_column_gap(v, ctx) {
+                style
+                    .multicol
+                    .get_or_insert_with(|| Box::new(super::writing_bidi::MulticolSpec::default()))
+                    .column_gap = gap;
+            }
+        }
         "grid-template-columns" => apply_grid_template(style, v, true, ctx),
         "grid-template-rows" => apply_grid_template(style, v, false, ctx),
         "grid-template" => apply_grid_template_shorthand(style, v, ctx),

@@ -2,7 +2,7 @@
 
 use skrifa::FontRef;
 
-use crate::css::{ComputedStyle, Float, Length, StyleMap, eval_calc};
+use crate::css::{ComputedStyle, Position, StyleMap};
 use crate::fonts::FontId;
 use crate::text_shaping::TextDirection;
 
@@ -12,33 +12,19 @@ use super::fc::{
 };
 use super::flex_grid_fc::{FlexGridContainerSize, layout_flex_grid_box};
 use super::inline_fc::layout_inline_box;
+use super::multicol_fc::layout_multicol_box;
+use super::positioned_fc::{
+    OutOfFlowEntry, apply_relative_offset, is_abs_containing_block, layout_out_of_flow_box,
+    padding_box_rect, shift_oof_entries,
+};
+use super::replaced_fc::{apply_aspect_ratio_to_block, layout_replaced_box};
+pub(super) use super::sizing::{BoxEdgesResolved, resolve_edges};
+use super::sizing::{
+    clamp_height, compute_auto_margin_x, resolve_content_width, resolve_explicit_height,
+    resolve_float_side,
+};
+use super::table_fc::layout_table_box;
 use super::tree::{BoxId, BoxKind, BoxTree, FormattingContext};
-
-/// Resolved four-sided box metrics in CSS pixels.
-#[derive(Debug, Clone, Copy, Default)]
-pub(super) struct BoxEdgesResolved {
-    pub(super) border: [f32; 4],
-    pub(super) padding: [f32; 4],
-    pub(super) margin: [f32; 4],
-}
-
-impl BoxEdgesResolved {
-    pub(super) fn h_bp(self) -> f32 {
-        self.border[1] + self.border[3] + self.padding[1] + self.padding[3]
-    }
-
-    pub(super) fn v_bp(self) -> f32 {
-        self.border[0] + self.border[2] + self.padding[0] + self.padding[2]
-    }
-
-    pub(super) fn h_margin(self) -> f32 {
-        self.margin[1] + self.margin[3]
-    }
-
-    pub(super) fn v_margin(self) -> f32 {
-        self.margin[0] + self.margin[2]
-    }
-}
 
 /// Optional font context forwarded to inline formatting and text measurement.
 #[derive(Clone, Copy, Default)]
@@ -87,14 +73,39 @@ pub fn layout_box_tree(
 ) -> Option<PlacedChild> {
     let root_id = tree.root()?;
     let mut floats = FloatSpace::new();
-    let fragment = layout_block_box(
+    let mut deferred_oof = Vec::new();
+    let mut fragment = layout_block_box_inner(
         tree,
         root_id,
         styles,
         space,
         &mut floats,
         FontContext::default(),
+        None,
+        &mut deferred_oof,
     );
+    let vp_w = space.viewport.width;
+    let vp_h = space.viewport.height;
+    for entry in deferred_oof {
+        let placed = layout_out_of_flow_box(
+            tree,
+            entry,
+            0.0,
+            0.0,
+            vp_w,
+            vp_h,
+            styles,
+            space,
+            FontContext::default(),
+        );
+        fragment.overflow_width = fragment
+            .overflow_width
+            .max(placed.x + placed.fragment.overflow_width.max(placed.fragment.width));
+        fragment.overflow_height = fragment
+            .overflow_height
+            .max(placed.y + placed.fragment.overflow_height.max(placed.fragment.height));
+        fragment.children.push(placed);
+    }
     Some(PlacedChild {
         box_id: root_id,
         x: 0.0,
@@ -103,7 +114,7 @@ pub fn layout_box_tree(
     })
 }
 
-/// Lay out a single box in a Block Formatting Context (or dispatch to inline/flex/grid).
+/// Lay out a single box in a Block Formatting Context (or dispatch to inline/flex/grid/table/multicol/replaced).
 #[must_use]
 pub fn layout_block_box(
     tree: &BoxTree,
@@ -113,7 +124,17 @@ pub fn layout_block_box(
     parent_floats: &mut FloatSpace,
     fonts: FontContext<'_>,
 ) -> Fragment {
-    layout_block_box_with_known_size(tree, box_id, styles, space, parent_floats, fonts, None)
+    let mut ignored_oof = Vec::new();
+    layout_block_box_inner(
+        tree,
+        box_id,
+        styles,
+        space,
+        parent_floats,
+        fonts,
+        None,
+        &mut ignored_oof,
+    )
 }
 
 /// Lay out a single box with an optional parent-resolved border-box `(width, height)`.
@@ -127,6 +148,32 @@ pub(super) fn layout_block_box_with_known_size(
     fonts: FontContext<'_>,
     known_size: Option<(Option<f32>, Option<f32>)>,
 ) -> Fragment {
+    let mut ignored_oof = Vec::new();
+    layout_block_box_inner(
+        tree,
+        box_id,
+        styles,
+        space,
+        parent_floats,
+        fonts,
+        known_size,
+        &mut ignored_oof,
+    )
+}
+
+/// Internal recursive box layout propagating deferred out-of-flow entries.
+#[allow(clippy::too_many_arguments)]
+#[must_use]
+pub(super) fn layout_block_box_inner(
+    tree: &BoxTree,
+    box_id: BoxId,
+    styles: &StyleMap,
+    space: ConstraintSpace,
+    parent_floats: &mut FloatSpace,
+    fonts: FontContext<'_>,
+    known_size: Option<(Option<f32>, Option<f32>)>,
+    parent_oof: &mut Vec<OutOfFlowEntry>,
+) -> Fragment {
     let Some(node) = tree.get(box_id) else {
         return Fragment::default();
     };
@@ -134,22 +181,26 @@ pub(super) fn layout_block_box_with_known_size(
     let style = box_style(node.dom_slot, styles, &default_style);
     let edges = resolve_edges(style, space);
 
-    let (content_w, is_auto_w) = if let Some((Some(kw), _)) = known_size {
+    if node.formatting_context == FormattingContext::Replaced || node.kind == BoxKind::Replaced {
+        return layout_replaced_box(tree, box_id, style, edges, styles, space, fonts, known_size);
+    }
+
+    let (raw_content_w, is_auto_w) = if let Some((Some(kw), _)) = known_size {
         ((kw - edges.h_bp()).max(0.0), false)
     } else {
         resolve_content_width(tree, box_id, style, edges, styles, space, fonts)
     };
-    let border_box_w = content_w + edges.h_bp();
-    let explicit_h = match known_size {
+    let raw_explicit_h = match known_size {
         Some((_, Some(kh))) => Some((kh - edges.v_bp()).max(0.0)),
         _ => resolve_explicit_height(style, edges, space),
     };
+    let (content_w, explicit_h) =
+        apply_aspect_ratio_to_block(raw_content_w, is_auto_w, raw_explicit_h, style, edges);
+    let border_box_w = content_w + edges.h_bp();
 
-    if matches!(
-        node.formatting_context,
-        FormattingContext::Flex | FormattingContext::Grid
-    ) {
-        return layout_flex_grid_box(
+    let mut local_oof = Vec::new();
+    let mut frag = match node.formatting_context {
+        FormattingContext::Flex | FormattingContext::Grid => layout_flex_grid_box(
             tree,
             box_id,
             styles,
@@ -162,43 +213,74 @@ pub(super) fn layout_block_box_with_known_size(
                 edges,
                 known_size,
             },
-        );
-    }
-
-    let mut local_floats = FloatSpace::new();
-    let floats = if node.is_bfc {
-        &mut local_floats
-    } else {
-        parent_floats
-    };
-
-    let (content_h, children, inline_runs, collapsed_top, collapsed_bottom, baseline) = if node
-        .formatting_context
-        == FormattingContext::Inline
-        && !tree.children(box_id).is_empty()
-    {
-        let inline_space = space.for_child(content_w, explicit_h);
-        let frag = layout_inline_box(tree, box_id, styles, inline_space, floats, fonts);
-        let h = frag.height;
-        (h, frag.children, frag.inline_runs, 0.0, 0.0, frag.baseline)
-    } else {
-        layout_block_children(
+        ),
+        FormattingContext::Table => layout_table_box(
+            tree, box_id, style, edges, content_w, is_auto_w, explicit_h, styles, space, fonts,
+        ),
+        FormattingContext::Columns => layout_multicol_box(
+            tree, box_id, style, edges, content_w, explicit_h, styles, space, fonts,
+        ),
+        _ => layout_bfc_or_inline_fragment(
             tree,
             box_id,
             style,
             edges,
             node.is_bfc,
+            node.formatting_context,
             content_w,
+            border_box_w,
             explicit_h,
             styles,
             space,
-            floats,
+            parent_floats,
             fonts,
-        )
+            &mut local_oof,
+        ),
     };
 
+    flush_deferred_oof(
+        tree, &mut frag, local_oof, style, edges, styles, space, fonts, parent_oof,
+    );
+    frag
+}
+
+#[allow(clippy::too_many_arguments)]
+fn layout_bfc_or_inline_fragment(
+    tree: &BoxTree,
+    box_id: BoxId,
+    style: &ComputedStyle,
+    edges: BoxEdgesResolved,
+    is_bfc: bool,
+    fc: FormattingContext,
+    content_w: f32,
+    border_box_w: f32,
+    explicit_h: Option<f32>,
+    styles: &StyleMap,
+    space: ConstraintSpace,
+    parent_floats: &mut FloatSpace,
+    fonts: FontContext<'_>,
+    local_oof: &mut Vec<OutOfFlowEntry>,
+) -> Fragment {
+    let mut local_floats = FloatSpace::new();
+    let floats = if is_bfc {
+        &mut local_floats
+    } else {
+        parent_floats
+    };
+    let (content_h, children, inline_runs, collapsed_top, collapsed_bottom, baseline) =
+        if fc == FormattingContext::Inline && !tree.children(box_id).is_empty() {
+            let inline_space = space.for_child(content_w, explicit_h);
+            let f = layout_inline_box(tree, box_id, styles, inline_space, floats, fonts);
+            let h = f.height;
+            (h, f.children, f.inline_runs, 0.0, 0.0, f.baseline)
+        } else {
+            layout_block_children(
+                tree, box_id, style, edges, is_bfc, content_w, explicit_h, styles, space, floats,
+                fonts, local_oof,
+            )
+        };
     let mut final_content_h = explicit_h.unwrap_or(content_h);
-    if node.is_bfc && explicit_h.is_none() {
+    if is_bfc && explicit_h.is_none() {
         let float_bottom = local_floats.max_any_bottom();
         if float_bottom > final_content_h {
             final_content_h = float_bottom;
@@ -206,7 +288,6 @@ pub(super) fn layout_block_box_with_known_size(
     }
     final_content_h = clamp_height(final_content_h, style, edges, space);
     let border_box_h = final_content_h + edges.v_bp();
-
     let (mut overflow_w, mut overflow_h) = (border_box_w, border_box_h);
     for child in &children {
         overflow_w =
@@ -214,8 +295,6 @@ pub(super) fn layout_block_box_with_known_size(
         overflow_h =
             overflow_h.max(child.y + child.fragment.overflow_height.max(child.fragment.height));
     }
-
-    let _ = is_auto_w;
     Fragment {
         width: border_box_w,
         height: border_box_h,
@@ -226,6 +305,40 @@ pub(super) fn layout_block_box_with_known_size(
         margin_collapsed_bottom: collapsed_bottom,
         inline_runs,
         children,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn flush_deferred_oof(
+    tree: &BoxTree,
+    frag: &mut Fragment,
+    local_oof: Vec<OutOfFlowEntry>,
+    style: &ComputedStyle,
+    edges: BoxEdgesResolved,
+    styles: &StyleMap,
+    space: ConstraintSpace,
+    fonts: FontContext<'_>,
+    parent_oof: &mut Vec<OutOfFlowEntry>,
+) {
+    if !is_abs_containing_block(style) || local_oof.is_empty() {
+        parent_oof.extend(local_oof);
+        return;
+    }
+    let (cb_x, cb_y, cb_w, cb_h) = padding_box_rect(frag.width, frag.height, edges);
+    for entry in local_oof {
+        if entry.position == Position::Fixed {
+            parent_oof.push(entry);
+        } else {
+            let placed =
+                layout_out_of_flow_box(tree, entry, cb_x, cb_y, cb_w, cb_h, styles, space, fonts);
+            frag.overflow_width = frag
+                .overflow_width
+                .max(placed.x + placed.fragment.overflow_width.max(placed.fragment.width));
+            frag.overflow_height = frag
+                .overflow_height
+                .max(placed.y + placed.fragment.overflow_height.max(placed.fragment.height));
+            frag.children.push(placed);
+        }
     }
 }
 
@@ -242,6 +355,7 @@ fn layout_block_children(
     space: ConstraintSpace,
     floats: &mut FloatSpace,
     fonts: FontContext<'_>,
+    deferred_oof: &mut Vec<OutOfFlowEntry>,
 ) -> (
     f32,
     Vec<PlacedChild>,
@@ -268,74 +382,71 @@ fn layout_block_children(
     let mut first_collapsed_top = 0.0f32;
     let mut baseline = None;
 
-    let child_ids = tree.children(box_id);
-    for &cid in child_ids {
+    for &cid in tree.children(box_id) {
         let Some(cnode) = tree.get(cid) else {
             continue;
         };
-        if cnode.out_of_flow.is_some() {
+        if let Some(pos) = cnode.out_of_flow {
+            deferred_oof.push(OutOfFlowEntry {
+                box_id: cid,
+                position: pos,
+                static_x: content_x0,
+                static_y: content_y0 + flow_y,
+            });
             continue;
         }
         let cstyle = box_style(cnode.dom_slot, styles, &default_style);
-        let cedges = resolve_edges(cstyle, space.for_child(content_w, explicit_h));
-        let float_side = resolve_float_side(cnode.float, is_rtl);
-
-        if let Some(side) = float_side {
-            placed.push(place_float_child(
+        let child_space = space.for_child(content_w, explicit_h);
+        let cedges = resolve_edges(cstyle, child_space);
+        if let Some(side) = resolve_float_side(cnode.float, is_rtl) {
+            let mut float_child = place_float_child(
                 tree, cid, cstyle, cedges, side, content_w, explicit_h, content_x0, content_y0,
                 flow_y, is_rtl, styles, space, floats, fonts,
-            ));
+            );
+            apply_relative_offset(&mut float_child, cstyle, child_space);
+            placed.push(float_child);
             continue;
         }
-
-        let cleared_y = floats.clear_y(cstyle.clear, flow_y, is_rtl);
-        let did_clear = cleared_y > flow_y;
-        let frag = layout_block_box(
+        let mut child_oof = Vec::new();
+        let frag = layout_block_box_inner(
             tree,
             cid,
             styles,
-            space.for_child(content_w, explicit_h),
+            child_space,
             floats,
             fonts,
+            None,
+            &mut child_oof,
         );
-
-        let is_empty_block = frag.height == 0.0
-            && cedges.v_bp() == 0.0
-            && frag.children.is_empty()
-            && frag.inline_runs.is_empty();
-        let eff_top = collapse_pair(cedges.margin[0], frag.margin_collapsed_top);
-        let eff_bottom = collapse_pair(cedges.margin[2], frag.margin_collapsed_bottom);
-
-        let y_pos = if !seen_in_flow_child && can_collapse_top && !did_clear {
-            first_collapsed_top = eff_top;
-            cleared_y
-        } else if did_clear {
-            pending_margin = MarginCollapse::default();
-            cleared_y + eff_top
-        } else {
-            pending_margin.push(eff_top);
-            flow_y + pending_margin.resolve()
-        };
-
+        let (y_pos, next_flow, next_pending, top_collapse) = advance_block_y(
+            &mut pending_margin,
+            flow_y,
+            floats.clear_y(cstyle.clear, flow_y, is_rtl),
+            frag.height,
+            cedges,
+            &frag,
+            can_collapse_top && !seen_in_flow_child,
+        );
+        if let Some(tc) = top_collapse {
+            first_collapsed_top = tc;
+        }
         let x_offset = compute_auto_margin_x(content_w, frag.width, cstyle, cedges);
         if baseline.is_none() {
             baseline = frag.baseline.map(|b| content_y0 + y_pos + b);
         }
-        if is_empty_block {
-            pending_margin.push(eff_top);
-            pending_margin.push(eff_bottom);
-            flow_y = if did_clear { cleared_y } else { flow_y };
-        } else {
-            flow_y = y_pos + frag.height;
-            pending_margin = MarginCollapse::from_margin(eff_bottom);
-        }
+        flow_y = next_flow;
+        pending_margin = next_pending;
         seen_in_flow_child = true;
-        placed.push(PlacedChild {
+        let mut pc = PlacedChild {
             box_id: cid,
             x: content_x0 + x_offset,
             y: content_y0 + y_pos,
             fragment: frag,
-        });
+        };
+        apply_relative_offset(&mut pc, cstyle, child_space);
+        shift_oof_entries(&mut child_oof, pc.x, pc.y);
+        deferred_oof.extend(child_oof);
+        placed.push(pc);
     }
 
     let trailing_collapsed = if can_collapse_bottom && seen_in_flow_child {
@@ -353,6 +464,46 @@ fn layout_block_children(
         trailing_collapsed,
         baseline,
     )
+}
+
+fn advance_block_y(
+    pending_margin: &mut MarginCollapse,
+    flow_y: f32,
+    cleared_y: f32,
+    frag_h: f32,
+    cedges: BoxEdgesResolved,
+    frag: &Fragment,
+    collapse_first_top: bool,
+) -> (f32, f32, MarginCollapse, Option<f32>) {
+    let did_clear = cleared_y > flow_y;
+    let is_empty = frag_h == 0.0
+        && cedges.v_bp() == 0.0
+        && frag.children.is_empty()
+        && frag.inline_runs.is_empty();
+    let eff_top = collapse_pair(cedges.margin[0], frag.margin_collapsed_top);
+    let eff_bottom = collapse_pair(cedges.margin[2], frag.margin_collapsed_bottom);
+    let (y_pos, top_collapse) = if collapse_first_top && !did_clear {
+        (cleared_y, Some(eff_top))
+    } else if did_clear {
+        *pending_margin = MarginCollapse::default();
+        (cleared_y + eff_top, None)
+    } else {
+        pending_margin.push(eff_top);
+        (flow_y + pending_margin.resolve(), None)
+    };
+    if is_empty {
+        pending_margin.push(eff_top);
+        pending_margin.push(eff_bottom);
+        let next_flow = if did_clear { cleared_y } else { flow_y };
+        (y_pos, next_flow, *pending_margin, top_collapse)
+    } else {
+        (
+            y_pos,
+            y_pos + frag_h,
+            MarginCollapse::from_margin(eff_bottom),
+            top_collapse,
+        )
+    }
 }
 
 fn collapse_pair(a: f32, b: f32) -> f32 {
@@ -418,353 +569,4 @@ pub(super) fn box_style<'a>(
     dom_slot
         .and_then(|s| styles.get(&s))
         .unwrap_or(default_style)
-}
-
-pub(super) fn resolve_edges(style: &ComputedStyle, space: ConstraintSpace) -> BoxEdgesResolved {
-    let base_w = space.pct_base_width.unwrap_or(0.0);
-    let vp_w = space.viewport.width;
-    let vp_h = space.viewport.height;
-
-    let raw_sides = style.border_sides.used_widths();
-    let border = if raw_sides.iter().any(|&w| w > 0.0) {
-        raw_sides.map(finite_nonneg)
-    } else {
-        let bw = finite_nonneg(style.border_width);
-        [bw, bw, bw, bw]
-    };
-
-    let padding = [0, 1, 2, 3].map(|i| {
-        let fallback = [
-            style.padding.top,
-            style.padding.right,
-            style.padding.bottom,
-            style.padding.left,
-        ][i];
-        resolve_len_or(style.padding_lengths[i], fallback, base_w, vp_w, vp_h).max(0.0)
-    });
-    let margin_auto = [
-        style.margin_auto.top,
-        style.margin_auto.right,
-        style.margin_auto.bottom,
-        style.margin_auto.left,
-    ];
-    let margin_fallback = [
-        style.margin.top,
-        style.margin.right,
-        style.margin.bottom,
-        style.margin.left,
-    ];
-    let margin = [0, 1, 2, 3].map(|i| {
-        if margin_auto[i] {
-            0.0
-        } else {
-            resolve_len_or(
-                style.margin_lengths[i],
-                margin_fallback[i],
-                base_w,
-                vp_w,
-                vp_h,
-            )
-        }
-    });
-
-    BoxEdgesResolved {
-        border,
-        padding,
-        margin,
-    }
-}
-
-pub(super) fn resolve_content_width(
-    tree: &BoxTree,
-    box_id: BoxId,
-    style: &ComputedStyle,
-    edges: BoxEdgesResolved,
-    styles: &StyleMap,
-    space: ConstraintSpace,
-    fonts: FontContext<'_>,
-) -> (f32, bool) {
-    let base_w = space.pct_base_width.unwrap_or(0.0);
-    let vp_w = space.viewport.width;
-    let vp_h = space.viewport.height;
-    let avail = space.available_width.unwrap_or(base_w);
-
-    let (mut w, is_auto) = match style.width {
-        Length::Auto => match space.sizing_mode {
-            SizingMode::FitContent | SizingMode::MaxContent | SizingMode::MinContent => {
-                let intrinsic = measure_intrinsic_width(tree, box_id, styles, space, fonts);
-                let clamped = match space.sizing_mode {
-                    SizingMode::FitContent => {
-                        intrinsic.min((avail - edges.h_bp() - edges.h_margin()).max(0.0))
-                    }
-                    _ => intrinsic,
-                };
-                (clamped, true)
-            }
-            SizingMode::Normal => ((avail - edges.h_bp() - edges.h_margin()).max(0.0), true),
-        },
-        Length::MinContent => (
-            measure_intrinsic_width(
-                tree,
-                box_id,
-                styles,
-                ConstraintSpace {
-                    sizing_mode: SizingMode::MinContent,
-                    ..space
-                },
-                fonts,
-            ),
-            false,
-        ),
-        Length::MaxContent => (
-            measure_intrinsic_width(
-                tree,
-                box_id,
-                styles,
-                ConstraintSpace {
-                    sizing_mode: SizingMode::MaxContent,
-                    ..space
-                },
-                fonts,
-            ),
-            false,
-        ),
-        Length::FitContent(opt_cap) => {
-            let intrinsic = measure_intrinsic_width(
-                tree,
-                box_id,
-                styles,
-                ConstraintSpace {
-                    sizing_mode: SizingMode::MaxContent,
-                    ..space
-                },
-                fonts,
-            );
-            let cap = opt_cap
-                .map(|id| eval_calc(id, base_w).max(0.0))
-                .unwrap_or_else(|| (avail - edges.h_bp() - edges.h_margin()).max(0.0));
-            (intrinsic.min(cap), false)
-        }
-        other => {
-            let resolved = other
-                .resolve_with_viewport(base_w, vp_w, vp_h)
-                .unwrap_or(0.0);
-            let content = if style.border_box_sizing {
-                (resolved - edges.h_bp()).max(0.0)
-            } else {
-                resolved.max(0.0)
-            };
-            (content, false)
-        }
-    };
-
-    if let Some(max_w) = resolve_constraint_len(
-        style.max_width,
-        base_w,
-        vp_w,
-        vp_h,
-        style.border_box_sizing,
-        edges.h_bp(),
-    ) {
-        w = w.min(max_w);
-    }
-    if let Some(min_w) = resolve_constraint_len(
-        style.min_width,
-        base_w,
-        vp_w,
-        vp_h,
-        style.border_box_sizing,
-        edges.h_bp(),
-    ) {
-        w = w.max(min_w);
-    }
-    (w.max(0.0), is_auto)
-}
-
-fn resolve_explicit_height(
-    style: &ComputedStyle,
-    edges: BoxEdgesResolved,
-    space: ConstraintSpace,
-) -> Option<f32> {
-    let vp_w = space.viewport.width;
-    let vp_h = space.viewport.height;
-    let resolved = match style.height {
-        Length::Px(px) => {
-            if px.is_finite() {
-                px
-            } else {
-                return None;
-            }
-        }
-        Length::Vw(_) | Length::Vh(_) | Length::Vmin(_) | Length::Vmax(_) => {
-            style.height.resolve_viewport_px(vp_w, vp_h)?
-        }
-        Length::Percent(_) | Length::Calc { .. } | Length::Math(_) => {
-            let base_h = space.pct_base_height?;
-            style.height.resolve_with_viewport(base_h, vp_w, vp_h)?
-        }
-        Length::Auto | Length::MinContent | Length::MaxContent | Length::FitContent(_) => {
-            return None;
-        }
-    };
-    let content = if style.border_box_sizing {
-        (resolved - edges.v_bp()).max(0.0)
-    } else {
-        resolved.max(0.0)
-    };
-    Some(content)
-}
-
-fn clamp_height(
-    mut h: f32,
-    style: &ComputedStyle,
-    edges: BoxEdgesResolved,
-    space: ConstraintSpace,
-) -> f32 {
-    let base_h = space.pct_base_height.unwrap_or(0.0);
-    let vp_w = space.viewport.width;
-    let vp_h = space.viewport.height;
-    if let Some(max_h) = resolve_constraint_len(
-        style.max_height,
-        base_h,
-        vp_w,
-        vp_h,
-        style.border_box_sizing,
-        edges.v_bp(),
-    ) {
-        h = h.min(max_h);
-    }
-    if let Some(min_h) = resolve_constraint_len(
-        style.min_height,
-        base_h,
-        vp_w,
-        vp_h,
-        style.border_box_sizing,
-        edges.v_bp(),
-    ) {
-        h = h.max(min_h);
-    }
-    h.max(0.0)
-}
-
-fn resolve_constraint_len(
-    len: Length,
-    base: f32,
-    vp_w: f32,
-    vp_h: f32,
-    border_box: bool,
-    bp: f32,
-) -> Option<f32> {
-    let raw = len.resolve_with_viewport(base, vp_w, vp_h)?;
-    Some(if border_box {
-        (raw - bp).max(0.0)
-    } else {
-        raw.max(0.0)
-    })
-}
-
-fn resolve_len_or(len: Length, fallback: f32, base: f32, vp_w: f32, vp_h: f32) -> f32 {
-    len.resolve_with_viewport(base, vp_w, vp_h)
-        .unwrap_or(if fallback.is_finite() { fallback } else { 0.0 })
-}
-
-fn compute_auto_margin_x(
-    avail_w: f32,
-    child_border_box_w: f32,
-    style: &ComputedStyle,
-    edges: BoxEdgesResolved,
-) -> f32 {
-    let auto_l = style.margin_auto.left;
-    let auto_r = style.margin_auto.right;
-    if !auto_l && !auto_r {
-        return edges.margin[3];
-    }
-    let remaining = (avail_w - child_border_box_w - edges.margin[3] - edges.margin[1]).max(0.0);
-    if auto_l && auto_r {
-        edges.margin[3] + remaining * 0.5
-    } else if auto_l {
-        edges.margin[3] + remaining
-    } else {
-        edges.margin[3]
-    }
-}
-
-fn resolve_float_side(float: Float, is_rtl: bool) -> Option<FloatSide> {
-    match float {
-        Float::None => None,
-        Float::Left => Some(FloatSide::Left),
-        Float::Right => Some(FloatSide::Right),
-        Float::InlineStart => Some(if is_rtl {
-            FloatSide::Right
-        } else {
-            FloatSide::Left
-        }),
-        Float::InlineEnd => Some(if is_rtl {
-            FloatSide::Left
-        } else {
-            FloatSide::Right
-        }),
-    }
-}
-
-fn measure_intrinsic_width(
-    tree: &BoxTree,
-    box_id: BoxId,
-    styles: &StyleMap,
-    space: ConstraintSpace,
-    fonts: FontContext<'_>,
-) -> f32 {
-    let Some(node) = tree.get(box_id) else {
-        return 0.0;
-    };
-    let default_style = ComputedStyle::default();
-    let style = box_style(node.dom_slot, styles, &default_style);
-    if let Length::Px(px) = style.width {
-        return px.max(0.0);
-    }
-    if node.formatting_context == FormattingContext::Inline && !tree.children(box_id).is_empty() {
-        let mut floats = FloatSpace::new();
-        let wide = ConstraintSpace {
-            available_width: AvailableSize::Definite(1.0e6),
-            available_height: AvailableSize::Indefinite,
-            pct_base_width: space.pct_base_width,
-            pct_base_height: None,
-            sizing_mode: SizingMode::MaxContent,
-            viewport: space.viewport,
-        };
-        let frag = layout_inline_box(tree, box_id, styles, wide, &mut floats, fonts);
-        return frag.overflow_width.max(0.0);
-    }
-    let mut max_w = 0.0f32;
-    for &cid in tree.children(box_id) {
-        let Some(cnode) = tree.get(cid) else {
-            continue;
-        };
-        let cstyle = box_style(cnode.dom_slot, styles, &default_style);
-        let cedges = resolve_edges(cstyle, space);
-        let cw = match cnode.kind {
-            BoxKind::InlineBlock | BoxKind::Block | BoxKind::AnonymousBlock | BoxKind::Replaced => {
-                measure_intrinsic_width(tree, cid, styles, space, fonts)
-                    + cedges.h_bp()
-                    + cedges.h_margin()
-            }
-            BoxKind::Text | BoxKind::Pseudo | BoxKind::Marker => {
-                let text = cnode.text.as_deref().unwrap_or("");
-                text.len() as f32 * cstyle.font_size * 0.55
-            }
-            _ => {
-                measure_intrinsic_width(tree, cid, styles, space, fonts)
-                    + cedges.h_bp()
-                    + cedges.h_margin()
-            }
-        };
-        if cw > max_w {
-            max_w = cw;
-        }
-    }
-    max_w
-}
-
-fn finite_nonneg(v: f32) -> f32 {
-    if v.is_finite() && v > 0.0 { v } else { 0.0 }
 }

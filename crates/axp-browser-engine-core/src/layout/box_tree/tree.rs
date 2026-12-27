@@ -1,8 +1,9 @@
 //! Arena-backed layout box tree separate from `SlabDom`.
 
+use std::collections::HashMap;
 use std::ops::Range;
 
-use crate::css::{Float, Position};
+use crate::css::{Float, Length, Position};
 
 /// Sentinel value indicating no box maps to a DOM slot.
 pub(super) const ABSENT_BOX: u32 = u32::MAX;
@@ -46,6 +47,8 @@ pub enum BoxKind {
     TableRow,
     /// Table cell box.
     TableCell,
+    /// Table caption box.
+    TableCaption,
     /// Replaced element (`img`, `svg`, `canvas`, `video`, form controls).
     Replaced,
     /// Anonymous block box wrapping inline/text runs adjacent to block siblings.
@@ -68,6 +71,7 @@ impl BoxKind {
                 | Self::Table
                 | Self::TableSection
                 | Self::TableRow
+                | Self::TableCaption
                 | Self::AnonymousBlock
         )
     }
@@ -91,7 +95,10 @@ impl BoxKind {
     /// Return `true` when this box is an internal table part needing a table wrapper.
     #[must_use]
     pub const fn is_table_part(self) -> bool {
-        matches!(self, Self::TableSection | Self::TableRow | Self::TableCell)
+        matches!(
+            self,
+            Self::TableSection | Self::TableRow | Self::TableCell | Self::TableCaption
+        )
     }
 }
 
@@ -158,6 +165,97 @@ pub struct LayoutBoxNode {
     pub children: Range<usize>,
 }
 
+/// Table row-group ordering role (`<thead>`, `<tbody>`, `<tfoot>`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum TableSectionKind {
+    /// Header row group (`<thead>` / `table-header-group`).
+    Header,
+    /// Body row group (`<tbody>` / `table-row-group`).
+    #[default]
+    Body,
+    /// Footer row group (`<tfoot>` / `table-footer-group`).
+    Footer,
+}
+
+/// Cell spanning metadata for a `<td>`, `<th>`, or `display: table-cell` box.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TableCellMeta {
+    /// Number of columns spanned (`>= 1`).
+    pub colspan: u32,
+    /// Number of rows spanned (`>= 1`).
+    pub rowspan: u32,
+}
+
+impl Default for TableCellMeta {
+    fn default() -> Self {
+        Self {
+            colspan: 1,
+            rowspan: 1,
+        }
+    }
+}
+
+/// Column definition extracted from `<col>` or `<colgroup>` elements inside a table.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TableColSpec {
+    /// Number of consecutive columns this spec applies to (`>= 1`).
+    pub span: u32,
+    /// Declared column width (`Length::Auto` when unspecified).
+    pub width: Length,
+}
+
+/// Classification of a replaced or form-control element.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ReplacedKind {
+    /// `<img>` image element.
+    Img,
+    /// `<svg>` vector element.
+    Svg,
+    /// `<canvas>` bitmap surface.
+    Canvas,
+    /// `<video>` media element.
+    Video,
+    /// `<audio>` media element.
+    Audio,
+    /// `<iframe>` nested browsing context.
+    Iframe,
+    /// `<embed>` or `<object>` plugin element.
+    Embed,
+    /// `<input>` form control.
+    Input,
+    /// `<button>` form control (may contain children).
+    Button,
+    /// `<select>` dropdown form control.
+    Select,
+    /// `<textarea>` multi-line text control.
+    Textarea,
+}
+
+/// Intrinsic and HTML-attribute sizing metadata captured from `SlabDom` for replaced elements.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ReplacedMeta {
+    /// Element kind.
+    pub kind: ReplacedKind,
+    /// Explicit HTML `width` attribute in CSS px, if numeric.
+    pub attr_width: Option<f32>,
+    /// Explicit HTML `height` attribute in CSS px, if numeric.
+    pub attr_height: Option<f32>,
+    /// Natural intrinsic width in CSS px, if known.
+    pub natural_width: Option<f32>,
+    /// Natural intrinsic height in CSS px, if known.
+    pub natural_height: Option<f32>,
+    /// Intrinsic width/height ratio (e.g. from SVG `viewBox` or image dimensions).
+    pub natural_ratio: Option<f32>,
+    /// Whether `controls` attribute is present (for `<audio>`/`<video>`).
+    pub has_controls: bool,
+    /// Whether `<input>` is a checkbox or radio button (`13x13` default).
+    pub is_check_or_radio: bool,
+    /// HTML `size` / `cols` attribute count, if specified.
+    pub text_cols: Option<u32>,
+    /// HTML `rows` attribute count, if specified (`<textarea>`).
+    pub text_rows: Option<u32>,
+}
+
 /// Arena-allocated layout box tree built from a `SlabDom` and `StyleMap`.
 #[derive(Debug, Clone, Default)]
 pub struct BoxTree {
@@ -165,6 +263,10 @@ pub struct BoxTree {
     pub(super) child_ids: Vec<BoxId>,
     pub(super) root: Option<BoxId>,
     pub(super) by_dom_slot: Vec<u32>,
+    pub(super) table_cells: HashMap<u32, TableCellMeta>,
+    pub(super) table_cols: HashMap<u32, Vec<TableColSpec>>,
+    pub(super) table_sections: HashMap<u32, TableSectionKind>,
+    pub(super) replaced_meta: HashMap<u32, ReplacedMeta>,
 }
 
 impl BoxTree {
@@ -212,6 +314,30 @@ impl BoxTree {
     pub fn box_for_slot(&self, dom_slot: u32) -> Option<BoxId> {
         let &raw = self.by_dom_slot.get(dom_slot as usize)?;
         (raw != ABSENT_BOX).then_some(BoxId(raw))
+    }
+
+    /// Return cell spanning metadata for `id`, defaulting to `1x1`.
+    #[must_use]
+    pub fn table_cell_meta(&self, id: BoxId) -> TableCellMeta {
+        self.table_cells.get(&id.0).copied().unwrap_or_default()
+    }
+
+    /// Return `<col>` / `<colgroup>` specifications collected for table box `id`.
+    #[must_use]
+    pub fn table_cols(&self, id: BoxId) -> &[TableColSpec] {
+        self.table_cols.get(&id.0).map_or(&[], Vec::as_slice)
+    }
+
+    /// Return the row-group ordering role for table section box `id`.
+    #[must_use]
+    pub fn table_section_kind(&self, id: BoxId) -> TableSectionKind {
+        self.table_sections.get(&id.0).copied().unwrap_or_default()
+    }
+
+    /// Return intrinsic/attribute sizing metadata for replaced box `id`, if recorded.
+    #[must_use]
+    pub fn replaced_meta(&self, id: BoxId) -> Option<&ReplacedMeta> {
+        self.replaced_meta.get(&id.0)
     }
 
     /// Iterate over all boxes in arena allocation order.

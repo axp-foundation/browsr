@@ -2,11 +2,20 @@
 
 mod block_fc;
 mod build;
+mod build_meta;
 mod fc;
 mod flex_grid_fc;
 #[cfg(test)]
 mod flex_grid_tests;
 mod inline_fc;
+mod multicol_fc;
+mod positioned_fc;
+mod replaced_fc;
+mod sizing;
+#[cfg(test)]
+mod step5_tests;
+mod table_fc;
+mod table_widths;
 #[cfg(test)]
 mod tests;
 mod tree;
@@ -18,4 +27,8 @@ pub use fc::{
     SizingMode, fragment_to_layout_tree,
 };
 pub use inline_fc::layout_inline_box;
+#[cfg(test)]
+pub use positioned_fc::{resolve_sticky_offset_y, transformed_visual_bounds};
+#[cfg(test)]
+pub use replaced_fc::compute_object_fit_rect;
 pub use tree::{BoxId, BoxKind, BoxTree, FormattingContext, LayoutBoxNode, PseudoKind};

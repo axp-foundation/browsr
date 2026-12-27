@@ -3,11 +3,12 @@
 use std::collections::HashMap;
 
 use crate::css::{
-    ComputedStyle, ContentItem, ContentValue, Display, Float, ListStyleType, Overflow, Position,
-    PseudoElementKind, StyleMap,
+    ComputedStyle, ContentItem, ContentValue, Display, Float, ListStyleType, MulticolSpec,
+    Overflow, Position, PseudoElementKind, StyleMap,
 };
 use crate::dom::{NodeKind, NodeSlot, ShadowMode, SlabDom};
 
+use super::build_meta::{collect_table_col_specs, record_element_metadata};
 use super::tree::{
     ABSENT_BOX, BoxId, BoxKind, BoxTree, FormattingContext, LayoutBoxNode, PseudoKind,
 };
@@ -35,6 +36,10 @@ pub fn build_box_tree_with_pseudos(
         child_ids: Vec::with_capacity(dom.len()),
         root: None,
         by_dom_slot: vec![ABSENT_BOX; dom.slot_capacity()],
+        table_cells: HashMap::new(),
+        table_cols: HashMap::new(),
+        table_sections: HashMap::new(),
+        replaced_meta: HashMap::new(),
     };
 
     let doc_slot = dom.document_slot();
@@ -193,13 +198,27 @@ fn visit_child_slot(
         push_dom_children(stack, dom, child_slot, closed);
         return;
     }
+    if let Some(tag) = slot.tag()
+        && (tag.eq_ignore_ascii_case("col") || tag.eq_ignore_ascii_case("colgroup"))
+    {
+        let table_box_id = stack.iter().rev().find_map(|f| {
+            let id = f.box_id?;
+            tree.get(id)
+                .is_some_and(|n| n.kind == BoxKind::Table)
+                .then_some(id)
+        });
+        collect_table_col_specs(dom, child_slot, styles, table_box_id, tree);
+        return;
+    }
     let Some(box_node) = make_element_box_node(slot, style) else {
         return;
     };
+    let node_kind = box_node.kind;
     let is_list_item = is_list_item_node(slot, style);
     let Some(box_id) = tree.alloc(box_node) else {
         return;
     };
+    record_element_metadata(tree, box_id, node_kind, slot, style);
     let mut next_frame = Frame::new_box(child_slot, box_id);
     if let Some(before_id) = alloc_pseudo_box(
         tree,
@@ -272,7 +291,11 @@ fn finalize_frame(
         .any(|&cid| tree.get(cid).is_some_and(|n| n.kind.is_block_level()));
     if matches!(
         kind,
-        BoxKind::Block | BoxKind::AnonymousBlock | BoxKind::InlineBlock | BoxKind::TableCell
+        BoxKind::Block
+            | BoxKind::AnonymousBlock
+            | BoxKind::InlineBlock
+            | BoxKind::TableCell
+            | BoxKind::TableCaption
     ) && !has_block_child
         && !wrapped.is_empty()
         && let Some(node) = tree.get_mut(box_id)
@@ -305,7 +328,11 @@ fn wrap_anonymous_children(
     };
     if !matches!(
         parent_kind,
-        BoxKind::Block | BoxKind::InlineBlock | BoxKind::TableCell | BoxKind::AnonymousBlock
+        BoxKind::Block
+            | BoxKind::InlineBlock
+            | BoxKind::TableCell
+            | BoxKind::TableCaption
+            | BoxKind::AnonymousBlock
     ) {
         return table_wrapped;
     }
@@ -552,18 +579,26 @@ fn classify_element(
         }
         (_, Display::TableRow) | (Some("table-row"), _) => BoxKind::TableRow,
         (_, Display::TableCell) | (Some("table-cell"), _) => BoxKind::TableCell,
+        (Some("table-caption"), _) => BoxKind::TableCaption,
         (_, Display::Inline) => BoxKind::Inline,
         (_, Display::FlowRoot) => BoxKind::Block,
-        _ => BoxKind::Block,
+        _ => match tag.to_ascii_lowercase().as_str() {
+            "caption" => BoxKind::TableCaption,
+            "thead" | "tbody" | "tfoot" => BoxKind::TableSection,
+            "tr" => BoxKind::TableRow,
+            "td" | "th" => BoxKind::TableCell,
+            _ => BoxKind::Block,
+        },
     };
     let fc = match kind {
         BoxKind::Flex | BoxKind::InlineFlex => FormattingContext::Flex,
         BoxKind::Grid | BoxKind::InlineGrid => FormattingContext::Grid,
-        BoxKind::Table | BoxKind::TableSection | BoxKind::TableRow | BoxKind::TableCell => {
-            FormattingContext::Table
-        }
+        BoxKind::Table | BoxKind::TableSection | BoxKind::TableRow => FormattingContext::Table,
+        BoxKind::TableCell | BoxKind::TableCaption => FormattingContext::Block,
         BoxKind::Inline => FormattingContext::Inline,
-        _ if s.multicol.is_some() => FormattingContext::Columns,
+        _ if s.multicol.as_deref().is_some_and(MulticolSpec::is_multicol) => {
+            FormattingContext::Columns
+        }
         _ => FormattingContext::Block,
     };
     let creates_bfc = s.display == Display::FlowRoot
@@ -571,6 +606,7 @@ fn classify_element(
         || s.overflow_y != Overflow::Visible
         || s.float != Float::None
         || out_of_flow.is_some()
+        || s.multicol.as_deref().is_some_and(MulticolSpec::is_multicol)
         || matches!(
             kind,
             BoxKind::InlineBlock
@@ -580,6 +616,7 @@ fn classify_element(
                 | BoxKind::InlineGrid
                 | BoxKind::Table
                 | BoxKind::TableCell
+                | BoxKind::TableCaption
         );
     (kind, fc, creates_bfc, out_of_flow, float)
 }
@@ -600,6 +637,7 @@ fn is_replaced_tag(tag: &str) -> bool {
             | "embed"
             | "object"
             | "input"
+            | "button"
             | "select"
             | "textarea"
     )
@@ -611,6 +649,7 @@ fn default_tag_box_kind(tag: &str) -> BoxKind {
         "thead" | "tbody" | "tfoot" => BoxKind::TableSection,
         "tr" => BoxKind::TableRow,
         "td" | "th" => BoxKind::TableCell,
+        "caption" => BoxKind::TableCaption,
         "span" | "a" | "em" | "strong" | "b" | "i" | "u" | "s" | "small" | "code" | "label"
         | "sub" | "sup" | "abbr" | "cite" | "q" | "mark" | "time" | "br" => BoxKind::Inline,
         _ => BoxKind::Block,
