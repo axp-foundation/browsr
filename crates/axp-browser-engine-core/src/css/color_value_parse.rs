@@ -223,6 +223,20 @@ fn parse_relative_color(
     let after_from = inner.trim().get(4..)?.trim_start();
     let (lhs, a_tok) = split_slash(after_from);
     let toks = split_top_ws(lhs);
+    if name == "alpha" {
+        if a_tok.is_none() || toks.len() != 1 {
+            return None;
+        }
+        let origin = parse_computed_color_depth(toks[0], ctx, font_size_px, depth + 1)?;
+        let vars = [("alpha", origin.alpha)];
+        let alpha = eval_opt_rel_alpha(a_tok, &vars, origin.alpha, font_size_px)?;
+        return Some(ComputedColor {
+            space: origin.space,
+            channels: origin.channels,
+            alpha,
+            legacy_srgb: false,
+        });
+    }
     if name == "color" {
         if toks.len() != 5 {
             return None;
@@ -339,7 +353,10 @@ fn parse_color_mix_lossless(
     let (w1, w2, am) = mix_weights(p1, p2)?;
     let (v1, _) = convert_with_powerless(c1, space);
     let (v2, _) = convert_with_powerless(c2, space);
-    let (a1, a2) = (c1.alpha.unwrap_or(0.0), c2.alpha.unwrap_or(0.0));
+    let (a1, a2) = (
+        c1.alpha.or(c2.alpha).unwrap_or(0.0),
+        c2.alpha.or(c1.alpha).unwrap_or(0.0),
+    );
     let mixed_a = a1 * w1 + a2 * w2;
     let hue_idx = match space {
         ColorSpace::Hsl | ColorSpace::Hwb => Some(0),
