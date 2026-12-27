@@ -378,6 +378,12 @@ fn resolve_kf_value(
             let cur = base.color.unwrap_or(super::anim_eval_props::DEFAULT_COLOR);
             return super::border_format::format_color_css(cur);
         }
+        if prop == "background-color" {
+            return "rgba(0, 0, 0, 0)".to_owned();
+        }
+        if prop == "background-position" {
+            return "0% 0%".to_owned();
+        }
         if let Some(init) = initial_kw_value(prop) {
             return init.to_owned();
         }
@@ -1555,6 +1561,65 @@ mod tests {
         assert_eq!(
             compose_css_value("margin-top", "100px", "auto", KeyframeComposite::Add),
             "auto"
+        );
+    }
+
+    #[test]
+    fn wave33_bg_initial_unset_and_text_decor_from_font() {
+        let mut base = ComputedStyle {
+            background: Some(super::super::types::Color {
+                r: 0,
+                g: 0,
+                b: 0,
+                a: 255,
+            }),
+            ..ComputedStyle::default()
+        };
+        let flags = InheritedFlags::default();
+        assert_eq!(
+            resolve_kf_value(
+                &base,
+                flags,
+                "background-color",
+                "background-color",
+                "initial"
+            ),
+            "rgba(0, 0, 0, 0)"
+        );
+        assert_eq!(
+            resolve_kf_value(
+                &base,
+                flags,
+                "background-color",
+                "background-color",
+                "unset"
+            ),
+            "rgba(0, 0, 0, 0)"
+        );
+        assert_eq!(
+            resolve_kf_value(
+                &base,
+                flags,
+                "background-position",
+                "background-position",
+                "initial"
+            ),
+            "0% 0%"
+        );
+        assert_eq!(
+            resolve_kf_value(
+                &base,
+                flags,
+                "background-position",
+                "background-position",
+                "unset"
+            ),
+            "0% 0%"
+        );
+        base.text_decoration.thickness_from_font = true;
+        assert_eq!(
+            extract_computed_prop(&base, "text-decoration-thickness").as_deref(),
+            Some("from-font")
         );
     }
 }

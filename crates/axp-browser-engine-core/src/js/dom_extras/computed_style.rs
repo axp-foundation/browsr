@@ -610,10 +610,22 @@ fn layout_style_if_needed(style: &ComputedStyle) -> Option<ComputedStyle> {
     let has_pct_padding = style.padding_lengths.iter().any(|l| {
         matches!(l, Length::Percent(_)) || matches!(l, Length::Calc { pct, .. } if *pct != 0.0)
     });
+    let has_calc_size = |key: &str| {
+        style
+            .computed_colors
+            .as_deref()
+            .and_then(|m| m.get(key))
+            .is_some_and(|v| {
+                v.get(..10)
+                    .is_some_and(|p| p.eq_ignore_ascii_case("calc-size("))
+            })
+    };
     let needs_layout = style.display != Display::None
         && (style.position != Position::Static
             || style.width == Length::Auto
             || style.height == Length::Auto
+            || has_calc_size("width")
+            || has_calc_size("height")
             || style.display == Display::Grid
             || has_pct_padding);
     needs_layout.then(|| style.clone())
@@ -881,5 +893,25 @@ mod tests {
             )
             .unwrap();
         assert_eq!(realm.format_value(out), "60px|330px|auto|auto");
+    }
+
+    #[test]
+    fn layout_style_if_needed_triggers_for_calc_size_overrides() {
+        use super::{ComputedStyle, Length, layout_style_if_needed};
+
+        let mut style = ComputedStyle {
+            width: Length::Px(100.0),
+            height: Length::Px(50.0),
+            ..ComputedStyle::default()
+        };
+        assert!(layout_style_if_needed(&style).is_none());
+        style
+            .computed_colors
+            .get_or_insert_with(Box::default)
+            .insert(
+                "height".to_owned(),
+                "calc-size(max-content, 7.5px + size * 0.7)".to_owned(),
+            );
+        assert!(layout_style_if_needed(&style).is_some());
     }
 }

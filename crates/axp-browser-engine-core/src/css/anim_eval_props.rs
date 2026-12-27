@@ -49,6 +49,9 @@ pub(super) fn extract_computed_prop(s: &ComputedStyle, prop: &str) -> Option<Str
         "text-decoration-line" => s.text_decoration.line.to_css_string(),
         "text-decoration-style" => s.text_decoration.style.as_str().to_owned(),
         "text-decoration-color" => format_color_css(s.text_decoration.color.unwrap_or(cur)),
+        "text-decoration-thickness" if s.text_decoration.thickness_from_font => {
+            "from-font".to_owned()
+        }
         "text-decoration-thickness" => s
             .text_decoration
             .thickness

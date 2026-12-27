@@ -598,7 +598,11 @@ pub(super) fn apply_interpolated_transition(
     {
         if matches!(prop, "width" | "height" | "block-size" | "inline-size") {
             let phys = logical_to_physical_prop(out, prop);
-            apply_cascaded_declaration(out, flags, phys, "auto");
+            if allow_kw {
+                set_computed_custom_prop(out, phys, format!("calc-size({val}, size)"));
+            } else {
+                apply_cascaded_declaration(out, flags, phys, "auto");
+            }
         }
     } else {
         let phys = logical_to_physical_prop(out, prop);
@@ -745,7 +749,12 @@ fn apply_single_transition(
             "min-content" | "max-content" | "fit-content" | "stretch"
         )
     {
-        if val == from_val
+        if matches!(prop, "width" | "height" | "block-size" | "inline-size")
+            && next.interpolate_size_allow_keywords
+        {
+            let phys = logical_to_physical_prop(out, prop);
+            set_computed_custom_prop(out, phys, format!("calc-size({val}, size)"));
+        } else if val == from_val
             && let Some(pl) = extract_computed_prop(prev, prop)
         {
             let phys = logical_to_physical_prop(out, prop);
@@ -857,5 +866,31 @@ mod tests {
             "stretch",
             false
         ));
+    }
+
+    #[test]
+    fn allow_keywords_preserves_intrinsic_sizing_at_zero_progress() {
+        let mut out = ComputedStyle {
+            width: super::super::types::Length::Px(100.0),
+            interpolate_size_allow_keywords: true,
+            ..ComputedStyle::default()
+        };
+        let mut flags = InheritedFlags::default();
+        apply_interpolated_transition(
+            &mut out,
+            &mut flags,
+            "inline-size",
+            "max-content",
+            "100px",
+            0.0,
+            true,
+        );
+        assert_eq!(
+            out.computed_colors
+                .as_deref()
+                .and_then(|m| m.get("width"))
+                .map(String::as_str),
+            Some("calc-size(max-content, size)")
+        );
     }
 }
