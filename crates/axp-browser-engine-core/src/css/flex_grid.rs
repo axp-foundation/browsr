@@ -183,7 +183,12 @@ fn parse_grid_line(token: &str) -> GridLine {
     }
 }
 fn apply_grid_template(s: &mut ComputedStyle, value: &str, cols: bool, ctx: &LengthContext) {
-    let Some(list) = parse_grid_track_list(value, ctx) else {
+    let avail = match if cols { s.width } else { s.height } {
+        Length::Px(px) if px.is_finite() && px >= 0.0 => Some(px),
+        _ => None,
+    };
+    let gap = if cols { s.column_gap } else { s.row_gap }.max(0.0);
+    let Some(list) = parse_grid_track_list_with_space(value, ctx, avail, gap) else {
         return;
     };
     let tracks = list.tracks;
@@ -473,6 +478,14 @@ impl GridTrackList {
     }
 }
 pub(crate) fn parse_grid_track_list(value: &str, ctx: &LengthContext) -> Option<GridTrackList> {
+    parse_grid_track_list_with_space(value, ctx, None, 0.0)
+}
+fn parse_grid_track_list_with_space(
+    value: &str,
+    ctx: &LengthContext,
+    avail: Option<f32>,
+    gap: f32,
+) -> Option<GridTrackList> {
     let trimmed = value.trim();
     if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("none") {
         return Some(GridTrackList::default());
@@ -512,10 +525,59 @@ pub(crate) fn parse_grid_track_list(value: &str, ctx: &LengthContext) -> Option<
             is_subgrid: true,
         });
     }
-    parse_explicit_track_list(&tokens, ctx)
+    parse_explicit_track_list(&tokens, ctx, avail, gap)
 }
-fn parse_explicit_track_list(tokens: &[&str], ctx: &LengthContext) -> Option<GridTrackList> {
+fn auto_repeat_track_size(track: GridTrack, avail: f32) -> f32 {
+    let eval = |b: GridTrackBound| match b {
+        GridTrackBound::Px(px) => Some(px.max(0.0)),
+        GridTrackBound::Percent(p) => Some((avail * p / 100.0).max(0.0)),
+        GridTrackBound::Auto | GridTrackBound::Fr(_) => None,
+    };
+    match track {
+        GridTrack::Px(px) => px.max(0.0),
+        GridTrack::MinMax { min, max } => {
+            let mn = eval(min).unwrap_or(0.0);
+            eval(max).map_or(mn, |mx| mn.max(mx))
+        }
+        GridTrack::Auto | GridTrack::Fr(_) => 0.0,
+    }
+}
+fn compute_auto_repeat_count(
+    fixed: &[GridTrack],
+    rep: &[GridTrack],
+    avail: Option<f32>,
+    gap: f32,
+) -> usize {
+    let Some(space) = avail.filter(|&s| s.is_finite() && s >= 0.0) else {
+        return 1;
+    };
+    let fixed_sum: f32 = fixed.iter().map(|&t| auto_repeat_track_size(t, space)).sum();
+    let rep_sum: f32 = rep.iter().map(|&t| auto_repeat_track_size(t, space)).sum();
+    let g = if gap.is_finite() { gap.max(0.0) } else { 0.0 };
+    if rep.is_empty() || (rep_sum <= 0.0 && g <= 0.0) {
+        return 1;
+    }
+    let mut best = 1usize;
+    for k in 1..=MAX_GRID_TRACKS {
+        let total_tracks = fixed.len().saturating_add(k.saturating_mul(rep.len()));
+        if total_tracks > MAX_GRID_TRACKS
+            || fixed_sum + (k as f32) * rep_sum + total_tracks.saturating_sub(1) as f32 * g
+                > space + 0.01
+        {
+            break;
+        }
+        best = k;
+    }
+    best
+}
+fn parse_explicit_track_list(
+    tokens: &[&str],
+    ctx: &LengthContext,
+    avail: Option<f32>,
+    gap: f32,
+) -> Option<GridTrackList> {
     let (mut tracks, mut line_names, mut pending) = (Vec::new(), vec![Vec::new()], false);
+    let mut auto_rep: Option<(usize, GridTrackList)> = None;
     for &tok in tokens {
         if tok.starts_with('[') {
             if pending {
@@ -530,18 +592,29 @@ fn parse_explicit_track_list(tokens: &[&str], ctx: &LengthContext) -> Option<Gri
             .and_then(|s| s.strip_suffix(')'))
         {
             let (count_opt, pat) = parse_repeat_args_ext(inner)?;
-            let sub = parse_explicit_track_list(&split_tokens(pat, true), ctx)?;
+            let sub = parse_explicit_track_list(&split_tokens(pat, true), ctx, None, 0.0)?;
             if sub.tracks.is_empty() {
                 return None;
             }
-            let count = count_opt.unwrap_or(1);
-            append_repeated_list(&mut tracks, &mut line_names, &sub, count);
+            if let Some(count) = count_opt {
+                append_repeated_list(&mut tracks, &mut line_names, &sub, count);
+            } else {
+                auto_rep = Some((tracks.len(), sub));
+            }
             pending = false;
         } else if tracks.len() < MAX_GRID_TRACKS {
             tracks.push(parse_grid_track(tok, ctx)?);
             line_names.push(Vec::new());
             pending = false;
         }
+    }
+    if let Some((insert_at, sub)) = auto_rep {
+        let count = compute_auto_repeat_count(&tracks, &sub.tracks, avail, gap);
+        let tail_tracks = tracks.split_off(insert_at);
+        let tail_names = line_names.split_off(insert_at + 1);
+        append_repeated_list(&mut tracks, &mut line_names, &sub, count);
+        tracks.extend(tail_tracks);
+        line_names.extend(tail_names);
     }
     if tracks.is_empty() {
         return None;

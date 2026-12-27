@@ -78,10 +78,10 @@ pub use background_props::{
     DropShadowSpec, ObjectFit, ObjectPosition, RadialGradient, RadialShape, RadialSize,
 };
 pub use background_props_fmt::{
-    format_background_box, format_background_image, format_background_position,
-    format_background_repeat, format_background_size, format_border_image_repeat, format_clip_path,
+    format_background_box, format_background_position, format_background_repeat,
+    format_background_size, format_border_image_repeat, format_clip_path,
     format_filter_with_current, format_mask_image, format_object_fit, format_object_position,
-    format_single_background_image,
+    format_single_background_image_with_scheme,
 };
 pub use background_props_parse::extract_css_url_refs;
 pub use border_format::{

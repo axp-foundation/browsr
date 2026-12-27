@@ -23,17 +23,9 @@ pub(super) fn is_color_prop(p: &str) -> bool {
 pub(super) fn is_non_negative_prop(p: &str) -> bool {
     matches!(
         p,
-        "font-size"
-            | "font-stretch"
-            | "line-height"
-            | "width"
-            | "height"
-            | "outline-width"
-            | "row-gap"
-            | "column-gap"
-            | "gap"
-            | "text-decoration-thickness"
-            | "border-width"
+        "font-size" | "font-stretch" | "line-height" | "width" | "height" | "block-size"
+            | "inline-size" | "outline-width" | "row-gap" | "column-gap" | "gap"
+            | "text-decoration-thickness" | "border-width"
     ) || p.starts_with("padding")
         || p.starts_with("min-")
         || p.starts_with("max-")
@@ -92,11 +84,88 @@ pub(super) fn try_interp_color(from: &str, to: &str, t: f32) -> Option<String> {
 pub(super) fn try_interp_position(from: &str, to: &str, t: f32) -> Option<String> {
     let p0 = parse_background_position(from)?.into_iter().next()?;
     let p1 = parse_background_position(to)?.into_iter().next()?;
-    let (x, y) = (
-        interpolate_length(p0.x, p1.x, t),
-        interpolate_length(p0.y, p1.y, t),
-    );
+    let (x, y) = (interpolate_length(p0.x, p1.x, t), interpolate_length(p0.y, p1.y, t));
     Some(format!("{} {}", fmt_length_clean(x), fmt_length_clean(y)))
+}
+
+pub(super) fn try_interp_bg_pos_axis(from: &str, to: &str, t: f32, is_x: bool) -> Option<String> {
+    let parse_one = |s: &str| {
+        let lower = s.trim().to_ascii_lowercase();
+        match (lower.as_str(), is_x) {
+            ("left", true) | ("top", false) | ("initial", _) => Some(Length::Percent(0.0)),
+            ("center", _) => Some(Length::Percent(50.0)),
+            ("right", true) | ("bottom", false) => Some(Length::Percent(100.0)),
+            _ => parse_length_percentage(s.trim(), &LengthContext::default()),
+        }
+    };
+    let a: Vec<Length> = super::values::split_top_level_commas(from)
+        .into_iter().map(parse_one).collect::<Option<_>>()?;
+    let b: Vec<Length> = super::values::split_top_level_commas(to)
+        .into_iter().map(parse_one).collect::<Option<_>>()?;
+    if a.is_empty() || b.is_empty() {
+        return None;
+    }
+    let (mut g, mut y) = (a.len(), b.len());
+    while y != 0 { let r = g % y; g = y; y = r; }
+    let lcm = (a.len() / g).saturating_mul(b.len()).min(64);
+    let out: Vec<String> = (0..lcm)
+        .map(|i| fmt_length_clean(interpolate_length(a[i % a.len()], b[i % b.len()], t)))
+        .collect();
+    Some(out.join(", "))
+}
+
+pub(super) fn try_interp_angle(from: &str, to: &str, t: f32) -> Option<String> {
+    let (a0, a1) = (eval_angle_value(from)?, eval_angle_value(to)?);
+    Some(format!("{}deg", fmt_num_clean(interpolate_number(a0, a1, t))))
+}
+
+fn eval_angle_value(raw: &str) -> Option<f32> {
+    let s = raw.trim();
+    let lower = s.to_ascii_lowercase();
+    if let Some(inner) = lower.strip_prefix("calc(").and_then(|_| s.get(5..s.len().checked_sub(1)?)) {
+        return eval_angle_math(inner, true);
+    }
+    super::background_props_parse::parse_angle_deg(s)
+}
+
+fn eval_angle_math(expr: &str, is_angle: bool) -> Option<f32> {
+    let s = expr.trim();
+    let lower = s.to_ascii_lowercase();
+    if let Some(inner) = s.get(5..s.len().checked_sub(1)?).filter(|_| lower.starts_with("sign(")) {
+        let v = eval_angle_math(inner, false)?;
+        return Some(if v > 0.0 { 1.0 } else if v < 0.0 { -1.0 } else { 0.0 });
+    }
+    if let Some((i, op)) = find_angle_op(s, b"+-").or_else(|| find_angle_op(s, b"*/")) {
+        let (l, r) = (eval_angle_math(&s[..i], is_angle)?, eval_angle_math(&s[i + 1..], is_angle)?);
+        let v = match op {
+            b'+' => l + r, b'-' => l - r, b'*' => l * r,
+            _ if r.abs() > 1e-12 => l / r, _ => return None,
+        };
+        return v.is_finite().then_some(v);
+    }
+    if let Some(inner) = s.strip_prefix('(').and_then(|x| x.strip_suffix(')')) {
+        return eval_angle_math(inner, is_angle);
+    }
+    if is_angle && let Some(deg) = super::background_props_parse::parse_angle_deg(s) {
+        return Some(deg);
+    }
+    if !is_angle && let Some(px) = super::units::parse_px_length(s, &LengthContext::default()) {
+        return Some(px);
+    }
+    s.parse::<f32>().ok().filter(|v| v.is_finite())
+}
+
+fn find_angle_op(s: &str, ops: &[u8]) -> Option<(usize, u8)> {
+    let (bytes, mut depth) = (s.as_bytes(), 0usize);
+    for (i, &b) in bytes.iter().enumerate().rev() {
+        match b {
+            b')' => depth += 1,
+            b'(' => depth = depth.saturating_sub(1),
+            _ if depth == 0 && ops.contains(&b) && i > 0 => return Some((i, b)),
+            _ => {}
+        }
+    }
+    None
 }
 
 pub(super) fn try_interp_transform(from: &str, to: &str, t: f32) -> Option<String> {
@@ -144,27 +213,14 @@ fn identity_matrix_str(is_3d: bool) -> String {
 
 fn try_interp_matrix_ops(ops0: &[TransformOp], ops1: &[TransformOp], t: f64) -> Option<String> {
     use TransformOp as O;
+    let id2 = [1., 0., 0., 1., 0., 0.];
     match (ops0, ops1) {
         ([O::Matrix(a)], [O::Matrix(b)]) => Some(format_matrix(interpolate_matrix_2d(*a, *b, t))),
-        ([], [O::Matrix(b)]) => Some(format_matrix(interpolate_matrix_2d(
-            [1., 0., 0., 1., 0., 0.],
-            *b,
-            t,
-        ))),
-        ([O::Matrix(a)], []) => Some(format_matrix(interpolate_matrix_2d(
-            *a,
-            [1., 0., 0., 1., 0., 0.],
-            t,
-        ))),
-        ([O::Matrix3d(a)], [O::Matrix3d(b)]) => {
-            Some(format_matrix3d(interpolate_matrix_3d(*a, *b, t)))
-        }
-        ([], [O::Matrix3d(b)]) => {
-            Some(format_matrix3d(interpolate_matrix_3d(IDENTITY_MAT4, *b, t)))
-        }
-        ([O::Matrix3d(a)], []) => {
-            Some(format_matrix3d(interpolate_matrix_3d(*a, IDENTITY_MAT4, t)))
-        }
+        ([], [O::Matrix(b)]) => Some(format_matrix(interpolate_matrix_2d(id2, *b, t))),
+        ([O::Matrix(a)], []) => Some(format_matrix(interpolate_matrix_2d(*a, id2, t))),
+        ([O::Matrix3d(a)], [O::Matrix3d(b)]) => Some(format_matrix3d(interpolate_matrix_3d(*a, *b, t))),
+        ([], [O::Matrix3d(b)]) => Some(format_matrix3d(interpolate_matrix_3d(IDENTITY_MAT4, *b, t))),
+        ([O::Matrix3d(a)], []) => Some(format_matrix3d(interpolate_matrix_3d(*a, IDENTITY_MAT4, t))),
         _ => None,
     }
 }
@@ -410,32 +466,18 @@ fn interpolate_matrix_2d(a: [f64; 6], b: [f64; 6], t: f64) -> [f64; 6] {
     }
     let lerp = |x: f64, y: f64| x + (y - x) * t;
     recompose_2d(Decomp2d {
-        translate: [
-            lerp(d0.translate[0], d1.translate[0]),
-            lerp(d0.translate[1], d1.translate[1]),
-        ],
-        scale: [
-            lerp(d0.scale[0], d1.scale[0]),
-            lerp(d0.scale[1], d1.scale[1]),
-        ],
+        translate: [lerp(d0.translate[0], d1.translate[0]), lerp(d0.translate[1], d1.translate[1])],
+        scale: [lerp(d0.scale[0], d1.scale[0]), lerp(d0.scale[1], d1.scale[1])],
         angle: lerp(d0.angle, ang1),
         skew_x: lerp(d0.skew_x, d1.skew_x),
     })
 }
 
 fn accumulate_matrix_2d(a: [f64; 6], b: [f64; 6]) -> [f64; 6] {
-    let (Some(d0), Some(d1)) = (decompose_2d(a), decompose_2d(b)) else {
-        return b;
-    };
+    let (Some(d0), Some(d1)) = (decompose_2d(a), decompose_2d(b)) else { return b; };
     recompose_2d(Decomp2d {
-        translate: [
-            d0.translate[0] + d1.translate[0],
-            d0.translate[1] + d1.translate[1],
-        ],
-        scale: [
-            d0.scale[0] + d1.scale[0] - 1.0,
-            d0.scale[1] + d1.scale[1] - 1.0,
-        ],
+        translate: [d0.translate[0] + d1.translate[0], d0.translate[1] + d1.translate[1]],
+        scale: [d0.scale[0] + d1.scale[0] - 1.0, d0.scale[1] + d1.scale[1] - 1.0],
         angle: d0.angle + d1.angle,
         skew_x: d0.skew_x + d1.skew_x,
     })
@@ -450,28 +492,14 @@ struct Decomp3d {
     quat: [f64; 4],
 }
 
-fn dot3(a: [f64; 3], b: [f64; 3]) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
+fn dot3(a: [f64; 3], b: [f64; 3]) -> f64 { a[0] * b[0] + a[1] * b[1] + a[2] * b[2] }
 fn cross3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
+    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
 }
-fn len3(v: [f64; 3]) -> f64 {
-    dot3(v, v).sqrt()
-}
-fn scale3(v: [f64; 3], k: f64) -> [f64; 3] {
-    [v[0] * k, v[1] * k, v[2] * k]
-}
+fn len3(v: [f64; 3]) -> f64 { dot3(v, v).sqrt() }
+fn scale3(v: [f64; 3], k: f64) -> [f64; 3] { [v[0] * k, v[1] * k, v[2] * k] }
 fn combine3(a: [f64; 3], b: [f64; 3], ka: f64, kb: f64) -> [f64; 3] {
-    [
-        a[0] * ka + b[0] * kb,
-        a[1] * ka + b[1] * kb,
-        a[2] * ka + b[2] * kb,
-    ]
+    [a[0] * ka + b[0] * kb, a[1] * ka + b[1] * kb, a[2] * ka + b[2] * kb]
 }
 
 fn decompose_3d(raw: [f64; 16]) -> Option<Decomp3d> {
@@ -541,36 +569,16 @@ fn basis_to_quat(r0: [f64; 3], r1: [f64; 3], r2: [f64; 3]) -> [f64; 4] {
     let trace = r0[0] + r1[1] + r2[2];
     if trace > 0.0 {
         let s = 0.5 / (trace + 1.0).sqrt();
-        [
-            (r1[2] - r2[1]) * s,
-            (r2[0] - r0[2]) * s,
-            (r0[1] - r1[0]) * s,
-            0.25 / s,
-        ]
+        [(r1[2] - r2[1]) * s, (r2[0] - r0[2]) * s, (r0[1] - r1[0]) * s, 0.25 / s]
     } else if r0[0] > r1[1] && r0[0] > r2[2] {
         let s = 2.0 * (1.0 + r0[0] - r1[1] - r2[2]).sqrt();
-        [
-            0.25 * s,
-            (r1[0] + r0[1]) / s,
-            (r2[0] + r0[2]) / s,
-            (r1[2] - r2[1]) / s,
-        ]
+        [0.25 * s, (r1[0] + r0[1]) / s, (r2[0] + r0[2]) / s, (r1[2] - r2[1]) / s]
     } else if r1[1] > r2[2] {
         let s = 2.0 * (1.0 + r1[1] - r0[0] - r2[2]).sqrt();
-        [
-            (r1[0] + r0[1]) / s,
-            0.25 * s,
-            (r2[1] + r1[2]) / s,
-            (r2[0] - r0[2]) / s,
-        ]
+        [(r1[0] + r0[1]) / s, 0.25 * s, (r2[1] + r1[2]) / s, (r2[0] - r0[2]) / s]
     } else {
         let s = 2.0 * (1.0 + r2[2] - r0[0] - r1[1]).sqrt();
-        [
-            (r2[0] + r0[2]) / s,
-            (r2[1] + r1[2]) / s,
-            0.25 * s,
-            (r0[1] - r1[0]) / s,
-        ]
+        [(r2[0] + r0[2]) / s, (r2[1] + r1[2]) / s, 0.25 * s, (r0[1] - r1[0]) / s]
     }
 }
 
@@ -676,42 +684,26 @@ fn accumulate_matrix_3d(a: [f64; 16], b: [f64; 16]) -> [f64; 16] {
 
 fn mat4_mul(a: [f64; 16], b: [f64; 16]) -> [f64; 16] {
     std::array::from_fn(|i| {
-        let (col, row) = (i / 4, i % 4);
-        a[row] * b[col * 4]
-            + a[4 + row] * b[col * 4 + 1]
-            + a[8 + row] * b[col * 4 + 2]
-            + a[12 + row] * b[col * 4 + 3]
+        let (c, r) = (i / 4, i % 4);
+        a[r] * b[c * 4] + a[4 + r] * b[c * 4 + 1] + a[8 + r] * b[c * 4 + 2] + a[12 + r] * b[c * 4 + 3]
     })
 }
-fn mat4_transpose(m: [f64; 16]) -> [f64; 16] {
-    std::array::from_fn(|i| m[(i % 4) * 4 + (i / 4)])
-}
+fn mat4_transpose(m: [f64; 16]) -> [f64; 16] { std::array::from_fn(|i| m[(i % 4) * 4 + (i / 4)]) }
 fn mat4_det(m: [f64; 16]) -> f64 {
-    (0..4)
-        .map(|c| (if c % 2 == 0 { 1.0 } else { -1.0 }) * m[c * 4] * minor3(m, 0, c))
-        .sum()
+    (0..4).map(|c| (if c % 2 == 0 { 1.0 } else { -1.0 }) * m[c * 4] * minor3(m, 0, c)).sum()
 }
 fn mat4_inverse(m: [f64; 16]) -> Option<[f64; 16]> {
     let det = mat4_det(m);
-    if det.abs() < 1e-12 {
-        return None;
-    }
-    let inv_det = 1.0 / det;
-    Some(std::array::from_fn(|i| {
-        let (r, c) = (i / 4, i % 4);
-        (if (r + c) % 2 == 0 { 1.0 } else { -1.0 }) * minor3(m, r, c) * inv_det
-    }))
+    if det.abs() < 1e-12 { return None; }
+    let inv = 1.0 / det;
+    Some(std::array::from_fn(|i| (if (i / 4 + i % 4) % 2 == 0 { 1.0 } else { -1.0 }) * minor3(m, i / 4, i % 4) * inv))
 }
-fn minor3(m: [f64; 16], skip_r: usize, skip_c: usize) -> f64 {
-    let (mut sub, mut k) = ([0.0; 9], 0);
-    for c in (0..4).filter(|&c| c != skip_c) {
-        for r in (0..4).filter(|&r| r != skip_r) {
-            sub[k] = m[c * 4 + r];
-            k += 1;
-        }
+fn minor3(m: [f64; 16], sr: usize, sc: usize) -> f64 {
+    let (mut s, mut k) = ([0.0; 9], 0);
+    for c in (0..4).filter(|&c| c != sc) {
+        for r in (0..4).filter(|&r| r != sr) { s[k] = m[c * 4 + r]; k += 1; }
     }
-    sub[0] * (sub[4] * sub[8] - sub[5] * sub[7]) - sub[3] * (sub[1] * sub[8] - sub[2] * sub[7])
-        + sub[6] * (sub[1] * sub[5] - sub[2] * sub[4])
+    s[0] * (s[4] * s[8] - s[5] * s[7]) - s[3] * (s[1] * s[8] - s[2] * s[7]) + s[6] * (s[1] * s[5] - s[2] * s[4])
 }
 
 pub(super) fn compose_transform_origin(base: &str, val: &str) -> Option<String> {
@@ -751,25 +743,15 @@ pub(super) fn format_transform_origin_css(origin: TransformOrigin) -> String {
 
 pub(super) fn try_interp_box_shadow(from: &str, to: &str, t: f32) -> Option<String> {
     let ctx = LengthContext::default();
-    let s0 = parse_box_shadows_css(from, None, &ctx)?;
-    let s1 = parse_box_shadows_css(to, None, &ctx)?;
+    let (s0, s1) = (parse_box_shadows_css(from, None, &ctx)?, parse_box_shadows_css(to, None, &ctx)?);
     Some(format_box_shadows(&interpolate_box_shadows(&s0, &s1, t)))
 }
-
 pub(super) fn try_interp_filter(from: &str, to: &str, t: f32) -> Option<String> {
-    Some(format_filter(&interpolate_filters(
-        &parse_filter_unclamped(from)?,
-        &parse_filter_unclamped(to)?,
-        t,
-    )))
+    Some(format_filter(&interpolate_filters(&parse_filter_unclamped(from)?, &parse_filter_unclamped(to)?, t)))
 }
-
 pub(super) fn try_interp_length(prop: &str, from: &str, to: &str, t: f32) -> Option<String> {
     let ctx = LengthContext::default();
-    let (l0, l1) = (
-        parse_length_percentage(from, &ctx)?,
-        parse_length_percentage(to, &ctx)?,
-    );
+    let (l0, l1) = (parse_length_percentage(from, &ctx)?, parse_length_percentage(to, &ctx)?);
     if matches!((l0, l1), (Length::Auto, _) | (_, Length::Auto)) {
         return Some(if t < 0.5 { from } else { to }.to_owned());
     }
@@ -783,7 +765,6 @@ pub(super) fn try_interp_length(prop: &str, from: &str, to: &str, t: f32) -> Opt
     }
     Some(fmt_length_clean(mid))
 }
-
 pub(super) fn try_interp_number(prop: &str, from: &str, to: &str, t: f32) -> Option<String> {
     let mid = interpolate_number(parse_number(from)?, parse_number(to)?, t);
     let clamped = match prop {

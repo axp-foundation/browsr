@@ -36,68 +36,22 @@ const DEFAULT_COLOR: Color = Color {
 };
 
 const TRANSITIONABLE_PROPS: &[&str] = &[
-    "opacity",
-    "color",
-    "background-color",
-    "background-position",
-    "object-position",
-    "width",
-    "height",
-    "min-width",
-    "min-height",
-    "max-width",
-    "max-height",
-    "top",
-    "right",
-    "bottom",
-    "left",
-    "margin-top",
-    "margin-right",
-    "margin-bottom",
-    "margin-left",
-    "padding-top",
-    "padding-right",
-    "padding-bottom",
-    "padding-left",
-    "row-gap",
-    "column-gap",
-    "border-top-width",
-    "border-right-width",
-    "border-bottom-width",
-    "border-left-width",
-    "border-top-color",
-    "border-right-color",
-    "border-bottom-color",
-    "border-left-color",
-    "border-top-left-radius",
-    "border-top-right-radius",
-    "border-bottom-right-radius",
-    "border-bottom-left-radius",
-    "outline-width",
-    "outline-color",
-    "outline-offset",
-    "font-size",
-    "font-weight",
-    "font-stretch",
-    "font-style",
-    "font-variant",
-    "font-family",
-    "line-height",
-    "letter-spacing",
-    "word-spacing",
-    "text-indent",
-    "text-decoration-line",
-    "text-decoration-style",
-    "text-decoration-thickness",
-    "z-index",
-    "transform",
-    "transform-origin",
-    "filter",
-    "backdrop-filter",
-    "box-shadow",
-    "text-shadow",
-    "visibility",
-    "display",
+    "opacity", "color", "background-color", "background-position", "background-position-x",
+    "background-position-y", "object-position", "width", "height", "min-width", "min-height",
+    "max-width", "max-height", "block-size", "inline-size", "min-block-size", "min-inline-size",
+    "max-block-size", "max-inline-size", "top", "right", "bottom", "left", "margin-top",
+    "margin-right", "margin-bottom", "margin-left", "padding-top", "padding-right",
+    "padding-bottom", "padding-left", "padding-inline-start", "padding-inline-end",
+    "padding-block-start", "padding-block-end", "row-gap", "column-gap", "border-top-width",
+    "border-right-width", "border-bottom-width", "border-left-width", "border-top-color",
+    "border-right-color", "border-bottom-color", "border-left-color", "border-top-left-radius",
+    "border-top-right-radius", "border-bottom-right-radius", "border-bottom-left-radius",
+    "outline-width", "outline-color", "outline-offset", "font-size", "font-weight",
+    "font-stretch", "font-style", "font-variant", "font-family", "line-height",
+    "letter-spacing", "word-spacing", "text-indent", "text-decoration-line",
+    "text-decoration-style", "text-decoration-thickness", "z-index", "transform",
+    "transform-origin", "filter", "backdrop-filter", "box-shadow", "text-shadow",
+    "visibility", "display",
 ];
 
 struct PrevStyleEntry {
@@ -114,6 +68,13 @@ struct TransitionCache {
 thread_local! {
     static IN_FULL_CASCADE: Cell<bool> = const { Cell::new(false) };
     static TRANSITION_CACHE: RefCell<TransitionCache> = RefCell::new(TransitionCache::default());
+    static CURRENT_PARENT_STYLE: RefCell<Option<ComputedStyle>> = const { RefCell::new(None) };
+}
+
+pub(super) fn set_current_parent_style(parent: Option<&ComputedStyle>) {
+    CURRENT_PARENT_STYLE.with(|cell| {
+        *cell.borrow_mut() = parent.cloned();
+    });
 }
 
 /// RAII guard marking execution inside a full-DOM `walk_cascade`.
@@ -359,6 +320,12 @@ fn resolve_kf_value(
     raw: &str,
 ) -> String {
     let lower = raw.trim().to_ascii_lowercase();
+    if lower == "inherit"
+        && let Some(val) = CURRENT_PARENT_STYLE
+            .with(|cell| cell.borrow().as_ref().and_then(|p| extract_computed_prop(p, prop)))
+    {
+        return val;
+    }
     if matches!(lower.as_str(), "initial" | "unset")
         && let Some(init) = initial_kw_value(prop)
     {
@@ -385,9 +352,10 @@ fn resolve_kf_value(
 fn initial_kw_value(prop: &str) -> Option<&'static str> {
     match prop {
         "row-gap" | "column-gap" => Some("normal"),
-        "width" | "height" => Some("auto"),
-        "min-width" | "min-height" => Some("0px"),
-        "max-width" | "max-height" => Some("none"),
+        "width" | "height" | "block-size" | "inline-size" => Some("auto"),
+        "min-width" | "min-height" | "min-block-size" | "min-inline-size" => Some("0px"),
+        "max-width" | "max-height" | "max-block-size" | "max-inline-size" => Some("none"),
+        "background-position-x" | "background-position-y" => Some("0%"),
         _ => None,
     }
 }
@@ -402,6 +370,8 @@ fn preserves_raw_list_syntax(prop: &str) -> bool {
             | "box-shadow"
             | "text-shadow"
             | "background-position"
+            | "background-position-x"
+            | "background-position-y"
             | "object-position"
     )
 }
@@ -549,7 +519,18 @@ fn is_non_interpolable_keyword_transition(prop: &str, from_val: &str, to_val: &s
     }
     let is_sizing = matches!(
         prop,
-        "width" | "height" | "min-width" | "min-height" | "max-width" | "max-height"
+        "width"
+            | "height"
+            | "min-width"
+            | "min-height"
+            | "max-width"
+            | "max-height"
+            | "block-size"
+            | "inline-size"
+            | "min-block-size"
+            | "min-inline-size"
+            | "max-block-size"
+            | "max-inline-size"
     );
     let is_kw = |v: &str| {
         matches!(
@@ -600,8 +581,17 @@ pub(super) fn extract_computed_prop(s: &ComputedStyle, prop: &str) -> Option<Str
         "padding-right" => fmt_px(s.padding.right),
         "padding-bottom" => fmt_px(s.padding.bottom),
         "padding-left" => fmt_px(s.padding.left),
-        "row-gap" => fmt_px(s.row_gap),
-        "column-gap" => fmt_px(s.column_gap),
+        "padding-inline-start" | "padding-inline-end" | "padding-block-start" | "padding-block-end" => {
+            fmt_px(logical_padding(s, prop))
+        }
+        "block-size" => fmt_len(if s.writing_mode.is_vertical() { s.width } else { s.height }),
+        "inline-size" => fmt_len(if s.writing_mode.is_vertical() { s.height } else { s.width }),
+        "min-block-size" => fmt_len(if s.writing_mode.is_vertical() { s.min_width } else { s.min_height }),
+        "min-inline-size" => fmt_len(if s.writing_mode.is_vertical() { s.min_height } else { s.min_width }),
+        "max-block-size" => fmt_len(if s.writing_mode.is_vertical() { s.max_width } else { s.max_height }),
+        "max-inline-size" => fmt_len(if s.writing_mode.is_vertical() { s.max_height } else { s.max_width }),
+        "row-gap" => if s.row_gap_is_normal { "normal".to_owned() } else { fmt_px(s.row_gap) },
+        "column-gap" => if s.column_gap_is_normal { "normal".to_owned() } else { fmt_px(s.column_gap) },
         "border-top-width" => fmt_px(s.border_sides.top.width),
         "border-right-width" => fmt_px(s.border_sides.right.width),
         "border-bottom-width" => fmt_px(s.border_sides.bottom.width),
@@ -649,6 +639,8 @@ pub(super) fn extract_computed_prop(s: &ComputedStyle, prop: &str) -> Option<Str
                 "0% 0%".to_owned()
             }
         }
+        "background-position-x" => extract_bg_pos_axis(s, true),
+        "background-position-y" => extract_bg_pos_axis(s, false),
         "object-position" => format_object_position(s.object_position),
         "visibility" => match s.visibility {
             Visibility::Visible => "visible".to_owned(),
@@ -664,6 +656,36 @@ fn fmt_num(v: f32) -> String {
     let s = format!("{:.4}", if v.abs() < 1e-6 { 0.0 } else { v });
     let t = s.trim_end_matches('0').trim_end_matches('.');
     if t.is_empty() || t == "-0" { "0" } else { t }.to_owned()
+}
+
+fn extract_bg_pos_axis(s: &ComputedStyle, is_x: bool) -> String {
+    if s.background_layers.is_empty() {
+        return "0%".to_owned();
+    }
+    s.background_layers
+        .iter()
+        .map(|l| fmt_len(if is_x { l.position.x } else { l.position.y }))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn logical_padding(s: &ComputedStyle, prop: &str) -> f32 {
+    let vertical = s.writing_mode.is_vertical();
+    let rtl = s.direction == Some(crate::text_shaping::TextDirection::Rtl);
+    let bs = if vertical { if s.writing_mode.is_block_rtl() { 1 } else { 3 } } else { 0 };
+    let is = match (vertical, s.writing_mode.is_inline_reversed() ^ rtl) {
+        (true, true) => 2,
+        (true, false) => 0,
+        (false, true) => 1,
+        (false, false) => 3,
+    };
+    let idx = match prop {
+        "padding-block-start" => bs,
+        "padding-block-end" => (bs + 2) % 4,
+        "padding-inline-start" => is,
+        _ => (is + 2) % 4,
+    };
+    [s.padding.top, s.padding.right, s.padding.bottom, s.padding.left][idx]
 }
 
 fn fmt_px(px: f32) -> String {
@@ -870,5 +892,40 @@ mod tests {
             ),
             "rgb(50, 100, 0) 10px 5px 2px"
         );
+    }
+
+    #[test]
+    fn distinguishes_normal_gap_from_zero_px_and_resolves_inherit_keyframe() {
+        let normal_style = ComputedStyle::default();
+        assert_eq!(
+            extract_computed_prop(&normal_style, "row-gap").as_deref(),
+            Some("normal")
+        );
+        let zero_style = ComputedStyle {
+            row_gap: 0.0,
+            row_gap_is_normal: false,
+            ..ComputedStyle::default()
+        };
+        assert_eq!(
+            extract_computed_prop(&zero_style, "row-gap").as_deref(),
+            Some("0px")
+        );
+        assert!(is_non_interpolable_keyword_transition("row-gap", "normal", "20px"));
+        assert!(!is_non_interpolable_keyword_transition("row-gap", "0px", "20px"));
+
+        let parent = ComputedStyle {
+            height: Length::Px(200.0),
+            ..ComputedStyle::default()
+        };
+        set_current_parent_style(Some(&parent));
+        let base = ComputedStyle {
+            height: Length::Px(10.0),
+            ..ComputedStyle::default()
+        };
+        assert_eq!(
+            resolve_kf_value(&base, InheritedFlags::default(), "height", "height", "inherit"),
+            "200px"
+        );
+        set_current_parent_style(None);
     }
 }

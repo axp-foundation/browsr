@@ -50,6 +50,8 @@ pub struct ScopeRule {
     pub(crate) limit: Option<SelectorList>,
     /// Raw limit selector text (used when matching `:scope`-relative limits).
     pub(crate) limit_raw: Option<String>,
+    /// Enclosing `@scope` rule when nested.
+    pub(crate) parent: Option<Box<ScopeRule>>,
 }
 
 /// Parse an `@import` prelude (without leading `@import` or trailing `;`).
@@ -404,6 +406,7 @@ pub fn parse_scope_prelude(prelude: &str) -> Option<ScopeRule> {
         root,
         limit,
         limit_raw,
+        parent: None,
     })
 }
 
@@ -432,7 +435,7 @@ pub(crate) fn matching_scope_roots(
     let mut steps = 0usize;
     while cur != NO_NODE && steps < 256 {
         path.push(cur);
-        if (include_root_self || cur != slot_idx) && selector_list_matches(dom, cur, &scope.root) {
+        if (include_root_self || cur != slot_idx) && scope_root_matches(dom, cur, scope) {
             let blocked = path
                 .iter()
                 .any(|&node| scope_limit_matches_at(dom, node, cur, scope));
@@ -447,6 +450,16 @@ pub(crate) fn matching_scope_roots(
         steps += 1;
     }
     roots
+}
+
+fn scope_root_matches(dom: &SlabDom, candidate: u32, scope: &ScopeRule) -> bool {
+    let Some(ref parent) = scope.parent else {
+        return selector_list_matches(dom, candidate, &scope.root);
+    };
+    let outer_roots = matching_scope_roots(dom, candidate, parent, true);
+    outer_roots
+        .into_iter()
+        .any(|outer_root| selector_list_matches_with_scope(dom, candidate, &scope.root, Some(outer_root)))
 }
 
 fn scope_limit_matches_at(dom: &SlabDom, node: u32, root: u32, scope: &ScopeRule) -> bool {
@@ -698,5 +711,29 @@ mod tests {
             &scope
         ));
         assert!(!element_in_scope(&dom, slot_by_id(&dom, "outside"), &scope));
+    }
+
+    #[test]
+    fn evaluates_nested_scope_rules() {
+        let html = r#"<div id="a" class="a">
+            <div id="direct-b" class="b"><span id="s1"></span></div>
+            <div id="mid"><div id="deep-b" class="b"><span id="s2"></span></div></div>
+            <span id="s3"></span>
+        </div>
+        <div id="outside-b" class="b"><span id="s4"></span></div>"#;
+        let dom = parse_html_chunked(html);
+        let outer = parse_scope_prelude("(.a)").expect("outer");
+        let mut inner = parse_scope_prelude("(.b)").expect("inner");
+        inner.parent = Some(Box::new(outer.clone()));
+
+        assert!(element_in_scope(&dom, slot_by_id(&dom, "s1"), &inner));
+        assert!(element_in_scope(&dom, slot_by_id(&dom, "s2"), &inner));
+        assert!(!element_in_scope(&dom, slot_by_id(&dom, "s3"), &inner));
+        assert!(!element_in_scope(&dom, slot_by_id(&dom, "s4"), &inner));
+
+        let mut rel = parse_scope_prelude("(:scope > .b)").expect("rel");
+        rel.parent = Some(Box::new(outer));
+        assert!(element_in_scope(&dom, slot_by_id(&dom, "s1"), &rel));
+        assert!(!element_in_scope(&dom, slot_by_id(&dom, "s2"), &rel));
     }
 }

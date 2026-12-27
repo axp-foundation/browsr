@@ -236,8 +236,12 @@ pub struct ComputedStyle {
     pub flex_basis: Length,
     /// Row gap between flex/grid rows in CSS pixels.
     pub row_gap: f32,
+    /// Whether `row-gap` is the `normal` keyword (distinct from explicit `0px`).
+    pub row_gap_is_normal: bool,
     /// Column gap between flex/grid columns in CSS pixels.
     pub column_gap: f32,
+    /// Whether `column-gap` is the `normal` keyword (distinct from explicit `0px`).
+    pub column_gap_is_normal: bool,
     /// Optional boxed explicit CSS Grid column and row track definitions.
     pub grid_tracks: Option<Box<GridTracks>>,
     /// Implicit CSS Grid row tracks (`grid-auto-rows`).
@@ -417,7 +421,9 @@ impl Default for ComputedStyle {
             flex_shrink: 1.0,
             flex_basis: Length::Auto,
             row_gap: 0.0,
+            row_gap_is_normal: true,
             column_gap: 0.0,
+            column_gap_is_normal: true,
             grid_tracks: None,
             grid_auto_rows: Vec::new(),
             grid_auto_columns: Vec::new(),
@@ -447,6 +453,7 @@ pub(super) struct InheritedFlags {
     pub(super) pointer_events_set: bool,
     pub(super) text_security_set: bool,
     pub(super) color_set: bool,
+    pub(super) color_scheme_set: bool,
     pub(super) font_size_set: bool,
     pub(super) white_space_set: bool,
     pub(super) direction_set: bool,

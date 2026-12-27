@@ -38,11 +38,14 @@ pub(super) fn parse_computed_color_depth(
             "lch" => parse_lch_fn(inner, false, font_size_px),
             "oklch" => parse_lch_fn(inner, true, font_size_px),
             "color-mix" => parse_color_mix_lossless(inner, ctx, font_size_px, depth),
-            _ => super::color::parse_color_base(v, ctx.current_color)
+            _ => super::color::parse_system_color(v, ctx.is_dark)
+                .or_else(|| super::color::parse_color_base(v, ctx.current_color))
                 .map(ComputedColor::from_srgb_u8),
         };
     }
-    super::color::parse_color_base(v, ctx.current_color).map(ComputedColor::from_srgb_u8)
+    super::color::parse_system_color(v, ctx.is_dark)
+        .or_else(|| super::color::parse_color_base(v, ctx.current_color))
+        .map(ComputedColor::from_srgb_u8)
 }
 
 fn parse_rgb_lossless(inner: &str, font_size_px: f64) -> Option<ComputedColor> {

@@ -49,6 +49,17 @@ pub fn parse_single_background_image(value: &str) -> Option<BackgroundImage> {
     if let Some(cands) = parse_image_set(trimmed) {
         return Some(BackgroundImage::ImageSet(cands));
     }
+    if let Some((name, inner)) = split_css_function(trimmed)
+        && name.eq_ignore_ascii_case("light-dark")
+    {
+        let parts = split_top_level_commas(inner);
+        if parts.len() != 2 || parts[0].trim().is_empty() || parts[1].trim().is_empty() {
+            return None;
+        }
+        let light = parse_single_background_image(parts[0])?;
+        let dark = parse_single_background_image(parts[1])?;
+        return Some(BackgroundImage::LightDark(Box::new(light), Box::new(dark)));
+    }
     if let Some(grad) = parse_linear_gradient(trimmed, parse_css_color) {
         return Some(BackgroundImage::LinearGradient(grad));
     }

@@ -228,7 +228,8 @@ fn handle_at_rule_block(
         }
         "scope" => {
             let scope_prelude = strip_at_keyword(prelude, "scope");
-            if let Some(parsed) = parse_scope_prelude(scope_prelude) {
+            if let Some(mut parsed) = parse_scope_prelude(scope_prelude) {
+                parsed.parent = next_ctx.scope.take().map(Box::new);
                 next_ctx.scope = Some(parsed);
                 parse_stylesheet_inner(block_text, ctx, &next_ctx);
             }
