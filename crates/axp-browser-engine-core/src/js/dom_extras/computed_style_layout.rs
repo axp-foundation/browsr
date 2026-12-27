@@ -82,10 +82,20 @@ pub(super) fn resolve_layout_values(
             } else {
                 content_h
             };
-            let width = (style.width == Length::Auto || has_calc_size_prop(style, "width"))
-                .then(|| format_px(used_w));
-            let height = (style.height == Length::Auto || has_calc_size_prop(style, "height"))
-                .then(|| format_px(used_h));
+            let width = if has_calc_size_prop(style, "width") {
+                Some(format_px(
+                    tree.calc_size_px(handle.slot, true).unwrap_or(used_w),
+                ))
+            } else {
+                (style.width == Length::Auto).then(|| format_px(used_w))
+            };
+            let height = if has_calc_size_prop(style, "height") {
+                Some(format_px(
+                    tree.calc_size_px(handle.slot, false).unwrap_or(used_h),
+                ))
+            } else {
+                (style.height == Length::Auto).then(|| format_px(used_h))
+            };
             let grid_tpl = (style.display == Display::Grid).then(|| {
                 let inline = dom
                     .get(handle.slot)

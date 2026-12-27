@@ -124,6 +124,12 @@ impl LayoutArena {
         self.node(id).rounded
     }
 
+    /// Return the unrounded layout of `id`.
+    #[allow(dead_code)]
+    pub(super) fn unrounded_layout(&self, id: NodeId) -> Layout {
+        self.node(id).unrounded
+    }
+
     /// Return the children of `id` in document order.
     pub(super) fn children(&self, id: NodeId) -> &[NodeId] {
         &self.node(id).children

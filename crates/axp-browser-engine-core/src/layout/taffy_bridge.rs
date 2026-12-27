@@ -257,6 +257,7 @@ pub fn compute_layout_with_resources<'f>(
         .boxes
         .sort_by_key(|b| (b.layer, b.z_index, b.paint_order));
     LayoutTree::new(safe_viewport, bridge.boxes, dom.len())
+        .with_calc_size_resolved(bridge.calc_size_overrides)
 }
 
 impl<'a, 'f> Bridge<'a, 'f> {
@@ -1221,6 +1222,32 @@ mod tests {
         assert!(
             wider_count >= 2,
             "expected >= 2 wider labels, got {wider_count}"
+        );
+    }
+
+    #[test]
+    fn calc_size_preserves_fractional_resolved_px_in_layout_tree() {
+        let html = r#"<!doctype html><html><head><style>
+            .t::before { display: block; content: ""; width: 125px; height: 75px; }
+        </style></head><body>
+            <div id="a" class="t" style="width: calc-size(max-content, 130px + size * 0.02);"></div>
+            <div id="b" class="t" style="width: calc-size(max-content, 80px + size * 0.3);"></div>
+            <div id="c" class="t" style="width: calc-size(max-content, 150px + size * -0.5);"></div>
+        </body></html>"#;
+        let dom = parse_html_chunked(html);
+        let styles = compute_styles(&dom);
+        let tree = compute_layout(&dom, &styles, Viewport::default());
+        assert_eq!(
+            tree.calc_size_px(find_slot_by_id(&dom, "a"), true),
+            Some(132.5)
+        );
+        assert_eq!(
+            tree.calc_size_px(find_slot_by_id(&dom, "b"), true),
+            Some(117.5)
+        );
+        assert_eq!(
+            tree.calc_size_px(find_slot_by_id(&dom, "c"), true),
+            Some(87.5)
         );
     }
 }
