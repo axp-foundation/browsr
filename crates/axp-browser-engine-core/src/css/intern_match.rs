@@ -2,6 +2,7 @@
 
 use crate::dom::{NO_NODE, NodeKind, NodeSlot, SlabDom};
 
+use super::has_index::matches_has_forward_indexed;
 use super::intern::{
     CssInterner, ElementAtomCache, InternedCompound, InternedPseudoClass, InternedRelativeSelector,
     InternedSelector,
@@ -12,9 +13,13 @@ use super::selector_match::{
     is_form_control, is_same_or_ancestor, match_nth_pseudo, matches_lang, next_element_sibling,
     next_matching_type_sibling, prev_element_sibling, prev_matching_type_sibling, take_step,
 };
+use super::style_map::FxHashMap;
 use super::types::InteractionState;
 
-const MAX_MATCH_STEPS: usize = 4_096;
+pub(super) const MAX_MATCH_STEPS: usize = 4_096;
+
+/// Per-style-pass memoization cache mapping `(anchor_slot, has_id)` to `:has(...)` match result.
+pub(super) type HasMatchCache = FxHashMap<(u32, u32), bool>;
 
 /// Match a pre-interned [`InternedSelector`] against `slot_idx` using `u32` ID comparisons.
 #[allow(clippy::too_many_arguments)]
@@ -25,6 +30,7 @@ pub(super) fn selector_matches_slot_indexed(
     interner: &CssInterner,
     atom_cache: &mut ElementAtomCache,
     state: &InteractionState,
+    has_cache: Option<&mut HasMatchCache>,
 ) -> bool {
     let mut remaining_steps = MAX_MATCH_STEPS;
     selector_matches_indexed_at_depth(
@@ -36,6 +42,7 @@ pub(super) fn selector_matches_slot_indexed(
         state,
         0,
         &mut remaining_steps,
+        has_cache,
     )
 }
 
@@ -49,6 +56,7 @@ fn selector_matches_indexed_at_depth(
     state: &InteractionState,
     depth: usize,
     remaining_steps: &mut usize,
+    mut has_cache: Option<&mut HasMatchCache>,
 ) -> bool {
     if depth > MAX_SELECTOR_DEPTH
         || (depth > 0 && selector.is_after_pseudo)
@@ -68,6 +76,7 @@ fn selector_matches_indexed_at_depth(
         state,
         depth,
         remaining_steps,
+        has_cache.as_deref_mut(),
     ) && match_links_indexed(
         dom,
         slot_idx,
@@ -77,6 +86,7 @@ fn selector_matches_indexed_at_depth(
         state,
         depth,
         remaining_steps,
+        has_cache,
     )
 }
 
@@ -90,6 +100,7 @@ fn match_links_indexed(
     state: &InteractionState,
     depth: usize,
     remaining_steps: &mut usize,
+    mut has_cache: Option<&mut HasMatchCache>,
 ) -> bool {
     if !take_step(remaining_steps) {
         return false;
@@ -115,6 +126,7 @@ fn match_links_indexed(
                 state,
                 depth,
                 remaining_steps,
+                has_cache,
             )
         }
         Combinator::Descendant => {
@@ -133,6 +145,7 @@ fn match_links_indexed(
                     state,
                     depth,
                     remaining_steps,
+                    has_cache.as_deref_mut(),
                 ) {
                     return true;
                 }
@@ -155,6 +168,7 @@ fn match_links_indexed(
                     state,
                     depth,
                     remaining_steps,
+                    has_cache,
                 )
             })
         }
@@ -177,6 +191,7 @@ fn match_links_indexed(
                     state,
                     depth,
                     remaining_steps,
+                    has_cache.as_deref_mut(),
                 ) {
                     return true;
                 }
@@ -199,6 +214,7 @@ fn match_step_and_rest(
     state: &InteractionState,
     depth: usize,
     remaining_steps: &mut usize,
+    mut has_cache: Option<&mut HasMatchCache>,
 ) -> bool {
     compound_matches_indexed(
         dom,
@@ -209,6 +225,7 @@ fn match_step_and_rest(
         state,
         depth,
         remaining_steps,
+        has_cache.as_deref_mut(),
     ) && match_links_indexed(
         dom,
         slot.slot_index,
@@ -218,6 +235,7 @@ fn match_step_and_rest(
         state,
         depth,
         remaining_steps,
+        has_cache,
     )
 }
 
@@ -231,7 +249,7 @@ fn parent_real_element<'a>(dom: &'a SlabDom, slot: &NodeSlot) -> Option<&'a Node
 }
 
 #[allow(clippy::too_many_arguments)]
-fn compound_matches_indexed(
+pub(super) fn compound_matches_indexed(
     dom: &SlabDom,
     slot: &NodeSlot,
     compound: &InternedCompound,
@@ -240,6 +258,40 @@ fn compound_matches_indexed(
     state: &InteractionState,
     depth: usize,
     remaining_steps: &mut usize,
+    mut has_cache: Option<&mut HasMatchCache>,
+) -> bool {
+    if !subject_atoms_match(slot, compound, interner, atom_cache) {
+        return false;
+    }
+    for attr in &compound.attrs {
+        if !attr_matches(slot, attr) {
+            return false;
+        }
+    }
+    for pseudo in &compound.pseudos {
+        if !pseudo_matches_indexed(
+            dom,
+            slot,
+            pseudo,
+            interner,
+            atom_cache,
+            state,
+            depth,
+            remaining_steps,
+            has_cache.as_deref_mut(),
+        ) {
+            return false;
+        }
+    }
+    true
+}
+
+#[inline]
+fn subject_atoms_match(
+    slot: &NodeSlot,
+    compound: &InternedCompound,
+    interner: &CssInterner,
+    atom_cache: &mut ElementAtomCache,
 ) -> bool {
     if compound.never_match || !slot.is_real_element() {
         return false;
@@ -264,25 +316,6 @@ fn compound_matches_indexed(
             }
         }
     }
-    for attr in &compound.attrs {
-        if !attr_matches(slot, attr) {
-            return false;
-        }
-    }
-    for pseudo in &compound.pseudos {
-        if !pseudo_matches_indexed(
-            dom,
-            slot,
-            pseudo,
-            interner,
-            atom_cache,
-            state,
-            depth,
-            remaining_steps,
-        ) {
-            return false;
-        }
-    }
     true
 }
 
@@ -296,6 +329,7 @@ fn pseudo_matches_indexed(
     state: &InteractionState,
     depth: usize,
     remaining_steps: &mut usize,
+    mut has_cache: Option<&mut HasMatchCache>,
 ) -> bool {
     match pseudo {
         InternedPseudoClass::Is(list) | InternedPseudoClass::Where(list) => {
@@ -309,6 +343,7 @@ fn pseudo_matches_indexed(
                     state,
                     depth + 1,
                     remaining_steps,
+                    has_cache.as_deref_mut(),
                 )
             })
         }
@@ -322,20 +357,33 @@ fn pseudo_matches_indexed(
                 state,
                 depth + 1,
                 remaining_steps,
+                has_cache.as_deref_mut(),
             )
         }),
-        InternedPseudoClass::Has(rel_list) => rel_list.iter().any(|rel| {
-            matches_has_indexed(
-                dom,
-                slot.slot_index,
-                rel,
-                interner,
-                atom_cache,
-                state,
-                depth + 1,
-                remaining_steps,
-            )
-        }),
+        InternedPseudoClass::Has { id, selectors } => {
+            let key = (slot.slot_index, *id);
+            if let Some(cache) = has_cache.as_deref()
+                && let Some(&cached) = cache.get(&key)
+            {
+                return cached;
+            }
+            let matched = selectors.iter().any(|rel| {
+                matches_has_indexed(
+                    dom,
+                    slot.slot_index,
+                    rel,
+                    interner,
+                    atom_cache,
+                    state,
+                    depth + 1,
+                    has_cache.as_deref_mut(),
+                )
+            });
+            if let Some(cache) = has_cache {
+                cache.insert(key, matched);
+            }
+            matched
+        }
         other => simple_pseudo_matches(dom, slot, other, state),
     }
 }
@@ -416,7 +464,7 @@ fn simple_pseudo_matches(
         InternedPseudoClass::Is(_)
         | InternedPseudoClass::Where(_)
         | InternedPseudoClass::Not(_)
-        | InternedPseudoClass::Has(_) => false,
+        | InternedPseudoClass::Has { .. } => false,
     }
 }
 
@@ -429,27 +477,46 @@ fn matches_has_indexed(
     atom_cache: &mut ElementAtomCache,
     state: &InteractionState,
     depth: usize,
-    remaining_steps: &mut usize,
+    mut has_cache: Option<&mut HasMatchCache>,
 ) -> bool {
-    if depth > MAX_SELECTOR_DEPTH || !take_step(remaining_steps) {
+    if depth > MAX_SELECTOR_DEPTH {
         return false;
     }
     let Some(anchor) = dom.get(anchor_slot) else {
         return false;
     };
+    if !rel.selector.links.is_empty() && !matches!(rel.leading_combinator, Combinator::Descendant) {
+        return matches_has_forward_indexed(
+            dom,
+            anchor_slot,
+            rel,
+            interner,
+            atom_cache,
+            state,
+            depth,
+            has_cache,
+        );
+    }
     match rel.leading_combinator {
         Combinator::Child => anchor.children.iter().any(|&child_idx| {
-            dom.get(child_idx).is_some_and(NodeSlot::is_real_element)
-                && selector_matches_indexed_at_depth(
-                    dom,
-                    child_idx,
-                    &rel.selector,
-                    interner,
-                    atom_cache,
-                    state,
-                    depth,
-                    remaining_steps,
-                )
+            let Some(child) = dom.get(child_idx) else {
+                return false;
+            };
+            if !subject_atoms_match(child, &rel.selector.subject, interner, atom_cache) {
+                return false;
+            }
+            let mut cand_steps = MAX_MATCH_STEPS;
+            selector_matches_indexed_at_depth(
+                dom,
+                child_idx,
+                &rel.selector,
+                interner,
+                atom_cache,
+                state,
+                depth,
+                &mut cand_steps,
+                has_cache.as_deref_mut(),
+            )
         }),
         Combinator::Descendant => has_descendant_indexed(
             dom,
@@ -459,9 +526,10 @@ fn matches_has_indexed(
             atom_cache,
             state,
             depth,
-            remaining_steps,
+            has_cache,
         ),
         Combinator::NextSibling => next_element_sibling(dom, anchor_slot).is_some_and(|sib| {
+            let mut cand_steps = MAX_MATCH_STEPS;
             selector_matches_indexed_at_depth(
                 dom,
                 sib,
@@ -470,26 +538,35 @@ fn matches_has_indexed(
                 atom_cache,
                 state,
                 depth,
-                remaining_steps,
+                &mut cand_steps,
+                has_cache,
             )
         }),
         Combinator::SubsequentSibling => {
+            let mut node_budget = dom.slot_capacity().saturating_add(1);
             let mut cur = next_element_sibling(dom, anchor_slot);
             while let Some(sib) = cur {
-                if !take_step(remaining_steps) {
+                if node_budget == 0 {
                     return false;
                 }
-                if selector_matches_indexed_at_depth(
-                    dom,
-                    sib,
-                    &rel.selector,
-                    interner,
-                    atom_cache,
-                    state,
-                    depth,
-                    remaining_steps,
-                ) {
-                    return true;
+                node_budget -= 1;
+                if let Some(sib_slot) = dom.get(sib)
+                    && subject_atoms_match(sib_slot, &rel.selector.subject, interner, atom_cache)
+                {
+                    let mut cand_steps = MAX_MATCH_STEPS;
+                    if selector_matches_indexed_at_depth(
+                        dom,
+                        sib,
+                        &rel.selector,
+                        interner,
+                        atom_cache,
+                        state,
+                        depth,
+                        &mut cand_steps,
+                        has_cache.as_deref_mut(),
+                    ) {
+                        return true;
+                    }
                 }
                 cur = next_element_sibling(dom, sib);
             }
@@ -507,21 +584,24 @@ fn has_descendant_indexed(
     atom_cache: &mut ElementAtomCache,
     state: &InteractionState,
     depth: usize,
-    remaining_steps: &mut usize,
+    mut has_cache: Option<&mut HasMatchCache>,
 ) -> bool {
     let Some(parent) = dom.get(parent_slot) else {
         return false;
     };
+    let mut node_budget = dom.slot_capacity().saturating_add(1);
     let mut stack: Vec<u32> = parent.children.iter().rev().copied().collect();
     while let Some(cur) = stack.pop() {
-        if !take_step(remaining_steps) {
+        if node_budget == 0 {
             return false;
         }
+        node_budget -= 1;
         let Some(slot) = dom.get(cur) else {
             continue;
         };
-        if slot.is_real_element()
-            && selector_matches_indexed_at_depth(
+        if subject_atoms_match(slot, &selector.subject, interner, atom_cache) {
+            let mut cand_steps = MAX_MATCH_STEPS;
+            if selector_matches_indexed_at_depth(
                 dom,
                 cur,
                 selector,
@@ -529,10 +609,11 @@ fn has_descendant_indexed(
                 atom_cache,
                 state,
                 depth,
-                remaining_steps,
-            )
-        {
-            return true;
+                &mut cand_steps,
+                has_cache.as_deref_mut(),
+            ) {
+                return true;
+            }
         }
         for &child in slot.children.iter().rev() {
             stack.push(child);

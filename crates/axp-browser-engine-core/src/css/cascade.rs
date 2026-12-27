@@ -10,7 +10,7 @@ use super::bloom::AncestorBloomFilter;
 use super::cascade_decl::{apply_cascaded_declaration, apply_cascaded_declaration_normalized};
 use super::custom_props::{CustomPropScope, resolve_var_references};
 use super::intern::ElementAtomCache;
-use super::intern_match::selector_matches_slot_indexed;
+use super::intern_match::{HasMatchCache, selector_matches_slot_indexed};
 use super::keyframes::{
     KeyframeMap, animation_elapsed_ms, apply_forwards_keyframes, collect_keyframes_for_dom,
 };
@@ -36,6 +36,7 @@ pub(super) struct CascadeContext<'a> {
 pub(super) struct CascadeScratch {
     pub(super) rule_scratch: RuleScratch,
     pub(super) atom_cache: ElementAtomCache,
+    has_cache: HasMatchCache,
     ancestor_bloom: AncestorBloomFilter,
     matched_rules: Vec<usize>,
     normal_sheet: Vec<(NormalSortKey, usize, usize)>,
@@ -532,6 +533,7 @@ fn collect_matching_rules(
             &cctx.rule_set.interner,
             &mut scratch.atom_cache,
             cctx.state,
+            Some(&mut scratch.has_cache),
         ) {
             scratch.matched_rules.push(rule_idx);
         }

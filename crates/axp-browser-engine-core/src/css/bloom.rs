@@ -172,6 +172,7 @@ impl AncestorBloomFilter {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::css::has_index::HasInvalidationIndex;
     use crate::css::intern::{CssInterner, RuleInvalidationFlags, compile_selector};
     use crate::css::selector::parse_selector_list_strict;
 
@@ -179,6 +180,8 @@ mod tests {
     fn bloom_filter_tracks_push_pop_and_sibling_ancestor_axis() {
         let mut interner = CssInterner::new();
         let mut flags = RuleInvalidationFlags::default();
+        let mut next_has_id = 0u32;
+        let mut has_index = HasInvalidationIndex::default();
         let div = interner.intern("div");
         let card = interner.intern("card");
         let hero = interner.intern("hero");
@@ -186,7 +189,13 @@ mod tests {
 
         // `div.card span + a`: `div.card` is on the ancestor axis; `span` is only a sibling.
         let list = parse_selector_list_strict("div.card span + a").expect("selector");
-        let compiled = compile_selector(&list.selectors[0], &mut interner, &mut flags);
+        let compiled = compile_selector(
+            &list.selectors[0],
+            &mut interner,
+            &mut flags,
+            &mut next_has_id,
+            &mut has_index,
+        );
         let req = SelectorAncestorBloom::from_selector(&compiled);
 
         let mut filter = AncestorBloomFilter::default();

@@ -68,20 +68,18 @@ pub(crate) fn recompute_styles_incremental_with_extra(
     }
 
     let compiled = get_or_compile_ruleset(dom, env, extra_css);
-    if compiled.rule_set.invalidation.has_has_pseudo
-        || dirty_requires_full_restyle(dom, dirty_roots)
-    {
+    if dirty_requires_full_restyle(dom, dirty_roots) {
         *styles =
             compute_styles_with_state_and_extra(dom, env, cosmetic_selectors, state, extra_css);
         return true;
     }
 
-    let direct_dirty: FxHashMap<u32, ()> = dirty_roots.iter().map(|&r| (r, ())).collect();
-    let dirty_ancestors = collect_dirty_ancestors(dom, dirty_roots);
-    let effective_roots = expand_dirty_roots(dom, dirty_roots, &compiled);
+    let mut direct_dirty: FxHashMap<u32, ()> = dirty_roots.iter().map(|&r| (r, ())).collect();
+    let effective_roots = expand_dirty_roots(dom, dirty_roots, &compiled, &mut direct_dirty);
     if effective_roots.is_empty() {
         return false;
     }
+    let dirty_ancestors = collect_dirty_ancestors(dom, &effective_roots);
 
     let cosmetic_parsed: Vec<SelectorList> = cosmetic_selectors
         .iter()
@@ -169,15 +167,30 @@ fn dirty_requires_full_restyle(dom: &SlabDom, dirty_roots: &[u32]) -> bool {
     false
 }
 
-fn expand_dirty_roots(dom: &SlabDom, dirty_roots: &[u32], compiled: &CompiledRuleSet) -> Vec<u32> {
+fn expand_dirty_roots(
+    dom: &SlabDom,
+    dirty_roots: &[u32],
+    compiled: &CompiledRuleSet,
+    direct_dirty: &mut FxHashMap<u32, ()>,
+) -> Vec<u32> {
     let mut root_set: FxHashMap<u32, ()> = FxHashMap::default();
     let affects_siblings = compiled.rule_set.invalidation.affects_siblings();
+    let has_index = &compiled.rule_set.has_index;
 
     for &raw_root in dirty_roots {
         let Some(slot) = dom.get(raw_root) else {
             continue;
         };
         root_set.insert(raw_root, ());
+        if !has_index.is_empty() {
+            has_index.invalidate_for_root(
+                dom,
+                raw_root,
+                &compiled.rule_set.interner,
+                &mut root_set,
+                direct_dirty,
+            );
+        }
         if affects_siblings
             && slot.parent != NO_NODE
             && let Some(parent) = dom.get(slot.parent)
@@ -664,5 +677,181 @@ mod tests {
         assert!(did_full);
         let x = find_slot_by_id(&dom, "x");
         assert_eq!(styles.get(&x).and_then(|s| s.color), rgb(0x99, 0x00, 0x99));
+    }
+
+    #[test]
+    fn incremental_restyle_handles_has_invalidation_all_combinators() {
+        let mut dom = parse_html_chunked(
+            r#"<!doctype html><html><head><style>
+                section { color: #111111; }
+                .card:has(.hit) { color: #ff0000; }
+                .box:has(> .direct) { color: #00ff00; }
+                .lead:has(+ .adj) { color: #0000ff; }
+                .head:has(~ .later) { color: #aa00aa; }
+                .outer:has(~ .wrap .deep) { color: #00aaaa; }
+                .card:has(.hit) .label { padding-left: 8px; }
+                #unrelated { color: #222222; }
+            </style></head><body>
+                <section id="card" class="card">
+                    <div id="mid"><span id="d1"></span></div>
+                    <span id="label" class="label">L</span>
+                </section>
+                <section id="box" class="box">
+                    <div id="bwrap"><span id="bchild"></span></div>
+                </section>
+                <div id="sibs">
+                    <section id="outer" class="outer"></section>
+                    <section id="head" class="head"></section>
+                    <section id="lead" class="lead"></section>
+                    <span id="s1"></span>
+                    <span id="s2"></span>
+                    <div id="wrap" class="wrap"><span id="deep"></span></div>
+                </div>
+                <div id="unrelated">U</div>
+            </body></html>"#,
+        );
+        let env = MediaEnv::default();
+        let state = InteractionState::default();
+        let mut styles = compute_styles_with_state_and_extra(&dom, &env, &[], &state, &[]);
+        dom.clear_style_dirty();
+
+        fn mutate_and_restyle(
+            dom: &mut SlabDom,
+            styles: &mut StyleMap,
+            env: &MediaEnv,
+            state: &InteractionState,
+            id: &str,
+            class: &str,
+        ) {
+            let slot = find_slot_by_id(dom, id);
+            dom.get_mut(slot)
+                .expect("slot")
+                .set_attr("class", class.to_owned());
+            let (full, roots) = dom.take_style_dirty();
+            assert!(!recompute_styles_incremental(
+                dom,
+                styles,
+                &roots,
+                full,
+                env,
+                &[],
+                state
+            ));
+        }
+
+        // Descendant `:has(.hit)` updates anchor and descendant `.label` incrementally.
+        mutate_and_restyle(&mut dom, &mut styles, &env, &state, "d1", "hit");
+        let card = find_slot_by_id(&dom, "card");
+        let label = find_slot_by_id(&dom, "label");
+        assert_eq!(
+            styles.get(&card).and_then(|s| s.color),
+            rgb(0xff, 0x00, 0x00)
+        );
+        assert_eq!(styles.get(&label).map(|s| s.padding.left), Some(8.0));
+
+        // Child `:has(> .direct)` ignores grandchild, matches direct child.
+        mutate_and_restyle(&mut dom, &mut styles, &env, &state, "bchild", "direct");
+        let box_slot = find_slot_by_id(&dom, "box");
+        assert_eq!(
+            styles.get(&box_slot).and_then(|s| s.color),
+            rgb(0x11, 0x11, 0x11)
+        );
+        mutate_and_restyle(&mut dom, &mut styles, &env, &state, "bwrap", "direct");
+        assert_eq!(
+            styles.get(&box_slot).and_then(|s| s.color),
+            rgb(0x00, 0xff, 0x00)
+        );
+
+        // Next-sibling `:has(+ .adj)`.
+        mutate_and_restyle(&mut dom, &mut styles, &env, &state, "s1", "adj");
+        assert_eq!(
+            styles
+                .get(&find_slot_by_id(&dom, "lead"))
+                .and_then(|s| s.color),
+            rgb(0x00, 0x00, 0xff)
+        );
+
+        // Subsequent-sibling `:has(~ .later)`.
+        mutate_and_restyle(&mut dom, &mut styles, &env, &state, "s2", "later");
+        assert_eq!(
+            styles
+                .get(&find_slot_by_id(&dom, "head"))
+                .and_then(|s| s.color),
+            rgb(0xaa, 0x00, 0xaa)
+        );
+
+        // Combined `:has(~ .wrap .deep)`.
+        mutate_and_restyle(&mut dom, &mut styles, &env, &state, "deep", "deep");
+        assert_eq!(
+            styles
+                .get(&find_slot_by_id(&dom, "outer"))
+                .and_then(|s| s.color),
+            rgb(0x00, 0xaa, 0xaa)
+        );
+    }
+
+    #[test]
+    fn has_complexity_large_tree_is_fast_and_accurate() {
+        let mut dom = parse_html_chunked(
+            r#"<!doctype html><html><head><style>
+                div, main { color: rgb(128, 128, 128); }
+                main:has(span) .subject { color: rgb(255, 0, 0); }
+                main:has(span + span) .subject { color: rgb(0, 128, 0); }
+                main:has(span + final) .subject { color: rgb(0, 0, 255); }
+                main:has(nonexistent + span) .subject { color: rgb(0, 0, 0); }
+                main:has(span) span { color: rgb(0, 0, 0); }
+                main:has(nonexistent) span { color: rgb(0, 0, 0); }
+                main:has(div div span) .subject { color: rgb(128, 0, 128); }
+            </style></head><body>
+                <main><div id="container"><span></span></div><div id="subject" class="subject"></div></main>
+            </body></html>"#,
+        );
+        let env = MediaEnv::default();
+        let state = InteractionState::default();
+        let container = find_slot_by_id(&dom, "container");
+        let subject = find_slot_by_id(&dom, "subject");
+
+        let mut styles = compute_styles_with_state_and_extra(&dom, &env, &[], &state, &[]);
+        dom.clear_style_dirty();
+        assert_eq!(styles.get(&subject).and_then(|s| s.color), rgb(255, 0, 0));
+
+        let start = std::time::Instant::now();
+        for _ in 0..5000 {
+            let sp = dom.alloc_slot(
+                NodeKind::Element {
+                    tag: "span".to_owned(),
+                },
+                Vec::new(),
+            );
+            dom.append_child(container, sp);
+        }
+        let (full, roots) = dom.take_style_dirty();
+        recompute_styles_incremental(&dom, &mut styles, &roots, full, &env, &[], &state);
+        assert_eq!(styles.get(&subject).and_then(|s| s.color), rgb(0, 128, 0));
+
+        let final_el = dom.alloc_slot(
+            NodeKind::Element {
+                tag: "final".to_owned(),
+            },
+            Vec::new(),
+        );
+        dom.append_child(container, final_el);
+        let (full, roots) = dom.take_style_dirty();
+        assert!(!recompute_styles_incremental(
+            &dom,
+            &mut styles,
+            &roots,
+            full,
+            &env,
+            &[],
+            &state
+        ));
+        assert_eq!(styles.get(&subject).and_then(|s| s.color), rgb(0, 0, 255));
+
+        let elapsed = start.elapsed();
+        assert!(
+            elapsed < std::time::Duration::from_secs(1),
+            "has-complexity test took {elapsed:?}, expected < 1s"
+        );
     }
 }

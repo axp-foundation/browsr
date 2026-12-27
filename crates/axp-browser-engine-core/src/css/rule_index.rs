@@ -10,6 +10,7 @@ use crate::font_face::FontFaceRegistry;
 use super::at_rules::{LayerRegistry, MediaEnv};
 use super::at_rules_ext::ImportRule;
 use super::bloom::SelectorAncestorBloom;
+use super::has_index::HasInvalidationIndex;
 use super::intern::{
     CssAtom, CssInterner, InternedSelector, RuleInvalidationFlags, compile_selector,
 };
@@ -354,6 +355,7 @@ pub(super) struct RuleSet {
     pub(super) compiled: Vec<InternedSelector>,
     pub(super) ancestor_blooms: Vec<SelectorAncestorBloom>,
     pub(super) invalidation: RuleInvalidationFlags,
+    pub(super) has_index: HasInvalidationIndex,
     by_id: FxHashMap<CssAtom, Vec<usize>>,
     by_class: FxHashMap<CssAtom, Vec<usize>>,
     by_tag: FxHashMap<CssAtom, Vec<usize>>,
@@ -368,9 +370,15 @@ impl RuleSet {
             ancestor_blooms: Vec::with_capacity(rules.len()),
             ..Self::default()
         };
+        let mut next_has_id = 0u32;
         for (idx, rule) in rules.iter().enumerate() {
-            let compiled =
-                compile_selector(&rule.selector, &mut set.interner, &mut set.invalidation);
+            let compiled = compile_selector(
+                &rule.selector,
+                &mut set.interner,
+                &mut set.invalidation,
+                &mut next_has_id,
+                &mut set.has_index,
+            );
             let bloom = SelectorAncestorBloom::from_selector(&compiled);
             let subject = &compiled.subject;
             if let Some(id_atom) = subject.id {

@@ -8,6 +8,7 @@ mod cascade_decl;
 mod color;
 mod custom_props;
 mod flex_grid;
+mod has_index;
 mod incremental;
 mod intern;
 mod intern_match;
