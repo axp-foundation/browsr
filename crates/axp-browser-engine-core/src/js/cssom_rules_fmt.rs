@@ -1,0 +1,212 @@
+//! Rule block splitting, nested rule formatting, and declaration helpers for CSSOM rules.
+
+use crate::css::{is_supported_property, is_valid_custom_property_name, validate_property_value};
+
+use super::cssom_sheet::split_top_level_rules;
+
+pub(super) fn extract_selector_text(rule: &str) -> &str {
+    rule.split_once('{').map_or("", |(sel, _)| sel.trim())
+}
+
+pub(super) fn parse_array_index(key: &str) -> Option<usize> {
+    (!key.is_empty()
+        && key.bytes().all(|b| b.is_ascii_digit())
+        && (key.len() == 1 || !key.starts_with('0')))
+    .then(|| key.parse().ok())
+    .flatten()
+}
+
+pub(super) fn parse_keyframes_rule(rule: &str) -> Option<(String, &str)> {
+    let rest = rule.trim().strip_prefix('@')?;
+    let kw_len = rest
+        .bytes()
+        .position(|b| b.is_ascii_whitespace() || matches!(b, b'{' | b'"' | b'\''))?;
+    let kw = &rest[..kw_len];
+    if !kw.eq_ignore_ascii_case("keyframes") && !kw.eq_ignore_ascii_case("-webkit-keyframes") {
+        return None;
+    }
+    let (prelude, body_plus) = rest[kw_len..].split_once('{')?;
+    let body = body_plus.rsplit_once('}')?.0;
+    let raw = prelude.trim();
+    let name = raw
+        .strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))
+        .or_else(|| raw.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')))
+        .unwrap_or(raw);
+    Some((name.to_owned(), body))
+}
+
+pub(super) fn split_rule_block(rule: &str) -> Option<(&str, &str, &str)> {
+    let (open, close) = (rule.find('{')?, rule.rfind('}')?);
+    (close > open).then_some((&rule[..=open], &rule[open + 1..close], &rule[close..]))
+}
+
+pub(super) fn decl_entries(decls: &str) -> impl DoubleEndedIterator<Item = (&str, &str)> {
+    decls.split(';').filter_map(|p| {
+        let (k, v) = p.trim().split_once(':')?;
+        let (k, v) = (k.trim(), v.trim());
+        (!k.is_empty() && !v.is_empty()).then_some((k, v))
+    })
+}
+
+pub(super) fn key_eq(a: &str, b: &str) -> bool {
+    if b.starts_with("--") {
+        a == b
+    } else {
+        a.eq_ignore_ascii_case(b)
+    }
+}
+
+pub(super) fn get_decl(decls: &str, name: &str) -> String {
+    let key = name.trim();
+    decl_entries(decls)
+        .rev()
+        .find(|(k, _)| key_eq(k, key))
+        .map_or_else(String::new, |(_, v)| v.to_owned())
+}
+
+pub(super) fn set_decl(decls: &str, name: &str, value: &str) -> Option<String> {
+    let (key, val) = (name.trim(), value.trim());
+    let ok = if val.is_empty() {
+        is_supported_property(key) || is_valid_custom_property_name(key)
+    } else {
+        validate_property_value(key, val)
+    };
+    if !ok {
+        return None;
+    }
+    let mut parts: Vec<String> = decl_entries(decls)
+        .filter(|(k, _)| !key_eq(k, key))
+        .map(|(k, v)| format!("{k}: {v}"))
+        .collect();
+    if !val.is_empty() {
+        let k = if key.starts_with("--") {
+            key.to_owned()
+        } else {
+            key.to_ascii_lowercase()
+        };
+        parts.push(format!("{k}: {val}"));
+    }
+    Some(parts.join("; "))
+}
+
+pub(super) fn split_body_parts(body: &str) -> (Vec<String>, Vec<String>) {
+    let mut decls = Vec::new();
+    let mut nested = Vec::new();
+    for part in split_top_level_rules(body) {
+        if part.contains('{') {
+            nested.push(part);
+        } else {
+            let trimmed = part.trim_end_matches(';').trim();
+            if !trimmed.is_empty() {
+                decls.push(format!("{trimmed};"));
+            }
+        }
+    }
+    (decls, nested)
+}
+
+pub(super) fn format_rule_css_text(selector: &str, decls: &[String], nested: &[String]) -> String {
+    if nested.is_empty() {
+        if decls.is_empty() {
+            return format!("{selector} {{ }}");
+        }
+        return format!("{selector} {{ {} }}", decls.join(" "));
+    }
+    let mut lines = Vec::with_capacity(decls.len() + nested.len() + 2);
+    lines.push(format!("{selector} {{"));
+    for d in decls {
+        lines.push(format!("  {d}"));
+    }
+    for n in nested {
+        lines.push(format!("  {}", format_nested_block(n)));
+    }
+    lines.push("}".to_owned());
+    lines.join("\n")
+}
+
+pub(super) fn format_nested_block(css: &str) -> String {
+    let Some((prelude, body, _)) = split_rule_block(css) else {
+        return css.trim().to_owned();
+    };
+    let sel = prelude.trim_end_matches('{').trim();
+    let (decls, nested) = split_body_parts(body);
+    if nested.is_empty() {
+        return format_rule_css_text(sel, &decls, &[]);
+    }
+    let mut lines = Vec::with_capacity(decls.len() + nested.len() + 2);
+    lines.push(format!("{sel} {{"));
+    for d in decls {
+        lines.push(format!("  {d}"));
+    }
+    for n in nested {
+        lines.push(format!("  {}", format_nested_block(&n)));
+    }
+    lines.push("}".to_owned());
+    lines.join("\n")
+}
+
+pub(super) fn strip_nested_blocks(input: &str) -> String {
+    let mut out = String::new();
+    let mut depth = 0usize;
+    let mut seg_start = 0usize;
+    for (idx, ch) in input.char_indices() {
+        match ch {
+            '{' => {
+                if depth == 0 {
+                    let head = &input[seg_start..idx];
+                    if let Some(semi) = head.rfind(';') {
+                        out.push_str(&head[..=semi]);
+                    }
+                }
+                depth = depth.saturating_add(1);
+            }
+            '}' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    seg_start = idx + 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    if depth == 0 && seg_start < input.len() {
+        out.push_str(&input[seg_start..]);
+    }
+    out.trim().to_owned()
+}
+
+pub(super) fn is_valid_nested_insert(rule: &str) -> bool {
+    let trimmed = rule.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if let Some((prelude, _)) = trimmed.split_once('{') {
+        let sel = prelude.trim();
+        if sel.is_empty() || !trimmed.ends_with('}') {
+            return false;
+        }
+        return !sel.starts_with('%');
+    }
+    decl_entries(trimmed).any(|(k, v)| validate_property_value(k, v))
+}
+
+pub(super) fn css_text_for_rule(rule: &str, nested_idx: Option<usize>) -> String {
+    match nested_idx {
+        Some(ni) => split_rule_block(rule)
+            .and_then(|(_, body, _)| split_body_parts(body).1.get(ni).cloned())
+            .map(|sub| format_nested_block(&sub))
+            .unwrap_or_default(),
+        None => format_nested_block(rule),
+    }
+}
+
+pub(super) fn selector_for_rule(rule: &str, nested_idx: Option<usize>) -> String {
+    match nested_idx {
+        Some(ni) => split_rule_block(rule)
+            .and_then(|(_, body, _)| split_body_parts(body).1.get(ni).cloned())
+            .map(|sub| extract_selector_text(&sub).to_owned())
+            .unwrap_or_default(),
+        None => extract_selector_text(rule).to_owned(),
+    }
+}

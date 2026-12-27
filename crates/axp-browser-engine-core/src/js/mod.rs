@@ -17,6 +17,7 @@ mod css_api;
 mod cssom_fonts;
 mod cssom_owner_sheet;
 mod cssom_rules;
+mod cssom_rules_fmt;
 mod cssom_sheet;
 mod data_url;
 mod doc_layout_cache;

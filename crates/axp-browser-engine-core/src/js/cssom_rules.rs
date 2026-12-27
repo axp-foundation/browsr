@@ -6,111 +6,30 @@ use std::borrow::Cow;
 use ecmar::heap::{HeapObject, JsProxy};
 use ecmar::{EcmaResult, Handle, HeapKind, HostData, JsValue, Vm};
 
-use crate::css::{is_supported_property, is_valid_custom_property_name, validate_property_value};
 use crate::js::dom_constructors::dom_interface_protos;
 use crate::js::dom_extras::camel_to_kebab;
 use crate::js::ecmar_rt::{
-    alloc_object, arg, arg_str, define_method, define_readonly_prop, get_prop,
-    get_property_with_receiver, install_host_data_object, js_bool, js_null, js_num, js_str,
-    js_undef,
+    alloc_array, alloc_object, arg, arg_str, define_accessor, define_method, define_readonly_prop,
+    define_symbol_iterator, dom_exception, get_prop, get_property_with_receiver,
+    install_host_data_object, js_bool, js_null, js_num, js_str, js_undef,
 };
 use crate::js::element::unwrap_proxy_target;
 use crate::js::idl_core_ctors::{alloc_dom_list, core_iface_proto, set_instance_proto};
 
 use super::cssom_owner_sheet::sync_owner_style_element;
+use super::cssom_rules_fmt::{
+    css_text_for_rule, decl_entries, extract_selector_text, format_rule_css_text, get_decl,
+    is_valid_nested_insert, parse_array_index, parse_keyframes_rule, selector_for_rule, set_decl,
+    split_body_parts, split_rule_block, strip_nested_blocks,
+};
 use super::cssom_sheet::{CssStyleSheetData, split_top_level_rules};
-
-fn extract_selector_text(rule: &str) -> &str {
-    rule.split_once('{').map_or("", |(sel, _)| sel.trim())
-}
-
-fn parse_array_index(key: &str) -> Option<usize> {
-    (!key.is_empty()
-        && key.bytes().all(|b| b.is_ascii_digit())
-        && (key.len() == 1 || !key.starts_with('0')))
-    .then(|| key.parse().ok())
-    .flatten()
-}
-
-fn parse_keyframes_rule(rule: &str) -> Option<(String, &str)> {
-    let rest = rule.trim().strip_prefix('@')?;
-    let kw_len = rest
-        .bytes()
-        .position(|b| b.is_ascii_whitespace() || matches!(b, b'{' | b'"' | b'\''))?;
-    let kw = &rest[..kw_len];
-    if !kw.eq_ignore_ascii_case("keyframes") && !kw.eq_ignore_ascii_case("-webkit-keyframes") {
-        return None;
-    }
-    let (prelude, body_plus) = rest[kw_len..].split_once('{')?;
-    let body = body_plus.rsplit_once('}')?.0;
-    let raw = prelude.trim();
-    let name = raw
-        .strip_prefix('"')
-        .and_then(|s| s.strip_suffix('"'))
-        .or_else(|| raw.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')))
-        .unwrap_or(raw);
-    Some((name.to_owned(), body))
-}
-
-fn split_rule_block(rule: &str) -> Option<(&str, &str, &str)> {
-    let (open, close) = (rule.find('{')?, rule.rfind('}')?);
-    (close > open).then_some((&rule[..=open], &rule[open + 1..close], &rule[close..]))
-}
-
-fn decl_entries(decls: &str) -> impl DoubleEndedIterator<Item = (&str, &str)> {
-    decls.split(';').filter_map(|p| {
-        let (k, v) = p.trim().split_once(':')?;
-        let (k, v) = (k.trim(), v.trim());
-        (!k.is_empty() && !v.is_empty()).then_some((k, v))
-    })
-}
-
-fn key_eq(a: &str, b: &str) -> bool {
-    if b.starts_with("--") {
-        a == b
-    } else {
-        a.eq_ignore_ascii_case(b)
-    }
-}
-
-fn get_decl(decls: &str, name: &str) -> String {
-    let key = name.trim();
-    decl_entries(decls)
-        .rev()
-        .find(|(k, _)| key_eq(k, key))
-        .map_or_else(String::new, |(_, v)| v.to_owned())
-}
-
-fn set_decl(decls: &str, name: &str, value: &str) -> Option<String> {
-    let (key, val) = (name.trim(), value.trim());
-    let ok = if val.is_empty() {
-        is_supported_property(key) || is_valid_custom_property_name(key)
-    } else {
-        validate_property_value(key, val)
-    };
-    if !ok {
-        return None;
-    }
-    let mut parts: Vec<String> = decl_entries(decls)
-        .filter(|(k, _)| !key_eq(k, key))
-        .map(|(k, v)| format!("{k}: {v}"))
-        .collect();
-    if !val.is_empty() {
-        let k = if key.starts_with("--") {
-            key.to_owned()
-        } else {
-            key.to_ascii_lowercase()
-        };
-        parts.push(format!("{k}: {val}"));
-    }
-    Some(parts.join("; "))
-}
 
 #[derive(Clone, Copy)]
 struct SheetRefData {
     sheet: Handle,
     rule_idx: Option<usize>,
     kf_idx: Option<usize>,
+    nested_idx: Option<usize>,
 }
 
 impl HostData for SheetRefData {
@@ -140,8 +59,18 @@ fn read_rule_decls(vm: &Vm, d: SheetRefData) -> String {
     let Some((_, body, _)) = split_rule_block(rule) else {
         return String::new();
     };
+    if let Some(ni) = d.nested_idx {
+        let (_, nested) = split_body_parts(body);
+        return nested
+            .get(ni)
+            .and_then(|sub| split_rule_block(sub).map(|(_, b, _)| b.trim().to_owned()))
+            .unwrap_or_default();
+    }
     match d.kf_idx {
-        None => body.trim().to_owned(),
+        None => {
+            let (decls, _) = split_body_parts(body);
+            decls.join(" ")
+        }
         Some(i) => split_top_level_rules(body)
             .get(i)
             .and_then(|kf| split_rule_block(kf).map(|(_, b, _)| b.trim().to_owned()))
@@ -150,6 +79,7 @@ fn read_rule_decls(vm: &Vm, d: SheetRefData) -> String {
 }
 
 fn write_rule_decls(vm: &mut Vm, d: SheetRefData, new_decls: &str) -> EcmaResult<()> {
+    let cleaned = strip_nested_blocks(new_decls);
     let (owner, joined) = {
         let Some(data) = vm.host_data_mut::<CssStyleSheetData>(d.sheet) else {
             return Ok(());
@@ -163,16 +93,72 @@ fn write_rule_decls(vm: &mut Vm, d: SheetRefData, new_decls: &str) -> EcmaResult
         let Some((p, body, s)) = split_rule_block(rule) else {
             return Ok(());
         };
-        *rule = match d.kf_idx {
-            None => format!("{p} {new_decls} {s}"),
-            Some(ki) => {
-                let mut kfs = split_top_level_rules(body);
-                let Some((kp, _, ks)) = kfs.get(ki).and_then(|k| split_rule_block(k)) else {
-                    return Ok(());
-                };
-                kfs[ki] = format!("{kp} {new_decls} {ks}");
-                format!("{p} {} {s}", kfs.join(" "))
+        let sel = p.trim_end_matches('{').trim();
+        *rule = if let Some(ni) = d.nested_idx {
+            let (decls, mut nested) = split_body_parts(body);
+            let Some((np, _, ns)) = nested.get(ni).and_then(|sub| split_rule_block(sub)) else {
+                return Ok(());
+            };
+            nested[ni] = format!("{np} {cleaned} {ns}");
+            format_rule_css_text(sel, &decls, &nested)
+        } else {
+            match d.kf_idx {
+                None => {
+                    let (_, nested) = split_body_parts(body);
+                    let decl_list: Vec<String> = decl_entries(&cleaned)
+                        .map(|(k, v)| format!("{k}: {v};"))
+                        .collect();
+                    format_rule_css_text(sel, &decl_list, &nested)
+                }
+                Some(ki) => {
+                    let mut kfs = split_top_level_rules(body);
+                    let Some((kp, _, ks)) = kfs.get(ki).and_then(|k| split_rule_block(k)) else {
+                        return Ok(());
+                    };
+                    kfs[ki] = format!("{kp} {cleaned} {ks}");
+                    format!("{p} {} {s}", kfs.join(" "))
+                }
             }
+        };
+        (
+            data.owner.clone(),
+            data.owner.is_some().then(|| data.rules.join("\n")),
+        )
+    };
+    if let Some(css) = joined {
+        sync_owner_style_element(vm, owner, &css)?;
+    }
+    Ok(())
+}
+
+fn rewrite_rule_selector(vm: &mut Vm, d: SheetRefData, new_sel: &str) -> EcmaResult<()> {
+    let trimmed = new_sel.trim();
+    if trimmed.is_empty() {
+        return Ok(());
+    }
+    let (owner, joined) = {
+        let Some(data) = vm.host_data_mut::<CssStyleSheetData>(d.sheet) else {
+            return Ok(());
+        };
+        let Some(ri) = d.rule_idx else {
+            return Ok(());
+        };
+        let Some(rule) = data.rules.get_mut(ri) else {
+            return Ok(());
+        };
+        let Some((p, body, _)) = split_rule_block(rule) else {
+            return Ok(());
+        };
+        let (decls, mut nested) = split_body_parts(body);
+        *rule = if let Some(ni) = d.nested_idx {
+            let Some((_, nbody, _)) = nested.get(ni).and_then(|sub| split_rule_block(sub)) else {
+                return Ok(());
+            };
+            let (ndecls, nnested) = split_body_parts(nbody);
+            nested[ni] = format_rule_css_text(trimmed, &ndecls, &nnested);
+            format_rule_css_text(p.trim_end_matches('{').trim(), &decls, &nested)
+        } else {
+            format_rule_css_text(trimmed, &decls, &nested)
         };
         (
             data.owner.clone(),
@@ -341,11 +327,290 @@ fn style_proxy_set(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResult<
     Ok(js_bool(true))
 }
 
+fn read_rule_css_text(vm: &Vm, d: SheetRefData) -> String {
+    vm.host_data::<CssStyleSheetData>(d.sheet)
+        .and_then(|s| s.rules.get(d.rule_idx?))
+        .map(|r| css_text_for_rule(r, d.nested_idx))
+        .unwrap_or_default()
+}
+
+fn read_rule_selector(vm: &Vm, d: SheetRefData) -> String {
+    vm.host_data::<CssStyleSheetData>(d.sheet)
+        .and_then(|s| s.rules.get(d.rule_idx?))
+        .map(|r| selector_for_rule(r, d.nested_idx))
+        .unwrap_or_default()
+}
+
+fn style_rule_insert_rule(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
+    let Some(d) = read_ref_data(vm, this) else {
+        return Err(dom_exception("InvalidStateError", "invalid CSSStyleRule"));
+    };
+    let raw_rule = arg_str(vm, args, 0).trim().to_owned();
+    if !is_valid_nested_insert(&raw_rule) {
+        return Err(dom_exception("SyntaxError", "invalid nested CSS rule"));
+    }
+    let parsed_idx = match args.get(1).copied() {
+        Some(v) if !v.is_undefined() => Some(vm.to_number(v)),
+        _ => None,
+    };
+    let (idx, owner, joined) = {
+        let Some(data) = vm.host_data_mut::<CssStyleSheetData>(d.sheet) else {
+            return Err(dom_exception("InvalidStateError", "invalid stylesheet"));
+        };
+        let Some(ri) = d.rule_idx else {
+            return Err(dom_exception("InvalidStateError", "invalid rule index"));
+        };
+        let Some(rule) = data.rules.get_mut(ri) else {
+            return Err(dom_exception("InvalidStateError", "rule not found"));
+        };
+        let Some((p, body, _)) = split_rule_block(rule) else {
+            return Err(dom_exception("SyntaxError", "malformed rule block"));
+        };
+        let sel = p.trim_end_matches('{').trim();
+        let (decls, mut nested) = split_body_parts(body);
+        let idx = match parsed_idx {
+            Some(n) => {
+                if !n.is_finite() || n < 0.0 || n.trunc() as usize > nested.len() {
+                    return Err(dom_exception("IndexSizeError", "rule index out of range"));
+                }
+                n.trunc() as usize
+            }
+            None => 0,
+        };
+        nested.insert(idx, raw_rule);
+        *rule = format_rule_css_text(sel, &decls, &nested);
+        (
+            idx,
+            data.owner.clone(),
+            data.owner.is_some().then(|| data.rules.join("\n")),
+        )
+    };
+    if let Some(css) = joined {
+        sync_owner_style_element(vm, owner, &css)?;
+    }
+    Ok(js_num(idx as f64))
+}
+
+fn style_rule_delete_rule(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
+    let Some(d) = read_ref_data(vm, this) else {
+        return Err(dom_exception("InvalidStateError", "invalid CSSStyleRule"));
+    };
+    let n = vm.to_number(arg(args, 0));
+    let (owner, joined) = {
+        let Some(data) = vm.host_data_mut::<CssStyleSheetData>(d.sheet) else {
+            return Err(dom_exception("InvalidStateError", "invalid stylesheet"));
+        };
+        let Some(ri) = d.rule_idx else {
+            return Err(dom_exception("InvalidStateError", "invalid rule index"));
+        };
+        let Some(rule) = data.rules.get_mut(ri) else {
+            return Err(dom_exception("InvalidStateError", "rule not found"));
+        };
+        let Some((p, body, _)) = split_rule_block(rule) else {
+            return Err(dom_exception("SyntaxError", "malformed rule block"));
+        };
+        let sel = p.trim_end_matches('{').trim();
+        let (decls, mut nested) = split_body_parts(body);
+        if !n.is_finite() || n < 0.0 || n.trunc() as usize >= nested.len() {
+            return Err(dom_exception("IndexSizeError", "rule index out of range"));
+        }
+        nested.remove(n.trunc() as usize);
+        *rule = format_rule_css_text(sel, &decls, &nested);
+        (
+            data.owner.clone(),
+            data.owner.is_some().then(|| data.rules.join("\n")),
+        )
+    };
+    if let Some(css) = joined {
+        sync_owner_style_element(vm, owner, &css)?;
+    }
+    Ok(js_undef())
+}
+
+fn nested_rule_at(vm: &mut Vm, parent_d: SheetRefData, parent_obj: Handle, idx: usize, missing: JsValue) -> EcmaResult<JsValue> {
+    let sub = vm
+        .host_data::<CssStyleSheetData>(parent_d.sheet)
+        .and_then(|s| s.rules.get(parent_d.rule_idx?))
+        .and_then(|rule| split_rule_block(rule).map(|(_, body, _)| body))
+        .and_then(|body| {
+            let (_, nested) = split_body_parts(body);
+            nested.get(idx).cloned()
+        });
+    match sub {
+        Some(t) => {
+            let obj = build_nested_rule_obj(vm, parent_d.sheet, parent_d.rule_idx.unwrap_or(0), idx, &t, Some(parent_obj))?;
+            Ok(JsValue::from_handle(obj))
+        }
+        None => Ok(missing),
+    }
+}
+
+fn build_nested_rule_list_proxy(vm: &mut Vm, parent_d: SheetRefData, parent_obj: Handle) -> EcmaResult<Handle> {
+    let proto = core_iface_proto(vm, "CSSRuleList").or_else(|| vm.object_proto());
+    let target = install_host_data_object(vm, proto, parent_d)?;
+    define_method(
+        vm,
+        target,
+        "item",
+        Box::new(move |vm, this, args| {
+            let Some(d) = read_ref_data(vm, this) else {
+                return Ok(js_null());
+            };
+            let n = vm.to_number(arg(args, 0));
+            if !n.is_finite() || n < 0.0 {
+                return Ok(js_null());
+            }
+            nested_rule_at(vm, d, parent_obj, n.trunc() as usize, js_null())
+        }),
+    )?;
+    define_symbol_iterator(
+        vm,
+        target,
+        Box::new(move |vm, this, _args| {
+            let Some(d) = read_ref_data(vm, this) else {
+                return Ok(js_undef());
+            };
+            let len = nested_rule_count(vm, d);
+            let mut vals = Vec::with_capacity(len);
+            for i in 0..len {
+                vals.push(nested_rule_at(vm, d, parent_obj, i, js_undef())?);
+            }
+            let arr = alloc_array(vm, vals)?;
+            if let Ok(iter_fn) = vm.get_property(JsValue::from_handle(arr), "values") {
+                return vm.call_value(iter_fn, JsValue::from_handle(arr), &[]);
+            }
+            Ok(JsValue::from_handle(arr))
+        }),
+    )?;
+    let handler = alloc_object(vm)?;
+    define_method(
+        vm,
+        handler,
+        "get",
+        Box::new(move |vm, _this, args| {
+            let target = arg(args, 0);
+            let Some(tobj) = target.as_handle() else {
+                return Ok(js_undef());
+            };
+            if let Some(h) = arg(args, 1).as_handle()
+                && h.kind() == HeapKind::Symbol
+                && let Some(sym) = vm.heap.symbol(h)
+            {
+                let receiver = args.get(2).copied().unwrap_or(target);
+                return get_property_with_receiver(
+                    vm,
+                    tobj,
+                    &format!("\u{0001}__sym_{}", sym.id),
+                    receiver,
+                );
+            }
+            let Some(d) = read_ref_data(vm, target) else {
+                return Ok(js_undef());
+            };
+            let prop = arg_str(vm, args, 1);
+            if prop == "length" {
+                return Ok(js_num(nested_rule_count(vm, d) as f64));
+            }
+            if let Some(idx) = parse_array_index(&prop) {
+                return nested_rule_at(vm, d, parent_obj, idx, js_undef());
+            }
+            get_prop(vm, tobj, &prop)
+        }),
+    )?;
+    vm.heap.alloc(HeapObject::Proxy(JsProxy {
+        target: JsValue::from_handle(target),
+        handler: JsValue::from_handle(handler),
+        revoked: false,
+        callable: false,
+        private_bag: None,
+    }))
+}
+
+fn nested_rule_count(vm: &Vm, d: SheetRefData) -> usize {
+    vm.host_data::<CssStyleSheetData>(d.sheet)
+        .and_then(|s| s.rules.get(d.rule_idx?))
+        .and_then(|rule| split_rule_block(rule).map(|(_, body, _)| split_body_parts(body).1.len()))
+        .unwrap_or(0)
+}
+
+fn build_nested_rule_obj(
+    vm: &mut Vm,
+    sheet: Handle,
+    ri: usize,
+    ni: usize,
+    css: &str,
+    parent_rule: Option<Handle>,
+) -> EcmaResult<Handle> {
+    let d = SheetRefData {
+        sheet,
+        rule_idx: Some(ri),
+        kf_idx: None,
+        nested_idx: Some(ni),
+    };
+    let proto = core_iface_proto(vm, "CSSStyleRule").or_else(|| vm.object_proto());
+    let obj = install_host_data_object(vm, proto, d)?;
+    let sel = extract_selector_text(css);
+    let is_style = !sel.is_empty() && !sel.starts_with('@');
+    if !is_style {
+        set_instance_proto(vm, obj, "CSSRule");
+    }
+    define_accessor(
+        vm,
+        obj,
+        "cssText",
+        Some(Box::new(|vm, this, _| {
+            let txt = read_ref_data(vm, this)
+                .map(|d| read_rule_css_text(vm, d))
+                .unwrap_or_default();
+            js_str(vm, &txt)
+        })),
+        None,
+    )?;
+    if let Some(parent) = parent_rule {
+        define_readonly_prop(vm, obj, "parentRule", JsValue::from_handle(parent))?;
+    } else {
+        define_readonly_prop(vm, obj, "parentRule", js_null())?;
+    }
+    if is_style {
+        define_accessor(
+            vm,
+            obj,
+            "selectorText",
+            Some(Box::new(|vm, this, _| {
+                let s = read_ref_data(vm, this)
+                    .map(|d| read_rule_selector(vm, d))
+                    .unwrap_or_default();
+                js_str(vm, &s)
+            })),
+            Some(Box::new(|vm, this, args| {
+                if let Some(d) = read_ref_data(vm, this) {
+                    rewrite_rule_selector(vm, d, &arg_str(vm, args, 0))?;
+                }
+                Ok(js_undef())
+            })),
+        )?;
+        let st = style_decl_proxy(vm, d)?;
+        define_accessor(
+            vm,
+            obj,
+            "style",
+            Some(Box::new(move |_, _, _| Ok(JsValue::from_handle(st)))),
+            Some(Box::new(|vm, this, args| {
+                if let Some(d) = read_ref_data(vm, this) {
+                    write_rule_decls(vm, d, &arg_str(vm, args, 0))?;
+                }
+                Ok(js_undef())
+            })),
+        )?;
+    }
+    Ok(obj)
+}
+
 fn build_css_rule_obj(vm: &mut Vm, sheet: Handle, ri: usize, css: &str) -> EcmaResult<Handle> {
-    let obj = alloc_object(vm)?;
-    let css_v = js_str(vm, css)?;
-    define_readonly_prop(vm, obj, "cssText", css_v)?;
     if let Some((name, body)) = parse_keyframes_rule(css) {
+        let obj = alloc_object(vm)?;
+        let css_v = js_str(vm, css)?;
+        define_readonly_prop(vm, obj, "cssText", css_v)?;
         let iface = if core_iface_proto(vm, "CSSKeyframesRule").is_some() {
             "CSSKeyframesRule"
         } else {
@@ -364,6 +629,7 @@ fn build_css_rule_obj(vm: &mut Vm, sheet: Handle, ri: usize, css: &str) -> EcmaR
                 sheet,
                 rule_idx: Some(ri),
                 kf_idx: Some(ki),
+                nested_idx: None,
             };
             let st = style_decl_proxy(vm, d)?;
             define_readonly_prop(vm, kf, "keyText", key_v)?;
@@ -377,30 +643,63 @@ fn build_css_rule_obj(vm: &mut Vm, sheet: Handle, ri: usize, css: &str) -> EcmaR
     }
     let sel = extract_selector_text(css);
     let is_style = !sel.is_empty() && !sel.starts_with('@');
-    set_instance_proto(vm, obj, if is_style { "CSSStyleRule" } else { "CSSRule" });
-    let sel_v = js_str(vm, sel)?;
-    define_readonly_prop(vm, obj, "selectorText", sel_v)?;
-    if is_style {
-        let d = SheetRefData {
-            sheet,
-            rule_idx: Some(ri),
-            kf_idx: None,
-        };
-        let st = style_decl_proxy(vm, d)?;
-        define_readonly_prop(vm, obj, "style", JsValue::from_handle(st))?;
-        let mut nested = Vec::new();
-        if let Some((_, body, _)) = split_rule_block(css)
-            && body.contains('{')
-        {
-            for sub_css in split_top_level_rules(body) {
-                if sub_css.contains('{') {
-                    let sub_obj = build_css_rule_obj(vm, sheet, ri, &sub_css)?;
-                    nested.push(JsValue::from_handle(sub_obj));
-                }
+    let d = SheetRefData {
+        sheet,
+        rule_idx: Some(ri),
+        kf_idx: None,
+        nested_idx: None,
+    };
+    let iface = if is_style { "CSSStyleRule" } else { "CSSRule" };
+    let proto = core_iface_proto(vm, iface).or_else(|| vm.object_proto());
+    let obj = install_host_data_object(vm, proto, d)?;
+    define_readonly_prop(vm, obj, "parentRule", js_null())?;
+    define_accessor(
+        vm,
+        obj,
+        "cssText",
+        Some(Box::new(|vm, this, _| {
+            let txt = read_ref_data(vm, this)
+                .map(|d| read_rule_css_text(vm, d))
+                .unwrap_or_default();
+            js_str(vm, &txt)
+        })),
+        None,
+    )?;
+    define_accessor(
+        vm,
+        obj,
+        "selectorText",
+        Some(Box::new(|vm, this, _| {
+            let s = read_ref_data(vm, this)
+                .map(|d| read_rule_selector(vm, d))
+                .unwrap_or_default();
+            js_str(vm, &s)
+        })),
+        Some(Box::new(|vm, this, args| {
+            if let Some(d) = read_ref_data(vm, this) {
+                rewrite_rule_selector(vm, d, &arg_str(vm, args, 0))?;
             }
-        }
-        let nested_list = alloc_dom_list(vm, nested, "CSSRuleList")?;
+            Ok(js_undef())
+        })),
+    )?;
+    if is_style {
+        let st = style_decl_proxy(vm, d)?;
+        define_accessor(
+            vm,
+            obj,
+            "style",
+            Some(Box::new(move |_, _, _| Ok(JsValue::from_handle(st)))),
+            Some(Box::new(|vm, this, args| {
+                if let Some(d) = read_ref_data(vm, this) {
+                    write_rule_decls(vm, d, &arg_str(vm, args, 0))?;
+                }
+                Ok(js_undef())
+            })),
+        )?;
+        let nested_list = build_nested_rule_list_proxy(vm, d, obj)?;
         define_readonly_prop(vm, obj, "cssRules", JsValue::from_handle(nested_list))?;
+        define_method(vm, obj, "insertRule", Box::new(style_rule_insert_rule))?;
+        define_method(vm, obj, "deleteRule", Box::new(style_rule_delete_rule))?;
     }
     Ok(obj)
 }
@@ -422,6 +721,7 @@ pub(super) fn build_css_rule_list_proxy(vm: &mut Vm, sheet: Handle) -> EcmaResul
         sheet,
         rule_idx: None,
         kf_idx: None,
+        nested_idx: None,
     };
     let target = install_host_data_object(vm, proto, data)?;
     define_method(
@@ -437,6 +737,27 @@ pub(super) fn build_css_rule_list_proxy(vm: &mut Vm, sheet: Handle) -> EcmaResul
                 return Ok(js_null());
             }
             rule_at(vm, d.sheet, n.trunc() as usize, js_null())
+        }),
+    )?;
+    define_symbol_iterator(
+        vm,
+        target,
+        Box::new(|vm, this, _args| {
+            let Some(d) = read_ref_data(vm, this) else {
+                return Ok(js_undef());
+            };
+            let len = vm
+                .host_data::<CssStyleSheetData>(d.sheet)
+                .map_or(0, |s| s.rules.len());
+            let mut vals = Vec::with_capacity(len);
+            for i in 0..len {
+                vals.push(rule_at(vm, d.sheet, i, js_undef())?);
+            }
+            let arr = alloc_array(vm, vals)?;
+            if let Ok(iter_fn) = vm.get_property(JsValue::from_handle(arr), "values") {
+                return vm.call_value(iter_fn, JsValue::from_handle(arr), &[]);
+            }
+            Ok(JsValue::from_handle(arr))
         }),
     )?;
     wrap_proxy(vm, target, rule_list_proxy_get, None)
