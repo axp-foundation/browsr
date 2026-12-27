@@ -328,6 +328,7 @@ pub struct LayoutTree {
     boxes: Vec<LayoutBox>,
     by_slot: Vec<u32>,
     calc_size_resolved: std::collections::HashMap<(u32, bool), f32>,
+    scroll_overflow_extents: std::collections::HashMap<u32, (f32, f32)>,
 }
 
 impl LayoutTree {
@@ -352,6 +353,7 @@ impl LayoutTree {
             boxes,
             by_slot,
             calc_size_resolved: std::collections::HashMap::new(),
+            scroll_overflow_extents: std::collections::HashMap::new(),
         }
     }
 
@@ -362,6 +364,21 @@ impl LayoutTree {
     ) -> Self {
         self.calc_size_resolved = calc_size_resolved;
         self
+    }
+
+    /// Attach extra scrollable overflow extents `(width, height)` for scroll containers.
+    pub(super) fn with_scroll_overflow_extents(
+        mut self,
+        extents: std::collections::HashMap<u32, (f32, f32)>,
+    ) -> Self {
+        self.scroll_overflow_extents = extents;
+        self
+    }
+
+    /// Return the extra scrollable overflow extent `(width, height)` for `slot_index`, if any.
+    #[must_use]
+    pub fn scroll_overflow_extent(&self, slot_index: u32) -> Option<(f32, f32)> {
+        self.scroll_overflow_extents.get(&slot_index).copied()
     }
 
     /// Return the unrounded resolved `calc-size()` pixel value for `slot_index` on the given axis.

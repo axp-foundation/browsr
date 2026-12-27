@@ -157,6 +157,15 @@ impl LayoutTree {
             }
         }
 
+        if let Some((ext_w, ext_h)) = self.scroll_overflow_extent(slot) {
+            if ext_w.is_finite() && ext_w > max_w {
+                max_w = ext_w;
+            }
+            if ext_h.is_finite() && ext_h > max_h {
+                max_h = ext_h;
+            }
+        }
+
         Some(ScrollMetrics {
             scroll_width: max_w,
             scroll_height: max_h,

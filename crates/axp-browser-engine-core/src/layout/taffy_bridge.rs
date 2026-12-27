@@ -16,9 +16,10 @@ use super::layout_arena::{LayoutArena, LayoutNodeCtx};
 pub(super) use super::taffy_extract::{
     build_child_ctx, make_layout_box, resolve_stacking, resolve_viewport_origin, should_skip_slot,
 };
+use super::taffy_grid_post as gp;
 use super::taffy_measure::{
     CalcSizeOverrides, FlexStretchOverrides, StretchCb, apply_calc_size_overrides,
-    apply_flex_stretch_overrides, measure_node, requires_taffy_for_sizing, translate_pseudo_style,
+    apply_flex_stretch_overrides, measure_node, requires_taffy_for_sizing,
 };
 use super::taffy_style::{
     FontRefCache, establishes_containing_block, is_collapsed_select, is_open_dialog_slot,
@@ -149,6 +150,14 @@ pub fn compute_layout_with_images(
     compute_layout_with_resources(dom, styles, viewport, images, base_url, None)
 }
 
+fn needs_taffy_for_any(styles: &StyleMap) -> bool {
+    styles
+        .values()
+        .any(|s| s.display != Display::None && s.position == Position::Sticky)
+        || needs_taffy_layout(styles)
+        || requires_taffy_for_sizing(styles)
+}
+
 /// Compute a paint-ordered `LayoutTree` over `dom`, resolving intrinsic `<img>` dimensions
 /// from `images` and text metrics via `resolve_font` (falling back to bundled Orlo faces).
 #[must_use]
@@ -160,19 +169,13 @@ pub fn compute_layout_with_resources<'f>(
     base_url: Option<&str>,
     resolve_font: Option<LayoutFontResolver<'_, 'f>>,
 ) -> LayoutTree {
-    let vp_w = finite_or(viewport.width, 1.0).max(1.0);
-    let vp_h = finite_or(viewport.height, 1.0).max(1.0);
     let safe_viewport = Viewport {
-        width: vp_w,
-        height: vp_h,
+        width: finite_or(viewport.width, 1.0).max(1.0),
+        height: finite_or(viewport.height, 1.0).max(1.0),
         scroll_x: finite_or(viewport.scroll_x, 0.0),
         scroll_y: finite_or(viewport.scroll_y, 0.0),
     };
-
-    let has_sticky = styles
-        .values()
-        .any(|s| s.display != Display::None && s.position == Position::Sticky);
-    if !has_sticky && !needs_taffy_layout(styles) && !requires_taffy_for_sizing(styles) {
+    if !needs_taffy_for_any(styles) {
         return compute_block_fast_layout(
             dom,
             styles,
@@ -208,8 +211,8 @@ pub fn compute_layout_with_resources<'f>(
     };
 
     let available = Size {
-        width: AvailableSpace::Definite(vp_w),
-        height: AvailableSpace::Definite(vp_h),
+        width: AvailableSpace::Definite(safe_viewport.width),
+        height: AvailableSpace::Definite(safe_viewport.height),
     };
     let font_cache = RefCell::new(FontRefCache::new());
     let run_compute = |b: &mut Bridge<'_, '_>, rid: NodeId| {
@@ -254,7 +257,7 @@ pub fn compute_layout_with_resources<'f>(
 
     bridge.extract_node(
         root_id,
-        super::taffy_extract::root_extract_ctx(vp_w, vp_h),
+        super::taffy_extract::root_extract_ctx(safe_viewport.width, safe_viewport.height),
         &font_cache,
     );
 
@@ -263,6 +266,11 @@ pub fn compute_layout_with_resources<'f>(
         .sort_by_key(|b| (b.layer, b.z_index, b.paint_order));
     LayoutTree::new(safe_viewport, bridge.boxes, dom.len())
         .with_calc_size_resolved(bridge.calc_size_overrides)
+        .with_scroll_overflow_extents(super::taffy_grid_post::collect_grid_scroll_overflow(
+            &bridge.arena,
+            styles,
+            root_id,
+        ))
 }
 
 impl<'a, 'f> Bridge<'a, 'f> {
@@ -283,30 +291,6 @@ impl<'a, 'f> Bridge<'a, 'f> {
             self.build_node_inner(slot_idx, parent_display, parent_vertical, depth, visiting);
         visiting[idx] = false;
         result
-    }
-
-    /// Add the layout node of `::before` or `::after` when `owner` generates one.
-    fn push_pseudo_node(
-        &mut self,
-        owner: u32,
-        is_before: bool,
-        owner_display: Display,
-        is_vertical: bool,
-    ) -> Option<NodeId> {
-        let pseudo = if is_before {
-            self.styles.pseudo_before(owner)
-        } else {
-            self.styles.pseudo_after(owner)
-        }?;
-        let style = translate_pseudo_style(
-            pseudo,
-            owner_display,
-            is_vertical,
-            self.viewport,
-            &mut self.arena.calc,
-        );
-        let ctx = LayoutNodeCtx::Pseudo { owner, is_before };
-        Some(self.arena.push(style, ctx, Vec::new()))
     }
 
     fn build_node_inner(
@@ -413,7 +397,13 @@ impl<'a, 'f> Bridge<'a, 'f> {
     ) -> Vec<NodeId> {
         let next_depth = depth.saturating_add(1);
         let mut child_ids = Vec::new();
-        child_ids.extend(self.push_pseudo_node(slot_idx, true, style.display, is_vertical));
+        let args = (slot_idx, style.display, is_vertical, self.viewport);
+        child_ids.extend(gp::push_pseudo_node(
+            &mut self.arena,
+            self.styles,
+            true,
+            args,
+        ));
         if !is_collapsed_select(slot) {
             self.push_child_nodes(
                 slot_idx,
@@ -438,7 +428,12 @@ impl<'a, 'f> Bridge<'a, 'f> {
         {
             child_ids.push(sr_id);
         }
-        child_ids.extend(self.push_pseudo_node(slot_idx, false, style.display, is_vertical));
+        child_ids.extend(gp::push_pseudo_node(
+            &mut self.arena,
+            self.styles,
+            false,
+            args,
+        ));
         child_ids
     }
 
@@ -715,40 +710,38 @@ impl<'a, 'f> Bridge<'a, 'f> {
         font_cache: &RefCell<FontRefCache<'f>>,
     ) {
         let child_ids: Vec<NodeId> = self.arena.children(node_id).to_vec();
-        let child_slots: Vec<Option<u32>> = child_ids
-            .iter()
-            .map(|&cid| match self.arena.ctx(cid) {
-                LayoutNodeCtx::Slot(s) => Some(s),
-                LayoutNodeCtx::InlineGroup(_) | LayoutNodeCtx::Pseudo { .. } => None,
-            })
-            .collect();
+        let child_slots = super::taffy_grid_post::collect_child_slots(&self.arena, &child_ids);
         let flags =
             super::taffy_measure::compute_post_extract_flags(style, self.styles, &child_slots);
         let is_rtl_grid =
             style.display == Display::Grid && style.direction == Some(crate::TextDirection::Rtl);
-        let mut records =
-            (flags.needs_records() || is_rtl_grid).then(|| Vec::with_capacity(child_ids.len()));
+        let mut records = super::taffy_grid_post::needs_post_extract_records(
+            flags,
+            is_rtl_grid,
+            style,
+            self.styles,
+            &child_slots,
+        )
+        .then(|| Vec::with_capacity(child_ids.len()));
         for (child_id, slot_opt) in child_ids.into_iter().zip(child_slots) {
             let start_idx = self.boxes.len();
             self.extract_node(child_id, child_ctx, font_cache);
-            if let Some(recs) = &mut records
-                && let Some(slot_idx) = slot_opt
-            {
-                let (end_idx, is_out_of_flow) =
-                    (self.boxes.len(), self.arena.is_out_of_flow(child_id));
-                recs.push(super::float_layout::FloatChildRecord {
-                    start_idx,
-                    end_idx,
-                    slot_idx,
-                    is_out_of_flow,
-                });
-            }
+            let end_idx = self.boxes.len();
+            super::taffy_grid_post::push_child_record(
+                &self.arena,
+                &mut records,
+                child_id,
+                slot_opt,
+                start_idx,
+                end_idx,
+            );
         }
         if let Some(recs) = records {
-            super::taffy_tracks::apply_children_post_extract(
+            super::taffy_grid_post::apply_children_post_extract(
                 flags,
                 is_rtl_grid,
                 style,
+                self.dom,
                 box_idx,
                 x,
                 y,
