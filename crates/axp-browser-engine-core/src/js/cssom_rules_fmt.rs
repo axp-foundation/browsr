@@ -263,3 +263,69 @@ pub(super) fn selector_for_rule(rule: &str, nested_idx: Option<usize>) -> String
         None => extract_selector_text(rule).to_owned(),
     }
 }
+
+/// Return `true` when `name` is `@font-face` `font-stretch` or its alias `font-width`.
+pub(super) fn is_font_face_width_desc(name: &str) -> bool {
+    let k = name.trim();
+    k.eq_ignore_ascii_case("font-stretch") || k.eq_ignore_ascii_case("font-width")
+}
+
+/// Validate a `@font-face` `font-stretch` / `font-width` descriptor value.
+pub(super) fn is_valid_font_face_width(value: &str) -> bool {
+    let trimmed = value.trim();
+    if trimmed.is_empty() || trimmed.contains(',') {
+        return false;
+    }
+    let toks: Vec<&str> = trimmed.split_ascii_whitespace().collect();
+    match toks.as_slice() {
+        [single] => is_font_face_width_keyword(single) || is_non_neg_pct(single),
+        [a, b] => is_non_neg_pct(a) && is_non_neg_pct(b),
+        _ => false,
+    }
+}
+
+fn is_font_face_width_keyword(tok: &str) -> bool {
+    matches!(
+        tok.to_ascii_lowercase().as_str(),
+        "auto"
+            | "normal"
+            | "ultra-condensed"
+            | "extra-condensed"
+            | "condensed"
+            | "semi-condensed"
+            | "semi-expanded"
+            | "expanded"
+            | "extra-expanded"
+            | "ultra-expanded"
+    )
+}
+
+fn is_non_neg_pct(tok: &str) -> bool {
+    tok.strip_suffix('%')
+        .and_then(|n| n.trim().parse::<f64>().ok())
+        .is_some_and(|v| v.is_finite() && v >= 0.0)
+}
+
+/// Read the effective `@font-face` `font-stretch` / `font-width` descriptor value.
+pub(super) fn read_font_face_width_decl(decls: &str) -> String {
+    decl_entries(decls)
+        .rev()
+        .find(|(k, v)| is_font_face_width_desc(k) && is_valid_font_face_width(v))
+        .map_or_else(String::new, |(_, v)| v.to_owned())
+}
+
+/// Write or remove a `@font-face` `font-stretch` / `font-width` descriptor.
+pub(super) fn set_font_face_width_decl(decls: &str, value: &str) -> Option<String> {
+    let val = value.trim();
+    if !val.is_empty() && !is_valid_font_face_width(val) {
+        return None;
+    }
+    let mut parts: Vec<String> = decl_entries(decls)
+        .filter(|(k, _)| !is_font_face_width_desc(k))
+        .map(|(k, v)| format!("{k}: {v}"))
+        .collect();
+    if !val.is_empty() {
+        parts.push(format!("font-stretch: {val}"));
+    }
+    Some(parts.join("; "))
+}

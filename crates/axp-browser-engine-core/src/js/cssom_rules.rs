@@ -19,8 +19,9 @@ use crate::js::idl_core_ctors::{alloc_dom_list, core_iface_proto, set_instance_p
 use super::cssom_owner_sheet::sync_owner_style_element;
 use super::cssom_rules_fmt::{
     css_text_for_rule, decl_entries, extract_selector_text, format_rule_css_text, get_decl,
-    is_valid_nested_insert, normalize_nth_selectors, parse_array_index, parse_keyframes_rule,
-    selector_for_rule, set_decl, split_body_parts, split_rule_block, strip_nested_blocks,
+    is_font_face_width_desc, is_valid_nested_insert, normalize_nth_selectors, parse_array_index,
+    parse_keyframes_rule, read_font_face_width_decl, selector_for_rule, set_decl,
+    set_font_face_width_decl, split_body_parts, split_rule_block, strip_nested_blocks,
 };
 use super::cssom_sheet::{CssStyleSheetData, split_top_level_rules};
 
@@ -201,6 +202,7 @@ fn wrap_proxy(
 }
 
 fn read_prop_val(d: SheetRefData, decls: &str, name: &str) -> String {
+    if d.is_font_face && is_font_face_width_desc(name) { return read_font_face_width_decl(decls); }
     let raw = get_decl(decls, name);
     if d.is_font_face && name.trim().eq_ignore_ascii_case("font-feature-settings") && !raw.is_empty() {
         return serialize_font_feature_settings(&raw).unwrap_or_default();
@@ -209,6 +211,7 @@ fn read_prop_val(d: SheetRefData, decls: &str, name: &str) -> String {
 }
 
 fn write_prop_val(d: SheetRefData, decls: &str, name: &str, value: &str) -> Option<String> {
+    if d.is_font_face && is_font_face_width_desc(name) { return set_font_face_width_decl(decls, value); }
     if d.is_font_face && name.trim().eq_ignore_ascii_case("font-feature-settings") {
         let ser = if value.trim().is_empty() { String::new() } else { serialize_font_feature_settings(value)? };
         return set_decl(decls, name, &ser);
