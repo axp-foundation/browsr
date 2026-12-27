@@ -54,7 +54,7 @@ pub(super) fn compute_post_extract_flags(
             styles,
             child_slots.iter().copied().flatten(),
         );
-    let is_blk = matches!(style.display, Display::Block | Display::FlowRoot);
+    let is_blk = super::taffy_block_align::is_block_container(style);
     let align_c = is_blk
         && !matches!(
             style.align_content.keyword,
@@ -62,9 +62,11 @@ pub(super) fn compute_post_extract_flags(
         );
     let has_js = is_blk
         && child_slots.iter().flatten().any(|s| {
-            styles
-                .get(s)
-                .is_some_and(|cs| cs.justify_self.keyword != AlignKeyword::Auto)
+            styles.get(s).is_some_and(|cs| {
+                cs.justify_self.keyword != AlignKeyword::Auto
+                    || (matches!(cs.position, Position::Absolute | Position::Fixed)
+                        && cs.align_self.keyword != AlignKeyword::Auto)
+            })
         });
     PostExtractFlags {
         is_mc,

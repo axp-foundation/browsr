@@ -241,6 +241,31 @@ pub(super) fn translate_style(
     let max_width = size_limit(style.max_width, 1, true, calc);
     let max_height = size_limit(style.max_height, 3, false, calc);
 
+    let (auto_w, auto_h) = natural
+        .and_then(|nat| nat.resolve_minmax_content_size(style, BoxInsets::of(style)))
+        .map_or_else(
+            || {
+                (
+                    resolve_taffy_width(slot, style, viewport, natural, calc),
+                    resolve_taffy_height(slot, style, viewport, natural, calc),
+                )
+            },
+            |(w, h)| (Dimension::length(w), Dimension::length(h)),
+        );
+    let width = if position.is_out_of_flow()
+        && super::taffy_block_align::abspos_fits_content_on_axis(style, parent_vertical, true)
+    {
+        Dimension::fit_content()
+    } else {
+        auto_w
+    };
+    let height = if position.is_out_of_flow()
+        && super::taffy_block_align::abspos_fits_content_on_axis(style, parent_vertical, false)
+    {
+        Dimension::fit_content()
+    } else {
+        auto_h
+    };
     let mut out = taffy::Style {
         display,
         position,
@@ -250,10 +275,7 @@ pub(super) fn translate_style(
         } else {
             taffy::BoxSizing::ContentBox
         },
-        size: Size {
-            width: resolve_taffy_width(slot, style, viewport, natural, calc),
-            height: resolve_taffy_height(slot, style, viewport, natural, calc),
-        },
+        size: Size { width, height },
         min_size: Size {
             width: min_width,
             height: min_height,
@@ -653,38 +675,6 @@ pub(super) fn used_ratio(style: &ComputedStyle, natural: Option<NaturalSize>) ->
     }
 }
 
-fn replaced_auto_width(
-    natural: NaturalSize,
-    style: &ComputedStyle,
-    calc: &mut CalcTable,
-) -> Dimension {
-    let has_ratio = used_ratio(style, Some(natural)).is_some();
-    if has_ratio && style.height != Length::Auto {
-        return Dimension::auto();
-    }
-    if has_ratio && natural.width.is_none() && natural.height.is_none() {
-        let is_abs = matches!(style.position, Position::Absolute | Position::Fixed);
-        if is_abs && style.left != Length::Auto && style.right != Length::Auto {
-            return Dimension::auto();
-        }
-        if is_abs {
-            let margin_x = finite_or(style.margin.left, 0.0).max(0.0)
-                + finite_or(style.margin.right, 0.0).max(0.0);
-            let extra = if style.border_box_sizing {
-                margin_x
-            } else {
-                margin_x + BoxInsets::of(style).x
-            };
-            if extra > 0.0 {
-                return Dimension::calc(calc.insert(-extra, 100.0, true));
-            }
-        }
-        return Dimension::percent(1.0);
-    }
-    let (width, _) = natural.default_content_size(0.0);
-    Dimension::length(content_to_style_px(width, BoxInsets::of(style).x, style))
-}
-
 fn intrinsic_dimension(code: u32) -> Option<Dimension> {
     match code {
         ComputedStyle::INTRINSIC_MIN_CONTENT => Some(Dimension::min_content()),
@@ -715,7 +705,7 @@ fn resolve_taffy_width(
             if matches!(slot.kind, NodeKind::Document) {
                 Dimension::length(viewport.width.max(1.0))
             } else if let Some(natural) = natural {
-                replaced_auto_width(natural, style, calc)
+                natural.auto_taffy_width(style, calc)
             } else if style.display == Display::Inline && is_form_control(slot) {
                 Dimension::length(content_to_style_px(
                     DEFAULT_CONTROL_WIDTH,
@@ -972,7 +962,7 @@ mod tests {
                 bottom: LengthPercentageAuto::length(0.0),
             },
             size: Size {
-                width: replaced_auto_width(nat, &style, &mut arena.calc),
+                width: nat.auto_taffy_width(&style, &mut arena.calc),
                 height: Dimension::auto(),
             },
             aspect_ratio: Some(10.0),
