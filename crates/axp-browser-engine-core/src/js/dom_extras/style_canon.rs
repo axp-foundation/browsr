@@ -34,6 +34,11 @@ pub(super) fn canonicalize_inline_value(key: &str, value: &str) -> Cow<'static, 
     if key.eq_ignore_ascii_case("word-spacing") {
         return Cow::Owned(canonicalize_width_token(value));
     }
+    if key.eq_ignore_ascii_case("text-box")
+        && let Some(c) = canonicalize_text_box(value)
+    {
+        return Cow::Owned(c);
+    }
     if key.eq_ignore_ascii_case("font-variant-east-asian")
         && let Some(c) = canonicalize_east_asian_inline(value)
     {
@@ -350,6 +355,40 @@ fn canonicalize_transform_math(value: &str) -> Option<String> {
     changed.then(|| format!("{}({})", trimmed[..open].trim(), parts.join(", ")))
 }
 
+fn canonicalize_text_box_edge(toks: &[&str]) -> Option<String> {
+    match toks {
+        [] | ["auto"] => Some("auto".to_owned()),
+        [a] => Some((*a).to_owned()),
+        [a, b] if a == b => Some((*a).to_owned()),
+        [a @ ("cap" | "ex"), "text"] => Some((*a).to_owned()),
+        ["text", "alphabetic"] => Some("alphabetic".to_owned()),
+        [a, b] => Some(format!("{a} {b}")),
+        _ => None,
+    }
+}
+
+fn canonicalize_text_box(value: &str) -> Option<String> {
+    let lower = value.trim().to_ascii_lowercase();
+    if lower == "normal" {
+        return Some("normal".to_owned());
+    }
+    let toks = split_top_level_ws(&lower);
+    let is_trim = |t: &str| matches!(t, "none" | "trim-start" | "trim-end" | "trim-both");
+    let (trim, edge_toks) = match toks.as_slice() {
+        [only] if is_trim(only) => (*only, &toks[..0]),
+        [first, rest @ ..] if is_trim(first) => (*first, rest),
+        [rest @ .., last] if is_trim(last) => (*last, rest),
+        _ => ("trim-both", toks.as_slice()),
+    };
+    let edge = canonicalize_text_box_edge(edge_toks)?;
+    Some(match (trim, edge.as_str()) {
+        ("none", "auto") => "normal".to_owned(),
+        (t, "auto") => t.to_owned(),
+        ("trim-both", e) => e.to_owned(),
+        (t, e) => format!("{t} {e}"),
+    })
+}
+
 fn canonicalize_east_asian_inline(value: &str) -> Option<String> {
     let lower = value.trim().to_ascii_lowercase();
     let tokens = split_top_level_ws(&lower);
@@ -571,4 +610,56 @@ pub(super) fn get_grid_placement_shorthand(
         }
     }
     String::new()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn canonicalizes_text_box_values() {
+        for (input, expected) in [
+            ("normal", "normal"),
+            ("none", "normal"),
+            ("none auto", "normal"),
+            ("auto none", "normal"),
+            ("auto", "trim-both"),
+            ("text alphabetic", "alphabetic"),
+            ("trim-start auto", "trim-start"),
+            ("trim-both auto", "trim-both"),
+            ("auto trim-both", "trim-both"),
+            ("text text none", "none text"),
+            ("none cap text", "none cap"),
+            ("cap alphabetic none", "none cap alphabetic"),
+            ("ideographic none", "none ideographic"),
+            ("trim-both text", "text"),
+            ("text text trim-both", "text"),
+            ("text text trim-end", "trim-end text"),
+            ("cap alphabetic trim-start", "trim-start cap alphabetic"),
+            ("trim-both cap alphabetic", "cap alphabetic"),
+            (
+                "trim-start ideographic ideographic",
+                "trim-start ideographic",
+            ),
+            (
+                "trim-start ideographic-ink ideographic-ink",
+                "trim-start ideographic-ink",
+            ),
+            ("trim-end cap text", "trim-end cap"),
+            ("trim-end ex text", "trim-end ex"),
+            ("trim-end text alphabetic", "trim-end alphabetic"),
+            ("cap text trim-end", "trim-end cap"),
+            ("ex text trim-end", "trim-end ex"),
+            ("text alphabetic trim-end", "trim-end alphabetic"),
+            ("cap text trim-both", "cap"),
+            ("ex text trim-both", "ex"),
+            ("text alphabetic trim-both", "alphabetic"),
+        ] {
+            assert_eq!(
+                canonicalize_text_box(input).as_deref(),
+                Some(expected),
+                "{input}"
+            );
+        }
+    }
 }
