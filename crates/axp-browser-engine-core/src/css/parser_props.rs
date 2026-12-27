@@ -598,7 +598,9 @@ fn apply_gap2_declaration(
     raw_value: &str,
     v: &str,
 ) -> bool {
-    if apply_text_decoration_decl(style, property, v, &flags.lengths) {
+    if apply_text_decoration_decl(style, property, v, &flags.lengths)
+        || super::text_props::apply_text_decor_extra(style, property, raw_value, v)
+    {
         return true;
     }
     match property {

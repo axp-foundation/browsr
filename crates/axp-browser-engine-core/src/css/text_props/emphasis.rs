@@ -1,0 +1,137 @@
+//! CSS Text Decoration 3/4 emphasis and extra decoration property helpers.
+
+use super::super::color::parse_color_with_current;
+use super::super::types::{Color, ComputedStyle};
+use super::super::writing_bidi::WritingMode;
+use super::text::format_rgba;
+
+/// Normalize CSS `text-emphasis-style` for computed style serialization given `writing_mode`.
+#[must_use]
+pub fn normalize_text_emphasis_style(raw: &str, writing_mode: WritingMode) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.eq_ignore_ascii_case("none") {
+        return Some("none".to_owned());
+    }
+    if trimmed.len() >= 2
+        && matches!(
+            (trimmed.as_bytes()[0], trimmed.as_bytes()[trimmed.len() - 1]),
+            (b'"', b'"') | (b'\'', b'\'')
+        )
+    {
+        return Some(trimmed.to_owned());
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let (mut fill, mut shape) = (None::<&str>, None::<&str>);
+    for tok in lower.split_ascii_whitespace() {
+        match tok {
+            "filled" | "open" if fill.is_none() => fill = Some(tok),
+            "dot" | "circle" | "double-circle" | "triangle" | "sesame" if shape.is_none() => {
+                shape = Some(tok);
+            }
+            _ => return None,
+        }
+    }
+    if fill.is_none() && shape.is_none() {
+        return None;
+    }
+    let default_shape = if writing_mode == WritingMode::HorizontalTb {
+        "circle"
+    } else {
+        "sesame"
+    };
+    let resolved_shape = shape.unwrap_or(default_shape);
+    match fill {
+        Some("open") => Some(format!("open {resolved_shape}")),
+        _ => Some(resolved_shape.to_owned()),
+    }
+}
+
+fn normalize_text_emphasis_position(lower: &str) -> Option<String> {
+    let toks: Vec<&str> = lower.split_ascii_whitespace().collect();
+    match toks.as_slice() {
+        [v @ ("over" | "under")] => Some((*v).to_owned()),
+        [v @ ("over" | "under"), h @ ("right" | "left")]
+        | [h @ ("right" | "left"), v @ ("over" | "under")] => Some(format!("{v} {h}")),
+        _ => None,
+    }
+}
+
+/// Apply extra CSS Text Decoration 3/4 properties into `style.computed_colors`.
+pub(in crate::css) fn apply_text_decor_extra(
+    style: &mut ComputedStyle,
+    property: &str,
+    raw_value: &str,
+    v: &str,
+) -> bool {
+    let computed = match property {
+        "text-emphasis-style" => normalize_text_emphasis_style(raw_value, style.writing_mode),
+        "text-emphasis-color" => parse_color_with_current(v, style.color).map(format_rgba_or_rgb),
+        "text-emphasis-position" => normalize_text_emphasis_position(v),
+        "text-underline-position" => {
+            matches!(v, "auto" | "from-font" | "under" | "left" | "right").then(|| v.to_owned())
+        }
+        "text-decoration-skip-ink" => matches!(v, "auto" | "none" | "all").then(|| v.to_owned()),
+        _ => return false,
+    };
+    if let Some(val) = computed {
+        style
+            .computed_colors
+            .get_or_insert_with(Box::default)
+            .insert(property.to_owned(), val);
+    }
+    true
+}
+
+fn format_rgba_or_rgb(c: Color) -> String {
+    if c.a == 255 {
+        format!("rgb({}, {}, {})", c.r, c.g, c.b)
+    } else {
+        format_rgba(c)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_emphasis_style_resolves_default_shape_by_writing_mode() {
+        assert_eq!(
+            normalize_text_emphasis_style("filled", WritingMode::VerticalLr).as_deref(),
+            Some("sesame")
+        );
+        assert_eq!(
+            normalize_text_emphasis_style("open", WritingMode::VerticalLr).as_deref(),
+            Some("open sesame")
+        );
+        assert_eq!(
+            normalize_text_emphasis_style("filled circle", WritingMode::VerticalLr).as_deref(),
+            Some("circle")
+        );
+        assert_eq!(
+            normalize_text_emphasis_style("filled", WritingMode::HorizontalTb).as_deref(),
+            Some("circle")
+        );
+        assert_eq!(
+            normalize_text_emphasis_style("open", WritingMode::HorizontalTb).as_deref(),
+            Some("open circle")
+        );
+        assert_eq!(
+            normalize_text_emphasis_style("\"*\"", WritingMode::VerticalLr).as_deref(),
+            Some("\"*\"")
+        );
+    }
+
+    #[test]
+    fn text_emphasis_position_normalizes_order() {
+        assert_eq!(
+            normalize_text_emphasis_position("left under").as_deref(),
+            Some("under left")
+        );
+        assert_eq!(
+            normalize_text_emphasis_position("over").as_deref(),
+            Some("over")
+        );
+        assert_eq!(normalize_text_emphasis_position("left right"), None);
+    }
+}

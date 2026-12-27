@@ -337,13 +337,13 @@ impl TextDecorationLine {
 }
 
 fn apply_line_tok(line: &mut TextDecorationLine, tok: &str) -> bool {
-    if tok.eq_ignore_ascii_case("underline") {
+    if tok.eq_ignore_ascii_case("underline") && !line.underline {
         line.underline = true;
-    } else if tok.eq_ignore_ascii_case("overline") {
+    } else if tok.eq_ignore_ascii_case("overline") && !line.overline {
         line.overline = true;
-    } else if tok.eq_ignore_ascii_case("line-through") {
+    } else if tok.eq_ignore_ascii_case("line-through") && !line.line_through {
         line.line_through = true;
-    } else if tok.eq_ignore_ascii_case("blink") {
+    } else if tok.eq_ignore_ascii_case("blink") && !line.blink {
         line.blink = true;
     } else {
         return false;
@@ -898,5 +898,14 @@ mod tests {
         assert_eq!(parse_spacing("normal", &ctx()), Some(0.0));
         assert_eq!(parse_spacing("1.5px", &ctx()), Some(1.5));
         assert_eq!(parse_text_indent("2em", &ctx()), Some(Length::Px(32.0)));
+    }
+
+    #[test]
+    fn text_decoration_line_rejects_duplicates() {
+        assert_eq!(TextDecorationLine::parse("underline underline"), None);
+        assert_eq!(TextDecorationLine::parse("blink line-through blink"), None);
+        assert_eq!(TextDecorationLine::parse("none underline"), None);
+        let valid = TextDecorationLine::parse("underline overline").expect("valid");
+        assert!(valid.underline && valid.overline && !valid.line_through);
     }
 }
