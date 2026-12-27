@@ -2,7 +2,7 @@
 
 use crate::dom::{NO_NODE, NodeKind, NodeSlot, SlabDom};
 
-use super::has_index::matches_has_forward_indexed;
+use super::has_index::{is_shadow_boundary, matches_has_forward_indexed};
 use super::intern::{
     CssInterner, ElementAtomCache, InternedCompound, InternedPseudoClass, InternedRelativeSelector,
     InternedSelector,
@@ -502,6 +502,9 @@ fn matches_has_indexed(
             let Some(child) = dom.get(child_idx) else {
                 return false;
             };
+            if is_shadow_boundary(child) {
+                return false;
+            }
             if !subject_atoms_match(child, &rel.selector.subject, interner, atom_cache) {
                 return false;
             }
@@ -599,6 +602,9 @@ fn has_descendant_indexed(
         let Some(slot) = dom.get(cur) else {
             continue;
         };
+        if is_shadow_boundary(slot) {
+            continue;
+        }
         if subject_atoms_match(slot, &selector.subject, interner, atom_cache) {
             let mut cand_steps = MAX_MATCH_STEPS;
             if selector_matches_indexed_at_depth(

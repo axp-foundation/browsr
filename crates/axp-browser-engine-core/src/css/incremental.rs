@@ -117,13 +117,15 @@ pub(crate) fn recompute_styles_incremental_with_extra(
         let (parent_props, mut containers) =
             resolve_ancestor_context(dom, parent_slot, &compiled, &cctx, &mut scratch);
 
+        let no_child_bail =
+            compiled.has_custom_props || compiled.rule_set.has_index.has_complex_nested();
         walk_subtree_incremental(
             dom,
             root_slot,
             &parent_style,
             parent_props.as_ref(),
             &cctx,
-            compiled.has_custom_props,
+            no_child_bail,
             &direct_dirty,
             &dirty_ancestors,
             &mut containers,
@@ -852,6 +854,83 @@ mod tests {
         assert!(
             elapsed < std::time::Duration::from_secs(1),
             "has-complexity test took {elapsed:?}, expected < 1s"
+        );
+    }
+
+    #[test]
+    fn has_with_nesting_parent_containing_complex_invalidates_anchor() {
+        let mut dom = parse_html_chunked(
+            r#"<!doctype html><html><head><style>
+                .anchor { background-color: rgb(255, 255, 255); }
+                .ancestor .child {
+                    .anchor:has(> &) { background-color: rgb(173, 216, 230); }
+                }
+            </style></head><body>
+                <div id="grand_parent2">
+                    <div id="parent2">
+                        <div id="anchor2" class="anchor">
+                            <div class="child"></div>
+                        </div>
+                    </div>
+                </div>
+            </body></html>"#,
+        );
+        let env = MediaEnv::default();
+        let state = InteractionState::default();
+        let mut styles = compute_styles_with_state_and_extra(&dom, &env, &[], &state, &[]);
+        dom.clear_style_dirty();
+
+        let gp = find_slot_by_id(&dom, "grand_parent2");
+        let p = find_slot_by_id(&dom, "parent2");
+        let anchor = find_slot_by_id(&dom, "anchor2");
+        let white = rgb(255, 255, 255);
+        let lightblue = rgb(173, 216, 230);
+
+        assert_eq!(styles.get(&anchor).and_then(|s| s.background), white);
+
+        for target in [gp, p] {
+            dom.get_mut(target)
+                .expect("target")
+                .set_attr("class", "ancestor".to_owned());
+            let (full, roots) = dom.take_style_dirty();
+            recompute_styles_incremental(&dom, &mut styles, &roots, full, &env, &[], &state);
+            assert_eq!(styles.get(&anchor).and_then(|s| s.background), lightblue);
+
+            dom.get_mut(target)
+                .expect("target")
+                .set_attr("class", String::new());
+            let (full, roots) = dom.take_style_dirty();
+            recompute_styles_incremental(&dom, &mut styles, &roots, full, &env, &[], &state);
+            assert_eq!(styles.get(&anchor).and_then(|s| s.background), white);
+        }
+    }
+
+    #[test]
+    fn has_does_not_cross_shadow_tree_boundary() {
+        let dom = parse_html_chunked(
+            r#"<!doctype html><html><head><style>
+                #target { color: rgb(0, 128, 0); background-color: rgb(0, 128, 0); }
+                #outer:has(.x) #target { color: rgb(255, 0, 0); }
+                #host:has(> * .x) + #target { background-color: rgb(255, 0, 0); }
+            </style></head><body>
+                <div id="outer">
+                    <div id="host">
+                        <template shadowrootmode="open">
+                            <div><span class="x"></span></div>
+                        </template>
+                    </div>
+                    <div id="target"></div>
+                </div>
+            </body></html>"#,
+        );
+        let env = MediaEnv::default();
+        let state = InteractionState::default();
+        let styles = compute_styles_with_state_and_extra(&dom, &env, &[], &state, &[]);
+        let target = find_slot_by_id(&dom, "target");
+        assert_eq!(styles.get(&target).and_then(|s| s.color), rgb(0, 128, 0));
+        assert_eq!(
+            styles.get(&target).and_then(|s| s.background),
+            rgb(0, 128, 0)
         );
     }
 }

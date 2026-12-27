@@ -628,16 +628,17 @@ fn matches_has_relative(
     };
     match rel.leading_combinator {
         Combinator::Child => anchor.children.iter().any(|&child_idx| {
-            dom.get(child_idx).is_some_and(NodeSlot::is_real_element)
-                && selector_matches_at_depth(
-                    dom,
-                    child_idx,
-                    &rel.selector,
-                    state,
-                    scope_slot,
-                    depth,
-                    remaining_steps,
-                )
+            dom.get(child_idx).is_some_and(|child| {
+                !super::has_index::is_shadow_boundary(child) && child.is_real_element()
+            }) && selector_matches_at_depth(
+                dom,
+                child_idx,
+                &rel.selector,
+                state,
+                scope_slot,
+                depth,
+                remaining_steps,
+            )
         }),
         Combinator::Descendant => has_descendant_match(
             dom,
@@ -703,6 +704,9 @@ fn has_descendant_match(
         let Some(slot) = dom.get(cur) else {
             continue;
         };
+        if super::has_index::is_shadow_boundary(slot) {
+            continue;
+        }
         if slot.is_real_element()
             && selector_matches_at_depth(
                 dom,

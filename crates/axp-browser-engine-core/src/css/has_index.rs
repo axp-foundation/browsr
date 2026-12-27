@@ -74,6 +74,9 @@ pub(super) struct HasInvalidationIndex {
     has_next_sibling: bool,
     has_subsequent_sibling: bool,
     has_sibling_descendant: bool,
+    /// True when any `:has(...)` relative selector embeds a complex `:is`/`:where`/`:not`
+    /// selector (e.g. from CSS nesting `.ancestor .child { .anchor:has(> &) {} }`).
+    has_complex_nested: bool,
     /// Anchor filters grouped by relation direction for fast candidate checks.
     ancestor_anchors: Vec<HasAnchorFilter>,
     parent_anchors: Vec<HasAnchorFilter>,
@@ -89,6 +92,9 @@ impl HasInvalidationIndex {
         anchor_compound: &InternedCompound,
         rel: &InternedRelativeSelector,
     ) {
+        if selector_has_complex_nested(&rel.selector) {
+            self.has_complex_nested = true;
+        }
         let kind = classify_relative_selector(rel);
         let anchor = HasAnchorFilter::from_compound(anchor_compound);
         match kind {
@@ -114,6 +120,12 @@ impl HasInvalidationIndex {
                 self.prev_siblings_anchors.push(anchor);
             }
         }
+    }
+
+    /// Return `true` when any `:has(...)` selector embeds a complex `:is`/`:where`/`:not`.
+    #[inline]
+    pub(super) fn has_complex_nested(&self) -> bool {
+        self.has_complex_nested
     }
 
     /// Return `true` if no `:has(...)` rules exist in the stylesheet.
@@ -282,6 +294,28 @@ fn mark_anchor(
     direct_dirty.insert(slot_idx, ());
 }
 
+fn selector_has_complex_nested(sel: &super::intern::InternedSelector) -> bool {
+    compound_has_complex_nested(&sel.subject)
+        || sel
+            .links
+            .iter()
+            .any(|(_, c)| compound_has_complex_nested(c))
+}
+
+fn compound_has_complex_nested(compound: &InternedCompound) -> bool {
+    compound.pseudos.iter().any(|p| match p {
+        super::intern::InternedPseudoClass::Is(list)
+        | super::intern::InternedPseudoClass::Where(list)
+        | super::intern::InternedPseudoClass::Not(list) => list
+            .iter()
+            .any(|s| !s.links.is_empty() || selector_has_complex_nested(s)),
+        super::intern::InternedPseudoClass::Has { selectors, .. } => selectors
+            .iter()
+            .any(|r| selector_has_complex_nested(&r.selector)),
+        _ => false,
+    })
+}
+
 fn classify_relative_selector(rel: &InternedRelativeSelector) -> HasRelationKind {
     let has_sibling_link = rel
         .selector
@@ -380,6 +414,16 @@ pub(super) fn matches_has_forward_indexed(
     )
 }
 
+/// Return `true` when `slot` is a shadow tree boundary that `:has()` must not cross.
+#[inline]
+pub(super) fn is_shadow_boundary(slot: &NodeSlot) -> bool {
+    matches!(slot.kind, NodeKind::ShadowRoot(_))
+        || (slot
+            .tag()
+            .is_some_and(|t| t.eq_ignore_ascii_case("template"))
+            && slot.attr("shadowrootmode").is_some())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn match_forward_step(
     dom: &SlabDom,
@@ -404,6 +448,9 @@ fn match_forward_step(
             for &child_idx in &cur.children {
                 if !take_step(remaining_steps) {
                     return false;
+                }
+                if dom.get(child_idx).is_some_and(is_shadow_boundary) {
+                    continue;
                 }
                 if match_forward_candidate(
                     dom,
@@ -499,6 +546,12 @@ fn match_forward_descendant(
         if !take_step(remaining_steps) {
             return false;
         }
+        let Some(desc) = dom.get(desc_idx) else {
+            continue;
+        };
+        if is_shadow_boundary(desc) {
+            continue;
+        }
         if match_forward_candidate(
             dom,
             desc_idx,
@@ -513,10 +566,8 @@ fn match_forward_descendant(
         ) {
             return true;
         }
-        if let Some(desc) = dom.get(desc_idx) {
-            for &child in desc.children.iter().rev() {
-                stack.push(child);
-            }
+        for &child in desc.children.iter().rev() {
+            stack.push(child);
         }
     }
     false
