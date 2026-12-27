@@ -5,7 +5,7 @@ use std::borrow::Cow;
 use ecmar::{EcmaResult, Handle, JsValue, Vm};
 
 use crate::dom::{NO_NODE, NodeKind, ShadowMode};
-use crate::js::dom_bridge::{get_cached_element_wrapper, with_bridge};
+use crate::js::dom_bridge::with_bridge;
 use crate::js::ecmar_rt::{get_prop, get_vm_data, js_bool, js_null};
 use crate::js::element::{
     ElementHandle, make_element_object, read_element_handle, require_live_handle,
@@ -21,6 +21,7 @@ use crate::js::gc_roots::{push_gc_root, restore_gc_roots, save_gc_roots};
 use crate::js::iframe::{get_or_create_child_document, get_or_create_child_window, with_doc_dom};
 use crate::js::iframe_lifecycle::{restore_window_globals, swap_window_globals};
 use crate::js::iframe_nav::wrap_frame_window_proxy;
+use crate::js::inline_handlers::element_handler;
 
 use super::events::{
     EVENT_PHASE_AT_TARGET, ListenerStore, enter_dispatch, exit_dispatch, handle_key,
@@ -166,6 +167,24 @@ fn invoke_snapshot_entry(
     Ok(true)
 }
 
+/// Call an `on<event>` handler. A `false` result cancels the event.
+fn invoke_handler(
+    vm: &mut Vm,
+    handler: JsValue,
+    current_target: JsValue,
+    event_obj: Handle,
+) -> EcmaResult<()> {
+    let event_val = JsValue::from_handle(event_obj);
+    let ret = vm.call_value(handler, current_target, &[event_val])?;
+    if ret.as_bool() == Some(false)
+        && let Ok(pd) = get_prop(vm, event_obj, "preventDefault")
+        && is_callable(pd)
+    {
+        let _ = vm.call_value(pd, event_val, &[]);
+    }
+    Ok(())
+}
+
 fn invoke_node_listeners(
     node_handle: &ElementHandle,
     event_type: &str,
@@ -176,18 +195,10 @@ fn invoke_node_listeners(
     vm: &mut Vm,
 ) -> EcmaResult<()> {
     let listeners = snapshot_listeners(node_handle, event_type, capture_filter, vm);
-    let mut inline_handler = if capture_filter != Some(true)
-        && let Some(cached) = get_cached_element_wrapper(
-            vm,
-            node_handle.doc_id,
-            node_handle.slot,
-            node_handle.generation,
-        ) {
-        get_prop(vm, cached, on_prop)
-            .ok()
-            .filter(|v| is_callable(*v))
+    let (mut inline_handler, handler_first) = if capture_filter == Some(true) {
+        (None, false)
     } else {
-        None
+        element_handler(vm, node_handle, on_prop)
     };
     if inline_handler.is_some()
         && matches!(event_type, "load" | "error")
@@ -223,6 +234,9 @@ fn invoke_node_listeners(
         let current_target = JsValue::from_handle(make_element_object(node_handle.clone(), vm)?);
         push_gc_root(vm, current_target);
         set_event_cursor(vm, event_obj, phase, current_target);
+        if handler_first && let Some(handler) = inline_handler.take() {
+            invoke_handler(vm, handler, current_target, event_obj)?;
+        }
         match listeners {
             ListenerSnapshot::Empty => {}
             ListenerSnapshot::One(entry) => {
@@ -239,13 +253,7 @@ fn invoke_node_listeners(
         if let Some(handler) = inline_handler {
             let (_, stop_immediate, _) = event_flags(vm, event_obj);
             if !stop_immediate {
-                let ret = vm.call_value(handler, current_target, &[event_val])?;
-                if ret.as_bool() == Some(false)
-                    && let Ok(pd) = get_prop(vm, event_obj, "preventDefault")
-                    && is_callable(pd)
-                {
-                    let _ = vm.call_value(pd, event_val, &[]);
-                }
+                invoke_handler(vm, handler, current_target, event_obj)?;
             }
         }
         Ok(())

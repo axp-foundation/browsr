@@ -407,8 +407,8 @@ fn dispatch_to_target(
     };
     let target_obj = vm.get_global(prop_name).unwrap_or_else(js_undef);
     let on_handler = if normalized != "load" {
-        target_obj.as_handle().and_then(|h| {
-            let on_prop = format!("on{normalized}");
+        let on_prop = format!("on{normalized}");
+        let assigned = target_obj.as_handle().and_then(|h| {
             let val = vm.get_property(JsValue::from_handle(h), &on_prop).ok()?;
             let callable = val.as_handle().is_some_and(|ch| {
                 matches!(
@@ -417,7 +417,12 @@ fn dispatch_to_target(
                 )
             });
             callable.then_some(val)
-        })
+        });
+        if assigned.is_none() && target == LifecycleTarget::Window {
+            crate::js::inline_handlers::body_window_handler(vm, None, &on_prop)
+        } else {
+            assigned
+        }
     } else {
         None
     };

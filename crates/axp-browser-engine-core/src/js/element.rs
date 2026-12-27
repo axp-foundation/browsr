@@ -384,6 +384,7 @@ pub(super) fn element_set_attribute(
         h.map(|(h, old_val, new_val)| (h, name, old_val, new_val))
     };
     if let Some((handle, attr_name, old_val, new_val)) = changed {
+        crate::js::inline_handlers::attribute_changed(vm, this, &attr_name);
         if has_active_attribute_observer(vm) {
             record_attribute_mutation(vm, handle.clone(), &attr_name);
         }

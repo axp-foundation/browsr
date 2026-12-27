@@ -327,13 +327,18 @@ impl FrameJsRealm {
         mut storage: Option<StoragePair<'_>>,
         fetch_cache: &FetchCacheMap,
     ) -> Result<JsRunOutcome, CoreEngineError> {
-        if self.realm.is_none() {
+        let needs_realm = self.realm.is_none();
+        if needs_realm && !crate::js::has_inline_handler(dom, target_slot, event_type) {
             return Ok(JsRunOutcome::default());
         }
         let watchdog = WatchdogTimer::new(limits);
         watchdog.check()?;
 
-        self.swap_in_turn(dom, limits, base_url, &mut storage, fetch_cache)?;
+        if needs_realm {
+            self.init_context(dom, limits, base_url, &mut storage, fetch_cache)?;
+        } else {
+            self.swap_in_turn(dom, limits, base_url, &mut storage, fetch_cache)?;
+        }
 
         let (Some(shared), Some(realm)) = (self.bridge_state.as_ref(), self.realm.as_mut()) else {
             self.restore_dom_and_storage(dom, &mut storage);

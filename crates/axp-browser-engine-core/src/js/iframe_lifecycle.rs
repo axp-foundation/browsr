@@ -569,6 +569,10 @@ pub(crate) fn dispatch_window_event_for_doc(
             && is_callable(handler)
         {
             let _ = call_in_doc(vm, Some(id), handler, win_val, &[event_val]);
+        } else if let Some(handler) =
+            crate::js::inline_handlers::body_window_handler(vm, Some(id), &on_prop)
+        {
+            let _ = call_in_doc(vm, Some(id), handler, win_val, &[event_val]);
         }
         let listeners: Vec<JsValue> = child_window_store(vm)
             .and_then(|store| {
@@ -720,24 +724,10 @@ pub(crate) fn dispatch_iframe_lifecycle_and_load(
         if let Some(cb) = child_onload {
             let _ = vm.call_value(cb, child_win_val, &[load_ev])?;
         } else {
-            let body_onload = with_bridge(vm, |state| {
-                state
-                    .child_frames
-                    .get(&iframe_slot)
-                    .filter(|c| c.generation == generation)
-                    .and_then(|c| {
-                        c.dom.iter_slots().find(|slot| {
-                            slot.tag().is_some_and(|t| {
-                                t.eq_ignore_ascii_case("body") || t.eq_ignore_ascii_case("frameset")
-                            })
-                        })
-                    })
-                    .and_then(|node| node.attr("onload"))
-                    .map(str::to_owned)
-                    .filter(|src| !src.trim().is_empty())
-            })?;
-            if let Some(src) = body_onload {
-                let _ = vm.eval_source(&src)?;
+            let handler =
+                crate::js::inline_handlers::body_window_handler(vm, Some(iframe_slot), "onload");
+            if let Some(cb) = handler {
+                let _ = vm.call_value(cb, child_win_val, &[load_ev])?;
             }
         }
         for cb in win_load {
@@ -764,19 +754,11 @@ fn fire_parent_iframe_onload(vm: &mut Vm, doc_id: u32, generation: u32) -> EcmaR
     let mark = save_gc_roots(vm);
     push_gc_root(vm, iframe_val);
     let res = (|| -> EcmaResult<()> {
-        let inline_onload = with_bridge(vm, |state| {
-            let prev = swap_active_doc(state, parent_doc_id);
-            let out = state
-                .dom
-                .get_checked(iframe_slot, generation)
-                .and_then(|node| node.attr("onload"))
-                .map(str::to_owned)
-                .filter(|s| !s.trim().is_empty());
-            let _ = swap_active_doc(state, prev);
-            out
-        })?;
-        if let Some(src) = inline_onload {
-            let _ = vm.eval_source(&src)?;
+        if let Some(cb) =
+            crate::js::inline_handlers::attribute_handler(vm, &parent_handle, "onload")
+        {
+            let ev = make_simple_event(vm, "load", iframe_val)?;
+            let _ = vm.call_value(cb, iframe_val, &[ev])?;
         }
         let prop_handler = child_window_store(vm).and_then(|store| {
             store
