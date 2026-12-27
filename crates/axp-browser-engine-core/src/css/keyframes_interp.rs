@@ -358,6 +358,59 @@ pub(super) fn filter_identity(f: &CssFilter) -> CssFilter {
     }
 }
 
+/// Parse a CSS filter list without clamping amounts (preserves negative/over-1 intermediates).
+pub(super) fn parse_filter_unclamped(value: &str) -> Option<Vec<CssFilter>> {
+    let mut rest = value.trim();
+    if rest.eq_ignore_ascii_case("none") {
+        return Some(Vec::new());
+    }
+    if rest.is_empty() {
+        return None;
+    }
+    let mut out = Vec::new();
+    while !rest.is_empty() {
+        let open = rest.find('(')?;
+        let close = open + super::background_props_parse::find_closing_paren(rest.get(open..)?)?;
+        let raw_name = rest.get(..open)?;
+        if raw_name.is_empty() || raw_name.chars().any(char::is_whitespace) {
+            return None;
+        }
+        let name = raw_name.to_ascii_lowercase();
+        let inner = rest.get(open + 1..close)?.trim();
+        let num_or_pct = |s: &str| {
+            let t = s.trim();
+            if let Some(p) = t.strip_suffix('%') {
+                p.trim()
+                    .parse::<f32>()
+                    .ok()
+                    .filter(|v| v.is_finite())
+                    .map(|v| v / 100.0)
+            } else {
+                t.parse::<f32>().ok().filter(|v| v.is_finite())
+            }
+        };
+        let item = match name.as_str() {
+            "blur" if !inner.is_empty() => inner
+                .strip_suffix("px")
+                .and_then(|s| s.trim().parse::<f32>().ok())
+                .filter(|v| v.is_finite())
+                .map(CssFilter::Blur)
+                .or_else(|| parse_filter(rest.get(..=close)?).and_then(|v| v.into_iter().next()))?,
+            "brightness" if !inner.is_empty() => CssFilter::Brightness(num_or_pct(inner)?),
+            "contrast" if !inner.is_empty() => CssFilter::Contrast(num_or_pct(inner)?),
+            "opacity" if !inner.is_empty() => CssFilter::Opacity(num_or_pct(inner)?),
+            "saturate" if !inner.is_empty() => CssFilter::Saturate(num_or_pct(inner)?),
+            "grayscale" if !inner.is_empty() => CssFilter::Grayscale(num_or_pct(inner)?),
+            "invert" if !inner.is_empty() => CssFilter::Invert(num_or_pct(inner)?),
+            "sepia" if !inner.is_empty() => CssFilter::Sepia(num_or_pct(inner)?),
+            _ => parse_filter(rest.get(..=close)?)?.into_iter().next()?,
+        };
+        out.push(item);
+        rest = rest.get(close + 1..)?.trim_start();
+    }
+    Some(out)
+}
+
 /// Interpolate two CSS `filter` lists, padding missing tail entries with identity filters.
 #[must_use]
 #[allow(dead_code)]
@@ -582,10 +635,9 @@ pub fn compose_css_value(
     }
     let p = prop.trim().to_ascii_lowercase();
     if p == "filter" || p == "backdrop-filter" {
-        if matches!(composite, KeyframeComposite::Accumulate)
-            && let Some(acc) = super::anim_eval::try_accumulate_filter(base, val)
-        {
-            return acc;
+        if matches!(composite, KeyframeComposite::Accumulate) {
+            return super::anim_eval::try_accumulate_filter(base, val)
+                .unwrap_or_else(|| val.to_owned());
         }
         return join_non_none(base, val, " ");
     }

@@ -1,13 +1,12 @@
 //! Property-specific CSS interpolation and composition helpers for `keyframes_interp`.
 
-use super::background_props_effects::parse_filter;
 use super::background_props_fmt::format_filter;
 use super::background_props_parse::parse_background_position;
 use super::border_format::{format_box_shadows, format_color_css, parse_box_shadows_css};
 use super::color::parse_color_with_current;
 use super::keyframes_interp::{
     KeyframeComposite, interpolate_box_shadows, interpolate_color, interpolate_filters,
-    interpolate_length, interpolate_number, interpolate_transform_ops,
+    interpolate_length, interpolate_number, interpolate_transform_ops, parse_filter_unclamped,
 };
 use super::transform_props::{
     TransformOp, TransformOrigin, compose_matrix3d, format_matrix, format_matrix3d,
@@ -753,8 +752,8 @@ pub(super) fn try_interp_box_shadow(from: &str, to: &str, t: f32) -> Option<Stri
 
 pub(super) fn try_interp_filter(from: &str, to: &str, t: f32) -> Option<String> {
     Some(format_filter(&interpolate_filters(
-        &parse_filter(from)?,
-        &parse_filter(to)?,
+        &parse_filter_unclamped(from)?,
+        &parse_filter_unclamped(to)?,
         t,
     )))
 }
