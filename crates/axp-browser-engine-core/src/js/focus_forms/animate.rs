@@ -496,51 +496,12 @@ fn attach_animation_props(vm: &mut Vm, anim: Handle) -> EcmaResult<()> {
         anim,
         "effect",
         Some(Box::new(|vm, this, _| {
-            let Some(info) = get_this_data::<AnimationState>(vm, this).map(|st| {
-                (
-                    st.target.clone(),
-                    st.opts.duration_ms,
-                    st.opts.delay_ms,
-                    st.opts.fill.clone(),
-                    st.opts.iteration_start,
-                    st.opts.iterations,
-                    st.opts.direction.clone(),
-                    st.opts.easing.clone(),
-                )
-            }) else {
+            let Some((target, opts, kfs)) = get_this_data::<AnimationState>(vm, this)
+                .map(|st| (st.target.clone(), st.opts.clone(), st.keyframes.clone()))
+            else {
                 return Ok(js_null());
             };
-            let (target, dur, delay, fill, iter_start, iters, dir, easing) = info;
-            let eff = crate::js::ecmar_rt::alloc_object(vm)?;
-            let target_h = crate::js::element::make_element_object(target, vm)?;
-            let _ = crate::js::ecmar_rt::define_readonly_prop(
-                vm,
-                eff,
-                "target",
-                JsValue::from_handle(target_h),
-            );
-            let _ = crate::js::ecmar_rt::define_readonly_prop(vm, eff, "pseudoElement", js_null());
-            define_method(
-                vm,
-                eff,
-                "getTiming",
-                Box::new(move |vm, _, _| {
-                    let t = crate::js::ecmar_rt::alloc_object(vm)?;
-                    let _ = crate::js::ecmar_rt::set_prop(vm, t, "duration", js_num(dur));
-                    let _ = crate::js::ecmar_rt::set_prop(vm, t, "delay", js_num(delay));
-                    let _ = crate::js::ecmar_rt::set_prop(vm, t, "endDelay", js_num(0.0));
-                    let f = js_str(vm, &fill)?;
-                    let _ = crate::js::ecmar_rt::set_prop(vm, t, "fill", f);
-                    let _ =
-                        crate::js::ecmar_rt::set_prop(vm, t, "iterationStart", js_num(iter_start));
-                    let _ = crate::js::ecmar_rt::set_prop(vm, t, "iterations", js_num(iters));
-                    let d = js_str(vm, &dir)?;
-                    let _ = crate::js::ecmar_rt::set_prop(vm, t, "direction", d);
-                    let e = js_str(vm, &easing)?;
-                    let _ = crate::js::ecmar_rt::set_prop(vm, t, "easing", e);
-                    Ok(JsValue::from_handle(t))
-                }),
-            )?;
+            let eff = super::animate_effect::build_effect_object(vm, target, &opts, kfs)?;
             Ok(JsValue::from_handle(eff))
         })),
         None,

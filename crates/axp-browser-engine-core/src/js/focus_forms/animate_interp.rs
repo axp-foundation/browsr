@@ -14,6 +14,7 @@ use crate::js::ecmar_rt::{get_prop, js_str};
 use crate::js::element::ElementHandle;
 use crate::js::iframe::with_doc_dom;
 
+#[derive(Clone)]
 pub(super) struct Keyframe {
     pub(super) offset: f64,
     pub(super) easing: String,
@@ -21,6 +22,7 @@ pub(super) struct Keyframe {
     pub(super) styles: HashMap<String, String>,
 }
 
+#[derive(Clone)]
 pub(super) struct AnimationOptions {
     pub(super) duration_ms: f64,
     pub(super) fill: String,
@@ -167,7 +169,7 @@ fn eval_prop_at(
     let base = underlying.get(prop).map(String::as_str).unwrap_or("");
     let mut stops: Vec<(f64, String, &str)> = Vec::new();
     for kf in keyframes {
-        if let Some(raw) = kf.styles.get(prop) {
+        if let Some(raw) = super::animate_effect::lookup_prop_or_logical_alias(&kf.styles, prop) {
             let comp = kf.composite.unwrap_or(effect_composite);
             stops.push((
                 kf.offset,
