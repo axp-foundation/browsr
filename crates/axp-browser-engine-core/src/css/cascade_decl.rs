@@ -4,6 +4,7 @@ use crate::dom::{NodeKind, NodeSlot, SlabDom};
 use crate::text_shaping::TextDirection;
 
 use super::at_rules_ext::ContainerSize;
+use super::color_value::{is_color4_property, is_inherited_color_property, record_computed_color};
 use super::custom_props::{CustomPropScope, resolve_var_references};
 use super::expand::{WideKeyword, expand_shorthand, physical_name_for_mode, shorthand_longhands};
 use super::keyframes::apply_animation_declaration;
@@ -120,35 +121,15 @@ pub(super) fn apply_cascaded_declaration_with_origins(
             mark_wide_keyword_flag(flags, property);
         }
         apply_computed_color_wide_keyword(style, origins, property, kw);
+        if property.eq_ignore_ascii_case("caret-color") {
+            flags.caret_color_set = true;
+        }
         return;
     }
     if property.eq_ignore_ascii_case("all") {
         return;
     }
     apply_cascaded_declaration_normalized(style, flags, property, raw_value, normalized_value);
-}
-
-fn is_color4_property(property: &str) -> bool {
-    matches!(
-        property,
-        "color"
-            | "background-color"
-            | "border-top-color"
-            | "border-right-color"
-            | "border-bottom-color"
-            | "border-left-color"
-            | "outline-color"
-            | "text-decoration-color"
-            | "caret-color"
-            | "accent-color"
-            | "column-rule-color"
-            | "fill"
-            | "stroke"
-    )
-}
-
-fn is_inherited_color_property(property: &str) -> bool {
-    matches!(property, "color" | "text-shadow" | "fill" | "stroke")
 }
 
 fn apply_computed_color_wide_keyword(
@@ -173,172 +154,6 @@ fn apply_computed_color_wide_keyword(
             .get_or_insert_with(Box::default)
             .insert(property.to_owned(), v);
     } else if let Some(map) = &mut style.computed_colors {
-        map.remove(property);
-    }
-}
-
-fn resolve_shadow_system_colors(normalized: &str, is_dark: bool) -> Option<String> {
-    let mut changed = false;
-    let mut out = String::with_capacity(normalized.len() + 16);
-    for (ci, part) in normalized.split(',').enumerate() {
-        if ci > 0 {
-            out.push_str(", ");
-        }
-        for (ti, tok) in part.split_ascii_whitespace().enumerate() {
-            if ti > 0 {
-                out.push(' ');
-            }
-            if let Some(c) = super::color::parse_system_color(tok, is_dark) {
-                out.push_str(&format!("rgb({}, {}, {})", c.r, c.g, c.b));
-                changed = true;
-            } else {
-                out.push_str(tok);
-            }
-        }
-    }
-    changed.then_some(out)
-}
-
-fn has_color4_syntax(normalized: &str) -> bool {
-    normalized.contains("color(")
-        || normalized.contains("lab(")
-        || normalized.contains("oklab(")
-        || normalized.contains("lch(")
-        || normalized.contains("oklch(")
-        || normalized.contains("hwb(")
-        || normalized.contains("color-mix(")
-        || normalized.contains("light-dark(")
-        || normalized.contains(" from ")
-        || normalized.contains("(from ")
-        || normalized.contains("none")
-        || normalized.contains("calc(")
-        || super::color::is_system_color(normalized)
-}
-
-fn is_dark_color_scheme(style: &ComputedStyle) -> bool {
-    style
-        .computed_colors
-        .as_deref()
-        .and_then(|m| m.get("color-scheme"))
-        .is_some_and(|v| {
-            let mut has_dark = false;
-            let mut has_light = false;
-            for tok in v.split_ascii_whitespace() {
-                if tok.eq_ignore_ascii_case("dark") {
-                    has_dark = true;
-                } else if tok.eq_ignore_ascii_case("light") {
-                    has_light = true;
-                }
-            }
-            has_dark && !has_light
-        })
-}
-
-fn is_valid_color_scheme(normalized: &str) -> bool {
-    if normalized == "normal" {
-        return true;
-    }
-    let mut parts = normalized.split_ascii_whitespace().peekable();
-    parts.peek().is_some() && parts.all(|p| matches!(p, "light" | "dark" | "only"))
-}
-
-fn record_computed_color(
-    style: &mut ComputedStyle,
-    flags: &mut InheritedFlags,
-    property: &str,
-    normalized_value: &str,
-) {
-    if property == "color-scheme" {
-        if is_valid_color_scheme(normalized_value) {
-            style
-                .computed_colors
-                .get_or_insert_with(Box::default)
-                .insert(property.to_owned(), normalized_value.to_owned());
-            flags.color_scheme_set = true;
-        }
-        return;
-    }
-    if property == "scale" {
-        if let Some(canon) = super::values::canonicalize_scale(normalized_value) {
-            style
-                .computed_colors
-                .get_or_insert_with(Box::default)
-                .insert(property.to_owned(), canon);
-        }
-        return;
-    }
-    if property == "will-change" {
-        if normalized_value == "auto" {
-            if let Some(map) = &mut style.computed_colors {
-                map.remove(property);
-            }
-        } else {
-            style
-                .computed_colors
-                .get_or_insert_with(Box::default)
-                .insert(property.to_owned(), normalized_value.to_owned());
-        }
-        return;
-    }
-    let fs = if flags.lengths.font_size.is_finite() && flags.lengths.font_size > 0.0 {
-        f64::from(flags.lengths.font_size)
-    } else {
-        16.0
-    };
-    let is_dark = is_dark_color_scheme(style);
-    if property == "background-image" {
-        if has_color4_syntax(normalized_value) {
-            let ctx = super::color_spaces::ColorParseContext {
-                current_color: style.color,
-                is_dark,
-            };
-            if let Some(formatted) =
-                super::gradient_canon::canonicalize_computed_gradient(normalized_value, ctx, fs)
-            {
-                style
-                    .computed_colors
-                    .get_or_insert_with(Box::default)
-                    .insert(property.to_owned(), formatted);
-                return;
-            }
-        }
-        if let Some(map) = &mut style.computed_colors {
-            map.remove(property);
-        }
-        return;
-    }
-    if matches!(property, "box-shadow" | "text-shadow") {
-        if let Some(formatted) = resolve_shadow_system_colors(normalized_value, is_dark) {
-            style
-                .computed_colors
-                .get_or_insert_with(Box::default)
-                .insert(property.to_owned(), formatted);
-            return;
-        }
-        if let Some(map) = &mut style.computed_colors {
-            map.remove(property);
-        }
-        return;
-    }
-    if !is_color4_property(property) {
-        return;
-    }
-    if has_color4_syntax(normalized_value) {
-        let ctx = super::color_spaces::ColorParseContext {
-            current_color: style.color,
-            is_dark,
-        };
-        if let Some(formatted) =
-            super::color_value::format_computed_color_with_font_size(normalized_value, ctx, fs)
-        {
-            style
-                .computed_colors
-                .get_or_insert_with(Box::default)
-                .insert(property.to_owned(), formatted);
-            return;
-        }
-    }
-    if let Some(map) = &mut style.computed_colors {
         map.remove(property);
     }
 }
@@ -554,6 +369,17 @@ pub(super) fn apply_inherited_fallbacks(
             .computed_colors
             .get_or_insert_with(Box::default)
             .insert("color-scheme".to_owned(), parent_cs.clone());
+    }
+    if !flags.caret_color_set
+        && let Some(parent_caret) = parent_style
+            .computed_colors
+            .as_deref()
+            .and_then(|m| m.get("caret-color"))
+    {
+        style
+            .computed_colors
+            .get_or_insert_with(Box::default)
+            .insert("caret-color".to_owned(), parent_caret.clone());
     }
     if !flags.font_size_set {
         style.font_size = parent_style.font_size;
@@ -884,5 +710,85 @@ mod tests {
         assert_eq!(style.color, Some(RED));
         assert_eq!(style.display, ComputedStyle::default().display);
         assert_eq!(style.direction, Some(TextDirection::Rtl));
+    }
+
+    #[test]
+    fn caret_color_records_inherits_and_resets() {
+        let ua = ComputedStyle::default();
+        let mut parent = ComputedStyle::default();
+        let mut pflags = InheritedFlags::default();
+        let root_origins = CascadeOrigins {
+            parent: &ua,
+            ua: &ua,
+            prev_layer: None,
+        };
+        apply_cascaded_declaration_with_origins(
+            &mut parent,
+            &mut pflags,
+            &root_origins,
+            "caret-color",
+            "lime",
+            "lime",
+        );
+        assert!(pflags.caret_color_set);
+        assert_eq!(
+            parent
+                .computed_colors
+                .as_deref()
+                .and_then(|m| m.get("caret-color"))
+                .map(String::as_str),
+            Some("rgb(0, 255, 0)")
+        );
+
+        let mut child = ComputedStyle::default();
+        let mut cflags = InheritedFlags::default();
+        apply_inherited_fallbacks(&mut child, cflags, &parent);
+        assert_eq!(
+            child
+                .computed_colors
+                .as_deref()
+                .and_then(|m| m.get("caret-color"))
+                .map(String::as_str),
+            Some("rgb(0, 255, 0)")
+        );
+
+        let corigins = CascadeOrigins {
+            parent: &parent,
+            ua: &ua,
+            prev_layer: None,
+        };
+        apply_cascaded_declaration_with_origins(
+            &mut child,
+            &mut cflags,
+            &corigins,
+            "caret-color",
+            "initial",
+            "initial",
+        );
+        assert!(cflags.caret_color_set);
+        assert_eq!(
+            child
+                .computed_colors
+                .as_deref()
+                .and_then(|m| m.get("caret-color")),
+            None
+        );
+
+        apply_cascaded_declaration_with_origins(
+            &mut child,
+            &mut cflags,
+            &corigins,
+            "caret-color",
+            "inherit",
+            "inherit",
+        );
+        assert_eq!(
+            child
+                .computed_colors
+                .as_deref()
+                .and_then(|m| m.get("caret-color"))
+                .map(String::as_str),
+            Some("rgb(0, 255, 0)")
+        );
     }
 }

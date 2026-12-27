@@ -544,6 +544,237 @@ fn eval_color_calc_dim(
     eval_calc_atom(s, scale, font_size_px, is_hue, vars)
 }
 
+pub(super) fn is_color4_property(property: &str) -> bool {
+    matches!(
+        property,
+        "color"
+            | "background-color"
+            | "border-top-color"
+            | "border-right-color"
+            | "border-bottom-color"
+            | "border-left-color"
+            | "outline-color"
+            | "text-decoration-color"
+            | "caret-color"
+            | "accent-color"
+            | "column-rule-color"
+            | "fill"
+            | "stroke"
+    )
+}
+
+pub(super) fn is_inherited_color_property(property: &str) -> bool {
+    matches!(
+        property,
+        "color" | "caret-color" | "text-shadow" | "fill" | "stroke"
+    )
+}
+
+fn resolve_shadow_system_colors(normalized: &str, is_dark: bool) -> Option<String> {
+    let mut changed = false;
+    let mut out = String::with_capacity(normalized.len() + 16);
+    for (ci, part) in normalized.split(',').enumerate() {
+        if ci > 0 {
+            out.push_str(", ");
+        }
+        for (ti, tok) in part.split_ascii_whitespace().enumerate() {
+            if ti > 0 {
+                out.push(' ');
+            }
+            if let Some(c) = super::color::parse_system_color(tok, is_dark) {
+                out.push_str(&format!("rgb({}, {}, {})", c.r, c.g, c.b));
+                changed = true;
+            } else {
+                out.push_str(tok);
+            }
+        }
+    }
+    changed.then_some(out)
+}
+
+fn has_color4_syntax(normalized: &str) -> bool {
+    normalized.contains("color(")
+        || normalized.contains("lab(")
+        || normalized.contains("oklab(")
+        || normalized.contains("lch(")
+        || normalized.contains("oklch(")
+        || normalized.contains("hwb(")
+        || normalized.contains("color-mix(")
+        || normalized.contains("light-dark(")
+        || normalized.contains(" from ")
+        || normalized.contains("(from ")
+        || normalized.contains("none")
+        || normalized.contains("calc(")
+        || super::color::is_system_color(normalized)
+}
+
+fn is_dark_color_scheme(style: &super::types::ComputedStyle) -> bool {
+    style
+        .computed_colors
+        .as_deref()
+        .and_then(|m| m.get("color-scheme"))
+        .is_some_and(|v| {
+            let mut has_dark = false;
+            let mut has_light = false;
+            for tok in v.split_ascii_whitespace() {
+                if tok.eq_ignore_ascii_case("dark") {
+                    has_dark = true;
+                } else if tok.eq_ignore_ascii_case("light") {
+                    has_light = true;
+                }
+            }
+            has_dark && !has_light
+        })
+}
+
+fn is_valid_color_scheme(normalized: &str) -> bool {
+    if normalized == "normal" {
+        return true;
+    }
+    let mut parts = normalized.split_ascii_whitespace().peekable();
+    parts.peek().is_some() && parts.all(|p| matches!(p, "light" | "dark" | "only"))
+}
+
+fn record_caret_color(
+    style: &mut super::types::ComputedStyle,
+    flags: &mut super::types::InheritedFlags,
+    normalized_value: &str,
+) {
+    flags.caret_color_set = true;
+    if normalized_value == "auto" || normalized_value == "currentcolor" {
+        if let Some(map) = &mut style.computed_colors {
+            map.remove("caret-color");
+        }
+        return;
+    }
+    let fs = if flags.lengths.font_size.is_finite() && flags.lengths.font_size > 0.0 {
+        f64::from(flags.lengths.font_size)
+    } else {
+        16.0
+    };
+    let ctx = ColorParseContext {
+        current_color: style.color,
+        is_dark: is_dark_color_scheme(style),
+    };
+    if let Some(formatted) = format_computed_color_with_font_size(normalized_value, ctx, fs) {
+        style
+            .computed_colors
+            .get_or_insert_with(Box::default)
+            .insert("caret-color".to_owned(), formatted);
+    } else if let Some(c) = super::color::parse_color_with_current(normalized_value, style.color) {
+        style
+            .computed_colors
+            .get_or_insert_with(Box::default)
+            .insert(
+                "caret-color".to_owned(),
+                format!("rgb({}, {}, {})", c.r, c.g, c.b),
+            );
+    }
+}
+
+pub(super) fn record_computed_color(
+    style: &mut super::types::ComputedStyle,
+    flags: &mut super::types::InheritedFlags,
+    property: &str,
+    normalized_value: &str,
+) {
+    if property == "caret-color" {
+        record_caret_color(style, flags, normalized_value);
+        return;
+    }
+    if property == "color-scheme" {
+        if is_valid_color_scheme(normalized_value) {
+            style
+                .computed_colors
+                .get_or_insert_with(Box::default)
+                .insert(property.to_owned(), normalized_value.to_owned());
+            flags.color_scheme_set = true;
+        }
+        return;
+    }
+    if property == "scale" {
+        if let Some(canon) = super::values::canonicalize_scale(normalized_value) {
+            style
+                .computed_colors
+                .get_or_insert_with(Box::default)
+                .insert(property.to_owned(), canon);
+        }
+        return;
+    }
+    if property == "will-change" {
+        if normalized_value == "auto" {
+            if let Some(map) = &mut style.computed_colors {
+                map.remove(property);
+            }
+        } else {
+            style
+                .computed_colors
+                .get_or_insert_with(Box::default)
+                .insert(property.to_owned(), normalized_value.to_owned());
+        }
+        return;
+    }
+    let fs = if flags.lengths.font_size.is_finite() && flags.lengths.font_size > 0.0 {
+        f64::from(flags.lengths.font_size)
+    } else {
+        16.0
+    };
+    let is_dark = is_dark_color_scheme(style);
+    if property == "background-image" {
+        if has_color4_syntax(normalized_value) {
+            let ctx = ColorParseContext {
+                current_color: style.color,
+                is_dark,
+            };
+            if let Some(formatted) =
+                super::gradient_canon::canonicalize_computed_gradient(normalized_value, ctx, fs)
+            {
+                style
+                    .computed_colors
+                    .get_or_insert_with(Box::default)
+                    .insert(property.to_owned(), formatted);
+                return;
+            }
+        }
+        if let Some(map) = &mut style.computed_colors {
+            map.remove(property);
+        }
+        return;
+    }
+    if matches!(property, "box-shadow" | "text-shadow") {
+        if let Some(formatted) = resolve_shadow_system_colors(normalized_value, is_dark) {
+            style
+                .computed_colors
+                .get_or_insert_with(Box::default)
+                .insert(property.to_owned(), formatted);
+            return;
+        }
+        if let Some(map) = &mut style.computed_colors {
+            map.remove(property);
+        }
+        return;
+    }
+    if !is_color4_property(property) {
+        return;
+    }
+    if has_color4_syntax(normalized_value) {
+        let ctx = ColorParseContext {
+            current_color: style.color,
+            is_dark,
+        };
+        if let Some(formatted) = format_computed_color_with_font_size(normalized_value, ctx, fs) {
+            style
+                .computed_colors
+                .get_or_insert_with(Box::default)
+                .insert(property.to_owned(), formatted);
+            return;
+        }
+    }
+    if let Some(map) = &mut style.computed_colors {
+        map.remove(property);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
