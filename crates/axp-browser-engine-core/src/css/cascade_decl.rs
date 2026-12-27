@@ -62,6 +62,7 @@ pub(super) fn apply_cascaded_declaration_with_origins(
             apply_gap_wide_keyword(style, origins, property, kw);
             mark_wide_keyword_flag(flags, property);
         }
+        apply_computed_color_wide_keyword(style, origins, property, kw);
         return;
     }
     if property.eq_ignore_ascii_case("all") {
@@ -84,7 +85,61 @@ fn is_color4_property(property: &str) -> bool {
             | "caret-color"
             | "accent-color"
             | "column-rule-color"
+            | "fill"
+            | "stroke"
     )
+}
+
+fn is_inherited_color_property(property: &str) -> bool {
+    matches!(property, "color" | "text-shadow" | "fill" | "stroke")
+}
+
+fn apply_computed_color_wide_keyword(
+    style: &mut ComputedStyle,
+    origins: &CascadeOrigins<'_>,
+    property: &str,
+    kw: WideKeyword,
+) {
+    if !is_color4_property(property) && !matches!(property, "box-shadow" | "text-shadow") {
+        return;
+    }
+    let inherited = match kw {
+        WideKeyword::Inherit => Some(origins.parent),
+        WideKeyword::Revert => Some(origins.prev_layer.unwrap_or(origins.ua)),
+        WideKeyword::Unset if is_inherited_color_property(property) => Some(origins.parent),
+        WideKeyword::Initial | WideKeyword::Unset => None,
+    };
+    let val = inherited.and_then(|src| src.computed_colors.as_deref()?.get(property).cloned());
+    if let Some(v) = val {
+        style
+            .computed_colors
+            .get_or_insert_with(Box::default)
+            .insert(property.to_owned(), v);
+    } else if let Some(map) = &mut style.computed_colors {
+        map.remove(property);
+    }
+}
+
+fn resolve_shadow_system_colors(normalized: &str, is_dark: bool) -> Option<String> {
+    let mut changed = false;
+    let mut out = String::with_capacity(normalized.len() + 16);
+    for (ci, part) in normalized.split(',').enumerate() {
+        if ci > 0 {
+            out.push_str(", ");
+        }
+        for (ti, tok) in part.split_ascii_whitespace().enumerate() {
+            if ti > 0 {
+                out.push(' ');
+            }
+            if let Some(c) = super::color::parse_system_color(tok, is_dark) {
+                out.push_str(&format!("rgb({}, {}, {})", c.r, c.g, c.b));
+                changed = true;
+            } else {
+                out.push_str(tok);
+            }
+        }
+    }
+    changed.then_some(out)
 }
 
 fn has_color4_syntax(normalized: &str) -> bool {
@@ -166,6 +221,19 @@ fn record_computed_color(
                     .insert(property.to_owned(), formatted);
                 return;
             }
+        }
+        if let Some(map) = &mut style.computed_colors {
+            map.remove(property);
+        }
+        return;
+    }
+    if matches!(property, "box-shadow" | "text-shadow") {
+        if let Some(formatted) = resolve_shadow_system_colors(normalized_value, is_dark) {
+            style
+                .computed_colors
+                .get_or_insert_with(Box::default)
+                .insert(property.to_owned(), formatted);
+            return;
         }
         if let Some(map) = &mut style.computed_colors {
             map.remove(property);
