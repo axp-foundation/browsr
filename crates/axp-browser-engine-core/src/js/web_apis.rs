@@ -255,19 +255,8 @@ pub(crate) fn dispatch_document_load_event(vm: &mut Vm) -> EcmaResult<()> {
     if let Some(handler) = win_onload {
         let _ = call_in_doc(vm, None, handler, window_val, &[event_val])?;
     } else {
-        let onload_src = with_doc_dom(vm, None, |state| {
-            find_first_matching(&state.dom, |slot| {
-                slot.tag().is_some_and(|t| {
-                    t.eq_ignore_ascii_case("body") || t.eq_ignore_ascii_case("frameset")
-                })
-            })
-            .and_then(|handle| state.dom.get_checked(handle.slot, handle.generation))
-            .and_then(|node| node.attr("onload"))
-            .map(str::to_owned)
-            .filter(|src| !src.trim().is_empty())
-        })?;
-        if let Some(src) = onload_src {
-            let _ = vm.eval_source(&src)?;
+        if let Some(handler) = crate::js::inline_handlers::body_window_handler(vm, None, "onload") {
+            let _ = call_in_doc(vm, None, handler, window_val, &[event_val])?;
         }
     }
     dispatch_window_event_obj(vm, "load", event_val)
@@ -422,6 +411,7 @@ pub(crate) fn element_remove_attribute(
     if let Some((attr_name, _prev_val)) =
         outcome.map_err(|msg| throw_dom_exception(vm, "HierarchyRequestError", msg))?
     {
+        crate::js::inline_handlers::attribute_changed(vm, this, &attr_name);
         record_attribute_mutation(vm, handle, &attr_name);
     }
     Ok(js_undef())
@@ -525,13 +515,14 @@ fn global_clear_timeout(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaRe
 }
 
 /// Cancel every queued timer belonging to child iframe `doc_id`.
-pub(crate) fn cancel_doc_timers(vm: &mut Vm, doc_id: u32) {
+pub(crate) fn cancel_doc_timers(vm: &mut Vm, doc_id: impl Into<Option<u32>>) {
+    let doc_id = doc_id.into();
     if let Some(root) = get_vm_data::<TimerStoreRoot>(vm).map(|r| r.0)
         && let Some(store) = vm.host_data_mut::<TimerStore>(root)
     {
         let sources = &mut store.sources;
         store.entries.retain(|e| {
-            let keep = e.doc_id != Some(doc_id);
+            let keep = e.doc_id != doc_id;
             if !keep {
                 sources.remove(&e.id);
             }

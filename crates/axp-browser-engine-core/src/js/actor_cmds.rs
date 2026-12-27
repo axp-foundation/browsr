@@ -207,6 +207,9 @@ pub(super) enum RealmCommand {
         bytes: Vec<u8>,
         eof: bool,
     },
+    CancelDocWork {
+        doc_id: Option<u32>,
+    },
     ResetEpoch {
         new_epoch: u64,
     },
@@ -236,6 +239,7 @@ impl RealmCommand {
             | Self::SetAutoplayOverride { .. }
             | Self::ResolveGeolocation { .. }
             | Self::SetIdbSeed { .. }
+            | Self::CancelDocWork { .. }
             | Self::QueueRealtimeEvents { .. }
             | Self::BeginStreamingFetch { .. }
             | Self::PushStreamingFetchChunk { .. }

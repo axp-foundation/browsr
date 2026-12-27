@@ -19,22 +19,27 @@ use super::bench::{
 use super::frame_state::FrameState;
 use super::subresource_ingest::{resolve_url_against_base, strip_url_fragment};
 
+/// Add a cookie snapshot from the host to the storage map of the next script turn.
+pub(super) fn insert_cookie_sync(storage: &mut HashMap<String, String>, lines: Vec<String>) {
+    storage.insert(
+        crate::js::dom_bridge_doc::COOKIE_SYNC_KEY.to_owned(),
+        "1".to_owned(),
+    );
+    for (idx, line) in lines.into_iter().enumerate() {
+        storage.insert(
+            format!("{}{idx}", crate::js::dom_bridge_doc::COOKIE_IN_PREFIX),
+            line,
+        );
+    }
+}
+
 pub(super) fn take_turn_state(
     frame: &mut FrameState,
     local_storage: &mut HashMap<String, String>,
 ) -> TurnState {
     let mut ls = std::mem::take(local_storage);
     if let Some(lines) = frame.pending_cookie_sync.take() {
-        ls.insert(
-            crate::js::dom_bridge_doc::COOKIE_SYNC_KEY.to_owned(),
-            "1".to_owned(),
-        );
-        for (idx, line) in lines.into_iter().enumerate() {
-            ls.insert(
-                format!("{}{idx}", crate::js::dom_bridge_doc::COOKIE_IN_PREFIX),
-                line,
-            );
-        }
+        insert_cookie_sync(&mut ls, lines);
     }
     TurnState {
         dom: std::mem::take(&mut frame.dom),

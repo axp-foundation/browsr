@@ -586,6 +586,7 @@ fn execute_control_command(
                 ap.site_overrides.insert(origin, decision);
             }
         }
+        RealmCommand::CancelDocWork { doc_id } => realm.cancel_doc_work(doc_id),
         RealmCommand::SetIdbSeed { seeds } => {
             realm.pending_idb_seed = Some(seeds);
         }

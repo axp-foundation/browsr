@@ -172,12 +172,8 @@ impl SocketPairAdapter {
         {
             return true;
         }
-        if let Some(lines) = self.cookie_snapshot_lines(base_url) {
-            headers.push(("x-axp-cookie-sync".to_owned(), "1".to_owned()));
-            for line in lines {
-                headers.push(("x-axp-cookie".to_owned(), line));
-            }
-        }
+        self.append_cookie_sync_headers(frame_id, base_url, &mut headers)
+            .await;
         match self
             .push_subresource_with_headers(stream_id, item.status, headers, &item.body)
             .await

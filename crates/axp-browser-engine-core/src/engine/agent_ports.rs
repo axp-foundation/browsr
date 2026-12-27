@@ -74,8 +74,7 @@ pub(super) fn deliver_port_message_to_owner(
             let Some(agent) = frame.agent_pool.get_agent_mut(key) else {
                 return HashSet::new();
             };
-            let primary_fid = agent.primary_frame_id;
-            let (child_url, child_origin) = agent.docs.get(&primary_fid).map_or_else(
+            let (child_url, child_origin) = agent.lead_doc().map_or_else(
                 || (String::new(), "null".to_owned()),
                 |d| (d.url.clone(), d.origin.clone()),
             );
@@ -330,10 +329,7 @@ fn deliver_post_message_to_child(
     let farbling_seed = frame.js_farbling_seed;
     let mut ls_snap = None;
     let forwarded = if let Some(agent) = frame.agent_pool.get_agent_mut(&key) {
-        let primary_url = agent
-            .docs
-            .get(&agent.primary_frame_id)
-            .map(|d| d.url.clone());
+        let primary_url = agent.lead_doc().map(|d| d.url.clone());
         let before_ls = agent.local_storage.clone();
         let turn_state = take_agent_turn_state(agent, &parent_tree);
         let (returned, outcome, err) = agent.actor.deliver_remote_message(

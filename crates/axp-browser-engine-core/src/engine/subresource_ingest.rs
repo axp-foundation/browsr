@@ -44,6 +44,9 @@ impl CoreRenderer {
                 .collect();
             frame.pending_cookie_sync = Some(lines);
         }
+        if let Some(frame) = frame_id_opt.and_then(|fid| self.frames.get_mut(&fid)) {
+            frame.agent_pool.apply_cookie_headers(&completed.headers);
+        }
         let kind = classify_subresource(&completed.headers);
         let mut writes = match kind {
             Some(SubresourceKind::Fetch) => self.ingest_fetch_subresource(&completed),

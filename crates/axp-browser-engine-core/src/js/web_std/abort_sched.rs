@@ -290,15 +290,16 @@ pub(crate) fn drain_animation_frames(
 }
 
 /// Cancel every queued `requestAnimationFrame`, `queueMicrotask`, and `AbortSignal` entry for `doc_id`.
-pub(crate) fn cancel_doc_raf_and_microtasks(vm: &mut Vm, doc_id: u32) {
+pub(crate) fn cancel_doc_raf_and_microtasks(vm: &mut Vm, doc_id: impl Into<Option<u32>>) {
+    let doc_id = doc_id.into();
     if let Some(store) = raf_store_mut(vm) {
-        store.entries.retain(|e| e.doc_id != Some(doc_id));
+        store.entries.retain(|e| e.doc_id != doc_id);
     }
     if let Some(store) = microtask_store_mut(vm) {
-        store.entries.retain(|e| e.doc_id != Some(doc_id));
+        store.entries.retain(|e| e.doc_id != doc_id);
     }
     if let Some(store) = abort_signal_store_mut(vm) {
-        store.entries.retain(|e| e.doc_id != Some(doc_id));
+        store.entries.retain(|e| e.doc_id != doc_id);
     }
 }
 

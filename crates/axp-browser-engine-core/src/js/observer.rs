@@ -499,18 +499,16 @@ fn observer_disconnect(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaRes
 }
 
 /// Remove `MutationObserver` entries targeting child iframe `doc_id` and evict their GC roots.
-pub(crate) fn remove_doc_observers(vm: &mut Vm, doc_id: u32) {
+pub(crate) fn remove_doc_observers(vm: &mut Vm, doc_id: impl Into<Option<u32>>) {
+    let doc_id = doc_id.into();
     let (removed_ids, gc_root) = {
         let Some(store) = get_vm_data_mut::<ObserverStore>(vm) else {
             return;
         };
         let mut removed = Vec::new();
         store.entries.retain(|entry| {
-            let drop = entry.owner_doc_id == Some(doc_id)
-                || entry
-                    .target
-                    .as_ref()
-                    .is_some_and(|t| t.doc_id == Some(doc_id));
+            let drop = entry.owner_doc_id == doc_id
+                || entry.target.as_ref().is_some_and(|t| t.doc_id == doc_id);
             if drop {
                 removed.push(entry.id);
             }
@@ -530,9 +528,7 @@ pub(crate) fn remove_doc_observers(vm: &mut Vm, doc_id: u32) {
     if let Some(root) = get_vm_data::<ResizeQueueRoot>(vm).map(|r| r.0)
         && let Some(queue) = vm.host_data_mut::<ResizeObserverQueue>(root)
     {
-        queue
-            .entries
-            .retain(|(_, target)| target.doc_id != Some(doc_id));
+        queue.entries.retain(|(_, target)| target.doc_id != doc_id);
     }
 }
 

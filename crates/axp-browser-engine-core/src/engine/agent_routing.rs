@@ -99,9 +99,13 @@ pub(super) fn take_agent_turn_state(
             );
         }
     }
+    let mut local_storage = std::mem::take(&mut agent.local_storage);
+    if let Some(lines) = agent.pending_cookie_sync.take() {
+        super::bench_subresources::insert_cookie_sync(&mut local_storage, lines);
+    }
     TurnState {
         dom: primary_dom,
-        local_storage: std::mem::take(&mut agent.local_storage),
+        local_storage,
         session_storage: primary_session,
         child_frames,
         frame_tree: agent_tree,
@@ -223,10 +227,7 @@ pub(super) fn run_child_agent_initial_scripts(
         let before_ls = agent.local_storage.clone();
         let turn_state = take_agent_turn_state(agent, &parent_tree);
         let is_primary = spawned_new || child_frame_id == agent.primary_frame_id;
-        let primary_url = agent
-            .docs
-            .get(&agent.primary_frame_id)
-            .map(|d| d.url.clone());
+        let primary_url = agent.lead_doc().map(|d| d.url.clone());
         let (returned, outcome, err) = if is_primary {
             agent.actor.eval_document_scripts(
                 turn_state,
