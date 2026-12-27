@@ -270,6 +270,71 @@ pub(super) fn invalidate_doc_layout_cache(vm: &mut Vm, doc_id: u32) {
     }
 }
 
+#[derive(Clone, Copy)]
+struct CisPresenceCache {
+    dom_ptr: usize,
+    style_epoch: u64,
+    mutation_epoch: u64,
+    has_decl: bool,
+}
+
+/// Flush `contain-intrinsic-size: auto` state for the top document only when it holds
+/// remembered/pending CIS entries or contains a `contain-intrinsic` declaration.
+pub(crate) fn flush_cis_for_rendering_if_needed(vm: &mut Vm) {
+    let has_adopted = has_adopted_css_for_doc(vm, None);
+    let cached = get_vm_data::<CisPresenceCache>(vm).copied();
+    let probe = with_doc_dom(vm, None, |state| {
+        let dom = &state.dom;
+        if crate::layout::has_cis_entries(dom) {
+            return (true, None);
+        }
+        let dom_ptr = dom as *const SlabDom as usize;
+        let style_epoch = dom.style_epoch();
+        let mutation_epoch = dom.mutation_epoch();
+        if let Some(c) = cached
+            && c.dom_ptr == dom_ptr
+            && c.style_epoch == style_epoch
+            && c.mutation_epoch == mutation_epoch
+            && !has_adopted
+        {
+            return (c.has_decl, None);
+        }
+        let has_decl = crate::layout::dom_has_cis_declaration(dom);
+        (
+            has_decl,
+            Some(CisPresenceCache {
+                dom_ptr,
+                style_epoch,
+                mutation_epoch,
+                has_decl,
+            }),
+        )
+    });
+    let Ok((mut needs_flush, new_cache)) = probe else {
+        return;
+    };
+    if let Some(entry) = new_cache
+        && !has_adopted
+    {
+        set_vm_data(vm, entry);
+    }
+    if !needs_flush && has_adopted {
+        let adopted = active_adopted_css_for_doc(vm, None);
+        needs_flush = adopted.iter().any(|css| {
+            css.len() >= 17
+                && css
+                    .as_bytes()
+                    .windows(17)
+                    .any(|w| w.eq_ignore_ascii_case(b"contain-intrinsic"))
+        });
+    }
+    if needs_flush {
+        let _ = compute_doc_layout(vm, None, |dom, _tree| {
+            crate::layout::flush_cis_for_rendering(dom);
+        });
+    }
+}
+
 /// Compute or reuse the cached [`LayoutTree`] and [`StyleMap`] for `doc_id`,
 /// calling `f` with the document DOM and fresh layout tree.
 pub(crate) fn compute_doc_layout<R>(

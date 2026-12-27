@@ -19,6 +19,43 @@ thread_local! {
     static PENDING_REMEMBERED_SIZE: RefCell<HashMap<CisKey, CisVal>> = Default::default();
 }
 
+/// Return `true` when `LAST_REMEMBERED_SIZE` or `PENDING_REMEMBERED_SIZE` holds any entry for `dom`.
+pub(crate) fn has_cis_entries(dom: &SlabDom) -> bool {
+    let dom_ptr = dom as *const SlabDom as usize;
+    let has_last = LAST_REMEMBERED_SIZE.with(|cell| {
+        let map = cell.borrow();
+        !map.is_empty() && map.keys().any(|&(ptr, _, _)| ptr == dom_ptr)
+    });
+    if has_last {
+        return true;
+    }
+    PENDING_REMEMBERED_SIZE.with(|cell| {
+        let map = cell.borrow();
+        !map.is_empty() && map.keys().any(|&(ptr, _, _)| ptr == dom_ptr)
+    })
+}
+
+fn contains_contain_intrinsic(text: &str) -> bool {
+    const NEEDLE: &[u8] = b"contain-intrinsic";
+    text.len() >= NEEDLE.len()
+        && text
+            .as_bytes()
+            .windows(NEEDLE.len())
+            .any(|w| w.eq_ignore_ascii_case(NEEDLE))
+}
+
+/// Return `true` when `dom` contains any `contain-intrinsic` declaration in an inline `style`
+/// attribute or a `<style>` element.
+pub(crate) fn dom_has_cis_declaration(dom: &SlabDom) -> bool {
+    for &style_slot in dom.style_slots() {
+        if contains_contain_intrinsic(&dom.text_content(style_slot)) {
+            return true;
+        }
+    }
+    dom.iter_slots()
+        .any(|slot| slot.attr("style").is_some_and(contains_contain_intrinsic))
+}
+
 /// Commit pending last-remembered sizes and prune freed or disconnected entries for `dom`.
 ///
 /// CSS Sizing 4 updates and prunes last remembered sizes once per rendering opportunity
