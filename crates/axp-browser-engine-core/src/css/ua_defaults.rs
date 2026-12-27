@@ -451,7 +451,7 @@ pub(super) fn ua_default_style(
     };
     let color = if is_link { Some(LINK_COLOR) } else { None };
     let text_align = match tag {
-        "center" | "th" | "caption" => TextAlign::Center,
+        "center" | "th" | "caption" | "button" => TextAlign::Center,
         "table" => TextAlign::Start,
         _ => TextAlign::Start,
     };

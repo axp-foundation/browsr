@@ -108,7 +108,7 @@ impl FrameJsRealm {
     }
 
     /// Update the image and `@font-face` snapshot used by script-driven layout queries.
-    pub(super) fn set_layout_resources(
+    pub(crate) fn set_layout_resources(
         &mut self,
         resources: crate::js::doc_layout_cache::LayoutResources,
     ) {

@@ -9,6 +9,7 @@ mod cache;
 mod cache_tests;
 mod damage;
 mod fc;
+mod fc_emit;
 mod flex_grid_fc;
 #[cfg(test)]
 mod flex_grid_tests;
@@ -26,6 +27,7 @@ mod replaced_fc;
 mod sizing;
 #[cfg(test)]
 mod step5_tests;
+mod svg_shapes;
 mod table_fc;
 mod table_widths;
 #[cfg(test)]

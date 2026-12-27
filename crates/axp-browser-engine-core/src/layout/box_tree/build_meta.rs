@@ -113,7 +113,20 @@ pub(super) fn record_element_metadata(
                 tree.table_sections.insert(box_id.0, sec_kind);
             }
         }
-        _ => {}
+        _ => {
+            if let Some(tag) = slot.tag() {
+                if tag.eq_ignore_ascii_case("center") {
+                    tree.html_hints
+                        .insert(box_id.0, super::tree::HtmlLayoutHint::Center);
+                } else if tag.eq_ignore_ascii_case("fieldset") {
+                    tree.html_hints
+                        .insert(box_id.0, super::tree::HtmlLayoutHint::Fieldset);
+                } else if tag.eq_ignore_ascii_case("legend") {
+                    tree.html_hints
+                        .insert(box_id.0, super::tree::HtmlLayoutHint::Legend);
+                }
+            }
+        }
     }
 }
 

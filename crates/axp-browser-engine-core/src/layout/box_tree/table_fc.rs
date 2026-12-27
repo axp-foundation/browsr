@@ -494,8 +494,19 @@ fn emit_placed_rows(
                 fragment: frag,
             });
         }
-        let _ = grid_row.section_box;
-        if let Some(row_box_id) = grid_row.row_box {
+        if let Some(sec_box_id) = grid_row.section_box {
+            push_row_in_section(
+                &mut placed_top,
+                sec_box_id,
+                grid_row.row_box,
+                row_children,
+                origin_x,
+                origin_y,
+                r_top,
+                r_h,
+                total_grid_w,
+            );
+        } else if let Some(row_box_id) = grid_row.row_box {
             placed_top.push(PlacedChild {
                 box_id: row_box_id,
                 x: origin_x,
@@ -518,6 +529,77 @@ fn emit_placed_rows(
         }
     }
     (placed_top, overflow_w)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn push_row_in_section(
+    placed_top: &mut Vec<PlacedChild>,
+    sec_box_id: BoxId,
+    row_box: Option<BoxId>,
+    row_children: Vec<PlacedChild>,
+    origin_x: f32,
+    origin_y: f32,
+    r_top: f32,
+    r_h: f32,
+    total_grid_w: f32,
+) {
+    let row_placed = if let Some(row_box_id) = row_box {
+        vec![PlacedChild {
+            box_id: row_box_id,
+            x: 0.0,
+            y: r_top,
+            fragment: Fragment {
+                width: total_grid_w,
+                height: r_h,
+                overflow_width: total_grid_w,
+                overflow_height: r_h,
+                children: row_children,
+                ..Fragment::default()
+            },
+        }]
+    } else {
+        row_children
+            .into_iter()
+            .map(|mut ch| {
+                ch.y += r_top;
+                ch
+            })
+            .collect()
+    };
+    if let Some(sec) = placed_top
+        .last_mut()
+        .filter(|p: &&mut PlacedChild| p.box_id == sec_box_id)
+    {
+        let sec_top = sec.y - origin_y;
+        let sec_bottom = (r_top + r_h).max(sec_top + sec.fragment.height);
+        sec.fragment.height = (sec_bottom - sec_top).max(0.0);
+        sec.fragment.overflow_height = sec.fragment.height;
+        for mut ch in row_placed {
+            ch.y -= sec_top;
+            sec.fragment.children.push(ch);
+        }
+    } else {
+        let sec_children: Vec<PlacedChild> = row_placed
+            .into_iter()
+            .map(|mut ch| {
+                ch.y -= r_top;
+                ch
+            })
+            .collect();
+        placed_top.push(PlacedChild {
+            box_id: sec_box_id,
+            x: origin_x,
+            y: origin_y + r_top,
+            fragment: Fragment {
+                width: total_grid_w,
+                height: r_h,
+                overflow_width: total_grid_w,
+                overflow_height: r_h,
+                children: sec_children,
+                ..Fragment::default()
+            },
+        });
+    }
 }
 
 pub(super) fn table_border_gaps(style: &ComputedStyle) -> (f32, f32) {

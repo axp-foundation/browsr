@@ -4,6 +4,7 @@ use crate::dom::parse_html_chunked;
 use crate::js::{JsLimits, execute_document_scripts};
 
 const LAYOUT_BASICS_HTML: &str = include_str!("layout_basics_fixture.html");
+const LAYOUT_COMBINED_HTML: &str = include_str!("layout_combined_fixture.html");
 
 #[test]
 fn layout_basics_all_64_cases_pass() {
@@ -27,6 +28,61 @@ fn layout_basics_all_64_cases_pass() {
         rn.trim(),
         "0",
         "layout-basics.html failures ({rn} wrong):\n{log}"
+    );
+}
+
+#[test]
+fn layout_combined_all_58_cases_pass() {
+    let mut dom = parse_html_chunked(LAYOUT_COMBINED_HTML);
+    let limits = JsLimits {
+        max_created_elements: 65_536,
+        ..JsLimits::default()
+    };
+    let mut realm = crate::js::FrameJsRealm::new(1);
+    if let (Ok(regular), Ok(bold)) = (
+        std::fs::read("/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf"),
+        std::fs::read("/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf"),
+    ) {
+        let mut ff = crate::font_face::FontFaceRegistry::new();
+        for (weight, bytes) in [(400u16, regular), (700u16, bold)] {
+            ff.register(crate::font_face::FontFaceRule {
+                family: "Arial".to_owned(),
+                sources: Vec::new(),
+                weight_min: weight,
+                weight_max: weight,
+                italic: false,
+                stretch_min: 100.0,
+                stretch_max: 100.0,
+                unicode_ranges: Vec::new(),
+                load_state: crate::font_face::FontFaceLoadState::Loaded,
+                bytes: Some(bytes),
+                font_id: Some(crate::fonts::FontId::next()),
+            });
+        }
+        realm.set_layout_resources(crate::js::LayoutResources {
+            images: None,
+            font_faces: Some(std::sync::Arc::new(ff)),
+            resource_epoch: 1,
+        });
+    }
+    let fetch_cache = crate::js::http_cache::FetchCacheStore::default();
+    let _outcome = realm
+        .eval_document_scripts(&mut dom, limits, None, None, None, &fetch_cache)
+        .expect("execute layout-combined.html");
+
+    let text_by_id = |id: &str| -> String {
+        dom.iter_slots()
+            .find(|s| s.attr("id") == Some(id))
+            .map(|s| dom.text_content(s.slot_index))
+            .unwrap_or_default()
+    };
+
+    let rn = text_by_id("rn");
+    let log = text_by_id("log");
+    assert_eq!(
+        rn.trim(),
+        "0",
+        "layout-combined.html failures ({rn} wrong):\n{log}"
     );
 }
 

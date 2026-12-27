@@ -1,12 +1,13 @@
 //! Common formatting-context interface, float exclusion space, and `LayoutTree` bridge.
 
-use crate::css::{ClearMode, ComputedStyle, Overflow, Position, StyleMap, Visibility};
+use crate::css::{ClearMode, ComputedStyle, Position, StyleMap, Visibility};
 use crate::dom::SlabDom;
 use crate::layout::tree::{
-    BoxPaintEffects, HitLayer, InlineElementFragment, InlineRun, LayoutBox, LayoutTree, Rect,
-    Viewport,
+    HitLayer, InlineElementFragment, InlineRun, LayoutBox, LayoutTree, Rect, Viewport,
 };
 
+pub(super) use super::fc_emit::has_dom_ancestor_inert_or_disabled;
+use super::fc_emit::{build_layout_box, compute_overflow_clip, has_dom_ancestor_top_layer};
 use super::tree::{BoxId, BoxKind, BoxTree};
 
 /// Available space along one axis supplied to a formatting context.
@@ -184,6 +185,7 @@ impl FloatRect {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct FloatSpace {
     floats: Vec<FloatRect>,
+    last_float_top: f32,
 }
 
 impl FloatSpace {
@@ -201,7 +203,14 @@ impl FloatSpace {
 
     /// Record a placed float rectangle.
     pub fn push(&mut self, rect: FloatRect) {
+        self.last_float_top = self.last_float_top.max(rect.y);
         self.floats.push(rect);
+    }
+
+    /// Return the top coordinate of the lowest previously placed float (CSS 2.1 §9.5.1 rule 5).
+    #[must_use]
+    pub fn last_float_top(&self) -> f32 {
+        self.last_float_top
     }
 
     /// Return all recorded float rectangles.
@@ -354,6 +363,108 @@ pub fn fragment_to_layout_tree(
 }
 
 #[allow(clippy::too_many_arguments)]
+fn emit_svg_children_if_needed(
+    tree: &BoxTree,
+    placed: &PlacedChild,
+    kind: BoxKind,
+    dom: &SlabDom,
+    styles: &StyleMap,
+    default_style: &ComputedStyle,
+    slot_idx: u32,
+    abs_pos: (f32, f32),
+    offset_parent: Option<u32>,
+    clip_rect: Option<Rect>,
+    flags: (HitLayer, i32, bool, bool),
+    paint_order: &mut u32,
+    boxes: &mut Vec<LayoutBox>,
+) {
+    if kind == BoxKind::Replaced
+        && tree
+            .replaced_meta(placed.box_id)
+            .is_some_and(|m| m.kind == super::tree::ReplacedKind::Svg)
+    {
+        super::svg_shapes::emit_svg_for_frame(
+            dom,
+            styles,
+            default_style,
+            slot_idx,
+            abs_pos.0,
+            abs_pos.1,
+            placed.fragment.width,
+            placed.fragment.height,
+            offset_parent,
+            clip_rect,
+            flags.0,
+            flags.1,
+            flags.2,
+            flags.3,
+            paint_order,
+            boxes,
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_node_and_svg(
+    tree: &BoxTree,
+    frame: &WalkFrame<'_>,
+    node: &super::tree::LayoutBoxNode,
+    node_style: &ComputedStyle,
+    dom: &SlabDom,
+    styles: &StyleMap,
+    default_style: &ComputedStyle,
+    abs_pos: (f32, f32),
+    own_clip: Option<Rect>,
+    child_clip: Option<Rect>,
+    next_offset_parent: Option<u32>,
+    flags: (HitLayer, i32, bool, bool),
+    paint_order: &mut u32,
+    boxes: &mut Vec<LayoutBox>,
+) -> Option<u32> {
+    let mut my_slot = frame.parent_slot;
+    if let Some(slot_idx) = node.dom_slot
+        && let Some(lb) = build_layout_box(
+            node,
+            slot_idx,
+            Some(node_style),
+            &frame.placed.fragment,
+            abs_pos.0,
+            abs_pos.1,
+            frame.parent_slot,
+            frame.offset_parent,
+            own_clip,
+            *paint_order,
+            flags.0,
+            flags.1,
+            flags.2,
+            flags.3,
+        )
+    {
+        *paint_order = paint_order.saturating_add(1);
+        boxes.push(lb);
+        if node.pseudo.is_none() {
+            my_slot = Some(slot_idx);
+        }
+        emit_svg_children_if_needed(
+            tree,
+            frame.placed,
+            node.kind,
+            dom,
+            styles,
+            default_style,
+            slot_idx,
+            abs_pos,
+            next_offset_parent,
+            child_clip,
+            flags,
+            paint_order,
+            boxes,
+        );
+    }
+    my_slot
+}
+
+#[allow(clippy::too_many_arguments)]
 fn process_walk_frame<'a>(
     frame: WalkFrame<'a>,
     tree: &BoxTree,
@@ -379,34 +490,25 @@ fn process_walk_frame<'a>(
         styles,
         viewport,
     );
-    let (node_layer, node_z, node_inert, node_sensitive) =
+    let flags @ (node_layer, node_z, node_inert, node_sensitive) =
         resolve_frame_flags(&frame, node.dom_slot, node_style, dom);
 
-    let mut my_slot = frame.parent_slot;
-    if let Some(slot_idx) = node.dom_slot
-        && let Some(lb) = build_layout_box(
-            node,
-            slot_idx,
-            Some(node_style),
-            &placed.fragment,
-            abs_x,
-            abs_y,
-            frame.parent_slot,
-            frame.offset_parent,
-            own_clip,
-            *paint_order,
-            node_layer,
-            node_z,
-            node_inert,
-            node_sensitive,
-        )
-    {
-        *paint_order = paint_order.saturating_add(1);
-        boxes.push(lb);
-        if node.pseudo.is_none() {
-            my_slot = Some(slot_idx);
-        }
-    }
+    let my_slot = emit_node_and_svg(
+        tree,
+        &frame,
+        node,
+        node_style,
+        dom,
+        styles,
+        &default_style,
+        (abs_x, abs_y),
+        own_clip,
+        child_clip,
+        next_offset_parent,
+        flags,
+        paint_order,
+        boxes,
+    );
     let inline_owned = super::inline_boxes::emit_inline_element_boxes(
         &placed.fragment.inline_fragments,
         dom,
@@ -656,138 +758,4 @@ fn emit_inline_run_boxes(
         });
         *paint_order = paint_order.saturating_add(1);
     }
-}
-
-pub(super) fn has_dom_ancestor_inert_or_disabled(dom: &SlabDom, mut slot_idx: u32) -> bool {
-    let mut guard = 0usize;
-    while guard < 256 {
-        let Some(slot) = dom.get(slot_idx) else {
-            return false;
-        };
-        if slot.attr("inert").is_some() || slot.attr("disabled").is_some() {
-            return true;
-        }
-        if slot.parent == crate::dom::NO_NODE {
-            return false;
-        }
-        slot_idx = slot.parent;
-        guard += 1;
-    }
-    false
-}
-
-fn has_dom_ancestor_top_layer(dom: &SlabDom, mut slot_idx: u32) -> bool {
-    let mut guard = 0usize;
-    while guard < 256 {
-        let Some(slot) = dom.get(slot_idx) else {
-            return false;
-        };
-        if crate::layout::taffy_style::is_open_dialog_slot(slot) || slot.attr("popover").is_some() {
-            return true;
-        }
-        if slot.parent == crate::dom::NO_NODE {
-            return false;
-        }
-        slot_idx = slot.parent;
-        guard += 1;
-    }
-    false
-}
-
-fn compute_overflow_clip(
-    style: &ComputedStyle,
-    abs_x: f32,
-    abs_y: f32,
-    width: f32,
-    height: f32,
-    parent_clip: Option<Rect>,
-) -> Option<Rect> {
-    let clips_x = style.overflow_x != Overflow::Visible;
-    let clips_y = style.overflow_y != Overflow::Visible;
-    if !clips_x && !clips_y {
-        return parent_clip;
-    }
-    let unbound = 1.0e9_f32;
-    let own = Rect {
-        x: if clips_x { abs_x } else { -unbound },
-        y: if clips_y { abs_y } else { -unbound },
-        width: if clips_x {
-            width.max(0.0)
-        } else {
-            2.0 * unbound
-        },
-        height: if clips_y {
-            height.max(0.0)
-        } else {
-            2.0 * unbound
-        },
-    };
-    match parent_clip {
-        Some(prev) => prev.intersect(&own).or(Some(Rect {
-            x: own.x,
-            y: own.y,
-            width: 0.0,
-            height: 0.0,
-        })),
-        None => Some(own),
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn build_layout_box(
-    node: &super::tree::LayoutBoxNode,
-    slot_idx: u32,
-    style: Option<&ComputedStyle>,
-    frag: &Fragment,
-    abs_x: f32,
-    abs_y: f32,
-    parent_slot: Option<u32>,
-    offset_parent_slot: Option<u32>,
-    clip_rect: Option<Rect>,
-    paint_order: u32,
-    layer: HitLayer,
-    z_index: i32,
-    inert_or_disabled: bool,
-    is_sensitive: bool,
-) -> Option<LayoutBox> {
-    let default_style = ComputedStyle::default();
-    let s = style.unwrap_or(&default_style);
-    let mut effects = BoxPaintEffects::from_style(s);
-    if !frag.inline_runs.is_empty() || !frag.inline_fragments.is_empty() {
-        let eff = effects.get_or_insert_with(|| Box::new(BoxPaintEffects::default()));
-        eff.inline_runs.clone_from(&frag.inline_runs);
-        eff.inline_fragments.clone_from(&frag.inline_fragments);
-    }
-    Some(LayoutBox {
-        slot_index: slot_idx,
-        slot_generation: node.slot_generation,
-        parent_slot,
-        offset_parent_slot,
-        bounds: Rect {
-            x: abs_x,
-            y: abs_y,
-            width: frag.width,
-            height: frag.height,
-        },
-        clip_rect,
-        layer,
-        z_index,
-        paint_order,
-        visible: s.visibility == Visibility::Visible,
-        pointer_events_none: s.pointer_events_none,
-        is_text: node.kind == BoxKind::Text,
-        is_pseudo: node.pseudo.is_some(),
-        inert_or_disabled,
-        is_sensitive,
-        is_sticky: s.position == Position::Sticky,
-        is_fixed: s.position == Position::Fixed,
-        background: s.background,
-        color: s.color,
-        border_color: s.border_color,
-        border_width: s.border_width,
-        border_radius: s.border_radius,
-        font_size: s.font_size,
-        opacity: s.opacity,
-        effects,
-    })
 }

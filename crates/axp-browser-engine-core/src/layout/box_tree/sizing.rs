@@ -329,3 +329,40 @@ pub(super) fn resolve_float_side(float: Float, is_rtl: bool) -> Option<FloatSide
 pub(super) fn finite_nonneg(v: f32) -> f32 {
     if v.is_finite() && v > 0.0 { v } else { 0.0 }
 }
+
+/// Accumulator implementing CSS 2.1 §8.3.1 positive/negative margin collapsing.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct MarginCollapse {
+    pos: f32,
+    neg: f32,
+}
+
+impl MarginCollapse {
+    pub(super) fn from_margin(m: f32) -> Self {
+        if m >= 0.0 {
+            Self { pos: m, neg: 0.0 }
+        } else {
+            Self { pos: 0.0, neg: m }
+        }
+    }
+
+    pub(super) fn push(&mut self, m: f32) {
+        if m >= 0.0 {
+            self.pos = self.pos.max(m);
+        } else {
+            self.neg = self.neg.min(m);
+        }
+    }
+
+    pub(super) fn resolve(self) -> f32 {
+        self.pos + self.neg
+    }
+}
+
+pub(super) fn collapse_pair(a: f32, b: f32) -> f32 {
+    let mut mc = MarginCollapse::from_margin(a);
+    if b != 0.0 {
+        mc.push(b);
+    }
+    mc.resolve()
+}

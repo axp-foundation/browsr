@@ -426,7 +426,8 @@ pub(super) fn resolve_element_style(
     let mut flags = InheritedFlags {
         direction_set,
         color_set: style.color.is_some(),
-        text_align_set: matches!(tag, "center" | "th" | "caption" | "table"),
+        text_align_set: matches!(tag, "center" | "th" | "caption" | "table" | "button"),
+        line_height_set: matches!(tag, "input" | "button" | "select"),
         font_size_set: (style.font_size - parent_style.font_size).abs() > f32::EPSILON,
         white_space_set: style.white_space != parent_style.white_space,
         ..InheritedFlags::default()

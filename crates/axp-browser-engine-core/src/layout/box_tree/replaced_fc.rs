@@ -128,7 +128,7 @@ pub(super) fn layout_replaced_box(
         ),
     };
 
-    let (nat_w, nat_h, nat_ratio) = intrinsic_size_from_meta(meta, style, space);
+    let (nat_w, nat_h, nat_ratio) = intrinsic_size_from_meta(meta, style, space, fonts);
 
     // CSS explicit width/height always win over intrinsic size.
     let (mut content_w, mut content_h) = match (css_w, css_h) {
@@ -258,26 +258,63 @@ fn layout_button_with_children(
         .max(0.0)
     });
     let mut floats = FloatSpace::new();
+    let content_w = if let Some(w) = css_w {
+        w
+    } else {
+        let mut memo = super::memo::LayoutMemo::new();
+        super::intrinsic_sizing::measure_inline_intrinsic_width(
+            tree,
+            box_id,
+            style,
+            styles,
+            ConstraintSpace {
+                sizing_mode: SizingMode::MaxContent,
+                ..space
+            },
+            fonts,
+            &mut memo,
+        )
+        .min(avail_w)
+        .max(0.0)
+    };
     let inner_space = ConstraintSpace {
-        available_width: AvailableSize::Definite(avail_w),
+        available_width: AvailableSize::Definite(content_w),
         available_height: css_h.map_or(AvailableSize::Indefinite, AvailableSize::Definite),
-        pct_base_width: Some(avail_w),
+        pct_base_width: Some(content_w),
         pct_base_height: css_h,
-        sizing_mode: SizingMode::FitContent,
+        sizing_mode: SizingMode::Normal,
         viewport: space.viewport,
     };
-    let inner =
+    let mut inner =
         super::inline_fc::layout_inline_box(tree, box_id, styles, inner_space, &mut floats, fonts);
-    let content_w = css_w.unwrap_or(inner.overflow_width.max(0.0));
     let content_h = css_h.unwrap_or(inner.height.max(0.0));
+    let pad_x = edges.border[3] + edges.padding[3];
+    let pad_y = edges.border[0] + edges.padding[0];
+    let dy = ((content_h - inner.height) * 0.5).max(0.0);
+    let ox = pad_x;
+    let oy = pad_y + dy;
+    if ox != 0.0 || oy != 0.0 {
+        for ch in &mut inner.children {
+            ch.x += ox;
+            ch.y += oy;
+        }
+        for run in &mut inner.inline_runs {
+            run.x += ox;
+            run.y += oy;
+        }
+        for ifrag in &mut inner.inline_fragments {
+            ifrag.rect.x += ox;
+            ifrag.rect.y += oy;
+        }
+    }
     let width = content_w + edges.h_bp();
     let height = content_h + edges.v_bp();
     Fragment {
         width,
         height,
-        baseline: inner.baseline.or(Some(height)),
-        overflow_width: width.max(inner.overflow_width),
-        overflow_height: height.max(inner.overflow_height),
+        baseline: inner.baseline.map(|b| b + oy).or(Some(height)),
+        overflow_width: width.max(inner.overflow_width + ox),
+        overflow_height: height.max(inner.overflow_height + oy),
         margin_collapsed_top: 0.0,
         margin_collapsed_bottom: 0.0,
         inline_runs: inner.inline_runs,
@@ -290,6 +327,7 @@ fn intrinsic_size_from_meta(
     meta: Option<ReplacedMeta>,
     style: &ComputedStyle,
     _space: ConstraintSpace,
+    fonts: FontContext<'_>,
 ) -> (Option<f32>, Option<f32>, Option<f32>) {
     let css_ratio = style
         .aspect_ratio
@@ -297,6 +335,26 @@ fn intrinsic_size_from_meta(
         .map(|ar| ar.ratio);
     let Some(m) = meta else {
         return (None, None, css_ratio);
+    };
+    let is_form_control = matches!(
+        m.kind,
+        ReplacedKind::Input | ReplacedKind::Button | ReplacedKind::Select | ReplacedKind::Textarea
+    );
+    let normal_lh = || {
+        let axes = crate::shaping_metrics::VariableAxisConfig::from_css(
+            style.font_weight,
+            style.font_stretch,
+        );
+        fonts
+            .with_font(style, " ", |font, _| {
+                crate::layout::text_measure::resolve_line_height_px(
+                    font,
+                    style.font_size,
+                    axes,
+                    crate::css::LineHeight::Normal,
+                )
+            })
+            .max(style.font_size)
     };
     let (nat_w, nat_h) = match m.kind {
         ReplacedKind::Img | ReplacedKind::Svg => {
@@ -323,11 +381,11 @@ fn intrinsic_size_from_meta(
                 (Some(13.0), Some(13.0))
             } else {
                 let w = m.text_cols.map_or(170.0, |c| (c as f32 * 8.0).max(24.0));
-                (Some(w), Some(21.0))
+                (Some(w), Some(normal_lh()))
             }
         }
-        ReplacedKind::Button => (Some(64.0), Some(22.0)),
-        ReplacedKind::Select => (Some(120.0), Some(21.0)),
+        ReplacedKind::Button => (Some(64.0), Some(normal_lh())),
+        ReplacedKind::Select => (Some(120.0), Some(normal_lh())),
         ReplacedKind::Textarea => {
             let w = m.text_cols.map_or(160.0, |c| (c as f32 * 8.0).max(40.0));
             let h = m.text_rows.map_or(36.0, |r| (r as f32 * 16.0).max(20.0));
@@ -337,6 +395,7 @@ fn intrinsic_size_from_meta(
     let ratio = match style.aspect_ratio {
         Some(ar) if !ar.auto && ar.ratio.is_finite() && ar.ratio > 0.0 => Some(ar.ratio),
         Some(ar) if ar.auto => m.natural_ratio.or(Some(ar.ratio)),
+        _ if is_form_control => None,
         _ => m.natural_ratio.or_else(|| {
             let (w, h) = (nat_w?, nat_h?);
             let r = w / h;

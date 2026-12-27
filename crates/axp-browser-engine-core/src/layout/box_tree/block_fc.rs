@@ -22,8 +22,8 @@ use super::positioned_fc::{
 use super::replaced_fc::{apply_aspect_ratio_to_block, layout_replaced_box};
 pub(super) use super::sizing::{BoxEdgesResolved, resolve_edges};
 use super::sizing::{
-    clamp_height, compute_auto_margin_x, resolve_content_width, resolve_explicit_height,
-    resolve_float_side,
+    MarginCollapse, clamp_height, collapse_pair, compute_auto_margin_x, resolve_content_width,
+    resolve_explicit_height, resolve_float_side,
 };
 use super::table_fc::layout_table_box;
 use super::tree::{BoxId, BoxKind, BoxTree, FormattingContext};
@@ -58,35 +58,6 @@ impl FontContext<'_> {
         }
         let bundled = crate::layout::taffy_style::cached_bundled_font_identified(style);
         f(bundled.map(|(_, rf)| rf), bundled.map(|(id, _)| id))
-    }
-}
-
-/// Accumulator implementing CSS 2.1 §8.3.1 positive/negative margin collapsing.
-#[derive(Debug, Clone, Copy, Default)]
-struct MarginCollapse {
-    pos: f32,
-    neg: f32,
-}
-
-impl MarginCollapse {
-    fn from_margin(m: f32) -> Self {
-        if m >= 0.0 {
-            Self { pos: m, neg: 0.0 }
-        } else {
-            Self { pos: 0.0, neg: m }
-        }
-    }
-
-    fn push(&mut self, m: f32) {
-        if m >= 0.0 {
-            self.pos = self.pos.max(m);
-        } else {
-            self.neg = self.neg.min(m);
-        }
-    }
-
-    fn resolve(self) -> f32 {
-        self.pos + self.neg
     }
 }
 
@@ -540,7 +511,12 @@ fn layout_block_children(
         explicit_h.or_else(|| (Some(box_id) == tree.root()).then_some(space.viewport.height));
     let child_space = space.for_child(content_w, child_pct_h);
 
+    let parent_hint = tree.html_hint(box_id);
+    let is_center_tag = parent_hint == Some(super::tree::HtmlLayoutHint::Center);
+    let is_fieldset = parent_hint == Some(super::tree::HtmlLayoutHint::Fieldset);
     let mut flow = BlockFlowState::default();
+    let mut first_legend_h = 0.0f32;
+    let mut checked_legend = false;
     for &cid in tree.children(box_id) {
         let Some(cnode) = tree.get(cid) else {
             continue;
@@ -565,6 +541,10 @@ fn layout_block_children(
             flow.placed.push(float_child);
             continue;
         }
+        let is_first_legend = is_fieldset
+            && !checked_legend
+            && tree.html_hint(cid) == Some(super::tree::HtmlLayoutHint::Legend);
+        checked_legend = true;
         place_in_flow_child(
             tree,
             cid,
@@ -574,6 +554,7 @@ fn layout_block_children(
             content_x0,
             content_y0,
             is_rtl,
+            is_center_tag,
             can_collapse_top,
             styles,
             child_space,
@@ -584,6 +565,9 @@ fn layout_block_children(
             memo,
             &mut flow,
         );
+        if is_first_legend && let Some(legend_pc) = flow.placed.last() {
+            first_legend_h = legend_pc.fragment.height;
+        }
     }
 
     let trailing_collapsed = if can_collapse_bottom && flow.seen_in_flow {
@@ -592,6 +576,13 @@ fn layout_block_children(
         flow.y += flow.pending_margin.resolve();
         0.0
     };
+    if is_fieldset && first_legend_h > 0.0 && parent_edges.border[0] > 0.0 {
+        let overlap = first_legend_h.min(parent_edges.border[0]);
+        for pc in &mut flow.placed {
+            pc.y -= overlap;
+        }
+        flow.y = (flow.y - overlap).max(0.0);
+    }
 
     BlockChildrenOutput {
         content_h: flow.y.max(0.0),
@@ -624,6 +615,7 @@ fn place_in_flow_child(
     content_x0: f32,
     content_y0: f32,
     is_rtl: bool,
+    is_center_parent: bool,
     can_collapse_top: bool,
     styles: &StyleMap,
     child_space: ConstraintSpace,
@@ -667,7 +659,13 @@ fn place_in_flow_child(
     flow.y = next_flow;
     flow.pending_margin = next_pending;
     flow.seen_in_flow = true;
-    let x = content_x0 + compute_auto_margin_x(content_w, frag.width, cstyle, cedges);
+    let margin_x = if is_center_parent && !cstyle.margin_auto.left && !cstyle.margin_auto.right {
+        let remaining = (content_w - frag.width - cedges.h_margin()).max(0.0);
+        cedges.margin[3] + remaining * 0.5
+    } else {
+        compute_auto_margin_x(content_w, frag.width, cstyle, cedges)
+    };
+    let x = content_x0 + margin_x;
     let mut pc = PlacedChild {
         box_id: cid,
         x,
@@ -720,14 +718,6 @@ fn advance_block_y(
     }
 }
 
-fn collapse_pair(a: f32, b: f32) -> f32 {
-    let mut mc = MarginCollapse::from_margin(a);
-    if b != 0.0 {
-        mc.push(b);
-    }
-    mc.resolve()
-}
-
 #[allow(clippy::too_many_arguments)]
 fn place_float_child(
     tree: &BoxTree,
@@ -760,7 +750,9 @@ fn place_float_child(
         layout_block_box_with_memo(tree, cid, styles, fspace, &mut empty_floats, fonts, memo);
     let fw = frag.width + cedges.h_margin();
     let fh = frag.height + cedges.v_margin();
-    let start_y = floats.clear_y(cstyle.clear, flow_y, is_rtl);
+    let start_y = floats
+        .clear_y(cstyle.clear, flow_y, is_rtl)
+        .max(floats.last_float_top());
     let (fx, fy) = floats.place_float(side, start_y, fw, fh, content_w);
     floats.push(FloatRect {
         x: fx,

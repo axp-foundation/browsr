@@ -540,7 +540,7 @@ fn measure_text_intrinsic_width(
     acc.finish()
 }
 
-fn measure_inline_intrinsic_width(
+pub(super) fn measure_inline_intrinsic_width(
     tree: &BoxTree,
     root_id: BoxId,
     container_style: &ComputedStyle,

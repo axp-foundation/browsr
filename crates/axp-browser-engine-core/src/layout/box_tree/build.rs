@@ -54,6 +54,7 @@ pub(crate) fn build_box_tree_with_resources(
         table_sections: HashMap::new(),
         replaced_meta: HashMap::new(),
         pseudo_styles: HashMap::new(),
+        html_hints: HashMap::new(),
     };
     if let Some(ps_map) = pseudo_styles {
         tree.pseudo_styles.reserve(ps_map.len());

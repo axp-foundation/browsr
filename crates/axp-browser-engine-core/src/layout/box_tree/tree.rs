@@ -256,6 +256,14 @@ pub struct ReplacedMeta {
     pub text_rows: Option<u32>,
 }
 
+/// Minimal HTML-element layout behavior hints kept out of `LayoutBoxNode`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum HtmlLayoutHint {
+    Center,
+    Fieldset,
+    Legend,
+}
+
 /// Arena-allocated layout box tree built from a `SlabDom` and `StyleMap`.
 #[derive(Debug, Clone, Default)]
 pub struct BoxTree {
@@ -268,6 +276,7 @@ pub struct BoxTree {
     pub(super) table_sections: HashMap<u32, TableSectionKind>,
     pub(super) replaced_meta: HashMap<u32, ReplacedMeta>,
     pub(super) pseudo_styles: HashMap<(u32, PseudoKind), ComputedStyle>,
+    pub(super) html_hints: HashMap<u32, HtmlLayoutHint>,
 }
 
 impl BoxTree {
@@ -315,6 +324,12 @@ impl BoxTree {
     pub fn box_for_slot(&self, dom_slot: u32) -> Option<BoxId> {
         let &raw = self.by_dom_slot.get(dom_slot as usize)?;
         (raw != ABSENT_BOX).then_some(BoxId(raw))
+    }
+
+    /// Return the HTML layout hint for `id`, if any.
+    #[must_use]
+    pub(super) fn html_hint(&self, id: BoxId) -> Option<HtmlLayoutHint> {
+        self.html_hints.get(&id.0).copied()
     }
 
     /// Return cell spanning metadata for `id`, defaulting to `1x1`.
