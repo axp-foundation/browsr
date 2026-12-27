@@ -15,6 +15,7 @@ use crate::js::ecmar_rt::{
 };
 use crate::js::iframe::{ChildWindowHandle, child_window_store, child_window_store_mut};
 use crate::js::iframe_lifecycle::{is_callable, restore_window_globals, swap_window_globals};
+use crate::js::iframe_nav_obj_proxy::{is_plain_frame_object, wrap_cross_frame_callback_args};
 pub(crate) use crate::js::iframe_src::{
     build_child_location, child_loc_set_href, extract_top_level_decls, reset_iframe_for_src,
 };
@@ -77,9 +78,9 @@ fn ensure_frame_proxy_fns(vm: &mut Vm) -> EcmaResult<FrameProxyFnCache> {
 }
 
 #[derive(Clone, Copy)]
-struct FrameProxyTarget {
-    target_doc_id: Option<u32>,
-    target_win: Handle,
+pub(super) struct FrameProxyTarget {
+    pub(super) target_doc_id: Option<u32>,
+    pub(super) target_win: Handle,
 }
 
 impl HostData for FrameProxyTarget {
@@ -408,7 +409,7 @@ fn frame_proxy_own_keys(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaRes
     )?))
 }
 
-fn wrap_frame_fn_proxy(
+pub(super) fn wrap_frame_fn_proxy(
     vm: &mut Vm,
     target_fn: JsValue,
     data: FrameProxyTarget,
@@ -521,6 +522,9 @@ fn frame_proxy_get(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<J
         val = g;
     }
     if !is_callable(val) || key == "postMessage" || is_builtin_ctor_key(&key) {
+        if !same_frame && !is_callable(val) && is_plain_frame_object(vm, val, &key) {
+            return wrap_instance_if_object(vm, val, data);
+        }
         return Ok(val);
     }
     let is_timer = matches!(
@@ -653,12 +657,15 @@ fn call_in_frame_context(
         .as_handle()
         .and_then(|h| vm.heap.array(h).map(|items| items.to_vec()))
         .unwrap_or_default();
+    let caller_doc_id = with_bridge(vm, |s| s.active_doc).ok().flatten();
     if wrap_first_cb
         && data.target_doc_id.is_some()
         && let Some(first) = call_args.first_mut()
         && is_callable(*first)
     {
         *first = wrap_frame_fn_proxy(vm, *first, data, false)?;
+    } else if !wrap_first_cb {
+        wrap_cross_frame_callback_args(vm, &mut call_args, caller_doc_id, data.target_doc_id)?;
     }
     let target_doc = get_prop(vm, data.target_win, "document")?;
     let target_loc = if let Some(loc) = vm

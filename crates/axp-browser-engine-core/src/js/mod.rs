@@ -77,6 +77,7 @@ pub(crate) mod iframe_globals;
 pub(crate) mod iframe_leak_check;
 mod iframe_lifecycle;
 mod iframe_nav;
+mod iframe_nav_obj_proxy;
 mod iframe_prototypes;
 mod iframe_src;
 mod iframe_store;

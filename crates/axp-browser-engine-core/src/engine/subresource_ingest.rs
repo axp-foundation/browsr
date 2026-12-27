@@ -1961,4 +1961,64 @@ document.body.appendChild(s);
             "intrinsic <img> dimensions must survive stylesheet and font ingestion"
         );
     }
+
+    #[test]
+    fn same_origin_iframe_document_open_and_cross_frame_object_methods() {
+        let mut renderer = CoreRenderer::new();
+        let html = r#"<!doctype html><html><body>
+            <div id="log"></div>
+            <script>
+              window.runs = 0;
+              window.sameDoc = false;
+              window.controller = {
+                step: function(fn) { fn(); },
+                done: function() {
+                  var el = document.createElement("div");
+                  el.id = "done";
+                  el.textContent = [window.runs, window.sameDoc, document === window.document].join("|");
+                  document.body.appendChild(el);
+                }
+              };
+              window.recordOpen = function(ok) { window.sameDoc = ok; };
+            </script>
+            <iframe src="https://example.test/child.html"></iframe>
+        </body></html>"#;
+        let RendererToHost::Navigated { frame_id, .. } = renderer
+            .open_url(
+                1,
+                "https://example.test/parent.html",
+                Some(html),
+                Vec::new(),
+            )
+            .expect("open parent")
+        else {
+            panic!("expected Navigated");
+        };
+        let child_html = r#"<script>
+            parent.runs = parent.runs + 1;
+            parent.controller.step(function() {
+                parent.recordOpen(document.open() === document);
+            });
+            setTimeout(function() { parent.controller.done(); }, 0);
+            document.close();
+        </script>"#;
+        let _ = renderer.ingest_completed_subresource(make_completed(
+            1,
+            frame_id,
+            "document",
+            "https://example.test/child.html",
+            "text/html",
+            child_html,
+        ));
+        let _ = renderer.tick_frame(frame_id, 16).expect("tick 1");
+        let _ = renderer.tick_frame(frame_id, 16).expect("tick 2");
+        let RendererToHost::QuerySelectorTextResult { found, text } = renderer
+            .query_selector_text(frame_id, "#done")
+            .expect("query #done")
+        else {
+            panic!("expected QuerySelectorTextResult");
+        };
+        assert!(found, "#done must be appended to parent document");
+        assert_eq!(text.as_deref(), Some("1|true|true"));
+    }
 }
