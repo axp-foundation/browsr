@@ -750,6 +750,8 @@ impl<'a, 'f> Bridge<'a, 'f> {
                 self.styles,
                 &recs,
                 &mut self.boxes,
+                self.resolve_font,
+                font_cache,
             );
         }
     }

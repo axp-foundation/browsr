@@ -19,6 +19,8 @@ mod table_sizing;
 mod taffy_block_align;
 mod taffy_bridge;
 mod taffy_extract;
+mod taffy_grid_align;
+mod taffy_grid_baseline;
 mod taffy_grid_post;
 mod taffy_measure;
 mod taffy_style;

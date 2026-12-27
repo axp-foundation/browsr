@@ -1,23 +1,22 @@
 //! Post-layout helpers for CSS Grid scroll overflow, inline-grid line flow,
 //! first-baseline alignment, and RTL grid child mirroring.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 
 use taffy::NodeId;
 
-use crate::css::{
-    AlignKeyword, ComputedStyle, Display, GridLine, Length, Overflow, Position, StyleMap,
-};
+use crate::css::{ComputedStyle, Display, Length, Overflow, StyleMap};
 use crate::dom::{NodeKind, SlabDom};
-use crate::shaping_metrics::VariableAxisConfig;
 
 use super::float_layout::FloatChildRecord;
 use super::layout_arena::{LayoutArena, LayoutNodeCtx};
-use super::taffy_bridge::finite_or;
+use super::taffy_bridge::{LayoutFontResolver, finite_or};
+use super::taffy_grid_align as ga;
+use super::taffy_grid_baseline as gb;
 use super::taffy_measure::{PostExtractFlags, apply_post_extract_reflow};
-use super::taffy_style::cached_bundled_font;
-use super::text_measure::{TextLayoutProps, measure_line_width_with_props};
-use super::tree::{LayoutBox, Rect};
+use super::taffy_style::FontRefCache;
+use super::tree::LayoutBox;
 
 /// Return `true` when `style` establishes a scroll container (`auto`, `scroll`, or `hidden`).
 fn is_scroll_container(style: &ComputedStyle) -> bool {
@@ -155,12 +154,13 @@ pub(super) fn needs_post_extract_records(
             .filter(|s| s.is_some_and(|sl| is_inline_grid_style(styles.get(&sl))))
             .count()
             >= 2;
-    flags.needs_records() || is_rtl_grid || has_ig
+    let needs_grid_bl = gb::needs_grid_baseline_alignment(style, styles, child_slots);
+    flags.needs_records() || is_rtl_grid || has_ig || needs_grid_bl
 }
 
-/// Run post-extract reflow, inline-grid line alignment, and RTL grid mirroring.
+/// Run post-extract reflow, grid baseline alignment, inline-grid line alignment, and RTL grid mirroring.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn apply_children_post_extract(
+pub(super) fn apply_children_post_extract<'f>(
     flags: PostExtractFlags,
     is_rtl_grid: bool,
     style: &ComputedStyle,
@@ -173,6 +173,8 @@ pub(super) fn apply_children_post_extract(
     styles: &StyleMap,
     recs: &[FloatChildRecord],
     boxes: &mut [LayoutBox],
+    resolve_font: Option<LayoutFontResolver<'_, 'f>>,
+    font_cache: &RefCell<FontRefCache<'f>>,
 ) {
     apply_post_extract_reflow(
         flags,
@@ -186,19 +188,32 @@ pub(super) fn apply_children_post_extract(
         recs,
         boxes,
     );
-    apply_inline_grid_line_flow(dom, style, styles, box_idx, container_w, recs, boxes);
+    if style.display == Display::Grid {
+        ga::apply_grid_item_baseline_alignment(
+            dom,
+            style,
+            box_idx,
+            styles,
+            recs,
+            boxes,
+            resolve_font,
+            font_cache,
+        );
+    }
+    apply_inline_grid_line_flow(
+        dom,
+        style,
+        styles,
+        box_idx,
+        container_w,
+        recs,
+        boxes,
+        resolve_font,
+        font_cache,
+    );
     if is_rtl_grid {
         mirror_rtl_grid_children(style, box_idx, recs, boxes);
     }
-}
-
-fn collapsed_space_width(style: &ComputedStyle) -> f32 {
-    let px = finite_or(style.font_size, 16.0).max(0.0);
-    let axes = VariableAxisConfig::from_css(style.font_weight, style.font_stretch)
-        .with_italic(style.font_italic)
-        .with_optical_size(px);
-    let font = cached_bundled_font(style);
-    measure_line_width_with_props(font, " ", px, axes, TextLayoutProps::default()).max(0.0)
 }
 
 fn has_inter_slot_whitespace(dom: &SlabDom, prev_slot: u32, curr_slot: u32) -> bool {
@@ -218,66 +233,14 @@ fn has_inter_slot_whitespace(dom: &SlabDom, prev_slot: u32, curr_slot: u32) -> b
         })
 }
 
-/// Compute a grid container's first baseline offset from the top of its margin box per CSS Grid §10.6.
-fn grid_first_baseline_from_margin_top(
-    grid_slot: u32,
-    grid_style: &ComputedStyle,
-    grid_box: Rect,
-    rec: &FloatChildRecord,
-    styles: &StyleMap,
-    boxes: &[LayoutBox],
-) -> f32 {
-    let mt = finite_or(grid_style.margin.top, 0.0);
-    let mb = finite_or(grid_style.margin.bottom, 0.0);
-    let mut items: Vec<(usize, i16, i16, bool, Rect)> = Vec::new();
-    for b in boxes
-        .get(rec.start_idx + 1..rec.end_idx)
-        .into_iter()
-        .flatten()
-    {
-        if b.parent_slot != Some(grid_slot) {
-            continue;
-        }
-        let Some(cs) = styles.get(&b.slot_index) else {
-            continue;
-        };
-        if matches!(cs.position, Position::Absolute | Position::Fixed) {
-            continue;
-        }
-        let row_start = match cs.grid_row.start {
-            GridLine::Line(n) if n >= 1 => n,
-            _ => 1,
-        };
-        let col_start = match cs.grid_column.start {
-            GridLine::Line(n) if n >= 1 => n,
-            _ => i16::MAX,
-        };
-        let is_bl = matches!(cs.align_self.keyword, AlignKeyword::Baseline)
-            || (cs.align_self.keyword == AlignKeyword::Auto
-                && grid_style.align_items.keyword == AlignKeyword::Baseline);
-        items.push((items.len(), row_start, col_start, is_bl, b.bounds));
-    }
-    let Some(first_row) = items.iter().map(|it| it.1).min() else {
-        return mt + grid_box.height + mb;
-    };
-    let row_items: Vec<_> = items.into_iter().filter(|it| it.1 == first_row).collect();
-    let has_bl = row_items.iter().any(|it| it.3);
-    row_items
-        .into_iter()
-        .filter(|it| !has_bl || it.3)
-        .min_by_key(|it| (it.2, it.0))
-        .map_or(mt + grid_box.height + mb, |it| {
-            mt + (it.4.y - grid_box.y) + it.4.height
-        })
-}
-
 fn is_ignorable_whitespace_rec(dom: &SlabDom, rec: &FloatChildRecord) -> bool {
     dom.get(rec.slot_idx)
         .is_some_and(|n| matches!(&n.kind, NodeKind::Text(t) if t.trim().is_empty()))
 }
 
 /// Lay out contiguous runs of in-flow `inline-grid` children side-by-side with baseline alignment.
-fn apply_inline_grid_line_flow(
+#[allow(clippy::too_many_arguments)]
+fn apply_inline_grid_line_flow<'f>(
     dom: &SlabDom,
     parent_style: &ComputedStyle,
     styles: &StyleMap,
@@ -285,6 +248,8 @@ fn apply_inline_grid_line_flow(
     container_w: f32,
     recs: &[FloatChildRecord],
     boxes: &mut [LayoutBox],
+    resolve_font: Option<LayoutFontResolver<'_, 'f>>,
+    font_cache: &RefCell<FontRefCache<'f>>,
 ) {
     if !can_host_inline_grid_run(parent_style) {
         return;
@@ -296,7 +261,7 @@ fn apply_inline_grid_line_flow(
     let pad = parent_style.padding;
     let content_x = pbox.x + borders[3] + finite_or(pad.left, 0.0).max(0.0);
     let content_y = pbox.y + borders[0] + finite_or(pad.top, 0.0).max(0.0);
-    let space_w = collapsed_space_width(parent_style);
+    let space_w = gb::collapsed_space_width_with_fonts(parent_style, resolve_font, font_cache);
     let (mut i, mut any_run, mut max_bottom) = (0usize, false, content_y);
     while i < recs.len() {
         if recs[i].is_out_of_flow || !is_inline_grid_style(styles.get(&recs[i].slot_idx)) {
@@ -329,6 +294,8 @@ fn apply_inline_grid_line_flow(
                 container_w,
                 space_w,
                 boxes,
+                resolve_font,
+                font_cache,
             ));
         }
         i = j;
@@ -342,8 +309,40 @@ fn apply_inline_grid_line_flow(
     }
 }
 
+struct PlacedGrid {
+    start: usize,
+    end: usize,
+    ox: f32,
+    oy: f32,
+    tx: f32,
+    ml: f32,
+    mt: f32,
+    oh: f32,
+    bl: f32,
+}
+
+fn flush_inline_grid_line(line: &mut Vec<PlacedGrid>, ly: f32, boxes: &mut [LayoutBox]) -> f32 {
+    if line.is_empty() {
+        return 0.0_f32;
+    }
+    let asc = line.iter().map(|it| it.bl).fold(0.0_f32, f32::max);
+    let desc = line
+        .iter()
+        .map(|it| (it.oh - it.bl).max(0.0))
+        .fold(0.0_f32, f32::max);
+    for it in line.drain(..) {
+        let dx = (it.tx + it.ml) - it.ox;
+        let dy = (ly + (asc - it.bl) + it.mt) - it.oy;
+        for b in boxes.get_mut(it.start..it.end).into_iter().flatten() {
+            b.bounds.x += dx;
+            b.bounds.y += dy;
+        }
+    }
+    asc + desc
+}
+
 #[allow(clippy::too_many_arguments)]
-fn flow_inline_grid_run(
+fn flow_inline_grid_run<'f>(
     dom: &SlabDom,
     styles: &StyleMap,
     run: &[&FloatChildRecord],
@@ -352,37 +351,9 @@ fn flow_inline_grid_run(
     container_w: f32,
     space_w: f32,
     boxes: &mut [LayoutBox],
+    resolve_font: Option<LayoutFontResolver<'_, 'f>>,
+    font_cache: &RefCell<FontRefCache<'f>>,
 ) -> f32 {
-    struct Placed {
-        start: usize,
-        end: usize,
-        ox: f32,
-        oy: f32,
-        tx: f32,
-        ml: f32,
-        mt: f32,
-        oh: f32,
-        bl: f32,
-    }
-    let flush = |line: &mut Vec<Placed>, ly: f32, boxes: &mut [LayoutBox]| {
-        if line.is_empty() {
-            return 0.0_f32;
-        }
-        let asc = line.iter().map(|it| it.bl).fold(0.0_f32, f32::max);
-        let desc = line
-            .iter()
-            .map(|it| (it.oh - it.bl).max(0.0))
-            .fold(0.0_f32, f32::max);
-        for it in line.drain(..) {
-            let dx = (it.tx + it.ml) - it.ox;
-            let dy = (ly + (asc - it.bl) + it.mt) - it.oy;
-            for b in boxes.get_mut(it.start..it.end).into_iter().flatten() {
-                b.bounds.x += dx;
-                b.bounds.y += dy;
-            }
-        }
-        asc + desc
-    };
     let (mut line, mut cx, mut ly, mut prev) = (
         Vec::with_capacity(run.len()),
         content_x,
@@ -409,13 +380,24 @@ fn flow_inline_grid_run(
         };
         if !line.is_empty() && container_w > 0.0 && (cx + gap + ow) > content_x + container_w + 0.5
         {
-            ly += flush(&mut line, ly, boxes);
+            ly += flush_inline_grid_line(&mut line, ly, boxes);
             cx = content_x;
         } else {
             cx += gap;
         }
-        let bl = grid_first_baseline_from_margin_top(rec.slot_idx, gs, gb, rec, styles, boxes);
-        line.push(Placed {
+        let bl = gb::grid_baseline_from_margin_start(
+            rec.slot_idx,
+            gs,
+            gb,
+            rec,
+            styles,
+            boxes,
+            false,
+            dom,
+            resolve_font,
+            font_cache,
+        );
+        line.push(PlacedGrid {
             start: rec.start_idx,
             end: rec.end_idx,
             ox: gb.x,
@@ -429,7 +411,7 @@ fn flow_inline_grid_run(
         cx += ow;
         prev = Some(rec.slot_idx);
     }
-    ly + flush(&mut line, ly, boxes)
+    ly + flush_inline_grid_line(&mut line, ly, boxes)
 }
 
 /// Mirror in-flow grid children along the inline axis for `direction: rtl` grids.

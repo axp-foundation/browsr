@@ -3,27 +3,22 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-use taffy::{AvailableSpace, Dimension, NodeId, Size};
+use taffy::{Dimension, NodeId, Size};
 
 use crate::css::{
     AlignKeyword, ComputedStyle, ContentItem, ContentValue, Display, FlexDirection, FlexWrap,
-    Length, Position, StyleMap, TextTransform, apply_text_transform,
+    Length, Position, StyleMap,
 };
 use crate::dom::{NodeKind, SlabDom};
 use crate::images::DecodedImageCache;
-use crate::shaping_metrics::VariableAxisConfig;
 
 use super::float_layout::FloatChildRecord;
 use super::inline_flow::measure_inline_group_node_with_resources;
 use super::layout_arena::{CalcTable, LayoutArena, LayoutNodeCtx};
 use super::taffy_bridge::{LayoutFontResolver, finite_or};
 use super::taffy_extract::{map_grid_placement, to_inset, to_size_limit};
-use super::taffy_style::{
-    FontRefCache, apply_box_edges_with_borders, cached_bundled_font, used_ratio,
-};
-use super::text_measure::{
-    TextLayoutProps, measure_line_width_with_props, measure_text_block_with_props,
-};
+use super::taffy_grid_baseline::measure_styled_text;
+use super::taffy_style::{FontRefCache, apply_box_edges_with_borders, used_ratio};
 use super::tree::{LayoutBox, Viewport};
 
 /// Post-extraction reflow flags for a container's children.
@@ -719,82 +714,6 @@ fn measure_text_slot<'f>(
     let default_style = ComputedStyle::default();
     let node_style = styles.get(&slot_idx).unwrap_or(&default_style);
     measure_styled_text(node_style, text, resolve_font, font_cache, inputs)
-}
-
-fn measure_styled_text<'f>(
-    node_style: &ComputedStyle,
-    text: &str,
-    resolve_font: Option<LayoutFontResolver<'_, 'f>>,
-    font_cache: &RefCell<FontRefCache<'f>>,
-    inputs: taffy::LayoutInput,
-) -> Option<taffy::LayoutOutput> {
-    let font_px = finite_or(node_style.font_size, 16.0).max(0.0);
-    let axes = VariableAxisConfig::from_css(node_style.font_weight, node_style.font_stretch)
-        .with_italic(node_style.font_italic)
-        .with_optical_size(font_px);
-    let custom_font = resolve_font
-        .and_then(|resolver| resolver(node_style, text))
-        .and_then(|bytes| font_cache.borrow_mut().get_or_parse(bytes));
-    let font_ref = custom_font
-        .as_ref()
-        .or_else(|| cached_bundled_font(node_style));
-    let features: Vec<([u8; 4], u32)> = node_style
-        .font_feature_settings
-        .iter()
-        .map(|f| (f.tag, f.value))
-        .collect();
-    let props = TextLayoutProps {
-        line_height: node_style.line_height,
-        text_transform: node_style.text_transform,
-        letter_spacing: node_style.letter_spacing,
-        word_spacing: node_style.word_spacing,
-        text_indent: 0.0,
-        features: &features,
-    };
-    let (measured_w, measured_h) = if inputs.known_dimensions.width.is_none()
-        && matches!(inputs.available_space.width, AvailableSpace::MinContent)
-    {
-        let transformed = apply_text_transform(text, node_style.text_transform);
-        let min_props = TextLayoutProps {
-            text_transform: TextTransform::None,
-            ..props
-        };
-        let min_w = transformed
-            .split_whitespace()
-            .map(|w| measure_line_width_with_props(font_ref, w, font_px, axes, min_props))
-            .fold(0.0_f32, f32::max);
-        let (_, h) = measure_text_block_with_props(
-            font_ref,
-            text,
-            font_px,
-            Some(min_w.max(1.0)),
-            axes,
-            node_style.white_space,
-            props,
-        );
-        (min_w.max(0.0).ceil(), h)
-    } else {
-        let max_w = inputs
-            .known_dimensions
-            .width
-            .or(match inputs.available_space.width {
-                AvailableSpace::Definite(w) => Some(w),
-                AvailableSpace::MinContent | AvailableSpace::MaxContent => None,
-            });
-        measure_text_block_with_props(
-            font_ref,
-            text,
-            font_px,
-            max_w,
-            axes,
-            node_style.white_space,
-            props,
-        )
-    };
-    Some(taffy::LayoutOutput::from_outer_size(Size {
-        width: inputs.known_dimensions.width.unwrap_or(measured_w),
-        height: inputs.known_dimensions.height.unwrap_or(measured_h),
-    }))
 }
 
 #[cfg(test)]
