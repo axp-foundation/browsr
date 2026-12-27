@@ -493,6 +493,25 @@ pub(super) fn register_font_faces_from_css(frame: &mut FrameState, css: &str, ba
     }
 }
 
+pub(super) fn is_inside_template(dom: &crate::dom::SlabDom, slot_idx: u32) -> bool {
+    let mut cur = dom.get(slot_idx).map_or(crate::dom::NO_NODE, |s| s.parent);
+    let mut steps = 0usize;
+    while cur != crate::dom::NO_NODE && steps <= dom.len() {
+        let Some(slot) = dom.get(cur) else {
+            return false;
+        };
+        if slot
+            .tag()
+            .is_some_and(|t| t.eq_ignore_ascii_case("template"))
+        {
+            return true;
+        }
+        cur = slot.parent;
+        steps = steps.saturating_add(1);
+    }
+    false
+}
+
 pub(super) fn has_matching_stylesheet_link(
     dom: &crate::dom::SlabDom,
     doc_url: &str,
@@ -502,6 +521,7 @@ pub(super) fn has_matching_stylesheet_link(
     dom.iter_slots().any(|slot| {
         if !slot.tag().is_some_and(|t| t.eq_ignore_ascii_case("link"))
             || !super::bench_subresources::is_stylesheet_rel(slot.attr("rel"))
+            || is_inside_template(dom, slot.slot_index)
         {
             return false;
         }
@@ -671,6 +691,7 @@ fn find_last_stylesheet_link_anchor(
         if slot.parent == crate::dom::NO_NODE
             || !slot.tag().is_some_and(|t| t.eq_ignore_ascii_case("link"))
             || !super::bench_subresources::is_stylesheet_rel(slot.attr("rel"))
+            || is_inside_template(dom, slot.slot_index)
         {
             continue;
         }
