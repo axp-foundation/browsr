@@ -334,6 +334,12 @@ impl ContainIntrinsicAxis {
             Self::Px(px) | Self::AutoPx(px) => px.max(0.0),
         }
     }
+
+    /// Return `true` when this axis uses `auto` (last remembered size).
+    #[must_use]
+    pub fn is_auto(self) -> bool {
+        matches!(self, Self::AutoPx(_))
+    }
 }
 
 /// CSS `aspect-ratio` with an explicit ratio.

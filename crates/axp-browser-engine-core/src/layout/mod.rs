@@ -3,6 +3,7 @@
 mod block_fast;
 #[cfg(test)]
 mod box_model_tests;
+mod cis_cache;
 mod float_layout;
 mod geometry;
 mod inline_flow;

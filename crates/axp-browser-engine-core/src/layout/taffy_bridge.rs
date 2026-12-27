@@ -5,12 +5,13 @@ use std::cell::RefCell;
 
 use taffy::{AvailableSpace, NodeId, Size};
 
-use crate::css::{ComputedStyle, Display, Position, StyleMap, Visibility};
+use crate::css::{ComputedStyle, ContainIntrinsicAxis, Display, Position, StyleMap, Visibility};
 use crate::dom::{NodeKind, NodeSlot, ShadowMode, SlabDom};
 use crate::font_face::FontFaceRegistry;
 use crate::images::DecodedImageCache;
 
 use super::block_fast::{compute_block_fast_layout, needs_taffy_layout};
+use super::cis_cache::{apply_remembered_cis, prune_disconnected_cis, record_remembered_cis};
 use super::inline_flow::{
     can_host_inline_flow, commit_inline_group_boxes, inline_phrasing_run_end,
     layout_inline_group_with_floats, should_group_inline_run,
@@ -29,8 +30,8 @@ fn requires_taffy_for_sizing(styles: &StyleMap) -> bool {
     styles.values().any(|s| {
         s.display != Display::None
             && (s.is_size_contained()
-                || s.contain_intrinsic_width.fallback_px() > 0.0
-                || s.contain_intrinsic_height.fallback_px() > 0.0
+                || s.contain_intrinsic_width != ContainIntrinsicAxis::None
+                || s.contain_intrinsic_height != ContainIntrinsicAxis::None
                 || s.intrinsic_size_for(0) != ComputedStyle::INTRINSIC_NONE
                 || s.intrinsic_size_for(3) != ComputedStyle::INTRINSIC_NONE
                 || s.writing_mode.is_vertical())
@@ -175,6 +176,8 @@ pub fn compute_layout_with_resources<'f>(
         scroll_y: finite_or(viewport.scroll_y, 0.0),
     };
 
+    prune_disconnected_cis(dom);
+
     if !needs_taffy_layout(styles) && !requires_taffy_for_sizing(styles) {
         return compute_block_fast_layout(
             dom,
@@ -304,6 +307,7 @@ impl<'a, 'f> Bridge<'a, 'f> {
             self.base_url,
             &mut self.arena.calc,
         );
+        apply_remembered_cis(self.dom, slot, style, &mut taffy_style);
         if let Some(vw) = super::taffy_style::vertical_block_width(
             self.dom,
             slot_idx,
@@ -528,6 +532,7 @@ impl<'a, 'f> Bridge<'a, 'f> {
         let raw_w = super::table_bridge::table_part_width(slot, style, ctx, layout.size.width);
         let width = finite_or(raw_w, 0.0).max(0.0);
         let height = finite_or(layout.size.height, 0.0).max(0.0);
+        record_remembered_cis(self.dom, slot, style, width, height);
         // Descendants take their origin from this box, so a translation moves the whole subtree.
         let (shift_x, shift_y) = style.transform.translation(width, height);
         let x = finite_or(raw_x + shift_x, 0.0);
