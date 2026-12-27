@@ -1,13 +1,12 @@
-//! Box-edge resolution, content-size calculation, and intrinsic width measurement for [`BoxTree`].
+//! Box-edge resolution, content-size calculation, and margin/float helpers for [`BoxTree`].
 
 use crate::css::{ComputedStyle, Float, Length, StyleMap, eval_calc};
 
-use super::block_fc::{FontContext, box_style};
-use super::fc::{AvailableSize, ConstraintSpace, FloatSide, FloatSpace, SizingMode};
-use super::inline_fc::layout_inline_box_with_memo;
+use super::block_fc::FontContext;
+use super::fc::{ConstraintSpace, FloatSide, SizingMode};
+use super::intrinsic_sizing::measure_intrinsic_width;
 use super::memo::LayoutMemo;
-use super::replaced_fc::layout_replaced_box;
-use super::tree::{BoxId, BoxKind, BoxTree, FormattingContext};
+use super::tree::{BoxId, BoxTree};
 
 /// Resolved four-sided box metrics in CSS pixels.
 #[derive(Debug, Clone, Copy, Default)]
@@ -267,7 +266,7 @@ pub(super) fn clamp_height(
     h.max(0.0)
 }
 
-fn resolve_constraint_len(
+pub(super) fn resolve_constraint_len(
     len: Length,
     base: f32,
     vp_w: f32,
@@ -327,76 +326,6 @@ pub(super) fn resolve_float_side(float: Float, is_rtl: bool) -> Option<FloatSide
     }
 }
 
-pub(super) fn measure_intrinsic_width(
-    tree: &BoxTree,
-    box_id: BoxId,
-    styles: &StyleMap,
-    space: ConstraintSpace,
-    fonts: FontContext<'_>,
-    memo: &mut LayoutMemo,
-) -> f32 {
-    if let Some(cached) = memo.get_intrinsic_width(box_id, space.sizing_mode) {
-        return cached;
-    }
-    let Some(node) = tree.get(box_id) else {
-        return 0.0;
-    };
-    let default_style = ComputedStyle::default();
-    let style = box_style(node.dom_slot, styles, &default_style);
-    if node.formatting_context == FormattingContext::Replaced || node.kind == BoxKind::Replaced {
-        let edges = resolve_edges(style, space);
-        let frag = layout_replaced_box(tree, box_id, style, edges, styles, space, fonts, None);
-        let w = (frag.width - edges.h_bp()).max(0.0);
-        memo.store_intrinsic_width(box_id, space.sizing_mode, w);
-        return w;
-    }
-    if let Length::Px(px) = style.width {
-        let w = px.max(0.0);
-        memo.store_intrinsic_width(box_id, space.sizing_mode, w);
-        return w;
-    }
-    if node.formatting_context == FormattingContext::Inline && !tree.children(box_id).is_empty() {
-        let mut floats = FloatSpace::new();
-        let wide = ConstraintSpace {
-            available_width: AvailableSize::Definite(1.0e6),
-            available_height: AvailableSize::Indefinite,
-            pct_base_width: space.pct_base_width,
-            pct_base_height: None,
-            sizing_mode: SizingMode::MaxContent,
-            viewport: space.viewport,
-        };
-        let frag =
-            layout_inline_box_with_memo(tree, box_id, styles, wide, &mut floats, fonts, memo);
-        let w = frag.overflow_width.max(0.0);
-        memo.store_intrinsic_width(box_id, space.sizing_mode, w);
-        return w;
-    }
-    let mut max_w = 0.0f32;
-    for &cid in tree.children(box_id) {
-        let Some(cnode) = tree.get(cid) else {
-            continue;
-        };
-        let cstyle = box_style(cnode.dom_slot, styles, &default_style);
-        let cedges = resolve_edges(cstyle, space);
-        let cw = match cnode.kind {
-            BoxKind::Text | BoxKind::Pseudo | BoxKind::Marker => {
-                let text = cnode.text.as_deref().unwrap_or("");
-                text.len() as f32 * cstyle.font_size * 0.55
-            }
-            _ => {
-                measure_intrinsic_width(tree, cid, styles, space, fonts, memo)
-                    + cedges.h_bp()
-                    + cedges.h_margin()
-            }
-        };
-        if cw > max_w {
-            max_w = cw;
-        }
-    }
-    memo.store_intrinsic_width(box_id, space.sizing_mode, max_w);
-    max_w
-}
-
-fn finite_nonneg(v: f32) -> f32 {
+pub(super) fn finite_nonneg(v: f32) -> f32 {
     if v.is_finite() && v > 0.0 { v } else { 0.0 }
 }

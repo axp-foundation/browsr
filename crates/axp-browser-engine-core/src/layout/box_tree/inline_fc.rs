@@ -347,7 +347,7 @@ fn emit_text_items(
     }
 }
 
-fn measure_token(tok: &str, style: &ComputedStyle, fonts: FontContext<'_>) -> f32 {
+pub(super) fn measure_token(tok: &str, style: &ComputedStyle, fonts: FontContext<'_>) -> f32 {
     if tok.is_empty() {
         return 0.0;
     }

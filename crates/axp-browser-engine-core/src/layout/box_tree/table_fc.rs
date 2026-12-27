@@ -193,7 +193,7 @@ fn place_captions(
     }
 }
 
-fn collect_table_parts(
+pub(super) fn collect_table_parts(
     tree: &BoxTree,
     table_id: BoxId,
     table_style: &ComputedStyle,
@@ -524,7 +524,7 @@ fn emit_placed_rows(
     (placed_top, overflow_w)
 }
 
-fn table_border_gaps(style: &ComputedStyle) -> (f32, f32) {
+pub(super) fn table_border_gaps(style: &ComputedStyle) -> (f32, f32) {
     if style.table_props.border_collapse == BorderCollapse::Collapse {
         (0.0, 0.0)
     } else {

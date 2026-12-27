@@ -12,6 +12,9 @@ mod flex_grid_fc;
 #[cfg(test)]
 mod flex_grid_tests;
 mod inline_fc;
+mod intrinsic_sizing;
+#[cfg(test)]
+mod intrinsic_sizing_tests;
 #[cfg(test)]
 mod layout_basics_tests;
 mod memo;

@@ -246,7 +246,7 @@ fn expand_auto_widths(
     widths
 }
 
-fn distribute_colspan_widths(
+pub(super) fn distribute_colspan_widths(
     cells: &[GridCell],
     num_cols: usize,
     gap_h: f32,
