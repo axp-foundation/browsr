@@ -127,18 +127,24 @@ impl Session {
         None
     }
 
+    async fn send(&self, event: WireInputEvent) {
+        let commands = self.state.commands();
+        commands
+            .send_human_input(self.tab_id, event)
+            .await
+            .expect("send input");
+    }
+
     async fn click(&self, x: u32, y: u32) {
         let button = 0;
-        for event in [
-            WireInputEvent::PointerDown { x, y, button },
-            WireInputEvent::PointerUp { x, y, button },
-        ] {
-            let commands = self.state.commands();
-            commands
-                .send_human_input(self.tab_id, event)
-                .await
-                .expect("send input");
-        }
+        self.send(WireInputEvent::PointerDown { x, y, button })
+            .await;
+        self.send(WireInputEvent::PointerUp { x, y, button }).await;
+    }
+
+    async fn type_text(&self, text: &str) {
+        let text = text.to_owned();
+        self.send(WireInputEvent::TextInput { text }).await;
     }
 
     async fn close(self) {
@@ -319,4 +325,64 @@ async fn link_in_cross_site_iframe_navigates_the_frame_it_names() {
     srv_b.abort();
     assert_eq!(after_link.as_deref(), Some("one,two"));
     assert_eq!(after_top_link.as_deref(), Some("away"));
+}
+
+/// Typed text follows the click between the page and an iframe in another process.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn typing_goes_to_the_frame_that_the_user_clicked() {
+    const FIELDS: &str = "<style>*{box-sizing:border-box}body{margin:0}\
+        input{display:block;width:150px;height:30px}</style><input id=a><input id=b>";
+    let (_, port_b, srv_b) = spawn_http_router_headers(|path, _| match &*path {
+        "/in.html" => html(format!(
+            "<!doctype html><body>{FIELDS}<script>\
+             b.oninput = function () {{ top.postMessage('b=' + b.value, '*'); }};\
+             b.onchange = function () {{ top.postMessage('change', '*'); }};\
+             top.postMessage('ready', '*');</script></body>"
+        )),
+        _ => not_found(),
+    })
+    .await;
+    let (origin_a, _, srv_a) = spawn_http_router_headers(move |path, _| match &*path {
+        "/top.html" => html(format!(
+            "<!doctype html><body>{FIELDS}\
+             <iframe style='display:block;border:0;width:200px;height:80px'\
+             src='http://localhost:{port_b}/in.html'></iframe><p id=log></p><script>\
+             var got = [];\
+             function log(m) {{\
+               got.push(m); document.getElementById('log').textContent = got.join();\
+               if (m === 'ready' || m === 'page=xy')\
+                 document.body.appendChild(document.createElement('i')).id = m.slice(0, 4);\
+             }}\
+             window.onmessage = function (e) {{ log(e.data); }};\
+             a.oninput = function () {{ log('page=' + a.value); }};\
+             a.onblur = function () {{ log('blur'); }};</script></body>"
+        )),
+        _ => not_found(),
+    })
+    .await;
+
+    let session = Session::open("typing", &format!("{origin_a}/top.html")).await;
+    assert!(session.text_of("#read").await.is_some());
+    session.click(20, 15).await;
+    session.type_text("x").await;
+    // The second field of the iframe, which starts at 60.
+    session.click(20, 105).await;
+    session.type_text("hi").await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    session.click(20, 15).await;
+    session.type_text("y").await;
+    let finished = session.text_of("#page").await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let log = session.text_of("#log").await.unwrap_or_default();
+    session.close().await;
+    srv_a.abort();
+    srv_b.abort();
+    assert!(finished.is_some(), "{log}");
+    let mut events: Vec<&str> = log.split(',').collect();
+    // Messages of the iframe arrive later than the events of the page.
+    events.sort_unstable();
+    assert_eq!(
+        events,
+        ["b=hi", "blur", "change", "page=x", "page=xy", "ready"]
+    );
 }

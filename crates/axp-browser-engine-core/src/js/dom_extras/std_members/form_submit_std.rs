@@ -1,20 +1,11 @@
-//! `HTMLFormElement.prototype.requestSubmit`, `HTMLOptionElement.prototype.text`,
-//! and `HTMLTableElement.prototype.createTBody`.
+//! `HTMLOptionElement.prototype.text` and `HTMLTableElement.prototype.createTBody`.
 
 use ecmar::{EcmaResult, JsValue, Vm};
 
-use crate::dom::{NO_NODE, NodeKind, SlabDom};
-use crate::js::ecmar_rt::{
-    alloc_object, arg, arg_str, js_str, js_undef, set_prop, throw_dom_exception, type_error,
-};
-use crate::js::element::{
-    ElementHandle, make_element_object, read_handle_from_value, require_live_handle,
-};
-use crate::js::events::element_dispatch_event;
-use crate::js::focus_forms::{collect_listed_form_controls, node_value_string};
+use crate::dom::{NodeKind, SlabDom};
+use crate::js::ecmar_rt::{arg_str, js_str, js_undef};
+use crate::js::element::{ElementHandle, make_element_object, require_live_handle};
 use crate::js::iframe::with_doc_dom;
-
-const MAX_ANCESTOR_HOPS: usize = 512;
 
 fn has_tag_ci(dom: &SlabDom, slot: u32, tag: &str) -> bool {
     dom.get(slot)
@@ -42,107 +33,6 @@ pub(super) fn option_set_text(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> E
         state.dom.append_child(h.slot, text_slot);
         state.dom_mutated = true;
     })?;
-    Ok(js_undef())
-}
-
-pub(super) fn form_request_submit(
-    vm: &mut Vm,
-    this: JsValue,
-    args: &[JsValue],
-) -> EcmaResult<JsValue> {
-    let form_h = require_live_handle(vm, this)?;
-    let submitter_val = arg(args, 0);
-    if !submitter_val.is_nullish() {
-        let Some(sub_h) = read_handle_from_value(vm, submitter_val) else {
-            return Err(type_error("requestSubmit submitter must be an HTMLElement"));
-        };
-        let (is_submit_btn, valid_sub) = with_doc_dom(vm, form_h.doc_id, |state| {
-            let is_btn = state
-                .dom
-                .get_checked(sub_h.slot, sub_h.generation)
-                .is_some_and(|n| {
-                    let tag = n.tag().unwrap_or("");
-                    if tag.eq_ignore_ascii_case("button") {
-                        !n.attr("type").is_some_and(|t| {
-                            t.eq_ignore_ascii_case("button") || t.eq_ignore_ascii_case("reset")
-                        })
-                    } else if tag.eq_ignore_ascii_case("input") {
-                        n.attr("type").is_some_and(|t| {
-                            t.eq_ignore_ascii_case("submit") || t.eq_ignore_ascii_case("image")
-                        })
-                    } else {
-                        false
-                    }
-                });
-            let mut owned = false;
-            let mut cur = sub_h.slot;
-            for _ in 0..MAX_ANCESTOR_HOPS {
-                if cur == form_h.slot {
-                    owned = true;
-                    break;
-                }
-                let Some(n) = state.dom.get(cur) else {
-                    break;
-                };
-                if n.parent == NO_NODE {
-                    break;
-                }
-                cur = n.parent;
-            }
-            (is_btn, owned)
-        })?;
-        if !is_submit_btn {
-            return Err(type_error("The specified element is not a submit button."));
-        }
-        if !valid_sub {
-            return Err(throw_dom_exception(
-                vm,
-                "NotFoundError",
-                "The specified element is not owned by this form element.",
-            ));
-        }
-    }
-    let form_is_valid = with_doc_dom(vm, form_h.doc_id, |state| {
-        if state
-            .dom
-            .get_checked(form_h.slot, form_h.generation)
-            .is_some_and(|n| n.attr("novalidate").is_some())
-        {
-            return true;
-        }
-        let controls = collect_listed_form_controls(&state.dom, form_h.slot, form_h.doc_id);
-        for (ctrl, _, _) in controls {
-            let Some(n) = state.dom.get_checked(ctrl.slot, ctrl.generation) else {
-                continue;
-            };
-            if n.attr("required").is_some() && !n.disabled {
-                let val = node_value_string(&state.dom, &ctrl);
-                if val.is_empty() {
-                    return false;
-                }
-            }
-        }
-        true
-    })?;
-    if !form_is_valid {
-        return Ok(js_undef());
-    }
-    let event_init = alloc_object(vm)?;
-    set_prop(vm, event_init, "bubbles", JsValue::from_bool(true))?;
-    set_prop(vm, event_init, "cancelable", JsValue::from_bool(true))?;
-    if !submitter_val.is_nullish() {
-        set_prop(vm, event_init, "submitter", submitter_val)?;
-    }
-    let ev = if let Some(ctor) = vm.get_global("SubmitEvent") {
-        let ev_type = js_str(vm, "submit")?;
-        super::nav_window_std::construct_js(vm, ctor, &[ev_type, JsValue::from_handle(event_init)])?
-    } else if let Some(ctor) = vm.get_global("Event") {
-        let ev_type = js_str(vm, "submit")?;
-        super::nav_window_std::construct_js(vm, ctor, &[ev_type, JsValue::from_handle(event_init)])?
-    } else {
-        JsValue::from_handle(event_init)
-    };
-    let _ = element_dispatch_event(vm, this, &[ev])?;
     Ok(js_undef())
 }
 

@@ -597,6 +597,23 @@ mod tests {
         assert_eq!(schemeful_site("data:text/html,hi"), "null");
     }
 
+    #[test]
+    fn a_renderer_only_vouches_for_origins_of_its_own_site() {
+        let page = "https://app.example.com/a";
+        let vouch = |claimed| crate::process_pool::vouched_origin(claimed, page);
+        assert_eq!(
+            vouch(Some("https://login.example.com")),
+            "https://login.example.com"
+        );
+        assert_eq!(vouch(Some("https://bank.example")), "null");
+        assert_eq!(vouch(Some("http://app.example.com")), "null");
+        assert_eq!(vouch(None), "null");
+        assert_eq!(
+            crate::process_pool::vouched_origin(Some("null"), "data:text/html,x"),
+            "null"
+        );
+    }
+
     #[tokio::test]
     async fn child_storage_is_double_keyed_persists_and_rejects_forged_origins() {
         let storage = Arc::new(PartitionedStorage::in_memory().expect("in-memory storage"));

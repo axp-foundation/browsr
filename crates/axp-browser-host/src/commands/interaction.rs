@@ -17,7 +17,7 @@ fn is_real_user_input(event: &WireInputEvent) -> bool {
 
 impl<A: EngineAdapter + 'static> BrowserCommandService<'_, A> {
     /// Forward an input event to `tab_id` under `actor`'s own control permissions without
-    /// synchronously executing any resulting `navigate_url` (callers in non-blocking loops
+    /// synchronously executing any resulting `navigation` (callers in non-blocking loops
     /// spawn the navigation asynchronously).
     pub async fn send_input_no_nav(
         &self,
@@ -77,8 +77,8 @@ impl<A: EngineAdapter + 'static> BrowserCommandService<'_, A> {
     /// Human input acquires control priority via [`crate::control::ControlArbiter`]; agent input
     /// checks the agent's existing control lease without escalating to human privileges.
     /// Real user clicks/keypresses reset the tab's consecutive script-redirect counter.
-    /// When the input triggers a link, form, or script navigation (`outcome.navigate_url`),
-    /// executes `navigate` or `navigate_replace` under `actor`.
+    /// When the input triggers a link, form, or script navigation (`outcome.navigation`),
+    /// loads that page under `actor`.
     pub async fn send_input(
         &self,
         actor: &ActorContext,
@@ -87,12 +87,8 @@ impl<A: EngineAdapter + 'static> BrowserCommandService<'_, A> {
         opts: &ExecOptions,
     ) -> Result<InputResult, HostError> {
         let outcome = self.send_input_no_nav(actor, tab_id, event).await?;
-        if let Some(ref target_url) = outcome.navigate_url {
-            if outcome.navigate_replace {
-                let _ = Box::pin(self.navigate_replace(actor, tab_id, target_url, opts)).await?;
-            } else {
-                let _ = Box::pin(self.navigate(actor, tab_id, target_url, opts)).await?;
-            }
+        if let Some(ref request) = outcome.navigation {
+            let _ = Box::pin(self.navigate_page(actor, tab_id, request, opts)).await?;
         }
         Ok(outcome)
     }

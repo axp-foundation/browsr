@@ -8,8 +8,10 @@ use crate::engine::EngineFrameTree;
 use crate::error::CoreEngineError;
 use crate::font_face::FontFaceRegistry;
 use crate::images::DecodedImageCache;
+use crate::js::activation::UserEvent;
 use crate::js::backend::{FarblingSeed, JsLimits, JsRunOutcome, RafMode};
 use crate::js::dom_bridge::FetchCacheMap;
+use crate::js::element::ElementHandle;
 use crate::js::iframe::ChildFrameDoc;
 use crate::js::modules::{ImportMap, ModuleFetchResponse};
 
@@ -170,14 +172,10 @@ pub(super) enum RealmCommand {
         raf_mode: RafMode,
         farbling_seed: Option<FarblingSeed>,
     },
-    DispatchDomEvent {
+    DispatchUserEvent {
         state: TurnState,
-        target_slot: u32,
-        target_gen: u32,
-        event_type: String,
-        bubbles: bool,
-        cancelable: bool,
-        key: Option<String>,
+        target: ElementHandle,
+        event: UserEvent,
         limits: JsLimits,
         base_url: Option<String>,
         fetch_cache: Arc<FetchCacheMap>,
@@ -239,7 +237,7 @@ impl RealmCommand {
             | Self::FireIframeOnload { state, .. }
             | Self::TickFrame { state, .. }
             | Self::ClickSelector { state, .. }
-            | Self::DispatchDomEvent { state, .. } => Some(state),
+            | Self::DispatchUserEvent { state, .. } => Some(state),
             Self::RecordUserActivation { .. }
             | Self::SetAutoplayOverride { .. }
             | Self::ResolveGeolocation { .. }

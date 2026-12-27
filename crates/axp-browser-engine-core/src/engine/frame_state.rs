@@ -54,7 +54,7 @@ pub(super) struct FrameState {
     pub(super) ime_seq: u64,
     pub(super) ime_cancelled: bool,
     pub(super) focused_slot: Option<(u32, u32)>,
-    pub(super) focused_frame_id: Option<u64>,
+    pub(super) child_input: super::child_frames::ChildInput,
     pub(super) last_pointer_xy: Option<(u32, u32)>,
     pub(super) hovered_slot: Option<(u32, u32)>,
     pub(super) pointer_down_slot: Option<(u32, u32)>,
@@ -107,7 +107,13 @@ pub(super) struct FrameState {
     pub(super) js_actor: Option<JsRealmActor>,
     pub(super) allow_jit: bool,
     pub(super) pending_dialogs: Vec<axp_browser_ipc::WireDialogEvent>,
-    pub(super) pending_navigation: Option<(String, bool)>,
+    pub(super) pending_navigation: Option<axp_browser_ipc::WireNavigation>,
+    /// Messages to other frames that the next tick delivers.
+    pub(super) queued_agent_messages: Vec<super::agent_pool::CrossAgentMessage>,
+    /// Requests of event handlers and evaluated scripts that the next tick sends.
+    pub(super) queued_fetches: Vec<JsPendingFetch>,
+    /// Iframes that load a new document because a link, form, or script asked for it.
+    pub(super) renavigated_iframes: HashSet<u32>,
     pub(super) cosmetic_selectors: Vec<String>,
     pub(super) font_faces: crate::font_face::FontFaceRegistry,
     pub(super) font_faces_epoch: u64,
@@ -127,6 +133,9 @@ impl FrameState {
         self.video_frames.clear();
         self.canvas_frames.clear();
         self.pending_navigation = None;
+        self.queued_agent_messages.clear();
+        self.queued_fetches.clear();
+        self.renavigated_iframes.clear();
         self.completed_script_slots.clear();
         self.executed_script_slots.clear();
         self.pending_cancelled_fetch_ids.clear();
@@ -136,7 +145,7 @@ impl FrameState {
         self.pending_realtime_commands.clear();
         self.pending_realtime_events.clear();
         self.pending_cookie_sync = None;
-        self.focused_frame_id = None;
+        self.child_input = super::child_frames::ChildInput::default();
         self.last_pointer_xy = None;
     }
 
@@ -216,7 +225,9 @@ pub(super) struct BuiltDocumentState {
     pub(super) pending_fetches: Vec<JsPendingFetch>,
     pub(super) missing_module_urls: Vec<String>,
     pub(super) canvas_frames: HashMap<u32, (u32, u32, Vec<u8>)>,
-    pub(super) pending_navigation: Option<(String, bool)>,
+    pub(super) pending_navigation: Option<axp_browser_ipc::WireNavigation>,
+    pub(super) queued_agent_messages: Vec<super::agent_pool::CrossAgentMessage>,
+    pub(super) focus_change: crate::js::focus_forms::FocusChange,
     pub(super) child_frames: HashMap<u32, ChildFrameDoc>,
     pub(super) frame_tree: EngineFrameTree,
     pub(super) js_actor: Option<JsRealmActor>,
@@ -341,9 +352,9 @@ pub(super) fn build_document_state(
         pending_fetches: outcome.pending_fetches,
         missing_module_urls: outcome.missing_module_urls,
         canvas_frames: outcome.canvas_frames,
-        pending_navigation: outcome
-            .pending_navigation_url
-            .map(|u| (u, outcome.pending_navigation_replace)),
+        pending_navigation: outcome.pending_navigation,
+        queued_agent_messages: outcome.outbound_agent_messages,
+        focus_change: outcome.focus_change,
         child_frames,
         frame_tree,
         js_actor,
@@ -489,43 +500,6 @@ pub(super) fn seed_seen_subresources(
         }
     }
     seen
-}
-
-pub(super) fn append_pending_fetch_hints(
-    hints: &mut Vec<WireSubresourceHint>,
-    pending_fetches: &[JsPendingFetch],
-) {
-    for pf in pending_fetches {
-        let trimmed = pf.url.trim();
-        if trimmed.is_empty() || is_data_url(trimmed) {
-            continue;
-        }
-        hints.push(WireSubresourceHint {
-            kind: WireSubresourceKind::Fetch,
-            raw_url: trimmed.to_owned(),
-            method: Some(pf.method.clone()),
-            headers: pf.headers.clone(),
-            body: pf.body.clone(),
-            credentials: pf.credentials,
-            timeout_ms: pf.timeout_ms,
-            request_id: Some(pf.request_id),
-            revalidation_etag: pf.revalidation_etag.clone(),
-            request_origin: pf.request_origin.clone(),
-            iframe_slot: None,
-            iframe_size: None,
-        });
-    }
-}
-
-pub(super) fn drain_subresource_hints(
-    queue: &mut Vec<WireSubresourceHint>,
-    max_hints: usize,
-) -> Vec<WireSubresourceHint> {
-    if queue.len() <= max_hints {
-        return std::mem::take(queue);
-    }
-    let rest = queue.split_off(max_hints);
-    std::mem::replace(queue, rest)
 }
 
 fn collect_slot_subresource_hints(
@@ -790,6 +764,7 @@ pub(super) fn wrap_stylesheet_media_query(
 
 pub(super) use super::frame_font::primary_document_font_style;
 
+pub(super) use super::fetch_hints::{append_pending_fetch_hints, drain_subresource_hints};
 pub(super) use super::frame_state_scripts::{
     SubresourceKind, apply_isolated_scripts_to_frame, apply_script_to_frame,
     apply_script_to_frame_with_current, apply_turn_side_effects, classify_subresource,

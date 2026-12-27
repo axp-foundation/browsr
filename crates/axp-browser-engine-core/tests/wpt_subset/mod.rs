@@ -779,7 +779,7 @@ fn wpt_accname_forms_submit_fires_listener_and_records_submitted_forms() {
             form.addEventListener('submit', function (ev) {
                 document.getElementById('status').setText('ok:' + ev.type);
             });
-            form.submit();
+            form.requestSubmit();
         </script>
     </body></html>"#;
     let mut dom = parse_html_chunked(html);

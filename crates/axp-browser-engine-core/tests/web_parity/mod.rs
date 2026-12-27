@@ -11,7 +11,7 @@ use axp_browser_engine_core::{
 };
 use axp_browser_ipc::{HostToRenderer, RendererToHost, WireInputEvent, WireInputOutcome};
 
-fn text_by_id(dom: &SlabDom, id: &str) -> String {
+pub(crate) fn text_by_id(dom: &SlabDom, id: &str) -> String {
     let slot = dom
         .iter_slots()
         .find(|s| s.attr("id") == Some(id))
@@ -364,7 +364,7 @@ fn layout_and_paint_skrifa_wrapped_text() {
     );
 }
 
-fn open_renderer_frame(renderer: &mut CoreRenderer, url: &str, html: &str) -> u64 {
+pub(crate) fn open_renderer_frame(renderer: &mut CoreRenderer, url: &str, html: &str) -> u64 {
     match renderer.handle_command_sync(HostToRenderer::OpenUrl {
         tab_id: 1,
         url: url.to_owned(),
@@ -391,7 +391,7 @@ fn navigate_renderer_frame(renderer: &mut CoreRenderer, frame_id: u64, url: &str
     }
 }
 
-fn center_of_id(renderer: &CoreRenderer, frame_id: u64, id: &str) -> (u32, u32) {
+pub(crate) fn center_of_id(renderer: &CoreRenderer, frame_id: u64, id: &str) -> (u32, u32) {
     let dom = renderer.dom(frame_id).expect("dom");
     let layout = renderer.layout(frame_id).expect("layout");
     let slot = slot_by_id(dom, id);
@@ -402,7 +402,11 @@ fn center_of_id(renderer: &CoreRenderer, frame_id: u64, id: &str) -> (u32, u32) 
     )
 }
 
-fn send_ev(renderer: &mut CoreRenderer, frame_id: u64, ev: WireInputEvent) -> WireInputOutcome {
+pub(crate) fn send_ev(
+    renderer: &mut CoreRenderer,
+    frame_id: u64,
+    ev: WireInputEvent,
+) -> WireInputOutcome {
     match renderer.handle_input_event(frame_id, ev).expect("input") {
         RendererToHost::InputOutcome(outcome) => outcome,
         other => panic!("unexpected reply: {other:?}"),
@@ -532,7 +536,7 @@ fn hot_realm_dispatches_input_and_keydown_events_with_key_and_prevent_default() 
             button: 0,
         },
     );
-    assert!(link_up.navigate_url.is_none());
+    assert!(link_up.navigation.is_none());
     assert_eq!(
         text_by_id(renderer.dom(fid).expect("dom"), "log"),
         "in:ab|key:Backspace|link-prevented"

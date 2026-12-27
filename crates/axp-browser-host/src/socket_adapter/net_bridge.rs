@@ -107,12 +107,26 @@ pub(crate) fn require_network_client(
         .map_err(|msg| net_err(format!("network client initialization failed: {msg}")))
 }
 
+/// Fetch the document at `url` as if the user typed the address.
+#[cfg(test)]
 pub(crate) async fn fetch_document_html(
     client: &NetworkClient,
     url: &str,
     fetch_https: bool,
     profile_id: &str,
 ) -> Result<Option<FetchedDocument>, HostError> {
+    let request = axp_browser_ipc::WireNavigation::get(url);
+    fetch_document_request(client, &request, fetch_https, profile_id).await
+}
+
+/// Fetch the document of a tab.
+pub(crate) async fn fetch_document_request(
+    client: &NetworkClient,
+    navigation: &axp_browser_ipc::WireNavigation,
+    fetch_https: bool,
+    profile_id: &str,
+) -> Result<Option<FetchedDocument>, HostError> {
+    let url = navigation.url.as_str();
     if let Some((html, final_url)) =
         super::url_util::decode_inline_html_url(url, MAX_IPC_HTML_BYTES).map_err(net_err)?
     {
@@ -132,12 +146,26 @@ pub(crate) async fn fetch_document_html(
         .as_ref()
         .map_or_else(|| "default".to_owned(), format_origin);
     request.cookie_context = Some((active_profile.clone(), origin_str.clone()));
-    let key = SingleFlightKey::new(active_profile, origin_str, url);
-    let resp = client
-        .send_deduped_get(key, request)
-        .await
-        .map_err(|e| net_err(e.to_string()))?;
+    request.top_level = Some(axp_browser_net::TopLevelNavigation {
+        initiator_origin: navigation.source_origin.clone(),
+    });
+    if let Some(post) = &navigation.post {
+        request.method = Method::POST;
+        request
+            .headers
+            .push(("content-type".to_owned(), post.content_type.clone()));
+        request.body = Some(post.body.clone());
+    }
+    let resp = if navigation.source_origin.is_none() && navigation.post.is_none() {
+        let key = SingleFlightKey::new(active_profile, origin_str, url);
+        client.send_deduped_get(key, request).await
+    } else {
+        client.send(request).await.map(Arc::new)
+    }
+    .map_err(|e| net_err(e.to_string()))?;
+    // The error page of a form shows what to correct, so it loads like any other page.
     if resp.status >= 400
+        && navigation.post.is_none()
         && !is_passthrough_challenge_response(resp.status, &resp.headers, &resp.body)
     {
         return Err(net_err(format!(
@@ -180,6 +208,7 @@ pub(crate) async fn execute_host_post(
         max_body_bytes: Some(MAX_POST_RESPONSE_BYTES),
         cookie_context: Some((active_profile, origin_str)),
         cors_request_origin: initiator_origin,
+        top_level: None,
     };
     let resp = client
         .send(request)
@@ -434,6 +463,7 @@ async fn run_cors_preflight(
         max_body_bytes: Some(max_body_bytes),
         cookie_context: None,
         cors_request_origin: effective_origin.map(str::to_owned),
+        top_level: None,
     };
     let (status, _, resp_headers, _, _) =
         send_subresource_request(ctx, request, resolved, false, hint.timeout_ms).await?;
@@ -471,6 +501,11 @@ fn build_subresource_network_request(
     is_doc_sandboxed: bool,
     effective_origin: Option<&str>,
 ) -> NetworkRequest {
+    if hint.kind == WireSubresourceKind::Document && method != Method::GET {
+        let origin = effective_origin.filter(|_| !is_doc_sandboxed);
+        hint.headers
+            .push(("origin".to_owned(), origin.unwrap_or("null").to_owned()));
+    }
     let include_credentials = hint.credentials == WireCredentialsMode::Include;
     let send_cookies = !is_doc_sandboxed
         && (!is_fetch
@@ -490,6 +525,7 @@ fn build_subresource_network_request(
         max_body_bytes: Some(max_body_bytes),
         cookie_context: send_cookies.then(|| (ctx.profile.clone(), ctx.cookie_origin.clone())),
         cors_request_origin: effective_origin.map(str::to_owned),
+        top_level: None,
     }
 }
 
@@ -772,6 +808,58 @@ mod tests {
     use axp_browser_net::CookieJar;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
+
+    #[tokio::test]
+    async fn a_form_page_loads_by_post_even_with_an_error_status() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.expect("accept");
+            let mut seen = Vec::new();
+            let mut buf = [0u8; 2048];
+            while !seen.ends_with(b"user=me") {
+                let n = stream.read(&mut buf).await.expect("read");
+                assert!(n > 0, "request ended early");
+                seen.extend_from_slice(&buf[..n]);
+            }
+            let page = "<p>wrong password</p>";
+            let reply = format!(
+                "HTTP/1.1 422 Unprocessable Content\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{page}",
+                page.len()
+            );
+            stream.write_all(reply.as_bytes()).await.expect("write");
+            String::from_utf8_lossy(&seen).to_lowercase()
+        });
+        let client = super::build_network_client_with_options(
+            true,
+            None,
+            false,
+            Arc::new(Mutex::new(CookieJar::new())),
+        )
+        .expect("client");
+        let navigation = axp_browser_ipc::WireNavigation {
+            url: format!("http://{addr}/login"),
+            replace: false,
+            source_origin: Some(format!("http://{addr}")),
+            post: Some(axp_browser_ipc::WireFormPost {
+                content_type: "application/x-www-form-urlencoded".to_owned(),
+                body: b"user=me".to_vec(),
+            }),
+        };
+        let document = super::fetch_document_request(&client, &navigation, false, "default")
+            .await
+            .expect("load")
+            .expect("document");
+        assert_eq!(document.status, 422);
+        assert_eq!(document.html, "<p>wrong password</p>");
+        let request = server.await.expect("server");
+        assert!(request.starts_with("post /login "), "{request}");
+        assert!(
+            request.contains(&format!("origin: http://{addr}\r\n")),
+            "{request}"
+        );
+        assert!(request.contains("content-type: application/x-www-form-urlencoded"));
+    }
 
     async fn fetch_page_subresources(
         client: &super::NetworkClient,

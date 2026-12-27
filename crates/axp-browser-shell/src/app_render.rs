@@ -208,6 +208,10 @@ pub(crate) fn render_window_frame(
         None
     };
 
+    if let Some((width, height, ..)) = web_upload {
+        ctx.page_size = Some((width, height));
+    }
+
     if ctx.gpu.is_some() {
         render_window_frame_gpu(
             state,

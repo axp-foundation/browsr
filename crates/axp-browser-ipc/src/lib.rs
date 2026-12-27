@@ -19,6 +19,7 @@ mod macos_shm;
 mod messages;
 mod messages_oopif;
 mod messages_permissions;
+mod navigation_wire;
 mod patch_limits;
 #[cfg(unix)]
 mod poll;
@@ -86,6 +87,9 @@ pub use messages_permissions::{
     ArchivedWirePermissionKind, ArchivedWireSubresourceKind, WireCredentialsMode,
     WireGeolocationResult, WirePermissionDecision, WirePermissionKind, WireSubresourceKind,
     fnv1a_64_hex,
+};
+pub use navigation_wire::{
+    ArchivedWireFormPost, ArchivedWireNavigation, WireFormPost, WireNavigation,
 };
 pub use patch_limits::check_patch_limits;
 #[cfg(unix)]

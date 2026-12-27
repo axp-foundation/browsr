@@ -153,6 +153,9 @@ pub(super) fn commit_navigation_frame(frame: &mut FrameState, commit: Navigation
     }
     frame.js_actor = commit.built.js_actor;
     frame.pending_navigation = commit.built.pending_navigation;
+    frame.queued_agent_messages = commit.built.queued_agent_messages;
+    frame.queued_fetches.clear();
+    frame.renavigated_iframes.clear();
     frame.cosmetic_selectors.clear();
     frame.font_faces = crate::font_face::FontFaceRegistry::new();
     frame.font_faces_epoch = frame.font_faces_epoch.saturating_add(1);
@@ -206,7 +209,8 @@ pub(super) fn commit_navigation_frame(frame: &mut FrameState, commit: Navigation
     frame.pending_cookie_sync = None;
     frame.child_frames = commit.built.child_frames;
     frame.frame_tree = commit.built.frame_tree;
-    frame.focused_frame_id = None;
+    frame.child_input = super::child_frames::ChildInput::default();
+    super::input_context::apply_focus_change(frame, &commit.built.focus_change);
     frame.last_pointer_xy = None;
     frame.agent_pool = super::agent_pool::AgentPool::new();
     frame.port_table = super::port_table::MessagePortTable::new();

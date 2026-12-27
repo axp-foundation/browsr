@@ -10,11 +10,8 @@ use crate::js::ecmar_rt::{arg_str, js_null, js_str, js_undef};
 use crate::js::element::{
     ElementHandle, make_element_object, with_live_handle, with_live_handle_mut,
 };
-use crate::js::events::dispatch_event_on_handle;
 use crate::js::iframe::get_or_create_child_document;
 use crate::js::observer::record_attribute_mutation;
-
-const MAX_SUBMITTED_FORMS: usize = 64;
 
 /// Return a static uppercase tag name for common HTML/SVG tags to avoid allocating.
 #[must_use]
@@ -204,29 +201,6 @@ pub(crate) fn element_set_id(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> Ec
     if let Some(handle) = outcome {
         record_attribute_mutation(vm, handle, "id");
     }
-    Ok(js_undef())
-}
-
-/// Implementation of `form.submit()`.
-pub(crate) fn element_submit(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
-    let (handle, form_key) = with_live_handle(vm, this, |_state, handle, slot| {
-        if !slot.tag().is_some_and(|t| t.eq_ignore_ascii_case("form")) {
-            return None;
-        }
-        let id = slot
-            .attr("id")
-            .filter(|v| !v.is_empty())
-            .map(str::to_owned)
-            .unwrap_or_else(|| format!("slot:{}", handle.slot));
-        Some((handle, id))
-    })?
-    .ok_or_else(|| crate::js::ecmar_rt::type_error("Illegal invocation"))?;
-    let _ = dispatch_event_on_handle(handle, "submit", vm)?;
-    with_bridge(vm, |state| {
-        if state.submitted_forms.len() < MAX_SUBMITTED_FORMS {
-            state.submitted_forms.push(form_key);
-        }
-    })?;
     Ok(js_undef())
 }
 

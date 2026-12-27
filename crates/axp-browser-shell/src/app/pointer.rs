@@ -9,7 +9,7 @@ use winit::event_loop::ActiveEventLoop;
 use winit::window::{CursorIcon, WindowId};
 
 use crate::app_events::{
-    OverlayClickOutcome, css_coord_u32, is_profile_dismiss_hit, scroll_delta_to_pixels,
+    OverlayClickOutcome, css_coord_u32, is_profile_dismiss_hit, page_point, scroll_delta_to_pixels,
     take_overlay_bar_click,
 };
 use crate::app_input::{
@@ -350,6 +350,9 @@ impl ShellApp {
                 );
                 return DirtyFlags::CHROME.union(DirtyFlags::A11Y);
             }
+            let (page_x, page_y) = ctx.last_layout.as_ref().map_or((local_x, local_y), |l| {
+                page_point(l.content, ctx.page_size, (cx, cy))
+            });
             let (redraw, cmds) = dispatch_content_pane_button(
                 &mut self.state,
                 &ctx.transform,
@@ -367,8 +370,8 @@ impl ShellApp {
                 &mut self.pending_inputs,
                 button_state,
                 button,
-                local_x,
-                local_y,
+                page_x,
+                page_y,
             );
             for cmd in cmds {
                 self.send_control_command(cmd);
@@ -633,13 +636,15 @@ impl ShellApp {
             ctx.mark_dirty_and_schedule(DirtyFlags::CHROME.union(DirtyFlags::OVERLAY));
         }
         if let Some(layout) = ctx.last_layout.as_ref()
-            && let ShellHitTarget::ContentPane {
-                local_x, local_y, ..
-            } = hit_test_shell(layout, cx, cy)
+            && matches!(
+                hit_test_shell(layout, cx, cy),
+                ShellHitTarget::ContentPane { .. }
+            )
         {
+            let (page_x, page_y) = page_point(layout.content, ctx.page_size, (cx, cy));
             self.pending_inputs.push(ViewerInputEvent::PointerMove {
-                x: css_coord_u32(local_x),
-                y: css_coord_u32(local_y),
+                x: css_coord_u32(page_x),
+                y: css_coord_u32(page_y),
             });
             self.flush_inputs_to_sideband();
         }

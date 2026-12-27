@@ -1,5 +1,6 @@
 //! Consolidated integration test suite for `axp-browser-engine-core`.
 
+mod user_navigation;
 mod web_parity;
 mod wpt_subset;
 
@@ -1353,7 +1354,7 @@ fn form_submit_dispatches_listener_and_records_submitted_forms() {
             form.addEventListener('submit', function (ev) {
                 status.setText('submitted:' + ev.type);
             });
-            form.submit();
+            form.requestSubmit();
         </script>
     </body></html>"#;
     let mut dom = parse_html_chunked(html);

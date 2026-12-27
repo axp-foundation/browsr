@@ -5,19 +5,21 @@ use std::collections::HashMap;
 
 use ecmar::{EcmaResult, Handle, JsValue, Vm};
 
+use super::validity::{
+    element_check_validity, element_get_validation_message, element_get_validity,
+    element_get_will_validate, element_report_validity, element_set_custom_validity,
+};
 use crate::dom::NodeKind;
 use crate::js::ecmar_rt::{
-    alloc_array, alloc_object, arg_f64, arg_str, define_accessor, define_method,
-    define_readonly_prop, dom_exception, get_vm_data, get_vm_data_mut, js_bool, js_num, js_str,
-    js_undef, make_resolved_promise,
+    alloc_array, arg_f64, arg_str, define_accessor, define_method, dom_exception, get_vm_data,
+    get_vm_data_mut, js_bool, js_num, js_str, js_undef, make_resolved_promise,
 };
 use crate::js::element::{ElementHandle, make_element_object, require_live_handle};
-use crate::js::events::dispatch_event_with_options;
 use crate::js::iframe::with_doc_dom;
 
 #[derive(Default)]
-struct FormControlState {
-    custom_validity: HashMap<(Option<u32>, u32, u32), String>,
+pub(super) struct FormControlState {
+    pub(super) custom_validity: HashMap<(Option<u32>, u32, u32), String>,
     template_fragments: HashMap<(Option<u32>, u32, u32), ElementHandle>,
     fragment_to_template: HashMap<(Option<u32>, u32, u32), ElementHandle>,
 }
@@ -116,7 +118,12 @@ fn install_template_and_form_validation_apis(vm: &mut Vm) -> EcmaResult<()> {
         }
     }
     if let Some(proto) = html_proto_for_ctor(vm, "HTMLFormElement") {
-        define_method(vm, proto, "reset", Box::new(form_reset))?;
+        define_method(
+            vm,
+            proto,
+            "reset",
+            Box::new(super::reset::form_reset_method),
+        )?;
     }
     for ctor in [
         "HTMLFormElement",
@@ -213,15 +220,8 @@ fn install_image_and_table_apis(vm: &mut Vm) -> EcmaResult<()> {
     Ok(())
 }
 
-fn key_of(h: &ElementHandle) -> (Option<u32>, u32, u32) {
+pub(super) fn key_of(h: &ElementHandle) -> (Option<u32>, u32, u32) {
     (h.doc_id, h.slot, h.generation)
-}
-
-fn is_form_control_tag(tag: &str) -> bool {
-    matches!(
-        tag.to_ascii_lowercase().as_str(),
-        "input" | "select" | "textarea" | "button" | "fieldset" | "output"
-    )
 }
 
 fn template_get_content(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
@@ -312,7 +312,7 @@ fn element_set_content(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResu
     Ok(js_undef())
 }
 
-fn collect_descendants(
+pub(super) fn collect_descendants(
     vm: &Vm,
     root: &ElementHandle,
     mut pred: impl FnMut(&str) -> bool,
@@ -349,304 +349,6 @@ fn form_get_elements(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResul
         crate::js::live_collections::LiveCollectionSlot::FormElements,
         crate::js::live_collections::LiveCollectionKind::FormElements,
     )
-}
-
-fn form_reset(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
-    let handle = require_live_handle(vm, this)?;
-    let controls = collect_descendants(vm, &handle, is_form_control_tag)?;
-    with_doc_dom(vm, handle.doc_id, |state| {
-        for c in &controls {
-            let default_val = state
-                .dom
-                .get(c.slot)
-                .and_then(|n| n.attr("value"))
-                .unwrap_or_default()
-                .to_owned();
-            state.dom.set_value(c.slot, default_val);
-        }
-        state.dom_mutated = true;
-    })?;
-    let _ = dispatch_event_with_options(handle, "reset", true, true, vm)?;
-    Ok(js_undef())
-}
-
-#[derive(Default)]
-struct ValidityFlags {
-    value_missing: bool,
-    type_mismatch: bool,
-    pattern_mismatch: bool,
-    too_long: bool,
-    too_short: bool,
-    range_underflow: bool,
-    range_overflow: bool,
-    custom_error: bool,
-}
-
-impl ValidityFlags {
-    fn is_valid(&self) -> bool {
-        !(self.value_missing
-            || self.type_mismatch
-            || self.pattern_mismatch
-            || self.too_long
-            || self.too_short
-            || self.range_underflow
-            || self.range_overflow
-            || self.custom_error)
-    }
-
-    fn default_message(&self, custom: &str) -> String {
-        if self.custom_error {
-            return custom.to_owned();
-        }
-        if self.value_missing {
-            return "Please fill out this field.".to_owned();
-        }
-        if self.type_mismatch {
-            return "Please enter a valid value.".to_owned();
-        }
-        if self.pattern_mismatch {
-            return "Please match the requested format.".to_owned();
-        }
-        if self.too_long {
-            return "Value exceeds maximum length.".to_owned();
-        }
-        if self.too_short {
-            return "Value is shorter than minimum length.".to_owned();
-        }
-        if self.range_underflow {
-            return "Value is below the minimum.".to_owned();
-        }
-        if self.range_overflow {
-            return "Value exceeds the maximum.".to_owned();
-        }
-        String::new()
-    }
-}
-
-fn check_pattern_matches(vm: &mut Vm, pattern: &str, value: &str) -> bool {
-    let Some(ctor) = vm.get_global("RegExp") else {
-        return true;
-    };
-    let wrapped = format!("^(?:{pattern})$");
-    let Ok(pat_val) = js_str(vm, &wrapped) else {
-        return true;
-    };
-    let Ok(re) = vm.call_value(ctor, js_undef(), &[pat_val]) else {
-        return true;
-    };
-    let Ok(test_fn) = vm.get_property(re, "test") else {
-        return true;
-    };
-    let Ok(val_js) = js_str(vm, value) else {
-        return true;
-    };
-    vm.call_value(test_fn, re, &[val_js])
-        .map_or(true, |r| vm.is_truthy(r))
-}
-
-fn compute_validity(vm: &mut Vm, handle: &ElementHandle) -> EcmaResult<(ValidityFlags, String)> {
-    let custom = get_vm_data::<FormControlState>(vm)
-        .and_then(|s| s.custom_validity.get(&key_of(handle)).cloned())
-        .unwrap_or_default();
-    let meta = with_doc_dom(vm, handle.doc_id, |state| {
-        let node = state.dom.get_checked(handle.slot, handle.generation)?;
-        let tag = node.tag()?.to_ascii_lowercase();
-        let val = node
-            .value
-            .as_deref()
-            .or_else(|| node.attr("value"))
-            .unwrap_or_default()
-            .to_owned();
-        let input_type = node.attr("type").unwrap_or("text").to_ascii_lowercase();
-        let required = node.attr("required").is_some();
-        let pattern = node.attr("pattern").map(str::to_owned);
-        let max_len = node
-            .attr("maxlength")
-            .and_then(|s| s.trim().parse::<usize>().ok());
-        let min_len = node
-            .attr("minlength")
-            .and_then(|s| s.trim().parse::<usize>().ok());
-        let min_num = node.attr("min").and_then(|s| s.trim().parse::<f64>().ok());
-        let max_num = node.attr("max").and_then(|s| s.trim().parse::<f64>().ok());
-        Some((
-            tag,
-            val,
-            input_type,
-            required,
-            pattern,
-            max_len,
-            min_len,
-            min_num,
-            max_num,
-            node.disabled,
-        ))
-    })?;
-    let mut flags = ValidityFlags {
-        custom_error: !custom.is_empty(),
-        ..ValidityFlags::default()
-    };
-    let Some((
-        tag,
-        val,
-        input_type,
-        required,
-        pattern,
-        max_len,
-        min_len,
-        min_num,
-        max_num,
-        disabled,
-    )) = meta
-    else {
-        return Ok((flags, custom));
-    };
-    if disabled || !matches!(tag.as_str(), "input" | "textarea" | "select") {
-        return Ok((flags, custom));
-    }
-    if required && val.is_empty() {
-        flags.value_missing = true;
-    }
-    if !val.is_empty() {
-        flags.type_mismatch = match input_type.as_str() {
-            "email" => !val
-                .split_once('@')
-                .is_some_and(|(u, d)| !u.is_empty() && d.contains('.') && !d.starts_with('.')),
-            "url" => !val.contains("://"),
-            _ => false,
-        };
-        if let Some(pat) = pattern {
-            flags.pattern_mismatch = !check_pattern_matches(vm, &pat, &val);
-        }
-        let len = val.chars().count();
-        if let Some(max) = max_len
-            && len > max
-        {
-            flags.too_long = true;
-        }
-        if let Some(min) = min_len
-            && len < min
-        {
-            flags.too_short = true;
-        }
-        if matches!(input_type.as_str(), "number" | "range")
-            && let Ok(num) = val.trim().parse::<f64>()
-        {
-            if let Some(min) = min_num
-                && num < min
-            {
-                flags.range_underflow = true;
-            }
-            if let Some(max) = max_num
-                && num > max
-            {
-                flags.range_overflow = true;
-            }
-        }
-    }
-    Ok((flags, custom))
-}
-
-fn element_set_custom_validity(
-    vm: &mut Vm,
-    this: JsValue,
-    args: &[JsValue],
-) -> EcmaResult<JsValue> {
-    let handle = require_live_handle(vm, this)?;
-    let msg = arg_str(vm, args, 0);
-    if let Some(st) = get_vm_data_mut::<FormControlState>(vm) {
-        if msg.is_empty() {
-            st.custom_validity.remove(&key_of(&handle));
-        } else {
-            st.custom_validity.insert(key_of(&handle), msg);
-        }
-    }
-    Ok(js_undef())
-}
-
-fn element_get_will_validate(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
-    let handle = require_live_handle(vm, this)?;
-    let will = with_doc_dom(vm, handle.doc_id, |state| {
-        let Some(node) = state.dom.get_checked(handle.slot, handle.generation) else {
-            return false;
-        };
-        if node.disabled {
-            return false;
-        }
-        let Some(tag) = node.tag() else {
-            return false;
-        };
-        if tag.eq_ignore_ascii_case("input") {
-            return !node
-                .attr("type")
-                .is_some_and(|t| t.eq_ignore_ascii_case("hidden"));
-        }
-        tag.eq_ignore_ascii_case("textarea") || tag.eq_ignore_ascii_case("select")
-    })?;
-    Ok(js_bool(will))
-}
-
-fn element_get_validity(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
-    let handle = require_live_handle(vm, this)?;
-    let (f, _) = compute_validity(vm, &handle)?;
-    let obj = alloc_object(vm)?;
-    for (k, v) in [
-        ("valueMissing", f.value_missing),
-        ("typeMismatch", f.type_mismatch),
-        ("patternMismatch", f.pattern_mismatch),
-        ("tooLong", f.too_long),
-        ("tooShort", f.too_short),
-        ("rangeUnderflow", f.range_underflow),
-        ("rangeOverflow", f.range_overflow),
-        ("customError", f.custom_error),
-        ("valid", f.is_valid()),
-    ] {
-        define_readonly_prop(vm, obj, k, js_bool(v))?;
-    }
-    Ok(JsValue::from_handle(obj))
-}
-
-fn element_get_validation_message(
-    vm: &mut Vm,
-    this: JsValue,
-    _args: &[JsValue],
-) -> EcmaResult<JsValue> {
-    let handle = require_live_handle(vm, this)?;
-    let (f, custom) = compute_validity(vm, &handle)?;
-    let msg = f.default_message(&custom);
-    js_str(vm, &msg)
-}
-
-fn element_check_validity(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
-    let handle = require_live_handle(vm, this)?;
-    let is_form = with_doc_dom(vm, handle.doc_id, |state| {
-        state
-            .dom
-            .get_checked(handle.slot, handle.generation)
-            .and_then(|n| n.tag())
-            .is_some_and(|t| t.eq_ignore_ascii_case("form"))
-    })?;
-    if is_form {
-        let controls = collect_descendants(vm, &handle, is_form_control_tag)?;
-        let mut all_valid = true;
-        for c in controls {
-            let (f, _) = compute_validity(vm, &c)?;
-            if !f.is_valid() {
-                all_valid = false;
-                let _ = dispatch_event_with_options(c, "invalid", false, true, vm)?;
-            }
-        }
-        return Ok(js_bool(all_valid));
-    }
-    let (f, _) = compute_validity(vm, &handle)?;
-    let valid = f.is_valid();
-    if !valid {
-        let _ = dispatch_event_with_options(handle, "invalid", false, true, vm)?;
-    }
-    Ok(js_bool(valid))
-}
-
-fn element_report_validity(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
-    element_check_validity(vm, this, args)
 }
 
 fn read_img_dim(vm: &Vm, handle: &ElementHandle, attr: &str) -> EcmaResult<f64> {

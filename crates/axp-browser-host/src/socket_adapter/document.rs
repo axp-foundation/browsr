@@ -19,18 +19,18 @@ pub(crate) struct FetchedDocument {
 }
 
 impl SocketPairAdapter {
-    /// Fetch the document at `url` without changing any renderer state.
+    /// Fetch the document that `request` names without changing any renderer state.
     ///
     /// Returns `Ok(None)` when `cancel` becomes `true` before the fetch completes.
     pub(crate) async fn fetch_document(
         &self,
-        url: &str,
+        request: &axp_browser_ipc::WireNavigation,
         cancel: Option<watch::Receiver<bool>>,
     ) -> Result<Option<FetchedDocument>, HostError> {
         let (url, html) = tokio::select! {
             biased;
             () = cancelled(cancel) => return Ok(None),
-            res = self.fetch_html_for_url(url) => res?,
+            res = Box::pin(self.fetch_html_for(request)) => res?,
         };
         Ok(Some(FetchedDocument {
             url,

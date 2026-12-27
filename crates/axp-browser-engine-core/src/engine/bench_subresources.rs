@@ -503,6 +503,7 @@ fn queue_dynamic_srcdoc_iframe(
             generation,
             loaded: false,
             refetch: false,
+            scroll: (0.0, 0.0),
             write_buf: String::new(),
             opaque_origin,
             allow_scripts,
@@ -633,8 +634,8 @@ pub(super) fn apply_nav_outcome(frame: &mut FrameState, outcome: &crate::js::JsR
     {
         frame.url = url.to_owned();
     }
-    if let Some(ref url) = outcome.pending_navigation_url {
-        frame.pending_navigation = Some((url.clone(), outcome.pending_navigation_replace));
+    if let Some(ref navigation) = outcome.pending_navigation {
+        frame.pending_navigation = Some(navigation.clone());
     }
 }
 
@@ -779,10 +780,9 @@ pub(super) fn record_turn_subresource_hints(
     max_hints: usize,
 ) {
     append_missing_module_hints(frame, &outcome.missing_module_urls, max_hints);
-    super::frame_state::append_pending_fetch_hints(
-        &mut frame.pending_tick_subresources,
-        &outcome.pending_fetches,
-    );
+    frame
+        .queued_fetches
+        .extend(outcome.pending_fetches.iter().cloned());
 }
 
 #[cfg(test)]

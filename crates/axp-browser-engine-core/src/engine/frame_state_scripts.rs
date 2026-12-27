@@ -9,6 +9,9 @@ use super::bench_subresources::{apply_nav_outcome, restore_turn_state};
 use super::frame_state::{FetchCacheMap, FrameState, take_frame_turn};
 use crate::dom::{SlabDom, parse_html_chunked};
 use crate::error::CoreEngineError;
+use crate::js::activation::UserEvent;
+use crate::js::element::ElementHandle;
+use crate::js::focus_forms::FocusChange;
 use crate::js::{
     IsolatedWorldOutcome, JsLimits, JsRealmActor, JsRunOutcome, collect_script_items,
     execute_isolated_content_scripts, has_body_onload_attr,
@@ -238,6 +241,9 @@ pub(super) fn apply_script_to_frame_with_current(
         }
     };
     apply_turn_side_effects(frame, &outcome);
+    frame
+        .queued_agent_messages
+        .extend(outcome.outbound_agent_messages.iter().cloned());
     Ok(outcome)
 }
 
@@ -273,10 +279,45 @@ pub(super) fn dispatch_dom_event_to_frame(
     fetch_cache: &Arc<FetchCacheMap>,
     local_storage: &mut HashMap<String, String>,
 ) -> bool {
+    let target = ElementHandle {
+        slot: target_slot,
+        generation: target_gen,
+        doc_id: None,
+    };
+    let event = UserEvent::Event {
+        event_type: event_type.to_owned(),
+        bubbles,
+        cancelable,
+        key: key.map(str::to_owned),
+    };
+    dispatch_user_event_to_frame(frame, target, event, fetch_cache, local_storage).prevented
+}
+
+/// Result of [`dispatch_user_event_to_frame`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct Dispatched {
+    /// A listener canceled the event.
+    pub(super) prevented: bool,
+    /// The script realm moved the focus.
+    pub(super) focus_moved: bool,
+}
+
+/// Deliver `event` to an element of the page or of a same-origin iframe.
+pub(super) fn dispatch_user_event_to_frame(
+    frame: &mut FrameState,
+    target: ElementHandle,
+    event: UserEvent,
+    fetch_cache: &Arc<FetchCacheMap>,
+    local_storage: &mut HashMap<String, String>,
+) -> Dispatched {
     if frame.js_actor.is_none() {
-        // A page without scripts still needs a realm when an inline handler listens.
-        if !crate::js::has_inline_handler(&frame.dom, target_slot, event_type) {
-            return false;
+        // A page without scripts still needs a realm for inline handlers, links, and forms.
+        let dom = match target.doc_id {
+            None => Some(&frame.dom),
+            Some(id) => frame.child_frames.get(&id).map(|child| &child.dom),
+        };
+        if !dom.is_some_and(|dom| event.needs_realm(dom, target.slot)) {
+            return Dispatched::default();
         }
         frame.js_actor = Some(JsRealmActor::new(frame.document_epoch));
     }
@@ -290,16 +331,12 @@ pub(super) fn dispatch_dom_event_to_frame(
     };
     let Some(actor) = frame.js_actor.as_mut() else {
         restore_turn_state(frame, local_storage, turn_state);
-        return false;
+        return Dispatched::default();
     };
-    let (returned, result) = actor.dispatch_dom_event(
+    let (returned, result) = actor.dispatch_user_event(
         turn_state,
-        target_slot,
-        target_gen,
-        event_type.to_owned(),
-        bubbles,
-        cancelable,
-        key.map(str::to_owned),
+        target,
+        event,
         limits,
         Some(url),
         Arc::clone(fetch_cache),
@@ -310,11 +347,24 @@ pub(super) fn dispatch_dom_event_to_frame(
     match result {
         Ok(outcome) => {
             apply_turn_side_effects(frame, &outcome);
-            outcome.default_prevented
+            super::bench_subresources::append_missing_module_hints(
+                frame,
+                &outcome.missing_module_urls,
+                axp_browser_ipc::MAX_SUBRESOURCE_HINTS,
+            );
+            let focus_moved = outcome.focus_change != FocusChange::Unchanged;
+            frame
+                .queued_agent_messages
+                .extend(outcome.outbound_agent_messages);
+            frame.queued_fetches.extend(outcome.pending_fetches);
+            Dispatched {
+                prevented: outcome.default_prevented,
+                focus_moved,
+            }
         }
         Err(error) => {
             frame.last_script_error = Some(error.to_string());
-            false
+            Dispatched::default()
         }
     }
 }
@@ -354,6 +404,7 @@ pub(super) fn apply_turn_side_effects(frame: &mut FrameState, outcome: &JsRunOut
     if let Some((x, y)) = outcome.scroll_to {
         (frame.viewport.scroll_x, frame.viewport.scroll_y) = (x.max(0.0), y.max(0.0));
     }
+    super::input_context::apply_focus_change(frame, &outcome.focus_change);
     apply_nav_outcome(frame, outcome);
     for &fid in &outcome.removed_frame_ids {
         if let Some(dropped_key) = frame.agent_pool.detach_frame(fid) {

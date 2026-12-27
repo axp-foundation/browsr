@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use axp_browser_ipc::{WireNodeRef, WireObservation};
+use axp_browser_ipc::{WireNavigation, WireNodeRef, WireObservation};
 use axp_browser_net::{CookieJar, PartitionedStorage, TransferBroker, TransferLimits};
 use tokio::sync::Mutex;
 
@@ -313,7 +313,8 @@ impl EngineAdapter for MultiProcessEngine {
         profile_id: &str,
         url: &str,
     ) -> Result<NavigatedState, HostError> {
-        Box::pin(self.navigate_document(tab_id, frame_id, profile_id, url, None))
+        let request = WireNavigation::get(url);
+        Box::pin(self.navigate_document(tab_id, frame_id, profile_id, &request, None))
             .await?
             .ok_or_else(|| HostError::Server(format!("navigation to {url} was cancelled")))
     }
@@ -448,7 +449,19 @@ impl EngineAdapter for MultiProcessEngine {
         url: &str,
         cancel: tokio::sync::watch::Receiver<bool>,
     ) -> Result<Option<NavigatedState>, HostError> {
-        Box::pin(self.navigate_document(tab_id, frame_id, profile_id, url, Some(cancel))).await
+        let request = WireNavigation::get(url);
+        Box::pin(self.navigate_document(tab_id, frame_id, profile_id, &request, Some(cancel))).await
+    }
+
+    async fn navigate_page_request(
+        &self,
+        tab_id: u64,
+        frame_id: u64,
+        profile_id: &str,
+        request: &WireNavigation,
+        cancel: Option<tokio::sync::watch::Receiver<bool>>,
+    ) -> Result<Option<NavigatedState>, HostError> {
+        Box::pin(self.navigate_document(tab_id, frame_id, profile_id, request, cancel)).await
     }
 
     async fn tick_frame(
@@ -487,7 +500,7 @@ impl EngineAdapter for MultiProcessEngine {
         &self,
         frame_id: u64,
         initial_hints: Vec<axp_browser_ipc::WireSubresourceHint>,
-    ) -> Result<(u64, Option<(String, bool)>), HostError> {
+    ) -> Result<(u64, Option<axp_browser_ipc::WireNavigation>), HostError> {
         let (_, route) = self.route_for_frame(frame_id).await?;
         EngineAdapter::drain_frame_subresources(
             route.renderer.as_ref(),

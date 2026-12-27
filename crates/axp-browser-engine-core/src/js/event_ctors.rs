@@ -71,6 +71,8 @@ const EVENT_PROTECTED_KEYS: &[&str] = &[
     "initUIEvent",
 ];
 
+const MAX_EVENT_PROTO_HOPS: usize = 64;
+
 const EVENT_CTORS: &[&str] = &[
     "Event",
     "CustomEvent",
@@ -87,6 +89,16 @@ const EVENT_CTORS: &[&str] = &[
     "IDBVersionChangeEvent",
     "DragEvent",
 ];
+
+/// Return the interface that `name` inherits from. It comes first in [`EVENT_CTORS`].
+fn parent_interface(name: &str) -> Option<&'static str> {
+    match name {
+        "Event" => None,
+        "KeyboardEvent" | "MouseEvent" | "InputEvent" | "FocusEvent" => Some("UIEvent"),
+        "WheelEvent" | "PointerEvent" | "DragEvent" => Some("MouseEvent"),
+        _ => Some("Event"),
+    }
+}
 
 struct EventProtosRoot(Handle);
 
@@ -186,7 +198,6 @@ fn install_event_proto_members(vm: &mut Vm, proto: Handle) -> EcmaResult<()> {
 /// Register global `Event` and standard DOM event subclass constructors
 /// inheriting from `Event.prototype`.
 pub(crate) fn install_event_constructors(vm: &mut Vm, window: Handle) -> EcmaResult<()> {
-    let mut event_proto: Option<Handle> = None;
     let mut protos = [None; EVENT_CTORS.len()];
     for (idx, &name) in EVENT_CTORS.iter().enumerate() {
         let (ctor_handle, proto) = vm.create_constructor(Box::new(move |vm, this, args| {
@@ -201,13 +212,15 @@ pub(crate) fn install_event_constructors(vm: &mut Vm, window: Handle) -> EcmaRes
         crate::js::ecmar_rt::define_to_string_tag(vm, proto, name)?;
         let _ = set_prop(vm, proto, "constructor", ctor_val);
         let _ = set_prop(vm, ctor_handle, "prototype", JsValue::from_handle(proto));
-        if let Some(base_proto) = event_proto {
+        let parent = parent_interface(name)
+            .and_then(|parent| EVENT_CTORS.iter().position(|&n| n == parent))
+            .and_then(|parent_idx| protos[parent_idx]);
+        if let Some(parent) = parent {
             if let Some(mut obj) = vm.heap.obj_mut(proto) {
-                obj.set_proto(Some(base_proto));
+                obj.set_proto(Some(parent));
             }
         } else {
             install_event_proto_members(vm, proto)?;
-            event_proto = Some(proto);
         }
         protos[idx] = Some(proto);
         set_prop(vm, window, name, ctor_val)?;
@@ -296,7 +309,25 @@ fn construct_event(
     Ok(JsValue::from_handle(ev))
 }
 
+fn apply_mouse_defaults(vm: &mut Vm, ev: Handle) -> EcmaResult<()> {
+    for field in [
+        "clientX", "clientY", "screenX", "screenY", "button", "buttons", "detail",
+    ] {
+        set_prop(vm, ev, field, js_num(0.0))?;
+    }
+    for field in ["ctrlKey", "shiftKey", "altKey", "metaKey"] {
+        set_prop(vm, ev, field, js_bool(false))?;
+    }
+    set_prop(vm, ev, "relatedTarget", js_null())
+}
+
 fn apply_subclass_defaults(vm: &mut Vm, ev: Handle, ctor_name: &str) -> EcmaResult<()> {
+    if matches!(
+        ctor_name,
+        "MouseEvent" | "PointerEvent" | "WheelEvent" | "DragEvent"
+    ) {
+        apply_mouse_defaults(vm, ev)?;
+    }
     match ctor_name {
         "FocusEvent" => set_prop(vm, ev, "relatedTarget", js_null()),
         "PointerEvent" => {
@@ -304,8 +335,6 @@ fn apply_subclass_defaults(vm: &mut Vm, ev: Handle, ctor_name: &str) -> EcmaResu
             set_prop(vm, ev, "pointerId", js_num(0.0))?;
             set_prop(vm, ev, "pointerType", empty)?;
             set_prop(vm, ev, "pressure", js_num(0.0))?;
-            set_prop(vm, ev, "clientX", js_num(0.0))?;
-            set_prop(vm, ev, "clientY", js_num(0.0))?;
             set_prop(vm, ev, "width", js_num(1.0))?;
             set_prop(vm, ev, "height", js_num(1.0))?;
             set_prop(vm, ev, "tiltX", js_num(0.0))?;
@@ -567,6 +596,21 @@ pub(crate) fn build_event_object_with_proto(
         define_readonly_prop(vm, ev, "key", key_val)?;
     }
     Ok(ev)
+}
+
+/// Return whether `event` is a `MouseEvent` or one of its subclasses.
+pub(crate) fn is_mouse_event(vm: &mut Vm, event: Handle) -> bool {
+    let Some(mouse_proto) = event_proto_by_name(vm, "MouseEvent") else {
+        return false;
+    };
+    let mut cur = has_event_state(vm, event).then_some(event);
+    for _ in 0..MAX_EVENT_PROTO_HOPS {
+        cur = cur.and_then(|h| vm.heap.obj(h)).and_then(|o| o.proto());
+        if cur == Some(mouse_proto) {
+            return true;
+        }
+    }
+    false
 }
 
 /// Return `true` when `obj` already carries native `EventDispatchState`.

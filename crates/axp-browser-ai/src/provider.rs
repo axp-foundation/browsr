@@ -179,6 +179,7 @@ impl AiProvider for HttpAiProvider {
                 max_body_bytes: Some(MAX_AI_RESPONSE_BYTES),
                 cookie_context: None,
                 cors_request_origin: None,
+                top_level: None,
             };
 
             let resp = tokio::select! {

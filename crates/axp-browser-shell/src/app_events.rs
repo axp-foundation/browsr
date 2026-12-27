@@ -489,6 +489,24 @@ pub(crate) fn css_coord_u32(v: f32) -> u32 {
     }
 }
 
+/// Convert a point of the window to a pixel of the page image.
+///
+/// The image of `page_size` fills `content`, and the two sizes can differ.
+pub(crate) fn page_point(
+    content: PixelRect,
+    page_size: Option<(u32, u32)>,
+    (x, y): (f32, f32),
+) -> (f32, f32) {
+    let (width, height) = page_size.unwrap_or((content.width, content.height));
+    let convert = |at: f32, start: u32, size: u32, page: u32| {
+        (at - start as f32) * page as f32 / size.max(1) as f32
+    };
+    (
+        convert(x, content.x, content.width, width),
+        convert(y, content.y, content.height, height),
+    )
+}
+
 /// Handle a left-click inside an internal page (`axp://` / `browsr://`), returning `(redraw, control_cmds)`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn apply_internal_page_click(
@@ -716,6 +734,21 @@ pub(crate) fn install_internal_settings_forwarder(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_click_lands_on_the_page_pixel_under_the_pointer() {
+        let content = PixelRect {
+            x: 240,
+            y: 56,
+            width: 1032,
+            height: 656,
+        };
+        let page = Some((1280, 720));
+        assert_eq!(page_point(content, page, (240.0, 56.0)), (0.0, 0.0));
+        assert_eq!(page_point(content, page, (756.0, 384.0)), (640.0, 360.0));
+        assert_eq!(page_point(content, page, (1272.0, 712.0)), (1280.0, 720.0));
+        assert_eq!(page_point(content, None, (250.0, 60.0)), (10.0, 4.0));
+    }
 
     #[test]
     fn update_ready_event_populates_shell_state() {

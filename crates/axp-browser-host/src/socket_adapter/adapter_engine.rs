@@ -14,7 +14,7 @@ use crate::error::HostError;
 impl EngineAdapter for SocketPairAdapter {
     async fn open_url(&self, tab_id: u64, url: &str) -> Result<NavigatedState, HostError> {
         let doc = self
-            .fetch_document(url, None)
+            .fetch_document(&axp_browser_ipc::WireNavigation::get(url), None)
             .await?
             .ok_or_else(|| cancelled_fetch(url))?;
         self.commit_document(tab_id, None, doc).await
@@ -27,7 +27,7 @@ impl EngineAdapter for SocketPairAdapter {
         url: &str,
     ) -> Result<NavigatedState, HostError> {
         let doc = self
-            .fetch_document(url, None)
+            .fetch_document(&axp_browser_ipc::WireNavigation::get(url), None)
             .await?
             .ok_or_else(|| cancelled_fetch(url))?;
         self.commit_document(tab_id, Some(frame_id), doc).await
@@ -41,7 +41,20 @@ impl EngineAdapter for SocketPairAdapter {
         url: &str,
         cancel: tokio::sync::watch::Receiver<bool>,
     ) -> Result<Option<NavigatedState>, HostError> {
-        let Some(doc) = self.fetch_document(url, Some(cancel)).await? else {
+        let request = axp_browser_ipc::WireNavigation::get(url);
+        self.navigate_page_request(tab_id, frame_id, "", &request, Some(cancel))
+            .await
+    }
+
+    async fn navigate_page_request(
+        &self,
+        tab_id: u64,
+        frame_id: u64,
+        _profile_id: &str,
+        request: &axp_browser_ipc::WireNavigation,
+        cancel: Option<tokio::sync::watch::Receiver<bool>>,
+    ) -> Result<Option<NavigatedState>, HostError> {
+        let Some(doc) = self.fetch_document(request, cancel).await? else {
             return Ok(None);
         };
         self.commit_document(tab_id, Some(frame_id), doc)
@@ -276,7 +289,7 @@ impl EngineAdapter for SocketPairAdapter {
         &self,
         frame_id: u64,
         initial_hints: Vec<axp_browser_ipc::WireSubresourceHint>,
-    ) -> Result<(u64, Option<(String, bool)>), HostError> {
+    ) -> Result<(u64, Option<axp_browser_ipc::WireNavigation>), HostError> {
         self.drain_subresources_or_nav(frame_id, initial_hints)
             .await
     }

@@ -231,6 +231,7 @@ fn finalize_same_origin_grandchild(
             generation,
             loaded: true,
             refetch: false,
+            scroll: (0.0, 0.0),
             write_buf: String::new(),
             opaque_origin: false,
             allow_scripts,

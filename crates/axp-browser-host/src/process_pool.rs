@@ -484,6 +484,17 @@ impl SiteProcessPool {
     }
 }
 
+/// Return `claimed` when that origin belongs to the site of `document_url`, else `"null"`.
+///
+/// Use it for an origin that a renderer reports. A renderer only runs documents of one site.
+pub(crate) fn vouched_origin(claimed: Option<&str>, document_url: &str) -> String {
+    let site = schemeful_site(document_url);
+    claimed
+        .filter(|origin| site != "null" && schemeful_site(origin) == site)
+        .unwrap_or("null")
+        .to_owned()
+}
+
 /// Derive the schemeful site (`<scheme>://<eTLD+1>`) used to partition
 /// storage and site-isolated renderer processes.
 pub(crate) fn schemeful_site(raw: &str) -> String {

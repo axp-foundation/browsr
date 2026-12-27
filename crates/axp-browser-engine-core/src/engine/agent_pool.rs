@@ -42,13 +42,11 @@ pub(crate) enum CrossAgentMessage {
         transferred_port_ids: Vec<u64>,
         transferred_port_peers: Vec<u64>,
     },
-    /// Cross-agent `location.href = url` or `location.replace(url)` navigation request.
+    /// Request to load a new document in another frame.
     Navigate {
         target_frame_id: u64,
-        url: String,
-        replace: bool,
+        navigation: axp_browser_ipc::WireNavigation,
         source_frame_id: u64,
-        source_origin: String,
     },
     /// Cross-agent `window.focus()` request.
     Focus { target_frame_id: u64 },
@@ -112,7 +110,7 @@ impl OriginAgent {
     }
 
     /// Return the document ID that the script realm uses for `doc`. The primary document is `None`.
-    fn realm_doc_id(&self, doc: &HostedAgentDoc) -> Option<u32> {
+    pub(crate) fn realm_doc_id(&self, doc: &HostedAgentDoc) -> Option<u32> {
         if doc.frame_id == self.primary_frame_id {
             None
         } else {

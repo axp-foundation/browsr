@@ -5543,15 +5543,14 @@ impl EngineAdapter for EchoInputAdapter {
         event: axp_browser_ipc::WireInputEvent,
     ) -> Result<axp_browser_host::InputResult, HostError> {
         let nav = match event {
-            axp_browser_ipc::WireInputEvent::PointerUp { button: 0, .. } => {
-                Some("https://example.test/next".to_owned())
-            }
+            axp_browser_ipc::WireInputEvent::PointerUp { button: 0, .. } => Some(
+                axp_browser_ipc::WireNavigation::get("https://example.test/next"),
+            ),
             _ => None,
         };
         Ok(axp_browser_host::InputResult {
             applied: true,
-            navigate_url: nav,
-            navigate_replace: false,
+            navigation: nav,
             mutation_seq: 42,
             cursor: 9,
         })
@@ -5605,7 +5604,7 @@ async fn socket_pair_adapter_forwards_input_events_over_ipc() -> TestResult {
         .await?;
     assert!(up.applied);
     assert_eq!(
-        up.navigate_url.as_deref(),
+        up.navigation.as_ref().map(|n| n.url.as_str()),
         Some("https://example.test/next")
     );
     assert_eq!(up.mutation_seq, 42);
@@ -5615,7 +5614,7 @@ async fn socket_pair_adapter_forwards_input_events_over_ipc() -> TestResult {
         .send_input(nav.frame_id, WireInputEvent::Wheel { dx: 0.0, dy: 96.0 })
         .await?;
     assert!(wheel.applied);
-    assert_eq!(wheel.navigate_url, None);
+    assert_eq!(wheel.navigation, None);
 
     adapter.close(1).await?;
     drop(adapter);

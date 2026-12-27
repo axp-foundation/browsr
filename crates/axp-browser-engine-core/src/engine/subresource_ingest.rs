@@ -193,15 +193,14 @@ impl CoreRenderer {
             .unwrap_or_default();
         if let Ok(axp_browser_ipc::RendererToHost::TickFrameResult {
             pending_subresources,
-            navigate_url,
-            navigate_replace,
+            navigation,
             ..
         }) = self.tick_frame_with_raf(frame_id, 0, false)
             && let Some(frame) = self.frames.get_mut(&frame_id)
         {
             frame.pending_tick_subresources.extend(pending_subresources);
-            if let Some(url) = navigate_url {
-                frame.pending_navigation = Some((url, navigate_replace));
+            if navigation.is_some() {
+                frame.pending_navigation = navigation;
             }
         }
         let after_ls = self

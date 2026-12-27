@@ -1,5 +1,6 @@
 //! Embedded pure-Rust JavaScript runtime (`ecmar`) with bounded DOM bridge.
 
+pub(crate) mod activation;
 mod actor;
 mod actor_cmds;
 mod actor_epoch;
@@ -58,7 +59,7 @@ mod ecmar_rt;
 mod ecmar_rt_iter;
 mod ecmar_tree_group;
 mod ecmar_tree_group_store;
-mod element;
+pub(crate) mod element;
 mod element_match;
 mod element_proto;
 mod element_select;
