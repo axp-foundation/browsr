@@ -334,6 +334,15 @@ pub enum HostToRenderer {
         /// New authoritative control generation from the host arbiter.
         control_generation: u64,
     },
+    /// Set the size of the page area for every open page and for pages that open later.
+    ///
+    /// The renderer replies with `ControlGenAck`.
+    SetViewport {
+        /// Width in CSS pixels.
+        width: u32,
+        /// Height in CSS pixels.
+        height: u32,
+    },
     /// Request a bounded RGBA capture of a frame.
     Capture {
         /// Target frame identifier.

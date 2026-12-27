@@ -88,7 +88,7 @@ impl CoreRenderer {
                 let interaction = frame.interaction_state();
                 frame.styles = crate::css::compute_styles_with_state(
                     &frame.dom,
-                    &crate::css::MediaEnv::default(),
+                    &frame.media_env(),
                     &frame.cosmetic_selectors,
                     &interaction,
                 );

@@ -13,9 +13,7 @@ use super::frame_tree::EngineFrameTree;
 pub(super) use super::ime::ImeTraceEvent;
 use super::subresource_ingest::resolve_url_against_base;
 use super::subresource_ingest_helpers::{find_element_slot, is_data_url};
-use crate::css::{
-    InteractionState, MediaEnv, StyleMap, compute_styles, recompute_styles_incremental,
-};
+use crate::css::{InteractionState, StyleMap, recompute_styles_incremental};
 use crate::dom::{NodeKind, NodeSlot, SlabDom};
 use crate::js::{
     ChildFrameDoc, FarblingSeed, ImportMap, JsLimits, JsPendingFetch, JsRealmActor, JsRunOutcome,
@@ -49,6 +47,8 @@ pub(super) struct FrameState {
     pub(super) styles_dirty: bool,
     pub(super) layout_dirty: bool,
     pub(super) layout_partial: bool,
+    /// Mutation sequence of the page when its iframes last got their sizes.
+    pub(super) iframe_sizes_seq: Option<u64>,
     pub(super) viewport: Viewport,
     pub(super) ime_events: Vec<ImeTraceEvent>,
     pub(super) ime_seq: u64,
@@ -161,13 +161,14 @@ impl FrameState {
 
     pub(crate) fn recompute_styles(&mut self) {
         let interaction = self.interaction_state();
+        let media_env = self.media_env();
         let (full, roots) = self.dom.take_style_dirty();
         let _ = recompute_styles_incremental(
             &self.dom,
             &mut self.styles,
             &roots,
             full,
-            &MediaEnv::default(),
+            &media_env,
             &self.cosmetic_selectors,
             &interaction,
         );
@@ -264,12 +265,14 @@ pub(super) fn build_document_state(
     session_storage: &mut HashMap<String, String>,
     preserved_root_name: Option<&str>,
     pending_idb_seed: Vec<axp_browser_ipc::WireIdbDbSeed>,
+    page_size: (u32, u32),
 ) -> BuiltDocumentState {
-    let mut viewport = Viewport::default();
+    let mut viewport = super::viewport::viewport_of_size(page_size);
     let has_scripts =
         !defer_scripts && (!collect_script_items(&dom).is_empty() || has_body_onload_attr(&dom));
     let script_start = std::time::Instant::now();
     let mut initial_tree = EngineFrameTree::new(0, url);
+    initial_tree.set_viewport_size(0, page_size);
     if let Some(name) = preserved_root_name
         && !name.is_empty()
     {
@@ -332,7 +335,7 @@ pub(super) fn build_document_state(
         &mut child_frames,
         &mut frame_tree,
     );
-    let styles = compute_styles(&dom);
+    let styles = super::viewport::styles_in_viewport(&dom, viewport);
     dom.clear_style_dirty();
     let layout_start = std::time::Instant::now();
     let layout = compute_layout(&dom, &styles, viewport);

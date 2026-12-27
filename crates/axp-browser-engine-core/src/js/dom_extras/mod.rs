@@ -37,11 +37,12 @@ pub(crate) use element::{
 pub(crate) use inline_script::{
     evict_doc_inline_scripts, maybe_exec_inline_script, notify_slotchange,
 };
-pub(crate) use media_query::{
-    current_media_env, evict_doc_media_queries, sync_active_viewport_globals,
-};
 #[cfg(test)]
-pub(crate) use media_query::{notify_media_query_changes, set_viewport_media};
+pub(crate) use media_query::set_viewport_media;
+pub(crate) use media_query::{
+    active_viewport_size, current_media_env, evict_doc_media_queries, media_env_for_doc,
+    notify_media_query_changes, sync_active_viewport_globals,
+};
 pub(crate) use node_ops::{
     document_create_document, document_create_document_type, document_create_html_document,
     document_get_elements_by_class_name, document_get_elements_by_name,

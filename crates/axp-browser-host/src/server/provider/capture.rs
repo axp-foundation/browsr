@@ -4,10 +4,9 @@
 use axp_browser_ipc::WireObservation;
 use axp_browser_net::sha256_hex;
 use axp_browser_present::{
-    CaptureBarrier, DEFAULT_CAPTURE_MAX_SIDE, DEFAULT_VIEWPORT_HEIGHT, DEFAULT_VIEWPORT_WIDTH,
-    DamageRect, HARD_CAPTURE_MAX_SIDE, MAX_CANVAS_DIM, MAX_ENCODED_CAPTURE_BYTES, SensitiveReason,
-    SensitiveRect, crop_rgba, downscale_rgba_max_side_cow, encode_rgba_png, mask_rgba_for_agent,
-    validate_canvas_budget,
+    CaptureBarrier, DEFAULT_CAPTURE_MAX_SIDE, DamageRect, HARD_CAPTURE_MAX_SIDE, MAX_CANVAS_DIM,
+    MAX_ENCODED_CAPTURE_BYTES, SensitiveReason, SensitiveRect, crop_rgba,
+    downscale_rgba_max_side_cow, encode_rgba_png, mask_rgba_for_agent, validate_canvas_budget,
 };
 use axp_browser_proto::{BROWSER_CAPTURE, ModalityKind};
 use axp_core::{Error as AxpError, InProcessOutput};
@@ -78,9 +77,10 @@ pub(crate) async fn handle_capture<A: EngineAdapter + 'static>(
     }
 
     let mut barrier = open_capture_barrier(req.expected_viewport_rev, tab.viewport_rev)?;
+    let page_size = state.commands().page_area().map_err(map_host_err)?;
     let (max_width, max_height) = match (req.media.width, req.media.height) {
         (Some(w), Some(h)) => (w, h),
-        _ => scaled_canvas_bounds(req.scale),
+        _ => scaled_canvas_bounds(page_size, req.scale),
     };
     validate_canvas_budget(max_width, max_height).map_err(exec_failed)?;
 
@@ -105,14 +105,14 @@ pub(crate) async fn handle_capture<A: EngineAdapter + 'static>(
 
     let (eff_scale_x, eff_scale_y, offset_x, offset_y) = match req.target {
         RequestedCaptureTarget::Viewport => (
-            f64::from(max_width) / f64::from(DEFAULT_VIEWPORT_WIDTH),
-            f64::from(max_height) / f64::from(DEFAULT_VIEWPORT_HEIGHT),
+            f64::from(max_width) / f64::from(page_size.0),
+            f64::from(max_height) / f64::from(page_size.1),
             0,
             0,
         ),
         RequestedCaptureTarget::Chrome | RequestedCaptureTarget::Window => (
-            f64::from(surface.web_pane_rect.width) / f64::from(DEFAULT_VIEWPORT_WIDTH),
-            f64::from(surface.web_pane_rect.height) / f64::from(DEFAULT_VIEWPORT_HEIGHT),
+            f64::from(surface.web_pane_rect.width) / f64::from(page_size.0),
+            f64::from(surface.web_pane_rect.height) / f64::from(page_size.1),
             surface.web_pane_rect.x,
             surface.web_pane_rect.y,
         ),
@@ -768,9 +768,9 @@ fn parse_capture_scale(params: &Value) -> Result<f64, AxpError> {
 }
 
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-fn scaled_canvas_bounds(scale: f64) -> (u32, u32) {
-    let raw_w = f64::from(DEFAULT_VIEWPORT_WIDTH) * scale;
-    let raw_h = f64::from(DEFAULT_VIEWPORT_HEIGHT) * scale;
+fn scaled_canvas_bounds(page_size: (u32, u32), scale: f64) -> (u32, u32) {
+    let raw_w = f64::from(page_size.0) * scale;
+    let raw_h = f64::from(page_size.1) * scale;
     let max_dim = f64::from(MAX_CANVAS_DIM);
     let factor = (max_dim / raw_w).min(max_dim / raw_h).min(1.0);
     let width = ((raw_w * factor).round() as u32).clamp(1, MAX_CANVAS_DIM);

@@ -231,6 +231,17 @@ pub trait EngineAdapter: Send + Sync {
         control_generation: u64,
     ) -> impl Future<Output = Result<u64, HostError>> + Send;
 
+    /// Lay every page out at `width` x `height` CSS pixels, also pages that open later.
+    ///
+    /// Adapters without a layout engine keep the default, which does nothing.
+    fn set_page_size(
+        &self,
+        _width: u32,
+        _height: u32,
+    ) -> impl Future<Output = Result<(), HostError>> + Send {
+        async { Ok(()) }
+    }
+
     /// Capture a bounded RGBA8 visual snapshot of `frame_id`.
     fn capture(
         &self,

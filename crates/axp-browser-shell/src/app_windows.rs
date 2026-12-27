@@ -131,8 +131,6 @@ pub struct WindowCtx {
     pub layout_revision: u64,
     /// Most recent laid-out chrome geometry.
     pub last_layout: Option<ShellLayout>,
-    /// Size of the page image that fills the content area.
-    pub page_size: Option<(u32, u32)>,
     /// Last OS cursor icon applied via `window.set_cursor` (for deduplication).
     pub last_cursor: CursorIcon,
     /// Last pointer position in physical pixels.

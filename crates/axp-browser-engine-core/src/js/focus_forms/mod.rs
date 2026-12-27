@@ -58,7 +58,7 @@ pub(crate) use input_selection::{
 };
 pub(crate) use interaction::{
     doc_caret_position_from_point, doc_caret_range_from_point, doc_exit_fullscreen,
-    doc_get_fullscreen_element,
+    doc_get_fullscreen_element, fire_visual_viewport_resize,
 };
 pub(crate) use node_iterator::document_create_node_iterator;
 pub(crate) use range_live::{

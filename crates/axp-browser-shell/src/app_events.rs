@@ -489,9 +489,9 @@ pub(crate) fn css_coord_u32(v: f32) -> u32 {
     }
 }
 
-/// Convert a point of the window to a pixel of the page image.
+/// Convert a point of the window to a CSS pixel of the page.
 ///
-/// The image of `page_size` fills `content`, and the two sizes can differ.
+/// The page of `page_size` fills `content`. The sizes differ in a window that is not in use.
 pub(crate) fn page_point(
     content: PixelRect,
     page_size: Option<(u32, u32)>,

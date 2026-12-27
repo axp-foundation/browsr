@@ -220,6 +220,9 @@ impl CoreRenderer {
         }
         self.expire_stale_font_waits(frame_id);
         let _ = self.try_fire_load_event(frame_id);
+        if self.refresh_iframe_sizes(frame_id) {
+            next_due_ms = Some(0);
+        }
         self.build_tick_frame_result(
             frame_id,
             max_hints,

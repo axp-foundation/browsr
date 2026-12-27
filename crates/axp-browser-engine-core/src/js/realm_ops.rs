@@ -152,6 +152,9 @@ impl FrameJsRealm {
                         .map_err(|e| CoreEngineError::Script(e.to_string()))?;
                     drain_all_microtasks_watched(shared, vm, Some(&watchdog))?;
                     drain_mutation_observers(vm, Some(&watchdog))?;
+                    crate::js::viewport_events::run_resize_steps(vm)
+                        .map_err(|e| CoreEngineError::Script(e.to_string()))?;
+                    drain_all_microtasks_watched(shared, vm, Some(&watchdog))?;
                     if run_raf {
                         let ts_ms = with_bridge(vm, |state| state.elapsed_ms()).unwrap_or(0.0);
                         drain_one_raf_wave(vm, ts_ms, Some(&watchdog))?;

@@ -345,6 +345,12 @@ impl OopifProcessPoolBridge {
                         != Some(tick.mutation_seq)
                 };
                 total.add(&tick, changed);
+                if self
+                    .resize_children(child_fid, &adapter, target_fid, tick.mutation_seq)
+                    .await
+                {
+                    total.next_due_ms = Some(0);
+                }
                 if !tick.pending_subresources.is_empty() {
                     let (doc_hints, other_hints): (Vec<_>, Vec<_>) = tick
                         .pending_subresources

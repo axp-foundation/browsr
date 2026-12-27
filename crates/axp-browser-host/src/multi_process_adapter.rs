@@ -56,6 +56,8 @@ pub(crate) struct MultiProcessState {
     pub(crate) frame_routes: HashMap<u64, FrameRoute>,
     next_frame_id: u64,
     pub(crate) live_control_generation: u64,
+    /// Page size of every renderer process, once the host set one.
+    pub(crate) page_size: Option<(u32, u32)>,
 }
 
 impl MultiProcessState {
@@ -69,6 +71,7 @@ impl MultiProcessState {
             frame_routes: HashMap::new(),
             next_frame_id: 1,
             live_control_generation: 0,
+            page_size: None,
         }
     }
 
@@ -409,6 +412,24 @@ impl EngineAdapter for MultiProcessEngine {
             Some(err) => Err(err),
             None => Ok(min_acked.unwrap_or(control_generation)),
         }
+    }
+
+    async fn set_page_size(&self, width: u32, height: u32) -> Result<(), HostError> {
+        let renderers: Vec<Arc<SupervisedRenderer>> = {
+            let mut state = self.state.lock().await;
+            state.page_size = Some((width, height));
+            state.processes.values().cloned().collect()
+        };
+        let mut result = Ok(());
+        for renderer in renderers {
+            // A dead process gets the size when it starts again.
+            if let Err(err) = renderer.set_page_size(width, height).await
+                && !matches!(err, HostError::TransportClosed)
+            {
+                result = Err(err);
+            }
+        }
+        result
     }
 
     async fn capture(

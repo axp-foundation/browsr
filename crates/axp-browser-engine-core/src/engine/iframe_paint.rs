@@ -17,6 +17,7 @@ use crate::raster::{PaintContext, render_rgba_with_text_font_resolver};
 use super::child_frames::{ChildRef, child_at, child_view};
 use super::frame_state::FrameState;
 use super::frame_tree::EngineFrameTree;
+use super::viewport::styles_in_viewport;
 
 const MAX_IFRAME_PAINT_DEPTH: usize = 4;
 
@@ -185,7 +186,15 @@ where
         paint_ctx,
         &resolve_font,
     );
-    let oopif_rects = super::oopif_routing::collect_oopif_rects(frame);
+    let mut oopif_rects = super::oopif_routing::collect_oopif_rects(frame);
+    let sx = width as f32 / frame.viewport.width.max(1.0);
+    let sy = height as f32 / frame.viewport.height.max(1.0);
+    for rect in &mut oopif_rects {
+        rect.x = (rect.x as f32 * sx).round() as i32;
+        rect.y = (rect.y as f32 * sy).round() as i32;
+        rect.width = (rect.width as f32 * sx).round().max(1.0) as u32;
+        rect.height = (rect.height as f32 * sy).round().max(1.0) as u32;
+    }
     Ok(axp_browser_ipc::RendererToHost::CaptureFrame {
         width,
         height,
@@ -285,7 +294,7 @@ fn composite_child_iframes_inner<'f, F>(
             scroll_x: child_scroll_x,
             scroll_y: child_scroll_y,
         };
-        let child_styles = compute_styles(child_dom);
+        let child_styles = styles_in_viewport(child_dom, child_vp);
         let child_layout = compute_layout(child_dom, &child_styles, child_vp);
         let Ok(mut child_raster) = render_rgba_with_text_font_resolver(
             child_dom,
@@ -382,7 +391,7 @@ pub(super) fn append_child_frame_observations(
             scroll_x: child_scroll_x,
             scroll_y: child_scroll_y,
         };
-        let child_styles = compute_styles(child_dom);
+        let child_styles = styles_in_viewport(child_dom, child_vp);
         let child_layout = compute_layout(child_dom, &child_styles, child_vp);
         let child_fid = child.frame_id;
         let child_patch = project_snapshot_with_layout_and_focus(

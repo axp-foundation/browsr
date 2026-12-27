@@ -11,7 +11,7 @@ use crate::desktop_transport::DesktopSidebandSession;
 
 fn viewer_to_wire_input(event: ViewerInputEvent) -> Option<WireInputEvent> {
     match event {
-        ViewerInputEvent::AckFrame { .. } => None,
+        ViewerInputEvent::AckFrame { .. } | ViewerInputEvent::PageResize { .. } => None,
         ViewerInputEvent::PointerMove { x, y } => Some(WireInputEvent::PointerMove { x, y }),
         ViewerInputEvent::PointerDown { x, y, button } => {
             Some(WireInputEvent::PointerDown { x, y, button })

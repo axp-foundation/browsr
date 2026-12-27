@@ -255,6 +255,12 @@ pub(crate) async fn dispatch_command<A: EngineAdapter>(
             .push_control_generation(control_generation)
             .await
             .map(|control_generation| RendererToHost::ControlGenAck { control_generation }),
+        HostToRenderer::SetViewport { width, height } => adapter
+            .set_page_size(width, height)
+            .await
+            .map(|()| RendererToHost::ControlGenAck {
+                control_generation: 0,
+            }),
         HostToRenderer::Capture {
             frame_id: f,
             max_width: w,

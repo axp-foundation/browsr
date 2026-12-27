@@ -114,6 +114,19 @@ pub enum ViewerInputEvent {
         /// Text string entered by the viewer.
         text: String,
     },
+    /// The page area of the window has a new size or scale.
+    PageResize {
+        /// Width in CSS pixels.
+        width: u32,
+        /// Height in CSS pixels.
+        height: u32,
+        /// Physical pixels per CSS pixel.
+        scale: f32,
+        /// Width of the whole window in CSS pixels.
+        window_width: u32,
+        /// Height of the whole window in CSS pixels.
+        window_height: u32,
+    },
     /// Acknowledgement that the viewer consumed `frame_id`.
     AckFrame {
         /// Identifier of the acknowledged frame.

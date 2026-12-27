@@ -7,18 +7,24 @@ use ecmar::{EcmaResult, Handle, JsValue, Vm};
 
 use super::dom_tools::attach_range_rect_methods;
 use super::editing::{read_clipboard_text, write_clipboard_text};
-use crate::js::dom_extras::document_element_from_point;
+use crate::js::dom_extras::{active_viewport_size, document_element_from_point};
 use crate::js::dom_ranges::{RangeInner, make_range_object};
 use crate::js::ecmar_rt::{
-    alloc_object, arg, arg_f64, arg_str, define_accessor, define_method, define_readonly_prop,
-    get_prop, get_vm_data, get_vm_data_mut, js_bool, js_null, js_num, js_str, js_undef,
+    alloc_object, arg_f64, arg_str, define_accessor, define_method, define_readonly_prop, get_prop,
+    get_vm_data, get_vm_data_mut, js_bool, js_null, js_num, js_str, js_undef,
     make_resolved_promise, set_prop,
 };
 use crate::js::element::{
     ElementHandle, make_element_object, read_handle_from_value, require_live_handle,
 };
+use crate::js::event_ctors::{build_event_object_with_proto, event_proto_by_name};
 use crate::js::events::dispatch_event_with_options;
+use crate::js::events_plain::{
+    plain_add_event_listener, plain_dispatch_event, plain_remove_event_listener,
+};
+use crate::js::gc_roots::{push_gc_root, restore_gc_roots, save_gc_roots};
 use crate::js::iframe::{read_doc_id, with_doc_dom};
+use crate::js::iframe_lifecycle::call_in_doc;
 use crate::js::web_apis::find_first_matching;
 
 /// Per-realm pointer capture state mapping `pointerId` -> captured element handle.
@@ -313,10 +319,35 @@ fn install_navigator_clipboard(vm: &mut Vm, window: Handle) -> EcmaResult<()> {
     Ok(())
 }
 
+/// Fire `resize` at the `visualViewport` of the window that shows `doc_id`.
+pub(crate) fn fire_visual_viewport_resize(vm: &mut Vm, doc_id: Option<u32>) -> EcmaResult<()> {
+    let window = crate::js::window_proxy::window_proxy_for_doc(vm, doc_id)?;
+    let Some(window) = window.as_handle() else {
+        return Ok(());
+    };
+    let target = get_prop(vm, window, "visualViewport")?;
+    let Some(handle) = target.as_handle() else {
+        return Ok(());
+    };
+    let proto = event_proto_by_name(vm, "Event").or_else(|| vm.object_proto());
+    let event = build_event_object_with_proto(vm, proto, "resize", false, false, None, target)?;
+    let mark = save_gc_roots(vm);
+    push_gc_root(vm, JsValue::from_handle(event));
+    let res = (|| -> EcmaResult<()> {
+        let args = [JsValue::from_handle(event)];
+        let handler = get_prop(vm, handle, "onresize")?;
+        if crate::js::web_std::is_callable(vm, handler) {
+            call_in_doc(vm, doc_id, handler, target, &args)?;
+        }
+        plain_dispatch_event(vm, target, &args)?;
+        Ok(())
+    })();
+    restore_gc_roots(vm, mark);
+    res
+}
+
 fn install_visual_viewport(vm: &mut Vm, window: Handle) -> EcmaResult<()> {
     let vp = alloc_object(vm)?;
-    let listeners = alloc_object(vm)?;
-    let _ = set_prop(vm, vp, "__listeners", JsValue::from_handle(listeners));
     for (k, v) in [
         ("offsetLeft", 0.0),
         ("offsetTop", 0.0),
@@ -326,50 +357,28 @@ fn install_visual_viewport(vm: &mut Vm, window: Handle) -> EcmaResult<()> {
     ] {
         define_readonly_prop(vm, vp, k, js_num(v))?;
     }
-    define_accessor(
-        vm,
-        vp,
-        "width",
-        Some(Box::new(|vm, _this, _args| {
-            let w = vm
-                .get_global("innerWidth")
-                .map_or(1280.0, |v| vm.to_number(v));
-            Ok(js_num(if w.is_finite() && w > 0.0 { w } else { 1280.0 }))
-        })),
-        None,
-    )?;
-    define_accessor(
-        vm,
-        vp,
-        "height",
-        Some(Box::new(|vm, _this, _args| {
-            let h = vm
-                .get_global("innerHeight")
-                .map_or(720.0, |v| vm.to_number(v));
-            Ok(js_num(if h.is_finite() && h > 0.0 { h } else { 720.0 }))
-        })),
-        None,
-    )?;
-    define_readonly_prop(vm, vp, "onresize", js_null())?;
-    define_readonly_prop(vm, vp, "onscroll", js_null())?;
+    for name in ["width", "height"] {
+        let getter = move |vm: &mut Vm, _: JsValue, _: &[JsValue]| {
+            let (width, height) = active_viewport_size(vm);
+            Ok(js_num(if name == "width" { width } else { height }))
+        };
+        define_accessor(vm, vp, name, Some(Box::new(getter)), None)?;
+    }
+    set_prop(vm, vp, "onresize", js_null())?;
+    set_prop(vm, vp, "onscroll", js_null())?;
     define_method(
         vm,
         vp,
         "addEventListener",
-        Box::new(|_vm, _this, _args| Ok(js_undef())),
+        Box::new(plain_add_event_listener),
     )?;
     define_method(
         vm,
         vp,
         "removeEventListener",
-        Box::new(|_vm, _this, _args| Ok(js_undef())),
+        Box::new(plain_remove_event_listener),
     )?;
-    define_method(
-        vm,
-        vp,
-        "dispatchEvent",
-        Box::new(|_vm, _this, args| Ok(js_bool(!arg(args, 0).is_nullish()))),
-    )?;
+    define_method(vm, vp, "dispatchEvent", Box::new(plain_dispatch_event))?;
     let vp_val = JsValue::from_handle(vp);
     set_prop(vm, window, "visualViewport", vp_val)?;
     vm.set_global("visualViewport", vp_val);

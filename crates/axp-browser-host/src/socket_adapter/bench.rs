@@ -198,6 +198,9 @@ impl SocketPairAdapter {
                     .await;
             }
             bridge
+                .resize_children(frame_id, self, frame_id, out.mutation_seq)
+                .await;
+            bridge
                 .tick_children_and_route(frame_id, advance_ms, run_raf)
                 .await
                 .merge_into(&mut out);

@@ -350,8 +350,9 @@ impl ShellApp {
                 );
                 return DirtyFlags::CHROME.union(DirtyFlags::A11Y);
             }
+            let page_size = self.page_area.as_ref().map(|area| area.size());
             let (page_x, page_y) = ctx.last_layout.as_ref().map_or((local_x, local_y), |l| {
-                page_point(l.content, ctx.page_size, (cx, cy))
+                page_point(l.content, page_size, (cx, cy))
             });
             let (redraw, cmds) = dispatch_content_pane_button(
                 &mut self.state,
@@ -641,7 +642,8 @@ impl ShellApp {
                 ShellHitTarget::ContentPane { .. }
             )
         {
-            let (page_x, page_y) = page_point(layout.content, ctx.page_size, (cx, cy));
+            let page_size = self.page_area.as_ref().map(|area| area.size());
+            let (page_x, page_y) = page_point(layout.content, page_size, (cx, cy));
             self.pending_inputs.push(ViewerInputEvent::PointerMove {
                 x: css_coord_u32(page_x),
                 y: css_coord_u32(page_y),

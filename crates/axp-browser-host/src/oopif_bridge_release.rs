@@ -48,6 +48,7 @@ impl OopifProcessPoolBridge {
             let mut nested = state.frames_below(child_id);
             nested.remove(&child_id);
             state.child_mutation_seqs.remove(&child_id);
+            state.iframe_sizes.remove(child_id);
             state.release_ports(&HashSet::from([child_id]));
             let nested = state.retire_frames(&nested);
             (nested, ReplacedDocument { binding, target })
@@ -145,6 +146,7 @@ impl BridgeState {
     /// Remove `frame_id` from all tables and return its binding when it was a child frame.
     fn forget_child(&mut self, frame_id: u64) -> Option<OopifFrameBinding> {
         self.child_mutation_seqs.remove(&frame_id);
+        self.iframe_sizes.remove(frame_id);
         self.child_navigations
             .retain(|n| n.child_frame_id != frame_id);
         self.frame_sandbox_flags.remove(&frame_id);

@@ -195,7 +195,7 @@ pub(crate) fn install_resize_observer(vm: &mut Vm, window: Handle) -> EcmaResult
 
 /// Measure an element's laid-out width/height, falling back to attributes or viewport.
 pub(crate) fn measure_element_box(vm: &mut Vm, handle: &ElementHandle) -> (f64, f64) {
-    let env = super::dom_extras::current_media_env(vm);
+    let env = super::dom_extras::media_env_for_doc(vm, handle.doc_id);
     crate::js::doc_layout_cache::compute_doc_layout(vm, handle.doc_id, |dom, tree| {
         let Some(node) = dom.get_checked(handle.slot, handle.generation) else {
             return (0.0, 0.0);

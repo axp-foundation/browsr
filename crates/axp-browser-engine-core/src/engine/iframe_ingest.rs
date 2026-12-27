@@ -502,6 +502,7 @@ pub(super) fn run_same_origin_iframe_turn(
     fetch_cache: &Arc<crate::js::FetchCacheMap>,
     import_map: Arc<crate::js::ImportMap>,
 ) -> crate::js::JsRunOutcome {
+    super::viewport::size_new_iframe(frame, iframe_slot);
     let epoch = frame.document_epoch;
     let raf_mode = frame.js_raf_mode;
     let farbling_seed = frame.js_farbling_seed;

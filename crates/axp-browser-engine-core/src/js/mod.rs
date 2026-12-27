@@ -121,6 +121,7 @@ mod stop_timer;
 mod streams;
 #[cfg(test)]
 mod task_microtask_order_tests;
+pub(crate) mod viewport_events;
 mod wasm;
 mod web_apis;
 mod web_modern;

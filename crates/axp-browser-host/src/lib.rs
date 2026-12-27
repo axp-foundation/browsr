@@ -31,6 +31,7 @@ mod oopif_bridge;
 mod oopif_bridge_commit;
 mod oopif_bridge_navigate;
 mod oopif_bridge_release;
+mod oopif_bridge_resize;
 mod oopif_bridge_routing;
 mod oopif_bridge_security;
 mod os_keyring;
@@ -155,6 +156,8 @@ pub use profile_registry::{
 pub use realtime_bridge::*;
 pub use receipts::{DispatchDecision, HOT_RECEIPT_CAPACITY, OutcomeWrite, ReceiptLedger};
 pub use security_policy::{ChildProcessSecurityPolicy, PostMessageRequest, StampedPostMessage};
+#[cfg(target_os = "linux")]
+pub use server::run_sideband_accept_loop;
 pub use server::{
     BROWSER_CAPABILITIES, BrowserServerOptions, BrowserServerState, BrowserStateProvider,
     CapturePermitGate, CapturePermitToken, ChromeFrameRenderRequest, ChromeFrameRenderer,
@@ -165,10 +168,6 @@ pub use server::{
     decode_hex_opaque_ref, detect_challenge_interstitial, detect_challenge_interstitial_multi,
     dispatch_browser_capability, encode_hex, mint_surface_token, ui_sensitive_rects_to_present,
     validate_profile_id,
-};
-#[cfg(target_os = "linux")]
-pub use server::{
-    DEFAULT_SIDEBAND_CAPTURE_HEIGHT, DEFAULT_SIDEBAND_CAPTURE_WIDTH, run_sideband_accept_loop,
 };
 #[cfg(feature = "sync")]
 pub use server::{LiveSyncEngine, SyncStatus};

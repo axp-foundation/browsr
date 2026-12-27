@@ -21,7 +21,7 @@ use crate::js::web_apis::{TimerEntry, push_host_timer};
 use crate::layout::LayoutTree;
 
 use super::computed_style::resolve_computed_style_data;
-use super::media_query::active_viewport_size;
+use super::media_query::viewport_size_of;
 use super::window::sync_scroll_globals;
 
 const MAX_SCROLL_COORD: f64 = 1_000_000.0;
@@ -335,34 +335,6 @@ fn subtree_scroll_bounds(tree: &LayoutTree, root_slot: u32) -> Option<(f64, f64,
     Some((min_l, max_r, max_b, cw, ch))
 }
 
-fn parse_iframe_dim_attr(raw: Option<&str>) -> Option<f64> {
-    let v = raw?
-        .trim()
-        .trim_end_matches("px")
-        .trim()
-        .parse::<f64>()
-        .ok()?;
-    (v.is_finite() && v >= 1.0).then_some(v)
-}
-
-fn viewport_size_for_doc(vm: &Vm, doc_id: Option<u32>) -> (f64, f64) {
-    if let Some(id) = doc_id {
-        let (parent_doc_id, iframe_slot) = crate::js::iframe::lookup_frame_origin(vm, id);
-        let dims = with_doc_dom(vm, parent_doc_id, |state| {
-            let slot = state.dom.get(iframe_slot)?;
-            let w = parse_iframe_dim_attr(slot.attr("width")).unwrap_or(300.0);
-            let h = parse_iframe_dim_attr(slot.attr("height")).unwrap_or(150.0);
-            Some((w, h))
-        })
-        .ok()
-        .flatten();
-        if let Some(d) = dims {
-            return d;
-        }
-    }
-    active_viewport_size(vm)
-}
-
 fn parse_computed_px(raw: &str) -> Option<f64> {
     let px = raw.trim().strip_suffix("px")?.trim().parse::<f64>().ok()?;
     px.is_finite().then_some(px.max(0.0))
@@ -400,7 +372,7 @@ fn doc_padding_end_overflow(
 }
 
 fn max_scroll_for_doc(vm: &mut Vm, doc_id: Option<u32>) -> (f64, f64) {
-    let (vp_w, vp_h) = viewport_size_for_doc(vm, doc_id);
+    let (vp_w, vp_h) = viewport_size_of(vm, doc_id);
     let (max_w, max_h, child_max_w, child_max_h, root_slots) =
         compute_doc_layout(vm, doc_id, |dom, tree| {
             let mut max_w = 0.0_f64;
@@ -731,7 +703,7 @@ pub(super) fn el_scroll_into_view(
     let is_root = is_root_scrolling_element(vm, &scroll_el);
     let (cur_x, cur_y) = read_element_scroll_offset(vm, &scroll_el);
     let (rel_x, rel_y, vp_w, vp_h) = if is_root {
-        let (vw, vh) = viewport_size_for_doc(vm, handle.doc_id);
+        let (vw, vh) = viewport_size_of(vm, handle.doc_id);
         (f64::from(t_bounds.x), f64::from(t_bounds.y), vw, vh)
     } else if let Some(cb) = c_bounds {
         (
@@ -741,7 +713,7 @@ pub(super) fn el_scroll_into_view(
             f64::from(cb.height),
         )
     } else {
-        let (vw, vh) = viewport_size_for_doc(vm, handle.doc_id);
+        let (vw, vh) = viewport_size_of(vm, handle.doc_id);
         (f64::from(t_bounds.x), f64::from(t_bounds.y), vw, vh)
     };
 

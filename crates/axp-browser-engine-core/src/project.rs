@@ -592,6 +592,9 @@ pub(crate) fn collect_sensitive_wire_rects(
     max_width: u32,
     max_height: u32,
 ) -> Vec<WireRect> {
+    let viewport = layout.viewport();
+    let sx = max_width as f32 / viewport.width.max(1.0);
+    let sy = max_height as f32 / viewport.height.max(1.0);
     let mut rects = Vec::new();
     let mut stack = vec![dom.document_slot()];
     while let Some(slot_idx) = stack.pop() {
@@ -612,7 +615,14 @@ pub(crate) fn collect_sensitive_wire_rects(
         if !is_hidden
             && is_sensitive_semantic_slot(slot)
             && let Some([bx, by, bw, bh]) = layout.bounds(slot_idx)
-            && let Some(rect) = clamp_bounds_to_wire_rect(bx, by, bw, bh, max_width, max_height)
+            && let Some(rect) = clamp_bounds_to_wire_rect(
+                (bx - viewport.scroll_x) * sx,
+                (by - viewport.scroll_y) * sy,
+                bw * sx,
+                bh * sy,
+                max_width,
+                max_height,
+            )
         {
             rects.push(rect);
         }

@@ -283,11 +283,26 @@ impl MultiProcessEngine {
         if let Some(extra) = duplicate {
             let _ = extra.terminate_child().await;
         }
+        self.sync_page_size(&renderer).await;
         Ok(SlotLease {
             slot_id,
             renderer,
             _pin: pin,
         })
+    }
+
+    /// Give a new process the page size, also when the size changes in the meantime.
+    async fn sync_page_size(&self, renderer: &SupervisedRenderer) {
+        let mut sent = None;
+        loop {
+            let current = self.state.lock().await.page_size;
+            let Some((width, height)) = current.filter(|_| current != sent) else {
+                return;
+            };
+            // The next command to a dead process reports its error.
+            let _ = renderer.set_page_size(width, height).await;
+            sent = current;
+        }
     }
 
     async fn spawn_renderer(

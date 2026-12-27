@@ -212,6 +212,9 @@ impl FrameJsRealm {
         default_prevented: bool,
         snapshot_canvas: bool,
     ) -> Result<JsRunOutcome, CoreEngineError> {
+        if let Some(realm) = self.realm.as_mut() {
+            crate::js::viewport_events::note_new_viewports(realm.vm_mut());
+        }
         let canvas_frames = if snapshot_canvas {
             self.realm
                 .as_mut()

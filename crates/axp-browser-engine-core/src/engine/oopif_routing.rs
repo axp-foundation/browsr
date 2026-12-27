@@ -116,7 +116,7 @@ impl CoreRenderer {
             );
         }
         let (vp_w, vp_h) = (viewport_width.max(1), viewport_height.max(1));
-        let viewport = unscrolled_viewport(vp_w, vp_h);
+        let viewport = super::viewport::viewport_of_size((vp_w, vp_h));
         let max_hints = self.max_subresource_hints();
         let limits = self.active_js_limits();
         let top_site = schemeful_site(&top_url);
@@ -591,21 +591,11 @@ fn deliver_remote_frame_loaded(
 }
 
 fn apply_remote_resize(frame: &mut FrameState, target_frame_id: u64, width: u32, height: u32) {
-    let w = width.max(1);
-    let h = height.max(1);
-    frame.frame_tree.set_viewport_size(target_frame_id, (w, h));
-    frame.viewport.width = w as f32;
-    frame.viewport.height = h as f32;
-    frame.styles_dirty = true;
-    frame.layout_dirty = true;
-}
-
-fn unscrolled_viewport(width: u32, height: u32) -> Viewport {
-    Viewport {
-        width: width as f32,
-        height: height as f32,
-        scroll_x: 0.0,
-        scroll_y: 0.0,
+    let size = (width.max(1), height.max(1));
+    if target_frame_id == frame.frame_tree.current_doc_frame_id() {
+        frame.resize_viewport(size);
+    } else {
+        frame.frame_tree.set_viewport_size(target_frame_id, size);
     }
 }
 
@@ -659,6 +649,7 @@ fn build_child_frame_state(
         styles_dirty: false,
         layout_dirty: false,
         layout_partial: false,
+        iframe_sizes_seq: None,
         viewport,
         ime_events: Vec::new(),
         ime_seq: 0,

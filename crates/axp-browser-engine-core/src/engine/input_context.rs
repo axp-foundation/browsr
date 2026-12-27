@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use axp_browser_ipc::{WireInputOutcome, WireNavigation};
 
-use crate::css::{MediaEnv, compute_styles_with_state};
+use crate::css::compute_styles_with_state;
 use crate::dom::SlabDom;
 use crate::js::JsLimits;
 use crate::js::activation::{UserEvent, focusable_ancestor};
@@ -272,7 +272,7 @@ pub(super) fn restyle_for_interaction(frame: &mut FrameState) {
     let interaction = frame.interaction_state();
     frame.styles = compute_styles_with_state(
         &frame.dom,
-        &MediaEnv::default(),
+        &frame.media_env(),
         &frame.cosmetic_selectors,
         &interaction,
     );

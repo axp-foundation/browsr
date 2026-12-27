@@ -2,8 +2,8 @@
 
 use axp_browser_compositor::{CompositorFrameInput, composite_frame};
 use axp_browser_present::{
-    DamageRect, MAX_ENCODED_CAPTURE_BYTES, SensitiveReason, SensitiveRect, encode_rgba_png,
-    mask_rgba_for_agent,
+    DEFAULT_VIEWPORT_HEIGHT, DEFAULT_VIEWPORT_WIDTH, DamageRect, MAX_ENCODED_CAPTURE_BYTES,
+    SensitiveReason, SensitiveRect, encode_rgba_png, mask_rgba_for_agent,
 };
 use axp_browser_proto::ControlOwner;
 use axp_browser_ui::{
@@ -28,6 +28,7 @@ pub struct HostUiState {
     ui: UiState,
     viewport_width: u32,
     viewport_height: u32,
+    page_size: (u32, u32),
     attached: bool,
     view_epoch: u64,
     cached_capture: Option<(u64, String, String)>,
@@ -47,6 +48,7 @@ impl HostUiState {
             ui: UiState::default(),
             viewport_width,
             viewport_height,
+            page_size: (DEFAULT_VIEWPORT_WIDTH, DEFAULT_VIEWPORT_HEIGHT),
             attached: false,
             view_epoch: 1,
             cached_capture: None,
@@ -70,6 +72,17 @@ impl HostUiState {
     #[must_use]
     pub const fn viewport(&self) -> (u32, u32) {
         (self.viewport_width, self.viewport_height)
+    }
+
+    /// Return the size of the page area in CSS pixels.
+    #[must_use]
+    pub const fn page_size(&self) -> (u32, u32) {
+        self.page_size
+    }
+
+    /// Store the size of the page area. Returns `false` when it stays the same.
+    pub fn set_page_size(&mut self, size: (u32, u32)) -> bool {
+        std::mem::replace(&mut self.page_size, size) != size
     }
 
     /// Current monotonic UI state revision.

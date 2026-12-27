@@ -69,6 +69,8 @@ struct SupervisedState {
     crashed_this_gen: bool,
     last_exit_status: Option<ChildExitStatus>,
     last_auto_restart_at: Option<Instant>,
+    /// Page size that a restarted process gets.
+    page_size: Option<(u32, u32)>,
 }
 
 /// Supervises a live out-of-process renderer child and its IPC adapter.
@@ -127,6 +129,7 @@ impl SupervisedRenderer {
             crashed_this_gen: false,
             last_exit_status: None,
             last_auto_restart_at: None,
+            page_size: None,
         };
         Ok(Self {
             config,
@@ -217,6 +220,10 @@ impl SupervisedRenderer {
             self.web_storage.as_ref(),
         )
         .await?;
+        let page_size = self.state.lock().await.page_size;
+        if let Some((width, height)) = page_size {
+            active.adapter.set_page_size(width, height).await?;
+        }
         let new_pid = active.child.pid();
         let mut state = self.state.lock().await;
         state.crashed_this_gen = false;
@@ -379,6 +386,13 @@ impl EngineAdapter for SupervisedRenderer {
     async fn push_control_generation(&self, control_generation: u64) -> Result<u64, HostError> {
         let (call_gen, adapter) = self.current_adapter().await?;
         let result = adapter.push_control_generation(control_generation).await;
+        self.record_if_transport_error(call_gen, result).await
+    }
+
+    async fn set_page_size(&self, width: u32, height: u32) -> Result<(), HostError> {
+        self.state.lock().await.page_size = Some((width, height));
+        let (call_gen, adapter) = self.current_adapter().await?;
+        let result = adapter.set_page_size(width, height).await;
         self.record_if_transport_error(call_gen, result).await
     }
 

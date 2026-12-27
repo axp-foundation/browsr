@@ -233,7 +233,7 @@ impl ViewerBridge {
 
 /// Translate a sideband [`ViewerInputEvent`] into an IPC [`WireInputEvent`].
 ///
-/// Returns `Ok(None)` for `AckFrame`, and rejects non-finite wheel deltas or
+/// Returns `Ok(None)` for `AckFrame` and `PageResize`, and rejects non-finite wheel deltas or
 /// invalid `KeyDown` key lengths (`1..=64` bytes).
 pub fn translate_viewer_input(
     event: ViewerInputEvent,
@@ -263,7 +263,7 @@ pub fn translate_viewer_input(
             Ok(Some(WireInputEvent::KeyDown { key }))
         }
         ViewerInputEvent::TextInput { text } => Ok(Some(WireInputEvent::TextInput { text })),
-        ViewerInputEvent::AckFrame { .. } => Ok(None),
+        ViewerInputEvent::AckFrame { .. } | ViewerInputEvent::PageResize { .. } => Ok(None),
     }
 }
 

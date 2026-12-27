@@ -15,7 +15,7 @@ use crate::font_face::FontFaceRegistry;
 use crate::images::DecodedImageCache;
 use crate::js::cssom_sheet::active_adopted_css_for_doc;
 use crate::js::dom_bridge::with_bridge;
-use crate::js::dom_extras::current_media_env;
+use crate::js::dom_extras::media_env_for_doc;
 use crate::js::ecmar_rt::{get_vm_data, get_vm_data_mut, set_vm_data, type_error};
 use crate::js::iframe::with_doc_dom;
 use crate::layout::{LayoutTree, Viewport, compute_layout_with_resources};
@@ -143,7 +143,7 @@ pub(crate) fn compute_doc_layout_and_styles<R>(
     doc_id: Option<u32>,
     f: impl FnOnce(&SlabDom, &LayoutTree, &StyleMap) -> R,
 ) -> EcmaResult<R> {
-    let env = current_media_env(vm);
+    let env = media_env_for_doc(vm, doc_id);
     let adopted = active_adopted_css_for_doc(vm, doc_id);
     let font_faces = get_vm_data::<ActiveFontFaces>(vm).map(|f| (f.epoch, Arc::clone(&f.registry)));
     let font_epoch = font_faces.as_ref().map_or(0, |(e, _)| *e);

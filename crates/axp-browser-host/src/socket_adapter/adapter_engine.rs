@@ -185,6 +185,16 @@ impl EngineAdapter for SocketPairAdapter {
         }
     }
 
+    async fn set_page_size(&self, width: u32, height: u32) -> Result<(), HostError> {
+        match self
+            .call(HostToRenderer::SetViewport { width, height })
+            .await?
+        {
+            RendererToHost::ControlGenAck { .. } => Ok(()),
+            other => Err(unexpected_or_error(other, "ControlGenAck")),
+        }
+    }
+
     async fn capture(
         &self,
         frame_id: u64,

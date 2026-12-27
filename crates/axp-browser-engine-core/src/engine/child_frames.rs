@@ -1,6 +1,6 @@
 //! Lookup of `<iframe>` documents that this process renders, and hit tests through them.
 
-use crate::css::{StyleMap, compute_styles};
+use crate::css::StyleMap;
 use crate::dom::SlabDom;
 use crate::layout::{HitTestOutcome, LayoutTree, Viewport, compute_layout};
 
@@ -260,7 +260,7 @@ fn enter_iframe(
         scroll_x: scroll.0,
         scroll_y: scroll.1,
     };
-    let styles = compute_styles(dom);
+    let styles = super::viewport::styles_in_viewport(dom, viewport);
     let layout = compute_layout(dom, &styles, viewport);
     let at = (point.0 - content.x, point.1 - content.y);
     let inner = (at.0 + scroll.0, at.1 + scroll.1);
