@@ -27,13 +27,16 @@ struct ScriptPhases {
 
 fn resolve_script_phases(frame: &FrameState, entries: &[PendingScriptEntry]) -> ScriptPhases {
     let mut phases = ScriptPhases::default();
+    let mut assigned_slots = frame.executed_script_slots.clone();
 
     for entry in entries {
         match entry {
             PendingScriptEntry::ImportMap(_) => {}
             PendingScriptEntry::InlineClassic(src) => {
-                let slot =
-                    find_inline_classic_script_slot(&frame.dom, src, &frame.executed_script_slots);
+                let slot = find_inline_classic_script_slot(&frame.dom, src, &assigned_slots);
+                if let Some(pair) = slot {
+                    assigned_slots.insert(pair);
+                }
                 phases.classic.push((src.clone(), slot));
             }
             PendingScriptEntry::ExternalClassic {
@@ -54,8 +57,11 @@ fn resolve_script_phases(frame: &FrameState, entries: &[PendingScriptEntry]) -> 
                         &frame.url,
                         raw_url,
                         resolved_url,
-                        &frame.executed_script_slots,
+                        &assigned_slots,
                     );
+                    if let Some(pair) = slot {
+                        assigned_slots.insert(pair);
+                    }
                     if slot.is_some()
                         || find_external_script_slot(
                             &frame.dom,
@@ -208,10 +214,15 @@ fn run_classic_entries_with_write_pause(
         .collect();
     for idx in 0..all_classic.len() {
         let (ref src, slot, _) = all_classic[idx];
-        if let Some(pair) = slot
-            && !frame.executed_script_slots.insert(pair)
-        {
-            continue;
+        if let Some(pair) = slot {
+            if !frame.executed_script_slots.insert(pair) {
+                continue;
+            }
+            if let Some(node) = frame.dom.get_mut(pair.0)
+                && node.generation == pair.1
+            {
+                node.script_already_started = true;
+            }
         }
         let written_slots = eval_classic_step(
             frame,

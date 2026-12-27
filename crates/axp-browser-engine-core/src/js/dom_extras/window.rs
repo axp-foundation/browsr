@@ -529,7 +529,11 @@ fn document_write_impl(
                     };
                     visited = visited.saturating_add(1);
                     if slot.tag().is_some_and(|t| t.eq_ignore_ascii_case("script")) {
-                        if slot.attr("src").is_some_and(|s| !s.trim().is_empty())
+                        if let Some(slot_mut) = state.dom.get_mut(idx) {
+                            slot_mut.script_already_started = false;
+                        }
+                        if let Some(slot) = state.dom.get(idx)
+                            && slot.attr("src").is_some_and(|s| !s.trim().is_empty())
                             && slot.attr("async").is_none()
                             && slot.attr("defer").is_none()
                         {

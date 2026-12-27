@@ -405,14 +405,15 @@ fn queue_dynamic_src_hint(
             sandbox_opaque,
             newly_found,
         );
-    } else if frame
-        .seen_subresource_urls
-        .insert(format!("script:{slot_index}:{generation}:{resolved}"))
-    {
-        newly_found.push(WireSubresourceHint::get(
-            WireSubresourceKind::Script,
+    } else {
+        super::bench_subresources_dynamic::queue_dynamic_script_hint(
+            frame,
+            slot_index,
+            generation,
             src_owned,
-        ));
+            resolved,
+            newly_found,
+        );
     }
 }
 

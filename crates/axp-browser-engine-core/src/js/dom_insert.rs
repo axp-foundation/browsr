@@ -631,10 +631,15 @@ pub(crate) fn dom_insert_nodes(
             plan.moved.len(),
         );
         notify_custom_elements_connected(vm, parent.clone(), &plan.moved)?;
-        if plan.any_script && plan.parent_connected {
-            for h in &plan.moved {
-                crate::js::dom_extras::maybe_exec_inline_script(vm, h);
+        if plan.parent_connected {
+            if plan.any_script {
+                for h in &plan.moved {
+                    crate::js::dom_extras::maybe_exec_inline_script(vm, h);
+                }
             }
+            // HTML `<script>` children changed steps: appending text into a connected empty
+            // `<script>` element prepares and executes it synchronously.
+            crate::js::dom_extras::maybe_exec_inline_script(vm, &parent);
         }
         if plan.parent_has_shadow {
             crate::js::dom_extras::notify_slotchange(vm, &parent);

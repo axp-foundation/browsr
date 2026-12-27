@@ -547,6 +547,7 @@ pub(super) fn element_set_inner_text(
             &detached_for_gc,
         );
     }
+    crate::js::dom_extras::maybe_exec_inline_script(vm, &handle);
     Ok(JsValue::undefined())
 }
 
@@ -610,6 +611,7 @@ pub(super) fn element_set_text(
             new_len,
         );
     }
+    crate::js::dom_extras::maybe_exec_inline_script(vm, &handle);
     Ok(JsValue::undefined())
 }
 

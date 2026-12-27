@@ -216,6 +216,7 @@ impl CoreRenderer {
         if has_ready_iframes {
             let _ = self.try_finalize_pending_iframes(frame_id);
         }
+        let _ = self.drain_ready_dynamic_scripts(frame_id, limits);
         self.build_tick_frame_result(
             frame_id,
             max_hints,
@@ -553,7 +554,9 @@ impl CoreRenderer {
             local_storage,
         );
         discover_dynamic_dom_subresources(frame, max_hints);
-        diff_local_storage(&before_storage, local_storage)
+        let mut writes = diff_local_storage(&before_storage, local_storage);
+        writes.extend(self.drain_ready_dynamic_scripts(frame_id, limits));
+        writes
     }
 }
 

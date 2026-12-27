@@ -289,7 +289,7 @@ fn clone_node_same_dom(
     if depth > MAX_CLONE_DEPTH || *remaining == 0 {
         return None;
     }
-    let (kind, attrs, children) = {
+    let (kind, attrs, children, script_already_started) = {
         let node = dom.get(src_idx)?;
         let cloned_kind = match &node.kind {
             NodeKind::Element { tag } => NodeKind::Element { tag: tag.clone() },
@@ -307,10 +307,18 @@ fn clone_node_same_dom(
         } else {
             Vec::new()
         };
-        (cloned_kind, node.attrs.clone(), cloned_children)
+        (
+            cloned_kind,
+            node.attrs.clone(),
+            cloned_children,
+            node.script_already_started,
+        )
     };
     *remaining = remaining.saturating_sub(1);
     let new_slot = dom.alloc_slot(kind, attrs);
+    if script_already_started && let Some(cloned_node) = dom.get_mut(new_slot) {
+        cloned_node.script_already_started = true;
+    }
     for child in children {
         if let Some(child_clone) =
             clone_node_same_dom(dom, child, true, depth.saturating_add(1), remaining)

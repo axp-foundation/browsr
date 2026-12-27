@@ -222,6 +222,7 @@ pub(crate) fn execute_script_items(
                                 guard.dom.iter_slots().find_map(|slot| {
                                     if !slot.tag().is_some_and(|t| t.eq_ignore_ascii_case("script"))
                                         || slot.attr("src").is_some()
+                                        || slot.script_already_started
                                     {
                                         return None;
                                     }

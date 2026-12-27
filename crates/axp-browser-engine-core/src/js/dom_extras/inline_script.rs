@@ -58,6 +58,13 @@ pub(crate) fn mark_inline_script_executed(
         set.0.insert(key);
         set_vm_data(vm, set);
     }
+    let _ = with_doc_dom(vm, doc_id, |state| {
+        if let Some(node) = state.dom.get_mut(slot)
+            && node.generation == generation
+        {
+            node.script_already_started = true;
+        }
+    });
 }
 
 /// Evaluate an inline `<script>` element (classic or `type="module"`) if it has no `src`,
@@ -66,6 +73,9 @@ pub(crate) fn maybe_exec_inline_script(vm: &mut Vm, handle: &ElementHandle) {
     let info = with_doc_dom(vm, handle.doc_id, |state| {
         let node = state.dom.get_checked(handle.slot, handle.generation)?;
         if !node.tag().is_some_and(|t| t.eq_ignore_ascii_case("script")) {
+            return None;
+        }
+        if node.script_already_started {
             return None;
         }
         if node.attr("src").is_some_and(|s| !s.trim().is_empty()) {

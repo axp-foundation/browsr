@@ -16,14 +16,16 @@ pub(super) fn resolve_url_against_base(base_url: &str, raw: &str) -> String {
         .map_or_else(|| trimmed.to_owned(), |u| u.to_string())
 }
 
-/// Mark all connected `<script src=...>` slots matching `raw_url` as executed.
-/// Returns `(already_executed, current_script_slot)` where `current_script_slot`
-/// is the first newly-executed matching slot.
-pub(super) fn mark_script_slots_executed(
+/// Collect and mark unstarted connected `<script src=...>` slots matching `raw_url`.
+///
+/// Returns `(has_any_matching_slot, newly_executed_slots)` where clones and fragment-parsed
+/// scripts (`script_already_started == true`) are ignored rather than executed.
+pub(super) fn take_unstarted_matching_script_slots(
     frame: &mut FrameState,
     raw_url: &str,
-) -> (bool, Option<(u32, u32)>) {
+) -> (bool, Vec<(u32, u32)>) {
     let resolved = resolve_url_against_base(&frame.url, raw_url);
+    let mut has_any = false;
     let matching_slots: Vec<(u32, u32)> = frame
         .dom
         .iter_slots()
@@ -35,20 +37,181 @@ pub(super) fn mark_script_slots_executed(
             }
             let src = slot.attr("src")?.trim();
             let slot_resolved = resolve_url_against_base(&frame.url, src);
-            (slot_resolved == resolved || src == raw_url)
-                .then_some((slot.slot_index, slot.generation))
+            if slot_resolved != resolved && src != raw_url {
+                return None;
+            }
+            has_any = true;
+            let pair = (slot.slot_index, slot.generation);
+            (!slot.script_already_started && !frame.executed_script_slots.contains(&pair))
+                .then_some(pair)
         })
         .collect();
-    if matching_slots.is_empty() {
-        return (false, None);
-    }
-    let mut first_new = None;
+    let mut newly = Vec::with_capacity(matching_slots.len());
     for pair in matching_slots {
-        if frame.executed_script_slots.insert(pair) && first_new.is_none() {
-            first_new = Some(pair);
+        if frame.executed_script_slots.insert(pair) {
+            if let Some(node) = frame.dom.get_mut(pair.0)
+                && node.generation == pair.1
+            {
+                node.script_already_started = true;
+            }
+            newly.push(pair);
         }
     }
-    (first_new.is_none(), first_new)
+    (has_any, newly)
+}
+
+pub(super) fn drain_ready_dynamic_scripts(
+    renderer: &mut super::renderer::CoreRenderer,
+    frame_id: u64,
+    limits: crate::js::JsLimits,
+) -> Vec<(String, Option<String>)> {
+    let mut writes = Vec::new();
+    loop {
+        let next = {
+            let Some(frame) = renderer.frames.get_mut(&frame_id) else {
+                break;
+            };
+            if frame.pending_dynamic_scripts.is_empty() {
+                break;
+            }
+            let mut ready_idx = None;
+            let mut seen_blocking_ordered = false;
+            for (idx, item) in frame.pending_dynamic_scripts.iter().enumerate() {
+                let has_src = frame.script_sources.contains_key(&item.resolved_url)
+                    || (item.is_module && frame.module_sources.contains_key(&item.resolved_url));
+                if has_src && (!item.ordered || !seen_blocking_ordered) {
+                    ready_idx = Some(idx);
+                    break;
+                }
+                if item.ordered {
+                    seen_blocking_ordered = true;
+                }
+            }
+            let Some(idx) = ready_idx else {
+                break;
+            };
+            let item = frame.pending_dynamic_scripts.remove(idx);
+            if !frame
+                .executed_script_slots
+                .insert((item.slot, item.generation))
+            {
+                continue;
+            }
+            let src = if item.is_module {
+                frame
+                    .module_sources
+                    .get(&item.resolved_url)
+                    .map(|m| m.source.clone())
+            } else {
+                frame.script_sources.get(&item.resolved_url).cloned()
+            };
+            let Some(src) = src else {
+                continue;
+            };
+            (item, src)
+        };
+        let (item, source) = next;
+        writes.extend(eval_one_dynamic_script(
+            renderer,
+            frame_id,
+            Some(item.resolved_url.as_str()),
+            Some((item.slot, item.generation)),
+            source.as_ref(),
+            item.is_module,
+            limits,
+        ));
+    }
+    writes
+}
+
+pub(super) fn eval_one_dynamic_script(
+    renderer: &mut super::renderer::CoreRenderer,
+    frame_id: u64,
+    url_opt: Option<&str>,
+    current_script: Option<(u32, u32)>,
+    source: &str,
+    is_dom_module_script: bool,
+    limits: crate::js::JsLimits,
+) -> Vec<(String, Option<String>)> {
+    let Some(frame) = renderer.frames.get_mut(&frame_id) else {
+        return Vec::new();
+    };
+    let ls_key = (
+        super::frame_state::schemeful_site(&frame.url),
+        normalized_origin(&frame.url),
+    );
+    let local_storage = renderer.local_storage_by_origin.entry(ls_key).or_default();
+    let before_local_storage = local_storage.clone();
+    if !source.trim().is_empty() {
+        let res = if is_dom_module_script {
+            super::iframe_ingest::eval_dynamic_module_script(
+                frame,
+                url_opt,
+                source,
+                limits,
+                &renderer.fetch_cache,
+                local_storage,
+            )
+        } else {
+            super::frame_state::apply_script_to_frame_with_current(
+                frame,
+                source,
+                current_script,
+                limits,
+                &renderer.fetch_cache,
+                local_storage,
+            )
+            .map(|_| ())
+        };
+        if let Err(err) = res {
+            frame.last_script_error = Some(err.to_string());
+        }
+    }
+    if let Some(pair) = current_script {
+        dispatch_single_script_slot_event(renderer, frame_id, pair, "load", limits);
+    } else if let Some(raw_url) = url_opt {
+        renderer.dispatch_dynamic_script_event(frame_id, raw_url, "load", limits);
+    }
+    let Some(frame) = renderer.frames.get(&frame_id) else {
+        return Vec::new();
+    };
+    let ls_key = (
+        super::frame_state::schemeful_site(&frame.url),
+        normalized_origin(&frame.url),
+    );
+    let local_storage = renderer.local_storage_by_origin.entry(ls_key).or_default();
+    super::frame_state::diff_local_storage(&before_local_storage, local_storage)
+}
+
+pub(super) fn dispatch_single_script_slot_event(
+    renderer: &mut super::renderer::CoreRenderer,
+    frame_id: u64,
+    slot: (u32, u32),
+    event_type: &str,
+    limits: crate::js::JsLimits,
+) {
+    let Some(frame) = renderer.frames.get_mut(&frame_id) else {
+        return;
+    };
+    if frame.completed_script_slots.contains(&slot) {
+        return;
+    }
+    let ls_key = (
+        super::frame_state::schemeful_site(&frame.url),
+        normalized_origin(&frame.url),
+    );
+    let origin = ls_key.1.clone();
+    let local_storage = renderer.local_storage_by_origin.entry(ls_key).or_default();
+    super::bench_subresources_dynamic::dispatch_slots_event_on_frame(
+        frame,
+        vec![slot],
+        event_type,
+        limits,
+        &renderer.fetch_cache,
+        local_storage,
+        &origin,
+        &mut renderer.pending_fetch_meta,
+    );
 }
 
 /// Apply Fetch ORB, `nosniff`, and ES module MIME checks before executing a script response.

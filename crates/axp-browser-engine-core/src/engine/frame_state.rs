@@ -33,6 +33,16 @@ pub(super) struct PendingIframeLoad {
     pub(super) import_map: Arc<ImportMap>,
 }
 
+/// Queued dynamic `<script src="...">` awaiting its source (or ordered execution).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct PendingDynamicScript {
+    pub(super) slot: u32,
+    pub(super) generation: u32,
+    pub(super) resolved_url: String,
+    pub(super) ordered: bool,
+    pub(super) is_module: bool,
+}
+
 #[derive(Debug)]
 pub(super) struct FrameState {
     pub(super) tab_id: u64,
@@ -80,6 +90,7 @@ pub(super) struct FrameState {
     pub(super) seen_subresource_urls: HashSet<String>,
     pub(super) completed_script_slots: HashSet<(u32, u32)>,
     pub(super) executed_script_slots: HashSet<(u32, u32)>,
+    pub(super) pending_dynamic_scripts: Vec<PendingDynamicScript>,
     pub(super) pending_tick_subresources: Vec<WireSubresourceHint>,
     pub(super) pending_cancelled_fetch_ids: Vec<u64>,
     pub(super) pending_cookie_writes: Vec<(String, String)>,
@@ -120,6 +131,7 @@ impl FrameState {
         self.pending_navigation = None;
         self.completed_script_slots.clear();
         self.executed_script_slots.clear();
+        self.pending_dynamic_scripts.clear();
         self.pending_cancelled_fetch_ids.clear();
         self.pending_cookie_writes.clear();
         self.pending_cross_process_messages.clear();

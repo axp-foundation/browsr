@@ -656,6 +656,19 @@ impl SlabDom {
             }
         }
         self.remove_subtree(frag_root);
+        // HTML fragment parsing algorithm marks every created `<script>` as already started.
+        let mut mark_stack = nodes.clone();
+        while let Some(idx) = mark_stack.pop() {
+            let Some(slot) = self.get_mut(idx) else {
+                continue;
+            };
+            if slot.tag().is_some_and(|t| t.eq_ignore_ascii_case("script")) {
+                slot.script_already_started = true;
+            }
+            for &child in &slot.children {
+                mark_stack.push(child);
+            }
+        }
         if parent_slot != NO_NODE {
             for &node in &nodes {
                 self.append_child(parent_slot, node);

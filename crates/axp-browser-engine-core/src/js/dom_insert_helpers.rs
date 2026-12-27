@@ -14,6 +14,7 @@ struct ClonedNodeSnapshot {
     attrs: Vec<(String, String)>,
     value: Option<String>,
     disabled: bool,
+    script_already_started: bool,
     children: Vec<ClonedNodeSnapshot>,
 }
 
@@ -58,6 +59,7 @@ fn snapshot_node_subtree(
         attrs: node.attrs.clone(),
         value: node.value.clone(),
         disabled: node.disabled,
+        script_already_started: node.script_already_started,
         children,
     })
 }
@@ -67,6 +69,7 @@ fn insert_snapshot_into_dom(dom: &mut SlabDom, snap: ClonedNodeSnapshot) -> u32 
     if let Some(node) = dom.get_mut(slot) {
         node.value = snap.value;
         node.disabled = snap.disabled;
+        node.script_already_started = snap.script_already_started;
     }
     for child in snap.children {
         let child_slot = insert_snapshot_into_dom(dom, child);

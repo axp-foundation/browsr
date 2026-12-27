@@ -16,6 +16,54 @@ use super::frame_state::{FrameState, append_pending_fetch_hints, apply_turn_side
 use super::script_manifest::MAX_MODULE_GRAPH_SCRIPTS;
 use super::subresource_ingest::resolve_url_against_base;
 
+pub(super) fn queue_dynamic_script_hint(
+    frame: &mut FrameState,
+    slot_index: u32,
+    generation: u32,
+    src_owned: String,
+    resolved: String,
+    newly_found: &mut Vec<WireSubresourceHint>,
+) {
+    let Some(node) = frame.dom.get_checked(slot_index, generation) else {
+        return;
+    };
+    if node.script_already_started {
+        return;
+    }
+    let ordered = node.attr("async").is_none();
+    let is_module = node
+        .attr("type")
+        .is_some_and(|t| t.trim().eq_ignore_ascii_case("module"));
+    if frame
+        .seen_subresource_urls
+        .insert(format!("script:{slot_index}:{generation}:{resolved}"))
+    {
+        if let Some(node_mut) = frame.dom.get_mut(slot_index)
+            && node_mut.generation == generation
+        {
+            node_mut.script_already_started = true;
+        }
+        frame
+            .pending_dynamic_scripts
+            .push(super::frame_state::PendingDynamicScript {
+                slot: slot_index,
+                generation,
+                resolved_url: resolved.clone(),
+                ordered,
+                is_module,
+            });
+        let cached = frame.script_sources.contains_key(&resolved)
+            || frame.script_sources.contains_key(&src_owned)
+            || (is_module && frame.module_sources.contains_key(&resolved));
+        if !cached && frame.seen_subresource_urls.insert(resolved) {
+            newly_found.push(WireSubresourceHint::get(
+                WireSubresourceKind::Script,
+                src_owned,
+            ));
+        }
+    }
+}
+
 pub(super) fn scan_dynamic_link_subresource(
     frame: &mut FrameState,
     slot: &NodeSlot,
@@ -207,7 +255,7 @@ fn dispatch_dynamic_element_event_on_frame(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn dispatch_slots_event_on_frame(
+pub(super) fn dispatch_slots_event_on_frame(
     frame: &mut FrameState,
     script_slots: Vec<(u32, u32)>,
     event_type: &str,

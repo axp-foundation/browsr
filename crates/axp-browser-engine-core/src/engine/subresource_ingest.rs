@@ -8,14 +8,16 @@ use crate::subresource::CompletedSubresource;
 
 use super::bench::is_tracked_script_url;
 use super::frame_state::{
-    SubresourceKind, append_external_stylesheet, apply_script_to_frame_with_current,
-    classify_subresource, diff_local_storage, normalized_origin, parse_fetch_subresource_meta,
-    replay_document_scripts, target_frame_id, wrap_stylesheet_media_query,
+    SubresourceKind, append_external_stylesheet, classify_subresource, diff_local_storage,
+    normalized_origin, parse_fetch_subresource_meta, replay_document_scripts, target_frame_id,
+    wrap_stylesheet_media_query,
 };
 pub(super) use super::iframe_ingest::collect_iframe_missing_scripts;
 use super::iframe_ingest::{mark_iframe_script_completed, register_ingested_script_source};
 use super::renderer::CoreRenderer;
-use super::subresource_ingest_helpers::{mark_script_slots_executed, should_block_script_response};
+use super::subresource_ingest_helpers::{
+    should_block_script_response, take_unstarted_matching_script_slots,
+};
 
 type SubresourceWrites = (
     Vec<(String, Option<String>)>,
@@ -420,6 +422,9 @@ impl CoreRenderer {
                 frame.pending_script_urls.remove(raw_url);
                 frame.failed_script_urls.insert(resolved.clone());
                 frame.failed_script_urls.insert(raw_url.to_owned());
+                frame
+                    .pending_dynamic_scripts
+                    .retain(|p| p.resolved_url != resolved && p.resolved_url != raw_url);
                 let _ = mark_iframe_script_completed(frame, &resolved, raw_url, "", max_hints);
                 let _ = super::bench_subresources_dynamic::ingest_agent_script_subresource(
                     frame,
@@ -586,6 +591,14 @@ impl CoreRenderer {
         )
     }
 
+    pub(super) fn drain_ready_dynamic_scripts(
+        &mut self,
+        frame_id: u64,
+        limits: crate::js::JsLimits,
+    ) -> Vec<(String, Option<String>)> {
+        super::subresource_ingest_helpers::drain_ready_dynamic_scripts(self, frame_id, limits)
+    }
+
     fn execute_ingested_script(
         &mut self,
         frame_id: u64,
@@ -594,55 +607,47 @@ impl CoreRenderer {
         is_dom_module_script: bool,
         limits: crate::js::JsLimits,
     ) -> Vec<(String, Option<String>)> {
-        let Some(frame) = self.frames.get_mut(&frame_id) else {
-            return Vec::new();
-        };
-        let ls_key = (
-            super::frame_state::schemeful_site(&frame.url),
-            normalized_origin(&frame.url),
-        );
-        let (already_executed, current_script) = url_opt.map_or((false, None), |raw_url| {
-            mark_script_slots_executed(frame, raw_url)
-        });
-        let local_storage = self.local_storage_by_origin.entry(ls_key).or_default();
-        let before_local_storage = local_storage.clone();
-        if !already_executed && !source.trim().is_empty() {
-            let res = if is_dom_module_script {
-                super::iframe_ingest::eval_dynamic_module_script(
-                    frame,
-                    url_opt,
-                    source,
-                    limits,
-                    &self.fetch_cache,
-                    local_storage,
-                )
-            } else {
-                apply_script_to_frame_with_current(
-                    frame,
-                    source,
-                    current_script,
-                    limits,
-                    &self.fetch_cache,
-                    local_storage,
-                )
-                .map(|_| ())
-            };
-            if let Err(err) = res {
-                frame.last_script_error = Some(err.to_string());
+        let has_queued_for_url = match (self.frames.get(&frame_id), url_opt) {
+            (Some(frame), Some(raw_url)) => {
+                let resolved = resolve_url_against_base(&frame.url, raw_url);
+                frame
+                    .pending_dynamic_scripts
+                    .iter()
+                    .any(|p| p.resolved_url == resolved || p.resolved_url == raw_url)
             }
-        }
-        if let Some(raw_url) = url_opt {
-            self.dispatch_dynamic_script_event(frame_id, raw_url, "load", limits);
-        }
-        let Some(frame) = self.frames.get(&frame_id) else {
-            return Vec::new();
+            _ => false,
         };
-        let ls_key = (
-            super::frame_state::schemeful_site(&frame.url),
-            normalized_origin(&frame.url),
-        );
-        let local_storage = self.local_storage_by_origin.entry(ls_key).or_default();
-        diff_local_storage(&before_local_storage, local_storage)
+        if has_queued_for_url {
+            return self.drain_ready_dynamic_scripts(frame_id, limits);
+        }
+        let (has_any_slot, new_slots) = match (self.frames.get_mut(&frame_id), url_opt) {
+            (Some(frame), Some(raw_url)) => take_unstarted_matching_script_slots(frame, raw_url),
+            _ => (false, Vec::new()),
+        };
+        if !has_any_slot {
+            return super::subresource_ingest_helpers::eval_one_dynamic_script(
+                self,
+                frame_id,
+                url_opt,
+                None,
+                source,
+                is_dom_module_script,
+                limits,
+            );
+        }
+        let mut writes = Vec::new();
+        for slot in new_slots {
+            writes.extend(super::subresource_ingest_helpers::eval_one_dynamic_script(
+                self,
+                frame_id,
+                url_opt,
+                Some(slot),
+                source,
+                is_dom_module_script,
+                limits,
+            ));
+        }
+        writes
     }
 
     fn finish_module_load_on_frame(
@@ -693,7 +698,7 @@ impl CoreRenderer {
         super::bench_subresources::record_turn_subresource_hints(frame, &outcome, max_hints);
     }
 
-    fn dispatch_dynamic_script_event(
+    pub(super) fn dispatch_dynamic_script_event(
         &mut self,
         frame_id: u64,
         raw_url: &str,
@@ -2215,5 +2220,212 @@ document.body.appendChild(s);
         };
         assert!(found, "#done must be appended to parent document");
         assert_eq!(text.as_deref(), Some("1|true|true"));
+    }
+
+    #[test]
+    fn script_runs_html_matches_spec_zero_wrong() {
+        let mut renderer = CoreRenderer::new();
+        let html = r#"<!doctype html><meta charset=utf-8><body><pre id=rn></pre><pre id=log></pre><div id=a></div><div id=b></div>
+<script id=s0 src=count.js></script>
+<div id=w1><script id=s1 src=count.js></script></div>
+<div id=w2><script id=s2>window.__i=(window.__i||0)+1</script></div>
+<script>
+var bad=0,L=[];function eq(n,g,w){if(g!==w){bad++;L.push(n+': got '+g+', want '+w)}}
+var a=document.getElementById('a'),b=document.getElementById('b');
+eq('parsed external',window.__c,2);eq('parsed inline',window.__i,1);
+b.appendChild(document.getElementById('s1'));b.appendChild(document.getElementById('w1'));a.prepend(document.getElementById('s2'));a.append(document.getElementById('w2'));
+var f=document.createDocumentFragment();f.append(document.getElementById('s0'));b.append(f);
+var cl=document.getElementById('s1').cloneNode(true);cl.id='clone';b.append(cl);
+var h=document.createElement('div');h.innerHTML='<script src=count.js><\/script><script>window.__i=100<\/script>';b.append(h);
+eq('inline after moves',window.__i,1);
+var dyn=document.createElement('script');dyn.id='dyn';dyn.src='count.js';b.append(dyn);
+var empty=document.createElement('script');b.append(empty);empty.textContent='window.__e=(window.__e||0)+1';eq('empty script then text',window.__e,1);
+a.append(empty);eq('moved after run',window.__e,1);
+var late=document.createElement('script');b.append(late);late.src='count.js';
+setTimeout(function(){a.append(dyn);a.append(late);},600);
+setTimeout(function(){eq('external total',window.__c,4);L.push('ran: '+(window.__who||[]).join());
+document.getElementById('log').textContent=L.join('\n');document.getElementById('rn').textContent=bad},1600);
+</script>"#;
+        let count_js = r#"window.__c=(window.__c||0)+1;(window.__who=window.__who||[]).push(document.currentScript&&document.currentScript.id);"#;
+        let RendererToHost::Navigated { frame_id, .. } = renderer
+            .open_url(
+                1,
+                "https://example.test/script-runs.html",
+                Some(html),
+                Vec::new(),
+            )
+            .expect("open script-runs.html")
+        else {
+            panic!("expected Navigated");
+        };
+        let _ = renderer.ingest_completed_subresource(make_completed(
+            1,
+            frame_id,
+            "script",
+            "https://example.test/count.js",
+            "application/javascript",
+            count_js,
+        ));
+        let _ = renderer.tick_frame(frame_id, 0).expect("tick 0");
+        let _ = renderer.tick_frame(frame_id, 700).expect("tick 700");
+        let _ = renderer.tick_frame(frame_id, 1000).expect("tick 1000");
+        let RendererToHost::QuerySelectorTextResult { text: rn, .. } = renderer
+            .query_selector_text(frame_id, "#rn")
+            .expect("query #rn")
+        else {
+            panic!("expected QuerySelectorTextResult");
+        };
+        let RendererToHost::QuerySelectorTextResult { text: log, .. } = renderer
+            .query_selector_text(frame_id, "#log")
+            .expect("query #log")
+        else {
+            panic!("expected QuerySelectorTextResult");
+        };
+        assert_eq!(rn.as_deref(), Some("0"), "log={log:?}");
+        assert_eq!(log.as_deref(), Some("ran: s0,s1,dyn,"));
+    }
+
+    #[test]
+    fn script_same_address_html_matches_spec_zero_wrong() {
+        let mut renderer = CoreRenderer::new();
+        let html = r#"<!doctype html><meta charset=utf-8><body><pre id=rn></pre><pre id=log></pre>
+<script>window.O=[];var L=[],bad=0;function eq(n,g,w){if(g!==w){bad++;L.push(n+': got '+g+', want '+w)}else L.push('ok '+n)}</script>
+<script id=p1 src="mark.js"></script><script>O.push('i1')</script>
+<script id=p2 src="mark.js"></script><script>O.push('i2')</script>
+<script id=p3 src="mark.js?x=3"></script><script>O.push('i3');eq('parser order',O.join(),'p1,i1,p2,i2,p3,i3')</script>
+<script>
+var N=0;function add(id,src){var s=document.createElement('script');s.id=id;s.async=false;s.onload=function(){O.push('load:'+id)};s.src=src;document.body.append(s);return s}
+O=[];var d1=add('d1','mark.js?d'),d2=add('d2','mark.js?d'),d3=add('d3','mark.js?e');
+setTimeout(function(){eq('dynamic, same address',O.join(),'d1,load:d1,d2,load:d2,d3,load:d3');O=[];
+var w=document.createElement('div');document.body.append(w);w.append(d1);w.append(document.getElementById('p1'));w.append(document.getElementById('p3'));
+var l=document.createElement('script');l.id='late';document.body.append(l);l.src='mark.js?late';
+var t=document.createElement('script');document.body.append(t);t.append('O.push("text")');eq('text added later runs at once',O.join(),'text');
+setTimeout(function(){eq('moved scripts stay silent, late src runs',O.join(),'text,late');
+document.getElementById('log').textContent=L.join('\n');document.getElementById('rn').textContent=bad},700)},900);
+</script>"#;
+        let mark_js = r#"O.push(document.currentScript?document.currentScript.id:"none");"#;
+        let RendererToHost::Navigated { frame_id, .. } = renderer
+            .open_url(
+                1,
+                "https://example.test/script-same-address.html",
+                Some(html),
+                Vec::new(),
+            )
+            .expect("open script-same-address.html")
+        else {
+            panic!("expected Navigated");
+        };
+        let _ = renderer.ingest_completed_subresource(make_completed(
+            1,
+            frame_id,
+            "script",
+            "https://example.test/mark.js",
+            "application/javascript",
+            mark_js,
+        ));
+        let _ = renderer.ingest_completed_subresource(make_completed(
+            2,
+            frame_id,
+            "script",
+            "https://example.test/mark.js?x=3",
+            "application/javascript",
+            mark_js,
+        ));
+        let RendererToHost::TickFrameResult {
+            pending_subresources: dyn_hints,
+            ..
+        } = renderer.tick_frame(frame_id, 0).expect("tick 0")
+        else {
+            panic!("expected TickFrameResult");
+        };
+        let dyn_script_urls: Vec<String> = dyn_hints
+            .into_iter()
+            .filter(|h| matches!(h.kind, axp_browser_ipc::WireSubresourceKind::Script))
+            .map(|h| h.raw_url)
+            .collect();
+        assert_eq!(
+            dyn_script_urls,
+            vec!["mark.js?d".to_owned(), "mark.js?e".to_owned()],
+            "duplicate mark.js?d should emit a single network download"
+        );
+        // Deliver out of order: mark.js?e arrives before mark.js?d.
+        let _ = renderer.ingest_completed_subresource(make_completed(
+            3,
+            frame_id,
+            "script",
+            "https://example.test/mark.js?e",
+            "application/javascript",
+            mark_js,
+        ));
+        let _ = renderer.ingest_completed_subresource(make_completed(
+            4,
+            frame_id,
+            "script",
+            "https://example.test/mark.js?d",
+            "application/javascript",
+            mark_js,
+        ));
+        let _ = renderer.tick_frame(frame_id, 950).expect("tick 950");
+        let _ = renderer.ingest_completed_subresource(make_completed(
+            5,
+            frame_id,
+            "script",
+            "https://example.test/mark.js?late",
+            "application/javascript",
+            mark_js,
+        ));
+        let _ = renderer.tick_frame(frame_id, 750).expect("tick 750");
+        let RendererToHost::QuerySelectorTextResult { text: rn, .. } = renderer
+            .query_selector_text(frame_id, "#rn")
+            .expect("query #rn")
+        else {
+            panic!("expected QuerySelectorTextResult");
+        };
+        let RendererToHost::QuerySelectorTextResult { text: log, .. } = renderer
+            .query_selector_text(frame_id, "#log")
+            .expect("query #log")
+        else {
+            panic!("expected QuerySelectorTextResult");
+        };
+        assert_eq!(rn.as_deref(), Some("0"), "log={log:?}");
+    }
+
+    #[test]
+    fn inline_script_text_after_insertion_runs_once_via_text_content_and_append_child() {
+        let mut renderer = CoreRenderer::new();
+        let html = r#"<!doctype html><html><body><div id="out"></div><script>
+            window.n = 0;
+            var s1 = document.createElement('script');
+            document.body.appendChild(s1);
+            s1.textContent = 'window.n += 1;';
+            s1.textContent = 'window.n += 10;';
+            document.body.appendChild(s1);
+
+            var s2 = document.createElement('script');
+            document.body.appendChild(s2);
+            s2.appendChild(document.createTextNode('window.n += 100;'));
+            s2.appendChild(document.createTextNode('window.n += 1000;'));
+            document.body.appendChild(s2);
+
+            document.getElementById('out').textContent = String(window.n);
+        </script></body></html>"#;
+        let RendererToHost::Navigated { frame_id, .. } = renderer
+            .open_url(
+                1,
+                "https://example.test/late-text.html",
+                Some(html),
+                Vec::new(),
+            )
+            .expect("open late-text.html")
+        else {
+            panic!("expected Navigated");
+        };
+        let RendererToHost::QuerySelectorTextResult { text, .. } = renderer
+            .query_selector_text(frame_id, "#out")
+            .expect("query #out")
+        else {
+            panic!("expected QuerySelectorTextResult");
+        };
+        assert_eq!(text.as_deref(), Some("101"));
     }
 }
