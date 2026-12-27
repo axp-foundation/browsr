@@ -595,12 +595,14 @@ fn copy_text_prop(dst: &mut ComputedStyle, src: &ComputedStyle, prop: &str) -> b
             dst.text_decoration.style = src.text_decoration.style;
             dst.text_decoration.color = src.text_decoration.color;
             dst.text_decoration.thickness = src.text_decoration.thickness;
+            dst.text_decoration.thickness_from_font = src.text_decoration.thickness_from_font;
         }
         "text-decoration-line" => dst.text_decoration.line = src.text_decoration.line,
         "text-decoration-style" => dst.text_decoration.style = src.text_decoration.style,
         "text-decoration-color" => dst.text_decoration.color = src.text_decoration.color,
         "text-decoration-thickness" => {
             dst.text_decoration.thickness = src.text_decoration.thickness;
+            dst.text_decoration.thickness_from_font = src.text_decoration.thickness_from_font;
         }
         "text-underline-offset" => {
             dst.text_decoration.underline_offset = src.text_decoration.underline_offset;

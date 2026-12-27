@@ -379,9 +379,13 @@ fn lookup_wave1_text_props(s: &ComputedStyle, push: &mut impl FnMut(&str, String
     );
     push(
         "text-decoration-thickness",
-        s.text_decoration
-            .thickness
-            .map_or_else(|| "auto".to_owned(), format_px),
+        if s.text_decoration.thickness_from_font {
+            "from-font".to_owned()
+        } else {
+            s.text_decoration
+                .thickness
+                .map_or_else(|| "auto".to_owned(), format_px)
+        },
     );
     push(
         "text-underline-offset",

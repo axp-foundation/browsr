@@ -870,6 +870,7 @@ mod tests {
                     underline: true,
                     overline: true,
                     line_through: true,
+                    blink: false,
                 },
                 style: TextDecorationStyle::Wavy,
                 color: Some(Color {
@@ -879,6 +880,7 @@ mod tests {
                     a: 255,
                 }),
                 thickness: Some(1.5),
+                thickness_from_font: false,
                 underline_offset: Some(3.0),
             },
             text_shadows: vec![TextShadow {

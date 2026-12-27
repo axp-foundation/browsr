@@ -709,36 +709,21 @@ fn apply_text_decoration_decl(
     v: &str,
     ctx: &LengthContext,
 ) -> bool {
+    let td = &mut style.text_decoration;
     match property {
-        "text-decoration" => {
-            if let Some(td) = TextDecoration::parse(v, ctx, style.color) {
-                style.text_decoration = td;
-            }
-        }
-        "text-decoration-line" => {
-            if let Some(line) = TextDecorationLine::parse(v) {
-                style.text_decoration.line = line;
-            }
-        }
-        "text-decoration-style" => {
-            if let Some(ds) = TextDecorationStyle::parse(v) {
-                style.text_decoration.style = ds;
-            }
-        }
-        "text-decoration-color" => {
-            if let Some(c) = parse_color_with_current(v, style.color) {
-                style.text_decoration.color = Some(c);
-            }
-        }
+        "text-decoration" => *td = TextDecoration::parse(v, ctx, style.color).unwrap_or(*td),
+        "text-decoration-line" => td.line = TextDecorationLine::parse(v).unwrap_or(td.line),
+        "text-decoration-style" => td.style = TextDecorationStyle::parse(v).unwrap_or(td.style),
+        "text-decoration-color" => td.color = parse_color_with_current(v, style.color).or(td.color),
         "text-decoration-thickness" => {
             if let Some(th) = TextDecoration::parse_thickness(v, ctx) {
-                style.text_decoration.thickness = th;
+                td.thickness = th;
+                td.thickness_from_font = v.trim().eq_ignore_ascii_case("from-font");
             }
         }
         "text-underline-offset" => {
-            if let Some(off) = TextDecoration::parse_underline_offset(v, ctx) {
-                style.text_decoration.underline_offset = off;
-            }
+            td.underline_offset =
+                TextDecoration::parse_underline_offset(v, ctx).unwrap_or(td.underline_offset);
         }
         _ => return false,
     }
