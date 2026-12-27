@@ -5,7 +5,7 @@ use std::cell::RefCell;
 
 use taffy::{AvailableSpace, NodeId, Size};
 
-use crate::css::{ComputedStyle, Display, Length, Position, StyleMap, Visibility};
+use crate::css::{ComputedStyle, Display, Position, StyleMap, Visibility};
 use crate::dom::{NodeKind, NodeSlot, ShadowMode, SlabDom};
 use crate::font_face::FontFaceRegistry;
 use crate::images::DecodedImageCache;
@@ -292,9 +292,13 @@ impl<'a, 'f> Bridge<'a, 'f> {
             self.base_url,
             &mut self.arena.calc,
         );
-        if let Some(vw) =
-            super::taffy_style::vertical_block_width(self.dom, slot_idx, style, self.viewport)
-        {
+        if let Some(vw) = super::taffy_style::vertical_block_width(
+            self.dom,
+            slot_idx,
+            style,
+            parent_display,
+            self.viewport,
+        ) {
             taffy_style.size.width = taffy::Dimension::length(vw);
         }
         let next_depth = depth.saturating_add(1);
@@ -500,11 +504,7 @@ impl<'a, 'f> Bridge<'a, 'f> {
             self.viewport,
             is_open_dialog,
         );
-        let raw_w = if style.writing_mode.is_vertical() && style.width == Length::Auto {
-            layout.size.width
-        } else {
-            super::table_bridge::table_part_width(slot, style, ctx, layout.size.width)
-        };
+        let raw_w = super::table_bridge::table_part_width(slot, style, ctx, layout.size.width);
         let width = finite_or(raw_w, 0.0).max(0.0);
         let height = finite_or(layout.size.height, 0.0).max(0.0);
         // Descendants take their origin from this box, so a translation moves the whole subtree.
