@@ -472,7 +472,7 @@ fn parse_radial_prelude(
     let (in_part, rest) = extract_color_interpolation(prelude)?;
     let (spec_part, pos_part) = split_keyword(&rest, "at");
     let center = match pos_part {
-        Some(p) => parse_position_tokens(&split_top_level_whitespace(p))?,
+        Some(p) => parse_strict_position_tokens(&split_top_level_whitespace(p))?,
         None => BackgroundPosition::center(),
     };
     let (mut shape, mut size) = (None, None);
@@ -544,7 +544,7 @@ fn parse_conic_prelude(prelude: &str) -> Option<(f32, BackgroundPosition, Option
     let (in_part, rest) = extract_color_interpolation(prelude)?;
     let (spec, pos_part) = split_keyword(&rest, "at");
     let center = match pos_part {
-        Some(p) => parse_position_tokens(&split_top_level_whitespace(p))?,
+        Some(p) => parse_strict_position_tokens(&split_top_level_whitespace(p))?,
         None => BackgroundPosition::center(),
     };
     let toks = split_top_level_whitespace(spec);
@@ -599,6 +599,32 @@ fn parse_stops_ext(stop_args: &[&str], conic: bool) -> Option<Vec<GradientStop>>
 
 pub(super) fn parse_position_tokens(toks: &[&str]) -> Option<BackgroundPosition> {
     parse_position_tokens_ctx(toks, &LengthContext::default())
+}
+
+/// Parse a CSS Values 4 `<position>` token slice (1-, 2-, or 4-value form only; rejects
+/// deprecated 3-value forms and `top|bottom <length-percentage>` / `<length-percentage> left|right`).
+pub(super) fn parse_strict_position_tokens(toks: &[&str]) -> Option<BackgroundPosition> {
+    let ctx = LengthContext::default();
+    let pos = |x, y| Some(BackgroundPosition { x, y });
+    let kw = |t, ex| parse_pos_keyword_or_len_ctx(t, ex, &ctx);
+    let eo = |k, o| parse_edge_offset_ctx(k, o, &ctx);
+    let is_center = |t: &str| t.eq_ignore_ascii_case("center");
+    match toks {
+        [only] if is_y_keyword(only) => pos(Length::Percent(50.0), kw(only, Some(false))?),
+        [only] => pos(kw(only, Some(true))?, Length::Percent(50.0)),
+        [a, b] if is_y_keyword(a) && (is_x_keyword(b) || is_center(b)) => {
+            pos(kw(b, Some(true))?, kw(a, Some(false))?)
+        }
+        [a, b] if is_x_keyword(b) && (is_y_keyword(a) || is_center(a)) => {
+            pos(kw(b, Some(true))?, kw(a, Some(false))?)
+        }
+        [a, b] if !is_y_keyword(a) && !is_x_keyword(b) => {
+            pos(kw(a, Some(true))?, kw(b, Some(false))?)
+        }
+        [k1, o1, k2, o2] if is_x_keyword(k1) && is_y_keyword(k2) => pos(eo(k1, o1)?, eo(k2, o2)?),
+        [k1, o1, k2, o2] if is_y_keyword(k1) && is_x_keyword(k2) => pos(eo(k2, o2)?, eo(k1, o1)?),
+        _ => None,
+    }
 }
 pub(super) fn parse_position_tokens_ctx(
     toks: &[&str],

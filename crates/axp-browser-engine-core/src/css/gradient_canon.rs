@@ -33,7 +33,7 @@ pub fn canonicalize_gradient(value: &str) -> Option<String> {
     let (spec, raw_interp, stop_args) = match parse_prelude(kind, first) {
         Some((s, interp)) => (s, interp, &args[1..]),
         None => {
-            if has_interpolation_keyword(first) {
+            if has_invalid_prelude_keyword(kind, first) {
                 return None;
             }
             (String::new(), None, &args[..])
@@ -61,10 +61,13 @@ pub fn canonicalize_gradient(value: &str) -> Option<String> {
     Some(format!("{name}({body})"))
 }
 
-fn has_interpolation_keyword(prelude: &str) -> bool {
-    split_top_level_whitespace(prelude)
-        .iter()
-        .any(|tok| tok.eq_ignore_ascii_case("in"))
+fn has_invalid_prelude_keyword(kind: GradKind, prelude: &str) -> bool {
+    let toks = split_top_level_whitespace(prelude);
+    if toks.iter().any(|tok| tok.eq_ignore_ascii_case("in")) {
+        return true;
+    }
+    matches!(kind, GradKind::Radial | GradKind::Conic)
+        && toks.iter().any(|tok| tok.eq_ignore_ascii_case("at"))
 }
 
 /// Canonicalize a CSS Images 4 gradient to its computed-value serialization (resolving color stops
@@ -102,7 +105,7 @@ pub(super) fn canonicalize_computed_gradient(
     let (spec, raw_interp, stop_args) = match parse_computed_prelude(kind, first, fs) {
         Some((s, interp)) => (s, interp, &args[1..]),
         None => {
-            if has_interpolation_keyword(first) {
+            if has_invalid_prelude_keyword(kind, first) {
                 return None;
             }
             (String::new(), None, &args[..])
@@ -250,7 +253,7 @@ fn normalize_conic_computed(spec: &str, font_size_px: f64) -> Option<String> {
 
 fn resolve_pos_computed(pos: &str, font_size_px: f64) -> Option<String> {
     let toks = split_top_level_whitespace(pos.trim());
-    let resolved = super::background_props_parse::parse_position_tokens(&toks)?;
+    let resolved = super::background_props_parse::parse_strict_position_tokens(&toks)?;
     let fmt = |len: super::types::Length| match len {
         super::types::Length::Px(px) => format!("{}px", fmt_num_grad(f64::from(px))),
         super::types::Length::Percent(pct) => format!("{}%", fmt_num_grad(f64::from(pct))),
@@ -439,6 +442,8 @@ fn normalize_radial_spec(spec: &str) -> Option<String> {
         if p.is_empty() {
             return None;
         }
+        let toks = split_top_level_whitespace(p);
+        super::background_props_parse::parse_strict_position_tokens(&toks)?;
         out.push(format!("at {p}"));
     }
     if out.is_empty() && shape != Some("ellipse") && size_kw != Some("farthest-corner") {
@@ -467,6 +472,8 @@ fn normalize_conic_spec(spec: &str) -> Option<String> {
         if p.is_empty() {
             return None;
         }
+        let toks = split_top_level_whitespace(p);
+        super::background_props_parse::parse_strict_position_tokens(&toks)?;
         out.push(format!("at {p}"));
     }
     if out.is_empty() {
@@ -598,6 +605,35 @@ mod tests {
             canonicalize_gradient("linear-gradient(in lab invalid, red, blue)"),
             None
         );
+    }
+
+    #[test]
+    fn rejects_invalid_gradient_positions() {
+        let invalid = [
+            "radial-gradient(at top 0px, red, blue)",
+            "radial-gradient(at 10px 20% circle closest-side, red, blue)",
+            "radial-gradient(circle at 10px 20% circle, red, blue)",
+            "radial-gradient(at center left 1px, red, blue)",
+            "radial-gradient(at center top 2px, red, blue)",
+            "radial-gradient(at right 3% center, red, blue)",
+            "radial-gradient(at left 4px top, red, blue)",
+            "radial-gradient(at right top 5px, red, blue)",
+            "radial-gradient(at bottom 6% center, red, blue)",
+            "radial-gradient(at bottom 7% left, red, blue)",
+            "radial-gradient(at bottom right 8%, red, blue)",
+            "conic-gradient(at top 0px, red, blue)",
+            "conic-gradient(at right top 5px, red, blue)",
+        ];
+        for expr in invalid {
+            assert_eq!(canonicalize_gradient(expr), None, "must reject: {expr}");
+        }
+        assert!(canonicalize_gradient("radial-gradient(at top right, red, blue)").is_some());
+        assert!(
+            canonicalize_gradient("radial-gradient(at left 10px top 20%, red, blue)").is_some()
+        );
+        assert!(canonicalize_gradient("radial-gradient(at 10px 20%, red, blue)").is_some());
+        assert!(canonicalize_gradient("radial-gradient(at top center, red, blue)").is_some());
+        assert!(canonicalize_gradient("radial-gradient(at center left, red, blue)").is_some());
     }
 
     #[test]
