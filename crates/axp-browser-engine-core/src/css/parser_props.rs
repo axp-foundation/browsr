@@ -55,6 +55,7 @@ pub(super) fn apply_wave1_declaration(
     if apply_gap5_declaration(style, property, v, &flags.lengths) {
         return true;
     }
+    super::property_table_wave1::apply_grid_placement_computed(style, property, raw_value);
     apply_gap10_declaration(style, property, raw_value, v)
         || apply_gap11_declaration(style, property, raw_value)
 }
@@ -647,6 +648,9 @@ fn apply_gap2_declaration(
                 style.font_variant = fv;
                 flags.font_variant_set = true;
             }
+        }
+        "font-variant-east-asian" => {
+            super::property_table_wave1::apply_font_variant_east_asian(style, v)
         }
         "font-feature-settings" => {
             if let Some(feats) = FontFeatureSetting::parse_list(raw_value) {

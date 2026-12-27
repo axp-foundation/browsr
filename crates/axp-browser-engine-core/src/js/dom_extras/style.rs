@@ -15,7 +15,11 @@ use crate::js::ecmar_rt::{
 use crate::js::element::{ElementHandle, read_handle_from_value, require_live_handle};
 use crate::js::iframe::with_doc_dom;
 
-use super::style_canon::{canonicalize_inline_value, is_inline_color_prop};
+use super::style_canon::{
+    canonicalize_inline_value, expand_four_sides_inline, expand_grid_placement_inline,
+    four_sides_longhands, get_four_sides_shorthand, get_grid_placement_shorthand,
+    grid_placement_longhands, is_inline_color_prop,
+};
 
 #[derive(Clone, Copy)]
 struct StyleSharedRoot(Handle);
@@ -492,8 +496,16 @@ fn get_style_prop(vm: &Vm, handle: &ElementHandle, name: &str) -> String {
         else {
             return String::new();
         };
-        if !is_custom && let Some((align_name, justify_name)) = place_shorthand_longhands(key) {
-            return get_place_shorthand(css, key, align_name, justify_name);
+        if !is_custom {
+            if let Some((align_name, justify_name)) = place_shorthand_longhands(key) {
+                return get_place_shorthand(css, key, align_name, justify_name);
+            }
+            if let Some(names) = four_sides_longhands(key) {
+                return get_four_sides_shorthand(css, key, names);
+            }
+            if let Some((start_name, end_name)) = grid_placement_longhands(key) {
+                return get_grid_placement_shorthand(css, key, start_name, end_name);
+            }
         }
         for part in css.split(';').rev() {
             let Some((k, v)) = trim_css_ws(part).split_once(':') else {
@@ -506,14 +518,18 @@ fn get_style_prop(vm: &Vm, handle: &ElementHandle, name: &str) -> String {
             if style_key_matches(k, key, is_custom) {
                 return v.to_owned();
             }
-            if !is_custom
-                && validate_property_value(k, v)
-                && let Some(pairs) = expand_place_pair(k, v)
-                && let Some((_, expanded)) = pairs
-                    .into_iter()
-                    .find(|(lh, _)| lh.eq_ignore_ascii_case(key))
-            {
-                return expanded;
+            if !is_custom && validate_property_value(k, v) {
+                let expanded = expand_place_pair(k, v)
+                    .map(|p| p.to_vec())
+                    .or_else(|| expand_four_sides_inline(k, v))
+                    .or_else(|| expand_grid_placement_inline(k, v));
+                if let Some(pairs) = expanded
+                    && let Some((_, val)) = pairs
+                        .into_iter()
+                        .find(|(lh, _)| lh.eq_ignore_ascii_case(key))
+                {
+                    return val;
+                }
             }
         }
         String::new()
@@ -530,6 +546,16 @@ fn expand_inline_shorthand(key: &str, value: &str) -> Option<Vec<(&'static str, 
     }
     if key.eq_ignore_ascii_case("animation") {
         return crate::css::expand_animation_shorthand(value);
+    }
+    if (key.eq_ignore_ascii_case("padding") || key.eq_ignore_ascii_case("margin"))
+        && validate_property_value(key, value)
+    {
+        return expand_four_sides_inline(key, value);
+    }
+    if (key.eq_ignore_ascii_case("grid-row") || key.eq_ignore_ascii_case("grid-column"))
+        && validate_property_value(key, value)
+    {
+        return expand_grid_placement_inline(key, value);
     }
     if (key.eq_ignore_ascii_case("place-items")
         || key.eq_ignore_ascii_case("place-content")

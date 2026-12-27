@@ -34,6 +34,11 @@ pub(super) fn canonicalize_inline_value(key: &str, value: &str) -> Cow<'static, 
     if key.eq_ignore_ascii_case("word-spacing") {
         return Cow::Owned(canonicalize_width_token(value));
     }
+    if key.eq_ignore_ascii_case("font-variant-east-asian")
+        && let Some(c) = canonicalize_east_asian_inline(value)
+    {
+        return Cow::Owned(c);
+    }
     if let Some(canon) = crate::css::canonicalize_calc_length(value) {
         return Cow::Owned(canon);
     }
@@ -343,4 +348,224 @@ fn canonicalize_transform_math(value: &str) -> Option<String> {
         parts.push(last.to_owned());
     }
     changed.then(|| format!("{}({})", trimmed[..open].trim(), parts.join(", ")))
+}
+
+fn canonicalize_east_asian_inline(value: &str) -> Option<String> {
+    let lower = value.trim().to_ascii_lowercase();
+    let tokens = split_top_level_ws(&lower);
+    if tokens.is_empty() {
+        return None;
+    }
+    if tokens == ["normal"] {
+        return Some("normal".to_owned());
+    }
+    let (mut variant, mut width, mut ruby) = (None::<&str>, None::<&str>, false);
+    for tok in tokens {
+        match tok {
+            "jis78" | "jis83" | "jis90" | "jis04" | "simplified" | "traditional" => {
+                if variant.replace(tok).is_some() {
+                    return None;
+                }
+            }
+            "full-width" | "proportional-width" => {
+                if width.replace(tok).is_some() {
+                    return None;
+                }
+            }
+            "ruby" if !ruby => ruby = true,
+            _ => return None,
+        }
+    }
+    let mut out = Vec::with_capacity(3);
+    if let Some(v) = variant {
+        out.push(v);
+    }
+    if let Some(w) = width {
+        out.push(w);
+    }
+    if ruby {
+        out.push("ruby");
+    }
+    (!out.is_empty()).then(|| out.join(" "))
+}
+
+pub(super) fn four_sides_longhands(shorthand: &str) -> Option<[&'static str; 4]> {
+    if shorthand.eq_ignore_ascii_case("padding") {
+        Some([
+            "padding-top",
+            "padding-right",
+            "padding-bottom",
+            "padding-left",
+        ])
+    } else if shorthand.eq_ignore_ascii_case("margin") {
+        Some(["margin-top", "margin-right", "margin-bottom", "margin-left"])
+    } else {
+        None
+    }
+}
+
+pub(super) fn expand_four_sides_inline(
+    shorthand: &str,
+    value: &str,
+) -> Option<Vec<(&'static str, String)>> {
+    let names = four_sides_longhands(shorthand)?;
+    let parts = split_top_level_ws(value.trim());
+    let [t, r, b, l] = match parts.as_slice() {
+        [a] => [*a, *a, *a, *a],
+        [v, h] => [*v, *h, *v, *h],
+        [t, h, b] => [*t, *h, *b, *h],
+        [t, r, b, l] => [*t, *r, *b, *l],
+        _ => return None,
+    };
+    Some(vec![
+        (names[0], t.to_owned()),
+        (names[1], r.to_owned()),
+        (names[2], b.to_owned()),
+        (names[3], l.to_owned()),
+    ])
+}
+
+pub(super) fn format_four_sides_shortest(t: &str, r: &str, b: &str, l: &str) -> String {
+    if t == r && r == b && b == l {
+        t.to_owned()
+    } else if t == b && r == l {
+        format!("{t} {r}")
+    } else if r == l {
+        format!("{t} {r} {b}")
+    } else {
+        format!("{t} {r} {b} {l}")
+    }
+}
+
+pub(super) fn get_four_sides_shorthand(css: &str, key: &str, names: [&str; 4]) -> String {
+    let mut vals: [Option<String>; 4] = [None, None, None, None];
+    for part in css.split(';').rev() {
+        let Some((k, v)) = part.trim().split_once(':') else {
+            continue;
+        };
+        let (k, v) = (k.trim(), v.trim());
+        if k.is_empty() || v.is_empty() {
+            continue;
+        }
+        if k.eq_ignore_ascii_case(key) {
+            if !crate::css::validate_property_value(k, v) {
+                continue;
+            }
+            if let Some(pairs) = expand_four_sides_inline(k, v) {
+                for (i, (_, pv)) in pairs.into_iter().enumerate() {
+                    if vals[i].is_none() {
+                        vals[i] = Some(pv);
+                    }
+                }
+            } else if vals.iter().all(Option::is_none) {
+                return v.to_owned();
+            }
+        } else {
+            for (i, name) in names.iter().enumerate() {
+                if vals[i].is_none() && k.eq_ignore_ascii_case(name) {
+                    vals[i] = Some(v.to_owned());
+                    break;
+                }
+            }
+        }
+        if let [Some(t), Some(r), Some(b), Some(l)] = &vals {
+            return format_four_sides_shortest(t, r, b, l);
+        }
+    }
+    String::new()
+}
+
+pub(super) fn grid_placement_longhands(shorthand: &str) -> Option<(&'static str, &'static str)> {
+    if shorthand.eq_ignore_ascii_case("grid-row") {
+        Some(("grid-row-start", "grid-row-end"))
+    } else if shorthand.eq_ignore_ascii_case("grid-column") {
+        Some(("grid-column-start", "grid-column-end"))
+    } else {
+        None
+    }
+}
+
+fn is_inline_grid_ident(tok: &str) -> bool {
+    let lower = tok.to_ascii_lowercase();
+    if matches!(
+        lower.as_str(),
+        "auto" | "span" | "initial" | "inherit" | "unset" | "revert" | "revert-layer" | "default"
+    ) {
+        return false;
+    }
+    let mut chars = tok.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    (first.is_ascii_alphabetic() || first == '_' || first == '-')
+        && chars.all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' || !ch.is_ascii())
+}
+
+pub(super) fn expand_grid_placement_inline(
+    shorthand: &str,
+    value: &str,
+) -> Option<Vec<(&'static str, String)>> {
+    let (start_key, end_key) = grid_placement_longhands(shorthand)?;
+    let given: Vec<&str> = value.trim().split('/').map(str::trim).collect();
+    if given.is_empty() || given.len() > 2 || given.iter().any(|p| p.is_empty()) {
+        return None;
+    }
+    let start = given[0].to_owned();
+    let end = if let Some(&second) = given.get(1) {
+        second.to_owned()
+    } else if is_inline_grid_ident(&start) {
+        start.clone()
+    } else {
+        "auto".to_owned()
+    };
+    Some(vec![(start_key, start), (end_key, end)])
+}
+
+pub(super) fn format_grid_placement_shortest(start: &str, end: &str) -> String {
+    if start == "auto" && end == "auto" {
+        "auto".to_owned()
+    } else if end == "auto" {
+        start.to_owned()
+    } else if is_inline_grid_ident(start) && start == end {
+        start.to_owned()
+    } else {
+        format!("{start} / {end}")
+    }
+}
+
+pub(super) fn get_grid_placement_shorthand(
+    css: &str,
+    key: &str,
+    start_name: &str,
+    end_name: &str,
+) -> String {
+    let mut start: Option<String> = None;
+    let mut end: Option<String> = None;
+    for part in css.split(';').rev() {
+        let Some((k, v)) = part.trim().split_once(':') else {
+            continue;
+        };
+        let (k, v) = (k.trim(), v.trim());
+        if k.is_empty() || v.is_empty() {
+            continue;
+        }
+        if k.eq_ignore_ascii_case(key) {
+            if !crate::css::validate_property_value(k, v) {
+                continue;
+            }
+            if let Some(pairs) = expand_grid_placement_inline(k, v) {
+                let s = start.get_or_insert_with(|| pairs[0].1.clone());
+                let e = end.get_or_insert_with(|| pairs[1].1.clone());
+                return format_grid_placement_shortest(s, e);
+            }
+        } else if start.is_none() && k.eq_ignore_ascii_case(start_name) {
+            start = Some(v.to_owned());
+        } else if end.is_none() && k.eq_ignore_ascii_case(end_name) {
+            end = Some(v.to_owned());
+        }
+        if let (Some(s), Some(e)) = (&start, &end) {
+            return format_grid_placement_shortest(s, e);
+        }
+    }
+    String::new()
 }

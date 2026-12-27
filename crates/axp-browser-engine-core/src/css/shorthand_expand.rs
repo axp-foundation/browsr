@@ -519,6 +519,222 @@ fn parse_single_animation_layer(layer: &str) -> Option<AnimLayer> {
     })
 }
 
+/// Return `true` when `tok` is a valid CSS Grid `<custom-ident>` line name.
+pub(super) fn is_grid_custom_ident(tok: &str) -> bool {
+    let lower = tok.to_ascii_lowercase();
+    if matches!(
+        lower.as_str(),
+        "auto" | "span" | "initial" | "inherit" | "unset" | "revert" | "revert-layer" | "default"
+    ) {
+        return false;
+    }
+    let mut chars = tok.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    let first_ok = first.is_ascii_alphabetic() || first == '_' || first == '-';
+    first_ok
+        && chars.all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' || !ch.is_ascii())
+}
+
+/// Parse and canonically serialize a CSS Grid 2 `<grid-line>` value.
+pub(super) fn canonicalize_grid_line(raw: &str) -> Option<String> {
+    let parts = split_top_level_whitespace(raw.trim());
+    if parts.is_empty() || parts.len() > 3 {
+        return None;
+    }
+    if parts.len() == 1 && parts[0].eq_ignore_ascii_case("auto") {
+        return Some("auto".to_owned());
+    }
+    let mut has_span = false;
+    let mut integer: Option<i32> = None;
+    let mut ident: Option<&str> = None;
+    for tok in parts {
+        if tok.eq_ignore_ascii_case("span") {
+            if has_span {
+                return None;
+            }
+            has_span = true;
+        } else if let Ok(n) = tok.parse::<i32>() {
+            if n == 0 || integer.replace(n).is_some() {
+                return None;
+            }
+        } else if is_grid_custom_ident(tok) {
+            if ident.replace(tok).is_some() {
+                return None;
+            }
+        } else {
+            return None;
+        }
+    }
+    if has_span {
+        if integer.is_some_and(|n| n < 1) || (integer.is_none() && ident.is_none()) {
+            return None;
+        }
+        return Some(match (integer, ident) {
+            (Some(1), Some(name)) => format!("span {name}"),
+            (Some(n), Some(name)) => format!("span {n} {name}"),
+            (Some(n), None) => format!("span {n}"),
+            (None, Some(name)) => format!("span {name}"),
+            (None, None) => return None,
+        });
+    }
+    Some(match (integer, ident) {
+        (Some(n), Some(name)) => format!("{n} {name}"),
+        (Some(n), None) => n.to_string(),
+        (None, Some(name)) => name.to_owned(),
+        (None, None) => return None,
+    })
+}
+
+/// Return `true` when `value` is a valid CSS Grid 2 `<grid-line>` value.
+pub(super) fn is_valid_grid_line_value(value: &str) -> bool {
+    canonicalize_grid_line(value).is_some()
+}
+
+/// Serialize a `(start, end)` grid placement pair in shortest CSS Grid 2 form.
+pub(super) fn format_grid_placement_shorthand(start: &str, end: &str) -> String {
+    if start == "auto" && end == "auto" {
+        "auto".to_owned()
+    } else if end == "auto" {
+        start.to_owned()
+    } else if is_grid_custom_ident(start) && start == end {
+        start.to_owned()
+    } else {
+        format!("{start} / {end}")
+    }
+}
+
+/// Strictly validate a CSS Fonts 4 `font` shorthand value (excluding system font keywords).
+pub(super) fn is_valid_font_shorthand(raw: &str, ctx: &super::units::LengthContext) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || super::text_props::FontShorthand::parse(trimmed, ctx, 400).is_none() {
+        return false;
+    }
+    let tokens = split_font_tokens(trimmed);
+    if tokens.len() < 2 {
+        return false;
+    }
+    let (mut style, mut variant, mut weight, mut stretch) = (false, false, false, false);
+    let (mut normals, mut saw_oblique, mut idx, mut found_size) = (0usize, false, 0usize, false);
+    while idx < tokens.len() {
+        let tok = tokens[idx];
+        let sz = tok.split('/').next().unwrap_or(tok);
+        if super::ua_defaults::parse_font_size(&sz.to_ascii_lowercase(), ctx).is_some()
+            && !tok.ends_with('/')
+        {
+            if tok.contains('/') {
+                let lh = &tok[sz.len() + 1..];
+                if lh.is_empty()
+                    || super::text_props::LineHeight::parse(&lh.to_ascii_lowercase(), ctx).is_none()
+                {
+                    return false;
+                }
+                idx += 1;
+            } else if tokens.get(idx + 1) == Some(&"/") {
+                let Some(lh) = tokens.get(idx + 2) else {
+                    return false;
+                };
+                if super::text_props::LineHeight::parse(&lh.to_ascii_lowercase(), ctx).is_none() {
+                    return false;
+                }
+                idx += 3;
+            } else {
+                idx += 1;
+            }
+            found_size = true;
+            break;
+        }
+        let lower = tok.to_ascii_lowercase();
+        if saw_oblique
+            && ["deg", "rad", "grad", "turn"]
+                .iter()
+                .any(|u| lower.ends_with(u))
+        {
+            saw_oblique = false;
+            idx += 1;
+            continue;
+        }
+        saw_oblique = false;
+        let slot = if lower == "normal" {
+            normals += 1;
+            None
+        } else if lower == "italic" || lower == "oblique" {
+            saw_oblique = lower == "oblique";
+            Some(&mut style)
+        } else if lower == "small-caps" {
+            Some(&mut variant)
+        } else if matches!(lower.as_str(), "bold" | "bolder" | "lighter")
+            || lower
+                .parse::<f32>()
+                .is_ok_and(|w| w.is_finite() && (1.0..=1000.0).contains(&w))
+        {
+            Some(&mut weight)
+        } else if matches!(
+            lower.as_str(),
+            "ultra-condensed"
+                | "extra-condensed"
+                | "condensed"
+                | "semi-condensed"
+                | "semi-expanded"
+                | "expanded"
+                | "extra-expanded"
+                | "ultra-expanded"
+        ) {
+            Some(&mut stretch)
+        } else {
+            return false;
+        };
+        if let Some(flag) = slot {
+            if *flag {
+                return false;
+            }
+            *flag = true;
+        }
+        idx += 1;
+    }
+    let filled =
+        usize::from(style) + usize::from(variant) + usize::from(weight) + usize::from(stretch);
+    found_size && filled + normals <= 4 && idx < tokens.len()
+}
+
+fn split_font_tokens(raw: &str) -> Vec<&str> {
+    let (mut out, bytes, mut i) = (Vec::new(), raw.as_bytes(), 0usize);
+    while i < bytes.len() {
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() {
+            break;
+        }
+        if bytes[i] == b'/' {
+            out.push(&raw[i..i + 1]);
+            i += 1;
+            continue;
+        }
+        let (start, mut depth, mut quote) = (i, 0usize, None::<u8>);
+        while i < bytes.len() {
+            let b = bytes[i];
+            if let Some(q) = quote {
+                if b == q {
+                    quote = None;
+                }
+            } else if b == b'"' || b == b'\'' {
+                quote = Some(b);
+            } else if b == b'(' {
+                depth += 1;
+            } else if b == b')' {
+                depth = depth.saturating_sub(1);
+            } else if depth == 0 && b.is_ascii_whitespace() {
+                break;
+            }
+            i += 1;
+        }
+        out.push(&raw[start..i]);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
