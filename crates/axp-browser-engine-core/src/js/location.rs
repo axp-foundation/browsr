@@ -362,10 +362,18 @@ fn location_set_hash(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResul
 /// Property getter for `document.readyState`.
 pub(crate) fn document_get_ready_state(
     vm: &mut Vm,
-    _this: JsValue,
+    this: JsValue,
     _args: &[JsValue],
 ) -> EcmaResult<JsValue> {
-    js_str(vm, "complete")
+    let doc_id = read_doc_id(vm, this);
+    let state = with_bridge(vm, |st| {
+        st.doc_meta
+            .ready_states
+            .get(&doc_id)
+            .copied()
+            .unwrap_or("complete")
+    })?;
+    js_str(vm, state)
 }
 
 /// Property getter for `document.URL`, `document.documentURI`, and `document.baseURI`.

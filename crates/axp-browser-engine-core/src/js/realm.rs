@@ -239,6 +239,11 @@ impl FrameJsRealm {
             };
         let mut scripts_executed = 0usize;
         let turn_res = with_turn_stop(realm.vm_mut(), limits, |vm| {
+            shared
+                .borrow_mut()
+                .doc_meta
+                .ready_states
+                .insert(None, "loading");
             execute_script_items(
                 &items,
                 loader,
@@ -250,10 +255,20 @@ impl FrameJsRealm {
             )
             .and_then(|()| {
                 watchdog.check()?;
+                shared
+                    .borrow_mut()
+                    .doc_meta
+                    .ready_states
+                    .insert(None, "interactive");
                 dispatch_lifecycle_event(vm, "DOMContentLoaded")
                     .map_err(|js_err| CoreEngineError::Script(js_err.to_string()))?;
                 drain_all_microtasks_watched(shared, vm, Some(&watchdog))?;
                 watchdog.check()?;
+                shared
+                    .borrow_mut()
+                    .doc_meta
+                    .ready_states
+                    .insert(None, "complete");
                 dispatch_document_load_event(vm)
                     .map_err(|js_err| CoreEngineError::Script(js_err.to_string()))?;
                 drain_queues(

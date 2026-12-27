@@ -43,7 +43,7 @@ pub(crate) use node_ops::{
     node_normalize,
 };
 pub(crate) use node_std::{
-    ElementNsKind, build_dom_rect_obj, inferred_element_ns, inferred_element_ns_kind,
+    DocMetadata, ElementNsKind, build_dom_rect_obj, inferred_element_ns, inferred_element_ns_kind,
     install_std_node_protos, validate_document_child_insert,
 };
 pub(crate) use std_members::{form_associated_value, install_std_members_apis};

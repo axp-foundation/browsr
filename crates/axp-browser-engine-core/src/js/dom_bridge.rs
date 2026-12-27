@@ -294,6 +294,7 @@ pub(crate) struct DomBridgeState {
     pub(crate) xml_docs: HashSet<Option<u32>>,
     /// Explicit effective domain overrides set via `document.domain = ...`, keyed by `doc_id`.
     pub(crate) effective_domains: FxHashMap<Option<u32>, String>,
+    pub(crate) doc_meta: super::dom_extras::DocMetadata,
     pub(crate) active_doc: Option<u32>,
     /// Active `<script>` element `(doc_id, slot, generation)` while executing a classic script.
     pub(crate) current_script: Option<(Option<u32>, u32, u32)>,
@@ -327,6 +328,7 @@ impl DomBridgeState {
         local_storage_by_origin.insert(top_origin.clone(), local_storage);
         session_storage_by_origin.insert(top_origin.clone(), session_storage);
         let cached_origin = base_url.as_ref().map(|u| (u.clone(), top_origin));
+        let doc_meta = super::dom_extras::DocMetadata::for_top_dom(&dom, time_origin_ms);
         Self {
             dom,
             limits,
@@ -360,6 +362,7 @@ impl DomBridgeState {
             element_namespaces: FxHashMap::default(),
             xml_docs: HashSet::new(),
             effective_domains: FxHashMap::default(),
+            doc_meta,
             active_doc: None,
             current_script: None,
             origin: Instant::now(),

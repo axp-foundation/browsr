@@ -322,6 +322,7 @@ fn run_script_items_with_partial(
         .map_err(|js_err| CoreEngineError::Script(js_err.to_string()))
         .and_then(|()| {
             crate::js::stop_timer::with_turn_stop(realm.vm_mut(), limits, |vm| {
+                set_top_ready_state(&shared, "loading");
                 execute_script_items(
                     scripts,
                     &loader,
@@ -333,13 +334,17 @@ fn run_script_items_with_partial(
                 )?;
                 if dispatch_dom_content_loaded {
                     watchdog.check()?;
+                    set_top_ready_state(&shared, "interactive");
                     dispatch_lifecycle_event(vm, "DOMContentLoaded")
                         .map_err(|js_err| CoreEngineError::Script(js_err.to_string()))?;
                     drain_all_microtasks_watched(&shared, vm, Some(&watchdog))?;
                     watchdog.check()?;
+                    set_top_ready_state(&shared, "complete");
                     dispatch_document_load_event(vm)
                         .map_err(|js_err| CoreEngineError::Script(js_err.to_string()))?;
                     drain_all_microtasks_watched(&shared, vm, Some(&watchdog))?;
+                } else {
+                    set_top_ready_state(&shared, "complete");
                 }
                 watchdog.check()?;
                 drain_mutation_observers(vm, Some(&watchdog))?;
@@ -377,6 +382,14 @@ fn run_script_items_with_partial(
         pending_navigation,
         missing_module_urls,
     )
+}
+
+fn set_top_ready_state(shared: &Rc<RefCell<DomBridgeState>>, state: &'static str) {
+    shared
+        .borrow_mut()
+        .doc_meta
+        .ready_states
+        .insert(None, state);
 }
 
 #[allow(clippy::too_many_arguments)]
