@@ -94,6 +94,8 @@ pub struct ComputedStyle {
     pub clip_path: ClipPath,
     /// Ordered CSS `filter` function list.
     pub filters: Vec<CssFilter>,
+    /// Ordered CSS `backdrop-filter` function list.
+    pub backdrop_filters: Vec<CssFilter>,
     /// Optional boxed CSS `mask-image` / `mask` spec.
     pub mask_image: Option<Box<MaskSpec>>,
     /// Optional boxed CSS `border-image` 9-slice spec.
@@ -340,6 +342,7 @@ impl Default for ComputedStyle {
             object_position: ObjectPosition::center(),
             clip_path: ClipPath::None,
             filters: Vec::new(),
+            backdrop_filters: Vec::new(),
             mask_image: None,
             border_image: None,
             list_style_image: None,

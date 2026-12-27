@@ -6,7 +6,7 @@ use super::background_props_parse::{
     parse_position_tokens, split_css_function, split_keyword,
 };
 use super::flex_grid::split_top_level_whitespace;
-use super::types::{Color, Length};
+use super::types::Length;
 use super::units::{LengthContext, parse_length_percentage, parse_number};
 use super::values::split_top_level_commas;
 
@@ -174,6 +174,16 @@ fn parse_single_filter(name: &str, inner: &str) -> Option<CssFilter> {
         "hue-rotate" if inner.is_empty() => Some(CssFilter::HueRotate(0.0)),
         "hue-rotate" => Some(CssFilter::HueRotate(parse_angle_deg(inner)?)),
         "drop-shadow" => parse_drop_shadow_filter(inner, &ctx),
+        "url" => {
+            let trimmed = inner.trim();
+            let unquoted = trimmed
+                .strip_prefix('"')
+                .and_then(|s| s.strip_suffix('"'))
+                .or_else(|| trimmed.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')))
+                .unwrap_or(trimmed)
+                .trim();
+            (!unquoted.is_empty()).then(|| CssFilter::Url(unquoted.to_owned()))
+        }
         _ => None,
     }
 }
@@ -181,8 +191,18 @@ fn parse_single_filter(name: &str, inner: &str) -> Option<CssFilter> {
 fn parse_drop_shadow_filter(inner: &str, ctx: &LengthContext) -> Option<CssFilter> {
     let mut lens = Vec::with_capacity(3);
     let mut color = None;
+    let mut saw_color = false;
     for tok in split_top_level_whitespace(inner) {
-        if let Some(c) = parse_css_color(tok) {
+        if tok.eq_ignore_ascii_case("currentcolor") {
+            if saw_color {
+                return None;
+            }
+            saw_color = true;
+        } else if let Some(c) = parse_css_color(tok) {
+            if saw_color {
+                return None;
+            }
+            saw_color = true;
             color = Some(c);
         } else if let Some(Length::Px(px)) = parse_length_percentage(tok, ctx) {
             lens.push(px);
@@ -193,24 +213,34 @@ fn parse_drop_shadow_filter(inner: &str, ctx: &LengthContext) -> Option<CssFilte
     if lens.len() < 2 || lens.len() > 3 {
         return None;
     }
-    Some(CssFilter::DropShadow(DropShadowSpec {
-        offset_x: lens[0],
-        offset_y: lens[1],
-        blur: lens.get(2).copied().unwrap_or(0.0).max(0.0),
-        color: color.unwrap_or(Color {
-            r: 0,
-            g: 0,
-            b: 0,
-            a: 255,
+    let (offset_x, offset_y, blur) = (lens[0], lens[1], lens.get(2).copied().unwrap_or(0.0).max(0.0));
+    match color {
+        Some(c) => Some(CssFilter::DropShadow(DropShadowSpec {
+            offset_x,
+            offset_y,
+            blur,
+            color: c,
+        })),
+        None => Some(CssFilter::DropShadowCurrent {
+            offset_x,
+            offset_y,
+            blur,
         }),
-    }))
+    }
 }
 
 fn parse_num_or_pct(tok: &str) -> Option<f32> {
-    let v = if let Some(p) = tok.strip_suffix('%') {
+    let trimmed = tok.trim();
+    let v = if let Some(p) = trimmed.strip_suffix('%') {
         p.trim().parse::<f32>().ok()? / 100.0
+    } else if let Some(n) = parse_number(trimmed) {
+        n
     } else {
-        parse_number(tok)?
+        match parse_length_percentage(trimmed, &LengthContext::default())? {
+            Length::Percent(pct) => pct / 100.0,
+            Length::Calc { px, pct } if px.abs() < 1e-6 => pct / 100.0,
+            _ => return None,
+        }
     };
     v.is_finite().then_some(v)
 }

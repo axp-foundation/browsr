@@ -9,7 +9,7 @@ use super::background_props_parse::parse_background_position;
 use super::border_format::{format_box_shadows, format_color_css, parse_box_shadows_css};
 use super::border_props::BoxShadow;
 use super::color::parse_color_with_current;
-use super::transform_props::{TransformOp, compose_affine_unpivoted, parse_transform_list};
+use super::transform_props::{TransformOp, format_transform_matrix, parse_transform_list};
 use super::types::{Color, Length};
 use super::units::{LengthContext, parse_length_percentage, parse_number};
 use super::values::split_top_level_commas;
@@ -133,30 +133,11 @@ pub fn interpolate_transform_ops(
         return to.to_vec();
     }
     let flip = || if t < 0.5 { from.to_vec() } else { to.to_vec() };
-    let pairs: Vec<_> = match (from.is_empty(), to.is_empty()) {
-        (true, true) => return Vec::new(),
-        (true, false) => match to
-            .iter()
-            .copied()
-            .map(identity_op)
-            .collect::<Option<Vec<_>>>()
-        {
-            Some(ids) => ids.into_iter().zip(to.iter().copied()).collect(),
-            None => return flip(),
-        },
-        (false, true) => match from
-            .iter()
-            .copied()
-            .map(identity_op)
-            .collect::<Option<Vec<_>>>()
-        {
-            Some(ids) => from.iter().copied().zip(ids).collect(),
-            None => return flip(),
-        },
-        (false, false) if from.len() == to.len() => {
-            from.iter().copied().zip(to.iter().copied()).collect()
-        }
-        _ => return flip(),
+    if from.is_empty() && to.is_empty() {
+        return Vec::new();
+    }
+    let Some(pairs) = pad_transform_pairs(from, to) else {
+        return flip();
     };
     pairs
         .into_iter()
@@ -191,8 +172,28 @@ fn identity_op(op: TransformOp) -> Option<TransformOp> {
         O::Skew(..) => O::Skew(0.0, 0.0),
         O::SkewX(_) => O::SkewX(0.0),
         O::SkewY(_) => O::SkewY(0.0),
-        O::Perspective(_) => return None,
+        O::Perspective(_) => O::Perspective(f64::INFINITY),
     })
+}
+
+fn pad_transform_pairs(from: &[TransformOp], to: &[TransformOp]) -> Option<Vec<(TransformOp, TransformOp)>> {
+    let n = from.len().max(to.len());
+    let mut pairs = Vec::with_capacity(n);
+    for i in 0..n {
+        match (from.get(i), to.get(i)) {
+            (Some(&a), Some(&b)) => pairs.push((a, b)),
+            (Some(&a), None) => pairs.push((a, identity_op(a)?)),
+            (None, Some(&b)) => pairs.push((identity_op(b)?, b)),
+            (None, None) => {}
+        }
+    }
+    Some(pairs)
+}
+
+fn lerp_perspective(d1: f64, d2: f64, tf: f64) -> TransformOp {
+    let inv = |d: f64| if d.is_finite() && d > 0.0 { -1.0 / d } else { 0.0 };
+    let p = lerp_f64(inv(d1), inv(d2), tf);
+    TransformOp::Perspective(if p < -1e-12 { -1.0 / p } else { f64::INFINITY })
 }
 
 fn lerp_op(a: TransformOp, b: TransformOp, t: f32) -> Option<TransformOp> {
@@ -229,7 +230,7 @@ fn lerp_op(a: TransformOp, b: TransformOp, t: f32) -> Option<TransformOp> {
         (O::Skew(x1, y1), O::Skew(x2, y2)) => O::Skew(lf(x1, x2), lf(y1, y2)),
         (O::SkewX(x1), O::SkewX(x2)) => O::SkewX(lf(x1, x2)),
         (O::SkewY(y1), O::SkewY(y2)) => O::SkewY(lf(y1, y2)),
-        (O::Perspective(d1), O::Perspective(d2)) => O::Perspective(lf(d1, d2).max(0.0)),
+        (O::Perspective(d1), O::Perspective(d2)) => lerp_perspective(d1, d2, tf),
         _ => return None,
     })
 }
@@ -250,31 +251,26 @@ fn lerp_rotate3d(a: (f64, f64, f64, f64), b: (f64, f64, f64, f64), tf: f64) -> O
     same.then(|| TransformOp::Rotate3d(a.0 / n1, a.1 / n1, a.2 / n1, lerp_f64(a.3, b.3, tf)))
 }
 
-fn lerp_list<T: Copy>(
+fn lerp_list<T: Clone>(
     from: &[T],
     to: &[T],
     t: f32,
-    id: impl Fn(T) -> T,
-    merge: impl Fn(T, T, f32) -> Option<T>,
+    id: impl Fn(&T) -> T,
+    merge: impl Fn(&T, &T, f32) -> Option<T>,
 ) -> Vec<T> {
-    if t == 0.0 {
-        return from.to_vec();
-    }
-    if t == 1.0 {
-        return to.to_vec();
-    }
-    let mut out = Vec::with_capacity(from.len().max(to.len()));
-    for i in 0..from.len().max(to.len()) {
+    let max_len = from.len().max(to.len());
+    let mut out = Vec::with_capacity(max_len);
+    for i in 0..max_len {
         let (a, b) = match (from.get(i), to.get(i)) {
-            (Some(&a), Some(&b)) => (a, b),
-            (Some(&a), None) => (a, id(a)),
-            (None, Some(&b)) => (id(b), b),
+            (Some(a), Some(b)) => (a.clone(), b.clone()),
+            (Some(a), None) => (a.clone(), id(a)),
+            (None, Some(b)) => (id(b), b.clone()),
             (None, None) => continue,
         };
-        let Some(m) = merge(a, b, t) else {
+        let Some(m) = merge(&a, &b, t) else {
             return if t < 0.5 { from.to_vec() } else { to.to_vec() };
         };
-        out.push(m);
+        out.push(if t == 0.0 { a } else if t == 1.0 { b } else { m });
     }
     out
 }
@@ -293,7 +289,7 @@ pub fn interpolate_box_shadows(from: &[BoxShadow], to: &[BoxShadow], t: f32) -> 
         from,
         to,
         t,
-        |s| BoxShadow {
+        |s: &BoxShadow| BoxShadow {
             inset: s.inset,
             offset_x: 0.0,
             offset_y: 0.0,
@@ -319,7 +315,7 @@ pub fn interpolate_box_shadows(from: &[BoxShadow], to: &[BoxShadow], t: f32) -> 
 #[allow(dead_code)]
 pub fn interpolate_filters(from: &[CssFilter], to: &[CssFilter], t: f32) -> Vec<CssFilter> {
     use CssFilter as F;
-    let id = |f| match f {
+    let id = |f: &CssFilter| match f {
         F::Blur(_) => F::Blur(0.0),
         F::Brightness(_) => F::Brightness(1.0),
         F::Contrast(_) => F::Contrast(1.0),
@@ -333,26 +329,22 @@ pub fn interpolate_filters(from: &[CssFilter], to: &[CssFilter], t: f32) -> Vec<
             offset_x: 0.0,
             offset_y: 0.0,
             blur: 0.0,
-            color: Color {
-                r: 0,
-                g: 0,
-                b: 0,
-                a: 0,
-            },
+            color: Color { r: 0, g: 0, b: 0, a: 0 },
         }),
+        _ => f.clone(),
     };
     lerp_list(from, to, t, id, |a, b, p| {
         let l = |x, y| interpolate_number(x, y, p);
         Some(match (a, b) {
-            (F::Blur(x), F::Blur(y)) => F::Blur(l(x, y).max(0.0)),
-            (F::Brightness(x), F::Brightness(y)) => F::Brightness(l(x, y).max(0.0)),
-            (F::Contrast(x), F::Contrast(y)) => F::Contrast(l(x, y).max(0.0)),
-            (F::Grayscale(x), F::Grayscale(y)) => F::Grayscale(l(x, y).clamp(0.0, 1.0)),
-            (F::Opacity(x), F::Opacity(y)) => F::Opacity(l(x, y).clamp(0.0, 1.0)),
-            (F::Saturate(x), F::Saturate(y)) => F::Saturate(l(x, y).max(0.0)),
-            (F::Sepia(x), F::Sepia(y)) => F::Sepia(l(x, y).clamp(0.0, 1.0)),
-            (F::Invert(x), F::Invert(y)) => F::Invert(l(x, y).clamp(0.0, 1.0)),
-            (F::HueRotate(x), F::HueRotate(y)) => F::HueRotate(l(x, y)),
+            (F::Blur(x), F::Blur(y)) => F::Blur(l(*x, *y).max(0.0)),
+            (F::Brightness(x), F::Brightness(y)) => F::Brightness(l(*x, *y).max(0.0)),
+            (F::Contrast(x), F::Contrast(y)) => F::Contrast(l(*x, *y).max(0.0)),
+            (F::Grayscale(x), F::Grayscale(y)) => F::Grayscale(l(*x, *y).clamp(0.0, 1.0)),
+            (F::Opacity(x), F::Opacity(y)) => F::Opacity(l(*x, *y).clamp(0.0, 1.0)),
+            (F::Saturate(x), F::Saturate(y)) => F::Saturate(l(*x, *y).max(0.0)),
+            (F::Sepia(x), F::Sepia(y)) => F::Sepia(l(*x, *y).clamp(0.0, 1.0)),
+            (F::Invert(x), F::Invert(y)) => F::Invert(l(*x, *y).clamp(0.0, 1.0)),
+            (F::HueRotate(x), F::HueRotate(y)) => F::HueRotate(l(*x, *y)),
             (F::DropShadow(x), F::DropShadow(y)) => F::DropShadow(DropShadowSpec {
                 offset_x: l(x.offset_x, y.offset_x),
                 offset_y: l(x.offset_y, y.offset_y),
@@ -598,7 +590,7 @@ pub fn interpolate_css_value(prop: &str, from: &str, to: &str, t: f32) -> String
         return if t < 0.0 { f } else { b }.to_owned();
     }
     let p = prop.trim().to_ascii_lowercase();
-    if t == 0.0 || t == 1.0 {
+    if (t == 0.0 || t == 1.0) && p != "box-shadow" {
         let raw = if t == 0.0 { f } else { b };
         return try_canonical_endpoint(&p, raw).unwrap_or_else(|| raw.to_owned());
     }
@@ -629,6 +621,9 @@ fn join_non_none(base: &str, val: &str, sep: &str) -> String {
 fn try_canonical_endpoint(p: &str, raw: &str) -> Option<String> {
     if is_color_prop(p) {
         return parse_color_with_current(raw, None).map(format_color_css);
+    }
+    if p == "transform" {
+        return try_interp_transform(raw, raw, 0.0);
     }
     if p == "box-shadow" {
         return parse_box_shadows_css(raw, None, &LengthContext::default())
@@ -739,12 +734,7 @@ fn try_interp_transform(from: &str, to: &str, t: f32) -> Option<String> {
         }
     };
     let mid = interpolate_transform_ops(&parse(from)?, &parse(to)?, t);
-    if mid.is_empty() {
-        return Some("none".to_owned());
-    }
-    let m = compose_affine_unpivoted(&mid, 0.0, 0.0);
-    let parts = m.map(|v| fmt_num_clean(v as f32));
-    Some(format!("matrix({})", parts.join(", ")))
+    Some(format_transform_matrix(&mid, 0.0, 0.0))
 }
 
 fn try_interp_box_shadow(from: &str, to: &str, t: f32) -> Option<String> {
@@ -974,6 +964,28 @@ mod tests {
                 KeyframeComposite::Add
             ),
             "rgb(70, 70, 70) 7px 14px 21px 28px"
+        );
+        assert_eq!(
+            interpolate_css_value(
+                "transform",
+                "perspective(400px)",
+                "perspective(500px)",
+                0.0
+            ),
+            "matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, -0.0025, 0, 0, 0, 1)"
+        );
+        assert_eq!(
+            interpolate_css_value("transform", "scaleZ(2)", "scaleZ(2) perspective(500px)", 0.5),
+            "matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 2, -0.001, 0, 0, 0, 1)"
+        );
+        assert_eq!(
+            interpolate_css_value(
+                "box-shadow",
+                "rgb(10, 20, 30) 1px 2px 3px 4px, rgb(20, 40, 60) 2px 4px 6px 8px",
+                "rgb(200, 200, 200) 20px 40px 60px 80px",
+                1.0
+            ),
+            "rgb(200, 200, 200) 20px 40px 60px 80px, rgba(0, 0, 0, 0) 0px 0px 0px 0px"
         );
     }
 }

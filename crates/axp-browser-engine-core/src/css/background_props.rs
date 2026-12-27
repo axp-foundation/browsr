@@ -41,6 +41,8 @@ pub struct RadialGradient {
     pub size: RadialSize,
     /// Gradient center position.
     pub center: BackgroundPosition,
+    /// Canonical CSS Images 4 color interpolation method, or `None` when omitted/default.
+    pub color_interpolation: Option<String>,
     /// Ordered color stops.
     pub stops: Vec<GradientStop>,
 }
@@ -52,6 +54,8 @@ pub struct ConicGradient {
     pub angle_deg: f32,
     /// Gradient center position.
     pub center: BackgroundPosition,
+    /// Canonical CSS Images 4 color interpolation method, or `None` when omitted/default.
+    pub color_interpolation: Option<String>,
     /// Ordered color stops (`0.0..=1.0` maps `0deg..=360deg`).
     pub stops: Vec<GradientStop>,
 }
@@ -96,6 +100,8 @@ impl BackgroundImage {
             Self::LinearGradient(g) => {
                 2u8.hash(h);
                 g.angle_deg.to_bits().hash(h);
+                g.direction_keyword.hash(h);
+                g.color_interpolation.hash(h);
                 hash_stops(&g.stops, h);
             }
             Self::RadialGradient(g) => {
@@ -103,12 +109,14 @@ impl BackgroundImage {
                 g.shape.hash(h);
                 hash_radial_size(g.size, h);
                 g.center.hash_into(h);
+                g.color_interpolation.hash(h);
                 hash_stops(&g.stops, h);
             }
             Self::ConicGradient(g) => {
                 4u8.hash(h);
                 g.angle_deg.to_bits().hash(h);
                 g.center.hash_into(h);
+                g.color_interpolation.hash(h);
                 hash_stops(&g.stops, h);
             }
             Self::ImageSet(cands) => {
@@ -449,8 +457,8 @@ pub struct DropShadowSpec {
     pub color: Color,
 }
 
-/// Single CSS `filter` function.
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// Single CSS `filter` or `backdrop-filter` function.
+#[derive(Debug, Clone, PartialEq)]
 pub enum CssFilter {
     /// `blur(<length>)` radius in CSS pixels.
     Blur(f32),
@@ -470,29 +478,54 @@ pub enum CssFilter {
     Invert(f32),
     /// `hue-rotate(<angle>)` in degrees.
     HueRotate(f32),
-    /// `drop-shadow(...)`.
+    /// `drop-shadow(...)` with explicit color.
     DropShadow(DropShadowSpec),
+    /// `drop-shadow(...)` whose color resolves to `currentcolor`.
+    DropShadowCurrent {
+        /// Horizontal offset in CSS pixels.
+        offset_x: f32,
+        /// Vertical offset in CSS pixels.
+        offset_y: f32,
+        /// Blur radius in CSS pixels (`>= 0.0`).
+        blur: f32,
+    },
+    /// `url(...)` SVG filter reference.
+    Url(String),
 }
 
 impl CssFilter {
     /// Hash this filter function into `h`.
     pub fn hash_into<H: Hasher>(&self, h: &mut H) {
-        match *self {
-            Self::Blur(v) => hash_tag_f32(0, v, h),
-            Self::Brightness(v) => hash_tag_f32(1, v, h),
-            Self::Contrast(v) => hash_tag_f32(2, v, h),
-            Self::Grayscale(v) => hash_tag_f32(3, v, h),
-            Self::Opacity(v) => hash_tag_f32(4, v, h),
-            Self::Saturate(v) => hash_tag_f32(5, v, h),
-            Self::Sepia(v) => hash_tag_f32(6, v, h),
-            Self::Invert(v) => hash_tag_f32(7, v, h),
-            Self::HueRotate(v) => hash_tag_f32(8, v, h),
+        match self {
+            Self::Blur(v) => hash_tag_f32(0, *v, h),
+            Self::Brightness(v) => hash_tag_f32(1, *v, h),
+            Self::Contrast(v) => hash_tag_f32(2, *v, h),
+            Self::Grayscale(v) => hash_tag_f32(3, *v, h),
+            Self::Opacity(v) => hash_tag_f32(4, *v, h),
+            Self::Saturate(v) => hash_tag_f32(5, *v, h),
+            Self::Sepia(v) => hash_tag_f32(6, *v, h),
+            Self::Invert(v) => hash_tag_f32(7, *v, h),
+            Self::HueRotate(v) => hash_tag_f32(8, *v, h),
             Self::DropShadow(s) => {
                 9u8.hash(h);
                 s.offset_x.to_bits().hash(h);
                 s.offset_y.to_bits().hash(h);
                 s.blur.to_bits().hash(h);
                 s.color.hash(h);
+            }
+            Self::Url(u) => {
+                10u8.hash(h);
+                u.hash(h);
+            }
+            Self::DropShadowCurrent {
+                offset_x,
+                offset_y,
+                blur,
+            } => {
+                11u8.hash(h);
+                offset_x.to_bits().hash(h);
+                offset_y.to_bits().hash(h);
+                blur.to_bits().hash(h);
             }
         }
     }

@@ -28,23 +28,31 @@ pub fn format_single_background_image(img: &BackgroundImage) -> String {
         BackgroundImage::None => "none".to_owned(),
         BackgroundImage::Url(u) => format!("url(\"{u}\")"),
         BackgroundImage::LinearGradient(g) => {
-            if (g.angle_deg - 180.0).abs() < 1e-4 {
-                format!("linear-gradient({})", fmt_stops(&g.stops))
-            } else {
-                format!(
-                    "linear-gradient({}deg, {})",
-                    fmt_num(g.angle_deg),
-                    fmt_stops(&g.stops)
-                )
-            }
+            let spec = g.direction_keyword.clone().unwrap_or_else(|| {
+                if (g.angle_deg - 180.0).abs() < 1e-4 {
+                    String::new()
+                } else {
+                    format!("{}deg", fmt_num(g.angle_deg))
+                }
+            });
+            format_gradient_fn("linear-gradient", &spec, g.color_interpolation.as_deref(), &g.stops)
         }
         BackgroundImage::RadialGradient(g) => format_radial_gradient(g),
-        BackgroundImage::ConicGradient(g) => format!(
-            "conic-gradient(from {}deg at {}, {})",
-            fmt_num(g.angle_deg),
-            fmt_pos(g.center),
-            fmt_stops(&g.stops)
-        ),
+        BackgroundImage::ConicGradient(g) => {
+            let mut parts = Vec::new();
+            if g.angle_deg.abs() >= 1e-4 {
+                parts.push(format!("from {}deg", fmt_num(g.angle_deg)));
+            }
+            if !is_center_pos(g.center) {
+                parts.push(format!("at {}", fmt_pos(g.center)));
+            }
+            format_gradient_fn(
+                "conic-gradient",
+                &parts.join(" "),
+                g.color_interpolation.as_deref(),
+                &g.stops,
+            )
+        }
         BackgroundImage::ImageSet(cands) => {
             let parts: Vec<String> = cands
                 .iter()
@@ -190,24 +198,36 @@ pub fn format_clip_path(clip: &ClipPath) -> String {
     }
 }
 
-/// Format CSS `filter`.
+/// Format CSS `filter` or `backdrop-filter`.
 #[must_use]
 pub fn format_filter(filters: &[CssFilter]) -> String {
+    format_filter_with_current(filters, None)
+}
+
+/// Format CSS `filter` or `backdrop-filter`, resolving `currentcolor` shadows against `current`.
+#[must_use]
+pub fn format_filter_with_current(filters: &[CssFilter], current: Option<Color>) -> String {
     if filters.is_empty() {
         return "none".to_owned();
     }
+    let resolved_current = current.unwrap_or(Color {
+        r: 0,
+        g: 0,
+        b: 0,
+        a: 255,
+    });
     filters
         .iter()
-        .map(|f| match *f {
-            CssFilter::Blur(px) => format!("blur({}px)", fmt_num(px)),
-            CssFilter::Brightness(v) => format!("brightness({})", fmt_num(v)),
-            CssFilter::Contrast(v) => format!("contrast({})", fmt_num(v)),
-            CssFilter::Grayscale(v) => format!("grayscale({})", fmt_num(v)),
-            CssFilter::Opacity(v) => format!("opacity({})", fmt_num(v)),
-            CssFilter::Saturate(v) => format!("saturate({})", fmt_num(v)),
-            CssFilter::Sepia(v) => format!("sepia({})", fmt_num(v)),
-            CssFilter::Invert(v) => format!("invert({})", fmt_num(v)),
-            CssFilter::HueRotate(deg) => format!("hue-rotate({}deg)", fmt_num(deg)),
+        .map(|f| match f {
+            CssFilter::Blur(px) => format!("blur({}px)", fmt_num(*px)),
+            CssFilter::Brightness(v) => format!("brightness({})", fmt_num(*v)),
+            CssFilter::Contrast(v) => format!("contrast({})", fmt_num(*v)),
+            CssFilter::Grayscale(v) => format!("grayscale({})", fmt_num(*v)),
+            CssFilter::Opacity(v) => format!("opacity({})", fmt_num(*v)),
+            CssFilter::Saturate(v) => format!("saturate({})", fmt_num(*v)),
+            CssFilter::Sepia(v) => format!("sepia({})", fmt_num(*v)),
+            CssFilter::Invert(v) => format!("invert({})", fmt_num(*v)),
+            CssFilter::HueRotate(deg) => format!("hue-rotate({}deg)", fmt_num(*deg)),
             CssFilter::DropShadow(s) => format!(
                 "drop-shadow({} {}px {}px {}px)",
                 fmt_color(s.color),
@@ -215,6 +235,18 @@ pub fn format_filter(filters: &[CssFilter]) -> String {
                 fmt_num(s.offset_y),
                 fmt_num(s.blur)
             ),
+            CssFilter::DropShadowCurrent {
+                offset_x,
+                offset_y,
+                blur,
+            } => format!(
+                "drop-shadow({} {}px {}px {}px)",
+                fmt_color(resolved_current),
+                fmt_num(*offset_x),
+                fmt_num(*offset_y),
+                fmt_num(*blur)
+            ),
+            CssFilter::Url(u) => format!("url(\"{u}\")"),
         })
         .collect::<Vec<_>>()
         .join(" ")
@@ -302,15 +334,69 @@ fn fmt_stops(stops: &[GradientStop]) -> String {
         .join(", ")
 }
 
+fn format_gradient_fn(
+    name: &str,
+    spec: &str,
+    color_interp: Option<&str>,
+    stops: &[GradientStop],
+) -> String {
+    let stops_s = fmt_stops(stops);
+    match (spec.is_empty(), color_interp) {
+        (true, None) => format!("{name}({stops_s})"),
+        (true, Some(in_m)) => format!("{name}(in {in_m}, {stops_s})"),
+        (false, None) => format!("{name}({spec}, {stops_s})"),
+        (false, Some(in_m)) => format!("{name}({spec} in {in_m}, {stops_s})"),
+    }
+}
+
+fn is_center_pos(pos: BackgroundPosition) -> bool {
+    matches!(pos.x, Length::Percent(x) if (x - 50.0).abs() < 1e-4)
+        && matches!(pos.y, Length::Percent(y) if (y - 50.0).abs() < 1e-4)
+}
+
 fn format_radial_gradient(g: &RadialGradient) -> String {
-    let shape = match g.shape {
-        RadialShape::Circle => "circle",
-        RadialShape::Ellipse => "ellipse",
-    };
-    format!(
-        "radial-gradient({shape} at {}, {})",
-        fmt_pos(g.center),
-        fmt_stops(&g.stops)
+    use super::background_props::RadialSize;
+    let mut parts = Vec::new();
+    match g.size {
+        RadialSize::Explicit(rx, None) => {
+            parts.push(fmt_len(rx));
+        }
+        RadialSize::Explicit(rx, Some(ry)) => {
+            parts.push(fmt_len(rx));
+            parts.push(fmt_len(ry));
+        }
+        RadialSize::FarthestCorner => {
+            if g.shape == RadialShape::Circle {
+                parts.push("circle".to_owned());
+            }
+        }
+        RadialSize::ClosestSide => {
+            if g.shape == RadialShape::Circle {
+                parts.push("circle".to_owned());
+            }
+            parts.push("closest-side".to_owned());
+        }
+        RadialSize::FarthestSide => {
+            if g.shape == RadialShape::Circle {
+                parts.push("circle".to_owned());
+            }
+            parts.push("farthest-side".to_owned());
+        }
+        RadialSize::ClosestCorner => {
+            if g.shape == RadialShape::Circle {
+                parts.push("circle".to_owned());
+            }
+            parts.push("closest-corner".to_owned());
+        }
+    }
+    if !is_center_pos(g.center) {
+        parts.push(format!("at {}", fmt_pos(g.center)));
+    }
+    format_gradient_fn(
+        "radial-gradient",
+        &parts.join(" "),
+        g.color_interpolation.as_deref(),
+        &g.stops,
     )
 }
 
@@ -348,7 +434,7 @@ mod tests {
         let serialized = format_background_image(&layers);
         assert!(serialized.contains("url(\"a.png\")"));
         assert!(serialized.contains("radial-gradient(circle at 20% 30%"));
-        assert!(serialized.contains("conic-gradient(from 45deg at 50% 50%"));
+        assert!(serialized.contains("conic-gradient(from 45deg,"));
         assert_eq!(
             format_single_background_image(
                 &parse_single_background_image("linear-gradient(30deg, red, blue)")

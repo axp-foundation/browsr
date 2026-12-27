@@ -295,6 +295,11 @@ fn apply_visual_effect_decl(
                 style.has_filter = v != "none";
             }
         }
+        "backdrop-filter" => {
+            if let Some(filters) = parse_filter(raw_value) {
+                style.backdrop_filters = filters;
+            }
+        }
         "mask-image" | "mask" => {
             if let Some(mask) = parse_mask_image(raw_value) {
                 style.mask_image = mask.has_image().then(|| Box::new(mask));

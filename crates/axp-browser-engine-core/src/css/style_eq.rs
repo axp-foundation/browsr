@@ -61,6 +61,7 @@ fn hash_paint_and_text_fields<H: Hasher>(s: &ComputedStyle, h: &mut H) {
     s.object_position.hash_into(h);
     s.clip_path.hash_into(h);
     hash_filters(&s.filters, h);
+    hash_filters(&s.backdrop_filters, h);
     s.mask_image.is_some().hash(h);
     if let Some(ref m) = s.mask_image {
         m.hash_into(h);
@@ -230,6 +231,8 @@ fn hash_opt_gradient<H: Hasher>(grad: Option<&LinearGradient>, h: &mut H) {
         Some(g) => {
             1u8.hash(h);
             g.angle_deg.to_bits().hash(h);
+            g.direction_keyword.hash(h);
+            g.color_interpolation.hash(h);
             g.stops.len().hash(h);
             for stop in &g.stops {
                 stop.color.hash(h);
@@ -347,6 +350,7 @@ fn paint_and_text_fields_eq(a: &ComputedStyle, b: &ComputedStyle) -> bool {
         && a.object_position == b.object_position
         && a.clip_path == b.clip_path
         && a.filters == b.filters
+        && a.backdrop_filters == b.backdrop_filters
         && a.mask_image == b.mask_image
         && a.border_image == b.border_image
         && a.list_style_image == b.list_style_image
@@ -484,6 +488,8 @@ fn opt_gradient_eq_bits(a: Option<&LinearGradient>, b: Option<&LinearGradient>) 
         (None, None) => true,
         (Some(x), Some(y)) => {
             x.angle_deg.to_bits() == y.angle_deg.to_bits()
+                && x.direction_keyword == y.direction_keyword
+                && x.color_interpolation == y.color_interpolation
                 && x.stops.len() == y.stops.len()
                 && x.stops
                     .iter()
