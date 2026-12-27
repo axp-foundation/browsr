@@ -164,7 +164,7 @@ pub(super) fn has_valid_transform_angles(value: &str) -> bool {
         let after = pos + 6;
         let open = match bytes.get(after) {
             Some(b'(') => after,
-            Some(b'x' | b'y' | b'z') if bytes.get(after + 1) == Some(&b'(') => after + 1,
+            Some(b'x'..=b'z') if bytes.get(after + 1) == Some(&b'(') => after + 1,
             _ => {
                 i = after;
                 continue;
