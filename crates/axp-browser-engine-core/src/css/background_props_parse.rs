@@ -268,7 +268,7 @@ pub fn parse_object_fit(value: &str) -> Option<ObjectFit> {
 /// Parse CSS `object-position`.
 #[must_use]
 pub fn parse_object_position(value: &str) -> Option<ObjectPosition> {
-    let pos = parse_position_tokens(&split_top_level_whitespace(value.trim()))?;
+    let pos = parse_strict_position_tokens(&split_top_level_whitespace(value.trim()))?;
     Some(ObjectPosition { x: pos.x, y: pos.y })
 }
 
