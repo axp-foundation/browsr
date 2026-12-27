@@ -38,7 +38,7 @@ pub(crate) fn register_live_range(vm: &mut Vm, state: &Rc<LiveRangeState>) {
 }
 
 #[inline]
-fn has_live_ranges(vm: &Vm) -> bool {
+pub(crate) fn has_live_ranges(vm: &Vm) -> bool {
     get_vm_data::<LiveRangeRegistry>(vm).is_some_and(|reg| !reg.ranges.is_empty())
 }
 

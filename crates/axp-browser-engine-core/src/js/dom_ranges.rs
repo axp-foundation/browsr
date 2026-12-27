@@ -198,6 +198,7 @@ pub(crate) fn element_append_child_impl(
     let child = crate::js::focus_forms::resolve_node_handle(vm, child_val)
         .ok_or_else(|| type_error("appendChild requires a DOM node"))?;
     let child = adopt_node_into_doc(vm, child_val, child, parent.doc_id)?;
+    let has_ranges = crate::js::focus_forms::has_live_ranges(vm);
     let outcome = with_doc_dom(vm, parent.doc_id, |state| {
         if state
             .dom
@@ -209,15 +210,28 @@ pub(crate) fn element_append_child_impl(
                 "appendChild target child is stale or removed",
             ));
         }
+        let child_slot = child.slot;
+        let child_gen = child.generation;
         let handles = collect_insert_handles(&state.dom, parent.slot, child)?;
+        let source_fragment =
+            matches!(&handles, InsertHandles::Many(_)).then_some((child_slot, child_gen));
         let slice = handles.as_slice();
         let (base_idx, parent_has_shadow) = state
             .dom
             .get(parent.slot)
             .map_or((0, false), |n| (n.children.len(), n.shadow_root.is_some()));
-        let (is_single_leaf, any_script, removed_list) = inspect_insert_handles(&state.dom, slice);
-        for h in slice {
-            state.dom.append_child(parent.slot, h.slot);
+        let (is_single_leaf, any_script, removed_list) = inspect_insert_handles(
+            &state.dom,
+            slice,
+            has_ranges,
+            source_fragment.map(|(s, _)| s),
+        );
+        if let Some((frag_slot, _)) = source_fragment {
+            state.dom.move_all_children(frag_slot, parent.slot);
+        } else {
+            for h in slice {
+                state.dom.append_child(parent.slot, h.slot);
+            }
         }
         state.dom_mutated |= !slice.is_empty();
         let (parent_connected, parent_detached_root, parent_only_has_moved) =
@@ -232,6 +246,7 @@ pub(crate) fn element_append_child_impl(
             is_single_leaf,
             parent_detached_root,
             parent_only_has_moved,
+            source_fragment,
         ))
     })?;
     let (
@@ -244,6 +259,7 @@ pub(crate) fn element_append_child_impl(
         is_single_leaf,
         parent_detached_root,
         parent_only_has_moved,
+        source_fragment,
     ) = outcome.map_err(|(name, msg)| throw_dom_exception(vm, name, msg))?;
     let merge_ctx = build_merge_ctx(
         &parent,
@@ -264,6 +280,7 @@ pub(crate) fn element_append_child_impl(
         parent_connected,
         is_single_leaf,
         merge_ctx,
+        source_fragment,
     )?;
     Ok(child_val)
 }
@@ -277,6 +294,7 @@ struct InsertBeforeOutcome {
     single_leaf: bool,
     root: Option<(u32, u32)>,
     only_moved: bool,
+    source_fragment: Option<(u32, u32)>,
 }
 
 fn insert_before_in_dom(
@@ -310,9 +328,18 @@ fn insert_before_in_dom(
             "insertBefore target child is stale or removed",
         ));
     }
+    let new_slot = new_child.slot;
+    let new_gen = new_child.generation;
     let handles = collect_insert_handles(&state.dom, parent.slot, new_child)?;
+    let source_fragment = matches!(&handles, InsertHandles::Many(_)).then_some((new_slot, new_gen));
     let slice = handles.as_slice();
-    let (is_single_leaf, _any_script, removed_list) = inspect_insert_handles(&state.dom, slice);
+    let has_ranges = crate::js::focus_forms::has_live_ranges(vm);
+    let (is_single_leaf, _any_script, removed_list) = inspect_insert_handles(
+        &state.dom,
+        slice,
+        has_ranges,
+        source_fragment.map(|(s, _)| s),
+    );
     let insert_idx = if let Some(before) = ref_child {
         state
             .dom
@@ -327,6 +354,8 @@ fn insert_before_in_dom(
             state.dom.insert_before(parent.slot, h.slot, before.slot);
         }
         !slice.is_empty() && !(slice.len() == 1 && slice[0].slot == before.slot)
+    } else if let Some((frag_slot, _)) = source_fragment {
+        state.dom.move_all_children(frag_slot, parent.slot) > 0
     } else {
         for h in slice {
             state.dom.append_child(parent.slot, h.slot);
@@ -347,6 +376,7 @@ fn insert_before_in_dom(
         single_leaf: is_single_leaf,
         root,
         only_moved,
+        source_fragment,
     })
 }
 
@@ -392,6 +422,7 @@ pub(crate) fn element_insert_before_impl(
             outcome.connected,
             outcome.single_leaf,
             merge_ctx,
+            outcome.source_fragment,
         );
         notify_insert_before(vm, parent, moved, outcome.removed_list, outcome.insert_idx)?;
     }

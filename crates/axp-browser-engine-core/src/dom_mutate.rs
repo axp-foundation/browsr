@@ -38,6 +38,72 @@ impl Clone for SharedEpoch {
 }
 
 impl SlabDom {
+    /// Move all direct children of `from_parent` to the end of `to_parent` in `O(n)`.
+    ///
+    /// Preserves child order and sibling links while avoiding per-child `children.remove(0)`
+    /// shifts when draining a `DocumentFragment`.
+    pub fn move_all_children(&mut self, from_parent: u32, to_parent: u32) -> usize {
+        if from_parent == to_parent || self.get(to_parent).is_none() {
+            return 0;
+        }
+        let moved = match self
+            .slots
+            .get_mut(from_parent as usize)
+            .and_then(Option::as_mut)
+        {
+            Some(slot) if !slot.children.is_empty() => std::mem::take(&mut slot.children),
+            _ => return 0,
+        };
+        if self.is_index_connected(from_parent) {
+            for &child in &moved {
+                self.note_subtree_removed_for_index(from_parent, child);
+            }
+        }
+        self.mark_style_dirty(from_parent);
+        let first = moved[0];
+        let last = moved[moved.len() - 1];
+        let prev_tail = self
+            .slots
+            .get(to_parent as usize)
+            .and_then(Option::as_ref)
+            .and_then(|s| s.children.last().copied())
+            .unwrap_or(NO_NODE);
+        if prev_tail != NO_NODE
+            && let Some(tail_slot) = self
+                .slots
+                .get_mut(prev_tail as usize)
+                .and_then(Option::as_mut)
+        {
+            tail_slot.next_sibling = first;
+        }
+        for &child in &moved {
+            self.note_child_inserted_for_style(to_parent, child);
+            self.note_child_form_named_change(child);
+            if let Some(child_slot) = self.slots.get_mut(child as usize).and_then(Option::as_mut) {
+                child_slot.parent = to_parent;
+            }
+            self.mark_style_dirty(child);
+        }
+        if let Some(first_slot) = self.slots.get_mut(first as usize).and_then(Option::as_mut) {
+            first_slot.prev_sibling = prev_tail;
+        }
+        if let Some(last_slot) = self.slots.get_mut(last as usize).and_then(Option::as_mut) {
+            last_slot.next_sibling = NO_NODE;
+        }
+        if let Some(to_slot) = self
+            .slots
+            .get_mut(to_parent as usize)
+            .and_then(Option::as_mut)
+        {
+            to_slot.children.extend_from_slice(&moved);
+        }
+        if prev_tail != NO_NODE {
+            self.mark_style_dirty(to_parent);
+        }
+        self.mutation_epoch = self.mutation_epoch.wrapping_add(1);
+        moved.len()
+    }
+
     /// Detach all direct children of `parent` in one pass and return their slot indices.
     pub fn clear_children(&mut self, parent: u32) -> Vec<u32> {
         self.note_children_cleared_for_index(parent);

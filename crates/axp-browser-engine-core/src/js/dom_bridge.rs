@@ -745,6 +745,7 @@ pub(super) fn alloc_dom_node(
 }
 
 /// Promote or merge tree-group lifetimes for nodes inserted into `parent`.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn sync_inserted_wrapper_lifetimes(
     vm: &mut Vm,
     parent: &ElementHandle,
@@ -752,6 +753,7 @@ pub(crate) fn sync_inserted_wrapper_lifetimes(
     parent_connected: bool,
     is_single_leaf: bool,
     merge_ctx: Option<crate::js::ecmar_rt::MergeDetachedCtx>,
+    source_fragment: Option<(u32, u32)>,
 ) {
     if parent_connected {
         if is_single_leaf && let Some(h) = moved.first() {
@@ -765,7 +767,7 @@ pub(crate) fn sync_inserted_wrapper_lifetimes(
             return;
         }
         let slots: Vec<u32> = moved.iter().map(|h| h.slot).collect();
-        promote_subtree_wrappers(vm, parent.doc_id, &slots);
+        promote_subtree_wrappers(vm, parent.doc_id, &slots, source_fragment);
         return;
     }
     if let Some(ctx) = merge_ctx {

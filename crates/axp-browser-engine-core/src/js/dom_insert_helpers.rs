@@ -115,10 +115,16 @@ pub(crate) fn clone_node_across_docs(
 pub(crate) fn inspect_insert_handles(
     dom: &SlabDom,
     slice: &[ElementHandle],
+    has_live_ranges: bool,
+    fragment_parent: Option<u32>,
 ) -> (bool, bool, Vec<(u32, u32, usize)>) {
     let mut any_script = false;
     let mut is_single_leaf = slice.len() == 1;
-    let mut removed_list = Vec::new();
+    let mut removed_list = if has_live_ranges && fragment_parent.is_some() {
+        Vec::with_capacity(slice.len())
+    } else {
+        Vec::new()
+    };
     for h in slice {
         if let Some(n) = dom.get(h.slot) {
             any_script |= n.tag().is_some_and(|t| t.eq_ignore_ascii_case("script"));
@@ -129,12 +135,15 @@ pub(crate) fn inspect_insert_handles(
             {
                 is_single_leaf = false;
             }
-            if n.parent != NO_NODE
-                && let Some(idx) = dom
+            if has_live_ranges && n.parent != NO_NODE {
+                if fragment_parent == Some(n.parent) {
+                    removed_list.push((h.slot, n.parent, 0));
+                } else if let Some(pos) = dom
                     .get(n.parent)
                     .and_then(|p| p.children.iter().position(|&c| c == h.slot))
-            {
-                removed_list.push((h.slot, n.parent, idx));
+                {
+                    removed_list.push((h.slot, n.parent, pos));
+                }
             }
         }
     }
@@ -224,6 +233,7 @@ pub(crate) fn finish_dom_append(
     parent_connected: bool,
     is_single_leaf: bool,
     merge_ctx: Option<crate::js::ecmar_rt::MergeDetachedCtx>,
+    source_fragment: Option<(u32, u32)>,
 ) -> EcmaResult<()> {
     if !moved.is_empty() {
         sync_inserted_wrapper_lifetimes(
@@ -233,6 +243,7 @@ pub(crate) fn finish_dom_append(
             parent_connected,
             is_single_leaf,
             merge_ctx,
+            source_fragment,
         );
     }
     notify_removed_ranges(vm, &parent, removed_list);
