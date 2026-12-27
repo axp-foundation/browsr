@@ -521,6 +521,9 @@ fn expand_inline_shorthand(key: &str, value: &str) -> Option<Vec<(&'static str, 
     if key.eq_ignore_ascii_case("column-rule") {
         return crate::css::expand_column_rule_shorthand(value);
     }
+    if key.eq_ignore_ascii_case("text-decoration") {
+        return super::style_shorthands::expand_text_decoration_shorthand(value);
+    }
     if (key.eq_ignore_ascii_case("padding") || key.eq_ignore_ascii_case("margin"))
         && validate_property_value(key, value)
     {

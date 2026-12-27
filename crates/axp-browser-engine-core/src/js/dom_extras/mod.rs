@@ -58,6 +58,7 @@ pub(crate) use std_members::{
     construct_js, form_associated_value, install_std_members_apis, make_toggle_event,
 };
 pub(crate) use style::{camel_to_kebab, evict_doc_style_proxies, set_style_prop};
+pub(crate) use style_shorthands::canonicalize_decimal_token;
 pub(crate) use traversal::{el_query_selector, el_query_selector_all, el_replace_child};
 pub(crate) use typed_om::element_computed_style_map;
 pub(crate) use window::{

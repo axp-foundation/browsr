@@ -59,7 +59,17 @@ impl RuleStyleData {
             self.decls.retain(|(k, _)| !k.eq_ignore_ascii_case(key));
             return;
         }
-        let stored_key = if key.starts_with("--") {
+        let is_custom = key.starts_with("--");
+        if !is_custom && !crate::css::validate_property_value(key, val) {
+            return;
+        }
+        let stored_val = if is_custom {
+            val.to_owned()
+        } else {
+            crate::js::dom_extras::canonicalize_decimal_token(key, val)
+                .unwrap_or_else(|| val.to_owned())
+        };
+        let stored_key = if is_custom {
             key.to_owned()
         } else {
             key.to_ascii_lowercase()
@@ -69,9 +79,9 @@ impl RuleStyleData {
             .iter_mut()
             .find(|(k, _)| k.eq_ignore_ascii_case(key))
         {
-            *existing = val.to_owned();
+            *existing = stored_val;
         } else {
-            self.decls.push((stored_key, val.to_owned()));
+            self.decls.push((stored_key, stored_val));
         }
     }
 }
@@ -313,4 +323,32 @@ fn rs_item(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> 
         .map(|(k, _)| k.clone())
         .unwrap_or_default();
     js_str(vm, &key)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rule_style_validates_and_canonicalizes_decimal_numbers_and_dimensions() {
+        let mut data = RuleStyleData::default();
+        data.set_value("line-height", "0");
+        assert_eq!(data.get_value("line-height"), "0");
+        data.set_value("line-height", "1.0");
+        assert_eq!(data.get_value("line-height"), "1");
+        data.set_value("line-height", ".1");
+        assert_eq!(data.get_value("line-height"), "0.1");
+        data.set_value("line-height", "0");
+        data.set_value("line-height", "1.");
+        assert_eq!(data.get_value("line-height"), "0");
+
+        data.set_value("width", "0px");
+        data.set_value("width", "1.0px");
+        assert_eq!(data.get_value("width"), "1px");
+        data.set_value("width", ".1px");
+        assert_eq!(data.get_value("width"), "0.1px");
+        data.set_value("width", "0px");
+        data.set_value("width", "1.px");
+        assert_eq!(data.get_value("width"), "0px");
+    }
 }
