@@ -310,6 +310,7 @@ pub(super) fn text_child_style(parent_style: &ComputedStyle) -> ComputedStyle {
         direction: parent_style.direction,
         text_transform: parent_style.text_transform,
         cursor: parent_style.cursor,
+        rare: super::rare_style::inherit_rare_from_parent(&parent_style.rare),
         ..ComputedStyle::default()
     }
 }
@@ -378,6 +379,7 @@ pub(super) fn resolve_element_style(
     scratch: &mut CascadeScratch,
 ) -> (ComputedStyle, Option<Arc<CustomPropScope>>) {
     let (mut style, direction_set) = ua_default_style(tag, slot, parent_style);
+    style.rare = super::rare_style::inherit_rare_from_parent(&parent_style.rare);
     let mut flags = InheritedFlags {
         direction_set,
         ..InheritedFlags::default()
@@ -425,7 +427,6 @@ pub(super) fn resolve_element_style(
     );
     let effective_props = own_props.as_deref().or(parent_map);
 
-    let parent_font_size = parent_style.font_size;
     apply_non_custom_decls(
         &mut style,
         &mut flags,
@@ -435,7 +436,7 @@ pub(super) fn resolve_element_style(
                 .and_then(|rule| rule.declarations.get(*d))
         }),
         effective_props,
-        parent_font_size,
+        parent_style,
     );
     apply_non_custom_decls(
         &mut style,
@@ -445,7 +446,7 @@ pub(super) fn resolve_element_style(
             .iter()
             .filter_map(|&i| inline_decls.get(i)),
         effective_props,
-        parent_font_size,
+        parent_style,
     );
     apply_non_custom_decls(
         &mut style,
@@ -456,7 +457,7 @@ pub(super) fn resolve_element_style(
                 .and_then(|rule| rule.declarations.get(*d))
         }),
         effective_props,
-        parent_font_size,
+        parent_style,
     );
     apply_non_custom_decls(
         &mut style,
@@ -466,7 +467,7 @@ pub(super) fn resolve_element_style(
             .iter()
             .filter_map(|&i| inline_decls.get(i)),
         effective_props,
-        parent_font_size,
+        parent_style,
     );
 
     apply_inherited_fallbacks(&mut style, flags, parent_style);
@@ -618,11 +619,11 @@ fn apply_non_custom_decls<'a>(
     flags: &mut InheritedFlags,
     decls: impl IntoIterator<Item = &'a Declaration>,
     props: Option<&CustomPropScope>,
-    parent_font_size: f32,
+    parent_style: &ComputedStyle,
 ) {
     for decl in decls {
         if !decl.property.starts_with("--") {
-            apply_with_vars(style, flags, decl, props, parent_font_size);
+            apply_with_vars(style, flags, decl, props, parent_style);
         }
     }
 }
@@ -743,13 +744,13 @@ fn apply_with_vars(
     flags: &mut InheritedFlags,
     decl: &Declaration,
     props: Option<&CustomPropScope>,
-    parent_font_size: f32,
+    parent_style: &ComputedStyle,
 ) {
     if decl.has_var {
         let Some(val) = resolve_var_references(&decl.value, props) else {
             return;
         };
-        apply_cascaded_declaration(style, flags, &decl.property, &val, parent_font_size);
+        apply_cascaded_declaration(style, flags, &decl.property, &val, parent_style);
     } else {
         apply_cascaded_declaration_normalized(
             style,
@@ -757,7 +758,7 @@ fn apply_with_vars(
             &decl.property,
             &decl.value,
             &decl.normalized_value,
-            parent_font_size,
+            parent_style,
         );
     }
 }

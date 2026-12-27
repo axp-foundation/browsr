@@ -5,6 +5,7 @@ use std::sync::Arc;
 use super::at_rules_ext::{ContainerQuery, ScopeRule};
 use super::keyframes::AnimationSpec;
 pub use super::presentation::{Cursor, Float, TextTransform, WhiteSpace};
+use super::rare_style::RareStyle;
 use super::selector::Selector;
 
 /// CSS `display` keyword supported by the core layout engine.
@@ -500,6 +501,8 @@ pub struct ComputedStyle {
     pub container_name: Option<String>,
     /// Optional CSS `animation` shorthand/longhand state for forwards-fill keyframes.
     pub animation: Option<Box<AnimationSpec>>,
+    /// Lazily allocated copy-on-write rare longhand property overrides (`None` for common nodes).
+    pub(crate) rare: Option<Arc<RareStyle>>,
 }
 
 impl ComputedStyle {
@@ -586,6 +589,7 @@ impl Default for ComputedStyle {
             container_type: None,
             container_name: None,
             animation: None,
+            rare: None,
         }
     }
 }

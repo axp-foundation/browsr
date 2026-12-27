@@ -7,30 +7,33 @@ use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use ecmar::heap::{HeapObject, JsProxy};
-use ecmar::{EcmaResult, HostData, JsValue, Vm};
+use ecmar::{EcmaResult, HeapKind, HostData, JsValue, Vm};
 
 use crate::css::{
-    Color, ColorScheme, CompiledStylesheet, ComputedStyle, CustomPropScope, Display, FlexDirection,
-    FlexWrap, GridTrack, GridTrackBound, InteractionState, JustifyContent, Length, Position,
-    Visibility,
+    ColorScheme, CompiledStylesheet, ComputedStyle, CustomPropScope, Display, InteractionState,
+    Length, Position, format_px,
 };
 use crate::dom::{NO_NODE, SlabDom};
 use crate::js::cssom_sheet::active_adopted_css_for_doc;
 use crate::js::ecmar_rt::{
-    alloc_object, arg, arg_str, define_method, define_readonly_prop, get_prop, get_this_data,
-    get_vm_data, get_vm_data_mut, install_host_data_object, js_bool, js_num, js_str, js_undef,
-    set_vm_data,
+    ValueIterKind, alloc_array, alloc_object, arg, arg_str, build_value_iterator, define_method,
+    define_readonly_prop, define_symbol_iterator, get_prop, get_property_with_receiver,
+    get_this_data, get_vm_data, get_vm_data_mut, install_host_data_object, js_bool, js_num, js_str,
+    js_undef, set_vm_data,
 };
 use crate::js::element::{ElementHandle, read_handle_from_value};
 use crate::js::iframe::with_doc_dom;
 
+use super::computed_style_serialize::{
+    format_length, serialize_computed_style, synthesize_shorthand,
+};
 use super::media_query::current_media_env;
 
 const MAX_TOPOLOGY_HOPS: usize = 256;
 
 pub(super) struct ComputedStyleData {
     pub(super) props: HashMap<String, String>,
-    ordered_keys: Vec<String>,
+    pub(super) ordered_keys: Vec<String>,
 }
 
 impl HostData for ComputedStyleData {
@@ -112,9 +115,17 @@ pub(super) fn window_get_computed_style(
     define_method(vm, obj, "item", Box::new(computed_item))?;
     define_method(vm, obj, "setProperty", Box::new(computed_noop))?;
     define_method(vm, obj, "removeProperty", Box::new(empty_str))?;
+    define_symbol_iterator(vm, obj, Box::new(computed_symbol_iterator))?;
     let handler = alloc_object(vm)?;
     define_method(vm, handler, "get", Box::new(computed_proxy_get))?;
     define_method(vm, handler, "set", Box::new(|_, _, _| Ok(js_bool(false))))?;
+    define_method(vm, handler, "ownKeys", Box::new(computed_own_keys))?;
+    define_method(
+        vm,
+        handler,
+        "getOwnPropertyDescriptor",
+        Box::new(computed_get_own_prop_desc),
+    )?;
     let proxy = vm.heap.alloc(HeapObject::Proxy(JsProxy {
         target: JsValue::from_handle(obj),
         handler: JsValue::from_handle(handler),
@@ -133,12 +144,85 @@ fn empty_str(vm: &mut Vm, _this: JsValue, _args: &[JsValue]) -> EcmaResult<JsVal
     js_str(vm, "")
 }
 
+fn parse_index_key(key: &str) -> Option<usize> {
+    if key.is_empty() || !key.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    key.parse::<usize>().ok()
+}
+
+fn computed_symbol_iterator(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
+    let target = unwrap_computed_target(vm, this);
+    let keys = get_this_data::<ComputedStyleData>(vm, target)
+        .map(|d| d.ordered_keys.clone())
+        .unwrap_or_default();
+    build_value_iterator(vm, keys, ValueIterKind::Values)
+}
+
+fn computed_own_keys(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
+    let target = arg(args, 0);
+    let mut keys = Vec::new();
+    if let Some(d) = get_this_data::<ComputedStyleData>(vm, target) {
+        for i in 0..d.ordered_keys.len() {
+            keys.push(js_str(vm, &i.to_string())?);
+        }
+    }
+    alloc_array(vm, keys).map(JsValue::from_handle)
+}
+
+fn computed_get_own_prop_desc(
+    vm: &mut Vm,
+    _this: JsValue,
+    args: &[JsValue],
+) -> EcmaResult<JsValue> {
+    let target = arg(args, 0);
+    let key = arg_str(vm, args, 1);
+    let Some(idx) = parse_index_key(&key) else {
+        return Ok(js_undef());
+    };
+    let val = get_this_data::<ComputedStyleData>(vm, target)
+        .and_then(|d| d.ordered_keys.get(idx))
+        .cloned();
+    let Some(prop_name) = val else {
+        return Ok(js_undef());
+    };
+    let desc = alloc_object(vm)?;
+    let v = js_str(vm, &prop_name)?;
+    vm.set_property(JsValue::from_handle(desc), "value", v)?;
+    vm.set_property(JsValue::from_handle(desc), "writable", js_bool(false))?;
+    vm.set_property(JsValue::from_handle(desc), "enumerable", js_bool(true))?;
+    vm.set_property(JsValue::from_handle(desc), "configurable", js_bool(true))?;
+    Ok(JsValue::from_handle(desc))
+}
+
 fn computed_proxy_get(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
     let target = arg(args, 0);
     let Some(target_obj) = target.as_handle() else {
         return Ok(js_undef());
     };
+    let key_val = arg(args, 1);
+    if let Some(h) = key_val.as_handle()
+        && h.kind() == HeapKind::Symbol
+    {
+        let receiver = args.get(2).copied().unwrap_or(target);
+        let Some(sym) = vm.heap.symbol(h) else {
+            return Ok(js_undef());
+        };
+        let sym_key = format!("\u{0001}__sym_{}", sym.id);
+        return get_property_with_receiver(vm, target_obj, &sym_key, receiver);
+    }
     let prop_str = arg_str(vm, args, 1);
+    if let Some(idx) = parse_index_key(&prop_str) {
+        let name = get_this_data::<ComputedStyleData>(vm, target)
+            .and_then(|d| d.ordered_keys.get(idx))
+            .cloned()
+            .unwrap_or_default();
+        return if name.is_empty() {
+            Ok(js_undef())
+        } else {
+            js_str(vm, &name)
+        };
+    }
     if matches!(
         prop_str.as_str(),
         "getPropertyValue" | "item" | "length" | "setProperty" | "removeProperty"
@@ -191,7 +275,10 @@ fn lookup_computed_prop(vm: &Vm, target: JsValue, raw_name: &str) -> String {
     } else {
         camel_to_kebab(raw_name)
     };
-    data.props.get(&key).cloned().unwrap_or_default()
+    if let Some(val) = data.props.get(&key) {
+        return val.clone();
+    }
+    synthesize_shorthand(&data.props, &key).unwrap_or_default()
 }
 
 fn hash_adopted_styles(adopted: &[String]) -> u64 {
@@ -500,279 +587,6 @@ fn serialize_for_node(
     )
 }
 
-fn serialize_computed_style(
-    s: &ComputedStyle,
-    resolved_width: String,
-    resolved_height: String,
-    custom_props: Option<&CustomPropScope>,
-) -> ComputedStyleData {
-    let mut props = HashMap::new();
-    let mut ordered_keys = Vec::new();
-    let mut push = |k: &str, v: String| {
-        ordered_keys.push(k.to_owned());
-        props.insert(k.to_owned(), v);
-    };
-    lookup_box_style_prop(s, resolved_width, resolved_height, &mut push);
-    for (k, v) in [
-        ("margin-top", s.margin.top),
-        ("margin-right", s.margin.right),
-        ("margin-bottom", s.margin.bottom),
-        ("margin-left", s.margin.left),
-        ("padding-top", s.padding.top),
-        ("padding-right", s.padding.right),
-        ("padding-bottom", s.padding.bottom),
-        ("padding-left", s.padding.left),
-        ("border-width", s.border_width),
-        ("border-top-width", s.border_width),
-        ("border-right-width", s.border_width),
-        ("border-bottom-width", s.border_width),
-        ("border-left-width", s.border_width),
-        ("border-radius", s.border_radius),
-        ("gap", s.gap),
-        ("row-gap", s.row_gap),
-        ("column-gap", s.column_gap),
-    ] {
-        push(k, format_px(v));
-    }
-    lookup_flex_grid_style_prop(s, &mut push);
-    if let Some(custom) = custom_props {
-        for (k, v) in custom.to_entries() {
-            push(k, v.to_owned());
-        }
-    }
-    ComputedStyleData {
-        props,
-        ordered_keys,
-    }
-}
-
-fn lookup_box_style_prop(
-    s: &ComputedStyle,
-    resolved_width: String,
-    resolved_height: String,
-    push: &mut impl FnMut(&str, String),
-) {
-    push(
-        "display",
-        match s.display {
-            Display::None => "none",
-            Display::Block => "block",
-            Display::Inline => "inline",
-            Display::Flex => "flex",
-            Display::Grid => "grid",
-            Display::Table => "table",
-            Display::TableRow => "table-row",
-            Display::TableCell => "table-cell",
-        }
-        .to_owned(),
-    );
-    push(
-        "visibility",
-        if s.visibility == Visibility::Hidden {
-            "hidden"
-        } else {
-            "visible"
-        }
-        .to_owned(),
-    );
-    push("opacity", format_num(s.opacity));
-    push(
-        "position",
-        match s.position {
-            Position::Static => "static",
-            Position::Relative => "relative",
-            Position::Absolute => "absolute",
-            Position::Fixed => "fixed",
-            Position::Sticky => "sticky",
-        }
-        .to_owned(),
-    );
-    push(
-        "z-index",
-        s.z_index
-            .map_or_else(|| "auto".to_owned(), |z| z.to_string()),
-    );
-    push(
-        "color",
-        s.color
-            .map_or_else(|| "rgb(0, 0, 0)".to_owned(), format_color),
-    );
-    push(
-        "background-color",
-        s.background
-            .map_or_else(|| "rgba(0, 0, 0, 0)".to_owned(), format_color),
-    );
-    push("width", resolved_width);
-    push("height", resolved_height);
-    push("max-width", format_max_length(s.max_width));
-    push("max-height", format_max_length(s.max_height));
-    push("box-sizing", "content-box".to_owned());
-    push("top", format_length(s.top));
-    push("right", format_length(s.right));
-    push("bottom", format_length(s.bottom));
-    push("left", format_length(s.left));
-    push("font-size", format_px(s.font_size));
-    push("font-family", s.font_family.clone().unwrap_or_default());
-    push("font-weight", s.font_weight.to_string());
-    push(
-        "font-style",
-        if s.font_italic { "italic" } else { "normal" }.to_owned(),
-    );
-    push("white-space", s.white_space.as_str().to_owned());
-    push("float", s.float.as_str().to_owned());
-    push("text-transform", s.text_transform.as_str().to_owned());
-    push("cursor", s.cursor.as_str().to_owned());
-}
-
-fn lookup_flex_grid_style_prop(s: &ComputedStyle, push: &mut impl FnMut(&str, String)) {
-    if let Some(bc) = s.border_color {
-        push("border-color", format_color(bc));
-    }
-    push(
-        "overflow",
-        if s.overflow_hidden {
-            "hidden"
-        } else {
-            "visible"
-        }
-        .to_owned(),
-    );
-    push(
-        "pointer-events",
-        if s.pointer_events_none {
-            "none"
-        } else {
-            "auto"
-        }
-        .to_owned(),
-    );
-    push(
-        "flex-direction",
-        match s.flex_direction {
-            FlexDirection::Row => "row",
-            FlexDirection::Column => "column",
-            FlexDirection::RowReverse => "row-reverse",
-            FlexDirection::ColumnReverse => "column-reverse",
-        }
-        .to_owned(),
-    );
-    push(
-        "flex-wrap",
-        if s.flex_wrap == FlexWrap::Wrap {
-            "wrap"
-        } else {
-            "nowrap"
-        }
-        .to_owned(),
-    );
-    push(
-        "justify-content",
-        match s.justify_content {
-            JustifyContent::FlexStart => "flex-start",
-            JustifyContent::Center => "center",
-            JustifyContent::FlexEnd => "flex-end",
-            JustifyContent::SpaceBetween => "space-between",
-            JustifyContent::SpaceAround => "space-around",
-            JustifyContent::SpaceEvenly => "space-evenly",
-        }
-        .to_owned(),
-    );
-    push("flex-grow", format_num(s.flex_grow));
-    push("flex-shrink", format_num(s.flex_shrink));
-    push(
-        "grid-template-columns",
-        format_grid_tracks(s.grid_template_columns()),
-    );
-    push(
-        "grid-template-rows",
-        format_grid_tracks(s.grid_template_rows()),
-    );
-}
-
-fn format_color(c: Color) -> String {
-    if c.a == 255 {
-        format!("rgb({}, {}, {})", c.r, c.g, c.b)
-    } else {
-        format!(
-            "rgba({}, {}, {}, {})",
-            c.r,
-            c.g,
-            c.b,
-            format_num(f32::from(c.a) / 255.0)
-        )
-    }
-}
-
-fn format_max_length(l: Length) -> String {
-    match l {
-        Length::Auto => "none".to_owned(),
-        other => format_length(other),
-    }
-}
-
-fn format_length(l: Length) -> String {
-    match l {
-        Length::Auto => "auto".to_owned(),
-        Length::Px(px) => format_px(px),
-        Length::Percent(pct) => format!("{}%", format_num(pct)),
-        Length::Vw(v) => format!("{}vw", format_num(v)),
-        Length::Vh(v) => format!("{}vh", format_num(v)),
-        Length::Vmin(v) => format!("{}vmin", format_num(v)),
-        Length::Vmax(v) => format!("{}vmax", format_num(v)),
-        Length::Calc { px, pct } => format!("calc({}% + {}px)", format_num(pct), format_num(px)),
-    }
-}
-
-fn format_px(n: f32) -> String {
-    format!("{}px", format_num(n))
-}
-
-fn format_num(n: f32) -> String {
-    if !n.is_finite() {
-        return "0".to_owned();
-    }
-    let rounded = (n * 1000.0).round() / 1000.0;
-    if (rounded - rounded.trunc()).abs() < 1e-6 {
-        format!("{}", rounded as i64)
-    } else {
-        format!("{rounded:.3}")
-            .trim_end_matches('0')
-            .trim_end_matches('.')
-            .to_owned()
-    }
-}
-
-fn format_grid_track_bound(bound: GridTrackBound) -> String {
-    match bound {
-        GridTrackBound::Px(px) => format_px(px),
-        GridTrackBound::Percent(pct) => format!("{}%", format_num(pct)),
-        GridTrackBound::Fr(fr) => format!("{}fr", format_num(fr)),
-        GridTrackBound::Auto => "auto".to_owned(),
-    }
-}
-
-fn format_grid_tracks(tracks: &[GridTrack]) -> String {
-    if tracks.is_empty() {
-        return "none".to_owned();
-    }
-    tracks
-        .iter()
-        .map(|t| match *t {
-            GridTrack::Px(px) => format_px(px),
-            GridTrack::Fr(fr) => format!("{}fr", format_num(fr)),
-            GridTrack::Auto => "auto".to_owned(),
-            GridTrack::MinMax { min, max } => {
-                format!(
-                    "minmax({}, {})",
-                    format_grid_track_bound(min),
-                    format_grid_track_bound(max)
-                )
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
 fn camel_to_kebab(name: &str) -> String {
     let mut out = String::with_capacity(name.len() + 4);
     for ch in name.chars() {
@@ -990,5 +804,97 @@ mod tests {
             )
             .unwrap();
         assert_eq!(realm.format_value(out), "50px|340px|auto|auto");
+    }
+
+    #[test]
+    fn get_computed_style_covers_all_199_chrome_longhands() {
+        let html =
+            r#"<!doctype html><html><body><div id="t" style="display:block">x</div></body></html>"#;
+        let (mut realm, _state) = setup_realm(html);
+        let out = realm
+            .eval(
+                r#"
+                const P=`accent-color align-content align-items align-self animation-delay animation-direction animation-duration animation-fill-mode animation-iteration-count animation-name animation-play-state animation-timing-function appearance aspect-ratio backdrop-filter backface-visibility background-attachment background-blend-mode background-clip background-color background-image background-origin background-position-x background-position-y background-repeat background-size border-bottom-color border-bottom-left-radius border-bottom-right-radius border-bottom-style border-bottom-width border-collapse border-image-outset border-image-repeat border-image-slice border-image-source border-image-width border-left-color border-left-style border-left-width border-right-color border-right-style border-right-width border-spacing border-top-color border-top-left-radius border-top-right-radius border-top-style border-top-width bottom box-shadow box-sizing break-after break-before break-inside caption-side caret-color clear clip clip-path color color-scheme column-count column-fill column-gap column-rule-color column-rule-style column-rule-width column-span column-width contain content cursor direction display empty-cells filter flex-basis flex-direction flex-grow flex-shrink flex-wrap float font-family font-feature-settings font-kerning font-size font-stretch font-style font-variant-caps font-variant-ligatures font-variant-numeric font-weight grid-auto-columns grid-auto-flow grid-auto-rows grid-column-end grid-column-start grid-row-end grid-row-start grid-template-areas grid-template-columns grid-template-rows height hyphens image-rendering isolation justify-content justify-items justify-self left letter-spacing line-break line-height list-style-image list-style-position list-style-type margin-bottom margin-left margin-right margin-top mask-image max-height max-width min-height min-width mix-blend-mode object-fit object-position offset-path opacity order orphans outline-color outline-offset outline-style outline-width overflow-anchor overflow-wrap overflow-x overflow-y overscroll-behavior-x overscroll-behavior-y padding-bottom padding-left padding-right padding-top perspective perspective-origin pointer-events position resize right rotate row-gap scale scroll-behavior scroll-margin-top scroll-padding-top scroll-snap-align scroll-snap-type tab-size table-layout text-align text-align-last text-decoration-color text-decoration-line text-decoration-style text-decoration-thickness text-indent text-overflow text-rendering text-shadow text-transform text-underline-offset text-underline-position top touch-action transform transform-origin transform-style transition-delay transition-duration transition-property transition-timing-function translate unicode-bidi user-select vertical-align visibility white-space widows width will-change word-break word-spacing writing-mode z-index zoom`.split(' ');
+                const t = document.getElementById("t");
+                const c = getComputedStyle(t);
+                const camel = p => p.replace(/-(.)/g, (_, x) => x.toUpperCase());
+                const a = P.filter(p => !c.getPropertyValue(p));
+                const b = P.filter(p => c.getPropertyValue(p) && !c[camel(p)]);
+                [P.length, c.length, a.length, b.length, a.join(','), b.join(',')].join('|');
+                "#,
+            )
+            .unwrap();
+        assert_eq!(realm.format_value(out), "199|199|0|0||");
+    }
+
+    #[test]
+    fn get_computed_style_shorthands_resolved_values_inheritance_and_iteration() {
+        let html = r#"<!doctype html><html><head><style>
+            :root { --accent: #123456; }
+            #parent {
+                letter-spacing: 2px;
+                text-align: center;
+                user-select: none;
+                border: 2px solid #ff0000;
+                margin: 4px 8px;
+                padding: 1px 2px 3px 4px;
+                overflow: hidden auto;
+                inset: 5px;
+                flex-flow: column wrap;
+                outline: 1px dashed #00ff00;
+                text-decoration: underline wavy #0000ff;
+                line-height: 1.5;
+                font-size: 20px;
+                transform: translate(10px, 20px) scale(2, 3);
+                accent-color: var(--accent);
+            }
+            #child {
+                text-align: initial;
+                user-select: inherit;
+                letter-spacing: unset;
+            }
+        </style></head><body><div id="parent"><span id="child">hi</span></div></body></html>"#;
+        let (mut realm, _state) = setup_realm(html);
+        let out = realm
+            .eval(
+                r##"
+                const p = getComputedStyle(document.getElementById("parent"));
+                const c = getComputedStyle(document.getElementById("child"));
+                const iter = Array.from(p);
+                let forOfCount = 0;
+                for (const k of p) { if (k) forOfCount++; }
+                [
+                    p.borderTopStyle, p.borderTopWidth, p.borderTopColor,
+                    p.margin, p.padding, p.overflow, p.inset, p.flexFlow,
+                    p.outlineStyle, p.outlineWidth, p.outlineColor,
+                    p.textDecorationLine, p.textDecorationStyle, p.textDecorationColor,
+                    p.lineHeight, p.transform, p.accentColor,
+                    c.textAlign, c.userSelect, c.letterSpacing,
+                    c.borderTopStyle,
+                    p.length === 200,
+                    p.getPropertyValue("--accent") === "#123456",
+                    p.item(0) === p[0],
+                    p.item(9999) === "",
+                    iter.length === p.length,
+                    forOfCount === p.length,
+                ].join("|");
+                "##,
+            )
+            .unwrap();
+        assert_eq!(
+            realm.format_value(out),
+            "solid|2px|rgb(255, 0, 0)|4px 8px|1px 2px 3px 4px|hidden auto|5px|column wrap|dashed|1px|rgb(0, 255, 0)|underline|wavy|rgb(0, 0, 255)|30px|matrix(2, 0, 0, 3, 10, 20)|rgb(18, 52, 86)|start|none|2px|none|true|true|true|true|true|true"
+        );
+    }
+
+    #[test]
+    fn computed_style_rare_pointer_keeps_size_compact() {
+        let size = std::mem::size_of::<crate::css::ComputedStyle>();
+        assert!(
+            size <= 512,
+            "ComputedStyle unexpectedly large: {size} bytes"
+        );
+        let default_style = crate::css::ComputedStyle::default();
+        assert!(default_style.rare.is_none());
     }
 }

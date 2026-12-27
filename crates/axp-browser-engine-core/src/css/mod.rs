@@ -5,6 +5,7 @@ mod at_rules_ext;
 mod bloom;
 mod cascade;
 mod cascade_decl;
+mod cascade_wide;
 mod color;
 mod custom_props;
 mod flex_grid;
@@ -13,14 +14,17 @@ mod incremental;
 mod intern;
 mod intern_match;
 mod keyframes;
+mod longhands;
 mod nesting;
 mod parser;
 mod parser_edges;
 mod presentation;
 mod property_registry;
+mod rare_style;
 mod rule_index;
 mod selector;
 mod selector_match;
+mod shorthands;
 mod single_style;
 mod style_map;
 mod types;
@@ -42,10 +46,12 @@ pub use cascade::{
 pub use custom_props::CustomPropScope;
 pub use incremental::recompute_styles_incremental;
 pub(crate) use incremental::recompute_styles_incremental_with_extra;
+pub use longhands::{LONGHAND_PROPERTIES, LonghandDef};
 pub use presentation::{Cursor, Float, TextTransform, WhiteSpace};
 pub use property_registry::{
     PropertyRegistry, PropertySyntax, RegisteredProperty, validate_syntax_value,
 };
+pub use rare_style::{format_color, format_num, format_px};
 pub(crate) use selector::{
     Selector, SelectorList, parse_selector_list_strict, selector_list_matches,
     selector_list_matches_with_scope,

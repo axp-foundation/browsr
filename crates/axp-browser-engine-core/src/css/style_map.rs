@@ -329,6 +329,7 @@ fn hash_flex_grid_fields<H: Hasher>(s: &ComputedStyle, h: &mut H) {
     s.grid_row.hash(h);
     s.container_type.hash(h);
     s.container_name.hash(h);
+    super::rare_style::hash_rare(s.rare.as_deref(), h);
 }
 
 fn hash_length<H: Hasher>(len: Length, h: &mut H) {
@@ -539,6 +540,7 @@ fn flex_grid_fields_eq(a: &ComputedStyle, b: &ComputedStyle) -> bool {
         && a.grid_row == b.grid_row
         && a.container_type == b.container_type
         && a.container_name == b.container_name
+        && super::rare_style::rare_eq_bits(a.rare.as_ref(), b.rare.as_ref())
 }
 
 fn length_eq_bits(a: Length, b: Length) -> bool {

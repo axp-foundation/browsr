@@ -142,6 +142,7 @@ pub(super) fn ua_default_style(
             font_italic,
             font_stretch: parent_style.font_stretch,
             direction,
+            rare: None,
             ..ComputedStyle::default()
         },
         direction_set,
