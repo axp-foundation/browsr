@@ -14,16 +14,22 @@ use taffy::{
 };
 
 use super::taffy_bridge::finite_or;
+use crate::css::{CalcId, eval_calc};
 
 /// Handle bits reserved by `taffy` for its length tag.
 const CALC_HANDLE_SHIFT: u32 = 3;
 
-/// Linear `calc()` expression: `basis * fraction + px`.
+/// Deferred `calc()` expression referenced by `taffy::CalcHandle`.
 #[derive(Debug, Clone, Copy)]
-struct CalcExpr {
-    px: f32,
-    fraction: f32,
-    non_negative: bool,
+enum CalcExpr {
+    /// Linear expression: `basis * fraction + px`.
+    Linear {
+        px: f32,
+        fraction: f32,
+        non_negative: bool,
+    },
+    /// Interned math expression tree (`min`, `max`, `clamp`, nested `calc`).
+    Math { id: CalcId, non_negative: bool },
 }
 
 /// `calc()` expressions referenced by the styles of one layout arena.
@@ -35,7 +41,7 @@ pub(super) struct CalcTable {
 impl CalcTable {
     /// Store `calc(pct% + px)` and return its handle. A `non_negative` expression clamps at zero.
     pub(super) fn insert(&mut self, px: f32, pct: f32, non_negative: bool) -> CalcHandle {
-        self.exprs.push(CalcExpr {
+        self.exprs.push(CalcExpr::Linear {
             px: finite_or(px, 0.0),
             fraction: finite_or(pct, 0.0) / 100.0,
             non_negative,
@@ -44,17 +50,28 @@ impl CalcTable {
         CalcHandle::from_bits((self.exprs.len() as u64) << CALC_HANDLE_SHIFT)
     }
 
+    /// Store a deferred [`CalcId`] expression and return its handle.
+    pub(super) fn insert_math(&mut self, id: CalcId, non_negative: bool) -> CalcHandle {
+        self.exprs.push(CalcExpr::Math { id, non_negative });
+        CalcHandle::from_bits((self.exprs.len() as u64) << CALC_HANDLE_SHIFT)
+    }
+
     fn resolve(&self, handle: CalcHandle, basis: f32) -> f32 {
         let one_based = (handle.to_bits() >> CALC_HANDLE_SHIFT) as usize;
         let Some(expr) = one_based.checked_sub(1).and_then(|i| self.exprs.get(i)) else {
             return 0.0;
         };
-        let value = finite_or(basis * expr.fraction + expr.px, 0.0);
-        if expr.non_negative {
-            value.max(0.0)
-        } else {
-            value
-        }
+        let (value, non_negative) = match *expr {
+            CalcExpr::Linear {
+                px,
+                fraction,
+                non_negative,
+            } => (finite_or(basis * fraction + px, 0.0), non_negative),
+            CalcExpr::Math { id, non_negative } => {
+                (finite_or(eval_calc(id, basis), 0.0), non_negative)
+            }
+        };
+        if non_negative { value.max(0.0) } else { value }
     }
 }
 

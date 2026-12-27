@@ -298,6 +298,13 @@ fn fmt_len(len: Length) -> String {
         Length::Vmin(v) => format!("{}vmin", fmt_num(v)),
         Length::Vmax(v) => format!("{}vmax", fmt_num(v)),
         Length::Calc { px, pct } => format!("calc({}% + {}px)", fmt_num(pct), fmt_num(px)),
+        Length::Math(id) => super::calc_expr::format_calc(id),
+        Length::MinContent => "min-content".to_owned(),
+        Length::MaxContent => "max-content".to_owned(),
+        Length::FitContent(None) => "fit-content".to_owned(),
+        Length::FitContent(Some(id)) => {
+            format!("fit-content({})", super::calc_expr::format_calc(id))
+        }
     }
 }
 

@@ -9,8 +9,8 @@ use super::grid_areas::is_css_ident;
 pub(super) use super::grid_areas::{GridAutoFlow, GridTemplateAreas};
 use super::parser::{parse_size, set_non_negative_px};
 use super::types::{
-    AspectRatio, ComputedStyle, FlexDirection, FlexWrap, GridLine, GridTrack, GridTrackBound,
-    GridTracks, Length, MAX_GRID_TRACKS,
+    AspectRatio, ComputedStyle, FlexDirection, FlexWrap, GridAutoRepeat, GridAutoRepeatKind,
+    GridLine, GridTrack, GridTrackBound, GridTracks, Length, MAX_GRID_TRACKS,
 };
 use super::units::{LengthContext, parse_length_percentage, parse_number};
 
@@ -61,6 +61,7 @@ pub(super) fn apply_flex_grid_declaration(
         "column-gap" => set_non_negative_px(&mut style.column_gap, v, ctx),
         "grid-template-columns" => apply_grid_template(style, v, true, ctx),
         "grid-template-rows" => apply_grid_template(style, v, false, ctx),
+        "grid-template" => apply_grid_template_shorthand(style, v, ctx),
         "grid-auto-rows" => {
             if let Some(tracks) = parse_grid_auto_tracks(v, ctx) {
                 style.grid_auto_rows = tracks;
@@ -182,17 +183,33 @@ fn parse_grid_line(token: &str) -> GridLine {
         _ => GridLine::Auto,
     }
 }
+fn apply_grid_template_shorthand(s: &mut ComputedStyle, value: &str, ctx: &LengthContext) {
+    let t = value.trim();
+    if t.eq_ignore_ascii_case("none") {
+        s.grid_tracks = None;
+        s.grid_template_areas = None;
+        return;
+    }
+    if let Some((rows_part, cols_part)) = t.split_once('/') {
+        apply_grid_template(s, rows_part.trim(), false, ctx);
+        apply_grid_template(s, cols_part.trim(), true, ctx);
+    }
+}
+
 fn apply_grid_template(s: &mut ComputedStyle, value: &str, cols: bool, ctx: &LengthContext) {
     let Some(list) = parse_grid_track_list(value, ctx) else {
         return;
     };
     let tracks = list.tracks;
-    if tracks.is_empty() {
+    let auto_repeat = list.auto_repeat;
+    if tracks.is_empty() && auto_repeat.is_none() {
         if let Some(gt) = s.grid_tracks.as_deref_mut() {
             if cols {
                 gt.columns.clear();
+                gt.columns_auto_repeat = None;
             } else {
                 gt.rows.clear();
+                gt.rows_auto_repeat = None;
             }
         }
     } else {
@@ -201,8 +218,10 @@ fn apply_grid_template(s: &mut ComputedStyle, value: &str, cols: bool, ctx: &Len
             .get_or_insert_with(|| Box::new(GridTracks::default()));
         if cols {
             gt.columns = tracks;
+            gt.columns_auto_repeat = auto_repeat;
         } else {
             gt.rows = tracks;
+            gt.rows_auto_repeat = auto_repeat;
         }
     }
 }
@@ -374,6 +393,8 @@ fn match_kw<T: Copy>(v: &str, table: &[(&str, T)]) -> Option<T> {
 pub struct GridTrackList {
     /// Explicit track sizing functions (empty for `none` or `subgrid`).
     pub tracks: Vec<GridTrack>,
+    /// Optional `repeat(auto-fill | auto-fit, ...)` block and its insertion index in `tracks`.
+    pub auto_repeat: Option<(usize, GridAutoRepeat)>,
     /// Line-name groups (`len == tracks.len() + 1` for explicit track lists).
     pub line_names: Vec<Vec<String>>,
     /// Whether the axis uses CSS Grid Level 2 `subgrid`.
@@ -508,6 +529,7 @@ pub(crate) fn parse_grid_track_list(value: &str, ctx: &LengthContext) -> Option<
         }
         return Some(GridTrackList {
             tracks: Vec::new(),
+            auto_repeat: None,
             line_names,
             is_subgrid: true,
         });
@@ -516,6 +538,7 @@ pub(crate) fn parse_grid_track_list(value: &str, ctx: &LengthContext) -> Option<
 }
 fn parse_explicit_track_list(tokens: &[&str], ctx: &LengthContext) -> Option<GridTrackList> {
     let (mut tracks, mut line_names, mut pending) = (Vec::new(), vec![Vec::new()], false);
+    let mut auto_repeat: Option<(usize, GridAutoRepeat)> = None;
     for &tok in tokens {
         if tok.starts_with('[') {
             if pending {
@@ -534,8 +557,30 @@ fn parse_explicit_track_list(tokens: &[&str], ctx: &LengthContext) -> Option<Gri
             if sub.tracks.is_empty() {
                 return None;
             }
-            let count = count_opt.unwrap_or(1);
-            append_repeated_list(&mut tracks, &mut line_names, &sub, count);
+            match count_opt {
+                RepeatCountSpec::Fixed(count) => {
+                    append_repeated_list(&mut tracks, &mut line_names, &sub, count);
+                }
+                RepeatCountSpec::AutoFill if auto_repeat.is_none() => {
+                    auto_repeat = Some((
+                        tracks.len(),
+                        GridAutoRepeat {
+                            kind: GridAutoRepeatKind::AutoFill,
+                            tracks: sub.tracks,
+                        },
+                    ));
+                }
+                RepeatCountSpec::AutoFit if auto_repeat.is_none() => {
+                    auto_repeat = Some((
+                        tracks.len(),
+                        GridAutoRepeat {
+                            kind: GridAutoRepeatKind::AutoFit,
+                            tracks: sub.tracks,
+                        },
+                    ));
+                }
+                RepeatCountSpec::AutoFill | RepeatCountSpec::AutoFit => return None,
+            }
             pending = false;
         } else if tracks.len() < MAX_GRID_TRACKS {
             tracks.push(parse_grid_track(tok, ctx)?);
@@ -543,11 +588,12 @@ fn parse_explicit_track_list(tokens: &[&str], ctx: &LengthContext) -> Option<Gri
             pending = false;
         }
     }
-    if tracks.is_empty() {
+    if tracks.is_empty() && auto_repeat.is_none() {
         return None;
     }
     Some(GridTrackList {
         tracks,
+        auto_repeat,
         line_names,
         is_subgrid: false,
     })
@@ -579,14 +625,27 @@ fn parse_repeat_args(inner: &str) -> Option<(usize, &str)> {
     let count = c.trim().parse::<usize>().ok()?;
     (count > 0).then_some((count.min(MAX_GRID_TRACKS), pat.trim()))
 }
-fn parse_repeat_args_ext(inner: &str) -> Option<(Option<usize>, &str)> {
+#[derive(Clone, Copy)]
+enum RepeatCountSpec {
+    Fixed(usize),
+    AutoFill,
+    AutoFit,
+}
+
+fn parse_repeat_args_ext(inner: &str) -> Option<(RepeatCountSpec, &str)> {
     let (c, pat) = inner.split_once(',')?;
     let ct = c.trim();
-    if ct.eq_ignore_ascii_case("auto-fit") || ct.eq_ignore_ascii_case("auto-fill") {
-        return Some((None, pat.trim()));
+    if ct.eq_ignore_ascii_case("auto-fill") {
+        return Some((RepeatCountSpec::AutoFill, pat.trim()));
+    }
+    if ct.eq_ignore_ascii_case("auto-fit") {
+        return Some((RepeatCountSpec::AutoFit, pat.trim()));
     }
     let count = ct.parse::<usize>().ok()?;
-    (count > 0).then_some((Some(count.min(MAX_GRID_TRACKS)), pat.trim()))
+    (count > 0).then_some((
+        RepeatCountSpec::Fixed(count.min(MAX_GRID_TRACKS)),
+        pat.trim(),
+    ))
 }
 fn parse_line_names(tok: &str) -> Option<Vec<String>> {
     tok.strip_prefix('[')?
@@ -804,5 +863,34 @@ mod tests {
             FlexWrap::WrapReverse
         );
         assert!(FlexWrapMode::parse("bogus").is_none());
+    }
+
+    #[test]
+    fn grid_auto_fill_auto_fit_and_template_shorthand_parse() {
+        let mut style = ComputedStyle::default();
+        let ctx = LengthContext::default();
+        apply_flex_grid_declaration(
+            &mut style,
+            "grid-template-columns",
+            "repeat(auto-fill, minmax(100px, 1fr))",
+            &ctx,
+        );
+        let gt = style.grid_tracks.as_deref().unwrap();
+        assert!(gt.columns.is_empty());
+        let (idx, repeat) = gt.columns_auto_repeat.as_ref().unwrap();
+        assert_eq!(*idx, 0);
+        assert_eq!(repeat.kind, GridAutoRepeatKind::AutoFill);
+        assert_eq!(repeat.tracks.len(), 1);
+
+        apply_flex_grid_declaration(
+            &mut style,
+            "grid-template",
+            "min-content 1fr min-content / 100px minmax(0, 1fr)",
+            &ctx,
+        );
+        let gt = style.grid_tracks.as_deref().unwrap();
+        assert_eq!(gt.rows.len(), 3);
+        assert_eq!(gt.columns.len(), 2);
+        assert!(gt.columns_auto_repeat.is_none());
     }
 }

@@ -192,6 +192,34 @@ pub(super) fn is_sensitive_slot(slot: &NodeSlot) -> bool {
             .is_some_and(|t| t.eq_ignore_ascii_case("password"))
 }
 
+pub(super) fn apply_named_grid_area(
+    out: &mut taffy::Style,
+    style: &ComputedStyle,
+    parent_style: Option<&ComputedStyle>,
+    parent_display: Option<Display>,
+) {
+    if parent_display != Some(Display::Grid) {
+        return;
+    }
+    let Some(area_name) = style.grid_area.as_deref() else {
+        return;
+    };
+    let Some(bounds) = parent_style
+        .and_then(|p| p.grid_template_areas.as_deref())
+        .and_then(|areas| areas.resolve_area(area_name))
+    else {
+        return;
+    };
+    out.grid_row = taffy::Line {
+        start: taffy_line(i16::try_from(bounds.row_start).unwrap_or(1)),
+        end: taffy_line(i16::try_from(bounds.row_end).unwrap_or(1)),
+    };
+    out.grid_column = taffy::Line {
+        start: taffy_line(i16::try_from(bounds.col_start).unwrap_or(1)),
+        end: taffy_line(i16::try_from(bounds.col_end).unwrap_or(1)),
+    };
+}
+
 pub(super) fn translate_style(
     slot: &NodeSlot,
     style: &ComputedStyle,
@@ -299,10 +327,13 @@ pub(super) fn padding_length_to_lp(
     calc: &mut CalcTable,
 ) -> LengthPercentage {
     match len {
-        Length::Auto => LengthPercentage::length(0.0),
+        Length::Auto | Length::MinContent | Length::MaxContent | Length::FitContent(_) => {
+            LengthPercentage::length(0.0)
+        }
         Length::Px(px) => LengthPercentage::length(finite_or(px, 0.0).max(0.0)),
         Length::Percent(pct) => LengthPercentage::percent((finite_or(pct, 0.0) / 100.0).max(0.0)),
         Length::Calc { px, pct } => LengthPercentage::calc(calc.insert(px, pct, true)),
+        Length::Math(id) => LengthPercentage::calc(calc.insert_math(id, true)),
         other => other
             .resolve_viewport_px(viewport.width, viewport.height)
             .map_or_else(
@@ -322,10 +353,13 @@ pub(super) fn margin_length_to_lpa(
     calc: &mut CalcTable,
 ) -> LengthPercentageAuto {
     match len {
-        Length::Auto => LengthPercentageAuto::auto(),
+        Length::Auto | Length::MinContent | Length::MaxContent | Length::FitContent(_) => {
+            LengthPercentageAuto::auto()
+        }
         Length::Px(px) => LengthPercentageAuto::length(finite_or(px, 0.0)),
         Length::Percent(pct) => LengthPercentageAuto::percent(finite_or(pct, 0.0) / 100.0),
         Length::Calc { px, pct } => LengthPercentageAuto::calc(calc.insert(px, pct, false)),
+        Length::Math(id) => LengthPercentageAuto::calc(calc.insert_math(id, false)),
         other => other
             .resolve_viewport_px(viewport.width, viewport.height)
             .map_or_else(LengthPercentageAuto::auto, |vp| {
@@ -477,10 +511,13 @@ fn apply_flex_grid_style(
     };
     out.flex_shrink = finite_or(style.flex_shrink, 1.0).max(0.0);
     out.flex_basis = match style.flex_basis {
-        Length::Auto => Dimension::auto(),
+        Length::Auto | Length::MinContent | Length::MaxContent | Length::FitContent(_) => {
+            Dimension::auto()
+        }
         Length::Px(px) => Dimension::length(px.max(0.0)),
         Length::Percent(pct) => Dimension::percent((pct / 100.0).max(0.0)),
         Length::Calc { px, pct } => Dimension::calc(calc.insert(px, pct, true)),
+        Length::Math(id) => Dimension::calc(calc.insert_math(id, true)),
         other => Dimension::length(
             other
                 .resolve_viewport_px(viewport.width, viewport.height)
@@ -493,9 +530,15 @@ fn apply_flex_grid_style(
         width: LengthPercentage::length(finite_or(style.column_gap, 0.0).max(0.0)),
         height: LengthPercentage::length(finite_or(style.row_gap, 0.0).max(0.0)),
     };
-    out.grid_template_columns =
-        super::taffy_tracks::translate_tracks(style.grid_template_columns());
-    out.grid_template_rows = super::taffy_tracks::translate_tracks(style.grid_template_rows());
+    let gt = style.grid_tracks.as_deref();
+    out.grid_template_columns = super::taffy_tracks::translate_tracks_with_repeat(
+        style.grid_template_columns(),
+        gt.and_then(|t| t.columns_auto_repeat.as_ref()),
+    );
+    out.grid_template_rows = super::taffy_tracks::translate_tracks_with_repeat(
+        style.grid_template_rows(),
+        gt.and_then(|t| t.rows_auto_repeat.as_ref()),
+    );
 }
 
 fn map_content_alignment(value: Alignment) -> taffy::AlignContent {
@@ -612,6 +655,8 @@ fn resolve_taffy_width(
         Length::Px(px) => Dimension::length(px.max(0.0)),
         Length::Percent(pct) => Dimension::percent((pct / 100.0).max(0.0)),
         Length::Calc { px, pct } => Dimension::calc(calc.insert(px, pct, true)),
+        Length::Math(id) => Dimension::calc(calc.insert_math(id, true)),
+        Length::MinContent | Length::MaxContent | Length::FitContent(_) => Dimension::auto(),
         Length::Auto => {
             if matches!(slot.kind, NodeKind::Document) {
                 Dimension::length(viewport.width.max(1.0))
@@ -644,6 +689,8 @@ fn resolve_taffy_height(
         Length::Px(px) => Dimension::length(px.max(0.0)),
         Length::Percent(pct) => Dimension::percent((pct / 100.0).max(0.0)),
         Length::Calc { px, pct } => Dimension::calc(calc.insert(px, pct, true)),
+        Length::Math(id) => Dimension::calc(calc.insert_math(id, true)),
+        Length::MinContent | Length::MaxContent | Length::FitContent(_) => Dimension::auto(),
         Length::Auto => match &slot.kind {
             NodeKind::Document => Dimension::length(viewport.height.max(1.0)),
             NodeKind::Text(_) | NodeKind::CDataSection(_) => Dimension::auto(),
@@ -695,10 +742,13 @@ fn to_lpa(
     non_negative: bool,
 ) -> LengthPercentageAuto {
     match len {
-        Length::Auto => LengthPercentageAuto::auto(),
+        Length::Auto | Length::MinContent | Length::MaxContent | Length::FitContent(_) => {
+            LengthPercentageAuto::auto()
+        }
         Length::Px(px) => LengthPercentageAuto::length(px),
         Length::Percent(pct) => LengthPercentageAuto::percent(pct / 100.0),
         Length::Calc { px, pct } => LengthPercentageAuto::calc(calc.insert(px, pct, non_negative)),
+        Length::Math(id) => LengthPercentageAuto::calc(calc.insert_math(id, non_negative)),
         other => other
             .resolve_viewport_px(viewport.width, viewport.height)
             .map_or_else(LengthPercentageAuto::auto, LengthPercentageAuto::length),

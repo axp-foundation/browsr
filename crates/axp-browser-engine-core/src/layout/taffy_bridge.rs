@@ -282,7 +282,7 @@ impl<'a, 'f> Bridge<'a, 'f> {
 
         let default_style = ComputedStyle::default();
         let style = self.styles.get(&slot_idx).unwrap_or(&default_style);
-        let taffy_style = translate_style(
+        let mut taffy_style = translate_style(
             slot,
             style,
             parent_display,
@@ -290,6 +290,12 @@ impl<'a, 'f> Bridge<'a, 'f> {
             self.images,
             self.base_url,
             &mut self.arena.calc,
+        );
+        super::taffy_style::apply_named_grid_area(
+            &mut taffy_style,
+            style,
+            self.styles.get(&slot.parent),
+            parent_display,
         );
         let next_depth = depth.saturating_add(1);
 

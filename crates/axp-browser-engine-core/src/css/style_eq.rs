@@ -10,8 +10,8 @@ use super::text_props::{FontFeatureSetting, TextShadow};
 use super::transform_props::{hash_transform_ops, transform_ops_eq_bits};
 use super::transitions::{hash_transitions, transitions_eq_bits};
 use super::types::{
-    BoxEdges, ComputedStyle, GradientStop, GridTrack, GridTrackBound, GridTracks, Length,
-    LinearGradient, Transform2D,
+    BoxEdges, ComputedStyle, GradientStop, GridAutoRepeat, GridTrack, GridTrackBound, GridTracks,
+    Length, LinearGradient, Transform2D,
 };
 
 pub(super) fn hash_computed_style(s: &ComputedStyle) -> u64 {
@@ -158,6 +158,7 @@ fn hash_flex_grid_fields<H: Hasher>(s: &ComputedStyle, h: &mut H) {
     }
     s.grid_column.hash(h);
     s.grid_row.hash(h);
+    s.grid_area.hash(h);
     s.table_props.hash_into(h);
     s.container_type.hash(h);
     s.container_name.hash(h);
@@ -207,6 +208,16 @@ fn hash_length<H: Hasher>(len: Length, h: &mut H) {
         Length::Vmax(v) => {
             7u8.hash(h);
             v.to_bits().hash(h);
+        }
+        Length::Math(id) => {
+            8u8.hash(h);
+            id.hash(h);
+        }
+        Length::MinContent => 9u8.hash(h),
+        Length::MaxContent => 10u8.hash(h),
+        Length::FitContent(bound) => {
+            11u8.hash(h);
+            bound.hash(h);
         }
     }
 }
@@ -261,6 +272,20 @@ fn hash_opt_grid_tracks<H: Hasher>(tracks: Option<&GridTracks>, h: &mut H) {
             1u8.hash(h);
             hash_grid_track_slice(&gt.columns, h);
             hash_grid_track_slice(&gt.rows, h);
+            hash_opt_auto_repeat(gt.columns_auto_repeat.as_ref(), h);
+            hash_opt_auto_repeat(gt.rows_auto_repeat.as_ref(), h);
+        }
+    }
+}
+
+fn hash_opt_auto_repeat<H: Hasher>(rep: Option<&(usize, GridAutoRepeat)>, h: &mut H) {
+    match rep {
+        None => 0u8.hash(h),
+        Some((idx, ar)) => {
+            1u8.hash(h);
+            idx.hash(h);
+            ar.kind.hash(h);
+            hash_grid_track_slice(&ar.tracks, h);
         }
     }
 }
@@ -435,6 +460,7 @@ fn flex_grid_fields_eq(a: &ComputedStyle, b: &ComputedStyle) -> bool {
         && a.grid_template_areas == b.grid_template_areas
         && a.grid_column == b.grid_column
         && a.grid_row == b.grid_row
+        && a.grid_area == b.grid_area
         && a.table_props.eq_bits(&b.table_props)
         && a.container_type == b.container_type
         && a.container_name == b.container_name
@@ -466,6 +492,9 @@ fn length_eq_bits(a: Length, b: Length) -> bool {
         (Length::Calc { px: ax, pct: ap }, Length::Calc { px: bx, pct: bp }) => {
             ax.to_bits() == bx.to_bits() && ap.to_bits() == bp.to_bits()
         }
+        (Length::Math(a), Length::Math(b)) => a == b,
+        (Length::MinContent, Length::MinContent) | (Length::MaxContent, Length::MaxContent) => true,
+        (Length::FitContent(a), Length::FitContent(b)) => a == b,
         _ => false,
     }
 }
@@ -536,6 +565,24 @@ fn opt_grid_tracks_eq_bits(a: Option<&GridTracks>, b: Option<&GridTracks>) -> bo
         (Some(x), Some(y)) => {
             grid_track_slice_eq_bits(&x.columns, &y.columns)
                 && grid_track_slice_eq_bits(&x.rows, &y.rows)
+                && opt_auto_repeat_eq_bits(
+                    x.columns_auto_repeat.as_ref(),
+                    y.columns_auto_repeat.as_ref(),
+                )
+                && opt_auto_repeat_eq_bits(x.rows_auto_repeat.as_ref(), y.rows_auto_repeat.as_ref())
+        }
+        _ => false,
+    }
+}
+
+fn opt_auto_repeat_eq_bits(
+    a: Option<&(usize, GridAutoRepeat)>,
+    b: Option<&(usize, GridAutoRepeat)>,
+) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some((ai, aa)), Some((bi, bb))) => {
+            ai == bi && aa.kind == bb.kind && grid_track_slice_eq_bits(&aa.tracks, &bb.tracks)
         }
         _ => false,
     }

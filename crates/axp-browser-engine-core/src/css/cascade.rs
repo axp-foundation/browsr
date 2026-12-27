@@ -17,6 +17,7 @@ use super::intern::ElementAtomCache;
 use super::intern_match::{HasMatchCache, selector_matches_slot_indexed};
 use super::keyframes::{KeyframeMap, animation_elapsed_ms, collect_keyframes_for_texts};
 use super::parser::parse_declaration_list;
+use super::presentational::apply_presentational_attributes;
 use super::property_registry::PropertyRegistry;
 use super::pseudo_props::{ContentValue, PseudoElementKind};
 use super::rule_index::{RuleScratch, RuleSet, get_or_compile_ruleset};
@@ -24,7 +25,7 @@ use super::style_map::{FxHashMap, StyleInterner, StyleMap};
 use super::types::{
     ComputedStyle, Declaration, Display, InheritedFlags, InteractionState, Length, StyleRule,
 };
-use super::ua_defaults::ua_default_style;
+use super::ua_defaults::ua_default_style_in_dom;
 use super::units::LengthContext;
 use crate::layout::Viewport;
 
@@ -413,7 +414,8 @@ pub(super) fn resolve_element_style(
     scratch: &mut CascadeScratch,
 ) -> (ComputedStyle, Option<Arc<CustomPropScope>>) {
     let nested_list = matches!(tag, "ul" | "ol" | "menu" | "dir") && has_list_ancestor(dom, slot);
-    let (mut style, direction_set) = ua_default_style(tag, slot, parent_style, nested_list);
+    let (mut style, direction_set) =
+        ua_default_style_in_dom(dom, tag, slot, parent_style, nested_list);
     style.rare = super::rare_style::inherit_rare_from_parent(&parent_style.rare);
     let ua_style = style.clone();
     let origins = CascadeOrigins {
@@ -423,10 +425,14 @@ pub(super) fn resolve_element_style(
     };
     let mut flags = InheritedFlags {
         direction_set,
+        color_set: style.color.is_some(),
+        text_align_set: matches!(tag, "center" | "th" | "caption" | "table"),
         font_size_set: (style.font_size - parent_style.font_size).abs() > f32::EPSILON,
         white_space_set: style.white_space != parent_style.white_space,
         ..InheritedFlags::default()
     };
+    // Presentational HTML attributes apply at lowest author priority (override UA, yield to author CSS).
+    apply_presentational_attributes(dom, slot, tag, &mut style, &mut flags);
 
     collect_matching_rules(dom, slot, tag, cctx, containers, scratch);
     partition_rule_decls(cctx.rules, scratch);

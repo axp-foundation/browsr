@@ -782,16 +782,7 @@ const fn pack_len2(x: Length, y: Length) -> [u64; 4] {
     [a[0], a[1], b[0], b[1]]
 }
 const fn pack_len(len: Length) -> [u64; 2] {
-    match len {
-        Length::Auto => [0, 0],
-        Length::Px(v) => [1, v.to_bits() as u64],
-        Length::Percent(v) => [2, v.to_bits() as u64],
-        Length::Vw(v) => [3, v.to_bits() as u64],
-        Length::Vh(v) => [4, v.to_bits() as u64],
-        Length::Vmin(v) => [5, v.to_bits() as u64],
-        Length::Vmax(v) => [6, v.to_bits() as u64],
-        Length::Calc { px, pct } => [7, (px.to_bits() as u64) | ((pct.to_bits() as u64) << 32)],
-    }
+    len.hash_key()
 }
 
 #[cfg(test)]

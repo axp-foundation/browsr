@@ -303,6 +303,18 @@ fn apply_flex_flow(style: &mut ComputedStyle, v: &str) {
 
 fn apply_grid_area(style: &mut ComputedStyle, v: &str) {
     let parts: Vec<&str> = v.split('/').map(str::trim).collect();
+    if parts.len() == 1 {
+        let name = parts[0];
+        if !name.is_empty() && name != "auto" && super::grid_areas::is_css_ident(name) {
+            style.grid_area = Some(name.into());
+            let _ = set_rare_value(&mut style.rare, "grid-row-start", name, style.color);
+            let _ = set_rare_value(&mut style.rare, "grid-column-start", name, style.color);
+            let _ = set_rare_value(&mut style.rare, "grid-row-end", name, style.color);
+            let _ = set_rare_value(&mut style.rare, "grid-column-end", name, style.color);
+            return;
+        }
+    }
+    style.grid_area = None;
     let rs = parts.first().copied().unwrap_or("auto");
     let cs = parts.get(1).copied().unwrap_or("auto");
     let re = parts.get(2).copied().unwrap_or("auto");

@@ -700,6 +700,8 @@ fn resolve_length_px(len: Length, basis: f64) -> f64 {
         | Length::Vmin(pct)
         | Length::Vmax(pct) => basis * f64::from(pct) / 100.0,
         Length::Calc { px, pct } => basis * f64::from(pct) / 100.0 + f64::from(px),
+        Length::Math(id) => f64::from(crate::css::eval_calc(id, basis as f32)),
+        Length::MinContent | Length::MaxContent | Length::FitContent(_) => 0.0,
     }
 }
 
@@ -709,6 +711,8 @@ fn resolve_pos_offset(len: Length, area: f64, item: f64) -> f64 {
         Length::Px(px) => f64::from(px),
         Length::Percent(pct) => (area - item) * f64::from(pct) / 100.0,
         Length::Calc { px, pct } => (area - item) * f64::from(pct) / 100.0 + f64::from(px),
+        Length::Math(id) => f64::from(crate::css::eval_calc(id, (area - item) as f32)),
+        Length::MinContent | Length::MaxContent | Length::FitContent(_) => 0.0,
         Length::Vw(v) | Length::Vh(v) | Length::Vmin(v) | Length::Vmax(v) => {
             area * f64::from(v) / 100.0
         }

@@ -764,6 +764,10 @@ pub(super) fn clamp_non_negative_length(len: Length) -> Length {
         Length::Vmin(n) => Length::Vmin(n.max(0.0)),
         Length::Vmax(n) => Length::Vmax(n.max(0.0)),
         Length::Calc { px, pct } => Length::Calc { px, pct },
+        other @ (Length::Math(_)
+        | Length::MinContent
+        | Length::MaxContent
+        | Length::FitContent(_)) => other,
     }
 }
 

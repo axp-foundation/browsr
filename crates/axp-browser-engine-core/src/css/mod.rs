@@ -11,6 +11,7 @@ mod background_props_parse;
 mod bloom;
 mod border_format;
 mod border_props;
+mod calc_expr;
 mod cascade;
 mod cascade_decl;
 mod cascade_wide;
@@ -41,6 +42,7 @@ mod parser;
 mod parser_edges;
 mod parser_props;
 mod presentation;
+mod presentational;
 mod property_registry;
 mod property_table;
 mod property_table_data;
@@ -98,6 +100,7 @@ pub use border_props::{
     BorderRadii, BorderSide, BorderSideKey, BorderSideStyle, BorderSides, BoxShadow, CornerRadius,
     Outline, OutlineStyle,
 };
+pub use calc_expr::{CalcId, eval_calc, format_calc};
 #[cfg(test)]
 pub(crate) use cascade::compute_styles_with_media_and_extra;
 pub use cascade::{
@@ -177,9 +180,9 @@ pub use transitions::{
 };
 pub use types::{
     AlignKeyword, Alignment, AspectRatio, BoxEdges, Color, ComputedStyle, Display, FlexDirection,
-    FlexWrap, GradientStop, GridLine, GridPlacement, GridTrack, GridTrackBound, GridTracks,
-    InteractionState, Length, LinearGradient, MAX_GRID_TRACKS, Overflow, Position, Transform2D,
-    Visibility,
+    FlexWrap, GradientStop, GridAutoRepeat, GridAutoRepeatKind, GridLine, GridPlacement, GridTrack,
+    GridTrackBound, GridTracks, InteractionState, Length, LinearGradient, MAX_GRID_TRACKS,
+    Overflow, Position, Transform2D, Visibility,
 };
 pub use values_ext::{
     ImageSetCandidate, SafeAreaInsets, parse_image_set, resolve_env_references, resolve_image_set,

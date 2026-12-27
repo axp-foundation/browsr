@@ -253,6 +253,8 @@ pub struct ComputedStyle {
     pub grid_column: GridPlacement,
     /// CSS Grid item row placement (`grid-row`).
     pub grid_row: GridPlacement,
+    /// Named CSS Grid area placement (`grid-area: <ident>`).
+    pub grid_area: Option<Box<str>>,
     /// Grouped CSS table formatting properties.
     pub table_props: TableStyleProps,
     /// Optional CSS `container-type` (`normal`, `size`, `inline-size`).
@@ -428,6 +430,7 @@ impl Default for ComputedStyle {
             grid_template_areas: None,
             grid_column: GridPlacement::default(),
             grid_row: GridPlacement::default(),
+            grid_area: None,
             table_props: TableStyleProps::default(),
             container_type: None,
             container_name: None,

@@ -694,6 +694,11 @@ pub(super) fn format_length(l: Length) -> String {
         Length::Vmin(v) => format!("{}vmin", format_num(v)),
         Length::Vmax(v) => format!("{}vmax", format_num(v)),
         Length::Calc { px, pct } => format!("calc({}% + {}px)", format_num(pct), format_num(px)),
+        Length::Math(id) => crate::css::format_calc(id),
+        Length::MinContent => "min-content".to_owned(),
+        Length::MaxContent => "max-content".to_owned(),
+        Length::FitContent(None) => "fit-content".to_owned(),
+        Length::FitContent(Some(id)) => format!("fit-content({})", crate::css::format_calc(id)),
     }
 }
 

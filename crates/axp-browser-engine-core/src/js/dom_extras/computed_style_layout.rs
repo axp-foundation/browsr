@@ -421,7 +421,15 @@ fn eval_inset_length(len: Length, basis: f32, env: &MediaEnv) -> Option<f32> {
         Length::Px(px) => Some(px),
         Length::Percent(pct) => Some(basis * pct / 100.0),
         Length::Calc { px, pct } => Some(basis * pct / 100.0 + px),
-        Length::Auto | Length::Vw(_) | Length::Vh(_) | Length::Vmin(_) | Length::Vmax(_) => None,
+        Length::Math(id) => Some(crate::css::eval_calc(id, basis)),
+        Length::Auto
+        | Length::MinContent
+        | Length::MaxContent
+        | Length::FitContent(_)
+        | Length::Vw(_)
+        | Length::Vh(_)
+        | Length::Vmin(_)
+        | Length::Vmax(_) => None,
     }
 }
 

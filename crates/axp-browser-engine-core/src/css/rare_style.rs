@@ -290,6 +290,13 @@ fn normalize_length_value(trimmed: &str) -> String {
         Length::Vmin(v) => format!("{}vmin", format_num(v)),
         Length::Vmax(v) => format!("{}vmax", format_num(v)),
         Length::Calc { px, pct } => format!("calc({}% + {}px)", format_num(pct), format_num(px)),
+        Length::Math(id) => super::calc_expr::format_calc(id),
+        Length::MinContent => "min-content".to_owned(),
+        Length::MaxContent => "max-content".to_owned(),
+        Length::FitContent(None) => "fit-content".to_owned(),
+        Length::FitContent(Some(id)) => {
+            format!("fit-content({})", super::calc_expr::format_calc(id))
+        }
         Length::Auto => trimmed.to_owned(),
     }
 }
