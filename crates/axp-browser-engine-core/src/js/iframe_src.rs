@@ -330,7 +330,64 @@ fn replace_child_frame_dom(
     })
 }
 
-/// Reset a child frame's DOM for a new `src` URL (and load `blob:` URLs synchronously).
+fn is_blob_url(url: &str) -> bool {
+    url.get(..5)
+        .is_some_and(|p| p.eq_ignore_ascii_case("blob:"))
+}
+
+fn is_iframe_element_connected(vm: &Vm, doc_id: u32) -> bool {
+    let (parent_doc_id, iframe_slot) = crate::js::iframe::lookup_frame_origin(vm, doc_id);
+    with_bridge(vm, |st| {
+        st.dom_for(parent_doc_id)
+            .is_some_and(|dom| crate::js::dom_index::is_connected_to_document(dom, iframe_slot))
+    })
+    .unwrap_or(false)
+}
+
+/// Load any unloaded `blob:` `<iframe>` elements within `handles` now connected to `parent_doc_id`.
+pub(crate) fn maybe_load_connected_blob_iframes(
+    vm: &mut Vm,
+    parent_doc_id: Option<u32>,
+    handles: &[crate::js::element::ElementHandle],
+) {
+    let Ok((pending, max_bytes)) = with_bridge(vm, |st| {
+        let max_bytes = st.limits.max_string_bytes;
+        let Some(dom) = st.dom_for(parent_doc_id) else {
+            return (Vec::new(), max_bytes);
+        };
+        let mut out = Vec::new();
+        let mut stack: Vec<u32> = handles.iter().map(|h| h.slot).collect();
+        while let Some(slot_idx) = stack.pop() {
+            let Some(node) = dom.get(slot_idx) else {
+                continue;
+            };
+            if node.tag().is_some_and(crate::js::iframe::is_iframe_tag)
+                && let Some(src) = node.attr("src")
+                && is_blob_url(src)
+            {
+                out.push((slot_idx, node.generation, src.to_owned()));
+            }
+            stack.extend(node.children.iter().copied());
+        }
+        (out, max_bytes)
+    }) else {
+        return;
+    };
+    for (slot, generation, src) in pending {
+        let doc_id = crate::js::iframe::resolve_child_doc_id(vm, parent_doc_id, slot);
+        let already_loaded = with_bridge(vm, |st| {
+            st.child_frames
+                .get(&doc_id)
+                .is_some_and(|c| c.loaded && c.generation == generation && c.url == src)
+        })
+        .unwrap_or(false);
+        if !already_loaded {
+            let _ = load_blob_iframe_src(vm, doc_id, generation, &src, max_bytes);
+        }
+    }
+}
+
+/// Reset a child frame's DOM for a new `src` URL (and load `blob:` URLs when connected).
 pub(crate) fn reset_iframe_for_src(
     vm: &mut Vm,
     doc_id: u32,
@@ -341,10 +398,7 @@ pub(crate) fn reset_iframe_for_src(
     if let Some(store) = child_window_store_mut(vm) {
         store.executed_script_counts.remove(&(doc_id, generation));
     }
-    if value
-        .get(..5)
-        .is_some_and(|p| p.eq_ignore_ascii_case("blob:"))
-    {
+    if is_blob_url(value) && is_iframe_element_connected(vm, doc_id) {
         load_blob_iframe_src(vm, doc_id, generation, value, max_bytes)?;
     }
     Ok(())

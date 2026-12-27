@@ -392,7 +392,14 @@ pub(crate) fn element_insert_before_impl(
             outcome.single_leaf,
             merge_ctx,
         );
-        notify_insert_before(vm, parent, moved, outcome.removed_list, outcome.insert_idx)?;
+        notify_insert_before(
+            vm,
+            parent,
+            moved,
+            outcome.removed_list,
+            outcome.insert_idx,
+            outcome.connected,
+        )?;
     }
     Ok(new_child_val)
 }
@@ -403,10 +410,14 @@ fn notify_insert_before(
     moved: &[ElementHandle],
     removed_list: Vec<(u32, u32, usize)>,
     insert_idx: usize,
+    connected: bool,
 ) -> EcmaResult<()> {
     notify_removed_ranges(vm, &parent, removed_list);
     notify_ranges_insert(vm, parent.doc_id, parent.slot, insert_idx, moved.len());
     notify_custom_elements_connected(vm, parent.clone(), moved)?;
+    if connected {
+        crate::js::iframe_src::maybe_load_connected_blob_iframes(vm, parent.doc_id, moved);
+    }
     if crate::js::observer::has_active_child_list_observer(vm) {
         record_child_list_mutation(vm, parent, moved.to_vec(), Vec::new());
     }
