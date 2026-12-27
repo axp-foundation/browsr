@@ -526,7 +526,7 @@ pub(super) fn filters_are_discrete(from: &str, to: &str) -> bool {
     })
 }
 
-fn split_clip_path_box(raw: &str) -> (&str, Option<&str>) {
+pub(super) fn split_clip_path_box(raw: &str) -> (&str, Option<&str>) {
     let trimmed = raw.trim();
     if trimmed.eq_ignore_ascii_case("none") {
         return ("none", None);
@@ -552,7 +552,7 @@ fn split_clip_path_box(raw: &str) -> (&str, Option<&str>) {
     }
 }
 
-fn format_clip_with_box(shape: &str, box_kw: Option<&str>) -> String {
+pub(super) fn format_clip_with_box(shape: &str, box_kw: Option<&str>) -> String {
     match box_kw {
         Some(b) if !b.eq_ignore_ascii_case("border-box") => {
             format!("{shape} {}", b.to_ascii_lowercase())
@@ -764,37 +764,28 @@ pub(super) fn join_non_none(base: &str, val: &str, sep: &str) -> String {
 }
 
 pub(super) fn try_canonical_endpoint(p: &str, raw: &str) -> Option<String> {
-    if is_color_prop(p) {
-        return parse_color_with_current(raw, None).map(format_color_css);
+    let ctx = LengthContext::default();
+    match p {
+        _ if is_color_prop(p) => parse_color_with_current(raw, None).map(format_color_css),
+        "transform" => try_interp_transform(raw, raw, 0.0),
+        "transform-origin" => parse_transform_origin(raw, &ctx).map(format_transform_origin_css),
+        "box-shadow" => parse_box_shadows_css(raw, None, &ctx).map(|s| format_box_shadows(&s)),
+        "text-shadow" => super::anim_eval::try_interp_text_shadow(raw, raw, 0.0),
+        "filter" | "backdrop-filter" => {
+            super::background_props_effects::parse_filter(raw).map(|f| format_filter(&f))
+        }
+        "clip-path" => {
+            let (shape, box_kw) = split_clip_path_box(raw);
+            Some(format_clip_with_box(shape, box_kw))
+        }
+        "background-position" | "object-position" | "perspective-origin" => {
+            let pos = parse_background_position(raw)?.into_iter().next()?;
+            Some(format!(
+                "{} {}",
+                fmt_length_clean(pos.x),
+                fmt_length_clean(pos.y)
+            ))
+        }
+        _ => None,
     }
-    if p == "transform" {
-        return try_interp_transform(raw, raw, 0.0);
-    }
-    if p == "transform-origin" {
-        return parse_transform_origin(raw, &LengthContext::default())
-            .map(format_transform_origin_css);
-    }
-    if p == "box-shadow" {
-        return parse_box_shadows_css(raw, None, &LengthContext::default())
-            .map(|s| format_box_shadows(&s));
-    }
-    if p == "text-shadow" {
-        return super::anim_eval::try_interp_text_shadow(raw, raw, 0.0);
-    }
-    if p == "filter" || p == "backdrop-filter" {
-        return super::background_props_effects::parse_filter(raw).map(|f| format_filter(&f));
-    }
-    if p == "clip-path" {
-        let (shape, box_kw) = split_clip_path_box(raw);
-        return Some(format_clip_with_box(shape, box_kw));
-    }
-    if matches!(p, "background-position" | "object-position") {
-        let pos = parse_background_position(raw)?.into_iter().next()?;
-        return Some(format!(
-            "{} {}",
-            fmt_length_clean(pos.x),
-            fmt_length_clean(pos.y)
-        ));
-    }
-    None
 }

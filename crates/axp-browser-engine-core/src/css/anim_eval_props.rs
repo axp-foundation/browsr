@@ -67,6 +67,7 @@ pub(super) fn extract_computed_prop(s: &ComputedStyle, prop: &str) -> Option<Str
             .map_or_else(|| "auto".to_owned(), |z| z.to_string()),
         "transform" => format_transform_ops(&s.transform_ops),
         "transform-origin" => format_transform_origin_css(s.transform_origin),
+        "perspective-origin" => computed_or(s, prop, "50% 50%"),
         "filter" => format_filter_with_current(&s.filters, Some(cur)),
         "backdrop-filter" => format_filter_with_current(&s.backdrop_filters, Some(cur)),
         "clip-path" => s
@@ -710,6 +711,8 @@ pub(super) fn sync_transition_computed_prop(
         {
             set("object-view-box", norm.to_owned());
         }
+        "perspective-origin" => super::anim_eval::sync_perspective_origin_prop(style, norm),
+        "clip-path" => super::anim_eval::sync_clip_path_prop(style, norm),
         _ => {}
     }
 }

@@ -420,6 +420,7 @@ fn preserves_raw_list_syntax(prop: &str) -> bool {
         prop,
         "transform"
             | "transform-origin"
+            | "perspective-origin"
             | "filter"
             | "backdrop-filter"
             | "clip-path"
@@ -565,6 +566,79 @@ fn store_prev_style(
             },
         );
     });
+}
+
+pub(super) fn compose_origin(prop: &str, base: &str, val: &str) -> Option<String> {
+    if prop == "transform-origin" {
+        return super::keyframes_interp_ext::compose_transform_origin(base, val);
+    }
+    if prop == "perspective-origin" {
+        let p0 = super::background_props_parse::parse_object_position(base)?;
+        let p1 = super::background_props_parse::parse_object_position(val)?;
+        let (x, y) = (
+            super::keyframes_interp_ext::add_lengths(p0.x, p1.x)?,
+            super::keyframes_interp_ext::add_lengths(p0.y, p1.y)?,
+        );
+        return Some(format!(
+            "{} {}",
+            super::keyframes_interp_ext::fmt_length_clean(x),
+            super::keyframes_interp_ext::fmt_length_clean(y)
+        ));
+    }
+    None
+}
+
+pub(super) fn sync_perspective_origin_prop(style: &mut ComputedStyle, norm: &str) {
+    if matches!(norm, "initial" | "unset") {
+        style
+            .computed_colors
+            .get_or_insert_with(Box::default)
+            .insert("perspective-origin".to_owned(), "50% 50%".to_owned());
+        return;
+    }
+    let cleaned = if norm.contains("/**/") {
+        std::borrow::Cow::Owned(norm.replace("/**/", " "))
+    } else {
+        std::borrow::Cow::Borrowed(norm)
+    };
+    if super::validate_property_value("perspective-origin", &cleaned) {
+        style
+            .computed_colors
+            .get_or_insert_with(Box::default)
+            .insert("perspective-origin".to_owned(), cleaned.into_owned());
+    }
+}
+
+pub(super) fn sync_clip_path_prop(style: &mut ComputedStyle, norm: &str) {
+    if matches!(norm, "none" | "initial" | "unset") {
+        if let Some(map) = style.computed_colors.as_deref_mut() {
+            map.remove("clip-path");
+        }
+        return;
+    }
+    let (shape, box_kw) = super::keyframes_interp_ext::split_clip_path_box(norm);
+    if let Some(box_kw) = box_kw {
+        let fmt_shape = super::background_props_effects::parse_clip_path(shape)
+            .map(|c| super::background_props_fmt::format_clip_path(&c))
+            .unwrap_or_else(|| shape.to_owned());
+        let formatted = super::keyframes_interp_ext::format_clip_with_box(&fmt_shape, Some(box_kw));
+        style
+            .computed_colors
+            .get_or_insert_with(Box::default)
+            .insert("clip-path".to_owned(), formatted);
+    } else if super::background_props_effects::parse_clip_path(shape).is_some() {
+        if let Some(map) = style.computed_colors.as_deref_mut() {
+            map.remove("clip-path");
+        }
+    } else if shape
+        .get(..6)
+        .is_some_and(|s| s.eq_ignore_ascii_case("shape("))
+    {
+        style
+            .computed_colors
+            .get_or_insert_with(Box::default)
+            .insert("clip-path".to_owned(), shape.to_owned());
+    }
 }
 
 pub(super) fn is_non_interpolable_keyword_transition(
@@ -1728,6 +1802,80 @@ mod tests {
                 "drop-shadow(0px 0px)"
             ),
             "drop-shadow(rgb(0, 0, 255) 0px 0px 0px)"
+        );
+    }
+
+    #[test]
+    fn perspective_origin_composes_interpolates_and_syncs() {
+        assert_eq!(
+            compose_css_value(
+                "perspective-origin",
+                "40px 60px",
+                "60px 40px",
+                KeyframeComposite::Add
+            ),
+            "100px 100px"
+        );
+        assert_eq!(
+            compose_css_value(
+                "perspective-origin",
+                "top 20% left 40%",
+                "right 80% bottom 40%",
+                KeyframeComposite::Add
+            ),
+            "60% 80%"
+        );
+        assert_eq!(
+            interpolate_css_value_with_options(
+                "perspective-origin",
+                "100px 100px",
+                "200px 200px",
+                -0.25,
+                false
+            ),
+            "75px 75px"
+        );
+        let mut style = ComputedStyle::default();
+        sync_perspective_origin_prop(&mut style, "0% 50%");
+        assert_eq!(
+            extract_computed_prop(&style, "perspective-origin").as_deref(),
+            Some("0% 50%")
+        );
+        sync_perspective_origin_prop(&mut style, "initial");
+        assert_eq!(
+            extract_computed_prop(&style, "perspective-origin").as_deref(),
+            Some("50% 50%")
+        );
+    }
+
+    #[test]
+    fn clip_path_geometry_box_syncs_and_clears_computed_colors() {
+        let mut style = ComputedStyle::default();
+        sync_clip_path_prop(&mut style, "circle(10px) border-box");
+        assert_eq!(
+            extract_computed_prop(&style, "clip-path").as_deref(),
+            Some("circle(10px at 50% 50%)")
+        );
+        sync_clip_path_prop(&mut style, "circle(30px) content-box");
+        assert_eq!(
+            extract_computed_prop(&style, "clip-path").as_deref(),
+            Some("circle(30px at 50% 50%) content-box")
+        );
+        sync_clip_path_prop(&mut style, "circle(10px)");
+        assert!(
+            style
+                .computed_colors
+                .as_deref()
+                .and_then(|m| m.get("clip-path"))
+                .is_none()
+        );
+        sync_clip_path_prop(
+            &mut style,
+            "shape(from 0px 0px, line to 10px 10px) margin-box",
+        );
+        assert_eq!(
+            extract_computed_prop(&style, "clip-path").as_deref(),
+            Some("shape(from 0px 0px, line to 10px 10px) margin-box")
         );
     }
 }
