@@ -280,7 +280,7 @@ impl<'a, 'f> Bridge<'a, 'f> {
         let default_style = ComputedStyle::default();
         let style = self.styles.get(&slot_idx).unwrap_or(&default_style);
         let is_vertical = style.writing_mode.is_vertical();
-        let taffy_style = translate_style(
+        let mut taffy_style = translate_style(
             slot,
             style,
             parent_display,
@@ -290,6 +290,9 @@ impl<'a, 'f> Bridge<'a, 'f> {
             self.base_url,
             &mut self.arena.calc,
         );
+        if let Some(vw) = super::taffy_style::vertical_block_width(self.dom, slot_idx, style, self.viewport) {
+            taffy_style.size.width = taffy::Dimension::length(vw);
+        }
         let next_depth = depth.saturating_add(1);
 
         let mut child_ids = Vec::new();
@@ -483,7 +486,11 @@ impl<'a, 'f> Bridge<'a, 'f> {
             self.viewport,
             is_open_dialog,
         );
-        let raw_w = super::table_bridge::table_part_width(slot, style, ctx, layout.size.width);
+        let raw_w = if style.writing_mode.is_vertical() && style.width == Length::Auto {
+            layout.size.width
+        } else {
+            super::table_bridge::table_part_width(slot, style, ctx, layout.size.width)
+        };
         let width = finite_or(raw_w, 0.0).max(0.0);
         let height = finite_or(layout.size.height, 0.0).max(0.0);
         // Descendants take their origin from this box, so a translation moves the whole subtree.

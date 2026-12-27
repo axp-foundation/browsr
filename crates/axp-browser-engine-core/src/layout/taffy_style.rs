@@ -767,6 +767,34 @@ fn resolve_stretch_limit(
     LengthPercentageAuto::calc(calc.insert(-extra, 100.0, true))
 }
 
+/// Shrink-to-fit physical width of a vertical writing-mode box (`width: auto`).
+pub(super) fn vertical_block_width(
+    dom: &crate::dom::SlabDom, slot_idx: u32, style: &ComputedStyle, vp: Viewport,
+) -> Option<f32> {
+    if !style.writing_mode.is_vertical() || style.width != Length::Auto
+        || matches!(style.display, Display::Grid | Display::Flex | Display::Table | Display::TableRow | Display::TableCell)
+    { return None; }
+    let fp = finite_or(style.font_size, 16.0).max(1.0);
+    let lh = match style.line_height {
+        crate::css::LineHeight::Normal => fp * 1.2,
+        crate::css::LineHeight::Number(n) => fp * finite_or(n, 1.2).max(0.0),
+        crate::css::LineHeight::Px(px) => finite_or(px, fp * 1.2).max(0.0),
+        crate::css::LineHeight::Percent(p) => fp * finite_or(p, 120.0).max(0.0) / 100.0,
+    };
+    let ah = match style.height {
+        Length::Px(px) => finite_or(px, vp.height).max(0.0),
+        Length::Percent(p) => finite_or(vp.height * p / 100.0, vp.height).max(0.0),
+        o => o.resolve_viewport_px(vp.width, vp.height).unwrap_or(vp.height),
+    };
+    let (mut st, mut chars) = (vec![slot_idx], 0usize);
+    while let Some(id) = st.pop() {
+        let Some(n) = dom.get(id) else { continue };
+        match &n.kind { NodeKind::Text(t) => chars += t.trim().chars().count(), _ => st.extend(n.children.iter().rev().copied()) }
+    }
+    let cols = if chars == 0 { 0 } else { chars.div_ceil((ah / fp).floor().max(1.0) as usize) };
+    Some(content_to_style_px(cols as f32 * lh, BoxInsets::of(style).x, style))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
