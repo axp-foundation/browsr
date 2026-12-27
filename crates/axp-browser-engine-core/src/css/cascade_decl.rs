@@ -304,6 +304,7 @@ pub(super) fn apply_cascaded_declaration_normalized(
             | "appearance"
             | "resize"
             | "user-select"
+            | "line-break"
     ) && super::validate_property_value(property, normalized_value))
         || (property == "text-orientation"
             && matches!(normalized_value, "mixed" | "upright" | "sideways"))
@@ -464,40 +465,19 @@ pub(super) fn apply_inherited_fallbacks(
     if !flags.interpolate_size_set {
         style.interpolate_size_allow_keywords = parent_style.interpolate_size_allow_keywords;
     }
-    if !flags.color_set {
-        style.color = parent_style.color;
-        if let Some(parent_c4) = parent_style
-            .computed_colors
-            .as_deref()
-            .and_then(|m| m.get("color"))
-        {
-            style
-                .computed_colors
-                .get_or_insert_with(Box::default)
-                .insert("color".to_owned(), parent_c4.clone());
+    if let Some(v) = parent_style.computed_colors.as_deref() {
+        for (set, prop) in [
+            (flags.color_set, "color"),
+            (flags.color_scheme_set, "color-scheme"),
+            (flags.caret_color_set, "caret-color"),
+        ] {
+            if !set && v.contains_key(prop) {
+                super::color_value::copy_computed_color_key(style, Some(parent_style), prop, None);
+            }
         }
     }
-    if !flags.color_scheme_set
-        && let Some(parent_cs) = parent_style
-            .computed_colors
-            .as_deref()
-            .and_then(|m| m.get("color-scheme"))
-    {
-        style
-            .computed_colors
-            .get_or_insert_with(Box::default)
-            .insert("color-scheme".to_owned(), parent_cs.clone());
-    }
-    if !flags.caret_color_set
-        && let Some(parent_caret) = parent_style
-            .computed_colors
-            .as_deref()
-            .and_then(|m| m.get("caret-color"))
-    {
-        style
-            .computed_colors
-            .get_or_insert_with(Box::default)
-            .insert("caret-color".to_owned(), parent_caret.clone());
+    if !flags.color_set {
+        style.color = parent_style.color;
     }
     if !flags.font_size_set {
         style.font_size = parent_style.font_size;
@@ -567,6 +547,7 @@ fn inherit_text_decor_props(
         "dominant-baseline",
         "caret-shape",
         "text-orientation",
+        "line-break",
     ] {
         let child_has = style
             .computed_colors
@@ -612,7 +593,7 @@ fn apply_gap_wide_keyword(
     property: &str,
     kw: WideKeyword,
 ) {
-    let (set_row, set_col) = match property {
+    let (r, c) = match property {
         "row-gap" => (true, false),
         "column-gap" => (false, true),
         "gap" => (true, true),
@@ -623,11 +604,13 @@ fn apply_gap_wide_keyword(
         WideKeyword::Revert => Some(origins.prev_layer.unwrap_or(origins.ua)),
         WideKeyword::Initial | WideKeyword::Unset => None,
     };
-    if set_row {
+    if r {
         style.row_gap_is_normal = src.is_none_or(|s| s.row_gap_is_normal);
+        super::color_value::copy_computed_color_key(style, src, "row-gap", None);
     }
-    if set_col {
+    if c {
         style.column_gap_is_normal = src.is_none_or(|s| s.column_gap_is_normal);
+        super::color_value::copy_computed_color_key(style, src, "column-gap", None);
     }
 }
 
@@ -642,16 +625,33 @@ fn apply_gap_declaration(
     } else {
         (&mut style.column_gap, &mut style.column_gap_is_normal)
     };
+    let clear = |cc: &mut Option<Box<std::collections::BTreeMap<String, String>>>| {
+        if let Some(m) = cc.as_deref_mut() {
+            m.remove(property);
+        }
+    };
     if normalized_value == "normal" {
-        *target = 0.0;
-        *is_normal = true;
-        return;
+        (*target, *is_normal) = (0.0, true);
+        return clear(&mut style.computed_colors);
     }
     if let Some(px) = super::units::parse_px_length(normalized_value, &flags.lengths)
         && px >= 0.0
     {
-        *target = px;
-        *is_normal = false;
+        (*target, *is_normal) = (px, false);
+        return clear(&mut style.computed_colors);
+    }
+    let Some(len) = super::units::parse_length_percentage(normalized_value, &flags.lengths) else {
+        return;
+    };
+    if matches!(len, super::types::Length::Percent(p) if p >= 0.0)
+        || matches!(len, super::types::Length::Calc { .. })
+    {
+        (*target, *is_normal) = (0.0, false);
+        let text = super::keyframes_interp_ext::fmt_length_clean(len);
+        style
+            .computed_colors
+            .get_or_insert_with(Box::default)
+            .insert(property.to_owned(), text);
     }
 }
 
@@ -1500,6 +1500,112 @@ mod tests {
         assert_eq!(
             cmap.get("column-rule-color").map(String::as_str),
             Some("rgb(43, 43, 43)")
+        );
+    }
+
+    #[test]
+    fn gap_declaration_preserves_percentage_calc_and_resets() {
+        let ua = ComputedStyle::default();
+        let mut s = ComputedStyle::default();
+        let mut f = InheritedFlags::default();
+        let origins = CascadeOrigins {
+            parent: &ua,
+            ua: &ua,
+            prev_layer: None,
+        };
+        apply_cascaded_declaration_with_origins(&mut s, &mut f, &origins, "row-gap", "15%", "15%");
+        apply_cascaded_declaration_with_origins(
+            &mut s,
+            &mut f,
+            &origins,
+            "column-gap",
+            "calc(5px + 10%)",
+            "calc(5px + 10%)",
+        );
+        assert!(!s.row_gap_is_normal);
+        assert!(!s.column_gap_is_normal);
+        let cmap = s.computed_colors.as_deref().expect("gap computed_colors");
+        assert_eq!(cmap.get("row-gap").map(String::as_str), Some("15%"));
+        assert_eq!(
+            cmap.get("column-gap").map(String::as_str),
+            Some("calc(10% + 5px)")
+        );
+        // Invalid negative percentage leaves previous value intact.
+        apply_cascaded_declaration_with_origins(
+            &mut s, &mut f, &origins, "row-gap", "-10%", "-10%",
+        );
+        assert_eq!(
+            s.computed_colors
+                .as_deref()
+                .and_then(|m| m.get("row-gap"))
+                .map(String::as_str),
+            Some("15%")
+        );
+        // Pixel override and normal clear the computed_colors entry.
+        apply_cascaded_declaration_with_origins(
+            &mut s, &mut f, &origins, "row-gap", "12px", "12px",
+        );
+        assert_eq!(s.row_gap, 12.0);
+        assert_eq!(
+            s.computed_colors.as_deref().and_then(|m| m.get("row-gap")),
+            None
+        );
+        apply_cascaded_declaration_with_origins(
+            &mut s,
+            &mut f,
+            &origins,
+            "column-gap",
+            "normal",
+            "normal",
+        );
+        assert!(s.column_gap_is_normal);
+        assert_eq!(
+            s.computed_colors
+                .as_deref()
+                .and_then(|m| m.get("column-gap")),
+            None
+        );
+        // Inherit and initial copy/clear percentage gaps.
+        apply_cascaded_declaration_with_origins(&mut s, &mut f, &origins, "row-gap", "10%", "10%");
+        let mut child = ComputedStyle::default();
+        let mut cflags = InheritedFlags::default();
+        let corigins = CascadeOrigins {
+            parent: &s,
+            ua: &ua,
+            prev_layer: None,
+        };
+        apply_cascaded_declaration_with_origins(
+            &mut child,
+            &mut cflags,
+            &corigins,
+            "row-gap",
+            "inherit",
+            "inherit",
+        );
+        assert!(!child.row_gap_is_normal);
+        assert_eq!(
+            child
+                .computed_colors
+                .as_deref()
+                .and_then(|m| m.get("row-gap"))
+                .map(String::as_str),
+            Some("10%")
+        );
+        apply_cascaded_declaration_with_origins(
+            &mut child,
+            &mut cflags,
+            &corigins,
+            "row-gap",
+            "initial",
+            "initial",
+        );
+        assert!(child.row_gap_is_normal);
+        assert_eq!(
+            child
+                .computed_colors
+                .as_deref()
+                .and_then(|m| m.get("row-gap")),
+            None
         );
     }
 }

@@ -191,10 +191,10 @@ fn extract_box_and_border_prop(s: &ComputedStyle, prop: &str, cur: Color) -> Opt
             logical_edge_px(s.padding, s, "padding-block-start"),
             logical_edge_px(s.padding, s, "padding-block-end"),
         ),
-        "padding-top" => fmt_px(s.padding.top),
-        "padding-right" => fmt_px(s.padding.right),
-        "padding-bottom" => fmt_px(s.padding.bottom),
-        "padding-left" => fmt_px(s.padding.left),
+        "padding-top" => fmt_padding_side(s, 0),
+        "padding-right" => fmt_padding_side(s, 1),
+        "padding-bottom" => fmt_padding_side(s, 2),
+        "padding-left" => fmt_padding_side(s, 3),
         "padding-inline-start"
         | "padding-inline-end"
         | "padding-block-start"
@@ -205,8 +205,8 @@ fn extract_box_and_border_prop(s: &ComputedStyle, prop: &str, cur: Color) -> Opt
         "min-inline-size" => fmt_len(if vertical { s.min_height } else { s.min_width }),
         "max-block-size" => fmt_max_len(if vertical { s.max_width } else { s.max_height }),
         "max-inline-size" => fmt_max_len(if vertical { s.max_height } else { s.max_width }),
-        "row-gap" => fmt_gap(s.row_gap_is_normal, s.row_gap),
-        "column-gap" => fmt_gap(s.column_gap_is_normal, s.column_gap),
+        "row-gap" => computed_or(s, prop, &fmt_gap(s.row_gap_is_normal, s.row_gap)),
+        "column-gap" => computed_or(s, prop, &fmt_gap(s.column_gap_is_normal, s.column_gap)),
         "border-top-width" => fmt_px(s.border_sides.top.width),
         "border-right-width" => fmt_px(s.border_sides.right.width),
         "border-bottom-width" => fmt_px(s.border_sides.bottom.width),
@@ -330,6 +330,19 @@ fn fmt_margin_side(s: &ComputedStyle, idx: usize) -> String {
         return "auto".to_owned();
     }
     match s.margin_lengths[idx] {
+        Length::Px(_) => fmt_px(px),
+        other => fmt_len(other),
+    }
+}
+
+fn fmt_padding_side(s: &ComputedStyle, idx: usize) -> String {
+    let px = [
+        s.padding.top,
+        s.padding.right,
+        s.padding.bottom,
+        s.padding.left,
+    ][idx];
+    match s.padding_lengths[idx] {
         Length::Px(_) => fmt_px(px),
         other => fmt_len(other),
     }

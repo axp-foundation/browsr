@@ -1696,6 +1696,29 @@ mod tests {
     }
 
     #[test]
+    fn padding_composition_preserves_percent_lengths() {
+        let mut base = ComputedStyle::default();
+        let mut flags = InheritedFlags::default();
+        apply_anim_declaration(&mut base, &mut flags, "padding-right", "10%");
+        assert_eq!(
+            extract_computed_prop(&base, "padding-right").as_deref(),
+            Some("10%")
+        );
+        let from = compose_css_value("padding-right", "10%", "100px", KeyframeComposite::Add);
+        let to = compose_css_value("padding-right", "10%", "20%", KeyframeComposite::Add);
+        assert_eq!(from, "calc(10% + 100px)");
+        assert_eq!(to, "30%");
+        assert_eq!(
+            interpolate_css_value_with_options("padding-right", &from, &to, 0.5, false),
+            "calc(20% + 50px)"
+        );
+        assert_eq!(
+            interpolate_css_value_with_options("padding-right", &from, &to, 1.5, false),
+            "calc(40% - 50px)"
+        );
+    }
+
+    #[test]
     fn wave33_bg_initial_unset_and_text_decor_from_font() {
         let mut base = ComputedStyle {
             background: Some(super::super::types::Color {
