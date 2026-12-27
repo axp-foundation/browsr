@@ -908,4 +908,66 @@ mod tests {
         assert!(!group.runs.is_empty());
         assert!(group.runs[0].x >= 80.0);
     }
+
+    #[test]
+    fn inline_block_with_block_or_replaced_children_emits_child_layout_boxes() {
+        let html = r#"<!doctype html><html><head><style>
+            .cb {
+                block-size: 50px;
+                inline-size: 40px;
+                margin: 5px;
+                border: 2px solid black;
+                padding-block: 5px;
+                padding-inline: 3px;
+                display: inline-block;
+                vertical-align: top;
+            }
+            .test {
+                margin-block-start: 2px;
+                margin-block-end: 3px;
+                border: 3px solid blue;
+                padding: 2px;
+                min-block-size: -webkit-fill-available;
+                block-size: 0;
+                inline-size: 20px;
+            }
+            .cbw {
+                inline-size: 50px;
+                block-size: 40px;
+                margin: 5px;
+                border: 2px solid black;
+                padding-inline: 5px;
+                padding-block: 3px;
+                display: inline-block;
+                vertical-align: top;
+            }
+            .testw {
+                margin-inline-start: 2px;
+                margin-inline-end: 3px;
+                border: 3px solid blue;
+                padding: 2px;
+                max-inline-size: stretch;
+                inline-size: 55px;
+                block-size: 20px;
+            }
+        </style></head><body>
+            <div class="cb"><div id="t1" class="test"></div></div>
+            <div class="cb"><canvas id="t2" class="test"></canvas></div>
+            <div class="cb" style="position: relative"><div id="t3" class="test" style="position: absolute; inset-block: 0;"></div></div>
+            <div class="cbw"><div id="tw1" class="testw"></div></div>
+            <div class="cb" style="display: inline-flex"></div>
+        </body></html>"#;
+        let dom = parse_html_chunked(html);
+        let styles = compute_styles(&dom);
+        let layout = compute_layout(&dom, &styles, Viewport::default());
+
+        let t1 = layout.get(find_slot_by_id(&dom, "t1")).expect("t1 box");
+        let t2 = layout.get(find_slot_by_id(&dom, "t2")).expect("t2 box");
+        let t3 = layout.get(find_slot_by_id(&dom, "t3")).expect("t3 box");
+        let tw1 = layout.get(find_slot_by_id(&dom, "tw1")).expect("tw1 box");
+        assert!((t1.bounds.height - 45.0).abs() < 0.01, "t1={}", t1.bounds.height);
+        assert!((t2.bounds.height - 45.0).abs() < 0.01, "t2={}", t2.bounds.height);
+        assert!((t3.bounds.height - 55.0).abs() < 0.01, "t3={}", t3.bounds.height);
+        assert!((tw1.bounds.width - 45.0).abs() < 0.01, "tw1={}", tw1.bounds.width);
+    }
 }
