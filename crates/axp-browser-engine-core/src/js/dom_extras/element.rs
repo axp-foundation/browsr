@@ -663,7 +663,13 @@ fn build_dom_rect_list(vm: &mut Vm, rects: Vec<JsValue>) -> EcmaResult<Handle> {
         .get_global("DOMRectList")
         .and_then(|v| v.as_handle())
         .and_then(|c| get_prop(vm, c, "prototype").ok()?.as_handle());
+    if let Some(p) = proto {
+        let _ = crate::js::ecmar_rt_iter::define_array_like_iterator(vm, p);
+    }
     let list = crate::js::ecmar_rt::alloc_object_with_proto(vm, proto)?;
+    if proto.is_none() {
+        let _ = crate::js::ecmar_rt_iter::define_array_like_iterator(vm, list);
+    }
     let len = rects.len();
     for (idx, rect) in rects.into_iter().enumerate() {
         set_prop(vm, list, &idx.to_string(), rect)?;
@@ -690,26 +696,11 @@ fn build_dom_rect_list(vm: &mut Vm, rects: Vec<JsValue>) -> EcmaResult<Handle> {
 }
 
 fn is_inline_tag(tag: &str) -> bool {
-    matches!(
-        tag,
-        "span"
-            | "a"
-            | "em"
-            | "strong"
-            | "b"
-            | "i"
-            | "u"
-            | "s"
-            | "small"
-            | "code"
-            | "label"
-            | "mark"
-            | "q"
-            | "cite"
-            | "abbr"
-            | "sub"
-            | "sup"
-    )
+    const INLINE: &[&str] = &[
+        "span", "a", "em", "strong", "b", "i", "u", "s", "small", "code", "label", "mark", "q",
+        "cite", "abbr", "sub", "sup",
+    ];
+    INLINE.contains(&tag)
 }
 
 fn inline_fragment_rects(
@@ -731,6 +722,18 @@ fn inline_fragment_rects(
     let Some(text) = info else {
         return Ok(None);
     };
+    let preserves_nl = super::computed_style::resolve_computed_style_data(vm, handle)
+        .props
+        .get("white-space")
+        .is_some_and(|v| {
+            matches!(
+                v.trim().to_ascii_lowercase().as_str(),
+                "pre" | "pre-line" | "pre-wrap" | "break-spaces"
+            )
+        });
+    if !preserves_nl {
+        return Ok(None);
+    }
     let explicit_lines: Vec<&str> = text.split('\n').filter(|l| !l.trim().is_empty()).collect();
     if explicit_lines.len() <= 1 {
         return Ok(None);
@@ -853,7 +856,7 @@ mod tests {
     #[test]
     fn element_get_client_rects_returns_dom_rect_list_and_inline_fragments() {
         let mut dom = parse_html_chunked(
-            "<!doctype html><html><body><span id=\"inl\">line1\nline2\nline3</span><div id=\"blk\">single</div></body></html>",
+            "<!doctype html><html><body><span id=\"inl\" style=\"white-space: pre\">line1\nline2\nline3</span><div id=\"blk\">single</div></body></html>",
         );
         let mut realm = FrameJsRealm::new(1);
         let cache = crate::js::FetchCacheMap::default();
@@ -1423,5 +1426,41 @@ mod tests {
             dom.text_content(out_slot.slot_index),
             "<u><s>x</s></u>|B:<b>y</b>|1|DIV|mo"
         );
+    }
+
+    #[test]
+    fn dom_rect_list_is_iterable_and_collapses_source_newlines() {
+        let mut dom = parse_html_chunked(
+            r#"<!doctype html><html><body>
+                <span id="single">
+                 test test
+                </span>
+                <span id="multiple">
+                 test
+                 test
+                </span>
+                <span id="pre" style="white-space: pre">
+                 line1
+                 line2
+                </span>
+                <script>
+                var single = document.getElementById("single").getClientRects();
+                var multi = document.getElementById("multiple").getClientRects();
+                var pre = document.getElementById("pre").getClientRects();
+                var iterCount = 0;
+                for (var r of single) { iterCount++; }
+                console.log([
+                    single.length,
+                    multi.length,
+                    pre.length,
+                    iterCount,
+                    typeof single[Symbol.iterator]
+                ].join("|"));
+                </script>
+            </body></html>"#,
+        );
+        let out = crate::js::execute_document_scripts(&mut dom, JsLimits::default())
+            .expect("eval dom_rect_list");
+        assert_eq!(out.console_logs, vec!["1|1|2|1|function"]);
     }
 }

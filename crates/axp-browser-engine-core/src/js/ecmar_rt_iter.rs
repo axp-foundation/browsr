@@ -90,6 +90,39 @@ fn build_iterator<T: Clone + 'static>(
     Ok(JsValue::from_handle(obj))
 }
 
+/// Attach a `[Symbol.iterator]` method onto `obj` that yields `obj[0..obj.length]`.
+pub fn define_array_like_iterator(vm: &mut Vm, obj: ecmar::Handle) -> EcmaResult<()> {
+    define_symbol_iterator(vm, obj, Box::new(array_like_symbol_iterator))
+}
+
+fn array_like_symbol_iterator(
+    vm: &mut Vm,
+    this: JsValue,
+    _args: &[JsValue],
+) -> EcmaResult<JsValue> {
+    let mut items = Vec::new();
+    if let Some(obj) = this.as_handle() {
+        let len = super::ecmar_rt::get_prop(vm, obj, "length")
+            .ok()
+            .map_or(0usize, |v| vm.to_number(v).max(0.0) as usize);
+        items.reserve(len);
+        for idx in 0..len {
+            let val =
+                super::ecmar_rt::get_prop(vm, obj, &idx.to_string()).unwrap_or_else(|_| js_undef());
+            items.push(val);
+        }
+    }
+    build_iterator(vm, items, 0, Box::new(js_value_iter_next))
+}
+
+fn js_value_iter_next(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
+    let (_, item) = iter_next_item::<JsValue>(vm, this)?;
+    match item {
+        Some((_, val)) => make_iter_result(vm, val, false),
+        None => make_iter_result(vm, js_undef(), true),
+    }
+}
+
 /// Build an iterable iterator object (`next()` and `[Symbol.iterator]()`) over string pairs.
 pub fn build_pair_iterator(
     vm: &mut Vm,
