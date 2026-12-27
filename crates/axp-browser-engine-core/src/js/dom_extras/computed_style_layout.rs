@@ -31,8 +31,30 @@ pub(super) fn resolve_layout_values(
             let pad_y = style.padding.top.max(0.0) + style.padding.bottom.max(0.0);
             let content_w = (b.bounds.width - pad_x - bl - br).max(0.0);
             let content_h = (b.bounds.height - pad_y - bt - bb).max(0.0);
-            let width = (style.width == Length::Auto).then(|| format_px(content_w));
-            let height = (style.height == Length::Auto).then(|| format_px(content_h));
+            let has_calc_size = |key: &str| {
+                style
+                    .computed_colors
+                    .as_deref()
+                    .and_then(|m| m.get(key))
+                    .is_some_and(|v| {
+                        v.get(..10)
+                            .is_some_and(|p| p.eq_ignore_ascii_case("calc-size("))
+                    })
+            };
+            let used_w = if style.border_box_sizing {
+                b.bounds.width
+            } else {
+                content_w
+            };
+            let used_h = if style.border_box_sizing {
+                b.bounds.height
+            } else {
+                content_h
+            };
+            let width =
+                (style.width == Length::Auto || has_calc_size("width")).then(|| format_px(used_w));
+            let height = (style.height == Length::Auto || has_calc_size("height"))
+                .then(|| format_px(used_h));
             let grid_tpl = (style.display == Display::Grid).then(|| {
                 let inline = dom
                     .get(handle.slot)
@@ -82,11 +104,24 @@ pub(super) fn resolve_layout_values(
     let Ok(Some((width, height, grid_tpl, cb_info))) = raw_layout else {
         return;
     };
+    let vertical = style.writing_mode.is_vertical();
     if let Some(w) = width {
-        data.props.insert("width".to_owned(), w);
+        let logical = if vertical {
+            "block-size"
+        } else {
+            "inline-size"
+        };
+        data.props.insert("width".to_owned(), w.clone());
+        data.props.insert(logical.to_owned(), w);
     }
     if let Some(h) = height {
-        data.props.insert("height".to_owned(), h);
+        let logical = if vertical {
+            "inline-size"
+        } else {
+            "block-size"
+        };
+        data.props.insert("height".to_owned(), h.clone());
+        data.props.insert(logical.to_owned(), h);
     }
     if let Some((cols, rows)) = grid_tpl {
         if let Some(c) = cols {

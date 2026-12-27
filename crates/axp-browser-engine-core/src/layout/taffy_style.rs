@@ -246,8 +246,8 @@ pub(super) fn translate_style(
         .map_or_else(
             || {
                 (
-                    resolve_taffy_width(slot, style, viewport, natural, calc),
-                    resolve_taffy_height(slot, style, viewport, natural, calc),
+                    resolve_taffy_width(slot, style, viewport, natural, cb, calc),
+                    resolve_taffy_height(slot, style, viewport, natural, cb, calc),
                 )
             },
             |(w, h)| (Dimension::length(w), Dimension::length(h)),
@@ -689,12 +689,19 @@ fn resolve_taffy_width(
     style: &ComputedStyle,
     viewport: Viewport,
     natural: Option<NaturalSize>,
+    cb: Option<super::taffy_measure::StretchCb>,
     calc: &mut CalcTable,
 ) -> Dimension {
     if style.is_size_contained() && style.width == Length::Auto {
         return Dimension::length(style.contain_intrinsic_width.fallback_px());
     }
-    if let Some(dim) = intrinsic_dimension(style.intrinsic_size_for(0)) {
+    let intrinsic = style.intrinsic_size_for(0);
+    if intrinsic == ComputedStyle::INTRINSIC_STRETCH {
+        return super::taffy_measure::resolve_stretch_dimension_with_cb(
+            style, true, viewport, cb, calc,
+        );
+    }
+    if let Some(dim) = intrinsic_dimension(intrinsic) {
         return dim;
     }
     match style.width {
@@ -727,12 +734,19 @@ fn resolve_taffy_height(
     style: &ComputedStyle,
     viewport: Viewport,
     natural: Option<NaturalSize>,
+    cb: Option<super::taffy_measure::StretchCb>,
     calc: &mut CalcTable,
 ) -> Dimension {
     if style.is_size_contained() && style.height == Length::Auto {
         return Dimension::length(style.contain_intrinsic_height.fallback_px());
     }
-    if let Some(dim) = intrinsic_dimension(style.intrinsic_size_for(3)) {
+    let intrinsic = style.intrinsic_size_for(3);
+    if intrinsic == ComputedStyle::INTRINSIC_STRETCH {
+        return super::taffy_measure::resolve_stretch_dimension_with_cb(
+            style, false, viewport, cb, calc,
+        );
+    }
+    if let Some(dim) = intrinsic_dimension(intrinsic) {
         return dim;
     }
     match style.height {

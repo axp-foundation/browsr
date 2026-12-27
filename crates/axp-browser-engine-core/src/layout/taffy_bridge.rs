@@ -21,9 +21,9 @@ pub(super) use super::taffy_extract::{
     build_child_ctx, make_layout_box, resolve_stacking, resolve_viewport_origin, should_skip_slot,
 };
 use super::taffy_measure::{
-    FlexStretchOverrides, StretchCb, apply_flex_stretch_overrides,
-    collect_flex_line_stretch_overrides, measure_node, requires_taffy_for_sizing,
-    translate_pseudo_style,
+    CalcSizeOverrides, FlexStretchOverrides, StretchCb, apply_calc_size_overrides,
+    apply_flex_stretch_overrides, collect_calc_size_overrides, collect_flex_line_stretch_overrides,
+    measure_node, requires_taffy_for_sizing, translate_pseudo_style,
 };
 use super::taffy_style::{
     FontRefCache, establishes_containing_block, is_collapsed_select, is_open_dialog_slot,
@@ -100,7 +100,9 @@ struct Bridge<'a, 'f> {
     arena: LayoutArena,
     inline_groups: Vec<Vec<u32>>,
     cb_stack: Vec<StretchCb>,
+    parent_stack: Vec<StretchCb>,
     flex_overrides: FlexStretchOverrides,
+    calc_size_overrides: CalcSizeOverrides,
     boxes: Vec<LayoutBox>,
     next_paint_order: u32,
 }
@@ -194,7 +196,9 @@ pub fn compute_layout_with_resources<'f>(
         arena: LayoutArena::default(),
         inline_groups: Vec::new(),
         cb_stack: Vec::new(),
+        parent_stack: Vec::new(),
         flex_overrides: FlexStretchOverrides::new(),
+        calc_size_overrides: CalcSizeOverrides::new(),
         boxes: Vec::with_capacity(dom.len()),
         next_paint_order: 0,
     };
@@ -228,11 +232,14 @@ pub fn compute_layout_with_resources<'f>(
     };
     run_compute(&mut bridge, root_id);
     let overrides = collect_flex_line_stretch_overrides(&bridge.arena, styles, root_id);
-    if !overrides.is_empty() {
+    let cs_overrides = collect_calc_size_overrides(&bridge.arena, styles, root_id);
+    if !overrides.is_empty() || !cs_overrides.is_empty() {
         bridge.arena = LayoutArena::default();
         bridge.inline_groups.clear();
         bridge.cb_stack.clear();
+        bridge.parent_stack.clear();
         bridge.flex_overrides = overrides;
+        bridge.calc_size_overrides = cs_overrides;
         visiting.fill(false);
         if let Some(rid) = bridge.build_node(root_slot, None, false, 0, &mut visiting) {
             root_id = rid;
@@ -307,6 +314,11 @@ impl<'a, 'f> Bridge<'a, 'f> {
         let default_style = ComputedStyle::default();
         let style = self.styles.get(&slot_idx).unwrap_or(&default_style);
         let is_vertical = style.writing_mode.is_vertical();
+        let stretch_cb = if matches!(style.position, Position::Absolute | Position::Fixed) {
+            self.cb_stack.last().copied()
+        } else {
+            self.parent_stack.last().copied()
+        };
         let mut taffy_style = translate_style(
             slot,
             style,
@@ -315,18 +327,25 @@ impl<'a, 'f> Bridge<'a, 'f> {
             self.viewport,
             self.images,
             self.base_url,
-            self.cb_stack.last().copied(),
+            stretch_cb,
+            &mut self.arena.calc,
+        );
+        apply_calc_size_overrides(
+            &mut taffy_style,
+            slot_idx,
+            style,
+            self.viewport,
+            stretch_cb,
+            &self.calc_size_overrides,
             &mut self.arena.calc,
         );
         apply_flex_stretch_overrides(&mut taffy_style, slot_idx, &self.flex_overrides);
+        let cur_cb = StretchCb::from_style(style);
         let pushed_cb = establishes_containing_block(style) || is_open_dialog_slot(slot);
         if pushed_cb {
-            self.cb_stack.push(StretchCb {
-                display: style.display,
-                padding_left: finite_or(style.padding.left, 0.0).max(0.0),
-                padding_top: finite_or(style.padding.top, 0.0).max(0.0),
-            });
+            self.cb_stack.push(cur_cb);
         }
+        self.parent_stack.push(cur_cb);
         apply_remembered_cis(self.dom, slot, style, &mut taffy_style);
         if let Some(vw) = super::taffy_style::vertical_block_width(
             self.dom,
@@ -434,6 +453,7 @@ impl<'a, 'f> Bridge<'a, 'f> {
             ));
         }
 
+        self.parent_stack.pop();
         if pushed_cb {
             self.cb_stack.pop();
         }
