@@ -3,21 +3,24 @@
 #![allow(dead_code)]
 
 use crate::css::{
-    BorderCollapse, BorderSides, CaptionSide, ComputedStyle, Display, Length, StyleMap,
-    TableStyleProps,
+    BorderCollapse, BorderSides, CaptionSide, ComputedStyle, Length, StyleMap, TableStyleProps,
 };
-use crate::dom::{NodeKind, NodeSlot, SlabDom};
+use crate::dom::{NodeSlot, SlabDom};
 
+use super::table_helpers::{
+    fallback_height_attr, is_cell_empty, is_hidden, is_ignorable_text, parse_rowspan, parse_span,
+    resolve_table_borders, transpose_result,
+};
 pub(super) use super::table_sizing::match_section_for;
 use super::table_sizing::{
-    apply_edge, build_cell_placements, build_col_placements, build_row_placements,
-    caption_min_width, cell_borders, clean_pos, compute_row_heights, is_caption_node, is_cell_node,
-    is_col_node, is_colgroup_node, is_row_node, layout_captions, prefix_positions, resolve_columns,
+    build_cell_placements, build_col_placements, build_row_placements, caption_min_width,
+    cell_borders, clean_pos, compute_row_heights, is_caption_node, is_cell_node, is_col_node,
+    is_colgroup_node, is_row_node, layout_captions, prefix_positions, resolve_columns,
     resolve_length_px, widen_columns,
 };
 use super::tree::Rect;
 
-const MAX_TABLE_SPAN: usize = 1000;
+pub(super) const MAX_TABLE_SPAN: usize = 1000;
 
 /// Intrinsic content measurements for a table cell or caption in CSS pixels.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -145,7 +148,7 @@ pub(super) struct RawCell {
     pub(super) style_height: Length,
     pub(super) border_box_sizing: bool,
     pub(super) padding: [f32; 4],
-    borders: BorderSides,
+    pub(super) borders: BorderSides,
     pub(super) is_empty: bool,
 }
 struct RawRow {
@@ -241,15 +244,27 @@ pub(super) fn compute_table_layout_with_basis(
 ) -> TableLayoutResult {
     let default_style = ComputedStyle::default();
     let table_style = styles.get(&table_slot).unwrap_or(&default_style);
+    let vertical = table_style.writing_mode.is_vertical();
     let table_zoom = super::table_bridge::style_zoom(Some(table_style));
-    let parts = collect_table_parts(dom, styles, table_slot, props.caption_side, table_zoom);
+    let parts = collect_table_parts(
+        dom,
+        styles,
+        table_slot,
+        props.caption_side,
+        table_zoom,
+        vertical,
+    );
     let (rows, mut cells, col_count) = place_occupancy_grid(&parts.groups);
     let geom = build_geometry(table_style, &mut cells, rows.len(), col_count, props);
     let scaled_measure = |s, w| super::table_bridge::measure_zoomed(measure_node, table_zoom, s, w);
 
-    let explicit_w =
-        explicit_w_override.or_else(|| resolve_length_px(table_style.width, available_width));
-    let explicit_h = explicit_h_override.or_else(|| resolve_length_px(table_style.height, 0.0));
+    let (tbl_w_len, tbl_h_len) = if vertical {
+        (table_style.height, table_style.width)
+    } else {
+        (table_style.width, table_style.height)
+    };
+    let explicit_w = explicit_w_override.or_else(|| resolve_length_px(tbl_w_len, available_width));
+    let explicit_h = explicit_h_override.or_else(|| resolve_length_px(tbl_h_len, 0.0));
     let avail_cols_w =
         (explicit_w.unwrap_or_else(|| clean_pos(available_width)) - geom.gaps_x).max(0.0);
     let col_widths = resolve_columns(
@@ -271,13 +286,42 @@ pub(super) fn compute_table_layout_with_basis(
         &scaled_measure,
     );
 
+    assemble_table_result(
+        col_count,
+        &parts,
+        &rows,
+        &cells,
+        col_widths,
+        row_heights,
+        &geom,
+        props,
+        explicit_w.is_some(),
+        vertical,
+        &scaled_measure,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn assemble_table_result(
+    col_count: usize,
+    parts: &TableParts,
+    rows: &[PlacedRow],
+    cells: &[PlacedCell],
+    col_widths: Vec<f32>,
+    row_heights: Vec<f32>,
+    geom: &GridGeometry,
+    props: TableStyleProps,
+    has_explicit_w: bool,
+    vertical: bool,
+    scaled_measure: &dyn Fn(u32, Option<f32>) -> TableIntrinsicSize,
+) -> TableLayoutResult {
     let raw_grid_w = col_widths.iter().copied().sum::<f32>() + geom.gaps_x;
     let cap_min_w = parts
         .captions
         .iter()
-        .map(|cap| caption_min_width(cap, &scaled_measure))
+        .map(|cap| caption_min_width(cap, scaled_measure))
         .fold(0.0_f32, f32::max);
-    let grid_w = if explicit_w.is_some() {
+    let grid_w = if has_explicit_w {
         raw_grid_w
     } else {
         raw_grid_w.max(cap_min_w)
@@ -291,20 +335,20 @@ pub(super) fn compute_table_layout_with_basis(
     let col_x = prefix_positions(&col_widths, geom.outer[3] + pad_x, geom.h_space);
     let grid_h = row_heights.iter().copied().sum::<f32>() + geom.gaps_y;
     let (captions, grid_y, total_height) =
-        layout_captions(&parts.captions, grid_w, grid_h, &scaled_measure);
+        layout_captions(&parts.captions, grid_w, grid_h, scaled_measure);
     let row_y = prefix_positions(&row_heights, grid_y + geom.outer[0] + pad_y, geom.v_space);
 
-    TableLayoutResult {
+    let mut result = TableLayoutResult {
         col_count,
         row_count: rows.len(),
-        rows: build_row_placements(&rows, &row_y, &row_heights, grid_w, &geom),
+        rows: build_row_placements(rows, &row_y, &row_heights, grid_w, geom),
         cells: build_cell_placements(
-            &cells,
+            cells,
             &col_x,
             &col_widths,
             &row_y,
             &row_heights,
-            &geom,
+            geom,
             props,
         ),
         colgroups: build_col_placements(
@@ -313,7 +357,7 @@ pub(super) fn compute_table_layout_with_basis(
             &col_widths,
             grid_y,
             grid_h,
-            &geom,
+            geom,
             pad_x,
             pad_y,
         ),
@@ -323,7 +367,7 @@ pub(super) fn compute_table_layout_with_basis(
             &col_widths,
             grid_y,
             grid_h,
-            &geom,
+            geom,
             pad_x,
             pad_y,
         ),
@@ -339,7 +383,11 @@ pub(super) fn compute_table_layout_with_basis(
         total_height,
         captions,
         outer_border: geom.outer,
+    };
+    if vertical {
+        transpose_result(&mut result);
     }
+    result
 }
 
 fn build_geometry(
@@ -403,6 +451,7 @@ fn collect_table_parts(
     table_slot: u32,
     side: CaptionSide,
     table_zoom: f32,
+    vertical: bool,
 ) -> TableParts {
     let mut parts = TableParts::default();
     let Some(table) = dom.get(table_slot) else {
@@ -452,7 +501,7 @@ fn collect_table_parts(
             });
         } else if let Some(sec) = match_section_for(tag, cst) {
             flush_anon(&mut anon_cells, &mut anon_rows, &mut bodies);
-            let grp = collect_row_group(dom, styles, cid, sec);
+            let grp = collect_row_group(dom, styles, cid, sec, vertical);
             match sec {
                 TableSection::Header => heads.push(grp),
                 TableSection::Body => bodies.push(grp),
@@ -460,10 +509,10 @@ fn collect_table_parts(
             }
         } else if is_row_node(ch, cst.map(|s| s.display)) {
             flush_cells(&mut anon_cells, &mut anon_rows);
-            anon_rows.push(collect_row(dom, styles, cid));
+            anon_rows.push(collect_row(dom, styles, cid, vertical));
         } else if !is_ignorable_text(ch) {
             let anon = !is_cell_node(ch, cst.map(|s| s.display));
-            anon_cells.push(make_cell(dom, styles, cid, ch, anon));
+            anon_cells.push(make_cell(dom, styles, cid, ch, anon, vertical));
         }
     }
     flush_anon(&mut anon_cells, &mut anon_rows, &mut bodies);
@@ -530,6 +579,7 @@ fn collect_row_group(
     styles: &StyleMap,
     group_slot: u32,
     section: TableSection,
+    vertical: bool,
 ) -> RawRowGroup {
     let (mut rows, mut anon_cells) = (Vec::new(), Vec::new());
     if let Some(group) = dom.get(group_slot) {
@@ -540,9 +590,16 @@ fn collect_row_group(
             let disp = styles.get(&cid).map(|s| s.display);
             if is_row_node(ch, disp) {
                 flush_cells(&mut anon_cells, &mut rows);
-                rows.push(collect_row(dom, styles, cid));
+                rows.push(collect_row(dom, styles, cid, vertical));
             } else if !is_ignorable_text(ch) {
-                anon_cells.push(make_cell(dom, styles, cid, ch, !is_cell_node(ch, disp)));
+                anon_cells.push(make_cell(
+                    dom,
+                    styles,
+                    cid,
+                    ch,
+                    !is_cell_node(ch, disp),
+                    vertical,
+                ));
             }
         }
     }
@@ -550,28 +607,44 @@ fn collect_row_group(
     RawRowGroup { section, rows }
 }
 
-fn collect_row(dom: &SlabDom, styles: &StyleMap, row_slot: u32) -> RawRow {
-    let style_height = styles.get(&row_slot).map_or(Length::Auto, |s| s.height);
+fn collect_row(dom: &SlabDom, styles: &StyleMap, row_slot: u32, vertical: bool) -> RawRow {
+    let st = styles.get(&row_slot);
+    let row_node = dom.get(row_slot);
+    let raw_h = if vertical {
+        st.map_or(Length::Auto, |s| s.width)
+    } else {
+        fallback_height_attr(
+            st.map_or(Length::Auto, |s| s.height),
+            row_node.and_then(|n| n.attr("height")),
+        )
+    };
     let mut cells = Vec::new();
-    if let Some(row) = dom.get(row_slot) {
+    if let Some(row) = row_node {
         for &cid in &row.children {
             let Some(ch) = dom.get(cid).filter(|n| !is_hidden(n, styles)) else {
                 continue;
             };
             if !is_ignorable_text(ch) {
                 let anon = !is_cell_node(ch, styles.get(&cid).map(|s| s.display));
-                cells.push(make_cell(dom, styles, cid, ch, anon));
+                cells.push(make_cell(dom, styles, cid, ch, anon, vertical));
             }
         }
     }
     RawRow {
         slot_index: Some(row_slot),
-        style_height,
+        style_height: raw_h,
         cells,
     }
 }
 
-fn make_cell(dom: &SlabDom, styles: &StyleMap, slot: u32, node: &NodeSlot, anon: bool) -> RawCell {
+fn make_cell(
+    dom: &SlabDom,
+    styles: &StyleMap,
+    slot: u32,
+    node: &NodeSlot,
+    anon: bool,
+    vertical: bool,
+) -> RawCell {
     let st = styles.get(&slot);
     let (colspan, rowspan_attr) = if anon {
         (1, 1)
@@ -598,20 +671,25 @@ fn make_cell(dom: &SlabDom, styles: &StyleMap, slot: u32, node: &NodeSlot, anon:
     } else {
         is_cell_empty(dom, styles, node)
     };
+    let (style_width, style_height) = if anon {
+        (Length::Auto, Length::Auto)
+    } else if vertical {
+        (
+            st.map_or(Length::Auto, |s| s.height),
+            st.map_or(Length::Auto, |s| s.width),
+        )
+    } else {
+        (
+            st.map_or(Length::Auto, |s| s.width),
+            fallback_height_attr(st.map_or(Length::Auto, |s| s.height), node.attr("height")),
+        )
+    };
     RawCell {
         slot_index: Some(slot),
         colspan,
         rowspan_attr,
-        style_width: if anon {
-            Length::Auto
-        } else {
-            st.map_or(Length::Auto, |s| s.width)
-        },
-        style_height: if anon {
-            Length::Auto
-        } else {
-            st.map_or(Length::Auto, |s| s.height)
-        },
+        style_width,
+        style_height,
         border_box_sizing: !anon && st.is_some_and(|s| s.border_box_sizing),
         padding,
         borders: if anon {
@@ -696,104 +774,11 @@ fn place_occupancy_grid(groups: &[RawRowGroup]) -> (Vec<PlacedRow>, Vec<PlacedCe
     (rows, cells, col_count)
 }
 
-fn resolve_table_borders(
-    ts: &ComputedStyle,
-    cells: &mut [PlacedCell],
-    rc: usize,
-    cc: usize,
-    collapse: bool,
-) -> [f32; 4] {
-    let table_sides = cell_borders(Some(ts));
-    if !collapse {
-        return table_sides.used_widths();
-    }
-    let mut h_e = vec![vec![0.0_f32; cc]; rc.saturating_add(1)];
-    let mut h_h = vec![vec![false; cc]; rc.saturating_add(1)];
-    let mut v_e = vec![vec![0.0_f32; cc.saturating_add(1)]; rc];
-    let mut v_h = vec![vec![false; cc.saturating_add(1)]; rc];
-    for c in 0..cc {
-        apply_edge(&mut h_e, &mut h_h, 0, c, table_sides.top);
-        apply_edge(&mut h_e, &mut h_h, rc, c, table_sides.bottom);
-    }
-    for r in 0..rc {
-        apply_edge(&mut v_e, &mut v_h, r, 0, table_sides.left);
-        apply_edge(&mut v_e, &mut v_h, r, cc, table_sides.right);
-    }
-    for cell in cells.iter() {
-        let (r0, r1) = (cell.row, cell.row + cell.rowspan);
-        let (c0, c1) = (cell.col, cell.col + cell.raw.colspan);
-        let b = cell.raw.borders;
-        for c in c0..c1 {
-            apply_edge(&mut h_e, &mut h_h, r0, c, b.top);
-            apply_edge(&mut h_e, &mut h_h, r1, c, b.bottom);
-        }
-        for r in r0..r1 {
-            apply_edge(&mut v_e, &mut v_h, r, c0, b.left);
-            apply_edge(&mut v_e, &mut v_h, r, c1, b.right);
-        }
-    }
-    let mh = |r: usize, c0: usize, c1: usize| {
-        let s = h_e.get(r).and_then(|row| row.get(c0..c1)).unwrap_or(&[]);
-        s.iter().copied().fold(0.0_f32, f32::max) * 0.5
-    };
-    let mv = |c: usize, r0: usize, r1: usize| {
-        let rs = v_e.get(r0..r1).unwrap_or(&[]);
-        rs.iter()
-            .filter_map(|r| r.get(c))
-            .copied()
-            .fold(0.0_f32, f32::max)
-            * 0.5
-    };
-    for cell in cells.iter_mut() {
-        let (r0, r1) = (cell.row, cell.row + cell.rowspan);
-        let (c0, c1) = (cell.col, cell.col + cell.raw.colspan);
-        cell.used_borders = [
-            mh(r0, c0, c1),
-            mv(c1, r0, r1),
-            mh(r1, c0, c1),
-            mv(c0, r0, r1),
-        ];
-    }
-    [mh(0, 0, cc), mv(cc, 0, rc), mh(rc, 0, cc), mv(0, 0, rc)]
-}
-
-fn parse_span(raw: Option<&str>, default: usize, max: usize) -> usize {
-    raw.and_then(|s| s.trim().parse::<usize>().ok())
-        .filter(|&n| n > 0)
-        .map_or(default, |n| n.min(max))
-}
-fn parse_rowspan(raw: Option<&str>) -> usize {
-    match raw.and_then(|s| s.trim().parse::<usize>().ok()) {
-        Some(0) => 0,
-        Some(n) => n.min(MAX_TABLE_SPAN),
-        None => 1,
-    }
-}
-fn is_hidden(slot: &NodeSlot, styles: &StyleMap) -> bool {
-    styles
-        .get(&slot.slot_index)
-        .is_some_and(|s| s.display == Display::None)
-}
-fn is_ignorable_text(slot: &NodeSlot) -> bool {
-    match &slot.kind {
-        NodeKind::Comment(_) => true,
-        NodeKind::Text(t) | NodeKind::CDataSection(t) => t.trim().is_empty(),
-        _ => false,
-    }
-}
-fn is_cell_empty(dom: &SlabDom, styles: &StyleMap, cell: &NodeSlot) -> bool {
-    cell.children.iter().all(|&cid| {
-        dom.get(cid).is_none_or(|ch| {
-            is_hidden(ch, styles) || (is_ignorable_text(ch) && ch.children.is_empty())
-        })
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::css::{BorderSide, BorderSideStyle, EmptyCells, TableLayoutMode};
-    use crate::dom::parse_html_chunked;
+    use crate::css::{BorderSide, BorderSideStyle, Display, EmptyCells, TableLayoutMode};
+    use crate::dom::{NodeKind, parse_html_chunked};
 
     fn find_first_tag(dom: &SlabDom, tag: &str) -> Option<u32> {
         let mut stack = vec![dom.document_slot()];
