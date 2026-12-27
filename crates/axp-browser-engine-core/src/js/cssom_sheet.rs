@@ -260,12 +260,85 @@ fn sheet_replace(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsV
     make_resolved_promise(vm, this)
 }
 
-fn sheet_insert_rule(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
-    let rule = arg_str(vm, args, 0).trim().to_owned();
-    let parsed_idx = match args.get(1).copied() {
-        Some(v) if !v.is_undefined() => Some(vm.to_number(v)),
-        _ => None,
+fn validate_and_canonicalize_style_rule(rule: &str) -> Result<String, ()> {
+    let Some((sel_raw, rest)) = rule.split_once('{') else {
+        return Ok(rule.to_owned());
     };
+    let sel = sel_raw.trim();
+    if sel.is_empty() || sel.starts_with('@') {
+        return Ok(rule.to_owned());
+    }
+    crate::css::parse_selector_list_strict(sel)?;
+    let canon = canonicalize_universal_pseudo(sel);
+    if canon == sel {
+        return Ok(rule.to_owned());
+    }
+    Ok(format!("{canon} {{{rest}"))
+}
+
+fn canonicalize_universal_pseudo(sel: &str) -> String {
+    let bytes = sel.as_bytes();
+    let mut out = String::with_capacity(sel.len());
+    let mut quote: Option<u8> = None;
+    let mut escaped = false;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if escaped {
+            out.push(b as char);
+            escaped = false;
+            i += 1;
+            continue;
+        }
+        if let Some(q) = quote {
+            if b == b'\\' {
+                escaped = true;
+            } else if b == q {
+                quote = None;
+            }
+            out.push(b as char);
+            i += 1;
+            continue;
+        }
+        if b == b'"' || b == b'\'' {
+            quote = Some(b);
+            out.push(b as char);
+            i += 1;
+            continue;
+        }
+        if b == b'*'
+            && bytes.get(i + 1) == Some(&b':')
+            && bytes.get(i + 2) == Some(&b':')
+            && is_compound_start(i.checked_sub(1).and_then(|p| bytes.get(p).copied()))
+        {
+            i += 1;
+            continue;
+        }
+        let Some(ch) = sel[i..].chars().next() else {
+            break;
+        };
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+fn is_compound_start(prev: Option<u8>) -> bool {
+    match prev {
+        None => true,
+        Some(p) => p.is_ascii_whitespace() || matches!(p, b',' | b'>' | b'+' | b'~' | b'('),
+    }
+}
+
+fn sheet_insert_rule(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
+    let raw_rule = arg_str(vm, args, 0).trim().to_owned();
+    let rule = validate_and_canonicalize_style_rule(&raw_rule)
+        .map_err(|()| dom_exception("SyntaxError", "invalid CSS selector"))?;
+    let parsed_idx = args
+        .get(1)
+        .copied()
+        .filter(|v| !v.is_undefined())
+        .map(|v| vm.to_number(v));
     let (idx, owner, joined) = {
         let Some(data) = get_this_data_mut::<CssStyleSheetData>(vm, this) else {
             return Err(type_error("invalid CSSStyleSheet instance"));
@@ -810,6 +883,40 @@ mod tests {
         assert_eq!(
             realm.format_value(out),
             "0|true|true|true|#t { color: red; }|1|#t|rgb(255, 0, 0)|0|"
+        );
+    }
+
+    #[test]
+    fn insert_rule_validates_and_canonicalizes_pseudo_elements() {
+        let (mut realm, _state) = setup_realm(
+            r#"<!doctype html><html><head><style id="s"></style></head><body></body></html>"#,
+        );
+        let out = realm
+            .eval(
+                r#"
+                var sheet = document.getElementById("s").sheet;
+                sheet.insertRule("*::before {}", 0);
+                var beforeSel = sheet.cssRules[0].selectorText;
+                sheet.insertRule("*::marker {}", 1);
+                var markerSel = sheet.cssRules[1].selectorText;
+                sheet.insertRule("::before::marker {}", 2);
+                sheet.insertRule("::part(my-part)::selection {}", 3);
+                var thrown = [];
+                for (var bad of ["::before *", "::before::before", "::file-selector-button::before", "::before::selection", "::selection.a", ":not(::selection)"]) {
+                    try {
+                        sheet.insertRule(bad + "{}", 0);
+                        thrown.push("no:" + bad);
+                    } catch (e) {
+                        thrown.push(e.name);
+                    }
+                }
+                [beforeSel, markerSel, sheet.cssRules.length, thrown.join(",")].join("|");
+                "#,
+            )
+            .unwrap();
+        assert_eq!(
+            realm.format_value(out),
+            "::before|::marker|4|SyntaxError,SyntaxError,SyntaxError,SyntaxError,SyntaxError,SyntaxError"
         );
     }
 }
