@@ -308,23 +308,67 @@ fn viewport_size_for_doc(vm: &Vm, doc_id: Option<u32>) -> (f64, f64) {
     active_viewport_size(vm)
 }
 
+fn parse_computed_px(raw: &str) -> Option<f64> {
+    let px = raw.trim().strip_suffix("px")?.trim().parse::<f64>().ok()?;
+    px.is_finite().then_some(px.max(0.0))
+}
+
+fn doc_padding_end_overflow(vm: &mut Vm, doc_id: Option<u32>, root_slots: &[(u32, u32)]) -> (f64, f64) {
+    let mut pad_r = 0.0_f64;
+    let mut pad_b = 0.0_f64;
+    for &(slot, generation) in root_slots {
+        let handle = ElementHandle {
+            slot,
+            generation,
+            doc_id,
+        };
+        let data = resolve_computed_style_data(vm, &handle);
+        if let Some(px) = data.props.get("padding-right").and_then(|s| parse_computed_px(s)) {
+            pad_r = pad_r.max(px);
+        }
+        if let Some(px) = data.props.get("padding-bottom").and_then(|s| parse_computed_px(s)) {
+            pad_b = pad_b.max(px);
+        }
+    }
+    (pad_r, pad_b)
+}
+
 fn max_scroll_for_doc(vm: &mut Vm, doc_id: Option<u32>) -> (f64, f64) {
     let (vp_w, vp_h) = viewport_size_for_doc(vm, doc_id);
-    let extents = compute_doc_layout(vm, doc_id, |dom, tree| {
-        let mut max_w = 0.0_f64;
-        let mut max_h = 0.0_f64;
-        for b in tree.boxes() {
-            if b.is_text {
-                continue;
+    let (max_w, max_h, child_max_w, child_max_h, root_slots) =
+        compute_doc_layout(vm, doc_id, |dom, tree| {
+            let mut max_w = 0.0_f64;
+            let mut max_h = 0.0_f64;
+            let mut child_max_w = 0.0_f64;
+            let mut child_max_h = 0.0_f64;
+            let mut roots = Vec::new();
+            for node in dom.iter_slots() {
+                if let Some(tag) = node.tag()
+                    && (tag.eq_ignore_ascii_case("html") || tag.eq_ignore_ascii_case("body"))
+                {
+                    roots.push((node.slot_index, node.generation));
+                }
             }
-            let _ = dom;
-            max_w = max_w.max(f64::from(b.bounds.x + b.bounds.width));
-            max_h = max_h.max(f64::from(b.bounds.y + b.bounds.height));
-        }
-        (max_w, max_h)
-    })
-    .unwrap_or((0.0, 0.0));
-    ((extents.0 - vp_w).max(0.0), (extents.1 - vp_h).max(0.0))
+            for b in tree.boxes() {
+                if b.is_text {
+                    continue;
+                }
+                let right = f64::from(b.bounds.x + b.bounds.width);
+                let bottom = f64::from(b.bounds.y + b.bounds.height);
+                max_w = max_w.max(right);
+                max_h = max_h.max(bottom);
+                if !roots.iter().any(|&(s, _)| s == b.slot_index) {
+                    child_max_w = child_max_w.max(right);
+                    child_max_h = child_max_h.max(bottom);
+                }
+            }
+            (max_w, max_h, child_max_w, child_max_h, roots)
+        })
+        .unwrap_or((0.0, 0.0, 0.0, 0.0, Vec::new()));
+    let (pad_r, pad_b) = doc_padding_end_overflow(vm, doc_id, &root_slots);
+    let total_w = max_w.max(child_max_w + pad_r);
+    let total_h = max_h.max(child_max_h + pad_b);
+    ((total_w - vp_w).max(0.0), (total_h - vp_h).max(0.0))
 }
 
 fn max_scroll_for_element(vm: &mut Vm, handle: &ElementHandle) -> (f64, f64) {
