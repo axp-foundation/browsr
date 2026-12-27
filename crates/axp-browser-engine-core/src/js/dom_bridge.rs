@@ -474,7 +474,6 @@ impl DomBridgeState {
             .then(|| f(&self.dom, index))
     }
 
-    /// Return the active document's URL (child iframe URL when executing in a child frame, else `base_url`).
     /// Return the active document's own URL (`about:srcdoc`, `about:blank`, child URL, or root URL).
     pub(crate) fn active_document_url(&self) -> Option<&str> {
         if let Some(doc_id) = self.active_doc
@@ -507,9 +506,14 @@ impl DomBridgeState {
     pub(crate) fn document_origin_for(&self, doc_id: Option<u32>) -> String {
         if let Some(id) = doc_id
             && let Some(child) = self.child_frames.get(&id)
-            && child.opaque_origin
         {
-            return "null".to_owned();
+            if child.opaque_origin {
+                return "null".to_owned();
+            }
+            if child.url.get(..5).is_some_and(|p| p.eq_ignore_ascii_case("blob:")) {
+                let base = child.inherited_origin_url.as_deref().filter(|u| !u.is_empty()).or(self.base_url.as_deref());
+                return super::dom_bridge_doc::origin_from_url_str(base);
+            }
         }
         let Some(url) = self.document_base_url_for(doc_id) else {
             return "null".to_owned();
@@ -625,6 +629,9 @@ impl DomBridgeState {
                         c.url.is_empty()
                             || c.url.eq_ignore_ascii_case("about:blank")
                             || c.url.eq_ignore_ascii_case("about:srcdoc")
+                            || c.url
+                                .get(..5)
+                                .is_some_and(|p| p.eq_ignore_ascii_case("blob:"))
                     })
         };
         oa == "null" && ob == "null" && is_inherited(doc_a) && is_inherited(doc_b)
