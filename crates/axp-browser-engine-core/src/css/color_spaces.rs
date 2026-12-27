@@ -171,24 +171,14 @@ fn parse_ext(v: &str, ctx: ColorParseContext, depth: usize) -> Option<Option<F64
     let (raw_name, rest) = v.split_once('(')?;
     let inner = rest.strip_suffix(')')?;
     let name = raw_name.to_ascii_lowercase();
-    let is_from = |s: &str| {
-        let t = s.trim_start();
-        t.get(..4).is_some_and(|k| k.eq_ignore_ascii_case("from"))
-            && t.as_bytes().get(4).is_some_and(u8::is_ascii_whitespace)
-    };
+    let t = inner.trim_start();
+    let is_from = t.get(..4).is_some_and(|k| k.eq_ignore_ascii_case("from"))
+        && t.as_bytes().get(4).is_some_and(u8::is_ascii_whitespace);
     let rel_kind = match name.as_str() {
-        "rgb" | "rgba" => Some(0),
-        "hsl" | "hsla" => Some(1),
-        "oklch" => Some(2),
-        "hwb" => Some(3),
-        "lab" => Some(4),
-        "oklab" => Some(5),
-        "lch" => Some(6),
-        _ => None,
+        "rgb" | "rgba" => Some(0), "hsl" | "hsla" => Some(1), "oklch" => Some(2),
+        "hwb" => Some(3), "lab" => Some(4), "oklab" => Some(5), "lch" => Some(6), _ => None,
     };
-    if let Some(kind) = rel_kind
-        && is_from(inner)
-    {
+    if let Some(kind) = rel_kind && is_from {
         return Some(parse_rel(inner, kind, ctx, depth));
     }
     let res = match name.as_str() {
@@ -228,10 +218,15 @@ fn parse_srgb_f64(v: &str) -> Option<F64C> {
     let has_comma = lhs.contains(',');
     let parts = split_top(lhs, if has_comma { ',' } else { ' ' });
     let (ch, alpha_tok) = match parts.as_slice() {
-        [a, b, c] => ([*a, *b, *c], a_tok),
+        [a, b, c] if !(has_comma && a_tok.is_some()) => ([*a, *b, *c], a_tok),
         [a, b, c, d] if has_comma && a_tok.is_none() => ([*a, *b, *c], Some(*d)),
         _ => return None,
     };
+    if has_comma && (ch.iter().chain(&alpha_tok).any(|t| t.eq_ignore_ascii_case("none"))
+        || if name.starts_with("rgb") {
+            ch.iter().any(|t| t.ends_with('%')) && ch.iter().any(|t| !t.ends_with('%'))
+        } else { !ch[1].ends_with('%') || !ch[2].ends_with('%') })
+    { return None; }
     let alpha = parse_alpha(alpha_tok)?;
     if name.starts_with("rgb") {
         let r = num_pct(ch[0], 255.0)?.clamp(0.0, 255.0) / 255.0;

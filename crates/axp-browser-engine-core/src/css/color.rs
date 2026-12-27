@@ -104,14 +104,14 @@ fn parse_hex_color(hex: &str) -> Option<Color> {
     }
 }
 
-fn split_color_args(inner: &str) -> Option<([&str; 3], Option<&str>)> {
+fn split_color_args(inner: &str) -> Option<([&str; 3], Option<&str>, bool)> {
     let trimmed = inner.trim();
     if trimmed.contains(',') {
         let parts: Vec<&str> = trimmed.split(',').map(str::trim).collect();
         if parts.len() < 3 || parts.len() > 4 {
             return None;
         }
-        return Some(([parts[0], parts[1], parts[2]], parts.get(3).copied()));
+        return Some(([parts[0], parts[1], parts[2]], parts.get(3).copied(), true));
     }
     let (channels_part, alpha_part) = match trimmed.split_once('/') {
         Some((lhs, rhs)) => (lhs.trim(), Some(rhs.trim())),
@@ -121,7 +121,11 @@ fn split_color_args(inner: &str) -> Option<([&str; 3], Option<&str>)> {
     if parts.len() != 3 {
         return None;
     }
-    Some(([parts[0], parts[1], parts[2]], alpha_part))
+    Some(([parts[0], parts[1], parts[2]], alpha_part, false))
+}
+
+fn is_none_tok(tok: &str) -> bool {
+    tok.eq_ignore_ascii_case("none")
 }
 
 fn parse_rgb_channel(tok: &str) -> Option<u8> {
@@ -154,7 +158,23 @@ fn parse_alpha_channel(tok: &str) -> Option<u8> {
 }
 
 fn parse_rgb_color(inner: &str) -> Option<Color> {
-    let ([r_tok, g_tok, b_tok], a_tok) = split_color_args(inner)?;
+    let ([r_tok, g_tok, b_tok], a_tok, has_comma) = split_color_args(inner)?;
+    if has_comma {
+        if [r_tok, g_tok, b_tok]
+            .into_iter()
+            .chain(a_tok)
+            .any(is_none_tok)
+        {
+            return None;
+        }
+        let pct_count = [r_tok, g_tok, b_tok]
+            .into_iter()
+            .filter(|t| t.ends_with('%'))
+            .count();
+        if pct_count != 0 && pct_count != 3 {
+            return None;
+        }
+    }
     let r = parse_rgb_channel(r_tok)?;
     let g = parse_rgb_channel(g_tok)?;
     let b = parse_rgb_channel(b_tok)?;
@@ -194,7 +214,17 @@ fn parse_hsl_component(tok: &str) -> Option<f32> {
 }
 
 fn parse_hsl_color(inner: &str) -> Option<Color> {
-    let ([h_tok, s_tok, l_tok], a_tok) = split_color_args(inner)?;
+    let ([h_tok, s_tok, l_tok], a_tok, has_comma) = split_color_args(inner)?;
+    if has_comma
+        && ([h_tok, s_tok, l_tok]
+            .into_iter()
+            .chain(a_tok)
+            .any(is_none_tok)
+            || !s_tok.ends_with('%')
+            || !l_tok.ends_with('%'))
+    {
+        return None;
+    }
     let h = parse_hue_deg(h_tok)?;
     let s = parse_hsl_component(s_tok)?;
     let l = parse_hsl_component(l_tok)?;
@@ -604,6 +634,20 @@ mod tests {
                 a: 128,
             })
         );
+        for invalid in [
+            "hsl(none, none, none)",
+            "hsla(none, none, none, none)",
+            "hsl(none, 100%, 50%)",
+            "hsla(120, 100%, 50%, none)",
+            "hsl(10, 50%, 0)",
+            "hsl(0, 50, 30%)",
+            "hsl(0, 50%, 30)",
+            "hsla(10, 50%, 0, 1)",
+            "hsl(0, 50, 30%, 1)",
+            "hsl(0, 50%, 30, 1)",
+        ] {
+            assert_eq!(parse_color(invalid), None, "should reject {invalid}");
+        }
     }
 
     #[test]
