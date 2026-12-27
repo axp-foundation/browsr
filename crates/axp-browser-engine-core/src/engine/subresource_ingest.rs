@@ -260,6 +260,7 @@ impl CoreRenderer {
         };
         let url_opt = super::bench_subresources::subresource_url_header(&completed.headers);
         let limits = self.active_js_limits();
+        let max_hints = self.max_subresource_hints();
         if !(200..300).contains(&completed.status) {
             if let Some(ref raw_url) = url_opt {
                 self.dispatch_dynamic_stylesheet_event(frame_id, raw_url, "error", limits);
@@ -291,6 +292,31 @@ impl CoreRenderer {
                 effective_css,
                 &stylesheet_base_url,
             );
+            for raw_img_url in super::frame_state::extract_css_image_urls(effective_css) {
+                if frame.pending_tick_subresources.len() >= max_hints {
+                    break;
+                }
+                let trimmed = raw_img_url.trim();
+                if trimmed.is_empty()
+                    || trimmed
+                        .get(..5)
+                        .is_some_and(|p| p.eq_ignore_ascii_case("data:"))
+                {
+                    continue;
+                }
+                let resolved = resolve_url_against_base(&stylesheet_base_url, trimmed);
+                if frame
+                    .seen_subresource_urls
+                    .insert(format!("img:{resolved}"))
+                {
+                    frame.pending_tick_subresources.push(
+                        axp_browser_ipc::WireSubresourceHint::get(
+                            axp_browser_ipc::WireSubresourceKind::Image,
+                            resolved,
+                        ),
+                    );
+                }
+            }
             frame.styles_dirty = true;
             frame.layout_dirty = true;
             frame.mutation_seq = frame.mutation_seq.saturating_add(1);
@@ -416,13 +442,15 @@ impl CoreRenderer {
                     max_hints,
                 );
             }
+        }
+        let mut writes = Vec::new();
+        if is_tracked {
+            writes = self.try_finalize_pending_scripts(frame_id);
+            writes.extend(self.try_finalize_pending_iframes(frame_id));
+        }
+        if let Some(raw_url) = url_opt {
             self.dispatch_dynamic_script_event(frame_id, raw_url, "error", limits);
         }
-        if !is_tracked {
-            return Vec::new();
-        }
-        let mut writes = self.try_finalize_pending_scripts(frame_id);
-        writes.extend(self.try_finalize_pending_iframes(frame_id));
         writes
     }
 
@@ -1793,7 +1821,7 @@ document.body.appendChild(s);
         let mut renderer = CoreRenderer::new();
         let html = r#"<!doctype html><html><body>
             <div id="out">pending</div>
-            <script id="orb-target" src="https://api.other.test/data.json"></script>
+            <script defer id="orb-target" src="https://api.other.test/data.json"></script>
             <script>
               document.getElementById("orb-target").addEventListener("error", function() {
                 document.getElementById("out").textContent = "blocked-error";
@@ -1832,6 +1860,170 @@ document.body.appendChild(s);
             "ORB-blocked JSON script must not raise SyntaxError, got: {:?}",
             renderer.last_script_error(frame_id)
         );
+    }
+
+    #[test]
+    fn script_inserted_after_many_images_is_still_requested() {
+        let mut renderer = CoreRenderer::new();
+        let html = r#"<!doctype html><html><body><script>
+            for (var i = 0; i < 1100; i++) {
+                var img = document.createElement("img");
+                img.src = "/img-" + i + ".png";
+                document.body.appendChild(img);
+            }
+            var chunk = document.createElement("script");
+            chunk.src = "/route-chunk.js";
+            document.body.appendChild(chunk);
+        </script></body></html>"#;
+        let RendererToHost::Navigated {
+            frame_id,
+            mut subresources,
+            ..
+        } = renderer
+            .open_url(1, "https://app.example.test/", Some(html), Vec::new())
+            .expect("open page")
+        else {
+            panic!("expected Navigated");
+        };
+        for _ in 0..3 {
+            let RendererToHost::TickFrameResult {
+                pending_subresources,
+                ..
+            } = renderer.tick_frame(frame_id, 0).expect("tick")
+            else {
+                panic!("expected TickFrameResult");
+            };
+            subresources.extend(pending_subresources);
+        }
+        assert!(
+            subresources
+                .iter()
+                .any(|h| h.raw_url.ends_with("/route-chunk.js")),
+            "route chunk was dropped from {} hints",
+            subresources.len()
+        );
+    }
+
+    #[test]
+    fn script_parsed_after_many_images_is_still_requested() {
+        let mut renderer = CoreRenderer::new();
+        let mut html = "<!doctype html><html><body>".to_owned();
+        for i in 0..1100 {
+            html.push_str(&format!("<img src=\"/img-{i}.png\">"));
+        }
+        html.push_str("<script src=\"/app.js\"></script></body></html>");
+        let RendererToHost::Navigated {
+            frame_id,
+            subresources,
+            ..
+        } = renderer
+            .open_url(1, "https://app.example.test/", Some(&html), Vec::new())
+            .expect("open page")
+        else {
+            panic!("expected Navigated");
+        };
+        assert_eq!(subresources.len(), axp_browser_ipc::MAX_SUBRESOURCE_HINTS);
+        let RendererToHost::TickFrameResult {
+            pending_subresources,
+            ..
+        } = renderer.tick_frame(frame_id, 0).expect("tick")
+        else {
+            panic!("expected TickFrameResult");
+        };
+        assert_eq!(
+            pending_subresources
+                .iter()
+                .filter(|h| h.raw_url.ends_with("/app.js"))
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn inline_scripts_wait_only_for_blocking_scripts_above_them() {
+        let mut renderer = CoreRenderer::new();
+        let html = r#"<!doctype html><html><body><div id="out"></div>
+            <script>function log(s) { document.getElementById("out").textContent += s + ";"; }
+                log("first");</script>
+            <script async src="/tracker.js"></script>
+            <script>log("after-async");</script>
+            <script defer src="/late.js"></script>
+            <script src="/blocking.js"></script>
+            <script>log("after-blocking");</script>
+        </body></html>"#;
+        let RendererToHost::Navigated { frame_id, .. } = renderer
+            .open_url(1, "https://app.example.test/", Some(html), Vec::new())
+            .expect("open page")
+        else {
+            panic!("expected Navigated");
+        };
+        let out = |renderer: &mut CoreRenderer| {
+            let RendererToHost::QuerySelectorTextResult { text, .. } = renderer
+                .query_selector_text(frame_id, "#out")
+                .expect("query out")
+            else {
+                panic!("unexpected query result");
+            };
+            text.unwrap_or_default()
+        };
+        assert_eq!(out(&mut renderer), "first;after-async;");
+        for (stream, name) in [(1, "late"), (2, "blocking")] {
+            let _ = renderer.ingest_completed_subresource(make_completed(
+                stream,
+                frame_id,
+                "script",
+                &format!("https://app.example.test/{name}.js"),
+                "text/javascript",
+                &format!("log('{name}');"),
+            ));
+        }
+        assert_eq!(
+            out(&mut renderer),
+            "first;after-async;blocking;after-blocking;"
+        );
+        let _ = renderer.ingest_completed_subresource(make_completed(
+            3,
+            frame_id,
+            "script",
+            "https://app.example.test/tracker.js",
+            "text/javascript",
+            "log('tracker');",
+        ));
+        assert_eq!(
+            out(&mut renderer),
+            "first;after-async;blocking;after-blocking;tracker;late;"
+        );
+    }
+
+    #[test]
+    fn live_pages_get_web_scale_script_budgets() {
+        let mut renderer = CoreRenderer::new();
+        let html = r#"<!doctype html><html><body><div id="out"></div><script>
+            var total = 0, fired = 0;
+            for (var i = 0; i < 300000; i++) total += 1;
+            function depth(n) { return n === 0 ? 0 : 1 + depth(n - 1); }
+            var d = depth(500);
+            for (var t = 0; t < 200; t++) setTimeout(function() { fired++; }, 0);
+            setTimeout(function() {
+                document.getElementById("out").textContent = total + "|" + d + "|" + fired;
+            }, 5);
+        </script></body></html>"#;
+        let RendererToHost::Navigated { frame_id, .. } = renderer
+            .open_url(1, "https://app.example.test/", Some(html), Vec::new())
+            .expect("open page")
+        else {
+            panic!("expected Navigated");
+        };
+        for _ in 0..4 {
+            renderer.tick_frame(frame_id, 10).expect("tick");
+        }
+        let RendererToHost::QuerySelectorTextResult { text, .. } = renderer
+            .query_selector_text(frame_id, "#out")
+            .expect("query out")
+        else {
+            panic!("unexpected query result");
+        };
+        assert_eq!(text.as_deref(), Some("300000|500|200"));
     }
 
     #[test]

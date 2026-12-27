@@ -17,17 +17,16 @@ use super::script_manifest::{
     collect_written_external_scripts, find_external_script_slot, find_inline_classic_script_slot,
 };
 
-pub(super) fn run_ordered_script_phases(
-    frame: &mut FrameState,
-    entries: &[PendingScriptEntry],
-    limits: JsLimits,
-    max_hints: usize,
-    fetch_cache: &Arc<FetchCacheMap>,
-    local_storage: &mut HashMap<String, String>,
-) {
-    let mut classic_items: Vec<(String, Option<(u32, u32)>)> = Vec::new();
-    let mut defer_items: Vec<(String, Option<(u32, u32)>)> = Vec::new();
-    let mut module_phase = Vec::new();
+/// Script sources matched to their elements and grouped by execution phase.
+#[derive(Default)]
+struct ScriptPhases {
+    classic: Vec<(String, Option<(u32, u32)>)>,
+    defer: Vec<(String, Option<(u32, u32)>)>,
+    module: Vec<(String, String)>,
+}
+
+fn resolve_script_phases(frame: &FrameState, entries: &[PendingScriptEntry]) -> ScriptPhases {
+    let mut phases = ScriptPhases::default();
 
     for entry in entries {
         match entry {
@@ -35,7 +34,7 @@ pub(super) fn run_ordered_script_phases(
             PendingScriptEntry::InlineClassic(src) => {
                 let slot =
                     find_inline_classic_script_slot(&frame.dom, src, &frame.executed_script_slots);
-                classic_items.push((src.clone(), slot));
+                phases.classic.push((src.clone(), slot));
             }
             PendingScriptEntry::ExternalClassic {
                 raw_url,
@@ -68,15 +67,15 @@ pub(super) fn run_ordered_script_phases(
                         .is_none()
                     {
                         if matches!(entry, PendingScriptEntry::ExternalClassic { .. }) {
-                            classic_items.push((code.to_string(), slot));
+                            phases.classic.push((code.to_string(), slot));
                         } else {
-                            defer_items.push((code.to_string(), slot));
+                            phases.defer.push((code.to_string(), slot));
                         }
                     }
                 }
             }
             PendingScriptEntry::InlineModule(src) => {
-                module_phase.push((frame.url.clone(), src.clone()));
+                phases.module.push((frame.url.clone(), src.clone()));
             }
             PendingScriptEntry::ExternalModule {
                 raw_url,
@@ -88,11 +87,82 @@ pub(super) fn run_ordered_script_phases(
                     .or_else(|| frame.module_sources.get(raw_url))
                     .map(|m| m.source.clone());
                 if let Some(source) = src {
-                    module_phase.push((resolved_url.clone(), source.to_string()));
+                    phases
+                        .module
+                        .push((resolved_url.clone(), source.to_string()));
                 }
             }
         }
     }
+    phases
+}
+
+/// Take the classic scripts that no loading parser-blocking script precedes.
+///
+/// Deferred, `async`, and module entries stay queued until every script has loaded.
+pub(super) fn take_unblocked_classic_entries(frame: &mut FrameState) -> Vec<PendingScriptEntry> {
+    let mut unblocked = Vec::new();
+    let mut waiting = Vec::new();
+    let mut blocked = false;
+    for entry in std::mem::take(&mut frame.pending_script_order) {
+        blocked = blocked
+            || matches!(
+                &entry,
+                PendingScriptEntry::ExternalClassic { resolved_url, .. }
+                    if frame.pending_script_urls.contains(resolved_url)
+            );
+        let is_classic = matches!(
+            entry,
+            PendingScriptEntry::InlineClassic(_) | PendingScriptEntry::ExternalClassic { .. }
+        );
+        if is_classic && !blocked {
+            unblocked.push(entry);
+        } else {
+            waiting.push(entry);
+        }
+    }
+    frame.pending_script_order = waiting;
+    unblocked
+}
+
+/// Run `entries` from [`take_unblocked_classic_entries`] while later scripts are still loading.
+pub(super) fn run_unblocked_classic_entries(
+    frame: &mut FrameState,
+    entries: &[PendingScriptEntry],
+    limits: JsLimits,
+    max_hints: usize,
+    fetch_cache: &Arc<FetchCacheMap>,
+    local_storage: &mut HashMap<String, String>,
+) {
+    let waiting = std::mem::take(&mut frame.pending_script_order);
+    let phases = resolve_script_phases(frame, entries);
+    run_classic_entries_with_write_pause(
+        frame,
+        phases.classic,
+        phases.defer,
+        &phases.module,
+        limits,
+        max_hints,
+        fetch_cache,
+        local_storage,
+    );
+    // A `document.write` pause leaves its remaining entries queued ahead of `waiting`.
+    frame.pending_script_order.extend(waiting);
+}
+
+pub(super) fn run_ordered_script_phases(
+    frame: &mut FrameState,
+    entries: &[PendingScriptEntry],
+    limits: JsLimits,
+    max_hints: usize,
+    fetch_cache: &Arc<FetchCacheMap>,
+    local_storage: &mut HashMap<String, String>,
+) {
+    let ScriptPhases {
+        classic: classic_items,
+        defer: defer_items,
+        module: module_phase,
+    } = resolve_script_phases(frame, entries);
 
     if run_classic_entries_with_write_pause(
         frame,

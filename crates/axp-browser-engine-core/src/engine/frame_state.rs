@@ -349,6 +349,7 @@ pub(super) fn discover_subresource_hints(
     max_hints: usize,
 ) -> Vec<WireSubresourceHint> {
     let mut hints: Vec<WireSubresourceHint> = Vec::new();
+    let mut queued = HashSet::new();
     let mut stack = vec![dom.document_slot()];
     let mut visited = 0usize;
     while let Some(idx) = stack.pop() {
@@ -373,35 +374,30 @@ pub(super) fn discover_subresource_hints(
                 stack.push(child);
             }
         }
-        let Some((kind, raw_url)) = slot_subresource_hint(slot) else {
-            continue;
-        };
-        let trimmed = raw_url.trim();
-        if trimmed.is_empty() || is_data_url(trimmed) {
-            continue;
-        }
-        let is_document = kind == WireSubresourceKind::Document;
-        if !is_document
-            && hints
-                .iter()
-                .any(|hint| hint.kind == kind && hint.raw_url == trimmed)
-        {
-            continue;
-        }
-        let mut hint = WireSubresourceHint::get(kind, trimmed.to_owned());
-        if is_document {
-            hint.iframe_slot = Some(slot.slot_index);
-            hint.iframe_size = Some(super::iframe_paint::iframe_attr_viewport_size(
-                dom,
-                slot.slot_index,
-            ));
-            if crate::js::parse_iframe_sandbox_flags(slot.attr("sandbox")).0 {
-                hint.request_origin = Some("null".to_owned());
+        for (kind, raw_url) in collect_slot_subresource_hints(dom, slot) {
+            let trimmed = raw_url.trim();
+            if trimmed.is_empty() || is_data_url(trimmed) {
+                continue;
             }
-        }
-        hints.push(hint);
-        if hints.len() >= max_hints {
-            break;
+            let is_document = kind == WireSubresourceKind::Document;
+            if !is_document && !queued.insert((std::mem::discriminant(&kind), trimmed.to_owned())) {
+                continue;
+            }
+            let mut hint = WireSubresourceHint::get(kind, trimmed.to_owned());
+            if is_document {
+                hint.iframe_slot = Some(slot.slot_index);
+                hint.iframe_size = Some(super::iframe_paint::iframe_attr_viewport_size(
+                    dom,
+                    slot.slot_index,
+                ));
+                if crate::js::parse_iframe_sandbox_flags(slot.attr("sandbox")).0 {
+                    hint.request_origin = Some("null".to_owned());
+                }
+            }
+            hints.push(hint);
+            if hints.len() >= max_hints {
+                return hints;
+            }
         }
     }
     hints
@@ -467,10 +463,68 @@ pub(super) fn drain_subresource_hints(
     std::mem::replace(queue, rest)
 }
 
-fn slot_subresource_hint(slot: &NodeSlot) -> Option<(WireSubresourceKind, &str)> {
-    let tag = slot.tag()?;
+fn collect_slot_subresource_hints(
+    dom: &SlabDom,
+    slot: &NodeSlot,
+) -> Vec<(WireSubresourceKind, String)> {
+    let Some(tag) = slot.tag() else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    if let Some((kind, url)) = slot_primary_hint(dom, slot, tag) {
+        out.push((kind, url));
+    }
+    if let Some(inline_style) = slot.attr("style") {
+        for url in extract_css_image_urls(inline_style) {
+            out.push((WireSubresourceKind::Image, url));
+        }
+    }
+    if tag.eq_ignore_ascii_case("style") {
+        let mut css = String::new();
+        for &child_idx in &slot.children {
+            if let Some(child) = dom.get(child_idx)
+                && let NodeKind::Text(ref t) = child.kind
+            {
+                css.push_str(t);
+            }
+        }
+        for url in extract_css_image_urls(&css) {
+            out.push((WireSubresourceKind::Image, url));
+        }
+    }
+    out
+}
+
+fn slot_primary_hint(
+    dom: &SlabDom,
+    slot: &NodeSlot,
+    tag: &str,
+) -> Option<(WireSubresourceKind, String)> {
     if tag.eq_ignore_ascii_case("img") {
-        return slot.attr("src").map(|u| (WireSubresourceKind::Image, u));
+        let srcset_url = slot
+            .attr("srcset")
+            .and_then(|ss| select_srcset_url(ss, slot.attr("sizes"), 1280.0, 1.0));
+        return srcset_url
+            .or_else(|| slot.attr("src").map(str::to_owned))
+            .map(|u| (WireSubresourceKind::Image, u));
+    }
+    if tag.eq_ignore_ascii_case("source") {
+        let in_picture = dom
+            .get(slot.parent)
+            .and_then(NodeSlot::tag)
+            .is_some_and(|t| t.eq_ignore_ascii_case("picture"));
+        if in_picture {
+            return slot
+                .attr("srcset")
+                .and_then(|ss| select_srcset_url(ss, slot.attr("sizes"), 1280.0, 1.0))
+                .map(|u| (WireSubresourceKind::Image, u));
+        }
+        return None;
+    }
+    if tag.eq_ignore_ascii_case("video") {
+        return slot
+            .attr("poster")
+            .map(|u| (WireSubresourceKind::Image, u.to_owned()));
     }
     if tag.eq_ignore_ascii_case("link") {
         let rel = slot.attr("rel");
@@ -481,18 +535,132 @@ fn slot_subresource_hint(slot: &NodeSlot) -> Option<(WireSubresourceKind, &str)>
         } else {
             None
         };
-        return kind.and_then(|k| slot.attr("href").map(|u| (k, u)));
+        return kind.and_then(|k| slot.attr("href").map(|u| (k, u.to_owned())));
     }
     if tag.eq_ignore_ascii_case("script") && slot.attr("nomodule").is_none() {
-        return slot.attr("src").map(|u| (WireSubresourceKind::Script, u));
+        return slot
+            .attr("src")
+            .map(|u| (WireSubresourceKind::Script, u.to_owned()));
     }
     if tag.eq_ignore_ascii_case("iframe") {
         return slot
             .attr("src")
             .filter(|u| !u.trim().eq_ignore_ascii_case("about:blank"))
-            .map(|u| (WireSubresourceKind::Document, u));
+            .map(|u| (WireSubresourceKind::Document, u.to_owned()));
     }
     None
+}
+
+/// Extract image URLs referenced by CSS `background(-image)`, `list-style(-image)`,
+/// `mask(-image)`, and `border-image(-source)` declarations.
+pub(super) fn extract_css_image_urls(css: &str) -> Vec<String> {
+    let mut urls = Vec::new();
+    for segment in css.split([';', '{', '}']) {
+        let Some((raw_prop, raw_val)) = segment.split_once(':') else {
+            continue;
+        };
+        let prop = raw_prop.trim().to_ascii_lowercase();
+        let is_image_prop = matches!(
+            prop.as_str(),
+            "background-image"
+                | "background"
+                | "list-style-image"
+                | "list-style"
+                | "mask-image"
+                | "mask"
+                | "-webkit-mask-image"
+                | "border-image-source"
+                | "border-image"
+        );
+        if is_image_prop {
+            urls.extend(crate::css::extract_css_url_refs(raw_val));
+        }
+    }
+    urls
+}
+
+/// Select the best candidate URL from an HTML `srcset` attribute using `sizes`, viewport width,
+/// and device pixel ratio.
+fn select_srcset_url(
+    srcset: &str,
+    sizes: Option<&str>,
+    viewport_w: f32,
+    dpr: f32,
+) -> Option<String> {
+    let mut width_cands: Vec<(f32, &str)> = Vec::new();
+    let mut density_cands: Vec<(f32, &str)> = Vec::new();
+    let mut rest = srcset.trim();
+    while !rest.is_empty() {
+        rest = rest.trim_start_matches(|c: char| c.is_ascii_whitespace() || c == ',');
+        if rest.is_empty() {
+            break;
+        }
+        let url_end = rest
+            .find(|c: char| c.is_ascii_whitespace())
+            .unwrap_or(rest.len());
+        let raw_url = rest[..url_end].trim_end_matches(',');
+        let had_trailing_comma = rest[..url_end].ends_with(',');
+        rest = &rest[url_end..];
+        if raw_url.is_empty() {
+            continue;
+        }
+        if had_trailing_comma {
+            density_cands.push((1.0, raw_url));
+            continue;
+        }
+        let desc_end = rest.find(',').unwrap_or(rest.len());
+        let desc = rest[..desc_end].trim();
+        rest = &rest[desc_end..];
+        if let Some(w_str) = desc.strip_suffix('w')
+            && let Ok(w) = w_str.trim().parse::<f32>()
+            && w > 0.0
+        {
+            width_cands.push((w, raw_url));
+        } else if let Some(x_str) = desc.strip_suffix('x')
+            && let Ok(x) = x_str.trim().parse::<f32>()
+            && x > 0.0
+        {
+            density_cands.push((x, raw_url));
+        } else if desc.is_empty() {
+            density_cands.push((1.0, raw_url));
+        }
+    }
+    if !width_cands.is_empty() {
+        let target_w = parse_sizes_fallback_px(sizes, viewport_w) * dpr.max(1.0);
+        return pick_best_candidate(&width_cands, target_w);
+    }
+    pick_best_candidate(&density_cands, dpr.max(1.0))
+}
+
+fn parse_sizes_fallback_px(sizes: Option<&str>, viewport_w: f32) -> f32 {
+    let Some(raw) = sizes else {
+        return viewport_w;
+    };
+    for part in raw.split(',') {
+        let tok = part.split_ascii_whitespace().last().unwrap_or("").trim();
+        if let Some(px) = tok.strip_suffix("px").and_then(|v| v.parse::<f32>().ok())
+            && px.is_finite()
+            && px > 0.0
+        {
+            return px;
+        }
+        if let Some(vw) = tok.strip_suffix("vw").and_then(|v| v.parse::<f32>().ok())
+            && vw.is_finite()
+            && vw > 0.0
+        {
+            return viewport_w * vw / 100.0;
+        }
+    }
+    viewport_w
+}
+
+fn pick_best_candidate(cands: &[(f32, &str)], target: f32) -> Option<String> {
+    cands
+        .iter()
+        .filter(|(val, _)| *val >= target)
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .or_else(|| cands.iter().max_by(|a, b| a.0.total_cmp(&b.0)))
+        .map(|(_, url)| (*url).to_owned())
 }
 
 fn is_data_url(url: &str) -> bool {

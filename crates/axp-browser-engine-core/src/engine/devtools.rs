@@ -308,6 +308,7 @@ fn truncate_field(input: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::subresource::CompletedSubresource;
 
     #[test]
     fn query_devtools_populates_dom_sources_storage_console_and_perf() {
@@ -341,6 +342,21 @@ mod tests {
             RendererToHost::Navigated { frame_id, .. } => frame_id,
             other => panic!("expected Navigated, got {other:?}"),
         };
+
+        let _ = renderer.ingest_completed_subresource(CompletedSubresource {
+            stream_id: 1,
+            status: 200,
+            headers: vec![
+                ("x-axp-frame-id".to_owned(), frame_id.to_string()),
+                ("x-axp-kind".to_owned(), "script".to_owned()),
+                (
+                    "x-axp-url".to_owned(),
+                    "https://example.test/assets/app.js".to_owned(),
+                ),
+                ("content-type".to_owned(), "text/javascript".to_owned()),
+            ],
+            body: Vec::new(),
+        });
 
         let snap = renderer.query_devtools(frame_id).expect("query_devtools");
         assert_eq!(snap.url, "https://example.test/page");

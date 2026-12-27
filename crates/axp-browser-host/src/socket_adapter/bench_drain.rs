@@ -13,6 +13,61 @@ use super::net_bridge::{
 };
 use crate::error::HostError;
 
+/// Release order for one batch of completed fetches.
+struct OrderedRelease<T> {
+    /// Per hint: whether it waits for earlier ordered hints.
+    ordered: Vec<bool>,
+    waiting: std::collections::HashMap<usize, Option<T>>,
+    next: usize,
+}
+
+impl<T> OrderedRelease<T> {
+    fn new(kinds: impl Iterator<Item = WireSubresourceKind>) -> Self {
+        Self {
+            ordered: kinds
+                .map(|kind| {
+                    matches!(
+                        kind,
+                        WireSubresourceKind::Script
+                            | WireSubresourceKind::Stylesheet
+                            | WireSubresourceKind::Document
+                    )
+                })
+                .collect(),
+            waiting: std::collections::HashMap::new(),
+            next: 0,
+        }
+    }
+
+    /// Record that hint `idx` completed and return every item that is now deliverable.
+    ///
+    /// `None` marks a hint that produced nothing, so later ordered hints stop waiting for it.
+    fn complete(&mut self, idx: usize, item: Option<T>) -> Vec<T> {
+        if !self.ordered.get(idx).copied().unwrap_or(false) {
+            return item.into_iter().collect();
+        }
+        self.waiting.insert(idx, item);
+        let mut ready = Vec::new();
+        while let Some(&ordered) = self.ordered.get(self.next) {
+            if ordered {
+                let Some(done) = self.waiting.remove(&self.next) else {
+                    break;
+                };
+                ready.extend(done);
+            }
+            self.next = self.next.saturating_add(1);
+        }
+        ready
+    }
+
+    /// Return items still waiting behind a hint that never completed, in batch order.
+    fn into_remaining(self) -> Vec<T> {
+        let mut rest: Vec<_> = self.waiting.into_iter().collect();
+        rest.sort_by_key(|(idx, _)| *idx);
+        rest.into_iter().filter_map(|(_, item)| item).collect()
+    }
+}
+
 impl SocketPairAdapter {
     pub(super) async fn finish_nav_subresources(
         &self,
@@ -187,8 +242,10 @@ impl SocketPairAdapter {
         }
     }
 
-    /// Fetch and push a single batch of subresources for `frame_id` without ticking the event loop,
-    /// streaming each completed subresource to the renderer immediately as it finishes.
+    /// Fetch and push a single batch of subresources for `frame_id` without ticking the event loop.
+    ///
+    /// Fonts, images, and fetches reach the renderer as soon as they finish. Scripts, stylesheets,
+    /// and documents keep their batch order, so a slow font never delays the script behind it.
     pub async fn fetch_and_push_subresources_batch(
         &self,
         frame_id: u64,
@@ -207,6 +264,7 @@ impl SocketPairAdapter {
         let fetch_https = self.fetch_https;
         let profile_id = self.profile_id.clone();
         let base_for_task = base_url.clone();
+        let mut release = OrderedRelease::new(hints.iter().map(|h| h.kind));
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let fetch_task = tokio::spawn(async move {
             fetch_page_subresources_streaming(
@@ -221,19 +279,20 @@ impl SocketPairAdapter {
             )
             .await
         });
-        let mut completed: Vec<(usize, FetchedSubresource)> = Vec::new();
-        while let Some((idx, item)) = rx.recv().await {
-            completed.push((idx, item));
-        }
-        completed.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.raw_url.cmp(&b.1.raw_url)));
         let mut total_pushed = 0u64;
-        for (_, item) in completed {
-            if self
-                .push_fetched_subresource(frame_id, &base_url, &item)
-                .await
-            {
-                total_pushed = total_pushed.saturating_add(1);
+        while let Some((idx, item)) = rx.recv().await {
+            for item in release.complete(idx, item) {
+                let pushed = self
+                    .push_fetched_subresource(frame_id, &base_url, &item)
+                    .await;
+                total_pushed = total_pushed.saturating_add(u64::from(pushed));
             }
+        }
+        for item in release.into_remaining() {
+            let pushed = self
+                .push_fetched_subresource(frame_id, &base_url, &item)
+                .await;
+            total_pushed = total_pushed.saturating_add(u64::from(pushed));
         }
         if let Ok(fetch_failures) = fetch_task.await {
             self.subresource_errors
@@ -357,5 +416,27 @@ impl SocketPairAdapter {
             .drain_subresources_or_nav(frame_id, initial_hints)
             .await?;
         Ok(pushed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slow_font_never_delays_scripts_and_scripts_keep_order() {
+        use WireSubresourceKind::{Font, Script, Stylesheet};
+        let kinds = [Font, Stylesheet, Font, Script, Script, Script];
+        let mut release = OrderedRelease::new(kinds.into_iter());
+        assert_eq!(release.complete(4, Some("b.js")), Vec::<&str>::new());
+        assert_eq!(release.complete(2, Some("fast.woff2")), ["fast.woff2"]);
+        assert_eq!(release.complete(3, Some("a.js")), Vec::<&str>::new());
+        assert_eq!(release.complete(1, None), ["a.js", "b.js"]);
+        assert_eq!(release.complete(5, Some("c.js")), ["c.js"]);
+        assert_eq!(release.complete(0, Some("slow.woff2")), ["slow.woff2"]);
+
+        let mut stalled = OrderedRelease::new([Script, Script].into_iter());
+        assert_eq!(stalled.complete(1, Some("b.js")), Vec::<&str>::new());
+        assert_eq!(stalled.into_remaining(), ["b.js"]);
     }
 }

@@ -103,6 +103,21 @@ impl Default for JsLimits {
 }
 
 impl JsLimits {
+    /// Return limits for live web pages.
+    ///
+    /// Uses the benchmark resource budgets, because real applications exceed the small
+    /// [`Default`] budgets during startup. Runaway scripts are stopped by the default
+    /// wall-clock turn ceiling, and each turn drains at most one animation tick.
+    #[must_use]
+    pub fn web_page() -> Self {
+        let defaults = Self::default();
+        Self {
+            hard_turn_ceiling_ms: defaults.hard_turn_ceiling_ms,
+            raf_mode: defaults.raf_mode,
+            ..Self::benchmark()
+        }
+    }
+
     /// Return benchmark-oriented limits with expanded iteration, DOM, timer, and timing budgets.
     #[must_use]
     pub fn benchmark() -> Self {

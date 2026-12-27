@@ -18,12 +18,12 @@ pub(super) enum PendingScriptEntry {
     ImportMap(String),
     /// Inline classic JavaScript `<script>`.
     InlineClassic(String),
-    /// External classic `<script src="...">` without `defer`.
+    /// Parser-blocking external classic `<script src="...">`.
     ExternalClassic {
         raw_url: String,
         resolved_url: String,
     },
-    /// External classic `<script src="..." defer>`.
+    /// External classic `<script src="...">` with `defer` or `async`.
     ExternalDefer {
         raw_url: String,
         resolved_url: String,
@@ -86,7 +86,8 @@ pub(super) fn collect_ordered_scripts(dom: &SlabDom, base_url: &str) -> ScriptMa
             let is_module = raw_type.eq_ignore_ascii_case("module");
             let is_importmap = raw_type.eq_ignore_ascii_case("importmap");
             let is_classic = is_classic_script_type(raw_type);
-            let is_defer = slot.attr("defer").is_some();
+            // An `async` script never blocks the parser, so it runs in the deferred group.
+            let is_defer = slot.attr("defer").is_some() || slot.attr("async").is_some();
             if is_classic && slot.attr("nomodule").is_some() {
                 continue;
             }

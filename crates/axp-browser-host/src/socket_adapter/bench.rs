@@ -4,15 +4,10 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use axp_browser_ipc::{
-    HostToRenderer, MAX_BENCH_SUBRESOURCE_HINTS, MAX_SUBRESOURCE_HINTS, RendererToHost,
-    WireSubresourceHint,
-};
+use axp_browser_ipc::{HostToRenderer, MAX_SUBRESOURCE_HINTS, RendererToHost, WireSubresourceHint};
 
 use super::adapter::SocketPairAdapter;
-use super::net_bridge::{
-    MAX_BENCH_SUBRESOURCE_BYTES, MAX_SUBRESOURCE_BYTES, fetch_single_hint, host_key_for_url,
-};
+use super::net_bridge::{MAX_SUBRESOURCE_BYTES, fetch_single_hint, host_key_for_url};
 use super::url_util::{TabFetchLimiter, acquire_fetch_permits};
 use super::wire_codec::unexpected_or_error;
 use crate::error::HostError;
@@ -78,8 +73,7 @@ pub struct QuerySelectorTextOutcome {
 impl SocketPairAdapter {
     /// Enable or disable opt-in benchmark mode on both host and renderer.
     ///
-    /// Benchmark mode raises the per-subresource fetch cap to 8 MiB, allows up to
-    /// 256 subresource hints per round, and configures `JsLimits::benchmark()`.
+    /// Benchmark mode configures `JsLimits::benchmark()`.
     pub async fn set_bench_mode(&self, enabled: bool) -> Result<bool, HostError> {
         let reply = self.call(HostToRenderer::SetBenchMode { enabled }).await?;
         match reply {
@@ -99,20 +93,12 @@ impl SocketPairAdapter {
 
     /// Return the active per-round subresource hint limit.
     pub(super) fn max_subresource_hints(&self) -> usize {
-        if self.is_bench_mode() {
-            MAX_BENCH_SUBRESOURCE_HINTS
-        } else {
-            MAX_SUBRESOURCE_HINTS
-        }
+        MAX_SUBRESOURCE_HINTS
     }
 
     /// Return the active per-subresource response byte limit.
     pub(super) fn max_subresource_bytes(&self) -> usize {
-        if self.is_bench_mode() {
-            MAX_BENCH_SUBRESOURCE_BYTES
-        } else {
-            MAX_SUBRESOURCE_BYTES
-        }
+        MAX_SUBRESOURCE_BYTES
     }
 
     /// Advance a frame's event loop, draining due timers and one `rAF` wave.
