@@ -475,9 +475,11 @@ fn is_valid_anim_name(tok: &str) -> bool {
     ) {
         return false;
     }
-    tok.starts_with('"')
-        || tok.starts_with('\'')
-        || unq
+    if tok.starts_with('"') || tok.starts_with('\'') {
+        return true;
+    }
+    !unq.starts_with(|c: char| c.is_ascii_digit())
+        && unq
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
@@ -514,26 +516,26 @@ fn parse_single_animation_layer(layer: &str) -> Option<AnimLayer> {
                 return None;
             }
             duration = Some("auto".to_owned());
-        } else if let Some(tf) = TimingFunction::parse(&lower) {
-            if timing.replace(tf.to_css_string()).is_some() {
-                return None;
-            }
-        } else if let Some(ic) = AnimationIterationCount::parse(&lower) {
-            if count.replace(ic.to_css_string()).is_some() {
-                return None;
-            }
-        } else if let Some(dir) = AnimationDirection::parse(&lower) {
-            if direction.replace(dir.as_str().to_owned()).is_some() {
-                return None;
-            }
-        } else if let Some(fm) = AnimationFillMode::parse(&lower) {
-            if fill_mode.replace(fm.as_str().to_owned()).is_some() {
-                return None;
-            }
-        } else if let Some(ps) = AnimationPlayState::parse(&lower) {
-            if play_state.replace(ps.as_str().to_owned()).is_some() {
-                return None;
-            }
+        } else if timing.is_none()
+            && let Some(tf) = TimingFunction::parse(&lower)
+        {
+            timing = Some(tf.to_css_string());
+        } else if count.is_none()
+            && let Some(ic) = AnimationIterationCount::parse(&lower)
+        {
+            count = Some(ic.to_css_string());
+        } else if direction.is_none()
+            && let Some(dir) = AnimationDirection::parse(&lower)
+        {
+            direction = Some(dir.as_str().to_owned());
+        } else if fill_mode.is_none()
+            && let Some(fm) = AnimationFillMode::parse(&lower)
+        {
+            fill_mode = Some(fm.as_str().to_owned());
+        } else if play_state.is_none()
+            && let Some(ps) = AnimationPlayState::parse(&lower)
+        {
+            play_state = Some(ps.as_str().to_owned());
         } else if name.is_none() && is_valid_anim_name(tok) {
             let unq = unquote_ident(tok);
             name = Some(if unq.eq_ignore_ascii_case("none") {
@@ -854,6 +856,27 @@ mod tests {
         assert_eq!(get(&multi, "animation-fill-mode"), Some("both, none"));
         assert_eq!(get(&multi, "animation-play-state"), Some("paused, running"));
         assert_eq!(get(&multi, "animation-name"), Some("anim, none"));
+
+        for (input, expected_name) in [
+            ("ease", "none"),
+            ("ease ease", "ease"),
+            ("ease linear", "linear"),
+            ("infinite", "none"),
+            ("infinite infinite", "infinite"),
+            ("none forwards", "forwards"),
+            ("normal normal", "normal"),
+            ("normal reverse", "reverse"),
+            ("running running", "running"),
+            ("running paused", "paused"),
+        ] {
+            let expanded = expand_animation_shorthand(input).expect(input);
+            assert_eq!(
+                get(&expanded, "animation-name"),
+                Some(expected_name),
+                "{input}"
+            );
+        }
+        assert!(expand_animation_shorthand("1 2").is_none());
     }
 
     #[test]
