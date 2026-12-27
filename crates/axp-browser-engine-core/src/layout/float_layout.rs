@@ -172,6 +172,75 @@ pub(super) fn has_float_or_clear(
     false
 }
 
+fn collapse_margins(a: f32, b: f32) -> f32 {
+    if a >= 0.0 && b >= 0.0 {
+        a.max(b)
+    } else if a < 0.0 && b < 0.0 {
+        a.min(b)
+    } else {
+        a + b
+    }
+}
+
+fn is_self_collapsing_block(style: &crate::css::ComputedStyle, height: f32) -> bool {
+    let [bt, _, bb, _] = style.border_sides.used_widths();
+    height <= 0.0
+        && bt <= 0.0
+        && bb <= 0.0
+        && style.padding.top <= 0.0
+        && style.padding.bottom <= 0.0
+        && !establishes_bfc(style)
+}
+
+struct MarginState {
+    base_y: f32,
+    pending_margin: f32,
+    at_top: bool,
+    can_collapse_parent_top: bool,
+    parent_mt: f32,
+    parent_shift_y: f32,
+}
+
+impl MarginState {
+    fn effective_cursor_y(&mut self, mt: f32) -> f32 {
+        if self.at_top {
+            if self.can_collapse_parent_top {
+                let collapsed = collapse_margins(self.parent_mt, mt);
+                self.parent_shift_y = self.parent_shift_y.max(collapsed - self.parent_mt);
+                self.base_y - mt
+            } else {
+                self.base_y
+            }
+        } else {
+            self.base_y + collapse_margins(self.pending_margin, mt) - mt
+        }
+    }
+
+    fn advance(
+        &mut self,
+        style: &crate::css::ComputedStyle,
+        orig_h: f32,
+        next_y: f32,
+        mt: f32,
+        mb: f32,
+    ) {
+        if is_self_collapsing_block(style, orig_h) {
+            if !self.at_top || !self.can_collapse_parent_top {
+                self.pending_margin =
+                    collapse_margins(collapse_margins(self.pending_margin, mt), mb);
+            }
+        } else {
+            self.at_top = false;
+            self.base_y = next_y - mb;
+            self.pending_margin = mb;
+        }
+    }
+}
+
+fn finite_margin(v: f32) -> f32 {
+    if v.is_finite() { v } else { 0.0 }
+}
+
 /// Reflow extracted block children according to CSS 2.1 float and clear rules.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn reflow_float_children(
@@ -185,15 +254,24 @@ pub(super) fn reflow_float_children(
     boxes: &mut [super::tree::LayoutBox],
 ) {
     let default_style = crate::css::ComputedStyle::default();
-    let bw = if parent_style.border_width.is_finite() {
-        parent_style.border_width.max(0.0)
-    } else {
-        0.0
+    let [pbt, _, pbb, pbl] = parent_style.border_sides.used_widths();
+    let bw = finite_margin(parent_style.border_width).max(0.0);
+    let mut float_ctx =
+        FloatContext::with_origin(parent_style.padding.left.max(0.0) + pbl, container_w);
+    let mut ms = MarginState {
+        base_y: parent_style.padding.top.max(0.0) + pbt,
+        pending_margin: 0.0,
+        at_top: true,
+        can_collapse_parent_top: !establishes_bfc(parent_style)
+            && pbt <= 0.0
+            && parent_style.padding.top <= 0.0
+            && matches!(
+                parent_style.align_content.keyword,
+                crate::css::AlignKeyword::Normal | crate::css::AlignKeyword::Auto
+            ),
+        parent_mt: finite_margin(parent_style.margin.top),
+        parent_shift_y: 0.0,
     };
-    let start_x = parent_style.padding.left.max(0.0) + bw;
-    let start_y = parent_style.padding.top.max(0.0) + bw;
-    let mut float_ctx = FloatContext::with_origin(start_x, container_w);
-    let mut cursor_y = start_y;
 
     for rec in records {
         if rec.is_out_of_flow || rec.start_idx >= rec.end_idx {
@@ -209,33 +287,62 @@ pub(super) fn reflow_float_children(
             first.bounds.height,
         );
         let style = styles.get(&rec.slot_idx).unwrap_or(&default_style);
-        let (tx, ty, next_y, new_w) = place_bfc_child(
-            &mut float_ctx,
-            rec.slot_idx,
-            style,
-            orig_w,
-            orig_h,
-            cursor_y,
-        );
-        cursor_y = next_y;
-        let dx = (parent_x + tx) - orig_x;
-        let dy = (parent_y + ty) - orig_y;
+        let (tx, ty, new_w) = if float_side_from_css(style.float).is_some() {
+            let (tx, ty, _, nw) = place_bfc_child(
+                &mut float_ctx,
+                rec.slot_idx,
+                style,
+                orig_w,
+                orig_h,
+                ms.base_y,
+            );
+            (tx, ty, nw)
+        } else {
+            let (mt, mb) = (
+                finite_margin(style.margin.top),
+                finite_margin(style.margin.bottom),
+            );
+            let cursor_y = ms.effective_cursor_y(mt);
+            let (tx, ty, next_y, nw) = place_bfc_child(
+                &mut float_ctx,
+                rec.slot_idx,
+                style,
+                orig_w,
+                orig_h,
+                cursor_y,
+            );
+            ms.advance(style, orig_h, next_y, mt, mb);
+            (tx, ty, nw)
+        };
         if let Some(slice) = boxes.get_mut(rec.start_idx..rec.end_idx) {
-            translate_boxes(slice, dx, dy);
-            if let Some(w) = new_w
-                && let Some(b) = slice.first_mut()
-            {
+            translate_boxes(slice, (parent_x + tx) - orig_x, (parent_y + ty) - orig_y);
+            if let (Some(w), Some(b)) = (new_w, slice.first_mut()) {
                 b.bounds.width = w;
             }
         }
     }
 
-    if parent_style.height == crate::css::Length::Auto && establishes_bfc(parent_style) {
-        let content_bottom = cursor_y.max(float_ctx.lowest_float_bottom(None));
-        let pad_b = parent_style.padding.bottom.max(0.0);
-        let total_h = (content_bottom + pad_b + bw).max(0.0);
+    if ms.parent_shift_y.abs() > 1e-4 {
         if let Some(pbox) = boxes.get_mut(parent_box_idx) {
-            pbox.bounds.height = pbox.bounds.height.max(total_h);
+            pbox.bounds.y += ms.parent_shift_y;
+        }
+        for rec in records {
+            if let Some(slice) = boxes.get_mut(rec.start_idx..rec.end_idx) {
+                translate_boxes(slice, 0.0, ms.parent_shift_y);
+            }
+        }
+    }
+
+    if parent_style.height == crate::css::Length::Auto {
+        let pad_b = parent_style.padding.bottom.max(0.0);
+        if establishes_bfc(parent_style) {
+            let total_h =
+                (ms.base_y.max(float_ctx.lowest_float_bottom(None)) + pad_b + pbb.max(bw)).max(0.0);
+            if let Some(pbox) = boxes.get_mut(parent_box_idx) {
+                pbox.bounds.height = pbox.bounds.height.max(total_h);
+            }
+        } else if let Some(pbox) = boxes.get_mut(parent_box_idx) {
+            pbox.bounds.height = (ms.base_y + pad_b + pbb.max(bw)).max(0.0);
         }
     }
 }
