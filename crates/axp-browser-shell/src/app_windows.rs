@@ -131,6 +131,8 @@ pub struct WindowCtx {
     pub layout_revision: u64,
     /// Most recent laid-out chrome geometry.
     pub last_layout: Option<ShellLayout>,
+    /// Size of the page image that fills the content area.
+    pub page_size: Option<(u32, u32)>,
     /// Last OS cursor icon applied via `window.set_cursor` (for deduplication).
     pub last_cursor: CursorIcon,
     /// Last pointer position in physical pixels.
@@ -554,8 +556,8 @@ pub(super) fn dispatch_content_pane_button(
     pending_inputs: &mut Vec<axp_browser_present::ViewerInputEvent>,
     button_state: winit::event::ElementState,
     button: winit::event::MouseButton,
-    local_x: f32,
-    local_y: f32,
+    page_x: f32,
+    page_y: f32,
 ) -> (bool, Vec<axp_browser_proto::ShellControlCommand>) {
     let on_internal = state
         .active_tab()
@@ -587,8 +589,8 @@ pub(super) fn dispatch_content_pane_button(
     }
     if !on_internal {
         let (x, y) = (
-            crate::app_events::css_coord_u32(local_x),
-            crate::app_events::css_coord_u32(local_y),
+            crate::app_events::css_coord_u32(page_x),
+            crate::app_events::css_coord_u32(page_y),
         );
         let code = crate::app_events::mouse_button_code(button);
         let ev = match button_state {

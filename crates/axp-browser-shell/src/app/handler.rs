@@ -457,6 +457,7 @@ impl ShellApp {
             transform,
             layout_revision: 1,
             last_layout: None,
+            page_size: None,
             last_cursor: CursorIcon::Default,
             last_pointer_phys: (0.0, 0.0),
             redraw_scheduled: false,
