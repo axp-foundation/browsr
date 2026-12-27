@@ -1,8 +1,61 @@
 //! Rule block splitting, nested rule formatting, and declaration helpers for CSSOM rules.
 
-use crate::css::{is_supported_property, is_valid_custom_property_name, validate_property_value};
+use crate::css::{
+    is_supported_property, is_valid_custom_property_name, parse_an_plus_b, validate_property_value,
+};
 
 use super::cssom_sheet::split_top_level_rules;
+
+/// Validate and canonically serialize `:nth-child(...)` / `:nth-of-type(...)` /
+/// `:nth-last-child(...)` / `:nth-last-of-type(...)` `An+B` expressions in a selector.
+pub(super) fn normalize_nth_selectors(selector: &str) -> Option<String> {
+    const NTH_FNS: [&str; 4] = [
+        ":nth-last-of-type(",
+        ":nth-last-child(",
+        ":nth-of-type(",
+        ":nth-child(",
+    ];
+    let mut out = String::with_capacity(selector.len());
+    let mut rest = selector;
+    while !rest.is_empty() {
+        let mut found: Option<(usize, usize)> = None;
+        let lower = rest.to_ascii_lowercase();
+        for f in NTH_FNS {
+            if let Some(pos) = lower.find(f)
+                && found.is_none_or(|(best, _)| pos < best)
+            {
+                found = Some((pos, f.len()));
+            }
+        }
+        let Some((pos, prefix_len)) = found else {
+            out.push_str(rest);
+            break;
+        };
+        out.push_str(&rest[..pos + prefix_len]);
+        let after = &rest[pos + prefix_len..];
+        let close = after.find(')')?;
+        let arg = after[..close].trim();
+        let (anb_part, of_part) = split_nth_of_clause(arg);
+        let parsed = parse_an_plus_b(anb_part)?;
+        out.push_str(&parsed.to_css_string());
+        if let Some(of_sel) = of_part {
+            out.push_str(" of ");
+            out.push_str(of_sel.trim());
+        }
+        out.push(')');
+        rest = &after[close + 1..];
+    }
+    Some(out)
+}
+
+fn split_nth_of_clause(arg: &str) -> (&str, Option<&str>) {
+    let lower = arg.to_ascii_lowercase();
+    if let Some(idx) = lower.find(" of ") {
+        (&arg[..idx], Some(&arg[idx + 4..]))
+    } else {
+        (arg, None)
+    }
+}
 
 pub(super) fn extract_selector_text(rule: &str) -> &str {
     rule.split_once('{').map_or("", |(sel, _)| sel.trim())
