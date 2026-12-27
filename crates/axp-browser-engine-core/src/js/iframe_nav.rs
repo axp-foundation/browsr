@@ -9,9 +9,9 @@ use ecmar::{EcmaResult, Handle, HostData, JsValue, Vm};
 
 use crate::js::dom_bridge::with_bridge;
 use crate::js::ecmar_rt::{
-    arg, arg_str, define_stateless_method, get_prop, get_this_data, get_vm_data,
-    install_host_data_object, js_bool, js_str, js_undef, pin_internal_gc_root, set_prop,
-    set_vm_data, type_error,
+    arg, arg_str, call_reflect_method, define_stateless_method, get_prop, get_this_data,
+    get_vm_data, install_host_data_object, js_bool, js_str, js_undef, pin_internal_gc_root,
+    set_prop, set_vm_data, type_error,
 };
 use crate::js::iframe::{ChildWindowHandle, child_window_store, child_window_store_mut};
 use crate::js::iframe_lifecycle::{is_callable, restore_window_globals, swap_window_globals};
@@ -114,14 +114,6 @@ fn resolve_live_target_win(vm: &Vm, data: FrameProxyTarget, fallback: JsValue) -
         return JsValue::from_handle(data.target_win);
     }
     fallback
-}
-
-fn call_reflect_method(vm: &mut Vm, name: &str, args: &[JsValue]) -> EcmaResult<JsValue> {
-    let reflect = vm
-        .get_global("Reflect")
-        .ok_or_else(|| type_error("Reflect global missing"))?;
-    let f = vm.get_property(reflect, name)?;
-    vm.call_value(f, reflect, args)
 }
 
 /// Wrap a parent/top `window` in a `Proxy` that switches frame context during method calls.
@@ -312,7 +304,20 @@ fn frame_proxy_define_prop(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> Ecma
         ));
     }
     let target = resolve_live_target_win(vm, data, arg(args, 0));
-    call_reflect_method(vm, "defineProperty", &[target, key_val, desc])
+    let defined = call_reflect_method(vm, "defineProperty", &[target, key_val, desc])?;
+    let is_symbol = key_val
+        .as_handle()
+        .is_some_and(|h| vm.heap.symbol(h).is_some());
+    if defined.as_bool() == Some(true)
+        && !is_symbol
+        && with_bridge(vm, |s| s.active_doc).ok() == Some(data.target_doc_id)
+    {
+        let key = arg_str(vm, args, 1);
+        if let Some(val) = crate::js::dom_bridge_install::defined_global_value(vm, target, &key) {
+            crate::js::iframe_globals::mirror_child_global_set(vm, data.target_doc_id, key, val);
+        }
+    }
+    Ok(defined)
 }
 
 fn frame_proxy_delete(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {

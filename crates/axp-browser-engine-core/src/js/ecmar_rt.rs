@@ -648,6 +648,19 @@ pub fn configure_vm_limits(vm: &mut Vm, limits: JsLimits) {
     vm.max_call_depth = limits.max_recursion_depth;
 }
 
+/// Call `Reflect[name](...args)` for a `Proxy` trap that forwards to its target.
+pub(crate) fn call_reflect_method(
+    vm: &mut Vm,
+    name: &str,
+    args: &[JsValue],
+) -> EcmaResult<JsValue> {
+    let reflect = vm
+        .get_global("Reflect")
+        .ok_or_else(|| type_error("Reflect global missing"))?;
+    let f = vm.get_property(reflect, name)?;
+    vm.call_value(f, reflect, args)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

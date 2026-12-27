@@ -962,6 +962,33 @@ mod tests {
     }
 
     #[test]
+    fn iframe_define_property_creates_bare_global_cleared_on_removal() {
+        let mut dom = parse_html_chunked(
+            r#"<html><body><div id="host"></div><div id="out"></div></body></html>"#,
+        );
+        let mut realm = FrameJsRealm::new(1);
+        let cache = crate::js::FetchCacheMap::default();
+        let script = r#"
+            var host = document.getElementById('host');
+            var f1 = document.createElement('iframe');
+            host.appendChild(f1);
+            var child = f1.contentWindow.eval(
+                'Object.defineProperty(globalThis, "Poly", { configurable: true, writable: true, value: 1 }); typeof Poly');
+            host.removeChild(f1);
+            document.getElementById('out').textContent =
+                child + ':' + typeof Poly;
+        "#;
+        realm
+            .eval_script(&mut dom, script, JsLimits::default(), None, None, &cache)
+            .expect("eval script");
+        let out_slot = dom
+            .iter_slots()
+            .find(|s| s.attr("id") == Some("out"))
+            .expect("out div");
+        assert_eq!(dom.text_content(out_slot.slot_index), "number:undefined");
+    }
+
+    #[test]
     fn removing_iframe_restores_pristine_date_now() {
         let mut dom = parse_html_chunked(
             r#"<html><body><div id="host"></div><div id="out"></div></body></html>"#,

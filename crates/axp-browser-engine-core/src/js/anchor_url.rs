@@ -14,20 +14,30 @@ use crate::js::web_apis::arg_str_cow;
 pub(crate) fn attach_anchor_url_accessors(vm: &mut Vm, obj: Handle) -> EcmaResult<()> {
     attach_href_accessor(vm, obj)?;
     define_method(vm, obj, "toString", Box::new(anchor_get_href))?;
-    type Getter = fn(&mut Vm, JsValue, &[JsValue]) -> EcmaResult<JsValue>;
-    for (name, getter) in [
-        ("origin", anchor_get_origin as Getter),
-        ("protocol", anchor_get_protocol),
-        ("username", anchor_get_username),
-        ("password", anchor_get_password),
-        ("host", anchor_get_host),
-        ("hostname", anchor_get_hostname),
-        ("port", anchor_get_port),
-        ("pathname", anchor_get_pathname),
-        ("search", anchor_get_search),
-        ("hash", anchor_get_hash),
+    type Accessor = fn(&mut Vm, JsValue, &[JsValue]) -> EcmaResult<JsValue>;
+    define_accessor(vm, obj, "origin", Some(Box::new(anchor_get_origin)), None)?;
+    for (name, getter, setter) in [
+        (
+            "protocol",
+            anchor_get_protocol as Accessor,
+            anchor_set_protocol as Accessor,
+        ),
+        ("username", anchor_get_username, anchor_set_username),
+        ("password", anchor_get_password, anchor_set_password),
+        ("host", anchor_get_host, anchor_set_host),
+        ("hostname", anchor_get_hostname, anchor_set_hostname),
+        ("port", anchor_get_port, anchor_set_port),
+        ("pathname", anchor_get_pathname, anchor_set_pathname),
+        ("search", anchor_get_search, anchor_set_search),
+        ("hash", anchor_get_hash, anchor_set_hash),
     ] {
-        define_accessor(vm, obj, name, Some(Box::new(getter)), None)?;
+        define_accessor(
+            vm,
+            obj,
+            name,
+            Some(Box::new(getter)),
+            Some(Box::new(setter)),
+        )?;
     }
     Ok(())
 }
@@ -112,7 +122,7 @@ fn anchor_get_href(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<
 fn anchor_set_href(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
     let handle = require_live_handle(vm, this)?;
     let max_bytes = crate::js::dom_bridge::with_bridge(vm, |state| state.limits.max_string_bytes)?;
-    let value = arg_str_cow(vm, args, 0);
+    let value = arg_str_cow(vm, args, 0).into_owned();
     check_string_limit(&value, max_bytes, "href")?;
     let ok = with_doc_dom(vm, handle.doc_id, |state| {
         let Some(node) = state.dom.get_mut(handle.slot) else {
@@ -121,7 +131,7 @@ fn anchor_set_href(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<J
         if node.generation != handle.generation || !node.tag().is_some_and(is_href_element) {
             return false;
         }
-        node.set_attr("href", value.into_owned());
+        node.set_attr("href", value);
         state.dom.bump_mutation_epoch();
         state.dom_mutated = true;
         true
@@ -197,6 +207,102 @@ fn anchor_get_search(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResul
             .filter(|q| !q.is_empty())
             .map(|q| format!("?{q}"))
             .unwrap_or_default()
+    })
+}
+
+fn anchor_set_url_part(
+    vm: &mut Vm,
+    this: JsValue,
+    args: &[JsValue],
+    mutate: impl FnOnce(&mut Url, &str),
+) -> EcmaResult<JsValue> {
+    let handle = require_live_handle(vm, this)?;
+    let max_bytes = crate::js::dom_bridge::with_bridge(vm, |state| state.limits.max_string_bytes)?;
+    let value = arg_str_cow(vm, args, 0).into_owned();
+    check_string_limit(&value, max_bytes, "href")?;
+    let (_raw, parsed) = read_raw_and_resolved_href(vm, this)?;
+    let Some(mut url) = parsed else {
+        return Ok(js_undef());
+    };
+    mutate(&mut url, &value);
+    let updated = url.to_string();
+    with_doc_dom(vm, handle.doc_id, |state| {
+        let Some(node) = state.dom.get_mut(handle.slot) else {
+            return;
+        };
+        if node.generation == handle.generation && node.tag().is_some_and(is_href_element) {
+            node.set_attr("href", updated);
+            state.dom.bump_mutation_epoch();
+            state.dom_mutated = true;
+        }
+    })?;
+    Ok(js_undef())
+}
+
+fn anchor_set_protocol(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
+    anchor_set_url_part(vm, this, args, |u, raw| {
+        let s = raw.trim_end_matches(':');
+        let _ = u.set_scheme(s);
+    })
+}
+
+fn anchor_set_username(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
+    anchor_set_url_part(vm, this, args, |u, raw| {
+        let _ = u.set_username(raw);
+    })
+}
+
+fn anchor_set_password(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
+    anchor_set_url_part(vm, this, args, |u, raw| {
+        let _ = u.set_password((!raw.is_empty()).then_some(raw));
+    })
+}
+
+fn anchor_set_host(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
+    anchor_set_url_part(vm, this, args, |u, raw| {
+        if let Some((host, port)) = raw.rsplit_once(':')
+            && let Ok(p) = port.parse::<u16>()
+        {
+            let _ = u.set_host(Some(host));
+            let _ = u.set_port(Some(p));
+        } else {
+            let _ = u.set_host(Some(raw));
+        }
+    })
+}
+
+fn anchor_set_hostname(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
+    anchor_set_url_part(vm, this, args, |u, raw| {
+        let _ = u.set_host((!raw.is_empty()).then_some(raw));
+    })
+}
+
+fn anchor_set_port(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
+    anchor_set_url_part(vm, this, args, |u, raw| {
+        let port = if raw.is_empty() {
+            None
+        } else {
+            raw.parse::<u16>().ok()
+        };
+        let _ = u.set_port(port);
+    })
+}
+
+fn anchor_set_pathname(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
+    anchor_set_url_part(vm, this, args, |u, raw| u.set_path(raw))
+}
+
+fn anchor_set_search(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
+    anchor_set_url_part(vm, this, args, |u, raw| {
+        let trimmed = raw.strip_prefix('?').unwrap_or(raw);
+        u.set_query((!trimmed.is_empty()).then_some(trimmed));
+    })
+}
+
+fn anchor_set_hash(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
+    anchor_set_url_part(vm, this, args, |u, raw| {
+        let trimmed = raw.strip_prefix('#').unwrap_or(raw);
+        u.set_fragment((!trimmed.is_empty()).then_some(trimmed));
     })
 }
 
@@ -338,6 +444,29 @@ mod tests {
             .map(|n| empty_dom.text_content(n.slot_index))
             .unwrap_or_default();
         assert_eq!(empty_out, "string:");
+    }
+
+    #[test]
+    fn anchor_url_setters_update_href() {
+        let dom = eval_with_base(
+            "<html><body><div id='out'></div></body></html>",
+            Some("https://example.com/"),
+            r#"
+            const a = document.createElement('a');
+            a.href = 'https://example.com/old?x=1#a';
+            a.pathname = '/new/path';
+            a.search = '?k=v';
+            a.hash = '#end';
+            a.port = '9000';
+            document.getElementById('out').textContent = a.href;
+            "#,
+        );
+        let out = dom
+            .iter_slots()
+            .find(|n| n.attr("id") == Some("out"))
+            .map(|n| dom.text_content(n.slot_index))
+            .unwrap_or_default();
+        assert_eq!(out, "https://example.com:9000/new/path?k=v#end");
     }
 
     #[test]

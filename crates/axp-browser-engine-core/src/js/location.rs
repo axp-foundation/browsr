@@ -43,7 +43,7 @@ pub(crate) fn install_location_api(vm: &mut Vm, window_obj: Handle) -> EcmaResul
         loc,
         "pathname",
         Some(Box::new(location_get_pathname)),
-        None,
+        Some(Box::new(location_set_pathname)),
     )?;
     define_accessor(
         vm,
@@ -312,6 +312,20 @@ fn location_replace(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResult
 }
 
 fn location_reload(_vm: &mut Vm, _this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
+    Ok(js_undef())
+}
+
+fn location_set_pathname(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
+    check_main_location_receiver(vm, this, "pathname")?;
+    let raw = arg_str(vm, args, 0);
+    let current = current_url_string(vm)?;
+    if let Ok(mut parsed) = Url::parse(&current) {
+        parsed.set_path(&raw);
+        let next = parsed.to_string();
+        if let Some(valid) = validate_script_navigation_url(&current, &next) {
+            record_pending_navigation(vm, valid, false);
+        }
+    }
     Ok(js_undef())
 }
 
