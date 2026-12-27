@@ -366,6 +366,16 @@ impl CoreRenderer {
         );
         let max_hints = self.max_subresource_hints();
         super::frame_state::enqueue_static_srcdoc_iframes(&mut frame, max_hints);
+        super::subresource_ingest_helpers::register_inline_style_font_faces(&mut frame);
+        let mut subresources = subresources;
+        if subresources.len() < max_hints && !frame.pending_tick_subresources.is_empty() {
+            let extra = max_hints - subresources.len();
+            let drained = super::frame_state::drain_subresource_hints(
+                &mut frame.pending_tick_subresources,
+                extra,
+            );
+            subresources.extend(drained);
+        }
         let no_pending_scripts = frame.pending_script_urls.is_empty();
         self.frames.insert(frame_id, frame);
         self.last_active_frame_id = Some(frame_id);
@@ -483,6 +493,15 @@ impl CoreRenderer {
             frame.frame_tree.set_name(root_fid, "");
         }
         super::frame_state::enqueue_static_srcdoc_iframes(frame, max_hints);
+        super::subresource_ingest_helpers::register_inline_style_font_faces(frame);
+        if prep.subresources.len() < max_hints && !frame.pending_tick_subresources.is_empty() {
+            let extra = max_hints - prep.subresources.len();
+            let drained = super::frame_state::drain_subresource_hints(
+                &mut frame.pending_tick_subresources,
+                extra,
+            );
+            prep.subresources.extend(drained);
+        }
         let no_pending_scripts = frame.pending_script_urls.is_empty();
         let (doc_epoch, frame_url) = (frame.document_epoch, frame.url.clone());
         self.last_active_frame_id = Some(frame_id);
@@ -719,6 +738,9 @@ fn build_initial_frame_state(
         pending_navigation: prep.built.pending_navigation,
         cosmetic_selectors: Vec::new(),
         font_faces: crate::font_face::FontFaceRegistry::new(),
+        font_faces_epoch: 0,
+        pending_font_urls: std::collections::HashSet::new(),
+        font_wait_ticks: 0,
     }
 }
 

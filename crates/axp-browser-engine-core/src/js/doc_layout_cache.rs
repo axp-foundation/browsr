@@ -11,11 +11,12 @@ use crate::css::{
     ColorScheme, InteractionState, MediaEnv, StyleMap, recompute_styles_incremental_with_extra,
 };
 use crate::dom::SlabDom;
+use crate::font_face::FontFaceRegistry;
 use crate::js::cssom_sheet::active_adopted_css_for_doc;
 use crate::js::dom_extras::current_media_env;
-use crate::js::ecmar_rt::{get_vm_data_mut, set_vm_data, type_error};
+use crate::js::ecmar_rt::{get_vm_data, get_vm_data_mut, set_vm_data, type_error};
 use crate::js::iframe::with_doc_dom;
-use crate::layout::{LayoutTree, Viewport, compute_layout};
+use crate::layout::{LayoutTree, Viewport, compute_layout, compute_layout_with_fonts};
 
 const MAX_LAYOUT_CACHE_DOCS: usize = 16;
 
@@ -23,6 +24,7 @@ const MAX_LAYOUT_CACHE_DOCS: usize = 16;
 struct LayoutCacheKey {
     epoch: u64,
     style_epoch: u64,
+    font_epoch: u64,
     vw: u32,
     vh: u32,
     media: u64,
@@ -50,11 +52,23 @@ struct DocLayoutCache {
     entries: HashMap<Option<u32>, DocLayoutEntry>,
 }
 
+/// Active `@font-face` registry synced from the host frame before each JS turn.
+struct ActiveFontFaces {
+    epoch: u64,
+    registry: Arc<FontFaceRegistry>,
+}
+
+/// Install or refresh the active `@font-face` registry on `vm`.
+pub(crate) fn set_vm_font_faces(vm: &mut Vm, epoch: u64, registry: Arc<FontFaceRegistry>) {
+    set_vm_data(vm, ActiveFontFaces { epoch, registry });
+}
+
 fn layout_cache_key(
     env: &MediaEnv,
     adopted: &[String],
     epoch: u64,
     style_epoch: u64,
+    font_epoch: u64,
 ) -> LayoutCacheKey {
     let mut mh = DefaultHasher::new();
     env.viewport_width.to_bits().hash(&mut mh);
@@ -65,6 +79,7 @@ fn layout_cache_key(
     LayoutCacheKey {
         epoch,
         style_epoch,
+        font_epoch,
         vw: env.viewport_width.to_bits(),
         vh: env.viewport_height.to_bits(),
         media: mh.finish(),
@@ -104,6 +119,8 @@ pub(crate) fn compute_doc_layout<R>(
 ) -> EcmaResult<R> {
     let env = current_media_env(vm);
     let adopted = active_adopted_css_for_doc(vm, doc_id);
+    let font_faces = get_vm_data::<ActiveFontFaces>(vm).map(|f| (f.epoch, Arc::clone(&f.registry)));
+    let font_epoch = font_faces.as_ref().map_or(0, |(e, _)| *e);
     let prev = get_vm_data_mut::<DocLayoutCache>(vm).and_then(|c| c.entries.remove(&doc_id));
     let hit_or_miss = with_doc_dom(vm, doc_id, |state| {
         let key = layout_cache_key(
@@ -111,6 +128,7 @@ pub(crate) fn compute_doc_layout<R>(
             &adopted,
             state.dom.mutation_epoch(),
             state.dom.style_epoch(),
+            font_epoch,
         );
         if let Some(ref entry) = prev
             && entry.key == key
@@ -147,7 +165,10 @@ pub(crate) fn compute_doc_layout<R>(
             &InteractionState::default(),
             &extra,
         );
-        let layout = Arc::new(compute_layout(&state.dom, &styles, vp));
+        let layout = Arc::new(match font_faces.as_ref() {
+            Some((_, registry)) => compute_layout_with_fonts(&state.dom, &styles, vp, registry),
+            None => compute_layout(&state.dom, &styles, vp),
+        });
         let out = f(&state.dom, &layout);
         Some((
             DocLayoutEntry {

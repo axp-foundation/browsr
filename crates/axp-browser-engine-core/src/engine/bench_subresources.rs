@@ -41,12 +41,15 @@ pub(super) fn take_turn_state(
     if let Some(lines) = frame.pending_cookie_sync.take() {
         insert_cookie_sync(&mut ls, lines);
     }
+    let font_faces = (!frame.font_faces.faces().is_empty())
+        .then(|| (frame.font_faces_epoch, Arc::new(frame.font_faces.clone())));
     TurnState {
         dom: std::mem::take(&mut frame.dom),
         local_storage: ls,
         session_storage: std::mem::take(&mut frame.session_storage),
         child_frames: std::mem::take(&mut frame.child_frames),
         frame_tree: std::mem::take(&mut frame.frame_tree),
+        font_faces,
     }
 }
 
@@ -301,6 +304,21 @@ fn scan_dom_node_for_subresources(
             &slot_copy,
             newly_found,
         );
+        return;
+    }
+    if tag.eq_ignore_ascii_case("style") {
+        let mut css = String::new();
+        for &child_idx in &slot.children {
+            if let Some(child) = frame.dom.get(child_idx)
+                && let NodeKind::Text(ref t) = child.kind
+            {
+                css.push_str(t);
+            }
+        }
+        if css.contains('@') {
+            let base_url = frame.url.clone();
+            super::subresource_ingest_helpers::register_font_faces_from_css(frame, &css, &base_url);
+        }
         return;
     }
     let is_script = tag.eq_ignore_ascii_case("script");
@@ -719,34 +737,6 @@ pub(super) fn subresource_url_header(headers: &[(String, String)]) -> Option<Str
         let trimmed = value.trim();
         (is_url_hdr && !trimmed.is_empty()).then(|| trimmed.to_owned())
     })
-}
-
-pub(super) fn find_matching_dynamic_tag_slots(
-    frame: &FrameState,
-    tag_name: &str,
-    raw_url: &str,
-) -> Vec<(u32, u32)> {
-    let resolved = super::subresource_ingest::resolve_url_against_base(&frame.url, raw_url);
-    frame
-        .dom
-        .iter_slots()
-        .filter_map(|slot| {
-            if !slot.tag().is_some_and(|t| t.eq_ignore_ascii_case(tag_name))
-                || (!tag_name.eq_ignore_ascii_case("img")
-                    && !frame.dom.is_connected(slot.slot_index))
-                || frame
-                    .completed_script_slots
-                    .contains(&(slot.slot_index, slot.generation))
-            {
-                return None;
-            }
-            let src = slot.attr("src")?.trim();
-            let slot_resolved =
-                super::subresource_ingest::resolve_url_against_base(&frame.url, src);
-            (slot_resolved == resolved || src == raw_url)
-                .then_some((slot.slot_index, slot.generation))
-        })
-        .collect()
 }
 
 fn has_document_hint(

@@ -3,6 +3,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use ecmar::{Realm, Vm};
 
@@ -78,6 +79,13 @@ impl FrameJsRealm {
             return Err(CoreEngineError::Script(js_err.to_string()));
         }
         let _ = crate::js::remote_window::sync_root_window_frame_bindings(realm.vm_mut());
+        if let Some((epoch, ref registry)) = self.pending_font_faces {
+            crate::js::doc_layout_cache::set_vm_font_faces(
+                realm.vm_mut(),
+                epoch,
+                Arc::clone(registry),
+            );
+        }
         self.origin_url = base_url.map(str::to_owned);
         self.realm = Some(realm);
         self.bridge_state = Some(shared);
@@ -139,6 +147,13 @@ impl FrameJsRealm {
         if let Some(realm) = self.realm.as_mut() {
             configure_realm_limits(realm.vm_mut(), limits);
             let _ = crate::js::remote_window::sync_root_window_frame_bindings(realm.vm_mut());
+            if let Some((epoch, ref registry)) = self.pending_font_faces {
+                crate::js::doc_layout_cache::set_vm_font_faces(
+                    realm.vm_mut(),
+                    epoch,
+                    Arc::clone(registry),
+                );
+            }
             if let Some(seeds) = self.pending_idb_seed.take() {
                 Self::apply_pending_idb_seed(realm.vm_mut(), &seeds);
             }

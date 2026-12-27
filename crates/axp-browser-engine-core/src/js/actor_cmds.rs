@@ -6,6 +6,7 @@ use std::sync::Arc;
 use crate::dom::SlabDom;
 use crate::engine::EngineFrameTree;
 use crate::error::CoreEngineError;
+use crate::font_face::FontFaceRegistry;
 use crate::js::backend::{FarblingSeed, JsLimits, JsRunOutcome, RafMode};
 use crate::js::dom_bridge::FetchCacheMap;
 use crate::js::iframe::ChildFrameDoc;
@@ -19,6 +20,7 @@ pub(crate) struct TurnState {
     pub(crate) session_storage: HashMap<String, String>,
     pub(crate) child_frames: HashMap<u32, ChildFrameDoc>,
     pub(crate) frame_tree: EngineFrameTree,
+    pub(crate) font_faces: Option<(u64, Arc<FontFaceRegistry>)>,
 }
 
 pub(super) struct TurnReply {
@@ -255,5 +257,6 @@ pub(super) fn empty_turn_state() -> TurnState {
         session_storage: HashMap::new(),
         child_frames: HashMap::new(),
         frame_tree: EngineFrameTree::default(),
+        font_faces: None,
     }
 }

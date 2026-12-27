@@ -368,6 +368,7 @@ impl CoreRenderer {
             return;
         };
         let mut needs_refresh = false;
+        let fonts_done;
         {
             let Some(frame) = self.frames.get_mut(&frame_id) else {
                 return;
@@ -377,28 +378,38 @@ impl CoreRenderer {
             let match_fn = |candidate: &str| {
                 candidate == url_opt || resolve_url_against_base(&base_url, candidate) == resolved
             };
+            let had_pending = !frame.pending_font_urls.is_empty();
+            frame
+                .pending_font_urls
+                .retain(|candidate| !match_fn(candidate));
+            fonts_done = had_pending && frame.pending_font_urls.is_empty();
             if !(200..300).contains(&completed.status) {
                 let _ = frame.font_faces.mark_error_by_url(match_fn);
-                return;
-            }
-            match crate::font_decode::decode_web_font(&completed.body) {
-                Ok(sfnt) => {
-                    let updated = frame.font_faces.mark_loaded_by_url(match_fn, &sfnt);
-                    if updated > 0 {
-                        frame.styles_dirty = true;
-                        frame.layout_dirty = true;
-                        frame.mutation_seq = frame.mutation_seq.saturating_add(1);
-                        frame.cursor = frame.cursor.saturating_add(1);
-                        needs_refresh = true;
+            } else {
+                match crate::font_decode::decode_web_font(&completed.body) {
+                    Ok(sfnt) => {
+                        let updated = frame.font_faces.mark_loaded_by_url(match_fn, &sfnt);
+                        if updated > 0 {
+                            frame.font_faces_epoch = frame.font_faces_epoch.saturating_add(1);
+                            frame.styles_dirty = true;
+                            frame.layout_dirty = true;
+                            frame.mutation_seq = frame.mutation_seq.saturating_add(1);
+                            frame.cursor = frame.cursor.saturating_add(1);
+                            needs_refresh = true;
+                        }
                     }
-                }
-                Err(_) => {
-                    let _ = frame.font_faces.mark_error_by_url(match_fn);
+                    Err(_) => {
+                        let _ = frame.font_faces.mark_error_by_url(match_fn);
+                    }
                 }
             }
         }
         if needs_refresh {
             let _ = self.refresh_frame_layout_with_resources(frame_id);
+        }
+        if fonts_done {
+            let _ = self.try_finalize_pending_scripts(frame_id);
+            let _ = self.try_finalize_pending_iframes(frame_id);
         }
     }
 

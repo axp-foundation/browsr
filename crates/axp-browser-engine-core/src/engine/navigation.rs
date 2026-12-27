@@ -156,6 +156,10 @@ pub(super) fn commit_navigation_frame(frame: &mut FrameState, commit: Navigation
     frame.js_actor = commit.built.js_actor;
     frame.pending_navigation = commit.built.pending_navigation;
     frame.cosmetic_selectors.clear();
+    frame.font_faces = crate::font_face::FontFaceRegistry::new();
+    frame.font_faces_epoch = frame.font_faces_epoch.saturating_add(1);
+    frame.pending_font_urls.clear();
+    frame.font_wait_ticks = 0;
     frame.url = commit.url.to_owned();
     frame.mutation_seq = 1;
     frame.cursor = frame.cursor.saturating_add(1);

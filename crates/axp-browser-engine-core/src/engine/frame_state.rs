@@ -12,6 +12,7 @@ use super::frame_state_scripts::elapsed_us;
 use super::frame_tree::EngineFrameTree;
 pub(super) use super::ime::ImeTraceEvent;
 use super::subresource_ingest::resolve_url_against_base;
+use super::subresource_ingest_helpers::{find_element_slot, is_data_url};
 use crate::css::{
     InteractionState, MediaEnv, StyleMap, compute_styles, recompute_styles_incremental,
 };
@@ -107,6 +108,9 @@ pub(super) struct FrameState {
     pub(super) pending_navigation: Option<(String, bool)>,
     pub(super) cosmetic_selectors: Vec<String>,
     pub(super) font_faces: crate::font_face::FontFaceRegistry,
+    pub(super) font_faces_epoch: u64,
+    pub(super) pending_font_urls: HashSet<String>,
+    pub(super) font_wait_ticks: u8,
 }
 
 impl FrameState {
@@ -227,6 +231,7 @@ pub(super) fn take_frame_turn(
         session_storage: std::mem::take(&mut frame.session_storage),
         child_frames: std::mem::take(&mut frame.child_frames),
         frame_tree: std::mem::take(&mut frame.frame_tree),
+        font_faces: None,
     }
 }
 
@@ -265,6 +270,7 @@ pub(super) fn build_document_state(
             session_storage: std::mem::take(session_storage),
             child_frames: HashMap::new(),
             frame_tree: initial_tree,
+            font_faces: None,
         };
         let (returned, outcome, err) = actor.eval_document_scripts(
             turn_state,
@@ -717,11 +723,6 @@ fn pick_best_candidate(cands: &[(f32, &str)], target: f32) -> Option<String> {
         .map(|(_, url)| (*url).to_owned())
 }
 
-fn is_data_url(url: &str) -> bool {
-    url.get(..5)
-        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("data:"))
-}
-
 pub(super) fn append_external_stylesheet(dom: &mut SlabDom, css: &str) {
     let parent = find_element_slot(dom, "head")
         .or_else(|| find_element_slot(dom, "html"))
@@ -780,12 +781,6 @@ pub(super) fn wrap_stylesheet_media_query(
     }
     let query = media_queries.join(", ");
     Some(format!("@media {query} {{\n{css}\n}}"))
-}
-
-fn find_element_slot(dom: &SlabDom, tag: &str) -> Option<u32> {
-    dom.iter_slots()
-        .find(|slot| slot.tag().is_some_and(|t| t.eq_ignore_ascii_case(tag)))
-        .map(|slot| slot.slot_index)
 }
 
 pub(super) use super::frame_font::primary_document_font_style;
