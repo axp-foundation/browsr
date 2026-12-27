@@ -754,6 +754,9 @@ pub fn interpolate_css_value_with_options(
                 | "background-position-y"
         )
     {
+        if let Some(z) = super::anim_eval::text_decor_zero_endpoint(&p, f, b, t) {
+            return z.to_owned();
+        }
         let raw = if t == 0.0 { f } else { b };
         return try_canonical_endpoint(&p, raw)
             .or_else(|| {

@@ -546,6 +546,7 @@ fn needs_keyword_resolution(val: &str) -> bool {
         "initial" | "inherit" | "unset" | "revert" | "revert-layer" | "currentcolor"
     ) || lower.contains("currentcolor")
         || lower.contains("var(")
+        || lower.contains("drop-shadow(")
 }
 
 const FONT_LONGHANDS: &[&str] = &[
@@ -640,6 +641,10 @@ fn prop_initial_value(prop: &str) -> Option<&'static str> {
         "padding" | "padding-top" | "padding-right" | "padding-bottom" | "padding-left" => {
             Some("0px")
         }
+        "text-decoration-line" | "text-emphasis-style" => Some("none"),
+        "text-decoration-style" => Some("solid"),
+        "text-decoration-thickness" | "text-underline-position" => Some("auto"),
+        "text-emphasis-position" => Some("over"),
         _ => None,
     }
 }
@@ -735,5 +740,26 @@ pub(super) fn restore_inline_styles(
 ) {
     for (prop, value) in orig {
         set_style_prop(vm, target, prop, value);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn drop_shadow_triggers_keyword_resolution_and_text_decor_initials_match() {
+        assert!(needs_keyword_resolution("drop-shadow(0px 0px)"));
+        assert!(needs_keyword_resolution("DROP-SHADOW(10px 5px green)"));
+        assert!(!needs_keyword_resolution("blur(5px)"));
+        assert_eq!(prop_initial_value("text-emphasis-position"), Some("over"));
+        assert_eq!(prop_initial_value("text-emphasis-style"), Some("none"));
+        assert_eq!(prop_initial_value("text-underline-position"), Some("auto"));
+        assert_eq!(prop_initial_value("text-decoration-line"), Some("none"));
+        assert_eq!(prop_initial_value("text-decoration-style"), Some("solid"));
+        assert_eq!(
+            prop_initial_value("text-decoration-thickness"),
+            Some("auto")
+        );
     }
 }

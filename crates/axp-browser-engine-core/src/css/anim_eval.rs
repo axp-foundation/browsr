@@ -405,6 +405,7 @@ fn resolve_kf_value(
             "currentcolor" | "initial" | "inherit" | "unset"
         )
         && !lower.contains("currentcolor")
+        && !(matches!(prop, "filter" | "backdrop-filter") && lower.contains("drop-shadow("))
     {
         return raw.to_owned();
     }
@@ -602,6 +603,29 @@ pub(super) fn is_non_interpolable_keyword_transition(
     is_sizing_prop(prop) && (is_kw(from_val) || is_kw(to_val))
 }
 
+pub(super) fn text_decor_zero_endpoint(
+    prop: &str,
+    from: &str,
+    to: &str,
+    t: f32,
+) -> Option<&'static str> {
+    if prop != "text-decoration-thickness" || (t != 0.0 && t != 1.0) {
+        return None;
+    }
+    let ctx = LengthContext::default();
+    let (l0, l1) = (
+        super::units::parse_length_percentage(from, &ctx)?,
+        super::units::parse_length_percentage(to, &ctx)?,
+    );
+    let is_pct = |l| {
+        matches!(l, super::types::Length::Percent(_))
+            || matches!(l, super::types::Length::Calc { pct, .. } if pct.abs() >= 1e-4)
+    };
+    let is_zero_len = |l| matches!(l, super::types::Length::Px(px) if px.abs() < 1e-6);
+    let (chosen, other) = if t == 0.0 { (l0, l1) } else { (l1, l0) };
+    (is_zero_len(chosen) && is_pct(other)).then_some("0%")
+}
+
 pub(super) fn is_discrete_prop(prop: &str) -> bool {
     matches!(
         prop,
@@ -610,6 +634,9 @@ pub(super) fn is_discrete_prop(prop: &str) -> bool {
             | "position"
             | "text-decoration-line"
             | "text-decoration-style"
+            | "text-emphasis-position"
+            | "text-emphasis-style"
+            | "text-underline-position"
             | "background-image"
     )
 }
@@ -1621,6 +1648,86 @@ mod tests {
         assert_eq!(
             extract_computed_prop(&base, "text-decoration-thickness").as_deref(),
             Some("from-font")
+        );
+    }
+
+    #[test]
+    fn wave35_discrete_text_decor_and_thickness_zero_endpoint_and_drop_shadow() {
+        for prop in [
+            "text-emphasis-position",
+            "text-emphasis-style",
+            "text-underline-position",
+        ] {
+            assert!(is_discrete_prop(prop), "{prop} should be discrete");
+        }
+        assert_eq!(
+            interpolate_css_value_with_options(
+                "text-decoration-thickness",
+                "100%",
+                "0px",
+                1.0,
+                false
+            ),
+            "0%"
+        );
+        assert_eq!(
+            interpolate_css_value_with_options(
+                "text-decoration-thickness",
+                "100%",
+                "0em",
+                1.0,
+                false
+            ),
+            "0%"
+        );
+        assert_eq!(
+            interpolate_css_value_with_options(
+                "text-decoration-thickness",
+                "16px",
+                "0px",
+                1.0,
+                false
+            ),
+            "0px"
+        );
+        assert_eq!(
+            interpolate_css_value_with_options(
+                "text-decoration-thickness",
+                "0px",
+                "100%",
+                0.0,
+                false
+            ),
+            "0%"
+        );
+        let base = ComputedStyle {
+            color: Some(Color {
+                r: 0,
+                g: 0,
+                b: 255,
+                a: 255,
+            }),
+            ..ComputedStyle::default()
+        };
+        assert_eq!(
+            resolve_kf_value(
+                &base,
+                InheritedFlags::default(),
+                "filter",
+                "filter",
+                "drop-shadow(0px 0px)"
+            ),
+            "drop-shadow(rgb(0, 0, 255) 0px 0px 0px)"
+        );
+        assert_eq!(
+            resolve_kf_value(
+                &base,
+                InheritedFlags::default(),
+                "backdrop-filter",
+                "backdrop-filter",
+                "drop-shadow(0px 0px)"
+            ),
+            "drop-shadow(rgb(0, 0, 255) 0px 0px 0px)"
         );
     }
 }

@@ -21,9 +21,9 @@ const TRANSITIONABLE_PROPS: &[&str] = &[
     "opacity",
     "color",
     "background-color",
-    "background-position",
     "background-position-x",
     "background-position-y",
+    "background-position",
     "background-size",
     "background-image",
     "object-position",
@@ -97,6 +97,9 @@ const TRANSITIONABLE_PROPS: &[&str] = &[
     "text-decoration-style",
     "text-decoration-color",
     "text-decoration-thickness",
+    "text-emphasis-position",
+    "text-emphasis-style",
+    "text-underline-position",
     "z-index",
     "transform",
     "transform-origin",
@@ -929,5 +932,32 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn transitionable_props_order_and_text_decor_discrete_entries() {
+        let pos_x = TRANSITIONABLE_PROPS
+            .iter()
+            .position(|&p| p == "background-position-x")
+            .expect("background-position-x");
+        let pos_y = TRANSITIONABLE_PROPS
+            .iter()
+            .position(|&p| p == "background-position-y")
+            .expect("background-position-y");
+        let pos = TRANSITIONABLE_PROPS
+            .iter()
+            .position(|&p| p == "background-position")
+            .expect("background-position");
+        assert!(pos > pos_x && pos > pos_y);
+        for prop in [
+            "text-emphasis-position",
+            "text-emphasis-style",
+            "text-underline-position",
+        ] {
+            assert!(
+                TRANSITIONABLE_PROPS.contains(&prop),
+                "{prop} missing from TRANSITIONABLE_PROPS"
+            );
+        }
     }
 }
