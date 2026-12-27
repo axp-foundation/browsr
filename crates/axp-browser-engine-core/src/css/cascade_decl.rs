@@ -172,7 +172,11 @@ fn apply_computed_color_wide_keyword(
     let text_decor_initial = match property {
         "text-emphasis-position" => Some("over"),
         "text-emphasis-style" => Some("none"),
-        "text-underline-position" | "text-decoration-skip-ink" | "text-align-last" => Some("auto"),
+        "text-underline-position"
+        | "text-decoration-skip-ink"
+        | "text-align-last"
+        | "dominant-baseline" => Some("auto"),
+        "text-orientation" => Some("mixed"),
         "text-emphasis-color" => Some("currentcolor"),
         other => masking_initial_value(other),
     };
@@ -276,8 +280,12 @@ pub(super) fn apply_cascaded_declaration_normalized(
 ) {
     record_computed_color(style, flags, property, normalized_value);
     apply_masking_computed_prop(style, property, normalized_value);
-    if matches!(property, "text-align-last" | "perspective-origin")
-        && super::validate_property_value(property, normalized_value)
+    if (matches!(
+        property,
+        "text-align-last" | "perspective-origin" | "dominant-baseline"
+    ) && super::validate_property_value(property, normalized_value))
+        || (property == "text-orientation"
+            && matches!(normalized_value, "mixed" | "upright" | "sideways"))
     {
         style
             .computed_colors
@@ -532,6 +540,8 @@ fn inherit_text_decor_props(
         "text-underline-position",
         "text-decoration-skip-ink",
         "text-align-last",
+        "dominant-baseline",
+        "text-orientation",
     ] {
         let child_has = style
             .computed_colors
@@ -1212,5 +1222,84 @@ mod tests {
         assert_eq!(cmap.get("font-width").map(String::as_str), Some("10%"));
         assert_eq!(target.font_weight, 10);
         assert_eq!(target.font_size, 10.0);
+    }
+
+    #[test]
+    fn dominant_baseline_and_text_orientation_record_inherit_and_reset() {
+        let ua = ComputedStyle::default();
+        let mut parent = ComputedStyle::default();
+        let mut pflags = InheritedFlags::default();
+        let origins = CascadeOrigins {
+            parent: &ua,
+            ua: &ua,
+            prev_layer: None,
+        };
+        for (prop, val) in [
+            ("dominant-baseline", "central"),
+            ("text-orientation", "upright"),
+            ("text-orientation", "foo"),
+        ] {
+            apply_cascaded_declaration_with_origins(
+                &mut parent,
+                &mut pflags,
+                &origins,
+                prop,
+                val,
+                val,
+            );
+        }
+        let pmap = parent.computed_colors.as_deref().expect("parent map");
+        assert_eq!(
+            pmap.get("dominant-baseline").map(String::as_str),
+            Some("central")
+        );
+        assert_eq!(
+            pmap.get("text-orientation").map(String::as_str),
+            Some("upright")
+        );
+
+        let mut child = ComputedStyle::default();
+        apply_inherited_fallbacks(&mut child, InheritedFlags::default(), &parent);
+        let cmap = child.computed_colors.as_deref().expect("child map");
+        assert_eq!(
+            cmap.get("dominant-baseline").map(String::as_str),
+            Some("central")
+        );
+        assert_eq!(
+            cmap.get("text-orientation").map(String::as_str),
+            Some("upright")
+        );
+
+        let corigins = CascadeOrigins {
+            parent: &parent,
+            ua: &ua,
+            prev_layer: None,
+        };
+        let mut cflags = InheritedFlags::default();
+        apply_cascaded_declaration_with_origins(
+            &mut child,
+            &mut cflags,
+            &corigins,
+            "text-orientation",
+            "initial",
+            "initial",
+        );
+        apply_cascaded_declaration_with_origins(
+            &mut child,
+            &mut cflags,
+            &corigins,
+            "dominant-baseline",
+            "initial",
+            "initial",
+        );
+        let cmap = child.computed_colors.as_deref().expect("child map");
+        assert_eq!(
+            cmap.get("text-orientation").map(String::as_str),
+            Some("mixed")
+        );
+        assert_eq!(
+            cmap.get("dominant-baseline").map(String::as_str),
+            Some("auto")
+        );
     }
 }
