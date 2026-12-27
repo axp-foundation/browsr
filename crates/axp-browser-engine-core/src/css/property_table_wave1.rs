@@ -653,6 +653,51 @@ fn validate_rect_fn(inner: &str, ctx: &LengthContext) -> bool {
     ok && round.is_none_or(|r| validate_round_radii(r, ctx))
 }
 
+/// Return `Some(valid)` for `text-wrap` / `text-wrap-mode` / `text-wrap-style`, else `None`.
+pub(super) fn validate_text_wrap_property(name: &str, lower: &str) -> Option<bool> {
+    match name {
+        "text-wrap-mode" => Some(matches!(lower, "wrap" | "nowrap")),
+        "text-wrap-style" => Some(matches!(lower, "auto" | "balance" | "stable" | "pretty")),
+        "text-wrap" => Some(parse_text_wrap_tokens(lower).is_some()),
+        _ => None,
+    }
+}
+
+/// Parse `text-wrap` shorthand tokens into `(Option<mode>, Option<style>)`.
+pub(super) fn parse_text_wrap_tokens(
+    lower: &str,
+) -> Option<(Option<&'static str>, Option<&'static str>)> {
+    let mut mode = None;
+    let mut style = None;
+    let tokens = split_top_level_whitespace(lower);
+    if tokens.is_empty() || tokens.len() > 2 {
+        return None;
+    }
+    for tok in tokens {
+        match tok {
+            "wrap" | "nowrap" => {
+                let kw = if tok == "wrap" { "wrap" } else { "nowrap" };
+                if mode.replace(kw).is_some() {
+                    return None;
+                }
+            }
+            "auto" | "balance" | "stable" | "pretty" => {
+                let kw = match tok {
+                    "auto" => "auto",
+                    "balance" => "balance",
+                    "stable" => "stable",
+                    _ => "pretty",
+                };
+                if style.replace(kw).is_some() {
+                    return None;
+                }
+            }
+            _ => return None,
+        }
+    }
+    Some((mode, style))
+}
+
 pub(super) fn is_valid_content(raw: &str) -> bool {
     use super::pseudo_props::{ContentItem, ContentValue, ListStyleType};
     if raw.is_empty() {

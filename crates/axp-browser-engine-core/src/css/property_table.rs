@@ -176,6 +176,7 @@ fn validate_typed_value(name: &str, kind: PropertyValueKind, raw: &str, lower: &
         K::MaxSize => lower == "none" || is_non_neg_size_or_auto(lower, &ctx),
         K::Inset => parse_length_percentage(lower, &ctx).is_some(),
         K::MarginSide => lower == "auto" || parse_length_percentage(lower, &ctx).is_some(),
+        K::NonNegLength if name.starts_with("padding-") => is_non_neg_len_pct(lower, &ctx),
         K::NonNegLength => is_non_neg_px(lower, &ctx),
         K::Gap => lower == "normal" || is_non_neg_px(lower, &ctx),
         K::Color => is_valid_color(raw),
@@ -226,9 +227,11 @@ fn validate_typed_value(name: &str, kind: PropertyValueKind, raw: &str, lower: &
         K::Content => super::property_table_wave1::is_valid_content(raw),
         K::Wave1 => super::property_table_wave1::validate_wave1_property(name, raw, lower),
         K::Wave2 => super::property_table_wave1::validate_wave2_property(name, raw, lower, &ctx),
-        K::Wave4 => validate_logical_border_property(name, raw, lower, &ctx).unwrap_or_else(|| {
-            super::property_table_wave4::validate_wave4_property(name, raw, lower, &ctx)
-        }),
+        K::Wave4 => super::property_table_wave1::validate_text_wrap_property(name, lower)
+            .or_else(|| validate_logical_border_property(name, raw, lower, &ctx))
+            .unwrap_or_else(|| {
+                super::property_table_wave4::validate_wave4_property(name, raw, lower, &ctx)
+            }),
         K::Shorthand => false,
     }
 }

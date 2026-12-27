@@ -652,9 +652,48 @@ fn apply_gap2_declaration(
             }
         }
         "font" => apply_font_shorthand(style, flags, raw_value),
+        "text-wrap" | "text-wrap-mode" | "text-wrap-style" => {
+            apply_text_wrap_decl(style, property, v);
+        }
         _ => return false,
     }
     true
+}
+
+fn format_text_wrap_computed(mode: &str, style_kw: &str) -> String {
+    match (mode, style_kw) {
+        ("wrap", "auto") => "wrap".to_owned(),
+        ("wrap", s) => s.to_owned(),
+        (m, "auto") => m.to_owned(),
+        (m, s) => format!("{m} {s}"),
+    }
+}
+
+fn apply_text_wrap_decl(style: &mut ComputedStyle, property: &str, v: &str) {
+    let (new_mode, new_style) = match property {
+        "text-wrap-mode" if matches!(v, "wrap" | "nowrap") => (Some(v), None),
+        "text-wrap-style" if matches!(v, "auto" | "balance" | "stable" | "pretty") => {
+            (None, Some(v))
+        }
+        "text-wrap" => {
+            let Some((m, s)) = super::property_table_wave1::parse_text_wrap_tokens(v) else {
+                return;
+            };
+            (Some(m.unwrap_or("wrap")), Some(s.unwrap_or("auto")))
+        }
+        _ => return,
+    };
+    let map = style.computed_colors.get_or_insert_with(Box::default);
+    if let Some(m) = new_mode {
+        map.insert("text-wrap-mode".to_owned(), m.to_owned());
+    }
+    if let Some(s) = new_style {
+        map.insert("text-wrap-style".to_owned(), s.to_owned());
+    }
+    let cur_mode = map.get("text-wrap-mode").map_or("wrap", String::as_str);
+    let cur_style = map.get("text-wrap-style").map_or("auto", String::as_str);
+    let shorthand = format_text_wrap_computed(cur_mode, cur_style);
+    map.insert("text-wrap".to_owned(), shorthand);
 }
 
 fn apply_text_decoration_decl(
