@@ -66,7 +66,26 @@ pub(crate) fn dom_exception_code(name: &str) -> u16 {
     }
 }
 
+/// Error constructors of other specifications, looked up by error name.
+pub(crate) struct NamedErrorCtors(pub(crate) Vec<(&'static str, Handle)>);
+
+/// Build the object that script catches for a named error from a native function.
+fn host_error_object(vm: &mut Vm, name: &str, message: &str) -> EcmaResult<JsValue> {
+    let ctor = vm
+        .host_state::<NamedErrorCtors>()
+        .and_then(|c| c.0.iter().find(|(n, _)| *n == name))
+        .map(|&(_, h)| h);
+    match ctor {
+        Some(ctor) => {
+            let msg = crate::js::ecmar_rt::js_str(vm, message)?;
+            vm.call_value(JsValue::from_handle(ctor), JsValue::undefined(), &[msg])
+        }
+        None => make_dom_exception_obj(vm, name, message),
+    }
+}
+
 pub(crate) fn install_dom_exception(vm: &mut Vm, window_obj: Handle) -> EcmaResult<()> {
+    vm.set_host_error_factory(host_error_object);
     let (ctor_h, proto) = vm.create_constructor(Box::new(dom_exception_ctor))?;
     crate::js::ecmar_rt::define_to_string_tag(vm, proto, "DOMException")?;
     if let Some(err_proto) = vm
@@ -154,5 +173,42 @@ mod tests {
             .find(|s| s.attr("id") == Some("out"))
             .expect("out div");
         assert_eq!(dom.text_content(out.slot_index), "true");
+    }
+
+    #[test]
+    fn native_errors_reach_script_as_objects() {
+        let mut dom = parse_html_chunked(
+            r#"<!doctype html><body><table id="t"></table><div id="out"></div></body>"#,
+        );
+        let script = r#"
+            var log = [];
+            function probe(label, f, type, name) {
+                try { f(); log.push(label + ":no error"); } catch (e) {
+                    if (!(e instanceof type) || e.name !== name) log.push(label + ":" + typeof e + ":" + e);
+                }
+            }
+            probe("table", function() { document.getElementById("t").deleteRow(9); }, DOMException, "IndexSizeError");
+            probe("range", function() { getSelection().getRangeAt(5); }, DOMException, "IndexSizeError");
+            probe("tokens", function() { document.body.classList.add(""); }, DOMException, "SyntaxError");
+            var reason = { custom: 1 };
+            var signal = AbortSignal.abort(reason);
+            try { signal.throwIfAborted(); } catch (e) { if (e !== reason) log.push("abort:" + e); }
+            probe("abort", function() { AbortSignal.abort().throwIfAborted(); }, DOMException, "AbortError");
+            document.getElementById("out").textContent = log.join(",") || "ok";
+        "#;
+        let (_out, err) = eval_script_on_dom_with_fetch(
+            &mut dom,
+            script,
+            Some("https://example.test/"),
+            JsLimits::default(),
+            &crate::js::FetchCacheMap::default(),
+            None,
+        );
+        assert!(err.is_none(), "unexpected error: {err:?}");
+        let out = dom
+            .iter_slots()
+            .find(|s| s.attr("id") == Some("out"))
+            .expect("out div");
+        assert_eq!(dom.text_content(out.slot_index), "ok");
     }
 }

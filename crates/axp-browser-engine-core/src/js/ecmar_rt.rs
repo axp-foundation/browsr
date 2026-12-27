@@ -490,10 +490,13 @@ pub fn make_type_error_obj(vm: &mut Vm, msg: &str) -> EcmaResult<JsValue> {
     populate_dom_exception_obj(vm, obj, "TypeError", msg)
 }
 
-/// Build an [`EcmaError`] formatted like a DOMException (`"{name}: {msg}"`).
+/// Build an [`EcmaError`] that script catches as a `DOMException` object.
 #[must_use]
 pub fn dom_exception(name: &str, msg: &str) -> EcmaError {
-    EcmaError::Thrown(format!("{name}: {msg}"))
+    EcmaError::Host {
+        name: name.to_owned(),
+        message: msg.to_owned(),
+    }
 }
 
 /// Build a `TypeError` [`EcmaError`].

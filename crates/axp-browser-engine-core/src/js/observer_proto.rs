@@ -183,8 +183,9 @@ pub(crate) fn element_set_id(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> Ec
     let outcome = with_live_handle_mut(vm, this, |state, handle| {
         check_string_limit(&value, state.limits.max_string_bytes, "id")?;
         if handle.slot == state.dom.document_slot() {
-            return Err(ecmar::EcmaError::Thrown(
-                "HierarchyRequestError: cannot set id on document node".to_owned(),
+            return Err(crate::js::ecmar_rt::dom_exception(
+                "HierarchyRequestError",
+                "cannot set id on document node",
             ));
         }
         if let Some(node) = state.dom.get_mut(handle.slot)

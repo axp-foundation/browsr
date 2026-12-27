@@ -19,8 +19,7 @@ use crate::js::crypto::jwk::{export_jwk_key, import_jwk_key, parse_aes_gcm_key_l
 use crate::js::ecmar_rt::{
     alloc_array, alloc_object, arg, arg_bool, arg_f64, arg_str, define_method,
     define_readonly_prop, dom_exception, get_prop, install_host_data_object, js_bool, js_num,
-    js_str, make_dom_exception_obj, make_rejected_promise, make_resolved_promise, range_error,
-    set_prop, type_error,
+    js_str, make_rejected_promise, make_resolved_promise, range_error, set_prop, type_error,
 };
 
 const MAX_RANDOM_VALUES_BYTES: usize = 65_536;
@@ -181,15 +180,7 @@ fn resolve_promise_or_reject(vm: &mut Vm, res: EcmaResult<JsValue>) -> EcmaResul
     match res {
         Ok(val) => make_resolved_promise(vm, val),
         Err(err) => {
-            let text = err.to_string();
-            let reason = if let Some((name, msg)) = text.split_once(": ")
-                && name.ends_with("Error")
-                && !name.contains(' ')
-            {
-                make_dom_exception_obj(vm, name, msg)?
-            } else {
-                js_str(vm, &text)?
-            };
+            let reason = vm.take_error_value(&err)?;
             make_rejected_promise(vm, reason)
         }
     }
