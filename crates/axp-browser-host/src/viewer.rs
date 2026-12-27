@@ -305,7 +305,7 @@ mod tests {
     use axp_browser_proto::ControlOwner;
 
     use super::*;
-    use crate::adapter::InProcessTestAdapter;
+    use crate::InProcessTestAdapter;
 
     #[tokio::test]
     async fn viewer_bridge_takeover_publishes_sealed_memfd_and_releases() -> Result<(), HostError> {

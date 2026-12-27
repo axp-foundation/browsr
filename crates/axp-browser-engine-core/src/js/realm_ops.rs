@@ -26,6 +26,19 @@ use crate::js::web_apis::{
 };
 use crate::js::web_std::{drain_one_raf_wave, pending_raf_count};
 
+/// Hand arrived responses to the page's fetches, requests, and workers.
+fn settle_requests(vm: &mut Vm) -> ecmar::EcmaResult<()> {
+    crate::js::fetch_api::resolve_pending_fetch_promises(vm)?;
+    crate::js::xhr_pending::resolve_pending_xhr_requests(vm)?;
+    crate::js::worker::resolve_pending_worker_fetches(vm)?;
+    Ok(())
+}
+
+fn run_media(vm: &mut Vm) -> Result<(), CoreEngineError> {
+    crate::js::media_playback::run_media_turn(vm)
+        .map_err(|err| CoreEngineError::Script(err.to_string()))
+}
+
 /// Outcome of a single [`FrameJsRealm::tick_frame`] event-loop turn.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct TickOutcome {
@@ -61,14 +74,18 @@ impl FrameJsRealm {
     ) -> (
         Vec<axp_browser_ipc::WireIdbOp>,
         Vec<axp_browser_ipc::WireRealtimeCommand>,
+        crate::js::MediaTurnOutput,
     ) {
         let ops = crate::js::indexed_db::take_pending_idb_ops(vm);
-        let cmds = crate::js::realtime::take_realtime_commands(vm)
+        let mut cmds: Vec<_> = crate::js::realtime::take_realtime_commands(vm)
             .into_iter()
             .filter_map(crate::js::realtime::realtime_command_to_wire)
             .take(axp_browser_ipc::MAX_REALTIME_COMMANDS_PER_TICK)
             .collect();
-        (ops, cmds)
+        let free = axp_browser_ipc::MAX_REALTIME_COMMANDS_PER_TICK - cmds.len();
+        let (media, media_cmds) = crate::js::media_playback::take_media_output(vm, free);
+        cmds.extend(media_cmds);
+        (ops, cmds, media)
     }
 
     #[cfg(test)]
@@ -106,14 +123,26 @@ impl FrameJsRealm {
         mut storage: Option<StoragePair<'_>>,
         fetch_cache: &FetchCacheMap,
     ) -> (TickOutcome, Option<CoreEngineError>) {
-        if self.realm.is_none() {
+        let needs_realm = || {
+            crate::js::media_playback::has_media_element(dom)
+                || self
+                    .pending_child_frames
+                    .as_ref()
+                    .is_some_and(crate::js::child_needs_media_realm)
+        };
+        if self.realm.is_none() && !needs_realm() {
             return (TickOutcome::default(), None);
         }
         let watchdog = WatchdogTimer::new(limits);
         if let Err(err) = watchdog.check() {
             return (TickOutcome::default(), Some(err));
         }
-        if let Err(err) = self.swap_in_turn(dom, limits, base_url, &mut storage, fetch_cache) {
+        let turn = if self.realm.is_none() {
+            self.init_context(dom, limits, base_url, &mut storage, fetch_cache)
+        } else {
+            self.swap_in_turn(dom, limits, base_url, &mut storage, fetch_cache)
+        };
+        if let Err(err) = turn {
             return (TickOutcome::default(), Some(err));
         }
         let (Some(shared), Some(realm)) = (self.bridge_state.as_ref(), self.realm.as_mut()) else {
@@ -133,33 +162,28 @@ impl FrameJsRealm {
                         crate::js::realtime::deliver_realtime_events(vm, realtime_events)
                             .map_err(|e| CoreEngineError::Script(e.to_string()))?;
                     }
-                    let _ = crate::js::fetch_api::resolve_pending_fetch_promises(vm)
-                        .map_err(|e| CoreEngineError::Script(e.to_string()))?;
-                    let _ = crate::js::xhr_pending::resolve_pending_xhr_requests(vm)
-                        .map_err(|e| CoreEngineError::Script(e.to_string()))?;
-                    let _ = crate::js::worker::resolve_pending_worker_fetches(vm)
-                        .map_err(|e| CoreEngineError::Script(e.to_string()))?;
+                    settle_requests(vm).map_err(|e| CoreEngineError::Script(e.to_string()))?;
                     drain_all_microtasks_watched(shared, vm, Some(&watchdog))?;
                     let _ = with_bridge(vm, |state| {
                         state.advance_virtual_ms(advance_ms as f64);
                     });
                     drain_due_timers(vm, advance_ms, Some(&watchdog))?;
-                    let _ = crate::js::fetch_api::resolve_pending_fetch_promises(vm)
-                        .map_err(|e| CoreEngineError::Script(e.to_string()))?;
-                    let _ = crate::js::xhr_pending::resolve_pending_xhr_requests(vm)
-                        .map_err(|e| CoreEngineError::Script(e.to_string()))?;
-                    let _ = crate::js::worker::resolve_pending_worker_fetches(vm)
-                        .map_err(|e| CoreEngineError::Script(e.to_string()))?;
+                    settle_requests(vm).map_err(|e| CoreEngineError::Script(e.to_string()))?;
                     drain_all_microtasks_watched(shared, vm, Some(&watchdog))?;
                     drain_mutation_observers(vm, Some(&watchdog))?;
                     crate::js::viewport_events::run_resize_steps(vm)
                         .map_err(|e| CoreEngineError::Script(e.to_string()))?;
+                    drain_all_microtasks_watched(shared, vm, Some(&watchdog))?;
+                    run_media(vm)?;
                     drain_all_microtasks_watched(shared, vm, Some(&watchdog))?;
                     if run_raf {
                         let ts_ms = with_bridge(vm, |state| state.elapsed_ms()).unwrap_or(0.0);
                         drain_one_raf_wave(vm, ts_ms, Some(&watchdog))?;
                         drain_all_microtasks_watched(shared, vm, Some(&watchdog))?;
                         drain_mutation_observers(vm, Some(&watchdog))?;
+                        drain_all_microtasks_watched(shared, vm, Some(&watchdog))?;
+                        // Animation callbacks can add media elements or start playback.
+                        run_media(vm)?;
                         drain_all_microtasks_watched(shared, vm, Some(&watchdog))?;
                     }
                     if let Some(reason) = vm.take_unhandled_rejections().into_iter().next() {
@@ -173,7 +197,10 @@ impl FrameJsRealm {
                     res,
                     pending_timer_count(vm),
                     pending_raf_count(vm),
-                    next_timer_due_ms(vm),
+                    next_timer_due_ms(vm)
+                        .into_iter()
+                        .chain(crate::js::media_playback::next_media_due_ms(vm))
+                        .min(),
                 )
             });
         match self.take_turn_outcome_no_canvas(dom, &mut storage, 0, false) {

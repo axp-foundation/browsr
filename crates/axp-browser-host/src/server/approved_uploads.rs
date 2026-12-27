@@ -110,7 +110,7 @@ mod tests {
 
     use serde_json::json;
 
-    use crate::adapter::InProcessTestAdapter;
+    use crate::InProcessTestAdapter;
     use crate::server::provider::control_transfer::handle_transfer;
     use crate::server::state::{BrowserServerOptions, BrowserServerState};
 

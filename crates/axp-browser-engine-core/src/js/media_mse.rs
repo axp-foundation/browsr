@@ -14,12 +14,14 @@ use crate::js::ecmar_rt::{
     dom_exception, get_prop, get_this_data, get_vm_data_mut, install_host_data_object, js_bool,
     js_num, js_str, js_undef, set_prop, type_error,
 };
-use crate::js::element::ElementHandle;
 use crate::js::events::dispatch_event_on_handle;
 use crate::js::iframe_lifecycle::{active_doc_id, call_in_doc};
-use crate::js::media_api::{MediaStore, can_play_mime};
 use crate::js::media_probe::{MediaMetadata, probe_media_metadata};
 use crate::js::media_ranges::{BYTES_PER_SECOND_ESTIMATE, build_time_ranges_object};
+use crate::js::media_state::{
+    HAVE_CURRENT_DATA, HAVE_ENOUGH_DATA, HAVE_FUTURE_DATA, HAVE_METADATA, MediaStore,
+    is_known_media_mime,
+};
 
 /// Aggregate byte quota for all `SourceBuffer` appends within one `MediaSource` (`16 MiB`).
 const MAX_MSE_TOTAL_BYTES: usize = 16 * 1024 * 1024;
@@ -29,10 +31,6 @@ const MAX_SB_LISTENERS: usize = 32;
 const MAX_SB_EVENT_TYPE_BYTES: usize = 64;
 const MAX_SB_EVENT_DEPTH: u32 = 8;
 const MAX_OBJECT_URLS: usize = 2_048;
-const HAVE_METADATA: u32 = 1;
-const HAVE_CURRENT_DATA: u32 = 2;
-const HAVE_FUTURE_DATA: u32 = 3;
-const HAVE_ENOUGH_DATA: u32 = 4;
 
 /// Raw chunk appended to an MSE `SourceBuffer`, queued for demux/decode pumping.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -209,9 +207,9 @@ pub(crate) fn url_revoke_object_url(
     Ok(js_undef())
 }
 
-fn ms_is_type_supported(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
-    let mime = arg_str(vm, args, 0);
-    Ok(js_bool(!can_play_mime(&mime).is_empty()))
+/// No type: a `MediaSource` keeps its data but shows no pictures. Pages then use plain files.
+fn ms_is_type_supported(_vm: &mut Vm, _this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
+    Ok(js_bool(false))
 }
 
 fn ms_ctor(vm: &mut Vm, _this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
@@ -297,7 +295,7 @@ fn ms_get_source_buffers(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaR
 
 fn ms_add_source_buffer(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
     let mime = arg_str(vm, args, 0);
-    if can_play_mime(&mime).is_empty() {
+    if !is_known_media_mime(&mime) {
         return Err(dom_exception(
             "NotSupportedError",
             &format!("unsupported MIME type `{mime}`"),
@@ -499,8 +497,8 @@ fn sync_attached_elements_ready_state(
         if urls.is_empty() {
             return;
         }
-        for (&slot, elem) in &mut store.elements {
-            if !urls.iter().any(|u| u == &elem.src) {
+        for (key, elem) in &mut store.elements {
+            if !urls.iter().any(|u| u == &elem.current_src) {
                 continue;
             }
             let (prev_ready, had_meta) = (elem.ready_state, elem.metadata_loaded);
@@ -520,16 +518,8 @@ fn sync_attached_elements_ready_state(
             }
             let fire_canplay =
                 prev_ready < HAVE_FUTURE_DATA && elem.ready_state >= HAVE_FUTURE_DATA;
-            if (fire_meta || fire_canplay) && elem.generation > 0 {
-                events_to_fire.push((
-                    ElementHandle {
-                        doc_id: elem.doc_id,
-                        slot,
-                        generation: elem.generation,
-                    },
-                    fire_meta,
-                    fire_canplay,
-                ));
+            if fire_meta || fire_canplay {
+                events_to_fire.push((key.handle(), fire_meta, fire_canplay));
             }
         }
     }

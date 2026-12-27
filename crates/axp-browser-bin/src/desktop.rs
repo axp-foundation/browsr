@@ -1,5 +1,6 @@
 //! Live desktop shell launcher pairing an optional host sideband with `axp-browser-shell`.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -8,24 +9,28 @@ use std::time::Duration;
 
 use axp_browser_host::{BrowserServerState, EngineAdapter, LiveTabScheduler, TabFrameUpdate};
 use axp_browser_present::{ViewerInputEvent, validate_canvas_budget};
-use axp_browser_proto::ShellControlCommand;
+use axp_browser_proto::{HostEvent, ShellControlCommand, state_snapshot_bounded};
 use axp_browser_shell::{ShellLaunchConfig, run_desktop_shell};
 
-use crate::desktop_control::{
-    DesktopControlCtx, handle_desktop_control, handle_viewer_input, send_captured_frame,
-};
+use crate::desktop_control::{DesktopControlCtx, handle_desktop_control, load_sleeping_tab};
 use crate::desktop_downloads::{self, DesktopDownloads};
 use crate::desktop_page_area::{PageArea, WindowPageSize};
+use crate::desktop_pages::{PageReport, PageWorkers, ViewerInput};
 use crate::desktop_session::{
     CrashLog, DesktopSessionConfig, RendererWatch, end_tabs, start_desktop_session,
 };
-use crate::desktop_settings::{DesktopControlState, load_extra_settings, resolve_default_tab_url};
+use crate::desktop_settings::{
+    DesktopControlState, PageTitle, enrich_tabs_snapshot_json, load_extra_settings,
+    resolve_default_tab_url,
+};
 use crate::desktop_transport::{
     BoundSidebandListener, DesktopLaunchEndpoints, DesktopSidebandSession, DesktopTransportConfig,
     bind_desktop_endpoints, spawn_control_accept_task,
 };
 
 pub(crate) const DESKTOP_WINDOW_ID: u64 = 1;
+
+const TABS_URI: &str = "state://browser/tabs";
 
 /// Run the `axp-browser desktop` command.
 pub fn run_desktop(
@@ -361,169 +366,263 @@ async fn stream_frames_to_viewer<A: EngineAdapter + 'static>(
     height: u32,
     mut shutdown: tokio::sync::watch::Receiver<bool>,
 ) -> Result<(), String> {
-    let Some(mut server) = accept_viewer(listener, surface_token, &mut shutdown).await? else {
+    let Some(server) = accept_viewer(listener, surface_token, &mut shutdown).await? else {
         return Ok(());
     };
 
     state.set_measured_viewport(width, height, true);
     let page = state.commands().page_area().map_err(|e| e.to_string())?;
-    let mut area = PageArea::new(page);
-    let mut frame_seq = 1u64;
-    let (mut dl_open, mut apply_update_on_restart, mut devtools_open) = (true, false, false);
-    let mut control_state = DesktopControlState::from_host_state(state, profile_dir);
-    let mut scheduler = LiveTabScheduler::new(Arc::clone(state), Some(DESKTOP_WINDOW_ID));
-    scheduler.sync_tabs().await;
-    emit_initial_active_frame(
-        &mut server,
+    let (reader, writer) = server.into_split();
+    let mut input = ViewerInput::start(reader);
+    let area = PageArea::new(page);
+    let mut session = WindowSession {
         state,
-        &mut scheduler,
-        area.image(),
-        frame_seq,
-        devtools_open,
-    )
-    .await?;
+        pages: PageWorkers::new(Arc::clone(state), writer, area.image()),
+        scheduler: LiveTabScheduler::new(Arc::clone(state), Some(DESKTOP_WINDOW_ID)),
+        area,
+        titles: HashMap::new(),
+        control_state: DesktopControlState::from_host_state(state, profile_dir),
+        profile_id,
+        apply_update_on_restart: false,
+    };
+    let mut downloads_open = true;
+    session.show_first_page().await;
 
     loop {
-        let deadline = scheduler.next_deadline();
+        let turn_at = session.scheduler.next_deadline();
+        let resize_at = session.area.deadline();
         tokio::select! {
             biased;
             () = wait_for_shutdown(&mut shutdown) => break,
             failure = renderer.next_failure() => {
-                report_page_process_failure(&mut server, state, crashes, failure).await?;
+                session.report_page_process_failure(crashes, failure).await?;
             }
-            input = server.recv_input() => {
-                let connected = Box::pin(process_viewer_input(
-                    &mut server, state, &mut scheduler, input, &mut area, &mut frame_seq, devtools_open,
-                )).await?;
-                if !connected {
+            event = input.next() => {
+                let Some(event) = event else { break; };
+                session.handle_input(event);
+            }
+            report = session.pages.next_report() => {
+                if let PageReport::WindowGone(err) = report {
+                    eprintln!("axp-browser desktop: window output ended: {err}");
                     break;
                 }
+                session.handle_report(report, &downloads, crashes).await?;
             }
-            () = sleep_until_or_pending(area.deadline()) => {
-                Box::pin(area.apply(
-                    &mut server, state, &mut scheduler, &mut frame_seq, devtools_open,
-                )).await?;
+            (show, held) = session.area.finished() => session.finish_resize(show, held).await,
+            () = sleep_until_or_pending(resize_at) => {
+                let held = session.area.run_due(state);
+                session.send_input(held);
             }
-            dl_ev = downloads.event_rx.recv(), if dl_open => {
-                dl_open = forward_download_event(&mut server, state, &control_state, dl_ev).await?;
+            event = downloads.event_rx.recv(), if downloads_open => match event {
+                Some(event) => session.forward_event(event).await?,
+                None => downloads_open = false,
+            },
+            command = ctrl_rx.recv() => {
+                let Some(command) = command else { break; };
+                session.handle_command(command, &downloads, crashes).await;
             }
-            ctrl_cmd = ctrl_rx.recv() => {
-                let Some(command) = ctrl_cmd else { break; };
-                Box::pin(handle_desktop_control(
-                    command,
-                    DesktopControlCtx {
-                        profile_id,
-                        crashes_dir: crashes.dir(),
-                        server: &mut server,
-                        state,
-                        scheduler: &mut scheduler,
-                        downloads: &downloads,
-                        control_state: &mut control_state,
-                        apply_update_on_restart: &mut apply_update_on_restart,
-                        devtools_open: &mut devtools_open,
-                        size: area.image(),
-                        frame_seq: &mut frame_seq,
-                    },
-                )).await?;
-                sync_rendered_active(state, &mut scheduler, false).await;
+            Some(event) = session.scheduler.recv_bg_event() => {
+                let updates = Box::pin(session.scheduler.handle_bg_event(event)).await;
+                session.show_updates(&updates);
             }
-            Some(bg_ev) = scheduler.recv_bg_event() => {
-                let updates = Box::pin(scheduler.handle_bg_event(bg_ev)).await;
-                Box::pin(emit_active_updates(
-                    &mut server, state, &updates, area.image(), &mut frame_seq, devtools_open,
-                )).await?;
-            }
-            () = sleep_until_or_pending(deadline) => {
-                let updates = Box::pin(scheduler.run_due_tabs()).await;
-                Box::pin(emit_active_updates(
-                    &mut server, state, &updates, area.image(), &mut frame_seq, devtools_open,
-                )).await?;
+            () = sleep_until_or_pending(turn_at) => {
+                session.scheduler.start_due_turns().await;
             }
         }
     }
-    desktop_downloads::apply_pending_update_if_staged(apply_update_on_restart, profile_dir).await;
+    let apply_update = session.apply_update_on_restart;
+    desktop_downloads::apply_pending_update_if_staged(apply_update, profile_dir).await;
     Ok(())
 }
 
-/// Tell the viewer about a page process failure. Return an error when the session cannot continue.
-async fn report_page_process_failure<A: EngineAdapter + 'static>(
-    server: &mut DesktopSidebandSession,
-    state: &Arc<BrowserServerState<A>>,
-    crashes: &mut CrashLog,
-    failure: crate::desktop_session::RendererFailure,
-) -> Result<(), String> {
-    let (event, session_lost) = crashes.report(state, failure).await;
-    let _ = server.send_event(&event).await;
-    if session_lost {
-        return Err("renderer task terminated unexpectedly".to_owned());
+/// State of one open window. No method waits for a page.
+struct WindowSession<'a, A: EngineAdapter + 'static> {
+    state: &'a Arc<BrowserServerState<A>>,
+    pages: PageWorkers<A>,
+    scheduler: LiveTabScheduler<A>,
+    area: PageArea,
+    titles: HashMap<u64, PageTitle>,
+    control_state: DesktopControlState,
+    profile_id: &'a str,
+    apply_update_on_restart: bool,
+}
+
+impl<A: EngineAdapter + 'static> WindowSession<'_, A> {
+    fn active_tab(&self) -> Option<u64> {
+        self.state.active_tab_id(DESKTOP_WINDOW_ID)
     }
-    Ok(())
-}
 
-/// Send `event` to the viewer. Return `false` when no more events come.
-async fn forward_download_event<A: EngineAdapter + 'static>(
-    server: &mut DesktopSidebandSession,
-    state: &Arc<BrowserServerState<A>>,
-    control_state: &DesktopControlState,
-    event: Option<axp_browser_proto::HostEvent>,
-) -> Result<bool, String> {
-    let Some(event) = event else {
-        return Ok(false);
-    };
-    let event = match event {
-        axp_browser_proto::HostEvent::StateChanged { uri, revision } => {
-            if uri == "state://browser/settings" {
-                let payload_json = control_state.settings_snapshot_json(state);
-                axp_browser_proto::state_snapshot_bounded(uri, revision, payload_json)
-            } else {
-                match state.build_state_snapshot(&uri).await {
-                    Some(payload_json) => {
-                        let payload_json = if uri == "state://browser/tabs" {
-                            crate::desktop_settings::enrich_tabs_snapshot_json(state, &payload_json)
-                                .await
-                        } else {
-                            payload_json
-                        };
-                        axp_browser_proto::state_snapshot_bounded(uri, revision, payload_json)
-                    }
-                    None => axp_browser_proto::HostEvent::StateChanged { uri, revision },
+    async fn show_first_page(&mut self) {
+        self.sync_tabs().await;
+        if let Some(tab_id) = self.active_tab() {
+            load_sleeping_tab(self.state, &mut self.scheduler, tab_id).await;
+            self.pages.show(tab_id);
+        }
+    }
+
+    /// Follow opened and closed tabs. The active page needs no second image.
+    async fn sync_tabs(&mut self) {
+        self.scheduler.sync_tabs().await;
+        self.pages.retain_open();
+        if let Some(tab_id) = self.active_tab()
+            && let Ok(tab) = self.state.get_tab(tab_id).await
+        {
+            self.scheduler.mark_rendered(tab_id, tab.mutation_seq);
+        }
+    }
+
+    fn handle_input(&mut self, event: ViewerInputEvent) {
+        if let ViewerInputEvent::PageResize {
+            width,
+            height,
+            scale,
+            window_width,
+            window_height,
+        } = event
+        {
+            self.area.queue(WindowPageSize {
+                page: (width, height),
+                scale,
+                window: (window_width, window_height),
+            });
+            return;
+        }
+        // Input that follows a resize belongs to the resized page.
+        let ready = self.area.admit(self.state, event);
+        self.send_input(ready);
+    }
+
+    fn send_input(&mut self, events: impl IntoIterator<Item = ViewerInputEvent>) {
+        let Some(tab_id) = self.active_tab() else {
+            return;
+        };
+        for event in events {
+            self.pages.input(tab_id, event);
+        }
+    }
+
+    async fn finish_resize(&mut self, show: bool, held: Vec<ViewerInputEvent>) {
+        if show {
+            self.pages.set_image_size(self.area.image());
+            self.scheduler.sync_tabs().await;
+            if let Some(tab_id) = self.active_tab() {
+                self.pages.show(tab_id);
+            }
+        }
+        self.send_input(held);
+    }
+
+    async fn handle_report(
+        &mut self,
+        report: PageReport,
+        downloads: &DesktopDownloads,
+        crashes: &CrashLog,
+    ) -> Result<(), String> {
+        match report {
+            PageReport::InputDone { tab_id } => {
+                self.sync_tabs().await;
+                self.scheduler.wake_tab(tab_id);
+            }
+            PageReport::Navigate { tab_id, request } => {
+                self.scheduler.spawn_user_navigation(tab_id, request);
+            }
+            PageReport::Title { tab_id, title } => {
+                if self.titles.get(&tab_id) != Some(&title) {
+                    self.titles.insert(tab_id, title);
+                    self.send_tabs(self.state.revision()).await?;
                 }
             }
+            PageReport::OpenTab { url } => {
+                let command = ShellControlCommand::CreateTab { url: Some(url) };
+                self.handle_command(command, downloads, crashes).await;
+            }
+            PageReport::WindowGone(_) => {}
         }
-        other => other,
-    };
-    server
-        .send_event(&event)
-        .await
-        .map_err(|err| format!("send event failed: {err}"))?;
-    Ok(true)
-}
-
-async fn emit_initial_active_frame<A: EngineAdapter + 'static>(
-    server: &mut DesktopSidebandSession,
-    state: &Arc<BrowserServerState<A>>,
-    scheduler: &mut LiveTabScheduler<A>,
-    size: (u32, u32),
-    frame_seq: u64,
-    devtools_open: bool,
-) -> Result<(), String> {
-    if let Some((tid, fid, url)) = active_tab_frame(state).await {
-        if let Ok(tab) = state.get_tab(tid).await {
-            scheduler.mark_rendered(tid, tab.mutation_seq);
-        }
-        send_captured_frame(
-            server,
-            state.adapter(),
-            fid,
-            &url,
-            size.0,
-            size.1,
-            frame_seq,
-            devtools_open,
-        )
-        .await?;
+        Ok(())
     }
-    Ok(())
+
+    async fn handle_command(
+        &mut self,
+        command: ShellControlCommand,
+        downloads: &DesktopDownloads,
+        crashes: &CrashLog,
+    ) {
+        Box::pin(handle_desktop_control(
+            command,
+            DesktopControlCtx {
+                profile_id: self.profile_id,
+                crashes_dir: crashes.dir(),
+                pages: &mut self.pages,
+                state: self.state,
+                scheduler: &mut self.scheduler,
+                downloads,
+                control_state: &mut self.control_state,
+                apply_update_on_restart: &mut self.apply_update_on_restart,
+            },
+        ))
+        .await;
+        self.sync_tabs().await;
+    }
+
+    fn show_updates(&mut self, updates: &[TabFrameUpdate]) {
+        for update in updates {
+            if update.navigated {
+                self.pages.read_title(update.tab_id);
+            }
+            if self.active_tab() == Some(update.tab_id) {
+                self.pages.show(update.tab_id);
+            }
+        }
+    }
+
+    /// Tell the window about a page process failure. Return an error when the session ends.
+    async fn report_page_process_failure(
+        &mut self,
+        crashes: &mut CrashLog,
+        failure: crate::desktop_session::RendererFailure,
+    ) -> Result<(), String> {
+        let (event, session_lost) = crashes.report(self.state, failure).await;
+        let _ = self.pages.send_event(&event).await;
+        if session_lost {
+            return Err("renderer task terminated unexpectedly".to_owned());
+        }
+        Ok(())
+    }
+
+    async fn forward_event(&mut self, event: HostEvent) -> Result<(), String> {
+        let HostEvent::StateChanged { uri, revision } = event else {
+            return self.pages.send_event(&event).await;
+        };
+        if uri == TABS_URI {
+            let tabs = self.state.list_snapshots();
+            self.titles
+                .retain(|tab_id, _| tabs.iter().any(|tab| tab.tab_id == *tab_id));
+            for tab in &tabs {
+                self.pages.read_title(tab.tab_id);
+            }
+            return self.send_tabs(revision).await;
+        }
+        let payload = if uri == "state://browser/settings" {
+            Some(self.control_state.settings_snapshot_json(self.state))
+        } else {
+            self.state.build_state_snapshot(&uri).await
+        };
+        let event = match payload {
+            Some(payload) => state_snapshot_bounded(uri, revision, payload),
+            None => HostEvent::StateChanged { uri, revision },
+        };
+        self.pages.send_event(&event).await
+    }
+
+    /// Send the tab list with the titles that the pages reported so far.
+    async fn send_tabs(&self, revision: u64) -> Result<(), String> {
+        let Some(tabs) = self.state.build_state_snapshot(TABS_URI).await else {
+            return Ok(());
+        };
+        let tabs = enrich_tabs_snapshot_json(self.state, &self.titles, &tabs).await;
+        let event = state_snapshot_bounded(TABS_URI.to_owned(), revision, tabs);
+        self.pages.send_event(&event).await
+    }
 }
 
 async fn sleep_until_or_pending(deadline: Option<std::time::Instant>) {
@@ -531,103 +630,6 @@ async fn sleep_until_or_pending(deadline: Option<std::time::Instant>) {
         Some(at) => tokio::time::sleep_until(tokio::time::Instant::from_std(at)).await,
         None => std::future::pending().await,
     }
-}
-
-async fn sync_rendered_active<A: EngineAdapter + 'static>(
-    state: &Arc<BrowserServerState<A>>,
-    scheduler: &mut LiveTabScheduler<A>,
-    wake: bool,
-) {
-    scheduler.sync_tabs().await;
-    if let Some((tid, _, _)) = active_tab_frame(state).await {
-        if let Ok(tab) = state.get_tab(tid).await {
-            scheduler.mark_rendered(tid, tab.mutation_seq);
-        }
-        if wake {
-            scheduler.wake_tab(tid);
-        }
-    }
-}
-
-/// Handle one message of the viewer. Return `false` when the viewer is gone.
-#[allow(clippy::too_many_arguments)]
-async fn process_viewer_input<A: EngineAdapter + 'static>(
-    server: &mut DesktopSidebandSession,
-    state: &Arc<BrowserServerState<A>>,
-    scheduler: &mut LiveTabScheduler<A>,
-    input: Result<ViewerInputEvent, String>,
-    area: &mut PageArea,
-    frame_seq: &mut u64,
-    devtools_open: bool,
-) -> Result<bool, String> {
-    let event = match input {
-        Ok(event) => event,
-        Err(err) => {
-            eprintln!("axp-browser desktop: sideband recv_input ended: {err}");
-            return Ok(false);
-        }
-    };
-    if matches!(
-        event,
-        ViewerInputEvent::AckFrame { .. } | ViewerInputEvent::PointerMove { .. }
-    ) {
-        return Ok(true);
-    }
-    if let ViewerInputEvent::PageResize {
-        width,
-        height,
-        scale,
-        window_width,
-        window_height,
-    } = event
-    {
-        area.queue(WindowPageSize {
-            page: (width, height),
-            scale,
-            window: (window_width, window_height),
-        });
-        return Ok(true);
-    }
-    // Input that follows a resize belongs to the resized page.
-    Box::pin(area.apply(server, state, scheduler, frame_seq, devtools_open)).await?;
-    let image = area.image();
-    if let Some((tab_id, request)) =
-        handle_viewer_input(server, state, event, image, frame_seq, devtools_open).await?
-    {
-        scheduler.spawn_user_navigation(tab_id, request);
-    } else {
-        sync_rendered_active(state, scheduler, true).await;
-    }
-    Ok(true)
-}
-
-async fn emit_active_updates<A: EngineAdapter + 'static>(
-    server: &mut DesktopSidebandSession,
-    state: &Arc<BrowserServerState<A>>,
-    updates: &[TabFrameUpdate],
-    size: (u32, u32),
-    frame_seq: &mut u64,
-    devtools_open: bool,
-) -> Result<(), String> {
-    let active_id = state.active_tab_id(DESKTOP_WINDOW_ID);
-    for upd in updates {
-        if active_id != Some(upd.tab_id) {
-            continue;
-        }
-        *frame_seq = frame_seq.saturating_add(1);
-        send_captured_frame(
-            server,
-            state.adapter(),
-            upd.frame_id,
-            &upd.url,
-            size.0,
-            size.1,
-            *frame_seq,
-            devtools_open,
-        )
-        .await?;
-    }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -736,6 +738,67 @@ mod tests {
         (addr, task)
     }
 
+    /// Skip the blank images that the window gets before the page loads.
+    async fn recv_page_frame(
+        client: &mut TcpSidebandClient,
+        context: &str,
+    ) -> (axp_browser_present::SidebandFrameMeta, Vec<u8>) {
+        loop {
+            let (meta, rgba) = recv_next_tcp_frame(client, context).await;
+            if rgba.iter().any(|&byte| byte != 255) {
+                return (meta, rgba);
+            }
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn window_opens_before_a_slow_first_page() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind loopback");
+        let addr = listener.local_addr().expect("local addr");
+        let (release_tx, release_rx) = tokio::sync::watch::channel(false);
+        let server = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let mut release = release_rx.clone();
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 1024];
+                    let _ = stream.read(&mut buf).await;
+                    let _ = release.wait_for(|open| *open).await;
+                    let html = "<!doctype html><body style='margin:0;background:#ff0000'></body>";
+                    let head = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        html.len()
+                    );
+                    let _ = stream.write_all(format!("{head}{html}").as_bytes()).await;
+                });
+            }
+        });
+
+        // The host reports ready while the server still holds the page.
+        let host = TestHost::start(
+            "slow-first",
+            DesktopTransportConfig::loopback_tcp(),
+            format!("http://{addr}/"),
+        );
+        let sideband = host.endpoints.sideband_endpoint.clone().expect("sideband");
+        let axp_browser_shell::SidebandEndpoint::Tcp(sideband) = sideband else {
+            panic!("expected tcp sideband endpoint, got {sideband:?}");
+        };
+        let mut client =
+            TcpSidebandClient::connect_authenticated(sideband, &host.endpoints.surface_token)
+                .await
+                .expect("connect viewer");
+        let (_, blank) = recv_next_tcp_frame(&mut client, "blank page").await;
+        assert!(blank.iter().all(|&byte| byte == 255));
+
+        release_tx.send(true).expect("server runs");
+        let (_, page) = recv_page_frame(&mut client, "loaded page").await;
+        assert_eq!(page[..4], [255, 0, 0, 255]);
+        host.stop();
+        server.abort();
+    }
+
     async fn recv_next_tcp_frame(
         client: &mut TcpSidebandClient,
         context: &str,
@@ -788,8 +851,7 @@ mod tests {
             TcpSidebandClient::connect_authenticated(sideband_addr, &endpoints.surface_token)
                 .await
                 .expect("connect tcp sideband");
-        let (meta1, _rgba1) = recv_next_tcp_frame(&mut client, "initial frame").await;
-        assert_eq!(meta1.frame_id, 1);
+        let (meta1, _rgba1) = recv_page_frame(&mut client, "initial frame").await;
         assert!(
             meta1.devtools.is_none(),
             "devtools snapshot must not be queried while devtools is closed"
@@ -800,8 +862,12 @@ mod tests {
             command: ShellControlCommand::SetDevToolsOpen { open: true },
         };
         send_control_request_endpoint(&control_endpoint, &open_dt).expect("open devtools ok");
-        let (meta_dt, _) = recv_next_tcp_frame(&mut client, "frame after open devtools").await;
-        let dt1 = meta_dt.devtools.expect("live devtools snapshot");
+        let (dt_frame_id, dt1) = loop {
+            let (meta, _) = recv_next_tcp_frame(&mut client, "frame after open devtools").await;
+            if let Some(devtools) = meta.devtools {
+                break (meta.frame_id, devtools);
+            }
+        };
         assert_eq!(dt1.title, "Start Page");
         assert!(dt1.perf.dom_nodes > 0);
         assert!(!dt1.dom.is_empty());
@@ -815,7 +881,7 @@ mod tests {
         };
         send_control_request_endpoint(&control_endpoint, &req).expect("control ok");
         let (meta2, _rgba2) = recv_next_tcp_frame(&mut client, "frame after navigate").await;
-        assert!(meta2.frame_id > meta_dt.frame_id);
+        assert!(meta2.frame_id > dt_frame_id);
         let dt2 = meta2.devtools.expect("live devtools after nav");
         assert_eq!(dt2.title, "Next Page");
         assert!(dt2.perf.dom_nodes > 0);
@@ -860,7 +926,7 @@ mod tests {
             TcpSidebandClient::connect_authenticated(sideband_addr, &endpoints.surface_token)
                 .await
                 .expect("connect tcp sideband");
-        let _ = recv_next_tcp_frame(&mut client, "initial frame").await;
+        let _ = recv_page_frame(&mut client, "initial frame").await;
 
         let pids = page_process_ids();
         assert_eq!(pids.len(), 1, "the page runs in one child process");
@@ -990,8 +1056,9 @@ mod tests {
         )
         .await
         .expect("connect sideband");
+        // The first image is blank, because the window opens before the page loads.
+        let _ = recv_next_unix_frame(&mut client, "blank page").await;
         let (meta1, _rgba1) = recv_next_unix_frame(&mut client, "initial frame").await;
-        assert_eq!(meta1.frame_id, 1);
         assert!(meta1.devtools.is_none());
 
         client
@@ -1657,6 +1724,7 @@ mod tests {
         fail_next_capture: Arc<std::sync::atomic::AtomicBool>,
         fail_next_ticks: Arc<std::sync::atomic::AtomicUsize>,
         tick_handler_delay_ms: Arc<std::sync::atomic::AtomicU64>,
+        delayed_ticks: Arc<std::sync::atomic::AtomicUsize>,
         nav_commit_delay_ms: Arc<std::sync::atomic::AtomicU64>,
     }
 
@@ -1822,6 +1890,8 @@ mod tests {
                 .tick_handler_delay_ms
                 .load(std::sync::atomic::Ordering::Relaxed);
             if delay > 0 && advance_ms > 0 {
+                self.delayed_ticks
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 tokio::time::sleep(Duration::from_millis(delay)).await;
             }
             Ok(out)
@@ -1863,7 +1933,13 @@ mod tests {
             (axp_browser_present::SidebandFrameMeta, Vec<u8>),
             axp_browser_present::PresentError,
         > {
-            let (meta, rgba) = self.0.recv_frame().await?;
+            let (meta, rgba) = loop {
+                if let axp_browser_present::TcpSidebandPacket::Frame(meta, rgba) =
+                    self.0.recv_packet().await?
+                {
+                    break (meta, rgba);
+                }
+            };
             self.0
                 .send_input(&ViewerInputEvent::AckFrame {
                     frame_id: meta.frame_id,
@@ -1900,25 +1976,32 @@ mod tests {
         fail_next_capture: Arc<std::sync::atomic::AtomicBool>,
         fail_next_ticks: Arc<std::sync::atomic::AtomicUsize>,
         tick_handler_delay_ms: Arc<std::sync::atomic::AtomicU64>,
+        delayed_ticks: Arc<std::sync::atomic::AtomicUsize>,
         nav_commit_delay_ms: Arc<std::sync::atomic::AtomicU64>,
         shutdown_tx: tokio::sync::watch::Sender<bool>,
         loop_task: tokio::task::JoinHandle<Result<(), String>>,
     }
 
-    async fn spawn_live_desktop_harness(start_url: &str) -> LiveDesktopHarness {
+    async fn connect_harness_renderer() -> (SocketPairAdapter, tokio::task::JoinHandle<()>) {
         let (host_tx, renderer_tx) = FramedTransport::pair().expect("pair");
         let mut renderer = CoreRenderer::new();
         let renderer_task = tokio::spawn(async move {
             let _ = renderer.serve_loop(renderer_tx, DESKTOP_BUILD_ID).await;
         });
-        let inner = SocketPairAdapter::connect_loopback(host_tx, DESKTOP_BUILD_ID)
+        let adapter = SocketPairAdapter::connect_loopback(host_tx, DESKTOP_BUILD_ID)
             .await
             .expect("connect loopback");
+        (adapter, renderer_task)
+    }
+
+    async fn spawn_live_desktop_harness(start_url: &str) -> LiveDesktopHarness {
+        let (inner, renderer_task) = connect_harness_renderer().await;
         let tick_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let capture_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let fail_next_capture = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let fail_next_ticks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let tick_handler_delay_ms = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let delayed_ticks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let nav_commit_delay_ms = Arc::new(std::sync::atomic::AtomicU64::new(0));
         let adapter = Arc::new(CountingAdapter {
             inner,
@@ -1927,6 +2010,7 @@ mod tests {
             fail_next_capture: Arc::clone(&fail_next_capture),
             fail_next_ticks: Arc::clone(&fail_next_ticks),
             tick_handler_delay_ms: Arc::clone(&tick_handler_delay_ms),
+            delayed_ticks: Arc::clone(&delayed_ticks),
             nav_commit_delay_ms: Arc::clone(&nav_commit_delay_ms),
         });
         let state = Arc::new(
@@ -2002,10 +2086,73 @@ mod tests {
             fail_next_capture,
             fail_next_ticks,
             tick_handler_delay_ms,
+            delayed_ticks,
             nav_commit_delay_ms,
             shutdown_tx,
             loop_task,
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn busy_page_blocks_neither_the_window_nor_its_tabs() {
+        let page = "<!doctype html><body style='height:2000px'><script>setInterval(function(){}, 5)</script></body>";
+        let routes = Arc::new(vec![("/busy", 0, page.to_owned())]);
+        let (base, srv) = serve_delayed_routes(routes).await;
+        let mut h = spawn_live_desktop_harness(&format!("{base}/busy")).await;
+        let _ = h.client.recv_frame().await.expect("first image");
+        let busy = h._state.active_tab_id(DESKTOP_WINDOW_ID).expect("tab");
+
+        let hour_ms = 3_600_000;
+        h.tick_handler_delay_ms
+            .store(hour_ms, std::sync::atomic::Ordering::SeqCst);
+        let ten_seconds = Duration::from_secs(10);
+        tokio::time::timeout(ten_seconds, async {
+            while h.delayed_ticks.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the page starts its long turn");
+
+        // More input than every queue on the way holds.
+        tokio::time::timeout(ten_seconds, async {
+            for step in 0..20_000 {
+                h.client
+                    .send_input(&ViewerInputEvent::PointerMove { x: step, y: 1 })
+                    .await
+                    .expect("window stays connected");
+                h.client
+                    .send_input(&ViewerInputEvent::Wheel { dx: 0.0, dy: 1.0 })
+                    .await
+                    .expect("window stays connected");
+            }
+        })
+        .await
+        .expect("the host reads input while the page is busy");
+
+        for command in [
+            ShellControlCommand::CreateTab {
+                url: Some("about:blank".to_owned()),
+            },
+            ShellControlCommand::CloseTab { tab_id: busy },
+        ] {
+            h.ctrl_tx.send(command).await.expect("host runs");
+        }
+        tokio::time::timeout(ten_seconds, async {
+            loop {
+                let tabs = h._state.list_snapshots();
+                if tabs.len() == 1 && tabs[0].tab_id != busy {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the busy tab closes at once");
+        let _ = h.shutdown_tx.send(true);
+        drop(h.client);
+        h.loop_task.await.expect("join").expect("session");
+        srv.abort();
     }
 
     async fn serve_delayed_routes(

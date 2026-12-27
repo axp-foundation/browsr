@@ -235,6 +235,12 @@ pub(crate) fn has_body_onload_attr(dom: &SlabDom) -> bool {
     .is_some_and(|src| !src.trim().is_empty())
 }
 
+/// Return whether a page without script elements still needs a script realm: for a `<body
+/// onload>` attribute, or to play media.
+pub(crate) fn needs_script_realm(dom: &SlabDom) -> bool {
+    has_body_onload_attr(dom) || crate::js::media_playback::has_media_element(dom)
+}
+
 /// Fire `window.onload` or `<body onload="...">` / `<frameset onload="...">` and dispatch `load` listeners on `window`.
 pub(crate) fn dispatch_document_load_event(vm: &mut Vm) -> EcmaResult<()> {
     crate::js::dom_constructors::advance_readiness(

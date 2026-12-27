@@ -421,6 +421,7 @@ struct ChildInitialScriptsResult {
     pending_cookie_writes: Vec<(String, String)>,
     pending_navigation: Option<axp_browser_ipc::WireNavigation>,
     pending_cross_process_messages: Vec<WireCrossProcessMessage>,
+    realtime_commands: Vec<axp_browser_ipc::WireRealtimeCommand>,
     canvas_frames: HashMap<u32, (u32, u32, Vec<u8>)>,
     child_frames: HashMap<u32, crate::js::ChildFrameDoc>,
 }
@@ -439,7 +440,7 @@ fn run_child_initial_scripts(
     defer_scripts: bool,
 ) -> ChildInitialScriptsResult {
     if defer_scripts
-        || (collect_script_items(dom).is_empty() && !crate::js::has_body_onload_attr(dom))
+        || (collect_script_items(dom).is_empty() && !crate::js::needs_script_realm(dom))
     {
         return ChildInitialScriptsResult {
             js_actor: JsRealmActor::with_idb_seed(1, idb_seed),
@@ -450,6 +451,7 @@ fn run_child_initial_scripts(
             pending_cookie_writes: Vec::new(),
             pending_navigation: None,
             pending_cross_process_messages: Vec::new(),
+            realtime_commands: Vec::new(),
             canvas_frames: HashMap::new(),
             child_frames: HashMap::new(),
         };
@@ -496,6 +498,7 @@ fn run_child_initial_scripts(
         pending_cookie_writes: outcome.cookie_writes,
         pending_navigation,
         pending_cross_process_messages,
+        realtime_commands: outcome.realtime_commands,
         canvas_frames: outcome.canvas_frames,
         child_frames: returned.child_frames,
     }
@@ -659,7 +662,7 @@ fn build_child_frame_state(
         last_pointer_xy: None,
         hovered_slot: None,
         pointer_down_slot: None,
-        video_frames: HashMap::new(),
+        media: super::media_frames::FrameMedia::default(),
         canvas_frames: init.canvas_frames,
         first_script_error: init.last_script_error.clone(),
         last_script_error: init.last_script_error,
@@ -689,7 +692,7 @@ fn build_child_frame_state(
         remote_top_site: None,
         pending_cross_process_messages: init.pending_cross_process_messages,
         pending_idb_ops: Vec::new(),
-        pending_realtime_commands: Vec::new(),
+        pending_realtime_commands: init.realtime_commands,
         pending_realtime_events: Vec::new(),
         pending_cookie_sync: None,
         child_frames: init.child_frames,

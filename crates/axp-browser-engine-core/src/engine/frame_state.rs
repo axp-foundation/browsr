@@ -17,7 +17,7 @@ use crate::css::{InteractionState, StyleMap, recompute_styles_incremental};
 use crate::dom::{NodeKind, NodeSlot, SlabDom};
 use crate::js::{
     ChildFrameDoc, FarblingSeed, ImportMap, JsLimits, JsPendingFetch, JsRealmActor, JsRunOutcome,
-    ModuleFetchResponse, RafMode, TurnState, collect_script_items, has_body_onload_attr,
+    ModuleFetchResponse, RafMode, TurnState, collect_script_items, needs_script_realm,
 };
 use crate::layout::{LayoutTree, Viewport, compute_layout, compute_layout_with_fonts};
 
@@ -58,7 +58,7 @@ pub(super) struct FrameState {
     pub(super) last_pointer_xy: Option<(u32, u32)>,
     pub(super) hovered_slot: Option<(u32, u32)>,
     pub(super) pointer_down_slot: Option<(u32, u32)>,
-    pub(super) video_frames: HashMap<u32, (u32, u32, Vec<u8>)>,
+    pub(super) media: super::media_frames::FrameMedia,
     pub(super) canvas_frames: HashMap<u32, (u32, u32, Vec<u8>)>,
     pub(super) first_script_error: Option<String>,
     pub(super) last_script_error: Option<String>,
@@ -130,7 +130,7 @@ impl FrameState {
         if let Some(actor) = self.js_actor.as_mut() {
             actor.reset_epoch(self.document_epoch);
         }
-        self.video_frames.clear();
+        self.media = super::media_frames::FrameMedia::default();
         self.canvas_frames.clear();
         self.pending_navigation = None;
         self.queued_agent_messages.clear();
@@ -270,7 +270,7 @@ pub(super) fn build_document_state(
 ) -> BuiltDocumentState {
     let mut viewport = super::viewport::viewport_of_size(page_size);
     let has_scripts =
-        !defer_scripts && (!collect_script_items(&dom).is_empty() || has_body_onload_attr(&dom));
+        !defer_scripts && (!collect_script_items(&dom).is_empty() || needs_script_realm(&dom));
     let script_start = std::time::Instant::now();
     let mut initial_tree = EngineFrameTree::new(0, url);
     initial_tree.set_viewport_size(0, page_size);

@@ -27,7 +27,7 @@ use crate::js::runtime::{
 };
 use crate::js::stop_timer::with_turn_stop;
 use crate::js::web_apis::{
-    dispatch_document_load_event, fire_load_unless_iframes_load, has_body_onload_attr,
+    dispatch_document_load_event, fire_load_unless_iframes_load, needs_script_realm,
 };
 
 /// Return whether `node` is an external `<script defer>`, which runs once parsing is done.
@@ -215,7 +215,7 @@ impl FrameJsRealm {
                 )
             });
         }
-        if items.is_empty() && !has_body_onload_attr(dom) {
+        if items.is_empty() && !needs_script_realm(dom) {
             return (JsRunOutcome::default(), None);
         }
         let watchdog = WatchdogTimer::new(limits);

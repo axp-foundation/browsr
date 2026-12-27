@@ -742,6 +742,13 @@ fn hides_text_only_by_style(b: &LayoutBox, resources: &SceneResources<'_, '_, '_
     true
 }
 
+/// Return whether the painter draws `b` in an image of `viewport`.
+pub(crate) fn is_on_screen(b: &LayoutBox, viewport: Viewport) -> bool {
+    let side = |length: f32| length.max(1.0).ceil() as u32;
+    let (width, height) = (side(viewport.width), side(viewport.height));
+    b.visible && b.opacity > 0.0 && project_box_rect(b, viewport, 1.0, 1.0, width, height).is_some()
+}
+
 fn project_box_rect(
     b: &LayoutBox,
     viewport: Viewport,

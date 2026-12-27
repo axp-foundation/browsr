@@ -6,7 +6,8 @@ use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
 
 use axp_browser_ipc::{
     FramedTransport, FramedWriter, HostToRenderer, MAX_IDB_OPS_PER_REPLY, MAX_LOCAL_STORAGE_WRITES,
-    MAX_SUBRESOURCE_CHUNK_BYTES, RendererToHost, WireObservation, WireRealtimeEvent, WireRequest,
+    MAX_SUBRESOURCE_CHUNK_BYTES, RendererToHost, WireObservation, WireRealtimeCommand,
+    WireRealtimeEvent, WireRequest,
 };
 use axp_browser_net::{CookieJar, NetworkClient, PartitionedStorage};
 use tokio::sync::{Mutex, oneshot};
@@ -22,6 +23,10 @@ use super::wire_codec::{
 use crate::adapter::NavigatedState;
 use crate::cache::ObservationCache;
 use crate::error::HostError;
+use crate::held_commands::{HeldCommands, PageCommands};
+use crate::media_file::MediaNetwork;
+use crate::media_player::{MediaPage, MediaRequest, is_media_command};
+use crate::spawn::ChildRendererConfig;
 use crate::validity::NodeValidityTable;
 
 #[derive(Debug, Default)]
@@ -92,6 +97,10 @@ pub struct SocketPairAdapter {
     pub(super) fetch_https: bool,
     pub(super) profile_id: String,
     pub(super) web_storage: Option<Arc<PartitionedStorage>>,
+    /// Launch config for media processes. `None` when the renderer is not a child process.
+    media_child: Option<ChildRendererConfig>,
+    /// Commands of turns that ran before the live loop knew the page.
+    held_commands: HeldCommands,
     pub(crate) oopif_bridge: Option<Arc<crate::oopif_bridge::OopifProcessPoolBridge>>,
     pub(super) in_flight_fetches:
         Arc<std::sync::Mutex<HashMap<(u64, u64), tokio::task::AbortHandle>>>,
@@ -165,6 +174,94 @@ impl SocketPairAdapter {
         self
     }
 
+    /// Let pages play media in processes started like the renderer itself.
+    #[must_use]
+    pub(crate) fn with_media_child(mut self, config: ChildRendererConfig) -> Self {
+        self.media_child = Some(config);
+        self
+    }
+
+    /// Number that differs between renderers that are alive at the same time.
+    pub(crate) fn renderer_key(&self) -> usize {
+        Arc::as_ptr(&self.pending).addr()
+    }
+
+    /// Return `true` while `frame_id` still shows the document `document_epoch`.
+    pub(crate) async fn has_document(&self, frame_id: u64, document_epoch: u64) -> bool {
+        self.pending.lock().await.closed.is_none()
+            && self
+                .state
+                .lock()
+                .await
+                .frames
+                .get(&frame_id)
+                .is_some_and(|frame| frame.document_epoch == document_epoch)
+    }
+
+    /// Keep commands of a turn that ran outside the live loop for the next turn of `frame_id`.
+    pub(super) async fn hold_commands(&self, frame_id: u64, commands: PageCommands) {
+        if let Some(epoch) = self.document_epoch(frame_id).await {
+            self.held_commands.hold(frame_id, epoch, commands);
+        }
+    }
+
+    /// Put waiting commands of `frame_id` before those of this turn.
+    pub(super) async fn release_commands(
+        &self,
+        frame_id: u64,
+        realtime: &mut Vec<WireRealtimeCommand>,
+        media: &mut Vec<MediaRequest>,
+    ) {
+        if let Some(epoch) = self.document_epoch(frame_id).await {
+            self.held_commands
+                .release_into(frame_id, epoch, realtime, media);
+        }
+    }
+
+    async fn document_epoch(&self, frame_id: u64) -> Option<u64> {
+        let state = self.state.lock().await;
+        state
+            .frames
+            .get(&frame_id)
+            .map(|frame| frame.document_epoch)
+    }
+
+    /// Move the media commands of `frame_id` out of `commands`.
+    pub(super) async fn take_media_requests(
+        &self,
+        frame_id: u64,
+        commands: &mut Vec<WireRealtimeCommand>,
+    ) -> Vec<MediaRequest> {
+        let media: Vec<_> = commands
+            .extract_if(.., |command| is_media_command(command))
+            .collect();
+        if media.is_empty() {
+            return Vec::new();
+        }
+        let state = self.state.lock().await;
+        let Some(frame) = state.frames.get(&frame_id) else {
+            return Vec::new();
+        };
+        let network = self.net_client.as_ref().ok().map(|client| MediaNetwork {
+            client: client.clone(),
+            cookie_context: (
+                super::net_bridge::active_profile(client, &self.profile_id),
+                frame
+                    .origin
+                    .as_ref()
+                    .map_or_else(|| "default".to_owned(), super::url_util::format_origin),
+            ),
+        });
+        let page = MediaPage {
+            adapter: self.clone(),
+            frame_id,
+            document_epoch: frame.document_epoch,
+            network,
+            child: self.media_child.clone(),
+        };
+        vec![MediaRequest::new(page, media)]
+    }
+
     /// Attach a persistent [`PartitionedStorage`] store for per-origin `localStorage`.
     #[must_use]
     pub fn with_web_storage(mut self, storage: Arc<PartitionedStorage>) -> Self {
@@ -219,6 +316,8 @@ impl SocketPairAdapter {
             fetch_https,
             profile_id: "default".to_owned(),
             web_storage: None,
+            media_child: None,
+            held_commands: HeldCommands::default(),
             oopif_bridge: None,
             in_flight_fetches: Arc::new(std::sync::Mutex::new(HashMap::new())),
             frame_fetch_limiters: Arc::new(std::sync::Mutex::new(HashMap::new())),

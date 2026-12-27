@@ -420,13 +420,18 @@ impl EngineAdapter for MultiProcessEngine {
             state.page_size = Some((width, height));
             state.processes.values().cloned().collect()
         };
-        let mut result = Ok(());
+        // A busy process must not delay the others.
+        let mut resizes = tokio::task::JoinSet::new();
         for renderer in renderers {
-            // A dead process gets the size when it starts again.
-            if let Err(err) = renderer.set_page_size(width, height).await
-                && !matches!(err, HostError::TransportClosed)
-            {
-                result = Err(err);
+            resizes.spawn(async move { renderer.set_page_size(width, height).await });
+        }
+        let mut result = Ok(());
+        while let Some(resized) = resizes.join_next().await {
+            match resized {
+                // A dead process gets the size when it starts again.
+                Ok(Ok(()) | Err(HostError::TransportClosed)) => {}
+                Ok(Err(err)) => result = Err(err),
+                Err(err) => result = Err(HostError::Server(format!("page resize failed: {err}"))),
             }
         }
         result
@@ -550,6 +555,17 @@ impl EngineAdapter for MultiProcessEngine {
                 route.renderer.as_ref(),
                 route.child_frame_id,
                 request_ids,
+            )
+            .await;
+        }
+    }
+
+    async fn hold_page_commands(&self, frame_id: u64, commands: crate::PageCommands) {
+        if let Ok((_, route)) = self.route_for_frame(frame_id).await {
+            EngineAdapter::hold_page_commands(
+                route.renderer.as_ref(),
+                route.child_frame_id,
+                commands,
             )
             .await;
         }

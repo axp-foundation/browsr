@@ -180,7 +180,7 @@ pub(super) fn commit_navigation_frame(frame: &mut FrameState, commit: Navigation
     frame.focused_slot = None;
     frame.hovered_slot = None;
     frame.pointer_down_slot = None;
-    frame.video_frames.clear();
+    frame.media = super::media_frames::FrameMedia::default();
     frame.canvas_frames = commit.built.canvas_frames;
     frame.first_script_error = commit.built.last_script_error.clone();
     frame.last_script_error = commit.built.last_script_error;

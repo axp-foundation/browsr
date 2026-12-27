@@ -82,6 +82,8 @@ pub(crate) struct HostedAgentDoc {
     pub(crate) pending_cookie_writes: Vec<(String, String)>,
     pub(crate) module_sources: Arc<HashMap<String, String>>,
     pub(crate) import_map: Arc<ImportMap>,
+    /// Video pictures by element slot.
+    pub(crate) video_frames: super::media_frames::PictureMap,
 }
 
 /// Dedicated JS agent thread owning all documents keyed by a single [`AgentKey`].
@@ -345,6 +347,7 @@ pub(super) fn build_hosted_agent_doc(
         pending_cookie_writes: Vec::new(),
         module_sources: Arc::new(HashMap::new()),
         import_map: Arc::clone(import_map),
+        video_frames: HashMap::new(),
     }
 }
 
@@ -385,6 +388,7 @@ mod tests {
             pending_cookie_writes: Vec::new(),
             module_sources: Arc::new(HashMap::new()),
             import_map: Arc::new(ImportMap::default()),
+            video_frames: HashMap::new(),
         }
     }
 

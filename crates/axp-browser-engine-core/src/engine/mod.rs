@@ -38,6 +38,8 @@ mod load_event;
 mod load_event_tests;
 mod local_storage;
 mod media_frames;
+#[cfg(test)]
+mod media_routing_tests;
 mod navigation;
 mod oopif_grandchild;
 mod oopif_routing;

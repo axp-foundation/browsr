@@ -1,6 +1,8 @@
 //! Bounded `rkyv` + `bytecheck` wire types for WebSocket realtime messaging and
 //! IndexedDB persistence across the host/renderer IPC boundary.
 
+use crate::media_wire::{WireMediaInfo, WireMediaPicture};
+
 /// Maximum number of outbound WebSocket/realtime commands emitted in a single `TickFrameResult`.
 pub const MAX_REALTIME_COMMANDS_PER_TICK: usize = 64;
 
@@ -55,6 +57,41 @@ pub enum WireRealtimeEvent {
         /// Human-readable error detail.
         message: String,
     },
+    /// The file of a media player opened.
+    MediaOpened {
+        /// Player identifier.
+        player_id: u64,
+        /// Facts about the file.
+        info: WireMediaInfo,
+    },
+    /// Answer to [`WireRealtimeCommand::MediaShow`].
+    MediaPicture {
+        /// Player identifier.
+        player_id: u64,
+        /// Picture on screen at the requested time.
+        picture: WireMediaPicture,
+    },
+    /// The player ended because its file cannot load or decode.
+    MediaFailed {
+        /// Player identifier.
+        player_id: u64,
+        /// `true` when the file did not load. `false` when it does not decode.
+        network: bool,
+        /// Reason for logs.
+        message: String,
+    },
+}
+
+/// Place a media player reads its file from.
+// SAFETY: `rkyv` derives emit internal unsafe code for archived byte layout;
+// all untrusted buffers are checked with `bytecheck` via `rkyv::access`.
+#[allow(unsafe_code)]
+#[derive(Debug, Clone, PartialEq, Eq, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
+pub enum WireMediaSource {
+    /// Absolute `http://` or `https://` address.
+    Url(String),
+    /// Whole file, for `blob:` and `data:` addresses.
+    Bytes(Vec<u8>),
 }
 
 /// Renderer-to-host command requesting a WebSocket lifecycle or send action.
@@ -94,6 +131,29 @@ pub enum WireRealtimeCommand {
         code: Option<u16>,
         /// UTF-8 close reason phrase.
         reason: String,
+    },
+    /// Start a media player.
+    MediaOpen {
+        /// Player identifier that the renderer picks.
+        player_id: u64,
+        /// File to play.
+        source: WireMediaSource,
+    },
+    /// Decode the picture on screen at `time_us`.
+    MediaShow {
+        /// Player identifier.
+        player_id: u64,
+        /// Position on the timeline in microseconds.
+        time_us: u64,
+        /// Largest useful picture width in pixels.
+        max_width: u32,
+        /// Largest useful picture height in pixels.
+        max_height: u32,
+    },
+    /// End a media player.
+    MediaClose {
+        /// Player identifier.
+        player_id: u64,
     },
 }
 

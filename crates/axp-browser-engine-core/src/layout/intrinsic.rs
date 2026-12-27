@@ -181,8 +181,23 @@ pub(super) fn natural_size(
 ) -> Option<NaturalSize> {
     let tag = slot.tag()?;
     if tag.eq_ignore_ascii_case("video") || tag.eq_ignore_ascii_case("canvas") {
-        let w = parse_media_dim(slot.attr("width"), DEFAULT_VIDEO_WIDTH);
-        let h = parse_media_dim(slot.attr("height"), DEFAULT_VIDEO_HEIGHT);
+        let width = parse_media_dim_opt(slot.attr("width"));
+        let height = parse_media_dim_opt(slot.attr("height"));
+        let (natural_w, natural_h) = slot
+            .natural_size
+            .map_or((DEFAULT_VIDEO_WIDTH, DEFAULT_VIDEO_HEIGHT), |(w, h)| {
+                (w as f32, h as f32)
+            });
+        // One attribute alone scales a loaded video. An unloaded one keeps the default side.
+        let ratio = slot
+            .natural_size
+            .and_then(|_| ratio_of(natural_w, natural_h));
+        let w = width
+            .or_else(|| Some(height? * ratio?))
+            .unwrap_or(natural_w);
+        let h = height
+            .or_else(|| Some(width? / ratio?))
+            .unwrap_or(natural_h);
         return Some(NaturalSize::with_ratio(w, h));
     }
     if tag.eq_ignore_ascii_case("iframe") {

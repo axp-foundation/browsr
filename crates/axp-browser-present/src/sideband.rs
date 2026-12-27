@@ -399,6 +399,65 @@ impl SidebandServer {
         Ok((Self { channel }, id))
     }
 
+    /// Seal `rgba` in a memory file and send it with `meta` to the viewer.
+    pub async fn send_frame(
+        &self,
+        meta: &SidebandFrameMeta,
+        rgba: &[u8],
+    ) -> Result<(), PresentError> {
+        self.writer().send_frame(meta, rgba).await
+    }
+
+    /// Transmit an asynchronous [`HostEvent`] over the sideband without attaching any fd.
+    pub async fn send_event(&self, event: &HostEvent) -> Result<(), PresentError> {
+        self.writer().send_event(event).await
+    }
+
+    /// Split into a reader for viewer input and a writer for frames and events.
+    ///
+    /// Both halves work at the same time, so a slow frame never blocks viewer input.
+    #[must_use]
+    pub fn into_split(self) -> (SidebandInputReader, SidebandFrameWriter) {
+        let writer = self.writer();
+        (SidebandInputReader { server: self }, writer)
+    }
+
+    fn writer(&self) -> SidebandFrameWriter {
+        SidebandFrameWriter {
+            stream: Arc::clone(&self.channel.stream),
+        }
+    }
+
+    /// Receive the next input event or frame acknowledgement from the viewer.
+    pub async fn recv_input(&mut self) -> Result<ViewerInputEvent, PresentError> {
+        let (payload, _) = self.channel.read_framed(0).await?;
+        serde_json::from_slice(&payload)
+            .map_err(|e| PresentError::Io(format!("invalid viewer input event: {e}")))
+    }
+}
+
+/// Host-side half of a split [`SidebandServer`] that receives viewer input.
+#[cfg(target_os = "linux")]
+pub struct SidebandInputReader {
+    server: SidebandServer,
+}
+
+#[cfg(target_os = "linux")]
+impl SidebandInputReader {
+    /// Receive the next input event or frame acknowledgement from the viewer.
+    pub async fn recv_input(&mut self) -> Result<ViewerInputEvent, PresentError> {
+        self.server.recv_input().await
+    }
+}
+
+/// Host-side half of a split [`SidebandServer`] that sends frames and events.
+#[cfg(target_os = "linux")]
+pub struct SidebandFrameWriter {
+    stream: Arc<UnixStream>,
+}
+
+#[cfg(target_os = "linux")]
+impl SidebandFrameWriter {
     /// Create a sealed `memfd` containing `rgba` and transmit `meta` alongside
     /// the descriptor over `SCM_RIGHTS`.
     pub async fn send_frame(
@@ -418,7 +477,7 @@ impl SidebandServer {
         let packet = SidebandHostPacketRef::Frame(meta);
         let payload = serde_json::to_vec(&packet)
             .map_err(|e| PresentError::Io(format!("failed to encode frame packet: {e}")))?;
-        self.channel.write_framed(&payload, &[fd.as_raw_fd()]).await
+        write_framed_unix(&self.stream, &payload, &[fd.as_raw_fd()]).await
     }
 
     /// Transmit an asynchronous [`HostEvent`] over the sideband without attaching any fd.
@@ -432,14 +491,7 @@ impl SidebandServer {
                 payload.len()
             )));
         }
-        self.channel.write_framed(&payload, &[]).await
-    }
-
-    /// Receive the next input event or frame acknowledgement from the viewer.
-    pub async fn recv_input(&mut self) -> Result<ViewerInputEvent, PresentError> {
-        let (payload, _) = self.channel.read_framed(0).await?;
-        serde_json::from_slice(&payload)
-            .map_err(|e| PresentError::Io(format!("invalid viewer input event: {e}")))
+        write_framed_unix(&self.stream, &payload, &[]).await
     }
 }
 
@@ -522,6 +574,26 @@ async fn write_framed_unix(
     Ok(())
 }
 
+/// Return `true` when `buffered` holds an image header or the start of a message.
+///
+/// One read can return several events, an image header and the descriptor of that image.
+#[cfg(target_os = "linux")]
+fn frame_can_follow(mut buffered: &[u8]) -> bool {
+    while let Some((prefix, rest)) = buffered.split_first_chunk::<FRAME_LEN_BYTES>() {
+        let len = u32::from_le_bytes(*prefix) as usize;
+        let Some((payload, next)) = rest.split_at_checked(len) else {
+            return true;
+        };
+        if serde_json::from_slice::<SidebandHostPacket>(payload)
+            .is_ok_and(|packet| matches!(packet, SidebandHostPacket::Frame(_)))
+        {
+            return true;
+        }
+        buffered = next;
+    }
+    !buffered.is_empty()
+}
+
 #[cfg(target_os = "linux")]
 async fn recv_packet_from_channel(
     channel: &mut SidebandChannel,
@@ -531,25 +603,7 @@ async fn recv_packet_from_channel(
         .map_err(|e| PresentError::Io(format!("invalid host packet: {e}")))?;
     match packet {
         SidebandHostPacket::Event(event) => {
-            let unexpected_fd = if channel.read_buf.is_empty() {
-                true
-            } else if channel.read_buf.len() >= FRAME_LEN_BYTES {
-                let next_len = u32::from_le_bytes([
-                    channel.read_buf[0],
-                    channel.read_buf[1],
-                    channel.read_buf[2],
-                    channel.read_buf[3],
-                ]) as usize;
-                let frame_end = FRAME_LEN_BYTES.saturating_add(next_len);
-                channel.read_buf.len() >= frame_end
-                    && !serde_json::from_slice::<SidebandHostPacket>(
-                        &channel.read_buf[FRAME_LEN_BYTES..frame_end],
-                    )
-                    .is_ok_and(|pkt| matches!(pkt, SidebandHostPacket::Frame(_)))
-            } else {
-                false
-            };
-            if !channel.pending_fds.is_empty() && unexpected_fd {
+            if !channel.pending_fds.is_empty() && !frame_can_follow(&channel.read_buf) {
                 channel.pending_fds.clear();
                 return Err(PresentError::Ipc(
                     "unexpected attached fd on host event packet".to_string(),
@@ -686,7 +740,19 @@ mod tests {
             byte_len: rgba.len() as u64,
             devtools: None,
         };
+        // All messages wait together, so one read returns them with the descriptor.
+        let event = HostEvent::StateChanged {
+            uri: "state://browser/tabs".to_owned(),
+            revision: 1,
+        };
+        for _ in 0..2 {
+            server.send_event(&event).await.expect("send event");
+        }
         server.send_frame(&meta, &rgba).await.expect("send frame");
+        for _ in 0..2 {
+            let packet = client.recv_packet().await.expect("recv event");
+            assert!(matches!(packet, SidebandReceivedPacket::Event(_)));
+        }
         let (recv_meta, fd) = client.recv_frame().await.expect("recv frame");
         assert_eq!(recv_meta, meta);
 

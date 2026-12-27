@@ -92,6 +92,8 @@ pub struct NodeSlot {
     pub shadow_root: Option<u32>,
     /// Host element slot index, if this node is a shadow root.
     pub shadow_host: Option<u32>,
+    /// Width and height of a loaded video in pixels.
+    pub natural_size: Option<(u32, u32)>,
 }
 
 impl NodeSlot {
@@ -349,6 +351,7 @@ impl SlabDom {
             popover_open: false,
             shadow_root: None,
             shadow_host: None,
+            natural_size: None,
         });
         self.live_count = self.live_count.saturating_add(1);
         if is_style {

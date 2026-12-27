@@ -14,7 +14,7 @@ use crate::js::element::ElementHandle;
 use crate::js::focus_forms::FocusChange;
 use crate::js::{
     IsolatedWorldOutcome, JsLimits, JsRealmActor, JsRunOutcome, collect_script_items,
-    execute_isolated_content_scripts, has_body_onload_attr,
+    execute_isolated_content_scripts, needs_script_realm,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -137,7 +137,7 @@ pub(super) fn replay_document_scripts(
     if let Some(saved_session) = frame.replay_session_storage.take() {
         frame.session_storage = saved_session;
     }
-    if !collect_script_items(&dom).is_empty() || has_body_onload_attr(&dom) {
+    if !collect_script_items(&dom).is_empty() || needs_script_realm(&dom) {
         let mut actor = JsRealmActor::new(frame.document_epoch);
         frame.dom = dom;
         let turn_state = take_frame_turn(frame, local_storage);
@@ -373,6 +373,8 @@ pub(super) fn elapsed_us(start: std::time::Instant) -> u32 {
     u32::try_from(start.elapsed().as_micros()).unwrap_or(u32::MAX)
 }
 const MAX_CONSOLE_LOGS: usize = 256;
+/// Commands that wait for the next ticks. Each tick sends a part of them.
+const MAX_WAITING_REALTIME_COMMANDS: usize = 16 * axp_browser_ipc::MAX_REALTIME_COMMANDS_PER_TICK;
 fn extend_capped<T: Clone>(dst: &mut Vec<T>, src: &[T], cap: usize) {
     dst.extend(src.iter().cloned());
     if let Some(over) = dst.len().checked_sub(cap) {
@@ -424,8 +426,9 @@ pub(super) fn apply_turn_side_effects(frame: &mut FrameState, outcome: &JsRunOut
     extend_capped(
         &mut frame.pending_realtime_commands,
         &outcome.realtime_commands,
-        axp_browser_ipc::MAX_REALTIME_COMMANDS_PER_TICK,
+        MAX_WAITING_REALTIME_COMMANDS,
     );
+    super::media_frames::apply_media_output(frame, &outcome.media);
     for &id in &outcome.cancelled_fetch_ids {
         if !frame.pending_cancelled_fetch_ids.contains(&id) {
             frame.pending_cancelled_fetch_ids.push(id);

@@ -16,6 +16,7 @@ mod ipc_stream;
 mod limits;
 #[cfg(target_os = "macos")]
 mod macos_shm;
+mod media_wire;
 mod messages;
 mod messages_oopif;
 mod messages_permissions;
@@ -65,19 +66,25 @@ pub use limits::{
 };
 #[cfg(target_os = "macos")]
 pub use macos_shm::{MacOsShmMap, MacOsShmSurfaceTransport};
+pub use media_wire::{
+    ArchivedHostToMedia, ArchivedMediaToHost, ArchivedWireMediaInfo, ArchivedWireMediaPicture,
+    HostToMedia, MAX_MEDIA_PICTURE_BYTES, MAX_MEDIA_READ_BYTES, MediaToHost, WireMediaInfo,
+    WireMediaPicture,
+};
 pub use messages::{
     ArchivedHostToRenderer, ArchivedRendererToHost, ArchivedWireActionOp, ArchivedWireDialogEvent,
     ArchivedWireDialogKind, ArchivedWireFrameDiagnostics, ArchivedWireGeometryScrollDelta,
-    ArchivedWireIdbDbSeed, ArchivedWireIdbOp, ArchivedWireNodeEntry, ArchivedWireNodeRef,
-    ArchivedWireObservation, ArchivedWireProjectionPatch, ArchivedWireRealtimeCommand,
-    ArchivedWireRealtimeEvent, ArchivedWireRect, ArchivedWireRequest, ArchivedWireResponse,
-    ArchivedWireSubresourceHint, HostToRenderer, MAX_IDB_OPS_PER_REPLY, MAX_IDB_SEED_DBS,
-    MAX_LOCAL_STORAGE_WRITES, MAX_REALTIME_COMMANDS_PER_TICK, MAX_SUBRESOURCE_CHUNK_BYTES,
-    MAX_SUBRESOURCE_CREDITS, MAX_SUBRESOURCE_HINTS, MAX_UPLOAD_FILE_BYTES, NO_PARENT_SLOT,
-    RendererToHost, WireActionOp, WireDialogEvent, WireDialogKind, WireFrameDiagnostics,
-    WireGeometryScrollDelta, WireIdbDbSeed, WireIdbOp, WireNodeEntry, WireNodeRef, WireObservation,
-    WireProjectionPatch, WireRealtimeCommand, WireRealtimeEvent, WireRect, WireRequest,
-    WireResponse, WireSubresourceHint,
+    ArchivedWireIdbDbSeed, ArchivedWireIdbOp, ArchivedWireMediaSource, ArchivedWireNodeEntry,
+    ArchivedWireNodeRef, ArchivedWireObservation, ArchivedWireProjectionPatch,
+    ArchivedWireRealtimeCommand, ArchivedWireRealtimeEvent, ArchivedWireRect, ArchivedWireRequest,
+    ArchivedWireResponse, ArchivedWireSubresourceHint, HostToRenderer, MAX_IDB_OPS_PER_REPLY,
+    MAX_IDB_SEED_DBS, MAX_LOCAL_STORAGE_WRITES, MAX_REALTIME_COMMANDS_PER_TICK,
+    MAX_SUBRESOURCE_CHUNK_BYTES, MAX_SUBRESOURCE_CREDITS, MAX_SUBRESOURCE_HINTS,
+    MAX_UPLOAD_FILE_BYTES, NO_PARENT_SLOT, RendererToHost, WireActionOp, WireDialogEvent,
+    WireDialogKind, WireFrameDiagnostics, WireGeometryScrollDelta, WireIdbDbSeed, WireIdbOp,
+    WireMediaSource, WireNodeEntry, WireNodeRef, WireObservation, WireProjectionPatch,
+    WireRealtimeCommand, WireRealtimeEvent, WireRect, WireRequest, WireResponse,
+    WireSubresourceHint,
 };
 pub use messages_oopif::{
     ArchivedWireCrossProcessMessage, ArchivedWireOopifRect, WireCrossProcessMessage, WireOopifRect,

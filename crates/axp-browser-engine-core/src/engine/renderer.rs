@@ -725,7 +725,7 @@ fn build_initial_frame_state(
         last_pointer_xy: None,
         hovered_slot: None,
         pointer_down_slot: None,
-        video_frames: HashMap::new(),
+        media: super::media_frames::FrameMedia::default(),
         canvas_frames: prep.built.canvas_frames,
         first_script_error: prep.built.last_script_error.clone(),
         last_script_error: prep.built.last_script_error,

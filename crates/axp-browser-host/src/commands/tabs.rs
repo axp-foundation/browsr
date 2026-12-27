@@ -242,6 +242,23 @@ impl<'a, A: EngineAdapter + 'static> BrowserCommandService<'a, A> {
         tab_id: u64,
         opts: &ExecOptions,
     ) -> Result<CloseTabResult, HostError> {
+        let result = self.remove_tab(actor, tab_id, opts).await?;
+        if result.closed {
+            self.state.adapter().close(tab_id).await?;
+        }
+        Ok(result)
+    }
+
+    /// Remove `tab_id` from the browser without waiting for its page.
+    ///
+    /// The caller must then end the page with [`EngineAdapter::close`]. A busy page delays that
+    /// call, but never the removal.
+    pub async fn remove_tab(
+        &self,
+        actor: &ActorContext,
+        tab_id: u64,
+        opts: &ExecOptions,
+    ) -> Result<CloseTabResult, HostError> {
         self.check_expected_revision(opts)?;
         let digest = CommandIdempotencyStore::canonical_request_digest(
             "tabs.close",
@@ -260,12 +277,6 @@ impl<'a, A: EngineAdapter + 'static> BrowserCommandService<'a, A> {
                 revision: self.state.revision(),
                 dry_run: true,
             });
-        }
-        if let Err(err) = self.state.adapter().close(tab_id).await {
-            if matches!(err, HostError::TransportClosed) {
-                self.state.remove_tab(tab_id).await;
-            }
-            return Err(err);
         }
         self.state.remove_tab(tab_id).await;
         let next_active_tab_id = self.state.active_tab_id(tab.window_id);

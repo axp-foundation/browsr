@@ -252,22 +252,7 @@ pub async fn spawn_renderer_child_with_profile_and_storage(
     profile_id: &str,
     web_storage: Option<Arc<PartitionedStorage>>,
 ) -> Result<(SocketPairAdapter, ChildRendererHandle), HostError> {
-    let (ipc_stream, handle) = spawn_platform_renderer(config)?;
-    let mut transport = FramedTransport::new(ipc_stream);
-
-    tokio::time::timeout(
-        config.open_timeout,
-        transport.handshake_host(DEFAULT_RENDERER_BUILD_ID),
-    )
-    .await
-    .map_err(|_| {
-        HostError::Ipc(format!(
-            "renderer handshake timed out after {:?}",
-            config.open_timeout
-        ))
-    })?
-    .map_err(|err| HostError::Ipc(err.to_string()))?;
-
+    let (transport, handle) = spawn_child(config, "renderer-child").await?;
     let mut adapter = SocketPairAdapter::with_cookie_jar_and_options(
         transport,
         config.allow_loopback,
@@ -275,22 +260,57 @@ pub async fn spawn_renderer_child_with_profile_and_storage(
         config.proxy_url.as_deref(),
         config.browser_headers,
     )
-    .with_profile_id(profile_id);
+    .with_profile_id(profile_id)
+    .with_media_child(config.clone());
     if let Some(storage) = web_storage {
         adapter = adapter.with_web_storage(storage);
     }
     Ok((adapter, handle))
 }
 
-#[cfg(unix)]
-fn spawn_platform_renderer(
+/// Spawn a process that decodes one media file, with the sandbox of `config` and without JIT.
+pub(crate) async fn spawn_media_child(
     config: &ChildRendererConfig,
+) -> Result<(FramedTransport, ChildRendererHandle), HostError> {
+    let config = ChildRendererConfig {
+        allow_jit: false,
+        ..config.clone()
+    };
+    spawn_child(&config, "media-child").await
+}
+
+/// Spawn `subcommand` of the browser binary and perform the IPC handshake.
+async fn spawn_child(
+    config: &ChildRendererConfig,
+    subcommand: &str,
+) -> Result<(FramedTransport, ChildRendererHandle), HostError> {
+    let (ipc_stream, handle) = spawn_platform_child(config, subcommand)?;
+    let mut transport = FramedTransport::new(ipc_stream);
+    tokio::time::timeout(
+        config.open_timeout,
+        transport.handshake_host(DEFAULT_RENDERER_BUILD_ID),
+    )
+    .await
+    .map_err(|_| {
+        HostError::Ipc(format!(
+            "{subcommand} handshake timed out after {:?}",
+            config.open_timeout
+        ))
+    })?
+    .map_err(|err| HostError::Ipc(err.to_string()))?;
+    Ok((transport, handle))
+}
+
+#[cfg(unix)]
+fn spawn_platform_child(
+    config: &ChildRendererConfig,
+    subcommand: &str,
 ) -> Result<(IpcStream, ChildRendererHandle), HostError> {
     let (parent_stream, child_fd) = axp_browser_ipc::inheritable_socketpair()
         .map_err(|err| HostError::Ipc(format!("failed to create inheritable socketpair: {err}")))?;
 
     let mut cmd = Command::new(&config.binary);
-    cmd.arg("renderer-child");
+    cmd.arg(subcommand);
     axp_browser_ipc::configure_child_ipc_fd(&mut cmd, &child_fd);
     cmd.arg("--parent-pid")
         .arg(std::process::id().to_string())
@@ -309,7 +329,7 @@ fn spawn_platform_renderer(
 
     let child = cmd.spawn().map_err(|err| {
         HostError::Server(format!(
-            "failed to spawn renderer child {}: {err}",
+            "failed to spawn {subcommand} {}: {err}",
             config.binary.display()
         ))
     })?;
@@ -331,8 +351,9 @@ fn spawn_platform_renderer(
 }
 
 #[cfg(windows)]
-fn spawn_platform_renderer(
+fn spawn_platform_child(
     config: &ChildRendererConfig,
+    subcommand: &str,
 ) -> Result<(IpcStream, ChildRendererHandle), HostError> {
     use std::os::windows::io::AsRawHandle as _;
 
@@ -347,7 +368,7 @@ fn spawn_platform_renderer(
     }
     let pipe_handle_u64 = pipe_raw as usize as u64;
     let mut args = vec![
-        "renderer-child".to_owned(),
+        subcommand.to_owned(),
         "--ipc-fd".to_owned(),
         pipe_handle_u64.to_string(),
         "--parent-pid".to_owned(),
@@ -395,7 +416,7 @@ fn spawn_platform_renderer(
     }
     .map_err(|err| {
         HostError::Server(format!(
-            "failed to spawn Windows renderer child {}: {err}",
+            "failed to spawn Windows {subcommand} {}: {err}",
             config.binary.display()
         ))
     })?;

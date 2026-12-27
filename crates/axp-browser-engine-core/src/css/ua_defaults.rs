@@ -464,6 +464,7 @@ mod tests {
             popover_open: false,
             shadow_root: None,
             shadow_host: None,
+            natural_size: None,
         }
     }
 

@@ -134,44 +134,27 @@ impl TcpSidebandSession {
         meta: &SidebandFrameMeta,
         rgba: &[u8],
     ) -> Result<(), PresentError> {
-        let expected_bytes = validate_canvas_budget(meta.width, meta.height)?;
-        if meta.byte_len != expected_bytes || rgba.len() as u64 != expected_bytes {
-            return Err(PresentError::InvalidBufferSize {
-                expected: expected_bytes as usize,
-                actual: rgba.len(),
-            });
-        }
-
-        let packet = SidebandHostPacketRef::Frame(meta);
-        let meta_bytes = serde_json::to_vec(&packet)
-            .map_err(|e| PresentError::Io(format!("failed to encode frame packet: {e}")))?;
-        write_len_prefixed(&mut self.stream, &meta_bytes).await?;
-        self.stream
-            .write_all(rgba)
-            .await
-            .map_err(|e| PresentError::Io(format!("write tcp sideband rgba: {e}")))?;
-        self.stream
-            .flush()
-            .await
-            .map_err(|e| PresentError::Io(format!("flush tcp sideband frame: {e}")))
+        write_frame(&mut self.stream, meta, rgba).await
     }
 
     /// Transmit an asynchronous [`HostEvent`] over the loopback TCP sideband.
     pub async fn send_event(&mut self, event: &HostEvent) -> Result<(), PresentError> {
-        let packet = SidebandHostPacketRef::Event(event);
-        let payload = serde_json::to_vec(&packet)
-            .map_err(|e| PresentError::Io(format!("failed to encode host event: {e}")))?;
-        if payload.len() > MAX_HOST_EVENT_BYTES {
-            return Err(PresentError::Protocol(format!(
-                "host event payload exceeds {MAX_HOST_EVENT_BYTES} bytes: {}",
-                payload.len()
-            )));
-        }
-        write_len_prefixed(&mut self.stream, &payload).await?;
-        self.stream
-            .flush()
-            .await
-            .map_err(|e| PresentError::Io(format!("flush tcp sideband event: {e}")))
+        write_event(&mut self.stream, event).await
+    }
+
+    /// Split into a reader for viewer input and a writer for frames and events.
+    ///
+    /// Both halves work at the same time, so a slow frame never blocks viewer input.
+    #[must_use]
+    pub fn into_split(self) -> (TcpSidebandInputReader, TcpSidebandFrameWriter) {
+        let (reader, writer) = self.stream.into_split();
+        (
+            TcpSidebandInputReader {
+                stream: reader,
+                read_buf: self.read_buf,
+            },
+            TcpSidebandFrameWriter { stream: writer },
+        )
     }
 
     /// Receive the next [`ViewerInputEvent`] sent by the viewer.
@@ -181,6 +164,42 @@ impl TcpSidebandSession {
         let payload = read_len_prefixed_buffered(&mut self.stream, &mut self.read_buf).await?;
         serde_json::from_slice(&payload)
             .map_err(|e| PresentError::Io(format!("invalid viewer input event: {e}")))
+    }
+}
+
+/// Host-side half of a split [`TcpSidebandSession`] that receives viewer input.
+pub struct TcpSidebandInputReader {
+    stream: OwnedReadHalf,
+    read_buf: Vec<u8>,
+}
+
+impl TcpSidebandInputReader {
+    /// Receive the next [`ViewerInputEvent`] sent by the viewer.
+    pub async fn recv_input(&mut self) -> Result<ViewerInputEvent, PresentError> {
+        let payload = read_len_prefixed_buffered(&mut self.stream, &mut self.read_buf).await?;
+        serde_json::from_slice(&payload)
+            .map_err(|e| PresentError::Io(format!("invalid viewer input event: {e}")))
+    }
+}
+
+/// Host-side half of a split [`TcpSidebandSession`] that sends frames and events.
+pub struct TcpSidebandFrameWriter {
+    stream: OwnedWriteHalf,
+}
+
+impl TcpSidebandFrameWriter {
+    /// Transmit a frame header followed by raw RGBA bytes.
+    pub async fn send_frame(
+        &mut self,
+        meta: &SidebandFrameMeta,
+        rgba: &[u8],
+    ) -> Result<(), PresentError> {
+        write_frame(&mut self.stream, meta, rgba).await
+    }
+
+    /// Transmit an asynchronous [`HostEvent`].
+    pub async fn send_event(&mut self, event: &HostEvent) -> Result<(), PresentError> {
+        write_event(&mut self.stream, event).await
     }
 }
 
@@ -334,6 +353,53 @@ async fn send_tcp_input<W: AsyncWriteExt + Unpin>(
         .flush()
         .await
         .map_err(|e| PresentError::Io(format!("flush tcp sideband input: {e}")))
+}
+
+async fn write_frame<W: AsyncWriteExt + Unpin>(
+    stream: &mut W,
+    meta: &SidebandFrameMeta,
+    rgba: &[u8],
+) -> Result<(), PresentError> {
+    let expected_bytes = validate_canvas_budget(meta.width, meta.height)?;
+    if meta.byte_len != expected_bytes || rgba.len() as u64 != expected_bytes {
+        return Err(PresentError::InvalidBufferSize {
+            expected: expected_bytes as usize,
+            actual: rgba.len(),
+        });
+    }
+
+    let packet = SidebandHostPacketRef::Frame(meta);
+    let meta_bytes = serde_json::to_vec(&packet)
+        .map_err(|e| PresentError::Io(format!("failed to encode frame packet: {e}")))?;
+    write_len_prefixed(stream, &meta_bytes).await?;
+    stream
+        .write_all(rgba)
+        .await
+        .map_err(|e| PresentError::Io(format!("write tcp sideband rgba: {e}")))?;
+    stream
+        .flush()
+        .await
+        .map_err(|e| PresentError::Io(format!("flush tcp sideband frame: {e}")))
+}
+
+async fn write_event<W: AsyncWriteExt + Unpin>(
+    stream: &mut W,
+    event: &HostEvent,
+) -> Result<(), PresentError> {
+    let packet = SidebandHostPacketRef::Event(event);
+    let payload = serde_json::to_vec(&packet)
+        .map_err(|e| PresentError::Io(format!("failed to encode host event: {e}")))?;
+    if payload.len() > MAX_HOST_EVENT_BYTES {
+        return Err(PresentError::Protocol(format!(
+            "host event payload exceeds {MAX_HOST_EVENT_BYTES} bytes: {}",
+            payload.len()
+        )));
+    }
+    write_len_prefixed(stream, &payload).await?;
+    stream
+        .flush()
+        .await
+        .map_err(|e| PresentError::Io(format!("flush tcp sideband event: {e}")))
 }
 
 async fn write_len_prefixed<W: AsyncWriteExt + Unpin>(
