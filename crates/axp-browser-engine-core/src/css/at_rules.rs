@@ -144,7 +144,9 @@ fn eval_media_feature(inner: &str, env: &MediaEnv) -> bool {
     }
     matches!(
         inner.trim().to_ascii_lowercase().as_str(),
-        "hover"
+        "width"
+            | "height"
+            | "hover"
             | "any-hover"
             | "pointer"
             | "any-pointer"
@@ -506,5 +508,7 @@ mod tests {
         assert!(media_query_matches("(min-resolution:1dppx)", &desktop));
         assert!(media_query_matches("(min-resolution:96dpi)", &desktop));
         assert!(!media_query_matches("(min-resolution:2dppx)", &desktop));
+        assert!(media_query_matches("(width)", &desktop));
+        assert!(media_query_matches("(height)", &desktop));
     }
 }
