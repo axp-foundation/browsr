@@ -154,6 +154,9 @@ pub(super) fn replay_document_scripts(
             frame.js_farbling_seed,
         );
         restore_turn_state(frame, local_storage, returned);
+        if !frame.lifecycle_dispatched {
+            frame.dom.readiness = crate::dom_readiness::DocumentReadiness::Loading;
+        }
         frame.js_actor = Some(actor);
         if let Some((x, y)) = outcome.scroll_to {
             (frame.viewport.scroll_x, frame.viewport.scroll_y) = (x.max(0.0), y.max(0.0));

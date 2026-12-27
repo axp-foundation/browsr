@@ -390,15 +390,6 @@ fn location_set_hash(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResul
     Ok(js_undef())
 }
 
-/// Property getter for `document.readyState`.
-pub(crate) fn document_get_ready_state(
-    vm: &mut Vm,
-    _this: JsValue,
-    _args: &[JsValue],
-) -> EcmaResult<JsValue> {
-    js_str(vm, "complete")
-}
-
 /// Property getter for `document.URL`, `document.documentURI`, and `document.baseURI`.
 pub(crate) fn document_get_base_uri(
     vm: &mut Vm,

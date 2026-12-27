@@ -230,6 +230,7 @@ fn finalize_same_origin_grandchild(
             url: iframe_url.to_owned(),
             generation,
             loaded: true,
+            refetch: false,
             write_buf: String::new(),
             opaque_origin: false,
             allow_scripts,

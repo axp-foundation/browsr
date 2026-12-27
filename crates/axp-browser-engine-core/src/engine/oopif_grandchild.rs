@@ -129,6 +129,7 @@ impl CoreRenderer {
                 url: url.clone(),
                 generation: 0,
                 loaded: true,
+                refetch: false,
                 write_buf: String::new(),
                 opaque_origin: false,
                 allow_scripts: true,

@@ -1,0 +1,196 @@
+//! Window `load` event timing: the event waits until every child frame has settled.
+
+use std::sync::Arc;
+
+use crate::dom_readiness::DocumentReadiness;
+use crate::js::JsLimits;
+use crate::subresource::CompletedSubresource;
+
+use super::agent_pool::{AgentKey, CrossAgentMessage};
+use super::agent_routing::{
+    PendingFetchMetaMap, record_child_outcome, restore_agent_turn_state, take_agent_turn_state,
+};
+use super::bench_scripts::dispatch_lifecycle_step;
+use super::frame_state::{
+    FetchCacheMap, FrameState, diff_local_storage, normalized_origin, schemeful_site,
+    target_frame_id,
+};
+use super::frame_tree::EngineFrameTree;
+use super::renderer::CoreRenderer;
+use super::subresource_ingest::{resolve_url_against_base, strip_url_fragment};
+
+impl EngineFrameTree {
+    /// Record that the remote document at `(None, iframe_slot)` loaded.
+    pub(super) fn mark_remote_child_loaded(&mut self, iframe_slot: u32) {
+        if let Some(fid) = self.remote_child_for_slot(iframe_slot)
+            && let Some(node) = self.nodes.get_mut(&fid)
+        {
+            node.remote_loaded = true;
+        }
+    }
+
+    /// Return whether `(None, iframe_slot)` hosts a remote document that loaded.
+    pub(super) fn remote_child_loaded(&self, iframe_slot: u32) -> bool {
+        self.remote_child_for_slot(iframe_slot)
+            .and_then(|fid| self.nodes.get(&fid))
+            .is_some_and(|n| n.remote_loaded)
+    }
+}
+
+/// Return whether the frame of `<iframe>` `(slot, generation)` finished loading.
+fn iframe_settled(frame: &FrameState, slot: u32, generation: u32) -> bool {
+    !frame.pending_iframes.contains_key(&slot)
+        && (frame
+            .child_frames
+            .get(&slot)
+            .is_some_and(|c| c.loaded && c.generation == generation)
+            || frame.agent_pool.hosts_iframe(slot, generation)
+            || frame.frame_tree.remote_child_loaded(slot))
+}
+
+impl CoreRenderer {
+    /// Fire the held `load` event of `frame_id` once its scripts ran and its frames settled.
+    ///
+    /// Returns the `localStorage` changes that the handlers made.
+    pub(super) fn try_fire_load_event(&mut self, frame_id: u64) -> Vec<(String, Option<String>)> {
+        let limits = self.active_js_limits();
+        let max_hints = self.max_subresource_hints();
+        let Some(frame) = self.frames.get_mut(&frame_id) else {
+            return Vec::new();
+        };
+        if frame.dom.readiness == DocumentReadiness::Complete
+            || !frame.lifecycle_dispatched
+            || frame
+                .dom
+                .load_delaying_iframes()
+                .into_iter()
+                .any(|(slot, generation)| !iframe_settled(frame, slot, generation))
+        {
+            return Vec::new();
+        }
+        let key = (schemeful_site(&frame.url), normalized_origin(&frame.url));
+        let local_storage = self.local_storage_by_origin.entry(key).or_default();
+        let before = local_storage.clone();
+        let outcome = dispatch_lifecycle_step(
+            frame,
+            true,
+            limits,
+            max_hints,
+            &self.fetch_cache,
+            local_storage,
+        );
+        let writes = diff_local_storage(&before, local_storage);
+        // A document without a script realm has no handler to call, and `load` never fires twice.
+        frame.dom.readiness = DocumentReadiness::Complete;
+        if let Some(outcome) = outcome {
+            let default_origin = normalized_origin(&frame.url);
+            for pf in &outcome.pending_fetches {
+                let origin = pf
+                    .request_origin
+                    .clone()
+                    .unwrap_or_else(|| default_origin.clone());
+                self.pending_fetch_meta
+                    .insert(pf.request_id, (pf.cache_mode, pf.headers.clone(), origin));
+            }
+            let mut outbound = outcome.outbound_agent_messages;
+            if !outbound.is_empty() {
+                super::agent_routing::drain_agent_messages(
+                    frame,
+                    &mut outbound,
+                    limits,
+                    &self.fetch_cache,
+                    &mut self.local_storage_by_origin,
+                    &mut self.pending_fetch_meta,
+                );
+            }
+        }
+        writes
+    }
+
+    /// Show an empty, isolated error document in every `<iframe>` whose document fetch failed.
+    ///
+    /// The `<iframe>` still fires `load`, as it does for a network error page.
+    pub(super) fn ingest_failed_document(
+        &mut self,
+        completed: &CompletedSubresource,
+    ) -> Vec<(String, Option<String>)> {
+        let limits = self.active_js_limits();
+        let Some(frame_id) = target_frame_id(&completed.headers, self.last_active_frame_id) else {
+            return Vec::new();
+        };
+        let (Some(frame), Some(raw_url)) = (
+            self.frames.get_mut(&frame_id),
+            super::bench_subresources::subresource_url_header(&completed.headers),
+        ) else {
+            return Vec::new();
+        };
+        if super::agent_routing::is_javascript_url(&raw_url) {
+            return Vec::new();
+        }
+        let resolved = resolve_url_against_base(&frame.url, &raw_url);
+        let slots = super::iframe_ingest::collect_matching_iframe_slots(
+            frame,
+            strip_url_fragment(&resolved),
+            strip_url_fragment(&raw_url),
+        );
+        super::iframe_ingest::replace_crashed_iframe_slots(frame, &slots, &resolved, "");
+        frame.styles_dirty = true;
+        frame.layout_dirty = true;
+        let key = (schemeful_site(&frame.url), normalized_origin(&frame.url));
+        let local_storage = self.local_storage_by_origin.entry(key).or_default();
+        let before = local_storage.clone();
+        if frame.js_actor.is_some() {
+            for (slot, generation, _, _) in slots {
+                super::iframe_ingest::run_same_origin_iframe_turn(
+                    frame,
+                    local_storage,
+                    slot,
+                    generation,
+                    Vec::new(),
+                    Vec::new(),
+                    limits,
+                    &self.fetch_cache,
+                    Arc::default(),
+                );
+            }
+        }
+        diff_local_storage(&before, local_storage)
+    }
+}
+
+/// Fire the `load` event that the lead document of agent `key` holds back for its child frames.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn finish_agent_document_load(
+    frame: &mut FrameState,
+    key: &AgentKey,
+    iframe_url: &str,
+    child_origin: &str,
+    limits: JsLimits,
+    fetch_cache: &Arc<FetchCacheMap>,
+    pending_fetch_meta: &mut PendingFetchMetaMap,
+    outbound: &mut Vec<CrossAgentMessage>,
+) {
+    let parent_tree = frame.frame_tree.clone();
+    let module_sources = Arc::clone(&frame.module_sources);
+    let (raf_mode, farbling_seed) = (frame.js_raf_mode, frame.js_farbling_seed);
+    let Some(agent) = frame.agent_pool.get_agent_mut(key) else {
+        return;
+    };
+    let turn_state = take_agent_turn_state(agent, &parent_tree);
+    let (mut returned, outcome, err) = agent.actor.dispatch_lifecycle(
+        turn_state,
+        true,
+        limits,
+        Some(iframe_url.to_owned()),
+        Arc::clone(fetch_cache),
+        module_sources,
+        raf_mode,
+        farbling_seed,
+    );
+    returned.dom.readiness = DocumentReadiness::Complete;
+    restore_agent_turn_state(agent, returned);
+    if let Some(error) = err {
+        frame.last_script_error = Some(error.to_string());
+    }
+    record_child_outcome(frame, child_origin, &outcome, pending_fetch_meta, outbound);
+}

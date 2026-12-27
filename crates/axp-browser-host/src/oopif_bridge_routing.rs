@@ -38,6 +38,18 @@ struct ChildPlacementCtx {
     tab_id: u64,
 }
 
+fn frame_loaded(
+    parent_frame_id: u64,
+    child_frame_id: u64,
+    iframe_slot: u32,
+) -> WireCrossProcessMessage {
+    WireCrossProcessMessage::FrameLoaded {
+        parent_frame_id,
+        child_frame_id,
+        iframe_slot,
+    }
+}
+
 impl BridgeState {
     pub(super) fn adapter_for_frame(&self, frame_id: u64) -> Option<(SocketPairAdapter, u64)> {
         if let Some(binding) = self.bindings.get(&frame_id).filter(|b| !b.crashed) {
@@ -473,6 +485,11 @@ impl OopifProcessPoolBridge {
             )
             .await
         else {
+            // The parent page's `load` event waits for this message, so a dead child still sends it.
+            let msg = frame_loaded(parent_child_fid, gc_fid, iframe_slot);
+            let _ = parent_adapter
+                .deliver_cross_process_message(parent_remote_fid, msg)
+                .await;
             return;
         };
         let remote_fid = if shared_host_fid.is_some() {
@@ -520,11 +537,7 @@ impl OopifProcessPoolBridge {
         }
         self.route_host_synthesized_messages(
             gc_fid,
-            vec![WireCrossProcessMessage::FrameLoaded {
-                parent_frame_id: parent_child_fid,
-                child_frame_id: gc_fid,
-                iframe_slot,
-            }],
+            vec![frame_loaded(parent_child_fid, gc_fid, iframe_slot)],
         )
         .await;
     }

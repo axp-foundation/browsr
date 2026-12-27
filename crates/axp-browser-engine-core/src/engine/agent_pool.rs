@@ -290,6 +290,16 @@ impl AgentPool {
 
     /// Return `true` when `(iframe_slot, generation)` is already hosted with `url_no_frag`.
     #[must_use]
+    /// Return whether an agent hosts the document of `<iframe>` `(iframe_slot, generation)`.
+    pub(crate) fn hosts_iframe(&self, iframe_slot: u32, generation: u32) -> bool {
+        self.agents.values().any(|agent| {
+            agent
+                .docs
+                .values()
+                .any(|doc| doc.iframe_slot == iframe_slot && doc.generation == generation)
+        })
+    }
+
     pub(crate) fn is_slot_loaded(
         &self,
         iframe_slot: u32,

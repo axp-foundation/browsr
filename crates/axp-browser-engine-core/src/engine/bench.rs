@@ -216,6 +216,7 @@ impl CoreRenderer {
         if has_ready_iframes {
             let _ = self.try_finalize_pending_iframes(frame_id);
         }
+        let _ = self.try_fire_load_event(frame_id);
         self.build_tick_frame_result(
             frame_id,
             max_hints,
@@ -441,7 +442,7 @@ impl CoreRenderer {
         let top_ready =
             if !frame.pending_script_urls.is_empty() || !frame.pending_iframes.is_empty() {
                 "loading"
-            } else if frame.lifecycle_dispatched {
+            } else if frame.dom.readiness == crate::dom_readiness::DocumentReadiness::Complete {
                 "complete"
             } else {
                 "interactive"

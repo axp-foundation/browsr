@@ -202,6 +202,7 @@ pub(crate) fn create_synthetic_parsed_document(
                 url: caller_url,
                 generation: 0,
                 loaded: true,
+                refetch: false,
                 write_buf: String::new(),
                 opaque_origin: false,
                 allow_scripts: true,

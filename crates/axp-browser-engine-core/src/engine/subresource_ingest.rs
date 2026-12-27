@@ -63,10 +63,15 @@ impl CoreRenderer {
                 self.ingest_stylesheet_subresource(&completed);
                 Vec::new()
             }
-            _ if !(200..300).contains(&completed.status) => Vec::new(),
+            Some(SubresourceKind::Document) if !(200..300).contains(&completed.status) => {
+                self.ingest_failed_document(&completed)
+            }
             Some(SubresourceKind::Document) => self.ingest_document_subresource(&completed),
             None => Vec::new(),
         };
+        if let Some(fid) = frame_id_opt {
+            writes.extend(self.try_fire_load_event(fid));
+        }
         let mut child_writes = Vec::new();
         if let Some(fid) = frame_id_opt
             && let Some(frame) = self.frames.get_mut(&fid)

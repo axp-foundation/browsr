@@ -345,7 +345,11 @@ pub(crate) fn reset_iframe_for_src(
         .get(..5)
         .is_some_and(|p| p.eq_ignore_ascii_case("blob:"))
     {
-        load_blob_iframe_src(vm, doc_id, generation, value, max_bytes)?;
+        return load_blob_iframe_src(vm, doc_id, generation, value, max_bytes);
     }
-    Ok(())
+    with_bridge(vm, |state| {
+        if let Some(child) = state.child_frames.get_mut(&doc_id) {
+            child.refetch = true;
+        }
+    })
 }

@@ -63,6 +63,7 @@ pub(super) fn populate_static_srcdoc_children(
                 url: "about:srcdoc".to_owned(),
                 generation: slot.generation,
                 loaded: false,
+                refetch: false,
                 write_buf: String::new(),
                 opaque_origin,
                 allow_scripts,

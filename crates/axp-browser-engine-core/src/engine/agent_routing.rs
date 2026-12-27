@@ -91,6 +91,7 @@ pub(super) fn take_agent_turn_state(
                     url: doc.url.clone(),
                     generation: doc.generation,
                     loaded: true,
+                    refetch: false,
                     write_buf: String::new(),
                     opaque_origin: doc.opaque_origin,
                     allow_scripts: doc.allow_scripts,
@@ -261,11 +262,30 @@ pub(super) fn run_child_agent_initial_scripts(
             )
         };
         restore_agent_turn_state(agent, returned);
-        ls_snapshot = Some((before_ls, agent.local_storage.clone()));
+        let load_held = is_primary
+            && agent.docs.get(&agent.primary_frame_id).is_some_and(|d| {
+                d.dom.readiness != crate::dom_readiness::DocumentReadiness::Complete
+            });
         if let Some(error) = err {
             frame.last_script_error = Some(error.to_string());
         }
         record_child_outcome(frame, child_origin, &outcome, pending_fetch_meta, outbound);
+        if load_held {
+            super::load_event::finish_agent_document_load(
+                frame,
+                key,
+                iframe_url,
+                child_origin,
+                child_limits,
+                fetch_cache,
+                pending_fetch_meta,
+                outbound,
+            );
+        }
+        ls_snapshot = frame
+            .agent_pool
+            .get_agent_mut(key)
+            .map(|agent| (before_ls, agent.local_storage.clone()));
     }
     if let Some((before_ls, after_ls)) = ls_snapshot {
         sync_agent_local_storage(
@@ -474,6 +494,7 @@ fn insert_agent_limit_error_doc(
             url: iframe_url.to_owned(),
             generation,
             loaded: true,
+            refetch: false,
             write_buf: String::new(),
             opaque_origin: true,
             allow_scripts: false,

@@ -82,7 +82,8 @@ pub(crate) fn node_get_root_node(
     Ok(JsValue::from_handle(make_element_object(root_handle, vm)?))
 }
 
-fn resolve_document_object(vm: &mut Vm, doc_id: Option<u32>) -> EcmaResult<JsValue> {
+/// Return the `Document` object of `doc_id`. `None` selects the main document.
+pub(crate) fn resolve_document_object(vm: &mut Vm, doc_id: Option<u32>) -> EcmaResult<JsValue> {
     let Some(id) = doc_id else {
         return Ok(crate::js::child_realm::main_document(vm));
     };

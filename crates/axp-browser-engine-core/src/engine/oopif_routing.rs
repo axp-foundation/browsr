@@ -129,6 +129,7 @@ impl CoreRenderer {
         merge_local_storage_seed(local_storage, local_storage_seed);
         let mut session_storage = HashMap::new();
         let mut dom = parse_html_chunked(&html);
+        dom.readiness = crate::dom_readiness::DocumentReadiness::Loading;
         let manifest = super::bench::collect_ordered_scripts(&dom, &url);
         let mut all_hints = discover_subresource_hints(&dom, max_hints.saturating_mul(4));
         let pending_fetch_urls = collect_pending_fetch_keys(&all_hints);
@@ -153,6 +154,7 @@ impl CoreRenderer {
             &self.fetch_cache,
             &mut all_hints,
             idb_seed,
+            manifest.has_external,
         );
         let local_storage_writes = diff_local_storage(&before_ls, local_storage);
         let (styles, layout) = compute_child_styles_and_layout(&dom, viewport, vp_w, vp_h);
@@ -196,10 +198,12 @@ impl CoreRenderer {
         url: String,
         frame: FrameState,
         subresources: Vec<axp_browser_ipc::WireSubresourceHint>,
-        local_storage_writes: Vec<(String, Option<String>)>,
+        mut local_storage_writes: Vec<(String, Option<String>)>,
     ) -> Result<RendererToHost, CoreEngineError> {
         self.frames.insert(child_frame_id, frame);
         self.last_active_frame_id = Some(child_frame_id);
+        local_storage_writes.extend(self.try_finalize_pending_scripts(child_frame_id));
+        local_storage_writes.extend(self.try_fire_load_event(child_frame_id));
         let outbound = self
             .frames
             .get_mut(&child_frame_id)
@@ -330,6 +334,7 @@ impl CoreRenderer {
             | WireCrossProcessMessage::Close { .. } => {}
         }
         self.drain_remote_outbound(frame_id, &mut outbound, limits);
+        self.try_fire_load_event(frame_id);
         Ok(RendererToHost::ControlGenAck {
             control_generation: self.live_control_generation,
         })
@@ -433,10 +438,13 @@ fn run_child_initial_scripts(
     fetch_cache: &Arc<super::frame_state::FetchCacheMap>,
     all_hints: &mut Vec<axp_browser_ipc::WireSubresourceHint>,
     idb_seed: Vec<axp_browser_ipc::WireIdbDbSeed>,
+    defer_scripts: bool,
 ) -> ChildInitialScriptsResult {
-    if collect_script_items(dom).is_empty() {
+    if defer_scripts
+        || (collect_script_items(dom).is_empty() && !crate::js::has_body_onload_attr(dom))
+    {
         return ChildInitialScriptsResult {
-            js_actor: None,
+            js_actor: JsRealmActor::with_idb_seed(1, idb_seed),
             last_script_error: None,
             console_logs: Vec::new(),
             console_errors: Vec::new(),
@@ -449,9 +457,7 @@ fn run_child_initial_scripts(
         };
     }
     let mut actor = JsRealmActor::new(1);
-    if !idb_seed.is_empty() {
-        actor.set_idb_seed(idb_seed);
-    }
+    actor.set_idb_seed(idb_seed);
     let turn_state = TurnState {
         dom: std::mem::take(dom),
         local_storage: std::mem::take(local_storage),
@@ -556,6 +562,7 @@ fn deliver_remote_frame_loaded(
     if parent_frame_id != frame_id && parent_frame_id != local_parent {
         return;
     }
+    frame.frame_tree.mark_remote_child_loaded(iframe_slot);
     let generation = frame.dom.get(iframe_slot).map_or(0, |n| n.generation);
     let url = frame.url.clone();
     let raf_mode = frame.js_raf_mode;

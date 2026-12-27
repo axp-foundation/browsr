@@ -9,13 +9,15 @@ use std::sync::Arc;
 use ecmar::Realm;
 
 use super::realm_turn::{drain_queues, run_turn_no_timers, run_turn_with_watchdog};
-use crate::dom::SlabDom;
+use crate::dom::{NodeSlot, SlabDom};
+use crate::dom_readiness::DocumentReadiness;
 use crate::engine::EngineFrameTree;
 use crate::error::CoreEngineError;
 use crate::js::backend::{
     FarblingSeed, JsLimits, JsRunOutcome, RafMode, StoragePair, WatchdogTimer,
 };
 use crate::js::dom_bridge::{DomBridgeState, FetchCacheMap, dispatch_dom_content_loaded};
+use crate::js::dom_constructors::advance_readiness;
 use crate::js::element::ElementHandle;
 use crate::js::events::dispatch_event_with_key;
 use crate::js::iframe::ChildFrameDoc;
@@ -24,7 +26,14 @@ use crate::js::runtime::{
     collect_script_items, drain_all_microtasks_watched, execute_script_items,
 };
 use crate::js::stop_timer::with_turn_stop;
-use crate::js::web_apis::{dispatch_document_load_event, has_body_onload_attr};
+use crate::js::web_apis::{
+    dispatch_document_load_event, fire_load_unless_iframes_load, has_body_onload_attr,
+};
+
+/// Return whether `node` is an external `<script defer>`, which runs once parsing is done.
+fn is_deferred_script(node: &NodeSlot) -> bool {
+    node.attr("src").is_some() && node.attr("defer").is_some() && node.attr("async").is_none()
+}
 
 /// Lazy persistent JavaScript realm bound to a single frame `document_epoch`.
 ///
@@ -207,6 +216,7 @@ impl FrameJsRealm {
         if let Err(err) = watchdog.check() {
             return (JsRunOutcome::default(), Some(err));
         }
+        dom.readiness = DocumentReadiness::Loading;
 
         let init_res = if self.realm.is_none() {
             self.init_context(dom, limits, base_url, &mut storage, fetch_cache)
@@ -254,7 +264,7 @@ impl FrameJsRealm {
                     .map_err(|js_err| CoreEngineError::Script(js_err.to_string()))?;
                 drain_all_microtasks_watched(shared, vm, Some(&watchdog))?;
                 watchdog.check()?;
-                dispatch_document_load_event(vm)
+                fire_load_unless_iframes_load(vm)
                     .map_err(|js_err| CoreEngineError::Script(js_err.to_string()))?;
                 drain_queues(
                     shared,
@@ -476,7 +486,21 @@ impl FrameJsRealm {
                 current_script.map(|(slot, generation)| (None, slot, generation));
             prev
         });
+        let runs_after_parsing = current_script
+            .and_then(|(slot, _)| {
+                shared
+                    .try_borrow()
+                    .ok()?
+                    .dom
+                    .get(slot)
+                    .map(is_deferred_script)
+            })
+            .unwrap_or(false);
         let turn_res = with_turn_stop(realm.vm_mut(), limits, |vm| {
+            if runs_after_parsing {
+                advance_readiness(vm, None, DocumentReadiness::Interactive)
+                    .map_err(|e| CoreEngineError::Script(e.to_string()))?;
+            }
             if drain_timers_and_raf {
                 run_turn_with_watchdog(shared, vm, script, effective_raf_mode, &watchdog)
             } else {

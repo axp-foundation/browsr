@@ -14,9 +14,9 @@ use http::Method;
 use crate::adapter::ActionResult;
 use crate::error::HostError;
 pub(crate) use crate::socket_adapter::url_util::{
-    FetchedSubresource, OriginTuple, build_subresource_headers, failed_fetch_subresource,
-    failed_image_subresource, failed_script_subresource, format_origin, host_key_for_url,
-    parse_origin, resolve_subresource_url, should_fetch_url,
+    FetchedSubresource, OriginTuple, build_subresource_headers, failed_document_subresource,
+    failed_fetch_subresource, failed_image_subresource, failed_script_subresource, format_origin,
+    host_key_for_url, parse_origin, resolve_subresource_url, should_fetch_url,
 };
 use crate::socket_adapter::url_util::{
     MAX_FETCH_RESPONSE_HEADERS, extract_raw_cache_headers, fail_subresource_outcome, is_data_url,
@@ -501,11 +501,7 @@ pub(super) async fn fetch_single_subresource(
 ) -> Option<FetchedSubresource> {
     let (kind, request_id, credentials) = (hint.kind, hint.request_id, hint.credentials);
     let raw_url = std::mem::take(&mut hint.raw_url);
-    let (is_fetch, is_script, is_image) = (
-        kind == WireSubresourceKind::Fetch,
-        kind == WireSubresourceKind::Script,
-        kind == WireSubresourceKind::Image,
-    );
+    let is_fetch = kind == WireSubresourceKind::Fetch;
     let method_str = normalized_fetch_method(hint.method.as_deref());
     let body_hash = fetch_body_hash(kind, hint.body.as_deref());
     let fail = |to| {
@@ -574,7 +570,7 @@ pub(super) async fn fetch_single_subresource(
         return fail(false);
     }
     if !is_fetch && !(200..300).contains(&status) {
-        return non_ok_subresource_outcome(is_script, is_image, raw_url, status);
+        return non_ok_subresource_outcome(kind, raw_url, status);
     }
     let mut fetched = finish_fetched_subresource(
         request_id,
@@ -649,17 +645,15 @@ async fn maybe_preflight(
 }
 
 fn non_ok_subresource_outcome(
-    is_script: bool,
-    is_image: bool,
+    kind: WireSubresourceKind,
     raw_url: String,
     status: u16,
 ) -> Option<FetchedSubresource> {
-    if is_script {
-        Some(failed_script_subresource(raw_url, status))
-    } else if is_image {
-        Some(failed_image_subresource(raw_url, status))
-    } else {
-        None
+    match kind {
+        WireSubresourceKind::Script => Some(failed_script_subresource(raw_url, status)),
+        WireSubresourceKind::Image => Some(failed_image_subresource(raw_url, status)),
+        WireSubresourceKind::Document => Some(failed_document_subresource(raw_url, status)),
+        _ => None,
     }
 }
 

@@ -416,6 +416,14 @@ pub(crate) fn failed_image_subresource(raw_url: String, status: u16) -> FetchedS
     failed_typed_subresource(axp_browser_ipc::WireSubresourceKind::Image, raw_url, status)
 }
 
+pub(crate) fn failed_document_subresource(raw_url: String, status: u16) -> FetchedSubresource {
+    failed_typed_subresource(
+        axp_browser_ipc::WireSubresourceKind::Document,
+        raw_url,
+        status,
+    )
+}
+
 fn failed_typed_subresource(
     kind: axp_browser_ipc::WireSubresourceKind,
     raw_url: String,
@@ -464,6 +472,9 @@ pub(crate) fn fail_subresource_outcome(
         }
         axp_browser_ipc::WireSubresourceKind::Image => {
             Some(failed_image_subresource(raw_url.to_owned(), 0))
+        }
+        axp_browser_ipc::WireSubresourceKind::Document => {
+            Some(failed_document_subresource(raw_url.to_owned(), 0))
         }
         _ => None,
     }

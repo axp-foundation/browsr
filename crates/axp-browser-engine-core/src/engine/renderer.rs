@@ -373,6 +373,7 @@ impl CoreRenderer {
         if no_pending_scripts {
             local_storage_writes.extend(self.try_finalize_pending_iframes(frame_id));
         }
+        local_storage_writes.extend(self.try_fire_load_event(frame_id));
         Ok(RendererToHost::Navigated {
             tab_id,
             frame_id,
@@ -492,6 +493,8 @@ impl CoreRenderer {
             prep.local_storage_writes
                 .extend(self.try_finalize_pending_iframes(frame_id));
         }
+        prep.local_storage_writes
+            .extend(self.try_fire_load_event(frame_id));
         Ok(RendererToHost::Navigated {
             tab_id,
             frame_id,
@@ -535,7 +538,8 @@ impl CoreRenderer {
         let local_storage = self.local_storage_by_origin.entry(key).or_default();
         merge_local_storage_seed(local_storage, local_storage_seed);
         let before_local_storage = local_storage.clone();
-        let parsed_dom = crate::dom::parse_html_chunked(html);
+        let mut parsed_dom = crate::dom::parse_html_chunked(html);
+        parsed_dom.readiness = crate::dom_readiness::DocumentReadiness::Loading;
         let mut manifest = collect_ordered_scripts(&parsed_dom, url);
         let defer_scripts = manifest.has_external;
         let skip_initial_modules = !defer_scripts && manifest.has_module_deps;

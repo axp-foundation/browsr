@@ -3,6 +3,7 @@
 use ecmar::{EcmaResult, Handle, JsValue, Vm};
 
 use crate::dom::{NodeKind, NodeSlot, SlabDom};
+use crate::js::dom_constructors::document_get_ready_state;
 use crate::js::dom_constructors::{
     DOCUMENT_POSITION_CONSTANTS, NODE_TYPE_CONSTANTS, document_add_event_listener,
     document_dispatch_event, document_remove_event_listener, node_prepend,
@@ -23,8 +24,7 @@ use crate::js::element::{ElementHandle, STANDARD_EVENT_HANDLER_PROPS};
 use crate::js::events::document_create_event;
 use crate::js::iframe::{DocumentHandle, read_doc_id, with_target_dom};
 use crate::js::location::{
-    document_get_base_uri, document_get_default_view, document_get_location,
-    document_get_ready_state, document_set_location,
+    document_get_base_uri, document_get_default_view, document_get_location, document_set_location,
 };
 use crate::js::observer::{
     document_create_document_fragment, document_create_range, document_create_tree_walker,
