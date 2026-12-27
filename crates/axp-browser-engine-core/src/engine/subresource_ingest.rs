@@ -220,6 +220,13 @@ impl CoreRenderer {
                 .image_cache
                 .insert_or_decode(key, &completed.body)
                 .is_ok();
+        if decoded_ok {
+            self.image_cache_epoch = self.image_cache_epoch.saturating_add(1);
+            let snap = std::sync::Arc::new(self.image_cache.clone());
+            self.image_cache_snapshot =
+                Some((self.image_cache_epoch, std::sync::Arc::clone(&snap)));
+        }
+        let image_snap = self.image_cache_snapshot.clone();
         let ev = if decoded_ok { "load" } else { "error" };
         let limits = self.active_js_limits();
         if let Some(frame_id) = target_frame_id(&completed.headers, self.last_active_frame_id)
@@ -229,6 +236,7 @@ impl CoreRenderer {
         {
             if decoded_ok {
                 frame.layout_dirty = true;
+                frame.images = image_snap;
             } else {
                 let ls_key = frame.storage_key();
                 let origin = ls_key.1.clone();

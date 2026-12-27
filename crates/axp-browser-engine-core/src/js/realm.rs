@@ -50,6 +50,7 @@ pub struct FrameJsRealm {
     pub(super) pending_child_frames: Option<HashMap<u32, ChildFrameDoc>>,
     pub(super) pending_frame_tree: Option<EngineFrameTree>,
     pub(super) pending_font_faces: Option<(u64, Arc<crate::font_face::FontFaceRegistry>)>,
+    pub(super) pending_images: Option<(u64, Arc<crate::images::DecodedImageCache>)>,
     raf_mode: RafMode,
     /// Deterministic `(profile_id, eTLD+1)` noise seed ready for canvas/audio/font farbling consumers.
     farbling_seed: Option<FarblingSeed>,
@@ -97,6 +98,7 @@ impl FrameJsRealm {
             pending_child_frames: None,
             pending_frame_tree: None,
             pending_font_faces: None,
+            pending_images: None,
             raf_mode: RafMode::default(),
             farbling_seed: None,
             origin_url: None,
@@ -160,6 +162,7 @@ impl FrameJsRealm {
         self.pending_child_frames = None;
         self.pending_frame_tree = None;
         self.pending_font_faces = None;
+        self.pending_images = None;
         self.origin_url = None;
         self.pushed_url = None;
         self.document_epoch = new_epoch;

@@ -463,6 +463,7 @@ fn run_child_initial_scripts(
         child_frames: HashMap::new(),
         frame_tree: std::mem::take(frame_tree),
         font_faces: None,
+        images: None,
     };
     let (returned, outcome, err) = actor.eval_document_scripts(
         turn_state,
@@ -721,6 +722,7 @@ fn build_child_frame_state(
         cosmetic_selectors: Vec::new(),
         font_faces: crate::font_face::FontFaceRegistry::new(),
         font_faces_epoch: 0,
+        images: None,
         pending_font_urls: std::collections::HashSet::new(),
         pending_stylesheet_urls: std::collections::HashSet::new(),
         font_wait_ticks: 0,

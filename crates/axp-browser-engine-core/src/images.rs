@@ -174,6 +174,7 @@ fn bounded_image_reader(bytes: &[u8]) -> Result<ImageReader<Cursor<&[u8]>>, Core
     Ok(reader)
 }
 
+#[derive(Clone)]
 struct CacheEntry {
     image: Arc<DecodedImage>,
     byte_len: usize,
@@ -181,12 +182,23 @@ struct CacheEntry {
 }
 
 /// Byte-bounded least-recently-used cache of decoded RGBA8 images.
+#[derive(Clone)]
 pub struct DecodedImageCache {
     max_bytes: usize,
     used_bytes: usize,
     clock: u64,
     entries: HashMap<String, CacheEntry>,
     order: VecDeque<(u64, String)>,
+}
+
+impl std::fmt::Debug for DecodedImageCache {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DecodedImageCache")
+            .field("entries", &self.entries.len())
+            .field("used_bytes", &self.used_bytes)
+            .field("max_bytes", &self.max_bytes)
+            .finish()
+    }
 }
 
 impl Default for DecodedImageCache {

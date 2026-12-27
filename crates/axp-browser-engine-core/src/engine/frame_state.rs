@@ -111,6 +111,7 @@ pub(super) struct FrameState {
     pub(super) cosmetic_selectors: Vec<String>,
     pub(super) font_faces: crate::font_face::FontFaceRegistry,
     pub(super) font_faces_epoch: u64,
+    pub(super) images: Option<(u64, Arc<crate::images::DecodedImageCache>)>,
     pub(super) pending_font_urls: HashSet<String>,
     pub(super) pending_stylesheet_urls: HashSet<String>,
     pub(super) font_wait_ticks: u8,
@@ -236,6 +237,7 @@ pub(super) fn take_frame_turn(
         child_frames: std::mem::take(&mut frame.child_frames),
         frame_tree: std::mem::take(&mut frame.frame_tree),
         font_faces,
+        images: frame.images.clone(),
     }
 }
 
@@ -272,6 +274,7 @@ pub(super) fn build_document_state(
             child_frames: HashMap::new(),
             frame_tree: initial_tree,
             font_faces: None,
+            images: None,
         };
         let (returned, outcome, err) = actor.eval_document_scripts(
             turn_state,

@@ -111,6 +111,7 @@ pub(super) fn take_agent_turn_state(
         child_frames,
         frame_tree: agent_tree,
         font_faces: None,
+        images: None,
     }
 }
 
