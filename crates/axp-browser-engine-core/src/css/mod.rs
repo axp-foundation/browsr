@@ -99,9 +99,10 @@ pub use incremental::recompute_styles_incremental;
 pub(crate) use incremental::recompute_styles_incremental_with_extra;
 pub use keyframes::{AnimationFillMode, AnimationSpec};
 pub use keyframes_interp::{
-    eval_cubic_bezier, eval_steps, eval_timing_function, interpolate_box_shadows,
-    interpolate_color, interpolate_filters, interpolate_length, interpolate_length_with_viewport,
-    interpolate_number, interpolate_transform_ops,
+    KeyframeComposite, compose_css_value, eval_cubic_bezier, eval_steps, eval_timing_function,
+    interpolate_box_shadows, interpolate_color, interpolate_css_value, interpolate_filters,
+    interpolate_length, interpolate_length_with_viewport, interpolate_number,
+    interpolate_transform_ops,
 };
 pub use presentation::{Cursor, Float, TextTransform, WhiteSpace};
 pub use property_registry::{
