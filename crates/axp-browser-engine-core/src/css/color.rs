@@ -20,7 +20,28 @@ fn parse_color(value: &str) -> Option<Color> {
 }
 
 fn parse_color_with_depth(value: &str, current: Option<Color>, depth: usize) -> Option<Color> {
+    if depth >= MAX_COLOR_MIX_DEPTH {
+        return None;
+    }
     let v = value.trim();
+    if let Some(ext) = super::color_spaces::parse_extended_color_fn(
+        v,
+        super::color_spaces::ColorParseContext {
+            current_color: current,
+            is_dark: false,
+        },
+    ) {
+        return Some(ext);
+    }
+    parse_color_base_with_depth(v, current, depth)
+}
+
+/// Parse only base CSS color forms (no extended Color 4/5 dispatch) to prevent recursion cycles.
+pub(super) fn parse_color_base(value: &str, current: Option<Color>) -> Option<Color> {
+    parse_color_base_with_depth(value.trim(), current, 0)
+}
+
+fn parse_color_base_with_depth(v: &str, current: Option<Color>, depth: usize) -> Option<Color> {
     if v.eq_ignore_ascii_case("currentcolor") {
         return current;
     }

@@ -16,9 +16,9 @@ use crate::text_shaping::{
 /// Fallback horizontal advance multiplier when a glyph metric is unavailable.
 const FALLBACK_ADVANCE_FACTOR: f32 = 0.5;
 /// Fallback line height multiplier when font metrics are unavailable.
-const FALLBACK_LINE_HEIGHT_FACTOR: f32 = 1.25;
+pub(super) const FALLBACK_LINE_HEIGHT_FACTOR: f32 = 1.25;
 /// Subpixel tolerance applied during line wrapping so shaped widths never false-overflow.
-const WRAP_SUBPIXEL_EPSILON: f64 = 1.0;
+pub(super) const WRAP_SUBPIXEL_EPSILON: f64 = 1.0;
 
 /// Return `true` for ASCII control characters (`\x00..=\x1F`, `\x7F`) and zero-width
 /// format characters (`\u{200B}`, `\u{FEFF}`) that must never render as `.notdef` boxes.
@@ -323,6 +323,7 @@ pub(crate) fn wrap_text_lines_with_axes<'a>(
 
 /// Normalize whitespace/control characters and wrap `text` into owned line strings.
 #[must_use]
+#[allow(dead_code)]
 pub(crate) fn wrap_normalized_lines_with_axes(
     font: Option<&FontRef<'_>>,
     text: &str,
@@ -349,7 +350,7 @@ pub(crate) fn wrap_normalized_lines_with_axes(
     .collect()
 }
 
-fn wrap_text_lines_with_widths<'a>(
+pub(super) fn wrap_text_lines_with_widths<'a>(
     font: Option<&FontRef<'_>>,
     text: &'a str,
     font_px: f32,

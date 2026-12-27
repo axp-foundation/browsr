@@ -3,16 +3,116 @@
 use vello_cpu::RenderContext;
 use vello_cpu::kurbo::{BezPath, Rect as KRect};
 
-use crate::css::{Color, WhiteSpace};
+use crate::css::{
+    BorderRadii, BorderSide, BorderSideStyle, BorderSides, Color, ComputedStyle, Length, ObjectFit,
+    ObjectPosition, WhiteSpace,
+};
 use crate::dom::{NodeKind, NodeSlot, SlabDom};
 use crate::layout::{LayoutBox, is_collapsed_select, line_height_px, normalize_whitespace};
 use crate::shaping_metrics::VariableAxisConfig;
 
 use super::backend::{
-    DEFAULT_TEXT_COLOR, MAX_CAPTURE_DIM, color_with_opacity, draw_raw_rgba_frame,
+    DEFAULT_TEXT_COLOR, MAX_CAPTURE_DIM, VIDEO_POSTER_RGBA, color_with_opacity,
+    draw_raw_rgba_frame, fill_rect_or_rounded,
 };
+use super::border_paint::{ScaledRadii, paint_borders};
+use super::image_paint::{draw_decoded_image_with_fit, draw_raw_rgba_with_fit, paint_border_image};
 use super::scaled::SceneResources;
-use super::text_paint::{TextPaintStyle, paint_text_with_font};
+use super::text_paint::{TextPaintExtras, TextPaintStyle, paint_text_with_font_and_extras};
+
+pub(super) fn effective_border_sides(b: &LayoutBox, style: Option<&ComputedStyle>) -> BorderSides {
+    style
+        .map(|st| st.border_sides)
+        .or_else(|| b.border_sides())
+        .unwrap_or_else(|| {
+            if b.border_width.is_finite() && b.border_width > 0.0 {
+                BorderSides::uniform(BorderSide {
+                    width: b.border_width,
+                    style: BorderSideStyle::Solid,
+                    color: b.border_color,
+                })
+            } else {
+                BorderSides::default()
+            }
+        })
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn paint_box_borders(
+    ctx: &mut RenderContext,
+    b: &LayoutBox,
+    style: Option<&ComputedStyle>,
+    rect: KRect,
+    border_sides: &BorderSides,
+    raw_radii: BorderRadii,
+    scale_min: f32,
+    resources: &SceneResources<'_, '_, '_>,
+) {
+    if let Some(st) = style
+        && let Some(ref bi) = st.border_image
+    {
+        let bw = border_sides.used_widths().map(|w| f64::from(w * scale_min));
+        paint_border_image(
+            ctx,
+            bi,
+            rect,
+            bw,
+            resources.images,
+            resources.base_url,
+            b.opacity,
+        );
+    } else if border_sides.used_widths().iter().any(|&w| w > 0.0) {
+        paint_borders(
+            ctx,
+            rect,
+            border_sides,
+            raw_radii,
+            b.color,
+            b.opacity,
+            scale_min,
+        );
+    } else if b.border_width.is_finite() && b.border_width > 0.0 && b.border_color.is_some() {
+        let fallback = BorderSides::uniform(BorderSide {
+            width: b.border_width,
+            style: BorderSideStyle::Solid,
+            color: b.border_color,
+        });
+        paint_borders(
+            ctx, rect, &fallback, raw_radii, b.color, b.opacity, scale_min,
+        );
+    }
+}
+
+pub(super) fn text_extras_from_style(
+    style: Option<&ComputedStyle>,
+    container_w: f32,
+) -> TextPaintExtras {
+    let Some(st) = style else {
+        return TextPaintExtras::default();
+    };
+    let text_indent = match st.text_indent {
+        Length::Px(px) => px,
+        Length::Percent(pct) => container_w * pct / 100.0,
+        Length::Calc { px, pct } => px + container_w * pct / 100.0,
+        _ => 0.0,
+    };
+    let font_features = st
+        .font_feature_settings
+        .iter()
+        .map(|f| (f.tag, f.value))
+        .collect();
+    TextPaintExtras {
+        line_height: st.line_height,
+        text_align: st.text_align,
+        text_transform: st.text_transform,
+        letter_spacing: st.letter_spacing,
+        word_spacing: st.word_spacing,
+        text_indent,
+        text_decoration: st.text_decoration,
+        text_shadows: st.text_shadows.clone(),
+        font_features,
+    }
+}
 
 const PLACEHOLDER_TEXT_COLOR: Color = Color {
     r: 0x75,
@@ -20,6 +120,48 @@ const PLACEHOLDER_TEXT_COLOR: Color = Color {
     b: 0x75,
     a: 0xFF,
 };
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn paint_video_box(
+    ctx: &mut RenderContext,
+    slot: &NodeSlot,
+    slot_index: u32,
+    rect: KRect,
+    radii: ScaledRadii,
+    obj_fit: ObjectFit,
+    obj_pos: ObjectPosition,
+    opacity: f32,
+    resources: &SceneResources<'_, '_, '_>,
+) {
+    let video_fit = if obj_fit == ObjectFit::Fill {
+        ObjectFit::Contain
+    } else {
+        obj_fit
+    };
+    if let Some(frames) = resources.video_frames
+        && let Some((fw, fh, rgba)) = frames.get(&slot_index)
+        && draw_raw_rgba_with_fit(ctx, *fw, *fh, rgba, rect, video_fit, obj_pos, opacity)
+    {
+        return;
+    }
+    if let Some(images) = resources.images
+        && let Some(poster_url) = slot.attr("poster").map(str::trim).filter(|s| !s.is_empty())
+        && let Some(decoded) = images.peek_resolved(resources.base_url, poster_url)
+    {
+        draw_decoded_image_with_fit(ctx, &decoded, rect, video_fit, obj_pos, opacity);
+        return;
+    }
+    let poster = Color {
+        r: VIDEO_POSTER_RGBA[0],
+        g: VIDEO_POSTER_RGBA[1],
+        b: VIDEO_POSTER_RGBA[2],
+        a: VIDEO_POSTER_RGBA[3],
+    };
+    if let Some(paint) = color_with_opacity(poster, opacity) {
+        ctx.set_paint(paint);
+        fill_rect_or_rounded(ctx, rect, radii);
+    }
+}
 
 pub(super) fn paint_svg_box(
     ctx: &mut RenderContext,
@@ -39,10 +181,13 @@ pub(super) fn paint_svg_box(
         rect.width() as f32,
         rect.height() as f32,
     );
-    if list.commands.is_empty() {
+    let mut rgba = crate::svg::rasterize_svg_display_list_cpu(&list, target_w, target_h);
+    let drew_image = crate::svg::composite_svg_images_cpu(
+        dom, slot_index, &list, target_w, target_h, &mut rgba,
+    );
+    if list.commands.is_empty() && !drew_image {
         return;
     }
-    let rgba = crate::svg::rasterize_svg_display_list_cpu(&list, target_w, target_h);
     let _ = draw_raw_rgba_frame(ctx, target_w, target_h, &rgba, rect, opacity);
 }
 
@@ -63,10 +208,29 @@ pub(super) fn paint_text_box(
         white_space: text_style.map_or(WhiteSpace::Normal, |st| st.white_space),
         text_overflow_ellipsis: text_style.is_some_and(|st| st.text_overflow_ellipsis),
     };
+    let extras = text_extras_from_style(text_style, b.bounds.width);
     if let Some(ref elem_font) = resources.resolve_element_font(b.slot_index, Some(text)) {
-        paint_text_with_font(ctx, elem_font, text, b, rect, scale_min, paint_style);
+        paint_text_with_font_and_extras(
+            ctx,
+            elem_font,
+            text,
+            b,
+            rect,
+            scale_min,
+            paint_style,
+            &extras,
+        );
     } else if let Some(default_font) = resources.font {
-        paint_text_with_font(ctx, default_font, text, b, rect, scale_min, paint_style);
+        paint_text_with_font_and_extras(
+            ctx,
+            default_font,
+            text,
+            b,
+            rect,
+            scale_min,
+            paint_style,
+            &extras,
+        );
     }
 }
 
@@ -210,11 +374,21 @@ fn paint_collapsed_select(
             white_space: WhiteSpace::NoWrap,
             text_overflow_ellipsis: true,
         };
+        let extras = text_extras_from_style(text_style, b.bounds.width);
         ctx.push_clip_rect(&text_rect);
         if let Some(ref elem_font) = resources.resolve_element_font(b.slot_index, Some(&label)) {
-            paint_text_with_font(ctx, elem_font, &label, b, text_rect, scale_min, paint_style);
+            paint_text_with_font_and_extras(
+                ctx,
+                elem_font,
+                &label,
+                b,
+                text_rect,
+                scale_min,
+                paint_style,
+                &extras,
+            );
         } else if let Some(default_font) = resources.font {
-            paint_text_with_font(
+            paint_text_with_font_and_extras(
                 ctx,
                 default_font,
                 &label,
@@ -222,6 +396,7 @@ fn paint_collapsed_select(
                 text_rect,
                 scale_min,
                 paint_style,
+                &extras,
             );
         }
         ctx.pop_clip();

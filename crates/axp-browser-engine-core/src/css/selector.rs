@@ -2,6 +2,9 @@
 
 use cssparser::{ParseError, Parser, Token};
 
+use super::pseudo_props::PseudoElementKind;
+use super::selectors_ext::{NthExpr, nth_specificity, parse_lang_ranges, parse_nth_expr};
+
 /// Maximum nesting depth for functional pseudo-classes (`:is`, `:where`, `:not`).
 pub(crate) const MAX_SELECTOR_DEPTH: usize = 16;
 
@@ -66,11 +69,19 @@ pub(crate) enum PseudoClass {
     Empty,
     NthChild(i32, i32),
     NthLastChild(i32, i32),
+    NthChildOf(NthExpr),
+    NthLastChildOf(NthExpr),
     NthOfType(i32, i32),
     NthLastOfType(i32, i32),
-    Lang(String),
+    Lang(Vec<String>),
     Enabled,
     Disabled,
+    Required,
+    Optional,
+    Valid,
+    Invalid,
+    ReadOnly,
+    ReadWrite,
     Indeterminate,
     Hover,
     Focus,
@@ -90,7 +101,7 @@ pub(crate) struct CompoundSelector {
     pub(crate) attrs: Vec<AttrSelector>,
     pub(crate) pseudos: Vec<PseudoClass>,
     pub(crate) never_match: bool,
-    pub(crate) is_after_pseudo: bool,
+    pub(crate) pseudo_element: Option<PseudoElementKind>,
 }
 
 /// Complex selector stored right-to-left for direct matching against a candidate element.
@@ -101,8 +112,8 @@ pub(crate) struct Selector {
     pub(crate) links: Vec<(Combinator, CompoundSelector)>,
     /// CSS specificity tuple `(id_count, class_attr_pseudo_count, tag_count)`.
     pub(crate) specificity: (u32, u32, u32),
-    /// True when the subject targets the `::after` / `:after` pseudo-element.
-    pub(crate) is_after_pseudo: bool,
+    /// Optional target pseudo-element (`::before`, `::after`, `::marker`, etc.).
+    pub(crate) pseudo_element: Option<PseudoElementKind>,
 }
 
 /// Parse a comma-separated CSS selector list, skipping invalid entries.
@@ -283,10 +294,10 @@ fn parse_selector(src: &str, depth: usize) -> Option<Selector> {
         parts.push((None, current));
     }
     let (_, subject) = parts.pop()?;
-    let is_after_pseudo = subject.is_after_pseudo;
+    let pseudo_element = subject.pseudo_element;
     let mut links = Vec::with_capacity(parts.len());
     for (comb_opt, mut compound) in parts.into_iter().rev() {
-        if compound.is_after_pseudo {
+        if compound.pseudo_element.is_some() {
             compound.never_match = true;
         }
         links.push((comb_opt.unwrap_or(Combinator::Descendant), compound));
@@ -295,7 +306,7 @@ fn parse_selector(src: &str, depth: usize) -> Option<Selector> {
         subject,
         links,
         specificity: spec,
-        is_after_pseudo,
+        pseudo_element,
     })
 }
 
@@ -391,10 +402,14 @@ fn parse_pseudo_selector(
     if let Some(name) = fn_name {
         return parse_functional_pseudo(&name, parser, current, depth);
     }
-    // Track `::after` for generated-content whitespace collapsing; other pseudo-elements never match.
+    // Track recognized pseudo-elements; unknown pseudo-elements never match.
     match parser.next_including_whitespace() {
-        Ok(Token::Ident(name)) if name.eq_ignore_ascii_case("after") => {
-            current.is_after_pseudo = true;
+        Ok(Token::Ident(name)) => {
+            if let Some(kind) = PseudoElementKind::parse(name) {
+                current.pseudo_element = Some(kind);
+            } else {
+                current.never_match = true;
+            }
         }
         Ok(Token::Function(_)) => {
             current.never_match = true;
@@ -411,6 +426,10 @@ fn parse_pseudo_selector(
 }
 
 fn parse_simple_pseudo(name: &str, current: &mut CompoundSelector) -> Option<(u32, u32, u32)> {
+    if let Some(kind) = PseudoElementKind::parse_legacy_single_colon(name) {
+        current.pseudo_element = Some(kind);
+        return Some((0, 0, 1));
+    }
     let pseudo = match name {
         "root" => PseudoClass::Root,
         "scope" => PseudoClass::Scope,
@@ -423,6 +442,12 @@ fn parse_simple_pseudo(name: &str, current: &mut CompoundSelector) -> Option<(u3
         "empty" => PseudoClass::Empty,
         "enabled" => PseudoClass::Enabled,
         "disabled" => PseudoClass::Disabled,
+        "required" => PseudoClass::Required,
+        "optional" => PseudoClass::Optional,
+        "valid" => PseudoClass::Valid,
+        "invalid" => PseudoClass::Invalid,
+        "read-only" => PseudoClass::ReadOnly,
+        "read-write" => PseudoClass::ReadWrite,
         "indeterminate" => PseudoClass::Indeterminate,
         "hover" => PseudoClass::Hover,
         "focus" => PseudoClass::Focus,
@@ -430,10 +455,6 @@ fn parse_simple_pseudo(name: &str, current: &mut CompoundSelector) -> Option<(u3
         "checked" => PseudoClass::Checked,
         "placeholder-shown" => PseudoClass::PlaceholderShown,
         "popover-open" => PseudoClass::PopoverOpen,
-        "after" => {
-            current.is_after_pseudo = true;
-            return Some((0, 0, 1));
-        }
         _ => {
             current.never_match = true;
             return Some((0, 1, 0));
@@ -485,55 +506,37 @@ fn parse_functional_pseudo(
             current.pseudos.push(pseudo);
             Some(spec)
         }
-        "has" => {
-            if depth >= MAX_SELECTOR_DEPTH {
-                return None;
-            }
-            let mut rel_sels = Vec::new();
-            for raw in split_selector_list(&raw_inner) {
-                let part = raw.trim();
-                if part.is_empty() {
-                    continue;
-                }
-                let (leading, body) = if let Some(rest) = part.strip_prefix('>') {
-                    (Combinator::Child, rest.trim())
-                } else if let Some(rest) = part.strip_prefix('+') {
-                    (Combinator::NextSibling, rest.trim())
-                } else if let Some(rest) = part.strip_prefix('~') {
-                    (Combinator::SubsequentSibling, rest.trim())
+        "has" => parse_has_pseudo(&raw_inner, current, depth),
+        "nth-child" | "nth-last-child" => {
+            let expr = parse_nth_expr(&raw_inner)?;
+            let spec = nth_specificity(&expr);
+            let pseudo = if expr.of_selectors.is_some() {
+                if name == "nth-child" {
+                    PseudoClass::NthChildOf(expr)
                 } else {
-                    (Combinator::Descendant, part)
-                };
-                rel_sels.push(RelativeSelector {
-                    leading_combinator: leading,
-                    selector: parse_selector(body, depth + 1)?,
-                });
-            }
-            if rel_sels.is_empty() {
-                return None;
-            }
-            let spec = rel_sels
-                .iter()
-                .map(|r| r.selector.specificity)
-                .max()
-                .unwrap_or((0, 0, 0));
-            current.pseudos.push(PseudoClass::Has(rel_sels));
+                    PseudoClass::NthLastChildOf(expr)
+                }
+            } else if name == "nth-child" {
+                PseudoClass::NthChild(expr.an_plus_b.a, expr.an_plus_b.b)
+            } else {
+                PseudoClass::NthLastChild(expr.an_plus_b.a, expr.an_plus_b.b)
+            };
+            current.pseudos.push(pseudo);
             Some(spec)
         }
-        "nth-child" | "nth-last-child" | "nth-of-type" | "nth-last-of-type" => {
+        "nth-of-type" | "nth-last-of-type" => {
             let (a, b) = parse_an_plus_b(&raw_inner)?;
-            let pseudo = match name {
-                "nth-child" => PseudoClass::NthChild(a, b),
-                "nth-last-child" => PseudoClass::NthLastChild(a, b),
-                "nth-of-type" => PseudoClass::NthOfType(a, b),
-                _ => PseudoClass::NthLastOfType(a, b),
+            let pseudo = if name == "nth-of-type" {
+                PseudoClass::NthOfType(a, b)
+            } else {
+                PseudoClass::NthLastOfType(a, b)
             };
             current.pseudos.push(pseudo);
             Some((0, 1, 0))
         }
         "lang" => {
-            let lang = parse_lang_arg(&raw_inner)?;
-            current.pseudos.push(PseudoClass::Lang(lang));
+            let ranges = parse_lang_ranges(&raw_inner)?;
+            current.pseudos.push(PseudoClass::Lang(ranges));
             Some((0, 1, 0))
         }
         _ => {
@@ -543,18 +546,44 @@ fn parse_functional_pseudo(
     }
 }
 
-fn parse_lang_arg(raw: &str) -> Option<String> {
-    let mut parser = Parser::new(raw);
-    parser.skip_whitespace();
-    let tag = match parser.next() {
-        Ok(Token::Ident(s)) | Ok(Token::QuotedString(s)) => s.to_owned(),
-        _ => return None,
-    };
-    parser.skip_whitespace();
-    if parser.expect_exhausted().is_err() || tag.is_empty() {
+fn parse_has_pseudo(
+    raw_inner: &str,
+    current: &mut CompoundSelector,
+    depth: usize,
+) -> Option<(u32, u32, u32)> {
+    if depth >= MAX_SELECTOR_DEPTH {
         return None;
     }
-    Some(tag.to_string())
+    let mut rel_sels = Vec::new();
+    for raw in split_selector_list(raw_inner) {
+        let part = raw.trim();
+        if part.is_empty() {
+            continue;
+        }
+        let (leading, body) = if let Some(rest) = part.strip_prefix('>') {
+            (Combinator::Child, rest.trim())
+        } else if let Some(rest) = part.strip_prefix('+') {
+            (Combinator::NextSibling, rest.trim())
+        } else if let Some(rest) = part.strip_prefix('~') {
+            (Combinator::SubsequentSibling, rest.trim())
+        } else {
+            (Combinator::Descendant, part)
+        };
+        rel_sels.push(RelativeSelector {
+            leading_combinator: leading,
+            selector: parse_selector(body, depth + 1)?,
+        });
+    }
+    if rel_sels.is_empty() {
+        return None;
+    }
+    let spec = rel_sels
+        .iter()
+        .map(|r| r.selector.specificity)
+        .max()
+        .unwrap_or((0, 0, 0));
+    current.pseudos.push(PseudoClass::Has(rel_sels));
+    Some(spec)
 }
 
 fn parse_an_plus_b(raw: &str) -> Option<(i32, i32)> {

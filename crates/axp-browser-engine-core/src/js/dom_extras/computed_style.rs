@@ -10,9 +10,8 @@ use ecmar::heap::{HeapObject, JsProxy};
 use ecmar::{EcmaResult, HostData, JsValue, Vm};
 
 use crate::css::{
-    Color, ColorScheme, CompiledStylesheet, ComputedStyle, CustomPropScope, Display, FlexDirection,
-    FlexWrap, GridTrack, GridTrackBound, InteractionState, JustifyContent, Length, Position,
-    Visibility,
+    ColorScheme, CompiledStylesheet, ComputedStyle, CustomPropScope, Display, InteractionState,
+    Length, Position,
 };
 use crate::dom::{NO_NODE, SlabDom};
 use crate::js::cssom_sheet::active_adopted_css_for_doc;
@@ -24,13 +23,14 @@ use crate::js::ecmar_rt::{
 use crate::js::element::{ElementHandle, read_handle_from_value};
 use crate::js::iframe::with_doc_dom;
 
+use super::computed_style_ext::{format_length, format_px, serialize_computed_style};
 use super::media_query::current_media_env;
 
 const MAX_TOPOLOGY_HOPS: usize = 256;
 
 pub(super) struct ComputedStyleData {
     pub(super) props: HashMap<String, String>,
-    ordered_keys: Vec<String>,
+    pub(super) ordered_keys: Vec<String>,
 }
 
 impl HostData for ComputedStyleData {
@@ -110,10 +110,16 @@ pub(super) fn window_get_computed_style(
         Box::new(computed_get_property_value),
     )?;
     define_method(vm, obj, "item", Box::new(computed_item))?;
-    define_method(vm, obj, "setProperty", Box::new(computed_noop))?;
-    define_method(vm, obj, "removeProperty", Box::new(empty_str))?;
+    define_method(vm, obj, "setProperty", Box::new(|_, _, _| Ok(js_undef())))?;
+    define_method(
+        vm,
+        obj,
+        "removeProperty",
+        Box::new(|vm, _, _| js_str(vm, "")),
+    )?;
     let handler = alloc_object(vm)?;
     define_method(vm, handler, "get", Box::new(computed_proxy_get))?;
+    define_method(vm, handler, "has", Box::new(computed_proxy_has))?;
     define_method(vm, handler, "set", Box::new(|_, _, _| Ok(js_bool(false))))?;
     let proxy = vm.heap.alloc(HeapObject::Proxy(JsProxy {
         target: JsValue::from_handle(obj),
@@ -123,14 +129,6 @@ pub(super) fn window_get_computed_style(
         private_bag: None,
     }))?;
     Ok(JsValue::from_handle(proxy))
-}
-
-fn computed_noop(_vm: &mut Vm, _this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
-    Ok(js_undef())
-}
-
-fn empty_str(vm: &mut Vm, _this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
-    js_str(vm, "")
 }
 
 fn computed_proxy_get(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
@@ -146,6 +144,31 @@ fn computed_proxy_get(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResu
         return get_prop(vm, target_obj, &prop_str);
     }
     js_str(vm, &lookup_computed_prop(vm, target, &prop_str))
+}
+
+fn computed_proxy_has(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
+    let target = arg(args, 0);
+    let prop_str = arg_str(vm, args, 1);
+    if matches!(
+        prop_str.as_str(),
+        "getPropertyValue" | "item" | "length" | "setProperty" | "removeProperty" | "cssFloat"
+    ) {
+        return Ok(js_bool(true));
+    }
+    if prop_str.starts_with("--") {
+        let actual = unwrap_computed_target(vm, target);
+        let present = get_this_data::<ComputedStyleData>(vm, actual)
+            .is_some_and(|d| d.props.contains_key(prop_str.as_str()));
+        return Ok(js_bool(present));
+    }
+    let kebab = super::style::camel_to_kebab(&prop_str);
+    if crate::css::lookup_property(&kebab).is_some() {
+        return Ok(js_bool(true));
+    }
+    let actual = unwrap_computed_target(vm, target);
+    let present = get_this_data::<ComputedStyleData>(vm, actual)
+        .is_some_and(|d| d.props.contains_key(kebab.as_ref()));
+    Ok(js_bool(present))
 }
 
 fn computed_get_property_value(
@@ -185,13 +208,17 @@ fn lookup_computed_prop(vm: &Vm, target: JsValue, raw_name: &str) -> String {
         return String::new();
     };
     let key = if raw_name.starts_with("--") {
-        raw_name.to_owned()
+        std::borrow::Cow::Borrowed(raw_name)
     } else if raw_name == "cssFloat" {
-        "float".to_owned()
+        std::borrow::Cow::Borrowed("float")
     } else {
-        camel_to_kebab(raw_name)
+        let kebab = super::style::camel_to_kebab(raw_name);
+        match crate::css::lookup_property(&kebab) {
+            Some(meta) => std::borrow::Cow::Borrowed(meta.name),
+            None => kebab,
+        }
     };
-    data.props.get(&key).cloned().unwrap_or_default()
+    data.props.get(key.as_ref()).cloned().unwrap_or_default()
 }
 
 fn hash_adopted_styles(adopted: &[String]) -> u64 {
@@ -500,292 +527,6 @@ fn serialize_for_node(
     )
 }
 
-fn serialize_computed_style(
-    s: &ComputedStyle,
-    resolved_width: String,
-    resolved_height: String,
-    custom_props: Option<&CustomPropScope>,
-) -> ComputedStyleData {
-    let mut props = HashMap::new();
-    let mut ordered_keys = Vec::new();
-    let mut push = |k: &str, v: String| {
-        ordered_keys.push(k.to_owned());
-        props.insert(k.to_owned(), v);
-    };
-    lookup_box_style_prop(s, resolved_width, resolved_height, &mut push);
-    for (k, v) in [
-        ("margin-top", s.margin.top),
-        ("margin-right", s.margin.right),
-        ("margin-bottom", s.margin.bottom),
-        ("margin-left", s.margin.left),
-        ("padding-top", s.padding.top),
-        ("padding-right", s.padding.right),
-        ("padding-bottom", s.padding.bottom),
-        ("padding-left", s.padding.left),
-        ("border-width", s.border_width),
-        ("border-top-width", s.border_width),
-        ("border-right-width", s.border_width),
-        ("border-bottom-width", s.border_width),
-        ("border-left-width", s.border_width),
-        ("border-radius", s.border_radius),
-        ("gap", s.gap),
-        ("row-gap", s.row_gap),
-        ("column-gap", s.column_gap),
-    ] {
-        push(k, format_px(v));
-    }
-    lookup_flex_grid_style_prop(s, &mut push);
-    if let Some(custom) = custom_props {
-        for (k, v) in custom.to_entries() {
-            push(k, v.to_owned());
-        }
-    }
-    ComputedStyleData {
-        props,
-        ordered_keys,
-    }
-}
-
-fn lookup_box_style_prop(
-    s: &ComputedStyle,
-    resolved_width: String,
-    resolved_height: String,
-    push: &mut impl FnMut(&str, String),
-) {
-    push(
-        "display",
-        match s.display {
-            Display::None => "none",
-            Display::Block => "block",
-            Display::Inline => "inline",
-            Display::Flex => "flex",
-            Display::Grid => "grid",
-            Display::Table => "table",
-            Display::TableRow => "table-row",
-            Display::TableCell => "table-cell",
-        }
-        .to_owned(),
-    );
-    push(
-        "visibility",
-        if s.visibility == Visibility::Hidden {
-            "hidden"
-        } else {
-            "visible"
-        }
-        .to_owned(),
-    );
-    push("opacity", format_num(s.opacity));
-    push(
-        "position",
-        match s.position {
-            Position::Static => "static",
-            Position::Relative => "relative",
-            Position::Absolute => "absolute",
-            Position::Fixed => "fixed",
-            Position::Sticky => "sticky",
-        }
-        .to_owned(),
-    );
-    push(
-        "z-index",
-        s.z_index
-            .map_or_else(|| "auto".to_owned(), |z| z.to_string()),
-    );
-    push(
-        "color",
-        s.color
-            .map_or_else(|| "rgb(0, 0, 0)".to_owned(), format_color),
-    );
-    push(
-        "background-color",
-        s.background
-            .map_or_else(|| "rgba(0, 0, 0, 0)".to_owned(), format_color),
-    );
-    push("width", resolved_width);
-    push("height", resolved_height);
-    push("max-width", format_max_length(s.max_width));
-    push("max-height", format_max_length(s.max_height));
-    push("box-sizing", "content-box".to_owned());
-    push("top", format_length(s.top));
-    push("right", format_length(s.right));
-    push("bottom", format_length(s.bottom));
-    push("left", format_length(s.left));
-    push("font-size", format_px(s.font_size));
-    push("font-family", s.font_family.clone().unwrap_or_default());
-    push("font-weight", s.font_weight.to_string());
-    push(
-        "font-style",
-        if s.font_italic { "italic" } else { "normal" }.to_owned(),
-    );
-    push("white-space", s.white_space.as_str().to_owned());
-    push("float", s.float.as_str().to_owned());
-    push("text-transform", s.text_transform.as_str().to_owned());
-    push("cursor", s.cursor.as_str().to_owned());
-}
-
-fn lookup_flex_grid_style_prop(s: &ComputedStyle, push: &mut impl FnMut(&str, String)) {
-    if let Some(bc) = s.border_color {
-        push("border-color", format_color(bc));
-    }
-    push(
-        "overflow",
-        if s.overflow_hidden {
-            "hidden"
-        } else {
-            "visible"
-        }
-        .to_owned(),
-    );
-    push(
-        "pointer-events",
-        if s.pointer_events_none {
-            "none"
-        } else {
-            "auto"
-        }
-        .to_owned(),
-    );
-    push(
-        "flex-direction",
-        match s.flex_direction {
-            FlexDirection::Row => "row",
-            FlexDirection::Column => "column",
-            FlexDirection::RowReverse => "row-reverse",
-            FlexDirection::ColumnReverse => "column-reverse",
-        }
-        .to_owned(),
-    );
-    push(
-        "flex-wrap",
-        if s.flex_wrap == FlexWrap::Wrap {
-            "wrap"
-        } else {
-            "nowrap"
-        }
-        .to_owned(),
-    );
-    push(
-        "justify-content",
-        match s.justify_content {
-            JustifyContent::FlexStart => "flex-start",
-            JustifyContent::Center => "center",
-            JustifyContent::FlexEnd => "flex-end",
-            JustifyContent::SpaceBetween => "space-between",
-            JustifyContent::SpaceAround => "space-around",
-            JustifyContent::SpaceEvenly => "space-evenly",
-        }
-        .to_owned(),
-    );
-    push("flex-grow", format_num(s.flex_grow));
-    push("flex-shrink", format_num(s.flex_shrink));
-    push(
-        "grid-template-columns",
-        format_grid_tracks(s.grid_template_columns()),
-    );
-    push(
-        "grid-template-rows",
-        format_grid_tracks(s.grid_template_rows()),
-    );
-}
-
-fn format_color(c: Color) -> String {
-    if c.a == 255 {
-        format!("rgb({}, {}, {})", c.r, c.g, c.b)
-    } else {
-        format!(
-            "rgba({}, {}, {}, {})",
-            c.r,
-            c.g,
-            c.b,
-            format_num(f32::from(c.a) / 255.0)
-        )
-    }
-}
-
-fn format_max_length(l: Length) -> String {
-    match l {
-        Length::Auto => "none".to_owned(),
-        other => format_length(other),
-    }
-}
-
-fn format_length(l: Length) -> String {
-    match l {
-        Length::Auto => "auto".to_owned(),
-        Length::Px(px) => format_px(px),
-        Length::Percent(pct) => format!("{}%", format_num(pct)),
-        Length::Vw(v) => format!("{}vw", format_num(v)),
-        Length::Vh(v) => format!("{}vh", format_num(v)),
-        Length::Vmin(v) => format!("{}vmin", format_num(v)),
-        Length::Vmax(v) => format!("{}vmax", format_num(v)),
-        Length::Calc { px, pct } => format!("calc({}% + {}px)", format_num(pct), format_num(px)),
-    }
-}
-
-fn format_px(n: f32) -> String {
-    format!("{}px", format_num(n))
-}
-
-fn format_num(n: f32) -> String {
-    if !n.is_finite() {
-        return "0".to_owned();
-    }
-    let rounded = (n * 1000.0).round() / 1000.0;
-    if (rounded - rounded.trunc()).abs() < 1e-6 {
-        format!("{}", rounded as i64)
-    } else {
-        format!("{rounded:.3}")
-            .trim_end_matches('0')
-            .trim_end_matches('.')
-            .to_owned()
-    }
-}
-
-fn format_grid_track_bound(bound: GridTrackBound) -> String {
-    match bound {
-        GridTrackBound::Px(px) => format_px(px),
-        GridTrackBound::Percent(pct) => format!("{}%", format_num(pct)),
-        GridTrackBound::Fr(fr) => format!("{}fr", format_num(fr)),
-        GridTrackBound::Auto => "auto".to_owned(),
-    }
-}
-
-fn format_grid_tracks(tracks: &[GridTrack]) -> String {
-    if tracks.is_empty() {
-        return "none".to_owned();
-    }
-    tracks
-        .iter()
-        .map(|t| match *t {
-            GridTrack::Px(px) => format_px(px),
-            GridTrack::Fr(fr) => format!("{}fr", format_num(fr)),
-            GridTrack::Auto => "auto".to_owned(),
-            GridTrack::MinMax { min, max } => {
-                format!(
-                    "minmax({}, {})",
-                    format_grid_track_bound(min),
-                    format_grid_track_bound(max)
-                )
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
-fn camel_to_kebab(name: &str) -> String {
-    let mut out = String::with_capacity(name.len() + 4);
-    for ch in name.chars() {
-        if ch.is_ascii_uppercase() {
-            out.push('-');
-            out.push(ch.to_ascii_lowercase());
-        } else {
-            out.push(ch);
-        }
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
@@ -968,6 +709,32 @@ mod tests {
     }
 
     #[test]
+    fn get_computed_style_supports_in_operator_for_css_properties() {
+        let html = r#"<!doctype html><html><body><div id="t"></div></body></html>"#;
+        let (mut realm, _state) = setup_realm(html);
+        let out = realm
+            .eval(
+                r#"
+                var cs = window.getComputedStyle(document.getElementById("t"));
+                [
+                    "color" in cs,
+                    "backgroundColor" in cs,
+                    "background-color" in cs,
+                    "cssFloat" in cs,
+                    "transformOrigin" in cs,
+                    "mixBlendMode" in cs,
+                    "nonExistentCssPropXyz" in cs,
+                ].join("|");
+                "#,
+            )
+            .unwrap();
+        assert_eq!(
+            realm.format_value(out),
+            "true|true|true|true|true|true|false"
+        );
+    }
+
+    #[test]
     fn get_computed_style_width_auto_flex_item_uses_laid_out_width() {
         let html = r#"<!doctype html><html><head><style>
             #nav { display: flex; width: 400px; }
@@ -989,6 +756,6 @@ mod tests {
                 "#,
             )
             .unwrap();
-        assert_eq!(realm.format_value(out), "50px|340px|auto|auto");
+        assert_eq!(realm.format_value(out), "60px|330px|auto|auto");
     }
 }

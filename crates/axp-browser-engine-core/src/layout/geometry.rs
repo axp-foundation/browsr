@@ -216,14 +216,14 @@ mod tests {
             .expect("parent bcr");
         assert_eq!(bcr.x, 15.0);
         assert_eq!(bcr.y, 7.0);
-        assert_eq!(bcr.width, 200.0);
-        assert_eq!(bcr.height, 100.0);
+        assert_eq!(bcr.width, 208.0);
+        assert_eq!(bcr.height, 108.0);
 
         let cm = layout.client_metrics(parent).expect("parent client");
         assert_eq!(cm.client_top, 4.0);
         assert_eq!(cm.client_left, 4.0);
-        assert_eq!(cm.client_width, 192.0);
-        assert_eq!(cm.client_height, 92.0);
+        assert_eq!(cm.client_width, 200.0);
+        assert_eq!(cm.client_height, 100.0);
 
         let om = layout.offset_metrics(child).expect("child offset");
         assert_eq!(om.offset_parent_slot, Some(parent));

@@ -2,7 +2,9 @@
 
 use axp_browser_ipc::{MAX_NODES_PER_PATCH, WireGeometryScrollDelta};
 
-use crate::css::{BorderRadii, BoxShadow, Color, ComputedStyle, LinearGradient, Transform2D};
+use crate::css::{
+    BorderRadii, BorderSides, BoxShadow, Color, ComputedStyle, LinearGradient, Outline, Transform2D,
+};
 use crate::raster::render_boxes_rgba;
 
 /// Sentinel index in [`LayoutTree::by_slot`] marking a slot with no laid-out box.
@@ -130,9 +132,13 @@ pub struct InlineRun {
 pub struct BoxPaintEffects {
     /// Optional `linear-gradient(...)` background fill.
     pub background_gradient: Option<LinearGradient>,
-    /// Optional outer `box-shadow`.
-    pub box_shadow: Option<BoxShadow>,
-    /// Per-corner border radii in CSS pixels.
+    /// Multi-layer `box-shadow` list (outer and `inset`).
+    pub box_shadows: Vec<BoxShadow>,
+    /// Per-side borders (`top`, `right`, `bottom`, `left`).
+    pub border_sides: BorderSides,
+    /// CSS `outline` and `outline-offset`.
+    pub outline: Outline,
+    /// Per-corner elliptical border radii in CSS pixels.
     pub border_radii: BorderRadii,
     /// Parsed 2D `transform` (`translate` / `scale`).
     pub transform: Transform2D,
@@ -145,13 +151,23 @@ impl BoxPaintEffects {
     #[must_use]
     pub fn from_style(style: &ComputedStyle) -> Option<Box<Self>> {
         let has_effects = style.background_gradient.is_some()
+            || !style.box_shadows.is_empty()
             || style.box_shadow.is_some()
+            || style.border_sides.used_widths().iter().any(|&w| w > 0.0)
+            || style.outline.is_visible()
             || !style.border_radii.is_zero()
             || !style.transform.is_identity();
         has_effects.then(|| {
+            let box_shadows = if !style.box_shadows.is_empty() {
+                style.box_shadows.clone()
+            } else {
+                style.box_shadow.into_iter().collect()
+            };
             Box::new(Self {
                 background_gradient: style.background_gradient.clone(),
-                box_shadow: style.box_shadow,
+                box_shadows,
+                border_sides: style.border_sides,
+                outline: style.outline,
                 border_radii: style.border_radii,
                 transform: style.transform,
                 inline_runs: Vec::new(),
@@ -222,10 +238,34 @@ impl LayoutBox {
             .and_then(|e| e.background_gradient.as_ref())
     }
 
-    /// Return the optional outer `box-shadow`.
+    /// Return the optional primary `box-shadow`.
     #[must_use]
     pub fn box_shadow(&self) -> Option<BoxShadow> {
-        self.effects.as_deref().and_then(|e| e.box_shadow)
+        self.effects
+            .as_deref()
+            .and_then(|e| e.box_shadows.first().copied())
+    }
+
+    /// Return all `box-shadow` layers (outer and `inset`).
+    #[must_use]
+    pub fn box_shadows(&self) -> &[BoxShadow] {
+        self.effects
+            .as_deref()
+            .map_or(&[], |e| e.box_shadows.as_slice())
+    }
+
+    /// Return per-side borders if paint effects are attached.
+    #[must_use]
+    pub fn border_sides(&self) -> Option<BorderSides> {
+        self.effects.as_deref().map(|e| e.border_sides)
+    }
+
+    /// Return the box `outline` (default hidden when unset).
+    #[must_use]
+    pub fn outline(&self) -> Outline {
+        self.effects
+            .as_deref()
+            .map_or_else(Outline::default, |e| e.outline)
     }
 
     /// Return the per-corner border radii (zero when no paint effects are set).

@@ -279,8 +279,8 @@ fn layout_grid_placement_and_min_max_constraints() {
         .bounds(slot_by_id(&dom, "second"))
         .expect("second bounds");
     assert!(
-        (second_bounds[0] - 200.0).abs() < 1.0,
-        "expected x=200, got {second_bounds:?}"
+        (second_bounds[0] - 208.0).abs() < 1.0,
+        "expected x=208, got {second_bounds:?}"
     );
     assert!(
         (second_bounds[2] - 80.0).abs() < 1.0,
@@ -299,8 +299,9 @@ fn layout_and_paint_skrifa_wrapped_text() {
         }
         #copy {
             color: black;
+            margin: 0;
         }
-    </style></head><body>
+    </style></head><body style="margin: 0;">
         <div id="box"><p id="copy">This is a deliberately long paragraph that wraps onto multiple lines inside a narrow flex container.</p></div>
     </body></html>"#;
     let dom = parse_html_chunked(html);

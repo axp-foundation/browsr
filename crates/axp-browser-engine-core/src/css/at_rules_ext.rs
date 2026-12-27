@@ -2,6 +2,7 @@
 
 use crate::dom::{NO_NODE, SlabDom};
 
+use super::property_table::validate_property_value;
 use super::selector::{SelectorList, parse_selector_list_strict, selector_list_matches};
 
 /// Parsed CSS `@import` rule metadata.
@@ -141,7 +142,9 @@ pub fn eval_supports_query(query: &str) -> bool {
     }
     if let Some(inner) = strip_outer_parens(trimmed) {
         let inner_t = inner.trim();
-        if let Some((prop, val)) = inner_t.split_once(':') {
+        if !inner_t.starts_with('(')
+            && let Some((prop, val)) = inner_t.split_once(':')
+        {
             return supports_declaration(prop.trim(), val.trim());
         }
         return eval_supports_query(inner_t);
@@ -150,99 +153,7 @@ pub fn eval_supports_query(query: &str) -> bool {
 }
 
 fn supports_declaration(property: &str, value: &str) -> bool {
-    let prop = property.to_ascii_lowercase();
-    let val = value.trim().to_ascii_lowercase();
-    if val.is_empty() {
-        return false;
-    }
-    if prop.starts_with("--") {
-        return true;
-    }
-    match prop.as_str() {
-        "display" => matches!(
-            val.as_str(),
-            "none"
-                | "block"
-                | "inline"
-                | "inline-block"
-                | "flex"
-                | "inline-flex"
-                | "grid"
-                | "inline-grid"
-                | "table"
-                | "table-row"
-                | "table-cell"
-                | "flow-root"
-                | "list-item"
-        ),
-        "position" => matches!(
-            val.as_str(),
-            "static" | "relative" | "absolute" | "fixed" | "sticky"
-        ),
-        "visibility" => matches!(val.as_str(), "visible" | "hidden" | "collapse"),
-        "flex-direction" => matches!(
-            val.as_str(),
-            "row" | "column" | "row-reverse" | "column-reverse"
-        ),
-        "flex-wrap" => matches!(val.as_str(), "nowrap" | "wrap" | "wrap-reverse"),
-        "opacity"
-        | "z-index"
-        | "width"
-        | "height"
-        | "min-width"
-        | "max-width"
-        | "min-height"
-        | "max-height"
-        | "top"
-        | "left"
-        | "margin"
-        | "margin-top"
-        | "margin-right"
-        | "margin-bottom"
-        | "margin-left"
-        | "padding"
-        | "padding-top"
-        | "padding-right"
-        | "padding-bottom"
-        | "padding-left"
-        | "color"
-        | "background"
-        | "background-color"
-        | "background-image"
-        | "border"
-        | "border-color"
-        | "border-width"
-        | "border-radius"
-        | "box-shadow"
-        | "font-size"
-        | "font-family"
-        | "font-weight"
-        | "font-style"
-        | "overflow"
-        | "overflow-x"
-        | "overflow-y"
-        | "transform"
-        | "filter"
-        | "clip-path"
-        | "contain"
-        | "isolation"
-        | "pointer-events"
-        | "justify-content"
-        | "align-items"
-        | "flex-grow"
-        | "flex-shrink"
-        | "gap"
-        | "row-gap"
-        | "column-gap"
-        | "grid-template-columns"
-        | "grid-template-rows"
-        | "grid-column"
-        | "grid-row"
-        | "container-type"
-        | "container-name"
-        | "container" => true,
-        _ => false,
-    }
+    validate_property_value(property, value)
 }
 
 /// Parse an `@container` rule prelude into an optional container name and condition.

@@ -1,12 +1,69 @@
 //! Cascaded font, direction, and animation declaration application helpers.
 
+use crate::dom::{NodeKind, NodeSlot, SlabDom};
+
+use super::expand::WideKeyword;
 use super::keyframes::apply_animation_declaration;
 use super::parser::{apply_declaration, apply_declaration_normalized};
+use super::parser_props::{apply_font_shorthand, apply_wave1_declaration};
 use super::presentation::{parse_css_direction, parse_font_family_list};
 use super::types::{ComputedStyle, InheritedFlags};
 use super::ua_defaults::{
     parse_font_size, parse_font_stretch, parse_font_style, parse_font_weight,
 };
+use super::wide_keywords::{
+    apply_all_shorthand_with_layer, apply_wide_keyword_longhand_with_layer,
+    mark_all_inherited_flags, mark_wide_keyword_flag,
+};
+
+/// Authoritative ancestor and rollback styles used when resolving CSS-wide keywords.
+pub(super) struct CascadeOrigins<'a> {
+    /// Computed style of the parent element (`inherit` / inherited `unset`).
+    pub(super) parent: &'a ComputedStyle,
+    /// User-agent default style for this element (`revert`).
+    pub(super) ua: &'a ComputedStyle,
+    /// Optional previous cascade layer style (`revert-layer`).
+    pub(super) prev_layer: Option<&'a ComputedStyle>,
+}
+
+/// Apply a cascaded declaration, resolving CSS-wide keywords and the `all` shorthand.
+pub(super) fn apply_cascaded_declaration_with_origins(
+    style: &mut ComputedStyle,
+    flags: &mut InheritedFlags,
+    origins: &CascadeOrigins<'_>,
+    property: &str,
+    raw_value: &str,
+    normalized_value: &str,
+) {
+    if let Some(kw) = WideKeyword::parse(normalized_value) {
+        if property.eq_ignore_ascii_case("all") {
+            apply_all_shorthand_with_layer(
+                style,
+                origins.parent,
+                origins.ua,
+                origins.prev_layer,
+                kw,
+            );
+            mark_all_inherited_flags(flags);
+            return;
+        }
+        if apply_wide_keyword_longhand_with_layer(
+            style,
+            origins.parent,
+            origins.ua,
+            origins.prev_layer,
+            property,
+            kw,
+        ) {
+            mark_wide_keyword_flag(flags, property);
+        }
+        return;
+    }
+    if property.eq_ignore_ascii_case("all") {
+        return;
+    }
+    apply_cascaded_declaration_normalized(style, flags, property, raw_value, normalized_value);
+}
 
 pub(super) fn apply_cascaded_declaration_normalized(
     style: &mut ComputedStyle,
@@ -14,11 +71,10 @@ pub(super) fn apply_cascaded_declaration_normalized(
     property: &str,
     raw_value: &str,
     normalized_value: &str,
-    parent_font_size: f32,
 ) {
     match property {
         "font-size" => {
-            if let Some(px) = parse_font_size(normalized_value, parent_font_size) {
+            if let Some(px) = parse_font_size(normalized_value, &flags.lengths) {
                 style.font_size = px;
                 flags.font_size_set = true;
             }
@@ -49,6 +105,8 @@ pub(super) fn apply_cascaded_declaration_normalized(
                 flags.direction_set = true;
             }
         }
+        "font" => apply_font_shorthand(style, flags, raw_value),
+        p if apply_wave1_declaration(style, flags, p, raw_value, normalized_value) => {}
         p if apply_animation_declaration(style, p, raw_value) => {}
         _ => apply_declaration_normalized(style, flags, property, normalized_value),
     }
@@ -59,11 +117,10 @@ pub(super) fn apply_cascaded_declaration(
     flags: &mut InheritedFlags,
     property: &str,
     value: &str,
-    parent_font_size: f32,
 ) {
     match property {
         "font-size" => {
-            if let Some(px) = parse_font_size(value, parent_font_size) {
+            if let Some(px) = parse_font_size(value, &flags.lengths) {
                 style.font_size = px;
                 flags.font_size_set = true;
             }
@@ -94,7 +151,189 @@ pub(super) fn apply_cascaded_declaration(
                 flags.direction_set = true;
             }
         }
+        "font" => apply_font_shorthand(style, flags, value),
+        p if apply_wave1_declaration(
+            style,
+            flags,
+            p,
+            value,
+            &value.trim().to_ascii_lowercase(),
+        ) => {}
         p if apply_animation_declaration(style, p, value) => {}
         _ => apply_declaration(style, flags, property, value),
+    }
+}
+
+pub(super) fn has_list_ancestor(dom: &SlabDom, slot: &NodeSlot) -> bool {
+    let mut cur = slot.parent;
+    let mut hops = 0usize;
+    while hops < 64 {
+        let Some(ancestor) = dom.get(cur) else {
+            return false;
+        };
+        if matches!(ancestor.kind, NodeKind::Document) {
+            return false;
+        }
+        if let NodeKind::Element { ref tag } = ancestor.kind
+            && matches!(tag.as_str(), "ul" | "ol" | "menu" | "dir")
+        {
+            return true;
+        }
+        if ancestor.parent == cur {
+            return false;
+        }
+        cur = ancestor.parent;
+        hops = hops.saturating_add(1);
+    }
+    false
+}
+
+pub(super) fn apply_inherited_fallbacks(
+    style: &mut ComputedStyle,
+    flags: InheritedFlags,
+    parent_style: &ComputedStyle,
+) {
+    if !flags.visibility_set {
+        style.visibility = parent_style.visibility;
+    }
+    if !flags.pointer_events_set {
+        style.pointer_events_none = parent_style.pointer_events_none;
+    }
+    if !flags.text_security_set {
+        style.webkit_text_security = parent_style.webkit_text_security;
+    }
+    if !flags.color_set {
+        style.color = parent_style.color;
+    }
+    if !flags.font_size_set {
+        style.font_size = parent_style.font_size;
+    }
+    if !flags.white_space_set {
+        style.white_space = parent_style.white_space;
+    }
+    if !flags.direction_set {
+        style.direction = parent_style.direction;
+    }
+    if !flags.writing_mode_set {
+        style.writing_mode = parent_style.writing_mode;
+    }
+    if !flags.text_transform_set {
+        style.text_transform = parent_style.text_transform;
+    }
+    if !flags.cursor_set {
+        style.cursor = parent_style.cursor;
+    }
+    if !flags.line_height_set {
+        style.line_height = parent_style.line_height;
+    }
+    if !flags.text_align_set {
+        style.text_align = parent_style.text_align;
+    }
+    if !flags.letter_spacing_set {
+        style.letter_spacing = parent_style.letter_spacing;
+    }
+    if !flags.word_spacing_set {
+        style.word_spacing = parent_style.word_spacing;
+    }
+    if !flags.text_indent_set {
+        style.text_indent = parent_style.text_indent;
+    }
+    if !flags.text_shadows_set {
+        style.text_shadows = parent_style.text_shadows.clone();
+    }
+    if !flags.font_variant_set {
+        style.font_variant = parent_style.font_variant;
+    }
+    if !flags.font_feature_settings_set {
+        style.font_feature_settings = parent_style.font_feature_settings.clone();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::css::types::{Color, Display, Visibility};
+    use crate::text_shaping::TextDirection;
+
+    const RED: Color = Color {
+        r: 255,
+        g: 0,
+        b: 0,
+        a: 255,
+    };
+    const BLUE: Color = Color {
+        r: 0,
+        g: 0,
+        b: 255,
+        a: 255,
+    };
+
+    #[test]
+    fn wide_keyword_sets_inherited_flag_and_prevents_fallback_overwrite() {
+        let parent = ComputedStyle {
+            color: Some(RED),
+            visibility: Visibility::Hidden,
+            ..ComputedStyle::default()
+        };
+        let ua = ComputedStyle::default();
+        let origins = CascadeOrigins {
+            parent: &parent,
+            ua: &ua,
+            prev_layer: None,
+        };
+        let mut style = ComputedStyle {
+            color: Some(BLUE),
+            visibility: Visibility::Visible,
+            ..ComputedStyle::default()
+        };
+        let mut flags = InheritedFlags::default();
+
+        apply_cascaded_declaration_with_origins(
+            &mut style, &mut flags, &origins, "color", "initial", "initial",
+        );
+        apply_cascaded_declaration_with_origins(
+            &mut style,
+            &mut flags,
+            &origins,
+            "visibility",
+            "inherit",
+            "inherit",
+        );
+        apply_inherited_fallbacks(&mut style, flags, &parent);
+
+        assert_eq!(style.color, None);
+        assert_eq!(style.visibility, Visibility::Hidden);
+    }
+
+    #[test]
+    fn all_shorthand_via_cascade_preserves_direction_and_sets_flags() {
+        let parent = ComputedStyle {
+            color: Some(RED),
+            display: Display::Flex,
+            direction: Some(TextDirection::Ltr),
+            ..ComputedStyle::default()
+        };
+        let ua = ComputedStyle::default();
+        let origins = CascadeOrigins {
+            parent: &parent,
+            ua: &ua,
+            prev_layer: None,
+        };
+        let mut style = ComputedStyle {
+            color: Some(BLUE),
+            display: Display::Grid,
+            direction: Some(TextDirection::Rtl),
+            ..ComputedStyle::default()
+        };
+        let mut flags = InheritedFlags::default();
+
+        apply_cascaded_declaration_with_origins(
+            &mut style, &mut flags, &origins, "all", "unset", "unset",
+        );
+        assert!(flags.color_set);
+        assert!(!flags.direction_set);
+        assert_eq!(style.color, Some(RED));
+        assert_eq!(style.display, ComputedStyle::default().display);
+        assert_eq!(style.direction, Some(TextDirection::Rtl));
     }
 }

@@ -402,7 +402,7 @@ fn sticky_header_clamps_on_scroll_and_emits_bounded_geometry_deltas() {
 
     let layout_top = compute_layout(&dom, &styles, Viewport::default());
     let y0 = layout_top.bounds(bar).map_or(0.0, |b| b[1]);
-    assert!((y0 - 120.0).abs() < 0.01);
+    assert!((y0 - 128.0).abs() < 0.01);
 
     let scrolled_vp = Viewport {
         width: 1280.0,
@@ -640,6 +640,44 @@ async fn core_renderer_blocks_activation_behind_open_dialog() -> TestResult {
     Ok(())
 }
 
+/// Deliver an empty external script over IPC, as the host does after fetching it.
+async fn deliver_empty_script(
+    host_tx: &mut FramedTransport,
+    frame_id: u64,
+    url: &str,
+) -> TestResult {
+    let external_script = [
+        HostToRenderer::SubresourceHeaders {
+            stream_id: 1,
+            status: 200,
+            headers: vec![
+                ("x-axp-frame-id".to_owned(), frame_id.to_string()),
+                ("x-axp-kind".to_owned(), "script".to_owned()),
+                ("x-axp-url".to_owned(), url.to_owned()),
+                ("content-type".to_owned(), "text/javascript".to_owned()),
+            ],
+            total_len: Some(0),
+        },
+        HostToRenderer::SubresourceChunk {
+            stream_id: 1,
+            seq: 0,
+            bytes: Vec::new(),
+            eof: true,
+        },
+    ];
+    for (request_id, command) in (10..).zip(external_script) {
+        host_tx
+            .send_request(&WireRequest {
+                request_id,
+                command,
+            })
+            .await?;
+        let reply = host_tx.recv_response().await?.reply;
+        assert!(matches!(reply, RendererToHost::SubresourceAck { .. }));
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn inline_script_mutates_dom_and_scroll_in_observe_and_layout() -> TestResult {
     let html = r#"<!doctype html><html><head><title>Initial</title></head><body>
@@ -683,6 +721,8 @@ async fn inline_script_mutates_dom_and_scroll_in_observe_and_layout() -> TestRes
         RendererToHost::Navigated { frame_id, .. } => frame_id,
         other => return Err(format!("unexpected OpenUrl reply: {other:?}").into()),
     };
+
+    deliver_empty_script(&mut host_tx, frame_id, "http://127.0.0.1/external.js").await?;
 
     host_tx
         .send_request(&WireRequest {
@@ -2175,10 +2215,10 @@ fn modern_css_stacking_opacity_radius_gradient_and_calc_clamp() {
     let grad_slot = find_slot_by_id(dom, "grad").expect("grad slot");
 
     let grad_style = styles.get(&grad_slot).expect("grad style");
-    assert_eq!(grad_style.border_radii.top_left, 16.0);
-    assert_eq!(grad_style.border_radii.top_right, 4.0);
-    assert_eq!(grad_style.border_radii.bottom_right, 16.0);
-    assert_eq!(grad_style.border_radii.bottom_left, 4.0);
+    assert_eq!(grad_style.border_radii.top_left.rx, 16.0);
+    assert_eq!(grad_style.border_radii.top_right.rx, 4.0);
+    assert_eq!(grad_style.border_radii.bottom_right.rx, 16.0);
+    assert_eq!(grad_style.border_radii.bottom_left.rx, 4.0);
     assert!(grad_style.box_shadow.is_some());
     assert!(grad_style.background_gradient.is_some());
     assert_eq!(grad_style.transform.translate_x, 10.0);

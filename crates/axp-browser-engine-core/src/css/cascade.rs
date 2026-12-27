@@ -6,22 +6,30 @@ use crate::dom::{NodeKind, NodeSlot, ShadowMode, SlabDom};
 
 use super::at_rules::MediaEnv;
 use super::at_rules_ext::{ContainerSize, element_in_scope, eval_container_query};
-use super::cascade_decl::{apply_cascaded_declaration, apply_cascaded_declaration_normalized};
+use super::cascade_decl::{
+    CascadeOrigins, apply_cascaded_declaration, apply_cascaded_declaration_with_origins,
+    apply_inherited_fallbacks, has_list_ancestor,
+};
 use super::custom_props::{CustomPropScope, resolve_var_references};
+use super::expand::{expand_shorthand, physical_name, shorthand_longhands};
 use super::intern::ElementAtomCache;
 use super::intern_match::selector_matches_slot_indexed;
 use super::keyframes::{
-    KeyframeMap, animation_elapsed_ms, apply_forwards_keyframes, collect_keyframes_for_dom,
+    KeyframeMap, animation_elapsed_ms, apply_forwards_keyframes_with_viewport,
+    collect_keyframes_for_dom,
 };
 use super::parser::parse_declaration_list;
 use super::property_registry::{PropertyRegistry, validate_syntax_value};
+use super::pseudo_props::{ContentValue, PseudoElementKind};
 use super::rule_index::{RuleScratch, RuleSet, get_or_compile_ruleset};
 use super::style_map::{FxHashMap, StyleInterner, StyleMap};
 use super::types::{
     ComputedStyle, Declaration, Display, InheritedFlags, InteractionState, Length, StyleRule,
 };
 use super::ua_defaults::ua_default_style;
-use super::values_ext::content_ends_with_collapsible_ws;
+use super::units::LengthContext;
+use crate::layout::Viewport;
+use crate::text_shaping::TextDirection;
 
 pub(super) struct CascadeContext<'a> {
     pub(super) rules: &'a [StyleRule],
@@ -192,7 +200,8 @@ fn walk_cascade(
     };
 
     let (style, own_props) = match &slot.kind {
-        NodeKind::Document | NodeKind::ShadowRoot(_) => (ComputedStyle::default(), None),
+        NodeKind::Document => (ComputedStyle::default(), None),
+        NodeKind::ShadowRoot(_) => (shadow_root_style(parent_style), None),
         NodeKind::Comment(_) | NodeKind::ProcessingInstruction { .. } => return,
         NodeKind::Element { tag } if tag.starts_with('#') => return,
         NodeKind::Text(_) | NodeKind::CDataSection(_) => {
@@ -210,11 +219,17 @@ fn walk_cascade(
                 containers,
                 scratch,
             );
-            apply_forwards_keyframes(
+            apply_forwards_keyframes_with_viewport(
                 &mut s,
                 keyframes,
                 p.as_deref().or(parent_props.map(Arc::as_ref)),
                 animation_elapsed_ms(),
+                Viewport {
+                    width: cctx.env.viewport_width,
+                    height: cctx.env.viewport_height,
+                    scroll_x: 0.0,
+                    scroll_y: 0.0,
+                },
             );
             (s, p)
         }
@@ -277,6 +292,15 @@ fn walk_cascade(
     }
 }
 
+/// Style of a shadow root. It has no box of its own and passes on what its host inherits.
+pub(super) fn shadow_root_style(host_style: &ComputedStyle) -> ComputedStyle {
+    ComputedStyle {
+        display: Display::Block,
+        text_overflow_ellipsis: false,
+        ..text_child_style(host_style)
+    }
+}
+
 pub(super) fn text_child_style(parent_style: &ComputedStyle) -> ComputedStyle {
     ComputedStyle {
         display: Display::Inline,
@@ -286,14 +310,24 @@ pub(super) fn text_child_style(parent_style: &ComputedStyle) -> ComputedStyle {
         webkit_text_security: parent_style.webkit_text_security,
         color: parent_style.color,
         font_size: parent_style.font_size,
+        root_font_size: parent_style.root_font_size,
         font_family: parent_style.font_family.clone(),
         font_weight: parent_style.font_weight,
         font_italic: parent_style.font_italic,
         font_stretch: parent_style.font_stretch,
         white_space: parent_style.white_space,
         direction: parent_style.direction,
+        writing_mode: parent_style.writing_mode,
         text_transform: parent_style.text_transform,
         cursor: parent_style.cursor,
+        line_height: parent_style.line_height,
+        text_align: parent_style.text_align,
+        letter_spacing: parent_style.letter_spacing,
+        word_spacing: parent_style.word_spacing,
+        text_indent: parent_style.text_indent,
+        text_shadows: parent_style.text_shadows.clone(),
+        font_variant: parent_style.font_variant,
+        font_feature_settings: parent_style.font_feature_settings.clone(),
         ..ComputedStyle::default()
     }
 }
@@ -361,9 +395,18 @@ pub(super) fn resolve_element_style(
     containers: &[ContainerSize],
     scratch: &mut CascadeScratch,
 ) -> (ComputedStyle, Option<Arc<CustomPropScope>>) {
-    let (mut style, direction_set) = ua_default_style(tag, slot, parent_style);
+    let nested_list = matches!(tag, "ul" | "ol" | "menu" | "dir") && has_list_ancestor(dom, slot);
+    let (mut style, direction_set) = ua_default_style(tag, slot, parent_style, nested_list);
+    let ua_style = style.clone();
+    let origins = CascadeOrigins {
+        parent: parent_style,
+        ua: &ua_style,
+        prev_layer: None,
+    };
     let mut flags = InheritedFlags {
         direction_set,
+        font_size_set: (style.font_size - parent_style.font_size).abs() > f32::EPSILON,
+        white_space_set: style.white_space != parent_style.white_space,
         ..InheritedFlags::default()
     };
 
@@ -395,43 +438,48 @@ pub(super) fn resolve_element_style(
     );
     let effective_props = own_props.as_deref().or(parent_map);
 
-    let parent_font_size = parent_style.font_size;
-    apply_non_custom_decls(
-        &mut style,
-        &mut flags,
-        scratch.normal_sheet.iter().filter_map(|(_, r, d)| {
-            cctx.rules
-                .get(*r)
-                .and_then(|rule| rule.declarations.get(*d))
-        }),
-        effective_props,
-        parent_font_size,
-    );
-    apply_non_custom_decls(
-        &mut style,
-        &mut flags,
-        normal_inline,
-        effective_props,
-        parent_font_size,
-    );
-    apply_non_custom_decls(
-        &mut style,
-        &mut flags,
-        scratch.important_sheet.iter().filter_map(|(_, r, d)| {
-            cctx.rules
-                .get(*r)
-                .and_then(|rule| rule.declarations.get(*d))
-        }),
-        effective_props,
-        parent_font_size,
-    );
-    apply_non_custom_decls(
-        &mut style,
-        &mut flags,
-        important_inline,
-        effective_props,
-        parent_font_size,
-    );
+    let sheet_decl = |rule: usize, decl: usize| {
+        cctx.rules
+            .get(rule)
+            .and_then(|rule| rule.declarations.get(decl))
+    };
+    let cascade_order = || {
+        let normal = scratch.normal_sheet.iter();
+        let important = scratch.important_sheet.iter();
+        normal
+            .filter_map(|&(_, rule, decl)| sheet_decl(rule, decl))
+            .chain(normal_inline.iter().copied())
+            .chain(important.filter_map(|&(_, rule, decl)| sheet_decl(rule, decl)))
+            .chain(important_inline.iter().copied())
+            .filter(|decl| !decl.property.starts_with("--"))
+    };
+
+    // `font-size` resolves against the parent. Relative lengths then use its result, and
+    // flow-relative names use `direction`.
+    flags.lengths = LengthContext {
+        font_size: parent_style.font_size,
+        root_font_size: parent_style.root_font_size,
+        viewport_width: cctx.env.viewport_width,
+        viewport_height: cctx.env.viewport_height,
+    };
+    for decl in cascade_order().filter(|decl| resolves_first(decl)) {
+        apply_with_vars(&mut style, &mut flags, &origins, decl, effective_props);
+    }
+    if !flags.font_size_set {
+        style.font_size = parent_style.font_size;
+        flags.font_size_set = true;
+    }
+    if dom
+        .get(slot.parent)
+        .is_some_and(|parent| matches!(parent.kind, NodeKind::Document))
+    {
+        style.root_font_size = style.font_size;
+    }
+    flags.lengths.font_size = style.font_size;
+    flags.lengths.root_font_size = style.root_font_size;
+    for decl in cascade_order().filter(|decl| !resolves_first(decl)) {
+        apply_with_vars(&mut style, &mut flags, &origins, decl, effective_props);
+    }
 
     apply_inherited_fallbacks(&mut style, flags, parent_style);
     style.after_ends_with_space =
@@ -506,17 +554,19 @@ fn partition_rule_decls(rules: &[StyleRule], scratch: &mut CascadeScratch) {
         };
         let n_key = normal_sort_key(rule);
         let i_key = important_sort_key(rule);
-        if rule.selector.is_after_pseudo {
-            for (decl_idx, decl) in rule.declarations.iter().enumerate() {
-                if decl.property.as_ref() != "content" {
-                    continue;
-                }
-                if decl.important {
-                    scratch
-                        .after_important_sheet
-                        .push((i_key, rule_idx, decl_idx));
-                } else {
-                    scratch.after_normal_sheet.push((n_key, rule_idx, decl_idx));
+        if let Some(kind) = rule.selector.pseudo_element {
+            if kind == PseudoElementKind::After {
+                for (decl_idx, decl) in rule.declarations.iter().enumerate() {
+                    if decl.property.as_ref() != "content" {
+                        continue;
+                    }
+                    if decl.important {
+                        scratch
+                            .after_important_sheet
+                            .push((i_key, rule_idx, decl_idx));
+                    } else {
+                        scratch.after_normal_sheet.push((n_key, rule_idx, decl_idx));
+                    }
                 }
             }
             continue;
@@ -561,8 +611,8 @@ fn resolve_after_ends_with_space(
         } else {
             decl.value.as_ref()
         };
-        if let Some(flag) = content_ends_with_collapsible_ws(value) {
-            ends_with_space = flag;
+        if let Some(parsed) = ContentValue::parse(value) {
+            ends_with_space = parsed.ends_with_collapsible_ws();
         }
     }
     ends_with_space
@@ -581,52 +631,9 @@ fn partition_inline_decls(inline_decls: &[Declaration]) -> (Vec<&Declaration>, V
     (normal, important)
 }
 
-fn apply_non_custom_decls<'a>(
-    style: &mut ComputedStyle,
-    flags: &mut InheritedFlags,
-    decls: impl IntoIterator<Item = &'a Declaration>,
-    props: Option<&CustomPropScope>,
-    parent_font_size: f32,
-) {
-    for decl in decls {
-        if !decl.property.starts_with("--") {
-            apply_with_vars(style, flags, decl, props, parent_font_size);
-        }
-    }
-}
-
-fn apply_inherited_fallbacks(
-    style: &mut ComputedStyle,
-    flags: InheritedFlags,
-    parent_style: &ComputedStyle,
-) {
-    if !flags.visibility_set {
-        style.visibility = parent_style.visibility;
-    }
-    if !flags.pointer_events_set {
-        style.pointer_events_none = parent_style.pointer_events_none;
-    }
-    if !flags.text_security_set {
-        style.webkit_text_security = parent_style.webkit_text_security;
-    }
-    if !flags.color_set {
-        style.color = parent_style.color;
-    }
-    if !flags.font_size_set {
-        style.font_size = parent_style.font_size;
-    }
-    if !flags.white_space_set {
-        style.white_space = parent_style.white_space;
-    }
-    if !flags.direction_set {
-        style.direction = parent_style.direction;
-    }
-    if !flags.text_transform_set {
-        style.text_transform = parent_style.text_transform;
-    }
-    if !flags.cursor_set {
-        style.cursor = parent_style.cursor;
-    }
+/// Properties that other declarations on the same element resolve against.
+fn resolves_first(decl: &Declaration) -> bool {
+    matches!(&*decl.property, "font-size" | "font" | "direction" | "all")
 }
 
 fn collect_custom_props<'a>(
@@ -709,24 +716,32 @@ fn apply_registry_custom_props(
 fn apply_with_vars(
     style: &mut ComputedStyle,
     flags: &mut InheritedFlags,
+    origins: &CascadeOrigins<'_>,
     decl: &Declaration,
     props: Option<&CustomPropScope>,
-    parent_font_size: f32,
 ) {
-    if decl.has_var {
-        let Some(val) = resolve_var_references(&decl.value, props) else {
-            return;
-        };
-        apply_cascaded_declaration(style, flags, &decl.property, &val, parent_font_size);
-    } else {
-        apply_cascaded_declaration_normalized(
+    let rtl = style.direction == Some(TextDirection::Rtl);
+    if !decl.has_var {
+        apply_cascaded_declaration_with_origins(
             style,
             flags,
-            &decl.property,
+            origins,
+            physical_name(&decl.property, rtl),
             &decl.value,
             &decl.normalized_value,
-            parent_font_size,
         );
+        return;
+    }
+    let Some(value) = resolve_var_references(&decl.value, props) else {
+        return;
+    };
+    if shorthand_longhands(&decl.property).is_none() {
+        apply_cascaded_declaration(style, flags, physical_name(&decl.property, rtl), &value);
+        return;
+    }
+    let value = value.trim().to_ascii_lowercase();
+    for (name, value) in expand_shorthand(&decl.property, &value).unwrap_or_default() {
+        apply_cascaded_declaration(style, flags, physical_name(name, rtl), &value);
     }
 }
 
@@ -1091,7 +1106,7 @@ mod tests {
         let styles = compute_styles(&dom);
         let s = style_at(&styles, find_slot_by_id(&dom, "t"));
         assert_eq!(s.display, Display::Grid);
-        assert!(s.overflow_hidden);
+        assert!(s.clips_overflow());
         assert_eq!(s.padding.left, 8.0);
     }
 
@@ -1228,6 +1243,43 @@ mod tests {
             style_at(&styles, find_slot_by_id(&dom, "css_child")).direction,
             Some(TextDirection::Rtl)
         );
+    }
+
+    #[test]
+    fn relative_units_resolve_against_the_right_font_size() {
+        let dom = parse_html_chunked(
+            "<style>html{font-size:10px} #a{width:2em;padding-left:1em;font-size:2em;\
+             margin-left:1rem;height:clamp(1rem,50vw,30rem)} #b{font-size:50%;width:3em;\
+             top:5;left:7px;left:bogus}</style><div id=a><div id=b></div></div>",
+        );
+        let styles = compute_styles(&dom);
+        let a = style_at(&styles, find_slot_by_id(&dom, "a"));
+        assert_eq!(a.font_size, 20.0);
+        assert_eq!(a.width, Length::Px(40.0));
+        assert_eq!(a.padding.left, 20.0);
+        assert_eq!(a.margin.left, 10.0);
+        assert_eq!(a.height, Length::Px(300.0));
+        let b = style_at(&styles, find_slot_by_id(&dom, "b"));
+        assert_eq!(b.font_size, 10.0);
+        assert_eq!(b.width, Length::Px(30.0));
+        assert_eq!(b.top, Length::Auto, "a plain number is not a length");
+        assert_eq!(
+            b.left,
+            Length::Px(7.0),
+            "an invalid value keeps the earlier one"
+        );
+    }
+
+    #[test]
+    fn shadow_content_inherits_from_the_host() {
+        let dom = parse_html_chunked(
+            "<style>#h{color:rgb(1,2,3);font-size:30px}</style><div id=h>\
+             <template shadowrootmode=open><p id=p>x</p></template></div>",
+        );
+        let styles = compute_styles(&dom);
+        let p = style_at(&styles, find_slot_by_id(&dom, "p"));
+        assert_eq!(p.font_size, 30.0);
+        assert_eq!(p.color.map(|c| (c.r, c.g, c.b)), Some((1, 2, 3)));
     }
 
     #[test]

@@ -3,7 +3,80 @@
 use crate::dom::NodeSlot;
 use crate::text_shaping::TextDirection;
 
-use super::types::{ComputedStyle, Display};
+use super::border_props::{BorderSide, BorderSideStyle, BorderSides};
+use super::parser::parse_size;
+use super::types::{BoxEdges, Color, ComputedStyle, Display, Length, WhiteSpace};
+use super::units::LengthContext;
+
+const HR_BORDER: Color = Color {
+    r: 128,
+    g: 128,
+    b: 128,
+    a: 255,
+};
+const FIELDSET_BORDER: Color = Color {
+    r: 192,
+    g: 192,
+    b: 192,
+    a: 255,
+};
+const CONTROL_BORDER: Color = Color {
+    r: 118,
+    g: 118,
+    b: 118,
+    a: 255,
+};
+const BUTTON_BG: Color = Color {
+    r: 239,
+    g: 239,
+    b: 239,
+    a: 255,
+};
+const CONTROL_BG: Color = Color {
+    r: 255,
+    g: 255,
+    b: 255,
+    a: 255,
+};
+
+struct UaBoxDefaults {
+    margin: BoxEdges,
+    padding: BoxEdges,
+    border_width: f32,
+    border_color: Option<Color>,
+    background: Option<Color>,
+}
+
+impl UaBoxDefaults {
+    const ZERO: Self = Self {
+        margin: edges(0.0, 0.0, 0.0, 0.0),
+        padding: edges(0.0, 0.0, 0.0, 0.0),
+        border_width: 0.0,
+        border_color: None,
+        background: None,
+    };
+}
+
+const fn edges(top: f32, right: f32, bottom: f32, left: f32) -> BoxEdges {
+    BoxEdges {
+        top,
+        right,
+        bottom,
+        left,
+    }
+}
+
+const fn margin_block(vertical: f32) -> BoxEdges {
+    edges(vertical, 0.0, vertical, 0.0)
+}
+
+const fn inline_start_edges(start: f32, is_rtl: bool) -> BoxEdges {
+    if is_rtl {
+        edges(0.0, start, 0.0, 0.0)
+    } else {
+        edges(0.0, 0.0, 0.0, start)
+    }
+}
 
 pub(super) fn parse_font_weight(raw_val: &str) -> Option<u16> {
     let value = raw_val.trim();
@@ -51,14 +124,10 @@ pub(super) fn parse_font_stretch(raw_val: &str) -> Option<f32> {
     pct.is_finite().then_some(pct.clamp(50.0, 200.0))
 }
 
-pub(super) fn parse_font_size(raw_val: &str, parent_font_size: f32) -> Option<f32> {
-    let base = if parent_font_size.is_finite() && parent_font_size > 0.0 {
-        parent_font_size
-    } else {
-        16.0
-    };
-    let lower = raw_val.trim().to_ascii_lowercase();
-    let px = match lower.as_str() {
+/// Resolve a `font-size` value. `ctx.font_size` holds the parent font size.
+pub(super) fn parse_font_size(raw_val: &str, ctx: &LengthContext) -> Option<f32> {
+    let base = ctx.font_size;
+    let px = match raw_val.trim().to_ascii_lowercase().as_str() {
         "xx-small" => 9.0,
         "x-small" => 10.0,
         "small" => 13.0,
@@ -66,22 +135,18 @@ pub(super) fn parse_font_size(raw_val: &str, parent_font_size: f32) -> Option<f3
         "large" => 18.0,
         "x-large" => 24.0,
         "xx-large" => 32.0,
+        "xxx-large" => 48.0,
         "smaller" => base / 1.2,
         "larger" => base * 1.2,
-        _ if lower.ends_with("rem") => {
-            lower.strip_suffix("rem")?.trim().parse::<f32>().ok()? * 16.0
-        }
-        _ if lower.ends_with("em") => lower.strip_suffix("em")?.trim().parse::<f32>().ok()? * base,
-        _ if lower.ends_with('%') => {
-            lower.strip_suffix('%')?.trim().parse::<f32>().ok()? * (base / 100.0)
-        }
-        _ if lower.ends_with("pt") => {
-            lower.strip_suffix("pt")?.trim().parse::<f32>().ok()? * (96.0 / 72.0)
-        }
-        _ if lower.ends_with("px") => lower.strip_suffix("px")?.trim().parse::<f32>().ok()?,
-        _ => lower.parse::<f32>().ok()?,
+        value => match parse_size(value, ctx)? {
+            Length::Px(px) => px,
+            Length::Percent(pct) => base * pct / 100.0,
+            Length::Calc { px, pct } => base * pct / 100.0 + px,
+            Length::Auto => return None,
+            other => other.resolve_viewport_px(ctx.viewport_width, ctx.viewport_height)?,
+        },
     };
-    (px.is_finite() && px > 0.0).then_some(px)
+    px.is_finite().then_some(px.max(0.0))
 }
 
 pub(super) fn parse_html_dir_attr(slot: &NodeSlot) -> Option<Option<TextDirection>> {
@@ -97,12 +162,27 @@ pub(super) fn parse_html_dir_attr(slot: &NodeSlot) -> Option<Option<TextDirectio
     }
 }
 
-pub(super) fn ua_default_style(
-    tag: &str,
-    slot: &NodeSlot,
-    parent_style: &ComputedStyle,
-) -> (ComputedStyle, bool) {
-    let display = match tag {
+fn input_type_is(slot: &NodeSlot, types: &[&str]) -> bool {
+    slot.attr("type")
+        .is_some_and(|value| types.iter().any(|t| value.eq_ignore_ascii_case(t)))
+}
+
+/// Return `true` for elements whose HTML default style sets `box-sizing: border-box`.
+fn is_border_box_by_default(tag: &str, slot: &NodeSlot) -> bool {
+    match tag {
+        "button" | "select" | "table" => true,
+        "input" => input_type_is(
+            slot,
+            &[
+                "button", "checkbox", "color", "radio", "reset", "search", "submit",
+            ],
+        ),
+        _ => false,
+    }
+}
+
+fn resolve_display(tag: &str, slot: &NodeSlot) -> Display {
+    match tag {
         "head" | "script" | "style" | "meta" | "link" | "title" | "noscript" | "template" => {
             Display::None
         }
@@ -113,20 +193,193 @@ pub(super) fn ua_default_style(
                 Display::None
             }
         }
+        "input" if input_type_is(slot, &["hidden"]) => Display::None,
         _ if slot.attr("popover").is_some() && !slot.popover_open => Display::None,
         "table" => Display::Table,
         "tr" => Display::TableRow,
         "td" | "th" => Display::TableCell,
-        "span" | "a" | "em" | "strong" | "b" | "i" | "cite" | "var" | "code" | "label"
-        | "small" | "sub" | "sup" | "input" | "button" | "textarea" | "select" => Display::Inline,
+        "span" | "a" | "em" | "strong" | "b" | "i" | "cite" | "var" | "dfn" | "code" | "kbd"
+        | "samp" | "tt" | "label" | "small" | "big" | "sub" | "sup" | "input" | "button"
+        | "textarea" | "select" | "img" | "svg" | "video" | "canvas" => Display::Inline,
         _ => Display::Block,
-    };
+    }
+}
+
+fn resolve_font_size(tag: &str, parent_font_size: f32) -> f32 {
+    match tag {
+        "h1" => parent_font_size * 2.0,
+        "h2" => parent_font_size * 1.5,
+        "h3" => parent_font_size * 1.17,
+        "h4" => parent_font_size,
+        "h5" => parent_font_size * 0.83,
+        "h6" => parent_font_size * 0.67,
+        "small" | "sub" | "sup" => parent_font_size / 1.2,
+        "big" => parent_font_size * 1.2,
+        _ => parent_font_size,
+    }
+}
+
+fn resolve_font_family(tag: &str, parent_family: &Option<String>) -> Option<String> {
+    match tag {
+        "code" | "kbd" | "samp" | "tt" | "pre" | "xmp" | "plaintext" | "listing" | "textarea" => {
+            Some("monospace".to_owned())
+        }
+        _ => parent_family.clone(),
+    }
+}
+
+fn resolve_white_space(tag: &str, parent_white_space: WhiteSpace) -> WhiteSpace {
+    match tag {
+        "pre" | "xmp" | "plaintext" | "listing" => WhiteSpace::Pre,
+        "textarea" => WhiteSpace::PreWrap,
+        _ => parent_white_space,
+    }
+}
+
+fn input_box_defaults(slot: &NodeSlot) -> UaBoxDefaults {
+    if input_type_is(slot, &["hidden"]) {
+        return UaBoxDefaults::ZERO;
+    }
+    if input_type_is(slot, &["button", "submit", "reset"]) {
+        return UaBoxDefaults {
+            padding: edges(1.0, 6.0, 1.0, 6.0),
+            border_width: 2.0,
+            border_color: Some(CONTROL_BORDER),
+            background: Some(BUTTON_BG),
+            ..UaBoxDefaults::ZERO
+        };
+    }
+    if input_type_is(slot, &["checkbox"]) {
+        return UaBoxDefaults {
+            margin: edges(3.0, 3.0, 3.0, 4.0),
+            ..UaBoxDefaults::ZERO
+        };
+    }
+    if input_type_is(slot, &["radio"]) {
+        return UaBoxDefaults {
+            margin: edges(3.0, 3.0, 0.0, 5.0),
+            ..UaBoxDefaults::ZERO
+        };
+    }
+    UaBoxDefaults {
+        padding: edges(1.0, 2.0, 1.0, 2.0),
+        border_width: 1.0,
+        border_color: Some(CONTROL_BORDER),
+        background: Some(CONTROL_BG),
+        ..UaBoxDefaults::ZERO
+    }
+}
+
+fn resolve_box_defaults(tag: &str, slot: &NodeSlot, font_size: f32, is_rtl: bool) -> UaBoxDefaults {
+    match tag {
+        "body" => UaBoxDefaults {
+            margin: edges(8.0, 8.0, 8.0, 8.0),
+            ..UaBoxDefaults::ZERO
+        },
+        "h1" => UaBoxDefaults {
+            margin: margin_block(0.67 * font_size),
+            ..UaBoxDefaults::ZERO
+        },
+        "h2" => UaBoxDefaults {
+            margin: margin_block(0.83 * font_size),
+            ..UaBoxDefaults::ZERO
+        },
+        "h3" => UaBoxDefaults {
+            margin: margin_block(font_size),
+            ..UaBoxDefaults::ZERO
+        },
+        "h4" => UaBoxDefaults {
+            margin: margin_block(1.33 * font_size),
+            ..UaBoxDefaults::ZERO
+        },
+        "h5" => UaBoxDefaults {
+            margin: margin_block(1.67 * font_size),
+            ..UaBoxDefaults::ZERO
+        },
+        "h6" => UaBoxDefaults {
+            margin: margin_block(2.33 * font_size),
+            ..UaBoxDefaults::ZERO
+        },
+        "p" | "dl" | "multicol" | "pre" | "xmp" | "plaintext" | "listing" => UaBoxDefaults {
+            margin: margin_block(font_size),
+            ..UaBoxDefaults::ZERO
+        },
+        "blockquote" | "figure" => UaBoxDefaults {
+            margin: edges(font_size, 40.0, font_size, 40.0),
+            ..UaBoxDefaults::ZERO
+        },
+        "dd" => UaBoxDefaults {
+            margin: inline_start_edges(40.0, is_rtl),
+            ..UaBoxDefaults::ZERO
+        },
+        "ul" | "ol" | "menu" | "dir" => UaBoxDefaults {
+            margin: margin_block(font_size),
+            padding: inline_start_edges(40.0, is_rtl),
+            ..UaBoxDefaults::ZERO
+        },
+        "hr" => UaBoxDefaults {
+            margin: margin_block(0.5 * font_size),
+            border_width: 1.0,
+            border_color: Some(HR_BORDER),
+            ..UaBoxDefaults::ZERO
+        },
+        "td" | "th" => UaBoxDefaults {
+            padding: edges(1.0, 1.0, 1.0, 1.0),
+            ..UaBoxDefaults::ZERO
+        },
+        "fieldset" => UaBoxDefaults {
+            margin: edges(0.0, 2.0, 0.0, 2.0),
+            padding: edges(
+                0.35 * font_size,
+                0.75 * font_size,
+                0.625 * font_size,
+                0.75 * font_size,
+            ),
+            border_width: 2.0,
+            border_color: Some(FIELDSET_BORDER),
+            ..UaBoxDefaults::ZERO
+        },
+        "button" => UaBoxDefaults {
+            padding: edges(1.0, 6.0, 1.0, 6.0),
+            border_width: 2.0,
+            border_color: Some(CONTROL_BORDER),
+            background: Some(BUTTON_BG),
+            ..UaBoxDefaults::ZERO
+        },
+        "input" => input_box_defaults(slot),
+        "select" => UaBoxDefaults {
+            border_width: 1.0,
+            border_color: Some(CONTROL_BORDER),
+            background: Some(CONTROL_BG),
+            ..UaBoxDefaults::ZERO
+        },
+        "textarea" => UaBoxDefaults {
+            padding: edges(2.0, 2.0, 2.0, 2.0),
+            border_width: 1.0,
+            border_color: Some(CONTROL_BORDER),
+            background: Some(CONTROL_BG),
+            ..UaBoxDefaults::ZERO
+        },
+        _ => UaBoxDefaults::ZERO,
+    }
+}
+
+pub(super) fn ua_default_style(
+    tag: &str,
+    slot: &NodeSlot,
+    parent_style: &ComputedStyle,
+    nested_list: bool,
+) -> (ComputedStyle, bool) {
+    let display = resolve_display(tag, slot);
+    let font_size = resolve_font_size(tag, parent_style.font_size);
+    let font_family = resolve_font_family(tag, &parent_style.font_family);
+    let white_space = resolve_white_space(tag, parent_style.white_space);
     let font_weight = match tag {
         "b" | "strong" | "th" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => 700,
         _ => parent_style.font_weight,
     };
     let font_italic = match tag {
-        "i" | "em" | "cite" | "var" => true,
+        "i" | "em" | "cite" | "var" | "dfn" | "address" => true,
         _ => parent_style.font_italic,
     };
     let html_dir = parse_html_dir_attr(slot);
@@ -134,16 +387,228 @@ pub(super) fn ua_default_style(
         Some(dir) => (dir, true),
         None => (parent_style.direction, false),
     };
+    let is_rtl = direction == Some(TextDirection::Rtl);
+    let mut box_defaults = resolve_box_defaults(tag, slot, font_size, is_rtl);
+    if nested_list && matches!(tag, "ul" | "ol" | "menu" | "dir") {
+        box_defaults.margin.top = 0.0;
+        box_defaults.margin.bottom = 0.0;
+    }
+    let border_sides = if box_defaults.border_width > 0.0 {
+        BorderSides::uniform(BorderSide {
+            width: box_defaults.border_width,
+            style: BorderSideStyle::Solid,
+            color: box_defaults.border_color,
+        })
+    } else {
+        BorderSides::default()
+    };
     (
         ComputedStyle {
             display,
-            font_family: parent_style.font_family.clone(),
+            margin: box_defaults.margin,
+            margin_lengths: [
+                crate::css::types::Length::Px(box_defaults.margin.top),
+                crate::css::types::Length::Px(box_defaults.margin.right),
+                crate::css::types::Length::Px(box_defaults.margin.bottom),
+                crate::css::types::Length::Px(box_defaults.margin.left),
+            ],
+            padding: box_defaults.padding,
+            padding_lengths: [
+                crate::css::types::Length::Px(box_defaults.padding.top),
+                crate::css::types::Length::Px(box_defaults.padding.right),
+                crate::css::types::Length::Px(box_defaults.padding.bottom),
+                crate::css::types::Length::Px(box_defaults.padding.left),
+            ],
+            border_width: box_defaults.border_width,
+            border_color: box_defaults.border_color,
+            border_sides,
+            background: box_defaults.background,
+            font_size,
+            font_family,
             font_weight,
             font_italic,
             font_stretch: parent_style.font_stretch,
+            white_space,
+            root_font_size: parent_style.root_font_size,
             direction,
+            border_box_sizing: is_border_box_by_default(tag, slot),
             ..ComputedStyle::default()
         },
         direction_set,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dom::NodeKind;
+
+    fn make_slot(tag: &str, attrs: &[(&str, &str)]) -> NodeSlot {
+        NodeSlot {
+            slot_index: 1,
+            generation: 0,
+            parent: 0,
+            prev_sibling: 0,
+            next_sibling: 0,
+            children: Vec::new(),
+            kind: NodeKind::Element {
+                tag: tag.to_owned(),
+            },
+            attrs: attrs
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect(),
+            value: None,
+            disabled: false,
+            popover_open: false,
+            shadow_root: None,
+            shadow_host: None,
+        }
+    }
+
+    fn ua_style(tag: &str, attrs: &[(&str, &str)]) -> ComputedStyle {
+        let slot = make_slot(tag, attrs);
+        let parent = ComputedStyle::default();
+        ua_default_style(tag, &slot, &parent, false).0
+    }
+
+    fn assert_close(actual: f32, expected: f32) {
+        assert!(
+            (actual - expected).abs() < 1e-3,
+            "expected {expected}, got {actual}"
+        );
+    }
+
+    #[test]
+    fn body_default_margin_is_8px() {
+        let s = ua_style("body", &[]);
+        assert_eq!(s.margin, edges(8.0, 8.0, 8.0, 8.0));
+    }
+
+    #[test]
+    fn headings_match_chrome_font_sizes_margins_and_weight() {
+        let cases = [
+            ("h1", 2.0_f32, 0.67_f32),
+            ("h2", 1.5, 0.83),
+            ("h3", 1.17, 1.0),
+            ("h4", 1.0, 1.33),
+            ("h5", 0.83, 1.67),
+            ("h6", 0.67, 2.33),
+        ];
+        for (tag, size_em, margin_em) in cases {
+            let s = ua_style(tag, &[]);
+            let expected_size = 16.0 * size_em;
+            let expected_margin = expected_size * margin_em;
+            assert_close(s.font_size, expected_size);
+            assert_close(s.margin.top, expected_margin);
+            assert_close(s.margin.bottom, expected_margin);
+            assert_close(s.margin.left, 0.0);
+            assert_close(s.margin.right, 0.0);
+            assert_eq!(s.font_weight, 700);
+        }
+    }
+
+    #[test]
+    fn flow_blocks_and_lists_match_chrome_defaults() {
+        for tag in ["p", "dl", "multicol", "pre", "xmp", "plaintext", "listing"] {
+            let s = ua_style(tag, &[]);
+            assert_eq!(s.margin, edges(16.0, 0.0, 16.0, 0.0), "{tag}");
+        }
+        for tag in ["blockquote", "figure"] {
+            let s = ua_style(tag, &[]);
+            assert_eq!(s.margin, edges(16.0, 40.0, 16.0, 40.0), "{tag}");
+        }
+        let dd = ua_style("dd", &[]);
+        assert_eq!(dd.margin, edges(0.0, 0.0, 0.0, 40.0));
+        let dd_rtl = ua_style("dd", &[("dir", "rtl")]);
+        assert_eq!(dd_rtl.margin, edges(0.0, 40.0, 0.0, 0.0));
+
+        for tag in ["ul", "ol", "menu", "dir"] {
+            let s = ua_style(tag, &[]);
+            assert_eq!(s.margin, edges(16.0, 0.0, 16.0, 0.0), "{tag}");
+            assert_eq!(s.padding, edges(0.0, 0.0, 0.0, 40.0), "{tag}");
+            let rtl = ua_style(tag, &[("dir", "rtl")]);
+            assert_eq!(rtl.padding, edges(0.0, 40.0, 0.0, 0.0), "{tag} rtl");
+        }
+    }
+
+    #[test]
+    fn inline_phrasing_and_pre_defaults() {
+        for tag in ["b", "strong"] {
+            assert_eq!(ua_style(tag, &[]).font_weight, 700, "{tag}");
+        }
+        for tag in ["i", "em", "cite", "var", "dfn", "address"] {
+            assert!(ua_style(tag, &[]).font_italic, "{tag}");
+        }
+        for tag in [
+            "code",
+            "kbd",
+            "samp",
+            "tt",
+            "pre",
+            "xmp",
+            "plaintext",
+            "listing",
+        ] {
+            assert_eq!(
+                ua_style(tag, &[]).font_family.as_deref(),
+                Some("monospace"),
+                "{tag}"
+            );
+        }
+        for tag in ["pre", "xmp", "plaintext", "listing"] {
+            assert_eq!(ua_style(tag, &[]).white_space, WhiteSpace::Pre, "{tag}");
+        }
+        assert_close(ua_style("small", &[]).font_size, 16.0 / 1.2);
+        assert_close(ua_style("big", &[]).font_size, 16.0 * 1.2);
+        assert_close(ua_style("sub", &[]).font_size, 16.0 / 1.2);
+        assert_close(ua_style("sup", &[]).font_size, 16.0 / 1.2);
+    }
+
+    #[test]
+    fn rules_tables_and_form_controls_match_chrome_defaults() {
+        let hr = ua_style("hr", &[]);
+        assert_eq!(hr.margin, edges(8.0, 0.0, 8.0, 0.0));
+        assert_close(hr.border_width, 1.0);
+        assert!(hr.border_color.is_some());
+
+        let th = ua_style("th", &[]);
+        assert_eq!(th.display, Display::TableCell);
+        assert_eq!(th.font_weight, 700);
+        assert_eq!(th.padding, edges(1.0, 1.0, 1.0, 1.0));
+
+        let td = ua_style("td", &[]);
+        assert_eq!(td.display, Display::TableCell);
+        assert_eq!(td.padding, edges(1.0, 1.0, 1.0, 1.0));
+
+        let fs = ua_style("fieldset", &[]);
+        assert_eq!(fs.margin, edges(0.0, 2.0, 0.0, 2.0));
+        assert_close(fs.padding.top, 0.35 * 16.0);
+        assert_close(fs.padding.right, 0.75 * 16.0);
+        assert_close(fs.padding.bottom, 0.625 * 16.0);
+        assert_close(fs.padding.left, 0.75 * 16.0);
+        assert_close(fs.border_width, 2.0);
+
+        let btn = ua_style("button", &[]);
+        assert_eq!(btn.padding, edges(1.0, 6.0, 1.0, 6.0));
+        assert_close(btn.border_width, 2.0);
+        assert!(btn.border_box_sizing);
+
+        let text_input = ua_style("input", &[("type", "text")]);
+        assert_eq!(text_input.padding, edges(1.0, 2.0, 1.0, 2.0));
+        assert_close(text_input.border_width, 1.0);
+
+        let submit = ua_style("input", &[("type", "submit")]);
+        assert_eq!(submit.padding, edges(1.0, 6.0, 1.0, 6.0));
+        assert!(submit.border_box_sizing);
+
+        let checkbox = ua_style("input", &[("type", "checkbox")]);
+        assert_eq!(checkbox.margin, edges(3.0, 3.0, 3.0, 4.0));
+        assert!(checkbox.border_box_sizing);
+
+        let textarea = ua_style("textarea", &[]);
+        assert_eq!(textarea.padding, edges(2.0, 2.0, 2.0, 2.0));
+        assert_eq!(textarea.font_family.as_deref(), Some("monospace"));
+        assert_eq!(textarea.white_space, WhiteSpace::PreWrap);
+    }
 }

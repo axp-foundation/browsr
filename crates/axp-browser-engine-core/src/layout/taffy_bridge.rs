@@ -1,25 +1,26 @@
 //! Bridge translating `SlabDom` and `StyleMap` into a `taffy` Block/Flex/Grid layout tree.
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 
-use taffy::{AvailableSpace, NodeId, Size, TaffyTree};
+use taffy::{AvailableSpace, NodeId, Size};
 
 use crate::css::{ComputedStyle, Display, Length, Position, StyleMap, Visibility};
 use crate::dom::{NodeKind, NodeSlot, ShadowMode, SlabDom};
 use crate::font_face::FontFaceRegistry;
 use crate::images::DecodedImageCache;
-use crate::shaping_metrics::VariableAxisConfig;
 
-use super::block_fast::{compute_block_fast_layout, uses_flex_or_grid};
+use super::block_fast::{compute_block_fast_layout, needs_taffy_layout};
 use super::inline_flow::{
-    can_host_inline_flow, commit_inline_group_boxes, inline_phrasing_run_end, layout_inline_group,
-    measure_inline_group_node, should_group_inline_run,
+    can_host_inline_flow, commit_inline_group_boxes, inline_phrasing_run_end,
+    layout_inline_group_with_floats, should_group_inline_run,
 };
+use super::layout_arena::{LayoutArena, LayoutNodeCtx};
+use super::taffy_measure::measure_node;
 use super::taffy_style::{
-    FontRefCache, cached_bundled_font, is_collapsed_select, is_open_dialog_slot, is_sensitive_slot,
-    translate_style,
+    FontRefCache, establishes_containing_block, is_collapsed_select, is_open_dialog_slot,
+    is_sensitive_slot, translate_style,
 };
-use super::text_measure::{measure_min_content_width_with_axes, measure_text_block_with_axes};
 use super::tree::{BoxPaintEffects, HitLayer, LayoutBox, LayoutTree, Rect, Viewport};
 
 pub(super) const MAX_LAYOUT_DEPTH: usize = 256;
@@ -30,7 +31,6 @@ pub(super) const DEFAULT_VIDEO_HEIGHT: f32 = 150.0;
 pub(super) const DEFAULT_IFRAME_WIDTH: f32 = 300.0;
 pub(super) const DEFAULT_IFRAME_HEIGHT: f32 = 150.0;
 pub(super) const DEFAULT_AUDIO_WIDTH: f32 = 300.0;
-pub(super) const DEFAULT_TEXT_HEIGHT: f32 = 20.0;
 pub(super) const DEFAULT_AUDIO_HEIGHT: f32 = 24.0;
 
 #[derive(Debug, Clone, Copy)]
@@ -48,13 +48,38 @@ pub(super) struct ExtractCtx {
     pub(super) parent_slot: Option<u32>,
     pub(super) parent_box_idx: Option<usize>,
     pub(super) offset_parent_slot: Option<u32>,
+    pub(super) containing: ContainingBlock,
+    pub(super) in_table_part: bool,
     pub(super) depth: usize,
 }
 
-#[derive(Debug, Clone, Copy)]
-enum TaffyNodeCtx {
-    Slot(u32),
-    InlineGroup(usize),
+/// Origin and clip of the nearest ancestor that positions `position: absolute` descendants.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct ContainingBlock {
+    pub(super) x: f32,
+    pub(super) y: f32,
+    pub(super) clip: Option<Rect>,
+}
+
+impl ExtractCtx {
+    /// Rebase onto the block that positions an `absolute` or `fixed` box.
+    fn for_out_of_flow(self, position: Position, viewport: Viewport) -> Self {
+        let containing = if position == Position::Fixed {
+            ContainingBlock {
+                x: viewport.scroll_x,
+                y: viewport.scroll_y,
+                clip: None,
+            }
+        } else {
+            self.containing
+        };
+        Self {
+            origin_x: containing.x,
+            origin_y: containing.y,
+            clip: containing.clip,
+            ..self
+        }
+    }
 }
 
 struct Bridge<'a, 'f> {
@@ -64,7 +89,7 @@ struct Bridge<'a, 'f> {
     base_url: Option<&'a str>,
     resolve_font: Option<LayoutFontResolver<'a, 'f>>,
     viewport: Viewport,
-    taffy: TaffyTree<TaffyNodeCtx>,
+    arena: LayoutArena,
     inline_groups: Vec<Vec<u32>>,
     boxes: Vec<LayoutBox>,
     next_paint_order: u32,
@@ -136,7 +161,7 @@ pub fn compute_layout_with_resources<'f>(
         scroll_y: finite_or(viewport.scroll_y, 0.0),
     };
 
-    if !uses_flex_or_grid(styles) {
+    if !needs_taffy_layout(styles) {
         return compute_block_fast_layout(
             dom,
             styles,
@@ -154,7 +179,7 @@ pub fn compute_layout_with_resources<'f>(
         base_url,
         resolve_font,
         viewport: safe_viewport,
-        taffy: TaffyTree::new(),
+        arena: LayoutArena::default(),
         inline_groups: Vec::new(),
         boxes: Vec::with_capacity(dom.len()),
         next_paint_order: 0,
@@ -172,24 +197,21 @@ pub fn compute_layout_with_resources<'f>(
     };
     let font_cache = RefCell::new(FontRefCache::new());
     let inline_groups = &bridge.inline_groups;
-    let layout_res = bridge.taffy.compute_layout_with_measure(
-        root_id,
-        available,
-        |inputs, _node_id, node_ctx, _style| {
-            measure_taffy_node(
+    bridge
+        .arena
+        .compute(root_id, available, |inputs, node_ctx| {
+            measure_node(
                 dom,
                 styles,
+                images,
+                base_url,
                 resolve_font,
                 &font_cache,
                 inline_groups,
                 inputs,
                 node_ctx,
             )
-        },
-    );
-    if layout_res.is_err() {
-        return LayoutTree::new(safe_viewport, Vec::new(), 0);
-    }
+        });
 
     let root_ctx = ExtractCtx {
         origin_x: 0.0,
@@ -205,6 +227,8 @@ pub fn compute_layout_with_resources<'f>(
         parent_slot: None,
         parent_box_idx: None,
         offset_parent_slot: None,
+        containing: ContainingBlock::default(),
+        in_table_part: false,
         depth: 0,
     };
     bridge.extract_node(root_id, root_ctx, &font_cache);
@@ -213,108 +237,6 @@ pub fn compute_layout_with_resources<'f>(
         .boxes
         .sort_by_key(|b| (b.layer, b.z_index, b.paint_order));
     LayoutTree::new(safe_viewport, bridge.boxes, dom.len())
-}
-
-fn measure_taffy_node<'f>(
-    dom: &SlabDom,
-    styles: &StyleMap,
-    resolve_font: Option<LayoutFontResolver<'_, 'f>>,
-    font_cache: &RefCell<FontRefCache<'f>>,
-    inline_groups: &[Vec<u32>],
-    inputs: taffy::LayoutInput,
-    node_ctx: Option<&mut TaffyNodeCtx>,
-) -> taffy::LayoutOutput {
-    let fallback = Size {
-        width: inputs.known_dimensions.width.unwrap_or(0.0),
-        height: inputs.known_dimensions.height.unwrap_or(0.0),
-    };
-    let Some(ctx) = node_ctx else {
-        return taffy::LayoutOutput::from_outer_size(fallback);
-    };
-    match *ctx {
-        TaffyNodeCtx::InlineGroup(group_idx) => {
-            let Some(children) = inline_groups.get(group_idx) else {
-                return taffy::LayoutOutput::from_outer_size(fallback);
-            };
-            let (w, h) =
-                measure_inline_group_node(dom, styles, resolve_font, font_cache, children, inputs);
-            taffy::LayoutOutput::from_outer_size(Size {
-                width: inputs.known_dimensions.width.unwrap_or(w),
-                height: inputs.known_dimensions.height.unwrap_or(h),
-            })
-        }
-        TaffyNodeCtx::Slot(slot_idx) => {
-            measure_text_slot(dom, styles, resolve_font, font_cache, inputs, slot_idx)
-        }
-    }
-}
-
-fn measure_text_slot<'f>(
-    dom: &SlabDom,
-    styles: &StyleMap,
-    resolve_font: Option<LayoutFontResolver<'_, 'f>>,
-    font_cache: &RefCell<FontRefCache<'f>>,
-    inputs: taffy::LayoutInput,
-    slot_idx: u32,
-) -> taffy::LayoutOutput {
-    let fallback = Size {
-        width: inputs.known_dimensions.width.unwrap_or(0.0),
-        height: inputs.known_dimensions.height.unwrap_or(0.0),
-    };
-    let Some(slot) = dom.get(slot_idx) else {
-        return taffy::LayoutOutput::from_outer_size(fallback);
-    };
-    let NodeKind::Text(ref text) = slot.kind else {
-        return taffy::LayoutOutput::from_outer_size(fallback);
-    };
-    if text.trim().is_empty() {
-        return taffy::LayoutOutput::from_outer_size(fallback);
-    }
-    let default_style = ComputedStyle::default();
-    let node_style = styles.get(&slot_idx).unwrap_or(&default_style);
-    let font_px = finite_or(node_style.font_size, 16.0).max(0.0);
-    let axes = VariableAxisConfig::from_css(node_style.font_weight, node_style.font_stretch)
-        .with_italic(node_style.font_italic)
-        .with_optical_size(font_px);
-    let custom_font = resolve_font
-        .and_then(|resolver| resolver(node_style, text))
-        .and_then(|bytes| font_cache.borrow_mut().get_or_parse(bytes));
-    let font_ref = custom_font
-        .as_ref()
-        .or_else(|| cached_bundled_font(node_style));
-    let (measured_w, measured_h) = if inputs.known_dimensions.width.is_none()
-        && matches!(inputs.available_space.width, AvailableSpace::MinContent)
-    {
-        let min_w = measure_min_content_width_with_axes(
-            font_ref,
-            text,
-            font_px,
-            axes,
-            node_style.white_space,
-        );
-        let (_, h) = measure_text_block_with_axes(
-            font_ref,
-            text,
-            font_px,
-            Some(min_w.max(1.0)),
-            axes,
-            node_style.white_space,
-        );
-        (min_w, h)
-    } else {
-        let max_w = inputs
-            .known_dimensions
-            .width
-            .or(match inputs.available_space.width {
-                AvailableSpace::Definite(w) => Some(w),
-                AvailableSpace::MinContent | AvailableSpace::MaxContent => None,
-            });
-        measure_text_block_with_axes(font_ref, text, font_px, max_w, axes, node_style.white_space)
-    };
-    taffy::LayoutOutput::from_outer_size(Size {
-        width: inputs.known_dimensions.width.unwrap_or(measured_w),
-        height: inputs.known_dimensions.height.unwrap_or(measured_h),
-    })
 }
 
 impl<'a, 'f> Bridge<'a, 'f> {
@@ -361,6 +283,7 @@ impl<'a, 'f> Bridge<'a, 'f> {
             self.viewport,
             self.images,
             self.base_url,
+            &mut self.arena.calc,
         );
         let next_depth = depth.saturating_add(1);
 
@@ -375,8 +298,20 @@ impl<'a, 'f> Bridge<'a, 'f> {
                     &mut child_ids,
                 );
             } else {
-                for &child in &slot.children {
-                    if let Some(child_id) =
+                for &child in self.children_in_order(&slot.children, style.display).iter() {
+                    if self
+                        .styles
+                        .get(&child)
+                        .is_some_and(|s| s.display == Display::Contents)
+                    {
+                        self.push_contents_children(
+                            child,
+                            style.display,
+                            next_depth,
+                            visiting,
+                            &mut child_ids,
+                        );
+                    } else if let Some(child_id) =
                         self.build_node(child, Some(style.display), next_depth, visiting)
                     {
                         child_ids.push(child_id);
@@ -392,21 +327,61 @@ impl<'a, 'f> Bridge<'a, 'f> {
             child_ids.push(sr_id);
         }
 
-        let node_id = if child_ids.is_empty() {
-            self.taffy
-                .new_leaf_with_context(taffy_style, TaffyNodeCtx::Slot(slot_idx))
-        } else {
-            let created = self.taffy.new_with_children(taffy_style, &child_ids);
-            if let Ok(id) = created {
-                let _ = self
-                    .taffy
-                    .set_node_context(id, Some(TaffyNodeCtx::Slot(slot_idx)));
-                Ok(id)
-            } else {
-                created
-            }
+        Some(
+            self.arena
+                .push(taffy_style, LayoutNodeCtx::Slot(slot_idx), child_ids),
+        )
+    }
+
+    fn push_contents_children(
+        &mut self,
+        slot_idx: u32,
+        parent_display: Display,
+        depth: usize,
+        visiting: &mut [bool],
+        child_ids: &mut Vec<NodeId>,
+    ) {
+        if depth > MAX_LAYOUT_DEPTH {
+            return;
+        }
+        let Some(slot) = self.dom.get(slot_idx) else {
+            return;
         };
-        node_id.ok()
+        for &grandchild in &slot.children {
+            if self
+                .styles
+                .get(&grandchild)
+                .is_some_and(|s| s.display == Display::Contents)
+            {
+                self.push_contents_children(
+                    grandchild,
+                    parent_display,
+                    depth.saturating_add(1),
+                    visiting,
+                    child_ids,
+                );
+            } else if let Some(cid) = self.build_node(
+                grandchild,
+                Some(parent_display),
+                depth.saturating_add(1),
+                visiting,
+            ) {
+                child_ids.push(cid);
+            }
+        }
+    }
+
+    /// Return flex and grid children sorted by `order`, and all other children unchanged.
+    fn children_in_order<'c>(&self, children: &'c [u32], display: Display) -> Cow<'c, [u32]> {
+        let order = |slot: &u32| self.styles.get(slot).map_or(0, |style| style.order);
+        if !matches!(display, Display::Flex | Display::Grid)
+            || children.iter().all(|slot| order(slot) == 0)
+        {
+            return Cow::Borrowed(children);
+        }
+        let mut sorted = children.to_vec();
+        sorted.sort_by_key(order);
+        Cow::Owned(sorted)
     }
 
     fn build_inline_aware_children(
@@ -435,12 +410,11 @@ impl<'a, 'f> Bridge<'a, 'f> {
                     display: taffy::Display::Block,
                     ..Default::default()
                 };
-                if let Ok(id) = self
-                    .taffy
-                    .new_leaf_with_context(leaf_style, TaffyNodeCtx::InlineGroup(group_idx))
-                {
-                    child_ids.push(id);
-                }
+                child_ids.push(self.arena.push(
+                    leaf_style,
+                    LayoutNodeCtx::InlineGroup(group_idx),
+                    Vec::new(),
+                ));
                 i = j;
                 continue;
             }
@@ -462,18 +436,13 @@ impl<'a, 'f> Bridge<'a, 'f> {
         if ctx.depth > MAX_LAYOUT_DEPTH {
             return;
         }
-        let Some(&node_ctx) = self.taffy.get_node_context(node_id) else {
-            return;
-        };
-        let Ok(layout) = self.taffy.layout(node_id).copied() else {
-            return;
-        };
-        let slot_idx = match node_ctx {
-            TaffyNodeCtx::InlineGroup(group_idx) => {
+        let layout = self.arena.layout(node_id);
+        let slot_idx = match self.arena.ctx(node_id) {
+            LayoutNodeCtx::InlineGroup(group_idx) => {
                 self.extract_inline_group(group_idx, layout, ctx, font_cache);
                 return;
             }
-            TaffyNodeCtx::Slot(s) => s,
+            LayoutNodeCtx::Slot(s) => s,
         };
         let Some(slot) = self.dom.get(slot_idx) else {
             return;
@@ -482,6 +451,11 @@ impl<'a, 'f> Bridge<'a, 'f> {
         let default_style = ComputedStyle::default();
         let style = self.styles.get(&slot_idx).unwrap_or(&default_style);
         let is_open_dialog = is_open_dialog_slot(slot);
+        let ctx = if self.arena.is_out_of_flow(node_id) {
+            ctx.for_out_of_flow(style.position, self.viewport)
+        } else {
+            ctx
+        };
         let (layer, z_index) = resolve_stacking(slot, style, ctx, is_open_dialog);
         let inert_or_disabled = ctx.inert || slot.attr("inert").is_some() || slot.disabled;
         let is_sensitive = ctx.sensitive || style.webkit_text_security || is_sensitive_slot(slot);
@@ -494,45 +468,26 @@ impl<'a, 'f> Bridge<'a, 'f> {
             self.viewport,
             is_open_dialog,
         );
-        let x = finite_or(raw_x, 0.0);
-        let y = finite_or(raw_y, 0.0);
-        let width = finite_or(layout.size.width, 0.0).max(0.0);
+        let raw_w = super::table_bridge::table_part_width(slot, style, ctx, layout.size.width);
+        let width = finite_or(raw_w, 0.0).max(0.0);
         let height = finite_or(layout.size.height, 0.0).max(0.0);
+        // Descendants take their origin from this box, so a translation moves the whole subtree.
+        let (shift_x, shift_y) = style.transform.translation(width, height);
+        let x = finite_or(raw_x + shift_x, 0.0);
+        let y = finite_or(raw_y + shift_y, 0.0);
 
         let box_idx = self.boxes.len();
         let paint_order = self.next_paint_order;
         self.next_paint_order = self.next_paint_order.saturating_add(1);
-        self.boxes.push(LayoutBox {
-            slot_index: slot.slot_index,
-            slot_generation: slot.generation,
-            parent_slot: ctx.parent_slot,
-            offset_parent_slot: ctx.offset_parent_slot,
-            bounds: Rect {
-                x,
-                y,
-                width,
-                height,
-            },
-            clip_rect: ctx.clip,
-            layer,
-            z_index,
-            paint_order,
-            visible: style.visibility == Visibility::Visible,
-            pointer_events_none: style.pointer_events_none,
-            is_text: matches!(slot.kind, NodeKind::Text(_)),
-            inert_or_disabled,
-            is_sensitive,
-            is_sticky: style.position == Position::Sticky,
-            is_fixed: style.position == Position::Fixed,
-            background: style.background,
-            color: style.color,
-            border_color: style.border_color,
-            border_width: style.border_width,
-            border_radius: style.border_radius,
-            font_size: style.font_size,
-            opacity: style.opacity,
-            effects: BoxPaintEffects::from_style(style),
-        });
+        let bounds = Rect {
+            x,
+            y,
+            width,
+            height,
+        };
+        let flags = (layer, z_index, paint_order, inert_or_disabled, is_sensitive);
+        self.boxes
+            .push(make_layout_box(slot, style, ctx, bounds, flags));
 
         let mut child_ctx = build_child_ctx(
             style,
@@ -548,10 +503,44 @@ impl<'a, 'f> Bridge<'a, 'f> {
             is_sensitive,
         );
         child_ctx.parent_box_idx = Some(box_idx);
-        if let Ok(children) = self.taffy.children(node_id) {
-            for child_id in children {
+        if is_open_dialog {
+            child_ctx.containing = ContainingBlock {
+                x,
+                y,
+                clip: child_ctx.clip,
+            };
+        }
+        if style.display == Display::Table && slot.is_real_element() {
+            let (sid, x0, y0) = (slot.slot_index, x, y);
+            self.extract_table_node(node_id, sid, box_idx, x0, y0, style, ctx, font_cache);
+            return;
+        }
+        for index in 0..self.arena.children(node_id).len() {
+            if let Some(&child_id) = self.arena.children(node_id).get(index) {
                 self.extract_node(child_id, child_ctx, font_cache);
             }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn extract_table_node(
+        &mut self,
+        node_id: NodeId,
+        slot_index: u32,
+        box_idx: usize,
+        x: f32,
+        y: f32,
+        style: &ComputedStyle,
+        ctx: ExtractCtx,
+        font_cache: &RefCell<FontRefCache<'f>>,
+    ) {
+        let subtrees = super::table_bridge::emit_table_boxes(
+            self.dom, self.styles, &self.arena, self.resolve_font, font_cache,
+            node_id, slot_index, box_idx, x, y, style, ctx, &mut self.boxes,
+            &mut self.next_paint_order,
+        );
+        for sub in subtrees {
+            self.extract_node(sub.node_id, sub.ctx, font_cache);
         }
     }
 
@@ -567,17 +556,23 @@ impl<'a, 'f> Bridge<'a, 'f> {
         };
         let loc_x = finite_or(layout.location.x, 0.0);
         let loc_y = finite_or(layout.location.y, 0.0);
-        let avail_w = finite_or(layout.size.width, 0.0);
+        let avail_w = finite_or(
+            super::table_bridge::table_part_inline_width(ctx, layout.size.width),
+            0.0,
+        );
         let max_w = (avail_w > 0.0).then_some(avail_w);
         let group = {
             let mut cache = font_cache.borrow_mut();
-            layout_inline_group(
+            layout_inline_group_with_floats(
                 self.dom,
                 self.styles,
+                self.images,
+                self.base_url,
                 self.resolve_font,
                 &mut cache,
                 children,
                 max_w,
+                None,
             )
         };
         let _ = commit_inline_group_boxes(
@@ -590,6 +585,42 @@ impl<'a, 'f> Bridge<'a, 'f> {
             &mut self.boxes,
             &mut self.next_paint_order,
         );
+    }
+}
+
+fn make_layout_box(
+    slot: &NodeSlot,
+    style: &ComputedStyle,
+    ctx: ExtractCtx,
+    bounds: Rect,
+    flags: (HitLayer, i32, u32, bool, bool),
+) -> LayoutBox {
+    let (layer, z_index, paint_order, inert_or_disabled, is_sensitive) = flags;
+    LayoutBox {
+        slot_index: slot.slot_index,
+        slot_generation: slot.generation,
+        parent_slot: ctx.parent_slot,
+        offset_parent_slot: ctx.offset_parent_slot,
+        bounds,
+        clip_rect: ctx.clip,
+        layer,
+        z_index,
+        paint_order,
+        visible: style.visibility == Visibility::Visible,
+        pointer_events_none: style.pointer_events_none,
+        is_text: matches!(slot.kind, NodeKind::Text(_)),
+        inert_or_disabled,
+        is_sensitive,
+        is_sticky: style.position == Position::Sticky,
+        is_fixed: style.position == Position::Fixed,
+        background: style.background,
+        color: style.color,
+        border_color: style.border_color,
+        border_width: style.border_width,
+        border_radius: style.border_radius,
+        font_size: style.font_size,
+        opacity: style.opacity,
+        effects: BoxPaintEffects::from_style(style),
     }
 }
 
@@ -624,8 +655,12 @@ pub(super) fn resolve_viewport_origin(
 ) -> (f32, f32) {
     let scroll_x = finite_or(viewport.scroll_x, 0.0);
     let scroll_y = finite_or(viewport.scroll_y, 0.0);
-    let top_px = resolve_length_px(style.top, ctx.container_h).unwrap_or(0.0);
-    let left_px = resolve_length_px(style.left, ctx.container_w).unwrap_or(0.0);
+    let top_px = resolve_length_px(style.top, ctx.container_h)
+        .or_else(|| resolve_length_px(style.bottom, ctx.container_h).map(|px| -px))
+        .unwrap_or(0.0);
+    let left_px = resolve_length_px(style.left, ctx.container_w)
+        .or_else(|| resolve_length_px(style.right, ctx.container_w).map(|px| -px))
+        .unwrap_or(0.0);
     let natural_x = finite_or(ctx.origin_x + finite_or(loc_x, 0.0), 0.0);
     let natural_y = finite_or(ctx.origin_y + finite_or(loc_y, 0.0), 0.0);
     let (x, y) = match style.position {
@@ -633,13 +668,10 @@ pub(super) fn resolve_viewport_origin(
             scroll_x + finite_or(style.margin.left, 0.0),
             scroll_y + finite_or(style.margin.top, 0.0),
         ),
-        Position::Static | Position::Absolute => (natural_x, natural_y),
+        Position::Static | Position::Absolute | Position::Fixed => (natural_x, natural_y),
         Position::Relative => (natural_x + left_px, natural_y + top_px),
-        Position::Fixed => (
-            scroll_x + left_px + finite_or(style.margin.left, 0.0),
-            scroll_y + top_px + finite_or(style.margin.top, 0.0),
-        ),
-        Position::Sticky => (natural_x + left_px, natural_y.max(scroll_y + top_px)),
+        Position::Sticky if style.top == Length::Auto => (natural_x, natural_y),
+        Position::Sticky => (natural_x, natural_y.max(scroll_y + top_px)),
     };
     (finite_or(x, 0.0), finite_or(y, 0.0))
 }
@@ -707,19 +739,16 @@ pub(super) fn build_child_ctx(
     inert: bool,
     sensitive: bool,
 ) -> ExtractCtx {
-    let clip = if style.overflow_hidden {
-        let clip_box = Rect {
-            x,
-            y,
-            width,
-            height,
-        };
-        Some(match ctx.clip {
-            Some(parent) => parent.intersect(&clip_box).unwrap_or_default(),
-            None => clip_box,
-        })
+    let clip = if style.clips_overflow() {
+        let clip_box = Rect { x, y, width, height };
+        Some(ctx.clip.map_or(clip_box, |p| p.intersect(&clip_box).unwrap_or_default()))
     } else {
         ctx.clip
+    };
+    let containing = if establishes_containing_block(style) {
+        ContainingBlock { x, y, clip }
+    } else {
+        ctx.containing
     };
     let bw = finite_or(style.border_width, 0.0).max(0.0);
     ExtractCtx {
@@ -740,6 +769,8 @@ pub(super) fn build_child_ctx(
         } else {
             ctx.offset_parent_slot
         },
+        containing,
+        in_table_part: false,
         depth: ctx.depth.saturating_add(1),
     }
 }
@@ -842,15 +873,15 @@ mod tests {
         let c = layout.get(find_slot_by_id(&dom, "c")).expect("c box");
         assert_eq!(a.bounds.width, 240.0);
         assert_eq!(b.bounds.width, 120.0);
-        assert_eq!(c.bounds.x, 360.0);
+        assert_eq!(c.bounds.x, 368.0);
 
         let abs = layout.get(find_slot_by_id(&dom, "abs")).expect("abs box");
-        assert_eq!((abs.bounds.x, abs.bounds.y), (230.0, 260.0));
+        assert_eq!((abs.bounds.x, abs.bounds.y), (238.0, 268.0));
 
         let centered = layout
             .get(find_slot_by_id(&dom, "centered"))
             .expect("centered box");
-        assert_eq!(centered.bounds.x, 150.0);
+        assert_eq!(centered.bounds.x, 158.0);
     }
 
     #[test]
@@ -1033,12 +1064,12 @@ mod tests {
                 .expect("empty-box");
 
             assert!(
-                t0.bounds.height > DEFAULT_TEXT_HEIGHT,
-                "24px heading should exceed DEFAULT_TEXT_HEIGHT ({container_style}): {}",
+                t0.bounds.height > 20.0,
+                "24px heading must exceed 20px ({container_style}): {}",
                 t0.bounds.height
             );
             assert!(
-                s0.bounds.height > 2.0 * DEFAULT_TEXT_HEIGHT,
+                s0.bounds.height > 40.0,
                 "wrapped snippet should span multiple lines ({container_style}): {}",
                 s0.bounds.height
             );
@@ -1060,7 +1091,7 @@ mod tests {
                 r1.bounds.y,
                 r0.bounds.y + r0.bounds.height
             );
-            assert_eq!(empty.bounds.height, DEFAULT_TEXT_HEIGHT);
+            assert_eq!(empty.bounds.height, empty.border_width * 2.0);
         }
     }
 

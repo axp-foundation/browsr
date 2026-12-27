@@ -6,8 +6,9 @@ use vello_cpu::kurbo::Rect as KRect;
 use crate::layout::LayoutBox;
 
 use super::backend::{DEFAULT_TEXT_COLOR, color_with_opacity};
+use super::control_paint::text_extras_from_style;
 use super::scaled::SceneResources;
-use super::text_paint::{TextPaintStyle, paint_single_line_text};
+use super::text_paint::{TextPaintStyle, paint_single_line_text_and_extras};
 
 /// Paint all positioned [`crate::layout::InlineRun`] entries owned by container `b`.
 #[allow(clippy::too_many_arguments)]
@@ -56,11 +57,12 @@ pub(super) fn paint_inline_runs(
             white_space: crate::css::WhiteSpace::NoWrap,
             text_overflow_ellipsis: false,
         };
+        let extras = text_extras_from_style(text_style, b.bounds.width);
         let font_px = (run.font_size.max(6.0) * scale_min).min(256.0);
         let paint_max_x = clip_rect.x1.max(run_rect.x1) + 1.0;
         if let Some(ref elem_font) = resources.resolve_element_font(run.slot_index, Some(&run.text))
         {
-            paint_single_line_text(
+            paint_single_line_text_and_extras(
                 ctx,
                 elem_font,
                 &run.text,
@@ -68,10 +70,14 @@ pub(super) fn paint_inline_runs(
                 paint_max_x,
                 font_px,
                 paint,
+                fg,
+                run.opacity,
+                scale_min,
                 paint_style,
+                &extras,
             );
         } else if let Some(default_font) = resources.font {
-            paint_single_line_text(
+            paint_single_line_text_and_extras(
                 ctx,
                 default_font,
                 &run.text,
@@ -79,7 +85,11 @@ pub(super) fn paint_inline_runs(
                 paint_max_x,
                 font_px,
                 paint,
+                fg,
+                run.opacity,
+                scale_min,
                 paint_style,
+                &extras,
             );
         }
     }

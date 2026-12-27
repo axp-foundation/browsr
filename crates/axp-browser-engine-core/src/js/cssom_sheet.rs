@@ -661,7 +661,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             realm.format_value(out),
-            "200|100|192|92|4|4|true|true|true|true"
+            "208|108|200|100|4|4|true|true|true|true"
         );
     }
 

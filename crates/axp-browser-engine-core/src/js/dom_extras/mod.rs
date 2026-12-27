@@ -6,6 +6,7 @@
 mod attributes;
 mod child_nodes;
 mod computed_style;
+mod computed_style_ext;
 mod dataset;
 mod element;
 mod inline_script;

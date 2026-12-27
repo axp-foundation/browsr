@@ -6,24 +6,34 @@ use std::sync::Arc;
 
 use skrifa::FontRef;
 use vello_cpu::color::{AlphaColor, Srgb};
-use vello_cpu::kurbo::{
-    Affine, BezPath, Rect as KRect, RoundedRect, RoundedRectRadii, Shape, Stroke,
-};
-use vello_cpu::peniko::{ColorStop, Extend, Gradient, ImageAlphaType, ImageQuality, ImageSampler};
+use vello_cpu::kurbo::{Affine, Rect as KRect, RoundedRectRadii};
+use vello_cpu::peniko::{Extend, ImageAlphaType, ImageQuality, ImageSampler};
 use vello_cpu::{
     Image, ImageSource, PixelMetadata, Pixmap, RasterizerSettings, RenderContext, Resources,
     TargetInit,
 };
 
-use crate::css::{BorderRadii, BoxShadow, Color, LinearGradient, StyleMap, Transform2D};
+use crate::css::{BorderSides, Color, ObjectFit, ObjectPosition, StyleMap, Transform2D};
 use crate::dom::{NodeKind, SlabDom};
 use crate::error::CoreEngineError;
-use crate::images::{DecodedImage, DecodedImageCache};
+use crate::images::DecodedImageCache;
 use crate::layout::{LayoutBox, LayoutTree, Viewport};
 
-use super::control_paint::{paint_form_control_text, paint_svg_box, paint_text_box};
+use super::border_paint::{ScaledRadii, paint_outline, rounded_rect_path, scale_border_radii};
+use super::control_paint::{
+    effective_border_sides, paint_box_borders, paint_form_control_text, paint_svg_box,
+    paint_text_box, paint_video_box,
+};
+use super::image_paint::{
+    apply_clip_path, apply_filters_to_rgba, draw_decoded_image_with_fit, draw_raw_rgba_with_fit,
+    paint_background_layers, paint_linear_gradient_ext,
+};
 use super::inline_paint::paint_inline_runs;
 use super::scaled::{SceneResources, checked_byte_len, checked_target_dims};
+use super::transform_paint::{
+    box_transform_affine, pop_blend_or_isolation, pop_box_transform, push_blend_or_isolation,
+    push_box_transform,
+};
 
 /// Maximum pixel width or height permitted for a software capture buffer.
 pub const MAX_CAPTURE_DIM: u32 = 4_096;
@@ -32,7 +42,7 @@ pub const MAX_CAPTURE_DIM: u32 = 4_096;
 pub const MAX_CAPTURE_BYTES: usize = 64 * 1024 * 1024;
 
 const REDACT_RGBA: [u8; 4] = [0x18, 0x18, 0x18, 0xFF];
-const VIDEO_POSTER_RGBA: [u8; 4] = [0x18, 0x1A, 0x20, 0xFF];
+pub(super) const VIDEO_POSTER_RGBA: [u8; 4] = [0x18, 0x1A, 0x20, 0xFF];
 pub(super) const DEFAULT_TEXT_COLOR: Color = Color {
     r: 0,
     g: 0,
@@ -334,84 +344,286 @@ fn paint_single_box(
     scale_min: f32,
     resources: &SceneResources<'_, '_, '_>,
 ) {
+    let style = resources.styles.and_then(|s| s.get(&b.slot_index));
+    if let Some(st) = style
+        && !st.filters.is_empty()
+        && paint_filtered_box(ctx, b, st, box_origin, rect, sx, sy, scale_min, resources)
+    {
+        return;
+    }
+    paint_single_box_unfiltered(
+        ctx, b, style, box_origin, rect, sx, sy, scale_min, resources,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_filtered_box(
+    ctx: &mut RenderContext,
+    b: &LayoutBox,
+    st: &crate::css::ComputedStyle,
+    box_origin: (f64, f64),
+    rect: KRect,
+    sx: f32,
+    sy: f32,
+    scale_min: f32,
+    resources: &SceneResources<'_, '_, '_>,
+) -> bool {
+    let pad = 0.0_f64;
+    let x0 = (rect.x0 - pad).floor();
+    let y0 = (rect.y0 - pad).floor();
+    let w = (rect.x1 + pad - x0)
+        .ceil()
+        .clamp(0.0, f64::from(MAX_CAPTURE_DIM)) as u32;
+    let h = (rect.y1 + pad - y0)
+        .ceil()
+        .clamp(0.0, f64::from(MAX_CAPTURE_DIM)) as u32;
+    let (Ok(wu), Ok(hu)) = (u16::try_from(w), u16::try_from(h)) else {
+        return false;
+    };
+    if w == 0 || h == 0 {
+        return false;
+    }
+    let mut sub = RenderContext::new(wu, hu);
+    let local_rect = KRect::new(rect.x0 - x0, rect.y0 - y0, rect.x1 - x0, rect.y1 - y0);
+    let local_origin = (box_origin.0 - x0, box_origin.1 - y0);
+    paint_single_box_unfiltered(
+        &mut sub,
+        b,
+        Some(st),
+        local_origin,
+        local_rect,
+        sx,
+        sy,
+        scale_min,
+        resources,
+    );
+    sub.flush();
+    let mut pixmap = Pixmap::new(wu, hu);
+    let mut res = Resources::new();
+    sub.render_with(
+        &mut pixmap,
+        &mut res,
+        RasterizerSettings {
+            target_init: TargetInit::Clear(AlphaColor::TRANSPARENT),
+            ..Default::default()
+        },
+    );
+    let mut rgba = pixmap.take_rgba8(ImageAlphaType::Alpha);
+    apply_filters_to_rgba(&mut rgba, w, h, &st.filters, scale_min);
+    draw_raw_rgba_with_fit(
+        ctx,
+        w,
+        h,
+        &rgba,
+        KRect::new(x0, y0, x0 + f64::from(w), y0 + f64::from(h)),
+        ObjectFit::Fill,
+        ObjectPosition::center(),
+        1.0,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_single_box_unfiltered(
+    ctx: &mut RenderContext,
+    b: &LayoutBox,
+    style: Option<&crate::css::ComputedStyle>,
+    box_origin: (f64, f64),
+    rect: KRect,
+    sx: f32,
+    sy: f32,
+    scale_min: f32,
+    resources: &SceneResources<'_, '_, '_>,
+) {
     let tf = b.transform();
-    let has_tf = !tf.is_identity();
-    if has_tf {
-        ctx.set_transform(compute_box_transform(tf, rect, scale_min));
+    let has_tf_ops = style.is_some_and(|st| !st.transform_ops.is_empty());
+    let has_tf = has_tf_ops || !tf.is_identity();
+    let prev_tf = if has_tf_ops && let Some(st) = style {
+        // Layout already shifted `b.bounds` by `tf.translation(w, h)`; cancel that pre-shift
+        // so `transform_ops` applies its translation exactly once.
+        let (dx, dy) = tf.translation((rect.width() as f32) / sx, (rect.height() as f32) / sy);
+        let (pdx, pdy) = (f64::from(dx * sx), f64::from(dy * sy));
+        let unshifted = KRect::new(rect.x0 - pdx, rect.y0 - pdy, rect.x1 - pdx, rect.y1 - pdy);
+        let affine =
+            box_transform_affine(&st.transform_ops, st.transform_origin, unshifted, sx, sy)
+                * Affine::translate((-pdx, -pdy));
+        push_box_transform(ctx, affine)
+    } else if has_tf {
+        ctx.set_transform(compute_box_transform(tf, rect));
+        None
+    } else {
+        None
+    };
+    let pushed_blend =
+        style.is_some_and(|st| push_blend_or_isolation(ctx, st.mix_blend_mode, st.isolation));
+    let raw_radii = b.border_radii();
+    let radii = scale_border_radii(raw_radii, rect, scale_min);
+    let pushed_clip_path = style
+        .filter(|st| st.clip_path.is_active())
+        .is_some_and(|st| apply_clip_path(ctx, &st.clip_path, rect, scale_min));
+    let shadows = b.box_shadows();
+    if !shadows.is_empty() {
+        super::border_paint::paint_outer_box_shadows(
+            ctx, rect, raw_radii, shadows, b.opacity, scale_min,
+        );
     }
-
-    let radii = scaled_radii(b.border_radii(), rect, scale_min);
-
-    if let Some(shadow) = b.box_shadow() {
-        paint_box_shadow(ctx, rect, radii, shadow, b.opacity, scale_min);
-    }
-
-    if let Some(grad) = b.background_gradient() {
-        paint_linear_gradient(ctx, rect, radii, grad, b.opacity);
-    } else if let Some(bg) = b.background
+    if let Some(bg) = b.background
         && let Some(paint) = color_with_opacity(bg, b.opacity)
     {
         ctx.set_paint(paint);
         fill_rect_or_rounded(ctx, rect, radii);
     }
+    let border_sides = effective_border_sides(b, style);
+    paint_box_background(
+        ctx,
+        b,
+        style,
+        rect,
+        radii,
+        &border_sides,
+        scale_min,
+        resources,
+    );
+    if !shadows.is_empty() {
+        super::border_paint::paint_inset_box_shadows(
+            ctx,
+            rect,
+            &border_sides,
+            raw_radii,
+            shadows,
+            b.opacity,
+            scale_min,
+        );
+    }
+    paint_box_media(ctx, b, style, rect, radii, resources);
+    paint_box_borders(
+        ctx,
+        b,
+        style,
+        rect,
+        &border_sides,
+        raw_radii,
+        scale_min,
+        resources,
+    );
+    paint_box_text_and_inline(ctx, b, box_origin, rect, sx, sy, scale_min, resources);
+    let outline = style.map(|st| st.outline).unwrap_or_else(|| b.outline());
+    if outline.is_visible() {
+        paint_outline(
+            ctx, rect, raw_radii, &outline, b.color, b.opacity, scale_min,
+        );
+    }
+    if pushed_clip_path {
+        ctx.pop_clip();
+    }
+    if pushed_blend {
+        pop_blend_or_isolation(ctx, pushed_blend);
+    }
+    if has_tf_ops {
+        pop_box_transform(ctx, prev_tf);
+    } else if has_tf {
+        ctx.reset_transform();
+    }
+}
 
-    if let (Some(dom), Some(images)) = (resources.dom, resources.images)
-        && let Some(slot) = dom.get(b.slot_index)
-        && slot.tag().is_some_and(|t| t.eq_ignore_ascii_case("img"))
+#[allow(clippy::too_many_arguments)]
+fn paint_box_background(
+    ctx: &mut RenderContext,
+    b: &LayoutBox,
+    style: Option<&crate::css::ComputedStyle>,
+    rect: KRect,
+    radii: ScaledRadii,
+    border_sides: &BorderSides,
+    scale_min: f32,
+    resources: &SceneResources<'_, '_, '_>,
+) {
+    let avg_radii = RoundedRectRadii::new(
+        radii.top_left.0,
+        radii.top_right.0,
+        radii.bottom_right.0,
+        radii.bottom_left.0,
+    );
+    if let Some(st) = style
+        && !st.background_layers.is_empty()
+    {
+        let [bt, br, bb, bl] = border_sides.used_widths().map(|w| f64::from(w * scale_min));
+        let pad_rect = KRect::new(
+            rect.x0 + bl,
+            rect.y0 + bt,
+            (rect.x1 - br).max(rect.x0 + bl),
+            (rect.y1 - bb).max(rect.y0 + bt),
+        );
+        let (pt, pr, pb, pl) = (
+            f64::from(st.padding.top.max(0.0) * scale_min),
+            f64::from(st.padding.right.max(0.0) * scale_min),
+            f64::from(st.padding.bottom.max(0.0) * scale_min),
+            f64::from(st.padding.left.max(0.0) * scale_min),
+        );
+        let content_rect = KRect::new(
+            pad_rect.x0 + pl,
+            pad_rect.y0 + pt,
+            (pad_rect.x1 - pr).max(pad_rect.x0 + pl),
+            (pad_rect.y1 - pb).max(pad_rect.y0 + pt),
+        );
+        paint_background_layers(
+            ctx,
+            &st.background_layers,
+            rect,
+            pad_rect,
+            content_rect,
+            avg_radii,
+            resources.images,
+            resources.base_url,
+            b.opacity,
+        );
+    } else if let Some(grad) = b.background_gradient() {
+        paint_linear_gradient_ext(ctx, rect, avg_radii, grad, b.opacity);
+    }
+}
+
+fn paint_box_media(
+    ctx: &mut RenderContext,
+    b: &LayoutBox,
+    style: Option<&crate::css::ComputedStyle>,
+    rect: KRect,
+    radii: ScaledRadii,
+    resources: &SceneResources<'_, '_, '_>,
+) {
+    let obj_fit = style.map_or(ObjectFit::Fill, |st| st.object_fit);
+    let obj_pos = style.map_or_else(ObjectPosition::center, |st| st.object_position);
+    let Some(dom) = resources.dom else {
+        return;
+    };
+    let Some(slot) = dom.get(b.slot_index) else {
+        return;
+    };
+    let Some(tag) = slot.tag() else {
+        return;
+    };
+    if tag.eq_ignore_ascii_case("img")
+        && let Some(images) = resources.images
         && let Some(src) = slot.attr("src")
         && let Some(decoded) = images.peek_resolved(resources.base_url, src)
     {
-        draw_decoded_image(ctx, &decoded, rect, b.opacity);
-    }
-
-    if let Some(dom) = resources.dom
-        && let Some(slot) = dom.get(b.slot_index)
-        && slot.tag().is_some_and(|t| t.eq_ignore_ascii_case("svg"))
-    {
+        draw_decoded_image_with_fit(ctx, &decoded, rect, obj_fit, obj_pos, b.opacity);
+    } else if tag.eq_ignore_ascii_case("svg") {
         paint_svg_box(ctx, dom, b.slot_index, rect, b.opacity);
-    }
-
-    if let Some(dom) = resources.dom
-        && let Some(slot) = dom.get(b.slot_index)
-        && slot.tag().is_some_and(|t| t.eq_ignore_ascii_case("video"))
-    {
-        paint_video_box(ctx, b.slot_index, rect, radii, b.opacity, resources);
-    }
-
-    if let (Some(dom), Some(canvas_frames)) = (resources.dom, resources.canvas_frames)
-        && let Some(slot) = dom.get(b.slot_index)
-        && slot.tag().is_some_and(|t| t.eq_ignore_ascii_case("canvas"))
+    } else if tag.eq_ignore_ascii_case("video") {
+        paint_video_box(
+            ctx,
+            slot,
+            b.slot_index,
+            rect,
+            radii,
+            obj_fit,
+            obj_pos,
+            b.opacity,
+            resources,
+        );
+    } else if tag.eq_ignore_ascii_case("canvas")
+        && let Some(canvas_frames) = resources.canvas_frames
         && let Some((cw, ch, rgba)) = canvas_frames.get(&b.slot_index)
     {
         let _ = draw_raw_rgba_frame(ctx, *cw, *ch, rgba, rect, b.opacity);
-    }
-
-    if b.border_width.is_finite()
-        && b.border_width > 0.0
-        && let Some(bc) = b.border_color
-        && let Some(paint) = color_with_opacity(bc, b.opacity)
-    {
-        let max_bw = 0.5 * rect.width().min(rect.height());
-        let bw = f64::from((b.border_width * scale_min).max(1.0)).min(max_bw);
-        let inset = 0.5 * bw;
-        let stroke_rect = rect.inset(-inset);
-        if stroke_rect.width() > 0.0 && stroke_rect.height() > 0.0 {
-            ctx.set_stroke(Stroke::new(bw));
-            ctx.set_paint(paint);
-            let inner_radii = RoundedRectRadii::new(
-                (radii.top_left - inset).max(0.0),
-                (radii.top_right - inset).max(0.0),
-                (radii.bottom_right - inset).max(0.0),
-                (radii.bottom_left - inset).max(0.0),
-            );
-            stroke_rect_or_rounded(ctx, stroke_rect, inner_radii);
-        }
-    }
-
-    paint_box_text_and_inline(ctx, b, box_origin, rect, sx, sy, scale_min, resources);
-
-    if has_tf {
-        ctx.reset_transform();
     }
 }
 
@@ -444,202 +656,25 @@ fn paint_box_text_and_inline(
     }
 }
 
-fn compute_box_transform(tf: Transform2D, rect: KRect, scale_min: f32) -> Affine {
+/// Scale a box around its center. Layout already applied the translation.
+fn compute_box_transform(tf: Transform2D, rect: KRect) -> Affine {
     let cx = 0.5 * (rect.x0 + rect.x1);
     let cy = 0.5 * (rect.y0 + rect.y1);
-    let scale = f64::from(scale_min);
-    let tx = f64::from(tf.translate_x) * scale;
-    let ty = f64::from(tf.translate_y) * scale;
     let sx = f64::from(tf.scale_x);
     let sy = f64::from(tf.scale_y);
-    if !cx.is_finite()
-        || !cy.is_finite()
-        || !tx.is_finite()
-        || !ty.is_finite()
-        || !sx.is_finite()
-        || !sy.is_finite()
-    {
+    if !cx.is_finite() || !cy.is_finite() || !sx.is_finite() || !sy.is_finite() {
         return Affine::IDENTITY;
     }
     Affine::translate((-cx, -cy))
         .then_scale_non_uniform(sx, sy)
-        .then_translate((cx + tx, cy + ty).into())
+        .then_translate((cx, cy).into())
 }
 
-fn scaled_radii(radii: BorderRadii, rect: KRect, scale_min: f32) -> RoundedRectRadii {
-    let max_r = 0.5 * rect.width().min(rect.height());
-    let clamp = |r: f32| {
-        if r.is_finite() {
-            f64::from(r.max(0.0) * scale_min).min(max_r)
-        } else {
-            0.0
-        }
-    };
-    RoundedRectRadii::new(
-        clamp(radii.top_left),
-        clamp(radii.top_right),
-        clamp(radii.bottom_right),
-        clamp(radii.bottom_left),
-    )
-}
-
-fn radii_is_nonzero(radii: RoundedRectRadii) -> bool {
-    radii.top_left > 0.01
-        || radii.top_right > 0.01
-        || radii.bottom_right > 0.01
-        || radii.bottom_left > 0.01
-}
-
-fn paint_box_shadow(
-    ctx: &mut RenderContext,
-    rect: KRect,
-    radii: RoundedRectRadii,
-    shadow: BoxShadow,
-    opacity: f32,
-    scale_min: f32,
-) {
-    let scale = f64::from(scale_min);
-    let ox = f64::from(shadow.offset_x) * scale;
-    let oy = f64::from(shadow.offset_y) * scale;
-    let spread = f64::from(shadow.spread) * scale;
-    let blur = f64::from(shadow.blur.max(0.0)) * scale;
-    if !ox.is_finite() || !oy.is_finite() || !spread.is_finite() || !blur.is_finite() {
-        return;
-    }
-    let base = KRect::new(
-        rect.x0 + ox - spread,
-        rect.y0 + oy - spread,
-        rect.x1 + ox + spread,
-        rect.y1 + oy + spread,
-    );
-    if !base.x0.is_finite()
-        || !base.y0.is_finite()
-        || !base.x1.is_finite()
-        || !base.y1.is_finite()
-        || base.width() <= 0.0
-        || base.height() <= 0.0
-    {
-        return;
-    }
-    if blur <= 0.5 {
-        if let Some(paint) = color_with_opacity(shadow.color, opacity) {
-            ctx.set_paint(paint);
-            fill_rect_or_rounded(ctx, base, radii);
-        }
-        return;
-    }
-    let layers = 4u32;
-    for i in (0..layers).rev() {
-        let t = (f64::from(i) + 1.0) / f64::from(layers);
-        let expand = blur * t * 0.5;
-        let layer_alpha = opacity / f32::from(layers as u8);
-        if let Some(paint) = color_with_opacity(shadow.color, layer_alpha) {
-            ctx.set_paint(paint);
-            let r = base.inset(-expand);
-            let layer_radii = RoundedRectRadii::new(
-                radii.top_left + expand,
-                radii.top_right + expand,
-                radii.bottom_right + expand,
-                radii.bottom_left + expand,
-            );
-            fill_rect_or_rounded(ctx, r, layer_radii);
-        }
-    }
-}
-
-fn paint_linear_gradient(
-    ctx: &mut RenderContext,
-    rect: KRect,
-    radii: RoundedRectRadii,
-    grad: &LinearGradient,
-    opacity: f32,
-) {
-    if grad.stops.len() < 2 {
-        return;
-    }
-    let rad = f64::from(grad.angle_deg).to_radians();
-    let dx = rad.sin();
-    let dy = -rad.cos();
-    let cx = 0.5 * (rect.x0 + rect.x1);
-    let cy = 0.5 * (rect.y0 + rect.y1);
-    let half_len = 0.5 * (rect.width() * dx.abs() + rect.height() * dy.abs());
-    let start = (cx - dx * half_len, cy - dy * half_len);
-    let end = (cx + dx * half_len, cy + dy * half_len);
-
-    let mut gradient = Gradient::new_linear(start, end);
-    let stops: Vec<ColorStop> = grad
-        .stops
-        .iter()
-        .map(|s| {
-            let color = color_with_opacity(s.color, opacity)
-                .unwrap_or_else(|| AlphaColor::from_rgba8(s.color.r, s.color.g, s.color.b, 0));
-            ColorStop::from((s.position, color))
-        })
-        .collect();
-    gradient.stops.extend(stops);
-    ctx.set_paint(gradient);
-    fill_rect_or_rounded(ctx, rect, radii);
-}
-
-fn fill_rect_or_rounded(ctx: &mut RenderContext, rect: KRect, radii: RoundedRectRadii) {
-    if radii_is_nonzero(radii) {
-        let rrect = RoundedRect::from_rect(rect, radii);
-        ctx.fill_path(&rrect.to_path(0.1));
-    } else {
+pub(super) fn fill_rect_or_rounded(ctx: &mut RenderContext, rect: KRect, radii: ScaledRadii) {
+    if radii.is_zero() {
         ctx.fill_rect(&rect);
-    }
-}
-
-fn stroke_rect_or_rounded(ctx: &mut RenderContext, rect: KRect, radii: RoundedRectRadii) {
-    if radii_is_nonzero(radii) {
-        let rrect = RoundedRect::from_rect(rect, radii);
-        ctx.stroke_path(&rrect.to_path(0.1));
     } else {
-        ctx.stroke_rect(&rect);
-    }
-}
-
-fn paint_video_box(
-    ctx: &mut RenderContext,
-    slot_index: u32,
-    rect: KRect,
-    radii: RoundedRectRadii,
-    opacity: f32,
-    resources: &SceneResources<'_, '_, '_>,
-) {
-    if let Some(frames) = resources.video_frames
-        && let Some((fw, fh, rgba)) = frames.get(&slot_index)
-        && draw_raw_rgba_frame(ctx, *fw, *fh, rgba, rect, opacity)
-    {
-        return;
-    }
-    let poster = Color {
-        r: VIDEO_POSTER_RGBA[0],
-        g: VIDEO_POSTER_RGBA[1],
-        b: VIDEO_POSTER_RGBA[2],
-        a: VIDEO_POSTER_RGBA[3],
-    };
-    if let Some(paint) = color_with_opacity(poster, opacity) {
-        ctx.set_paint(paint);
-        fill_rect_or_rounded(ctx, rect, radii);
-    }
-    let cx = 0.5 * (rect.x0 + rect.x1);
-    let cy = 0.5 * (rect.y0 + rect.y1);
-    let tri = (rect.width().min(rect.height()) * 0.22).max(2.0);
-    let mut path = BezPath::new();
-    path.move_to((cx - tri * 0.5, cy - tri * 0.7));
-    path.line_to((cx - tri * 0.5, cy + tri * 0.7));
-    path.line_to((cx + tri * 0.7, cy));
-    path.close_path();
-    let icon_color = Color {
-        r: 0xF0,
-        g: 0xF2,
-        b: 0xF5,
-        a: 0xE6,
-    };
-    if let Some(paint) = color_with_opacity(icon_color, opacity) {
-        ctx.set_paint(paint);
-        ctx.fill_path(&path);
+        ctx.fill_path(&rounded_rect_path(rect, radii));
     }
 }
 
@@ -690,38 +725,6 @@ pub(super) fn draw_raw_rgba_frame(
     ctx.fill_rect(&dst);
     ctx.reset_paint_transform();
     true
-}
-
-fn draw_decoded_image(ctx: &mut RenderContext, img: &DecodedImage, dst: KRect, opacity: f32) {
-    if !opacity.is_finite() {
-        return;
-    }
-    let alpha = opacity.clamp(0.0, 1.0);
-    if alpha <= 0.001 || img.width == 0 || img.height == 0 {
-        return;
-    }
-    let (Ok(w_u16), Ok(h_u16)) = (u16::try_from(img.width), u16::try_from(img.height)) else {
-        return;
-    };
-    let Some(pixmap) = img.cached_pixmap() else {
-        return;
-    };
-    let brush = Image {
-        image: ImageSource::Pixmap(pixmap),
-        sampler: ImageSampler {
-            x_extend: Extend::Pad,
-            y_extend: Extend::Pad,
-            quality: ImageQuality::Medium,
-            alpha,
-        },
-    };
-    let sx = dst.width() / f64::from(w_u16);
-    let sy = dst.height() / f64::from(h_u16);
-    let transform = Affine::scale_non_uniform(sx, sy).then_translate((dst.x0, dst.y0).into());
-    ctx.set_paint_transform(transform);
-    ctx.set_paint(brush);
-    ctx.fill_rect(&dst);
-    ctx.reset_paint_transform();
 }
 
 pub(super) fn color_with_opacity(color: Color, opacity: f32) -> Option<AlphaColor<Srgb>> {
@@ -909,7 +912,38 @@ mod tests {
 
         assert_eq!(pixel(20, 20), [0x10, 0xCC, 0x33, 0xFF]);
         assert_eq!(pixel(110, 10), VIDEO_POSTER_RGBA);
-        assert_ne!(pixel(150, 40), VIDEO_POSTER_RGBA);
+        // No fake play triangle may be drawn at the center of an empty <video> box.
+        assert_eq!(pixel(150, 40), VIDEO_POSTER_RGBA);
+    }
+
+    #[test]
+    fn video_box_paints_poster_attribute_image() {
+        let html = r#"<!doctype html><html><body>
+            <video id="v" poster="poster.svg" width="80" height="80" style="position: absolute; left: 0px; top: 0px;"></video>
+        </body></html>"#;
+        let dom = parse_html_chunked(html);
+        let styles = compute_styles(&dom);
+        let vp = Viewport {
+            width: 80.0,
+            height: 80.0,
+            scroll_x: 0.0,
+            scroll_y: 0.0,
+        };
+        let layout = compute_layout(&dom, &styles, vp);
+        let mut cache = DecodedImageCache::default();
+        let svg =
+            br##"<svg width="4" height="4"><rect width="4" height="4" fill="#22aa44"/></svg>"##;
+        cache
+            .insert_or_decode("poster.svg", svg)
+            .expect("decode poster svg");
+        let ctx = PaintContext {
+            images: Some(&cache),
+            ..PaintContext::default()
+        };
+        let rendered = render_rgba_with_resources(&dom, &layout, &styles, &ctx, 80, 80)
+            .expect("render video poster");
+        let idx = ((40 * rendered.width + 40) * 4) as usize;
+        assert_eq!(&rendered.rgba[idx..idx + 4], &[0x22, 0xAA, 0x44, 0xFF]);
     }
 
     #[test]

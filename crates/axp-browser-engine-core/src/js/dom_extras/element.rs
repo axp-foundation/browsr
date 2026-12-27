@@ -709,6 +709,8 @@ mod tests {
                 box.innerHTML = "<span id='s'>hi</span>";
                 var extra = document.createElementNS("http://www.w3.org/2000/svg", "svg");
                 extra.setAttributeNS("http://www.w3.org/1999/xlink", "xlink:href", "#r");
+                extra.setAttribute("width", "0");
+                extra.setAttribute("height", "0");
                 box.append(" ", extra);
                 var m1 = window.matchMedia("(orientation: landscape)").matches;
                 var m2 = window.matchMedia("(max-width: 760px)").matches;
@@ -738,7 +740,7 @@ mod tests {
         assert_eq!(parts.len(), 9, "unexpected output: {out_text}");
         assert_eq!(
             &parts[..7],
-            ["alpha beta", "red", "true", "false", "true", "true", "1280"]
+            ["alpha beta", "red", "true", "false", "true", "true", "1264"]
         );
         let rect_h: f64 = parts[7].parse().expect("rect height f64");
         assert!(

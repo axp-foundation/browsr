@@ -2,374 +2,32 @@
 
 use std::sync::Arc;
 
+pub use super::alignment::{AlignKeyword, Alignment};
 use super::at_rules_ext::{ContainerQuery, ScopeRule};
+use super::background_props::{
+    BackgroundImage, BackgroundLayer, BorderImageSpec, ClipPath, CssFilter, MaskSpec, ObjectFit,
+    ObjectPosition,
+};
+use super::border_props::{BorderRadii, BorderSides, BoxShadow, Outline};
+use super::flex_grid::{GridAutoFlow, GridTemplateAreas};
 use super::keyframes::AnimationSpec;
 pub use super::presentation::{Cursor, Float, TextTransform, WhiteSpace};
+use super::pseudo_props::{ContentValue, CounterOp, ListStylePosition, ListStyleType, QuotesSpec};
 use super::selector::Selector;
+use super::table_props::TableStyleProps;
+use super::text_props::{
+    FontFeatureSetting, FontVariant, LineHeight, TextAlign, TextDecoration, TextShadow,
+    VerticalAlign,
+};
+use super::transform_props::{
+    BackfaceVisibility, Isolation, MixBlendMode, OverscrollBehaviorPair, ScrollBehavior,
+    TransformOp, TransformOrigin, TransformStyle,
+};
+use super::transitions::TransitionSpec;
+use super::units::LengthContext;
+use super::writing_bidi::{ClearMode, MulticolSpec, UnicodeBidi, WritingMode};
 
-/// CSS `display` keyword supported by the core layout engine.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Display {
-    /// Element and subtree are excluded from layout, projection, and hit testing.
-    None,
-    /// Block-level container.
-    Block,
-    /// Inline-level box or text run.
-    Inline,
-    /// Single-axis flex container.
-    Flex,
-    /// Two-dimensional CSS Grid container.
-    Grid,
-    /// Table wrapper container.
-    Table,
-    /// Horizontal table row container.
-    TableRow,
-    /// Table cell container.
-    TableCell,
-}
-
-/// CSS `visibility` keyword.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Visibility {
-    /// Box is painted and eligible for hit testing and projection.
-    Visible,
-    /// Box occupies layout space but is omitted from painting, hit testing, and projection.
-    Hidden,
-}
-
-/// CSS `position` scheme.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Position {
-    /// Normal document flow.
-    Static,
-    /// Offset relative to normal flow position.
-    Relative,
-    /// Positioned relative to the containing block.
-    Absolute,
-    /// Positioned relative to the viewport.
-    Fixed,
-    /// Clamped to the viewport top edge while scrolling.
-    Sticky,
-}
-
-/// CSS length value for box dimensions and offsets.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Length {
-    /// Automatic sizing or offset.
-    Auto,
-    /// Length in CSS pixels.
-    Px(f32),
-    /// Percentage relative to the containing block dimension (`0.0..=100.0`).
-    Percent(f32),
-    /// Percentage of the viewport width (`vw`, `svw`, `lvw`, `dvw`).
-    Vw(f32),
-    /// Percentage of the viewport height (`vh`, `svh`, `lvh`, `dvh`).
-    Vh(f32),
-    /// Percentage of the smaller viewport dimension (`vmin`, `svmin`, `lvmin`, `dvmin`).
-    Vmin(f32),
-    /// Percentage of the larger viewport dimension (`vmax`, `svmax`, `lvmax`, `dvmax`).
-    Vmax(f32),
-    /// Linear `calc()` expression combining a pixel offset and a percentage basis.
-    Calc {
-        /// Constant CSS pixel term.
-        px: f32,
-        /// Percentage term relative to the containing block (`0.0..=100.0`).
-        pct: f32,
-    },
-}
-
-impl Length {
-    /// Resolve viewport-relative length units (`vw`, `vh`, `vmin`, `vmax`) into CSS pixels.
-    #[must_use]
-    pub fn resolve_viewport_px(self, viewport_w: f32, viewport_h: f32) -> Option<f32> {
-        match self {
-            Self::Vw(v) => Some(viewport_w * v / 100.0),
-            Self::Vh(v) => Some(viewport_h * v / 100.0),
-            Self::Vmin(v) => Some(viewport_w.min(viewport_h) * v / 100.0),
-            Self::Vmax(v) => Some(viewport_w.max(viewport_h) * v / 100.0),
-            _ => None,
-        }
-    }
-}
-
-/// Four-corner border radii in CSS pixels (`top-left`, `top-right`, `bottom-right`, `bottom-left`).
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
-pub struct BorderRadii {
-    /// Top-left corner radius in CSS pixels.
-    pub top_left: f32,
-    /// Top-right corner radius in CSS pixels.
-    pub top_right: f32,
-    /// Bottom-right corner radius in CSS pixels.
-    pub bottom_right: f32,
-    /// Bottom-left corner radius in CSS pixels.
-    pub bottom_left: f32,
-}
-
-impl BorderRadii {
-    /// Create uniform corner radii.
-    #[must_use]
-    pub const fn uniform(radius: f32) -> Self {
-        Self {
-            top_left: radius,
-            top_right: radius,
-            bottom_right: radius,
-            bottom_left: radius,
-        }
-    }
-
-    /// Return the largest corner radius.
-    #[must_use]
-    pub fn max_radius(self) -> f32 {
-        self.top_left
-            .max(self.top_right)
-            .max(self.bottom_right)
-            .max(self.bottom_left)
-    }
-
-    /// Return `true` when all corner radii are effectively zero.
-    #[must_use]
-    pub fn is_zero(self) -> bool {
-        self.max_radius() <= 0.01
-    }
-}
-
-/// Outer CSS `box-shadow` descriptor.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct BoxShadow {
-    /// Horizontal shadow offset in CSS pixels.
-    pub offset_x: f32,
-    /// Vertical shadow offset in CSS pixels.
-    pub offset_y: f32,
-    /// Blur radius in CSS pixels (`>= 0.0`).
-    pub blur: f32,
-    /// Spread radius in CSS pixels.
-    pub spread: f32,
-    /// Shadow fill color.
-    pub color: Color,
-}
-
-/// Single color stop inside a [`LinearGradient`].
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct GradientStop {
-    /// Stop color.
-    pub color: Color,
-    /// Normalized stop position along the gradient axis (`0.0..=1.0`).
-    pub position: f32,
-}
-
-/// CSS `linear-gradient(...)` background descriptor.
-#[derive(Debug, Clone, PartialEq)]
-pub struct LinearGradient {
-    /// CSS gradient angle in degrees (`0.0` = to top, `90.0` = to right, `180.0` = to bottom).
-    pub angle_deg: f32,
-    /// Ordered color stops (at least two).
-    pub stops: Vec<GradientStop>,
-}
-
-/// 2D CSS `transform` combining translation and scale.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Transform2D {
-    /// Horizontal translation in CSS pixels.
-    pub translate_x: f32,
-    /// Vertical translation in CSS pixels.
-    pub translate_y: f32,
-    /// Horizontal scale factor (default `1.0`).
-    pub scale_x: f32,
-    /// Vertical scale factor (default `1.0`).
-    pub scale_y: f32,
-}
-
-impl Default for Transform2D {
-    fn default() -> Self {
-        Self {
-            translate_x: 0.0,
-            translate_y: 0.0,
-            scale_x: 1.0,
-            scale_y: 1.0,
-        }
-    }
-}
-
-impl Transform2D {
-    /// Return `true` when this transform is the identity matrix.
-    #[must_use]
-    pub fn is_identity(self) -> bool {
-        self.translate_x.abs() <= 0.001
-            && self.translate_y.abs() <= 0.001
-            && (self.scale_x - 1.0).abs() <= 0.001
-            && (self.scale_y - 1.0).abs() <= 0.001
-    }
-}
-
-/// Live pointer and focus state used to match `:hover`, `:focus`, and `:active` pseudo-classes.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct InteractionState {
-    /// Currently hovered DOM slot index, if any.
-    pub hovered_slot: Option<u32>,
-    /// Currently focused DOM slot index, if any.
-    pub focused_slot: Option<u32>,
-    /// Currently pressed/active DOM slot index, if any.
-    pub active_slot: Option<u32>,
-}
-
-/// Four-sided box edge lengths in CSS pixels.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
-pub struct BoxEdges {
-    /// Top edge in CSS pixels.
-    pub top: f32,
-    /// Right edge in CSS pixels.
-    pub right: f32,
-    /// Bottom edge in CSS pixels.
-    pub bottom: f32,
-    /// Left edge in CSS pixels.
-    pub left: f32,
-}
-
-/// Flags indicating which margin edges are set to `auto`.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct MarginAuto {
-    /// Whether `margin-top` is `auto`.
-    pub top: bool,
-    /// Whether `margin-right` is `auto`.
-    pub right: bool,
-    /// Whether `margin-bottom` is `auto`.
-    pub bottom: bool,
-    /// Whether `margin-left` is `auto`.
-    pub left: bool,
-}
-
-/// Maximum number of explicit CSS Grid tracks retained per axis.
-pub const MAX_GRID_TRACKS: usize = 32;
-
-/// CSS `flex-direction` keyword.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
-pub enum FlexDirection {
-    /// Items flow left to right.
-    #[default]
-    Row,
-    /// Items flow top to bottom.
-    Column,
-    /// Items flow right to left.
-    RowReverse,
-    /// Items flow bottom to top.
-    ColumnReverse,
-}
-
-/// CSS `flex-wrap` keyword.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
-pub enum FlexWrap {
-    /// Keep all flex items on a single line.
-    #[default]
-    NoWrap,
-    /// Allow flex items to wrap onto multiple lines.
-    Wrap,
-}
-
-/// CSS `justify-content` keyword.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
-pub enum JustifyContent {
-    /// Pack items toward the start of the main axis.
-    #[default]
-    FlexStart,
-    /// Center items along the main axis.
-    Center,
-    /// Pack items toward the end of the main axis.
-    FlexEnd,
-    /// Distribute extra space evenly between items.
-    SpaceBetween,
-    /// Distribute extra space around items with half-size outer margins.
-    SpaceAround,
-    /// Distribute extra space equally between and around items.
-    SpaceEvenly,
-}
-
-/// CSS `align-items` keyword.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
-pub enum AlignItems {
-    /// Stretch items to fill the cross axis.
-    #[default]
-    Stretch,
-    /// Align items to the start of the cross axis.
-    FlexStart,
-    /// Center items along the cross axis.
-    Center,
-    /// Align items to the end of the cross axis.
-    FlexEnd,
-}
-
-/// Single explicit CSS Grid track sizing function.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum GridTrack {
-    /// Fixed track size in CSS pixels.
-    Px(f32),
-    /// Flexible fraction of remaining free space.
-    Fr(f32),
-    /// Content-based automatic track size.
-    Auto,
-    /// Range `minmax(min, max)` track sizing function.
-    MinMax {
-        /// Minimum track size bound.
-        min: GridTrackBound,
-        /// Maximum track size bound.
-        max: GridTrackBound,
-    },
-}
-
-/// Bound inside a CSS Grid `minmax(min, max)` track sizing function.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum GridTrackBound {
-    /// Fixed track bound in CSS pixels.
-    Px(f32),
-    /// Percentage track bound (`0.0..=100.0`).
-    Percent(f32),
-    /// Flexible fraction bound (valid in the `max` slot of `minmax()`).
-    Fr(f32),
-    /// Content-based automatic track bound.
-    Auto,
-}
-
-/// CSS Grid line placement token (`auto`, integer line, or `span N`).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
-pub enum GridLine {
-    /// Automatic placement.
-    #[default]
-    Auto,
-    /// Explicit 1-based (or negative) grid line index.
-    Line(i16),
-    /// Span across `N` grid tracks.
-    Span(u16),
-}
-
-/// Start and end line placements for a grid item along one axis.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
-pub struct GridPlacement {
-    /// Starting grid line or span.
-    pub start: GridLine,
-    /// Ending grid line or span.
-    pub end: GridLine,
-}
-
-/// Boxed explicit CSS Grid track lists attached lazily to [`ComputedStyle`].
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct GridTracks {
-    /// Explicit CSS Grid column track definitions (capped at `MAX_GRID_TRACKS`).
-    pub columns: Vec<GridTrack>,
-    /// Explicit CSS Grid row track definitions (capped at `MAX_GRID_TRACKS`).
-    pub rows: Vec<GridTrack>,
-}
-
-/// Straight RGBA8 color.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct Color {
-    /// Red channel (`0..=255`).
-    pub r: u8,
-    /// Green channel (`0..=255`).
-    pub g: u8,
-    /// Blue channel (`0..=255`).
-    pub b: u8,
-    /// Alpha channel (`0..=255`).
-    pub a: u8,
-}
+pub use super::types_values::*;
 
 /// Computed style properties attached to a DOM node slot.
 #[derive(Debug, Clone, PartialEq)]
@@ -386,8 +44,10 @@ pub struct ComputedStyle {
     pub z_index: Option<i32>,
     /// Inherited `pointer-events: none` flag.
     pub pointer_events_none: bool,
-    /// Whether `overflow` clips descendants to the box bounds.
-    pub overflow_hidden: bool,
+    /// Horizontal overflow behavior.
+    pub overflow_x: Overflow,
+    /// Vertical overflow behavior.
+    pub overflow_y: Overflow,
     /// Whether `text-overflow: ellipsis` truncates overflowing single-line text.
     pub text_overflow_ellipsis: bool,
     /// Preferred box width.
@@ -412,28 +72,56 @@ pub struct ComputedStyle {
     pub left: Length,
     /// Outer margin edges.
     pub margin: BoxEdges,
+    /// Outer margin edges preserving `%`, `calc()`, viewport, and `auto` units (`[top, right, bottom, left]`).
+    pub margin_lengths: [Length; 4],
     /// Per-edge `auto` flags for outer margins.
     pub margin_auto: MarginAuto,
     /// Inner padding edges.
     pub padding: BoxEdges,
+    /// Inner padding edges preserving `%`, `calc()`, and viewport units (`[top, right, bottom, left]`).
+    pub padding_lengths: [Length; 4],
     /// Optional background fill color.
     pub background: Option<Color>,
     /// Optional `linear-gradient(...)` background fill.
     pub background_gradient: Option<LinearGradient>,
+    /// Multi-layer CSS `background-image` stack (front-to-back, CSS order).
+    pub background_layers: Vec<BackgroundLayer>,
+    /// Replaced-element `object-fit` keyword (default `fill`).
+    pub object_fit: ObjectFit,
+    /// Replaced-element `object-position` coordinates (default `50% 50%`).
+    pub object_position: ObjectPosition,
+    /// Basic-shape CSS `clip-path`.
+    pub clip_path: ClipPath,
+    /// Ordered CSS `filter` function list.
+    pub filters: Vec<CssFilter>,
+    /// Optional boxed CSS `mask-image` / `mask` spec.
+    pub mask_image: Option<Box<MaskSpec>>,
+    /// Optional boxed CSS `border-image` 9-slice spec.
+    pub border_image: Option<Box<BorderImageSpec>>,
+    /// Optional boxed CSS `list-style-image`.
+    pub list_style_image: Option<Box<BackgroundImage>>,
     /// Inherited text foreground color.
     pub color: Option<Color>,
-    /// Optional border stroke color.
+    /// Optional border stroke color (synced from `border_sides`).
     pub border_color: Option<Color>,
-    /// Uniform border stroke width in CSS pixels.
+    /// Uniform border stroke width in CSS pixels (synced from `border_sides`).
     pub border_width: f32,
-    /// Uniform border corner radius in CSS pixels.
+    /// Per-side borders (`top`, `right`, `bottom`, `left`).
+    pub border_sides: BorderSides,
+    /// CSS `outline` and `outline-offset`.
+    pub outline: Outline,
+    /// Uniform border corner radius in CSS pixels (synced from `border_radii`).
     pub border_radius: f32,
-    /// Per-corner border radii in CSS pixels.
+    /// Per-corner elliptical border radii in CSS pixels.
     pub border_radii: BorderRadii,
-    /// Optional outer `box-shadow`.
+    /// Optional primary outer `box-shadow` (synced from `box_shadows`).
     pub box_shadow: Option<BoxShadow>,
+    /// Multi-layer CSS `box-shadow` stack (outer and `inset`).
+    pub box_shadows: Vec<BoxShadow>,
     /// Inherited font size in CSS pixels (default `16.0`).
     pub font_size: f32,
+    /// Font size of the root element in CSS pixels, the basis of `rem` (default `16.0`).
+    pub root_font_size: f32,
     /// Inherited primary font family name, or `None` for the default face.
     pub font_family: Option<String>,
     /// Inherited CSS font weight (`100..=900`, default `400`).
@@ -442,18 +130,48 @@ pub struct ComputedStyle {
     pub font_italic: bool,
     /// Inherited CSS font stretch percentage (`50.0..=200.0`, default `100.0`).
     pub font_stretch: f32,
+    /// Inherited CSS `font-variant` keyword.
+    pub font_variant: FontVariant,
+    /// Inherited OpenType `font-feature-settings` overrides.
+    pub font_feature_settings: Vec<FontFeatureSetting>,
+    /// Inherited CSS `line-height`.
+    pub line_height: LineHeight,
+    /// Inherited CSS `text-align`.
+    pub text_align: TextAlign,
+    /// Inherited CSS `letter-spacing` in CSS pixels.
+    pub letter_spacing: f32,
+    /// Inherited CSS `word-spacing` in CSS pixels.
+    pub word_spacing: f32,
+    /// Inherited CSS `text-indent`.
+    pub text_indent: Length,
+    /// CSS `text-decoration` line, style, color, thickness, and underline offset.
+    pub text_decoration: TextDecoration,
+    /// CSS `vertical-align` alignment mode.
+    pub vertical_align: VerticalAlign,
+    /// Inherited CSS `text-shadow` layers.
+    pub text_shadows: Vec<TextShadow>,
     /// Inherited `white-space` mode (default `normal`).
     pub white_space: WhiteSpace,
     /// Inherited explicit text direction from CSS `direction` or HTML `dir` (`None` = auto).
     pub direction: Option<crate::text_shaping::TextDirection>,
     /// Floating alignment mode (non-inherited, default `none`).
     pub float: Float,
+    /// Float clearance mode (non-inherited, default `none`).
+    pub clear: ClearMode,
+    /// Inherited CSS `writing-mode`.
+    pub writing_mode: WritingMode,
+    /// CSS `unicode-bidi` algorithm override.
+    pub unicode_bidi: UnicodeBidi,
+    /// Optional boxed CSS Multi-column layout spec.
+    pub multicol: Option<Box<MulticolSpec>>,
     /// Inherited `text-transform` mode (default `none`).
     pub text_transform: TextTransform,
     /// Inherited `cursor` keyword (default `auto`).
     pub cursor: Cursor,
     /// Inherited `-webkit-text-security` flag marking masked sensitive input text.
     pub webkit_text_security: bool,
+    /// Whether `width` and `height` include padding and border (`box-sizing: border-box`).
+    pub border_box_sizing: bool,
     /// Whether generated `::after` content ends with collapsible ASCII whitespace.
     pub after_ends_with_space: bool,
     /// Whether `isolation: isolate` creates a stacking context.
@@ -462,6 +180,22 @@ pub struct ComputedStyle {
     pub has_transform: bool,
     /// Parsed 2D `transform` (`translate` / `scale`).
     pub transform: Transform2D,
+    /// Ordered 2D/3D CSS `transform` operations.
+    pub transform_ops: Vec<TransformOp>,
+    /// CSS `transform-origin` pivot point.
+    pub transform_origin: TransformOrigin,
+    /// CSS `transform-style` (`flat` or `preserve-3d`).
+    pub transform_style: TransformStyle,
+    /// CSS `backface-visibility` (`visible` or `hidden`).
+    pub backface_visibility: BackfaceVisibility,
+    /// CSS `mix-blend-mode` compositing mode.
+    pub mix_blend_mode: MixBlendMode,
+    /// CSS `isolation` mode (`auto` or `isolate`).
+    pub isolation: Isolation,
+    /// CSS `scroll-behavior` (`auto` or `smooth`).
+    pub scroll_behavior: ScrollBehavior,
+    /// CSS `overscroll-behavior` X/Y pair.
+    pub overscroll_behavior: OverscrollBehaviorPair,
     /// Whether a non-`none` `filter` creates a stacking context.
     pub has_filter: bool,
     /// Whether a non-`none` `clip-path` creates a stacking context.
@@ -473,36 +207,87 @@ pub struct ComputedStyle {
     /// Line-wrapping mode for flex containers.
     pub flex_wrap: FlexWrap,
     /// Main-axis distribution for flex and grid containers.
-    pub justify_content: JustifyContent,
+    pub justify_content: Alignment,
+    /// Cross-axis or block-axis distribution of flex lines and grid tracks.
+    pub align_content: Alignment,
     /// Cross-axis alignment for flex and grid containers.
-    pub align_items: AlignItems,
+    pub align_items: Alignment,
+    /// Default inline-axis alignment of grid items.
+    pub justify_items: Alignment,
+    /// Cross-axis or block-axis alignment of this item (default `auto`).
+    pub align_self: Alignment,
+    /// Inline-axis alignment of this grid item (default `auto`).
+    pub justify_self: Alignment,
+    /// Position of this item among its flex or grid siblings (default `0`).
+    pub order: i32,
+    /// Preferred width-to-height ratio.
+    pub aspect_ratio: Option<AspectRatio>,
     /// Flex item grow factor (default `0.0`).
     pub flex_grow: f32,
     /// Flex item shrink factor (default `1.0`).
     pub flex_shrink: f32,
     /// Flex item initial main size (default `auto`).
     pub flex_basis: Length,
-    /// Shorthand gap between flex/grid tracks in CSS pixels.
-    pub gap: f32,
     /// Row gap between flex/grid rows in CSS pixels.
     pub row_gap: f32,
     /// Column gap between flex/grid columns in CSS pixels.
     pub column_gap: f32,
     /// Optional boxed explicit CSS Grid column and row track definitions.
     pub grid_tracks: Option<Box<GridTracks>>,
+    /// Implicit CSS Grid row tracks (`grid-auto-rows`).
+    pub grid_auto_rows: Vec<GridTrack>,
+    /// Implicit CSS Grid column tracks (`grid-auto-columns`).
+    pub grid_auto_columns: Vec<GridTrack>,
+    /// CSS Grid auto-placement flow (`grid-auto-flow`).
+    pub grid_auto_flow: GridAutoFlow,
+    /// Optional boxed named CSS Grid template areas (`grid-template-areas`).
+    pub grid_template_areas: Option<Box<GridTemplateAreas>>,
     /// CSS Grid item column placement (`grid-column`).
     pub grid_column: GridPlacement,
     /// CSS Grid item row placement (`grid-row`).
     pub grid_row: GridPlacement,
+    /// Grouped CSS table formatting properties.
+    pub table_props: TableStyleProps,
     /// Optional CSS `container-type` (`normal`, `size`, `inline-size`).
     pub container_type: Option<String>,
     /// Optional CSS `container-name` identifier.
     pub container_name: Option<String>,
     /// Optional CSS `animation` shorthand/longhand state for forwards-fill keyframes.
     pub animation: Option<Box<AnimationSpec>>,
+    /// CSS `transition` specifications.
+    pub transitions: Vec<TransitionSpec>,
+    /// CSS `content` value for pseudo-elements.
+    pub content: ContentValue,
+    /// CSS `counter-reset` operations.
+    pub counter_reset: Vec<CounterOp>,
+    /// CSS `counter-increment` operations.
+    pub counter_increment: Vec<CounterOp>,
+    /// CSS `counter-set` operations.
+    pub counter_set: Vec<CounterOp>,
+    /// CSS `list-style-type` counter/marker style.
+    pub list_style_type: ListStyleType,
+    /// CSS `list-style-position` (`inside` or `outside`).
+    pub list_style_position: ListStylePosition,
+    /// CSS `quotes` pair list or `auto`/`none`.
+    pub quotes: QuotesSpec,
+}
+
+/// CSS `aspect-ratio` with an explicit ratio.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AspectRatio {
+    /// Width divided by height.
+    pub ratio: f32,
+    /// Whether a replaced element uses its natural ratio instead (`auto <ratio>`).
+    pub auto: bool,
 }
 
 impl ComputedStyle {
+    /// Return `true` when overflow on either axis clips descendants to the box.
+    #[must_use]
+    pub fn clips_overflow(&self) -> bool {
+        self.overflow_x != Overflow::Visible || self.overflow_y != Overflow::Visible
+    }
+
     /// Return explicit CSS Grid column tracks, or an empty slice when unset.
     #[must_use]
     pub fn grid_template_columns(&self) -> &[GridTrack] {
@@ -521,6 +306,7 @@ impl ComputedStyle {
 }
 
 impl Default for ComputedStyle {
+    #[allow(clippy::too_many_lines)]
     fn default() -> Self {
         Self {
             display: Display::Block,
@@ -529,7 +315,8 @@ impl Default for ComputedStyle {
             position: Position::Static,
             z_index: None,
             pointer_events_none: false,
-            overflow_hidden: false,
+            overflow_x: Overflow::Visible,
+            overflow_y: Overflow::Visible,
             text_overflow_ellipsis: false,
             width: Length::Auto,
             height: Length::Auto,
@@ -542,50 +329,105 @@ impl Default for ComputedStyle {
             bottom: Length::Auto,
             left: Length::Auto,
             margin: BoxEdges::default(),
+            margin_lengths: [Length::Px(0.0); 4],
             margin_auto: MarginAuto::default(),
             padding: BoxEdges::default(),
+            padding_lengths: [Length::Px(0.0); 4],
             background: None,
             background_gradient: None,
+            background_layers: Vec::new(),
+            object_fit: ObjectFit::Fill,
+            object_position: ObjectPosition::center(),
+            clip_path: ClipPath::None,
+            filters: Vec::new(),
+            mask_image: None,
+            border_image: None,
+            list_style_image: None,
             color: None,
             border_color: None,
             border_width: 0.0,
+            border_sides: BorderSides::default(),
+            outline: Outline::default(),
             border_radius: 0.0,
             border_radii: BorderRadii::default(),
             box_shadow: None,
+            box_shadows: Vec::new(),
             font_size: 16.0,
+            root_font_size: 16.0,
             font_family: None,
             font_weight: 400,
             font_italic: false,
             font_stretch: 100.0,
+            font_variant: FontVariant::Normal,
+            font_feature_settings: Vec::new(),
+            line_height: LineHeight::Normal,
+            text_align: TextAlign::Start,
+            letter_spacing: 0.0,
+            word_spacing: 0.0,
+            text_indent: Length::Px(0.0),
+            text_decoration: TextDecoration::default(),
+            vertical_align: VerticalAlign::Baseline,
+            text_shadows: Vec::new(),
             white_space: WhiteSpace::Normal,
             direction: None,
             float: Float::None,
+            clear: ClearMode::None,
+            writing_mode: WritingMode::HorizontalTb,
+            unicode_bidi: UnicodeBidi::Normal,
+            multicol: None,
             text_transform: TextTransform::None,
             cursor: Cursor::Auto,
             webkit_text_security: false,
+            border_box_sizing: false,
             after_ends_with_space: false,
             isolation_isolate: false,
             has_transform: false,
             transform: Transform2D::default(),
+            transform_ops: Vec::new(),
+            transform_origin: TransformOrigin::default(),
+            transform_style: TransformStyle::Flat,
+            backface_visibility: BackfaceVisibility::Visible,
+            mix_blend_mode: MixBlendMode::Normal,
+            isolation: Isolation::Auto,
+            scroll_behavior: ScrollBehavior::Auto,
+            overscroll_behavior: OverscrollBehaviorPair::default(),
             has_filter: false,
             has_clip_path: false,
             contain_paint: false,
             flex_direction: FlexDirection::Row,
             flex_wrap: FlexWrap::NoWrap,
-            justify_content: JustifyContent::FlexStart,
-            align_items: AlignItems::Stretch,
+            justify_content: Alignment::default(),
+            align_content: Alignment::default(),
+            align_items: Alignment::default(),
+            justify_items: Alignment::default(),
+            align_self: Alignment::new(AlignKeyword::Auto),
+            justify_self: Alignment::new(AlignKeyword::Auto),
+            order: 0,
+            aspect_ratio: None,
             flex_grow: 0.0,
             flex_shrink: 1.0,
             flex_basis: Length::Auto,
-            gap: 0.0,
             row_gap: 0.0,
             column_gap: 0.0,
             grid_tracks: None,
+            grid_auto_rows: Vec::new(),
+            grid_auto_columns: Vec::new(),
+            grid_auto_flow: GridAutoFlow::default(),
+            grid_template_areas: None,
             grid_column: GridPlacement::default(),
             grid_row: GridPlacement::default(),
+            table_props: TableStyleProps::default(),
             container_type: None,
             container_name: None,
             animation: None,
+            transitions: Vec::new(),
+            content: ContentValue::Normal,
+            counter_reset: Vec::new(),
+            counter_increment: Vec::new(),
+            counter_set: Vec::new(),
+            list_style_type: ListStyleType::Disc,
+            list_style_position: ListStylePosition::Outside,
+            quotes: QuotesSpec::Auto,
         }
     }
 }
@@ -599,8 +441,19 @@ pub(super) struct InheritedFlags {
     pub(super) font_size_set: bool,
     pub(super) white_space_set: bool,
     pub(super) direction_set: bool,
+    pub(super) writing_mode_set: bool,
     pub(super) text_transform_set: bool,
     pub(super) cursor_set: bool,
+    pub(super) line_height_set: bool,
+    pub(super) text_align_set: bool,
+    pub(super) letter_spacing_set: bool,
+    pub(super) word_spacing_set: bool,
+    pub(super) text_indent_set: bool,
+    pub(super) text_shadows_set: bool,
+    pub(super) font_variant_set: bool,
+    pub(super) font_feature_settings_set: bool,
+    /// Values that relative length units in the current declarations resolve against.
+    pub(super) lengths: LengthContext,
 }
 
 #[derive(Debug, Clone)]

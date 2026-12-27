@@ -6,6 +6,7 @@ use std::borrow::Cow;
 use ecmar::heap::{HeapObject, JsProxy};
 use ecmar::{EcmaResult, Handle, HostData, JsValue, Vm};
 
+use crate::css::{is_supported_property, is_valid_custom_property_name, validate_property_value};
 use crate::js::ecmar_rt::{
     EcmarWrapperCache, MAX_ELEMENT_WRAPPERS, WrapperCacheKey, alloc_object, arg, arg_str,
     define_method, define_readonly_prop, get_prop, get_vm_data, install_host_data_object, js_bool,
@@ -195,7 +196,11 @@ fn style_proxy_get(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResult<
         let css = read_style_attr(vm, &handle);
         return js_str(vm, &css);
     }
-    let kebab = camel_to_kebab(&prop_str);
+    let kebab = if prop_str == "cssFloat" {
+        Cow::Borrowed("float")
+    } else {
+        camel_to_kebab(&prop_str)
+    };
     let val = get_style_prop(vm, &handle, &kebab);
     let val = if val.is_empty() && kebab.starts_with("padding") {
         "0px".to_owned()
@@ -228,7 +233,11 @@ fn style_proxy_set(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResult<
         write_style_attr(vm, &handle, val_str);
         return Ok(js_bool(true));
     }
-    let kebab = camel_to_kebab(&prop_str);
+    let kebab = if prop_str == "cssFloat" {
+        Cow::Borrowed("float")
+    } else {
+        camel_to_kebab(&prop_str)
+    };
     set_style_prop(vm, &handle, &kebab, &val_str);
     Ok(js_bool(true))
 }
@@ -332,8 +341,30 @@ fn find_declaration_key(css: &str, index: usize) -> &str {
     ""
 }
 
+fn style_key_matches(existing: &str, target: &str, is_custom: bool) -> bool {
+    if is_custom {
+        existing == target
+    } else {
+        existing.eq_ignore_ascii_case(target)
+    }
+}
+
+fn append_style_decl(out: &mut String, key: &str, val: &str) {
+    if !out.is_empty() {
+        out.push_str("; ");
+    }
+    if key.starts_with("--") {
+        out.push_str(key);
+    } else {
+        push_ascii_lowercase(out, key);
+    }
+    out.push_str(": ");
+    out.push_str(val);
+}
+
 fn get_style_prop(vm: &Vm, handle: &ElementHandle, name: &str) -> String {
     let key = name.trim();
+    let is_custom = key.starts_with("--");
     with_doc_dom(vm, handle.doc_id, |state| {
         let Some(css) = state
             .dom
@@ -346,9 +377,8 @@ fn get_style_prop(vm: &Vm, handle: &ElementHandle, name: &str) -> String {
             let Some((k, v)) = part.trim().split_once(':') else {
                 continue;
             };
-            let k = k.trim();
-            let v = v.trim();
-            if !k.is_empty() && !v.is_empty() && k.eq_ignore_ascii_case(key) {
+            let (k, v) = (k.trim(), v.trim());
+            if !k.is_empty() && !v.is_empty() && style_key_matches(k, key, is_custom) {
                 return v.to_owned();
             }
         }
@@ -360,6 +390,15 @@ fn get_style_prop(vm: &Vm, handle: &ElementHandle, name: &str) -> String {
 pub(crate) fn set_style_prop(vm: &Vm, handle: &ElementHandle, name: &str, value: &str) {
     let key = name.trim();
     let new_val = value.trim();
+    let is_custom = key.starts_with("--");
+    let valid = if new_val.is_empty() {
+        is_supported_property(key) || is_valid_custom_property_name(key)
+    } else {
+        validate_property_value(key, new_val)
+    };
+    if !valid {
+        return;
+    }
     let _ = with_doc_dom(vm, handle.doc_id, |state| {
         let Some(node) = state.dom.get_mut(handle.slot) else {
             return;
@@ -378,25 +417,13 @@ pub(crate) fn set_style_prop(vm: &Vm, handle: &ElementHandle, name: &str, value:
             let Some((k, v)) = part.trim().split_once(':') else {
                 continue;
             };
-            let k = k.trim();
-            let v = v.trim();
-            if k.is_empty() || v.is_empty() || k.eq_ignore_ascii_case(key) {
-                continue;
+            let (k, v) = (k.trim(), v.trim());
+            if !k.is_empty() && !v.is_empty() && !style_key_matches(k, key, is_custom) {
+                append_style_decl(&mut next, k, v);
             }
-            if !next.is_empty() {
-                next.push_str("; ");
-            }
-            push_ascii_lowercase(&mut next, k);
-            next.push_str(": ");
-            next.push_str(v);
         }
         if !new_val.is_empty() {
-            if !next.is_empty() {
-                next.push_str("; ");
-            }
-            push_ascii_lowercase(&mut next, key);
-            next.push_str(": ");
-            next.push_str(new_val);
+            append_style_decl(&mut next, key, new_val);
         }
         node.set_attr("style", next);
         state.dom_mutated = true;

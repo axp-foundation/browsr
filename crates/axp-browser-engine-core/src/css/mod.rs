@@ -1,35 +1,83 @@
 //! CSS stylesheet parser, selector matcher, and style cascade over `SlabDom`.
 
+mod alignment;
 mod at_rules;
 mod at_rules_ext;
+mod background_props;
+mod background_props_effects;
+mod background_props_fmt;
+mod background_props_parse;
+mod border_format;
+mod border_props;
 mod cascade;
 mod cascade_decl;
 mod color;
+mod color_spaces;
+mod counters;
 mod custom_props;
+mod expand;
 mod flex_grid;
+mod grid_areas;
 mod incremental;
 mod intern;
 mod intern_match;
 mod keyframes;
+mod keyframes_interp;
 mod nesting;
 mod parser;
 mod parser_edges;
+mod parser_props;
 mod presentation;
 mod property_registry;
+mod property_table;
+mod property_table_data;
+mod property_table_wave1;
+mod property_table_wave4;
+mod pseudo_props;
 mod rule_index;
 mod selector;
 mod selector_match;
+mod selectors_ext;
 mod single_style;
+mod style_eq;
 mod style_map;
+mod table_props;
+mod text_props;
+mod transform_props;
+mod transitions;
 mod types;
+mod types_values;
 mod ua_defaults;
+mod units;
 mod values;
 mod values_ext;
+mod wide_keywords;
+mod writing_bidi;
 
 pub use at_rules::{ColorScheme, MediaEnv};
 pub use at_rules_ext::{
     ContainerQuery, ContainerSize, ImportRule, ScopeRule, eval_container_query,
     eval_supports_query, parse_container_prelude, parse_import_rule, parse_scope_prelude,
+};
+pub use background_props::{
+    BackgroundBox, BackgroundImage, BackgroundLayer, BackgroundPosition, BackgroundRepeatMode,
+    BackgroundSize, BorderImageRepeat, BorderImageSpec, ClipPath, ConicGradient, CssFilter,
+    DropShadowSpec, ObjectFit, ObjectPosition, RadialGradient, RadialShape, RadialSize,
+};
+pub use background_props_fmt::{
+    format_background_box, format_background_image, format_background_position,
+    format_background_repeat, format_background_size, format_border_image_repeat, format_clip_path,
+    format_filter, format_mask_image, format_object_fit, format_object_position,
+    format_single_background_image,
+};
+pub use background_props_parse::extract_css_url_refs;
+pub use border_format::{
+    format_border_radii, format_border_side, format_box_shadows, format_corner_radius,
+    format_outline, format_outline_offset,
+};
+pub use border_props::{
+    BorderRadii, BorderSide, BorderSideKey, BorderSideStyle, BorderSides, BoxShadow, CornerRadius,
+    Outline, OutlineStyle,
 };
 #[cfg(test)]
 pub(crate) use cascade::compute_styles_with_media_and_extra;
@@ -37,24 +85,69 @@ pub use cascade::{
     compute_styles, compute_styles_with_cosmetic, compute_styles_with_media,
     compute_styles_with_state,
 };
+pub use color_spaces::{
+    ColorInterpolationSpace, ColorParseContext, HueInterpolation, hwb_to_srgb_u8, lab_to_srgb_u8,
+    lch_to_srgb_u8, mix_colors, oklab_to_srgb_u8, oklch_to_srgb_u8, parse_color_ext_with_context,
+    srgb_to_hwb, srgb_to_lab, srgb_to_oklab,
+};
+pub use counters::{
+    CounterScope, evaluate_content, evaluate_content_with_quotes, format_counter_value,
+};
 pub use custom_props::CustomPropScope;
+pub use flex_grid::format_grid_auto_tracks;
 pub use incremental::recompute_styles_incremental;
 pub(crate) use incremental::recompute_styles_incremental_with_extra;
+pub use keyframes::{AnimationFillMode, AnimationSpec};
+pub use keyframes_interp::{
+    eval_cubic_bezier, eval_steps, eval_timing_function, interpolate_box_shadows,
+    interpolate_color, interpolate_filters, interpolate_length, interpolate_length_with_viewport,
+    interpolate_number, interpolate_transform_ops,
+};
 pub use presentation::{Cursor, Float, TextTransform, WhiteSpace};
 pub use property_registry::{
     PropertyRegistry, PropertySyntax, RegisteredProperty, validate_syntax_value,
+};
+pub(crate) use property_table::{
+    is_supported_property, is_valid_custom_property_name, lookup_property, validate_property_value,
+};
+pub use pseudo_props::{
+    ContentItem, ContentValue, CounterOp, ListStylePosition, ListStyleType, ParsedListStyle,
+    PseudoElementKind, QuotesSpec, format_css_string, format_list_style,
 };
 pub(crate) use selector::{
     Selector, SelectorList, parse_selector_list_strict, selector_list_matches,
     selector_list_matches_with_scope,
 };
+pub use selectors_ext::{AnPlusB, NthExpr, parse_an_plus_b, parse_lang_ranges};
 pub use single_style::{CompiledStylesheet, compute_single_element_style};
 pub use style_map::StyleMap;
+#[cfg(test)]
+pub use table_props::BorderSpacing;
+pub use table_props::{BorderCollapse, CaptionSide, EmptyCells, TableLayoutMode, TableStyleProps};
+#[cfg(test)]
+pub use text_props::TextDecorationLine;
+pub use text_props::{
+    FontFeatureSetting, LineHeight, TextAlign, TextDecoration, TextDecorationStyle, TextShadow,
+    VerticalAlign, apply_text_transform, chrome_normal_line_height,
+};
+pub use transform_props::{
+    Isolation, MixBlendMode, TransformOp, TransformOrigin, compose_affine, format_transform_origin,
+};
+pub use transitions::{
+    AnimationDirection, AnimationIterationCount, AnimationPlayState, StepPosition, TimingFunction,
+    TransitionBehavior, TransitionSpec, format_animation_direction_list,
+    format_animation_fill_mode_list, format_animation_iteration_count_list,
+    format_animation_name_list, format_animation_play_state_list, format_time_list_ms,
+    format_timing_function_list, format_transition_behavior_list, format_transition_property,
+    format_transition_shorthand, solve_cubic_bezier,
+};
 pub use types::{
-    AlignItems, BorderRadii, BoxEdges, BoxShadow, Color, ComputedStyle, Display, FlexDirection,
-    FlexWrap, GridLine, GridPlacement, GridTrack, GridTrackBound, GridTracks, InteractionState,
-    JustifyContent, Length, LinearGradient, MAX_GRID_TRACKS, Position, Transform2D, Visibility,
+    AlignKeyword, Alignment, AspectRatio, BoxEdges, Color, ComputedStyle, Display, FlexDirection,
+    FlexWrap, GradientStop, GridLine, GridPlacement, GridTrack, GridTrackBound, GridTracks,
+    InteractionState, Length, LinearGradient, MAX_GRID_TRACKS, Overflow, Position, Transform2D,
+    Visibility,
 };
 pub use values_ext::{
     ImageSetCandidate, SafeAreaInsets, parse_image_set, resolve_env_references, resolve_image_set,
 };
+pub use writing_bidi::ClearMode;
