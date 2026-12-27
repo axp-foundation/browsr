@@ -526,6 +526,9 @@ pub(super) fn apply_matching_transitions(
         let eased = transition_initial_progress(spec);
         if spec.property.eq_ignore_ascii_case("all") {
             for &prop in TRANSITIONABLE_PROPS {
+                if prop == "background-position" {
+                    continue;
+                }
                 apply_single_transition(
                     dom_ptr,
                     slot_index,
@@ -959,5 +962,51 @@ mod tests {
                 "{prop} missing from TRANSITIONABLE_PROPS"
             );
         }
+    }
+
+    #[test]
+    fn transition_all_preserves_multilayer_background_position_y() {
+        let mut prev = ComputedStyle::default();
+        let mut next = ComputedStyle::default();
+        let mut flags = InheritedFlags::default();
+        apply_cascaded_declaration(
+            &mut prev,
+            &mut flags,
+            "background-position-y",
+            "300px, 400px",
+        );
+        apply_cascaded_declaration(
+            &mut next,
+            &mut flags,
+            "background-position-y",
+            "500px, 600px, 700px",
+        );
+        next.transitions.push(TransitionSpec {
+            property: "all".to_owned(),
+            duration_ms: 1000.0,
+            delay_ms: -500.0,
+            timing_function: TimingFunction::Linear,
+            behavior: TransitionBehavior::Normal,
+        });
+        let mut out = next.clone();
+        let empty = FxHashMap::default();
+        apply_matching_transitions(
+            0xBEEF,
+            1,
+            1,
+            &prev,
+            &next,
+            &empty,
+            &empty,
+            &empty,
+            &empty,
+            &mut out,
+            InheritedFlags::default(),
+        );
+        let pos_y = out
+            .background_longhands
+            .as_deref()
+            .and_then(|l| l.position_y.as_deref());
+        assert_eq!(pos_y, Some("400px, 500px, 500px, 450px, 450px, 550px"));
     }
 }
