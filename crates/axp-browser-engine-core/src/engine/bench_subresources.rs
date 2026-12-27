@@ -628,7 +628,19 @@ pub(super) fn find_selector_text(
             && crate::css::selector_list_matches(dom, slot.slot_index, list)
         {
             let text = match styles {
-                Some(map) => dom.inner_text_with_styles(slot.slot_index, map),
+                Some(map) => {
+                    let rendered = dom.inner_text_with_styles(slot.slot_index, map);
+                    if rendered.is_empty()
+                        && map.get(&slot.slot_index).is_some_and(|s| {
+                            s.display != crate::css::Display::None
+                                && s.visibility == crate::css::Visibility::Hidden
+                        })
+                    {
+                        dom.text_content(slot.slot_index)
+                    } else {
+                        rendered
+                    }
+                }
                 None => dom.inner_text(slot.slot_index),
             };
             return (true, Some(text));
@@ -1089,5 +1101,40 @@ mod tests {
             other => panic!("expected QuerySelectorTextResult, got {other:?}"),
         };
         assert_eq!(after_text.as_deref(), Some("chunk:loaded"));
+    }
+
+    #[test]
+    fn query_selector_text_returns_text_content_for_visibility_hidden_element() {
+        let mut renderer = CoreRenderer::new();
+        let html = r#"<!doctype html><html style="visibility:hidden"><body>
+            <div id="wpt-results-json">{"status":0}</div>
+            <div id="hidden-dn" style="display:none">nope</div>
+        </body></html>"#;
+        let reply = renderer
+            .open_url(1, "https://example.test/vis.html", Some(html), Vec::new())
+            .expect("open page");
+        let frame_id = match reply {
+            RendererToHost::Navigated { frame_id, .. } => frame_id,
+            other => panic!("expected Navigated, got {other:?}"),
+        };
+        let RendererToHost::QuerySelectorTextResult { found, text } = renderer
+            .query_selector_text(frame_id, "#wpt-results-json")
+            .expect("query visibility:hidden")
+        else {
+            panic!("expected QuerySelectorTextResult");
+        };
+        assert!(found);
+        assert_eq!(text.as_deref(), Some(r#"{"status":0}"#));
+        let RendererToHost::QuerySelectorTextResult {
+            found: dn_found,
+            text: dn_text,
+        } = renderer
+            .query_selector_text(frame_id, "#hidden-dn")
+            .expect("query display:none")
+        else {
+            panic!("expected QuerySelectorTextResult");
+        };
+        assert!(dn_found);
+        assert_eq!(dn_text.as_deref(), Some(""));
     }
 }
