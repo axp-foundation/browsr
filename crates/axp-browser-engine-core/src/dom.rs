@@ -167,8 +167,8 @@ pub struct SlabDom {
     pub(crate) style_slots: Vec<u32>,
     pub(crate) style_epoch: u64,
     pub(crate) has_element_in_style: bool,
-    pub(crate) style_dirty_roots: Vec<u32>,
-    pub(crate) style_full_dirty: bool,
+    pub(crate) dom_id: crate::dom_style_dirty::DomInstanceId,
+    pub(crate) style_dirty: crate::dom_style_dirty::StyleDirtyLog,
     pub(crate) has_utf8_bom: bool,
     pub(crate) index_tracker: crate::dom_ops::DomIndexTracker,
 }
@@ -196,8 +196,8 @@ impl SlabDom {
             style_slots: Vec::new(),
             style_epoch: 0,
             has_element_in_style: false,
-            style_dirty_roots: Vec::new(),
-            style_full_dirty: true,
+            dom_id: crate::dom_style_dirty::DomInstanceId::next(),
+            style_dirty: crate::dom_style_dirty::StyleDirtyLog::new(),
             has_utf8_bom: false,
             index_tracker: crate::dom_ops::DomIndexTracker::default(),
         };
@@ -280,8 +280,7 @@ impl SlabDom {
         self.mutation_epoch = self.mutation_epoch.wrapping_add(1);
         if affects_style {
             self.style_epoch = self.style_epoch.wrapping_add(1);
-            self.style_full_dirty = true;
-            self.style_dirty_roots.clear();
+            self.mark_full_style_dirty();
         } else {
             self.mark_style_dirty(slot_index);
         }
@@ -505,6 +504,7 @@ impl SlabDom {
             }
             self.mutation_epoch = self.mutation_epoch.wrapping_add(1);
             self.mark_style_dirty(parent);
+            self.note_child_detached_for_style(parent, child);
             self.note_subtree_removed_for_index(parent, child);
             self.note_child_form_named_change(child);
         }

@@ -375,69 +375,6 @@ impl SlabDom {
         self.index_tracker.events.push(event);
     }
 
-    /// Mark `slot_index` as needing an incremental style restyle.
-    ///
-    /// Switches to full restyle when deduplicated dirty roots reach `2048`.
-    pub fn mark_style_dirty(&mut self, slot_index: u32) {
-        const MAX_DIRTY_ROOTS: usize = 2048;
-        let roots = &mut self.style_dirty_roots;
-        if self.style_full_dirty || roots.last() == Some(&slot_index) {
-            return;
-        }
-        if roots.len() <= 32 && roots.contains(&slot_index) {
-            return;
-        }
-        if roots.len() >= MAX_DIRTY_ROOTS {
-            roots.sort_unstable();
-            roots.dedup();
-            if roots.binary_search(&slot_index).is_ok() {
-                return;
-            }
-            if roots.len() >= MAX_DIRTY_ROOTS {
-                self.style_full_dirty = true;
-                roots.clear();
-                return;
-            }
-        }
-        roots.push(slot_index);
-    }
-
-    /// Force the next style pass to recompute styles for the full document.
-    pub fn mark_full_style_dirty(&mut self) {
-        self.style_full_dirty = true;
-        self.style_dirty_roots.clear();
-    }
-
-    /// Clear all pending incremental and full style dirty flags.
-    pub fn clear_style_dirty(&mut self) {
-        self.style_full_dirty = false;
-        self.style_dirty_roots.clear();
-    }
-
-    /// Take `(full_dirty, dirty_roots)` and clear the pending dirty state.
-    pub fn take_style_dirty(&mut self) -> (bool, Vec<u32>) {
-        let full = self.style_full_dirty;
-        self.style_full_dirty = false;
-        let mut roots = std::mem::take(&mut self.style_dirty_roots);
-        if roots.len() > 1 {
-            roots.sort_unstable();
-            roots.dedup();
-        }
-        (full, roots)
-    }
-
-    /// Return `true` when the next style pass must perform a full restyle.
-    #[must_use]
-    pub fn is_style_full_dirty(&self) -> bool {
-        self.style_full_dirty
-    }
-
-    /// Return the currently queued incremental style dirty roots.
-    #[must_use]
-    pub fn style_dirty_roots(&self) -> &[u32] {
-        &self.style_dirty_roots
-    }
-
     pub(crate) fn set_links(&mut self, slot: u32, parent: u32, prev: u32, next: u32) {
         if let Some(s) = self.slots.get_mut(slot as usize).and_then(Option::as_mut) {
             (s.parent, s.prev_sibling, s.next_sibling) = (parent, prev, next);
@@ -523,13 +460,34 @@ impl SlabDom {
 
     pub(crate) fn note_child_inserted_for_style(&mut self, parent: u32, child: u32) {
         self.note_subtree_inserted_for_index(parent, child);
-        if !self.style_slots.is_empty()
-            && self
-                .get(parent)
-                .is_some_and(|p| p.tag().is_some_and(|t| t.eq_ignore_ascii_case("style")))
-            && self.get(child).is_some_and(NodeSlot::is_real_element)
-        {
-            self.has_element_in_style = true;
+        if self.style_slots.is_empty() {
+            return;
+        }
+        let parent_is_style = self
+            .get(parent)
+            .is_some_and(|p| p.tag().is_some_and(|t| t.eq_ignore_ascii_case("style")));
+        let child_is_style = self
+            .get(child)
+            .and_then(NodeSlot::tag)
+            .is_some_and(|t| t.eq_ignore_ascii_case("style"));
+        if parent_is_style || child_is_style || self.slot_affects_style(parent) {
+            if parent_is_style && self.get(child).is_some_and(NodeSlot::is_real_element) {
+                self.has_element_in_style = true;
+            }
+            self.style_epoch = self.style_epoch.wrapping_add(1);
+            self.mark_full_style_dirty();
+        }
+    }
+
+    pub(crate) fn note_child_detached_for_style(&mut self, parent: u32, child: u32) {
+        if self.style_slots.is_empty() {
+            return;
+        }
+        let child_is_style = self
+            .get(child)
+            .and_then(NodeSlot::tag)
+            .is_some_and(|t| t.eq_ignore_ascii_case("style"));
+        if child_is_style || self.slot_affects_style(parent) {
             self.style_epoch = self.style_epoch.wrapping_add(1);
             self.mark_full_style_dirty();
         }

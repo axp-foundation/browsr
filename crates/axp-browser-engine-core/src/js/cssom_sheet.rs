@@ -109,6 +109,18 @@ pub(crate) fn install_cssom_and_geometry_apis(
     super::cssom_fonts::install_font_apis(vm, window, doc)
 }
 
+/// Return `true` if `doc_id` has any active (non-disabled, non-empty) adopted stylesheet.
+#[must_use]
+pub(crate) fn has_adopted_css_for_doc(vm: &Vm, doc_id: Option<u32>) -> bool {
+    let Some(handles) = adopted_gc_root(vm).and_then(|gc| gc.sheets.get(&doc_id)) else {
+        return false;
+    };
+    handles.iter().any(|&h| {
+        vm.host_data::<CssStyleSheetData>(h)
+            .is_some_and(|s| !s.disabled && !s.rules.is_empty())
+    })
+}
+
 /// Return active (non-disabled) CSS rule texts from `document.adoptedStyleSheets` for `doc_id`.
 #[must_use]
 pub(crate) fn active_adopted_css_for_doc(vm: &Vm, doc_id: Option<u32>) -> Vec<String> {

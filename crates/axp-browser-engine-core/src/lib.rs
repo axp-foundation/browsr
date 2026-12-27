@@ -7,6 +7,7 @@ mod dom_mutate;
 mod dom_offsets;
 mod dom_ops;
 mod dom_simple_fragment;
+mod dom_style_dirty;
 mod engine;
 mod error;
 mod font_decode;

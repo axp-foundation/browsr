@@ -102,8 +102,18 @@ struct RuleSetCacheKey {
     total_bytes: usize,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct RuleSetEpochKey {
+    dom_id: u64,
+    style_epoch: u64,
+    media_env_key: u64,
+    extra_hash: u64,
+}
+
 struct RuleSetCache {
     entries: FxHashMap<RuleSetCacheKey, Arc<CompiledRuleSet>>,
+    epoch_entries: FxHashMap<RuleSetEpochKey, Arc<CompiledRuleSet>>,
+    epoch_order: VecDeque<RuleSetEpochKey>,
     order: VecDeque<RuleSetCacheKey>,
 }
 
@@ -111,12 +121,32 @@ impl RuleSetCache {
     fn new() -> Self {
         Self {
             entries: FxHashMap::default(),
+            epoch_entries: FxHashMap::default(),
+            epoch_order: VecDeque::new(),
             order: VecDeque::new(),
         }
     }
 
     fn get(&self, key: &RuleSetCacheKey) -> Option<Arc<CompiledRuleSet>> {
         self.entries.get(key).cloned()
+    }
+
+    fn get_by_epoch(&self, key: &RuleSetEpochKey) -> Option<Arc<CompiledRuleSet>> {
+        self.epoch_entries.get(key).cloned()
+    }
+
+    fn insert_epoch(&mut self, key: RuleSetEpochKey, compiled: Arc<CompiledRuleSet>) {
+        if self.epoch_entries.contains_key(&key) {
+            return;
+        }
+        while self.epoch_order.len() >= MAX_CACHED_RULESETS {
+            let Some(oldest) = self.epoch_order.pop_front() else {
+                break;
+            };
+            self.epoch_entries.remove(&oldest);
+        }
+        self.epoch_order.push_back(key);
+        self.epoch_entries.insert(key, compiled);
     }
 
     fn insert(&mut self, key: RuleSetCacheKey, compiled: Arc<CompiledRuleSet>) {
@@ -147,6 +177,29 @@ pub(super) fn get_or_compile_ruleset(
     extra_css: &[&str],
 ) -> Arc<CompiledRuleSet> {
     let env_key = media_env_key(env);
+    let extra_hash = if extra_css.is_empty() {
+        0
+    } else {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        for css in extra_css {
+            let ch = fnv1a_hash(css.as_bytes());
+            for b in ch.to_le_bytes().into_iter().chain(css.len().to_le_bytes()) {
+                h ^= u64::from(b);
+                h = h.wrapping_mul(0x0100_0000_01b3);
+            }
+        }
+        h
+    };
+    let epoch_key = RuleSetEpochKey {
+        dom_id: dom.instance_id(),
+        style_epoch: dom.style_epoch(),
+        media_env_key: env_key,
+        extra_hash,
+    };
+    if let Some(hit) = RULESET_CACHE.with(|cache| cache.borrow().get_by_epoch(&epoch_key)) {
+        return hit;
+    }
+
     let style_texts = super::single_style::collect_style_texts_fast(dom);
 
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
@@ -173,6 +226,7 @@ pub(super) fn get_or_compile_ruleset(
         total_bytes,
     };
     if let Some(hit) = RULESET_CACHE.with(|cache| cache.borrow().get(&key)) {
+        RULESET_CACHE.with(|cache| cache.borrow_mut().insert_epoch(epoch_key, Arc::clone(&hit)));
         return hit;
     }
 
@@ -214,7 +268,11 @@ pub(super) fn get_or_compile_ruleset(
         has_custom_props,
         has_container_queries,
     });
-    RULESET_CACHE.with(|cache| cache.borrow_mut().insert(key, Arc::clone(&compiled)));
+    RULESET_CACHE.with(|cache| {
+        let mut c = cache.borrow_mut();
+        c.insert(key, Arc::clone(&compiled));
+        c.insert_epoch(epoch_key, Arc::clone(&compiled));
+    });
     compiled
 }
 
