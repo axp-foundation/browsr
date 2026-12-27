@@ -1465,11 +1465,12 @@ mod tests {
 
     #[tokio::test]
     async fn fetch_page_subresources_returns_status_zero_sentinel_on_fetch_transport_failure() {
-        let listener = TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("bind loopback listener");
-        let closed_addr = listener.local_addr().expect("listener addr");
-        drop(listener);
+        // Bound without `listen`, so connections are refused and no other test can take the port.
+        let reserved = tokio::net::TcpSocket::new_v4().expect("loopback socket");
+        reserved
+            .bind("127.0.0.1:0".parse().expect("loopback addr"))
+            .expect("reserve loopback port");
+        let closed_addr = reserved.local_addr().expect("reserved addr");
 
         let client = build_loopback_network_client().expect("loopback client");
         let base_url = format!("http://{closed_addr}/index.html");
