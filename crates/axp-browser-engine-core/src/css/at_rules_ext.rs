@@ -39,7 +39,13 @@ pub struct ContainerSize {
     pub width: f32,
     /// Container block/vertical height in CSS pixels.
     pub height: f32,
+    /// Optional `container-type` declared on the ancestor (for example `inline-size`).
+    pub container_type: Option<String>,
 }
+
+use super::container_style::{
+    StyleQueryMetrics, eval_style_range, is_block_axis_feature, is_inline_size_only,
+};
 
 /// Parsed CSS `@scope (<root>) to (<limit>)` rule prelude.
 #[derive(Debug, Clone)]
@@ -115,22 +121,20 @@ fn parse_import_url(src: &str) -> Option<(String, &str)> {
         let url = unquote(arg);
         return (!url.is_empty()).then(|| (url.to_owned(), after));
     }
-    let first = src.as_bytes().first()?;
-    if *first == b'"' || *first == b'\'' {
-        let quote = *first as char;
-        let mut escaped = false;
-        for (idx, ch) in src[1..].char_indices() {
-            if escaped {
-                escaped = false;
-                continue;
-            }
-            if ch == '\\' {
-                escaped = true;
-            } else if ch == quote {
-                let url = src[1..1 + idx].trim();
-                let after = &src[1 + idx + 1..];
-                return (!url.is_empty()).then(|| (url.to_owned(), after));
-            }
+    let first = *src.as_bytes().first()?;
+    if first != b'"' && first != b'\'' {
+        return None;
+    }
+    let quote = first as char;
+    let mut escaped = false;
+    for (idx, ch) in src[1..].char_indices() {
+        if escaped {
+            escaped = false;
+        } else if ch == '\\' {
+            escaped = true;
+        } else if ch == quote {
+            let url = src[1..1 + idx].trim();
+            return (!url.is_empty()).then(|| (url.to_owned(), &src[1 + idx + 1..]));
         }
     }
     None
@@ -207,7 +211,7 @@ pub fn parse_container_prelude(prelude: &str) -> Option<ContainerQuery> {
             rest
         };
         let cond = cond_start.trim();
-        if kw.eq_ignore_ascii_case("not") {
+        if kw.eq_ignore_ascii_case("not") || kw.eq_ignore_ascii_case("style") {
             return Some(ContainerQuery {
                 name: None,
                 condition: trimmed.to_owned(),
@@ -226,57 +230,80 @@ pub fn parse_container_prelude(prelude: &str) -> Option<ContainerQuery> {
 /// Evaluate a [`ContainerQuery`] against ancestor [`ContainerSize`] records (nearest-first).
 #[must_use]
 pub fn eval_container_query(query: &ContainerQuery, ancestors: &[ContainerSize]) -> bool {
+    eval_container_query_with_style(query, ancestors, None)
+}
+
+pub(super) fn eval_container_query_with_style(
+    query: &ContainerQuery,
+    ancestors: &[ContainerSize],
+    style_metrics: Option<StyleQueryMetrics>,
+) -> bool {
     let target = ancestors.iter().find(|c| match query.name.as_deref() {
         None => true,
         Some(want) => c
             .name
             .as_deref()
-            .is_some_and(|have| have.eq_ignore_ascii_case(want)),
+            .is_some_and(|h| h.eq_ignore_ascii_case(want)),
     });
-    let Some(container) = target else {
-        return false;
-    };
-    eval_container_condition(&query.condition, container)
+    eval_container_condition(&query.condition, target, style_metrics) == Some(true)
 }
 
-fn eval_container_condition(cond: &str, size: &ContainerSize) -> bool {
+fn eval_container_condition(
+    cond: &str,
+    size: Option<&ContainerSize>,
+    sm: Option<StyleQueryMetrics>,
+) -> Option<bool> {
     let trimmed = cond.trim();
     if trimmed.is_empty() {
-        return false;
+        return Some(false);
     }
     let or_parts = split_top_level_keyword(trimmed, "or");
     if or_parts.len() > 1 {
-        return or_parts
-            .into_iter()
-            .any(|p| eval_container_condition(p, size));
+        let mut any_true = false;
+        for p in or_parts {
+            any_true |= eval_container_condition(p, size, sm)?;
+        }
+        return Some(any_true);
     }
     let and_parts = split_top_level_keyword(trimmed, "and");
     if and_parts.len() > 1 {
-        return and_parts
-            .into_iter()
-            .all(|p| eval_container_condition(p, size));
+        let mut all_true = true;
+        for p in and_parts {
+            all_true &= eval_container_condition(p, size, sm)?;
+        }
+        return Some(all_true);
     }
     if let Some(after) = strip_bare_keyword(trimmed, "not") {
-        return !eval_container_condition(after, size);
+        return eval_container_condition(after, size, sm).map(|b| !b);
     }
-    if let Some(inner) = strip_outer_parens(trimmed) {
-        let inner_t = inner.trim();
-        if inner_t.contains(':') || has_range_op(inner_t) {
-            return eval_container_feature(inner_t, size);
-        }
-        if inner_t.eq_ignore_ascii_case("orientation") {
-            return size.width > 0.0 && size.height > 0.0;
-        }
-        return eval_container_condition(inner_t, size);
+    if let Some((arg, after)) = strip_fn_call(trimmed, "style")
+        && after.trim().is_empty()
+    {
+        return eval_style_range(arg.trim(), sm.unwrap_or_default());
     }
-    false
+    let inner = strip_outer_parens(trimmed)?.trim();
+    if inner.contains(':') || has_range_op(inner) {
+        return eval_container_feature(inner, size?);
+    }
+    if inner.eq_ignore_ascii_case("orientation") {
+        let s = size?;
+        return if is_inline_size_only(s) {
+            None
+        } else {
+            Some(s.width > 0.0 && s.height > 0.0)
+        };
+    }
+    eval_container_condition(inner, size, sm)
 }
 
-fn eval_container_feature(feature: &str, size: &ContainerSize) -> bool {
+fn eval_container_feature(feature: &str, size: &ContainerSize) -> Option<bool> {
     if let Some((name, val)) = feature.split_once(':') {
         let n = name.trim().to_ascii_lowercase();
+        if is_inline_size_only(size) && is_block_axis_feature(&n) {
+            return None;
+        }
         let v = val.trim().to_ascii_lowercase();
-        return match n.as_str() {
+        return Some(match n.as_str() {
             "min-width" | "min-inline-size" => parse_px_len(&v).is_some_and(|px| size.width >= px),
             "max-width" | "max-inline-size" => parse_px_len(&v).is_some_and(|px| size.width <= px),
             "width" | "inline-size" => {
@@ -306,46 +333,44 @@ fn eval_container_feature(feature: &str, size: &ContainerSize) -> bool {
                     && parse_ratio(&v).is_some_and(|r| (size.width / size.height) <= r)
             }
             _ => false,
-        };
+        });
     }
     eval_container_range(feature, size)
 }
 
-fn eval_container_range(feature: &str, size: &ContainerSize) -> bool {
-    let ops = [">=", "<=", ">", "<", "="];
+fn eval_container_range(feature: &str, size: &ContainerSize) -> Option<bool> {
+    let inline_only = is_inline_size_only(size);
+    let check_axis =
+        |tok: &str| inline_only && is_block_axis_feature(&tok.trim().to_ascii_lowercase());
     if let Some((lhs, op1, mid, op2, rhs)) = split_double_range(feature) {
-        let Some(actual) = container_range_actual(mid, size) else {
-            return false;
-        };
+        if check_axis(mid) {
+            return None;
+        }
+        let actual = container_range_actual(mid, size)?;
         let is_ratio = mid.trim().eq_ignore_ascii_case("aspect-ratio");
-        let (Some(lo), Some(hi)) = (
-            parse_range_target(lhs, is_ratio),
-            parse_range_target(rhs, is_ratio),
-        ) else {
-            return false;
-        };
-        return cmp_range(lo, op1, actual) && cmp_range(actual, op2, hi);
+        let (lo, hi) = (
+            parse_range_target(lhs, is_ratio)?,
+            parse_range_target(rhs, is_ratio)?,
+        );
+        return Some(cmp_range(lo, op1, actual) && cmp_range(actual, op2, hi));
     }
-    for op in ops {
+    for op in [">=", "<=", ">", "<", "="] {
         if let Some((lhs, rhs)) = feature.split_once(op) {
+            if check_axis(lhs) || check_axis(rhs) {
+                return None;
+            }
             if let Some(actual) = container_range_actual(lhs, size) {
                 let is_ratio = lhs.trim().eq_ignore_ascii_case("aspect-ratio");
-                let Some(t) = parse_range_target(rhs, is_ratio) else {
-                    return false;
-                };
-                return cmp_range(actual, op, t);
+                return Some(cmp_range(actual, op, parse_range_target(rhs, is_ratio)?));
             }
             if let Some(actual) = container_range_actual(rhs, size) {
                 let is_ratio = rhs.trim().eq_ignore_ascii_case("aspect-ratio");
-                let Some(t) = parse_range_target(lhs, is_ratio) else {
-                    return false;
-                };
-                return cmp_range(t, op, actual);
+                return Some(cmp_range(parse_range_target(lhs, is_ratio)?, op, actual));
             }
-            return false;
+            return Some(false);
         }
     }
-    false
+    Some(false)
 }
 
 fn container_range_actual(token: &str, size: &ContainerSize) -> Option<f32> {
@@ -365,7 +390,7 @@ fn parse_range_target(token: &str, is_ratio: bool) -> Option<f32> {
     }
 }
 
-fn cmp_range(lhs: f32, op: &str, rhs: f32) -> bool {
+pub(super) fn cmp_range(lhs: f32, op: &str, rhs: f32) -> bool {
     match op {
         ">=" => lhs >= rhs,
         "<=" => lhs <= rhs,
@@ -376,21 +401,16 @@ fn cmp_range(lhs: f32, op: &str, rhs: f32) -> bool {
     }
 }
 
-fn split_double_range(feature: &str) -> Option<(&str, &str, &str, &str, &str)> {
-    let find_first_op = |s: &str| -> Option<(usize, &str)> {
-        let mut best: Option<(usize, &str)> = None;
-        for op in [">=", "<=", ">", "<", "="] {
-            if let Some(idx) = s.find(op)
-                && best.is_none_or(|(b, _)| idx < b)
-            {
-                best = Some((idx, op));
-            }
-        }
-        best
+pub(super) fn split_double_range(feature: &str) -> Option<(&str, &str, &str, &str, &str)> {
+    let find_op = |s: &str| {
+        [">=", "<=", ">", "<", "="]
+            .into_iter()
+            .filter_map(|op| s.find(op).map(|i| (i, op)))
+            .min_by_key(|&(i, _)| i)
     };
-    let (i1, op1) = find_first_op(feature)?;
+    let (i1, op1) = find_op(feature)?;
     let rest1 = &feature[i1 + op1.len()..];
-    let (i2, op2) = find_first_op(rest1)?;
+    let (i2, op2) = find_op(rest1)?;
     Some((
         feature[..i1].trim(),
         op1,
@@ -583,8 +603,8 @@ fn scope_root_matches(dom: &SlabDom, candidate: u32, scope: &ScopeRule) -> bool 
 }
 
 fn scope_limit_matches_at(dom: &SlabDom, node: u32, root: u32, scope: &ScopeRule) -> bool {
-    if let Some(ref limit) = scope.limit {
-        return limit.selectors.iter().any(|sel| {
+    let matches_list = |list: &SelectorList| {
+        list.selectors.iter().any(|sel| {
             // Per CSS Cascade 6 §2.5.4, `<scope-end>` without `:scope` is implicitly
             // `:scope <scope-end>`, which cannot match the scope root itself.
             if node == root && !selector_uses_scope(sel) {
@@ -594,22 +614,15 @@ fn scope_limit_matches_at(dom: &SlabDom, node: u32, root: u32, scope: &ScopeRule
                 selectors: vec![sel.clone()],
             };
             selector_list_matches_with_scope(dom, node, &single, Some(root))
-        });
-    }
-    let Some(ref raw) = scope.limit_raw else {
-        return false;
-    };
-    parse_selector_list_strict(raw).is_ok_and(|list| {
-        list.selectors.iter().any(|sel| {
-            if node == root && !selector_uses_scope(sel) {
-                return false;
-            }
-            let single = SelectorList {
-                selectors: vec![sel.clone()],
-            };
-            selector_list_matches_with_scope(dom, node, &single, Some(root))
         })
-    })
+    };
+    if let Some(ref limit) = scope.limit {
+        return matches_list(limit);
+    }
+    scope
+        .limit_raw
+        .as_deref()
+        .is_some_and(|raw| parse_selector_list_strict(raw).is_ok_and(|l| matches_list(&l)))
 }
 
 fn parse_px_len(value: &str) -> Option<f32> {
@@ -669,18 +682,13 @@ pub(super) fn strip_outer_parens(src: &str) -> Option<&str> {
 }
 
 fn strip_bare_keyword<'a>(src: &'a str, kw: &str) -> Option<&'a str> {
-    let trimmed = src.trim_start();
-    if trimmed.len() >= kw.len()
-        && trimmed
-            .get(..kw.len())
-            .is_some_and(|head| head.eq_ignore_ascii_case(kw))
-    {
-        let after = &trimmed[kw.len()..];
-        if after.is_empty() || after.starts_with(|c: char| c.is_ascii_whitespace() || c == '(') {
-            return Some(after.trim_start());
-        }
-    }
-    None
+    let t = src.trim_start();
+    let after = t
+        .get(..kw.len())
+        .filter(|h| h.eq_ignore_ascii_case(kw))
+        .and_then(|_| t.get(kw.len()..))?;
+    (after.is_empty() || after.starts_with(|c: char| c.is_ascii_whitespace() || c == '('))
+        .then(|| after.trim_start())
 }
 
 pub(super) fn split_top_level_keyword<'a>(src: &'a str, kw: &str) -> Vec<&'a str> {
@@ -815,6 +823,7 @@ mod tests {
             name: Some("card".to_owned()),
             width: 500.0,
             height: 250.0,
+            container_type: Some("size".to_owned()),
         }];
         let q1 = parse_container_prelude("card (min-width: 400px)").expect("q1");
         assert!(eval_container_query(&q1, &ancestors));
@@ -882,6 +891,7 @@ mod tests {
             name: None,
             width: 200.0,
             height: 100.0,
+            container_type: Some("size".to_owned()),
         }];
         let q_land = parse_container_prelude("(orientation: landscape)").expect("q_land");
         assert!(eval_container_query(&q_land, &landscape));
@@ -889,5 +899,118 @@ mod tests {
         assert!(!eval_container_query(&q_port, &landscape));
         let q_bool = parse_container_prelude("(orientation)").expect("q_bool");
         assert!(eval_container_query(&q_bool, &landscape));
+    }
+
+    #[test]
+    fn rejects_block_axis_queries_on_inline_size_container() {
+        let inline_only = vec![ContainerSize {
+            name: None,
+            width: 200.0,
+            height: 100.0,
+            container_type: Some("inline-size".to_owned()),
+        }];
+        for q_true in [
+            "(width > 0px)",
+            "(inline-size > 0px)",
+            "not (width < 0px)",
+            "not (inline-size < 0px)",
+        ] {
+            let q = parse_container_prelude(q_true).expect(q_true);
+            assert!(
+                eval_container_query(&q, &inline_only),
+                "expected true: {q_true}"
+            );
+        }
+        for q_false in [
+            "(height > 0px)",
+            "((height > 0px) or (width > 0px))",
+            "((width > 0px) or (height > 0px))",
+            "((orientation: landscape) or (width > 0px))",
+            "((width > 0px) or (orientation: landscape))",
+            "((height > 0px) or (orientation: landscape))",
+            "(block-size > 0px)",
+            "not (height < 0px)",
+            "not (block-size < 0px)",
+            "not (orientation)",
+        ] {
+            let q = parse_container_prelude(q_false).expect(q_false);
+            assert!(
+                !eval_container_query(&q, &inline_only),
+                "expected false: {q_false}"
+            );
+        }
+    }
+
+    #[test]
+    fn evaluates_style_range_queries_with_metrics() {
+        let m_init = StyleQueryMetrics {
+            font_size: 16.0,
+            root_font_size: 16.0,
+            line_height: 22.4,
+            root_line_height: 19.2,
+        };
+        let q_rem = parse_container_prelude("style(1rem > 20px)").expect("rem");
+        let q_em = parse_container_prelude("style(1em > 20px)").expect("em");
+        let q_rlh1 = parse_container_prelude("style(1rlh > 28px)").expect("rlh1");
+        let q_rlh2 = parse_container_prelude("style(1rlh > 30px)").expect("rlh2");
+        let q_lh1 = parse_container_prelude("style(1lh > 40px)").expect("lh1");
+        let q_lh2 = parse_container_prelude("style(1lh > 45px)").expect("lh2");
+        assert!(!eval_container_query_with_style(&q_rem, &[], Some(m_init)));
+        assert!(!eval_container_query_with_style(&q_rlh1, &[], Some(m_init)));
+
+        let m_root_fs = StyleQueryMetrics {
+            root_font_size: 24.0,
+            root_line_height: 28.8,
+            ..m_init
+        };
+        assert!(eval_container_query_with_style(
+            &q_rem,
+            &[],
+            Some(m_root_fs)
+        ));
+        assert!(!eval_container_query_with_style(
+            &q_em,
+            &[],
+            Some(m_root_fs)
+        ));
+        assert!(eval_container_query_with_style(
+            &q_rlh1,
+            &[],
+            Some(m_root_fs)
+        ));
+        assert!(!eval_container_query_with_style(
+            &q_rlh2,
+            &[],
+            Some(m_root_fs)
+        ));
+
+        let m_root_lh = StyleQueryMetrics {
+            root_line_height: 36.0,
+            ..m_root_fs
+        };
+        assert!(eval_container_query_with_style(
+            &q_rlh2,
+            &[],
+            Some(m_root_lh)
+        ));
+
+        let m_em = StyleQueryMetrics {
+            font_size: 24.0,
+            ..m_root_lh
+        };
+        assert!(eval_container_query_with_style(&q_em, &[], Some(m_em)));
+
+        let m_lh1 = StyleQueryMetrics {
+            line_height: 42.0,
+            ..m_root_lh
+        };
+        assert!(eval_container_query_with_style(&q_lh1, &[], Some(m_lh1)));
+        assert!(!eval_container_query_with_style(&q_lh2, &[], Some(m_lh1)));
+
+        let m_lh2 = StyleQueryMetrics {
+            line_height: 48.0,
+            ..m_root_lh
+        };
+        assert!(eval_container_query_with_style(&q_lh2, &[], Some(m_lh2)));
     }
 }

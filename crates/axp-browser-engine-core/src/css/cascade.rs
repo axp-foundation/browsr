@@ -8,11 +8,16 @@ use crate::dom::{NodeKind, NodeSlot, ShadowMode, SlabDom};
 use super::anim_eval::{FullCascadeGuard, apply_active_keyframes, apply_css_transitions};
 use super::at_rules::MediaEnv;
 use super::at_rules_ext::{
-    ContainerSize, eval_container_query, matching_scope_roots_with_distance, selector_uses_scope,
+    ContainerSize, eval_container_query_with_style, matching_scope_roots_with_distance,
+    selector_uses_scope,
 };
 use super::cascade_decl::{
-    CascadeOrigins, apply_container_filters, apply_inherited_fallbacks, apply_with_vars,
-    has_list_ancestor, partition_inline_decls, resolves_first,
+    apply_container_filters, apply_inherited_fallbacks, has_list_ancestor, partition_inline_decls,
+    resolves_first,
+};
+pub(super) use super::container_style::compute_container_size;
+use super::container_style::{
+    LayerKey, StyleQueryMetrics, apply_layered_decls, apply_two_pass_layered_decls,
 };
 use super::custom_props::{CustomPropScope, collect_custom_props};
 use super::intern::ElementAtomCache;
@@ -24,7 +29,7 @@ use super::pseudo_props::{ContentValue, PseudoElementKind};
 use super::rule_index::{RuleScratch, RuleSet, get_or_compile_ruleset};
 use super::style_map::{FxHashMap, StyleInterner, StyleMap};
 use super::types::{
-    ComputedStyle, Declaration, Display, InheritedFlags, InteractionState, Length, StyleRule,
+    ComputedStyle, Declaration, Display, InheritedFlags, InteractionState, StyleRule,
 };
 use super::ua_defaults::ua_default_style;
 use super::units::LengthContext;
@@ -45,6 +50,7 @@ pub(super) struct CascadeScratch {
     matched_rules: Vec<(usize, usize)>,
     normal_sheet: Vec<(NormalSortKey, usize, usize)>,
     important_sheet: Vec<(ImportantSortKey, usize, usize)>,
+    root_line_height: Option<f32>,
 }
 
 /// Compute cascaded styles for every live node in `dom` using default media values.
@@ -356,38 +362,6 @@ pub(super) fn text_child_style(parent_style: &ComputedStyle) -> ComputedStyle {
     }
 }
 
-pub(super) fn compute_container_size(
-    style: &ComputedStyle,
-    env: &MediaEnv,
-    containers: &[ContainerSize],
-) -> ContainerSize {
-    let parent_w = containers.first().map_or(env.viewport_width, |c| c.width);
-    let parent_h = containers.first().map_or(env.viewport_height, |c| c.height);
-    let width = match style.width {
-        Length::Px(px) => px,
-        Length::Percent(pct) => parent_w * pct / 100.0,
-        Length::Calc { px, pct } => parent_w * pct / 100.0 + px,
-        Length::Auto => parent_w,
-        other => other
-            .resolve_viewport_px(env.viewport_width, env.viewport_height)
-            .unwrap_or(parent_w),
-    };
-    let height = match style.height {
-        Length::Px(px) => px,
-        Length::Percent(pct) => parent_h * pct / 100.0,
-        Length::Calc { px, pct } => parent_h * pct / 100.0 + px,
-        Length::Auto => env.viewport_height,
-        other => other
-            .resolve_viewport_px(env.viewport_width, env.viewport_height)
-            .unwrap_or(env.viewport_height),
-    };
-    ContainerSize {
-        name: style.container_name.clone(),
-        width,
-        height,
-    }
-}
-
 type NormalSortKey = (u8, usize, (u32, u32, u32), Reverse<usize>, usize);
 type ImportantSortKey = (u8, usize, (u32, u32, u32), Reverse<usize>, usize);
 
@@ -443,11 +417,6 @@ pub(super) fn resolve_element_style(
     let nested_list = matches!(tag, "ul" | "ol" | "menu" | "dir") && has_list_ancestor(dom, slot);
     let (mut style, direction_set) = ua_default_style(tag, slot, parent_style, nested_list);
     let ua_style = style.clone();
-    let origins = CascadeOrigins {
-        parent: parent_style,
-        ua: &ua_style,
-        prev_layer: None,
-    };
     let mut flags = InheritedFlags {
         direction_set,
         font_size_set: (style.font_size - parent_style.font_size).abs() > f32::EPSILON,
@@ -455,7 +424,7 @@ pub(super) fn resolve_element_style(
         ..InheritedFlags::default()
     };
 
-    collect_matching_rules(dom, slot, tag, cctx, containers, scratch);
+    collect_matching_rules(dom, slot, tag, parent_style, cctx, containers, scratch);
     partition_rule_decls(cctx.rules, scratch);
 
     let inline_decls = slot
@@ -486,40 +455,28 @@ pub(super) fn resolve_element_style(
     let ordered_decls =
         collect_ordered_decls(cctx.rules, scratch, &normal_inline, &important_inline);
 
+    let is_root = dom
+        .get(slot.parent)
+        .is_some_and(|parent| matches!(parent.kind, NodeKind::Document));
     // `font-size` resolves against the parent. Relative lengths then use its result, and
     // flow-relative names use `direction`.
-    flags.lengths = LengthContext {
-        font_size: parent_style.font_size,
-        root_font_size: parent_style.root_font_size,
-        viewport_width: cctx.env.viewport_width,
-        viewport_height: cctx.env.viewport_height,
-    };
-    for &decl in ordered_decls.iter().filter(|decl| resolves_first(decl)) {
-        apply_with_vars(&mut style, &mut flags, &origins, decl, effective_props);
-    }
-    if !flags.font_size_set {
-        style.font_size = parent_style.font_size;
-        flags.font_size_set = true;
-    }
-    if dom
-        .get(slot.parent)
-        .is_some_and(|parent| matches!(parent.kind, NodeKind::Document))
-    {
-        style.root_font_size = style.font_size;
-    }
-    flags.lengths.font_size = style.font_size;
-    flags.lengths.root_font_size = style.root_font_size;
-    if !flags.direction_set {
-        style.direction = parent_style.direction;
-    }
-    if !flags.writing_mode_set {
-        style.writing_mode = parent_style.writing_mode;
-    }
-    for &decl in ordered_decls.iter().filter(|decl| !resolves_first(decl)) {
-        apply_with_vars(&mut style, &mut flags, &origins, decl, effective_props);
-    }
-    if let Some(container) = containers.first() {
-        apply_container_filters(&mut style, &ordered_decls, effective_props, container);
+    apply_two_pass_layered_decls(
+        &mut style,
+        &mut flags,
+        parent_style,
+        &ua_style,
+        &ordered_decls,
+        effective_props,
+        containers,
+        cctx.env,
+        is_root,
+    );
+    if is_root {
+        scratch.root_line_height = Some(
+            style
+                .line_height
+                .resolve_px(style.font_size, style.font_size * 1.2),
+        );
     }
 
     apply_inherited_fallbacks(&mut style, flags, parent_style);
@@ -552,32 +509,32 @@ fn collect_ordered_decls<'a>(
     scratch: &CascadeScratch,
     normal_inline: &[&'a Declaration],
     important_inline: &[&'a Declaration],
-) -> Vec<&'a Declaration> {
+) -> Vec<(LayerKey, &'a Declaration)> {
     let sheet_decl =
         |rule: usize, decl: usize| rules.get(rule).and_then(|r| r.declarations.get(decl));
     const INLINE_NORMAL_GROUP: usize = usize::MAX - 1;
     const INLINE_IMPORTANT_GROUP: usize = usize::MAX;
-    let raw_ordered: Vec<(usize, &'a Declaration)> = scratch
+    let raw_ordered: Vec<(usize, LayerKey, &'a Declaration)> = scratch
         .normal_sheet
         .iter()
-        .filter_map(|&(_, r, d)| sheet_decl(r, d).map(|decl| (r, decl)))
+        .filter_map(|&(k, r, d)| sheet_decl(r, d).map(|decl| (r, (0, k.0, k.1), decl)))
         .chain(
             normal_inline
                 .iter()
-                .map(|&decl| (INLINE_NORMAL_GROUP, decl)),
+                .map(|&d| (INLINE_NORMAL_GROUP, (0, 1, 0), d)),
         )
         .chain(
             scratch
                 .important_sheet
                 .iter()
-                .filter_map(|&(_, r, d)| sheet_decl(r, d).map(|decl| (r, decl))),
+                .filter_map(|&(k, r, d)| sheet_decl(r, d).map(|decl| (r, (1, k.0, k.1), decl))),
         )
         .chain(
             important_inline
                 .iter()
-                .map(|&decl| (INLINE_IMPORTANT_GROUP, decl)),
+                .map(|&d| (INLINE_IMPORTANT_GROUP, (1, 0, 0), d)),
         )
-        .filter(|(_, decl)| !decl.property.starts_with("--"))
+        .filter(|(_, _, decl)| !decl.property.starts_with("--"))
         .collect();
     filter_reverted_rules(&raw_ordered)
 }
@@ -586,6 +543,7 @@ fn collect_matching_rules(
     dom: &SlabDom,
     slot: &NodeSlot,
     tag: &str,
+    parent_style: &ComputedStyle,
     cctx: &CascadeContext<'_>,
     containers: &[ContainerSize],
     scratch: &mut CascadeScratch,
@@ -594,6 +552,14 @@ fn collect_matching_rules(
     if cctx.rules.is_empty() {
         return;
     }
+    let root_fs = parent_style.root_font_size;
+    let fs = parent_style.font_size;
+    let style_metrics = StyleQueryMetrics {
+        font_size: fs,
+        root_font_size: root_fs,
+        line_height: parent_style.line_height.resolve_px(fs, fs * 1.2),
+        root_line_height: scratch.root_line_height.unwrap_or(root_fs * 1.2),
+    };
     let (el_tag, el_id, el_classes) =
         scratch
             .atom_cache
@@ -610,7 +576,7 @@ fn collect_matching_rules(
             continue;
         };
         if let Some(ref cq) = rule.container_query
-            && !eval_container_query(cq, containers)
+            && !eval_container_query_with_style(cq, containers, Some(style_metrics))
         {
             continue;
         }
@@ -716,18 +682,20 @@ fn resolve_pseudo_style(
     }
     normal.sort_by_key(|(key, _, _)| *key);
     important.sort_by_key(|(key, _, _)| *key);
-    let ordered: Vec<&Declaration> = normal
+    let ordered: Vec<(LayerKey, &Declaration)> = normal
         .iter()
-        .chain(important.iter())
-        .filter_map(|(_, r, d)| cctx.rules.get(*r)?.declarations.get(*d))
+        .map(|&(k, r, d)| ((0, k.0, k.1), r, d))
+        .chain(important.iter().map(|&(k, r, d)| ((1, k.0, k.1), r, d)))
+        .filter_map(|(lk, r, d)| {
+            cctx.rules
+                .get(r)?
+                .declarations
+                .get(d)
+                .map(|decl| (lk, decl))
+        })
         .collect();
     let mut style = text_child_style(owner);
     let ua_style = style.clone();
-    let origins = CascadeOrigins {
-        parent: owner,
-        ua: &ua_style,
-        prev_layer: None,
-    };
     let mut flags = InheritedFlags {
         lengths: LengthContext {
             font_size: owner.font_size,
@@ -737,46 +705,58 @@ fn resolve_pseudo_style(
         },
         ..InheritedFlags::default()
     };
-    for &decl in ordered.iter().filter(|d| resolves_first(d)) {
-        apply_with_vars(&mut style, &mut flags, &origins, decl, props);
-    }
+    apply_layered_decls(
+        &mut style,
+        &mut flags,
+        owner,
+        &ua_style,
+        &ordered,
+        props,
+        resolves_first,
+    );
     flags.lengths.font_size = style.font_size;
     flags.lengths.root_font_size = style.root_font_size;
-    for &decl in ordered.iter().filter(|d| !resolves_first(d)) {
-        apply_with_vars(&mut style, &mut flags, &origins, decl, props);
-    }
+    apply_layered_decls(
+        &mut style,
+        &mut flags,
+        owner,
+        &ua_style,
+        &ordered,
+        props,
+        |d| !resolves_first(d),
+    );
     if let Some(container) = containers.first() {
-        apply_container_filters(&mut style, &ordered, props, container);
+        let decl_refs: Vec<&Declaration> = ordered.iter().map(|(_, d)| *d).collect();
+        apply_container_filters(&mut style, &decl_refs, props, container);
     }
     apply_inherited_fallbacks(&mut style, flags, owner);
     Some(style)
 }
 
 /// Remove declarations from rules whose winning declaration for a property is `revert-rule`.
-fn filter_reverted_rules<'a>(ordered: &[(usize, &'a Declaration)]) -> Vec<&'a Declaration> {
+fn filter_reverted_rules<'a>(
+    ordered: &[(usize, LayerKey, &'a Declaration)],
+) -> Vec<(LayerKey, &'a Declaration)> {
     let mut winning_per_rule_prop: FxHashMap<(usize, &str), bool> = FxHashMap::default();
-    for &(group, decl) in ordered {
+    for &(group, _, decl) in ordered {
         let is_revert_rule = decl.value.trim().eq_ignore_ascii_case("revert-rule");
         winning_per_rule_prop.insert((group, decl.property.as_ref()), is_revert_rule);
     }
     ordered
         .iter()
-        .filter_map(|&(group, decl)| {
-            if winning_per_rule_prop
+        .filter_map(|&(group, layer_key, decl)| {
+            (!winning_per_rule_prop
                 .get(&(group, decl.property.as_ref()))
                 .copied()
-                .unwrap_or(false)
-            {
-                None
-            } else {
-                Some(decl)
-            }
+                .unwrap_or(false))
+            .then_some((layer_key, decl))
         })
         .collect()
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::types::Length;
     use crate::dom::parse_html_chunked;
 
     use super::*;
@@ -1506,5 +1486,34 @@ mod tests {
             out,
             "t2_ONLY_a=rgb(0, 0, 0)|t2_ONLY_as=rgb(0, 0, 0)|t1_as=rgb(0, 128, 0)|t1_bs=rgb(0, 0, 0)|t2_a=rgb(0, 0, 0)|t2_as=rgb(0, 0, 0)|t3_a=rgb(0, 128, 0)|t3_as=rgb(0, 0, 0)"
         );
+    }
+
+    #[test]
+    fn revert_layer_restores_logical_shorthands_with_variables() {
+        let html = r#"<style>
+            @layer base, override;
+            @layer base {
+                .pb { --p: 10px; padding-block: var(--p); }
+                .pb2 { --p1: 10px; --p2: 20px; padding-block: var(--p1) var(--p2); }
+                .mi { --m: 5px; margin-inline: var(--m); }
+            }
+            @layer override {
+                .pb, .pb2, .mi { padding-block: revert-layer; margin-inline: revert-layer; }
+            }
+        </style>
+        <div id="pb" class="pb"></div>
+        <div id="pb2" class="pb2"></div>
+        <div id="mi" class="mi"></div>"#;
+        let dom = parse_html_chunked(html);
+        let styles = compute_styles(&dom);
+        let pb = styles.get(&find_slot_by_id(&dom, "pb")).expect("pb");
+        assert_eq!(pb.padding.top, 10.0);
+        assert_eq!(pb.padding.bottom, 10.0);
+        let pb2 = styles.get(&find_slot_by_id(&dom, "pb2")).expect("pb2");
+        assert_eq!(pb2.padding.top, 10.0);
+        assert_eq!(pb2.padding.bottom, 20.0);
+        let mi = styles.get(&find_slot_by_id(&dom, "mi")).expect("mi");
+        assert_eq!(mi.margin.left, 5.0);
+        assert_eq!(mi.margin.right, 5.0);
     }
 }

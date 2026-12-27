@@ -8,10 +8,14 @@ use ecmar::heap::CellRef;
 use ecmar::{EcmaResult, Handle, HostData, JsValue, Vm};
 
 use crate::css::{
-    ActiveTransitionSnapshot, active_transitions_for_dom, active_transitions_for_element,
-    cancel_active_transition, finish_active_transition, get_active_transition_time,
-    set_active_transition_time,
+    ActiveCssAnimationSnapshot, ActiveTransitionSnapshot, CompiledStylesheet, InteractionState,
+    active_css_animations_for_dom, active_transitions_for_dom, active_transitions_for_element,
+    cancel_active_css_animation, cancel_active_transition, finish_active_transition,
+    get_active_css_animation_time, get_active_transition_time, set_active_css_animation_time,
+    set_active_transition_time, sync_active_css_animation,
 };
+use crate::js::cssom_sheet::active_adopted_css_for_doc;
+use crate::js::dom_extras::current_media_env;
 use crate::js::ecmar_rt::{
     alloc_array, alloc_object, arg, arg_str, define_accessor, define_method, define_readonly_prop,
     get_this_data, get_this_data_mut, install_host_data_object, js_null, js_num, js_str, js_undef,
@@ -41,6 +45,7 @@ struct CssTransitionState {
     settled: bool,
     effect: JsValue,
     listeners: HashMap<String, Vec<JsValue>>,
+    is_css_animation: bool,
 }
 
 impl HostData for CssTransitionState {
@@ -144,13 +149,22 @@ fn attach_current_time_accessor(vm: &mut Vm, anim: Handle) -> EcmaResult<()> {
         "currentTime",
         Some(Box::new(|vm, this, _| {
             let t = get_this_data::<CssTransitionState>(vm, this).map(|st| {
-                get_active_transition_time(
-                    st.dom_ptr,
-                    st.target.slot,
-                    st.target.generation,
-                    &st.property,
-                )
-                .unwrap_or(st.current_time)
+                let stored = if st.is_css_animation {
+                    get_active_css_animation_time(
+                        st.dom_ptr,
+                        st.target.slot,
+                        st.target.generation,
+                        &st.property,
+                    )
+                } else {
+                    get_active_transition_time(
+                        st.dom_ptr,
+                        st.target.slot,
+                        st.target.generation,
+                        &st.property,
+                    )
+                };
+                stored.unwrap_or(st.current_time)
             });
             Ok(t.map_or_else(js_null, js_num))
         })),
@@ -166,6 +180,28 @@ fn attach_current_time_accessor(vm: &mut Vm, anim: Handle) -> EcmaResult<()> {
             let anim_val = this;
             let update = get_this_data_mut::<CssTransitionState>(vm, this).map(|st| {
                 st.current_time = time_ms;
+                if st.is_css_animation {
+                    let _ = set_active_css_animation_time(
+                        st.dom_ptr,
+                        st.target.slot,
+                        st.target.generation,
+                        &st.property,
+                        time_ms,
+                    );
+                    st.play_state = if time_ms >= st.delay_ms.max(0.0) + st.duration_ms {
+                        "finished"
+                    } else {
+                        "running"
+                    }
+                    .to_owned();
+                    return (
+                        st.target.clone(),
+                        st.property.clone(),
+                        st.resolve,
+                        false,
+                        0.0,
+                    );
+                }
                 let res = set_active_transition_time(
                     st.dom_ptr,
                     st.target.slot,
@@ -203,11 +239,16 @@ fn attach_current_time_accessor(vm: &mut Vm, anim: Handle) -> EcmaResult<()> {
     )
 }
 
-fn attach_transition_accessors(vm: &mut Vm, anim: Handle) -> EcmaResult<()> {
+fn attach_prop_name_accessor(vm: &mut Vm, anim: Handle, is_css_anim: bool) -> EcmaResult<()> {
+    let prop_name = if is_css_anim {
+        "animationName"
+    } else {
+        "transitionProperty"
+    };
     define_accessor(
         vm,
         anim,
-        "transitionProperty",
+        prop_name,
         Some(Box::new(|vm, this, _| {
             let prop = get_this_data::<CssTransitionState>(vm, this)
                 .map(|st| st.property.clone())
@@ -215,7 +256,11 @@ fn attach_transition_accessors(vm: &mut Vm, anim: Handle) -> EcmaResult<()> {
             js_str(vm, &prop)
         })),
         None,
-    )?;
+    )
+}
+
+fn attach_transition_accessors(vm: &mut Vm, anim: Handle, is_css_anim: bool) -> EcmaResult<()> {
+    attach_prop_name_accessor(vm, anim, is_css_anim)?;
     define_accessor(
         vm,
         anim,
@@ -349,15 +394,27 @@ fn attach_transition_methods(vm: &mut Vm, anim: Handle) -> EcmaResult<()> {
         "finish",
         Box::new(|vm, this, _| {
             let info = get_this_data_mut::<CssTransitionState>(vm, this).map(|st| {
-                let res = finish_active_transition(
-                    st.dom_ptr,
-                    st.target.slot,
-                    st.target.generation,
-                    &st.property,
-                );
+                let end_ms = st.delay_ms.max(0.0) + st.duration_ms;
+                let fire = if st.is_css_animation {
+                    let _ = set_active_css_animation_time(
+                        st.dom_ptr,
+                        st.target.slot,
+                        st.target.generation,
+                        &st.property,
+                        end_ms,
+                    );
+                    false
+                } else {
+                    let res = finish_active_transition(
+                        st.dom_ptr,
+                        st.target.slot,
+                        st.target.generation,
+                        &st.property,
+                    );
+                    res.is_some_and(|r| r.just_finished) && !st.settled
+                };
                 st.play_state = "finished".to_owned();
-                st.current_time = st.delay_ms.max(0.0) + st.duration_ms;
-                let fire = res.is_some_and(|r| r.just_finished) && !st.settled;
+                st.current_time = end_ms;
                 if fire {
                     st.settled = true;
                 }
@@ -385,12 +442,21 @@ fn attach_transition_methods(vm: &mut Vm, anim: Handle) -> EcmaResult<()> {
         "cancel",
         Box::new(|vm, this, _| {
             let info = get_this_data_mut::<CssTransitionState>(vm, this).map(|st| {
-                cancel_active_transition(
-                    st.dom_ptr,
-                    st.target.slot,
-                    st.target.generation,
-                    &st.property,
-                );
+                if st.is_css_animation {
+                    cancel_active_css_animation(
+                        st.dom_ptr,
+                        st.target.slot,
+                        st.target.generation,
+                        &st.property,
+                    );
+                } else {
+                    cancel_active_transition(
+                        st.dom_ptr,
+                        st.target.slot,
+                        st.target.generation,
+                        &st.property,
+                    );
+                }
                 st.play_state = "idle".to_owned();
                 let doc_id = st.target.doc_id;
                 (doc_id, st.reject, !st.settled)
@@ -459,6 +525,7 @@ fn wrap_css_transition(
         settled: snap.finished,
         effect,
         listeners: HashMap::new(),
+        is_css_animation: false,
     };
     let anim = install_host_data_object(vm, vm.object_proto(), state)?;
     let anim_val = JsValue::from_handle(anim);
@@ -466,7 +533,57 @@ fn wrap_css_transition(
     if let Some(st) = vm.host_data_mut::<CssTransitionState>(anim) {
         st.ready = ready;
     }
-    attach_transition_accessors(vm, anim)?;
+    attach_transition_accessors(vm, anim, false)?;
+    attach_transition_methods(vm, anim)?;
+    Ok(anim_val)
+}
+
+fn wrap_css_animation(
+    vm: &mut Vm,
+    doc_id: Option<u32>,
+    snap: ActiveCssAnimationSnapshot,
+) -> EcmaResult<JsValue> {
+    let target = ElementHandle {
+        slot: snap.slot_index,
+        generation: snap.generation,
+        doc_id,
+    };
+    let target_h = make_element_object(target.clone(), vm)?;
+    let target_val = JsValue::from_handle(target_h);
+    let effect = build_effect_object(
+        vm,
+        target_val,
+        snap.duration_ms,
+        snap.delay_ms,
+        "linear".to_owned(),
+    )?;
+    let (finished_h, resolve, reject) = make_pending_promise(vm)?;
+    let state = CssTransitionState {
+        dom_ptr: snap.dom_ptr,
+        target,
+        property: snap.name,
+        duration_ms: snap.duration_ms,
+        delay_ms: snap.delay_ms,
+        play_state: if snap.finished { "finished" } else { "running" }.to_owned(),
+        current_time: snap.current_time_ms,
+        playback_rate: 1.0,
+        id: String::new(),
+        ready: js_undef(),
+        finished: JsValue::from_handle(finished_h),
+        resolve,
+        reject,
+        settled: snap.finished,
+        effect,
+        listeners: HashMap::new(),
+        is_css_animation: true,
+    };
+    let anim = install_host_data_object(vm, vm.object_proto(), state)?;
+    let anim_val = JsValue::from_handle(anim);
+    let ready = make_resolved_promise(vm, anim_val)?;
+    if let Some(st) = vm.host_data_mut::<CssTransitionState>(anim) {
+        st.ready = ready;
+    }
+    attach_transition_accessors(vm, anim, true)?;
     attach_transition_methods(vm, anim)?;
     Ok(anim_val)
 }
@@ -487,6 +604,9 @@ pub(crate) fn document_get_animations(
         for snap in active_transitions_for_dom(ptr) {
             items.push(wrap_css_transition(vm, doc_id, snap)?);
         }
+        for snap in active_css_animations_for_dom(ptr) {
+            items.push(wrap_css_animation(vm, doc_id, snap)?);
+        }
     }
     Ok(JsValue::from_handle(alloc_array(vm, items)?))
 }
@@ -502,10 +622,25 @@ pub(crate) fn element_get_animations(
         .into_iter()
         .map(JsValue::from_handle)
         .collect();
-    let dom_ptr = with_doc_dom(vm, target.doc_id, |state| &state.dom as *const _ as usize).ok();
-    if let Some(ptr) = dom_ptr {
+    let env = current_media_env(vm);
+    let adopted = active_adopted_css_for_doc(vm, target.doc_id);
+    let extra: Vec<&str> = adopted.iter().map(String::as_str).collect();
+    let resolved = with_doc_dom(vm, target.doc_id, |state| {
+        let dom = &state.dom;
+        let ptr = dom as *const _ as usize;
+        let anim_snap = CompiledStylesheet::compile(dom, &env, &extra)
+            .resolve_element_with_custom_props(dom, target.slot, &InteractionState::default())
+            .and_then(|(style, _)| style.animation)
+            .and_then(|spec| sync_active_css_animation(ptr, target.slot, target.generation, &spec));
+        (ptr, anim_snap)
+    })
+    .ok();
+    if let Some((ptr, anim_snap)) = resolved {
         for snap in active_transitions_for_element(ptr, target.slot, target.generation) {
             items.push(wrap_css_transition(vm, target.doc_id, snap)?);
+        }
+        if let Some(snap) = anim_snap {
+            items.push(wrap_css_animation(vm, target.doc_id, snap)?);
         }
     }
     Ok(JsValue::from_handle(alloc_array(vm, items)?))
@@ -683,5 +818,48 @@ mod tests {
             "#,
         );
         assert_eq!(logs, vec!["0px,100px,100px,100px"]);
+    }
+
+    #[test]
+    fn css_animation_get_animations_scrub_with_keyframe_composition() {
+        let logs = run(
+            r#"<html><head><style>
+                @keyframes anim {
+                    from { animation-composition: add; filter: blur(10px); width: 100px; }
+                    50% { animation-composition: accumulate; filter: blur(15px); width: 228px; }
+                    to { animation-composition: replace; filter: blur(50px); width: 1337px; }
+                }
+                .anim-target {
+                    animation: anim 1s;
+                    animation-fill-mode: forwards;
+                    animation-timing-function: linear;
+                    filter: blur(5px);
+                    width: 50px;
+                }
+            </style></head><body><div class="anim-target" id="t"></div></body></html>"#,
+            r#"
+            const el = document.getElementById("t");
+            const anim = el.getAnimations()[0];
+            console.log("name:" + anim.animationName);
+            const filters = [0, 250, 500, 1000].map((t) => {
+                anim.currentTime = t;
+                return getComputedStyle(el).getPropertyValue("filter");
+            });
+            const widths = [0, 250, 500, 1000].map((t) => {
+                anim.currentTime = t;
+                return getComputedStyle(el).getPropertyValue("width");
+            });
+            console.log("filters:" + filters.join("|"));
+            console.log("widths:" + widths.join("|"));
+            "#,
+        );
+        assert_eq!(
+            logs,
+            vec![
+                "name:anim",
+                "filters:blur(5px) blur(10px)|blur(12.5px) blur(5px)|blur(20px)|blur(50px)",
+                "widths:150px|214px|278px|1337px",
+            ]
+        );
     }
 }

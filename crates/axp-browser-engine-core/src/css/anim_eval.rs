@@ -6,6 +6,9 @@ use std::collections::VecDeque;
 use crate::dom::{NodeSlot, SlabDom};
 use crate::layout::Viewport;
 
+use super::anim_eval_css::{
+    get_active_css_animation_time, set_pending_anim_elapsed_ms, take_pending_anim_elapsed_ms,
+};
 use super::anim_eval_props::{
     extract_computed_prop, extract_inline_anim_props, initial_kw_value, is_sizing_prop,
     logical_to_physical_prop, logical_to_physical_sizing,
@@ -108,6 +111,9 @@ pub(super) fn apply_active_keyframes(
         },
         ..InheritedFlags::default()
     };
+
+    // Consume any per-element scrubbed animation time prepared by `apply_css_transitions`.
+    let elapsed_ms = take_pending_anim_elapsed_ms().or(elapsed_ms);
 
     // Preserve static forwards-fill snapshot behavior when no clock is set and delay >= 0.
     if elapsed_ms.is_none() && spec.delay_ms >= 0.0 {
@@ -449,7 +455,7 @@ fn eval_prop_stops(
     } else {
         stops
             .windows(2)
-            .position(|w| progress >= w[0].0 && progress <= w[1].0)
+            .rposition(|w| progress >= w[0].0 && progress <= w[1].0)
             .unwrap_or(stops.len() - 2)
     };
     let (a, b) = (&stops[idx], &stops[idx + 1]);
@@ -471,9 +477,18 @@ pub(super) fn apply_css_transitions(
     mut flags: InheritedFlags,
 ) {
     if !slot.is_real_element() {
+        set_pending_anim_elapsed_ms(None);
         return;
     }
     let key = (dom as *const SlabDom as usize, slot.slot_index);
+    let scrubbed = style
+        .animation
+        .as_deref()
+        .and_then(|a| a.name.as_deref())
+        .and_then(|name| {
+            get_active_css_animation_time(key.0, slot.slot_index, slot.generation, name)
+        });
+    set_pending_anim_elapsed_ms(scrubbed);
     let full = in_full_cascade();
     let prev = TRANSITION_CACHE.with(|c| {
         c.borrow()
@@ -624,7 +639,7 @@ pub(super) fn sync_clip_path_prop(style: &mut ComputedStyle, norm: &str) {
         if let Some(map) = style.computed_colors.as_deref_mut() {
             map.remove("clip-path");
         }
-        if is_border_box {
+        if is_border_box || box_kw.is_none() {
             style.has_clip_path = clip.is_active();
             style.clip_path = clip;
         }
@@ -702,6 +717,7 @@ pub(super) fn is_discrete_prop(prop: &str) -> bool {
             | "text-emphasis-style"
             | "text-underline-position"
             | "background-image"
+            | "border-collapse"
     )
 }
 
@@ -1862,6 +1878,21 @@ mod tests {
                 .and_then(|m| m.get("clip-path"))
                 .is_none()
         );
+        // Boxless circle() shape must update style.clip_path instead of leaving stale state.
+        let mut stale = ComputedStyle::default();
+        sync_clip_path_prop(&mut stale, "circle(10px at 50% 50%)");
+        assert!(stale.has_clip_path);
+        assert_eq!(
+            extract_computed_prop(&stale, "clip-path").as_deref(),
+            Some("circle(10px at 50% 50%)")
+        );
+        // border-collapse is discrete with initial value "separate".
+        assert!(is_discrete_prop("border-collapse"));
+        assert_eq!(initial_kw_value("border-collapse"), Some("separate"));
+        assert_eq!(
+            extract_computed_prop(&stale, "border-collapse").as_deref(),
+            Some("separate")
+        );
         sync_clip_path_prop(
             &mut style,
             "shape(from 0px 0px, line to 10px 10px) margin-box",
@@ -1873,5 +1904,49 @@ mod tests {
                 .and_then(|m| m.get("clip-path"))
                 .is_none()
         );
+    }
+
+    #[test]
+    fn keyframes_apply_per_keyframe_animation_composition() {
+        let css = r#"
+            @keyframes anim {
+                from { animation-composition: add; filter: blur(10px); width: 100px; }
+                50% { animation-composition: accumulate; filter: blur(15px); width: 228px; }
+                to { animation-composition: replace; filter: blur(50px); width: 1337px; }
+            }
+        "#;
+        let kf = super::super::keyframes::parse_keyframes_from_stylesheet(
+            css,
+            &super::super::at_rules::MediaEnv::default(),
+        );
+        let mut base = ComputedStyle::default();
+        let mut flags = InheritedFlags::default();
+        super::super::parser::apply_declaration(&mut base, &mut flags, "filter", "blur(5px)");
+        super::super::parser::apply_declaration(&mut base, &mut flags, "width", "50px");
+        super::super::keyframes::apply_animation_declaration(
+            &mut base,
+            "animation",
+            "anim 1s linear forwards",
+        );
+        let cases = [
+            (0.0, "blur(5px) blur(10px)", "150px"),
+            (250.0, "blur(12.5px) blur(5px)", "214px"),
+            (500.0, "blur(20px)", "278px"),
+            (1000.0, "blur(50px)", "1337px"),
+        ];
+        for (ms, exp_filter, exp_width) in cases {
+            let mut s = base.clone();
+            apply_active_keyframes(&mut s, &kf, None, Some(ms), Viewport::default());
+            assert_eq!(
+                extract_computed_prop(&s, "filter").as_deref(),
+                Some(exp_filter),
+                "filter at {ms}ms"
+            );
+            assert_eq!(
+                extract_computed_prop(&s, "width").as_deref(),
+                Some(exp_width),
+                "width at {ms}ms"
+            );
+        }
     }
 }

@@ -67,6 +67,7 @@ const TRANSITIONABLE_PROPS: &[&str] = &[
     "column-height",
     "column-rule-width",
     "column-rule-color",
+    "border-collapse",
     "border-top-width",
     "border-right-width",
     "border-bottom-width",

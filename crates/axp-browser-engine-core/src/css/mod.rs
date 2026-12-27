@@ -2,6 +2,7 @@
 
 mod alignment;
 mod anim_eval;
+mod anim_eval_css;
 mod anim_eval_props;
 mod anim_eval_transitions;
 mod at_rules;
@@ -21,6 +22,7 @@ mod color_spaces;
 mod color_value;
 mod color_value_calc;
 mod color_value_parse;
+mod container_style;
 mod counters;
 mod custom_props;
 mod display_parse;
@@ -77,6 +79,10 @@ mod values_ext;
 mod wide_keywords;
 mod writing_bidi;
 
+pub use anim_eval_css::{
+    ActiveCssAnimationSnapshot, active_css_animations_for_dom, cancel_active_css_animation,
+    get_active_css_animation_time, set_active_css_animation_time, sync_active_css_animation,
+};
 pub use anim_eval_transitions::{
     ActiveTransitionSnapshot, active_transitions_for_dom, active_transitions_for_element,
     cancel_active_transition, finish_active_transition, get_active_transition_time,
