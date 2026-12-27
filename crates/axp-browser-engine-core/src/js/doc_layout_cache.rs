@@ -150,8 +150,8 @@ pub(crate) fn compute_doc_layout<R>(
             let (fd, r) = state.dom.take_style_dirty();
             (fd || !can_inc, r)
         } else {
-            let fd = state.dom.is_style_full_dirty() || !can_inc;
             let r = state.dom.style_dirty_roots().to_vec();
+            let fd = !can_inc || (state.dom.is_style_full_dirty() && r.is_empty());
             (fd, r)
         };
         let extra: Vec<&str> = adopted.iter().map(String::as_str).collect();
