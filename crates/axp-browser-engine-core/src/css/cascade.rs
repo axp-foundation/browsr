@@ -595,7 +595,7 @@ fn collect_matching_rules(
         let mut scope_proximity = usize::MAX;
         if let Some(ref scope) = rule.scope {
             let uses_scope = selector_uses_scope(&rule.selector);
-            let roots = matching_scope_roots_with_distance(dom, slot_idx, scope, uses_scope);
+            let roots = matching_scope_roots_with_distance(dom, slot_idx, scope, true);
             let Some(&(_, nearest_dist)) = roots.first() else {
                 continue;
             };

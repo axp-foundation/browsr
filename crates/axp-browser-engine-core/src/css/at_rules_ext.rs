@@ -417,12 +417,14 @@ pub fn parse_scope_prelude(prelude: &str) -> Option<ScopeRule> {
         }
     } else {
         let root_sel = strip_outer_parens(root_raw).unwrap_or(root_raw).trim();
-        parse_selector_list_strict(root_sel).ok()?
+        let normalized_root = normalize_scope_selector(root_sel);
+        parse_selector_list_strict(&normalized_root).ok()?
     };
     let (limit, limit_raw) = if let Some(raw) = limit_part {
         let limit_sel = strip_outer_parens(raw.trim()).unwrap_or(raw.trim()).trim();
-        let parsed = Some(parse_selector_list_strict(limit_sel).ok()?);
-        (parsed, Some(limit_sel.to_owned()))
+        let normalized_limit = normalize_scope_selector(limit_sel);
+        let parsed = Some(parse_selector_list_strict(&normalized_limit).ok()?);
+        (parsed, Some(normalized_limit))
     } else {
         (None, None)
     };
@@ -432,6 +434,37 @@ pub fn parse_scope_prelude(prelude: &str) -> Option<ScopeRule> {
         limit_raw,
         parent: None,
     })
+}
+
+/// Replace `&` nesting selectors with `:scope` and prefix leading combinators with `:scope`.
+fn normalize_scope_selector(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let replaced = trimmed.replace('&', ":scope");
+    let mut parts = Vec::new();
+    let mut start = 0usize;
+    let mut depth = 0usize;
+    for (i, ch) in replaced.char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => {
+                parts.push(prefix_relative_scope(&replaced[start..i]));
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(prefix_relative_scope(&replaced[start..]));
+    parts.join(", ")
+}
+
+fn prefix_relative_scope(sel: &str) -> String {
+    let t = sel.trim();
+    if t.starts_with('>') || t.starts_with('+') || t.starts_with('~') {
+        format!(":scope {t}")
+    } else {
+        t.to_owned()
+    }
 }
 
 /// Return `true` when `slot_idx` lies inside `scope` (at or beneath an active root,
@@ -520,13 +553,32 @@ fn scope_root_matches(dom: &SlabDom, candidate: u32, scope: &ScopeRule) -> bool 
 
 fn scope_limit_matches_at(dom: &SlabDom, node: u32, root: u32, scope: &ScopeRule) -> bool {
     if let Some(ref limit) = scope.limit {
-        return selector_list_matches_with_scope(dom, node, limit, Some(root));
+        return limit.selectors.iter().any(|sel| {
+            // Per CSS Cascade 6 §2.5.4, `<scope-end>` without `:scope` is implicitly
+            // `:scope <scope-end>`, which cannot match the scope root itself.
+            if node == root && !selector_uses_scope(sel) {
+                return false;
+            }
+            let single = SelectorList {
+                selectors: vec![sel.clone()],
+            };
+            selector_list_matches_with_scope(dom, node, &single, Some(root))
+        });
     }
     let Some(ref raw) = scope.limit_raw else {
         return false;
     };
-    parse_selector_list_strict(raw)
-        .is_ok_and(|list| selector_list_matches_with_scope(dom, node, &list, Some(root)))
+    parse_selector_list_strict(raw).is_ok_and(|list| {
+        list.selectors.iter().any(|sel| {
+            if node == root && !selector_uses_scope(sel) {
+                return false;
+            }
+            let single = SelectorList {
+                selectors: vec![sel.clone()],
+            };
+            selector_list_matches_with_scope(dom, node, &single, Some(root))
+        })
+    })
 }
 
 fn parse_px_len(value: &str) -> Option<f32> {
