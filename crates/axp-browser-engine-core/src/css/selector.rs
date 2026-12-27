@@ -3,7 +3,10 @@
 use cssparser::{ParseError, Parser, Token};
 
 use super::pseudo_props::PseudoElementKind;
-use super::selectors_ext::{NthExpr, nth_specificity, parse_lang_ranges, parse_nth_expr};
+use super::selectors_ext::{
+    NthExpr, ParsedPseudoElem, check_pseudo_class_after_pe, check_pseudo_elem_transition,
+    has_non_printable, nth_specificity, parse_lang_ranges, parse_nth_expr,
+};
 
 /// Maximum nesting depth for functional pseudo-classes (`:is`, `:where`, `:not`).
 pub(crate) const MAX_SELECTOR_DEPTH: usize = 16;
@@ -209,6 +212,10 @@ fn max_list_spec(list: &[Selector]) -> (u32, u32, u32) {
 }
 
 fn parse_selector(src: &str, depth: usize) -> Option<Selector> {
+    parse_selector_with_pe(src, depth, true)
+}
+
+fn parse_selector_with_pe(src: &str, depth: usize, allow_pe: bool) -> Option<Selector> {
     if depth > MAX_SELECTOR_DEPTH {
         return None;
     }
@@ -216,6 +223,7 @@ fn parse_selector(src: &str, depth: usize) -> Option<Selector> {
     let mut parts: Vec<(Option<Combinator>, CompoundSelector)> = Vec::new();
     let mut current = CompoundSelector::default();
     let mut has_part = false;
+    let mut last_pe: Option<ParsedPseudoElem> = None;
     let mut pending_comb: Option<Combinator> = None;
     let mut spec = (0u32, 0u32, 0u32);
 
@@ -240,43 +248,45 @@ fn parse_selector(src: &str, depth: usize) -> Option<Selector> {
                     upgrade_combinator(has_part, pending_comb, Combinator::SubsequentSibling)?;
                 continue;
             }
-            Token::Ident(tag) => {
-                if has_part && pending_comb.is_none() {
-                    return None;
-                }
-                flush_pending(&mut pending_comb, &mut parts, &mut current, &mut has_part);
+            Token::Ident(tag) if !has_non_printable(tag) && !(has_part && pending_comb.is_none()) => {
+                flush_checked(&mut pending_comb, &mut parts, &mut current, &mut has_part, &mut last_pe)?;
                 current.tag = Some(tag.to_ascii_lowercase());
                 (0, 0, 1)
             }
             Token::Delim('*') => {
-                flush_pending(&mut pending_comb, &mut parts, &mut current, &mut has_part);
+                flush_checked(&mut pending_comb, &mut parts, &mut current, &mut has_part, &mut last_pe)?;
                 (0, 0, 0)
             }
-            Token::IDHash(id) | Token::Hash(id) => {
-                flush_pending(&mut pending_comb, &mut parts, &mut current, &mut has_part);
+            Token::IDHash(id) | Token::Hash(id) if !has_non_printable(id) => {
+                flush_checked(&mut pending_comb, &mut parts, &mut current, &mut has_part, &mut last_pe)?;
                 current.id = Some(id.to_string());
                 (1, 0, 0)
             }
             Token::Delim('.') => {
-                flush_pending(&mut pending_comb, &mut parts, &mut current, &mut has_part);
+                flush_checked(&mut pending_comb, &mut parts, &mut current, &mut has_part, &mut last_pe)?;
                 let Ok(Token::Ident(cls)) = parser.next_including_whitespace() else {
                     return None;
                 };
+                if has_non_printable(cls) {
+                    return None;
+                }
                 current.classes.push(cls.to_string());
                 (0, 1, 0)
             }
             Token::SquareBracketBlock => {
-                flush_pending(&mut pending_comb, &mut parts, &mut current, &mut has_part);
-                let parsed = parser
-                    .parse_nested_block(parse_attr_selector)
-                    .ok()
-                    .flatten()?;
-                current.attrs.push(parsed);
+                flush_checked(&mut pending_comb, &mut parts, &mut current, &mut has_part, &mut last_pe)?;
+                current.attrs.push(parser.parse_nested_block(parse_attr_selector).ok().flatten()?);
                 (0, 1, 0)
             }
             Token::Colon => {
-                flush_pending(&mut pending_comb, &mut parts, &mut current, &mut has_part);
-                parse_pseudo_selector(&mut parser, &mut current, depth)?
+                if pending_comb.is_some() {
+                    if last_pe.is_some() {
+                        return None;
+                    }
+                    parts.push((pending_comb.take(), std::mem::take(&mut current)));
+                    last_pe = None;
+                }
+                parse_pseudo_selector(&mut parser, &mut current, &mut last_pe, allow_pe, depth)?
             }
             _ => return None,
         };
@@ -284,10 +294,7 @@ fn parse_selector(src: &str, depth: usize) -> Option<Selector> {
         has_part = true;
     }
 
-    if matches!(
-        pending_comb,
-        Some(Combinator::Child | Combinator::NextSibling | Combinator::SubsequentSibling)
-    ) {
+    if matches!(pending_comb, Some(Combinator::Child | Combinator::NextSibling | Combinator::SubsequentSibling)) {
         return None;
     }
     if has_part {
@@ -310,16 +317,22 @@ fn parse_selector(src: &str, depth: usize) -> Option<Selector> {
     })
 }
 
-fn flush_pending(
+fn flush_checked(
     pending_comb: &mut Option<Combinator>,
     parts: &mut Vec<(Option<Combinator>, CompoundSelector)>,
     current: &mut CompoundSelector,
     has_part: &mut bool,
-) {
+    last_pe: &mut Option<ParsedPseudoElem>,
+) -> Option<()> {
+    if last_pe.is_some() {
+        return None;
+    }
     if let Some(comb) = pending_comb.take() {
         parts.push((Some(comb), std::mem::take(current)));
         *has_part = false;
+        *last_pe = None;
     }
+    Some(())
 }
 
 fn upgrade_combinator(
@@ -341,7 +354,7 @@ fn upgrade_combinator(
 fn parse_attr_selector(parser: &mut Parser<'_>) -> Result<Option<AttrSelector>, ParseError<()>> {
     parser.skip_whitespace();
     let name = match parser.next()? {
-        Token::Ident(n) => n.to_ascii_lowercase(),
+        Token::Ident(n) if !has_non_printable(n) => n.to_ascii_lowercase(),
         _ => return Ok(None),
     };
     parser.skip_whitespace();
@@ -388,23 +401,67 @@ fn parse_attr_selector(parser: &mut Parser<'_>) -> Result<Option<AttrSelector>, 
 fn parse_pseudo_selector(
     parser: &mut Parser<'_>,
     current: &mut CompoundSelector,
+    last_pe: &mut Option<ParsedPseudoElem>,
+    allow_pe: bool,
     depth: usize,
 ) -> Option<(u32, u32, u32)> {
     let fn_name = match parser.next_including_whitespace() {
         Ok(Token::Colon) => None,
         Ok(Token::Ident(name)) => {
+            if has_non_printable(name) {
+                return None;
+            }
             let lower = name.to_ascii_lowercase();
+            if let Some(kind) = PseudoElementKind::parse_legacy_single_colon(&lower) {
+                let pe = ParsedPseudoElem::from_name(&lower);
+                if !allow_pe || !check_pseudo_elem_transition(*last_pe, pe) {
+                    return None;
+                }
+                *last_pe = Some(pe);
+                current.pseudo_element = Some(kind);
+                return Some((0, 0, 1));
+            }
+            if !check_pseudo_class_after_pe(*last_pe, &lower) {
+                return None;
+            }
             return parse_simple_pseudo(&lower, current);
         }
-        Ok(Token::Function(name)) => Some(name.to_ascii_lowercase()),
+        Ok(Token::Function(name)) => {
+            if has_non_printable(name) {
+                return None;
+            }
+            let lower = name.to_ascii_lowercase();
+            if !check_pseudo_class_after_pe(*last_pe, &lower) {
+                return None;
+            }
+            Some(lower)
+        }
         _ => return None,
     };
     if let Some(name) = fn_name {
         return parse_functional_pseudo(&name, parser, current, depth);
     }
-    // Track recognized pseudo-elements; unknown pseudo-elements never match.
+    if !allow_pe {
+        return None;
+    }
+    parse_double_colon_pseudo_elem(parser, current, last_pe)
+}
+
+fn parse_double_colon_pseudo_elem(
+    parser: &mut Parser<'_>,
+    current: &mut CompoundSelector,
+    last_pe: &mut Option<ParsedPseudoElem>,
+) -> Option<(u32, u32, u32)> {
     match parser.next_including_whitespace() {
         Ok(Token::Ident(name)) => {
+            if has_non_printable(name) {
+                return None;
+            }
+            let pe = ParsedPseudoElem::from_name(name);
+            if !check_pseudo_elem_transition(*last_pe, pe) {
+                return None;
+            }
+            *last_pe = Some(pe);
             if let Some(kind) = PseudoElementKind::parse(name) {
                 current.pseudo_element = Some(kind);
             } else {
@@ -412,11 +469,17 @@ fn parse_pseudo_selector(
             }
         }
         Ok(Token::Function(name)) => {
+            if has_non_printable(name) {
+                return None;
+            }
             if name.eq_ignore_ascii_case("highlight") {
+                if !check_pseudo_elem_transition(*last_pe, ParsedPseudoElem::Highlight) {
+                    return None;
+                }
                 let valid = parser
                     .parse_nested_block(|nested| {
                         nested.skip_whitespace();
-                        let ok = matches!(nested.next(), Ok(Token::Ident(_)));
+                        let ok = matches!(nested.next(), Ok(Token::Ident(id)) if !has_non_printable(id));
                         nested.skip_whitespace();
                         Ok::<_, ParseError<()>>(ok && nested.is_exhausted())
                     })
@@ -424,17 +487,45 @@ fn parse_pseudo_selector(
                 if !valid {
                     return None;
                 }
+                *last_pe = Some(ParsedPseudoElem::Highlight);
+            } else if name.eq_ignore_ascii_case("part") {
+                if !check_pseudo_elem_transition(*last_pe, ParsedPseudoElem::Part) {
+                    return None;
+                }
+                let valid = parser
+                    .parse_nested_block(|nested| {
+                        let mut count = 0usize;
+                        loop {
+                            nested.skip_whitespace();
+                            if nested.is_exhausted() {
+                                break;
+                            }
+                            if !matches!(nested.next(), Ok(Token::Ident(id)) if !has_non_printable(id))
+                            {
+                                return Ok::<_, ParseError<()>>(false);
+                            }
+                            count += 1;
+                        }
+                        Ok::<_, ParseError<()>>(count > 0)
+                    })
+                    .unwrap_or(false);
+                if !valid {
+                    return None;
+                }
+                *last_pe = Some(ParsedPseudoElem::Part);
             } else {
+                if !check_pseudo_elem_transition(*last_pe, ParsedPseudoElem::Other) {
+                    return None;
+                }
                 let _ = parser.parse_nested_block(|nested| {
                     while nested.next().is_ok() {}
                     Ok::<_, ParseError<()>>(())
                 });
+                *last_pe = Some(ParsedPseudoElem::Other);
             }
             current.never_match = true;
         }
-        _ => {
-            current.never_match = true;
-        }
+        _ => return None,
     }
     Some((0, 0, 1))
 }
@@ -502,7 +593,7 @@ fn parse_functional_pseudo(
                 if part.is_empty() {
                     continue;
                 }
-                nested_sels.push(parse_selector(part, depth + 1)?);
+                nested_sels.push(parse_selector_with_pe(part, depth + 1, false)?);
             }
             if nested_sels.is_empty() {
                 return None;

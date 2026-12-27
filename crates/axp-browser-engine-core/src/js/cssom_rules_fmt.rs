@@ -1,7 +1,8 @@
 //! Rule block splitting, nested rule formatting, and declaration helpers for CSSOM rules.
 
 use crate::css::{
-    is_supported_property, is_valid_custom_property_name, parse_an_plus_b, validate_property_value,
+    is_supported_property, is_valid_custom_property_name, parse_an_plus_b,
+    parse_selector_list_strict, validate_property_value,
 };
 
 use super::cssom_sheet::split_top_level_rules;
@@ -9,6 +10,7 @@ use super::cssom_sheet::split_top_level_rules;
 /// Validate and canonically serialize `:nth-child(...)` / `:nth-of-type(...)` /
 /// `:nth-last-child(...)` / `:nth-last-of-type(...)` `An+B` expressions in a selector.
 pub(super) fn normalize_nth_selectors(selector: &str) -> Option<String> {
+    parse_selector_list_strict(selector).ok()?;
     const NTH_FNS: [&str; 4] = [
         ":nth-last-of-type(",
         ":nth-last-child(",
