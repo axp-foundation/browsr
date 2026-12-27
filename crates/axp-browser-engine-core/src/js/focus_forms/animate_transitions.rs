@@ -137,40 +137,7 @@ fn bump_dom_epoch(vm: &Vm, doc_id: Option<u32>) {
     });
 }
 
-fn attach_transition_accessors(vm: &mut Vm, anim: Handle) -> EcmaResult<()> {
-    define_accessor(
-        vm,
-        anim,
-        "transitionProperty",
-        Some(Box::new(|vm, this, _| {
-            let prop = get_this_data::<CssTransitionState>(vm, this)
-                .map(|st| st.property.clone())
-                .unwrap_or_default();
-            js_str(vm, &prop)
-        })),
-        None,
-    )?;
-    define_accessor(
-        vm,
-        anim,
-        "effect",
-        Some(Box::new(|vm, this, _| {
-            Ok(get_this_data::<CssTransitionState>(vm, this).map_or_else(js_null, |st| st.effect))
-        })),
-        None,
-    )?;
-    define_accessor(
-        vm,
-        anim,
-        "playState",
-        Some(Box::new(|vm, this, _| {
-            let s = get_this_data::<CssTransitionState>(vm, this)
-                .map_or("idle", |st| st.play_state.as_str())
-                .to_owned();
-            js_str(vm, &s)
-        })),
-        None,
-    )?;
+fn attach_current_time_accessor(vm: &mut Vm, anim: Handle) -> EcmaResult<()> {
     define_accessor(
         vm,
         anim,
@@ -233,7 +200,44 @@ fn attach_transition_accessors(vm: &mut Vm, anim: Handle) -> EcmaResult<()> {
             }
             Ok(js_undef())
         })),
+    )
+}
+
+fn attach_transition_accessors(vm: &mut Vm, anim: Handle) -> EcmaResult<()> {
+    define_accessor(
+        vm,
+        anim,
+        "transitionProperty",
+        Some(Box::new(|vm, this, _| {
+            let prop = get_this_data::<CssTransitionState>(vm, this)
+                .map(|st| st.property.clone())
+                .unwrap_or_default();
+            js_str(vm, &prop)
+        })),
+        None,
     )?;
+    define_accessor(
+        vm,
+        anim,
+        "effect",
+        Some(Box::new(|vm, this, _| {
+            Ok(get_this_data::<CssTransitionState>(vm, this).map_or_else(js_null, |st| st.effect))
+        })),
+        None,
+    )?;
+    define_accessor(
+        vm,
+        anim,
+        "playState",
+        Some(Box::new(|vm, this, _| {
+            let s = get_this_data::<CssTransitionState>(vm, this)
+                .map_or("idle", |st| st.play_state.as_str())
+                .to_owned();
+            js_str(vm, &s)
+        })),
+        None,
+    )?;
+    attach_current_time_accessor(vm, anim)?;
     define_accessor(
         vm,
         anim,
@@ -296,6 +300,44 @@ fn attach_transition_accessors(vm: &mut Vm, anim: Handle) -> EcmaResult<()> {
                 .map_or_else(js_undef, |st| st.finished))
         })),
         None,
+    )?;
+    Ok(())
+}
+
+fn attach_transition_event_methods(vm: &mut Vm, anim: Handle) -> EcmaResult<()> {
+    define_method(
+        vm,
+        anim,
+        "addEventListener",
+        Box::new(|vm, this, args| {
+            let ev_type = arg_str(vm, args, 0);
+            let cb = arg(args, 1);
+            if !ev_type.is_empty()
+                && is_callable(vm, cb)
+                && let Some(st) = get_this_data_mut::<CssTransitionState>(vm, this)
+            {
+                let list = st.listeners.entry(ev_type).or_default();
+                if !list.contains(&cb) {
+                    list.push(cb);
+                }
+            }
+            Ok(js_undef())
+        }),
+    )?;
+    define_method(
+        vm,
+        anim,
+        "removeEventListener",
+        Box::new(|vm, this, args| {
+            let ev_type = arg_str(vm, args, 0);
+            let cb = arg(args, 1);
+            if let Some(st) = get_this_data_mut::<CssTransitionState>(vm, this)
+                && let Some(list) = st.listeners.get_mut(&ev_type)
+            {
+                list.retain(|&item| item != cb);
+            }
+            Ok(js_undef())
+        }),
     )?;
     Ok(())
 }
@@ -373,41 +415,7 @@ fn attach_transition_methods(vm: &mut Vm, anim: Handle) -> EcmaResult<()> {
         "persist",
         Box::new(|_vm, _this, _| Ok(js_undef())),
     )?;
-    define_method(
-        vm,
-        anim,
-        "addEventListener",
-        Box::new(|vm, this, args| {
-            let ev_type = arg_str(vm, args, 0);
-            let cb = arg(args, 1);
-            if !ev_type.is_empty()
-                && is_callable(vm, cb)
-                && let Some(st) = get_this_data_mut::<CssTransitionState>(vm, this)
-            {
-                let list = st.listeners.entry(ev_type).or_default();
-                if !list.contains(&cb) {
-                    list.push(cb);
-                }
-            }
-            Ok(js_undef())
-        }),
-    )?;
-    define_method(
-        vm,
-        anim,
-        "removeEventListener",
-        Box::new(|vm, this, args| {
-            let ev_type = arg_str(vm, args, 0);
-            let cb = arg(args, 1);
-            if let Some(st) = get_this_data_mut::<CssTransitionState>(vm, this)
-                && let Some(list) = st.listeners.get_mut(&ev_type)
-            {
-                list.retain(|&item| item != cb);
-            }
-            Ok(js_undef())
-        }),
-    )?;
-    Ok(())
+    attach_transition_event_methods(vm, anim)
 }
 
 fn wrap_css_transition(

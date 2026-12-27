@@ -216,6 +216,19 @@ impl CoreRenderer {
         if has_ready_iframes {
             let _ = self.try_finalize_pending_iframes(frame_id);
         }
+        self.expire_stale_font_waits(frame_id);
+        self.build_tick_frame_result(
+            frame_id,
+            max_hints,
+            pending_timers,
+            pending_raf,
+            next_due_ms,
+            &pending_fetches,
+            &settled_fetch_ids,
+        )
+    }
+
+    fn expire_stale_font_waits(&mut self, frame_id: u64) {
         let expire_fonts = self.frames.get_mut(&frame_id).is_some_and(|frame| {
             if frame.pending_font_urls.is_empty() {
                 frame.font_wait_ticks = 0;
@@ -240,15 +253,6 @@ impl CoreRenderer {
         if expire_fonts {
             let _ = self.try_finalize_pending_scripts(frame_id);
         }
-        self.build_tick_frame_result(
-            frame_id,
-            max_hints,
-            pending_timers,
-            pending_raf,
-            next_due_ms,
-            &pending_fetches,
-            &settled_fetch_ids,
-        )
     }
 
     #[allow(clippy::too_many_arguments)]

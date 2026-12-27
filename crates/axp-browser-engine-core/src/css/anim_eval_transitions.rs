@@ -558,7 +558,6 @@ pub(super) fn apply_interpolated_transition(
             "min-content" | "max-content" | "fit-content" | "stretch"
         )
     {
-        return;
     } else {
         apply_cascaded_declaration(out, flags, prop, &val);
     }

@@ -417,28 +417,8 @@ impl CoreRenderer {
         local_storage_seed: Vec<(String, String)>,
         idb_seed: Vec<axp_browser_ipc::WireIdbDbSeed>,
     ) -> Result<RendererToHost, CoreEngineError> {
-        let (old_url, old_origin, old_root_name, next_epoch) = {
-            let f = self
-                .frames
-                .get(&frame_id)
-                .ok_or(CoreEngineError::UnknownFrame(frame_id))?;
-            let root_fid = f.frame_tree.root_frame_id();
-            let root_name = f
-                .frame_tree
-                .node(root_fid)
-                .map(|n| n.name.clone())
-                .unwrap_or_default();
-            (
-                f.url.clone(),
-                normalized_origin(&f.url),
-                root_name,
-                f.document_epoch.saturating_add(1),
-            )
-        };
-        let same_origin = old_origin != "null" && old_origin == normalized_origin(url);
-        let old_site = super::frame_state::schemeful_site(&old_url);
-        let new_site = super::frame_state::schemeful_site(url);
-        let same_site = old_site != "null" && old_site == new_site;
+        let (old_root_name, next_epoch, same_origin, same_site) =
+            self.navigation_scope(frame_id, url)?;
         let mut session_storage = if same_origin {
             self.frames
                 .get_mut(&frame_id)
@@ -522,6 +502,30 @@ impl CoreRenderer {
             outbound_cross_process_messages: Vec::new(),
             idb_ops,
         })
+    }
+
+    fn navigation_scope(
+        &self,
+        frame_id: u64,
+        url: &str,
+    ) -> Result<(String, u64, bool, bool), CoreEngineError> {
+        let f = self
+            .frames
+            .get(&frame_id)
+            .ok_or(CoreEngineError::UnknownFrame(frame_id))?;
+        let root_fid = f.frame_tree.root_frame_id();
+        let old_root_name = f
+            .frame_tree
+            .node(root_fid)
+            .map(|n| n.name.clone())
+            .unwrap_or_default();
+        let old_origin = normalized_origin(&f.url);
+        let same_origin = old_origin != "null" && old_origin == normalized_origin(url);
+        let old_site = super::frame_state::schemeful_site(&f.url);
+        let new_site = super::frame_state::schemeful_site(url);
+        let same_site = old_site != "null" && old_site == new_site;
+        let next_epoch = f.document_epoch.saturating_add(1);
+        Ok((old_root_name, next_epoch, same_origin, same_site))
     }
     #[allow(clippy::too_many_arguments)]
     fn prepare_navigation(
