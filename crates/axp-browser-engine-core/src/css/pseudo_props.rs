@@ -109,72 +109,11 @@ pub enum ListStyleType {
     None,
     /// Custom literal marker string.
     String(String),
-}
-
-impl ListStyleType {
-    /// Parse a CSS `list-style-type` value (keyword or quoted string).
-    #[must_use]
-    pub fn parse(raw: &str) -> Option<Self> {
-        let mut parser = Parser::new(raw);
-        let ty = match parser.next().ok()? {
-            Token::Ident(name) => Self::parse_counter_style(name)?,
-            Token::QuotedString(s) => Self::String(s.to_string()),
-            _ => return None,
-        };
-        parser.is_exhausted().then_some(ty)
-    }
-
-    /// Parse a counter style keyword accepted in `counter()`/`counters()` (no custom string).
-    #[must_use]
-    pub fn parse_counter_style(name: &str) -> Option<Self> {
-        match name.trim().to_ascii_lowercase().as_str() {
-            "disc" => Some(Self::Disc),
-            "circle" => Some(Self::Circle),
-            "square" => Some(Self::Square),
-            "decimal" => Some(Self::Decimal),
-            "decimal-leading-zero" => Some(Self::DecimalLeadingZero),
-            "lower-alpha" | "lower-latin" => Some(Self::LowerAlpha),
-            "upper-alpha" | "upper-latin" => Some(Self::UpperAlpha),
-            "lower-roman" => Some(Self::LowerRoman),
-            "upper-roman" => Some(Self::UpperRoman),
-            "none" => Some(Self::None),
-            _ => None,
-        }
-    }
-
-    /// Return `true` for symbolic glyph markers (`disc`, `circle`, `square`).
-    #[must_use]
-    pub const fn is_symbolic(&self) -> bool {
-        matches!(self, Self::Disc | Self::Circle | Self::Square)
-    }
-
-    /// Serialize to canonical CSSOM form.
-    #[must_use]
-    pub fn to_css(&self) -> String {
-        match self {
-            Self::Disc => "disc".to_owned(),
-            Self::Circle => "circle".to_owned(),
-            Self::Square => "square".to_owned(),
-            Self::Decimal => "decimal".to_owned(),
-            Self::DecimalLeadingZero => "decimal-leading-zero".to_owned(),
-            Self::LowerAlpha => "lower-alpha".to_owned(),
-            Self::UpperAlpha => "upper-alpha".to_owned(),
-            Self::LowerRoman => "lower-roman".to_owned(),
-            Self::UpperRoman => "upper-roman".to_owned(),
-            Self::None => "none".to_owned(),
-            Self::String(s) => format_css_string(s),
-        }
-    }
-
-    /// Hash bit-exactly into `h`.
-    pub fn hash_into<H: Hasher>(&self, h: &mut H) {
-        self.hash(h);
-    }
-    /// Compare using bit equality.
-    #[must_use]
-    pub fn eq_bits(&self, other: &Self) -> bool {
-        self == other
-    }
+    /// Named counter style identifier (including `lower-latin`, `upper-latin`, `lower-greek`,
+    /// `armenian`, `georgian`, `disclosure-open`, `disclosure-closed`, and author-defined names).
+    Custom(String),
+    /// Anonymous `symbols(...)` counter style function serialized in canonical form.
+    Symbols(String),
 }
 
 /// CSS `list-style-position` marker placement mode.
@@ -968,5 +907,29 @@ mod tests {
         assert_eq!(QuotesSpec::parse(r#""only-one""#), None);
         assert_eq!(QuotesSpec::parse("auto"), Some(QuotesSpec::Auto));
         assert_eq!(QuotesSpec::parse("none"), Some(QuotesSpec::None));
+    }
+
+    #[test]
+    fn list_style_type_preserves_predefined_custom_and_symbols() {
+        for expected in [
+            "disclosure-open",
+            "disclosure-closed",
+            "lower-greek",
+            "lower-latin",
+            "upper-latin",
+            "armenian",
+            "georgian",
+            "counter-Style-Name",
+            "CounterStyleName",
+            r#"symbols(cyclic "string")"#,
+            "symbols(cyclic \"\u{25cb}\" \"\u{25cf}\")",
+            r#"symbols(fixed "1")"#,
+            r#"symbols("string")"#,
+            r#"symbols(alphabetic "first" "second")"#,
+            r#"symbols(numeric "first" "second")"#,
+        ] {
+            let parsed = ListStyleType::parse(expected).expect(expected);
+            assert_eq!(parsed.to_css(), expected);
+        }
     }
 }

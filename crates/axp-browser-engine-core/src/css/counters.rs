@@ -222,6 +222,14 @@ pub fn format_counter_value(n: i32, style: &ListStyleType) -> String {
         ListStyleType::UpperAlpha => format_alpha(n, true),
         ListStyleType::LowerRoman => format_roman(n, LOWER_ROMAN_TABLE),
         ListStyleType::UpperRoman => format_roman(n, UPPER_ROMAN_TABLE),
+        ListStyleType::Custom(name) => match name.to_ascii_lowercase().as_str() {
+            "lower-latin" => format_alpha(n, false),
+            "upper-latin" => format_alpha(n, true),
+            "disclosure-open" => "\u{25be}".to_owned(),
+            "disclosure-closed" => "\u{25b8}".to_owned(),
+            _ => n.to_string(),
+        },
+        ListStyleType::Symbols(_) => n.to_string(),
     }
 }
 
