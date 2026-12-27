@@ -3,14 +3,15 @@
 #![allow(dead_code)]
 
 use crate::css::{
-    BorderCollapse, BorderSide, BorderSideStyle, BorderSides, CaptionSide, ComputedStyle, Display,
-    Length, StyleMap, TableStyleProps,
+    BorderCollapse, BorderSides, CaptionSide, ComputedStyle, Display, Length, StyleMap,
+    TableStyleProps,
 };
 use crate::dom::{NodeKind, NodeSlot, SlabDom};
 
 use super::table_sizing::{
-    build_cell_placements, build_row_placements, caption_min_width, cell_borders, clean_pos,
-    compute_row_heights, layout_captions, prefix_positions, resolve_columns, resolve_length_px,
+    apply_edge, build_cell_placements, build_row_placements, caption_min_width, cell_borders,
+    clean_pos, compute_row_heights, layout_captions, prefix_positions, resolve_columns,
+    resolve_length_px, widen_columns,
 };
 use super::tree::Rect;
 
@@ -189,13 +190,38 @@ pub fn compute_table_layout(
     props: TableStyleProps,
     measure_node: &dyn Fn(u32, Option<f32>) -> TableIntrinsicSize,
 ) -> TableLayoutResult {
+    compute_table_layout_with_basis(
+        dom,
+        styles,
+        table_slot,
+        available_width,
+        None,
+        None,
+        props,
+        measure_node,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn compute_table_layout_with_basis(
+    dom: &SlabDom,
+    styles: &StyleMap,
+    table_slot: u32,
+    available_width: f32,
+    explicit_w_override: Option<f32>,
+    explicit_h_override: Option<f32>,
+    props: TableStyleProps,
+    measure_node: &dyn Fn(u32, Option<f32>) -> TableIntrinsicSize,
+) -> TableLayoutResult {
     let default_style = ComputedStyle::default();
     let table_style = styles.get(&table_slot).unwrap_or(&default_style);
     let parts = collect_table_parts(dom, styles, table_slot, props.caption_side);
     let (rows, mut cells, col_count) = place_occupancy_grid(&parts.groups);
     let geom = build_geometry(table_style, &mut cells, rows.len(), col_count, props);
 
-    let explicit_w = resolve_length_px(table_style.width, available_width);
+    let explicit_w =
+        explicit_w_override.or_else(|| resolve_length_px(table_style.width, available_width));
+    let explicit_h = explicit_h_override.or_else(|| resolve_length_px(table_style.height, 0.0));
     let avail_cols_w =
         (explicit_w.unwrap_or_else(|| clean_pos(available_width)) - geom.gaps_x).max(0.0);
     let col_widths = resolve_columns(
@@ -208,24 +234,8 @@ pub fn compute_table_layout(
         props.table_layout,
         measure_node,
     );
-    let col_x = prefix_positions(
-        &col_widths,
-        geom.outer[3]
-            + if geom.collapse {
-                0.0
-            } else {
-                geom.pad[3] + geom.h_space
-            },
-        geom.h_space,
-    );
-    let row_heights = compute_row_heights(
-        &rows,
-        &cells,
-        &col_widths,
-        &geom,
-        resolve_length_px(table_style.height, 0.0),
-        measure_node,
-    );
+    let row_heights =
+        compute_row_heights(&rows, &cells, &col_widths, &geom, explicit_h, measure_node);
 
     let raw_grid_w = col_widths.iter().copied().sum::<f32>() + geom.gaps_x;
     let cap_min_w = parts
@@ -239,20 +249,16 @@ pub fn compute_table_layout(
         raw_grid_w.max(cap_min_w)
     };
     let col_widths = widen_columns(col_widths, grid_w - raw_grid_w);
+    let (pad_x, pad_y) = if geom.collapse {
+        (0.0, 0.0)
+    } else {
+        (geom.pad[3] + geom.h_space, geom.pad[0] + geom.v_space)
+    };
+    let col_x = prefix_positions(&col_widths, geom.outer[3] + pad_x, geom.h_space);
     let grid_h = row_heights.iter().copied().sum::<f32>() + geom.gaps_y;
     let (captions, grid_y, total_height) =
         layout_captions(&parts.captions, grid_w, grid_h, measure_node);
-    let row_y = prefix_positions(
-        &row_heights,
-        grid_y
-            + geom.outer[0]
-            + if geom.collapse {
-                0.0
-            } else {
-                geom.pad[0] + geom.v_space
-            },
-        geom.v_space,
-    );
+    let row_y = prefix_positions(&row_heights, grid_y + geom.outer[0] + pad_y, geom.v_space);
 
     TableLayoutResult {
         col_count,
@@ -280,24 +286,6 @@ pub fn compute_table_layout(
         captions,
         outer_border: geom.outer,
     }
-}
-
-/// Share `extra` width among the columns in proportion to their width.
-fn widen_columns(mut col_widths: Vec<f32>, extra: f32) -> Vec<f32> {
-    if extra > 0.0 && !col_widths.is_empty() {
-        let sum: f32 = col_widths.iter().copied().sum();
-        if sum > 0.0 {
-            for w in &mut col_widths {
-                *w += extra * (*w / sum);
-            }
-        } else {
-            let each = extra / col_widths.len() as f32;
-            for w in &mut col_widths {
-                *w += each;
-            }
-        }
-    }
-    col_widths
 }
 
 fn build_geometry(
@@ -537,9 +525,17 @@ fn make_cell(dom: &SlabDom, styles: &StyleMap, slot: u32, node: &NodeSlot, anon:
         slot_index: Some(slot),
         colspan,
         rowspan_attr,
-        style_width: st.map_or(Length::Auto, |s| s.width),
-        style_height: st.map_or(Length::Auto, |s| s.height),
-        border_box_sizing: st.is_some_and(|s| s.border_box_sizing),
+        style_width: if anon {
+            Length::Auto
+        } else {
+            st.map_or(Length::Auto, |s| s.width)
+        },
+        style_height: if anon {
+            Length::Auto
+        } else {
+            st.map_or(Length::Auto, |s| s.height)
+        },
+        border_box_sizing: !anon && st.is_some_and(|s| s.border_box_sizing),
         padding,
         borders: if anon {
             BorderSides::default()
@@ -703,26 +699,6 @@ fn resolve_table_borders(
     [mh(0), mv(cc), mh(rc), mv(0)]
 }
 
-fn apply_edge(
-    edges: &mut [Vec<f32>],
-    hidden: &mut [Vec<bool>],
-    r: usize,
-    c: usize,
-    side: BorderSide,
-) {
-    let (Some(w), Some(h)) = (
-        edges.get_mut(r).and_then(|row| row.get_mut(c)),
-        hidden.get_mut(r).and_then(|row| row.get_mut(c)),
-    ) else {
-        return;
-    };
-    if side.style == BorderSideStyle::Hidden {
-        (*h, *w) = (true, 0.0);
-    } else if !*h {
-        *w = w.max(side.used_width());
-    }
-}
-
 fn parse_span(raw: Option<&str>, default: usize, max: usize) -> usize {
     raw.and_then(|s| s.trim().parse::<usize>().ok())
         .filter(|&n| n > 0)
@@ -780,7 +756,7 @@ fn is_cell_empty(dom: &SlabDom, styles: &StyleMap, cell: &NodeSlot) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::css::{EmptyCells, TableLayoutMode};
+    use crate::css::{BorderSide, BorderSideStyle, EmptyCells, TableLayoutMode};
     use crate::dom::parse_html_chunked;
 
     fn find_first_tag(dom: &SlabDom, tag: &str) -> Option<u32> {

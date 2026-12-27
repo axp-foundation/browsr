@@ -3,8 +3,8 @@
 #![allow(dead_code)]
 
 use crate::css::{
-    BorderCollapse, BorderSideStyle, BorderSides, CaptionSide, ComputedStyle, EmptyCells, Length,
-    TableLayoutMode, TableStyleProps,
+    BorderCollapse, BorderSide, BorderSideStyle, BorderSides, CaptionSide, ComputedStyle,
+    EmptyCells, Length, TableLayoutMode, TableStyleProps,
 };
 
 use super::table_layout::{
@@ -526,6 +526,45 @@ pub(super) fn resolve_length_px(len: Length, basis: f32) -> Option<f32> {
 
 pub(super) fn clean_pos(val: f32) -> f32 {
     if val.is_finite() { val.max(0.0) } else { 0.0 }
+}
+
+/// Share `extra` width among the columns in proportion to their width.
+pub(super) fn widen_columns(mut col_widths: Vec<f32>, extra: f32) -> Vec<f32> {
+    if extra > 0.0 && !col_widths.is_empty() {
+        let sum: f32 = col_widths.iter().copied().sum();
+        if sum > 0.0 {
+            for w in &mut col_widths {
+                *w += extra * (*w / sum);
+            }
+        } else {
+            let each = extra / col_widths.len() as f32;
+            for w in &mut col_widths {
+                *w += each;
+            }
+        }
+    }
+    col_widths
+}
+
+/// Apply one cell or table border edge into the collapsed-border edge matrix.
+pub(super) fn apply_edge(
+    edges: &mut [Vec<f32>],
+    hidden: &mut [Vec<bool>],
+    r: usize,
+    c: usize,
+    side: BorderSide,
+) {
+    let (Some(w), Some(h)) = (
+        edges.get_mut(r).and_then(|row| row.get_mut(c)),
+        hidden.get_mut(r).and_then(|row| row.get_mut(c)),
+    ) else {
+        return;
+    };
+    if side.style == BorderSideStyle::Hidden {
+        (*h, *w) = (true, 0.0);
+    } else if !*h {
+        *w = w.max(side.used_width());
+    }
 }
 
 #[cfg(test)]
