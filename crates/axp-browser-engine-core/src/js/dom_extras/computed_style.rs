@@ -23,7 +23,8 @@ use crate::js::ecmar_rt::{
 use crate::js::element::{ElementHandle, read_handle_from_value};
 use crate::js::iframe::with_doc_dom;
 
-use super::computed_style_ext::{format_length, format_px, serialize_computed_style};
+use super::computed_style_ext::{format_length, serialize_computed_style};
+use super::computed_style_layout::resolve_layout_values;
 use super::computed_style_pseudo::{
     PseudoEltKind, apply_highlight_pseudo_rules, parse_pseudo_elt_arg,
 };
@@ -59,8 +60,8 @@ struct CachedElementStyle {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct StylesheetCacheKey {
-    doc_id: Option<u32>,
+pub(super) struct StylesheetCacheKey {
+    pub(super) doc_id: Option<u32>,
     viewport_w: u32,
     viewport_h: u32,
     color_scheme: ColorScheme,
@@ -69,10 +70,10 @@ struct StylesheetCacheKey {
     style_topology_hash: u64,
 }
 
-struct ComputedStyleCache {
-    valid: bool,
-    key: StylesheetCacheKey,
-    compiled: CompiledStylesheet,
+pub(super) struct ComputedStyleCache {
+    pub(super) valid: bool,
+    pub(super) key: StylesheetCacheKey,
+    pub(super) compiled: CompiledStylesheet,
     mutation_epoch: u64,
     element_styles: HashMap<u32, CachedElementStyle>,
 }
@@ -609,135 +610,9 @@ fn layout_style_if_needed(style: &ComputedStyle) -> Option<ComputedStyle> {
     let needs_layout = style.display != Display::None
         && (style.position != Position::Static
             || style.width == Length::Auto
-            || style.height == Length::Auto);
+            || style.height == Length::Auto
+            || style.display == Display::Grid);
     needs_layout.then(|| style.clone())
-}
-
-fn resolve_layout_values(
-    vm: &mut Vm,
-    handle: &ElementHandle,
-    style: &ComputedStyle,
-    env: &crate::css::MediaEnv,
-    data: &mut ComputedStyleData,
-) {
-    let resolved =
-        crate::js::doc_layout_cache::compute_doc_layout(vm, handle.doc_id, |dom, tree| {
-            let b = tree.get(handle.slot)?;
-            let bw = style.border_width.max(0.0);
-            let width = (style.width == Length::Auto).then(|| {
-                let pad_x = style.padding.left.max(0.0) + style.padding.right.max(0.0);
-                format_px((b.bounds.width - pad_x - 2.0 * bw).max(0.0))
-            });
-            let height = (style.height == Length::Auto).then(|| {
-                let pad_y = style.padding.top.max(0.0) + style.padding.bottom.max(0.0);
-                format_px((b.bounds.height - pad_y - 2.0 * bw).max(0.0))
-            });
-            let insets = (style.position != Position::Static).then(|| {
-                let is_rel_or_sticky =
-                    matches!(style.position, Position::Relative | Position::Sticky);
-                let (cb_x, cb_y, cb_w, cb_h) = if style.position == Position::Fixed {
-                    (0.0, 0.0, env.viewport_width, env.viewport_height)
-                } else if is_rel_or_sticky
-                    && let Some(parent_slot) = dom
-                        .get(handle.slot)
-                        .map(|n| n.parent)
-                        .filter(|&p| p != NO_NODE)
-                    && let Some(parent_box) = tree.get(parent_slot)
-                {
-                    let p_bw = parent_box.border_width.max(0.0);
-                    (
-                        parent_box.bounds.x + p_bw,
-                        parent_box.bounds.y + p_bw,
-                        (parent_box.bounds.width - 2.0 * p_bw).max(0.0),
-                        (parent_box.bounds.height - 2.0 * p_bw).max(0.0),
-                    )
-                } else if let Some(op_slot) = b.offset_parent_slot
-                    && let Some(op) = tree.get(op_slot)
-                {
-                    let op_bw = op.border_width.max(0.0);
-                    (
-                        op.bounds.x + op_bw,
-                        op.bounds.y + op_bw,
-                        (op.bounds.width - 2.0 * op_bw).max(0.0),
-                        (op.bounds.height - 2.0 * op_bw).max(0.0),
-                    )
-                } else {
-                    (0.0, 0.0, env.viewport_width, env.viewport_height)
-                };
-                if is_rel_or_sticky {
-                    let (top, bottom) =
-                        resolve_relative_inset_pair(style.top, style.bottom, cb_h, env);
-                    let (left, right) =
-                        resolve_relative_inset_pair(style.left, style.right, cb_w, env);
-                    [top, right, bottom, left]
-                } else {
-                    [
-                        resolve_inset_side(style.top, cb_h, b.bounds.y - cb_y, env),
-                        resolve_inset_side(
-                            style.right,
-                            cb_w,
-                            (cb_x + cb_w) - (b.bounds.x + b.bounds.width),
-                            env,
-                        ),
-                        resolve_inset_side(
-                            style.bottom,
-                            cb_h,
-                            (cb_y + cb_h) - (b.bounds.y + b.bounds.height),
-                            env,
-                        ),
-                        resolve_inset_side(style.left, cb_w, b.bounds.x - cb_x, env),
-                    ]
-                }
-            });
-            Some((width, height, insets))
-        });
-    if let Ok(Some((width, height, insets))) = resolved {
-        if let Some(w) = width {
-            data.props.insert("width".to_owned(), w);
-        }
-        if let Some(h) = height {
-            data.props.insert("height".to_owned(), h);
-        }
-        if let Some([top, right, bottom, left]) = insets {
-            data.props.insert("top".to_owned(), top);
-            data.props.insert("right".to_owned(), right);
-            data.props.insert("bottom".to_owned(), bottom);
-            data.props.insert("left".to_owned(), left);
-        }
-    }
-}
-
-fn eval_inset_length(len: Length, basis: f32, env: &crate::css::MediaEnv) -> Option<f32> {
-    if let Some(vp_px) = len.resolve_viewport_px(env.viewport_width, env.viewport_height) {
-        return Some(vp_px);
-    }
-    match len {
-        Length::Px(px) => Some(px),
-        Length::Percent(pct) => Some(basis * pct / 100.0),
-        Length::Calc { px, pct } => Some(basis * pct / 100.0 + px),
-        Length::Auto | Length::Vw(_) | Length::Vh(_) | Length::Vmin(_) | Length::Vmax(_) => None,
-    }
-}
-
-fn resolve_relative_inset_pair(
-    first: Length,
-    second: Length,
-    basis: f32,
-    env: &crate::css::MediaEnv,
-) -> (String, String) {
-    match (
-        eval_inset_length(first, basis, env),
-        eval_inset_length(second, basis, env),
-    ) {
-        (None, None) => ("0px".to_owned(), "0px".to_owned()),
-        (Some(a), None) => (format_px(a), format_px(-a)),
-        (None, Some(b)) => (format_px(-b), format_px(b)),
-        (Some(a), Some(_b)) => (format_px(a), format_px(-a)),
-    }
-}
-
-fn resolve_inset_side(len: Length, basis: f32, auto_px: f32, env: &crate::css::MediaEnv) -> String {
-    format_px(eval_inset_length(len, basis, env).unwrap_or(auto_px))
 }
 
 fn apply_cache_update(vm: &mut Vm, update: CacheUpdate) {

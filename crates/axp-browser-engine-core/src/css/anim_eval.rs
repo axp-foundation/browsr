@@ -7,7 +7,6 @@ use crate::dom::{NodeSlot, SlabDom};
 use crate::layout::Viewport;
 
 use super::background_props::{CssFilter, DropShadowSpec};
-use super::background_props_effects::parse_filter;
 use super::background_props_fmt::{
     format_background_position, format_filter, format_filter_with_current, format_object_position,
 };
@@ -18,7 +17,7 @@ use super::custom_props::CustomPropScope;
 use super::keyframes::{AnimationFillMode, AnimationSpec, KeyframeMap};
 use super::keyframes_interp::{
     KeyframeComposite, compose_css_value, filter_identity, format_transform_ops,
-    format_transform_origin_css, interpolate_css_value,
+    format_transform_origin_css, interpolate_css_value, parse_filter_unclamped,
 };
 use super::style_map::FxHashMap;
 use super::text_props::LineHeight;
@@ -87,6 +86,8 @@ const TRANSITIONABLE_PROPS: &[&str] = &[
     "letter-spacing",
     "word-spacing",
     "text-indent",
+    "text-decoration-line",
+    "text-decoration-style",
     "text-decoration-thickness",
     "z-index",
     "transform",
@@ -540,6 +541,11 @@ fn is_non_interpolable_keyword_transition(prop: &str, from_val: &str, to_val: &s
     if matches!(prop, "row-gap" | "column-gap") && (from_val == "normal" || to_val == "normal") {
         return true;
     }
+    if prop == "text-decoration-thickness"
+        && (matches!(from_val, "auto" | "from-font") || matches!(to_val, "auto" | "from-font"))
+    {
+        return true;
+    }
     let is_sizing = matches!(
         prop,
         "width" | "height" | "min-width" | "min-height" | "max-width" | "max-height"
@@ -554,7 +560,10 @@ fn is_non_interpolable_keyword_transition(prop: &str, from_val: &str, to_val: &s
 }
 
 fn is_discrete_prop(prop: &str) -> bool {
-    matches!(prop, "display" | "visibility")
+    matches!(
+        prop,
+        "display" | "visibility" | "text-decoration-line" | "text-decoration-style"
+    )
 }
 
 /// Serialize a single `ComputedStyle` property to canonical CSS text for interpolation.
@@ -617,6 +626,8 @@ pub(super) fn extract_computed_prop(s: &ComputedStyle, prop: &str) -> Option<Str
         "letter-spacing" => fmt_px(s.letter_spacing),
         "word-spacing" => fmt_px(s.word_spacing),
         "text-indent" => fmt_len(s.text_indent),
+        "text-decoration-line" => s.text_decoration.line.to_css_string(),
+        "text-decoration-style" => s.text_decoration.style.as_str().to_owned(),
         "text-decoration-thickness" => s
             .text_decoration
             .thickness
@@ -686,9 +697,11 @@ fn fmt_line_height(lh: LineHeight, font_size: f32) -> String {
 }
 
 /// Accumulate two CSS filter lists component-wise using filter identity defaults.
+///
+/// Amounts are kept unclamped so subsequent interpolation clamps only the final value.
 pub(super) fn try_accumulate_filter(base: &str, val: &str) -> Option<String> {
     use CssFilter as F;
-    let (b, v) = (parse_filter(base)?, parse_filter(val)?);
+    let (b, v) = (parse_filter_unclamped(base)?, parse_filter_unclamped(val)?);
     if b.is_empty() {
         return Some(format_filter(&v));
     }
@@ -705,14 +718,14 @@ pub(super) fn try_accumulate_filter(base: &str, val: &str) -> Option<String> {
             (None, None) => continue,
         };
         out.push(match (x, y) {
-            (F::Blur(a), F::Blur(b)) => F::Blur((a + b).max(0.0)),
-            (F::Brightness(a), F::Brightness(b)) => F::Brightness((a + b - 1.0).max(0.0)),
-            (F::Contrast(a), F::Contrast(b)) => F::Contrast((a + b - 1.0).max(0.0)),
-            (F::Opacity(a), F::Opacity(b)) => F::Opacity((a + b - 1.0).clamp(0.0, 1.0)),
-            (F::Saturate(a), F::Saturate(b)) => F::Saturate((a + b - 1.0).max(0.0)),
-            (F::Grayscale(a), F::Grayscale(b)) => F::Grayscale((a + b).clamp(0.0, 1.0)),
-            (F::Invert(a), F::Invert(b)) => F::Invert((a + b).clamp(0.0, 1.0)),
-            (F::Sepia(a), F::Sepia(b)) => F::Sepia((a + b).clamp(0.0, 1.0)),
+            (F::Blur(a), F::Blur(b)) => F::Blur(a + b),
+            (F::Brightness(a), F::Brightness(b)) => F::Brightness(a + b - 1.0),
+            (F::Contrast(a), F::Contrast(b)) => F::Contrast(a + b - 1.0),
+            (F::Opacity(a), F::Opacity(b)) => F::Opacity(a + b - 1.0),
+            (F::Saturate(a), F::Saturate(b)) => F::Saturate(a + b - 1.0),
+            (F::Grayscale(a), F::Grayscale(b)) => F::Grayscale(a + b),
+            (F::Invert(a), F::Invert(b)) => F::Invert(a + b),
+            (F::Sepia(a), F::Sepia(b)) => F::Sepia(a + b),
             (F::HueRotate(a), F::HueRotate(b)) => F::HueRotate(a + b),
             (F::DropShadow(a), F::DropShadow(b)) => F::DropShadow(DropShadowSpec {
                 offset_x: a.offset_x + b.offset_x,
@@ -836,7 +849,7 @@ mod tests {
                 "brightness(0.5)",
                 KeyframeComposite::Accumulate
             ),
-            "brightness(0)"
+            "brightness(-0.25)"
         );
         assert_eq!(
             compose_css_value(

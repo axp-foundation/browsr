@@ -269,3 +269,297 @@ pub(crate) fn canonicalize_counter_ops(raw: &str, default_value: i32) -> Option<
     }
     (!out.is_empty()).then(|| out.join(" "))
 }
+
+/// Validate a CSS `clip-path` property value (`none`, `<clip-source>`, `<geometry-box>`, `<basic-shape>`).
+pub(super) fn validate_clip_path(raw: &str, lower: &str) -> bool {
+    if lower == "none" {
+        return true;
+    }
+    let parts = split_top_level_whitespace(raw.trim());
+    if parts.is_empty() {
+        return false;
+    }
+    let mut has_box = false;
+    let mut has_shape = false;
+    let mut has_url = false;
+    for tok in parts {
+        let tl = tok.to_ascii_lowercase();
+        if matches!(
+            tl.as_str(),
+            "margin-box"
+                | "border-box"
+                | "padding-box"
+                | "content-box"
+                | "fill-box"
+                | "stroke-box"
+                | "view-box"
+        ) {
+            if has_box || has_url {
+                return false;
+            }
+            has_box = true;
+        } else if let Some(inner) = strip_fn_call(tok, "url") {
+            if has_url || has_box || has_shape {
+                return false;
+            }
+            if !is_non_empty_url_arg(inner) {
+                return false;
+            }
+            has_url = true;
+        } else if is_valid_basic_shape(tok) {
+            if has_shape || has_url {
+                return false;
+            }
+            has_shape = true;
+        } else {
+            return false;
+        }
+    }
+    has_box || has_shape || has_url
+}
+
+fn strip_fn_call<'a>(tok: &'a str, name: &str) -> Option<&'a str> {
+    let (fn_name, rest) = tok.split_once('(')?;
+    if !fn_name.eq_ignore_ascii_case(name) {
+        return None;
+    }
+    rest.strip_suffix(')')
+}
+
+fn is_non_empty_url_arg(inner: &str) -> bool {
+    let t = inner.trim();
+    if let Some(q) = t.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
+        return !q.trim().is_empty();
+    }
+    if let Some(q) = t.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')) {
+        return !q.trim().is_empty();
+    }
+    !t.is_empty() && !t.chars().any(char::is_whitespace)
+}
+
+fn is_valid_basic_shape(tok: &str) -> bool {
+    let ctx = LengthContext::default();
+    if let Some(inner) = strip_fn_call(tok, "inset") {
+        return validate_inset_fn(inner, &ctx);
+    }
+    if let Some(inner) = strip_fn_call(tok, "circle") {
+        return validate_circle_fn(inner, &ctx);
+    }
+    if let Some(inner) = strip_fn_call(tok, "ellipse") {
+        return validate_ellipse_fn(inner, &ctx);
+    }
+    if let Some(inner) = strip_fn_call(tok, "polygon") {
+        return validate_polygon_fn(inner, &ctx);
+    }
+    if let Some(inner) = strip_fn_call(tok, "path") {
+        return validate_path_fn(inner);
+    }
+    if let Some(inner) = strip_fn_call(tok, "xywh") {
+        return validate_xywh_fn(inner, &ctx);
+    }
+    if let Some(inner) = strip_fn_call(tok, "rect") {
+        return validate_rect_fn(inner, &ctx);
+    }
+    strip_fn_call(tok, "shape").is_some_and(|inner| !inner.trim().is_empty())
+}
+
+fn is_clip_len_pct(tok: &str, ctx: &LengthContext, non_neg: bool) -> bool {
+    let lower = tok.to_ascii_lowercase();
+    if non_neg && lower.starts_with('-') && !lower.contains('(') {
+        return false;
+    }
+    let Some(len) = super::units::parse_length_percentage(&lower, ctx) else {
+        return false;
+    };
+    !matches!(len, super::types::Length::Auto)
+}
+
+fn is_clip_length_only(tok: &str, ctx: &LengthContext, non_neg: bool) -> bool {
+    let lower = tok.to_ascii_lowercase();
+    if lower.ends_with('%') {
+        return false;
+    }
+    if non_neg && lower.starts_with('-') && !lower.contains('(') {
+        return false;
+    }
+    super::units::parse_px_length(&lower, ctx).is_some_and(|px| !non_neg || px >= 0.0 || lower.contains('('))
+}
+
+fn validate_round_radii(tokens: &[&str], ctx: &LengthContext) -> bool {
+    let mut slash = None;
+    for (i, &t) in tokens.iter().enumerate() {
+        if t == "/" {
+            if slash.replace(i).is_some() {
+                return false;
+            }
+        }
+    }
+    let check_side = |side: &[&str]| {
+        (1..=4).contains(&side.len()) && side.iter().all(|t| is_clip_len_pct(t, ctx, true))
+    };
+    match slash {
+        Some(i) => check_side(&tokens[..i]) && check_side(&tokens[i + 1..]),
+        None => check_side(tokens),
+    }
+}
+
+fn split_at_round<'a>(tokens: &'a [&'a str]) -> Option<(&'a [&'a str], Option<&'a [&'a str]>)> {
+    let pos = tokens.iter().position(|t| t.eq_ignore_ascii_case("round"));
+    match pos {
+        Some(i) => {
+            let after = &tokens[i + 1..];
+            if after.is_empty() || after.iter().any(|t| t.eq_ignore_ascii_case("round")) {
+                return None;
+            }
+            Some((&tokens[..i], Some(after)))
+        }
+        None => Some((tokens, None)),
+    }
+}
+
+fn validate_inset_fn(inner: &str, ctx: &LengthContext) -> bool {
+    let tokens = split_top_level_whitespace(inner.trim());
+    let Some((offsets, round)) = split_at_round(&tokens) else {
+        return false;
+    };
+    if !(1..=4).contains(&offsets.len())
+        || !offsets.iter().all(|t| is_clip_len_pct(t, ctx, false))
+    {
+        return false;
+    }
+    round.is_none_or(|r| validate_round_radii(r, ctx))
+}
+
+fn is_shape_radius(tok: &str, ctx: &LengthContext) -> bool {
+    tok.eq_ignore_ascii_case("closest-side")
+        || tok.eq_ignore_ascii_case("farthest-side")
+        || is_clip_len_pct(tok, ctx, true)
+}
+
+fn is_valid_shape_pos(tokens: &[&str], ctx: &LengthContext) -> bool {
+    if tokens.is_empty() || tokens.len() > 4 {
+        return false;
+    }
+    tokens.iter().all(|t| {
+        let l = t.to_ascii_lowercase();
+        matches!(l.as_str(), "left" | "right" | "top" | "bottom" | "center")
+            || is_clip_len_pct(&l, ctx, false)
+    })
+}
+
+fn validate_circle_fn(inner: &str, ctx: &LengthContext) -> bool {
+    let tokens = split_top_level_whitespace(inner.trim());
+    let at_pos = tokens.iter().position(|t| t.eq_ignore_ascii_case("at"));
+    let (radii, pos) = match at_pos {
+        Some(i) => (&tokens[..i], Some(&tokens[i + 1..])),
+        None => (tokens.as_slice(), None),
+    };
+    if radii.len() > 1 || !radii.iter().all(|t| is_shape_radius(t, ctx)) {
+        return false;
+    }
+    pos.is_none_or(|p| is_valid_shape_pos(p, ctx))
+}
+
+fn validate_ellipse_fn(inner: &str, ctx: &LengthContext) -> bool {
+    let tokens = split_top_level_whitespace(inner.trim());
+    let at_pos = tokens.iter().position(|t| t.eq_ignore_ascii_case("at"));
+    let (radii, pos) = match at_pos {
+        Some(i) => (&tokens[..i], Some(&tokens[i + 1..])),
+        None => (tokens.as_slice(), None),
+    };
+    if radii.len() > 2 || !radii.iter().all(|t| is_shape_radius(t, ctx)) {
+        return false;
+    }
+    pos.is_none_or(|p| is_valid_shape_pos(p, ctx))
+}
+
+fn validate_polygon_fn(inner: &str, ctx: &LengthContext) -> bool {
+    let parts = super::values::split_top_level_commas(inner.trim());
+    let Some((first, rest)) = parts.split_first() else {
+        return false;
+    };
+    let first_toks = split_top_level_whitespace(first.trim());
+    let is_prefix = first_toks.iter().any(|t| {
+        t.eq_ignore_ascii_case("nonzero")
+            || t.eq_ignore_ascii_case("evenodd")
+            || t.eq_ignore_ascii_case("round")
+    });
+    let point_parts = if is_prefix {
+        let valid_prefix = match first_toks.as_slice() {
+            [rule] => rule.eq_ignore_ascii_case("nonzero") || rule.eq_ignore_ascii_case("evenodd"),
+            [round_kw, len] => {
+                round_kw.eq_ignore_ascii_case("round") && is_clip_length_only(len, ctx, true)
+            }
+            [rule, round_kw, len] => {
+                (rule.eq_ignore_ascii_case("nonzero") || rule.eq_ignore_ascii_case("evenodd"))
+                    && round_kw.eq_ignore_ascii_case("round")
+                    && is_clip_length_only(len, ctx, true)
+            }
+            _ => false,
+        };
+        if !valid_prefix {
+            return false;
+        }
+        rest
+    } else {
+        parts.as_slice()
+    };
+    !point_parts.is_empty()
+        && point_parts.iter().all(|p| {
+            let coords = split_top_level_whitespace(p.trim());
+            coords.len() == 2 && coords.iter().all(|c| is_clip_len_pct(c, ctx, false))
+        })
+}
+
+fn is_non_empty_quoted_string(tok: &str) -> bool {
+    let t = tok.trim();
+    if let Some(q) = t.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
+        return !q.trim().is_empty();
+    }
+    if let Some(q) = t.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')) {
+        return !q.trim().is_empty();
+    }
+    false
+}
+
+fn validate_path_fn(inner: &str) -> bool {
+    let parts = super::values::split_top_level_commas(inner.trim());
+    match parts.as_slice() {
+        [path_str] => is_non_empty_quoted_string(path_str),
+        [rule, path_str] => {
+            let r = rule.trim();
+            (r.eq_ignore_ascii_case("nonzero") || r.eq_ignore_ascii_case("evenodd"))
+                && is_non_empty_quoted_string(path_str)
+        }
+        _ => false,
+    }
+}
+
+fn validate_xywh_fn(inner: &str, ctx: &LengthContext) -> bool {
+    let tokens = split_top_level_whitespace(inner.trim());
+    let Some((coords, round)) = split_at_round(&tokens) else {
+        return false;
+    };
+    if coords.len() != 4 {
+        return false;
+    }
+    let ok = is_clip_len_pct(coords[0], ctx, false)
+        && is_clip_len_pct(coords[1], ctx, false)
+        && is_clip_len_pct(coords[2], ctx, true)
+        && is_clip_len_pct(coords[3], ctx, true);
+    ok && round.is_none_or(|r| validate_round_radii(r, ctx))
+}
+
+fn validate_rect_fn(inner: &str, ctx: &LengthContext) -> bool {
+    let tokens = split_top_level_whitespace(inner.trim());
+    let Some((coords, round)) = split_at_round(&tokens) else {
+        return false;
+    };
+    if coords.len() != 4 {
+        return false;
+    }
+    let ok = coords
+        .iter()
+        .all(|t| t.eq_ignore_ascii_case("auto") || is_clip_len_pct(t, ctx, false));
+    ok && round.is_none_or(|r| validate_round_radii(r, ctx))
+}

@@ -7,7 +7,7 @@ use std::hash::{Hash, Hasher};
 use super::alignment::{AlignProperty, Alignment};
 use super::grid_areas::is_css_ident;
 pub(super) use super::grid_areas::{GridAutoFlow, GridTemplateAreas};
-use super::parser::{parse_size, set_non_negative_px, set_size};
+use super::parser::{parse_size, set_non_negative_px};
 use super::types::{
     AspectRatio, ComputedStyle, FlexDirection, FlexWrap, GridLine, GridTrack, GridTrackBound,
     GridTracks, Length, MAX_GRID_TRACKS,
@@ -21,12 +21,12 @@ pub(super) fn apply_flex_grid_declaration(
     ctx: &LengthContext,
 ) {
     match property {
-        "min-width" => set_size(&mut style.min_width, v, ctx),
+        "min-width" => apply_size_constraint(style, 0, v, ctx),
         "max-width" if v.trim() == "none" => style.max_width = Length::Auto,
-        "max-width" => set_size(&mut style.max_width, v, ctx),
-        "min-height" => set_size(&mut style.min_height, v, ctx),
+        "max-width" => apply_size_constraint(style, 1, v, ctx),
+        "min-height" => apply_size_constraint(style, 2, v, ctx),
         "max-height" if v.trim() == "none" => style.max_height = Length::Auto,
-        "max-height" => set_size(&mut style.max_height, v, ctx),
+        "max-height" => apply_size_constraint(style, 3, v, ctx),
         "grid-column-start" => style.grid_column.start = parse_grid_line(v),
         "grid-column-end" => style.grid_column.end = parse_grid_line(v),
         "grid-row-start" => style.grid_row.start = parse_grid_line(v),
@@ -87,6 +87,44 @@ pub(super) fn apply_flex_grid_declaration(
         _ => {
             let _ = style.table_props.apply_declaration(property, v, ctx);
         }
+    }
+}
+
+fn apply_size_constraint(style: &mut ComputedStyle, slot: u8, v: &str, ctx: &LengthContext) {
+    let horizontal = slot <= 1;
+    let t = v.trim();
+    let val = if t.eq_ignore_ascii_case("stretch")
+        || t.eq_ignore_ascii_case("-webkit-fill-available")
+        || t.eq_ignore_ascii_case("-moz-available")
+    {
+        let [bt, br, bb, bl] = style.border_sides.used_widths();
+        let margin = if horizontal {
+            style.margin.left.max(0.0) + style.margin.right.max(0.0)
+        } else {
+            style.margin.top.max(0.0) + style.margin.bottom.max(0.0)
+        };
+        let extra = if style.border_box_sizing {
+            margin
+        } else if horizontal {
+            margin + style.padding.left.max(0.0) + style.padding.right.max(0.0) + bl + br
+        } else {
+            margin + style.padding.top.max(0.0) + style.padding.bottom.max(0.0) + bt + bb
+        };
+        Length::Calc {
+            px: -extra,
+            pct: 100.0,
+        }
+    } else {
+        let Some(parsed) = parse_size(v, ctx) else {
+            return;
+        };
+        parsed
+    };
+    match slot {
+        0 => style.min_width = val,
+        1 => style.max_width = val,
+        2 => style.min_height = val,
+        _ => style.max_height = val,
     }
 }
 
@@ -434,7 +472,7 @@ impl GridTrackList {
         parts.join(" ")
     }
 }
-pub(super) fn parse_grid_track_list(value: &str, ctx: &LengthContext) -> Option<GridTrackList> {
+pub(crate) fn parse_grid_track_list(value: &str, ctx: &LengthContext) -> Option<GridTrackList> {
     let trimmed = value.trim();
     if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("none") {
         return Some(GridTrackList::default());
@@ -491,11 +529,12 @@ fn parse_explicit_track_list(tokens: &[&str], ctx: &LengthContext) -> Option<Gri
             .strip_prefix("repeat(")
             .and_then(|s| s.strip_suffix(')'))
         {
-            let (count, pat) = parse_repeat_args(inner)?;
+            let (count_opt, pat) = parse_repeat_args_ext(inner)?;
             let sub = parse_explicit_track_list(&split_tokens(pat, true), ctx)?;
             if sub.tracks.is_empty() {
                 return None;
             }
+            let count = count_opt.unwrap_or(1);
             append_repeated_list(&mut tracks, &mut line_names, &sub, count);
             pending = false;
         } else if tracks.len() < MAX_GRID_TRACKS {
@@ -539,6 +578,15 @@ fn parse_repeat_args(inner: &str) -> Option<(usize, &str)> {
     let (c, pat) = inner.split_once(',')?;
     let count = c.trim().parse::<usize>().ok()?;
     (count > 0).then_some((count.min(MAX_GRID_TRACKS), pat.trim()))
+}
+fn parse_repeat_args_ext(inner: &str) -> Option<(Option<usize>, &str)> {
+    let (c, pat) = inner.split_once(',')?;
+    let ct = c.trim();
+    if ct.eq_ignore_ascii_case("auto-fit") || ct.eq_ignore_ascii_case("auto-fill") {
+        return Some((None, pat.trim()));
+    }
+    let count = ct.parse::<usize>().ok()?;
+    (count > 0).then_some((Some(count.min(MAX_GRID_TRACKS)), pat.trim()))
 }
 fn parse_line_names(tok: &str) -> Option<Vec<String>> {
     tok.strip_prefix('[')?

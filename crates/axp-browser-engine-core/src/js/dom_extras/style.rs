@@ -469,6 +469,9 @@ fn expand_inline_shorthand(key: &str, value: &str) -> Option<Vec<(&'static str, 
     if key.eq_ignore_ascii_case("background") {
         return crate::css::expand_background_shorthand(value);
     }
+    if key.eq_ignore_ascii_case("animation") {
+        return crate::css::expand_animation_shorthand(value);
+    }
     None
 }
 

@@ -41,19 +41,12 @@ pub(super) fn parse_pseudo_elt_arg(raw: &str) -> PseudoEltKind {
             }
             return PseudoEltKind::Invalid;
         }
-        if lower == "first-line" {
-            return PseudoEltKind::Highlight("::first-line".to_owned());
+        if matches!(lower.as_str(), "first-line" | "first-letter" | "marker") {
+            return PseudoEltKind::Highlight(format!("::{lower}"));
         }
         if matches!(
             lower.as_str(),
-            "before"
-                | "after"
-                | "first-letter"
-                | "marker"
-                | "placeholder"
-                | "backdrop"
-                | "file-selector-button"
-                | "cue"
+            "before" | "after" | "placeholder" | "backdrop" | "file-selector-button" | "cue"
         ) {
             return PseudoEltKind::Other;
         }
@@ -66,10 +59,10 @@ pub(super) fn parse_pseudo_elt_arg(raw: &str) -> PseudoEltKind {
     }
     if let Some(rest) = s.strip_prefix(':') {
         let lower = rest.to_ascii_lowercase();
-        if lower == "first-line" {
-            return PseudoEltKind::Highlight("::first-line".to_owned());
+        if matches!(lower.as_str(), "first-line" | "first-letter") {
+            return PseudoEltKind::Highlight(format!("::{lower}"));
         }
-        if matches!(lower.as_str(), "before" | "after" | "first-letter") {
+        if matches!(lower.as_str(), "before" | "after") {
             return PseudoEltKind::Other;
         }
         return PseudoEltKind::Invalid;
@@ -106,13 +99,52 @@ fn is_first_line_allowed_property(prop: &str) -> bool {
         || prop.starts_with("animation-")
 }
 
+/// CSS Pseudo-Elements 4 §2.1 allowed-property whitelist for `::first-letter`.
+fn is_first_letter_allowed_property(prop: &str) -> bool {
+    matches!(
+        prop,
+        "color"
+            | "opacity"
+            | "float"
+            | "box-shadow"
+            | "word-spacing"
+            | "letter-spacing"
+            | "line-height"
+            | "vertical-align"
+            | "text-transform"
+            | "text-shadow"
+            | "text-justify"
+            | "text-underline-position"
+            | "text-indent"
+            | "white-space"
+            | "word-wrap"
+            | "overflow-wrap"
+            | "initial-letter"
+            | "initial-letter-align"
+    ) || prop == "font"
+        || prop.starts_with("font-")
+        || prop == "background"
+        || prop.starts_with("background-")
+        || prop == "margin"
+        || prop.starts_with("margin-")
+        || prop == "padding"
+        || prop.starts_with("padding-")
+        || prop == "border"
+        || prop.starts_with("border-")
+        || prop == "text-decoration"
+        || prop.starts_with("text-decoration-")
+        || prop == "animation"
+        || prop.starts_with("animation-")
+}
+
 fn strip_pseudo_suffix<'a>(selector: &'a str, pseudo: &str) -> Option<&'a str> {
     let trimmed = selector.trim();
     if let Some(base) = trimmed.strip_suffix(pseudo) {
         return Some(base.trim());
     }
-    if pseudo == "::first-line"
-        && let Some(base) = trimmed.strip_suffix(":first-line")
+    if let Some(single) = pseudo.strip_prefix(':')
+        && matches!(pseudo, "::first-line" | "::first-letter")
+        && let Some(base) = trimmed.strip_suffix(single)
         && !base.ends_with(':')
     {
         return Some(base.trim());
@@ -137,6 +169,20 @@ pub(super) fn apply_highlight_pseudo_rules(
     data: &mut ComputedStyleData,
 ) {
     let is_first_line = pseudo == "::first-line";
+    let is_first_letter = pseudo == "::first-letter";
+    if pseudo == "::marker" {
+        for (prop, val) in [
+            ("unicode-bidi", "isolate"),
+            ("font-variant-numeric", "tabular-nums"),
+            ("text-transform", "none"),
+            ("text-indent", "0px"),
+        ] {
+            if !data.props.contains_key(prop) {
+                data.ordered_keys.push(prop.to_owned());
+            }
+            data.props.insert(prop.to_owned(), val.to_owned());
+        }
+    }
     let mut sheets: Vec<String> = dom
         .style_slots()
         .iter()
@@ -173,7 +219,9 @@ pub(super) fn apply_highlight_pseudo_rules(
                 if prop.is_empty() || val.is_empty() {
                     continue;
                 }
-                if is_first_line && !is_first_line_allowed_property(&prop) {
+                if (is_first_line && !is_first_line_allowed_property(&prop))
+                    || (is_first_letter && !is_first_letter_allowed_property(&prop))
+                {
                     continue;
                 }
                 let serialized = if matches!(
