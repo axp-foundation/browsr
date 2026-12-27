@@ -11,10 +11,9 @@ use crate::dom::SlabDom;
 use crate::js::doc_layout_cache::{compute_doc_layout, invalidate_doc_layout_cache};
 use crate::js::dom_bridge::{check_string_limit, with_bridge};
 use crate::js::ecmar_rt::{
-    alloc_object, arg, arg_str, define_accessor, define_method, define_readonly_prop,
-    dom_exception, get_prop, get_this_data, get_this_data_mut, get_vm_data,
-    install_host_data_object, js_bool, js_null, js_num, js_str, js_undef, make_resolved_promise,
-    pin_internal_gc_root, range_error, set_prop, set_vm_data, type_error,
+    arg, arg_str, define_accessor, define_method, dom_exception, get_prop, get_this_data,
+    get_this_data_mut, get_vm_data, install_host_data_object, js_bool, js_null, js_num, js_undef,
+    make_resolved_promise, pin_internal_gc_root, range_error, set_prop, set_vm_data, type_error,
 };
 use crate::js::element::{ElementHandle, make_element_object, require_live_handle};
 use crate::js::iframe::read_doc_id;
@@ -22,6 +21,7 @@ use crate::js::iframe::read_doc_id;
 use super::cssom_owner_sheet::{
     doc_get_stylesheets, el_get_sheet, sheet_get_owner_node, sync_owner_style_element,
 };
+use super::cssom_rules::build_css_rule_list_proxy;
 
 const MAX_CSS_RULES: usize = 4_096;
 const MAX_ADOPTED_SHEETS: usize = 64;
@@ -32,6 +32,7 @@ pub(super) struct CssStyleSheetData {
     pub(super) rules: Vec<String>,
     disabled: bool,
     pub(super) owner: Option<ElementHandle>,
+    css_rules_proxy: Option<Handle>,
 }
 
 impl HostData for CssStyleSheetData {
@@ -40,6 +41,11 @@ impl HostData for CssStyleSheetData {
     }
     fn as_any_mut(&mut self) -> &mut dyn Any {
         self
+    }
+    fn trace(&self, visitor: &mut dyn FnMut(JsValue)) {
+        if let Some(h) = self.css_rules_proxy {
+            visitor(JsValue::from_handle(h));
+        }
     }
 }
 
@@ -172,6 +178,7 @@ pub(super) fn build_css_stylesheet(
             rules,
             disabled: false,
             owner,
+            css_rules_proxy: None,
         },
     )?;
     define_method(vm, obj, "replaceSync", Box::new(sheet_replace_sync))?;
@@ -224,10 +231,6 @@ pub(super) fn split_top_level_rules(css: &str) -> Vec<String> {
     }
     push(&css[start..]);
     rules
-}
-
-fn extract_selector_text(rule: &str) -> &str {
-    rule.split_once('{').map_or("", |(sel, _)| sel.trim())
 }
 
 fn sheet_replace_sync(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
@@ -306,27 +309,23 @@ fn sheet_delete_rule(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult
 }
 
 fn sheet_get_rules(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
-    let rules = get_this_data::<CssStyleSheetData>(vm, this)
-        .map(|d| d.rules.clone())
-        .unwrap_or_default();
-    let mut items = Vec::with_capacity(rules.len());
-    for css_text in rules {
-        let obj = alloc_object(vm)?;
-        let sel = extract_selector_text(&css_text).to_owned();
-        let rule_iface = if !sel.is_empty() && !sel.starts_with('@') {
-            "CSSStyleRule"
-        } else {
-            "CSSRule"
-        };
-        crate::js::idl_core_ctors::set_instance_proto(vm, obj, rule_iface);
-        let css_val = js_str(vm, &css_text)?;
-        let sel_val = js_str(vm, &sel)?;
-        define_readonly_prop(vm, obj, "cssText", css_val)?;
-        define_readonly_prop(vm, obj, "selectorText", sel_val)?;
-        items.push(JsValue::from_handle(obj));
+    let Some(sheet_h) = this.as_handle() else {
+        return Err(type_error("invalid CSSStyleSheet instance"));
+    };
+    if let Some(cached) = vm
+        .host_data::<CssStyleSheetData>(sheet_h)
+        .and_then(|d| d.css_rules_proxy)
+    {
+        return Ok(JsValue::from_handle(cached));
     }
-    let arr = crate::js::idl_core_ctors::alloc_dom_list(vm, items, "CSSRuleList")?;
-    Ok(JsValue::from_handle(arr))
+    if vm.host_data::<CssStyleSheetData>(sheet_h).is_none() {
+        return Err(type_error("invalid CSSStyleSheet instance"));
+    }
+    let proxy = build_css_rule_list_proxy(vm, sheet_h)?;
+    if let Some(data) = vm.host_data_mut::<CssStyleSheetData>(sheet_h) {
+        data.css_rules_proxy = Some(proxy);
+    }
+    Ok(JsValue::from_handle(proxy))
 }
 
 fn sheet_get_disabled(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
