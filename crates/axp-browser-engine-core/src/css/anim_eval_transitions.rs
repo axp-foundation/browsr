@@ -173,16 +173,13 @@ impl ActiveTransition {
     }
 
     fn progress_at(&self, time_ms: f64) -> f32 {
-        if self.duration_ms <= 0.0 {
-            return self.timing_function.eval(1.0);
-        }
-        if time_ms < self.delay_ms {
-            return self.timing_function.eval(0.0);
-        }
-        if time_ms >= self.delay_ms + self.duration_ms {
-            return self.timing_function.eval(1.0);
-        }
-        let raw = ((time_ms - self.delay_ms) / self.duration_ms).clamp(0.0, 1.0);
+        let raw = if self.duration_ms <= 0.0 || time_ms >= self.delay_ms + self.duration_ms {
+            1.0
+        } else if time_ms < self.delay_ms {
+            0.0
+        } else {
+            ((time_ms - self.delay_ms) / self.duration_ms).clamp(0.0, 1.0)
+        };
         self.timing_function.eval(raw as f32)
     }
 
@@ -226,25 +223,22 @@ fn spec_matches_values(
         && spec.behavior.eq_bits(&existing.behavior)
 }
 
+fn spec_covers_property(next: &ComputedStyle, spec_prop: &str, entry_prop: &str) -> bool {
+    spec_prop.eq_ignore_ascii_case(entry_prop)
+        || spec_prop.eq_ignore_ascii_case("all")
+        || logical_to_physical_prop(next, spec_prop).eq_ignore_ascii_case(entry_prop)
+        || (spec_prop.eq_ignore_ascii_case("padding") && entry_prop.starts_with("padding-"))
+        || box_shorthand_sides(spec_prop)
+            .iter()
+            .any(|&s| logical_to_physical_prop(next, s).eq_ignore_ascii_case(entry_prop))
+}
+
 fn has_matching_spec(next: &ComputedStyle, entry: &ActiveTransition) -> bool {
     next.transitions.iter().any(|spec| {
         !spec.property.eq_ignore_ascii_case("none")
             && spec.duration_ms > 0.0
             && spec.duration_ms + spec.delay_ms > 0.0
-            && (spec.property.eq_ignore_ascii_case(&entry.property)
-                || logical_to_physical_prop(next, &spec.property)
-                    .eq_ignore_ascii_case(&entry.property)
-                || spec.property.eq_ignore_ascii_case("all")
-                || (spec.property.eq_ignore_ascii_case("padding")
-                    && entry.property.starts_with("padding-"))
-                || (spec.property.eq_ignore_ascii_case("padding-inline")
-                    && entry.property.starts_with("padding-inline-"))
-                || (spec.property.eq_ignore_ascii_case("padding-block")
-                    && entry.property.starts_with("padding-block-"))
-                || (spec.property.eq_ignore_ascii_case("margin-inline")
-                    && entry.property.starts_with("margin-inline-"))
-                || (spec.property.eq_ignore_ascii_case("margin-block")
-                    && entry.property.starts_with("margin-block-")))
+            && spec_covers_property(next, &spec.property, &entry.property)
             && (f64::from(spec.duration_ms.max(0.0)) - entry.duration_ms).abs() < 1e-6
             && (f64::from(spec.delay_ms) - entry.delay_ms).abs() < 1e-6
             && spec.timing_function.eq_bits(&entry.timing_function)
@@ -344,8 +338,10 @@ pub(super) fn matching_active_overrides(
             }
             let current_target = if e.property.starts_with("--") {
                 next_custom.get(&e.property).cloned()
-            } else if let Some(kw) = next_sizing.get(&e.property) {
-                Some(kw.clone())
+            } else if is_sizing_prop(&e.property) {
+                sizing_kw_override(next_sizing, next, &e.property)
+                    .map(str::to_owned)
+                    .or_else(|| extract_computed_prop(next, &e.property))
             } else {
                 extract_computed_prop(next, &e.property)
             };
@@ -443,24 +439,18 @@ pub fn set_active_transition_time(
             .find(|e| e.matches_prop(dom_ptr, slot_index, generation, property))?;
         entry.current_time_ms = time_ms;
         entry.scrubbed = true;
-        let end_ms = entry.end_time_ms();
-        let elapsed_time_s = entry.duration_ms / 1000.0;
-        if time_ms >= end_ms {
-            let just_finished = !entry.finished;
-            entry.finished = true;
-            Some(TransitionScrubResult {
-                just_finished,
-                elapsed_time_s,
-                play_state: "finished",
-            })
+        let was_finished = entry.finished;
+        entry.finished = time_ms >= entry.end_time_ms();
+        let play_state = if entry.finished {
+            "finished"
         } else {
-            entry.finished = false;
-            Some(TransitionScrubResult {
-                just_finished: false,
-                elapsed_time_s,
-                play_state: "running",
-            })
-        }
+            "running"
+        };
+        Some(TransitionScrubResult {
+            just_finished: entry.finished && !was_finished,
+            elapsed_time_s: entry.duration_ms / 1000.0,
+            play_state,
+        })
     })
 }
 
@@ -779,7 +769,20 @@ fn sizing_kw_override<'a>(
     style: &ComputedStyle,
     prop: &str,
 ) -> Option<&'a str> {
+    let v = style.writing_mode.is_vertical();
+    let alt = match (prop, v) {
+        ("width", false) | ("height", true) => Some("inline-size"),
+        ("height", false) | ("width", true) => Some("block-size"),
+        ("min-width", false) | ("min-height", true) => Some("min-inline-size"),
+        ("min-height", false) | ("min-width", true) => Some("min-block-size"),
+        ("max-width", false) | ("max-height", true) => Some("max-inline-size"),
+        ("max-height", false) | ("max-width", true) => Some("max-block-size"),
+        _ => None,
+    };
+    let phys = logical_to_physical_sizing(style, prop);
     map.get(prop)
+        .or_else(|| (phys != prop).then(|| map.get(phys)).flatten())
+        .or_else(|| alt.and_then(|l| map.get(l)))
         .map(String::as_str)
         .or_else(|| stretch_size_override(style, prop))
 }
@@ -1245,6 +1248,99 @@ mod tests {
         assert_eq!(
             extract_computed_prop(&out, "margin-left").as_deref(),
             Some("200px")
+        );
+    }
+
+    #[test]
+    fn padding_inline_matches_physical_active_override() {
+        let empty = FxHashMap::default();
+        let spec = TransitionSpec {
+            property: "padding-inline".to_owned(),
+            duration_ms: 1_000.0,
+            delay_ms: -300.0,
+            timing_function: TimingFunction::Linear,
+            behavior: TransitionBehavior::Normal,
+        };
+        let mut prev = ComputedStyle::default();
+        prev.padding.left = 10.0;
+        prev.padding.right = 10.0;
+        let mut next = ComputedStyle {
+            transitions: vec![spec],
+            ..ComputedStyle::default()
+        };
+        next.padding.left = 20.0;
+        next.padding.right = 20.0;
+        let mut out = next.clone();
+        apply_matching_transitions(
+            0xB004,
+            4,
+            1,
+            &prev,
+            &next,
+            &empty,
+            &empty,
+            &empty,
+            &empty,
+            &mut out,
+            InheritedFlags::default(),
+        );
+        let overrides = matching_active_overrides(0xB004, 4, 1, &next, &empty, &empty);
+        assert_eq!(overrides.len(), 2);
+        assert!(overrides.iter().any(|o| o.property == "padding-left"));
+        assert!(overrides.iter().any(|o| o.property == "padding-right"));
+    }
+
+    #[test]
+    fn transition_all_reads_logical_sizing_keywords() {
+        use super::super::types::Length;
+        let empty = FxHashMap::default();
+        let mut prev_sizing = FxHashMap::default();
+        prev_sizing.insert("inline-size".to_owned(), "max-content".to_owned());
+        let mut next_sizing = FxHashMap::default();
+        next_sizing.insert("min-block-size".to_owned(), "min-content".to_owned());
+        let prev = ComputedStyle {
+            min_height: Length::Px(200.0),
+            ..ComputedStyle::default()
+        };
+        let next = ComputedStyle {
+            interpolate_size_allow_keywords: true,
+            transitions: vec![TransitionSpec {
+                property: "all".to_owned(),
+                duration_ms: 1_000.0,
+                delay_ms: -500.0,
+                timing_function: TimingFunction::Linear,
+                behavior: TransitionBehavior::Normal,
+            }],
+            ..ComputedStyle::default()
+        };
+        let mut out = next.clone();
+        apply_matching_transitions(
+            0xB005,
+            5,
+            1,
+            &prev,
+            &next,
+            &empty,
+            &empty,
+            &prev_sizing,
+            &next_sizing,
+            &mut out,
+            InheritedFlags::default(),
+        );
+        assert_eq!(
+            sizing_kw_override(&prev_sizing, &prev, "width"),
+            Some("max-content")
+        );
+        assert_eq!(
+            sizing_kw_override(&next_sizing, &next, "min-height"),
+            Some("min-content")
+        );
+        assert_eq!(
+            out.computed_colors
+                .as_deref()
+                .and_then(|m| m.get("min-height"))
+                .map(String::as_str),
+            Some("calc-size(min-content, 100px + size * 0.5)")
         );
     }
 }
