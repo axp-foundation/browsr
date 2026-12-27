@@ -106,12 +106,7 @@ fn attach_child_location_accessors(vm: &mut Vm, loc: Handle) -> EcmaResult<()> {
     define_method(vm, loc, "toString", Box::new(child_loc_href))?;
     define_method(vm, loc, "assign", Box::new(child_loc_set_href))?;
     define_method(vm, loc, "replace", Box::new(child_loc_set_href))?;
-    define_method(
-        vm,
-        loc,
-        "reload",
-        Box::new(|_, _, _| Ok(JsValue::undefined())),
-    )?;
+    define_method(vm, loc, "reload", Box::new(child_loc_reload))?;
     Ok(())
 }
 
@@ -210,6 +205,15 @@ fn child_loc_href(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<J
     let u = read_child_loc_url(vm, this);
     let s = Url::parse(&u).map_or(u, |p| p.to_string());
     js_str(vm, &s)
+}
+
+fn child_loc_reload(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
+    let current = require_same_origin_child_loc(vm, this, "location.reload")
+        .map(|_| read_child_loc_url(vm, this))?;
+    if let Some(valid) = validate_script_navigation_url(&current, &current) {
+        crate::js::iframe::navigate_child_iframe(vm, this, &valid)?;
+    }
+    Ok(JsValue::undefined())
 }
 
 pub(crate) fn child_loc_set_href(
