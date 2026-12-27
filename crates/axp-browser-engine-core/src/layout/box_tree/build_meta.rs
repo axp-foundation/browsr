@@ -5,8 +5,8 @@ use crate::dom::{NodeSlot, SlabDom};
 use crate::images::DecodedImageCache;
 
 use super::tree::{
-    BoxId, BoxKind, BoxTree, ReplacedKind, ReplacedMeta, TableCellMeta, TableColSpec,
-    TableSectionKind,
+    BoxId, BoxKind, BoxTree, FormattingContext, ReplacedKind, ReplacedMeta, TableCellMeta,
+    TableColSpec, TableSectionKind,
 };
 
 /// Collect `<col>` and `<colgroup>` column specs into the nearest enclosing `<table>` box.
@@ -68,15 +68,23 @@ fn col_spec_from_slot(slot: &NodeSlot, style: Option<&ComputedStyle>) -> TableCo
 }
 
 /// Record table cell/section or replaced-element metadata captured from `slot`.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn record_element_metadata(
     tree: &mut BoxTree,
     box_id: BoxId,
     kind: BoxKind,
+    fc: FormattingContext,
     slot: &NodeSlot,
     style: Option<&ComputedStyle>,
     images: Option<&DecodedImageCache>,
     base_url: Option<&str>,
 ) {
+    if fc == FormattingContext::Replaced || kind == BoxKind::Replaced {
+        if let Some(meta) = replaced_meta_from_slot(slot, images, base_url) {
+            tree.replaced_meta.insert(box_id.0, meta);
+        }
+        return;
+    }
     match kind {
         BoxKind::TableCell => {
             let colspan = slot
@@ -103,11 +111,6 @@ pub(super) fn record_element_metadata(
             };
             if sec_kind != TableSectionKind::Body {
                 tree.table_sections.insert(box_id.0, sec_kind);
-            }
-        }
-        BoxKind::Replaced => {
-            if let Some(meta) = replaced_meta_from_slot(slot, images, base_url) {
-                tree.replaced_meta.insert(box_id.0, meta);
             }
         }
         _ => {}

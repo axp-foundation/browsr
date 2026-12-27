@@ -232,11 +232,14 @@ fn visit_child_slot(
         return;
     };
     let node_kind = box_node.kind;
+    let node_fc = box_node.formatting_context;
     let is_list_item = is_list_item_node(slot, style);
     let Some(box_id) = tree.alloc(box_node) else {
         return;
     };
-    record_element_metadata(tree, box_id, node_kind, slot, style, images, base_url);
+    record_element_metadata(
+        tree, box_id, node_kind, node_fc, slot, style, images, base_url,
+    );
     let mut next_frame = Frame::new_box(child_slot, box_id);
     if let Some(before_id) = alloc_pseudo_box(
         tree,
@@ -318,6 +321,7 @@ fn finalize_frame(
     ) && !has_block_child
         && !wrapped.is_empty()
         && let Some(node) = tree.get_mut(box_id)
+        && node.formatting_context != FormattingContext::Replaced
     {
         node.formatting_context = FormattingContext::Inline;
     }
@@ -567,8 +571,19 @@ fn classify_element(
     style: Option<&ComputedStyle>,
 ) -> (BoxKind, FormattingContext, bool, Option<Position>, Float) {
     if is_replaced_tag(tag) {
+        let is_block_outer = style.is_some_and(|s| {
+            matches!(
+                s.display_computed.as_deref(),
+                Some("block" | "flow-root" | "list-item" | "flex" | "grid" | "table")
+            )
+        });
+        let kind = if is_block_outer {
+            BoxKind::Block
+        } else {
+            BoxKind::Replaced
+        };
         return (
-            BoxKind::Replaced,
+            kind,
             FormattingContext::Replaced,
             true,
             style.and_then(out_of_flow_of),

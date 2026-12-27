@@ -333,7 +333,7 @@ pub(super) fn measure_intrinsic_width(
     };
     let default_style = ComputedStyle::default();
     let style = box_style(node.dom_slot, styles, &default_style);
-    if node.kind == BoxKind::Replaced {
+    if node.formatting_context == FormattingContext::Replaced || node.kind == BoxKind::Replaced {
         let edges = resolve_edges(style, space);
         let frag = layout_replaced_box(tree, box_id, style, edges, styles, space, fonts, None);
         return (frag.width - edges.h_bp()).max(0.0);
