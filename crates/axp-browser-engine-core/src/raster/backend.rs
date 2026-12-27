@@ -4,7 +4,6 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use skrifa::FontRef;
 use vello_cpu::color::{AlphaColor, Srgb};
 use vello_cpu::kurbo::{Affine, Rect as KRect, RoundedRectRadii};
 use vello_cpu::peniko::{Extend, ImageAlphaType, ImageQuality, ImageSampler};
@@ -29,7 +28,7 @@ use super::image_paint::{
     paint_background_layers, paint_linear_gradient_ext,
 };
 use super::inline_paint::paint_inline_runs;
-use super::scaled::{SceneResources, checked_byte_len, checked_target_dims};
+use super::scaled::{SceneResources, checked_byte_len};
 use super::transform_paint::{
     box_transform_affine, pop_blend_or_isolation, pop_box_transform, push_blend_or_isolation,
     push_box_transform,
@@ -121,35 +120,16 @@ pub(crate) fn render_rgba_with_text_font_resolver<'f, F>(
 where
     F: Fn(Option<&str>, u16, bool, Option<&str>) -> Option<&'f [u8]>,
 {
-    let (width, height) = checked_target_dims(max_width, max_height)?;
-    let font = match paint_ctx.font_bytes {
-        Some(bytes) => FontRef::new(bytes).ok(),
-        None => None,
-    };
-    let resources = SceneResources {
-        dom: Some(dom),
-        styles: Some(styles),
-        font: font.as_ref(),
-        resolve_font: Some(&resolve_font),
-        font_cache: RefCell::new(Vec::new()),
-        images: paint_ctx.images,
-        base_url: paint_ctx.base_url,
-        video_frames: paint_ctx.video_frames,
-        canvas_frames: paint_ctx.canvas_frames,
-    };
-    let rgba = render_scene(
-        layout.boxes(),
-        layout.viewport(),
-        &resources,
-        width,
-        height,
-        None,
-    )?;
-    Ok(RasterFrame {
-        width,
-        height,
-        rgba,
-    })
+    super::scaled::render_rgba_with_text_font_resolver_inner(
+        dom,
+        layout,
+        styles,
+        paint_ctx,
+        resolve_font,
+        max_width,
+        max_height,
+        true,
+    )
 }
 
 /// Render `layout` over `dom` using `vello_cpu` and optional font/image resources.
@@ -202,7 +182,7 @@ pub(crate) fn render_boxes_rgba(
         video_frames: None,
         canvas_frames: None,
     };
-    match render_scene(boxes, viewport, &empty, width, height, None) {
+    match render_scene(boxes, viewport, &empty, width, height, None, true) {
         Ok(rgba) => (width, height, rgba),
         Err(_) => (0, 0, Vec::new()),
     }
@@ -215,6 +195,7 @@ pub(super) fn render_scene(
     width: u32,
     height: u32,
     dpr: Option<f32>,
+    redact_sensitive: bool,
 ) -> Result<Vec<u8>, CoreEngineError> {
     let w_u16 = u16::try_from(width)
         .map_err(|_| CoreEngineError::Paint(format!("width {width} exceeds u16::MAX")))?;
@@ -239,7 +220,7 @@ pub(super) fn render_scene(
         let Some(rect) = project_box_rect(b, viewport, sx, sy, width, height) else {
             continue;
         };
-        if b.is_sensitive {
+        if redact_sensitive && b.is_sensitive {
             redact_rects.push(rect);
             continue;
         }

@@ -12,7 +12,7 @@ use crate::project::{
     collect_sensitive_wire_rects, find_wire_refs_with_layout,
     project_snapshot_with_layout_and_focus,
 };
-use crate::raster::{PaintContext, render_rgba_with_text_font_resolver};
+use crate::raster::{PaintContext, render_rgba_unmasked_with_text_font_resolver};
 
 use super::frame_state::FrameState;
 use super::frame_tree::EngineFrameTree;
@@ -206,7 +206,7 @@ where
     F: Fn(Option<&str>, u16, bool, Option<&str>) -> Option<&'f [u8]>,
 {
     let capture_layout = &frame.layout;
-    let mut raster = render_rgba_with_text_font_resolver(
+    let mut raster = render_rgba_unmasked_with_text_font_resolver(
         &frame.dom,
         capture_layout,
         &frame.styles,
@@ -327,7 +327,7 @@ fn composite_child_iframes_inner<'f, F>(
         };
         let child_styles = compute_styles(child_dom);
         let child_layout = compute_layout(child_dom, &child_styles, child_vp);
-        let Ok(mut child_raster) = render_rgba_with_text_font_resolver(
+        let Ok(mut child_raster) = render_rgba_unmasked_with_text_font_resolver(
             child_dom,
             &child_layout,
             &child_styles,
@@ -661,6 +661,52 @@ mod tests {
         assert!(
             red[0] > 200 && red[1] < 40 && red[2] < 40,
             "expected red at (100,100), got {red:?}"
+        );
+    }
+
+    #[test]
+    fn revealed_password_input_paints_unmasked_and_emits_sensitive_rect() {
+        let html = r#"<!doctype html><body style="margin:0;background:#ffffff">
+            <input id="pw" type="password" value="hunter2" style="display:none;width:160px;height:36px;background:#eef4ff;border:2px solid #224488;box-sizing:border-box;">
+            <script>document.getElementById('pw').style.display = 'block';</script>
+        </body>"#;
+        let mut renderer = CoreRenderer::new();
+        let reply = renderer
+            .open_url(1, "http://127.0.0.1:8080/pw.html", Some(html), Vec::new())
+            .expect("open url");
+        let frame_id = match reply {
+            RendererToHost::Navigated { frame_id, .. } => frame_id,
+            other => panic!("unexpected reply: {other:?}"),
+        };
+        let cap = renderer.capture(frame_id, 1280, 720).expect("capture");
+        let (w, rgba, sensitive_rects) = match cap {
+            RendererToHost::CaptureFrame {
+                width,
+                rgba,
+                sensitive_rects,
+                ..
+            } => (width as usize, rgba, sensitive_rects),
+            other => panic!("unexpected reply: {other:?}"),
+        };
+        assert!(
+            !sensitive_rects.is_empty(),
+            "expected sensitive_rects to contain the revealed password input"
+        );
+        let rect = sensitive_rects[0];
+        assert!(rect.width > 0 && rect.height > 0, "empty sensitive rect");
+        let cx = (rect.x + rect.width / 2) as usize;
+        let cy = (rect.y + rect.height / 2) as usize;
+        let i = (cy * w + cx) * 4;
+        let center = [rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]];
+        assert_ne!(
+            center,
+            [0x18, 0x18, 0x18, 0xFF],
+            "revealed password input must not paint solid redaction black"
+        );
+        assert_eq!(
+            center,
+            [0xEE, 0xF4, 0xFF, 0xFF],
+            "expected revealed password input background #eef4ff, got {center:?}"
         );
     }
 }
