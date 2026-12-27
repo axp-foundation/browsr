@@ -229,6 +229,33 @@ pub(super) fn parse_number(value: &str) -> Option<f32> {
     (parser.is_exhausted() && number.is_finite()).then_some(number)
 }
 
+/// Parse an `<integer>`, including math functions that resolve to a finite number
+/// rounded to the nearest integer with ties rounded toward `+∞` (CSS Values 4).
+pub(super) fn parse_integer(value: &str) -> Option<i32> {
+    let mut parser = Parser::new(value);
+    let result = match parser.next().ok()? {
+        Token::Number {
+            int_value: Some(i), ..
+        } => *i,
+        Token::Function(name) => {
+            let name = name.to_string();
+            let MathValue::Number(n) =
+                parse_math_function(&mut parser, &name, &LengthContext::default(), 0)?
+            else {
+                return None;
+            };
+            if !n.is_finite() {
+                return None;
+            }
+            (f64::from(n) + 0.5)
+                .floor()
+                .clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32
+        }
+        _ => return None,
+    };
+    parser.is_exhausted().then_some(result)
+}
+
 /// Parse a `<number-percentage>` (including math functions like `calc(sign(...) * 180%)`).
 ///
 /// Returns `(value, is_percentage)` where percentage values are scaled `0.0..=100.0`.
@@ -753,5 +780,24 @@ mod tests {
                 "{input}"
             );
         }
+    }
+
+    #[test]
+    fn parses_calc_integers_with_positive_infinity_half_rounding() {
+        assert_eq!(parse_integer("42"), Some(42));
+        assert_eq!(parse_integer("-7"), Some(-7));
+        assert_eq!(parse_integer("1.5"), None);
+        assert_eq!(parse_integer("2.0"), None);
+        assert_eq!(parse_integer("auto"), None);
+        assert_eq!(parse_integer("calc(2)"), Some(2));
+        assert_eq!(parse_integer("calc(4 / 2)"), Some(2));
+        assert_eq!(parse_integer("calc(1 / 2)"), Some(1));
+        assert_eq!(parse_integer("calc(0.5)"), Some(1));
+        assert_eq!(parse_integer("calc(-0.5)"), Some(0));
+        assert_eq!(parse_integer("calc(6 / 2.0)"), Some(3));
+        assert_eq!(parse_integer("calc(1 / 3)"), Some(0));
+        assert_eq!(parse_integer("calc(calc(1 / 3) * 3)"), Some(1));
+        assert_eq!(parse_integer("calc(1px)"), None);
+        assert_eq!(parse_integer("calc(1 / 0)"), None);
     }
 }

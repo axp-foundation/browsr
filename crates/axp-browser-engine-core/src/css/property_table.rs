@@ -16,8 +16,8 @@ use super::property_table_wave5::PROPERTY_TABLE_WAVE5;
 use super::types::{Color, Length, Overflow};
 use super::ua_defaults::{parse_font_size, parse_font_stretch, parse_font_weight};
 use super::units::{
-    LengthContext, has_valid_transform_angles, parse_length_percentage, parse_number,
-    parse_px_length,
+    LengthContext, has_valid_transform_angles, parse_integer, parse_length_percentage,
+    parse_number, parse_px_length,
 };
 use super::values::{parse_linear_gradient, parse_transform, split_top_level_commas};
 use super::values_ext::{SafeAreaInsets, resolve_env_references};
@@ -166,7 +166,7 @@ fn validate_typed_value(name: &str, kind: PropertyValueKind, raw: &str, lower: &
             lower,
             "static" | "relative" | "absolute" | "fixed" | "sticky"
         ),
-        K::ZIndex => lower == "auto" || lower.parse::<i32>().is_ok(),
+        K::ZIndex => lower == "auto" || parse_integer(lower).is_some(),
         K::Order => lower.parse::<i32>().is_ok(),
         K::PointerEvents => matches!(lower, "auto" | "none" | "all"),
         K::Overflow => Overflow::parse(lower).is_some(),

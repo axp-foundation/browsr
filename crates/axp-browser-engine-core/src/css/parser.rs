@@ -33,7 +33,8 @@ use super::types::{
     StyleRule, TextTransform, Visibility, WhiteSpace,
 };
 use super::units::{
-    LengthContext, parse_length_percentage, parse_number_allow_nonfinite, parse_px_length,
+    LengthContext, parse_integer, parse_length_percentage, parse_number_allow_nonfinite,
+    parse_px_length,
 };
 use super::values::parse_transform;
 use super::values_ext::{SafeAreaInsets, resolve_env_references, resolve_image_set};
@@ -426,7 +427,8 @@ pub(super) fn apply_declaration_normalized(
         }
         "opacity" => apply_opacity(style, v),
         "position" => style.position = parse_position(v, style.position),
-        "z-index" => style.z_index = (v != "auto").then(|| v.parse::<i32>().ok()).flatten(),
+        "z-index" if v == "auto" => style.z_index = None,
+        "z-index" => style.z_index = parse_integer(v).or(style.z_index),
         "pointer-events" => {
             style.pointer_events_none = v == "none";
             flags.pointer_events_set = true;
