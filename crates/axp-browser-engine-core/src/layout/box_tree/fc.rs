@@ -1,5 +1,7 @@
 //! Common formatting-context interface, float exclusion space, and `LayoutTree` bridge.
 
+use std::sync::Arc;
+
 use crate::css::{ClearMode, ComputedStyle, Position, StyleMap, Visibility};
 use crate::dom::SlabDom;
 use crate::layout::tree::{
@@ -114,8 +116,8 @@ pub struct PlacedChild {
     pub x: f32,
     /// Vertical offset relative to parent border-box top edge.
     pub y: f32,
-    /// Laid-out child fragment.
-    pub fragment: Fragment,
+    /// Laid-out child fragment shared via `Arc` so ancestor cache copies stay `O(direct children)`.
+    pub fragment: Arc<Fragment>,
 }
 
 /// Output geometry produced by any formatting context.

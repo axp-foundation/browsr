@@ -1,5 +1,7 @@
 //! Multi-column formatting context (CSS Multi-column Layout Level 1 §3.4) on [`BoxTree`].
 
+use std::sync::Arc;
+
 use crate::css::{ColumnFill, ColumnSpan, ComputedStyle, StyleMap};
 use crate::layout::multicol::{
     ColumnItem, MulticolConfig, layout_multicol, resolve_column_geometry,
@@ -103,7 +105,7 @@ pub(super) fn layout_multicol_box(
             box_id: cid,
             x: px,
             y: py,
-            fragment: frag,
+            fragment: Arc::new(frag),
         });
     }
 

@@ -541,7 +541,7 @@ fn remap_fragment_with_delta(
     while let Some(frag) = stack.pop() {
         for child in &mut frag.children {
             child.box_id = shift_box_id(child.box_id, delta, dst_len)?;
-            stack.push(&mut child.fragment);
+            stack.push(Arc::make_mut(&mut child.fragment));
         }
     }
     Some(cloned)

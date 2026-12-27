@@ -8,7 +8,6 @@ use crate::dom::SlabDom;
 use crate::layout::tree::{BoxPaintEffects, HitLayer, InlineElementFragment, LayoutBox, Rect};
 use crate::shaping_metrics::VariableAxisConfig;
 
-use super::block_fc::FontContext;
 use super::fc::Fragment;
 use super::tree::BoxId;
 
@@ -289,31 +288,60 @@ impl InlineSpanTracker {
     }
 }
 
-/// Measure `(ascent, descent)` in positive CSS pixels for `style` using the active font.
-pub(super) fn font_ascent_descent(
-    style: &ComputedStyle,
-    sample: &str,
-    fonts: FontContext<'_>,
+/// Measure `(ascent, descent)` in positive CSS pixels for `style` using an already resolved font.
+pub(super) fn font_ascent_descent_for_ref(
+    font: Option<&skrifa::FontRef<'_>>,
+    font_px: f32,
+    axes: VariableAxisConfig,
 ) -> (f32, f32) {
-    let font_px = style.font_size;
+    use std::cell::RefCell;
+
+    use crate::opentype_cache::{FxHashMap, font_ref_cache_key};
+
+    const MAX_METRICS_CACHE_ENTRIES: usize = 4_096;
+    type MetricsKey = (usize, u64, u32, u32, u32, u32, Option<u32>);
+
+    thread_local! {
+        static ASCENT_DESCENT_CACHE: RefCell<FxHashMap<MetricsKey, (f32, f32)>> =
+            RefCell::new(FxHashMap::default());
+    }
+
     if !font_px.is_finite() || font_px <= 0.0 {
         return (0.0, 0.0);
     }
-    let axes = VariableAxisConfig::from_css(style.font_weight, style.font_stretch);
-    fonts.with_font(style, sample, |font, _| {
-        let Some(f) = font else {
-            return (font_px * 0.8, font_px * 0.2);
-        };
-        let loc = axes.skrifa_location(f);
-        let m = f.metrics(Size::new(font_px), LocationRef::from(&loc));
-        let ascent = m.ascent.max(0.0);
-        let descent = (-m.descent).max(0.0);
-        if ascent + descent > 0.0 {
-            (ascent, descent)
-        } else {
-            (font_px * 0.8, font_px * 0.2)
+    let Some(f) = font else {
+        return (font_px * 0.8, font_px * 0.2);
+    };
+    let (font_len_tag, font_hash) = font_ref_cache_key(f);
+    let key: MetricsKey = (
+        font_len_tag,
+        font_hash,
+        font_px.to_bits(),
+        axes.weight.to_bits(),
+        axes.width.to_bits(),
+        axes.italic.to_bits(),
+        axes.optical_size.map(f32::to_bits),
+    );
+    if let Some(cached) = ASCENT_DESCENT_CACHE.with(|cache| cache.borrow().get(&key).copied()) {
+        return cached;
+    }
+    let loc = axes.skrifa_location(f);
+    let m = f.metrics(Size::new(font_px), LocationRef::from(&loc));
+    let ascent = m.ascent.max(0.0);
+    let descent = (-m.descent).max(0.0);
+    let result = if ascent + descent > 0.0 {
+        (ascent, descent)
+    } else {
+        (font_px * 0.8, font_px * 0.2)
+    };
+    ASCENT_DESCENT_CACHE.with(|cache| {
+        let mut map = cache.borrow_mut();
+        if map.len() >= MAX_METRICS_CACHE_ENTRIES {
+            map.clear();
         }
-    })
+        map.insert(key, result);
+    });
+    result
 }
 
 /// Emit one union `LayoutBox` per inline element slot found in `fragments`, record
@@ -430,6 +458,31 @@ pub(super) fn emit_inline_element_boxes(
         *paint_order = paint_order.saturating_add(1);
     }
     seen
+}
+
+/// Compute the top Y coordinate for an atomic inline item aligned by `va`.
+pub(super) fn resolve_vertical_align_y(
+    va: VerticalAlign,
+    line_y: f32,
+    line_h: f32,
+    baseline_y: f32,
+    item_h: f32,
+    item_baseline: Option<f32>,
+    default_lh: f32,
+) -> f32 {
+    match va {
+        VerticalAlign::Baseline => {
+            let bl = item_baseline.unwrap_or(item_h);
+            baseline_y - bl
+        }
+        VerticalAlign::Top | VerticalAlign::TextTop => line_y,
+        VerticalAlign::Bottom | VerticalAlign::TextBottom => line_y + (line_h - item_h).max(0.0),
+        VerticalAlign::Middle => line_y + (line_h - item_h) * 0.5,
+        VerticalAlign::Sub => baseline_y - item_h + default_lh * 0.2,
+        VerticalAlign::Super => baseline_y - item_h - default_lh * 0.35,
+        VerticalAlign::Px(px) => baseline_y - item_h - px,
+        VerticalAlign::Percent(pct) => baseline_y - item_h - default_lh * (pct / 100.0),
+    }
 }
 
 #[cfg(test)]

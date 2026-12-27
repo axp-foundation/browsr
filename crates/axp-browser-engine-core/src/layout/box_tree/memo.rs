@@ -1,8 +1,10 @@
 //! Per-pass memoization tables shared across box-tree formatting contexts.
 
-use std::collections::HashMap;
+use std::sync::Arc;
 
 use taffy::{LayoutInput, LayoutOutput, tree::Cache};
+
+use crate::opentype_cache::FxHashMap;
 
 use super::fc::{Fragment, SizingMode};
 use super::positioned_fc::OutOfFlowEntry;
@@ -16,10 +18,10 @@ use super::tree::BoxId;
 /// into `O(1)` lookups.
 #[derive(Default)]
 pub(super) struct LayoutMemo {
-    taffy_caches: HashMap<u32, Cache>,
-    perform_fragments: HashMap<u32, Fragment>,
-    perform_oof: HashMap<u32, Vec<OutOfFlowEntry>>,
-    intrinsic_widths: HashMap<(u32, u8), f32>,
+    taffy_caches: FxHashMap<u32, Cache>,
+    perform_fragments: FxHashMap<u32, Arc<Fragment>>,
+    perform_oof: FxHashMap<u32, Arc<[OutOfFlowEntry]>>,
+    intrinsic_widths: FxHashMap<(u32, u8), f32>,
 }
 
 impl LayoutMemo {
@@ -60,17 +62,17 @@ impl LayoutMemo {
     }
 
     /// Store the latest `PerformLayout` fragment produced for `box_id`.
-    pub(super) fn store_perform_fragment(&mut self, box_id: BoxId, fragment: Fragment) {
+    pub(super) fn store_perform_fragment(&mut self, box_id: BoxId, fragment: Arc<Fragment>) {
         let _ = self.perform_fragments.insert(box_id.0, fragment);
     }
 
     /// Retrieve the latest `PerformLayout` fragment produced for `box_id`, if any.
-    pub(super) fn get_perform_fragment(&self, box_id: BoxId) -> Option<&Fragment> {
+    pub(super) fn get_perform_fragment(&self, box_id: BoxId) -> Option<&Arc<Fragment>> {
         self.perform_fragments.get(&box_id.0)
     }
 
     /// Store the deferred out-of-flow entries collected during the latest `PerformLayout` pass.
-    pub(super) fn store_perform_oof(&mut self, box_id: BoxId, oof: Vec<OutOfFlowEntry>) {
+    pub(super) fn store_perform_oof(&mut self, box_id: BoxId, oof: Arc<[OutOfFlowEntry]>) {
         if oof.is_empty() {
             let _ = self.perform_oof.remove(&box_id.0);
         } else {
@@ -79,8 +81,8 @@ impl LayoutMemo {
     }
 
     /// Retrieve the deferred out-of-flow entries collected for `box_id`, if any.
-    pub(super) fn get_perform_oof(&self, box_id: BoxId) -> Option<&[OutOfFlowEntry]> {
-        self.perform_oof.get(&box_id.0).map(Vec::as_slice)
+    pub(super) fn get_perform_oof(&self, box_id: BoxId) -> Option<&Arc<[OutOfFlowEntry]>> {
+        self.perform_oof.get(&box_id.0)
     }
 
     /// Look up a memoized intrinsic content width for `box_id` and `sizing_mode`.

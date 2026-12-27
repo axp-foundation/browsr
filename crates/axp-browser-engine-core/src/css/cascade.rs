@@ -750,6 +750,12 @@ fn selector_uses_scope(sel: &super::selector::Selector) -> bool {
 
 /// Remove declarations from rules whose winning declaration for a property is `revert-rule`.
 fn filter_reverted_rules<'a>(ordered: &[(usize, &'a Declaration)]) -> Vec<&'a Declaration> {
+    if !ordered
+        .iter()
+        .any(|(_, decl)| decl.value.trim().eq_ignore_ascii_case("revert-rule"))
+    {
+        return ordered.iter().map(|&(_, decl)| decl).collect();
+    }
     let mut winning_per_rule_prop: FxHashMap<(usize, &str), bool> = FxHashMap::default();
     for &(group, decl) in ordered {
         let is_revert_rule = decl.value.trim().eq_ignore_ascii_case("revert-rule");

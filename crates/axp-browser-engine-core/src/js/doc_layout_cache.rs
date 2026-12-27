@@ -113,7 +113,7 @@ impl LayoutCacheKey {
 struct DocLayoutEntry {
     key: LayoutCacheKey,
     structure_epoch: u64,
-    styles: StyleMap,
+    styles: Arc<StyleMap>,
     layout: Arc<LayoutTree>,
     cached_box_tree: Option<CachedBoxTree>,
     relayout_runs: u64,
@@ -201,7 +201,7 @@ pub(crate) fn take_top_doc_shared_layout(vm: &mut Vm) -> Option<SharedLayoutSnap
         vw: entry.key.vw,
         vh: entry.key.vh,
         layout: Arc::clone(&entry.layout),
-        styles: Arc::new(entry.styles.clone()),
+        styles: Arc::clone(&entry.styles),
     })
 }
 
@@ -336,7 +336,15 @@ fn build_or_update_doc_layout(
                 entry.relayout_runs,
                 true,
             ),
-            _ => (None, 0u64, StyleMap::new(), None, None, 0u64, false),
+            _ => (
+                None,
+                0u64,
+                Arc::new(StyleMap::new()),
+                None,
+                None,
+                0u64,
+                false,
+            ),
         };
     let structure_epoch = state.dom.structure_epoch();
     let same_layout_inputs = prev_key.is_some_and(|pk| pk.same_layout_inputs(key));
@@ -359,7 +367,7 @@ fn build_or_update_doc_layout(
     let extra: Vec<&str> = adopted.iter().map(String::as_str).collect();
     let _ = recompute_styles_incremental_with_extra(
         &state.dom,
-        &mut styles,
+        Arc::make_mut(&mut styles),
         &roots,
         full_dirty,
         env,

@@ -1,7 +1,5 @@
 //! CSSOM View Module layout geometry queries backed by [`LayoutTree`].
 
-use std::collections::HashSet;
-
 use super::entry::finite_or;
 use super::tree::{LayoutBox, LayoutTree, Rect};
 
@@ -132,8 +130,9 @@ impl LayoutTree {
 
         let boxes = self.boxes();
         let mut stack: Vec<(u32, usize)> = vec![(slot, 0)];
-        let mut visited: HashSet<u32> = HashSet::new();
-        visited.insert(slot);
+        let mut visited: crate::opentype_cache::FxHashMap<u32, ()> =
+            crate::opentype_cache::FxHashMap::default();
+        visited.insert(slot, ());
 
         while let Some((curr, depth)) = stack.pop() {
             if depth >= MAX_SCROLL_DEPTH {
@@ -145,7 +144,7 @@ impl LayoutTree {
                 let Some(child) = boxes.get(child_idx) else {
                     continue;
                 };
-                if !visited.insert(child.slot_index) {
+                if visited.insert(child.slot_index, ()).is_some() {
                     continue;
                 }
                 let right = child.bounds.x + child.bounds.width - origin_x;

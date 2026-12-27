@@ -331,8 +331,11 @@ pub(crate) fn set_dirty_checked(vm: &mut Vm, handle: &ElementHandle, val: bool) 
         {
             if node.dirty_checked != Some(val) {
                 node.dirty_checked = Some(val);
+                let dirty_root = node.parent;
                 state.dom.mark_style_dirty(handle.slot);
-                state.dom.mark_full_style_dirty();
+                if dirty_root != handle.slot {
+                    state.dom.mark_style_dirty(dirty_root);
+                }
                 state.dom_mutated = true;
             }
         }
@@ -374,8 +377,11 @@ pub(crate) fn set_dirty_selected(vm: &mut Vm, handle: &ElementHandle, val: bool)
         {
             if node.dirty_selected != Some(val) {
                 node.dirty_selected = Some(val);
+                let dirty_root = node.parent;
                 state.dom.mark_style_dirty(handle.slot);
-                state.dom.mark_full_style_dirty();
+                if dirty_root != handle.slot {
+                    state.dom.mark_style_dirty(dirty_root);
+                }
                 state.dom_mutated = true;
             }
         }

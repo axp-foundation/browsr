@@ -41,6 +41,14 @@ pub(crate) fn normalize_whitespace(
     white_space: WhiteSpace,
     trim_edges: bool,
 ) -> String {
+    super::props::normalize_whitespace_cow(text, white_space, trim_edges).into_owned()
+}
+
+pub(super) fn normalize_whitespace_owned(
+    text: &str,
+    white_space: WhiteSpace,
+    trim_edges: bool,
+) -> String {
     match white_space {
         WhiteSpace::Normal | WhiteSpace::NoWrap => normalize_collapsed_ws(text, trim_edges),
         WhiteSpace::PreLine => normalize_pre_line_ws(text),

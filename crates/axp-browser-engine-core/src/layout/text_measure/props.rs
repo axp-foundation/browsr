@@ -288,6 +288,53 @@ pub(crate) fn measure_text_block_with_props(
     (width, (lines.len() as f32) * lh)
 }
 
+/// Borrow `text` directly when whitespace and control characters are already normalized.
+#[must_use]
+pub(crate) fn normalize_whitespace_cow(
+    text: &str,
+    white_space: WhiteSpace,
+    trim_edges: bool,
+) -> std::borrow::Cow<'_, str> {
+    if is_clean_normalized_ascii(text, white_space, trim_edges) {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    std::borrow::Cow::Owned(super::core::normalize_whitespace_owned(
+        text,
+        white_space,
+        trim_edges,
+    ))
+}
+
+#[inline]
+fn is_clean_normalized_ascii(text: &str, white_space: WhiteSpace, trim_edges: bool) -> bool {
+    let bytes = text.as_bytes();
+    if bytes.is_empty() {
+        return true;
+    }
+    let collapse = matches!(
+        white_space,
+        WhiteSpace::Normal | WhiteSpace::NoWrap | WhiteSpace::PreLine
+    );
+    if trim_edges && collapse && (bytes[0] == b' ' || bytes[bytes.len() - 1] == b' ') {
+        return false;
+    }
+    let mut prev_space = false;
+    for &b in bytes {
+        if b < 0x20 || b >= 0x7F {
+            return false;
+        }
+        if b == b' ' {
+            if collapse && prev_space {
+                return false;
+            }
+            prev_space = true;
+        } else {
+            prev_space = false;
+        }
+    }
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

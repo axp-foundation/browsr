@@ -30,7 +30,7 @@ const MAX_PREPARED_FONTS: usize = 64;
 /// Maximum number of cached `(FontId, ScriptKind)` lookup tables.
 const MAX_PREPARED_SCRIPTS: usize = 256;
 /// Maximum number of entries in the bounded thread-local shaped-width cache.
-pub(crate) const MAX_WIDTH_CACHE_ENTRIES: usize = 8_192;
+pub(crate) const MAX_WIDTH_CACHE_ENTRIES: usize = 32_768;
 /// Maximum UTF-8 byte length eligible for the bounded width cache.
 const MAX_CACHED_TEXT_BYTES: usize = 256;
 
@@ -610,8 +610,8 @@ impl WidthCacheHeader {
 }
 
 struct WidthCache {
-    buckets: FxHashMap<WidthCacheHeader, FxHashMap<Box<str>, f32>>,
-    order: VecDeque<(WidthCacheHeader, Box<str>)>,
+    buckets: FxHashMap<WidthCacheHeader, FxHashMap<Arc<str>, f32>>,
+    order: VecDeque<(WidthCacheHeader, Arc<str>)>,
     len: usize,
     cap: usize,
 }
@@ -652,8 +652,8 @@ impl WidthCache {
                 self.buckets.remove(&ev_header);
             }
         }
-        let owned: Box<str> = text.into();
-        self.order.push_back((header, owned.clone()));
+        let owned: Arc<str> = Arc::from(text);
+        self.order.push_back((header, Arc::clone(&owned)));
         self.buckets.entry(header).or_default().insert(owned, width);
         self.len += 1;
     }

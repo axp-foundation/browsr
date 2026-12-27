@@ -1,5 +1,7 @@
 //! Block Formatting Context (BFC) layout: margin collapsing, `margin: auto`, floats, and sizing.
 
+use std::sync::Arc;
+
 use crate::css::{ComputedStyle, Position, StyleMap};
 use crate::text_shaping::TextDirection;
 
@@ -107,7 +109,7 @@ pub(super) fn layout_box_tree_impl(
         box_id: root_id,
         x: 0.0,
         y: 0.0,
-        fragment,
+        fragment: Arc::new(fragment),
     })
 }
 
@@ -208,6 +210,7 @@ pub(super) fn layout_block_box_with_known_size(
     known_size: Option<(Option<f32>, Option<f32>)>,
     compute_size_only: bool,
     parent_oof: &mut Vec<OutOfFlowEntry>,
+    cache: Option<&mut FragmentCache>,
     memo: &mut LayoutMemo,
 ) -> Fragment {
     layout_block_box_inner_cached(
@@ -220,7 +223,7 @@ pub(super) fn layout_block_box_with_known_size(
         known_size,
         compute_size_only,
         parent_oof,
-        None,
+        cache,
         memo,
     )
 }
@@ -296,6 +299,7 @@ fn layout_block_box_inner_cached(
             },
             compute_size_only,
             &mut local_oof,
+            cache.as_deref_mut(),
             memo,
         ),
         FormattingContext::Table => layout_table_box(
@@ -710,7 +714,7 @@ fn place_in_flow_child(
         box_id: cid,
         x,
         y: content_y0 + y_pos,
-        fragment: frag,
+        fragment: Arc::new(frag),
     };
     apply_relative_offset(&mut pc, cstyle, child_space);
     shift_oof_entries(&mut child_oof, pc.x, pc.y);
@@ -774,6 +778,6 @@ fn place_float_child(
         box_id: cid,
         x: content_x0 + fx + cedges.margin[3],
         y: content_y0 + fy + cedges.margin[0],
-        fragment: frag,
+        fragment: Arc::new(frag),
     }
 }

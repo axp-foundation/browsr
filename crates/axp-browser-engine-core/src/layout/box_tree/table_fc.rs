@@ -2,6 +2,8 @@
 //! `<caption>`, `<col>`/`<colgroup>`, `table-layout: auto|fixed`, `colspan`/`rowspan`,
 //! `border-collapse`, `border-spacing`, and cell `vertical-align`).
 
+use std::sync::Arc;
+
 use crate::css::{
     BorderCollapse, CaptionSide, ComputedStyle, Length, StyleMap, TableLayoutMode, VerticalAlign,
 };
@@ -190,7 +192,7 @@ fn place_captions(
             box_id: cap_id,
             x: content_x0,
             y: *cursor_y,
-            fragment: cap_frag,
+            fragment: Arc::new(cap_frag),
         });
         *cursor_y += h;
     }
@@ -520,7 +522,7 @@ fn emit_placed_rows(
                 box_id: cell.box_id,
                 x: cell_x,
                 y: 0.0,
-                fragment: frag,
+                fragment: Arc::new(frag),
             });
         }
         if let Some(sec_box_id) = grid_row.section_box {
@@ -540,14 +542,14 @@ fn emit_placed_rows(
                 box_id: row_box_id,
                 x: origin_x,
                 y: origin_y + r_top,
-                fragment: Fragment {
+                fragment: Arc::new(Fragment {
                     width: total_grid_w,
                     height: r_h,
                     overflow_width: total_grid_w,
                     overflow_height: r_h,
                     children: row_children,
                     ..Fragment::default()
-                },
+                }),
             });
         } else {
             for mut ch in row_children {
@@ -577,14 +579,14 @@ fn push_row_in_section(
             box_id: row_box_id,
             x: 0.0,
             y: r_top,
-            fragment: Fragment {
+            fragment: Arc::new(Fragment {
                 width: total_grid_w,
                 height: r_h,
                 overflow_width: total_grid_w,
                 overflow_height: r_h,
                 children: row_children,
                 ..Fragment::default()
-            },
+            }),
         }]
     } else {
         row_children
@@ -601,11 +603,12 @@ fn push_row_in_section(
     {
         let sec_top = sec.y - origin_y;
         let sec_bottom = (r_top + r_h).max(sec_top + sec.fragment.height);
-        sec.fragment.height = (sec_bottom - sec_top).max(0.0);
-        sec.fragment.overflow_height = sec.fragment.height;
+        let sec_frag = Arc::make_mut(&mut sec.fragment);
+        sec_frag.height = (sec_bottom - sec_top).max(0.0);
+        sec_frag.overflow_height = sec_frag.height;
         for mut ch in row_placed {
             ch.y -= sec_top;
-            sec.fragment.children.push(ch);
+            sec_frag.children.push(ch);
         }
     } else {
         let sec_children: Vec<PlacedChild> = row_placed
@@ -619,14 +622,14 @@ fn push_row_in_section(
             box_id: sec_box_id,
             x: origin_x,
             y: origin_y + r_top,
-            fragment: Fragment {
+            fragment: Arc::new(Fragment {
                 width: total_grid_w,
                 height: r_h,
                 overflow_width: total_grid_w,
                 overflow_height: r_h,
                 children: sec_children,
                 ..Fragment::default()
-            },
+            }),
         });
     }
 }

@@ -4,7 +4,7 @@ use crate::css::{
     ClearMode, ComputedStyle, FlexDirection, FlexWrap, Float, GridLine, GridTrack, GridTrackBound,
     Length, StyleMap, WhiteSpace, apply_text_transform,
 };
-use crate::layout::text_measure::normalize_whitespace;
+use crate::layout::text_measure::normalize_whitespace_cow;
 
 use super::block_fc::{BoxEdgesResolved, FontContext, resolve_edges};
 use super::fc::{ConstraintSpace, SizingMode};
@@ -466,7 +466,7 @@ impl InlineMeasureAcc {
             WhiteSpace::Pre | WhiteSpace::PreWrap | WhiteSpace::BreakSpaces
         );
         let no_wrap = matches!(style.white_space, WhiteSpace::NoWrap | WhiteSpace::Pre);
-        let normalized = normalize_whitespace(&transformed, style.white_space, false);
+        let normalized = normalize_whitespace_cow(&transformed, style.white_space, false);
         if normalized.is_empty() {
             return;
         }

@@ -13,5 +13,5 @@ pub use core::{
 };
 pub(crate) use props::{
     TextLayoutProps, line_height_normal_rounded_px, measure_line_width_with_props,
-    resolve_line_height_px, wrap_normalized_lines_with_props,
+    normalize_whitespace_cow, resolve_line_height_px, wrap_normalized_lines_with_props,
 };

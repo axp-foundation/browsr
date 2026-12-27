@@ -1,6 +1,8 @@
 //! Positioned formatting context: `position: absolute`, `fixed`, `relative`, `sticky`, and `transform`.
 
 use crate::css::compose_affine;
+use std::sync::Arc;
+
 use crate::css::{ComputedStyle, Length, Position, StyleMap};
 #[cfg(test)]
 use crate::layout::tree::Rect;
@@ -199,7 +201,7 @@ pub(super) fn layout_out_of_flow_box(
             box_id: entry.box_id,
             x: 0.0,
             y: 0.0,
-            fragment: Fragment::default(),
+            fragment: Arc::new(Fragment::default()),
         };
     };
     let style = tree.node_style(node, styles, &default_style);
@@ -247,6 +249,7 @@ pub(super) fn layout_out_of_flow_box(
         known_size,
         false,
         parent_oof,
+        None,
         memo,
     );
 
@@ -279,7 +282,7 @@ pub(super) fn layout_out_of_flow_box(
         box_id: entry.box_id,
         x,
         y,
-        fragment: frag,
+        fragment: Arc::new(frag),
     }
 }
 
