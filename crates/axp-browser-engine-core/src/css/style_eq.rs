@@ -118,6 +118,7 @@ fn hash_paint_and_text_fields<H: Hasher>(s: &ComputedStyle, h: &mut H) {
     s.interpolate_size_allow_keywords.hash(h);
     s.border_box_sizing.hash(h);
     s.stretch_size_flags.hash(h);
+    s.intrinsic_size_flags.hash(h);
     s.after_ends_with_space.hash(h);
     s.isolation_isolate.hash(h);
     s.has_transform.hash(h);
@@ -402,6 +403,7 @@ fn paint_and_text_fields_eq(a: &ComputedStyle, b: &ComputedStyle) -> bool {
         && a.interpolate_size_allow_keywords == b.interpolate_size_allow_keywords
         && a.border_box_sizing == b.border_box_sizing
         && a.stretch_size_flags == b.stretch_size_flags
+        && a.intrinsic_size_flags == b.intrinsic_size_flags
         && a.after_ends_with_space == b.after_ends_with_space
         && a.isolation_isolate == b.isolation_isolate
         && a.has_transform == b.has_transform

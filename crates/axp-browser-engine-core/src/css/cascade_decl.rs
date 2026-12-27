@@ -59,6 +59,16 @@ pub(super) fn apply_cascaded_declaration_with_origins(
                 }
                 WideKeyword::Initial => false,
             };
+            style.intrinsic_size_flags = match kw {
+                WideKeyword::Inherit => origins.parent.intrinsic_size_flags,
+                WideKeyword::Revert => {
+                    origins
+                        .prev_layer
+                        .unwrap_or(origins.ua)
+                        .intrinsic_size_flags
+                }
+                WideKeyword::Initial | WideKeyword::Unset => 0,
+            };
             apply_gap_wide_keyword(style, origins, "gap", kw);
             mark_all_inherited_flags(flags);
             flags.interpolate_size_set = true;
@@ -89,6 +99,7 @@ pub(super) fn apply_cascaded_declaration_with_origins(
             kw,
         ) {
             apply_gap_wide_keyword(style, origins, property, kw);
+            apply_intrinsic_wide_keyword(style, origins, property, kw);
             mark_wide_keyword_flag(flags, property);
         }
         apply_computed_color_wide_keyword(style, origins, property, kw);
@@ -333,6 +344,9 @@ pub(super) fn apply_cascaded_declaration_normalized(
     normalized_value: &str,
 ) {
     record_computed_color(style, flags, property, normalized_value);
+    if style.apply_intrinsic_size_keyword(property, normalized_value) {
+        return;
+    }
     match property {
         "display" => {
             if let Some(norm) = super::display_parse::normalize_display_value(normalized_value) {
@@ -397,6 +411,10 @@ pub(super) fn apply_cascaded_declaration(
     property: &str,
     value: &str,
 ) {
+    let norm_lower = value.trim().to_ascii_lowercase();
+    if style.apply_intrinsic_size_keyword(property, &norm_lower) {
+        return;
+    }
     match property {
         "display" => {
             if let Some(norm) = super::display_parse::normalize_display_value(value) {
@@ -572,6 +590,26 @@ pub(super) fn apply_inherited_fallbacks(
         style.font_feature_settings = parent_style.font_feature_settings.clone();
     }
     super::anim_eval::set_current_parent_style(style.animation.is_some().then_some(parent_style));
+}
+
+fn apply_intrinsic_wide_keyword(
+    style: &mut ComputedStyle,
+    origins: &CascadeOrigins<'_>,
+    property: &str,
+    kw: WideKeyword,
+) {
+    let Some((shift, _)) = ComputedStyle::intrinsic_size_slot(property) else {
+        return;
+    };
+    let val = match kw {
+        WideKeyword::Inherit => origins.parent.intrinsic_size_for(shift),
+        WideKeyword::Revert => origins
+            .prev_layer
+            .unwrap_or(origins.ua)
+            .intrinsic_size_for(shift),
+        WideKeyword::Initial | WideKeyword::Unset => ComputedStyle::INTRINSIC_NONE,
+    };
+    style.set_intrinsic_size_for(shift, val);
 }
 
 fn apply_gap_wide_keyword(
