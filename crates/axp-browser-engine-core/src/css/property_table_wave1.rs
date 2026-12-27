@@ -164,7 +164,10 @@ pub(super) fn validate_wave2_property(
         "counter-increment" => canonicalize_counter_ops(raw, 1).is_some(),
         "counter-set" => canonicalize_counter_ops(raw, 0).is_some(),
         "list-style" => super::pseudo_props::ParsedListStyle::parse(raw).is_some(),
-        "list-style-type" => super::pseudo_props::ListStyleType::parse(raw).is_some(),
+        "list-style-type" => {
+            super::pseudo_props::ListStyleType::parse(raw).is_some()
+                || is_valid_list_style_type(raw)
+        }
         "list-style-position" => super::pseudo_props::ListStylePosition::parse(lower).is_some(),
         "quotes" => super::pseudo_props::QuotesSpec::parse(raw).is_some(),
         "transition" => super::transitions::parse_transition_shorthand(raw).is_some(),
@@ -213,6 +216,66 @@ fn is_valid_border_image_slice(raw: &str, lower: &str) -> bool {
         count += 1;
     }
     (1..=4).contains(&count)
+}
+
+fn is_valid_list_style_type(raw: &str) -> bool {
+    use cssparser::{ParseError, Parser, Token};
+    let mut parser = Parser::new(raw.trim());
+    let valid = match parser.next() {
+        Ok(Token::QuotedString(_)) => true,
+        Ok(Token::Ident(name)) => !matches!(
+            name.to_ascii_lowercase().as_str(),
+            "initial" | "inherit" | "unset" | "revert" | "revert-layer" | "default"
+        ),
+        Ok(Token::Function(name)) if name.eq_ignore_ascii_case("symbols") => parser
+            .parse_nested_block(|nested| {
+                nested.skip_whitespace();
+                let mut count = 0usize;
+                let mut seen_type = false;
+                while !nested.is_exhausted() {
+                    let ok = match nested.next() {
+                        Ok(Token::Ident(ty)) if count == 0 && !seen_type => {
+                            seen_type = true;
+                            matches!(
+                                ty.to_ascii_lowercase().as_str(),
+                                "cyclic" | "numeric" | "alphabetic" | "symbolic" | "fixed"
+                            )
+                        }
+                        Ok(Token::QuotedString(_)) => {
+                            count += 1;
+                            true
+                        }
+                        Ok(Token::UnquotedUrl(_)) => {
+                            count += 1;
+                            true
+                        }
+                        Ok(Token::Function(fn_name))
+                            if fn_name.eq_ignore_ascii_case("url")
+                                || fn_name.eq_ignore_ascii_case("linear-gradient")
+                                || fn_name.eq_ignore_ascii_case("radial-gradient")
+                                || fn_name.eq_ignore_ascii_case("conic-gradient")
+                                || fn_name.eq_ignore_ascii_case("image-set") =>
+                        {
+                            let _ = nested.parse_nested_block(|inner| {
+                                while inner.next().is_ok() {}
+                                Ok::<_, ParseError<()>>(())
+                            });
+                            count += 1;
+                            true
+                        }
+                        _ => false,
+                    };
+                    if !ok {
+                        return Ok::<_, ParseError<()>>(false);
+                    }
+                    nested.skip_whitespace();
+                }
+                Ok::<_, ParseError<()>>(count > 0)
+            })
+            .unwrap_or(false),
+        _ => false,
+    };
+    valid && parser.is_exhausted()
 }
 
 /// Validate and canonically serialize `counter-increment`/`counter-reset`/`counter-set` values.
