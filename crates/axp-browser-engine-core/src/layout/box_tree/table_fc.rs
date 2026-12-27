@@ -173,6 +173,7 @@ fn place_captions(
 ) {
     for &cap_id in captions {
         let mut local_floats = FloatSpace::new();
+        let mut ignored_oof = Vec::new();
         let cap_frag = layout_block_box_with_memo(
             tree,
             cap_id,
@@ -180,6 +181,7 @@ fn place_captions(
             space.for_child(table_content_w, None),
             &mut local_floats,
             fonts,
+            &mut ignored_oof,
             memo,
         );
         let h = cap_frag.height;
@@ -368,6 +370,7 @@ fn layout_grid_rows(
         let cell_w =
             col_widths[cell.col..end].iter().sum::<f32>() + gap_h * span.saturating_sub(1) as f32;
         let mut local_floats = FloatSpace::new();
+        let mut ignored_oof = Vec::new();
         let frag = layout_block_box_with_memo(
             tree,
             cell.box_id,
@@ -375,6 +378,7 @@ fn layout_grid_rows(
             space.for_child(cell_w, None),
             &mut local_floats,
             fonts,
+            &mut ignored_oof,
             memo,
         );
         if cell.rowspan == 1 && cell.row < num_rows {

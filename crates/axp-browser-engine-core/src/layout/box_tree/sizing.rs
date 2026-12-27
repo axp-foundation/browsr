@@ -1,12 +1,47 @@
 //! Box-edge resolution, content-size calculation, and margin/float helpers for [`BoxTree`].
 
-use crate::css::{ComputedStyle, Float, Length, StyleMap, eval_calc};
+use skrifa::FontRef;
 
-use super::block_fc::FontContext;
-use super::fc::{ConstraintSpace, FloatSide, SizingMode};
+use crate::css::{ComputedStyle, Float, Length, StyleMap, eval_calc};
+use crate::fonts::FontId;
+
+use super::fc::{ConstraintSpace, FloatSide, Fragment, SizingMode};
 use super::intrinsic_sizing::measure_intrinsic_width;
 use super::memo::LayoutMemo;
 use super::tree::{BoxId, BoxTree};
+
+/// Optional font context forwarded to inline formatting and text measurement.
+#[derive(Clone, Copy, Default)]
+pub struct FontContext<'a> {
+    /// Active font reference, if loaded.
+    pub font: Option<&'a FontRef<'a>>,
+    /// Stable font identifier for shaping caches.
+    pub font_id: Option<FontId>,
+    /// Optional per-node font resolver returning `(FontId, sfnt bytes)`.
+    pub resolve_font: Option<super::super::entry::LayoutFontResolver<'a, 'a>>,
+}
+
+impl FontContext<'_> {
+    /// Run `f` with the resolved font for `(style, text)`, falling back to bundled fonts.
+    pub(super) fn with_font<R>(
+        self,
+        style: &ComputedStyle,
+        text: &str,
+        f: impl FnOnce(Option<&FontRef<'_>>, Option<FontId>) -> R,
+    ) -> R {
+        if let Some(resolver) = self.resolve_font
+            && let Some((id, bytes)) = resolver(style, text)
+            && let Ok(parsed) = FontRef::new(bytes)
+        {
+            return f(Some(&parsed), Some(id));
+        }
+        if self.font.is_some() {
+            return f(self.font, self.font_id);
+        }
+        let bundled = crate::layout::taffy_style::cached_bundled_font_identified(style);
+        f(bundled.map(|(_, rf)| rf), bundled.map(|(id, _)| id))
+    }
+}
 
 /// Resolved four-sided box metrics in CSS pixels.
 #[derive(Debug, Clone, Copy, Default)]
@@ -365,4 +400,44 @@ pub(super) fn collapse_pair(a: f32, b: f32) -> f32 {
         mc.push(b);
     }
     mc.resolve()
+}
+
+pub(super) fn advance_block_y(
+    pending_margin: &mut MarginCollapse,
+    flow_y: f32,
+    cleared_y: f32,
+    frag_h: f32,
+    cedges: BoxEdgesResolved,
+    frag: &Fragment,
+    collapse_first_top: bool,
+) -> (f32, f32, MarginCollapse, Option<f32>) {
+    let did_clear = cleared_y > flow_y;
+    let is_empty = frag_h == 0.0
+        && cedges.v_bp() == 0.0
+        && frag.children.is_empty()
+        && frag.inline_runs.is_empty();
+    let eff_top = collapse_pair(cedges.margin[0], frag.margin_collapsed_top);
+    let eff_bottom = collapse_pair(cedges.margin[2], frag.margin_collapsed_bottom);
+    let (y_pos, top_collapse) = if collapse_first_top && !did_clear {
+        (cleared_y, Some(eff_top))
+    } else if did_clear {
+        *pending_margin = MarginCollapse::default();
+        (cleared_y + eff_top, None)
+    } else {
+        pending_margin.push(eff_top);
+        (flow_y + pending_margin.resolve(), None)
+    };
+    if is_empty {
+        pending_margin.push(eff_top);
+        pending_margin.push(eff_bottom);
+        let next_flow = if did_clear { cleared_y } else { flow_y };
+        (y_pos, next_flow, *pending_margin, top_collapse)
+    } else {
+        (
+            y_pos,
+            y_pos + frag_h,
+            MarginCollapse::from_margin(eff_bottom),
+            top_collapse,
+        )
+    }
 }

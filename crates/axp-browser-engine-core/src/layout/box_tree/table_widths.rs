@@ -297,6 +297,7 @@ fn measure_cell_widths(
         sizing_mode: SizingMode::MinContent,
         viewport: space.viewport,
     };
+    let mut ignored_oof = Vec::new();
     let min_frag = layout_block_box_with_memo(
         tree,
         cell_id,
@@ -304,6 +305,7 @@ fn measure_cell_widths(
         min_space,
         &mut floats_min,
         fonts,
+        &mut ignored_oof,
         memo,
     );
     let mut floats_max = FloatSpace::new();
@@ -315,6 +317,7 @@ fn measure_cell_widths(
         sizing_mode: SizingMode::MaxContent,
         viewport: space.viewport,
     };
+    ignored_oof.clear();
     let max_frag = layout_block_box_with_memo(
         tree,
         cell_id,
@@ -322,6 +325,7 @@ fn measure_cell_widths(
         max_space,
         &mut floats_max,
         fonts,
+        &mut ignored_oof,
         memo,
     );
     (min_frag.width.max(0.0), max_frag.width.max(0.0))

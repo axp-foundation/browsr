@@ -18,6 +18,7 @@ use super::inline_boxes::{
     font_ascent_descent,
 };
 use super::memo::LayoutMemo;
+use super::positioned_fc::OutOfFlowEntry;
 use super::tree::{BoxId, BoxKind, BoxTree};
 
 /// Lay out an inline formatting context box against `space` and active `floats`.
@@ -31,10 +32,21 @@ pub fn layout_inline_box(
     fonts: FontContext<'_>,
 ) -> Fragment {
     let mut memo = LayoutMemo::new();
-    layout_inline_box_with_memo(tree, box_id, styles, space, floats, fonts, &mut memo)
+    let mut ignored_oof = Vec::new();
+    layout_inline_box_with_memo(
+        tree,
+        box_id,
+        styles,
+        space,
+        floats,
+        fonts,
+        &mut ignored_oof,
+        &mut memo,
+    )
 }
 
 /// Lay out an inline formatting context box sharing the active per-pass [`LayoutMemo`].
+#[allow(clippy::too_many_arguments)]
 #[must_use]
 pub(super) fn layout_inline_box_with_memo(
     tree: &BoxTree,
@@ -43,6 +55,7 @@ pub(super) fn layout_inline_box_with_memo(
     space: ConstraintSpace,
     floats: &mut FloatSpace,
     fonts: FontContext<'_>,
+    out_oof: &mut Vec<OutOfFlowEntry>,
     memo: &mut LayoutMemo,
 ) -> Fragment {
     let Some(node) = tree.get(box_id) else {
@@ -104,6 +117,7 @@ pub(super) fn layout_inline_box_with_memo(
         styles,
         space,
         fonts,
+        out_oof,
         memo,
         &mut items,
     );
@@ -139,6 +153,7 @@ fn collect_inline_items(
     styles: &StyleMap,
     space: ConstraintSpace,
     fonts: FontContext<'_>,
+    out_oof: &mut Vec<OutOfFlowEntry>,
     memo: &mut LayoutMemo,
     out: &mut Vec<InlineItem>,
 ) {
@@ -165,6 +180,15 @@ fn collect_inline_items(
         let Some(cnode) = tree.get(cid) else {
             continue;
         };
+        if let Some(pos) = cnode.out_of_flow {
+            out_oof.push(OutOfFlowEntry {
+                box_id: cid,
+                position: pos,
+                static_x: 0.0,
+                static_y: 0.0,
+            });
+            continue;
+        }
         let cstyle = if cnode.pseudo.is_some() {
             tree.node_style(cnode, styles, cur_style)
         } else {
@@ -215,6 +239,7 @@ fn collect_inline_items(
                     ib_space,
                     &mut local_floats,
                     fonts,
+                    out_oof,
                     memo,
                 );
                 out.push(InlineItem::Atomic {

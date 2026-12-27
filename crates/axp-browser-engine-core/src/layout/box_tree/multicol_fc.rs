@@ -62,6 +62,7 @@ pub(super) fn layout_multicol_box(
         };
         let cedges = resolve_edges(cstyle, child_space);
         let mut local_floats = FloatSpace::new();
+        let mut ignored_oof = Vec::new();
         let frag = layout_block_box_with_memo(
             tree,
             cid,
@@ -69,6 +70,7 @@ pub(super) fn layout_multicol_box(
             child_space,
             &mut local_floats,
             fonts,
+            &mut ignored_oof,
             memo,
         );
         items.push(ColumnItem {

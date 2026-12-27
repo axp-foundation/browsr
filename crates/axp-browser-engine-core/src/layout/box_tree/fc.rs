@@ -8,7 +8,7 @@ use crate::layout::tree::{
 
 pub(super) use super::fc_emit::has_dom_ancestor_inert_or_disabled;
 use super::fc_emit::{build_layout_box, compute_overflow_clip, has_dom_ancestor_top_layer};
-use super::tree::{BoxId, BoxKind, BoxTree};
+use super::tree::{BoxId, BoxTree};
 
 /// Available space along one axis supplied to a formatting context.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -186,6 +186,8 @@ impl FloatRect {
 pub struct FloatSpace {
     floats: Vec<FloatRect>,
     last_float_top: f32,
+    origin_x: f32,
+    origin_y: f32,
 }
 
 impl FloatSpace {
@@ -195,41 +197,69 @@ impl FloatSpace {
         Self::default()
     }
 
+    /// Shift the active local coordinate origin by `(dx, dy)` and return the previous origin.
+    #[must_use]
+    pub fn push_origin(&mut self, dx: f32, dy: f32) -> (f32, f32) {
+        let prev = (self.origin_x, self.origin_y);
+        self.origin_x += dx;
+        self.origin_y += dy;
+        prev
+    }
+
+    /// Restore a coordinate origin previously returned by [`Self::push_origin`].
+    pub fn pop_origin(&mut self, prev: (f32, f32)) {
+        (self.origin_x, self.origin_y) = prev;
+    }
+
     /// Return `true` when no floats are registered.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.floats.is_empty()
     }
 
-    /// Record a placed float rectangle.
+    /// Record a placed float rectangle in the active local coordinate space.
     pub fn push(&mut self, rect: FloatRect) {
-        self.last_float_top = self.last_float_top.max(rect.y);
-        self.floats.push(rect);
+        let bfc_rect = FloatRect {
+            x: rect.x + self.origin_x,
+            y: rect.y + self.origin_y,
+            ..rect
+        };
+        if self.floats.is_empty() {
+            self.last_float_top = bfc_rect.y;
+        } else {
+            self.last_float_top = self.last_float_top.max(bfc_rect.y);
+        }
+        self.floats.push(bfc_rect);
     }
 
-    /// Return the top coordinate of the lowest previously placed float (CSS 2.1 §9.5.1 rule 5).
+    /// Return the top coordinate of the lowest previously placed float in local space (CSS 2.1 §9.5.1 rule 5).
     #[must_use]
     pub fn last_float_top(&self) -> f32 {
-        self.last_float_top
+        if self.floats.is_empty() {
+            0.0
+        } else {
+            self.last_float_top - self.origin_y
+        }
     }
 
-    /// Return all recorded float rectangles.
+    /// Return all recorded float rectangles in BFC space.
     #[must_use]
     pub fn floats(&self) -> &[FloatRect] {
         &self.floats
     }
 
-    /// Advance `y` below active floats matching `clear`.
+    /// Advance local `y` below active floats matching `clear`.
     #[must_use]
     pub fn clear_y(&self, clear: ClearMode, y: f32, is_rtl: bool) -> f32 {
         let (clr_left, clr_right) = clear.resolve_physical(is_rtl);
         if !clr_left && !clr_right {
             return y;
         }
-        y.max(self.max_bottom(clr_left, clr_right))
+        let bfc_y = y + self.origin_y;
+        bfc_y.max(self.max_bottom(clr_left, clr_right)) - self.origin_y
     }
 
-    /// Return the lowest bottom edge among floats matching `left` / `right`.
+    /// Return the lowest bottom edge among floats matching `left` / `right` in BFC space.
     #[must_use]
     pub fn max_bottom(&self, left: bool, right: bool) -> f32 {
         let mut bottom = 0.0f32;
@@ -243,30 +273,31 @@ impl FloatSpace {
         bottom
     }
 
-    /// Return the lowest bottom edge among all active floats.
+    /// Return the lowest bottom edge among all active floats in BFC space.
     #[must_use]
     pub fn max_any_bottom(&self) -> f32 {
         self.max_bottom(true, true)
     }
 
-    /// Return `(left_edge, right_edge)` available inside `[0.0, container_w]` for vertical band `[y, y + height)`.
+    /// Return `(left_edge, right_edge)` available inside `[0.0, container_w]` for local band `[y, y + height)`.
     #[must_use]
     pub fn band_edges(&self, y: f32, height: f32, container_w: f32) -> (f32, f32) {
-        let band_bottom = y + height.max(0.001);
+        let bfc_y = y + self.origin_y;
+        let band_bottom = bfc_y + height.max(0.001);
         let mut left = 0.0f32;
         let mut right = container_w.max(0.0);
         for f in &self.floats {
-            if f.y < band_bottom && f.bottom() > y {
+            if f.y < band_bottom && f.bottom() > bfc_y {
                 match f.side {
-                    FloatSide::Left => left = left.max(f.right()),
-                    FloatSide::Right => right = right.min(f.x),
+                    FloatSide::Left => left = left.max(f.right() - self.origin_x),
+                    FloatSide::Right => right = right.min(f.x - self.origin_x),
                 }
             }
         }
         (left, right.max(left))
     }
 
-    /// Find the highest `(x, y)` position `>= start_y` where a float of `(w, h)` fits inside `container_w`.
+    /// Find the highest local `(x, y)` position `>= start_y` where a float of `(w, h)` fits inside `container_w`.
     #[must_use]
     pub fn place_float(
         &self,
@@ -287,16 +318,17 @@ impl FloatSpace {
                 };
                 return (x, y);
             }
-            let next_y = self
+            let bfc_y = y + self.origin_y;
+            let next_bfc_y = self
                 .floats
                 .iter()
-                .filter(|f| f.bottom() > y)
+                .filter(|f| f.bottom() > bfc_y)
                 .map(FloatRect::bottom)
                 .fold(f32::INFINITY, f32::min);
-            if !next_y.is_finite() || next_y <= y {
+            if !next_bfc_y.is_finite() || next_bfc_y <= bfc_y {
                 break;
             }
-            y = next_y;
+            y = next_bfc_y - self.origin_y;
         }
         let x = match side {
             FloatSide::Left => 0.0,
@@ -366,7 +398,6 @@ pub fn fragment_to_layout_tree(
 fn emit_svg_children_if_needed(
     tree: &BoxTree,
     placed: &PlacedChild,
-    kind: BoxKind,
     dom: &SlabDom,
     styles: &StyleMap,
     default_style: &ComputedStyle,
@@ -378,10 +409,9 @@ fn emit_svg_children_if_needed(
     paint_order: &mut u32,
     boxes: &mut Vec<LayoutBox>,
 ) {
-    if kind == BoxKind::Replaced
-        && tree
-            .replaced_meta(placed.box_id)
-            .is_some_and(|m| m.kind == super::tree::ReplacedKind::Svg)
+    if tree
+        .replaced_meta(placed.box_id)
+        .is_some_and(|m| m.kind == super::tree::ReplacedKind::Svg)
     {
         super::svg_shapes::emit_svg_for_frame(
             dom,
@@ -448,7 +478,6 @@ fn emit_node_and_svg(
         emit_svg_children_if_needed(
             tree,
             frame.placed,
-            node.kind,
             dom,
             styles,
             default_style,

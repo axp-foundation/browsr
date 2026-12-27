@@ -1,9 +1,6 @@
 //! Block Formatting Context (BFC) layout: margin collapsing, `margin: auto`, floats, and sizing.
 
-use skrifa::FontRef;
-
 use crate::css::{ComputedStyle, Position, StyleMap};
-use crate::fonts::FontId;
 use crate::text_shaping::TextDirection;
 
 use super::cache::FragmentCache;
@@ -20,46 +17,14 @@ use super::positioned_fc::{
     padding_box_rect, shift_oof_entries,
 };
 use super::replaced_fc::{apply_aspect_ratio_to_block, layout_replaced_box};
+pub use super::sizing::FontContext;
 pub(super) use super::sizing::{BoxEdgesResolved, resolve_edges};
 use super::sizing::{
-    MarginCollapse, clamp_height, collapse_pair, compute_auto_margin_x, resolve_content_width,
+    MarginCollapse, advance_block_y, clamp_height, compute_auto_margin_x, resolve_content_width,
     resolve_explicit_height, resolve_float_side,
 };
 use super::table_fc::layout_table_box;
 use super::tree::{BoxId, BoxKind, BoxTree, FormattingContext};
-
-/// Optional font context forwarded to inline formatting and text measurement.
-#[derive(Clone, Copy, Default)]
-pub struct FontContext<'a> {
-    /// Active font reference, if loaded.
-    pub font: Option<&'a FontRef<'a>>,
-    /// Stable font identifier for shaping caches.
-    pub font_id: Option<FontId>,
-    /// Optional per-node font resolver returning `(FontId, sfnt bytes)`.
-    pub resolve_font: Option<super::super::entry::LayoutFontResolver<'a, 'a>>,
-}
-
-impl FontContext<'_> {
-    /// Run `f` with the resolved font for `(style, text)`, falling back to bundled fonts.
-    pub(super) fn with_font<R>(
-        self,
-        style: &ComputedStyle,
-        text: &str,
-        f: impl FnOnce(Option<&FontRef<'_>>, Option<FontId>) -> R,
-    ) -> R {
-        if let Some(resolver) = self.resolve_font
-            && let Some((id, bytes)) = resolver(style, text)
-            && let Ok(parsed) = FontRef::new(bytes)
-        {
-            return f(Some(&parsed), Some(id));
-        }
-        if self.font.is_some() {
-            return f(self.font, self.font_id);
-        }
-        let bundled = crate::layout::taffy_style::cached_bundled_font_identified(style);
-        f(bundled.map(|(_, rf)| rf), bundled.map(|(id, _)| id))
-    }
-}
 
 /// Lay out the entire [`BoxTree`] starting at its root box within `space`.
 #[must_use]
@@ -106,15 +71,30 @@ pub(super) fn layout_box_tree_impl(
         &mut memo,
     );
     let (vp_w, vp_h) = (space.viewport.width, space.viewport.height);
-    for entry in deferred_oof {
+    let mut i = 0;
+    while i < deferred_oof.len() {
+        let entry = deferred_oof[i];
+        i += 1;
         let (cb_ox, cb_oy) = if entry.position == Position::Fixed {
             (space.viewport.scroll_x, space.viewport.scroll_y)
         } else {
             (0.0, 0.0)
         };
+        let mut nested_oof = Vec::new();
         let placed = layout_out_of_flow_box(
-            tree, entry, cb_ox, cb_oy, vp_w, vp_h, styles, space, fonts, &mut memo,
+            tree,
+            entry,
+            cb_ox,
+            cb_oy,
+            vp_w,
+            vp_h,
+            styles,
+            space,
+            fonts,
+            &mut nested_oof,
+            &mut memo,
         );
+        deferred_oof.extend(nested_oof);
         fragment.overflow_width = fragment
             .overflow_width
             .max(placed.x + placed.fragment.overflow_width.max(placed.fragment.width));
@@ -188,6 +168,7 @@ pub fn layout_block_box_cached(
 }
 
 /// Lay out a single box sharing the active per-pass [`LayoutMemo`].
+#[allow(clippy::too_many_arguments)]
 #[must_use]
 pub(super) fn layout_block_box_with_memo(
     tree: &BoxTree,
@@ -196,9 +177,9 @@ pub(super) fn layout_block_box_with_memo(
     space: ConstraintSpace,
     parent_floats: &mut FloatSpace,
     fonts: FontContext<'_>,
+    parent_oof: &mut Vec<OutOfFlowEntry>,
     memo: &mut LayoutMemo,
 ) -> Fragment {
-    let mut ignored_oof = Vec::new();
     layout_block_box_inner_cached(
         tree,
         box_id,
@@ -208,7 +189,7 @@ pub(super) fn layout_block_box_with_memo(
         fonts,
         None,
         false,
-        &mut ignored_oof,
+        parent_oof,
         None,
         memo,
     )
@@ -226,9 +207,9 @@ pub(super) fn layout_block_box_with_known_size(
     fonts: FontContext<'_>,
     known_size: Option<(Option<f32>, Option<f32>)>,
     compute_size_only: bool,
+    parent_oof: &mut Vec<OutOfFlowEntry>,
     memo: &mut LayoutMemo,
 ) -> Fragment {
-    let mut ignored_oof = Vec::new();
     layout_block_box_inner_cached(
         tree,
         box_id,
@@ -238,7 +219,7 @@ pub(super) fn layout_block_box_with_known_size(
         fonts,
         known_size,
         compute_size_only,
-        &mut ignored_oof,
+        parent_oof,
         None,
         memo,
     )
@@ -314,6 +295,7 @@ fn layout_block_box_inner_cached(
                 known_size,
             },
             compute_size_only,
+            &mut local_oof,
             memo,
         ),
         FormattingContext::Table => layout_table_box(
@@ -395,8 +377,16 @@ fn layout_bfc_or_inline_fragment(
     };
     let out = if fc == FormattingContext::Inline && !tree.children(box_id).is_empty() {
         let inline_space = space.for_child(content_w, explicit_h);
-        let f =
-            layout_inline_box_with_memo(tree, box_id, styles, inline_space, floats, fonts, memo);
+        let f = layout_inline_box_with_memo(
+            tree,
+            box_id,
+            styles,
+            inline_space,
+            floats,
+            fonts,
+            local_oof,
+            memo,
+        );
         BlockChildrenOutput {
             content_h: f.height,
             children: f.children,
@@ -464,9 +454,21 @@ fn flush_deferred_oof(
         if entry.position == Position::Fixed {
             parent_oof.push(entry);
         } else {
+            let mut nested_oof = Vec::new();
             let placed = layout_out_of_flow_box(
-                tree, entry, cb_x, cb_y, cb_w, cb_h, styles, space, fonts, memo,
+                tree,
+                entry,
+                cb_x,
+                cb_y,
+                cb_w,
+                cb_h,
+                styles,
+                space,
+                fonts,
+                &mut nested_oof,
+                memo,
             );
+            parent_oof.extend(nested_oof);
             frag.overflow_width = frag
                 .overflow_width
                 .max(placed.x + placed.fragment.overflow_width.max(placed.fragment.width));
@@ -501,6 +503,7 @@ fn layout_block_children(
         parent_edges.border[3] + parent_edges.padding[3],
         parent_edges.border[0] + parent_edges.padding[0],
     );
+    let saved_origin = (!parent_is_bfc).then(|| floats.push_origin(content_x0, content_y0));
     let can_collapse_top =
         !parent_is_bfc && parent_edges.border[0] == 0.0 && parent_edges.padding[0] == 0.0;
     let can_collapse_bottom = !parent_is_bfc
@@ -533,11 +536,29 @@ fn layout_block_children(
         let cstyle = tree.node_style(cnode, styles, &default_style);
         let cedges = resolve_edges(cstyle, child_space);
         if let Some(side) = resolve_float_side(cnode.float, is_rtl) {
+            let mut float_oof = Vec::new();
             let mut float_child = place_float_child(
-                tree, cid, cstyle, cedges, side, content_w, explicit_h, content_x0, content_y0,
-                flow.y, is_rtl, styles, space, floats, fonts, memo,
+                tree,
+                cid,
+                cstyle,
+                cedges,
+                side,
+                content_w,
+                explicit_h,
+                content_x0,
+                content_y0,
+                flow.y,
+                is_rtl,
+                styles,
+                space,
+                floats,
+                fonts,
+                &mut float_oof,
+                memo,
             );
             apply_relative_offset(&mut float_child, cstyle, child_space);
+            shift_oof_entries(&mut float_oof, float_child.x, float_child.y);
+            deferred_oof.extend(float_oof);
             flow.placed.push(float_child);
             continue;
         }
@@ -570,6 +591,9 @@ fn layout_block_children(
         }
     }
 
+    if let Some(prev) = saved_origin {
+        floats.pop_origin(prev);
+    }
     let trailing_collapsed = if can_collapse_bottom && flow.seen_in_flow {
         flow.pending_margin.resolve()
     } else {
@@ -626,6 +650,20 @@ fn place_in_flow_child(
     memo: &mut LayoutMemo,
     flow: &mut BlockFlowState,
 ) {
+    let cleared_y = floats.clear_y(cstyle.clear, flow.y, is_rtl);
+    let est_y = if can_collapse_top && !flow.seen_in_flow {
+        cleared_y
+    } else if cleared_y > flow.y {
+        cleared_y + cedges.margin[0]
+    } else {
+        let mut m = flow.pending_margin;
+        m.push(cedges.margin[0]);
+        flow.y + m.resolve()
+    };
+    let prev_origin = tree
+        .get(cid)
+        .is_some_and(|n| !n.is_bfc)
+        .then(|| floats.push_origin(cedges.margin[3], est_y));
     let mut child_oof = Vec::new();
     let frag = layout_block_box_inner_cached(
         tree,
@@ -640,7 +678,9 @@ fn place_in_flow_child(
         cache,
         memo,
     );
-    let cleared_y = floats.clear_y(cstyle.clear, flow.y, is_rtl);
+    if let Some(prev) = prev_origin {
+        floats.pop_origin(prev);
+    }
     let (y_pos, next_flow, next_pending, top_collapse) = advance_block_y(
         &mut flow.pending_margin,
         flow.y,
@@ -678,46 +718,6 @@ fn place_in_flow_child(
     flow.placed.push(pc);
 }
 
-fn advance_block_y(
-    pending_margin: &mut MarginCollapse,
-    flow_y: f32,
-    cleared_y: f32,
-    frag_h: f32,
-    cedges: BoxEdgesResolved,
-    frag: &Fragment,
-    collapse_first_top: bool,
-) -> (f32, f32, MarginCollapse, Option<f32>) {
-    let did_clear = cleared_y > flow_y;
-    let is_empty = frag_h == 0.0
-        && cedges.v_bp() == 0.0
-        && frag.children.is_empty()
-        && frag.inline_runs.is_empty();
-    let eff_top = collapse_pair(cedges.margin[0], frag.margin_collapsed_top);
-    let eff_bottom = collapse_pair(cedges.margin[2], frag.margin_collapsed_bottom);
-    let (y_pos, top_collapse) = if collapse_first_top && !did_clear {
-        (cleared_y, Some(eff_top))
-    } else if did_clear {
-        *pending_margin = MarginCollapse::default();
-        (cleared_y + eff_top, None)
-    } else {
-        pending_margin.push(eff_top);
-        (flow_y + pending_margin.resolve(), None)
-    };
-    if is_empty {
-        pending_margin.push(eff_top);
-        pending_margin.push(eff_bottom);
-        let next_flow = if did_clear { cleared_y } else { flow_y };
-        (y_pos, next_flow, *pending_margin, top_collapse)
-    } else {
-        (
-            y_pos,
-            y_pos + frag_h,
-            MarginCollapse::from_margin(eff_bottom),
-            top_collapse,
-        )
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 fn place_float_child(
     tree: &BoxTree,
@@ -735,6 +735,7 @@ fn place_float_child(
     space: ConstraintSpace,
     floats: &mut FloatSpace,
     fonts: FontContext<'_>,
+    float_oof: &mut Vec<OutOfFlowEntry>,
     memo: &mut LayoutMemo,
 ) -> PlacedChild {
     let fspace = ConstraintSpace {
@@ -746,8 +747,16 @@ fn place_float_child(
         viewport: space.viewport,
     };
     let mut empty_floats = FloatSpace::new();
-    let frag =
-        layout_block_box_with_memo(tree, cid, styles, fspace, &mut empty_floats, fonts, memo);
+    let frag = layout_block_box_with_memo(
+        tree,
+        cid,
+        styles,
+        fspace,
+        &mut empty_floats,
+        fonts,
+        float_oof,
+        memo,
+    );
     let fw = frag.width + cedges.h_margin();
     let fh = frag.height + cedges.v_margin();
     let start_y = floats

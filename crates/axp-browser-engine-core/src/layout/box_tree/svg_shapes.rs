@@ -336,7 +336,13 @@ fn use_shape_bounds(
         .attr("href")
         .or_else(|| slot.attr("xlink:href"))
         .and_then(|h| h.strip_prefix('#'));
-    let Some(target_id) = href.and_then(|id| id_map.get(id)).copied() else {
+    let Some(target_id) = href.and_then(|id| {
+        id_map.get(id).copied().or_else(|| {
+            dom.iter_slots()
+                .find(|s| s.attr("id") == Some(id))
+                .map(|s| s.slot_index)
+        })
+    }) else {
         return BoundsAccum::empty();
     };
     if depth > MAX_SVG_DEPTH {

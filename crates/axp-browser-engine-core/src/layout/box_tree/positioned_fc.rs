@@ -190,6 +190,7 @@ pub(super) fn layout_out_of_flow_box(
     styles: &StyleMap,
     space: ConstraintSpace,
     fonts: FontContext<'_>,
+    parent_oof: &mut Vec<OutOfFlowEntry>,
     memo: &mut LayoutMemo,
 ) -> PlacedChild {
     let default_style = ComputedStyle::default();
@@ -245,6 +246,7 @@ pub(super) fn layout_out_of_flow_box(
         fonts,
         known_size,
         false,
+        parent_oof,
         memo,
     );
 

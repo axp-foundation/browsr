@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use taffy::{LayoutInput, LayoutOutput, tree::Cache};
 
 use super::fc::{Fragment, SizingMode};
+use super::positioned_fc::OutOfFlowEntry;
 use super::tree::BoxId;
 
 /// Per-layout-pass memoization state shared across block, flex/grid, inline, table, multicol,
@@ -17,6 +18,7 @@ use super::tree::BoxId;
 pub(super) struct LayoutMemo {
     taffy_caches: HashMap<u32, Cache>,
     perform_fragments: HashMap<u32, Fragment>,
+    perform_oof: HashMap<u32, Vec<OutOfFlowEntry>>,
     intrinsic_widths: HashMap<(u32, u8), f32>,
 }
 
@@ -54,6 +56,7 @@ impl LayoutMemo {
             cache.clear();
         }
         let _ = self.perform_fragments.remove(&box_id.0);
+        let _ = self.perform_oof.remove(&box_id.0);
     }
 
     /// Store the latest `PerformLayout` fragment produced for `box_id`.
@@ -64,6 +67,20 @@ impl LayoutMemo {
     /// Retrieve the latest `PerformLayout` fragment produced for `box_id`, if any.
     pub(super) fn get_perform_fragment(&self, box_id: BoxId) -> Option<&Fragment> {
         self.perform_fragments.get(&box_id.0)
+    }
+
+    /// Store the deferred out-of-flow entries collected during the latest `PerformLayout` pass.
+    pub(super) fn store_perform_oof(&mut self, box_id: BoxId, oof: Vec<OutOfFlowEntry>) {
+        if oof.is_empty() {
+            let _ = self.perform_oof.remove(&box_id.0);
+        } else {
+            let _ = self.perform_oof.insert(box_id.0, oof);
+        }
+    }
+
+    /// Retrieve the deferred out-of-flow entries collected for `box_id`, if any.
+    pub(super) fn get_perform_oof(&self, box_id: BoxId) -> Option<&[OutOfFlowEntry]> {
+        self.perform_oof.get(&box_id.0).map(Vec::as_slice)
     }
 
     /// Look up a memoized intrinsic content width for `box_id` and `sizing_mode`.
