@@ -730,6 +730,8 @@ pub fn interpolate_css_value(prop: &str, from: &str, to: &str, t: f32) -> String
             p.as_str(),
             "box-shadow" | "filter" | "backdrop-filter" | "transform"
                 | "background-position-x" | "background-position-y"
+                | "min-width" | "min-height" | "max-width" | "max-height"
+                | "min-block-size" | "min-inline-size" | "max-block-size" | "max-inline-size"
         )
     {
         let raw = if t == 0.0 { f } else { b };
@@ -1019,6 +1021,50 @@ mod tests {
                 1.0
             ),
             "rgb(200, 200, 200) 20px 40px 60px 80px, rgba(0, 0, 0, 0) 0px 0px 0px 0px"
+        );
+    }
+
+    #[test]
+    fn calc_size_logical_min_max_interpolation() {
+        assert_eq!(
+            interpolate_css_value("max-block-size", "100px", "fit-content", -0.3),
+            "calc-size(fit-content, 130px + size * -0.3)"
+        );
+        assert_eq!(
+            interpolate_css_value("max-block-size", "100px", "fit-content", 0.0),
+            "calc-size(fit-content, 100px + size * 0)"
+        );
+        assert_eq!(
+            interpolate_css_value("max-block-size", "100px", "fit-content", 0.3),
+            "calc-size(fit-content, 70px + size * 0.3)"
+        );
+        assert_eq!(
+            interpolate_css_value("max-block-size", "100px", "fit-content", 1.0),
+            "calc-size(fit-content, 0px + size * 1)"
+        );
+        assert_eq!(
+            interpolate_css_value("max-inline-size", "max-content", "100px", -0.3),
+            "calc-size(max-content, -30px + size * 1.3)"
+        );
+        assert_eq!(
+            interpolate_css_value("max-inline-size", "max-content", "100px", 1.5),
+            "calc-size(max-content, 150px + size * -0.5)"
+        );
+        assert_eq!(
+            interpolate_css_value("min-block-size", "200px", "min-content", 0.6),
+            "calc-size(min-content, 80px + size * 0.6)"
+        );
+        assert_eq!(
+            interpolate_css_value("min-inline-size", "auto", "100px", 0.3),
+            "calc-size(auto, 30px + size * 0.7)"
+        );
+        assert_eq!(
+            interpolate_css_value("max-inline-size", "none", "100px", 0.3),
+            "none"
+        );
+        assert_eq!(
+            interpolate_css_value("max-inline-size", "none", "100px", 0.6),
+            "100px"
         );
     }
 }
