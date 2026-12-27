@@ -383,14 +383,11 @@ impl CoreRenderer {
             self.dispatch_dynamic_stylesheet_event(frame_id, raw_url, "load", limits);
         }
         self.maybe_finalize_after_stylesheets(frame_id, stylesheets_done);
-        let ready_for_layout = self.frames.get(&frame_id).is_some_and(|frame| {
-            frame.lifecycle_dispatched
-                && frame.pending_script_urls.is_empty()
-                && frame.pending_script_order.is_empty()
-                && frame.pending_stylesheet_urls.is_empty()
-                && frame.pending_font_urls.is_empty()
-        });
-        if ready_for_layout {
+        if self
+            .frames
+            .get(&frame_id)
+            .is_some_and(super::subresource_ingest_helpers::is_frame_ready_for_layout)
+        {
             let _ = self.refresh_frame_layout_with_resources(frame_id);
         }
     }
@@ -466,7 +463,12 @@ impl CoreRenderer {
                 }
             }
         }
-        if needs_refresh {
+        if needs_refresh
+            && self
+                .frames
+                .get(&frame_id)
+                .is_some_and(super::subresource_ingest_helpers::is_frame_ready_for_layout)
+        {
             let _ = self.refresh_frame_layout_with_resources(frame_id);
         }
         if fonts_done {

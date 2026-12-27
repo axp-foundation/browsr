@@ -493,6 +493,14 @@ pub(super) fn register_font_faces_from_css(frame: &mut FrameState, css: &str, ba
     }
 }
 
+pub(super) fn is_frame_ready_for_layout(frame: &FrameState) -> bool {
+    frame.lifecycle_dispatched
+        && frame.pending_script_urls.is_empty()
+        && frame.pending_script_order.is_empty()
+        && frame.pending_stylesheet_urls.is_empty()
+        && frame.pending_font_urls.is_empty()
+}
+
 pub(super) fn is_inside_template(dom: &crate::dom::SlabDom, slot_idx: u32) -> bool {
     let mut cur = dom.get(slot_idx).map_or(crate::dom::NO_NODE, |s| s.parent);
     let mut steps = 0usize;
