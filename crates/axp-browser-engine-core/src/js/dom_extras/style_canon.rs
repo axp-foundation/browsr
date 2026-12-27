@@ -39,6 +39,11 @@ pub(super) fn canonicalize_inline_value(key: &str, value: &str) -> Cow<'static, 
     if key.eq_ignore_ascii_case("word-spacing") {
         return Cow::Owned(canonicalize_width_token(value));
     }
+    if key.eq_ignore_ascii_case("margin-trim")
+        && let Some(c) = canonicalize_margin_trim(value)
+    {
+        return Cow::Borrowed(c);
+    }
     if key.eq_ignore_ascii_case("text-box")
         && let Some(c) = canonicalize_text_box(value)
     {
@@ -358,6 +363,19 @@ fn canonicalize_transform_math(value: &str) -> Option<String> {
         parts.push(last.to_owned());
     }
     changed.then(|| format!("{}({})", trimmed[..open].trim(), parts.join(", ")))
+}
+
+fn canonicalize_margin_trim(value: &str) -> Option<&'static str> {
+    let lower = value.trim().to_ascii_lowercase();
+    let toks = split_top_level_ws(&lower);
+    match toks.as_slice() {
+        ["none"] => Some("none"),
+        ["block"] => Some("block"),
+        ["block-start"] => Some("block-start"),
+        ["block-end"] => Some("block-end"),
+        ["block-start", "block-end"] | ["block-end", "block-start"] => Some("block"),
+        _ => None,
+    }
 }
 
 fn canonicalize_text_box_edge(toks: &[&str]) -> Option<String> {
@@ -889,5 +907,22 @@ mod tests {
             ),
             "medium"
         );
+    }
+
+    #[test]
+    fn canonicalizes_margin_trim_pairs_and_rejects_inline() {
+        assert_eq!(canonicalize_margin_trim("none"), Some("none"));
+        assert_eq!(canonicalize_margin_trim("block"), Some("block"));
+        assert_eq!(canonicalize_margin_trim("block-start"), Some("block-start"));
+        assert_eq!(canonicalize_margin_trim("block-end"), Some("block-end"));
+        assert_eq!(
+            canonicalize_margin_trim("block-start block-end"),
+            Some("block")
+        );
+        assert_eq!(
+            canonicalize_margin_trim("block-end block-start"),
+            Some("block")
+        );
+        assert_eq!(canonicalize_margin_trim("inline"), None);
     }
 }

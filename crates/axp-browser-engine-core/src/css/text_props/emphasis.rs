@@ -111,6 +111,51 @@ fn is_emphasis_style_token(raw: &str, lower: &str) -> bool {
         ))
 }
 
+/// Validate a CSS `text-emphasis-color` declaration value.
+pub(in crate::css) fn is_valid_text_emphasis_color(lower: &str) -> bool {
+    parse_color_with_current(
+        lower,
+        Some(Color {
+            r: 0,
+            g: 0,
+            b: 0,
+            a: 255,
+        }),
+    )
+    .is_some()
+}
+
+/// Validate a CSS `text-emphasis` shorthand declaration value.
+pub(in crate::css) fn is_valid_text_emphasis_shorthand(raw: &str) -> bool {
+    let tokens = super::super::flex_grid::split_top_level_whitespace(raw.trim());
+    if tokens.is_empty() {
+        return false;
+    }
+    let dummy = Some(Color {
+        r: 0,
+        g: 0,
+        b: 0,
+        a: 255,
+    });
+    let mut has_color = false;
+    let mut style_toks: Vec<&str> = Vec::with_capacity(2);
+    for tok in tokens {
+        let lower = tok.to_ascii_lowercase();
+        if !has_color
+            && !is_emphasis_style_token(tok, &lower)
+            && parse_color_with_current(&lower, dummy).is_some()
+        {
+            has_color = true;
+        } else {
+            style_toks.push(tok);
+        }
+    }
+    if style_toks.is_empty() {
+        return has_color;
+    }
+    normalize_text_emphasis_style(&style_toks.join(" "), WritingMode::HorizontalTb).is_some()
+}
+
 /// Update or clear a computed length-percentage override in `style.computed_colors`.
 pub(in crate::css) fn set_computed_decor_length(
     style: &mut ComputedStyle,
@@ -280,5 +325,29 @@ mod tests {
             Some("over")
         );
         assert_eq!(normalize_text_emphasis_position("left right"), None);
+    }
+
+    #[test]
+    fn validates_text_emphasis_shorthand_and_color() {
+        for valid in [
+            "none",
+            "dot",
+            "open sesame",
+            "'*'",
+            "currentColor",
+            "black",
+            "dot red",
+        ] {
+            assert!(
+                is_valid_text_emphasis_shorthand(valid),
+                "must accept: {valid}"
+            );
+        }
+        assert!(!is_valid_text_emphasis_shorthand(""));
+        assert!(!is_valid_text_emphasis_shorthand("dot foo"));
+        assert!(!is_valid_text_emphasis_shorthand("red blue"));
+        assert!(is_valid_text_emphasis_color("rgba(42, 53, 64, 0.75)"));
+        assert!(is_valid_text_emphasis_color("currentcolor"));
+        assert!(!is_valid_text_emphasis_color("not-a-color"));
     }
 }

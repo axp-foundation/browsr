@@ -330,10 +330,13 @@ fn validate_wave6_property(name: &str, raw: &str, lower: &str) -> bool {
         "text-box-trim" => matches!(lower, "none" | "trim-start" | "trim-end" | "trim-both"),
         "text-box-edge" => is_valid_text_box_edge(lower),
         "text-box" => is_valid_text_box(lower),
+        "text-decoration-skip-ink" => matches!(lower, "auto" | "none" | "all"),
         "text-decoration-skip-spaces" => matches!(
             lower,
             "none" | "all" | "start" | "end" | "start end" | "end start"
         ),
+        "text-emphasis" => super::text_props::is_valid_text_emphasis_shorthand(raw),
+        "text-emphasis-color" => super::text_props::is_valid_text_emphasis_color(lower),
         "text-emphasis-position" => matches!(
             split_top_level_whitespace(lower).as_slice(),
             ["over" | "under"]
@@ -407,18 +410,16 @@ fn is_valid_initial_letter(lower: &str) -> bool {
 }
 
 fn is_valid_margin_trim(lower: &str) -> bool {
-    if matches!(lower, "none" | "block" | "inline") {
+    if matches!(lower, "none" | "block") {
         return true;
     }
-    let mut seen = [false; 4];
+    let mut seen = [false; 2];
     let toks = split_top_level_whitespace(lower);
     !toks.is_empty()
         && toks.into_iter().all(|t| {
             let idx = match t {
                 "block-start" => 0,
-                "inline-start" => 1,
-                "block-end" => 2,
-                "inline-end" => 3,
+                "block-end" => 1,
                 _ => return false,
             };
             !std::mem::replace(&mut seen[idx], true)
