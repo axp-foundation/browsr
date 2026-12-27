@@ -122,7 +122,11 @@ pub(super) fn try_interp_angle(from: &str, to: &str, t: f32) -> Option<String> {
 fn eval_angle_value(raw: &str) -> Option<f32> {
     let s = raw.trim();
     let lower = s.to_ascii_lowercase();
-    if let Some(inner) = lower.strip_prefix("calc(").and_then(|_| s.get(5..s.len().checked_sub(1)?)) {
+    if lower.starts_with("calc(")
+        && let Some(rest) = s.get(4..)
+        && super::background_props_parse::find_closing_paren(rest) == Some(rest.len() - 1)
+        && let Some(inner) = rest.get(1..rest.len() - 1)
+    {
         return eval_angle_math(inner, true);
     }
     super::background_props_parse::parse_angle_deg(s)
@@ -130,11 +134,6 @@ fn eval_angle_value(raw: &str) -> Option<f32> {
 
 fn eval_angle_math(expr: &str, is_angle: bool) -> Option<f32> {
     let s = expr.trim();
-    let lower = s.to_ascii_lowercase();
-    if let Some(inner) = s.get(5..s.len().checked_sub(1)?).filter(|_| lower.starts_with("sign(")) {
-        let v = eval_angle_math(inner, false)?;
-        return Some(if v > 0.0 { 1.0 } else if v < 0.0 { -1.0 } else { 0.0 });
-    }
     if let Some((i, op)) = find_angle_op(s, b"+-").or_else(|| find_angle_op(s, b"*/")) {
         let (l, r) = (eval_angle_math(&s[..i], is_angle)?, eval_angle_math(&s[i + 1..], is_angle)?);
         let v = match op {
@@ -143,7 +142,19 @@ fn eval_angle_math(expr: &str, is_angle: bool) -> Option<f32> {
         };
         return v.is_finite().then_some(v);
     }
-    if let Some(inner) = s.strip_prefix('(').and_then(|x| x.strip_suffix(')')) {
+    let lower = s.to_ascii_lowercase();
+    if lower.starts_with("sign(")
+        && let Some(rest) = s.get(4..)
+        && super::background_props_parse::find_closing_paren(rest) == Some(rest.len() - 1)
+        && let Some(inner) = rest.get(1..rest.len() - 1)
+    {
+        let v = eval_angle_math(inner, false)?;
+        return Some(if v > 0.0 { 1.0 } else if v < 0.0 { -1.0 } else { 0.0 });
+    }
+    if s.starts_with('(')
+        && super::background_props_parse::find_closing_paren(s) == Some(s.len() - 1)
+        && let Some(inner) = s.get(1..s.len() - 1)
+    {
         return eval_angle_math(inner, is_angle);
     }
     if is_angle && let Some(deg) = super::background_props_parse::parse_angle_deg(s) {
@@ -161,7 +172,15 @@ fn find_angle_op(s: &str, ops: &[u8]) -> Option<(usize, u8)> {
         match b {
             b')' => depth += 1,
             b'(' => depth = depth.saturating_sub(1),
-            _ if depth == 0 && ops.contains(&b) && i > 0 => return Some((i, b)),
+            _ if depth == 0 && ops.contains(&b) && i > 0 => {
+                if matches!(b, b'+' | b'-')
+                    && let Some(&prev) = bytes[..i].iter().rfind(|c| !c.is_ascii_whitespace())
+                    && matches!(prev, b'+' | b'-' | b'*' | b'/' | b'(')
+                {
+                    continue;
+                }
+                return Some((i, b));
+            }
             _ => {}
         }
     }

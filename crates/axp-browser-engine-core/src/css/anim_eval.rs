@@ -57,6 +57,7 @@ const TRANSITIONABLE_PROPS: &[&str] = &[
 struct PrevStyleEntry {
     generation: u32,
     style: ComputedStyle,
+    custom_props: FxHashMap<String, String>,
 }
 
 #[derive(Default)]
@@ -152,8 +153,16 @@ pub(super) fn apply_active_keyframes(
             continue;
         }
         let val = eval_prop_stops(&kf_stops, &prop, progress);
-        apply_cascaded_declaration(style, &mut flags, &prop, &val);
+        if prop.starts_with("--") {
+            set_computed_custom_prop(style, &prop, val);
+        } else {
+            apply_cascaded_declaration(style, &mut flags, &prop, &val);
+        }
     }
+}
+
+fn set_computed_custom_prop(style: &mut ComputedStyle, prop: &str, value: String) {
+    style.computed_colors.get_or_insert_with(Default::default).insert(prop.to_owned(), value);
 }
 
 fn apply_final_keyframe_direct(
@@ -162,18 +171,17 @@ fn apply_final_keyframe_direct(
     stops: &[super::keyframes::KeyframeStop],
     props: Option<&CustomPropScope>,
 ) {
-    for decl in stops
-        .iter()
-        .filter(|s| s.offset >= 1.0 - f32::EPSILON)
-        .flat_map(|s| &s.declarations)
-        .filter(|d| !d.property.starts_with("--"))
-    {
-        if decl.has_var {
-            if let Some(v) = super::custom_props::resolve_var_references(&decl.value, props) {
-                apply_cascaded_declaration(style, flags, &decl.property, &v);
-            }
+    for decl in stops.iter().filter(|s| s.offset >= 1.0 - f32::EPSILON).flat_map(|s| &s.declarations) {
+        let resolved = if decl.has_var {
+            super::custom_props::resolve_var_references(&decl.value, props)
         } else {
-            apply_cascaded_declaration(style, flags, &decl.property, &decl.value);
+            Some(decl.value.to_string())
+        };
+        let Some(val) = resolved else { continue };
+        if decl.property.starts_with("--") {
+            set_computed_custom_prop(style, &decl.property, val);
+        } else {
+            apply_cascaded_declaration(style, flags, &decl.property, &val);
         }
     }
 }
@@ -251,8 +259,7 @@ fn collect_animated_props(stops: &[super::keyframes::KeyframeStop]) -> Vec<Strin
     let mut props = Vec::new();
     for decl in stops.iter().flat_map(|s| &s.declarations) {
         let p = decl.property.as_ref();
-        if p.starts_with("--") || matches!(p, "animation-composition" | "animation-timing-function")
-        {
+        if matches!(p, "animation-composition" | "animation-timing-function") {
             continue;
         }
         let items: &[&str] = if p == "font" { FONT_LONGHANDS } else { &[p] };
@@ -272,7 +279,19 @@ fn build_prop_stops(
     prop: &str,
     custom_props: Option<&CustomPropScope>,
 ) -> Vec<(f32, String)> {
-    let base_val = extract_computed_prop(base, prop).unwrap_or_default();
+    let base_val = if prop.starts_with("--") {
+        custom_props
+            .and_then(|cp| cp.get(prop))
+            .map(str::to_owned)
+            .or_else(|| {
+                base.computed_colors
+                    .as_deref()
+                    .and_then(|m| m.get(prop).cloned())
+            })
+            .unwrap_or_default()
+    } else {
+        extract_computed_prop(base, prop).unwrap_or_default()
+    };
     let mut out = Vec::new();
     for stop in stops {
         let mut comp = KeyframeComposite::Replace;
@@ -319,6 +338,9 @@ fn resolve_kf_value(
     src_prop: &str,
     raw: &str,
 ) -> String {
+    if prop.starts_with("--") {
+        return raw.trim().to_owned();
+    }
     let lower = raw.trim().to_ascii_lowercase();
     if lower == "inherit"
         && let Some(val) = CURRENT_PARENT_STYLE
@@ -352,8 +374,8 @@ fn resolve_kf_value(
 fn initial_kw_value(prop: &str) -> Option<&'static str> {
     match prop {
         "row-gap" | "column-gap" => Some("normal"),
-        "width" | "height" | "block-size" | "inline-size" => Some("auto"),
-        "min-width" | "min-height" | "min-block-size" | "min-inline-size" => Some("0px"),
+        "width" | "height" | "block-size" | "inline-size"
+        | "min-width" | "min-height" | "min-block-size" | "min-inline-size" => Some("auto"),
         "max-width" | "max-height" | "max-block-size" | "max-inline-size" => Some("none"),
         "background-position-x" | "background-position-y" => Some("0%"),
         _ => None,
@@ -413,95 +435,91 @@ pub(super) fn apply_css_transitions(
     }
     let key = (dom as *const SlabDom as usize, slot.slot_index);
     let prev = TRANSITION_CACHE.with(|c| {
-        let map = c.borrow();
-        map.entries
-            .get(&key)
+        c.borrow().entries.get(&key)
             .filter(|e| e.generation == slot.generation)
-            .map(|e| e.style.clone())
+            .map(|e| (e.style.clone(), e.custom_props.clone()))
     });
     let next = style.clone();
-    if let Some(ref prev_style) = prev
-        && !next.transitions.is_empty()
-    {
-        apply_matching_transitions(prev_style, &next, style, flags);
+    let next_custom = extract_inline_custom_props(slot);
+    if let Some((ref prev_style, ref prev_custom)) = prev && !next.transitions.is_empty() {
+        apply_matching_transitions(prev_style, &next, prev_custom, &next_custom, style, flags);
     }
-    store_prev_style(key, slot.generation, next);
+    store_prev_style(key, slot.generation, next, next_custom);
 }
 
-fn store_prev_style(key: (usize, u32), generation: u32, style: ComputedStyle) {
+fn extract_inline_custom_props(slot: &NodeSlot) -> FxHashMap<String, String> {
+    let mut map = FxHashMap::default();
+    let Some(style_attr) = slot.attr("style") else { return map };
+    for part in style_attr.split(';') {
+        if let Some((k, v)) = part.trim().split_once(':') {
+            let (key, val) = (k.trim(), v.trim());
+            if key.starts_with("--") && !val.is_empty() {
+                map.insert(key.to_owned(), val.to_owned());
+            }
+        }
+    }
+    map
+}
+
+fn store_prev_style(
+    key: (usize, u32), generation: u32, style: ComputedStyle, custom_props: FxHashMap<String, String>,
+) {
     TRANSITION_CACHE.with(|c| {
         let mut cache = c.borrow_mut();
         if !cache.entries.contains_key(&key) {
             while cache.order.len() >= MAX_TRANSITION_ENTRIES {
-                if let Some(old) = cache.order.pop_front() {
-                    cache.entries.remove(&old);
-                }
+                if let Some(old) = cache.order.pop_front() { cache.entries.remove(&old); }
             }
             cache.order.push_back(key);
         }
-        cache
-            .entries
-            .insert(key, PrevStyleEntry { generation, style });
+        cache.entries.insert(key, PrevStyleEntry { generation, style, custom_props });
     });
 }
 
 fn apply_matching_transitions(
-    prev: &ComputedStyle,
-    next: &ComputedStyle,
-    out: &mut ComputedStyle,
-    mut flags: InheritedFlags,
+    prev: &ComputedStyle, next: &ComputedStyle,
+    prev_custom: &FxHashMap<String, String>, next_custom: &FxHashMap<String, String>,
+    out: &mut ComputedStyle, mut flags: InheritedFlags,
 ) {
     for spec in &next.transitions {
         if spec.property.eq_ignore_ascii_case("none")
-            || spec.duration_ms <= 0.0
-            || spec.duration_ms + spec.delay_ms <= 0.0
+            || spec.duration_ms <= 0.0 || spec.duration_ms + spec.delay_ms <= 0.0
         {
             continue;
         }
         let eased = transition_initial_progress(spec);
         if spec.property.eq_ignore_ascii_case("all") {
             for &prop in TRANSITIONABLE_PROPS {
-                apply_single_transition(prev, next, out, &mut flags, spec, prop, eased);
+                apply_single_transition(prev, next, prev_custom, next_custom, out, &mut flags, spec, prop, eased);
             }
         } else {
-            let prop = spec.property.as_str();
-            apply_single_transition(prev, next, out, &mut flags, spec, prop, eased);
+            apply_single_transition(prev, next, prev_custom, next_custom, out, &mut flags, spec, spec.property.as_str(), eased);
         }
     }
 }
 
 fn transition_initial_progress(spec: &TransitionSpec) -> f32 {
-    if spec.delay_ms > 0.0 {
-        return spec.timing_function.eval(0.0);
-    }
-    let raw_t = ((-spec.delay_ms) / spec.duration_ms).clamp(0.0, 1.0);
-    spec.timing_function.eval(raw_t)
+    if spec.delay_ms > 0.0 { return spec.timing_function.eval(0.0); }
+    spec.timing_function.eval(((-spec.delay_ms) / spec.duration_ms).clamp(0.0, 1.0))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn apply_single_transition(
-    prev: &ComputedStyle,
-    next: &ComputedStyle,
-    out: &mut ComputedStyle,
-    flags: &mut InheritedFlags,
-    spec: &TransitionSpec,
-    prop: &str,
-    eased: f32,
+    prev: &ComputedStyle, next: &ComputedStyle,
+    prev_custom: &FxHashMap<String, String>, next_custom: &FxHashMap<String, String>,
+    out: &mut ComputedStyle, flags: &mut InheritedFlags, spec: &TransitionSpec, prop: &str, eased: f32,
 ) {
-    if is_discrete_prop(prop) && spec.behavior == TransitionBehavior::Normal {
+    if prop.starts_with("--") {
+        let (Some(from_val), Some(to_val)) = (prev_custom.get(prop), next_custom.get(prop)) else { return };
+        if from_val != to_val {
+            set_computed_custom_prop(out, prop, interpolate_css_value(prop, from_val, to_val, eased));
+        }
         return;
     }
-    let Some(from_val) = extract_computed_prop(prev, prop) else {
-        return;
-    };
-    let Some(to_val) = extract_computed_prop(next, prop) else {
-        return;
-    };
-    if from_val == to_val {
-        return;
-    }
-    if spec.behavior == TransitionBehavior::Normal
-        && is_non_interpolable_keyword_transition(prop, &from_val, &to_val)
-    {
+    if is_discrete_prop(prop) && spec.behavior == TransitionBehavior::Normal { return; }
+    let (Some(from_val), Some(to_val)) = (extract_computed_prop(prev, prop), extract_computed_prop(next, prop)) else { return };
+    if from_val == to_val { return; }
+    if spec.behavior == TransitionBehavior::Normal && is_non_interpolable_keyword_transition(prop, &from_val, &to_val) {
         return;
     }
     let val = interpolate_css_value(prop, &from_val, &to_val, eased);
@@ -519,25 +537,11 @@ fn is_non_interpolable_keyword_transition(prop: &str, from_val: &str, to_val: &s
     }
     let is_sizing = matches!(
         prop,
-        "width"
-            | "height"
-            | "min-width"
-            | "min-height"
-            | "max-width"
-            | "max-height"
-            | "block-size"
-            | "inline-size"
-            | "min-block-size"
-            | "min-inline-size"
-            | "max-block-size"
-            | "max-inline-size"
+        "width" | "height" | "min-width" | "min-height" | "max-width" | "max-height"
+            | "block-size" | "inline-size" | "min-block-size" | "min-inline-size"
+            | "max-block-size" | "max-inline-size"
     );
-    let is_kw = |v: &str| {
-        matches!(
-            v,
-            "auto" | "min-content" | "max-content" | "fit-content" | "stretch"
-        )
-    };
+    let is_kw = |v: &str| matches!(v, "auto" | "none" | "min-content" | "max-content" | "fit-content" | "stretch");
     is_sizing && (is_kw(from_val) || is_kw(to_val))
 }
 
@@ -567,8 +571,8 @@ pub(super) fn extract_computed_prop(s: &ComputedStyle, prop: &str) -> Option<Str
         "height" => fmt_len(s.height),
         "min-width" => fmt_len(s.min_width),
         "min-height" => fmt_len(s.min_height),
-        "max-width" => fmt_len(s.max_width),
-        "max-height" => fmt_len(s.max_height),
+        "max-width" => fmt_max_len(s.max_width),
+        "max-height" => fmt_max_len(s.max_height),
         "top" => fmt_len(s.top),
         "right" => fmt_len(s.right),
         "bottom" => fmt_len(s.bottom),
@@ -588,8 +592,8 @@ pub(super) fn extract_computed_prop(s: &ComputedStyle, prop: &str) -> Option<Str
         "inline-size" => fmt_len(if s.writing_mode.is_vertical() { s.height } else { s.width }),
         "min-block-size" => fmt_len(if s.writing_mode.is_vertical() { s.min_width } else { s.min_height }),
         "min-inline-size" => fmt_len(if s.writing_mode.is_vertical() { s.min_height } else { s.min_width }),
-        "max-block-size" => fmt_len(if s.writing_mode.is_vertical() { s.max_width } else { s.max_height }),
-        "max-inline-size" => fmt_len(if s.writing_mode.is_vertical() { s.max_height } else { s.max_width }),
+        "max-block-size" => fmt_max_len(if s.writing_mode.is_vertical() { s.max_width } else { s.max_height }),
+        "max-inline-size" => fmt_max_len(if s.writing_mode.is_vertical() { s.max_height } else { s.max_width }),
         "row-gap" => if s.row_gap_is_normal { "normal".to_owned() } else { fmt_px(s.row_gap) },
         "column-gap" => if s.column_gap_is_normal { "normal".to_owned() } else { fmt_px(s.column_gap) },
         "border-top-width" => fmt_px(s.border_sides.top.width),
@@ -619,33 +623,20 @@ pub(super) fn extract_computed_prop(s: &ComputedStyle, prop: &str) -> Option<Str
         "text-indent" => fmt_len(s.text_indent),
         "text-decoration-line" => s.text_decoration.line.to_css_string(),
         "text-decoration-style" => s.text_decoration.style.as_str().to_owned(),
-        "text-decoration-thickness" => s
-            .text_decoration
-            .thickness
-            .map_or_else(|| "auto".to_owned(), fmt_px),
-        "z-index" => s
-            .z_index
-            .map_or_else(|| "auto".to_owned(), |z| z.to_string()),
+        "text-decoration-thickness" => s.text_decoration.thickness.map_or_else(|| "auto".to_owned(), fmt_px),
+        "z-index" => s.z_index.map_or_else(|| "auto".to_owned(), |z| z.to_string()),
         "transform" => format_transform_ops(&s.transform_ops),
         "transform-origin" => format_transform_origin_css(s.transform_origin),
         "filter" => format_filter_with_current(&s.filters, Some(cur)),
         "backdrop-filter" => format_filter_with_current(&s.backdrop_filters, Some(cur)),
         "box-shadow" => format_box_shadows(&s.box_shadows),
         "text-shadow" => format_text_shadows(&s.text_shadows, cur),
-        "background-position" => {
-            if let Some(layer) = s.background_layers.first() {
-                format_background_position(&[layer.position])
-            } else {
-                "0% 0%".to_owned()
-            }
-        }
+        "background-position" => s.background_layers.first()
+            .map_or_else(|| "0% 0%".to_owned(), |l| format_background_position(&[l.position])),
         "background-position-x" => extract_bg_pos_axis(s, true),
         "background-position-y" => extract_bg_pos_axis(s, false),
         "object-position" => format_object_position(s.object_position),
-        "visibility" => match s.visibility {
-            Visibility::Visible => "visible".to_owned(),
-            Visibility::Hidden => "hidden".to_owned(),
-        },
+        "visibility" => if matches!(s.visibility, Visibility::Visible) { "visible" } else { "hidden" }.to_owned(),
         "display" => fmt_display(s.display).to_owned(),
         _ => return None,
     };
@@ -690,6 +681,13 @@ fn logical_padding(s: &ComputedStyle, prop: &str) -> f32 {
 
 fn fmt_px(px: f32) -> String {
     format!("{}px", fmt_num(px))
+}
+
+fn fmt_max_len(len: Length) -> String {
+    match len {
+        Length::Auto => "none".to_owned(),
+        other => fmt_len(other),
+    }
 }
 
 fn fmt_len(len: Length) -> String {
@@ -927,5 +925,53 @@ mod tests {
             "200px"
         );
         set_current_parent_style(None);
+    }
+
+    #[test]
+    fn sizing_initial_and_max_none_and_custom_angle_animation() {
+        let style = ComputedStyle::default();
+        assert_eq!(extract_computed_prop(&style, "max-width").as_deref(), Some("none"));
+        assert_eq!(extract_computed_prop(&style, "max-block-size").as_deref(), Some("none"));
+        assert_eq!(extract_computed_prop(&style, "max-inline-size").as_deref(), Some("none"));
+        assert_eq!(initial_kw_value("min-width"), Some("auto"));
+        assert_eq!(initial_kw_value("min-block-size"), Some("auto"));
+        assert!(is_non_interpolable_keyword_transition("max-inline-size", "none", "100px"));
+
+        assert_eq!(
+            interpolate_css_value(
+                "--my-angle",
+                "100deg",
+                "calc(sign(20rem - 20px) * 180deg)",
+                0.125
+            ),
+            "110deg"
+        );
+        assert_eq!(
+            interpolate_css_value(
+                "--my-angle",
+                "calc(sign(20rem - 20px) * 100deg)",
+                "calc(sign(20rem - 20px) * 180deg)",
+                -1.0
+            ),
+            "20deg"
+        );
+
+        let css = r#"
+            @keyframes ang {
+                from { --my-angle: 100deg; }
+                to { --my-angle: calc(sign(20rem - 20px) * 180deg); }
+            }
+        "#;
+        let kf = parse_keyframes_from_stylesheet(css, &MediaEnv::default());
+        let mut s = ComputedStyle::default();
+        super::super::keyframes::apply_animation_declaration(&mut s, "animation-name", "ang");
+        super::super::keyframes::apply_animation_declaration(&mut s, "animation-duration", "100s");
+        super::super::keyframes::apply_animation_declaration(&mut s, "animation-delay", "-50s");
+        super::super::keyframes::apply_animation_declaration(&mut s, "animation-timing-function", "linear");
+        apply_active_keyframes(&mut s, &kf, None, None, Viewport::default());
+        assert_eq!(
+            s.computed_colors.as_deref().and_then(|m| m.get("--my-angle")).map(String::as_str),
+            Some("140deg")
+        );
     }
 }

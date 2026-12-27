@@ -558,6 +558,15 @@ fn read_computed_prop(vm: &mut Vm, target_val: JsValue, prop: &str) -> Option<St
     (!res.is_nullish()).then(|| vm.format_value(res))
 }
 
+fn sizing_initial_value(prop: &str) -> Option<&'static str> {
+    match prop {
+        "width" | "height" | "block-size" | "inline-size"
+        | "min-width" | "min-height" | "min-block-size" | "min-inline-size" => Some("auto"),
+        "max-width" | "max-height" | "max-block-size" | "max-inline-size" => Some("none"),
+        _ => None,
+    }
+}
+
 pub(super) fn resolve_keyframe_keywords(
     vm: &mut Vm,
     target_val: JsValue,
@@ -582,6 +591,12 @@ pub(super) fn resolve_keyframe_keywords(
     let mut cache: HashMap<(String, String), String> = HashMap::new();
     let mut mutated: Vec<String> = Vec::new();
     for (prop, kw) in pending {
+        if matches!(kw.as_str(), "initial" | "unset")
+            && let Some(init) = sizing_initial_value(&prop)
+        {
+            cache.insert((prop, kw), init.to_owned());
+            continue;
+        }
         set_style_prop(vm, target, &prop, &kw);
         if !mutated.contains(&prop) {
             mutated.push(prop.clone());
