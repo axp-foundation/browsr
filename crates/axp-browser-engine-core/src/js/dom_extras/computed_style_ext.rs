@@ -5,12 +5,12 @@ use std::collections::HashMap;
 use crate::css::{
     AspectRatio, BackgroundImage, Color, ComputedStyle, CustomPropScope, Display, FlexDirection,
     FlexWrap, FontFeatureSetting, GridTrack, GridTrackBound, Length, Position, TextShadow,
-    Visibility, all_properties, format_background_box, format_background_image,
+    Visibility, all_properties, format_background_box,
     format_background_position, format_background_repeat, format_background_size,
     format_border_image_repeat, format_border_radii, format_border_side, format_box_shadows,
     format_clip_path, format_corner_radius, format_filter_with_current, format_grid_auto_tracks,
     format_mask_image, format_object_fit, format_object_position, format_outline,
-    format_outline_offset, format_single_background_image, format_transform_matrix,
+    format_outline_offset, format_single_background_image_with_scheme, format_transform_matrix,
     format_transform_origin,
 };
 
@@ -50,8 +50,8 @@ pub(super) fn serialize_computed_style(
     ] {
         push(k, format_px(v));
     }
-    push("row-gap", format_gap(s.row_gap));
-    push("column-gap", format_gap(s.column_gap));
+    push("row-gap", format_gap(s.row_gap, s.row_gap_is_normal));
+    push("column-gap", format_gap(s.column_gap, s.column_gap_is_normal));
     lookup_wave1_border_and_outline_props(s, &mut push);
     lookup_wave1_background_and_effect_props(s, &mut push);
     lookup_wave1_text_props(s, &mut push);
@@ -313,6 +313,15 @@ fn lookup_wave1_background_and_effect_props(
     s: &ComputedStyle,
     push: &mut impl FnMut(&str, String),
 ) {
+    let is_dark = s
+        .computed_colors
+        .as_deref()
+        .and_then(|m| m.get("color-scheme"))
+        .is_some_and(|v| {
+            let toks: Vec<&str> = v.split_ascii_whitespace().collect();
+            toks.iter().any(|t| t.eq_ignore_ascii_case("dark"))
+                && !toks.iter().any(|t| t.eq_ignore_ascii_case("light"))
+        });
     if s.background_layers.is_empty() {
         push("background-image", "none".to_owned());
         push("background-size", "auto".to_owned());
@@ -323,13 +332,18 @@ fn lookup_wave1_background_and_effect_props(
         push("background-origin", "padding-box".to_owned());
         push("background-clip", "border-box".to_owned());
     } else {
-        let images: Vec<_> = s.background_layers.iter().map(|l| l.image.clone()).collect();
         let sizes: Vec<_> = s.background_layers.iter().map(|l| l.size).collect();
         let positions: Vec<_> = s.background_layers.iter().map(|l| l.position).collect();
         let repeats: Vec<_> = s.background_layers.iter().map(|l| l.repeat).collect();
         let origins: Vec<_> = s.background_layers.iter().map(|l| l.origin).collect();
         let clips: Vec<_> = s.background_layers.iter().map(|l| l.clip).collect();
-        push("background-image", format_background_image(&images));
+        let images_fmt = s
+            .background_layers
+            .iter()
+            .map(|l| format_single_background_image_with_scheme(&l.image, is_dark))
+            .collect::<Vec<_>>()
+            .join(", ");
+        push("background-image", images_fmt);
         push("background-size", format_background_size(&sizes));
         push("background-position", format_background_position(&positions));
         let pos_x = positions.iter().map(|p| format_length(p.x)).collect::<Vec<_>>().join(", ");
@@ -359,11 +373,14 @@ fn lookup_wave1_background_and_effect_props(
         .list_style_image
         .as_deref()
         .unwrap_or(&BackgroundImage::None);
-    push("list-style-image", format_single_background_image(list_img));
+    push(
+        "list-style-image",
+        format_single_background_image_with_scheme(list_img, is_dark),
+    );
     if let Some(ref bi) = s.border_image {
         push(
             "border-image-source",
-            format_single_background_image(&bi.source),
+            format_single_background_image_with_scheme(&bi.source, is_dark),
         );
         push(
             "border-image-repeat",
@@ -478,10 +495,14 @@ fn lookup_flex_grid_style_prop(s: &ComputedStyle, push: &mut impl FnMut(&str, St
     push("aspect-ratio", format_aspect_ratio(s.aspect_ratio));
     push(
         "gap",
-        if s.row_gap == s.column_gap {
-            format_gap(s.row_gap)
+        if s.row_gap_is_normal == s.column_gap_is_normal && s.row_gap == s.column_gap {
+            format_gap(s.row_gap, s.row_gap_is_normal)
         } else {
-            format!("{} {}", format_gap(s.row_gap), format_gap(s.column_gap))
+            format!(
+                "{} {}",
+                format_gap(s.row_gap, s.row_gap_is_normal),
+                format_gap(s.column_gap, s.column_gap_is_normal)
+            )
         },
     );
     push("flex-grow", format_num(s.flex_grow));
@@ -716,8 +737,8 @@ pub(super) fn format_px(n: f32) -> String {
     format!("{}px", format_num(n))
 }
 
-fn format_gap(n: f32) -> String {
-    if n.abs() <= 1e-6 {
+fn format_gap(n: f32, is_normal: bool) -> String {
+    if is_normal {
         "normal".to_owned()
     } else {
         format_px(n)

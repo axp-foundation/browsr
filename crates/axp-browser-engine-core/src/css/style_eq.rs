@@ -147,7 +147,9 @@ fn hash_flex_grid_fields<H: Hasher>(s: &ComputedStyle, h: &mut H) {
     s.flex_shrink.to_bits().hash(h);
     hash_length(s.flex_basis, h);
     s.row_gap.to_bits().hash(h);
+    s.row_gap_is_normal.hash(h);
     s.column_gap.to_bits().hash(h);
+    s.column_gap_is_normal.hash(h);
     hash_opt_grid_tracks(s.grid_tracks.as_deref(), h);
     hash_grid_track_slice(&s.grid_auto_rows, h);
     hash_grid_track_slice(&s.grid_auto_columns, h);
@@ -426,7 +428,9 @@ fn flex_grid_fields_eq(a: &ComputedStyle, b: &ComputedStyle) -> bool {
         && a.flex_shrink.to_bits() == b.flex_shrink.to_bits()
         && length_eq_bits(a.flex_basis, b.flex_basis)
         && a.row_gap.to_bits() == b.row_gap.to_bits()
+        && a.row_gap_is_normal == b.row_gap_is_normal
         && a.column_gap.to_bits() == b.column_gap.to_bits()
+        && a.column_gap_is_normal == b.column_gap_is_normal
         && opt_grid_tracks_eq_bits(a.grid_tracks.as_deref(), b.grid_tracks.as_deref())
         && grid_track_slice_eq_bits(&a.grid_auto_rows, &b.grid_auto_rows)
         && grid_track_slice_eq_bits(&a.grid_auto_columns, &b.grid_auto_columns)

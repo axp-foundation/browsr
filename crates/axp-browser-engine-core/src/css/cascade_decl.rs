@@ -47,6 +47,7 @@ pub(super) fn apply_cascaded_declaration_with_origins(
                 origins.prev_layer,
                 kw,
             );
+            apply_gap_wide_keyword(style, origins, "gap", kw);
             mark_all_inherited_flags(flags);
             return;
         }
@@ -58,6 +59,7 @@ pub(super) fn apply_cascaded_declaration_with_origins(
             property,
             kw,
         ) {
+            apply_gap_wide_keyword(style, origins, property, kw);
             mark_wide_keyword_flag(flags, property);
         }
         return;
@@ -93,27 +95,67 @@ fn has_color4_syntax(normalized: &str) -> bool {
         || normalized.contains("oklch(")
         || normalized.contains("hwb(")
         || normalized.contains("color-mix(")
+        || normalized.contains("light-dark(")
         || normalized.contains(" from ")
         || normalized.contains("none")
         || normalized.contains("calc(")
+        || super::color::is_system_color(normalized)
+}
+
+fn is_dark_color_scheme(style: &ComputedStyle) -> bool {
+    style
+        .computed_colors
+        .as_deref()
+        .and_then(|m| m.get("color-scheme"))
+        .is_some_and(|v| {
+            let mut has_dark = false;
+            let mut has_light = false;
+            for tok in v.split_ascii_whitespace() {
+                if tok.eq_ignore_ascii_case("dark") {
+                    has_dark = true;
+                } else if tok.eq_ignore_ascii_case("light") {
+                    has_light = true;
+                }
+            }
+            has_dark && !has_light
+        })
+}
+
+fn is_valid_color_scheme(normalized: &str) -> bool {
+    if normalized == "normal" {
+        return true;
+    }
+    let mut parts = normalized.split_ascii_whitespace().peekable();
+    parts.peek().is_some() && parts.all(|p| matches!(p, "light" | "dark" | "only"))
 }
 
 fn record_computed_color(
     style: &mut ComputedStyle,
-    flags: &InheritedFlags,
+    flags: &mut InheritedFlags,
     property: &str,
     normalized_value: &str,
 ) {
+    if property == "color-scheme" {
+        if is_valid_color_scheme(normalized_value) {
+            style
+                .computed_colors
+                .get_or_insert_with(Box::default)
+                .insert(property.to_owned(), normalized_value.to_owned());
+            flags.color_scheme_set = true;
+        }
+        return;
+    }
     let fs = if flags.lengths.font_size.is_finite() && flags.lengths.font_size > 0.0 {
         f64::from(flags.lengths.font_size)
     } else {
         16.0
     };
+    let is_dark = is_dark_color_scheme(style);
     if property == "background-image" {
         if has_color4_syntax(normalized_value) {
             let ctx = super::color_spaces::ColorParseContext {
                 current_color: style.color,
-                is_dark: false,
+                is_dark,
             };
             if let Some(formatted) =
                 super::gradient_canon::canonicalize_computed_gradient(normalized_value, ctx, fs)
@@ -136,7 +178,7 @@ fn record_computed_color(
     if has_color4_syntax(normalized_value) {
         let ctx = super::color_spaces::ColorParseContext {
             current_color: style.color,
-            is_dark: false,
+            is_dark,
         };
         if let Some(formatted) =
             super::color_value::format_computed_color_with_font_size(normalized_value, ctx, fs)
@@ -232,6 +274,7 @@ pub(super) fn apply_cascaded_declaration_normalized(
                 flags.direction_set = true;
             }
         }
+        "row-gap" | "column-gap" => apply_gap_declaration(style, flags, property, normalized_value),
         "font" => apply_font_shorthand(style, flags, raw_value),
         p if apply_wave1_declaration(style, flags, p, raw_value, normalized_value) => {}
         p if apply_animation_declaration(style, p, raw_value) => {}
@@ -283,6 +326,10 @@ pub(super) fn apply_cascaded_declaration(
                 style.direction = Some(dir);
                 flags.direction_set = true;
             }
+        }
+        "row-gap" | "column-gap" => {
+            let norm = value.trim().to_ascii_lowercase();
+            apply_gap_declaration(style, flags, property, &norm);
         }
         "font" => apply_font_shorthand(style, flags, value),
         p if apply_wave1_declaration(
@@ -348,6 +395,17 @@ pub(super) fn apply_inherited_fallbacks(
                 .insert("color".to_owned(), parent_c4.clone());
         }
     }
+    if !flags.color_scheme_set
+        && let Some(parent_cs) = parent_style
+            .computed_colors
+            .as_deref()
+            .and_then(|m| m.get("color-scheme"))
+    {
+        style
+            .computed_colors
+            .get_or_insert_with(Box::default)
+            .insert("color-scheme".to_owned(), parent_cs.clone());
+    }
     if !flags.font_size_set {
         style.font_size = parent_style.font_size;
     }
@@ -390,6 +448,58 @@ pub(super) fn apply_inherited_fallbacks(
     if !flags.font_feature_settings_set {
         style.font_feature_settings = parent_style.font_feature_settings.clone();
     }
+    super::anim_eval::set_current_parent_style(
+        style.animation.is_some().then_some(parent_style),
+    );
+}
+
+fn apply_gap_wide_keyword(
+    style: &mut ComputedStyle,
+    origins: &CascadeOrigins<'_>,
+    property: &str,
+    kw: WideKeyword,
+) {
+    let (set_row, set_col) = match property {
+        "row-gap" => (true, false),
+        "column-gap" => (false, true),
+        "gap" => (true, true),
+        _ => return,
+    };
+    let src = match kw {
+        WideKeyword::Inherit => Some(origins.parent),
+        WideKeyword::Revert => Some(origins.prev_layer.unwrap_or(origins.ua)),
+        WideKeyword::Initial | WideKeyword::Unset => None,
+    };
+    if set_row {
+        style.row_gap_is_normal = src.is_none_or(|s| s.row_gap_is_normal);
+    }
+    if set_col {
+        style.column_gap_is_normal = src.is_none_or(|s| s.column_gap_is_normal);
+    }
+}
+
+fn apply_gap_declaration(
+    style: &mut ComputedStyle,
+    flags: &InheritedFlags,
+    property: &str,
+    normalized_value: &str,
+) {
+    let (target, is_normal) = if property == "row-gap" {
+        (&mut style.row_gap, &mut style.row_gap_is_normal)
+    } else {
+        (&mut style.column_gap, &mut style.column_gap_is_normal)
+    };
+    if normalized_value == "normal" {
+        *target = 0.0;
+        *is_normal = true;
+        return;
+    }
+    if let Some(px) = super::units::parse_px_length(normalized_value, &flags.lengths)
+        && px >= 0.0
+    {
+        *target = px;
+        *is_normal = false;
+    }
 }
 
 pub(super) fn partition_inline_decls(
@@ -411,7 +521,7 @@ pub(super) fn partition_inline_decls(
 pub(super) fn resolves_first(decl: &Declaration) -> bool {
     matches!(
         &*decl.property,
-        "font-size" | "font" | "direction" | "writing-mode" | "all"
+        "font-size" | "font" | "direction" | "writing-mode" | "all" | "color-scheme"
     )
 }
 
