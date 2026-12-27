@@ -159,14 +159,25 @@ fn extract_box_and_border_prop(s: &ComputedStyle, prop: &str, cur: Color) -> Opt
         "margin-right" => fmt_px(s.margin.right),
         "margin-bottom" => fmt_px(s.margin.bottom),
         "margin-left" => fmt_px(s.margin.left),
+        "margin-inline" => fmt_pair_px(
+            logical_edge_px(s.margin, s, "margin-inline-start"),
+            logical_edge_px(s.margin, s, "margin-inline-end"),
+        ),
+        "margin-block" => fmt_pair_px(
+            logical_edge_px(s.margin, s, "margin-block-start"),
+            logical_edge_px(s.margin, s, "margin-block-end"),
+        ),
+        "margin-inline-start" | "margin-inline-end" | "margin-block-start" | "margin-block-end" => {
+            fmt_px(logical_edge_px(s.margin, s, prop))
+        }
         "padding" => fmt_padding_shorthand(s.padding),
         "padding-inline" => fmt_pair_px(
-            logical_padding(s, "padding-inline-start"),
-            logical_padding(s, "padding-inline-end"),
+            logical_edge_px(s.padding, s, "padding-inline-start"),
+            logical_edge_px(s.padding, s, "padding-inline-end"),
         ),
         "padding-block" => fmt_pair_px(
-            logical_padding(s, "padding-block-start"),
-            logical_padding(s, "padding-block-end"),
+            logical_edge_px(s.padding, s, "padding-block-start"),
+            logical_edge_px(s.padding, s, "padding-block-end"),
         ),
         "padding-top" => fmt_px(s.padding.top),
         "padding-right" => fmt_px(s.padding.right),
@@ -175,7 +186,7 @@ fn extract_box_and_border_prop(s: &ComputedStyle, prop: &str, cur: Color) -> Opt
         "padding-inline-start"
         | "padding-inline-end"
         | "padding-block-start"
-        | "padding-block-end" => fmt_px(logical_padding(s, prop)),
+        | "padding-block-end" => fmt_px(logical_edge_px(s.padding, s, prop)),
         "block-size" => fmt_len(if s.writing_mode.is_vertical() {
             s.width
         } else {
@@ -257,7 +268,7 @@ fn extract_bg_pos_axis(s: &ComputedStyle, is_x: bool) -> String {
         .join(", ")
 }
 
-fn logical_padding(s: &ComputedStyle, prop: &str) -> f32 {
+fn logical_edge_px(edges: super::types::BoxEdges, s: &ComputedStyle, prop: &str) -> f32 {
     let vertical = s.writing_mode.is_vertical();
     let rtl = s.direction == Some(crate::text_shaping::TextDirection::Rtl);
     let bs = if vertical {
@@ -271,18 +282,16 @@ fn logical_padding(s: &ComputedStyle, prop: &str) -> f32 {
         (false, true) => 1,
         (false, false) => 3,
     };
-    let idx = match prop {
-        "padding-block-start" => bs,
-        "padding-block-end" => (bs + 2) % 4,
-        "padding-inline-start" => is,
-        _ => (is + 2) % 4,
+    let idx = if prop.ends_with("block-start") {
+        bs
+    } else if prop.ends_with("block-end") {
+        (bs + 2) % 4
+    } else if prop.ends_with("inline-start") {
+        is
+    } else {
+        (is + 2) % 4
     };
-    [
-        s.padding.top,
-        s.padding.right,
-        s.padding.bottom,
-        s.padding.left,
-    ][idx]
+    [edges.top, edges.right, edges.bottom, edges.left][idx]
 }
 
 fn fmt_pair_px(start: f32, end: f32) -> String {
@@ -434,6 +443,11 @@ pub(super) fn extract_inline_anim_props(
         }
     }
     (custom, sizing)
+}
+
+pub(super) fn logical_to_physical_prop<'a>(style: &ComputedStyle, prop: &'a str) -> &'a str {
+    let rtl = style.direction == Some(crate::text_shaping::TextDirection::Rtl);
+    super::expand::physical_name_for_mode(prop, style.writing_mode, rtl)
 }
 
 pub(super) fn logical_to_physical_sizing<'a>(style: &ComputedStyle, prop: &'a str) -> &'a str {

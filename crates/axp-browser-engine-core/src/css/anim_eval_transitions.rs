@@ -3,10 +3,12 @@
 use std::cell::RefCell;
 
 use super::anim_eval::set_computed_custom_prop;
-use super::anim_eval_props::{extract_computed_prop, is_sizing_prop, logical_to_physical_sizing};
+use super::anim_eval::{is_discrete_prop, is_non_interpolable_keyword_transition};
+use super::anim_eval_props::{
+    extract_computed_prop, is_sizing_prop, logical_to_physical_prop, logical_to_physical_sizing,
+};
 use super::cascade_decl::apply_cascaded_declaration;
 use super::keyframes_interp::interpolate_css_value_with_options;
-use super::keyframes_interp_ext::{clip_path_is_discrete, filters_are_discrete};
 use super::style_map::FxHashMap;
 use super::transitions::{
     TimingFunction, TransitionBehavior, TransitionSpec, format_timing_function_list,
@@ -46,6 +48,10 @@ const TRANSITIONABLE_PROPS: &[&str] = &[
     "margin-right",
     "margin-bottom",
     "margin-left",
+    "margin-inline-start",
+    "margin-inline-end",
+    "margin-block-start",
+    "margin-block-end",
     "padding-top",
     "padding-right",
     "padding-bottom",
@@ -219,7 +225,11 @@ fn has_matching_spec(specs: &[TransitionSpec], entry: &ActiveTransition) -> bool
                 || (spec.property.eq_ignore_ascii_case("padding-inline")
                     && entry.property.starts_with("padding-inline-"))
                 || (spec.property.eq_ignore_ascii_case("padding-block")
-                    && entry.property.starts_with("padding-block-")))
+                    && entry.property.starts_with("padding-block-"))
+                || (spec.property.eq_ignore_ascii_case("margin-inline")
+                    && entry.property.starts_with("margin-inline-"))
+                || (spec.property.eq_ignore_ascii_case("margin-block")
+                    && entry.property.starts_with("margin-block-")))
             && (f64::from(spec.duration_ms.max(0.0)) - entry.duration_ms).abs() < 1e-6
             && (f64::from(spec.delay_ms) - entry.delay_ms).abs() < 1e-6
             && spec.timing_function.eq_bits(&entry.timing_function)
@@ -587,10 +597,12 @@ pub(super) fn apply_interpolated_transition(
         )
     {
         if matches!(prop, "width" | "height" | "block-size" | "inline-size") {
-            apply_cascaded_declaration(out, flags, prop, "auto");
+            let phys = logical_to_physical_prop(out, prop);
+            apply_cascaded_declaration(out, flags, phys, "auto");
         }
     } else {
-        apply_cascaded_declaration(out, flags, prop, &val);
+        let phys = logical_to_physical_prop(out, prop);
+        apply_cascaded_declaration(out, flags, phys, &val);
     }
 }
 
@@ -620,6 +632,8 @@ fn apply_single_transition(
         ],
         "padding-inline" => &["padding-inline-start", "padding-inline-end"],
         "padding-block" => &["padding-block-start", "padding-block-end"],
+        "margin-inline" => &["margin-inline-start", "margin-inline-end"],
+        "margin-block" => &["margin-block-start", "margin-block-end"],
         _ => &[],
     };
     if !expanded.is_empty() {
@@ -730,59 +744,13 @@ fn apply_single_transition(
         if val == from_val
             && let Some(pl) = extract_computed_prop(prev, prop)
         {
-            apply_cascaded_declaration(out, flags, prop, &pl);
+            let phys = logical_to_physical_prop(out, prop);
+            apply_cascaded_declaration(out, flags, phys, &pl);
         }
     } else {
-        apply_cascaded_declaration(out, flags, prop, &val);
+        let phys = logical_to_physical_prop(out, prop);
+        apply_cascaded_declaration(out, flags, phys, &val);
     }
-}
-
-pub(super) fn is_non_interpolable_keyword_transition(
-    prop: &str,
-    from_val: &str,
-    to_val: &str,
-    allow_kw: bool,
-) -> bool {
-    if prop == "clip-path" {
-        return clip_path_is_discrete(from_val, to_val);
-    }
-    if matches!(prop, "filter" | "backdrop-filter") {
-        return filters_are_discrete(from_val, to_val);
-    }
-    if prop == "column-count" && (from_val == "auto" || to_val == "auto") {
-        return true;
-    }
-    if matches!(prop, "row-gap" | "column-gap") && (from_val == "normal" || to_val == "normal") {
-        return true;
-    }
-    if prop == "text-decoration-thickness"
-        && (matches!(from_val, "auto" | "from-font") || matches!(to_val, "auto" | "from-font"))
-    {
-        return true;
-    }
-    let is_kw = |v: &str| {
-        if allow_kw {
-            v == "none"
-        } else {
-            matches!(
-                v,
-                "auto" | "none" | "min-content" | "max-content" | "fit-content" | "stretch"
-            )
-        }
-    };
-    is_sizing_prop(prop) && (is_kw(from_val) || is_kw(to_val))
-}
-
-pub(super) fn is_discrete_prop(prop: &str) -> bool {
-    matches!(
-        prop,
-        "display"
-            | "visibility"
-            | "position"
-            | "text-decoration-line"
-            | "text-decoration-style"
-            | "background-image"
-    )
 }
 
 #[cfg(test)]

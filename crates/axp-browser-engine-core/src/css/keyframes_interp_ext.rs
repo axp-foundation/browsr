@@ -649,7 +649,11 @@ pub(super) fn try_interp_calc_size(
     if !allow_kw
         || !matches!(
             p,
-            "min-width"
+            "width"
+                | "height"
+                | "block-size"
+                | "inline-size"
+                | "min-width"
                 | "min-height"
                 | "max-width"
                 | "max-height"
