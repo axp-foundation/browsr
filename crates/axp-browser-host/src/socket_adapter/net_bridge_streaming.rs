@@ -7,9 +7,9 @@ use super::net_bridge::{
     FetchCtx, active_profile, fetch_body_hash, fetch_single_subresource, normalized_fetch_method,
 };
 use crate::socket_adapter::url_util::{
-    FetchedSubresource, TabFetchLimiter, acquire_fetch_permits, failed_fetch_subresource,
-    failed_image_subresource, failed_script_subresource, format_origin, is_data_url, parse_origin,
-    resolve_subresource_url, should_fetch_url,
+    FetchedSubresource, TabFetchLimiter, acquire_fetch_permits, failed_document_subresource,
+    failed_fetch_subresource, failed_image_subresource, failed_script_subresource, format_origin,
+    is_data_url, parse_origin, resolve_subresource_url, should_fetch_url,
 };
 
 pub(super) fn failed_non_fetchable_hint(hint: &WireSubresourceHint) -> Option<FetchedSubresource> {
@@ -24,6 +24,7 @@ pub(super) fn failed_non_fetchable_hint(hint: &WireSubresourceHint) -> Option<Fe
         )),
         WireSubresourceKind::Script => Some(failed_script_subresource(hint.raw_url.clone(), 0)),
         WireSubresourceKind::Image => Some(failed_image_subresource(hint.raw_url.clone(), 0)),
+        WireSubresourceKind::Document => Some(failed_document_subresource(hint.raw_url.clone(), 0)),
         _ => None,
     }
 }

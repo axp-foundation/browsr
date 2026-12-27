@@ -247,25 +247,11 @@ pub fn compute_layout_with_resources<'f>(
         }
     }
 
-    let root_ctx = ExtractCtx {
-        origin_x: 0.0,
-        origin_y: 0.0,
-        container_w: vp_w,
-        container_h: vp_h,
-        clip: None,
-        layer: HitLayer::Normal,
-        z_index: 0,
-        inert: false,
-        sensitive: false,
-        in_flex_or_grid: false,
-        parent_slot: None,
-        parent_box_idx: None,
-        offset_parent_slot: None,
-        containing: ContainingBlock::default(),
-        in_table_part: false,
-        depth: 0,
-    };
-    bridge.extract_node(root_id, root_ctx, &font_cache);
+    bridge.extract_node(
+        root_id,
+        super::taffy_extract::root_extract_ctx(vp_w, vp_h),
+        &font_cache,
+    );
 
     bridge
         .boxes
@@ -291,6 +277,30 @@ impl<'a, 'f> Bridge<'a, 'f> {
             self.build_node_inner(slot_idx, parent_display, parent_vertical, depth, visiting);
         visiting[idx] = false;
         result
+    }
+
+    /// Add the layout node of `::before` or `::after` when `owner` generates one.
+    fn push_pseudo_node(
+        &mut self,
+        owner: u32,
+        is_before: bool,
+        owner_display: Display,
+        is_vertical: bool,
+    ) -> Option<NodeId> {
+        let pseudo = if is_before {
+            self.styles.pseudo_before(owner)
+        } else {
+            self.styles.pseudo_after(owner)
+        }?;
+        let style = translate_pseudo_style(
+            pseudo,
+            owner_display,
+            is_vertical,
+            self.viewport,
+            &mut self.arena.calc,
+        );
+        let ctx = LayoutNodeCtx::Pseudo { owner, is_before };
+        Some(self.arena.push(style, ctx, Vec::new()))
     }
 
     fn build_node_inner(
@@ -340,12 +350,6 @@ impl<'a, 'f> Bridge<'a, 'f> {
             &mut self.arena.calc,
         );
         apply_flex_stretch_overrides(&mut taffy_style, slot_idx, &self.flex_overrides);
-        let cur_cb = StretchCb::from_style(style);
-        let pushed_cb = establishes_containing_block(style) || is_open_dialog_slot(slot);
-        if pushed_cb {
-            self.cb_stack.push(cur_cb);
-        }
-        self.parent_stack.push(cur_cb);
         apply_remembered_cis(self.dom, slot, style, &mut taffy_style);
         if let Some(vw) = super::taffy_style::vertical_block_width(
             self.dom,
@@ -356,103 +360,17 @@ impl<'a, 'f> Bridge<'a, 'f> {
         ) {
             taffy_style.size.width = taffy::Dimension::length(vw);
         }
-        // Floated and inline-grid containers shrink-to-fit when width is auto.
-        if style.display == Display::Grid
-            && (style.float != crate::css::Float::None
-                || style.display_computed.as_deref() == Some("inline-grid"))
-            && style.width == crate::css::Length::Auto
-            && style.intrinsic_size_for(0) == ComputedStyle::INTRINSIC_NONE
-        {
+        if super::taffy_tracks::is_shrink_to_fit_grid(style) {
             taffy_style.size.width = taffy::Dimension::fit_content();
         }
-        let next_depth = depth.saturating_add(1);
-
-        let mut child_ids = Vec::new();
-        if let Some(ps) = self.styles.pseudo_before(slot_idx) {
-            let pst = translate_pseudo_style(
-                ps,
-                style.display,
-                is_vertical,
-                self.viewport,
-                &mut self.arena.calc,
-            );
-            child_ids.push(self.arena.push(
-                pst,
-                LayoutNodeCtx::Pseudo {
-                    owner: slot_idx,
-                    is_before: true,
-                },
-                Vec::new(),
-            ));
+        let cur_cb = StretchCb::from_style(style);
+        let pushed_cb = establishes_containing_block(style) || is_open_dialog_slot(slot);
+        if pushed_cb {
+            self.cb_stack.push(cur_cb);
         }
-        if !is_collapsed_select(slot) {
-            if can_host_inline_flow(self.dom, self.styles, slot_idx) {
-                self.build_inline_aware_children(
-                    &slot.children,
-                    style.display,
-                    is_vertical,
-                    next_depth,
-                    visiting,
-                    &mut child_ids,
-                );
-            } else {
-                for &child in self.children_in_order(&slot.children, style.display).iter() {
-                    if self
-                        .styles
-                        .get(&child)
-                        .is_some_and(|s| s.display == Display::Contents)
-                    {
-                        self.push_contents_children(
-                            child,
-                            style.display,
-                            is_vertical,
-                            next_depth,
-                            visiting,
-                            &mut child_ids,
-                        );
-                    } else if let Some(child_id) = self.build_node(
-                        child,
-                        Some(style.display),
-                        is_vertical,
-                        next_depth,
-                        visiting,
-                    ) {
-                        child_ids.push(child_id);
-                    }
-                }
-            }
-        }
-        if let Some(sr_slot) = slot.shadow_root
-            && let Some(sr) = self.dom.get(sr_slot)
-            && matches!(sr.kind, NodeKind::ShadowRoot(ShadowMode::Open))
-            && let Some(sr_id) = self.build_node(
-                sr_slot,
-                Some(style.display),
-                is_vertical,
-                next_depth,
-                visiting,
-            )
-        {
-            child_ids.push(sr_id);
-        }
-        if let Some(ps) = self.styles.pseudo_after(slot_idx) {
-            let pst = translate_pseudo_style(
-                ps,
-                style.display,
-                is_vertical,
-                self.viewport,
-                &mut self.arena.calc,
-            );
-            child_ids.push(self.arena.push(
-                pst,
-                LayoutNodeCtx::Pseudo {
-                    owner: slot_idx,
-                    is_before: false,
-                },
-                Vec::new(),
-            ));
-        }
-
+        self.parent_stack.push(cur_cb);
+        let child_ids =
+            self.collect_node_children(slot, slot_idx, style, is_vertical, depth, visiting);
         self.parent_stack.pop();
         if pushed_cb {
             self.cb_stack.pop();
@@ -472,6 +390,91 @@ impl<'a, 'f> Bridge<'a, 'f> {
             self.arena
                 .push(taffy_style, LayoutNodeCtx::Slot(slot_idx), child_ids),
         )
+    }
+
+    fn collect_node_children(
+        &mut self,
+        slot: &crate::dom::NodeSlot,
+        slot_idx: u32,
+        style: &ComputedStyle,
+        is_vertical: bool,
+        depth: usize,
+        visiting: &mut [bool],
+    ) -> Vec<NodeId> {
+        let next_depth = depth.saturating_add(1);
+        let mut child_ids = Vec::new();
+        child_ids.extend(self.push_pseudo_node(slot_idx, true, style.display, is_vertical));
+        if !is_collapsed_select(slot) {
+            self.push_child_nodes(
+                slot_idx,
+                &slot.children,
+                style.display,
+                is_vertical,
+                next_depth,
+                visiting,
+                &mut child_ids,
+            );
+        }
+        if let Some(sr_slot) = slot.shadow_root
+            && let Some(sr) = self.dom.get(sr_slot)
+            && matches!(sr.kind, NodeKind::ShadowRoot(ShadowMode::Open))
+            && let Some(sr_id) = self.build_node(
+                sr_slot,
+                Some(style.display),
+                is_vertical,
+                next_depth,
+                visiting,
+            )
+        {
+            child_ids.push(sr_id);
+        }
+        child_ids.extend(self.push_pseudo_node(slot_idx, false, style.display, is_vertical));
+        child_ids
+    }
+
+    /// Append the layout nodes of the DOM children of `slot_idx` to `child_ids`.
+    #[allow(clippy::too_many_arguments)]
+    fn push_child_nodes(
+        &mut self,
+        slot_idx: u32,
+        children: &[u32],
+        display: Display,
+        is_vertical: bool,
+        depth: usize,
+        visiting: &mut [bool],
+        child_ids: &mut Vec<NodeId>,
+    ) {
+        if can_host_inline_flow(self.dom, self.styles, slot_idx) {
+            self.build_inline_aware_children(
+                children,
+                display,
+                is_vertical,
+                depth,
+                visiting,
+                child_ids,
+            );
+        } else {
+            for &child in self.children_in_order(children, display).iter() {
+                if self
+                    .styles
+                    .get(&child)
+                    .is_some_and(|s| s.display == Display::Contents)
+                {
+                    self.push_contents_children(
+                        child,
+                        display,
+                        is_vertical,
+                        depth,
+                        visiting,
+                        child_ids,
+                    );
+                } else if let Some(child_id) =
+                    self.build_node(child, Some(display), is_vertical, depth, visiting)
+                {
+                    child_ids.push(child_id);
+                }
+            }
+        }
     }
 
     fn push_contents_children(

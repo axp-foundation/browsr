@@ -138,6 +138,33 @@ fn apply_abspos_alignment(
     }
 }
 
+/// Move `target` so that a box of size `outer` stays in the bounds. The strong edge wins when the
+/// box does not fit.
+fn clamp_abspos_overflow(
+    mut target: f32,
+    outer: f32,
+    bound_start: f32,
+    bound_end: f32,
+    end_is_strong: bool,
+) -> f32 {
+    if end_is_strong {
+        if target < bound_start {
+            target = bound_start;
+        }
+        if target + outer > bound_end {
+            target = bound_end - outer;
+        }
+    } else {
+        if target + outer > bound_end {
+            target = bound_end - outer;
+        }
+        if target < bound_start {
+            target = bound_start;
+        }
+    }
+    target
+}
+
 #[allow(clippy::too_many_arguments)]
 fn align_abspos_axis(
     pstyle: &ComputedStyle,
@@ -239,21 +266,7 @@ fn align_abspos_axis(
         } else {
             pstyle.writing_mode.is_block_rtl()
         };
-        if end_is_strong {
-            if target < bound_start {
-                target = bound_start;
-            }
-            if target + outer > bound_end {
-                target = bound_end - outer;
-            }
-        } else {
-            if target + outer > bound_end {
-                target = bound_end - outer;
-            }
-            if target < bound_start {
-                target = bound_start;
-            }
-        }
+        target = clamp_abspos_overflow(target, outer, bound_start, bound_end, end_is_strong);
     }
     let (dx, dy) = if physical_vert {
         (0.0, (target + m0) - fb.y)

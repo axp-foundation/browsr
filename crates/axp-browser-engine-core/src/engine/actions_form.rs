@@ -6,7 +6,7 @@ use crate::dom::NodeKind;
 use crate::error::CoreEngineError;
 
 use super::actions::build_activation_post;
-use super::frame_state::{dispatch_dom_event_to_frame, normalized_origin, record_ime_sequence};
+use super::frame_state::{dispatch_dom_event_to_frame, record_ime_sequence};
 use super::renderer::CoreRenderer;
 
 pub(super) fn validate_text_target(
@@ -83,10 +83,7 @@ impl CoreRenderer {
         };
         frame.dom.set_value(slot_index, next_value);
         record_ime_sequence(frame, &text);
-        let key = (
-            super::frame_state::schemeful_site(&frame.url),
-            normalized_origin(&frame.url),
-        );
+        let key = frame.storage_key();
         let local_storage = self.local_storage_by_origin.entry(key).or_default();
         let _ = dispatch_dom_event_to_frame(
             frame,
@@ -187,10 +184,7 @@ impl CoreRenderer {
 
         let slot_gen = slot.generation;
         frame.dom.set_value(slot_index, value);
-        let key = (
-            super::frame_state::schemeful_site(&frame.url),
-            normalized_origin(&frame.url),
-        );
+        let key = frame.storage_key();
         let local_storage = self.local_storage_by_origin.entry(key).or_default();
         let _ = dispatch_dom_event_to_frame(
             frame,

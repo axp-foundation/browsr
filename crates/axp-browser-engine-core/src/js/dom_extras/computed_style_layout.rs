@@ -16,6 +16,47 @@ use super::computed_style_ext::format_px;
 
 type CbInfo = (bool, Rect, Option<(u32, Rect, f32)>);
 
+fn has_calc_size_prop(style: &ComputedStyle, key: &str) -> bool {
+    style
+        .computed_colors
+        .as_deref()
+        .and_then(|m| m.get(key))
+        .is_some_and(|v| {
+            v.get(..10)
+                .is_some_and(|p| p.eq_ignore_ascii_case("calc-size("))
+        })
+}
+
+type CbLayoutInfo = (
+    bool,
+    crate::layout::Rect,
+    Option<(u32, crate::layout::Rect, f32)>,
+);
+
+fn extract_cb_info(
+    dom: &crate::dom::SlabDom,
+    tree: &crate::layout::LayoutTree,
+    slot: u32,
+    style: &ComputedStyle,
+    b: &crate::layout::LayoutBox,
+) -> Option<CbLayoutInfo> {
+    (style.position != Position::Static).then(|| {
+        let is_rel_or_sticky = matches!(style.position, Position::Relative | Position::Sticky);
+        let cb_slot = if style.position == Position::Fixed {
+            None
+        } else if is_rel_or_sticky {
+            dom.get(slot).map(|n| n.parent).filter(|&p| p != NO_NODE)
+        } else {
+            b.offset_parent_slot
+        };
+        let cb_rect = cb_slot.and_then(|sid| {
+            let cb_box = tree.get(sid)?;
+            Some((sid, cb_box.bounds, cb_box.border_width))
+        });
+        (is_rel_or_sticky, b.bounds, cb_rect)
+    })
+}
+
 pub(super) fn resolve_layout_values(
     vm: &mut Vm,
     handle: &ElementHandle,
@@ -31,16 +72,6 @@ pub(super) fn resolve_layout_values(
             let pad_y = style.padding.top.max(0.0) + style.padding.bottom.max(0.0);
             let content_w = (b.bounds.width - pad_x - bl - br).max(0.0);
             let content_h = (b.bounds.height - pad_y - bt - bb).max(0.0);
-            let has_calc_size = |key: &str| {
-                style
-                    .computed_colors
-                    .as_deref()
-                    .and_then(|m| m.get(key))
-                    .is_some_and(|v| {
-                        v.get(..10)
-                            .is_some_and(|p| p.eq_ignore_ascii_case("calc-size("))
-                    })
-            };
             let used_w = if style.border_box_sizing {
                 b.bounds.width
             } else {
@@ -51,9 +82,9 @@ pub(super) fn resolve_layout_values(
             } else {
                 content_h
             };
-            let width =
-                (style.width == Length::Auto || has_calc_size("width")).then(|| format_px(used_w));
-            let height = (style.height == Length::Auto || has_calc_size("height"))
+            let width = (style.width == Length::Auto || has_calc_size_prop(style, "width"))
+                .then(|| format_px(used_w));
+            let height = (style.height == Length::Auto || has_calc_size_prop(style, "height"))
                 .then(|| format_px(used_h));
             let grid_tpl = (style.display == Display::Grid).then(|| {
                 let inline = dom
@@ -81,24 +112,7 @@ pub(super) fn resolve_layout_values(
                 );
                 (cols, rows)
             });
-            let cb_info = (style.position != Position::Static).then(|| {
-                let is_rel_or_sticky =
-                    matches!(style.position, Position::Relative | Position::Sticky);
-                let cb_slot = if style.position == Position::Fixed {
-                    None
-                } else if is_rel_or_sticky {
-                    dom.get(handle.slot)
-                        .map(|n| n.parent)
-                        .filter(|&p| p != NO_NODE)
-                } else {
-                    b.offset_parent_slot
-                };
-                let cb_rect = cb_slot.and_then(|sid| {
-                    let cb_box = tree.get(sid)?;
-                    Some((sid, cb_box.bounds, cb_box.border_width))
-                });
-                (is_rel_or_sticky, b.bounds, cb_rect)
-            });
+            let cb_info = extract_cb_info(dom, tree, handle.slot, style, b);
             Some((width, height, grid_tpl, cb_info))
         });
     let Ok(Some((width, height, grid_tpl, cb_info))) = raw_layout else {

@@ -61,6 +61,8 @@ pub(super) struct FrameMeta {
     pub(super) url: String,
     pub(super) origin: Option<OriginTuple>,
     pub(super) committed_origins: std::collections::HashSet<String>,
+    /// URL of the top-level page for a child frame in its own process.
+    pub(super) top_url: Option<String>,
 }
 
 #[derive(Debug, Default)]
@@ -300,6 +302,7 @@ impl SocketPairAdapter {
                 url: String::new(),
                 origin: None,
                 committed_origins: HashSet::new(),
+                top_url: None,
             },
         );
     }
@@ -492,6 +495,14 @@ impl SocketPairAdapter {
         }
     }
 
+    /// Drop the host records of `frame_id` and cancel its fetches.
+    pub(super) async fn forget_frame(&self, frame_id: u64) {
+        self.cancel_all_fetches_sync(frame_id);
+        let mut state = self.state.lock().await;
+        state.frames.remove(&frame_id);
+        state.validity.remove_frame(frame_id);
+    }
+
     /// Drop host records of all frames of `tab_id` and return the frame IDs.
     pub(super) async fn forget_tab_frames(&self, tab_id: u64) -> Vec<u64> {
         let mut state = self.state.lock().await;
@@ -526,6 +537,7 @@ impl SocketPairAdapter {
                 url: nav.url.clone(),
                 origin,
                 committed_origins,
+                top_url: None,
             },
         );
         state.cache.invalidate_frame(nav.frame_id);

@@ -184,6 +184,46 @@ pub(super) fn is_sensitive_slot(slot: &NodeSlot) -> bool {
             .is_some_and(|t| t.eq_ignore_ascii_case("password"))
 }
 
+/// Resolve the preferred `width` and `height`, before the minimum and maximum limits.
+#[allow(clippy::too_many_arguments)]
+fn preferred_size(
+    slot: &NodeSlot,
+    style: &ComputedStyle,
+    parent_vertical: bool,
+    out_of_flow: bool,
+    viewport: Viewport,
+    natural: Option<NaturalSize>,
+    cb: Option<super::taffy_measure::StretchCb>,
+    calc: &mut CalcTable,
+) -> Size<Dimension> {
+    let (auto_w, auto_h) = natural
+        .and_then(|nat| nat.resolve_minmax_content_size(style, BoxInsets::of(style)))
+        .map_or_else(
+            || {
+                (
+                    resolve_taffy_width(slot, style, viewport, natural, cb, calc),
+                    resolve_taffy_height(slot, style, viewport, natural, cb, calc),
+                )
+            },
+            |(w, h)| (Dimension::length(w), Dimension::length(h)),
+        );
+    let width = if out_of_flow
+        && super::taffy_block_align::abspos_fits_content_on_axis(style, parent_vertical, true)
+    {
+        Dimension::fit_content()
+    } else {
+        auto_w
+    };
+    let height = if out_of_flow
+        && super::taffy_block_align::abspos_fits_content_on_axis(style, parent_vertical, false)
+    {
+        Dimension::fit_content()
+    } else {
+        auto_h
+    };
+    Size { width, height }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn translate_style(
     slot: &NodeSlot,
@@ -241,30 +281,21 @@ pub(super) fn translate_style(
     let max_width = size_limit(style.max_width, 1, true, calc);
     let max_height = size_limit(style.max_height, 3, false, calc);
 
-    let (auto_w, auto_h) = natural
-        .and_then(|nat| nat.resolve_minmax_content_size(style, BoxInsets::of(style)))
-        .map_or_else(
-            || {
-                (
-                    resolve_taffy_width(slot, style, viewport, natural, cb, calc),
-                    resolve_taffy_height(slot, style, viewport, natural, cb, calc),
-                )
-            },
-            |(w, h)| (Dimension::length(w), Dimension::length(h)),
-        );
-    let width = if position.is_out_of_flow()
-        && super::taffy_block_align::abspos_fits_content_on_axis(style, parent_vertical, true)
-    {
-        Dimension::fit_content()
+    let out_of_flow = position.is_out_of_flow();
+    let size = preferred_size(
+        slot,
+        style,
+        parent_vertical,
+        out_of_flow,
+        viewport,
+        natural,
+        cb,
+        calc,
+    );
+    let (column, row) = if parent_display == Some(Display::Grid) && parent_vertical {
+        (style.grid_row, style.grid_column)
     } else {
-        auto_w
-    };
-    let height = if position.is_out_of_flow()
-        && super::taffy_block_align::abspos_fits_content_on_axis(style, parent_vertical, false)
-    {
-        Dimension::fit_content()
-    } else {
-        auto_h
+        (style.grid_column, style.grid_row)
     };
     let mut out = taffy::Style {
         display,
@@ -275,7 +306,7 @@ pub(super) fn translate_style(
         } else {
             taffy::BoxSizing::ContentBox
         },
-        size: Size { width, height },
+        size,
         min_size: Size {
             width: min_width,
             height: min_height,
@@ -290,20 +321,8 @@ pub(super) fn translate_style(
         },
         aspect_ratio: used_ratio(style, natural),
         item_is_replaced: natural.is_some(),
-        grid_column: map_grid_placement(
-            if parent_display == Some(Display::Grid) && parent_vertical {
-                style.grid_row
-            } else {
-                style.grid_column
-            },
-        ),
-        grid_row: map_grid_placement(
-            if parent_display == Some(Display::Grid) && parent_vertical {
-                style.grid_column
-            } else {
-                style.grid_row
-            },
-        ),
+        grid_column: map_grid_placement(column),
+        grid_row: map_grid_placement(row),
         ..Default::default()
     };
     apply_box_edges_with_borders(

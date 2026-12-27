@@ -208,6 +208,15 @@ fn translate_template(tpl: &GridTrackTemplate) -> Vec<GridTemplateComponent<Stri
     out
 }
 
+/// Return whether `style` is a floated or inline grid container with automatic width.
+pub(super) fn is_shrink_to_fit_grid(style: &ComputedStyle) -> bool {
+    style.display == crate::css::Display::Grid
+        && (style.float != crate::css::Float::None
+            || style.display_computed.as_deref() == Some("inline-grid"))
+        && style.width == Length::Auto
+        && style.intrinsic_size_for(0) == ComputedStyle::INTRINSIC_NONE
+}
+
 pub(super) fn translate_tracks(tracks: &[GridTrack]) -> Vec<GridTemplateComponent<String>> {
     tracks
         .iter()

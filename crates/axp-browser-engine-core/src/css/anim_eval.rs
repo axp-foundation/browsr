@@ -1053,7 +1053,8 @@ mod tests {
                 ..ComputedStyle::default()
             };
             apply_css_transitions(&dom, slot, &mut during_full, flags);
-            assert!((during_full.opacity - 1.0).abs() < 1e-5);
+            // A full pass samples the transition too, but keeps the cached start value.
+            assert!((during_full.opacity - 0.5).abs() < 1e-4);
         }
 
         let mut after_full = ComputedStyle {

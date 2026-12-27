@@ -8,11 +8,11 @@ use ecmar::Vm;
 
 use crate::css::{parse_selector_list_strict, selector_list_matches};
 use crate::dom::SlabDom;
+use crate::dom_readiness::DocumentReadiness;
 use crate::error::CoreEngineError;
 use crate::js::backend::{JsLimits, JsRunOutcome, StoragePair, WatchdogTimer};
-use crate::js::dom_bridge::{
-    DomBridgeState, FetchCacheMap, dispatch_dom_content_loaded, with_bridge,
-};
+use crate::js::dom_bridge::{DomBridgeState, FetchCacheMap, with_bridge};
+use crate::js::dom_constructors::{advance_readiness, begin_document_load, fire_pending_lifecycle};
 use crate::js::ecmar_rt::rejected_promise_reason;
 use crate::js::events::dispatch_event_with_key;
 use crate::js::iframe::{dispatch_iframe_lifecycle_and_load, eval_child_script_in_context};
@@ -23,8 +23,7 @@ use crate::js::realm::FrameJsRealm;
 use crate::js::runtime::drain_all_microtasks_watched;
 use crate::js::stop_timer::{is_timeout_error, with_turn_stop};
 use crate::js::web_apis::{
-    dispatch_document_load_event, drain_due_timers, find_first_matching, next_timer_due_ms,
-    pending_timer_count,
+    drain_due_timers, find_first_matching, next_timer_due_ms, pending_timer_count,
 };
 use crate::js::web_std::{drain_one_raf_wave, pending_raf_count};
 
@@ -308,6 +307,8 @@ impl FrameJsRealm {
         };
         loader.register_sources_from_map(&self.module_sources);
         let res = with_turn_stop(realm.vm_mut(), limits, |vm| {
+            advance_readiness(vm, None, DocumentReadiness::Interactive)
+                .map_err(|e| CoreEngineError::Script(e.to_string()))?;
             evaluate_module_source_with_loader(
                 source,
                 Some(entry_url),
@@ -323,7 +324,9 @@ impl FrameJsRealm {
         }
     }
 
-    /// Dispatch `DOMContentLoaded` and `window` `load` (`<body onload>`) in this realm.
+    /// Fire the `DOMContentLoaded` and window `load` events that the document has not fired yet.
+    ///
+    /// `load` waits for child frames unless `frames_settled` is set.
     pub(crate) fn dispatch_lifecycle(
         &mut self,
         dom: &mut SlabDom,
@@ -331,6 +334,7 @@ impl FrameJsRealm {
         base_url: Option<&str>,
         mut storage: Option<StoragePair<'_>>,
         fetch_cache: &FetchCacheMap,
+        frames_settled: bool,
     ) -> (JsRunOutcome, Option<CoreEngineError>) {
         if self.realm.is_none() {
             return (JsRunOutcome::default(), None);
@@ -352,10 +356,7 @@ impl FrameJsRealm {
             );
         };
         let res = with_turn_stop(realm.vm_mut(), limits, |vm| {
-            dispatch_dom_content_loaded(vm, None)
-                .map_err(|e| CoreEngineError::Script(e.to_string()))?;
-            drain_all_microtasks_watched(shared, vm, Some(&watchdog))?;
-            dispatch_document_load_event(vm).map_err(|e| CoreEngineError::Script(e.to_string()))?;
+            fire_pending_lifecycle(shared, vm, &watchdog, frames_settled)?;
             drain_all_microtasks_watched(shared, vm, Some(&watchdog))?;
             drain_mutation_observers(vm, Some(&watchdog))?;
             drain_all_microtasks_watched(shared, vm, Some(&watchdog))?;
@@ -416,12 +417,18 @@ impl FrameJsRealm {
         }
         let mut scripts_executed = 0usize;
         let res = with_turn_stop(realm.vm_mut(), limits, |vm| {
+            begin_document_load(vm, Some(iframe_slot))
+                .map_err(|e| CoreEngineError::Script(e.to_string()))?;
             for src in classic_scripts {
                 watchdog.check()?;
                 eval_child_script_in_context(vm, iframe_slot, generation, src)
                     .map_err(|e| CoreEngineError::Script(e.to_string()))?;
                 scripts_executed = scripts_executed.saturating_add(1);
                 drain_all_microtasks_watched(shared, vm, Some(&watchdog))?;
+            }
+            if !module_entries.is_empty() {
+                advance_readiness(vm, Some(iframe_slot), DocumentReadiness::Interactive)
+                    .map_err(|e| CoreEngineError::Script(e.to_string()))?;
             }
             for (entry_url, src) in module_entries {
                 watchdog.check()?;
@@ -592,49 +599,12 @@ impl FrameJsRealm {
                     .unwrap_or(iframe_slot)
             })
             .unwrap_or(iframe_slot);
-            let el = crate::js::element::make_element_object(
-                crate::js::element::ElementHandle {
-                    slot: iframe_slot,
-                    generation,
-                    doc_id: None,
-                },
+            if let Err(js_err) = crate::js::iframe_lifecycle::fire_iframe_onload_in(
                 vm,
-            )
-            .map_err(|e| CoreEngineError::Script(e.to_string()))?;
-            let ev = crate::js::ecmar_rt::alloc_object(vm)
-                .map_err(|e| CoreEngineError::Script(e.to_string()))?;
-            let ev_type = crate::js::ecmar_rt::js_str(vm, "load")
-                .map_err(|e| CoreEngineError::Script(e.to_string()))?;
-            let _ = crate::js::ecmar_rt::define_readonly_prop(vm, ev, "type", ev_type);
-            let _ = crate::js::ecmar_rt::define_readonly_prop(
-                vm,
-                ev,
-                "target",
-                ecmar::JsValue::from_handle(el),
-            );
-            if let Some(store) = crate::js::iframe::child_window_store(vm)
-                && let Some((g, cb)) = store
-                    .onload_handlers
-                    .get(&doc_id)
-                    .or_else(|| store.onload_handlers.get(&iframe_slot))
-                    .copied()
-                && g == generation
-                && crate::js::iframe_lifecycle::is_callable(cb)
-                && let Err(js_err) = vm.call_value(
-                    cb,
-                    ecmar::JsValue::from_handle(el),
-                    &[ecmar::JsValue::from_handle(ev)],
-                )
-            {
-                let core_err = CoreEngineError::Script(js_err.to_string());
-                if is_timeout_error(&core_err) {
-                    return Err(core_err);
-                }
-            }
-            if let Err(js_err) = crate::js::events::element_dispatch_event(
-                vm,
-                ecmar::JsValue::from_handle(el),
-                &[ecmar::JsValue::from_handle(ev)],
+                doc_id,
+                generation,
+                None,
+                iframe_slot,
             ) {
                 let core_err = CoreEngineError::Script(js_err.to_string());
                 if is_timeout_error(&core_err) {

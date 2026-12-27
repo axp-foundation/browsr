@@ -3,9 +3,23 @@
 use super::actor::{JsRealmActor, RealmCommand};
 
 impl JsRealmActor {
+    /// Create an actor for scripts that run later. Returns `None` when `seeds` is empty.
+    ///
+    /// Those scripts still need the stored databases once they start.
+    pub(crate) fn with_idb_seed(
+        document_epoch: u64,
+        seeds: Vec<axp_browser_ipc::WireIdbDbSeed>,
+    ) -> Option<Self> {
+        (!seeds.is_empty()).then(|| {
+            let mut actor = Self::new(document_epoch);
+            actor.set_idb_seed(seeds);
+            actor
+        })
+    }
+
     /// Stage an IndexedDB wire seed snapshot to hydrate before the next script turn.
     pub(crate) fn set_idb_seed(&mut self, seeds: Vec<axp_browser_ipc::WireIdbDbSeed>) {
-        if !seeds.is_empty() && self.has_realm() {
+        if !seeds.is_empty() {
             let _ = self.send_or_run(RealmCommand::SetIdbSeed { seeds });
         }
     }

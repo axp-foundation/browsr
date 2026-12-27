@@ -6,6 +6,7 @@ use ecmar::{EcmaResult, Handle, JsValue, Vm};
 
 use crate::dom::{NO_NODE, NodeKind, ShadowMode};
 use crate::js::dom_bridge::with_bridge;
+use crate::js::dom_bridge_doc_create::resolve_document_object;
 use crate::js::ecmar_rt::{get_prop, get_vm_data, js_bool, js_null};
 use crate::js::element::{
     ElementHandle, make_element_object, read_element_handle, require_live_handle,
@@ -205,6 +206,12 @@ fn invoke_node_listeners(
         (None, false)
     } else if is_window_handle(node_handle) {
         (window_on_handler(vm, node_handle.doc_id, on_prop), true)
+    } else if is_document_handle(vm, node_handle) {
+        let handler = resolve_document_object(vm, node_handle.doc_id)
+            .and_then(|document| vm.get_property(document, on_prop))
+            .ok()
+            .filter(|value| is_callable(*value));
+        (handler, false)
     } else {
         element_handler(vm, node_handle, on_prop)
     };
@@ -278,10 +285,26 @@ fn invoke_node_listeners(
     res
 }
 
+/// Return whether `handle` is the document node of a document that still exists.
+fn is_document_handle(vm: &Vm, handle: &ElementHandle) -> bool {
+    with_bridge(vm, |state| {
+        handle
+            .doc_id
+            .is_none_or(|id| state.child_frames.contains_key(&id))
+    })
+    .unwrap_or(false)
+        && with_doc_dom(vm, handle.doc_id, |state| {
+            state.dom.document_slot() == handle.slot
+        })
+        .unwrap_or(false)
+}
+
 /// Return the object that listeners of `handle` see as their target.
 fn event_target_object(vm: &mut Vm, handle: &ElementHandle) -> EcmaResult<JsValue> {
     if is_window_handle(handle) {
         window_proxy_for_doc(vm, handle.doc_id)
+    } else if is_document_handle(vm, handle) {
+        resolve_document_object(vm, handle.doc_id)
     } else {
         make_element_object(handle.clone(), vm).map(JsValue::from_handle)
     }

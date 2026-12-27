@@ -8,11 +8,14 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use crate::dom::parse_html_chunked;
+use crate::dom_readiness::DocumentReadiness;
 use crate::error::CoreEngineError;
 use crate::js::backend::WatchdogTimer;
 use crate::js::child_realm::with_doc_realm;
 use crate::js::dom_bridge::{DomBridgeState, with_bridge};
-use crate::js::dom_constructors::dispatch_dom_content_loaded;
+use crate::js::dom_constructors::{
+    advance_readiness, begin_document_load, dispatch_dom_content_loaded, document_readiness,
+};
 use crate::js::ecmar_rt::{alloc_object, define_readonly_prop, js_str, js_undef};
 use crate::js::element::{ElementHandle, make_element_object};
 use crate::js::events::dispatch_event_on_handle;
@@ -24,6 +27,7 @@ use crate::js::iframe::{
 use crate::js::modules::{
     ImportMapModuleLoader, evaluate_module_source_with_loader, scope_iframe_module_url,
 };
+use crate::js::stop_timer::is_timeout_error;
 use crate::js::window_events::{fire_at_window, fire_window_error};
 
 pub(crate) fn is_callable(val: JsValue) -> bool {
@@ -453,7 +457,11 @@ pub(crate) fn dispatch_iframe_lifecycle_and_load(
 ) -> EcmaResult<()> {
     get_or_create_child_window(vm, iframe_slot, generation)?;
     let res = with_doc_realm(vm, Some(iframe_slot), |vm| {
+        if document_readiness(vm, Some(iframe_slot))? == DocumentReadiness::Complete {
+            begin_document_load(vm, Some(iframe_slot))?;
+        }
         dispatch_dom_content_loaded(vm, Some(iframe_slot))?;
+        advance_readiness(vm, Some(iframe_slot), DocumentReadiness::Complete)?;
         fire_at_window(vm, Some(iframe_slot), "Event", "load", false, &[]).map(|_| ())
     });
     let _ = vm.drain_microtasks();
@@ -468,7 +476,27 @@ fn fire_parent_iframe_onload(vm: &mut Vm, doc_id: u32, generation: u32) -> EcmaR
     })
 }
 
-fn fire_iframe_onload_in(
+/// Call one `onload` handler. An exception becomes a window `error` event, and only the stop signal
+/// of the turn propagates, so the next handler and the parent's own `load` still run.
+fn call_load_handler(
+    vm: &mut Vm,
+    parent_doc_id: Option<u32>,
+    handler: JsValue,
+    iframe: JsValue,
+    event: JsValue,
+) -> EcmaResult<()> {
+    let Err(err) = vm.call_value(handler, iframe, &[event]) else {
+        return Ok(());
+    };
+    let message = err.to_string();
+    if is_timeout_error(&CoreEngineError::Script(message.clone())) {
+        return Err(err);
+    }
+    fire_window_error(vm, parent_doc_id, &message, None).map(|_| ())
+}
+
+/// Fire `load` on the `<iframe>` element: attribute handler, property handler, then listeners.
+pub(crate) fn fire_iframe_onload_in(
     vm: &mut Vm,
     doc_id: u32,
     generation: u32,
@@ -489,7 +517,7 @@ fn fire_iframe_onload_in(
             crate::js::inline_handlers::attribute_handler(vm, &parent_handle, "onload")
         {
             let ev = make_simple_event(vm, "load", iframe_val)?;
-            let _ = vm.call_value(cb, iframe_val, &[ev])?;
+            call_load_handler(vm, parent_doc_id, cb, iframe_val, ev)?;
         }
         let prop_handler = child_window_store(vm).and_then(|store| {
             store
@@ -502,7 +530,7 @@ fn fire_iframe_onload_in(
         if let Some(cb) = prop_handler {
             push_gc_root(vm, cb);
             let ev = make_simple_event(vm, "load", iframe_val)?;
-            let _ = vm.call_value(cb, iframe_val, &[ev])?;
+            call_load_handler(vm, parent_doc_id, cb, iframe_val, ev)?;
         }
         let _ = dispatch_event_on_handle(parent_handle, "load", vm)?;
         Ok(())

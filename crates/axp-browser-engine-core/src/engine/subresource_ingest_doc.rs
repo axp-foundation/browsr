@@ -38,20 +38,28 @@ impl CoreRenderer {
         });
         let resolved_url = resolve_url_against_base(&frame.url, &raw_url);
         let effective_base_url = final_url_header.unwrap_or_else(|| resolved_url.clone());
-        let top_url = frame.url.clone();
+        let top_site = frame.storage_site();
         super::navigation::apply_child_storage_header(
             &mut self.local_storage_by_origin,
             &completed.headers,
-            &top_url,
+            top_site,
             &effective_base_url,
         );
         let resolved_no_frag = strip_url_fragment(&resolved_url);
         let raw_no_frag = strip_url_fragment(&raw_url);
-        let matching_slots = super::iframe_ingest::collect_matching_iframe_slots(
+        let addressed_slot = super::iframe_ingest::addressed_iframe_slot(
             frame,
-            resolved_no_frag,
-            raw_no_frag,
+            &completed.headers,
+            &effective_base_url,
         );
+        let is_addressed = addressed_slot.is_some();
+        let matching_slots = addressed_slot.unwrap_or_else(|| {
+            super::iframe_ingest::collect_matching_iframe_slots(
+                frame,
+                resolved_no_frag,
+                raw_no_frag,
+            )
+        });
 
         if completed
             .headers
@@ -90,11 +98,15 @@ impl CoreRenderer {
             &effective_base_url,
             max_hints,
         );
-        let matching_agent_slots = super::agent_routing::match_agent_iframe_slots(
-            &mut frame.agent_pool,
-            resolved_no_frag,
-            raw_no_frag,
-        );
+        let matching_agent_slots = if is_addressed {
+            Vec::new()
+        } else {
+            super::agent_routing::match_agent_iframe_slots(
+                &mut frame.agent_pool,
+                resolved_no_frag,
+                raw_no_frag,
+            )
+        };
         let mut writes = self.try_finalize_pending_iframes(frame_id);
         if !matching_agent_slots.is_empty() {
             writes.extend(self.finalize_matching_agent_slots(
@@ -119,10 +131,7 @@ impl CoreRenderer {
         let Some(frame) = self.frames.get_mut(&frame_id) else {
             return Vec::new();
         };
-        let top_key = (
-            super::frame_state::schemeful_site(&frame.url),
-            normalized_origin(&frame.url),
-        );
+        let top_key = frame.storage_key();
         let before_ls = self
             .local_storage_by_origin
             .get(&top_key)
@@ -184,10 +193,7 @@ impl CoreRenderer {
             return Vec::new();
         }
         ready_slots.sort_unstable();
-        let top_key = (
-            super::frame_state::schemeful_site(&frame.url),
-            normalized_origin(&frame.url),
-        );
+        let top_key = frame.storage_key();
         let before_storage = self
             .local_storage_by_origin
             .get(&top_key)

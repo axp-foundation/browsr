@@ -187,6 +187,15 @@ fn build_module_realm(
     Ok((realm, loader))
 }
 
+fn mark_document_interactive(vm: &mut Vm) -> Result<(), CoreEngineError> {
+    crate::js::dom_constructors::advance_readiness(
+        vm,
+        None,
+        crate::dom_readiness::DocumentReadiness::Interactive,
+    )
+    .map_err(|e| CoreEngineError::Script(e.to_string()))
+}
+
 pub(crate) fn execute_script_items(
     items: &[ScriptItem],
     loader: &Rc<ImportMapModuleLoader>,
@@ -243,6 +252,7 @@ pub(crate) fn execute_script_items(
                 drain_all_microtasks_watched(shared, vm, Some(watchdog))?;
             }
             ScriptItem::Module(source) => {
+                mark_document_interactive(vm)?;
                 evaluate_module_source_with_loader(
                     source,
                     base_url,
@@ -259,6 +269,7 @@ pub(crate) fn execute_script_items(
             } => {
                 let resolved = loader.resolve_specifier(src, base_url)?;
                 let source = loader.fetch_module_source(&resolved)?;
+                mark_document_interactive(vm)?;
                 evaluate_module_source_with_loader(
                     &source,
                     Some(resolved.as_str()),

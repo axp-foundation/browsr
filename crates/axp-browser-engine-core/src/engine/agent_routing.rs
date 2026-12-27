@@ -11,7 +11,7 @@ use super::agent_pool::{
     AgentKey, CrossAgentMessage, OriginAgent, build_hosted_agent_doc, error_document_dom,
 };
 use super::frame_state::{
-    FrameState, append_pending_fetch_hints, diff_local_storage, normalized_origin, schemeful_site,
+    FrameState, append_pending_fetch_hints, diff_local_storage, normalized_origin,
 };
 use super::port_table::PortOwner;
 use crate::dom::SlabDom;
@@ -91,6 +91,7 @@ pub(super) fn take_agent_turn_state(
                     url: doc.url.clone(),
                     generation: doc.generation,
                     loaded: true,
+                    refetch: false,
                     write_buf: String::new(),
                     opaque_origin: doc.opaque_origin,
                     allow_scripts: doc.allow_scripts,
@@ -183,7 +184,7 @@ pub(super) fn sync_agent_local_storage(
     if opaque_origin || child_origin == "null" {
         return;
     }
-    let key = (schemeful_site(&frame.url), child_origin.to_owned());
+    let key = (frame.storage_site(), child_origin.to_owned());
     let diffs = diff_local_storage(before, after);
     if !diffs.is_empty() {
         storage_store.insert(key, after.clone());
@@ -262,11 +263,30 @@ pub(super) fn run_child_agent_initial_scripts(
             )
         };
         restore_agent_turn_state(agent, returned);
-        ls_snapshot = Some((before_ls, agent.local_storage.clone()));
+        let load_held = is_primary
+            && agent.docs.get(&agent.primary_frame_id).is_some_and(|d| {
+                d.dom.readiness != crate::dom_readiness::DocumentReadiness::Complete
+            });
         if let Some(error) = err {
             frame.last_script_error = Some(error.to_string());
         }
         record_child_outcome(frame, child_origin, &outcome, pending_fetch_meta, outbound);
+        if load_held {
+            super::load_event::finish_agent_document_load(
+                frame,
+                key,
+                iframe_url,
+                child_origin,
+                child_limits,
+                fetch_cache,
+                pending_fetch_meta,
+                outbound,
+            );
+        }
+        ls_snapshot = frame
+            .agent_pool
+            .get_agent_mut(key)
+            .map(|agent| (before_ls, agent.local_storage.clone()));
     }
     if let Some((before_ls, after_ls)) = ls_snapshot {
         sync_agent_local_storage(
@@ -450,7 +470,7 @@ fn seed_child_agent_storage(
     if opaque_origin || child_origin == "null" {
         return;
     }
-    let top_site = schemeful_site(&frame.url);
+    let top_site = frame.storage_site();
     let seeded = storage_store
         .get(&(top_site, child_origin.to_owned()))
         .cloned()
@@ -475,6 +495,7 @@ fn insert_agent_limit_error_doc(
             url: iframe_url.to_owned(),
             generation,
             loaded: true,
+            refetch: false,
             write_buf: String::new(),
             opaque_origin: true,
             allow_scripts: false,

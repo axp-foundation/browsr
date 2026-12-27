@@ -167,6 +167,7 @@ pub struct SlabDom {
     pub(crate) style_dirty_roots: Vec<u32>,
     pub(crate) style_full_dirty: bool,
     pub(crate) index_tracker: crate::dom_ops::DomIndexTracker,
+    pub(crate) readiness: crate::dom_readiness::DocumentReadiness,
 }
 
 impl Default for SlabDom {
@@ -194,6 +195,7 @@ impl SlabDom {
             style_dirty_roots: Vec::new(),
             style_full_dirty: true,
             index_tracker: crate::dom_ops::DomIndexTracker::default(),
+            readiness: crate::dom_readiness::DocumentReadiness::default(),
         };
         dom.document_slot = dom.alloc_slot(NodeKind::Document, Vec::new());
         dom

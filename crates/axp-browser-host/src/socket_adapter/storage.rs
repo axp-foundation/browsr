@@ -51,7 +51,8 @@ impl SocketPairAdapter {
         base_url: &str,
         headers: &mut Vec<(String, String)>,
     ) {
-        let Some(lines) = self.cookie_snapshot_lines(base_url) else {
+        let top_url = self.storage_top_url(frame_id, base_url).await;
+        let Some(lines) = self.cookie_snapshot_lines_for_top(&top_url, base_url) else {
             return;
         };
         headers.push(("x-axp-cookie-sync".to_owned(), "1".to_owned()));
@@ -68,7 +69,7 @@ impl SocketPairAdapter {
             if in_other_process || page_origin.as_ref() == Some(&origin) {
                 continue;
             }
-            let Some(lines) = self.cookie_snapshot_lines_for_top(base_url, &origin) else {
+            let Some(lines) = self.cookie_snapshot_lines_for_top(&top_url, &origin) else {
                 continue;
             };
             headers.extend(
@@ -270,6 +271,47 @@ impl SocketPairAdapter {
             .unwrap_or_default()
             .into_iter()
             .collect()
+    }
+
+    /// Return the URL of the page whose site partitions the storage of `frame_id`.
+    pub(super) async fn storage_top_url(&self, frame_id: u64, frame_url: &str) -> String {
+        self.state
+            .lock()
+            .await
+            .frames
+            .get(&frame_id)
+            .and_then(|m| m.top_url.clone())
+            .unwrap_or_else(|| frame_url.to_owned())
+    }
+
+    /// Record that `frame_id` runs apart from its top-level page `top_url`.
+    pub(super) async fn record_frame_top_url(&self, frame_id: u64, top_url: &str) {
+        if let Some(meta) = self.state.lock().await.frames.get_mut(&frame_id) {
+            meta.top_url = Some(top_url.to_owned());
+        }
+    }
+
+    /// Save the storage changes that the renderer reported for `frame_id` and its child documents.
+    ///
+    /// The site of the top-level page partitions them, also when the frame has its own process.
+    pub(super) async fn persist_frame_storage(
+        &self,
+        frame_id: u64,
+        frame_url: &str,
+        writes: Vec<(String, Option<String>)>,
+        origin_writes: Vec<(String, String, Option<String>)>,
+        idb_ops: &[WireIdbOp],
+    ) {
+        if writes.is_empty() && origin_writes.is_empty() && idb_ops.is_empty() {
+            return;
+        }
+        let top_url = self.storage_top_url(frame_id, frame_url).await;
+        self.persist_child_frame_local_storage_writes(&top_url, frame_url, writes);
+        self.persist_child_idb_ops(&top_url, frame_url, idb_ops);
+        if !origin_writes.is_empty() {
+            let committed = self.frame_committed_origins(frame_id).await;
+            let _ = self.persist_child_local_storage_writes(&top_url, &committed, origin_writes);
+        }
     }
 
     pub(super) fn persist_child_local_storage_writes(

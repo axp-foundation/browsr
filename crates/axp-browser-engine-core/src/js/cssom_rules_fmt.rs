@@ -208,7 +208,7 @@ pub(super) fn split_body_ordered(body: &str, is_group_rule: bool) -> (Vec<String
                 if seen_rule {
                     nested.push(format_decl_list(&pending.join(" ")));
                 } else {
-                    decls.extend(pending.drain(..));
+                    decls.append(&mut pending);
                 }
                 pending.clear();
             }

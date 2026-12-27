@@ -98,6 +98,20 @@ pub(super) fn extract_computed_prop(s: &ComputedStyle, prop: &str) -> Option<Str
                 format_background_image(&imgs)
             }),
         "object-position" => format_object_position(s.object_position),
+        "visibility" => if matches!(s.visibility, Visibility::Visible) {
+            "visible"
+        } else {
+            "hidden"
+        }
+        .to_owned(),
+        "display" => fmt_display(s.display).to_owned(),
+        _ => return extract_multicol_and_misc_prop(s, prop, cur),
+    };
+    Some(out)
+}
+
+fn extract_multicol_and_misc_prop(s: &ComputedStyle, prop: &str, cur: Color) -> Option<String> {
+    let out = match prop {
         "object-view-box" => s
             .computed_colors
             .as_deref()
@@ -134,19 +148,13 @@ pub(super) fn extract_computed_prop(s: &ComputedStyle, prop: &str) -> Option<Str
                 .and_then(|m| m.column_rule.color)
                 .unwrap_or(cur),
         ),
-        "visibility" => if matches!(s.visibility, Visibility::Visible) {
-            "visible"
-        } else {
-            "hidden"
-        }
-        .to_owned(),
-        "display" => fmt_display(s.display).to_owned(),
         _ => return None,
     };
     Some(out)
 }
 
 fn extract_box_and_border_prop(s: &ComputedStyle, prop: &str, cur: Color) -> Option<String> {
+    let vertical = s.writing_mode.is_vertical();
     let out = match prop {
         "width" => fmt_len(s.width),
         "height" => fmt_len(s.height),
@@ -190,36 +198,12 @@ fn extract_box_and_border_prop(s: &ComputedStyle, prop: &str, cur: Color) -> Opt
         | "padding-inline-end"
         | "padding-block-start"
         | "padding-block-end" => fmt_px(logical_edge_px(s.padding, s, prop)),
-        "block-size" => fmt_len(if s.writing_mode.is_vertical() {
-            s.width
-        } else {
-            s.height
-        }),
-        "inline-size" => fmt_len(if s.writing_mode.is_vertical() {
-            s.height
-        } else {
-            s.width
-        }),
-        "min-block-size" => fmt_len(if s.writing_mode.is_vertical() {
-            s.min_width
-        } else {
-            s.min_height
-        }),
-        "min-inline-size" => fmt_len(if s.writing_mode.is_vertical() {
-            s.min_height
-        } else {
-            s.min_width
-        }),
-        "max-block-size" => fmt_max_len(if s.writing_mode.is_vertical() {
-            s.max_width
-        } else {
-            s.max_height
-        }),
-        "max-inline-size" => fmt_max_len(if s.writing_mode.is_vertical() {
-            s.max_height
-        } else {
-            s.max_width
-        }),
+        "block-size" => fmt_len(if vertical { s.width } else { s.height }),
+        "inline-size" => fmt_len(if vertical { s.height } else { s.width }),
+        "min-block-size" => fmt_len(if vertical { s.min_width } else { s.min_height }),
+        "min-inline-size" => fmt_len(if vertical { s.min_height } else { s.min_width }),
+        "max-block-size" => fmt_max_len(if vertical { s.max_width } else { s.max_height }),
+        "max-inline-size" => fmt_max_len(if vertical { s.max_height } else { s.max_width }),
         "row-gap" => {
             if s.row_gap_is_normal {
                 "normal".to_owned()
@@ -707,14 +691,13 @@ pub(super) fn sync_transition_computed_prop(
                 set("font-size-adjust", fmt_num(n));
             }
         }
-        "object-view-box" => {
+        "object-view-box"
             if norm == "none"
                 || norm.starts_with("inset(")
                 || norm.starts_with("rect(")
-                || norm.starts_with("xywh(")
-            {
-                set("object-view-box", norm.to_owned());
-            }
+                || norm.starts_with("xywh(") =>
+        {
+            set("object-view-box", norm.to_owned());
         }
         _ => {}
     }

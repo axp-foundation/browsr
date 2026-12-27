@@ -610,6 +610,56 @@ pub(super) fn apply_interpolated_transition(
     }
 }
 
+/// Return the sides that the box shorthand `prop` sets, or nothing for another property.
+fn box_shorthand_sides(prop: &str) -> &'static [&'static str] {
+    match prop {
+        "padding" => &[
+            "padding-top",
+            "padding-right",
+            "padding-bottom",
+            "padding-left",
+        ],
+        "padding-inline" => &["padding-inline-start", "padding-inline-end"],
+        "padding-block" => &["padding-block-start", "padding-block-end"],
+        "margin-inline" => &["margin-inline-start", "margin-inline-end"],
+        "margin-block" => &["margin-block-start", "margin-block-end"],
+        _ => &[],
+    }
+}
+
+/// Store the sampled `val` of `prop` in `out`.
+fn store_transition_value(
+    prev: &ComputedStyle,
+    out: &mut ComputedStyle,
+    flags: &mut InheritedFlags,
+    prop: &str,
+    from_val: &str,
+    val: String,
+    allow_keywords: bool,
+) {
+    if val.starts_with("calc-size(") {
+        set_computed_custom_prop(out, logical_to_physical_sizing(out, prop), val);
+    } else if is_sizing_prop(prop)
+        && matches!(
+            val.as_str(),
+            "min-content" | "max-content" | "fit-content" | "stretch"
+        )
+    {
+        if matches!(prop, "width" | "height" | "block-size" | "inline-size") && allow_keywords {
+            let phys = logical_to_physical_prop(out, prop);
+            set_computed_custom_prop(out, phys, format!("calc-size({val}, size)"));
+        } else if val == from_val
+            && let Some(pl) = extract_computed_prop(prev, prop)
+        {
+            let phys = logical_to_physical_prop(out, prop);
+            apply_cascaded_declaration(out, flags, phys, &pl);
+        }
+    } else {
+        let phys = logical_to_physical_prop(out, prop);
+        apply_cascaded_declaration(out, flags, phys, &val);
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn apply_single_transition(
     dom_ptr: usize,
@@ -627,19 +677,7 @@ fn apply_single_transition(
     prop: &str,
     eased: f32,
 ) {
-    let expanded: &[&str] = match prop {
-        "padding" => &[
-            "padding-top",
-            "padding-right",
-            "padding-bottom",
-            "padding-left",
-        ],
-        "padding-inline" => &["padding-inline-start", "padding-inline-end"],
-        "padding-block" => &["padding-block-start", "padding-block-end"],
-        "margin-inline" => &["margin-inline-start", "margin-inline-end"],
-        "margin-block" => &["margin-block-start", "margin-block-end"],
-        _ => &[],
-    };
+    let expanded = box_shorthand_sides(prop);
     if !expanded.is_empty() {
         for &side in expanded {
             apply_single_transition(
@@ -662,30 +700,14 @@ fn apply_single_transition(
         return;
     }
     if prop.starts_with("--") {
-        let (Some(from_val), Some(to_val)) = (prev_custom.get(prop), next_custom.get(prop)) else {
-            return;
-        };
-        if from_val != to_val {
-            let p = record_or_sample_transition(
-                dom_ptr,
-                slot_index,
-                generation,
-                prop,
-                from_val,
-                to_val,
-                spec,
-                next.interpolate_size_allow_keywords,
-            )
-            .unwrap_or(eased);
-            apply_interpolated_transition(
-                out,
-                flags,
-                prop,
-                from_val,
-                to_val,
-                p,
-                next.interpolate_size_allow_keywords,
-            );
+        if let (Some(f), Some(t)) = (prev_custom.get(prop), next_custom.get(prop))
+            && f != t
+        {
+            let ak = next.interpolate_size_allow_keywords;
+            let p =
+                record_or_sample_transition(dom_ptr, slot_index, generation, prop, f, t, spec, ak)
+                    .unwrap_or(eased);
+            apply_interpolated_transition(out, flags, prop, f, t, p, ak);
         }
         return;
     }
@@ -699,71 +721,36 @@ fn apply_single_transition(
         return;
     };
     if is_sizing_prop(prop) {
-        if let Some(kw) = prev_sizing.get(prop) {
-            from_val = kw.clone();
-        } else if let Some(kw) = stretch_size_override(prev, prop) {
+        if let Some(kw) = prev_sizing
+            .get(prop)
+            .map(String::as_str)
+            .or_else(|| stretch_size_override(prev, prop))
+        {
             from_val = kw.to_owned();
         }
-        if let Some(kw) = next_sizing.get(prop) {
-            to_val = kw.clone();
-        } else if let Some(kw) = stretch_size_override(next, prop) {
+        if let Some(kw) = next_sizing
+            .get(prop)
+            .map(String::as_str)
+            .or_else(|| stretch_size_override(next, prop))
+        {
             to_val = kw.to_owned();
         }
     }
     if from_val == to_val {
         return;
     }
+    let ak = next.interpolate_size_allow_keywords;
     if spec.behavior == TransitionBehavior::Normal
-        && is_non_interpolable_keyword_transition(
-            prop,
-            &from_val,
-            &to_val,
-            next.interpolate_size_allow_keywords,
-        )
+        && is_non_interpolable_keyword_transition(prop, &from_val, &to_val, ak)
     {
         return;
     }
     let p = record_or_sample_transition(
-        dom_ptr,
-        slot_index,
-        generation,
-        prop,
-        &from_val,
-        &to_val,
-        spec,
-        next.interpolate_size_allow_keywords,
+        dom_ptr, slot_index, generation, prop, &from_val, &to_val, spec, ak,
     )
     .unwrap_or(eased);
-    let val = interpolate_css_value_with_options(
-        prop,
-        &from_val,
-        &to_val,
-        p,
-        next.interpolate_size_allow_keywords,
-    );
-    if val.starts_with("calc-size(") {
-        set_computed_custom_prop(out, logical_to_physical_sizing(out, prop), val);
-    } else if is_sizing_prop(prop)
-        && matches!(
-            val.as_str(),
-            "min-content" | "max-content" | "fit-content" | "stretch"
-        )
-    {
-        if matches!(prop, "width" | "height" | "block-size" | "inline-size")
-            && next.interpolate_size_allow_keywords
-        {
-            let phys = logical_to_physical_prop(out, prop);
-            set_computed_custom_prop(out, phys, format!("calc-size({val}, size)"));
-        } else if val == from_val
-            && let Some(pl) = extract_computed_prop(prev, prop)
-        {
-            let phys = logical_to_physical_prop(out, prop);
-            apply_cascaded_declaration(out, flags, phys, &pl);
-        }
-    } else {
-        let phys = logical_to_physical_prop(out, prop);
-        apply_cascaded_declaration(out, flags, phys, &val);
-    }
+    let val = interpolate_css_value_with_options(prop, &from_val, &to_val, p, ak);
+    store_transition_value(prev, out, flags, prop, &from_val, val, ak);
 }
 
 fn stretch_size_override(style: &ComputedStyle, prop: &str) -> Option<&'static str> {

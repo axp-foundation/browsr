@@ -136,13 +136,11 @@ fn parse_cq_length(s: &str, container: Option<(f64, f64)>) -> Option<f64> {
         .or_else(|| lower.strip_suffix("cqi"))
     {
         (n, cw)
-    } else if let Some(n) = lower
-        .strip_suffix("cqh")
-        .or_else(|| lower.strip_suffix("cqb"))
-    {
-        (n, ch)
     } else {
-        return None;
+        let n = lower
+            .strip_suffix("cqh")
+            .or_else(|| lower.strip_suffix("cqb"))?;
+        (n, ch)
     };
     let v = num.trim().parse::<f64>().ok()?;
     v.is_finite().then_some(v * basis / 100.0)

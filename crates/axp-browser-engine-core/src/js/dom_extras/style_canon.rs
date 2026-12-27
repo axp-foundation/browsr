@@ -569,11 +569,7 @@ pub(super) fn expand_grid_placement_inline(
 }
 
 pub(super) fn format_grid_placement_shortest(start: &str, end: &str) -> String {
-    if start == "auto" && end == "auto" {
-        "auto".to_owned()
-    } else if end == "auto" {
-        start.to_owned()
-    } else if is_inline_grid_ident(start) && start == end {
+    if end == "auto" || (is_inline_grid_ident(start) && start == end) {
         start.to_owned()
     } else {
         format!("{start} / {end}")

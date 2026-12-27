@@ -177,6 +177,30 @@ fn apply_cosmetic_walk(
     }
 }
 
+/// Resolve `::before` and `::after` of `slot_idx` and keep the ones that generate a box.
+fn insert_pseudo_boxes(
+    slot_idx: u32,
+    style: &mut ComputedStyle,
+    props: Option<&CustomPropScope>,
+    cctx: &CascadeContext<'_>,
+    containers: &[ContainerSize],
+    scratch: &mut CascadeScratch,
+    out: &mut StyleInterner,
+) {
+    let resolve = |kind, style: &ComputedStyle| {
+        resolve_pseudo_style(kind, style, props, cctx, containers, scratch)
+    };
+    if let Some(before) = resolve(PseudoElementKind::Before, style).filter(is_active_pseudo_box) {
+        out.insert_pseudo_before(slot_idx, before);
+    }
+    if let Some(after) = resolve(PseudoElementKind::After, style) {
+        style.after_ends_with_space = after.content.ends_with_collapsible_ws();
+        if is_active_pseudo_box(&after) {
+            out.insert_pseudo_after(slot_idx, after);
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn walk_cascade(
     dom: &SlabDom,
@@ -230,31 +254,7 @@ fn walk_cascade(
                 },
             );
             let props = p.as_deref().or(parent_props.map(Arc::as_ref));
-            if let Some(pb) = resolve_pseudo_style(
-                PseudoElementKind::Before,
-                &s,
-                props,
-                cctx,
-                containers,
-                scratch,
-            )
-            .filter(is_active_pseudo_box)
-            {
-                out.insert_pseudo_before(slot_idx, pb);
-            }
-            if let Some(pa) = resolve_pseudo_style(
-                PseudoElementKind::After,
-                &s,
-                props,
-                cctx,
-                containers,
-                scratch,
-            ) {
-                s.after_ends_with_space = pa.content.ends_with_collapsible_ws();
-                if is_active_pseudo_box(&pa) {
-                    out.insert_pseudo_after(slot_idx, pa);
-                }
-            }
+            insert_pseudo_boxes(slot_idx, &mut s, props, cctx, containers, scratch, out);
             (s, p)
         }
     };
@@ -1361,6 +1361,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)]
     fn w25_scope_eval_and_nesting_repro() {
         let html = r#"<!doctype html><html><head><style>
             :where(main *) { background-color: black; }

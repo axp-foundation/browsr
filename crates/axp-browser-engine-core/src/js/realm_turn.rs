@@ -79,6 +79,9 @@ impl FrameJsRealm {
             return Err(CoreEngineError::Script(js_err.to_string()));
         }
         let _ = crate::js::remote_window::sync_root_window_frame_bindings(realm.vm_mut());
+        if let Some(seeds) = self.pending_idb_seed.take() {
+            Self::apply_pending_idb_seed(realm.vm_mut(), &seeds);
+        }
         if let Some((epoch, ref registry)) = self.pending_font_faces {
             crate::js::doc_layout_cache::set_vm_font_faces(
                 realm.vm_mut(),

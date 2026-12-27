@@ -398,8 +398,15 @@ pub(crate) fn reset_iframe_for_src(
     if let Some(store) = child_window_store_mut(vm) {
         store.executed_script_counts.remove(&(doc_id, generation));
     }
-    if is_blob_url(value) && is_iframe_element_connected(vm, doc_id) {
-        load_blob_iframe_src(vm, doc_id, generation, value, max_bytes)?;
+    if is_blob_url(value) {
+        if is_iframe_element_connected(vm, doc_id) {
+            load_blob_iframe_src(vm, doc_id, generation, value, max_bytes)?;
+        }
+        return Ok(());
     }
-    Ok(())
+    with_bridge(vm, |state| {
+        if let Some(child) = state.child_frames.get_mut(&doc_id) {
+            child.refetch = true;
+        }
+    })
 }

@@ -65,9 +65,8 @@ pub(crate) fn install_location_api(vm: &mut Vm, window_obj: Handle) -> EcmaResul
     define_method(vm, loc, "replace", Box::new(location_replace))?;
     define_method(vm, loc, "reload", Box::new(location_reload))?;
 
-    let val = JsValue::from_handle(loc);
     crate::js::internal_roots::pin_realm_gc_root(vm, loc);
-    crate::js::internal_roots::set_realm_state(vm, MainLocationObj(loc));
+    record_location_object(vm, loc);
     define_accessor(
         vm,
         window_obj,
@@ -82,7 +81,6 @@ pub(crate) fn install_location_api(vm: &mut Vm, window_obj: Handle) -> EcmaResul
         Some(Box::new(window_get_origin)),
         None,
     )?;
-    vm.set_global("location", val);
     sync_active_origin_global(vm);
     Ok(())
 }
@@ -107,18 +105,24 @@ pub(crate) fn window_get_origin(
 }
 
 #[derive(Debug, Clone, Copy)]
-struct MainLocationObj(Handle);
+struct RealmLocation(Handle);
+
+/// Record `location` as the `Location` object of the current realm.
+///
+/// It is not a global variable, because `location = url` must run the setter of the window.
+pub(crate) fn record_location_object(vm: &mut Vm, location: Handle) {
+    crate::js::internal_roots::set_realm_state(vm, RealmLocation(location));
+}
+
+/// Return the `Location` object of the current realm. A worker has it as a global variable.
+pub(crate) fn location_object(vm: &Vm) -> Option<Handle> {
+    crate::js::internal_roots::get_realm_state::<RealmLocation>(vm)
+        .map(|loc| loc.0)
+        .or_else(|| vm.get_global("location")?.as_handle())
+}
 
 fn window_get_location(vm: &mut Vm, _this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
-    if let Some(val) = vm.get_global("location")
-        && val.as_handle().is_some()
-    {
-        return Ok(val);
-    }
-    Ok(
-        crate::js::internal_roots::get_realm_state::<MainLocationObj>(vm)
-            .map_or_else(js_undef, |loc| JsValue::from_handle(loc.0)),
-    )
+    Ok(location_object(vm).map_or_else(js_undef, JsValue::from_handle))
 }
 
 fn window_set_location(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
@@ -390,15 +394,6 @@ fn location_set_hash(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResul
     Ok(js_undef())
 }
 
-/// Property getter for `document.readyState`.
-pub(crate) fn document_get_ready_state(
-    vm: &mut Vm,
-    _this: JsValue,
-    _args: &[JsValue],
-) -> EcmaResult<JsValue> {
-    js_str(vm, "complete")
-}
-
 /// Property getter for `document.URL`, `document.documentURI`, and `document.baseURI`.
 pub(crate) fn document_get_base_uri(
     vm: &mut Vm,
@@ -648,6 +643,16 @@ mod tests {
     #[test]
     fn location_href_assign_replace_and_search_keep_origin_while_hash_and_push_state_update() {
         let cases = [
+            (
+                "plain assignment",
+                "location = 'https://site-b.example/plain';",
+                "https://site-b.example/plain",
+            ),
+            (
+                "window assignment",
+                "window.location = 'https://site-b.example/window';",
+                "https://site-b.example/window",
+            ),
             (
                 "href",
                 "location.href = 'https://site-b.example/steal';",

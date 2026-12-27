@@ -582,8 +582,8 @@ fn build_nested_rule_obj(
     };
     let sel = extract_selector_text(css);
     let is_style = !sel.is_empty() && !sel.starts_with('@') && css.contains('{');
-    let is_scope = is_scope_selector(&sel);
-    let is_media = is_media_selector(&sel);
+    let is_scope = is_scope_selector(sel);
+    let is_media = is_media_selector(sel);
     let is_nested_decl = !is_style
         && !is_scope
         && !is_media
@@ -623,10 +623,7 @@ fn build_nested_rule_obj(
             let media_h = super::cssom_media_list::build_media_list(vm, &cond)?;
             define_readonly_prop(vm, obj, "media", JsValue::from_handle(media_h))?;
         }
-        let nested_list = build_nested_rule_list_proxy(vm, d, obj)?;
-        define_readonly_prop(vm, obj, "cssRules", JsValue::from_handle(nested_list))?;
-        define_method(vm, obj, "insertRule", Box::new(style_rule_insert_rule))?;
-        define_method(vm, obj, "deleteRule", Box::new(style_rule_delete_rule))?;
+        define_nested_rules(vm, obj, d)?;
         return Ok(obj);
     }
     if is_nested_decl {
@@ -694,7 +691,7 @@ pub(super) fn build_css_rule_obj(
             .as_bytes()
             .get(10)
             .is_some_and(|b| b.is_ascii_whitespace() || *b == b'(');
-    let is_scope = is_scope_selector(&sel);
+    let is_scope = is_scope_selector(sel);
     let d = SheetRefData {
         sheet,
         rule_idx: Some(ri),
@@ -745,10 +742,7 @@ pub(super) fn build_css_rule_obj(
         return Ok(obj);
     }
     if is_scope {
-        let nested_list = build_nested_rule_list_proxy(vm, d, obj)?;
-        define_readonly_prop(vm, obj, "cssRules", JsValue::from_handle(nested_list))?;
-        define_method(vm, obj, "insertRule", Box::new(style_rule_insert_rule))?;
-        define_method(vm, obj, "deleteRule", Box::new(style_rule_delete_rule))?;
+        define_nested_rules(vm, obj, d)?;
         return Ok(obj);
     }
     if is_font_face {
@@ -774,12 +768,16 @@ pub(super) fn build_css_rule_obj(
     )?;
     if is_style {
         define_style_accessor(vm, obj, d)?;
-        let nested_list = build_nested_rule_list_proxy(vm, d, obj)?;
-        define_readonly_prop(vm, obj, "cssRules", JsValue::from_handle(nested_list))?;
-        define_method(vm, obj, "insertRule", Box::new(style_rule_insert_rule))?;
-        define_method(vm, obj, "deleteRule", Box::new(style_rule_delete_rule))?;
+        define_nested_rules(vm, obj, d)?;
     }
     Ok(obj)
+}
+
+fn define_nested_rules(vm: &mut Vm, obj: Handle, d: SheetRefData) -> EcmaResult<()> {
+    let nested_list = build_nested_rule_list_proxy(vm, d, obj)?;
+    define_readonly_prop(vm, obj, "cssRules", JsValue::from_handle(nested_list))?;
+    define_method(vm, obj, "insertRule", Box::new(style_rule_insert_rule))?;
+    define_method(vm, obj, "deleteRule", Box::new(style_rule_delete_rule))
 }
 
 fn define_style_accessor(vm: &mut Vm, obj: Handle, d: SheetRefData) -> EcmaResult<()> {

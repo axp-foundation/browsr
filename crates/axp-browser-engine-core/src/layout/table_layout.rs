@@ -238,21 +238,7 @@ pub fn compute_table_layout(
     } else {
         raw_grid_w.max(cap_min_w)
     };
-    let mut col_widths = col_widths;
-    if grid_w > raw_grid_w && !col_widths.is_empty() {
-        let extra = grid_w - raw_grid_w;
-        let sum: f32 = col_widths.iter().copied().sum();
-        if sum > 0.0 {
-            for w in &mut col_widths {
-                *w += extra * (*w / sum);
-            }
-        } else {
-            let each = extra / col_widths.len() as f32;
-            for w in &mut col_widths {
-                *w += each;
-            }
-        }
-    }
+    let col_widths = widen_columns(col_widths, grid_w - raw_grid_w);
     let grid_h = row_heights.iter().copied().sum::<f32>() + geom.gaps_y;
     let (captions, grid_y, total_height) =
         layout_captions(&parts.captions, grid_w, grid_h, measure_node);
@@ -294,6 +280,24 @@ pub fn compute_table_layout(
         captions,
         outer_border: geom.outer,
     }
+}
+
+/// Share `extra` width among the columns in proportion to their width.
+fn widen_columns(mut col_widths: Vec<f32>, extra: f32) -> Vec<f32> {
+    if extra > 0.0 && !col_widths.is_empty() {
+        let sum: f32 = col_widths.iter().copied().sum();
+        if sum > 0.0 {
+            for w in &mut col_widths {
+                *w += extra * (*w / sum);
+            }
+        } else {
+            let each = extra / col_widths.len() as f32;
+            for w in &mut col_widths {
+                *w += each;
+            }
+        }
+    }
+    col_widths
 }
 
 fn build_geometry(
@@ -1046,7 +1050,8 @@ mod tests {
         styles.insert(
             table,
             ComputedStyle {
-                width: Length::Px(200.0),
+                // Both cells fit: 100 and 100 plus 40 of padding.
+                width: Length::Px(240.0),
                 ..ComputedStyle::default()
             },
         );
@@ -1104,8 +1109,8 @@ mod tests {
             },
         );
         assert_eq!(res.captions.len(), 2);
-        assert!(approx(res.captions[0].rect.width, 100.0));
-        assert!(approx(res.captions[0].rect.x, 50.0));
+        assert!(approx(res.captions[0].rect.width, 120.0));
+        assert!(approx(res.captions[0].rect.x, 60.0));
         assert!(approx(res.captions[0].rect.y, 20.0));
         assert_eq!(res.captions[1].side, CaptionSide::Bottom);
         assert!(approx(res.grid_rect.y, 70.0));

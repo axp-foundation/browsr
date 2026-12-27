@@ -528,7 +528,6 @@ fn install_window_named_globals(vm: &mut Vm, window_obj: Handle) -> EcmaResult<(
             .dom_for(doc_id)
             .map_or_else(Vec::new, |dom| collect_all_named_elements(dom, doc_id))
     })?;
-    let mut installed = HashMap::new();
     for (name, handles) in entries {
         if name.starts_with("__axp_") || vm.get_global(&name).is_some() {
             continue;
@@ -541,16 +540,17 @@ fn install_window_named_globals(vm: &mut Vm, window_obj: Handle) -> EcmaResult<(
             continue;
         }
         let val = wrap_named_matches(vm, handles)?;
-        if let Some(h) = val.as_handle() {
-            vm.set_global(name.clone(), val);
-            installed.insert(name, h);
+        if !val.is_undefined() {
+            vm.set_global(name, val);
         }
     }
+    // These names stay out of `entries`: `const x = document.getElementById("x")` holds the same
+    // value, so a later removal of the element cannot tell the variable of the page apart.
     set_vm_data(
         vm,
         InstalledWindowNamedGlobals {
             window_obj,
-            entries: installed,
+            entries: HashMap::new(),
         },
     );
     Ok(())

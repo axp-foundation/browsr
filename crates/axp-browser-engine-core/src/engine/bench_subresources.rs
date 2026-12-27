@@ -501,6 +501,7 @@ fn queue_dynamic_srcdoc_iframe(
             url: "about:srcdoc".to_owned(),
             generation,
             loaded: false,
+            refetch: false,
             write_buf: String::new(),
             opaque_origin,
             allow_scripts,
@@ -529,6 +530,14 @@ fn queue_dynamic_iframe_hint(
     newly_found: &mut Vec<WireSubresourceHint>,
 ) {
     let no_frag = strip_url_fragment(resolved);
+    if let Some(child) = frame.child_frames.get_mut(&slot_index)
+        && std::mem::take(&mut child.refetch)
+    {
+        let earlier_requests = format!("iframe:{slot_index}:{generation}:");
+        frame
+            .seen_subresource_urls
+            .retain(|key| !key.starts_with(&earlier_requests));
+    }
     let key = format!("iframe:{slot_index}:{generation}:{no_frag}");
     let loaded = frame.child_frames.get(&slot_index).is_some_and(|c| {
         c.generation == generation && c.loaded && strip_url_fragment(&c.url) == no_frag
@@ -550,7 +559,10 @@ fn queue_dynamic_iframe_hint(
         resolved,
         Some(slot_index),
     ) || has_document_hint(newly_found, &frame.url, src, resolved, Some(slot_index));
-    if !loaded && !pending && !queued && frame.seen_subresource_urls.insert(key) {
+    if loaded {
+        // The frame can navigate itself later. Its `src` must not load again then.
+        frame.seen_subresource_urls.insert(key);
+    } else if !pending && !queued && frame.seen_subresource_urls.insert(key) {
         let mut hint = WireSubresourceHint::get(WireSubresourceKind::Document, src.to_owned());
         hint.iframe_slot = Some(slot_index);
         frame.styles_dirty = true;

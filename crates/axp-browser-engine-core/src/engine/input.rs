@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use axp_browser_ipc::{RendererToHost, WireInputEvent, WireInputOutcome};
+use axp_browser_ipc::{RendererToHost, WireCrossProcessMessage, WireInputEvent, WireInputOutcome};
 
 use crate::css::{MediaEnv, compute_styles_with_state};
 use crate::dom::NodeSlot;
@@ -10,7 +10,7 @@ use crate::error::CoreEngineError;
 use crate::layout::HitTestOutcome;
 
 use super::frame_state::{
-    FetchCacheMap, FrameState, dispatch_dom_event_to_frame, normalized_origin, record_ime_sequence,
+    FetchCacheMap, FrameState, dispatch_dom_event_to_frame, record_ime_sequence,
 };
 use super::ime::{
     commit_ime_to_contenteditable, dispatch_beforeinput_prevented, insert_br_in_contenteditable,
@@ -43,10 +43,7 @@ impl CoreRenderer {
                 .frames
                 .get_mut(&frame_id)
                 .ok_or(CoreEngineError::UnknownFrame(frame_id))?;
-            let key = (
-                super::frame_state::schemeful_site(&frame.url),
-                normalized_origin(&frame.url),
-            );
+            let key = frame.storage_key();
             if let Some(routed) = super::iframe_input::try_route_iframe_input(
                 frame,
                 &event,
@@ -282,7 +279,9 @@ fn handle_pointer_up(
         && let Some(href) = frame.dom.attr(anchor_idx, "href")
         && let Some(resolved) = resolve_navigation_url(&frame.url, href)
     {
-        navigate_url = Some(resolved);
+        if !open_link_outside_frame(frame, anchor_idx, &resolved) {
+            navigate_url = Some(resolved);
+        }
         applied = true;
     } else if let Some((url, replace)) = frame.pending_navigation.take() {
         navigate_url = Some(url);
@@ -297,6 +296,32 @@ fn handle_pointer_up(
         mutation_seq: frame.mutation_seq,
         cursor: frame.cursor,
     }
+}
+
+/// Ask the host to open `url` in another frame when the link at `anchor` in a child frame names one.
+///
+/// A new window is not supported, so its link opens in the page.
+fn open_link_outside_frame(frame: &mut FrameState, anchor: u32, url: &str) -> bool {
+    let self_id = frame.frame_tree.current_doc_frame_id();
+    let top_id = frame.frame_tree.root_frame_id();
+    let target = frame.dom.attr(anchor, "target").unwrap_or("").trim();
+    if self_id == top_id || target.is_empty() || target.eq_ignore_ascii_case("_self") {
+        return false;
+    }
+    let target_frame_id = if target.eq_ignore_ascii_case("_parent") {
+        frame.frame_tree.parent_of(self_id).unwrap_or(top_id)
+    } else {
+        top_id
+    };
+    frame
+        .pending_cross_process_messages
+        .push(WireCrossProcessMessage::Navigate {
+            target_frame_id,
+            url: url.to_owned(),
+            replace: false,
+            source_frame_id: self_id,
+        });
+    true
 }
 
 fn handle_wheel(frame: &mut FrameState, dx: f32, dy: f32) -> WireInputOutcome {

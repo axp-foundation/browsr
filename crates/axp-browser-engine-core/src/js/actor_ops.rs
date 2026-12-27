@@ -344,6 +344,7 @@ fn execute_bench_command(
         }),
         RealmCommand::DispatchLifecycle {
             state,
+            frames_settled,
             limits,
             base_url,
             fetch_cache,
@@ -353,8 +354,14 @@ fn execute_bench_command(
         } => run_guarded_turn(realm, *epoch, state, |r, s| {
             apply_turn_config(r, raf_mode, module_sources, farbling_seed);
             let st = Some((&mut s.local_storage, &mut s.session_storage));
-            let (out, err) =
-                r.dispatch_lifecycle(&mut s.dom, limits, base_url.as_deref(), st, &fetch_cache);
+            let (out, err) = r.dispatch_lifecycle(
+                &mut s.dom,
+                limits,
+                base_url.as_deref(),
+                st,
+                &fetch_cache,
+                frames_settled,
+            );
             (out, None, err)
         }),
         RealmCommand::RunChildIframe {

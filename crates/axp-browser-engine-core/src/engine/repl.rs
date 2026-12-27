@@ -7,7 +7,7 @@ use axp_browser_proto::DevToolsConsoleEntry;
 use crate::error::CoreEngineError;
 use crate::js::{JsLimits, JsRealmActor, TurnState};
 
-use super::frame_state::{apply_turn_side_effects, normalized_origin};
+use super::frame_state::apply_turn_side_effects;
 use super::renderer::CoreRenderer;
 
 /// Maximum byte length allowed for a single DevTools Console REPL expression.
@@ -64,10 +64,7 @@ impl CoreRenderer {
             .frames
             .get_mut(&frame_id)
             .ok_or(CoreEngineError::UnknownFrame(frame_id))?;
-        let key = (
-            super::frame_state::schemeful_site(&frame.url),
-            normalized_origin(&frame.url),
-        );
+        let key = frame.storage_key();
         let local_storage = self.local_storage_by_origin.entry(key).or_default();
         let epoch = frame.document_epoch;
         let url = frame.url.clone();

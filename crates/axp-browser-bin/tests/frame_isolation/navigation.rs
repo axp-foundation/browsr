@@ -1,0 +1,322 @@
+//! Navigation of cross-site iframes that run in their own process.
+#![cfg(unix)]
+#![allow(clippy::expect_used)]
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use axp_browser_host::{
+    ActorContext, BrowserServerState, ExecOptions, OopifProcessPoolBridge, SocketPairAdapter,
+    spawn_headless_live_loop,
+};
+use axp_browser_ipc::WireInputEvent;
+use tokio::sync::watch;
+use tokio::task::JoinHandle;
+
+use super::cases::build_shared_profile_state;
+use super::harness::{spawn_http_router_headers, spawn_http_router_on};
+
+/// Script for the page around the iframes. It records loads and messages, and reports them.
+const RECORDER: &str = r#"
+var loads = 0, got = [], first = null, same = true;
+window.addEventListener('message', function (e) {
+  first = first || e.source;
+  same = same && e.source === first;
+  got.push(e.data);
+  log();
+});
+function log() {
+  var d = document.getElementById('log') || document.createElement('div');
+  d.id = 'log';
+  d.textContent = got.join() + '|' + loads;
+  document.body.appendChild(d);
+}
+function report(text) {
+  var d = document.createElement('div');
+  d.id = 'done';
+  d.textContent = text;
+  document.body.appendChild(d);
+}
+function when(ready, text) {
+  if (ready()) report(text()); else setTimeout(function () { when(ready, text); }, 20);
+}
+"#;
+
+type Reply = (String, Vec<(String, String)>, String);
+
+fn html(body: impl Into<String>) -> Reply {
+    let headers = vec![("Content-Type".to_owned(), "text/html".to_owned())];
+    ("200 OK".to_owned(), headers, body.into())
+}
+
+fn not_found() -> Reply {
+    ("404 Not Found".to_owned(), Vec::new(), String::new())
+}
+
+/// A page that posts `name` to the top-level page and then runs `script`.
+fn speaker(name: &str, script: &str) -> Reply {
+    html(format!(
+        "<!doctype html><title>{name}</title><body><script>\
+         top.postMessage('{name}', '*');{script}</script></body>"
+    ))
+}
+
+struct Session {
+    state: Arc<BrowserServerState<SocketPairAdapter>>,
+    bridge: Arc<OopifProcessPoolBridge>,
+    renderer: JoinHandle<()>,
+    live_loop: JoinHandle<()>,
+    shutdown: watch::Sender<bool>,
+    data_dir: std::path::PathBuf,
+    tab_id: u64,
+    frame_id: u64,
+}
+
+impl Session {
+    async fn open(name: &str, url: &str) -> Self {
+        let data_dir =
+            std::env::temp_dir().join(format!("axp-iframe-nav-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&data_dir).expect("create data_dir");
+        let (state, bridge, renderer) = build_shared_profile_state(
+            &data_dir.join("cookies.redb"),
+            &data_dir.join("webstorage.redb"),
+            name,
+        )
+        .await
+        .expect("state");
+        let (shutdown, shutdown_rx) = watch::channel(false);
+        let live_loop = spawn_headless_live_loop(Arc::clone(&state), shutdown_rx);
+        let tab = state
+            .commands()
+            .create_tab(
+                &ActorContext::Human,
+                1,
+                Some(name),
+                url,
+                &ExecOptions::default(),
+            )
+            .await
+            .expect("create_tab");
+        Self {
+            state,
+            bridge,
+            renderer,
+            live_loop,
+            shutdown,
+            data_dir,
+            tab_id: tab.tab_id,
+            frame_id: tab.frame_id,
+        }
+    }
+
+    /// Wait until `selector` exists in the page and return its text.
+    async fn text_of(&self, selector: &str) -> Option<String> {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while tokio::time::Instant::now() < deadline {
+            let adapter = self.state.adapter();
+            if let Ok(q) = adapter.query_selector_text(self.frame_id, selector).await
+                && q.found
+            {
+                return q.text;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        let adapter = self.state.adapter();
+        let log = adapter.query_selector_text(self.frame_id, "#log").await;
+        eprintln!("{selector} is missing, log: {log:?}");
+        None
+    }
+
+    async fn click(&self, x: u32, y: u32) {
+        let button = 0;
+        for event in [
+            WireInputEvent::PointerDown { x, y, button },
+            WireInputEvent::PointerUp { x, y, button },
+        ] {
+            let commands = self.state.commands();
+            commands
+                .send_human_input(self.tab_id, event)
+                .await
+                .expect("send input");
+        }
+    }
+
+    async fn close(self) {
+        self.bridge.terminate_all().await;
+        let _ = self.shutdown.send(true);
+        let _ = self.live_loop.await;
+        self.renderer.abort();
+        let _ = std::fs::remove_dir_all(&self.data_dir);
+    }
+}
+
+/// One iframe visits two sites that need their own process and ends on the site of the page.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cross_site_iframe_navigates_itself_between_processes() {
+    // Site A is the page, B and C are other sites.
+    let (origin_a, port_a, srv_a) = spawn_http_router_headers(|path, req| {
+        let port_b = path.split('?').nth(1).unwrap_or("").to_owned();
+        match path.split('?').next().unwrap_or("/") {
+            "/top.html" => {
+                let mut page = html(format!(
+                    "<!doctype html><body><iframe id=f src='http://localhost:{port_b}/one.html'>\
+                     </iframe><script>{RECORDER}\
+                     var f = document.getElementById('f');\
+                     f.addEventListener('load', function () {{ loads++; log(); }});\
+                     when(function () {{ return got.length >= 4 && loads >= 4; }}, function () {{\
+                       return [got.join(), loads, same, first === f.contentWindow,\
+                               f.contentDocument.title].join('|');\
+                     }});</script></body>"
+                ));
+                let cookie = "strict=1; SameSite=Strict; Path=/".to_owned();
+                page.1.push(("Set-Cookie".to_owned(), cookie));
+                page
+            }
+            // The request comes from site C, so the strict cookie must stay out.
+            "/home.html" if req.contains("strict=1") => speaker("home-with-cookie", ""),
+            "/home.html" => speaker("home", ""),
+            _ => not_found(),
+        }
+    })
+    .await;
+    let (_, port_c, srv_c) = spawn_http_router_on("127.0.0.2", move |path, _| match &*path {
+        "/three.html" => speaker(
+            "three",
+            &format!("setTimeout(function () {{ location.replace('http://127.0.0.1:{port_a}/home.html'); }}, 30);"),
+        ),
+        _ => not_found(),
+    })
+    .await;
+    let (_, port_b, srv_b) = spawn_http_router_headers(move |path, _| match &*path {
+        "/one.html" => speaker("one", "location.href = '/two.html';"),
+        "/two.html" => speaker(
+            "two",
+            &format!("setTimeout(function () {{ location = 'http://127.0.0.2:{port_c}/three.html'; }}, 30);"),
+        ),
+        _ => not_found(),
+    })
+    .await;
+
+    let session = Session::open("self", &format!("{origin_a}/top.html?{port_b}")).await;
+    let done = session.text_of("#done").await;
+    let children = session
+        .bridge
+        .child_bindings_for_parent(session.frame_id)
+        .await;
+    let slots = session.bridge.active_slot_count().await;
+    session.close().await;
+    for srv in [srv_a, srv_b, srv_c] {
+        srv.abort();
+    }
+    assert_eq!(done.as_deref(), Some("one,two,three,home|4|true|true|home"));
+    assert!(children.is_empty(), "left over: {children:?}");
+    assert_eq!(slots, 1, "the processes of sites B and C must end");
+}
+
+/// The page navigates a cross-site iframe, and a cross-site iframe navigates its own iframe.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn parent_navigates_a_cross_site_iframe_through_its_window() {
+    let (origin_a, port_a, srv_a) = spawn_http_router_headers(|path, _| {
+        let port_b = path.split('?').nth(1).unwrap_or("").to_owned();
+        match path.split('?').next().unwrap_or("/") {
+            "/top.html" => html(format!(
+                "<!doctype html><body><iframe id=f src='http://localhost:{port_b}/one.html'>\
+                 </iframe><script>{RECORDER}\
+                 when(function () {{ return got.length >= 1; }}, function () {{ return 'ready'; }});\
+                 when(function () {{ return got.length >= 1; }}, function () {{\
+                   document.getElementById('done').id = 'ready';\
+                   document.getElementById('f').contentWindow.location =\
+                     'http://localhost:{port_b}/outer.html';\
+                   when(function () {{ return got.length >= 4; }}, function () {{\
+                     return got.join();\
+                   }});\
+                   return '';\
+                 }});</script></body>"
+            )),
+            "/inner1.html" => speaker("inner1", "parent.postMessage('go', '*');"),
+            "/inner2.html" => speaker("inner2", ""),
+            _ => not_found(),
+        }
+    })
+    .await;
+    let (_, port_b, srv_b) = spawn_http_router_headers(move |path, _| match &*path {
+        "/one.html" => speaker("one", ""),
+        "/outer.html" => {
+            let mut page = speaker(
+                "outer",
+                &format!(
+                    "addEventListener('message', function () {{\
+                       frames[0].location = 'http://127.0.0.1:{port_a}/inner2.html'; }});"
+                ),
+            );
+            let frame = format!("<iframe src='http://127.0.0.1:{port_a}/inner1.html'></iframe>");
+            page.2.push_str(&frame);
+            page
+        }
+        _ => not_found(),
+    })
+    .await;
+
+    let session = Session::open("window", &format!("{origin_a}/top.html?{port_b}")).await;
+    let ready = session.text_of("#ready").await;
+    let done = session.text_of("#done:not(:empty)").await;
+    session.close().await;
+    srv_a.abort();
+    srv_b.abort();
+    assert!(ready.is_some());
+    assert_eq!(done.as_deref(), Some("one,outer,inner1,inner2"));
+}
+
+/// A link navigates the iframe that contains it, unless its `target` names the page.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn link_in_cross_site_iframe_navigates_the_frame_it_names() {
+    let (origin_a, port_a, srv_a) = spawn_http_router_headers(|path, _| {
+        let port_b = path.split('?').nth(1).unwrap_or("").to_owned();
+        match path.split('?').next().unwrap_or("/") {
+            "/top.html" => html(format!(
+                "<!doctype html><body style='margin:0'><iframe style='display:block;border:0;\
+                 width:200px;height:120px' src='http://localhost:{port_b}/one.html'></iframe>\
+                 <script>{RECORDER}\
+                 when(function () {{ return got.length >= 1; }}, function () {{\
+                   document.body.appendChild(document.createElement('i')).id = 'one';\
+                   when(function () {{ return got.length >= 2; }}, function () {{\
+                     return got.join();\
+                   }});\
+                   return '';\
+                 }});</script></body>"
+            )),
+            "/away.html" => html("<!doctype html><body><b id=away>away</b></body>"),
+            _ => not_found(),
+        }
+    })
+    .await;
+    let link = "display:block;width:200px;height:120px";
+    let (_, port_b, srv_b) = spawn_http_router_headers(move |path, _| {
+        let (name, target, href) = match &*path {
+            "/one.html" => ("one", "", "/two.html".to_owned()),
+            "/two.html" => (
+                "two",
+                "_top",
+                format!("http://127.0.0.1:{port_a}/away.html"),
+            ),
+            _ => return not_found(),
+        };
+        html(format!(
+            "<!doctype html><body style='margin:0'><a style='{link}' target='{target}'\
+             href='{href}'>go</a><script>top.postMessage('{name}', '*');</script></body>"
+        ))
+    })
+    .await;
+
+    let session = Session::open("link", &format!("{origin_a}/top.html?{port_b}")).await;
+    assert!(session.text_of("#one").await.is_some());
+    session.click(40, 20).await;
+    let after_link = session.text_of("#done:not(:empty)").await;
+    session.click(40, 20).await;
+    let after_top_link = session.text_of("#away").await;
+    session.close().await;
+    srv_a.abort();
+    srv_b.abort();
+    assert_eq!(after_link.as_deref(), Some("one,two"));
+    assert_eq!(after_top_link.as_deref(), Some("away"));
+}

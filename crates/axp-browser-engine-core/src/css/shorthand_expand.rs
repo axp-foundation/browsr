@@ -633,11 +633,8 @@ pub(super) fn is_valid_grid_line_value(value: &str) -> bool {
 
 /// Serialize a `(start, end)` grid placement pair in shortest CSS Grid 2 form.
 pub(super) fn format_grid_placement_shorthand(start: &str, end: &str) -> String {
-    if start == "auto" && end == "auto" {
-        "auto".to_owned()
-    } else if end == "auto" {
-        start.to_owned()
-    } else if is_grid_custom_ident(start) && start == end {
+    let start_is_ident = is_grid_custom_ident(start);
+    if (start_is_ident && start == end) || (!start_is_ident && end == "auto") {
         start.to_owned()
     } else {
         format!("{start} / {end}")
@@ -905,5 +902,14 @@ mod tests {
             ]))
         );
         assert_eq!(expand_column_rule_shorthand("10px 20px"), None);
+    }
+
+    #[test]
+    fn grid_placement_shorthand_preserves_custom_ident_slash_auto() {
+        assert_eq!(format_grid_placement_shorthand("foo", "auto"), "foo / auto");
+        assert_eq!(format_grid_placement_shorthand("foo", "foo"), "foo");
+        assert_eq!(format_grid_placement_shorthand("1", "auto"), "1");
+        assert_eq!(format_grid_placement_shorthand("span 2", "auto"), "span 2");
+        assert_eq!(format_grid_placement_shorthand("auto", "auto"), "auto");
     }
 }

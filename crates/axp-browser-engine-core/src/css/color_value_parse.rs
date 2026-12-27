@@ -319,13 +319,11 @@ fn parse_relative_color(
         return None;
     }
     let origin = parse_computed_color_depth(toks[0], ctx, font_size_px, container, depth + 1)?;
-    let (ov, powerless) = convert_with_powerless(origin, target);
+    let (mut ov, powerless) = convert_with_powerless(origin, target);
     let is_rgb = target == ColorSpace::Srgb;
-    let ov = if is_rgb {
-        ov.map(|c| c.map(|v| v * 255.0))
-    } else {
-        ov
-    };
+    if is_rgb {
+        ov = ov.map(|c| c.map(|v| v * 255.0));
+    }
     let names = space_var_names(target);
     let vars = [
         (names[0], ov[0]),

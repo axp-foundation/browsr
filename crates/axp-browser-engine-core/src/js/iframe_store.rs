@@ -24,6 +24,8 @@ pub(crate) struct ChildFrameDoc {
     pub(crate) url: String,
     pub(crate) generation: u32,
     pub(crate) loaded: bool,
+    /// Script set `src`, so the document is fetched again even from an earlier URL.
+    pub(crate) refetch: bool,
     pub(crate) write_buf: String,
     pub(crate) opaque_origin: bool,
     pub(crate) allow_scripts: bool,
@@ -38,6 +40,7 @@ impl ChildFrameDoc {
             url: "about:blank".to_owned(),
             generation,
             loaded: false,
+            refetch: false,
             write_buf: String::new(),
             opaque_origin: false,
             allow_scripts: true,

@@ -63,10 +63,15 @@ impl CoreRenderer {
                 self.ingest_stylesheet_subresource(&completed);
                 Vec::new()
             }
-            _ if !(200..300).contains(&completed.status) => Vec::new(),
+            Some(SubresourceKind::Document) if !(200..300).contains(&completed.status) => {
+                self.ingest_failed_document(&completed)
+            }
             Some(SubresourceKind::Document) => self.ingest_document_subresource(&completed),
             None => Vec::new(),
         };
+        if let Some(fid) = frame_id_opt {
+            writes.extend(self.try_fire_load_event(fid));
+        }
         let mut child_writes = Vec::new();
         if let Some(fid) = frame_id_opt
             && let Some(frame) = self.frames.get_mut(&fid)
@@ -149,11 +154,8 @@ impl CoreRenderer {
                 meta.credentials,
             ));
             let done = was_pending && frame.pending_fetch_urls.is_empty();
-            (
-                done,
-                super::frame_state::schemeful_site(&frame.url),
-                normalized_origin(&frame.url),
-            )
+            let (top_site, origin) = frame.storage_key();
+            (done, top_site, origin)
         };
         if initial_done {
             if meta.request_id.is_some() {
@@ -228,10 +230,7 @@ impl CoreRenderer {
             if decoded_ok {
                 frame.layout_dirty = true;
             } else {
-                let ls_key = (
-                    super::frame_state::schemeful_site(&frame.url),
-                    normalized_origin(&frame.url),
-                );
+                let ls_key = frame.storage_key();
                 let origin = ls_key.1.clone();
                 let local_storage = self.local_storage_by_origin.entry(ls_key).or_default();
                 super::bench_subresources_dynamic::dispatch_dynamic_image_event_on_frame(
@@ -374,10 +373,7 @@ impl CoreRenderer {
         let Some(frame) = self.frames.get_mut(&frame_id) else {
             return;
         };
-        let ls_key = (
-            super::frame_state::schemeful_site(&frame.url),
-            normalized_origin(&frame.url),
-        );
+        let ls_key = frame.storage_key();
         let origin = ls_key.1.clone();
         let local_storage = self.local_storage_by_origin.entry(ls_key).or_default();
         super::bench_subresources_dynamic::dispatch_dynamic_stylesheet_event_on_frame(
@@ -641,10 +637,7 @@ impl CoreRenderer {
         let Some(frame) = self.frames.get_mut(&frame_id) else {
             return Vec::new();
         };
-        let ls_key = (
-            super::frame_state::schemeful_site(&frame.url),
-            normalized_origin(&frame.url),
-        );
+        let ls_key = frame.storage_key();
         let (already_executed, current_script) = url_opt.map_or((false, None), |raw_url| {
             mark_script_slots_executed(frame, raw_url)
         });
@@ -681,10 +674,7 @@ impl CoreRenderer {
         let Some(frame) = self.frames.get(&frame_id) else {
             return Vec::new();
         };
-        let ls_key = (
-            super::frame_state::schemeful_site(&frame.url),
-            normalized_origin(&frame.url),
-        );
+        let ls_key = frame.storage_key();
         let local_storage = self.local_storage_by_origin.entry(ls_key).or_default();
         diff_local_storage(&before_local_storage, local_storage)
     }
@@ -704,10 +694,7 @@ impl CoreRenderer {
         if frame.js_actor.is_none() {
             return;
         }
-        let ls_key = (
-            super::frame_state::schemeful_site(&frame.url),
-            normalized_origin(&frame.url),
-        );
+        let ls_key = frame.storage_key();
         let url = frame.url.clone();
         let raf_mode = frame.js_raf_mode;
         let farbling_seed = frame.js_farbling_seed;
@@ -747,10 +734,7 @@ impl CoreRenderer {
         let Some(frame) = self.frames.get_mut(&frame_id) else {
             return;
         };
-        let ls_key = (
-            super::frame_state::schemeful_site(&frame.url),
-            normalized_origin(&frame.url),
-        );
+        let ls_key = frame.storage_key();
         let origin = ls_key.1.clone();
         let local_storage = self.local_storage_by_origin.entry(ls_key).or_default();
         super::bench_subresources_dynamic::dispatch_dynamic_script_event_on_frame(

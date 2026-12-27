@@ -13,6 +13,27 @@ use super::taffy_bridge::{ContainingBlock, ExtractCtx, finite_or};
 use super::taffy_style::{BoxInsets, content_to_style_px, establishes_containing_block};
 use super::tree::{BoxPaintEffects, HitLayer, LayoutBox, Rect, Viewport};
 
+pub(super) fn root_extract_ctx(vp_w: f32, vp_h: f32) -> ExtractCtx {
+    ExtractCtx {
+        origin_x: 0.0,
+        origin_y: 0.0,
+        container_w: vp_w,
+        container_h: vp_h,
+        clip: None,
+        layer: HitLayer::Normal,
+        z_index: 0,
+        inert: false,
+        sensitive: false,
+        in_flex_or_grid: false,
+        parent_slot: None,
+        parent_box_idx: None,
+        offset_parent_slot: None,
+        containing: ContainingBlock::default(),
+        in_table_part: false,
+        depth: 0,
+    }
+}
+
 pub(super) fn make_layout_box(
     slot: &NodeSlot,
     style: &ComputedStyle,

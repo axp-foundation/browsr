@@ -237,8 +237,23 @@ pub(crate) fn has_body_onload_attr(dom: &SlabDom) -> bool {
 
 /// Fire `window.onload` or `<body onload="...">` / `<frameset onload="...">` and dispatch `load` listeners on `window`.
 pub(crate) fn dispatch_document_load_event(vm: &mut Vm) -> EcmaResult<()> {
+    crate::js::dom_constructors::advance_readiness(
+        vm,
+        None,
+        crate::dom_readiness::DocumentReadiness::Complete,
+    )?;
     crate::js::window_events::fire_at_window(vm, None, "Event", "load", false, &[])?;
     Ok(())
+}
+
+/// Fire the window `load` event unless a child frame still loads.
+///
+/// The engine fires a held event once every child frame has settled.
+pub(crate) fn fire_load_unless_iframes_load(vm: &mut Vm) -> EcmaResult<()> {
+    if crate::js::dom_constructors::main_document_has_loading_iframes(vm)? {
+        return Ok(());
+    }
+    dispatch_document_load_event(vm)
 }
 
 /// Find the first element in document order matching `predicate`.

@@ -19,8 +19,8 @@ use super::bench::collect_ordered_scripts;
 use super::frame_state::{
     FrameState, ImeTraceEvent, append_pending_fetch_hints, apply_script_to_frame,
     build_document_state, collect_pending_fetch_keys, diff_local_storage,
-    discover_subresource_hints, drain_subresource_hints, merge_local_storage_seed,
-    normalized_origin, record_ime_cancel, seed_seen_subresources,
+    discover_subresource_hints, drain_subresource_hints, normalized_origin, record_ime_cancel,
+    seed_seen_subresources,
 };
 use super::navigation::{
     NavigationCommit, append_module_url_hints, commit_navigation_frame,
@@ -44,6 +44,8 @@ pub struct CoreRenderer {
     pub(super) fetch_cache: Arc<crate::js::FetchCacheMap>,
     pub(super) pending_fetch_meta: HashMap<u64, PendingFetchMeta>,
     pub(super) local_storage_by_origin: HashMap<(String, String), HashMap<String, String>>,
+    /// The part of `local_storage_by_origin` that the host already has.
+    pub(super) saved_local_storage: HashMap<(String, String), HashMap<String, String>>,
     pub(super) bench_mode: bool,
     pub(super) allow_jit: bool,
     pub(super) autoplay_overrides: HashMap<String, PermissionDecision>,
@@ -75,6 +77,7 @@ impl CoreRenderer {
             fetch_cache: Arc::new(crate::js::FetchCacheMap::default()),
             pending_fetch_meta: HashMap::new(),
             local_storage_by_origin: HashMap::new(),
+            saved_local_storage: HashMap::new(),
             bench_mode: false,
             allow_jit: true,
             autoplay_overrides: HashMap::new(),
@@ -294,10 +297,7 @@ impl CoreRenderer {
             .frames
             .get_mut(&frame_id)
             .ok_or(CoreEngineError::UnknownFrame(frame_id))?;
-        let key = (
-            super::frame_state::schemeful_site(&frame.url),
-            normalized_origin(&frame.url),
-        );
+        let key = frame.storage_key();
         let local_storage = self.local_storage_by_origin.entry(key).or_default();
         apply_script_to_frame(frame, source, &self.fetch_cache, local_storage)
     }
@@ -389,6 +389,7 @@ impl CoreRenderer {
         if no_pending_scripts {
             local_storage_writes.extend(self.try_finalize_pending_iframes(frame_id));
         }
+        local_storage_writes.extend(self.try_fire_load_event(frame_id));
         Ok(RendererToHost::Navigated {
             tab_id,
             frame_id,
@@ -500,6 +501,8 @@ impl CoreRenderer {
             prep.local_storage_writes
                 .extend(self.try_finalize_pending_iframes(frame_id));
         }
+        prep.local_storage_writes
+            .extend(self.try_fire_load_event(frame_id));
         Ok(RendererToHost::Navigated {
             tab_id,
             frame_id,
@@ -564,10 +567,11 @@ impl CoreRenderer {
             super::frame_state::schemeful_site(url),
             normalized_origin(url),
         );
+        self.seed_local_storage(&key, local_storage_seed);
         let local_storage = self.local_storage_by_origin.entry(key).or_default();
-        merge_local_storage_seed(local_storage, local_storage_seed);
         let before_local_storage = local_storage.clone();
-        let parsed_dom = crate::dom::parse_html_chunked(html);
+        let mut parsed_dom = crate::dom::parse_html_chunked(html);
+        parsed_dom.readiness = crate::dom_readiness::DocumentReadiness::Loading;
         let mut manifest = collect_ordered_scripts(&parsed_dom, url);
         let defer_scripts = manifest.has_external;
         let skip_initial_modules = !defer_scripts && manifest.has_module_deps;
@@ -728,6 +732,7 @@ fn build_initial_frame_state(
         pending_cancelled_fetch_ids: Vec::new(),
         pending_cookie_writes: Vec::new(),
         pending_child_storage_writes: Vec::new(),
+        remote_top_site: None,
         pending_cross_process_messages: Vec::new(),
         pending_idb_ops: Vec::new(),
         pending_realtime_commands: prep.built.pending_realtime_commands,

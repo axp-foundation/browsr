@@ -57,6 +57,7 @@ impl<A: EngineAdapter + 'static> BrowserCommandService<'_, A> {
             .adapter()
             .send_input(tab.root_frame_id, event)
             .await?;
+        self.state.touch_tab(tab_id);
         if outcome.applied {
             self.state
                 .update_tab_watermark(

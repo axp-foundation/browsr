@@ -181,7 +181,7 @@ fn measure_cell_widths(
         .raw
         .slot_index
         .map_or_else(TableIntrinsicSize::default, |s| measure(s, None));
-    let (mut lo, mut hi) = (
+    let (lo, mut hi) = (
         clean_pos(m.min_width) + inset_x,
         clean_pos(m.max_width).max(clean_pos(m.min_width)) + inset_x,
     );
@@ -191,7 +191,7 @@ fn measure_cell_widths(
         } else {
             clean_pos(px) + inset_x
         };
-        (lo, hi) = (lo.max(fixed), hi.max(fixed));
+        hi = hi.max(fixed);
     }
     (lo, hi)
 }
@@ -526,4 +526,39 @@ pub(super) fn resolve_length_px(len: Length, basis: f32) -> Option<f32> {
 
 pub(super) fn clean_pos(val: f32) -> f32 {
     if val.is_finite() { val.max(0.0) } else { 0.0 }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::css::compute_styles;
+    use crate::dom::parse_html_chunked;
+    use crate::layout::{Viewport, compute_layout};
+
+    #[test]
+    fn padded_content_box_cell_does_not_grow_fixed_width_table() {
+        let html = r#"<!doctype html><style>
+            body { margin: 0; }
+            table { border-collapse: collapse; border-spacing: 0; width: 200px; }
+            td { box-sizing: content-box; padding: 0; border: 0; }
+            #c1 { padding: 0 20px; width: 100px; }
+            #c2 { width: 100px; }
+        </style><table id="t"><tr><td id="c1"></td><td id="c2"></td></tr></table>"#;
+        let dom = parse_html_chunked(html);
+        let styles = compute_styles(&dom);
+        let tree = compute_layout(&dom, &styles, Viewport::default());
+        let rect = |id: &str| {
+            let slot = (0..dom.len() as u32)
+                .find(|&i| dom.get(i).and_then(|s| s.attr("id")) == Some(id))
+                .expect("slot");
+            tree.get(slot).expect("box").bounds
+        };
+        assert!((rect("t").width - 200.0).abs() < 0.5, "t={:?}", rect("t"));
+        assert!(
+            (rect("c1").width - 120.0).abs() < 0.5,
+            "c1={:?} c2={:?}",
+            rect("c1"),
+            rect("c2")
+        );
+        assert!((rect("c2").width - 80.0).abs() < 0.5, "c2={:?}", rect("c2"));
+    }
 }

@@ -85,6 +85,7 @@ pub(super) enum RealmCommand {
     },
     DispatchLifecycle {
         state: TurnState,
+        frames_settled: bool,
         limits: JsLimits,
         base_url: Option<String>,
         fetch_cache: Arc<FetchCacheMap>,

@@ -422,11 +422,14 @@ impl JsRealmActor {
         (reply.state, reply.outcome, reply.error)
     }
 
-    /// Dispatch `DOMContentLoaded` and `window` `load` (`<body onload>`) inside the persistent realm.
+    /// Fire the `DOMContentLoaded` and window `load` events that the document has not fired yet.
+    ///
+    /// `load` waits for child frames unless `frames_settled` is set.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn dispatch_lifecycle(
         &mut self,
         state: TurnState,
+        frames_settled: bool,
         limits: JsLimits,
         base_url: Option<String>,
         fetch_cache: Arc<FetchCacheMap>,
@@ -436,6 +439,7 @@ impl JsRealmActor {
     ) -> (TurnState, JsRunOutcome, Option<CoreEngineError>) {
         let reply = self.send_or_run(RealmCommand::DispatchLifecycle {
             state,
+            frames_settled,
             limits,
             base_url,
             fetch_cache,

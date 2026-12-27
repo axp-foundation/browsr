@@ -63,12 +63,10 @@ pub(super) fn measure_table_slot<'f>(
     let (desc_w, desc_h) = measure_descendant_explicit_sizes(dom, styles, slot_idx, 0);
     let text = collect_slot_text(dom, slot_idx, 0);
     if text.is_empty() {
-        let pad_x = finite_or(style.padding.left + style.padding.right, 0.0).max(0.0);
-        let pad_y = finite_or(style.padding.top + style.padding.bottom, 0.0).max(0.0);
         return TableIntrinsicSize {
-            min_width: desc_w.max(pad_x),
-            max_width: desc_w.max(pad_x),
-            height: desc_h.max(pad_y),
+            min_width: desc_w,
+            max_width: desc_w,
+            height: desc_h,
         };
     }
     let props = TextLayoutProps {

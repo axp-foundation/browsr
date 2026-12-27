@@ -813,10 +813,12 @@ mod tests {
 
     #[test]
     fn translate_pseudo_style_maps_dimensions_and_intrinsic_keywords() {
-        let mut style = ComputedStyle::default();
-        style.display = Display::Block;
-        style.width = Length::Px(125.0);
-        style.height = Length::Px(75.0);
+        let style = ComputedStyle {
+            display: Display::Block,
+            width: Length::Px(125.0),
+            height: Length::Px(75.0),
+            ..ComputedStyle::default()
+        };
         let mut calc = CalcTable::default();
         let translated = translate_pseudo_style(
             &style,
@@ -1000,7 +1002,9 @@ mod tests {
             styles.insert(w_slot, s);
         }
         let tree = super::super::taffy_bridge::compute_layout(&dom, &styles, Viewport::default());
-        assert!((box_for_id(&dom, &tree, "h").height - 60.0).abs() < 0.5);
-        assert!((box_for_id(&dom, &tree, "w").width - 117.5).abs() < 0.5);
+        let h_box = box_for_id(&dom, &tree, "h");
+        let w_box = box_for_id(&dom, &tree, "w");
+        assert!((h_box.height - 60.0).abs() <= 0.5, "h_box={h_box:?}");
+        assert!((w_box.width - 117.5).abs() <= 0.5, "w_box={w_box:?}");
     }
 }

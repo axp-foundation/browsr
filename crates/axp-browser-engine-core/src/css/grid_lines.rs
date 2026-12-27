@@ -92,19 +92,19 @@ impl GridTrackTemplate {
         let mut line_names: Vec<Vec<String>> = vec![Vec::new()];
 
         for i in 0..insert_at {
-            if let Some(names) = self.line_names.get(i) {
-                if let Some(last) = line_names.last_mut() {
-                    last.extend(names.iter().cloned());
-                }
+            if let Some(names) = self.line_names.get(i)
+                && let Some(last) = line_names.last_mut()
+            {
+                last.extend(names.iter().cloned());
             }
             tracks.push(self.tracks[i]);
             auto_fit_flags.push(false);
             line_names.push(Vec::new());
         }
-        if let Some(names) = self.line_names.get(insert_at) {
-            if let Some(last) = line_names.last_mut() {
-                last.extend(names.iter().cloned());
-            }
+        if let Some(names) = self.line_names.get(insert_at)
+            && let Some(last) = line_names.last_mut()
+        {
+            last.extend(names.iter().cloned());
         }
         if let Some((first, rest)) = rep.line_names.split_first() {
             for _ in 0..count {
@@ -389,11 +389,11 @@ fn line_has_name(
                 let target = if is_row { b.row_start } else { b.col_start };
                 return usize::from(target) == line_no;
             }
-        } else if let Some(base) = ident.strip_suffix("-end") {
-            if let Some(b) = a.resolve_area(base) {
-                let target = if is_row { b.row_end } else { b.col_end };
-                return usize::from(target) == line_no;
-            }
+        } else if let Some(base) = ident.strip_suffix("-end")
+            && let Some(b) = a.resolve_area(base)
+        {
+            let target = if is_row { b.row_end } else { b.col_end };
+            return usize::from(target) == line_no;
         }
     }
     false
@@ -757,11 +757,12 @@ mod tests {
             }),
         };
         let exp = tpl.expand_for_space(Some(200.0), 0.0);
-        assert_eq!(exp.tracks.len(), 6);
+        // Available 200px - 20px explicit = 180px; floor(180 / 52) = 3 repeats -> 2 + 6 = 8 tracks.
+        assert_eq!(exp.tracks.len(), 8);
         assert_eq!(exp.line_names[0], vec!["start"]);
         assert_eq!(exp.line_names[1], vec!["a"]);
-        assert_eq!(exp.line_names[5], vec!["d", "e"]);
-        assert_eq!(exp.line_names[6], vec!["last"]);
+        assert_eq!(exp.line_names[7], vec!["d", "e"]);
+        assert_eq!(exp.line_names[8], vec!["last"]);
     }
 
     #[test]

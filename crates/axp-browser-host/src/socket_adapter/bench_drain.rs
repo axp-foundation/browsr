@@ -8,8 +8,8 @@ use axp_browser_ipc::{WireSubresourceHint, WireSubresourceKind};
 use super::adapter::SocketPairAdapter;
 use super::bench::MAX_SUBRESOURCE_ROUNDS;
 use super::net_bridge::{
-    FetchedSubresource, build_subresource_headers, failed_fetch_subresource,
-    fetch_page_subresources_streaming,
+    FetchedSubresource, build_subresource_headers, failed_document_subresource,
+    failed_fetch_subresource, fetch_page_subresources_streaming,
 };
 use crate::error::HostError;
 
@@ -136,8 +136,14 @@ impl SocketPairAdapter {
                 Ok(Some(_binding)) => {
                     return true;
                 }
-                Ok(None) => {}
+                Ok(None) => {
+                    // The parent process hosts this document, so a cross-site one in its place ends.
+                    if let Some(slot) = item.iframe_slot {
+                        bridge.release_child_at(frame_id, slot).await;
+                    }
+                }
                 Err(_) => {
+                    bridge.release_child_at(frame_id, iframe_slot).await;
                     let sid = self.next_stream_id.fetch_add(1, Ordering::Relaxed);
                     let mut h = build_subresource_headers(item, frame_id);
                     h.push(("content-type".to_owned(), "text/html".to_owned()));
@@ -148,7 +154,8 @@ impl SocketPairAdapter {
                 }
             }
         }
-        let child_seed = self.load_child_local_storage_seed(base_url, &child_url);
+        let top_url = self.storage_top_url(frame_id, base_url).await;
+        let child_seed = self.load_child_local_storage_seed(&top_url, &child_url);
         if !child_seed.is_empty()
             && let Ok(encoded) = serde_json::to_string(&child_seed)
             && encoded.len() <= 32 * 1024
@@ -179,13 +186,8 @@ impl SocketPairAdapter {
             .await
         {
             Ok((writes, child_writes, idb_ops)) => {
-                self.persist_local_storage_writes(base_url, writes);
-                self.persist_idb_ops(base_url, &idb_ops);
-                if !child_writes.is_empty() {
-                    let committed = self.frame_committed_origins(frame_id).await;
-                    let _ =
-                        self.persist_child_local_storage_writes(base_url, &committed, child_writes);
-                }
+                self.persist_frame_storage(frame_id, base_url, writes, child_writes, &idb_ops)
+                    .await;
                 true
             }
             Err(_) => {
@@ -216,20 +218,25 @@ impl SocketPairAdapter {
         hints: &[WireSubresourceHint],
     ) {
         for hint in hints {
-            if hint.kind != WireSubresourceKind::Fetch || hint.request_id.is_none() {
-                continue;
-            }
-            let item = failed_fetch_subresource(
-                hint.request_id,
-                hint.raw_url.clone(),
-                hint.method
-                    .as_deref()
-                    .map(str::to_ascii_uppercase)
-                    .unwrap_or_else(|| "GET".to_owned()),
-                None,
-                hint.credentials,
-                false,
-            );
+            let item = match hint.kind {
+                WireSubresourceKind::Fetch if hint.request_id.is_some() => {
+                    failed_fetch_subresource(
+                        hint.request_id,
+                        hint.raw_url.clone(),
+                        hint.method
+                            .as_deref()
+                            .map(str::to_ascii_uppercase)
+                            .unwrap_or_else(|| "GET".to_owned()),
+                        None,
+                        hint.credentials,
+                        false,
+                    )
+                }
+                WireSubresourceKind::Document => {
+                    failed_document_subresource(hint.raw_url.clone(), 0)
+                }
+                _ => continue,
+            };
             let stream_id = self.next_stream_id.fetch_add(1, Ordering::Relaxed);
             let headers = build_subresource_headers(&item, frame_id);
             let _ = self

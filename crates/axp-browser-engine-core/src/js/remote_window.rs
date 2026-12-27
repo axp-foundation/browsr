@@ -509,7 +509,11 @@ fn remote_win_set(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<Js
         return Ok(js_bool(false));
     };
     let key = arg_str(vm, args, 1);
-    Err(throw_remote_security_error(vm, target.frame_id, &key))
+    if key != "location" {
+        return Err(throw_remote_security_error(vm, target.frame_id, &key));
+    }
+    let raw = vm.format_value(arg(args, 2));
+    queue_cross_agent_navigation(vm, target.frame_id, raw, false).map(|()| js_bool(true))
 }
 
 fn remote_win_has(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
@@ -941,7 +945,7 @@ mod tests {
             .eval("remoteWin.postMessage({ ok: true }, '*');")
             .unwrap();
         realm
-            .eval("remoteWin.location.href = 'https://b.example/next';")
+            .eval("remoteWin.location = 'https://b.example/next';")
             .unwrap();
         realm
             .eval("remoteWin.location.replace('javascript:alert(1)');")
