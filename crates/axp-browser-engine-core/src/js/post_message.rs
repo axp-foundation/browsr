@@ -5,14 +5,15 @@ use std::any::Any;
 use ecmar::{EcmaResult, Handle, HostData, JsValue, Vm};
 use url::Url;
 
-use crate::js::dom_bridge::{dispatch_window_event_obj, with_bridge};
+use crate::js::dom_bridge::with_bridge;
 use crate::js::ecmar_rt::{
-    alloc_array, alloc_object, arg, define_method, define_readonly_prop, get_prop, get_this_data,
-    get_vm_data, install_host_data_object, js_null, js_str, js_undef, pin_internal_gc_root,
-    set_vm_data, throw_dom_exception, type_error,
+    alloc_array, arg, define_method, define_readonly_prop, get_prop, get_this_data, get_vm_data,
+    install_host_data_object, js_null, js_str, js_undef, pin_internal_gc_root, set_vm_data,
+    throw_dom_exception, type_error,
 };
 use crate::js::gc_roots::{push_gc_root, restore_gc_roots, save_gc_roots};
-use crate::js::iframe::child_window_store;
+use crate::js::iframe_lifecycle::with_doc_context;
+use crate::js::realm_document::with_caller_bridge;
 
 #[derive(Clone)]
 enum PostMessageTargetOrigin {
@@ -97,71 +98,32 @@ pub(crate) fn deliver_remote_message(
     if target_origin != "*" && (target_origin == "null" || target_origin != target_current_origin) {
         return Ok(());
     }
-    let target_child_gen = match target_doc_id {
-        Some(doc_id) => {
-            let gen_opt = with_bridge(vm, |st| st.child_frames.get(&doc_id).map(|c| c.generation))?;
-            let Some(generation) = gen_opt else {
-                return Ok(());
-            };
-            Some((doc_id, generation))
-        }
-        None => None,
-    };
+    if let Some(id) = target_doc_id
+        && !with_bridge(vm, |st| st.child_frames.contains_key(&id))?
+    {
+        return Ok(());
+    }
     let mark = save_gc_roots(vm);
     let res = (|| -> EcmaResult<()> {
         let data = crate::js::web_std::deserialize_value(vm, payload)?;
         push_gc_root(vm, data);
         let source = match source_local_doc {
-            Some(None) => vm
-                .get_global("window")
-                .filter(|v| !v.is_undefined())
-                .unwrap_or_else(js_null),
-            Some(Some(src_doc_id)) => {
-                let src_gen = with_bridge(vm, |st| {
-                    st.child_frames.get(&src_doc_id).map(|c| c.generation)
-                })?;
-                if let Some(g) = src_gen {
-                    let win = crate::js::iframe::get_or_create_child_window(vm, src_doc_id, g)?;
-                    crate::js::iframe_nav::wrap_frame_window_proxy(vm, win, Some(src_doc_id))?
-                } else {
-                    crate::js::remote_window::get_or_create_remote_window(vm, source_frame_id)?
-                }
-            }
-            None => crate::js::remote_window::get_or_create_remote_window(vm, source_frame_id)?,
+            Some(None) => crate::js::window_proxy::root_window_proxy(vm),
+            _ => crate::js::remote_window::get_or_create_remote_window(vm, source_frame_id)?,
         };
         push_gc_root(vm, source);
         let port_handles = crate::js::web_std::materialize_remote_ports(vm, port_ids, port_peers)?;
         for &p in &port_handles {
             push_gc_root(vm, JsValue::from_handle(p));
         }
-        let ports_arr = alloc_array(
+        fire_message(
             vm,
+            target_doc_id,
+            data,
+            source_origin,
+            source,
             port_handles.into_iter().map(JsValue::from_handle).collect(),
         )?;
-        let ev = alloc_object(vm)?;
-        let ev_val = JsValue::from_handle(ev);
-        push_gc_root(vm, ev_val);
-        let ev_type = js_str(vm, "message")?;
-        let origin_val = js_str(vm, source_origin)?;
-        define_readonly_prop(vm, ev, "type", ev_type)?;
-        define_readonly_prop(vm, ev, "data", data)?;
-        define_readonly_prop(vm, ev, "origin", origin_val)?;
-        define_readonly_prop(vm, ev, "source", source)?;
-        define_readonly_prop(vm, ev, "ports", JsValue::from_handle(ports_arr))?;
-        match target_child_gen {
-            Some((doc_id, generation)) => {
-                let _ = crate::js::iframe_lifecycle::with_child_frame_globals(
-                    vm,
-                    Some(doc_id),
-                    |vm| dispatch_child_window_message(vm, doc_id, generation, ev_val),
-                )?;
-            }
-            None => {
-                let _ = crate::js::iframe_lifecycle::with_child_frame_globals(vm, None, |vm| {
-                    dispatch_window_event_obj(vm, "message", ev_val)
-                })?;
-            }
-        }
         Ok(())
     })();
     restore_gc_roots(vm, mark);
@@ -231,69 +193,52 @@ fn resolve_post_message_source(
     vm: &mut Vm,
     sender_doc: Option<(u32, u32)>,
     sender_origin: &str,
-    deliver_to_child: bool,
 ) -> EcmaResult<JsValue> {
-    match sender_doc {
-        Some((s_doc, s_gen)) => {
-            let alive_same_origin = with_bridge(vm, |st| {
-                st.child_frames
-                    .get(&s_doc)
-                    .filter(|c| c.generation == s_gen)
-                    .is_some_and(|_| st.document_origin_for(Some(s_doc)) == sender_origin)
-            })?;
-            if !alive_same_origin {
-                return Ok(js_null());
-            }
-            let child_win = crate::js::iframe::get_or_create_child_window(vm, s_doc, s_gen)?;
-            crate::js::iframe_nav::wrap_frame_window_proxy(vm, child_win, Some(s_doc))
-        }
-        None => {
-            let root_origin = with_bridge(vm, |st| st.document_origin_for(None))?;
-            if root_origin != sender_origin {
-                return Ok(js_null());
-            }
-            let Some(root_win) = vm.get_global("window").and_then(|v| v.as_handle()) else {
-                return Ok(js_null());
-            };
-            if deliver_to_child {
-                crate::js::iframe_nav::wrap_frame_window_proxy(vm, root_win, None)
-            } else {
-                Ok(JsValue::from_handle(root_win))
-            }
-        }
+    let doc_id = sender_doc.map(|(id, _)| id);
+    let alive_same_origin = with_bridge(vm, |st| {
+        let is_alive = sender_doc.is_none_or(|(id, generation)| {
+            st.child_frames
+                .get(&id)
+                .is_some_and(|c| c.generation == generation)
+        });
+        is_alive && st.document_origin_for(doc_id) == sender_origin
+    })?;
+    if !alive_same_origin {
+        return Ok(js_null());
     }
+    crate::js::window_proxy::window_proxy_for_doc(vm, doc_id)
 }
 
-fn dispatch_child_window_message(
+/// Fire a `message` event at the window that shows `target_doc`.
+fn fire_message(
     vm: &mut Vm,
-    doc_id: u32,
-    generation: u32,
-    ev_val: JsValue,
+    target_doc: Option<u32>,
+    data: JsValue,
+    origin: &str,
+    source: JsValue,
+    ports: Vec<JsValue>,
 ) -> EcmaResult<()> {
-    let win_handle = crate::js::iframe::get_or_create_child_window(vm, doc_id, generation)?;
-    let win_val = JsValue::from_handle(win_handle);
-    if let Ok(handler) = get_prop(vm, win_handle, "onmessage")
-        && handler.as_handle().is_some_and(|ch| {
-            matches!(
-                vm.heap.cell(ch),
-                Some(ecmar::heap::CellRef::Function(_) | ecmar::heap::CellRef::NativeFn(_))
-            )
-        })
-    {
-        let _ = vm.call_value(handler, win_val, &[ev_val])?;
-    }
-    let listeners: Vec<JsValue> = child_window_store(vm)
-        .and_then(|s| s.listeners.get(&(doc_id, generation)))
-        .map(|list| {
-            list.iter()
-                .filter(|l| !l.is_document && l.event_type == "message")
-                .map(|l| l.callback)
-                .collect()
-        })
-        .unwrap_or_default();
-    for cb in listeners {
-        let _ = vm.call_value(cb, win_val, &[ev_val])?;
-    }
+    let _ = with_doc_context(vm, target_doc, |vm| {
+        let ports = JsValue::from_handle(alloc_array(vm, ports)?);
+        push_gc_root(vm, ports);
+        let origin = js_str(vm, origin)?;
+        push_gc_root(vm, origin);
+        let last_event_id = js_str(vm, "")?;
+        crate::js::window_events::fire_at_window(
+            vm,
+            target_doc,
+            "MessageEvent",
+            "message",
+            false,
+            &[
+                ("data", data),
+                ("origin", origin),
+                ("lastEventId", last_event_id),
+                ("source", source),
+                ("ports", ports),
+            ],
+        )
+    })?;
     Ok(())
 }
 
@@ -347,46 +292,33 @@ fn deliver_next_post_message(
         {
             return Ok(js_undef());
         }
-        let source = resolve_post_message_source(
-            vm,
-            entry.sender_doc,
-            &entry.sender_origin,
-            target_child.is_some(),
-        )?;
+        let target_doc = target_child.map(|(doc_id, _)| doc_id);
+        crate::js::child_realm::with_doc_realm(vm, target_doc, |vm| {
+            dispatch_post_message(vm, &entry, target_doc)
+        })
+    })();
+    restore_gc_roots(vm, mark);
+    res
+}
+
+fn dispatch_post_message(
+    vm: &mut Vm,
+    entry: &PostMessageEntry,
+    target_doc: Option<u32>,
+) -> EcmaResult<JsValue> {
+    let mark = save_gc_roots(vm);
+    let res = (|| -> EcmaResult<JsValue> {
+        let source = resolve_post_message_source(vm, entry.sender_doc, &entry.sender_origin)?;
         push_gc_root(vm, source);
-        let ports_arr = alloc_array(
+        let ports = entry.ports.iter().copied().map(JsValue::from_handle);
+        fire_message(
             vm,
-            entry
-                .ports
-                .iter()
-                .copied()
-                .map(JsValue::from_handle)
-                .collect(),
+            target_doc,
+            entry.data,
+            &entry.sender_origin,
+            source,
+            ports.collect(),
         )?;
-        let ev = alloc_object(vm)?;
-        let ev_val = JsValue::from_handle(ev);
-        push_gc_root(vm, ev_val);
-        let ev_type = js_str(vm, "message")?;
-        let origin_val = js_str(vm, &entry.sender_origin)?;
-        define_readonly_prop(vm, ev, "type", ev_type)?;
-        define_readonly_prop(vm, ev, "data", entry.data)?;
-        define_readonly_prop(vm, ev, "origin", origin_val)?;
-        define_readonly_prop(vm, ev, "source", source)?;
-        define_readonly_prop(vm, ev, "ports", JsValue::from_handle(ports_arr))?;
-        match target_child {
-            Some((doc_id, generation)) => {
-                let _ = crate::js::iframe_lifecycle::with_child_frame_globals(
-                    vm,
-                    Some(doc_id),
-                    |vm| dispatch_child_window_message(vm, doc_id, generation, ev_val),
-                )?;
-            }
-            None => {
-                let _ = crate::js::iframe_lifecycle::with_child_frame_globals(vm, None, |vm| {
-                    dispatch_window_event_obj(vm, "message", ev_val)
-                })?;
-            }
-        }
         Ok(js_undef())
     })();
     restore_gc_roots(vm, mark);
@@ -678,7 +610,7 @@ pub(crate) fn window_post_message(
     this: JsValue,
     args: &[JsValue],
 ) -> EcmaResult<JsValue> {
-    let (sender_doc, sender_origin) = with_bridge(vm, |state| {
+    let (sender_doc, sender_origin) = with_caller_bridge(vm, |state| {
         let sender_doc = state.active_doc.and_then(|doc_id| {
             state
                 .child_frames
@@ -718,10 +650,12 @@ pub(crate) fn window_post_message(
         crate::js::web_std::structured_clone_with_ports(vm, raw_msg, transfer_val)?
     };
     let target_win = if this.as_handle().is_some() {
-        crate::js::ecmar_rt::unwrap_proxy_handle(vm, this).map_or(this, JsValue::from_handle)
+        this
     } else {
         vm.get_global("window").unwrap_or_else(js_undef)
     };
+    let target_win = crate::js::ecmar_rt::unwrap_proxy_handle(vm, target_win)
+        .map_or(target_win, JsValue::from_handle);
     let root = ensure_post_message_queue(vm)?;
     if let Some(store) = vm.host_data_mut::<PostMessageQueue>(root) {
         store.entries.push(PostMessageEntry {

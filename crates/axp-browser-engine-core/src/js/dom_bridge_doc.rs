@@ -16,7 +16,7 @@ use crate::js::dom_extras::{
 };
 use crate::js::ecmar_rt::{
     alloc_object, define_accessor, define_method, define_readonly_prop, define_stateless_method,
-    get_prop, get_vm_data, install_host_data_object, js_null, js_num, js_str, js_undef, set_prop,
+    get_prop, install_host_data_object, js_null, js_num, js_str, js_undef, set_prop,
     throw_dom_exception, type_error,
 };
 use crate::js::element::{ElementHandle, STANDARD_EVENT_HANDLER_PROPS};
@@ -93,7 +93,7 @@ fn doc_get_implementation(vm: &mut Vm, _this: JsValue, _args: &[JsValue]) -> Ecm
 }
 
 fn install_document_proto_once(vm: &mut Vm, doc_proto: Handle) -> EcmaResult<()> {
-    if get_vm_data::<DocumentProtoInstalled>(vm).is_some() {
+    if crate::js::internal_roots::get_realm_state::<DocumentProtoInstalled>(vm).is_some() {
         return Ok(());
     }
     attach_document_methods(vm, doc_proto)?;
@@ -158,7 +158,7 @@ fn install_document_proto_once(vm: &mut Vm, doc_proto: Handle) -> EcmaResult<()>
             Some(Box::new(setter)),
         )?;
     }
-    crate::js::ecmar_rt::set_vm_data(vm, DocumentProtoInstalled);
+    crate::js::internal_roots::set_realm_state(vm, DocumentProtoInstalled);
     Ok(())
 }
 
@@ -623,6 +623,9 @@ impl crate::js::dom_bridge::DomBridgeState {
     pub(crate) fn document_origin_for(&self, doc_id: Option<u32>) -> String {
         if self.is_opaque_doc(doc_id) {
             return "null".to_owned();
+        }
+        if doc_id == Some(crate::js::realm_document::DETACHED_DOC_ID) {
+            return self.detached_origin.clone();
         }
         if let Some(id) = doc_id
             && let Some(child) = self.child_frames.get(&id)

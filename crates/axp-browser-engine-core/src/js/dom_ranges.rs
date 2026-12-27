@@ -17,9 +17,8 @@ use crate::js::dom_insert_helpers::{
 };
 use crate::js::ecmar_rt::{
     StatelessMethodFn, alloc_array, alloc_object_with_proto, arg, arg_f64,
-    define_stateless_accessor, define_stateless_method, get_this_data, get_vm_data,
-    install_host_data_object, js_null, pin_internal_gc_root, range_error, set_vm_data,
-    throw_dom_exception, type_error,
+    define_stateless_accessor, define_stateless_method, get_this_data, install_host_data_object,
+    js_null, range_error, throw_dom_exception, type_error,
 };
 use crate::js::element::{
     ElementHandle, collect_subtree_handles, is_ancestor_or_too_deep, make_element_object,
@@ -576,8 +575,8 @@ struct RangeProto(Handle);
 
 /// Install `Range.prototype` accessors, methods, and constants onto `proto` and cache it.
 pub(crate) fn install_range_proto(vm: &mut Vm, proto: Handle) -> EcmaResult<()> {
-    pin_internal_gc_root(vm, proto);
-    set_vm_data(vm, RangeProto(proto));
+    crate::js::internal_roots::pin_realm_gc_root(vm, proto);
+    crate::js::internal_roots::set_realm_state(vm, RangeProto(proto));
     define_stateless_accessor(
         vm,
         proto,
@@ -622,7 +621,7 @@ pub(crate) fn install_range_proto(vm: &mut Vm, proto: Handle) -> EcmaResult<()> 
 }
 
 fn ensure_range_proto(vm: &mut Vm) -> EcmaResult<Handle> {
-    if let Some(proto) = get_vm_data::<RangeProto>(vm) {
+    if let Some(proto) = crate::js::internal_roots::get_realm_state::<RangeProto>(vm) {
         return Ok(proto.0);
     }
     let proto = alloc_object_with_proto(vm, vm.object_proto())?;
@@ -683,10 +682,8 @@ fn is_range_collapsed(r: &RangeInner) -> bool {
 pub(crate) fn node_handle_to_js(vm: &mut Vm, h: ElementHandle) -> EcmaResult<JsValue> {
     let is_doc = with_doc_dom(vm, h.doc_id, |s| h.slot == s.dom.document_slot()).unwrap_or(false);
     if is_doc {
-        if h.doc_id.is_none()
-            && let Some(doc) = vm.get_global("document")
-        {
-            return Ok(doc);
+        if h.doc_id.is_none() {
+            return Ok(crate::js::child_realm::main_document(vm));
         }
         if let Some(doc_id) = h.doc_id {
             let frame_gen = crate::js::dom_bridge::with_bridge(vm, |s| {
@@ -995,7 +992,8 @@ mod tests {
             var iframeDocRange = f.contentDocument.createRange();
             var iframeOk = (typeof iframeRange === "object") &&
                 (typeof f.contentWindow.StaticRange === "function") &&
-                (iframeDocRange instanceof Range) &&
+                (iframeDocRange instanceof f.contentWindow.Range) &&
+                !(iframeDocRange instanceof Range) &&
                 (iframeDocRange.startContainer === f.contentDocument);
 
             document.getElementById("out").textContent = [staticOk, dtErr, attrErr, iframeOk].join("|");

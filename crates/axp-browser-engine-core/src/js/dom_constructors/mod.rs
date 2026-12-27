@@ -19,9 +19,8 @@ pub(crate) use interfaces::{
     char_data_after, char_data_before, char_data_replace_with, node_prepend,
 };
 pub(crate) use lifecycle::{
-    LifecycleListenerStore, dispatch_lifecycle_event, dispatch_window_event_obj,
-    document_add_event_listener, document_dispatch_event, document_remove_event_listener,
-    window_add_event_listener, window_dispatch_event, window_remove_event_listener,
+    dispatch_dom_content_loaded, document_add_event_listener, document_dispatch_event,
+    document_remove_event_listener,
 };
 pub(crate) use registry::{
     clear_doc_custom_elements, html_element_ctor, install_custom_elements_api,

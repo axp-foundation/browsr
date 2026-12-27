@@ -7,9 +7,8 @@ use url::Url;
 
 use crate::js::dom_bridge::{check_string_limit, with_bridge};
 use crate::js::ecmar_rt::{
-    alloc_object, arg, arg_str, define_accessor, define_method, define_readonly_prop,
-    get_vm_data_mut, js_num, js_str, js_undef, range_error, set_prop, set_vm_data,
-    throw_dom_exception, type_error,
+    alloc_object, arg, arg_str, define_accessor, define_method, get_vm_data_mut, js_num, js_undef,
+    range_error, set_prop, throw_dom_exception, type_error,
 };
 use crate::js::location::update_document_url;
 use crate::js::web_std::{SerializedValue, deserialize_value, serialize_for_transfer};
@@ -43,7 +42,7 @@ pub(crate) fn evict_doc_history(vm: &mut Vm, doc_id: u32) {
 
 /// Install `window.history` and global `history` onto `vm` and `window_obj`.
 pub(crate) fn install_history_api(vm: &mut Vm, window_obj: Handle) -> EcmaResult<()> {
-    set_vm_data(vm, HistoryStore::default());
+    crate::js::ecmar_rt::init_vm_data(vm, HistoryStore::default());
 
     let history_obj = alloc_object(vm)?;
     define_accessor(
@@ -311,15 +310,13 @@ fn navigate_history_delta(vm: &mut Vm, delta: isize) -> EcmaResult<JsValue> {
     };
     let _ = update_document_url(vm, entry.url.clone())?;
     let state_val = deserialize_value(vm, &entry.state)?;
-    let event_obj = alloc_object(vm)?;
-    let ev_type = js_str(vm, "popstate")?;
-    define_readonly_prop(vm, event_obj, "type", ev_type)?;
-    define_readonly_prop(vm, event_obj, "state", state_val)?;
-    crate::js::iframe_lifecycle::dispatch_window_event_for_doc(
+    crate::js::window_events::fire_at_window(
         vm,
         doc_id,
+        "PopStateEvent",
         "popstate",
-        JsValue::from_handle(event_obj),
+        false,
+        &[("state", state_val)],
     )?;
     Ok(js_undef())
 }

@@ -10,7 +10,9 @@ use crate::css::{parse_selector_list_strict, selector_list_matches};
 use crate::dom::SlabDom;
 use crate::error::CoreEngineError;
 use crate::js::backend::{JsLimits, JsRunOutcome, StoragePair, WatchdogTimer};
-use crate::js::dom_bridge::{DomBridgeState, FetchCacheMap, dispatch_lifecycle_event, with_bridge};
+use crate::js::dom_bridge::{
+    DomBridgeState, FetchCacheMap, dispatch_dom_content_loaded, with_bridge,
+};
 use crate::js::ecmar_rt::rejected_promise_reason;
 use crate::js::events::dispatch_event_with_key;
 use crate::js::iframe::{dispatch_iframe_lifecycle_and_load, eval_child_script_in_context};
@@ -350,7 +352,7 @@ impl FrameJsRealm {
             );
         };
         let res = with_turn_stop(realm.vm_mut(), limits, |vm| {
-            dispatch_lifecycle_event(vm, "DOMContentLoaded")
+            dispatch_dom_content_loaded(vm, None)
                 .map_err(|e| CoreEngineError::Script(e.to_string()))?;
             drain_all_microtasks_watched(shared, vm, Some(&watchdog))?;
             dispatch_document_load_event(vm).map_err(|e| CoreEngineError::Script(e.to_string()))?;

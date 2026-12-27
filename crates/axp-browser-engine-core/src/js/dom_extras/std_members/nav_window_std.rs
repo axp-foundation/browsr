@@ -10,7 +10,6 @@ use ecmar::{EcmaResult, Handle, JsValue, Vm};
 
 use crate::canvas2d::{MAX_CANVAS_BYTES, MAX_CANVAS_DIM};
 use crate::js::dom_bridge::{JsPendingFetch, with_bridge};
-use crate::js::dom_constructors::dispatch_window_event_obj;
 use crate::js::ecmar_rt::{
     alloc_array, alloc_object, arg, arg_str, define_accessor, define_method, define_readonly_prop,
     get_prop, js_bool, js_null, js_num, js_str, js_undef, range_error, set_prop,
@@ -197,26 +196,8 @@ fn window_report_error(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaRes
     } else {
         vm.format_value(err_val)
     };
-    let ev_val = if let Some(ev_ctor) = vm.get_global("Event") {
-        let ev_init = alloc_object(vm)?;
-        set_prop(vm, ev_init, "bubbles", js_bool(false))?;
-        set_prop(vm, ev_init, "cancelable", js_bool(true))?;
-        let ev_type = js_str(vm, "error")?;
-        construct_js(vm, ev_ctor, &[ev_type, JsValue::from_handle(ev_init)])?
-    } else {
-        let obj = alloc_object(vm)?;
-        let ev_type = js_str(vm, "error")?;
-        set_prop(vm, obj, "type", ev_type)?;
-        set_prop(vm, obj, "bubbles", js_bool(false))?;
-        set_prop(vm, obj, "cancelable", js_bool(true))?;
-        JsValue::from_handle(obj)
-    };
-    if let Some(ev) = ev_val.as_handle() {
-        let ev_msg = js_str(vm, &msg)?;
-        set_prop(vm, ev, "error", err_val)?;
-        set_prop(vm, ev, "message", ev_msg)?;
-    }
-    dispatch_window_event_obj(vm, "error", ev_val)?;
+    let doc_id = crate::js::iframe_lifecycle::active_doc_id(vm);
+    crate::js::window_events::fire_window_error(vm, doc_id, &msg, Some(err_val))?;
     Ok(js_undef())
 }
 

@@ -6,12 +6,10 @@ use std::rc::Rc;
 
 use ecmar::{EcmaResult, Handle, HostCollection, HostData, JsValue, PropertyAttributes, Vm};
 
-use crate::js::dom_bridge::{
-    DomBridgeState, check_string_limit, dispatch_window_event_obj, with_bridge,
-};
+use crate::js::dom_bridge::{DomBridgeState, check_string_limit, with_bridge};
 use crate::js::ecmar_rt::{
-    alloc_object, arg_f64, arg_str, define_readonly_prop, get_this_data, js_null, js_num, js_str,
-    js_undef, pin_internal_gc_root, set_prop, throw_dom_exception, type_error,
+    arg_f64, arg_str, get_this_data, js_null, js_num, js_str, js_undef, set_prop,
+    throw_dom_exception, type_error,
 };
 use crate::js::web_apis::arg_str_cow;
 
@@ -185,8 +183,8 @@ pub(crate) fn install_web_storage(vm: &mut Vm, window_obj: Handle) -> EcmaResult
             PropertyAttributes::new(false, false, true),
         )?;
     }
-    pin_internal_gc_root(vm, storage_ctor);
-    pin_internal_gc_root(vm, storage_proto);
+    crate::js::internal_roots::pin_realm_gc_root(vm, storage_ctor);
+    crate::js::internal_roots::pin_realm_gc_root(vm, storage_proto);
     let storage_ctor_val = JsValue::from_handle(storage_ctor);
     set_prop(vm, window_obj, "Storage", storage_ctor_val)?;
     vm.set_global("Storage", storage_ctor_val);
@@ -343,8 +341,6 @@ fn dispatch_storage_event(
     url: &str,
     storage_area: JsValue,
 ) -> EcmaResult<()> {
-    let event_obj = alloc_object(vm)?;
-    let ev_type = js_str(vm, "storage")?;
     let key_js = match key {
         Some(k) => js_str(vm, k)?,
         None => js_null(),
@@ -358,13 +354,21 @@ fn dispatch_storage_event(
         None => js_null(),
     };
     let url_js = js_str(vm, url)?;
-    define_readonly_prop(vm, event_obj, "type", ev_type)?;
-    define_readonly_prop(vm, event_obj, "key", key_js)?;
-    define_readonly_prop(vm, event_obj, "oldValue", old_js)?;
-    define_readonly_prop(vm, event_obj, "newValue", new_js)?;
-    define_readonly_prop(vm, event_obj, "url", url_js)?;
-    define_readonly_prop(vm, event_obj, "storageArea", storage_area)?;
-    dispatch_window_event_obj(vm, "storage", JsValue::from_handle(event_obj))
+    crate::js::window_events::fire_at_window(
+        vm,
+        None,
+        "StorageEvent",
+        "storage",
+        false,
+        &[
+            ("key", key_js),
+            ("oldValue", old_js),
+            ("newValue", new_js),
+            ("url", url_js),
+            ("storageArea", storage_area),
+        ],
+    )?;
+    Ok(())
 }
 
 fn storage_set_item(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {

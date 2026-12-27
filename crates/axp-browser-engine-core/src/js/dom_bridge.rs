@@ -8,21 +8,23 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use axp_browser_ipc::WireCredentialsMode;
 use ecmar::{EcmaError, EcmaResult, Handle, JsValue, Vm};
 
-use crate::dom::{NO_NODE, NodeKind, SlabDom};
+use crate::dom::{NodeKind, SlabDom};
 use crate::engine::{CrossAgentMessage, EngineFrameTree};
 use crate::js::backend::{JsFetchResponse, JsLimits};
 pub(crate) use crate::js::dom_bridge_doc::{
     build_document_object_for, find_body_slot_fast, find_title_slot_fast,
 };
 pub(crate) use crate::js::dom_bridge_install::{RootWindowRef, install_dom_globals};
-pub(crate) use crate::js::dom_constructors::{dispatch_lifecycle_event, dispatch_window_event_obj};
+pub(crate) use crate::js::dom_constructors::dispatch_dom_content_loaded;
 use crate::js::dom_index::FxHashMap;
-use crate::js::ecmar_rt::{
-    PromoteOutcome, arg_str, cache_weak_wrapper, cache_wrapper, detached_reclaim_threshold,
-    evict_wrappers, get_cached_wrapper, get_vm_data, has_cached_wrapper,
-    mark_detached_full_gc_done, range_error, record_detached_reclaim_and_needs_full_gc,
-    should_trigger_detached_reclaim, sweep_dead_weak_wrappers, update_detached_reclaim_threshold,
+pub(crate) use crate::js::dom_node_budget::{
+    ensure_dom_node_budget, is_node_connected, remaining_dom_node_budget,
 };
+use crate::js::ecmar_rt::{
+    PromoteOutcome, arg_str, cache_weak_wrapper, cache_wrapper, evict_wrappers, get_cached_wrapper,
+    get_vm_data, range_error,
+};
+use crate::js::realm_document::DETACHED_DOC_ID;
 
 pub(super) const MAX_CONNECT_HOPS: usize = 65_536;
 pub(crate) use super::dom_bridge_wrappers::promote_subtree_wrappers;
@@ -66,188 +68,6 @@ pub(crate) fn cache_detached_element_wrapper(
 /// Evict removed nodes' cached JS wrappers.
 pub(crate) fn evict_element_wrappers(vm: &mut Vm, doc_id: Option<u32>, nodes: &[(u32, u32)]) {
     evict_wrappers(vm, doc_id, nodes);
-}
-
-/// Return `true` when `slot` is connected to `dom`'s root document node.
-#[must_use]
-pub(crate) fn is_node_connected(dom: &SlabDom, slot: u32) -> bool {
-    let doc_slot = dom.document_slot();
-    let mut cur = slot;
-    for _ in 0..MAX_CONNECT_HOPS {
-        if cur == doc_slot {
-            return true;
-        }
-        let Some(node) = dom.get(cur) else {
-            return false;
-        };
-        if node.parent != NO_NODE {
-            cur = node.parent;
-            continue;
-        }
-        if matches!(node.kind, NodeKind::ShadowRoot(_))
-            && let Some(host) = node.shadow_host
-        {
-            cur = host;
-            continue;
-        }
-        return false;
-    }
-    false
-}
-
-/// Sweep dead weak wrappers and reclaim unreachable detached DOM subtrees.
-pub(crate) fn reclaim_dead_detached_dom_nodes(vm: &mut Vm) -> usize {
-    crate::js::ecmar_rt::sweep_dead_tree_groups(vm);
-    let dead = sweep_dead_weak_wrappers(vm);
-    if dead.is_empty() {
-        return 0;
-    }
-    let swept = dead.len();
-    let mut reclaimed_keys: Vec<(Option<u32>, u32, u32)> = Vec::new();
-    let _ = with_bridge(vm, |state| {
-        let mut stack = Vec::new();
-        for (doc_id, slot, generation) in dead {
-            if crate::js::ecmar_rt::has_live_tree_group(vm, doc_id, slot, generation) {
-                continue;
-            }
-            let mut reclaim = false;
-            let mut ns_keys = Vec::new();
-            let has_ns = !state.element_namespaces.is_empty();
-            let mut tpl_frags = Vec::new();
-            let dom_opt = if state.active_doc == doc_id {
-                Some(&mut state.dom)
-            } else {
-                doc_id
-                    .and_then(|id| state.child_frames.get_mut(&id))
-                    .map(|c| &mut c.dom)
-            };
-            let Some(dom) = dom_opt else { continue };
-            let Some(node) = dom.get_checked(slot, generation) else {
-                continue;
-            };
-            if slot == dom.document_slot()
-                || matches!(node.kind, NodeKind::Document)
-                || node.parent != NO_NODE
-                || node.shadow_host.is_some()
-                || crate::js::focus_forms::template_owner_slot(vm, doc_id, slot, generation)
-                    .is_some()
-            {
-                continue;
-            }
-            stack.clear();
-            stack.push(slot);
-            let mut any_live_wrapper = false;
-            while let Some(idx) = stack.pop() {
-                let Some(n) = dom.get(idx) else { continue };
-                if has_cached_wrapper(vm, doc_id, n.slot_index, n.generation) {
-                    any_live_wrapper = true;
-                    break;
-                }
-                if has_ns {
-                    ns_keys.push((doc_id, n.slot_index, n.generation));
-                }
-                if let Some((frag_slot, _)) = crate::js::focus_forms::template_content_slot(
-                    vm,
-                    doc_id,
-                    n.slot_index,
-                    n.generation,
-                ) {
-                    tpl_frags.push(frag_slot);
-                    stack.push(frag_slot);
-                }
-                stack.extend(n.shadow_root);
-                stack.extend(n.children.iter().copied());
-            }
-            if !any_live_wrapper {
-                for frag_slot in tpl_frags {
-                    let _ = dom.remove_subtree(frag_slot);
-                }
-                reclaim = dom.remove_subtree(slot) > 0;
-            }
-            if reclaim {
-                reclaimed_keys.push((doc_id, slot, generation));
-                if has_ns {
-                    for key in ns_keys {
-                        state.element_namespaces.remove(&key);
-                    }
-                }
-            }
-        }
-    });
-    if !reclaimed_keys.is_empty() {
-        crate::js::focus_forms::evict_template_fragment_keys(vm, &reclaimed_keys);
-    }
-    swept
-}
-
-fn live_and_limit(vm: &Vm, doc_id: Option<u32>) -> EcmaResult<(usize, usize)> {
-    with_bridge(vm, |state| {
-        let live = state.dom_for(doc_id).map_or(0, SlabDom::len);
-        (live, state.limits.max_created_elements)
-    })
-}
-
-/// Ensure `doc_id` can allocate `needed` more live DOM nodes within `max_created_elements`.
-///
-/// Reclaims unreachable detached nodes (and runs GC only on budget exhaustion) before reporting
-/// the limit hit.
-pub(crate) fn ensure_dom_node_budget(
-    vm: &mut Vm,
-    doc_id: Option<u32>,
-    needed: usize,
-) -> EcmaResult<bool> {
-    let (live, limit) = live_and_limit(vm, doc_id)?;
-    if live.saturating_add(needed) <= limit {
-        if should_trigger_detached_reclaim(vm) {
-            let threshold = detached_reclaim_threshold(vm);
-            let swept = reclaim_dead_detached_dom_nodes(vm);
-            if record_detached_reclaim_and_needs_full_gc(vm, swept, threshold) {
-                let _ = vm.collect_garbage();
-                let _ = reclaim_dead_detached_dom_nodes(vm);
-                mark_detached_full_gc_done(vm);
-            }
-            update_detached_reclaim_threshold(vm);
-        }
-        return Ok(true);
-    }
-    reclaim_dead_detached_dom_nodes(vm);
-    let (live, limit) = live_and_limit(vm, doc_id)?;
-    if live.saturating_add(needed) <= limit {
-        update_detached_reclaim_threshold(vm);
-        return Ok(true);
-    }
-    let _ = vm.collect_garbage();
-    let _ = reclaim_dead_detached_dom_nodes(vm);
-    mark_detached_full_gc_done(vm);
-    update_detached_reclaim_threshold(vm);
-    let (live, limit) = live_and_limit(vm, doc_id)?;
-    Ok(live.saturating_add(needed) <= limit)
-}
-
-/// Return remaining live DOM node budget for `doc_id`, reclaiming detached nodes if exhausted.
-pub(crate) fn remaining_dom_node_budget(vm: &mut Vm, doc_id: Option<u32>) -> EcmaResult<usize> {
-    let (live, limit) = live_and_limit(vm, doc_id)?;
-    if live < limit {
-        if should_trigger_detached_reclaim(vm) {
-            let threshold = detached_reclaim_threshold(vm);
-            let swept = reclaim_dead_detached_dom_nodes(vm);
-            if record_detached_reclaim_and_needs_full_gc(vm, swept, threshold) {
-                let _ = vm.collect_garbage();
-                let _ = reclaim_dead_detached_dom_nodes(vm);
-                mark_detached_full_gc_done(vm);
-            }
-            update_detached_reclaim_threshold(vm);
-            let (live, limit) = live_and_limit(vm, doc_id)?;
-            return Ok(limit.saturating_sub(live));
-        }
-        return Ok(limit.saturating_sub(live));
-    }
-    let _ = vm.collect_garbage();
-    let _ = reclaim_dead_detached_dom_nodes(vm);
-    mark_detached_full_gc_done(vm);
-    update_detached_reclaim_threshold(vm);
-    let (live, limit) = live_and_limit(vm, doc_id)?;
-    Ok(limit.saturating_sub(live))
 }
 
 pub use crate::js::http_cache::JsPendingFetch;
@@ -295,6 +115,12 @@ pub(crate) struct DomBridgeState {
     /// Explicit effective domain overrides set via `document.domain = ...`, keyed by `doc_id`.
     pub(crate) effective_domains: FxHashMap<Option<u32>, String>,
     pub(crate) active_doc: Option<u32>,
+    /// Document of removed frames. Holds the main document while a removed document is active.
+    pub(crate) detached_dom: SlabDom,
+    /// Serialized origin of the active removed document.
+    pub(crate) detached_origin: String,
+    /// `true` when the active removed document had a sandboxed opaque origin.
+    pub(crate) detached_opaque: bool,
     /// Active `<script>` element `(doc_id, slot, generation)` while executing a classic script.
     pub(crate) current_script: Option<(Option<u32>, u32, u32)>,
     origin: Instant,
@@ -361,6 +187,9 @@ impl DomBridgeState {
             xml_docs: HashSet::new(),
             effective_domains: FxHashMap::default(),
             active_doc: None,
+            detached_dom: SlabDom::new(),
+            detached_origin: String::new(),
+            detached_opaque: true,
             current_script: None,
             origin: Instant::now(),
             virtual_elapsed_ms: None,
@@ -442,9 +271,11 @@ impl DomBridgeState {
         if self.active_doc == doc_id {
             Some(&self.dom)
         } else {
-            self.child_frames
-                .get(&doc_id.or(self.active_doc)?)
-                .map(|c| &c.dom)
+            let id = doc_id.or(self.active_doc)?;
+            if id == DETACHED_DOC_ID {
+                return Some(&self.detached_dom);
+            }
+            self.child_frames.get(&id).map(|c| &c.dom)
         }
     }
 
@@ -457,7 +288,12 @@ impl DomBridgeState {
         let dom = if self.active_doc == doc_id {
             &mut self.dom
         } else {
-            &mut self.child_frames.get_mut(&doc_id.or(self.active_doc)?)?.dom
+            let id = doc_id.or(self.active_doc)?;
+            if id == DETACHED_DOC_ID {
+                &mut self.detached_dom
+            } else {
+                &mut self.child_frames.get_mut(&id)?.dom
+            }
         };
         Some((dom, &mut self.dom_mutated, &self.limits, has_frames))
     }
@@ -622,6 +458,9 @@ impl DomBridgeState {
     /// then holds the flag, because `child_frames` lists only non-primary documents.
     pub(crate) fn is_opaque_doc(&self, doc_id: Option<u32>) -> bool {
         match doc_id {
+            Some(DETACHED_DOC_ID) => {
+                self.active_doc != Some(DETACHED_DOC_ID) || self.detached_opaque
+            }
             Some(id) => self.child_frames.get(&id).is_some_and(|c| c.opaque_origin),
             None => self
                 .frame_tree
@@ -687,13 +526,25 @@ impl BridgeData {
 }
 
 /// Borrow [`DomBridgeState`] mutably for a short synchronous operation.
+///
+/// The document of the current realm is the active document while `f` runs.
 pub(crate) fn with_bridge<R>(vm: &Vm, f: impl FnOnce(&mut DomBridgeState) -> R) -> EcmaResult<R> {
+    with_bridge_in_realm(vm, vm.current_realm(), f)
+}
+
+/// Borrow [`DomBridgeState`] mutably with the document of `realm` active.
+pub(crate) fn with_bridge_in_realm<R>(
+    vm: &Vm,
+    realm: ecmar::RealmId,
+    f: impl FnOnce(&mut DomBridgeState) -> R,
+) -> EcmaResult<R> {
     let data = get_vm_data::<BridgeData>(vm)
         .ok_or_else(|| EcmaError::TypeError("DOM bridge not initialized".into()))?;
     let mut guard = data
         .inner
         .try_borrow_mut()
         .map_err(|_| EcmaError::TypeError("DOM bridge re-entrancy error".into()))?;
+    crate::js::realm_document::activate_realm_document(vm, realm, &mut guard);
     Ok(f(&mut guard))
 }
 
@@ -789,6 +640,7 @@ pub(super) use super::dom_bridge_query::{
 mod tests {
     use super::*;
     use crate::dom::parse_html_chunked;
+    use crate::js::dom_node_budget::reclaim_dead_detached_dom_nodes;
 
     #[test]
     fn elapsed_ms_uses_deterministic_virtual_clock_when_active() {

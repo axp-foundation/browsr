@@ -4,7 +4,7 @@ use ecmar::{EcmaResult, Handle, JsValue, Vm};
 
 use crate::js::ecmar_rt::{
     alloc_object, arg, arg_f64, define_accessor, define_method, define_readonly_prop, get_prop,
-    get_this_data, install_host_data_object, js_bool, js_num, js_str, js_undef,
+    get_this_data, get_vm_data, install_host_data_object, js_bool, js_num, js_str, js_undef,
     make_dom_exception_obj, make_rejected_promise, make_resolved_promise, make_type_error_obj,
     pin_internal_gc_root, range_error, set_prop, set_vm_data, type_error,
 };
@@ -62,9 +62,11 @@ fn register_xr_ctor(
 
 /// Install `navigator.xr` and all WebXR Device API 1.0 constructors on `window` and `globalThis`.
 pub(crate) fn install_webxr_apis(vm: &mut Vm, window: Handle) -> EcmaResult<()> {
-    let holder = install_host_data_object(vm, None, XrRuntimeState::default())?;
-    pin_internal_gc_root(vm, holder);
-    set_vm_data(vm, XrRuntimeRoot(holder));
+    if get_vm_data::<XrRuntimeRoot>(vm).is_none() {
+        let holder = install_host_data_object(vm, None, XrRuntimeState::default())?;
+        pin_internal_gc_root(vm, holder);
+        set_vm_data(vm, XrRuntimeRoot(holder));
+    }
 
     let et_proto = event_target_proto(vm);
     let ev_proto = event_proto(vm);
@@ -137,27 +139,27 @@ pub(crate) fn install_webxr_apis(vm: &mut Vm, window: Handle) -> EcmaResult<()> 
     )?;
     set_proto_chain(vm, ref_space_event_proto, ev_proto);
 
-    if let Some(state) = xr_runtime_mut(vm) {
-        state.protos = XrPrototypes {
-            system_proto: Some(system_proto),
-            session_proto: Some(session_proto),
-            frame_proto: Some(frame_proto),
-            render_state_proto: Some(render_state_proto),
-            space_proto: Some(space_proto),
-            ref_space_proto: Some(ref_space_proto),
-            pose_proto: Some(pose_proto),
-            viewer_pose_proto: Some(viewer_pose_proto),
-            view_proto: Some(view_proto),
-            rigid_transform_proto: Some(rigid_transform_proto),
-            viewport_proto: Some(viewport_proto),
-            webgl_layer_proto: Some(webgl_layer_proto),
-            input_source_proto: Some(input_source_proto),
-            input_source_array_proto: Some(input_source_array_proto),
-            session_event_proto: Some(session_event_proto),
-            input_source_event_proto: Some(input_source_event_proto),
-            ref_space_event_proto: Some(ref_space_event_proto),
-        };
-    }
+    let protos = XrPrototypes {
+        system_proto: Some(system_proto),
+        session_proto: Some(session_proto),
+        frame_proto: Some(frame_proto),
+        render_state_proto: Some(render_state_proto),
+        space_proto: Some(space_proto),
+        ref_space_proto: Some(ref_space_proto),
+        pose_proto: Some(pose_proto),
+        viewer_pose_proto: Some(viewer_pose_proto),
+        view_proto: Some(view_proto),
+        rigid_transform_proto: Some(rigid_transform_proto),
+        viewport_proto: Some(viewport_proto),
+        webgl_layer_proto: Some(webgl_layer_proto),
+        input_source_proto: Some(input_source_proto),
+        input_source_array_proto: Some(input_source_array_proto),
+        session_event_proto: Some(session_event_proto),
+        input_source_event_proto: Some(input_source_event_proto),
+        ref_space_event_proto: Some(ref_space_event_proto),
+    };
+    protos.pin(vm);
+    crate::js::internal_roots::set_realm_state(vm, protos);
 
     install_navigator_xr(vm, window, system_proto)?;
     Ok(())
@@ -310,8 +312,8 @@ fn system_request_session(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> Ecma
         return make_rejected_promise(vm, err);
     }
     let doc_id = active_doc_id(vm);
-    let proto = xr_runtime(vm)
-        .and_then(|s| s.protos.session_proto)
+    let proto = crate::js::internal_roots::get_realm_state::<super::types::XrPrototypes>(vm)
+        .and_then(|p| p.session_proto)
         .or_else(|| vm.object_proto());
     let (id, session_count) = xr_runtime(vm)
         .map(|s| (s.next_session_id.saturating_add(1), s.sessions.len()))

@@ -1,17 +1,23 @@
-//! Internal GC root pinning on the root realm's `Object.prototype` without exposing properties.
+//! Per-realm host state and internal GC roots, kept on `Object.prototype` without exposing properties.
 
-use std::any::Any;
+use std::any::{Any, TypeId};
+use std::collections::HashMap;
 
 use ecmar::{Handle, HostData, JsValue, RealmId, Vm};
 
 struct VmInternalGcRootsOwner(Handle);
 
+/// Host data of one realm, stored on that realm's `Object.prototype`.
+///
+/// The prototype lives exactly as long as its realm, also after `drop_realm` while script still
+/// refers to the realm. A function taken from a removed iframe keeps its prototypes this way.
 #[derive(Default)]
-struct VmInternalGcRoots {
+struct RealmHostData {
     handles: Vec<Handle>,
+    states: HashMap<TypeId, Box<dyn Any>>,
 }
 
-impl HostData for VmInternalGcRoots {
+impl HostData for RealmHostData {
     fn as_any(&self) -> &dyn Any {
         self
     }
@@ -24,6 +30,67 @@ impl HostData for VmInternalGcRoots {
         for &h in &self.handles {
             visitor(JsValue::from_handle(h));
         }
+    }
+}
+
+fn realm_host_data(vm: &Vm) -> Option<&RealmHostData> {
+    vm.host_data::<RealmHostData>(vm.object_proto()?)
+}
+
+fn ensure_realm_host_data(vm: &mut Vm, owner: Handle) -> Option<&mut RealmHostData> {
+    if vm.host_data::<RealmHostData>(owner).is_none()
+        && let Err(err) = vm.set_host_data(owner, Box::new(RealmHostData::default()))
+    {
+        debug_assert!(
+            false,
+            "failed to attach host data to Object.prototype: {err}"
+        );
+        return None;
+    }
+    vm.host_data_mut::<RealmHostData>(owner)
+}
+
+/// Store `data` for the current realm only.
+pub(crate) fn set_realm_state<T: 'static>(vm: &mut Vm, data: T) {
+    if let Some(owner) = vm.object_proto()
+        && let Some(host) = ensure_realm_host_data(vm, owner)
+    {
+        host.states.insert(TypeId::of::<T>(), Box::new(data));
+    }
+}
+
+/// Borrow the state of type `T` that belongs to the current realm.
+#[must_use]
+pub(crate) fn get_realm_state<T: 'static>(vm: &Vm) -> Option<&T> {
+    realm_host_data(vm)?
+        .states
+        .get(&TypeId::of::<T>())?
+        .downcast_ref()
+}
+
+/// Mutably borrow the state of type `T` that belongs to the current realm.
+#[must_use]
+pub(crate) fn get_realm_state_mut<T: 'static>(vm: &mut Vm) -> Option<&mut T> {
+    let owner = vm.object_proto()?;
+    vm.host_data_mut::<RealmHostData>(owner)?
+        .states
+        .get_mut(&TypeId::of::<T>())?
+        .downcast_mut()
+}
+
+/// Return `true` when `handle` is the `Object.prototype` of any realm with web APIs.
+#[must_use]
+pub(crate) fn is_object_prototype(vm: &Vm, handle: Handle) -> bool {
+    vm.object_proto() == Some(handle) || vm.host_data::<RealmHostData>(handle).is_some()
+}
+
+/// Keep `handle` alive for as long as the current realm lives.
+pub(crate) fn pin_realm_gc_root(vm: &mut Vm, handle: Handle) {
+    if let Some(owner) = vm.object_proto()
+        && let Some(host) = ensure_realm_host_data(vm, owner)
+        && !host.handles.contains(&handle)
+    {
+        host.handles.push(handle);
     }
 }
 
@@ -55,22 +122,10 @@ pub(crate) fn pin_internal_gc_root(vm: &mut Vm, handle: Handle) {
         vm.set_host_state(VmInternalGcRootsOwner(proto));
         proto
     };
-    if let Some(roots) = vm.host_data_mut::<VmInternalGcRoots>(owner) {
-        if !roots.handles.contains(&handle) {
-            roots.handles.push(handle);
-        }
-        return;
-    }
-    if let Err(err) = vm.set_host_data(
-        owner,
-        Box::new(VmInternalGcRoots {
-            handles: vec![handle],
-        }),
-    ) {
-        debug_assert!(
-            false,
-            "failed to attach internal GC roots host data to root Object.prototype: {err}"
-        );
+    if let Some(host) = ensure_realm_host_data(vm, owner)
+        && !host.handles.contains(&handle)
+    {
+        host.handles.push(handle);
     }
 }
 

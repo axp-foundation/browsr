@@ -11,7 +11,7 @@ use crate::js::dom_bridge::with_bridge;
 use crate::js::ecmar_rt::{
     arg, arg_str, define_method, define_readonly_prop, dom_exception, get_prop, get_this_data,
     get_vm_data, get_vm_data_mut, install_host_data_object, js_num, js_str, make_resolved_promise,
-    set_prop, set_vm_data, type_error,
+    set_prop, type_error,
 };
 use crate::js::fetch_response::ResponseBlobData;
 
@@ -77,7 +77,7 @@ pub(crate) fn snapshot_blobs(vm: &Vm) -> HashMap<String, (Vec<u8>, String)> {
 
 /// Register the global `Blob` constructor.
 pub(crate) fn install_blob_api(vm: &mut Vm, window: Handle) -> EcmaResult<()> {
-    set_vm_data(vm, BlobStore::default());
+    crate::js::ecmar_rt::init_vm_data(vm, BlobStore::default());
     let (ctor_handle, proto) = vm.create_constructor(Box::new(blob_ctor))?;
     crate::js::ecmar_rt::define_to_string_tag(vm, proto, "Blob")?;
     let ctor_val = JsValue::from_handle(ctor_handle);

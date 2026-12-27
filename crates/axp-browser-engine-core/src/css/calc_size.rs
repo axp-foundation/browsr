@@ -221,18 +221,17 @@ fn negate_cs_expr(expr: CsExpr) -> CsExpr {
 fn find_cs_add_sub(s: &str) -> Option<(usize, bool)> {
     let bytes = s.as_bytes();
     let mut depth = 0usize;
-    for i in 0..bytes.len() {
-        match bytes[i] {
+    for (i, &byte) in bytes.iter().enumerate() {
+        match byte {
             b'(' => depth = depth.saturating_add(1),
             b')' => depth = depth.saturating_sub(1),
             b'+' | b'-'
                 if depth == 0
                     && i > 0
-                    && i + 1 < bytes.len()
                     && bytes[i - 1].is_ascii_whitespace()
-                    && bytes[i + 1].is_ascii_whitespace() =>
+                    && bytes.get(i + 1).is_some_and(u8::is_ascii_whitespace) =>
             {
-                return Some((i, bytes[i] == b'-'));
+                return Some((i, byte == b'-'));
             }
             _ => {}
         }
@@ -292,14 +291,13 @@ fn parse_cs_prod(raw: &str, font_px: f64, root_font_px: f64) -> Option<CsExpr> {
 }
 
 fn find_cs_mul_div(s: &str) -> Option<(usize, char)> {
-    let bytes = s.as_bytes();
     let mut depth = 0usize;
-    for (i, &b) in bytes.iter().enumerate() {
-        match b {
+    for (i, byte) in s.bytes().enumerate() {
+        match byte {
             b'(' => depth = depth.saturating_add(1),
             b')' => depth = depth.saturating_sub(1),
             b'*' | b'/' if depth == 0 => {
-                return Some((i, b as char));
+                return Some((i, char::from(byte)));
             }
             _ => {}
         }

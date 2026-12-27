@@ -107,7 +107,9 @@ pub(crate) fn element_get_attributes(
 }
 
 fn named_node_map_shared(vm: &mut Vm) -> EcmaResult<NamedNodeMapShared> {
-    if let Some(shared) = get_vm_data::<NamedNodeMapShared>(vm).copied() {
+    if let Some(shared) =
+        crate::js::internal_roots::get_realm_state::<NamedNodeMapShared>(vm).copied()
+    {
         return Ok(shared);
     }
     let proto = match crate::js::dom_constructors::dom_interface_protos(vm)
@@ -128,9 +130,9 @@ fn named_node_map_shared(vm: &mut Vm) -> EcmaResult<NamedNodeMapShared> {
     )?;
     define_symbol_iterator(vm, proto, Box::new(named_node_map_iterator))?;
 
-    pin_internal_gc_root(vm, proto);
+    crate::js::internal_roots::pin_realm_gc_root(vm, proto);
     let shared = NamedNodeMapShared { proto };
-    set_vm_data(vm, shared);
+    crate::js::internal_roots::set_realm_state(vm, shared);
     Ok(shared)
 }
 

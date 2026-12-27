@@ -6,8 +6,8 @@ use ecmar::{EcmaResult, Handle, HostData, JsValue, Vm};
 
 use crate::js::ecmar_rt::{
     alloc_object_with_proto, arg, arg_opt_str, arg_str, define_accessor, define_stateless_method,
-    get_this_data, get_this_data_mut, get_vm_data, js_bool, js_null, js_num, js_str, js_undef,
-    set_prop, throw_dom_exception, type_error,
+    get_this_data, get_this_data_mut, js_bool, js_null, js_num, js_str, js_undef, set_prop,
+    throw_dom_exception, type_error,
 };
 use crate::js::fetch_response::{alloc_array_buffer, alloc_uint8_array};
 use crate::js::webrtc::{RtcPeerData, channel_handle, dispatch_peer_event, registry_mut};
@@ -62,7 +62,7 @@ pub(super) fn build_data_channel(
     id: u16,
     ordered: bool,
 ) -> EcmaResult<(u64, Handle)> {
-    let proto = get_vm_data::<RtcProtos>(vm).map(|p| p.data_channel);
+    let proto = crate::js::internal_roots::get_realm_state::<RtcProtos>(vm).map(|p| p.data_channel);
     let obj = alloc_object_with_proto(vm, proto)?;
     vm.set_host_data(
         obj,

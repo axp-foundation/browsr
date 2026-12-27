@@ -4,8 +4,6 @@ use std::collections::HashMap;
 
 use ecmar::{Handle, Vm};
 
-use crate::js::ecmar_rt::{get_vm_data, pin_internal_gc_root, set_vm_data};
-
 /// Indexed HTML interface prototype slot for O(1) lookup without hashing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -247,7 +245,7 @@ pub(super) fn store_html_element_protos(vm: &mut Vm, protos: &HashMap<&'static s
     let mut by_ctor = HashMap::with_capacity(protos.len());
     for (&name, &handle) in protos {
         if name.starts_with("HTML") || name.starts_with("SVG") {
-            pin_internal_gc_root(vm, handle);
+            crate::js::internal_roots::pin_realm_gc_root(vm, handle);
             by_ctor.insert(name, handle);
         }
     }
@@ -259,7 +257,7 @@ pub(super) fn store_html_element_protos(vm: &mut Vm, protos: &HashMap<&'static s
     for (slot, name) in svg_by_id.iter_mut().zip(SVG_PROTO_CTOR_NAMES) {
         *slot = by_ctor.get(name).copied();
     }
-    set_vm_data(
+    crate::js::internal_roots::set_realm_state(
         vm,
         HtmlElementProtos {
             by_ctor,
@@ -272,14 +270,15 @@ pub(super) fn store_html_element_protos(vm: &mut Vm, protos: &HashMap<&'static s
 /// Retrieve the cached prototype handle for an HTML interface constructor name.
 #[must_use]
 pub(crate) fn html_proto_for_ctor(vm: &Vm, ctor_name: &str) -> Option<Handle> {
-    get_vm_data::<HtmlElementProtos>(vm).and_then(|p| p.by_ctor.get(ctor_name).copied())
+    crate::js::internal_roots::get_realm_state::<HtmlElementProtos>(vm)
+        .and_then(|p| p.by_ctor.get(ctor_name).copied())
 }
 
 /// Retrieve the cached prototype handle for an indexed HTML element prototype in O(1).
 #[must_use]
 #[inline]
 pub(crate) fn html_proto_for_id(vm: &Vm, id: HtmlProtoId) -> Option<Handle> {
-    get_vm_data::<HtmlElementProtos>(vm)
+    crate::js::internal_roots::get_realm_state::<HtmlElementProtos>(vm)
         .and_then(|p| p.html_by_id.get(id as usize).copied().flatten())
 }
 
@@ -287,7 +286,7 @@ pub(crate) fn html_proto_for_id(vm: &Vm, id: HtmlProtoId) -> Option<Handle> {
 #[must_use]
 #[inline]
 pub(crate) fn svg_proto_for_id(vm: &Vm, id: SvgProtoId) -> Option<Handle> {
-    get_vm_data::<HtmlElementProtos>(vm)
+    crate::js::internal_roots::get_realm_state::<HtmlElementProtos>(vm)
         .and_then(|p| p.svg_by_id.get(id as usize).copied().flatten())
 }
 

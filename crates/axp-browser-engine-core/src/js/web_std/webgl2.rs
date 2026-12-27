@@ -11,7 +11,7 @@ use crate::canvas2d::MAX_TOTAL_CANVAS_BYTES;
 use crate::js::ecmar_rt::{
     StatelessMethodFn, arg, arg_f64, define_readonly_prop, define_stateless_method, get_prop,
     get_this_data, get_vm_data, get_vm_data_mut, install_host_data_object, js_bool, js_null,
-    js_num, js_undef, pin_internal_gc_root, range_error, set_prop, set_vm_data, type_error,
+    js_num, js_undef, range_error, set_prop, type_error,
 };
 use crate::webgl2::{
     COMPILE_STATUS, LINK_STATUS, MAX_BUFFER_FLOATS, MAX_VERTICES, TRIANGLES, UNSIGNED_INT,
@@ -121,7 +121,7 @@ const CORE_METHODS: &[(&str, StatelessMethodFn)] = &[
 ];
 
 pub(super) fn install_webgl2_store(vm: &mut Vm) {
-    set_vm_data(vm, WebGl2Store::default());
+    crate::js::ecmar_rt::init_vm_data(vm, WebGl2Store::default());
     let _ = ensure_webgl_globals(vm);
 }
 
@@ -141,7 +141,8 @@ pub(super) fn has_webgl2_context(vm: &Vm, doc_id: Option<u32>, slot: u32, genera
 
 /// Evict cached WebGL contexts and pixel surfaces belonging to child iframe `doc_id`.
 pub(super) fn evict_doc_webgl2_contexts(vm: &mut Vm, doc_id: u32) {
-    if let Some(root) = get_vm_data::<WebGlProtoCacheRoot>(vm).map(|r| r.0)
+    if let Some(root) =
+        crate::js::internal_roots::get_realm_state::<WebGlProtoCacheRoot>(vm).map(|r| r.0)
         && let Some(cache) = vm.host_data_mut::<WebGlProtoCache>(root)
     {
         cache.contexts.retain(|&(d, _, _), _| d != Some(doc_id));
@@ -224,7 +225,7 @@ fn webgl_illegal_ctor(_vm: &mut Vm, _this: JsValue, _args: &[JsValue]) -> EcmaRe
 }
 
 fn ensure_webgl_globals(vm: &mut Vm) -> EcmaResult<Handle> {
-    if let Some(root) = get_vm_data::<WebGlProtoCacheRoot>(vm) {
+    if let Some(root) = crate::js::internal_roots::get_realm_state::<WebGlProtoCacheRoot>(vm) {
         let holder = root.0;
         if let Some(cache) = vm.host_data::<WebGlProtoCache>(holder)
             && let (Some(gl1), Some(gl2)) = (cache.gl1_ctor, cache.gl2_ctor)
@@ -258,8 +259,8 @@ fn ensure_webgl_globals(vm: &mut Vm) -> EcmaResult<Handle> {
         contexts: HashMap::new(),
     };
     let holder = install_host_data_object(vm, None, cache)?;
-    pin_internal_gc_root(vm, holder);
-    set_vm_data(vm, WebGlProtoCacheRoot(holder));
+    crate::js::internal_roots::pin_realm_gc_root(vm, holder);
+    crate::js::internal_roots::set_realm_state(vm, WebGlProtoCacheRoot(holder));
     expose_webgl_ctors(vm, gl1_ctor, gl2_ctor)?;
     Ok(holder)
 }

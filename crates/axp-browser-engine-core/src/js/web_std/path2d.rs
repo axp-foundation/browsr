@@ -7,8 +7,7 @@ use ecmar::{EcmaResult, Handle, HostData, JsValue, Vm};
 use crate::canvas2d::Canvas2D;
 use crate::js::ecmar_rt::{
     StatelessMethodFn, arg, arg_bool, arg_f64, define_stateless_method, get_prop, get_this_data,
-    get_this_data_mut, get_vm_data, install_host_data_object, js_undef, pin_internal_gc_root,
-    set_vm_data, type_error,
+    get_this_data_mut, install_host_data_object, js_undef, type_error,
 };
 
 use super::helpers::register_ctor;
@@ -103,8 +102,8 @@ impl HostData for Path2DData {
 /// Install the `Path2D` constructor and prototype on `window` and global scope.
 pub(super) fn install_path2d_api(vm: &mut Vm, window: Handle) -> EcmaResult<()> {
     let (_ctor, proto) = register_ctor(vm, window, "Path2D", Box::new(path2d_ctor))?;
-    pin_internal_gc_root(vm, proto);
-    set_vm_data(vm, Path2DProtoRoot(proto));
+    crate::js::internal_roots::pin_realm_gc_root(vm, proto);
+    crate::js::internal_roots::set_realm_state(vm, Path2DProtoRoot(proto));
     let methods: &[(&str, StatelessMethodFn)] = &[
         ("addPath", p2d_add_path),
         ("closePath", p2d_close_path),
@@ -182,7 +181,7 @@ pub(super) fn push_rect_on_canvas(canvas: &mut Canvas2D, x: f64, y: f64, w: f64,
 }
 
 fn path2d_ctor(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
-    let proto = get_vm_data::<Path2DProtoRoot>(vm)
+    let proto = crate::js::internal_roots::get_realm_state::<Path2DProtoRoot>(vm)
         .map(|r| r.0)
         .ok_or_else(|| type_error("Path2D prototype not initialized"))?;
     let commands = if let Some(first) = args.first().copied() {

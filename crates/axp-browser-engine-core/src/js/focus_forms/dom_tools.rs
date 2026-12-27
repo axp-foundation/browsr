@@ -11,8 +11,7 @@ use crate::dom::{NO_NODE, NodeKind};
 use crate::js::dom_ranges::{document_create_range, node_handle_to_js};
 use crate::js::ecmar_rt::{
     alloc_object, arg, define_accessor, define_method, define_readonly_prop, get_prop,
-    get_this_data, get_vm_data, install_host_data_object, js_null, js_num, js_undef,
-    pin_internal_gc_root, set_prop, set_vm_data, type_error,
+    get_this_data, install_host_data_object, js_null, js_num, js_undef, set_prop, type_error,
 };
 use crate::js::element::{
     ElementHandle, make_element_object, read_handle_from_value, require_live_handle,
@@ -29,8 +28,8 @@ struct TreeWalkerProto(Handle);
 
 /// Record the global `TreeWalker.prototype` handle so created walkers inherit from it.
 pub(crate) fn set_tree_walker_proto(vm: &mut Vm, proto: Handle) {
-    pin_internal_gc_root(vm, proto);
-    set_vm_data(vm, TreeWalkerProto(proto));
+    crate::js::internal_roots::pin_realm_gc_root(vm, proto);
+    crate::js::internal_roots::set_realm_state(vm, TreeWalkerProto(proto));
 }
 const SHOW_ELEMENT: u32 = 0x1;
 const SHOW_TEXT: u32 = 0x4;
@@ -507,7 +506,7 @@ pub(crate) fn document_create_tree_walker(
     } else {
         raw_filter
     };
-    let proto = get_vm_data::<TreeWalkerProto>(vm)
+    let proto = crate::js::internal_roots::get_realm_state::<TreeWalkerProto>(vm)
         .map(|p| p.0)
         .or_else(|| vm.object_proto());
     let root_wrapper = root_val.as_handle().or_else(|| {

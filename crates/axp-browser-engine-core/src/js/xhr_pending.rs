@@ -87,18 +87,14 @@ fn deliver_next_xhr_completion(
     let mark = save_gc_roots(vm);
     push_gc_root(vm, JsValue::from_handle(comp.xhr_handle));
     let res =
-        crate::js::iframe_lifecycle::with_child_frame_globals(vm, comp.doc_id, |vm| {
-            match comp.outcome {
-                XhrImmediateOutcome::Success { resp, method } => {
-                    complete_xhr_success(vm, comp.xhr_handle, &comp.inner_rc, resp, &method)
-                }
-                XhrImmediateOutcome::Failure {
-                    prop_name,
-                    event_type,
-                } => {
-                    complete_xhr_failure(vm, comp.xhr_handle, &comp.inner_rc, prop_name, event_type)
-                }
+        crate::js::iframe_lifecycle::with_doc_context(vm, comp.doc_id, |vm| match comp.outcome {
+            XhrImmediateOutcome::Success { resp, method } => {
+                complete_xhr_success(vm, comp.xhr_handle, &comp.inner_rc, resp, &method)
             }
+            XhrImmediateOutcome::Failure {
+                prop_name,
+                event_type,
+            } => complete_xhr_failure(vm, comp.xhr_handle, &comp.inner_rc, prop_name, event_type),
         });
     restore_gc_roots(vm, mark);
     res?;
@@ -219,36 +215,35 @@ pub(crate) fn resolve_pending_xhr_requests(vm: &mut Vm) -> EcmaResult<usize> {
     }
     let res = (|| -> EcmaResult<()> {
         for (entry, resp) in ready {
-            let _ =
-                crate::js::iframe_lifecycle::with_child_frame_globals(vm, entry.doc_id, |vm| {
-                    if resp.timed_out {
-                        complete_xhr_failure(
-                            vm,
-                            entry.xhr_handle,
-                            &entry.inner_rc,
-                            "ontimeout",
-                            "timeout",
-                        )?;
-                    } else if resp.status != 0 {
-                        complete_xhr_success(
-                            vm,
-                            entry.xhr_handle,
-                            &entry.inner_rc,
-                            resp,
-                            &entry.method,
-                        )?;
-                    } else {
-                        complete_xhr_failure(
-                            vm,
-                            entry.xhr_handle,
-                            &entry.inner_rc,
-                            "onerror",
-                            "error",
-                        )?;
-                    }
-                    let _ = vm.drain_microtasks();
-                    Ok(())
-                })?;
+            let _ = crate::js::iframe_lifecycle::with_doc_context(vm, entry.doc_id, |vm| {
+                if resp.timed_out {
+                    complete_xhr_failure(
+                        vm,
+                        entry.xhr_handle,
+                        &entry.inner_rc,
+                        "ontimeout",
+                        "timeout",
+                    )?;
+                } else if resp.status != 0 {
+                    complete_xhr_success(
+                        vm,
+                        entry.xhr_handle,
+                        &entry.inner_rc,
+                        resp,
+                        &entry.method,
+                    )?;
+                } else {
+                    complete_xhr_failure(
+                        vm,
+                        entry.xhr_handle,
+                        &entry.inner_rc,
+                        "onerror",
+                        "error",
+                    )?;
+                }
+                let _ = vm.drain_microtasks();
+                Ok(())
+            })?;
         }
         Ok(())
     })();

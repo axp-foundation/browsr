@@ -13,7 +13,7 @@ use super::math::RigidTransform;
 use super::types::{
     DEFAULT_FRAMEBUFFER_HEIGHT, DEFAULT_FRAMEBUFFER_WIDTH, XrInputSourceArrayData,
     XrRenderStateData, XrRenderStateSnapshot, XrRigidTransformData, XrSessionHandle, XrSpaceData,
-    XrViewSpec, XrViewportData, XrWebGLLayerData, alloc_f32_matrix, xr_runtime,
+    XrViewSpec, XrViewportData, XrWebGLLayerData, alloc_f32_matrix,
 };
 
 pub(super) fn illegal_ctor(_vm: &mut Vm, _this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
@@ -262,8 +262,8 @@ pub(super) fn rigid_transform_ctor(
 }
 
 pub(super) fn make_rigid_transform(vm: &mut Vm, transform: RigidTransform) -> EcmaResult<JsValue> {
-    let proto = xr_runtime(vm)
-        .and_then(|s| s.protos.rigid_transform_proto)
+    let proto = crate::js::internal_roots::get_realm_state::<super::types::XrPrototypes>(vm)
+        .and_then(|p| p.rigid_transform_proto)
         .or_else(|| vm.object_proto());
     let obj = install_host_data_object(vm, proto, XrRigidTransformData { transform })?;
     Ok(JsValue::from_handle(obj))
@@ -308,8 +308,8 @@ fn rt_get_inverse(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<J
 }
 
 pub(super) fn make_render_state(vm: &mut Vm, snap: &XrRenderStateSnapshot) -> EcmaResult<JsValue> {
-    let proto = xr_runtime(vm)
-        .and_then(|s| s.protos.render_state_proto)
+    let proto = crate::js::internal_roots::get_realm_state::<super::types::XrPrototypes>(vm)
+        .and_then(|p| p.render_state_proto)
         .or_else(|| vm.object_proto());
     let obj = install_host_data_object(
         vm,
@@ -394,8 +394,8 @@ pub(super) fn webgl_layer_ctor(
     };
     let fb_w = ((f64::from(width) * eff_scale).round() as u32).max(1);
     let fb_h = ((f64::from(height) * eff_scale).round() as u32).max(1);
-    let proto = xr_runtime(vm)
-        .and_then(|s| s.protos.webgl_layer_proto)
+    let proto = crate::js::internal_roots::get_realm_state::<super::types::XrPrototypes>(vm)
+        .and_then(|p| p.webgl_layer_proto)
         .or_else(|| vm.object_proto());
     let obj = install_host_data_object(
         vm,
@@ -429,8 +429,8 @@ fn layer_get_viewport(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResul
     if arg(args, 0).is_nullish() {
         return Err(type_error("getViewport requires an XRView"));
     }
-    let proto = xr_runtime(vm)
-        .and_then(|s| s.protos.viewport_proto)
+    let proto = crate::js::internal_roots::get_realm_state::<super::types::XrPrototypes>(vm)
+        .and_then(|p| p.viewport_proto)
         .or_else(|| vm.object_proto());
     let vp = install_host_data_object(
         vm,
@@ -450,8 +450,8 @@ pub(super) fn make_reference_space(
     session_id: u64,
     origin_offset: RigidTransform,
 ) -> EcmaResult<JsValue> {
-    let proto = xr_runtime(vm)
-        .and_then(|s| s.protos.ref_space_proto)
+    let proto = crate::js::internal_roots::get_realm_state::<super::types::XrPrototypes>(vm)
+        .and_then(|p| p.ref_space_proto)
         .or_else(|| vm.object_proto());
     let obj = install_host_data_object(
         vm,
@@ -476,8 +476,8 @@ fn ref_space_get_offset(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaRes
 }
 
 pub(super) fn make_input_source_array(vm: &mut Vm) -> EcmaResult<JsValue> {
-    let proto = xr_runtime(vm)
-        .and_then(|s| s.protos.input_source_array_proto)
+    let proto = crate::js::internal_roots::get_realm_state::<super::types::XrPrototypes>(vm)
+        .and_then(|p| p.input_source_array_proto)
         .or_else(|| vm.object_proto());
     let obj = install_host_data_object(vm, proto, XrInputSourceArrayData { length: 0 })?;
     Ok(JsValue::from_handle(obj))
@@ -488,8 +488,8 @@ pub(super) fn make_pose_obj(
     transform: RigidTransform,
     emulated: bool,
 ) -> EcmaResult<JsValue> {
-    let proto = xr_runtime(vm)
-        .and_then(|s| s.protos.pose_proto)
+    let proto = crate::js::internal_roots::get_realm_state::<super::types::XrPrototypes>(vm)
+        .and_then(|p| p.pose_proto)
         .or_else(|| vm.object_proto());
     let obj = alloc_object(vm)?;
     if let Some(p) = proto
@@ -508,8 +508,8 @@ pub(super) fn make_viewer_pose_obj(
     transform: RigidTransform,
     views: &[XrViewSpec],
 ) -> EcmaResult<JsValue> {
-    let proto = xr_runtime(vm)
-        .and_then(|s| s.protos.viewer_pose_proto)
+    let proto = crate::js::internal_roots::get_realm_state::<super::types::XrPrototypes>(vm)
+        .and_then(|p| p.viewer_pose_proto)
         .or_else(|| vm.object_proto());
     let obj = alloc_object(vm)?;
     if let Some(p) = proto
@@ -530,8 +530,8 @@ pub(super) fn make_viewer_pose_obj(
 }
 
 fn make_view_obj(vm: &mut Vm, spec: &XrViewSpec) -> EcmaResult<JsValue> {
-    let proto = xr_runtime(vm)
-        .and_then(|s| s.protos.view_proto)
+    let proto = crate::js::internal_roots::get_realm_state::<super::types::XrPrototypes>(vm)
+        .and_then(|p| p.view_proto)
         .or_else(|| vm.object_proto());
     let obj = alloc_object(vm)?;
     if let Some(p) = proto
@@ -566,8 +566,8 @@ pub(super) fn make_session_event(
     type_name: &str,
     session: JsValue,
 ) -> EcmaResult<JsValue> {
-    let proto = xr_runtime(vm)
-        .and_then(|s| s.protos.session_event_proto)
+    let proto = crate::js::internal_roots::get_realm_state::<super::types::XrPrototypes>(vm)
+        .and_then(|p| p.session_event_proto)
         .or_else(|| vm.object_proto());
     let obj = alloc_object(vm)?;
     if let Some(p) = proto
@@ -590,8 +590,8 @@ pub(super) fn input_source_event_ctor(
 ) -> EcmaResult<JsValue> {
     let type_name = vm.format_value(arg(args, 0));
     let init = arg(args, 1).as_handle();
-    let proto = xr_runtime(vm)
-        .and_then(|s| s.protos.input_source_event_proto)
+    let proto = crate::js::internal_roots::get_realm_state::<super::types::XrPrototypes>(vm)
+        .and_then(|p| p.input_source_event_proto)
         .or_else(|| vm.object_proto());
     let obj = alloc_object(vm)?;
     if let Some(p) = proto
@@ -619,8 +619,8 @@ pub(super) fn ref_space_event_ctor(
 ) -> EcmaResult<JsValue> {
     let type_name = vm.format_value(arg(args, 0));
     let init = arg(args, 1).as_handle();
-    let proto = xr_runtime(vm)
-        .and_then(|s| s.protos.ref_space_event_proto)
+    let proto = crate::js::internal_roots::get_realm_state::<super::types::XrPrototypes>(vm)
+        .and_then(|p| p.ref_space_event_proto)
         .or_else(|| vm.object_proto());
     let obj = alloc_object(vm)?;
     if let Some(p) = proto

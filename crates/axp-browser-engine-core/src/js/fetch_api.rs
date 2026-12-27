@@ -373,29 +373,28 @@ pub(crate) fn resolve_pending_fetch_promises(vm: &mut Vm) -> EcmaResult<usize> {
     }
     let res = (|| -> EcmaResult<()> {
         for (entry, mut resp) in ready {
-            let _ =
-                crate::js::iframe_lifecycle::with_child_frame_globals(vm, entry.doc_id, |vm| {
-                    if resp.timed_out {
-                        let reason =
-                            make_dom_exception_obj(vm, "TimeoutError", "The operation timed out.")?;
-                        let _ = vm.call_value(entry.reject, JsValue::undefined(), &[reason]);
-                    } else if resp.status == 0 {
-                        let reason = make_type_error_obj(vm, "fetch network error")?;
-                        let _ = vm.call_value(entry.reject, JsValue::undefined(), &[reason]);
-                    } else {
-                        if entry.method == "HEAD" {
-                            resp.clear_body();
-                        }
-                        let obj = build_fetch_response_object(resp, vm)?;
-                        let _ = vm.call_value(
-                            entry.resolve,
-                            JsValue::undefined(),
-                            &[JsValue::from_handle(obj)],
-                        );
+            let _ = crate::js::iframe_lifecycle::with_doc_context(vm, entry.doc_id, |vm| {
+                if resp.timed_out {
+                    let reason =
+                        make_dom_exception_obj(vm, "TimeoutError", "The operation timed out.")?;
+                    let _ = vm.call_value(entry.reject, JsValue::undefined(), &[reason]);
+                } else if resp.status == 0 {
+                    let reason = make_type_error_obj(vm, "fetch network error")?;
+                    let _ = vm.call_value(entry.reject, JsValue::undefined(), &[reason]);
+                } else {
+                    if entry.method == "HEAD" {
+                        resp.clear_body();
                     }
-                    let _ = vm.drain_microtasks();
-                    Ok(())
-                })?;
+                    let obj = build_fetch_response_object(resp, vm)?;
+                    let _ = vm.call_value(
+                        entry.resolve,
+                        JsValue::undefined(),
+                        &[JsValue::from_handle(obj)],
+                    );
+                }
+                let _ = vm.drain_microtasks();
+                Ok(())
+            })?;
         }
         Ok(())
     })();

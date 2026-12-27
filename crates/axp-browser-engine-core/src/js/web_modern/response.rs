@@ -6,9 +6,7 @@ use std::sync::Arc;
 use ecmar::{EcmaResult, Handle, HostData, JsValue, Vm};
 
 use crate::js::backend::JsFetchResponse;
-use crate::js::ecmar_rt::{
-    arg, arg_str, define_method, get_prop, get_vm_data, pin_internal_gc_root, set_prop, set_vm_data,
-};
+use crate::js::ecmar_rt::{arg, arg_str, define_method, get_prop, set_prop};
 use crate::js::fetch_response::{FetchHeadersData, build_fetch_response_object};
 
 struct ResponseCtorProto {
@@ -31,15 +29,16 @@ impl HostData for ResponseCtorProto {
 
 /// Return the stored `Response.prototype` handle if installed on `vm`.
 pub(crate) fn response_proto(vm: &Vm) -> Option<Handle> {
-    get_vm_data::<ResponseCtorProto>(vm).map_or_else(|| vm.object_proto(), |p| Some(p.proto))
+    crate::js::internal_roots::get_realm_state::<ResponseCtorProto>(vm)
+        .map_or_else(|| vm.object_proto(), |p| Some(p.proto))
 }
 
 /// Register the global `Response` constructor and static helpers (`json`, `error`, `redirect`).
 pub(crate) fn install_response_ctor(vm: &mut Vm, window: Handle) -> EcmaResult<()> {
     let (ctor, proto) = vm.create_constructor(Box::new(response_ctor))?;
     crate::js::ecmar_rt::define_to_string_tag(vm, proto, "Response")?;
-    pin_internal_gc_root(vm, proto);
-    set_vm_data(vm, ResponseCtorProto { proto });
+    crate::js::internal_roots::pin_realm_gc_root(vm, proto);
+    crate::js::internal_roots::set_realm_state(vm, ResponseCtorProto { proto });
     define_method(vm, ctor, "json", Box::new(response_static_json))?;
     define_method(vm, ctor, "error", Box::new(response_static_error))?;
     define_method(vm, ctor, "redirect", Box::new(response_static_redirect))?;

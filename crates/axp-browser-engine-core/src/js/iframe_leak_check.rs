@@ -85,11 +85,13 @@ pub(crate) fn record_removed_iframe_window(
 
 /// Run two full GCs, count surviving removed iframe windows, and print the
 /// retaining paths of the oldest and newest surviving windows.
-pub(crate) fn check_removed_iframe_leaks(realm: &mut Realm) {
+///
+/// Returns the number of removed and of surviving windows.
+pub(crate) fn check_removed_iframe_leaks(realm: &mut Realm) -> (usize, usize) {
     let (root, total_removed) = {
         let vm = realm.vm();
         let Some(root) = get_vm_data::<RemovedIframeTrackerRoot>(vm).map(|r| r.0) else {
-            return;
+            return (0, 0);
         };
         let total = vm
             .host_data::<RemovedIframeTracker>(root)
@@ -97,7 +99,7 @@ pub(crate) fn check_removed_iframe_leaks(realm: &mut Realm) {
         (root, total)
     };
     if total_removed == 0 {
-        return;
+        return (0, 0);
     }
 
     let _ = realm.collect_garbage();
@@ -139,6 +141,7 @@ pub(crate) fn check_removed_iframe_leaks(realm: &mut Realm) {
             print_retaining_path(realm, "newest_alive", doc_id, url, handle);
         }
     }
+    (total_removed, alive_count)
 }
 
 fn print_retaining_path(realm: &Realm, label: &str, doc_id: u32, url: &str, target: Handle) {

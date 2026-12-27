@@ -57,7 +57,7 @@ pub(crate) fn write_clipboard_text(vm: &mut Vm, text: String) {
 
 /// Install editing command APIs and text-control selection accessors.
 pub(super) fn install_editing_apis(vm: &mut Vm, doc: Handle, el_proto: Handle) -> EcmaResult<()> {
-    set_vm_data(vm, ClipboardBuffer::default());
+    crate::js::ecmar_rt::init_vm_data(vm, ClipboardBuffer::default());
     define_method(
         vm,
         doc,

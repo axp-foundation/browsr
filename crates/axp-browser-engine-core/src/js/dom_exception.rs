@@ -5,7 +5,7 @@ use ecmar::{EcmaResult, Handle, JsValue, Vm};
 use crate::js::dom_bridge::{check_string_limit, with_bridge};
 use crate::js::ecmar_rt::{
     DomExceptionProto, arg, arg_str, define_readonly_prop, js_num, make_dom_exception_obj,
-    pin_internal_gc_root, populate_dom_exception_obj, set_prop,
+    populate_dom_exception_obj, set_prop,
 };
 
 pub(crate) const DOM_EXCEPTION_CODES: &[(&str, f64)] = &[
@@ -71,8 +71,7 @@ pub(crate) struct NamedErrorCtors(pub(crate) Vec<(&'static str, Handle)>);
 
 /// Build the object that script catches for a named error from a native function.
 fn host_error_object(vm: &mut Vm, name: &str, message: &str) -> EcmaResult<JsValue> {
-    let ctor = vm
-        .host_state::<NamedErrorCtors>()
+    let ctor = crate::js::internal_roots::get_realm_state::<NamedErrorCtors>(vm)
         .and_then(|c| c.0.iter().find(|(n, _)| *n == name))
         .map(|&(_, h)| h);
     match ctor {
@@ -101,8 +100,8 @@ pub(crate) fn install_dom_exception(vm: &mut Vm, window_obj: Handle) -> EcmaResu
         define_readonly_prop(vm, ctor_h, k, js_num(v))?;
         define_readonly_prop(vm, proto, k, js_num(v))?;
     }
-    pin_internal_gc_root(vm, proto);
-    vm.set_host_state(DomExceptionProto(proto));
+    crate::js::internal_roots::pin_realm_gc_root(vm, proto);
+    crate::js::internal_roots::set_realm_state(vm, DomExceptionProto(proto));
     let ctor = JsValue::from_handle(ctor_h);
     let _ = vm.set_property(ctor, "prototype", JsValue::from_handle(proto));
     let _ = vm.define_property(

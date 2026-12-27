@@ -644,7 +644,7 @@ impl HostData for FileListData {
 
 /// Initialize the per-realm `<input type="file">` attachment store.
 pub(super) fn init_input_files_store(vm: &mut Vm) {
-    set_vm_data(vm, InputFilesStore::default());
+    crate::js::ecmar_rt::init_vm_data(vm, InputFilesStore::default());
 }
 
 /// Attach `files` to the given DOM element `slot` for `<input type="file">.files`.

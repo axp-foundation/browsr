@@ -29,7 +29,6 @@ struct CanvasCtxCacheRoot(Handle);
 
 #[derive(Default)]
 struct CanvasCtxCache {
-    proto: Option<Handle>,
     contexts: HashMap<(Option<u32>, u32, u32), Handle>,
 }
 
@@ -43,9 +42,6 @@ impl HostData for CanvasCtxCache {
     }
 
     fn trace(&self, visitor: &mut dyn FnMut(JsValue)) {
-        if let Some(proto) = self.proto {
-            visitor(JsValue::from_handle(proto));
-        }
         for &ctx in self.contexts.values() {
             visitor(JsValue::from_handle(ctx));
         }
@@ -77,7 +73,7 @@ impl HostData for CanvasCtxHandle {
 }
 
 pub(super) fn install_canvas_store(vm: &mut Vm) {
-    set_vm_data(vm, CanvasStore::default());
+    crate::js::ecmar_rt::init_vm_data(vm, CanvasStore::default());
     super::webgl2::install_webgl2_store(vm);
 }
 
@@ -206,10 +202,13 @@ fn ensure_canvas_ctx_cache(vm: &mut Vm) -> EcmaResult<Handle> {
     Ok(holder)
 }
 
+/// Prototype of the 2D contexts of a realm.
+#[derive(Clone, Copy)]
+struct CanvasCtxProto(Handle);
+
 fn ensure_canvas_ctx_proto(vm: &mut Vm) -> EcmaResult<Handle> {
-    let holder = ensure_canvas_ctx_cache(vm)?;
-    if let Some(proto) = vm.host_data::<CanvasCtxCache>(holder).and_then(|c| c.proto) {
-        return Ok(proto);
+    if let Some(proto) = crate::js::internal_roots::get_realm_state::<CanvasCtxProto>(vm) {
+        return Ok(proto.0);
     }
     let proto = alloc_object(vm)?;
     crate::js::idl_core_ctors::set_instance_proto(vm, proto, "CanvasRenderingContext2D");
@@ -223,9 +222,8 @@ fn ensure_canvas_ctx_proto(vm: &mut Vm) -> EcmaResult<Handle> {
         define_stateless_accessor(vm, proto, name, Some(get), Some(set))?;
     }
     attach_canvas_methods(vm, proto)?;
-    if let Some(cache) = vm.host_data_mut::<CanvasCtxCache>(holder) {
-        cache.proto = Some(proto);
-    }
+    crate::js::internal_roots::pin_realm_gc_root(vm, proto);
+    crate::js::internal_roots::set_realm_state(vm, CanvasCtxProto(proto));
     Ok(proto)
 }
 

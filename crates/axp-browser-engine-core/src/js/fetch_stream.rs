@@ -11,7 +11,7 @@ use super::{peek_pending_fetch_doc_id, take_pending_fetch_entry};
 use crate::js::ecmar_rt::{get_vm_data, pin_internal_gc_root, set_vm_data};
 use crate::js::fetch_response::{StreamingBodyState, alloc_uint8_array, make_streaming_response};
 use crate::js::gc_roots::{push_gc_root, restore_gc_roots, save_gc_roots};
-use crate::js::iframe_lifecycle::with_child_frame_globals;
+use crate::js::iframe_lifecycle::with_doc_context;
 use crate::js::streams::{ReadableInner, close_readable_inner, enqueue_into_inner};
 
 const MAX_STREAMING_FETCHES: usize = 64;
@@ -175,7 +175,7 @@ fn flush_stream_work(vm: &mut Vm, root: Handle, work: PendingStreamWork) -> Ecma
         push_gc_root(vm, staged.resolve);
         push_gc_root(vm, staged.reject);
     }
-    let res = with_child_frame_globals(vm, work.doc_id, |vm| {
+    let res = with_doc_context(vm, work.doc_id, |vm| {
         let live = if let Some(staged) = work.staged {
             let (resp_obj, inner, body) =
                 make_streaming_response(staged.status, staged.url, staged.headers, vm)?;

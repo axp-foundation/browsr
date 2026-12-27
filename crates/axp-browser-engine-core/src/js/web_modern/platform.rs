@@ -56,6 +56,9 @@ impl HostData for BroadcastRegistry {
 struct BroadcastRegistryRoot(Handle);
 
 pub(super) fn install_broadcast_registry(vm: &mut Vm) -> EcmaResult<()> {
+    if broadcast_registry_root(vm).is_some() {
+        return Ok(());
+    }
     let holder = vm.heap.alloc_object(None)?;
     vm.set_host_data(holder, Box::new(BroadcastRegistry::default()))?;
     pin_internal_gc_root(vm, holder);

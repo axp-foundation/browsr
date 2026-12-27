@@ -4,9 +4,7 @@ use std::collections::HashMap;
 
 use ecmar::{EcmaResult, Handle, JsValue, Vm};
 
-use crate::js::ecmar_rt::{
-    define_ctor_meta, get_vm_data, pin_internal_gc_root, set_prop, set_vm_data,
-};
+use crate::js::ecmar_rt::{define_ctor_meta, set_prop};
 use crate::js::element::ElementHandle;
 use crate::js::iframe::with_doc_dom;
 use crate::js::iframe_lifecycle::active_doc_id;
@@ -44,8 +42,8 @@ pub(super) fn install_option_ctor(
     }
     let opt_ctor_val = JsValue::from_handle(opt_ctor);
     define_ctor_meta(vm, opt_ctor, "Option", 0)?;
-    pin_internal_gc_root(vm, opt_proto);
-    set_vm_data(vm, OptionProto(opt_proto));
+    crate::js::internal_roots::pin_realm_gc_root(vm, opt_proto);
+    crate::js::internal_roots::set_realm_state(vm, OptionProto(opt_proto));
     set_prop(vm, window, "Option", opt_ctor_val)?;
     vm.set_global("Option", opt_ctor_val);
     Ok(())
@@ -94,7 +92,8 @@ fn option_ctor(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResult<JsVa
         }
     })?;
     let obj = crate::js::element::make_element_object(handle, vm)?;
-    if let Some(proto_h) = get_vm_data::<OptionProto>(vm).map(|p| p.0)
+    if let Some(proto_h) =
+        crate::js::internal_roots::get_realm_state::<OptionProto>(vm).map(|p| p.0)
         && let Some(mut js_obj) = vm.heap.obj_mut(obj)
     {
         js_obj.set_proto(Some(proto_h));
