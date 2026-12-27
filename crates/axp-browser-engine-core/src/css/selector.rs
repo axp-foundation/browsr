@@ -198,7 +198,13 @@ fn max_list_spec(list: &[Selector]) -> (u32, u32, u32) {
 }
 
 fn parse_selector(src: &str, depth: usize) -> Option<Selector> {
+    let mut hit_depth = false;
+    parse_selector_inner(src, depth, &mut hit_depth)
+}
+
+fn parse_selector_inner(src: &str, depth: usize, hit_depth: &mut bool) -> Option<Selector> {
     if depth > MAX_SELECTOR_DEPTH {
+        *hit_depth = true;
         return None;
     }
     let mut parser = Parser::new(src);
@@ -265,7 +271,7 @@ fn parse_selector(src: &str, depth: usize) -> Option<Selector> {
             }
             Token::Colon => {
                 flush_pending(&mut pending_comb, &mut parts, &mut current, &mut has_part);
-                parse_pseudo_selector(&mut parser, &mut current, depth)?
+                parse_pseudo_selector(&mut parser, &mut current, depth, hit_depth)?
             }
             _ => return None,
         };
@@ -378,6 +384,7 @@ fn parse_pseudo_selector(
     parser: &mut Parser<'_>,
     current: &mut CompoundSelector,
     depth: usize,
+    hit_depth: &mut bool,
 ) -> Option<(u32, u32, u32)> {
     let fn_name = match parser.next_including_whitespace() {
         Ok(Token::Colon) => None,
@@ -389,7 +396,7 @@ fn parse_pseudo_selector(
         _ => return None,
     };
     if let Some(name) = fn_name {
-        return parse_functional_pseudo(&name, parser, current, depth);
+        return parse_functional_pseudo(&name, parser, current, depth, hit_depth);
     }
     // Track `::after` for generated-content whitespace collapsing; other known or
     // `-webkit-` prefixed pseudo-elements are accepted as valid non-matching selectors.
@@ -510,13 +517,14 @@ fn is_known_pseudo_class(name: &str) -> bool {
             | "current"
             | "past"
             | "future"
+            | "heading"
     )
 }
 
 fn is_known_functional_pseudo_class(name: &str) -> bool {
     matches!(
         name,
-        "dir" | "state" | "host" | "host-context" | "nth-col" | "nth-last-col"
+        "dir" | "state" | "host" | "host-context" | "nth-col" | "nth-last-col" | "heading"
     )
 }
 
@@ -563,6 +571,7 @@ fn parse_functional_pseudo(
     parser: &mut Parser<'_>,
     current: &mut CompoundSelector,
     depth: usize,
+    hit_depth: &mut bool,
 ) -> Option<(u32, u32, u32)> {
     let raw_inner = parser
         .parse_nested_block(|nested| {
@@ -573,35 +582,11 @@ fn parse_functional_pseudo(
         .ok()?;
     match name {
         "is" | "where" | "not" => {
-            if depth >= MAX_SELECTOR_DEPTH {
-                return None;
-            }
-            let mut nested_sels = Vec::new();
-            for raw in split_selector_list(&raw_inner) {
-                let part = raw.trim();
-                if part.is_empty() {
-                    continue;
-                }
-                nested_sels.push(parse_selector(part, depth + 1)?);
-            }
-            if nested_sels.is_empty() {
-                return None;
-            }
-            let spec = if name == "where" {
-                (0, 0, 0)
-            } else {
-                max_list_spec(&nested_sels)
-            };
-            let pseudo = match name {
-                "is" => PseudoClass::Is(nested_sels),
-                "where" => PseudoClass::Where(nested_sels),
-                _ => PseudoClass::Not(nested_sels),
-            };
-            current.pseudos.push(pseudo);
-            Some(spec)
+            parse_selector_list_pseudo(name, &raw_inner, current, depth, hit_depth)
         }
         "has" => {
             if depth >= MAX_SELECTOR_DEPTH {
+                *hit_depth = true;
                 return None;
             }
             let mut rel_sels = Vec::new();
@@ -657,6 +642,53 @@ fn parse_functional_pseudo(
         }
         _ => None,
     }
+}
+
+fn parse_selector_list_pseudo(
+    name: &str,
+    raw_inner: &str,
+    current: &mut CompoundSelector,
+    depth: usize,
+    hit_depth: &mut bool,
+) -> Option<(u32, u32, u32)> {
+    if depth >= MAX_SELECTOR_DEPTH {
+        *hit_depth = true;
+        return None;
+    }
+    let forgiving = matches!(name, "is" | "where");
+    let mut saw_part = false;
+    let mut nested_sels = Vec::new();
+    for raw in split_selector_list(raw_inner) {
+        let part = raw.trim();
+        if part.is_empty() {
+            continue;
+        }
+        saw_part = true;
+        let mut branch_depth = false;
+        if let Some(sel) = parse_selector_inner(part, depth + 1, &mut branch_depth) {
+            nested_sels.push(sel);
+        } else if branch_depth {
+            *hit_depth = true;
+            return None;
+        } else if !forgiving {
+            return None;
+        }
+    }
+    if !saw_part || (!forgiving && nested_sels.is_empty()) {
+        return None;
+    }
+    let spec = if name == "where" {
+        (0, 0, 0)
+    } else {
+        max_list_spec(&nested_sels)
+    };
+    let pseudo = match name {
+        "is" => PseudoClass::Is(nested_sels),
+        "where" => PseudoClass::Where(nested_sels),
+        _ => PseudoClass::Not(nested_sels),
+    };
+    current.pseudos.push(pseudo);
+    Some(spec)
 }
 
 fn parse_lang_arg(raw: &str) -> Option<String> {
@@ -1223,6 +1255,46 @@ mod tests {
         assert_eq!(
             matches_selector_str(&dom, slot_by_id(&dom, "in-fs"), ":disabled"),
             Ok(true)
+        );
+    }
+
+    #[test]
+    fn heading_pseudo_classes_accepted_without_syntax_error() {
+        let dom = parse_html_chunked(r#"<div><h2 id="h">Title</h2></div>"#);
+        let h = slot_by_id(&dom, "h");
+        assert_eq!(matches_selector_str(&dom, h, ":heading"), Ok(false));
+        assert_eq!(matches_selector_str(&dom, h, ":heading(2)"), Ok(false));
+        assert_eq!(matches_selector_str(&dom, h, ":heading(1, 2)"), Ok(false));
+    }
+
+    #[test]
+    fn forgiving_is_and_where_drop_invalid_comma_blocks() {
+        let dom = parse_html_chunked(r#"<div id="target" class="b c"></div>"#);
+        let target = slot_by_id(&dom, "target");
+        for pseudo in ["is", "where"] {
+            for invalid in [
+                ":unknown-pseudo(1, .b, .c)",
+                ":unknown-pseudo(.b, .c, .b)",
+                ":unknown-pseudo(.b, .c) .b",
+                ".x[a, .b, .c]",
+            ] {
+                let sel = format!(":{pseudo}({invalid})");
+                assert_eq!(
+                    matches_selector_str(&dom, target, &sel),
+                    Ok(false),
+                    "{sel} must parse forgivingly and not match"
+                );
+            }
+            let mixed = format!(":{pseudo}(:unknown-pseudo(1, .x), .b)");
+            assert_eq!(
+                matches_selector_str(&dom, target, &mixed),
+                Ok(true),
+                "{mixed} must still match valid branch"
+            );
+        }
+        assert_eq!(
+            matches_selector_str(&dom, target, ":not(:unknown-pseudo(1, .b, .c))"),
+            Err(())
         );
     }
 }
