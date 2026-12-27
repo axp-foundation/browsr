@@ -525,8 +525,14 @@ pub(super) fn apply_matching_transitions(
         }
         let eased = transition_initial_progress(spec);
         if spec.property.eq_ignore_ascii_case("all") {
+            let has_bg_pos_axis_only = |s: &ComputedStyle| {
+                s.background_longhands.as_deref().is_some_and(|l| {
+                    l.position.is_none() && (l.position_x.is_some() || l.position_y.is_some())
+                })
+            };
+            let skip_bg_pos = has_bg_pos_axis_only(prev) || has_bg_pos_axis_only(next);
             for &prop in TRANSITIONABLE_PROPS {
-                if prop == "background-position" {
+                if prop == "background-position" && skip_bg_pos {
                     continue;
                 }
                 apply_single_transition(
@@ -1008,5 +1014,51 @@ mod tests {
             .as_deref()
             .and_then(|l| l.position_y.as_deref());
         assert_eq!(pos_y, Some("400px, 500px, 500px, 450px, 450px, 550px"));
+    }
+
+    #[test]
+    fn transition_all_interpolates_background_position_shorthand() {
+        let mut prev = ComputedStyle::default();
+        let mut next = ComputedStyle::default();
+        let mut flags = InheritedFlags::default();
+        apply_cascaded_declaration(
+            &mut prev,
+            &mut flags,
+            "background-position",
+            "center center",
+        );
+        apply_cascaded_declaration(
+            &mut next,
+            &mut flags,
+            "background-position",
+            "right 20px top 20px",
+        );
+        next.transitions.push(TransitionSpec {
+            property: "all".to_owned(),
+            duration_ms: 1000.0,
+            delay_ms: -250.0,
+            timing_function: TimingFunction::Linear,
+            behavior: TransitionBehavior::Normal,
+        });
+        let mut out = next.clone();
+        let empty = FxHashMap::default();
+        apply_matching_transitions(
+            0xBEEF,
+            2,
+            1,
+            &prev,
+            &next,
+            &empty,
+            &empty,
+            &empty,
+            &empty,
+            &mut out,
+            InheritedFlags::default(),
+        );
+        let pos = out
+            .background_longhands
+            .as_deref()
+            .and_then(|l| l.position.as_deref());
+        assert_eq!(pos, Some("calc(62.5% + -5px) calc(37.5% + 5px)"));
     }
 }
