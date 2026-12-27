@@ -445,6 +445,19 @@ impl EngineAdapter for MultiProcessEngine {
             .await
     }
 
+    async fn capture_redacted(
+        &self,
+        frame_id: u64,
+        max_width: u32,
+        max_height: u32,
+    ) -> Result<CaptureResult, HostError> {
+        let (_, route) = self.route_for_frame(frame_id).await?;
+        route
+            .renderer
+            .capture_redacted(route.child_frame_id, max_width, max_height)
+            .await
+    }
+
     async fn send_input(
         &self,
         frame_id: u64,

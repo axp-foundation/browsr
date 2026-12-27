@@ -6,6 +6,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Changed
+
+- **Pages fit the window:** Pages are laid out at the real size of the window and follow each resize, including embedded frames, media queries, and `resize` events. Without a window on screen, `browser.windows.resize` also sets the page size.
+
+### Fixed
+
+- **Password fields in the desktop window:** Password and card fields are visible to the person at the screen. Screenshots and frames for agents still hide them, including inside embedded pages from other sites.
+
 ## [0.0.0] (alpha-1) - 2026-12-25
 
 First public alpha release of Browsr, a standalone browser built natively for AI agents and humans sharing one live session.

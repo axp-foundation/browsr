@@ -200,6 +200,11 @@ impl CoreRenderer {
                 max_width,
                 max_height,
             } => self.capture(frame_id, max_width, max_height),
+            HostToRenderer::CaptureRedacted {
+                frame_id,
+                max_width,
+                max_height,
+            } => self.capture_page(frame_id, max_width, max_height, true),
             HostToRenderer::QueryDevTools { frame_id } => self.query_devtools_json(frame_id),
             HostToRenderer::SetCosmeticRules {
                 frame_id,

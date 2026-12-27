@@ -6,6 +6,7 @@ mod adapter;
 mod backend_router;
 mod batch;
 mod cache;
+mod capture_mask;
 #[cfg(any(feature = "ext", feature = "ai", feature = "sync"))]
 mod cli_bridge;
 mod commands;

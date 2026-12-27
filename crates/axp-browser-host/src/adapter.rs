@@ -242,13 +242,27 @@ pub trait EngineAdapter: Send + Sync {
         async { Ok(()) }
     }
 
-    /// Capture a bounded RGBA8 visual snapshot of `frame_id`.
+    /// Capture a bounded RGBA8 visual snapshot of `frame_id`. Only the person at the screen sees it.
     fn capture(
         &self,
         frame_id: u64,
         max_width: u32,
         max_height: u32,
     ) -> impl Future<Output = Result<CaptureResult, HostError>> + Send;
+
+    /// Capture `frame_id` without its sensitive content. Every image for an agent uses this.
+    fn capture_redacted(
+        &self,
+        frame_id: u64,
+        max_width: u32,
+        max_height: u32,
+    ) -> impl Future<Output = Result<CaptureResult, HostError>> + Send {
+        async move {
+            let mut capture = self.capture(frame_id, max_width, max_height).await?;
+            capture.mask_sensitive()?;
+            Ok(capture)
+        }
+    }
 
     /// Query live DevTools telemetry snapshot for `frame_id`.
     fn query_devtools(

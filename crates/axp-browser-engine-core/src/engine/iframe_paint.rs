@@ -12,7 +12,7 @@ use crate::project::{
     collect_sensitive_wire_rects, find_wire_refs_with_layout,
     project_snapshot_with_layout_and_focus,
 };
-use crate::raster::{PaintContext, render_rgba_unmasked_with_text_font_resolver};
+use crate::raster::{PaintContext, render_rgba_with_text_font_resolver_inner};
 
 use super::child_frames::{ChildRef, child_at, child_view};
 use super::frame_state::FrameState;
@@ -152,11 +152,14 @@ pub(super) fn iframe_attr_viewport_size(dom: &SlabDom, iframe_slot: u32) -> (u32
 
 /// Render `frame` at `(max_width, max_height)` CSS pixels, composite all visible child iframes,
 /// and return [`axp_browser_ipc::RendererToHost::CaptureFrame`].
+///
+/// With `redact`, sensitive content is never painted, also in child iframes.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn capture_frame_with_iframes<'f, F>(
     frame: &FrameState,
     max_width: u32,
     max_height: u32,
+    redact: bool,
     paint_ctx: &PaintContext<'_>,
     resolve_font: F,
 ) -> Result<axp_browser_ipc::RendererToHost, crate::error::CoreEngineError>
@@ -164,7 +167,7 @@ where
     F: Fn(Option<&str>, u16, bool, Option<&str>) -> Option<&'f [u8]>,
 {
     let capture_layout = &frame.layout;
-    let mut raster = render_rgba_unmasked_with_text_font_resolver(
+    let mut raster = render_rgba_with_text_font_resolver_inner(
         &frame.dom,
         capture_layout,
         &frame.styles,
@@ -172,6 +175,7 @@ where
         &resolve_font,
         max_width,
         max_height,
+        redact,
     )?;
     let (width, height) = (raster.width, raster.height);
     let mut sensitive_rects =
@@ -183,6 +187,7 @@ where
         width,
         height,
         &mut sensitive_rects,
+        redact,
         paint_ctx,
         &resolve_font,
     );
@@ -214,6 +219,7 @@ pub(super) fn composite_child_iframes<'f, F>(
     parent_w: u32,
     parent_h: u32,
     sensitive_rects: &mut Vec<WireRect>,
+    redact: bool,
     paint_ctx: &PaintContext<'_>,
     resolve_font: &F,
 ) where
@@ -229,6 +235,7 @@ pub(super) fn composite_child_iframes<'f, F>(
         parent_w,
         parent_h,
         sensitive_rects,
+        redact,
         paint_ctx,
         resolve_font,
         0,
@@ -246,6 +253,7 @@ fn composite_child_iframes_inner<'f, F>(
     parent_w: u32,
     parent_h: u32,
     sensitive_rects: &mut Vec<WireRect>,
+    redact: bool,
     paint_ctx: &PaintContext<'_>,
     resolve_font: &F,
     depth: usize,
@@ -296,7 +304,7 @@ fn composite_child_iframes_inner<'f, F>(
         };
         let child_styles = styles_in_viewport(child_dom, child_vp);
         let child_layout = compute_layout(child_dom, &child_styles, child_vp);
-        let Ok(mut child_raster) = render_rgba_unmasked_with_text_font_resolver(
+        let Ok(mut child_raster) = render_rgba_with_text_font_resolver_inner(
             child_dom,
             &child_layout,
             &child_styles,
@@ -304,6 +312,7 @@ fn composite_child_iframes_inner<'f, F>(
             resolve_font,
             dst_w,
             dst_h,
+            redact,
         ) else {
             continue;
         };
@@ -325,6 +334,7 @@ fn composite_child_iframes_inner<'f, F>(
             child_raster.width,
             child_raster.height,
             &mut child_sensitive,
+            redact,
             paint_ctx,
             resolve_font,
             depth.saturating_add(1),

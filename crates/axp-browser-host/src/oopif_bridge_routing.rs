@@ -734,6 +734,7 @@ impl OopifProcessPoolBridge {
         child_frame_id: u64,
         width: u32,
         height: u32,
+        redact: bool,
     ) -> Result<Option<CaptureResult>, HostError> {
         let target = {
             let state = self.state.lock().await;
@@ -752,9 +753,9 @@ impl OopifProcessPoolBridge {
         };
         target
             .0
-            .capture_single_process(target.1, width, height)
+            .capture_own_process(target.1, width, height, redact)
             .await
-            .map(Some)
+            .map(|(capture, _)| Some(capture))
     }
 
     /// Forward an input event to an OOPIF child frame's dedicated site process.

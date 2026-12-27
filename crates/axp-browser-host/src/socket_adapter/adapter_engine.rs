@@ -201,51 +201,21 @@ impl EngineAdapter for SocketPairAdapter {
         max_width: u32,
         max_height: u32,
     ) -> Result<CaptureResult, HostError> {
-        let reply = self
-            .call(HostToRenderer::Capture {
-                frame_id,
-                max_width,
-                max_height,
-            })
+        self.capture_page(frame_id, max_width, max_height, false)
+            .await
+    }
+
+    async fn capture_redacted(
+        &self,
+        frame_id: u64,
+        max_width: u32,
+        max_height: u32,
+    ) -> Result<CaptureResult, HostError> {
+        let mut capture = self
+            .capture_page(frame_id, max_width, max_height, true)
             .await?;
-        match reply {
-            RendererToHost::CaptureFrame {
-                width,
-                height,
-                mut rgba,
-                sensitive_rects,
-                oopif_rects,
-            } => {
-                if !oopif_rects.is_empty()
-                    && let Some(bridge) = self.oopif_bridge.as_ref()
-                {
-                    for rect in oopif_rects {
-                        if let Ok(Some(child)) = bridge
-                            .capture_child(rect.child_frame_id, rect.width, rect.height)
-                            .await
-                        {
-                            super::oopif::blit_rgba_rect(
-                                &mut rgba,
-                                width,
-                                height,
-                                rect.x,
-                                rect.y,
-                                &child.rgba,
-                                child.width,
-                                child.height,
-                            );
-                        }
-                    }
-                }
-                Ok(CaptureResult {
-                    width,
-                    height,
-                    rgba,
-                    sensitive_rects,
-                })
-            }
-            other => Err(unexpected_or_error(other, "CaptureFrame")),
-        }
+        capture.mask_sensitive()?;
+        Ok(capture)
     }
 
     async fn send_input(

@@ -220,7 +220,7 @@ pub(super) fn render_scene(
         let Some(rect) = project_box_rect(b, viewport, sx, sy, width, height) else {
             continue;
         };
-        if redact_sensitive && b.is_sensitive {
+        if b.is_sensitive && (redact_sensitive || hides_text_only_by_style(b, scene_resources)) {
             redact_rects.push(rect);
             continue;
         }
@@ -719,6 +719,27 @@ pub(super) fn color_with_opacity(color: Color, opacity: f32) -> Option<AlphaColo
         return None;
     }
     Some(AlphaColor::from_rgba8(color.r, color.g, color.b, a))
+}
+
+/// Whether the text of `b` is secret only through `-webkit-text-security`.
+///
+/// Text painting has no dots for it, so such a box stays covered in every image. Password fields
+/// never paint their value and need no cover.
+fn hides_text_only_by_style(b: &LayoutBox, resources: &SceneResources<'_, '_, '_>) -> bool {
+    let (Some(dom), Some(styles)) = (resources.dom, resources.styles) else {
+        return true;
+    };
+    let mut slot_index = b.slot_index;
+    while let Some(slot) = dom.get(slot_index) {
+        if let Some(style) = styles.get(&slot_index) {
+            let is_password = slot
+                .attr("type")
+                .is_some_and(|ty| ty.eq_ignore_ascii_case("password"));
+            return style.webkit_text_security && !is_password;
+        }
+        slot_index = slot.parent;
+    }
+    true
 }
 
 fn project_box_rect(

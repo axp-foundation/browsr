@@ -407,6 +407,19 @@ impl EngineAdapter for SupervisedRenderer {
         self.record_if_transport_error(call_gen, result).await
     }
 
+    async fn capture_redacted(
+        &self,
+        frame_id: u64,
+        max_width: u32,
+        max_height: u32,
+    ) -> Result<CaptureResult, HostError> {
+        let (call_gen, adapter) = self.current_adapter().await?;
+        let result = adapter
+            .capture_redacted(frame_id, max_width, max_height)
+            .await;
+        self.record_if_transport_error(call_gen, result).await
+    }
+
     async fn send_input(
         &self,
         frame_id: u64,

@@ -2,7 +2,7 @@
 
 use axp_browser_ipc::{HostToRenderer, IpcError, RendererToHost, WireIdbOp, WireSubresourceHint};
 
-use crate::adapter::{ActRequest, EngineAdapter, NavigatedState};
+use crate::adapter::{ActRequest, CaptureResult, EngineAdapter, NavigatedState};
 use crate::error::HostError;
 
 pub(super) const MAX_DEVTOOLS_JSON_BYTES: usize = 200 * 1024;
@@ -265,7 +265,12 @@ pub(crate) async fn dispatch_command<A: EngineAdapter>(
             frame_id: f,
             max_width: w,
             max_height: h,
-        } => dispatch_capture(adapter, f, w, h).await,
+        } => dispatch_capture(adapter, f, w, h, false).await,
+        HostToRenderer::CaptureRedacted {
+            frame_id: f,
+            max_width: w,
+            max_height: h,
+        } => dispatch_capture(adapter, f, w, h, true).await,
         HostToRenderer::QueryDevTools { frame_id } => {
             dispatch_query_devtools(adapter, frame_id).await
         }
@@ -356,17 +361,22 @@ async fn dispatch_capture<A: EngineAdapter>(
     frame_id: u64,
     max_width: u32,
     max_height: u32,
+    redact: bool,
 ) -> Result<RendererToHost, HostError> {
-    adapter
-        .capture(frame_id, max_width, max_height)
-        .await
-        .map(|frame| RendererToHost::CaptureFrame {
-            width: frame.width,
-            height: frame.height,
-            rgba: frame.rgba,
-            sensitive_rects: frame.sensitive_rects,
-            oopif_rects: Vec::new(),
-        })
+    let frame: CaptureResult = if redact {
+        adapter
+            .capture_redacted(frame_id, max_width, max_height)
+            .await?
+    } else {
+        adapter.capture(frame_id, max_width, max_height).await?
+    };
+    Ok(RendererToHost::CaptureFrame {
+        width: frame.width,
+        height: frame.height,
+        rgba: frame.rgba,
+        sensitive_rects: frame.sensitive_rects,
+        oopif_rects: Vec::new(),
+    })
 }
 
 pub(crate) fn map_ipc(err: IpcError) -> HostError {

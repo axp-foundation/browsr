@@ -89,7 +89,11 @@ async fn capture_and_publish<A: EngineAdapter + 'static>(
     viewport_rev: u64,
 ) -> Result<(), HostError> {
     let (width, height) = state.commands().page_area()?;
-    let capture = state.adapter().capture(frame_id, width, height).await?;
+    // An agent can hold the token of this stream.
+    let capture = state
+        .adapter()
+        .capture_redacted(frame_id, width, height)
+        .await?;
     let _ = bridge
         .publish_frame(
             frame_id,

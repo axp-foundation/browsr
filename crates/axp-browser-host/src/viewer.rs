@@ -80,7 +80,9 @@ pub async fn attach_and_takeover<E: EngineAdapter>(
     let control_generation = arbiter.request_human_control();
     engine.push_control_generation(control_generation).await?;
 
-    let capture = engine.capture(frame_id, max_width, max_height).await?;
+    let capture = engine
+        .capture_redacted(frame_id, max_width, max_height)
+        .await?;
     let byte_len = publish_live_frame(
         server,
         frame_id,

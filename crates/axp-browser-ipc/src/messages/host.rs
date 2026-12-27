@@ -343,8 +343,17 @@ pub enum HostToRenderer {
         /// Height in CSS pixels.
         height: u32,
     },
-    /// Request a bounded RGBA capture of a frame.
+    /// Request a bounded RGBA capture of a frame for the person at the screen.
     Capture {
+        /// Target frame identifier.
+        frame_id: u64,
+        /// Maximum capture width in pixels.
+        max_width: u32,
+        /// Maximum capture height in pixels.
+        max_height: u32,
+    },
+    /// Request a bounded RGBA capture of a frame without its sensitive content, for agents.
+    CaptureRedacted {
         /// Target frame identifier.
         frame_id: u64,
         /// Maximum capture width in pixels.

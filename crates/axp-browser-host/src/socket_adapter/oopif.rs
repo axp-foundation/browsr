@@ -4,6 +4,7 @@ use std::sync::atomic::Ordering;
 
 use axp_browser_ipc::{
     HostToRenderer, RendererToHost, WireCrossProcessMessage, WireInputEvent, WireOopifRect,
+    WireRect,
 };
 
 use super::adapter::SocketPairAdapter;
@@ -90,33 +91,86 @@ impl SocketPairAdapter {
         }
     }
 
-    /// Capture a frame directly from its own renderer process without recursing into OOPIF children.
-    pub(crate) async fn capture_single_process(
+    /// Capture `frame_id` with the iframes that run in other processes.
+    pub(super) async fn capture_page(
         &self,
         frame_id: u64,
         max_width: u32,
         max_height: u32,
+        redact: bool,
     ) -> Result<CaptureResult, HostError> {
-        match self
-            .call(HostToRenderer::Capture {
+        let (mut page, oopif_rects) = self
+            .capture_own_process(frame_id, max_width, max_height, redact)
+            .await?;
+        let Some(bridge) = self.oopif_bridge.as_ref() else {
+            return Ok(page);
+        };
+        for rect in oopif_rects {
+            let Ok(Some(child)) = bridge
+                .capture_child(rect.child_frame_id, rect.width, rect.height, redact)
+                .await
+            else {
+                continue;
+            };
+            blit_rgba_rect(
+                &mut page.rgba,
+                page.width,
+                page.height,
+                rect.x,
+                rect.y,
+                &child.rgba,
+                child.width,
+                child.height,
+            );
+            push_child_rects(
+                &mut page.sensitive_rects,
+                (page.width, page.height),
+                (rect.x, rect.y),
+                &child.sensitive_rects,
+            );
+        }
+        Ok(page)
+    }
+
+    /// Capture a frame directly from its own renderer process without recursing into OOPIF children.
+    ///
+    /// Also returns the places of those children.
+    pub(crate) async fn capture_own_process(
+        &self,
+        frame_id: u64,
+        max_width: u32,
+        max_height: u32,
+        redact: bool,
+    ) -> Result<(CaptureResult, Vec<WireOopifRect>), HostError> {
+        let command = if redact {
+            HostToRenderer::CaptureRedacted {
                 frame_id,
                 max_width,
                 max_height,
-            })
-            .await?
-        {
+            }
+        } else {
+            HostToRenderer::Capture {
+                frame_id,
+                max_width,
+                max_height,
+            }
+        };
+        match self.call(command).await? {
             RendererToHost::CaptureFrame {
                 width,
                 height,
                 rgba,
                 sensitive_rects,
-                ..
-            } => Ok(CaptureResult {
-                width,
-                height,
-                rgba,
-                sensitive_rects,
-            }),
+                oopif_rects,
+            } => Ok((
+                CaptureResult {
+                    width,
+                    height,
+                    rgba,
+                    sensitive_rects,
+                },
+                oopif_rects,
+            )),
             other => Err(unexpected_or_error(other, "CaptureFrame")),
         }
     }
@@ -369,7 +423,7 @@ impl SocketPairAdapter {
 ///
 /// Parts outside the parent are cut off.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn blit_rgba_rect(
+fn blit_rgba_rect(
     parent_rgba: &mut [u8],
     parent_w: u32,
     parent_h: u32,
@@ -410,9 +464,58 @@ pub(super) fn blit_rgba_rect(
     }
 }
 
+/// Add the sensitive areas of a child image at `origin` to those of its parent image.
+///
+/// Parts outside the parent are cut off.
+fn push_child_rects(
+    parent: &mut Vec<WireRect>,
+    parent_size: (u32, u32),
+    origin: (i32, i32),
+    child: &[WireRect],
+) {
+    // `(start, length)` along one axis.
+    let clip = |origin: i32, start: u32, len: u32, max: u32| {
+        let from = i64::from(origin) + i64::from(start);
+        let first = from.clamp(0, i64::from(max));
+        let last = (from + i64::from(len)).clamp(0, i64::from(max));
+        (first as u32, (last - first) as u32)
+    };
+    for rect in child {
+        let (x, width) = clip(origin.0, rect.x, rect.width, parent_size.0);
+        let (y, height) = clip(origin.1, rect.y, rect.height, parent_size.1);
+        if width > 0 && height > 0 {
+            parent.push(WireRect {
+                x,
+                y,
+                width,
+                height,
+            });
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::blit_rgba_rect;
+    use axp_browser_ipc::WireRect;
+
+    use super::{blit_rgba_rect, push_child_rects};
+
+    #[test]
+    fn sensitive_areas_of_a_child_move_to_its_place_and_stay_inside_the_parent() {
+        let rect = |x, y, width, height| WireRect {
+            x,
+            y,
+            width,
+            height,
+        };
+        let mut rects = vec![rect(1, 1, 2, 2)];
+        let child = [rect(5, 5, 20, 10), rect(90, 0, 10, 10)];
+        push_child_rects(&mut rects, (100, 50), (-10, 42), &child);
+        assert_eq!(
+            rects,
+            [rect(1, 1, 2, 2), rect(0, 47, 15, 3), rect(80, 42, 10, 8)]
+        );
+    }
 
     #[test]
     fn a_child_image_that_is_partly_scrolled_out_keeps_its_place() {

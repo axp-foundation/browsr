@@ -139,36 +139,12 @@ pub fn render_rgba_with_resources_scaled(
     })
 }
 
-/// Render `layout` over `dom` using `vello_cpu` without overpainting sensitive boxes.
+/// Render `layout` over `dom` using `vello_cpu`.
 ///
-/// Used by human-facing capture paths that return `sensitive_rects` separately so agent captures
-/// apply split-masking. Raw password values remain omitted by form-control paint.
-pub(crate) fn render_rgba_unmasked_with_text_font_resolver<'f, F>(
-    dom: &SlabDom,
-    layout: &LayoutTree,
-    styles: &StyleMap,
-    paint_ctx: &PaintContext<'_>,
-    resolve_font: F,
-    max_width: u32,
-    max_height: u32,
-) -> Result<RasterFrame, CoreEngineError>
-where
-    F: Fn(Option<&str>, u16, bool, Option<&str>) -> Option<&'f [u8]>,
-{
-    render_rgba_with_text_font_resolver_inner(
-        dom,
-        layout,
-        styles,
-        paint_ctx,
-        resolve_font,
-        max_width,
-        max_height,
-        false,
-    )
-}
-
+/// With `redact_sensitive`, sensitive boxes are covered and their content is never painted. Images
+/// for agents need it. Without it, password fields still never paint their value.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn render_rgba_with_text_font_resolver_inner<'f, F>(
+pub(crate) fn render_rgba_with_text_font_resolver_inner<'f, F>(
     dom: &SlabDom,
     layout: &LayoutTree,
     styles: &StyleMap,

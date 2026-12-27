@@ -17,5 +17,5 @@ pub(crate) use backend::render_rgba_with_text_font_resolver;
 pub use backend::{
     MAX_CAPTURE_BYTES, MAX_CAPTURE_DIM, PaintContext, RasterFrame, render_rgba_with_resources,
 };
-pub(crate) use scaled::render_rgba_unmasked_with_text_font_resolver;
 pub use scaled::render_rgba_with_resources_scaled;
+pub(crate) use scaled::render_rgba_with_text_font_resolver_inner;

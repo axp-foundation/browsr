@@ -15,6 +15,7 @@ type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 /// Loopback site. `/to-localhost` redirects to another origin and `/slow` never answers.
 /// `/with-iframe` embeds a page from the `localhost` origin.
+/// `/card` has a red card field and a green PIN field, and `/card-iframe` also embeds it.
 /// `/size` shows its size, and `/size-iframe` shows the size of such a page in a half-width iframe.
 struct Site {
     port: u16,
@@ -73,7 +74,21 @@ fn respond(path: &str, port: u16) -> String {
              Content-Length: 0\r\nConnection: close\r\n\r\n"
         );
     }
-    let iframe = if path == "/size" {
+    let iframe = if path.starts_with("/card") {
+        let child = if path == "/card-iframe" {
+            format!(
+                r#"<iframe src="http://localhost:{port}/card" width="300" height="300"></iframe>"#
+            )
+        } else {
+            String::new()
+        };
+        format!(
+            r#"<style>input {{ display: block; width: 160px; height: 30px; border: 0 }}</style>
+            <input autocomplete="cc-number" value="4111"
+              style="background: #f00; transform: rotate(90deg); margin: 80px 0">
+            <input value="1234" style="background: #0f0; -webkit-text-security: disc">{child}"#
+        )
+    } else if path == "/size" {
         r#"<p id="size"></p><script>
         function show() {
           var size = innerWidth + 'x' + innerHeight;
@@ -382,5 +397,43 @@ async fn a_cross_site_iframe_follows_the_size_of_its_box() -> TestResult {
         wait_for_size(&engine, nav.frame_id, "400x100").await?,
         "400x100"
     );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_images_never_show_sensitive_fields_also_in_cross_site_iframes() -> TestResult {
+    const RED: [u8; 4] = [255, 0, 0, 255];
+    const GREEN: [u8; 4] = [0, 255, 0, 255];
+    let count = |rgba: &[u8], color: [u8; 4]| rgba.chunks(4).filter(|px| *px == color).count();
+    let site = Site::start().await?;
+    let engine = engine();
+
+    let single = engine.open_url(1, &site.numeric("/card")).await?;
+    let alone = engine.capture(single.frame_id, 1280, 720).await?;
+    let nav = engine.open_url(2, &site.numeric("/card-iframe")).await?;
+    assert_eq!(wait_for_renderer_processes(2).await, 2);
+    let mut human = engine.capture(nav.frame_id, 1280, 720).await?;
+    for _ in 0..200 {
+        if count(&human.rgba, RED) > count(&alone.rgba, RED) {
+            break;
+        }
+        engine.tick_frame(nav.frame_id, 16, true).await?;
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        human = engine.capture(nav.frame_id, 1280, 720).await?;
+    }
+    assert!(
+        count(&alone.rgba, RED) > 0,
+        "the person sees the card field"
+    );
+    assert!(
+        count(&human.rgba, RED) > count(&alone.rgba, RED),
+        "the person sees the card field of the iframe"
+    );
+    assert_eq!(count(&human.rgba, GREEN), 0, "a PIN is never plain text");
+    assert!(human.sensitive_rects.len() > alone.sensitive_rects.len());
+
+    let agent = engine.capture_redacted(nav.frame_id, 1280, 720).await?;
+    assert_eq!(count(&agent.rgba, RED), 0);
+    assert_eq!(count(&agent.rgba, GREEN), 0);
     Ok(())
 }

@@ -5,8 +5,8 @@ use axp_browser_ipc::WireObservation;
 use axp_browser_net::sha256_hex;
 use axp_browser_present::{
     CaptureBarrier, DEFAULT_CAPTURE_MAX_SIDE, DamageRect, HARD_CAPTURE_MAX_SIDE, MAX_CANVAS_DIM,
-    MAX_ENCODED_CAPTURE_BYTES, SensitiveReason, SensitiveRect, crop_rgba,
-    downscale_rgba_max_side_cow, encode_rgba_png, mask_rgba_for_agent, validate_canvas_budget,
+    MAX_ENCODED_CAPTURE_BYTES, crop_rgba, downscale_rgba_max_side_cow, encode_rgba_png,
+    validate_canvas_budget,
 };
 use axp_browser_proto::{BROWSER_CAPTURE, ModalityKind};
 use axp_core::{Error as AxpError, InProcessOutput};
@@ -218,9 +218,9 @@ pub(crate) async fn capture_masked_tab_rgba<A: EngineAdapter + 'static>(
     max_width: u32,
     max_height: u32,
 ) -> Result<(u32, u32, Vec<u8>, usize), AxpError> {
-    let captured = state
+    let mut captured = state
         .adapter()
-        .capture(tab.root_frame_id, max_width, max_height)
+        .capture_redacted(tab.root_frame_id, max_width, max_height)
         .await
         .map_err(map_host_err)?;
 
@@ -235,24 +235,13 @@ pub(crate) async fn capture_masked_tab_rgba<A: EngineAdapter + 'static>(
         });
     }
 
-    let sensitive_rects: Vec<SensitiveRect> = captured
-        .sensitive_rects
-        .iter()
-        .map(|r| SensitiveRect {
-            rect: DamageRect {
-                x: r.x,
-                y: r.y,
-                width: r.width,
-                height: r.height,
-            },
-            reason: SensitiveReason::HostPolicyRule,
-        })
-        .collect();
-    let mut rgba = captured.rgba;
-    let redacted_regions =
-        mask_rgba_for_agent(captured.width, captured.height, &mut rgba, &sensitive_rects)
-            .map_err(exec_failed)?;
-    Ok((captured.width, captured.height, rgba, redacted_regions))
+    let redacted_regions = captured.mask_sensitive().map_err(map_host_err)?;
+    Ok((
+        captured.width,
+        captured.height,
+        captured.rgba,
+        redacted_regions,
+    ))
 }
 
 #[allow(clippy::too_many_arguments)]
