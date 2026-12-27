@@ -199,7 +199,7 @@ fn resolve_display(tag: &str, slot: &NodeSlot) -> Display {
         "tr" => Display::TableRow,
         "td" | "th" => Display::TableCell,
         "span" | "a" | "em" | "strong" | "b" | "i" | "cite" | "var" | "dfn" | "code" | "kbd"
-        | "samp" | "tt" | "label" | "small" | "big" | "sub" | "sup" | "input" | "button"
+        | "samp" | "tt" | "label" | "small" | "big" | "sub" | "sup" | "q" | "input" | "button"
         | "textarea" | "select" | "img" | "svg" | "video" | "canvas" => Display::Inline,
         _ => Display::Block,
     }
@@ -610,5 +610,7 @@ mod tests {
         assert_eq!(textarea.padding, edges(2.0, 2.0, 2.0, 2.0));
         assert_eq!(textarea.font_family.as_deref(), Some("monospace"));
         assert_eq!(textarea.white_space, WhiteSpace::PreWrap);
+
+        assert_eq!(ua_style("q", &[]).display, Display::Inline);
     }
 }
