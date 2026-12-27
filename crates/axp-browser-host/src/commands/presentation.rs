@@ -72,9 +72,17 @@ impl<A: EngineAdapter + 'static> BrowserCommandService<'_, A> {
         }
 
         let active_tab_id = self.state.active_tab_id(window_id);
+        if let Some(tab_id) = active_tab_id
+            && let Ok(tab) = self.state.get_tab(tab_id).await
+        {
+            // The surface still attaches when the page does not load.
+            let _ = self.wake_tab(tab).await;
+        }
         let (active_frame_id, active_document_epoch) = {
             let tabs = self.state.tabs.lock().await;
-            let live_tab = active_tab_id.and_then(|id| tabs.get(&id));
+            let live_tab = active_tab_id
+                .and_then(|id| tabs.get(&id))
+                .filter(|tab| tab.has_page());
             (
                 live_tab.map(|tab| tab.root_frame_id),
                 live_tab.map(|tab| tab.document_epoch),

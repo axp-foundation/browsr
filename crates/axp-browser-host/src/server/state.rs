@@ -51,7 +51,7 @@ pub struct TabRecord {
     pub window_id: u64,
     /// Immutable profile identifier owning this tab.
     pub profile_id: String,
-    /// Root frame identifier reported by the engine adapter.
+    /// Root frame identifier reported by the engine adapter (`0` while the tab sleeps).
     pub root_frame_id: u64,
     /// Active origin identifier for the root frame.
     pub origin_id: u64,
@@ -244,7 +244,7 @@ impl<A: EngineAdapter + 'static> BrowserServerState<A> {
             approved_uploads: StdMutex::new(
                 crate::server::approved_uploads::ApprovedUploadStore::default(),
             ),
-            tab_history: StdMutex::new(crate::server::tab_history::TabHistoryStore::default()),
+            tab_history: StdMutex::new(hydrated.history),
             ui_state: StdMutex::new(crate::server::ui_state::HostUiState::default()),
             presentation_mode: StdMutex::new(PresentationMode::HeadlessVirtual),
             presentation_token: StdMutex::new(None),

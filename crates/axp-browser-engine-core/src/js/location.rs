@@ -332,7 +332,11 @@ fn location_replace(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResult
     apply_location_navigation(vm, raw, true)
 }
 
-fn location_reload(_vm: &mut Vm, _this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
+fn location_reload(vm: &mut Vm, _this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
+    let current = current_url_string(vm)?;
+    if let Some(valid) = validate_script_navigation_url(&current, &current) {
+        record_pending_navigation(vm, valid, true);
+    }
     Ok(js_undef())
 }
 
@@ -808,6 +812,33 @@ mod tests {
             Some("https://site-a.example/final?ok=1")
         );
         assert!(outcome2.pending_navigation_replace);
+    }
+
+    #[test]
+    fn location_reload_loads_the_current_address_without_a_history_entry() {
+        let mut dom = parse_html_chunked("<html><body></body></html>");
+        let mut realm = FrameJsRealm::new(1);
+        let cache = crate::js::FetchCacheMap::default();
+        for (base, expected) in [
+            (
+                "https://site-a.example/start?q=1#part",
+                Some("https://site-a.example/start?q=1#part"),
+            ),
+            ("about:blank", None),
+        ] {
+            let outcome = realm
+                .eval_script(
+                    &mut dom,
+                    "location.reload();",
+                    JsLimits::default(),
+                    Some(base),
+                    None,
+                    &cache,
+                )
+                .expect("eval reload");
+            assert_eq!(outcome.pending_navigation_url.as_deref(), expected);
+            assert_eq!(outcome.pending_navigation_replace, expected.is_some());
+        }
     }
 
     #[test]

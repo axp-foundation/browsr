@@ -55,6 +55,10 @@ pub(crate) async fn handle_control<A: EngineAdapter + 'static>(
         };
     }
 
+    if matches!(action, "watch" | "request_control") {
+        state.commands().wake_tab(tab).await.map_err(map_host_err)?;
+    }
+
     match action {
         "watch" => {
             let (owner, control_generation) = state

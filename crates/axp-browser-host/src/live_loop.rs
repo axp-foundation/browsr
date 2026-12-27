@@ -165,7 +165,7 @@ impl<A: EngineAdapter + 'static> LiveTabScheduler<A> {
 
     /// Synchronize tracked tabs with `state`, adding new tabs, pruning closed ones, and waking foreground tabs.
     pub async fn sync_tabs(&mut self) {
-        let open = self.state.commands().list_tabs(None).await;
+        let open = self.state.commands().list_loaded_tabs().await;
         let now = Instant::now();
         let mut live_ids = HashSet::with_capacity(open.len());
         for tab in open {

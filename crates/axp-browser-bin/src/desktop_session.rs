@@ -11,11 +11,14 @@ use tokio::task::JoinHandle;
 
 use crate::desktop::{DESKTOP_WINDOW_ID, active_tab_frame};
 use crate::desktop_downloads::{self, DesktopDownloads};
+use crate::desktop_settings::{DesktopExtraSettings, load_extra_settings};
 use crate::desktop_transport::DesktopTransportConfig;
 use crate::page_engine::{PageEngine, PageEngineOptions, StartedPageEngine, start_page_engine};
 
 const DESKTOP_BUILD_ID: &str = concat!("axp-browser-", env!("CARGO_PKG_VERSION"));
 const CRASH_COOLDOWN: Duration = Duration::from_secs(60);
+const CONTINUE_SESSION: &str = "continue_session";
+const PAGE_CLOSE_GRACE: Duration = Duration::from_millis(150);
 const RENDERER_SHUTDOWN_GRACE: Duration = Duration::from_millis(150);
 
 /// Inputs of one desktop host session.
@@ -28,6 +31,8 @@ pub(crate) struct DesktopSessionConfig {
     pub(crate) profile_id: String,
     /// URL of the first tab.
     pub(crate) target_url: String,
+    /// The user named `target_url`, so it always opens in a new tab.
+    pub(crate) explicit_url: bool,
     /// Viewport width in pixels.
     pub(crate) width: u32,
     /// Viewport height in pixels.
@@ -128,17 +133,15 @@ async fn open_first_tab(
     let state =
         Arc::new(BrowserServerState::with_options(engine, options).map_err(|err| err.to_string())?);
     state.set_measured_viewport(config.width, config.height, true);
-    state
-        .commands()
-        .create_tab(
-            &ActorContext::Human,
-            DESKTOP_WINDOW_ID,
-            Some(&config.profile_id),
-            &config.target_url,
-            &ExecOptions::default(),
-        )
-        .await
-        .map_err(|err| err.to_string())?;
+    let extra = profile_dir.map(load_extra_settings).unwrap_or_default();
+    let first = if config.explicit_url {
+        FirstTab::New
+    } else if extra.open_on_startup == CONTINUE_SESSION {
+        FirstTab::LastActive
+    } else {
+        FirstTab::StartPage
+    };
+    show_first_tab(&state, &config.profile_id, &config.target_url, first).await?;
     let downloads = desktop_downloads::create_host_backed_downloads_with_events(
         state.download_manager(),
         config.allow_loopback,
@@ -146,6 +149,78 @@ async fn open_first_tab(
         event_rx,
     )?;
     Ok((state, downloads))
+}
+
+/// Page that a starting session shows first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FirstTab {
+    /// The start page in a new tab.
+    New,
+    /// The start page, in a saved tab when one already has it.
+    StartPage,
+    /// The tab that was active when the previous session ended.
+    LastActive,
+}
+
+/// Show the first page of a session.
+///
+/// Reusing a saved tab keeps restarts from adding one more start page each time.
+async fn show_first_tab<A: EngineAdapter + 'static>(
+    state: &BrowserServerState<A>,
+    profile_id: &str,
+    start_url: &str,
+    first: FirstTab,
+) -> Result<(), String> {
+    let commands = state.commands();
+    let tabs = commands.list_tabs(Some(profile_id)).await;
+    let saved = tabs.into_iter().find(|tab| match first {
+        FirstTab::New => false,
+        FirstTab::StartPage => tab.url == start_url,
+        FirstTab::LastActive => tab.active,
+    });
+    let human = ActorContext::Human;
+    let opts = ExecOptions::default();
+    if let Some(tab) = saved {
+        match commands
+            .activate_tab(&human, DESKTOP_WINDOW_ID, tab.tab_id, &opts)
+            .await
+        {
+            Ok(_) => return Ok(()),
+            Err(err) => eprintln!("axp-browser desktop: saved tab did not load: {err}"),
+        }
+    }
+    commands
+        .create_tab(
+            &human,
+            DESKTOP_WINDOW_ID,
+            Some(profile_id),
+            start_url,
+            &opts,
+        )
+        .await
+        .map(|_| ())
+        .map_err(|err| err.to_string())
+}
+
+/// Close the pages of an ending session and forget the tabs that the next one does not restore.
+pub(crate) async fn end_tabs<A: EngineAdapter + 'static>(
+    state: &BrowserServerState<A>,
+    extra: &DesktopExtraSettings,
+) {
+    let keep_all = extra.open_on_startup == CONTINUE_SESSION;
+    let tabs = state.list_snapshots();
+    for tab in &tabs {
+        let pinned = state.get_tab(tab.tab_id).await.is_ok_and(|t| t.pinned);
+        if !keep_all && !(pinned && extra.restore_pinned_tabs) {
+            state.remove_tab(tab.tab_id).await;
+        }
+    }
+    let _ = tokio::time::timeout(PAGE_CLOSE_GRACE, async {
+        for tab in &tabs {
+            let _ = state.adapter().close(tab.tab_id).await;
+        }
+    })
+    .await;
 }
 
 /// Renderer that ended without a request from the host.
@@ -344,7 +419,104 @@ impl CrashLog {
 
 #[cfg(test)]
 mod tests {
+    use axp_browser_host::{BrowserServerOptions, BrowserStore, InProcessTestAdapter};
+
     use super::*;
+
+    const START: &str = "https://start.test/";
+
+    fn session_on(store: &Arc<BrowserStore>) -> BrowserServerState<InProcessTestAdapter> {
+        BrowserServerState::with_options(
+            Arc::new(InProcessTestAdapter::new()),
+            BrowserServerOptions {
+                durable_store: Some(Arc::clone(store)),
+                ..BrowserServerOptions::insecure_for_tests()
+            },
+        )
+        .expect("host state")
+    }
+
+    async fn active_url(state: &BrowserServerState<InProcessTestAdapter>) -> String {
+        active_tab_frame(state).await.expect("active tab").2
+    }
+
+    #[tokio::test]
+    async fn restarts_do_not_pile_up_start_pages() {
+        let store = Arc::new(BrowserStore::in_memory().expect("store"));
+        for _ in 0..3 {
+            let state = session_on(&store);
+            show_first_tab(&state, "default", START, FirstTab::StartPage)
+                .await
+                .expect("first tab");
+            assert_eq!(active_url(&state).await, START);
+        }
+        assert_eq!(store.list_tabs().expect("tabs").len(), 1);
+
+        let state = session_on(&store);
+        show_first_tab(&state, "default", START, FirstTab::New)
+            .await
+            .expect("first tab");
+        assert_eq!(store.list_tabs().expect("tabs").len(), 2);
+    }
+
+    #[tokio::test]
+    async fn ending_a_session_keeps_the_tabs_that_the_settings_name() {
+        for (startup, restore_pins, kept) in [
+            ("new_tab", true, vec!["https://pin.test/"]),
+            ("new_tab", false, vec![]),
+            (
+                CONTINUE_SESSION,
+                false,
+                vec!["https://a.test/", "https://pin.test/", "https://b.test/"],
+            ),
+        ] {
+            let store = Arc::new(BrowserStore::in_memory().expect("store"));
+            let state = session_on(&store);
+            let human = ActorContext::Human;
+            let opts = ExecOptions::default();
+            let mut ids = Vec::new();
+            for url in ["https://a.test/", "https://pin.test/", "https://b.test/"] {
+                let tab = state
+                    .commands()
+                    .create_tab(&human, DESKTOP_WINDOW_ID, None, url, &opts)
+                    .await
+                    .expect("tab");
+                ids.push(tab.tab_id);
+            }
+            state
+                .commands()
+                .set_tab_pinned(&human, ids[1], true, &opts)
+                .await
+                .expect("pin");
+            state
+                .commands()
+                .activate_tab(&human, DESKTOP_WINDOW_ID, ids[0], &opts)
+                .await
+                .expect("activate");
+            let extra = DesktopExtraSettings {
+                open_on_startup: startup.to_owned(),
+                restore_pinned_tabs: restore_pins,
+                ..DesktopExtraSettings::default()
+            };
+            end_tabs(&state, &extra).await;
+
+            let saved: Vec<String> = store
+                .list_tabs()
+                .expect("tabs")
+                .into_iter()
+                .map(|tab| tab.url)
+                .collect();
+            assert_eq!(saved, kept, "{startup} {restore_pins}");
+            if startup == CONTINUE_SESSION {
+                let next = session_on(&store);
+                show_first_tab(&next, "default", START, FirstTab::LastActive)
+                    .await
+                    .expect("first tab");
+                assert_eq!(active_url(&next).await, "https://a.test/");
+                assert_eq!(store.list_tabs().expect("tabs").len(), 3);
+            }
+        }
+    }
 
     fn exit_failure() -> RendererFailure {
         RendererFailure {

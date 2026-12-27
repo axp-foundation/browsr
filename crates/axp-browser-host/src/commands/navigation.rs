@@ -41,7 +41,7 @@ pub(crate) enum NavKind<'u> {
     Reload,
 }
 
-enum ResolvedTarget {
+pub(super) enum ResolvedTarget {
     Push(String),
     Replace(String),
     Step(usize, String),
@@ -198,7 +198,7 @@ impl<'a, A: EngineAdapter + 'static> BrowserCommandService<'a, A> {
         tab_id: u64,
         advance_ms: u64,
     ) -> Result<TabTickOutcome, HostError> {
-        let tab = self.state.get_tab(tab_id).await?;
+        let tab = self.wake_tab(self.state.get_tab(tab_id).await?).await?;
         let tick = self
             .state
             .adapter()
@@ -344,7 +344,7 @@ impl<'a, A: EngineAdapter + 'static> BrowserCommandService<'a, A> {
         opts: &ExecOptions,
     ) -> Result<NavDetailedOutcome, HostError> {
         self.check_expected_revision(opts)?;
-        let tab = self.state.get_tab(tab_id).await?;
+        let (tab, _load) = self.begin_load(tab_id).await?;
         self.check_actor_control(actor, &tab)?;
         let resolved = self.resolve_nav_target(&tab, &kind)?;
         let target_url = match &resolved {
@@ -404,7 +404,7 @@ impl<'a, A: EngineAdapter + 'static> BrowserCommandService<'a, A> {
             return Ok(None);
         }
         self.check_expected_revision(opts)?;
-        let tab = self.state.get_tab(tab_id).await?;
+        let (tab, load) = self.begin_load(tab_id).await?;
         self.check_actor_control(actor, &tab)?;
         let resolved = self.resolve_nav_target(&tab, &kind)?;
         let target_url = match &resolved {
@@ -427,24 +427,28 @@ impl<'a, A: EngineAdapter + 'static> BrowserCommandService<'a, A> {
         if let Some(replayed) = self.lookup_idempotency::<NavCommandResult>(opts, &digest)? {
             return Ok(Some(replayed));
         }
-        let Some(nav) = self
-            .state
-            .adapter()
-            .navigate_cancellable_in_profile(
-                tab_id,
-                tab.root_frame_id,
-                &tab.profile_id,
-                target_url,
-                cancel,
-            )
-            .await?
-        else {
+        let nav = if tab.has_page() {
+            self.state
+                .adapter()
+                .navigate_cancellable_in_profile(
+                    tab_id,
+                    tab.root_frame_id,
+                    &tab.profile_id,
+                    target_url,
+                    cancel,
+                )
+                .await?
+        } else {
+            Some(self.open_page(&tab, target_url).await?)
+        };
+        let Some(nav) = nav else {
             return Ok(None);
         };
         // Renderer already received the new page: complete host commit uncancellably.
         let out = self
             .finalize_committed_navigation(tab, &resolved, opts, digest, nav)
             .await?;
+        drop(load);
         let mut command = out.command;
         if let Some(redirected) = Box::pin(self.drain_load_script_navigations(actor, tab_id)).await
         {
@@ -453,7 +457,7 @@ impl<'a, A: EngineAdapter + 'static> BrowserCommandService<'a, A> {
         Ok(Some(command))
     }
 
-    async fn commit_navigation(
+    pub(super) async fn commit_navigation(
         &self,
         tab: TabRecord,
         resolved: &ResolvedTarget,
@@ -467,11 +471,14 @@ impl<'a, A: EngineAdapter + 'static> BrowserCommandService<'a, A> {
             | ResolvedTarget::Step(_, url)
             | ResolvedTarget::Reload(url) => url.as_str(),
         };
-        let nav = self
-            .state
-            .adapter()
-            .navigate_in_profile(tab_id, tab.root_frame_id, &tab.profile_id, target_url)
-            .await?;
+        let nav = if tab.has_page() {
+            self.state
+                .adapter()
+                .navigate_in_profile(tab_id, tab.root_frame_id, &tab.profile_id, target_url)
+                .await?
+        } else {
+            self.open_page(&tab, target_url).await?
+        };
         self.finalize_committed_navigation(tab, resolved, opts, digest, nav)
             .await
     }
@@ -485,14 +492,19 @@ impl<'a, A: EngineAdapter + 'static> BrowserCommandService<'a, A> {
         nav: crate::adapter::NavigatedState,
     ) -> Result<NavDetailedOutcome, HostError> {
         let tab_id = tab.tab_id;
-        self.state.bind_tab_site_isolation(
+        if let Err(err) = self.state.bind_tab_site_isolation(
             tab_id,
             &tab.profile_id,
             nav.frame_id,
             nav.origin_id,
             nav.document_epoch,
             &nav.url,
-        )?;
+        ) {
+            if !tab.has_page() {
+                let _ = self.state.adapter().close(tab_id).await;
+            }
+            return Err(err);
+        }
         invalidate_tab_cache(self.state, tab_id);
         let history = self.commit_history(tab_id, resolved, &nav.url);
         let viewport_rev = self
@@ -565,7 +577,7 @@ impl<'a, A: EngineAdapter + 'static> BrowserCommandService<'a, A> {
         Ok(plan.sanitized_url)
     }
 
-    fn resolve_nav_target(
+    pub(super) fn resolve_nav_target(
         &self,
         tab: &TabRecord,
         kind: &NavKind<'_>,

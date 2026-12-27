@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use tokio::sync::Notify;
+use tokio::sync::{Mutex, Notify};
 
 /// Maximum number of history entries retained per tab.
 pub const MAX_TAB_HISTORY: usize = 64;
@@ -48,6 +48,8 @@ pub(crate) struct TabHistoryStore {
     /// Tabs whose page received input or an action since the live loop last looked.
     touched_tabs: HashSet<u64>,
     live_wake: Arc<Notify>,
+    /// One gate per sleeping tab, held while its page loads.
+    load_gates: HashMap<u64, Arc<Mutex<()>>>,
 }
 
 impl Default for TabHistoryStore {
@@ -57,6 +59,7 @@ impl Default for TabHistoryStore {
             active_tab_id: None,
             touched_tabs: HashSet::new(),
             live_wake: Arc::new(Notify::new()),
+            load_gates: HashMap::new(),
         }
     }
 }
@@ -76,6 +79,11 @@ impl TabHistoryStore {
     /// Return the tabs that [`Self::touch_tab`] named since the last call.
     pub(crate) fn take_touched_tabs(&mut self) -> HashSet<u64> {
         std::mem::take(&mut self.touched_tabs)
+    }
+
+    /// Return the gate that serializes page loads of the sleeping tab `tab_id`.
+    pub(crate) fn load_gate(&mut self, tab_id: u64) -> Arc<Mutex<()>> {
+        Arc::clone(self.load_gates.entry(tab_id).or_default())
     }
 
     /// Initialize a newly opened tab's history at `url` and mark it active.
@@ -216,6 +224,7 @@ impl TabHistoryStore {
     /// Drop a closed tab's history and reassign `active_tab_id` if needed.
     pub(crate) fn remove_tab(&mut self, tab_id: u64) {
         self.stacks.remove(&tab_id);
+        self.load_gates.remove(&tab_id);
         if self.active_tab_id == Some(tab_id) {
             self.active_tab_id = self.stacks.keys().copied().min();
         }

@@ -20,6 +20,9 @@ use crate::tables::{
     WINDOWS_TABLE,
 };
 
+/// Key of the last active tab in [`SESSIONS_TABLE`].
+const ACTIVE_TAB_KEY: &str = "active_tab";
+
 /// Durable `redb`-backed store for sessions, tabs, and single-use undo entries.
 #[derive(Debug)]
 pub struct BrowserStore {
@@ -116,6 +119,28 @@ impl BrowserStore {
         Ok(())
     }
 
+    /// Record `tab_id` as the tab that was active last.
+    pub fn save_active_tab(&self, tab_id: u64) -> Result<(), StoreError> {
+        let payload = serde_json::to_string(&tab_id)?;
+        let write_txn = self.db.begin_write()?;
+        {
+            let mut table = write_txn.open_table(SESSIONS_TABLE)?;
+            table.insert(ACTIVE_TAB_KEY, payload.as_str())?;
+        }
+        write_txn.commit()?;
+        Ok(())
+    }
+
+    /// Return the tab that was active last. The tab can be closed since.
+    pub fn active_tab(&self) -> Result<Option<u64>, StoreError> {
+        let read_txn = self.db.begin_read()?;
+        let table = read_txn.open_table(SESSIONS_TABLE)?;
+        let Some(value) = table.get(ACTIVE_TAB_KEY)? else {
+            return Ok(None);
+        };
+        Ok(Some(serde_json::from_str(value.value())?))
+    }
+
     /// List all stored tab records in ascending `tab_id` order.
     pub fn list_tabs(&self) -> Result<Vec<StoredTabRecord>, StoreError> {
         let read_txn = self.db.begin_read()?;
@@ -194,6 +219,8 @@ mod tests {
             url: "https://example.test/page".to_owned(),
             profile_id: "default".to_owned(),
             mutation_seq: 3,
+            pinned: false,
+            muted: false,
         };
         let undo = UndoEntry {
             undo_token: "undo-7".to_owned(),
@@ -225,6 +252,8 @@ mod tests {
             url: "https://example.test/".to_owned(),
             profile_id: "default".to_owned(),
             mutation_seq: 1,
+            pinned: false,
+            muted: false,
         })?;
         assert_eq!(store.list_tabs()?.len(), 1);
         store.remove_tab(1)?;

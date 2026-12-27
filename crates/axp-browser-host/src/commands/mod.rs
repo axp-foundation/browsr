@@ -17,6 +17,7 @@ mod registry;
 mod settings;
 mod tabs;
 mod tabs_ext;
+mod wake;
 mod wave8;
 mod wave8_recovery;
 mod windows;
