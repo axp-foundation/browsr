@@ -689,6 +689,26 @@ pub(super) fn try_interp_calc_size(
         fmt_num_clean(kw_f)
     ))
 }
+pub(super) fn try_interp_border_radius(from: &str, to: &str, t: f32) -> Option<String> {
+    let ctx = LengthContext::default();
+    let parse_pair = |s: &str| {
+        let mut parts = s.split_ascii_whitespace();
+        let x = parse_length_percentage(parts.next()?, &ctx)?;
+        let y = parts
+            .next()
+            .map_or(Some(x), |tok| parse_length_percentage(tok, &ctx))?;
+        parts.next().is_none().then_some((x, y))
+    };
+    let ((fx, fy), (tx, ty)) = (parse_pair(from)?, parse_pair(to)?);
+    let fmt_axis = |a, b| match interpolate_length(a, b, t) {
+        Length::Px(px) => fmt_length_clean(Length::Px(px.max(0.0))),
+        Length::Percent(pct) => fmt_length_clean(Length::Percent(pct.max(0.0))),
+        other => fmt_length_clean(other),
+    };
+    let (sx, sy) = (fmt_axis(fx, tx), fmt_axis(fy, ty));
+    Some(if sx == sy { sx } else { format!("{sx} {sy}") })
+}
+
 pub(super) fn try_interp_length(
     prop: &str,
     from: &str,
