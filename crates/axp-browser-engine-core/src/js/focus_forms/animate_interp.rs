@@ -6,7 +6,8 @@ use ecmar::heap::CellRef;
 use ecmar::{Handle, JsValue, Vm};
 
 use crate::css::{
-    KeyframeComposite, compose_css_value, eval_timing_function, interpolate_css_value,
+    KeyframeComposite, compose_css_value, eval_timing_function,
+    interpolate_css_value_with_options,
 };
 use crate::js::dom_extras::{camel_to_kebab, set_style_prop};
 use crate::js::ecmar_rt::{get_prop, js_str};
@@ -107,12 +108,20 @@ pub(super) fn eval_styles_at(
     underlying: &HashMap<String, String>,
     effect_composite: KeyframeComposite,
     progress: f64,
+    allow_keywords: bool,
 ) -> Vec<(String, String)> {
     props
         .iter()
         .filter_map(|prop| {
-            eval_prop_at(keyframes, prop, underlying, effect_composite, progress)
-                .map(|v| (prop.clone(), v))
+            eval_prop_at(
+                keyframes,
+                prop,
+                underlying,
+                effect_composite,
+                progress,
+                allow_keywords,
+            )
+            .map(|v| (prop.clone(), v))
         })
         .collect()
 }
@@ -123,6 +132,7 @@ fn eval_prop_at(
     underlying: &HashMap<String, String>,
     effect_composite: KeyframeComposite,
     progress: f64,
+    allow_keywords: bool,
 ) -> Option<String> {
     let base = underlying.get(prop).map(String::as_str).unwrap_or("");
     let mut stops: Vec<(f64, String, &str)> = Vec::new();
@@ -164,7 +174,13 @@ fn eval_prop_at(
         (progress - a.0) / span
     };
     let eased = eval_timing_function(a.2, seg_t as f32);
-    Some(interpolate_css_value(prop, &a.1, &b.1, eased))
+    Some(interpolate_css_value_with_options(
+        prop,
+        &a.1,
+        &b.1,
+        eased,
+        allow_keywords,
+    ))
 }
 
 fn is_callable(vm: &Vm, val: JsValue) -> bool {
@@ -459,7 +475,14 @@ pub(super) fn capture_underlying_styles(
         .and_then(|v| v.as_handle());
     let gpv_fn = gcs_obj.and_then(|h| get_prop(vm, h, "getPropertyValue").ok());
     for p in props {
-        let val = if let (Some(obj), Some(gpv)) = (gcs_obj, gpv_fn)
+        let val = if p == "transform"
+            && let Some(inline) = original_inline.get(p)
+            && !inline.is_empty()
+            && !needs_keyword_resolution(inline)
+            && !inline.to_ascii_lowercase().contains("var(")
+        {
+            inline.clone()
+        } else if let (Some(obj), Some(gpv)) = (gcs_obj, gpv_fn)
             && is_callable(vm, gpv)
             && let Ok(key) = js_str(vm, p)
             && let Ok(res) = vm.call_value(gpv, JsValue::from_handle(obj), &[key])
@@ -530,6 +553,11 @@ pub(super) fn expand_font_shorthand_keyframes(
             props.push(lh.to_owned());
         }
     }
+}
+
+pub(super) fn target_allows_keyword_size(vm: &mut Vm, target_val: JsValue) -> bool {
+    read_computed_prop(vm, target_val, "interpolate-size")
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("allow-keywords"))
 }
 
 fn read_computed_prop(vm: &mut Vm, target_val: JsValue, prop: &str) -> Option<String> {

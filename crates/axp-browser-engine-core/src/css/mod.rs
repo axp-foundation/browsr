@@ -118,7 +118,8 @@ pub(crate) use incremental::recompute_styles_incremental_with_extra;
 pub use keyframes::{AnimationFillMode, AnimationSpec};
 pub use keyframes_interp::{
     KeyframeComposite, compose_css_value, eval_cubic_bezier, eval_steps, eval_timing_function,
-    interpolate_box_shadows, interpolate_color, interpolate_css_value, interpolate_filters,
+    interpolate_box_shadows, interpolate_color, interpolate_css_value_with_options,
+    interpolate_filters,
     interpolate_length, interpolate_length_with_viewport, interpolate_number,
     interpolate_transform_ops,
 };

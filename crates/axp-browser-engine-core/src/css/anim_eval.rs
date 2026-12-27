@@ -28,12 +28,7 @@ use super::types::{Color, ComputedStyle, Display, InheritedFlags, Length, Visibi
 use super::units::LengthContext;
 
 const MAX_TRANSITION_ENTRIES: usize = 4096;
-const DEFAULT_COLOR: Color = Color {
-    r: 0,
-    g: 0,
-    b: 0,
-    a: 255,
-};
+const DEFAULT_COLOR: Color = Color { r: 0, g: 0, b: 0, a: 255 };
 
 const TRANSITIONABLE_PROPS: &[&str] = &[
     "opacity", "color", "background-color", "background-position", "background-position-x",
@@ -137,8 +132,11 @@ pub(super) fn apply_active_keyframes(
     if elapsed_ms.is_none() && spec.delay_ms >= 0.0 {
         if spec.fills_forwards() {
             apply_final_keyframe_direct(style, &mut flags, stops, props);
+            return;
         }
-        return;
+        if spec.delay_ms > 0.0 || spec.duration_ms <= 0.0 {
+            return;
+        }
     }
 
     let elapsed = elapsed_ms.unwrap_or(0.0);
@@ -155,9 +153,24 @@ pub(super) fn apply_active_keyframes(
         let val = eval_prop_stops(&kf_stops, &prop, progress, base.interpolate_size_allow_keywords);
         if prop.starts_with("--") {
             set_computed_custom_prop(style, &prop, val);
+        } else if val.starts_with("calc-size(") {
+            set_computed_custom_prop(style, logical_to_physical_sizing(style, &prop), val);
         } else {
             apply_cascaded_declaration(style, &mut flags, &prop, &val);
         }
+    }
+}
+
+fn logical_to_physical_sizing<'a>(style: &ComputedStyle, prop: &'a str) -> &'a str {
+    let vertical = style.writing_mode.is_vertical();
+    match prop {
+        "inline-size" => if vertical { "height" } else { "width" },
+        "block-size" => if vertical { "width" } else { "height" },
+        "min-inline-size" => if vertical { "min-height" } else { "min-width" },
+        "min-block-size" => if vertical { "min-width" } else { "min-height" },
+        "max-inline-size" => if vertical { "max-height" } else { "max-width" },
+        "max-block-size" => if vertical { "max-width" } else { "max-height" },
+        other => other,
     }
 }
 
@@ -246,13 +259,8 @@ fn apply_direction(raw: f64, iter: f64, direction: AnimationDirection) -> f64 {
 }
 
 const FONT_LONGHANDS: &[&str] = &[
-    "font-style",
-    "font-weight",
-    "font-variant",
-    "font-stretch",
-    "font-size",
-    "line-height",
-    "font-family",
+    "font-style", "font-weight", "font-variant", "font-stretch",
+    "font-size", "line-height", "font-family",
 ];
 
 fn collect_animated_props(stops: &[super::keyframes::KeyframeStop]) -> Vec<String> {
@@ -342,7 +350,7 @@ fn resolve_kf_value(
         return raw.trim().to_owned();
     }
     let lower = raw.trim().to_ascii_lowercase();
-    if lower == "inherit"
+    if (lower == "inherit" || (lower == "unset" && prop == "text-shadow"))
         && let Some(val) = CURRENT_PARENT_STYLE
             .with(|cell| cell.borrow().as_ref().and_then(|p| extract_computed_prop(p, prop)))
     {
@@ -352,6 +360,14 @@ fn resolve_kf_value(
         && let Some(init) = initial_kw_value(prop)
     {
         return init.to_owned();
+    }
+    if is_sizing_prop(prop)
+        && matches!(
+            lower.as_str(),
+            "auto" | "none" | "min-content" | "max-content" | "fit-content" | "stretch"
+        )
+    {
+        return lower;
     }
     if matches!(prop, "row-gap" | "column-gap") && lower == "normal" {
         return "normal".to_owned();
@@ -374,6 +390,7 @@ fn resolve_kf_value(
 fn initial_kw_value(prop: &str) -> Option<&'static str> {
     match prop {
         "row-gap" | "column-gap" => Some("normal"),
+        "text-shadow" => Some("none"),
         "width" | "height" | "block-size" | "inline-size"
         | "min-width" | "min-height" | "min-block-size" | "min-inline-size" => Some("auto"),
         "max-width" | "max-height" | "max-block-size" | "max-inline-size" => Some("none"),
@@ -382,19 +399,21 @@ fn initial_kw_value(prop: &str) -> Option<&'static str> {
     }
 }
 
+fn is_sizing_prop(prop: &str) -> bool {
+    matches!(
+        prop,
+        "width" | "height" | "min-width" | "min-height" | "max-width" | "max-height"
+            | "block-size" | "inline-size" | "min-block-size" | "min-inline-size"
+            | "max-block-size" | "max-inline-size"
+    )
+}
+
 fn preserves_raw_list_syntax(prop: &str) -> bool {
     matches!(
         prop,
-        "transform"
-            | "transform-origin"
-            | "filter"
-            | "backdrop-filter"
-            | "box-shadow"
-            | "text-shadow"
-            | "background-position"
-            | "background-position-x"
-            | "background-position-y"
-            | "object-position"
+        "transform" | "transform-origin" | "filter" | "backdrop-filter"
+            | "box-shadow" | "text-shadow" | "background-position"
+            | "background-position-x" | "background-position-y" | "object-position"
     )
 }
 
@@ -523,7 +542,11 @@ fn apply_single_transition(
         return;
     }
     let val = interpolate_css_value_with_options(prop, &from_val, &to_val, eased, next.interpolate_size_allow_keywords);
-    apply_cascaded_declaration(out, flags, prop, &val);
+    if val.starts_with("calc-size(") {
+        set_computed_custom_prop(out, logical_to_physical_sizing(out, prop), val);
+    } else {
+        apply_cascaded_declaration(out, flags, prop, &val);
+    }
 }
 
 fn is_non_interpolable_keyword_transition(prop: &str, from_val: &str, to_val: &str, allow_kw: bool) -> bool {
@@ -535,12 +558,6 @@ fn is_non_interpolable_keyword_transition(prop: &str, from_val: &str, to_val: &s
     {
         return true;
     }
-    let is_sizing = matches!(
-        prop,
-        "width" | "height" | "min-width" | "min-height" | "max-width" | "max-height"
-            | "block-size" | "inline-size" | "min-block-size" | "min-inline-size"
-            | "max-block-size" | "max-inline-size"
-    );
     let is_kw = |v: &str| {
         if allow_kw {
             v == "none"
@@ -548,14 +565,11 @@ fn is_non_interpolable_keyword_transition(prop: &str, from_val: &str, to_val: &s
             matches!(v, "auto" | "none" | "min-content" | "max-content" | "fit-content" | "stretch")
         }
     };
-    is_sizing && (is_kw(from_val) || is_kw(to_val))
+    is_sizing_prop(prop) && (is_kw(from_val) || is_kw(to_val))
 }
 
 fn is_discrete_prop(prop: &str) -> bool {
-    matches!(
-        prop,
-        "display" | "visibility" | "text-decoration-line" | "text-decoration-style"
-    )
+    matches!(prop, "display" | "visibility" | "text-decoration-line" | "text-decoration-style")
 }
 
 /// Serialize a single `ComputedStyle` property to canonical CSS text for interpolation.
@@ -564,15 +578,7 @@ pub(super) fn extract_computed_prop(s: &ComputedStyle, prop: &str) -> Option<Str
     let out = match prop {
         "opacity" => fmt_num(s.opacity),
         "color" => format_color_css(cur),
-        "background-color" => {
-            let c = s.background.unwrap_or(Color {
-                r: 0,
-                g: 0,
-                b: 0,
-                a: 0,
-            });
-            format_color_css(c)
-        }
+        "background-color" => format_color_css(s.background.unwrap_or(Color { r: 0, g: 0, b: 0, a: 0 })),
         "width" => fmt_len(s.width),
         "height" => fmt_len(s.height),
         "min-width" => fmt_len(s.min_width),
@@ -980,5 +986,65 @@ mod tests {
             s.computed_colors.as_deref().and_then(|m| m.get("--my-angle")).map(String::as_str),
             Some("140deg")
         );
+    }
+
+    #[test]
+    fn wave18_animation_start_calc_size_and_text_shadow() {
+        // animation-name mutated with duration > 0, delay == 0, fill-mode: none applies at t=0.
+        let kf = parse_keyframes_from_stylesheet(
+            "@keyframes green { from, to { color: green; } }",
+            &MediaEnv::default(),
+        );
+        let mut s = ComputedStyle {
+            color: Some(Color { r: 255, g: 0, b: 0, a: 255 }),
+            ..ComputedStyle::default()
+        };
+        super::super::keyframes::apply_animation_declaration(&mut s, "animation-duration", "1s");
+        super::super::keyframes::apply_animation_declaration(&mut s, "animation-name", "green");
+        apply_active_keyframes(&mut s, &kf, None, None, Viewport::default());
+        assert_eq!(s.color, Some(Color { r: 0, g: 128, b: 0, a: 255 }));
+
+        // calc-size() from CSS animation on logical sizing stores under physical key.
+        let kf2 = parse_keyframes_from_stylesheet(
+            "@keyframes grow { from { max-block-size: 100px; } to { max-block-size: fit-content; } }",
+            &MediaEnv::default(),
+        );
+        let mut s2 = ComputedStyle {
+            interpolate_size_allow_keywords: true,
+            ..ComputedStyle::default()
+        };
+        super::super::keyframes::apply_animation_declaration(&mut s2, "animation-name", "grow");
+        super::super::keyframes::apply_animation_declaration(&mut s2, "animation-duration", "100s");
+        super::super::keyframes::apply_animation_declaration(&mut s2, "animation-delay", "-30s");
+        super::super::keyframes::apply_animation_declaration(&mut s2, "animation-timing-function", "linear");
+        apply_active_keyframes(&mut s2, &kf2, None, None, Viewport::default());
+        assert_eq!(
+            s2.computed_colors.as_deref().and_then(|m| m.get("max-height")).map(String::as_str),
+            Some("calc-size(fit-content, 70px + size * 0.3)")
+        );
+
+        // text-shadow: none to shadow at t=0 pads to transparent zero shadow.
+        assert_eq!(
+            interpolate_css_value("text-shadow", "none", "green 20px 20px 20px", 0.0),
+            "rgba(0, 0, 0, 0) 0px 0px 0px"
+        );
+        // text-shadow: initial resolves to none and unset resolves to parent.
+        let parent = ComputedStyle {
+            text_shadows: vec![super::super::text_props::TextShadow {
+                offset_x: 30.0, offset_y: 10.0, blur: 30.0,
+                color: Some(Color { r: 255, g: 165, b: 0, a: 255 }),
+            }],
+            ..ComputedStyle::default()
+        };
+        set_current_parent_style(Some(&parent));
+        assert_eq!(
+            resolve_kf_value(&ComputedStyle::default(), InheritedFlags::default(), "text-shadow", "text-shadow", "unset"),
+            "rgb(255, 165, 0) 30px 10px 30px"
+        );
+        assert_eq!(
+            resolve_kf_value(&parent, InheritedFlags::default(), "text-shadow", "text-shadow", "initial"),
+            "none"
+        );
+        set_current_parent_style(None);
     }
 }

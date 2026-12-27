@@ -52,6 +52,7 @@ pub(super) fn serialize_computed_style(
     }
     push("row-gap", format_gap(s.row_gap, s.row_gap_is_normal));
     push("column-gap", format_gap(s.column_gap, s.column_gap_is_normal));
+    push("interpolate-size", if s.interpolate_size_allow_keywords { "allow-keywords" } else { "numeric-only" }.to_owned());
     lookup_wave1_border_and_outline_props(s, &mut push);
     lookup_wave1_background_and_effect_props(s, &mut push);
     lookup_wave1_text_props(s, &mut push);
@@ -337,23 +338,29 @@ fn lookup_wave1_background_and_effect_props(
         let pos_y = positions.iter().map(|p| format_length(p.y)).collect::<Vec<_>>().join(", ");
         (images_fmt, format_background_size(&sizes), format_background_position(&positions), pos_x, pos_y, format_background_repeat(&repeats), format_background_box(&origins), format_background_box(&clips))
     };
-    let pos_x = lh.and_then(|l| l.position_x.clone()).unwrap_or(def_px);
-    let pos_y = lh.and_then(|l| l.position_y.clone()).unwrap_or(def_py);
-    let pos = lh.and_then(|l| l.position.clone()).unwrap_or_else(|| {
-        let xs: Vec<&str> = pos_x.split(',').map(str::trim).collect();
-        let ys: Vec<&str> = pos_y.split(',').map(str::trim).collect();
-        let len = xs.len().max(ys.len());
-        if xs.is_empty() || ys.is_empty() { def_pos } else { (0..len).map(|i| format!("{} {}", xs[i % xs.len()], ys[i % ys.len()])).collect::<Vec<_>>().join(", ") }
-    });
+    let pick_lh = |val: Option<&String>, def: &str, check: bool| -> String {
+        let Some(v) = val else { return def.to_owned() };
+        if empty || !check { return v.clone(); }
+        let lh_it: Vec<&str> = v.split(',').map(str::trim).collect();
+        let ly_it: Vec<&str> = def.split(',').map(str::trim).collect();
+        if !lh_it.is_empty() && !ly_it.is_empty() && ly_it.iter().enumerate().all(|(i, x)| *x == lh_it[i % lh_it.len()]) { v.clone() } else { def.to_owned() }
+    };
+    let (pos_x, pos_y) = (pick_lh(lh.and_then(|l| l.position_x.as_ref()), &def_px, true), pick_lh(lh.and_then(|l| l.position_y.as_ref()), &def_py, true));
+    let pos = match lh.and_then(|l| l.position.as_ref()) {
+        Some(v) => pick_lh(Some(v), &def_pos, true),
+        None => { let (xs, ys): (Vec<&str>, Vec<&str>) = (pos_x.split(',').map(str::trim).collect(), pos_y.split(',').map(str::trim).collect()); if xs.is_empty() || ys.is_empty() { def_pos } else { (0..xs.len().max(ys.len())).map(|i| format!("{} {}", xs[i % xs.len()], ys[i % ys.len()])).collect::<Vec<_>>().join(", ") } }
+    };
+    let clip_lh = lh.and_then(|l| l.clip.as_ref());
+    let clip_check = clip_lh.is_some_and(|c| !c.contains("border-area") && !c.contains("text"));
     push("background-image", images_fmt);
     push("background-attachment", lh.and_then(|l| l.attachment.clone()).unwrap_or_else(|| "scroll".to_owned()));
-    push("background-size", lh.and_then(|l| l.size.clone()).unwrap_or(def_size));
+    push("background-size", pick_lh(lh.and_then(|l| l.size.as_ref()), &def_size, true));
     push("background-position", pos);
     push("background-position-x", pos_x);
     push("background-position-y", pos_y);
-    push("background-repeat", lh.and_then(|l| l.repeat.clone()).unwrap_or(def_rep));
-    push("background-origin", lh.and_then(|l| l.origin.clone()).unwrap_or(def_orig));
-    push("background-clip", lh.and_then(|l| l.clip.clone()).unwrap_or(def_clip));
+    push("background-repeat", pick_lh(lh.and_then(|l| l.repeat.as_ref()), &def_rep, true));
+    push("background-origin", pick_lh(lh.and_then(|l| l.origin.as_ref()), &def_orig, true));
+    push("background-clip", pick_lh(clip_lh, &def_clip, clip_check));
     push("object-fit", format_object_fit(s.object_fit).to_owned());
     push("object-position", format_object_position(s.object_position));
     push("clip-path", format_clip_path(&s.clip_path));

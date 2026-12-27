@@ -701,7 +701,8 @@ pub fn interpolate_css_value(prop: &str, from: &str, to: &str, t: f32) -> String
 
 /// Interpolate two raw CSS property values at eased progress `t`, optionally allowing
 /// intrinsic sizing keyword interpolation (`interpolate-size: allow-keywords`).
-pub(super) fn interpolate_css_value_with_options(
+#[must_use]
+pub fn interpolate_css_value_with_options(
     prop: &str,
     from: &str,
     to: &str,
@@ -722,7 +723,7 @@ pub(super) fn interpolate_css_value_with_options(
         && !(allow_keywords && is_min_max_size)
         && !matches!(
             p.as_str(),
-            "box-shadow" | "filter" | "backdrop-filter" | "transform"
+            "box-shadow" | "text-shadow" | "filter" | "backdrop-filter" | "transform"
                 | "background-position-x" | "background-position-y"
         )
     {

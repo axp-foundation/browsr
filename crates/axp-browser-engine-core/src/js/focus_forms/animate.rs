@@ -20,7 +20,7 @@ use crate::js::web_apis::{TimerEntry, push_host_timer};
 use super::animate_interp::{
     AnimationOptions, Keyframe, apply_styles, capture_underlying_styles, eval_styles_at,
     expand_font_shorthand_keyframes, parse_keyframes, parse_options, resolve_keyframe_keywords,
-    restore_inline_styles,
+    restore_inline_styles, target_allows_keyword_size,
 };
 
 const MAX_TIMER_DELAY_MS: f64 = 60_000.0;
@@ -102,6 +102,7 @@ struct AnimationState {
     props: Vec<String>,
     underlying: HashMap<String, String>,
     original_inline: HashMap<String, String>,
+    allow_keyword_size: bool,
     opts: AnimationOptions,
     play_state: String,
     current_time: Option<f64>,
@@ -126,6 +127,7 @@ impl AnimationState {
             &self.underlying,
             self.opts.composite,
             progress,
+            self.allow_keyword_size,
         )
     }
 
@@ -638,6 +640,7 @@ pub(crate) fn element_animate(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> E
     let opts = parse_options(vm, arg(args, 1));
     expand_font_shorthand_keyframes(vm, this, &target, &mut keyframes, &mut props);
     let (original_inline, underlying) = capture_underlying_styles(vm, this, &target, &props);
+    let allow_keyword_size = target_allows_keyword_size(vm, this);
     resolve_keyframe_keywords(vm, this, &target, &original_inline, &mut keyframes);
     let doc_id = target.doc_id;
     let total_ms = opts.active_end_time();
@@ -652,6 +655,7 @@ pub(crate) fn element_animate(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> E
         props,
         underlying,
         original_inline,
+        allow_keyword_size,
         opts,
         play_state: "running".to_owned(),
         current_time: Some(0.0),
