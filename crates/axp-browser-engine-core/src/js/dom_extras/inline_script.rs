@@ -43,6 +43,23 @@ fn is_slot_node_connected(dom: &SlabDom, slot: u32) -> bool {
     false
 }
 
+/// Record a `<script>` element as already started so later DOM moves do not re-execute it.
+pub(crate) fn mark_inline_script_executed(
+    vm: &mut Vm,
+    doc_id: Option<u32>,
+    slot: u32,
+    generation: u32,
+) {
+    let key = (doc_id, slot, generation);
+    if let Some(s) = get_vm_data_mut::<ExecutedInlineScripts>(vm) {
+        s.0.insert(key);
+    } else {
+        let mut set = ExecutedInlineScripts::default();
+        set.0.insert(key);
+        set_vm_data(vm, set);
+    }
+}
+
 /// Evaluate an inline `<script>` element (classic or `type="module"`) if it has no `src`,
 /// non-empty text, is connected to a document, and has not already executed.
 pub(crate) fn maybe_exec_inline_script(vm: &mut Vm, handle: &ElementHandle) {
@@ -79,13 +96,7 @@ pub(crate) fn maybe_exec_inline_script(vm: &mut Vm, handle: &ElementHandle) {
     if get_vm_data::<ExecutedInlineScripts>(vm).is_some_and(|s| s.0.contains(&key)) {
         return;
     }
-    if let Some(s) = get_vm_data_mut::<ExecutedInlineScripts>(vm) {
-        s.0.insert(key);
-    } else {
-        let mut set = ExecutedInlineScripts::default();
-        set.0.insert(key);
-        set_vm_data(vm, set);
-    }
+    mark_inline_script_executed(vm, handle.doc_id, handle.slot, handle.generation);
     let prev_script = if is_module {
         None
     } else {
@@ -207,5 +218,55 @@ mod tests {
             dom.text_content(out_slot.slot_index),
             "1|true|scr|true|true|true"
         );
+    }
+
+    #[test]
+    fn moving_parsed_or_executed_inline_script_does_not_reexecute() {
+        let mut dom = parse_html_chunked(
+            r#"<!doctype html><html><head><script id="parsed">window.__parsedRuns = (window.__parsedRuns || 0) + 1;</script></head><body><div id="box"></div><div id="out"></div></body></html>"#,
+        );
+        let mut realm = FrameJsRealm::new(1);
+        let cache = crate::js::FetchCacheMap::default();
+        let out = realm
+            .eval_document_scripts(
+                &mut dom,
+                JsLimits::default(),
+                Some("https://example.test/"),
+                None,
+                None,
+                &cache,
+            )
+            .expect("initial scripts");
+        assert_eq!(out.scripts_executed, 1);
+
+        realm
+            .eval_script(
+                &mut dom,
+                r#"
+                var s = document.getElementById("parsed");
+                var box = document.getElementById("box");
+                box.appendChild(s);
+                box.insertBefore(s, box.firstChild);
+                box.prepend(s);
+                var marker = document.createElement("span");
+                box.appendChild(marker);
+                marker.before(s);
+                marker.after(s);
+                var r = document.createElement("span");
+                box.replaceChild(r, s);
+                r.replaceWith(s);
+                document.getElementById("out").textContent = String(window.__parsedRuns);
+                "#,
+                JsLimits::default(),
+                Some("https://example.test/"),
+                None,
+                &cache,
+            )
+            .expect("move parsed script");
+        let out_slot = dom
+            .iter_slots()
+            .find(|s| s.attr("id") == Some("out"))
+            .expect("out div");
+        assert_eq!(dom.text_content(out_slot.slot_index), "1");
     }
 }

@@ -244,7 +244,7 @@ impl FrameJsRealm {
                 .doc_meta
                 .ready_states
                 .insert(None, "loading");
-            execute_script_items(
+            let exec_res = execute_script_items(
                 &items,
                 loader,
                 base_url,
@@ -278,7 +278,13 @@ impl FrameJsRealm {
                     max_timer_delay_ms,
                     &watchdog,
                 )
-            })
+            });
+            shared
+                .borrow_mut()
+                .doc_meta
+                .ready_states
+                .insert(None, "complete");
+            exec_res
         });
 
         match self.take_turn_outcome(dom, &mut storage, scripts_executed, false) {
@@ -487,6 +493,9 @@ impl FrameJsRealm {
             prev
         });
         let turn_res = with_turn_stop(realm.vm_mut(), limits, |vm| {
+            if let Some((slot, generation)) = current_script {
+                crate::js::dom_extras::mark_inline_script_executed(vm, None, slot, generation);
+            }
             if drain_timers_and_raf {
                 run_turn_with_watchdog(shared, vm, script, effective_raf_mode, &watchdog)
             } else {

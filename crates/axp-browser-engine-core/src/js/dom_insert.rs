@@ -631,7 +631,7 @@ pub(crate) fn dom_insert_nodes(
             plan.moved.len(),
         );
         notify_custom_elements_connected(vm, parent.clone(), &plan.moved)?;
-        if plan.any_script {
+        if plan.any_script && plan.parent_connected {
             for h in &plan.moved {
                 crate::js::dom_extras::maybe_exec_inline_script(vm, h);
             }

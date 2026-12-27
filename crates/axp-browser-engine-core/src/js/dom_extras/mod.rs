@@ -28,7 +28,8 @@ pub(crate) use element::{
     attach_extra_element_apis, attach_extra_node_apis, element_append, element_remove_child,
 };
 pub(crate) use inline_script::{
-    evict_doc_inline_scripts, maybe_exec_inline_script, notify_slotchange,
+    evict_doc_inline_scripts, mark_inline_script_executed, maybe_exec_inline_script,
+    notify_slotchange,
 };
 pub(crate) use media_query::{
     current_media_env, evict_doc_media_queries, sync_active_viewport_globals,
