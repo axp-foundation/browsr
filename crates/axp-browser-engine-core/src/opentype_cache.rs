@@ -1,10 +1,10 @@
 //! Per-font/script OpenType lookup preparation, coverage filters, and bounded width cache.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::sync::{Arc, OnceLock, RwLock};
 
-use skrifa::instance::{LocationRef, Size};
+use skrifa::FontRef;
 use skrifa::raw::TableProvider;
 use skrifa::raw::tables::gpos::{
     MarkBasePos, MarkLigPos, MarkMarkPos, PairPos, PositionSubtables, SinglePos,
@@ -14,9 +14,9 @@ use skrifa::raw::tables::gsub::{
     SubstitutionSequenceContext, SubstitutionSubtables,
 };
 use skrifa::raw::tables::layout::CoverageTable;
-use skrifa::{FontRef, GlyphId, MetadataProvider, Tag};
 
 use crate::fonts::FontId;
+pub(crate) use crate::opentype_font_meta::{FxHashMap, PreparedFontMeta};
 use crate::opentype_shaper::{FEAT_GLOBAL, GlyphSlot, collect_active_lookups};
 use crate::shaping_metrics::VariableAxisConfig;
 use crate::text_shaping::{ScriptKind, TextDirection};
@@ -330,57 +330,6 @@ pub(crate) struct PreparedLookup {
     pub(crate) is_pair_or_context: bool,
 }
 
-/// Cached per-font metadata shared across scripts.
-#[derive(Debug)]
-pub(crate) struct PreparedFontMeta {
-    pub(crate) ascii_gids: [u16; 128],
-    /// Default unvaried design-unit advance widths for ASCII `0x20..=0x7E` (indexed by `b - 0x20`).
-    pub(crate) ascii_advances: [Option<u16>; 96],
-    pub(crate) units_per_em: u16,
-    pub(crate) has_var_axes: bool,
-    pub(crate) has_gsub: bool,
-    pub(crate) has_gpos: bool,
-}
-
-impl PreparedFontMeta {
-    pub(crate) fn from_font(font: &FontRef<'_>) -> Self {
-        let charmap = font.charmap();
-        let unscaled = Size::unscaled();
-        let loc = LocationRef::default();
-        let glyph_metrics = font.glyph_metrics(unscaled, loc);
-        let mut ascii_gids = [0u16; 128];
-        for (b, slot) in ascii_gids.iter_mut().enumerate() {
-            *slot = charmap
-                .map(b as u8 as char)
-                .map_or(0, |g| g.to_u32() as u16);
-        }
-        let mut ascii_advances = [None; 96];
-        for b in 0x20u8..=0x7Eu8 {
-            let gid = GlyphId::new(u32::from(ascii_gids[b as usize]));
-            ascii_advances[(b - 0x20) as usize] = glyph_metrics
-                .advance_width(gid)
-                .filter(|w| w.is_finite() && *w >= 0.0 && *w <= f32::from(u16::MAX))
-                .map(|w| w.round() as u16);
-        }
-        let units_per_em = font.metrics(unscaled, loc).units_per_em;
-        let has_var_axes = font.axes().iter().any(|axis| {
-            let tag = axis.tag();
-            tag == Tag::new(b"wght")
-                || tag == Tag::new(b"wdth")
-                || tag == Tag::new(b"ital")
-                || tag == Tag::new(b"opsz")
-        });
-        Self {
-            ascii_gids,
-            ascii_advances,
-            units_per_em,
-            has_var_axes,
-            has_gsub: font.gsub().is_ok(),
-            has_gpos: font.gpos().is_ok(),
-        }
-    }
-}
-
 /// Prepared active `GSUB` and `GPOS` lookup lists for one `(FontId, ScriptKind)`.
 #[derive(Debug)]
 pub(crate) struct PreparedScriptTables {
@@ -390,7 +339,7 @@ pub(crate) struct PreparedScriptTables {
 }
 
 struct BoundedMap<K, V> {
-    map: HashMap<K, V>,
+    map: FxHashMap<K, V>,
     order: VecDeque<K>,
     cap: usize,
 }
@@ -398,7 +347,7 @@ struct BoundedMap<K, V> {
 impl<K: Eq + std::hash::Hash + Clone, V> BoundedMap<K, V> {
     fn new(cap: usize) -> Self {
         Self {
-            map: HashMap::new(),
+            map: FxHashMap::default(),
             order: VecDeque::new(),
             cap,
         }
@@ -606,7 +555,7 @@ impl WidthCacheHeader {
 }
 
 struct WidthCache {
-    buckets: HashMap<WidthCacheHeader, HashMap<Box<str>, f32>>,
+    buckets: FxHashMap<WidthCacheHeader, FxHashMap<Box<str>, f32>>,
     order: VecDeque<(WidthCacheHeader, Box<str>)>,
     len: usize,
     cap: usize,
@@ -615,7 +564,7 @@ struct WidthCache {
 impl WidthCache {
     fn new(cap: usize) -> Self {
         Self {
-            buckets: HashMap::new(),
+            buckets: FxHashMap::default(),
             order: VecDeque::new(),
             len: 0,
             cap,

@@ -4,8 +4,7 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 
 use skrifa::instance::{LocationRef, Size};
-use skrifa::raw::tables::gdef::{Gdef, GlyphClassDef};
-use skrifa::raw::tables::layout::{FeatureList, LookupFlag, ScriptList};
+use skrifa::raw::tables::layout::{FeatureList, ScriptList};
 use skrifa::{FontRef, GlyphId, MetadataProvider, Tag};
 
 use crate::fonts::{FontId, bundled_font_id_for_bytes};
@@ -186,7 +185,7 @@ pub(crate) fn shape_run_opentype_detailed_identified(
     }
 
     if !prepared.gsub_lookups.is_empty() {
-        apply_gsub_prepared(font, &mut slots, &prepared.gsub_lookups);
+        apply_gsub_prepared(font, &prepared.meta, &mut slots, &prepared.gsub_lookups);
     }
 
     let location = axes.skrifa_location(font);
@@ -217,6 +216,7 @@ pub(crate) fn shape_run_opentype_detailed_identified(
         let orig_adv: Vec<f32> = glyphs.iter().map(|g| g.x_advance).collect();
         let hit = apply_gpos_prepared(
             font,
+            &prepared.meta,
             &mut glyphs,
             &prepared.gpos_lookups,
             prepared.meta.units_per_em,
@@ -250,7 +250,6 @@ fn collect_glyph_slots(
     text: &str,
     script: ScriptKind,
 ) -> (Vec<GlyphSlot>, Vec<char>) {
-    let charmap = font.charmap();
     let mut slots = Vec::with_capacity(text.len().min(MAX_GLYPH_BUFFER));
     let mut chars_for_joining = if script == ScriptKind::Arabic {
         Vec::with_capacity(text.len().min(MAX_GLYPH_BUFFER))
@@ -269,11 +268,7 @@ fn collect_glyph_slots(
         } else {
             ch
         };
-        let gid = if mapped_ch.is_ascii() {
-            GlyphId::new(u32::from(meta.ascii_gids[mapped_ch as usize]))
-        } else {
-            charmap.map(mapped_ch).unwrap_or_default()
-        };
+        let gid = meta.map_char(font, mapped_ch);
         slots.push(GlyphSlot {
             glyph_id: gid,
             cluster: u32::try_from(byte_idx).unwrap_or(u32::MAX),
@@ -376,7 +371,6 @@ fn sum_hmtx_advances(
         return 0.0;
     }
 
-    let charmap = font.charmap();
     let location = axes.skrifa_location(font);
     let loc_ref = LocationRef::from(&location);
     let metrics = font.glyph_metrics(Size::new(font_px), loc_ref);
@@ -402,11 +396,7 @@ fn sum_hmtx_advances(
             count += 1;
             continue;
         }
-        let gid = if mapped_ch.is_ascii() {
-            GlyphId::new(u32::from(meta.ascii_gids[mapped_ch as usize]))
-        } else {
-            charmap.map(mapped_ch).unwrap_or_default()
-        };
+        let gid = meta.map_char(font, mapped_ch);
         sum += metrics
             .advance_width(gid)
             .filter(|w| w.is_finite() && *w >= 0.0)
@@ -578,105 +568,6 @@ pub(crate) fn collect_active_lookups(
             feature_mask,
         })
         .collect()
-}
-
-/// Return `true` when `gid` should be ignored under `flag` and `mark_filtering_set`.
-pub(crate) fn lookup_should_skip(
-    gdef: Option<&Gdef<'_>>,
-    flag: LookupFlag,
-    mark_filtering_set: Option<u16>,
-    gid: GlyphId,
-) -> bool {
-    let bits = flag.to_bits();
-    let ignore_base = bits & LookupFlag::IGNORE_BASE_GLYPHS.to_bits() != 0;
-    let ignore_lig = bits & LookupFlag::IGNORE_LIGATURES.to_bits() != 0;
-    let ignore_marks = bits & LookupFlag::IGNORE_MARKS.to_bits() != 0;
-    let mark_att_type = (bits >> 8) as u8;
-    let use_mark_set = bits & 0x0010 != 0;
-
-    if !ignore_base && !ignore_lig && !ignore_marks && mark_att_type == 0 && !use_mark_set {
-        return false;
-    }
-
-    let Some(gdef) = gdef else {
-        return false;
-    };
-    let class = gdef
-        .glyph_class_def()
-        .and_then(Result::ok)
-        .map_or(GlyphClassDef::Unknown, |cd| {
-            match cd.get(gid.to_u32() as u16) {
-                1 => GlyphClassDef::Base,
-                2 => GlyphClassDef::Ligature,
-                3 => GlyphClassDef::Mark,
-                4 => GlyphClassDef::Component,
-                _ => GlyphClassDef::Unknown,
-            }
-        });
-
-    if ignore_base && class == GlyphClassDef::Base {
-        return true;
-    }
-    if ignore_lig && class == GlyphClassDef::Ligature {
-        return true;
-    }
-    if class == GlyphClassDef::Mark {
-        if ignore_marks {
-            return true;
-        }
-        if mark_att_type != 0
-            && let Some(Ok(att_cd)) = gdef.mark_attach_class_def()
-            && att_cd.get(gid.to_u32() as u16) != u32::from(mark_att_type)
-        {
-            return true;
-        }
-        if use_mark_set
-            && let Some(set_idx) = mark_filtering_set
-            && let Some(Ok(sets)) = gdef.mark_glyph_sets_def()
-            && let Ok(cov) = sets.coverages().get(usize::from(set_idx))
-            && cov.get(gid.to_u32() as u16).is_none()
-        {
-            return true;
-        }
-    }
-    false
-}
-
-/// Find the next glyph index after `pos` that is not skipped by `flag`.
-pub(crate) fn next_active_glyph(
-    gdef: Option<&Gdef<'_>>,
-    flag: LookupFlag,
-    mark_filtering_set: Option<u16>,
-    len: usize,
-    pos: usize,
-    mut glyph_at: impl FnMut(usize) -> GlyphId,
-) -> Option<usize> {
-    let mut i = pos.checked_add(1)?;
-    while i < len {
-        if !lookup_should_skip(gdef, flag, mark_filtering_set, glyph_at(i)) {
-            return Some(i);
-        }
-        i += 1;
-    }
-    None
-}
-
-/// Find the previous glyph index before `pos` that is not skipped by `flag`.
-pub(crate) fn prev_active_glyph(
-    gdef: Option<&Gdef<'_>>,
-    flag: LookupFlag,
-    mark_filtering_set: Option<u16>,
-    pos: usize,
-    mut glyph_at: impl FnMut(usize) -> GlyphId,
-) -> Option<usize> {
-    let mut i = pos;
-    while i > 0 {
-        i -= 1;
-        if !lookup_should_skip(gdef, flag, mark_filtering_set, glyph_at(i)) {
-            return Some(i);
-        }
-    }
-    None
 }
 
 /// Return the design-unit to CSS pixel scale factor for `font` at `font_px`.

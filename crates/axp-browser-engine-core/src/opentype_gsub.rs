@@ -1,7 +1,6 @@
 //! Pure-Rust OpenType `GSUB` table evaluator (types 1–7).
 
 use skrifa::raw::TableProvider;
-use skrifa::raw::tables::gdef::Gdef;
 use skrifa::raw::tables::gsub::{
     AlternateSubst, LigatureSubst, MultipleSubst, SingleSubst, SubstitutionChainContext,
     SubstitutionLookup, SubstitutionLookupList, SubstitutionSequenceContext, SubstitutionSubtables,
@@ -9,10 +8,10 @@ use skrifa::raw::tables::gsub::{
 use skrifa::raw::tables::layout::{LookupFlag, SequenceLookupRecord};
 use skrifa::{FontRef, GlyphId, GlyphId16};
 
-use crate::opentype_cache::{CoverageFilter, PreparedLookup};
+use crate::opentype_cache::{CoverageFilter, PreparedFontMeta, PreparedLookup};
+use crate::opentype_gpos::HoistedGdef;
 use crate::opentype_shaper::{
     FEAT_GLOBAL, GlyphSlot, MAX_GLYPH_BUFFER, MAX_LOOKUP_STEPS, collect_active_lookups,
-    lookup_should_skip, next_active_glyph, prev_active_glyph,
 };
 use crate::text_shaping::ScriptKind;
 
@@ -22,6 +21,7 @@ const MAX_CONTEXT_DEPTH: usize = 8;
 /// Apply pre-resolved `GSUB` lookups to `slots`, skipping lookups whose coverage misses the run.
 pub(crate) fn apply_gsub_prepared(
     font: &FontRef<'_>,
+    meta: &PreparedFontMeta,
     slots: &mut Vec<GlyphSlot>,
     lookups: &[PreparedLookup],
 ) {
@@ -42,7 +42,7 @@ pub(crate) fn apply_gsub_prepared(
     let Ok(lookup_list) = gsub.lookup_list() else {
         return;
     };
-    let gdef = font.gdef().ok();
+    let gdef = HoistedGdef::from_font(font, Some(meta));
     let mut steps = 0usize;
 
     for entry in lookups {
@@ -59,7 +59,7 @@ pub(crate) fn apply_gsub_prepared(
             continue;
         };
         apply_lookup_over_run(
-            gdef.as_ref(),
+            &gdef,
             &lookup_list,
             &lookup,
             entry.feature_mask,
@@ -82,7 +82,7 @@ pub(crate) fn apply_gsub(font: &FontRef<'_>, slots: &mut Vec<GlyphSlot>, script:
     else {
         return;
     };
-    let gdef = font.gdef().ok();
+    let gdef = HoistedGdef::from_font(font, None);
     let active = collect_active_lookups(&script_list, &feature_list, script);
     let mut steps = 0usize;
 
@@ -94,7 +94,7 @@ pub(crate) fn apply_gsub(font: &FontRef<'_>, slots: &mut Vec<GlyphSlot>, script:
             continue;
         };
         apply_lookup_over_run(
-            gdef.as_ref(),
+            &gdef,
             &lookup_list,
             &lookup,
             entry.feature_mask,
@@ -108,7 +108,7 @@ pub(crate) fn apply_gsub(font: &FontRef<'_>, slots: &mut Vec<GlyphSlot>, script:
 
 #[allow(clippy::too_many_arguments)]
 fn apply_lookup_over_run(
-    gdef: Option<&Gdef<'_>>,
+    gdef: &HoistedGdef<'_>,
     lookup_list: &SubstitutionLookupList<'_>,
     lookup: &SubstitutionLookup<'_>,
     feature_mask: u32,
@@ -128,7 +128,7 @@ fn apply_lookup_over_run(
         let slot = slots[i];
         if !feature_matches(feature_mask, slot.feature_mask)
             || coverage.is_some_and(|cov| !cov.matches_gid(slot.glyph_id.to_u32() as u16))
-            || lookup_should_skip(gdef, flag, mark_set, slot.glyph_id)
+            || gdef.should_skip(flag, mark_set, slot.glyph_id)
         {
             i += 1;
             continue;
@@ -157,7 +157,7 @@ fn feature_matches(lookup_mask: u32, glyph_mask: u32) -> bool {
 
 #[allow(clippy::too_many_arguments)]
 fn apply_subtables_at(
-    gdef: Option<&Gdef<'_>>,
+    gdef: &HoistedGdef<'_>,
     lookup_list: &SubstitutionLookupList<'_>,
     subtables: &SubstitutionSubtables<'_>,
     flag: LookupFlag,
@@ -305,7 +305,7 @@ fn eval_alternate(sub: &AlternateSubst<'_>, gid: GlyphId16) -> Option<GlyphId16>
 }
 
 fn eval_ligature(
-    gdef: Option<&Gdef<'_>>,
+    gdef: &HoistedGdef<'_>,
     flag: LookupFlag,
     mark_set: Option<u16>,
     sub: &LigatureSubst<'_>,
@@ -333,9 +333,7 @@ fn eval_ligature(
         let mut ok = true;
         for comp in components {
             let Some(next_idx) =
-                next_active_glyph(gdef, flag, mark_set, slots.len(), cursor, |k| {
-                    slots[k].glyph_id
-                })
+                gdef.next_active(flag, mark_set, slots.len(), cursor, |k| slots[k].glyph_id)
             else {
                 ok = false;
                 break;
@@ -360,7 +358,7 @@ fn eval_ligature(
 
 #[allow(clippy::too_many_arguments)]
 fn eval_sequence_context(
-    gdef: Option<&Gdef<'_>>,
+    gdef: &HoistedGdef<'_>,
     lookup_list: &SubstitutionLookupList<'_>,
     flag: LookupFlag,
     mark_set: Option<u16>,
@@ -425,9 +423,7 @@ fn eval_sequence_context(
                 let idx = if k == 0 {
                     pos
                 } else {
-                    next_active_glyph(gdef, flag, mark_set, slots.len(), cursor, |j| {
-                        slots[j].glyph_id
-                    })?
+                    gdef.next_active(flag, mark_set, slots.len(), cursor, |j| slots[j].glyph_id)?
                 };
                 cov.get(GlyphId16::new(slots[idx].glyph_id.to_u32() as u16))?;
                 matched.push(idx);
@@ -450,7 +446,7 @@ fn eval_sequence_context(
 
 #[allow(clippy::too_many_arguments)]
 fn eval_chain_context(
-    gdef: Option<&Gdef<'_>>,
+    gdef: &HoistedGdef<'_>,
     lookup_list: &SubstitutionLookupList<'_>,
     flag: LookupFlag,
     mark_set: Option<u16>,
@@ -544,7 +540,7 @@ fn eval_chain_context(
 
 #[allow(clippy::too_many_arguments)]
 fn eval_chain_context_f3(
-    gdef: Option<&Gdef<'_>>,
+    gdef: &HoistedGdef<'_>,
     lookup_list: &SubstitutionLookupList<'_>,
     flag: LookupFlag,
     mark_set: Option<u16>,
@@ -557,7 +553,7 @@ fn eval_chain_context_f3(
     let mut cursor = pos;
     for cov_res in f3.backtrack_coverages().iter() {
         let cov = cov_res.ok()?;
-        cursor = prev_active_glyph(gdef, flag, mark_set, cursor, |j| slots[j].glyph_id)?;
+        cursor = gdef.prev_active(flag, mark_set, cursor, |j| slots[j].glyph_id)?;
         cov.get(GlyphId16::new(slots[cursor].glyph_id.to_u32() as u16))?;
     }
     let input_covs = f3.input_coverages();
@@ -568,9 +564,7 @@ fn eval_chain_context_f3(
         let idx = if k == 0 {
             pos
         } else {
-            next_active_glyph(gdef, flag, mark_set, slots.len(), cursor, |j| {
-                slots[j].glyph_id
-            })?
+            gdef.next_active(flag, mark_set, slots.len(), cursor, |j| slots[j].glyph_id)?
         };
         cov.get(GlyphId16::new(slots[idx].glyph_id.to_u32() as u16))?;
         matched.push(idx);
@@ -578,9 +572,7 @@ fn eval_chain_context_f3(
     }
     for cov_res in f3.lookahead_coverages().iter() {
         let cov = cov_res.ok()?;
-        cursor = next_active_glyph(gdef, flag, mark_set, slots.len(), cursor, |j| {
-            slots[j].glyph_id
-        })?;
+        cursor = gdef.next_active(flag, mark_set, slots.len(), cursor, |j| slots[j].glyph_id)?;
         cov.get(GlyphId16::new(slots[cursor].glyph_id.to_u32() as u16))?;
     }
     apply_seq_records(
@@ -596,7 +588,7 @@ fn eval_chain_context_f3(
 }
 
 fn match_input_gids(
-    gdef: Option<&Gdef<'_>>,
+    gdef: &HoistedGdef<'_>,
     flag: LookupFlag,
     mark_set: Option<u16>,
     slots: &[GlyphSlot],
@@ -606,9 +598,7 @@ fn match_input_gids(
     let mut matched = vec![pos];
     let mut cursor = pos;
     for &expected in seq {
-        cursor = next_active_glyph(gdef, flag, mark_set, slots.len(), cursor, |j| {
-            slots[j].glyph_id
-        })?;
+        cursor = gdef.next_active(flag, mark_set, slots.len(), cursor, |j| slots[j].glyph_id)?;
         if slots[cursor].glyph_id != GlyphId::from(expected) {
             return None;
         }
@@ -618,7 +608,7 @@ fn match_input_gids(
 }
 
 fn match_backtrack_gids(
-    gdef: Option<&Gdef<'_>>,
+    gdef: &HoistedGdef<'_>,
     flag: LookupFlag,
     mark_set: Option<u16>,
     slots: &[GlyphSlot],
@@ -627,8 +617,7 @@ fn match_backtrack_gids(
 ) -> bool {
     let mut cursor = pos;
     for &expected in seq {
-        let Some(prev) = prev_active_glyph(gdef, flag, mark_set, cursor, |j| slots[j].glyph_id)
-        else {
+        let Some(prev) = gdef.prev_active(flag, mark_set, cursor, |j| slots[j].glyph_id) else {
             return false;
         };
         if slots[prev].glyph_id != GlyphId::from(expected) {
@@ -640,7 +629,7 @@ fn match_backtrack_gids(
 }
 
 fn match_lookahead_gids(
-    gdef: Option<&Gdef<'_>>,
+    gdef: &HoistedGdef<'_>,
     flag: LookupFlag,
     mark_set: Option<u16>,
     slots: &[GlyphSlot],
@@ -649,9 +638,9 @@ fn match_lookahead_gids(
 ) -> bool {
     let mut cursor = last_input;
     for &expected in seq {
-        let Some(next) = next_active_glyph(gdef, flag, mark_set, slots.len(), cursor, |j| {
-            slots[j].glyph_id
-        }) else {
+        let Some(next) =
+            gdef.next_active(flag, mark_set, slots.len(), cursor, |j| slots[j].glyph_id)
+        else {
             return false;
         };
         if slots[next].glyph_id != GlyphId::from(expected) {
@@ -663,7 +652,7 @@ fn match_lookahead_gids(
 }
 
 fn match_input_classes(
-    gdef: Option<&Gdef<'_>>,
+    gdef: &HoistedGdef<'_>,
     flag: LookupFlag,
     mark_set: Option<u16>,
     slots: &[GlyphSlot],
@@ -674,9 +663,7 @@ fn match_input_classes(
     let mut matched = vec![pos];
     let mut cursor = pos;
     for &expected in classes {
-        cursor = next_active_glyph(gdef, flag, mark_set, slots.len(), cursor, |j| {
-            slots[j].glyph_id
-        })?;
+        cursor = gdef.next_active(flag, mark_set, slots.len(), cursor, |j| slots[j].glyph_id)?;
         let gid = GlyphId16::new(slots[cursor].glyph_id.to_u32() as u16);
         if class_def.get(gid) != u32::from(expected) {
             return None;
@@ -687,7 +674,7 @@ fn match_input_classes(
 }
 
 fn match_backtrack_classes(
-    gdef: Option<&Gdef<'_>>,
+    gdef: &HoistedGdef<'_>,
     flag: LookupFlag,
     mark_set: Option<u16>,
     slots: &[GlyphSlot],
@@ -697,8 +684,7 @@ fn match_backtrack_classes(
 ) -> bool {
     let mut cursor = pos;
     for &expected in classes {
-        let Some(prev) = prev_active_glyph(gdef, flag, mark_set, cursor, |j| slots[j].glyph_id)
-        else {
+        let Some(prev) = gdef.prev_active(flag, mark_set, cursor, |j| slots[j].glyph_id) else {
             return false;
         };
         let gid = GlyphId16::new(slots[prev].glyph_id.to_u32() as u16);
@@ -711,7 +697,7 @@ fn match_backtrack_classes(
 }
 
 fn match_lookahead_classes(
-    gdef: Option<&Gdef<'_>>,
+    gdef: &HoistedGdef<'_>,
     flag: LookupFlag,
     mark_set: Option<u16>,
     slots: &[GlyphSlot],
@@ -721,9 +707,9 @@ fn match_lookahead_classes(
 ) -> bool {
     let mut cursor = last_input;
     for &expected in classes {
-        let Some(next) = next_active_glyph(gdef, flag, mark_set, slots.len(), cursor, |j| {
-            slots[j].glyph_id
-        }) else {
+        let Some(next) =
+            gdef.next_active(flag, mark_set, slots.len(), cursor, |j| slots[j].glyph_id)
+        else {
             return false;
         };
         let gid = GlyphId16::new(slots[next].glyph_id.to_u32() as u16);
@@ -736,7 +722,7 @@ fn match_lookahead_classes(
 }
 
 fn apply_seq_records(
-    gdef: Option<&Gdef<'_>>,
+    gdef: &HoistedGdef<'_>,
     lookup_list: &SubstitutionLookupList<'_>,
     records: &[SequenceLookupRecord],
     matched: &[usize],

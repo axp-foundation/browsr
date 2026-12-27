@@ -1,7 +1,5 @@
 //! OpenType shaping metrics: ligatures, kerning, variable axes, and color-emoji clusters.
 
-use std::collections::HashMap;
-use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::{OnceLock, RwLock};
 
 use skrifa::charmap::Charmap;
@@ -12,34 +10,11 @@ use skrifa::raw::tables::kern::SubtableKind;
 use skrifa::{FontRef, MetadataProvider, Tag};
 
 use crate::fonts::{FontId, resolve_bundled_orlo_font};
+use crate::opentype_cache::FxHashMap;
 use crate::opentype_shaper::measure_run_width_opentype_cached;
 use crate::text_shaping::{ScriptKind, TextDirection, estimate_char_advance};
 
-const CHAR_FX_SEED: u64 = 0x517c_c1b7_2722_0a95;
-
-#[derive(Default)]
-struct CharFxHasher(u64);
-
-impl Hasher for CharFxHasher {
-    #[inline]
-    fn finish(&self) -> u64 {
-        self.0
-    }
-
-    #[inline]
-    fn write(&mut self, bytes: &[u8]) {
-        for &b in bytes {
-            self.0 = (self.0.rotate_left(5) ^ u64::from(b)).wrapping_mul(CHAR_FX_SEED);
-        }
-    }
-
-    #[inline]
-    fn write_u32(&mut self, i: u32) {
-        self.0 = (self.0.rotate_left(5) ^ u64::from(i)).wrapping_mul(CHAR_FX_SEED);
-    }
-}
-
-type CharFxHashMap<V> = HashMap<char, V, BuildHasherDefault<CharFxHasher>>;
+type CharFxHashMap<V> = FxHashMap<char, V>;
 
 #[derive(Debug, Clone, Copy)]
 struct CachedGlyphAdvance {
