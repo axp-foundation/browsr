@@ -7,7 +7,7 @@ use crate::dom::{NodeKind, NodeSlot, ShadowMode, SlabDom};
 use super::at_rules::MediaEnv;
 use super::at_rules_ext::{ContainerSize, element_in_scope, eval_container_query};
 use super::bloom::AncestorBloomFilter;
-use super::cascade_decl::{apply_cascaded_declaration, apply_cascaded_declaration_normalized};
+use super::cascade_decl::{apply_cascaded_declaration_fast, apply_cascaded_declaration_var};
 use super::custom_props::{CustomPropScope, resolve_var_references};
 use super::intern::ElementAtomCache;
 use super::intern_match::{HasMatchCache, selector_matches_slot_indexed};
@@ -19,7 +19,8 @@ use super::property_registry::{PropertyRegistry, validate_syntax_value};
 use super::rule_index::{RuleScratch, RuleSet, get_or_compile_ruleset};
 use super::style_map::{FxHashMap, StyleInterner, StyleMap};
 use super::types::{
-    ComputedStyle, Declaration, Display, InheritedFlags, InteractionState, Length, StyleRule,
+    ComputedStyle, DeclFlags, Declaration, Display, InheritedFlags, InteractionState, Length,
+    StyleRule,
 };
 use super::ua_defaults::ua_default_style;
 use super::values_ext::content_ends_with_collapsible_ws;
@@ -622,7 +623,7 @@ fn apply_non_custom_decls<'a>(
     parent_style: &ComputedStyle,
 ) {
     for decl in decls {
-        if !decl.property.starts_with("--") {
+        if !decl.flags.has(DeclFlags::IS_CUSTOM) {
             apply_with_vars(style, flags, decl, props, parent_style);
         }
     }
@@ -674,7 +675,7 @@ fn collect_custom_props<'a>(
     let mut own: Option<FxHashMap<Arc<str>, Option<Arc<str>>>> = None;
 
     let mut record = |decl: &'a Declaration| {
-        if !decl.property.starts_with("--") {
+        if !decl.flags.has(DeclFlags::IS_CUSTOM) {
             return;
         }
         if let Some(def) = registry.get(&decl.property)
@@ -750,16 +751,9 @@ fn apply_with_vars(
         let Some(val) = resolve_var_references(&decl.value, props) else {
             return;
         };
-        apply_cascaded_declaration(style, flags, &decl.property, &val, parent_style);
+        apply_cascaded_declaration_var(style, flags, decl, &val, parent_style);
     } else {
-        apply_cascaded_declaration_normalized(
-            style,
-            flags,
-            &decl.property,
-            &decl.value,
-            &decl.normalized_value,
-            parent_style,
-        );
+        apply_cascaded_declaration_fast(style, flags, decl, parent_style);
     }
 }
 

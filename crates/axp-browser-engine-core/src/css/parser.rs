@@ -323,13 +323,13 @@ pub(super) fn parse_declaration_list_pooled(
             } else {
                 Arc::clone(&value)
             };
-            decls.push(Declaration {
+            decls.push(super::cascade_decl::build_declaration(
                 property,
                 value,
                 normalized_value,
                 important,
                 has_var,
-            });
+            ));
         }
     }
     decls

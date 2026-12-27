@@ -419,6 +419,15 @@ pub fn lookup_longhand(name: &str) -> Option<(usize, &'static LonghandDef)> {
     Some((idx, LONGHAND_PROPERTIES.get(idx)?))
 }
 
+/// Look up a longhand table index by canonical kebab-case name in `O(log n)`.
+#[must_use]
+pub(super) fn lookup_longhand_id(name: &str) -> Option<u16> {
+    let idx = LONGHAND_PROPERTIES
+        .binary_search_by_key(&name, |def| def.name)
+        .ok()?;
+    u16::try_from(idx).ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

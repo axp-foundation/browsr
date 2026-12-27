@@ -2,51 +2,74 @@
 
 use std::sync::Arc;
 
-use super::longhands::lookup_longhand;
+use super::longhands::LONGHAND_PROPERTIES;
 use super::rare_style::{remove_rare_by_index, set_rare_by_index};
 use super::types::{
-    AlignItems, ComputedStyle, Display, FlexDirection, FlexWrap, Float, InheritedFlags,
-    JustifyContent, Length, Position, TextTransform, Visibility, WhiteSpace,
+    AlignItems, ComputedStyle, CssWideKeyword, Display, FlexDirection, FlexWrap, Float,
+    InheritedFlags, JustifyContent, Length, NO_LONGHAND, Position, TextTransform, Visibility,
+    WhiteSpace,
 };
 
-/// Return `true` and apply the CSS-wide keyword when `normalized_value` is one of
-/// `initial`, `inherit`, `unset`, `revert`, or `revert-layer`.
-pub(super) fn apply_css_wide_keyword(
+/// Apply a pre-resolved CSS-wide keyword without any string lookup on `property`.
+pub(super) fn apply_css_wide_keyword_by_id(
     style: &mut ComputedStyle,
     flags: &mut InheritedFlags,
     property: &str,
-    normalized_value: &str,
+    wide: CssWideKeyword,
+    longhand_id: u16,
     parent_style: &ComputedStyle,
-) -> bool {
-    let use_inherit = match normalized_value {
-        "initial" => false,
-        "inherit" => true,
-        "unset" | "revert" | "revert-layer" => {
-            lookup_longhand(property).is_some_and(|(_, d)| d.inherited)
-        }
-        _ => return false,
+) {
+    let def = (longhand_id != NO_LONGHAND)
+        .then(|| LONGHAND_PROPERTIES.get(longhand_id as usize))
+        .flatten();
+    let use_inherit = match wide {
+        CssWideKeyword::None => return,
+        CssWideKeyword::Initial => false,
+        CssWideKeyword::Inherit => true,
+        CssWideKeyword::Unset => def.is_some_and(|d| d.inherited),
     };
-    if apply_core_css_wide(style, flags, property, use_inherit, parent_style) {
-        return true;
+    if apply_core_css_wide(
+        style,
+        flags,
+        property,
+        use_inherit,
+        longhand_id,
+        parent_style,
+    ) {
+        return;
     }
-    let Some((idx, def)) = lookup_longhand(property) else {
-        return true;
-    };
-    let Ok(idx_u16) = u16::try_from(idx) else {
-        return true;
+    let Some(def) = def else {
+        return;
     };
     if use_inherit {
         match parent_style
             .rare
             .as_deref()
-            .and_then(|r| r.get_by_index(idx_u16))
+            .and_then(|r| r.get_arc_by_index(longhand_id))
         {
-            Some(val) => set_rare_by_index(&mut style.rare, idx_u16, Arc::from(val), def),
-            None => remove_rare_by_index(&mut style.rare, idx_u16),
+            Some(val) => set_rare_by_index(&mut style.rare, longhand_id, Arc::clone(val), def),
+            None => remove_rare_by_index(&mut style.rare, longhand_id),
         }
     } else {
-        remove_rare_by_index(&mut style.rare, idx_u16);
+        remove_rare_by_index(&mut style.rare, longhand_id);
     }
+}
+
+/// Return `true` and apply the CSS-wide keyword when `normalized_value` is one of
+/// `initial`, `inherit`, `unset`, `revert`, or `revert-layer`.
+pub(super) fn apply_css_wide_keyword_with_id(
+    style: &mut ComputedStyle,
+    flags: &mut InheritedFlags,
+    property: &str,
+    normalized_value: &str,
+    longhand_id: u16,
+    parent_style: &ComputedStyle,
+) -> bool {
+    let wide = CssWideKeyword::parse(normalized_value);
+    if wide == CssWideKeyword::None {
+        return false;
+    }
+    apply_css_wide_keyword_by_id(style, flags, property, wide, longhand_id, parent_style);
     true
 }
 
@@ -55,6 +78,7 @@ fn apply_core_css_wide(
     flags: &mut InheritedFlags,
     property: &str,
     use_inherit: bool,
+    longhand_id: u16,
     parent: &ComputedStyle,
 ) -> bool {
     match property {
@@ -146,7 +170,7 @@ fn apply_core_css_wide(
             };
             flags.cursor_set = true;
         }
-        _ => return apply_core_box_css_wide(style, property, use_inherit, parent),
+        _ => return apply_core_box_css_wide(style, property, use_inherit, longhand_id, parent),
     }
     true
 }
@@ -155,6 +179,7 @@ fn apply_core_box_css_wide(
     style: &mut ComputedStyle,
     property: &str,
     use_inherit: bool,
+    longhand_id: u16,
     parent: &ComputedStyle,
 ) -> bool {
     match property {
@@ -228,7 +253,7 @@ fn apply_core_box_css_wide(
                 Length::Auto
             }
         }
-        _ => return apply_core_edges_css_wide(style, property, use_inherit, parent),
+        _ => return apply_core_edges_css_wide(style, property, use_inherit, longhand_id, parent),
     }
     true
 }
@@ -237,6 +262,7 @@ fn apply_core_edges_css_wide(
     style: &mut ComputedStyle,
     property: &str,
     use_inherit: bool,
+    longhand_id: u16,
     parent: &ComputedStyle,
 ) -> bool {
     match property {
@@ -278,7 +304,15 @@ fn apply_core_edges_css_wide(
                 0.0
             }
         }
-        _ => return apply_core_flex_transform_css_wide(style, property, use_inherit, parent),
+        _ => {
+            return apply_core_flex_transform_css_wide(
+                style,
+                property,
+                use_inherit,
+                longhand_id,
+                parent,
+            );
+        }
     }
     true
 }
@@ -287,6 +321,7 @@ fn apply_core_flex_transform_css_wide(
     style: &mut ComputedStyle,
     property: &str,
     use_inherit: bool,
+    longhand_id: u16,
     parent: &ComputedStyle,
 ) -> bool {
     match property {
@@ -336,16 +371,19 @@ fn apply_core_flex_transform_css_wide(
             } else {
                 super::types::Transform2D::default()
             };
-            if let Some((idx, def)) = lookup_longhand("transform")
-                && let Ok(idx_u16) = u16::try_from(idx)
+            if longhand_id != NO_LONGHAND
+                && let Some(def) = LONGHAND_PROPERTIES.get(longhand_id as usize)
             {
                 if use_inherit {
-                    if let Some(val) = parent.rare.as_deref().and_then(|r| r.get_by_index(idx_u16))
+                    if let Some(val) = parent
+                        .rare
+                        .as_deref()
+                        .and_then(|r| r.get_arc_by_index(longhand_id))
                     {
-                        set_rare_by_index(&mut style.rare, idx_u16, Arc::from(val), def);
+                        set_rare_by_index(&mut style.rare, longhand_id, Arc::clone(val), def);
                     }
                 } else {
-                    remove_rare_by_index(&mut style.rare, idx_u16);
+                    remove_rare_by_index(&mut style.rare, longhand_id);
                 }
             }
         }

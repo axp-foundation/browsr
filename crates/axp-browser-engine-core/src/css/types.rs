@@ -607,6 +607,50 @@ pub(super) struct InheritedFlags {
     pub(super) cursor_set: bool,
 }
 
+/// Sentinel value for [`Declaration::longhand_id`] when a property has no longhand table entry.
+pub(super) const NO_LONGHAND: u16 = u16::MAX;
+
+/// Pre-parsed CSS-wide keyword attached to a [`Declaration`] at parse time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub(super) enum CssWideKeyword {
+    None = 0,
+    Initial = 1,
+    Inherit = 2,
+    Unset = 3,
+}
+
+impl CssWideKeyword {
+    pub(super) fn parse(normalized_value: &str) -> Self {
+        match normalized_value {
+            "initial" => Self::Initial,
+            "inherit" => Self::Inherit,
+            "unset" | "revert" | "revert-layer" => Self::Unset,
+            _ => Self::None,
+        }
+    }
+}
+
+/// Compact pre-resolved metadata flags for a [`Declaration`].
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct DeclFlags(u8);
+
+impl DeclFlags {
+    pub(super) const IS_CUSTOM: u8 = 1 << 0;
+    pub(super) const IS_SHORTHAND: u8 = 1 << 1;
+    pub(super) const IS_CORE_ONLY: u8 = 1 << 2;
+    pub(super) const IS_ANIMATION: u8 = 1 << 3;
+    pub(super) const RARE_USE_RAW: u8 = 1 << 4;
+
+    pub(super) const fn from_bits(bits: u8) -> Self {
+        Self(bits)
+    }
+
+    pub(super) const fn has(self, bit: u8) -> bool {
+        (self.0 & bit) != 0
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(super) struct Declaration {
     pub(super) property: Arc<str>,
@@ -614,6 +658,9 @@ pub(super) struct Declaration {
     pub(super) normalized_value: Arc<str>,
     pub(super) important: bool,
     pub(super) has_var: bool,
+    pub(super) wide: CssWideKeyword,
+    pub(super) flags: DeclFlags,
+    pub(super) longhand_id: u16,
 }
 
 #[derive(Debug, Clone)]

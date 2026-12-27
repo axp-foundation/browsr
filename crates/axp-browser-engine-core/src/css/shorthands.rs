@@ -16,9 +16,9 @@ pub(super) fn apply_shorthand_declaration(
     v: &str,
 ) -> bool {
     match property {
-        "border-style" => expand_four_side_rare(style, "border", "style", v),
+        "border-style" => expand_border_four_side(style, "style", v),
         "border-color" => {
-            expand_four_side_rare(style, "border", "color", v);
+            expand_border_four_side(style, "color", v);
             if let Some(first) = split_top_level_whitespace(v).into_iter().next()
                 && let Some(c) = parse_color_with_current(first, style.color)
             {
@@ -26,16 +26,44 @@ pub(super) fn apply_shorthand_declaration(
             }
         }
         "border-width" => {
-            expand_four_side_rare(style, "border", "width", v);
+            expand_border_four_side(style, "width", v);
             if let Some(first) = split_top_level_whitespace(v).into_iter().next() {
                 style.border_width = parse_px(first).max(0.0);
             }
         }
         "border" => apply_border_all(style, v),
-        "border-top" => apply_border_side(style, "top", v),
-        "border-right" => apply_border_side(style, "right", v),
-        "border-bottom" => apply_border_side(style, "bottom", v),
-        "border-left" => apply_border_side(style, "left", v),
+        "border-top" => apply_border_side(
+            style,
+            ("border-top-width", "border-top-style", "border-top-color"),
+            v,
+        ),
+        "border-right" => apply_border_side(
+            style,
+            (
+                "border-right-width",
+                "border-right-style",
+                "border-right-color",
+            ),
+            v,
+        ),
+        "border-bottom" => apply_border_side(
+            style,
+            (
+                "border-bottom-width",
+                "border-bottom-style",
+                "border-bottom-color",
+            ),
+            v,
+        ),
+        "border-left" => apply_border_side(
+            style,
+            (
+                "border-left-width",
+                "border-left-style",
+                "border-left-color",
+            ),
+            v,
+        ),
         "overflow" => apply_overflow_shorthand(style, v),
         "overscroll-behavior" => {
             apply_two_value_rare(style, "overscroll-behavior-x", "overscroll-behavior-y", v)
@@ -48,8 +76,20 @@ pub(super) fn apply_shorthand_declaration(
             apply_two_value_core_rare(style, flags, "align-content", "justify-content", v);
         }
         "place-self" => apply_two_value_rare(style, "align-self", "justify-self", v),
-        "outline" => apply_line_shorthand(style, "outline", v),
-        "column-rule" => apply_line_shorthand(style, "column-rule", v),
+        "outline" => apply_line_shorthand(
+            style,
+            ("outline-style", "outline-width", "outline-color"),
+            v,
+        ),
+        "column-rule" => apply_line_shorthand(
+            style,
+            (
+                "column-rule-style",
+                "column-rule-width",
+                "column-rule-color",
+            ),
+            v,
+        ),
         "text-decoration" => apply_text_decoration_shorthand(style, v),
         "transition" => apply_transition_shorthand(style, v),
         "list-style" => apply_list_style_shorthand(style, v),
@@ -95,34 +135,38 @@ fn parse_line_width_px(tok: &str) -> f32 {
     }
 }
 
+const BORDER_SIDE_PROPS: [(&str, &str, &str); 4] = [
+    ("border-top-width", "border-top-style", "border-top-color"),
+    (
+        "border-right-width",
+        "border-right-style",
+        "border-right-color",
+    ),
+    (
+        "border-bottom-width",
+        "border-bottom-style",
+        "border-bottom-color",
+    ),
+    (
+        "border-left-width",
+        "border-left-style",
+        "border-left-color",
+    ),
+];
+
 fn apply_border_all(style: &mut ComputedStyle, v: &str) {
     if v == "none" {
         style.border_width = 0.0;
         style.border_color = None;
-        for side in ["top", "right", "bottom", "left"] {
-            let _ = set_rare_value(
-                &mut style.rare,
-                &border_prop(side, "style"),
-                "none",
-                style.color,
-            );
-            let _ = set_rare_value(
-                &mut style.rare,
-                &border_prop(side, "width"),
-                "0px",
-                style.color,
-            );
-            let _ = set_rare_value(
-                &mut style.rare,
-                &border_prop(side, "color"),
-                "currentcolor",
-                style.color,
-            );
+        for (w_prop, s_prop, c_prop) in BORDER_SIDE_PROPS {
+            let _ = set_rare_value(&mut style.rare, s_prop, "none", style.color);
+            let _ = set_rare_value(&mut style.rare, w_prop, "0px", style.color);
+            let _ = set_rare_value(&mut style.rare, c_prop, "currentcolor", style.color);
         }
         return;
     }
-    for side in ["top", "right", "bottom", "left"] {
-        apply_border_side(style, side, v);
+    for side_props in BORDER_SIDE_PROPS {
+        apply_border_side(style, side_props, v);
     }
     for token in split_top_level_whitespace(v) {
         if token == "currentcolor" {
@@ -135,13 +179,14 @@ fn apply_border_all(style: &mut ComputedStyle, v: &str) {
     }
 }
 
-fn apply_border_side(style: &mut ComputedStyle, side: &str, v: &str) {
-    let w_prop = border_prop(side, "width");
-    let s_prop = border_prop(side, "style");
-    let c_prop = border_prop(side, "color");
+fn apply_border_side(
+    style: &mut ComputedStyle,
+    (w_prop, s_prop, c_prop): (&str, &str, &str),
+    v: &str,
+) {
     if v == "none" {
-        let _ = set_rare_value(&mut style.rare, &s_prop, "none", style.color);
-        let _ = set_rare_value(&mut style.rare, &w_prop, "0px", style.color);
+        let _ = set_rare_value(&mut style.rare, s_prop, "none", style.color);
+        let _ = set_rare_value(&mut style.rare, w_prop, "0px", style.color);
         return;
     }
     let mut set_w = false;
@@ -149,32 +194,48 @@ fn apply_border_side(style: &mut ComputedStyle, side: &str, v: &str) {
     let mut set_c = false;
     for tok in split_top_level_whitespace(v) {
         if is_line_style(tok) {
-            let _ = set_rare_value(&mut style.rare, &s_prop, tok, style.color);
+            let _ = set_rare_value(&mut style.rare, s_prop, tok, style.color);
             set_s = true;
         } else if tok == "currentcolor" || parse_color_with_current(tok, style.color).is_some() {
-            let _ = set_rare_value(&mut style.rare, &c_prop, tok, style.color);
+            let _ = set_rare_value(&mut style.rare, c_prop, tok, style.color);
             set_c = true;
         } else if is_length_token(tok) {
-            let _ = set_rare_value(&mut style.rare, &w_prop, tok, style.color);
+            let _ = set_rare_value(&mut style.rare, w_prop, tok, style.color);
             set_w = true;
         }
     }
     if !set_s {
-        let _ = set_rare_value(&mut style.rare, &s_prop, "none", style.color);
+        let _ = set_rare_value(&mut style.rare, s_prop, "none", style.color);
     }
     if !set_w {
-        let _ = set_rare_value(&mut style.rare, &w_prop, "0px", style.color);
+        let _ = set_rare_value(&mut style.rare, w_prop, "0px", style.color);
     }
     if !set_c {
-        let _ = set_rare_value(&mut style.rare, &c_prop, "currentcolor", style.color);
+        let _ = set_rare_value(&mut style.rare, c_prop, "currentcolor", style.color);
     }
 }
 
-fn border_prop(side: &str, kind: &str) -> String {
-    format!("border-{side}-{kind}")
-}
-
-fn expand_four_side_rare(style: &mut ComputedStyle, prefix: &str, suffix: &str, v: &str) {
+fn expand_border_four_side(style: &mut ComputedStyle, suffix: &str, v: &str) {
+    let (p_top, p_right, p_bottom, p_left) = match suffix {
+        "style" => (
+            "border-top-style",
+            "border-right-style",
+            "border-bottom-style",
+            "border-left-style",
+        ),
+        "color" => (
+            "border-top-color",
+            "border-right-color",
+            "border-bottom-color",
+            "border-left-color",
+        ),
+        _ => (
+            "border-top-width",
+            "border-right-width",
+            "border-bottom-width",
+            "border-left-width",
+        ),
+    };
     let parts = split_top_level_whitespace(v);
     let (t, r, b, l) = match parts.as_slice() {
         [a] => (*a, *a, *a, *a),
@@ -183,30 +244,10 @@ fn expand_four_side_rare(style: &mut ComputedStyle, prefix: &str, suffix: &str, 
         [t, r, b, l, ..] => (*t, *r, *b, *l),
         [] => return,
     };
-    let _ = set_rare_value(
-        &mut style.rare,
-        &format!("{prefix}-top-{suffix}"),
-        t,
-        style.color,
-    );
-    let _ = set_rare_value(
-        &mut style.rare,
-        &format!("{prefix}-right-{suffix}"),
-        r,
-        style.color,
-    );
-    let _ = set_rare_value(
-        &mut style.rare,
-        &format!("{prefix}-bottom-{suffix}"),
-        b,
-        style.color,
-    );
-    let _ = set_rare_value(
-        &mut style.rare,
-        &format!("{prefix}-left-{suffix}"),
-        l,
-        style.color,
-    );
+    let _ = set_rare_value(&mut style.rare, p_top, t, style.color);
+    let _ = set_rare_value(&mut style.rare, p_right, r, style.color);
+    let _ = set_rare_value(&mut style.rare, p_bottom, b, style.color);
+    let _ = set_rare_value(&mut style.rare, p_left, l, style.color);
 }
 
 fn apply_overflow_shorthand(style: &mut ComputedStyle, v: &str) {
@@ -296,22 +337,23 @@ fn apply_two_value_core_rare(
     }
 }
 
-fn apply_line_shorthand(style: &mut ComputedStyle, prefix: &str, v: &str) {
-    let s_prop = format!("{prefix}-style");
-    let w_prop = format!("{prefix}-width");
-    let c_prop = format!("{prefix}-color");
+fn apply_line_shorthand(
+    style: &mut ComputedStyle,
+    (s_prop, w_prop, c_prop): (&str, &str, &str),
+    v: &str,
+) {
     if v == "none" {
-        let _ = set_rare_value(&mut style.rare, &s_prop, "none", style.color);
-        let _ = set_rare_value(&mut style.rare, &w_prop, "0px", style.color);
+        let _ = set_rare_value(&mut style.rare, s_prop, "none", style.color);
+        let _ = set_rare_value(&mut style.rare, w_prop, "0px", style.color);
         return;
     }
     for tok in split_top_level_whitespace(v) {
         if is_line_style(tok) {
-            let _ = set_rare_value(&mut style.rare, &s_prop, tok, style.color);
+            let _ = set_rare_value(&mut style.rare, s_prop, tok, style.color);
         } else if tok == "currentcolor" || parse_color_with_current(tok, style.color).is_some() {
-            let _ = set_rare_value(&mut style.rare, &c_prop, tok, style.color);
+            let _ = set_rare_value(&mut style.rare, c_prop, tok, style.color);
         } else if is_length_token(tok) {
-            let _ = set_rare_value(&mut style.rare, &w_prop, tok, style.color);
+            let _ = set_rare_value(&mut style.rare, w_prop, tok, style.color);
         }
     }
 }

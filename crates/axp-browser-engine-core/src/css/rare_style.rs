@@ -26,6 +26,13 @@ impl RareStyle {
         self.entries.get(pos).map(|(_, v)| v.as_ref())
     }
 
+    /// Return the stored shared `Arc<str>` for longhand table index `idx`, if overridden.
+    #[must_use]
+    pub(super) fn get_arc_by_index(&self, idx: u16) -> Option<&Arc<str>> {
+        let pos = self.entries.binary_search_by_key(&idx, |(k, _)| *k).ok()?;
+        self.entries.get(pos).map(|(_, v)| v)
+    }
+
     /// Return the stored value for kebab-case longhand `name`, if overridden.
     #[must_use]
     pub fn get(&self, name: &str) -> Option<&str> {
@@ -122,6 +129,62 @@ pub(super) fn set_rare_by_index(
     Arc::make_mut(arc).set_entry(idx, value, def.inherited);
 }
 
+/// Copy-on-write setter for a rare longhand property by pre-resolved index,
+/// reusing the caller's `Arc<str>` when no normalization rewriting is needed.
+pub(super) fn set_rare_from_arc(
+    rare: &mut Option<Arc<RareStyle>>,
+    idx: u16,
+    raw: &Arc<str>,
+    current_color: Option<Color>,
+) {
+    let Some(def) = LONGHAND_PROPERTIES.get(idx as usize) else {
+        return;
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    if trimmed == def.initial {
+        remove_rare_by_index(rare, idx);
+        return;
+    }
+    if trimmed.len() == raw.len()
+        && matches!(
+            def.kind,
+            LonghandKind::Keyword | LonghandKind::Transform | LonghandKind::Raw
+        )
+    {
+        set_rare_by_index(rare, idx, Arc::clone(raw), def);
+        return;
+    }
+    if let Some(normalized) = normalize_rare_value(def, trimmed, current_color) {
+        set_rare_by_index(rare, idx, normalized, def);
+    }
+}
+
+/// Copy-on-write setter for a rare longhand property by pre-resolved index.
+pub(super) fn set_rare_by_id(
+    rare: &mut Option<Arc<RareStyle>>,
+    idx: u16,
+    raw_value: &str,
+    current_color: Option<Color>,
+) {
+    let Some(def) = LONGHAND_PROPERTIES.get(idx as usize) else {
+        return;
+    };
+    let trimmed = raw_value.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    if trimmed == def.initial {
+        remove_rare_by_index(rare, idx);
+        return;
+    }
+    if let Some(normalized) = normalize_rare_value(def, trimmed, current_color) {
+        set_rare_by_index(rare, idx, normalized, def);
+    }
+}
+
 /// Copy-on-write setter for a rare longhand property by kebab-case name.
 pub(super) fn set_rare_value(
     rare: &mut Option<Arc<RareStyle>>,
@@ -135,7 +198,15 @@ pub(super) fn set_rare_value(
     let Ok(idx_u16) = u16::try_from(idx) else {
         return false;
     };
-    let Some(normalized) = normalize_rare_value(def, raw_value, current_color) else {
+    let trimmed = raw_value.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if trimmed == def.initial {
+        remove_rare_by_index(rare, idx_u16);
+        return true;
+    }
+    let Some(normalized) = normalize_rare_value(def, trimmed, current_color) else {
         return false;
     };
     set_rare_by_index(rare, idx_u16, normalized, def);
