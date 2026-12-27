@@ -337,6 +337,39 @@ fn shift_cached_rule_indices(vm: &mut Vm, cached: &[Option<Handle>], delta: isiz
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RuleCascadeClass {
+    Charset,
+    LayerStatement,
+    Import,
+    Other,
+}
+
+fn starts_with_at_keyword(rule: &str, kw: &str) -> bool {
+    let Some(rest) = rule.get(..kw.len()) else {
+        return false;
+    };
+    if !rest.eq_ignore_ascii_case(kw) {
+        return false;
+    }
+    rule.as_bytes()
+        .get(kw.len())
+        .is_none_or(|b| b.is_ascii_whitespace() || matches!(b, b';' | b'"' | b'\'' | b'('))
+}
+
+fn classify_rule_cascade(rule: &str) -> RuleCascadeClass {
+    let s = rule.trim();
+    if starts_with_at_keyword(s, "@charset") {
+        RuleCascadeClass::Charset
+    } else if starts_with_at_keyword(s, "@import") {
+        RuleCascadeClass::Import
+    } else if starts_with_at_keyword(s, "@layer") && !s.contains('{') {
+        RuleCascadeClass::LayerStatement
+    } else {
+        RuleCascadeClass::Other
+    }
+}
+
 fn sheet_insert_rule(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
     if args.is_empty() {
         return Err(type_error(
@@ -362,6 +395,28 @@ fn sheet_insert_rule(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult
             "rule index out of range",
         ));
     }
+    let idx = parsed_idx.map_or(0, |n| n as usize);
+    let new_class = classify_rule_cascade(&rule);
+    let hierarchy_err = get_this_data::<CssStyleSheetData>(vm, this).and_then(|d| {
+        if new_class == RuleCascadeClass::Other
+            && d.rules[idx..]
+                .iter()
+                .any(|r| classify_rule_cascade(r) == RuleCascadeClass::Import)
+        {
+            return Some("cannot insert rule before @import");
+        }
+        if new_class == RuleCascadeClass::Import
+            && d.rules[..idx]
+                .iter()
+                .any(|r| classify_rule_cascade(r) == RuleCascadeClass::Other)
+        {
+            return Some("cannot insert @import after regular rule");
+        }
+        None
+    });
+    if let Some(msg) = hierarchy_err {
+        return Err(throw_dom_exception(vm, "HierarchyRequestError", msg));
+    }
     let (idx, owner, joined, to_shift) = {
         let Some(data) = get_this_data_mut::<CssStyleSheetData>(vm, this) else {
             return Err(type_error("invalid CSSStyleSheet instance"));
@@ -369,7 +424,6 @@ fn sheet_insert_rule(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult
         if data.rules.len() >= MAX_CSS_RULES {
             return Err(range_error("CSSStyleSheet rule limit exceeded"));
         }
-        let idx = parsed_idx.map_or(0, |n| n as usize);
         data.rules.insert(idx, rule);
         if data.rule_objects.len() < data.rules.len() - 1 {
             data.rule_objects.resize(data.rules.len() - 1, None);
@@ -1033,6 +1087,41 @@ mod tests {
         assert_eq!(
             realm.format_value(out),
             "1,2|1,2|TypeError,TypeError|#foo { height: 100px; }|-1|true|undefined { }"
+        );
+    }
+
+    #[test]
+    fn insert_rule_enforces_cascade_5_layer_statement_before_import_and_style_fires_load() {
+        let (mut realm, _state) =
+            setup_realm("<!doctype html><html><head></head><body><div id='t'></div></body></html>");
+        let out = realm
+            .eval(
+                r##"
+                var events = [];
+                var s1 = document.createElement("style");
+                s1.textContent = "@layer first, second;\n@import url(data:text/css,);\n@layer second { #t { color: green; } }";
+                s1.onload = function(e) { events.push("load:" + e.bubbles); };
+                document.head.appendChild(s1);
+                var sh1 = s1.sheet;
+                var errs = [];
+                try { sh1.insertRule("#t { color: red; }", 0); } catch (e) { errs.push(e.name); }
+                try { sh1.insertRule("#t { color: red; }", 1); } catch (e) { errs.push(e.name); }
+                sh1.insertRule("@layer zero, first", 0);
+                var okBeforeImport = sh1.cssRules.length;
+
+                var s2 = document.createElement("style");
+                s2.textContent = "@layer first, second;\n@layer second { #t { color: red; } }";
+                document.head.appendChild(s2);
+                s2.sheet.insertRule("@layer first { #t { color: green; } }", 0);
+                var okNoImport = s2.sheet.cssRules.length;
+
+                [events.join(","), errs.join(","), okBeforeImport, okNoImport].join("|");
+                "##,
+            )
+            .unwrap();
+        assert_eq!(
+            realm.format_value(out),
+            "load:false|HierarchyRequestError,HierarchyRequestError|4|3"
         );
     }
 }
