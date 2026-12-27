@@ -427,6 +427,7 @@ fn alignment_pair(property: &str, value: &str) -> Option<Vec<String>> {
             continue;
         }
         groups.push(match prefix.take() {
+            Some("first") if token == "baseline" => "baseline".to_owned(),
             Some(prefix) => format!("{prefix} {token}"),
             None => token.to_owned(),
         });
