@@ -107,10 +107,11 @@ pub(super) fn is_valid_calc_length_percentage(value: &str, ctx: &LengthContext) 
 }
 
 /// Canonicalize a `calc()` `<length-percentage>` value with non-finite or division arithmetic
-/// into CSS Values 4 serialization form (e.g. `calc(infinity * 1px)`, `calc(NaN * 1px)`).
+/// into CSS Values 4 serialization form (e.g. `calc(infinity * 1px)`, `calc(NaN * 1px)`),
+/// or exponential math functions (`exp`, `log`, `sqrt`, `pow`, `hypot`) into `calc(...)`.
 pub(crate) fn canonicalize_calc_length(value: &str) -> Option<String> {
     let trimmed = value.trim();
-    if trimmed.len() < 6 || !trimmed[..5].eq_ignore_ascii_case("calc(") || !trimmed.ends_with(')') {
+    if !trimmed.ends_with(')') {
         return None;
     }
     let ctx = LengthContext::default();
@@ -118,13 +119,33 @@ pub(crate) fn canonicalize_calc_length(value: &str) -> Option<String> {
     let Token::Function(name) = parser.next().ok()? else {
         return None;
     };
-    let name = name.to_string();
-    let MathValue::Linear { px, pct } = parse_math_function(&mut parser, &name, &ctx, 0)? else {
+    let name_str = name.to_string();
+    let lower_name = name_str.to_ascii_lowercase();
+    let is_calc = lower_name == "calc";
+    let is_exp_fn = matches!(
+        lower_name.as_str(),
+        "exp" | "log" | "sqrt" | "pow" | "hypot"
+    );
+    if !is_calc && !is_exp_fn {
         return None;
-    };
+    }
+    let math_val = parse_math_function(&mut parser, &name_str, &ctx, 0)?;
     if !parser.is_exhausted() {
         return None;
     }
+    match math_val {
+        MathValue::Linear { px, pct } => canonicalize_linear_math(trimmed, px, pct, is_exp_fn),
+        MathValue::Number(n) => {
+            if is_exp_fn || !n.is_finite() || contains_exp_math_fn(trimmed) {
+                Some(format_calc_number(n))
+            } else {
+                None
+            }
+        }
+    }
+}
+
+fn canonicalize_linear_math(trimmed: &str, px: f32, pct: f32, is_exp_fn: bool) -> Option<String> {
     if px.is_nan() || pct.is_nan() {
         return Some("calc(NaN * 1px)".to_owned());
     }
@@ -134,13 +155,53 @@ pub(crate) fn canonicalize_calc_length(value: &str) -> Option<String> {
     if px == f32::NEG_INFINITY && pct == 0.0 {
         return Some("calc(-infinity * 1px)".to_owned());
     }
-    if trimmed.contains('/') && px.is_finite() && pct == 0.0 {
-        let norm = if px == 0.0 { 0.0 } else { px };
-        let s = format!("{norm:.6}");
-        let s = s.trim_end_matches('0').trim_end_matches('.');
+    if (is_exp_fn || trimmed.contains('/')) && px.is_finite() && pct == 0.0 {
+        let s = format_finite_css_num(px);
         return Some(format!("calc({s}px)"));
     }
     None
+}
+
+fn format_calc_number(n: f32) -> String {
+    if n.is_nan() {
+        "calc(NaN)".to_owned()
+    } else if n == f32::INFINITY {
+        "calc(infinity)".to_owned()
+    } else if n == f32::NEG_INFINITY {
+        "calc(-infinity)".to_owned()
+    } else {
+        format!("calc({})", format_finite_css_num(n))
+    }
+}
+
+fn format_finite_css_num(n: f32) -> String {
+    let norm = if n == 0.0 { 0.0 } else { n };
+    let s = format!("{norm:.6}");
+    s.trim_end_matches('0').trim_end_matches('.').to_owned()
+}
+
+fn contains_exp_math_fn(value: &str) -> bool {
+    let lower = value.to_ascii_lowercase();
+    ["exp(", "log(", "sqrt(", "pow(", "hypot("]
+        .iter()
+        .any(|kw| lower.contains(kw))
+}
+
+/// Parse a `<number>` including math functions that may evaluate to `infinity`, `-infinity`, or `NaN`.
+pub(super) fn parse_number_allow_nonfinite(value: &str) -> Option<f32> {
+    let mut parser = Parser::new(value);
+    let number = match parser.next().ok()? {
+        Token::Number { value, .. } => *value,
+        Token::Function(name) => {
+            let name = name.to_string();
+            match parse_math_function(&mut parser, &name, &LengthContext::default(), 0)? {
+                MathValue::Number(n) => n,
+                MathValue::Linear { .. } => return None,
+            }
+        }
+        _ => return None,
+    };
+    parser.is_exhausted().then_some(number)
 }
 
 /// Parse a `<length>` that must not contain a percentage, in CSS pixels.
@@ -441,7 +502,67 @@ fn parse_math_function(
                 p.is_finite().then_some(MathValue::Number(p))
             }
         }
+        ("exp", [MathValue::Number(v)]) => Some(MathValue::Number(v.exp())),
+        ("log", [MathValue::Number(v)]) => Some(MathValue::Number(v.ln())),
+        ("log", [MathValue::Number(v), MathValue::Number(b)]) => Some(MathValue::Number(v.log(*b))),
+        ("sqrt", [MathValue::Number(v)]) => Some(MathValue::Number(v.sqrt())),
+        ("pow", [MathValue::Number(b), MathValue::Number(e)]) => {
+            Some(MathValue::Number(b.powf(*e)))
+        }
+        ("hypot", values) => eval_hypot(values),
         _ => None,
+    }
+}
+
+fn eval_hypot(values: &[MathValue]) -> Option<MathValue> {
+    let first = *values.first()?;
+    match first {
+        MathValue::Number(_) => {
+            let mut sum = 0.0_f64;
+            for v in values {
+                let MathValue::Number(n) = *v else {
+                    return None;
+                };
+                let f = f64::from(n);
+                if f.is_nan() {
+                    return Some(MathValue::Number(f32::NAN));
+                }
+                if f.is_infinite() {
+                    return Some(MathValue::Number(f32::INFINITY));
+                }
+                sum += f * f;
+            }
+            Some(MathValue::Number(sum.sqrt() as f32))
+        }
+        MathValue::Linear { .. } => {
+            let mut sum = 0.0_f64;
+            for v in values {
+                let MathValue::Linear { px, pct } = *v else {
+                    return None;
+                };
+                if pct != 0.0 {
+                    return None;
+                }
+                let f = f64::from(px);
+                if f.is_nan() {
+                    return Some(MathValue::Linear {
+                        px: f32::NAN,
+                        pct: 0.0,
+                    });
+                }
+                if f.is_infinite() {
+                    return Some(MathValue::Linear {
+                        px: f32::INFINITY,
+                        pct: 0.0,
+                    });
+                }
+                sum += f * f;
+            }
+            Some(MathValue::Linear {
+                px: sum.sqrt() as f32,
+                pct: 0.0,
+            })
+        }
     }
 }
 

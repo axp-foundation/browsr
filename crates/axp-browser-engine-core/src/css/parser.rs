@@ -10,7 +10,7 @@ use crate::font_face::FontFaceRegistry;
 use super::at_rules::{LayerRegistry, MediaEnv, join_layer_name, media_query_matches};
 use super::at_rules_ext::{
     ContainerQuery, ImportRule, ScopeRule, eval_supports_query, parse_container_prelude,
-    parse_import_rule, parse_scope_prelude,
+    parse_import_rule, parse_scope_prelude, prefix_relative_scope_body,
 };
 use super::color::parse_color_with_current;
 use super::expand::{canonical_name, expand_shorthand, shorthand_longhands};
@@ -29,7 +29,9 @@ use super::types::{
     ComputedStyle, Cursor, Declaration, Display, Float, InheritedFlags, Length, Overflow, Position,
     StyleRule, TextTransform, Visibility, WhiteSpace,
 };
-use super::units::{LengthContext, parse_length_percentage, parse_px_length};
+use super::units::{
+    LengthContext, parse_length_percentage, parse_number_allow_nonfinite, parse_px_length,
+};
 use super::values::parse_transform;
 use super::values_ext::{SafeAreaInsets, resolve_env_references, resolve_image_set};
 use super::writing_bidi::{ClearMode, UnicodeBidi, WritingMode};
@@ -163,7 +165,14 @@ fn emit_style_rule(
     let decls = parse_declaration_list_pooled(&direct_decls, &mut ctx.string_pool);
     if !decls.is_empty() {
         let decls: Arc<[Declaration]> = Arc::from(decls);
-        let selector_list = parse_selector_list(selector_str);
+        let scoped_sel;
+        let effective_sel = if rule_ctx.scope.is_some() {
+            scoped_sel = prefix_relative_scope_body(selector_str);
+            scoped_sel.as_str()
+        } else {
+            selector_str
+        };
+        let selector_list = parse_selector_list(effective_sel);
         for selector in selector_list.selectors {
             ctx.out.push(StyleRule {
                 selector: Arc::new(selector),
@@ -507,10 +516,12 @@ fn apply_opacity(style: &mut ComputedStyle, v: &str) {
         {
             style.opacity = (num / 100.0).clamp(0.0, 1.0);
         }
-    } else if let Ok(num) = v.parse::<f32>()
-        && num.is_finite()
-    {
-        style.opacity = num.clamp(0.0, 1.0);
+    } else if let Some(num) = parse_number_allow_nonfinite(v) {
+        style.opacity = if num.is_nan() {
+            0.0
+        } else {
+            num.clamp(0.0, 1.0)
+        };
     }
 }
 

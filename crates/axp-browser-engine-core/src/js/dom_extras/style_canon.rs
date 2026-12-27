@@ -37,6 +37,11 @@ pub(super) fn canonicalize_inline_value(key: &str, value: &str) -> Cow<'static, 
     if let Some(canon) = crate::css::canonicalize_calc_length(value) {
         return Cow::Owned(canon);
     }
+    if key.eq_ignore_ascii_case("transform")
+        && let Some(canon) = canonicalize_transform_math(value)
+    {
+        return Cow::Owned(canon);
+    }
     if let Some(canon) = canonicalize_logical_border_prop(key, value) {
         return Cow::Owned(canon);
     }
@@ -299,4 +304,43 @@ fn find_top_level_add_sub(s: &str) -> Option<(usize, bool)> {
         }
     }
     None
+}
+
+fn canonicalize_transform_math(value: &str) -> Option<String> {
+    let trimmed = value.trim();
+    let open = trimmed.find('(')?;
+    let fn_name = trimmed[..open].trim().to_ascii_lowercase();
+    if !matches!(fn_name.as_str(), "scale" | "scalex" | "scaley") || !trimmed.ends_with(')') {
+        return None;
+    }
+    let inner = &trimmed[open + 1..trimmed.len() - 1];
+    let mut parts = Vec::new();
+    let mut changed = false;
+    let mut start = 0usize;
+    let mut depth = 0usize;
+    for (i, ch) in inner.char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => {
+                let arg = inner[start..i].trim();
+                if let Some(c) = crate::css::canonicalize_calc_length(arg) {
+                    parts.push(c);
+                    changed = true;
+                } else {
+                    parts.push(arg.to_owned());
+                }
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    let last = inner[start..].trim();
+    if let Some(c) = crate::css::canonicalize_calc_length(last) {
+        parts.push(c);
+        changed = true;
+    } else {
+        parts.push(last.to_owned());
+    }
+    changed.then(|| format!("{}({})", trimmed[..open].trim(), parts.join(", ")))
 }
