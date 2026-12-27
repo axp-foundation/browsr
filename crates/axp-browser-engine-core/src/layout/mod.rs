@@ -11,6 +11,7 @@ mod intrinsic;
 mod layout_arena;
 mod multicol;
 mod multicol_fragment;
+mod sticky;
 mod table_bridge;
 mod table_helpers;
 mod table_layout;

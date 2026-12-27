@@ -1,6 +1,5 @@
 //! Bridge translating `SlabDom` and `StyleMap` into a `taffy` Block/Flex/Grid layout tree.
 
-use std::borrow::Cow;
 use std::cell::RefCell;
 
 use taffy::{AvailableSpace, NodeId, Size};
@@ -170,7 +169,10 @@ pub fn compute_layout_with_resources<'f>(
         scroll_y: finite_or(viewport.scroll_y, 0.0),
     };
 
-    if !needs_taffy_layout(styles) && !requires_taffy_for_sizing(styles) {
+    let has_sticky = styles
+        .values()
+        .any(|s| s.display != Display::None && s.position == Position::Sticky);
+    if !has_sticky && !needs_taffy_layout(styles) && !requires_taffy_for_sizing(styles) {
         return compute_block_fast_layout(
             dom,
             styles,
@@ -462,7 +464,9 @@ impl<'a, 'f> Bridge<'a, 'f> {
                 child_ids,
             );
         } else {
-            for &child in self.children_in_order(children, display).iter() {
+            for &child in
+                super::taffy_tracks::children_in_order(self.styles, children, display).iter()
+            {
                 if self
                     .styles
                     .get(&child)
@@ -524,19 +528,6 @@ impl<'a, 'f> Bridge<'a, 'f> {
                 child_ids.push(cid);
             }
         }
-    }
-
-    /// Return flex and grid children sorted by `order`, and all other children unchanged.
-    fn children_in_order<'c>(&self, children: &'c [u32], display: Display) -> Cow<'c, [u32]> {
-        let order = |slot: &u32| self.styles.get(slot).map_or(0, |style| style.order);
-        if !matches!(display, Display::Flex | Display::Grid)
-            || children.iter().all(|slot| order(slot) == 0)
-        {
-            return Cow::Borrowed(children);
-        }
-        let mut sorted = children.to_vec();
-        sorted.sort_by_key(order);
-        Cow::Owned(sorted)
     }
 
     fn build_inline_aware_children(
@@ -634,17 +625,19 @@ impl<'a, 'f> Bridge<'a, 'f> {
         let inert_or_disabled = ctx.inert || slot.attr("inert").is_some() || slot.disabled;
         let is_sensitive = ctx.sensitive || style.webkit_text_security || is_sensitive_slot(slot);
 
-        let (raw_x, raw_y) = resolve_viewport_origin(
-            style,
-            ctx,
-            layout.location.x,
-            layout.location.y,
-            self.viewport,
-            is_open_dialog,
-        );
         let raw_w = super::table_bridge::table_part_width(slot, style, ctx, layout.size.width);
         let width = finite_or(raw_w, 0.0).max(0.0);
         let height = finite_or(layout.size.height, 0.0).max(0.0);
+        let (raw_x, raw_y) = super::sticky::resolve_node_origin(
+            self.dom,
+            style,
+            ctx,
+            layout,
+            self.viewport,
+            is_open_dialog,
+            self.styles,
+            &self.boxes,
+        );
         record_remembered_cis(self.dom, slot, style, width, height);
         // Descendants take their origin from this box, so a translation moves the whole subtree.
         let (shift_x, shift_y) = style.transform.translation(width, height);
@@ -731,9 +724,10 @@ impl<'a, 'f> Bridge<'a, 'f> {
             .collect();
         let flags =
             super::taffy_measure::compute_post_extract_flags(style, self.styles, &child_slots);
-        let mut records = flags
-            .needs_records()
-            .then(|| Vec::with_capacity(child_ids.len()));
+        let is_rtl_grid =
+            style.display == Display::Grid && style.direction == Some(crate::TextDirection::Rtl);
+        let mut records =
+            (flags.needs_records() || is_rtl_grid).then(|| Vec::with_capacity(child_ids.len()));
         for (child_id, slot_opt) in child_ids.into_iter().zip(child_slots) {
             let start_idx = self.boxes.len();
             self.extract_node(child_id, child_ctx, font_cache);
@@ -751,8 +745,9 @@ impl<'a, 'f> Bridge<'a, 'f> {
             }
         }
         if let Some(recs) = records {
-            super::taffy_measure::apply_post_extract_reflow(
+            super::taffy_tracks::apply_children_post_extract(
                 flags,
+                is_rtl_grid,
                 style,
                 box_idx,
                 x,

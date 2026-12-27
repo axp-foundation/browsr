@@ -69,6 +69,7 @@ pub(super) fn resolve_grid_container_and_children(
     let has_named_col = cols.line_names.iter().any(|g| !g.is_empty());
     let has_named_row = rows.line_names.iter().any(|g| !g.is_empty());
 
+    let is_rtl = style.direction == Some(crate::TextDirection::Rtl);
     for &child_id in child_ids {
         resolve_single_grid_child(
             child_id,
@@ -81,6 +82,19 @@ pub(super) fn resolve_grid_container_and_children(
             arena,
             styles,
         );
+        if is_vertical || is_rtl {
+            let cs = arena.style_mut(child_id);
+            if is_vertical {
+                std::mem::swap(&mut cs.align_self, &mut cs.justify_self);
+            }
+            if is_rtl {
+                if is_vertical {
+                    std::mem::swap(&mut cs.margin.top, &mut cs.margin.bottom);
+                } else {
+                    std::mem::swap(&mut cs.margin.left, &mut cs.margin.right);
+                }
+            }
+        }
     }
 
     let col_tpl = style.grid_tracks.as_deref().and_then(|gt| {
@@ -250,13 +264,19 @@ pub(super) fn translate_tracks_with_kinds(
 }
 
 pub(super) fn translate_track(track: GridTrack) -> TrackSizingFunction {
+    translate_auto_track(track, false)
+}
+
+/// Translate a `grid-auto-*` track, treating percentages on an indefinite axis as `auto`.
+pub(super) fn translate_auto_track(track: GridTrack, indefinite: bool) -> TrackSizingFunction {
     match track {
         GridTrack::Px(px) => taffy_length(px.max(0.0)),
         GridTrack::Fr(fr) => taffy_fr(fr.max(0.0)),
         GridTrack::Auto => taffy_auto(),
-        GridTrack::MinMax { min, max } => {
-            taffy_minmax(translate_min_bound(min), translate_max_bound(max))
-        }
+        GridTrack::MinMax { min, max } => taffy_minmax(
+            translate_min_bound_opt(min, indefinite),
+            translate_max_bound_opt(max, indefinite),
+        ),
     }
 }
 
@@ -301,19 +321,192 @@ fn translate_track_with_kind(track: GridTrack, kind: GridTrackKind) -> TrackSizi
 }
 
 fn translate_min_bound(min: GridTrackBound) -> MinTrackSizingFunction {
+    translate_min_bound_opt(min, false)
+}
+
+fn translate_min_bound_opt(min: GridTrackBound, indefinite: bool) -> MinTrackSizingFunction {
     match min {
         GridTrackBound::Px(px) => MinTrackSizingFunction::length(px.max(0.0)),
+        GridTrackBound::Percent(_) if indefinite => MinTrackSizingFunction::auto(),
         GridTrackBound::Percent(p) => MinTrackSizingFunction::percent((p / 100.0).max(0.0)),
         GridTrackBound::Fr(_) | GridTrackBound::Auto => MinTrackSizingFunction::auto(),
     }
 }
 
 fn translate_max_bound(max: GridTrackBound) -> MaxTrackSizingFunction {
+    translate_max_bound_opt(max, false)
+}
+
+fn translate_max_bound_opt(max: GridTrackBound, indefinite: bool) -> MaxTrackSizingFunction {
     match max {
         GridTrackBound::Px(px) => MaxTrackSizingFunction::length(px.max(0.0)),
+        GridTrackBound::Percent(_) if indefinite => MaxTrackSizingFunction::auto(),
         GridTrackBound::Percent(p) => MaxTrackSizingFunction::percent((p / 100.0).max(0.0)),
         GridTrackBound::Fr(fr) => MaxTrackSizingFunction::fr(fr.max(0.0)),
         GridTrackBound::Auto => MaxTrackSizingFunction::auto(),
+    }
+}
+
+/// Return flex and grid children sorted by CSS `order`, leaving other children untouched.
+pub(super) fn children_in_order<'c>(
+    styles: &StyleMap,
+    children: &'c [u32],
+    display: crate::css::Display,
+) -> std::borrow::Cow<'c, [u32]> {
+    let order = |slot: &u32| styles.get(slot).map_or(0, |style| style.order);
+    if !matches!(
+        display,
+        crate::css::Display::Flex | crate::css::Display::Grid
+    ) || children.iter().all(|slot| order(slot) == 0)
+    {
+        return std::borrow::Cow::Borrowed(children);
+    }
+    let mut sorted = children.to_vec();
+    sorted.sort_by_key(order);
+    std::borrow::Cow::Owned(sorted)
+}
+
+/// Populate grid gaps, explicit/auto track lists, and `grid-auto-flow` on `out`.
+pub(super) fn apply_grid_tracks_and_flow(
+    out: &mut taffy::Style,
+    style: &ComputedStyle,
+    vertical_grid: bool,
+) {
+    use super::taffy_bridge::finite_or;
+    let (col_gap, row_gap) = if vertical_grid {
+        (style.row_gap, style.column_gap)
+    } else {
+        (style.column_gap, style.row_gap)
+    };
+    out.gap = taffy::Size {
+        width: taffy::LengthPercentage::length(finite_or(col_gap, 0.0).max(0.0)),
+        height: taffy::LengthPercentage::length(finite_or(row_gap, 0.0).max(0.0)),
+    };
+    let (tpl_cols, tpl_rows) = if vertical_grid {
+        (style.grid_template_rows(), style.grid_template_columns())
+    } else {
+        (style.grid_template_columns(), style.grid_template_rows())
+    };
+    out.grid_template_columns = translate_tracks(tpl_cols);
+    out.grid_template_rows = translate_tracks(tpl_rows);
+    let w_indef = style.intrinsic_size_for(0) != ComputedStyle::INTRINSIC_NONE
+        && style.intrinsic_size_for(0) != ComputedStyle::INTRINSIC_STRETCH
+        || is_shrink_to_fit_grid(style);
+    let h_indef = style.height == Length::Auto
+        && style.intrinsic_size_for(3) != ComputedStyle::INTRINSIC_STRETCH;
+    let (auto_cols, auto_rows, col_indef, row_indef) = if vertical_grid {
+        (
+            &style.grid_auto_rows,
+            &style.grid_auto_columns,
+            h_indef,
+            w_indef,
+        )
+    } else {
+        (
+            &style.grid_auto_columns,
+            &style.grid_auto_rows,
+            w_indef,
+            h_indef,
+        )
+    };
+    out.grid_auto_columns = auto_cols
+        .iter()
+        .copied()
+        .map(|t| translate_auto_track(t, col_indef))
+        .collect();
+    out.grid_auto_rows = auto_rows
+        .iter()
+        .copied()
+        .map(|t| translate_auto_track(t, row_indef))
+        .collect();
+    let col_flow = style.grid_auto_flow.column ^ vertical_grid;
+    out.grid_auto_flow = match (col_flow, style.grid_auto_flow.dense) {
+        (false, false) => taffy::GridAutoFlow::Row,
+        (true, false) => taffy::GridAutoFlow::Column,
+        (false, true) => taffy::GridAutoFlow::RowDense,
+        (true, true) => taffy::GridAutoFlow::ColumnDense,
+    };
+}
+
+/// Run post-extract reflow and mirror in-flow children for RTL grid containers.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn apply_children_post_extract(
+    flags: super::taffy_measure::PostExtractFlags,
+    is_rtl_grid: bool,
+    style: &ComputedStyle,
+    box_idx: usize,
+    x: f32,
+    y: f32,
+    container_w: f32,
+    container_h: f32,
+    styles: &StyleMap,
+    recs: &[super::float_layout::FloatChildRecord],
+    boxes: &mut [super::tree::LayoutBox],
+) {
+    super::taffy_measure::apply_post_extract_reflow(
+        flags,
+        style,
+        box_idx,
+        x,
+        y,
+        container_w,
+        container_h,
+        styles,
+        recs,
+        boxes,
+    );
+    if is_rtl_grid {
+        mirror_rtl_grid_children(style, box_idx, recs, boxes);
+    }
+}
+
+/// Mirror in-flow grid children along the inline axis for `direction: rtl` grids.
+pub(super) fn mirror_rtl_grid_children(
+    grid_style: &ComputedStyle,
+    grid_box_idx: usize,
+    recs: &[super::float_layout::FloatChildRecord],
+    boxes: &mut [super::tree::LayoutBox],
+) {
+    let Some(gbox) = boxes.get(grid_box_idx).map(|b| b.bounds) else {
+        return;
+    };
+    let vertical = grid_style.writing_mode.is_vertical();
+    let borders = grid_style.border_sides.used_widths();
+    let pad = grid_style.padding;
+    let content_x = gbox.x + borders[3] + pad.left;
+    let content_w = (gbox.width - borders[3] - borders[1] - pad.left - pad.right).max(0.0);
+    let content_y = gbox.y + borders[0] + pad.top;
+    let content_h = (gbox.height - borders[0] - borders[2] - pad.top - pad.bottom).max(0.0);
+    for rec in recs {
+        if rec.is_out_of_flow {
+            continue;
+        }
+        let Some(cbox) = boxes.get(rec.start_idx).map(|b| b.bounds) else {
+            continue;
+        };
+        if vertical {
+            let dy = (content_y + content_h - (cbox.y - content_y) - cbox.height) - cbox.y;
+            if dy.abs() > f32::EPSILON {
+                for b in boxes
+                    .get_mut(rec.start_idx..rec.end_idx)
+                    .into_iter()
+                    .flatten()
+                {
+                    b.bounds.y += dy;
+                }
+            }
+        } else {
+            let dx = (content_x + content_w - (cbox.x - content_x) - cbox.width) - cbox.x;
+            if dx.abs() > f32::EPSILON {
+                for b in boxes
+                    .get_mut(rec.start_idx..rec.end_idx)
+                    .into_iter()
+                    .flatten()
+                {
+                    b.bounds.x += dx;
+                }
+            }
+        }
     }
 }
 
@@ -405,6 +598,91 @@ mod tests {
                 MinTrackSizingFunction::min_content(),
                 MaxTrackSizingFunction::fr(1.0),
             ))
+        );
+    }
+
+    #[test]
+    fn grid_align_content_vertical_lr_and_rtl() {
+        let html = r#"<!doctype html><style>
+            body { margin: 0; }
+            .grid { display: grid; grid: 100px 100px / 50px 50px; position: relative; width: 300px; height: 200px; writing-mode: vertical-lr; }
+            .cell { width: 20px; height: 40px; }
+            .c { align-content: center; }
+            .e { align-content: end; }
+            .rtl { direction: rtl; }
+        </style>
+        <div class="grid c"><div id="lc" class="cell" style="grid-row:1;grid-column:1"></div></div>
+        <div class="grid e"><div id="le" class="cell" style="grid-row:1;grid-column:1"></div></div>
+        <div class="grid c rtl"><div id="rc" class="cell" style="grid-row:1;grid-column:1"></div></div>
+        <div class="grid e rtl"><div id="re" class="cell" style="grid-row:1;grid-column:1"></div></div>"#;
+        let dom = crate::dom::parse_html_chunked(html);
+        let styles = crate::css::compute_styles(&dom);
+        let tree = crate::layout::compute_layout(&dom, &styles, crate::layout::Viewport::default());
+        let off = |id: &str| {
+            let slot = dom
+                .iter_slots()
+                .find(|s| s.attr("id") == Some(id))
+                .map(|s| s.slot_index)
+                .expect("slot");
+            let m = tree.offset_metrics(slot).expect("metrics");
+            (m.offset_left, m.offset_top)
+        };
+        assert_eq!(off("lc"), (50.0, 0.0));
+        assert_eq!(off("le"), (100.0, 0.0));
+        assert_eq!(off("rc"), (50.0, 160.0));
+        assert_eq!(off("re"), (100.0, 160.0));
+    }
+
+    #[test]
+    fn grid_item_auto_margins_rtl() {
+        let html = r#"<!doctype html><style>
+            body { margin: 0; }
+            .grid { display: grid; grid-template-columns: 100px 100px; grid-template-rows: 200px 200px; align-items: center; justify-items: center; direction: rtl; position: relative; width: 200px; }
+            .item { width: 20px; height: 40px; }
+        </style>
+        <div class="grid">
+            <div id="mt" class="item" style="grid-row:1;grid-column:1;margin-top:auto"></div>
+            <div id="mr" class="item" style="grid-row:1;grid-column:2;margin-right:auto"></div>
+            <div id="ml" class="item" style="grid-row:2;grid-column:1;margin-left:auto"></div>
+            <div id="mb" class="item" style="grid-row:2;grid-column:2;margin-bottom:auto"></div>
+        </div>"#;
+        let dom = crate::dom::parse_html_chunked(html);
+        let styles = crate::css::compute_styles(&dom);
+        let tree = crate::layout::compute_layout(&dom, &styles, crate::layout::Viewport::default());
+        let off = |id: &str| {
+            let slot = dom
+                .iter_slots()
+                .find(|s| s.attr("id") == Some(id))
+                .map(|s| s.slot_index)
+                .expect("slot");
+            let m = tree.offset_metrics(slot).expect("metrics");
+            (m.offset_left, m.offset_top)
+        };
+        assert_eq!(off("mt"), (140.0, 160.0));
+        assert_eq!(off("mr"), (0.0, 80.0));
+        assert_eq!(off("ml"), (180.0, 280.0));
+        assert_eq!(off("mb"), (40.0, 200.0));
+    }
+
+    #[test]
+    fn grid_percent_auto_track_indefinite_behaves_as_auto() {
+        let track = GridTrack::MinMax {
+            min: GridTrackBound::Percent(25.0),
+            max: GridTrackBound::Percent(50.0),
+        };
+        assert_eq!(
+            translate_auto_track(track, true),
+            taffy_minmax(
+                MinTrackSizingFunction::auto(),
+                MaxTrackSizingFunction::auto()
+            )
+        );
+        assert_eq!(
+            translate_auto_track(track, false),
+            taffy_minmax(
+                MinTrackSizingFunction::percent(0.25),
+                MaxTrackSizingFunction::percent(0.5),
+            )
         );
     }
 }

@@ -6,8 +6,8 @@ use skrifa::FontRef;
 use taffy::{Dimension, LengthPercentage, LengthPercentageAuto, Size};
 
 use crate::css::{
-    AlignKeyword, Alignment, BoxEdges, ComputedStyle, Display, FlexDirection, FlexWrap, GridTrack,
-    Length, Overflow, Position,
+    AlignKeyword, Alignment, BoxEdges, ComputedStyle, Display, FlexDirection, FlexWrap, Length,
+    Overflow, Position,
 };
 use crate::dom::{NodeKind, NodeSlot};
 use crate::fonts::{BUNDLED_ORLO_FONTS, resolve_bundled_orlo_font};
@@ -526,10 +526,26 @@ fn apply_flex_grid_style(
         FlexWrap::Wrap => taffy::FlexWrap::Wrap,
         FlexWrap::WrapReverse => taffy::FlexWrap::WrapReverse,
     };
-    out.justify_content = map_content_alignment(style.justify_content);
-    out.align_content = map_content_alignment(style.align_content);
-    out.align_items = map_item_alignment(style.align_items);
-    out.justify_items = map_item_alignment(style.justify_items);
+    let vertical_grid = style.display == Display::Grid && style.writing_mode.is_vertical();
+    let (jc, ac, ji, ai) = if vertical_grid {
+        (
+            style.align_content,
+            style.justify_content,
+            style.align_items,
+            style.justify_items,
+        )
+    } else {
+        (
+            style.justify_content,
+            style.align_content,
+            style.justify_items,
+            style.align_items,
+        )
+    };
+    out.justify_content = map_content_alignment(jc);
+    out.align_content = map_content_alignment(ac);
+    out.align_items = map_item_alignment(ai);
+    out.justify_items = map_item_alignment(ji);
     out.align_self = map_self_alignment(style.align_self);
     out.justify_self = map_self_alignment(style.justify_self);
     out.flex_grow = if parent_display == Some(Display::TableRow) && style.width == Length::Auto {
@@ -551,45 +567,7 @@ fn apply_flex_grid_style(
         ),
     };
 
-    let vertical_grid = style.display == Display::Grid && style.writing_mode.is_vertical();
-    let (col_gap, row_gap) = if vertical_grid {
-        (style.row_gap, style.column_gap)
-    } else {
-        (style.column_gap, style.row_gap)
-    };
-    out.gap = Size {
-        width: LengthPercentage::length(finite_or(col_gap, 0.0).max(0.0)),
-        height: LengthPercentage::length(finite_or(row_gap, 0.0).max(0.0)),
-    };
-    let (tpl_cols, tpl_rows) = if vertical_grid {
-        (style.grid_template_rows(), style.grid_template_columns())
-    } else {
-        (style.grid_template_columns(), style.grid_template_rows())
-    };
-    out.grid_template_columns = super::taffy_tracks::translate_tracks(tpl_cols);
-    out.grid_template_rows = super::taffy_tracks::translate_tracks(tpl_rows);
-    let (auto_cols, auto_rows) = if vertical_grid {
-        (&style.grid_auto_rows, &style.grid_auto_columns)
-    } else {
-        (&style.grid_auto_columns, &style.grid_auto_rows)
-    };
-    out.grid_auto_columns = translate_auto_tracks(auto_cols);
-    out.grid_auto_rows = translate_auto_tracks(auto_rows);
-    let col_flow = style.grid_auto_flow.column ^ vertical_grid;
-    out.grid_auto_flow = match (col_flow, style.grid_auto_flow.dense) {
-        (false, false) => taffy::GridAutoFlow::Row,
-        (true, false) => taffy::GridAutoFlow::Column,
-        (false, true) => taffy::GridAutoFlow::RowDense,
-        (true, true) => taffy::GridAutoFlow::ColumnDense,
-    };
-}
-
-fn translate_auto_tracks(tracks: &[GridTrack]) -> Vec<taffy::style::TrackSizingFunction> {
-    tracks
-        .iter()
-        .copied()
-        .map(super::taffy_tracks::translate_track)
-        .collect()
+    super::taffy_tracks::apply_grid_tracks_and_flow(out, style, vertical_grid);
 }
 
 fn map_content_alignment(value: Alignment) -> taffy::AlignContent {
@@ -698,7 +676,9 @@ fn resolve_taffy_width(
             style, true, viewport, cb, calc,
         );
     }
-    if let Some(dim) = intrinsic_dimension(intrinsic) {
+    if natural.is_none()
+        && let Some(dim) = intrinsic_dimension(intrinsic)
+    {
         return dim;
     }
     match style.width {
@@ -743,7 +723,9 @@ fn resolve_taffy_height(
             style, false, viewport, cb, calc,
         );
     }
-    if let Some(dim) = intrinsic_dimension(intrinsic) {
+    if natural.is_none()
+        && let Some(dim) = intrinsic_dimension(intrinsic)
+    {
         return dim;
     }
     match style.height {
@@ -1086,6 +1068,43 @@ mod tests {
                 "case {i} ({style}): expected ({exp_w}, {exp_h}), got ({}, {})",
                 rect.width,
                 rect.height
+            );
+        }
+    }
+
+    #[test]
+    fn svg_height_max_content_matches_intrinsic_sizing() {
+        let html = r#"<!doctype html><style>
+            body { margin: 0; }
+            .block { display: block; width: 400px; height: 400px; border: 2px solid black; }
+            svg { height: max-content; }
+        </style>
+        <div class="block"><svg id="s0"></svg></div>
+        <div class="block"><svg id="s1" width="40" viewBox="0 0 4 1"></svg></div>
+        <div class="block"><svg id="s2" height="40" viewBox="0 0 4 1"></svg></div>
+        <div class="block"><svg id="s3" width="40" height="40" viewBox="0 0 4 1"></svg></div>
+        <div class="block"><svg id="s4" viewBox="0 0 4 1"></svg></div>"#;
+        let dom = crate::dom::parse_html_chunked(html);
+        let styles = crate::css::compute_styles(&dom);
+        let tree = super::super::taffy_bridge::compute_layout(&dom, &styles, Viewport::default());
+        for (id, exp_w, exp_h) in [
+            ("s0", 300.0, 150.0),
+            ("s1", 40.0, 10.0),
+            ("s2", 160.0, 40.0),
+            ("s3", 40.0, 40.0),
+            ("s4", 400.0, 100.0),
+        ] {
+            let slot = dom
+                .iter_slots()
+                .find(|s| s.attr("id") == Some(id))
+                .map(|s| s.slot_index)
+                .expect("svg slot");
+            let r = tree.get(slot).expect("svg box").bounds;
+            assert!(
+                (r.width - exp_w).abs() < 0.5 && (r.height - exp_h).abs() < 0.5,
+                "{id}: expected ({exp_w}, {exp_h}), got ({}, {})",
+                r.width,
+                r.height
             );
         }
     }
