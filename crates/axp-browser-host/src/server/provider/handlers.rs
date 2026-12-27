@@ -468,6 +468,7 @@ async fn finalize_act_outcome<A: EngineAdapter + 'static>(
     state
         .update_tab_watermark(tab.tab_id, tab.document_epoch, outcome.mutation_seq, None)
         .await;
+    state.touch_tab(tab.tab_id);
     state
         .refresh_devtools_snapshot(tab.tab_id, target_frame_id)
         .await;

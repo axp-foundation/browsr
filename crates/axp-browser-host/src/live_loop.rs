@@ -202,6 +202,8 @@ impl<A: EngineAdapter + 'static> LiveTabScheduler<A> {
             self.state.adapter().cancel_all_fetches(fid).await;
         }
         self.refresh_active_tab(now);
+        let touched = self.state.take_touched_tabs();
+        touched.into_iter().for_each(|id| self.wake_tab(id));
     }
 
     fn refresh_active_tab(&mut self, now: Instant) {

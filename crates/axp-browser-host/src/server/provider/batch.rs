@@ -150,6 +150,7 @@ async fn sync_batch_post_execution<A: EngineAdapter + 'static>(
                     )
                     .await;
             }
+            state.touch_tab(tab_id);
             state.refresh_devtools_snapshot(tab_id, step.frame_id).await;
         }
     }

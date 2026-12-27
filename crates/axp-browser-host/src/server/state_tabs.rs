@@ -217,6 +217,21 @@ impl<A: EngineAdapter + 'static> BrowserServerState<A> {
         self.notify_tab_changed(tab_id, revision);
     }
 
+    /// Make the live loop run `tab_id` now, after input or an action reached its page.
+    pub(crate) fn touch_tab(&self, tab_id: u64) {
+        if let Ok(mut history) = self.tab_history.lock() {
+            history.touch_tab(tab_id);
+        }
+    }
+
+    /// Return the tabs that [`Self::touch_tab`] named since the last call.
+    pub(crate) fn take_touched_tabs(&self) -> std::collections::HashSet<u64> {
+        self.tab_history
+            .lock()
+            .map(|mut history| history.take_touched_tabs())
+            .unwrap_or_default()
+    }
+
     /// Remove a tab record, push it to the closed-tab ring, and emit removal events.
     pub async fn remove_tab(&self, tab_id: u64) -> bool {
         let (removed, next_in_window) = {
