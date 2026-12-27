@@ -8,9 +8,11 @@ use crate::css::{
 };
 use crate::dom::{NodeKind, NodeSlot, SlabDom};
 
+pub(super) use super::table_sizing::match_section_for;
 use super::table_sizing::{
-    apply_edge, build_cell_placements, build_row_placements, caption_min_width, cell_borders,
-    clean_pos, compute_row_heights, layout_captions, prefix_positions, resolve_columns,
+    apply_edge, build_cell_placements, build_col_placements, build_row_placements,
+    caption_min_width, cell_borders, clean_pos, compute_row_heights, is_caption_node, is_cell_node,
+    is_col_node, is_colgroup_node, is_row_node, layout_captions, prefix_positions, resolve_columns,
     resolve_length_px, widen_columns,
 };
 use super::tree::Rect;
@@ -90,6 +92,19 @@ pub struct TableCellPlacement {
     pub in_footer: bool,
 }
 
+/// Placed table column or column-group box in table-local coordinates.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TableColPlacement {
+    /// DOM slot index of the `<col>` or `<colgroup>` element.
+    pub slot_index: u32,
+    /// 0-based starting column index.
+    pub col_start: usize,
+    /// Effective horizontal column span (`>= 1`).
+    pub span: usize,
+    /// Border-box bounds relative to table wrapper origin `(0, 0)`.
+    pub rect: Rect,
+}
+
 /// Complete CSS 2.1 / CSS Tables 3 layout result for a `<table>` element.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct TableLayoutResult {
@@ -109,6 +124,10 @@ pub struct TableLayoutResult {
     pub total_height: f32,
     /// Placed captions (`top` first, `bottom` last).
     pub captions: Vec<TableCaptionPlacement>,
+    /// Placed column groups in DOM order.
+    pub colgroups: Vec<TableColPlacement>,
+    /// Placed columns in DOM order.
+    pub cols: Vec<TableColPlacement>,
     /// Placed rows in visual order.
     pub rows: Vec<TableRowPlacement>,
     /// Placed cells in visual row/column order.
@@ -161,19 +180,26 @@ pub(super) struct RawCaption {
     pub(super) margin_left_auto: bool,
     pub(super) margin_right_auto: bool,
 }
+pub(super) struct RawCol {
+    pub(super) slot_index: u32,
+    pub(super) col_start: usize,
+    pub(super) span: usize,
+}
 #[derive(Default)]
 struct TableParts {
     captions: Vec<RawCaption>,
     col_widths: Vec<Length>,
+    colgroups: Vec<RawCol>,
+    cols: Vec<RawCol>,
     groups: Vec<RawRowGroup>,
 }
 pub(super) struct GridGeometry {
     pub(super) h_space: f32,
     pub(super) v_space: f32,
     pub(super) gaps_y: f32,
-    collapse: bool,
-    outer: [f32; 4],
-    pad: [f32; 4],
+    pub(super) collapse: bool,
+    pub(super) outer: [f32; 4],
+    pub(super) pad: [f32; 4],
     gaps_x: f32,
 }
 
@@ -263,7 +289,7 @@ pub(super) fn compute_table_layout_with_basis(
     TableLayoutResult {
         col_count,
         row_count: rows.len(),
-        rows: build_row_placements(&rows, &row_y, &row_heights, grid_w),
+        rows: build_row_placements(&rows, &row_y, &row_heights, grid_w, &geom),
         cells: build_cell_placements(
             &cells,
             &col_x,
@@ -272,6 +298,26 @@ pub(super) fn compute_table_layout_with_basis(
             &row_heights,
             &geom,
             props,
+        ),
+        colgroups: build_col_placements(
+            &parts.colgroups,
+            &col_x,
+            &col_widths,
+            grid_y,
+            grid_h,
+            &geom,
+            pad_x,
+            pad_y,
+        ),
+        cols: build_col_placements(
+            &parts.cols,
+            &col_x,
+            &col_widths,
+            grid_y,
+            grid_h,
+            &geom,
+            pad_x,
+            pad_y,
         ),
         col_widths,
         row_heights,
@@ -360,9 +406,9 @@ fn collect_table_parts(
             continue;
         };
         let tag = ch.tag().unwrap_or("");
-        if tag.eq_ignore_ascii_case("caption") {
+        let cst = styles.get(&cid);
+        if is_caption_node(tag, cst) {
             flush_anon(&mut anon_cells, &mut anon_rows, &mut bodies);
-            let cst = styles.get(&cid);
             let cap_side = cst.map_or(side, |s| s.table_props.caption_side);
             let (margins, ml_auto, mr_auto) = cst.map_or(([0.0; 4], false, false), |s| {
                 (
@@ -385,11 +431,17 @@ fn collect_table_parts(
                 margin_left_auto: ml_auto,
                 margin_right_auto: mr_auto,
             });
-        } else if tag.eq_ignore_ascii_case("colgroup") {
-            collect_colgroup(dom, styles, ch, &mut parts.col_widths);
-        } else if tag.eq_ignore_ascii_case("col") {
-            push_col_widths(ch, styles.get(&cid), &mut parts.col_widths);
-        } else if let Some(sec) = match_section(tag) {
+        } else if is_colgroup_node(tag, cst) {
+            collect_colgroup(dom, styles, ch, &mut parts);
+        } else if is_col_node(tag, cst) {
+            let start = parts.col_widths.len();
+            let span = push_col_widths(ch, cst, &mut parts.col_widths);
+            parts.cols.push(RawCol {
+                slot_index: cid,
+                col_start: start,
+                span,
+            });
+        } else if let Some(sec) = match_section_for(tag, cst) {
             flush_anon(&mut anon_cells, &mut anon_rows, &mut bodies);
             let grp = collect_row_group(dom, styles, cid, sec);
             match sec {
@@ -397,11 +449,11 @@ fn collect_table_parts(
                 TableSection::Body => bodies.push(grp),
                 TableSection::Footer => foots.push(grp),
             }
-        } else if is_row_node(ch, styles.get(&cid).map(|s| s.display)) {
+        } else if is_row_node(ch, cst.map(|s| s.display)) {
             flush_cells(&mut anon_cells, &mut anon_rows);
             anon_rows.push(collect_row(dom, styles, cid));
         } else if !is_ignorable_text(ch) {
-            let anon = !is_cell_node(ch, styles.get(&cid).map(|s| s.display));
+            let anon = !is_cell_node(ch, cst.map(|s| s.display));
             anon_cells.push(make_cell(dom, styles, cid, ch, anon));
         }
     }
@@ -412,40 +464,43 @@ fn collect_table_parts(
     parts
 }
 
-fn match_section(tag: &str) -> Option<TableSection> {
-    if tag.eq_ignore_ascii_case("thead") {
-        Some(TableSection::Header)
-    } else if tag.eq_ignore_ascii_case("tbody") {
-        Some(TableSection::Body)
-    } else if tag.eq_ignore_ascii_case("tfoot") {
-        Some(TableSection::Footer)
-    } else {
-        None
-    }
-}
-
-fn collect_colgroup(dom: &SlabDom, styles: &StyleMap, grp: &NodeSlot, out: &mut Vec<Length>) {
+fn collect_colgroup(dom: &SlabDom, styles: &StyleMap, grp: &NodeSlot, parts: &mut TableParts) {
+    let grp_start = parts.col_widths.len();
     let mut saw_col = false;
     for &cid in &grp.children {
-        if let Some(col) = dom
-            .get(cid)
-            .filter(|c| c.tag().is_some_and(|t| t.eq_ignore_ascii_case("col")))
-        {
-            saw_col = true;
-            push_col_widths(col, styles.get(&cid), out);
+        if let Some(col) = dom.get(cid) {
+            let ctag = col.tag().unwrap_or("");
+            let cst = styles.get(&cid);
+            if is_col_node(ctag, cst) {
+                saw_col = true;
+                let start = parts.col_widths.len();
+                let span = push_col_widths(col, cst, &mut parts.col_widths);
+                parts.cols.push(RawCol {
+                    slot_index: cid,
+                    col_start: start,
+                    span,
+                });
+            }
         }
     }
     if !saw_col {
-        push_col_widths(grp, styles.get(&grp.slot_index), out);
+        let _ = push_col_widths(grp, styles.get(&grp.slot_index), &mut parts.col_widths);
     }
+    let grp_span = parts.col_widths.len().saturating_sub(grp_start).max(1);
+    parts.colgroups.push(RawCol {
+        slot_index: grp.slot_index,
+        col_start: grp_start,
+        span: grp_span,
+    });
 }
 
-fn push_col_widths(slot: &NodeSlot, style: Option<&ComputedStyle>, out: &mut Vec<Length>) {
+fn push_col_widths(slot: &NodeSlot, style: Option<&ComputedStyle>, out: &mut Vec<Length>) -> usize {
     let span = parse_span(slot.attr("span"), 1, MAX_TABLE_SPAN);
     out.extend(std::iter::repeat_n(
         style.map_or(Length::Auto, |s| s.width),
         span,
     ));
+    span
 }
 
 fn collect_row_group(
@@ -715,28 +770,6 @@ fn is_hidden(slot: &NodeSlot, styles: &StyleMap) -> bool {
     styles
         .get(&slot.slot_index)
         .is_some_and(|s| s.display == Display::None)
-}
-fn is_replaced_element(slot: &NodeSlot) -> bool {
-    slot.tag().is_some_and(|t| {
-        t.eq_ignore_ascii_case("input")
-            || t.eq_ignore_ascii_case("img")
-            || t.eq_ignore_ascii_case("textarea")
-            || t.eq_ignore_ascii_case("select")
-            || t.eq_ignore_ascii_case("video")
-            || t.eq_ignore_ascii_case("canvas")
-            || t.eq_ignore_ascii_case("iframe")
-            || t.eq_ignore_ascii_case("object")
-            || t.eq_ignore_ascii_case("embed")
-    })
-}
-fn is_row_node(slot: &NodeSlot, d: Option<Display>) -> bool {
-    slot.tag().is_some_and(|t| t.eq_ignore_ascii_case("tr"))
-        || (!is_replaced_element(slot) && d == Some(Display::TableRow))
-}
-fn is_cell_node(slot: &NodeSlot, d: Option<Display>) -> bool {
-    slot.tag()
-        .is_some_and(|t| t.eq_ignore_ascii_case("td") || t.eq_ignore_ascii_case("th"))
-        || (!is_replaced_element(slot) && d == Some(Display::TableCell))
 }
 fn is_ignorable_text(slot: &NodeSlot) -> bool {
     match &slot.kind {

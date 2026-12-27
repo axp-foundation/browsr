@@ -266,6 +266,18 @@ pub(super) fn emit_table_boxes<'f>(
     collect_arena_slot_map(arena, table_node_id, &mut slot_nodes);
     let mut subtrees = Vec::new();
     let (caps, rows, cells) = (&result.captions, &result.rows, &result.cells);
+    emit_table_columns(
+        dom,
+        styles,
+        &result.colgroups,
+        &result.cols,
+        table_slot,
+        table_x,
+        table_y,
+        part_ctx,
+        boxes,
+        next_paint_order,
+    );
     emit_table_captions(
         dom,
         styles,
@@ -286,6 +298,7 @@ pub(super) fn emit_table_boxes<'f>(
         table_slot,
         rows,
         result.grid_rect,
+        result.outer_border,
         table_x,
         table_y,
         part_ctx,
@@ -341,12 +354,51 @@ fn positioned_table_overrides(
 }
 
 #[allow(clippy::too_many_arguments)]
+fn emit_table_columns(
+    dom: &SlabDom,
+    styles: &StyleMap,
+    colgroups: &[super::table_layout::TableColPlacement],
+    cols: &[super::table_layout::TableColPlacement],
+    table_slot: u32,
+    table_x: f32,
+    table_y: f32,
+    table_ctx: ExtractCtx,
+    boxes: &mut Vec<LayoutBox>,
+    next_paint_order: &mut u32,
+) {
+    let default_style = ComputedStyle::default();
+    for item in colgroups.iter().chain(cols.iter()) {
+        let Some(slot) = dom.get(item.slot_index) else {
+            continue;
+        };
+        let style = styles.get(&item.slot_index).unwrap_or(&default_style);
+        let _ = push_table_part_box(
+            boxes,
+            next_paint_order,
+            slot,
+            style,
+            table_slot,
+            table_ctx,
+            Rect {
+                x: table_x + item.rect.x,
+                y: table_y + item.rect.y,
+                width: item.rect.width,
+                height: item.rect.height,
+            },
+            true,
+            None,
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn emit_table_row_groups(
     dom: &SlabDom,
     styles: &StyleMap,
     table_slot: u32,
     rows: &[super::table_layout::TableRowPlacement],
     grid_rect: Rect,
+    outer_border: [f32; 4],
     table_x: f32,
     table_y: f32,
     table_ctx: ExtractCtx,
@@ -357,19 +409,33 @@ fn emit_table_row_groups(
         return;
     };
     let default_style = ComputedStyle::default();
+    let table_style = styles.get(&table_slot).unwrap_or(&default_style);
+    let collapse = table_style.table_props.border_collapse == crate::css::BorderCollapse::Collapse;
+    let h_space = if collapse {
+        0.0
+    } else {
+        table_style.table_props.border_spacing.horizontal.max(0.0)
+    };
+    let (pad_l, pad_r) = if collapse {
+        (0.0, 0.0)
+    } else {
+        (
+            table_style.padding.left.max(0.0) + h_space,
+            table_style.padding.right.max(0.0) + h_space,
+        )
+    };
+    let gx = table_x + grid_rect.x + outer_border[3] + pad_l;
+    let gw = (grid_rect.width - outer_border[1] - outer_border[3] - pad_l - pad_r).max(0.0);
     for &cid in &table.children {
         let Some(slot) = dom.get(cid) else {
             continue;
         };
-        let is_group = slot.tag().is_some_and(|t| {
-            t.eq_ignore_ascii_case("thead")
-                || t.eq_ignore_ascii_case("tbody")
-                || t.eq_ignore_ascii_case("tfoot")
-        });
+        let style = styles.get(&cid).unwrap_or(&default_style);
+        let is_group =
+            super::table_layout::match_section_for(slot.tag().unwrap_or(""), Some(style)).is_some();
         if !is_group {
             continue;
         }
-        let style = styles.get(&cid).unwrap_or(&default_style);
         if style.display == Display::None {
             continue;
         }
@@ -396,9 +462,9 @@ fn emit_table_row_groups(
             table_slot,
             table_ctx,
             Rect {
-                x: table_x + grid_rect.x,
+                x: gx,
                 y: table_y + ry,
-                width: grid_rect.width,
+                width: gw,
                 height: rh,
             },
             true,
@@ -742,5 +808,39 @@ mod tests {
             tb.bounds,
             cap.bounds
         );
+    }
+
+    #[test]
+    fn custom_table_elements_compute_inner_bounding_boxes() {
+        let html = r#"<!doctype html><style>
+            body { margin: 0; }
+            x-table { display: table; width: 120px; height: 120px; border: 10px solid transparent; box-sizing: border-box; }
+            x-colgroup { display: table-column-group; }
+            x-col { display: table-column; }
+            x-tbody { display: table-row-group; }
+            x-tr { display: table-row; }
+            x-td { display: table-cell; padding: 0; }
+        </style>
+        <x-table id="t">
+            <x-colgroup id="cg"><x-col id="c"></x-col></x-colgroup>
+            <x-tbody id="tb"><x-tr id="tr"><x-td id="td"></x-td></x-tr></x-tbody>
+        </x-table>"#;
+        let dom = parse_html_chunked(html);
+        let styles = compute_styles(&dom);
+        let tree = compute_layout(&dom, &styles, Viewport::default());
+        let tbl = tree.get(slot_by_id(&dom, "t")).expect("table");
+        assert!((tbl.bounds.width - 120.0).abs() < 0.5, "t={:?}", tbl.bounds);
+        assert!(
+            (tbl.bounds.height - 120.0).abs() < 0.5,
+            "t={:?}",
+            tbl.bounds
+        );
+        for id in ["cg", "c", "tb", "tr", "td"] {
+            let b = tree.get(slot_by_id(&dom, id)).expect(id).bounds;
+            assert!(
+                (b.width - 100.0).abs() < 0.5 && (b.height - 100.0).abs() < 0.5,
+                "{id}={b:?}"
+            );
+        }
     }
 }

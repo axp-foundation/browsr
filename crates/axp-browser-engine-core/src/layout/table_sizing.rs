@@ -8,8 +8,8 @@ use crate::css::{
 };
 
 use super::table_layout::{
-    GridGeometry, PlacedCell, PlacedRow, RawCaption, TableCaptionPlacement, TableCellPlacement,
-    TableIntrinsicSize, TableRowPlacement, TableSection,
+    GridGeometry, PlacedCell, PlacedRow, RawCaption, RawCol, TableCaptionPlacement,
+    TableCellPlacement, TableColPlacement, TableIntrinsicSize, TableRowPlacement, TableSection,
 };
 use super::tree::Rect;
 
@@ -386,21 +386,132 @@ pub(super) fn layout_captions(
     (out, grid_y, y)
 }
 
+#[allow(clippy::too_many_arguments)]
+pub(super) fn build_col_placements(
+    raw: &[RawCol],
+    col_x: &[f32],
+    col_widths: &[f32],
+    grid_y: f32,
+    grid_h: f32,
+    geom: &GridGeometry,
+    pad_x: f32,
+    pad_y: f32,
+) -> Vec<TableColPlacement> {
+    let col_body_y = grid_y + geom.outer[0] + pad_y;
+    let col_body_h = (grid_h
+        - geom.outer[0]
+        - geom.outer[2]
+        - if geom.collapse {
+            0.0
+        } else {
+            geom.pad[0] + geom.pad[2] + 2.0 * geom.v_space
+        })
+    .max(0.0);
+    raw.iter()
+        .map(|rc| TableColPlacement {
+            slot_index: rc.slot_index,
+            col_start: rc.col_start,
+            span: rc.span,
+            rect: Rect {
+                x: col_x
+                    .get(rc.col_start)
+                    .copied()
+                    .unwrap_or(geom.outer[3] + pad_x),
+                y: col_body_y,
+                width: span_extent(col_widths, rc.col_start, rc.span, geom.h_space),
+                height: col_body_h,
+            },
+        })
+        .collect()
+}
+
+pub(super) fn is_replaced_table_child(slot: &crate::dom::NodeSlot) -> bool {
+    slot.tag().is_some_and(|t| {
+        t.eq_ignore_ascii_case("input")
+            || t.eq_ignore_ascii_case("img")
+            || t.eq_ignore_ascii_case("textarea")
+            || t.eq_ignore_ascii_case("select")
+            || t.eq_ignore_ascii_case("video")
+            || t.eq_ignore_ascii_case("canvas")
+            || t.eq_ignore_ascii_case("iframe")
+            || t.eq_ignore_ascii_case("object")
+            || t.eq_ignore_ascii_case("embed")
+    })
+}
+
+pub(super) fn is_row_node(slot: &crate::dom::NodeSlot, d: Option<crate::css::Display>) -> bool {
+    slot.tag().is_some_and(|t| t.eq_ignore_ascii_case("tr"))
+        || (!is_replaced_table_child(slot) && d == Some(crate::css::Display::TableRow))
+}
+
+pub(super) fn is_cell_node(slot: &crate::dom::NodeSlot, d: Option<crate::css::Display>) -> bool {
+    slot.tag()
+        .is_some_and(|t| t.eq_ignore_ascii_case("td") || t.eq_ignore_ascii_case("th"))
+        || (!is_replaced_table_child(slot) && d == Some(crate::css::Display::TableCell))
+}
+
+pub(super) fn is_caption_node(tag: &str, style: Option<&ComputedStyle>) -> bool {
+    tag.eq_ignore_ascii_case("caption")
+        || style
+            .and_then(|s| s.display_computed.as_deref())
+            .is_some_and(|d| d.eq_ignore_ascii_case("table-caption"))
+}
+
+pub(super) fn is_colgroup_node(tag: &str, style: Option<&ComputedStyle>) -> bool {
+    tag.eq_ignore_ascii_case("colgroup")
+        || style
+            .and_then(|s| s.display_computed.as_deref())
+            .is_some_and(|d| d.eq_ignore_ascii_case("table-column-group"))
+}
+
+pub(super) fn is_col_node(tag: &str, style: Option<&ComputedStyle>) -> bool {
+    tag.eq_ignore_ascii_case("col")
+        || style
+            .and_then(|s| s.display_computed.as_deref())
+            .is_some_and(|d| d.eq_ignore_ascii_case("table-column"))
+}
+
+pub(super) fn match_section_for(tag: &str, style: Option<&ComputedStyle>) -> Option<TableSection> {
+    if tag.eq_ignore_ascii_case("thead") {
+        return Some(TableSection::Header);
+    }
+    if tag.eq_ignore_ascii_case("tbody") {
+        return Some(TableSection::Body);
+    }
+    if tag.eq_ignore_ascii_case("tfoot") {
+        return Some(TableSection::Footer);
+    }
+    match style.and_then(|s| s.display_computed.as_deref()) {
+        Some(d) if d.eq_ignore_ascii_case("table-header-group") => Some(TableSection::Header),
+        Some(d) if d.eq_ignore_ascii_case("table-row-group") => Some(TableSection::Body),
+        Some(d) if d.eq_ignore_ascii_case("table-footer-group") => Some(TableSection::Footer),
+        _ => None,
+    }
+}
+
 pub(super) fn build_row_placements(
     rows: &[PlacedRow],
     row_y: &[f32],
     row_h: &[f32],
     gw: f32,
+    geom: &GridGeometry,
 ) -> Vec<TableRowPlacement> {
+    let (pad_l, pad_r) = if geom.collapse {
+        (0.0, 0.0)
+    } else {
+        (geom.pad[3] + geom.h_space, geom.pad[1] + geom.h_space)
+    };
+    let rx = geom.outer[3] + pad_l;
+    let rw = (gw - geom.outer[1] - geom.outer[3] - pad_l - pad_r).max(0.0);
     rows.iter()
         .map(|r| TableRowPlacement {
             slot_index: r.slot_index,
             row_index: r.row_index,
             section: r.section,
             rect: Rect {
-                x: 0.0,
+                x: rx,
                 y: row_y.get(r.row_index).copied().unwrap_or(0.0),
-                width: gw,
+                width: rw,
                 height: row_h.get(r.row_index).copied().unwrap_or(0.0),
             },
         })
@@ -484,7 +595,7 @@ pub(super) fn prefix_positions(sizes: &[f32], start: f32, gap: f32) -> Vec<f32> 
     out
 }
 
-fn span_extent(sizes: &[f32], start: usize, span: usize, gap: f32) -> f32 {
+pub(super) fn span_extent(sizes: &[f32], start: usize, span: usize, gap: f32) -> f32 {
     let end = (start + span).min(sizes.len());
     if start >= end {
         return 0.0;
