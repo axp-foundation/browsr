@@ -258,13 +258,18 @@ pub(super) fn compute_table_layout_with_basis(
     let geom = build_geometry(table_style, &mut cells, rows.len(), col_count, props);
     let scaled_measure = |s, w| super::table_bridge::measure_zoomed(measure_node, table_zoom, s, w);
 
+    let (ov_w, ov_h) = if vertical {
+        (explicit_h_override, explicit_w_override)
+    } else {
+        (explicit_w_override, explicit_h_override)
+    };
     let (tbl_w_len, tbl_h_len) = if vertical {
         (table_style.height, table_style.width)
     } else {
         (table_style.width, table_style.height)
     };
-    let explicit_w = explicit_w_override.or_else(|| resolve_length_px(tbl_w_len, available_width));
-    let explicit_h = explicit_h_override.or_else(|| resolve_length_px(tbl_h_len, 0.0));
+    let explicit_w = ov_w.or_else(|| resolve_length_px(tbl_w_len, available_width));
+    let explicit_h = ov_h.or_else(|| resolve_length_px(tbl_h_len, 0.0));
     let avail_cols_w =
         (explicit_w.unwrap_or_else(|| clean_pos(available_width)) - geom.gaps_x).max(0.0);
     let col_widths = resolve_columns(
@@ -1199,5 +1204,38 @@ mod tests {
             dom.get(img).unwrap(),
             Some(Display::TableCell)
         ));
+    }
+
+    #[test]
+    fn abspos_vertical_table_preserves_physical_dimensions() {
+        let html = r#"<!doctype html><style>
+            body { margin: 0; }
+            .cb { position: relative; border: 5px solid black; width: 60px; height: 60px; padding: 5px 7px 11px 13px; }
+            .tbl { display: table; position: absolute; width: 50%; height: 50%; left: 0; top: 0; }
+            .cell { display: table-cell; }
+            .vertical { writing-mode: vertical-lr; }
+        </style>
+        <div class="cb"><span id="ht" class="tbl"><span id="hc" class="cell">abc</span></span></div>
+        <div class="cb vertical"><span id="vt" class="tbl"><span id="vc" class="cell">abc</span></span></div>"#;
+        let dom = parse_html_chunked(html);
+        let styles = crate::css::compute_styles(&dom);
+        let tree = crate::layout::compute_layout(&dom, &styles, crate::layout::Viewport::default());
+        let rect_of = |id: &str| {
+            let slot = dom
+                .iter_slots()
+                .find(|s| s.attr("id") == Some(id))
+                .map(|s| s.slot_index)
+                .expect("slot");
+            tree.get(slot).expect("box").bounds
+        };
+        for id in ["ht", "hc", "vt", "vc"] {
+            let r = rect_of(id);
+            assert!(
+                approx(r.width, 40.0) && approx(r.height, 38.0),
+                "{id}: expected 40x38, got {}x{}",
+                r.width,
+                r.height
+            );
+        }
     }
 }
