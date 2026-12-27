@@ -11,9 +11,10 @@ use crate::dom::SlabDom;
 use crate::js::doc_layout_cache::{compute_doc_layout, invalidate_doc_layout_cache};
 use crate::js::dom_bridge::{check_string_limit, with_bridge};
 use crate::js::ecmar_rt::{
-    arg, arg_str, define_accessor, define_method, dom_exception, get_prop, get_this_data,
-    get_this_data_mut, get_vm_data, install_host_data_object, js_bool, js_null, js_num, js_undef,
-    make_resolved_promise, pin_internal_gc_root, range_error, set_prop, set_vm_data, type_error,
+    arg, arg_str, define_accessor, define_method, get_prop, get_this_data, get_this_data_mut,
+    get_vm_data, install_host_data_object, js_bool, js_null, js_num, js_undef,
+    make_resolved_promise, pin_internal_gc_root, range_error, set_prop, set_vm_data,
+    throw_dom_exception, type_error,
 };
 use crate::js::element::{ElementHandle, make_element_object, require_live_handle};
 use crate::js::iframe::read_doc_id;
@@ -263,12 +264,71 @@ fn sheet_replace(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsV
     make_resolved_promise(vm, this)
 }
 
-fn sheet_insert_rule(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
-    let rule = arg_str(vm, args, 0).trim().to_owned();
-    let parsed_idx = match args.get(1).copied() {
-        Some(v) if !v.is_undefined() => Some(vm.to_number(v)),
-        _ => None,
+fn validate_and_canonicalize_style_rule(rule: &str) -> Result<String, ()> {
+    let Some((sel_raw, rest)) = rule.split_once('{') else {
+        return Ok(rule.to_owned());
     };
+    let sel = sel_raw.trim();
+    if sel.is_empty() || sel.starts_with('@') {
+        return Ok(rule.to_owned());
+    }
+    crate::css::parse_selector_list_strict(sel)?;
+    let canon = canonicalize_universal_pseudo(sel);
+    if canon == sel {
+        return Ok(rule.to_owned());
+    }
+    Ok(format!("{canon} {{{rest}"))
+}
+
+fn canonicalize_universal_pseudo(sel: &str) -> String {
+    let mut out = String::with_capacity(sel.len());
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    let mut prev: Option<char> = None;
+    for (i, ch) in sel.char_indices() {
+        let drop_star = ch == '*'
+            && !escaped
+            && quote.is_none()
+            && sel[i + 1..].starts_with("::")
+            && is_compound_start(prev);
+        if escaped {
+            escaped = false;
+        } else if ch == '\\' {
+            escaped = true;
+        } else if quote == Some(ch) {
+            quote = None;
+        } else if quote.is_none() && matches!(ch, '"' | '\'') {
+            quote = Some(ch);
+        }
+        if !drop_star {
+            out.push(ch);
+        }
+        prev = Some(ch);
+    }
+    out
+}
+
+fn is_compound_start(prev: Option<char>) -> bool {
+    prev.is_none_or(|p| p.is_ascii_whitespace() || matches!(p, ',' | '>' | '+' | '~' | '('))
+}
+
+fn sheet_insert_rule(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
+    let raw_rule = arg_str(vm, args, 0).trim().to_owned();
+    let rule = validate_and_canonicalize_style_rule(&raw_rule)
+        .map_err(|()| throw_dom_exception(vm, "SyntaxError", "invalid CSS selector"))?;
+    let parsed_idx = args
+        .get(1)
+        .copied()
+        .filter(|v| !v.is_undefined())
+        .map(|v| vm.to_number(v));
+    let len = get_this_data::<CssStyleSheetData>(vm, this).map_or(0, |d| d.rules.len());
+    if parsed_idx.is_some_and(|n| !n.is_finite() || n < 0.0 || (n as usize) > len) {
+        return Err(throw_dom_exception(
+            vm,
+            "IndexSizeError",
+            "rule index out of range",
+        ));
+    }
     let (idx, owner, joined) = {
         let Some(data) = get_this_data_mut::<CssStyleSheetData>(vm, this) else {
             return Err(type_error("invalid CSSStyleSheet instance"));
@@ -276,15 +336,7 @@ fn sheet_insert_rule(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult
         if data.rules.len() >= MAX_CSS_RULES {
             return Err(range_error("CSSStyleSheet rule limit exceeded"));
         }
-        let idx = match parsed_idx {
-            Some(n) => {
-                if !n.is_finite() || n < 0.0 || (n as usize) > data.rules.len() {
-                    return Err(dom_exception("IndexSizeError", "rule index out of range"));
-                }
-                n as usize
-            }
-            None => 0,
-        };
+        let idx = parsed_idx.map_or(0, |n| n as usize);
         data.rules.insert(idx, rule);
         let joined = data.owner.is_some().then(|| data.rules.join("\n"));
         (idx, data.owner.clone(), joined)
@@ -307,13 +359,18 @@ fn sheet_add_rule(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<Js
 
 fn sheet_delete_rule(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
     let n = vm.to_number(arg(args, 0));
+    let len = get_this_data::<CssStyleSheetData>(vm, this).map(|d| d.rules.len());
+    if len.is_some_and(|len| !n.is_finite() || n < 0.0 || (n as usize) >= len) {
+        return Err(throw_dom_exception(
+            vm,
+            "IndexSizeError",
+            "rule index out of range",
+        ));
+    }
     let (owner, joined) = {
         let Some(data) = get_this_data_mut::<CssStyleSheetData>(vm, this) else {
             return Err(type_error("invalid CSSStyleSheet instance"));
         };
-        if !n.is_finite() || n < 0.0 || (n as usize) >= data.rules.len() {
-            return Err(dom_exception("IndexSizeError", "rule index out of range"));
-        }
         data.rules.remove(n as usize);
         let joined = data.owner.is_some().then(|| data.rules.join("\n"));
         (data.owner.clone(), joined)
@@ -824,6 +881,42 @@ mod tests {
         assert_eq!(
             realm.format_value(out),
             "0|true|true|true|#t { color: red; }|1|#t|rgb(255, 0, 0)|0|"
+        );
+    }
+
+    #[test]
+    fn insert_rule_validates_and_canonicalizes_pseudo_elements() {
+        let (mut realm, _state) = setup_realm(
+            r#"<!doctype html><html><head><style id="s"></style></head><body></body></html>"#,
+        );
+        let out = realm
+            .eval(
+                r#"
+                var sheet = document.getElementById("s").sheet;
+                sheet.insertRule("*::before {}", 0);
+                var beforeSel = sheet.cssRules[0].selectorText;
+                sheet.insertRule("*::marker {}", 1);
+                var markerSel = sheet.cssRules[1].selectorText;
+                sheet.insertRule("::before::marker {}", 2);
+                sheet.insertRule("::part(my-part)::selection {}", 3);
+                var thrown = [];
+                for (var bad of ["::before *", "::before::before", "::file-selector-button::before", "::before::selection", "::selection.a", ":not(::selection)"]) {
+                    try {
+                        sheet.insertRule(bad + "{}", 0);
+                        thrown.push("no:" + bad);
+                    } catch (e) {
+                        thrown.push(e.name);
+                    }
+                }
+                try { sheet.deleteRule(99); } catch (e) { thrown.push(e.name + (e instanceof DOMException)); }
+                sheet.insertRule('[title="é*::x"] *::before {}', 0);
+                [beforeSel, markerSel, sheet.cssRules.length, thrown.join(","), sheet.cssRules[0].selectorText].join("|");
+                "#,
+            )
+            .unwrap();
+        assert_eq!(
+            realm.format_value(out),
+            "::before|::marker|5|SyntaxError,SyntaxError,SyntaxError,SyntaxError,SyntaxError,SyntaxError,IndexSizeErrortrue|[title=\"é*::x\"] ::before"
         );
     }
 }

@@ -727,37 +727,22 @@ fn minor3(m: [f64; 16], sr: usize, sc: usize) -> f64 {
 
 pub(super) fn compose_transform_origin(base: &str, val: &str) -> Option<String> {
     let ctx = LengthContext::default();
-    let o0 = parse_transform_origin(base, &ctx)?;
-    let o1 = parse_transform_origin(val, &ctx)?;
-    let x = add_lengths(o0.x, o1.x)?;
-    let y = add_lengths(o0.y, o1.y)?;
-    Some(format_transform_origin_css(TransformOrigin {
-        x,
-        y,
-        z: o0.z + o1.z,
-    }))
+    let (o0, o1) = (parse_transform_origin(base, &ctx)?, parse_transform_origin(val, &ctx)?);
+    let (x, y) = (add_lengths(o0.x, o1.x)?, add_lengths(o0.y, o1.y)?);
+    Some(format_transform_origin_css(TransformOrigin { x, y, z: o0.z + o1.z }))
 }
-
 pub(super) fn try_interp_transform_origin(from: &str, to: &str, t: f32) -> Option<String> {
     let ctx = LengthContext::default();
-    let o0 = parse_transform_origin(from, &ctx)?;
-    let o1 = parse_transform_origin(to, &ctx)?;
-    let mid = TransformOrigin {
+    let (o0, o1) = (parse_transform_origin(from, &ctx)?, parse_transform_origin(to, &ctx)?);
+    Some(format_transform_origin_css(TransformOrigin {
         x: interpolate_length(o0.x, o1.x, t),
         y: interpolate_length(o0.y, o1.y, t),
         z: interpolate_number(o0.z, o1.z, t),
-    };
-    Some(format_transform_origin_css(mid))
+    }))
 }
-
 pub(super) fn format_transform_origin_css(origin: TransformOrigin) -> String {
-    let x = fmt_length_clean(origin.x);
-    let y = fmt_length_clean(origin.y);
-    if origin.z.abs() <= 1e-6 {
-        format!("{x} {y}")
-    } else {
-        format!("{x} {y} {}px", fmt_num_clean(origin.z))
-    }
+    let (x, y) = (fmt_length_clean(origin.x), fmt_length_clean(origin.y));
+    if origin.z.abs() <= 1e-6 { format!("{x} {y}") } else { format!("{x} {y} {}px", fmt_num_clean(origin.z)) }
 }
 
 pub(super) fn try_interp_box_shadow(from: &str, to: &str, t: f32) -> Option<String> {
@@ -768,7 +753,23 @@ pub(super) fn try_interp_box_shadow(from: &str, to: &str, t: f32) -> Option<Stri
 pub(super) fn try_interp_filter(from: &str, to: &str, t: f32) -> Option<String> {
     Some(format_filter(&interpolate_filters(&parse_filter_unclamped(from)?, &parse_filter_unclamped(to)?, t)))
 }
+pub(super) fn try_interp_calc_size(p: &str, from: &str, to: &str, t: f32) -> Option<String> {
+    if !matches!(
+        p, "min-width" | "min-height" | "max-width" | "max-height"
+            | "min-block-size" | "min-inline-size" | "max-block-size" | "max-inline-size"
+    ) { return None; }
+    let is_kw = |s: &str| matches!(s, "auto" | "min-content" | "max-content" | "fit-content" | "stretch");
+    let ctx = LengthContext::default();
+    let (fl, tl) = (from.trim().to_ascii_lowercase(), to.trim().to_ascii_lowercase());
+    let (kw, len_t, kw_f) = if is_kw(&fl) && let Some(Length::Px(px)) = parse_length_percentage(&tl, &ctx) {
+        (fl, px * t, 1.0 - t)
+    } else if is_kw(&tl) && let Some(Length::Px(px)) = parse_length_percentage(&fl, &ctx) {
+        (tl, px * (1.0 - t), t)
+    } else { return None };
+    Some(format!("calc-size({kw}, {}px + size * {})", fmt_num_clean(len_t), fmt_num_clean(kw_f)))
+}
 pub(super) fn try_interp_length(prop: &str, from: &str, to: &str, t: f32) -> Option<String> {
+    if let Some(cs) = try_interp_calc_size(prop, from, to, t) { return Some(cs); }
     let ctx = LengthContext::default();
     let (l0, l1) = (parse_length_percentage(from, &ctx)?, parse_length_percentage(to, &ctx)?);
     if matches!((l0, l1), (Length::Auto, _) | (_, Length::Auto)) {

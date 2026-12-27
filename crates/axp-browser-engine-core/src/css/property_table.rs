@@ -189,7 +189,9 @@ fn validate_typed_value(name: &str, kind: PropertyValueKind, raw: &str, lower: &
         K::Content => !raw.is_empty(),
         K::Wave1 => super::property_table_wave1::validate_wave1_property(name, raw, lower),
         K::Wave2 => super::property_table_wave1::validate_wave2_property(name, raw, lower, &ctx),
-        K::Wave4 => super::property_table_wave4::validate_wave4_property(name, raw, lower, &ctx),
+        K::Wave4 => validate_logical_border_property(name, raw, lower, &ctx).unwrap_or_else(|| {
+            super::property_table_wave4::validate_wave4_property(name, raw, lower, &ctx)
+        }),
         K::Shorthand => false,
     }
 }
@@ -298,6 +300,37 @@ fn has_important_suffix(value: &str) -> bool {
         return true;
     }
     false
+}
+
+fn validate_logical_border_property(
+    name: &str,
+    raw: &str,
+    lower: &str,
+    ctx: &LengthContext,
+) -> Option<bool> {
+    match name {
+        "border-block-start-color"
+        | "border-block-end-color"
+        | "border-inline-start-color"
+        | "border-inline-end-color" => Some(is_valid_color(raw)),
+        "border-block-start-style"
+        | "border-block-end-style"
+        | "border-inline-start-style"
+        | "border-inline-end-style" => Some(is_border_style(lower)),
+        "border-block-start-width"
+        | "border-block-end-width"
+        | "border-inline-start-width"
+        | "border-inline-end-width" => {
+            Some(matches!(lower, "thin" | "medium" | "thick") || is_non_neg_px(lower, ctx))
+        }
+        "border-block"
+        | "border-block-start"
+        | "border-block-end"
+        | "border-inline"
+        | "border-inline-start"
+        | "border-inline-end" => Some(is_valid_border(lower, ctx)),
+        _ => None,
+    }
 }
 
 fn is_valid_display(lower: &str) -> bool {

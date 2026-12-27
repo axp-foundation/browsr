@@ -71,7 +71,10 @@ fn classify_inline_element(
     if is_replaced_inline_tag(tag) || natural_size_of(slot, images, base_url).is_some() {
         return Some(InlineBoxKind::Replaced);
     }
-    if style.width != Length::Auto || style.height != Length::Auto {
+    if style.display_computed.as_deref() == Some("inline-block")
+        || style.width != Length::Auto
+        || style.height != Length::Auto
+    {
         return Some(InlineBoxKind::InlineBlock);
     }
     Some(InlineBoxKind::InlineFlow)
@@ -222,12 +225,49 @@ pub(super) fn is_inline_phrasing_subtree(
                 Some(InlineBoxKind::InlineFlow) => slot.children.iter().all(|&c| {
                     is_inline_phrasing_subtree(dom, styles, images, base_url, c, depth + 1)
                 }),
+                Some(InlineBoxKind::InlineBlock) => {
+                    inline_block_can_be_atomic(dom, styles, images, base_url, slot, depth + 1)
+                }
                 Some(_) => true,
                 None => false,
             }
         }
         _ => false,
     }
+}
+
+fn inline_block_can_be_atomic(
+    dom: &SlabDom,
+    styles: &StyleMap,
+    images: Option<&DecodedImageCache>,
+    base_url: Option<&str>,
+    slot: &NodeSlot,
+    depth: usize,
+) -> bool {
+    if depth > MAX_LAYOUT_DEPTH {
+        return false;
+    }
+    let default_style = ComputedStyle::default();
+    slot.children.iter().all(|&child_idx| {
+        let Some(child) = dom.get(child_idx) else {
+            return true;
+        };
+        if should_skip_slot(child, styles) {
+            return true;
+        }
+        match &child.kind {
+            NodeKind::Text(_) => true,
+            NodeKind::Element { tag } if tag.eq_ignore_ascii_case("br") => true,
+            NodeKind::Element { .. } => {
+                let child_style = styles.get(&child_idx).unwrap_or(&default_style);
+                matches!(
+                    classify_inline_element(child, child_style, images, base_url),
+                    Some(InlineBoxKind::InlineFlow)
+                ) && inline_block_can_be_atomic(dom, styles, images, base_url, child, depth + 1)
+            }
+            _ => false,
+        }
+    })
 }
 
 /// Return `true` when contiguous inline/atomic `children` should flow as an inline paragraph.
@@ -632,28 +672,6 @@ pub(super) fn collapse_boundary_spaces(pieces: &mut Vec<FlatPiece>) {
         }
     }
     pieces.retain(|p| !matches!(p, FlatPiece::Text(t) if t.text.is_empty()));
-}
-
-/// Measure an inline group node for Taffy layout (`MinContent`, `Definite`, or `MaxContent`).
-#[allow(dead_code)]
-pub(super) fn measure_inline_group_node<'f>(
-    dom: &SlabDom,
-    styles: &StyleMap,
-    resolve_font: Option<LayoutFontResolver<'_, 'f>>,
-    font_cache: &RefCell<FontRefCache<'f>>,
-    children: &[u32],
-    inputs: taffy::LayoutInput,
-) -> (f32, f32) {
-    measure_inline_group_node_with_resources(
-        dom,
-        styles,
-        None,
-        None,
-        resolve_font,
-        font_cache,
-        children,
-        inputs,
-    )
 }
 
 /// Measure an inline group node with decoded images and base URL for replaced elements.

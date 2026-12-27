@@ -2,8 +2,6 @@
 //! `slot`, `scrollTop`/`scrollLeft`, `*AttributeNS`, `*AttributeNode`,
 //! `getElementsByTagNameNS`, `insertAdjacentElement`, `getHTML`, and `checkVisibility`.
 
-use std::collections::HashMap;
-
 use ecmar::{EcmaResult, Handle, JsValue, Vm};
 
 use crate::dom::{NO_NODE, NodeKind, ShadowMode};
@@ -11,10 +9,12 @@ use crate::js::dom_bridge::{check_string_limit, with_bridge};
 use crate::js::dom_extras::computed_style::resolve_computed_style_data;
 use crate::js::dom_extras::node_std::alloc_detached_attr;
 use crate::js::dom_extras::outer_html::serialize_node;
+use crate::js::dom_extras::scroll::{
+    el_get_scroll_left, el_get_scroll_top, el_set_scroll_left, el_set_scroll_top,
+};
 use crate::js::ecmar_rt::{
     StatelessMethodFn, arg, arg_str, define_stateless_accessor, define_stateless_method, get_prop,
-    get_vm_data, get_vm_data_mut, js_bool, js_null, js_num, js_str, js_undef, set_prop,
-    set_vm_data, throw_dom_exception, type_error,
+    js_bool, js_null, js_str, js_undef, set_prop, throw_dom_exception, type_error,
 };
 use crate::js::element::{
     ElementHandle, is_ancestor_or_too_deep, make_element_object, read_handle_from_value,
@@ -25,20 +25,8 @@ use crate::js::web_apis::arg_str_cow;
 
 const MAX_ANCESTOR_HOPS: usize = 512;
 
-type NodeKey = (Option<u32>, u32, u32);
-
-#[derive(Default)]
-struct ScrollOffsetState {
-    offsets: HashMap<NodeKey, (f64, f64)>,
-}
-
-fn node_key(h: &ElementHandle) -> NodeKey {
-    (h.doc_id, h.slot, h.generation)
-}
-
 /// Install standard `Element.prototype` members.
 pub(super) fn install_element_std_members(vm: &mut Vm, el_proto: Handle) -> EcmaResult<()> {
-    set_vm_data(vm, ScrollOffsetState::default());
     define_stateless_accessor(vm, el_proto, "slot", Some(el_get_slot), Some(el_set_slot))?;
     define_stateless_accessor(
         vm,
@@ -138,46 +126,6 @@ fn el_set_slot(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsVal
             state.dom_mutated = true;
         }
     })?;
-    Ok(js_undef())
-}
-
-fn read_scroll_offset(vm: &Vm, h: &ElementHandle) -> (f64, f64) {
-    get_vm_data::<ScrollOffsetState>(vm)
-        .and_then(|st| st.offsets.get(&node_key(h)).copied())
-        .unwrap_or((0.0, 0.0))
-}
-
-fn write_scroll_offset(vm: &mut Vm, h: &ElementHandle, x: f64, y: f64) {
-    let cx = if x.is_finite() { x.max(0.0) } else { 0.0 };
-    let cy = if y.is_finite() { y.max(0.0) } else { 0.0 };
-    if let Some(st) = get_vm_data_mut::<ScrollOffsetState>(vm) {
-        st.offsets.insert(node_key(h), (cx, cy));
-    }
-}
-
-fn el_get_scroll_top(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
-    let h = require_live_handle(vm, this)?;
-    Ok(js_num(read_scroll_offset(vm, &h).1))
-}
-
-fn el_set_scroll_top(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
-    let h = require_live_handle(vm, this)?;
-    let cur = read_scroll_offset(vm, &h);
-    let y = vm.to_number(arg(args, 0));
-    write_scroll_offset(vm, &h, cur.0, y);
-    Ok(js_undef())
-}
-
-fn el_get_scroll_left(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
-    let h = require_live_handle(vm, this)?;
-    Ok(js_num(read_scroll_offset(vm, &h).0))
-}
-
-fn el_set_scroll_left(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
-    let h = require_live_handle(vm, this)?;
-    let cur = read_scroll_offset(vm, &h);
-    let x = vm.to_number(arg(args, 0));
-    write_scroll_offset(vm, &h, x, cur.1);
     Ok(js_undef())
 }
 

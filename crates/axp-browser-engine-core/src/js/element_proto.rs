@@ -167,6 +167,7 @@ fn attach_element_proto_methods(vm: &mut Vm, proto: Handle) -> EcmaResult<()> {
         ("matches", element_matches),
         ("webkitMatchesSelector", element_matches),
         ("closest", element_closest),
+        ("computedStyleMap", crate::js::dom_extras::element_computed_style_map),
         ("animate", crate::js::focus_forms::element_animate),
     ];
     for &(name, func) in methods {
