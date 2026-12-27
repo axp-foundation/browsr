@@ -109,37 +109,45 @@ fn apply_inset_values(
     (is_rel_or_sticky, b_bounds, cb_rect): CbInfo,
     data: &mut ComputedStyleData,
 ) {
-    let cb_borders =
-        cb_rect.map(|(sid, _, fallback)| lookup_slot_border_widths(vm, doc_id, sid, fallback));
-    let (cb_x, cb_y, cb_w, cb_h) = match (cb_rect, cb_borders) {
-        (Some((_, rect, _)), Some([ct, cr, cb_b, cl])) => (
+    let cb_metrics =
+        cb_rect.map(|(sid, _, fallback)| lookup_slot_cb_metrics(vm, doc_id, sid, fallback));
+    let (cb_x, cb_y, cb_w, cb_h, flip_x, flip_y) = match (cb_rect, cb_metrics) {
+        (Some((_, rect, _)), Some(([ct, cr, cb_b, cl], fx, fy))) => (
             rect.x + cl,
             rect.y + ct,
             (rect.width - cl - cr).max(0.0),
             (rect.height - ct - cb_b).max(0.0),
+            fx,
+            fy,
         ),
-        _ => (0.0, 0.0, env.viewport_width, env.viewport_height),
+        _ => (0.0, 0.0, env.viewport_width, env.viewport_height, false, false),
     };
     let [top, right, bottom, left] = if is_rel_or_sticky {
         let (t, bt) = resolve_relative_inset_pair(style.top, style.bottom, cb_h, env);
         let (l, r) = resolve_relative_inset_pair(style.left, style.right, cb_w, env);
         [t, r, bt, l]
     } else {
+        let raw_top = b_bounds.y - cb_y;
+        let raw_bottom = (cb_y + cb_h) - (b_bounds.y + b_bounds.height);
+        let raw_left = b_bounds.x - cb_x;
+        let raw_right = (cb_x + cb_w) - (b_bounds.x + b_bounds.width);
+        let both_y_auto = style.top == Length::Auto && style.bottom == Length::Auto;
+        let both_x_auto = style.left == Length::Auto && style.right == Length::Auto;
+        let (auto_top, auto_bottom) = if both_y_auto && flip_y {
+            (raw_bottom, raw_top)
+        } else {
+            (raw_top, raw_bottom)
+        };
+        let (auto_left, auto_right) = if both_x_auto && flip_x {
+            (raw_right, raw_left)
+        } else {
+            (raw_left, raw_right)
+        };
         [
-            resolve_inset_side(style.top, cb_h, b_bounds.y - cb_y, env),
-            resolve_inset_side(
-                style.right,
-                cb_w,
-                (cb_x + cb_w) - (b_bounds.x + b_bounds.width),
-                env,
-            ),
-            resolve_inset_side(
-                style.bottom,
-                cb_h,
-                (cb_y + cb_h) - (b_bounds.y + b_bounds.height),
-                env,
-            ),
-            resolve_inset_side(style.left, cb_w, b_bounds.x - cb_x, env),
+            resolve_inset_side(style.top, cb_h, auto_top, env),
+            resolve_inset_side(style.right, cb_w, auto_right, env),
+            resolve_inset_side(style.bottom, cb_h, auto_bottom, env),
+            resolve_inset_side(style.left, cb_w, auto_left, env),
         ]
     };
     data.props.insert("top".to_owned(), top);
@@ -148,12 +156,12 @@ fn apply_inset_values(
     data.props.insert("left".to_owned(), left);
 }
 
-fn lookup_slot_border_widths(
+fn lookup_slot_cb_metrics(
     vm: &mut Vm,
     doc_id: Option<u32>,
     slot_id: u32,
     fallback_bw: f32,
-) -> [f32; 4] {
+) -> ([f32; 4], bool, bool) {
     let bw = fallback_bw.max(0.0);
     let found = with_doc_dom(vm, doc_id, |state| {
         let cache = get_vm_data::<ComputedStyleCache>(vm)?;
@@ -165,9 +173,14 @@ fn lookup_slot_border_widths(
             slot_id,
             &InteractionState::default(),
         )?;
-        Some(s.border_sides.used_widths())
+        let cb_vertical = s.writing_mode.is_vertical();
+        let cb_rtl = s.direction == Some(crate::text_shaping::TextDirection::Rtl);
+        let cb_block_rtl = s.writing_mode.is_block_rtl();
+        let flip_x = (!cb_vertical && cb_rtl) || (cb_vertical && cb_block_rtl);
+        let flip_y = cb_vertical && cb_rtl;
+        Some((s.border_sides.used_widths(), flip_x, flip_y))
     });
-    found.ok().flatten().unwrap_or([bw, bw, bw, bw])
+    found.ok().flatten().unwrap_or(([bw, bw, bw, bw], false, false))
 }
 
 fn grid_child_max_sizes(dom: &SlabDom, tree: &LayoutTree, slot: u32) -> (f32, f32) {
