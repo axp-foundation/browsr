@@ -94,6 +94,7 @@ fn ensure_style_shared(vm: &mut Vm) -> EcmaResult<StyleShared> {
     let handler = alloc_object(vm)?;
     define_method(vm, handler, "get", Box::new(style_proxy_get))?;
     define_method(vm, handler, "set", Box::new(style_proxy_set))?;
+    define_method(vm, handler, "has", Box::new(style_proxy_has))?;
 
     let shared = StyleShared { proto, handler };
     let holder = install_host_data_object(vm, None, shared)?;
@@ -183,6 +184,49 @@ pub(super) fn build_element_style_proxy(vm: &mut Vm, handle: ElementHandle) -> E
         cache.insert(key, proxy);
     }
     Ok(proxy)
+}
+
+fn style_proxy_has(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
+    let target = arg(args, 0);
+    let Some(target_obj) = target.as_handle() else {
+        return Ok(js_bool(false));
+    };
+    let key_val = arg(args, 1);
+    if let Some(h) = key_val.as_handle()
+        && h.kind() == ecmar::HeapKind::Symbol
+    {
+        let Some(sym) = vm.heap.symbol(h) else {
+            return Ok(js_bool(false));
+        };
+        let sym_key = format!("\u{0001}__sym_{}", sym.id);
+        let has = vm
+            .heap
+            .get_own_property(target_obj, &sym_key, &vm.shapes)
+            .is_some();
+        return Ok(js_bool(has));
+    }
+    let prop_str = arg_str(vm, args, 1);
+    if matches!(
+        prop_str.as_str(),
+        "cssText"
+            | "cssFloat"
+            | "getPropertyValue"
+            | "setProperty"
+            | "removeProperty"
+            | "item"
+            | "length"
+    ) {
+        return Ok(js_bool(true));
+    }
+    let kebab = camel_to_kebab(&prop_str);
+    if is_supported_property(&kebab) {
+        return Ok(js_bool(true));
+    }
+    Ok(js_bool(
+        vm.heap
+            .get_own_property(target_obj, &prop_str, &vm.shapes)
+            .is_some(),
+    ))
 }
 
 fn style_proxy_get(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
@@ -660,6 +704,12 @@ pub(crate) fn set_style_prop(vm: &Vm, handle: &ElementHandle, name: &str, value:
         } else {
             canonicalize_inline_value(key, new_val)
         }
+    } else if key.eq_ignore_ascii_case("transition-timing-function") {
+        if let Some(canon) = canonicalize_timing_function_list(new_val) {
+            Cow::Owned(canon)
+        } else {
+            canonicalize_inline_value(key, new_val)
+        }
     } else {
         canonicalize_inline_value(key, new_val)
     };
@@ -676,6 +726,33 @@ pub(crate) fn set_style_prop(vm: &Vm, handle: &ElementHandle, name: &str, value:
         node.set_attr("style", next);
         state.dom_mutated = true;
     });
+}
+
+fn canonicalize_timing_function_list(value: &str) -> Option<String> {
+    let mut parts = Vec::new();
+    let mut depth = 0usize;
+    let mut start = 0usize;
+    for (idx, ch) in value.char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => {
+                parts.push(trim_css_ws(&value[start..idx]));
+                start = idx + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(trim_css_ws(&value[start..]));
+    let mut out = Vec::with_capacity(parts.len());
+    for part in parts {
+        if let Some(tf) = crate::css::TimingFunction::parse(part) {
+            out.push(tf.to_css_string());
+        } else {
+            out.push(part.to_owned());
+        }
+    }
+    Some(out.join(", "))
 }
 
 pub(crate) fn camel_to_kebab(name: &str) -> Cow<'_, str> {

@@ -588,3 +588,52 @@ pub(super) fn is_valid_clip(lower: &str, ctx: &super::units::LengthContext) -> b
             .into_iter()
             .all(|p| super::units::parse_length_percentage(p.trim(), ctx).is_some())
 }
+
+pub(super) fn is_valid_timing_function_list_ext(raw: &str) -> bool {
+    let parts = super::values::split_top_level_commas(raw.trim());
+    !parts.is_empty()
+        && parts.into_iter().all(|part| {
+            let item = part.trim();
+            if super::transitions::TimingFunction::parse(item).is_some() {
+                return true;
+            }
+            let lower = item.to_ascii_lowercase();
+            let Some(inner) = lower
+                .strip_prefix("linear(")
+                .and_then(|s| s.strip_suffix(')'))
+            else {
+                return false;
+            };
+            let stops = super::values::split_top_level_commas(inner.trim());
+            stops.len() >= 2 && stops.into_iter().all(is_valid_linear_easing_stop)
+        })
+}
+
+fn is_valid_linear_easing_stop(raw: &str) -> bool {
+    let tokens: Vec<&str> = raw.split_ascii_whitespace().collect();
+    if tokens.is_empty() || tokens.len() > 3 || super::units::parse_number(tokens[0]).is_none() {
+        return false;
+    }
+    tokens[1..].iter().all(|tok| {
+        tok.strip_suffix('%')
+            .is_some_and(|n| super::units::parse_number(n).is_some())
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validates_linear_easing_timing_function_stops() {
+        assert!(is_valid_timing_function_list_ext(
+            "linear(0 0%, 0.5 50%, 1 100%)"
+        ));
+        assert!(is_valid_timing_function_list_ext(
+            "linear(0 0%, 10 10%, 10 50%, 25.4 75%, 100 100%)"
+        ));
+        assert!(is_valid_timing_function_list_ext("linear(0 0%, 1 100%)"));
+        assert!(!is_valid_timing_function_list_ext("linear(0 0%)"));
+        assert!(is_valid_timing_function_list_ext("linear, ease, linear"));
+    }
+}

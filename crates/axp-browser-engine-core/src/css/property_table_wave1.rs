@@ -179,6 +179,7 @@ pub(super) fn validate_wave2_property(
         "transition-duration" => super::transitions::parse_transition_duration(raw).is_some(),
         "transition-timing-function" => {
             super::transitions::parse_transition_timing_function(raw).is_some()
+                || super::property_table_wave5::is_valid_timing_function_list_ext(raw)
         }
         "transition-delay" => super::transitions::parse_transition_delay(raw).is_some(),
         "transition-behavior" => super::transitions::parse_transition_behavior(raw).is_some(),
