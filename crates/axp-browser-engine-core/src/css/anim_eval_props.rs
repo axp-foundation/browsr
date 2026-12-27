@@ -2,15 +2,15 @@
 
 use super::background_props::{CssFilter, DropShadowSpec};
 use super::background_props_fmt::{
-    format_background_position, format_filter, format_filter_with_current, format_object_position,
+    format_background_position, format_clip_path, format_filter, format_filter_with_current,
+    format_object_position,
 };
 use super::border_format::format_text_shadows;
 use super::border_format::{format_box_shadows, format_color_css, format_corner_radius};
-use super::keyframes_interp::{
-    filter_identity, format_transform_ops, format_transform_origin_css, parse_filter_unclamped,
-};
+use super::keyframes_interp::{filter_identity, format_transform_ops, format_transform_origin_css};
+use super::style_map::FxHashMap;
 use super::text_props::LineHeight;
-use super::types::{Color, ComputedStyle, Display, Length, Visibility};
+use super::types::{Color, ComputedStyle, Display, Length, Position, Visibility};
 
 pub(super) const DEFAULT_COLOR: Color = Color {
     r: 0,
@@ -57,6 +57,12 @@ pub(super) fn extract_computed_prop(s: &ComputedStyle, prop: &str) -> Option<Str
         "transform-origin" => format_transform_origin_css(s.transform_origin),
         "filter" => format_filter_with_current(&s.filters, Some(cur)),
         "backdrop-filter" => format_filter_with_current(&s.backdrop_filters, Some(cur)),
+        "clip-path" => s
+            .computed_colors
+            .as_deref()
+            .and_then(|m| m.get("clip-path").cloned())
+            .unwrap_or_else(|| format_clip_path(&s.clip_path)),
+        "position" => fmt_position(s.position).to_owned(),
         "box-shadow" => format_box_shadows(&s.box_shadows),
         "text-shadow" => format_text_shadows(&s.text_shadows, cur),
         "background-position" => s.background_layers.first().map_or_else(
@@ -295,6 +301,176 @@ pub(super) fn try_accumulate_filter(base: &str, val: &str) -> Option<String> {
         });
     }
     Some(format_filter(&out))
+}
+
+fn fmt_position(p: Position) -> &'static str {
+    match p {
+        Position::Static => "static",
+        Position::Relative => "relative",
+        Position::Absolute => "absolute",
+        Position::Fixed => "fixed",
+        Position::Sticky => "sticky",
+    }
+}
+
+/// Extract inline custom properties and intrinsic sizing keywords from an element's `style` attr.
+pub(super) fn extract_inline_anim_props(
+    slot: &crate::dom::NodeSlot,
+) -> (FxHashMap<String, String>, FxHashMap<String, String>) {
+    let (mut custom, mut sizing) = (FxHashMap::default(), FxHashMap::default());
+    let Some(style_attr) = slot.attr("style") else {
+        return (custom, sizing);
+    };
+    for part in style_attr.split(';') {
+        if let Some((k, v)) = part.trim().split_once(':') {
+            let (key, val) = (k.trim(), v.trim());
+            if key.starts_with("--") && !val.is_empty() {
+                custom.insert(key.to_owned(), val.to_owned());
+            } else {
+                let kl = key.to_ascii_lowercase();
+                let vl = val.to_ascii_lowercase();
+                if matches!(
+                    kl.as_str(),
+                    "width"
+                        | "height"
+                        | "min-width"
+                        | "min-height"
+                        | "max-width"
+                        | "max-height"
+                        | "block-size"
+                        | "inline-size"
+                        | "min-block-size"
+                        | "min-inline-size"
+                        | "max-block-size"
+                        | "max-inline-size"
+                ) && matches!(
+                    vl.as_str(),
+                    "min-content" | "max-content" | "fit-content" | "stretch"
+                ) {
+                    sizing.insert(kl, vl);
+                }
+            }
+        }
+    }
+    (custom, sizing)
+}
+
+pub(super) fn logical_to_physical_sizing<'a>(style: &ComputedStyle, prop: &'a str) -> &'a str {
+    let vertical = style.writing_mode.is_vertical();
+    match prop {
+        "inline-size" if vertical => "height",
+        "inline-size" => "width",
+        "block-size" if vertical => "width",
+        "block-size" => "height",
+        "min-inline-size" if vertical => "min-height",
+        "min-inline-size" => "min-width",
+        "min-block-size" if vertical => "min-width",
+        "min-block-size" => "min-height",
+        "max-inline-size" if vertical => "max-height",
+        "max-inline-size" => "max-width",
+        "max-block-size" if vertical => "max-width",
+        "max-block-size" => "max-height",
+        other => other,
+    }
+}
+
+pub(super) fn initial_kw_value(prop: &str) -> Option<&'static str> {
+    match prop {
+        "row-gap" | "column-gap" => Some("normal"),
+        "text-shadow" | "clip-path" | "filter" | "backdrop-filter" => Some("none"),
+        "position" => Some("static"),
+        "width" | "height" | "block-size" | "inline-size" | "min-width" | "min-height"
+        | "min-block-size" | "min-inline-size" => Some("auto"),
+        "max-width" | "max-height" | "max-block-size" | "max-inline-size" => Some("none"),
+        "background-position-x" | "background-position-y" => Some("0%"),
+        _ => None,
+    }
+}
+
+pub(super) fn is_sizing_prop(prop: &str) -> bool {
+    matches!(
+        prop,
+        "width"
+            | "height"
+            | "min-width"
+            | "min-height"
+            | "max-width"
+            | "max-height"
+            | "block-size"
+            | "inline-size"
+            | "min-block-size"
+            | "min-inline-size"
+            | "max-block-size"
+            | "max-inline-size"
+    )
+}
+
+/// Parse a CSS filter list without clamping amounts (preserves negative/over-1 intermediates).
+pub(super) fn parse_filter_unclamped(value: &str) -> Option<Vec<CssFilter>> {
+    let mut rest = value.trim();
+    if rest.eq_ignore_ascii_case("none") {
+        return Some(Vec::new());
+    }
+    if rest.is_empty() {
+        return None;
+    }
+    let mut out = Vec::new();
+    while !rest.is_empty() {
+        let open = rest.find('(')?;
+        let close = open + super::background_props_parse::find_closing_paren(rest.get(open..)?)?;
+        let raw_name = rest.get(..open)?;
+        if raw_name.is_empty() || raw_name.chars().any(char::is_whitespace) {
+            return None;
+        }
+        let name = raw_name.to_ascii_lowercase();
+        let inner = rest.get(open + 1..close)?.trim();
+        let num_or_pct = |s: &str| {
+            let t = s.trim();
+            if let Some(p) = t.strip_suffix('%') {
+                p.trim()
+                    .parse::<f32>()
+                    .ok()
+                    .filter(|v| v.is_finite())
+                    .map(|v| v / 100.0)
+            } else {
+                t.parse::<f32>().ok().filter(|v| v.is_finite())
+            }
+        };
+        let fallback = || {
+            super::background_props_effects::parse_filter(rest.get(..=close)?)
+                .and_then(|v| v.into_iter().next())
+        };
+        let item = if !inner.is_empty()
+            && let Some(ctor) = filter_amount_ctor(&name)
+        {
+            num_or_pct(inner).map(ctor).or_else(fallback)?
+        } else if name == "blur" && !inner.is_empty() {
+            inner
+                .strip_suffix("px")
+                .and_then(|s| s.trim().parse::<f32>().ok())
+                .filter(|v| v.is_finite())
+                .map(CssFilter::Blur)
+                .or_else(fallback)?
+        } else {
+            fallback()?
+        };
+        out.push(item);
+        rest = rest.get(close + 1..)?.trim_start();
+    }
+    Some(out)
+}
+
+fn filter_amount_ctor(name: &str) -> Option<fn(f32) -> CssFilter> {
+    Some(match name {
+        "brightness" => CssFilter::Brightness,
+        "contrast" => CssFilter::Contrast,
+        "opacity" => CssFilter::Opacity,
+        "saturate" => CssFilter::Saturate,
+        "grayscale" => CssFilter::Grayscale,
+        "invert" => CssFilter::Invert,
+        "sepia" => CssFilter::Sepia,
+        _ => return None,
+    })
 }
 
 fn fmt_display(d: Display) -> &'static str {

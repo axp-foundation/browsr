@@ -507,6 +507,138 @@ pub(super) fn try_interp_filter(from: &str, to: &str, t: f32) -> Option<String> 
         t,
     )))
 }
+
+pub(super) fn filters_are_discrete(from: &str, to: &str) -> bool {
+    let (Some(a), Some(b)) = (parse_filter_unclamped(from), parse_filter_unclamped(to)) else {
+        return true;
+    };
+    a.iter().zip(b.iter()).any(|(x, y)| {
+        !matches!(
+            (x, y),
+            (
+                super::background_props::CssFilter::DropShadow(_),
+                super::background_props::CssFilter::DropShadowCurrent { .. }
+            ) | (
+                super::background_props::CssFilter::DropShadowCurrent { .. },
+                super::background_props::CssFilter::DropShadow(_)
+            )
+        ) && std::mem::discriminant(x) != std::mem::discriminant(y)
+    })
+}
+
+fn split_clip_path_box(raw: &str) -> (&str, Option<&str>) {
+    let trimmed = raw.trim();
+    if trimmed.eq_ignore_ascii_case("none") {
+        return ("none", None);
+    }
+    let Some(pos) = trimmed.rfind(|c: char| c.is_ascii_whitespace()) else {
+        return (trimmed, None);
+    };
+    let tail = trimmed[pos..].trim();
+    let is_box = matches!(
+        tail.to_ascii_lowercase().as_str(),
+        "border-box"
+            | "padding-box"
+            | "content-box"
+            | "margin-box"
+            | "fill-box"
+            | "stroke-box"
+            | "view-box"
+    );
+    if is_box {
+        (trimmed[..pos].trim_end(), Some(tail))
+    } else {
+        (trimmed, None)
+    }
+}
+
+fn format_clip_with_box(shape: &str, box_kw: Option<&str>) -> String {
+    match box_kw {
+        Some(b) if !b.eq_ignore_ascii_case("border-box") => {
+            format!("{shape} {}", b.to_ascii_lowercase())
+        }
+        _ => shape.to_owned(),
+    }
+}
+
+fn split_clip_tokens(s: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut start = 0usize;
+    for (i, ch) in s.char_indices() {
+        if matches!(ch, ' ' | '\t' | ',' | '(' | ')') {
+            if start < i {
+                out.push(&s[start..i]);
+            }
+            out.push(&s[i..i + ch.len_utf8()]);
+            start = i + ch.len_utf8();
+        }
+    }
+    if start < s.len() {
+        out.push(&s[start..]);
+    }
+    out
+}
+
+fn interp_clip_px_tokens(s0: &str, s1: &str, t: f32) -> Option<String> {
+    let (t0, t1) = (split_clip_tokens(s0), split_clip_tokens(s1));
+    if t0.len() != t1.len() {
+        return None;
+    }
+    let mut out = String::with_capacity(s0.len().max(s1.len()));
+    for (a, b) in t0.iter().zip(t1.iter()) {
+        if let (Some(la), Some(lb)) = (a.strip_suffix("px"), b.strip_suffix("px"))
+            && let (Ok(va), Ok(vb)) = (la.parse::<f32>(), lb.parse::<f32>())
+            && va.is_finite()
+            && vb.is_finite()
+        {
+            out.push_str(&fmt_num_clean(interpolate_number(va, vb, t)));
+            out.push_str("px");
+        } else if a.eq_ignore_ascii_case(b) {
+            out.push_str(a);
+        } else {
+            return None;
+        }
+    }
+    Some(out)
+}
+
+fn try_interp_clip_shape_same_box(s0: &str, s1: &str, t: f32) -> Option<String> {
+    let (l0, l1) = (s0.to_ascii_lowercase(), s1.to_ascii_lowercase());
+    let both_circle = l0.starts_with("circle(") && l1.starts_with("circle(");
+    let both_shape = l0.starts_with("shape(") && l1.starts_with("shape(");
+    if !both_circle && !both_shape {
+        return None;
+    }
+    interp_clip_px_tokens(s0, s1, t)
+}
+
+pub(super) fn clip_path_is_discrete(from: &str, to: &str) -> bool {
+    let (s0, b0) = split_clip_path_box(from);
+    let (s1, b1) = split_clip_path_box(to);
+    let eff0 = b0.unwrap_or("border-box").to_ascii_lowercase();
+    let eff1 = b1.unwrap_or("border-box").to_ascii_lowercase();
+    if eff0 != eff1 {
+        return true;
+    }
+    try_interp_clip_shape_same_box(s0, s1, 0.5).is_none()
+}
+
+pub(super) fn try_interp_clip_path(from: &str, to: &str, t: f32) -> Option<String> {
+    let (s0, b0) = split_clip_path_box(from);
+    let (s1, b1) = split_clip_path_box(to);
+    let eff0 = b0.unwrap_or("border-box").to_ascii_lowercase();
+    let eff1 = b1.unwrap_or("border-box").to_ascii_lowercase();
+    if eff0 != eff1 {
+        return Some(if t < 0.5 {
+            format_clip_with_box(s0, b0)
+        } else {
+            format_clip_with_box(s1, b1)
+        });
+    }
+    let shape = try_interp_clip_shape_same_box(s0, s1, t)
+        .unwrap_or_else(|| if t < 0.5 { s0 } else { s1 }.to_owned());
+    Some(format_clip_with_box(&shape, b0))
+}
 pub(super) fn try_interp_calc_size(
     p: &str,
     from: &str,
@@ -626,6 +758,10 @@ pub(super) fn try_canonical_endpoint(p: &str, raw: &str) -> Option<String> {
     }
     if p == "filter" || p == "backdrop-filter" {
         return super::background_props_effects::parse_filter(raw).map(|f| format_filter(&f));
+    }
+    if p == "clip-path" {
+        let (shape, box_kw) = split_clip_path_box(raw);
+        return Some(format_clip_with_box(shape, box_kw));
     }
     if matches!(p, "background-position" | "object-position") {
         let pos = parse_background_position(raw)?.into_iter().next()?;
