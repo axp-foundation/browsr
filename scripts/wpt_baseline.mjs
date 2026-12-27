@@ -38,6 +38,46 @@ const FIXED_DIRS = [
   "css/selectors",
 ];
 
+const CSS_DIRS = [
+  "css/CSS2",
+  "css/css-align",
+  "css/css-animations",
+  "css/css-backgrounds",
+  "css/css-box",
+  "css/css-cascade",
+  "css/css-color",
+  "css/css-conditional",
+  "css/css-display",
+  "css/css-flexbox",
+  "css/css-fonts",
+  "css/css-grid",
+  "css/css-images",
+  "css/css-inline",
+  "css/css-lists",
+  "css/css-logical",
+  "css/css-masking",
+  "css/css-multicol",
+  "css/css-nesting",
+  "css/css-overflow",
+  "css/css-position",
+  "css/css-pseudo",
+  "css/css-sizing",
+  "css/css-syntax",
+  "css/css-tables",
+  "css/css-text",
+  "css/css-text-decor",
+  "css/css-transforms",
+  "css/css-transitions",
+  "css/css-ui",
+  "css/css-values",
+  "css/css-variables",
+  "css/css-writing-modes",
+  "css/cssom",
+  "css/cssom-view",
+  "css/filter-effects",
+  "css/selectors",
+];
+
 const MIME_TYPES = {
   ".html": "text/html; charset=utf-8",
   ".htm": "text/html; charset=utf-8",
@@ -123,6 +163,8 @@ function parseArgs(argv) {
     outMd: path.join(DEFAULT_OUT_DIR, `baseline-${DEFAULT_TAG}.md`),
     onlyDirs: null,
     limitPerDir: null,
+    samplePerDir: null,
+    css: false,
     timeoutSecs: 10,
     longTimeoutSecs: 60,
     concurrency: 24,
@@ -143,7 +185,9 @@ function parseArgs(argv) {
   --out <path>             Output JSON path
   --md-out <path>          Output Markdown path
   --dirs d1,d2             Comma-separated subset of directories
+  --css                    Run the CSS directories instead of the default set
   --limit-per-dir <n>      Run at most n test files per directory
+  --sample <n>             Run n test files per directory, evenly spaced
   --timeout-secs <n>       Per-test timeout in seconds (default: 10)
   --long-timeout-secs <n>  Timeout for <meta name="timeout" content="long"> (default: 60)
   --concurrency <n>        axp-browser parallel workers (default: 24)
@@ -164,6 +208,8 @@ function parseArgs(argv) {
     else if (a === "--dirs") {
       opts.onlyDirs = new Set(argv[++i].split(",").map((s) => s.trim()).filter(Boolean));
     } else if (a === "--limit-per-dir") opts.limitPerDir = Number(argv[++i]);
+    else if (a === "--css") opts.css = true;
+    else if (a === "--sample") opts.samplePerDir = Number(argv[++i]);
     else if (a === "--timeout-secs") opts.timeoutSecs = Number(argv[++i]);
     else if (a === "--long-timeout-secs") opts.longTimeoutSecs = Number(argv[++i]);
     else if (a === "--concurrency") opts.concurrency = Number(argv[++i]);
@@ -461,8 +507,17 @@ function hasLongTimeoutMeta(htmlHead) {
   );
 }
 
-function discoverTests(wptRoot, onlyDirs, limitPerDir) {
-  const dirs = FIXED_DIRS.filter((d) => !onlyDirs || onlyDirs.has(d));
+function evenSample(items, count) {
+  if (items.length <= count) return items;
+  return Array.from({ length: count }, (_, i) => items[Math.floor((i * items.length) / count)]);
+}
+
+function discoverTests(wptRoot, { onlyDirs, limitPerDir, samplePerDir, css }) {
+  const known = [...new Set([...FIXED_DIRS, ...CSS_DIRS])];
+  for (const d of onlyDirs ?? []) {
+    if (!known.includes(d)) throw new Error(`Unknown directory in --dirs: ${d}`);
+  }
+  const dirs = onlyDirs ? known.filter((d) => onlyDirs.has(d)) : css ? CSS_DIRS : FIXED_DIRS;
   const tests = [];
   const metaByDir = {};
 
@@ -520,7 +575,9 @@ function discoverTests(wptRoot, onlyDirs, limitPerDir) {
     const selected =
       typeof limitPerDir === "number" && limitPerDir > 0
         ? dirTests.slice(0, limitPerDir)
-        : dirTests;
+        : typeof samplePerDir === "number" && samplePerDir > 0
+          ? evenSample(dirTests, samplePerDir)
+          : dirTests;
 
     metaByDir[dir] = {
       discoveredHtml: totalHtmlCount,
@@ -1168,11 +1225,7 @@ async function main() {
   const opts = parseArgs(process.argv.slice(2));
   const wptCommit = getWptCommit(opts.wptRoot);
   const chromeVersion = getChromeVersion();
-  const { dirs, tests, metaByDir } = discoverTests(
-    opts.wptRoot,
-    opts.onlyDirs,
-    opts.limitPerDir
-  );
+  const { dirs, tests, metaByDir } = discoverTests(opts.wptRoot, opts);
   const fileListHash = computeFileListHash(tests);
   const chromeCachePath = getChromeCachePath(wptCommit, chromeVersion, fileListHash);
   const jsonlPath = `${opts.outJson}.jsonl`;
