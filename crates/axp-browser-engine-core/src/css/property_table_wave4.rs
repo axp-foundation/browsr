@@ -333,7 +333,7 @@ fn validate_wave6_property(name: &str, raw: &str, lower: &str) -> bool {
         "font-palette" => {
             matches!(lower, "normal" | "light" | "dark")
                 || lower.starts_with("--")
-                || (lower.starts_with("palette-mix(") && lower.ends_with(')'))
+                || super::property_table_wave5::canonicalize_palette_mix(raw).is_some()
         }
         "view-transition-name" => {
             matches!(lower, "none" | "auto")

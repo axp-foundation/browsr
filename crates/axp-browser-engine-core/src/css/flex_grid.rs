@@ -145,9 +145,10 @@ fn parse_grid_line(token: &str) -> GridLine {
     }
 }
 fn apply_grid_template(s: &mut ComputedStyle, value: &str, cols: bool, ctx: &LengthContext) {
-    let tracks = parse_grid_track_list(value, ctx)
-        .map(|l| l.tracks)
-        .unwrap_or_default();
+    let Some(list) = parse_grid_track_list(value, ctx) else {
+        return;
+    };
+    let tracks = list.tracks;
     if tracks.is_empty() {
         if let Some(gt) = s.grid_tracks.as_deref_mut() {
             if cols {
@@ -279,6 +280,26 @@ fn parse_grid_track(token: &str, ctx: &LengthContext) -> Option<GridTrack> {
     }
     match resolve_vp(parse_length_percentage(t, ctx)?, ctx) {
         Length::Px(px) if px.is_finite() => Some(GridTrack::Px(px.max(0.0))),
+        Length::Percent(p) if p.is_finite() => {
+            let bound = GridTrackBound::Percent(p.max(0.0));
+            Some(GridTrack::MinMax {
+                min: bound,
+                max: bound,
+            })
+        }
+        Length::Calc { px, pct } if px.is_finite() && pct.is_finite() => {
+            if pct == 0.0 {
+                Some(GridTrack::Px(px.max(0.0)))
+            } else if px == 0.0 {
+                let bound = GridTrackBound::Percent(pct.max(0.0));
+                Some(GridTrack::MinMax {
+                    min: bound,
+                    max: bound,
+                })
+            } else {
+                Some(GridTrack::Auto)
+            }
+        }
         Length::Auto => Some(GridTrack::Auto),
         _ => None,
     }
@@ -482,6 +503,9 @@ fn parse_explicit_track_list(tokens: &[&str], ctx: &LengthContext) -> Option<Gri
             line_names.push(Vec::new());
             pending = false;
         }
+    }
+    if tracks.is_empty() {
+        return None;
     }
     Some(GridTrackList {
         tracks,

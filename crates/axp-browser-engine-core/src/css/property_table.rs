@@ -15,7 +15,10 @@ pub use super::property_table_data::{PROPERTY_TABLE, PropertyMeta, PropertyValue
 use super::property_table_wave5::PROPERTY_TABLE_WAVE5;
 use super::types::{Color, Length, Overflow};
 use super::ua_defaults::{parse_font_size, parse_font_stretch, parse_font_weight};
-use super::units::{LengthContext, parse_length_percentage, parse_number, parse_px_length};
+use super::units::{
+    LengthContext, has_valid_transform_angles, parse_length_percentage, parse_number,
+    parse_px_length,
+};
 use super::values::{parse_linear_gradient, parse_transform, split_top_level_commas};
 use super::values_ext::{SafeAreaInsets, resolve_env_references};
 
@@ -157,7 +160,7 @@ fn validate_typed_value(name: &str, kind: PropertyValueKind, raw: &str, lower: &
         K::Cursor => is_valid_cursor(lower),
         K::TextSecurity => matches!(lower, "none" | "circle" | "disc" | "square"),
         K::Isolation => matches!(lower, "auto" | "isolate"),
-        K::Transform => parse_transform(raw, &ctx).is_some(),
+        K::Transform => has_valid_transform_angles(raw) && parse_transform(raw, &ctx).is_some(),
         K::Filter => parse_filter(raw).is_some(),
         K::ClipPath => is_valid_fn_list(lower, CLIP_SHAPE_FNS, CLIP_BOX_KWS),
         K::Contain => is_valid_contain(lower),

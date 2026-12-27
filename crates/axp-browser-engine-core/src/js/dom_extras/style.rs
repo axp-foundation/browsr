@@ -429,6 +429,21 @@ fn canonicalize_inline_value(key: &str, value: &str) -> Cow<'static, str> {
     {
         return Cow::Borrowed(canon);
     }
+    if key.eq_ignore_ascii_case("font-palette")
+        && let Some(canon) = crate::css::canonicalize_palette_mix(value)
+    {
+        return Cow::Owned(canon);
+    }
+    if key.eq_ignore_ascii_case("counter-increment")
+        && let Some(canon) = crate::css::canonicalize_counter_ops(value, 1)
+    {
+        return Cow::Owned(canon);
+    }
+    if (key.eq_ignore_ascii_case("counter-reset") || key.eq_ignore_ascii_case("counter-set"))
+        && let Some(canon) = crate::css::canonicalize_counter_ops(value, 0)
+    {
+        return Cow::Owned(canon);
+    }
     let is_image_prop = key.eq_ignore_ascii_case("background-image")
         || key.eq_ignore_ascii_case("content")
         || key.eq_ignore_ascii_case("border-image-source")

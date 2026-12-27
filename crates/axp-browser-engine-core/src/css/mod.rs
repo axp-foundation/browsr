@@ -130,6 +130,8 @@ pub(crate) use property_table::{
     all_properties, is_supported_property, is_valid_custom_property_name, lookup_property,
     validate_property_value,
 };
+pub(crate) use property_table_wave1::canonicalize_counter_ops;
+pub(crate) use property_table_wave5::canonicalize_palette_mix;
 pub use pseudo_props::{
     ContentItem, ContentValue, CounterOp, ListStylePosition, ListStyleType, ParsedListStyle,
     PseudoElementKind, QuotesSpec, format_css_string, format_list_style,

@@ -588,11 +588,26 @@ pub(crate) fn is_system_color(name: &str) -> bool {
         .is_ok()
 }
 
+/// Return `true` when `value` uses CSS Color 5 relative color syntax (`<fn>(from ...)`).
+fn is_relative_color_syntax(value: &str) -> bool {
+    let Some((_, rest)) = value.split_once('(') else {
+        return false;
+    };
+    let inner = rest.trim_start();
+    inner
+        .get(..4)
+        .is_some_and(|kw| kw.eq_ignore_ascii_case("from"))
+        && inner.as_bytes().get(4).is_some_and(u8::is_ascii_whitespace)
+}
+
 /// Canonicalize a CSS color value for inline `style` serialization.
 pub(crate) fn canonicalize_inline_color(value: &str) -> Option<String> {
     let trimmed = value.trim();
     if is_system_color(trimmed) {
         return Some(trimmed.to_ascii_lowercase());
+    }
+    if is_relative_color_syntax(trimmed) {
+        return None;
     }
     let lower = trimmed.to_ascii_lowercase();
     if (lower.starts_with("hsl(") || lower.starts_with("hsla("))
