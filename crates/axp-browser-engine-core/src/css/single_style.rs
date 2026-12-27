@@ -88,6 +88,8 @@ impl CompiledStylesheet {
                 }
                 NodeKind::Element { tag } if tag.starts_with('#') => return None,
                 NodeKind::Element { tag } => {
+                    let _ancestor_guard =
+                        (!is_target).then(super::anim_eval::FullCascadeGuard::enter);
                     let (style, own_props) = resolve_element_style(
                         dom,
                         slot,
