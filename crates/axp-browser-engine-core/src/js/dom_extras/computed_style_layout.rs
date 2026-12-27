@@ -213,7 +213,7 @@ fn resolve_grid_template_css(
         return Some(resolved);
     }
     if tracks.is_empty() {
-        return None;
+        return (first_auto_size > 0.0).then(|| format_px(first_auto_size));
     }
     let resolved = resolve_track_slice(tracks, avail, first_auto_size);
     Some(
@@ -304,6 +304,9 @@ fn resolve_named_track_list(
     if let Some(s) = start {
         tokens.push(&raw[s..]);
     }
+    if brk != 0 || paren != 0 {
+        return None;
+    }
     let mut line_names: Vec<Vec<String>> = vec![Vec::new()];
     let mut tracks: Vec<GridTrack> = Vec::new();
     let mut pending = false;
@@ -312,14 +315,17 @@ fn resolve_named_track_list(
             if pending {
                 return None;
             }
-            let names: Vec<String> = inner
+            let names: Option<Vec<String>> = inner
                 .split_ascii_whitespace()
-                .map(str::to_owned)
+                .map(|n| is_valid_grid_line_name(n).then(|| n.to_owned()))
                 .collect();
+            let names = names?;
             if let Some(last) = line_names.last_mut() {
                 last.extend(names);
             }
             pending = true;
+        } else if tok.starts_with('[') || tok.ends_with(']') {
+            return None;
         } else {
             let tr = parse_simple_track_for_css(tok, avail, style, env)?;
             tracks.push(tr);
@@ -342,6 +348,25 @@ fn resolve_named_track_list(
         out.push(format!("[{}]", names.join(" ")));
     }
     Some(out.join(" "))
+}
+
+fn is_valid_grid_line_name(tok: &str) -> bool {
+    if tok.eq_ignore_ascii_case("span")
+        || tok.eq_ignore_ascii_case("initial")
+        || tok.eq_ignore_ascii_case("inherit")
+        || tok.eq_ignore_ascii_case("unset")
+        || tok.eq_ignore_ascii_case("revert")
+        || tok.eq_ignore_ascii_case("revert-layer")
+        || tok.eq_ignore_ascii_case("default")
+    {
+        return false;
+    }
+    let mut chars = tok.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    let ok = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-' || !c.is_ascii();
+    ok(first) && !first.is_ascii_digit() && chars.all(ok)
 }
 
 fn parse_simple_track_for_css(
