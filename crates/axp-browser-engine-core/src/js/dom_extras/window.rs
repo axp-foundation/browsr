@@ -480,6 +480,93 @@ fn ensure_write_target(dom: &mut SlabDom) -> (u32, bool) {
     (doc_slot, false)
 }
 
+fn active_write_insertion_point(
+    state: &crate::js::dom_bridge::DomBridgeState,
+    doc_id: Option<u32>,
+) -> Option<(u32, u32, String)> {
+    let (active_doc, script_slot, script_gen) = state.current_script?;
+    if active_doc != doc_id {
+        return None;
+    }
+    let script = state.dom.get(script_slot)?;
+    if script.generation != script_gen
+        || !script
+            .tag()
+            .is_some_and(|t| t.eq_ignore_ascii_case("script"))
+        || script.attr("async").is_some()
+        || script.attr("defer").is_some()
+        || script
+            .attr("type")
+            .is_some_and(|t| t.trim().eq_ignore_ascii_case("module"))
+    {
+        return None;
+    }
+    let parent_slot = script.parent;
+    if parent_slot == crate::dom::NO_NODE {
+        return None;
+    }
+    let parent = state.dom.get(parent_slot)?;
+    let parent_tag = parent.tag()?;
+    if parent_tag.eq_ignore_ascii_case("html") || parent_tag.eq_ignore_ascii_case("head") {
+        return None;
+    }
+    // Verify the script is not nested inside `<head>`.
+    let mut cur = parent.parent;
+    let mut hops = 0usize;
+    while cur != crate::dom::NO_NODE && hops < 256 {
+        let Some(anc) = state.dom.get(cur) else {
+            break;
+        };
+        if anc.tag().is_some_and(|t| t.eq_ignore_ascii_case("head")) {
+            return None;
+        }
+        cur = anc.parent;
+        hops += 1;
+    }
+    Some((parent_slot, script_slot, parent_tag.to_owned()))
+}
+
+fn insert_written_node(dom: &mut SlabDom, parent: u32, node: u32, before: Option<u32>) {
+    if let Some(before_slot) = before {
+        if !dom.insert_before(parent, node, before_slot) {
+            dom.append_child(parent, node);
+        }
+    } else {
+        dom.append_child(parent, node);
+    }
+}
+
+fn queue_written_scripts(state: &mut crate::js::dom_bridge::DomBridgeState, mut stack: Vec<u32>) {
+    let mut visited = 0usize;
+    while let Some(idx) = stack.pop() {
+        if visited >= 4_096 {
+            break;
+        }
+        let Some(slot) = state.dom.get(idx) else {
+            continue;
+        };
+        visited = visited.saturating_add(1);
+        if slot.tag().is_some_and(|t| t.eq_ignore_ascii_case("script")) {
+            if let Some(slot_mut) = state.dom.get_mut(idx) {
+                slot_mut.script_already_started = false;
+            }
+            if let Some(slot) = state.dom.get(idx)
+                && slot.attr("src").is_some_and(|s| !s.trim().is_empty())
+                && slot.attr("async").is_none()
+                && slot.attr("defer").is_none()
+            {
+                state
+                    .written_script_slots
+                    .push((slot.slot_index, slot.generation));
+            }
+            continue;
+        }
+        for &child in slot.children.iter().rev() {
+            stack.push(child);
+        }
+    }
+}
+
 fn document_write_impl(
     vm: &mut Vm,
     this: JsValue,
@@ -514,44 +601,34 @@ fn document_write_impl(
     }
     let is_plain_text = !html.contains('<') && !html.contains('&');
     with_doc_dom(vm, doc_id, |state| {
-        let (target_slot, _created_body) = ensure_write_target(&mut state.dom);
+        let insertion = active_write_insertion_point(state, doc_id);
+        let (target_slot, before_slot, context_tag) = if let Some((parent, before, ctx)) = insertion
+        {
+            (parent, Some(before), ctx)
+        } else {
+            let (target, _created_body) = ensure_write_target(&mut state.dom);
+            (target, None, "body".to_owned())
+        };
         if is_plain_text {
             let txt = state.dom.alloc_slot(NodeKind::Text(html), Vec::new());
-            state.dom.append_child(target_slot, txt);
+            insert_written_node(&mut state.dom, target_slot, txt, before_slot);
         } else {
-            let nodes = state
-                .dom
-                .parse_html_fragment_into(target_slot, "body", &html);
-            if doc_id.is_none() {
-                let mut stack = nodes;
-                let mut visited = 0usize;
-                while let Some(idx) = stack.pop() {
-                    if visited >= 4_096 {
-                        break;
-                    }
-                    let Some(slot) = state.dom.get(idx) else {
-                        continue;
-                    };
-                    visited = visited.saturating_add(1);
-                    if slot.tag().is_some_and(|t| t.eq_ignore_ascii_case("script")) {
-                        if let Some(slot_mut) = state.dom.get_mut(idx) {
-                            slot_mut.script_already_started = false;
-                        }
-                        if let Some(slot) = state.dom.get(idx)
-                            && slot.attr("src").is_some_and(|s| !s.trim().is_empty())
-                            && slot.attr("async").is_none()
-                            && slot.attr("defer").is_none()
-                        {
-                            state
-                                .written_script_slots
-                                .push((slot.slot_index, slot.generation));
-                        }
-                        continue;
-                    }
-                    for &child in slot.children.iter().rev() {
-                        stack.push(child);
-                    }
+            let nodes = if before_slot.is_some() {
+                let parsed =
+                    state
+                        .dom
+                        .parse_html_fragment_into(crate::dom::NO_NODE, &context_tag, &html);
+                for &node in &parsed {
+                    insert_written_node(&mut state.dom, target_slot, node, before_slot);
                 }
+                parsed
+            } else {
+                state
+                    .dom
+                    .parse_html_fragment_into(target_slot, &context_tag, &html)
+            };
+            if doc_id.is_none() {
+                queue_written_scripts(state, nodes);
             }
         }
         state.dom_mutated = true;
@@ -718,6 +795,79 @@ mod tests {
             vec!["true|true|true|hello|line|true|true|true|sub-hello|sub-line|true"]
         );
         assert!(logs.dom_mutated);
+    }
+
+    #[test]
+    fn document_write_inserts_at_active_script_position_in_order() {
+        let mut dom = parse_html_chunked(
+            r#"<!doctype html><html><body>
+                <div id="container">
+                    <div id="head-box">H</div>
+                    <script id="writer"></script>
+                    <nav id="tail-nav">N</nav>
+                </div>
+            </body></html>"#,
+        );
+        let script_slot = dom
+            .iter_slots()
+            .find(|s| s.attr("id") == Some("writer"))
+            .map(|s| (s.slot_index, s.generation))
+            .expect("writer script slot");
+        let mut realm = FrameJsRealm::new(1);
+        let cache = crate::js::FetchCacheMap::default();
+        let (_outcome, res) = realm.eval_script_with_value_opts_and_current(
+            &mut dom,
+            r#"
+            document.write('<div class="q">Q1</div>');
+            document.write('<div class="q">Q2</div>');
+            document.writeln('<span class="t">T</span>');
+            var c = document.getElementById('container');
+            var tags = [];
+            for (var i = 0; i < c.children.length; i++) {
+                var el = c.children[i];
+                tags.push(el.tagName.toLowerCase() + (el.id ? '#' + el.id : (el.className ? '.' + el.className : '')));
+            }
+            console.log(tags.join(','));
+            "#,
+            JsLimits::default(),
+            Some("http://127.0.0.1:8080/index.html"),
+            None,
+            &cache,
+            true,
+            Some(script_slot),
+        );
+        assert!(res.is_ok(), "unexpected script error: {res:?}");
+        let container_children: Vec<String> = dom
+            .iter_slots()
+            .find(|s| s.attr("id") == Some("container"))
+            .map(|s| {
+                s.children
+                    .iter()
+                    .filter_map(|&cid| dom.get(cid))
+                    .filter_map(|c| {
+                        let tag = c.tag()?;
+                        if let Some(id) = c.attr("id") {
+                            Some(format!("{tag}#{id}"))
+                        } else if let Some(cls) = c.attr("class") {
+                            Some(format!("{tag}.{cls}"))
+                        } else {
+                            Some(tag.to_owned())
+                        }
+                    })
+                    .collect()
+            })
+            .expect("container children");
+        assert_eq!(
+            container_children,
+            vec![
+                "div#head-box",
+                "div.q",
+                "div.q",
+                "span.t",
+                "script#writer",
+                "nav#tail-nav"
+            ]
+        );
     }
 
     #[test]
