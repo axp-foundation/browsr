@@ -10,7 +10,7 @@ use crate::css::{
     format_border_radii, format_border_side, format_box_shadows, format_clip_path,
     format_corner_radius, format_filter_with_current, format_grid_auto_tracks, format_mask_image,
     format_object_fit, format_object_position, format_outline, format_outline_offset,
-    format_single_background_image, format_transform_origin,
+    format_single_background_image, format_transform_origin, all_properties,
 };
 
 use super::computed_style::ComputedStyleData;
@@ -60,6 +60,7 @@ pub(super) fn serialize_computed_style(
             push(k, v.to_owned());
         }
     }
+    drop(push);
     if let Some(c4) = s.computed_colors.as_deref() {
         for (k, v) in c4 {
             if !props.contains_key(k) {
@@ -67,6 +68,13 @@ pub(super) fn serialize_computed_style(
             }
             props.insert(k.clone(), v.clone());
         }
+    }
+    for meta in all_properties() {
+        if meta.is_shorthand || props.contains_key(meta.name) {
+            continue;
+        }
+        ordered_keys.push(meta.name.to_owned());
+        props.insert(meta.name.to_owned(), meta.initial_value.to_owned());
     }
     ComputedStyleData {
         props,
@@ -608,7 +616,7 @@ fn format_aspect_ratio(ratio: Option<AspectRatio>) -> String {
     }
 }
 
-fn format_color(c: Color) -> String {
+pub(super) fn format_color(c: Color) -> String {
     if c.a == 255 {
         return format!("rgb({}, {}, {})", c.r, c.g, c.b);
     }

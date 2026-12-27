@@ -24,6 +24,9 @@ use crate::js::element::{ElementHandle, read_handle_from_value};
 use crate::js::iframe::with_doc_dom;
 
 use super::computed_style_ext::{format_length, format_px, serialize_computed_style};
+use super::computed_style_pseudo::{
+    PseudoEltKind, apply_highlight_pseudo_rules, parse_pseudo_elt_arg,
+};
 use super::media_query::current_media_env;
 
 const MAX_TOPOLOGY_HOPS: usize = 256;
@@ -101,19 +104,37 @@ pub(super) fn window_get_computed_style(
     args: &[JsValue],
 ) -> EcmaResult<JsValue> {
     let handle = read_handle_from_value(vm, arg(args, 0));
-    let (data, snapshot_key, snapshot_mutation_epoch) = match handle.as_ref() {
-        Some(h) => {
-            let (d, k, m) = resolve_computed_style_snapshot(vm, h);
-            (d, Some(k), m)
+    let pseudo_kind = match args.get(1).copied() {
+        Some(v) if !v.is_undefined() && !v.is_null() => {
+            let s = arg_str(vm, args, 1);
+            parse_pseudo_elt_arg(&s)
         }
-        None => (
+        _ => PseudoEltKind::None,
+    };
+    let (data, handle, snapshot_key, snapshot_mutation_epoch) = match (handle, pseudo_kind) {
+        (Some(h), PseudoEltKind::Highlight(pseudo)) => {
+            let (mut d, k, m) = resolve_computed_style_snapshot(vm, &h);
+            let adopted = active_adopted_css_for_doc(vm, h.doc_id);
+            let _ = with_doc_dom(vm, h.doc_id, |state| {
+                if state.dom.get_checked(h.slot, h.generation).is_some() {
+                    apply_highlight_pseudo_rules(&state.dom, h.slot, &pseudo, &adopted, &mut d);
+                }
+            });
+            (d, None, Some(k), m)
+        }
+        (_, PseudoEltKind::Invalid) | (None, _) => (
             ComputedStyleData {
                 props: HashMap::new(),
                 ordered_keys: Vec::new(),
             },
             None,
+            None,
             0,
         ),
+        (Some(h), PseudoEltKind::None | PseudoEltKind::Other) => {
+            let (d, k, m) = resolve_computed_style_snapshot(vm, &h);
+            (d, Some(h), Some(k), m)
+        }
     };
     let len = data.ordered_keys.len() as f64;
     let live = LiveComputedStyle {
