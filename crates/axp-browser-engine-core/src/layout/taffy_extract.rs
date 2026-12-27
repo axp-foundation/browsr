@@ -3,12 +3,12 @@
 use taffy::LengthPercentageAuto;
 use taffy::style_helpers::{line as taffy_line, span as taffy_span};
 
-use crate::css::{ComputedStyle, Display, GridLine, GridPlacement, Length, Position};
-use crate::dom::NodeSlot;
+use crate::css::{ComputedStyle, Display, GridLine, GridPlacement, Length, Position, StyleMap};
+use crate::dom::{NodeKind, NodeSlot, ShadowMode, SlabDom};
 
 use super::layout_arena::CalcTable;
 use super::taffy_bridge::{ContainingBlock, ExtractCtx, finite_or};
-use super::taffy_style::establishes_containing_block;
+use super::taffy_style::{BoxInsets, content_to_style_px, establishes_containing_block};
 use super::tree::{HitLayer, Rect, Viewport};
 
 pub(super) fn resolve_stacking(
@@ -149,4 +149,117 @@ fn to_lpa(
             .resolve_viewport_px(viewport.width, viewport.height)
             .map_or_else(LengthPercentageAuto::auto, LengthPercentageAuto::length),
     }
+}
+
+pub(super) fn should_skip_slot(slot: &NodeSlot, styles: &StyleMap) -> bool {
+    if matches!(
+        slot.kind,
+        NodeKind::Comment(_)
+            | NodeKind::ProcessingInstruction { .. }
+            | NodeKind::ShadowRoot(ShadowMode::Closed)
+    ) {
+        return true;
+    }
+    if slot.tag().is_some_and(|tag| {
+        tag.eq_ignore_ascii_case("script")
+            || tag.eq_ignore_ascii_case("style")
+            || tag.eq_ignore_ascii_case("meta")
+    }) {
+        return true;
+    }
+    styles
+        .get(&slot.slot_index)
+        .is_some_and(|s| s.display == Display::None)
+}
+
+pub(super) fn resolve_viewport_origin(
+    style: &ComputedStyle,
+    ctx: ExtractCtx,
+    loc_x: f32,
+    loc_y: f32,
+    viewport: Viewport,
+    is_open_dialog: bool,
+) -> (f32, f32) {
+    let scroll_x = finite_or(viewport.scroll_x, 0.0);
+    let scroll_y = finite_or(viewport.scroll_y, 0.0);
+    let top_px = resolve_length_px(style.top, ctx.container_h)
+        .or_else(|| resolve_length_px(style.bottom, ctx.container_h).map(|px| -px))
+        .unwrap_or(0.0);
+    let left_px = resolve_length_px(style.left, ctx.container_w)
+        .or_else(|| resolve_length_px(style.right, ctx.container_w).map(|px| -px))
+        .unwrap_or(0.0);
+    let natural_x = finite_or(ctx.origin_x + finite_or(loc_x, 0.0), 0.0);
+    let natural_y = finite_or(ctx.origin_y + finite_or(loc_y, 0.0), 0.0);
+    let (x, y) = match style.position {
+        Position::Static if is_open_dialog => (
+            scroll_x + finite_or(style.margin.left, 0.0),
+            scroll_y + finite_or(style.margin.top, 0.0),
+        ),
+        Position::Static | Position::Absolute | Position::Fixed => (natural_x, natural_y),
+        Position::Relative => (natural_x + left_px, natural_y + top_px),
+        Position::Sticky if style.top == Length::Auto => (natural_x, natural_y),
+        Position::Sticky => (natural_x, natural_y.max(scroll_y + top_px)),
+    };
+    (finite_or(x, 0.0), finite_or(y, 0.0))
+}
+
+pub(super) fn resolve_length_px(len: Length, basis: f32) -> Option<f32> {
+    let px = match len {
+        Length::Auto => return None,
+        Length::Px(px) => px,
+        Length::Percent(pct) => finite_or(basis, 0.0) * pct / 100.0,
+        Length::Calc { px, pct } => finite_or(basis, 0.0) * pct / 100.0 + px,
+        other => other.resolve_viewport_px(finite_or(basis, 0.0), finite_or(basis, 0.0))?,
+    };
+    px.is_finite().then_some(px)
+}
+
+/// Shrink-to-fit physical width of a vertical writing-mode box (`width: auto`).
+pub(super) fn vertical_block_width(
+    dom: &SlabDom,
+    slot_idx: u32,
+    style: &ComputedStyle,
+    vp: Viewport,
+) -> Option<f32> {
+    if !style.writing_mode.is_vertical()
+        || style.width != Length::Auto
+        || matches!(
+            style.display,
+            Display::Grid | Display::Flex | Display::Table | Display::TableRow | Display::TableCell
+        )
+    {
+        return None;
+    }
+    let fp = finite_or(style.font_size, 16.0).max(1.0);
+    let lh = match style.line_height {
+        crate::css::LineHeight::Normal => fp * 1.2,
+        crate::css::LineHeight::Number(n) => fp * finite_or(n, 1.2).max(0.0),
+        crate::css::LineHeight::Px(px) => finite_or(px, fp * 1.2).max(0.0),
+        crate::css::LineHeight::Percent(p) => fp * finite_or(p, 120.0).max(0.0) / 100.0,
+    };
+    let ah = match style.height {
+        Length::Px(px) => finite_or(px, vp.height).max(0.0),
+        Length::Percent(p) => finite_or(vp.height * p / 100.0, vp.height).max(0.0),
+        o => o
+            .resolve_viewport_px(vp.width, vp.height)
+            .unwrap_or(vp.height),
+    };
+    let (mut st, mut chars) = (vec![slot_idx], 0usize);
+    while let Some(id) = st.pop() {
+        let Some(n) = dom.get(id) else { continue };
+        match &n.kind {
+            NodeKind::Text(t) => chars += t.trim().chars().count(),
+            _ => st.extend(n.children.iter().rev().copied()),
+        }
+    }
+    let cols = if chars == 0 {
+        0
+    } else {
+        chars.div_ceil((ah / fp).floor().max(1.0) as usize)
+    };
+    Some(content_to_style_px(
+        cols as f32 * lh,
+        BoxInsets::of(style).x,
+        style,
+    ))
 }

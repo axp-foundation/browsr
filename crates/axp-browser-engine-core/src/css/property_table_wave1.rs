@@ -48,9 +48,7 @@ fn validate_gap1(name: &str, raw: &str, lower: &str) -> bool {
         }
         "background-repeat" => parse_background_repeat(lower).is_some(),
         "background-origin" => parse_background_box(lower).is_some(),
-        "background-clip" => {
-            super::background_props_fmt::parse_background_clip(lower).is_some()
-        }
+        "background-clip" => super::background_props_fmt::parse_background_clip(lower).is_some(),
         "object-fit" => parse_object_fit(lower).is_some(),
         "object-position" => parse_object_position(lower).is_some(),
         "mask-image" | "mask" => {
@@ -80,7 +78,14 @@ fn validate_gap2(name: &str, raw: &str, lower: &str, ctx: &LengthContext) -> boo
     match name {
         "line-height" => LineHeight::parse(lower, ctx).is_some(),
         "text-align" => TextAlign::parse(lower).is_some(),
-        "letter-spacing" | "word-spacing" => parse_spacing(lower, ctx).is_some(),
+        "letter-spacing" => parse_spacing(lower, ctx).is_some(),
+        "word-spacing" => {
+            lower == "normal"
+                || matches!(
+                    super::units::parse_length_percentage(lower, ctx),
+                    Some(l) if l != super::types::Length::Auto
+                )
+        }
         "text-indent" => parse_text_indent(lower, ctx).is_some(),
         "text-decoration" => TextDecoration::parse(lower, ctx, Some(BLACK)).is_some(),
         "text-decoration-line" => TextDecorationLine::parse(lower).is_some(),
@@ -468,7 +473,8 @@ fn is_clip_length_only(tok: &str, ctx: &LengthContext, non_neg: bool) -> bool {
     if non_neg && lower.starts_with('-') && !lower.contains('(') {
         return false;
     }
-    super::units::parse_px_length(&lower, ctx).is_some_and(|px| !non_neg || px >= 0.0 || lower.contains('('))
+    super::units::parse_px_length(&lower, ctx)
+        .is_some_and(|px| !non_neg || px >= 0.0 || lower.contains('('))
 }
 
 fn validate_round_radii(tokens: &[&str], ctx: &LengthContext) -> bool {
@@ -506,8 +512,7 @@ fn validate_inset_fn(inner: &str, ctx: &LengthContext) -> bool {
     let Some((offsets, round)) = split_at_round(&tokens) else {
         return false;
     };
-    if !(1..=4).contains(&offsets.len())
-        || !offsets.iter().all(|t| is_clip_len_pct(t, ctx, false))
+    if !(1..=4).contains(&offsets.len()) || !offsets.iter().all(|t| is_clip_len_pct(t, ctx, false))
     {
         return false;
     }

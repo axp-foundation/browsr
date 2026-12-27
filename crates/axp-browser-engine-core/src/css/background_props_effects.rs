@@ -2,13 +2,83 @@
 
 use super::background_props::{BackgroundPosition, ClipPath, CssFilter, DropShadowSpec};
 use super::background_props_parse::{
-    expand_quad, find_closing_paren, parse_angle_deg, parse_css_color, parse_len_non_auto,
-    parse_position_tokens, split_css_function, split_keyword,
+    parse_angle_deg, parse_css_color, parse_len_non_auto, parse_position_tokens, split_css_function,
 };
 use super::flex_grid::split_top_level_whitespace;
 use super::types::Length;
 use super::units::{LengthContext, parse_length_percentage, parse_number};
 use super::values::split_top_level_commas;
+
+pub(super) fn find_closing_paren(src: &str) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut quote: Option<char> = None;
+    for (idx, ch) in src.char_indices() {
+        if let Some(q) = quote {
+            if ch == q {
+                quote = None;
+            }
+            continue;
+        }
+        match ch {
+            '"' | '\'' => quote = Some(ch),
+            '(' => depth = depth.saturating_add(1),
+            ')' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return Some(idx);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+pub(super) fn split_keyword<'a>(src: &'a str, kw: &str) -> (&'a str, Option<&'a str>) {
+    let mut offset = 0usize;
+    for tok in src.split_ascii_whitespace() {
+        if let Some(pos) = src[offset..].find(tok) {
+            let start = offset + pos;
+            if tok.eq_ignore_ascii_case(kw) {
+                return (src[..start].trim(), Some(src[start + tok.len()..].trim()));
+            }
+            offset = start + tok.len();
+        }
+    }
+    (src.trim(), None)
+}
+
+pub(super) fn is_x_keyword(tok: &str) -> bool {
+    tok.eq_ignore_ascii_case("left")
+        || tok.eq_ignore_ascii_case("right")
+        || tok.eq_ignore_ascii_case("x-start")
+        || tok.eq_ignore_ascii_case("x-end")
+}
+
+pub(super) fn is_y_keyword(tok: &str) -> bool {
+    tok.eq_ignore_ascii_case("top")
+        || tok.eq_ignore_ascii_case("bottom")
+        || tok.eq_ignore_ascii_case("y-start")
+        || tok.eq_ignore_ascii_case("y-end")
+}
+
+pub(super) fn strip_quotes(s: &str) -> &str {
+    s.strip_prefix('"')
+        .and_then(|v| v.strip_suffix('"'))
+        .or_else(|| s.strip_prefix('\'').and_then(|v| v.strip_suffix('\'')))
+        .unwrap_or(s)
+        .trim()
+}
+
+pub(super) fn expand_quad<T: Copy>(v: &[T], default: T) -> [T; 4] {
+    match v {
+        [a] => [*a; 4],
+        [a, b] => [*a, *b, *a, *b],
+        [a, b, c] => [*a, *b, *c, *b],
+        [a, b, c, d, ..] => [*a, *b, *c, *d],
+        [] => [default; 4],
+    }
+}
 
 const MAX_FILTERS: usize = 16;
 const MAX_CLIP_POINTS: usize = 256;
@@ -185,11 +255,12 @@ fn parse_single_filter(name: &str, inner: &str, cq: (f32, f32)) -> Option<CssFil
         "blur" => match parse_length_percentage(inner, &ctx) {
             Some(Length::Px(px)) if px >= 0.0 => Some(CssFilter::Blur(px)),
             Some(Length::Px(_)) if has_math_fn(inner) => Some(CssFilter::Blur(0.0)),
-            _ => eval_filter_math_cq(inner, 1.0, false, cq)
-                .map(|v| CssFilter::Blur(v.max(0.0))),
+            _ => eval_filter_math_cq(inner, 1.0, false, cq).map(|v| CssFilter::Blur(v.max(0.0))),
         },
         "brightness" if inner.is_empty() => Some(CssFilter::Brightness(1.0)),
-        "brightness" => Some(CssFilter::Brightness(parse_non_neg_num_or_pct_cq(inner, cq)?)),
+        "brightness" => Some(CssFilter::Brightness(parse_non_neg_num_or_pct_cq(
+            inner, cq,
+        )?)),
         "contrast" if inner.is_empty() => Some(CssFilter::Contrast(1.0)),
         "contrast" => Some(CssFilter::Contrast(parse_non_neg_num_or_pct_cq(inner, cq)?)),
         "grayscale" if inner.is_empty() => Some(CssFilter::Grayscale(1.0)),
@@ -247,11 +318,7 @@ fn parse_non_neg_num_or_pct_cq(tok: &str, cq: (f32, f32)) -> Option<f32> {
     }
 }
 
-fn parse_drop_shadow_filter(
-    inner: &str,
-    ctx: &LengthContext,
-    cq: (f32, f32),
-) -> Option<CssFilter> {
+fn parse_drop_shadow_filter(inner: &str, ctx: &LengthContext, cq: (f32, f32)) -> Option<CssFilter> {
     let mut lens = Vec::with_capacity(3);
     let mut color = None;
     let mut saw_color = false;
@@ -416,10 +483,16 @@ fn eval_filter_expr_cq(expr: &str, pct_scale: f32, is_angle: bool, cq: (f32, f32
     if let Some(em) = lower.strip_suffix("em") {
         return em.trim().parse::<f32>().ok().map(|v| v * 16.0);
     }
-    if let Some(v) = lower.strip_suffix("cqw").or_else(|| lower.strip_suffix("cqi")) {
+    if let Some(v) = lower
+        .strip_suffix("cqw")
+        .or_else(|| lower.strip_suffix("cqi"))
+    {
         return v.trim().parse::<f32>().ok().map(|n| n * cq.0);
     }
-    if let Some(v) = lower.strip_suffix("cqh").or_else(|| lower.strip_suffix("cqb")) {
+    if let Some(v) = lower
+        .strip_suffix("cqh")
+        .or_else(|| lower.strip_suffix("cqb"))
+    {
         return v.trim().parse::<f32>().ok().map(|n| n * cq.1);
     }
     if let Some(v) = lower.strip_suffix("cqmin") {

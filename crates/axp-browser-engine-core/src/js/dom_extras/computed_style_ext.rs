@@ -5,16 +5,17 @@ use std::collections::HashMap;
 use crate::css::{
     AspectRatio, BackgroundImage, Color, ComputedStyle, CustomPropScope, Display, FlexDirection,
     FlexWrap, FontFeatureSetting, GridTrack, GridTrackBound, Length, Position, TextShadow,
-    Visibility, all_properties, format_background_box,
-    format_background_position, format_background_repeat, format_background_size,
-    format_border_image_repeat, format_border_radii, format_border_side, format_box_shadows,
-    format_clip_path, format_corner_radius, format_filter_with_current, format_grid_auto_tracks,
-    format_mask_image, format_object_fit, format_object_position, format_outline,
-    format_outline_offset, format_single_background_image_with_scheme, format_transform_matrix,
-    format_transform_origin,
+    Visibility, all_properties, format_border_image_repeat, format_border_radii,
+    format_border_side, format_box_shadows, format_clip_path, format_corner_radius,
+    format_filter_with_current, format_grid_auto_tracks, format_mask_image, format_object_fit,
+    format_object_position, format_outline, format_outline_offset,
+    format_single_background_image_with_scheme, format_transform_matrix, format_transform_origin,
 };
 
 use super::computed_style::ComputedStyleData;
+use super::computed_style_logical::{
+    is_dark_color_scheme, lookup_wave1_background_props, populate_logical_properties,
+};
 
 const DEFAULT_COLOR: Color = Color {
     r: 0,
@@ -51,7 +52,19 @@ pub(super) fn serialize_computed_style(
         push(k, format_px(v));
     }
     push("row-gap", format_gap(s.row_gap, s.row_gap_is_normal));
-    push("column-gap", format_gap(s.column_gap, s.column_gap_is_normal));
+    push(
+        "column-gap",
+        format_gap(s.column_gap, s.column_gap_is_normal),
+    );
+    push(
+        "interpolate-size",
+        if s.interpolate_size_allow_keywords {
+            "allow-keywords"
+        } else {
+            "numeric-only"
+        }
+        .to_owned(),
+    );
     lookup_wave1_border_and_outline_props(s, &mut push);
     lookup_wave1_background_and_effect_props(s, &mut push);
     lookup_wave1_text_props(s, &mut push);
@@ -83,89 +96,6 @@ pub(super) fn serialize_computed_style(
     ComputedStyleData {
         props,
         ordered_keys,
-    }
-}
-
-fn populate_logical_properties(
-    s: &ComputedStyle,
-    props: &mut HashMap<String, String>,
-    ordered_keys: &mut Vec<String>,
-) {
-    let vertical = s.writing_mode.is_vertical();
-    let rtl = s.direction == Some(crate::text_shaping::TextDirection::Rtl);
-    let bs = match (vertical, s.writing_mode.is_block_rtl()) {
-        (true, true) => 1usize,
-        (true, false) => 3usize,
-        (false, _) => 0usize,
-    };
-    let is = match (vertical, s.writing_mode.is_inline_reversed() ^ rtl) {
-        (true, true) => 2usize,
-        (true, false) => 0usize,
-        (false, true) => 1usize,
-        (false, false) => 3usize,
-    };
-    let (be, ie) = ((bs + 2) % 4, (is + 2) % 4);
-    let copy = |props: &mut HashMap<String, String>, keys: &mut Vec<String>, l: &str, p: &str| {
-        if let Some(v) = props.get(p).cloned() {
-            if !props.contains_key(l) {
-                keys.push(l.to_owned());
-            }
-            props.insert(l.to_owned(), v);
-        }
-    };
-    for (l, h, v) in [
-        ("inline-size", "width", "height"), ("block-size", "height", "width"),
-        ("min-inline-size", "min-width", "min-height"), ("min-block-size", "min-height", "min-width"),
-        ("max-inline-size", "max-width", "max-height"), ("max-block-size", "max-height", "max-width"),
-        ("overflow-inline", "overflow-x", "overflow-y"), ("overflow-block", "overflow-y", "overflow-x"),
-    ] {
-        copy(props, ordered_keys, l, if vertical { v } else { h });
-    }
-    const SIDES: [&str; 4] = ["top", "right", "bottom", "left"];
-    for (suf, idx) in [("block-start", bs), ("block-end", be), ("inline-start", is), ("inline-end", ie)] {
-        let side = SIDES[idx];
-        copy(props, ordered_keys, &format!("inset-{suf}"), side);
-        copy(props, ordered_keys, &format!("margin-{suf}"), &format!("margin-{side}"));
-        copy(props, ordered_keys, &format!("padding-{suf}"), &format!("padding-{side}"));
-        for tail in ["width", "style", "color"] {
-            copy(props, ordered_keys, &format!("border-{suf}-{tail}"), &format!("border-{side}-{tail}"));
-        }
-    }
-    let corner = |b: usize, i: usize| -> &'static str {
-        match if b == 0 || b == 2 { (b, i) } else { (i, b) } {
-            (0, 3) => "border-top-left-radius",
-            (0, 1) => "border-top-right-radius",
-            (2, 3) => "border-bottom-left-radius",
-            _ => "border-bottom-right-radius",
-        }
-    };
-    for (l, b, i) in [
-        ("border-start-start-radius", bs, is), ("border-start-end-radius", bs, ie),
-        ("border-end-start-radius", be, is), ("border-end-end-radius", be, ie),
-    ] {
-        copy(props, ordered_keys, l, corner(b, i));
-    }
-    for (sh, a, b) in [
-        ("inset-block", "inset-block-start", "inset-block-end"),
-        ("inset-inline", "inset-inline-start", "inset-inline-end"),
-        ("margin-block", "margin-block-start", "margin-block-end"),
-        ("margin-inline", "margin-inline-start", "margin-inline-end"),
-        ("padding-block", "padding-block-start", "padding-block-end"),
-        ("padding-inline", "padding-inline-start", "padding-inline-end"),
-        ("border-block-width", "border-block-start-width", "border-block-end-width"),
-        ("border-inline-width", "border-inline-start-width", "border-inline-end-width"),
-        ("border-block-style", "border-block-start-style", "border-block-end-style"),
-        ("border-inline-style", "border-inline-start-style", "border-inline-end-style"),
-        ("border-block-color", "border-block-start-color", "border-block-end-color"),
-        ("border-inline-color", "border-inline-start-color", "border-inline-end-color"),
-    ] {
-        if let (Some(va), Some(vb)) = (props.get(a), props.get(b)) {
-            let val = if va == vb { va.clone() } else { format!("{va} {vb}") };
-            if !props.contains_key(sh) {
-                ordered_keys.push(sh.to_owned());
-            }
-            props.insert(sh.to_owned(), val);
-        }
     }
 }
 
@@ -276,19 +206,49 @@ fn lookup_wave1_border_and_outline_props(s: &ComputedStyle, push: &mut impl FnMu
     let [tw, rw, bw, lw] = sides.used_widths();
     let max_w = [tw, rw, bw, lw].into_iter().fold(0.0_f32, f32::max);
     let use_legacy = max_w <= 0.0 && s.border_width > 0.0;
-    push("border-width", format_px(if use_legacy { s.border_width } else { max_w }));
-    push("border-top-width", format_px(if use_legacy { s.border_width } else { tw }));
-    push("border-right-width", format_px(if use_legacy { s.border_width } else { rw }));
-    push("border-bottom-width", format_px(if use_legacy { s.border_width } else { bw }));
-    push("border-left-width", format_px(if use_legacy { s.border_width } else { lw }));
+    push(
+        "border-width",
+        format_px(if use_legacy { s.border_width } else { max_w }),
+    );
+    push(
+        "border-top-width",
+        format_px(if use_legacy { s.border_width } else { tw }),
+    );
+    push(
+        "border-right-width",
+        format_px(if use_legacy { s.border_width } else { rw }),
+    );
+    push(
+        "border-bottom-width",
+        format_px(if use_legacy { s.border_width } else { bw }),
+    );
+    push(
+        "border-left-width",
+        format_px(if use_legacy { s.border_width } else { lw }),
+    );
     push("border-top-style", sides.top.style.as_str().to_owned());
     push("border-right-style", sides.right.style.as_str().to_owned());
-    push("border-bottom-style", sides.bottom.style.as_str().to_owned());
+    push(
+        "border-bottom-style",
+        sides.bottom.style.as_str().to_owned(),
+    );
     push("border-left-style", sides.left.style.as_str().to_owned());
-    push("border-top-color", format_color(sides.top.color.unwrap_or(cur)));
-    push("border-right-color", format_color(sides.right.color.unwrap_or(cur)));
-    push("border-bottom-color", format_color(sides.bottom.color.unwrap_or(cur)));
-    push("border-left-color", format_color(sides.left.color.unwrap_or(cur)));
+    push(
+        "border-top-color",
+        format_color(sides.top.color.unwrap_or(cur)),
+    );
+    push(
+        "border-right-color",
+        format_color(sides.right.color.unwrap_or(cur)),
+    );
+    push(
+        "border-bottom-color",
+        format_color(sides.bottom.color.unwrap_or(cur)),
+    );
+    push(
+        "border-left-color",
+        format_color(sides.left.color.unwrap_or(cur)),
+    );
     push("border-top", format_border_side(sides.top, cur));
     push("border-right", format_border_side(sides.right, cur));
     push("border-bottom", format_border_side(sides.bottom, cur));
@@ -297,14 +257,29 @@ fn lookup_wave1_border_and_outline_props(s: &ComputedStyle, push: &mut impl FnMu
         push("border-color", format_color(bc));
     }
     push("border-radius", format_border_radii(s.border_radii));
-    push("border-top-left-radius", format_corner_radius(s.border_radii.top_left));
-    push("border-top-right-radius", format_corner_radius(s.border_radii.top_right));
-    push("border-bottom-right-radius", format_corner_radius(s.border_radii.bottom_right));
-    push("border-bottom-left-radius", format_corner_radius(s.border_radii.bottom_left));
+    push(
+        "border-top-left-radius",
+        format_corner_radius(s.border_radii.top_left),
+    );
+    push(
+        "border-top-right-radius",
+        format_corner_radius(s.border_radii.top_right),
+    );
+    push(
+        "border-bottom-right-radius",
+        format_corner_radius(s.border_radii.bottom_right),
+    );
+    push(
+        "border-bottom-left-radius",
+        format_corner_radius(s.border_radii.bottom_left),
+    );
     push("outline", format_outline(s.outline, cur));
     push("outline-width", format_px(s.outline.used_width()));
     push("outline-style", s.outline.style.as_str().to_owned());
-    push("outline-color", format_color(s.outline.color.unwrap_or(cur)));
+    push(
+        "outline-color",
+        format_color(s.outline.color.unwrap_or(cur)),
+    );
     push("outline-offset", format_outline_offset(s.outline.offset));
     push("box-shadow", format_box_shadows(&s.box_shadows));
 }
@@ -313,47 +288,8 @@ fn lookup_wave1_background_and_effect_props(
     s: &ComputedStyle,
     push: &mut impl FnMut(&str, String),
 ) {
-    let is_dark = s
-        .computed_colors
-        .as_deref()
-        .and_then(|m| m.get("color-scheme"))
-        .is_some_and(|v| {
-            let toks: Vec<&str> = v.split_ascii_whitespace().collect();
-            toks.iter().any(|t| t.eq_ignore_ascii_case("dark"))
-                && !toks.iter().any(|t| t.eq_ignore_ascii_case("light"))
-        });
-    let lh = s.background_longhands.as_deref();
-    let empty = s.background_layers.is_empty();
-    let (images_fmt, def_size, def_pos, def_px, def_py, def_rep, def_orig, def_clip) = if empty {
-        ("none".to_owned(), "auto".to_owned(), "0% 0%".to_owned(), "0%".to_owned(), "0%".to_owned(), "repeat".to_owned(), "padding-box".to_owned(), "border-box".to_owned())
-    } else {
-        let sizes: Vec<_> = s.background_layers.iter().map(|l| l.size).collect();
-        let positions: Vec<_> = s.background_layers.iter().map(|l| l.position).collect();
-        let repeats: Vec<_> = s.background_layers.iter().map(|l| l.repeat).collect();
-        let origins: Vec<_> = s.background_layers.iter().map(|l| l.origin).collect();
-        let clips: Vec<_> = s.background_layers.iter().map(|l| l.clip).collect();
-        let images_fmt = s.background_layers.iter().map(|l| format_single_background_image_with_scheme(&l.image, is_dark)).collect::<Vec<_>>().join(", ");
-        let pos_x = positions.iter().map(|p| format_length(p.x)).collect::<Vec<_>>().join(", ");
-        let pos_y = positions.iter().map(|p| format_length(p.y)).collect::<Vec<_>>().join(", ");
-        (images_fmt, format_background_size(&sizes), format_background_position(&positions), pos_x, pos_y, format_background_repeat(&repeats), format_background_box(&origins), format_background_box(&clips))
-    };
-    let pos_x = lh.and_then(|l| l.position_x.clone()).unwrap_or(def_px);
-    let pos_y = lh.and_then(|l| l.position_y.clone()).unwrap_or(def_py);
-    let pos = lh.and_then(|l| l.position.clone()).unwrap_or_else(|| {
-        let xs: Vec<&str> = pos_x.split(',').map(str::trim).collect();
-        let ys: Vec<&str> = pos_y.split(',').map(str::trim).collect();
-        let len = xs.len().max(ys.len());
-        if xs.is_empty() || ys.is_empty() { def_pos } else { (0..len).map(|i| format!("{} {}", xs[i % xs.len()], ys[i % ys.len()])).collect::<Vec<_>>().join(", ") }
-    });
-    push("background-image", images_fmt);
-    push("background-attachment", lh.and_then(|l| l.attachment.clone()).unwrap_or_else(|| "scroll".to_owned()));
-    push("background-size", lh.and_then(|l| l.size.clone()).unwrap_or(def_size));
-    push("background-position", pos);
-    push("background-position-x", pos_x);
-    push("background-position-y", pos_y);
-    push("background-repeat", lh.and_then(|l| l.repeat.clone()).unwrap_or(def_rep));
-    push("background-origin", lh.and_then(|l| l.origin.clone()).unwrap_or(def_orig));
-    push("background-clip", lh.and_then(|l| l.clip.clone()).unwrap_or(def_clip));
+    let is_dark = is_dark_color_scheme(s);
+    lookup_wave1_background_props(s, is_dark, push);
     push("object-fit", format_object_fit(s.object_fit).to_owned());
     push("object-position", format_object_position(s.object_position));
     push("clip-path", format_clip_path(&s.clip_path));

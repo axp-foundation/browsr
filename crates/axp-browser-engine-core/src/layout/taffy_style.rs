@@ -16,7 +16,9 @@ use crate::images::DecodedImageCache;
 use super::intrinsic::{NaturalSize, natural_size};
 use super::layout_arena::CalcTable;
 use super::taffy_bridge::{DEFAULT_CONTROL_HEIGHT, DEFAULT_CONTROL_WIDTH, finite_or};
-use super::taffy_extract::{map_grid_placement, to_inset, to_size_limit};
+pub(super) use super::taffy_extract::{
+    map_grid_placement, to_inset, to_size_limit, vertical_block_width,
+};
 use super::tree::Viewport;
 
 /// Line height of single-line control text relative to its font size.
@@ -922,32 +924,37 @@ mod tests {
         let mut arena = LayoutArena::default();
         let mut style = ComputedStyle {
             position: Position::Absolute,
-            ..ComputedStyle::default()
+            bottom: Length::Px(0.0),
+            right: Length::Px(0.0),
+            margin: BoxEdges {
+                top: 1.0,
+                right: 3.0,
+                bottom: 7.0,
+                left: 9.0,
+            },
+            margin_lengths: [
+                Length::Px(1.0),
+                Length::Px(3.0),
+                Length::Px(7.0),
+                Length::Px(9.0),
+            ],
+            padding: BoxEdges {
+                top: 10.0,
+                right: 10.0,
+                bottom: 10.0,
+                left: 10.0,
+            },
+            padding_lengths: [Length::Px(10.0); 4],
+            ..Default::default()
         };
-        style.bottom = Length::Px(0.0);
-        style.right = Length::Px(0.0);
-        style.margin = BoxEdges {
-            top: 1.0,
-            right: 3.0,
-            bottom: 7.0,
-            left: 9.0,
-        };
-        style.margin_lengths = [
-            Length::Px(1.0),
-            Length::Px(3.0),
-            Length::Px(7.0),
-            Length::Px(9.0),
-        ];
-        style.padding = BoxEdges {
-            top: 10.0,
-            right: 10.0,
-            bottom: 10.0,
-            left: 10.0,
-        };
-        style.padding_lengths = [Length::Px(10.0); 4];
+        let solid = crate::css::BorderSideStyle::Solid;
+        style.border_sides.top.style = solid;
         style.border_sides.top.width = 3.0;
+        style.border_sides.right.style = solid;
         style.border_sides.right.width = 7.0;
+        style.border_sides.bottom.style = solid;
         style.border_sides.bottom.width = 9.0;
+        style.border_sides.left.style = solid;
         style.border_sides.left.width = 11.0;
         let nat = NaturalSize {
             width: None,
@@ -956,6 +963,7 @@ mod tests {
         };
         let mut child_style = taffy::Style {
             position: taffy::Position::Absolute,
+            box_sizing: taffy::BoxSizing::ContentBox,
             inset: taffy::Rect {
                 left: LengthPercentageAuto::auto(),
                 right: LengthPercentageAuto::length(0.0),

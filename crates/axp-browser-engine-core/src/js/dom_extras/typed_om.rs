@@ -82,8 +82,7 @@ fn style_value_to_string(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaR
 }
 
 fn lookup_style_value(vm: &mut Vm, this: JsValue, raw_prop: &str) -> Option<String> {
-    let handle = get_this_data::<StyleMapHost>(vm, this)
-        .map(|h| h.handle.clone())?;
+    let handle = get_this_data::<StyleMapHost>(vm, this).map(|h| h.handle.clone())?;
     let data = resolve_computed_style_data(vm, &handle);
     let key = normalize_prop_name(raw_prop);
     data.props.get(&key).filter(|v| !v.is_empty()).cloned()

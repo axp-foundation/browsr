@@ -13,10 +13,10 @@ use super::background_props_parse::{
     assemble_background_layers, parse_background_box, parse_background_image,
     parse_background_position, parse_background_position_axis_with_ctx,
     parse_background_position_with_ctx, parse_background_repeat, parse_background_size,
-    parse_background_size_with_ctx,
-    parse_border_image_outset, parse_border_image_repeat, parse_border_image_slice,
-    parse_border_image_source, parse_border_image_width, parse_list_style_image, parse_mask_image,
-    parse_object_fit, parse_object_position, parse_single_background_image,
+    parse_background_size_with_ctx, parse_border_image_outset, parse_border_image_repeat,
+    parse_border_image_slice, parse_border_image_source, parse_border_image_width,
+    parse_list_style_image, parse_mask_image, parse_object_fit, parse_object_position,
+    parse_single_background_image,
 };
 use super::border_format::{
     apply_border_property, apply_border_radius_property, apply_outline_property,
@@ -199,40 +199,68 @@ fn apply_gap1_declaration(
     property.starts_with("border-image") && apply_border_image_decl(style, property, raw_value, v)
 }
 
-fn apply_background_longhand(style: &mut ComputedStyle, property: &str, raw_value: &str, v: &str, ctx: &LengthContext) -> bool {
+fn apply_background_longhand(
+    style: &mut ComputedStyle,
+    property: &str,
+    raw_value: &str,
+    v: &str,
+    ctx: &LengthContext,
+) -> bool {
     match property {
         "background" => apply_background_shorthand_ext(style, raw_value, v),
         "background-image" => apply_background_image(style, raw_value, v),
         "background-attachment" => {
-            if let Some(att) = parse_background_attachment(v) { record_bg_longhand(style, property, att); }
+            if let Some(att) = parse_background_attachment(v) {
+                record_bg_longhand(style, property, att);
+            }
         }
-        "background-size" => if let Some(sizes) = parse_background_size_with_ctx(v, ctx) {
-            record_bg_longhand(style, property, format_background_size(&sizes));
-            ensure_bg_layers(style, sizes.len());
-            for (i, l) in style.background_layers.iter_mut().enumerate() { l.size = sizes[i % sizes.len()]; }
-        },
-        "background-position" => if let Some(positions) = parse_background_position_with_ctx(v, ctx) {
-            record_bg_position(style, &positions);
-            ensure_bg_layers(style, positions.len());
-            for (i, l) in style.background_layers.iter_mut().enumerate() { l.position = positions[i % positions.len()]; }
-        },
+        "background-size" => {
+            if let Some(sizes) = parse_background_size_with_ctx(v, ctx) {
+                record_bg_longhand(style, property, format_background_size(&sizes));
+                ensure_bg_layers(style, sizes.len());
+                for (i, l) in style.background_layers.iter_mut().enumerate() {
+                    l.size = sizes[i % sizes.len()];
+                }
+            }
+        }
+        "background-position" => {
+            if let Some(positions) = parse_background_position_with_ctx(v, ctx) {
+                record_bg_position(style, &positions);
+                ensure_bg_layers(style, positions.len());
+                for (i, l) in style.background_layers.iter_mut().enumerate() {
+                    l.position = positions[i % positions.len()];
+                }
+            }
+        }
         "background-position-x" => apply_bg_pos_axis(style, v, true, ctx),
         "background-position-y" => apply_bg_pos_axis(style, v, false, ctx),
-        "background-repeat" => if let Some(repeats) = parse_background_repeat(v) {
-            record_bg_longhand(style, property, format_background_repeat(&repeats));
-            ensure_bg_layers(style, repeats.len());
-            for (i, l) in style.background_layers.iter_mut().enumerate() { l.repeat = repeats[i % repeats.len()]; }
-        },
-        "background-origin" => if let Some(boxes) = parse_background_box(v) {
-            record_bg_longhand(style, property, format_background_box(&boxes));
-            ensure_bg_layers(style, boxes.len());
-            for (i, l) in style.background_layers.iter_mut().enumerate() { l.origin = boxes[i % boxes.len()]; }
-        },
+        "background-repeat" => {
+            if let Some(repeats) = parse_background_repeat(v) {
+                record_bg_longhand(style, property, format_background_repeat(&repeats));
+                ensure_bg_layers(style, repeats.len());
+                for (i, l) in style.background_layers.iter_mut().enumerate() {
+                    l.repeat = repeats[i % repeats.len()];
+                }
+            }
+        }
+        "background-origin" => {
+            if let Some(boxes) = parse_background_box(v) {
+                record_bg_longhand(style, property, format_background_box(&boxes));
+                ensure_bg_layers(style, boxes.len());
+                for (i, l) in style.background_layers.iter_mut().enumerate() {
+                    l.origin = boxes[i % boxes.len()];
+                }
+            }
+        }
         "background-clip" => {
-            if let Some(clip_fmt) = parse_background_clip(v) { record_bg_longhand(style, property, clip_fmt); }
+            if let Some(clip_fmt) = parse_background_clip(v) {
+                record_bg_longhand(style, property, clip_fmt);
+            }
             if let Some(boxes) = parse_background_box(v) {
                 ensure_bg_layers(style, boxes.len());
-                for (i, l) in style.background_layers.iter_mut().enumerate() { l.clip = boxes[i % boxes.len()]; }
+                for (i, l) in style.background_layers.iter_mut().enumerate() {
+                    l.clip = boxes[i % boxes.len()];
+                }
             }
         }
         _ => return false,
@@ -241,13 +269,23 @@ fn apply_background_longhand(style: &mut ComputedStyle, property: &str, raw_valu
 }
 
 fn apply_bg_pos_axis(style: &mut ComputedStyle, v: &str, is_x: bool, ctx: &LengthContext) {
-    let Some(vals) = parse_background_position_axis_with_ctx(v, ctx) else { return };
-    let prop = if is_x { "background-position-x" } else { "background-position-y" };
+    let Some(vals) = parse_background_position_axis_with_ctx(v, ctx) else {
+        return;
+    };
+    let prop = if is_x {
+        "background-position-x"
+    } else {
+        "background-position-y"
+    };
     record_bg_longhand(style, prop, format_length_list(&vals));
     ensure_bg_layers(style, vals.len());
     for (i, layer) in style.background_layers.iter_mut().enumerate() {
         let len = vals[i % vals.len()];
-        if is_x { layer.position.x = len; } else { layer.position.y = len; }
+        if is_x {
+            layer.position.x = len;
+        } else {
+            layer.position.y = len;
+        }
     }
 }
 
@@ -292,6 +330,14 @@ fn apply_visual_effect_decl(
         "mask-image" | "mask" => {
             if let Some(mask) = parse_mask_image(raw_value) {
                 style.mask_image = mask.has_image().then(|| Box::new(mask));
+            }
+        }
+        "mask-repeat" => {
+            if let Some(repeats) = parse_background_repeat(v) {
+                style
+                    .computed_colors
+                    .get_or_insert_with(Box::default)
+                    .insert("mask-repeat".to_owned(), format_background_repeat(&repeats));
             }
         }
         "list-style-image" => {
@@ -681,105 +727,6 @@ fn apply_gap5_declaration(
 }
 
 /// Synchronize legacy uniform `border_width` / `border_color` fields from authoritative `border_sides`.
-pub(super) fn sync_legacy_border_fields(style: &mut ComputedStyle) {
-    let widths = style.border_sides.used_widths();
-    let max_w = widths.into_iter().fold(0.0_f32, f32::max);
-    style.border_width = max_w;
-    style.border_color = if max_w > 0.0 {
-        [
-            style.border_sides.top,
-            style.border_sides.right,
-            style.border_sides.bottom,
-            style.border_sides.left,
-        ]
-        .into_iter()
-        .find(|s| s.used_width() > 0.0)
-        .and_then(|s| s.color)
-        .or(style.color)
-    } else {
-        None
-    };
-}
-
-pub(super) fn apply_overscroll_decl(style: &mut ComputedStyle, property: &str, v: &str) {
-    use super::transform_props::{OverscrollBehavior, OverscrollBehaviorPair};
-    match property {
-        "overscroll-behavior" => {
-            if let Some(pair) = OverscrollBehaviorPair::parse(v) {
-                style.overscroll_behavior = pair;
-            }
-        }
-        "overscroll-behavior-x" => {
-            if let Some(x) = OverscrollBehavior::parse(v) {
-                style.overscroll_behavior.x = x;
-            }
-        }
-        _ => {
-            if let Some(y) = OverscrollBehavior::parse(v) {
-                style.overscroll_behavior.y = y;
-            }
-        }
-    }
-}
-
-pub(super) fn apply_multicol_decl(
-    style: &mut ComputedStyle,
-    property: &str,
-    v: &str,
-    ctx: &LengthContext,
-) {
-    use super::border_props::BorderSideStyle;
-    use super::writing_bidi::{ColumnFill, ColumnRule, ColumnSpan, MulticolSpec};
-    let mc = style
-        .multicol
-        .get_or_insert_with(|| Box::new(MulticolSpec::default()));
-    match property {
-        "column-count" => {
-            if let Some(c) = MulticolSpec::parse_column_count(v) {
-                mc.column_count = c;
-            }
-        }
-        "column-width" => {
-            if let Some(w) = MulticolSpec::parse_column_width(v, ctx) {
-                mc.column_width = w;
-            }
-        }
-        "columns" => {
-            if let Some((w, c)) = MulticolSpec::parse_columns_shorthand(v, ctx) {
-                mc.column_width = w;
-                mc.column_count = c;
-            }
-        }
-        "column-rule" => {
-            if let Some(rule) = ColumnRule::parse(v, style.color, ctx) {
-                mc.column_rule = rule;
-            }
-        }
-        "column-rule-width" => {
-            if let Some(rule) = ColumnRule::parse(v, style.color, ctx) {
-                mc.column_rule.width = rule.width;
-            }
-        }
-        "column-rule-style" => {
-            if let Some(s) = BorderSideStyle::parse(v) {
-                mc.column_rule.style = s;
-            }
-        }
-        "column-rule-color" => {
-            if let Some(c) = parse_color_with_current(v, style.color) {
-                mc.column_rule.color = Some(c);
-            }
-        }
-        "column-span" => {
-            if let Some(s) = ColumnSpan::parse(v) {
-                mc.column_span = s;
-            }
-        }
-        "column-fill" => {
-            if let Some(f) = ColumnFill::parse(v) {
-                mc.column_fill = f;
-            }
-        }
-        _ => {}
-    }
-}
+pub(super) use super::parser_edges::{
+    apply_multicol_decl, apply_overscroll_decl, sync_legacy_border_fields,
+};

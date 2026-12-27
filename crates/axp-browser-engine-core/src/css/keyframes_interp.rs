@@ -4,19 +4,17 @@ use crate::layout::Viewport;
 
 use super::background_props::{CssFilter, DropShadowSpec};
 use super::background_props_effects::parse_filter;
-use super::background_props_fmt::format_filter;
-use super::background_props_parse::parse_background_position;
-use super::border_format::{format_box_shadows, format_color_css, parse_box_shadows_css};
+use super::border_format::format_color_css;
 use super::border_props::BoxShadow;
 use super::color::parse_color_with_current;
 use super::keyframes_interp_ext::{
     add_lengths, compose_transform, compose_transform_origin, fmt_length_clean, fmt_num_clean,
-    is_color_prop, try_interp_angle, try_interp_bg_pos_axis, try_interp_box_shadow,
-    try_interp_color, try_interp_filter, try_interp_length, try_interp_number, try_interp_position,
-    try_interp_transform, try_interp_transform_origin,
+    is_color_prop, join_non_none, try_canonical_endpoint, try_interp_angle, try_interp_bg_pos_axis,
+    try_interp_box_shadow, try_interp_color, try_interp_filter, try_interp_length,
+    try_interp_number, try_interp_position, try_interp_transform, try_interp_transform_origin,
 };
 pub(super) use super::keyframes_interp_ext::{format_transform_ops, format_transform_origin_css};
-use super::transform_props::{TransformOp, parse_transform_origin};
+use super::transform_props::TransformOp;
 use super::types::{Color, Length};
 use super::units::{LengthContext, parse_length_percentage, parse_number};
 use super::values::split_top_level_commas;
@@ -158,7 +156,9 @@ fn identity_op(op: TransformOp) -> Option<TransformOp> {
     let z = Length::Px(0.0);
     Some(match op {
         O::Matrix(_) => O::Matrix([1., 0., 0., 1., 0., 0.]),
-        O::Matrix3d(_) => O::Matrix3d([1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.]),
+        O::Matrix3d(_) => O::Matrix3d([
+            1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.,
+        ]),
         O::Translate(..) => O::Translate(z, z),
         O::TranslateX(_) => O::TranslateX(z),
         O::TranslateY(_) => O::TranslateY(z),
@@ -333,12 +333,24 @@ fn lerp_list<T: Clone>(
 #[must_use]
 #[allow(dead_code)]
 pub fn interpolate_box_shadows(from: &[BoxShadow], to: &[BoxShadow], t: f32) -> Vec<BoxShadow> {
-    let transparent = Color { r: 0, g: 0, b: 0, a: 0 };
+    let transparent = Color {
+        r: 0,
+        g: 0,
+        b: 0,
+        a: 0,
+    };
     lerp_list(
         from,
         to,
         t,
-        |s: &BoxShadow| BoxShadow { inset: s.inset, offset_x: 0.0, offset_y: 0.0, blur: 0.0, spread: 0.0, color: transparent },
+        |s: &BoxShadow| BoxShadow {
+            inset: s.inset,
+            offset_x: 0.0,
+            offset_y: 0.0,
+            blur: 0.0,
+            spread: 0.0,
+            color: transparent,
+        },
         |a, b, p| {
             (a.inset == b.inset).then(|| BoxShadow {
                 inset: a.inset,
@@ -364,7 +376,17 @@ pub(super) fn filter_identity(f: &CssFilter) -> CssFilter {
         F::Sepia(_) => F::Sepia(0.0),
         F::Invert(_) => F::Invert(0.0),
         F::HueRotate(_) => F::HueRotate(0.0),
-        F::DropShadow(_) => F::DropShadow(DropShadowSpec { offset_x: 0.0, offset_y: 0.0, blur: 0.0, color: Color { r: 0, g: 0, b: 0, a: 0 } }),
+        F::DropShadow(_) => F::DropShadow(DropShadowSpec {
+            offset_x: 0.0,
+            offset_y: 0.0,
+            blur: 0.0,
+            color: Color {
+                r: 0,
+                g: 0,
+                b: 0,
+                a: 0,
+            },
+        }),
         _ => f.clone(),
     }
 }
@@ -659,7 +681,7 @@ pub fn compose_css_value(
     let p = prop.trim().to_ascii_lowercase();
     if p == "filter" || p == "backdrop-filter" {
         if matches!(composite, KeyframeComposite::Accumulate) {
-            return super::anim_eval::try_accumulate_filter(base, val)
+            return super::anim_eval_props::try_accumulate_filter(base, val)
                 .unwrap_or_else(|| val.to_owned());
         }
         return join_non_none(base, val, " ");
@@ -675,15 +697,22 @@ pub fn compose_css_value(
     if p == "box-shadow" || p == "text-shadow" {
         return join_non_none(base, val, ", ");
     }
-    if let (Some(c0), Some(c1)) = (parse_color_with_current(base, None), parse_color_with_current(val, None)) {
+    if let (Some(c0), Some(c1)) = (
+        parse_color_with_current(base, None),
+        parse_color_with_current(val, None),
+    ) {
         return format_color_css(Color {
-            r: c0.r.saturating_add(c1.r), g: c0.g.saturating_add(c1.g),
-            b: c0.b.saturating_add(c1.b), a: c0.a.saturating_add(c1.a),
+            r: c0.r.saturating_add(c1.r),
+            g: c0.g.saturating_add(c1.g),
+            b: c0.b.saturating_add(c1.b),
+            a: c0.a.saturating_add(c1.a),
         });
     }
     let ctx = LengthContext::default();
-    if let (Some(l0), Some(l1)) = (parse_length_percentage(base, &ctx), parse_length_percentage(val, &ctx))
-        && let Some(sum) = add_lengths(l0, l1)
+    if let (Some(l0), Some(l1)) = (
+        parse_length_percentage(base, &ctx),
+        parse_length_percentage(val, &ctx),
+    ) && let Some(sum) = add_lengths(l0, l1)
     {
         return fmt_length_clean(sum);
     }
@@ -694,6 +723,7 @@ pub fn compose_css_value(
 }
 
 /// Interpolate two raw CSS property values at eased progress `t` without trailing spaces.
+#[cfg(test)]
 #[must_use]
 pub fn interpolate_css_value(prop: &str, from: &str, to: &str, t: f32) -> String {
     interpolate_css_value_with_options(prop, from, to, t, false)
@@ -701,7 +731,8 @@ pub fn interpolate_css_value(prop: &str, from: &str, to: &str, t: f32) -> String
 
 /// Interpolate two raw CSS property values at eased progress `t`, optionally allowing
 /// intrinsic sizing keyword interpolation (`interpolate-size: allow-keywords`).
-pub(super) fn interpolate_css_value_with_options(
+#[must_use]
+pub fn interpolate_css_value_with_options(
     prop: &str,
     from: &str,
     to: &str,
@@ -715,15 +746,26 @@ pub(super) fn interpolate_css_value_with_options(
     let p = prop.trim().to_ascii_lowercase();
     let is_min_max_size = matches!(
         p.as_str(),
-        "min-width" | "min-height" | "max-width" | "max-height"
-            | "min-block-size" | "min-inline-size" | "max-block-size" | "max-inline-size"
+        "min-width"
+            | "min-height"
+            | "max-width"
+            | "max-height"
+            | "min-block-size"
+            | "min-inline-size"
+            | "max-block-size"
+            | "max-inline-size"
     );
     if (t == 0.0 || t == 1.0)
         && !(allow_keywords && is_min_max_size)
         && !matches!(
             p.as_str(),
-            "box-shadow" | "filter" | "backdrop-filter" | "transform"
-                | "background-position-x" | "background-position-y"
+            "box-shadow"
+                | "text-shadow"
+                | "filter"
+                | "backdrop-filter"
+                | "transform"
+                | "background-position-x"
+                | "background-position-y"
         )
     {
         let raw = if t == 0.0 { f } else { b };
@@ -746,44 +788,6 @@ pub(super) fn interpolate_css_value_with_options(
         .or_else(|| try_interp_number(&p, f, b, t))
         .or_else(|| try_interp_color(f, b, t))
         .unwrap_or_else(|| if t < 0.5 { f } else { b }.to_owned())
-}
-
-fn join_non_none(base: &str, val: &str, sep: &str) -> String {
-    if base.eq_ignore_ascii_case("none") {
-        val.to_owned()
-    } else if val.eq_ignore_ascii_case("none") {
-        base.to_owned()
-    } else {
-        format!("{base}{sep}{val}")
-    }
-}
-
-fn try_canonical_endpoint(p: &str, raw: &str) -> Option<String> {
-    if is_color_prop(p) {
-        return parse_color_with_current(raw, None).map(format_color_css);
-    }
-    if p == "transform" {
-        return try_interp_transform(raw, raw, 0.0);
-    }
-    if p == "transform-origin" {
-        return parse_transform_origin(raw, &LengthContext::default())
-            .map(format_transform_origin_css);
-    }
-    if p == "box-shadow" {
-        return parse_box_shadows_css(raw, None, &LengthContext::default())
-            .map(|s| format_box_shadows(&s));
-    }
-    if p == "text-shadow" {
-        return super::anim_eval::try_interp_text_shadow(raw, raw, 0.0);
-    }
-    if p == "filter" || p == "backdrop-filter" {
-        return parse_filter(raw).map(|f| format_filter(&f));
-    }
-    if matches!(p, "background-position" | "object-position") {
-        let pos = parse_background_position(raw)?.into_iter().next()?;
-        return Some(format!("{} {}", fmt_length_clean(pos.x), fmt_length_clean(pos.y)));
-    }
-    None
 }
 
 #[cfg(test)]
@@ -1037,7 +1041,13 @@ mod tests {
         );
         // With interpolate-size: allow-keywords enabled, calc-size() interpolates.
         assert_eq!(
-            interpolate_css_value_with_options("max-block-size", "100px", "fit-content", -0.3, true),
+            interpolate_css_value_with_options(
+                "max-block-size",
+                "100px",
+                "fit-content",
+                -0.3,
+                true
+            ),
             "calc-size(fit-content, 130px + size * -0.3)"
         );
         assert_eq!(
@@ -1053,11 +1063,23 @@ mod tests {
             "calc-size(fit-content, 0px + size * 1)"
         );
         assert_eq!(
-            interpolate_css_value_with_options("max-inline-size", "max-content", "100px", -0.3, true),
+            interpolate_css_value_with_options(
+                "max-inline-size",
+                "max-content",
+                "100px",
+                -0.3,
+                true
+            ),
             "calc-size(max-content, -30px + size * 1.3)"
         );
         assert_eq!(
-            interpolate_css_value_with_options("max-inline-size", "max-content", "100px", 1.5, true),
+            interpolate_css_value_with_options(
+                "max-inline-size",
+                "max-content",
+                "100px",
+                1.5,
+                true
+            ),
             "calc-size(max-content, 150px + size * -0.5)"
         );
         assert_eq!(
