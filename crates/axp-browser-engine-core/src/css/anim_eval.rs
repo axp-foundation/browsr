@@ -1106,4 +1106,111 @@ mod tests {
             interpolate_css_value_with_options("column-rule-width", "3px", "13px", 0.5, false);
         assert_eq!(mid, "8px");
     }
+
+    #[test]
+    fn column_count_padding_and_background_image_interpolation_rules() {
+        // column-count interpolates as integer >= 1 and treats auto as non-interpolable.
+        assert_eq!(
+            interpolate_css_value_with_options("column-count", "10", "1", -0.5, false),
+            "15"
+        );
+        assert_eq!(
+            interpolate_css_value_with_options("column-count", "10", "1", 0.3, false),
+            "7"
+        );
+        assert_eq!(
+            interpolate_css_value_with_options("column-count", "10", "1", 0.7, false),
+            "4"
+        );
+        assert_eq!(
+            interpolate_css_value_with_options("column-count", "10", "1", 1.5, false),
+            "1"
+        );
+        assert!(is_non_interpolable_keyword_transition(
+            "column-count",
+            "auto",
+            "20",
+            false
+        ));
+        assert!(is_discrete_prop("background-image"));
+        assert_eq!(initial_kw_value("background-image"), Some("none"));
+        assert_eq!(initial_kw_value("padding"), Some("0px"));
+
+        // column-count initial/unset resets computed value to auto.
+        let mut style = ComputedStyle::default();
+        let mut flags = InheritedFlags::default();
+        apply_cascaded_declaration(&mut style, &mut flags, "column-count", "10");
+        assert_eq!(
+            extract_computed_prop(&style, "column-count").as_deref(),
+            Some("10")
+        );
+        apply_cascaded_declaration(&mut style, &mut flags, "column-count", "initial");
+        assert_eq!(
+            extract_computed_prop(&style, "column-count").as_deref(),
+            Some("auto")
+        );
+
+        // padding shorthand interpolates all 4 sides and clamps negative values.
+        assert_eq!(
+            interpolate_css_value_with_options(
+                "padding",
+                "20px 40px 60px 80px",
+                "30px 50px 70px 90px",
+                -0.3,
+                false
+            ),
+            "17px 37px 57px 77px"
+        );
+        assert_eq!(
+            interpolate_css_value_with_options("padding", "0px", "10px", -0.3, false),
+            "0px"
+        );
+        let base_pad = ComputedStyle {
+            padding: super::super::types::BoxEdges {
+                top: 10.0,
+                right: 10.0,
+                bottom: 10.0,
+                left: 10.0,
+            },
+            ..ComputedStyle::default()
+        };
+        assert_eq!(
+            resolve_kf_value(&base_pad, flags, "padding", "padding", "initial"),
+            "0px"
+        );
+        assert_eq!(
+            extract_computed_prop(&base_pad, "padding").as_deref(),
+            Some("10px")
+        );
+
+        // transition-property: padding expands to 4 longhands.
+        let dom = parse_html_chunked(r#"<html><body><div id="p"></div></body></html>"#);
+        let slot_idx = (0..dom.len() as u32)
+            .find(|&i| dom.get(i).and_then(|s| s.attr("id")) == Some("p"))
+            .expect("target slot");
+        let slot = dom.get(slot_idx).expect("slot");
+        let mut s0 = ComputedStyle::default();
+        apply_css_transitions(&dom, slot, &mut s0, flags);
+        let mut s1 = ComputedStyle {
+            padding: super::super::types::BoxEdges {
+                top: 20.0,
+                right: 40.0,
+                bottom: 60.0,
+                left: 80.0,
+            },
+            transitions: vec![TransitionSpec {
+                property: "padding".to_owned(),
+                duration_ms: 100_000.0,
+                timing_function: super::super::transitions::TimingFunction::Linear,
+                delay_ms: -50_000.0,
+                behavior: TransitionBehavior::Normal,
+            }],
+            ..ComputedStyle::default()
+        };
+        apply_css_transitions(&dom, slot, &mut s1, flags);
+        assert_eq!(
+            extract_computed_prop(&s1, "padding").as_deref(),
+            Some("10px 20px 30px 40px")
+        );
+    }
 }

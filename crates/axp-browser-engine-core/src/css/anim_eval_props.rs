@@ -159,6 +159,7 @@ fn extract_box_and_border_prop(s: &ComputedStyle, prop: &str, cur: Color) -> Opt
         "margin-right" => fmt_px(s.margin.right),
         "margin-bottom" => fmt_px(s.margin.bottom),
         "margin-left" => fmt_px(s.margin.left),
+        "padding" => fmt_padding_shorthand(s.padding),
         "padding-top" => fmt_px(s.padding.top),
         "padding-right" => fmt_px(s.padding.right),
         "padding-bottom" => fmt_px(s.padding.bottom),
@@ -274,6 +275,24 @@ fn logical_padding(s: &ComputedStyle, prop: &str) -> f32 {
         s.padding.bottom,
         s.padding.left,
     ][idx]
+}
+
+fn fmt_padding_shorthand(p: super::types::BoxEdges) -> String {
+    let (t, r, b, l) = (
+        fmt_px(p.top),
+        fmt_px(p.right),
+        fmt_px(p.bottom),
+        fmt_px(p.left),
+    );
+    if t == r && r == b && b == l {
+        t
+    } else if t == b && r == l {
+        format!("{t} {r}")
+    } else if r == l {
+        format!("{t} {r} {b}")
+    } else {
+        format!("{t} {r} {b} {l}")
+    }
 }
 
 fn fmt_px(px: f32) -> String {
@@ -427,7 +446,10 @@ pub(super) fn initial_kw_value(prop: &str) -> Option<&'static str> {
     match prop {
         "row-gap" | "column-gap" => Some("normal"),
         "text-shadow" | "clip-path" | "filter" | "backdrop-filter" | "font-size-adjust"
-        | "object-view-box" => Some("none"),
+        | "object-view-box" | "background-image" => Some("none"),
+        "padding" | "padding-top" | "padding-right" | "padding-bottom" | "padding-left" => {
+            Some("0px")
+        }
         "position" => Some("static"),
         "width" | "height" | "block-size" | "inline-size" | "min-width" | "min-height"
         | "min-block-size" | "min-inline-size" | "column-width" | "column-height"
@@ -564,7 +586,19 @@ pub(super) fn sync_transition_computed_prop(
     };
     match property {
         "column-count" | "column-width" | "columns" => {
-            if let Some(mc) = style.multicol.as_deref() {
+            if matches!(norm, "initial" | "unset") {
+                let mc = style
+                    .multicol
+                    .get_or_insert_with(|| Box::new(super::writing_bidi::MulticolSpec::default()));
+                if property != "column-width" {
+                    mc.column_count = None;
+                    set("column-count", "auto".to_owned());
+                }
+                if property != "column-count" {
+                    mc.column_width = None;
+                    set("column-width", "auto".to_owned());
+                }
+            } else if let Some(mc) = style.multicol.as_deref() {
                 if property != "column-width" {
                     set(
                         "column-count",
@@ -630,6 +664,43 @@ pub(super) fn sync_transition_computed_prop(
         }
         _ => {}
     }
+}
+
+/// Interpolate a 1..4-value `padding` shorthand list component-wise, clamping negative values.
+pub(super) fn try_interp_padding_shorthand(from: &str, to: &str, t: f32) -> Option<String> {
+    let ctx = super::units::LengthContext::default();
+    let parse_four = |raw: &str| {
+        let parts: Vec<Length> = raw
+            .split_ascii_whitespace()
+            .map(|tok| parse_interp_length("padding", tok, &ctx))
+            .collect::<Option<_>>()?;
+        match parts.as_slice() {
+            [a] => Some([*a, *a, *a, *a]),
+            [a, b] => Some([*a, *b, *a, *b]),
+            [a, b, c] => Some([*a, *b, *c, *b]),
+            [a, b, c, d] => Some([*a, *b, *c, *d]),
+            _ => None,
+        }
+    };
+    let (a, b) = (parse_four(from)?, parse_four(to)?);
+    let sides: [String; 4] = std::array::from_fn(|i| {
+        let mid = match super::keyframes_interp::interpolate_length(a[i], b[i], t) {
+            Length::Px(px) => Length::Px(px.max(0.0)),
+            Length::Percent(pct) => Length::Percent(pct.max(0.0)),
+            other => other,
+        };
+        fmt_len(mid)
+    });
+    let [top, right, bottom, left] = sides;
+    Some(if top == right && right == bottom && bottom == left {
+        top
+    } else if top == bottom && right == left {
+        format!("{top} {right}")
+    } else if right == left {
+        format!("{top} {right} {bottom}")
+    } else {
+        format!("{top} {right} {bottom} {left}")
+    })
 }
 
 fn fmt_display(d: Display) -> &'static str {

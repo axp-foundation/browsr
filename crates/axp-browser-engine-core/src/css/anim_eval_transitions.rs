@@ -213,7 +213,9 @@ fn has_matching_spec(specs: &[TransitionSpec], entry: &ActiveTransition) -> bool
             && spec.duration_ms > 0.0
             && spec.duration_ms + spec.delay_ms > 0.0
             && (spec.property.eq_ignore_ascii_case(&entry.property)
-                || spec.property.eq_ignore_ascii_case("all"))
+                || spec.property.eq_ignore_ascii_case("all")
+                || (spec.property.eq_ignore_ascii_case("padding")
+                    && entry.property.starts_with("padding-")))
             && (f64::from(spec.duration_ms.max(0.0)) - entry.duration_ms).abs() < 1e-6
             && (f64::from(spec.delay_ms) - entry.delay_ms).abs() < 1e-6
             && spec.timing_function.eq_bits(&entry.timing_function)
@@ -605,6 +607,32 @@ fn apply_single_transition(
     prop: &str,
     eased: f32,
 ) {
+    if prop == "padding" {
+        for side in [
+            "padding-top",
+            "padding-right",
+            "padding-bottom",
+            "padding-left",
+        ] {
+            apply_single_transition(
+                dom_ptr,
+                slot_index,
+                generation,
+                prev,
+                next,
+                prev_custom,
+                next_custom,
+                prev_sizing,
+                next_sizing,
+                out,
+                flags,
+                spec,
+                side,
+                eased,
+            );
+        }
+        return;
+    }
     if prop.starts_with("--") {
         let (Some(from_val), Some(to_val)) = (prev_custom.get(prop), next_custom.get(prop)) else {
             return;
@@ -711,6 +739,9 @@ pub(super) fn is_non_interpolable_keyword_transition(
     if matches!(prop, "filter" | "backdrop-filter") {
         return filters_are_discrete(from_val, to_val);
     }
+    if prop == "column-count" && (from_val == "auto" || to_val == "auto") {
+        return true;
+    }
     if matches!(prop, "row-gap" | "column-gap") && (from_val == "normal" || to_val == "normal") {
         return true;
     }
@@ -735,7 +766,12 @@ pub(super) fn is_non_interpolable_keyword_transition(
 pub(super) fn is_discrete_prop(prop: &str) -> bool {
     matches!(
         prop,
-        "display" | "visibility" | "position" | "text-decoration-line" | "text-decoration-style"
+        "display"
+            | "visibility"
+            | "position"
+            | "text-decoration-line"
+            | "text-decoration-style"
+            | "background-image"
     )
 }
 

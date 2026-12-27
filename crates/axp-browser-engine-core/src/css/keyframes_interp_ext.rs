@@ -743,6 +743,7 @@ pub(super) fn try_interp_number(prop: &str, from: &str, to: &str, t: f32) -> Opt
         "opacity" => mid.clamp(0.0, 1.0),
         "font-weight" => mid.clamp(1.0, 1000.0),
         "line-height" => mid.max(0.0),
+        "column-count" => mid.round().max(1.0),
         _ => mid,
     };
     Some(fmt_num_clean(clamped))
