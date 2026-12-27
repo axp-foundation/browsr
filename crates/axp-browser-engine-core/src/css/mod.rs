@@ -60,6 +60,7 @@ mod table_props;
 mod text_props;
 mod token_serialize;
 mod transform_props;
+mod transform_translate;
 mod transitions;
 mod types;
 mod types_values;

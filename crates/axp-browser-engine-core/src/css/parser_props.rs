@@ -340,6 +340,28 @@ fn apply_visual_effect_decl(
                     .insert("mask-repeat".to_owned(), format_background_repeat(&repeats));
             }
         }
+        "translate" => {
+            let ctx = LengthContext {
+                font_size: style.font_size,
+                root_font_size: style.root_font_size,
+                viewport_width: 1280.0,
+                viewport_height: 720.0,
+            };
+            if let Some(formatted) =
+                super::transform_translate::parse_translate_property(raw_value, &ctx)
+            {
+                if formatted == "none" {
+                    if let Some(map) = &mut style.computed_colors {
+                        map.remove("translate");
+                    }
+                } else {
+                    style
+                        .computed_colors
+                        .get_or_insert_with(Box::default)
+                        .insert("translate".to_owned(), formatted);
+                }
+            }
+        }
         "list-style-image" => {
             if let Some(img) = parse_list_style_image(raw_value) {
                 style.list_style_image =
