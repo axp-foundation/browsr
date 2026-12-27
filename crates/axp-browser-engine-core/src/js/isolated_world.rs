@@ -143,6 +143,7 @@ pub fn execute_isolated_content_scripts(
     });
     if let Err(err) = install_res {
         if let Ok(mut guard) = shared.try_borrow_mut() {
+            crate::js::iframe::swap_active_doc(&mut guard, None);
             *dom = std::mem::take(&mut guard.dom);
         }
         return Err(CoreEngineError::Script(err.to_string()));
@@ -173,6 +174,7 @@ pub fn execute_isolated_content_scripts(
 
     let (dom_mutated, console_logs) = match shared.try_borrow_mut() {
         Ok(mut bridge) => {
+            crate::js::iframe::swap_active_doc(&mut bridge, None);
             *dom = std::mem::take(&mut bridge.dom);
             (bridge.dom_mutated, std::mem::take(&mut bridge.console_logs))
         }

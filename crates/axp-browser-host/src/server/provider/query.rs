@@ -42,6 +42,7 @@ pub(crate) async fn handle_query<A: EngineAdapter + 'static>(
         .subsystems()
         .check_agent_modality(session_id, tab_id, &tab.profile_id, ModalityKind::Semantic)
         .map_err(map_host_err)?;
+    let tab = state.commands().wake_tab(tab).await.map_err(map_host_err)?;
 
     let Some(collected) = run_subtree_query(state, &tab, tab_id, &query).await? else {
         return InProcessOutput::json(&json!({

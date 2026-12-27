@@ -43,6 +43,7 @@ impl SocketPairAdapter {
                 referrer: referrer.to_owned(),
                 url: url.to_owned(),
                 html: html.to_owned(),
+                top_url: top_url.to_owned(),
                 local_storage_seed,
                 idb_seed,
             })
@@ -58,6 +59,8 @@ impl SocketPairAdapter {
         self.persist_child_frame_local_storage_writes(top_url, url, navigated.local_storage_writes);
         self.persist_child_idb_ops(top_url, url, &navigated.idb_ops);
         self.record_frame_nav(&navigated.state).await;
+        self.record_frame_top_url(navigated.state.frame_id, top_url)
+            .await;
         Ok((navigated.state, outbound))
     }
 
@@ -194,14 +197,19 @@ impl SocketPairAdapter {
 
     /// Push a same-site document directly into this renderer process without OOPIF routing,
     /// returning any outbound cross-process messages produced while running its scripts.
+    ///
+    /// `navigated_slot` names the `<iframe>` when its frame navigated away from its `src`.
     pub(crate) async fn push_same_site_document_direct(
         &self,
         frame_id: u64,
         base_url: &str,
         item: &super::net_bridge::FetchedSubresource,
+        navigated_slot: Option<u32>,
     ) -> Vec<WireCrossProcessMessage> {
         let stream_id = self.next_stream_id.fetch_add(1, Ordering::Relaxed);
         let mut headers = super::net_bridge::build_subresource_headers(item, frame_id);
+        headers
+            .extend(navigated_slot.map(|slot| ("x-axp-oopif-slot".to_owned(), slot.to_string())));
         let effective = item
             .final_url
             .as_deref()
@@ -211,7 +219,8 @@ impl SocketPairAdapter {
         if let Some(child_url) = effective {
             self.record_committed_frame_origin(frame_id, &child_url)
                 .await;
-            let child_seed = self.load_child_local_storage_seed(base_url, &child_url);
+            let top_url = self.storage_top_url(frame_id, base_url).await;
+            let child_seed = self.load_child_local_storage_seed(&top_url, &child_url);
             if !child_seed.is_empty()
                 && let Ok(encoded) = serde_json::to_string(&child_seed)
                 && encoded.len() <= 32 * 1024
@@ -226,13 +235,8 @@ impl SocketPairAdapter {
             .await
         {
             Ok((writes, child_writes, xproc, idb_ops)) => {
-                self.persist_local_storage_writes(base_url, writes);
-                self.persist_idb_ops(base_url, &idb_ops);
-                if !child_writes.is_empty() {
-                    let committed = self.frame_committed_origins(frame_id).await;
-                    let _ =
-                        self.persist_child_local_storage_writes(base_url, &committed, child_writes);
-                }
+                self.persist_frame_storage(frame_id, base_url, writes, child_writes, &idb_ops)
+                    .await;
                 xproc
             }
             Err(_) => Vec::new(),
@@ -311,6 +315,30 @@ impl SocketPairAdapter {
             }
         }
         Ok((writes, child_writes, xproc, idb_ops))
+    }
+
+    /// Show the error document in the `<iframe>` at `iframe_slot` of `frame_id`.
+    pub(crate) async fn push_iframe_error_document(
+        &self,
+        frame_id: u64,
+        item: &super::net_bridge::FetchedSubresource,
+        iframe_slot: u32,
+    ) {
+        let stream_id = self.next_stream_id.fetch_add(1, Ordering::Relaxed);
+        let mut headers = super::net_bridge::build_subresource_headers(item, frame_id);
+        headers.push(("content-type".to_owned(), "text/html".to_owned()));
+        headers.push(("x-axp-replace-crashed".to_owned(), "1".to_owned()));
+        headers.push(("x-axp-oopif-slot".to_owned(), iframe_slot.to_string()));
+        let body = CRASHED_SITE_ERROR_HTML.as_bytes();
+        let _ = self
+            .push_subresource_with_headers(stream_id, 200, headers, body)
+            .await;
+    }
+
+    /// Close `frame_id` in this renderer. The other frames of its tab stay open.
+    pub(crate) async fn close_frame(&self, frame_id: u64) {
+        let _ = self.call(HostToRenderer::CloseFrame { frame_id }).await;
+        self.forget_frame(frame_id).await;
     }
 
     /// Push only a lightweight OOPIF placeholder document for a cross-site iframe slot.

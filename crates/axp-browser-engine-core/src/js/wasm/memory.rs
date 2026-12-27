@@ -8,8 +8,7 @@ use ecmar::{EcmaResult, Handle, HostData, JsValue, Vm};
 use wasmtime::{AsContext, Memory, MemoryType};
 
 use crate::js::ecmar_rt::{
-    alloc_object_with_proto, arg, define_accessor, define_method, get_vm_data, js_num, range_error,
-    type_error,
+    alloc_object_with_proto, arg, define_accessor, define_method, js_num, range_error, type_error,
 };
 
 use super::install::{
@@ -59,7 +58,8 @@ pub(super) fn wasm_memory_ctor(
 }
 
 pub(super) fn build_memory_object(vm: &mut Vm, memory: Memory) -> EcmaResult<Handle> {
-    let proto = get_vm_data::<WasmRuntimeData>(vm).map(|r| r.memory_proto);
+    let proto =
+        crate::js::internal_roots::get_realm_state::<WasmRuntimeData>(vm).map(|r| r.memory_proto);
     let obj = alloc_object_with_proto(vm, proto)?;
     vm.set_host_data(
         obj,
@@ -128,7 +128,7 @@ fn make_buffer_read_hook(
 }
 
 pub(super) fn refresh_js_memory_buffer(vm: &mut Vm, mem_obj: Handle) -> EcmaResult<Handle> {
-    let rt = get_vm_data::<WasmRuntimeData>(vm)
+    let rt = crate::js::internal_roots::get_realm_state::<WasmRuntimeData>(vm)
         .ok_or_else(|| type_error("WebAssembly not initialized"))?
         .clone();
     let (memory, cached, wasm_dirty) = {

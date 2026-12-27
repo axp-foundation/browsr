@@ -6,9 +6,7 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use axp_browser_host::{
-    ActorContext, BrowserServerState, EngineAdapter, ExecOptions, LiveTabScheduler, TabFrameUpdate,
-};
+use axp_browser_host::{BrowserServerState, EngineAdapter, LiveTabScheduler, TabFrameUpdate};
 use axp_browser_present::{ViewerInputEvent, validate_canvas_budget};
 use axp_browser_proto::ShellControlCommand;
 use axp_browser_shell::{ShellLaunchConfig, run_desktop_shell};
@@ -18,9 +16,9 @@ use crate::desktop_control::{
 };
 use crate::desktop_downloads::{self, DesktopDownloads};
 use crate::desktop_session::{
-    CrashLog, DesktopSessionConfig, RendererWatch, start_desktop_session,
+    CrashLog, DesktopSessionConfig, RendererWatch, end_tabs, start_desktop_session,
 };
-use crate::desktop_settings::{DesktopControlState, resolve_default_tab_url};
+use crate::desktop_settings::{DesktopControlState, load_extra_settings, resolve_default_tab_url};
 use crate::desktop_transport::{
     BoundSidebandListener, DesktopLaunchEndpoints, DesktopSidebandSession, DesktopTransportConfig,
     bind_desktop_endpoints, spawn_control_accept_task,
@@ -141,6 +139,7 @@ fn run_desktop_with_transport(
         data_dir: browser_dir,
         profile_id: profile.clone(),
         target_url: target_url.clone(),
+        explicit_url,
         width,
         height,
         allow_loopback,
@@ -283,17 +282,12 @@ async fn host_session_loop(
 
     ctrl_task.abort();
     let _ = ctrl_task.await;
-    let _ = tokio::time::timeout(Duration::from_millis(150), async {
-        let open_tabs = session.state.commands().list_tabs(None).await;
-        for tab in open_tabs {
-            let _ = session
-                .state
-                .commands()
-                .close_tab(&ActorContext::Human, tab.tab_id, &ExecOptions::default())
-                .await;
-        }
-    })
-    .await;
+    let extra = session
+        .profile_dir
+        .as_deref()
+        .map(load_extra_settings)
+        .unwrap_or_default();
+    end_tabs(&session.state, &extra).await;
     drop(session.state);
     session.renderer.shutdown().await;
     res
@@ -603,7 +597,7 @@ async fn emit_active_updates<A: EngineAdapter + 'static>(
 mod tests {
     use super::*;
     use axp_browser_engine_core::CoreRenderer;
-    use axp_browser_host::{BrowserServerOptions, SocketPairAdapter};
+    use axp_browser_host::{ActorContext, BrowserServerOptions, ExecOptions, SocketPairAdapter};
     use axp_browser_ipc::FramedTransport;
     use axp_browser_present::{TcpSidebandClient, ViewerInputEvent};
     use axp_browser_proto::ShellControlRequest;
@@ -636,6 +630,7 @@ mod tests {
                 data_dir: data_dir.clone(),
                 profile_id: "default".to_owned(),
                 target_url,
+                explicit_url: true,
                 width: 320,
                 height: 200,
                 allow_loopback: true,

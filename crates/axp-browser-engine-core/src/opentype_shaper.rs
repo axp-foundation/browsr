@@ -124,22 +124,17 @@ pub fn shape_run_opentype_with_features(
     axes: VariableAxisConfig,
     feature_overrides: &[([u8; 4], u32)],
 ) -> Vec<PositionedGlyph> {
-    let _guard =
-        (!feature_overrides.is_empty()).then(|| FeatureOverrideGuard::push(feature_overrides));
-    shape_run_opentype_detailed(font, text, script, dir, font_px, axes).glyphs
-}
-
-/// Shape a contiguous run and track which glyphs were adjusted by `GPOS`.
-#[must_use]
-pub(crate) fn shape_run_opentype_detailed(
-    font: &FontRef<'_>,
-    text: &str,
-    script: ScriptKind,
-    dir: TextDirection,
-    font_px: f32,
-    axes: VariableAxisConfig,
-) -> DetailedShapedRun {
-    shape_run_opentype_detailed_identified(font, None, text, script, dir, font_px, axes)
+    shape_run_detailed(
+        font,
+        None,
+        text,
+        script,
+        dir,
+        font_px,
+        axes,
+        feature_overrides,
+    )
+    .glyphs
 }
 
 /// Shape a contiguous run using an optional load-time [`FontId`] for cached lookup tables.
@@ -153,6 +148,20 @@ pub(crate) fn shape_run_opentype_detailed_identified(
     font_px: f32,
     axes: VariableAxisConfig,
 ) -> DetailedShapedRun {
+    shape_run_detailed(font, font_id, text, script, dir, font_px, axes, &[])
+}
+
+#[allow(clippy::too_many_arguments)]
+fn shape_run_detailed(
+    font: &FontRef<'_>,
+    font_id: Option<FontId>,
+    text: &str,
+    script: ScriptKind,
+    dir: TextDirection,
+    font_px: f32,
+    axes: VariableAxisConfig,
+    feature_overrides: &[([u8; 4], u32)],
+) -> DetailedShapedRun {
     if text.is_empty() || !font_px.is_finite() || font_px <= 0.0 {
         return DetailedShapedRun {
             glyphs: Vec::new(),
@@ -161,7 +170,14 @@ pub(crate) fn shape_run_opentype_detailed_identified(
         };
     }
 
-    let resolved_id = font_id.or_else(|| bundled_font_id_for_bytes(font.data().as_bytes()));
+    // Feature overrides skip the shared cache, which is keyed without them.
+    let _guard =
+        (!feature_overrides.is_empty()).then(|| FeatureOverrideGuard::push(feature_overrides));
+    let resolved_id = if feature_overrides.is_empty() {
+        font_id.or_else(|| bundled_font_id_for_bytes(font.data().as_bytes()))
+    } else {
+        None
+    };
     let cached_prepared = resolved_id.map(|id| prepared_script_tables(font, id, script));
     let uncached_prepared = if cached_prepared.is_none() {
         Some(build_script_tables_uncached(font, script))

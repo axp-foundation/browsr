@@ -8,8 +8,7 @@ use ecmar::{EcmaResult, Handle, HeapKind, HostData, JsValue, PropertyAttributes,
 
 use crate::js::ecmar_rt::{
     alloc_array, alloc_object, alloc_object_with_proto, arg, arg_str, define_method, get_this_data,
-    get_vm_data, install_host_data_object, js_bool, js_null, js_num, js_str, js_undef,
-    pin_internal_gc_root, set_prop, set_vm_data, type_error,
+    install_host_data_object, js_bool, js_null, js_num, js_str, js_undef, set_prop, type_error,
 };
 use crate::js::element::make_element_object;
 
@@ -79,7 +78,7 @@ pub(super) fn symbol_key_from_value(vm: &Vm, val: JsValue) -> Option<String> {
 }
 
 pub(super) fn collection_intrinsics(vm: &Vm) -> Option<&CollectionIntrinsics> {
-    let root = get_vm_data::<CollectionIntrinsicsRoot>(vm)?.0;
+    let root = crate::js::internal_roots::get_realm_state::<CollectionIntrinsicsRoot>(vm)?.0;
     vm.host_data::<CollectionIntrinsics>(root)
 }
 
@@ -591,8 +590,8 @@ pub(crate) fn install_collection_protos(
             array_entries,
         },
     )?;
-    pin_internal_gc_root(vm, holder);
-    set_vm_data(vm, CollectionIntrinsicsRoot(holder));
+    crate::js::internal_roots::pin_realm_gc_root(vm, holder);
+    crate::js::internal_roots::set_realm_state(vm, CollectionIntrinsicsRoot(holder));
     Ok(())
 }
 

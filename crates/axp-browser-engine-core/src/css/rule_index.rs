@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::sync::Arc;
 
-use crate::dom::SlabDom;
+use crate::dom::{NO_NODE, SlabDom};
 use crate::font_face::FontFaceRegistry;
 
 use super::at_rules::{LayerRegistry, MediaEnv, media_query_matches};
@@ -191,7 +191,17 @@ pub(super) fn get_or_compile_ruleset(
         return hit;
     }
 
-    let style_slot_texts = super::single_style::collect_style_slot_texts_fast(dom);
+    let style_slot_texts: Vec<(u32, String, Option<u32>)> =
+        super::single_style::collect_style_slot_texts_fast(dom)
+            .into_iter()
+            .map(|(slot_idx, css)| {
+                let owner_parent = dom
+                    .get(slot_idx)
+                    .map(|s| s.parent)
+                    .filter(|&p| p != NO_NODE);
+                (slot_idx, css, owner_parent)
+            })
+            .collect();
     let import_store = dom.css_imports.as_deref();
     let import_rev = import_store.map_or(0, CssImportStore::revision);
     let key = compute_ruleset_cache_key(&style_slot_texts, extra_css, env_key, import_rev);
@@ -235,7 +245,7 @@ fn hash_extra_css(extra_css: &[&str]) -> u64 {
 }
 
 fn compute_ruleset_cache_key(
-    style_slot_texts: &[(u32, String)],
+    style_slot_texts: &[(u32, String, Option<u32>)],
     extra_css: &[&str],
     media_env_key: u64,
     import_rev: u64,
@@ -243,13 +253,19 @@ fn compute_ruleset_cache_key(
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     let mut sheet_count = 0usize;
     let mut total_bytes = 0usize;
-    for css in style_slot_texts
+    for (css, owner_parent) in style_slot_texts
         .iter()
-        .map(|(_, s)| s.as_str())
-        .chain(extra_css.iter().copied())
+        .map(|(_, css, owner)| (css.as_str(), *owner))
+        .chain(extra_css.iter().copied().map(|css| (css, None)))
     {
         let h = fnv1a_hash(css.as_bytes());
-        for b in h.to_le_bytes().into_iter().chain(css.len().to_le_bytes()) {
+        let owner_bytes = owner_parent.unwrap_or(NO_NODE).to_le_bytes();
+        for b in h
+            .to_le_bytes()
+            .into_iter()
+            .chain(css.len().to_le_bytes())
+            .chain(owner_bytes)
+        {
             hash ^= u64::from(b);
             hash = hash.wrapping_mul(0x0100_0000_01b3);
         }
@@ -271,7 +287,7 @@ fn compute_ruleset_cache_key(
 }
 
 fn compile_ruleset_from_sheets(
-    style_slot_texts: &[(u32, String)],
+    style_slot_texts: &[(u32, String, Option<u32>)],
     extra_css: &[&str],
     import_store: Option<&CssImportStore>,
     env: &MediaEnv,
@@ -282,7 +298,7 @@ fn compile_ruleset_from_sheets(
     let mut properties = PropertyRegistry::new();
     let mut next_order = 0usize;
     let mut ancestors = Vec::new();
-    for (slot_idx, css) in style_slot_texts {
+    for (slot_idx, css, owner_parent) in style_slot_texts {
         let sheet = parse_stylesheet_cached(css, env, env_key);
         let base_url = import_store.and_then(|s| {
             s.style_base_url(*slot_idx)
@@ -298,7 +314,7 @@ fn compile_ruleset_from_sheets(
             next_order: &mut next_order,
             ancestors: &mut ancestors,
         };
-        merge_sheet_with_imports(&sheet, base_url, 0, &mut ctx);
+        merge_sheet_with_imports(&sheet, base_url, *owner_parent, 0, &mut ctx);
     }
     for css in extra_css {
         let sheet = parse_stylesheet_cached(css, env, env_key);
@@ -306,6 +322,7 @@ fn compile_ruleset_from_sheets(
             &sheet,
             &mut layers,
             &mut properties,
+            None,
             None,
             &mut rules,
             &mut next_order,
@@ -321,7 +338,7 @@ fn compile_ruleset_from_sheets(
     let has_container_queries = rules.iter().any(|r| r.container_query.is_some());
     let has_pseudo_element_rules = rules_have_pseudo_elements(&rules);
     let rule_set = RuleSet::from_rules(&rules);
-    let style_texts: Vec<String> = style_slot_texts.iter().map(|(_, s)| s.clone()).collect();
+    let style_texts: Vec<String> = style_slot_texts.iter().map(|(_, s, _)| s.clone()).collect();
     let keyframes =
         super::keyframes::collect_keyframes_for_texts(&style_texts, extra_css, env, env_key);
     CompiledRuleSet {
@@ -426,6 +443,7 @@ struct ImportMergeContext<'a> {
 fn merge_sheet_with_imports(
     sheet: &ParsedSheet,
     base_url: Option<&str>,
+    owner_parent: Option<u32>,
     depth: usize,
     ctx: &mut ImportMergeContext<'_>,
 ) {
@@ -456,7 +474,13 @@ fn merge_sheet_with_imports(
             };
             let imported_sheet = parse_stylesheet_cached(imported_css, ctx.env, ctx.env_key);
             ctx.ancestors.push(resolved.clone());
-            merge_sheet_with_imports(&imported_sheet, Some(&resolved), depth + 1, ctx);
+            merge_sheet_with_imports(
+                &imported_sheet,
+                Some(&resolved),
+                owner_parent,
+                depth + 1,
+                ctx,
+            );
             ctx.ancestors.pop();
         }
         if depth == 0 {
@@ -468,6 +492,7 @@ fn merge_sheet_with_imports(
         ctx.layers,
         ctx.properties,
         None,
+        owner_parent,
         ctx.out_rules,
         ctx.next_order,
     );
@@ -480,6 +505,7 @@ pub(super) fn merge_parsed_sheet(
     layers: &mut LayerRegistry,
     properties: &mut PropertyRegistry,
     out_font_faces: Option<&mut FontFaceRegistry>,
+    owner_parent: Option<u32>,
     out_rules: &mut Vec<StyleRule>,
     next_order: &mut usize,
 ) {
@@ -503,6 +529,9 @@ pub(super) fn merge_parsed_sheet(
     out_rules.reserve(sheet.rules.len());
     for rule in &sheet.rules {
         let mut cloned = rule.clone();
+        if let Some(ref mut scope) = cloned.scope {
+            scope.set_owner_parent(owner_parent);
+        }
         cloned.layer_rank = rule.layer_rank.and_then(|r| rank_map.get(r).copied());
         cloned.order = *next_order;
         *next_order = next_order.saturating_add(1);

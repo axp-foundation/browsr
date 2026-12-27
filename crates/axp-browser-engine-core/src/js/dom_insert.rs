@@ -640,6 +640,16 @@ pub(crate) fn dom_insert_nodes(
             // HTML `<script>` children changed steps: appending text into a connected empty
             // `<script>` element prepares and executes it synchronously.
             crate::js::dom_extras::maybe_exec_inline_script(vm, &parent);
+            crate::js::iframe_src::maybe_load_connected_blob_iframes(
+                vm,
+                parent.doc_id,
+                &plan.moved,
+            );
+            crate::js::dom_insert_helpers::maybe_fire_connected_style_load(
+                vm,
+                parent.doc_id,
+                &plan.moved,
+            );
         }
         if plan.parent_has_shadow {
             crate::js::dom_extras::notify_slotchange(vm, &parent);

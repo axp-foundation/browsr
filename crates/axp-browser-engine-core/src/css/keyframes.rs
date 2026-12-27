@@ -420,13 +420,65 @@ pub(super) fn apply_animation_declaration(
     true
 }
 
+#[derive(Default)]
+struct AnimationSlots {
+    fill: bool,
+    tf: bool,
+    dir: bool,
+    ps: bool,
+    ic: bool,
+}
+
+impl AnimationSlots {
+    fn any(&self) -> bool {
+        self.fill || self.tf || self.dir || self.ps || self.ic
+    }
+}
+
+fn try_assign_animation_slot(
+    spec: &mut AnimationSpec,
+    slots: &mut AnimationSlots,
+    lower: &str,
+) -> bool {
+    if !slots.fill
+        && let Some(mode) = AnimationFillMode::parse(lower)
+    {
+        spec.fill_mode = mode;
+        slots.fill = true;
+    } else if !slots.tf
+        && let Some(tf) = TimingFunction::parse(lower)
+    {
+        spec.timing_function = tf;
+        slots.tf = true;
+    } else if !slots.dir
+        && let Some(dir) = AnimationDirection::parse(lower)
+    {
+        spec.direction = dir;
+        slots.dir = true;
+    } else if !slots.ps
+        && let Some(ps) = AnimationPlayState::parse(lower)
+    {
+        spec.play_state = ps;
+        slots.ps = true;
+    } else if !slots.ic
+        && let Some(ic) = AnimationIterationCount::parse(lower)
+    {
+        spec.iteration_count = ic;
+        slots.ic = true;
+    } else {
+        return false;
+    }
+    true
+}
+
 fn parse_animation_shorthand(raw: &str) -> Option<AnimationSpec> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("none") {
         return None;
     }
     let first_item = split_top_level_commas(trimmed).into_iter().next()?;
-    let (mut spec, mut times) = (AnimationSpec::default(), 0u8);
+    let (mut spec, mut slots, mut times) =
+        (AnimationSpec::default(), AnimationSlots::default(), 0u8);
     for token in split_top_level_whitespace(first_item) {
         let lower = token.to_ascii_lowercase();
         if let Some(ms) = parse_time_ms(&lower) {
@@ -436,24 +488,20 @@ fn parse_animation_shorthand(raw: &str) -> Option<AnimationSpec> {
                 spec.delay_ms = ms;
             }
             times = times.saturating_add(1);
-        } else if let Some(mode) = AnimationFillMode::parse(&lower) {
-            spec.fill_mode = mode;
-        } else if let Some(tf) = TimingFunction::parse(&lower) {
-            spec.timing_function = tf;
-        } else if let Some(dir) = AnimationDirection::parse(&lower) {
-            spec.direction = dir;
-        } else if let Some(ps) = AnimationPlayState::parse(&lower) {
-            spec.play_state = ps;
-        } else if let Some(ic) = AnimationIterationCount::parse(&lower) {
-            spec.iteration_count = ic;
-        } else if !is_animation_keyword_or_fn(&lower) && spec.name.is_none() {
+        } else if try_assign_animation_slot(&mut spec, &mut slots, &lower) {
+            continue;
+        } else if spec.name.is_none()
+            && !lower.ends_with(')')
+            && !lower.eq_ignore_ascii_case("none")
+            && lower.parse::<f32>().is_err()
+        {
             let u = unquote_ident(token);
             if !u.is_empty() {
                 spec.name = Some(u.to_owned());
             }
         }
     }
-    (spec.name.is_some() || spec.fill_mode != AnimationFillMode::None).then_some(spec)
+    (spec.name.is_some() || slots.any() || times > 0).then_some(spec)
 }
 
 pub(super) fn parse_time_ms(value: &str) -> Option<f32> {
@@ -467,31 +515,6 @@ pub(super) fn parse_time_ms(value: &str) -> Option<f32> {
         .ok()
         .map(|n| n * 1000.0)
         .filter(|n| n.is_finite())
-}
-
-fn is_animation_keyword_or_fn(lower: &str) -> bool {
-    lower.starts_with("cubic-bezier(")
-        || lower.starts_with("steps(")
-        || lower.starts_with("linear(")
-        || matches!(
-            lower,
-            "linear"
-                | "ease"
-                | "ease-in"
-                | "ease-out"
-                | "ease-in-out"
-                | "step-start"
-                | "step-end"
-                | "infinite"
-                | "normal"
-                | "reverse"
-                | "alternate"
-                | "alternate-reverse"
-                | "running"
-                | "paused"
-                | "auto"
-        )
-        || lower.parse::<f32>().is_ok()
 }
 
 /// Apply the final (`100%`/`to`) keyframe declarations using the default viewport (`1280x720`).
@@ -681,5 +704,43 @@ mod tests {
             style.animation.as_deref().map(|s| s.timing_function),
             Some(TimingFunction::CubicBezier(0.0, -0.4, 1.0, -0.4))
         );
+    }
+
+    #[test]
+    fn shorthand_assigns_duplicate_keywords_to_name_and_preserves_single_keywords() {
+        let dup_cases = [
+            ("ease ease", "ease"),
+            ("ease linear", "linear"),
+            ("infinite infinite", "infinite"),
+            ("none forwards", "forwards"),
+            ("normal normal", "normal"),
+            ("normal reverse", "reverse"),
+            ("running running", "running"),
+            ("running paused", "paused"),
+        ];
+        for (input, expected_name) in dup_cases {
+            let spec = parse_animation_shorthand(input).expect("spec");
+            assert_eq!(spec.name.as_deref(), Some(expected_name), "input={input}");
+        }
+        let ease_in = parse_animation_shorthand("0s ease-in 0s 1 normal none running none")
+            .expect("ease-in roundtrip");
+        assert_eq!(ease_in.name, None);
+        assert_eq!(ease_in.timing_function, TimingFunction::EaseIn);
+        assert!(parse_animation_shorthand("infinite").is_some_and(
+            |s| s.name.is_none() && s.iteration_count == AnimationIterationCount::Infinite
+        ));
+        assert!(
+            parse_animation_shorthand("forwards")
+                .is_some_and(|s| s.name.is_none() && s.fill_mode == AnimationFillMode::Forwards)
+        );
+        assert!(
+            parse_animation_shorthand("reverse")
+                .is_some_and(|s| s.name.is_none() && s.direction == AnimationDirection::Reverse)
+        );
+        assert!(
+            parse_animation_shorthand("paused")
+                .is_some_and(|s| s.name.is_none() && s.play_state == AnimationPlayState::Paused)
+        );
+        assert!(parse_animation_shorthand("none").is_none());
     }
 }

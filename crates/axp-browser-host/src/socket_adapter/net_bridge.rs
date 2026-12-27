@@ -14,9 +14,9 @@ use http::Method;
 use crate::adapter::ActionResult;
 use crate::error::HostError;
 pub(crate) use crate::socket_adapter::url_util::{
-    FetchedSubresource, OriginTuple, build_subresource_headers, failed_fetch_subresource,
-    failed_image_subresource, failed_script_subresource, format_origin, host_key_for_url,
-    parse_origin, resolve_subresource_url, should_fetch_url,
+    FetchedSubresource, OriginTuple, build_subresource_headers, failed_document_subresource,
+    failed_fetch_subresource, failed_image_subresource, failed_script_subresource, format_origin,
+    host_key_for_url, parse_origin, resolve_subresource_url, should_fetch_url,
 };
 use crate::socket_adapter::url_util::{
     MAX_FETCH_RESPONSE_HEADERS, extract_raw_cache_headers, fail_subresource_outcome, is_data_url,
@@ -501,11 +501,7 @@ pub(super) async fn fetch_single_subresource(
 ) -> Option<FetchedSubresource> {
     let (kind, request_id, credentials) = (hint.kind, hint.request_id, hint.credentials);
     let raw_url = std::mem::take(&mut hint.raw_url);
-    let (is_fetch, is_script, is_image) = (
-        kind == WireSubresourceKind::Fetch,
-        kind == WireSubresourceKind::Script,
-        kind == WireSubresourceKind::Image,
-    );
+    let is_fetch = kind == WireSubresourceKind::Fetch;
     let method_str = normalized_fetch_method(hint.method.as_deref());
     let body_hash = fetch_body_hash(kind, hint.body.as_deref());
     let fail = |to| {
@@ -573,8 +569,14 @@ pub(super) async fn fetch_single_subresource(
     {
         return fail(false);
     }
+    let status = if kind == WireSubresourceKind::Document && status >= 400 {
+        // An iframe shows the page that comes with an error status.
+        200
+    } else {
+        status
+    };
     if !is_fetch && !(200..300).contains(&status) {
-        return non_ok_subresource_outcome(is_script, is_image, raw_url, status);
+        return non_ok_subresource_outcome(kind, raw_url, status);
     }
     let mut fetched = finish_fetched_subresource(
         request_id,
@@ -649,17 +651,15 @@ async fn maybe_preflight(
 }
 
 fn non_ok_subresource_outcome(
-    is_script: bool,
-    is_image: bool,
+    kind: WireSubresourceKind,
     raw_url: String,
     status: u16,
 ) -> Option<FetchedSubresource> {
-    if is_script {
-        Some(failed_script_subresource(raw_url, status))
-    } else if is_image {
-        Some(failed_image_subresource(raw_url, status))
-    } else {
-        None
+    match kind {
+        WireSubresourceKind::Script => Some(failed_script_subresource(raw_url, status)),
+        WireSubresourceKind::Image => Some(failed_image_subresource(raw_url, status)),
+        WireSubresourceKind::Document => Some(failed_document_subresource(raw_url, status)),
+        _ => None,
     }
 }
 
@@ -1464,12 +1464,48 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn fetch_page_subresources_returns_status_zero_sentinel_on_fetch_transport_failure() {
+    async fn iframe_documents_keep_the_page_of_an_error_status() {
         let listener = TcpListener::bind("127.0.0.1:0")
             .await
             .expect("bind loopback listener");
-        let closed_addr = listener.local_addr().expect("listener addr");
-        drop(listener);
+        let addr = listener.local_addr().expect("listener addr");
+        let server = tokio::spawn(async move {
+            if let Ok((mut stream, _)) = listener.accept().await {
+                let _ = read_full_http_request(&mut stream).await;
+                let body = "<p>gone</p>";
+                let resp = format!(
+                    "HTTP/1.1 404 Not Found\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+                let _ = stream.shutdown().await;
+            }
+        });
+
+        let client = build_loopback_network_client().expect("loopback client");
+        let base_url = format!("http://{addr}/index.html");
+        let hints = vec![WireSubresourceHint::get(
+            WireSubresourceKind::Document,
+            "/missing",
+        )];
+        let (fetched, failures) =
+            fetch_page_subresources(&client, &base_url, hints, false, "default").await;
+        server.abort();
+
+        assert_eq!(failures, 0);
+        assert_eq!(fetched.len(), 1);
+        assert_eq!(fetched[0].status, 200, "the engine commits the document");
+        assert_eq!(fetched[0].body, b"<p>gone</p>");
+    }
+
+    #[tokio::test]
+    async fn fetch_page_subresources_returns_status_zero_sentinel_on_fetch_transport_failure() {
+        // Bound without `listen`, so connections are refused and no other test can take the port.
+        let reserved = tokio::net::TcpSocket::new_v4().expect("loopback socket");
+        reserved
+            .bind("127.0.0.1:0".parse().expect("loopback addr"))
+            .expect("reserve loopback port");
+        let closed_addr = reserved.local_addr().expect("reserved addr");
 
         let client = build_loopback_network_client().expect("loopback client");
         let base_url = format!("http://{closed_addr}/index.html");

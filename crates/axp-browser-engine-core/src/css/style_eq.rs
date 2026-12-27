@@ -10,8 +10,8 @@ use super::text_props::{FontFeatureSetting, TextShadow};
 use super::transform_props::{hash_transform_ops, transform_ops_eq_bits};
 use super::transitions::{hash_transitions, transitions_eq_bits};
 use super::types::{
-    BoxEdges, ComputedStyle, GradientStop, GridAutoRepeat, GridTrack, GridTrackBound, GridTracks,
-    Length, LinearGradient, Transform2D,
+    BoxEdges, ComputedStyle, ContainIntrinsicAxis, GradientStop, GridAutoRepeat, GridTrack,
+    GridTrackBound, GridTracks, Length, LinearGradient, Transform2D,
 };
 
 pub(super) fn hash_computed_style(s: &ComputedStyle) -> u64 {
@@ -58,6 +58,7 @@ fn hash_paint_and_text_fields<H: Hasher>(s: &ComputedStyle, h: &mut H) {
     s.background.hash(h);
     hash_opt_gradient(s.background_gradient.as_ref(), h);
     hash_background_layers(&s.background_layers, h);
+    s.background_longhands.hash(h);
     s.object_fit.hash_into(h);
     s.object_position.hash_into(h);
     s.clip_path.hash_into(h);
@@ -115,7 +116,10 @@ fn hash_paint_and_text_fields<H: Hasher>(s: &ComputedStyle, h: &mut H) {
     s.text_transform.hash(h);
     s.cursor.hash(h);
     s.webkit_text_security.hash(h);
+    s.interpolate_size_allow_keywords.hash(h);
     s.border_box_sizing.hash(h);
+    s.stretch_size_flags.hash(h);
+    s.intrinsic_size_flags.hash(h);
     s.after_ends_with_space.hash(h);
     s.isolation_isolate.hash(h);
     s.has_transform.hash(h);
@@ -123,6 +127,7 @@ fn hash_paint_and_text_fields<H: Hasher>(s: &ComputedStyle, h: &mut H) {
     hash_transform_ops(&s.transform_ops, h);
     s.transform_origin.hash_into(h);
     s.transform_style.hash_into(h);
+    s.perspective.map(f32::to_bits).hash(h);
     s.backface_visibility.hash_into(h);
     s.mix_blend_mode.hash_into(h);
     s.isolation.hash_into(h);
@@ -131,6 +136,10 @@ fn hash_paint_and_text_fields<H: Hasher>(s: &ComputedStyle, h: &mut H) {
     s.has_filter.hash(h);
     s.has_clip_path.hash(h);
     s.contain_paint.hash(h);
+    s.contain_size.hash(h);
+    s.content_visibility.hash(h);
+    hash_contain_axis(s.contain_intrinsic_width, h);
+    hash_contain_axis(s.contain_intrinsic_height, h);
 }
 
 fn hash_flex_grid_fields<H: Hasher>(s: &ComputedStyle, h: &mut H) {
@@ -148,7 +157,9 @@ fn hash_flex_grid_fields<H: Hasher>(s: &ComputedStyle, h: &mut H) {
     s.flex_shrink.to_bits().hash(h);
     hash_length(s.flex_basis, h);
     s.row_gap.to_bits().hash(h);
+    s.row_gap_is_normal.hash(h);
     s.column_gap.to_bits().hash(h);
+    s.column_gap_is_normal.hash(h);
     hash_opt_grid_tracks(s.grid_tracks.as_deref(), h);
     hash_grid_track_slice(&s.grid_auto_rows, h);
     hash_grid_track_slice(&s.grid_auto_columns, h);
@@ -160,6 +171,7 @@ fn hash_flex_grid_fields<H: Hasher>(s: &ComputedStyle, h: &mut H) {
     s.grid_column.hash(h);
     s.grid_row.hash(h);
     s.grid_area.hash(h);
+    s.grid_named_lines.hash(h);
     s.table_props.hash_into(h);
     s.container_type.hash(h);
     s.container_name.hash(h);
@@ -176,6 +188,31 @@ fn hash_flex_grid_fields<H: Hasher>(s: &ComputedStyle, h: &mut H) {
     s.list_style_position.hash_into(h);
     s.quotes.hash_into(h);
     super::rare_style::hash_rare(s.rare.as_deref(), h);
+}
+
+fn hash_contain_axis<H: Hasher>(axis: ContainIntrinsicAxis, h: &mut H) {
+    match axis {
+        ContainIntrinsicAxis::None => 0u8.hash(h),
+        ContainIntrinsicAxis::Px(px) => {
+            1u8.hash(h);
+            px.to_bits().hash(h);
+        }
+        ContainIntrinsicAxis::AutoPx(px) => {
+            2u8.hash(h);
+            px.to_bits().hash(h);
+        }
+    }
+}
+
+fn contain_axis_eq_bits(a: ContainIntrinsicAxis, b: ContainIntrinsicAxis) -> bool {
+    match (a, b) {
+        (ContainIntrinsicAxis::None, ContainIntrinsicAxis::None) => true,
+        (ContainIntrinsicAxis::Px(x), ContainIntrinsicAxis::Px(y))
+        | (ContainIntrinsicAxis::AutoPx(x), ContainIntrinsicAxis::AutoPx(y)) => {
+            x.to_bits() == y.to_bits()
+        }
+        _ => false,
+    }
 }
 
 fn hash_length<H: Hasher>(len: Length, h: &mut H) {
@@ -275,6 +312,20 @@ fn hash_opt_grid_tracks<H: Hasher>(tracks: Option<&GridTracks>, h: &mut H) {
             hash_grid_track_slice(&gt.rows, h);
             hash_opt_auto_repeat(gt.columns_auto_repeat.as_ref(), h);
             hash_opt_auto_repeat(gt.rows_auto_repeat.as_ref(), h);
+            match &gt.col_template {
+                None => 0u8.hash(h),
+                Some(t) => {
+                    1u8.hash(h);
+                    t.hash_into(h);
+                }
+            }
+            match &gt.row_template {
+                None => 0u8.hash(h),
+                Some(t) => {
+                    1u8.hash(h);
+                    t.hash_into(h);
+                }
+            }
         }
     }
 }
@@ -376,6 +427,7 @@ fn paint_and_text_fields_eq(a: &ComputedStyle, b: &ComputedStyle) -> bool {
             b.background_gradient.as_ref(),
         )
         && a.background_layers == b.background_layers
+        && a.background_longhands == b.background_longhands
         && a.object_fit == b.object_fit
         && a.object_position == b.object_position
         && a.clip_path == b.clip_path
@@ -422,7 +474,10 @@ fn paint_and_text_fields_eq(a: &ComputedStyle, b: &ComputedStyle) -> bool {
         && a.text_transform == b.text_transform
         && a.cursor == b.cursor
         && a.webkit_text_security == b.webkit_text_security
+        && a.interpolate_size_allow_keywords == b.interpolate_size_allow_keywords
         && a.border_box_sizing == b.border_box_sizing
+        && a.stretch_size_flags == b.stretch_size_flags
+        && a.intrinsic_size_flags == b.intrinsic_size_flags
         && a.after_ends_with_space == b.after_ends_with_space
         && a.isolation_isolate == b.isolation_isolate
         && a.has_transform == b.has_transform
@@ -430,6 +485,7 @@ fn paint_and_text_fields_eq(a: &ComputedStyle, b: &ComputedStyle) -> bool {
         && transform_ops_eq_bits(&a.transform_ops, &b.transform_ops)
         && a.transform_origin.eq_bits(&b.transform_origin)
         && a.transform_style == b.transform_style
+        && a.perspective.map(f32::to_bits) == b.perspective.map(f32::to_bits)
         && a.backface_visibility == b.backface_visibility
         && a.mix_blend_mode == b.mix_blend_mode
         && a.isolation == b.isolation
@@ -438,6 +494,10 @@ fn paint_and_text_fields_eq(a: &ComputedStyle, b: &ComputedStyle) -> bool {
         && a.has_filter == b.has_filter
         && a.has_clip_path == b.has_clip_path
         && a.contain_paint == b.contain_paint
+        && a.contain_size == b.contain_size
+        && a.content_visibility == b.content_visibility
+        && contain_axis_eq_bits(a.contain_intrinsic_width, b.contain_intrinsic_width)
+        && contain_axis_eq_bits(a.contain_intrinsic_height, b.contain_intrinsic_height)
 }
 
 fn flex_grid_fields_eq(a: &ComputedStyle, b: &ComputedStyle) -> bool {
@@ -455,7 +515,9 @@ fn flex_grid_fields_eq(a: &ComputedStyle, b: &ComputedStyle) -> bool {
         && a.flex_shrink.to_bits() == b.flex_shrink.to_bits()
         && length_eq_bits(a.flex_basis, b.flex_basis)
         && a.row_gap.to_bits() == b.row_gap.to_bits()
+        && a.row_gap_is_normal == b.row_gap_is_normal
         && a.column_gap.to_bits() == b.column_gap.to_bits()
+        && a.column_gap_is_normal == b.column_gap_is_normal
         && opt_grid_tracks_eq_bits(a.grid_tracks.as_deref(), b.grid_tracks.as_deref())
         && grid_track_slice_eq_bits(&a.grid_auto_rows, &b.grid_auto_rows)
         && grid_track_slice_eq_bits(&a.grid_auto_columns, &b.grid_auto_columns)
@@ -464,6 +526,7 @@ fn flex_grid_fields_eq(a: &ComputedStyle, b: &ComputedStyle) -> bool {
         && a.grid_column == b.grid_column
         && a.grid_row == b.grid_row
         && a.grid_area == b.grid_area
+        && a.grid_named_lines == b.grid_named_lines
         && a.table_props.eq_bits(&b.table_props)
         && a.container_type == b.container_type
         && a.container_name == b.container_name
@@ -573,6 +636,16 @@ fn opt_grid_tracks_eq_bits(a: Option<&GridTracks>, b: Option<&GridTracks>) -> bo
                     y.columns_auto_repeat.as_ref(),
                 )
                 && opt_auto_repeat_eq_bits(x.rows_auto_repeat.as_ref(), y.rows_auto_repeat.as_ref())
+                && match (&x.col_template, &y.col_template) {
+                    (None, None) => true,
+                    (Some(a), Some(b)) => a.eq_bits(b),
+                    _ => false,
+                }
+                && match (&x.row_template, &y.row_template) {
+                    (None, None) => true,
+                    (Some(a), Some(b)) => a.eq_bits(b),
+                    _ => false,
+                }
         }
         _ => false,
     }

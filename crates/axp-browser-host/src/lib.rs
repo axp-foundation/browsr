@@ -29,6 +29,7 @@ mod multi_process_nav;
 mod oopif;
 mod oopif_bridge;
 mod oopif_bridge_commit;
+mod oopif_bridge_navigate;
 mod oopif_bridge_release;
 mod oopif_bridge_routing;
 mod oopif_bridge_security;

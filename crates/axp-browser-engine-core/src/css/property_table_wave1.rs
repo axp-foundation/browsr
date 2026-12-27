@@ -13,9 +13,8 @@ use super::border_props::Outline;
 use super::color::parse_color_with_current;
 use super::flex_grid::split_top_level_whitespace;
 use super::text_props::{
-    FontFeatureSetting, FontShorthand, FontVariant, LineHeight, TextAlign, TextDecoration,
-    TextDecorationLine, TextDecorationStyle, TextShadow, VerticalAlign, parse_spacing,
-    parse_text_indent,
+    FontFeatureSetting, FontVariant, LineHeight, TextAlign, TextDecoration, TextDecorationLine,
+    TextDecorationStyle, TextShadow, VerticalAlign, parse_spacing, parse_text_indent,
 };
 use super::types::Color;
 use super::units::LengthContext;
@@ -47,9 +46,8 @@ fn validate_gap1(name: &str, raw: &str, lower: &str) -> bool {
             parse_background_position_axis(lower).is_some()
         }
         "background-repeat" => parse_background_repeat(lower).is_some(),
-        "background-origin" | "background-clip" => {
-            parse_background_box(lower).is_some() || (name == "background-clip" && lower == "text")
-        }
+        "background-origin" => parse_background_box(lower).is_some(),
+        "background-clip" => super::background_props_fmt::parse_background_clip(lower).is_some(),
         "object-fit" => parse_object_fit(lower).is_some(),
         "object-position" => parse_object_position(lower).is_some(),
         "mask-image" | "mask" => {
@@ -79,7 +77,14 @@ fn validate_gap2(name: &str, raw: &str, lower: &str, ctx: &LengthContext) -> boo
     match name {
         "line-height" => LineHeight::parse(lower, ctx).is_some(),
         "text-align" => TextAlign::parse(lower).is_some(),
-        "letter-spacing" | "word-spacing" => parse_spacing(lower, ctx).is_some(),
+        "letter-spacing" => parse_spacing(lower, ctx).is_some(),
+        "word-spacing" => {
+            lower == "normal"
+                || matches!(
+                    super::units::parse_length_percentage(lower, ctx),
+                    Some(l) if l != super::types::Length::Auto
+                )
+        }
         "text-indent" => parse_text_indent(lower, ctx).is_some(),
         "text-decoration" => TextDecoration::parse(lower, ctx, Some(BLACK)).is_some(),
         "text-decoration-line" => TextDecorationLine::parse(lower).is_some(),
@@ -90,10 +95,17 @@ fn validate_gap2(name: &str, raw: &str, lower: &str, ctx: &LengthContext) -> boo
         "vertical-align" => VerticalAlign::parse(lower, ctx).is_some(),
         "text-shadow" => TextShadow::parse_list(lower, ctx, Some(BLACK)).is_some(),
         "font-variant" => FontVariant::parse(lower).is_some(),
-        "font-feature-settings" => FontFeatureSetting::parse_list(raw).is_some(),
+        "font-feature-settings" => {
+            FontFeatureSetting::parse_list(raw).is_some()
+                || super::units::format_font_tag_calc_list(
+                    raw,
+                    &super::units::LengthContext::default(),
+                )
+                .is_some()
+        }
         "font" => {
             super::property_table_wave4::is_valid_system_font(lower)
-                || FontShorthand::parse(raw, ctx, 400).is_some()
+                || super::shorthand_expand::is_valid_font_shorthand(raw, ctx)
         }
         _ => false,
     }
@@ -143,7 +155,7 @@ pub(super) fn validate_wave2_property(
         "column-rule" => ColumnRule::parse(lower, Some(BLACK), ctx).is_some(),
         "column-rule-style" => super::border_props::BorderSideStyle::parse(lower).is_some(),
         "column-span" => ColumnSpan::parse(lower).is_some(),
-        "columns" => MulticolSpec::parse_columns_shorthand(lower, ctx).is_some(),
+        "columns" => is_valid_columns_shorthand(lower, ctx),
         "empty-cells" => matches!(lower, "show" | "hide"),
         "grid-auto-columns" | "grid-auto-rows" => parse_grid_auto_tracks(lower, ctx).is_some(),
         "grid-auto-flow" => GridAutoFlow::parse(lower).is_some(),
@@ -163,7 +175,10 @@ pub(super) fn validate_wave2_property(
         "counter-increment" => canonicalize_counter_ops(raw, 1).is_some(),
         "counter-set" => canonicalize_counter_ops(raw, 0).is_some(),
         "list-style" => super::pseudo_props::ParsedListStyle::parse(raw).is_some(),
-        "list-style-type" => super::pseudo_props::ListStyleType::parse(raw).is_some(),
+        "list-style-type" => {
+            super::pseudo_props::ListStyleType::parse(raw).is_some()
+                || is_valid_list_style_type(raw)
+        }
         "list-style-position" => super::pseudo_props::ListStylePosition::parse(lower).is_some(),
         "quotes" => super::pseudo_props::QuotesSpec::parse(raw).is_some(),
         "transition" => super::transitions::parse_transition_shorthand(raw).is_some(),
@@ -171,6 +186,7 @@ pub(super) fn validate_wave2_property(
         "transition-duration" => super::transitions::parse_transition_duration(raw).is_some(),
         "transition-timing-function" => {
             super::transitions::parse_transition_timing_function(raw).is_some()
+                || super::property_table_wave5::is_valid_timing_function_list_ext(raw)
         }
         "transition-delay" => super::transitions::parse_transition_delay(raw).is_some(),
         "transition-behavior" => super::transitions::parse_transition_behavior(raw).is_some(),
@@ -186,6 +202,28 @@ pub(super) fn validate_wave2_property(
         }
         _ => false,
     }
+}
+
+fn is_valid_columns_shorthand(lower: &str, ctx: &LengthContext) -> bool {
+    use super::writing_bidi::MulticolSpec;
+    let tokens = split_top_level_whitespace(lower.trim());
+    if tokens.is_empty() {
+        return false;
+    }
+    let Some(slash_idx) = tokens.iter().position(|&t| t == "/") else {
+        return MulticolSpec::parse_columns_shorthand(lower, ctx).is_some();
+    };
+    let head = &tokens[..slash_idx];
+    let tail = &tokens[slash_idx + 1..];
+    if head.is_empty() || head.len() > 2 || tail.len() != 1 {
+        return false;
+    }
+    if MulticolSpec::parse_columns_shorthand(&head.join(" "), ctx).is_none() {
+        return false;
+    }
+    let h = tail[0];
+    h.eq_ignore_ascii_case("auto")
+        || (!h.starts_with('-') && super::units::parse_px_length(h, ctx).is_some_and(|v| v >= 0.0))
 }
 
 fn is_valid_border_image_slice(raw: &str, lower: &str) -> bool {
@@ -212,6 +250,66 @@ fn is_valid_border_image_slice(raw: &str, lower: &str) -> bool {
         count += 1;
     }
     (1..=4).contains(&count)
+}
+
+fn is_valid_list_style_type(raw: &str) -> bool {
+    use cssparser::{ParseError, Parser, Token};
+    let mut parser = Parser::new(raw.trim());
+    let valid = match parser.next() {
+        Ok(Token::QuotedString(_)) => true,
+        Ok(Token::Ident(name)) => !matches!(
+            name.to_ascii_lowercase().as_str(),
+            "initial" | "inherit" | "unset" | "revert" | "revert-layer" | "default"
+        ),
+        Ok(Token::Function(name)) if name.eq_ignore_ascii_case("symbols") => parser
+            .parse_nested_block(|nested| {
+                nested.skip_whitespace();
+                let mut count = 0usize;
+                let mut seen_type = false;
+                while !nested.is_exhausted() {
+                    let ok = match nested.next() {
+                        Ok(Token::Ident(ty)) if count == 0 && !seen_type => {
+                            seen_type = true;
+                            matches!(
+                                ty.to_ascii_lowercase().as_str(),
+                                "cyclic" | "numeric" | "alphabetic" | "symbolic" | "fixed"
+                            )
+                        }
+                        Ok(Token::QuotedString(_)) => {
+                            count += 1;
+                            true
+                        }
+                        Ok(Token::UnquotedUrl(_)) => {
+                            count += 1;
+                            true
+                        }
+                        Ok(Token::Function(fn_name))
+                            if fn_name.eq_ignore_ascii_case("url")
+                                || fn_name.eq_ignore_ascii_case("linear-gradient")
+                                || fn_name.eq_ignore_ascii_case("radial-gradient")
+                                || fn_name.eq_ignore_ascii_case("conic-gradient")
+                                || fn_name.eq_ignore_ascii_case("image-set") =>
+                        {
+                            let _ = nested.parse_nested_block(|inner| {
+                                while inner.next().is_ok() {}
+                                Ok::<_, ParseError<()>>(())
+                            });
+                            count += 1;
+                            true
+                        }
+                        _ => false,
+                    };
+                    if !ok {
+                        return Ok::<_, ParseError<()>>(false);
+                    }
+                    nested.skip_whitespace();
+                }
+                Ok::<_, ParseError<()>>(count > 0)
+            })
+            .unwrap_or(false),
+        _ => false,
+    };
+    valid && parser.is_exhausted()
 }
 
 /// Validate and canonically serialize `counter-increment`/`counter-reset`/`counter-set` values.
@@ -560,4 +658,143 @@ fn validate_rect_fn(inner: &str, ctx: &LengthContext) -> bool {
         .iter()
         .all(|t| t.eq_ignore_ascii_case("auto") || is_clip_len_pct(t, ctx, false));
     ok && round.is_none_or(|r| validate_round_radii(r, ctx))
+}
+
+/// Return `Some(valid)` for `text-wrap` / `text-wrap-mode` / `text-wrap-style`, else `None`.
+pub(super) fn validate_text_wrap_property(name: &str, lower: &str) -> Option<bool> {
+    match name {
+        "text-wrap-mode" => Some(matches!(lower, "wrap" | "nowrap")),
+        "text-wrap-style" => Some(matches!(lower, "auto" | "balance" | "stable" | "pretty")),
+        "text-wrap" => Some(parse_text_wrap_tokens(lower).is_some()),
+        _ => None,
+    }
+}
+
+/// Parse `text-wrap` shorthand tokens into `(Option<mode>, Option<style>)`.
+pub(super) fn parse_text_wrap_tokens(
+    lower: &str,
+) -> Option<(Option<&'static str>, Option<&'static str>)> {
+    let mut mode = None;
+    let mut style = None;
+    let tokens = split_top_level_whitespace(lower);
+    if tokens.is_empty() || tokens.len() > 2 {
+        return None;
+    }
+    for tok in tokens {
+        match tok {
+            "wrap" | "nowrap" => {
+                let kw = if tok == "wrap" { "wrap" } else { "nowrap" };
+                if mode.replace(kw).is_some() {
+                    return None;
+                }
+            }
+            "auto" | "balance" | "stable" | "pretty" => {
+                let kw = match tok {
+                    "auto" => "auto",
+                    "balance" => "balance",
+                    "stable" => "stable",
+                    _ => "pretty",
+                };
+                if style.replace(kw).is_some() {
+                    return None;
+                }
+            }
+            _ => return None,
+        }
+    }
+    Some((mode, style))
+}
+
+pub(super) fn is_valid_content(raw: &str) -> bool {
+    use super::pseudo_props::{ContentItem, ContentValue, ListStyleType};
+    if raw.is_empty() {
+        return false;
+    }
+    match ContentValue::parse(raw) {
+        Some(ContentValue::Items(items)) => items.iter().all(|item| {
+            !matches!(
+                item,
+                ContentItem::Counter {
+                    style: ListStyleType::None,
+                    ..
+                } | ContentItem::Counters {
+                    style: ListStyleType::None,
+                    ..
+                }
+            )
+        }),
+        Some(_) => true,
+        None => {
+            let lower = raw.to_ascii_lowercase();
+            !(lower.contains("counter(") || lower.contains("counters("))
+        }
+    }
+}
+
+/// Validate and canonically serialize `font-variant-east-asian` in CSS Fonts 4 order.
+pub(super) fn canonicalize_font_variant_east_asian(lower: &str) -> Option<String> {
+    let tokens = split_top_level_whitespace(lower.trim());
+    if tokens.is_empty() {
+        return None;
+    }
+    if tokens == ["normal"] {
+        return Some("normal".to_owned());
+    }
+    let (mut variant, mut width, mut ruby) = (None::<&str>, None::<&str>, false);
+    for tok in tokens {
+        match tok {
+            "jis78" | "jis83" | "jis90" | "jis04" | "simplified" | "traditional"
+                if variant.replace(tok).is_none() => {}
+            "full-width" | "proportional-width" if width.replace(tok).is_none() => {}
+            "ruby" if !ruby => ruby = true,
+            _ => return None,
+        }
+    }
+    let mut out = Vec::with_capacity(3);
+    out.extend(variant);
+    out.extend(width);
+    if ruby {
+        out.push("ruby");
+    }
+    (!out.is_empty()).then(|| out.join(" "))
+}
+
+/// Return `Some(valid)` for `font-variant-east-asian`, else `None`.
+pub(super) fn validate_font_variant_east_asian(name: &str, lower: &str) -> Option<bool> {
+    (name == "font-variant-east-asian")
+        .then(|| canonicalize_font_variant_east_asian(lower).is_some())
+}
+
+/// Store a canonicalized `font-variant-east-asian` computed value on `style`.
+pub(super) fn apply_font_variant_east_asian(style: &mut super::types::ComputedStyle, v: &str) {
+    if let Some(canon) = canonicalize_font_variant_east_asian(v) {
+        style
+            .computed_colors
+            .get_or_insert_with(Box::default)
+            .insert("font-variant-east-asian".to_owned(), canon);
+    }
+}
+
+/// Record canonical `grid-row`/`grid-column` longhands and shortest shorthand in `computed_colors`.
+pub(super) fn apply_grid_placement_computed(
+    style: &mut super::types::ComputedStyle,
+    property: &str,
+    raw_value: &str,
+) {
+    let (shorthand, start_key, end_key) = match property {
+        "grid-row-start" | "grid-row-end" => ("grid-row", "grid-row-start", "grid-row-end"),
+        "grid-column-start" | "grid-column-end" => {
+            ("grid-column", "grid-column-start", "grid-column-end")
+        }
+        _ => return,
+    };
+    let Some(canon) = super::shorthand_expand::canonicalize_grid_line(raw_value) else {
+        return;
+    };
+    let map = style.computed_colors.get_or_insert_with(Box::default);
+    map.insert(property.to_owned(), canon);
+    let start = map.get(start_key).map_or("auto", String::as_str);
+    let end = map.get(end_key).map_or("auto", String::as_str);
+    let shortest = super::shorthand_expand::format_grid_placement_shorthand(start, end);
+    map.insert(shorthand.to_owned(), shortest);
 }

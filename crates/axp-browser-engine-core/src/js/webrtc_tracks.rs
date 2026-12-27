@@ -8,8 +8,8 @@ use ecmar::{EcmaResult, Handle, HostData, JsValue, Vm};
 
 use crate::js::ecmar_rt::{
     alloc_array, alloc_object_with_proto, arg, define_accessor, define_stateless_method, get_prop,
-    get_this_data, get_this_data_mut, get_vm_data, get_vm_data_mut, js_bool, js_null, js_str,
-    js_undef, set_prop, set_vm_data, throw_dom_exception, type_error,
+    get_this_data, get_this_data_mut, get_vm_data_mut, js_bool, js_null, js_str, js_undef,
+    set_prop, set_vm_data, throw_dom_exception, type_error,
 };
 use crate::js::webrtc::{RtcPeerData, dispatch_peer_event};
 use crate::js::webrtc_sdp::{SdpMediaTrack, define_ro_prop, make_event};
@@ -133,7 +133,7 @@ pub(crate) fn install_media_stream_api(vm: &mut Vm, window: Handle) -> EcmaResul
     crate::js::ecmar_rt::define_to_string_tag(vm, receiver_proto, "RTCRtpReceiver")?;
     install_receiver_proto(vm, receiver_proto)?;
 
-    set_vm_data(
+    crate::js::internal_roots::set_realm_state(
         vm,
         TrackProtos {
             media_stream: stream_proto,
@@ -247,14 +247,16 @@ fn install_receiver_proto(vm: &mut Vm, proto: Handle) -> EcmaResult<()> {
 }
 
 fn alloc_track_obj(vm: &mut Vm, data: MediaStreamTrackData) -> EcmaResult<Handle> {
-    let proto = get_vm_data::<TrackProtos>(vm).map(|p| p.media_stream_track);
+    let proto =
+        crate::js::internal_roots::get_realm_state::<TrackProtos>(vm).map(|p| p.media_stream_track);
     let obj = alloc_object_with_proto(vm, proto)?;
     vm.set_host_data(obj, Box::new(data))?;
     Ok(obj)
 }
 
 fn alloc_stream_obj(vm: &mut Vm, id: String, tracks: Vec<Handle>) -> EcmaResult<Handle> {
-    let proto = get_vm_data::<TrackProtos>(vm).map(|p| p.media_stream);
+    let proto =
+        crate::js::internal_roots::get_realm_state::<TrackProtos>(vm).map(|p| p.media_stream);
     let obj = alloc_object_with_proto(vm, proto)?;
     vm.set_host_data(obj, Box::new(MediaStreamData { id, tracks }))?;
     Ok(obj)
@@ -508,7 +510,7 @@ pub(super) fn pc_add_track(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> Ecma
         p.next_track_mid += 1;
         (ssrc, mid)
     };
-    let proto = get_vm_data::<TrackProtos>(vm).map(|p| p.rtp_sender);
+    let proto = crate::js::internal_roots::get_realm_state::<TrackProtos>(vm).map(|p| p.rtp_sender);
     let sender_h = alloc_object_with_proto(vm, proto)?;
     vm.set_host_data(
         sender_h,
@@ -674,7 +676,8 @@ pub(super) fn deliver_remote_tracks(vm: &mut Vm, src_h: Handle, dst_h: Handle) -
             ev_streams.push(JsValue::from_handle(rstream_h));
         }
 
-        let recv_proto = get_vm_data::<TrackProtos>(vm).map(|p| p.rtp_receiver);
+        let recv_proto =
+            crate::js::internal_roots::get_realm_state::<TrackProtos>(vm).map(|p| p.rtp_receiver);
         let receiver_h = alloc_object_with_proto(vm, recv_proto)?;
         vm.set_host_data(
             receiver_h,

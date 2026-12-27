@@ -2,13 +2,83 @@
 
 use super::background_props::{BackgroundPosition, ClipPath, CssFilter, DropShadowSpec};
 use super::background_props_parse::{
-    expand_quad, find_closing_paren, parse_angle_deg, parse_css_color, parse_len_non_auto,
-    parse_position_tokens, split_css_function, split_keyword,
+    parse_angle_deg, parse_css_color, parse_len_non_auto, parse_position_tokens, split_css_function,
 };
 use super::flex_grid::split_top_level_whitespace;
 use super::types::Length;
 use super::units::{LengthContext, parse_length_percentage, parse_number};
 use super::values::split_top_level_commas;
+
+pub(super) fn find_closing_paren(src: &str) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut quote: Option<char> = None;
+    for (idx, ch) in src.char_indices() {
+        if let Some(q) = quote {
+            if ch == q {
+                quote = None;
+            }
+            continue;
+        }
+        match ch {
+            '"' | '\'' => quote = Some(ch),
+            '(' => depth = depth.saturating_add(1),
+            ')' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return Some(idx);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+pub(super) fn split_keyword<'a>(src: &'a str, kw: &str) -> (&'a str, Option<&'a str>) {
+    let mut offset = 0usize;
+    for tok in src.split_ascii_whitespace() {
+        if let Some(pos) = src[offset..].find(tok) {
+            let start = offset + pos;
+            if tok.eq_ignore_ascii_case(kw) {
+                return (src[..start].trim(), Some(src[start + tok.len()..].trim()));
+            }
+            offset = start + tok.len();
+        }
+    }
+    (src.trim(), None)
+}
+
+pub(super) fn is_x_keyword(tok: &str) -> bool {
+    tok.eq_ignore_ascii_case("left")
+        || tok.eq_ignore_ascii_case("right")
+        || tok.eq_ignore_ascii_case("x-start")
+        || tok.eq_ignore_ascii_case("x-end")
+}
+
+pub(super) fn is_y_keyword(tok: &str) -> bool {
+    tok.eq_ignore_ascii_case("top")
+        || tok.eq_ignore_ascii_case("bottom")
+        || tok.eq_ignore_ascii_case("y-start")
+        || tok.eq_ignore_ascii_case("y-end")
+}
+
+pub(super) fn strip_quotes(s: &str) -> &str {
+    s.strip_prefix('"')
+        .and_then(|v| v.strip_suffix('"'))
+        .or_else(|| s.strip_prefix('\'').and_then(|v| v.strip_suffix('\'')))
+        .unwrap_or(s)
+        .trim()
+}
+
+pub(super) fn expand_quad<T: Copy>(v: &[T], default: T) -> [T; 4] {
+    match v {
+        [a] => [*a; 4],
+        [a, b] => [*a, *b, *a, *b],
+        [a, b, c] => [*a, *b, *c, *b],
+        [a, b, c, d, ..] => [*a, *b, *c, *d],
+        [] => [default; 4],
+    }
+}
 
 const MAX_FILTERS: usize = 16;
 const MAX_CLIP_POINTS: usize = 256;

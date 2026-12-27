@@ -6,15 +6,15 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex, mpsc};
 
 use ecmar::value::HeapKind;
-use ecmar::{EcmaError, EcmaResult, Handle, JsValue, PropertyAttributes, Vm};
+use ecmar::{EcmaResult, Handle, JsValue, PropertyAttributes, Vm};
 use wasmtime::{
     AsContextMut, Caller, Extern, ExternType, Func, FuncType, Global, Instance, Memory, Module,
     Ref, Table, Val, ValType,
 };
 
 use crate::js::ecmar_rt::{
-    alloc_object, alloc_object_with_proto, arg, get_vm_data, js_null, js_num, js_str, js_undef,
-    pin_internal_gc_root, set_prop, type_error,
+    alloc_object, alloc_object_with_proto, arg, dom_exception, js_null, js_num, js_str, js_undef,
+    set_prop, type_error,
 };
 
 use super::install::{
@@ -81,7 +81,7 @@ fn resolve_import_extern(
                 Extern::Memory(mem)
             } else {
                 let mem = with_store(vm, |s| {
-                    Memory::new(s, mt).map_err(|e| EcmaError::Thrown(e.to_string()))
+                    Memory::new(s, mt).map_err(|e| dom_exception("LinkError", &e.to_string()))
                 })?;
                 Extern::Memory(mem)
             }
@@ -98,7 +98,7 @@ fn resolve_import_extern(
                     } else {
                         Ref::Extern(None)
                     };
-                    Table::new(s, tt, init).map_err(|e| EcmaError::Thrown(e.to_string()))
+                    Table::new(s, tt, init).map_err(|e| dom_exception("LinkError", &e.to_string()))
                 })?;
                 Extern::Table(tbl)
             }
@@ -111,7 +111,7 @@ fn resolve_import_extern(
             } else {
                 let wv = js_to_wasm_val(vm, val, gt.content());
                 let g = with_store(vm, |s| {
-                    Global::new(s, gt, wv).map_err(|e| EcmaError::Thrown(e.to_string()))
+                    Global::new(s, gt, wv).map_err(|e| dom_exception("LinkError", &e.to_string()))
                 })?;
                 Extern::Global(g)
             }
@@ -120,8 +120,9 @@ fn resolve_import_extern(
             Extern::Func(bind_import_func(vm, mod_name, name, ft, val, callbacks)?)
         }
         ExternType::Tag(_) => {
-            return Err(EcmaError::Thrown(
-                "LinkError: WebAssembly.Tag imports are unsupported".into(),
+            return Err(dom_exception(
+                "LinkError",
+                "WebAssembly.Tag imports are unsupported",
             ));
         }
     })
@@ -154,7 +155,7 @@ pub(super) fn instantiate_module(
     let instance = with_store(vm, |store| {
         let _ = store.set_fuel(WASM_FUEL_BUDGET);
         Instance::new(store, module, &externs)
-            .map_err(|e| EcmaError::Thrown(format!("LinkError: {e}")))
+            .map_err(|e| dom_exception("LinkError", &e.to_string()))
     })?;
 
     let mut exported_func_data = Vec::new();
@@ -191,7 +192,8 @@ pub(super) fn instantiate_module(
             slot.clone_from(&memories);
         }
     }
-    let proto = get_vm_data::<WasmRuntimeData>(vm).map(|r| r.instance_proto);
+    let proto =
+        crate::js::internal_roots::get_realm_state::<WasmRuntimeData>(vm).map(|r| r.instance_proto);
     let inst_obj = alloc_object_with_proto(vm, proto)?;
     vm.define_property(
         inst_obj,
@@ -204,7 +206,7 @@ pub(super) fn instantiate_module(
 
 pub(super) fn read_wasm_func_from_value(vm: &Vm, val: JsValue) -> Option<Func> {
     let h = val.as_handle()?;
-    let rt = get_vm_data::<WasmRuntimeData>(vm)?;
+    let rt = crate::js::internal_roots::get_realm_state::<WasmRuntimeData>(vm)?;
     rt.exported_funcs
         .try_borrow()
         .ok()
@@ -356,7 +358,7 @@ pub(super) fn build_wasm_func_object(
     };
     let holder = vm.heap.alloc_object(None)?;
     vm.set_host_data(holder, Box::new(data.clone()))?;
-    let rt = get_vm_data::<WasmRuntimeData>(vm)
+    let rt = crate::js::internal_roots::get_realm_state::<WasmRuntimeData>(vm)
         .ok_or_else(|| type_error("WebAssembly not initialized"))?
         .clone();
     let fn_val = vm.call_value(
@@ -373,7 +375,7 @@ pub(super) fn build_wasm_func_object(
     let meta_attrs = PropertyAttributes::new(false, false, true);
     vm.define_property(fn_h, "name", name_val, meta_attrs)?;
     vm.define_property(fn_h, "length", js_num(param_count as f64), meta_attrs)?;
-    pin_internal_gc_root(vm, fn_h);
+    crate::js::internal_roots::pin_realm_gc_root(vm, fn_h);
     if let Ok(mut map) = rt.exported_funcs.try_borrow_mut() {
         map.insert(fn_h, data.clone());
     }
@@ -455,7 +457,7 @@ fn wait_for_host_reply(
                 let r = func
                     .call(caller.as_context_mut(), &args, &mut out)
                     .map(|()| out)
-                    .map_err(|e| format!("RuntimeError: {e}"));
+                    .map_err(|e| e.to_string());
                 req_tx
                     .send(WorkerMsg::ReenterDone(r))
                     .map_err(|_| wasmtime::Error::msg("host channel closed"))?;
@@ -500,7 +502,7 @@ fn invoke_wasm_func(vm: &mut Vm, fd: &WasmFuncData, args: &[JsValue]) -> EcmaRes
         with_store(vm, |store| {
             let _ = store.set_fuel(WASM_FUEL_BUDGET);
             func.call(store, &w_args, &mut w_res)
-                .map_err(|e| EcmaError::Thrown(format!("RuntimeError: {e:#}")))
+                .map_err(|e| dom_exception("RuntimeError", &format!("{e:#}")))
         })
     } else {
         invoke_with_callbacks(vm, func, w_args, &mut w_res, &callbacks, &memories)
@@ -595,7 +597,7 @@ fn drive_host_until(
         match msg {
             WorkerMsg::Done => return Ok(Vec::new()),
             WorkerMsg::ReenterDone(res) => {
-                return res.map_err(EcmaError::Thrown);
+                return res.map_err(|msg| dom_exception("RuntimeError", &msg));
             }
             WorkerMsg::Call {
                 cb_id,
@@ -628,7 +630,7 @@ fn invoke_reentrant(
     callbacks: &[JsValue],
     memories: &[Handle],
 ) -> EcmaResult<()> {
-    let rt = get_vm_data::<WasmRuntimeData>(vm)
+    let rt = crate::js::internal_roots::get_realm_state::<WasmRuntimeData>(vm)
         .ok_or_else(|| type_error("WebAssembly not initialized"))?
         .clone();
     if !send_host_msg(
@@ -657,7 +659,7 @@ fn invoke_with_callbacks(
     memories: &[Handle],
 ) -> EcmaResult<()> {
     let engine = ensure_wasm_ready(vm)?;
-    let rt = get_vm_data::<WasmRuntimeData>(vm)
+    let rt = crate::js::internal_roots::get_realm_state::<WasmRuntimeData>(vm)
         .ok_or_else(|| type_error("WebAssembly not initialized"))?
         .clone();
     let mut store = rt
@@ -691,10 +693,13 @@ fn invoke_with_callbacks(
                 w_res.copy_from_slice(&out);
                 (
                     Some(st),
-                    r.map_err(|e| EcmaError::Thrown(format!("RuntimeError: {e:#}"))),
+                    r.map_err(|e| dom_exception("RuntimeError", &format!("{e:#}"))),
                 )
             }
-            Err(_) => (None, Err(EcmaError::Thrown("wasm worker panicked".into()))),
+            Err(_) => (
+                None,
+                Err(dom_exception("RuntimeError", "wasm worker panicked")),
+            ),
         }
     });
     if let Ok(mut slot) = rt.active_host.try_borrow_mut() {

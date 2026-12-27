@@ -1,7 +1,9 @@
 //! Section 5 DOM Core helpers, Focus Manager, Forms, Media Elements, Windows, and Scheduling.
 
 mod animate;
+mod animate_effect;
 mod animate_interp;
+mod animate_transitions;
 mod aria_reflect;
 mod dialogs;
 mod dom_tools;
@@ -29,6 +31,7 @@ mod selection;
 mod window_env;
 
 pub(crate) use animate::element_animate;
+pub(crate) use animate_transitions::{document_get_animations, element_get_animations};
 pub(crate) use dialogs::{MAX_DIALOG_EVENTS, drain_vm_dialogs};
 pub(crate) use dom_tools::{document_create_tree_walker, set_tree_walker_proto};
 #[cfg(test)]

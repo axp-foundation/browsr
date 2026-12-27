@@ -5,8 +5,8 @@ use std::sync::Arc;
 pub use super::alignment::{AlignKeyword, Alignment};
 use super::at_rules_ext::{ContainerQuery, ScopeRule};
 use super::background_props::{
-    BackgroundImage, BackgroundLayer, BorderImageSpec, ClipPath, CssFilter, MaskSpec, ObjectFit,
-    ObjectPosition,
+    BackgroundImage, BackgroundLayer, BackgroundLonghandLists, BorderImageSpec, ClipPath,
+    CssFilter, MaskSpec, ObjectFit, ObjectPosition,
 };
 use super::border_props::{BorderRadii, BorderSides, BoxShadow, Outline};
 use super::flex_grid::{GridAutoFlow, GridTemplateAreas};
@@ -89,6 +89,8 @@ pub struct ComputedStyle {
     pub background_gradient: Option<LinearGradient>,
     /// Multi-layer CSS `background-image` stack (front-to-back, CSS order).
     pub background_layers: Vec<BackgroundLayer>,
+    /// Independent canonical computed-value lists for CSS background longhands.
+    pub background_longhands: Option<Box<BackgroundLonghandLists>>,
     /// Replaced-element `object-fit` keyword (default `fill`).
     pub object_fit: ObjectFit,
     /// Replaced-element `object-position` coordinates (default `50% 50%`).
@@ -179,8 +181,17 @@ pub struct ComputedStyle {
     pub cursor: Cursor,
     /// Inherited `-webkit-text-security` flag marking masked sensitive input text.
     pub webkit_text_security: bool,
+    /// Inherited `interpolate-size: allow-keywords` flag (default `false` for `numeric-only`).
+    pub interpolate_size_allow_keywords: bool,
     /// Whether `width` and `height` include padding and border (`box-sizing: border-box`).
     pub border_box_sizing: bool,
+    /// Bitmask of size-constraint properties set to `stretch` / `-webkit-fill-available`:
+    /// bit 0 `min-width`, bit 1 `max-width`, bit 2 `min-height`, bit 3 `max-height`.
+    pub stretch_size_flags: u8,
+    /// Packed intrinsic sizing keywords (`0`=none, `1`=`min-content`, `2`=`max-content`,
+    /// `3`=`fit-content`), 3 bits each: `width` (0), `height` (3), `min-width` (6),
+    /// `max-width` (9), `min-height` (12), `max-height` (15).
+    pub intrinsic_size_flags: u32,
     /// Whether generated `::after` content ends with collapsible ASCII whitespace.
     pub after_ends_with_space: bool,
     /// Whether `isolation: isolate` creates a stacking context.
@@ -195,6 +206,8 @@ pub struct ComputedStyle {
     pub transform_origin: TransformOrigin,
     /// CSS `transform-style` (`flat` or `preserve-3d`).
     pub transform_style: TransformStyle,
+    /// CSS `perspective` distance in CSS px (`None` = `none`).
+    pub perspective: Option<f32>,
     /// CSS `backface-visibility` (`visible` or `hidden`).
     pub backface_visibility: BackfaceVisibility,
     /// CSS `mix-blend-mode` compositing mode.
@@ -211,6 +224,14 @@ pub struct ComputedStyle {
     pub has_clip_path: bool,
     /// Whether `contain: paint` (or `strict`/`content`) creates a stacking context.
     pub contain_paint: bool,
+    /// Whether `contain: size` (or `strict`) applies size containment.
+    pub contain_size: bool,
+    /// CSS `content-visibility` keyword (`visible`, `auto`, `hidden`).
+    pub content_visibility: ContentVisibility,
+    /// CSS `contain-intrinsic-width` intrinsic sizing override.
+    pub contain_intrinsic_width: ContainIntrinsicAxis,
+    /// CSS `contain-intrinsic-height` intrinsic sizing override.
+    pub contain_intrinsic_height: ContainIntrinsicAxis,
     /// Main-axis direction for flex containers.
     pub flex_direction: FlexDirection,
     /// Line-wrapping mode for flex containers.
@@ -239,8 +260,12 @@ pub struct ComputedStyle {
     pub flex_basis: Length,
     /// Row gap between flex/grid rows in CSS pixels.
     pub row_gap: f32,
+    /// Whether `row-gap` is the `normal` keyword (distinct from explicit `0px`).
+    pub row_gap_is_normal: bool,
     /// Column gap between flex/grid columns in CSS pixels.
     pub column_gap: f32,
+    /// Whether `column-gap` is the `normal` keyword (distinct from explicit `0px`).
+    pub column_gap_is_normal: bool,
     /// Optional boxed explicit CSS Grid column and row track definitions.
     pub grid_tracks: Option<Box<GridTracks>>,
     /// Implicit CSS Grid row tracks (`grid-auto-rows`).
@@ -257,6 +282,8 @@ pub struct ComputedStyle {
     pub grid_row: GridPlacement,
     /// Named CSS Grid area placement (`grid-area: <ident>`).
     pub grid_area: Option<Box<str>>,
+    /// Optional raw `<grid-line>` tokens for placements referencing named lines.
+    pub grid_named_lines: Option<Box<super::grid_lines::GridNamedLineRefs>>,
     /// Grouped CSS table formatting properties.
     pub table_props: TableStyleProps,
     /// Optional CSS `container-type` (`normal`, `size`, `inline-size`).
@@ -285,6 +312,47 @@ pub struct ComputedStyle {
     pub quotes: QuotesSpec,
 }
 
+/// CSS `content-visibility` keyword.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum ContentVisibility {
+    /// Normal rendering (`visible`).
+    #[default]
+    Visible,
+    /// Skip contents when off-screen (`auto`).
+    Auto,
+    /// Skip contents and apply size containment (`hidden`).
+    Hidden,
+}
+
+/// Single axis of CSS `contain-intrinsic-size`.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub enum ContainIntrinsicAxis {
+    /// No explicit intrinsic size (`none`).
+    #[default]
+    None,
+    /// Explicit intrinsic size in CSS pixels (`<length>`).
+    Px(f32),
+    /// Use last remembered size when available, falling back to `<length>` (`auto <length>`).
+    AutoPx(f32),
+}
+
+impl ContainIntrinsicAxis {
+    /// Return the explicit fallback size in CSS pixels (`0.0` for `none`).
+    #[must_use]
+    pub fn fallback_px(self) -> f32 {
+        match self {
+            Self::None => 0.0,
+            Self::Px(px) | Self::AutoPx(px) => px.max(0.0),
+        }
+    }
+
+    /// Return `true` when this axis uses `auto` (last remembered size).
+    #[must_use]
+    pub fn is_auto(self) -> bool {
+        matches!(self, Self::AutoPx(_))
+    }
+}
+
 /// CSS `aspect-ratio` with an explicit ratio.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct AspectRatio {
@@ -295,6 +363,93 @@ pub struct AspectRatio {
 }
 
 impl ComputedStyle {
+    /// Intrinsic sizing keyword code: none.
+    pub const INTRINSIC_NONE: u32 = 0;
+    /// Intrinsic sizing keyword code: `min-content`.
+    pub const INTRINSIC_MIN_CONTENT: u32 = 1;
+    /// Intrinsic sizing keyword code: `max-content`.
+    pub const INTRINSIC_MAX_CONTENT: u32 = 2;
+    /// Intrinsic sizing keyword code: `fit-content`.
+    pub const INTRINSIC_FIT_CONTENT: u32 = 3;
+    /// Intrinsic sizing keyword code: `stretch` / `-webkit-fill-available`.
+    pub const INTRINSIC_STRETCH: u32 = 4;
+
+    /// Return the intrinsic sizing keyword code packed at bit `shift`.
+    #[must_use]
+    pub fn intrinsic_size_for(&self, shift: u32) -> u32 {
+        (self.intrinsic_size_flags >> shift) & 0b111
+    }
+
+    /// Set the intrinsic sizing keyword code packed at bit `shift`.
+    pub fn set_intrinsic_size_for(&mut self, shift: u32, kind: u32) {
+        let mask = 0b111u32 << shift;
+        self.intrinsic_size_flags = (self.intrinsic_size_flags & !mask) | ((kind & 0b111) << shift);
+    }
+
+    /// Return `(bit_shift, stretch_bit)` for sizing properties that support intrinsic keywords.
+    pub(super) fn intrinsic_size_slot(property: &str) -> Option<(u32, Option<u8>)> {
+        match property {
+            "width" => Some((0, None)),
+            "height" => Some((3, None)),
+            "min-width" => Some((6, Some(0))),
+            "max-width" => Some((9, Some(1))),
+            "min-height" => Some((12, Some(2))),
+            "max-height" => Some((15, Some(3))),
+            _ => None,
+        }
+    }
+
+    /// Apply `min-content`/`max-content`/`fit-content` to `property`, or clear its flag otherwise.
+    ///
+    /// Returns `true` when an intrinsic keyword was applied and no further parsing is needed.
+    pub(super) fn apply_intrinsic_size_keyword(
+        &mut self,
+        property: &str,
+        normalized_value: &str,
+    ) -> bool {
+        let Some((shift, stretch_bit)) = Self::intrinsic_size_slot(property) else {
+            return false;
+        };
+        let kind = match normalized_value {
+            "min-content" => Self::INTRINSIC_MIN_CONTENT,
+            "max-content" => Self::INTRINSIC_MAX_CONTENT,
+            "fit-content" => Self::INTRINSIC_FIT_CONTENT,
+            "stretch" | "-webkit-fill-available" | "-moz-available" if stretch_bit.is_none() => {
+                Self::INTRINSIC_STRETCH
+            }
+            _ => {
+                self.set_intrinsic_size_for(shift, Self::INTRINSIC_NONE);
+                return false;
+            }
+        };
+        self.set_intrinsic_size_for(shift, kind);
+        if let Some(bit) = stretch_bit {
+            self.stretch_size_flags &= !(1 << bit);
+        }
+        let len = match kind {
+            Self::INTRINSIC_MIN_CONTENT => Length::MinContent,
+            Self::INTRINSIC_MAX_CONTENT => Length::MaxContent,
+            Self::INTRINSIC_FIT_CONTENT => Length::FitContent(None),
+            _ => Length::Auto,
+        };
+        match property {
+            "width" => self.width = len,
+            "height" => self.height = len,
+            "min-width" => self.min_width = len,
+            "max-width" => self.max_width = len,
+            "min-height" => self.min_height = len,
+            "max-height" => self.max_height = len,
+            _ => {}
+        }
+        true
+    }
+
+    /// Return `true` when `content-visibility: hidden` or `contain: size` applies size containment.
+    #[must_use]
+    pub fn is_size_contained(&self) -> bool {
+        self.content_visibility == ContentVisibility::Hidden || self.contain_size
+    }
+
     /// Return `true` when overflow on either axis clips descendants to the box.
     #[must_use]
     pub fn clips_overflow(&self) -> bool {
@@ -350,6 +505,7 @@ impl Default for ComputedStyle {
             background: None,
             background_gradient: None,
             background_layers: Vec::new(),
+            background_longhands: None,
             object_fit: ObjectFit::Fill,
             object_position: ObjectPosition::center(),
             clip_path: ClipPath::None,
@@ -395,7 +551,10 @@ impl Default for ComputedStyle {
             text_transform: TextTransform::None,
             cursor: Cursor::Auto,
             webkit_text_security: false,
+            interpolate_size_allow_keywords: false,
             border_box_sizing: false,
+            stretch_size_flags: 0,
+            intrinsic_size_flags: 0,
             after_ends_with_space: false,
             isolation_isolate: false,
             has_transform: false,
@@ -403,6 +562,7 @@ impl Default for ComputedStyle {
             transform_ops: Vec::new(),
             transform_origin: TransformOrigin::default(),
             transform_style: TransformStyle::Flat,
+            perspective: None,
             backface_visibility: BackfaceVisibility::Visible,
             mix_blend_mode: MixBlendMode::Normal,
             isolation: Isolation::Auto,
@@ -411,6 +571,10 @@ impl Default for ComputedStyle {
             has_filter: false,
             has_clip_path: false,
             contain_paint: false,
+            contain_size: false,
+            content_visibility: ContentVisibility::Visible,
+            contain_intrinsic_width: ContainIntrinsicAxis::None,
+            contain_intrinsic_height: ContainIntrinsicAxis::None,
             flex_direction: FlexDirection::Row,
             flex_wrap: FlexWrap::NoWrap,
             justify_content: Alignment::default(),
@@ -425,7 +589,9 @@ impl Default for ComputedStyle {
             flex_shrink: 1.0,
             flex_basis: Length::Auto,
             row_gap: 0.0,
+            row_gap_is_normal: true,
             column_gap: 0.0,
+            column_gap_is_normal: true,
             grid_tracks: None,
             grid_auto_rows: Vec::new(),
             grid_auto_columns: Vec::new(),
@@ -434,6 +600,7 @@ impl Default for ComputedStyle {
             grid_column: GridPlacement::default(),
             grid_row: GridPlacement::default(),
             grid_area: None,
+            grid_named_lines: None,
             table_props: TableStyleProps::default(),
             container_type: None,
             container_name: None,
@@ -456,7 +623,10 @@ pub(super) struct InheritedFlags {
     pub(super) visibility_set: bool,
     pub(super) pointer_events_set: bool,
     pub(super) text_security_set: bool,
+    pub(super) interpolate_size_set: bool,
     pub(super) color_set: bool,
+    pub(super) color_scheme_set: bool,
+    pub(super) caret_color_set: bool,
     pub(super) font_size_set: bool,
     pub(super) white_space_set: bool,
     pub(super) direction_set: bool,
@@ -471,8 +641,43 @@ pub(super) struct InheritedFlags {
     pub(super) text_shadows_set: bool,
     pub(super) font_variant_set: bool,
     pub(super) font_feature_settings_set: bool,
+    pub(super) list_style_position_set: bool,
+    pub(super) list_style_type_set: bool,
     /// Values that relative length units in the current declarations resolve against.
     pub(super) lengths: LengthContext,
+}
+
+impl InheritedFlags {
+    /// Mark every inherited flag except `direction_set` and `writing_mode_set`.
+    pub(super) fn mark_all_except_direction(&mut self) {
+        let (dir, wm, lengths) = (self.direction_set, self.writing_mode_set, self.lengths);
+        *self = Self {
+            visibility_set: true,
+            pointer_events_set: true,
+            text_security_set: true,
+            interpolate_size_set: true,
+            color_set: true,
+            color_scheme_set: true,
+            caret_color_set: true,
+            font_size_set: true,
+            white_space_set: true,
+            direction_set: dir,
+            writing_mode_set: wm,
+            text_transform_set: true,
+            cursor_set: true,
+            line_height_set: true,
+            text_align_set: true,
+            letter_spacing_set: true,
+            word_spacing_set: true,
+            text_indent_set: true,
+            text_shadows_set: true,
+            font_variant_set: true,
+            font_feature_settings_set: true,
+            list_style_position_set: true,
+            list_style_type_set: true,
+            lengths,
+        };
+    }
 }
 
 /// Sentinel value for [`Declaration::longhand_id`] when a property has no longhand table entry.
@@ -539,5 +744,6 @@ pub(super) struct StyleRule {
     pub(super) layer_rank: Option<usize>,
     pub(super) container_query: Option<ContainerQuery>,
     pub(super) scope: Option<ScopeRule>,
+    pub(super) is_starting_style: bool,
     pub(super) order: usize,
 }

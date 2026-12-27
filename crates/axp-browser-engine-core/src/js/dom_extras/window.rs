@@ -199,8 +199,6 @@ fn record_console_entry(vm: &mut Vm, level: &str, args: &[JsValue]) -> EcmaResul
     Ok(js_undef())
 }
 
-const MAX_SCROLL_COORD: f32 = 1_000_000.0;
-
 pub(crate) fn sync_scroll_globals(vm: &mut Vm, x: f32, y: f32) {
     let xv = js_num(f64::from(x));
     let yv = js_num(f64::from(y));
@@ -238,10 +236,7 @@ fn read_scroll_args(vm: &mut Vm, args: &[JsValue]) -> (f32, f32) {
 
 fn window_scroll_to(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
     let (x, y) = read_scroll_args(vm, args);
-    let clamped = (
-        x.clamp(0.0, MAX_SCROLL_COORD),
-        y.clamp(0.0, MAX_SCROLL_COORD),
-    );
+    let clamped = super::scroll::clamp_window_scroll(vm, x, y);
     with_bridge(vm, |state| state.scroll_to = Some(clamped))?;
     sync_scroll_globals(vm, clamped.0, clamped.1);
     Ok(js_undef())
@@ -249,15 +244,9 @@ fn window_scroll_to(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResult
 
 fn window_scroll_by(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
     let (dx, dy) = read_scroll_args(vm, args);
-    let next = with_bridge(vm, |state| {
-        let (cx, cy) = state.scroll_to.unwrap_or((0.0, 0.0));
-        let next = (
-            (cx + dx).clamp(0.0, MAX_SCROLL_COORD),
-            (cy + dy).clamp(0.0, MAX_SCROLL_COORD),
-        );
-        state.scroll_to = Some(next);
-        next
-    })?;
+    let (cx, cy) = with_bridge(vm, |state| state.scroll_to.unwrap_or((0.0, 0.0)))?;
+    let next = super::scroll::clamp_window_scroll(vm, cx + dx, cy + dy);
+    with_bridge(vm, |state| state.scroll_to = Some(next))?;
     sync_scroll_globals(vm, next.0, next.1);
     Ok(js_undef())
 }

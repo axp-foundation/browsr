@@ -24,9 +24,15 @@ pub(super) async fn spawn_http_router_headers<F>(handler: F) -> (String, u16, Jo
 where
     F: Fn(String, String) -> (String, Vec<(String, String)>, String) + Send + Sync + 'static,
 {
-    let listener = TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("bind loopback");
+    spawn_http_router_on("127.0.0.1", handler).await
+}
+
+/// Serve on loopback address `ip`. Another address is another site.
+pub(super) async fn spawn_http_router_on<F>(ip: &str, handler: F) -> (String, u16, JoinHandle<()>)
+where
+    F: Fn(String, String) -> (String, Vec<(String, String)>, String) + Send + Sync + 'static,
+{
+    let listener = TcpListener::bind((ip, 0)).await.expect("bind loopback");
     let port = listener.local_addr().expect("local_addr").port();
     let handler = Arc::new(handler);
     let task = tokio::spawn(async move {
@@ -59,7 +65,7 @@ where
             });
         }
     });
-    (format!("http://127.0.0.1:{port}"), port, task)
+    (format!("http://{ip}:{port}"), port, task)
 }
 
 pub(super) async fn run_bench_url_done(url: &str, timeout_secs: u64) -> String {

@@ -16,7 +16,7 @@ use crate::font_face::FontFaceRegistry;
 use crate::images::DecodedImageCache;
 use crate::js::cssom_sheet::{active_adopted_css_for_doc, has_adopted_css_for_doc};
 use crate::js::dom_extras::current_media_env;
-use crate::js::ecmar_rt::{get_vm_data_mut, set_vm_data, type_error};
+use crate::js::ecmar_rt::{get_vm_data, get_vm_data_mut, set_vm_data, type_error};
 use crate::js::iframe::with_doc_dom;
 use crate::layout::{
     CachedBoxTree, ConstraintSpace, FontContext, LayoutTree, Viewport, compute_style_damage,
@@ -88,6 +88,8 @@ struct LayoutCacheKey {
     style_epoch: u64,
     style_change_seq: u64,
     resource_epoch: u64,
+    font_epoch: u64,
+    image_epoch: u64,
     vw: u32,
     vh: u32,
     color_scheme: u8,
@@ -106,7 +108,10 @@ impl LayoutCacheKey {
     }
 
     fn same_layout_inputs(self, other: Self) -> bool {
-        self.same_style_inputs(other) && self.resource_epoch == other.resource_epoch
+        self.same_style_inputs(other)
+            && self.resource_epoch == other.resource_epoch
+            && self.font_epoch == other.font_epoch
+            && self.image_epoch == other.image_epoch
     }
 }
 
@@ -130,6 +135,29 @@ fn color_scheme_tag(scheme: ColorScheme) -> u8 {
     u8::from(matches!(scheme, ColorScheme::Dark))
 }
 
+/// Active `@font-face` registry synced from the host frame before each JS turn.
+struct ActiveFontFaces {
+    epoch: u64,
+    registry: Arc<FontFaceRegistry>,
+}
+
+/// Active decoded image cache snapshot synced from the renderer before each JS turn.
+struct ActiveImages {
+    epoch: u64,
+    cache: Arc<DecodedImageCache>,
+}
+
+/// Install or refresh the active `@font-face` registry on `vm`.
+pub(crate) fn set_vm_font_faces(vm: &mut Vm, epoch: u64, registry: Arc<FontFaceRegistry>) {
+    set_vm_data(vm, ActiveFontFaces { epoch, registry });
+}
+
+/// Install or refresh the active decoded image cache snapshot on `vm`.
+pub(crate) fn set_vm_images(vm: &mut Vm, epoch: u64, cache: Arc<DecodedImageCache>) {
+    set_vm_data(vm, ActiveImages { epoch, cache });
+}
+
+#[allow(clippy::too_many_arguments)]
 fn layout_cache_key(
     env: &MediaEnv,
     adopted: &[String],
@@ -137,6 +165,8 @@ fn layout_cache_key(
     style_epoch: u64,
     style_change_seq: u64,
     resource_epoch: u64,
+    font_epoch: u64,
+    image_epoch: u64,
 ) -> LayoutCacheKey {
     let scheme = color_scheme_tag(env.color_scheme);
     let mut mh = DefaultHasher::new();
@@ -155,6 +185,8 @@ fn layout_cache_key(
         style_epoch,
         style_change_seq,
         resource_epoch,
+        font_epoch,
+        image_epoch,
         vw: env.viewport_width.to_bits(),
         vh: env.viewport_height.to_bits(),
         color_scheme: scheme,
@@ -219,22 +251,38 @@ pub(crate) fn compute_doc_layout<R>(
     doc_id: Option<u32>,
     f: impl FnOnce(&SlabDom, &LayoutTree) -> R,
 ) -> EcmaResult<R> {
+    compute_doc_layout_and_styles(vm, doc_id, |dom, tree, _| f(dom, tree))
+}
+
+/// Compute or reuse the cached [`LayoutTree`] and [`StyleMap`] for `doc_id`,
+/// calling `f` with the document DOM, fresh layout tree, and computed styles.
+pub(crate) fn compute_doc_layout_and_styles<R>(
+    vm: &mut Vm,
+    doc_id: Option<u32>,
+    f: impl FnOnce(&SlabDom, &LayoutTree, &StyleMap) -> R,
+) -> EcmaResult<R> {
     let env = current_media_env(vm);
     let vw = env.viewport_width.to_bits();
     let vh = env.viewport_height.to_bits();
     let scheme = color_scheme_tag(env.color_scheme);
     let has_adopted = has_adopted_css_for_doc(vm, doc_id);
+    let font_faces = get_vm_data::<ActiveFontFaces>(vm).map(|f| (f.epoch, Arc::clone(&f.registry)));
+    let font_epoch = font_faces.as_ref().map_or(0, |(e, _)| *e);
+    let active_images = get_vm_data::<ActiveImages>(vm).map(|i| (i.epoch, Arc::clone(&i.cache)));
+    let image_epoch = active_images.as_ref().map_or(0, |(e, _)| *e);
 
     let mut f = Some(f);
     // Zero-allocation in-place cache hit path: no HashMap remove/insert, no
     // stylesheet collection, and no hashing when no adopted sheets are active.
     if !has_adopted
-        && let Some(cache) = crate::js::ecmar_rt::get_vm_data::<DocLayoutCache>(vm)
+        && let Some(cache) = get_vm_data::<DocLayoutCache>(vm)
         && let Some(entry) = cache.entries.get(&doc_id)
         && entry.key.adopted == 0
         && entry.key.vw == vw
         && entry.key.vh == vh
         && entry.key.color_scheme == scheme
+        && entry.key.font_epoch == font_epoch
+        && entry.key.image_epoch == image_epoch
     {
         let hit = with_doc_dom(vm, doc_id, |state| {
             let res_epoch = if doc_id.is_none() {
@@ -247,7 +295,8 @@ pub(crate) fn compute_doc_layout<R>(
                 && entry.key.style_change_seq == state.dom.style_change_seq()
                 && entry.key.resource_epoch == res_epoch
             {
-                f.take().map(|cb| cb(&state.dom, &entry.layout))
+                f.take()
+                    .map(|cb| cb(&state.dom, &entry.layout, &entry.styles))
             } else {
                 None
             }
@@ -260,7 +309,7 @@ pub(crate) fn compute_doc_layout<R>(
     let Some(cb) = f else {
         return Err(type_error("missing layout callback"));
     };
-    compute_doc_layout_slow(vm, doc_id, &env, has_adopted, cb)
+    compute_doc_layout_slow(vm, doc_id, &env, has_adopted, font_faces, active_images, cb)
 }
 
 fn compute_doc_layout_slow<R>(
@@ -268,8 +317,12 @@ fn compute_doc_layout_slow<R>(
     doc_id: Option<u32>,
     env: &MediaEnv,
     has_adopted: bool,
-    f: impl FnOnce(&SlabDom, &LayoutTree) -> R,
+    font_faces: Option<(u64, Arc<FontFaceRegistry>)>,
+    active_images: Option<(u64, Arc<DecodedImageCache>)>,
+    f: impl FnOnce(&SlabDom, &LayoutTree, &StyleMap) -> R,
 ) -> EcmaResult<R> {
+    let font_epoch = font_faces.as_ref().map_or(0, |(e, _)| *e);
+    let image_epoch = active_images.as_ref().map_or(0, |(e, _)| *e);
     let adopted = if has_adopted {
         active_adopted_css_for_doc(vm, doc_id)
     } else {
@@ -289,11 +342,13 @@ fn compute_doc_layout_slow<R>(
             state.dom.style_epoch(),
             state.dom.style_change_seq(),
             res_epoch,
+            font_epoch,
+            image_epoch,
         );
         if let Some(ref entry) = prev
             && entry.key == key
         {
-            let out = f(&state.dom, &entry.layout);
+            let out = f(&state.dom, &entry.layout, &entry.styles);
             return prev.map(|e| (e, out, false));
         }
         let vp = Viewport {
@@ -302,8 +357,18 @@ fn compute_doc_layout_slow<R>(
             scroll_x: 0.0,
             scroll_y: 0.0,
         };
-        let entry = build_or_update_doc_layout(doc_id, state, env, &adopted, prev, key, vp);
-        let out = f(&state.dom, &entry.layout);
+        let entry = build_or_update_doc_layout(
+            doc_id,
+            state,
+            env,
+            &adopted,
+            font_faces.as_ref().map(|(_, r)| r.as_ref()),
+            active_images.as_ref().map(|(_, c)| c.as_ref()),
+            prev,
+            key,
+            vp,
+        );
+        let out = f(&state.dom, &entry.layout, &entry.styles);
         Some((entry, out, true))
     });
     match hit_or_miss {
@@ -316,11 +381,14 @@ fn compute_doc_layout_slow<R>(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_or_update_doc_layout(
     doc_id: Option<u32>,
     state: &mut crate::js::dom_bridge::DomBridgeState,
     env: &MediaEnv,
     adopted: &[String],
+    vm_font_faces: Option<&FontFaceRegistry>,
+    vm_images: Option<&DecodedImageCache>,
     prev: Option<DocLayoutEntry>,
     key: LayoutCacheKey,
     vp: Viewport,
@@ -387,6 +455,7 @@ fn build_or_update_doc_layout(
             &old_map,
             kept_layout,
             prev_cbt,
+            vm_font_faces,
             key,
             structure_epoch,
             prev_runs,
@@ -396,11 +465,11 @@ fn build_or_update_doc_layout(
 
     let (images, base_url) = if doc_id.is_none() {
         (
-            state.layout_resources.images.as_deref(),
+            state.layout_resources.images.as_deref().or(vm_images),
             state.base_url.as_deref(),
         )
     } else {
-        (None, None)
+        (vm_images, None)
     };
     let pseudo_styles =
         compute_pseudo_styles(&state.dom, &styles, env, &InteractionState::default());
@@ -414,7 +483,7 @@ fn build_or_update_doc_layout(
     {
         let _ = cbt.transfer_clean_fragments(prev_tree, &state.dom, &roots);
     }
-    let layout = run_cached_layout(doc_id, state, &styles, vp, &mut cbt);
+    let layout = run_cached_layout(doc_id, state, &styles, vm_font_faces, vp, &mut cbt);
     DocLayoutEntry {
         key,
         structure_epoch,
@@ -434,6 +503,7 @@ fn finish_style_only_layout(
     old_map: &HashMap<u32, Option<ComputedStyle>>,
     kept_layout: Arc<LayoutTree>,
     prev_cbt: Option<CachedBoxTree>,
+    vm_font_faces: Option<&FontFaceRegistry>,
     key: LayoutCacheKey,
     structure_epoch: u64,
     prev_runs: u64,
@@ -454,7 +524,7 @@ fn finish_style_only_layout(
         for slot in dirty_slots {
             let _ = cbt.mark_slot_dirty(slot, &styles);
         }
-        let layout = run_cached_layout(doc_id, state, &styles, vp, &mut cbt);
+        let layout = run_cached_layout(doc_id, state, &styles, vm_font_faces, vp, &mut cbt);
         return DocLayoutEntry {
             key,
             structure_epoch,
@@ -498,13 +568,20 @@ fn run_cached_layout(
     doc_id: Option<u32>,
     state: &crate::js::dom_bridge::DomBridgeState,
     styles: &StyleMap,
+    vm_font_faces: Option<&FontFaceRegistry>,
     vp: Viewport,
     cbt: &mut CachedBoxTree,
 ) -> Arc<LayoutTree> {
     let space = ConstraintSpace::from_viewport(vp);
     let font_faces = doc_id
         .is_none()
-        .then_some(state.layout_resources.font_faces.as_deref())
+        .then_some(
+            state
+                .layout_resources
+                .font_faces
+                .as_deref()
+                .or(vm_font_faces),
+        )
         .flatten()
         .filter(|ff| !ff.faces().is_empty());
     let placed = if let Some(ff) = font_faces {
@@ -574,6 +651,63 @@ mod tests {
         let el_proto = dom_prototypes(vm).unwrap().element_proto;
         install_cssom_and_geometry_apis(vm, window, doc, el_proto).unwrap();
         (realm, state)
+    }
+
+    fn one_by_one_png() -> Vec<u8> {
+        let mut img = image::RgbaImage::new(16, 16);
+        for px in img.pixels_mut() {
+            *px = image::Rgba([0, 0, 255, 255]);
+        }
+        let mut out = Vec::new();
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
+            .unwrap();
+        out
+    }
+
+    #[test]
+    fn compute_doc_layout_uses_synced_image_cache_and_base_url() {
+        let html = r#"<!doctype html><html><body style="margin:0"><img id="i" src="support/solidblue.png"></body></html>"#;
+        let dom = parse_html_chunked(html);
+        let img_slot = dom
+            .iter_slots()
+            .find(|n| n.attr("id") == Some("i"))
+            .unwrap()
+            .slot_index;
+        let state = Rc::new(RefCell::new(DomBridgeState::new(
+            dom,
+            JsLimits::default(),
+            Some("http://127.0.0.1:8080/css/css-flexbox/test.html".to_owned()),
+            crate::js::FetchCacheMap::default(),
+            HashMap::new(),
+            HashMap::new(),
+        )));
+        let mut realm = Realm::with_config(make_vm_config(JsLimits::default())).unwrap();
+        let vm = realm.vm_mut();
+        let _ = install_dom_globals(vm, state).unwrap();
+
+        let h_before = compute_doc_layout(vm, None, |_dom, tree| {
+            tree.get(img_slot).map(|b| b.bounds.height).unwrap_or(0.0)
+        })
+        .unwrap();
+        assert_eq!(h_before, 0.0);
+
+        let mut cache = DecodedImageCache::default();
+        cache
+            .insert_or_decode(
+                "http://127.0.0.1:8080/css/css-flexbox/support/solidblue.png",
+                &one_by_one_png(),
+            )
+            .unwrap();
+        set_vm_images(vm, 1, Arc::new(cache));
+
+        let (w_after, h_after) = compute_doc_layout(vm, None, |_dom, tree| {
+            tree.get(img_slot)
+                .map(|b| (b.bounds.width, b.bounds.height))
+                .unwrap_or((0.0, 0.0))
+        })
+        .unwrap();
+        assert_eq!((w_after, h_after), (16.0, 16.0));
     }
 
     #[test]

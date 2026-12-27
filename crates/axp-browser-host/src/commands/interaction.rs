@@ -47,6 +47,7 @@ impl<A: EngineAdapter + 'static> BrowserCommandService<'_, A> {
             }
             ActorContext::System => {}
         }
+        let tab = self.wake_tab(tab).await?;
         if is_real_user_input(&event)
             && let Ok(mut history) = self.state.tab_history.lock()
         {
@@ -57,6 +58,7 @@ impl<A: EngineAdapter + 'static> BrowserCommandService<'_, A> {
             .adapter()
             .send_input(tab.root_frame_id, event)
             .await?;
+        self.state.touch_tab(tab_id);
         if outcome.applied {
             self.state
                 .update_tab_watermark(

@@ -712,11 +712,18 @@ fn place_in_flow_child(
     flow.y = next_flow;
     flow.pending_margin = next_pending;
     flow.seen_in_flow = true;
-    let margin_x = if is_center_parent && !cstyle.margin_auto.left && !cstyle.margin_auto.right {
-        let remaining = (content_w - frag.width - cedges.h_margin()).max(0.0);
-        cedges.margin[3] + remaining * 0.5
+    let is_bfc_child = tree.get(cid).is_some_and(|n| n.is_bfc);
+    let (band_l, band_w) = if is_bfc_child && !floats.is_empty() {
+        let (l, r) = floats.band_edges(y_pos, frag.height.max(1.0), content_w);
+        (l, (r - l).max(0.0))
     } else {
-        compute_auto_margin_x(content_w, frag.width, cstyle, cedges)
+        (0.0, content_w)
+    };
+    let margin_x = if is_center_parent && !cstyle.margin_auto.left && !cstyle.margin_auto.right {
+        let remaining = (band_w - frag.width - cedges.h_margin()).max(0.0);
+        band_l + cedges.margin[3] + remaining * 0.5
+    } else {
+        band_l + compute_auto_margin_x(band_w, frag.width, cstyle, cedges)
     };
     let x = content_x0 + margin_x;
     let mut pc = PlacedChild {

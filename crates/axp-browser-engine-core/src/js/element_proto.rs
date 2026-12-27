@@ -15,10 +15,7 @@ use super::element_select::{
 };
 use crate::js::dom_extras::{attach_extra_element_apis, attach_extra_node_apis, node_normalize};
 use crate::js::dom_ranges::element_insert_before_impl;
-use crate::js::ecmar_rt::{
-    define_accessor, define_stateless_accessor, define_stateless_method, get_vm_data,
-    pin_internal_gc_root, set_vm_data,
-};
+use crate::js::ecmar_rt::{define_accessor, define_stateless_accessor, define_stateless_method};
 use crate::js::events::{
     element_add_event_listener, element_dispatch_event, element_get_content_editable,
     element_is_content_editable, element_remove_event_listener, element_set_content_editable,
@@ -50,7 +47,7 @@ pub(crate) struct DomPrototypes {
 /// Return the shared DOM prototype chain installed on `vm`.
 #[must_use]
 pub(crate) fn dom_prototypes(vm: &Vm) -> Option<DomPrototypes> {
-    get_vm_data::<DomPrototypes>(vm).copied()
+    crate::js::internal_roots::get_realm_state::<DomPrototypes>(vm).copied()
 }
 
 /// Allocate and populate the shared `EventTarget -> Node -> Element -> HTMLElement`
@@ -82,7 +79,7 @@ pub(crate) fn install_dom_prototypes(vm: &mut Vm) -> EcmaResult<DomPrototypes> {
         element_proto,
         html_element_proto,
     ] {
-        pin_internal_gc_root(vm, handle);
+        crate::js::internal_roots::pin_realm_gc_root(vm, handle);
     }
     type MethodFn = fn(&mut Vm, JsValue, &[JsValue]) -> EcmaResult<JsValue>;
     for (name, f) in [
@@ -138,7 +135,7 @@ pub(crate) fn install_dom_prototypes(vm: &mut Vm) -> EcmaResult<DomPrototypes> {
         element_proto,
         html_element_proto,
     };
-    set_vm_data(vm, protos);
+    crate::js::internal_roots::set_realm_state(vm, protos);
     Ok(protos)
 }
 
@@ -167,7 +164,15 @@ fn attach_element_proto_methods(vm: &mut Vm, proto: Handle) -> EcmaResult<()> {
         ("matches", element_matches),
         ("webkitMatchesSelector", element_matches),
         ("closest", element_closest),
+        (
+            "computedStyleMap",
+            crate::js::dom_extras::element_computed_style_map,
+        ),
         ("animate", crate::js::focus_forms::element_animate),
+        (
+            "getAnimations",
+            crate::js::focus_forms::element_get_animations,
+        ),
     ];
     for &(name, func) in methods {
         define_stateless_method(vm, proto, name, func)?;

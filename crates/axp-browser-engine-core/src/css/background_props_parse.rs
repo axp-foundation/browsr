@@ -49,6 +49,17 @@ pub fn parse_single_background_image(value: &str) -> Option<BackgroundImage> {
     if let Some(cands) = parse_image_set(trimmed) {
         return Some(BackgroundImage::ImageSet(cands));
     }
+    if let Some((name, inner)) = split_css_function(trimmed)
+        && name.eq_ignore_ascii_case("light-dark")
+    {
+        let parts = split_top_level_commas(inner);
+        if parts.len() != 2 || parts[0].trim().is_empty() || parts[1].trim().is_empty() {
+            return None;
+        }
+        let light = parse_single_background_image(parts[0])?;
+        let dark = parse_single_background_image(parts[1])?;
+        return Some(BackgroundImage::LightDark(Box::new(light), Box::new(dark)));
+    }
     if let Some(grad) = parse_linear_gradient(trimmed, parse_css_color) {
         return Some(BackgroundImage::LinearGradient(grad));
     }
@@ -61,6 +72,13 @@ pub fn parse_single_background_image(value: &str) -> Option<BackgroundImage> {
 /// Parse a comma-separated CSS `background-size` list.
 #[must_use]
 pub fn parse_background_size(value: &str) -> Option<Vec<BackgroundSize>> {
+    parse_background_size_with_ctx(value, &LengthContext::default())
+}
+/// Parse a comma-separated CSS `background-size` list against `ctx`.
+pub(super) fn parse_background_size_with_ctx(
+    value: &str,
+    ctx: &LengthContext,
+) -> Option<Vec<BackgroundSize>> {
     let mut out = Vec::new();
     for item in split_top_level_commas(value.trim())
         .into_iter()
@@ -72,10 +90,10 @@ pub fn parse_background_size(value: &str) -> Option<Vec<BackgroundSize>> {
             "contain" => BackgroundSize::Contain,
             _ => {
                 let toks = split_top_level_whitespace(item);
-                let w = parse_len_or_auto(toks.first()?)?;
+                let w = parse_len_or_auto_ctx(toks.first()?, ctx)?;
                 let h = toks
                     .get(1)
-                    .map_or(Some(Length::Auto), |t| parse_len_or_auto(t))?;
+                    .map_or(Some(Length::Auto), |t| parse_len_or_auto_ctx(t, ctx))?;
                 if toks.len() > 2 {
                     return None;
                 }
@@ -97,12 +115,22 @@ pub fn parse_background_size(value: &str) -> Option<Vec<BackgroundSize>> {
 /// Parse a comma-separated CSS `background-position` list (1/2/3/4-value syntax).
 #[must_use]
 pub fn parse_background_position(value: &str) -> Option<Vec<BackgroundPosition>> {
+    parse_background_position_with_ctx(value, &LengthContext::default())
+}
+/// Parse a comma-separated CSS `background-position` list against `ctx`.
+pub(super) fn parse_background_position_with_ctx(
+    value: &str,
+    ctx: &LengthContext,
+) -> Option<Vec<BackgroundPosition>> {
     let mut out = Vec::new();
     for item in split_top_level_commas(value.trim())
         .into_iter()
         .take(MAX_BG_LAYERS)
     {
-        out.push(parse_position_tokens(&split_top_level_whitespace(item))?);
+        out.push(parse_position_tokens_ctx(
+            &split_top_level_whitespace(item),
+            ctx,
+        )?);
     }
     (!out.is_empty()).then_some(out)
 }
@@ -110,6 +138,13 @@ pub fn parse_background_position(value: &str) -> Option<Vec<BackgroundPosition>>
 /// Parse a comma-separated `background-position-x` or `background-position-y` list.
 #[must_use]
 pub fn parse_background_position_axis(value: &str) -> Option<Vec<Length>> {
+    parse_background_position_axis_with_ctx(value, &LengthContext::default())
+}
+/// Parse a comma-separated `background-position-x` or `background-position-y` list against `ctx`.
+pub(super) fn parse_background_position_axis_with_ctx(
+    value: &str,
+    ctx: &LengthContext,
+) -> Option<Vec<Length>> {
     let mut out = Vec::new();
     for item in split_top_level_commas(value.trim())
         .into_iter()
@@ -117,8 +152,8 @@ pub fn parse_background_position_axis(value: &str) -> Option<Vec<Length>> {
     {
         let toks = split_top_level_whitespace(item);
         let len = match toks.as_slice() {
-            [only] => parse_pos_keyword_or_len(only, None)?,
-            [kw, off] => parse_edge_offset(kw, off)?,
+            [only] => parse_pos_keyword_or_len_ctx(only, None, ctx)?,
+            [kw, off] => parse_edge_offset_ctx(kw, off, ctx)?,
             _ => return None,
         };
         out.push(len);
@@ -233,7 +268,7 @@ pub fn parse_object_fit(value: &str) -> Option<ObjectFit> {
 /// Parse CSS `object-position`.
 #[must_use]
 pub fn parse_object_position(value: &str) -> Option<ObjectPosition> {
-    let pos = parse_position_tokens(&split_top_level_whitespace(value.trim()))?;
+    let pos = parse_strict_position_tokens(&split_top_level_whitespace(value.trim()))?;
     Some(ObjectPosition { x: pos.x, y: pos.y })
 }
 
@@ -437,7 +472,7 @@ fn parse_radial_prelude(
     let (in_part, rest) = extract_color_interpolation(prelude)?;
     let (spec_part, pos_part) = split_keyword(&rest, "at");
     let center = match pos_part {
-        Some(p) => parse_position_tokens(&split_top_level_whitespace(p))?,
+        Some(p) => parse_strict_position_tokens(&split_top_level_whitespace(p))?,
         None => BackgroundPosition::center(),
     };
     let (mut shape, mut size) = (None, None);
@@ -509,7 +544,7 @@ fn parse_conic_prelude(prelude: &str) -> Option<(f32, BackgroundPosition, Option
     let (in_part, rest) = extract_color_interpolation(prelude)?;
     let (spec, pos_part) = split_keyword(&rest, "at");
     let center = match pos_part {
-        Some(p) => parse_position_tokens(&split_top_level_whitespace(p))?,
+        Some(p) => parse_strict_position_tokens(&split_top_level_whitespace(p))?,
         None => BackgroundPosition::center(),
     };
     let toks = split_top_level_whitespace(spec);
@@ -563,88 +598,95 @@ fn parse_stops_ext(stop_args: &[&str], conic: bool) -> Option<Vec<GradientStop>>
 }
 
 pub(super) fn parse_position_tokens(toks: &[&str]) -> Option<BackgroundPosition> {
+    parse_position_tokens_ctx(toks, &LengthContext::default())
+}
+
+/// Parse a CSS Values 4 `<position>` token slice (1-, 2-, or 4-value form only; rejects
+/// deprecated 3-value forms and `top|bottom <length-percentage>` / `<length-percentage> left|right`).
+pub(super) fn parse_strict_position_tokens(toks: &[&str]) -> Option<BackgroundPosition> {
+    let ctx = LengthContext::default();
+    let pos = |x, y| Some(BackgroundPosition { x, y });
+    let kw = |t, ex| parse_pos_keyword_or_len_ctx(t, ex, &ctx);
+    let eo = |k, o| parse_edge_offset_ctx(k, o, &ctx);
+    let is_center = |t: &str| t.eq_ignore_ascii_case("center");
     match toks {
-        [only] if is_y_keyword(only) => Some(BackgroundPosition {
-            x: Length::Percent(50.0),
-            y: parse_pos_keyword_or_len(only, Some(false))?,
-        }),
-        [only] => Some(BackgroundPosition {
-            x: parse_pos_keyword_or_len(only, Some(true))?,
-            y: Length::Percent(50.0),
-        }),
-        [a, b] if is_y_keyword(a) || is_x_keyword(b) => Some(BackgroundPosition {
-            x: parse_pos_keyword_or_len(b, Some(true))?,
-            y: parse_pos_keyword_or_len(a, Some(false))?,
-        }),
-        [a, b] => Some(BackgroundPosition {
-            x: parse_pos_keyword_or_len(a, Some(true))?,
-            y: parse_pos_keyword_or_len(b, Some(false))?,
-        }),
+        [only] if is_y_keyword(only) => pos(Length::Percent(50.0), kw(only, Some(false))?),
+        [only] => pos(kw(only, Some(true))?, Length::Percent(50.0)),
+        [a, b] if is_y_keyword(a) && (is_x_keyword(b) || is_center(b)) => {
+            pos(kw(b, Some(true))?, kw(a, Some(false))?)
+        }
+        [a, b] if is_x_keyword(b) && (is_y_keyword(a) || is_center(a)) => {
+            pos(kw(b, Some(true))?, kw(a, Some(false))?)
+        }
+        [a, b] if !is_y_keyword(a) && !is_x_keyword(b) => {
+            pos(kw(a, Some(true))?, kw(b, Some(false))?)
+        }
+        [k1, o1, k2, o2] if is_x_keyword(k1) && is_y_keyword(k2) => pos(eo(k1, o1)?, eo(k2, o2)?),
+        [k1, o1, k2, o2] if is_y_keyword(k1) && is_x_keyword(k2) => pos(eo(k2, o2)?, eo(k1, o1)?),
+        _ => None,
+    }
+}
+pub(super) fn parse_position_tokens_ctx(
+    toks: &[&str],
+    ctx: &LengthContext,
+) -> Option<BackgroundPosition> {
+    let pos = |x, y| Some(BackgroundPosition { x, y });
+    let kw = |t, ex| parse_pos_keyword_or_len_ctx(t, ex, ctx);
+    let eo = |k, o| parse_edge_offset_ctx(k, o, ctx);
+    match toks {
+        [only] if is_y_keyword(only) => pos(Length::Percent(50.0), kw(only, Some(false))?),
+        [only] => pos(kw(only, Some(true))?, Length::Percent(50.0)),
+        [a, b] if is_y_keyword(a) || is_x_keyword(b) => {
+            pos(kw(b, Some(true))?, kw(a, Some(false))?)
+        }
+        [a, b] => pos(kw(a, Some(true))?, kw(b, Some(false))?),
         [c, k, o] if c.eq_ignore_ascii_case("center") && is_x_keyword(k) => {
-            Some(BackgroundPosition {
-                x: parse_edge_offset(k, o)?,
-                y: Length::Percent(50.0),
-            })
+            pos(eo(k, o)?, Length::Percent(50.0))
         }
         [c, k, o] if c.eq_ignore_ascii_case("center") && is_y_keyword(k) => {
-            Some(BackgroundPosition {
-                x: Length::Percent(50.0),
-                y: parse_edge_offset(k, o)?,
-            })
+            pos(Length::Percent(50.0), eo(k, o)?)
         }
         [k, o, c] if c.eq_ignore_ascii_case("center") && is_x_keyword(k) => {
-            Some(BackgroundPosition {
-                x: parse_edge_offset(k, o)?,
-                y: Length::Percent(50.0),
-            })
+            pos(eo(k, o)?, Length::Percent(50.0))
         }
         [k, o, c] if c.eq_ignore_ascii_case("center") && is_y_keyword(k) => {
-            Some(BackgroundPosition {
-                x: Length::Percent(50.0),
-                y: parse_edge_offset(k, o)?,
-            })
+            pos(Length::Percent(50.0), eo(k, o)?)
         }
-        [xk, yk, yo] if is_x_keyword(xk) && is_y_keyword(yk) => Some(BackgroundPosition {
-            x: parse_pos_keyword_or_len(xk, Some(true))?,
-            y: parse_edge_offset(yk, yo)?,
-        }),
-        [yk, xk, xo] if is_y_keyword(yk) && is_x_keyword(xk) => Some(BackgroundPosition {
-            x: parse_edge_offset(xk, xo)?,
-            y: parse_pos_keyword_or_len(yk, Some(false))?,
-        }),
-        [xk, xo, yk] if is_x_keyword(xk) && is_y_keyword(yk) => Some(BackgroundPosition {
-            x: parse_edge_offset(xk, xo)?,
-            y: parse_pos_keyword_or_len(yk, Some(false))?,
-        }),
-        [yk, yo, xk] if is_y_keyword(yk) && is_x_keyword(xk) => Some(BackgroundPosition {
-            x: parse_pos_keyword_or_len(xk, Some(true))?,
-            y: parse_edge_offset(yk, yo)?,
-        }),
-        [k1, o1, k2, o2] if is_x_keyword(k1) && is_y_keyword(k2) => Some(BackgroundPosition {
-            x: parse_edge_offset(k1, o1)?,
-            y: parse_edge_offset(k2, o2)?,
-        }),
-        [k1, o1, k2, o2] if is_y_keyword(k1) && is_x_keyword(k2) => Some(BackgroundPosition {
-            x: parse_edge_offset(k2, o2)?,
-            y: parse_edge_offset(k1, o1)?,
-        }),
+        [xk, yk, yo] if is_x_keyword(xk) && is_y_keyword(yk) => {
+            pos(kw(xk, Some(true))?, eo(yk, yo)?)
+        }
+        [yk, xk, xo] if is_y_keyword(yk) && is_x_keyword(xk) => {
+            pos(eo(xk, xo)?, kw(yk, Some(false))?)
+        }
+        [xk, xo, yk] if is_x_keyword(xk) && is_y_keyword(yk) => {
+            pos(eo(xk, xo)?, kw(yk, Some(false))?)
+        }
+        [yk, yo, xk] if is_y_keyword(yk) && is_x_keyword(xk) => {
+            pos(kw(xk, Some(true))?, eo(yk, yo)?)
+        }
+        [k1, o1, k2, o2] if is_x_keyword(k1) && is_y_keyword(k2) => pos(eo(k1, o1)?, eo(k2, o2)?),
+        [k1, o1, k2, o2] if is_y_keyword(k1) && is_x_keyword(k2) => pos(eo(k2, o2)?, eo(k1, o1)?),
         _ => None,
     }
 }
 
-fn parse_pos_keyword_or_len(tok: &str, expect_x: Option<bool>) -> Option<Length> {
+fn parse_pos_keyword_or_len_ctx(
+    tok: &str,
+    expect_x: Option<bool>,
+    ctx: &LengthContext,
+) -> Option<Length> {
     match tok.to_ascii_lowercase().as_str() {
         "center" => Some(Length::Percent(50.0)),
         "left" | "x-start" if expect_x != Some(false) => Some(Length::Percent(0.0)),
         "right" | "x-end" if expect_x != Some(false) => Some(Length::Percent(100.0)),
         "top" | "y-start" if expect_x != Some(true) => Some(Length::Percent(0.0)),
         "bottom" | "y-end" if expect_x != Some(true) => Some(Length::Percent(100.0)),
-        _ => parse_len_non_auto(tok),
+        _ => parse_len_non_auto_ctx(tok, ctx),
     }
 }
 
-fn parse_edge_offset(kw: &str, off: &str) -> Option<Length> {
-    let val = parse_len_non_auto(off)?;
+fn parse_edge_offset_ctx(kw: &str, off: &str, ctx: &LengthContext) -> Option<Length> {
+    let val = parse_len_non_auto_ctx(off, ctx)?;
     match kw.to_ascii_lowercase().as_str() {
         "left" | "top" | "x-start" | "y-start" => Some(val),
         "right" | "bottom" | "x-end" | "y-end" => Some(match val {
@@ -669,12 +711,16 @@ fn parse_repeat_mode(tok: &str) -> Option<BackgroundRepeatMode> {
     }
 }
 
-fn parse_len_or_auto(tok: &str) -> Option<Length> {
-    parse_length_percentage(tok, &LengthContext::default())
+fn parse_len_or_auto_ctx(tok: &str, ctx: &LengthContext) -> Option<Length> {
+    parse_length_percentage(tok, ctx)
 }
 
 pub(super) fn parse_len_non_auto(tok: &str) -> Option<Length> {
-    let len = parse_len_or_auto(tok)?;
+    parse_len_non_auto_ctx(tok, &LengthContext::default())
+}
+
+fn parse_len_non_auto_ctx(tok: &str, ctx: &LengthContext) -> Option<Length> {
+    let len = parse_len_or_auto_ctx(tok, ctx)?;
     (!matches!(len, Length::Auto)).then_some(len)
 }
 
@@ -713,73 +759,6 @@ pub(super) fn split_css_function(src: &str) -> Option<(&str, &str)> {
     Some((src.get(..open)?.trim(), src.get(open + 1..close)?.trim()))
 }
 
-pub(super) fn find_closing_paren(src: &str) -> Option<usize> {
-    let mut depth = 0usize;
-    let mut quote: Option<char> = None;
-    for (idx, ch) in src.char_indices() {
-        if let Some(q) = quote {
-            if ch == q {
-                quote = None;
-            }
-            continue;
-        }
-        match ch {
-            '"' | '\'' => quote = Some(ch),
-            '(' => depth = depth.saturating_add(1),
-            ')' => {
-                depth = depth.checked_sub(1)?;
-                if depth == 0 {
-                    return Some(idx);
-                }
-            }
-            _ => {}
-        }
-    }
-    None
-}
+pub(super) use super::background_props_effects::{expand_quad, find_closing_paren, split_keyword};
 
-pub(super) fn split_keyword<'a>(src: &'a str, kw: &str) -> (&'a str, Option<&'a str>) {
-    let mut offset = 0usize;
-    for tok in src.split_ascii_whitespace() {
-        if let Some(pos) = src[offset..].find(tok) {
-            let start = offset + pos;
-            if tok.eq_ignore_ascii_case(kw) {
-                return (src[..start].trim(), Some(src[start + tok.len()..].trim()));
-            }
-            offset = start + tok.len();
-        }
-    }
-    (src.trim(), None)
-}
-
-fn is_x_keyword(tok: &str) -> bool {
-    tok.eq_ignore_ascii_case("left")
-        || tok.eq_ignore_ascii_case("right")
-        || tok.eq_ignore_ascii_case("x-start")
-        || tok.eq_ignore_ascii_case("x-end")
-}
-
-fn is_y_keyword(tok: &str) -> bool {
-    tok.eq_ignore_ascii_case("top")
-        || tok.eq_ignore_ascii_case("bottom")
-        || tok.eq_ignore_ascii_case("y-start")
-        || tok.eq_ignore_ascii_case("y-end")
-}
-
-fn strip_quotes(s: &str) -> &str {
-    s.strip_prefix('"')
-        .and_then(|v| v.strip_suffix('"'))
-        .or_else(|| s.strip_prefix('\'').and_then(|v| v.strip_suffix('\'')))
-        .unwrap_or(s)
-        .trim()
-}
-
-pub(super) fn expand_quad<T: Copy>(v: &[T], default: T) -> [T; 4] {
-    match v {
-        [a] => [*a; 4],
-        [a, b] => [*a, *b, *a, *b],
-        [a, b, c] => [*a, *b, *c, *b],
-        [a, b, c, d, ..] => [*a, *b, *c, *d],
-        [] => [default; 4],
-    }
-}
+pub(super) use super::background_props_effects::{is_x_keyword, is_y_keyword, strip_quotes};

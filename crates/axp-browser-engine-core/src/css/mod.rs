@@ -2,6 +2,9 @@
 
 mod alignment;
 mod anim_eval;
+mod anim_eval_css;
+mod anim_eval_props;
+mod anim_eval_transitions;
 mod at_rules;
 mod at_rules_ext;
 mod background_props;
@@ -12,14 +15,19 @@ mod bloom;
 mod border_format;
 mod border_props;
 mod calc_expr;
+mod calc_size;
 mod cascade;
 mod cascade_decl;
+mod cascade_decl_ext;
+mod cascade_pseudo;
 mod cascade_wide;
 mod color;
 mod color_convert;
 mod color_spaces;
 mod color_value;
+mod color_value_calc;
 mod color_value_parse;
+mod container_style;
 mod counters;
 mod custom_props;
 mod display_parse;
@@ -28,6 +36,8 @@ mod filter_canon;
 mod flex_grid;
 mod gradient_canon;
 mod grid_areas;
+mod grid_lines;
+mod grid_track_kind;
 mod has_index;
 mod image_set;
 mod imports;
@@ -37,8 +47,11 @@ mod intern_match;
 mod keyframes;
 mod keyframes_interp;
 mod keyframes_interp_ext;
+mod keyframes_interp_matrix;
+mod list_style_symbols;
 mod longhands;
 mod nesting;
+pub(crate) use nesting::{canonicalize_nested_selector, is_valid_nested_style_selector};
 mod parser;
 mod parser_edges;
 mod parser_props;
@@ -56,6 +69,7 @@ mod rare_style;
 mod rule_index;
 mod selector;
 mod selector_match;
+mod selector_pseudo;
 mod selectors_ext;
 mod selectors_validity;
 mod shorthand_expand;
@@ -67,16 +81,27 @@ mod table_props;
 mod text_props;
 mod token_serialize;
 mod transform_props;
+mod transform_translate;
 mod transitions;
 mod types;
 mod types_values;
 mod ua_defaults;
 mod units;
+mod units_font;
 mod values;
 mod values_ext;
 mod wide_keywords;
 mod writing_bidi;
 
+pub use anim_eval_css::{
+    ActiveCssAnimationSnapshot, active_css_animations_for_dom, cancel_active_css_animation,
+    get_active_css_animation_time, set_active_css_animation_time, sync_active_css_animation,
+};
+pub use anim_eval_transitions::{
+    ActiveTransitionSnapshot, active_transitions_for_dom, active_transitions_for_element,
+    cancel_active_transition, finish_active_transition, get_active_transition_time,
+    set_active_transition_time,
+};
 pub use at_rules::{ColorScheme, MediaEnv};
 pub use at_rules_ext::{
     ContainerQuery, ContainerSize, ImportRule, ScopeRule, eval_container_query,
@@ -88,12 +113,13 @@ pub use background_props::{
     DropShadowSpec, ObjectFit, ObjectPosition, RadialGradient, RadialShape, RadialSize,
 };
 pub use background_props_fmt::{
-    format_background_box, format_background_image, format_background_position,
-    format_background_repeat, format_background_size, format_border_image_repeat, format_clip_path,
+    format_background_box, format_background_position, format_background_repeat,
+    format_background_size, format_border_image_repeat, format_clip_path,
     format_filter_with_current, format_mask_image, format_object_fit, format_object_position,
-    format_single_background_image,
+    format_single_background_image_with_scheme,
 };
 pub use background_props_parse::extract_css_url_refs;
+pub(crate) use background_props_parse::parse_object_position;
 pub use border_format::{
     format_border_radii, format_border_side, format_box_shadows, format_corner_radius,
     format_outline, format_outline_offset,
@@ -103,6 +129,7 @@ pub use border_props::{
     Outline, OutlineStyle,
 };
 pub use calc_expr::{CalcId, eval_calc, format_calc};
+pub(crate) use calc_size::canonicalize_calc_size;
 #[cfg(test)]
 pub(crate) use cascade::compute_styles_with_media_and_extra;
 pub use cascade::{
@@ -119,10 +146,15 @@ pub use counters::{
     CounterScope, evaluate_content, evaluate_content_with_quotes, format_counter_value,
 };
 pub use custom_props::CustomPropScope;
+pub(crate) use custom_props::contains_var_call;
 pub use display_parse::{blockify_display_str, normalize_display_value};
 pub(crate) use filter_canon::canonicalize_filter_value;
 pub use flex_grid::format_grid_auto_tracks;
 pub use gradient_canon::canonicalize_gradient;
+#[cfg(test)]
+pub(crate) use grid_lines::GridAutoRepeat as TestGridAutoRepeat;
+pub(crate) use grid_lines::{ExpandedGridTracks, GridTrackTemplate};
+pub(crate) use grid_track_kind::{GridBoundKeyword, GridTrackKind, kind_at};
 pub use image_set::canonicalize_image_set;
 pub(crate) use imports::{
     CssImportStore, collect_doc_import_hints, collect_nested_import_hints,
@@ -133,8 +165,8 @@ pub(crate) use incremental::recompute_styles_incremental_with_extra;
 pub use keyframes::{AnimationFillMode, AnimationSpec};
 pub use keyframes_interp::{
     KeyframeComposite, compose_css_value, eval_cubic_bezier, eval_steps, eval_timing_function,
-    interpolate_box_shadows, interpolate_color, interpolate_css_value, interpolate_filters,
-    interpolate_length, interpolate_length_with_viewport, interpolate_number,
+    interpolate_box_shadows, interpolate_color, interpolate_css_value_with_options,
+    interpolate_filters, interpolate_length, interpolate_length_with_viewport, interpolate_number,
     interpolate_transform_ops,
 };
 pub use longhands::{LONGHAND_PROPERTIES, LonghandDef};
@@ -160,7 +192,8 @@ pub(crate) use selector::{
 };
 pub use selectors_ext::{AnPlusB, NthExpr, parse_an_plus_b, parse_lang_ranges};
 pub(crate) use shorthand_expand::{
-    expand_animation_shorthand, expand_background_shorthand, expand_flex_shorthand,
+    expand_animation_shorthand, expand_background_shorthand, expand_column_rule_shorthand,
+    expand_flex_shorthand,
 };
 pub use single_style::{CompiledStylesheet, compute_single_element_style};
 pub use style_map::StyleMap;
@@ -172,8 +205,8 @@ pub use text_props::{
     VerticalAlign, apply_text_transform, chrome_normal_line_height,
 };
 pub use transform_props::{
-    Isolation, MixBlendMode, TransformOp, TransformOrigin, compose_affine, format_transform_matrix,
-    format_transform_origin,
+    Isolation, MixBlendMode, TransformOp, TransformOrigin, TransformStyle, compose_affine,
+    compose_matrix3d_with_origin, format_transform_matrix, format_transform_origin,
 };
 pub use transitions::{
     AnimationDirection, AnimationIterationCount, AnimationPlayState, StepPosition, TimingFunction,
@@ -189,6 +222,7 @@ pub use types::{
     GridTrackBound, GridTracks, InteractionState, Length, LinearGradient, MAX_GRID_TRACKS,
     Overflow, Position, Transform2D, Visibility,
 };
+pub(crate) use units::canonicalize_calc_length;
 pub use values_ext::{
     ImageSetCandidate, SafeAreaInsets, parse_image_set, resolve_env_references, resolve_image_set,
 };

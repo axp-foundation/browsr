@@ -9,12 +9,16 @@ use crate::js::{ImportMap, ModuleFetchResponse, parse_static_module_imports};
 
 use super::bench::PendingScriptEntry;
 use super::frame_state::FrameState;
+use super::frame_tree::EngineFrameTree;
 use super::subresource_ingest::{resolve_url_against_base, strip_url_fragment};
+
+/// Slot, generation, document URL and `sandbox` value of an `<iframe>`.
+pub(super) type IframeSlotMatch = (u32, u32, String, Option<String>);
 
 /// Register matching `<iframe src>` slots in `frame` as pending loads.
 pub(super) fn register_matching_iframe_slots(
     frame: &mut FrameState,
-    matching_slots: Vec<(u32, u32, String, Option<String>)>,
+    matching_slots: Vec<IframeSlotMatch>,
     html: &str,
     resolved_no_frag: &str,
     effective_no_frag: &str,
@@ -42,6 +46,7 @@ pub(super) fn register_matching_iframe_slots(
         if loaded || pending {
             continue;
         }
+        frame.frame_tree.make_remote_child_local(iframe_slot);
         let effective_url = if !effective_base_url.contains('#')
             && let Some(frag_idx) = slot_resolved.find('#')
         {
@@ -74,6 +79,7 @@ pub(super) fn register_matching_iframe_slots(
                 url: effective_url.clone(),
                 generation,
                 loaded: false,
+                refetch: false,
                 write_buf: String::new(),
                 opaque_origin,
                 allow_scripts,
@@ -96,7 +102,7 @@ pub(super) fn register_matching_iframe_slots(
 /// Replace matching iframe slots with a static, sandboxed crashed-site error document.
 pub(super) fn replace_crashed_iframe_slots(
     frame: &mut FrameState,
-    matching_slots: &[(u32, u32, String, Option<String>)],
+    matching_slots: &[IframeSlotMatch],
     effective_base_url: &str,
     html: &str,
 ) {
@@ -112,6 +118,7 @@ pub(super) fn replace_crashed_iframe_slots(
                 url: effective_base_url.to_owned(),
                 generation,
                 loaded: true,
+                refetch: false,
                 write_buf: String::new(),
                 opaque_origin: true,
                 allow_scripts: false,
@@ -122,12 +129,60 @@ pub(super) fn replace_crashed_iframe_slots(
     }
 }
 
+impl EngineFrameTree {
+    /// Turn the remote child at `(None, iframe_slot)` into a local one that has no document yet.
+    ///
+    /// The frame keeps its ID, so the page keeps the same `contentWindow`.
+    fn make_remote_child_local(&mut self, iframe_slot: u32) {
+        let Some(frame_id) = self.remote_child_for_slot(iframe_slot) else {
+            return;
+        };
+        if let Some(node) = self.nodes.get_mut(&frame_id) {
+            node.remote_process = false;
+            node.remote_loaded = false;
+            node.doc_id = Some(iframe_slot);
+            node.epoch = node.epoch.wrapping_add(1);
+            self.by_doc_id.insert(Some(iframe_slot), frame_id);
+        }
+    }
+}
+
+/// Return the `<iframe>` slot that the host addresses in `headers`, if it is still in the page.
+///
+/// A frame that navigated itself no longer shows its `src`, so the URL cannot find its slot.
+pub(super) fn addressed_iframe_slot(
+    frame: &FrameState,
+    headers: &[(String, String)],
+    url: &str,
+) -> Option<Vec<IframeSlotMatch>> {
+    let slot = headers.iter().find_map(|(k, v)| {
+        k.eq_ignore_ascii_case("x-axp-oopif-slot")
+            .then(|| v.trim().parse::<u32>().ok())
+            .flatten()
+    })?;
+    Some(
+        frame
+            .dom
+            .get(slot)
+            .filter(|node| {
+                node.tag().is_some_and(|t| t.eq_ignore_ascii_case("iframe"))
+                    && frame.dom.is_connected(slot)
+            })
+            .map(|node| {
+                let sandbox = node.attr("sandbox").map(str::to_owned);
+                (slot, node.generation, url.to_owned(), sandbox)
+            })
+            .into_iter()
+            .collect(),
+    )
+}
+
 /// Collect connected `<iframe src>` slots in `frame` matching `resolved_no_frag` or `raw_no_frag`.
 pub(super) fn collect_matching_iframe_slots(
     frame: &FrameState,
     resolved_no_frag: &str,
     raw_no_frag: &str,
-) -> Vec<(u32, u32, String, Option<String>)> {
+) -> Vec<IframeSlotMatch> {
     frame
         .dom
         .iter_slots()
@@ -509,6 +564,8 @@ pub(super) fn run_same_origin_iframe_turn(
         frame_tree: std::mem::take(&mut frame.frame_tree),
         layout_resources: frame.layout_resources(),
         shared_layout: None,
+        font_faces: None,
+        images: None,
     };
     let actor = frame
         .js_actor

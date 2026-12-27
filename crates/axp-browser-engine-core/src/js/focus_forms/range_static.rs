@@ -6,9 +6,8 @@ use ecmar::{EcmaResult, Handle, HostData, JsValue, Vm};
 
 use crate::js::dom_ranges::{RangeInner, node_handle_to_js, read_range};
 use crate::js::ecmar_rt::{
-    StatelessMethodFn, arg, define_stateless_accessor, get_prop, get_this_data, get_vm_data,
-    install_host_data_object, js_bool, js_null, js_num, pin_internal_gc_root, set_vm_data,
-    throw_dom_exception, type_error,
+    StatelessMethodFn, arg, define_stateless_accessor, get_prop, get_this_data,
+    install_host_data_object, js_bool, js_null, js_num, throw_dom_exception, type_error,
 };
 use crate::js::iframe::with_doc_dom;
 
@@ -109,8 +108,8 @@ pub(crate) fn install_abstract_range_proto(vm: &mut Vm, proto: Handle) -> EcmaRe
 
 /// Record `StaticRange.prototype` for `new StaticRange(init)`.
 pub(crate) fn store_static_range_proto(vm: &mut Vm, proto: Handle) {
-    pin_internal_gc_root(vm, proto);
-    set_vm_data(vm, StaticRangeProto(proto));
+    crate::js::internal_roots::pin_realm_gc_root(vm, proto);
+    crate::js::internal_roots::set_realm_state(vm, StaticRangeProto(proto));
 }
 
 /// Native `new StaticRange({ startContainer, startOffset, endContainer, endOffset })`.
@@ -151,7 +150,7 @@ pub(crate) fn static_range_ctor(
             "StaticRange: DocumentType or Attr node is not allowed",
         ));
     }
-    let proto = get_vm_data::<StaticRangeProto>(vm).map(|p| p.0);
+    let proto = crate::js::internal_roots::get_realm_state::<StaticRangeProto>(vm).map(|p| p.0);
     let inner = RangeInner {
         doc_id: sc.doc_id,
         start_container: Some(sc),

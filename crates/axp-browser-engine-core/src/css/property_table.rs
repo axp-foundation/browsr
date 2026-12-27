@@ -16,8 +16,8 @@ use super::property_table_wave5::PROPERTY_TABLE_WAVE5;
 use super::types::{Color, Length, Overflow};
 use super::ua_defaults::{parse_font_size, parse_font_stretch, parse_font_weight};
 use super::units::{
-    LengthContext, has_valid_transform_angles, parse_length_percentage, parse_number,
-    parse_px_length,
+    LengthContext, has_valid_transform_angles, parse_integer, parse_length_percentage,
+    parse_number, parse_px_length,
 };
 use super::values::{parse_linear_gradient, parse_transform, split_top_level_commas};
 use super::values_ext::{SafeAreaInsets, resolve_env_references};
@@ -69,12 +69,49 @@ pub fn is_supported_property(name: &str) -> bool {
     lookup_property(name).is_some()
 }
 
+/// Return `true` for CSS Syntax 3 §4.2 whitespace characters (excludes U+000B vertical tab).
+fn is_css_ws(ch: char) -> bool {
+    matches!(ch, ' ' | '\t' | '\n' | '\x0C' | '\r')
+}
+
+fn trim_css_ws(s: &str) -> &str {
+    s.trim_matches(is_css_ws)
+}
+
+fn has_vertical_tab_outside_strings(value: &str) -> bool {
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    for ch in value.chars() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if let Some(q) = quote {
+            if ch == '\\' {
+                escaped = true;
+            } else if ch == q {
+                quote = None;
+            }
+            continue;
+        }
+        match ch {
+            '"' | '\'' => quote = Some(ch),
+            '\x0B' => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
 /// Validate a `(property, value)` CSS declaration for `@supports`, `CSS.supports()`, and CSSOM.
 #[must_use]
 pub fn validate_property_value(name: &str, value: &str) -> bool {
-    let raw_name = name.trim();
-    let raw_val = value.trim();
+    let raw_name = trim_css_ws(name);
+    let raw_val = trim_css_ws(value);
     if raw_name.is_empty() || raw_val.is_empty() {
+        return false;
+    }
+    if has_vertical_tab_outside_strings(raw_val) {
         return false;
     }
     if raw_name.starts_with("--") {
@@ -103,9 +140,14 @@ pub fn validate_property_value(name: &str, value: &str) -> bool {
     } else {
         Cow::Borrowed(raw_val)
     };
-    let lower = resolved.trim().to_ascii_lowercase();
+    let lower = trim_css_ws(&resolved).to_ascii_lowercase();
     if lower.is_empty() {
         return false;
+    }
+    if raw_name.eq_ignore_ascii_case("-webkit-perspective")
+        && super::units::parse_number(&lower).is_some_and(|n| n >= 0.0)
+    {
+        return true;
     }
     if shorthand_longhands(meta.name).is_some() {
         let Some(expanded) = expand_shorthand(meta.name, &lower) else {
@@ -115,7 +157,7 @@ pub fn validate_property_value(name: &str, value: &str) -> bool {
             .into_iter()
             .all(|(longhand, longhand_val)| validate_property_value(longhand, &longhand_val));
     }
-    validate_typed_value(meta.name, meta.kind, resolved.trim(), &lower)
+    validate_typed_value(meta.name, meta.kind, trim_css_ws(&resolved), &lower)
 }
 
 fn validate_typed_value(name: &str, kind: PropertyValueKind, raw: &str, lower: &str) -> bool {
@@ -129,7 +171,7 @@ fn validate_typed_value(name: &str, kind: PropertyValueKind, raw: &str, lower: &
             lower,
             "static" | "relative" | "absolute" | "fixed" | "sticky"
         ),
-        K::ZIndex => lower == "auto" || lower.parse::<i32>().is_ok(),
+        K::ZIndex => lower == "auto" || parse_integer(lower).is_some(),
         K::Order => lower.parse::<i32>().is_ok(),
         K::PointerEvents => matches!(lower, "auto" | "none" | "all"),
         K::Overflow => Overflow::parse(lower).is_some(),
@@ -139,8 +181,9 @@ fn validate_typed_value(name: &str, kind: PropertyValueKind, raw: &str, lower: &
         K::MaxSize => lower == "none" || is_non_neg_size_or_auto(lower, &ctx),
         K::Inset => parse_length_percentage(lower, &ctx).is_some(),
         K::MarginSide => lower == "auto" || parse_length_percentage(lower, &ctx).is_some(),
+        K::NonNegLength if name.starts_with("padding-") => is_non_neg_len_pct(lower, &ctx),
         K::NonNegLength => is_non_neg_px(lower, &ctx),
-        K::Gap => lower == "normal" || is_non_neg_px(lower, &ctx),
+        K::Gap => lower == "normal" || is_non_neg_len_pct(lower, &ctx),
         K::Color => is_valid_color(raw),
         K::Background => is_valid_background(lower, &ctx),
         K::BackgroundImage => is_valid_background_image(lower),
@@ -150,7 +193,10 @@ fn validate_typed_value(name: &str, kind: PropertyValueKind, raw: &str, lower: &
         K::BoxShadow => is_valid_box_shadow(lower, &ctx),
         K::FontSize => parse_font_size(lower, &ctx).is_some(),
         K::FontFamily => parse_font_family_list(raw).is_some(),
-        K::FontWeight => parse_font_weight(lower).is_some(),
+        K::FontWeight => {
+            parse_font_weight(lower).is_some()
+                || (lower.contains('(') && super::units::parse_number(lower).is_some())
+        }
         K::FontStyle => is_valid_font_style(lower),
         K::FontStretch => parse_font_stretch(lower).is_some(),
         K::WhiteSpace => WhiteSpace::parse(lower).is_some(),
@@ -186,10 +232,15 @@ fn validate_typed_value(name: &str, kind: PropertyValueKind, raw: &str, lower: &
         K::AnimationDuration => is_valid_time_list(lower, false),
         K::AnimationDelay => is_valid_time_list(lower, true),
         K::AnimationFillMode => is_valid_fill_mode_list(lower),
-        K::Content => !raw.is_empty(),
+        K::Content => super::property_table_wave1::is_valid_content(raw),
         K::Wave1 => super::property_table_wave1::validate_wave1_property(name, raw, lower),
         K::Wave2 => super::property_table_wave1::validate_wave2_property(name, raw, lower, &ctx),
-        K::Wave4 => super::property_table_wave4::validate_wave4_property(name, raw, lower, &ctx),
+        K::Wave4 => super::property_table_wave1::validate_text_wrap_property(name, lower)
+            .or_else(|| super::property_table_wave1::validate_font_variant_east_asian(name, lower))
+            .or_else(|| validate_logical_border_property(name, raw, lower, &ctx))
+            .unwrap_or_else(|| {
+                super::property_table_wave4::validate_wave4_property(name, raw, lower, &ctx)
+            }),
         K::Shorthand => false,
     }
 }
@@ -300,6 +351,37 @@ fn has_important_suffix(value: &str) -> bool {
     false
 }
 
+fn validate_logical_border_property(
+    name: &str,
+    raw: &str,
+    lower: &str,
+    ctx: &LengthContext,
+) -> Option<bool> {
+    match name {
+        "border-block-start-color"
+        | "border-block-end-color"
+        | "border-inline-start-color"
+        | "border-inline-end-color" => Some(is_valid_color(raw)),
+        "border-block-start-style"
+        | "border-block-end-style"
+        | "border-inline-start-style"
+        | "border-inline-end-style" => Some(is_border_style(lower)),
+        "border-block-start-width"
+        | "border-block-end-width"
+        | "border-inline-start-width"
+        | "border-inline-end-width" => {
+            Some(matches!(lower, "thin" | "medium" | "thick") || is_non_neg_px(lower, ctx))
+        }
+        "border-block"
+        | "border-block-start"
+        | "border-block-end"
+        | "border-inline"
+        | "border-inline-start"
+        | "border-inline-end" => Some(is_valid_border(lower, ctx)),
+        _ => None,
+    }
+}
+
 fn is_valid_display(lower: &str) -> bool {
     super::property_table_wave4::is_valid_display_value(lower)
 }
@@ -310,6 +392,7 @@ fn is_non_neg_size_or_auto(lower: &str, ctx: &LengthContext) -> bool {
 
 fn is_non_neg_px(lower: &str, ctx: &LengthContext) -> bool {
     parse_px_length(lower, ctx).is_some_and(|px| px >= 0.0 || lower.contains('('))
+        || super::units::is_valid_calc_length_percentage(lower, ctx)
 }
 
 fn is_non_neg_len_pct(lower: &str, ctx: &LengthContext) -> bool {
@@ -317,6 +400,7 @@ fn is_non_neg_len_pct(lower: &str, ctx: &LengthContext) -> bool {
         return false;
     }
     matches!(parse_length_percentage(lower, ctx), Some(len) if len != Length::Auto)
+        || super::units::is_valid_calc_length_percentage(lower, ctx)
 }
 
 fn is_valid_color(value: &str) -> bool {
@@ -393,6 +477,7 @@ fn is_valid_background_token(tok: &str, ctx: &LengthContext) -> bool {
             | "border-box"
             | "padding-box"
             | "content-box"
+            | "border-area"
             | "text"
     )
 }
@@ -495,7 +580,11 @@ fn is_valid_font_style(lower: &str) -> bool {
     let parts = split_top_level_whitespace(lower);
     match parts.as_slice() {
         ["normal" | "italic" | "oblique"] => true,
-        ["oblique", angle] => is_valid_angle(angle),
+        ["oblique", angle] => {
+            is_valid_angle(angle)
+                || super::units::parse_scaled_calc_value(angle, "deg", &LengthContext::default())
+                    .is_some()
+        }
         _ => false,
     }
 }
@@ -584,16 +673,7 @@ fn is_valid_grid_template(raw: &str, ctx: &LengthContext) -> bool {
 }
 
 fn is_valid_grid_line(lower: &str) -> bool {
-    if lower == "auto" {
-        return true;
-    }
-    if let Some(rest) = lower.strip_prefix("span") {
-        return rest.trim().parse::<u16>().is_ok_and(|n| n > 0);
-    }
-    if let Ok(line) = lower.parse::<i16>() {
-        return line != 0;
-    }
-    is_css_ident(lower) && lower != "span"
+    super::shorthand_expand::is_valid_grid_line_value(lower)
 }
 
 fn is_valid_container_name(raw: &str) -> bool {
@@ -889,6 +969,15 @@ mod tests {
         ));
         assert!(eval_supports_query("(color: currentcolor) and (gap: 8px)"));
         assert!(eval_supports_query("(backdrop-filter: blur(4px))"));
+        assert!(validate_property_value("gap", "15%"));
+        assert!(validate_property_value("gap", "12px 10%"));
+        assert!(validate_property_value("gap", "calc(5px + 10%)"));
+        assert!(!validate_property_value("gap", "10px -5px"));
+        assert!(!validate_property_value("font-weight", "0"));
+        assert!(!validate_property_value("font-weight", "-7"));
+        assert!(!validate_property_value("font-weight", "1623"));
+        assert!(validate_property_value("font-weight", "calc(1em / 1px)"));
+        assert!(validate_property_value("font-weight", "400"));
     }
 
     #[test]
@@ -945,5 +1034,32 @@ mod tests {
             node.attr("data-supports"),
             Some("true,false,true,true,false")
         );
+    }
+
+    #[test]
+    fn validates_transform_box_caret_shape_and_webkit_perspective() {
+        for val in [
+            "content-box",
+            "border-box",
+            "fill-box",
+            "stroke-box",
+            "view-box",
+        ] {
+            assert!(validate_property_value("transform-box", val), "{val}");
+        }
+        assert!(!validate_property_value("transform-box", "margin-box"));
+
+        for val in ["auto", "bar", "block", "underscore"] {
+            assert!(validate_property_value("caret-shape", val), "{val}");
+        }
+        assert!(!validate_property_value("caret-shape", "beam"));
+
+        for val in ["none", "1000", "25", "12px", "3.5em"] {
+            assert!(validate_property_value("-webkit-perspective", val), "{val}");
+        }
+        assert!(!validate_property_value("-webkit-perspective", "-5"));
+        assert!(!validate_property_value("-webkit-perspective", "50%"));
+        assert!(!validate_property_value("perspective", "1000"));
+        assert!(validate_property_value("perspective", "12px"));
     }
 }

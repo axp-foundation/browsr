@@ -696,7 +696,7 @@ pub(crate) fn measure_min_content_width_with_axes_identified(
             .map(|word| measure_line_width_identified(font, font_id, word, font_px, axes))
             .fold(0.0f32, f32::max),
     };
-    if raw > 0.0 { (raw + 0.5).ceil() } else { 0.0 }
+    if raw > 0.0 { raw.ceil() } else { 0.0 }
 }
 
 /// Compute `(width, height)` in CSS pixels for a text block under optional `max_width`.
@@ -769,11 +769,7 @@ pub(crate) fn measure_text_block_with_axes_identified(
         return (0.0, lh);
     }
     let raw_w = lines.iter().map(|(_, w)| *w).fold(0.0f32, f32::max);
-    let width = if raw_w > 0.0 {
-        (raw_w + 0.5).ceil()
-    } else {
-        0.0
-    };
+    let width = if raw_w > 0.0 { raw_w.ceil() } else { 0.0 };
     let height = (lines.len() as f32) * lh;
     (width, height)
 }

@@ -3,11 +3,12 @@
 use std::any::Any;
 use std::collections::HashMap;
 
-use ecmar::{Handle, HostData, JsValue, Vm};
+use ecmar::{Handle, HostData, JsValue, RealmId, Vm};
 
 use crate::dom::{SlabDom, parse_html_chunked};
 use crate::js::dom_bridge::{DomBridgeState, with_bridge};
 use crate::js::ecmar_rt::{get_vm_data, pin_internal_gc_root, set_vm_data};
+use crate::js::realm_document::DETACHED_DOC_ID;
 
 /// Minimal HTML document created synchronously for `about:blank` / src-less `<iframe>`s.
 pub(crate) const ABOUT_BLANK_HTML: &str = "<!doctype html><html><head></head><body></body></html>";
@@ -23,6 +24,8 @@ pub(crate) struct ChildFrameDoc {
     pub(crate) url: String,
     pub(crate) generation: u32,
     pub(crate) loaded: bool,
+    /// Script set `src`, so the document is fetched again even from an earlier URL.
+    pub(crate) refetch: bool,
     pub(crate) write_buf: String,
     pub(crate) opaque_origin: bool,
     pub(crate) allow_scripts: bool,
@@ -37,6 +40,7 @@ impl ChildFrameDoc {
             url: "about:blank".to_owned(),
             generation,
             loaded: false,
+            refetch: false,
             write_buf: String::new(),
             opaque_origin: false,
             allow_scripts: true,
@@ -89,14 +93,6 @@ impl HostData for ChildWindowHandle {
     }
 }
 
-/// Per-child-iframe lifecycle listener entry stored inside [`ChildWindowStore`].
-#[derive(Clone)]
-pub(crate) struct ChildListener {
-    pub(crate) is_document: bool,
-    pub(crate) event_type: String,
-    pub(crate) callback: JsValue,
-}
-
 /// Cached heap handle pointing to the VM's GC-rooted [`ChildWindowStore`].
 struct ChildWindowStoreRoot(Handle);
 
@@ -113,9 +109,6 @@ impl HostData for ChildWindowStore {
         for &(_, h) in self.windows.values() {
             visitor(JsValue::from_handle(h));
         }
-        for &(_, h) in self.window_proxies.values() {
-            visitor(JsValue::from_handle(h));
-        }
         for &(_, h) in self.documents.values() {
             visitor(JsValue::from_handle(h));
         }
@@ -124,16 +117,6 @@ impl HostData for ChildWindowStore {
         }
         for &(_, val) in self.onerror_handlers.values() {
             visitor(val);
-        }
-        for entries in self.listeners.values() {
-            for entry in entries {
-                visitor(entry.callback);
-            }
-        }
-        for globals in self.owned_globals.values() {
-            for val in globals.values().flatten() {
-                visitor(*val);
-            }
         }
     }
 }
@@ -172,18 +155,17 @@ pub(crate) fn child_window_store_mut(vm: &mut Vm) -> Option<&mut ChildWindowStor
 #[derive(Default)]
 pub(crate) struct ChildWindowStore {
     pub(crate) windows: HashMap<u32, (u32, Handle)>,
-    pub(crate) window_proxies: HashMap<u32, (u32, Handle)>,
     pub(crate) documents: HashMap<u32, (u32, Handle)>,
     pub(crate) onload_handlers: HashMap<u32, (u32, JsValue)>,
     pub(crate) onerror_handlers: HashMap<u32, (u32, JsValue)>,
-    pub(crate) listeners: HashMap<(u32, u32), Vec<ChildListener>>,
     /// Maps synthetic `createHTMLDocument()` `doc_id`s to their creator's `active_doc`.
     pub(crate) synthetic_doc_owners: HashMap<u32, Option<u32>>,
     /// Count of `<script>` elements already executed per `(doc_id, generation)` via `document.write`.
     pub(crate) executed_script_counts: HashMap<(u32, u32), usize>,
-    /// Parent-VM globals written by each live child iframe (`doc_id -> { key -> original parent value }`),
-    /// restored or cleared when the child iframe navigates or is torn down.
-    pub(crate) owned_globals: HashMap<u32, HashMap<String, Option<JsValue>>>,
+    /// Script realm of each live child document, as `doc_id -> (generation, realm)`.
+    pub(crate) realms: HashMap<u32, (u32, RealmId)>,
+    /// Realms of closed documents that wait for the end of the turn before the VM drops them.
+    pub(crate) retired_realms: Vec<RealmId>,
 }
 
 /// Resolve the collision-free `doc_id` for an `<iframe>` at `(parent_doc_id, iframe_slot)`.
@@ -244,16 +226,21 @@ pub(crate) fn swap_active_doc(state: &mut DomBridgeState, target: Option<u32>) -
     if prev == target {
         return prev;
     }
-    if let Some(prev_id) = prev
-        && let Some(child) = state.child_frames.get_mut(&prev_id)
-    {
-        std::mem::swap(&mut state.dom, &mut child.dom);
-    }
-    if let Some(next_id) = target
-        && let Some(child) = state.child_frames.get_mut(&next_id)
-    {
-        std::mem::swap(&mut state.dom, &mut child.dom);
-    }
+    exchange_dom(state, prev);
+    exchange_dom(state, target);
     state.active_doc = target;
     prev
+}
+
+/// Exchange `state.dom` with the slab that `doc_id` parks while another document is active.
+fn exchange_dom(state: &mut DomBridgeState, doc_id: Option<u32>) {
+    match doc_id {
+        None => {}
+        Some(DETACHED_DOC_ID) => std::mem::swap(&mut state.dom, &mut state.detached_dom),
+        Some(id) => {
+            if let Some(child) = state.child_frames.get_mut(&id) {
+                std::mem::swap(&mut state.dom, &mut child.dom);
+            }
+        }
+    }
 }

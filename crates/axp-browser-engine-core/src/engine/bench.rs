@@ -217,6 +217,8 @@ impl CoreRenderer {
             let _ = self.try_finalize_pending_iframes(frame_id);
         }
         let _ = self.drain_ready_dynamic_scripts(frame_id, limits);
+        self.expire_stale_font_waits(frame_id);
+        let _ = self.try_fire_load_event(frame_id);
         self.build_tick_frame_result(
             frame_id,
             max_hints,
@@ -226,6 +228,36 @@ impl CoreRenderer {
             &pending_fetches,
             &settled_fetch_ids,
         )
+    }
+
+    fn expire_stale_font_waits(&mut self, frame_id: u64) {
+        let expire_fonts = self.frames.get_mut(&frame_id).is_some_and(|frame| {
+            if frame.pending_font_urls.is_empty() && frame.pending_stylesheet_urls.is_empty() {
+                frame.font_wait_ticks = 0;
+                return false;
+            }
+            let has_queued = frame.pending_tick_subresources.iter().any(|h| {
+                matches!(
+                    h.kind,
+                    WireSubresourceKind::Font | WireSubresourceKind::Stylesheet
+                )
+            });
+            if has_queued {
+                frame.font_wait_ticks = 0;
+                return false;
+            }
+            frame.font_wait_ticks = frame.font_wait_ticks.saturating_add(1);
+            if frame.font_wait_ticks >= 2 {
+                frame.pending_font_urls.clear();
+                frame.pending_stylesheet_urls.clear();
+                frame.font_wait_ticks = 0;
+                return true;
+            }
+            false
+        });
+        if expire_fonts {
+            let _ = self.try_finalize_pending_scripts(frame_id);
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -255,7 +287,7 @@ impl CoreRenderer {
         let (navigate_url, navigate_replace) = take_pending_nav(frame, true);
         let cancelled_fetch_ids = std::mem::take(&mut frame.pending_cancelled_fetch_ids);
         let cookie_writes = std::mem::take(&mut frame.pending_cookie_writes);
-        let child_storage_writes = std::mem::take(&mut frame.pending_child_storage_writes);
+        let mut child_storage_writes = std::mem::take(&mut frame.pending_child_storage_writes);
         let outbound_cross_process_messages =
             std::mem::take(&mut frame.pending_cross_process_messages);
         let idb_ops = {
@@ -276,6 +308,7 @@ impl CoreRenderer {
         let last_script_error = frame.last_script_error.clone();
         let default_origin = normalized_origin(&frame.url);
         self.record_tick_fetch_meta(&default_origin, pending_fetches, settled_fetch_ids);
+        self.report_local_storage(frame_id, &mut child_storage_writes);
         Ok(RendererToHost::TickFrameResult {
             frame_id,
             pending_subresources,
@@ -329,10 +362,7 @@ impl CoreRenderer {
             .get_mut(&frame_id)
             .ok_or(CoreEngineError::UnknownFrame(frame_id))?;
         frame.pending_navigation = None;
-        let key = (
-            super::frame_state::schemeful_site(&frame.url),
-            normalized_origin(&frame.url),
-        );
+        let key = frame.storage_key();
         let local_storage = self.local_storage_by_origin.entry(key).or_default();
         let turn_state = take_turn_state(frame, local_storage);
         let url = frame.url.clone();
@@ -442,7 +472,7 @@ impl CoreRenderer {
         let top_ready =
             if !frame.pending_script_urls.is_empty() || !frame.pending_iframes.is_empty() {
                 "loading"
-            } else if frame.lifecycle_dispatched {
+            } else if frame.dom.readiness == crate::dom_readiness::DocumentReadiness::Complete {
                 "complete"
             } else {
                 "interactive"
@@ -538,6 +568,12 @@ impl CoreRenderer {
         if frame.lifecycle_dispatched {
             return Vec::new();
         }
+        let waiting_for_fonts = frame.pending_script_urls.is_empty()
+            && self.bench_mode
+            && (!frame.pending_font_urls.is_empty() || !frame.pending_stylesheet_urls.is_empty());
+        if waiting_for_fonts {
+            return Vec::new();
+        }
         let all_loaded = frame.pending_script_urls.is_empty();
         let entries = if all_loaded {
             frame.lifecycle_dispatched = true;
@@ -545,13 +581,10 @@ impl CoreRenderer {
         } else {
             take_unblocked_classic_entries(frame)
         };
-        if entries.is_empty() {
+        if !all_loaded && entries.is_empty() {
             return Vec::new();
         }
-        let key = (
-            super::frame_state::schemeful_site(&frame.url),
-            normalized_origin(&frame.url),
-        );
+        let key = frame.storage_key();
         let local_storage = self.local_storage_by_origin.entry(key).or_default();
         let before_storage = local_storage.clone();
         let fetch_cache = Arc::clone(&self.fetch_cache);

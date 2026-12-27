@@ -1,5 +1,30 @@
 //! Multi-column container geometry (CSS Multi-column Layout Level 1 §3.4) and balancing.
 
+/// Return `true` when `style` specifies an active multi-column container.
+pub(super) fn is_multicol_container(style: &crate::css::ComputedStyle) -> bool {
+    style
+        .multicol
+        .as_deref()
+        .is_some_and(crate::css::MulticolSpec::is_multicol)
+}
+
+/// Convert a CSS [`crate::css::MulticolSpec`] into a [`MulticolConfig`] for layout.
+#[must_use]
+pub(super) fn config_from_spec(
+    spec: &crate::css::MulticolSpec,
+    max_height: Option<f32>,
+) -> MulticolConfig {
+    MulticolConfig {
+        column_count: spec.column_count,
+        column_width: spec.column_width,
+        column_gap: spec.column_gap.unwrap_or(DEFAULT_NORMAL_COLUMN_GAP),
+        rule_width: spec.column_rule.used_width(),
+        rule_visible: spec.column_rule.style.is_visible(),
+        balance: spec.column_fill == crate::css::ColumnFill::Balance,
+        max_height,
+    }
+}
+
 /// Default `column-gap: normal` value in CSS pixels (`1em` at default `16px` font size).
 pub const DEFAULT_NORMAL_COLUMN_GAP: f32 = 16.0;
 

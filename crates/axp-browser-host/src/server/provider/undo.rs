@@ -52,6 +52,7 @@ pub(crate) async fn handle_undo<A: EngineAdapter + 'static>(
                 )))
             })?;
             let tab = state.get_tab(entry.tab_id).await.map_err(map_host_err)?;
+            let tab = state.commands().wake_tab(tab).await.map_err(map_host_err)?;
             let nav = state
                 .adapter()
                 .navigate_in_profile(

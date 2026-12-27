@@ -8,8 +8,8 @@ use crate::dom::{NO_NODE, NodeKind, ShadowMode, SlabDom};
 use super::at_rules::MediaEnv;
 use super::at_rules_ext::ContainerSize;
 use super::cascade::{
-    CascadeContext, CascadeScratch, compute_container_size, resolve_element_style,
-    shadow_root_style, text_child_style,
+    CascadeContext, CascadeScratch, compute_container_size,
+    resolve_element_style_with_after_change, shadow_root_style, text_child_style,
 };
 use super::custom_props::CustomPropScope;
 use super::rule_index::{CompiledRuleSet, get_or_compile_ruleset};
@@ -61,6 +61,7 @@ impl CompiledStylesheet {
             env: &self.env,
         };
         let mut parent_style = ComputedStyle::default();
+        let mut parent_after = ComputedStyle::default();
         let mut parent_props: Option<Arc<CustomPropScope>> = None;
         let mut containers: Vec<ContainerSize> = Vec::new();
         let mut scratch = CascadeScratch::default();
@@ -84,15 +85,19 @@ impl CompiledStylesheet {
                     if is_target {
                         return Some((style, parent_props));
                     }
+                    parent_after = style.clone();
                     parent_style = style;
                 }
                 NodeKind::Element { tag } if tag.starts_with('#') => return None,
                 NodeKind::Element { tag } => {
-                    let (style, own_props) = resolve_element_style(
+                    let _ancestor_guard =
+                        (!is_target).then(super::anim_eval::FullCascadeGuard::enter);
+                    let (style, after_change, own_props) = resolve_element_style_with_after_change(
                         dom,
                         slot,
                         tag,
                         &parent_style,
+                        &parent_after,
                         parent_props.as_ref(),
                         &cctx,
                         &containers,
@@ -106,6 +111,7 @@ impl CompiledStylesheet {
                         containers.insert(0, compute_container_size(&style, cctx.env, &containers));
                     }
                     parent_style = style;
+                    parent_after = after_change;
                     parent_props = next_props;
                 }
             }
@@ -188,9 +194,9 @@ fn connected_style_chain(dom: &SlabDom, doc_slot: u32, style_slot: u32) -> Optio
     while chain.len() <= MAX_CASCADE_DEPTH + 1 {
         let slot = dom.get(cur)?;
         if cur != style_slot
-            && slot
-                .tag()
-                .is_some_and(|tag| tag.eq_ignore_ascii_case("style"))
+            && slot.tag().is_some_and(|tag| {
+                tag.eq_ignore_ascii_case("style") || tag.eq_ignore_ascii_case("template")
+            })
         {
             return None;
         }

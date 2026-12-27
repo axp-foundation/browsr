@@ -16,6 +16,100 @@ use super::computed_style_ext::format_px;
 
 type CbInfo = (bool, Rect, Option<(u32, Rect, f32)>);
 
+fn has_calc_size_prop(style: &ComputedStyle, key: &str) -> bool {
+    style
+        .computed_colors
+        .as_deref()
+        .and_then(|m| m.get(key))
+        .is_some_and(|v| {
+            v.get(..10)
+                .is_some_and(|p| p.eq_ignore_ascii_case("calc-size("))
+        })
+}
+
+type CbLayoutInfo = (
+    bool,
+    crate::layout::Rect,
+    Option<(u32, crate::layout::Rect, f32)>,
+);
+
+fn extract_cb_info(
+    dom: &crate::dom::SlabDom,
+    tree: &crate::layout::LayoutTree,
+    slot: u32,
+    style: &ComputedStyle,
+    b: &crate::layout::LayoutBox,
+) -> Option<CbLayoutInfo> {
+    (style.position != Position::Static).then(|| {
+        let is_rel_or_sticky = matches!(style.position, Position::Relative | Position::Sticky);
+        let cb_slot = if style.position == Position::Fixed {
+            None
+        } else if is_rel_or_sticky {
+            dom.get(slot).map(|n| n.parent).filter(|&p| p != NO_NODE)
+        } else {
+            b.offset_parent_slot
+        };
+        let cb_rect = cb_slot.and_then(|sid| {
+            let cb_box = tree.get(sid)?;
+            Some((sid, cb_box.bounds, cb_box.border_width))
+        });
+        (is_rel_or_sticky, b.bounds, cb_rect)
+    })
+}
+
+struct ResolvedLayout {
+    width: Option<String>,
+    height: Option<String>,
+    grid_tpl: Option<(Option<String>, Option<String>)>,
+    cb_info: Option<CbLayoutInfo>,
+    auto_margin_pair: Option<(u32, Rect, Rect)>,
+}
+
+fn has_clamped_axis(min_len: Length, max_len: Length) -> bool {
+    min_len != Length::Auto || max_len != Length::Auto
+}
+
+fn extract_auto_margin_pair(
+    dom: &SlabDom,
+    tree: &LayoutTree,
+    slot: u32,
+    style: &ComputedStyle,
+    b: &crate::layout::LayoutBox,
+) -> Option<(u32, Rect, Rect)> {
+    if (!style.margin_auto.left && !style.margin_auto.right)
+        || matches!(style.position, Position::Absolute | Position::Fixed)
+    {
+        return None;
+    }
+    let psid = dom.get(slot).map(|n| n.parent).filter(|&p| p != NO_NODE)?;
+    Some((psid, b.bounds, tree.get(psid)?.bounds))
+}
+
+fn resolve_axis_css(
+    slot: u32,
+    style: &ComputedStyle,
+    tree: &LayoutTree,
+    horizontal: bool,
+    used_px: f32,
+) -> Option<String> {
+    let (key, len, min_len, max_len) = if horizontal {
+        ("width", style.width, style.min_width, style.max_width)
+    } else {
+        ("height", style.height, style.min_height, style.max_height)
+    };
+    if has_calc_size_prop(style, key) {
+        Some(format_px(
+            tree.calc_size_px(slot, horizontal).unwrap_or(used_px),
+        ))
+    } else {
+        (matches!(
+            len,
+            Length::Auto | Length::MinContent | Length::MaxContent | Length::FitContent(_)
+        ) || has_clamped_axis(min_len, max_len))
+        .then(|| format_px(used_px))
+    }
+}
+
 pub(super) fn resolve_layout_values(
     vm: &mut Vm,
     handle: &ElementHandle,
@@ -31,8 +125,18 @@ pub(super) fn resolve_layout_values(
             let pad_y = style.padding.top.max(0.0) + style.padding.bottom.max(0.0);
             let content_w = (b.bounds.width - pad_x - bl - br).max(0.0);
             let content_h = (b.bounds.height - pad_y - bt - bb).max(0.0);
-            let width = (style.width == Length::Auto).then(|| format_px(content_w));
-            let height = (style.height == Length::Auto).then(|| format_px(content_h));
+            let used_w = if style.border_box_sizing {
+                b.bounds.width
+            } else {
+                content_w
+            };
+            let used_h = if style.border_box_sizing {
+                b.bounds.height
+            } else {
+                content_h
+            };
+            let width = resolve_axis_css(handle.slot, style, tree, true, used_w);
+            let height = resolve_axis_css(handle.slot, style, tree, false, used_h);
             let grid_tpl = (style.display == Display::Grid).then(|| {
                 let inline = dom
                     .get(handle.slot)
@@ -59,36 +163,39 @@ pub(super) fn resolve_layout_values(
                 );
                 (cols, rows)
             });
-            let cb_info = (style.position != Position::Static).then(|| {
-                let is_rel_or_sticky =
-                    matches!(style.position, Position::Relative | Position::Sticky);
-                let cb_slot = if style.position == Position::Fixed {
-                    None
-                } else if is_rel_or_sticky {
-                    dom.get(handle.slot)
-                        .map(|n| n.parent)
-                        .filter(|&p| p != NO_NODE)
-                } else {
-                    b.offset_parent_slot
-                };
-                let cb_rect = cb_slot.and_then(|sid| {
-                    let cb_box = tree.get(sid)?;
-                    Some((sid, cb_box.bounds, cb_box.border_width))
-                });
-                (is_rel_or_sticky, b.bounds, cb_rect)
-            });
-            Some((width, height, grid_tpl, cb_info))
+            let cb_info = extract_cb_info(dom, tree, handle.slot, style, b);
+            let auto_margin_pair = extract_auto_margin_pair(dom, tree, handle.slot, style, b);
+            Some(ResolvedLayout {
+                width,
+                height,
+                grid_tpl,
+                cb_info,
+                auto_margin_pair,
+            })
         });
-    let Ok(Some((width, height, grid_tpl, cb_info))) = raw_layout else {
+    let Ok(Some(resolved)) = raw_layout else {
         return;
     };
-    if let Some(w) = width {
-        data.props.insert("width".to_owned(), w);
+    let vertical = style.writing_mode.is_vertical();
+    if let Some(w) = resolved.width {
+        let logical = if vertical {
+            "block-size"
+        } else {
+            "inline-size"
+        };
+        data.props.insert("width".to_owned(), w.clone());
+        data.props.insert(logical.to_owned(), w);
     }
-    if let Some(h) = height {
-        data.props.insert("height".to_owned(), h);
+    if let Some(h) = resolved.height {
+        let logical = if vertical {
+            "inline-size"
+        } else {
+            "block-size"
+        };
+        data.props.insert("height".to_owned(), h.clone());
+        data.props.insert(logical.to_owned(), h);
     }
-    if let Some((cols, rows)) = grid_tpl {
+    if let Some((cols, rows)) = resolved.grid_tpl {
         if let Some(c) = cols {
             data.props.insert("grid-template-columns".to_owned(), c);
         }
@@ -96,9 +203,170 @@ pub(super) fn resolve_layout_values(
             data.props.insert("grid-template-rows".to_owned(), r);
         }
     }
-    if let Some(cb) = cb_info {
+    if let Some(cb) = resolved.cb_info {
         apply_inset_values(vm, handle.doc_id, style, env, cb, data);
     }
+    if let Some(pair) = resolved.auto_margin_pair {
+        apply_auto_margin_values(vm, handle.doc_id, style, pair, data);
+    }
+    apply_percent_padding_values(vm, handle, style, env, data);
+}
+
+fn apply_auto_margin_values(
+    vm: &mut Vm,
+    doc_id: Option<u32>,
+    style: &ComputedStyle,
+    (psid, box_bounds, parent_bounds): (u32, Rect, Rect),
+    data: &mut ComputedStyleData,
+) {
+    let parent_insets = with_doc_dom(vm, doc_id, |state| {
+        let cache = get_vm_data::<ComputedStyleCache>(vm)?;
+        if !cache.valid || cache.key.doc_id != doc_id {
+            return None;
+        }
+        let (ps, _) = cache.compiled.resolve_element_with_custom_props(
+            &state.dom,
+            psid,
+            &InteractionState::default(),
+        )?;
+        let [_, pr, _, pl] = ps.border_sides.used_widths();
+        Some((
+            pl.max(0.0) + ps.padding.left.max(0.0),
+            pr.max(0.0) + ps.padding.right.max(0.0),
+        ))
+    })
+    .ok()
+    .flatten();
+    let (pad_border_l, pad_border_r) = parent_insets.unwrap_or((0.0, 0.0));
+    let cb_left = parent_bounds.x + pad_border_l;
+    let cb_right = parent_bounds.x + parent_bounds.width - pad_border_r;
+    if style.margin_auto.left {
+        let used_ml = (box_bounds.x - cb_left).max(0.0);
+        data.props
+            .insert("margin-left".to_owned(), format_px(used_ml));
+    }
+    if style.margin_auto.right {
+        let used_mr = (cb_right - (box_bounds.x + box_bounds.width)).max(0.0);
+        data.props
+            .insert("margin-right".to_owned(), format_px(used_mr));
+    }
+}
+
+fn apply_percent_padding_values(
+    vm: &mut Vm,
+    handle: &ElementHandle,
+    style: &ComputedStyle,
+    env: &MediaEnv,
+    data: &mut ComputedStyleData,
+) {
+    let needs_pct = style.padding_lengths.iter().any(|l| {
+        matches!(l, Length::Percent(_)) || matches!(l, Length::Calc { pct, .. } if *pct != 0.0)
+    });
+    if !needs_pct {
+        return;
+    }
+    let cb_w = resolve_padding_cb_width(vm, handle, style, env);
+    let keys = [
+        "padding-top",
+        "padding-right",
+        "padding-bottom",
+        "padding-left",
+    ];
+    let mut resolved = [String::new(), String::new(), String::new(), String::new()];
+    for (i, len) in style.padding_lengths.iter().copied().enumerate() {
+        let px = match len {
+            Length::Percent(p) => (p / 100.0 * cb_w).max(0.0),
+            Length::Calc { px, pct } => (px + pct / 100.0 * cb_w).max(0.0),
+            Length::Px(p) => p.max(0.0),
+            other => other
+                .resolve_viewport_px(env.viewport_width, env.viewport_height)
+                .unwrap_or(0.0)
+                .max(0.0),
+        };
+        let s = format_px(px);
+        data.props.insert(keys[i].to_owned(), s.clone());
+        resolved[i] = s;
+    }
+    data.props.insert(
+        "padding".to_owned(),
+        super::style_canon::format_four_sides_shortest(
+            &resolved[0],
+            &resolved[1],
+            &resolved[2],
+            &resolved[3],
+        ),
+    );
+}
+
+fn is_abs_containing_block(s: &ComputedStyle) -> bool {
+    if s.position != Position::Static || s.has_transform {
+        return true;
+    }
+    s.computed_colors
+        .as_deref()
+        .and_then(|m| m.get("will-change"))
+        .is_some_and(|wc| {
+            wc.split(',')
+                .map(str::trim)
+                .any(|tok| matches!(tok, "transform" | "filter" | "perspective"))
+        })
+}
+
+fn resolve_padding_cb_width(
+    vm: &mut Vm,
+    handle: &ElementHandle,
+    style: &ComputedStyle,
+    env: &MediaEnv,
+) -> f32 {
+    if style.position == Position::Fixed {
+        return env.viewport_width;
+    }
+    let cb_slot = with_doc_dom(vm, handle.doc_id, |state| {
+        let cache = get_vm_data::<ComputedStyleCache>(vm)?;
+        if !cache.valid || cache.key.doc_id != handle.doc_id {
+            return None;
+        }
+        let mut cur = state.dom.get(handle.slot)?.parent;
+        if style.position == Position::Absolute {
+            while cur != NO_NODE {
+                let (anc_style, _) = cache.compiled.resolve_element_with_custom_props(
+                    &state.dom,
+                    cur,
+                    &InteractionState::default(),
+                )?;
+                if is_abs_containing_block(&anc_style) {
+                    return Some((cur, anc_style));
+                }
+                cur = state.dom.get(cur)?.parent;
+            }
+            return None;
+        }
+        if cur != NO_NODE {
+            let (anc_style, _) = cache.compiled.resolve_element_with_custom_props(
+                &state.dom,
+                cur,
+                &InteractionState::default(),
+            )?;
+            return Some((cur, anc_style));
+        }
+        None
+    })
+    .ok()
+    .flatten();
+    let Some((sid, cb_style)) = cb_slot else {
+        return env.viewport_width;
+    };
+    let width_from_layout =
+        crate::js::doc_layout_cache::compute_doc_layout(vm, handle.doc_id, |_dom, tree| {
+            let cb_box = tree.get(sid)?;
+            let [_, br, _, bl] = cb_style.border_sides.used_widths();
+            let px = cb_style.padding.left.max(0.0) + cb_style.padding.right.max(0.0);
+            Some((cb_box.bounds.width - px - bl - br).max(0.0))
+        });
+    width_from_layout
+        .ok()
+        .flatten()
+        .unwrap_or(env.viewport_width)
 }
 
 fn apply_inset_values(
@@ -109,37 +377,52 @@ fn apply_inset_values(
     (is_rel_or_sticky, b_bounds, cb_rect): CbInfo,
     data: &mut ComputedStyleData,
 ) {
-    let cb_borders =
-        cb_rect.map(|(sid, _, fallback)| lookup_slot_border_widths(vm, doc_id, sid, fallback));
-    let (cb_x, cb_y, cb_w, cb_h) = match (cb_rect, cb_borders) {
-        (Some((_, rect, _)), Some([ct, cr, cb_b, cl])) => (
+    let cb_metrics =
+        cb_rect.map(|(sid, _, fallback)| lookup_slot_cb_metrics(vm, doc_id, sid, fallback));
+    let (cb_x, cb_y, cb_w, cb_h, flip_x, flip_y) = match (cb_rect, cb_metrics) {
+        (Some((_, rect, _)), Some(([ct, cr, cb_b, cl], fx, fy))) => (
             rect.x + cl,
             rect.y + ct,
             (rect.width - cl - cr).max(0.0),
             (rect.height - ct - cb_b).max(0.0),
+            fx,
+            fy,
         ),
-        _ => (0.0, 0.0, env.viewport_width, env.viewport_height),
+        _ => (
+            0.0,
+            0.0,
+            env.viewport_width,
+            env.viewport_height,
+            false,
+            false,
+        ),
     };
     let [top, right, bottom, left] = if is_rel_or_sticky {
         let (t, bt) = resolve_relative_inset_pair(style.top, style.bottom, cb_h, env);
         let (l, r) = resolve_relative_inset_pair(style.left, style.right, cb_w, env);
         [t, r, bt, l]
     } else {
+        let raw_top = b_bounds.y - cb_y;
+        let raw_bottom = (cb_y + cb_h) - (b_bounds.y + b_bounds.height);
+        let raw_left = b_bounds.x - cb_x;
+        let raw_right = (cb_x + cb_w) - (b_bounds.x + b_bounds.width);
+        let both_y_auto = style.top == Length::Auto && style.bottom == Length::Auto;
+        let both_x_auto = style.left == Length::Auto && style.right == Length::Auto;
+        let (auto_top, auto_bottom) = if both_y_auto && flip_y {
+            (raw_bottom, raw_top)
+        } else {
+            (raw_top, raw_bottom)
+        };
+        let (auto_left, auto_right) = if both_x_auto && flip_x {
+            (raw_right, raw_left)
+        } else {
+            (raw_left, raw_right)
+        };
         [
-            resolve_inset_side(style.top, cb_h, b_bounds.y - cb_y, env),
-            resolve_inset_side(
-                style.right,
-                cb_w,
-                (cb_x + cb_w) - (b_bounds.x + b_bounds.width),
-                env,
-            ),
-            resolve_inset_side(
-                style.bottom,
-                cb_h,
-                (cb_y + cb_h) - (b_bounds.y + b_bounds.height),
-                env,
-            ),
-            resolve_inset_side(style.left, cb_w, b_bounds.x - cb_x, env),
+            resolve_inset_side(style.top, cb_h, auto_top, env),
+            resolve_inset_side(style.right, cb_w, auto_right, env),
+            resolve_inset_side(style.bottom, cb_h, auto_bottom, env),
+            resolve_inset_side(style.left, cb_w, auto_left, env),
         ]
     };
     data.props.insert("top".to_owned(), top);
@@ -148,12 +431,12 @@ fn apply_inset_values(
     data.props.insert("left".to_owned(), left);
 }
 
-fn lookup_slot_border_widths(
+fn lookup_slot_cb_metrics(
     vm: &mut Vm,
     doc_id: Option<u32>,
     slot_id: u32,
     fallback_bw: f32,
-) -> [f32; 4] {
+) -> ([f32; 4], bool, bool) {
     let bw = fallback_bw.max(0.0);
     let found = with_doc_dom(vm, doc_id, |state| {
         let cache = get_vm_data::<ComputedStyleCache>(vm)?;
@@ -165,9 +448,17 @@ fn lookup_slot_border_widths(
             slot_id,
             &InteractionState::default(),
         )?;
-        Some(s.border_sides.used_widths())
+        let cb_vertical = s.writing_mode.is_vertical();
+        let cb_rtl = s.direction == Some(crate::text_shaping::TextDirection::Rtl);
+        let cb_block_rtl = s.writing_mode.is_block_rtl();
+        let flip_x = (!cb_vertical && cb_rtl) || (cb_vertical && cb_block_rtl);
+        let flip_y = cb_vertical && cb_rtl;
+        Some((s.border_sides.used_widths(), flip_x, flip_y))
     });
-    found.ok().flatten().unwrap_or([bw, bw, bw, bw])
+    found
+        .ok()
+        .flatten()
+        .unwrap_or(([bw, bw, bw, bw], false, false))
 }
 
 fn grid_child_max_sizes(dom: &SlabDom, tree: &LayoutTree, slot: u32) -> (f32, f32) {
@@ -213,7 +504,7 @@ fn resolve_grid_template_css(
         return Some(resolved);
     }
     if tracks.is_empty() {
-        return None;
+        return (first_auto_size > 0.0).then(|| format_px(first_auto_size));
     }
     let resolved = resolve_track_slice(tracks, avail, first_auto_size);
     Some(
@@ -304,6 +595,9 @@ fn resolve_named_track_list(
     if let Some(s) = start {
         tokens.push(&raw[s..]);
     }
+    if brk != 0 || paren != 0 {
+        return None;
+    }
     let mut line_names: Vec<Vec<String>> = vec![Vec::new()];
     let mut tracks: Vec<GridTrack> = Vec::new();
     let mut pending = false;
@@ -312,11 +606,17 @@ fn resolve_named_track_list(
             if pending {
                 return None;
             }
-            let names: Vec<String> = inner.split_ascii_whitespace().map(str::to_owned).collect();
+            let names: Option<Vec<String>> = inner
+                .split_ascii_whitespace()
+                .map(|n| is_valid_grid_line_name(n).then(|| n.to_owned()))
+                .collect();
+            let names = names?;
             if let Some(last) = line_names.last_mut() {
                 last.extend(names);
             }
             pending = true;
+        } else if tok.starts_with('[') || tok.ends_with(']') {
+            return None;
         } else {
             let tr = parse_simple_track_for_css(tok, avail, style, env)?;
             tracks.push(tr);
@@ -339,6 +639,25 @@ fn resolve_named_track_list(
         out.push(format!("[{}]", names.join(" ")));
     }
     Some(out.join(" "))
+}
+
+fn is_valid_grid_line_name(tok: &str) -> bool {
+    if tok.eq_ignore_ascii_case("span")
+        || tok.eq_ignore_ascii_case("initial")
+        || tok.eq_ignore_ascii_case("inherit")
+        || tok.eq_ignore_ascii_case("unset")
+        || tok.eq_ignore_ascii_case("revert")
+        || tok.eq_ignore_ascii_case("revert-layer")
+        || tok.eq_ignore_ascii_case("default")
+    {
+        return false;
+    }
+    let mut chars = tok.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    let ok = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-' || !c.is_ascii();
+    ok(first) && !first.is_ascii_digit() && chars.all(ok)
 }
 
 fn parse_simple_track_for_css(
@@ -404,10 +723,8 @@ fn eval_len_against(tok: &str, avail: f32, style: &ComputedStyle, env: &MediaEnv
         (n, style.font_size)
     } else if let Some(n) = t.strip_suffix("vw") {
         (n, env.viewport_width / 100.0)
-    } else if let Some(n) = t.strip_suffix("vh") {
-        (n, env.viewport_height / 100.0)
     } else {
-        return None;
+        (t.strip_suffix("vh")?, env.viewport_height / 100.0)
     };
     let v = num.trim().parse::<f32>().ok()?;
     v.is_finite().then_some((v * mult).max(0.0))

@@ -10,7 +10,7 @@ use crate::js::dom_bridge::with_bridge;
 use crate::js::dom_ranges::read_range;
 use crate::js::ecmar_rt::{
     define_accessor, define_method, get_vm_data, get_vm_data_mut, js_bool, js_null, js_str,
-    js_undef, set_prop, set_vm_data,
+    js_undef, set_prop,
 };
 use crate::js::element::{ElementHandle, make_element_object, require_live_handle};
 use crate::js::event_ctors::build_event_object;
@@ -92,7 +92,7 @@ pub(crate) fn install_focus_and_invoker_apis(
     doc: Handle,
     el_proto: Handle,
 ) -> EcmaResult<()> {
-    set_vm_data(vm, FocusState::new());
+    crate::js::ecmar_rt::init_vm_data(vm, FocusState::new());
     define_method(vm, el_proto, "focus", Box::new(element_focus))?;
     define_method(vm, el_proto, "blur", Box::new(element_blur))?;
     define_method(vm, el_proto, "click", Box::new(element_click_with_invoker))?;

@@ -13,6 +13,7 @@ use tokio::sync::Mutex;
 
 use crate::error::HostError;
 use crate::frame_tree::{FrameEntry, FrameTree, RectF32};
+use crate::oopif_bridge_navigate::ChildNavigation;
 use crate::oopif_bridge_security::FrameSandboxFlags;
 use crate::process_pool::{
     ProcessSlotId, SiteInstanceKey, SiteProcessPool, normalize_site_origin, origin_from_url,
@@ -190,14 +191,35 @@ pub(super) struct BridgeState {
     pub(super) port_in_transit: HashSet<u64>,
     pub(super) port_queues: HashMap<u64, VecDeque<QueuedPortMessage>>,
     pub(super) process_queued_counts: HashMap<ProcessSlotId, usize>,
+    /// Navigations of child frames that the next tick of their page runs.
+    pub(super) child_navigations: Vec<ChildNavigation>,
+    /// Mutation sequence of each child frame at its last tick.
+    pub(super) child_mutation_seqs: HashMap<u64, u64>,
+    /// Set by [`OopifProcessPoolBridge::terminate_all`]. Work that still runs then adds nothing.
+    terminated: bool,
     next_child_frame_id: u64,
     next_synthetic_pid: u32,
 }
 
 impl BridgeState {
+    /// Keep `process` for `slot_id`, or end it when the slot has one or the bridge is terminated.
+    pub(super) fn add_process(&mut self, slot_id: ProcessSlotId, process: LiveSiteProcess) {
+        if !self.terminated {
+            self.processes.entry(slot_id).or_insert(process);
+        }
+    }
+
+    /// Keep the adapter of a page, unless the bridge is terminated.
+    pub(super) fn add_parent_adapter(&mut self, frame_id: u64, adapter: SocketPairAdapter) {
+        if !self.terminated {
+            self.parent_adapters.insert(frame_id, adapter);
+        }
+    }
+
     fn new(profile_id: String) -> Self {
         Self {
             profile_id,
+            terminated: false,
             pool: SiteProcessPool::new(),
             frame_tree: FrameTree::default(),
             policy: ChildProcessSecurityPolicy::new(),
@@ -216,6 +238,8 @@ impl BridgeState {
             port_in_transit: HashSet::new(),
             port_queues: HashMap::new(),
             process_queued_counts: HashMap::new(),
+            child_navigations: Vec::new(),
+            child_mutation_seqs: HashMap::new(),
             next_child_frame_id: FIRST_OOPIF_FRAME_ID,
             next_synthetic_pid: 50_000,
         }
@@ -695,11 +719,17 @@ impl OopifProcessPoolBridge {
     }
 
     /// Terminate all spawned child site renderer processes and clear pool state.
+    ///
+    /// This is final. A page tick that still runs must not register its adapter or a new process
+    /// again, because the bridge and the adapter then keep each other alive.
     pub async fn terminate_all(&self) {
         let procs: Vec<LiveSiteProcess> = {
             let mut state = self.state.lock().await;
+            state.terminated = true;
+            state.child_navigations.clear();
             state.slot_origins.clear();
             state.bindings.clear();
+            state.child_mutation_seqs.clear();
             state.parent_slot_to_child.clear();
             state.parent_slots.clear();
             state.parent_adapters.clear();

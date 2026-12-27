@@ -34,6 +34,15 @@ pub fn set_vm_data<T: 'static>(vm: &mut Vm, data: T) {
     vm.set_host_state(data);
 }
 
+/// Store typed host state on `vm` unless state of that type exists.
+///
+/// Every realm runs the web API installer. State shared by all realms must survive the later runs.
+pub(crate) fn init_vm_data<T: 'static>(vm: &mut Vm, data: T) {
+    if vm.host_state::<T>().is_none() {
+        vm.set_host_state(data);
+    }
+}
+
 /// Borrow typed host state from `vm`.
 #[must_use]
 pub fn get_vm_data<T: 'static>(vm: &Vm) -> Option<&T> {
@@ -294,16 +303,13 @@ pub fn install_host_data_object(
 
 /// Return the object behind `val`, following `Proxy` targets.
 ///
-/// A window proxy of a frame in this agent resolves to the window of that frame.
+/// The proxy of a window in this agent resolves to the global object of that window.
 pub(crate) fn unwrap_proxy_handle(vm: &Vm, mut val: JsValue) -> Option<Handle> {
     for _ in 0..8 {
         let h = val.as_handle()?;
         if let Some(p) = vm.heap.proxy(h) {
             if p.revoked {
                 return None;
-            }
-            if let Some(window) = crate::js::remote_window::local_window_handle(vm, p.handler) {
-                return Some(window);
             }
             val = p.target;
         } else {
@@ -438,8 +444,7 @@ pub fn populate_dom_exception_obj(
 
 /// Build a structured `DOMException`-shaped JS object with `.name`, `.message`, and `toString()`.
 pub fn make_dom_exception_obj(vm: &mut Vm, name: &str, msg: &str) -> EcmaResult<JsValue> {
-    let proto = vm
-        .host_state::<DomExceptionProto>()
+    let proto = crate::js::internal_roots::get_realm_state::<DomExceptionProto>(vm)
         .map(|p| p.0)
         .or_else(|| {
             let ctor = vm.get_global("DOMException")?;
@@ -490,10 +495,13 @@ pub fn make_type_error_obj(vm: &mut Vm, msg: &str) -> EcmaResult<JsValue> {
     populate_dom_exception_obj(vm, obj, "TypeError", msg)
 }
 
-/// Build an [`EcmaError`] formatted like a DOMException (`"{name}: {msg}"`).
+/// Build an [`EcmaError`] that script catches as a `DOMException` object.
 #[must_use]
 pub fn dom_exception(name: &str, msg: &str) -> EcmaError {
-    EcmaError::Thrown(format!("{name}: {msg}"))
+    EcmaError::Host {
+        name: name.to_owned(),
+        message: msg.to_owned(),
+    }
 }
 
 /// Build a `TypeError` [`EcmaError`].
@@ -675,14 +683,14 @@ struct OriginalIntrinsics {
 
 /// Return the original `Reflect` methods, or the global where nothing was captured.
 pub(crate) fn original_reflect(vm: &Vm) -> Option<JsValue> {
-    get_vm_data::<OriginalIntrinsics>(vm)
+    crate::js::internal_roots::get_realm_state::<OriginalIntrinsics>(vm)
         .map(|o| JsValue::from_handle(o.reflect))
         .or_else(|| vm.get_global("Reflect"))
 }
 
 /// Return the original well-known symbols, or the `Symbol` global where nothing was captured.
 pub(crate) fn original_symbol(vm: &Vm) -> Option<JsValue> {
-    get_vm_data::<OriginalIntrinsics>(vm)
+    crate::js::internal_roots::get_realm_state::<OriginalIntrinsics>(vm)
         .map(|o| JsValue::from_handle(o.symbol))
         .or_else(|| vm.get_global("Symbol"))
 }
@@ -691,7 +699,7 @@ fn copy_members(vm: &mut Vm, global: &str, names: &[&str]) -> EcmaResult<Handle>
     // The VM installs some globals on first use from script, so a table lookup can miss them.
     let source = vm.eval_source(global)?;
     let copy = vm.heap.alloc_object(None)?;
-    pin_internal_gc_root(vm, copy);
+    crate::js::internal_roots::pin_realm_gc_root(vm, copy);
     for name in names {
         let member = vm.get_property(source, name)?;
         set_prop(vm, copy, name, member)?;
@@ -729,7 +737,7 @@ pub(crate) fn capture_original_intrinsics(vm: &mut Vm) -> EcmaResult<()> {
             "toStringTag",
         ],
     )?;
-    set_vm_data(vm, OriginalIntrinsics { reflect, symbol });
+    crate::js::internal_roots::set_realm_state(vm, OriginalIntrinsics { reflect, symbol });
     Ok(())
 }
 

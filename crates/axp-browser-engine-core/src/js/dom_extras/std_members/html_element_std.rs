@@ -11,7 +11,7 @@ use crate::dom::NO_NODE;
 use crate::js::ecmar_rt::{
     arg, arg_str, define_accessor, define_method, define_readonly_prop, define_stateless_accessor,
     define_stateless_method, get_this_data, get_this_data_mut, get_vm_data, get_vm_data_mut,
-    install_host_data_object, js_bool, js_null, js_num, js_str, js_undef, set_prop, set_vm_data,
+    install_host_data_object, js_bool, js_null, js_num, js_str, js_undef, set_prop,
     throw_dom_exception,
 };
 use crate::js::element::{ElementHandle, make_element_object, require_live_handle};
@@ -49,8 +49,8 @@ fn node_key(h: &ElementHandle) -> NodeKey {
 
 /// Install standard `HTMLElement.prototype` members.
 pub(super) fn install_html_element_std_members(vm: &mut Vm, html_proto: Handle) -> EcmaResult<()> {
-    set_vm_data(vm, PopoverState::default());
-    set_vm_data(vm, InternalsState::default());
+    crate::js::ecmar_rt::init_vm_data(vm, PopoverState::default());
+    crate::js::ecmar_rt::init_vm_data(vm, InternalsState::default());
     define_stateless_accessor(
         vm,
         html_proto,

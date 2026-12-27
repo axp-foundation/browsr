@@ -33,7 +33,7 @@ pub fn canonicalize_gradient(value: &str) -> Option<String> {
     let (spec, raw_interp, stop_args) = match parse_prelude(kind, first) {
         Some((s, interp)) => (s, interp, &args[1..]),
         None => {
-            if has_interpolation_keyword(first) {
+            if has_invalid_prelude_keyword(kind, first) {
                 return None;
             }
             (String::new(), None, &args[..])
@@ -49,7 +49,7 @@ pub fn canonicalize_gradient(value: &str) -> Option<String> {
     });
     let stops = stop_args
         .iter()
-        .map(|s| s.trim())
+        .map(|s| canonicalize_specified_stop(s))
         .collect::<Vec<_>>()
         .join(", ");
     let body = match (spec.is_empty(), interp) {
@@ -61,10 +61,13 @@ pub fn canonicalize_gradient(value: &str) -> Option<String> {
     Some(format!("{name}({body})"))
 }
 
-fn has_interpolation_keyword(prelude: &str) -> bool {
-    split_top_level_whitespace(prelude)
-        .iter()
-        .any(|tok| tok.eq_ignore_ascii_case("in"))
+fn has_invalid_prelude_keyword(kind: GradKind, prelude: &str) -> bool {
+    let toks = split_top_level_whitespace(prelude);
+    if toks.iter().any(|tok| tok.eq_ignore_ascii_case("in")) {
+        return true;
+    }
+    matches!(kind, GradKind::Radial | GradKind::Conic)
+        && toks.iter().any(|tok| tok.eq_ignore_ascii_case("at"))
 }
 
 /// Canonicalize a CSS Images 4 gradient to its computed-value serialization (resolving color stops
@@ -102,7 +105,7 @@ pub(super) fn canonicalize_computed_gradient(
     let (spec, raw_interp, stop_args) = match parse_computed_prelude(kind, first, fs) {
         Some((s, interp)) => (s, interp, &args[1..]),
         None => {
-            if has_interpolation_keyword(first) {
+            if has_invalid_prelude_keyword(kind, first) {
                 return None;
             }
             (String::new(), None, &args[..])
@@ -142,20 +145,115 @@ pub(super) fn canonicalize_computed_gradient(
     Some(format!("{name}({body})"))
 }
 
+fn canonicalize_specified_stop(stop: &str) -> String {
+    let trimmed = stop.trim();
+    let toks = split_top_level_whitespace(trimmed);
+    let Some(&first) = toks.first() else {
+        return trimmed.to_owned();
+    };
+    let canon_first = super::color::canonicalize_inline_color(first)
+        .or_else(|| canonicalize_stop_calc(first))
+        .unwrap_or_else(|| first.to_owned());
+    if toks.len() == 1 {
+        return canon_first;
+    }
+    let mut out = Vec::with_capacity(toks.len());
+    out.push(canon_first);
+    for &tok in &toks[1..] {
+        out.push(canonicalize_stop_calc(tok).unwrap_or_else(|| tok.to_owned()));
+    }
+    out.join(" ")
+}
+
+fn canonicalize_stop_calc(tok: &str) -> Option<String> {
+    let lower = tok.trim().to_ascii_lowercase();
+    let inner = lower.strip_prefix("calc(")?.strip_suffix(')')?;
+    let mut terms: Vec<(bool, &str, &str)> = Vec::new();
+    let mut rest = inner.trim();
+    let mut neg = false;
+    while !rest.is_empty() {
+        let split = find_top_level_add_sub(rest);
+        let raw_term = match split {
+            Some((idx, _)) => &rest[..idx],
+            None => rest,
+        }
+        .trim();
+        let (t_neg, abs_term) = match raw_term.strip_prefix('-') {
+            Some(s) => (!neg, s.trim()),
+            None => match raw_term.strip_prefix('+') {
+                Some(s) => (neg, s.trim()),
+                None => (neg, raw_term),
+            },
+        };
+        let unit_idx = abs_term
+            .find(|c: char| c.is_ascii_alphabetic() || c == '%')
+            .unwrap_or(abs_term.len());
+        let unit = &abs_term[unit_idx..];
+        if unit.is_empty()
+            || abs_term.contains('(')
+            || abs_term.contains('*')
+            || abs_term.contains('/')
+        {
+            return None;
+        }
+        terms.push((t_neg, abs_term, unit));
+        match split {
+            Some((idx, next_neg)) => {
+                neg = next_neg;
+                rest = rest[idx + 1..].trim();
+            }
+            None => break,
+        }
+    }
+    if terms.is_empty() {
+        return None;
+    }
+    terms.sort_by_key(|(_, _, unit)| *unit);
+    let mut out = String::new();
+    for (i, (is_neg, abs_term, _)) in terms.into_iter().enumerate() {
+        if i == 0 {
+            if is_neg {
+                out.push('-');
+            }
+            out.push_str(abs_term);
+        } else if is_neg {
+            out.push_str(" - ");
+            out.push_str(abs_term);
+        } else {
+            out.push_str(" + ");
+            out.push_str(abs_term);
+        }
+    }
+    Some(format!("calc({out})"))
+}
+
+fn find_top_level_add_sub(s: &str) -> Option<(usize, bool)> {
+    let bytes = s.as_bytes();
+    for i in 1..bytes.len().saturating_sub(1) {
+        if matches!(bytes[i], b'+' | b'-')
+            && bytes[i - 1].is_ascii_whitespace()
+            && bytes[i + 1].is_ascii_whitespace()
+        {
+            return Some((i, bytes[i] == b'-'));
+        }
+    }
+    None
+}
+
 fn parse_computed_prelude(
     kind: GradKind,
     prelude: &str,
     font_size_px: f64,
 ) -> Option<(String, Option<String>)> {
     let (interp, rest) = extract_strict_interpolation(prelude)?;
+    if rest.trim().is_empty() && interp.is_none() {
+        return None;
+    }
     let spec = match kind {
         GradKind::Linear => normalize_linear_spec(&rest)?,
         GradKind::Radial => normalize_radial_computed(&rest, font_size_px)?,
         GradKind::Conic => normalize_conic_computed(&rest, font_size_px)?,
     };
-    if spec.is_empty() && interp.is_none() {
-        return None;
-    }
     Some((spec, interp))
 }
 
@@ -250,7 +348,7 @@ fn normalize_conic_computed(spec: &str, font_size_px: f64) -> Option<String> {
 
 fn resolve_pos_computed(pos: &str, font_size_px: f64) -> Option<String> {
     let toks = split_top_level_whitespace(pos.trim());
-    let resolved = super::background_props_parse::parse_position_tokens(&toks)?;
+    let resolved = super::background_props_parse::parse_strict_position_tokens(&toks)?;
     let fmt = |len: super::types::Length| match len {
         super::types::Length::Px(px) => format!("{}px", fmt_num_grad(f64::from(px))),
         super::types::Length::Percent(pct) => format!("{}%", fmt_num_grad(f64::from(pct))),
@@ -292,14 +390,14 @@ enum GradKind {
 
 fn parse_prelude(kind: GradKind, prelude: &str) -> Option<(String, Option<String>)> {
     let (interp, rest) = extract_strict_interpolation(prelude)?;
+    if rest.trim().is_empty() && interp.is_none() {
+        return None;
+    }
     let spec = match kind {
         GradKind::Linear => normalize_linear_spec(&rest)?,
         GradKind::Radial => normalize_radial_spec(&rest)?,
         GradKind::Conic => normalize_conic_spec(&rest)?,
     };
-    if spec.is_empty() && interp.is_none() {
-        return None;
-    }
     Some((spec, interp))
 }
 
@@ -375,7 +473,14 @@ fn normalize_linear_spec(spec: &str) -> Option<String> {
             && toks
                 .iter()
                 .all(|t| matches!(*t, "top" | "bottom" | "left" | "right"));
-        return valid.then_some(lower);
+        if !valid {
+            return None;
+        }
+        return if toks.as_slice() == ["bottom"] {
+            Some(String::new())
+        } else {
+            Some(format!("to {}", toks.join(" ")))
+        };
     }
     is_angle_token(&lower).then_some(lower)
 }
@@ -434,14 +539,25 @@ fn normalize_radial_spec(spec: &str) -> Option<String> {
             out.push(kw.to_owned());
         }
     }
+    let mut had_default_pos = false;
     if let Some(pos) = pos_part {
         let p = pos.trim();
         if p.is_empty() {
             return None;
         }
-        out.push(format!("at {p}"));
+        let toks = split_top_level_whitespace(p);
+        super::background_props_parse::parse_strict_position_tokens(&toks)?;
+        if toks.iter().all(|t| t.eq_ignore_ascii_case("center")) {
+            had_default_pos = true;
+        } else {
+            out.push(format!("at {p}"));
+        }
     }
-    if out.is_empty() && shape != Some("ellipse") && size_kw != Some("farthest-corner") {
+    if out.is_empty()
+        && shape != Some("ellipse")
+        && size_kw != Some("farthest-corner")
+        && !had_default_pos
+    {
         return None;
     }
     Some(out.join(" "))
@@ -462,14 +578,21 @@ fn normalize_conic_spec(spec: &str) -> Option<String> {
         }
         _ => return None,
     }
+    let mut had_default_pos = false;
     if let Some(pos) = pos_part {
         let p = pos.trim();
         if p.is_empty() {
             return None;
         }
-        out.push(format!("at {p}"));
+        let toks = split_top_level_whitespace(p);
+        super::background_props_parse::parse_strict_position_tokens(&toks)?;
+        if toks.iter().all(|t| t.eq_ignore_ascii_case("center")) {
+            had_default_pos = true;
+        } else {
+            out.push(format!("at {p}"));
+        }
     }
-    if out.is_empty() {
+    if out.is_empty() && !had_default_pos {
         return None;
     }
     Some(out.join(" "))
@@ -601,6 +724,35 @@ mod tests {
     }
 
     #[test]
+    fn rejects_invalid_gradient_positions() {
+        let invalid = [
+            "radial-gradient(at top 0px, red, blue)",
+            "radial-gradient(at 10px 20% circle closest-side, red, blue)",
+            "radial-gradient(circle at 10px 20% circle, red, blue)",
+            "radial-gradient(at center left 1px, red, blue)",
+            "radial-gradient(at center top 2px, red, blue)",
+            "radial-gradient(at right 3% center, red, blue)",
+            "radial-gradient(at left 4px top, red, blue)",
+            "radial-gradient(at right top 5px, red, blue)",
+            "radial-gradient(at bottom 6% center, red, blue)",
+            "radial-gradient(at bottom 7% left, red, blue)",
+            "radial-gradient(at bottom right 8%, red, blue)",
+            "conic-gradient(at top 0px, red, blue)",
+            "conic-gradient(at right top 5px, red, blue)",
+        ];
+        for expr in invalid {
+            assert_eq!(canonicalize_gradient(expr), None, "must reject: {expr}");
+        }
+        assert!(canonicalize_gradient("radial-gradient(at top right, red, blue)").is_some());
+        assert!(
+            canonicalize_gradient("radial-gradient(at left 10px top 20%, red, blue)").is_some()
+        );
+        assert!(canonicalize_gradient("radial-gradient(at 10px 20%, red, blue)").is_some());
+        assert!(canonicalize_gradient("radial-gradient(at top center, red, blue)").is_some());
+        assert!(canonicalize_gradient("radial-gradient(at center left, red, blue)").is_some());
+    }
+
+    #[test]
     fn canonicalizes_computed_gradients_with_color4_stops() {
         let ctx = super::super::color_spaces::ColorParseContext::default();
         assert_eq!(
@@ -657,5 +809,87 @@ mod tests {
             .as_deref(),
             Some("conic-gradient(at 10px 800px, color(srgb 1 0 0), rgb(0, 0, 255))")
         );
+    }
+
+    #[test]
+    fn canonicalizes_specified_gradient_colors_and_default_lines() {
+        let cases = [
+            (
+                "linear-gradient(blue, green)",
+                "linear-gradient(blue, green)",
+            ),
+            (
+                "linear-gradient(rgb(0 0 255), rgb(0 128 0))",
+                "linear-gradient(rgb(0, 0, 255), rgb(0, 128, 0))",
+            ),
+            (
+                "linear-gradient(#0000ff, #008000)",
+                "linear-gradient(rgb(0, 0, 255), rgb(0, 128, 0))",
+            ),
+            (
+                "linear-gradient(hsl(240 100% 50%), hsl(120 100% 25%))",
+                "linear-gradient(rgb(0, 0, 255), rgb(0, 128, 0))",
+            ),
+            (
+                "linear-gradient(hwb(240 0 0), hwb(120 0 50))",
+                "linear-gradient(rgb(0, 0, 255), rgb(0, 128, 0))",
+            ),
+            (
+                "linear-gradient(to bottom, blue, green)",
+                "linear-gradient(blue, green)",
+            ),
+            (
+                "radial-gradient(ellipse farthest-corner at center, blue, green)",
+                "radial-gradient(blue, green)",
+            ),
+            (
+                "conic-gradient(at center, blue, green)",
+                "conic-gradient(blue, green)",
+            ),
+        ];
+        for (input, expected) in cases {
+            assert_eq!(
+                canonicalize_gradient(input).as_deref(),
+                Some(expected),
+                "input: {input}"
+            );
+        }
+    }
+
+    #[test]
+    fn canonicalizes_conic_gradient_calc_angle_percentage_stops() {
+        let cases = [
+            (
+                "conic-gradient(red, calc(0deg + 100%), blue)",
+                "conic-gradient(red, calc(100% + 0deg), blue)",
+            ),
+            (
+                "conic-gradient(red calc(0deg + 100%), blue)",
+                "conic-gradient(red calc(100% + 0deg), blue)",
+            ),
+            (
+                "conic-gradient(red calc(90deg + 50%), blue)",
+                "conic-gradient(red calc(50% + 90deg), blue)",
+            ),
+            (
+                "conic-gradient(red calc(90deg + 0%), blue)",
+                "conic-gradient(red calc(0% + 90deg), blue)",
+            ),
+            (
+                "conic-gradient(red calc(100% - 45deg), blue)",
+                "conic-gradient(red calc(100% - 45deg), blue)",
+            ),
+            (
+                "repeating-conic-gradient(red calc(90deg + 50%), blue)",
+                "repeating-conic-gradient(red calc(50% + 90deg), blue)",
+            ),
+        ];
+        for (input, expected) in cases {
+            assert_eq!(
+                canonicalize_gradient(input).as_deref(),
+                Some(expected),
+                "input: {input}"
+            );
+        }
     }
 }

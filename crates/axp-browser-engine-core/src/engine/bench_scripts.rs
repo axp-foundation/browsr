@@ -193,7 +193,7 @@ pub(super) fn run_ordered_script_phases(
             local_storage,
         );
     }
-    dispatch_lifecycle_step(frame, limits, max_hints, fetch_cache, local_storage);
+    let _ = dispatch_lifecycle_step(frame, false, limits, max_hints, fetch_cache, local_storage);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -374,26 +374,26 @@ fn eval_module_step(
     finish_turn_outcome(frame, &outcome, max_hints);
 }
 
-fn dispatch_lifecycle_step(
+/// Fire the lifecycle events that the document has not fired yet.
+///
+/// `load` waits for child frames unless `frames_settled` is set.
+pub(super) fn dispatch_lifecycle_step(
     frame: &mut FrameState,
+    frames_settled: bool,
     limits: JsLimits,
     max_hints: usize,
     fetch_cache: &Arc<FetchCacheMap>,
     local_storage: &mut HashMap<String, String>,
-) {
+) -> Option<crate::js::JsRunOutcome> {
     let url = frame.url.clone();
     let raf_mode = frame.js_raf_mode;
     let farbling_seed = frame.js_farbling_seed;
     let module_sources = Arc::clone(&frame.module_sources);
-    if frame.js_actor.is_none() {
-        return;
-    }
+    let mut actor = frame.js_actor.take()?;
     let turn_state = take_turn_state(frame, local_storage);
-    let Some(actor) = frame.js_actor.as_mut() else {
-        return;
-    };
     let (returned, outcome, err) = actor.dispatch_lifecycle(
         turn_state,
+        frames_settled,
         limits,
         Some(url),
         Arc::clone(fetch_cache),
@@ -401,11 +401,13 @@ fn dispatch_lifecycle_step(
         raf_mode,
         farbling_seed,
     );
+    frame.js_actor = Some(actor);
     restore_turn_state(frame, local_storage, returned);
     if let Some(error) = err {
         frame.last_script_error = Some(error.to_string());
     }
     finish_turn_outcome(frame, &outcome, max_hints);
+    Some(outcome)
 }
 
 pub(super) fn finish_turn_outcome(

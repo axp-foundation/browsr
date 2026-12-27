@@ -103,16 +103,111 @@ pub(super) fn parse_length_percentage(value: &str, ctx: &LengthContext) -> Optio
     parser.is_exhausted().then_some(length)
 }
 
-/// Parse a `<length>` that must not contain a percentage, in CSS pixels.
-pub(super) fn parse_px_length(value: &str, ctx: &LengthContext) -> Option<f32> {
-    match parse_length_percentage(value, ctx)? {
-        Length::Px(px) => Some(px),
-        other => other.resolve_viewport_px(ctx.viewport_width, ctx.viewport_height),
+/// Return `true` when `value` is a syntactically valid `<length-percentage>` math function
+/// (including expressions that evaluate to `infinity`, `-infinity`, or `NaN` per CSS Values 4).
+pub(super) fn is_valid_calc_length_percentage(value: &str, ctx: &LengthContext) -> bool {
+    let mut parser = Parser::new(value);
+    let ok = match parser.next() {
+        Ok(Token::Function(name)) => {
+            let name = name.to_string();
+            matches!(
+                parse_math_function(&mut parser, &name, ctx, 0),
+                Some(MathValue::Linear { .. })
+            )
+        }
+        _ => false,
+    };
+    ok && parser.is_exhausted()
+}
+
+/// Canonicalize a `calc()` `<length-percentage>` value with non-finite or division arithmetic
+/// into CSS Values 4 serialization form (e.g. `calc(infinity * 1px)`, `calc(NaN * 1px)`),
+/// or exponential math functions (`exp`, `log`, `sqrt`, `pow`, `hypot`) into `calc(...)`.
+pub(crate) fn canonicalize_calc_length(value: &str) -> Option<String> {
+    let trimmed = value.trim();
+    if !trimmed.ends_with(')') {
+        return None;
+    }
+    let ctx = LengthContext::default();
+    let mut parser = Parser::new(trimmed);
+    let Token::Function(name) = parser.next().ok()? else {
+        return None;
+    };
+    let name_str = name.to_string();
+    let lower_name = name_str.to_ascii_lowercase();
+    let is_calc = lower_name == "calc";
+    let is_exp_fn = matches!(
+        lower_name.as_str(),
+        "exp" | "log" | "sqrt" | "pow" | "hypot"
+    );
+    if !is_calc && !is_exp_fn {
+        return None;
+    }
+    let math_val = parse_math_function(&mut parser, &name_str, &ctx, 0)?;
+    if !parser.is_exhausted() {
+        return None;
+    }
+    match math_val {
+        MathValue::Linear { px, pct } => canonicalize_linear_math(trimmed, px, pct, is_exp_fn),
+        MathValue::Number(n) => {
+            if is_exp_fn || !n.is_finite() || contains_exp_math_fn(trimmed) {
+                Some(format_calc_number(n))
+            } else {
+                None
+            }
+        }
+        MathValue::Expr(id) => Some(super::calc_expr::format_calc(id)),
     }
 }
 
-/// Parse a `<number>`, including math functions that resolve to a number.
-pub(super) fn parse_number(value: &str) -> Option<f32> {
+fn canonicalize_linear_math(trimmed: &str, px: f32, pct: f32, is_exp_fn: bool) -> Option<String> {
+    if px.is_nan() || pct.is_nan() {
+        return Some("calc(NaN * 1px)".to_owned());
+    }
+    if px == f32::INFINITY && pct == 0.0 {
+        return Some("calc(infinity * 1px)".to_owned());
+    }
+    if px == f32::NEG_INFINITY && pct == 0.0 {
+        return Some("calc(-infinity * 1px)".to_owned());
+    }
+    if (is_exp_fn || trimmed.contains('/'))
+        && px.is_finite()
+        && pct == 0.0
+        && !super::calc_size::contains_font_relative_unit(trimmed)
+    {
+        let s = format_finite_css_num(px);
+        return Some(format!("calc({s}px)"));
+    }
+    None
+}
+
+fn format_calc_number(n: f32) -> String {
+    if n.is_nan() {
+        "calc(NaN)".to_owned()
+    } else if n == f32::INFINITY {
+        "calc(infinity)".to_owned()
+    } else if n == f32::NEG_INFINITY {
+        "calc(-infinity)".to_owned()
+    } else {
+        format!("calc({})", format_finite_css_num(n))
+    }
+}
+
+pub(super) fn format_finite_css_num(n: f32) -> String {
+    let norm = if n == 0.0 { 0.0 } else { n };
+    let s = format!("{norm:.6}");
+    s.trim_end_matches('0').trim_end_matches('.').to_owned()
+}
+
+fn contains_exp_math_fn(value: &str) -> bool {
+    let lower = value.to_ascii_lowercase();
+    ["exp(", "log(", "sqrt(", "pow(", "hypot("]
+        .iter()
+        .any(|kw| lower.contains(kw))
+}
+
+/// Parse a `<number>` including math functions that may evaluate to `infinity`, `-infinity`, or `NaN`.
+pub(super) fn parse_number_allow_nonfinite(value: &str) -> Option<f32> {
     let mut parser = Parser::new(value);
     let number = match parser.next().ok()? {
         Token::Number { value, .. } => *value,
@@ -125,7 +220,64 @@ pub(super) fn parse_number(value: &str) -> Option<f32> {
         }
         _ => return None,
     };
+    parser.is_exhausted().then_some(number)
+}
+
+/// Parse a `<length>` that must not contain a percentage, in CSS pixels.
+pub(super) fn parse_px_length(value: &str, ctx: &LengthContext) -> Option<f32> {
+    match parse_length_percentage(value, ctx)? {
+        Length::Px(px) => Some(px),
+        other => other.resolve_viewport_px(ctx.viewport_width, ctx.viewport_height),
+    }
+}
+
+/// Parse a `<number>`, including math functions that resolve to a number.
+pub(super) fn parse_number(value: &str) -> Option<f32> {
+    parse_number_with_ctx(value, &LengthContext::default())
+}
+
+/// Parse a `<number>`, evaluating relative units inside math functions against `ctx`.
+pub(super) fn parse_number_with_ctx(value: &str, ctx: &LengthContext) -> Option<f32> {
+    let mut parser = Parser::new(value);
+    let number = match parser.next().ok()? {
+        Token::Number { value, .. } => *value,
+        Token::Function(name) => {
+            let name = name.to_string();
+            match parse_math_function(&mut parser, &name, ctx, 0)? {
+                MathValue::Number(n) => n,
+                MathValue::Linear { .. } | MathValue::Expr(_) => return None,
+            }
+        }
+        _ => return None,
+    };
     (parser.is_exhausted() && number.is_finite()).then_some(number)
+}
+
+/// Parse an `<integer>`, including math functions that resolve to a finite number
+/// rounded to the nearest integer with ties rounded toward `+∞` (CSS Values 4).
+pub(super) fn parse_integer(value: &str) -> Option<i32> {
+    let mut parser = Parser::new(value);
+    let result = match parser.next().ok()? {
+        Token::Number {
+            int_value: Some(i), ..
+        } => *i,
+        Token::Function(name) => {
+            let name = name.to_string();
+            let MathValue::Number(n) =
+                parse_math_function(&mut parser, &name, &LengthContext::default(), 0)?
+            else {
+                return None;
+            };
+            if !n.is_finite() {
+                return None;
+            }
+            (f64::from(n) + 0.5)
+                .floor()
+                .clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32
+        }
+        _ => return None,
+    };
+    parser.is_exhausted().then_some(result)
 }
 
 /// Parse a `<number-percentage>` (including math functions like `calc(sign(...) * 180%)`).
@@ -271,8 +423,16 @@ impl MathValue {
         match self {
             Self::Number(n) => Self::Number(n * factor),
             Self::Linear { px, pct } => Self::Linear {
-                px: px * factor,
-                pct: pct * factor,
+                px: if pct != 0.0 && px == 0.0 && !factor.is_nan() {
+                    0.0
+                } else {
+                    px * factor
+                },
+                pct: if px != 0.0 && pct == 0.0 && !factor.is_nan() {
+                    0.0
+                } else {
+                    pct * factor
+                },
             },
             Self::Expr(id) => Self::Expr(intern_calc(CalcOp::Scale(id, factor))),
         }
@@ -302,8 +462,26 @@ impl MathValue {
     }
 
     fn div(self, rhs: Self) -> Option<Self> {
-        match rhs {
-            Self::Number(n) if n != 0.0 => Some(self.scale(1.0 / n)),
+        match (self, rhs) {
+            (lhs, Self::Number(n)) => Some(match lhs {
+                Self::Number(v) => Self::Number(v / n),
+                Self::Linear { px, pct } => Self::Linear {
+                    px: if pct != 0.0 && px == 0.0 && !n.is_nan() {
+                        0.0
+                    } else {
+                        px / n
+                    },
+                    pct: if px != 0.0 && pct == 0.0 && !n.is_nan() {
+                        0.0
+                    } else {
+                        pct / n
+                    },
+                },
+                Self::Expr(_) => return None,
+            }),
+            (Self::Linear { px: a, pct: 0.0 }, Self::Linear { px: b, pct: 0.0 }) if b != 0.0 => {
+                Some(Self::Number(a / b))
+            }
             _ => None,
         }
     }
@@ -374,31 +552,52 @@ fn parse_math_function(
     if !args.iter().all(|arg| arg.same_type(first)) {
         return None;
     }
-    let pick = |a: MathValue, b: MathValue, want_min: bool| {
-        if a.comparable_static(b) {
-            if (a.magnitude(ctx) <= b.magnitude(ctx)) == want_min {
-                a
-            } else {
-                b
-            }
-        } else if let (Some(la), Some(lb)) = (a.into_calc_id(), b.into_calc_id()) {
-            let op = if want_min {
-                CalcOp::Min(la, lb)
-            } else {
-                CalcOp::Max(la, lb)
-            };
-            MathValue::Expr(intern_calc(op))
-        } else {
-            a
+    eval_math_function(name, &args, ctx)
+}
+
+fn pick_math_extremum(
+    a: MathValue,
+    b: MathValue,
+    want_min: bool,
+    ctx: &LengthContext,
+) -> MathValue {
+    if a.comparable_static(b) {
+        let ma = a.magnitude(ctx);
+        let mb = b.magnitude(ctx);
+        if ma.is_nan() {
+            return a;
         }
-    };
-    match (name.to_ascii_lowercase().as_str(), args.as_slice()) {
+        if mb.is_nan() {
+            return b;
+        }
+        if (ma <= mb) == want_min { a } else { b }
+    } else if let (Some(la), Some(lb)) = (a.into_calc_id(), b.into_calc_id()) {
+        let op = if want_min {
+            CalcOp::Min(la, lb)
+        } else {
+            CalcOp::Max(la, lb)
+        };
+        MathValue::Expr(intern_calc(op))
+    } else {
+        a
+    }
+}
+
+fn eval_math_function(name: &str, args: &[MathValue], ctx: &LengthContext) -> Option<MathValue> {
+    match (name.to_ascii_lowercase().as_str(), args) {
         ("calc" | "-webkit-calc" | "-moz-calc", [value]) => Some(*value),
-        ("min", values) => values.iter().copied().reduce(|a, b| pick(a, b, true)),
-        ("max", values) => values.iter().copied().reduce(|a, b| pick(a, b, false)),
+        ("min", values) => values
+            .iter()
+            .copied()
+            .reduce(|a, b| pick_math_extremum(a, b, true, ctx)),
+        ("max", values) => values
+            .iter()
+            .copied()
+            .reduce(|a, b| pick_math_extremum(a, b, false, ctx)),
         ("clamp", [low, value, high]) => {
             if low.comparable_static(*value) && value.comparable_static(*high) {
-                Some(pick(*low, pick(*value, *high, true), false))
+                let upper = pick_math_extremum(*value, *high, true, ctx);
+                Some(pick_math_extremum(*low, upper, false, ctx))
             } else {
                 let (l, v, h) = (
                     low.into_calc_id()?,
@@ -441,7 +640,68 @@ fn parse_math_function(
                 p.is_finite().then_some(MathValue::Number(p))
             }
         }
+        ("exp", [MathValue::Number(v)]) => Some(MathValue::Number(v.exp())),
+        ("log", [MathValue::Number(v)]) => Some(MathValue::Number(v.ln())),
+        ("log", [MathValue::Number(v), MathValue::Number(b)]) => Some(MathValue::Number(v.log(*b))),
+        ("sqrt", [MathValue::Number(v)]) => Some(MathValue::Number(v.sqrt())),
+        ("pow", [MathValue::Number(b), MathValue::Number(e)]) => {
+            Some(MathValue::Number(b.powf(*e)))
+        }
+        ("hypot", values) => eval_hypot(values),
         _ => None,
+    }
+}
+
+fn eval_hypot(values: &[MathValue]) -> Option<MathValue> {
+    let first = *values.first()?;
+    match first {
+        MathValue::Number(_) => {
+            let mut sum = 0.0_f64;
+            for v in values {
+                let MathValue::Number(n) = *v else {
+                    return None;
+                };
+                let f = f64::from(n);
+                if f.is_nan() {
+                    return Some(MathValue::Number(f32::NAN));
+                }
+                if f.is_infinite() {
+                    return Some(MathValue::Number(f32::INFINITY));
+                }
+                sum += f * f;
+            }
+            Some(MathValue::Number(sum.sqrt() as f32))
+        }
+        MathValue::Linear { .. } => {
+            let mut sum = 0.0_f64;
+            for v in values {
+                let MathValue::Linear { px, pct } = *v else {
+                    return None;
+                };
+                if pct != 0.0 {
+                    return None;
+                }
+                let f = f64::from(px);
+                if f.is_nan() {
+                    return Some(MathValue::Linear {
+                        px: f32::NAN,
+                        pct: 0.0,
+                    });
+                }
+                if f.is_infinite() {
+                    return Some(MathValue::Linear {
+                        px: f32::INFINITY,
+                        pct: 0.0,
+                    });
+                }
+                sum += f * f;
+            }
+            Some(MathValue::Linear {
+                px: sum.sqrt() as f32,
+                pct: 0.0,
+            })
+        }
+        MathValue::Expr(_) => None,
     }
 }
 
@@ -503,6 +763,9 @@ fn parse_operand(parser: &mut Parser<'_>, ctx: &LengthContext, depth: usize) -> 
         Token::Ident(name) => match name.to_ascii_lowercase().as_str() {
             "pi" => Some(MathValue::Number(std::f32::consts::PI)),
             "e" => Some(MathValue::Number(std::f32::consts::E)),
+            "infinity" => Some(MathValue::Number(f32::INFINITY)),
+            "-infinity" => Some(MathValue::Number(f32::NEG_INFINITY)),
+            "nan" => Some(MathValue::Number(f32::NAN)),
             _ => None,
         },
         Token::ParenthesisBlock => parser
@@ -512,6 +775,10 @@ fn parse_operand(parser: &mut Parser<'_>, ctx: &LengthContext, depth: usize) -> 
         _ => None,
     }
 }
+
+pub(super) use super::units_font::{
+    format_font_tag_calc_list, parse_scaled_calc_value, try_apply_font_relative_prop,
+};
 
 #[cfg(test)]
 mod tests {
@@ -615,5 +882,84 @@ mod tests {
         assert!(Length::MinContent.is_intrinsic_keyword());
         assert!(Length::FitContent(None).is_intrinsic_keyword());
         assert!(!Length::Auto.is_intrinsic_keyword());
+    }
+
+    #[test]
+    fn calc_divide_by_zero_and_non_finite_round_trip() {
+        let cases = [
+            ("calc(100px * 0 / 0)", "calc(NaN * 1px)"),
+            ("calc(100px / 0)", "calc(infinity * 1px)"),
+            ("calc(100px / (0))", "calc(infinity * 1px)"),
+            ("calc(100px / (2 - 2))", "calc(infinity * 1px)"),
+            ("calc(100px / (2 - (-62 + 64)))", "calc(infinity * 1px)"),
+            ("calc(100px * (1 / 0))", "calc(infinity * 1px)"),
+            ("calc(100px * (1 / (0)))", "calc(infinity * 1px)"),
+            ("calc(100px * (1 / (2 - 2)))", "calc(infinity * 1px)"),
+            (
+                "calc(100px * (1 / (2 - (-62 + 64))))",
+                "calc(infinity * 1px)",
+            ),
+            ("calc(1px * max(1/0, 0))", "calc(infinity * 1px)"),
+            ("calc(1px * min(1/0, 0))", "calc(0px)"),
+            ("calc(1px * max(0/0, 0))", "calc(NaN * 1px)"),
+            ("calc(1px * min(0/0, 0))", "calc(NaN * 1px)"),
+            ("calc(1px * max(0/0, min(0,10)))", "calc(NaN * 1px)"),
+            ("calc(1px * clamp(0/0, 0, 10))", "calc(NaN * 1px)"),
+            ("calc(1px * max(0, min(10, 0/0)))", "calc(NaN * 1px)"),
+            ("calc(1px * clamp(0, 10, 0/0))", "calc(NaN * 1px)"),
+            ("calc(1px * max(0, min(0/0, 10)))", "calc(NaN * 1px)"),
+            ("calc(1px * clamp(0, 0/0, 10))", "calc(NaN * 1px)"),
+            ("calc(1px * clamp(-1/0, 0, 1/0))", "calc(0px)"),
+            ("calc(1px * clamp(-1/0, 1/0, 10))", "calc(10px)"),
+            ("calc(infinity * 1px)", "calc(infinity * 1px)"),
+            ("calc(-infinity * 1px)", "calc(-infinity * 1px)"),
+            ("calc(NaN * 1px)", "calc(NaN * 1px)"),
+        ];
+        for (input, expected) in cases {
+            assert!(is_valid_calc_length_percentage(input, &CTX), "{input}");
+            assert_eq!(
+                canonicalize_calc_length(input).as_deref(),
+                Some(expected),
+                "{input}"
+            );
+        }
+    }
+
+    #[test]
+    fn parses_calc_integers_with_positive_infinity_half_rounding() {
+        assert_eq!(parse_integer("42"), Some(42));
+        assert_eq!(parse_integer("-7"), Some(-7));
+        assert_eq!(parse_integer("1.5"), None);
+        assert_eq!(parse_integer("2.0"), None);
+        assert_eq!(parse_integer("auto"), None);
+        assert_eq!(parse_integer("calc(2)"), Some(2));
+        assert_eq!(parse_integer("calc(4 / 2)"), Some(2));
+        assert_eq!(parse_integer("calc(1 / 2)"), Some(1));
+        assert_eq!(parse_integer("calc(0.5)"), Some(1));
+        assert_eq!(parse_integer("calc(-0.5)"), Some(0));
+        assert_eq!(parse_integer("calc(6 / 2.0)"), Some(3));
+        assert_eq!(parse_integer("calc(1 / 3)"), Some(0));
+        assert_eq!(parse_integer("calc(calc(1 / 3) * 3)"), Some(1));
+        assert_eq!(parse_integer("calc(1px)"), None);
+        assert_eq!(parse_integer("calc(1 / 0)"), None);
+    }
+
+    #[test]
+    fn length_division_and_scaled_font_calc_resolve_against_ctx() {
+        assert_eq!(parse_number_with_ctx("calc(1em / 1px)", &CTX), Some(20.0));
+        assert_eq!(parse_px_length("calc(1em / 1)", &CTX), Some(20.0));
+        assert_eq!(
+            parse_scaled_calc_value("calc(1em / 1px * 1deg)", "deg", &CTX),
+            Some(20.0)
+        );
+        assert_eq!(
+            parse_scaled_calc_value("calc(1em / 1px * 1%)", "%", &CTX),
+            Some(20.0)
+        );
+        assert_eq!(
+            format_font_tag_calc_list("\"swsh\" calc(1em / 1px)", &CTX).as_deref(),
+            Some("\"swsh\" 20")
+        );
+        assert_eq!(parse("calc(1px / 0)"), None);
     }
 }

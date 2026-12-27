@@ -2,7 +2,7 @@
 
 use std::any::Any;
 
-use ecmar::{EcmaError, EcmaResult, Handle, HostData, JsValue, Vm};
+use ecmar::{EcmaResult, Handle, HostData, JsValue, Vm};
 
 use crate::error::CoreEngineError;
 use crate::js::backend::{RafMode, WatchdogTimer};
@@ -10,7 +10,8 @@ use crate::js::dom_bridge::with_bridge;
 use crate::js::ecmar_rt::{
     alloc_object, arg, arg_f64, define_accessor, define_method, define_readonly_prop, get_prop,
     get_this_data, get_vm_data, install_host_data_object, js_bool, js_null, js_num, js_str,
-    js_undef, pin_internal_gc_root, range_error, set_prop, set_vm_data, type_error,
+    js_undef, make_dom_exception_obj, pin_internal_gc_root, range_error, set_prop, set_vm_data,
+    type_error,
 };
 use crate::js::gc_roots::{push_gc_root, push_gc_roots, restore_gc_roots, save_gc_roots};
 use crate::js::iframe_lifecycle::{active_doc_id, call_in_doc};
@@ -342,6 +343,12 @@ fn drain_raf_batch(
     res
 }
 
+fn flush_cis_step(vm: &mut Vm) {
+    let _ = crate::js::doc_layout_cache::compute_doc_layout(vm, None, |dom, _tree| {
+        crate::layout::flush_cis_for_rendering(dom);
+    });
+}
+
 /// Fire exactly one wave of queued `requestAnimationFrame` and XR frame callbacks with `ts_ms`.
 pub(crate) fn drain_one_raf_wave(
     vm: &mut Vm,
@@ -351,6 +358,7 @@ pub(crate) fn drain_one_raf_wave(
     if let Some(wd) = watchdog {
         wd.check()?;
     }
+    flush_cis_step(vm);
     let batch: Vec<RafEntry> = match raf_store_mut(vm) {
         Some(store) => std::mem::take(&mut store.entries),
         None => Vec::new(),
@@ -387,6 +395,7 @@ pub(crate) fn drain_animation_frames_with_mode(
             return Ok(());
         }
         let ts_ms = with_bridge(vm, |state| state.elapsed_ms()).unwrap_or(RAF_TICK_MS);
+        flush_cis_step(vm);
         if !batch.is_empty() {
             drain_raf_batch(vm, batch, js_num(ts_ms), watchdog)?;
         }
@@ -420,12 +429,7 @@ fn alloc_abort_entry(vm: &mut Vm, aborted: bool, reason: JsValue) -> EcmaResult<
 }
 
 fn default_abort_reason(vm: &mut Vm) -> EcmaResult<JsValue> {
-    let obj = alloc_object(vm)?;
-    let name = js_str(vm, "AbortError")?;
-    let msg = js_str(vm, "The operation was aborted.")?;
-    define_readonly_prop(vm, obj, "name", name)?;
-    define_readonly_prop(vm, obj, "message", msg)?;
-    Ok(JsValue::from_handle(obj))
+    make_dom_exception_obj(vm, "AbortError", "The operation was aborted.")
 }
 
 fn build_abort_signal_object(vm: &mut Vm, id: u64) -> EcmaResult<Handle> {
@@ -716,7 +720,7 @@ fn signal_throw_if_aborted(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> Ecm
             .map(|e| e.reason)
     });
     if let Some(err_val) = reason {
-        return Err(EcmaError::Thrown(vm.format_value(err_val)));
+        return Err(vm.throw_value(err_val));
     }
     Ok(js_undef())
 }

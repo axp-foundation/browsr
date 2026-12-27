@@ -134,18 +134,27 @@ fn build_multicol_config(style: &ComputedStyle, explicit_h: Option<f32>) -> Mult
     } else {
         16.0
     };
+    let column_gap = if !style.column_gap_is_normal {
+        style.column_gap
+    } else {
+        style
+            .multicol
+            .as_deref()
+            .and_then(|s| s.column_gap)
+            .unwrap_or(default_gap)
+    };
     match style.multicol.as_deref() {
         Some(s) => MulticolConfig {
             column_count: s.column_count,
             column_width: s.column_width,
-            column_gap: s.column_gap.unwrap_or(default_gap),
+            column_gap,
             rule_width: s.column_rule.used_width(),
             rule_visible: s.column_rule.style.is_visible(),
             balance: s.column_fill == ColumnFill::Balance,
             max_height: explicit_h,
         },
         None => MulticolConfig {
-            column_gap: default_gap,
+            column_gap,
             max_height: explicit_h,
             ..MulticolConfig::default()
         },

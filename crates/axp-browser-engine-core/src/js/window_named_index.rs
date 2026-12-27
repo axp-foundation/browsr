@@ -136,7 +136,9 @@ fn visit_named_elements(
             continue;
         };
         visited = visited.saturating_add(1);
+        let mut skip_children = false;
         if let NodeKind::Element { tag } = &slot.kind {
+            skip_children = tag.eq_ignore_ascii_case("template");
             let handle = ElementHandle {
                 slot: idx,
                 generation: slot.generation,
@@ -153,7 +155,9 @@ fn visit_named_elements(
                 f(name, handle);
             }
         }
-        stack.extend(slot.children.iter().rev().copied());
+        if !skip_children {
+            stack.extend(slot.children.iter().rev().copied());
+        }
     }
 }
 

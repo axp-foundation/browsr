@@ -643,7 +643,7 @@ fn is_symlink_path(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink())
 }
 
-fn load_extra_settings(dir: &Path) -> DesktopExtraSettings {
+pub(crate) fn load_extra_settings(dir: &Path) -> DesktopExtraSettings {
     let path = dir.join(EXTRA_SETTINGS_FILE_NAME);
     if is_symlink_path(dir) || is_symlink_path(&path) {
         return DesktopExtraSettings::default();

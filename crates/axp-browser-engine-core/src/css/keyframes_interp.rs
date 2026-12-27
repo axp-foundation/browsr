@@ -3,19 +3,18 @@
 use crate::layout::Viewport;
 
 use super::background_props::{CssFilter, DropShadowSpec};
-use super::background_props_effects::parse_filter;
-use super::background_props_fmt::format_filter;
-use super::background_props_parse::parse_background_position;
-use super::border_format::{format_box_shadows, format_color_css, parse_box_shadows_css};
+use super::border_format::format_color_css;
 use super::border_props::BoxShadow;
 use super::color::parse_color_with_current;
 use super::keyframes_interp_ext::{
-    add_lengths, compose_transform, compose_transform_origin, fmt_length_clean, fmt_num_clean,
-    is_color_prop, try_interp_box_shadow, try_interp_color, try_interp_filter, try_interp_length,
-    try_interp_number, try_interp_position, try_interp_transform, try_interp_transform_origin,
+    add_lengths, compose_transform, fmt_length_clean, fmt_num_clean, is_color_prop, join_non_none,
+    try_canonical_endpoint, try_interp_angle, try_interp_bg_pos_axis, try_interp_border_radius,
+    try_interp_box_shadow, try_interp_clip_path, try_interp_color, try_interp_filter,
+    try_interp_length, try_interp_number, try_interp_position, try_interp_transform,
+    try_interp_transform_origin,
 };
 pub(super) use super::keyframes_interp_ext::{format_transform_ops, format_transform_origin_css};
-use super::transform_props::{TransformOp, parse_transform_origin};
+use super::transform_props::TransformOp;
 use super::types::{Color, Length};
 use super::units::{LengthContext, parse_length_percentage, parse_number};
 use super::values::split_top_level_commas;
@@ -377,6 +376,21 @@ pub(super) fn filter_identity(f: &CssFilter) -> CssFilter {
         F::Sepia(_) => F::Sepia(0.0),
         F::Invert(_) => F::Invert(0.0),
         F::HueRotate(_) => F::HueRotate(0.0),
+        F::DropShadowCurrent {
+            offset_x,
+            offset_y,
+            blur,
+        } => F::DropShadow(DropShadowSpec {
+            offset_x: *offset_x,
+            offset_y: *offset_y,
+            blur: *blur,
+            color: Color {
+                r: 0,
+                g: 0,
+                b: 0,
+                a: 255,
+            },
+        }),
         F::DropShadow(_) => F::DropShadow(DropShadowSpec {
             offset_x: 0.0,
             offset_y: 0.0,
@@ -392,70 +406,7 @@ pub(super) fn filter_identity(f: &CssFilter) -> CssFilter {
     }
 }
 
-/// Parse a CSS filter list without clamping amounts (preserves negative/over-1 intermediates).
-pub(super) fn parse_filter_unclamped(value: &str) -> Option<Vec<CssFilter>> {
-    let mut rest = value.trim();
-    if rest.eq_ignore_ascii_case("none") {
-        return Some(Vec::new());
-    }
-    if rest.is_empty() {
-        return None;
-    }
-    let mut out = Vec::new();
-    while !rest.is_empty() {
-        let open = rest.find('(')?;
-        let close = open + super::background_props_parse::find_closing_paren(rest.get(open..)?)?;
-        let raw_name = rest.get(..open)?;
-        if raw_name.is_empty() || raw_name.chars().any(char::is_whitespace) {
-            return None;
-        }
-        let name = raw_name.to_ascii_lowercase();
-        let inner = rest.get(open + 1..close)?.trim();
-        let num_or_pct = |s: &str| {
-            let t = s.trim();
-            if let Some(p) = t.strip_suffix('%') {
-                p.trim()
-                    .parse::<f32>()
-                    .ok()
-                    .filter(|v| v.is_finite())
-                    .map(|v| v / 100.0)
-            } else {
-                t.parse::<f32>().ok().filter(|v| v.is_finite())
-            }
-        };
-        let fallback = || parse_filter(rest.get(..=close)?).and_then(|v| v.into_iter().next());
-        let item = if !inner.is_empty()
-            && let Some(ctor) = filter_amount_ctor(&name)
-        {
-            num_or_pct(inner).map(ctor).or_else(fallback)?
-        } else if name == "blur" && !inner.is_empty() {
-            inner
-                .strip_suffix("px")
-                .and_then(|s| s.trim().parse::<f32>().ok())
-                .filter(|v| v.is_finite())
-                .map(CssFilter::Blur)
-                .or_else(fallback)?
-        } else {
-            fallback()?
-        };
-        out.push(item);
-        rest = rest.get(close + 1..)?.trim_start();
-    }
-    Some(out)
-}
-
-fn filter_amount_ctor(name: &str) -> Option<fn(f32) -> CssFilter> {
-    Some(match name {
-        "brightness" => CssFilter::Brightness,
-        "contrast" => CssFilter::Contrast,
-        "opacity" => CssFilter::Opacity,
-        "saturate" => CssFilter::Saturate,
-        "grayscale" => CssFilter::Grayscale,
-        "invert" => CssFilter::Invert,
-        "sepia" => CssFilter::Sepia,
-        _ => return None,
-    })
-}
+pub(super) use super::anim_eval_props::parse_filter_unclamped;
 
 /// Interpolate two CSS `filter` lists, padding missing tail entries with identity filters.
 #[must_use]
@@ -464,6 +415,20 @@ pub fn interpolate_filters(from: &[CssFilter], to: &[CssFilter], t: f32) -> Vec<
     use CssFilter as F;
     lerp_list(from, to, t, filter_identity, |a, b, p| {
         let l = |x, y| interpolate_number(x, y, p);
+        let ds = |x: &DropShadowSpec, y: &DropShadowSpec| {
+            F::DropShadow(DropShadowSpec {
+                offset_x: l(x.offset_x, y.offset_x),
+                offset_y: l(x.offset_y, y.offset_y),
+                blur: l(x.blur, y.blur).max(0.0),
+                color: interpolate_color(x.color, y.color, p),
+            })
+        };
+        let cur = Color {
+            r: 0,
+            g: 0,
+            b: 0,
+            a: 255,
+        };
         Some(match (a, b) {
             (F::Blur(x), F::Blur(y)) => F::Blur(l(*x, *y).max(0.0)),
             (F::Brightness(x), F::Brightness(y)) => F::Brightness(l(*x, *y).max(0.0)),
@@ -474,12 +439,39 @@ pub fn interpolate_filters(from: &[CssFilter], to: &[CssFilter], t: f32) -> Vec<
             (F::Sepia(x), F::Sepia(y)) => F::Sepia(l(*x, *y).clamp(0.0, 1.0)),
             (F::Invert(x), F::Invert(y)) => F::Invert(l(*x, *y).clamp(0.0, 1.0)),
             (F::HueRotate(x), F::HueRotate(y)) => F::HueRotate(l(*x, *y)),
-            (F::DropShadow(x), F::DropShadow(y)) => F::DropShadow(DropShadowSpec {
-                offset_x: l(x.offset_x, y.offset_x),
-                offset_y: l(x.offset_y, y.offset_y),
-                blur: l(x.blur, y.blur).max(0.0),
-                color: interpolate_color(x.color, y.color, p),
-            }),
+            (F::DropShadow(x), F::DropShadow(y)) => ds(x, y),
+            (
+                F::DropShadowCurrent {
+                    offset_x,
+                    offset_y,
+                    blur,
+                },
+                F::DropShadow(y),
+            ) => ds(
+                &DropShadowSpec {
+                    offset_x: *offset_x,
+                    offset_y: *offset_y,
+                    blur: *blur,
+                    color: cur,
+                },
+                y,
+            ),
+            (
+                F::DropShadow(x),
+                F::DropShadowCurrent {
+                    offset_x,
+                    offset_y,
+                    blur,
+                },
+            ) => ds(
+                x,
+                &DropShadowSpec {
+                    offset_x: *offset_x,
+                    offset_y: *offset_y,
+                    blur: *blur,
+                    color: cur,
+                },
+            ),
             _ => return None,
         })
     })
@@ -682,7 +674,7 @@ pub fn compose_css_value(
     let p = prop.trim().to_ascii_lowercase();
     if p == "filter" || p == "backdrop-filter" {
         if matches!(composite, KeyframeComposite::Accumulate) {
-            return super::anim_eval::try_accumulate_filter(base, val)
+            return super::anim_eval_props::try_accumulate_filter(base, val)
                 .unwrap_or_else(|| val.to_owned());
         }
         return join_non_none(base, val, " ");
@@ -690,9 +682,7 @@ pub fn compose_css_value(
     if p == "transform" {
         return compose_transform(base, val, composite);
     }
-    if p == "transform-origin"
-        && let Some(composed) = compose_transform_origin(base, val)
-    {
+    if let Some(composed) = super::anim_eval::compose_origin(&p, base, val) {
         return composed;
     }
     if p == "box-shadow" || p == "text-shadow" {
@@ -723,22 +713,59 @@ pub fn compose_css_value(
     val.to_owned()
 }
 
-/// Interpolate two raw CSS property values at eased progress `t` without trailing spaces.
+/// Interpolate two raw CSS property values at eased progress `t`, optionally allowing
+/// intrinsic sizing keyword interpolation (`interpolate-size: allow-keywords`).
 #[must_use]
-pub fn interpolate_css_value(prop: &str, from: &str, to: &str, t: f32) -> String {
+pub fn interpolate_css_value_with_options(
+    prop: &str,
+    from: &str,
+    to: &str,
+    t: f32,
+    allow_keywords: bool,
+) -> String {
     let (f, b) = (from.trim(), to.trim());
     if !t.is_finite() {
         return if t < 0.0 { f } else { b }.to_owned();
     }
     let p = prop.trim().to_ascii_lowercase();
+    let is_min_max_size = matches!(
+        p.as_str(),
+        "min-width"
+            | "min-height"
+            | "max-width"
+            | "max-height"
+            | "min-block-size"
+            | "min-inline-size"
+            | "max-block-size"
+            | "max-inline-size"
+    );
     if (t == 0.0 || t == 1.0)
+        && !(allow_keywords && is_min_max_size)
         && !matches!(
             p.as_str(),
-            "box-shadow" | "filter" | "backdrop-filter" | "transform"
+            "box-shadow"
+                | "text-shadow"
+                | "filter"
+                | "backdrop-filter"
+                | "transform"
+                | "background-position-x"
+                | "background-position-y"
         )
     {
+        if let Some(z) = super::anim_eval::text_decor_zero_endpoint(&p, f, b, t) {
+            return z.to_owned();
+        }
         let raw = if t == 0.0 { f } else { b };
-        return try_canonical_endpoint(&p, raw).unwrap_or_else(|| raw.to_owned());
+        return try_canonical_endpoint(&p, raw)
+            .or_else(|| {
+                (p.starts_with("--")
+                    && raw
+                        .get(..5)
+                        .is_some_and(|s| s.eq_ignore_ascii_case("calc(")))
+                .then(|| try_interp_angle(raw, raw, 0.0))
+                .flatten()
+            })
+            .unwrap_or_else(|| raw.to_owned());
     }
     let out = match p.as_str() {
         "transform" => try_interp_transform(f, b, t),
@@ -746,56 +773,28 @@ pub fn interpolate_css_value(prop: &str, from: &str, to: &str, t: f32) -> String
         "box-shadow" => try_interp_box_shadow(f, b, t),
         "text-shadow" => super::anim_eval::try_interp_text_shadow(f, b, t),
         "filter" | "backdrop-filter" => try_interp_filter(f, b, t),
-        "background-position" | "object-position" => try_interp_position(f, b, t),
+        "clip-path" => try_interp_clip_path(f, b, t),
+        "background-position" | "object-position" | "perspective-origin" => {
+            try_interp_position(f, b, t)
+        }
+        "background-position-x" => try_interp_bg_pos_axis(f, b, t, true),
+        "background-position-y" => try_interp_bg_pos_axis(f, b, t, false),
+        "padding" => super::anim_eval_props::try_interp_padding_shorthand(f, b, t),
+        "padding-inline" | "padding-block" => {
+            super::anim_eval_props::try_interp_pair_padding(f, b, t)
+        }
+        "border-top-left-radius"
+        | "border-top-right-radius"
+        | "border-bottom-right-radius"
+        | "border-bottom-left-radius" => try_interp_border_radius(f, b, t),
         _ if is_color_prop(&p) => try_interp_color(f, b, t),
         _ => None,
     };
-    out.or_else(|| try_interp_length(&p, f, b, t))
+    out.or_else(|| try_interp_angle(f, b, t))
+        .or_else(|| try_interp_length(&p, f, b, t, allow_keywords))
         .or_else(|| try_interp_number(&p, f, b, t))
         .or_else(|| try_interp_color(f, b, t))
         .unwrap_or_else(|| if t < 0.5 { f } else { b }.to_owned())
-}
-
-fn join_non_none(base: &str, val: &str, sep: &str) -> String {
-    if base.eq_ignore_ascii_case("none") {
-        val.to_owned()
-    } else if val.eq_ignore_ascii_case("none") {
-        base.to_owned()
-    } else {
-        format!("{base}{sep}{val}")
-    }
-}
-
-fn try_canonical_endpoint(p: &str, raw: &str) -> Option<String> {
-    if is_color_prop(p) {
-        return parse_color_with_current(raw, None).map(format_color_css);
-    }
-    if p == "transform" {
-        return try_interp_transform(raw, raw, 0.0);
-    }
-    if p == "transform-origin" {
-        return parse_transform_origin(raw, &LengthContext::default())
-            .map(format_transform_origin_css);
-    }
-    if p == "box-shadow" {
-        return parse_box_shadows_css(raw, None, &LengthContext::default())
-            .map(|s| format_box_shadows(&s));
-    }
-    if p == "text-shadow" {
-        return super::anim_eval::try_interp_text_shadow(raw, raw, 0.0);
-    }
-    if p == "filter" || p == "backdrop-filter" {
-        return parse_filter(raw).map(|f| format_filter(&f));
-    }
-    if matches!(p, "background-position" | "object-position") {
-        let pos = parse_background_position(raw)?.into_iter().next()?;
-        return Some(format!(
-            "{} {}",
-            fmt_length_clean(pos.x),
-            fmt_length_clean(pos.y)
-        ));
-    }
-    None
 }
 
 #[cfg(test)]
@@ -920,44 +919,57 @@ mod tests {
     #[test]
     fn interpolates_and_composes_css_value_strings() {
         assert_eq!(
-            interpolate_css_value("row-gap", "10px", "40px", 0.3),
+            interpolate_css_value_with_options("row-gap", "10px", "40px", 0.3, false),
             "19px"
         );
         assert_eq!(
-            interpolate_css_value("row-gap", "10px", "40px", -0.3),
+            interpolate_css_value_with_options("row-gap", "10px", "40px", -0.3, false),
             "1px"
         );
         assert_eq!(
-            interpolate_css_value("row-gap", "10px", "40px", -2.0),
+            interpolate_css_value_with_options("row-gap", "10px", "40px", -2.0, false),
             "0px"
         );
         assert_eq!(
-            interpolate_css_value("background-color", "rgb(0, 0, 0)", "green", 0.3),
+            interpolate_css_value_with_options(
+                "background-color",
+                "rgb(0, 0, 0)",
+                "green",
+                0.3,
+                false
+            ),
             "rgb(0, 38, 0)"
         );
         assert_eq!(
-            interpolate_css_value(
+            interpolate_css_value_with_options(
                 "background-position",
                 "10px 10px",
                 "left 20px top 20px",
-                0.25
+                0.25,
+                false
             ),
             "12.5px 12.5px"
         );
         assert_eq!(
-            interpolate_css_value("transform", "translateX(0px)", "translateX(100px)", 0.5),
+            interpolate_css_value_with_options(
+                "transform",
+                "translateX(0px)",
+                "translateX(100px)",
+                0.5,
+                false
+            ),
             "matrix(1, 0, 0, 1, 50, 0)"
         );
         assert_eq!(
-            interpolate_css_value("filter", "blur(0px)", "blur(10px)", 0.5),
+            interpolate_css_value_with_options("filter", "blur(0px)", "blur(10px)", 0.5, false),
             "blur(5px)"
         );
         assert_eq!(
-            interpolate_css_value("display", "grid", "flex", 0.4),
+            interpolate_css_value_with_options("display", "grid", "flex", 0.4, false),
             "grid"
         );
         assert_eq!(
-            interpolate_css_value("display", "grid", "flex", 0.5),
+            interpolate_css_value_with_options("display", "grid", "flex", 0.5, false),
             "flex"
         );
         assert_eq!(
@@ -982,27 +994,197 @@ mod tests {
             ),
             "rgb(70, 70, 70) 7px 14px 21px 28px"
         );
+    }
+
+    #[test]
+    fn interpolates_transform_list_and_math_values() {
         assert_eq!(
-            interpolate_css_value("transform", "perspective(400px)", "perspective(500px)", 0.0),
+            interpolate_css_value_with_options(
+                "transform",
+                "perspective(400px)",
+                "perspective(500px)",
+                0.0,
+                false
+            ),
             "matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, -0.0025, 0, 0, 0, 1)"
         );
         assert_eq!(
-            interpolate_css_value(
+            interpolate_css_value_with_options(
                 "transform",
                 "scaleZ(2)",
                 "scaleZ(2) perspective(500px)",
-                0.5
+                0.5,
+                false
             ),
             "matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 2, -0.001, 0, 0, 0, 1)"
         );
         assert_eq!(
-            interpolate_css_value(
+            interpolate_css_value_with_options(
+                "background-position-y",
+                "300px, 400px",
+                "500px, 600px, 700px",
+                0.25,
+                false
+            ),
+            "350px, 450px, 400px, 425px, 375px, 475px"
+        );
+        assert_eq!(
+            interpolate_css_value_with_options(
+                "--my-angle",
+                "100deg",
+                "calc(sign(20rem - 20px) * 180deg)",
+                0.125,
+                false
+            ),
+            "110deg"
+        );
+        assert_eq!(
+            interpolate_css_value_with_options(
                 "box-shadow",
                 "rgb(10, 20, 30) 1px 2px 3px 4px, rgb(20, 40, 60) 2px 4px 6px 8px",
                 "rgb(200, 200, 200) 20px 40px 60px 80px",
-                1.0
+                1.0,
+                false
             ),
             "rgb(200, 200, 200) 20px 40px 60px 80px, rgba(0, 0, 0, 0) 0px 0px 0px 0px"
+        );
+    }
+
+    #[test]
+    fn calc_size_logical_min_max_interpolation() {
+        // Default (numeric-only) stays discrete.
+        assert_eq!(
+            interpolate_css_value_with_options("min-width", "auto", "20px", 0.3, false),
+            "auto"
+        );
+        assert_eq!(
+            interpolate_css_value_with_options("min-width", "auto", "20px", 0.6, false),
+            "20px"
+        );
+        assert_eq!(
+            interpolate_css_value_with_options("min-width", "0px", "stretch", 0.3, false),
+            "0px"
+        );
+        assert_eq!(
+            interpolate_css_value_with_options(
+                "min-width",
+                "min-content",
+                "fit-content",
+                0.6,
+                false
+            ),
+            "fit-content"
+        );
+        // With interpolate-size: allow-keywords enabled, calc-size() interpolates.
+        assert_eq!(
+            interpolate_css_value_with_options(
+                "max-block-size",
+                "100px",
+                "fit-content",
+                -0.3,
+                true
+            ),
+            "calc-size(fit-content, 130px + size * -0.3)"
+        );
+        assert_eq!(
+            interpolate_css_value_with_options("max-block-size", "100px", "fit-content", 0.0, true),
+            "calc-size(fit-content, 100px + size * 0)"
+        );
+        assert_eq!(
+            interpolate_css_value_with_options("max-block-size", "100px", "fit-content", 0.3, true),
+            "calc-size(fit-content, 70px + size * 0.3)"
+        );
+        assert_eq!(
+            interpolate_css_value_with_options("max-block-size", "100px", "fit-content", 1.0, true),
+            "calc-size(fit-content, 0px + size * 1)"
+        );
+        assert_eq!(
+            interpolate_css_value_with_options(
+                "max-inline-size",
+                "max-content",
+                "100px",
+                -0.3,
+                true
+            ),
+            "calc-size(max-content, -30px + size * 1.3)"
+        );
+        assert_eq!(
+            interpolate_css_value_with_options(
+                "max-inline-size",
+                "max-content",
+                "100px",
+                1.5,
+                true
+            ),
+            "calc-size(max-content, 150px + size * -0.5)"
+        );
+        assert_eq!(
+            interpolate_css_value_with_options("min-block-size", "200px", "min-content", 0.6, true),
+            "calc-size(min-content, 80px + size * 0.6)"
+        );
+        assert_eq!(
+            interpolate_css_value_with_options("min-inline-size", "auto", "100px", 0.3, true),
+            "calc-size(auto, 30px + size * 0.7)"
+        );
+        assert_eq!(
+            interpolate_css_value_with_options("max-inline-size", "none", "100px", 0.3, true),
+            "none"
+        );
+        assert_eq!(
+            interpolate_css_value_with_options("max-inline-size", "none", "100px", 0.6, true),
+            "100px"
+        );
+    }
+
+    #[test]
+    fn outline_and_border_width_keywords_interpolate() {
+        assert_eq!(
+            interpolate_css_value_with_options("outline-width", "thick", "15px", -2.0, false),
+            "0px"
+        );
+        assert_eq!(
+            interpolate_css_value_with_options("outline-width", "thick", "15px", -0.3, false),
+            "2px"
+        );
+        assert_eq!(
+            interpolate_css_value_with_options("outline-width", "thick", "15px", 0.3, false),
+            "8px"
+        );
+        assert_eq!(
+            interpolate_css_value_with_options("outline-width", "thick", "15px", 0.6, false),
+            "11px"
+        );
+        assert_eq!(
+            interpolate_css_value_with_options("outline-width", "thick", "15px", 1.5, false),
+            "20px"
+        );
+        assert_eq!(
+            interpolate_css_value_with_options("border-top-width", "thin", "medium", 0.5, false),
+            "2px"
+        );
+    }
+
+    #[test]
+    fn custom_angle_calc_endpoints_canonicalize() {
+        assert_eq!(
+            interpolate_css_value_with_options(
+                "--my-angle",
+                "100deg",
+                "calc(sign(20rem - 20px) * 180deg)",
+                1.0,
+                false
+            ),
+            "180deg"
+        );
+        assert_eq!(
+            interpolate_css_value_with_options(
+                "--my-angle",
+                "calc(sign(20rem - 20px) * 100deg)",
+                "calc(sign(20rem - 20px) * 180deg)",
+                0.0,
+                false
+            ),
+            "100deg"
         );
     }
 }

@@ -1,12 +1,51 @@
 //! Expansion of `flex` and `background` shorthands into canonical CSS longhands.
 
+use super::border_props::{BorderSideStyle, parse_border_width};
 use super::color::parse_color_base;
 use super::flex_grid::split_top_level_whitespace;
 use super::keyframes::{AnimationFillMode, parse_time_ms, unquote_ident};
 use super::transitions::{
     AnimationDirection, AnimationIterationCount, AnimationPlayState, TimingFunction,
 };
+use super::units::{LengthContext, parse_px_length};
 use super::values::split_top_level_commas;
+
+/// Expand a `column-rule` shorthand value into `(column-rule-width, column-rule-style, column-rule-color)`.
+#[must_use]
+pub(crate) fn expand_column_rule_shorthand(value: &str) -> Option<Vec<(&'static str, String)>> {
+    let tokens = split_top_level_whitespace(value.trim());
+    if tokens.is_empty() || tokens.len() > 3 {
+        return None;
+    }
+    let ctx = LengthContext::default();
+    let pl = |s: &str| parse_px_length(s, &ctx);
+    let mut width = "medium".to_owned();
+    let mut style = "none".to_owned();
+    let mut color = "currentcolor".to_owned();
+    let (mut saw_w, mut saw_s, mut saw_c) = (false, false, false);
+    for tok in tokens {
+        if !saw_s && BorderSideStyle::parse(tok).is_some() {
+            style = tok.to_ascii_lowercase();
+            saw_s = true;
+        } else if !saw_w && parse_border_width(tok, &pl).is_some() {
+            width = tok.to_ascii_lowercase();
+            saw_w = true;
+        } else if !saw_c && tok.eq_ignore_ascii_case("currentcolor") {
+            color = "currentcolor".to_owned();
+            saw_c = true;
+        } else if !saw_c && parse_color_base(tok, None).is_some() {
+            color = tok.to_ascii_lowercase();
+            saw_c = true;
+        } else {
+            return None;
+        }
+    }
+    Some(vec![
+        ("column-rule-width", width),
+        ("column-rule-style", style),
+        ("column-rule-color", color),
+    ])
+}
 
 /// Expand a `flex` shorthand value into `(flex-grow, flex-shrink, flex-basis)`.
 #[must_use]
@@ -219,8 +258,11 @@ fn parse_bg_layer(layer: &str, allow_color: bool) -> Option<BgLayer> {
             }
             continue;
         }
-        if matches!(lower.as_str(), "border-box" | "padding-box" | "content-box") {
-            if boxes.len() >= 2 {
+        if matches!(
+            lower.as_str(),
+            "border-box" | "padding-box" | "content-box" | "border-area" | "text"
+        ) {
+            if boxes.len() >= 3 {
                 return None;
             }
             boxes.push(lower);
@@ -260,12 +302,7 @@ fn parse_bg_layer(layer: &str, allow_color: bool) -> Option<BgLayer> {
         return None;
     }
 
-    let (origin, clip) = match boxes.as_slice() {
-        [] => ("padding-box".to_owned(), "border-box".to_owned()),
-        [both] => (both.clone(), both.clone()),
-        [o, c] => (o.clone(), c.clone()),
-        _ => return None,
-    };
+    let (origin, clip) = resolve_bg_boxes(&boxes)?;
 
     Some(BgLayer {
         image: image.unwrap_or_else(|| "none".to_owned()),
@@ -285,6 +322,26 @@ fn parse_bg_layer(layer: &str, allow_color: bool) -> Option<BgLayer> {
         clip,
         color,
     })
+}
+
+fn resolve_bg_boxes(boxes: &[String]) -> Option<(String, String)> {
+    let is_visual = |s: &str| matches!(s, "border-box" | "padding-box" | "content-box");
+    let is_clip_pair = |a: &str, b: &str| {
+        (a == "border-area" && b == "text") || (a == "text" && b == "border-area")
+    };
+    match boxes {
+        [] => Some(("padding-box".to_owned(), "border-box".to_owned())),
+        [one] if is_visual(one) => Some((one.clone(), one.clone())),
+        [one] => Some(("padding-box".to_owned(), one.clone())),
+        [a, b] if is_clip_pair(a, b) => {
+            Some(("padding-box".to_owned(), "border-area text".to_owned()))
+        }
+        [o, c] if is_visual(o) => Some((o.clone(), c.clone())),
+        [o, a, b] if is_visual(o) && is_clip_pair(a, b) => {
+            Some((o.clone(), "border-area text".to_owned()))
+        }
+        _ => None,
+    }
 }
 
 fn is_bg_image_token(lower: &str) -> bool {
@@ -418,9 +475,11 @@ fn is_valid_anim_name(tok: &str) -> bool {
     ) {
         return false;
     }
-    tok.starts_with('"')
-        || tok.starts_with('\'')
-        || unq
+    if tok.starts_with('"') || tok.starts_with('\'') {
+        return true;
+    }
+    !unq.starts_with(|c: char| c.is_ascii_digit())
+        && unq
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
@@ -457,26 +516,26 @@ fn parse_single_animation_layer(layer: &str) -> Option<AnimLayer> {
                 return None;
             }
             duration = Some("auto".to_owned());
-        } else if let Some(tf) = TimingFunction::parse(&lower) {
-            if timing.replace(tf.to_css_string()).is_some() {
-                return None;
-            }
-        } else if let Some(ic) = AnimationIterationCount::parse(&lower) {
-            if count.replace(ic.to_css_string()).is_some() {
-                return None;
-            }
-        } else if let Some(dir) = AnimationDirection::parse(&lower) {
-            if direction.replace(dir.as_str().to_owned()).is_some() {
-                return None;
-            }
-        } else if let Some(fm) = AnimationFillMode::parse(&lower) {
-            if fill_mode.replace(fm.as_str().to_owned()).is_some() {
-                return None;
-            }
-        } else if let Some(ps) = AnimationPlayState::parse(&lower) {
-            if play_state.replace(ps.as_str().to_owned()).is_some() {
-                return None;
-            }
+        } else if timing.is_none()
+            && let Some(tf) = TimingFunction::parse(&lower)
+        {
+            timing = Some(tf.to_css_string());
+        } else if count.is_none()
+            && let Some(ic) = AnimationIterationCount::parse(&lower)
+        {
+            count = Some(ic.to_css_string());
+        } else if direction.is_none()
+            && let Some(dir) = AnimationDirection::parse(&lower)
+        {
+            direction = Some(dir.as_str().to_owned());
+        } else if fill_mode.is_none()
+            && let Some(fm) = AnimationFillMode::parse(&lower)
+        {
+            fill_mode = Some(fm.as_str().to_owned());
+        } else if play_state.is_none()
+            && let Some(ps) = AnimationPlayState::parse(&lower)
+        {
+            play_state = Some(ps.as_str().to_owned());
         } else if name.is_none() && is_valid_anim_name(tok) {
             let unq = unquote_ident(tok);
             name = Some(if unq.eq_ignore_ascii_case("none") {
@@ -499,6 +558,219 @@ fn parse_single_animation_layer(layer: &str) -> Option<AnimLayer> {
         play_state: play_state.unwrap_or_else(|| "running".to_owned()),
         name: name.unwrap_or_else(|| "none".to_owned()),
     })
+}
+
+/// Return `true` when `tok` is a valid CSS Grid `<custom-ident>` line name.
+pub(super) fn is_grid_custom_ident(tok: &str) -> bool {
+    let lower = tok.to_ascii_lowercase();
+    if matches!(
+        lower.as_str(),
+        "auto" | "span" | "initial" | "inherit" | "unset" | "revert" | "revert-layer" | "default"
+    ) {
+        return false;
+    }
+    let mut chars = tok.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    let first_ok = first.is_ascii_alphabetic() || first == '_' || first == '-';
+    first_ok
+        && chars.all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' || !ch.is_ascii())
+}
+
+/// Parse and canonically serialize a CSS Grid 2 `<grid-line>` value.
+pub(super) fn canonicalize_grid_line(raw: &str) -> Option<String> {
+    let parts = split_top_level_whitespace(raw.trim());
+    if parts.is_empty() || parts.len() > 3 {
+        return None;
+    }
+    if parts.len() == 1 && parts[0].eq_ignore_ascii_case("auto") {
+        return Some("auto".to_owned());
+    }
+    let mut has_span = false;
+    let mut integer: Option<i32> = None;
+    let mut ident: Option<&str> = None;
+    for tok in parts {
+        if tok.eq_ignore_ascii_case("span") {
+            if has_span {
+                return None;
+            }
+            has_span = true;
+        } else if let Ok(n) = tok.parse::<i32>() {
+            if n == 0 || integer.replace(n).is_some() {
+                return None;
+            }
+        } else if is_grid_custom_ident(tok) {
+            if ident.replace(tok).is_some() {
+                return None;
+            }
+        } else {
+            return None;
+        }
+    }
+    if has_span {
+        if integer.is_some_and(|n| n < 1) || (integer.is_none() && ident.is_none()) {
+            return None;
+        }
+        return Some(match (integer, ident) {
+            (Some(1), Some(name)) => format!("span {name}"),
+            (Some(n), Some(name)) => format!("span {n} {name}"),
+            (Some(n), None) => format!("span {n}"),
+            (None, Some(name)) => format!("span {name}"),
+            (None, None) => return None,
+        });
+    }
+    Some(match (integer, ident) {
+        (Some(n), Some(name)) => format!("{n} {name}"),
+        (Some(n), None) => n.to_string(),
+        (None, Some(name)) => name.to_owned(),
+        (None, None) => return None,
+    })
+}
+
+/// Return `true` when `value` is a valid CSS Grid 2 `<grid-line>` value.
+pub(super) fn is_valid_grid_line_value(value: &str) -> bool {
+    canonicalize_grid_line(value).is_some()
+}
+
+/// Serialize a `(start, end)` grid placement pair in shortest CSS Grid 2 form.
+pub(super) fn format_grid_placement_shorthand(start: &str, end: &str) -> String {
+    let start_is_ident = is_grid_custom_ident(start);
+    if (start_is_ident && start == end) || (!start_is_ident && end == "auto") {
+        start.to_owned()
+    } else {
+        format!("{start} / {end}")
+    }
+}
+
+/// Strictly validate a CSS Fonts 4 `font` shorthand value (excluding system font keywords).
+pub(super) fn is_valid_font_shorthand(raw: &str, ctx: &super::units::LengthContext) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || super::text_props::FontShorthand::parse(trimmed, ctx, 400).is_none() {
+        return false;
+    }
+    let tokens = split_font_tokens(trimmed);
+    if tokens.len() < 2 {
+        return false;
+    }
+    let (mut style, mut variant, mut weight, mut stretch) = (false, false, false, false);
+    let (mut normals, mut saw_oblique, mut idx, mut found_size) = (0usize, false, 0usize, false);
+    while idx < tokens.len() {
+        let tok = tokens[idx];
+        let sz = tok.split('/').next().unwrap_or(tok);
+        if super::ua_defaults::parse_font_size(&sz.to_ascii_lowercase(), ctx).is_some()
+            && !tok.ends_with('/')
+        {
+            if tok.contains('/') {
+                let lh = &tok[sz.len() + 1..];
+                if lh.is_empty()
+                    || super::text_props::LineHeight::parse(&lh.to_ascii_lowercase(), ctx).is_none()
+                {
+                    return false;
+                }
+                idx += 1;
+            } else if tokens.get(idx + 1) == Some(&"/") {
+                let Some(lh) = tokens.get(idx + 2) else {
+                    return false;
+                };
+                if super::text_props::LineHeight::parse(&lh.to_ascii_lowercase(), ctx).is_none() {
+                    return false;
+                }
+                idx += 3;
+            } else {
+                idx += 1;
+            }
+            found_size = true;
+            break;
+        }
+        let lower = tok.to_ascii_lowercase();
+        if saw_oblique
+            && ["deg", "rad", "grad", "turn"]
+                .iter()
+                .any(|u| lower.ends_with(u))
+        {
+            saw_oblique = false;
+            idx += 1;
+            continue;
+        }
+        saw_oblique = false;
+        let slot = if lower == "normal" {
+            normals += 1;
+            None
+        } else if lower == "italic" || lower == "oblique" {
+            saw_oblique = lower == "oblique";
+            Some(&mut style)
+        } else if lower == "small-caps" {
+            Some(&mut variant)
+        } else if matches!(lower.as_str(), "bold" | "bolder" | "lighter")
+            || lower
+                .parse::<f32>()
+                .is_ok_and(|w| w.is_finite() && (1.0..=1000.0).contains(&w))
+        {
+            Some(&mut weight)
+        } else if matches!(
+            lower.as_str(),
+            "ultra-condensed"
+                | "extra-condensed"
+                | "condensed"
+                | "semi-condensed"
+                | "semi-expanded"
+                | "expanded"
+                | "extra-expanded"
+                | "ultra-expanded"
+        ) {
+            Some(&mut stretch)
+        } else {
+            return false;
+        };
+        if let Some(flag) = slot {
+            if *flag {
+                return false;
+            }
+            *flag = true;
+        }
+        idx += 1;
+    }
+    let filled =
+        usize::from(style) + usize::from(variant) + usize::from(weight) + usize::from(stretch);
+    found_size && filled + normals <= 4 && idx < tokens.len()
+}
+
+fn split_font_tokens(raw: &str) -> Vec<&str> {
+    let (mut out, bytes, mut i) = (Vec::new(), raw.as_bytes(), 0usize);
+    while i < bytes.len() {
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() {
+            break;
+        }
+        if bytes[i] == b'/' {
+            out.push(&raw[i..i + 1]);
+            i += 1;
+            continue;
+        }
+        let (start, mut depth, mut quote) = (i, 0usize, None::<u8>);
+        while i < bytes.len() {
+            let b = bytes[i];
+            if let Some(q) = quote {
+                if b == q {
+                    quote = None;
+                }
+            } else if b == b'"' || b == b'\'' {
+                quote = Some(b);
+            } else if b == b'(' {
+                depth += 1;
+            } else if b == b')' {
+                depth = depth.saturating_sub(1);
+            } else if depth == 0 && b.is_ascii_whitespace() {
+                break;
+            }
+            i += 1;
+        }
+        out.push(&raw[start..i]);
+    }
+    out
 }
 
 #[cfg(test)]
@@ -584,6 +856,27 @@ mod tests {
         assert_eq!(get(&multi, "animation-fill-mode"), Some("both, none"));
         assert_eq!(get(&multi, "animation-play-state"), Some("paused, running"));
         assert_eq!(get(&multi, "animation-name"), Some("anim, none"));
+
+        for (input, expected_name) in [
+            ("ease", "none"),
+            ("ease ease", "ease"),
+            ("ease linear", "linear"),
+            ("infinite", "none"),
+            ("infinite infinite", "infinite"),
+            ("none forwards", "forwards"),
+            ("normal normal", "normal"),
+            ("normal reverse", "reverse"),
+            ("running running", "running"),
+            ("running paused", "paused"),
+        ] {
+            let expanded = expand_animation_shorthand(input).expect(input);
+            assert_eq!(
+                get(&expanded, "animation-name"),
+                Some(expected_name),
+                "{input}"
+            );
+        }
+        assert!(expand_animation_shorthand("1 2").is_none());
     }
 
     #[test]
@@ -603,5 +896,43 @@ mod tests {
         assert_eq!(get("background-origin"), Some("padding-box"));
         assert_eq!(get("background-clip"), Some("border-box"));
         assert_eq!(get("background-color"), Some("purple"));
+    }
+
+    #[test]
+    fn expands_column_rule_shorthand_cases() {
+        assert_eq!(
+            expand_column_rule_shorthand("medium dotted green"),
+            Some(map_of(vec![
+                ("column-rule-width", "medium".into()),
+                ("column-rule-style", "dotted".into()),
+                ("column-rule-color", "green".into()),
+            ]))
+        );
+        assert_eq!(
+            expand_column_rule_shorthand("100px"),
+            Some(map_of(vec![
+                ("column-rule-width", "100px".into()),
+                ("column-rule-style", "none".into()),
+                ("column-rule-color", "currentcolor".into()),
+            ]))
+        );
+        assert_eq!(
+            expand_column_rule_shorthand("blue"),
+            Some(map_of(vec![
+                ("column-rule-width", "medium".into()),
+                ("column-rule-style", "none".into()),
+                ("column-rule-color", "blue".into()),
+            ]))
+        );
+        assert_eq!(expand_column_rule_shorthand("10px 20px"), None);
+    }
+
+    #[test]
+    fn grid_placement_shorthand_preserves_custom_ident_slash_auto() {
+        assert_eq!(format_grid_placement_shorthand("foo", "auto"), "foo / auto");
+        assert_eq!(format_grid_placement_shorthand("foo", "foo"), "foo");
+        assert_eq!(format_grid_placement_shorthand("1", "auto"), "1");
+        assert_eq!(format_grid_placement_shorthand("span 2", "auto"), "span 2");
+        assert_eq!(format_grid_placement_shorthand("auto", "auto"), "auto");
     }
 }

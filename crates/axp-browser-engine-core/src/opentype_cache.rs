@@ -460,10 +460,21 @@ pub(crate) fn build_script_tables_uncached(
     font: &FontRef<'_>,
     script: ScriptKind,
 ) -> PreparedScriptTables {
+    let meta = Arc::new(PreparedFontMeta::from_font(font));
+    let gsub_lookups = if meta.has_gsub {
+        prepare_gsub_lookups(font, script)
+    } else {
+        Vec::new()
+    };
+    let gpos_lookups = if meta.has_gpos {
+        prepare_gpos_lookups(font, script)
+    } else {
+        Vec::new()
+    };
     PreparedScriptTables {
-        meta: Arc::new(PreparedFontMeta::from_font(font)),
-        gsub_lookups: prepare_gsub_lookups(font, script),
-        gpos_lookups: prepare_gpos_lookups(font, script),
+        meta,
+        gsub_lookups,
+        gpos_lookups,
     }
 }
 

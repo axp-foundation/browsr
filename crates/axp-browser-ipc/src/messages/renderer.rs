@@ -277,7 +277,7 @@ pub enum RendererToHost {
         /// Number of active cosmetic selectors applied.
         rule_count: u32,
     },
-    /// Acknowledgement of `Close`.
+    /// Acknowledgement of `Close` and `CloseFrame`.
     Closed {
         /// Closed tab identifier.
         tab_id: u64,

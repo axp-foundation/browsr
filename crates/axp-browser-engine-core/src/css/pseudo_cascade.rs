@@ -248,8 +248,8 @@ fn resolve_single_pseudo(
         ) {
             continue;
         }
-        let n_key = normal_sort_key(rule);
-        let i_key = important_sort_key(rule);
+        let n_key = normal_sort_key(rule, usize::MAX);
+        let i_key = important_sort_key(rule, usize::MAX);
         for (decl_idx, decl) in rule.declarations.iter().enumerate() {
             if decl.important {
                 important.push((i_key, rule_idx, decl_idx));

@@ -230,6 +230,7 @@ pub(crate) fn clone_document_node(
                     .to_owned(),
                 generation: 0,
                 loaded: true,
+                refetch: false,
                 write_buf: String::new(),
                 opaque_origin: false,
                 allow_scripts: true,

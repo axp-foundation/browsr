@@ -8,7 +8,7 @@ use taffy::{Dimension, LengthPercentage, LengthPercentageAuto, Size};
 
 use crate::css::{
     AlignKeyword, Alignment, BoxEdges, ComputedStyle, Display, FlexDirection, FlexWrap, GridLine,
-    GridPlacement, Length, Overflow,
+    GridPlacement, GridTrack, Length, Overflow,
 };
 use crate::dom::NodeSlot;
 use crate::fonts::{BUNDLED_ORLO_FONTS, FontId, resolve_bundled_orlo_font};
@@ -47,7 +47,59 @@ pub(super) fn cached_bundled_font_identified(
         .and_then(|(id, _, font)| font.as_ref().map(|f| (*id, f)))
 }
 
-#[cfg(test)]
+pub(super) struct FontRefCache<'f> {
+    entries: Vec<(usize, usize, Option<FontRef<'f>>)>,
+}
+
+impl<'f> FontRefCache<'f> {
+    pub(super) fn new() -> Self {
+        Self {
+            entries: Vec::new(),
+        }
+    }
+
+    pub(super) fn get_or_parse(&mut self, bytes: &'f [u8]) -> Option<FontRef<'f>> {
+        let key = (bytes.as_ptr() as usize, bytes.len());
+        if let Some((_, _, cached)) = self
+            .entries
+            .iter()
+            .find(|(ptr, len, _)| *ptr == key.0 && *len == key.1)
+        {
+            return cached.clone();
+        }
+        let parsed = FontRef::new(bytes).ok();
+        self.entries.push((key.0, key.1, parsed.clone()));
+        parsed
+    }
+}
+
+#[allow(dead_code)] // Used by cis_cache (pending box_tree re-wire).
+pub(super) struct BoxInsets {
+    pub(super) x: f32,
+    pub(super) y: f32,
+}
+
+#[allow(dead_code)] // Used by cis_cache (pending box_tree re-wire).
+impl BoxInsets {
+    pub(super) fn of(style: &ComputedStyle) -> Self {
+        let edge = |px: f32| finite_or(px, 0.0).max(0.0);
+        let [bt, br, bb, bl] = style.border_sides.used_widths();
+        Self {
+            x: edge(style.padding.left) + edge(style.padding.right) + bl + br,
+            y: edge(style.padding.top) + edge(style.padding.bottom) + bt + bb,
+        }
+    }
+}
+
+#[allow(dead_code)] // Used by cis_cache (pending box_tree re-wire).
+pub(super) fn content_to_style_px(content: f32, insets: f32, style: &ComputedStyle) -> f32 {
+    if style.border_box_sizing {
+        content + insets
+    } else {
+        content
+    }
+}
+
 pub(super) fn cached_bundled_font(style: &ComputedStyle) -> Option<&'static FontRef<'static>> {
     cached_bundled_font_identified(style).map(|(_, f)| f)
 }
@@ -337,19 +389,57 @@ pub(super) fn apply_flex_grid_style(
         ),
     };
 
+    let vertical_grid = style.display == Display::Grid && style.writing_mode.is_vertical();
+    let (col_gap, row_gap) = if vertical_grid {
+        (style.row_gap, style.column_gap)
+    } else {
+        (style.column_gap, style.row_gap)
+    };
     out.gap = Size {
-        width: LengthPercentage::length(finite_or(style.column_gap, 0.0).max(0.0)),
-        height: LengthPercentage::length(finite_or(style.row_gap, 0.0).max(0.0)),
+        width: LengthPercentage::length(finite_or(col_gap, 0.0).max(0.0)),
+        height: LengthPercentage::length(finite_or(row_gap, 0.0).max(0.0)),
     };
     let gt = style.grid_tracks.as_deref();
-    out.grid_template_columns = super::taffy_tracks::translate_tracks_with_repeat(
-        style.grid_template_columns(),
-        gt.and_then(|t| t.columns_auto_repeat.as_ref()),
-    );
-    out.grid_template_rows = super::taffy_tracks::translate_tracks_with_repeat(
-        style.grid_template_rows(),
-        gt.and_then(|t| t.rows_auto_repeat.as_ref()),
-    );
+    let (tpl_cols, tpl_rows, col_rep, row_rep) = if vertical_grid {
+        (
+            style.grid_template_rows(),
+            style.grid_template_columns(),
+            gt.and_then(|t| t.rows_auto_repeat.as_ref()),
+            gt.and_then(|t| t.columns_auto_repeat.as_ref()),
+        )
+    } else {
+        (
+            style.grid_template_columns(),
+            style.grid_template_rows(),
+            gt.and_then(|t| t.columns_auto_repeat.as_ref()),
+            gt.and_then(|t| t.rows_auto_repeat.as_ref()),
+        )
+    };
+    out.grid_template_columns =
+        super::taffy_tracks::translate_tracks_with_repeat(tpl_cols, col_rep);
+    out.grid_template_rows = super::taffy_tracks::translate_tracks_with_repeat(tpl_rows, row_rep);
+    let (auto_cols, auto_rows) = if vertical_grid {
+        (&style.grid_auto_rows, &style.grid_auto_columns)
+    } else {
+        (&style.grid_auto_columns, &style.grid_auto_rows)
+    };
+    out.grid_auto_columns = translate_auto_tracks(auto_cols);
+    out.grid_auto_rows = translate_auto_tracks(auto_rows);
+    let col_flow = style.grid_auto_flow.column ^ vertical_grid;
+    out.grid_auto_flow = match (col_flow, style.grid_auto_flow.dense) {
+        (false, false) => taffy::GridAutoFlow::Row,
+        (true, false) => taffy::GridAutoFlow::Column,
+        (false, true) => taffy::GridAutoFlow::RowDense,
+        (true, true) => taffy::GridAutoFlow::ColumnDense,
+    };
+}
+
+fn translate_auto_tracks(tracks: &[GridTrack]) -> Vec<taffy::style::TrackSizingFunction> {
+    tracks
+        .iter()
+        .copied()
+        .map(super::taffy_tracks::translate_track)
+        .collect()
 }
 
 fn map_content_alignment(value: Alignment) -> taffy::AlignContent {

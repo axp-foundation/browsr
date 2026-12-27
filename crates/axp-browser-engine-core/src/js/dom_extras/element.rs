@@ -16,7 +16,6 @@ use crate::js::element::{
     require_live_handle,
 };
 use crate::js::iframe::with_doc_dom;
-use crate::js::iframe_lifecycle::is_callable;
 use crate::js::observer::record_attribute_mutation;
 use crate::js::web_apis::arg_str_cow;
 
@@ -27,9 +26,7 @@ use super::node_ops::{
     el_clone_node, el_compare_document_position, el_contains, el_insert_adjacent_html,
     el_insert_adjacent_text, el_is_equal_node, el_is_same_node,
 };
-use super::outer_html::{
-    element_get_node_value, element_is_hidden_or_detached, element_set_node_value,
-};
+use super::outer_html::{element_get_node_value, element_set_node_value};
 use super::style::{element_get_style, element_set_style};
 use super::traversal::{
     el_get_elements_by_class_name, el_get_elements_by_tag_name, el_get_is_connected,
@@ -159,10 +156,15 @@ fn attach_layout_and_relation_accessors(vm: &mut Vm, proto: Handle) -> EcmaResul
 fn attach_extra_element_methods(vm: &mut Vm, proto: Handle) -> EcmaResult<()> {
     define_stateless_method(vm, proto, "focus", el_noop)?;
     define_stateless_method(vm, proto, "blur", el_noop)?;
-    define_stateless_method(vm, proto, "scrollIntoView", el_scroll_into_view)?;
-    define_stateless_method(vm, proto, "scrollTo", super::std_members::el_scroll_to)?;
-    define_stateless_method(vm, proto, "scrollBy", super::std_members::el_scroll_by)?;
-    define_stateless_method(vm, proto, "scroll", super::std_members::el_scroll_to)?;
+    define_stateless_method(
+        vm,
+        proto,
+        "scrollIntoView",
+        super::scroll::el_scroll_into_view,
+    )?;
+    define_stateless_method(vm, proto, "scrollTo", super::scroll::el_scroll_to)?;
+    define_stateless_method(vm, proto, "scrollBy", super::scroll::el_scroll_by)?;
+    define_stateless_method(vm, proto, "scroll", super::scroll::el_scroll_to)?;
     define_method(
         vm,
         proto,
@@ -271,25 +273,6 @@ fn attach_positional_html_methods(vm: &mut Vm, proto: Handle) -> EcmaResult<()> 
         define_stateless_method(vm, proto, name, f)?;
     }
     Ok(())
-}
-
-fn el_scroll_into_view(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
-    let handle = require_live_handle(vm, this)?;
-    let bounds =
-        crate::js::doc_layout_cache::compute_doc_layout(vm, handle.doc_id, |_dom, tree| {
-            tree.get(handle.slot).map(|b| b.bounds)
-        })?;
-    if let Some(rect) = bounds {
-        let clamped = (
-            rect.x.clamp(0.0, 1_000_000.0),
-            rect.y.clamp(0.0, 1_000_000.0),
-        );
-        with_bridge(vm, |state| {
-            state.scroll_to = Some(clamped);
-        })?;
-        super::window::sync_scroll_globals(vm, clamped.0, clamped.1);
-    }
-    Ok(js_undef())
 }
 
 fn element_get_class_name(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
@@ -487,6 +470,13 @@ pub(crate) fn element_remove_child(
         parent_connected,
         child.slot,
     );
+    if parent_connected {
+        crate::js::dom_bridge_install::sync_window_named_for_slots(
+            vm,
+            parent.doc_id,
+            &[child.slot],
+        );
+    }
     if crate::js::observer::has_active_child_list_observer(vm) {
         crate::js::observer::record_child_list_mutation(vm, parent, Vec::new(), vec![child]);
     }
@@ -652,7 +642,7 @@ fn element_get_layout_height(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> E
     )))
 }
 
-fn element_get_bounding_client_rect(
+pub(super) fn element_get_bounding_client_rect(
     vm: &mut Vm,
     this: JsValue,
     args: &[JsValue],
@@ -660,7 +650,7 @@ fn element_get_bounding_client_rect(
     crate::js::cssom_sheet::el_get_bcr(vm, this, args)
 }
 
-fn build_dom_rect_list(vm: &mut Vm, rects: Vec<JsValue>) -> EcmaResult<Handle> {
+pub(super) fn build_dom_rect_list(vm: &mut Vm, rects: Vec<JsValue>) -> EcmaResult<Handle> {
     let proto = vm
         .get_global("DOMRectList")
         .and_then(|v| v.as_handle())
@@ -705,7 +695,7 @@ fn is_inline_tag(tag: &str) -> bool {
     INLINE.contains(&tag)
 }
 
-fn inline_fragment_rects(
+pub(super) fn inline_fragment_rects(
     vm: &mut Vm,
     handle: &ElementHandle,
     base_rect: JsValue,
@@ -773,28 +763,7 @@ fn inline_fragment_rects(
     Ok(Some(out))
 }
 
-fn element_get_client_rects(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
-    let handle = require_live_handle(vm, this)?;
-    if element_is_hidden_or_detached(vm, &handle) {
-        return Ok(JsValue::from_handle(build_dom_rect_list(vm, Vec::new())?));
-    }
-    if let Some(frags) = crate::js::cssom_sheet::el_client_rects_from_layout(vm, &handle)? {
-        return Ok(JsValue::from_handle(build_dom_rect_list(vm, frags)?));
-    }
-    let rect = match this
-        .as_handle()
-        .and_then(|h| get_prop(vm, h, "getBoundingClientRect").ok())
-        .filter(|v| is_callable(*v))
-    {
-        Some(f) => vm.call_value(f, this, &[])?,
-        None => element_get_bounding_client_rect(vm, this, args)?,
-    };
-    let rects = match inline_fragment_rects(vm, &handle, rect)? {
-        Some(frags) => frags,
-        None => vec![rect],
-    };
-    Ok(JsValue::from_handle(build_dom_rect_list(vm, rects)?))
-}
+use super::node_position::element_get_client_rects;
 
 #[cfg(test)]
 mod tests {

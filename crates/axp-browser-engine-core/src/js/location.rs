@@ -6,8 +6,8 @@ use url::Url;
 use crate::js::dom_bridge::with_bridge;
 pub(crate) use crate::js::dom_parser::install_dom_parser_api;
 use crate::js::ecmar_rt::{
-    alloc_object, arg_str, define_accessor, define_method, define_readonly_prop, get_prop,
-    get_vm_data, get_vm_data_mut, js_str, js_undef, pin_internal_gc_root, set_vm_data,
+    alloc_object, arg_str, define_accessor, define_method, get_prop, get_vm_data_mut, js_str,
+    js_undef, set_vm_data,
 };
 use crate::js::iframe::{child_window_store, read_doc_id};
 pub(crate) use crate::js::post_message::{install_post_message_queue, window_post_message};
@@ -65,9 +65,8 @@ pub(crate) fn install_location_api(vm: &mut Vm, window_obj: Handle) -> EcmaResul
     define_method(vm, loc, "replace", Box::new(location_replace))?;
     define_method(vm, loc, "reload", Box::new(location_reload))?;
 
-    let val = JsValue::from_handle(loc);
-    pin_internal_gc_root(vm, loc);
-    set_vm_data(vm, MainLocationObj(loc));
+    crate::js::internal_roots::pin_realm_gc_root(vm, loc);
+    record_location_object(vm, loc);
     define_accessor(
         vm,
         window_obj,
@@ -82,7 +81,6 @@ pub(crate) fn install_location_api(vm: &mut Vm, window_obj: Handle) -> EcmaResul
         Some(Box::new(window_get_origin)),
         None,
     )?;
-    vm.set_global("location", val);
     sync_active_origin_global(vm);
     Ok(())
 }
@@ -107,15 +105,24 @@ pub(crate) fn window_get_origin(
 }
 
 #[derive(Debug, Clone, Copy)]
-struct MainLocationObj(Handle);
+struct RealmLocation(Handle);
+
+/// Record `location` as the `Location` object of the current realm.
+///
+/// It is not a global variable, because `location = url` must run the setter of the window.
+pub(crate) fn record_location_object(vm: &mut Vm, location: Handle) {
+    crate::js::internal_roots::set_realm_state(vm, RealmLocation(location));
+}
+
+/// Return the `Location` object of the current realm. A worker has it as a global variable.
+pub(crate) fn location_object(vm: &Vm) -> Option<Handle> {
+    crate::js::internal_roots::get_realm_state::<RealmLocation>(vm)
+        .map(|loc| loc.0)
+        .or_else(|| vm.get_global("location")?.as_handle())
+}
 
 fn window_get_location(vm: &mut Vm, _this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
-    if let Some(val) = vm.get_global("location")
-        && val.as_handle().is_some()
-    {
-        return Ok(val);
-    }
-    Ok(get_vm_data::<MainLocationObj>(vm).map_or_else(js_undef, |loc| JsValue::from_handle(loc.0)))
+    Ok(location_object(vm).map_or_else(js_undef, JsValue::from_handle))
 }
 
 fn window_set_location(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
@@ -296,22 +303,40 @@ fn apply_location_navigation(vm: &mut Vm, raw: String, replace: bool) -> EcmaRes
     Ok(js_undef())
 }
 
+/// Resolve `raw` against the document of the calling script when that is another document.
+pub(crate) fn resolve_for_caller(vm: &Vm, raw: String) -> String {
+    if vm.caller_realm() == vm.current_realm() {
+        return raw;
+    }
+    let base = crate::js::realm_document::with_caller_bridge(vm, |st| {
+        st.document_base_url_for(st.active_doc).map(str::to_owned)
+    });
+    match base {
+        Ok(Some(base)) => compute_next_href(&base, raw),
+        _ => raw,
+    }
+}
+
 fn location_set_href(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
-    let raw = arg_str(vm, args, 0);
+    let raw = resolve_for_caller(vm, arg_str(vm, args, 0));
     apply_location_navigation(vm, raw, false)
 }
 
 fn location_assign(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
-    let raw = arg_str(vm, args, 0);
+    let raw = resolve_for_caller(vm, arg_str(vm, args, 0));
     apply_location_navigation(vm, raw, false)
 }
 
 fn location_replace(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
-    let raw = arg_str(vm, args, 0);
+    let raw = resolve_for_caller(vm, arg_str(vm, args, 0));
     apply_location_navigation(vm, raw, true)
 }
 
-fn location_reload(_vm: &mut Vm, _this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
+fn location_reload(vm: &mut Vm, _this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
+    let current = current_url_string(vm)?;
+    if let Some(valid) = validate_script_navigation_url(&current, &current) {
+        record_pending_navigation(vm, valid, true);
+    }
     Ok(js_undef())
 }
 
@@ -339,26 +364,21 @@ fn location_set_search(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaRes
     Ok(js_undef())
 }
 
-fn dispatch_hashchange(vm: &mut Vm, old_url: &str, new_url: &str) {
+/// Fire `hashchange` at the window of `doc_id` when the URL changed.
+pub(crate) fn dispatch_hashchange(vm: &mut Vm, doc_id: Option<u32>, old_url: &str, new_url: &str) {
     if old_url == new_url {
         return;
     }
-    let doc_id = crate::js::iframe_lifecycle::active_doc_id(vm);
-    if let Ok(ev) = alloc_object(vm)
-        && let Ok(ev_type) = js_str(vm, "hashchange")
-        && let Ok(old_v) = js_str(vm, old_url)
-        && let Ok(new_v) = js_str(vm, new_url)
+    if let Ok(old_url) = js_str(vm, old_url)
+        && let Ok(new_url) = js_str(vm, new_url)
     {
-        let win_val = vm.get_global("window").unwrap_or_else(js_undef);
-        let _ = define_readonly_prop(vm, ev, "type", ev_type);
-        let _ = define_readonly_prop(vm, ev, "target", win_val);
-        let _ = define_readonly_prop(vm, ev, "oldURL", old_v);
-        let _ = define_readonly_prop(vm, ev, "newURL", new_v);
-        let _ = crate::js::iframe_lifecycle::dispatch_window_event_for_doc(
+        let _ = crate::js::window_events::fire_at_window(
             vm,
             doc_id,
+            "HashChangeEvent",
             "hashchange",
-            JsValue::from_handle(ev),
+            false,
+            &[("oldURL", old_url), ("newURL", new_url)],
         );
     }
 }
@@ -368,26 +388,14 @@ fn location_set_hash(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResul
     let current = current_url_string(vm)?;
     let next = compute_next_hash(&current, &raw);
     if update_document_url(vm, next.clone())? {
-        dispatch_hashchange(vm, &current, &next);
+        dispatch_hashchange(
+            vm,
+            crate::js::iframe_lifecycle::active_doc_id(vm),
+            &current,
+            &next,
+        );
     }
     Ok(js_undef())
-}
-
-/// Property getter for `document.readyState`.
-pub(crate) fn document_get_ready_state(
-    vm: &mut Vm,
-    this: JsValue,
-    _args: &[JsValue],
-) -> EcmaResult<JsValue> {
-    let doc_id = read_doc_id(vm, this);
-    let state = with_bridge(vm, |st| {
-        st.doc_meta
-            .ready_states
-            .get(&doc_id)
-            .copied()
-            .unwrap_or("complete")
-    })?;
-    js_str(vm, state)
 }
 
 /// Property getter for `document.URL`, `document.documentURI`, and `document.baseURI`.
@@ -417,11 +425,12 @@ pub(crate) fn document_get_default_view(
     _args: &[JsValue],
 ) -> EcmaResult<JsValue> {
     if let Some(doc_id) = read_doc_id(vm, this) {
-        let child_win =
-            child_window_store(vm).and_then(|store| store.windows.get(&doc_id).map(|(_, w)| *w));
-        return Ok(child_win.map_or_else(JsValue::null, JsValue::from_handle));
+        if crate::js::child_realm::is_windowless_doc(vm, doc_id) {
+            return Ok(JsValue::null());
+        }
+        return crate::js::window_proxy::window_proxy_for_doc(vm, Some(doc_id));
     }
-    Ok(vm.get_global("window").unwrap_or_else(JsValue::undefined))
+    Ok(crate::js::window_proxy::root_window_proxy(vm))
 }
 
 /// Property getter for `document.location`.
@@ -450,7 +459,7 @@ pub(crate) fn document_set_location(
     });
     if let Some(win_handle) = child_win {
         let loc = get_prop(vm, win_handle, "location")?;
-        return crate::js::iframe_nav::child_loc_set_href(vm, loc, args);
+        return crate::js::iframe_src::child_loc_set_href(vm, loc, args);
     }
     location_set_href(vm, this, args)
 }
@@ -639,6 +648,16 @@ mod tests {
     fn location_href_assign_replace_and_search_keep_origin_while_hash_and_push_state_update() {
         let cases = [
             (
+                "plain assignment",
+                "location = 'https://site-b.example/plain';",
+                "https://site-b.example/plain",
+            ),
+            (
+                "window assignment",
+                "window.location = 'https://site-b.example/window';",
+                "https://site-b.example/window",
+            ),
+            (
                 "href",
                 "location.href = 'https://site-b.example/steal';",
                 "https://site-b.example/steal",
@@ -793,6 +812,33 @@ mod tests {
             Some("https://site-a.example/final?ok=1")
         );
         assert!(outcome2.pending_navigation_replace);
+    }
+
+    #[test]
+    fn location_reload_loads_the_current_address_without_a_history_entry() {
+        let mut dom = parse_html_chunked("<html><body></body></html>");
+        let mut realm = FrameJsRealm::new(1);
+        let cache = crate::js::FetchCacheMap::default();
+        for (base, expected) in [
+            (
+                "https://site-a.example/start?q=1#part",
+                Some("https://site-a.example/start?q=1#part"),
+            ),
+            ("about:blank", None),
+        ] {
+            let outcome = realm
+                .eval_script(
+                    &mut dom,
+                    "location.reload();",
+                    JsLimits::default(),
+                    Some(base),
+                    None,
+                    &cache,
+                )
+                .expect("eval reload");
+            assert_eq!(outcome.pending_navigation_url.as_deref(), expected);
+            assert_eq!(outcome.pending_navigation_replace, expected.is_some());
+        }
     }
 
     #[test]

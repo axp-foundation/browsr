@@ -565,10 +565,55 @@ const SYSTEM_COLORS: &[(&str, [u8; 3])] = &[
     ("linktext", [0, 0, 238]),
     ("mark", [255, 255, 0]),
     ("marktext", [0, 0, 0]),
+    ("menu", [255, 255, 255]),
     ("selecteditem", [0, 120, 212]),
     ("selecteditemtext", [255, 255, 255]),
     ("visitedtext", [85, 26, 139]),
 ];
+
+const SYSTEM_COLORS_DARK: &[(&str, [u8; 3])] = &[
+    ("accentcolor", [76, 194, 255]),
+    ("accentcolortext", [0, 0, 0]),
+    ("activetext", [255, 102, 102]),
+    ("buttonborder", [133, 133, 133]),
+    ("buttonface", [59, 59, 59]),
+    ("buttontext", [255, 255, 255]),
+    ("canvas", [18, 18, 18]),
+    ("canvastext", [255, 255, 255]),
+    ("field", [59, 59, 59]),
+    ("fieldtext", [255, 255, 255]),
+    ("graytext", [170, 170, 170]),
+    ("highlight", [100, 170, 255]),
+    ("highlighttext", [0, 0, 0]),
+    ("linktext", [158, 158, 255]),
+    ("mark", [255, 255, 0]),
+    ("marktext", [0, 0, 0]),
+    ("menu", [43, 43, 43]),
+    ("selecteditem", [100, 170, 255]),
+    ("selecteditemtext", [0, 0, 0]),
+    ("visitedtext", [208, 173, 240]),
+];
+
+/// Resolve a CSS Color 4 system color keyword using `is_dark` for `color-scheme`.
+pub(super) fn parse_system_color(name: &str, is_dark: bool) -> Option<Color> {
+    let trimmed = name.trim();
+    if trimmed.len() > 24 || !trimmed.is_ascii() {
+        return None;
+    }
+    let mut buf = [0u8; 24];
+    for (dst, &src) in buf.iter_mut().zip(trimmed.as_bytes()) {
+        *dst = src.to_ascii_lowercase();
+    }
+    let lower = std::str::from_utf8(&buf[..trimmed.len()]).ok()?;
+    let table = if is_dark {
+        SYSTEM_COLORS_DARK
+    } else {
+        SYSTEM_COLORS
+    };
+    let idx = table.binary_search_by_key(&lower, |&(k, _)| k).ok()?;
+    let [r, g, b] = table[idx].1;
+    Some(Color { r, g, b, a: 255 })
+}
 
 /// Return `true` when `name` matches a CSS Color 4 system color keyword (ASCII case-insensitive).
 pub(crate) fn is_system_color(name: &str) -> bool {

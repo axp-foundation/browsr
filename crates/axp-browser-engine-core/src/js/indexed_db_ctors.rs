@@ -11,8 +11,7 @@ use crate::js::dom_bridge::{check_string_limit, with_bridge};
 use crate::js::ecmar_rt::{
     alloc_array, alloc_object, arg, arg_str, define_method, define_readonly_prop, get_prop,
     get_vm_data, install_host_data_object, js_null, js_num, js_str, js_undef,
-    make_dom_exception_obj, make_rejected_promise, make_resolved_promise, pin_internal_gc_root,
-    set_prop, set_vm_data, type_error,
+    make_dom_exception_obj, make_rejected_promise, make_resolved_promise, set_prop, type_error,
 };
 use crate::js::event_ctors::{
     build_event_object, build_event_object_with_proto, version_change_event_proto,
@@ -87,7 +86,7 @@ impl HostData for IdbProtos {
 }
 
 pub(super) fn idb_protos(vm: &Vm) -> Option<IdbProtos> {
-    get_vm_data::<IdbProtos>(vm).copied()
+    crate::js::internal_roots::get_realm_state::<IdbProtos>(vm).copied()
 }
 
 pub(super) fn illegal_idb_ctor(
@@ -385,7 +384,7 @@ pub(super) fn install_idb_ctors(vm: &mut Vm, window_obj: Handle) -> EcmaResult<(
         let _ = vm.set_property(ctor_val, "prototype", JsValue::from_handle(proto_h));
         set_prop(vm, window_obj, name, ctor_val)?;
         vm.set_global(name, ctor_val);
-        pin_internal_gc_root(vm, proto_h);
+        crate::js::internal_roots::pin_realm_gc_root(vm, proto_h);
         protos.insert(name, proto_h);
     }
     if let (
@@ -403,7 +402,7 @@ pub(super) fn install_idb_ctors(vm: &mut Vm, window_obj: Handle) -> EcmaResult<(
         protos.get("IDBRequest"),
         protos.get("IDBOpenDBRequest"),
     ) {
-        set_vm_data(
+        crate::js::internal_roots::set_realm_state(
             vm,
             IdbProtos {
                 db_proto,

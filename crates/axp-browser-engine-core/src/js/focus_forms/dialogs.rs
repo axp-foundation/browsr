@@ -6,7 +6,7 @@ use axp_browser_ipc::{WireDialogEvent, WireDialogKind};
 use ecmar::{EcmaResult, Handle, HostData, JsValue, Vm};
 
 use crate::js::ecmar_rt::{
-    arg, arg_str, define_method, get_vm_data_mut, js_bool, js_null, js_str, js_undef, set_vm_data,
+    arg, arg_str, define_method, get_vm_data_mut, js_bool, js_null, js_str, js_undef,
 };
 
 /// Maximum UTF-8 byte length kept for a recorded dialog message or prompt default.
@@ -128,7 +128,7 @@ fn handle_prompt(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResult<Js
 
 /// Install recording `alert`, `confirm`, and `prompt` handlers on `window` and global scope.
 pub(crate) fn install_dialog_handlers(vm: &mut Vm, window: Handle) -> EcmaResult<()> {
-    set_vm_data(vm, DialogStore::default());
+    crate::js::ecmar_rt::init_vm_data(vm, DialogStore::default());
     define_method(vm, window, "alert", Box::new(handle_alert))?;
     vm.register_host_fn(
         "alert",

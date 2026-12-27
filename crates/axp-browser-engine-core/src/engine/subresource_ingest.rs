@@ -65,10 +65,15 @@ impl CoreRenderer {
                 self.ingest_stylesheet_subresource(&completed);
                 Vec::new()
             }
-            _ if !(200..300).contains(&completed.status) => Vec::new(),
+            Some(SubresourceKind::Document) if !(200..300).contains(&completed.status) => {
+                self.ingest_failed_document(&completed)
+            }
             Some(SubresourceKind::Document) => self.ingest_document_subresource(&completed),
             None => Vec::new(),
         };
+        if let Some(fid) = frame_id_opt {
+            writes.extend(self.try_fire_load_event(fid));
+        }
         let mut child_writes = Vec::new();
         if let Some(fid) = frame_id_opt
             && let Some(frame) = self.frames.get_mut(&fid)
@@ -151,11 +156,8 @@ impl CoreRenderer {
                 meta.credentials,
             ));
             let done = was_pending && frame.pending_fetch_urls.is_empty();
-            (
-                done,
-                super::frame_state::schemeful_site(&frame.url),
-                normalized_origin(&frame.url),
-            )
+            let (top_site, origin) = frame.storage_key();
+            (done, top_site, origin)
         };
         if initial_done {
             if meta.request_id.is_some() {
@@ -220,6 +222,12 @@ impl CoreRenderer {
                 .image_cache
                 .insert_or_decode(key, &completed.body)
                 .is_ok();
+        if decoded_ok {
+            self.image_cache_epoch = self.image_cache_epoch.saturating_add(1);
+            let snap = std::sync::Arc::new(self.image_cache.clone());
+            self.image_cache_snapshot =
+                Some((self.image_cache_epoch, std::sync::Arc::clone(&snap)));
+        }
         let ev = if decoded_ok { "load" } else { "error" };
         let limits = self.active_js_limits();
         if let Some(frame_id) = target_frame_id(&completed.headers, self.last_active_frame_id)
@@ -232,10 +240,7 @@ impl CoreRenderer {
                 frame.resource_epoch = frame.resource_epoch.wrapping_add(1);
                 frame.shared_images = Some(Arc::new(self.image_cache.clone()));
             } else {
-                let ls_key = (
-                    super::frame_state::schemeful_site(&frame.url),
-                    normalized_origin(&frame.url),
-                );
+                let ls_key = frame.storage_key();
                 let origin = ls_key.1.clone();
                 let local_storage = self.local_storage_by_origin.entry(ls_key).or_default();
                 super::bench_subresources_dynamic::dispatch_dynamic_image_event_on_frame(
@@ -261,23 +266,55 @@ impl CoreRenderer {
         }
     }
 
+    fn settle_pending_stylesheet_url(&mut self, frame_id: u64, url_opt: Option<&str>) -> bool {
+        let Some(raw_url) = url_opt else {
+            return false;
+        };
+        let Some(frame) = self.frames.get_mut(&frame_id) else {
+            return false;
+        };
+        let resolved = resolve_url_against_base(&frame.url, raw_url);
+        let base_url = frame.url.clone();
+        let had_pending = !frame.pending_stylesheet_urls.is_empty();
+        frame.pending_stylesheet_urls.retain(|candidate| {
+            candidate != raw_url && resolve_url_against_base(&base_url, candidate) != resolved
+        });
+        had_pending && frame.pending_stylesheet_urls.is_empty()
+    }
+
+    fn maybe_finalize_after_stylesheets(&mut self, frame_id: u64, stylesheets_done: bool) {
+        if !stylesheets_done {
+            return;
+        }
+        let fonts_empty = self
+            .frames
+            .get(&frame_id)
+            .is_some_and(|frame| frame.pending_font_urls.is_empty());
+        if fonts_empty {
+            let _ = self.try_finalize_pending_scripts(frame_id);
+        }
+    }
+
     fn ingest_stylesheet_subresource(&mut self, completed: &CompletedSubresource) {
         let Some(frame_id) = target_frame_id(&completed.headers, self.last_active_frame_id) else {
             return;
         };
         let url_opt = super::bench_subresources::subresource_url_header(&completed.headers);
+        let stylesheets_done = self.settle_pending_stylesheet_url(frame_id, url_opt.as_deref());
         let limits = self.active_js_limits();
         let max_hints = self.max_subresource_hints();
         if !(200..300).contains(&completed.status) {
             if let Some(ref raw_url) = url_opt {
                 self.dispatch_dynamic_stylesheet_event(frame_id, raw_url, "error", limits);
             }
+            self.maybe_finalize_after_stylesheets(frame_id, stylesheets_done);
             return;
         }
         let Ok(raw) = std::str::from_utf8(&completed.body) else {
             if let Some(ref raw_url) = url_opt {
                 self.dispatch_dynamic_stylesheet_event(frame_id, raw_url, "error", limits);
             }
+            self.maybe_finalize_after_stylesheets(frame_id, stylesheets_done);
             return;
         };
         let css = raw.strip_prefix('\u{FEFF}').unwrap_or(raw);
@@ -341,6 +378,7 @@ impl CoreRenderer {
         if let Some(ref raw_url) = url_opt {
             self.dispatch_dynamic_stylesheet_event(frame_id, raw_url, "load", limits);
         }
+        self.maybe_finalize_after_stylesheets(frame_id, stylesheets_done);
         let _ = self.refresh_frame_layout_with_resources(frame_id);
     }
 
@@ -354,10 +392,7 @@ impl CoreRenderer {
         let Some(frame) = self.frames.get_mut(&frame_id) else {
             return;
         };
-        let ls_key = (
-            super::frame_state::schemeful_site(&frame.url),
-            normalized_origin(&frame.url),
-        );
+        let ls_key = frame.storage_key();
         let origin = ls_key.1.clone();
         let local_storage = self.local_storage_by_origin.entry(ls_key).or_default();
         super::bench_subresources_dynamic::dispatch_dynamic_stylesheet_event_on_frame(
@@ -381,6 +416,7 @@ impl CoreRenderer {
             return;
         };
         let mut needs_refresh = false;
+        let fonts_done;
         {
             let Some(frame) = self.frames.get_mut(&frame_id) else {
                 return;
@@ -390,29 +426,39 @@ impl CoreRenderer {
             let match_fn = |candidate: &str| {
                 candidate == url_opt || resolve_url_against_base(&base_url, candidate) == resolved
             };
+            let had_pending = !frame.pending_font_urls.is_empty();
+            frame
+                .pending_font_urls
+                .retain(|candidate| !match_fn(candidate));
+            fonts_done = had_pending && frame.pending_font_urls.is_empty();
             if !(200..300).contains(&completed.status) {
                 let _ = frame.font_faces.mark_error_by_url(match_fn);
-                return;
-            }
-            match crate::font_decode::decode_web_font(&completed.body) {
-                Ok(sfnt) => {
-                    let updated = frame.font_faces.mark_loaded_by_url(match_fn, &sfnt);
-                    if updated > 0 {
-                        frame.resource_epoch = frame.resource_epoch.wrapping_add(1);
-                        frame.styles_dirty = true;
-                        frame.layout_dirty = true;
-                        frame.mutation_seq = frame.mutation_seq.saturating_add(1);
-                        frame.cursor = frame.cursor.saturating_add(1);
-                        needs_refresh = true;
+            } else {
+                match crate::font_decode::decode_web_font(&completed.body) {
+                    Ok(sfnt) => {
+                        let updated = frame.font_faces.mark_loaded_by_url(match_fn, &sfnt);
+                        if updated > 0 {
+                            frame.resource_epoch = frame.resource_epoch.wrapping_add(1);
+                            frame.font_faces_epoch = frame.font_faces_epoch.saturating_add(1);
+                            frame.styles_dirty = true;
+                            frame.layout_dirty = true;
+                            frame.mutation_seq = frame.mutation_seq.saturating_add(1);
+                            frame.cursor = frame.cursor.saturating_add(1);
+                            needs_refresh = true;
+                        }
                     }
-                }
-                Err(_) => {
-                    let _ = frame.font_faces.mark_error_by_url(match_fn);
+                    Err(_) => {
+                        let _ = frame.font_faces.mark_error_by_url(match_fn);
+                    }
                 }
             }
         }
         if needs_refresh {
             let _ = self.refresh_frame_layout_with_resources(frame_id);
+        }
+        if fonts_done {
+            let _ = self.try_finalize_pending_scripts(frame_id);
+            let _ = self.try_finalize_pending_iframes(frame_id);
         }
     }
 
@@ -677,10 +723,7 @@ impl CoreRenderer {
         if frame.js_actor.is_none() {
             return;
         }
-        let ls_key = (
-            super::frame_state::schemeful_site(&frame.url),
-            normalized_origin(&frame.url),
-        );
+        let ls_key = frame.storage_key();
         let url = frame.url.clone();
         let raf_mode = frame.js_raf_mode;
         let farbling_seed = frame.js_farbling_seed;
@@ -720,10 +763,7 @@ impl CoreRenderer {
         let Some(frame) = self.frames.get_mut(&frame_id) else {
             return;
         };
-        let ls_key = (
-            super::frame_state::schemeful_site(&frame.url),
-            normalized_origin(&frame.url),
-        );
+        let ls_key = frame.storage_key();
         let origin = ls_key.1.clone();
         let local_storage = self.local_storage_by_origin.entry(ls_key).or_default();
         super::bench_subresources_dynamic::dispatch_dynamic_script_event_on_frame(
@@ -739,41 +779,9 @@ impl CoreRenderer {
     }
 }
 
+pub(super) use super::subresource_hints::queue_css_image_hints;
 pub(super) use super::subresource_ingest_helpers::resolve_url_against_base;
 pub(super) use crate::js::http_cache::strip_url_fragment;
-
-fn queue_css_image_hints(
-    frame: &mut super::frame_state::FrameState,
-    effective_css: &str,
-    stylesheet_base_url: &str,
-    max_hints: usize,
-) {
-    for raw_img_url in super::frame_state::extract_css_image_urls(effective_css) {
-        if frame.pending_tick_subresources.len() >= max_hints {
-            break;
-        }
-        let trimmed = raw_img_url.trim();
-        if trimmed.is_empty()
-            || trimmed
-                .get(..5)
-                .is_some_and(|p| p.eq_ignore_ascii_case("data:"))
-        {
-            continue;
-        }
-        let resolved = resolve_url_against_base(stylesheet_base_url, trimmed);
-        if frame
-            .seen_subresource_urls
-            .insert(format!("img:{resolved}"))
-        {
-            frame
-                .pending_tick_subresources
-                .push(axp_browser_ipc::WireSubresourceHint::get(
-                    axp_browser_ipc::WireSubresourceKind::Image,
-                    resolved,
-                ));
-        }
-    }
-}
 
 #[cfg(test)]
 mod tests {
@@ -2472,5 +2480,265 @@ document.getElementById('log').textContent=L.join('\n');document.getElementById(
             panic!("expected QuerySelectorTextResult");
         };
         assert_eq!(text.as_deref(), Some("101"));
+    }
+
+    fn ingest_font_test_resource(
+        renderer: &mut CoreRenderer,
+        frame_id: u64,
+        stream_id: u64,
+        kind: &str,
+        url: &str,
+        status: u16,
+        body: Vec<u8>,
+    ) {
+        let _ = renderer.ingest_completed_subresource(CompletedSubresource {
+            stream_id,
+            status,
+            headers: vec![
+                ("x-axp-kind".to_owned(), kind.to_owned()),
+                ("x-axp-frame-id".to_owned(), frame_id.to_string()),
+                ("x-axp-url".to_owned(), url.to_owned()),
+            ],
+            body,
+        });
+    }
+
+    fn assert_pending_font_settled(renderer: &CoreRenderer, frame_id: u64, status: u16) {
+        let frame = renderer.frames.get(&frame_id).expect("frame");
+        assert!(
+            frame.pending_font_urls.is_empty(),
+            "status={status}: font URL must be removed from pending_font_urls"
+        );
+        assert!(
+            frame.lifecycle_dispatched,
+            "status={status}: lifecycle (DOMContentLoaded/load) must dispatch"
+        );
+        let expected_state = if status == 200 {
+            crate::font_face::FontFaceLoadState::Loaded
+        } else {
+            crate::font_face::FontFaceLoadState::Error
+        };
+        assert!(
+            frame
+                .font_faces
+                .faces()
+                .iter()
+                .any(|f| f.load_state == expected_state),
+            "status={status}: expected font face state {expected_state:?}"
+        );
+    }
+
+    #[test]
+    fn pending_font_urls_do_not_deadlock_scripts_or_onload_on_200_and_404() {
+        for status in [200u16, 404u16] {
+            let mut renderer = CoreRenderer::new();
+            let _ = renderer.set_bench_mode(true);
+            let html = r#"<!doctype html>
+<html><head>
+<link rel="stylesheet" href="/fonts/ahem.css">
+<script src="/resources/helper.js"></script>
+<script>
+window.addEventListener("load", function() {
+  var el = document.getElementById("out");
+  el.textContent = (window.__helper || "missing") + ":loaded";
+});
+</script>
+</head><body><div id="out">pending</div></body></html>"#;
+            let RendererToHost::Navigated { frame_id, .. } = renderer
+                .open_url(
+                    1,
+                    "https://app.example.test/test.html",
+                    Some(html),
+                    Vec::new(),
+                )
+                .expect("open page")
+            else {
+                panic!("expected Navigated");
+            };
+
+            ingest_font_test_resource(
+                &mut renderer,
+                frame_id,
+                1,
+                "stylesheet",
+                "https://app.example.test/fonts/ahem.css",
+                200,
+                br#"@font-face { font-family: 'Ahem'; src: url('/fonts/Ahem.ttf'); }"#.to_vec(),
+            );
+            assert!(
+                !renderer
+                    .frames
+                    .get(&frame_id)
+                    .expect("frame")
+                    .pending_font_urls
+                    .is_empty(),
+                "status={status}: stylesheet should enqueue pending font URL"
+            );
+
+            ingest_font_test_resource(
+                &mut renderer,
+                frame_id,
+                2,
+                "script",
+                "https://app.example.test/resources/helper.js",
+                200,
+                b"window.__helper = 'ok';".to_vec(),
+            );
+            assert!(
+                !renderer
+                    .frames
+                    .get(&frame_id)
+                    .expect("frame")
+                    .lifecycle_dispatched,
+                "status={status}: scripts must wait for pending font before dispatching lifecycle"
+            );
+
+            let body = if status == 200 {
+                crate::fonts::resolve_bundled_orlo_font(Some("Orlo Mono"), 400, false).to_vec()
+            } else {
+                b"Not Found".to_vec()
+            };
+            ingest_font_test_resource(
+                &mut renderer,
+                frame_id,
+                3,
+                "font",
+                "https://app.example.test/fonts/Ahem.ttf",
+                status,
+                body,
+            );
+            assert_pending_font_settled(&renderer, frame_id, status);
+            let RendererToHost::QuerySelectorTextResult { found, text } = renderer
+                .query_selector_text(frame_id, "#out")
+                .expect("query #out")
+            else {
+                panic!("expected QuerySelectorTextResult");
+            };
+            assert!(found);
+            assert_eq!(text.as_deref(), Some("ok:loaded"), "status={status}");
+        }
+    }
+
+    #[test]
+    fn stylesheet_after_script_waits_for_font_before_finalizing_scripts() {
+        let mut renderer = CoreRenderer::new();
+        let _ = renderer.set_bench_mode(true);
+        let html = r#"<!doctype html>
+<html><head>
+<script src="/resources/helper.js"></script>
+<link rel="stylesheet" href="/fonts/ahem.css">
+<script>
+document.fonts.ready.then(function() {
+  var el = document.getElementById("out");
+  el.textContent = (window.__helper || "missing") + ":" + (document.fonts.check("10px Ahem") ? "ahem" : "fallback");
+});
+</script>
+</head><body><div id="out">pending</div></body></html>"#;
+        let RendererToHost::Navigated { frame_id, .. } = renderer
+            .open_url(
+                1,
+                "https://app.example.test/test.html",
+                Some(html),
+                Vec::new(),
+            )
+            .expect("open page")
+        else {
+            panic!("expected Navigated");
+        };
+
+        ingest_font_test_resource(
+            &mut renderer,
+            frame_id,
+            1,
+            "script",
+            "https://app.example.test/resources/helper.js",
+            200,
+            b"window.__helper = 'ok';".to_vec(),
+        );
+        assert!(
+            !renderer
+                .frames
+                .get(&frame_id)
+                .expect("frame")
+                .lifecycle_dispatched,
+            "scripts must wait for pending stylesheet before finalizing"
+        );
+
+        ingest_font_test_resource(
+            &mut renderer,
+            frame_id,
+            2,
+            "stylesheet",
+            "https://app.example.test/fonts/ahem.css",
+            200,
+            br#"@font-face { font-family: 'Ahem'; src: url('/fonts/Ahem.ttf'); }"#.to_vec(),
+        );
+        assert!(
+            !renderer
+                .frames
+                .get(&frame_id)
+                .expect("frame")
+                .lifecycle_dispatched,
+            "scripts must keep waiting for Ahem.ttf queued by ahem.css"
+        );
+
+        let font_bytes =
+            crate::fonts::resolve_bundled_orlo_font(Some("Orlo Mono"), 400, false).to_vec();
+        ingest_font_test_resource(
+            &mut renderer,
+            frame_id,
+            3,
+            "font",
+            "https://app.example.test/fonts/Ahem.ttf",
+            200,
+            font_bytes,
+        );
+        assert!(
+            renderer
+                .frames
+                .get(&frame_id)
+                .expect("frame")
+                .lifecycle_dispatched,
+            "lifecycle must dispatch once Ahem.ttf finishes loading"
+        );
+    }
+
+    #[test]
+    fn external_link_stylesheet_keeps_document_order_before_style_tag() {
+        let html = concat!(
+            "<!doctype html><html><head>",
+            "<link rel=\"stylesheet\" href=\"./support/table-tentative.css\">",
+            "<style>main td { padding: 20px; }</style>",
+            "</head><body><main><table><tr><td id=\"c\">x</td></tr></table></main></body></html>",
+        );
+        let mut renderer = CoreRenderer::new();
+        let nav = renderer
+            .open_url(
+                1,
+                "https://app.example.test/t/page.html",
+                Some(html),
+                Vec::new(),
+            )
+            .expect("open html");
+        let frame_id = match nav {
+            RendererToHost::Navigated { frame_id, .. } => frame_id,
+            other => panic!("expected Navigated, got {other:?}"),
+        };
+        let _ = renderer.ingest_completed_subresource(make_completed(
+            1,
+            frame_id,
+            "stylesheet",
+            "https://app.example.test/t/support/table-tentative.css",
+            "text/css",
+            "main td { padding: 0; }",
+        ));
+        let frame = renderer.frames.get(&frame_id).expect("frame");
+        let styles = crate::css::compute_styles(&frame.dom);
+        let td_slot = (0..frame.dom.len() as u32)
+            .find(|&idx| frame.dom.get(idx).and_then(|s| s.attr("id")) == Some("c"))
+            .expect("td slot");
+        let td_style = styles.get(&td_slot).expect("td style");
+        assert_eq!(td_style.padding.top, 20.0);
+        assert_eq!(td_style.padding.left, 20.0);
     }
 }

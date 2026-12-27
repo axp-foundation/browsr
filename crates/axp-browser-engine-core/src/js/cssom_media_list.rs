@@ -7,9 +7,8 @@ use ecmar::{EcmaResult, Handle, HeapKind, HostData, JsValue, Vm};
 
 use crate::js::ecmar_rt::{
     ValueIterKind, alloc_object, arg, arg_str, build_value_iterator, define_accessor,
-    define_method, define_symbol_iterator, get_prop, get_property_with_receiver, get_vm_data,
-    install_host_data_object, js_bool, js_null, js_num, js_str, js_undef, pin_internal_gc_root,
-    set_vm_data, type_error,
+    define_method, define_symbol_iterator, get_prop, get_property_with_receiver,
+    install_host_data_object, js_bool, js_null, js_num, js_str, js_undef, type_error,
 };
 use crate::js::element::unwrap_proxy_target;
 use crate::js::idl_core_ctors::core_iface_proto;
@@ -45,14 +44,16 @@ impl HostData for MediaListData {
 struct MediaListHandlerRoot(Handle);
 
 fn ensure_media_list_handler(vm: &mut Vm) -> EcmaResult<Handle> {
-    if let Some(root) = get_vm_data::<MediaListHandlerRoot>(vm).copied() {
+    if let Some(root) =
+        crate::js::internal_roots::get_realm_state::<MediaListHandlerRoot>(vm).copied()
+    {
         return Ok(root.0);
     }
     let handler = alloc_object(vm)?;
     define_method(vm, handler, "get", Box::new(media_list_proxy_get))?;
     define_method(vm, handler, "set", Box::new(media_list_proxy_set))?;
-    pin_internal_gc_root(vm, handler);
-    set_vm_data(vm, MediaListHandlerRoot(handler));
+    crate::js::internal_roots::pin_realm_gc_root(vm, handler);
+    crate::js::internal_roots::set_realm_state(vm, MediaListHandlerRoot(handler));
     Ok(handler)
 }
 

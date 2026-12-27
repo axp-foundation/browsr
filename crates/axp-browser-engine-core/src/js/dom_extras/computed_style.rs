@@ -610,11 +610,40 @@ fn make_fresh_style_cache(
 }
 
 fn layout_style_if_needed(style: &ComputedStyle) -> Option<ComputedStyle> {
+    let has_pct_padding = style.padding_lengths.iter().any(|l| {
+        matches!(l, Length::Percent(_)) || matches!(l, Length::Calc { pct, .. } if *pct != 0.0)
+    });
+    let has_calc_size = |key: &str| {
+        style
+            .computed_colors
+            .as_deref()
+            .and_then(|m| m.get(key))
+            .is_some_and(|v| {
+                v.get(..10)
+                    .is_some_and(|p| p.eq_ignore_ascii_case("calc-size("))
+            })
+    };
+    let has_size_clamp = style.min_width != Length::Auto
+        || style.max_width != Length::Auto
+        || style.min_height != Length::Auto
+        || style.max_height != Length::Auto;
+    let has_auto_margin = style.margin_auto.left || style.margin_auto.right;
     let needs_layout = style.display != Display::None
         && (style.position != Position::Static
-            || style.width == Length::Auto
-            || style.height == Length::Auto
-            || style.display == Display::Grid);
+            || matches!(
+                style.width,
+                Length::Auto | Length::MinContent | Length::MaxContent | Length::FitContent(_)
+            )
+            || matches!(
+                style.height,
+                Length::Auto | Length::MinContent | Length::MaxContent | Length::FitContent(_)
+            )
+            || has_size_clamp
+            || has_auto_margin
+            || has_calc_size("width")
+            || has_calc_size("height")
+            || style.display == Display::Grid
+            || has_pct_padding);
     needs_layout.then(|| style.clone())
 }
 
@@ -900,7 +929,7 @@ mod tests {
                 "#,
             )
             .unwrap();
-        assert_eq!(realm.format_value(out), "199|492|0|0||");
+        assert_eq!(realm.format_value(out), "199|497|0|0||");
     }
 
     #[test]
@@ -959,7 +988,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             realm.format_value(out),
-            "solid|2px|rgb(255, 0, 0)|4px 8px|1px 2px 3px 4px|hidden auto|5px|column wrap|dashed|1px|rgb(0, 255, 0)|underline|wavy|rgb(0, 0, 255)|1.5|matrix(2, 0, 0, 3, 10, 20)|auto|start|auto|2px|none|true|true|true|true|true|true"
+            "solid|2px|rgb(255, 0, 0)|4px 8px|1px 2px 3px 4px|hidden auto|5px|column wrap|dashed|1px|rgb(0, 255, 0)|underline|wavy|rgb(0, 0, 255)|1.5|matrix(2, 0, 0, 3, 10, 20)|auto|start|none|2px|none|true|true|true|true|true|true"
         );
     }
 
@@ -972,5 +1001,115 @@ mod tests {
         );
         let default_style = crate::css::ComputedStyle::default();
         assert!(default_style.rare.is_none());
+    }
+
+    #[test]
+    fn layout_style_if_needed_triggers_for_calc_size_overrides() {
+        use super::{ComputedStyle, Length, layout_style_if_needed};
+
+        let mut style = ComputedStyle {
+            width: Length::Px(100.0),
+            height: Length::Px(50.0),
+            ..ComputedStyle::default()
+        };
+        assert!(layout_style_if_needed(&style).is_none());
+        style
+            .computed_colors
+            .get_or_insert_with(Box::default)
+            .insert(
+                "height".to_owned(),
+                "calc-size(max-content, 7.5px + size * 0.7)".to_owned(),
+            );
+        assert!(layout_style_if_needed(&style).is_some());
+    }
+
+    #[test]
+    fn layout_style_if_needed_triggers_for_size_clamps_and_auto_margins() {
+        use super::{ComputedStyle, Length, layout_style_if_needed};
+
+        let mut clamped = ComputedStyle {
+            width: Length::Px(10.0),
+            height: Length::Px(10.0),
+            max_width: Length::Px(8.0),
+            ..ComputedStyle::default()
+        };
+        assert!(layout_style_if_needed(&clamped).is_some());
+        clamped.max_width = Length::Auto;
+        clamped.min_height = Length::Px(15.0);
+        assert!(layout_style_if_needed(&clamped).is_some());
+
+        let mut auto_margin = ComputedStyle {
+            width: Length::Px(40.0),
+            height: Length::Px(10.0),
+            ..ComputedStyle::default()
+        };
+        auto_margin.margin_auto.left = true;
+        assert!(layout_style_if_needed(&auto_margin).is_some());
+    }
+
+    #[test]
+    fn get_computed_style_resolves_auto_margins_with_floats() {
+        let html = r#"<!doctype html><html><head><style>
+            .container { display: flow-root; width: 100px; padding: 5px; box-sizing: border-box; }
+            .box { display: flow-root; width: 40px; height: 10px; }
+            .float { float: right; width: 20px; height: 40px; }
+        </style></head><body>
+            <div class="container">
+                <div class="float"></div>
+                <div id="b1" class="box" style="margin: auto;"></div>
+                <div id="b2" class="box" style="margin-left: auto;"></div>
+                <div id="b3" class="box" style="margin-right: auto;"></div>
+            </div>
+            <div class="container" style="direction: rtl;">
+                <div class="float"></div>
+                <div id="b4" class="box" style="margin: auto;"></div>
+                <div id="b5" class="box" style="margin-left: auto;"></div>
+                <div id="b6" class="box" style="margin-right: auto;"></div>
+            </div>
+        </body></html>"#;
+        let (mut realm, _state) = setup_realm(html);
+        let out = realm
+            .eval(
+                r#"
+                ["b1", "b2", "b3", "b4", "b5", "b6"].map(id => {
+                    var cs = window.getComputedStyle(document.getElementById(id));
+                    return cs.marginLeft + "," + cs.marginRight;
+                }).join("|");
+                "#,
+            )
+            .unwrap();
+        assert_eq!(
+            realm.format_value(out),
+            "15px,35px|30px,0px|0px,50px|15px,35px|30px,0px|0px,50px"
+        );
+    }
+
+    #[test]
+    fn get_computed_style_clamps_input_range_inline_size() {
+        let html = r#"<!doctype html><html><body><input type="range" id="input"></body></html>"#;
+        let (mut realm, _state) = setup_realm(html);
+        let out = realm
+            .eval(
+                r#"
+                var input = document.getElementById("input");
+                ["horizontal-tb", "vertical-lr", "vertical-rl", "sideways-lr", "sideways-rl"].map(wm => {
+                    input.style = "";
+                    input.style.writingMode = wm;
+                    input.style.inlineSize = "10px";
+                    var prop = wm === "horizontal-tb" ? "width" : "height";
+                    var a = window.getComputedStyle(input)[prop];
+                    input.style.maxInlineSize = "8px";
+                    var b = window.getComputedStyle(input)[prop];
+                    input.style.minInlineSize = "15px";
+                    var c = window.getComputedStyle(input)[prop];
+                    return a + "," + b + "," + c;
+                }).join("|");
+                "#,
+            )
+            .unwrap();
+        assert_eq!(
+            realm.format_value(out),
+            "10px,8px,15px|10px,8px,15px|10px,8px,15px|10px,8px,15px|10px,8px,15px"
+        );
     }
 }

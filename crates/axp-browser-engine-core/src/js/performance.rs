@@ -8,8 +8,7 @@ use ecmar::{EcmaResult, Handle, JsValue, Vm};
 use crate::js::dom_bridge::{check_string_limit, with_bridge};
 use crate::js::ecmar_rt::{
     alloc_array, alloc_object, arg, arg_opt_str, arg_str, define_accessor, define_method,
-    define_readonly_prop, get_vm_data, get_vm_data_mut, js_num, js_str, set_prop, set_vm_data,
-    type_error,
+    define_readonly_prop, js_num, js_str, set_prop, type_error,
 };
 
 const MAX_PERF_ENTRIES: usize = 1_024;
@@ -58,7 +57,7 @@ pub(crate) fn install_performance_api(vm: &mut Vm, window_obj: Handle) -> EcmaRe
             None
         },
     };
-    set_vm_data(vm, store);
+    crate::js::internal_roots::set_realm_state(vm, store);
 
     let perf_obj = alloc_object(vm)?;
     define_accessor(
@@ -144,7 +143,7 @@ fn performance_now_ms(vm: &mut Vm) -> EcmaResult<f64> {
     if is_cpu_clock_enabled()
         && let Some(now) = axp_browser_ipc::current_thread_cpu_time_ns()
     {
-        let store = get_vm_data_mut::<PerformanceStore>(vm)
+        let store = crate::js::internal_roots::get_realm_state_mut::<PerformanceStore>(vm)
             .ok_or_else(|| type_error("performance store not initialized"))?;
         let start = *store.start_cpu_ns.get_or_insert(now);
         return Ok(now.saturating_sub(start) as f64 / 1_000_000.0);
@@ -180,7 +179,7 @@ fn entry_to_js_object(entry: &PerfEntry, vm: &mut Vm) -> EcmaResult<JsValue> {
 }
 
 fn push_entry(vm: &mut Vm, entry: PerfEntry) -> EcmaResult<()> {
-    let store = get_vm_data_mut::<PerformanceStore>(vm)
+    let store = crate::js::internal_roots::get_realm_state_mut::<PerformanceStore>(vm)
         .ok_or_else(|| type_error("performance store not initialized"))?;
     if store.entries.len() >= MAX_PERF_ENTRIES {
         store.entries.remove(0);
@@ -190,7 +189,7 @@ fn push_entry(vm: &mut Vm, entry: PerfEntry) -> EcmaResult<()> {
 }
 
 fn find_mark_time(vm: &Vm, name: &str) -> EcmaResult<Option<f64>> {
-    let store = get_vm_data::<PerformanceStore>(vm)
+    let store = crate::js::internal_roots::get_realm_state::<PerformanceStore>(vm)
         .ok_or_else(|| type_error("performance store not initialized"))?;
     Ok(store
         .entries
@@ -247,7 +246,7 @@ fn clear_by_type(vm: &mut Vm, entry_type: &'static str, args: &[JsValue]) -> Ecm
     } else {
         Some(arg_str(vm, args, 0))
     };
-    if let Some(store) = get_vm_data_mut::<PerformanceStore>(vm) {
+    if let Some(store) = crate::js::internal_roots::get_realm_state_mut::<PerformanceStore>(vm) {
         store.entries.retain(|e| {
             if e.entry_type != entry_type {
                 return true;
@@ -273,15 +272,16 @@ fn collect_entries_array(
     vm: &mut Vm,
     predicate: impl Fn(&PerfEntry) -> bool,
 ) -> EcmaResult<JsValue> {
-    let matched: Vec<PerfEntry> = match get_vm_data::<PerformanceStore>(vm) {
-        Some(store) => store
-            .entries
-            .iter()
-            .filter(|e| predicate(e))
-            .cloned()
-            .collect(),
-        None => return Ok(JsValue::from_handle(alloc_array(vm, Vec::new())?)),
-    };
+    let matched: Vec<PerfEntry> =
+        match crate::js::internal_roots::get_realm_state::<PerformanceStore>(vm) {
+            Some(store) => store
+                .entries
+                .iter()
+                .filter(|e| predicate(e))
+                .cloned()
+                .collect(),
+            None => return Ok(JsValue::from_handle(alloc_array(vm, Vec::new())?)),
+        };
     let mut items = Vec::with_capacity(matched.len());
     for entry in &matched {
         items.push(entry_to_js_object(entry, vm)?);

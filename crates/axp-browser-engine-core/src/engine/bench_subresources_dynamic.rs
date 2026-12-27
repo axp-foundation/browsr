@@ -9,12 +9,13 @@ use crate::dom::NodeSlot;
 use crate::js::{FetchCacheMap, JsLimits, JsRunOutcome};
 
 use super::bench_subresources::{
-    find_matching_dynamic_tag_slots, is_modulepreload_rel, is_stylesheet_rel, restore_turn_state,
-    should_skip_subresource_src, take_turn_state,
+    is_modulepreload_rel, is_stylesheet_rel, restore_turn_state, should_skip_subresource_src,
+    take_turn_state,
 };
 use super::frame_state::{FrameState, append_pending_fetch_hints, apply_turn_side_effects};
 use super::script_manifest::MAX_MODULE_GRAPH_SCRIPTS;
 use super::subresource_ingest::resolve_url_against_base;
+use super::subresource_ingest_helpers::find_matching_dynamic_tag_slots;
 
 pub(super) fn queue_dynamic_script_hint(
     frame: &mut FrameState,

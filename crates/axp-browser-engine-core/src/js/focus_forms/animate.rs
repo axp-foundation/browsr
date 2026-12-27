@@ -20,7 +20,7 @@ use crate::js::web_apis::{TimerEntry, push_host_timer};
 use super::animate_interp::{
     AnimationOptions, Keyframe, apply_styles, capture_underlying_styles, eval_styles_at,
     expand_font_shorthand_keyframes, parse_keyframes, parse_options, resolve_keyframe_keywords,
-    restore_inline_styles,
+    restore_inline_styles, target_allows_keyword_size,
 };
 
 const MAX_TIMER_DELAY_MS: f64 = 60_000.0;
@@ -95,6 +95,29 @@ fn unregister_animation(vm: &mut Vm, reg_id: u64) {
     }
 }
 
+pub(super) fn active_web_animations(vm: &Vm) -> Vec<Handle> {
+    let Some(root) = get_vm_data::<AnimationRegistryRoot>(vm) else {
+        return Vec::new();
+    };
+    let Some(reg) = vm.host_data::<AnimationRegistry>(root.0) else {
+        return Vec::new();
+    };
+    reg.active.values().copied().collect()
+}
+
+pub(super) fn active_web_animations_for_element(vm: &Vm, target: &ElementHandle) -> Vec<Handle> {
+    active_web_animations(vm)
+        .into_iter()
+        .filter(|&h| {
+            vm.host_data::<AnimationState>(h).is_some_and(|st| {
+                st.target.doc_id == target.doc_id
+                    && st.target.slot == target.slot
+                    && st.target.generation == target.generation
+            })
+        })
+        .collect()
+}
+
 struct AnimationState {
     reg_id: u64,
     target: ElementHandle,
@@ -102,6 +125,7 @@ struct AnimationState {
     props: Vec<String>,
     underlying: HashMap<String, String>,
     original_inline: HashMap<String, String>,
+    allow_keyword_size: bool,
     opts: AnimationOptions,
     play_state: String,
     current_time: Option<f64>,
@@ -126,6 +150,7 @@ impl AnimationState {
             &self.underlying,
             self.opts.composite,
             progress,
+            self.allow_keyword_size,
         )
     }
 
@@ -466,6 +491,21 @@ fn attach_animation_props(vm: &mut Vm, anim: Handle) -> EcmaResult<()> {
         })),
         None,
     )?;
+    define_accessor(
+        vm,
+        anim,
+        "effect",
+        Some(Box::new(|vm, this, _| {
+            let Some((target, opts, kfs)) = get_this_data::<AnimationState>(vm, this)
+                .map(|st| (st.target.clone(), st.opts.clone(), st.keyframes.clone()))
+            else {
+                return Ok(js_null());
+            };
+            let eff = super::animate_effect::build_effect_object(vm, target, &opts, kfs)?;
+            Ok(JsValue::from_handle(eff))
+        })),
+        None,
+    )?;
     attach_animation_handler_prop(vm, anim, "onfinish", |s| s.onfinish, |s, v| s.onfinish = v)?;
     attach_animation_handler_prop(vm, anim, "oncancel", |s| s.oncancel, |s, v| s.oncancel = v)?;
     attach_animation_handler_prop(vm, anim, "onremove", |s| s.onremove, |s, v| s.onremove = v)?;
@@ -638,6 +678,7 @@ pub(crate) fn element_animate(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> E
     let opts = parse_options(vm, arg(args, 1));
     expand_font_shorthand_keyframes(vm, this, &target, &mut keyframes, &mut props);
     let (original_inline, underlying) = capture_underlying_styles(vm, this, &target, &props);
+    let allow_keyword_size = target_allows_keyword_size(vm, this);
     resolve_keyframe_keywords(vm, this, &target, &original_inline, &mut keyframes);
     let doc_id = target.doc_id;
     let total_ms = opts.active_end_time();
@@ -652,6 +693,7 @@ pub(crate) fn element_animate(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> E
         props,
         underlying,
         original_inline,
+        allow_keyword_size,
         opts,
         play_state: "running".to_owned(),
         current_time: Some(0.0),
@@ -831,8 +873,8 @@ mod tests {
             logs,
             vec![
                 "inherit-gap:69px",
-                "initial-bg:rgba(0, 128, 0, 0.30196078)",
-                "cc-bg:rgba(0, 153, 102, 0.62745098)",
+                "initial-bg:rgba(0, 128, 0, 0.3)",
+                "cc-bg:rgba(0, 153, 102, 0.627)",
             ]
         );
     }

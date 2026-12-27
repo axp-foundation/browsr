@@ -55,9 +55,12 @@ impl HostData for WorkerRegistry {
 #[derive(Default)]
 struct WorkerStore {
     active_count: Rc<Cell<usize>>,
-    proto: Option<Handle>,
     registry_holder: Option<Handle>,
 }
+
+/// `Worker.prototype` of a realm.
+#[derive(Clone, Copy)]
+struct WorkerProto(Handle);
 
 struct WorkerInner {
     realm: Option<Realm>,
@@ -132,18 +135,20 @@ impl HostData for WorkerData {
 pub(crate) fn install_worker_api(vm: &mut Vm, window: Handle) -> EcmaResult<()> {
     let (ctor, proto) = vm.create_constructor(Box::new(worker_ctor))?;
     crate::js::ecmar_rt::define_to_string_tag(vm, proto, "Worker")?;
-    let registry_holder = vm.heap.alloc_object(None)?;
-    vm.set_host_data(registry_holder, Box::new(WorkerRegistry::default()))?;
-    pin_internal_gc_root(vm, proto);
-    pin_internal_gc_root(vm, registry_holder);
-    set_vm_data(
-        vm,
-        WorkerStore {
-            active_count: Rc::new(Cell::new(0)),
-            proto: Some(proto),
-            registry_holder: Some(registry_holder),
-        },
-    );
+    crate::js::internal_roots::pin_realm_gc_root(vm, proto);
+    crate::js::internal_roots::set_realm_state(vm, WorkerProto(proto));
+    if get_vm_data::<WorkerStore>(vm).is_none() {
+        let registry_holder = vm.heap.alloc_object(None)?;
+        vm.set_host_data(registry_holder, Box::new(WorkerRegistry::default()))?;
+        pin_internal_gc_root(vm, registry_holder);
+        set_vm_data(
+            vm,
+            WorkerStore {
+                active_count: Rc::new(Cell::new(0)),
+                registry_holder: Some(registry_holder),
+            },
+        );
+    }
     let ctor_val = JsValue::from_handle(ctor);
     set_prop(vm, window, "Worker", ctor_val)?;
     vm.set_global("Worker", ctor_val);
@@ -476,7 +481,7 @@ fn finish_pending_script(
 
 fn build_worker_object(vm: &mut Vm, inner: Rc<RefCell<WorkerInner>>) -> EcmaResult<Handle> {
     let doc_id = active_doc_id(vm);
-    let proto = get_vm_data::<WorkerStore>(vm).and_then(|s| s.proto);
+    let proto = crate::js::internal_roots::get_realm_state::<WorkerProto>(vm).map(|p| p.0);
     let obj = alloc_object_with_proto(vm, proto)?;
     vm.set_host_data(
         obj,

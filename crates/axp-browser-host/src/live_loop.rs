@@ -165,7 +165,7 @@ impl<A: EngineAdapter + 'static> LiveTabScheduler<A> {
 
     /// Synchronize tracked tabs with `state`, adding new tabs, pruning closed ones, and waking foreground tabs.
     pub async fn sync_tabs(&mut self) {
-        let open = self.state.commands().list_tabs(None).await;
+        let open = self.state.commands().list_loaded_tabs().await;
         let now = Instant::now();
         let mut live_ids = HashSet::with_capacity(open.len());
         for tab in open {
@@ -202,6 +202,8 @@ impl<A: EngineAdapter + 'static> LiveTabScheduler<A> {
             self.state.adapter().cancel_all_fetches(fid).await;
         }
         self.refresh_active_tab(now);
+        let touched = self.state.take_touched_tabs();
+        touched.into_iter().for_each(|id| self.wake_tab(id));
     }
 
     fn refresh_active_tab(&mut self, now: Instant) {
@@ -405,7 +407,8 @@ impl<A: EngineAdapter + 'static> LiveTabScheduler<A> {
             }
             entry.had_pending_raf = tick.pending_raf > 0;
             entry.next_due_at = compute_next_due_at(turn_started, entry.last_raf_at, &tick, is_fg);
-            let did_change = tick.mutation_seq != entry.last_mutation_seq;
+            let did_change =
+                tick.child_frames_changed || tick.mutation_seq != entry.last_mutation_seq;
             entry.last_mutation_seq = tick.mutation_seq;
             did_change
         } else {

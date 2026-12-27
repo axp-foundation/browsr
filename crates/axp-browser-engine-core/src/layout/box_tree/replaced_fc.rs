@@ -439,7 +439,7 @@ fn default_fallback_w(meta: Option<ReplacedMeta>) -> f32 {
         Some(ReplacedKind::Button) => 64.0,
         Some(ReplacedKind::Select) => 120.0,
         Some(ReplacedKind::Textarea) => 160.0,
-        Some(ReplacedKind::Audio) => 0.0,
+        Some(ReplacedKind::Audio | ReplacedKind::Img) => 0.0,
         _ => DEFAULT_REPLACED_WIDTH,
     }
 }
@@ -449,7 +449,7 @@ fn default_fallback_h(meta: Option<ReplacedMeta>) -> f32 {
         Some(ReplacedKind::Input | ReplacedKind::Select) => 21.0,
         Some(ReplacedKind::Button) => 22.0,
         Some(ReplacedKind::Textarea) => 36.0,
-        Some(ReplacedKind::Audio) => 0.0,
+        Some(ReplacedKind::Audio | ReplacedKind::Img) => 0.0,
         _ => DEFAULT_REPLACED_HEIGHT,
     }
 }

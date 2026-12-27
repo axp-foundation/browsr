@@ -13,7 +13,7 @@ use crate::js::ecmar_rt::{
     alloc_array, alloc_object, arg, arg_str, define_method, define_readonly_prop, get_prop,
     get_this_data, get_vm_data, get_vm_data_mut, install_host_data_object, js_bool, js_str,
     js_undef, make_dom_exception_obj, make_rejected_promise, make_resolved_promise, set_prop,
-    set_vm_data, type_error,
+    type_error,
 };
 use crate::js::fetch_response::{ResponseBlobData, build_fetch_response_object};
 use crate::js::http_cache::origin_key_from_url;
@@ -135,7 +135,7 @@ impl HostData for CacheRef {
 
 /// Install `window.caches` (`CacheStorage`) and initialize the per-realm cache store.
 pub(crate) fn install_cache_api(vm: &mut Vm, window: Handle) -> EcmaResult<()> {
-    set_vm_data(vm, CacheStorageState::default());
+    crate::js::ecmar_rt::init_vm_data(vm, CacheStorageState::default());
     let storage = alloc_object(vm)?;
     define_method(vm, storage, "open", Box::new(caches_open))?;
     define_method(vm, storage, "has", Box::new(caches_has))?;
@@ -154,7 +154,7 @@ fn active_base_url(vm: &mut Vm) -> Option<String> {
     {
         return Some(url);
     }
-    let loc = vm.get_global("location")?.as_handle()?;
+    let loc = crate::js::location::location_object(vm)?;
     let href = get_prop(vm, loc, "href").ok()?;
     let s = vm.format_value(href);
     (!s.is_empty()).then_some(s)

@@ -14,8 +14,9 @@ use crate::js::ecmar_rt::{
 use crate::js::iframe::{
     child_window_store, get_or_create_child_window, is_iframe_tag, navigate_child_iframe,
 };
-use crate::js::iframe_nav::wrap_frame_window_proxy;
 use crate::js::location::{compute_next_href, validate_script_navigation_url};
+use crate::js::realm_document::with_caller_bridge;
+use crate::js::window_proxy::window_proxy_for_doc;
 
 const CROSS_ORIGIN_WINDOW_GET_KEYS: &[&str] = &[
     "postMessage",
@@ -55,7 +56,7 @@ impl HostData for CrossOriginLocationTarget {
 
 /// Return `true` when the currently executing document is cross-origin with `target_doc_id`.
 pub(crate) fn is_cross_origin_target(vm: &Vm, target_doc_id: Option<u32>) -> bool {
-    !with_bridge(vm, |st| {
+    !with_caller_bridge(vm, |st| {
         st.is_same_origin_docs(st.active_doc, target_doc_id)
     })
     .unwrap_or(false)
@@ -75,20 +76,22 @@ pub(crate) fn throw_cross_origin_security_error(
     target_doc_id: Option<u32>,
     prop: &str,
 ) -> ecmar::EcmaError {
-    let (src_origin, dst_origin) = with_bridge(vm, |st| {
+    let (src_origin, dst_origin) = with_caller_bridge(vm, |st| {
         (
             st.active_document_origin(),
             st.document_origin_for(target_doc_id),
         )
     })
     .unwrap_or_else(|_| ("null".to_owned(), "null".to_owned()));
-    throw_dom_exception(
-        vm,
-        "SecurityError",
-        &format!(
-            "Blocked a frame with origin \"{src_origin}\" from accessing a cross-origin frame (origin \"{dst_origin}\", property \"{prop}\")."
-        ),
-    )
+    let message = format!(
+        "Blocked a frame with origin \"{src_origin}\" from accessing a cross-origin frame (origin \"{dst_origin}\", property \"{prop}\")."
+    );
+    // The exception belongs to the calling script, which must not reach the target's globals.
+    let caller = vm.caller_realm();
+    vm.with_retained_realm(caller, |vm| {
+        Ok(throw_dom_exception(vm, "SecurityError", &message))
+    })
+    .unwrap_or_else(|err| err)
 }
 
 /// Return `true` when `key` is a cross-origin-safe well-known symbol
@@ -189,7 +192,7 @@ pub(crate) fn navigate_target_window_location(
     raw_url: String,
     replace: bool,
 ) -> EcmaResult<()> {
-    let caller_base = with_bridge(vm, |st| {
+    let caller_base = with_caller_bridge(vm, |st| {
         st.document_base_url_for(st.active_doc)
             .unwrap_or("about:blank")
             .to_owned()
@@ -238,14 +241,14 @@ pub(crate) fn cross_origin_window_get_value(
         "postMessage" => make_cross_origin_post_message_fn(vm, target_doc_id, target_win),
         "window" | "self" | "frames" => {
             if receiver.is_undefined() {
-                wrap_frame_window_proxy(vm, target_win, target_doc_id)
+                window_proxy_for_doc(vm, target_doc_id)
             } else {
                 Ok(receiver)
             }
         }
         "parent" | "top" if target_doc_id.is_none() => {
             if receiver.is_undefined() {
-                wrap_frame_window_proxy(vm, target_win, target_doc_id)
+                window_proxy_for_doc(vm, target_doc_id)
             } else {
                 Ok(receiver)
             }

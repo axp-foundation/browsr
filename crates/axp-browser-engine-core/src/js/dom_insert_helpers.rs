@@ -219,3 +219,30 @@ pub(crate) fn build_merge_ctx(
         single_child_wrapper: is_single_node.then(|| child_val.as_handle()).flatten(),
     })
 }
+
+/// Dispatch a non-bubbling `load` event on any directly inserted connected `<style>` elements.
+pub(crate) fn maybe_fire_connected_style_load(
+    vm: &mut Vm,
+    doc_id: Option<u32>,
+    moved: &[ElementHandle],
+) {
+    let style_handles: Vec<ElementHandle> = with_doc_dom(vm, doc_id, |state| {
+        moved
+            .iter()
+            .filter(|h| {
+                state
+                    .dom
+                    .get(h.slot)
+                    .and_then(|n| n.tag())
+                    .is_some_and(|t| t.eq_ignore_ascii_case("style"))
+            })
+            .cloned()
+            .collect()
+    })
+    .unwrap_or_default();
+    for handle in style_handles {
+        let _ = crate::js::events_dispatch::dispatch_event_with_options(
+            handle, "load", false, false, vm,
+        );
+    }
+}

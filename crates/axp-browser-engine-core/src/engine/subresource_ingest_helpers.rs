@@ -16,6 +16,17 @@ pub(super) fn resolve_url_against_base(base_url: &str, raw: &str) -> String {
         .map_or_else(|| trimmed.to_owned(), |u| u.to_string())
 }
 
+pub(super) fn is_data_url(url: &str) -> bool {
+    url.get(..5)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("data:"))
+}
+
+pub(super) fn find_element_slot(dom: &crate::dom::SlabDom, tag: &str) -> Option<u32> {
+    dom.iter_slots()
+        .find(|slot| slot.tag().is_some_and(|t| t.eq_ignore_ascii_case(tag)))
+        .map(|slot| slot.slot_index)
+}
+
 /// Collect and mark unstarted connected `<script src=...>` slots matching `raw_url`.
 ///
 /// Returns `(has_any_matching_slot, newly_executed_slots)` where clones and fragment-parsed
@@ -214,6 +225,33 @@ pub(super) fn dispatch_single_script_slot_event(
     );
 }
 
+pub(super) fn find_matching_dynamic_tag_slots(
+    frame: &FrameState,
+    tag_name: &str,
+    raw_url: &str,
+) -> Vec<(u32, u32)> {
+    let resolved = resolve_url_against_base(&frame.url, raw_url);
+    frame
+        .dom
+        .iter_slots()
+        .filter_map(|slot| {
+            if !slot.tag().is_some_and(|t| t.eq_ignore_ascii_case(tag_name))
+                || (!tag_name.eq_ignore_ascii_case("img")
+                    && !frame.dom.is_connected(slot.slot_index))
+                || frame
+                    .completed_script_slots
+                    .contains(&(slot.slot_index, slot.generation))
+            {
+                return None;
+            }
+            let src = slot.attr("src")?.trim();
+            let slot_resolved = resolve_url_against_base(&frame.url, src);
+            (slot_resolved == resolved || src == raw_url)
+                .then_some((slot.slot_index, slot.generation))
+        })
+        .collect()
+}
+
 /// Apply Fetch ORB, `nosniff`, and ES module MIME checks before executing a script response.
 pub(super) fn should_block_script_response(
     doc_url: &str,
@@ -347,6 +385,24 @@ pub(super) fn attach_oopif_remote_child(
     }
 }
 
+fn strip_css_comments(css: &str) -> std::borrow::Cow<'_, str> {
+    if !css.contains("/*") {
+        return std::borrow::Cow::Borrowed(css);
+    }
+    let mut out = String::with_capacity(css.len());
+    let mut rest = css;
+    while let Some(start) = rest.find("/*") {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 2..];
+        let Some(end) = after.find("*/") else {
+            return std::borrow::Cow::Owned(out);
+        };
+        rest = &after[end + 2..];
+    }
+    out.push_str(rest);
+    std::borrow::Cow::Owned(out)
+}
+
 fn extract_font_face_blocks(css: &str) -> Vec<&str> {
     let mut blocks = Vec::new();
     let mut rest = css;
@@ -377,7 +433,8 @@ fn extract_font_face_blocks(css: &str) -> Vec<&str> {
 /// register them on `frame.font_faces`, decode inline `data:` URLs immediately, and queue
 /// deduplicated `WireSubresourceKind::Font` hints.
 pub(super) fn register_font_faces_from_css(frame: &mut FrameState, css: &str, base_url: &str) {
-    for block in extract_font_face_blocks(css) {
+    let cleaned = strip_css_comments(css);
+    for block in extract_font_face_blocks(cleaned.as_ref()) {
         let Some(mut rule) = crate::font_face::parse_font_face_rule(block) else {
             continue;
         };
@@ -408,6 +465,7 @@ pub(super) fn register_font_faces_from_css(frame: &mut FrameState, css: &str, ba
                 Some(sfnt) => {
                     rule.bytes = Some(sfnt);
                     rule.load_state = crate::font_face::FontFaceLoadState::Loaded;
+                    frame.font_faces_epoch = frame.font_faces_epoch.saturating_add(1);
                     frame.styles_dirty = true;
                     frame.layout_dirty = true;
                 }
@@ -423,6 +481,8 @@ pub(super) fn register_font_faces_from_css(frame: &mut FrameState, css: &str, ba
         frame.font_faces.register(rule);
         let dedup_key = format!("font:{raw_url}");
         if frame.seen_subresource_urls.insert(dedup_key) {
+            frame.pending_font_urls.insert(raw_url.clone());
+            frame.font_wait_ticks = 0;
             frame
                 .pending_tick_subresources
                 .push(axp_browser_ipc::WireSubresourceHint::get(
@@ -459,7 +519,8 @@ pub(super) fn has_injected_stylesheet(dom: &crate::dom::SlabDom, resolved_url: &
     })
 }
 
-/// Append an external stylesheet into `dom` as `<style data-axp-src="...">` if not already present.
+/// Insert an external stylesheet into `dom` as `<style data-axp-src="...">` in document order
+/// if not already present.
 pub(super) fn inject_external_stylesheet_into_dom(
     dom: &mut crate::dom::SlabDom,
     doc_url: &str,
@@ -472,29 +533,133 @@ pub(super) fn inject_external_stylesheet_into_dom(
     let wrapped =
         super::frame_state::wrap_stylesheet_media_query(dom, doc_url, stylesheet_base_url, raw_css);
     let effective_css = wrapped.as_deref().unwrap_or(raw_css);
-    let parent = dom
-        .iter_slots()
-        .find(|s| s.tag().is_some_and(|t| t.eq_ignore_ascii_case("head")))
-        .or_else(|| {
-            dom.iter_slots()
-                .find(|s| s.tag().is_some_and(|t| t.eq_ignore_ascii_case("html")))
-        })
-        .map_or_else(|| dom.document_slot(), |s| s.slot_index);
+    let style_slot =
+        insert_external_stylesheet_in_order(dom, doc_url, Some(stylesheet_base_url), effective_css);
+    if let Some(node) = dom.get_mut(style_slot) {
+        node.set_attr("data-axp-src", stylesheet_base_url.to_string());
+    }
+    crate::css::set_style_base_url(dom, style_slot, stylesheet_base_url.to_owned());
+    dom.mark_full_style_dirty();
+    true
+}
+
+/// Scan connected inline `<style>` elements (outside `<template>`) and register any
+/// `@font-face` rules against `frame.url`.
+pub(super) fn register_inline_style_font_faces(frame: &mut FrameState) {
+    let base_url = frame.url.clone();
+    let mut styles = Vec::new();
+    let mut stack = vec![frame.dom.document_slot()];
+    let mut visited = 0usize;
+    while let Some(idx) = stack.pop() {
+        if visited >= 200_000 {
+            break;
+        }
+        let Some(slot) = frame.dom.get(idx) else {
+            continue;
+        };
+        visited = visited.saturating_add(1);
+        if slot
+            .tag()
+            .is_some_and(|t| t.eq_ignore_ascii_case("template"))
+        {
+            continue;
+        }
+        if slot.tag().is_some_and(|t| t.eq_ignore_ascii_case("style")) {
+            let mut css = String::new();
+            for &child_idx in &slot.children {
+                if let Some(child) = frame.dom.get(child_idx)
+                    && let crate::dom::NodeKind::Text(ref t) = child.kind
+                {
+                    css.push_str(t);
+                }
+            }
+            if css.contains('@') {
+                styles.push(css);
+            }
+            continue;
+        }
+        if matches!(
+            slot.kind,
+            crate::dom::NodeKind::Element { .. } | crate::dom::NodeKind::Document
+        ) {
+            for &child in slot.children.iter().rev() {
+                stack.push(child);
+            }
+        }
+    }
+    for css in styles {
+        register_font_faces_from_css(frame, &css, &base_url);
+    }
+}
+
+/// Record resolved URLs of pending `<link rel="stylesheet">` hints on `frame`.
+pub(super) fn seed_pending_stylesheet_urls(
+    frame: &mut FrameState,
+    hints: &[axp_browser_ipc::WireSubresourceHint],
+) {
+    for hint in hints {
+        if hint.kind != axp_browser_ipc::WireSubresourceKind::Stylesheet {
+            continue;
+        }
+        let raw = hint.raw_url.trim();
+        if raw.is_empty() || is_data_url(raw) {
+            continue;
+        }
+        let resolved = resolve_url_against_base(&frame.url, raw);
+        frame.pending_stylesheet_urls.insert(resolved);
+    }
+}
+
+/// Insert an external stylesheet `<style>` element immediately after the last matching
+/// `<link rel="stylesheet" href="...">` element so cascade order matches DOM document order.
+pub(super) fn insert_external_stylesheet_in_order(
+    dom: &mut crate::dom::SlabDom,
+    base_url: &str,
+    raw_url: Option<&str>,
+    css: &str,
+) -> u32 {
+    let anchor = raw_url.and_then(|url| find_last_stylesheet_link_anchor(dom, base_url, url));
+    let Some((parent, next_sibling)) = anchor else {
+        return super::frame_state::append_external_stylesheet(dom, css);
+    };
     let style_slot = dom.alloc_slot(
         crate::dom::NodeKind::Element {
             tag: "style".to_owned(),
         },
-        vec![("data-axp-src".to_owned(), stylesheet_base_url.to_owned())],
-    );
-    let text_slot = dom.alloc_slot(
-        crate::dom::NodeKind::Text(effective_css.to_owned()),
         Vec::new(),
     );
+    let text_slot = dom.alloc_slot(crate::dom::NodeKind::Text(css.to_owned()), Vec::new());
     dom.append_child(style_slot, text_slot);
-    dom.append_child(parent, style_slot);
-    crate::css::set_style_base_url(dom, style_slot, stylesheet_base_url.to_owned());
-    dom.mark_full_style_dirty();
-    true
+    if next_sibling != crate::dom::NO_NODE {
+        let _ = dom.insert_before(parent, style_slot, next_sibling);
+    } else {
+        dom.append_child(parent, style_slot);
+    }
+    style_slot
+}
+
+fn find_last_stylesheet_link_anchor(
+    dom: &crate::dom::SlabDom,
+    base_url: &str,
+    raw_url: &str,
+) -> Option<(u32, u32)> {
+    let resolved = resolve_url_against_base(base_url, raw_url);
+    let mut last_match = None;
+    for slot in dom.iter_slots() {
+        if slot.parent == crate::dom::NO_NODE
+            || !slot.tag().is_some_and(|t| t.eq_ignore_ascii_case("link"))
+            || !super::bench_subresources::is_stylesheet_rel(slot.attr("rel"))
+        {
+            continue;
+        }
+        let Some(href) = slot.attr("href").map(str::trim).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        if href == raw_url || resolve_url_against_base(base_url, href) == resolved {
+            last_match = Some((slot.parent, slot.next_sibling));
+        }
+    }
+    last_match
 }
 
 /// Inject an arrived external stylesheet into any matching `child_frames` documents and queue
@@ -558,22 +723,7 @@ pub(super) fn ingest_stylesheet_into_child_frames(
             &env,
         ));
     }
-    for resolved in nested_imports {
-        if frame.pending_tick_subresources.len() >= max_hints {
-            break;
-        }
-        if frame
-            .seen_subresource_urls
-            .insert(format!("cssimport:{resolved}"))
-        {
-            frame
-                .pending_tick_subresources
-                .push(axp_browser_ipc::WireSubresourceHint::get(
-                    axp_browser_ipc::WireSubresourceKind::Stylesheet,
-                    resolved,
-                ));
-        }
-    }
+    queue_nested_import_hints(frame, nested_imports, max_hints);
     matched
 }
 
@@ -608,7 +758,7 @@ pub(super) fn ingest_stylesheet_body_and_imports(
         );
     } else {
         let style_slot =
-            super::frame_state::append_external_stylesheet(&mut frame.dom, effective_css);
+            insert_external_stylesheet_in_order(&mut frame.dom, &frame.url, raw_url, effective_css);
         crate::css::set_style_base_url(&mut frame.dom, style_slot, stylesheet_base_url.to_owned());
         if is_pending_import {
             crate::css::insert_imported_stylesheet(
@@ -627,20 +777,7 @@ pub(super) fn ingest_stylesheet_body_and_imports(
         parent_depth,
         &env,
     );
-    for resolved in nested {
-        if frame.pending_tick_subresources.len() >= max_hints {
-            break;
-        }
-        if frame
-            .seen_subresource_urls
-            .insert(format!("cssimport:{resolved}"))
-        {
-            frame
-                .pending_tick_subresources
-                .push(axp_browser_ipc::WireSubresourceHint::get(
-                    axp_browser_ipc::WireSubresourceKind::Stylesheet,
-                    resolved,
-                ));
-        }
-    }
+    queue_nested_import_hints(frame, nested, max_hints);
 }
+
+use super::subresource_hints::queue_nested_import_hints;

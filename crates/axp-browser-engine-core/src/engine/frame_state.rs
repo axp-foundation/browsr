@@ -12,6 +12,7 @@ use super::frame_state_scripts::elapsed_us;
 use super::frame_tree::EngineFrameTree;
 pub(super) use super::ime::ImeTraceEvent;
 use super::subresource_ingest::resolve_url_against_base;
+use super::subresource_ingest_helpers::{find_element_slot, is_data_url};
 use crate::css::{
     InteractionState, MediaEnv, StyleMap, compute_styles, recompute_styles_incremental,
 };
@@ -96,6 +97,8 @@ pub(super) struct FrameState {
     pub(super) pending_cancelled_fetch_ids: Vec<u64>,
     pub(super) pending_cookie_writes: Vec<(String, String)>,
     pub(super) pending_child_storage_writes: Vec<(String, String, Option<String>)>,
+    /// Site of the top-level page when it runs in another process.
+    pub(super) remote_top_site: Option<String>,
     pub(super) pending_cross_process_messages: Vec<axp_browser_ipc::WireCrossProcessMessage>,
     pub(super) pending_idb_ops: Vec<axp_browser_ipc::WireIdbOp>,
     pub(super) pending_realtime_commands: Vec<axp_browser_ipc::WireRealtimeCommand>,
@@ -119,9 +122,13 @@ pub(super) struct FrameState {
     pub(super) pending_navigation: Option<(String, bool)>,
     pub(super) cosmetic_selectors: Vec<String>,
     pub(super) font_faces: crate::font_face::FontFaceRegistry,
+    pub(super) font_faces_epoch: u64,
     pub(super) resource_epoch: u64,
     pub(super) shared_images: Option<Arc<crate::images::DecodedImageCache>>,
     pub(super) shared_layout: Option<crate::js::SharedLayoutSnapshot>,
+    pub(super) pending_font_urls: HashSet<String>,
+    pub(super) pending_stylesheet_urls: HashSet<String>,
+    pub(super) font_wait_ticks: u8,
 }
 
 impl FrameState {
@@ -260,7 +267,6 @@ pub(super) struct BuiltDocumentState {
     pub(super) pending_realtime_commands: Vec<axp_browser_ipc::WireRealtimeCommand>,
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn take_frame_turn(
     frame: &mut FrameState,
     local_storage: &mut HashMap<String, String>,
@@ -273,6 +279,8 @@ pub(super) fn take_frame_turn(
         frame_tree: std::mem::take(&mut frame.frame_tree),
         layout_resources: frame.layout_resources(),
         shared_layout: None,
+        font_faces: None,
+        images: None,
     }
 }
 
@@ -301,10 +309,7 @@ pub(super) fn build_document_state(
     }
     let (outcome, last_script_error, mut child_frames, mut frame_tree, js_actor) = if has_scripts {
         let mut actor = JsRealmActor::new(document_epoch);
-        let idb_seed = pending_idb_seed;
-        if !idb_seed.is_empty() {
-            actor.set_idb_seed(idb_seed);
-        }
+        actor.set_idb_seed(pending_idb_seed);
         let turn_state = TurnState {
             dom: std::mem::take(&mut dom),
             local_storage: std::mem::take(local_storage),
@@ -313,6 +318,8 @@ pub(super) fn build_document_state(
             frame_tree: initial_tree,
             layout_resources: crate::js::LayoutResources::default(),
             shared_layout: None,
+            font_faces: None,
+            images: None,
         };
         let (returned, outcome, err) = actor.eval_document_scripts(
             turn_state,
@@ -341,7 +348,7 @@ pub(super) fn build_document_state(
             None,
             HashMap::new(),
             initial_tree,
-            None,
+            JsRealmActor::with_idb_seed(document_epoch, pending_idb_seed),
         )
     };
     let script_us = if has_scripts {
@@ -449,6 +456,60 @@ pub(super) fn discover_subresource_hints(
         }
     }
     hints
+}
+
+pub(super) fn enqueue_static_srcdoc_iframes(frame: &mut FrameState, max_hints: usize) {
+    let base_url = frame.url.clone();
+    let targets: Vec<(u32, u32, bool)> = frame
+        .child_frames
+        .iter()
+        .filter(|(slot, c)| {
+            !c.loaded && c.url == "about:srcdoc" && !frame.pending_iframes.contains_key(slot)
+        })
+        .map(|(&slot, c)| (slot, c.generation, c.allow_scripts))
+        .collect();
+    for (slot_index, generation, allow_scripts) in targets {
+        if let Some(len) = frame
+            .dom
+            .get_checked(slot_index, generation)
+            .and_then(|s| s.attr("srcdoc").map(str::len))
+        {
+            frame
+                .seen_subresource_urls
+                .insert(format!("srcdoc:{slot_index}:{generation}:{len}"));
+        }
+        let (pending_script_urls, pending_script_order, import_map) = if allow_scripts {
+            let manifest = frame
+                .child_frames
+                .get(&slot_index)
+                .map(|c| super::bench::collect_ordered_scripts(&c.dom, &base_url));
+            if let Some(manifest) = manifest {
+                let im = Arc::new(manifest.import_map);
+                let missing = super::subresource_ingest::collect_iframe_missing_scripts(
+                    frame,
+                    &im,
+                    &manifest.entries,
+                    &base_url,
+                    max_hints,
+                );
+                (missing, manifest.entries, im)
+            } else {
+                (HashSet::new(), Vec::new(), Arc::new(ImportMap::default()))
+            }
+        } else {
+            (HashSet::new(), Vec::new(), Arc::new(ImportMap::default()))
+        };
+        frame.pending_iframes.insert(
+            slot_index,
+            PendingIframeLoad {
+                generation,
+                resolved_url: "about:srcdoc".to_owned(),
+                pending_script_urls,
+                pending_script_order,
+                import_map,
+            },
+        );
+    }
 }
 
 pub(super) fn seed_seen_subresources(
@@ -711,11 +772,6 @@ fn pick_best_candidate(cands: &[(f32, &str)], target: f32) -> Option<String> {
         .map(|(_, url)| (*url).to_owned())
 }
 
-fn is_data_url(url: &str) -> bool {
-    url.get(..5)
-        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("data:"))
-}
-
 pub(super) fn append_external_stylesheet(dom: &mut SlabDom, css: &str) -> u32 {
     let parent = find_element_slot(dom, "head")
         .or_else(|| find_element_slot(dom, "html"))
@@ -732,58 +788,8 @@ pub(super) fn append_external_stylesheet(dom: &mut SlabDom, css: &str) -> u32 {
     style_slot
 }
 
-/// Wrap external stylesheet CSS in `@media <query> { ... }` when every matching
-/// `<link rel="stylesheet" href="...">` element restricts its media attribute.
-pub(super) fn wrap_stylesheet_media_query(
-    dom: &SlabDom,
-    base_url: &str,
-    raw_url: &str,
-    css: &str,
-) -> Option<String> {
-    let resolved = super::subresource_ingest::resolve_url_against_base(base_url, raw_url);
-    let mut media_queries = Vec::new();
-    let mut matched = false;
-    for slot in dom.iter_slots() {
-        if !slot.tag().is_some_and(|t| t.eq_ignore_ascii_case("link")) {
-            continue;
-        }
-        if !is_stylesheet_rel(slot.attr("rel")) {
-            continue;
-        }
-        let Some(href) = slot.attr("href").map(str::trim).filter(|s| !s.is_empty()) else {
-            continue;
-        };
-        if href != raw_url
-            && super::subresource_ingest::resolve_url_against_base(base_url, href) != resolved
-        {
-            continue;
-        }
-        matched = true;
-        let media = slot.attr("media").map(str::trim).unwrap_or("");
-        if media.is_empty() || media.eq_ignore_ascii_case("all") {
-            return None;
-        }
-        if !media_queries
-            .iter()
-            .any(|m: &String| m.eq_ignore_ascii_case(media))
-        {
-            media_queries.push(media.to_owned());
-        }
-    }
-    if !matched || media_queries.is_empty() {
-        return None;
-    }
-    let query = media_queries.join(", ");
-    Some(format!("@media {query} {{\n{css}\n}}"))
-}
-
-fn find_element_slot(dom: &SlabDom, tag: &str) -> Option<u32> {
-    dom.iter_slots()
-        .find(|slot| slot.tag().is_some_and(|t| t.eq_ignore_ascii_case(tag)))
-        .map(|slot| slot.slot_index)
-}
-
 pub(super) use super::frame_font::primary_document_font_style;
+pub(super) use super::subresource_hints::wrap_stylesheet_media_query;
 
 pub(super) use super::frame_state_scripts::{
     SubresourceKind, apply_isolated_scripts_to_frame, apply_script_to_frame,

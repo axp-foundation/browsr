@@ -5,16 +5,17 @@ use std::collections::HashMap;
 use crate::css::{
     AspectRatio, BackgroundImage, Color, ComputedStyle, CustomPropScope, Display, FlexDirection,
     FlexWrap, FontFeatureSetting, GridTrack, GridTrackBound, Length, Position, TextShadow,
-    Visibility, all_properties, format_background_box, format_background_image,
-    format_background_position, format_background_repeat, format_background_size,
-    format_border_image_repeat, format_border_radii, format_border_side, format_box_shadows,
-    format_clip_path, format_corner_radius, format_filter_with_current, format_grid_auto_tracks,
-    format_mask_image, format_object_fit, format_object_position, format_outline,
-    format_outline_offset, format_single_background_image, format_transform_matrix,
-    format_transform_origin,
+    Visibility, all_properties, format_border_image_repeat, format_border_radii,
+    format_border_side, format_box_shadows, format_clip_path, format_corner_radius,
+    format_filter_with_current, format_grid_auto_tracks, format_mask_image, format_object_fit,
+    format_object_position, format_outline, format_outline_offset,
+    format_single_background_image_with_scheme, format_transform_matrix, format_transform_origin,
 };
 
 use super::computed_style::ComputedStyleData;
+use super::computed_style_logical::{
+    is_dark_color_scheme, lookup_wave1_background_props, populate_logical_properties,
+};
 
 const DEFAULT_COLOR: Color = Color {
     r: 0,
@@ -51,8 +52,29 @@ pub(super) fn serialize_computed_style(
     ] {
         push(k, format_px(v));
     }
-    push("row-gap", format_gap(s.row_gap));
-    push("column-gap", format_gap(s.column_gap));
+    push(
+        "padding",
+        super::style_canon::format_four_sides_shortest(
+            &format_px(s.padding.top),
+            &format_px(s.padding.right),
+            &format_px(s.padding.bottom),
+            &format_px(s.padding.left),
+        ),
+    );
+    push("row-gap", format_gap(s.row_gap, s.row_gap_is_normal));
+    push(
+        "column-gap",
+        format_gap(s.column_gap, s.column_gap_is_normal),
+    );
+    push(
+        "interpolate-size",
+        if s.interpolate_size_allow_keywords {
+            "allow-keywords"
+        } else {
+            "numeric-only"
+        }
+        .to_owned(),
+    );
     lookup_wave1_border_and_outline_props(s, &mut push);
     lookup_wave1_background_and_effect_props(s, &mut push);
     lookup_wave1_text_props(s, &mut push);
@@ -73,6 +95,13 @@ pub(super) fn serialize_computed_style(
             props.insert(k.clone(), v.clone());
         }
     }
+    finalize_color_and_emphasis_defaults(s, &mut props, &mut ordered_keys);
+    super::computed_style_logical::resolve_perspective_origin_computed(
+        &mut props,
+        &mut ordered_keys,
+        box_w,
+        box_h,
+    );
     for meta in all_properties() {
         if meta.is_shorthand || props.contains_key(meta.name) {
             continue;
@@ -87,7 +116,32 @@ pub(super) fn serialize_computed_style(
     }
 }
 
-use super::computed_style_serialize::populate_logical_properties;
+fn finalize_color_and_emphasis_defaults(
+    s: &ComputedStyle,
+    props: &mut HashMap<String, String>,
+    ordered_keys: &mut Vec<String>,
+) {
+    let cur = format_color(s.color.unwrap_or(DEFAULT_COLOR));
+    for key in ["caret-color", "text-emphasis-color"] {
+        if !props.contains_key(key) {
+            ordered_keys.push(key.to_owned());
+            props.insert(key.to_owned(), cur.clone());
+        }
+    }
+    if !props.contains_key("text-emphasis") {
+        let emp_style = props
+            .get("text-emphasis-style")
+            .map_or("none", String::as_str);
+        let emp_color = props
+            .get("text-emphasis-color")
+            .map_or(cur.as_str(), String::as_str);
+        ordered_keys.push("text-emphasis".to_owned());
+        props.insert(
+            "text-emphasis".to_owned(),
+            format!("{emp_style} {emp_color}"),
+        );
+    }
+}
 
 fn lookup_box_style_prop(
     s: &ComputedStyle,
@@ -283,48 +337,8 @@ fn lookup_wave1_background_and_effect_props(
     s: &ComputedStyle,
     push: &mut impl FnMut(&str, String),
 ) {
-    if s.background_layers.is_empty() {
-        push("background-image", "none".to_owned());
-        push("background-size", "auto".to_owned());
-        push("background-position", "0% 0%".to_owned());
-        push("background-position-x", "0%".to_owned());
-        push("background-position-y", "0%".to_owned());
-        push("background-repeat", "repeat".to_owned());
-        push("background-origin", "padding-box".to_owned());
-        push("background-clip", "border-box".to_owned());
-    } else {
-        let images: Vec<_> = s
-            .background_layers
-            .iter()
-            .map(|l| l.image.clone())
-            .collect();
-        let sizes: Vec<_> = s.background_layers.iter().map(|l| l.size).collect();
-        let positions: Vec<_> = s.background_layers.iter().map(|l| l.position).collect();
-        let repeats: Vec<_> = s.background_layers.iter().map(|l| l.repeat).collect();
-        let origins: Vec<_> = s.background_layers.iter().map(|l| l.origin).collect();
-        let clips: Vec<_> = s.background_layers.iter().map(|l| l.clip).collect();
-        push("background-image", format_background_image(&images));
-        push("background-size", format_background_size(&sizes));
-        push(
-            "background-position",
-            format_background_position(&positions),
-        );
-        let pos_x = positions
-            .iter()
-            .map(|p| format_length(p.x))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let pos_y = positions
-            .iter()
-            .map(|p| format_length(p.y))
-            .collect::<Vec<_>>()
-            .join(", ");
-        push("background-position-x", pos_x);
-        push("background-position-y", pos_y);
-        push("background-repeat", format_background_repeat(&repeats));
-        push("background-origin", format_background_box(&origins));
-        push("background-clip", format_background_box(&clips));
-    }
+    let is_dark = is_dark_color_scheme(s);
+    lookup_wave1_background_props(s, is_dark, push);
     push("object-fit", format_object_fit(s.object_fit).to_owned());
     push("object-position", format_object_position(s.object_position));
     push("clip-path", format_clip_path(&s.clip_path));
@@ -344,11 +358,14 @@ fn lookup_wave1_background_and_effect_props(
         .list_style_image
         .as_deref()
         .unwrap_or(&BackgroundImage::None);
-    push("list-style-image", format_single_background_image(list_img));
+    push(
+        "list-style-image",
+        format_single_background_image_with_scheme(list_img, is_dark),
+    );
     if let Some(ref bi) = s.border_image {
         push(
             "border-image-source",
-            format_single_background_image(&bi.source),
+            format_single_background_image_with_scheme(&bi.source, is_dark),
         );
         push(
             "border-image-repeat",
@@ -395,9 +412,13 @@ fn lookup_wave1_text_props(s: &ComputedStyle, push: &mut impl FnMut(&str, String
     );
     push(
         "text-decoration-thickness",
-        s.text_decoration
-            .thickness
-            .map_or_else(|| "auto".to_owned(), format_px),
+        if s.text_decoration.thickness_from_font {
+            "from-font".to_owned()
+        } else {
+            s.text_decoration
+                .thickness
+                .map_or_else(|| "auto".to_owned(), format_px)
+        },
     );
     push(
         "text-underline-offset",
@@ -463,10 +484,14 @@ fn lookup_flex_grid_style_prop(s: &ComputedStyle, push: &mut impl FnMut(&str, St
     push("aspect-ratio", format_aspect_ratio(s.aspect_ratio));
     push(
         "gap",
-        if s.row_gap == s.column_gap {
-            format_gap(s.row_gap)
+        if s.row_gap_is_normal == s.column_gap_is_normal && s.row_gap == s.column_gap {
+            format_gap(s.row_gap, s.row_gap_is_normal)
         } else {
-            format!("{} {}", format_gap(s.row_gap), format_gap(s.column_gap))
+            format!(
+                "{} {}",
+                format_gap(s.row_gap, s.row_gap_is_normal),
+                format_gap(s.column_gap, s.column_gap_is_normal)
+            )
         },
     );
     push("flex-grow", format_num(s.flex_grow));
@@ -571,6 +596,18 @@ fn lookup_gap10_style_props(s: &ComputedStyle, push: &mut impl FnMut(&str, Strin
         ),
     );
     push("quotes", s.quotes.to_css());
+    let c_name = s.container_name.as_deref().unwrap_or("none");
+    let c_type = s.container_type.as_deref().unwrap_or("normal");
+    push("container-name", c_name.to_owned());
+    push("container-type", c_type.to_owned());
+    push(
+        "container",
+        if c_type == "normal" {
+            c_name.to_owned()
+        } else {
+            format!("{c_name} / {c_type}")
+        },
+    );
 }
 
 fn lookup_gap11_style_props(s: &ComputedStyle, push: &mut impl FnMut(&str, String)) {
@@ -607,56 +644,44 @@ fn lookup_gap11_style_props(s: &ComputedStyle, push: &mut impl FnMut(&str, Strin
         );
     }
     if let Some(ref a) = s.animation {
+        let name = format_animation_name_list(std::slice::from_ref(&a.name));
+        let dur = format_time_list_ms(&[a.duration_ms]);
+        let delay = format_time_list_ms(&[a.delay_ms]);
+        let fill = format_animation_fill_mode_list(&[a.fill_mode]);
+        let tf = format_timing_function_list(&[a.timing_function]);
+        let iter = format_animation_iteration_count_list(&[a.iteration_count]);
+        let dir = format_animation_direction_list(&[a.direction]);
+        let play = format_animation_play_state_list(&[a.play_state]);
         push(
-            "animation-name",
-            format_animation_name_list(std::slice::from_ref(&a.name)),
+            "animation",
+            format!("{dur} {tf} {delay} {iter} {dir} {fill} {play} {name}"),
         );
-        push("animation-duration", format_time_list_ms(&[a.duration_ms]));
-        push("animation-delay", format_time_list_ms(&[a.delay_ms]));
-        push(
-            "animation-fill-mode",
-            format_animation_fill_mode_list(&[a.fill_mode]),
-        );
-        push(
-            "animation-timing-function",
-            format_timing_function_list(&[a.timing_function]),
-        );
-        push(
-            "animation-iteration-count",
-            format_animation_iteration_count_list(&[a.iteration_count]),
-        );
-        push(
-            "animation-direction",
-            format_animation_direction_list(&[a.direction]),
-        );
-        push(
-            "animation-play-state",
-            format_animation_play_state_list(&[a.play_state]),
-        );
+        push("animation-name", name);
+        push("animation-duration", dur);
+        push("animation-delay", delay);
+        push("animation-fill-mode", fill);
+        push("animation-timing-function", tf);
+        push("animation-iteration-count", iter);
+        push("animation-direction", dir);
+        push("animation-play-state", play);
     } else {
+        let fill = format_animation_fill_mode_list(&[AnimationFillMode::None]);
+        let tf = format_timing_function_list(&[TimingFunction::Ease]);
+        let iter = format_animation_iteration_count_list(&[AnimationIterationCount::Finite(1.0)]);
+        let dir = format_animation_direction_list(&[AnimationDirection::Normal]);
+        let play = format_animation_play_state_list(&[AnimationPlayState::Running]);
+        push(
+            "animation",
+            format!("0s {tf} 0s {iter} {dir} {fill} {play} none"),
+        );
         push("animation-name", "none".to_owned());
         push("animation-duration", "0s".to_owned());
         push("animation-delay", "0s".to_owned());
-        push(
-            "animation-fill-mode",
-            format_animation_fill_mode_list(&[AnimationFillMode::None]),
-        );
-        push(
-            "animation-timing-function",
-            format_timing_function_list(&[TimingFunction::Ease]),
-        );
-        push(
-            "animation-iteration-count",
-            format_animation_iteration_count_list(&[AnimationIterationCount::Finite(1.0)]),
-        );
-        push(
-            "animation-direction",
-            format_animation_direction_list(&[AnimationDirection::Normal]),
-        );
-        push(
-            "animation-play-state",
-            format_animation_play_state_list(&[AnimationPlayState::Running]),
-        );
+        push("animation-fill-mode", fill);
+        push("animation-timing-function", tf);
+        push("animation-iteration-count", iter);
+        push("animation-direction", dir);
+        push("animation-play-state", play);
     }
 }
 
@@ -694,7 +719,20 @@ pub(super) fn format_length(l: Length) -> String {
         Length::Vh(v) => format!("{}vh", format_num(v)),
         Length::Vmin(v) => format!("{}vmin", format_num(v)),
         Length::Vmax(v) => format!("{}vmax", format_num(v)),
-        Length::Calc { px, pct } => format!("calc({}% + {}px)", format_num(pct), format_num(px)),
+        Length::Calc { px, pct } => {
+            if px.abs() < 1e-4 {
+                format!("{}%", format_num(pct))
+            } else if pct.abs() < 1e-4 {
+                format_px(px)
+            } else {
+                let sign = if px < 0.0 { "-" } else { "+" };
+                format!(
+                    "calc({}% {sign} {}px)",
+                    format_num(pct),
+                    format_num(px.abs())
+                )
+            }
+        }
         Length::Math(id) => crate::css::format_calc(id),
         Length::MinContent => "min-content".to_owned(),
         Length::MaxContent => "max-content".to_owned(),
@@ -707,8 +745,8 @@ pub(super) fn format_px(n: f32) -> String {
     format!("{}px", format_num(n))
 }
 
-fn format_gap(n: f32) -> String {
-    if n.abs() <= 1e-6 {
+fn format_gap(n: f32, is_normal: bool) -> String {
+    if is_normal {
         "normal".to_owned()
     } else {
         format_px(n)

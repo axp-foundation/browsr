@@ -102,7 +102,9 @@ pub fn compute_layout_with_resources<'f>(
     let pseudo_styles =
         compute_pseudo_styles(dom, styles, &media_env, &InteractionState::default());
     let pseudos = (!pseudo_styles.is_empty()).then_some(&pseudo_styles);
-    let tree = build_box_tree_with_resources(dom, styles, pseudos, images, base_url);
+    let cis_styles = super::cis_cache::prepare_cis_styles(dom, styles);
+    let effective_styles = cis_styles.as_ref().unwrap_or(styles);
+    let tree = build_box_tree_with_resources(dom, effective_styles, pseudos, images, base_url);
     let space = ConstraintSpace::from_viewport(safe_viewport);
     let wrapped_resolver = |style: &ComputedStyle, text: &str| {
         let resolver = resolve_font?;
@@ -113,8 +115,10 @@ pub fn compute_layout_with_resources<'f>(
         font_id: None,
         resolve_font: resolve_font.is_some().then_some(&wrapped_resolver),
     };
-    let Some(placed) = layout_box_tree_with_fonts(&tree, styles, space, fonts) else {
+    let Some(placed) = layout_box_tree_with_fonts(&tree, effective_styles, space, fonts) else {
         return LayoutTree::new(safe_viewport, Vec::new(), dom.slot_capacity());
     };
-    fragment_to_layout_tree(&tree, &placed, dom, styles, safe_viewport)
+    let layout = fragment_to_layout_tree(&tree, &placed, dom, effective_styles, safe_viewport);
+    super::cis_cache::record_cis_from_layout(dom, styles, &layout);
+    layout
 }

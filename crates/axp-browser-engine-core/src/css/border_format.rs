@@ -206,14 +206,16 @@ pub fn format_color_css(c: Color) -> String {
     if c.a == 255 {
         format!("rgb({}, {}, {})", c.r, c.g, c.b)
     } else {
-        format!(
-            "rgba({}, {}, {}, {})",
-            c.r,
-            c.g,
-            c.b,
-            fmt_num(f32::from(c.a) / 255.0)
-        )
+        format!("rgba({}, {}, {}, {})", c.r, c.g, c.b, fmt_alpha(c.a))
     }
+}
+
+/// Format an 8-bit alpha with two decimals when they round-trip, and with three otherwise (CSSOM).
+fn fmt_alpha(alpha: u8) -> String {
+    let exact = f32::from(alpha) / 255.0;
+    let short = (exact * 100.0).round() / 100.0;
+    let round_trips = (short * 255.0).round() == f32::from(alpha);
+    fmt_num(if round_trips { short } else { exact })
 }
 
 /// Format a [`BorderSide`] shorthand string.

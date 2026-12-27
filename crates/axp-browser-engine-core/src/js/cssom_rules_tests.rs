@@ -275,3 +275,41 @@ fn page_rule_sanity_check() {
         "#,
     );
 }
+
+#[test]
+fn keyframes_and_media_edits_reach_the_sheet() {
+    eval_ok(
+        r#"<!doctype html><head><style>
+            @keyframes fade { from { opacity: 0; } to { opacity: 1; } }
+            @media screen { p { color: red; } }
+        </style></head><body></body>"#,
+        r#"
+        var failed = [];
+        function check(cond, label) { if (!cond) failed.push(label); }
+
+        var sheet = document.styleSheets[0];
+        var kf = sheet.cssRules[0];
+        kf.name = "glow";
+        kf.appendRule("50% { opacity: 0.5; }");
+        kf.deleteRule("from");
+        kf.findRule("to").style.opacity = "0.9";
+        kf.findRule("50%").keyText = "60%";
+        kf.findRule("60%").keyText = "nonsense";
+        var text = sheet.cssRules[0].cssText;
+        check(sheet.cssRules[0].name === "glow", "name");
+        check(sheet.cssRules[0].cssRules.length === 2, "length");
+        check(text.indexOf("0.9") > 0, "style:" + text);
+        check(text.indexOf("60%") > 0 && text.indexOf("nonsense") < 0, "key:" + text);
+
+        var media = sheet.cssRules[1];
+        sheet.insertRule("b { color: blue; }", 0);
+        media.insertRule("i { color: green; }", 0);
+        media.deleteRule(1);
+        check(sheet.cssRules[0].selectorText === "b", "other rule kept");
+        check(sheet.cssRules[2].cssRules.length === 1, "media length");
+        check(sheet.cssRules[2].cssRules[0].selectorText === "i", "media edit");
+
+        console.log(failed.length === 0 ? "ok" : "fail:" + failed.join(","));
+        "#,
+    );
+}

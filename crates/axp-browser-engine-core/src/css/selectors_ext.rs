@@ -737,6 +737,9 @@ pub(super) fn is_candidate(dom: &SlabDom, slot: &NodeSlot) -> bool {
         && slot.attr("readonly").is_none()
 }
 
+pub(super) use super::selector_pseudo::{
+    ParsedPseudoElem, check_pseudo_class_after_pe, check_pseudo_elem_transition, has_non_printable,
+};
 pub use super::selectors_validity::{is_invalid, is_valid};
 
 #[cfg(test)]

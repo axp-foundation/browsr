@@ -65,6 +65,28 @@ pub fn format_single_background_image(img: &BackgroundImage) -> String {
                 .collect();
             format!("image-set({})", parts.join(", "))
         }
+        BackgroundImage::LightDark(light, dark) => format!(
+            "light-dark({}, {})",
+            format_single_background_image(light),
+            format_single_background_image(dark)
+        ),
+    }
+}
+
+/// Format a single [`BackgroundImage`] resolved against `is_dark` for `light-dark()`.
+///
+/// Per CSS Color 5, `none` selected from `light-dark()` computes to `image(rgba(0, 0, 0, 0))`.
+#[must_use]
+pub fn format_single_background_image_with_scheme(img: &BackgroundImage, is_dark: bool) -> String {
+    match img {
+        BackgroundImage::LightDark(light, dark) => {
+            let chosen = if is_dark { dark } else { light };
+            match chosen.as_ref() {
+                BackgroundImage::None => "image(rgba(0, 0, 0, 0))".to_owned(),
+                other => format_single_background_image_with_scheme(other, is_dark),
+            }
+        }
+        other => format_single_background_image(other),
     }
 }
 
@@ -120,6 +142,41 @@ pub fn format_background_repeat(repeats: &[BackgroundRepeat]) -> String {
         .join(", ")
 }
 
+/// Parse and canonically serialize a comma-separated CSS `background-clip` list.
+///
+/// Supports `border-box`, `padding-box`, `content-box`, `border-area`, `text`,
+/// and the two-keyword pair `border-area text` (in either order, serialized as `border-area text`).
+#[must_use]
+pub fn parse_background_clip(value: &str) -> Option<String> {
+    let mut out = Vec::new();
+    for item in super::values::split_top_level_commas(value.trim())
+        .into_iter()
+        .take(16)
+    {
+        let toks = super::flex_grid::split_top_level_whitespace(item.trim());
+        let layer = match toks.as_slice() {
+            [one] => match one.to_ascii_lowercase().as_str() {
+                "border-box" => "border-box",
+                "padding-box" => "padding-box",
+                "content-box" => "content-box",
+                "border-area" => "border-area",
+                "text" => "text",
+                _ => return None,
+            },
+            [a, b]
+                if (a.eq_ignore_ascii_case("border-area") && b.eq_ignore_ascii_case("text"))
+                    || (a.eq_ignore_ascii_case("text")
+                        && b.eq_ignore_ascii_case("border-area")) =>
+            {
+                "border-area text"
+            }
+            _ => return None,
+        };
+        out.push(layer);
+    }
+    (!out.is_empty()).then(|| out.join(", "))
+}
+
 /// Format a CSS `background-origin` or `background-clip` list.
 #[must_use]
 pub fn format_background_box(boxes: &[BackgroundBox]) -> String {
@@ -135,6 +192,68 @@ pub fn format_background_box(boxes: &[BackgroundBox]) -> String {
         })
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+/// Parse and canonically serialize a comma-separated CSS `background-attachment` list.
+pub(super) fn parse_background_attachment(value: &str) -> Option<String> {
+    let mut out = Vec::new();
+    for item in super::values::split_top_level_commas(value.trim())
+        .into_iter()
+        .take(16)
+    {
+        let kw = match item.trim().to_ascii_lowercase().as_str() {
+            "scroll" => "scroll",
+            "fixed" => "fixed",
+            "local" => "local",
+            _ => return None,
+        };
+        out.push(kw);
+    }
+    (!out.is_empty()).then(|| out.join(", "))
+}
+
+/// Format a comma-separated list of computed axis lengths.
+pub(super) fn format_length_list(lens: &[Length]) -> String {
+    lens.iter()
+        .copied()
+        .map(fmt_len)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Record a canonical computed value for a single independent background longhand.
+pub(super) fn record_bg_longhand(style: &mut super::types::ComputedStyle, prop: &str, val: String) {
+    let lists = style.background_longhands.get_or_insert_with(Box::default);
+    match prop {
+        "background-attachment" => lists.attachment = Some(val),
+        "background-clip" => lists.clip = Some(val),
+        "background-origin" => lists.origin = Some(val),
+        "background-position" => lists.position = Some(val),
+        "background-position-x" => {
+            lists.position_x = Some(val);
+            lists.position = None;
+        }
+        "background-position-y" => {
+            lists.position_y = Some(val);
+            lists.position = None;
+        }
+        "background-repeat" => lists.repeat = Some(val),
+        "background-size" => lists.size = Some(val),
+        _ => {}
+    }
+}
+
+/// Record canonical `background-position`, `background-position-x`, and `background-position-y`.
+pub(super) fn record_bg_position(
+    style: &mut super::types::ComputedStyle,
+    positions: &[BackgroundPosition],
+) {
+    let xs: Vec<Length> = positions.iter().map(|p| p.x).collect();
+    let ys: Vec<Length> = positions.iter().map(|p| p.y).collect();
+    let lists = style.background_longhands.get_or_insert_with(Box::default);
+    lists.position = Some(format_background_position(positions));
+    lists.position_x = Some(format_length_list(&xs));
+    lists.position_y = Some(format_length_list(&ys));
 }
 
 /// Format CSS `object-fit`.
@@ -577,5 +696,36 @@ mod tests {
         );
         let urls = extract_css_url_refs("url(a.png), url('b.svg'), image-set(\"c.webp\" 1x)");
         assert_eq!(urls, vec!["a.png", "b.svg", "c.webp"]);
+    }
+
+    #[test]
+    fn parses_attachment_and_border_area_text_clip() {
+        assert_eq!(
+            parse_background_attachment("local, fixed, scroll, fixed"),
+            Some("local, fixed, scroll, fixed".to_owned())
+        );
+        assert_eq!(parse_background_attachment("bogus"), None);
+        assert_eq!(
+            parse_background_clip("border-area text"),
+            Some("border-area text".to_owned())
+        );
+        assert_eq!(
+            parse_background_clip("text border-area"),
+            Some("border-area text".to_owned())
+        );
+        assert_eq!(
+            parse_background_clip("border-area text, content-box"),
+            Some("border-area text, content-box".to_owned())
+        );
+        let ctx = super::super::units::LengthContext {
+            font_size: 40.0,
+            root_font_size: 16.0,
+            viewport_width: 800.0,
+            viewport_height: 600.0,
+        };
+        let xs =
+            parse_background_position_axis_with_ctx("calc(10px - 0.5em), -20%, right, 15%", &ctx)
+                .expect("bg pos x");
+        assert_eq!(format_length_list(&xs), "-10px, -20%, 100%, 15%");
     }
 }

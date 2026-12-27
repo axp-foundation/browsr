@@ -6,8 +6,8 @@ use ecmar::{EcmaResult, Handle, HostData, JsValue, Vm};
 use wasmtime::{AsContext, Ref, RefType, Table, TableType};
 
 use crate::js::ecmar_rt::{
-    alloc_object_with_proto, arg, define_accessor, define_method, get_this_data, get_vm_data,
-    js_null, js_num, js_undef, range_error, type_error,
+    alloc_object_with_proto, arg, define_accessor, define_method, get_this_data, js_null, js_num,
+    js_undef, range_error, type_error,
 };
 
 use super::install::{
@@ -75,7 +75,8 @@ pub(super) fn wasm_table_ctor(
 
 pub(super) fn build_table_object(vm: &mut Vm, table: Table) -> EcmaResult<Handle> {
     let initial_len = with_store_ctx(vm, move |store| table.size(store.as_context()))? as usize;
-    let proto = get_vm_data::<WasmRuntimeData>(vm).map(|r| r.table_proto);
+    let proto =
+        crate::js::internal_roots::get_realm_state::<WasmRuntimeData>(vm).map(|r| r.table_proto);
     let obj = alloc_object_with_proto(vm, proto)?;
     vm.set_host_data(
         obj,

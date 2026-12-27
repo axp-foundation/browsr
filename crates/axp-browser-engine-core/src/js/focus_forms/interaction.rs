@@ -12,7 +12,7 @@ use crate::js::dom_ranges::{RangeInner, make_range_object};
 use crate::js::ecmar_rt::{
     alloc_object, arg_f64, arg_str, define_accessor, define_method, define_readonly_prop, get_prop,
     get_vm_data, get_vm_data_mut, js_bool, js_null, js_num, js_str, js_undef,
-    make_resolved_promise, set_prop, set_vm_data,
+    make_resolved_promise, set_prop,
 };
 use crate::js::element::{
     ElementHandle, make_element_object, read_handle_from_value, require_live_handle,
@@ -50,8 +50,8 @@ pub(super) fn install_interaction_apis(
     doc: Handle,
     el_proto: Handle,
 ) -> EcmaResult<()> {
-    set_vm_data(vm, PointerCaptureState::default());
-    set_vm_data(vm, FullscreenState::default());
+    crate::js::ecmar_rt::init_vm_data(vm, PointerCaptureState::default());
+    crate::js::ecmar_rt::init_vm_data(vm, FullscreenState::default());
 
     define_method(
         vm,

@@ -167,10 +167,10 @@ impl TimingFunction {
             Self::EaseInOut => "ease-in-out".to_owned(),
             Self::CubicBezier(x1, y1, x2, y2) => format!(
                 "cubic-bezier({}, {}, {}, {})",
-                fmt_num(x1),
-                fmt_num(y1),
-                fmt_num(x2),
-                fmt_num(y2)
+                format_bezier_num(x1),
+                format_bezier_num(y1),
+                format_bezier_num(x2),
+                format_bezier_num(y2)
             ),
             Self::Steps(n, StepPosition::End | StepPosition::JumpEnd) => format!("steps({n})"),
             Self::Steps(n, pos) => format!("steps({n}, {})", pos.as_str()),
@@ -661,6 +661,13 @@ fn fmt_num(val: f32) -> String {
     }
 }
 
+fn format_bezier_num(val: f32) -> String {
+    if !val.is_finite() || val == 0.0 {
+        return "0".to_owned();
+    }
+    format!("{val}")
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::hash_map::DefaultHasher;
@@ -739,6 +746,11 @@ mod tests {
             TimingFunction::Steps(4, StepPosition::JumpStart).to_css_string(),
             "steps(4, jump-start)"
         );
+        let bz =
+            TimingFunction::parse("cubic-bezier(0, 0.23333333333333334, 1, 1.8333333333333333)")
+                .expect("high-precision bezier");
+        let bz_css = bz.to_css_string();
+        assert_eq!(TimingFunction::parse(&bz_css), Some(bz));
         assert_eq!(parse_transition_property("none, opacity"), None);
         assert_eq!(
             parse_transition_property("opacity, --my-var").expect("props"),

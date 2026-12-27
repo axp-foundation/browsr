@@ -203,7 +203,7 @@ pub(super) fn el_get_owner_doc(
             return Ok(JsValue::from_handle(doc));
         }
     }
-    Ok(vm.get_global("document").unwrap_or_else(js_null))
+    Ok(crate::js::child_realm::main_document(vm))
 }
 
 fn el_parent_step(vm: &mut Vm, this: JsValue, elements_only: bool) -> EcmaResult<JsValue> {

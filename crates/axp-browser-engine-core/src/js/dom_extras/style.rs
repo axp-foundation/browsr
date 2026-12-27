@@ -15,6 +15,17 @@ use crate::js::ecmar_rt::{
 use crate::js::element::{ElementHandle, read_handle_from_value, require_live_handle};
 use crate::js::iframe::with_doc_dom;
 
+use super::style_canon::{
+    canonicalize_inline_value, expand_four_sides_inline, expand_grid_placement_inline,
+    expand_logical_pair_inline, four_sides_longhands, get_column_rule_shorthand,
+    get_four_sides_shorthand, get_grid_placement_shorthand, get_logical_pair_shorthand,
+    grid_placement_longhands, is_inline_color_prop, logical_pair_longhands,
+};
+use super::style_shorthands::{
+    canonicalize_timing_function_list, expand_place_pair, get_animation_shorthand,
+    get_place_shorthand, place_shorthand_longhands,
+};
+
 #[derive(Clone, Copy)]
 struct StyleSharedRoot(Handle);
 
@@ -61,7 +72,7 @@ impl HostData for StyleShared {
 }
 
 fn ensure_style_shared(vm: &mut Vm) -> EcmaResult<StyleShared> {
-    if let Some(root) = get_vm_data::<StyleSharedRoot>(vm).copied()
+    if let Some(root) = crate::js::internal_roots::get_realm_state::<StyleSharedRoot>(vm).copied()
         && let Some(shared) = vm.host_data::<StyleShared>(root.0).copied()
     {
         return Ok(shared);
@@ -87,11 +98,12 @@ fn ensure_style_shared(vm: &mut Vm) -> EcmaResult<StyleShared> {
     let handler = alloc_object(vm)?;
     define_method(vm, handler, "get", Box::new(style_proxy_get))?;
     define_method(vm, handler, "set", Box::new(style_proxy_set))?;
+    define_method(vm, handler, "has", Box::new(style_proxy_has))?;
 
     let shared = StyleShared { proto, handler };
     let holder = install_host_data_object(vm, None, shared)?;
-    pin_internal_gc_root(vm, holder);
-    set_vm_data(vm, StyleSharedRoot(holder));
+    crate::js::internal_roots::pin_realm_gc_root(vm, holder);
+    crate::js::internal_roots::set_realm_state(vm, StyleSharedRoot(holder));
     Ok(shared)
 }
 
@@ -176,6 +188,49 @@ pub(super) fn build_element_style_proxy(vm: &mut Vm, handle: ElementHandle) -> E
         cache.insert(key, proxy);
     }
     Ok(proxy)
+}
+
+fn style_proxy_has(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
+    let target = arg(args, 0);
+    let Some(target_obj) = target.as_handle() else {
+        return Ok(js_bool(false));
+    };
+    let key_val = arg(args, 1);
+    if let Some(h) = key_val.as_handle()
+        && h.kind() == ecmar::HeapKind::Symbol
+    {
+        let Some(sym) = vm.heap.symbol(h) else {
+            return Ok(js_bool(false));
+        };
+        let sym_key = format!("\u{0001}__sym_{}", sym.id);
+        let has = vm
+            .heap
+            .get_own_property(target_obj, &sym_key, &vm.shapes)
+            .is_some();
+        return Ok(js_bool(has));
+    }
+    let prop_str = arg_str(vm, args, 1);
+    if matches!(
+        prop_str.as_str(),
+        "cssText"
+            | "cssFloat"
+            | "getPropertyValue"
+            | "setProperty"
+            | "removeProperty"
+            | "item"
+            | "length"
+    ) {
+        return Ok(js_bool(true));
+    }
+    let kebab = camel_to_kebab(&prop_str);
+    if is_supported_property(&kebab) {
+        return Ok(js_bool(true));
+    }
+    Ok(js_bool(
+        vm.heap
+            .get_own_property(target_obj, &prop_str, &vm.shapes)
+            .is_some(),
+    ))
 }
 
 fn style_proxy_get(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
@@ -334,14 +389,31 @@ fn push_ascii_lowercase(out: &mut String, s: &str) {
     }
 }
 
+fn is_css_ws(ch: char) -> bool {
+    matches!(ch, ' ' | '\t' | '\n' | '\x0C' | '\r')
+}
+
+pub(super) fn trim_css_ws(s: &str) -> &str {
+    s.trim_matches(is_css_ws)
+}
+
+fn format_opacity_num(n: f64) -> String {
+    let r = (n * 1000.0).round() / 1000.0;
+    if (r - r.trunc()).abs() < 1e-6 {
+        return format!("{}", r as i64);
+    }
+    let s = format!("{r:.3}");
+    s.trim_end_matches('0').trim_end_matches('.').to_owned()
+}
+
 fn find_declaration_key(css: &str, index: usize) -> &str {
     let mut seen = 0usize;
     for part in css.split(';') {
-        let Some((k, v)) = part.trim().split_once(':') else {
+        let Some((k, v)) = trim_css_ws(part).split_once(':') else {
             continue;
         };
-        let key = k.trim();
-        let val = v.trim();
+        let key = trim_css_ws(k);
+        let val = trim_css_ws(v);
         if key.is_empty() || val.is_empty() {
             continue;
         }
@@ -375,7 +447,7 @@ fn append_style_decl(out: &mut String, key: &str, val: &str) {
 }
 
 fn get_style_prop(vm: &Vm, handle: &ElementHandle, name: &str) -> String {
-    let key = name.trim();
+    let key = trim_css_ws(name);
     let is_custom = key.starts_with("--");
     with_doc_dom(vm, handle.doc_id, |state| {
         let Some(css) = state
@@ -385,81 +457,55 @@ fn get_style_prop(vm: &Vm, handle: &ElementHandle, name: &str) -> String {
         else {
             return String::new();
         };
+        if !is_custom {
+            if let Some((align_name, justify_name)) = place_shorthand_longhands(key) {
+                return get_place_shorthand(css, key, align_name, justify_name);
+            }
+            if let Some(names) = four_sides_longhands(key) {
+                return get_four_sides_shorthand(css, key, names);
+            }
+            if let Some((start_name, end_name)) = logical_pair_longhands(key) {
+                return get_logical_pair_shorthand(css, key, start_name, end_name);
+            }
+            if key.eq_ignore_ascii_case("column-rule") {
+                return get_column_rule_shorthand(css);
+            }
+            if key.eq_ignore_ascii_case("animation") {
+                return get_animation_shorthand(css);
+            }
+            if let Some((start_name, end_name)) = grid_placement_longhands(key) {
+                return get_grid_placement_shorthand(css, key, start_name, end_name);
+            }
+        }
         for part in css.split(';').rev() {
-            let Some((k, v)) = part.trim().split_once(':') else {
+            let Some((k, v)) = trim_css_ws(part).split_once(':') else {
                 continue;
             };
-            let (k, v) = (k.trim(), v.trim());
-            if !k.is_empty() && !v.is_empty() && style_key_matches(k, key, is_custom) {
+            let (k, v) = (trim_css_ws(k), trim_css_ws(v));
+            if k.is_empty() || v.is_empty() {
+                continue;
+            }
+            if style_key_matches(k, key, is_custom) {
                 return v.to_owned();
+            }
+            if !is_custom && validate_property_value(k, v) {
+                let expanded = expand_place_pair(k, v)
+                    .map(|p| p.to_vec())
+                    .or_else(|| expand_four_sides_inline(k, v))
+                    .or_else(|| expand_logical_pair_inline(k, v))
+                    .or_else(|| expand_grid_placement_inline(k, v));
+                if let Some(pairs) = expanded
+                    && let Some((_, val)) = pairs
+                        .into_iter()
+                        .find(|(lh, _)| lh.eq_ignore_ascii_case(key))
+                {
+                    return val;
+                }
             }
         }
         String::new()
     })
     .unwrap_or_default()
-}
-
-fn is_inline_color_prop(key: &str) -> bool {
-    key.eq_ignore_ascii_case("color")
-        || key.eq_ignore_ascii_case("background-color")
-        || key.eq_ignore_ascii_case("border-top-color")
-        || key.eq_ignore_ascii_case("border-right-color")
-        || key.eq_ignore_ascii_case("border-bottom-color")
-        || key.eq_ignore_ascii_case("border-left-color")
-        || key.eq_ignore_ascii_case("outline-color")
-        || key.eq_ignore_ascii_case("text-decoration-color")
-        || key.eq_ignore_ascii_case("caret-color")
-        || key.eq_ignore_ascii_case("accent-color")
-        || key.eq_ignore_ascii_case("column-rule-color")
-}
-
-fn canonicalize_inline_value(key: &str, value: &str) -> Cow<'static, str> {
-    if is_inline_color_prop(key)
-        && let Some(canon) = crate::css::canonicalize_inline_color(value)
-    {
-        return Cow::Owned(canon);
-    }
-    if (key.eq_ignore_ascii_case("filter") || key.eq_ignore_ascii_case("backdrop-filter"))
-        && let Some(canon) = crate::css::canonicalize_filter_value(value)
-    {
-        return Cow::Owned(canon);
-    }
-    if key.eq_ignore_ascii_case("display")
-        && let Some(canon) = crate::css::normalize_display_value(value)
-    {
-        return Cow::Borrowed(canon);
-    }
-    if key.eq_ignore_ascii_case("font-palette")
-        && let Some(canon) = crate::css::canonicalize_palette_mix(value)
-    {
-        return Cow::Owned(canon);
-    }
-    if key.eq_ignore_ascii_case("counter-increment")
-        && let Some(canon) = crate::css::canonicalize_counter_ops(value, 1)
-    {
-        return Cow::Owned(canon);
-    }
-    if (key.eq_ignore_ascii_case("counter-reset") || key.eq_ignore_ascii_case("counter-set"))
-        && let Some(canon) = crate::css::canonicalize_counter_ops(value, 0)
-    {
-        return Cow::Owned(canon);
-    }
-    let is_image_prop = key.eq_ignore_ascii_case("background-image")
-        || key.eq_ignore_ascii_case("content")
-        || key.eq_ignore_ascii_case("border-image-source")
-        || key.eq_ignore_ascii_case("list-style-image")
-        || key.eq_ignore_ascii_case("mask-image");
-    let is_cursor = key.eq_ignore_ascii_case("cursor");
-    if is_image_prop || is_cursor {
-        let allow_gradients = !is_cursor;
-        if let Some(canon) = crate::css::canonicalize_image_set(value, allow_gradients) {
-            return Cow::Owned(canon);
-        }
-        if allow_gradients && let Some(canon) = crate::css::canonicalize_gradient(value) {
-            return Cow::Owned(canon);
-        }
-    }
-    Cow::Owned(value.to_owned())
 }
 
 fn expand_inline_shorthand(key: &str, value: &str) -> Option<Vec<(&'static str, String)>> {
@@ -472,16 +518,41 @@ fn expand_inline_shorthand(key: &str, value: &str) -> Option<Vec<(&'static str, 
     if key.eq_ignore_ascii_case("animation") {
         return crate::css::expand_animation_shorthand(value);
     }
+    if key.eq_ignore_ascii_case("column-rule") {
+        return crate::css::expand_column_rule_shorthand(value);
+    }
+    if (key.eq_ignore_ascii_case("padding") || key.eq_ignore_ascii_case("margin"))
+        && validate_property_value(key, value)
+    {
+        return expand_four_sides_inline(key, value);
+    }
+    if (key.eq_ignore_ascii_case("margin-block") || key.eq_ignore_ascii_case("margin-inline"))
+        && validate_property_value(key, value)
+    {
+        return expand_logical_pair_inline(key, value);
+    }
+    if (key.eq_ignore_ascii_case("grid-row") || key.eq_ignore_ascii_case("grid-column"))
+        && validate_property_value(key, value)
+    {
+        return expand_grid_placement_inline(key, value);
+    }
+    if (key.eq_ignore_ascii_case("place-items")
+        || key.eq_ignore_ascii_case("place-content")
+        || key.eq_ignore_ascii_case("place-self"))
+        && validate_property_value(key, value)
+    {
+        return expand_place_pair(key, value).map(|pairs| pairs.to_vec());
+    }
     None
 }
 
 fn replace_inline_decls(css: &str, pairs: &[(&str, String)], is_custom: bool) -> String {
     let mut next = String::with_capacity(css.len() + pairs.len() * 16);
     for part in css.split(';') {
-        let Some((k, v)) = part.trim().split_once(':') else {
+        let Some((k, v)) = trim_css_ws(part).split_once(':') else {
             continue;
         };
-        let (k, v) = (k.trim(), v.trim());
+        let (k, v) = (trim_css_ws(k), trim_css_ws(v));
         let replaced = pairs
             .iter()
             .any(|(target, _)| style_key_matches(k, target, is_custom));
@@ -498,8 +569,8 @@ fn replace_inline_decls(css: &str, pairs: &[(&str, String)], is_custom: bool) ->
 }
 
 pub(crate) fn set_style_prop(vm: &Vm, handle: &ElementHandle, name: &str, value: &str) {
-    let key = name.trim();
-    let new_val = value.trim();
+    let key = trim_css_ws(name);
+    let new_val = trim_css_ws(value);
     let is_custom = key.starts_with("--");
     if !new_val.is_empty()
         && !is_custom
@@ -528,6 +599,11 @@ pub(crate) fn set_style_prop(vm: &Vm, handle: &ElementHandle, name: &str, value:
         || (is_filter_prop && crate::css::canonicalize_filter_value(new_val).is_some())
         || (key.eq_ignore_ascii_case("display")
             && crate::css::normalize_display_value(new_val).is_some())
+        || (key.eq_ignore_ascii_case("column-rule-width")
+            && matches!(
+                new_val.to_ascii_lowercase().as_str(),
+                "thin" | "medium" | "thick"
+            ))
     {
         true
     } else {
@@ -538,6 +614,21 @@ pub(crate) fn set_style_prop(vm: &Vm, handle: &ElementHandle, name: &str, value:
     }
     let stored_val: Cow<'_, str> = if new_val.is_empty() {
         Cow::Borrowed("")
+    } else if key.eq_ignore_ascii_case("opacity") {
+        if let Some(pct) = new_val.strip_suffix('%')
+            && let Ok(n) = trim_css_ws(pct).parse::<f64>()
+            && n.is_finite()
+        {
+            Cow::Owned(format_opacity_num((n / 100.0).clamp(0.0, 1.0)))
+        } else {
+            canonicalize_inline_value(key, new_val)
+        }
+    } else if key.eq_ignore_ascii_case("transition-timing-function") {
+        if let Some(canon) = canonicalize_timing_function_list(new_val) {
+            Cow::Owned(canon)
+        } else {
+            canonicalize_inline_value(key, new_val)
+        }
     } else {
         canonicalize_inline_value(key, new_val)
     };

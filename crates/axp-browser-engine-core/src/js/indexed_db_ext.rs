@@ -20,7 +20,7 @@ use crate::js::ecmar_rt::{
     alloc_array, arg, arg_bool, arg_str, define_accessor, define_ctor_meta, define_method,
     define_readonly_prop, define_to_string_tag, dom_exception, get_prop, get_this_data,
     get_vm_data, get_vm_data_mut, install_host_data_object, js_bool, js_null, js_num, js_str,
-    js_undef, pin_internal_gc_root, range_error, set_prop, set_vm_data, type_error,
+    js_undef, range_error, set_prop, type_error,
 };
 use crate::js::iframe_lifecycle::active_doc_id;
 
@@ -289,13 +289,13 @@ pub(super) fn install_idb_key_range(vm: &mut Vm, window_obj: Handle) -> EcmaResu
     let _ = vm.set_property(val, "prototype", JsValue::from_handle(proto_h));
     set_prop(vm, window_obj, "IDBKeyRange", val)?;
     vm.set_global("IDBKeyRange", val);
-    pin_internal_gc_root(vm, proto_h);
-    set_vm_data(vm, KeyRangeProto(proto_h));
+    crate::js::internal_roots::pin_realm_gc_root(vm, proto_h);
+    crate::js::internal_roots::set_realm_state(vm, KeyRangeProto(proto_h));
     Ok(())
 }
 
 fn build_key_range(vm: &mut Vm, data: KeyRangeData) -> EcmaResult<JsValue> {
-    let proto = get_vm_data::<KeyRangeProto>(vm)
+    let proto = crate::js::internal_roots::get_realm_state::<KeyRangeProto>(vm)
         .map(|p| p.0)
         .or_else(|| vm.object_proto());
     let obj = install_host_data_object(vm, proto, data)?;

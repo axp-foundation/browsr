@@ -9,7 +9,7 @@ use crate::js::ecmar_rt::{get_vm_data, get_vm_data_mut, set_vm_data};
 use crate::js::element::ElementHandle;
 use crate::js::events::dispatch_event_on_handle;
 use crate::js::iframe::with_doc_dom;
-use crate::js::iframe_lifecycle::with_child_frame_globals;
+use crate::js::iframe_lifecycle::with_doc_context;
 
 #[derive(Default)]
 struct ExecutedInlineScripts(HashSet<(Option<u32>, u32, u32)>);
@@ -117,7 +117,7 @@ pub(crate) fn maybe_exec_inline_script(vm: &mut Vm, handle: &ElementHandle) {
         })
         .ok()
     };
-    let _ = with_child_frame_globals(vm, handle.doc_id, |vm| {
+    let _ = with_doc_context(vm, handle.doc_id, |vm| {
         if is_module {
             let entry_url = match handle.doc_id {
                 Some(doc_id) => format!(

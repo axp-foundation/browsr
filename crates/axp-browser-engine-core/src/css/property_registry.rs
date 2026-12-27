@@ -20,6 +20,8 @@ pub enum PropertySyntax {
     Percentage,
     /// Integer syntax (`"<integer>"`).
     Integer,
+    /// Angle syntax (`"<angle>"`).
+    Angle,
 }
 
 /// Registered `@property --name` definition.
@@ -185,6 +187,7 @@ pub fn validate_syntax_value(syntax: PropertySyntax, value: &str) -> bool {
             .strip_suffix('%')
             .is_some_and(|n| n.trim().parse::<f32>().is_ok_and(f32::is_finite)),
         PropertySyntax::Integer => v.parse::<i64>().is_ok(),
+        PropertySyntax::Angle => is_valid_angle_token(v),
     }
 }
 
@@ -207,8 +210,22 @@ fn parse_syntax_descriptor(raw: &str) -> Option<PropertySyntax> {
         "<number>" => Some(PropertySyntax::Number),
         "<percentage>" => Some(PropertySyntax::Percentage),
         "<integer>" => Some(PropertySyntax::Integer),
+        "<angle>" => Some(PropertySyntax::Angle),
         _ => None,
     }
+}
+
+fn is_valid_angle_token(v: &str) -> bool {
+    let lower = v.to_ascii_lowercase();
+    if lower == "0" {
+        return true;
+    }
+    for unit in ["deg", "rad", "grad", "turn"] {
+        if let Some(num) = lower.strip_suffix(unit) {
+            return num.trim().parse::<f32>().is_ok_and(f32::is_finite);
+        }
+    }
+    false
 }
 
 fn is_valid_length_token(v: &str) -> bool {
@@ -227,42 +244,23 @@ fn is_valid_length_token(v: &str) -> bool {
 }
 
 fn is_valid_color_token(v: &str) -> bool {
-    let lower = v.to_ascii_lowercase();
-    if let Some(hex) = lower.strip_prefix('#') {
-        return matches!(hex.len(), 3 | 4 | 6 | 8) && hex.chars().all(|c| c.is_ascii_hexdigit());
+    let trimmed = v.trim();
+    if trimmed.is_empty() {
+        return false;
     }
-    if lower.starts_with("rgb(")
-        || lower.starts_with("rgba(")
-        || lower.starts_with("hsl(")
-        || lower.starts_with("hsla(")
-    {
-        return lower.ends_with(')');
+    if trimmed.eq_ignore_ascii_case("currentcolor") {
+        return true;
     }
-    matches!(
-        lower.as_str(),
-        "transparent"
-            | "currentcolor"
-            | "black"
-            | "white"
-            | "red"
-            | "green"
-            | "blue"
-            | "gray"
-            | "grey"
-            | "silver"
-            | "yellow"
-            | "orange"
-            | "purple"
-            | "cyan"
-            | "aqua"
-            | "magenta"
-            | "fuchsia"
-            | "navy"
-            | "teal"
-            | "lime"
-            | "maroon"
-            | "olive"
+    super::color::parse_color_with_current(
+        trimmed,
+        Some(super::types::Color {
+            r: 0,
+            g: 0,
+            b: 0,
+            a: 255,
+        }),
     )
+    .is_some()
 }
 
 #[cfg(test)]
@@ -306,11 +304,44 @@ mod tests {
         assert!(!validate_syntax_value(PropertySyntax::Integer, "3.14"));
         assert!(validate_syntax_value(PropertySyntax::Percentage, "75%"));
         assert!(!validate_syntax_value(PropertySyntax::Percentage, "75"));
+        assert!(reg.parse_and_register(
+            "--my-angle",
+            r#"syntax: "<angle>"; inherits: false; initial-value: 0deg;"#
+        ));
+        assert_eq!(
+            reg.get("--my-angle").map(|p| p.syntax),
+            Some(PropertySyntax::Angle)
+        );
+        assert!(validate_syntax_value(PropertySyntax::Angle, "180deg"));
+        assert!(validate_syntax_value(PropertySyntax::Angle, "1.5rad"));
+        assert!(validate_syntax_value(PropertySyntax::Angle, "0.25turn"));
+        assert!(!validate_syntax_value(PropertySyntax::Angle, "12px"));
 
         // Invalid initial-value for declared syntax is rejected.
         assert!(!reg.parse_and_register(
             "--bad",
             r#"syntax: "<integer>"; inherits: false; initial-value: nope;"#
         ));
+    }
+
+    #[test]
+    fn accepts_full_named_color_palette_for_color_syntax() {
+        let mut reg = PropertyRegistry::new();
+        assert!(reg.parse_and_register(
+            "--c1",
+            r#"syntax: "<color>"; inherits: false; initial-value: lightgreen;"#
+        ));
+        assert!(reg.parse_and_register(
+            "--c2",
+            r#"syntax: "<color>"; inherits: true; initial-value: tomato;"#
+        ));
+        assert!(validate_syntax_value(PropertySyntax::Color, "lightgreen"));
+        assert!(validate_syntax_value(PropertySyntax::Color, "tomato"));
+        assert!(validate_syntax_value(PropertySyntax::Color, "currentcolor"));
+        assert!(validate_syntax_value(
+            PropertySyntax::Color,
+            "rebeccapurple"
+        ));
+        assert!(!validate_syntax_value(PropertySyntax::Color, "notacolor"));
     }
 }

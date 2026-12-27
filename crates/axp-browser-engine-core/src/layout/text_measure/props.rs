@@ -280,11 +280,7 @@ pub(crate) fn measure_text_block_with_props(
         let extra = if i == 0 { indent } else { 0.0 };
         acc.max(measure_line_width_with_props(font, l, font_px, axes, props) + extra)
     });
-    let width = if raw_w > 0.0 {
-        (raw_w + 0.5).ceil()
-    } else {
-        0.0
-    };
+    let width = if raw_w > 0.0 { raw_w.ceil() } else { 0.0 };
     (width, (lines.len() as f32) * lh)
 }
 

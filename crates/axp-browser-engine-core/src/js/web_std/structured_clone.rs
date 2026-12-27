@@ -7,12 +7,10 @@ use std::collections::HashSet;
 use ecmar::heap::{TypedArrayKind, decode_utf16_key, encode_utf16_key};
 use ecmar::{EcmaError, EcmaResult, Handle, JsValue, PropertyDescriptor, PropertyKey, Vm};
 
-use crate::js::ecmar_rt::{
-    get_prop, get_vm_data, js_str, js_undef, set_vm_data, throw_dom_exception, type_error,
-};
+use crate::js::ecmar_rt::{get_prop, js_str, js_undef, throw_dom_exception, type_error};
 use crate::js::gc_roots::{push_gc_root, restore_gc_roots, save_gc_roots};
 
-use super::channel::{is_message_port, is_port_detached, root_clone_helpers};
+use super::channel::{is_message_port, is_port_detached};
 
 const SPARSE_LEN_KEY: &str = "\u{0001}__sym_sparse_len";
 pub(super) const MAX_DENSE_SPARSE_ALLOC: usize = 1_000_000;
@@ -212,16 +210,16 @@ pub(super) fn clone_err(vm: &mut Vm, msg: &str) -> EcmaError {
 
 /// Ensure pristine internal structured-clone helpers exist without adding any global property.
 pub(super) fn ensure_helpers(vm: &mut Vm) -> EcmaResult<Handle> {
-    if let Some(root) = get_vm_data::<CloneHelpersRoot>(vm).copied() {
+    if let Some(root) = crate::js::internal_roots::get_realm_state::<CloneHelpersRoot>(vm).copied()
+    {
         return Ok(root.0);
     }
     let val = vm.eval_source(CLONE_HELPERS_SRC)?;
     let handle = val
         .as_handle()
         .ok_or_else(|| type_error("failed to initialize structured clone helpers"))?;
-    if root_clone_helpers(vm, handle) {
-        set_vm_data(vm, CloneHelpersRoot(handle));
-    }
+    crate::js::internal_roots::pin_realm_gc_root(vm, handle);
+    crate::js::internal_roots::set_realm_state(vm, CloneHelpersRoot(handle));
     Ok(handle)
 }
 
@@ -438,9 +436,11 @@ pub(super) fn is_non_cloneable_global(vm: &Vm, h: Handle) -> bool {
         || vm
             .host_data::<crate::js::element::ElementHandle>(h)
             .is_some()
-        || vm
-            .host_data::<crate::js::iframe::ChildWindowHandle>(h)
-            .is_some()
+        || crate::js::ecmar_rt::get_this_data::<crate::js::iframe::ChildWindowHandle>(
+            vm,
+            JsValue::from_handle(h),
+        )
+        .is_some()
         || vm.get_global("window").and_then(|v| v.as_handle()) == Some(h)
         || vm.get_global("document").and_then(|v| v.as_handle()) == Some(h)
 }

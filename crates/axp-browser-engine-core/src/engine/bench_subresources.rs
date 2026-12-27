@@ -49,6 +49,8 @@ pub(super) fn take_turn_state(
         frame_tree: std::mem::take(&mut frame.frame_tree),
         layout_resources: frame.layout_resources(),
         shared_layout: None,
+        font_faces: None,
+        images: None,
     }
 }
 
@@ -300,6 +302,21 @@ fn scan_dom_node_for_subresources(
         );
         return;
     }
+    if tag.eq_ignore_ascii_case("style") {
+        let mut css = String::new();
+        for &child_idx in &slot.children {
+            if let Some(child) = frame.dom.get(child_idx)
+                && let NodeKind::Text(ref t) = child.kind
+            {
+                css.push_str(t);
+            }
+        }
+        if css.contains('@') {
+            let base_url = frame.url.clone();
+            super::subresource_ingest_helpers::register_font_faces_from_css(frame, &css, &base_url);
+        }
+        return;
+    }
     let is_script = tag.eq_ignore_ascii_case("script");
     let is_iframe = tag.eq_ignore_ascii_case("iframe");
     if tag.eq_ignore_ascii_case("img") {
@@ -481,6 +498,7 @@ fn queue_dynamic_srcdoc_iframe(
             url: "about:srcdoc".to_owned(),
             generation,
             loaded: false,
+            refetch: false,
             write_buf: String::new(),
             opaque_origin,
             allow_scripts,
@@ -509,6 +527,14 @@ fn queue_dynamic_iframe_hint(
     newly_found: &mut Vec<WireSubresourceHint>,
 ) {
     let no_frag = strip_url_fragment(resolved);
+    if let Some(child) = frame.child_frames.get_mut(&slot_index)
+        && std::mem::take(&mut child.refetch)
+    {
+        let earlier_requests = format!("iframe:{slot_index}:{generation}:");
+        frame
+            .seen_subresource_urls
+            .retain(|key| !key.starts_with(&earlier_requests));
+    }
     let key = format!("iframe:{slot_index}:{generation}:{no_frag}");
     let loaded = frame.child_frames.get(&slot_index).is_some_and(|c| {
         c.generation == generation && c.loaded && strip_url_fragment(&c.url) == no_frag
@@ -530,7 +556,10 @@ fn queue_dynamic_iframe_hint(
         resolved,
         Some(slot_index),
     ) || has_document_hint(newly_found, &frame.url, src, resolved, Some(slot_index));
-    if !loaded && !pending && !queued && frame.seen_subresource_urls.insert(key) {
+    if loaded {
+        // The frame can navigate itself later. Its `src` must not load again then.
+        frame.seen_subresource_urls.insert(key);
+    } else if !pending && !queued && frame.seen_subresource_urls.insert(key) {
         let mut hint = WireSubresourceHint::get(WireSubresourceKind::Document, src.to_owned());
         hint.iframe_slot = Some(slot_index);
         frame.styles_dirty = true;
@@ -729,34 +758,6 @@ pub(super) fn subresource_url_header(headers: &[(String, String)]) -> Option<Str
         let trimmed = value.trim();
         (is_url_hdr && !trimmed.is_empty()).then(|| trimmed.to_owned())
     })
-}
-
-pub(super) fn find_matching_dynamic_tag_slots(
-    frame: &FrameState,
-    tag_name: &str,
-    raw_url: &str,
-) -> Vec<(u32, u32)> {
-    let resolved = super::subresource_ingest::resolve_url_against_base(&frame.url, raw_url);
-    frame
-        .dom
-        .iter_slots()
-        .filter_map(|slot| {
-            if !slot.tag().is_some_and(|t| t.eq_ignore_ascii_case(tag_name))
-                || (!tag_name.eq_ignore_ascii_case("img")
-                    && !frame.dom.is_connected(slot.slot_index))
-                || frame
-                    .completed_script_slots
-                    .contains(&(slot.slot_index, slot.generation))
-            {
-                return None;
-            }
-            let src = slot.attr("src")?.trim();
-            let slot_resolved =
-                super::subresource_ingest::resolve_url_against_base(&frame.url, src);
-            (slot_resolved == resolved || src == raw_url)
-                .then_some((slot.slot_index, slot.generation))
-        })
-        .collect()
 }
 
 fn has_document_hint(

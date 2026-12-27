@@ -6,6 +6,8 @@ use std::sync::Arc;
 use crate::dom::SlabDom;
 use crate::engine::EngineFrameTree;
 use crate::error::CoreEngineError;
+use crate::font_face::FontFaceRegistry;
+use crate::images::DecodedImageCache;
 use crate::js::backend::{FarblingSeed, JsLimits, JsRunOutcome, RafMode};
 use crate::js::doc_layout_cache::{LayoutResources, SharedLayoutSnapshot};
 use crate::js::dom_bridge::FetchCacheMap;
@@ -22,6 +24,8 @@ pub(crate) struct TurnState {
     pub(crate) frame_tree: EngineFrameTree,
     pub(crate) layout_resources: LayoutResources,
     pub(crate) shared_layout: Option<SharedLayoutSnapshot>,
+    pub(crate) font_faces: Option<(u64, Arc<FontFaceRegistry>)>,
+    pub(crate) images: Option<(u64, Arc<DecodedImageCache>)>,
 }
 
 pub(super) struct TurnReply {
@@ -86,6 +90,7 @@ pub(super) enum RealmCommand {
     },
     DispatchLifecycle {
         state: TurnState,
+        frames_settled: bool,
         limits: JsLimits,
         base_url: Option<String>,
         fetch_cache: Arc<FetchCacheMap>,
@@ -260,5 +265,7 @@ pub(super) fn empty_turn_state() -> TurnState {
         frame_tree: EngineFrameTree::default(),
         layout_resources: LayoutResources::default(),
         shared_layout: None,
+        font_faces: None,
+        images: None,
     }
 }

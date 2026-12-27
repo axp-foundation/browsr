@@ -65,6 +65,7 @@ pub(crate) async fn handle_capture<A: EngineAdapter + 'static>(
     let req = parse_capture_params(params, capture_max_side_ceiling(state))?;
     let tab = state.get_tab(req.tab_id).await.map_err(map_host_err)?;
     check_capture_policy(state, &tab, req.tab_id)?;
+    let tab = state.commands().wake_tab(tab).await.map_err(map_host_err)?;
     let _capture_permit = state
         .capture_semaphore()
         .acquire()

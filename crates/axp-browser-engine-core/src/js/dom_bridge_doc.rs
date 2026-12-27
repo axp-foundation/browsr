@@ -3,6 +3,7 @@
 use ecmar::{EcmaResult, Handle, JsValue, Vm};
 
 use crate::dom::{NodeKind, NodeSlot, SlabDom};
+use crate::js::dom_constructors::document_get_ready_state;
 use crate::js::dom_constructors::{
     DOCUMENT_POSITION_CONSTANTS, NODE_TYPE_CONSTANTS, document_add_event_listener,
     document_dispatch_event, document_remove_event_listener, node_prepend,
@@ -16,15 +17,14 @@ use crate::js::dom_extras::{
 };
 use crate::js::ecmar_rt::{
     alloc_object, define_accessor, define_method, define_readonly_prop, define_stateless_method,
-    get_prop, get_vm_data, install_host_data_object, js_null, js_num, js_str, js_undef, set_prop,
+    get_prop, install_host_data_object, js_null, js_num, js_str, js_undef, set_prop,
     throw_dom_exception, type_error,
 };
 use crate::js::element::{ElementHandle, STANDARD_EVENT_HANDLER_PROPS};
 use crate::js::events::document_create_event;
 use crate::js::iframe::{DocumentHandle, read_doc_id, with_target_dom};
 use crate::js::location::{
-    document_get_base_uri, document_get_default_view, document_get_location,
-    document_get_ready_state, document_set_location,
+    document_get_base_uri, document_get_default_view, document_get_location, document_set_location,
 };
 use crate::js::observer::{
     document_create_document_fragment, document_create_range, document_create_tree_walker,
@@ -93,7 +93,7 @@ fn doc_get_implementation(vm: &mut Vm, _this: JsValue, _args: &[JsValue]) -> Ecm
 }
 
 fn install_document_proto_once(vm: &mut Vm, doc_proto: Handle) -> EcmaResult<()> {
-    if get_vm_data::<DocumentProtoInstalled>(vm).is_some() {
+    if crate::js::internal_roots::get_realm_state::<DocumentProtoInstalled>(vm).is_some() {
         return Ok(());
     }
     attach_document_methods(vm, doc_proto)?;
@@ -158,7 +158,7 @@ fn install_document_proto_once(vm: &mut Vm, doc_proto: Handle) -> EcmaResult<()>
             Some(Box::new(setter)),
         )?;
     }
-    crate::js::ecmar_rt::set_vm_data(vm, DocumentProtoInstalled);
+    crate::js::internal_roots::set_realm_state(vm, DocumentProtoInstalled);
     Ok(())
 }
 
@@ -204,6 +204,7 @@ fn attach_document_methods(vm: &mut Vm, doc_obj: Handle) -> EcmaResult<()> {
         ("getElementsByName", document_get_elements_by_name),
         ("querySelector", document_query_selector),
         ("querySelectorAll", document_query_selector_all),
+        ("getAnimations", ff::document_get_animations),
         ("createElement", document_create_element),
         ("createElementNS", document_create_element_ns),
         ("createTextNode", |vm, t, a| {
@@ -622,6 +623,9 @@ impl crate::js::dom_bridge::DomBridgeState {
     pub(crate) fn document_origin_for(&self, doc_id: Option<u32>) -> String {
         if self.is_opaque_doc(doc_id) {
             return "null".to_owned();
+        }
+        if doc_id == Some(crate::js::realm_document::DETACHED_DOC_ID) {
+            return self.detached_origin.clone();
         }
         if let Some(id) = doc_id
             && let Some(child) = self.child_frames.get(&id)

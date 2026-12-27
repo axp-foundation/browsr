@@ -5,17 +5,18 @@ use super::background_props::{
     BackgroundSize, BorderImageSpec,
 };
 use super::background_props_effects::{parse_clip_path, parse_filter, parse_legacy_clip_rect};
+use super::background_props_fmt::{
+    format_background_box, format_background_repeat, format_background_size, format_length_list,
+    parse_background_attachment, parse_background_clip, record_bg_longhand, record_bg_position,
+};
 use super::background_props_parse::{
     assemble_background_layers, parse_background_box, parse_background_image,
-    parse_background_position, parse_background_position_axis, parse_background_repeat,
-    parse_background_size, parse_border_image_outset, parse_border_image_repeat,
+    parse_background_position, parse_background_position_axis_with_ctx,
+    parse_background_position_with_ctx, parse_background_repeat, parse_background_size,
+    parse_background_size_with_ctx, parse_border_image_outset, parse_border_image_repeat,
     parse_border_image_slice, parse_border_image_source, parse_border_image_width,
     parse_list_style_image, parse_mask_image, parse_object_fit, parse_object_position,
     parse_single_background_image,
-};
-use super::border_format::{
-    apply_border_property, apply_border_radius_property, apply_outline_property,
-    parse_box_shadows_css,
 };
 use super::color::parse_color_with_current;
 use super::flex_grid::split_top_level_whitespace;
@@ -38,7 +39,10 @@ pub(super) fn apply_wave1_declaration(
     raw_value: &str,
     v: &str,
 ) -> bool {
-    if apply_gap1_declaration(style, property, raw_value, v) {
+    if super::calc_size::apply_calc_size_declaration(style, property, v, &flags.lengths) {
+        return true;
+    }
+    if apply_gap1_declaration(style, property, raw_value, v, &flags.lengths) {
         return true;
     }
     if apply_gap2_declaration(style, flags, property, raw_value, v) {
@@ -47,12 +51,14 @@ pub(super) fn apply_wave1_declaration(
     if apply_gap5_declaration(style, property, v, &flags.lengths) {
         return true;
     }
-    apply_gap10_declaration(style, property, raw_value, v)
+    super::property_table_wave1::apply_grid_placement_computed(style, property, raw_value);
+    apply_gap10_declaration(style, flags, property, raw_value, v)
         || apply_gap11_declaration(style, property, raw_value)
 }
 
 fn apply_gap10_declaration(
     style: &mut ComputedStyle,
+    flags: &mut InheritedFlags,
     property: &str,
     raw_value: &str,
     v: &str,
@@ -87,16 +93,17 @@ fn apply_gap10_declaration(
                 style.list_style_position = parsed.position;
                 style.list_style_image = (!matches!(parsed.image, BackgroundImage::None))
                     .then(|| Box::new(parsed.image));
+                (flags.list_style_type_set, flags.list_style_position_set) = (true, true);
             }
         }
         "list-style-type" => {
             if let Some(t) = ListStyleType::parse(raw_value) {
-                style.list_style_type = t;
+                (style.list_style_type, flags.list_style_type_set) = (t, true);
             }
         }
         "list-style-position" => {
             if let Some(p) = ListStylePosition::parse(v) {
-                style.list_style_position = p;
+                (style.list_style_position, flags.list_style_position_set) = (p, true);
             }
         }
         "quotes" => {
@@ -183,8 +190,9 @@ fn apply_gap1_declaration(
     property: &str,
     raw_value: &str,
     v: &str,
+    ctx: &LengthContext,
 ) -> bool {
-    if apply_background_longhand(style, property, raw_value, v) {
+    if apply_background_longhand(style, property, raw_value, v, ctx) {
         return true;
     }
     if apply_visual_effect_decl(style, property, raw_value, v) {
@@ -198,47 +206,62 @@ fn apply_background_longhand(
     property: &str,
     raw_value: &str,
     v: &str,
+    ctx: &LengthContext,
 ) -> bool {
     match property {
         "background" => apply_background_shorthand_ext(style, raw_value, v),
         "background-image" => apply_background_image(style, raw_value, v),
+        "background-attachment" => {
+            if let Some(att) = parse_background_attachment(v) {
+                record_bg_longhand(style, property, att);
+            }
+        }
         "background-size" => {
-            if let Some(sizes) = parse_background_size(v) {
+            if let Some(sizes) = parse_background_size_with_ctx(v, ctx) {
+                record_bg_longhand(style, property, format_background_size(&sizes));
                 ensure_bg_layers(style, sizes.len());
-                for (i, layer) in style.background_layers.iter_mut().enumerate() {
-                    layer.size = sizes[i % sizes.len()];
+                for (i, l) in style.background_layers.iter_mut().enumerate() {
+                    l.size = sizes[i % sizes.len()];
                 }
             }
         }
         "background-position" => {
-            if let Some(positions) = parse_background_position(v) {
+            if let Some(positions) = parse_background_position_with_ctx(v, ctx) {
+                record_bg_position(style, &positions);
                 ensure_bg_layers(style, positions.len());
-                for (i, layer) in style.background_layers.iter_mut().enumerate() {
-                    layer.position = positions[i % positions.len()];
+                for (i, l) in style.background_layers.iter_mut().enumerate() {
+                    l.position = positions[i % positions.len()];
                 }
             }
         }
-        "background-position-x" => apply_bg_pos_axis(style, v, true),
-        "background-position-y" => apply_bg_pos_axis(style, v, false),
+        "background-position-x" => apply_bg_pos_axis(style, v, true, ctx),
+        "background-position-y" => apply_bg_pos_axis(style, v, false, ctx),
         "background-repeat" => {
             if let Some(repeats) = parse_background_repeat(v) {
+                record_bg_longhand(style, property, format_background_repeat(&repeats));
                 ensure_bg_layers(style, repeats.len());
-                for (i, layer) in style.background_layers.iter_mut().enumerate() {
-                    layer.repeat = repeats[i % repeats.len()];
+                for (i, l) in style.background_layers.iter_mut().enumerate() {
+                    l.repeat = repeats[i % repeats.len()];
                 }
             }
         }
-        "background-origin" | "background-clip" => {
+        "background-origin" => {
+            if let Some(boxes) = parse_background_box(v) {
+                record_bg_longhand(style, property, format_background_box(&boxes));
+                ensure_bg_layers(style, boxes.len());
+                for (i, l) in style.background_layers.iter_mut().enumerate() {
+                    l.origin = boxes[i % boxes.len()];
+                }
+            }
+        }
+        "background-clip" => {
+            if let Some(clip_fmt) = parse_background_clip(v) {
+                record_bg_longhand(style, property, clip_fmt);
+            }
             if let Some(boxes) = parse_background_box(v) {
                 ensure_bg_layers(style, boxes.len());
-                let is_origin = property == "background-origin";
-                for (i, layer) in style.background_layers.iter_mut().enumerate() {
-                    let b = boxes[i % boxes.len()];
-                    if is_origin {
-                        layer.origin = b;
-                    } else {
-                        layer.clip = b;
-                    }
+                for (i, l) in style.background_layers.iter_mut().enumerate() {
+                    l.clip = boxes[i % boxes.len()];
                 }
             }
         }
@@ -247,10 +270,16 @@ fn apply_background_longhand(
     true
 }
 
-fn apply_bg_pos_axis(style: &mut ComputedStyle, v: &str, is_x: bool) {
-    let Some(vals) = parse_background_position_axis(v) else {
+fn apply_bg_pos_axis(style: &mut ComputedStyle, v: &str, is_x: bool, ctx: &LengthContext) {
+    let Some(vals) = parse_background_position_axis_with_ctx(v, ctx) else {
         return;
     };
+    let prop = if is_x {
+        "background-position-x"
+    } else {
+        "background-position-y"
+    };
+    record_bg_longhand(style, prop, format_length_list(&vals));
     ensure_bg_layers(style, vals.len());
     for (i, layer) in style.background_layers.iter_mut().enumerate() {
         let len = vals[i % vals.len()];
@@ -308,6 +337,36 @@ fn apply_visual_effect_decl(
                 style.mask_image = mask.has_image().then(|| Box::new(mask));
             }
         }
+        "mask-repeat" => {
+            if let Some(repeats) = parse_background_repeat(v) {
+                style
+                    .computed_colors
+                    .get_or_insert_with(Box::default)
+                    .insert("mask-repeat".to_owned(), format_background_repeat(&repeats));
+            }
+        }
+        "translate" => {
+            let ctx = LengthContext {
+                font_size: style.font_size,
+                root_font_size: style.root_font_size,
+                viewport_width: 1280.0,
+                viewport_height: 720.0,
+            };
+            if let Some(formatted) =
+                super::transform_translate::parse_translate_property(raw_value, &ctx)
+            {
+                if formatted == "none" {
+                    if let Some(map) = &mut style.computed_colors {
+                        map.remove("translate");
+                    }
+                } else {
+                    style
+                        .computed_colors
+                        .get_or_insert_with(Box::default)
+                        .insert("translate".to_owned(), formatted);
+                }
+            }
+        }
         "list-style-image" => {
             if let Some(img) = parse_list_style_image(raw_value) {
                 style.list_style_image =
@@ -360,18 +419,29 @@ fn apply_background_shorthand_ext(style: &mut ComputedStyle, raw_value: &str, v:
         style.background = None;
         style.background_gradient = None;
         style.background_layers.clear();
+        style.background_longhands = None;
         return;
     }
     if v == "currentcolor" {
         style.background = style.color;
         style.background_gradient = None;
         style.background_layers.clear();
+        style.background_longhands = None;
         return;
     }
     if let Some(color) = parse_color_with_current(v, style.color) {
         style.background = Some(color);
         style.background_gradient = None;
         style.background_layers.clear();
+        style.background_longhands = None;
+        return;
+    }
+    if let Some(clip_fmt) = parse_background_clip(v) {
+        style.background = None;
+        style.background_gradient = None;
+        style.background_layers.clear();
+        style.background_longhands = None;
+        record_bg_longhand(style, "background-clip", clip_fmt);
         return;
     }
     let mut found_color = None;
@@ -529,7 +599,9 @@ fn apply_gap2_declaration(
     raw_value: &str,
     v: &str,
 ) -> bool {
-    if apply_text_decoration_decl(style, property, v, &flags.lengths) {
+    if apply_text_decoration_decl(style, property, v, &flags.lengths)
+        || super::text_props::apply_text_decor_extra(style, property, raw_value, v)
+    {
         return true;
     }
     match property {
@@ -580,6 +652,9 @@ fn apply_gap2_declaration(
                 flags.font_variant_set = true;
             }
         }
+        "font-variant-east-asian" => {
+            super::property_table_wave1::apply_font_variant_east_asian(style, v)
+        }
         "font-feature-settings" => {
             if let Some(feats) = FontFeatureSetting::parse_list(raw_value) {
                 style.font_feature_settings = feats;
@@ -587,9 +662,48 @@ fn apply_gap2_declaration(
             }
         }
         "font" => apply_font_shorthand(style, flags, raw_value),
+        "text-wrap" | "text-wrap-mode" | "text-wrap-style" => {
+            apply_text_wrap_decl(style, property, v);
+        }
         _ => return false,
     }
     true
+}
+
+fn format_text_wrap_computed(mode: &str, style_kw: &str) -> String {
+    match (mode, style_kw) {
+        ("wrap", "auto") => "wrap".to_owned(),
+        ("wrap", s) => s.to_owned(),
+        (m, "auto") => m.to_owned(),
+        (m, s) => format!("{m} {s}"),
+    }
+}
+
+fn apply_text_wrap_decl(style: &mut ComputedStyle, property: &str, v: &str) {
+    let (new_mode, new_style) = match property {
+        "text-wrap-mode" if matches!(v, "wrap" | "nowrap") => (Some(v), None),
+        "text-wrap-style" if matches!(v, "auto" | "balance" | "stable" | "pretty") => {
+            (None, Some(v))
+        }
+        "text-wrap" => {
+            let Some((m, s)) = super::property_table_wave1::parse_text_wrap_tokens(v) else {
+                return;
+            };
+            (Some(m.unwrap_or("wrap")), Some(s.unwrap_or("auto")))
+        }
+        _ => return,
+    };
+    let map = style.computed_colors.get_or_insert_with(Box::default);
+    if let Some(m) = new_mode {
+        map.insert("text-wrap-mode".to_owned(), m.to_owned());
+    }
+    if let Some(s) = new_style {
+        map.insert("text-wrap-style".to_owned(), s.to_owned());
+    }
+    let cur_mode = map.get("text-wrap-mode").map_or("wrap", String::as_str);
+    let cur_style = map.get("text-wrap-style").map_or("auto", String::as_str);
+    let shorthand = format_text_wrap_computed(cur_mode, cur_style);
+    map.insert("text-wrap".to_owned(), shorthand);
 }
 
 fn apply_text_decoration_decl(
@@ -598,35 +712,30 @@ fn apply_text_decoration_decl(
     v: &str,
     ctx: &LengthContext,
 ) -> bool {
+    let td = &mut style.text_decoration;
     match property {
         "text-decoration" => {
-            if let Some(td) = TextDecoration::parse(v, ctx, style.color) {
-                style.text_decoration = td;
+            if let Some(parsed) = TextDecoration::parse(v, ctx, style.color) {
+                *td = parsed;
+                if let Some(map) = &mut style.computed_colors {
+                    map.remove("text-decoration-thickness");
+                }
             }
         }
-        "text-decoration-line" => {
-            if let Some(line) = TextDecorationLine::parse(v) {
-                style.text_decoration.line = line;
-            }
-        }
-        "text-decoration-style" => {
-            if let Some(ds) = TextDecorationStyle::parse(v) {
-                style.text_decoration.style = ds;
-            }
-        }
-        "text-decoration-color" => {
-            if let Some(c) = parse_color_with_current(v, style.color) {
-                style.text_decoration.color = Some(c);
-            }
-        }
+        "text-decoration-line" => td.line = TextDecorationLine::parse(v).unwrap_or(td.line),
+        "text-decoration-style" => td.style = TextDecorationStyle::parse(v).unwrap_or(td.style),
+        "text-decoration-color" => td.color = parse_color_with_current(v, style.color).or(td.color),
         "text-decoration-thickness" => {
             if let Some(th) = TextDecoration::parse_thickness(v, ctx) {
-                style.text_decoration.thickness = th;
+                td.thickness = th;
+                td.thickness_from_font = v.trim().eq_ignore_ascii_case("from-font");
+                super::text_props::set_computed_decor_length(style, property, v, ctx);
             }
         }
         "text-underline-offset" => {
-            if let Some(off) = TextDecoration::parse_underline_offset(v, ctx) {
-                style.text_decoration.underline_offset = off;
+            if let Some(uo) = TextDecoration::parse_underline_offset(v, ctx) {
+                td.underline_offset = uo;
+                super::text_props::set_computed_decor_length(style, property, v, ctx);
             }
         }
         _ => return false,
@@ -656,133 +765,7 @@ pub(super) fn apply_font_shorthand(
     }
 }
 
-fn apply_gap5_declaration(
-    style: &mut ComputedStyle,
-    property: &str,
-    v: &str,
-    ctx: &LengthContext,
-) -> bool {
-    if apply_border_property(&mut style.border_sides, property, v, style.color, ctx) {
-        sync_legacy_border_fields(style);
-        return true;
-    }
-    if apply_border_radius_property(&mut style.border_radii, property, v, None, ctx) {
-        style.border_radius = style.border_radii.top_left.rx;
-        return true;
-    }
-    if apply_outline_property(&mut style.outline, property, v, style.color, ctx) {
-        return true;
-    }
-    if property == "box-shadow" {
-        if let Some(shadows) = parse_box_shadows_css(v, style.color, ctx) {
-            style.box_shadow = shadows.first().copied();
-            style.box_shadows = shadows;
-        }
-        return true;
-    }
-    false
-}
-
 /// Synchronize legacy uniform `border_width` / `border_color` fields from authoritative `border_sides`.
-pub(super) fn sync_legacy_border_fields(style: &mut ComputedStyle) {
-    let widths = style.border_sides.used_widths();
-    let max_w = widths.into_iter().fold(0.0_f32, f32::max);
-    style.border_width = max_w;
-    style.border_color = if max_w > 0.0 {
-        [
-            style.border_sides.top,
-            style.border_sides.right,
-            style.border_sides.bottom,
-            style.border_sides.left,
-        ]
-        .into_iter()
-        .find(|s| s.used_width() > 0.0)
-        .and_then(|s| s.color)
-        .or(style.color)
-    } else {
-        None
-    };
-}
-
-pub(super) fn apply_overscroll_decl(style: &mut ComputedStyle, property: &str, v: &str) {
-    use super::transform_props::{OverscrollBehavior, OverscrollBehaviorPair};
-    match property {
-        "overscroll-behavior" => {
-            if let Some(pair) = OverscrollBehaviorPair::parse(v) {
-                style.overscroll_behavior = pair;
-            }
-        }
-        "overscroll-behavior-x" => {
-            if let Some(x) = OverscrollBehavior::parse(v) {
-                style.overscroll_behavior.x = x;
-            }
-        }
-        _ => {
-            if let Some(y) = OverscrollBehavior::parse(v) {
-                style.overscroll_behavior.y = y;
-            }
-        }
-    }
-}
-
-pub(super) fn apply_multicol_decl(
-    style: &mut ComputedStyle,
-    property: &str,
-    v: &str,
-    ctx: &LengthContext,
-) {
-    use super::border_props::BorderSideStyle;
-    use super::writing_bidi::{ColumnFill, ColumnRule, ColumnSpan, MulticolSpec};
-    let mc = style
-        .multicol
-        .get_or_insert_with(|| Box::new(MulticolSpec::default()));
-    match property {
-        "column-count" => {
-            if let Some(c) = MulticolSpec::parse_column_count(v) {
-                mc.column_count = c;
-            }
-        }
-        "column-width" => {
-            if let Some(w) = MulticolSpec::parse_column_width(v, ctx) {
-                mc.column_width = w;
-            }
-        }
-        "columns" => {
-            if let Some((w, c)) = MulticolSpec::parse_columns_shorthand(v, ctx) {
-                mc.column_width = w;
-                mc.column_count = c;
-            }
-        }
-        "column-rule" => {
-            if let Some(rule) = ColumnRule::parse(v, style.color, ctx) {
-                mc.column_rule = rule;
-            }
-        }
-        "column-rule-width" => {
-            if let Some(rule) = ColumnRule::parse(v, style.color, ctx) {
-                mc.column_rule.width = rule.width;
-            }
-        }
-        "column-rule-style" => {
-            if let Some(s) = BorderSideStyle::parse(v) {
-                mc.column_rule.style = s;
-            }
-        }
-        "column-rule-color" => {
-            if let Some(c) = parse_color_with_current(v, style.color) {
-                mc.column_rule.color = Some(c);
-            }
-        }
-        "column-span" => {
-            if let Some(s) = ColumnSpan::parse(v) {
-                mc.column_span = s;
-            }
-        }
-        "column-fill" => {
-            if let Some(f) = ColumnFill::parse(v) {
-                mc.column_fill = f;
-            }
-        }
-        _ => {}
-    }
-}
+pub(super) use super::parser_edges::{
+    apply_gap5_declaration, apply_multicol_decl, apply_overscroll_decl, sync_legacy_border_fields,
+};

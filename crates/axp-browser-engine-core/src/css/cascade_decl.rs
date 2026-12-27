@@ -2,13 +2,9 @@
 
 use std::sync::Arc;
 
-use crate::dom::{NodeKind, NodeSlot, SlabDom};
-use crate::text_shaping::TextDirection;
-
-use super::at_rules_ext::ContainerSize;
 use super::cascade_wide::apply_css_wide_keyword_with_id;
-use super::custom_props::{CustomPropScope, resolve_var_references};
-use super::expand::{WideKeyword, expand_shorthand, physical_name_for_mode, shorthand_longhands};
+use super::color_value::{is_color4_property, is_inherited_color_property, record_computed_color};
+use super::expand::WideKeyword;
 use super::keyframes::apply_animation_declaration;
 use super::longhands::lookup_longhand_id;
 use super::parser::{apply_declaration, apply_declaration_normalized};
@@ -22,10 +18,8 @@ use super::types::{
 use super::ua_defaults::{
     parse_font_size, parse_font_stretch, parse_font_style, parse_font_weight,
 };
-use super::wide_keywords::{
-    apply_all_shorthand_with_layer, apply_wide_keyword_longhand_with_layer,
-    mark_all_inherited_flags, mark_wide_keyword_flag,
-};
+use super::wide_keywords::{apply_wide_keyword_longhand_with_layer, mark_wide_keyword_flag};
+use crate::dom::{NodeKind, NodeSlot, SlabDom};
 
 /// Authoritative ancestor and rollback styles used when resolving CSS-wide keywords.
 pub(super) struct CascadeOrigins<'a> {
@@ -36,6 +30,12 @@ pub(super) struct CascadeOrigins<'a> {
     /// Optional previous cascade layer style (`revert-layer`).
     pub(super) prev_layer: Option<&'a ComputedStyle>,
 }
+
+pub(super) use super::cascade_decl_ext::{
+    apply_all_wide_keyword, apply_container_declaration, apply_container_filters,
+    apply_gap_declaration, apply_gap_wide_keyword, apply_intrinsic_wide_keyword, apply_with_vars,
+    inherit_text_decor_props, partition_inline_decls, resolves_first,
+};
 
 /// Apply a cascaded declaration, resolving CSS-wide keywords and the `all` shorthand.
 pub(super) fn apply_cascaded_declaration_with_origins(
@@ -48,14 +48,30 @@ pub(super) fn apply_cascaded_declaration_with_origins(
 ) {
     if let Some(kw) = WideKeyword::parse(normalized_value) {
         if property.eq_ignore_ascii_case("all") {
-            apply_all_shorthand_with_layer(
-                style,
-                origins.parent,
-                origins.ua,
-                origins.prev_layer,
-                kw,
-            );
-            mark_all_inherited_flags(flags);
+            apply_all_wide_keyword(style, flags, origins, kw);
+            return;
+        }
+        if property.eq_ignore_ascii_case("display")
+            && matches!(kw, WideKeyword::Initial | WideKeyword::Unset)
+        {
+            style.display = super::types::Display::Inline;
+            style.display_computed = Some("inline".into());
+            return;
+        }
+        if property.eq_ignore_ascii_case("interpolate-size") {
+            style.interpolate_size_allow_keywords = match kw {
+                WideKeyword::Inherit | WideKeyword::Unset => {
+                    origins.parent.interpolate_size_allow_keywords
+                }
+                WideKeyword::Revert => {
+                    origins
+                        .prev_layer
+                        .unwrap_or(origins.ua)
+                        .interpolate_size_allow_keywords
+                }
+                WideKeyword::Initial => false,
+            };
+            flags.interpolate_size_set = true;
             return;
         }
         if apply_wide_keyword_longhand_with_layer(
@@ -66,99 +82,144 @@ pub(super) fn apply_cascaded_declaration_with_origins(
             property,
             kw,
         ) {
+            apply_gap_wide_keyword(style, origins, property, kw);
+            apply_intrinsic_wide_keyword(style, origins, property, kw);
             mark_wide_keyword_flag(flags, property);
+        }
+        apply_computed_color_wide_keyword(style, origins, property, kw);
+        if property.eq_ignore_ascii_case("caret-color") {
+            flags.caret_color_set = true;
         }
         return;
     }
     if property.eq_ignore_ascii_case("all") {
         return;
     }
+    if super::units::try_apply_font_relative_prop(
+        style,
+        flags,
+        origins.parent.font_size,
+        property,
+        raw_value,
+        normalized_value,
+    ) {
+        return;
+    }
     apply_cascaded_declaration_normalized(style, flags, property, raw_value, normalized_value);
 }
 
-fn is_color4_property(property: &str) -> bool {
-    matches!(
-        property,
-        "color"
-            | "background-color"
-            | "border-top-color"
-            | "border-right-color"
-            | "border-bottom-color"
-            | "border-left-color"
-            | "outline-color"
-            | "text-decoration-color"
-            | "caret-color"
-            | "accent-color"
-            | "column-rule-color"
-    )
+fn masking_initial_value(property: &str) -> Option<&'static str> {
+    match property {
+        "clip" => Some("auto"),
+        "clip-rule" => Some("nonzero"),
+        "mask-clip" => Some("border-box"),
+        "mask-composite" => Some("add"),
+        "mask-mode" => Some("match-source"),
+        "mask-origin" => Some("border-box"),
+        "mask-position" => Some("0% 0%"),
+        "mask-size" => Some("auto"),
+        "mask-type" => Some("luminance"),
+        _ => None,
+    }
 }
 
-fn has_color4_syntax(normalized: &str) -> bool {
-    normalized.contains("color(")
-        || normalized.contains("lab(")
-        || normalized.contains("oklab(")
-        || normalized.contains("lch(")
-        || normalized.contains("oklch(")
-        || normalized.contains("hwb(")
-        || normalized.contains("color-mix(")
-        || normalized.contains(" from ")
-        || normalized.contains("none")
-        || normalized.contains("calc(")
-}
-
-fn record_computed_color(
-    style: &mut ComputedStyle,
-    flags: &InheritedFlags,
-    property: &str,
-    normalized_value: &str,
-) {
-    let fs = if flags.lengths.font_size.is_finite() && flags.lengths.font_size > 0.0 {
-        f64::from(flags.lengths.font_size)
-    } else {
-        16.0
+fn apply_masking_computed_prop(style: &mut ComputedStyle, property: &str, normalized_value: &str) {
+    let valid = match property {
+        "clip-rule" => matches!(normalized_value, "nonzero" | "evenodd"),
+        "mask-type" => matches!(normalized_value, "luminance" | "alpha"),
+        "mask-clip" | "mask-composite" | "mask-mode" | "mask-origin" | "mask-position"
+        | "mask-size" => super::validate_property_value(property, normalized_value),
+        _ => return,
     };
-    if property == "background-image" {
-        if has_color4_syntax(normalized_value) {
-            let ctx = super::color_spaces::ColorParseContext {
-                current_color: style.color,
-                is_dark: false,
-            };
-            if let Some(formatted) =
-                super::gradient_canon::canonicalize_computed_gradient(normalized_value, ctx, fs)
-            {
-                style
-                    .computed_colors
-                    .get_or_insert_with(Box::default)
-                    .insert(property.to_owned(), formatted);
-                return;
-            }
-        }
-        if let Some(map) = &mut style.computed_colors {
-            map.remove(property);
+    if valid {
+        style
+            .computed_colors
+            .get_or_insert_with(Box::default)
+            .insert(property.to_owned(), normalized_value.to_owned());
+    }
+}
+
+fn apply_computed_color_wide_keyword(
+    style: &mut ComputedStyle,
+    origins: &CascadeOrigins<'_>,
+    property: &str,
+    kw: WideKeyword,
+) {
+    if property == "border-color" {
+        for side in [
+            "border-top-color",
+            "border-right-color",
+            "border-bottom-color",
+            "border-left-color",
+        ] {
+            apply_computed_color_wide_keyword(style, origins, side, kw);
         }
         return;
     }
-    if !is_color4_property(property) {
+    let text_decor_initial = match property {
+        "text-emphasis-position" => Some("over"),
+        "text-emphasis-style" => Some("none"),
+        "text-underline-position"
+        | "text-decoration-skip-ink"
+        | "text-align-last"
+        | "dominant-baseline"
+        | "caret-shape"
+        | "user-select" => Some("auto"),
+        "appearance" | "resize" => Some("none"),
+        "transform-box" => Some("view-box"),
+        "text-orientation" => Some("mixed"),
+        "text-emphasis-color" => Some("currentcolor"),
+        other => masking_initial_value(other),
+    };
+    let is_inherited_extra = text_decor_initial.is_some()
+        && !matches!(
+            property,
+            "clip"
+                | "mask-clip"
+                | "mask-composite"
+                | "mask-mode"
+                | "mask-origin"
+                | "mask-position"
+                | "mask-size"
+                | "mask-type"
+                | "appearance"
+                | "resize"
+                | "user-select"
+                | "transform-box"
+        );
+    if !is_color4_property(property)
+        && text_decor_initial.is_none()
+        && !matches!(
+            property,
+            "box-shadow"
+                | "text-shadow"
+                | "column-count"
+                | "column-width"
+                | "column-height"
+                | "column-rule-width"
+                | "column-rule-color"
+                | "font-size-adjust"
+                | "font-style"
+                | "font-variation-settings"
+                | "font-width"
+                | "object-view-box"
+                | "perspective-origin"
+        )
+    {
         return;
     }
-    if has_color4_syntax(normalized_value) {
-        let ctx = super::color_spaces::ColorParseContext {
-            current_color: style.color,
-            is_dark: false,
-        };
-        if let Some(formatted) =
-            super::color_value::format_computed_color_with_font_size(normalized_value, ctx, fs)
-        {
-            style
-                .computed_colors
-                .get_or_insert_with(Box::default)
-                .insert(property.to_owned(), formatted);
-            return;
+    let src = match kw {
+        WideKeyword::Inherit => Some(origins.parent),
+        WideKeyword::Revert => Some(origins.prev_layer.unwrap_or(origins.ua)),
+        WideKeyword::Unset if is_inherited_extra || is_inherited_color_property(property) => {
+            Some(origins.parent)
         }
-    }
-    if let Some(map) = &mut style.computed_colors {
-        map.remove(property);
-    }
+        WideKeyword::Initial | WideKeyword::Unset => None,
+    };
+    let init = matches!(kw, WideKeyword::Initial)
+        .then_some(text_decor_initial)
+        .flatten();
+    super::color_value::copy_computed_color_key(style, src, property, init);
 }
 
 fn display_enum_from_canonical(norm: &str) -> super::types::Display {
@@ -270,9 +331,50 @@ pub(super) fn apply_cascaded_declaration_normalized(
     normalized_value: &str,
 ) {
     record_computed_color(style, flags, property, normalized_value);
+    apply_masking_computed_prop(style, property, normalized_value);
+    if (matches!(
+        property,
+        "text-align-last"
+            | "perspective-origin"
+            | "dominant-baseline"
+            | "transform-box"
+            | "caret-shape"
+            | "appearance"
+            | "resize"
+            | "user-select"
+            | "line-break"
+    ) && super::validate_property_value(property, normalized_value))
+        || (property == "text-orientation"
+            && matches!(normalized_value, "mixed" | "upright" | "sideways"))
+    {
+        style
+            .computed_colors
+            .get_or_insert_with(Box::default)
+            .insert(property.to_owned(), normalized_value.to_owned());
+    }
+    if apply_cascaded_common(style, flags, property, raw_value, normalized_value) {
+        return;
+    }
+    apply_declaration_normalized(style, flags, property, normalized_value);
+    super::anim_eval_props::sync_transition_computed_prop(style, flags, property, normalized_value);
+    if property == "column-rule-color" && super::color::is_system_color(normalized_value) {
+        record_computed_color(style, flags, property, normalized_value);
+    }
+}
+
+fn apply_cascaded_common(
+    style: &mut ComputedStyle,
+    flags: &mut InheritedFlags,
+    property: &str,
+    raw_value: &str,
+    normalized_value: &str,
+) -> bool {
+    if style.apply_intrinsic_size_keyword(property, normalized_value) {
+        return true;
+    }
     match property {
         "display" => {
-            if let Some(norm) = super::display_parse::normalize_display_value(normalized_value) {
+            if let Some(norm) = super::color_value::normalize_display_with_math(normalized_value) {
                 style.display = display_enum_from_canonical(norm);
                 style.display_computed = Some(norm.into());
             }
@@ -309,14 +411,43 @@ pub(super) fn apply_cascaded_declaration_normalized(
                 flags.direction_set = true;
             }
         }
+        "interpolate-size" => match normalized_value {
+            "allow-keywords" => {
+                style.interpolate_size_allow_keywords = true;
+                flags.interpolate_size_set = true;
+            }
+            "numeric-only" => {
+                style.interpolate_size_allow_keywords = false;
+                flags.interpolate_size_set = true;
+            }
+            _ => {}
+        },
+        "row-gap" | "column-gap" => apply_gap_declaration(style, flags, property, normalized_value),
+        "content-visibility"
+        | "contain"
+        | "contain-intrinsic-size"
+        | "contain-intrinsic-width"
+        | "contain-intrinsic-height"
+        | "contain-intrinsic-inline-size"
+        | "contain-intrinsic-block-size"
+            if super::parser_edges::apply_contain_decl(
+                style,
+                flags,
+                property,
+                normalized_value,
+            ) => {}
         "font" => apply_font_shorthand(style, flags, raw_value),
         "grid-area" => {
             let _ = apply_shorthand_declaration(style, flags, property, normalized_value);
         }
+        "container" | "container-name" | "container-type" => {
+            apply_container_declaration(style, property, raw_value);
+        }
         p if apply_wave1_declaration(style, flags, p, raw_value, normalized_value) => {}
         p if apply_animation_declaration(style, p, raw_value) => {}
-        _ => apply_declaration_normalized(style, flags, property, normalized_value),
+        _ => return false,
     }
+    true
 }
 
 pub(super) fn apply_cascaded_declaration_var(
@@ -567,18 +698,22 @@ pub(super) fn apply_inherited_fallbacks(
     if !flags.text_security_set {
         style.webkit_text_security = parent_style.webkit_text_security;
     }
+    if !flags.interpolate_size_set {
+        style.interpolate_size_allow_keywords = parent_style.interpolate_size_allow_keywords;
+    }
+    if let Some(v) = parent_style.computed_colors.as_deref() {
+        for (set, prop) in [
+            (flags.color_set, "color"),
+            (flags.color_scheme_set, "color-scheme"),
+            (flags.caret_color_set, "caret-color"),
+        ] {
+            if !set && v.contains_key(prop) {
+                super::color_value::copy_computed_color_key(style, Some(parent_style), prop, None);
+            }
+        }
+    }
     if !flags.color_set {
         style.color = parent_style.color;
-        if let Some(parent_c4) = parent_style
-            .computed_colors
-            .as_deref()
-            .and_then(|m| m.get("color"))
-        {
-            style
-                .computed_colors
-                .get_or_insert_with(Box::default)
-                .insert("color".to_owned(), parent_c4.clone());
-        }
     }
     if !flags.font_size_set {
         style.font_size = parent_style.font_size;
@@ -622,107 +757,8 @@ pub(super) fn apply_inherited_fallbacks(
     if !flags.font_feature_settings_set {
         style.font_feature_settings = parent_style.font_feature_settings.clone();
     }
-}
-
-pub(super) fn partition_inline_decls(
-    inline_decls: &[Declaration],
-) -> (Vec<&Declaration>, Vec<&Declaration>) {
-    let mut normal = Vec::new();
-    let mut important = Vec::new();
-    for decl in inline_decls {
-        if decl.important {
-            important.push(decl);
-        } else {
-            normal.push(decl);
-        }
-    }
-    (normal, important)
-}
-
-/// Properties that other declarations on the same element resolve against.
-pub(super) fn resolves_first(decl: &Declaration) -> bool {
-    matches!(
-        &*decl.property,
-        "font-size" | "font" | "direction" | "writing-mode" | "all"
-    )
-}
-
-pub(super) fn apply_container_filters(
-    style: &mut ComputedStyle,
-    ordered_decls: &[&Declaration],
-    props: Option<&CustomPropScope>,
-    container: &ContainerSize,
-) {
-    for &decl in ordered_decls {
-        if decl.property.as_ref() != "filter" && decl.property.as_ref() != "backdrop-filter" {
-            continue;
-        }
-        let resolved;
-        let value = if decl.has_var {
-            let Some(v) = resolve_var_references(&decl.value, props) else {
-                continue;
-            };
-            resolved = v;
-            resolved.as_str()
-        } else {
-            decl.value.as_ref()
-        };
-        let lower = value.to_ascii_lowercase();
-        if !(lower.contains("cqw")
-            || lower.contains("cqh")
-            || lower.contains("cqi")
-            || lower.contains("cqb")
-            || lower.contains("cqmin")
-            || lower.contains("cqmax"))
-        {
-            continue;
-        }
-        if let Some(filters) = super::background_props_effects::parse_filter_with_container(
-            value,
-            container.width,
-            container.height,
-        ) {
-            if decl.property.as_ref() == "filter" {
-                style.has_filter = !filters.is_empty();
-                style.filters = filters;
-            } else {
-                style.backdrop_filters = filters;
-            }
-        }
-    }
-}
-
-pub(super) fn apply_with_vars(
-    style: &mut ComputedStyle,
-    flags: &mut InheritedFlags,
-    origins: &CascadeOrigins<'_>,
-    decl: &Declaration,
-    props: Option<&CustomPropScope>,
-) {
-    let rtl = style.direction == Some(TextDirection::Rtl);
-    let wm = style.writing_mode;
-    if !decl.has_var {
-        apply_cascaded_declaration_with_origins(
-            style,
-            flags,
-            origins,
-            physical_name_for_mode(&decl.property, wm, rtl),
-            &decl.value,
-            &decl.normalized_value,
-        );
-        return;
-    }
-    let Some(value) = resolve_var_references(&decl.value, props) else {
-        return;
-    };
-    if shorthand_longhands(&decl.property).is_none() {
-        apply_cascaded_declaration_var(style, flags, decl, &value, origins.parent);
-        return;
-    }
-    let value = value.trim().to_ascii_lowercase();
-    for (name, value) in expand_shorthand(&decl.property, &value).unwrap_or_default() {
-        apply_cascaded_declaration(style, flags, physical_name_for_mode(name, wm, rtl), &value);
-    }
+    inherit_text_decor_props(style, flags, parent_style);
+    super::anim_eval::set_current_parent_style(style.animation.is_some().then_some(parent_style));
 }
 
 #[cfg(test)]
@@ -811,5 +847,730 @@ mod tests {
         assert_eq!(style.color, Some(RED));
         assert_eq!(style.display, ComputedStyle::default().display);
         assert_eq!(style.direction, Some(TextDirection::Rtl));
+    }
+
+    #[test]
+    fn caret_color_records_inherits_and_resets() {
+        let ua = ComputedStyle::default();
+        let mut parent = ComputedStyle::default();
+        let mut pflags = InheritedFlags::default();
+        let root_origins = CascadeOrigins {
+            parent: &ua,
+            ua: &ua,
+            prev_layer: None,
+        };
+        apply_cascaded_declaration_with_origins(
+            &mut parent,
+            &mut pflags,
+            &root_origins,
+            "caret-color",
+            "lime",
+            "lime",
+        );
+        assert!(pflags.caret_color_set);
+        assert_eq!(
+            parent
+                .computed_colors
+                .as_deref()
+                .and_then(|m| m.get("caret-color"))
+                .map(String::as_str),
+            Some("rgb(0, 255, 0)")
+        );
+
+        let mut child = ComputedStyle::default();
+        let mut cflags = InheritedFlags::default();
+        apply_inherited_fallbacks(&mut child, cflags, &parent);
+        assert_eq!(
+            child
+                .computed_colors
+                .as_deref()
+                .and_then(|m| m.get("caret-color"))
+                .map(String::as_str),
+            Some("rgb(0, 255, 0)")
+        );
+
+        let corigins = CascadeOrigins {
+            parent: &parent,
+            ua: &ua,
+            prev_layer: None,
+        };
+        apply_cascaded_declaration_with_origins(
+            &mut child,
+            &mut cflags,
+            &corigins,
+            "caret-color",
+            "initial",
+            "initial",
+        );
+        assert!(cflags.caret_color_set);
+        assert_eq!(
+            child
+                .computed_colors
+                .as_deref()
+                .and_then(|m| m.get("caret-color")),
+            None
+        );
+
+        apply_cascaded_declaration_with_origins(
+            &mut child,
+            &mut cflags,
+            &corigins,
+            "caret-color",
+            "inherit",
+            "inherit",
+        );
+        assert_eq!(
+            child
+                .computed_colors
+                .as_deref()
+                .and_then(|m| m.get("caret-color"))
+                .map(String::as_str),
+            Some("rgb(0, 255, 0)")
+        );
+    }
+
+    #[test]
+    fn text_decor_properties_inherit_and_reset_on_initial() {
+        let ua = ComputedStyle::default();
+        let mut parent = ComputedStyle::default();
+        let mut pflags = InheritedFlags::default();
+        let root_origins = CascadeOrigins {
+            parent: &ua,
+            ua: &ua,
+            prev_layer: None,
+        };
+        for (prop, val) in [
+            ("text-emphasis-color", "rgba(42, 53, 64, 0.75)"),
+            ("text-emphasis-position", "under left"),
+            ("text-emphasis-style", "triangle"),
+            ("text-underline-position", "under"),
+            ("text-decoration-skip-ink", "none"),
+        ] {
+            apply_cascaded_declaration_with_origins(
+                &mut parent,
+                &mut pflags,
+                &root_origins,
+                prop,
+                val,
+                val,
+            );
+        }
+
+        let mut child = ComputedStyle::default();
+        let mut cflags = InheritedFlags::default();
+        apply_inherited_fallbacks(&mut child, cflags, &parent);
+        let cmap = child.computed_colors.as_deref().expect("inherited map");
+        assert_eq!(
+            cmap.get("text-emphasis-color").map(String::as_str),
+            Some("rgba(42, 53, 64, 0.75)")
+        );
+        assert_eq!(
+            cmap.get("text-emphasis-position").map(String::as_str),
+            Some("under left")
+        );
+        assert_eq!(
+            cmap.get("text-emphasis-style").map(String::as_str),
+            Some("triangle")
+        );
+        assert_eq!(
+            cmap.get("text-underline-position").map(String::as_str),
+            Some("under")
+        );
+        assert_eq!(
+            cmap.get("text-decoration-skip-ink").map(String::as_str),
+            Some("none")
+        );
+
+        let corigins = CascadeOrigins {
+            parent: &parent,
+            ua: &ua,
+            prev_layer: None,
+        };
+        apply_cascaded_declaration_with_origins(
+            &mut child,
+            &mut cflags,
+            &corigins,
+            "text-emphasis-style",
+            "initial",
+            "initial",
+        );
+        apply_inherited_fallbacks(&mut child, cflags, &parent);
+        assert_eq!(
+            child
+                .computed_colors
+                .as_deref()
+                .and_then(|m| m.get("text-emphasis-style"))
+                .map(String::as_str),
+            Some("none")
+        );
+    }
+
+    #[test]
+    fn text_align_last_inherits_and_perspective_origin_records() {
+        let ua = ComputedStyle::default();
+        let mut parent = ComputedStyle::default();
+        let mut pflags = InheritedFlags::default();
+        let origins = CascadeOrigins {
+            parent: &ua,
+            ua: &ua,
+            prev_layer: None,
+        };
+        apply_cascaded_declaration_with_origins(
+            &mut parent,
+            &mut pflags,
+            &origins,
+            "text-align-last",
+            "justify",
+            "justify",
+        );
+        apply_cascaded_declaration_with_origins(
+            &mut parent,
+            &mut pflags,
+            &origins,
+            "perspective-origin",
+            "left 50%",
+            "left 50%",
+        );
+        assert_eq!(
+            parent
+                .computed_colors
+                .as_deref()
+                .and_then(|m| m.get("perspective-origin"))
+                .map(String::as_str),
+            Some("left 50%")
+        );
+        let mut child = ComputedStyle::default();
+        apply_inherited_fallbacks(&mut child, InheritedFlags::default(), &parent);
+        assert_eq!(
+            child
+                .computed_colors
+                .as_deref()
+                .and_then(|m| m.get("text-align-last"))
+                .map(String::as_str),
+            Some("justify")
+        );
+    }
+
+    #[test]
+    fn masking_properties_respect_inheritance() {
+        let ua = ComputedStyle::default();
+        let mut parent = ComputedStyle::default();
+        let mut pflags = InheritedFlags::default();
+        let origins = CascadeOrigins {
+            parent: &ua,
+            ua: &ua,
+            prev_layer: None,
+        };
+        for (prop, val) in [
+            ("clip-rule", "evenodd"),
+            ("mask-clip", "no-clip"),
+            ("mask-composite", "exclude"),
+            ("mask-mode", "luminance"),
+            ("mask-origin", "padding-box"),
+            ("mask-position", "10px 20px"),
+            ("mask-size", "10px 20px"),
+            ("mask-type", "alpha"),
+        ] {
+            apply_cascaded_declaration_with_origins(
+                &mut parent,
+                &mut pflags,
+                &origins,
+                prop,
+                val,
+                val,
+            );
+            assert_eq!(
+                parent
+                    .computed_colors
+                    .as_deref()
+                    .and_then(|m| m.get(prop))
+                    .map(String::as_str),
+                Some(val),
+                "{prop}"
+            );
+        }
+        let mut child = ComputedStyle::default();
+        apply_inherited_fallbacks(&mut child, InheritedFlags::default(), &parent);
+        assert_eq!(
+            child
+                .computed_colors
+                .as_deref()
+                .and_then(|m| m.get("clip-rule"))
+                .map(String::as_str),
+            Some("evenodd")
+        );
+        for non_inherited in [
+            "mask-clip",
+            "mask-composite",
+            "mask-mode",
+            "mask-origin",
+            "mask-position",
+            "mask-size",
+            "mask-type",
+        ] {
+            assert_eq!(
+                child
+                    .computed_colors
+                    .as_deref()
+                    .and_then(|m| m.get(non_inherited)),
+                None,
+                "{non_inherited} must not inherit"
+            );
+        }
+    }
+
+    #[test]
+    fn font_relative_units_in_font_properties_use_parent_font_size() {
+        let ua = ComputedStyle::default();
+        let parent = ComputedStyle {
+            font_size: 10.0,
+            ..ComputedStyle::default()
+        };
+        let origins = CascadeOrigins {
+            parent: &parent,
+            ua: &ua,
+            prev_layer: None,
+        };
+        let mut target = ComputedStyle {
+            font_size: 100.0,
+            ..ComputedStyle::default()
+        };
+        let mut flags = InheritedFlags::default();
+        flags.lengths.font_size = 100.0;
+
+        apply_cascaded_declaration_with_origins(
+            &mut target,
+            &mut flags,
+            &origins,
+            "font-feature-settings",
+            "\"swsh\" calc(1em / 1px)",
+            "\"swsh\" calc(1em / 1px)",
+        );
+        apply_cascaded_declaration_with_origins(
+            &mut target,
+            &mut flags,
+            &origins,
+            "font-variation-settings",
+            "\"xhgt\" calc(1em / 1px)",
+            "\"xhgt\" calc(1em / 1px)",
+        );
+        apply_cascaded_declaration_with_origins(
+            &mut target,
+            &mut flags,
+            &origins,
+            "font-size-adjust",
+            "calc(1em / 1px)",
+            "calc(1em / 1px)",
+        );
+        apply_cascaded_declaration_with_origins(
+            &mut target,
+            &mut flags,
+            &origins,
+            "font-style",
+            "oblique calc(1em / 1px * 1deg)",
+            "oblique calc(1em / 1px * 1deg)",
+        );
+        apply_cascaded_declaration_with_origins(
+            &mut target,
+            &mut flags,
+            &origins,
+            "font-weight",
+            "calc(1em / 1px)",
+            "calc(1em / 1px)",
+        );
+        apply_cascaded_declaration_with_origins(
+            &mut target,
+            &mut flags,
+            &origins,
+            "font-width",
+            "calc(1em / 1px * 1%)",
+            "calc(1em / 1px * 1%)",
+        );
+        apply_cascaded_declaration_with_origins(
+            &mut target,
+            &mut flags,
+            &origins,
+            "font-size",
+            "calc(1em / 1)",
+            "calc(1em / 1)",
+        );
+
+        let cmap = target.computed_colors.as_deref().expect("computed_colors");
+        assert_eq!(
+            cmap.get("font-feature-settings").map(String::as_str),
+            Some("\"swsh\" 10")
+        );
+        assert_eq!(
+            cmap.get("font-variation-settings").map(String::as_str),
+            Some("\"xhgt\" 10")
+        );
+        assert_eq!(cmap.get("font-size-adjust").map(String::as_str), Some("10"));
+        assert_eq!(
+            cmap.get("font-style").map(String::as_str),
+            Some("oblique 10deg")
+        );
+        assert_eq!(cmap.get("font-width").map(String::as_str), Some("10%"));
+        assert_eq!(target.font_weight, 10);
+        assert_eq!(target.font_size, 10.0);
+    }
+
+    #[test]
+    fn dominant_baseline_and_text_orientation_record_inherit_and_reset() {
+        let ua = ComputedStyle::default();
+        let mut parent = ComputedStyle::default();
+        let mut pflags = InheritedFlags::default();
+        let origins = CascadeOrigins {
+            parent: &ua,
+            ua: &ua,
+            prev_layer: None,
+        };
+        for (prop, val) in [
+            ("dominant-baseline", "central"),
+            ("text-orientation", "upright"),
+            ("text-orientation", "foo"),
+        ] {
+            apply_cascaded_declaration_with_origins(
+                &mut parent,
+                &mut pflags,
+                &origins,
+                prop,
+                val,
+                val,
+            );
+        }
+        let pmap = parent.computed_colors.as_deref().expect("parent map");
+        assert_eq!(
+            pmap.get("dominant-baseline").map(String::as_str),
+            Some("central")
+        );
+        assert_eq!(
+            pmap.get("text-orientation").map(String::as_str),
+            Some("upright")
+        );
+
+        let mut child = ComputedStyle::default();
+        apply_inherited_fallbacks(&mut child, InheritedFlags::default(), &parent);
+        let cmap = child.computed_colors.as_deref().expect("child map");
+        assert_eq!(
+            cmap.get("dominant-baseline").map(String::as_str),
+            Some("central")
+        );
+        assert_eq!(
+            cmap.get("text-orientation").map(String::as_str),
+            Some("upright")
+        );
+
+        let corigins = CascadeOrigins {
+            parent: &parent,
+            ua: &ua,
+            prev_layer: None,
+        };
+        let mut cflags = InheritedFlags::default();
+        apply_cascaded_declaration_with_origins(
+            &mut child,
+            &mut cflags,
+            &corigins,
+            "text-orientation",
+            "initial",
+            "initial",
+        );
+        apply_cascaded_declaration_with_origins(
+            &mut child,
+            &mut cflags,
+            &corigins,
+            "dominant-baseline",
+            "initial",
+            "initial",
+        );
+        let cmap = child.computed_colors.as_deref().expect("child map");
+        assert_eq!(
+            cmap.get("text-orientation").map(String::as_str),
+            Some("mixed")
+        );
+        assert_eq!(
+            cmap.get("dominant-baseline").map(String::as_str),
+            Some("auto")
+        );
+    }
+
+    #[test]
+    fn transform_box_and_css_ui_properties_record_and_inherit() {
+        let mut parent = ComputedStyle::default();
+        let mut pflags = InheritedFlags::default();
+        let ua = ComputedStyle::default();
+        let porigins = CascadeOrigins {
+            parent: &ua,
+            ua: &ua,
+            prev_layer: None,
+        };
+        for (prop, val) in [
+            ("transform-box", "fill-box"),
+            ("appearance", "auto"),
+            ("caret-shape", "bar"),
+            ("caret-color", "rgba(42, 53, 64, 0.75)"),
+            ("outline-color", "rgba(42, 53, 64, 0.75)"),
+            ("resize", "vertical"),
+            ("user-select", "none"),
+        ] {
+            apply_cascaded_declaration_with_origins(
+                &mut parent,
+                &mut pflags,
+                &porigins,
+                prop,
+                val,
+                val,
+            );
+        }
+        let pmap = parent.computed_colors.as_deref().expect("parent map");
+        assert_eq!(
+            pmap.get("transform-box").map(String::as_str),
+            Some("fill-box")
+        );
+        assert_eq!(pmap.get("appearance").map(String::as_str), Some("auto"));
+        assert_eq!(pmap.get("caret-shape").map(String::as_str), Some("bar"));
+        assert_eq!(
+            pmap.get("caret-color").map(String::as_str),
+            Some("rgba(42, 53, 64, 0.75)")
+        );
+        assert_eq!(
+            pmap.get("outline-color").map(String::as_str),
+            Some("rgba(42, 53, 64, 0.75)")
+        );
+        assert_eq!(pmap.get("resize").map(String::as_str), Some("vertical"));
+        assert_eq!(pmap.get("user-select").map(String::as_str), Some("none"));
+
+        let mut child = ComputedStyle::default();
+        let cflags = InheritedFlags::default();
+        apply_inherited_fallbacks(&mut child, cflags, &parent);
+        let cmap = child.computed_colors.as_deref().expect("child map");
+        assert_eq!(cmap.get("caret-shape").map(String::as_str), Some("bar"));
+        assert_eq!(
+            cmap.get("caret-color").map(String::as_str),
+            Some("rgba(42, 53, 64, 0.75)")
+        );
+        assert_eq!(cmap.get("transform-box"), None);
+        assert_eq!(cmap.get("appearance"), None);
+        assert_eq!(cmap.get("outline-color"), None);
+        assert_eq!(cmap.get("resize"), None);
+        assert_eq!(cmap.get("user-select"), None);
+    }
+
+    #[test]
+    fn display_initial_unset_and_math_values_compute_to_flow() {
+        let parent = ComputedStyle {
+            display: Display::Block,
+            ..ComputedStyle::default()
+        };
+        let ua = ComputedStyle {
+            display: Display::Block,
+            ..ComputedStyle::default()
+        };
+        let origins = CascadeOrigins {
+            parent: &parent,
+            ua: &ua,
+            prev_layer: None,
+        };
+        for kw in ["initial", "unset"] {
+            let mut s = ComputedStyle::default();
+            let mut f = InheritedFlags::default();
+            apply_cascaded_declaration_with_origins(&mut s, &mut f, &origins, "display", kw, kw);
+            assert_eq!(s.display, Display::Inline, "{kw}");
+            assert_eq!(s.display_computed.as_deref(), Some("inline"), "{kw}");
+        }
+        for (val, exp_disp, exp_str) in [
+            ("math", Display::Inline, "inline"),
+            ("inline math", Display::Inline, "inline"),
+            ("math inline", Display::Inline, "inline"),
+            ("block math", Display::Block, "block"),
+            ("math block", Display::Block, "block"),
+        ] {
+            let mut s = ComputedStyle::default();
+            let mut f = InheritedFlags::default();
+            apply_cascaded_declaration_with_origins(&mut s, &mut f, &origins, "display", val, val);
+            assert_eq!(s.display, exp_disp, "{val}");
+            assert_eq!(s.display_computed.as_deref(), Some(exp_str), "{val}");
+        }
+    }
+
+    #[test]
+    fn border_color_inherit_and_column_rule_system_color_preserve_scheme() {
+        let ua = ComputedStyle::default();
+        let mut parent = ComputedStyle::default();
+        let mut pflags = InheritedFlags::default();
+        let porigins = CascadeOrigins {
+            parent: &ua,
+            ua: &ua,
+            prev_layer: None,
+        };
+        apply_cascaded_declaration_with_origins(
+            &mut parent,
+            &mut pflags,
+            &porigins,
+            "color-scheme",
+            "light",
+            "light",
+        );
+        apply_cascaded_declaration_with_origins(
+            &mut parent,
+            &mut pflags,
+            &porigins,
+            "border-color",
+            "menu",
+            "menu",
+        );
+        let mut child = ComputedStyle::default();
+        let mut cflags = InheritedFlags::default();
+        let corigins = CascadeOrigins {
+            parent: &parent,
+            ua: &ua,
+            prev_layer: None,
+        };
+        apply_cascaded_declaration_with_origins(
+            &mut child,
+            &mut cflags,
+            &corigins,
+            "color-scheme",
+            "dark",
+            "dark",
+        );
+        apply_cascaded_declaration_with_origins(
+            &mut child,
+            &mut cflags,
+            &corigins,
+            "border-color",
+            "inherit",
+            "inherit",
+        );
+        apply_cascaded_declaration_with_origins(
+            &mut child,
+            &mut cflags,
+            &corigins,
+            "column-rule-color",
+            "menu",
+            "menu",
+        );
+        let cmap = child.computed_colors.as_deref().expect("child map");
+        for prop in [
+            "border-top-color",
+            "border-right-color",
+            "border-bottom-color",
+            "border-left-color",
+        ] {
+            assert_eq!(
+                cmap.get(prop).map(String::as_str),
+                Some("rgb(255, 255, 255)"),
+                "{prop}"
+            );
+        }
+        assert_eq!(
+            cmap.get("column-rule-color").map(String::as_str),
+            Some("rgb(43, 43, 43)")
+        );
+    }
+
+    #[test]
+    fn gap_declaration_preserves_percentage_calc_and_resets() {
+        let ua = ComputedStyle::default();
+        let mut s = ComputedStyle::default();
+        let mut f = InheritedFlags::default();
+        let origins = CascadeOrigins {
+            parent: &ua,
+            ua: &ua,
+            prev_layer: None,
+        };
+        apply_cascaded_declaration_with_origins(&mut s, &mut f, &origins, "row-gap", "15%", "15%");
+        apply_cascaded_declaration_with_origins(
+            &mut s,
+            &mut f,
+            &origins,
+            "column-gap",
+            "calc(5px + 10%)",
+            "calc(5px + 10%)",
+        );
+        assert!(!s.row_gap_is_normal);
+        assert!(!s.column_gap_is_normal);
+        let cmap = s.computed_colors.as_deref().expect("gap computed_colors");
+        assert_eq!(cmap.get("row-gap").map(String::as_str), Some("15%"));
+        assert_eq!(
+            cmap.get("column-gap").map(String::as_str),
+            Some("calc(10% + 5px)")
+        );
+        // Invalid negative percentage leaves previous value intact.
+        apply_cascaded_declaration_with_origins(
+            &mut s, &mut f, &origins, "row-gap", "-10%", "-10%",
+        );
+        assert_eq!(
+            s.computed_colors
+                .as_deref()
+                .and_then(|m| m.get("row-gap"))
+                .map(String::as_str),
+            Some("15%")
+        );
+        // Pixel override and normal clear the computed_colors entry.
+        apply_cascaded_declaration_with_origins(
+            &mut s, &mut f, &origins, "row-gap", "12px", "12px",
+        );
+        assert_eq!(s.row_gap, 12.0);
+        assert_eq!(
+            s.computed_colors.as_deref().and_then(|m| m.get("row-gap")),
+            None
+        );
+        apply_cascaded_declaration_with_origins(
+            &mut s,
+            &mut f,
+            &origins,
+            "column-gap",
+            "normal",
+            "normal",
+        );
+        assert!(s.column_gap_is_normal);
+        assert_eq!(
+            s.computed_colors
+                .as_deref()
+                .and_then(|m| m.get("column-gap")),
+            None
+        );
+        // Inherit and initial copy/clear percentage gaps.
+        apply_cascaded_declaration_with_origins(&mut s, &mut f, &origins, "row-gap", "10%", "10%");
+        let mut child = ComputedStyle::default();
+        let mut cflags = InheritedFlags::default();
+        let corigins = CascadeOrigins {
+            parent: &s,
+            ua: &ua,
+            prev_layer: None,
+        };
+        apply_cascaded_declaration_with_origins(
+            &mut child,
+            &mut cflags,
+            &corigins,
+            "row-gap",
+            "inherit",
+            "inherit",
+        );
+        assert!(!child.row_gap_is_normal);
+        assert_eq!(
+            child
+                .computed_colors
+                .as_deref()
+                .and_then(|m| m.get("row-gap"))
+                .map(String::as_str),
+            Some("10%")
+        );
+        apply_cascaded_declaration_with_origins(
+            &mut child,
+            &mut cflags,
+            &corigins,
+            "row-gap",
+            "initial",
+            "initial",
+        );
+        assert!(child.row_gap_is_normal);
+        assert_eq!(
+            child
+                .computed_colors
+                .as_deref()
+                .and_then(|m| m.get("row-gap")),
+            None
+        );
     }
 }

@@ -85,8 +85,11 @@ impl HostData for ObserverGcRoots {
 pub(crate) struct ObserverStore {
     pub(crate) entries: Vec<ObserverEntry>,
     gc_root: Option<Handle>,
-    proto: Option<Handle>,
 }
+
+/// `MutationObserver.prototype` of a realm.
+#[derive(Clone, Copy)]
+struct ObserverProto(Handle);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct ObserverHandle {
@@ -131,14 +134,9 @@ pub(crate) fn install_mutation_observer(vm: &mut Vm, window: Handle) -> EcmaResu
     define_method(vm, proto, "observe", Box::new(observer_observe))?;
     define_method(vm, proto, "disconnect", Box::new(observer_disconnect))?;
     define_method(vm, proto, "takeRecords", Box::new(observer_take_records))?;
-    pin_internal_gc_root(vm, proto);
-    set_vm_data(
-        vm,
-        ObserverStore {
-            proto: Some(proto),
-            ..ObserverStore::default()
-        },
-    );
+    crate::js::internal_roots::pin_realm_gc_root(vm, proto);
+    crate::js::internal_roots::set_realm_state(vm, ObserverProto(proto));
+    crate::js::ecmar_rt::init_vm_data(vm, ObserverStore::default());
     let val = JsValue::from_handle(ctor);
     set_prop(vm, window, "MutationObserver", val)?;
     vm.set_global("MutationObserver", val);
@@ -146,9 +144,8 @@ pub(crate) fn install_mutation_observer(vm: &mut Vm, window: Handle) -> EcmaResu
 }
 
 fn get_or_build_observer_object(vm: &mut Vm, id: u64) -> EcmaResult<Handle> {
-    let (root, proto) = get_vm_data::<ObserverStore>(vm)
-        .map(|s| (s.gc_root, s.proto))
-        .unwrap_or((None, None));
+    let root = get_vm_data::<ObserverStore>(vm).and_then(|s| s.gc_root);
+    let proto = crate::js::internal_roots::get_realm_state::<ObserverProto>(vm).map(|p| p.0);
     if let Some(root) = root
         && let Some(roots) = vm.host_data::<ObserverGcRoots>(root)
         && let Some(&cached) = roots.wrappers.get(&id)

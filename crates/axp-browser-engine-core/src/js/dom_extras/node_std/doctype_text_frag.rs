@@ -515,7 +515,7 @@ mod tests {
         );
         assert_eq!(
             out,
-            "document:pointerLockElement,timeline,getAnimations,startViewTransition | text: | fragment: | newdoc: | doctype:"
+            "document:pointerLockElement,timeline,startViewTransition | text: | fragment: | newdoc: | doctype:"
         );
     }
 }

@@ -374,7 +374,7 @@ fn clear_watch(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResult<JsVa
 
 /// Install `navigator.geolocation` on `window`.
 pub(super) fn install_navigator_geolocation(vm: &mut Vm, window: Handle) -> EcmaResult<()> {
-    set_vm_data(vm, GeolocationState::default());
+    crate::js::ecmar_rt::init_vm_data(vm, GeolocationState::default());
     let nav = match get_prop(vm, window, "navigator")
         .ok()
         .and_then(|v| v.as_handle())

@@ -11,7 +11,7 @@ use crate::dom::SlabDom;
 use crate::error::CoreEngineError;
 use crate::fonts::{FontId, bundled_font_id_for_bytes, resolve_bundled_orlo_font};
 use crate::images::DecodedImageCache;
-use crate::js::{JsFetchResponse, JsRunOutcome, RafMode};
+use crate::js::{JsFetchResponse, JsRunOutcome};
 use crate::layout::LayoutTree;
 use crate::subresource::SubresourceBuffer;
 
@@ -19,8 +19,8 @@ use super::bench::collect_ordered_scripts;
 use super::frame_state::{
     FrameState, ImeTraceEvent, append_pending_fetch_hints, apply_script_to_frame,
     build_document_state, collect_pending_fetch_keys, diff_local_storage,
-    discover_subresource_hints, drain_subresource_hints, merge_local_storage_seed,
-    normalized_origin, record_ime_cancel, seed_seen_subresources,
+    discover_subresource_hints, drain_subresource_hints, normalized_origin, record_ime_cancel,
+    seed_seen_subresources,
 };
 use super::navigation::{
     NavigationCommit, append_module_url_hints, commit_navigation_frame,
@@ -44,9 +44,13 @@ pub struct CoreRenderer {
     #[cfg(target_os = "linux")]
     font_slab_ids: Vec<FontId>,
     pub(super) image_cache: DecodedImageCache,
+    pub(super) image_cache_epoch: u64,
+    pub(super) image_cache_snapshot: Option<(u64, Arc<DecodedImageCache>)>,
     pub(super) fetch_cache: Arc<crate::js::FetchCacheMap>,
     pub(super) pending_fetch_meta: HashMap<u64, PendingFetchMeta>,
     pub(super) local_storage_by_origin: HashMap<(String, String), HashMap<String, String>>,
+    /// The part of `local_storage_by_origin` that the host already has.
+    pub(super) saved_local_storage: HashMap<(String, String), HashMap<String, String>>,
     pub(super) bench_mode: bool,
     pub(super) allow_jit: bool,
     pub(super) autoplay_overrides: HashMap<String, PermissionDecision>,
@@ -78,9 +82,12 @@ impl CoreRenderer {
             #[cfg(target_os = "linux")]
             font_slab_ids: Vec::new(),
             image_cache: DecodedImageCache::default(),
+            image_cache_epoch: 0,
+            image_cache_snapshot: None,
             fetch_cache: Arc::new(crate::js::FetchCacheMap::default()),
             pending_fetch_meta: HashMap::new(),
             local_storage_by_origin: HashMap::new(),
+            saved_local_storage: HashMap::new(),
             bench_mode: false,
             allow_jit: true,
             autoplay_overrides: HashMap::new(),
@@ -323,10 +330,7 @@ impl CoreRenderer {
             .frames
             .get_mut(&frame_id)
             .ok_or(CoreEngineError::UnknownFrame(frame_id))?;
-        let key = (
-            super::frame_state::schemeful_site(&frame.url),
-            normalized_origin(&frame.url),
-        );
+        let key = frame.storage_key();
         let local_storage = self.local_storage_by_origin.entry(key).or_default();
         apply_script_to_frame(frame, source, &self.fetch_cache, local_storage)
     }
@@ -384,7 +388,7 @@ impl CoreRenderer {
         let idb_ops = std::mem::take(&mut prep.built.pending_idb_ops);
         let subresources = std::mem::take(&mut prep.subresources);
         let mut local_storage_writes = std::mem::take(&mut prep.local_storage_writes);
-        let frame = build_initial_frame_state(
+        let mut frame = build_initial_frame_state(
             tab_id,
             frame_id,
             origin_id,
@@ -393,9 +397,32 @@ impl CoreRenderer {
             session_storage,
             self.allow_jit,
         );
+        let max_hints = self.max_subresource_hints();
+        super::frame_state::enqueue_static_srcdoc_iframes(&mut frame, max_hints);
+        super::subresource_ingest_helpers::register_inline_style_font_faces(&mut frame);
+        let mut subresources = subresources;
+        if subresources.len() < max_hints && !frame.pending_tick_subresources.is_empty() {
+            let extra = max_hints - subresources.len();
+            let drained = super::frame_state::drain_subresource_hints(
+                &mut frame.pending_tick_subresources,
+                extra,
+            );
+            subresources.extend(drained);
+        }
+        super::subresource_ingest_helpers::seed_pending_stylesheet_urls(&mut frame, &subresources);
+        let overflow_sheets = frame.pending_tick_subresources.clone();
+        super::subresource_ingest_helpers::seed_pending_stylesheet_urls(
+            &mut frame,
+            &overflow_sheets,
+        );
+        let no_pending_scripts = frame.pending_script_urls.is_empty();
         self.frames.insert(frame_id, frame);
         self.last_active_frame_id = Some(frame_id);
         local_storage_writes.extend(self.try_finalize_pending_scripts(frame_id));
+        if no_pending_scripts {
+            local_storage_writes.extend(self.try_finalize_pending_iframes(frame_id));
+        }
+        local_storage_writes.extend(self.try_fire_load_event(frame_id));
         Ok(RendererToHost::Navigated {
             tab_id,
             frame_id,
@@ -430,28 +457,8 @@ impl CoreRenderer {
         local_storage_seed: Vec<(String, String)>,
         idb_seed: Vec<axp_browser_ipc::WireIdbDbSeed>,
     ) -> Result<RendererToHost, CoreEngineError> {
-        let (old_url, old_origin, old_root_name, next_epoch) = {
-            let f = self
-                .frames
-                .get(&frame_id)
-                .ok_or(CoreEngineError::UnknownFrame(frame_id))?;
-            let root_fid = f.frame_tree.root_frame_id();
-            let root_name = f
-                .frame_tree
-                .node(root_fid)
-                .map(|n| n.name.clone())
-                .unwrap_or_default();
-            (
-                f.url.clone(),
-                normalized_origin(&f.url),
-                root_name,
-                f.document_epoch.saturating_add(1),
-            )
-        };
-        let same_origin = old_origin != "null" && old_origin == normalized_origin(url);
-        let old_site = super::frame_state::schemeful_site(&old_url);
-        let new_site = super::frame_state::schemeful_site(url);
-        let same_site = old_site != "null" && old_site == new_site;
+        let (old_root_name, next_epoch, same_origin, same_site) =
+            self.navigation_scope(frame_id, url)?;
         let mut session_storage = if same_origin {
             self.frames
                 .get_mut(&frame_id)
@@ -474,6 +481,7 @@ impl CoreRenderer {
         )?;
         self.next_origin_id = self.next_origin_id.saturating_add(1);
         let origin_id = self.next_origin_id;
+        let max_hints = self.max_subresource_hints();
         let frame = self
             .frames
             .get_mut(&frame_id)
@@ -504,10 +512,30 @@ impl CoreRenderer {
         if !same_site {
             frame.frame_tree.set_name(root_fid, "");
         }
+        super::frame_state::enqueue_static_srcdoc_iframes(frame, max_hints);
+        super::subresource_ingest_helpers::register_inline_style_font_faces(frame);
+        if prep.subresources.len() < max_hints && !frame.pending_tick_subresources.is_empty() {
+            let extra = max_hints - prep.subresources.len();
+            let drained = super::frame_state::drain_subresource_hints(
+                &mut frame.pending_tick_subresources,
+                extra,
+            );
+            prep.subresources.extend(drained);
+        }
+        super::subresource_ingest_helpers::seed_pending_stylesheet_urls(frame, &prep.subresources);
+        let overflow_sheets = frame.pending_tick_subresources.clone();
+        super::subresource_ingest_helpers::seed_pending_stylesheet_urls(frame, &overflow_sheets);
+        let no_pending_scripts = frame.pending_script_urls.is_empty();
         let (doc_epoch, frame_url) = (frame.document_epoch, frame.url.clone());
         self.last_active_frame_id = Some(frame_id);
         prep.local_storage_writes
             .extend(self.try_finalize_pending_scripts(frame_id));
+        if no_pending_scripts {
+            prep.local_storage_writes
+                .extend(self.try_finalize_pending_iframes(frame_id));
+        }
+        prep.local_storage_writes
+            .extend(self.try_fire_load_event(frame_id));
         Ok(RendererToHost::Navigated {
             tab_id,
             frame_id,
@@ -519,6 +547,30 @@ impl CoreRenderer {
             outbound_cross_process_messages: Vec::new(),
             idb_ops,
         })
+    }
+
+    fn navigation_scope(
+        &self,
+        frame_id: u64,
+        url: &str,
+    ) -> Result<(String, u64, bool, bool), CoreEngineError> {
+        let f = self
+            .frames
+            .get(&frame_id)
+            .ok_or(CoreEngineError::UnknownFrame(frame_id))?;
+        let root_fid = f.frame_tree.root_frame_id();
+        let old_root_name = f
+            .frame_tree
+            .node(root_fid)
+            .map(|n| n.name.clone())
+            .unwrap_or_default();
+        let old_origin = normalized_origin(&f.url);
+        let same_origin = old_origin != "null" && old_origin == normalized_origin(url);
+        let old_site = super::frame_state::schemeful_site(&f.url);
+        let new_site = super::frame_state::schemeful_site(url);
+        let same_site = old_site != "null" && old_site == new_site;
+        let next_epoch = f.document_epoch.saturating_add(1);
+        Ok((old_root_name, next_epoch, same_origin, same_site))
     }
     #[allow(clippy::too_many_arguments)]
     fn prepare_navigation(
@@ -540,6 +592,8 @@ impl CoreRenderer {
         let html = html.as_ref();
         self.subresources.clear();
         self.image_cache.evict_all();
+        self.image_cache_epoch = self.image_cache_epoch.saturating_add(1);
+        self.image_cache_snapshot = None;
         Arc::make_mut(&mut self.fetch_cache).clear();
         self.pending_fetch_meta.clear();
         let limits = self.active_js_limits();
@@ -548,10 +602,11 @@ impl CoreRenderer {
             super::frame_state::schemeful_site(url),
             normalized_origin(url),
         );
+        self.seed_local_storage(&key, local_storage_seed);
         let local_storage = self.local_storage_by_origin.entry(key).or_default();
-        merge_local_storage_seed(local_storage, local_storage_seed);
         let before_local_storage = local_storage.clone();
-        let parsed_dom = crate::dom::parse_html_chunked(html);
+        let mut parsed_dom = crate::dom::parse_html_chunked(html);
+        parsed_dom.readiness = crate::dom_readiness::DocumentReadiness::Loading;
         let mut manifest = collect_ordered_scripts(&parsed_dom, url);
         let defer_scripts = manifest.has_external;
         let skip_initial_modules = !defer_scripts && manifest.has_module_deps;
@@ -648,116 +703,28 @@ impl CoreRenderer {
     }
 }
 
-struct PreparedScriptManifest {
-    external_urls: std::collections::HashSet<String>,
-    module_urls: std::collections::HashSet<String>,
-    import_map: crate::js::ImportMap,
-    has_external: bool,
+pub(super) struct PreparedScriptManifest {
+    pub(super) external_urls: std::collections::HashSet<String>,
+    pub(super) module_urls: std::collections::HashSet<String>,
+    pub(super) import_map: crate::js::ImportMap,
+    pub(super) has_external: bool,
 }
 
-struct PreparedNavigation {
-    built: super::frame_state::BuiltDocumentState,
-    manifest: PreparedScriptManifest,
-    pending_script_order: Vec<super::bench::PendingScriptEntry>,
-    subresources: Vec<axp_browser_ipc::WireSubresourceHint>,
-    overflow_subresources: Vec<axp_browser_ipc::WireSubresourceHint>,
-    local_storage_writes: Vec<(String, Option<String>)>,
-    seen_subresource_urls: std::collections::HashSet<String>,
-    pending_fetch_urls: std::collections::HashSet<(String, String, String, String)>,
-    initial_html: Option<String>,
-    replay_local_storage: Option<HashMap<String, String>>,
-    replay_session_storage: Option<HashMap<String, String>>,
+pub(super) struct PreparedNavigation {
+    pub(super) built: super::frame_state::BuiltDocumentState,
+    pub(super) manifest: PreparedScriptManifest,
+    pub(super) pending_script_order: Vec<super::bench::PendingScriptEntry>,
+    pub(super) subresources: Vec<axp_browser_ipc::WireSubresourceHint>,
+    pub(super) overflow_subresources: Vec<axp_browser_ipc::WireSubresourceHint>,
+    pub(super) local_storage_writes: Vec<(String, Option<String>)>,
+    pub(super) seen_subresource_urls: std::collections::HashSet<String>,
+    pub(super) pending_fetch_urls: std::collections::HashSet<(String, String, String, String)>,
+    pub(super) initial_html: Option<String>,
+    pub(super) replay_local_storage: Option<HashMap<String, String>>,
+    pub(super) replay_session_storage: Option<HashMap<String, String>>,
 }
 
-fn build_initial_frame_state(
-    tab_id: u64,
-    frame_id: u64,
-    origin_id: u64,
-    url: &str,
-    prep: PreparedNavigation,
-    session_storage: HashMap<String, String>,
-    allow_jit: bool,
-) -> FrameState {
-    FrameState {
-        tab_id,
-        frame_id,
-        origin_id,
-        document_epoch: 1,
-        url: url.to_owned(),
-        mutation_seq: 1,
-        cursor: 1,
-        dom: prep.built.dom,
-        styles: prep.built.styles,
-        layout: prep.built.layout,
-        styles_dirty: false,
-        layout_dirty: false,
-        layout_partial: false,
-        viewport: prep.built.viewport,
-        ime_events: Vec::new(),
-        ime_seq: 0,
-        ime_cancelled: false,
-        focused_slot: None,
-        focused_frame_id: None,
-        last_pointer_xy: None,
-        hovered_slot: None,
-        pointer_down_slot: None,
-        video_frames: HashMap::new(),
-        canvas_frames: prep.built.canvas_frames,
-        first_script_error: prep.built.last_script_error.clone(),
-        last_script_error: prep.built.last_script_error,
-        console_logs: prep.built.console_logs,
-        console_errors: prep.built.console_errors,
-        unhandled_rejections: prep.built.unhandled_rejections,
-        layout_us: prep.built.layout_us,
-        paint_us: 0,
-        script_us: prep.built.script_us,
-        last_frame_bytes: 0,
-        pending_fetch_urls: prep.pending_fetch_urls,
-        module_sources: Arc::new(HashMap::new()),
-        module_script_urls: prep.manifest.module_urls,
-        pending_script_urls: prep.manifest.external_urls,
-        failed_script_urls: std::collections::HashSet::new(),
-        pending_script_order: prep.pending_script_order,
-        script_sources: HashMap::new(),
-        stylesheet_sources: HashMap::new(),
-        import_map: Arc::new(prep.manifest.import_map),
-        lifecycle_dispatched: !prep.manifest.has_external,
-        seen_subresource_urls: prep.seen_subresource_urls,
-        completed_script_slots: std::collections::HashSet::new(),
-        executed_script_slots: std::collections::HashSet::new(),
-        pending_dynamic_scripts: Vec::new(),
-        pending_tick_subresources: prep.overflow_subresources,
-        pending_cancelled_fetch_ids: Vec::new(),
-        pending_cookie_writes: Vec::new(),
-        pending_child_storage_writes: Vec::new(),
-        pending_cross_process_messages: Vec::new(),
-        pending_idb_ops: Vec::new(),
-        pending_realtime_commands: prep.built.pending_realtime_commands,
-        pending_realtime_events: Vec::new(),
-        pending_cookie_sync: None,
-        child_frames: prep.built.child_frames,
-        frame_tree: prep.built.frame_tree,
-        agent_pool: super::agent_pool::AgentPool::new(),
-        port_table: super::port_table::MessagePortTable::new(),
-        pending_iframes: HashMap::new(),
-        initial_html: prep.initial_html,
-        replay_local_storage: prep.replay_local_storage,
-        replay_session_storage: prep.replay_session_storage,
-        session_storage,
-        js_raf_mode: RafMode::default(),
-        js_farbling_seed: None,
-        js_epoch: 1,
-        js_actor: prep.built.js_actor,
-        allow_jit,
-        pending_dialogs: Vec::new(),
-        pending_navigation: prep.built.pending_navigation,
-        cosmetic_selectors: Vec::new(),
-        font_faces: crate::font_face::FontFaceRegistry::new(),
-        resource_epoch: 0,
-        shared_images: None,
-        shared_layout: None,
-    }
-}
+use super::renderer_init::build_initial_frame_state;
 
 #[cfg(target_os = "linux")]
 use super::frame_font::find_font_in_slab;

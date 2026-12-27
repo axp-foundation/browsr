@@ -28,6 +28,12 @@ pub(super) fn run_guarded_turn(
             realm.pending_child_frames = Some(std::mem::take(&mut state.child_frames));
             realm.pending_frame_tree = Some(std::mem::take(&mut state.frame_tree));
             realm.set_layout_resources(state.layout_resources.clone());
+            if state.font_faces.is_some() {
+                realm.pending_font_faces = state.font_faces.clone();
+            }
+            if state.images.is_some() {
+                realm.pending_images = state.images.clone();
+            }
             let res = f(realm, state);
             if let Some(cf) = realm.pending_child_frames.take() {
                 state.child_frames = cf;
@@ -343,6 +349,7 @@ fn execute_bench_command(
         }),
         RealmCommand::DispatchLifecycle {
             state,
+            frames_settled,
             limits,
             base_url,
             fetch_cache,
@@ -352,8 +359,14 @@ fn execute_bench_command(
         } => run_guarded_turn(realm, *epoch, state, |r, s| {
             apply_turn_config(r, raf_mode, module_sources, farbling_seed);
             let st = Some((&mut s.local_storage, &mut s.session_storage));
-            let (out, err) =
-                r.dispatch_lifecycle(&mut s.dom, limits, base_url.as_deref(), st, &fetch_cache);
+            let (out, err) = r.dispatch_lifecycle(
+                &mut s.dom,
+                limits,
+                base_url.as_deref(),
+                st,
+                &fetch_cache,
+                frames_settled,
+            );
             (out, None, err)
         }),
         RealmCommand::RunChildIframe {

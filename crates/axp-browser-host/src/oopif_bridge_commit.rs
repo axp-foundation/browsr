@@ -55,6 +55,8 @@ impl OopifProcessPoolBridge {
         if state.policy.site_instance(slot_id) != Some(key) {
             state.policy.bind_process(slot_id, key.clone());
         }
+        // The frame can come from the process of another site.
+        state.policy.unbind_frame(child_frame_id);
         state.policy.bind_frame(slot_id, child_frame_id)?;
         let parent_length = state
             .bindings
@@ -92,6 +94,7 @@ impl OopifProcessPoolBridge {
             return Ok(None);
         };
 
+        let replaced = self.vacate_child(parent_frame_id, iframe_slot).await;
         let prep = self
             .prepare_oopif_child_slot(tab_id, parent_frame_id, iframe_slot, parent_url, &key)
             .await?;
@@ -119,10 +122,7 @@ impl OopifProcessPoolBridge {
                 adapter
             };
             let mut state = self.state.lock().await;
-            state
-                .processes
-                .entry(prep.slot_id)
-                .or_insert(LiveSiteProcess { adapter, child });
+            state.add_process(prep.slot_id, LiveSiteProcess { adapter, child });
         }
 
         let (vp_w, vp_h) = iframe_size.unwrap_or((300, 150));
@@ -153,6 +153,7 @@ impl OopifProcessPoolBridge {
             final_url,
             renderer_pid,
         )?;
+        self.retire_replaced(replaced).await;
         self.finish_oopif_child_commit(
             parent_frame_id,
             iframe_slot,

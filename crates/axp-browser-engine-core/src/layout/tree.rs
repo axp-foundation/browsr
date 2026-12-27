@@ -396,6 +396,7 @@ pub struct LayoutTree {
     by_slot: Vec<u32>,
     inline_fragments: std::collections::HashMap<u32, Vec<Rect>>,
     child_index: std::sync::OnceLock<ChildIndex>,
+    calc_size_resolved: std::collections::HashMap<(u32, bool), f32>,
 }
 
 impl LayoutTree {
@@ -422,6 +423,7 @@ impl LayoutTree {
             by_slot,
             inline_fragments: std::collections::HashMap::new(),
             child_index: std::sync::OnceLock::new(),
+            calc_size_resolved: std::collections::HashMap::new(),
         }
     }
 
@@ -444,6 +446,24 @@ impl LayoutTree {
     pub(super) fn child_index(&self) -> &ChildIndex {
         self.child_index
             .get_or_init(|| ChildIndex::build(&self.boxes, self.by_slot.len()))
+    }
+
+    /// Attach exact unrounded `calc-size()` resolved pixel values keyed by `(slot, horizontal)`.
+    #[allow(dead_code)]
+    pub(super) fn with_calc_size_resolved(
+        mut self,
+        calc_size_resolved: std::collections::HashMap<(u32, bool), f32>,
+    ) -> Self {
+        self.calc_size_resolved = calc_size_resolved;
+        self
+    }
+
+    /// Return the unrounded resolved `calc-size()` pixel value for `slot_index` on the given axis.
+    #[must_use]
+    pub fn calc_size_px(&self, slot_index: u32, horizontal: bool) -> Option<f32> {
+        self.calc_size_resolved
+            .get(&(slot_index, horizontal))
+            .copied()
     }
 
     /// Return the viewport used to compute this layout tree.

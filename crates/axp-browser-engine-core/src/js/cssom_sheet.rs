@@ -11,11 +11,11 @@ use crate::dom::SlabDom;
 use crate::js::doc_layout_cache::{compute_doc_layout, invalidate_doc_layout_cache};
 use crate::js::dom_bridge::{check_string_limit, with_bridge};
 use crate::js::ecmar_rt::{
-    arg, arg_str, define_accessor, define_method, dom_exception, get_prop, get_this_data,
-    get_this_data_mut, get_vm_data, install_host_data_object, js_bool, js_null, js_num, js_undef,
-    make_resolved_promise, pin_internal_gc_root, range_error, set_prop, set_vm_data, type_error,
+    arg, arg_str, define_accessor, define_method, get_prop, get_this_data, get_this_data_mut,
+    get_vm_data, install_host_data_object, js_bool, js_num, js_undef, make_resolved_promise,
+    pin_internal_gc_root, range_error, set_prop, set_vm_data, throw_dom_exception, type_error,
 };
-use crate::js::element::{ElementHandle, make_element_object, require_live_handle};
+use crate::js::element::{ElementHandle, require_live_handle};
 use crate::js::iframe::read_doc_id;
 
 use super::cssom_owner_sheet::{
@@ -30,10 +30,11 @@ const MAX_ADOPTED_SHEETS: usize = 64;
 #[derive(Debug, Default)]
 pub(super) struct CssStyleSheetData {
     pub(super) rules: Vec<String>,
+    pub(super) rule_objects: Vec<Option<Handle>>,
     disabled: bool,
     pub(super) owner: Option<ElementHandle>,
-    media: Option<Handle>,
     css_rules_proxy: Option<Handle>,
+    media: Option<Handle>,
 }
 
 impl HostData for CssStyleSheetData {
@@ -44,10 +45,10 @@ impl HostData for CssStyleSheetData {
         self
     }
     fn trace(&self, visitor: &mut dyn FnMut(JsValue)) {
-        if let Some(h) = self.media {
+        for h in [self.css_rules_proxy, self.media].into_iter().flatten() {
             visitor(JsValue::from_handle(h));
         }
-        if let Some(h) = self.css_rules_proxy {
+        for h in self.rule_objects.iter().copied().flatten() {
             visitor(JsValue::from_handle(h));
         }
     }
@@ -94,8 +95,8 @@ pub(crate) fn install_cssom_and_geometry_apis(
         build_css_stylesheet(vm, Vec::new(), None).map(JsValue::from_handle)
     }))?;
     crate::js::ecmar_rt::define_to_string_tag(vm, proto, "CSSStyleSheet")?;
-    pin_internal_gc_root(vm, proto);
-    set_vm_data(vm, CssStyleSheetProto(proto));
+    crate::js::internal_roots::pin_realm_gc_root(vm, proto);
+    crate::js::internal_roots::set_realm_state(vm, CssStyleSheetProto(proto));
     let val = JsValue::from_handle(ctor);
     set_prop(vm, window, "CSSStyleSheet", val)?;
     vm.set_global("CSSStyleSheet", val);
@@ -140,7 +141,11 @@ fn adopted_gc_root(vm: &Vm) -> Option<&AdoptedSheetsGcRoot> {
     vm.host_data::<AdoptedSheetsGcRoot>(root)
 }
 
-fn slot_to_el_handle(dom: &SlabDom, slot: u32, doc_id: Option<u32>) -> Option<ElementHandle> {
+pub(super) fn slot_to_el_handle(
+    dom: &SlabDom,
+    slot: u32,
+    doc_id: Option<u32>,
+) -> Option<ElementHandle> {
     let node = dom.get(slot)?;
     Some(ElementHandle {
         slot: node.slot_index,
@@ -167,12 +172,10 @@ pub(super) fn ensure_adopted_gc_root(vm: &mut Vm) -> EcmaResult<Handle> {
     let holder = vm.heap.alloc_object(None)?;
     vm.set_host_data(holder, Box::new(AdoptedSheetsGcRoot::default()))?;
     pin_internal_gc_root(vm, holder);
-    set_vm_data(
-        vm,
-        AdoptedSheetsState {
-            gc_root: Some(holder),
-        },
-    );
+    let state = AdoptedSheetsState {
+        gc_root: Some(holder),
+    };
+    set_vm_data(vm, state);
     Ok(holder)
 }
 
@@ -184,7 +187,7 @@ pub(super) fn build_css_stylesheet(
     rules: Vec<String>,
     owner: Option<ElementHandle>,
 ) -> EcmaResult<Handle> {
-    let proto = get_vm_data::<CssStyleSheetProto>(vm)
+    let proto = crate::js::internal_roots::get_realm_state::<CssStyleSheetProto>(vm)
         .map(|p| p.0)
         .or_else(|| vm.object_proto());
     let obj = install_host_data_object(
@@ -192,21 +195,19 @@ pub(super) fn build_css_stylesheet(
         proto,
         CssStyleSheetData {
             rules,
-            disabled: false,
             owner,
-            media: None,
-            css_rules_proxy: None,
+            ..Default::default()
         },
     )?;
     define_method(vm, obj, "replaceSync", Box::new(sheet_replace_sync))?;
     define_method(vm, obj, "replace", Box::new(sheet_replace))?;
     define_method(vm, obj, "insertRule", Box::new(sheet_insert_rule))?;
     define_method(vm, obj, "deleteRule", Box::new(sheet_delete_rule))?;
-    define_method(vm, obj, "removeRule", Box::new(sheet_delete_rule))?;
+    define_method(vm, obj, "removeRule", Box::new(sheet_remove_rule))?;
     define_method(vm, obj, "addRule", Box::new(sheet_add_rule))?;
     define_accessor(vm, obj, "cssRules", Some(Box::new(sheet_get_rules)), None)?;
-    define_accessor(vm, obj, "media", Some(Box::new(sheet_get_media)), None)?;
     define_accessor(vm, obj, "rules", Some(Box::new(sheet_get_rules)), None)?;
+    define_accessor(vm, obj, "media", Some(Box::new(sheet_get_media)), None)?;
     define_accessor(
         vm,
         obj,
@@ -224,6 +225,56 @@ pub(super) fn build_css_stylesheet(
     Ok(obj)
 }
 
+pub(super) fn step_css_quote(quote: &mut Option<char>, escaped: &mut bool, ch: char) -> bool {
+    if std::mem::replace(escaped, false) {
+        return true;
+    }
+    if let Some(q) = *quote {
+        *escaped = ch == '\\';
+        if ch == q {
+            *quote = None;
+        }
+        return true;
+    }
+    if ch == '\\' {
+        *escaped = true;
+    } else if matches!(ch, '"' | '\'') {
+        *quote = Some(ch);
+        return true;
+    }
+    false
+}
+
+/// Normalize CSS Syntax 3 escaped-EOF tokens (`\` at end of value).
+pub(super) fn normalize_escaped_eof(val: &str) -> std::borrow::Cow<'_, str> {
+    if !val.ends_with('\\') || val.bytes().rev().take_while(|&b| b == b'\\').count() % 2 == 0 {
+        return std::borrow::Cow::Borrowed(val);
+    }
+    let (mut quote, mut escaped, mut in_url) = (None, false, false);
+    let b = val.as_bytes();
+    for (i, ch) in val.char_indices() {
+        let q = quote.is_some();
+        if step_css_quote(&mut quote, &mut escaped, ch) || q {
+            continue;
+        }
+        if ch == ')' {
+            in_url = false;
+        } else if (ch == 'u' || ch == 'U')
+            && b.get(i..i + 4)
+                .is_some_and(|s| s.eq_ignore_ascii_case(b"url("))
+            && (i == 0 || !b[i - 1].is_ascii_alphanumeric())
+        {
+            in_url = true;
+        }
+    }
+    let stem = &val[..val.len() - 1];
+    std::borrow::Cow::Owned(match quote {
+        Some(q) => format!("{stem}{q}"),
+        None if in_url => format!("{stem}\u{FFFD})"),
+        None => format!("{stem}\u{FFFD}"),
+    })
+}
+
 pub(super) fn split_top_level_rules(css: &str) -> Vec<String> {
     let mut rules = Vec::new();
     let mut push = |raw: &str| {
@@ -232,8 +283,11 @@ pub(super) fn split_top_level_rules(css: &str) -> Vec<String> {
             rules.push(s.to_owned());
         }
     };
-    let (mut start, mut depth) = (0usize, 0usize);
+    let (mut start, mut depth, mut quote, mut escaped) = (0usize, 0usize, None, false);
     for (idx, ch) in css.char_indices() {
+        if step_css_quote(&mut quote, &mut escaped, ch) {
+            continue;
+        }
         match ch {
             '{' => depth = depth.saturating_add(1),
             '}' => {
@@ -264,6 +318,7 @@ fn sheet_replace_sync(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResul
             return Err(type_error("invalid CSSStyleSheet instance"));
         };
         data.rules = parsed;
+        data.rule_objects.clear();
         let joined = data.owner.is_some().then(|| data.rules.join("\n"));
         (data.owner.clone(), joined)
     };
@@ -278,32 +333,170 @@ fn sheet_replace(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsV
     make_resolved_promise(vm, this)
 }
 
-fn sheet_insert_rule(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
-    let rule = arg_str(vm, args, 0).trim().to_owned();
-    let parsed_idx = match args.get(1).copied() {
-        Some(v) if !v.is_undefined() => Some(vm.to_number(v)),
-        _ => None,
+fn validate_and_canonicalize_style_rule(rule: &str) -> Result<String, ()> {
+    let Some((sel_raw, rest)) = rule.split_once('{') else {
+        return Ok(rule.to_owned());
     };
-    let (idx, owner, joined) = {
+    let sel = sel_raw.trim();
+    if sel.is_empty() || sel.starts_with('@') {
+        return Ok(rule.to_owned());
+    }
+    crate::css::parse_selector_list_strict(sel)?;
+    let canon = canonicalize_universal_pseudo(sel);
+    if canon == sel {
+        return Ok(rule.to_owned());
+    }
+    Ok(format!("{canon} {{{rest}"))
+}
+
+fn canonicalize_universal_pseudo(sel: &str) -> String {
+    let mut out = String::with_capacity(sel.len());
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    let mut prev: Option<char> = None;
+    for (i, ch) in sel.char_indices() {
+        let drop_star = ch == '*'
+            && !escaped
+            && quote.is_none()
+            && sel[i + 1..].starts_with("::")
+            && is_compound_start(prev);
+        if escaped {
+            escaped = false;
+        } else if ch == '\\' {
+            escaped = true;
+        } else if quote == Some(ch) {
+            quote = None;
+        } else if quote.is_none() && matches!(ch, '"' | '\'') {
+            quote = Some(ch);
+        }
+        if !drop_star {
+            out.push(ch);
+        }
+        prev = Some(ch);
+    }
+    out
+}
+
+fn is_compound_start(prev: Option<char>) -> bool {
+    prev.is_none_or(|p| p.is_ascii_whitespace() || matches!(p, ',' | '>' | '+' | '~' | '('))
+}
+
+fn shift_cached_rule_indices(vm: &mut Vm, cached: &[Option<Handle>], delta: isize) {
+    for &opt_h in cached {
+        let Some(h) = opt_h else {
+            continue;
+        };
+        let target = crate::js::element::unwrap_proxy_target(vm, h);
+        if let Some(d) = vm.host_data_mut::<super::cssom_rules::SheetRefData>(target)
+            && let Some(ri) = d.rule_idx
+        {
+            let next = if delta >= 0 {
+                ri.saturating_add(delta as usize)
+            } else {
+                ri.saturating_sub(delta.unsigned_abs())
+            };
+            d.rule_idx = Some(next);
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RuleCascadeClass {
+    Charset,
+    LayerStatement,
+    Import,
+    Other,
+}
+
+fn starts_with_at_keyword(rule: &str, kw: &str) -> bool {
+    let Some(rest) = rule.get(..kw.len()) else {
+        return false;
+    };
+    if !rest.eq_ignore_ascii_case(kw) {
+        return false;
+    }
+    rule.as_bytes()
+        .get(kw.len())
+        .is_none_or(|b| b.is_ascii_whitespace() || matches!(b, b';' | b'"' | b'\'' | b'('))
+}
+
+fn classify_rule_cascade(rule: &str) -> RuleCascadeClass {
+    let s = rule.trim();
+    if starts_with_at_keyword(s, "@charset") {
+        RuleCascadeClass::Charset
+    } else if starts_with_at_keyword(s, "@import") {
+        RuleCascadeClass::Import
+    } else if starts_with_at_keyword(s, "@layer") && !s.contains('{') {
+        RuleCascadeClass::LayerStatement
+    } else {
+        RuleCascadeClass::Other
+    }
+}
+
+fn sheet_insert_rule(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
+    if args.is_empty() {
+        return Err(type_error(
+            "CSSStyleSheet.insertRule requires at least 1 argument",
+        ));
+    }
+    let raw_rule = arg_str(vm, args, 0).trim().to_owned();
+    if raw_rule.is_empty() || (!raw_rule.contains('{') && !raw_rule.starts_with('@')) {
+        return Err(throw_dom_exception(vm, "SyntaxError", "invalid CSS rule"));
+    }
+    let rule = validate_and_canonicalize_style_rule(&raw_rule)
+        .map_err(|()| throw_dom_exception(vm, "SyntaxError", "invalid CSS selector"))?;
+    let parsed_idx = args
+        .get(1)
+        .copied()
+        .filter(|v| !v.is_undefined())
+        .map(|v| vm.to_number(v));
+    let len = get_this_data::<CssStyleSheetData>(vm, this).map_or(0, |d| d.rules.len());
+    if parsed_idx.is_some_and(|n| !n.is_finite() || n < 0.0 || (n as usize) > len) {
+        return Err(throw_dom_exception(
+            vm,
+            "IndexSizeError",
+            "rule index out of range",
+        ));
+    }
+    let idx = parsed_idx.map_or(0, |n| n as usize);
+    let new_class = classify_rule_cascade(&rule);
+    let hierarchy_err = get_this_data::<CssStyleSheetData>(vm, this).and_then(|d| {
+        if new_class == RuleCascadeClass::Other
+            && d.rules[idx..]
+                .iter()
+                .any(|r| classify_rule_cascade(r) == RuleCascadeClass::Import)
+        {
+            return Some("cannot insert rule before @import");
+        }
+        if new_class == RuleCascadeClass::Import
+            && d.rules[..idx]
+                .iter()
+                .any(|r| classify_rule_cascade(r) == RuleCascadeClass::Other)
+        {
+            return Some("cannot insert @import after regular rule");
+        }
+        None
+    });
+    if let Some(msg) = hierarchy_err {
+        return Err(throw_dom_exception(vm, "HierarchyRequestError", msg));
+    }
+    let (idx, owner, joined, to_shift) = {
         let Some(data) = get_this_data_mut::<CssStyleSheetData>(vm, this) else {
             return Err(type_error("invalid CSSStyleSheet instance"));
         };
         if data.rules.len() >= MAX_CSS_RULES {
             return Err(range_error("CSSStyleSheet rule limit exceeded"));
         }
-        let idx = match parsed_idx {
-            Some(n) => {
-                if !n.is_finite() || n < 0.0 || (n as usize) > data.rules.len() {
-                    return Err(dom_exception("IndexSizeError", "rule index out of range"));
-                }
-                n as usize
-            }
-            None => 0,
-        };
         data.rules.insert(idx, rule);
+        if data.rule_objects.len() < data.rules.len() - 1 {
+            data.rule_objects.resize(data.rules.len() - 1, None);
+        }
+        data.rule_objects.insert(idx, None);
+        let to_shift = data.rule_objects[idx + 1..].to_vec();
         let joined = data.owner.is_some().then(|| data.rules.join("\n"));
-        (idx, data.owner.clone(), joined)
+        (idx, data.owner.clone(), joined, to_shift)
     };
+    shift_cached_rule_indices(vm, &to_shift, 1);
     if let Some(css) = joined {
         sync_owner_style_element(vm, owner, &css)?;
     }
@@ -311,32 +504,75 @@ fn sheet_insert_rule(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult
 }
 
 fn sheet_add_rule(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
-    let selector = arg_str(vm, args, 0);
-    let style = arg_str(vm, args, 1);
-    let rule = format!("{selector} {{ {style} }}");
+    let selector = args
+        .first()
+        .copied()
+        .map_or_else(|| "undefined".to_owned(), |v| vm.format_value(v));
+    let style = args
+        .get(1)
+        .copied()
+        .map_or_else(|| "undefined".to_owned(), |v| vm.format_value(v));
+    let rule = if style.contains(':') {
+        format!("{selector} {{ {style} }}")
+    } else {
+        format!("{selector} {{ }}")
+    };
     let rule_v = crate::js::ecmar_rt::js_str(vm, &rule)?;
-    let idx_v = args.get(2).copied().unwrap_or_else(js_undef);
+    let len = get_this_data::<CssStyleSheetData>(vm, this).map_or(0, |d| d.rules.len());
+    let idx_v = args
+        .get(2)
+        .copied()
+        .filter(|v| !v.is_undefined())
+        .unwrap_or_else(|| js_num(len as f64));
     let _ = sheet_insert_rule(vm, this, &[rule_v, idx_v])?;
     Ok(js_num(-1.0))
 }
 
-fn sheet_delete_rule(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
-    let n = vm.to_number(arg(args, 0));
-    let (owner, joined) = {
+fn delete_rule_at(vm: &mut Vm, this: JsValue, n: f64) -> EcmaResult<JsValue> {
+    let len = get_this_data::<CssStyleSheetData>(vm, this).map(|d| d.rules.len());
+    if len.is_some_and(|len| !n.is_finite() || n < 0.0 || (n as usize) >= len) {
+        return Err(throw_dom_exception(
+            vm,
+            "IndexSizeError",
+            "rule index out of range",
+        ));
+    }
+    let (owner, joined, to_shift) = {
         let Some(data) = get_this_data_mut::<CssStyleSheetData>(vm, this) else {
             return Err(type_error("invalid CSSStyleSheet instance"));
         };
-        if !n.is_finite() || n < 0.0 || (n as usize) >= data.rules.len() {
-            return Err(dom_exception("IndexSizeError", "rule index out of range"));
-        }
-        data.rules.remove(n as usize);
+        let idx = n as usize;
+        data.rules.remove(idx);
+        let to_shift = if idx < data.rule_objects.len() {
+            data.rule_objects.remove(idx);
+            data.rule_objects[idx..].to_vec()
+        } else {
+            Vec::new()
+        };
         let joined = data.owner.is_some().then(|| data.rules.join("\n"));
-        (data.owner.clone(), joined)
+        (data.owner.clone(), joined, to_shift)
     };
+    shift_cached_rule_indices(vm, &to_shift, -1);
     if let Some(css) = joined {
         sync_owner_style_element(vm, owner, &css)?;
     }
     Ok(js_undef())
+}
+
+fn sheet_delete_rule(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
+    if args.is_empty() {
+        return Err(type_error("CSSStyleSheet.deleteRule requires 1 argument"));
+    }
+    delete_rule_at(vm, this, vm.to_number(arg(args, 0)))
+}
+
+fn sheet_remove_rule(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
+    let n = args
+        .first()
+        .copied()
+        .filter(|v| !v.is_undefined())
+        .map_or(0.0, |v| vm.to_number(v));
+    delete_rule_at(vm, this, n)
 }
 
 fn sheet_get_media(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
@@ -431,12 +667,12 @@ fn doc_set_adopted_sheets(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaR
     let mut sheets = Vec::with_capacity(len);
     for idx in 0..len {
         let item = get_prop(vm, list_h, &idx.to_string())?;
-        let Some(h) = item.as_handle() else {
+        let Some(h) = item
+            .as_handle()
+            .filter(|&h| vm.host_data::<CssStyleSheetData>(h).is_some())
+        else {
             return Err(type_error("adoptedStyleSheets item is not a CSSStyleSheet"));
         };
-        if vm.host_data::<CssStyleSheetData>(h).is_none() {
-            return Err(type_error("adoptedStyleSheets item is not a CSSStyleSheet"));
-        }
         sheets.push(h);
     }
     let root = ensure_adopted_gc_root(vm)?;
@@ -540,74 +776,9 @@ pub(super) fn el_get_bcr(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaR
     Ok(JsValue::from_handle(obj))
 }
 
-fn el_metric(vm: &mut Vm, this: JsValue, kind: u8) -> EcmaResult<JsValue> {
-    let handle = require_live_handle(vm, this)?;
-    let val = compute_doc_layout(vm, handle.doc_id, |_dom, tree| {
-        match kind {
-            0 => tree.offset_metrics(handle.slot).map(|m| m.offset_top),
-            1 => tree.offset_metrics(handle.slot).map(|m| m.offset_left),
-            2 => tree.offset_metrics(handle.slot).map(|m| m.offset_width),
-            3 => tree.offset_metrics(handle.slot).map(|m| m.offset_height),
-            4 => tree.client_metrics(handle.slot).map(|m| m.client_top),
-            5 => tree.client_metrics(handle.slot).map(|m| m.client_left),
-            6 => tree.client_metrics(handle.slot).map(|m| m.client_width),
-            7 => tree.client_metrics(handle.slot).map(|m| m.client_height),
-            8 => tree.scroll_metrics(handle.slot).map(|m| m.scroll_width),
-            _ => tree.scroll_metrics(handle.slot).map(|m| m.scroll_height),
-        }
-        .unwrap_or(0.0)
-    })?;
-    Ok(js_num(f64::from(val)))
-}
-
-pub(super) fn opt_handle_to_js(vm: &mut Vm, hit: Option<ElementHandle>) -> EcmaResult<JsValue> {
-    match hit {
-        Some(h) => Ok(JsValue::from_handle(make_element_object(h, vm)?)),
-        None => Ok(js_null()),
-    }
-}
-
-fn el_offset_parent(vm: &mut Vm, this: JsValue, _a: &[JsValue]) -> EcmaResult<JsValue> {
-    let handle = require_live_handle(vm, this)?;
-    let parent = compute_doc_layout(vm, handle.doc_id, |dom, tree| {
-        let pslot = tree.offset_metrics(handle.slot)?.offset_parent_slot?;
-        slot_to_el_handle(dom, pslot, handle.doc_id)
-    })?;
-    opt_handle_to_js(vm, parent)
-}
-
-fn doc_element_from_point(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
-    let doc_id = read_doc_id(vm, this);
-    let (x, y) = (
-        vm.to_number(arg(args, 0)) as f32,
-        vm.to_number(arg(args, 1)) as f32,
-    );
-    let hit = compute_doc_layout(vm, doc_id, |dom, tree| {
-        slot_to_el_handle(dom, tree.element_from_point(x, y)?, doc_id)
-    })?;
-    opt_handle_to_js(vm, hit)
-}
-
-fn doc_elements_from_point(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
-    let doc_id = read_doc_id(vm, this);
-    let (x, y) = (
-        vm.to_number(arg(args, 0)) as f32,
-        vm.to_number(arg(args, 1)) as f32,
-    );
-    let hits = compute_doc_layout(vm, doc_id, |dom, tree| {
-        tree.elements_from_point(x, y)
-            .into_iter()
-            .filter_map(|slot| slot_to_el_handle(dom, slot, doc_id))
-            .collect::<Vec<_>>()
-    })?;
-    let mut vals = Vec::with_capacity(hits.len());
-    for h in hits {
-        vals.push(JsValue::from_handle(make_element_object(h, vm)?));
-    }
-    Ok(JsValue::from_handle(
-        crate::js::class_list::alloc_dom_collection(vm, vals)?,
-    ))
-}
+pub(super) use super::cssom_hit::{
+    doc_element_from_point, doc_elements_from_point, el_metric, el_offset_parent, opt_handle_to_js,
+};
 
 #[cfg(test)]
 mod tests {
@@ -877,5 +1048,154 @@ mod tests {
             realm.format_value(out),
             "0|true|true|true|#t { color: red; }|1|#t|rgb(255, 0, 0)|0|"
         );
+    }
+
+    #[test]
+    fn insert_rule_validates_and_canonicalizes_pseudo_elements() {
+        let (mut realm, _state) = setup_realm(
+            r#"<!doctype html><html><head><style id="s"></style></head><body></body></html>"#,
+        );
+        let out = realm
+            .eval(
+                r#"
+                var sheet = document.getElementById("s").sheet;
+                sheet.insertRule("*::before {}", 0);
+                var beforeSel = sheet.cssRules[0].selectorText;
+                sheet.insertRule("*::marker {}", 1);
+                var markerSel = sheet.cssRules[1].selectorText;
+                sheet.insertRule("::before::marker {}", 2);
+                sheet.insertRule("::part(my-part)::selection {}", 3);
+                var thrown = [];
+                for (var bad of ["::before *", "::before::before", "::file-selector-button::before", "::before::selection", "::selection.a", ":not(::selection)"]) {
+                    try {
+                        sheet.insertRule(bad + "{}", 0);
+                        thrown.push("no:" + bad);
+                    } catch (e) {
+                        thrown.push(e.name);
+                    }
+                }
+                try { sheet.deleteRule(99); } catch (e) { thrown.push(e.name + (e instanceof DOMException)); }
+                sheet.insertRule('[title="é*::x"] *::before {}', 0);
+                [beforeSel, markerSel, sheet.cssRules.length, thrown.join(","), sheet.cssRules[0].selectorText].join("|");
+                "#,
+            )
+            .unwrap();
+        assert_eq!(
+            realm.format_value(out),
+            "::before|::marker|5|SyntaxError,SyntaxError,SyntaxError,SyntaxError,SyntaxError,SyntaxError,IndexSizeErrortrue|[title=\"é*::x\"] ::before"
+        );
+    }
+
+    #[test]
+    fn stylesheet_same_object_rules_and_legacy_methods() {
+        let (mut realm, _state) = setup_realm(
+            r#"<!doctype html><html><head>
+                <style id="s">body { width: 50%; } #foo { height: 100px; }</style>
+            </head><body></body></html>"#,
+        );
+        let out = realm
+            .eval(
+                r##"
+                var s = document.getElementById("s").sheet;
+                s.cssRules[0].tag = 1;
+                s.cssRules[1].tag = 2;
+                s.insertRule("#bar { margin: 10px; }", 1);
+                var tagsAfterInsert = [s.cssRules[0].tag, s.cssRules[2].tag].join(",");
+                s.deleteRule(1);
+                var tagsAfterDelete = [s.cssRules[0].tag, s.cssRules[1].tag].join(",");
+                var errs = [];
+                try { s.insertRule(); } catch (e) { errs.push(e.name); }
+                try { s.deleteRule(); } catch (e) { errs.push(e.name); }
+                s.removeRule();
+                var afterRemove = s.cssRules[0].cssText;
+                var addRes = s.addRule("@media all", "#foo { color: red }");
+                var isMedia = s.cssRules[1] instanceof CSSMediaRule;
+                s.addRule();
+                var undefText = s.cssRules[2].cssText;
+                [tagsAfterInsert, tagsAfterDelete, errs.join(","), afterRemove, addRes, isMedia, undefText].join("|");
+                "##,
+            )
+            .unwrap();
+        assert_eq!(
+            realm.format_value(out),
+            "1,2|1,2|TypeError,TypeError|#foo { height: 100px; }|-1|true|undefined { }"
+        );
+    }
+
+    #[test]
+    fn insert_rule_enforces_cascade_5_layer_statement_before_import_and_style_fires_load() {
+        let (mut realm, _state) =
+            setup_realm("<!doctype html><html><head></head><body><div id='t'></div></body></html>");
+        let out = realm
+            .eval(
+                r##"
+                var events = [];
+                var s1 = document.createElement("style");
+                s1.textContent = "@layer first, second;\n@import url(data:text/css,);\n@layer second { #t { color: green; } }";
+                s1.onload = function(e) { events.push("load:" + e.bubbles); };
+                document.head.appendChild(s1);
+                var sh1 = s1.sheet;
+                var errs = [];
+                try { sh1.insertRule("#t { color: red; }", 0); } catch (e) { errs.push(e.name); }
+                try { sh1.insertRule("#t { color: red; }", 1); } catch (e) { errs.push(e.name); }
+                sh1.insertRule("@layer zero, first", 0);
+                var okBeforeImport = sh1.cssRules.length;
+
+                var s2 = document.createElement("style");
+                s2.textContent = "@layer first, second;\n@layer second { #t { color: red; } }";
+                document.head.appendChild(s2);
+                s2.sheet.insertRule("@layer first { #t { color: green; } }", 0);
+                var okNoImport = s2.sheet.cssRules.length;
+
+                [events.join(","), errs.join(","), okBeforeImport, okNoImport].join("|");
+                "##,
+            )
+            .unwrap();
+        assert_eq!(
+            realm.format_value(out),
+            "load:false|HierarchyRequestError,HierarchyRequestError|4|3"
+        );
+    }
+
+    #[test]
+    fn split_top_level_rules_skips_braces_in_quoted_strings() {
+        let rules =
+            split_top_level_rules(r#".parent { div:hover { content: "}"; color: green } --x: 1 }"#);
+        assert_eq!(
+            rules,
+            vec![r#".parent { div:hover { content: "}"; color: green } --x: 1 }"#]
+        );
+        let inner =
+            split_top_level_rules(r#"div:hover { content: "}"; background-color: red } --x: 1"#);
+        assert_eq!(
+            inner,
+            vec![
+                r#"div:hover { content: "}"; background-color: red }"#,
+                "--x: 1"
+            ]
+        );
+        let open_brace = split_top_level_rules(r#"div:hover { content: "{"; color: green }"#);
+        assert_eq!(
+            open_brace,
+            vec![r#"div:hover { content: "{"; color: green }"#]
+        );
+        let escaped_quote =
+            split_top_level_rules(r#"a { content: "\"}"; color: blue } b { color: red }"#);
+        assert_eq!(
+            escaped_quote,
+            vec![r#"a { content: "\"}"; color: blue }"#, "b { color: red }"]
+        );
+    }
+
+    #[test]
+    fn normalize_escaped_eof_matches_css_syntax_3() {
+        assert_eq!(normalize_escaped_eof(r"foo\").as_ref(), "foo\u{FFFD}");
+        assert_eq!(normalize_escaped_eof(r"1foo\").as_ref(), "1foo\u{FFFD}");
+        assert_eq!(
+            normalize_escaped_eof(r"url(foo\").as_ref(),
+            "url(foo\u{FFFD})"
+        );
+        assert_eq!(normalize_escaped_eof(r#""foo\"#).as_ref(), r#""foo""#);
+        assert_eq!(normalize_escaped_eof(r"foo\\").as_ref(), r"foo\\");
     }
 }

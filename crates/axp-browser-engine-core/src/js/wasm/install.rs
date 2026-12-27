@@ -14,11 +14,12 @@ use wasmtime::{
 
 use crate::js::ecmar_rt::{
     alloc_object, alloc_object_with_proto, arg, define_accessor, define_method,
-    define_stateless_method, get_this_data, get_vm_data, js_null, js_num, js_str, js_undef,
-    make_dom_exception_obj, make_rejected_promise, make_resolved_promise, pin_internal_gc_root,
-    range_error, set_prop, set_vm_data, throw_dom_exception, type_error,
+    define_stateless_method, dom_exception, get_this_data, js_null, js_num, js_undef,
+    make_dom_exception_obj, make_rejected_promise, make_resolved_promise, range_error, set_prop,
+    throw_dom_exception, type_error,
 };
 
+use super::errors::install_wasm_error_ctors;
 use super::export_index::{parse_custom_sections, parse_func_export_indices};
 use super::instance::{instantiate_module, js_to_wasm_val, wasm_func_trampoline, wasm_val_to_js};
 use super::memory::wasm_memory_ctor;
@@ -236,7 +237,7 @@ pub(crate) fn install_wasm_api(vm: &mut Vm, window: Handle, allow_jit: bool) -> 
         module_proto,
         instance_proto,
     ] {
-        pin_internal_gc_root(vm, proto);
+        crate::js::internal_roots::pin_realm_gc_root(vm, proto);
     }
     let wasm_trampoline = vm.alloc_stateless_method(wasm_func_trampoline)?;
     let fn_ctor = vm
@@ -245,12 +246,12 @@ pub(crate) fn install_wasm_api(vm: &mut Vm, window: Handle, allow_jit: bool) -> 
     let fn_proto = vm.get_property(fn_ctor, "prototype")?;
     let pristine_bind = vm.get_property(fn_proto, "bind")?;
     if let Some(h) = wasm_trampoline.as_handle() {
-        pin_internal_gc_root(vm, h);
+        crate::js::internal_roots::pin_realm_gc_root(vm, h);
     }
     if let Some(h) = pristine_bind.as_handle() {
-        pin_internal_gc_root(vm, h);
+        crate::js::internal_roots::pin_realm_gc_root(vm, h);
     }
-    set_vm_data(
+    crate::js::internal_roots::set_realm_state(
         vm,
         WasmRuntimeData {
             allow_jit,
@@ -282,6 +283,7 @@ pub(crate) fn install_wasm_api(vm: &mut Vm, window: Handle, allow_jit: bool) -> 
     vm.set_global("WebAssembly", wasm_val);
     set_prop(vm, window, "WebAssembly", wasm_val)?;
 
+    install_wasm_error_ctors(vm)?;
     let _ = vm.eval_source(
         "WebAssembly.instantiateStreaming = function(source, imports) {\
             return Promise.resolve(source)\
@@ -293,7 +295,7 @@ pub(crate) fn install_wasm_api(vm: &mut Vm, window: Handle, allow_jit: bool) -> 
 }
 
 fn wasm_allowed(vm: &Vm) -> bool {
-    get_vm_data::<WasmRuntimeData>(vm).is_some_and(|rt| rt.allow_jit)
+    crate::js::internal_roots::get_realm_state::<WasmRuntimeData>(vm).is_some_and(|rt| rt.allow_jit)
 }
 
 fn reject_wasm_disabled(vm: &mut Vm) -> EcmaResult<JsValue> {
@@ -305,7 +307,7 @@ fn reject_wasm_disabled(vm: &mut Vm) -> EcmaResult<JsValue> {
 ///
 /// Throws a `SecurityError` `DOMException` when `allow_jit` is `false`.
 pub(super) fn ensure_wasm_ready(vm: &mut Vm) -> EcmaResult<Engine> {
-    let rt = get_vm_data::<WasmRuntimeData>(vm)
+    let rt = crate::js::internal_roots::get_realm_state::<WasmRuntimeData>(vm)
         .ok_or_else(|| type_error("WebAssembly not initialized"))?
         .clone();
     if !rt.allow_jit {
@@ -339,7 +341,7 @@ pub(super) fn with_store<R>(
     f: impl FnOnce(&mut Store<WasmStoreState>) -> EcmaResult<R>,
 ) -> EcmaResult<R> {
     let _ = ensure_wasm_ready(vm)?;
-    let rt = get_vm_data::<WasmRuntimeData>(vm)
+    let rt = crate::js::internal_roots::get_realm_state::<WasmRuntimeData>(vm)
         .ok_or_else(|| type_error("WebAssembly not initialized"))?
         .clone();
     let mut slot = rt
@@ -353,7 +355,7 @@ pub(super) fn with_store<R>(
 }
 
 pub(super) fn has_active_host(vm: &Vm) -> bool {
-    get_vm_data::<WasmRuntimeData>(vm)
+    crate::js::internal_roots::get_realm_state::<WasmRuntimeData>(vm)
         .and_then(|rt| rt.active_host.try_borrow().ok().map(|g| g.is_some()))
         .unwrap_or(false)
 }
@@ -396,7 +398,7 @@ pub(super) fn with_store_ctx<R: Send + 'static>(
     vm: &Vm,
     f: impl FnOnce(StoreContextMut<'_, WasmStoreState>) -> R + Send + 'static,
 ) -> EcmaResult<R> {
-    let rt = get_vm_data::<WasmRuntimeData>(vm)
+    let rt = crate::js::internal_roots::get_realm_state::<WasmRuntimeData>(vm)
         .ok_or_else(|| type_error("WebAssembly not initialized"))?
         .clone();
     with_runtime_store_ctx(&rt, f)
@@ -490,7 +492,8 @@ fn wasm_global_ctor(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResult
 }
 
 pub(super) fn build_global_object(vm: &mut Vm, global: Global) -> EcmaResult<Handle> {
-    let proto = get_vm_data::<WasmRuntimeData>(vm).map(|r| r.global_proto);
+    let proto =
+        crate::js::internal_roots::get_realm_state::<WasmRuntimeData>(vm).map(|r| r.global_proto);
     let obj = alloc_object_with_proto(vm, proto)?;
     vm.set_host_data(obj, Box::new(WasmGlobalData { global }))?;
     define_accessor(
@@ -530,7 +533,7 @@ fn wasm_global_set_value(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaRe
 fn compile_module_from_bytes(vm: &mut Vm, bytes: &[u8]) -> EcmaResult<WasmModuleData> {
     let engine = ensure_wasm_ready(vm)?;
     let module =
-        Module::new(&engine, bytes).map_err(|e| EcmaError::Thrown(format!("CompileError: {e}")))?;
+        Module::new(&engine, bytes).map_err(|e| dom_exception("CompileError", &e.to_string()))?;
     Ok(WasmModuleData {
         module,
         func_export_indices: parse_func_export_indices(bytes),
@@ -539,7 +542,8 @@ fn compile_module_from_bytes(vm: &mut Vm, bytes: &[u8]) -> EcmaResult<WasmModule
 }
 
 fn build_module_object(vm: &mut Vm, data: WasmModuleData) -> EcmaResult<Handle> {
-    let proto = get_vm_data::<WasmRuntimeData>(vm).map(|r| r.module_proto);
+    let proto =
+        crate::js::internal_roots::get_realm_state::<WasmRuntimeData>(vm).map(|r| r.module_proto);
     let obj = alloc_object_with_proto(vm, proto)?;
     vm.set_host_data(obj, Box::new(data))?;
     Ok(obj)
@@ -590,7 +594,7 @@ fn wasm_compile(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResult<JsV
             make_resolved_promise(vm, JsValue::from_handle(mod_obj))
         }
         Err(e) => {
-            let reason = js_str(vm, &e.to_string())?;
+            let reason = vm.take_error_value(&e)?;
             make_rejected_promise(vm, reason)
         }
     }
@@ -610,7 +614,7 @@ fn wasm_instantiate(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResult
         return match instantiate_module(vm, &module, &indices, imports) {
             Ok(inst) => make_resolved_promise(vm, JsValue::from_handle(inst)),
             Err(e) => {
-                let reason = js_str(vm, &e.to_string())?;
+                let reason = vm.take_error_value(&e)?;
                 make_rejected_promise(vm, reason)
             }
         };
@@ -637,7 +641,7 @@ fn wasm_instantiate(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResult
     match res {
         Ok(pair) => make_resolved_promise(vm, JsValue::from_handle(pair)),
         Err(e) => {
-            let reason = js_str(vm, &e.to_string())?;
+            let reason = vm.take_error_value(&e)?;
             make_rejected_promise(vm, reason)
         }
     }

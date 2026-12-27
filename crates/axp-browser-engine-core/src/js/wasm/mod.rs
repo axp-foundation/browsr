@@ -1,6 +1,8 @@
 //! Safe `WebAssembly` global API backed by `wasmtime` (zero `unsafe`).
 
 #[cfg(feature = "wasm")]
+mod errors;
+#[cfg(feature = "wasm")]
 mod export_index;
 #[cfg(feature = "wasm")]
 mod install;

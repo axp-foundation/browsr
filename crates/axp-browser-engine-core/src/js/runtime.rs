@@ -11,9 +11,7 @@ use crate::error::CoreEngineError;
 pub use crate::js::backend::{JsLimits, JsRunOutcome, StoragePair};
 use crate::js::backend::{WatchdogTimer, configure_realm_limits};
 use crate::js::data_url::decode_data_url_script;
-use crate::js::dom_bridge::{
-    DomBridgeState, FetchCacheMap, dispatch_lifecycle_event, install_dom_globals,
-};
+use crate::js::dom_bridge::{DomBridgeState, FetchCacheMap, install_dom_globals};
 use crate::js::ecmar_rt::make_vm_config;
 use crate::js::modules::{
     ImportMapModuleLoader, ModuleFetchResponse, ModuleFetcher, ScriptItem,
@@ -189,6 +187,15 @@ fn build_module_realm(
     Ok((realm, loader))
 }
 
+fn mark_document_interactive(vm: &mut Vm) -> Result<(), CoreEngineError> {
+    crate::js::dom_constructors::advance_readiness(
+        vm,
+        None,
+        crate::dom_readiness::DocumentReadiness::Interactive,
+    )
+    .map_err(|e| CoreEngineError::Script(e.to_string()))
+}
+
 pub(crate) fn execute_script_items(
     items: &[ScriptItem],
     loader: &Rc<ImportMapModuleLoader>,
@@ -255,6 +262,7 @@ pub(crate) fn execute_script_items(
                 drain_all_microtasks_watched(shared, vm, Some(watchdog))?;
             }
             ScriptItem::Module(source) => {
+                mark_document_interactive(vm)?;
                 evaluate_module_source_with_loader(
                     source,
                     base_url,
@@ -271,6 +279,7 @@ pub(crate) fn execute_script_items(
             } => {
                 let resolved = loader.resolve_specifier(src, base_url)?;
                 let source = loader.fetch_module_source(&resolved)?;
+                mark_document_interactive(vm)?;
                 evaluate_module_source_with_loader(
                     &source,
                     Some(resolved.as_str()),
@@ -346,7 +355,7 @@ fn run_script_items_with_partial(
                     if dispatch_dom_content_loaded {
                         watchdog.check()?;
                         set_top_ready_state(&shared, "interactive");
-                        dispatch_lifecycle_event(vm, "DOMContentLoaded")
+                        crate::js::dom_constructors::dispatch_dom_content_loaded(vm, None)
                             .map_err(|js_err| CoreEngineError::Script(js_err.to_string()))?;
                         drain_all_microtasks_watched(&shared, vm, Some(&watchdog))?;
                         watchdog.check()?;
@@ -399,11 +408,13 @@ fn run_script_items_with_partial(
 }
 
 fn set_top_ready_state(shared: &Rc<RefCell<DomBridgeState>>, state: &'static str) {
-    shared
-        .borrow_mut()
-        .doc_meta
-        .ready_states
-        .insert(None, state);
+    let mut br = shared.borrow_mut();
+    br.doc_meta.ready_states.insert(None, state);
+    br.dom.readiness = match state {
+        "loading" => crate::dom_readiness::DocumentReadiness::Loading,
+        "interactive" => crate::dom_readiness::DocumentReadiness::Interactive,
+        _ => crate::dom_readiness::DocumentReadiness::Complete,
+    };
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -425,6 +436,7 @@ fn extract_script_outcome(
     };
     match shared.try_borrow_mut() {
         Ok(mut guard) => {
+            crate::js::iframe::swap_active_doc(&mut guard, None);
             *dom = std::mem::take(&mut guard.dom);
             if let Some((local, session)) = storage {
                 let (l, s) = guard.sync_top_storage_out();

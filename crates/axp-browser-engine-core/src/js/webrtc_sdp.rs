@@ -7,8 +7,8 @@ use ecmar::{EcmaResult, Handle, HeapKind, JsValue, Vm};
 
 use crate::js::ecmar_rt::{
     alloc_object, alloc_object_with_proto, arg, define_accessor, define_readonly_prop, get_prop,
-    get_vm_data, js_null, js_num, js_str, js_undef, make_dom_exception_obj, make_rejected_promise,
-    set_prop, type_error,
+    js_null, js_num, js_str, js_undef, make_dom_exception_obj, make_rejected_promise, set_prop,
+    type_error,
 };
 
 /// Maximum concurrent active `RTCPeerConnection` instances per realm.
@@ -534,7 +534,7 @@ where
 }
 
 pub(crate) fn build_session_desc(vm: &mut Vm, sdp_type: &str, sdp: &str) -> EcmaResult<JsValue> {
-    let proto = get_vm_data::<RtcProtos>(vm).map(|p| p.session_desc);
+    let proto = crate::js::internal_roots::get_realm_state::<RtcProtos>(vm).map(|p| p.session_desc);
     let obj = alloc_object_with_proto(vm, proto)?;
     let (t, s) = (js_str(vm, sdp_type)?, js_str(vm, sdp)?);
     define_readonly_prop(vm, obj, "type", t)?;
@@ -548,7 +548,8 @@ pub(crate) fn build_ice_candidate(
     sdp_mid: Option<&str>,
     sdp_mline_index: Option<i64>,
 ) -> EcmaResult<JsValue> {
-    let proto = get_vm_data::<RtcProtos>(vm).map(|p| p.ice_candidate);
+    let proto =
+        crate::js::internal_roots::get_realm_state::<RtcProtos>(vm).map(|p| p.ice_candidate);
     let obj = alloc_object_with_proto(vm, proto)?;
     let cand_v = js_str(vm, candidate)?;
     let mid_v = match sdp_mid {

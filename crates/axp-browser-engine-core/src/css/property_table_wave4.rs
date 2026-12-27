@@ -72,17 +72,6 @@ const MASK_BOXES: &[&str] = &[
     "border-area",
 ];
 
-const FONT_LIGATURES: &[&str] = &[
-    "common-ligatures",
-    "no-common-ligatures",
-    "discretionary-ligatures",
-    "no-discretionary-ligatures",
-    "historical-ligatures",
-    "no-historical-ligatures",
-    "contextual",
-    "no-contextual",
-];
-
 const FONT_NUMERIC: &[&str] = &[
     "lining-nums",
     "oldstyle-nums",
@@ -137,7 +126,9 @@ pub(super) fn validate_wave4_property(
         "mask-border" => lower == "none" || !raw.is_empty(),
         "font-kerning" => matches!(lower, "auto" | "normal" | "none"),
         "font-optical-sizing" => matches!(lower, "auto" | "none"),
-        "font-variant-ligatures" => space_kw_list(lower, &["normal", "none"], FONT_LIGATURES),
+        "font-variant-ligatures" => {
+            super::property_table_wave5::is_valid_font_variant_ligatures(lower)
+        }
         "font-variant-caps" => matches!(
             lower,
             "normal"
@@ -161,7 +152,9 @@ pub(super) fn validate_wave4_property(
         | "font-synthesis-small-caps"
         | "font-synthesis-position" => matches!(lower, "auto" | "none"),
         "rotate" => is_valid_rotate(lower),
-        "clip" => is_valid_clip(lower, ctx),
+        "scale" => super::values::canonicalize_scale(lower).is_some(),
+        "translate" => super::transform_translate::is_valid_translate(lower, ctx),
+        "clip" => super::property_table_wave5::is_valid_clip(lower, ctx),
         "perspective-origin" => parse_object_position(lower).is_some(),
         "flood-color" | "lighting-color" => {
             parse_color_with_current(raw, Some(DUMMY_COLOR)).is_some()
@@ -328,10 +321,13 @@ fn validate_wave6_property(name: &str, raw: &str, lower: &str) -> bool {
         "text-box-trim" => matches!(lower, "none" | "trim-start" | "trim-end" | "trim-both"),
         "text-box-edge" => is_valid_text_box_edge(lower),
         "text-box" => is_valid_text_box(lower),
+        "text-decoration-skip-ink" => matches!(lower, "auto" | "none" | "all"),
         "text-decoration-skip-spaces" => matches!(
             lower,
             "none" | "all" | "start" | "end" | "start end" | "end start"
         ),
+        "text-emphasis" => super::text_props::is_valid_text_emphasis_shorthand(raw),
+        "text-emphasis-color" => super::text_props::is_valid_text_emphasis_color(lower),
         "text-emphasis-position" => matches!(
             split_top_level_whitespace(lower).as_slice(),
             ["over" | "under"]
@@ -343,13 +339,18 @@ fn validate_wave6_property(name: &str, raw: &str, lower: &str) -> bool {
             matches!(lower, "normal" | "light" | "dark")
                 || lower.starts_with("--")
                 || super::property_table_wave5::canonicalize_palette_mix(raw).is_some()
+                || super::calc_size::resolve_css_ident_fn(
+                    raw,
+                    &super::units::LengthContext::default(),
+                )
+                .is_some()
         }
         "view-transition-name" => {
             matches!(lower, "none" | "auto")
                 || (lower.starts_with("ident(") && lower.ends_with(')'))
                 || is_ident_like(raw)
         }
-        _ => false,
+        _ => super::property_table_wave5::validate_wave7_property(name, lower),
     }
 }
 
@@ -405,18 +406,16 @@ fn is_valid_initial_letter(lower: &str) -> bool {
 }
 
 fn is_valid_margin_trim(lower: &str) -> bool {
-    if matches!(lower, "none" | "block" | "inline") {
+    if matches!(lower, "none" | "block") {
         return true;
     }
-    let mut seen = [false; 4];
+    let mut seen = [false; 2];
     let toks = split_top_level_whitespace(lower);
     !toks.is_empty()
         && toks.into_iter().all(|t| {
             let idx = match t {
                 "block-start" => 0,
-                "inline-start" => 1,
-                "block-end" => 2,
-                "inline-end" => 3,
+                "block-end" => 1,
                 _ => return false,
             };
             !std::mem::replace(&mut seen[idx], true)
@@ -678,6 +677,14 @@ pub(super) fn is_valid_image_value(part: &str) -> bool {
     }
     let fn_name = trimmed[..open].trim().to_ascii_lowercase();
     let inner = trimmed[open + 1..close].trim();
+    if fn_name == "light-dark" {
+        let parts = split_top_level_commas(inner);
+        return parts.len() == 2
+            && parts.iter().all(|p| {
+                let p = p.trim();
+                !p.is_empty() && is_valid_image_value(p)
+            });
+    }
     if matches!(fn_name.as_str(), "image-set" | "-webkit-image-set") {
         return super::image_set::canonicalize_image_set(trimmed, true).is_some();
     }
@@ -724,6 +731,7 @@ pub(super) fn is_valid_intrinsic_size(lower: &str, ctx: &LengthContext) -> bool 
         return false;
     }
     parse_length_percentage(lower, ctx).is_some()
+        || super::units::is_valid_calc_length_percentage(lower, ctx)
 }
 
 /// Return `true` when `lower` is a CSS Fonts system font keyword.
@@ -775,25 +783,4 @@ fn is_valid_rotate(lower: &str) -> bool {
         }
         _ => false,
     }
-}
-
-fn is_valid_clip(lower: &str, ctx: &LengthContext) -> bool {
-    if lower == "auto" {
-        return true;
-    }
-    let Some(inner) = lower
-        .strip_prefix("rect(")
-        .and_then(|s| s.strip_suffix(')'))
-    else {
-        return false;
-    };
-    let parts: Vec<&str> = if inner.contains(',') {
-        split_top_level_commas(inner)
-    } else {
-        split_top_level_whitespace(inner)
-    };
-    parts.len() == 4
-        && parts
-            .into_iter()
-            .all(|p| parse_length_percentage(p.trim(), ctx).is_some())
 }

@@ -450,6 +450,10 @@ pub struct GridTracks {
     pub columns_auto_repeat: Option<(usize, GridAutoRepeat)>,
     /// Optional `repeat(auto-fill | auto-fit, ...)` row repetition and insertion index.
     pub rows_auto_repeat: Option<(usize, GridAutoRepeat)>,
+    /// Optional column template preserving named lines and deferred `auto-fit`/`auto-fill`.
+    pub col_template: Option<super::grid_lines::GridTrackTemplate>,
+    /// Optional row template preserving named lines and deferred `auto-fit`/`auto-fill`.
+    pub row_template: Option<super::grid_lines::GridTrackTemplate>,
 }
 
 /// Straight RGBA8 color.

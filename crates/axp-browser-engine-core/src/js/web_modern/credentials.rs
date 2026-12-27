@@ -68,7 +68,7 @@ fn active_effective_host(vm: &mut Vm) -> Option<String> {
         .flatten()
         .filter(|s| !s.is_empty())
         .or_else(|| {
-            let loc = vm.get_global("location")?.as_handle()?;
+            let loc = crate::js::location::location_object(vm)?;
             let href = get_prop(vm, loc, "href").ok()?;
             let s = vm.format_value(href);
             (!s.is_empty()).then_some(s)

@@ -509,6 +509,7 @@ fn idb_seed_and_ops_round_trip() {
             referrer: "https://example.test/".to_owned(),
             url: "https://child.example.test/".to_owned(),
             html: "<p>child</p>".to_owned(),
+            top_url: "https://example.test/".to_owned(),
             local_storage_seed: Vec::new(),
             idb_seed: vec![seed],
         },

@@ -11,6 +11,12 @@ use super::renderer::CoreRenderer;
 use super::subresource_ingest::{resolve_url_against_base, strip_url_fragment};
 use super::subresource_ingest_helpers::attach_oopif_remote_child;
 
+fn header_trimmed<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    headers
+        .iter()
+        .find_map(|(k, v)| k.eq_ignore_ascii_case(name).then(|| v.trim()))
+}
+
 impl CoreRenderer {
     pub(super) fn ingest_document_subresource(
         &mut self,
@@ -32,33 +38,35 @@ impl CoreRenderer {
         else {
             return Vec::new();
         };
-        let final_url_header = completed.headers.iter().find_map(|(k, v)| {
-            k.eq_ignore_ascii_case("x-axp-final-url")
-                .then(|| v.trim().to_owned())
-                .filter(|s| !s.is_empty())
-        });
+        let final_url_header = header_trimmed(&completed.headers, "x-axp-final-url")
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
         let resolved_url = resolve_url_against_base(&frame.url, &raw_url);
         let effective_base_url = final_url_header.unwrap_or_else(|| resolved_url.clone());
-        let top_url = frame.url.clone();
+        let top_site = frame.storage_site();
         super::navigation::apply_child_storage_header(
             &mut self.local_storage_by_origin,
             &completed.headers,
-            &top_url,
+            top_site,
             &effective_base_url,
         );
         let resolved_no_frag = strip_url_fragment(&resolved_url);
         let raw_no_frag = strip_url_fragment(&raw_url);
-        let matching_slots = super::iframe_ingest::collect_matching_iframe_slots(
+        let addressed_slot = super::iframe_ingest::addressed_iframe_slot(
             frame,
-            resolved_no_frag,
-            raw_no_frag,
+            &completed.headers,
+            &effective_base_url,
         );
+        let is_addressed = addressed_slot.is_some();
+        let matching_slots = addressed_slot.unwrap_or_else(|| {
+            super::iframe_ingest::collect_matching_iframe_slots(
+                frame,
+                resolved_no_frag,
+                raw_no_frag,
+            )
+        });
 
-        if completed
-            .headers
-            .iter()
-            .any(|(k, v)| k.eq_ignore_ascii_case("x-axp-replace-crashed") && v.trim() == "1")
-        {
+        if header_trimmed(&completed.headers, "x-axp-replace-crashed") == Some("1") {
             super::iframe_ingest::replace_crashed_iframe_slots(
                 frame,
                 &matching_slots,
@@ -67,11 +75,9 @@ impl CoreRenderer {
             );
             return Vec::new();
         }
-        if let Some(oopif_fid) = completed.headers.iter().find_map(|(k, v)| {
-            k.eq_ignore_ascii_case("x-axp-oopif-frame-id")
-                .then(|| v.trim().parse::<u64>().ok())
-                .flatten()
-        }) {
+        if let Some(oopif_fid) = header_trimmed(&completed.headers, "x-axp-oopif-frame-id")
+            .and_then(|v| v.parse::<u64>().ok())
+        {
             attach_oopif_remote_child(
                 frame,
                 &completed.headers,
@@ -91,11 +97,15 @@ impl CoreRenderer {
             &effective_base_url,
             max_hints,
         );
-        let matching_agent_slots = super::agent_routing::match_agent_iframe_slots(
-            &mut frame.agent_pool,
-            resolved_no_frag,
-            raw_no_frag,
-        );
+        let matching_agent_slots = if is_addressed {
+            Vec::new()
+        } else {
+            super::agent_routing::match_agent_iframe_slots(
+                &mut frame.agent_pool,
+                resolved_no_frag,
+                raw_no_frag,
+            )
+        };
         let mut writes = self.try_finalize_pending_iframes(frame_id);
         if !matching_agent_slots.is_empty() {
             writes.extend(self.finalize_matching_agent_slots(
@@ -122,10 +132,7 @@ impl CoreRenderer {
         let Some(frame) = self.frames.get_mut(&frame_id) else {
             return Vec::new();
         };
-        let top_key = (
-            super::frame_state::schemeful_site(&frame.url),
-            normalized_origin(&frame.url),
-        );
+        let top_key = frame.storage_key();
         let before_ls = self
             .local_storage_by_origin
             .get(&top_key)
@@ -176,6 +183,9 @@ impl CoreRenderer {
         let Some(frame) = self.frames.get_mut(&frame_id) else {
             return Vec::new();
         };
+        if !frame.pending_script_urls.is_empty() && !frame.lifecycle_dispatched {
+            return Vec::new();
+        }
         let mut ready_slots: Vec<u32> = frame
             .pending_iframes
             .iter()
@@ -185,10 +195,7 @@ impl CoreRenderer {
             return Vec::new();
         }
         ready_slots.sort_unstable();
-        let top_key = (
-            super::frame_state::schemeful_site(&frame.url),
-            normalized_origin(&frame.url),
-        );
+        let top_key = frame.storage_key();
         let before_storage = self
             .local_storage_by_origin
             .get(&top_key)

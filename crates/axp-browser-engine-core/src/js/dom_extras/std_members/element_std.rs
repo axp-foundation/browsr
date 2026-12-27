@@ -2,8 +2,6 @@
 //! `slot`, `scrollTop`/`scrollLeft`, `*AttributeNS`, `*AttributeNode`,
 //! `getElementsByTagNameNS`, `insertAdjacentElement`, `getHTML`, and `checkVisibility`.
 
-use std::collections::HashMap;
-
 use ecmar::{EcmaResult, Handle, JsValue, Vm};
 
 use crate::dom::{NO_NODE, NodeKind, ShadowMode};
@@ -11,10 +9,12 @@ use crate::js::dom_bridge::{check_string_limit, with_bridge};
 use crate::js::dom_extras::computed_style::resolve_computed_style_data;
 use crate::js::dom_extras::node_std::alloc_detached_attr;
 use crate::js::dom_extras::outer_html::serialize_node;
+use crate::js::dom_extras::scroll::{
+    el_get_scroll_left, el_get_scroll_top, el_set_scroll_left, el_set_scroll_top,
+};
 use crate::js::ecmar_rt::{
     StatelessMethodFn, arg, arg_str, define_stateless_accessor, define_stateless_method, get_prop,
-    get_vm_data, get_vm_data_mut, js_bool, js_null, js_num, js_str, js_undef, set_prop,
-    set_vm_data, throw_dom_exception, type_error,
+    js_bool, js_null, js_str, js_undef, set_prop, throw_dom_exception, type_error,
 };
 use crate::js::element::{
     ElementHandle, is_ancestor_or_too_deep, make_element_object, read_handle_from_value,
@@ -25,20 +25,8 @@ use crate::js::web_apis::arg_str_cow;
 
 const MAX_ANCESTOR_HOPS: usize = 512;
 
-type NodeKey = (Option<u32>, u32, u32);
-
-#[derive(Default)]
-struct ScrollOffsetState {
-    offsets: HashMap<NodeKey, (f64, f64)>,
-}
-
-fn node_key(h: &ElementHandle) -> NodeKey {
-    (h.doc_id, h.slot, h.generation)
-}
-
 /// Install standard `Element.prototype` members.
 pub(super) fn install_element_std_members(vm: &mut Vm, el_proto: Handle) -> EcmaResult<()> {
-    set_vm_data(vm, ScrollOffsetState::default());
     define_stateless_accessor(vm, el_proto, "slot", Some(el_get_slot), Some(el_set_slot))?;
     define_stateless_accessor(
         vm,
@@ -138,159 +126,6 @@ fn el_set_slot(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsVal
             state.dom_mutated = true;
         }
     })?;
-    Ok(js_undef())
-}
-
-fn read_scroll_offset(vm: &Vm, h: &ElementHandle) -> (f64, f64) {
-    get_vm_data::<ScrollOffsetState>(vm)
-        .and_then(|st| st.offsets.get(&node_key(h)).copied())
-        .unwrap_or((0.0, 0.0))
-}
-
-fn write_scroll_offset(vm: &mut Vm, h: &ElementHandle, x: f64, y: f64) {
-    let cx = if x.is_finite() { x.max(0.0) } else { 0.0 };
-    let cy = if y.is_finite() { y.max(0.0) } else { 0.0 };
-    if let Some(st) = get_vm_data_mut::<ScrollOffsetState>(vm) {
-        st.offsets.insert(node_key(h), (cx, cy));
-    }
-}
-
-fn el_get_scroll_top(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
-    let h = require_live_handle(vm, this)?;
-    Ok(js_num(read_scroll_offset(vm, &h).1))
-}
-
-fn el_set_scroll_top(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
-    let h = require_live_handle(vm, this)?;
-    let cur = read_scroll_offset(vm, &h);
-    let y = vm.to_number(arg(args, 0));
-    write_scroll_offset(vm, &h, cur.0, y);
-    Ok(js_undef())
-}
-
-fn el_get_scroll_left(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
-    let h = require_live_handle(vm, this)?;
-    Ok(js_num(read_scroll_offset(vm, &h).0))
-}
-
-fn el_set_scroll_left(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
-    let h = require_live_handle(vm, this)?;
-    let cur = read_scroll_offset(vm, &h);
-    let x = vm.to_number(arg(args, 0));
-    write_scroll_offset(vm, &h, x, cur.1);
-    Ok(js_undef())
-}
-
-fn finite_num_opt(vm: &mut Vm, v: JsValue) -> Option<f64> {
-    if v.is_undefined() {
-        return None;
-    }
-    let n = vm.to_number(v);
-    n.is_finite().then_some(n)
-}
-
-fn read_element_scroll_args(vm: &mut Vm, args: &[JsValue]) -> (Option<f64>, Option<f64>) {
-    if let Some(obj) = args.first().copied().and_then(|v| v.as_handle())
-        && matches!(obj.kind(), ecmar::HeapKind::Object | ecmar::HeapKind::Proxy)
-    {
-        let left = get_prop(vm, obj, "left")
-            .ok()
-            .and_then(|v| finite_num_opt(vm, v));
-        let top = get_prop(vm, obj, "top")
-            .ok()
-            .and_then(|v| finite_num_opt(vm, v));
-        return (left, top);
-    }
-    let x = args.first().copied().and_then(|v| finite_num_opt(vm, v));
-    let y = args.get(1).copied().and_then(|v| finite_num_opt(vm, v));
-    (x, y)
-}
-
-fn read_max_scroll_bounds(vm: &mut Vm, this: JsValue) -> (f64, f64) {
-    let Some(obj) = this.as_handle() else {
-        return (0.0, 0.0);
-    };
-    let read_dim = |vm: &mut Vm, name: &str| -> Option<f64> {
-        get_prop(vm, obj, name)
-            .ok()
-            .filter(|v| !v.is_undefined() && !v.is_null())
-            .map(|v| vm.to_number(v))
-            .filter(|n| n.is_finite())
-    };
-    let cw = read_dim(vm, "clientWidth").unwrap_or(0.0);
-    let sw = read_dim(vm, "scrollWidth").unwrap_or(cw);
-    let ch = read_dim(vm, "clientHeight").unwrap_or(0.0);
-    let sh = read_dim(vm, "scrollHeight").unwrap_or(ch);
-    ((sw - cw).max(0.0), (sh - ch).max(0.0))
-}
-
-fn scrollable_axes(vm: &mut Vm, h: &ElementHandle) -> (bool, bool) {
-    let is_root = with_doc_dom(vm, h.doc_id, |state| {
-        state
-            .dom
-            .get_checked(h.slot, h.generation)
-            .and_then(|n| n.tag())
-            .is_some_and(|t| t.eq_ignore_ascii_case("html") || t.eq_ignore_ascii_case("body"))
-    })
-    .unwrap_or(false);
-    if is_root {
-        return (true, true);
-    }
-    let data = resolve_computed_style_data(vm, h);
-    if data
-        .props
-        .get("display")
-        .is_some_and(|v| v.trim().eq_ignore_ascii_case("none"))
-    {
-        return (false, false);
-    }
-    let is_scrolling = |v: &str| !v.trim().eq_ignore_ascii_case("visible");
-    let can_x = data
-        .props
-        .get("overflow-x")
-        .is_some_and(|v| is_scrolling(v));
-    let can_y = data
-        .props
-        .get("overflow-y")
-        .is_some_and(|v| is_scrolling(v));
-    (can_x, can_y)
-}
-
-/// `Element.prototype.scrollTo(x, y)` / `scroll(options)`.
-pub(in crate::js::dom_extras) fn el_scroll_to(
-    vm: &mut Vm,
-    this: JsValue,
-    args: &[JsValue],
-) -> EcmaResult<JsValue> {
-    let h = require_live_handle(vm, this)?;
-    let (cur_x, cur_y) = read_scroll_offset(vm, &h);
-    let (req_x, req_y) = read_element_scroll_args(vm, args);
-    let (raw_max_x, raw_max_y) = read_max_scroll_bounds(vm, this);
-    let (can_x, can_y) = scrollable_axes(vm, &h);
-    let max_x = if can_x { raw_max_x } else { 0.0 };
-    let max_y = if can_y { raw_max_y } else { 0.0 };
-    let next_x = req_x.unwrap_or(cur_x).clamp(0.0, max_x);
-    let next_y = req_y.unwrap_or(cur_y).clamp(0.0, max_y);
-    write_scroll_offset(vm, &h, next_x, next_y);
-    Ok(js_undef())
-}
-
-/// `Element.prototype.scrollBy(dx, dy)` / `scrollBy(options)`.
-pub(in crate::js::dom_extras) fn el_scroll_by(
-    vm: &mut Vm,
-    this: JsValue,
-    args: &[JsValue],
-) -> EcmaResult<JsValue> {
-    let h = require_live_handle(vm, this)?;
-    let (cur_x, cur_y) = read_scroll_offset(vm, &h);
-    let (dx, dy) = read_element_scroll_args(vm, args);
-    let (raw_max_x, raw_max_y) = read_max_scroll_bounds(vm, this);
-    let (can_x, can_y) = scrollable_axes(vm, &h);
-    let max_x = if can_x { raw_max_x } else { 0.0 };
-    let max_y = if can_y { raw_max_y } else { 0.0 };
-    let next_x = (cur_x + dx.unwrap_or(0.0)).clamp(0.0, max_x);
-    let next_y = (cur_y + dy.unwrap_or(0.0)).clamp(0.0, max_y);
-    write_scroll_offset(vm, &h, next_x, next_y);
     Ok(js_undef())
 }
 

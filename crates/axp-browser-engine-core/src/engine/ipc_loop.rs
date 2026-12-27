@@ -102,6 +102,7 @@ impl CoreRenderer {
                 referrer,
                 url,
                 html,
+                top_url,
                 local_storage_seed,
                 idb_seed,
             } => self.open_child_frame(super::oopif_routing::OpenChildFrameArgs {
@@ -115,6 +116,7 @@ impl CoreRenderer {
                 referrer,
                 url,
                 html,
+                top_url,
                 local_storage_seed,
                 idb_seed,
             }),
@@ -226,11 +228,19 @@ impl CoreRenderer {
         command: HostToRenderer,
     ) -> Result<RendererToHost, CoreEngineError> {
         match command {
+            HostToRenderer::CloseFrame { frame_id } => match self.frames.remove(&frame_id) {
+                Some(frame) => Ok(RendererToHost::Closed {
+                    tab_id: frame.tab_id,
+                }),
+                None => Err(CoreEngineError::UnknownFrame(frame_id)),
+            },
             HostToRenderer::Close { tab_id } => {
                 self.frames.retain(|_, frame| frame.tab_id != tab_id);
                 self.subresources.clear();
                 if self.frames.is_empty() {
                     self.image_cache.evict_all();
+                    self.image_cache_epoch = self.image_cache_epoch.saturating_add(1);
+                    self.image_cache_snapshot = None;
                 }
                 Ok(RendererToHost::Closed { tab_id })
             }

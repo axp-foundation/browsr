@@ -13,11 +13,14 @@ use crate::js::ecmar_rt::{
 use crate::js::element::{ElementHandle, read_element_handle, require_live_handle};
 pub(crate) use crate::js::event_ctors::document_create_event;
 pub(crate) use crate::js::events_dispatch::{
-    dispatch_event_on_handle, dispatch_event_with_key, dispatch_event_with_options,
-    element_dispatch_event,
+    dispatch_event_args_on_handle, dispatch_event_on_handle, dispatch_event_with_key,
+    dispatch_event_with_options, element_dispatch_event,
 };
 use crate::js::events_plain::{plain_add_event_listener, plain_remove_event_listener};
 use crate::js::web_apis::arg_str_cow;
+use crate::js::window_events::{
+    window_add_event_listener, window_remove_event_listener, window_target,
+};
 
 pub(super) const EVENT_PHASE_AT_TARGET: u8 = 2;
 
@@ -102,6 +105,9 @@ pub(crate) fn is_default_passive_event(event_type: &str) -> bool {
 }
 
 fn is_default_passive_dom_target(vm: &Vm, handle: &ElementHandle) -> bool {
+    if crate::js::window_events::is_window_handle(handle) {
+        return true;
+    }
     crate::js::iframe::with_doc_dom(vm, handle.doc_id, |state| {
         let doc_slot = state.dom.document_slot();
         if handle.slot == doc_slot {
@@ -259,6 +265,12 @@ pub(crate) fn add_handle_listener(
     }
     let key = handle_key(&handle);
     let list = store.by_handle.entry(key).or_default();
+    if list
+        .iter()
+        .any(|e| e.event_type == event_type && e.capture == capture && e.callback == callback)
+    {
+        return Ok(js_undef());
+    }
     if list.len() >= max_per_el {
         return Err(range_error("maximum event listeners per element exceeded"));
     }
@@ -349,6 +361,9 @@ pub(crate) fn element_add_event_listener(
     args: &[JsValue],
 ) -> EcmaResult<JsValue> {
     if read_element_handle(vm, this).is_none() {
+        if window_target(vm, this).is_some() {
+            return window_add_event_listener(vm, this, args);
+        }
         return plain_add_event_listener(vm, this, args);
     }
     let handle = require_live_handle(vm, this)?;
@@ -362,6 +377,9 @@ pub(crate) fn element_remove_event_listener(
     args: &[JsValue],
 ) -> EcmaResult<JsValue> {
     if read_element_handle(vm, this).is_none() {
+        if window_target(vm, this).is_some() {
+            return window_remove_event_listener(vm, this, args);
+        }
         return plain_remove_event_listener(vm, this, args);
     }
     let handle = require_live_handle(vm, this)?;

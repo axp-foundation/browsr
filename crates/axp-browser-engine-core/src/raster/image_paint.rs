@@ -241,6 +241,7 @@ pub fn paint_background_layers(
             BackgroundImage::ConicGradient(grad) => {
                 paint_conic_gradient(ctx, origin_rect, clip_radii, grad, opacity);
             }
+            BackgroundImage::LightDark(_, _) => {}
         }
         ctx.pop_clip();
     }

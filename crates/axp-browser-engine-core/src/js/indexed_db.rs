@@ -176,7 +176,7 @@ fn is_callable(vm: &Vm, val: JsValue) -> bool {
 
 /// Register `window.indexedDB`, global `indexedDB`, and `IDB*` interface constructors.
 pub(crate) fn install_indexed_db(vm: &mut Vm, window_obj: Handle) -> EcmaResult<()> {
-    set_vm_data(vm, IndexedDbStore::default());
+    crate::js::ecmar_rt::init_vm_data(vm, IndexedDbStore::default());
     let _ = ensure_idb_queue(vm)?;
     let factory = alloc_object(vm)?;
     define_method(vm, factory, "open", Box::new(idb_open))?;

@@ -3,11 +3,13 @@
 #[cfg(test)]
 mod box_model_tests;
 mod box_tree;
+mod cis_cache;
 mod entry;
 mod geometry;
 mod intrinsic;
 mod layout_arena;
 mod multicol;
+mod multicol_fragment;
 mod taffy_style;
 mod taffy_tracks;
 mod text_measure;
@@ -22,11 +24,13 @@ pub use box_tree::{
     is_relayout_boundary, layout_block_box, layout_block_box_cached, layout_box_tree,
     layout_box_tree_cached, layout_inline_box, mark_box_dirty,
 };
+pub(crate) use cis_cache::flush_cis_for_rendering;
 pub use entry::{
     LayoutFontResolver, compute_layout, compute_layout_with_fonts, compute_layout_with_images,
     compute_layout_with_resources,
 };
 pub use geometry::{ClientMetrics, OffsetMetrics, ScrollMetrics};
+pub(crate) use multicol_fragment::fragment_inline_rects_in_multicol;
 pub(crate) use taffy_style::is_collapsed_select;
 #[cfg(test)]
 pub(crate) use text_measure::measure_text_block_with_axes_identified;

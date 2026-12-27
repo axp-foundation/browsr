@@ -18,6 +18,7 @@ use crate::error::HostError;
 use crate::geolocation::PermissionPromptCoordinator;
 use crate::permissions::SitePermissionBroker;
 use crate::server::state::{BrowserServerState, TabRecord};
+use crate::server::tab_history::TabHistoryStore;
 use crate::server::tab_snapshot::TabSnapshot;
 
 /// Generate a fresh random [`axp_browser_proto::SessionKey`], zeroizing the temporary buffer.
@@ -33,19 +34,46 @@ pub(super) fn generate_session_key() -> Result<axp_browser_proto::SessionKey, Ho
     Ok(session_key)
 }
 
+/// Root frame identifier of a tab without a renderer page. Engine frames start at `1`.
+const NO_PAGE_FRAME_ID: u64 = 0;
+
+impl TabRecord {
+    /// Return `true` when the renderer holds a page for this tab.
+    #[must_use]
+    pub fn has_page(&self) -> bool {
+        self.lifecycle_state != TabLifecycleState::Hibernated
+    }
+
+    fn to_stored(&self) -> StoredTabRecord {
+        StoredTabRecord {
+            tab_id: self.tab_id,
+            url: self.url.clone(),
+            profile_id: self.profile_id.clone(),
+            mutation_seq: self.mutation_seq,
+            pinned: self.pinned,
+            muted: self.muted,
+        }
+    }
+}
+
 /// Hydrated tab collections loaded from a durable [`BrowserStore`] on startup.
 pub(super) struct HydratedTabs {
     pub(super) tabs: HashMap<u64, TabRecord>,
     pub(super) snapshots: HashMap<u64, TabSnapshot>,
     pub(super) active_tab_by_window: HashMap<u64, u64>,
     pub(super) next_tab_id: u64,
+    pub(super) history: TabHistoryStore,
 }
 
 /// Hydrate open tab records and derived indexes from `store`, if configured.
+///
+/// The renderer pages of the previous run are gone. Every saved tab therefore starts
+/// hibernated and loads its address on first use.
 pub(super) fn hydrate_durable_tabs(store: Option<&BrowserStore>, initial_rev: u64) -> HydratedTabs {
     let mut tabs = HashMap::new();
     let mut snapshots = HashMap::new();
     let mut active_tab_by_window = HashMap::new();
+    let mut history = TabHistoryStore::default();
     let mut min_tab_id: Option<u64> = None;
     let mut max_tab_id: u64 = 0;
     let snap_rev = initial_rev.max(1);
@@ -57,9 +85,9 @@ pub(super) fn hydrate_durable_tabs(store: Option<&BrowserStore>, initial_rev: u6
                 tab_id,
                 window_id: DEFAULT_WINDOW_ID,
                 profile_id: stored.profile_id,
-                root_frame_id: tab_id,
+                root_frame_id: NO_PAGE_FRAME_ID,
                 origin_id: 0,
-                document_epoch: 1,
+                document_epoch: 0,
                 url: stored.url,
                 mutation_seq: stored.mutation_seq,
                 cursor: 0,
@@ -67,11 +95,12 @@ pub(super) fn hydrate_durable_tabs(store: Option<&BrowserStore>, initial_rev: u6
                 arbiter: ControlArbiter::default(),
                 in_flight: Arc::new(StdMutex::new(TabInFlightTracker::default())),
                 surface_token: None,
-                lifecycle_state: TabLifecycleState::Active,
+                lifecycle_state: TabLifecycleState::Hibernated,
                 discard_blockers: DiscardBlockers::default(),
-                pinned: false,
-                muted: false,
+                pinned: stored.pinned,
+                muted: stored.muted,
             };
+            history.push(tab_id, record.url.clone());
             snapshots.insert(tab_id, TabSnapshot::from_record(&record, snap_rev));
             tabs.insert(tab_id, record);
             min_tab_id = Some(min_tab_id.map_or(tab_id, |m| m.min(tab_id)));
@@ -79,7 +108,11 @@ pub(super) fn hydrate_durable_tabs(store: Option<&BrowserStore>, initial_rev: u6
         }
     }
 
-    if let Some(active_id) = min_tab_id {
+    let saved_active = store
+        .and_then(|store| store.active_tab().ok().flatten())
+        .filter(|tab_id| tabs.contains_key(tab_id));
+    if let Some(active_id) = saved_active.or(min_tab_id) {
+        history.set_active_tab(active_id);
         active_tab_by_window.insert(DEFAULT_WINDOW_ID, active_id);
     }
 
@@ -88,6 +121,7 @@ pub(super) fn hydrate_durable_tabs(store: Option<&BrowserStore>, initial_rev: u6
         snapshots,
         active_tab_by_window,
         next_tab_id: max_tab_id.saturating_add(1).max(1),
+        history,
     }
 }
 
@@ -96,12 +130,7 @@ impl<A: EngineAdapter + 'static> BrowserServerState<A> {
     pub async fn upsert_tab(&self, record: TabRecord) {
         let tab_id = record.tab_id;
         let window_id = record.window_id;
-        let stored = StoredTabRecord {
-            tab_id,
-            url: record.url.clone(),
-            profile_id: record.profile_id.clone(),
-            mutation_seq: record.mutation_seq,
-        };
+        let stored = record.to_stored();
         let revision = self.next_rev();
         let snapshot = TabSnapshot::from_record(&record, revision);
         {
@@ -128,6 +157,9 @@ impl<A: EngineAdapter + 'static> BrowserServerState<A> {
         if let Ok(mut active) = self.active_tab_by_window.lock() {
             active.insert(window_id, tab_id);
         }
+        if let Some(store) = &self.durable_store {
+            let _ = store.save_active_tab(tab_id);
+        }
         let _ = self.with_ui_state(|ui| {
             ui.bump_view_epoch();
         });
@@ -143,13 +175,18 @@ impl<A: EngineAdapter + 'static> BrowserServerState<A> {
         F: FnOnce(&mut TabRecord) -> R,
     {
         let revision = self.next_rev();
-        let (result, snapshot) = {
+        let (result, snapshot, changed_flags) = {
             let mut tabs = self.tabs.lock().await;
             let tab = tabs.get_mut(&tab_id).ok_or(HostError::UnknownTab(tab_id))?;
+            let flags = (tab.pinned, tab.muted);
             let result = f(tab);
             let snapshot = TabSnapshot::from_record(tab, revision);
-            (result, snapshot)
+            let changed = (flags != (tab.pinned, tab.muted)).then(|| tab.to_stored());
+            (result, snapshot, changed)
         };
+        if let (Some(store), Some(stored)) = (&self.durable_store, changed_flags) {
+            let _ = store.save_tab(&stored);
+        }
         if let Ok(mut snaps) = self.snapshots.lock() {
             snaps.insert(tab_id, snapshot);
         }
@@ -217,6 +254,21 @@ impl<A: EngineAdapter + 'static> BrowserServerState<A> {
         self.notify_tab_changed(tab_id, revision);
     }
 
+    /// Make the live loop run `tab_id` now, after input or an action reached its page.
+    pub(crate) fn touch_tab(&self, tab_id: u64) {
+        if let Ok(mut history) = self.tab_history.lock() {
+            history.touch_tab(tab_id);
+        }
+    }
+
+    /// Return the tabs that [`Self::touch_tab`] named since the last call.
+    pub(crate) fn take_touched_tabs(&self) -> std::collections::HashSet<u64> {
+        self.tab_history
+            .lock()
+            .map(|mut history| history.take_touched_tabs())
+            .unwrap_or_default()
+    }
+
     /// Remove a tab record, push it to the closed-tab ring, and emit removal events.
     pub async fn remove_tab(&self, tab_id: u64) -> bool {
         let (removed, next_in_window) = {
@@ -226,9 +278,8 @@ impl<A: EngineAdapter + 'static> BrowserServerState<A> {
                 let window_id = tab.window_id;
                 tabs.values()
                     .filter(|t| t.window_id == window_id)
-                    .map(|t| t.tab_id)
-                    .min()
-                    .map(|next| (window_id, next))
+                    .min_by_key(|t| (!t.has_page(), t.tab_id))
+                    .map(|t| (window_id, t.tab_id))
             });
             (removed, next_in_window)
         };
@@ -356,7 +407,7 @@ impl<A: EngineAdapter + 'static> BrowserServerState<A> {
         url: &str,
     ) -> u64 {
         let revision = self.next_rev();
-        let (viewport_rev, snapshot) = {
+        let (viewport_rev, snapshot, stored) = {
             let mut tabs = self.tabs.lock().await;
             let Some(tab) = tabs.get_mut(&tab_id) else {
                 return 0;
@@ -367,8 +418,18 @@ impl<A: EngineAdapter + 'static> BrowserServerState<A> {
             tab.url = url.to_owned();
             tab.cursor = 0;
             tab.viewport_rev = tab.viewport_rev.saturating_add(1);
-            (tab.viewport_rev, TabSnapshot::from_record(tab, revision))
+            if !tab.has_page() {
+                tab.lifecycle_state = TabLifecycleState::Active;
+            }
+            (
+                tab.viewport_rev,
+                TabSnapshot::from_record(tab, revision),
+                tab.to_stored(),
+            )
         };
+        if let Some(store) = &self.durable_store {
+            let _ = store.save_tab(&stored);
+        }
         if let Ok(mut snaps) = self.snapshots.lock() {
             snaps.insert(tab_id, snapshot);
         }

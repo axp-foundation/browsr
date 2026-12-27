@@ -239,6 +239,8 @@ pub enum HostToRenderer {
         url: String,
         /// Pre-fetched HTML payload for the child document.
         html: String,
+        /// URL of the top-level page. Its site partitions the storage of the child document.
+        top_url: String,
         /// Initial `localStorage` key/value pairs seeded for the child origin.
         local_storage_seed: Vec<(String, String)>,
         /// Initial IndexedDB snapshots seeded for the child origin.
@@ -352,6 +354,11 @@ pub enum HostToRenderer {
         frame_id: u64,
         /// Cosmetic CSS selectors to force to `display: none !important`.
         selectors: Vec<String>,
+    },
+    /// Close one frame and release its document. The other frames of its tab stay open.
+    CloseFrame {
+        /// Frame to close.
+        frame_id: u64,
     },
     /// Close a tab and release its renderer state.
     Close {

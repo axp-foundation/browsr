@@ -1,7 +1,8 @@
 //! Forced-GC regression tests for detached DOM tree lifetimes, helper ownership, and drop paths.
 
 use crate::dom::parse_html_chunked;
-use crate::js::dom_bridge::{reclaim_dead_detached_dom_nodes, with_bridge};
+use crate::js::dom_bridge::with_bridge;
+use crate::js::dom_node_budget::reclaim_dead_detached_dom_nodes;
 use crate::js::{FetchCacheMap, FrameJsRealm, JsLimits};
 
 const DETACHED_TREE_GC_SETUP: &str = r#"

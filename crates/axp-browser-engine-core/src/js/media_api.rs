@@ -11,7 +11,7 @@ use crate::js::dom_bridge::{JsPendingFetch, check_string_limit, with_bridge};
 use crate::js::ecmar_rt::{
     arg, arg_bool, arg_f64, arg_str, define_accessor, define_method, get_prop, get_vm_data,
     get_vm_data_mut, js_bool, js_null, js_num, js_str, js_undef, make_dom_exception_obj,
-    make_rejected_promise, make_resolved_promise, set_prop, set_vm_data, type_error,
+    make_rejected_promise, make_resolved_promise, set_prop, type_error,
 };
 use crate::js::element::{ElementHandle, require_live_handle};
 use crate::js::events::dispatch_event_on_handle;
@@ -95,7 +95,7 @@ pub(crate) struct MediaStore {
 
 /// Insert a fresh [`MediaStore`] into `vm`.
 pub(crate) fn install_media_store(vm: &mut Vm) {
-    set_vm_data(vm, MediaStore::default());
+    crate::js::ecmar_rt::init_vm_data(vm, MediaStore::default());
 }
 
 /// Check whether `mime` is a recognized audio/video MIME type.
@@ -743,9 +743,10 @@ mod tests {
 
     use axp_browser_proto::AutoplayPolicy;
 
-    use super::{get_vm_data, get_vm_data_mut, set_vm_data};
+    use super::{get_vm_data, get_vm_data_mut};
     use crate::dom::parse_html_chunked;
     use crate::js::autoplay::{AutoplayState, monotonic_now_ms};
+    use crate::js::ecmar_rt::set_vm_data;
     use crate::js::{JsLimits, eval_script_on_dom_with_fetch};
 
     #[test]

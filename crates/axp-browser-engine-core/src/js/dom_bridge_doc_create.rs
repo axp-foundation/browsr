@@ -3,14 +3,13 @@
 use ecmar::{EcmaResult, JsValue, Vm};
 
 use crate::dom::{NO_NODE, NodeKind};
-use crate::js::ecmar_rt::{arg, get_prop, get_vm_data, js_null, throw_dom_exception, type_error};
+use crate::js::ecmar_rt::{arg, get_prop, js_null, throw_dom_exception, type_error};
 use crate::js::element::{ElementHandle, make_element_object, read_handle_from_value};
-use crate::js::iframe::{DocumentHandle, child_window_store_mut, read_doc_id, with_doc_dom};
+use crate::js::iframe::{DocumentHandle, read_doc_id, with_doc_dom};
 
 use super::dom_bridge::{
     alloc_dom_node, check_string_limit, ensure_dom_node_budget, read_str_arg, with_bridge,
 };
-use super::dom_bridge_doc::{MainDocumentHandle, build_document_object_for};
 
 const MAX_ANCESTOR_STEPS: usize = 65_536;
 
@@ -83,22 +82,16 @@ pub(crate) fn node_get_root_node(
     Ok(JsValue::from_handle(make_element_object(root_handle, vm)?))
 }
 
-fn resolve_document_object(vm: &mut Vm, doc_id: Option<u32>) -> EcmaResult<JsValue> {
-    if let Some(id) = doc_id {
-        if let Some(existing) =
-            child_window_store_mut(vm).and_then(|s| s.documents.get(&id).map(|(_, h)| *h))
-        {
-            return Ok(JsValue::from_handle(existing));
-        }
-        return Ok(JsValue::from_handle(build_document_object_for(
-            vm,
-            Some(id),
-        )?));
-    }
-    if let Some(main) = get_vm_data::<MainDocumentHandle>(vm) {
-        return Ok(JsValue::from_handle(main.0));
-    }
-    Ok(vm.get_global("document").unwrap_or_else(js_null))
+/// Return the `Document` object of `doc_id`. `None` selects the main document.
+pub(crate) fn resolve_document_object(vm: &mut Vm, doc_id: Option<u32>) -> EcmaResult<JsValue> {
+    let Some(id) = doc_id else {
+        return Ok(crate::js::child_realm::main_document(vm));
+    };
+    let generation =
+        with_bridge(vm, |s| s.child_frames.get(&id).map(|c| c.generation))?.unwrap_or(0);
+    Ok(JsValue::from_handle(
+        crate::js::iframe::get_or_create_child_document(vm, id, generation)?,
+    ))
 }
 
 fn alloc_element_handle(

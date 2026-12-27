@@ -40,6 +40,8 @@ pub struct FrameTreeNode {
     pub referrer: String,
     /// `true` when this browsing context is hosted in a separate OS renderer process (OOPIF).
     pub remote_process: bool,
+    /// `true` once the host reported that this remote document loaded.
+    pub remote_loaded: bool,
 }
 
 /// Serializable structural snapshot of a frame's position in [`EngineFrameTree`].
@@ -62,8 +64,8 @@ pub struct FrameTreeSnapshot {
 pub struct EngineFrameTree {
     root_frame_id: u64,
     next_frame_id: u64,
-    nodes: HashMap<u64, FrameTreeNode>,
-    by_doc_id: HashMap<Option<u32>, u64>,
+    pub(super) nodes: HashMap<u64, FrameTreeNode>,
+    pub(super) by_doc_id: HashMap<Option<u32>, u64>,
     by_parent_slot: HashMap<(Option<u32>, u32), u64>,
     next_nested_doc_id: u32,
 }
@@ -95,6 +97,7 @@ impl EngineFrameTree {
             viewport_size: (1280, 720),
             referrer: String::new(),
             remote_process: false,
+            remote_loaded: false,
         };
         let mut nodes = HashMap::new();
         nodes.insert(root_frame_id, root);
@@ -155,6 +158,7 @@ impl EngineFrameTree {
             viewport_size: (300, 150),
             referrer: String::new(),
             remote_process: false,
+            remote_loaded: false,
         };
         self.nodes.insert(frame_id, node);
         self.by_doc_id.insert(Some(doc_id), frame_id);
@@ -254,6 +258,7 @@ impl EngineFrameTree {
             viewport_size: (300, 150),
             referrer: String::new(),
             remote_process: false,
+            remote_loaded: false,
         };
         self.nodes.insert(frame_id, node);
         self.insert_child_sorted(parent_frame_id, frame_id);
@@ -288,6 +293,7 @@ impl EngineFrameTree {
             viewport_size: (300, 150),
             referrer: String::new(),
             remote_process: true,
+            remote_loaded: false,
         };
         self.nodes.insert(child_frame_id, node);
         self.by_parent_slot
@@ -367,6 +373,7 @@ impl EngineFrameTree {
                 viewport_size: (viewport_size.0.max(1), viewport_size.1.max(1)),
                 referrer: referrer.to_owned(),
                 remote_process: false,
+                remote_loaded: false,
             },
         );
         by_doc_id.insert(None, child_frame_id);
@@ -402,6 +409,7 @@ impl EngineFrameTree {
             viewport_size,
             referrer: String::new(),
             remote_process: true,
+            remote_loaded: false,
         }
     }
 

@@ -6,6 +6,7 @@ use ecmar::{EcmaResult, Handle, JsValue, Vm};
 
 use crate::dom::{NO_NODE, NodeKind, ShadowMode};
 use crate::js::dom_bridge::with_bridge;
+use crate::js::dom_bridge_doc_create::resolve_document_object;
 use crate::js::ecmar_rt::{get_prop, get_vm_data, js_bool, js_null};
 use crate::js::element::{
     ElementHandle, make_element_object, read_element_handle, require_live_handle,
@@ -18,10 +19,13 @@ use crate::js::event_ctors::{
 };
 use crate::js::events_plain::plain_dispatch_event;
 use crate::js::gc_roots::{push_gc_root, restore_gc_roots, save_gc_roots};
-use crate::js::iframe::{get_or_create_child_document, get_or_create_child_window, with_doc_dom};
-use crate::js::iframe_lifecycle::{restore_window_globals, swap_window_globals};
-use crate::js::iframe_nav::wrap_frame_window_proxy;
+use crate::js::iframe::{get_or_create_child_document, with_doc_dom};
 use crate::js::inline_handlers::element_handler;
+use crate::js::window_events::{
+    is_window_handle, onerror_args, replace_current_event, window_dispatch_event, window_handle,
+    window_on_handler, window_target,
+};
+use crate::js::window_proxy::window_proxy_for_doc;
 
 use super::events::{
     EVENT_PHASE_AT_TARGET, ListenerStore, enter_dispatch, exit_dispatch, handle_key,
@@ -38,9 +42,7 @@ fn collect_ancestors_root_to_parent(
     composed: bool,
     vm: &Vm,
 ) -> EcmaResult<Vec<ElementHandle>> {
-    if get_vm_data::<ListenerStore>(vm)
-        .is_none_or(|store| store.total_count == 0 || (!bubbles && store.capture_count == 0))
-    {
+    if get_vm_data::<ListenerStore>(vm).is_none_or(|store| !bubbles && store.capture_count == 0) {
         return Ok(Vec::new());
     }
     let next_parent = |parent: u32, shadow_host: Option<u32>| {
@@ -173,10 +175,15 @@ fn invoke_handler(
     handler: JsValue,
     current_target: JsValue,
     event_obj: Handle,
+    error_args: Option<[JsValue; 5]>,
 ) -> EcmaResult<()> {
     let event_val = JsValue::from_handle(event_obj);
-    let ret = vm.call_value(handler, current_target, &[event_val])?;
-    if ret.as_bool() == Some(false)
+    let ret = match error_args {
+        Some(args) => vm.call_value(handler, current_target, &args)?,
+        None => vm.call_value(handler, current_target, &[event_val])?,
+    };
+    // `window.onerror` cancels with `true`, every other handler with `false`.
+    if ret.as_bool() == Some(error_args.is_some())
         && let Ok(pd) = get_prop(vm, event_obj, "preventDefault")
         && is_callable(pd)
     {
@@ -197,6 +204,14 @@ fn invoke_node_listeners(
     let listeners = snapshot_listeners(node_handle, event_type, capture_filter, vm);
     let (mut inline_handler, handler_first) = if capture_filter == Some(true) {
         (None, false)
+    } else if is_window_handle(node_handle) {
+        (window_on_handler(vm, node_handle.doc_id, on_prop), true)
+    } else if is_document_handle(vm, node_handle) {
+        let handler = resolve_document_object(vm, node_handle.doc_id)
+            .and_then(|document| vm.get_property(document, on_prop))
+            .ok()
+            .filter(|value| is_callable(*value));
+        (handler, false)
     } else {
         element_handler(vm, node_handle, on_prop)
     };
@@ -230,12 +245,19 @@ fn invoke_node_listeners(
     if let Some(handler) = inline_handler {
         push_gc_root(vm, handler);
     }
+    let previous_event = replace_current_event(vm, event_val);
+    push_gc_root(vm, previous_event);
     let res = (|| -> EcmaResult<()> {
-        let current_target = JsValue::from_handle(make_element_object(node_handle.clone(), vm)?);
+        let current_target = event_target_object(vm, node_handle)?;
         push_gc_root(vm, current_target);
         set_event_cursor(vm, event_obj, phase, current_target);
+        let error_args = if is_window_handle(node_handle) {
+            onerror_args(vm, event_type, event_obj)?
+        } else {
+            None
+        };
         if handler_first && let Some(handler) = inline_handler.take() {
-            invoke_handler(vm, handler, current_target, event_obj)?;
+            invoke_handler(vm, handler, current_target, event_obj, error_args)?;
         }
         match listeners {
             ListenerSnapshot::Empty => {}
@@ -253,13 +275,62 @@ fn invoke_node_listeners(
         if let Some(handler) = inline_handler {
             let (_, stop_immediate, _) = event_flags(vm, event_obj);
             if !stop_immediate {
-                invoke_handler(vm, handler, current_target, event_obj)?;
+                invoke_handler(vm, handler, current_target, event_obj, error_args)?;
             }
         }
         Ok(())
     })();
+    replace_current_event(vm, previous_event);
     restore_gc_roots(vm, mark);
     res
+}
+
+/// Return whether `handle` is the document node of a document that still exists.
+fn is_document_handle(vm: &Vm, handle: &ElementHandle) -> bool {
+    with_bridge(vm, |state| {
+        handle
+            .doc_id
+            .is_none_or(|id| state.child_frames.contains_key(&id))
+    })
+    .unwrap_or(false)
+        && with_doc_dom(vm, handle.doc_id, |state| {
+            state.dom.document_slot() == handle.slot
+        })
+        .unwrap_or(false)
+}
+
+/// Return the object that listeners of `handle` see as their target.
+fn event_target_object(vm: &mut Vm, handle: &ElementHandle) -> EcmaResult<JsValue> {
+    if is_window_handle(handle) {
+        window_proxy_for_doc(vm, handle.doc_id)
+    } else if is_document_handle(vm, handle) {
+        resolve_document_object(vm, handle.doc_id)
+    } else {
+        make_element_object(handle.clone(), vm).map(JsValue::from_handle)
+    }
+}
+
+/// Return the window that follows the document in the event path of `handle`.
+///
+/// A `load` event of a node stops at the document, as the window has a `load` event of its own.
+fn window_ancestor(
+    vm: &Vm,
+    ancestors: &[ElementHandle],
+    handle: &ElementHandle,
+    event_type: &str,
+) -> EcmaResult<Option<ElementHandle>> {
+    let top = ancestors.first().unwrap_or(handle);
+    if event_type == "load" || is_window_handle(top) {
+        return Ok(None);
+    }
+    let reaches_document = with_doc_dom(vm, top.doc_id, |state| {
+        state.dom.document_slot() == top.slot
+    })?;
+    Ok(if reaches_document {
+        window_handle(vm, top.doc_id)
+    } else {
+        None
+    })
 }
 
 /// Dispatch an event on `handle` with full W3C 3-phase propagation and optional `event.key`.
@@ -356,18 +427,20 @@ fn resolve_doc_and_window(
     vm: &mut Vm,
     doc_id: Option<u32>,
 ) -> EcmaResult<(Option<JsValue>, Option<JsValue>)> {
-    if let Some(id) = doc_id {
-        let frame_gen =
-            with_bridge(vm, |s| s.child_frames.get(&id).map(|c| c.generation))?.unwrap_or(0);
-        let child_doc = get_or_create_child_document(vm, id, frame_gen)?;
-        let child_win = get_or_create_child_window(vm, id, frame_gen)?;
-        let child_win_proxy = wrap_frame_window_proxy(vm, child_win, Some(id))?;
-        Ok((Some(JsValue::from_handle(child_doc)), Some(child_win_proxy)))
-    } else if let Some((p_win, p_doc, _)) = crate::js::iframe_globals::parent_window_handles(vm) {
-        Ok((Some(p_doc), Some(p_win)))
-    } else {
-        Ok((vm.get_global("document"), vm.get_global("window")))
+    let Some(id) = doc_id else {
+        return Ok((
+            Some(crate::js::child_realm::main_document(vm)),
+            Some(crate::js::window_proxy::root_window_proxy(vm)),
+        ));
+    };
+    let frame_gen =
+        with_bridge(vm, |s| s.child_frames.get(&id).map(|c| c.generation))?.unwrap_or(0);
+    let doc = JsValue::from_handle(get_or_create_child_document(vm, id, frame_gen)?);
+    if crate::js::child_realm::is_windowless_doc(vm, id) {
+        return Ok((Some(doc), None));
     }
+    let window = crate::js::window_proxy::window_proxy_for_doc(vm, Some(id))?;
+    Ok((Some(doc), Some(window)))
 }
 
 fn build_composed_path(
@@ -375,6 +448,12 @@ fn build_composed_path(
     composed: bool,
     vm: &mut Vm,
 ) -> EcmaResult<Vec<EventPathEntry>> {
+    if is_window_handle(handle) {
+        return Ok(vec![EventPathEntry {
+            target: event_target_object(vm, handle)?,
+            closed_depth: 0,
+        }]);
+    }
     let (raw_nodes, reached_doc) = collect_composed_path_nodes(handle, composed, vm)?;
     if raw_nodes.is_empty() {
         return Ok(Vec::new());
@@ -419,6 +498,7 @@ fn build_composed_path(
     result
 }
 
+/// Dispatch an event to a node in the realm of the node's document.
 #[allow(clippy::too_many_arguments)]
 fn dispatch_three_phase(
     handle: ElementHandle,
@@ -430,9 +510,31 @@ fn dispatch_three_phase(
     source_obj: Option<Handle>,
     vm: &mut Vm,
 ) -> EcmaResult<bool> {
-    let ancestors = collect_ancestors_root_to_parent(handle.clone(), bubbles, composed, vm)?;
+    let doc_id = handle.doc_id;
+    crate::js::child_realm::with_doc_realm(vm, doc_id, |vm| {
+        dispatch_in_document_realm(
+            handle, event_type, bubbles, cancelable, composed, key, source_obj, vm,
+        )
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn dispatch_in_document_realm(
+    handle: ElementHandle,
+    event_type: &str,
+    bubbles: bool,
+    cancelable: bool,
+    composed: bool,
+    key: Option<&str>,
+    source_obj: Option<Handle>,
+    vm: &mut Vm,
+) -> EcmaResult<bool> {
+    let mut ancestors = collect_ancestors_root_to_parent(handle.clone(), bubbles, composed, vm)?;
+    if let Some(window) = window_ancestor(vm, &ancestors, &handle, event_type)? {
+        ancestors.insert(0, window);
+    }
     let composed_path = build_composed_path(&handle, composed, vm)?;
-    let target_obj = JsValue::from_handle(make_element_object(handle.clone(), vm)?);
+    let target_obj = event_target_object(vm, &handle)?;
     let (event_obj, in_place) = match source_obj.filter(|&s| has_event_state(vm, s)) {
         Some(src) => {
             prepare_in_place_event(vm, src, target_obj, cancelable);
@@ -453,42 +555,11 @@ fn dispatch_three_phase(
     if let Some(src) = source_obj {
         push_gc_root(vm, JsValue::from_handle(src));
     }
-    let result = (|| -> EcmaResult<bool> {
-        let current_active_doc = with_bridge(vm, |s| s.active_doc)?;
-        let saved = if current_active_doc == handle.doc_id {
-            None
-        } else if let Some(doc_id) = handle.doc_id {
-            let frame_gen = with_bridge(vm, |s| s.child_frames.get(&doc_id).map(|c| c.generation))?
-                .unwrap_or(0);
-            let child_win = get_or_create_child_window(vm, doc_id, frame_gen)?;
-            let child_doc = get_or_create_child_document(vm, doc_id, frame_gen)?;
-            let child_loc = vm
-                .host_data::<crate::js::iframe::ChildWindowHandle>(child_win)
-                .and_then(|h| h.location)
-                .map_or_else(JsValue::undefined, JsValue::from_handle);
-            let child_win_proxy = wrap_frame_window_proxy(vm, child_win, Some(doc_id))?;
-            Some(swap_window_globals(
-                vm,
-                Some(doc_id),
-                child_win_proxy,
-                JsValue::from_handle(child_doc),
-                child_loc,
-            )?)
-        } else if let Some((p_win, p_doc, p_loc)) =
-            crate::js::iframe_globals::parent_window_handles(vm)
-        {
-            Some(swap_window_globals(vm, None, p_win, p_doc, p_loc)?)
-        } else {
-            None
-        };
-
+    let result = {
         if !in_place {
             set_event_dispatching(vm, event_obj, true);
         }
         let result = run_three_phases(vm, &ancestors, &handle, event_type, bubbles, event_obj);
-        if let Some(prev) = saved {
-            restore_window_globals(vm, prev);
-        }
         if in_place {
             finalize_in_place_event(vm, event_obj);
         } else {
@@ -498,7 +569,7 @@ fn dispatch_three_phase(
             sync_source_event(vm, source_obj, event_obj, target_obj);
         }
         result
-    })();
+    };
     restore_gc_roots(vm, mark);
     result
 }
@@ -571,9 +642,21 @@ pub(crate) fn element_dispatch_event(
     args: &[JsValue],
 ) -> EcmaResult<JsValue> {
     if read_element_handle(vm, this).is_none() {
+        if window_target(vm, this).is_some() {
+            return window_dispatch_event(vm, this, args);
+        }
         return plain_dispatch_event(vm, this, args);
     }
     let handle = require_live_handle(vm, this)?;
+    dispatch_event_args_on_handle(vm, handle, args)
+}
+
+/// Dispatch the event in `args[0]` on `handle`. Returns `false` when a listener canceled it.
+pub(crate) fn dispatch_event_args_on_handle(
+    vm: &mut Vm,
+    handle: ElementHandle,
+    args: &[JsValue],
+) -> EcmaResult<JsValue> {
     let (event_type, bubbles, cancelable, composed, source_obj) =
         parse_dispatch_event_args(vm, args)?;
     enter_dispatch(vm)?;
