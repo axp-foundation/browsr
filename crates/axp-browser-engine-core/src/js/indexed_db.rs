@@ -12,6 +12,8 @@ use ecmar::heap::CellRef;
 mod ctors;
 #[path = "indexed_db_ext.rs"]
 mod ext;
+#[path = "idb_string_list.rs"]
+mod idb_string_list;
 
 use ctors::{
     build_request_with_proto, build_versionchange_tx, dispatch_idb_event, idb_databases,
