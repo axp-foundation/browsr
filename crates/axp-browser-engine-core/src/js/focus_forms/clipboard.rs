@@ -162,7 +162,9 @@ pub(super) fn copy_or_cut(
     if selected.is_field && field_by_engine {
         return Ok(false);
     }
-    if kind == ClipboardKind::Cut && !delete_selection(vm, active.as_ref())? {
+    if kind == ClipboardKind::Cut
+        && !delete_selection(vm, active.as_ref(), target.doc_id, field_by_engine)?
+    {
         return Ok(false);
     }
     write_clipboard_text(vm, selected.text)?;

@@ -2,22 +2,25 @@
 //! `removeChild`, `firstChild`, `setAttributeNS`, `width`, `height`, layout metrics,
 //! and `getBoundingClientRect` / `getClientRects`).
 
+use std::borrow::Cow;
+
 use ecmar::{EcmaResult, Handle, JsValue, Vm};
 
 use crate::dom::{NodeKind, NodeSlot};
 use crate::js::dom_bridge::{check_string_limit, with_bridge};
 use crate::js::dom_constructors::upgrade_custom_elements_in_subtree;
 use crate::js::ecmar_rt::{
-    StatelessMethodFn, arg, define_method, define_stateless_accessor, define_stateless_method,
-    dom_exception, get_prop, js_null, js_num, js_str, js_undef, set_prop, type_error,
+    StatelessMethodFn, arg, arg_str, define_method, define_stateless_accessor,
+    define_stateless_method, dom_exception, get_prop, js_null, js_num, js_str, js_undef, set_prop,
+    type_error,
 };
 use crate::js::element::{
     ElementHandle, make_element_object, read_handle_from_value, reclaim_unwrapped_subtrees,
     require_live_handle,
 };
+use crate::js::html_serialize::children_html;
 use crate::js::iframe::with_doc_dom;
-use crate::js::observer::record_attribute_mutation;
-use crate::js::web_apis::arg_str_cow;
+use crate::js::web_apis::{arg_str_cow, string_args};
 
 use super::attributes::element_get_attributes;
 use super::child_nodes::el_get_child_nodes;
@@ -333,8 +336,8 @@ fn element_set_attribute_ns(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> Ecm
         check_string_limit(&s, max_bytes, "namespaceURI")?;
         (!s.is_empty()).then_some(s)
     };
-    let name = arg_str_cow(vm, args, 1).into_owned();
-    let value = arg_str_cow(vm, args, 2).into_owned();
+    let name = arg_str(vm, args, 1);
+    let value = arg_str(vm, args, 2);
     check_string_limit(&name, max_bytes, "attribute name")?;
     check_string_limit(&value, max_bytes, "attribute value")?;
     super::attributes::record_attr_ns(vm, &handle, &name, ns_opt.as_deref());
@@ -403,7 +406,6 @@ pub(crate) fn element_remove_attribute_node(
         ));
     };
     set_prop(vm, attr_obj, "ownerElement", js_null())?;
-    record_attribute_mutation(vm, handle, &name);
     Ok(attr_val)
 }
 
@@ -477,9 +479,6 @@ pub(crate) fn element_remove_child(
             &[child.slot],
         );
     }
-    if crate::js::observer::has_active_child_list_observer(vm) {
-        crate::js::observer::record_child_list_mutation(vm, parent, Vec::new(), vec![child]);
-    }
     Ok(child_val)
 }
 
@@ -507,14 +506,11 @@ fn element_get_inner_html(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> Ecma
     )
     .unwrap_or((handle.slot, handle.generation));
     let html = with_doc_dom(vm, handle.doc_id, |state| {
-        let mut out = String::new();
-        if let Some(node) = state.dom.get_checked(target_slot, target_gen) {
-            let children = node.children.clone();
-            for child in children {
-                super::outer_html::serialize_node(&state.dom, child, &mut out, 0);
-            }
-        }
-        out
+        state
+            .dom
+            .get_checked(target_slot, target_gen)
+            .map(|_| children_html(&state.dom, target_slot))
+            .unwrap_or_default()
     })?;
     js_str(vm, &html)
 }
@@ -522,7 +518,12 @@ fn element_get_inner_html(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> Ecma
 fn element_set_inner_html(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
     let handle = require_live_handle(vm, this)?;
     let max_bytes = with_bridge(vm, |state| state.limits.max_string_bytes)?;
-    let html = arg_str_cow(vm, args, 0);
+    let args = &string_args(vm, args, &[0])?;
+    let html = if arg(args, 0).is_null() {
+        Cow::Borrowed("")
+    } else {
+        arg_str_cow(vm, args, 0)
+    };
     check_string_limit(&html, max_bytes, "innerHTML")?;
     let is_empty = html.is_empty();
     let is_plain_text = !is_empty && !html.contains('<') && !html.contains('&');
@@ -650,7 +651,8 @@ pub(super) fn element_get_bounding_client_rect(
     crate::js::cssom_sheet::el_get_bcr(vm, this, args)
 }
 
-pub(super) fn build_dom_rect_list(vm: &mut Vm, rects: Vec<JsValue>) -> EcmaResult<Handle> {
+/// Build a `DOMRectList` with `rects`.
+pub(crate) fn build_dom_rect_list(vm: &mut Vm, rects: Vec<JsValue>) -> EcmaResult<Handle> {
     let proto = vm
         .get_global("DOMRectList")
         .and_then(|v| v.as_handle())

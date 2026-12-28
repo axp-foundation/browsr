@@ -5,7 +5,6 @@ use std::collections::HashMap;
 
 use ecmar::{EcmaResult, Handle, JsValue, Vm};
 
-use super::dom_tools::attach_range_rect_methods;
 use crate::js::dom_extras::{active_viewport_size, document_element_from_point};
 use crate::js::dom_ranges::{RangeInner, make_range_object};
 use crate::js::ecmar_rt::{
@@ -229,6 +228,28 @@ fn target_node_at_point(
     })
 }
 
+/// Return the text node and the offset at the point in `args`, or the start of `element`.
+fn text_at_point(
+    vm: &mut Vm,
+    element: ElementHandle,
+    args: &[JsValue],
+) -> EcmaResult<(ElementHandle, usize)> {
+    let at = (
+        arg_f64(vm, args, 0).unwrap_or(0.0) as f32,
+        arg_f64(vm, args, 1).unwrap_or(0.0) as f32,
+    );
+    let is_field = with_doc_dom(vm, element.doc_id, |state| {
+        let node = state.dom.get(element.slot);
+        node.is_some_and(crate::raster::is_text_field_slot)
+    })?;
+    let found = if is_field {
+        None
+    } else {
+        crate::js::range_rects::text_position(vm, &element, at)?
+    };
+    Ok(found.unwrap_or((element, 0)))
+}
+
 pub(crate) fn doc_caret_range_from_point(
     vm: &mut Vm,
     this: JsValue,
@@ -237,18 +258,18 @@ pub(crate) fn doc_caret_range_from_point(
     let Some(h) = target_node_at_point(vm, this, args)? else {
         return Ok(js_null());
     };
+    let (h, offset) = text_at_point(vm, h, args)?;
     let doc_id = h.doc_id;
     let range = make_range_object(
         vm,
         RangeInner {
             start_container: Some(h.clone()),
-            start_offset: 0,
+            start_offset: offset,
             end_container: Some(h),
-            end_offset: 0,
+            end_offset: offset,
             doc_id,
         },
     )?;
-    attach_range_rect_methods(vm, range)?;
     Ok(JsValue::from_handle(range))
 }
 
@@ -270,10 +291,11 @@ pub(crate) fn doc_caret_position_from_point(
     let Some(h) = target_node_at_point(vm, this, args)? else {
         return Ok(js_null());
     };
+    let (h, text_offset) = text_at_point(vm, h, args)?;
     let node_obj = make_element_object(h.clone(), vm)?;
     let px = arg_f64(vm, args, 0).unwrap_or(0.0);
     let py = arg_f64(vm, args, 1).unwrap_or(0.0);
-    let offset = textarea_caret_offset_at_point(vm, &h, node_obj, px, py);
+    let offset = text_offset.max(textarea_caret_offset_at_point(vm, &h, node_obj, px, py));
     let pos = alloc_object(vm)?;
     define_readonly_prop(vm, pos, "offsetNode", JsValue::from_handle(node_obj))?;
     define_readonly_prop(vm, pos, "offset", js_num(offset as f64))?;

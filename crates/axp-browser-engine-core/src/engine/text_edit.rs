@@ -4,6 +4,7 @@ use axp_browser_ipc::{MAX_COPIED_TEXT_BYTES, WireModifiers};
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::dom::{SlabDom, TextSelection};
+use crate::field_undo::FieldState;
 
 use super::input_helpers::{editable_value, limit_to_max_length};
 
@@ -101,6 +102,18 @@ impl FieldText {
             is_password,
             is_read_only,
         })
+    }
+
+    fn state(&self) -> FieldState {
+        let (start, end) = self.range();
+        FieldState {
+            value: self.value.clone(),
+            selection: TextSelection {
+                start: utf16_of(&self.value, start),
+                end: utf16_of(&self.value, end),
+                backward: self.caret < self.anchor,
+            },
+        }
     }
 
     fn write(self, dom: &mut SlabDom, slot: u32, changed: bool) {
@@ -282,6 +295,10 @@ impl FieldText {
                 EditOutcome::Moved
             };
         }
+        if key == "Enter" && self.is_multiline && !self.is_read_only {
+            self.replace_selection("\n");
+            return EditOutcome::Changed;
+        }
         if is_command(modifiers) && key.eq_ignore_ascii_case("a") {
             self.anchor = 0;
             self.caret = self.value.len();
@@ -298,8 +315,54 @@ impl FieldText {
     }
 }
 
+/// Return whether `key` takes the last change back. `Some(true)` does it again.
+fn undo_shortcut(key: &str, modifiers: WireModifiers) -> Option<bool> {
+    if !is_command(modifiers) {
+        return None;
+    }
+    match (key.to_ascii_lowercase().as_str(), modifiers.shift) {
+        ("z", redo) => Some(redo),
+        ("y", false) => Some(true),
+        _ => None,
+    }
+}
+
+/// Return the name of the change that `key` makes in the field at `slot`, if it makes one.
+pub(super) fn peek_key(
+    dom: &SlabDom,
+    slot: u32,
+    key: &str,
+    modifiers: WireModifiers,
+) -> Option<&'static str> {
+    let mut field = FieldText::read(dom, slot)?;
+    if let Some(redo) = undo_shortcut(key, modifiers) {
+        let name = if redo { "historyRedo" } else { "historyUndo" };
+        let has_step = !field.is_read_only && dom.has_field_step(slot, &field.value, redo);
+        return has_step.then_some(name);
+    }
+    let by_word = if cfg!(target_os = "macos") {
+        modifiers.alt
+    } else {
+        modifiers.ctrl
+    };
+    let is_selected = field.anchor != field.caret;
+    if let Some(result) = field.copy(key, modifiers) {
+        return (result.outcome == EditOutcome::Changed).then_some("deleteByCut");
+    }
+    if field.press(key, modifiers) != EditOutcome::Changed {
+        return None;
+    }
+    Some(match key {
+        "Backspace" if by_word && !is_selected => "deleteWordBackward",
+        "Backspace" => "deleteContentBackward",
+        "Delete" if by_word && !is_selected => "deleteWordForward",
+        "Delete" => "deleteContentForward",
+        _ => "insertLineBreak",
+    })
+}
+
 /// Type or paste `text` over the selection of the field at `slot`. Return whether it changed.
-pub(super) fn insert_text(dom: &mut SlabDom, slot: u32, text: &str) -> bool {
+pub(super) fn insert_text(dom: &mut SlabDom, slot: u32, text: &str, is_typed: bool) -> bool {
     let Some(mut field) = FieldText::read(dom, slot) else {
         return false;
     };
@@ -309,8 +372,11 @@ pub(super) fn insert_text(dom: &mut SlabDom, slot: u32, text: &str) -> bool {
     if text.is_empty() {
         return false;
     }
+    let before = field.state();
     field.replace_selection(&text);
+    let after = field.state();
     field.write(dom, slot, true);
+    dom.keep_field_step(slot, before, after, is_typed && start == end);
     true
 }
 
@@ -321,18 +387,46 @@ pub(super) fn press_key(
     key: &str,
     modifiers: WireModifiers,
 ) -> KeyResult {
+    let unused = KeyResult {
+        outcome: EditOutcome::Unused,
+        copied_text: None,
+    };
     let Some(mut field) = FieldText::read(dom, slot) else {
+        return unused;
+    };
+    if let Some(redo) = undo_shortcut(key, modifiers) {
+        let taken = (!field.is_read_only)
+            .then(|| dom.take_field_step(slot, &field.value, redo))
+            .flatten();
+        let generation = dom.get(slot).map(|node| node.generation);
+        let (Some(state), Some(generation)) = (taken, generation) else {
+            return KeyResult {
+                outcome: EditOutcome::Moved,
+                copied_text: None,
+            };
+        };
+        dom.set_value(slot, state.value);
+        dom.set_text_selection(slot, generation, state.selection);
         return KeyResult {
-            outcome: EditOutcome::Unused,
+            outcome: EditOutcome::Changed,
             copied_text: None,
         };
-    };
+    }
+    let before = field.state();
+    if key == "Enter" && limit_to_max_length(dom, slot, &before.value, "\n").is_empty() {
+        return unused;
+    }
     let result = field.copy(key, modifiers).unwrap_or_else(|| KeyResult {
         outcome: field.press(key, modifiers),
         copied_text: None,
     });
     if result.outcome != EditOutcome::Unused {
-        field.write(dom, slot, result.outcome == EditOutcome::Changed);
+        let is_changed = result.outcome == EditOutcome::Changed;
+        let after = field.state();
+        field.write(dom, slot, is_changed);
+        if is_changed {
+            dom.keep_field_step(slot, before, after, false);
+        }
     }
     result
 }

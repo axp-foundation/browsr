@@ -6,7 +6,7 @@ use std::sync::Arc;
 use ecmar::{EcmaResult, Handle, HostData, JsValue, Vm};
 
 use crate::js::backend::JsFetchResponse;
-use crate::js::ecmar_rt::{arg, arg_str, define_method, get_prop, set_prop};
+use crate::js::ecmar_rt::{arg, arg_str, define_method, get_prop, set_prop, string_of};
 use crate::js::fetch_response::{FetchHeadersData, build_fetch_response_object};
 
 struct ResponseCtorProto {
@@ -84,7 +84,7 @@ fn response_ctor(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResult<Js
     let body_bytes = if body_val.is_nullish() {
         Vec::new()
     } else {
-        vm.format_value(body_val).into_bytes()
+        string_of(vm, body_val).into_bytes()
     };
     let (status, headers) = parse_response_init(vm, arg(args, 1).as_handle());
     let obj = build_fetch_response_object(
@@ -107,7 +107,7 @@ fn response_static_json(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaRe
             let res = vm.call_value(stringify, JsValue::from_handle(json_obj), &[arg(args, 0)])?;
             vm.format_value(res)
         }
-        None => vm.format_value(arg(args, 0)),
+        None => string_of(vm, arg(args, 0)),
     };
     let (status, mut headers) = parse_response_init(vm, arg(args, 1).as_handle());
     if !headers

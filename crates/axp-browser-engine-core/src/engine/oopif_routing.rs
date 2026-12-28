@@ -666,6 +666,7 @@ fn build_child_frame_state(
         focused_slot: None,
         child_input: super::child_frames::ChildInput::default(),
         keys: super::input_edit::KeyState::default(),
+        selecting: super::page_select::Selecting::default(),
         last_pointer_xy: None,
         hovered_slot: None,
         pointer_down_slot: None,

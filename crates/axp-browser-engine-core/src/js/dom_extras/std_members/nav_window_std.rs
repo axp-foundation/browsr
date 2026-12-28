@@ -12,7 +12,7 @@ use crate::canvas2d::{MAX_CANVAS_BYTES, MAX_CANVAS_DIM};
 use crate::js::dom_bridge::{JsPendingFetch, with_bridge};
 use crate::js::ecmar_rt::{
     alloc_array, alloc_object, arg, arg_str, define_accessor, define_method, define_readonly_prop,
-    get_prop, js_bool, js_null, js_num, js_str, js_undef, range_error, set_prop,
+    get_prop, js_bool, js_null, js_num, js_str, js_undef, range_error, set_prop, string_of,
     throw_dom_exception, type_error,
 };
 use crate::js::http_cache::{FetchCacheMode, next_fetch_request_id};
@@ -496,7 +496,7 @@ fn install_text_decoder_stream_ctor(vm: &mut Vm, window: Handle) -> EcmaResult<(
                     vm.call_value(decode_fn, dec_for_t, &[chunk, JsValue::from_handle(opts)])?;
                 if let Some(ch) = ctrl.as_handle() {
                     let enq = get_prop(vm, ch, "enqueue")?;
-                    let s = vm.format_value(text);
+                    let s = string_of(vm, text);
                     if !s.is_empty() {
                         let _ = vm.call_value(enq, ctrl, &[text])?;
                     }
@@ -515,7 +515,7 @@ fn install_text_decoder_stream_ctor(vm: &mut Vm, window: Handle) -> EcmaResult<(
                     .ok_or_else(|| type_error("invalid TextDecoder"))?;
                 let decode_fn = get_prop(vm, dh, "decode")?;
                 let text = vm.call_value(decode_fn, dec_for_f, &[])?;
-                let s = vm.format_value(text);
+                let s = string_of(vm, text);
                 if !s.is_empty()
                     && let Some(ch) = ctrl.as_handle()
                 {

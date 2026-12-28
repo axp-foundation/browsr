@@ -141,6 +141,7 @@ pub(super) fn document_create_element(
     args: &[JsValue],
 ) -> EcmaResult<JsValue> {
     let doc_id = read_doc_id(vm, this);
+    let args = &crate::js::web_apis::string_args(vm, args, &[0])?;
     let raw_tag = crate::js::web_apis::arg_str_cow(vm, args, 0);
     if !crate::js::dom_extras::is_valid_element_local_name(&raw_tag) {
         return Err(throw_dom_exception(

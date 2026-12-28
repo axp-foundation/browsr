@@ -8,7 +8,7 @@ use crate::js::element::{ElementHandle, make_element_object};
 use crate::js::iframe::{read_doc_id, with_doc_dom};
 use crate::js::web_apis::{
     SimpleSelector, arg_str_cow, classify_simple_selector, find_all_matching, find_first_simple,
-    parse_selector_cached, query_list_indexed, slot_to_handle,
+    parse_selector_cached, query_list_indexed, slot_to_handle, string_args,
 };
 
 use super::dom_bridge::{check_string_limit, with_bridge};
@@ -42,6 +42,7 @@ pub(super) fn document_get_element_by_id(
     args: &[JsValue],
 ) -> EcmaResult<JsValue> {
     let doc_id = read_doc_id(vm, this);
+    let args = &string_args(vm, args, &[0])?;
     let id = arg_str_cow(vm, args, 0);
     let found = find_simple_in_doc(vm, doc_id, SimpleSelector::Id(id.as_ref()))?;
     wrap_opt_element(vm, found)
@@ -53,6 +54,7 @@ pub(super) fn document_query_selector(
     args: &[JsValue],
 ) -> EcmaResult<JsValue> {
     let doc_id = read_doc_id(vm, this);
+    let args = &string_args(vm, args, &[0])?;
     let selector = arg_str_cow(vm, args, 0);
     let max_bytes = with_bridge(vm, |state| state.limits.max_string_bytes)?;
     check_string_limit(&selector, max_bytes, "selector")?;

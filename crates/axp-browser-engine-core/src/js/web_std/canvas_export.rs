@@ -75,7 +75,7 @@ fn canvas_dims(vm: &Vm, handle: &ElementHandle) -> EcmaResult<Option<(u32, u32)>
     })
 }
 
-fn normalize_export_mime(vm: &Vm, args: &[JsValue], idx: usize) -> &'static str {
+fn normalize_export_mime(vm: &mut Vm, args: &[JsValue], idx: usize) -> &'static str {
     if arg(args, idx).is_undefined() {
         return "image/png";
     }

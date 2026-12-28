@@ -229,6 +229,7 @@ pub(super) fn paint_inline_runs(
         ctx.push_clip_rect(clip);
     }
     paint_unclipped_runs(ctx, b, box_origin, rect, sx, sy, scale_min, resources);
+    super::selection_paint::paint_caret(ctx, b, box_origin, (sx, sy), resources);
     if clip.is_some() {
         ctx.pop_clip();
     }
@@ -262,6 +263,7 @@ fn paint_unclipped_runs(
         &painted_bg_slots,
         resources,
     );
+    super::selection_paint::paint_highlights(ctx, b, box_origin, (sx, sy), resources);
     // Paint text glyphs, background-clip:text runs, and decorations above backgrounds.
     for run in runs {
         if run.text.is_empty() {

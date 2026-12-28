@@ -2,6 +2,7 @@
 
 use crate::css::{Display, StyleMap, Visibility, WhiteSpace};
 use crate::dom::{NodeKind, NodeSlot, ShadowMode, SlabDom};
+use crate::selection::{SelectedText, shown_children};
 
 const MAX_VISITED_NODES: usize = 65_536;
 
@@ -19,6 +20,25 @@ const MAX_VISITED_NODES: usize = 65_536;
 ///   with `visibility: visible`), `hidden`, and non-rendered elements are skipped.
 #[must_use]
 pub fn extract_inner_text(dom: &SlabDom, slot_index: u32, styles: Option<&StyleMap>) -> String {
+    walk_text(dom, slot_index, styles, None)
+}
+
+/// Extract the visible text of a selection.
+pub(crate) fn extract_selected_text(
+    dom: &SlabDom,
+    styles: &StyleMap,
+    selected: &SelectedText,
+) -> String {
+    walk_text(dom, dom.document_slot(), Some(styles), Some(selected))
+}
+
+/// Collect the text in `slot_index`, or only the `selected` part of it.
+fn walk_text(
+    dom: &SlabDom,
+    slot_index: u32,
+    styles: Option<&StyleMap>,
+    selected: Option<&SelectedText>,
+) -> String {
     let mut state = WalkState {
         writer: InnerTextWriter::new(),
         stack: vec![Frame::Enter {
@@ -53,15 +73,16 @@ pub fn extract_inner_text(dom: &SlabDom, slot_index: u32, styles: Option<&StyleM
                 };
                 match &slot.kind {
                     NodeKind::Text(text) | NodeKind::CDataSection(text) => {
-                        if parent_hidden {
+                        let text = match selected.map(|selected| selected.part(idx)) {
+                            None => text.as_str(),
+                            Some(part) => part.and_then(|p| text.get(p.clone())).unwrap_or(""),
+                        };
+                        if parent_hidden || (selected.is_some() && text.is_empty()) {
                             continue;
                         }
-                        if in_flex_or_grid && has_non_whitespace(text) {
-                            state.writer.block_boundary(1);
-                        }
-                        state.writer.write_text(text, state.pre_depth > 0);
-                        if in_flex_or_grid && has_non_whitespace(text) {
-                            state.writer.block_boundary(1);
+                        state.write_text(text, in_flex_or_grid);
+                        if selected.is_some_and(|selected| selected.is_last(idx)) {
+                            break;
                         }
                     }
                     NodeKind::Comment(_) | NodeKind::ProcessingInstruction { .. } => {}
@@ -75,10 +96,16 @@ pub fn extract_inner_text(dom: &SlabDom, slot_index: u32, styles: Option<&StyleM
                         }
                     }
                     NodeKind::Element { tag } => {
+                        let children = if selected.is_some() {
+                            shown_children(dom, idx)
+                        } else {
+                            &slot.children
+                        };
                         state.enter_element(
                             dom,
                             idx,
                             slot,
+                            children,
                             tag,
                             styles,
                             node_hidden,
@@ -120,12 +147,25 @@ struct WalkState {
 }
 
 impl WalkState {
+    /// Write a text node. As a flex or grid item, it is on its own line.
+    fn write_text(&mut self, text: &str, in_flex_or_grid: bool) {
+        let is_item = in_flex_or_grid && has_non_whitespace(text);
+        if is_item {
+            self.writer.block_boundary(1);
+        }
+        self.writer.write_text(text, self.pre_depth > 0);
+        if is_item {
+            self.writer.block_boundary(1);
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn enter_element(
         &mut self,
         dom: &SlabDom,
         idx: u32,
         slot: &NodeSlot,
+        children: &[u32],
         tag: &str,
         styles: Option<&StyleMap>,
         node_hidden: bool,
@@ -179,7 +219,7 @@ impl WalkState {
                 });
             }
         } else {
-            for &child in slot.children.iter().rev() {
+            for &child in children.iter().rev() {
                 self.stack.push(Frame::Enter {
                     idx: child,
                     in_flex_or_grid: is_flex_or_grid,

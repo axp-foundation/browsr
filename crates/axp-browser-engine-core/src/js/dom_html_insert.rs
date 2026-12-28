@@ -139,7 +139,8 @@ fn insert_html_children(
     safe: bool,
 ) -> EcmaResult<JsValue> {
     let parent = crate::js::element::require_live_handle(vm, this)?;
-    let slots = parse_html_fragment_slots(vm, &parent, &read_str_arg(vm, args, 0), safe)?;
+    let html = read_str_arg(vm, args, 0);
+    let slots = parse_html_fragment_slots(vm, &parent, &html, safe)?;
     let res = with_doc_dom(vm, parent.doc_id, |state| {
         check_hierarchy_insert(&state.dom, parent.slot, &slots, None)?;
         let first = state
@@ -189,7 +190,8 @@ fn insert_html_relative(
     else {
         return Ok(js_undef());
     };
-    let slots = parse_html_fragment_slots(vm, &parent, &read_str_arg(vm, args, 0), safe)?;
+    let html = read_str_arg(vm, args, 0);
+    let slots = parse_html_fragment_slots(vm, &parent, &html, safe)?;
     let exclude = replace.then_some(target.slot);
     let res = with_doc_dom(vm, target.doc_id, |state| {
         check_hierarchy_insert(&state.dom, parent.slot, &slots, exclude)?;

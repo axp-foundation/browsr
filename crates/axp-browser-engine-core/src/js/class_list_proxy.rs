@@ -12,8 +12,7 @@ use crate::js::ecmar_rt::{
 };
 use crate::js::element::ElementHandle;
 use crate::js::iframe::with_doc_dom;
-use crate::js::observer::record_attribute_mutation;
-use crate::js::web_apis::arg_str_cow;
+use crate::js::web_apis::{arg_str_cow, string_args};
 
 use super::class_list::{
     TokenListHandle, check_and_set_token_attr_pub, push_joined_token, read_token_list_attr,
@@ -87,6 +86,7 @@ pub(super) fn class_list_add_single(
     let handle = tl.element;
     let attr = tl.attr;
     let max_bytes = with_bridge(vm, |state| state.limits.max_string_bytes)?;
+    let args = &string_args(vm, args, &[0])?;
     let token = arg_str_cow(vm, args, 0);
     let token_str = token.as_ref();
     if let Err((name, msg)) = validate_class_token_err(token_str, max_bytes) {
@@ -126,9 +126,7 @@ pub(super) fn class_list_add_single(
         Ok(true)
     })?;
     drop(token);
-    if outcome? {
-        record_attribute_mutation(vm, handle, attr);
-    }
+    outcome?;
     Ok(js_undef())
 }
 
@@ -141,6 +139,7 @@ pub(super) fn class_list_remove_single(
     let handle = tl.element;
     let attr = tl.attr;
     let max_bytes = with_bridge(vm, |state| state.limits.max_string_bytes)?;
+    let args = &string_args(vm, args, &[0])?;
     let token = arg_str_cow(vm, args, 0);
     let token_str = token.as_ref();
     if let Err((name, msg)) = validate_class_token_err(token_str, max_bytes) {
@@ -178,9 +177,7 @@ pub(super) fn class_list_remove_single(
         Ok(true)
     })?;
     drop(token);
-    if outcome? {
-        record_attribute_mutation(vm, handle, attr);
-    }
+    outcome?;
     Ok(js_undef())
 }
 
@@ -193,6 +190,7 @@ pub(super) fn class_list_toggle(
     let handle = tl.element;
     let attr = tl.attr;
     let max_bytes = with_bridge(vm, |state| state.limits.max_string_bytes)?;
+    let args = &string_args(vm, args, &[0])?;
     let token = arg_str_cow(vm, args, 0);
     let token_str = token.as_ref();
     if let Err((name, msg)) = validate_class_token_err(token_str, max_bytes) {
@@ -253,10 +251,7 @@ pub(super) fn class_list_toggle(
         Ok((should_add, true))
     })?;
     drop(token);
-    let (present, changed) = outcome?;
-    if changed {
-        record_attribute_mutation(vm, handle, attr);
-    }
+    let (present, _) = outcome?;
     Ok(js_bool(present))
 }
 
@@ -289,6 +284,7 @@ pub(super) fn token_list_supports(
     args: &[JsValue],
 ) -> EcmaResult<JsValue> {
     let tl = crate::js::class_list::require_token_list_handle_pub(vm, this)?;
+    let args = &string_args(vm, args, &[0])?;
     let token = arg_str_cow(vm, args, 0);
     let supported: Option<&[&str]> = match tl.attr {
         "rel" => Some(&[

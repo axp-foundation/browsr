@@ -19,7 +19,7 @@ use crate::js::events::{
 };
 use crate::js::gc_roots::{push_gc_root, restore_gc_roots, save_gc_roots};
 use crate::js::iframe_lifecycle::active_doc_id;
-use crate::js::web_apis::arg_str_cow;
+use crate::js::web_apis::{arg_str_cow, string_args};
 
 #[derive(Default)]
 struct PlainEventTargetListeners {
@@ -90,6 +90,7 @@ pub(crate) fn plain_add_event_listener(
             state.limits.max_event_listeners_per_element,
         )
     })?;
+    let args = &string_args(vm, args, &[0])?;
     let event_type = arg_str_cow(vm, args, 0);
     check_string_limit(&event_type, max_string, "event type")?;
     let callback = arg(args, 1);

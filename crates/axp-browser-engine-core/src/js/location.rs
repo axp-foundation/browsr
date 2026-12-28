@@ -339,17 +339,20 @@ pub(crate) fn resolve_for_caller(vm: &Vm, raw: String) -> String {
 }
 
 fn location_set_href(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
-    let raw = resolve_for_caller(vm, arg_str(vm, args, 0));
+    let raw = arg_str(vm, args, 0);
+    let raw = resolve_for_caller(vm, raw);
     apply_location_navigation(vm, raw, false)
 }
 
 fn location_assign(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
-    let raw = resolve_for_caller(vm, arg_str(vm, args, 0));
+    let raw = arg_str(vm, args, 0);
+    let raw = resolve_for_caller(vm, raw);
     apply_location_navigation(vm, raw, false)
 }
 
 fn location_replace(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
-    let raw = resolve_for_caller(vm, arg_str(vm, args, 0));
+    let raw = arg_str(vm, args, 0);
+    let raw = resolve_for_caller(vm, raw);
     apply_location_navigation(vm, raw, true)
 }
 

@@ -15,16 +15,12 @@ use crate::js::dom_bridge::{
 };
 pub(crate) use crate::js::dom_ranges::element_append_child_impl as element_append_child;
 use crate::js::ecmar_rt::{
-    DetachedRootInfo, alloc_array, alloc_object_with_proto, arg_bool, arg_str,
-    cache_wrapper_for_root, detached_tree_root_for_wrapper, get_this_data, js_bool, js_str,
-    throw_dom_exception, type_error,
+    DetachedRootInfo, alloc_array, alloc_object_with_proto, arg_bool, arg_str, arg_str_or_empty,
+    arg_text, cache_wrapper_for_root, detached_tree_root_for_wrapper, get_this_data, js_bool,
+    js_str, throw_dom_exception, type_error,
 };
 use crate::js::iframe::{with_doc_dom, with_target_dom, with_target_dom_mut};
-use crate::js::observer::{
-    has_active_attribute_observer, has_active_child_list_observer, record_attribute_mutation,
-    record_child_list_mutation,
-};
-use crate::js::web_apis::arg_str_cow;
+use crate::js::web_apis::{arg_str_cow, string_args};
 
 pub(super) const MAX_PARENT_HOPS: usize = 512;
 
@@ -329,6 +325,7 @@ pub(super) fn element_get_attribute(
     this: JsValue,
     args: &[JsValue],
 ) -> EcmaResult<JsValue> {
+    let args = &string_args(vm, args, &[0])?;
     let name = arg_str_cow(vm, args, 0);
     with_live_node(vm, this, |_, _, n| n.attr(&name).map(str::to_owned))?
         .map_or_else(|| Ok(JsValue::null()), |v| js_str(vm, &v))
@@ -364,9 +361,6 @@ pub(super) fn element_set_attribute(
     };
     if let Some((handle, attr_name, old_val, new_val)) = changed {
         crate::js::inline_handlers::attribute_changed(vm, this, &attr_name);
-        if has_active_attribute_observer(vm) {
-            record_attribute_mutation(vm, handle.clone(), &attr_name);
-        }
         crate::js::dom_constructors::notify_custom_element_attribute_changed(
             vm,
             &handle,
@@ -399,25 +393,21 @@ pub(super) fn element_toggle_attribute(
         .get(1)
         .filter(|v| !v.is_undefined())
         .map(|v| vm.is_truthy(*v));
-    let (present, changed) = with_live_node_mut(vm, this, |dom, mutated, limits, _, handle| {
+    let present = with_live_node_mut(vm, this, |dom, mutated, limits, _, handle| {
         check_string_limit(&name, limits.max_string_bytes, "attribute name")?;
         let Some(present) = dom.get(handle.slot).map(|n| n.attr(&name).is_some()) else {
-            return EcmaResult::Ok((false, None));
+            return EcmaResult::Ok(false);
         };
         let add = force.unwrap_or(!present);
         if add == present {
-            return EcmaResult::Ok((add, None));
+            return EcmaResult::Ok(add);
         }
         let Some(node) = dom.get_mut(handle.slot) else {
-            return EcmaResult::Ok((false, None));
+            return EcmaResult::Ok(false);
         };
-        let did = set_presence_attr(node, &name, add);
-        *mutated |= did;
-        EcmaResult::Ok((add, did.then_some(handle)))
+        *mutated |= set_presence_attr(node, &name, add);
+        EcmaResult::Ok(add)
     })??;
-    if let Some(h) = changed.filter(|_| has_active_attribute_observer(vm)) {
-        record_attribute_mutation(vm, h, &name);
-    }
     Ok(js_bool(present))
 }
 
@@ -451,7 +441,7 @@ pub(super) fn element_set_inner_text(
     this: JsValue,
     args: &[JsValue],
 ) -> EcmaResult<JsValue> {
-    let text = arg_str(vm, args, 0);
+    let text = arg_str_or_empty(vm, args, 0);
     let (handle, has_frames) =
         with_live_node_mut(vm, this, |_, _, limits, has_frames, handle| {
             check_string_limit(&text, limits.max_string_bytes, "innerText")?;
@@ -535,7 +525,7 @@ pub(super) fn element_set_text(
     this: JsValue,
     args: &[JsValue],
 ) -> EcmaResult<JsValue> {
-    let text = arg_str(vm, args, 0);
+    let text = arg_text(vm, args, 0);
     let new_len = text.encode_utf16().count();
     let (handle, has_frames) =
         with_live_node_mut(vm, this, |_, _, limits, has_frames, handle| {
@@ -641,7 +631,7 @@ pub(super) fn element_set_value(
     this: JsValue,
     args: &[JsValue],
 ) -> EcmaResult<JsValue> {
-    let value = arg_str(vm, args, 0);
+    let value = arg_str_or_empty(vm, args, 0);
     let (ok, select_update) = with_live_node_mut(vm, this, |dom, mutated, limits, _, handle| {
         check_string_limit(&value, limits.max_string_bytes, "value")?;
         let Some(node) = dom.get_checked(handle.slot, handle.generation) else {
@@ -771,9 +761,6 @@ pub(crate) fn element_remove(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> E
                 handle.doc_id,
                 &[handle.slot],
             );
-        }
-        if has_active_child_list_observer(vm) {
-            record_child_list_mutation(vm, parent, Vec::new(), vec![handle]);
         }
     }
     Ok(JsValue::undefined())

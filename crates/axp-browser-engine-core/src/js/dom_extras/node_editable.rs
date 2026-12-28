@@ -46,7 +46,7 @@ pub(crate) fn element_set_content_editable(
             ));
         }
     };
-    let changed = with_doc_dom(vm, handle.doc_id, |state| {
+    with_doc_dom(vm, handle.doc_id, |state| {
         if let Some(node) = state.dom.get_mut(handle.slot)
             && node.generation == handle.generation
         {
@@ -56,13 +56,8 @@ pub(crate) fn element_set_content_editable(
                 node.set_attr("contenteditable", normalized);
             }
             state.dom_mutated = true;
-            return true;
         }
-        false
     })?;
-    if changed {
-        crate::js::observer::record_attribute_mutation(vm, handle, "contenteditable");
-    }
     Ok(js_undef())
 }
 

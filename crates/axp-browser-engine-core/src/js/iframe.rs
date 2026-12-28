@@ -99,7 +99,10 @@ pub(crate) fn with_target_dom_mut<R>(
     f: impl FnOnce(&mut SlabDom, &mut bool, &JsLimits, bool) -> R,
 ) -> EcmaResult<R> {
     with_bridge(vm, |state| match state.target_dom_mut_parts(doc_id) {
-        Some((dom, mutated, limits, has_frames)) => f(dom, mutated, limits, has_frames),
+        Some((dom, mutated, limits, has_frames)) => {
+            dom.begin_change_group();
+            f(dom, mutated, limits, has_frames)
+        }
         None => f(&mut SlabDom::default(), &mut false, &state.limits, false),
     })
 }
@@ -118,6 +121,7 @@ pub(crate) fn with_doc_dom<R>(
             return with_empty_dom(state, f);
         }
         let prev = swap_active_doc(state, doc_id);
+        state.dom.begin_change_group();
         let out = f(state);
         let _ = swap_active_doc(state, prev);
         out

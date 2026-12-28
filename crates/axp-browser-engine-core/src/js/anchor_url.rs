@@ -5,10 +5,10 @@ use ecmar::{EcmaResult, Handle, JsValue, Vm};
 use url::Url;
 
 use crate::js::dom_bridge::check_string_limit;
+use crate::js::ecmar_rt::arg_str;
 use crate::js::ecmar_rt::{define_accessor, define_method, js_str, js_undef, type_error};
 use crate::js::element::require_live_handle;
 use crate::js::iframe::with_doc_dom;
-use crate::js::web_apis::arg_str_cow;
 
 /// Attach `href`, `toString`, and URL decomposition properties onto an `<a>` or `<area>` wrapper.
 pub(crate) fn attach_anchor_url_accessors(vm: &mut Vm, obj: Handle) -> EcmaResult<()> {
@@ -122,7 +122,7 @@ fn anchor_get_href(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<
 fn anchor_set_href(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
     let handle = require_live_handle(vm, this)?;
     let max_bytes = crate::js::dom_bridge::with_bridge(vm, |state| state.limits.max_string_bytes)?;
-    let value = arg_str_cow(vm, args, 0).into_owned();
+    let value = arg_str(vm, args, 0);
     check_string_limit(&value, max_bytes, "href")?;
     let ok = with_doc_dom(vm, handle.doc_id, |state| {
         let Some(node) = state.dom.get_mut(handle.slot) else {
@@ -218,7 +218,7 @@ fn anchor_set_url_part(
 ) -> EcmaResult<JsValue> {
     let handle = require_live_handle(vm, this)?;
     let max_bytes = crate::js::dom_bridge::with_bridge(vm, |state| state.limits.max_string_bytes)?;
-    let value = arg_str_cow(vm, args, 0).into_owned();
+    let value = arg_str(vm, args, 0);
     check_string_limit(&value, max_bytes, "href")?;
     let (_raw, parsed) = read_raw_and_resolved_href(vm, this)?;
     let Some(mut url) = parsed else {

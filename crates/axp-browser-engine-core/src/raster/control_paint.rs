@@ -115,6 +115,14 @@ pub(super) fn text_extras_from_style(
     }
 }
 
+/// Color behind selected text.
+pub(super) const HIGHLIGHT_COLOR: Color = Color {
+    r: 51,
+    g: 144,
+    b: 255,
+    a: 90,
+};
+
 const PLACEHOLDER_TEXT_COLOR: Color = Color {
     r: 0x75,
     g: 0x75,
@@ -266,12 +274,7 @@ pub(super) fn paint_form_control_text(
 
     ctx.push_clip_rect(&geom.text_rect);
     if is_focused && !geom.selection_rects.is_empty() {
-        let sel_color = resources.selection_bg.unwrap_or(Color {
-            r: 51,
-            g: 144,
-            b: 255,
-            a: 90,
-        });
+        let sel_color = resources.selection_bg.unwrap_or(HIGHLIGHT_COLOR);
         if let Some(paint) = color_with_opacity(sel_color, b.opacity) {
             ctx.set_paint(paint);
             for sr in &geom.selection_rects {
@@ -306,17 +309,7 @@ pub(super) fn paint_form_control_text(
         paint_text_box(ctx, &line.text, text_box, line_rect, scale_min, resources);
     }
     if is_focused {
-        let caret_color = text_style
-            .and_then(|st| st.computed_colors.as_deref())
-            .and_then(|m| m.get("caret-color"))
-            .and_then(|raw| {
-                crate::css::parse_color_ext_with_context(
-                    raw,
-                    crate::css::ColorParseContext::default(),
-                )
-            })
-            .or(b.color)
-            .unwrap_or(DEFAULT_TEXT_COLOR);
+        let caret_color = super::selection_paint::caret_color(b.slot_index, b.color, resources);
         if let Some(paint) = color_with_opacity(caret_color, b.opacity) {
             ctx.set_paint(paint);
             let cr = KRect::new(

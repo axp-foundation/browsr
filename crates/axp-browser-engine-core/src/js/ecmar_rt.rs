@@ -341,11 +341,35 @@ pub fn arg(args: &[JsValue], idx: usize) -> JsValue {
 }
 
 /// Convert argument `idx` to a string, returning an empty string when omitted.
+///
+/// An object gives the result of its `toString()`.
 #[must_use]
-pub fn arg_str(vm: &Vm, args: &[JsValue], idx: usize) -> String {
-    args.get(idx)
-        .map(|&v| vm.format_value(v))
-        .unwrap_or_default()
+pub fn arg_str(vm: &mut Vm, args: &[JsValue], idx: usize) -> String {
+    args.get(idx).map(|&v| string_of(vm, v)).unwrap_or_default()
+}
+
+/// Convert argument `idx` to a string, where `null` and `undefined` mean no text.
+#[must_use]
+pub fn arg_text(vm: &mut Vm, args: &[JsValue], idx: usize) -> String {
+    arg_opt_str(vm, args, idx).unwrap_or_default()
+}
+
+/// Convert argument `idx` to a string, where `null` means no text.
+#[must_use]
+pub fn arg_str_or_empty(vm: &mut Vm, args: &[JsValue], idx: usize) -> String {
+    if arg(args, idx).is_null() {
+        return String::new();
+    }
+    arg_str(vm, args, idx)
+}
+
+/// Convert `val` to a string. A value that has none, such as a symbol, gives its description.
+#[must_use]
+pub fn string_of(vm: &mut Vm, val: JsValue) -> String {
+    if is_js_primitive(val) {
+        return vm.format_value(val);
+    }
+    to_dom_string(vm, val).unwrap_or_else(|_| vm.format_value(val))
 }
 
 fn is_js_primitive(val: JsValue) -> bool {
@@ -404,9 +428,9 @@ pub fn to_dom_string(vm: &mut Vm, val: JsValue) -> EcmaResult<String> {
 
 /// Convert argument `idx` to `Some(String)`, returning `None` for missing or nullish values.
 #[must_use]
-pub fn arg_opt_str(vm: &Vm, args: &[JsValue], idx: usize) -> Option<String> {
+pub fn arg_opt_str(vm: &mut Vm, args: &[JsValue], idx: usize) -> Option<String> {
     let val = *args.get(idx)?;
-    (!val.is_nullish()).then(|| vm.format_value(val))
+    (!val.is_nullish()).then(|| string_of(vm, val))
 }
 
 /// Convert argument `idx` to `f64`, returning `None` when omitted.
@@ -867,5 +891,55 @@ mod tests {
             "stop signal took too long: {:?}",
             start.elapsed()
         );
+    }
+}
+
+#[cfg(test)]
+mod string_tests {
+    use crate::dom::parse_html_chunked;
+    use crate::js::backend::JsLimits;
+    use crate::js::realm::FrameJsRealm;
+
+    #[test]
+    fn page_apis_use_the_string_of_an_object() {
+        let mut dom = parse_html_chunked("<body><p id=log></p></body>");
+        let cache = crate::js::FetchCacheMap::default();
+        let script = "
+          const o = {toString() { return 'S' }, valueOf() { return 'V' }};
+          const u = new URL('https://a.test/x');
+          const make = name => document.createElement(name);
+          const [d, a, i] = [make('div'), make('a'), make('input')];
+          const checks = {
+            text: [() => { d.textContent = o; return d.textContent }, 'S'],
+            html: [() => { d.innerHTML = o; return d.innerHTML }, 'S'],
+            href: [() => { a.href = u; return a.getAttribute('href') }, 'https://a.test/x'],
+            value: [() => { i.value = o; return i.value }, 'S'],
+            id: [() => { d.id = o; return d.id }, 'S'],
+            data: [() => { d.dataset.z = o; return d.dataset.z }, 'S'],
+            append: [() => { d.textContent = ''; d.append(o); return d.textContent }, 'S'],
+            node: [() => document.createTextNode(o).data, 'S'],
+            ctor: [() => new Text(o).data + new Option(o).text, 'SS'],
+            token: [() => { d.classList.add(o); return d.classList.contains(o) }, true],
+            style: [() => { d.style.color = {toString() { return 'red' }}; return d.style.color }, 'red'],
+            query: [() => new URLSearchParams({a: o}).toString(), 'a=S'],
+            header: [() => new Headers({a: o}).get('a'), 'S'],
+            blob: [() => new Blob([o]).size, 1],
+            escape: [() => CSS.escape(o), 'S'],
+            array: [() => { d.className = [1, null, 2]; return d.className }, '1,,2'],
+            nullText: [() => { d.textContent = null; return d.childNodes.length }, 0],
+            nullHtml: [() => { d.innerHTML = null; return d.childNodes.length }, 0],
+            nullValue: [() => { i.value = null; return i.value }, ''],
+            nullName: [() => { i.placeholder = null; return i.placeholder }, 'null'],
+            symbol: [() => { try { d.setAttribute('a', Symbol()) } catch (e) { return e.name } }, 'TypeError'],
+          };
+          const wrong = Object.entries(checks)
+            .map(([name, [run, wanted]]) => [name, run(), wanted])
+            .filter(([, got, wanted]) => got !== wanted);
+          document.getElementById('log').textContent = JSON.stringify(wrong);";
+        FrameJsRealm::new(1)
+            .eval_script(&mut dom, script, JsLimits::default(), None, None, &cache)
+            .expect("script");
+        let log = dom.iter_slots().find(|n| n.attr("id") == Some("log"));
+        assert_eq!(dom.text_content(log.expect("log").slot_index), "[]");
     }
 }

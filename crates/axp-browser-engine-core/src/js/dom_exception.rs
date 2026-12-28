@@ -117,7 +117,7 @@ pub(crate) fn install_dom_exception(vm: &mut Vm, window_obj: Handle) -> EcmaResu
 
 fn dom_exception_ctor(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
     let max_bytes = with_bridge(vm, |state| state.limits.max_string_bytes)?;
-    let read_opt = |idx: usize, fallback: &str, label: &str| -> EcmaResult<String> {
+    let mut read_opt = |idx: usize, fallback: &str, label: &str| -> EcmaResult<String> {
         if arg(args, idx).is_undefined() {
             return Ok(fallback.to_owned());
         }

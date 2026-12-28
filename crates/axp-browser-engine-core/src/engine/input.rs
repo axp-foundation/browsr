@@ -106,6 +106,7 @@ impl InputContext<'_> {
             at,
             pressed: frame.pointer_down_slot.is_some() || frame.child_input.pressed.is_some(),
             modifiers: frame.keys.modifiers,
+            clicks: frame.selecting.clicks,
         }
     }
 
@@ -151,6 +152,7 @@ impl InputContext<'_> {
             };
             self.send(&element_of(target), event);
         }
+        self.drag_selection(at);
         self.outcome(changed)
     }
 
@@ -203,6 +205,8 @@ impl InputContext<'_> {
         );
         self.frame.child_input.pressed = None;
         self.frame.autofocus_done = true;
+        let now = crate::js::monotonic_now_ms();
+        self.frame.selecting.count_press((x, y), now);
         let old_focus = self.focused();
         let target = locate(self.frame, x, y);
         self.record_activation(target.as_ref().and_then(|t| t.child.as_ref()));
@@ -240,13 +244,10 @@ impl InputContext<'_> {
         }
         let mouse = self.mouse(target.at);
         // A focus listener can select the text again.
-        if target.child.is_none() {
-            place_caret(self.frame, target.slot, target.at);
-        } else {
-            self.select_in_field(&element, false);
-        }
+        self.press_field(target);
         let sent = self.send(&element, UserEvent::PointerDown { mouse });
         if sent.prevented {
+            self.frame.selecting.cancel();
             return;
         }
         if !sent.focus_moved {
@@ -260,11 +261,13 @@ impl InputContext<'_> {
         if let Some(old) = old_focus {
             self.blur_other_realm(old, Some(&element));
         }
+        self.press_text(target);
     }
 
     fn pointer_up(&mut self, x: u32, y: u32) -> WireInputOutcome {
         let page_down = self.frame.pointer_down_slot.take();
         let child_down = self.frame.child_input.pressed.take();
+        self.end_drag();
         if page_down.is_none() && child_down.is_none() {
             return self.outcome(false);
         }
@@ -290,6 +293,8 @@ impl InputContext<'_> {
 
     /// Take the focus away, because a frame of another process has it now.
     fn blur(&mut self) -> WireInputOutcome {
+        // The next press here is no second click.
+        self.frame.selecting.forget_press();
         let Some(old) = self.focused() else {
             return self.outcome(false);
         };
@@ -297,54 +302,6 @@ impl InputContext<'_> {
         self.set_focus(None);
         restyle_for_interaction(self.frame);
         self.outcome(true)
-    }
-}
-
-/// Put the caret of the text field `slot_index` at the point `(x, y)` of the viewport.
-fn place_caret(frame: &mut FrameState, slot_index: u32, (x, y): (f32, f32)) {
-    let Some(lb) = frame.layout.get(slot_index) else {
-        return;
-    };
-    let Some(slot_ref) = frame.dom.get(slot_index) else {
-        return;
-    };
-    if !crate::raster::is_text_field_slot(slot_ref) {
-        return;
-    }
-    // The text of a field that nobody edited is in its content.
-    let mut field = slot_ref.clone();
-    field.value = Some(super::input_helpers::editable_value(&frame.dom, slot_index));
-    let style = frame.styles.get(&slot_index);
-    let rect = vello_cpu::kurbo::Rect::new(
-        f64::from(lb.bounds.x),
-        f64::from(lb.bounds.y),
-        f64::from(lb.bounds.x + lb.bounds.width),
-        f64::from(lb.bounds.y + lb.bounds.height),
-    );
-    let font_bytes = crate::fonts::resolve_bundled_orlo_font(
-        style.and_then(|s| s.font_family.as_deref()),
-        style.map_or(400, |s| s.font_weight),
-        style.is_some_and(|s| s.font_italic),
-    );
-    let font = skrifa::FontRef::new(font_bytes).ok();
-    let offset = crate::raster::field_offset_from_point(
-        &field,
-        lb,
-        style,
-        rect,
-        1.0,
-        font.as_ref(),
-        (
-            f64::from(x + frame.viewport.scroll_x),
-            f64::from(y + frame.viewport.scroll_y),
-        ),
-    );
-    if let Some(slot_mut) = frame.dom.get_mut(slot_index) {
-        slot_mut.selection = Some(crate::dom::TextSelection {
-            start: offset,
-            end: offset,
-            backward: false,
-        });
     }
 }
 

@@ -186,7 +186,8 @@ pub(super) fn compression_stream_ctor(
     _this: JsValue,
     args: &[JsValue],
 ) -> EcmaResult<JsValue> {
-    build_codec_stream(vm, &arg_str(vm, args, 0), true)
+    let format = arg_str(vm, args, 0);
+    build_codec_stream(vm, &format, true)
 }
 
 pub(super) fn decompression_stream_ctor(
@@ -194,7 +195,8 @@ pub(super) fn decompression_stream_ctor(
     _this: JsValue,
     args: &[JsValue],
 ) -> EcmaResult<JsValue> {
-    build_codec_stream(vm, &arg_str(vm, args, 0), false)
+    let format = arg_str(vm, args, 0);
+    build_codec_stream(vm, &format, false)
 }
 
 fn build_codec_stream(vm: &mut Vm, fmt_str: &str, compress: bool) -> EcmaResult<JsValue> {

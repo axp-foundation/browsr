@@ -16,8 +16,8 @@ pub(crate) use crate::js::class_list::element_get_class_list;
 use crate::js::dom_bridge::{check_string_limit, with_bridge};
 use crate::js::dom_exception::install_dom_exception;
 use crate::js::ecmar_rt::{
-    arg, arg_f64, arg_str, define_method, get_vm_data, js_num, js_undef, pin_internal_gc_root,
-    range_error, set_vm_data, throw_dom_exception, type_error,
+    arg, arg_f64, arg_str, define_method, get_vm_data, js_num, js_str, js_undef,
+    pin_internal_gc_root, range_error, set_vm_data, throw_dom_exception, to_dom_string, type_error,
 };
 use crate::js::element::{ElementHandle, make_element_object, require_live_handle};
 use crate::js::fetch_api::global_fetch;
@@ -26,7 +26,7 @@ use crate::js::history::install_history_api;
 use crate::js::iframe::{read_doc_id, with_doc_dom};
 use crate::js::iframe_lifecycle::{drain_unhandled_rejections, with_doc_context};
 use crate::js::location::install_location_api;
-use crate::js::observer::{drain_mutation_observers, record_attribute_mutation};
+use crate::js::observer::drain_mutation_observers;
 use crate::js::performance::install_performance_api;
 use crate::js::realtime::install_realtime_apis;
 use crate::js::xhr::install_xml_http_request;
@@ -45,14 +45,43 @@ pub(crate) use crate::js::dom_index::{
     simple_selector_matches, slot_to_handle,
 };
 
-/// Borrow argument `idx` directly when it is already a JS string, falling back to `arg_str`.
+/// Return `args` with each object at `indices` replaced by the string that it gives.
+pub(crate) fn string_args<'a>(
+    vm: &mut Vm,
+    args: &'a [JsValue],
+    indices: &[usize],
+) -> EcmaResult<Cow<'a, [JsValue]>> {
+    let is_object = |vm: &Vm, idx: &usize| {
+        let value = arg(args, *idx);
+        value.as_handle().is_some() && vm.heap.as_str(value).is_none()
+    };
+    if !indices.iter().any(|idx| is_object(vm, idx)) {
+        return Ok(Cow::Borrowed(args));
+    }
+    let mut texts = Vec::with_capacity(indices.len());
+    for idx in indices {
+        if is_object(vm, idx) {
+            texts.push((*idx, to_dom_string(vm, arg(args, *idx))?));
+        }
+    }
+    let mut args = args.to_vec();
+    for (idx, text) in texts {
+        args[idx] = js_str(vm, &text)?;
+    }
+    Ok(Cow::Owned(args))
+}
+
+/// Borrow argument `idx` directly when it is already a JS string, after `string_args` made it one.
 #[must_use]
 #[inline]
 pub(crate) fn arg_str_cow<'a>(vm: &'a Vm, args: &[JsValue], idx: usize) -> Cow<'a, str> {
-    if let Some(s) = vm.heap.as_str(arg(args, idx)) {
+    let Some(&value) = args.get(idx) else {
+        return Cow::Borrowed("");
+    };
+    if let Some(s) = vm.heap.as_str(value) {
         s
     } else {
-        Cow::Owned(arg_str(vm, args, idx))
+        Cow::Owned(vm.format_value(value))
     }
 }
 
@@ -337,6 +366,7 @@ pub(crate) fn document_query_selector_all(
     args: &[JsValue],
 ) -> EcmaResult<JsValue> {
     let doc_id = read_doc_id(vm, this);
+    let args = &string_args(vm, args, &[0])?;
     let selector = arg_str_cow(vm, args, 0);
     let max_bytes = with_bridge(vm, |state| state.limits.max_string_bytes)?;
     check_string_limit(&selector, max_bytes, "selector")?;
@@ -386,6 +416,7 @@ pub(crate) fn element_remove_attribute(
     args: &[JsValue],
 ) -> EcmaResult<JsValue> {
     let handle = require_live_handle(vm, this)?;
+    let args = &string_args(vm, args, &[0])?;
     let name = arg_str_cow(vm, args, 0);
     let max_bytes = with_bridge(vm, |state| state.limits.max_string_bytes)?;
     check_string_limit(&name, max_bytes, "attribute name")?;
@@ -414,7 +445,6 @@ pub(crate) fn element_remove_attribute(
         outcome.map_err(|msg| throw_dom_exception(vm, "HierarchyRequestError", msg))?
     {
         crate::js::inline_handlers::attribute_changed(vm, this, &attr_name);
-        record_attribute_mutation(vm, handle, &attr_name);
     }
     Ok(js_undef())
 }

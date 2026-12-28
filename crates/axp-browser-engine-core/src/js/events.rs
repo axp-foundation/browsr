@@ -11,13 +11,13 @@ use crate::js::ecmar_rt::{
     type_error,
 };
 use crate::js::element::{ElementHandle, read_element_handle, require_live_handle};
-pub(crate) use crate::js::event_ctors::document_create_event;
+pub(crate) use crate::js::event_legacy::document_create_event;
 pub(crate) use crate::js::events_dispatch::{
     dispatch_event_args_on_handle, dispatch_event_on_handle, dispatch_event_with_key,
     dispatch_event_with_options, element_dispatch_event,
 };
 use crate::js::events_plain::{plain_add_event_listener, plain_remove_event_listener};
-use crate::js::web_apis::arg_str_cow;
+use crate::js::web_apis::{arg_str_cow, string_args};
 use crate::js::window_events::{
     window_add_event_listener, window_remove_event_listener, window_target,
 };
@@ -243,6 +243,7 @@ pub(crate) fn add_handle_listener(
             state.limits.max_event_listeners_per_element,
         )
     })?;
+    let args = &string_args(vm, args, &[0])?;
     let event_type = arg_str_cow(vm, args, 0);
     check_string_limit(&event_type, max_string, "event type")?;
     let callback = arg(args, 1);

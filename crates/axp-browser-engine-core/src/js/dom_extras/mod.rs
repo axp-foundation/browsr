@@ -33,7 +33,9 @@ mod window;
 
 pub(crate) use child_nodes::el_get_child_nodes;
 pub(crate) use computed_style::invalidate_computed_style_cache;
+pub(crate) use computed_style_serialize::computed_property;
 pub(crate) use dataset::evict_doc_dataset_proxies;
+pub(crate) use element::build_dom_rect_list;
 pub(crate) use element::{
     attach_extra_element_apis, attach_extra_node_apis, element_append, element_remove_child,
 };

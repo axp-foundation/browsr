@@ -4,7 +4,7 @@ use ecmar::heap::{HeapObject, JsArrayBuffer, JsTypedArray, TypedArrayKind};
 use ecmar::{EcmaResult, Handle, HostMethodFn, JsValue, Vm};
 
 use crate::js::dom_bridge::{check_string_limit, with_bridge};
-use crate::js::ecmar_rt::{arg_str, define_method, get_prop, set_prop, type_error};
+use crate::js::ecmar_rt::{arg_str, define_method, get_prop, set_prop, string_of, type_error};
 use crate::js::indexed_db::install_indexed_db;
 use crate::js::media_mse::install_media_source_api;
 use crate::js::media_state::install_media_store;
@@ -100,7 +100,7 @@ pub(super) fn max_str_bytes(vm: &Vm) -> EcmaResult<usize> {
 }
 
 pub(super) fn read_str_arg(
-    vm: &Vm,
+    vm: &mut Vm,
     args: &[JsValue],
     idx: usize,
     label: &str,
@@ -187,8 +187,8 @@ pub(crate) fn collect_pairs_from_object(
                 .ok_or_else(|| type_error("entry sequence item must be a [key, value] pair"))?;
             let k_val = get_prop(vm, pair_h, "0")?;
             let v_val = get_prop(vm, pair_h, "1")?;
-            let k = vm.format_value(k_val);
-            let v = vm.format_value(v_val);
+            let k = string_of(vm, k_val);
+            let v = string_of(vm, v_val);
             check_string_limit(&k, max_bytes, "key")?;
             check_string_limit(&v, max_bytes, "value")?;
             out.push((k, v));
@@ -200,7 +200,7 @@ pub(crate) fn collect_pairs_from_object(
         .take(MAX_COLLECTION_ENTRIES)
     {
         let v_val = get_prop(vm, obj, &key)?;
-        let v = vm.format_value(v_val);
+        let v = string_of(vm, v_val);
         check_string_limit(&key, max_bytes, "key")?;
         check_string_limit(&v, max_bytes, "value")?;
         out.push((key, v));

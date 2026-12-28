@@ -150,7 +150,6 @@ pub(crate) fn static_range_ctor(
             "StaticRange: DocumentType or Attr node is not allowed",
         ));
     }
-    let proto = crate::js::internal_roots::get_realm_state::<StaticRangeProto>(vm).map(|p| p.0);
     let inner = RangeInner {
         doc_id: sc.doc_id,
         start_container: Some(sc),
@@ -158,6 +157,11 @@ pub(crate) fn static_range_ctor(
         end_container: Some(ec),
         end_offset: eo,
     };
-    let obj = install_host_data_object(vm, proto, StaticRangeState(inner))?;
-    Ok(JsValue::from_handle(obj))
+    new_static_range(vm, inner).map(JsValue::from_handle)
+}
+
+/// Create a `StaticRange` with these ends.
+pub(crate) fn new_static_range(vm: &mut Vm, inner: RangeInner) -> EcmaResult<Handle> {
+    let proto = crate::js::internal_roots::get_realm_state::<StaticRangeProto>(vm).map(|p| p.0);
+    install_host_data_object(vm, proto, StaticRangeState(inner))
 }

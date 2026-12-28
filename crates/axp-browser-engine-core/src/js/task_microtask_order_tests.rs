@@ -112,7 +112,7 @@ fn order_resize_observer() {
         "#,
         2,
     );
-    assert_eq!(out, "sync,micro,ro,task");
+    assert_eq!(out, "sync,micro,task,ro");
 }
 
 #[test]

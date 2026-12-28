@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use ecmar::{EcmaResult, Handle, JsValue, Vm};
 
-use crate::js::ecmar_rt::{define_ctor_meta, set_prop};
+use crate::js::ecmar_rt::{define_ctor_meta, set_prop, string_of};
 use crate::js::element::ElementHandle;
 use crate::js::iframe::with_doc_dom;
 use crate::js::iframe_lifecycle::active_doc_id;
@@ -55,13 +55,13 @@ fn option_ctor(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResult<JsVa
         .first()
         .copied()
         .filter(|v| !v.is_undefined())
-        .map(|v| vm.format_value(v))
+        .map(|v| string_of(vm, v))
         .unwrap_or_default();
     let value_attr = args
         .get(1)
         .copied()
         .filter(|v| !v.is_undefined())
-        .map(|v| vm.format_value(v));
+        .map(|v| string_of(vm, v));
     let default_selected = args.get(2).copied().is_some_and(|v| vm.is_truthy(v));
     let selected = args.get(3).copied().is_some_and(|v| vm.is_truthy(v));
     let mut attrs = Vec::new();

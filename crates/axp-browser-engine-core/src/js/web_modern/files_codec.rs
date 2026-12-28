@@ -50,12 +50,9 @@ pub(super) fn file_ctor(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaRe
         .and_then(|o| get_prop(vm, o, "lastModified").ok())
         .filter(|v| !v.is_undefined())
         .map_or(0.0, |v| vm.to_number(v));
+    let name = arg_str(vm, args, 1);
     Ok(JsValue::from_handle(make_file_object(
-        vm,
-        bytes,
-        arg_str(vm, args, 1),
-        mime,
-        last_mod,
+        vm, bytes, name, mime, last_mod,
     )?))
 }
 
@@ -386,9 +383,10 @@ pub(super) fn text_encoder_ctor(
         obj,
         "encode",
         Box::new(|vm, _, args| {
+            let text = arg_str(vm, args, 0);
             Ok(JsValue::from_handle(alloc_uint8_array(
                 vm,
-                arg_str(vm, args, 0).into_bytes(),
+                text.into_bytes(),
             )?))
         }),
     )?;

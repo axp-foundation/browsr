@@ -194,6 +194,9 @@ pub struct SlabDom {
     pub(crate) css_imports: Option<Box<crate::css::CssImportStore>>,
     pub(crate) readiness: crate::dom_readiness::DocumentReadiness,
     pub(crate) scrolls: crate::dom_scroll::ElementScrolls,
+    pub(crate) page_selection: Option<crate::selection::PageSelection>,
+    pub(crate) changes: crate::dom_changes::ChangeLog,
+    pub(crate) field_history: crate::field_undo::FieldHistory,
 }
 
 impl Default for SlabDom {
@@ -227,6 +230,9 @@ impl SlabDom {
             css_imports: None,
             readiness: crate::dom_readiness::DocumentReadiness::default(),
             scrolls: crate::dom_scroll::ElementScrolls::default(),
+            page_selection: None,
+            changes: crate::dom_changes::ChangeLog::default(),
+            field_history: crate::field_undo::FieldHistory::default(),
         };
         dom.document_slot = dom.alloc_slot(NodeKind::Document, Vec::new());
         dom
@@ -323,6 +329,9 @@ impl SlabDom {
         } else {
             self.mark_style_dirty(slot_index);
         }
+        if self.is_watched() {
+            self.note_node_access(slot_index);
+        }
         self.slots.get_mut(slot_index as usize)?.as_mut()
     }
 
@@ -385,112 +394,6 @@ impl SlabDom {
         slot_index
     }
 
-    /// Append `child` as the last child of `parent`, detaching from any previous parent.
-    /// Refuses inserting a `DocumentFragment` node itself as a child (no-op).
-    pub fn append_child(&mut self, parent: u32, child: u32) {
-        if self.is_fragment(child) {
-            return;
-        }
-        let Some(child_parent) = self.get(child).map(|c| c.parent) else {
-            return;
-        };
-        if self.get(parent).is_none() {
-            return;
-        }
-        if child_parent != NO_NODE {
-            self.detach(child);
-        }
-        self.insert_child_at(parent, child, usize::MAX);
-    }
-
-    fn slot_links(&self, slot: u32) -> Option<(u32, u32, u32)> {
-        self.get(slot)
-            .map(|s| (s.parent, s.prev_sibling, s.next_sibling))
-    }
-
-    fn endpoint_pos(parent: &NodeSlot, target: u32, prev: u32, next: u32) -> Option<usize> {
-        if prev == NO_NODE && parent.children.first() == Some(&target) {
-            Some(0)
-        } else if next == NO_NODE && parent.children.last() == Some(&target) {
-            parent.children.len().checked_sub(1)
-        } else {
-            None
-        }
-    }
-
-    fn resolve_insert_positions(
-        pslot: &NodeSlot,
-        before: u32,
-        b_ends: (u32, u32),
-        child: Option<(u32, u32, u32)>,
-    ) -> (Option<usize>, Option<usize>) {
-        let mut bpos = Self::endpoint_pos(pslot, before, b_ends.0, b_ends.1);
-        let mut cpos = child.and_then(|(c, p, n)| Self::endpoint_pos(pslot, c, p, n));
-        if bpos.is_some() && (child.is_none() || cpos.is_some()) {
-            return (bpos, cpos);
-        }
-        for (idx, &c) in pslot.children.iter().enumerate() {
-            if bpos.is_none() && c == before {
-                bpos = Some(idx);
-            } else if let Some((ch, _, _)) = child
-                && cpos.is_none()
-                && c == ch
-            {
-                cpos = Some(idx);
-            }
-            if bpos.is_some() && (child.is_none() || cpos.is_some()) {
-                break;
-            }
-        }
-        (bpos, cpos)
-    }
-
-    /// Insert `child` immediately before direct child `before` under `parent`.
-    ///
-    /// Returns `false` if `child` is missing, is a `DocumentFragment`, or `before` is not a direct
-    /// child of `parent`, leaving the DOM unchanged.
-    pub fn insert_before(&mut self, parent: u32, child: u32, before: u32) -> bool {
-        if self.is_fragment(child) {
-            return false;
-        }
-        let (Some((cp, cprev, cnext)), Some((bp, bprev, bnext))) =
-            (self.slot_links(child), self.slot_links(before))
-        else {
-            return false;
-        };
-        if bp != parent {
-            return false;
-        }
-        if child == before || (cp == parent && cnext == before) {
-            return true;
-        }
-        let Some(pslot) = self.get(parent) else {
-            return false;
-        };
-        let same = (cp == parent).then_some((child, cprev, cnext));
-        let (Some(mut pos), cpos) =
-            Self::resolve_insert_positions(pslot, before, (bprev, bnext), same)
-        else {
-            return false;
-        };
-        if let Some(old_pos) = cpos {
-            pos = if old_pos < pos { pos - 1 } else { pos };
-            self.note_subtree_removed_for_index(parent, child);
-            self.note_child_form_named_change(child);
-            self.unlink_siblings(cprev, cnext);
-            if let Some(ps) = self.get_mut(parent)
-                && ps.children.get(old_pos) == Some(&child)
-            {
-                ps.children.remove(old_pos);
-            }
-            self.set_links(child, NO_NODE, NO_NODE, NO_NODE);
-        } else if cp != NO_NODE {
-            self.detach(child);
-        }
-        self.insert_child_at(parent, child, pos);
-        true
-    }
-
     pub(super) fn insert_child_at(&mut self, parent: u32, child: u32, pos: usize) {
         if self.is_fragment(child) {
             return;
@@ -526,6 +429,9 @@ impl SlabDom {
         if prev != NO_NODE || next != NO_NODE {
             self.mark_style_dirty(parent);
         }
+        if self.is_watched() {
+            self.note_children_added(parent, &[child], (prev, next));
+        }
     }
 
     /// Detach `child` from its current parent without freeing it.
@@ -553,6 +459,9 @@ impl SlabDom {
             self.note_child_detached_for_style(parent, child);
             self.note_subtree_removed_for_index(parent, child);
             self.note_child_form_named_change(child);
+            if self.is_watched() {
+                self.note_children_removed(parent, &[child], (prev, next));
+            }
         }
         self.set_links(child, NO_NODE, NO_NODE, NO_NODE);
     }

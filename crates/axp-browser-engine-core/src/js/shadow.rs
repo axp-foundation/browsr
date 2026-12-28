@@ -429,12 +429,10 @@ fn shadow_set_text(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<J
     Ok(js_undef())
 }
 
-use super::shadow_serialize::serialize_children_html;
-
 fn shadow_get_inner_html(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
     let handle = require_shadow_handle(vm, this)?;
     let html = with_doc_dom(vm, handle.doc_id, |state| {
-        serialize_children_html(&state.dom, handle.slot, state.limits.max_string_bytes)
+        crate::js::html_serialize::children_html(&state.dom, handle.slot)
     })?;
     js_str(vm, &html)
 }

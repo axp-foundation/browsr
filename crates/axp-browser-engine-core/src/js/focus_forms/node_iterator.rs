@@ -12,6 +12,7 @@ use crate::js::ecmar_rt::{
     install_host_data_object, js_bool, js_null, js_num, js_str, js_undef, type_error,
 };
 use crate::js::element::{ElementHandle, read_handle_from_value};
+use crate::js::html_serialize::{attribute_name, tag_name};
 use crate::js::iframe::with_doc_dom;
 
 use super::dom_tools::{
@@ -341,11 +342,12 @@ fn serialize_node(dom: &SlabDom, slot: u32, out: &mut String, depth: usize, visi
             }
         }
         NodeKind::Element { tag } => {
+            let tag = tag_name(tag);
             out.push('<');
             out.push_str(tag);
             for (k, v) in &node.attrs {
                 out.push(' ');
-                out.push_str(k);
+                out.push_str(attribute_name(k));
                 out.push_str("=\"");
                 out.push_str(&escape_xml(v, true));
                 out.push('"');

@@ -7,7 +7,7 @@ use ecmar::{EcmaResult, Handle, HostData, JsValue, Vm};
 use crate::js::ecmar_rt::{
     arg, arg_str, define_accessor, define_method, define_readonly_prop, get_prop, get_this_data,
     install_host_data_object, js_bool, js_null, js_str, make_rejected_promise,
-    make_resolved_promise, type_error,
+    make_resolved_promise, string_of, type_error,
 };
 use crate::js::fetch_response::{
     FetchHeadersData, alloc_array_buffer, alloc_uint8_array, attach_fetch_headers_iterators,
@@ -48,7 +48,7 @@ pub(crate) fn extract_request_body_bytes(vm: &Vm, obj: Handle) -> Option<Vec<u8>
 fn opt_str_prop(vm: &mut Vm, init: Option<Handle>, key: &str, fallback: &str) -> String {
     init.and_then(|o| get_prop(vm, o, key).ok())
         .filter(|v| !v.is_undefined())
-        .map_or_else(|| fallback.to_owned(), |v| vm.format_value(v))
+        .map_or_else(|| fallback.to_owned(), |v| string_of(vm, v))
 }
 
 fn parse_request_headers(
@@ -81,7 +81,7 @@ fn parse_request_headers(
     };
     for k in keys {
         if let Ok(v) = get_prop(vm, hdr_h, &k) {
-            headers.push((k, vm.format_value(v)));
+            headers.push((k, string_of(vm, v)));
         }
     }
     headers
@@ -109,7 +109,7 @@ pub(super) fn request_ctor(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> Ecm
         if method == "GET" || method == "HEAD" {
             return Err(type_error("Request with GET/HEAD method cannot have body"));
         }
-        extract_bytes_from_val(vm, bv).unwrap_or_else(|| vm.format_value(bv).into_bytes())
+        extract_bytes_from_val(vm, bv).unwrap_or_else(|| string_of(vm, bv).into_bytes())
     } else {
         base.as_ref()
             .map_or_else(Vec::new, |r| r.body_bytes.clone())
@@ -135,10 +135,10 @@ pub(super) fn request_ctor(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> Ecm
             let res = vm.call_value(to_str, input, &[])?;
             vm.format_value(res)
         } else {
-            vm.format_value(input)
+            string_of(vm, input)
         }
     } else {
-        vm.format_value(input)
+        string_of(vm, input)
     };
     let signal = init
         .and_then(|o| get_prop(vm, o, "signal").ok())

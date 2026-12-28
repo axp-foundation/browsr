@@ -20,6 +20,8 @@ mod cosmetic;
 mod devtools;
 mod ecmar_runner;
 #[cfg(test)]
+mod editor_tests;
+#[cfg(test)]
 mod element_scroll_tests;
 mod fetch_hints;
 mod find_in_page;
@@ -58,6 +60,7 @@ mod oopif_routing;
 mod oopif_wire;
 #[cfg(test)]
 mod page_scroll_tests;
+mod page_select;
 #[cfg(test)]
 mod plan19_async_modules_tests;
 mod port_table;
@@ -67,6 +70,8 @@ mod renderer_init;
 mod renderer_ops;
 mod repl;
 mod request_referrer;
+#[cfg(test)]
+mod resize_observer_tests;
 mod reveal;
 #[cfg(test)]
 mod reveal_tests;

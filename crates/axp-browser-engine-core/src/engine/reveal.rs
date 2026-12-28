@@ -16,20 +16,25 @@ use super::input_context::{ElementRef, bump_version};
 const MAX_DEPTH: usize = 8;
 
 /// Document of an iframe on the way to an element, with its place in the document around it.
-struct Inner {
+pub(super) struct Inner {
     child: ChildRef,
     /// The `<iframe>` in the document around it.
     iframe: u32,
     /// Content box of the `<iframe>`, in coordinates of the document around it.
-    content: Rect,
-    scroll: (f32, f32),
-    layout: LayoutTree,
-    styles: StyleMap,
+    pub(super) content: Rect,
+    pub(super) scroll: (f32, f32),
+    pub(super) layout: LayoutTree,
+    pub(super) styles: StyleMap,
 }
 
 /// Scroll what is around `element` until the user can see it. Return whether something moved.
 pub(super) fn reveal(frame: &mut FrameState, element: &ElementRef) -> bool {
     reveal_part(frame, element, None, Align::IfHidden)
+}
+
+/// Scroll until the user sees the caret at `part` of the box of `element`.
+pub(super) fn reveal_caret(frame: &mut FrameState, element: &ElementRef, part: Rect) -> bool {
+    reveal_part(frame, element, Some(part), Align::IfHidden)
 }
 
 /// Scroll what is around `element` until `part` of its box is visible.
@@ -169,7 +174,7 @@ fn center_of(frame: &FrameState, slot: u32) -> Option<Rect> {
 }
 
 /// Return the documents from the page to `child`, from outer to inner.
-fn path_to(frame: &FrameState, child: Option<&ChildRef>) -> Option<Vec<Inner>> {
+pub(super) fn path_to(frame: &FrameState, child: Option<&ChildRef>) -> Option<Vec<Inner>> {
     let mut iframes = Vec::new();
     let mut next = child.cloned();
     while let Some(child) = next {

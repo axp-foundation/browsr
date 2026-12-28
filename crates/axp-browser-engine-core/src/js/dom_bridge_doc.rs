@@ -241,25 +241,19 @@ fn attach_document_methods(vm: &mut Vm, doc_obj: Handle) -> EcmaResult<()> {
         ("writeln", document_writeln),
         ("open", document_open),
         ("close", document_close),
-        (
-            "execCommand",
-            crate::js::exec_command::document_exec_command,
-        ),
+        ("execCommand", ff::document_exec_command),
         (
             "queryCommandSupported",
-            crate::js::exec_command::document_query_command_supported,
+            ff::document_query_command_supported,
         ),
         (
             "queryCommandState",
-            crate::js::exec_command::document_query_command_state,
+            crate::js::rich_edit::document_query_command_state,
         ),
-        (
-            "queryCommandEnabled",
-            crate::js::exec_command::document_query_command_enabled,
-        ),
+        ("queryCommandEnabled", ff::document_query_command_enabled),
         (
             "queryCommandValue",
-            crate::js::exec_command::document_query_command_value,
+            crate::js::rich_edit::document_query_command_value,
         ),
     ];
     for (name, f) in methods {

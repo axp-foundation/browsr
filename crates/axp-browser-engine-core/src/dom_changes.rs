@@ -1,0 +1,340 @@
+//! Record of DOM changes for `MutationObserver`.
+
+use crate::dom::{NO_NODE, NodeKind, SlabDom};
+
+const MAX_ANCESTOR_HOPS: usize = 512;
+
+/// Most changes that wait for the observers. Later changes are lost.
+const MAX_CHANGES: usize = 65_536;
+
+/// Slot and generation of a node.
+pub(crate) type NodeId = (u32, u32);
+
+/// Changes that one observer wants for one node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Watch {
+    pub(crate) node: NodeId,
+    /// Changes below the node count too.
+    pub(crate) subtree: bool,
+    pub(crate) children: bool,
+    pub(crate) attributes: bool,
+    pub(crate) text: bool,
+}
+
+/// What changed in a node.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ChangeKind {
+    Children {
+        added: Vec<NodeId>,
+        removed: Vec<NodeId>,
+        previous: Option<NodeId>,
+        next: Option<NodeId>,
+    },
+    Attribute {
+        name: String,
+        old: Option<String>,
+    },
+    Text {
+        old: String,
+    },
+}
+
+/// One change of a watched node.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DomChange {
+    pub(crate) target: NodeId,
+    pub(crate) kind: ChangeKind,
+    /// Watched nodes at or above the target when it changed.
+    pub(crate) seen_by: Vec<NodeId>,
+    /// Operation that made the change.
+    group: u64,
+}
+
+/// Node that a caller can change through `SlabDom::get_mut`, as it was before.
+#[derive(Debug, Clone)]
+struct Snapshot {
+    slot: u32,
+    generation: u32,
+    attributes: Option<Vec<(String, String)>>,
+    text: Option<String>,
+}
+
+/// Changes of the watched nodes of one document.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ChangeLog {
+    watched: Vec<Watch>,
+    changes: Vec<DomChange>,
+    snapshot: Option<Snapshot>,
+    group: u64,
+    /// Number of changes before the current recording. It keeps all changes, for undo.
+    recording: Option<usize>,
+}
+
+fn text_of(kind: &NodeKind) -> Option<&String> {
+    match kind {
+        NodeKind::Text(text)
+        | NodeKind::CDataSection(text)
+        | NodeKind::Comment(text)
+        | NodeKind::ProcessingInstruction { data: text, .. } => Some(text),
+        _ => None,
+    }
+}
+
+impl SlabDom {
+    /// Record the changes of these nodes from now on. An empty list stops it.
+    pub(crate) fn watch_changes(&mut self, watched: Vec<Watch>) {
+        self.settle_changes();
+        self.changes.watched = watched;
+    }
+
+    /// Return the recorded changes, the oldest first.
+    pub(crate) fn take_changes(&mut self) -> Vec<DomChange> {
+        self.settle_changes();
+        std::mem::take(&mut self.changes.changes)
+    }
+
+    /// Return whether a recorded change still needs its removed nodes.
+    pub(crate) const fn has_changes(&self) -> bool {
+        !self.changes.changes.is_empty()
+    }
+
+    /// Record all changes until `stop_recording`.
+    pub(crate) fn start_recording(&mut self) {
+        self.settle_changes();
+        self.changes.group = self.changes.group.wrapping_add(1);
+        self.changes.recording = Some(self.changes.changes.len());
+    }
+
+    /// Return the changes since `start_recording`, the oldest first.
+    pub(crate) fn stop_recording(&mut self) -> Vec<DomChange> {
+        self.settle_changes();
+        let log = &mut self.changes;
+        log.group = log.group.wrapping_add(1);
+        let Some(start) = log.recording.take() else {
+            return Vec::new();
+        };
+        let recorded = log.changes.split_off(start.min(log.changes.len()));
+        let seen = recorded.iter().filter(|change| !change.seen_by.is_empty());
+        log.changes.extend(seen.cloned());
+        recorded
+    }
+
+    /// Start a new operation. Changes of one operation can share a record.
+    pub(crate) fn begin_change_group(&mut self) {
+        if self.is_watched() && self.changes.recording.is_none() {
+            self.settle_changes();
+            self.changes.group = self.changes.group.wrapping_add(1);
+        }
+    }
+
+    pub(crate) const fn is_watched(&self) -> bool {
+        !self.changes.watched.is_empty() || self.changes.recording.is_some()
+    }
+
+    fn node_id(&self, slot: u32) -> Option<NodeId> {
+        if slot == NO_NODE {
+            return None;
+        }
+        self.get(slot).map(|node| (slot, node.generation))
+    }
+
+    /// Return the watched nodes that see a change of the node `slot`.
+    fn watchers(&self, slot: u32, wants: impl Fn(&Watch) -> bool) -> Vec<NodeId> {
+        let mut seen_by = Vec::new();
+        let mut cur = slot;
+        for _ in 0..MAX_ANCESTOR_HOPS {
+            let Some(node) = self.get(cur) else {
+                break;
+            };
+            let id = (cur, node.generation);
+            let is_watched =
+                |watch: &Watch| watch.node == id && (watch.subtree || cur == slot) && wants(watch);
+            if self.changes.watched.iter().any(is_watched) {
+                seen_by.push(id);
+            }
+            cur = node.parent;
+        }
+        seen_by
+    }
+
+    /// Keep the state of `slot` before a caller changes it.
+    pub(crate) fn note_node_access(&mut self, slot: u32) {
+        self.settle_changes();
+        let is_recording = self.changes.recording.is_some();
+        let attributes = is_recording || !self.watchers(slot, |watch| watch.attributes).is_empty();
+        let Some(node) = self.get(slot) else {
+            return;
+        };
+        let attributes = (attributes && node.tag().is_some()).then(|| node.attrs.clone());
+        let generation = node.generation;
+        let text = text_of(&node.kind)
+            .filter(|_| is_recording || !self.watchers(slot, |watch| watch.text).is_empty())
+            .cloned();
+        if attributes.is_some() || text.is_some() {
+            self.changes.snapshot = Some(Snapshot {
+                slot,
+                generation,
+                attributes,
+                text,
+            });
+        }
+    }
+
+    /// Record what the last caller of `get_mut` changed.
+    fn settle_changes(&mut self) {
+        let Some(before) = self.changes.snapshot.take() else {
+            return;
+        };
+        let Some(node) = self.get_checked(before.slot, before.generation) else {
+            return;
+        };
+        let mut kinds = Vec::new();
+        if let Some(old) = before.attributes {
+            for (name, value) in &old {
+                if node.attr(name) != Some(value) {
+                    kinds.push(ChangeKind::Attribute {
+                        name: name.clone(),
+                        old: Some(value.clone()),
+                    });
+                }
+            }
+            for (name, _) in &node.attrs {
+                if !old.iter().any(|(known, _)| known == name) {
+                    kinds.push(ChangeKind::Attribute {
+                        name: name.clone(),
+                        old: None,
+                    });
+                }
+            }
+        }
+        if let Some(old) = before.text
+            && text_of(&node.kind) != Some(&old)
+        {
+            kinds.push(ChangeKind::Text { old });
+        }
+        for kind in kinds {
+            let is_text = matches!(kind, ChangeKind::Text { .. });
+            let wants = |watch: &Watch| {
+                if is_text {
+                    watch.text
+                } else {
+                    watch.attributes
+                }
+            };
+            let seen_by = self.watchers(before.slot, wants);
+            self.push_change((before.slot, before.generation), kind, seen_by);
+        }
+    }
+
+    fn push_change(&mut self, target: NodeId, kind: ChangeKind, seen_by: Vec<NodeId>) {
+        let is_wanted = !seen_by.is_empty() || self.changes.recording.is_some();
+        if is_wanted && self.changes.changes.len() < MAX_CHANGES {
+            self.changes.changes.push(DomChange {
+                target,
+                kind,
+                seen_by,
+                group: self.changes.group,
+            });
+        }
+    }
+
+    /// Record that `added` came into `parent` between `previous` and `next`.
+    pub(crate) fn note_children_added(
+        &mut self,
+        parent: u32,
+        added: &[u32],
+        (previous, next): (u32, u32),
+    ) {
+        let (Some(target), Some((previous, next))) =
+            (self.node_id(parent), self.change_links(previous, next))
+        else {
+            return;
+        };
+        let new: Vec<NodeId> = added.iter().filter_map(|&c| self.node_id(c)).collect();
+        if let Some((added, removed, before, after)) = self.last_children_change(target)
+            && *after == next
+            && added.last().copied().or(*before) == previous
+            && (!added.is_empty() || !removed.is_empty())
+        {
+            added.extend(new);
+            return;
+        }
+        let seen_by = self.watchers(parent, |watch| watch.children);
+        let kind = ChangeKind::Children {
+            added: new,
+            removed: Vec::new(),
+            previous,
+            next,
+        };
+        self.push_change(target, kind, seen_by);
+    }
+
+    /// Record that `removed` left `parent`, where it was between `previous` and `next`.
+    pub(crate) fn note_children_removed(
+        &mut self,
+        parent: u32,
+        removed: &[u32],
+        (previous, next): (u32, u32),
+    ) {
+        let (Some(target), Some((previous, next))) =
+            (self.node_id(parent), self.change_links(previous, next))
+        else {
+            return;
+        };
+        let old: Vec<NodeId> = removed.iter().filter_map(|&c| self.node_id(c)).collect();
+        if let Some((added, removed, before, after)) = self.last_children_change(target)
+            && old.len() == 1
+            && *after == old.first().copied()
+            && added.last().copied().or(*before) == previous
+        {
+            removed.extend(old);
+            *after = next;
+            return;
+        }
+        let seen_by = self.watchers(parent, |watch| watch.children);
+        let kind = ChangeKind::Children {
+            added: Vec::new(),
+            removed: old,
+            previous,
+            next,
+        };
+        self.push_change(target, kind, seen_by);
+    }
+
+    /// Return the nodes beside a change, after all older changes are recorded.
+    fn change_links(
+        &mut self,
+        previous: u32,
+        next: u32,
+    ) -> Option<(Option<NodeId>, Option<NodeId>)> {
+        self.settle_changes();
+        Some((self.node_id(previous), self.node_id(next)))
+    }
+
+    /// Return the last change when the same operation changed the children of `target`.
+    #[allow(clippy::type_complexity)]
+    fn last_children_change(
+        &mut self,
+        target: NodeId,
+    ) -> Option<(
+        &mut Vec<NodeId>,
+        &mut Vec<NodeId>,
+        &mut Option<NodeId>,
+        &mut Option<NodeId>,
+    )> {
+        let group = self.changes.group;
+        let last = self.changes.changes.last_mut()?;
+        if last.target != target || last.group != group {
+            return None;
+        }
+        match &mut last.kind {
+            ChangeKind::Children {
+                added,
+                removed,
+                previous,
+                next,
+            } => Some((added, removed, previous, next)),
+            _ => None,
+        }
+    }
+}

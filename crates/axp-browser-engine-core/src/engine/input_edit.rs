@@ -4,16 +4,16 @@ use axp_browser_ipc::{WireInputOutcome, WireModifiers};
 
 use crate::dom::SlabDom;
 use crate::js::activation::{KeyPhase, UserEvent, fires_keypress, is_tab_stop, single_char};
+use crate::js::rich_edit::{Amount, EditCommand, Format, InputChange, Style};
 
 use super::child_frames::document_dom_mut;
-use super::ime::{
-    append_text_to_contenteditable, insert_br_in_contenteditable, pop_char_from_contenteditable,
-    record_ime_sequence, try_exec_command_on_selection,
-};
+use super::ime::record_ime_sequence;
 use super::input_context::{ElementRef, InputContext, bump_version, restyle_for_interaction};
 use super::input_helpers::{EditableKind, editable_kind, is_text_field};
 use super::input_scroll::ScrollStep;
-use super::text_edit::{EditOutcome, copy_shortcut, insert_text, press_key, select_field};
+use super::text_edit::{
+    EditOutcome, copy_shortcut, insert_text, peek_key, press_key, select_field,
+};
 
 /// Distance of one arrow key step in CSS pixels.
 const ARROW_SCROLL: f32 = 40.0;
@@ -44,13 +44,19 @@ pub(super) struct KeyState {
 
 impl InputContext<'_> {
     pub(super) fn text_input(&mut self, text: &str) -> WireInputOutcome {
+        self.insert(text, false)
+    }
+
+    /// Put typed or pasted text into the focused element.
+    fn insert(&mut self, text: &str, is_pasted: bool) -> WireInputOutcome {
         if self.frame.keys.drops_text {
             return self.outcome(false);
         }
         let Some((target, kind)) = self.editable() else {
             return self.outcome(false);
         };
-        let keeps_lines = kind == EditableKind::FormControl && self.is_text_area(&target);
+        let is_rich = kind == EditableKind::ContentEditable;
+        let keeps_lines = is_rich || self.is_text_area(&target);
         let filtered: String = text
             .replace("\r\n", "\n")
             .chars()
@@ -59,30 +65,93 @@ impl InputContext<'_> {
         if filtered.is_empty() {
             return self.outcome(false);
         }
-        match kind {
-            EditableKind::FormControl => {
-                record_ime_sequence(self.frame, &filtered);
-                let changed = self.edit_dom(&target, |dom, slot| insert_text(dom, slot, &filtered));
-                if changed != Some(true) {
-                    return self.outcome(false);
-                }
-                bump_version(self.frame);
-            }
-            EditableKind::ContentEditable => {
-                if self.send_event(&target, "beforeinput", true).prevented {
-                    return self.outcome(true);
-                }
-                record_ime_sequence(self.frame, &filtered);
-                if !self.exec_command(&target, "insertText", &filtered) {
-                    self.edit_dom(&target, |dom, slot| {
-                        append_text_to_contenteditable(dom, slot, &filtered);
-                    });
-                }
-                restyle_for_interaction(self.frame);
-            }
+        let command = if is_pasted {
+            EditCommand::Paste(filtered.clone())
+        } else {
+            EditCommand::Text(filtered.clone())
+        };
+        if is_rich {
+            record_ime_sequence(self.frame, &filtered);
+            return self.edit_rich(&target, command);
         }
-        self.send_event(&target, "input", false);
+        let mut change = command.change();
+        change.transfer = None;
+        change.data = Some(filtered.clone());
+        if self.field_event(&target, true, &change) {
+            return self.outcome(true);
+        }
+        record_ime_sequence(self.frame, &filtered);
+        let is_typed = !is_pasted;
+        let changed = self.edit_dom(&target, |dom, slot| {
+            insert_text(dom, slot, &filtered, is_typed)
+        });
+        if changed != Some(true) {
+            return self.outcome(false);
+        }
+        bump_version(self.frame);
+        self.field_event(&target, false, &change);
         self.outcome(true)
+    }
+
+    /// Fire `beforeinput` or `input` at a text field. Return whether a listener canceled it.
+    fn field_event(&mut self, target: &ElementRef, is_before: bool, change: &InputChange) -> bool {
+        let event = UserEvent::FieldInput {
+            is_before,
+            change: change.clone(),
+        };
+        self.send(target, event).prevented
+    }
+
+    /// Run `command` on the editable element around `target`.
+    fn edit_rich(&mut self, target: &ElementRef, command: EditCommand) -> WireInputOutcome {
+        self.frame.ensure_layout_fresh();
+        let keeps_spaces = self.shows_all_spaces(target);
+        self.send(
+            target,
+            UserEvent::Edit {
+                command,
+                keeps_spaces,
+            },
+        );
+        restyle_for_interaction(self.frame);
+        self.show_caret(target.child.as_ref());
+        self.outcome(true)
+    }
+
+    /// Let the focused editable element use an editing key. Return `None` when it does not.
+    fn press_in_editor(&mut self, key: &str, modifiers: WireModifiers) -> Option<WireInputOutcome> {
+        let (target, kind) = self.editable()?;
+        if kind != EditableKind::ContentEditable {
+            return None;
+        }
+        let is_command = modifiers.ctrl || modifiers.meta;
+        let amount = if is_command {
+            Amount::Word
+        } else {
+            Amount::Character
+        };
+        let command = match key {
+            "Backspace" => EditCommand::Delete {
+                amount,
+                forward: false,
+            },
+            "Delete" => EditCommand::Delete {
+                amount,
+                forward: true,
+            },
+            "Enter" if modifiers.shift => EditCommand::LineBreak,
+            "Enter" => EditCommand::Paragraph,
+            _ if !is_command || modifiers.alt => return None,
+            _ => match (key.to_ascii_lowercase().as_str(), modifiers.shift) {
+                ("b", false) => EditCommand::Style(Style::Toggle(Format::Bold)),
+                ("i", false) => EditCommand::Style(Style::Toggle(Format::Italic)),
+                ("u", false) => EditCommand::Style(Style::Toggle(Format::Underline)),
+                ("z", false) => EditCommand::Undo,
+                ("z", true) | ("y", false) => EditCommand::Redo,
+                _ => return None,
+            },
+        };
+        Some(self.edit_rich(&target, command))
     }
 
     /// Take the next part of a pasted text. Paste it when `is_last` is set.
@@ -109,7 +178,7 @@ impl InputContext<'_> {
                 return self.outcome(true);
             }
         }
-        self.text_input(&text)
+        self.insert(&text, true)
     }
 
     pub(super) fn key_down(&mut self, key: &str) -> WireInputOutcome {
@@ -133,32 +202,25 @@ impl InputContext<'_> {
         }
         if let Some(is_cut) = copy_shortcut(key, modifiers)
             && let Some(target) = self.key_target()
-            && self.send(&target, UserEvent::Copy { is_cut }).prevented
         {
-            restyle_for_interaction(self.frame);
-            return self.outcome(true);
+            if self.send(&target, UserEvent::Copy { is_cut }).prevented {
+                restyle_for_interaction(self.frame);
+                return self.outcome(true);
+            }
+            if let Some(outcome) = self.copy_without_realm() {
+                return outcome;
+            }
         }
         if let Some(outcome) = self.press_in_field(key, modifiers) {
             return outcome;
         }
+        if let Some(outcome) = self.press_in_page(key, modifiers) {
+            return outcome;
+        }
+        if let Some(outcome) = self.press_in_editor(key, modifiers) {
+            return outcome;
+        }
         match key {
-            "Backspace" => self.edit_key("delete", |dom, slot, _| {
-                pop_char_from_contenteditable(dom, slot)
-            }),
-            "Delete" => self.edit_key("forwardDelete", |_, _, _| false),
-            // The default action of `keypress` already submitted a form.
-            "Enter" => self.edit_key("insertLineBreak", |dom, slot, kind| {
-                let is_rich = kind == EditableKind::ContentEditable;
-                if is_rich {
-                    insert_br_in_contenteditable(dom, slot);
-                    return true;
-                }
-                let is_multiline = dom
-                    .get(slot)
-                    .and_then(|n| n.tag())
-                    .is_some_and(|t| t.eq_ignore_ascii_case("textarea"));
-                is_multiline && insert_text(dom, slot, "\n")
-            }),
             "Tab" => self.tab(modifiers.shift),
             _ => match self.scroll_step(key, modifiers) {
                 Some(step) => self.scroll_by_key(step),
@@ -216,13 +278,26 @@ impl InputContext<'_> {
     /// Let the focused text field use `key`. Return `None` when no field uses it.
     fn press_in_field(&mut self, key: &str, modifiers: WireModifiers) -> Option<WireInputOutcome> {
         let target = self.focused().filter(|target| self.is_text_field(target))?;
+        let peeked = {
+            let dom = self.dom(target.child.as_ref())?;
+            peek_key(dom, target.slot, key, modifiers)
+        };
+        let change = peeked.map(|input_type| InputChange {
+            input_type,
+            ..InputChange::default()
+        });
+        if let Some(change) = &change
+            && self.field_event(&target, true, change)
+        {
+            return Some(self.outcome(true));
+        }
         let pressed = self.edit_dom(&target, |dom, slot| press_key(dom, slot, key, modifiers))?;
         match pressed.outcome {
             EditOutcome::Unused => return None,
             EditOutcome::Moved => bump_version(self.frame),
             EditOutcome::Changed => {
                 bump_version(self.frame);
-                self.send_event(&target, "input", false);
+                self.field_event(&target, false, &change.unwrap_or_default());
             }
         }
         self.frame.keys.copied_text = pressed.copied_text;
@@ -244,35 +319,6 @@ impl InputContext<'_> {
         Some((target, kind))
     }
 
-    /// Run `edit` for an editing key, or `command` when a rich text selection exists.
-    fn edit_key(
-        &mut self,
-        command: &str,
-        edit: impl FnOnce(&mut SlabDom, u32, EditableKind) -> bool,
-    ) -> WireInputOutcome {
-        let Some((target, kind)) = self.editable() else {
-            return self.outcome(false);
-        };
-        let is_rich = kind == EditableKind::ContentEditable;
-        if is_rich && self.send_event(&target, "beforeinput", true).prevented {
-            return self.outcome(true);
-        }
-        let changed = (is_rich && self.exec_command(&target, command, ""))
-            || self
-                .edit_dom(&target, |dom, slot| edit(dom, slot, kind))
-                .unwrap_or(false);
-        if !changed {
-            return self.outcome(false);
-        }
-        if is_rich {
-            restyle_for_interaction(self.frame);
-        } else {
-            bump_version(self.frame);
-        }
-        self.send_event(&target, "input", false);
-        self.outcome(true)
-    }
-
     fn edit_dom<T>(
         &mut self,
         target: &ElementRef,
@@ -280,16 +326,6 @@ impl InputContext<'_> {
     ) -> Option<T> {
         let dom = document_dom_mut(self.frame, target.child.as_ref())?;
         Some(edit(dom, target.slot))
-    }
-
-    /// Run an editing command on the selection of the page. An iframe has no selection here.
-    fn exec_command(&mut self, target: &ElementRef, command: &str, value: &str) -> bool {
-        if target.child.is_some() {
-            return false;
-        }
-        let key = self.frame.storage_key();
-        let local_storage = self.storage.entry(key).or_default();
-        try_exec_command_on_selection(self.frame, command, value, self.fetch_cache, local_storage)
     }
 
     /// Move the focus to the next element that the Tab key stops at, or to the one before.

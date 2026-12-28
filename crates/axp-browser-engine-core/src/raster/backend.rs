@@ -191,6 +191,9 @@ pub(crate) fn render_boxes_rgba(
         canvas_frames: None,
         focused_slot: None,
         selection_bg: None,
+        selected: None,
+        caret: None,
+        text_cursors: RefCell::default(),
     };
     match render_scene(boxes, viewport, &empty, width, height, None, true) {
         Ok(rgba) => (width, height, rgba),
@@ -700,6 +703,8 @@ pub(super) fn paint_box_text_and_inline(
 
     if !b.inline_runs().is_empty() || !b.inline_fragments().is_empty() {
         paint_inline_runs(ctx, b, box_origin, rect, sx, sy, scale_min, resources);
+    } else {
+        super::selection_paint::paint_caret(ctx, b, box_origin, (sx, sy), resources);
     }
 }
 

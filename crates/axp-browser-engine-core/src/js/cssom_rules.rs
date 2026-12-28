@@ -573,7 +573,8 @@ fn build_nested_rule_obj(
             })),
             Some(Box::new(|vm, this, args| {
                 if let Some(d) = read_ref_data(vm, this) {
-                    rewrite_rule_selector(vm, d, &arg_str(vm, args, 0))?;
+                    let selector = arg_str(vm, args, 0);
+                    rewrite_rule_selector(vm, d, &selector)?;
                 }
                 Ok(js_undef())
             })),
@@ -586,7 +587,8 @@ fn build_nested_rule_obj(
             Some(Box::new(move |_, _, _| Ok(JsValue::from_handle(st)))),
             Some(Box::new(|vm, this, args| {
                 if let Some(d) = read_ref_data(vm, this) {
-                    write_rule_decls(vm, d, &arg_str(vm, args, 0))?;
+                    let css = arg_str(vm, args, 0);
+                    write_rule_decls(vm, d, &css)?;
                 }
                 Ok(js_undef())
             })),
@@ -714,7 +716,8 @@ pub(super) fn build_css_rule_obj(
         })),
         Some(Box::new(|vm, this, args| {
             if let Some(d) = read_ref_data(vm, this) {
-                rewrite_rule_selector(vm, d, &arg_str(vm, args, 0))?;
+                let selector = arg_str(vm, args, 0);
+                rewrite_rule_selector(vm, d, &selector)?;
             }
             Ok(js_undef())
         })),

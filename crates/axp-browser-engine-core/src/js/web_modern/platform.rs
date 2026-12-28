@@ -540,10 +540,11 @@ fn make_opfs_dir_obj(vm: &mut Vm, dir: OpfsDirectory, name: String) -> EcmaResul
                 .as_handle()
                 .and_then(|o| get_prop(vm, o, "recursive").ok())
                 .is_some_and(|v| vm.is_truthy(v));
+            let name = arg_str(vm, args, 0);
             get_this_data::<OpfsDirData>(vm, this)
                 .ok_or_else(|| type_error("invalid dir handle"))?
                 .0
-                .remove_entry(&arg_str(vm, args, 0), rec)
+                .remove_entry(&name, rec)
                 .map_err(|e| dom_exception("NotFoundError", &e.to_string()))?;
             make_resolved_promise(vm, js_undef())
         }),

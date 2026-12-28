@@ -557,7 +557,7 @@ mod tests {
             "synthetic_doc_owners should be empty after parent iframe teardown"
         );
         assert!(
-            crate::js::ecmar_rt::get_vm_data::<crate::js::observer::ObserverStore>(vm)
+            crate::js::ecmar_rt::get_vm_data::<crate::js::mutation_observer::ObserverStore>(vm)
                 .is_none_or(|s| s.entries.is_empty()),
             "un-observed MutationObserver should be dropped on iframe teardown"
         );
@@ -612,7 +612,7 @@ mod tests {
         );
         let vm = realm.realm.as_ref().expect("realm").vm();
         assert!(
-            crate::js::ecmar_rt::get_vm_data::<crate::js::observer::ObserverStore>(vm)
+            crate::js::ecmar_rt::get_vm_data::<crate::js::mutation_observer::ObserverStore>(vm)
                 .is_none_or(|s| s.entries.is_empty()),
             "reset_iframe_for_src should drop un-observed MutationObserver"
         );

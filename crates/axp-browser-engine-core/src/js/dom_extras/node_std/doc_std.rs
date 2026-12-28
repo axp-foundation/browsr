@@ -14,7 +14,7 @@ use crate::js::ecmar_rt::{
 };
 use crate::js::element::{ElementHandle, make_element_object, read_handle_from_value};
 use crate::js::iframe::{ChildFrameDoc, child_window_store_mut, read_doc_id, with_doc_dom};
-use crate::js::web_apis::arg_str_cow;
+use crate::js::web_apis::{arg_str_cow, string_args};
 
 use super::doc_collections::{DocCollectionKind, alloc_doc_all, live_doc_collection};
 
@@ -590,6 +590,7 @@ fn doc_get_elements_by_tag_name_ns(
         check_string_limit(&s, max_bytes, "namespaceURI")?;
         (!s.is_empty()).then_some(s)
     };
+    let args = &string_args(vm, args, &[1])?;
     let local_name = arg_str_cow(vm, args, 1);
     check_string_limit(&local_name, max_bytes, "localName")?;
     let spec = crate::js::live_collections::LiveCollectionSpec::new(

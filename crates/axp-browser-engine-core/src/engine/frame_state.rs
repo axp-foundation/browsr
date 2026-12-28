@@ -66,6 +66,7 @@ pub(super) struct FrameState {
     pub(super) focused_slot: Option<(u32, u32)>,
     pub(super) child_input: super::child_frames::ChildInput,
     pub(super) keys: super::input_edit::KeyState,
+    pub(super) selecting: super::page_select::Selecting,
     pub(super) last_pointer_xy: Option<(u32, u32)>,
     pub(super) hovered_slot: Option<(u32, u32)>,
     pub(super) pointer_down_slot: Option<(u32, u32)>,

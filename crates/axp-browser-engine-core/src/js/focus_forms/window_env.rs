@@ -34,7 +34,7 @@ pub(crate) fn install_section5_apis(
     install_dom_ranges_globals(vm, window, doc)?;
     install_intersection_observer(vm, window)?;
     install_focus_and_invoker_apis(vm, doc, el_proto)?;
-    super::editing::install_editing_apis(vm, doc, el_proto)?;
+    super::input_selection::install_input_selection_apis(vm, el_proto)?;
     super::interaction::install_interaction_apis(vm, window, doc, el_proto)?;
     super::geometry_events::install_geometry_and_event_apis(vm, window)?;
     install_forms_media_table_apis(vm, el_proto)?;
@@ -156,7 +156,7 @@ fn data_transfer_ctor(vm: &mut Vm, _this: JsValue, _args: &[JsValue]) -> EcmaRes
 }
 
 /// Create a `DataTransfer`, with one format and its text when `given` has them.
-pub(super) fn new_data_transfer(vm: &mut Vm, given: Option<(&str, &str)>) -> EcmaResult<Handle> {
+pub(crate) fn new_data_transfer(vm: &mut Vm, given: Option<(&str, &str)>) -> EcmaResult<Handle> {
     let data = given.map(|(format, text)| (format.to_owned(), text.to_owned()));
     let state = DataTransferState {
         data: RefCell::new(data.into_iter().collect()),
@@ -226,8 +226,9 @@ fn attach_data_transfer_accessors(vm: &mut Vm, obj: Handle) -> EcmaResult<()> {
             js_str(vm, &s)
         })),
         Some(Box::new(|vm, this, args| {
+            let value = arg_str(vm, args, 0);
             if let Some(d) = get_this_data::<DataTransferState>(vm, this) {
-                *d.drop_effect.borrow_mut() = arg_str(vm, args, 0);
+                *d.drop_effect.borrow_mut() = value;
             }
             Ok(js_undef())
         })),
@@ -244,8 +245,9 @@ fn attach_data_transfer_accessors(vm: &mut Vm, obj: Handle) -> EcmaResult<()> {
             js_str(vm, &s)
         })),
         Some(Box::new(|vm, this, args| {
+            let value = arg_str(vm, args, 0);
             if let Some(d) = get_this_data::<DataTransferState>(vm, this) {
-                *d.effect_allowed.borrow_mut() = arg_str(vm, args, 0);
+                *d.effect_allowed.borrow_mut() = value;
             }
             Ok(js_undef())
         })),
@@ -313,11 +315,12 @@ fn attach_data_transfer_methods(vm: &mut Vm, obj: Handle) -> EcmaResult<()> {
         obj,
         "clearData",
         Box::new(|vm, this, args| {
+            let is_all = arg(args, 0).is_undefined();
+            let format = data_format(&arg_str(vm, args, 0));
             if let Some(d) = get_this_data::<DataTransferState>(vm, this) {
-                if args.is_empty() || arg(args, 0).is_undefined() {
+                if is_all {
                     d.data.borrow_mut().clear();
                 } else {
-                    let format = data_format(&arg_str(vm, args, 0));
                     d.data.borrow_mut().remove(&format);
                 }
             }

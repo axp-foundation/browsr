@@ -751,15 +751,15 @@ fn worker_set_onerror(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResul
 }
 
 fn update_worker_listener(
-    vm: &Vm,
+    vm: &mut Vm,
     this: JsValue,
     args: &[JsValue],
     add: bool,
 ) -> EcmaResult<JsValue> {
+    let ty = arg_str(vm, args, 0);
     let Some(data) = get_this_data::<WorkerData>(vm, this) else {
         return Ok(js_undef());
     };
-    let ty = arg_str(vm, args, 0);
     let cb = arg(args, 1);
     let list_cell = match ty.as_str() {
         "message" => &data.msg_listeners,

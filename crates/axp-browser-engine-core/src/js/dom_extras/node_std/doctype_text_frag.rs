@@ -11,7 +11,7 @@ use crate::js::element::{
     ElementHandle, make_element_object, require_live_handle, with_live_handle,
 };
 use crate::js::iframe::with_doc_dom;
-use crate::js::web_apis::arg_str_cow;
+use crate::js::web_apis::{arg_str_cow, string_args};
 
 use super::doc_std::{install_document_std_proto, is_real_element};
 
@@ -217,6 +217,7 @@ fn text_get_assigned_slot(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> Ecma
 
 fn fragment_get_element_by_id(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
     let handle = require_live_handle(vm, this)?;
+    let args = &string_args(vm, args, &[0])?;
     let id = arg_str_cow(vm, args, 0);
     if id.is_empty() {
         return Ok(js_null());

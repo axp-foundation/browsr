@@ -11,7 +11,7 @@ use crate::js::dom_bridge::with_bridge;
 use crate::js::ecmar_rt::{
     arg, arg_str, define_method, define_readonly_prop, dom_exception, get_prop, get_this_data,
     get_vm_data, get_vm_data_mut, install_host_data_object, js_num, js_str, make_resolved_promise,
-    set_prop, type_error,
+    set_prop, string_of, type_error,
 };
 use crate::js::fetch_response::ResponseBlobData;
 
@@ -181,7 +181,7 @@ pub(crate) fn make_blob_object(
     Ok(obj)
 }
 
-fn append_blob_part(val: JsValue, out: &mut Vec<u8>, vm: &Vm) {
+fn append_blob_part(val: JsValue, out: &mut Vec<u8>, vm: &mut Vm) {
     if let Some(handle) = val.as_handle() {
         if let Some(blob) = vm.host_data::<BlobData>(handle) {
             out.extend_from_slice(&blob.bytes);
@@ -205,7 +205,7 @@ fn append_blob_part(val: JsValue, out: &mut Vec<u8>, vm: &Vm) {
             _ => {}
         }
     }
-    out.extend_from_slice(vm.format_value(val).as_bytes());
+    out.extend_from_slice(string_of(vm, val).as_bytes());
 }
 
 fn blob_ctor(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {

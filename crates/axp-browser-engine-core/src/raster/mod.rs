@@ -11,6 +11,7 @@ mod inline_paint;
 mod mask_paint;
 mod projection;
 mod scaled;
+mod selection_paint;
 mod text_paint;
 mod transform_paint;
 

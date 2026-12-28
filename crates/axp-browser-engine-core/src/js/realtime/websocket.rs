@@ -183,7 +183,8 @@ pub(super) fn web_socket_ctor(
     _this: JsValue,
     args: &[JsValue],
 ) -> EcmaResult<JsValue> {
-    let url = validate_url(vm, &arg_str(vm, args, 0), &["ws", "wss"], "WebSocket")?;
+    let url = arg_str(vm, args, 0);
+    let url = validate_url(vm, &url, &["ws", "wss"], "WebSocket")?;
     let protocols = parse_protocols(vm, arg(args, 1))?;
     let id = {
         let q = queue_mut(vm)?;

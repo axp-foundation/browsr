@@ -39,6 +39,9 @@ pub(crate) use animate_transitions::{document_get_animations, element_get_animat
 pub(crate) use clipboard::{ClipboardKind, copy_by_key, offer_paste};
 pub(crate) use dialogs::{MAX_DIALOG_EVENTS, drain_vm_dialogs};
 pub(crate) use dom_tools::{document_create_tree_walker, set_tree_walker_proto};
+pub(crate) use editing::{
+    document_exec_command, document_query_command_enabled, document_query_command_supported,
+};
 #[cfg(test)]
 pub(crate) use focus::focus_active_iframe_count;
 pub(crate) use focus::{
@@ -82,13 +85,16 @@ pub(crate) use range_spec::{
     range_set_start_spec, range_surround_contents, resolve_node_handle,
 };
 pub(crate) use range_static::{
-    install_abstract_range_proto, static_range_ctor, store_static_range_proto,
+    install_abstract_range_proto, new_static_range, static_range_ctor, store_static_range_proto,
 };
 pub(crate) use reflect_attrs::{
     mark_script_force_async, radio_group, read_dirty_selected, resolve_url_attr, set_checkedness,
     set_dirty_selected,
 };
 pub(crate) use reset::form_reset;
-pub(crate) use selection::{active_selection_range, set_selection_range};
+pub(crate) use selection::{
+    active_selection_range, publish_selection, report_selection_change, select_by_user,
+    select_document_selection, set_selection_range,
+};
 pub(crate) use validity::form_is_valid;
-pub(crate) use window_env::{cancel_doc_idle_callbacks, install_section5_apis};
+pub(crate) use window_env::{cancel_doc_idle_callbacks, install_section5_apis, new_data_transfer};

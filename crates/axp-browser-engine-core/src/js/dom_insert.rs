@@ -12,14 +12,11 @@ use crate::js::dom_insert_helpers::{
     build_merge_ctx, compute_insert_tree_meta, inspect_insert_handles, notify_removed_ranges,
 };
 use crate::js::dom_ranges::{adopt_node_into_doc, is_fragment_node};
-use crate::js::ecmar_rt::{throw_dom_exception, type_error};
+use crate::js::ecmar_rt::{string_of, throw_dom_exception, type_error};
 use crate::js::element::{ElementHandle, is_ancestor_or_too_deep};
 use crate::js::focus_forms::{notify_ranges_insert, notify_ranges_remove_from_current_parent};
 use crate::js::iframe::with_doc_dom;
 use crate::js::iframe_globals::{cleanup_removed_iframes, collect_removed_iframes};
-use crate::js::observer::{
-    has_active_child_list_observer, record_child_list_mutation_with_siblings,
-};
 
 /// Positioning mode for [`dom_insert_nodes`].
 #[derive(Clone, Debug)]
@@ -53,13 +50,10 @@ enum ExpandedItem {
 struct PreparedPlan {
     noop: bool,
     moved: Vec<ElementHandle>,
-    removed_existing: Vec<ElementHandle>,
     dropped_slots: Vec<u32>,
     removed_iframes: Vec<(u32, u32)>,
     removed_list: Vec<(u32, u32, usize)>,
     insert_idx: usize,
-    previous_sibling: Option<ElementHandle>,
-    next_sibling: Option<ElementHandle>,
     any_script: bool,
     parent_has_shadow: bool,
     parent_connected: bool,
@@ -92,7 +86,7 @@ fn parse_insert_inputs(
             let adopted = adopt_node_into_doc(vm, val, child, parent.doc_id)?;
             inputs.push(InsertInput::Node(adopted));
         } else if allow_strings {
-            let text = vm.format_value(val);
+            let text = string_of(vm, val);
             let limit = match max_bytes {
                 Some(n) => n,
                 None => {
@@ -249,13 +243,13 @@ fn require_direct_child(
     }
 }
 
-fn find_anchor_and_siblings(
+fn find_anchor(
     dom: &SlabDom,
     parent: &ElementHandle,
     mode: &InsertMode,
     moved_slots: &[u32],
     removed_slots: &[u32],
-) -> (Option<u32>, Option<ElementHandle>, Option<ElementHandle>) {
+) -> Option<u32> {
     let children = dom
         .get(parent.slot)
         .map(|n| n.children.as_slice())
@@ -273,18 +267,10 @@ fn find_anchor_and_siblings(
             .position(|&c| c == t.slot)
             .map_or(children.len(), |i| i + 1),
     };
-    let anchor = children[anchor_start..]
+    children[anchor_start..]
         .iter()
-        .copied()
-        .find(|&s| !is_excluded(s));
-    let next_sib = anchor.and_then(|s| handle_of(dom, s, parent.doc_id));
-    let prev_sib = children[..anchor_start]
-        .iter()
-        .rev()
         .copied()
         .find(|&s| !is_excluded(s))
-        .and_then(|s| handle_of(dom, s, parent.doc_id));
-    (anchor, prev_sib, next_sib)
 }
 
 fn compute_insert_index(
@@ -458,7 +444,7 @@ fn plan_and_apply_in_dom(
         .copied()
         .filter(|s| !moved_existing_slots.contains(s))
         .collect();
-    let (anchor, previous_sibling, next_sibling) = find_anchor_and_siblings(
+    let anchor = find_anchor(
         &state.dom,
         parent,
         mode,
@@ -494,13 +480,10 @@ fn plan_and_apply_in_dom(
     Ok(PreparedPlan {
         noop: false,
         moved,
-        removed_existing: existing_removed,
         dropped_slots,
         removed_iframes,
         removed_list,
         insert_idx,
-        previous_sibling,
-        next_sibling,
         any_script,
         parent_has_shadow,
         parent_connected,
@@ -538,13 +521,10 @@ fn empty_noop_plan() -> PreparedPlan {
     PreparedPlan {
         noop: true,
         moved: Vec::new(),
-        removed_existing: Vec::new(),
         dropped_slots: Vec::new(),
         removed_iframes: Vec::new(),
         removed_list: Vec::new(),
         insert_idx: 0,
-        previous_sibling: None,
-        next_sibling: None,
         any_script: false,
         parent_has_shadow: false,
         parent_connected: false,
@@ -654,18 +634,6 @@ pub(crate) fn dom_insert_nodes(
         if plan.parent_has_shadow {
             crate::js::dom_extras::notify_slotchange(vm, &parent);
         }
-    }
-    if has_active_child_list_observer(vm)
-        && (!plan.moved.is_empty() || !plan.removed_existing.is_empty())
-    {
-        record_child_list_mutation_with_siblings(
-            vm,
-            parent,
-            plan.moved,
-            plan.removed_existing,
-            plan.previous_sibling,
-            plan.next_sibling,
-        );
     }
     Ok(())
 }

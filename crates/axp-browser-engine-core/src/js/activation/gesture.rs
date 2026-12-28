@@ -14,9 +14,12 @@ use crate::js::event_ctors::{build_event_object_with_proto, event_proto_by_name,
 use crate::js::events::dispatch_event_args_on_handle;
 use crate::js::focus_forms::{
     ClipboardKind, blur_document, copy_by_key, focus_element, note_user_edit, offer_paste,
+    select_by_user,
 };
 use crate::js::has_inline_handler;
 use crate::js::iframe::with_doc_dom;
+use crate::js::rich_edit::{EditCommand, InputChange, edit_by_user, fire_field_input};
+use crate::selection::PageSelection;
 
 const MAX_ANCESTOR_HOPS: usize = 512;
 
@@ -42,6 +45,8 @@ pub(crate) struct Mouse {
     /// The primary button is down.
     pub(crate) pressed: bool,
     pub(crate) modifiers: WireModifiers,
+    /// Number of presses at the same place. Zero is a click that a script makes.
+    pub(crate) clicks: u8,
 }
 
 /// Input that a script turn delivers to one element.
@@ -84,6 +89,22 @@ pub(crate) enum UserEvent {
     Copy { is_cut: bool },
     /// The person pastes `text`.
     Paste { text: String },
+    /// The person changes the editable element around the target. `keeps_spaces` is set when it
+    /// shows all white space.
+    Edit {
+        command: EditCommand,
+        keeps_spaces: bool,
+    },
+    /// The person changes a text field. The engine does the change after the first event.
+    FieldInput {
+        is_before: bool,
+        change: InputChange,
+    },
+    /// The person selects text in the document. `starts` is set for the first step.
+    Select {
+        selection: Option<PageSelection>,
+        starts: bool,
+    },
     /// The element takes the focus.
     Focus,
     /// The document of the element loses the focus.
@@ -114,7 +135,7 @@ impl UserEvent {
                 any_handler(&["pointerdown", "mousedown", "focus", "focusin"])
             }
             Self::PointerUp { .. } => {
-                any_handler(&["pointerup", "mouseup", "click"])
+                any_handler(&["pointerup", "mouseup", "click", "dblclick"])
                     || has_default_action(dom, slot, "click")
             }
             Self::Click { x, y } => {
@@ -127,6 +148,12 @@ impl UserEvent {
             }
             Self::Copy { is_cut } => any_handler(&[clipboard_kind(*is_cut).event_type()]),
             Self::Paste { .. } => any_handler(&[ClipboardKind::Paste.event_type()]),
+            // The realm does the change itself.
+            Self::Edit { .. } => true,
+            Self::FieldInput { is_before, .. } => {
+                any_handler(&[if *is_before { "beforeinput" } else { "input" }])
+            }
+            Self::Select { starts, .. } => *starts && any_handler(&["selectstart"]),
             Self::Focus => any_handler(&["focus", "focusin"]),
             Self::Blur => any_handler(&["blur", "focusout", "change"]),
             Self::Traverse { .. } => false,
@@ -186,6 +213,7 @@ pub(crate) fn deliver(vm: &mut Vm, target: ElementHandle, event: &UserEvent) -> 
             let target = nearest_element(vm, target)?;
             let mouse = Mouse {
                 at: (*x, *y),
+                clicks: 1,
                 ..Mouse::default()
             };
             pointer_down(vm, &target, &mouse)?;
@@ -194,6 +222,14 @@ pub(crate) fn deliver(vm: &mut Vm, target: ElementHandle, event: &UserEvent) -> 
         }
         UserEvent::Copy { is_cut } => copy_by_key(vm, &target, clipboard_kind(*is_cut)),
         UserEvent::Paste { text } => offer_paste(vm, &target, text),
+        UserEvent::Edit {
+            command,
+            keeps_spaces,
+        } => edit_by_user(vm, &target, command, *keeps_spaces),
+        UserEvent::FieldInput { is_before, change } => {
+            fire_field_input(vm, &target, *is_before, change)
+        }
+        UserEvent::Select { selection, starts } => select_by_user(vm, &target, *selection, *starts),
         UserEvent::Focus => focus_element(vm, &target).map(|()| false),
         UserEvent::Blur => blur_document(vm, target.doc_id).map(|()| false),
         UserEvent::Traverse { key } => {
@@ -405,7 +441,13 @@ fn pointer_up(
         })
     })?;
     match clicked {
-        Some(element) => fire(vm, &element, "click", mouse),
+        Some(element) => {
+            let prevented = fire(vm, &element, "click", mouse)?;
+            if mouse.clicks == 2 {
+                fire(vm, &element, "dblclick", mouse)?;
+            }
+            Ok(prevented)
+        }
         None => Ok(false),
     }
 }
@@ -459,8 +501,12 @@ fn make_event(vm: &mut Vm, kind: &str, mouse: &Mouse, related: JsValue) -> EcmaR
     let event = build_event_object_with_proto(vm, proto, kind, bubbles, bubbles, None, js_null())?;
     set_prop(vm, event, "composed", js_bool(bubbles))?;
     let is_down = kind.ends_with("down");
-    let is_button = is_down || kind.ends_with("up") || kind == "click";
-    let detail = f64::from(u8::from(is_button && !kind.starts_with("pointer")));
+    let is_button = is_down || kind.ends_with("up") || kind.ends_with("click");
+    let detail = if is_button && !kind.starts_with("pointer") {
+        f64::from(mouse.clicks)
+    } else {
+        0.0
+    };
     // `-1` means that no button changed.
     let button = if is_button || !is_pointer { 0.0 } else { -1.0 };
     let pressed = is_down || (!is_button && mouse.pressed);

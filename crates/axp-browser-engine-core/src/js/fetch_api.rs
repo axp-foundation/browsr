@@ -10,7 +10,7 @@ use crate::js::dom_bridge::{check_string_limit, with_bridge};
 use crate::js::ecmar_rt::{
     arg, arg_opt_str, arg_str, get_prop, get_this_data, get_vm_data, make_dom_exception_obj,
     make_pending_promise, make_rejected_promise, make_resolved_promise, make_type_error_obj,
-    pin_internal_gc_root, range_error, set_vm_data, type_error,
+    pin_internal_gc_root, range_error, set_vm_data, string_of, type_error,
 };
 use crate::js::fetch_response::{FetchHeadersData, build_fetch_response_object, reject_type_error};
 use crate::js::gc_roots::{push_gc_root, restore_gc_roots, save_gc_roots};
@@ -178,7 +178,7 @@ fn opt_prop_str(vm: &mut Vm, obj: Handle, key: &str) -> EcmaResult<Option<String
     if val.is_nullish() {
         return Ok(None);
     }
-    Ok(Some(vm.format_value(val)))
+    Ok(Some(string_of(vm, val)))
 }
 
 fn js_string_value(vm: &Vm, val: JsValue) -> Option<String> {
@@ -584,7 +584,7 @@ fn parse_fetch_body_merged(
             if val.is_null() {
                 return Ok(None);
             }
-            let body_str = vm.format_value(val);
+            let body_str = string_of(vm, val);
             check_string_limit(&body_str, max_bytes, "fetch body")?;
             return Ok(Some(body_str.into_bytes()));
         }
@@ -659,7 +659,7 @@ fn parse_fetch_header_pairs(
         let Some(pair_handle) = pair_val.as_handle() else {
             return Ok(Err("fetch header entry must be a [name, value] pair"));
         };
-        let (name, val) = match vm.heap.array(pair_handle) {
+        let (name, val) = match vm.heap.array(pair_handle).map(|elems| elems.to_vec()) {
             Some(elems) => (
                 arg_str(vm, &elems, 0),
                 arg_opt_str(vm, &elems, 1).unwrap_or_default(),
@@ -667,7 +667,7 @@ fn parse_fetch_header_pairs(
             None => {
                 let k = get_prop(vm, pair_handle, "0")?;
                 let v = get_prop(vm, pair_handle, "1")?;
-                (vm.format_value(k), vm.format_value(v))
+                (string_of(vm, k), string_of(vm, v))
             }
         };
         if let Err(msg) = push_fetch_header(&mut out, name, val, max)? {
@@ -696,7 +696,7 @@ fn parse_fetch_header_record(
     let mut out = Vec::with_capacity(keys.len());
     for name in keys {
         let raw_val = get_prop(vm, obj, &name)?;
-        let val = vm.format_value(raw_val);
+        let val = string_of(vm, raw_val);
         if let Err(msg) = push_fetch_header(&mut out, name, val, max)? {
             return Ok(Err(msg));
         }
@@ -743,7 +743,7 @@ pub(crate) fn extract_fetch_input(
             return Ok((coerced, None));
         }
     }
-    let coerced = vm.format_value(input);
+    let coerced = string_of(vm, input);
     if coerced.is_empty() {
         return Err(type_error("fetch requires a URL argument"));
     }

@@ -41,9 +41,10 @@ fn run_viewport_steps(vm: &mut Vm) -> Result<(), CoreEngineError> {
         .map_err(|err| CoreEngineError::Script(err.to_string()))
 }
 
-/// Tell scripts which observed elements came into view or left it.
+/// Tell scripts which observed elements have a new size, came into view, or left it.
 fn run_observer_steps(vm: &mut Vm) -> Result<(), CoreEngineError> {
-    crate::js::focus_forms::run_intersection_steps(vm)
+    crate::js::resize_observer::run_resize_observer_steps(vm)
+        .and_then(|()| crate::js::focus_forms::run_intersection_steps(vm))
         .map_err(|err| CoreEngineError::Script(err.to_string()))
 }
 

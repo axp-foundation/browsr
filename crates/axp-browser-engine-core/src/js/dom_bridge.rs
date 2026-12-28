@@ -569,7 +569,7 @@ pub(crate) fn check_string_limit(value: &str, max_bytes: usize, label: &str) -> 
 
 /// Convert argument `idx` to a string (empty when omitted).
 #[must_use]
-pub(crate) fn read_str_arg(vm: &Vm, args: &[JsValue], idx: usize) -> String {
+pub(crate) fn read_str_arg(vm: &mut Vm, args: &[JsValue], idx: usize) -> String {
     arg_str(vm, args, idx)
 }
 

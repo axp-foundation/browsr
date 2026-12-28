@@ -15,7 +15,6 @@ use crate::js::ecmar_rt::{
 };
 use crate::js::element::{ElementHandle, require_live_handle};
 use crate::js::iframe::with_doc_dom;
-use crate::js::observer::record_attribute_mutation;
 
 #[derive(Clone, Copy)]
 struct NamedNodeMapShared {
@@ -550,7 +549,6 @@ fn named_node_map_remove_named_item(
             "attribute not found on this element",
         ));
     };
-    record_attribute_mutation(vm, handle, &orig_name);
     alloc_attr_object(vm, &orig_name, &value, js_null())
 }
 

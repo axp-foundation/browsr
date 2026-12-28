@@ -6,7 +6,7 @@ use crate::dom::{NO_NODE, NodeKind};
 use crate::js::dom_bridge::{check_string_limit, with_bridge};
 use crate::js::ecmar_rt::{
     arg, arg_bool, arg_str, define_accessor, define_method, get_prop, js_bool, js_num, js_str,
-    js_undef, set_prop,
+    js_undef, set_prop, string_of,
 };
 use crate::js::element::{ElementHandle, require_live_handle};
 use crate::js::events::dispatch_event_on_handle;
@@ -138,7 +138,7 @@ fn data_node_ctor(vm: &mut Vm, args: &[JsValue], comment: bool) -> EcmaResult<Js
     let text = if raw.is_undefined() {
         String::new()
     } else {
-        vm.format_value(raw)
+        string_of(vm, raw)
     };
     let max_bytes = with_bridge(vm, |state| state.limits.max_string_bytes)?;
     let label = if comment { "comment node" } else { "text node" };
@@ -228,7 +228,8 @@ fn dialog_get_return_value(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> Ecm
     if val.is_undefined() {
         js_str(vm, "")
     } else {
-        js_str(vm, &vm.format_value(val))
+        let text = string_of(vm, val);
+        js_str(vm, &text)
     }
 }
 
@@ -261,7 +262,7 @@ fn dialog_close(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsVa
         && !rv_val.is_undefined()
         && let Some(h) = this.as_handle()
     {
-        let rv = vm.format_value(rv_val);
+        let rv = string_of(vm, rv_val);
         let max_bytes = with_bridge(vm, |state| state.limits.max_string_bytes)?;
         check_string_limit(&rv, max_bytes, "dialog returnValue")?;
         let s = js_str(vm, &rv)?;

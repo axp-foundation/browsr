@@ -254,7 +254,11 @@ fn child_paint_context<'a>(
         base_url: page.base_url,
         video_frames: super::media_frames::child_pictures(frame, child),
         canvas_frames: page.canvas_frames,
-        focused_slot: None,
+        focused_slot: frame
+            .child_input
+            .focused
+            .filter(|element| element.frame_id == child.frame_id)
+            .map(|element| element.slot),
         selection_bg: page.selection_bg,
     }
 }

@@ -16,6 +16,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **Autofocus:** A page can put the caret into a field while it loads, with the standard `autofocus` attribute. The focus that a script sets during the first load is kept.
 - **Faster drawing:** Blur filters, inline SVG shapes, and text in large web fonts take much less processor time, with the same pixels.
 
+- **Rich text editors:** Comment boxes, mail, and document editors in web pages work with the keyboard and with their tool bars. Typing, Enter, Backspace, lists, headings, bold, links, and alignment give the same document as in Chrome. Undo and redo work in editors and in text fields. The caret is visible, also in an empty editor, an empty line, and a field in an embedded frame.
+- **Selecting text on a page:** Drag, double-click, triple-click, Shift, and the arrow keys select page text, and the selection is visible. Pages get the matching selection and `dblclick` events.
+
 ### Changed
 
 - **Pages fit the window:** Pages are laid out at the real size of the window and follow each resize, including embedded frames, media queries, and `resize` events. Without a window on screen, `browser.windows.resize` also sets the page size.
@@ -46,6 +49,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **Wheel events:** Pages get the `wheel` event and can use it for their own zoom or pan.
 - **Scrolling and page scripts:** Pages now know how far you scrolled. They get `scroll` and `scrollend` events, the right scroll position, and the right element positions, also inside embedded frames. Mouse events have `pageX`, `pageY`, `offsetX`, and `offsetY`. Before, scripts always saw an unscrolled page.
 - **Endless lists and lazy loading:** `IntersectionObserver` reports when an element comes into view and when it leaves, with thresholds, margins, and scrolling areas. Before, it reported every element as visible once, so lists stopped after their first part.
+- **Editing events:** Editors get `beforeinput` and `input` events that describe the change, and can cancel it.
+- **Layouts that follow the size:** `ResizeObserver` reports each new size of an element, for all box types. Before, it reported once and then never again, so panels and charts kept their first size.
+- **Change records:** `MutationObserver` reports every kind of change with all its details, also changes that the parser and an editor make.
+- **Missing text beside blocks:** Text that stands directly next to a paragraph, list, or other block in the same element is now drawn. Before, it left an empty space.
+- **HTML from a page:** `innerHTML` and `outerHTML` escape text, keep comments, and write elements such as `<br>` without an end tag. Before, a page that read and wrote its own HTML could double its line breaks, or turn plain text into markup.
+- **Objects used as text:** A page can pass an object, such as a `URL`, where the web standard expects text. Before, links and fields got the text `[object Object]`.
 - **F5 key:** F5 and Ctrl+F5 reload the page, as Ctrl+R does. Before, they did nothing.
 - **Pages in older text encodings:** Pages in Latin-1, Shift JIS, and the other encodings of the web standard load with the right characters. Before, one byte outside UTF-8 stopped the whole page.
 - **Back and forward buttons:** Back and Forward are gray and do nothing when the tab has no page to go to. The menus, keyboard shortcuts, screen reader actions, and the control list for agents follow the same state.

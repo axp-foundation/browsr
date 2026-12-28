@@ -15,7 +15,6 @@ use crate::js::ecmar_rt::{
 };
 use crate::js::element::{ElementHandle, require_live_handle};
 use crate::js::iframe::with_doc_dom;
-use crate::js::observer::record_attribute_mutation;
 
 /// Backing reference stored as [`HostData`] on `DOMTokenList` objects.
 #[derive(Clone, Debug)]
@@ -449,7 +448,6 @@ fn token_list_set_value(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaRes
             state.dom_mutated = true;
         }
     })?;
-    record_attribute_mutation(vm, handle, attr);
     Ok(js_undef())
 }
 
@@ -519,9 +517,7 @@ fn class_list_add(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<Js
         }
         Ok(true)
     })?;
-    if outcome? {
-        record_attribute_mutation(vm, handle, attr);
-    }
+    outcome?;
     Ok(js_undef())
 }
 
@@ -567,9 +563,7 @@ fn class_list_remove(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult
         }
         Ok(true)
     })?;
-    if outcome? {
-        record_attribute_mutation(vm, handle, attr);
-    }
+    outcome?;
     Ok(js_undef())
 }
 
@@ -631,14 +625,12 @@ fn class_list_replace(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResul
         }
         Ok((true, true))
     })?;
-    let (replaced, changed) = outcome?;
-    if changed {
-        record_attribute_mutation(vm, handle, attr);
-    }
+    let (replaced, _) = outcome?;
     Ok(js_bool(replaced))
 }
 
 fn class_list_contains(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
+    let args = &crate::js::web_apis::string_args(vm, args, &[0])?;
     let token = crate::js::web_apis::arg_str_cow(vm, args, 0);
     let token_str = token.as_ref();
     let max_bytes = with_bridge(vm, |state| state.limits.max_string_bytes)?;

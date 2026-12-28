@@ -229,7 +229,8 @@ pub(crate) fn child_loc_set_href(
             "location.href",
         ));
     }
-    let raw = crate::js::location::resolve_for_caller(vm, arg_str(vm, args, 0));
+    let raw = arg_str(vm, args, 0);
+    let raw = crate::js::location::resolve_for_caller(vm, raw);
     let current = read_child_loc_url(vm, this);
     let base = read_child_base_url(vm, this).unwrap_or_else(|| current.clone());
     let raw = compute_next_href(&base, raw);

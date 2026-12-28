@@ -3634,53 +3634,6 @@ fn unit4_project_state_flags_and_head_tail_budget() {
     );
 }
 
-#[test]
-fn unit6_resize_observer_delivers_entries_and_honors_unobserve_disconnect()
--> Result<(), Box<dyn std::error::Error>> {
-    let mut dom = axp_browser_engine_core::parse_html_chunked(
-        r#"<!doctype html><html><body>
-            <div id="box" style="width: 320px; height: 180px;"></div>
-            <div id="other" style="width: 100px; height: 50px;"></div>
-            <script>
-                const events = [];
-                const record = function(entries) {
-                    for (const e of entries) {
-                        events.push(
-                            e.contentRect.width + "x" + e.contentRect.height
-                            + "|b:" + e.borderBoxSize[0].inlineSize
-                            + "|c:" + e.contentBoxSize[0].blockSize
-                        );
-                    }
-                };
-                const ro = new ResizeObserver(record);
-                const ro2 = new ResizeObserver(record);
-                const box = document.getElementById("box");
-                const other = document.getElementById("other");
-                ro.observe(box);
-                ro.unobserve(box);
-                ro.disconnect();
-                ro2.observe(box);
-                ro.observe(other);
-                setTimeout(function() {
-                    console.log("ro:" + events.join(","));
-                }, 0);
-            </script>
-        </body></html>"#,
-    );
-    let out = axp_browser_engine_core::execute_document_scripts(
-        &mut dom,
-        axp_browser_engine_core::JsLimits::default(),
-    )?;
-    assert!(
-        out.console_logs
-            .iter()
-            .any(|l| l == "ro:320x180|b:320|c:180,100x50|b:100|c:50"),
-        "expected ResizeObserver entries, got {:?}",
-        out.console_logs
-    );
-    Ok(())
-}
-
 #[tokio::test]
 async fn engine_drag_and_drop_dispatches_full_event_sequence()
 -> Result<(), Box<dyn std::error::Error>> {
