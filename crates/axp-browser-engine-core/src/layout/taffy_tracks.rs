@@ -374,11 +374,16 @@ pub(super) fn apply_grid_tracks_and_flow(
     };
     out.grid_template_columns = translate_tracks(tpl_cols);
     out.grid_template_rows = translate_tracks(tpl_rows);
-    let w_indef = style.intrinsic_size_for(0) != ComputedStyle::INTRINSIC_NONE
-        && style.intrinsic_size_for(0) != ComputedStyle::INTRINSIC_STRETCH
+    let w_indef = matches!(
+        style.width,
+        Length::MinContent | Length::MaxContent | Length::FitContent(_)
+    ) || (style.intrinsic_size_for(0) != ComputedStyle::INTRINSIC_NONE
+        && style.intrinsic_size_for(0) != ComputedStyle::INTRINSIC_STRETCH)
         || is_shrink_to_fit_grid(style);
-    let h_indef = style.height == Length::Auto
-        && style.intrinsic_size_for(3) != ComputedStyle::INTRINSIC_STRETCH;
+    let h_indef = matches!(
+        style.height,
+        Length::Auto | Length::MinContent | Length::MaxContent | Length::FitContent(_)
+    ) && style.intrinsic_size_for(3) != ComputedStyle::INTRINSIC_STRETCH;
     let (auto_cols, auto_rows, col_indef, row_indef) = if vertical_grid {
         (
             &style.grid_auto_rows,
@@ -483,6 +488,21 @@ pub(super) fn translate_box_style(
     } else {
         (style.grid_column, style.grid_row)
     };
+    let margin = if is_root {
+        [Length::Px(0.0); 4]
+    } else {
+        style.margin_lengths
+    };
+    let borders = style.border_sides.used_widths();
+    let width = dimension_from_length(style.width, style.intrinsic_size_for(0), viewport, calc);
+    let height = dimension_from_length(style.height, style.intrinsic_size_for(3), viewport, calc);
+    let mut size_limit = |bit: u8, len: Length, horizontal: bool| {
+        if style.stretch_size_flags & bit != 0 {
+            stretch_size_limit(style, margin, borders, horizontal, viewport, calc)
+        } else {
+            to_size_limit(len, viewport, calc)
+        }
+    };
     let mut out = taffy::Style {
         display,
         box_sizing: if style.border_box_sizing {
@@ -490,22 +510,14 @@ pub(super) fn translate_box_style(
         } else {
             taffy::BoxSizing::ContentBox
         },
-        size: taffy::Size {
-            width: dimension_from_length(style.width, style.intrinsic_size_for(0), viewport, calc),
-            height: dimension_from_length(
-                style.height,
-                style.intrinsic_size_for(3),
-                viewport,
-                calc,
-            ),
-        },
+        size: taffy::Size { width, height },
         min_size: taffy::Size {
-            width: to_size_limit(style.min_width, viewport, calc),
-            height: to_size_limit(style.min_height, viewport, calc),
+            width: size_limit(1 << 0, style.min_width, true),
+            height: size_limit(1 << 2, style.min_height, false),
         },
         max_size: taffy::Size {
-            width: to_size_limit(style.max_width, viewport, calc),
-            height: to_size_limit(style.max_height, viewport, calc),
+            width: size_limit(1 << 1, style.max_width, true),
+            height: size_limit(1 << 3, style.max_height, false),
         },
         overflow: taffy::Point {
             x: map_overflow(style.overflow_x),
@@ -516,14 +528,9 @@ pub(super) fn translate_box_style(
         grid_row: map_grid_placement(grid_row),
         ..Default::default()
     };
-    let margin = if is_root {
-        [Length::Px(0.0); 4]
-    } else {
-        style.margin_lengths
-    };
     apply_box_edges_with_borders(
         &mut out,
-        style.border_sides.used_widths(),
+        borders,
         margin,
         style.padding_lengths,
         viewport,
@@ -534,6 +541,60 @@ pub(super) fn translate_box_style(
         apply_named_grid_area(&mut out, style, parent_style, parent_display);
     }
     out
+}
+
+fn stretch_size_limit(
+    style: &ComputedStyle,
+    margin: [Length; 4],
+    borders: [f32; 4],
+    horizontal: bool,
+    viewport: super::tree::Viewport,
+    calc: &mut super::layout_arena::CalcTable,
+) -> taffy::LengthPercentageAuto {
+    let (s0, s1) = if horizontal { (3, 1) } else { (0, 2) };
+    let mut px_deduct = 0.0_f32;
+    let mut pct_deduct = 0.0_f32;
+    let mut accum = |len: Length, clamp_non_neg: bool| match len {
+        Length::Px(px) if px.is_finite() => {
+            px_deduct += if clamp_non_neg { px.max(0.0) } else { px };
+        }
+        Length::Percent(pct) if pct.is_finite() => {
+            pct_deduct += if clamp_non_neg { pct.max(0.0) } else { pct };
+        }
+        Length::Calc { px, pct } => {
+            if px.is_finite() {
+                px_deduct += px;
+            }
+            if pct.is_finite() {
+                pct_deduct += pct;
+            }
+        }
+        other => {
+            if let Some(vp) = other.resolve_viewport_px(viewport.width, viewport.height)
+                && vp.is_finite()
+            {
+                px_deduct += if clamp_non_neg { vp.max(0.0) } else { vp };
+            }
+        }
+    };
+    accum(margin[s0], false);
+    accum(margin[s1], false);
+    if !style.border_box_sizing {
+        accum(style.padding_lengths[s0], true);
+        accum(style.padding_lengths[s1], true);
+        let b0 = if borders[s0].is_finite() {
+            borders[s0].max(0.0)
+        } else {
+            0.0
+        };
+        let b1 = if borders[s1].is_finite() {
+            borders[s1].max(0.0)
+        } else {
+            0.0
+        };
+        px_deduct += b0 + b1;
+    }
+    taffy::LengthPercentageAuto::calc(calc.insert(-px_deduct, 100.0 - pct_deduct, true))
 }
 
 fn dimension_from_length(
