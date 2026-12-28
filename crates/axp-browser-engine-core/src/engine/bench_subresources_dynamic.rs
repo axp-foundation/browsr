@@ -336,6 +336,7 @@ pub(super) fn dispatch_dynamic_image_event_on_agents(
     }
     let child_limits = super::agent_routing::child_agent_limits(limits);
     let parent_tree = frame.frame_tree.clone();
+    let shared_images = frame.shared_images_snapshot();
     let raf_mode = frame.js_raf_mode;
     let farbling_seed = frame.js_farbling_seed;
     let mut outbound = Vec::new();
@@ -345,7 +346,8 @@ pub(super) fn dispatch_dynamic_image_event_on_agents(
         let mut ls_snapshot = None;
         if let Some(agent) = frame.agent_pool.get_agent_mut(&key) {
             let before_ls = agent.local_storage.clone();
-            let turn_state = super::agent_routing::take_agent_turn_state(agent, &parent_tree);
+            let mut turn_state = super::agent_routing::take_agent_turn_state(agent, &parent_tree);
+            turn_state.images = shared_images.clone();
             let (returned, dispatch_res) = agent.actor.dispatch_dom_event(
                 turn_state,
                 slot_idx,

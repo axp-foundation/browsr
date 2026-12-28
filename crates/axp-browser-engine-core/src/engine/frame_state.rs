@@ -191,6 +191,14 @@ impl FrameState {
         self.styles_dirty = false;
     }
 
+    pub(super) fn shared_images_snapshot(
+        &self,
+    ) -> Option<(u64, Arc<crate::images::DecodedImageCache>)> {
+        self.shared_images
+            .as_ref()
+            .map(|cache| (self.resource_epoch, Arc::clone(cache)))
+    }
+
     pub(super) fn layout_resources(&self) -> crate::js::LayoutResources {
         crate::js::LayoutResources {
             images: self.shared_images.clone(),
@@ -297,7 +305,7 @@ pub(super) fn take_frame_turn(
         layout_resources: frame.layout_resources(),
         shared_layout: None,
         font_faces: None,
-        images: None,
+        images: frame.shared_images_snapshot(),
     }
 }
 

@@ -181,6 +181,7 @@ impl CoreRenderer {
             self.image_cache_snapshot =
                 Some((self.image_cache_epoch, std::sync::Arc::clone(&snap)));
             if let Some(frame) = self.frames.get_mut(&frame_id) {
+                frame.resource_epoch = frame.resource_epoch.wrapping_add(1);
                 frame.shared_images = Some(snap);
             }
         }

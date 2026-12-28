@@ -221,12 +221,12 @@ impl CoreRenderer {
                 .image_cache
                 .insert_or_decode(key, &completed.body)
                 .is_ok();
-        if decoded_ok {
+        let image_snap = decoded_ok.then(|| {
             self.image_cache_epoch = self.image_cache_epoch.saturating_add(1);
             let snap = std::sync::Arc::new(self.image_cache.clone());
-            self.image_cache_snapshot =
-                Some((self.image_cache_epoch, std::sync::Arc::clone(&snap)));
-        }
+            self.image_cache_snapshot = Some((self.image_cache_epoch, Arc::clone(&snap)));
+            snap
+        });
         let ev = if decoded_ok { "load" } else { "error" };
         let limits = self.active_js_limits();
         if let Some(frame_id) = target_frame_id(&completed.headers, self.last_active_frame_id)
@@ -239,10 +239,10 @@ impl CoreRenderer {
             frame.pending_image_urls.retain(|candidate| {
                 candidate != &raw_url && resolve_url_against_base(&base_url, candidate) != resolved
             });
-            if decoded_ok {
+            if let Some(snap) = image_snap {
                 frame.layout_dirty = true;
                 frame.resource_epoch = frame.resource_epoch.wrapping_add(1);
-                frame.shared_images = Some(Arc::new(self.image_cache.clone()));
+                frame.shared_images = Some(snap);
             }
             let ls_key = frame.storage_key();
             let origin = ls_key.1.clone();
