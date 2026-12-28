@@ -639,7 +639,6 @@ fn classify_element(
         (Some("inline-grid"), _) if blockify => BoxKind::Grid,
         (Some("inline-grid"), _) => BoxKind::InlineGrid,
         (_, Display::Grid) => BoxKind::Grid,
-        (Some("inline-table"), _) | (_, Display::Table) => BoxKind::Table,
         (Some("table-row-group" | "table-header-group" | "table-footer-group"), _) => {
             BoxKind::TableSection
         }
@@ -647,6 +646,7 @@ fn classify_element(
         (_, Display::TableCell) | (Some("table-cell"), _) => BoxKind::TableCell,
         (Some("table-caption"), _) => BoxKind::TableCaption,
         (Some("table-column-group" | "table-column"), _) => BoxKind::Block,
+        (Some("inline-table"), _) | (_, Display::Table) => BoxKind::Table,
         (_, Display::Inline) if blockify => BoxKind::Block,
         (_, Display::Inline) => BoxKind::Inline,
         (_, Display::FlowRoot) => BoxKind::Block,
