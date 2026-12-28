@@ -1,13 +1,42 @@
 //! Phase 2 (infallible mutation) helpers for local [`BoxTree`] subtree splicing.
 
-use crate::css::{Float, PseudoStyleMap, StyleMap};
+use crate::css::{Float, PseudoElementKind, PseudoStyleMap, StyleMap, style_eq_bits};
 use crate::dom::SlabDom;
 use crate::images::DecodedImageCache;
 
 use super::build::{Frame, finalize_frame, is_whitespace_text, visit_child_slot};
 use super::cache::{CachedBoxTree, FragmentCache};
 use super::splice::ContainerPlan;
-use super::tree::{ABSENT_BOX, BoxId, BoxKind, BoxTree, FormattingContext, LayoutBoxNode};
+use super::tree::{
+    ABSENT_BOX, BoxId, BoxKind, BoxTree, FormattingContext, LayoutBoxNode, PseudoKind,
+};
+
+impl CachedBoxTree {
+    /// Update `tree.pseudo_styles` from `pseudo_styles` on style-only reuse and return
+    /// every owning DOM slot whose `::before`/`::after`/`::marker` style changed.
+    pub(crate) fn sync_pseudo_styles(&mut self, pseudo_styles: &PseudoStyleMap) -> Vec<u32> {
+        let mut changed_slots = Vec::new();
+        for (&(slot, kind), style) in pseudo_styles {
+            let pk = match kind {
+                PseudoElementKind::Before => PseudoKind::Before,
+                PseudoElementKind::After => PseudoKind::After,
+                PseudoElementKind::Marker => PseudoKind::Marker,
+                _ => continue,
+            };
+            let key = (slot, pk);
+            let unchanged = self
+                .tree
+                .pseudo_styles
+                .get(&key)
+                .is_some_and(|old| style_eq_bits(old, style));
+            if !unchanged {
+                self.tree.pseudo_styles.insert(key, style.clone());
+                changed_slots.push(slot);
+            }
+        }
+        changed_slots
+    }
+}
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn apply_container_splice(
@@ -63,8 +92,8 @@ pub(super) fn apply_container_splice(
 /// that hides a dirty relayout boundary.
 pub(super) fn mark_box_dirty_to_root(tree: &BoxTree, cache: &mut FragmentCache, box_id: BoxId) {
     cache.ensure_capacity(tree.len());
-    // Mark pseudo/marker children (including markers wrapped in an AnonymousBlock)
-    // so font-size/line-height changes on the owning element never leave stale markers.
+    // Mark pseudo/marker children and every direct AnonymousBlock child so
+    // inherited container styles (text-align, font-size, line-height) never stay stale.
     for &cid in tree.children(box_id) {
         let Some(cn) = tree.get(cid) else {
             continue;
@@ -72,15 +101,11 @@ pub(super) fn mark_box_dirty_to_root(tree: &BoxTree, cache: &mut FragmentCache, 
         if cn.pseudo.is_some() {
             cache.mark_dirty_single(cid);
         } else if cn.kind == BoxKind::AnonymousBlock {
-            let mut has_pseudo = false;
+            cache.mark_dirty_single(cid);
             for &gcid in tree.children(cid) {
                 if tree.get(gcid).is_some_and(|gn| gn.pseudo.is_some()) {
                     cache.mark_dirty_single(gcid);
-                    has_pseudo = true;
                 }
-            }
-            if has_pseudo {
-                cache.mark_dirty_single(cid);
             }
         }
     }
