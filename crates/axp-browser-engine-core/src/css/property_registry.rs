@@ -35,6 +35,16 @@ pub struct RegisteredProperty {
     pub inherits: bool,
     /// Optional initial value used as fallback when unset or invalid.
     pub initial_value: Option<String>,
+    /// Cascade layer rank (`None` means unlayered, which beats any layered definition).
+    pub layer_rank: Option<usize>,
+}
+
+fn layer_precedence_ge(incoming: Option<usize>, existing: Option<usize>) -> bool {
+    match (incoming, existing) {
+        (None, _) => true,
+        (Some(_), None) => false,
+        (Some(a), Some(b)) => a >= b,
+    }
 }
 
 /// Registry of `@property --name` rules parsed within a stylesheet cascade.
@@ -58,6 +68,16 @@ impl PropertyRegistry {
 
     /// Parse an `@property` prelude (`--name`) and declaration block, registering it if valid.
     pub fn parse_and_register(&mut self, prelude: &str, block: &str) -> bool {
+        self.parse_and_register_in_layer(prelude, block, None)
+    }
+
+    /// Parse an `@property` rule in `layer_rank`, overwriting only when precedence is >= existing.
+    pub fn parse_and_register_in_layer(
+        &mut self,
+        prelude: &str,
+        block: &str,
+        layer_rank: Option<usize>,
+    ) -> bool {
         let name = prelude.trim();
         if !name.starts_with("--") || name.len() <= 2 {
             return false;
@@ -105,17 +125,30 @@ impl PropertyRegistry {
             return false;
         }
 
-        self.props.insert(
-            name.to_owned(),
-            RegisteredProperty {
-                name: name.to_owned(),
-                syntax,
-                inherits,
-                initial_value,
-            },
-        );
-        self.rebuild_indices();
+        let incoming = RegisteredProperty {
+            name: name.to_owned(),
+            syntax,
+            inherits,
+            initial_value,
+            layer_rank,
+        };
+        if self.insert_with_precedence(incoming) {
+            self.rebuild_indices();
+        }
         true
+    }
+
+    fn insert_with_precedence(&mut self, incoming: RegisteredProperty) -> bool {
+        let should_replace = match self.props.get(&incoming.name) {
+            None => true,
+            Some(existing) => layer_precedence_ge(incoming.layer_rank, existing.layer_rank),
+        };
+        if should_replace {
+            self.props.insert(incoming.name.clone(), incoming);
+            true
+        } else {
+            false
+        }
     }
 
     /// Look up a registered custom property definition by name.
@@ -135,15 +168,20 @@ impl PropertyRegistry {
         self.props.iter()
     }
 
-    /// Merge all definitions from `other` into `self`, overwriting matching names.
-    pub(crate) fn merge_from(&mut self, other: &Self) {
+    /// Merge all definitions from `other` into `self` honoring cascade layer precedence.
+    pub(crate) fn merge_from(&mut self, other: &Self, rank_map: &[usize]) {
         if other.props.is_empty() {
             return;
         }
-        for (name, def) in &other.props {
-            self.props.insert(name.clone(), def.clone());
+        let mut changed = false;
+        for def in other.props.values() {
+            let mut mapped = def.clone();
+            mapped.layer_rank = def.layer_rank.and_then(|r| rank_map.get(r).copied());
+            changed |= self.insert_with_precedence(mapped);
         }
-        self.rebuild_indices();
+        if changed {
+            self.rebuild_indices();
+        }
     }
 
     pub(super) fn non_inherited(&self) -> &[(Arc<str>, Option<Arc<str>>)] {
