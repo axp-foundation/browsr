@@ -165,6 +165,43 @@ pub(super) fn build_or_update_doc_layout(
         self_roots.extend(dirty_slots);
         (&mut self_roots, child_list_roots.as_slice())
     });
+    build_and_verify_rebuild(
+        doc_id,
+        state,
+        env,
+        styles,
+        pseudo_styles,
+        &extra,
+        vm_font_faces,
+        vm_images,
+        prev.as_ref(),
+        transfer_dirty,
+        !full_dirty && !restyle.full_restyle,
+        key,
+        structure_epoch,
+        prev_runs,
+        vp,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_and_verify_rebuild(
+    doc_id: Option<u32>,
+    state: &crate::js::dom_bridge::DomBridgeState,
+    env: &MediaEnv,
+    styles: Arc<StyleMap>,
+    pseudo_styles: PseudoStyleMap,
+    extra: &[&str],
+    vm_font_faces: Option<&FontFaceRegistry>,
+    vm_images: Option<&DecodedImageCache>,
+    prev: Option<&DocLayoutEntry>,
+    transfer_dirty: Option<(&mut Vec<u32>, &[u32])>,
+    allow_verify: bool,
+    key: LayoutCacheKey,
+    structure_epoch: u64,
+    prev_runs: u64,
+    vp: Viewport,
+) -> DocLayoutEntry {
     let (cbt, placed, transferred) = rebuild_and_layout_box_tree(
         doc_id,
         state,
@@ -172,7 +209,7 @@ pub(super) fn build_or_update_doc_layout(
         &pseudo_styles,
         vm_font_faces,
         vm_images,
-        prev.as_ref(),
+        prev,
         transfer_dirty,
         vp,
     );
@@ -189,11 +226,11 @@ pub(super) fn build_or_update_doc_layout(
         relayout_runs: prev_runs.saturating_add(1),
     };
     maybe_verify_layout_reuse(
-        transferred || (!full_dirty && !restyle.full_restyle),
+        transferred || allow_verify,
         doc_id,
         state,
         env,
-        &extra,
+        extra,
         vm_font_faces,
         vm_images,
         vp,
