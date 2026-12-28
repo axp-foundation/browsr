@@ -782,8 +782,10 @@ mod tests {
             format!("http://{addr}/"),
         );
         let sideband = host.endpoints.sideband_endpoint.clone().expect("sideband");
-        let axp_browser_shell::SidebandEndpoint::Tcp(sideband) = sideband else {
-            panic!("expected tcp sideband endpoint, got {sideband:?}");
+        let sideband = match sideband {
+            axp_browser_shell::SidebandEndpoint::Tcp(sideband) => sideband,
+            #[cfg(not(target_os = "macos"))]
+            other => panic!("expected tcp sideband endpoint, got {other:?}"),
         };
         let mut client =
             TcpSidebandClient::connect_authenticated(sideband, &host.endpoints.surface_token)
