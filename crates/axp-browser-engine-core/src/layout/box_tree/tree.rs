@@ -202,6 +202,8 @@ pub struct TableColSpec {
     pub span: u32,
     /// Declared column width (`Length::Auto` when unspecified).
     pub width: Length,
+    /// Effective multiplicative CSS `zoom` factor inherited from the table and column group.
+    pub zoom: f32,
 }
 
 /// Classification of a replaced or form-control element.

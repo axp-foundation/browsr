@@ -9,7 +9,10 @@ use crate::css::{
 use crate::dom::{NodeKind, NodeSlot, ShadowMode, SlabDom};
 use crate::images::DecodedImageCache;
 
-use super::build_meta::{collect_select_options, collect_table_col_specs, record_element_metadata};
+use super::build_meta::{
+    collect_select_options, collect_table_col_specs, is_table_col, is_table_col_group,
+    record_element_metadata,
+};
 use super::build_pseudo::{alloc_marker_box, alloc_pseudo_box};
 use super::tree::{
     ABSENT_BOX, BoxId, BoxKind, BoxTree, FormattingContext, HtmlLayoutHint, LayoutBoxNode,
@@ -219,9 +222,7 @@ fn visit_child_slot(
         push_dom_children(stack, dom, child_slot);
         return;
     }
-    if let Some(tag) = slot.tag()
-        && (tag.eq_ignore_ascii_case("col") || tag.eq_ignore_ascii_case("colgroup"))
-    {
+    if is_table_col_group(slot, style) || is_table_col(slot, style) {
         let table_box_id = stack.iter().rev().find_map(|f| {
             let id = f.box_id?;
             tree.get(id)
@@ -229,7 +230,6 @@ fn visit_child_slot(
                 .then_some(id)
         });
         collect_table_col_specs(dom, child_slot, styles, table_box_id, tree);
-        return;
     }
     let Some(box_node) = make_element_box_node(slot, style) else {
         return;
@@ -646,6 +646,7 @@ fn classify_element(
         (_, Display::TableRow) | (Some("table-row"), _) => BoxKind::TableRow,
         (_, Display::TableCell) | (Some("table-cell"), _) => BoxKind::TableCell,
         (Some("table-caption"), _) => BoxKind::TableCaption,
+        (Some("table-column-group" | "table-column"), _) => BoxKind::Block,
         (_, Display::Inline) if blockify => BoxKind::Block,
         (_, Display::Inline) => BoxKind::Inline,
         (_, Display::FlowRoot) => BoxKind::Block,
