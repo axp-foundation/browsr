@@ -782,9 +782,11 @@ mod tests {
             format!("http://{addr}/"),
         );
         let sideband = host.endpoints.sideband_endpoint.clone().expect("sideband");
+        #[cfg(target_os = "macos")]
+        let axp_browser_shell::SidebandEndpoint::Tcp(sideband) = sideband;
+        #[cfg(not(target_os = "macos"))]
         let sideband = match sideband {
             axp_browser_shell::SidebandEndpoint::Tcp(sideband) => sideband,
-            #[cfg(not(target_os = "macos"))]
             other => panic!("expected tcp sideband endpoint, got {other:?}"),
         };
         let mut client =
