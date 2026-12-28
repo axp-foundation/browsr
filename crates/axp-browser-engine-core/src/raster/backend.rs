@@ -244,8 +244,14 @@ pub(super) fn render_scene(
                 inline_owned_slots.insert(frag.dom_slot);
             }
         }
-        let pushed_clip = if b.clip_rect.is_some() {
-            ctx.push_clip_rect(&rect);
+        let pushed_clip = if let Some(cr) = b.clip_rect {
+            let clipped = KRect::new(
+                f64::from((cr.x - viewport.scroll_x) * sx),
+                f64::from((cr.y - viewport.scroll_y) * sy),
+                f64::from((cr.x + cr.width - viewport.scroll_x) * sx),
+                f64::from((cr.y + cr.height - viewport.scroll_y) * sy),
+            );
+            ctx.push_clip_rect(&clipped);
             true
         } else {
             false
@@ -507,7 +513,16 @@ pub(super) fn paint_single_box_unfiltered(
             scale_min,
         );
     }
-    paint_box_media(ctx, b, style, rect, radii, resources);
+    paint_box_media(
+        ctx,
+        b,
+        style,
+        rect,
+        &border_sides,
+        scale_min,
+        radii,
+        resources,
+    );
     paint_box_borders(
         ctx,
         b,
@@ -593,11 +608,14 @@ pub(super) fn paint_box_background(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn paint_box_media(
     ctx: &mut RenderContext,
     b: &LayoutBox,
     style: Option<&crate::css::ComputedStyle>,
     rect: KRect,
+    border_sides: &BorderSides,
+    scale_min: f32,
     radii: ScaledRadii,
     resources: &SceneResources<'_, '_, '_>,
 ) {
@@ -612,21 +630,36 @@ fn paint_box_media(
     let Some(tag) = slot.tag() else {
         return;
     };
+    let [bt, br, bb, bl] = border_sides.used_widths().map(|w| f64::from(w * scale_min));
+    let (pt, pr, pb, pl) = style.map_or((0.0, 0.0, 0.0, 0.0), |st| {
+        (
+            f64::from(st.padding.top.max(0.0) * scale_min),
+            f64::from(st.padding.right.max(0.0) * scale_min),
+            f64::from(st.padding.bottom.max(0.0) * scale_min),
+            f64::from(st.padding.left.max(0.0) * scale_min),
+        )
+    });
+    let content_rect = KRect::new(
+        rect.x0 + bl + pl,
+        rect.y0 + bt + pt,
+        (rect.x1 - br - pr).max(rect.x0 + bl + pl),
+        (rect.y1 - bb - pb).max(rect.y0 + bt + pt),
+    );
     if tag.eq_ignore_ascii_case("img")
         && let Some(images) = resources.images
         && let Some(src) = slot.attr("src")
         && let Some(decoded) = images.peek_resolved(resources.base_url, src)
     {
-        draw_decoded_image_with_fit(ctx, &decoded, rect, obj_fit, obj_pos, b.opacity);
+        draw_decoded_image_with_fit(ctx, &decoded, content_rect, obj_fit, obj_pos, b.opacity);
     } else if tag.eq_ignore_ascii_case("svg") {
         let svg_color = style.and_then(|st| st.color).or(b.color);
-        paint_svg_box(ctx, dom, b.slot_index, rect, svg_color, b.opacity);
+        paint_svg_box(ctx, dom, b.slot_index, content_rect, svg_color, b.opacity);
     } else if tag.eq_ignore_ascii_case("video") {
         paint_video_box(
             ctx,
             slot,
             b.slot_index,
-            rect,
+            content_rect,
             radii,
             obj_fit,
             obj_pos,
@@ -637,7 +670,7 @@ fn paint_box_media(
         && let Some(canvas_frames) = resources.canvas_frames
         && let Some((cw, ch, rgba)) = canvas_frames.get(&b.slot_index)
     {
-        let _ = draw_raw_rgba_frame(ctx, *cw, *ch, rgba, rect, b.opacity);
+        let _ = draw_raw_rgba_frame(ctx, *cw, *ch, rgba, content_rect, b.opacity);
     }
 }
 
@@ -977,6 +1010,118 @@ mod tests {
         assert!(
             px[0] > 20 && px[2] > 20,
             "expected red+blue blend at seam under backdrop-filter: blur(8px), got {px:?}"
+        );
+    }
+
+    #[test]
+    fn invalid_var_color_light_dark_scheme_and_replaced_content_box() {
+        let html = r##"<!doctype html><html><head><style>
+            html { color-scheme: dark; background: #000000; color: #ffffff; --on-surf: light-dark(#1f1f1f, #e3e3e3); }
+            a.badvar { color: var(--does-not-exist); }
+            .icon { color: var(--on-surf); }
+        </style></head><body style="margin:0">
+            <a id="lnk" class="badvar" href="#x">Link</a>
+            <div id="ico" class="icon">Icon</div>
+            <img id="pic" width="80" height="40" src="solid.svg" style="position:absolute;left:10px;top:10px;padding:10px 0 10px 0;background:#ff0000">
+        </body></html>"##;
+        let dom = parse_html_chunked(html);
+        let styles = compute_styles(&dom);
+        let lnk = (0..dom.len() as u32)
+            .find(|&i| dom.get(i).and_then(|s| s.attr("id")) == Some("lnk"))
+            .expect("lnk");
+        let ico = (0..dom.len() as u32)
+            .find(|&i| dom.get(i).and_then(|s| s.attr("id")) == Some("ico"))
+            .expect("ico");
+        assert_eq!(
+            styles.get(&lnk).and_then(|s| s.color),
+            Some(Color {
+                r: 255,
+                g: 255,
+                b: 255,
+                a: 255
+            }),
+            "invalid var() on color must act as unset and inherit #ffffff instead of UA link blue"
+        );
+        assert_eq!(
+            styles.get(&ico).and_then(|s| s.color),
+            Some(Color {
+                r: 0xE3,
+                g: 0xE3,
+                b: 0xE3,
+                a: 255
+            }),
+            "light-dark() must pick dark value #e3e3e3 when ancestor sets color-scheme: dark"
+        );
+
+        let mut cache = crate::images::DecodedImageCache::new(1024 * 1024);
+        let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="80" height="20"><rect width="80" height="20" fill="#00ff00"/></svg>"##;
+        cache
+            .insert_or_decode("solid.svg", svg)
+            .expect("decode solid svg");
+        let vp = Viewport {
+            width: 120.0,
+            height: 80.0,
+            scroll_x: 0.0,
+            scroll_y: 0.0,
+        };
+        let layout = compute_layout(&dom, &styles, vp);
+        let ctx = PaintContext {
+            images: Some(&cache),
+            ..PaintContext::default()
+        };
+        let rendered = render_rgba_with_resources(&dom, &layout, &styles, &ctx, 120, 80)
+            .expect("render replaced content box");
+        let pixel = |x: u32, y: u32| -> [u8; 4] {
+            let idx = ((y * rendered.width + x) * 4) as usize;
+            [
+                rendered.rgba[idx],
+                rendered.rgba[idx + 1],
+                rendered.rgba[idx + 2],
+                rendered.rgba[idx + 3],
+            ]
+        };
+        // Padding area (top 10px: y=15, bottom 10px: y=55) must show red background, not stretched green image.
+        assert_eq!(
+            pixel(40, 15),
+            [0xFF, 0x00, 0x00, 0xFF],
+            "top padding must not contain image"
+        );
+        assert_eq!(
+            pixel(40, 35),
+            [0x00, 0xFF, 0x00, 0xFF],
+            "content box must contain image"
+        );
+        assert_eq!(
+            pixel(40, 65),
+            [0xFF, 0x00, 0x00, 0xFF],
+            "bottom padding must not contain image"
+        );
+    }
+
+    #[test]
+    fn overflow_visible_descendant_is_not_clipped_to_own_box_inside_overflow_hidden_parent() {
+        let html = r##"<!doctype html><html><body style="margin:0;background:#000000">
+            <div style="overflow:hidden;width:200px;height:120px;position:relative">
+                <span id="lbl" style="position:absolute;left:10px;top:10px;font-size:24px;line-height:1;height:14px;color:#ffffff">g</span>
+            </div>
+        </body></html>"##;
+        let dom = parse_html_chunked(html);
+        let styles = compute_styles(&dom);
+        let vp = Viewport {
+            width: 200.0,
+            height: 120.0,
+            scroll_x: 0.0,
+            scroll_y: 0.0,
+        };
+        let layout = compute_layout(&dom, &styles, vp);
+        let lbl_slot = (0..dom.len() as u32)
+            .find(|&i| dom.get(i).and_then(|s| s.attr("id")) == Some("lbl"))
+            .expect("lbl");
+        let lbl_box = layout.get(lbl_slot).expect("lbl box");
+        let cr = lbl_box.clip_rect.expect("inherited ancestor clip_rect");
+        assert!(
+            cr.height > 100.0,
+            "inherited clip_rect must be ancestor 120px box, not child 14px box: {cr:?}"
         );
     }
 

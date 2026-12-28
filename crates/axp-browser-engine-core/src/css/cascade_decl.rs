@@ -724,7 +724,43 @@ pub(super) fn apply_inherited_fallbacks(
         style.font_feature_settings = parent_style.font_feature_settings.clone();
     }
     inherit_text_decor_props(style, flags, parent_style);
+    blockify_flex_grid_item(style, parent_style);
     super::anim_eval::set_current_parent_style(style.animation.is_some().then_some(parent_style));
+}
+
+fn blockify_flex_grid_item(style: &mut ComputedStyle, parent_style: &ComputedStyle) {
+    use super::types::Display;
+    if !matches!(parent_style.display, Display::Flex | Display::Grid)
+        || matches!(style.display, Display::None | Display::Contents)
+    {
+        return;
+    }
+    let raw = style
+        .display_computed
+        .as_deref()
+        .unwrap_or(match style.display {
+            Display::Block => "block",
+            Display::Inline => "inline",
+            Display::Flex => "flex",
+            Display::Grid => "grid",
+            Display::Table => "table",
+            Display::TableRow => "table-row",
+            Display::TableCell => "table-cell",
+            Display::FlowRoot => "flow-root",
+            Display::None => "none",
+            Display::Contents => "contents",
+        });
+    let blockified = super::display_parse::blockify_display_value(raw);
+    if blockified != raw {
+        style.display_computed = Some(blockified.into());
+        style.display = match blockified {
+            "flex" => Display::Flex,
+            "grid" => Display::Grid,
+            "table" => Display::Table,
+            "flow-root" => Display::FlowRoot,
+            _ => Display::Block,
+        };
+    }
 }
 
 #[cfg(test)]

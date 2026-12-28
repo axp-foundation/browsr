@@ -156,6 +156,9 @@ fn resolve_pseudo_style(
     );
     flags.lengths.font_size = style.font_size;
     flags.lengths.root_font_size = style.root_font_size;
+    if !flags.color_scheme_set {
+        super::color_value::copy_computed_color_key(&mut style, Some(owner), "color-scheme", None);
+    }
     apply_layered_decls(
         &mut style,
         &mut flags,

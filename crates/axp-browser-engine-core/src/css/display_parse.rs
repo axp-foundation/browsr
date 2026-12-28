@@ -153,6 +153,12 @@ pub fn blockify_display_str(display: &str, position: Position, float: Float) -> 
     if !force_block {
         return norm;
     }
+    blockify_display_value(norm)
+}
+
+/// Blockify a normalized CSS `display` value per CSS Display Level 3 §2.7.
+#[must_use]
+pub(super) fn blockify_display_value(norm: &str) -> &'static str {
     match norm {
         "inline"
         | "inline-block"

@@ -295,6 +295,10 @@ fn resolve_single_pseudo(
     }
     flags.lengths.font_size = style.font_size;
     flags.lengths.root_font_size = parent_style.root_font_size;
+    if !flags.color_scheme_set {
+        let cs = (parent_style, "color-scheme");
+        super::color_value::copy_computed_color_key(&mut style, Some(cs.0), cs.1, None);
+    }
     for &decl in ordered.iter().filter(|d| !resolves_first(d)) {
         apply_with_vars(&mut style, &mut flags, &origins, decl, None);
     }
