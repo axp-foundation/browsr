@@ -1,10 +1,9 @@
 //! 3D transform and `preserve-3d` point mapping for `document.elementFromPoint`
 //! and `document.elementsFromPoint`.
 
-use std::collections::HashMap;
-
 use crate::css::{StyleMap, TransformStyle, compose_affine, compose_matrix3d_with_origin};
 use crate::dom::{NO_NODE, SlabDom};
+use crate::js::dom_index::{FxBuildHasher, FxHashMap};
 use crate::layout::{LayoutBox, LayoutTree};
 
 const IDENTITY: [f64; 16] = [
@@ -123,7 +122,7 @@ fn has_any_transform_or_perspective(styles: &StyleMap, boxes: &[LayoutBox]) -> b
 fn accumulated_matrix(
     dom: &SlabDom,
     styles: &StyleMap,
-    bounds_map: &HashMap<u32, (f64, f64, f64, f64)>,
+    bounds_map: &FxHashMap<u32, (f64, f64, f64, f64)>,
     slot: u32,
 ) -> Option<[f64; 16]> {
     let mut chain = Vec::with_capacity(8);
@@ -195,7 +194,8 @@ pub(super) fn elements_from_point_3d(
     if !has_any_transform_or_perspective(styles, boxes) {
         return tree.elements_from_point(x, y);
     }
-    let mut bounds_map: HashMap<u32, (f64, f64, f64, f64)> = HashMap::with_capacity(boxes.len());
+    let mut bounds_map: FxHashMap<u32, (f64, f64, f64, f64)> =
+        FxHashMap::with_capacity_and_hasher(boxes.len(), FxBuildHasher::default());
     for b in boxes {
         if !b.is_text {
             bounds_map.entry(b.slot_index).or_insert((

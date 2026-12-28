@@ -1,7 +1,7 @@
 //! Epoch-keyed DOM lookup index and indexed selector/descendant query helpers.
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasherDefault, Hasher};
 
 const FX_SEED: u64 = 0x517c_c1b7_2722_0a95;
@@ -68,6 +68,8 @@ impl Hasher for FxHasher {
 pub(crate) type FxBuildHasher = BuildHasherDefault<FxHasher>;
 /// [`HashMap`] alias using [`FxHasher`] for non-adversarial internal tables.
 pub(crate) type FxHashMap<K, V> = HashMap<K, V, FxBuildHasher>;
+/// [`HashSet`] alias using [`FxHasher`] for non-adversarial internal tables.
+pub(crate) type FxHashSet<T> = HashSet<T, FxBuildHasher>;
 
 use crate::css::{Selector, SelectorList, selector_list_matches_with_scope};
 use crate::dom::{NO_NODE, NodeKind, NodeSlot, ShadowMode, SlabDom};

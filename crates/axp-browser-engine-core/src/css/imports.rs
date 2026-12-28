@@ -3,6 +3,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::dom::SlabDom;
+use crate::js::dom_index::FxHashMap;
 
 use super::at_rules::{MediaEnv, media_query_matches};
 use super::at_rules_ext::eval_supports_query;
@@ -15,7 +16,7 @@ pub(crate) const MAX_IMPORT_DEPTH: usize = 8;
 #[derive(Debug, Clone, Default)]
 pub(crate) struct CssImportStore {
     document_base_url: Option<String>,
-    style_base_urls: HashMap<u32, String>,
+    style_base_urls: FxHashMap<u32, String>,
     imported_stylesheets: HashMap<String, String>,
     import_depths: HashMap<String, usize>,
     pending_import_urls: HashSet<String>,

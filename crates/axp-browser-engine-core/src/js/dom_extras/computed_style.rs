@@ -15,6 +15,7 @@ use crate::css::{
 };
 use crate::dom::{NO_NODE, SlabDom};
 use crate::js::cssom_sheet::active_adopted_css_for_doc;
+use crate::js::dom_index::{FxBuildHasher, FxHashMap};
 use crate::js::ecmar_rt::{
     alloc_array, alloc_object, arg, arg_str, define_method, define_readonly_prop,
     define_symbol_iterator, get_prop, get_this_data, get_vm_data, get_vm_data_mut,
@@ -81,7 +82,7 @@ pub(super) struct ComputedStyleCache {
     pub(super) key: StylesheetCacheKey,
     pub(super) compiled: CompiledStylesheet,
     mutation_epoch: u64,
-    element_styles: HashMap<u32, CachedElementStyle>,
+    element_styles: FxHashMap<u32, CachedElementStyle>,
 }
 
 enum CacheUpdate {
@@ -681,7 +682,7 @@ fn make_fresh_style_cache(
     style: ComputedStyle,
     custom_props: Option<Arc<CustomPropScope>>,
 ) -> ComputedStyleCache {
-    let mut element_styles = HashMap::with_capacity(16);
+    let mut element_styles = FxHashMap::with_capacity_and_hasher(16, FxBuildHasher::default());
     element_styles.insert(
         slot,
         CachedElementStyle {

@@ -1,9 +1,10 @@
 //! Per-realm host state and internal GC roots, kept on `Object.prototype` without exposing properties.
 
 use std::any::{Any, TypeId};
-use std::collections::HashMap;
 
 use ecmar::{Handle, HostData, JsValue, RealmId, Vm};
+
+use crate::js::dom_index::FxHashMap;
 
 struct VmInternalGcRootsOwner(Handle);
 
@@ -14,7 +15,7 @@ struct VmInternalGcRootsOwner(Handle);
 #[derive(Default)]
 struct RealmHostData {
     handles: Vec<Handle>,
-    states: HashMap<TypeId, Box<dyn Any>>,
+    states: FxHashMap<TypeId, Box<dyn Any>>,
 }
 
 impl HostData for RealmHostData {

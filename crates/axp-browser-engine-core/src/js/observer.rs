@@ -1,7 +1,6 @@
 //! Bounded `MutationObserver`, DOM traversal accessors, `insertBefore`, and `form.submit()`.
 
 use std::any::Any;
-use std::collections::HashMap;
 
 use ecmar::{EcmaResult, Handle, HeapKind, HostData, JsValue, Vm};
 
@@ -9,6 +8,7 @@ use crate::dom::NO_NODE;
 use crate::error::CoreEngineError;
 use crate::js::backend::WatchdogTimer;
 use crate::js::dom_bridge::with_bridge;
+use crate::js::dom_index::FxHashMap;
 use crate::js::dom_ranges::build_dom_rect;
 pub(crate) use crate::js::dom_ranges::{
     document_create_document_fragment, document_create_range, document_create_tree_walker,
@@ -59,8 +59,8 @@ pub(crate) struct ObserverEntry {
 
 #[derive(Default)]
 struct ObserverGcRoots {
-    callbacks: HashMap<u64, JsValue>,
-    wrappers: HashMap<u64, Handle>,
+    callbacks: FxHashMap<u64, JsValue>,
+    wrappers: FxHashMap<u64, Handle>,
 }
 
 impl HostData for ObserverGcRoots {
