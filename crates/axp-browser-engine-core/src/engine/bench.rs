@@ -409,6 +409,7 @@ impl CoreRenderer {
             .get_mut(&frame_id)
             .ok_or(CoreEngineError::UnknownFrame(frame_id))?;
         frame.pending_navigation = None;
+        super::frame_state_scripts::start_page_actor(frame);
         let key = frame.storage_key();
         let local_storage = self.local_storage_by_origin.entry(key).or_default();
         let turn_state = take_turn_state(frame, local_storage);

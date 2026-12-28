@@ -88,6 +88,9 @@ impl FrameJsRealm {
         if let Some(now_ms) = self.pending_activation_ms.take() {
             super::actor_ops::record_activation(realm.vm_mut(), now_ms);
         }
+        if let Some(element) = self.pending_focus.take() {
+            crate::js::focus_forms::start_with_focus(realm.vm_mut(), &element);
+        }
         if let Some((epoch, ref registry)) = self.pending_font_faces {
             crate::js::doc_layout_cache::set_vm_font_faces(
                 realm.vm_mut(),

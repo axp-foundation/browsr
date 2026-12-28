@@ -7,6 +7,7 @@ use ecmar::{EcmaResult, Handle, JsValue, Vm};
 
 use super::attention::{focus_document, page_has_focus};
 use super::dom_tools::{SelectionRoot, SelectionState};
+use super::html_forms::tree_root_slot;
 use crate::js::activation::is_focusable;
 use crate::js::dom_bridge::with_bridge;
 use crate::js::dom_extras::show_element;
@@ -336,22 +337,68 @@ pub(crate) fn take_focus_change(vm: &mut Vm) -> FocusChange {
         .unwrap_or_default()
 }
 
+/// Record that `element` got the focus before the first script ran.
+pub(crate) fn start_with_focus(vm: &mut Vm, element: &ElementHandle) {
+    if let Some(state) = get_vm_data_mut::<FocusState>(vm) {
+        state.active.insert(element.doc_id, element.clone());
+        state.current = Some(element.clone());
+        state.told = true;
+    }
+    // The page still runs its script when a frame around the element is gone.
+    let _ = mark_iframes_active(vm, element.doc_id);
+}
+
+/// Return the element with the focus as the tree with the root `scope` sees it.
+///
+/// An element in a shadow tree shows as the host of that tree. `None` is no element of the tree.
+fn active_in_tree(vm: &Vm, doc_id: Option<u32>, scope: u32) -> EcmaResult<Option<ElementHandle>> {
+    let Some(active) = active_element_for_doc(vm, doc_id) else {
+        return Ok(None);
+    };
+    with_doc_dom(vm, doc_id, |state| {
+        let dom = &state.dom;
+        dom.get_checked(active.slot, active.generation)?;
+        if !dom.is_connected(active.slot) {
+            return None;
+        }
+        let mut slot = active.slot;
+        for _ in 0..MAX_FRAME_DEPTH {
+            let root = tree_root_slot(dom, slot);
+            if root == scope {
+                return Some(ElementHandle {
+                    slot,
+                    generation: dom.get(slot)?.generation,
+                    doc_id,
+                });
+            }
+            slot = dom.get(root)?.shadow_host?;
+        }
+        None
+    })
+}
+
+/// Getter for `shadowRoot.activeElement`.
+pub(crate) fn shadow_get_active_element(
+    vm: &mut Vm,
+    this: JsValue,
+    _args: &[JsValue],
+) -> EcmaResult<JsValue> {
+    let root = require_live_handle(vm, this)?;
+    match active_in_tree(vm, root.doc_id, root.slot)? {
+        Some(element) => Ok(JsValue::from_handle(make_element_object(element, vm)?)),
+        None => Ok(js_null()),
+    }
+}
+
 fn document_get_active_element(
     vm: &mut Vm,
     this: JsValue,
     _args: &[JsValue],
 ) -> EcmaResult<JsValue> {
     let doc_id = read_doc_id(vm, this);
-    let active = get_vm_data::<FocusState>(vm).and_then(|s| s.active.get(&doc_id).cloned());
-    if let Some(handle) = active {
-        let is_live = with_doc_dom(vm, handle.doc_id, |state| {
-            let dom = &state.dom;
-            dom.get_checked(handle.slot, handle.generation).is_some()
-                && dom.is_connected(handle.slot)
-        })?;
-        if is_live {
-            return Ok(JsValue::from_handle(make_element_object(handle, vm)?));
-        }
+    let document = with_doc_dom(vm, doc_id, |state| state.dom.document_slot())?;
+    if let Some(element) = active_in_tree(vm, doc_id, document)? {
+        return Ok(JsValue::from_handle(make_element_object(element, vm)?));
     }
     let body = with_doc_dom(vm, doc_id, |state| {
         find_first_matching(&state.dom, |slot| {

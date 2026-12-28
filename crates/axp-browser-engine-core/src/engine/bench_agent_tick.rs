@@ -29,7 +29,7 @@ pub(super) fn run_top_agent_tick(
     local_storage_by_origin: &mut HashMap<(String, String), HashMap<String, String>>,
 ) -> TopAgentTickResult {
     if frame.js_actor.is_none() && crate::js::child_needs_media_realm(&frame.child_frames) {
-        frame.js_actor = Some(crate::js::JsRealmActor::new(frame.document_epoch));
+        super::frame_state_scripts::start_page_actor(frame);
     }
     let rt_events = super::media_frames::take_page_events(frame);
     super::media_frames::follow_video_visibility(frame);

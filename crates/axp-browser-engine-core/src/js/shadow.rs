@@ -240,6 +240,13 @@ fn attach_shadow_accessors(vm: &mut Vm, obj: Handle) -> EcmaResult<()> {
         Some(Box::new(shadow_get_owner_document)),
         None,
     )?;
+    define_stateless_accessor(
+        vm,
+        obj,
+        "activeElement",
+        Some(crate::js::focus_forms::shadow_get_active_element),
+        None,
+    )?;
     define_accessor(vm, obj, "mode", Some(Box::new(shadow_get_mode)), None)?;
     define_accessor(vm, obj, "host", Some(Box::new(shadow_get_host)), None)?;
     Ok(())

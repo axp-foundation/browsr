@@ -180,6 +180,32 @@ pub(super) fn replay_document_scripts(
     frame.cursor = frame.cursor.saturating_add(1);
 }
 
+/// Make the script actor of the page when it has none. It knows which element has the focus.
+pub(super) fn start_page_actor(frame: &mut FrameState) {
+    if frame.js_actor.is_some() {
+        return;
+    }
+    let mut actor = JsRealmActor::new(frame.document_epoch);
+    let in_page = frame.focused_slot.map(|(slot, generation)| ElementHandle {
+        slot,
+        generation,
+        doc_id: None,
+    });
+    let in_child = || {
+        let element = frame.child_input.focused?;
+        let doc_id = frame.frame_tree.doc_id_for_frame(element.frame_id)??;
+        Some(ElementHandle {
+            slot: element.slot,
+            generation: element.generation,
+            doc_id: Some(doc_id),
+        })
+    };
+    if let Some(element) = in_page.or_else(in_child) {
+        actor.start_with_focus(element);
+    }
+    frame.js_actor = Some(actor);
+}
+
 pub(super) fn apply_script_to_frame(
     frame: &mut FrameState,
     source: &str,
@@ -217,6 +243,7 @@ pub(super) fn apply_script_to_frame_with_current(
     let farbling_seed = frame.js_farbling_seed;
     let module_sources = Arc::clone(&frame.module_sources);
     let import_map = Arc::clone(&frame.import_map);
+    start_page_actor(frame);
     let turn_state = take_frame_turn(frame, local_storage);
     let actor = frame
         .js_actor
@@ -345,7 +372,7 @@ pub(super) fn dispatch_user_event_to_frame(
         if !dom.is_some_and(|dom| event.needs_realm(dom, target.slot)) {
             return Dispatched::default();
         }
-        frame.js_actor = Some(JsRealmActor::new(frame.document_epoch));
+        start_page_actor(frame);
     }
     let url = frame.url.clone();
     let raf_mode = frame.js_raf_mode;

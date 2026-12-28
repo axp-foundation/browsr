@@ -188,6 +188,9 @@ pub(super) enum RealmCommand {
     RecordUserActivation {
         now_ms: u64,
     },
+    StartWithFocus {
+        element: super::element::ElementHandle,
+    },
     SetAutoplayOverride {
         origin: String,
         decision: axp_browser_proto::PermissionDecision,
@@ -245,6 +248,7 @@ impl RealmCommand {
             | Self::ClickSelector { state, .. }
             | Self::DispatchUserEvent { state, .. } => Some(state),
             Self::RecordUserActivation { .. }
+            | Self::StartWithFocus { .. }
             | Self::SetAutoplayOverride { .. }
             | Self::ResolveGeolocation { .. }
             | Self::SetIdbSeed { .. }

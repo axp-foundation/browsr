@@ -589,6 +589,7 @@ fn execute_control_command(
                 realm.pending_activation_ms = Some(now_ms);
             }
         }
+        RealmCommand::StartWithFocus { element } => realm.pending_focus = Some(element),
         RealmCommand::SetAutoplayOverride { origin, decision } => {
             if let Some(r) = realm.realm.as_mut()
                 && let Some(ap) = autoplay_state(r.vm_mut())

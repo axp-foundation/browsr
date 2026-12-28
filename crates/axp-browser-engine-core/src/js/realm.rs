@@ -63,6 +63,8 @@ pub struct FrameJsRealm {
     pub(super) pending_idb_seed: Option<Vec<axp_browser_ipc::WireIdbDbSeed>>,
     /// Time of a user activation that came before the realm had a script context.
     pub(super) pending_activation_ms: Option<u64>,
+    /// Element that got the focus before the realm had a script context.
+    pub(super) pending_focus: Option<crate::js::element::ElementHandle>,
     /// Inbound WebSocket/realtime events queued to deliver on the next `tick_frame_with_raf`.
     pub(super) pending_realtime_events: Vec<crate::js::realtime::RealtimeEvent>,
 }
@@ -109,6 +111,7 @@ impl FrameJsRealm {
             pushed_url: None,
             pending_idb_seed: None,
             pending_activation_ms: None,
+            pending_focus: None,
             pending_realtime_events: Vec::new(),
         }
     }

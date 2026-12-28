@@ -64,6 +64,7 @@ impl CoreRenderer {
             .frames
             .get_mut(&frame_id)
             .ok_or(CoreEngineError::UnknownFrame(frame_id))?;
+        super::frame_state_scripts::start_page_actor(frame);
         let key = frame.storage_key();
         let local_storage = self.local_storage_by_origin.entry(key).or_default();
         let epoch = frame.document_epoch;
