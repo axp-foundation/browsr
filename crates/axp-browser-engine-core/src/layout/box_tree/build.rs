@@ -10,7 +10,8 @@ use crate::dom::{NodeKind, NodeSlot, ShadowMode, SlabDom};
 use crate::images::DecodedImageCache;
 
 use super::build_meta::{
-    collect_select_options, collect_table_col_specs, collect_textarea_text, record_element_metadata,
+    collect_select_options, collect_slot_assigned_nodes, collect_table_col_specs,
+    collect_textarea_text, record_element_metadata, wrap_direct_table_cells,
 };
 use super::build_pseudo::{alloc_marker_box, alloc_pseudo_box};
 use super::tree::{
@@ -170,6 +171,10 @@ fn push_dom_children(stack: &mut [Frame], dom: &SlabDom, slot_idx: u32) {
         && matches!(shadow.kind, NodeKind::ShadowRoot(ShadowMode::Open))
     {
         top.raw_children.extend_from_slice(&shadow.children);
+        return;
+    }
+    if let Some(assigned) = collect_slot_assigned_nodes(dom, slot_idx) {
+        top.raw_children.extend(assigned);
         return;
     }
     top.raw_children.extend_from_slice(&slot.children);
@@ -511,34 +516,6 @@ fn wrap_orphaned_table_parts(
         }
     }
     flush_anon_wrapper(tree, &mut table_run, &mut out, wrapper_kind, fc);
-    out
-}
-
-fn wrap_direct_table_cells(tree: &mut BoxTree, children: Vec<BoxId>) -> Vec<BoxId> {
-    let mut out = Vec::with_capacity(children.len());
-    let mut cell_run: Vec<BoxId> = Vec::new();
-    for cid in children {
-        let is_cell = tree.get(cid).is_some_and(|n| n.kind == BoxKind::TableCell);
-        if is_cell {
-            cell_run.push(cid);
-        } else {
-            flush_anon_wrapper(
-                tree,
-                &mut cell_run,
-                &mut out,
-                BoxKind::TableRow,
-                FormattingContext::Table,
-            );
-            out.push(cid);
-        }
-    }
-    flush_anon_wrapper(
-        tree,
-        &mut cell_run,
-        &mut out,
-        BoxKind::TableRow,
-        FormattingContext::Table,
-    );
     out
 }
 

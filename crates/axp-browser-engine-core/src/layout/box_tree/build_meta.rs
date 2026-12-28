@@ -315,3 +315,162 @@ fn parse_attr_px(raw: Option<&str>) -> Option<f32> {
     raw.and_then(|s| s.trim().trim_end_matches("px").trim().parse::<f32>().ok())
         .filter(|v| v.is_finite() && *v >= 0.0)
 }
+
+/// Resolve the light-DOM children projected into a `<slot>` element inside an open `ShadowRoot`.
+/// Returns `None` when `slot_idx` is not a `<slot>` inside an open shadow root, or when no light
+/// nodes match (allowing the caller to use `<slot>`'s fallback children).
+pub(super) fn collect_slot_assigned_nodes(dom: &SlabDom, slot_idx: u32) -> Option<Vec<u32>> {
+    let slot = dom.get(slot_idx)?;
+    if !slot.tag().is_some_and(|t| t.eq_ignore_ascii_case("slot")) {
+        return None;
+    }
+    let slot_name = slot.attr("name").unwrap_or("");
+    let mut cur = slot.parent;
+    let mut steps = 0usize;
+    let host_slot = loop {
+        if cur == crate::dom::NO_NODE || steps > 256 {
+            return None;
+        }
+        let anc = dom.get(cur)?;
+        if matches!(
+            anc.kind,
+            crate::dom::NodeKind::ShadowRoot(crate::dom::ShadowMode::Open)
+        ) {
+            break anc.shadow_host?;
+        }
+        cur = anc.parent;
+        steps += 1;
+    };
+    let host = dom.get(host_slot)?;
+    let assigned: Vec<u32> = host
+        .children
+        .iter()
+        .copied()
+        .filter(|&cid| {
+            let Some(child) = dom.get(cid) else {
+                return false;
+            };
+            let target = child.attr("slot").unwrap_or("");
+            if slot_name.is_empty() {
+                target.is_empty()
+            } else {
+                target == slot_name
+            }
+        })
+        .collect();
+    (!assigned.is_empty()).then_some(assigned)
+}
+
+/// CSS Tables anonymous object fixup for direct children of `BoxKind::Table`:
+/// wrap consecutive non-table-part children (skipping whitespace-only text) in an anonymous
+/// `TableCell`, and wrap consecutive `TableCell` children in an anonymous `TableRow`.
+pub(super) fn wrap_direct_table_cells(
+    tree: &mut BoxTree,
+    children: Vec<super::tree::BoxId>,
+) -> Vec<super::tree::BoxId> {
+    let mut out = Vec::with_capacity(children.len());
+    let mut cell_run: Vec<super::tree::BoxId> = Vec::new();
+    let mut loose_run: Vec<super::tree::BoxId> = Vec::new();
+    for cid in children {
+        let Some(kind) = tree.get(cid).map(|n| n.kind) else {
+            continue;
+        };
+        if matches!(
+            kind,
+            BoxKind::TableCaption | BoxKind::TableSection | BoxKind::TableRow
+        ) {
+            flush_anon_cell(tree, &mut loose_run, &mut cell_run);
+            flush_anon_row(tree, &mut cell_run, &mut out);
+            out.push(cid);
+        } else if kind == BoxKind::TableCell {
+            flush_anon_cell(tree, &mut loose_run, &mut cell_run);
+            cell_run.push(cid);
+        } else {
+            loose_run.push(cid);
+        }
+    }
+    flush_anon_cell(tree, &mut loose_run, &mut cell_run);
+    flush_anon_row(tree, &mut cell_run, &mut out);
+    out
+}
+
+fn flush_anon_cell(
+    tree: &mut BoxTree,
+    run: &mut Vec<super::tree::BoxId>,
+    out: &mut Vec<super::tree::BoxId>,
+) {
+    if run.is_empty() {
+        return;
+    }
+    let only_ws = run.iter().all(|&cid| {
+        tree.get(cid).is_some_and(|n| {
+            n.kind == BoxKind::Text
+                && n.text
+                    .as_deref()
+                    .is_some_and(|t| t.chars().all(char::is_whitespace))
+        })
+    });
+    if only_ws {
+        run.clear();
+        return;
+    }
+    let has_block = run.iter().any(|&cid| {
+        tree.get(cid)
+            .is_some_and(|n| n.out_of_flow.is_none() && n.kind.is_block_level())
+    });
+    let has_inline = run.iter().any(|&cid| {
+        tree.get(cid)
+            .is_some_and(|n| n.out_of_flow.is_none() && n.kind.is_inline_level())
+    });
+    let fc = if !has_block && has_inline {
+        FormattingContext::Inline
+    } else {
+        FormattingContext::Block
+    };
+    let cell = super::tree::LayoutBoxNode {
+        dom_slot: None,
+        slot_generation: 0,
+        kind: BoxKind::TableCell,
+        formatting_context: fc,
+        is_bfc: true,
+        out_of_flow: None,
+        float: crate::css::Float::None,
+        pseudo: None,
+        text: None,
+        parent: None,
+        children: 0..0,
+    };
+    if let Some(id) = tree.alloc(cell) {
+        tree.set_children(id, run);
+        out.push(id);
+    }
+    run.clear();
+}
+
+fn flush_anon_row(
+    tree: &mut BoxTree,
+    run: &mut Vec<super::tree::BoxId>,
+    out: &mut Vec<super::tree::BoxId>,
+) {
+    if run.is_empty() {
+        return;
+    }
+    let row = super::tree::LayoutBoxNode {
+        dom_slot: None,
+        slot_generation: 0,
+        kind: BoxKind::TableRow,
+        formatting_context: FormattingContext::Table,
+        is_bfc: false,
+        out_of_flow: None,
+        float: crate::css::Float::None,
+        pseudo: None,
+        text: None,
+        parent: None,
+        children: 0..0,
+    };
+    if let Some(id) = tree.alloc(row) {
+        tree.set_children(id, run);
+        out.push(id);
+    }
+    run.clear();
+}

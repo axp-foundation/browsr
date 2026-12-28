@@ -205,6 +205,7 @@ fn resolve_display(tag: &str, slot: &NodeSlot) -> Display {
         "head" | "script" | "style" | "meta" | "link" | "title" | "noscript" | "template" => {
             Display::None
         }
+        "slot" => Display::Contents,
         "dialog" => {
             if slot.attr("open").is_some() {
                 Display::Block
@@ -451,10 +452,11 @@ pub(super) fn ua_default_style(
         BorderSides::default()
     };
     let is_radio_or_check = tag == "input" && input_type_is(slot, &["radio", "checkbox"]);
-    let vertical_align = if is_radio_or_check {
-        crate::css::VerticalAlign::Middle
-    } else {
-        crate::css::VerticalAlign::Baseline
+    let vertical_align = match tag {
+        "sup" => crate::css::VerticalAlign::Super,
+        "sub" => crate::css::VerticalAlign::Sub,
+        _ if is_radio_or_check => crate::css::VerticalAlign::Middle,
+        _ => crate::css::VerticalAlign::Baseline,
     };
     (
         ComputedStyle {
@@ -627,6 +629,15 @@ mod tests {
         assert_close(ua_style("big", &[]).font_size, 16.0 * 1.2);
         assert_close(ua_style("sub", &[]).font_size, 16.0 / 1.2);
         assert_close(ua_style("sup", &[]).font_size, 16.0 / 1.2);
+        assert_eq!(
+            ua_style("sub", &[]).vertical_align,
+            crate::css::VerticalAlign::Sub
+        );
+        assert_eq!(
+            ua_style("sup", &[]).vertical_align,
+            crate::css::VerticalAlign::Super
+        );
+        assert_eq!(ua_style("slot", &[]).display, Display::Contents);
     }
 
     #[test]
