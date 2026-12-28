@@ -263,6 +263,8 @@ pub(super) enum HtmlLayoutHint {
     Fieldset,
     Legend,
     Br,
+    ClosedDetails,
+    Summary,
 }
 
 /// Arena-allocated layout box tree built from a `SlabDom` and `StyleMap`.

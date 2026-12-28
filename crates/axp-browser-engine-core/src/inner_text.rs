@@ -75,7 +75,15 @@ pub fn extract_inner_text(dom: &SlabDom, slot_index: u32, styles: Option<&StyleM
                         }
                     }
                     NodeKind::Element { tag } => {
-                        state.enter_element(idx, slot, tag, styles, node_hidden, in_flex_or_grid);
+                        state.enter_element(
+                            dom,
+                            idx,
+                            slot,
+                            tag,
+                            styles,
+                            node_hidden,
+                            in_flex_or_grid,
+                        );
                     }
                 }
             }
@@ -112,8 +120,10 @@ struct WalkState {
 }
 
 impl WalkState {
+    #[allow(clippy::too_many_arguments)]
     fn enter_element(
         &mut self,
+        dom: &SlabDom,
         idx: u32,
         slot: &NodeSlot,
         tag: &str,
@@ -150,12 +160,32 @@ impl WalkState {
             decrement_pre: is_pre,
             after_ends_with_space,
         });
-        for &child in slot.children.iter().rev() {
-            self.stack.push(Frame::Enter {
-                idx: child,
-                in_flex_or_grid: is_flex_or_grid,
-                parent_hidden: node_hidden,
-            });
+        let closed_details_summary =
+            if tag.eq_ignore_ascii_case("details") && slot.attr("open").is_none() {
+                Some(slot.children.iter().copied().find(|&cid| {
+                    dom.get(cid)
+                        .and_then(NodeSlot::tag)
+                        .is_some_and(|t| t.eq_ignore_ascii_case("summary"))
+                }))
+            } else {
+                None
+            };
+        if let Some(first_summary) = closed_details_summary {
+            if let Some(summary_idx) = first_summary {
+                self.stack.push(Frame::Enter {
+                    idx: summary_idx,
+                    in_flex_or_grid: is_flex_or_grid,
+                    parent_hidden: node_hidden,
+                });
+            }
+        } else {
+            for &child in slot.children.iter().rev() {
+                self.stack.push(Frame::Enter {
+                    idx: child,
+                    in_flex_or_grid: is_flex_or_grid,
+                    parent_hidden: node_hidden,
+                });
+            }
         }
     }
 }

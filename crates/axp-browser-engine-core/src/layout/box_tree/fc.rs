@@ -9,7 +9,7 @@ use crate::layout::tree::{
 };
 
 pub(super) use super::fc_emit::has_dom_ancestor_inert_or_disabled;
-use super::fc_emit::{build_layout_box, compute_overflow_clip, has_dom_ancestor_top_layer};
+use super::fc_emit::{build_layout_box, compute_overflow_clip, resolve_frame_flags};
 use super::tree::{BoxId, BoxTree};
 
 /// Available space along one axis supplied to a formatting context.
@@ -348,6 +348,7 @@ struct WalkFrame<'a> {
     z_index: i32,
     inert: bool,
     sensitive: bool,
+    hidden_by_details: bool,
 }
 
 /// Convert a laid-out [`Fragment`] tree into the existing paint-ordered [`LayoutTree`].
@@ -375,6 +376,7 @@ pub fn fragment_to_layout_tree(
         z_index: 0,
         inert: false,
         sensitive: false,
+        hidden_by_details: false,
     }];
     while let Some(frame) = stack.pop() {
         process_walk_frame(
@@ -391,46 +393,6 @@ pub fn fragment_to_layout_tree(
     }
     boxes.sort_by_key(|b| (b.layer, b.z_index, b.paint_order));
     LayoutTree::new(viewport, boxes, dom.slot_capacity()).with_inline_fragments(tree_inline_frags)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn emit_svg_children_if_needed(
-    tree: &BoxTree,
-    placed: &PlacedChild,
-    dom: &SlabDom,
-    styles: &StyleMap,
-    default_style: &ComputedStyle,
-    slot_idx: u32,
-    abs_pos: (f32, f32),
-    offset_parent: Option<u32>,
-    clip_rect: Option<Rect>,
-    flags: (HitLayer, i32, bool, bool),
-    paint_order: &mut u32,
-    boxes: &mut Vec<LayoutBox>,
-) {
-    if tree
-        .replaced_meta(placed.box_id)
-        .is_some_and(|m| m.kind == super::tree::ReplacedKind::Svg)
-    {
-        super::svg_shapes::emit_svg_for_frame(
-            dom,
-            styles,
-            default_style,
-            slot_idx,
-            abs_pos.0,
-            abs_pos.1,
-            placed.fragment.width,
-            placed.fragment.height,
-            offset_parent,
-            clip_rect,
-            flags.0,
-            flags.1,
-            flags.2,
-            flags.3,
-            paint_order,
-            boxes,
-        );
-    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -474,7 +436,7 @@ fn emit_node_and_svg(
         if node.pseudo.is_none() {
             my_slot = Some(slot_idx);
         }
-        emit_svg_children_if_needed(
+        super::fc_emit::emit_svg_children_if_needed(
             tree,
             frame.placed,
             dom,
@@ -518,9 +480,17 @@ fn process_walk_frame<'a>(
         styles,
         viewport,
     );
-    let flags @ (node_layer, node_z, node_inert, node_sensitive) =
-        resolve_frame_flags(&frame, node.dom_slot, node_style, dom);
+    let flags @ (node_layer, node_z, node_inert, node_sensitive) = resolve_frame_flags(
+        frame.layer,
+        frame.z_index,
+        frame.inert,
+        frame.sensitive,
+        node.dom_slot,
+        node_style,
+        dom,
+    );
 
+    let boxes_start = boxes.len();
     let my_slot = emit_node_and_svg(
         tree,
         &frame,
@@ -573,7 +543,52 @@ fn process_walk_frame<'a>(
         paint_order,
         boxes,
     );
+    if frame.hidden_by_details {
+        boxes[boxes_start..]
+            .iter_mut()
+            .for_each(|b| b.visible = false);
+    }
+    push_child_walk_frames(
+        tree,
+        placed,
+        abs_x,
+        abs_y,
+        my_slot,
+        next_offset_parent,
+        child_clip,
+        node_layer,
+        node_z,
+        node_inert,
+        node_sensitive,
+        frame.hidden_by_details,
+        stack,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn push_child_walk_frames<'a>(
+    tree: &BoxTree,
+    placed: &'a PlacedChild,
+    abs_x: f32,
+    abs_y: f32,
+    my_slot: Option<u32>,
+    next_offset_parent: Option<u32>,
+    child_clip: Option<Rect>,
+    node_layer: HitLayer,
+    node_z: i32,
+    node_inert: bool,
+    node_sensitive: bool,
+    parent_hidden_by_details: bool,
+    stack: &mut Vec<WalkFrame<'a>>,
+) {
+    let (is_closed, first_summary) = super::fc_emit::closed_details_first_summary(
+        tree,
+        placed.box_id,
+        &placed.fragment.children,
+    );
     for child in placed.fragment.children.iter().rev() {
+        let hidden_by_details =
+            parent_hidden_by_details || (is_closed && Some(child.box_id) != first_summary);
         stack.push(WalkFrame {
             placed: child,
             parent_x: abs_x,
@@ -585,6 +600,7 @@ fn process_walk_frame<'a>(
             z_index: node_z,
             inert: node_inert,
             sensitive: node_sensitive,
+            hidden_by_details,
         });
     }
 }
@@ -642,38 +658,6 @@ fn resolve_frame_position(
         own_clip,
     );
     (abs_x, abs_y, own_clip, child_clip, next_offset_parent)
-}
-
-fn resolve_frame_flags(
-    frame: &WalkFrame<'_>,
-    dom_slot: Option<u32>,
-    node_style: &ComputedStyle,
-    dom: &SlabDom,
-) -> (HitLayer, i32, bool, bool) {
-    let dom_slot_ref = dom_slot.and_then(|s| dom.get(s));
-    let is_top_layer = dom_slot_ref.is_some_and(|slot| {
-        crate::layout::taffy_style::is_open_dialog_slot(slot) || slot.attr("popover").is_some()
-    }) || dom_slot.is_some_and(|s| has_dom_ancestor_top_layer(dom, s));
-    let node_layer = if is_top_layer {
-        HitLayer::TopLayer
-    } else {
-        frame.layer
-    };
-    let creates_stacking =
-        node_style.z_index.is_some() && (node_style.position != Position::Static || is_top_layer);
-    let node_z = if is_top_layer {
-        node_style.z_index.unwrap_or(0)
-    } else if creates_stacking {
-        node_style.z_index.unwrap_or(frame.z_index)
-    } else {
-        frame.z_index
-    };
-    let node_inert =
-        frame.inert || dom_slot.is_some_and(|s| has_dom_ancestor_inert_or_disabled(dom, s));
-    let node_sensitive = frame.sensitive
-        || node_style.webkit_text_security
-        || dom_slot_ref.is_some_and(crate::layout::taffy_style::is_sensitive_slot);
-    (node_layer, node_z, node_inert, node_sensitive)
 }
 
 #[allow(clippy::too_many_arguments)]

@@ -197,28 +197,6 @@ fn is_hidden_attr(slot: &NodeSlot) -> bool {
         .is_some_and(|val| !val.trim().eq_ignore_ascii_case("until-found"))
 }
 
-fn is_hidden_details_child(dom: &crate::dom::SlabDom, slot: &NodeSlot, tag: &str) -> bool {
-    let Some(parent) = dom.get(slot.parent) else {
-        return false;
-    };
-    let crate::dom::NodeKind::Element { tag: parent_tag } = &parent.kind else {
-        return false;
-    };
-    if !parent_tag.eq_ignore_ascii_case("details") || parent.attr("open").is_some() {
-        return false;
-    }
-    if tag != "summary" {
-        return true;
-    }
-    // Only the first `<summary>` child remains visible in a closed `<details>`.
-    let first_summary = parent.children.iter().find(|&&cid| {
-        dom.get(cid)
-            .and_then(NodeSlot::tag)
-            .is_some_and(|t| t.eq_ignore_ascii_case("summary"))
-    });
-    first_summary.is_some_and(|&cid| cid != slot.slot_index)
-}
-
 fn resolve_display(tag: &str, slot: &NodeSlot) -> Display {
     if is_hidden_attr(slot) {
         return Display::None;
@@ -406,17 +384,13 @@ fn resolve_box_defaults(tag: &str, slot: &NodeSlot, font_size: f32, is_rtl: bool
 }
 
 pub(super) fn ua_default_style_in_dom(
-    dom: &crate::dom::SlabDom,
+    _dom: &crate::dom::SlabDom,
     tag: &str,
     slot: &NodeSlot,
     parent_style: &ComputedStyle,
     nested_list: bool,
 ) -> (ComputedStyle, bool) {
-    let (mut style, direction_set) = ua_default_style(tag, slot, parent_style, nested_list);
-    if is_hidden_details_child(dom, slot, tag) {
-        style.display = Display::None;
-    }
-    (style, direction_set)
+    ua_default_style(tag, slot, parent_style, nested_list)
 }
 
 pub(super) fn ua_default_style(
@@ -750,17 +724,19 @@ mod tests {
                 .display,
             Display::Block
         );
+        // Closed `<details>` hides non-`<summary>` content via `content-visibility: hidden`
+        // during layout/paint, NOT `display: none`.
         assert_eq!(
             ua_default_style_in_dom(&dom, "div", dom.get(body_div).unwrap(), &parent, false)
                 .0
                 .display,
-            Display::None
+            Display::Block
         );
         assert_eq!(
             ua_default_style_in_dom(&dom, "summary", dom.get(summary2).unwrap(), &parent, false)
                 .0
                 .display,
-            Display::None
+            Display::Block
         );
         if let Some(slot) = dom.get_mut(details) {
             slot.set_attr("open", String::new());

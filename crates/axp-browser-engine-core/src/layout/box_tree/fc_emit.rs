@@ -1,11 +1,11 @@
 //! Helper functions for emitting `LayoutBox` entries and computing overflow clips.
 
-use crate::css::{ComputedStyle, Overflow, Position, Visibility};
+use crate::css::{ComputedStyle, Overflow, Position, StyleMap, Visibility};
 use crate::dom::SlabDom;
 use crate::layout::tree::{BoxPaintEffects, HitLayer, LayoutBox, Rect};
 
-use super::fc::Fragment;
-use super::tree::{BoxKind, LayoutBoxNode};
+use super::fc::{Fragment, PlacedChild};
+use super::tree::{BoxId, BoxKind, BoxTree, LayoutBoxNode};
 
 pub(super) fn has_dom_ancestor_inert_or_disabled(dom: &SlabDom, mut slot_idx: u32) -> bool {
     let mut guard = 0usize;
@@ -82,6 +82,59 @@ pub(super) fn compute_overflow_clip(
     }
 }
 
+pub(super) fn closed_details_first_summary(
+    tree: &super::tree::BoxTree,
+    box_id: super::tree::BoxId,
+    children: &[super::fc::PlacedChild],
+) -> (bool, Option<super::tree::BoxId>) {
+    let is_closed = tree.html_hint(box_id) == Some(super::tree::HtmlLayoutHint::ClosedDetails);
+    let first_summary = is_closed
+        .then(|| {
+            children
+                .iter()
+                .find(|c| tree.html_hint(c.box_id) == Some(super::tree::HtmlLayoutHint::Summary))
+                .map(|c| c.box_id)
+        })
+        .flatten();
+    (is_closed, first_summary)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn resolve_frame_flags(
+    parent_layer: HitLayer,
+    parent_z: i32,
+    parent_inert: bool,
+    parent_sensitive: bool,
+    dom_slot: Option<u32>,
+    node_style: &ComputedStyle,
+    dom: &SlabDom,
+) -> (HitLayer, i32, bool, bool) {
+    let dom_slot_ref = dom_slot.and_then(|s| dom.get(s));
+    let is_top_layer = dom_slot_ref.is_some_and(|slot| {
+        crate::layout::taffy_style::is_open_dialog_slot(slot) || slot.attr("popover").is_some()
+    }) || dom_slot.is_some_and(|s| has_dom_ancestor_top_layer(dom, s));
+    let node_layer = if is_top_layer {
+        HitLayer::TopLayer
+    } else {
+        parent_layer
+    };
+    let creates_stacking =
+        node_style.z_index.is_some() && (node_style.position != Position::Static || is_top_layer);
+    let node_z = if is_top_layer {
+        node_style.z_index.unwrap_or(0)
+    } else if creates_stacking {
+        node_style.z_index.unwrap_or(parent_z)
+    } else {
+        parent_z
+    };
+    let node_inert =
+        parent_inert || dom_slot.is_some_and(|s| has_dom_ancestor_inert_or_disabled(dom, s));
+    let node_sensitive = parent_sensitive
+        || node_style.webkit_text_security
+        || dom_slot_ref.is_some_and(crate::layout::taffy_style::is_sensitive_slot);
+    (node_layer, node_z, node_inert, node_sensitive)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn build_layout_box(
     node: &LayoutBoxNode,
@@ -139,4 +192,120 @@ pub(super) fn build_layout_box(
         opacity: s.opacity,
         effects,
     })
+}
+
+pub(super) struct BlockChildrenSetup {
+    pub(super) content_x0: f32,
+    pub(super) content_y0: f32,
+    pub(super) saved_origin: Option<(f32, f32)>,
+    pub(super) can_collapse_top: bool,
+    pub(super) can_collapse_bottom: bool,
+    pub(super) child_space: super::fc::ConstraintSpace,
+    pub(super) is_center_tag: bool,
+    pub(super) is_fieldset: bool,
+    pub(super) is_closed_details: bool,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn setup_block_children(
+    tree: &BoxTree,
+    box_id: BoxId,
+    parent_is_bfc: bool,
+    border: [f32; 4],
+    padding: [f32; 4],
+    content_w: f32,
+    explicit_h: Option<f32>,
+    space: super::fc::ConstraintSpace,
+    floats: &mut super::fc::FloatSpace,
+) -> BlockChildrenSetup {
+    let content_x0 = border[3] + padding[3];
+    let content_y0 = border[0] + padding[0];
+    let saved_origin = (!parent_is_bfc).then(|| floats.push_origin(content_x0, content_y0));
+    let can_collapse_top = !parent_is_bfc && border[0] == 0.0 && padding[0] == 0.0;
+    let can_collapse_bottom =
+        !parent_is_bfc && border[2] == 0.0 && padding[2] == 0.0 && explicit_h.is_none();
+    let child_pct_h =
+        explicit_h.or_else(|| (Some(box_id) == tree.root()).then_some(space.viewport.height));
+    let child_space = space.for_child(content_w, child_pct_h);
+    let hint = tree.html_hint(box_id);
+    BlockChildrenSetup {
+        content_x0,
+        content_y0,
+        saved_origin,
+        can_collapse_top,
+        can_collapse_bottom,
+        child_space,
+        is_center_tag: hint == Some(super::tree::HtmlLayoutHint::Center),
+        is_fieldset: hint == Some(super::tree::HtmlLayoutHint::Fieldset),
+        is_closed_details: hint == Some(super::tree::HtmlLayoutHint::ClosedDetails),
+    }
+}
+
+pub(super) fn push_oof_if_needed(
+    cnode: &LayoutBoxNode,
+    cid: BoxId,
+    static_x: f32,
+    static_y: f32,
+    deferred_oof: &mut Vec<super::positioned_fc::OutOfFlowEntry>,
+) -> bool {
+    let Some(pos) = cnode.out_of_flow else {
+        return false;
+    };
+    deferred_oof.push(super::positioned_fc::OutOfFlowEntry {
+        box_id: cid,
+        position: pos,
+        static_x,
+        static_y,
+    });
+    true
+}
+
+pub(super) fn claim_first_summary(tree: &BoxTree, cid: BoxId, seen_summary: &mut bool) -> bool {
+    let is_summary = tree.html_hint(cid) == Some(super::tree::HtmlLayoutHint::Summary);
+    if !*seen_summary && is_summary {
+        *seen_summary = true;
+        true
+    } else {
+        false
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn emit_svg_children_if_needed(
+    tree: &BoxTree,
+    placed: &PlacedChild,
+    dom: &crate::dom::SlabDom,
+    styles: &StyleMap,
+    default_style: &ComputedStyle,
+    slot_idx: u32,
+    abs_pos: (f32, f32),
+    offset_parent: Option<u32>,
+    clip_rect: Option<Rect>,
+    flags: (HitLayer, i32, bool, bool),
+    paint_order: &mut u32,
+    boxes: &mut Vec<LayoutBox>,
+) {
+    if tree
+        .replaced_meta(placed.box_id)
+        .is_some_and(|m| m.kind == super::tree::ReplacedKind::Svg)
+    {
+        super::svg_shapes::emit_svg_for_frame(
+            dom,
+            styles,
+            default_style,
+            slot_idx,
+            abs_pos.0,
+            abs_pos.1,
+            placed.fragment.width,
+            placed.fragment.height,
+            offset_parent,
+            clip_rect,
+            flags.0,
+            flags.1,
+            flags.2,
+            flags.3,
+            paint_order,
+            boxes,
+        );
+    }
 }
