@@ -385,10 +385,15 @@ pub(super) fn collect_table_parts(
 }
 
 pub(super) fn is_col_or_group(t: &BoxTree, id: BoxId, s: &StyleMap, d: &ComputedStyle) -> bool {
-    matches!(
-        t.box_style_of(id, s, d).display_computed.as_deref(),
-        Some("table-column" | "table-column-group")
-    )
+    let is_replaced = t.get(id).is_some_and(|n| {
+        n.kind == BoxKind::Replaced
+            || n.formatting_context == super::tree::FormattingContext::Replaced
+    });
+    !is_replaced
+        && matches!(
+            t.box_style_of(id, s, d).display_computed.as_deref(),
+            Some("table-column" | "table-column-group")
+        )
 }
 
 pub(super) fn is_anon_col_only_cell(
