@@ -15,6 +15,7 @@ use taffy::{
     compute_cached_layout, compute_flexbox_layout, compute_grid_layout,
 };
 
+use super::grid_abspos::layout_text_item;
 use crate::css::{ComputedStyle, Display, Position, StyleMap};
 use crate::layout::layout_arena::CalcTable;
 use crate::layout::taffy_style::compute_flex_abspos_static_pos;
@@ -23,11 +24,6 @@ use crate::layout::taffy_tracks::{
     fragment_to_layout_output, mirror_rtl_grid_child_pos, resolve_box_grid_container_and_children,
     resolve_grid_first_baseline, taffy_to_available, translate_box_style,
 };
-use crate::layout::text_measure::{
-    measure_line_width_identified, normalize_whitespace, resolve_line_height_px,
-};
-use crate::layout::tree::InlineRun;
-use crate::shaping_metrics::VariableAxisConfig;
 
 use super::block_fc::{
     BoxEdgesResolved, FontContext, layout_block_box_with_known_size, resolve_edges,
@@ -242,13 +238,38 @@ impl<'a, 'f, 'c, 'm> BoxTreeTaffyAdapter<'a, 'f, 'c, 'm> {
             },
             viewport: self.base_space.viewport,
         };
+        let known_w = inputs.known_dimensions.width.or_else(|| {
+            if inputs.run_mode != RunMode::ComputeSize
+                || child_space.pct_base_width.is_some()
+                || !matches!(
+                    child_space.sizing_mode,
+                    SizingMode::MinContent | SizingMode::MaxContent
+                )
+                || cnode.formatting_context == FormattingContext::Replaced
+                || cnode.kind == BoxKind::Replaced
+            {
+                return None;
+            }
+            let ds = ComputedStyle::default();
+            let cs = self.tree.node_style(cnode, self.styles, &ds);
+            if !matches!(cs.width, crate::css::Length::Percent(_)) {
+                return None;
+            }
+            let cw = super::intrinsic_sizing::measure_intrinsic_width(
+                self.tree,
+                cid,
+                self.styles,
+                child_space,
+                self.fonts,
+                self.memo,
+            );
+            Some(cw + resolve_edges(cs, child_space).h_bp())
+        });
         let mut local_floats = FloatSpace::new();
         let compute_size_only = inputs.run_mode == RunMode::ComputeSize;
-        let child_cache = if compute_size_only {
-            None
-        } else {
-            self.cache.as_deref_mut()
-        };
+        let child_cache = (!compute_size_only)
+            .then_some(self.cache.as_deref_mut())
+            .flatten();
         layout_block_box_with_known_size(
             self.tree,
             cid,
@@ -256,10 +277,7 @@ impl<'a, 'f, 'c, 'm> BoxTreeTaffyAdapter<'a, 'f, 'c, 'm> {
             child_space,
             &mut local_floats,
             self.fonts,
-            Some((
-                inputs.known_dimensions.width,
-                inputs.known_dimensions.height,
-            )),
+            Some((known_w, inputs.known_dimensions.height)),
             compute_size_only,
             out_oof,
             child_cache,
@@ -731,66 +749,6 @@ pub(super) fn layout_flex_grid_box(
     };
     adapter.root_layout.size = output.size;
     adapter.finish(output, run_mode, parent_oof)
-}
-
-fn layout_text_item(
-    tree: &BoxTree,
-    node: &super::tree::LayoutBoxNode,
-    styles: &StyleMap,
-    parent_dec: crate::css::TextDecoration,
-    fonts: FontContext<'_>,
-    inputs: LayoutInput,
-) -> Fragment {
-    let default_style = ComputedStyle::default();
-    let style = tree.node_style(node, styles, &default_style);
-    let text_decoration = if style.text_decoration.is_none() {
-        parent_dec
-    } else {
-        style.text_decoration
-    };
-    let raw = node.text.as_deref().unwrap_or("");
-    let text = normalize_whitespace(raw, style.white_space, false);
-    if text.is_empty() {
-        return Fragment::default();
-    }
-    let axes = VariableAxisConfig::from_css(style.font_weight, style.font_stretch);
-    let (measured_w, lh) = fonts.with_font(style, &text, |font, font_id| {
-        let w = measure_line_width_identified(font, font_id, &text, style.font_size, axes).max(0.0);
-        let h = resolve_line_height_px(font, style.font_size, axes, style.line_height)
-            .max(style.font_size);
-        (w, h)
-    });
-    let w = inputs.known_dimensions.width.unwrap_or(measured_w);
-    let h = inputs.known_dimensions.height.unwrap_or(lh);
-    let baseline = (h > 0.0).then_some(h * 0.8);
-    let run = InlineRun {
-        slot_index: node.dom_slot.unwrap_or(0),
-        text,
-        x: 0.0,
-        y: 0.0,
-        width: w,
-        height: h,
-        background: style.background,
-        color: style.color,
-        font_size: style.font_size,
-        font_weight: style.font_weight,
-        font_italic: style.font_italic,
-        font_stretch: style.font_stretch,
-        opacity: style.opacity,
-        text_decoration,
-    };
-    Fragment {
-        width: w,
-        height: h,
-        baseline,
-        overflow_width: w.max(measured_w),
-        overflow_height: h,
-        margin_collapsed_top: 0.0,
-        margin_collapsed_bottom: 0.0,
-        inline_runs: vec![run],
-        inline_fragments: Vec::new(),
-        children: Vec::new(),
-    }
 }
 
 #[cfg(test)]
