@@ -230,34 +230,47 @@ pub(crate) fn drain_streaming_fetches(vm: &mut Vm) -> EcmaResult<usize> {
     let Some(root) = get_vm_data::<StreamingFetchRoot>(vm).copied() else {
         return Ok(0);
     };
-    let pending: Vec<PendingStreamWork> = vm
-        .host_data_mut::<StreamingFetchMap>(root.0)
+    let req_ids: Vec<u64> = vm
+        .host_data::<StreamingFetchMap>(root.0)
         .map(|map| {
-            let mut out = Vec::new();
-            for (&request_id, entry) in &mut map.active {
+            map.active
+                .iter()
+                .filter(|(_, entry)| {
+                    entry.staged.is_some() || !entry.pending_chunks.is_empty() || entry.eof
+                })
+                .map(|(&request_id, _)| request_id)
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut count = 0usize;
+    for req_id in req_ids {
+        // Take one entry at a time so every other entry remains traced by
+        // `StreamingFetchMap` if flushing this entry triggers garbage collection.
+        let work = vm
+            .host_data_mut::<StreamingFetchMap>(root.0)
+            .and_then(|map| {
+                let entry = map.active.get_mut(&req_id)?;
                 if entry.staged.is_none() && entry.pending_chunks.is_empty() && !entry.eof {
-                    continue;
+                    return None;
                 }
                 let live = entry.live.as_ref().map(|l| LiveStreamState {
                     inner: Rc::clone(&l.inner),
                     body: Rc::clone(&l.body),
                 });
-                out.push(PendingStreamWork {
-                    request_id,
+                Some(PendingStreamWork {
+                    request_id: req_id,
                     doc_id: entry.doc_id,
                     staged: entry.staged.take(),
                     live,
                     chunks: std::mem::take(&mut entry.pending_chunks),
                     eof: entry.eof,
-                });
-            }
-            out
-        })
-        .unwrap_or_default();
-    let count = pending.len();
-    for work in pending {
+                })
+            });
+        let Some(work) = work else {
+            continue;
+        };
+        count += 1;
         let remove = work.eof;
-        let req_id = work.request_id;
         flush_stream_work(vm, root.0, work)?;
         if remove && let Some(map) = vm.host_data_mut::<StreamingFetchMap>(root.0) {
             map.active.remove(&req_id);
@@ -459,5 +472,64 @@ mod tests {
             text_of_id(&dom, "meta").as_deref(),
             Some("used:true:bytes:7:c2:ck:none")
         );
+    }
+
+    #[test]
+    fn concurrent_streaming_fetches_survive_gc_during_drain() {
+        let html = "<!doctype html><html><body><div id='out'></div></body></html>";
+        let mut dom = parse_html_chunked(html);
+        let cache = FetchCacheMap::default();
+        let limits = JsLimits::default();
+        let base = Some("https://example.test/");
+        let mut realm = FrameJsRealm::new(1);
+        let script = r#"
+            window.__done = 0;
+            function churn() {
+                var arr = [];
+                for (var i = 0; i < 1200; i++) {
+                    arr.push({ k: i, s: "payload-" + i });
+                }
+                return arr.length;
+            }
+            for (var i = 0; i < 8; i++) {
+                fetch('/api/item-' + i)
+                  .then(function(r) { churn(); return r.text(); })
+                  .then(function(t) {
+                      churn();
+                      if (t.indexOf('ok-') === 0) window.__done++;
+                      document.getElementById('out').textContent = String(window.__done);
+                  });
+            }
+        "#;
+        let out = realm
+            .eval_script(&mut dom, script, limits, base, None, &cache)
+            .expect("eval_script");
+        assert_eq!(out.pending_fetches.len(), 8);
+        {
+            let vm = realm.realm.as_mut().expect("realm").vm_mut();
+            for (i, pf) in out.pending_fetches.iter().enumerate() {
+                let began = begin_streaming_fetch(
+                    vm,
+                    pf.request_id,
+                    200,
+                    pf.url.clone(),
+                    vec![("content-type".to_owned(), "text/plain".to_owned())],
+                )
+                .expect("begin_streaming_fetch");
+                assert!(began);
+                let pushed = push_streaming_fetch_chunk(
+                    vm,
+                    pf.request_id,
+                    format!("ok-{i}").into_bytes(),
+                    true,
+                )
+                .expect("push_streaming_fetch_chunk");
+                assert!(pushed);
+            }
+        }
+        let (_tick, err) =
+            realm.tick_frame_with_raf(&mut dom, 0, false, limits, base, None, &cache);
+        assert!(err.is_none(), "unexpected tick error: {err:?}");
+        assert_eq!(text_of_id(&dom, "out").as_deref(), Some("8"));
     }
 }
