@@ -54,7 +54,6 @@ pub use fc::{
 pub use inline_fc::layout_inline_box;
 pub(in crate::layout) use positioned_fc::OutOfFlowEntry;
 #[cfg(test)]
-#[cfg(test)]
 pub use positioned_fc::{resolve_sticky_offset_y, transformed_visual_bounds};
 #[cfg(test)]
 pub use replaced_fc::compute_object_fit_rect;
