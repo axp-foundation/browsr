@@ -22,6 +22,7 @@ mod intrinsic_sizing_tests;
 #[cfg(test)]
 mod layout_basics_tests;
 mod memo;
+mod multicol_config;
 mod multicol_fc;
 mod positioned_fc;
 mod replaced_fc;
