@@ -161,7 +161,14 @@ fn recompute_styles_incremental_inner(
     if effective_roots.is_empty() {
         return false;
     }
-    let dirty_ancestors = collect_dirty_ancestors(dom, &effective_roots);
+    let ancestor_seeds: Vec<u32> = effective_roots
+        .iter()
+        .chain(self_dirty_roots.iter())
+        .chain(child_list_dirty_roots.iter())
+        .chain(direct_dirty.keys())
+        .copied()
+        .collect();
+    let dirty_ancestors = collect_dirty_ancestors(dom, &ancestor_seeds);
 
     let cosmetic_parsed: Vec<SelectorList> = cosmetic_selectors
         .iter()
@@ -218,6 +225,7 @@ fn recompute_styles_incremental_inner(
             damage_slots.as_deref_mut(),
             box_tree_changed,
             0,
+            false,
         );
     }
     false
@@ -427,6 +435,7 @@ fn resolve_slot_style_for_walk(
     scratch: &mut CascadeScratch,
     cosmetic_parsed: &[SelectorList],
     out: &mut StyleMap,
+    damage_slots: Option<&mut Vec<u32>>,
     box_tree_changed: &mut bool,
 ) -> Option<ResolvedWalkStyle> {
     let (mut style, own_props) = match &slot.kind {
@@ -437,6 +446,15 @@ fn resolve_slot_style_for_walk(
             let new_st = text_child_style(parent_style);
             let old_st = out.get(&slot_idx);
             if old_st.is_none_or(|old| !style_eq_bits(old, &new_st)) {
+                let needs_layout = match old_st {
+                    Some(old) => {
+                        crate::layout::compute_style_damage(old, &new_st).needs_reposition()
+                    }
+                    None => true,
+                };
+                if needs_layout && let Some(slots) = damage_slots {
+                    slots.push(slot_idx);
+                }
                 if !*box_tree_changed {
                     *box_tree_changed = match old_st {
                         Some(old) => !box_tree_properties_unchanged(old, &new_st),
@@ -488,6 +506,7 @@ fn walk_subtree_incremental(
     mut damage_slots: Option<&mut Vec<u32>>,
     box_tree_changed: &mut bool,
     depth: usize,
+    force_descend: bool,
 ) {
     let Some(slot) = (depth <= 256).then(|| dom.get(slot_idx)).flatten() else {
         return;
@@ -504,6 +523,7 @@ fn walk_subtree_incremental(
         scratch,
         cosmetic_parsed,
         out,
+        damage_slots.as_deref_mut(),
         box_tree_changed,
     )
     .map_or((None, None), |(s, p)| (Some(s), p));
@@ -523,7 +543,8 @@ fn walk_subtree_incremental(
         );
         return;
     }
-    let bail = unchanged && !direct_dirty.contains_key(&slot_idx) && !has_custom_props;
+    let is_direct_dirty = direct_dirty.contains_key(&slot_idx);
+    let bail = !force_descend && unchanged && !is_direct_dirty && !has_custom_props;
     if bail && !dirty_ancestors.contains_key(&slot_idx) {
         return;
     }
@@ -542,7 +563,9 @@ fn walk_subtree_incremental(
     );
     let child_props = own_props.as_ref().or(parent_props);
     let next_depth = depth.saturating_add(1);
-    for &child in &slot.children {
+    let child_force_descend = force_descend || is_direct_dirty;
+    let sr = open_shadow.filter(|_| matches!(slot.kind, NodeKind::Element { .. }));
+    for child in slot.children.iter().copied().chain(sr) {
         if !bail || direct_dirty.contains_key(&child) || dirty_ancestors.contains_key(&child) {
             walk_subtree_incremental(
                 dom,
@@ -560,30 +583,9 @@ fn walk_subtree_incremental(
                 damage_slots.as_deref_mut(),
                 box_tree_changed,
                 next_depth,
+                child_force_descend,
             );
         }
-    }
-    if matches!(slot.kind, NodeKind::Element { .. })
-        && let Some(sr_slot) = open_shadow
-        && (!bail || direct_dirty.contains_key(&sr_slot) || dirty_ancestors.contains_key(&sr_slot))
-    {
-        walk_subtree_incremental(
-            dom,
-            sr_slot,
-            &child_parent,
-            child_props,
-            cctx,
-            has_custom_props,
-            direct_dirty,
-            dirty_ancestors,
-            containers,
-            scratch,
-            cosmetic_parsed,
-            out,
-            damage_slots,
-            box_tree_changed,
-            next_depth,
-        );
     }
 
     if pushed {

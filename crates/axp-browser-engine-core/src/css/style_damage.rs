@@ -2,7 +2,7 @@
 
 use super::pseudo_cascade::PseudoStyleMap;
 use super::pseudo_props::PseudoElementKind;
-use super::types::ComputedStyle;
+use super::types::{ComputedStyle, Overflow};
 
 /// Return `true` when every property that decides box-tree structure is unchanged
 /// between `old` and `new`.
@@ -37,6 +37,9 @@ pub(crate) fn box_tree_properties_unchanged(old: &ComputedStyle, new: &ComputedS
         && old.list_style_image == new.list_style_image
         // content
         && old.content == new.content
+        // overflow BFC state (`classify_element` sets `is_bfc` for non-visible overflow)
+        && ((old.overflow_x != Overflow::Visible || old.overflow_y != Overflow::Visible)
+            == (new.overflow_x != Overflow::Visible || new.overflow_y != Overflow::Visible))
 }
 
 #[inline]
