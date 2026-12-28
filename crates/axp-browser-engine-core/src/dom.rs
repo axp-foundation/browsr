@@ -514,7 +514,7 @@ impl SlabDom {
         self.set_links(child, parent, prev, next);
         self.mark_style_dirty(child);
         if prev != NO_NODE || next != NO_NODE {
-            self.mark_style_dirty(parent);
+            self.mark_child_list_dirty(parent);
         }
     }
 
@@ -539,7 +539,7 @@ impl SlabDom {
             }
             self.mutation_epoch = self.mutation_epoch.wrapping_add(1);
             self.structure_epoch = self.structure_epoch.wrapping_add(1);
-            self.mark_style_dirty(parent);
+            self.mark_child_list_dirty(parent);
             self.note_child_detached_for_style(parent, child);
             self.note_subtree_removed_for_index(parent, child);
             self.note_child_form_named_change(child);

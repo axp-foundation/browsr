@@ -79,7 +79,7 @@ impl SlabDom {
                 self.note_subtree_removed_for_index(from_parent, child);
             }
         }
-        self.mark_style_dirty(from_parent);
+        self.mark_child_list_dirty(from_parent);
         let first = moved[0];
         let last = moved[moved.len() - 1];
         let prev_tail = self
@@ -118,7 +118,7 @@ impl SlabDom {
             to_slot.children.extend_from_slice(&moved);
         }
         if prev_tail != NO_NODE {
-            self.mark_style_dirty(to_parent);
+            self.mark_child_list_dirty(to_parent);
         }
         self.mutation_epoch = self.mutation_epoch.wrapping_add(1);
         self.structure_epoch = self.structure_epoch.wrapping_add(1);
@@ -140,7 +140,7 @@ impl SlabDom {
         }
         if !children.is_empty() {
             self.note_children_cleared_for_style(parent);
-            self.mark_style_dirty(parent);
+            self.mark_child_list_dirty(parent);
             self.bump_mutation_epoch();
         }
         children

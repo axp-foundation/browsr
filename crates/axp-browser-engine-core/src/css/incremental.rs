@@ -63,6 +63,7 @@ pub(crate) fn recompute_styles_incremental_with_extra(
         dom,
         styles,
         dirty_roots,
+        &[],
         full_restyle,
         env,
         cosmetic_selectors,
@@ -82,14 +83,14 @@ pub(crate) struct IncrementalRestyleOutcome {
     pub(crate) box_tree_changed: bool,
 }
 
-/// Incrementally restyle `dirty_roots`, record every slot whose style changed
-/// enough to require layout repositioning (`compute_style_damage(...).needs_reposition()`),
-/// and report whether any updated slot changed a box-tree property.
+/// Incrementally restyle `self_dirty_roots` and `child_list_dirty_roots`, skipping untouched
+/// siblings of `child_list_dirty_roots` when no sibling/structural selector feature applies.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn recompute_styles_incremental_with_damage(
+pub(crate) fn recompute_styles_incremental_with_damage_split(
     dom: &SlabDom,
     styles: &mut StyleMap,
-    dirty_roots: &[u32],
+    self_dirty_roots: &[u32],
+    child_list_dirty_roots: &[u32],
     full_restyle: bool,
     env: &MediaEnv,
     cosmetic_selectors: &[String],
@@ -101,7 +102,8 @@ pub(crate) fn recompute_styles_incremental_with_damage(
     let did_full = recompute_styles_incremental_inner(
         dom,
         styles,
-        dirty_roots,
+        self_dirty_roots,
+        child_list_dirty_roots,
         full_restyle,
         env,
         cosmetic_selectors,
@@ -120,7 +122,8 @@ pub(crate) fn recompute_styles_incremental_with_damage(
 fn recompute_styles_incremental_inner(
     dom: &SlabDom,
     styles: &mut StyleMap,
-    dirty_roots: &[u32],
+    self_dirty_roots: &[u32],
+    child_list_dirty_roots: &[u32],
     full_restyle: bool,
     env: &MediaEnv,
     cosmetic_selectors: &[String],
@@ -134,19 +137,27 @@ fn recompute_styles_incremental_inner(
             compute_styles_with_state_and_extra(dom, env, cosmetic_selectors, state, extra_css);
         return true;
     }
-    if dirty_roots.is_empty() {
+    if self_dirty_roots.is_empty() && child_list_dirty_roots.is_empty() {
         return false;
     }
 
     let compiled = get_or_compile_ruleset(dom, env, extra_css);
-    if dirty_requires_full_restyle(dom, dirty_roots) {
+    if dirty_requires_full_restyle(dom, self_dirty_roots)
+        || dirty_requires_full_restyle(dom, child_list_dirty_roots)
+    {
         *styles =
             compute_styles_with_state_and_extra(dom, env, cosmetic_selectors, state, extra_css);
         return true;
     }
 
-    let mut direct_dirty: FxHashMap<u32, ()> = dirty_roots.iter().map(|&r| (r, ())).collect();
-    let effective_roots = expand_dirty_roots(dom, dirty_roots, &compiled, &mut direct_dirty);
+    let mut direct_dirty: FxHashMap<u32, ()> = self_dirty_roots.iter().map(|&r| (r, ())).collect();
+    let effective_roots = expand_dirty_roots(
+        dom,
+        self_dirty_roots,
+        child_list_dirty_roots,
+        &compiled,
+        &mut direct_dirty,
+    );
     if effective_roots.is_empty() {
         return false;
     }
@@ -245,7 +256,8 @@ fn dirty_requires_full_restyle(dom: &SlabDom, dirty_roots: &[u32]) -> bool {
 
 fn expand_dirty_roots(
     dom: &SlabDom,
-    dirty_roots: &[u32],
+    self_dirty_roots: &[u32],
+    child_list_dirty_roots: &[u32],
     compiled: &CompiledRuleSet,
     direct_dirty: &mut FxHashMap<u32, ()>,
 ) -> Vec<u32> {
@@ -253,7 +265,7 @@ fn expand_dirty_roots(
     let affects_siblings = compiled.rule_set.invalidation.affects_siblings();
     let has_index = &compiled.rule_set.has_index;
 
-    for &raw_root in dirty_roots {
+    for &raw_root in self_dirty_roots {
         let Some(slot) = dom.get(raw_root) else {
             continue;
         };
@@ -280,6 +292,25 @@ fn expand_dirty_roots(
                     root_set.insert(sib, ());
                 }
             }
+        }
+    }
+
+    for &raw_root in child_list_dirty_roots {
+        if dom.get(raw_root).is_none() {
+            continue;
+        }
+        if !has_index.is_empty() {
+            has_index.invalidate_for_root(
+                dom,
+                raw_root,
+                &compiled.rule_set.interner,
+                &mut root_set,
+                direct_dirty,
+            );
+        }
+        if affects_siblings {
+            root_set.insert(raw_root, ());
+            direct_dirty.insert(raw_root, ());
         }
     }
 

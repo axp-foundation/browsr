@@ -466,12 +466,25 @@ impl CachedBoxTree {
         dom: &SlabDom,
         dirty_roots: &[u32],
     ) -> usize {
-        if dirty_roots.is_empty() {
+        self.transfer_clean_fragments_split(prev, dom, dirty_roots, &[])
+    }
+
+    /// Carry over kept clean fragments from `prev`, separating `self_dirty_roots` (nodes whose
+    /// own attributes/style/text changed) from `child_list_dirty_roots` (parents whose child list
+    /// changed). Untouched children of `child_list_dirty_roots` remain eligible for reuse.
+    pub fn transfer_clean_fragments_split(
+        &mut self,
+        prev: &CachedBoxTree,
+        dom: &SlabDom,
+        self_dirty_roots: &[u32],
+        child_list_dirty_roots: &[u32],
+    ) -> usize {
+        if self_dirty_roots.is_empty() && child_list_dirty_roots.is_empty() {
             return 0;
         }
-        let directly_dirty: HashSet<u32> = dirty_roots.iter().copied().collect();
-        let mut dirty_ancestors = HashSet::new();
-        for &root in dirty_roots {
+        let directly_dirty: HashSet<u32> = self_dirty_roots.iter().copied().collect();
+        let mut dirty_ancestors: HashSet<u32> = child_list_dirty_roots.iter().copied().collect();
+        for &root in self_dirty_roots.iter().chain(child_list_dirty_roots.iter()) {
             let mut cur = dom.get(root).map(|n| n.parent);
             while let Some(slot) = cur {
                 if !dirty_ancestors.insert(slot) {

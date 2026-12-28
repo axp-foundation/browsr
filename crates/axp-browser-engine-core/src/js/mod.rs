@@ -34,6 +34,7 @@ mod cssom_rules_fmt;
 mod cssom_rules_tests;
 mod cssom_sheet;
 mod data_url;
+mod doc_layout_build;
 mod doc_layout_cache;
 mod dom_bridge;
 mod dom_bridge_cookie;
