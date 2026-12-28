@@ -21,7 +21,7 @@ pub(super) struct LayoutMemo {
     taffy_caches: FxHashMap<u32, Cache>,
     perform_fragments: FxHashMap<u32, Arc<Fragment>>,
     perform_oof: FxHashMap<u32, Arc<[OutOfFlowEntry]>>,
-    intrinsic_widths: FxHashMap<(u32, u8), f32>,
+    intrinsic_widths: FxHashMap<(u32, u8, Option<u32>, Option<u32>), f32>,
 }
 
 impl LayoutMemo {
@@ -85,28 +85,64 @@ impl LayoutMemo {
         self.perform_oof.get(&box_id.0)
     }
 
-    /// Look up a memoized intrinsic content width for `box_id` and `sizing_mode`.
-    pub(super) fn get_intrinsic_width(
+    /// Look up a memoized intrinsic content width for `box_id`, `sizing_mode`, and percentage bases.
+    pub(super) fn get_intrinsic_width_with_pct_base(
         &self,
         box_id: BoxId,
         sizing_mode: SizingMode,
+        pct_base_width: Option<f32>,
+        pct_base_height: Option<f32>,
     ) -> Option<f32> {
         self.intrinsic_widths
-            .get(&(box_id.0, sizing_mode_key(sizing_mode)))
+            .get(&intrinsic_width_key(
+                box_id,
+                sizing_mode,
+                pct_base_width,
+                pct_base_height,
+            ))
             .copied()
     }
 
-    /// Memoize an intrinsic content width for `box_id` and `sizing_mode`.
-    pub(super) fn store_intrinsic_width(
+    /// Memoize an intrinsic content width for `box_id`, `sizing_mode`, and percentage bases.
+    pub(super) fn store_intrinsic_width_with_pct_base(
         &mut self,
         box_id: BoxId,
         sizing_mode: SizingMode,
+        pct_base_width: Option<f32>,
+        pct_base_height: Option<f32>,
         width: f32,
     ) {
-        let _ = self
-            .intrinsic_widths
-            .insert((box_id.0, sizing_mode_key(sizing_mode)), width);
+        let _ = self.intrinsic_widths.insert(
+            intrinsic_width_key(box_id, sizing_mode, pct_base_width, pct_base_height),
+            width,
+        );
     }
+}
+
+#[inline]
+fn canonical_opt_f32_bits(value: Option<f32>) -> Option<u32> {
+    value.map(|v| {
+        if v == 0.0 {
+            0.0f32.to_bits()
+        } else {
+            v.to_bits()
+        }
+    })
+}
+
+#[inline]
+fn intrinsic_width_key(
+    box_id: BoxId,
+    mode: SizingMode,
+    pct_base_width: Option<f32>,
+    pct_base_height: Option<f32>,
+) -> (u32, u8, Option<u32>, Option<u32>) {
+    (
+        box_id.0,
+        sizing_mode_key(mode),
+        canonical_opt_f32_bits(pct_base_width),
+        canonical_opt_f32_bits(pct_base_height),
+    )
 }
 
 #[inline]

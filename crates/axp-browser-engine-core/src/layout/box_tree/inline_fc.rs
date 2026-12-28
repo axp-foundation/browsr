@@ -89,13 +89,12 @@ pub(super) fn layout_inline_box_with_memo(
             (lh, asc, desc)
         });
     let default_lh = if matches!(container_style.line_height, LineHeight::Normal) {
-        norm_lh
+        norm_lh.max(container_style.font_size)
     } else {
         container_style
             .line_height
             .resolve_px(container_style.font_size, 0.0)
-    }
-    .max(container_style.font_size);
+    };
     let strut = LineStrut {
         line_height: default_lh,
         ascent: strut_ascent,
@@ -145,7 +144,7 @@ pub(super) fn layout_inline_box_with_memo(
         )
     };
     attach_inline_floats(&mut frag, out_floats);
-    if is_vertical && !frag.inline_runs.is_empty() {
+    if is_vertical && (!frag.inline_runs.is_empty() || !frag.children.is_empty()) {
         if !has_definite_inline {
             frag.width = frag.overflow_width;
         }
