@@ -32,6 +32,7 @@ pub(crate) fn is_allowed_desktop_control_command(command: &ShellControlCommand) 
         | C::Reload { .. }
         | C::ResendForm { .. }
         | C::CreateTab { .. }
+        | C::CreateBackgroundTab { .. }
         | C::CloseTab { .. }
         | C::ActivateTab { .. }
         | C::ApprovePermission { .. }

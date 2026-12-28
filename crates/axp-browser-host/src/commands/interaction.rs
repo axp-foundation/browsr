@@ -13,6 +13,7 @@ fn is_real_user_input(event: &WireInputEvent) -> bool {
             | WireInputEvent::KeyDown { .. }
             | WireInputEvent::TextInput { .. }
             | WireInputEvent::Paste { .. }
+            | WireInputEvent::Edit(_)
     )
 }
 

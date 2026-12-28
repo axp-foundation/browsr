@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::page_menu::PageMenu;
 use crate::permissions::PermissionKind;
 
 /// Maximum serialized JSON byte length permitted for a single [`HostEvent`].
@@ -62,6 +63,30 @@ pub enum CursorKind {
     ContextMenu,
     /// Hidden cursor.
     None,
+    /// Spreadsheet cell selection cursor.
+    Cell,
+    /// I-beam for vertical text.
+    VerticalText,
+    /// Drop target that takes nothing.
+    NoDrop,
+    /// Scrolling in every direction.
+    AllScroll,
+    /// North edge resize cursor.
+    NResize,
+    /// East edge resize cursor.
+    EResize,
+    /// South edge resize cursor.
+    SResize,
+    /// West edge resize cursor.
+    WResize,
+    /// North-east corner resize cursor.
+    NeResize,
+    /// North-west corner resize cursor.
+    NwResize,
+    /// South-east corner resize cursor.
+    SeResize,
+    /// South-west corner resize cursor.
+    SwResize,
 }
 
 /// Lifecycle state of a browser-managed download.
@@ -190,6 +215,13 @@ pub enum HostEvent {
         delta: i32,
         /// Number of the form.
         form: u64,
+    },
+    /// The person wants the menu for a place in a page.
+    PageMenuRequested {
+        /// Tab of the page.
+        tab_id: u64,
+        /// What the menu is about.
+        menu: PageMenu,
     },
     /// The person copied text in a page. A long text comes in parts.
     TextCopied {

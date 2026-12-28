@@ -5,6 +5,7 @@ mod app_id;
 mod codec;
 #[cfg(feature = "bench-cpu-clock")]
 mod cpu_clock;
+mod cursor_wire;
 mod error;
 #[cfg(unix)]
 mod file_map;
@@ -20,6 +21,7 @@ mod limits;
 #[cfg(target_os = "macos")]
 mod macos_shm;
 mod media_wire;
+mod menu_wire;
 mod messages;
 mod messages_oopif;
 mod messages_permissions;
@@ -48,6 +50,7 @@ pub use codec::{
 };
 #[cfg(feature = "bench-cpu-clock")]
 pub use cpu_clock::current_thread_cpu_time_ns;
+pub use cursor_wire::WireCursor;
 pub use error::IpcError;
 #[cfg(unix)]
 pub use file_map::ReadOnlyFileMap;
@@ -78,6 +81,10 @@ pub use media_wire::{
     ArchivedHostToMedia, ArchivedMediaToHost, ArchivedWireMediaInfo, ArchivedWireMediaPicture,
     HostToMedia, MAX_MEDIA_PICTURE_BYTES, MAX_MEDIA_READ_BYTES, MediaToHost, WireMediaInfo,
     WireMediaPicture,
+};
+pub use menu_wire::{
+    MAX_MENU_TEXT_CHARS, MAX_MENU_URL_BYTES, WireEditCommand, WireInputFollowUp, WireMenuField,
+    WireMenuTarget,
 };
 pub use messages::{
     ArchivedHostToRenderer, ArchivedRendererToHost, ArchivedWireActionOp, ArchivedWireDialogEvent,

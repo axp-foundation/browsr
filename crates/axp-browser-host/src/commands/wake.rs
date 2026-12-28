@@ -76,6 +76,21 @@ impl<A: EngineAdapter + 'static> BrowserCommandService<'_, A> {
         Ok(tab_id)
     }
 
+    /// Open a tab for `url` behind the tab that the person looks at.
+    pub async fn open_background_tab(
+        &self,
+        window_id: u64,
+        profile_id: Option<&str>,
+        url: &str,
+    ) -> Result<u64, HostError> {
+        let shown = self.state.active_tab_id(window_id);
+        let tab_id = self.open_sleeping_tab(window_id, profile_id, url).await?;
+        if let Some(shown) = shown {
+            self.select_tab(window_id, shown).await?;
+        }
+        Ok(tab_id)
+    }
+
     /// Show `tab_id` to the person without waiting for its page.
     pub async fn select_tab(&self, window_id: u64, tab_id: u64) -> Result<(), HostError> {
         let tab = self.state.get_tab(tab_id).await?;

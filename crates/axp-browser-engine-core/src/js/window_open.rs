@@ -140,6 +140,7 @@ pub(crate) fn open_window(
     name: &str,
     navigation: Option<WireNavigation>,
     keep_opener: bool,
+    in_background: bool,
 ) -> EcmaResult<Option<u64>> {
     if !sandbox_allows(vm, doc_id, "allow-popups")? {
         return Ok(None);
@@ -167,6 +168,7 @@ pub(crate) fn open_window(
                 name: name.to_owned(),
                 navigation,
                 keep_opener,
+                in_background,
             }));
     })?;
     Ok(keep_opener.then_some(window_id))
@@ -261,7 +263,7 @@ fn open(vm: &mut Vm, args: &[JsValue]) -> EcmaResult<JsValue> {
                 })?),
             };
             let name = if name.starts_with('_') { "" } else { name };
-            open_window(vm, doc_id, name, navigation, keep_opener)?
+            open_window(vm, doc_id, name, navigation, keep_opener, false)?
         }
     };
     match window_id {

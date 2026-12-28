@@ -7,12 +7,12 @@ use std::time::Instant;
 
 use winit::event::{MouseButton, MouseScrollDelta};
 use winit::event_loop::EventLoopProxy;
-use winit::window::{CursorIcon, Window, WindowId};
+use winit::window::{Window, WindowId};
 
 use axp_browser_present::{DamageRect, ViewerInputEvent};
 use axp_browser_proto::{
     CrashKind, CrashReport, CursorKind, DownloadProgressEvent, HostEvent, LastTabCloseBehavior,
-    ShellControlCommand, sanitize_report_url,
+    PageMenu, ShellControlCommand, sanitize_report_url,
 };
 
 use crate::a11y::{A11yActionOutcome, translate_a11y_action};
@@ -34,35 +34,6 @@ use crate::sideband_bridge::{ShellUserEvent, SidebandBridgeHandle};
 const MAX_DOWNLOAD_ENTRIES: usize = 500;
 const MAX_CRASH_REPORTS: usize = 20;
 
-/// Map a protocol [`CursorKind`] reported by `HostEvent::CursorChanged` to a `winit` [`CursorIcon`].
-#[must_use]
-pub fn cursor_kind_to_icon(kind: CursorKind) -> CursorIcon {
-    match kind {
-        CursorKind::Default | CursorKind::None => CursorIcon::Default,
-        CursorKind::Pointer => CursorIcon::Pointer,
-        CursorKind::Text => CursorIcon::Text,
-        CursorKind::Crosshair => CursorIcon::Crosshair,
-        CursorKind::Move => CursorIcon::Move,
-        CursorKind::Grab => CursorIcon::Grab,
-        CursorKind::Grabbing => CursorIcon::Grabbing,
-        CursorKind::NotAllowed => CursorIcon::NotAllowed,
-        CursorKind::Wait => CursorIcon::Wait,
-        CursorKind::Progress => CursorIcon::Progress,
-        CursorKind::Help => CursorIcon::Help,
-        CursorKind::ColResize => CursorIcon::ColResize,
-        CursorKind::RowResize => CursorIcon::RowResize,
-        CursorKind::EwResize => CursorIcon::EwResize,
-        CursorKind::NsResize => CursorIcon::NsResize,
-        CursorKind::NeswResize => CursorIcon::NeswResize,
-        CursorKind::NwseResize => CursorIcon::NwseResize,
-        CursorKind::ZoomIn => CursorIcon::ZoomIn,
-        CursorKind::ZoomOut => CursorIcon::ZoomOut,
-        CursorKind::Copy => CursorIcon::Copy,
-        CursorKind::Alias => CursorIcon::Alias,
-        CursorKind::ContextMenu => CursorIcon::ContextMenu,
-    }
-}
-
 /// Follow-up action requested after handling a [`ShellUserEvent`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum UserEventOutcome {
@@ -73,9 +44,11 @@ pub(crate) enum UserEventOutcome {
     /// Settings changed (e.g. download folder picked); enqueue off-UI-thread persist and redraw.
     SettingsChangedAndRedraw,
     /// Renderer cursor changed via `HostEvent::CursorChanged`.
-    CursorChanged(CursorIcon),
+    CursorChanged(CursorKind),
     /// The person copied text in a page. Put it on the system clipboard.
     CopyText(String),
+    /// The person wants the menu for a place in the page in front.
+    PageMenu(Box<PageMenu>),
     /// Async control, settings, or AccessKit feedback is ready to drain immediately.
     WakeAsyncFeedback,
     /// Sideband bridge disconnected; transition to disconnected state with reason.
@@ -276,9 +249,7 @@ fn apply_host_event(
             *chrome_dirty = true;
             UserEventOutcome::Redraw { a11y_dirty: true }
         }
-        HostEvent::CursorChanged { cursor, .. } => {
-            UserEventOutcome::CursorChanged(cursor_kind_to_icon(cursor))
-        }
+        HostEvent::CursorChanged { cursor, .. } => UserEventOutcome::CursorChanged(cursor),
         HostEvent::FormResendNeeded {
             tab_id,
             delta,
@@ -290,6 +261,7 @@ fn apply_host_event(
             *chrome_dirty = true;
             UserEventOutcome::Redraw { a11y_dirty: true }
         }
+        HostEvent::PageMenuRequested { tab_id, menu } => offer_page_menu(state, tab_id, menu),
         HostEvent::TextCopied { text, is_last } => {
             state.incoming_copy.push_str(&text);
             if is_last {
@@ -298,6 +270,16 @@ fn apply_host_event(
                 UserEventOutcome::None
             }
         }
+    }
+}
+
+/// Show `menu` when its page is in front and no dialog covers it.
+fn offer_page_menu(state: &ShellState, tab_id: u64, menu: PageMenu) -> UserEventOutcome {
+    let is_shown = state.active_tab().is_some_and(|tab| tab.tab_id == tab_id);
+    if is_shown && !state.modal_dialog.is_open() {
+        UserEventOutcome::PageMenu(Box::new(menu))
+    } else {
+        UserEventOutcome::None
     }
 }
 
@@ -936,7 +918,7 @@ mod tests {
         );
         assert_eq!(
             outcome,
-            UserEventOutcome::CursorChanged(CursorIcon::Pointer)
+            UserEventOutcome::CursorChanged(CursorKind::Pointer)
         );
         assert!(!chrome_dirty);
     }

@@ -30,6 +30,8 @@ mod model;
 mod model_profile_switcher;
 mod model_sync;
 mod omnibox;
+mod page_cursor;
+mod page_menu;
 mod palette;
 mod platform_frames;
 mod popover_specs;
@@ -60,7 +62,6 @@ pub use agent_sessions::{
 };
 pub use ai_drawer::{AiDrawerState, AiMessage, AiRole, ai_drawer_rect};
 pub use app::{ShellApp, ShellLaunchConfig, run_desktop_shell};
-pub use app_events::cursor_kind_to_icon;
 pub use app_input::{is_primary_accel, is_primary_accel_for_os};
 pub use app_windows::{BROWSR_APP_USER_MODEL_ID, DirtyFlags, TransportState, WindowCtx};
 pub use bookmarks::{
@@ -129,6 +130,7 @@ pub use omnibox::{
     DEFAULT_SEARCH_ENGINES, OmniMode, OmniSuggestion, OmniSuggestionKind, SearchEngine,
     build_omni_suggestions, classify_omnibox_input,
 };
+pub use page_cursor::cursor_kind_to_icon;
 pub use palette::{CommandPalette, PaletteEntry};
 pub use platform_frames::{
     DEVICE_ROUTES, DRAG_REORDER_THRESHOLD_PX, FOUNDATION_ROUTES, LONG_PRESS_CANCEL_PX,

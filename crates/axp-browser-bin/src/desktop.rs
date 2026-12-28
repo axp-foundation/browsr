@@ -560,6 +560,14 @@ impl<A: EngineAdapter + 'static> WindowSession<'_, A> {
             PageReport::Navigate { tab_id, request } => {
                 self.scheduler.spawn_user_navigation(tab_id, request);
             }
+            PageReport::Step { tab_id, forward } => {
+                let command = if forward {
+                    ShellControlCommand::Forward { tab_id }
+                } else {
+                    ShellControlCommand::Back { tab_id }
+                };
+                self.handle_command(command, downloads, crashes).await;
+            }
             PageReport::Title { tab_id, title } => {
                 if self.titles.get(&tab_id) != Some(&title) {
                     self.titles.insert(tab_id, title);
@@ -2471,6 +2479,44 @@ mod tests {
         });
         let copied = copied.await.expect("the window gets the text");
         assert_eq!(copied, "late text");
+        let _ = h.shutdown_tx.send(true);
+        drop(h.client);
+        h.loop_task.await.expect("join").expect("session");
+        srv.abort();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_right_click_asks_the_window_for_the_menu_of_the_place() {
+        let page = "<!doctype html><body style='margin:0'><a href='/next' \
+             style='display:block;height:100px'>Next</a><script>\
+             oncontextmenu = e => { if (e.clientX > 100) e.preventDefault(); };</script></body>";
+        let routes = Arc::new(vec![("/links", 0, page.to_owned())]);
+        let (base, srv) = serve_delayed_routes(routes).await;
+        let mut h = spawn_live_desktop_harness(&format!("{base}/links")).await;
+        let _ = h.client.recv_frame().await.expect("first image");
+        // The page shows its own menu for the first press.
+        for x in [150, 20] {
+            let press = ViewerInputEvent::PointerDown {
+                x,
+                y: 20,
+                button: 2,
+            };
+            h.client.send_input(&press).await.expect("press");
+        }
+        let menu = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let packet = h.client.0.recv_packet().await.expect("packet");
+                if let axp_browser_present::TcpSidebandPacket::Event(
+                    axp_browser_proto::HostEvent::PageMenuRequested { menu, .. },
+                ) = packet
+                {
+                    break menu;
+                }
+            }
+        });
+        let menu = menu.await.expect("the window gets the menu");
+        assert_eq!((menu.x, menu.y), (20, 20));
+        assert_eq!(menu.link_url, Some(format!("{base}/next")));
         let _ = h.shutdown_tx.send(true);
         drop(h.client);
         h.loop_task.await.expect("join").expect("session");

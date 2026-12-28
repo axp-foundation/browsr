@@ -71,7 +71,7 @@ pub(crate) fn base_url(state: &DomBridgeState, doc_id: Option<u32>) -> String {
 }
 
 /// Return `attr` of the first connected `<base>` that has it.
-pub(super) fn first_base_attr(dom: &SlabDom, attr: &str) -> Option<String> {
+pub(crate) fn first_base_attr(dom: &SlabDom, attr: &str) -> Option<String> {
     dom.iter_slots()
         .filter(|n| n.tag().is_some_and(|t| t.eq_ignore_ascii_case("base")))
         .find(|n| n.attr(attr).is_some() && dom.is_connected(n.slot_index))
@@ -91,20 +91,7 @@ pub(crate) fn navigate_target(
     referrer_policy: &str,
     rel: &str,
 ) -> EcmaResult<()> {
-    let (source_origin, referrer) = with_bridge(vm, |st| {
-        (
-            st.document_origin_for(doc_id),
-            crate::js::referrer::navigation_referrer(st, doc_id, referrer_policy),
-        )
-    })?;
-    let navigation = WireNavigation {
-        url,
-        replace: false,
-        reload: false,
-        source_origin: Some(source_origin),
-        post,
-        referrer: Some(Box::new(referrer)),
-    };
+    let navigation = page_request(vm, doc_id, url, post, referrer_policy)?;
     let target = target.trim();
     let leaves_frame =
         target.eq_ignore_ascii_case("_top") || target.eq_ignore_ascii_case("_parent");
@@ -133,10 +120,52 @@ pub(crate) fn navigate_target(
         Destination::NewWindow => {
             let name = if target.starts_with('_') { "" } else { target };
             let keep_opener = keeps_opener(target, rel);
-            crate::js::window_open::open_window(vm, doc_id, name, Some(navigation), keep_opener)
-                .map(|_| ())
+            crate::js::window_open::open_window(
+                vm,
+                doc_id,
+                name,
+                Some(navigation),
+                keep_opener,
+                false,
+            )
+            .map(|_| ())
         }
     }
+}
+
+/// Load `url` in a new tab that cannot reach the page.
+pub(super) fn navigate_new_tab(
+    vm: &mut Vm,
+    doc_id: Option<u32>,
+    url: String,
+    referrer_policy: &str,
+    in_background: bool,
+) -> EcmaResult<()> {
+    let navigation = page_request(vm, doc_id, url, None, referrer_policy)?;
+    crate::js::window_open::open_window(vm, doc_id, "", Some(navigation), false, in_background)
+        .map(|_| ())
+}
+
+/// Return the request of the document `doc_id` for `url`.
+fn page_request(
+    vm: &Vm,
+    doc_id: Option<u32>,
+    url: String,
+    post: Option<WireFormPost>,
+    referrer_policy: &str,
+) -> EcmaResult<WireNavigation> {
+    with_bridge(vm, |st| WireNavigation {
+        url,
+        replace: false,
+        reload: false,
+        source_origin: Some(st.document_origin_for(doc_id)),
+        post,
+        referrer: Some(Box::new(crate::js::referrer::navigation_referrer(
+            st,
+            doc_id,
+            referrer_policy,
+        ))),
+    })
 }
 
 /// Empty the `<iframe>` at `slot` of `parent_doc_id` and ask the engine to load `navigation` in it.

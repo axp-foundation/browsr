@@ -3,5 +3,6 @@
 mod cases;
 mod harness;
 mod history;
+mod mouse;
 mod navigation;
 mod windows;

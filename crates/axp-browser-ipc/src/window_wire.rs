@@ -42,6 +42,8 @@ pub enum WireWindowMessage {
         navigation: Option<WireNavigation>,
         /// `false` when the two windows must not see each other.
         keep_opener: bool,
+        /// The user stays on the page that asked.
+        in_background: bool,
     },
     /// Close the tab of the page that sends this.
     CloseSelf,

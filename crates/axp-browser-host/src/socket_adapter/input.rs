@@ -1,6 +1,9 @@
 //! Interactive user input RPC helpers for `SocketPairAdapter`.
 
-use axp_browser_ipc::{HostToRenderer, RendererToHost, WireInputEvent, WireOopifRect};
+use axp_browser_ipc::{
+    HostToRenderer, RendererToHost, WireInputEvent, WireInputFollowUp, WireMenuTarget,
+    WireOopifRect,
+};
 use axp_browser_proto::DevToolsSnapshot;
 
 use super::adapter::SocketPairAdapter;
@@ -16,6 +19,9 @@ pub(super) struct ChildInput {
     focused: Option<u64>,
     /// Iframe under the pointer.
     under_pointer: Option<u64>,
+    /// Buttons that are down, one bit for each. The frame under the first press gets the pointer
+    /// until the last release.
+    held: u32,
 }
 
 impl SocketPairAdapter {
@@ -30,7 +36,12 @@ impl SocketPairAdapter {
         };
         let input = self.child_input(frame_id).await;
         if let Some((x, y)) = pointer_coords(&event) {
-            let hit = self.child_at(frame_id, x, y).await;
+            let rects = self.query_oopif_rects(frame_id).await.unwrap_or_default();
+            let hit = if input.held == 0 {
+                child_at(rects, x, y)
+            } else {
+                find_child(rects, input.under_pointer)
+            };
             let under_pointer = hit.map(|rect| rect.child_frame_id);
             let is_down = matches!(event, WireInputEvent::PointerDown { .. });
             let focused = if is_down {
@@ -43,6 +54,7 @@ impl SocketPairAdapter {
                 ChildInput {
                     focused,
                     under_pointer,
+                    held: held_after(input.held, &event),
                 },
             )
             .await;
@@ -55,14 +67,18 @@ impl SocketPairAdapter {
             }
             if let Some(rect) = hit {
                 let translated = translate_pointer(&event, rect.x, rect.y);
-                if let Some(outcome) = bridge
+                if let Some(mut outcome) = bridge
                     .send_input_to_child(rect.child_frame_id, translated)
                     .await?
                 {
+                    move_menu(&mut outcome, &rect);
+                    self.release_for_menu(frame_id, &outcome).await;
                     return Ok(outcome);
                 }
             }
-            return self.send_input_single_process(frame_id, event).await;
+            let outcome = self.send_input_single_process(frame_id, event).await?;
+            self.release_for_menu(frame_id, &outcome).await;
+            return Ok(outcome);
         }
         if matches!(
             event,
@@ -79,10 +95,16 @@ impl SocketPairAdapter {
             input.focused
         };
         if let Some(child) = target
-            && let Some(outcome) = bridge.send_input_to_child(child, event.clone()).await?
+            && let Some(mut outcome) = bridge.send_input_to_child(child, event.clone()).await?
             // The page scrolls when the iframe is at its end.
             && (outcome.applied || !is_wheel)
         {
+            if menu_of(&mut outcome).is_some() {
+                let rects = self.query_oopif_rects(frame_id).await.unwrap_or_default();
+                if let Some(rect) = find_child(rects, Some(child)) {
+                    move_menu(&mut outcome, &rect);
+                }
+            }
             return Ok(outcome);
         }
         self.send_input_single_process(frame_id, event).await
@@ -155,17 +177,13 @@ impl SocketPairAdapter {
         self.send_input_single_process(frame_id, event).await
     }
 
-    /// Return the iframe of another process at `(x, y)` in the viewport of the page.
-    async fn child_at(&self, frame_id: u64, x: u32, y: u32) -> Option<WireOopifRect> {
-        let rects = self.query_oopif_rects(frame_id).await.ok()?;
-        let inside = |at: u32, start: i32, size: u32| {
-            let offset = i64::from(at) - i64::from(start);
-            (0..i64::from(size)).contains(&offset)
-        };
-        rects
-            .into_iter()
-            .rev()
-            .find(|r| inside(x, r.x, r.width) && inside(y, r.y, r.height))
+    /// Forget the right button when `outcome` opens a menu, because the menu gets its release.
+    async fn release_for_menu(&self, frame_id: u64, outcome: &InputResult) {
+        if matches!(outcome.follow_up, Some(WireInputFollowUp::Menu(_))) {
+            let mut input = self.child_input(frame_id).await;
+            input.held &= !button_bit(RIGHT_BUTTON);
+            self.set_child_input(frame_id, input).await;
+        }
     }
 
     async fn child_input(&self, frame_id: u64) -> ChildInput {
@@ -229,6 +247,53 @@ impl SocketPairAdapter {
     }
 }
 
+const RIGHT_BUTTON: u8 = 2;
+
+fn button_bit(button: u8) -> u32 {
+    1_u32.checked_shl(u32::from(button)).unwrap_or(0)
+}
+
+/// Return the buttons that are down after `event`.
+fn held_after(held: u32, event: &WireInputEvent) -> u32 {
+    match *event {
+        WireInputEvent::PointerDown { button, .. } => held | button_bit(button),
+        WireInputEvent::PointerUp { button, .. } => held & !button_bit(button),
+        _ => held,
+    }
+}
+
+/// Return the iframe of another process at `(x, y)` in the viewport of the page.
+fn child_at(rects: Vec<WireOopifRect>, x: u32, y: u32) -> Option<WireOopifRect> {
+    let inside = |at: u32, start: i32, size: u32| {
+        let offset = i64::from(at) - i64::from(start);
+        (0..i64::from(size)).contains(&offset)
+    };
+    rects
+        .into_iter()
+        .rev()
+        .find(|r| inside(x, r.x, r.width) && inside(y, r.y, r.height))
+}
+
+fn find_child(rects: Vec<WireOopifRect>, child: Option<u64>) -> Option<WireOopifRect> {
+    let child = child?;
+    rects.into_iter().find(|rect| rect.child_frame_id == child)
+}
+
+fn menu_of(outcome: &mut InputResult) -> Option<&mut WireMenuTarget> {
+    match outcome.follow_up.as_mut()? {
+        WireInputFollowUp::Menu(menu) => Some(menu),
+        WireInputFollowUp::Back | WireInputFollowUp::Forward => None,
+    }
+}
+
+/// Move the menu of the iframe at `rect` to its place in the page.
+fn move_menu(outcome: &mut InputResult, rect: &WireOopifRect) {
+    if let Some(menu) = menu_of(outcome) {
+        menu.x = menu.x.saturating_add(rect.x);
+        menu.y = menu.y.saturating_add(rect.y);
+    }
+}
+
 fn pointer_coords(event: &WireInputEvent) -> Option<(u32, u32)> {
     match *event {
         WireInputEvent::PointerDown { x, y, .. }
@@ -242,6 +307,7 @@ fn pointer_coords(event: &WireInputEvent) -> Option<(u32, u32)> {
         | WireInputEvent::PointerLeave
         | WireInputEvent::Modifiers(_)
         | WireInputEvent::PageFocus { .. }
+        | WireInputEvent::Edit(_)
         | WireInputEvent::Blur => None,
     }
 }

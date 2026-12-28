@@ -337,6 +337,32 @@ pub(super) fn around(dom: &SlabDom, slot: u32) -> impl Iterator<Item = u32> + '_
 /// How far text is from a point: steps out of the element, then vertical and horizontal distance.
 type Score = (usize, (f32, f32));
 
+/// Return whether the point `(x, y)` of the document is on text of `within` that the user can
+/// select.
+pub(crate) fn is_over_text(
+    dom: &SlabDom,
+    layout: &LayoutTree,
+    styles: &StyleMap,
+    within: u32,
+    (x, y): (f32, f32),
+) -> bool {
+    let boxes = layout.boxes().iter();
+    boxes
+        .filter(|b| b.visible && !b.is_pseudo)
+        .flat_map(|b| b.inline_runs().iter().map(move |run| (b.bounds, run)))
+        .any(|(bounds, run)| {
+            let rect = Rect {
+                x: bounds.x + run.x,
+                y: bounds.y + run.y,
+                width: run.width,
+                height: run.height,
+            };
+            rect.contains(x, y)
+                && around(dom, run.slot_index).any(|slot| slot == within)
+                && is_selectable(dom, styles, run.slot_index)
+        })
+}
+
 /// Return the place in the text next to the point `(x, y)` of the document.
 ///
 /// Text in the element `within` comes first, then text in the elements around it.

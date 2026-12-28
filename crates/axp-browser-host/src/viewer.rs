@@ -2,9 +2,9 @@
 
 use std::time::Instant;
 
-use axp_browser_ipc::{WireInputEvent, WireModifiers};
+use axp_browser_ipc::{WireEditCommand, WireInputEvent, WireModifiers};
 use axp_browser_present::{DamageRect, SidebandFrameMeta, SidebandServer, ViewerInputEvent};
-use axp_browser_proto::ControlOwner;
+use axp_browser_proto::{ControlOwner, PageEditCommand};
 use tokio::net::UnixStream;
 
 use crate::adapter::{EngineAdapter, InputResult};
@@ -278,12 +278,28 @@ pub fn translate_viewer_input(
         ViewerInputEvent::PageFocus { focused, .. } => {
             Ok(Some(WireInputEvent::PageFocus { focused }))
         }
+        ViewerInputEvent::Edit { command } => {
+            Ok(Some(WireInputEvent::Edit(wire_edit_command(command))))
+        }
         ViewerInputEvent::PointerLeave => Ok(Some(WireInputEvent::PointerLeave)),
         ViewerInputEvent::TextInput { text } => Ok(Some(WireInputEvent::TextInput { text })),
         ViewerInputEvent::Paste { text, is_last } => {
             Ok(Some(WireInputEvent::Paste { text, is_last }))
         }
         ViewerInputEvent::AckFrame { .. } | ViewerInputEvent::PageResize { .. } => Ok(None),
+    }
+}
+
+/// Return the renderer message for an editing command of a page menu.
+#[must_use]
+pub const fn wire_edit_command(command: PageEditCommand) -> WireEditCommand {
+    match command {
+        PageEditCommand::Undo => WireEditCommand::Undo,
+        PageEditCommand::Redo => WireEditCommand::Redo,
+        PageEditCommand::Cut => WireEditCommand::Cut,
+        PageEditCommand::Copy => WireEditCommand::Copy,
+        PageEditCommand::Delete => WireEditCommand::Delete,
+        PageEditCommand::SelectAll => WireEditCommand::SelectAll,
     }
 }
 

@@ -1,13 +1,15 @@
 //! Default actions of a click and of the Enter and Space keys.
 
-use ecmar::{EcmaResult, JsValue, Vm};
+use ecmar::{EcmaResult, Handle, JsValue, Vm};
 
-use super::frame_nav::{base_url, first_base_attr, navigate_target, scripts_allowed};
+use super::frame_nav::{
+    base_url, first_base_attr, navigate_new_tab, navigate_target, scripts_allowed,
+};
 use super::gesture::script_click_event;
 use super::submit::{form_entry_owner, is_disabled, is_submit_button, submit_form};
 use crate::dom::{NO_NODE, NodeSlot, SlabDom};
 use crate::js::dom_extras::make_toggle_event;
-use crate::js::ecmar_rt::js_undef;
+use crate::js::ecmar_rt::{get_prop, js_undef};
 use crate::js::element::{ElementHandle, make_element_object, require_live_handle};
 use crate::js::events::{
     dispatch_event_args_on_handle, dispatch_event_with_key, dispatch_event_with_options,
@@ -23,6 +25,71 @@ use crate::js::location::{
 };
 
 const MAX_ANCESTOR_HOPS: usize = 512;
+
+/// Where the document of a link loads.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum LinkPlace {
+    /// The frame that the link names.
+    #[default]
+    Frame,
+    /// New tab in front.
+    NewTab,
+    /// New tab behind the page.
+    BackgroundTab,
+}
+
+/// Return where the mouse button and the modifier keys of `event` send a link.
+pub(crate) fn link_place(vm: &mut Vm, event: Handle) -> EcmaResult<LinkPlace> {
+    let mut is_set = |name: &str| -> EcmaResult<bool> {
+        let value = get_prop(vm, event, name)?;
+        Ok(vm.is_truthy(value))
+    };
+    let command = if cfg!(target_os = "macos") {
+        "metaKey"
+    } else {
+        "ctrlKey"
+    };
+    let (is_command, is_shift) = (is_set(command)?, is_set("shiftKey")?);
+    let button = get_prop(vm, event, "button")?;
+    let button = vm.to_number(button);
+    if button > 1.0 {
+        return Ok(LinkPlace::Frame);
+    }
+    let is_middle = button == 1.0;
+    Ok(match (is_command || is_middle, is_shift) {
+        (true, false) => LinkPlace::BackgroundTab,
+        // A window of its own would hide the page, so the tab comes to the front.
+        (true, true) | (false, true) => LinkPlace::NewTab,
+        (false, false) => LinkPlace::Frame,
+    })
+}
+
+/// Follow the link around `target` in a new tab. Do nothing without a link.
+pub(crate) fn follow_link_in_tab(
+    vm: &mut Vm,
+    target: &ElementHandle,
+    place: LinkPlace,
+) -> EcmaResult<()> {
+    let link = with_doc_dom(vm, target.doc_id, |st| {
+        let (slot, generation) = link_around(&st.dom, target.slot)?;
+        Some(ElementHandle {
+            slot,
+            generation,
+            doc_id: target.doc_id,
+        })
+    })?;
+    match link {
+        Some(link) => follow_link(vm, &link, place),
+        None => Ok(()),
+    }
+}
+
+/// Return the link that a click on `slot` follows.
+pub(crate) fn link_around(dom: &SlabDom, slot: u32) -> Option<(u32, u32)> {
+    find_action(dom, slot)
+        .filter(|(.., action)| *action == Action::Link)
+        .map(|(slot, generation, _)| (slot, generation))
+}
 
 /// What a click on an element does when no listener cancels it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -135,12 +202,13 @@ pub(crate) fn dispatch_user_event(
     key: Option<&str>,
 ) -> EcmaResult<bool> {
     if event_type == "click" {
+        let place = LinkPlace::default();
         let disabled = with_doc_dom(vm, handle.doc_id, |st| is_disabled(&st.dom, handle.slot))?;
         if disabled {
             return Ok(false);
         }
         let target = handle.clone();
-        return click_with_event(vm, &handle, |vm| {
+        return click_with_event(vm, &handle, place, |vm| {
             dispatch_event_with_key(target, "click", bubbles, cancelable, key, vm)
         });
     }
@@ -180,6 +248,7 @@ pub(crate) fn click_element(vm: &mut Vm, handle: &ElementHandle) -> EcmaResult<b
 pub(crate) fn click_with_event(
     vm: &mut Vm,
     target: &ElementHandle,
+    place: LinkPlace,
     dispatch: impl FnOnce(&mut Vm) -> EcmaResult<bool>,
 ) -> EcmaResult<bool> {
     let found = with_doc_dom(vm, target.doc_id, |st| {
@@ -215,7 +284,10 @@ pub(crate) fn click_with_event(
             .is_some()
     })?;
     if alive {
-        run_action(vm, &element, target, action, !previous.is_empty())?;
+        match action {
+            Action::Link => follow_link(vm, &element, place)?,
+            _ => run_action(vm, &element, target, action, !previous.is_empty())?,
+        }
     }
     Ok(false)
 }
@@ -277,7 +349,7 @@ fn run_action(
     checked_changed: bool,
 ) -> EcmaResult<()> {
     match action {
-        Action::Link => follow_link(vm, element),
+        Action::Link => follow_link(vm, element, LinkPlace::Frame),
         Action::Button => press_button(vm, element),
         Action::Checkbox | Action::Radio => {
             let connected =
@@ -403,7 +475,7 @@ fn press_button(vm: &mut Vm, button: &ElementHandle) -> EcmaResult<()> {
     }
 }
 
-fn follow_link(vm: &mut Vm, link: &ElementHandle) -> EcmaResult<()> {
+fn follow_link(vm: &mut Vm, link: &ElementHandle, place: LinkPlace) -> EcmaResult<()> {
     let Some((href, base, document_url, target, referrer_policy, rel)) =
         with_doc_dom(vm, link.doc_id, |st| {
             let node = st.dom.get(link.slot)?;
@@ -434,7 +506,7 @@ fn follow_link(vm: &mut Vm, link: &ElementHandle) -> EcmaResult<()> {
         return run_script_link(vm, link.doc_id, &script);
     }
     let next = compute_next_href(&base, href);
-    let own_frame = {
+    let own_frame = place == LinkPlace::Frame && {
         let target = target.trim();
         target.is_empty() || target.eq_ignore_ascii_case("_self")
     };
@@ -443,10 +515,25 @@ fn follow_link(vm: &mut Vm, link: &ElementHandle) -> EcmaResult<()> {
             navigate_to_fragment(vm, next, false)
         });
     }
-    match validate_script_navigation_url(&base, &next) {
-        Some(url) => navigate_target(vm, link.doc_id, &target, url, None, referrer_policy, &rel),
-        None => Ok(()),
-    }
+    let Some(url) = validate_script_navigation_url(&base, &next) else {
+        return Ok(());
+    };
+    let in_background = match place {
+        LinkPlace::Frame => {
+            return navigate_target(vm, link.doc_id, &target, url, None, referrer_policy, &rel);
+        }
+        LinkPlace::NewTab => false,
+        LinkPlace::BackgroundTab => true,
+    };
+    let policy = if rel
+        .split_ascii_whitespace()
+        .any(|token| token.eq_ignore_ascii_case("noreferrer"))
+    {
+        "no-referrer"
+    } else {
+        referrer_policy
+    };
+    navigate_new_tab(vm, link.doc_id, url, policy, in_background)
 }
 
 /// Run the script of a `javascript:` link. An error goes to `window.onerror`.

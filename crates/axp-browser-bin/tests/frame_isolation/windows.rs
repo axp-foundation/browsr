@@ -169,7 +169,7 @@ impl Browser {
     }
 
     /// Wait until `count` tabs are open and return the newest.
-    async fn expect_tabs(&self, count: usize) -> u64 {
+    pub(super) async fn expect_tabs(&self, count: usize) -> u64 {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
         while self.tabs().len() != count && tokio::time::Instant::now() < deadline {
             tokio::time::sleep(Duration::from_millis(25)).await;

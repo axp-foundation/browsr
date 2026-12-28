@@ -43,6 +43,7 @@ mod oopif_bridge_routing;
 mod oopif_bridge_security;
 mod oopif_bridge_tick;
 mod os_keyring;
+mod page_cursor;
 mod permissions;
 mod process_pool;
 mod profile_registry;
@@ -157,6 +158,8 @@ pub use oopif_bridge_security::{
     MAX_QUEUED_MESSAGES_PER_PROCESS,
 };
 pub use os_keyring::{FallbackVaultKeyring, KeyringBackend, KeyringManager, OsKeyringBackend};
+#[cfg(target_os = "linux")]
+pub use page_cursor::cursor_kind;
 pub use permissions::{AgentGrantBroker, SitePermissionBroker, StoredPermission};
 pub use process_pool::{
     BfCacheEntry, CoopCoepGroup, MAX_PROCESS_SLOTS, ProcessSlotId, ProcessSwapOutcome,
@@ -213,10 +216,9 @@ pub use updater_extract::{
 };
 pub use validity::{MAX_VALIDITY_NODES, NO_PARENT, NodeValidityTable, ValidityEntry};
 pub use vault::{CredentialVault, VaultSecret, derive_key_pbkdf2};
-#[cfg(target_os = "linux")]
 pub use viewer::{
     TakeoverSnapshot, ViewerBridge, attach_and_takeover, dispatch_viewer_input, publish_live_frame,
-    release_to_agent, translate_viewer_input,
+    release_to_agent, translate_viewer_input, wire_edit_command,
 };
 pub use webauthn::{ValidatedWebAuthnRequest, WebAuthnBroker, WebAuthnRequest};
 pub use window_message::WindowMessage;

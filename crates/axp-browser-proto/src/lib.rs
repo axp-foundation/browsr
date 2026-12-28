@@ -22,6 +22,7 @@ mod host_event;
 mod lifecycle;
 mod load_error;
 mod opaque_ref;
+mod page_menu;
 mod permissions;
 mod privacy;
 mod referrer;
@@ -289,6 +290,7 @@ pub use host_event::{
 };
 pub use lifecycle::{DiscardBlocker, DiscardBlockers, TabLifecycleState};
 pub use opaque_ref::{OPAQUE_REF_BYTES, OpaqueRef, OpaqueRefPayload, SessionKey};
+pub use page_menu::{PageEditCommand, PageMenu, PageMenuField};
 pub use permissions::{AgentGrantScope, ModalityKind, PermissionDecision, PermissionKind};
 pub use privacy::{ShieldMode, ThirdPartyCookiePolicy, TlsCertSummary};
 pub use referrer::{DEFAULT_REFERRER_POLICY, parse_referrer_policy, referrer_for};

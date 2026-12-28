@@ -233,6 +233,18 @@ async fn handle_tab_lifecycle_control<A: EngineAdapter + 'static>(
             }
             None
         }
+        ShellControlCommand::CreateBackgroundTab { url } => {
+            let opened = ctx
+                .state
+                .commands()
+                .open_background_tab(DESKTOP_WINDOW_ID, Some(ctx.profile_id), &url)
+                .await;
+            match opened {
+                Ok(tab_id) => load_sleeping_tab(ctx.state, ctx.scheduler, tab_id).await,
+                Err(err) => eprintln!("axp-browser desktop: open tab({url}) failed: {err}"),
+            }
+            None
+        }
         ShellControlCommand::CloseTab { tab_id } => {
             ctx.scheduler.cancel_tab_navigation(tab_id);
             ctx.state
@@ -672,6 +684,7 @@ async fn handle_tab_control<A: EngineAdapter + 'static>(
         | ShellControlCommand::ResendForm { .. } => handle_navigation_control(command, &mut ctx),
         ShellControlCommand::OpenExternalUrl { .. }
         | ShellControlCommand::CreateTab { .. }
+        | ShellControlCommand::CreateBackgroundTab { .. }
         | ShellControlCommand::CloseTab { .. }
         | ShellControlCommand::ActivateTab { .. }
         | ShellControlCommand::SwitchWorkspace { .. } => {

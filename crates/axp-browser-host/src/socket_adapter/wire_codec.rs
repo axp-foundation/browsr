@@ -358,6 +358,8 @@ async fn dispatch_input<A: EngineAdapter>(
             mutation_seq: o.mutation_seq,
             cursor: o.cursor,
             copied_text: o.copied_text,
+            follow_up: o.follow_up,
+            pointer: o.pointer,
         })
     })
 }

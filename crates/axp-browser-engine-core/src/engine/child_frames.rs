@@ -227,18 +227,38 @@ pub(super) fn user_scroll_limit(layout: &LayoutTree, width: f32, height: f32) ->
     )
 }
 
+/// Find the element of the page itself at `(x, y)` in its viewport.
+///
+/// The root element takes the part of the viewport that no box covers.
+pub(super) fn page_slot_at(frame: &mut FrameState, x: u32, y: u32) -> Option<u32> {
+    frame.ensure_layout_fresh();
+    let (x, y) = (x as f32, y as f32);
+    let viewport = &frame.viewport;
+    let point = (x + viewport.scroll_x, y + viewport.scroll_y);
+    // The document has a box too.
+    let is_element = |slot| {
+        frame
+            .dom
+            .get(slot)
+            .is_some_and(|node| node.is_real_element())
+    };
+    match frame.layout.hit_test_point(point.0, point.1) {
+        HitTestOutcome::Hit { slot_index } if is_element(slot_index) => Some(slot_index),
+        HitTestOutcome::Hit { .. } => root_slot(&frame.dom),
+        HitTestOutcome::Miss if x < viewport.width && y < viewport.height => root_slot(&frame.dom),
+        HitTestOutcome::Miss | HitTestOutcome::BlockedByInert { .. } => None,
+    }
+}
+
 /// Find the element at `(x, y)` in the viewport of the page, inside iframes too.
 pub(super) fn locate(frame: &mut FrameState, x: u32, y: u32) -> Option<Target> {
-    frame.ensure_layout_fresh();
+    let slot_index = page_slot_at(frame, x, y)?;
     let frame = &*frame;
     let at = (x as f32, y as f32);
     let point = (
         at.0 + frame.viewport.scroll_x,
         at.1 + frame.viewport.scroll_y,
     );
-    let HitTestOutcome::Hit { slot_index } = frame.layout.hit_test_point(point.0, point.1) else {
-        return None;
-    };
     let mut target = Target {
         child: None,
         slot: slot_index,
@@ -305,6 +325,13 @@ fn enter_iframe(
     target.scrollers.extend(inner_areas);
     target.child = Some(child);
     Some((layout, styles, inner))
+}
+
+/// Return the `<html>` element of `dom`. It takes the part of the viewport that no box covers.
+pub(crate) fn root_slot(dom: &SlabDom) -> Option<u32> {
+    dom.iter_slots()
+        .find(|n| n.tag().is_some_and(|t| t.eq_ignore_ascii_case("html")))
+        .map(|n| n.slot_index)
 }
 
 /// Return the `<body>` of `dom`.

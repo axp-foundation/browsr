@@ -143,7 +143,7 @@ pub(crate) const STANDARD_EVENT_HANDLER_PROPS: &str = "\
     onclick ondblclick onmousedown onmouseup onmousemove onmouseover onmouseout \
     onmouseenter onmouseleave onkeydown onkeyup onkeypress oninput onchange onsubmit \
     onreset onfocus onblur onfocusin onfocusout onscroll onwheel onload onerror onresize \
-    oncontextmenu onpointerdown onpointerup onpointermove ontouchstart ontouchmove \
+    onauxclick oncontextmenu onpointerdown onpointerup onpointermove ontouchstart ontouchmove \
     ontouchend onanimationend ontransitionend onhashchange onpopstate onselectionchange \
     onvisibilitychange \
     oncopy oncut onpaste";

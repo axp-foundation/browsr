@@ -184,6 +184,11 @@ pub enum ShellControlCommand {
         /// Optional initial URL for the new tab.
         url: Option<String>,
     },
+    /// Open a page in a new tab behind the active one (privileged shell only).
+    CreateBackgroundTab {
+        /// Address of the page.
+        url: String,
+    },
     /// Close a tab by identifier (privileged shell only).
     CloseTab {
         /// Target tab identifier.
@@ -275,6 +280,7 @@ impl ShellControlCommand {
             Self::Reload { .. } => "Reload",
             Self::ResendForm { .. } => "ResendForm",
             Self::CreateTab { .. } => "CreateTab",
+            Self::CreateBackgroundTab { .. } => "CreateBackgroundTab",
             Self::CloseTab { .. } => "CloseTab",
             Self::ActivateTab { .. } => "ActivateTab",
             Self::SetSitePermission { .. } => "SetSitePermission",

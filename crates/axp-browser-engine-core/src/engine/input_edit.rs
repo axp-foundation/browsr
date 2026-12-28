@@ -1,6 +1,6 @@
 //! Key and text input for the focused element.
 
-use axp_browser_ipc::{WireInputOutcome, WireModifiers};
+use axp_browser_ipc::{WireEditCommand, WireInputOutcome, WireModifiers};
 
 use crate::dom::SlabDom;
 use crate::js::activation::{KeyPhase, UserEvent, fires_keypress, is_tab_stop, single_char};
@@ -200,6 +200,32 @@ impl InputContext<'_> {
         if prevented || navigates {
             return self.outcome(true);
         }
+        self.run_key(key, modifiers)
+    }
+
+    /// Run an editing command that the user chose in a menu.
+    pub(super) fn edit(&mut self, command: WireEditCommand) -> WireInputOutcome {
+        let target = self.key_target();
+        self.record_activation(target.as_ref().and_then(|t| t.child.as_ref()));
+        let (key, shift) = match command {
+            WireEditCommand::Undo => ("z", false),
+            WireEditCommand::Redo => ("z", true),
+            WireEditCommand::Cut => ("x", false),
+            WireEditCommand::Copy => ("c", false),
+            WireEditCommand::SelectAll => ("a", false),
+            WireEditCommand::Delete => return self.run_key("Delete", WireModifiers::default()),
+        };
+        let modifiers = WireModifiers {
+            ctrl: !cfg!(target_os = "macos"),
+            meta: cfg!(target_os = "macos"),
+            shift,
+            ..WireModifiers::default()
+        };
+        self.run_key(key, modifiers)
+    }
+
+    /// Do what `key` does when no listener cancels it.
+    fn run_key(&mut self, key: &str, modifiers: WireModifiers) -> WireInputOutcome {
         if let Some(is_cut) = copy_shortcut(key, modifiers)
             && let Some(target) = self.key_target()
         {
@@ -222,6 +248,8 @@ impl InputContext<'_> {
         }
         match key {
             "Tab" => self.tab(modifiers.shift),
+            "ContextMenu" => self.menu_by_key(),
+            "F10" if modifiers.shift => self.menu_by_key(),
             _ => match self.scroll_step(key, modifiers) {
                 Some(step) => self.scroll_by_key(step),
                 None => self.outcome(false),
@@ -269,7 +297,7 @@ impl InputContext<'_> {
             .is_some_and(|tag| tag.eq_ignore_ascii_case("textarea"))
     }
 
-    fn is_text_field(&self, target: &ElementRef) -> bool {
+    pub(super) fn is_text_field(&self, target: &ElementRef) -> bool {
         self.dom(target.child.as_ref())
             .and_then(|dom| dom.get_checked(target.slot, target.generation))
             .is_some_and(is_text_field)

@@ -4,7 +4,7 @@
 use std::os::fd::OwnedFd;
 use std::time::Duration;
 
-use axp_browser_proto::{DevToolsSnapshot, HostEvent};
+use axp_browser_proto::{DevToolsSnapshot, HostEvent, PageEditCommand};
 use serde::{Deserialize, Serialize};
 
 use crate::surface::DamageRect;
@@ -139,6 +139,11 @@ pub enum ViewerInputEvent {
     },
     /// Pointer left the page area.
     PointerLeave,
+    /// The user chose an editing command in the menu of the page.
+    Edit {
+        /// Command for the focused field or the selection.
+        command: PageEditCommand,
+    },
     /// The window or its page got or lost the attention of the user.
     PageFocus {
         /// A part of the window is on the screen.

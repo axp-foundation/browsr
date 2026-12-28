@@ -377,6 +377,8 @@ fn render_window_frame_gpu(
         }
         crate::gpu::PresentOutcome::SkippedZeroSize => {}
     }
+    // A menu can close under a pointer that does not move.
+    ctx.refresh_cursor();
     Ok(())
 }
 

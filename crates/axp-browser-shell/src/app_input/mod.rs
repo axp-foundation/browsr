@@ -4,7 +4,7 @@ mod page_keys;
 mod pointer_wheel;
 mod shortcuts;
 
-pub(crate) use page_keys::{PageInputState, modifiers_event};
+pub(crate) use page_keys::{PageInputState, modifiers_event, push_pasted_text};
 pub(crate) use pointer_wheel::{
     ContextMenuPointerOutcome, apply_chrome_left_click_with_layout, apply_chrome_wheel,
     apply_context_menu_pointer, apply_find_bar_key, apply_home_search_pointer_click,

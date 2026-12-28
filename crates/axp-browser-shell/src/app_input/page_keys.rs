@@ -94,7 +94,7 @@ pub(crate) fn modifiers_event(modifiers: ModifiersState) -> ViewerInputEvent {
 }
 
 /// Send clipboard text with its line breaks and tabs. The page drops them in one-line fields.
-fn push_pasted_text(text: &str, out: &mut Vec<ViewerInputEvent>) {
+pub(crate) fn push_pasted_text(text: &str, out: &mut Vec<ViewerInputEvent>) {
     let text = text.replace("\r\n", "\n");
     let keeps = |ch: &char| !ch.is_control() || matches!(ch, '\n' | '\t');
     let parts = split_text(text.chars().filter(keeps));

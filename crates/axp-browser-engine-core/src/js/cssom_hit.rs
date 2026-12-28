@@ -2,12 +2,14 @@
 
 use ecmar::{EcmaResult, JsValue, Vm};
 
+use crate::engine::root_slot;
 use crate::js::doc_layout_cache::{
     compute_client_layout, compute_doc_layout, compute_doc_layout_at,
 };
 use crate::js::ecmar_rt::{arg, js_null, js_num};
 use crate::js::element::{ElementHandle, make_element_object, require_live_handle};
 use crate::js::iframe::read_doc_id;
+use crate::layout::LayoutTree;
 
 pub(super) fn el_metric(vm: &mut Vm, this: JsValue, kind: u8) -> EcmaResult<JsValue> {
     let handle = require_live_handle(vm, this)?;
@@ -69,6 +71,13 @@ fn page_point(vm: &mut Vm, doc_id: Option<u32>, args: &[JsValue]) -> ((f32, f32)
     (scroll, x, y)
 }
 
+/// Return whether the point `(x, y)` of the page is in the viewport.
+fn in_viewport(tree: &LayoutTree, scroll: (f32, f32), (x, y): (f32, f32)) -> bool {
+    let viewport = tree.viewport();
+    (0.0..=viewport.width).contains(&(x - scroll.0))
+        && (0.0..=viewport.height).contains(&(y - scroll.1))
+}
+
 pub(super) fn doc_element_from_point(
     vm: &mut Vm,
     this: JsValue,
@@ -77,7 +86,12 @@ pub(super) fn doc_element_from_point(
     let doc_id = read_doc_id(vm, this);
     let (scroll, x, y) = page_point(vm, doc_id, args);
     let hit = compute_doc_layout_at(vm, doc_id, Some(scroll), |dom, tree, styles| {
-        let slot = super::hit_test_3d::element_from_point_3d(dom, tree, styles, x, y)?;
+        if !in_viewport(tree, scroll, (x, y)) {
+            return None;
+        }
+        let slot = super::hit_test_3d::element_from_point_3d(dom, tree, styles, x, y)
+            .filter(|&slot| dom.get(slot).is_some_and(|node| node.is_real_element()))
+            .or_else(|| root_slot(dom))?;
         super::cssom_sheet::slot_to_el_handle(dom, slot, doc_id)
     })?;
     opt_handle_to_js(vm, hit)
@@ -91,8 +105,17 @@ pub(super) fn doc_elements_from_point(
     let doc_id = read_doc_id(vm, this);
     let (scroll, x, y) = page_point(vm, doc_id, args);
     let hits = compute_doc_layout_at(vm, doc_id, Some(scroll), |dom, tree, styles| {
-        super::hit_test_3d::elements_from_point_3d(dom, tree, styles, x, y)
+        if !in_viewport(tree, scroll, (x, y)) {
+            return Vec::new();
+        }
+        let mut slots = super::hit_test_3d::elements_from_point_3d(dom, tree, styles, x, y);
+        if let Some(root) = root_slot(dom).filter(|root| !slots.contains(root)) {
+            slots.push(root);
+        }
+        slots
             .into_iter()
+            // The document has a box too.
+            .filter(|&slot| dom.get(slot).is_some_and(|node| node.is_real_element()))
             .filter_map(|slot| super::cssom_sheet::slot_to_el_handle(dom, slot, doc_id))
             .collect::<Vec<_>>()
     })?;

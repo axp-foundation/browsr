@@ -5554,6 +5554,8 @@ impl EngineAdapter for EchoInputAdapter {
             mutation_seq: 42,
             cursor: 9,
             copied_text: None,
+            follow_up: None,
+            pointer: None,
         })
     }
     async fn query_devtools(

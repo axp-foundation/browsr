@@ -90,6 +90,7 @@ pub struct ShellApp {
     pub(super) page_input: crate::app_input::PageInputState,
     pub(super) page_area: Option<super::page_area::SentPageArea>,
     pub(super) page_focus: super::page_focus::PageFocus,
+    pub(super) page_buttons: super::page_mouse::PageButtons,
     pub(super) next_dialog_request_id: u64,
     pub(super) host_revision: u64,
     pub(super) render_pass_count: u64,
@@ -179,6 +180,7 @@ impl ShellApp {
             page_input: crate::app_input::PageInputState::default(),
             page_area: None,
             page_focus: Default::default(),
+            page_buttons: Default::default(),
             next_dialog_request_id: 1,
             host_revision: 0,
             render_pass_count: 0,
@@ -465,6 +467,7 @@ impl ShellApp {
             layout_revision: 1,
             last_layout: None,
             last_cursor: CursorIcon::Default,
+            hides_cursor: false,
             last_pointer_phys: (0.0, 0.0),
             redraw_scheduled: false,
             visible: false,
@@ -591,15 +594,11 @@ impl ApplicationHandler<ShellUserEvent> for ShellApp {
                     eprintln!("axp-browser desktop: copy to the clipboard failed: {err}");
                 }
             }
-            UserEventOutcome::CursorChanged(icon) => {
+            UserEventOutcome::PageMenu(menu) => self.show_page_menu(&menu),
+            UserEventOutcome::CursorChanged(cursor) => {
                 for ctx in self.windows.values_mut() {
-                    ctx.interaction.renderer_cursor = icon;
-                    let (cx, cy) = ctx.transform.physical_to_css(
-                        ctx.last_pointer_phys.0 as f32,
-                        ctx.last_pointer_phys.1 as f32,
-                    );
-                    let next = ctx.interaction.desired_cursor_icon((cx, cy));
-                    ctx.sync_cursor(next);
+                    ctx.interaction.renderer_cursor = cursor;
+                    ctx.refresh_cursor();
                 }
             }
             UserEventOutcome::WakeAsyncFeedback => {

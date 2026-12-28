@@ -100,6 +100,10 @@ pub struct InputResult {
     pub cursor: u64,
     /// Text that a copy or cut key took from a text field.
     pub copied_text: Option<String>,
+    /// What the browser does next, because no listener canceled the input.
+    pub follow_up: Option<axp_browser_ipc::WireInputFollowUp>,
+    /// Cursor for the place under the mouse, when the input can change it.
+    pub pointer: Option<axp_browser_ipc::WireCursor>,
 }
 
 /// Result returned by `EngineAdapter::tick_frame`.

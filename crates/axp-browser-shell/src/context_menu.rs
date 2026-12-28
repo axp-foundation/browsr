@@ -1,13 +1,21 @@
 //! Right-click context menu state, hit-testing, action dispatch, and vector rendering.
 
+use axp_browser_proto::{PageEditCommand, PageMenu, PageMenuField, SearchEngine};
+
 use crate::model::{ShellState, ThemeMode};
-use crate::shell::font_vector::{UiFont, draw_text_styled, vertical_center_text_y};
+use crate::page_menu::{page_items, safe_link};
+use crate::shell::font_vector::{
+    UiFont, draw_text_styled, measure_text_styled, vertical_center_text_y,
+};
 use crate::shell::layout::PixelRect;
 use crate::shell::toolbar::dimmed_color;
 use crate::shell::vector::{VectorPainter, clamp_scale_factor, scale_u32};
 use crate::tokens::{POPOVER_RADIUS_PX, tokens_for_theme};
 
 const MENU_WIDTH_PX: u32 = 224;
+const LABEL_FONT_PX: f32 = 13.0;
+/// Space left and right of a label in the menu.
+const LABEL_MARGINS_PX: u32 = 34;
 const MENU_ITEM_H_PX: u32 = 32;
 const MENU_SEP_H_PX: u32 = 9;
 const MENU_PAD_Y_PX: u32 = 6;
@@ -32,6 +40,21 @@ pub enum ContextMenuAction {
     ViewSource,
     /// Trigger saving the active page to disk.
     SavePage,
+    /// Open the image under the pointer in a new tab.
+    OpenImageInNewTab(String),
+    /// Copy the address of the image under the pointer.
+    CopyImageAddress(String),
+    /// Run an editing command in the page.
+    Edit(PageEditCommand),
+    /// Paste the clipboard into the field of the page.
+    Paste,
+    /// Search the web for the selected text.
+    Search {
+        /// Address of the search.
+        url: String,
+        /// Text of the menu row.
+        label: String,
+    },
     /// Undo the last edit in the focused omnibox.
     OmniboxUndo,
     /// Cut the active omnibox selection to the clipboard.
@@ -51,7 +74,7 @@ pub enum ContextMenuAction {
 impl ContextMenuAction {
     /// Return the human-readable menu label for this action.
     #[must_use]
-    pub fn label(&self) -> &'static str {
+    pub fn label(&self) -> &str {
         match self {
             Self::Back => "Back",
             Self::Forward => "Forward",
@@ -61,13 +84,36 @@ impl ContextMenuAction {
             Self::InspectElement => "Inspect element",
             Self::ViewSource => "View page source",
             Self::SavePage => "Save page as...",
-            Self::OmniboxUndo => "Undo",
-            Self::OmniboxCut => "Cut",
-            Self::OmniboxCopy => "Copy",
-            Self::OmniboxPaste => "Paste",
+            Self::OpenImageInNewTab(_) => "Open image in new tab",
+            Self::CopyImageAddress(_) => "Copy image address",
+            Self::Search { label, .. } => label,
+            Self::Edit(PageEditCommand::Redo) => "Redo",
+            Self::OmniboxUndo | Self::Edit(PageEditCommand::Undo) => "Undo",
+            Self::OmniboxCut | Self::Edit(PageEditCommand::Cut) => "Cut",
+            Self::OmniboxCopy | Self::Edit(PageEditCommand::Copy) => "Copy",
+            Self::OmniboxPaste | Self::Paste => "Paste",
             Self::OmniboxPasteAndGo => "Paste and go",
-            Self::OmniboxDelete => "Delete",
-            Self::OmniboxSelectAll => "Select all",
+            Self::OmniboxDelete | Self::Edit(PageEditCommand::Delete) => "Delete",
+            Self::OmniboxSelectAll | Self::Edit(PageEditCommand::SelectAll) => "Select all",
+        }
+    }
+
+    /// Return the part of the menu that the action belongs to. A line separates two parts.
+    const fn part(&self) -> u8 {
+        match self {
+            Self::Back | Self::Forward | Self::Reload => 0,
+            Self::OpenLinkInNewTab(_) | Self::CopyLink(_) => 1,
+            Self::OpenImageInNewTab(_) | Self::CopyImageAddress(_) => 2,
+            Self::Edit(PageEditCommand::Undo | PageEditCommand::Redo) => 3,
+            Self::Edit(_) | Self::Paste | Self::Search { .. } => 4,
+            Self::InspectElement | Self::ViewSource | Self::SavePage => 5,
+            Self::OmniboxUndo
+            | Self::OmniboxCut
+            | Self::OmniboxCopy
+            | Self::OmniboxPaste
+            | Self::OmniboxPasteAndGo
+            | Self::OmniboxDelete
+            | Self::OmniboxSelectAll => 6,
         }
     }
 }
@@ -95,30 +141,28 @@ pub struct ContextMenuState {
     pub can_go_back: bool,
     /// Whether the page has a later page to go forward to.
     pub can_go_forward: bool,
+    /// State of the page field that the menu is about.
+    pub field: PageMenuField,
 }
 
 impl ContextMenuState {
     /// Open the context menu at `(x, y)` for an optional `link_url`.
     pub fn open_at(&mut self, x: f32, y: f32, link_url: Option<String>) {
-        let mut items = Vec::with_capacity(8);
-        items.push(ContextMenuAction::Back);
-        items.push(ContextMenuAction::Forward);
-        items.push(ContextMenuAction::Reload);
-        let safe_link = link_url.filter(|url| is_safe_link_url(url));
-        if let Some(ref url) = safe_link {
-            let trimmed = url.trim().to_owned();
-            items.push(ContextMenuAction::OpenLinkInNewTab(trimmed.clone()));
-            items.push(ContextMenuAction::CopyLink(trimmed));
-        }
-        items.push(ContextMenuAction::InspectElement);
-        items.push(ContextMenuAction::ViewSource);
-        items.push(ContextMenuAction::SavePage);
+        let menu = PageMenu {
+            link_url,
+            ..PageMenu::default()
+        };
+        self.open_page(&menu, SearchEngine::None, (x, y));
+    }
 
+    /// Open the menu that fits `menu` at `(x, y)` in the window.
+    pub fn open_page(&mut self, menu: &PageMenu, engine: SearchEngine, (x, y): (f32, f32)) {
+        self.items = page_items(menu, engine);
+        self.field = menu.field.unwrap_or_default();
+        self.link_url = menu.link_url.as_deref().and_then(safe_link);
         self.open = true;
         self.x = if x.is_finite() { x.max(0.0) } else { 0.0 };
         self.y = if y.is_finite() { y.max(0.0) } else { 0.0 };
-        self.link_url = safe_link.map(|url| url.trim().to_owned());
-        self.items = items;
         self.hovered_index = None;
         self.pressed_index = None;
     }
@@ -180,13 +224,13 @@ impl ContextMenuState {
     /// Return `true` when a horizontal section divider precedes item `index`.
     #[must_use]
     pub fn has_divider_before(&self, index: usize) -> bool {
-        if index == 0 {
-            return false;
+        let before = index
+            .checked_sub(1)
+            .and_then(|before| self.items.get(before));
+        match (before, self.items.get(index)) {
+            (Some(before), Some(item)) => before.part() != item.part(),
+            _ => false,
         }
-        matches!(
-            self.items.get(index),
-            Some(ContextMenuAction::InspectElement | ContextMenuAction::OpenLinkInNewTab(_))
-        )
     }
 
     fn dividers_before(&self, index: usize) -> u32 {
@@ -205,6 +249,20 @@ impl ContextMenuState {
         Some(item.y.saturating_sub(MENU_SEP_H_PX / 2 + 1))
     }
 
+    /// Return the width that shows the longest label.
+    fn width(&self) -> u32 {
+        // Only the search row has a label of any length.
+        let searches = self.items.iter().filter_map(|item| match item {
+            ContextMenuAction::Search { label, .. } => Some(label),
+            _ => None,
+        });
+        searches
+            .map(|label| {
+                measure_text_styled(LABEL_FONT_PX, UiFont::Regular, label) + LABEL_MARGINS_PX
+            })
+            .fold(MENU_WIDTH_PX, u32::max)
+    }
+
     /// Return the outer bounding rectangle of the open context menu.
     #[must_use]
     pub fn menu_rect(&self) -> Option<PixelRect> {
@@ -220,7 +278,7 @@ impl ContextMenuState {
         let raw = PixelRect {
             x: self.x.round() as u32,
             y: self.y.round() as u32,
-            width: MENU_WIDTH_PX,
+            width: self.width(),
             height,
         };
         if let Some((cw, ch)) = self.viewport
@@ -260,9 +318,22 @@ impl ContextMenuState {
         match self.items.get(index) {
             Some(ContextMenuAction::Back) => self.can_go_back,
             Some(ContextMenuAction::Forward) => self.can_go_forward,
+            Some(ContextMenuAction::Edit(command)) => match command {
+                PageEditCommand::Undo => self.field.can_undo,
+                PageEditCommand::Redo => self.field.can_redo,
+                PageEditCommand::Cut => self.field.can_copy,
+                // Without a field, the menu has this row only for a selection.
+                PageEditCommand::Copy => self.field.can_copy || !self.is_for_field(),
+                PageEditCommand::Delete => self.field.can_delete,
+                PageEditCommand::SelectAll => true,
+            },
             Some(_) => true,
             None => false,
         }
+    }
+
+    fn is_for_field(&self) -> bool {
+        self.items.contains(&ContextMenuAction::Paste)
     }
 
     /// Hit-test `(x, y)` against the open menu and return the matching action index.
@@ -303,7 +374,9 @@ impl ContextMenuState {
                 }
                 None
             }
-            ContextMenuAction::CopyLink(url) => Some(url),
+            ContextMenuAction::CopyLink(url) | ContextMenuAction::CopyImageAddress(url) => {
+                Some(url)
+            }
             ContextMenuAction::InspectElement => {
                 state.devtools.open = true;
                 state
@@ -329,6 +402,10 @@ impl ContextMenuState {
             | ContextMenuAction::Forward
             | ContextMenuAction::Reload
             | ContextMenuAction::SavePage
+            | ContextMenuAction::OpenImageInNewTab(_)
+            | ContextMenuAction::Search { .. }
+            | ContextMenuAction::Edit(_)
+            | ContextMenuAction::Paste
             | ContextMenuAction::OmniboxUndo
             | ContextMenuAction::OmniboxCut
             | ContextMenuAction::OmniboxCopy
@@ -437,7 +514,7 @@ pub fn draw_context_menu_scaled(
     }
 }
 
-fn is_safe_link_url(url: &str) -> bool {
+pub(crate) fn is_safe_link_url(url: &str) -> bool {
     let trimmed = url.trim();
     if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
         return false;

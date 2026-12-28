@@ -8,8 +8,9 @@ use winit::event::{ElementState, KeyEvent, MouseButton, WindowEvent};
 use winit::event_loop::ActiveEventLoop;
 use winit::window::{CursorIcon, WindowId};
 
+use super::page_mouse::page_place;
 use crate::app_events::{
-    OverlayClickOutcome, css_coord_u32, is_profile_dismiss_hit, page_point, scroll_delta_to_pixels,
+    OverlayClickOutcome, is_profile_dismiss_hit, page_point, scroll_delta_to_pixels,
     take_overlay_bar_click,
 };
 use crate::app_input::{
@@ -205,6 +206,12 @@ impl ShellApp {
         let is_right = button_state == ElementState::Pressed && button == MouseButton::Right;
         let is_middle = button_state == ElementState::Pressed && button == MouseButton::Middle;
 
+        if button_state == ElementState::Released
+            && self.release_over_page(&mut ctx, button, (cx, cy))
+        {
+            self.windows.insert(window_id, ctx);
+            return;
+        }
         let mut dirty = DirtyFlags::NONE;
         if ctx
             .interaction
@@ -381,6 +388,7 @@ impl ShellApp {
                 page_x,
                 page_y,
             );
+            self.note_page_press(button_state, button);
             for cmd in cmds {
                 self.send_control_command(cmd);
             }
@@ -405,6 +413,7 @@ impl ShellApp {
         cy: f32,
     ) -> Option<DirtyFlags> {
         let was_dt = self.state.devtools.open;
+        let was_open = self.state.context_menu.open;
         match apply_context_menu_pointer(
             &mut self.state,
             ctx.last_layout.as_ref(),
@@ -414,7 +423,16 @@ impl ShellApp {
             is_right,
             is_left,
         ) {
-            ContextMenuPointerOutcome::Ignored => None,
+            ContextMenuPointerOutcome::Ignored => {
+                if was_open && !self.state.context_menu.open {
+                    ctx.mark_dirty_and_schedule(DirtyFlags::CHROME.union(DirtyFlags::OVERLAY));
+                }
+                None
+            }
+            ContextMenuPointerOutcome::Page(events) => {
+                self.pending_inputs.extend(events);
+                Some(DirtyFlags::CHROME.union(DirtyFlags::OVERLAY))
+            }
             ContextMenuPointerOutcome::Redraw => {
                 if self.state.devtools.open != was_dt {
                     self.send_control_command(ShellControlCommand::SetDevToolsOpen {
@@ -638,8 +656,7 @@ impl ShellApp {
         if self.state.context_menu.open && self.state.context_menu.update_hover(cx, cy) {
             hover_changed = true;
         }
-        let next_cursor = ctx.interaction.desired_cursor_icon((cx, cy));
-        ctx.sync_cursor(next_cursor);
+        ctx.refresh_cursor();
         if hover_changed {
             ctx.mark_dirty_and_schedule(DirtyFlags::CHROME.union(DirtyFlags::OVERLAY));
         }
@@ -649,11 +666,15 @@ impl ShellApp {
                 ShellHitTarget::ContentPane { .. }
             )
         });
-        let at = content.map(|layout| {
-            let page_size = self.page_area.as_ref().map(|area| area.size());
-            let (page_x, page_y) = page_point(layout.content, page_size, (cx, cy));
-            (css_coord_u32(page_x), css_coord_u32(page_y))
-        });
+        // The page keeps the pointer while a button that went down there is down.
+        let captured = ctx
+            .last_layout
+            .as_ref()
+            .filter(|_| self.page_buttons.any_down());
+        let page_size = self.page_area.as_ref().map(|area| area.size());
+        let at = content
+            .or(captured)
+            .map(|layout| page_place(layout.content, page_size, (cx, cy)));
         self.page_input.pointer(at, &mut self.pending_inputs);
         self.flush_inputs_to_sideband();
     }
@@ -674,7 +695,9 @@ impl ShellApp {
                 self.handle_pointer_moved(window_id, position.x, position.y);
             }
             WindowEvent::CursorLeft { .. } => {
-                self.page_input.pointer(None, &mut self.pending_inputs);
+                if !self.page_buttons.any_down() {
+                    self.page_input.pointer(None, &mut self.pending_inputs);
+                }
                 self.flush_inputs_to_sideband();
                 if let Some(ctx) = self.windows.get_mut(&window_id) {
                     let mut changed = ctx.interaction.clear_hover();

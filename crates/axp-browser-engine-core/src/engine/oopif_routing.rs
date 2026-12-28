@@ -673,6 +673,7 @@ fn build_child_frame_state(
         last_pointer_xy: None,
         hovered_slot: None,
         pointer_down_slot: None,
+        buttons: Default::default(),
         media: super::media_frames::FrameMedia::default(),
         canvas_frames: init.canvas_frames,
         first_script_error: init.last_script_error.clone(),

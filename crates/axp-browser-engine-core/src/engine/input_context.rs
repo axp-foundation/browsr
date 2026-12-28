@@ -299,6 +299,8 @@ impl InputContext<'_> {
             mutation_seq: self.frame.mutation_seq,
             cursor: self.frame.cursor,
             copied_text: self.frame.keys.copied_text.take(),
+            follow_up: None,
+            pointer: self.frame.buttons.cursor.take(),
         }
     }
 }

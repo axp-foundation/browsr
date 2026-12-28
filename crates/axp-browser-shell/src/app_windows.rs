@@ -133,6 +133,8 @@ pub struct WindowCtx {
     pub last_layout: Option<ShellLayout>,
     /// Last OS cursor icon applied via `window.set_cursor` (for deduplication).
     pub last_cursor: CursorIcon,
+    /// The page under the pointer hides the cursor.
+    pub hides_cursor: bool,
     /// Last pointer position in physical pixels.
     pub last_pointer_phys: (f64, f64),
     /// Coalescing guard preventing duplicate `window.request_redraw()` calls.
@@ -179,6 +181,17 @@ impl WindowCtx {
         if !self.redraw_scheduled {
             self.redraw_scheduled = true;
             self.window.request_redraw();
+        }
+    }
+
+    /// Show the cursor for the last place of the pointer.
+    pub fn refresh_cursor(&mut self) {
+        let (x, y) = self.last_pointer_phys;
+        let at = self.transform.physical_to_css(x as f32, y as f32);
+        self.sync_cursor(self.interaction.desired_cursor_icon(at));
+        let hides = self.interaction.hides_cursor(at);
+        if hides != std::mem::replace(&mut self.hides_cursor, hides) {
+            self.window.set_cursor_visible(!hides);
         }
     }
 

@@ -56,8 +56,8 @@ enum DragKind {
 /// Mouse and keyboard state of the selection of one page.
 #[derive(Debug, Clone, Default)]
 pub(super) struct Selecting {
-    /// Place and time of the last press.
-    last_press: Option<((u32, u32), u64)>,
+    /// Button, place, and time of the last press.
+    last_press: Option<(u8, (u32, u32), u64)>,
     /// Number of presses at the same place.
     pub(super) clicks: u8,
     drag: Option<Drag>,
@@ -66,10 +66,11 @@ pub(super) struct Selecting {
 }
 
 impl Selecting {
-    /// Count a press at `at`.
-    pub(super) fn count_press(&mut self, at: (u32, u32), now_ms: u64) {
-        let is_repeat = self.last_press.is_some_and(|((x, y), before)| {
-            now_ms.saturating_sub(before) <= MULTI_CLICK_MS
+    /// Count a press of `button` at `at`.
+    pub(super) fn count_press(&mut self, button: u8, at: (u32, u32), now_ms: u64) {
+        let is_repeat = self.last_press.is_some_and(|(last, (x, y), before)| {
+            last == button
+                && now_ms.saturating_sub(before) <= MULTI_CLICK_MS
                 && x.abs_diff(at.0) <= MULTI_CLICK_DISTANCE
                 && y.abs_diff(at.1) <= MULTI_CLICK_DISTANCE
         });
@@ -78,7 +79,7 @@ impl Selecting {
         } else {
             1
         };
-        self.last_press = Some((at, now_ms));
+        self.last_press = Some((button, at, now_ms));
         self.drag = None;
         self.goal_x = None;
     }
@@ -95,6 +96,8 @@ impl Selecting {
 
     const fn unit(&self) -> Unit {
         match self.clicks {
+            // Only the primary button selects words and lines.
+            _ if !matches!(self.last_press, Some((0, ..))) => Unit::Character,
             0 | 1 => Unit::Character,
             2 => Unit::Word,
             _ => Unit::Paragraph,
@@ -103,18 +106,18 @@ impl Selecting {
 }
 
 /// Document of one frame with its layout.
-struct Document<'a> {
-    dom: &'a SlabDom,
-    layout: &'a LayoutTree,
-    styles: &'a StyleMap,
+pub(super) struct Document<'a> {
+    pub(super) dom: &'a SlabDom,
+    pub(super) layout: &'a LayoutTree,
+    pub(super) styles: &'a StyleMap,
     /// Place of its viewport in the viewport of the page.
-    origin: (f32, f32),
-    scroll: (f32, f32),
+    pub(super) origin: (f32, f32),
+    pub(super) scroll: (f32, f32),
     faces: &'a crate::font_face::FontFaceRegistry,
 }
 
 impl<'a> Document<'a> {
-    fn font(&self, run: &InlineRun) -> Option<FontRef<'a>> {
+    pub(super) fn font(&self, run: &InlineRun) -> Option<FontRef<'a>> {
         run_font(self.faces, self.styles, run)
     }
 
@@ -144,7 +147,7 @@ impl<'a> Document<'a> {
     }
 
     /// Return the UTF-16 offset next to `at` in the text field `slot`.
-    fn field_offset(&self, slot: u32, at: (f32, f32)) -> Option<usize> {
+    pub(super) fn field_offset(&self, slot: u32, at: (f32, f32)) -> Option<usize> {
         let layout_box = self.layout.get(slot)?;
         // The text of a field that nobody edited is in its content.
         let mut field = self.dom.get(slot)?.clone();
@@ -190,7 +193,7 @@ fn point_in(dom: &SlabDom, slot: u32) -> Option<TextPoint> {
     })
 }
 
-fn ancestors(dom: &SlabDom, slot: u32) -> impl Iterator<Item = u32> + '_ {
+pub(super) fn ancestors(dom: &SlabDom, slot: u32) -> impl Iterator<Item = u32> + '_ {
     std::iter::successors(Some(slot), |&cur| {
         let node = dom.get(cur)?;
         if node.parent == NO_NODE {
@@ -217,7 +220,7 @@ fn editing_host(dom: &SlabDom, slot: u32) -> Option<u32> {
 
 /// How a press on an element changes the selection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Press {
+pub(super) enum Press {
     /// The selection stays as it is.
     Nothing,
     /// Only the caret moves, because the mouse drags the element.
@@ -225,7 +228,7 @@ enum Press {
     Drag,
 }
 
-fn press_kind(dom: &SlabDom, styles: &StyleMap, slot: u32) -> Press {
+pub(super) fn press_kind(dom: &SlabDom, styles: &StyleMap, slot: u32) -> Press {
     let is_editable = editing_host(dom, slot).is_some();
     for around in ancestors(dom, slot) {
         let Some(node) = dom.get(around) else {
@@ -288,7 +291,7 @@ fn field_unit(text: &str, offset: usize, unit: Unit) -> (usize, usize) {
 }
 
 impl InputContext<'_> {
-    fn read_document<R>(
+    pub(super) fn read_document<R>(
         &self,
         child: Option<&ChildRef>,
         read: impl FnOnce(&Document<'_>) -> R,
@@ -321,6 +324,20 @@ impl InputContext<'_> {
                 faces: &none,
             }),
         })
+    }
+
+    /// Return whether the mouse selects text now.
+    pub(super) const fn is_selecting(&self) -> bool {
+        self.frame.selecting.drag.is_some()
+    }
+
+    /// Return the selected text of the page or iframe `child`.
+    pub(super) fn selected_text(&self, child: Option<&ChildRef>) -> String {
+        let text = self.read_document(child, |document| {
+            SelectedText::of(document.dom, Some(document.styles))
+                .map(|text| text.visible_text(document.dom, document.styles))
+        });
+        text.flatten().unwrap_or_default()
     }
 
     fn selection_of(&self, child: Option<&ChildRef>) -> Option<PageSelection> {
@@ -694,11 +711,8 @@ impl InputContext<'_> {
             return None;
         }
         let child = self.key_target()?.child;
-        let text = self.read_document(child.as_ref(), |document| {
-            SelectedText::of(document.dom, Some(document.styles))
-                .map(|text| text.visible_text(document.dom, document.styles))
-        });
-        self.frame.keys.copied_text = Some(text.flatten().filter(|text| !text.is_empty())?);
+        let text = self.selected_text(child.as_ref());
+        self.frame.keys.copied_text = Some(Some(text).filter(|text| !text.is_empty())?);
         Some(self.outcome(true))
     }
 

@@ -4,10 +4,8 @@ use axp_browser_ipc::{RendererToHost, WireInputEvent, WireInputOutcome, WirePage
 
 use crate::error::CoreEngineError;
 use crate::js::activation::{Mouse, UserEvent};
-use crate::layout::HitTestOutcome;
 
-use super::child_frames::{ChildElement, ChildStore, Target, child_by_frame, locate};
-use super::frame_state::FrameState;
+use super::child_frames::{ChildElement, ChildStore, Target, child_by_frame, locate, page_slot_at};
 use super::input_context::{ElementRef, InputContext, bump_version, restyle_for_interaction};
 use super::renderer::CoreRenderer;
 
@@ -37,6 +35,12 @@ impl CoreRenderer {
         {
             frame.last_pointer_xy = Some((x, y));
         }
+        let follows_pointer = matches!(
+            event,
+            WireInputEvent::Wheel { .. }
+                | WireInputEvent::PointerDown { .. }
+                | WireInputEvent::PointerUp { .. }
+        );
         let mut input = InputContext {
             frame,
             fetch_cache: &self.fetch_cache,
@@ -48,13 +52,13 @@ impl CoreRenderer {
             WireInputEvent::PointerMove { x, y } => input.pointer_move(x, y),
             WireInputEvent::PointerDown { x, y, button: 0 } => input.pointer_down(x, y),
             WireInputEvent::PointerUp { x, y, button: 0 } => input.pointer_up(x, y),
-            WireInputEvent::PointerDown { .. } | WireInputEvent::PointerUp { .. } => {
-                input.outcome(false)
-            }
+            WireInputEvent::PointerDown { x, y, button } => input.other_button_down(x, y, button),
+            WireInputEvent::PointerUp { x, y, button } => input.other_button_up(x, y, button),
             WireInputEvent::Wheel { dx, dy } => input.wheel(dx, dy),
             WireInputEvent::TextInput { text } => input.text_input(&text),
             WireInputEvent::Paste { text, is_last } => input.paste(&text, is_last),
             WireInputEvent::KeyDown { key } => input.key_down(&key),
+            WireInputEvent::Edit(command) => input.edit(command),
             WireInputEvent::Blur => input.blur(),
             WireInputEvent::PointerLeave => input.pointer_leave(),
             WireInputEvent::PageFocus { focused } => input.page_focus(focused),
@@ -64,6 +68,11 @@ impl CoreRenderer {
                 input.outcome(false)
             }
         };
+        if follows_pointer {
+            // Another place of the page can be under the pointer now.
+            input.follow_pointer();
+            outcome.pointer = input.frame.buttons.cursor.take();
+        }
         // A listener can change the page without any default action.
         outcome.applied |= outcome.mutation_seq != before;
         if self
@@ -75,13 +84,6 @@ impl CoreRenderer {
         }
         Ok(RendererToHost::InputOutcome(outcome))
     }
-}
-
-fn hit_test_viewport(frame: &mut FrameState, x: u32, y: u32) -> HitTestOutcome {
-    frame.ensure_layout_fresh();
-    let px = x as f32 + frame.viewport.scroll_x;
-    let py = y as f32 + frame.viewport.scroll_y;
-    frame.layout.hit_test_point(px, py)
 }
 
 pub(super) fn element_of(target: &Target) -> ElementRef {
@@ -101,28 +103,24 @@ fn page_element(slot: u32, generation: u32) -> ElementRef {
 }
 
 impl InputContext<'_> {
+    /// Return the mouse for an event at `at` that no button causes.
     pub(super) fn mouse(&self, at: (f32, f32)) -> Mouse {
         let frame = &*self.frame;
         Mouse {
             at,
-            pressed: frame.pointer_down_slot.is_some() || frame.child_input.pressed.is_some(),
+            held: frame.buttons.held(),
+            button: None,
             modifiers: frame.keys.modifiers,
             clicks: frame.selecting.clicks,
         }
     }
 
     fn pointer_move(&mut self, x: u32, y: u32) -> WireInputOutcome {
-        let over_page = match hit_test_viewport(self.frame, x, y) {
-            HitTestOutcome::Hit { slot_index } => self
-                .frame
-                .dom
-                .get(slot_index)
-                .map(|slot| (slot_index, slot.generation)),
-            HitTestOutcome::Miss | HitTestOutcome::BlockedByInert { .. } => None,
-        };
-        let inside = over_page
-            .and_then(|_| locate(self.frame, x, y))
-            .filter(|target| target.child.is_some());
+        let over_page = page_slot_at(self.frame, x, y)
+            .and_then(|slot| Some((slot, self.frame.dom.get(slot)?.generation)));
+        let inside = over_page.and_then(|_| locate(self.frame, x, y));
+        self.show_cursor(inside.as_ref());
+        let inside = inside.filter(|target| target.child.is_some());
         let at = (x as f32, y as f32);
         let was_inside = self.leave_child(inside.as_ref(), at);
         let old = std::mem::replace(&mut self.frame.hovered_slot, over_page);
@@ -207,12 +205,13 @@ impl InputContext<'_> {
         self.frame.child_input.pressed = None;
         self.frame.autofocus_done = true;
         let now = crate::js::monotonic_now_ms();
-        self.frame.selecting.count_press((x, y), now);
+        self.frame.selecting.count_press(0, (x, y), now);
+        self.frame.buttons.press(0, None);
         let old_focus = self.focused();
         let target = locate(self.frame, x, y);
         self.record_activation(target.as_ref().and_then(|t| t.child.as_ref()));
         match &target {
-            Some(target) => self.press(target, old_focus.as_ref()),
+            Some(target) => self.press(target, old_focus.as_ref(), 0),
             None => {
                 self.set_focus(None);
                 if let Some(old) = &old_focus {
@@ -231,9 +230,11 @@ impl InputContext<'_> {
         self.outcome(target.is_some() || before != after)
     }
 
-    fn press(&mut self, target: &Target, old_focus: Option<&ElementRef>) {
+    /// Press `button` on `target`, move the focus there, and put the caret there.
+    pub(super) fn press(&mut self, target: &Target, old_focus: Option<&ElementRef>, button: u8) {
         let element = element_of(target);
         match &target.child {
+            _ if button != 0 => {}
             None => self.frame.pointer_down_slot = Some((target.slot, target.generation)),
             Some(child) => {
                 self.frame.child_input.pressed = Some(ChildElement {
@@ -243,9 +244,16 @@ impl InputContext<'_> {
                 });
             }
         }
-        let mouse = self.mouse(target.at);
+        let mouse = Mouse {
+            button: Some(button),
+            ..self.mouse(target.at)
+        };
+        // The menu is about the selection when the user asks for it there.
+        let keeps_selection = button != 0 && self.is_in_selection(target);
         // A focus listener can select the text again.
-        self.press_field(target);
+        if !keeps_selection {
+            self.press_field(target);
+        }
         let sent = self.send(&element, UserEvent::PointerDown { mouse });
         if sent.prevented {
             self.frame.selecting.cancel();
@@ -271,13 +279,16 @@ impl InputContext<'_> {
         if let Some(old) = old_focus {
             self.blur_other_realm(old, Some(&element));
         }
-        self.press_text(target);
+        if !keeps_selection {
+            self.press_text(target);
+        }
     }
 
     fn pointer_up(&mut self, x: u32, y: u32) -> WireInputOutcome {
         let page_down = self.frame.pointer_down_slot.take();
         let child_down = self.frame.child_input.pressed.take();
         self.end_drag();
+        self.frame.buttons.release(0);
         if page_down.is_none() && child_down.is_none() {
             return self.outcome(false);
         }
@@ -293,7 +304,10 @@ impl InputContext<'_> {
         };
         self.frame.pending_navigation = None;
         let before = self.frame.mutation_seq;
-        let mouse = self.mouse(target.at);
+        let mouse = Mouse {
+            button: Some(0),
+            ..self.mouse(target.at)
+        };
         self.send(&element_of(&target), UserEvent::PointerUp { mouse, down });
         if self.frame.mutation_seq == before {
             restyle_for_interaction(self.frame);

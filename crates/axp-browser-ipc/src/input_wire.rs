@@ -1,5 +1,7 @@
 //! `rkyv` + `bytecheck` wire types for interactive user input forwarding.
 
+use crate::cursor_wire::WireCursor;
+use crate::menu_wire::{WireEditCommand, WireInputFollowUp};
 use crate::navigation_wire::WireNavigation;
 
 /// Modifier keys that the user holds down.
@@ -91,6 +93,8 @@ pub enum WireInputEvent {
     },
     /// Modifier keys that apply to the pointer and key events after this one.
     Modifiers(WireModifiers),
+    /// The user chose an editing command in a menu of the browser.
+    Edit(WireEditCommand),
 }
 
 /// Largest text in bytes that a page can copy. A larger text is not copied.
@@ -112,4 +116,8 @@ pub struct WireInputOutcome {
     pub cursor: u64,
     /// Text that a copy or cut key took from a text field.
     pub copied_text: Option<String>,
+    /// What the browser does next, because no listener canceled the input.
+    pub follow_up: Option<WireInputFollowUp>,
+    /// Cursor for the place under the mouse, when the input can change it.
+    pub pointer: Option<WireCursor>,
 }

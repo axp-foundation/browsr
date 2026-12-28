@@ -70,6 +70,7 @@ pub(super) struct FrameState {
     pub(super) last_pointer_xy: Option<(u32, u32)>,
     pub(super) hovered_slot: Option<(u32, u32)>,
     pub(super) pointer_down_slot: Option<(u32, u32)>,
+    pub(super) buttons: super::input_buttons::MouseButtons,
     pub(super) media: super::media_frames::FrameMedia,
     pub(super) canvas_frames: HashMap<u32, (u32, u32, Vec<u8>)>,
     pub(super) first_script_error: Option<String>,

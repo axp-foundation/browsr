@@ -5,6 +5,7 @@ use std::borrow::Cow;
 use ecmar::{EcmaResult, Handle, JsValue, Vm};
 
 use crate::dom::{NO_NODE, NodeKind, ShadowMode};
+use crate::js::activation::{LinkPlace, click_with_event, follow_link_in_tab, link_place};
 use crate::js::dom_bridge::with_bridge;
 use crate::js::dom_bridge_doc_create::resolve_document_object;
 use crate::js::ecmar_rt::{get_prop, get_vm_data, js_bool, js_null};
@@ -659,8 +660,13 @@ pub(crate) fn dispatch_event_args_on_handle(
 ) -> EcmaResult<JsValue> {
     let (event_type, bubbles, cancelable, composed, source_obj) =
         parse_dispatch_event_args(vm, args)?;
-    let is_click = event_type == "click"
-        && source_obj.is_some_and(|event| crate::js::event_ctors::is_mouse_event(vm, event));
+    let mouse_event = source_obj
+        .filter(|_| matches!(event_type.as_str(), "click" | "auxclick"))
+        .filter(|&event| crate::js::event_ctors::is_mouse_event(vm, event));
+    let place = match mouse_event {
+        Some(event) => link_place(vm, event)?,
+        None => LinkPlace::default(),
+    };
     let target = handle.clone();
     let dispatch = |vm: &mut Vm| {
         enter_dispatch(vm)?;
@@ -677,10 +683,17 @@ pub(crate) fn dispatch_event_args_on_handle(
         exit_dispatch(vm);
         result
     };
-    let prevented = if is_click {
-        crate::js::activation::click_with_event(vm, &handle, dispatch)?
-    } else {
-        dispatch(vm)?
+    let prevented = match mouse_event {
+        Some(_) if event_type == "click" => click_with_event(vm, &handle, place, dispatch)?,
+        Some(_) => {
+            let prevented = dispatch(vm)?;
+            // Only the middle button follows a link. Such a link always opens a tab.
+            if !prevented && place != LinkPlace::Frame {
+                follow_link_in_tab(vm, &handle, place)?;
+            }
+            prevented
+        }
+        None => dispatch(vm)?,
     };
     Ok(js_bool(!prevented))
 }

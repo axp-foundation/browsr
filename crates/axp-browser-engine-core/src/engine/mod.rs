@@ -42,6 +42,7 @@ mod iframe_input_tests;
 mod iframe_paint;
 mod ime;
 mod input;
+mod input_buttons;
 mod input_context;
 mod input_edit;
 mod input_helpers;
@@ -56,16 +57,21 @@ mod local_storage;
 mod media_frames;
 #[cfg(test)]
 mod media_routing_tests;
+mod menu_target;
+#[cfg(test)]
+mod mouse_button_tests;
 mod navigation;
 mod oopif_grandchild;
 mod oopif_routing;
 mod oopif_wire;
 mod page_attention;
+mod page_cursor;
 #[cfg(test)]
 mod page_scroll_tests;
 mod page_select;
 #[cfg(test)]
 mod plan19_async_modules_tests;
+mod pointed_at;
 mod port_table;
 mod related_windows;
 mod renderer;
@@ -97,6 +103,7 @@ mod visible_boxes;
 pub(crate) use agent_pool::{
     AgentKey, AgentPool, CrossAgentMessage, HostedAgentDoc, MAX_AGENTS_PER_PAGE, OriginAgent,
 };
+pub(crate) use child_frames::root_slot;
 pub use find_in_page::FindInPageResult;
 #[cfg(unix)]
 pub use frame_font::preload_system_fonts;

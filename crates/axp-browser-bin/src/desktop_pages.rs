@@ -7,15 +7,15 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, PoisonError};
 
-use axp_browser_host::{ActorContext, BrowserServerState, EngineAdapter};
-use axp_browser_ipc::WireNavigation;
+use axp_browser_host::{ActorContext, BrowserServerState, EngineAdapter, cursor_kind};
+use axp_browser_ipc::{WireInputFollowUp, WireNavigation};
 use axp_browser_present::ViewerInputEvent;
-use axp_browser_proto::HostEvent;
+use axp_browser_proto::{CursorKind, HostEvent};
 use tokio::sync::{Mutex, Notify, mpsc};
 use tokio::task::AbortHandle;
 
 use crate::desktop::DESKTOP_WINDOW_ID;
-use crate::desktop_frame::{PageImage, capture_page_image, viewer_to_wire_input};
+use crate::desktop_frame::{PageImage, capture_page_image, page_menu, viewer_to_wire_input};
 use crate::desktop_settings::PageTitle;
 use crate::desktop_transport::{ViewerInputReader, WindowWriter};
 
@@ -37,6 +37,8 @@ pub(crate) enum PageReport {
         tab_id: u64,
         request: WireNavigation,
     },
+    /// The person pressed a history button of the mouse in the page.
+    Step { tab_id: u64, forward: bool },
     /// The page reported its title.
     Title { tab_id: u64, title: PageTitle },
     /// Work for the window ended with an address to open in a new tab.
@@ -48,6 +50,8 @@ pub(crate) enum PageReport {
 struct Window<A: EngineAdapter + 'static> {
     state: Arc<BrowserServerState<A>>,
     writer: Mutex<(WindowWriter, u64)>,
+    /// Cursor that the window shows over the page.
+    cursor: Mutex<Option<CursorKind>>,
     image: StdMutex<(u32, u32)>,
     devtools_open: AtomicBool,
     reports: mpsc::UnboundedSender<PageReport>,
@@ -84,6 +88,7 @@ impl<A: EngineAdapter + 'static> PageWorkers<A> {
             window: Arc::new(Window {
                 state,
                 writer: Mutex::new((writer, 0)),
+                cursor: Mutex::new(None),
                 image: StdMutex::new(image),
                 devtools_open: AtomicBool::new(false),
                 reports: report_tx,
@@ -261,6 +266,12 @@ impl<A: EngineAdapter + 'static> Window<A> {
                     {
                         eprintln!("axp-browser desktop: send copied text failed: {err}");
                     }
+                    if let Some(cursor) = outcome.pointer {
+                        self.show_cursor(tab_id, cursor_kind(cursor)).await;
+                    }
+                    if let Some(follow_up) = outcome.follow_up {
+                        self.follow_up(tab_id, follow_up).await;
+                    }
                     if let Some(request) = outcome.navigation {
                         let _ = self.reports.send(PageReport::Navigate { tab_id, request });
                     }
@@ -270,6 +281,40 @@ impl<A: EngineAdapter + 'static> Window<A> {
         }
         let _ = self.reports.send(PageReport::InputDone { tab_id });
         changed
+    }
+
+    /// Tell the window the cursor of the page when it changes.
+    async fn show_cursor(&self, tab_id: u64, cursor: CursorKind) {
+        if !self.is_active(tab_id) {
+            return;
+        }
+        let mut shown = self.cursor.lock().await;
+        if *shown == Some(cursor) {
+            return;
+        }
+        let event = HostEvent::CursorChanged { tab_id, cursor };
+        match self.writer.lock().await.0.send_event(&event).await {
+            Ok(()) => *shown = Some(cursor),
+            Err(err) => eprintln!("axp-browser desktop: send cursor failed: {err}"),
+        }
+    }
+
+    /// Do what the browser does after an input that the page let through.
+    async fn follow_up(&self, tab_id: u64, follow_up: WireInputFollowUp) {
+        let forward = match follow_up {
+            WireInputFollowUp::Menu(target) => {
+                let menu = page_menu(*target);
+                let event = HostEvent::PageMenuRequested { tab_id, menu };
+                let sent = self.writer.lock().await.0.send_event(&event).await;
+                if let Err(err) = sent {
+                    eprintln!("axp-browser desktop: send page menu failed: {err}");
+                }
+                return;
+            }
+            WireInputFollowUp::Back => false,
+            WireInputFollowUp::Forward => true,
+        };
+        let _ = self.reports.send(PageReport::Step { tab_id, forward });
     }
 
     /// Send `text` to the clipboard of the window, in parts that fit into one event.

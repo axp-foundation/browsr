@@ -8,7 +8,9 @@ use super::focusable::focusable_ancestor;
 use super::key_event::{KeyPhase, deliver_key, set_modifiers};
 use super::submit::is_disabled;
 use crate::dom::{NO_NODE, SlabDom};
-use crate::js::ecmar_rt::{js_bool, js_null, js_num, js_str, set_prop};
+use crate::js::ecmar_rt::{
+    get_vm_data, get_vm_data_mut, init_vm_data, js_bool, js_null, js_num, js_str, set_prop,
+};
 use crate::js::element::{ElementHandle, make_element_object};
 use crate::js::event_ctors::{build_event_object_with_proto, event_proto_by_name, mark_untrusted};
 use crate::js::events::dispatch_event_args_on_handle;
@@ -42,8 +44,10 @@ const MOVE_EVENTS: &[&str] = &[
 pub(crate) struct Mouse {
     /// Position in the viewport of the document.
     pub(crate) at: (f32, f32),
-    /// The primary button is down.
-    pub(crate) pressed: bool,
+    /// Buttons that are down after the event, one bit for each as in `MouseEvent.buttons`.
+    pub(crate) held: u8,
+    /// Button that the event is about, as in `MouseEvent.button`. `None` is a move.
+    pub(crate) button: Option<u8>,
     pub(crate) modifiers: WireModifiers,
     /// Number of presses at the same place. Zero is a click that a script makes.
     pub(crate) clicks: u8,
@@ -75,9 +79,11 @@ pub(crate) enum UserEvent {
         key: String,
         modifiers: WireModifiers,
     },
-    /// The primary button goes down.
+    /// A button goes down.
     PointerDown { mouse: Mouse },
-    /// The primary button goes up. `down` is the element that it went down on, if it is in the
+    /// The user asks for a menu.
+    ContextMenu { mouse: Mouse },
+    /// A button goes up. `down` is the element that it went down on, if it is in the
     /// same document.
     PointerUp {
         mouse: Mouse,
@@ -135,9 +141,10 @@ impl UserEvent {
                 any_handler(&["pointerdown", "mousedown", "focus", "focusin"])
             }
             Self::PointerUp { .. } => {
-                any_handler(&["pointerup", "mouseup", "click", "dblclick"])
+                any_handler(&["pointerup", "mouseup", "click", "dblclick", "auxclick"])
                     || has_default_action(dom, slot, "click")
             }
+            Self::ContextMenu { .. } => any_handler(&["contextmenu"]),
             Self::Click { x, y } => {
                 let mouse = Mouse {
                     at: (*x, *y),
@@ -211,14 +218,19 @@ pub(crate) fn deliver(vm: &mut Vm, target: ElementHandle, event: &UserEvent) -> 
             let target = nearest_element(vm, target)?;
             pointer_up(vm, &target, mouse, *down)
         }
+        UserEvent::ContextMenu { mouse } => {
+            let target = nearest_element(vm, target)?;
+            fire(vm, &target, "contextmenu", mouse)
+        }
         UserEvent::Click { x, y } => {
             let target = nearest_element(vm, target)?;
             let mouse = Mouse {
                 at: (*x, *y),
+                button: Some(0),
                 clicks: 1,
                 ..Mouse::default()
             };
-            pointer_down(vm, &target, &mouse)?;
+            pointer_down(vm, &target, &Mouse { held: 1, ..mouse })?;
             let down = Some((target.slot, target.generation));
             pointer_up(vm, &target, &mouse, down)
         }
@@ -343,7 +355,8 @@ fn pointer_moved(
                 fire_related(vm, element, prefix, "enter", mouse, from)?;
             }
         }
-        if let Some(to) = to.filter(|_| !is_iframe) {
+        let is_silent = prefix == "mouse" && mouse_is_silent(vm);
+        if let Some(to) = to.filter(|_| !is_iframe && !is_silent) {
             fire(vm, to, &format!("{prefix}move"), mouse)?;
         }
     }
@@ -393,13 +406,33 @@ fn is_element(dom: &SlabDom, slot: u32) -> bool {
     dom.get(slot).is_some_and(|n| n.tag().is_some())
 }
 
+/// Set while a canceled `pointerdown` keeps the mouse events away from the page.
+struct SilentMouse(bool);
+
+fn mouse_is_silent(vm: &Vm) -> bool {
+    get_vm_data::<SilentMouse>(vm).is_some_and(|state| state.0)
+}
+
+fn silence_mouse(vm: &mut Vm, is_silent: bool) {
+    init_vm_data(vm, SilentMouse(false));
+    if let Some(state) = get_vm_data_mut::<SilentMouse>(vm) {
+        state.0 = is_silent;
+    }
+}
+
 fn pointer_down(vm: &mut Vm, target: &ElementHandle, mouse: &Mouse) -> EcmaResult<bool> {
     if with_doc_dom(vm, target.doc_id, |st| is_disabled(&st.dom, target.slot))? {
         return Ok(false);
     }
-    // A canceled `pointerdown` also stops the mouse event, and the focus still moves.
-    let prevented =
-        !fire(vm, target, "pointerdown", mouse)? && fire(vm, target, "mousedown", mouse)?;
+    // The pointer is down with the first button. More buttons only change it.
+    if mouse.held.count_ones() <= 1 {
+        let is_silent = fire(vm, target, "pointerdown", mouse)?;
+        silence_mouse(vm, is_silent);
+    } else {
+        fire(vm, target, "pointermove", mouse)?;
+    }
+    // A canceled `pointerdown` also stops the mouse events, and the focus still moves.
+    let prevented = !mouse_is_silent(vm) && fire(vm, target, "mousedown", mouse)?;
     if prevented {
         return Ok(true);
     }
@@ -421,17 +454,24 @@ fn pointer_down(vm: &mut Vm, target: &ElementHandle, mouse: &Mouse) -> EcmaResul
     Ok(false)
 }
 
+/// Fire the events of a button that goes up. Return whether a listener canceled its action.
 fn pointer_up(
     vm: &mut Vm,
     target: &ElementHandle,
     mouse: &Mouse,
     down: Option<(u32, u32)>,
 ) -> EcmaResult<bool> {
+    let is_last = mouse.held == 0;
+    let is_silent = mouse_is_silent(vm);
+    if is_last {
+        silence_mouse(vm, false);
+    }
     if with_doc_dom(vm, target.doc_id, |st| is_disabled(&st.dom, target.slot))? {
         return Ok(false);
     }
-    fire(vm, target, "pointerup", mouse)?;
-    fire(vm, target, "mouseup", mouse)?;
+    let kind = if is_last { "pointerup" } else { "pointermove" };
+    fire(vm, target, kind, mouse)?;
+    let is_canceled = !is_silent && fire(vm, target, "mouseup", mouse)?;
     // The click goes to the nearest element around both places.
     let clicked = with_doc_dom(vm, target.doc_id, |st| {
         let (down_slot, down_generation) = down?;
@@ -446,6 +486,9 @@ fn pointer_up(
         })
     })?;
     match clicked {
+        Some(element) if mouse.button.is_some_and(|button| button != 0) => {
+            Ok(fire(vm, &element, "auxclick", mouse)? || is_canceled)
+        }
         Some(element) => {
             let prevented = fire(vm, &element, "click", mouse)?;
             if mouse.clicks == 2 {
@@ -453,7 +496,7 @@ fn pointer_up(
             }
             Ok(prevented)
         }
-        None => Ok(false),
+        None => Ok(is_canceled),
     }
 }
 
@@ -485,16 +528,22 @@ fn fire(vm: &mut Vm, target: &ElementHandle, kind: &str, mouse: &Mouse) -> EcmaR
 
 /// Return the event of a click that a script makes with `element.click()`.
 pub(super) fn script_click_event(vm: &mut Vm) -> EcmaResult<Handle> {
-    let event = make_event(vm, "click", &Mouse::default(), js_null())?;
+    let mouse = Mouse {
+        button: Some(0),
+        ..Mouse::default()
+    };
+    let event = make_event(vm, "click", &mouse, js_null())?;
     mark_untrusted(vm, event)?;
     Ok(event)
 }
 
 fn make_event(vm: &mut Vm, kind: &str, mouse: &Mouse, related: JsValue) -> EcmaResult<Handle> {
     let (x, y) = mouse.at;
+    let held = mouse.held;
     // `enter` and `leave` events go to one element only.
     let bubbles = !kind.ends_with("enter") && !kind.ends_with("leave");
-    let is_pointer = kind == "click" || kind.starts_with("pointer");
+    let is_pointer =
+        matches!(kind, "click" | "auxclick" | "contextmenu") || kind.starts_with("pointer");
     let interface = if kind == "wheel" {
         "WheelEvent"
     } else if is_pointer {
@@ -505,23 +554,25 @@ fn make_event(vm: &mut Vm, kind: &str, mouse: &Mouse, related: JsValue) -> EcmaR
     let proto = event_proto_by_name(vm, interface).or_else(|| vm.object_proto());
     let event = build_event_object_with_proto(vm, proto, kind, bubbles, bubbles, None, js_null())?;
     set_prop(vm, event, "composed", js_bool(bubbles))?;
-    let is_down = kind.ends_with("down");
-    let is_button = is_down || kind.ends_with("up") || kind.ends_with("click");
-    let detail = if is_button && !kind.starts_with("pointer") {
+    let detail = if mouse.button.is_some() && !kind.starts_with("pointer") && kind != "contextmenu"
+    {
         f64::from(mouse.clicks)
     } else {
         0.0
     };
-    // `-1` means that no button changed.
-    let button = if is_button || !is_pointer { 0.0 } else { -1.0 };
-    let pressed = is_down || (!is_button && mouse.pressed);
+    // `-1` means that no button changed. Mouse events have no such value.
+    let button = match mouse.button {
+        Some(button) => f64::from(button),
+        None if is_pointer => -1.0,
+        None => 0.0,
+    };
     let numbers = [
         ("clientX", f64::from(x)),
         ("clientY", f64::from(y)),
         ("screenX", f64::from(x)),
         ("screenY", f64::from(y)),
         ("button", button),
-        ("buttons", f64::from(u8::from(pressed))),
+        ("buttons", f64::from(held)),
         ("detail", detail),
     ];
     for (name, value) in numbers {
@@ -534,7 +585,7 @@ fn make_event(vm: &mut Vm, kind: &str, mouse: &Mouse, related: JsValue) -> EcmaR
         set_prop(vm, event, "pointerType", mouse)?;
         set_prop(vm, event, "pointerId", js_num(1.0))?;
         set_prop(vm, event, "isPrimary", js_bool(true))?;
-        let pressure = if pressed { 0.5 } else { 0.0 };
+        let pressure = if held != 0 { 0.5 } else { 0.0 };
         set_prop(vm, event, "pressure", js_num(pressure))?;
         for (name, value) in [
             ("width", 1.0),

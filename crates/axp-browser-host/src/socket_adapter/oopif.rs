@@ -193,6 +193,8 @@ impl SocketPairAdapter {
                 mutation_seq: outcome.mutation_seq,
                 cursor: outcome.cursor,
                 copied_text: outcome.copied_text,
+                follow_up: outcome.follow_up,
+                pointer: outcome.pointer,
             }),
             other => Err(unexpected_or_error(other, "InputOutcome")),
         }

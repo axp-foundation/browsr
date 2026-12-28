@@ -154,6 +154,7 @@ impl<A: EngineAdapter + 'static> BrowserCommandService<'_, A> {
                 name,
                 navigation,
                 keep_opener,
+                in_background,
             } => {
                 let place = WindowPlace {
                     tab_id: tab.tab_id,
@@ -174,6 +175,7 @@ impl<A: EngineAdapter + 'static> BrowserCommandService<'_, A> {
                         name,
                         &request,
                         keep_opener,
+                        in_background,
                     )
                     .await;
                 if let Some(popup) = opened {
@@ -226,6 +228,7 @@ impl<A: EngineAdapter + 'static> BrowserCommandService<'_, A> {
         name: String,
         request: &WireNavigation,
         keep_opener: bool,
+        in_background: bool,
     ) -> Option<u64> {
         let can_open = self
             .state
@@ -233,10 +236,14 @@ impl<A: EngineAdapter + 'static> BrowserCommandService<'_, A> {
         if !can_open || !axp_browser_ipc::is_window_id(window_id) {
             return None;
         }
-        let popup = match self
-            .open_sleeping_tab(tab.window_id, Some(&tab.profile_id), &request.url)
-            .await
-        {
+        let (window, profile) = (tab.window_id, Some(tab.profile_id.as_str()));
+        let opened = if in_background {
+            self.open_background_tab(window, profile, &request.url)
+                .await
+        } else {
+            self.open_sleeping_tab(window, profile, &request.url).await
+        };
+        let popup = match opened {
             Ok(popup) => popup,
             Err(err) => {
                 eprintln!(
