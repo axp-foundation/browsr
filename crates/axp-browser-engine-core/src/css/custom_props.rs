@@ -187,13 +187,34 @@ fn push_bounded(out: &mut String, chunk: &str) -> Option<()> {
 
 fn find_var_call(s: &str) -> Option<usize> {
     let bytes = s.as_bytes();
-    if bytes.len() < 4 {
+    let len = bytes.len();
+    if len < 4 {
         return None;
     }
+    if !bytes.contains(&b'"') && !bytes.contains(&b'\'') {
+        let mut idx = 3usize;
+        while idx < len {
+            if bytes[idx] == b'('
+                && (bytes[idx - 3] | 0x20) == b'v'
+                && (bytes[idx - 2] | 0x20) == b'a'
+                && (bytes[idx - 1] | 0x20) == b'r'
+                && (idx == 3 || !is_ident_char(bytes[idx - 4]))
+            {
+                return Some(idx - 3);
+            }
+            idx += 1;
+        }
+        return None;
+    }
+    find_var_call_quoted(bytes)
+}
+
+fn find_var_call_quoted(bytes: &[u8]) -> Option<usize> {
+    let len = bytes.len();
     let mut idx = 0usize;
     let mut quote: Option<u8> = None;
     let mut escaped = false;
-    while idx < bytes.len() {
+    while idx < len {
         let b = bytes[idx];
         if escaped {
             escaped = false;
@@ -214,14 +235,14 @@ fn find_var_call(s: &str) -> Option<usize> {
             idx += 1;
             continue;
         }
-        if idx + 4 <= bytes.len()
-            && bytes[idx].eq_ignore_ascii_case(&b'v')
-            && bytes[idx + 1].eq_ignore_ascii_case(&b'a')
-            && bytes[idx + 2].eq_ignore_ascii_case(&b'r')
-            && bytes[idx + 3] == b'('
-            && (idx == 0 || !is_ident_char(bytes[idx - 1]))
+        if b == b'('
+            && idx >= 3
+            && (bytes[idx - 3] | 0x20) == b'v'
+            && (bytes[idx - 2] | 0x20) == b'a'
+            && (bytes[idx - 1] | 0x20) == b'r'
+            && (idx == 3 || !is_ident_char(bytes[idx - 4]))
         {
-            return Some(idx);
+            return Some(idx - 3);
         }
         idx += 1;
     }
@@ -305,9 +326,10 @@ pub(super) fn collect_custom_props<'a>(
     important_inline: impl Iterator<Item = (&'a Declaration, Option<usize>)>,
 ) -> Option<Arc<CustomPropScope>> {
     let parent_scope = parent_props.map(Arc::as_ref);
-    type LayerEntry = (Option<usize>, Option<Arc<str>>);
+    type LayerHistoryEntry = (Arc<str>, Option<usize>, Option<Arc<str>>);
     let mut own: Option<FxHashMap<Arc<str>, Option<Arc<str>>>> = None;
-    let mut by_layer: FxHashMap<Arc<str>, Vec<LayerEntry>> = FxHashMap::default();
+    let mut layer_hist: Vec<LayerHistoryEntry> = Vec::new();
+    let mut has_var_in_delta = false;
 
     let mut record =
         |(decl, layer_rank): (&'a Declaration, Option<usize>)| {
@@ -317,7 +339,7 @@ pub(super) fn collect_custom_props<'a>(
             let prop_name = Arc::clone(&decl.property);
             let raw_val = decl.value.as_ref();
             let wide = parse_custom_prop_wide_keyword(raw_val).or_else(|| {
-                if contains_var_call(raw_val) {
+                if decl.has_var {
                     let resolved = resolve_var_references(raw_val, parent_scope)?;
                     parse_custom_prop_wide_keyword(&resolved)
                 } else {
@@ -325,39 +347,35 @@ pub(super) fn collect_custom_props<'a>(
                 }
             });
             let reg = registry.get(&prop_name);
-            let new_val: Option<Arc<str>> =
-                if let Some(kw) = wide {
-                    let inherits = reg.is_none_or(|d| d.inherits);
-                    let initial = reg.and_then(|d| d.initial_value.as_deref().map(Arc::from));
-                    let inherited = parent_scope.and_then(|p| p.get(&prop_name)).map(Arc::from);
-                    match kw {
-                        CustomPropWideKeyword::Initial => initial,
-                        CustomPropWideKeyword::Inherit => inherited,
-                        CustomPropWideKeyword::Unset | CustomPropWideKeyword::Revert => {
-                            if inherits { inherited } else { initial }
-                        }
-                        CustomPropWideKeyword::RevertLayer => by_layer
-                            .get(&prop_name)
-                            .and_then(|hist| {
-                                hist.iter()
-                                    .rev()
-                                    .find(|(lr, _)| *lr != layer_rank)
-                                    .map(|(_, v)| v.clone())
-                            })
-                            .unwrap_or(if inherits { inherited } else { initial }),
+            let new_val: Option<Arc<str>> = if let Some(kw) = wide {
+                let inherits = reg.is_none_or(|d| d.inherits);
+                let initial = reg.and_then(|d| d.initial_value.as_deref().map(Arc::from));
+                let inherited = parent_scope.and_then(|p| p.get(&prop_name)).map(Arc::from);
+                match kw {
+                    CustomPropWideKeyword::Initial => initial,
+                    CustomPropWideKeyword::Inherit => inherited,
+                    CustomPropWideKeyword::Unset | CustomPropWideKeyword::Revert => {
+                        if inherits { inherited } else { initial }
                     }
-                } else {
-                    if let Some(def) = reg
-                        && !validate_syntax_value(def.syntax, raw_val)
-                    {
-                        return;
-                    }
-                    Some(Arc::clone(&decl.value))
-                };
-            by_layer
-                .entry(Arc::clone(&prop_name))
-                .or_default()
-                .push((layer_rank, new_val.clone()));
+                    CustomPropWideKeyword::RevertLayer => layer_hist
+                        .iter()
+                        .rev()
+                        .find(|(k, lr, _)| k.as_ref() == prop_name.as_ref() && *lr != layer_rank)
+                        .map(|(_, _, v)| v.clone())
+                        .unwrap_or(if inherits { inherited } else { initial }),
+                }
+            } else {
+                if let Some(def) = reg
+                    && !validate_syntax_value(def.syntax, raw_val)
+                {
+                    return;
+                }
+                if decl.has_var {
+                    has_var_in_delta = true;
+                }
+                Some(Arc::clone(&decl.value))
+            };
+            layer_hist.push((Arc::clone(&prop_name), layer_rank, new_val.clone()));
             let map = own.get_or_insert_with(FxHashMap::default);
             map.insert(prop_name, new_val);
         };
@@ -379,7 +397,9 @@ pub(super) fn collect_custom_props<'a>(
     }
 
     let mut delta = own?;
-    resolve_delta_var_values(parent_props, &mut delta);
+    if has_var_in_delta {
+        resolve_delta_var_values(parent_props, &mut delta);
+    }
     delta.retain(|k, v| parent_scope.and_then(|p| p.get(k)) != v.as_deref());
     if delta.is_empty() {
         return None;
@@ -391,63 +411,92 @@ fn resolve_delta_var_values(
     parent_props: Option<&Arc<CustomPropScope>>,
     delta: &mut FxHashMap<Arc<str>, Option<Arc<str>>>,
 ) {
-    if !delta
-        .values()
-        .any(|v| v.as_deref().is_some_and(contains_var_call))
-    {
-        return;
-    }
-    for cyclic_name in find_cyclic_custom_props(delta) {
-        delta.insert(cyclic_name, None);
-    }
-    let raw_scope = CustomPropScope::new(parent_props.cloned(), delta.clone());
+    let (cyclic_names, has_intra_delta_edge) = find_cyclic_custom_props(delta);
+    let owned_scope = if has_intra_delta_edge {
+        for cyclic_name in cyclic_names {
+            delta.insert(cyclic_name, None);
+        }
+        Some(CustomPropScope::new(parent_props.cloned(), delta.clone()))
+    } else {
+        for cyclic_name in cyclic_names {
+            delta.insert(cyclic_name, None);
+        }
+        None
+    };
+    let lookup_scope = owned_scope
+        .as_deref()
+        .or_else(|| parent_props.map(Arc::as_ref));
+    let mut out = String::new();
     for (key, val) in delta.iter_mut() {
-        if let Some(raw) = val.as_deref()
-            && contains_var_call(raw)
-        {
-            let mut out = String::with_capacity(raw.len().min(MAX_VAR_OUTPUT_BYTES));
-            let mut active = vec![key.as_ref()];
-            let mut remaining_steps = MAX_VAR_STEPS;
-            *val = resolve_into(
-                raw,
-                Some(&raw_scope),
-                &mut active,
-                0,
-                &mut remaining_steps,
-                &mut out,
-            )
-            .map(|()| Arc::from(out));
+        let Some(raw) = val.as_deref() else {
+            continue;
+        };
+        if !contains_var_call(raw) {
+            continue;
+        }
+        out.clear();
+        let mut active = vec![key.as_ref()];
+        let mut remaining_steps = MAX_VAR_STEPS;
+        let resolved = resolve_into(
+            raw,
+            lookup_scope,
+            &mut active,
+            0,
+            &mut remaining_steps,
+            &mut out,
+        );
+        let unchanged = matches!(resolved, Some(())) && out.as_str() == raw;
+        if !unchanged {
+            *val = resolved.map(|()| Arc::from(out.as_str()));
         }
     }
 }
 
-fn find_cyclic_custom_props(delta: &FxHashMap<Arc<str>, Option<Arc<str>>>) -> Vec<Arc<str>> {
+fn find_cyclic_custom_props(delta: &FxHashMap<Arc<str>, Option<Arc<str>>>) -> (Vec<Arc<str>>, bool) {
+    let mut self_cyclic: Vec<Arc<str>> = Vec::new();
+    let mut has_intra_delta_edge = false;
     let mut deps: FxHashMap<&str, Vec<&str>> = FxHashMap::default();
+    let mut refs = Vec::new();
     for (name, val) in delta {
-        if let Some(raw) = val.as_deref()
-            && contains_var_call(raw)
-        {
-            let mut refs = Vec::new();
-            collect_top_level_var_refs(raw, &mut refs);
-            deps.insert(name.as_ref(), refs);
+        let Some(raw) = val.as_deref() else {
+            continue;
+        };
+        if !contains_var_call(raw) {
+            continue;
+        }
+        refs.clear();
+        collect_top_level_var_refs(raw, &mut refs);
+        let mut local_edges = Vec::new();
+        for &r in &refs {
+            if r == name.as_ref() {
+                self_cyclic.push(Arc::clone(name));
+            } else if delta.contains_key(r) {
+                has_intra_delta_edge = true;
+                local_edges.push(r);
+            }
+        }
+        if !local_edges.is_empty() {
+            deps.insert(name.as_ref(), local_edges);
         }
     }
-    if deps.is_empty() {
-        return Vec::new();
+    if !has_intra_delta_edge {
+        return (self_cyclic, false);
     }
-    let mut state: FxHashMap<&str, u8> = FxHashMap::default();
-    let mut stack: Vec<&str> = Vec::new();
+    let mut state: FxHashMap<&str, u8> =
+        FxHashMap::with_capacity_and_hasher(deps.len(), Default::default());
+    let mut stack: Vec<&str> = Vec::with_capacity(deps.len());
     let mut cyclic: FxHashMap<&str, ()> = FxHashMap::default();
     for name in deps.keys().copied() {
         if state.get(name).copied().unwrap_or(0) == 0 {
             dfs_custom_prop_cycles(name, &deps, &mut state, &mut stack, &mut cyclic);
         }
     }
-    delta
-        .keys()
-        .filter(|k| cyclic.contains_key(k.as_ref()))
-        .cloned()
-        .collect()
+    for name in delta.keys() {
+        if cyclic.contains_key(name.as_ref()) {
+            self_cyclic.push(Arc::clone(name));
+        }
+    }
+    (self_cyclic, true)
 }
 
 fn dfs_custom_prop_cycles<'a>(

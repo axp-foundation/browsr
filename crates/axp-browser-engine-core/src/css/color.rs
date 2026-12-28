@@ -618,19 +618,33 @@ pub(super) fn parse_system_color(name: &str, is_dark: bool) -> Option<Color> {
 /// Return `true` when `name` matches a CSS Color 4 system color keyword (ASCII case-insensitive).
 pub(crate) fn is_system_color(name: &str) -> bool {
     let trimmed = name.trim();
-    if trimmed.len() > 24 || !trimmed.is_ascii() {
-        return false;
-    }
-    let mut buf = [0u8; 24];
-    for (dst, &src) in buf.iter_mut().zip(trimmed.as_bytes()) {
-        *dst = src.to_ascii_lowercase();
-    }
-    let Ok(lower) = std::str::from_utf8(&buf[..trimmed.len()]) else {
+    let bytes = trimmed.as_bytes();
+    let Some(&first) = bytes.first() else {
         return false;
     };
-    SYSTEM_COLORS
-        .binary_search_by_key(&lower, |&(k, _)| k)
-        .is_ok()
+    match (bytes.len(), first | 0x20) {
+        (4, b'm') => trimmed.eq_ignore_ascii_case("mark") || trimmed.eq_ignore_ascii_case("menu"),
+        (5, b'f') => trimmed.eq_ignore_ascii_case("field"),
+        (6, b'c') => trimmed.eq_ignore_ascii_case("canvas"),
+        (8, b'g') => trimmed.eq_ignore_ascii_case("graytext"),
+        (8, b'l') => trimmed.eq_ignore_ascii_case("linktext"),
+        (8, b'm') => trimmed.eq_ignore_ascii_case("marktext"),
+        (9, b'f') => trimmed.eq_ignore_ascii_case("fieldtext"),
+        (9, b'h') => trimmed.eq_ignore_ascii_case("highlight"),
+        (10, b'a') => trimmed.eq_ignore_ascii_case("activetext"),
+        (10, b'b') => {
+            trimmed.eq_ignore_ascii_case("buttonface") || trimmed.eq_ignore_ascii_case("buttontext")
+        }
+        (10, b'c') => trimmed.eq_ignore_ascii_case("canvastext"),
+        (11, b'a') => trimmed.eq_ignore_ascii_case("accentcolor"),
+        (11, b'v') => trimmed.eq_ignore_ascii_case("visitedtext"),
+        (12, b'b') => trimmed.eq_ignore_ascii_case("buttonborder"),
+        (12, b's') => trimmed.eq_ignore_ascii_case("selecteditem"),
+        (13, b'h') => trimmed.eq_ignore_ascii_case("highlighttext"),
+        (15, b'a') => trimmed.eq_ignore_ascii_case("accentcolortext"),
+        (16, b's') => trimmed.eq_ignore_ascii_case("selecteditemtext"),
+        _ => false,
+    }
 }
 
 /// Return `true` when `value` uses CSS Color 5 relative color syntax (`<fn>(from ...)`).
