@@ -255,3 +255,17 @@ pub(super) fn fmt_display(d: super::types::Display) -> &'static str {
         Display::FlowRoot => "flow-root",
     }
 }
+
+pub(super) fn stretch_size_override(
+    style: &super::types::ComputedStyle,
+    prop: &str,
+) -> Option<&'static str> {
+    let bit = match super::anim_eval_props::logical_to_physical_sizing(style, prop) {
+        "min-width" => 1u8 << 0,
+        "max-width" => 1u8 << 1,
+        "min-height" => 1u8 << 2,
+        "max-height" => 1u8 << 3,
+        _ => return None,
+    };
+    (style.stretch_size_flags & bit != 0).then_some("stretch")
+}
