@@ -94,14 +94,12 @@ impl StyleDirtyLog {
     fn mark_entry(&mut self, slot: u32, kind: DirtyKind) {
         // Coalesce consecutive writes to the same slot only if neither cursor
         // has already consumed the previous entry for that slot.
-        if let Some(&mut (last_seq, last_slot, ref mut last_kind)) = self.entries.last_mut()
+        if let Some(&mut (last_seq, last_slot, ref last_kind)) = self.entries.last_mut()
             && last_slot == slot
+            && *last_kind == kind
             && self.script_cursor < last_seq
             && self.paint_cursor < last_seq
         {
-            if kind == DirtyKind::SelfDirty {
-                *last_kind = DirtyKind::SelfDirty;
-            }
             return;
         }
         let seq = self.style_change_seq.wrapping_add(1);
@@ -207,12 +205,9 @@ impl StyleDirtyLog {
                 self_roots.sort_unstable();
                 self_roots.dedup();
             }
-            if !child_list_roots.is_empty() {
+            if child_list_roots.len() > 1 {
                 child_list_roots.sort_unstable();
                 child_list_roots.dedup();
-                if !self_roots.is_empty() {
-                    child_list_roots.retain(|s| self_roots.binary_search(s).is_err());
-                }
             }
         }
         self.set_cursor_value(cursor, self.style_change_seq);

@@ -513,9 +513,7 @@ impl SlabDom {
         }
         self.set_links(child, parent, prev, next);
         self.mark_style_dirty(child);
-        if prev != NO_NODE || next != NO_NODE {
-            self.mark_child_list_dirty(parent);
-        }
+        self.mark_child_list_dirty(parent);
     }
 
     /// Detach `child` from its current parent without freeing it.

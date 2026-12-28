@@ -117,9 +117,7 @@ impl SlabDom {
         {
             to_slot.children.extend_from_slice(&moved);
         }
-        if prev_tail != NO_NODE {
-            self.mark_child_list_dirty(to_parent);
-        }
+        self.mark_child_list_dirty(to_parent);
         self.mutation_epoch = self.mutation_epoch.wrapping_add(1);
         self.structure_epoch = self.structure_epoch.wrapping_add(1);
         moved.len()
