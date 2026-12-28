@@ -172,6 +172,8 @@ pub(super) fn commit_navigation_frame(frame: &mut FrameState, commit: Navigation
     frame.styles_dirty = false;
     frame.layout_dirty = false;
     frame.layout_partial = false;
+    // The counters of two documents can agree, so the old layout would match the new page.
+    frame.shared_layout = None;
     frame.iframe_sizes_seq = None;
     frame.viewport = commit.built.viewport;
     frame.ime_events.clear();

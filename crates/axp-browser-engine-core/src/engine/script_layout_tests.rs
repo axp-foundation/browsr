@@ -155,3 +155,33 @@ fn a_box_that_appears_moves_the_boxes_below() {
         }
     }
 }
+
+#[test]
+fn a_new_page_does_not_keep_the_layout_of_the_old_page() {
+    let page = |color: &str, height: u32| {
+        format!(
+            "<!doctype html><body style='margin:0'>\
+             <div id=a style='width:40px;height:{height}px;background:{color}'></div>\
+             <script>setInterval(function() {{ document.getElementById('a').offsetWidth }}, 10)</script>\
+             </body>"
+        )
+    };
+    let mut renderer = CoreRenderer::new();
+    let opened = renderer.open_url(1, "https://a.example/", Some(&page("red", 20)), Vec::new());
+    let RendererToHost::Navigated { frame_id, .. } = opened.expect("open") else {
+        panic!("not opened");
+    };
+    assert_eq!(pixel_after_turn(&mut renderer, frame_id, 5, 5), RED);
+    // Both pages have the same number of elements and changes.
+    renderer
+        .navigate(
+            1,
+            frame_id,
+            "https://a.example/b",
+            Some(&page("green", 40)),
+            Vec::new(),
+        )
+        .expect("navigate");
+    assert_eq!(pixel(&mut renderer, frame_id, 5, 5), GREEN);
+    assert_eq!(pixel(&mut renderer, frame_id, 5, 35), GREEN);
+}
