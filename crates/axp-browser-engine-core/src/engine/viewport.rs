@@ -2,11 +2,13 @@
 
 use axp_browser_ipc::RendererToHost;
 
-use super::child_frames::{ChildRef, child_at, child_view};
+use super::child_frames::{ChildElement, ChildRef, child_at, child_view};
 use super::frame_state::FrameState;
 use super::iframe_paint::{compute_iframe_viewport_size, iframe_content_box};
 use super::renderer::CoreRenderer;
-use crate::css::{MediaEnv, StyleMap, compute_styles_with_media};
+use crate::css::{
+    InteractionState, MediaEnv, StyleMap, compute_styles_with_media, compute_styles_with_state,
+};
 use crate::dom::SlabDom;
 use crate::layout::{LayoutTree, Viewport, compute_layout};
 
@@ -30,6 +32,27 @@ pub(super) fn media_env_for(viewport: Viewport) -> MediaEnv {
 /// Compute the styles of a document that shows in `viewport`.
 pub(super) fn styles_in_viewport(dom: &SlabDom, viewport: Viewport) -> StyleMap {
     compute_styles_with_media(dom, &media_env_for(viewport))
+}
+
+/// Compute the styles of the iframe document `child`, with the focus and the mouse of the user.
+pub(super) fn child_styles_in_viewport(
+    frame: &FrameState,
+    child: &ChildRef,
+    dom: &SlabDom,
+    viewport: Viewport,
+) -> StyleMap {
+    let live = |element: Option<ChildElement>| {
+        let element = element.filter(|element| element.frame_id == child.frame_id)?;
+        dom.get_checked(element.slot, element.generation)
+            .map(|node| node.slot_index)
+    };
+    let input = &frame.child_input;
+    let state = InteractionState {
+        hovered_slot: live(input.hovered),
+        focused_slot: live(input.focused),
+        active_slot: live(input.pressed),
+    };
+    compute_styles_with_state(dom, &media_env_for(viewport), &[], &state)
 }
 
 /// Return an unscrolled viewport of `size` CSS pixels.
@@ -178,7 +201,7 @@ fn collect_iframe_sizes(
             continue;
         };
         let viewport = viewport_of_size(size);
-        let child_styles = styles_in_viewport(child_dom, viewport);
+        let child_styles = child_styles_in_viewport(frame, &child, child_dom, viewport);
         let child_layout = compute_layout(child_dom, &child_styles, viewport);
         collect_iframe_sizes(
             frame,

@@ -17,7 +17,7 @@ use crate::raster::{PaintContext, render_rgba_with_text_font_resolver_inner};
 use super::child_frames::{ChildRef, child_at, child_view};
 use super::frame_state::FrameState;
 use super::frame_tree::EngineFrameTree;
-use super::viewport::styles_in_viewport;
+use super::viewport::child_styles_in_viewport;
 
 const MAX_IFRAME_PAINT_DEPTH: usize = 4;
 
@@ -324,7 +324,7 @@ fn composite_child_iframes_inner<'f, F>(
             scroll_x: child_scroll_x,
             scroll_y: child_scroll_y,
         };
-        let child_styles = styles_in_viewport(child_dom, child_vp);
+        let child_styles = child_styles_in_viewport(frame, &child, child_dom, child_vp);
         let child_layout = compute_layout(child_dom, &child_styles, child_vp);
         let child_paint = child_paint_context(frame, &child, paint_ctx);
         let Ok(mut child_raster) = render_rgba_with_text_font_resolver_inner(
@@ -424,7 +424,7 @@ pub(super) fn append_child_frame_observations(
             scroll_x: child_scroll_x,
             scroll_y: child_scroll_y,
         };
-        let child_styles = styles_in_viewport(child_dom, child_vp);
+        let child_styles = child_styles_in_viewport(frame, &child, child_dom, child_vp);
         let child_layout = compute_layout(child_dom, &child_styles, child_vp);
         let child_fid = child.frame_id;
         let child_patch = project_snapshot_with_layout_and_focus(
