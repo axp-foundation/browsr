@@ -1,13 +1,19 @@
 //! Helper functions for emitting `LayoutBox` entries and computing overflow clips.
 
+use std::sync::Arc;
+
 use crate::css::{ComputedStyle, Overflow, Position, StyleMap, Visibility};
 use crate::dom::SlabDom;
 use crate::layout::tree::{BoxPaintEffects, HitLayer, LayoutBox, Rect};
 
-use super::block_fc::{BlockChildrenOutput, resolve_edges};
+use super::block_fc::{
+    BlockChildrenOutput, FontContext, layout_block_box_inner_cached, resolve_edges,
+};
 use super::cache::FragmentCache;
-use super::fc::{ConstraintSpace, Fragment, PlacedChild};
-use super::sizing::{MarginCollapse, advance_block_y};
+use super::fc::{ConstraintSpace, FloatSpace, Fragment, PlacedChild};
+use super::memo::LayoutMemo;
+use super::positioned_fc::{OutOfFlowEntry, apply_relative_offset, shift_oof_entries};
+use super::sizing::{BoxEdgesResolved, MarginCollapse, advance_block_y, compute_auto_margin_x};
 use super::tree::{BoxId, BoxKind, BoxTree, LayoutBoxNode};
 
 #[derive(Default)]
@@ -69,6 +75,49 @@ pub(super) fn finish_block_children(
         collapsed_bottom: trailing_collapsed,
         baseline: flow.baseline,
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn try_reuse_tail_after_dirty(
+    tree: &BoxTree,
+    styles: &StyleMap,
+    default_style: &ComputedStyle,
+    child_space: ConstraintSpace,
+    content_y0: f32,
+    prev_parent: Option<&Fragment>,
+    placed_idx: usize,
+    cid: BoxId,
+    trailing_ids: &[BoxId],
+    target_flow: &mut BlockFlowState,
+    cache: Option<&mut FragmentCache>,
+) -> bool {
+    let (Some(prev_frag), Some(new_pc), Some(fc)) = (prev_parent, target_flow.placed.last(), cache)
+    else {
+        return false;
+    };
+    let Some(rest_prev) = super::cache::reusable_tail_after_dirty_child(
+        tree,
+        fc,
+        prev_frag,
+        placed_idx,
+        cid,
+        new_pc,
+        trailing_ids,
+        child_space,
+    ) else {
+        return false;
+    };
+    reuse_tail_siblings(
+        tree,
+        styles,
+        default_style,
+        child_space,
+        content_y0,
+        rest_prev,
+        target_flow,
+        fc,
+    );
+    true
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -368,6 +417,148 @@ pub(super) fn claim_first_summary(tree: &BoxTree, cid: BoxId, seen_summary: &mut
     } else {
         false
     }
+}
+
+fn estimate_in_flow_y(
+    flow: &BlockFlowState,
+    cleared_y: f32,
+    margin_top: f32,
+    collapse_with_parent_top: bool,
+) -> f32 {
+    if collapse_with_parent_top {
+        cleared_y
+    } else if cleared_y > flow.y {
+        cleared_y + margin_top
+    } else {
+        let mut m = flow.pending_margin;
+        m.push(margin_top);
+        flow.y + m.resolve()
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compute_in_flow_x(
+    tree: &BoxTree,
+    cid: BoxId,
+    cstyle: &ComputedStyle,
+    cedges: BoxEdgesResolved,
+    floats: &FloatSpace,
+    y_pos: f32,
+    frag_w: f32,
+    frag_h: f32,
+    content_w: f32,
+    content_x0: f32,
+    is_center_parent: bool,
+) -> f32 {
+    let is_bfc_child = tree.get(cid).is_some_and(|n| n.is_bfc);
+    let (band_l, band_w) = if is_bfc_child && !floats.is_empty() {
+        let (l, r) = floats.band_edges(y_pos, frag_h.max(1.0), content_w);
+        (l, (r - l).max(0.0))
+    } else {
+        (0.0, content_w)
+    };
+    let margin_x = if is_center_parent && !cstyle.margin_auto.left && !cstyle.margin_auto.right {
+        let remaining = (band_w - frag_w - cedges.h_margin()).max(0.0);
+        band_l + cedges.margin[3] + remaining * 0.5
+    } else {
+        band_l + compute_auto_margin_x(band_w, frag_w, cstyle, cedges)
+    };
+    content_x0 + margin_x
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn place_in_flow_child(
+    tree: &BoxTree,
+    cid: BoxId,
+    cstyle: &ComputedStyle,
+    cedges: BoxEdgesResolved,
+    content_w: f32,
+    content_x0: f32,
+    content_y0: f32,
+    is_rtl: bool,
+    is_center_parent: bool,
+    can_collapse_top: bool,
+    styles: &StyleMap,
+    child_space: ConstraintSpace,
+    floats: &mut FloatSpace,
+    fonts: FontContext<'_>,
+    deferred_oof: &mut Vec<OutOfFlowEntry>,
+    mut cache: Option<&mut FragmentCache>,
+    memo: &mut LayoutMemo,
+    flow: &mut BlockFlowState,
+) {
+    let cleared_y = floats.clear_y(cstyle.clear, flow.y, is_rtl);
+    let collapse_with_parent_top = can_collapse_top && !flow.seen_in_flow;
+    let est_y = estimate_in_flow_y(flow, cleared_y, cedges.margin[0], collapse_with_parent_top);
+    let prev_origin = tree
+        .get(cid)
+        .is_some_and(|n| !n.is_bfc)
+        .then(|| floats.push_origin(cedges.margin[3], est_y));
+    let mut child_oof = Vec::new();
+    let frag = if floats.is_empty()
+        && let Some(fc) = cache.as_deref_mut()
+        && let Some(cached_arc) = fc.get_if_clean(cid, child_space, None, false)
+    {
+        cached_arc
+    } else {
+        Arc::new(layout_block_box_inner_cached(
+            tree,
+            cid,
+            styles,
+            child_space,
+            floats,
+            fonts,
+            None,
+            false,
+            &mut child_oof,
+            cache,
+            memo,
+        ))
+    };
+    if let Some(prev) = prev_origin {
+        floats.pop_origin(prev);
+    }
+    let (y_pos, next_flow, next_pending, top_collapse) = advance_block_y(
+        &mut flow.pending_margin,
+        flow.y,
+        cleared_y,
+        frag.height,
+        cedges,
+        &frag,
+        collapse_with_parent_top,
+    );
+    if let Some(tc) = top_collapse {
+        flow.first_collapsed_top = tc;
+    }
+    if flow.baseline.is_none() {
+        flow.baseline = frag.baseline.map(|b| content_y0 + y_pos + b);
+    }
+    flow.y = next_flow;
+    flow.pending_margin = next_pending;
+    flow.seen_in_flow = true;
+    let x = compute_in_flow_x(
+        tree,
+        cid,
+        cstyle,
+        cedges,
+        floats,
+        y_pos,
+        frag.width,
+        frag.height,
+        content_w,
+        content_x0,
+        is_center_parent,
+    );
+    let mut pc = PlacedChild {
+        box_id: cid,
+        x,
+        y: content_y0 + y_pos,
+        fragment: frag,
+    };
+    apply_relative_offset(&mut pc, cstyle, child_space);
+    shift_oof_entries(&mut child_oof, pc.x, pc.y);
+    deferred_oof.extend(child_oof);
+    flow.placed.push(pc);
 }
 
 #[allow(clippy::too_many_arguments)]
