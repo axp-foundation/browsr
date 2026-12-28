@@ -331,54 +331,57 @@ pub(super) fn collect_custom_props<'a>(
     let mut layer_hist: Vec<LayerHistoryEntry> = Vec::new();
     let mut has_var_in_delta = false;
 
-    let mut record =
-        |(decl, layer_rank): (&'a Declaration, Option<usize>)| {
-            if !decl.property.starts_with("--") {
+    let mut record = |(decl, layer_rank): (&'a Declaration, Option<usize>)| {
+        if !decl.property.starts_with("--") {
+            return;
+        }
+        let prop_name = Arc::clone(&decl.property);
+        let raw_val = decl.value.as_ref();
+        let wide = parse_custom_prop_wide_keyword(raw_val).or_else(|| {
+            if decl.has_var {
+                let resolved = resolve_var_references(raw_val, parent_scope)?;
+                parse_custom_prop_wide_keyword(&resolved)
+            } else {
+                None
+            }
+        });
+        let reg = registry.get(&prop_name);
+        let new_val: Option<Arc<str>> = if let Some(kw) = wide {
+            let inherits = reg.is_none_or(|d| d.inherits);
+            let initial = reg.and_then(|d| d.initial_value.as_deref().map(Arc::from));
+            let inherited = parent_scope.and_then(|p| p.get(&prop_name)).map(Arc::from);
+            match kw {
+                CustomPropWideKeyword::Initial => initial,
+                CustomPropWideKeyword::Inherit => inherited,
+                CustomPropWideKeyword::Unset | CustomPropWideKeyword::Revert => {
+                    if inherits {
+                        inherited
+                    } else {
+                        initial
+                    }
+                }
+                CustomPropWideKeyword::RevertLayer => layer_hist
+                    .iter()
+                    .rev()
+                    .find(|(k, lr, _)| k.as_ref() == prop_name.as_ref() && *lr != layer_rank)
+                    .map(|(_, _, v)| v.clone())
+                    .unwrap_or(if inherits { inherited } else { initial }),
+            }
+        } else {
+            if let Some(def) = reg
+                && !validate_syntax_value(def.syntax, raw_val)
+            {
                 return;
             }
-            let prop_name = Arc::clone(&decl.property);
-            let raw_val = decl.value.as_ref();
-            let wide = parse_custom_prop_wide_keyword(raw_val).or_else(|| {
-                if decl.has_var {
-                    let resolved = resolve_var_references(raw_val, parent_scope)?;
-                    parse_custom_prop_wide_keyword(&resolved)
-                } else {
-                    None
-                }
-            });
-            let reg = registry.get(&prop_name);
-            let new_val: Option<Arc<str>> = if let Some(kw) = wide {
-                let inherits = reg.is_none_or(|d| d.inherits);
-                let initial = reg.and_then(|d| d.initial_value.as_deref().map(Arc::from));
-                let inherited = parent_scope.and_then(|p| p.get(&prop_name)).map(Arc::from);
-                match kw {
-                    CustomPropWideKeyword::Initial => initial,
-                    CustomPropWideKeyword::Inherit => inherited,
-                    CustomPropWideKeyword::Unset | CustomPropWideKeyword::Revert => {
-                        if inherits { inherited } else { initial }
-                    }
-                    CustomPropWideKeyword::RevertLayer => layer_hist
-                        .iter()
-                        .rev()
-                        .find(|(k, lr, _)| k.as_ref() == prop_name.as_ref() && *lr != layer_rank)
-                        .map(|(_, _, v)| v.clone())
-                        .unwrap_or(if inherits { inherited } else { initial }),
-                }
-            } else {
-                if let Some(def) = reg
-                    && !validate_syntax_value(def.syntax, raw_val)
-                {
-                    return;
-                }
-                if decl.has_var {
-                    has_var_in_delta = true;
-                }
-                Some(Arc::clone(&decl.value))
-            };
-            layer_hist.push((Arc::clone(&prop_name), layer_rank, new_val.clone()));
-            let map = own.get_or_insert_with(FxHashMap::default);
-            map.insert(prop_name, new_val);
+            if decl.has_var {
+                has_var_in_delta = true;
+            }
+            Some(Arc::clone(&decl.value))
         };
+        layer_hist.push((Arc::clone(&prop_name), layer_rank, new_val.clone()));
+        let map = own.get_or_insert_with(FxHashMap::default);
+        map.insert(prop_name, new_val);
+    };
     for item in normal_sheet {
         record(item);
     }
@@ -452,7 +455,9 @@ fn resolve_delta_var_values(
     }
 }
 
-fn find_cyclic_custom_props(delta: &FxHashMap<Arc<str>, Option<Arc<str>>>) -> (Vec<Arc<str>>, bool) {
+fn find_cyclic_custom_props(
+    delta: &FxHashMap<Arc<str>, Option<Arc<str>>>,
+) -> (Vec<Arc<str>>, bool) {
     let mut self_cyclic: Vec<Arc<str>> = Vec::new();
     let mut has_intra_delta_edge = false;
     let mut deps: FxHashMap<&str, Vec<&str>> = FxHashMap::default();
