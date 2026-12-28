@@ -531,19 +531,32 @@ fn build_or_update_doc_layout(
 
     if style_only
         && !did_full_restyle
-        && dirty_slots.is_empty()
         && let Some(entry) = prev
     {
-        return DocLayoutEntry {
-            key,
-            structure_epoch,
-            styles,
-            pseudo_styles: entry.pseudo_styles,
-            layout: entry.layout,
-            old_paint: prev_old_paint || !roots.is_empty(),
-            cached_box_tree: entry.cached_box_tree,
-            relayout_runs: prev_runs,
-        };
+        let can_reuse_cbt = dirty_slots.is_empty()
+            || dirty_slots.iter().all(|&slot| {
+                let has_box = entry.cached_box_tree.has_box_for_slot(slot);
+                let wants_box = slot_wants_box(&state.dom, &styles, slot);
+                // Rebuild only when box existence actually toggles (e.g. none <-> block).
+                has_box == wants_box
+            });
+        if can_reuse_cbt {
+            return finish_style_only_layout(
+                doc_id,
+                state,
+                styles,
+                entry,
+                prev_old_paint,
+                &roots,
+                &dirty_slots,
+                vm_font_faces,
+                key,
+                structure_epoch,
+                prev_runs,
+                vp,
+            );
+        }
+        prev = Some(entry);
     }
 
     let pseudo_styles =
@@ -578,6 +591,78 @@ fn build_or_update_doc_layout(
         pseudo_styles,
         layout,
         old_paint: false,
+        cached_box_tree: cbt,
+        relayout_runs: prev_runs.saturating_add(1),
+    }
+}
+
+fn slot_wants_box(dom: &SlabDom, styles: &StyleMap, slot: u32) -> bool {
+    let Some(style) = styles.get(&slot) else {
+        return false;
+    };
+    if matches!(
+        style.display,
+        crate::css::Display::None | crate::css::Display::Contents
+    ) {
+        return false;
+    }
+    let mut cur = dom
+        .get(slot)
+        .map(|n| n.parent)
+        .filter(|&p| p != u32::MAX && p != slot);
+    while let Some(anc) = cur {
+        if let Some(astyle) = styles.get(&anc)
+            && astyle.display == crate::css::Display::None
+        {
+            return false;
+        }
+        cur = dom
+            .get(anc)
+            .map(|n| n.parent)
+            .filter(|&p| p != u32::MAX && p != anc);
+    }
+    true
+}
+
+#[allow(clippy::too_many_arguments)]
+fn finish_style_only_layout(
+    doc_id: Option<u32>,
+    state: &crate::js::dom_bridge::DomBridgeState,
+    styles: Arc<StyleMap>,
+    entry: DocLayoutEntry,
+    prev_old_paint: bool,
+    roots: &[u32],
+    dirty_slots: &[u32],
+    vm_font_faces: Option<&FontFaceRegistry>,
+    key: LayoutCacheKey,
+    structure_epoch: u64,
+    prev_runs: u64,
+    vp: Viewport,
+) -> DocLayoutEntry {
+    if dirty_slots.is_empty() {
+        return DocLayoutEntry {
+            key,
+            structure_epoch,
+            styles,
+            pseudo_styles: entry.pseudo_styles,
+            layout: entry.layout,
+            old_paint: prev_old_paint || !roots.is_empty(),
+            cached_box_tree: entry.cached_box_tree,
+            relayout_runs: prev_runs,
+        };
+    }
+    let mut cbt = entry.cached_box_tree;
+    for &slot in dirty_slots {
+        let _ = cbt.mark_slot_dirty(slot, &styles);
+    }
+    let layout = run_cached_layout(doc_id, state, &styles, vm_font_faces, vp, &mut cbt);
+    DocLayoutEntry {
+        key,
+        structure_epoch,
+        styles,
+        pseudo_styles: entry.pseudo_styles,
+        layout,
+        old_paint: prev_old_paint,
         cached_box_tree: cbt,
         relayout_runs: prev_runs.saturating_add(1),
     }

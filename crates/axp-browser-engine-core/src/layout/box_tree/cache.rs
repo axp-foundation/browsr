@@ -424,6 +424,12 @@ impl CachedBoxTree {
         mark_box_dirty(&self.tree, &mut self.cache, styles, box_id)
     }
 
+    /// Return whether `dom_slot` currently has a primary box in this box tree.
+    #[must_use]
+    pub fn has_box_for_slot(&self, dom_slot: u32) -> bool {
+        self.tree.box_for_slot(dom_slot).is_some()
+    }
+
     /// Mark the primary box for `dom_slot` dirty, if present in the box tree.
     pub fn mark_slot_dirty(&mut self, dom_slot: u32, styles: &StyleMap) -> usize {
         let Some(box_id) = self.tree.box_for_slot(dom_slot) else {
