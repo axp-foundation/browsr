@@ -152,7 +152,7 @@ pub(super) fn layout_inline_box_with_memo(
         )
     };
     attach_inline_floats(&mut frag, out_floats);
-    if is_vertical {
+    if is_vertical && !frag.inline_runs.is_empty() {
         if !has_definite_inline {
             frag.width = frag.overflow_width;
         }
