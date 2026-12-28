@@ -714,6 +714,13 @@ pub(super) fn measure_inline_intrinsic_width(
                 let inner = measure_intrinsic_width(tree, cid, styles, space, fonts, memo);
                 acc.push_atom(inner + cedges.h_bp() + cedges.h_margin());
             }
+            BoxKind::Block if cnode.formatting_context == FormattingContext::Replaced => {
+                acc.break_line();
+                let cedges = resolve_edges(cstyle, space);
+                let inner = measure_intrinsic_width(tree, cid, styles, space, fonts, memo);
+                acc.push_atom(inner + cedges.h_bp() + cedges.h_margin());
+                acc.break_line();
+            }
             BoxKind::Block => {
                 acc.break_line();
                 stack.push(InlineWalkEvent::BreakLine);
