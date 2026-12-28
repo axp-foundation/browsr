@@ -451,7 +451,10 @@ fn simple_pseudo_matches(
                 && slot.attr("value").is_none()
         }
         PseudoClass::Hover => is_same_or_ancestor(dom, state.hovered_slot, slot.slot_index),
-        PseudoClass::Focus => state.focused_slot == Some(slot.slot_index),
+        PseudoClass::Focus | PseudoClass::FocusVisible => {
+            state.focused_slot == Some(slot.slot_index)
+        }
+        PseudoClass::FocusWithin => is_same_or_ancestor(dom, state.focused_slot, slot.slot_index),
         PseudoClass::Active => is_same_or_ancestor(dom, state.active_slot, slot.slot_index),
         PseudoClass::Checked => is_checked_element(slot),
         PseudoClass::Default => super::selectors_validity::is_default(slot),
@@ -927,5 +930,64 @@ mod tests {
             ),
             Ok(false)
         );
+    }
+
+    #[test]
+    fn focus_visible_and_focus_within_match_focused_and_ancestors() {
+        let dom = parse_html_chunked(
+            r#"<div id="outer"><div id="mid"><input id="field" type="email"></div></div><div id="other"></div>"#,
+        );
+        let slot_of = |id: &str| {
+            dom.iter_slots()
+                .find(|s| s.attr("id") == Some(id))
+                .expect("slot")
+                .slot_index
+        };
+        let outer = slot_of("outer");
+        let mid = slot_of("mid");
+        let field = slot_of("field");
+        let other = slot_of("other");
+        let state = InteractionState {
+            focused_slot: Some(field),
+            ..InteractionState::default()
+        };
+        let check = |slot: u32, sel: &str| {
+            let parsed = parse_selector_list_strict(sel).expect("parse selector");
+            let uninterned_hit = parsed.selectors.iter().any(|p| {
+                let mut steps = MAX_MATCH_STEPS;
+                selector_matches_at_depth(&dom, slot, p, &state, None, 0, &mut steps)
+            });
+            let mut interner = super::super::intern::CssInterner::default();
+            let mut flags = super::super::intern::RuleInvalidationFlags::default();
+            let mut next_has_id = 0;
+            let mut has_index = super::super::has_index::HasInvalidationIndex::default();
+            let mut atom_cache = super::super::intern::ElementAtomCache::default();
+            let interned_hit = parsed.selectors.iter().any(|p| {
+                let compiled = super::super::intern::compile_selector(
+                    p,
+                    &mut interner,
+                    &mut flags,
+                    &mut next_has_id,
+                    &mut has_index,
+                );
+                super::super::intern_match::selector_matches_slot_indexed(
+                    &dom,
+                    slot,
+                    &compiled,
+                    &interner,
+                    &mut atom_cache,
+                    &state,
+                    None,
+                )
+            });
+            assert_eq!(uninterned_hit, interned_hit, "mismatch for {sel}");
+            uninterned_hit
+        };
+        assert!(check(field, ":focus-visible"));
+        assert!(!check(mid, ":focus-visible"));
+        assert!(check(field, ":focus-within"));
+        assert!(check(mid, ":focus-within"));
+        assert!(check(outer, ":focus-within"));
+        assert!(!check(other, ":focus-within"));
     }
 }
