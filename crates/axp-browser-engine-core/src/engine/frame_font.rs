@@ -14,7 +14,7 @@ const MAX_LOADED_FALLBACK_FILES: usize = 16;
 /// Maximum size of a single fallback font file read from disk (24 MiB).
 const MAX_FALLBACK_FILE_BYTES: u64 = 24 * 1024 * 1024;
 /// Maximum number of candidate fallback files probed per missing codepoint.
-const MAX_FALLBACK_PROBES_PER_CHAR: usize = 12;
+const MAX_FALLBACK_PROBES_PER_CHAR: usize = 32;
 
 /// Bounded process-wide cache of discovered OS fallback fonts.
 #[derive(Debug)]
