@@ -517,7 +517,11 @@ pub(super) fn apply_declaration_normalized(
         "padding-bottom" => apply_padding_side(style, 2, v, &flags.lengths),
         "padding-left" => apply_padding_side(style, 3, v, &flags.lengths),
         "color" => {
-            if let Some(color) = parse_color_with_current(v, style.color) {
+            let ctx = super::color_spaces::ColorParseContext {
+                current_color: style.color,
+                is_dark: super::color_value::is_dark_color_scheme(style),
+            };
+            if let Some(color) = super::color_spaces::parse_color_ext_with_context(v, ctx) {
                 style.color = Some(color);
                 flags.color_set = true;
             }

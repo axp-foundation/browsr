@@ -468,7 +468,7 @@ fn has_color4_syntax(normalized: &str) -> bool {
         || super::color::is_system_color(normalized)
 }
 
-fn is_dark_color_scheme(style: &super::types::ComputedStyle) -> bool {
+pub(super) fn is_dark_color_scheme(style: &super::types::ComputedStyle) -> bool {
     style
         .computed_colors
         .as_deref()
