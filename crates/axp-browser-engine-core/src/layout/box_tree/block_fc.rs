@@ -18,9 +18,8 @@ use super::replaced_fc::{apply_aspect_ratio_to_block, layout_replaced_box};
 pub use super::sizing::FontContext;
 pub(super) use super::sizing::{BoxEdgesResolved, resolve_edges};
 use super::sizing::{
-    MarginCollapse, advance_block_y, clamp_height, compute_auto_margin_x, resolve_calc_size_height,
-    resolve_content_width, resolve_explicit_height, resolve_float_side, stretch_height_border_box,
-    style_calc_size_raw,
+    MarginCollapse, advance_block_y, compute_auto_margin_x, resolve_content_width,
+    resolve_explicit_height, resolve_float_side, stretch_height_border_box, style_calc_size_raw,
 };
 use super::table_fc::layout_table_box;
 use super::tree::{BoxId, BoxKind, BoxTree, FormattingContext};
@@ -437,8 +436,10 @@ fn layout_bfc_or_inline_fragment(
     cache: Option<&mut FragmentCache>,
     memo: &mut LayoutMemo,
 ) -> Fragment {
+    let has_align_content = super::fc_emit::has_block_align_content(style);
+    let is_effective_bfc = is_bfc || has_align_content;
     let mut local_floats = FloatSpace::new();
-    let floats = if is_bfc {
+    let floats = if is_effective_bfc {
         &mut local_floats
     } else {
         parent_floats
@@ -448,7 +449,7 @@ fn layout_bfc_or_inline_fragment(
             edges.border[3] + edges.padding[3],
             edges.border[0] + edges.padding[0],
         );
-        let saved_origin = (!is_bfc && (content_x0 != 0.0 || content_y0 != 0.0))
+        let saved_origin = (!is_effective_bfc && (content_x0 != 0.0 || content_y0 != 0.0))
             .then(|| floats.push_origin(content_x0, content_y0));
         let inline_space = space.for_child(content_w, explicit_h);
         let mut f = layout_inline_box_with_memo(
@@ -468,6 +469,7 @@ fn layout_bfc_or_inline_fragment(
             floats.pop_origin(prev);
         }
         if content_x0 != 0.0 || content_y0 != 0.0 {
+            shift_oof_entries(local_oof, content_x0, content_y0);
             for run in &mut f.inline_runs {
                 run.x += content_x0;
                 run.y += content_y0;
@@ -492,49 +494,36 @@ fn layout_bfc_or_inline_fragment(
         }
     } else {
         layout_block_children(
-            tree, box_id, style, edges, is_bfc, content_w, explicit_h, styles, space, floats,
-            fonts, local_oof, cache, memo,
+            tree,
+            box_id,
+            style,
+            edges,
+            is_effective_bfc,
+            content_w,
+            explicit_h,
+            styles,
+            space,
+            floats,
+            fonts,
+            local_oof,
+            cache,
+            memo,
         )
     };
-    let mut final_content_h = explicit_h.unwrap_or(out.content_h);
-    let (is_closed_details, first_summary_id) =
-        super::fc_emit::closed_details_first_summary(tree, box_id, &out.children);
-    if is_bfc && explicit_h.is_none() && !is_closed_details {
-        let float_bottom = local_floats.max_any_bottom();
-        if float_bottom > final_content_h {
-            final_content_h = float_bottom;
-        }
-    }
-    if explicit_h.is_none()
-        && let Some(raw_cs) = style_calc_size_raw(style, false)
-        && let Some(cs_h) = resolve_calc_size_height(raw_cs, final_content_h, style, edges, space)
-    {
-        final_content_h = cs_h;
-    }
-    final_content_h = clamp_height(final_content_h, style, edges, space);
-    let border_box_h = final_content_h + edges.v_bp();
-    let (mut overflow_w, mut overflow_h) = (border_box_w, border_box_h);
-    for child in &out.children {
-        if is_closed_details && Some(child.box_id) != first_summary_id {
-            continue;
-        }
-        overflow_w =
-            overflow_w.max(child.x + child.fragment.overflow_width.max(child.fragment.width));
-        overflow_h =
-            overflow_h.max(child.y + child.fragment.overflow_height.max(child.fragment.height));
-    }
-    Fragment {
-        width: border_box_w,
-        height: border_box_h,
-        baseline: out.baseline,
-        overflow_width: overflow_w,
-        overflow_height: overflow_h,
-        margin_collapsed_top: out.collapsed_top,
-        margin_collapsed_bottom: out.collapsed_bottom,
-        inline_runs: out.inline_runs,
-        inline_fragments: out.inline_fragments,
-        children: out.children,
-    }
+    super::fc_emit::finalize_block_fragment(
+        tree,
+        box_id,
+        style,
+        edges,
+        border_box_w,
+        explicit_h,
+        space,
+        is_effective_bfc,
+        has_align_content,
+        &local_floats,
+        local_oof,
+        out,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -559,6 +548,7 @@ fn layout_block_children(
     let s = super::fc_emit::setup_block_children(
         tree,
         box_id,
+        parent_style,
         parent_is_bfc,
         parent_edges.border,
         parent_edges.padding,
@@ -620,14 +610,10 @@ fn layout_block_children(
             cstyle,
             cedges,
             content_w,
-            s.content_x0,
-            s.content_y0,
+            &s,
             is_rtl,
-            s.is_center_tag,
-            s.can_collapse_top && !is_hidden_details_child,
-            s.can_collapse_stretch_bottom && !is_hidden_details_child,
+            is_hidden_details_child,
             styles,
-            s.child_space,
             floats,
             fonts,
             deferred_oof,
@@ -670,14 +656,10 @@ fn place_in_flow_child(
     cstyle: &ComputedStyle,
     cedges: BoxEdgesResolved,
     content_w: f32,
-    content_x0: f32,
-    content_y0: f32,
+    s: &super::fc_emit::BlockChildrenSetup,
     is_rtl: bool,
-    is_center_parent: bool,
-    can_collapse_top: bool,
-    can_collapse_bottom: bool,
+    is_hidden_details_child: bool,
     styles: &StyleMap,
-    child_space: ConstraintSpace,
     floats: &mut FloatSpace,
     fonts: FontContext<'_>,
     deferred_oof: &mut Vec<OutOfFlowEntry>,
@@ -685,6 +667,11 @@ fn place_in_flow_child(
     memo: &mut LayoutMemo,
     flow: &mut BlockFlowState,
 ) {
+    let (content_x0, content_y0, child_space) = (s.content_x0, s.content_y0, s.child_space);
+    let (can_collapse_top, can_collapse_bottom) = (
+        s.can_collapse_top && !is_hidden_details_child,
+        s.can_collapse_stretch_bottom && !is_hidden_details_child,
+    );
     let cleared_y = floats.clear_y(cstyle.clear, flow.y, is_rtl);
     let est_y = if can_collapse_top && !flow.seen_in_flow {
         cleared_y
@@ -699,23 +686,26 @@ fn place_in_flow_child(
         .get(cid)
         .is_some_and(|n| !n.is_bfc)
         .then(|| floats.push_origin(cedges.margin[3], est_y));
-    let stretch_known = if cstyle.height == Length::Auto
-        && cstyle.intrinsic_size_for(3) == ComputedStyle::INTRINSIC_STRETCH
-        && style_calc_size_raw(cstyle, false).is_none()
-    {
-        child_space.pct_base_height.map(|bh| {
-            let h = stretch_height_border_box(
-                bh,
-                cstyle,
-                cedges,
-                can_collapse_top && !flow.seen_non_empty_in_flow,
-                can_collapse_bottom,
-            );
-            (None, Some(h))
-        })
-    } else {
-        None
-    };
+    let stretch_known =
+        super::fc_emit::vertical_justify_self_stretch(s, cstyle, cedges).or_else(|| {
+            if cstyle.height == Length::Auto
+                && cstyle.intrinsic_size_for(3) == ComputedStyle::INTRINSIC_STRETCH
+                && style_calc_size_raw(cstyle, false).is_none()
+            {
+                child_space.pct_base_height.map(|bh| {
+                    let h = stretch_height_border_box(
+                        bh,
+                        cstyle,
+                        cedges,
+                        can_collapse_top && !flow.seen_non_empty_in_flow,
+                        can_collapse_bottom,
+                    );
+                    (None, Some(h))
+                })
+            } else {
+                None
+            }
+        });
     let mut child_oof = Vec::new();
     let frag = layout_block_box_inner_cached(
         tree,
@@ -760,30 +750,51 @@ fn place_in_flow_child(
     if !is_empty_anon {
         flow.seen_non_empty_in_flow = true;
     }
-    let is_bfc_child = tree.get(cid).is_some_and(|n| n.is_bfc);
-    let (band_l, band_w) = if is_bfc_child && !floats.is_empty() {
-        let (l, r) = floats.band_edges(y_pos, frag.height.max(1.0), content_w);
-        (l, (r - l).max(0.0))
-    } else {
-        (0.0, content_w)
-    };
-    let margin_x = if is_center_parent && !cstyle.margin_auto.left && !cstyle.margin_auto.right {
-        let remaining = (band_w - frag.width - cedges.h_margin()).max(0.0);
-        band_l + cedges.margin[3] + remaining * 0.5
-    } else {
-        band_l + compute_auto_margin_x(band_w, frag.width, cstyle, cedges)
-    };
-    let x = content_x0 + margin_x;
+    let (band_l, band_w) = child_band_bounds(tree, cid, floats, y_pos, frag.height, content_w);
+    let margin_x = child_margin_x(band_l, band_w, frag.width, s.is_center_tag, cstyle, cedges);
+    let align_dy = super::fc_emit::vertical_justify_self_offset(s, cstyle, cedges, frag.height);
     let mut pc = PlacedChild {
         box_id: cid,
-        x,
-        y: content_y0 + y_pos,
+        x: content_x0 + margin_x,
+        y: content_y0 + y_pos + align_dy,
         fragment: Arc::new(frag),
     };
     apply_relative_offset(&mut pc, cstyle, child_space);
     shift_oof_entries(&mut child_oof, pc.x, pc.y);
     deferred_oof.extend(child_oof);
     flow.placed.push(pc);
+}
+
+fn child_band_bounds(
+    tree: &BoxTree,
+    cid: BoxId,
+    floats: &FloatSpace,
+    y_pos: f32,
+    height: f32,
+    content_w: f32,
+) -> (f32, f32) {
+    if tree.get(cid).is_some_and(|n| n.is_bfc) && !floats.is_empty() {
+        let (l, r) = floats.band_edges(y_pos, height.max(1.0), content_w);
+        (l, (r - l).max(0.0))
+    } else {
+        (0.0, content_w)
+    }
+}
+
+fn child_margin_x(
+    band_l: f32,
+    band_w: f32,
+    width: f32,
+    is_center_tag: bool,
+    cstyle: &ComputedStyle,
+    cedges: BoxEdgesResolved,
+) -> f32 {
+    if is_center_tag && !cstyle.margin_auto.left && !cstyle.margin_auto.right {
+        let remaining = (band_w - width - cedges.h_margin()).max(0.0);
+        band_l + cedges.margin[3] + remaining * 0.5
+    } else {
+        band_l + compute_auto_margin_x(band_w, width, cstyle, cedges)
+    }
 }
 
 #[cfg(test)]

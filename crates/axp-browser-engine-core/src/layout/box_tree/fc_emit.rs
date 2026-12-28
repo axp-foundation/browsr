@@ -205,12 +205,16 @@ pub(super) struct BlockChildrenSetup {
     pub(super) is_center_tag: bool,
     pub(super) is_fieldset: bool,
     pub(super) is_closed_details: bool,
+    pub(super) is_vertical: bool,
+    pub(super) cb_inline_rev: bool,
+    pub(super) align_h: Option<f32>,
 }
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn setup_block_children(
     tree: &BoxTree,
     box_id: BoxId,
+    parent_style: &ComputedStyle,
     parent_is_bfc: bool,
     border: [f32; 4],
     padding: [f32; 4],
@@ -229,6 +233,7 @@ pub(super) fn setup_block_children(
         explicit_h.or_else(|| (Some(box_id) == tree.root()).then_some(space.viewport.height));
     let child_space = space.for_child(content_w, child_pct_h);
     let hint = tree.html_hint(box_id);
+    let is_rtl = parent_style.direction == Some(crate::text_shaping::TextDirection::Rtl);
     BlockChildrenSetup {
         content_x0,
         content_y0,
@@ -240,6 +245,180 @@ pub(super) fn setup_block_children(
         is_center_tag: hint == Some(super::tree::HtmlLayoutHint::Center),
         is_fieldset: hint == Some(super::tree::HtmlLayoutHint::Fieldset),
         is_closed_details: hint == Some(super::tree::HtmlLayoutHint::ClosedDetails),
+        is_vertical: parent_style.writing_mode.is_vertical(),
+        cb_inline_rev: parent_style.writing_mode.is_inline_reversed() != is_rtl,
+        align_h: explicit_h,
+    }
+}
+
+pub(super) fn has_block_align_content(style: &ComputedStyle) -> bool {
+    !style.writing_mode.is_vertical()
+        && !matches!(
+            style.align_content.keyword,
+            crate::css::AlignKeyword::Normal | crate::css::AlignKeyword::Auto
+        )
+}
+
+pub(super) fn compute_block_align_content_offset(
+    alignment: crate::css::Alignment,
+    free: f32,
+) -> f32 {
+    use crate::css::AlignKeyword;
+    if alignment.safe == Some(true) && free < 0.0 {
+        return 0.0;
+    }
+    match alignment.keyword {
+        AlignKeyword::Center | AlignKeyword::SpaceAround | AlignKeyword::SpaceEvenly => free * 0.5,
+        AlignKeyword::End | AlignKeyword::FlexEnd | AlignKeyword::LastBaseline => free,
+        _ => 0.0,
+    }
+}
+
+pub(super) fn shift_block_content_y(
+    out: &mut super::block_fc::BlockChildrenOutput,
+    oof: &mut [super::positioned_fc::OutOfFlowEntry],
+    dy: f32,
+) {
+    for child in &mut out.children {
+        child.y += dy;
+    }
+    for run in &mut out.inline_runs {
+        run.y += dy;
+    }
+    for frag in &mut out.inline_fragments {
+        frag.rect.y += dy;
+    }
+    out.baseline = out.baseline.map(|b| b + dy);
+    for entry in oof {
+        entry.static_y += dy;
+    }
+}
+
+pub(super) fn vertical_justify_self_stretch(
+    s: &BlockChildrenSetup,
+    cstyle: &ComputedStyle,
+    cedges: super::block_fc::BoxEdgesResolved,
+) -> Option<(Option<f32>, Option<f32>)> {
+    if !s.is_vertical
+        || cstyle.height != crate::css::Length::Auto
+        || cstyle.justify_self.keyword != crate::css::AlignKeyword::Stretch
+        || cstyle.margin_auto.top
+        || cstyle.margin_auto.bottom
+    {
+        return None;
+    }
+    let h = (s.align_h? - cedges.v_margin()).max(0.0);
+    Some((None, Some(h)))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn finalize_block_fragment(
+    tree: &BoxTree,
+    box_id: BoxId,
+    style: &ComputedStyle,
+    edges: super::block_fc::BoxEdgesResolved,
+    border_box_w: f32,
+    explicit_h: Option<f32>,
+    space: super::fc::ConstraintSpace,
+    is_effective_bfc: bool,
+    has_align_content: bool,
+    local_floats: &super::fc::FloatSpace,
+    local_oof: &mut [super::positioned_fc::OutOfFlowEntry],
+    mut out: super::block_fc::BlockChildrenOutput,
+) -> Fragment {
+    let (is_closed_details, first_summary_id) =
+        closed_details_first_summary(tree, box_id, &out.children);
+    let float_bottom = if is_effective_bfc && !is_closed_details {
+        local_floats.max_any_bottom()
+    } else {
+        0.0
+    };
+    let subject_h = out.content_h.max(float_bottom);
+    let mut final_content_h = explicit_h.unwrap_or(subject_h);
+    if explicit_h.is_none()
+        && let Some(raw_cs) = super::sizing::style_calc_size_raw(style, false)
+        && let Some(cs_h) =
+            super::sizing::resolve_calc_size_height(raw_cs, final_content_h, style, edges, space)
+    {
+        final_content_h = cs_h;
+    }
+    final_content_h = super::sizing::clamp_height(final_content_h, style, edges, space);
+    if has_align_content {
+        let dy =
+            compute_block_align_content_offset(style.align_content, final_content_h - subject_h);
+        if dy != 0.0 {
+            shift_block_content_y(&mut out, local_oof, dy);
+        }
+    }
+    let border_box_h = final_content_h + edges.v_bp();
+    let (mut overflow_w, mut overflow_h) = (border_box_w, border_box_h);
+    for child in &out.children {
+        if is_closed_details && Some(child.box_id) != first_summary_id {
+            continue;
+        }
+        overflow_w =
+            overflow_w.max(child.x + child.fragment.overflow_width.max(child.fragment.width));
+        overflow_h =
+            overflow_h.max(child.y + child.fragment.overflow_height.max(child.fragment.height));
+    }
+    Fragment {
+        width: border_box_w,
+        height: border_box_h,
+        baseline: out.baseline,
+        overflow_width: overflow_w,
+        overflow_height: overflow_h,
+        margin_collapsed_top: out.collapsed_top,
+        margin_collapsed_bottom: out.collapsed_bottom,
+        inline_runs: out.inline_runs,
+        inline_fragments: out.inline_fragments,
+        children: out.children,
+    }
+}
+
+pub(super) fn vertical_justify_self_offset(
+    s: &BlockChildrenSetup,
+    cstyle: &ComputedStyle,
+    cedges: super::block_fc::BoxEdgesResolved,
+    frag_h: f32,
+) -> f32 {
+    use crate::css::AlignKeyword;
+    use crate::text_shaping::TextDirection;
+    let Some(cb_h) = s.align_h.filter(|_| s.is_vertical) else {
+        return 0.0;
+    };
+    if cstyle.margin_auto.top || cstyle.margin_auto.bottom {
+        return 0.0;
+    }
+    let free = cb_h - frag_h - cedges.v_margin();
+    if cstyle.justify_self.safe == Some(true) && free < 0.0 {
+        return 0.0;
+    }
+    let self_rev =
+        cstyle.writing_mode.is_inline_reversed() != (cstyle.direction == Some(TextDirection::Rtl));
+    match cstyle.justify_self.keyword {
+        AlignKeyword::Start | AlignKeyword::FlexStart | AlignKeyword::Baseline => {
+            if s.cb_inline_rev { free } else { 0.0 }
+        }
+        AlignKeyword::End | AlignKeyword::FlexEnd | AlignKeyword::LastBaseline => {
+            if s.cb_inline_rev { 0.0 } else { free }
+        }
+        AlignKeyword::SelfStart => {
+            if self_rev {
+                free
+            } else {
+                0.0
+            }
+        }
+        AlignKeyword::SelfEnd => {
+            if self_rev {
+                0.0
+            } else {
+                free
+            }
+        }
+        AlignKeyword::Center => free * 0.5,
+        AlignKeyword::Right => free,
+        _ => 0.0,
     }
 }
 
