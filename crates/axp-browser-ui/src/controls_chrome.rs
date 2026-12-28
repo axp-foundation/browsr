@@ -17,6 +17,7 @@ struct ButtonSpec {
     expanded: Option<bool>,
     actions: Vec<ControlNodeAction>,
     shortcut: Option<&'static str>,
+    enabled: bool,
 }
 
 fn push_button(reg: &mut ControlRegistry, input: &LayoutInput, spec: ButtonSpec) {
@@ -35,7 +36,7 @@ fn push_button(reg: &mut ControlRegistry, input: &LayoutInput, spec: ButtonSpec)
         command: Some(spec.command.to_owned()),
         bounds: spec.bounds,
         visible: true,
-        enabled: true,
+        enabled: spec.enabled,
         focused: false,
         selected: None,
         expanded: spec.expanded,
@@ -52,6 +53,7 @@ struct NavItem {
     command: &'static str,
     bounds: Option<PixelRect>,
     shortcut: Option<&'static str>,
+    enabled: bool,
 }
 
 struct ActionItem {
@@ -86,6 +88,7 @@ pub(crate) fn push_toolbar_and_sidebar_nodes(
             command: "nav.back",
             bounds: rects.back,
             shortcut: Some("Alt+Left"),
+            enabled: input.can_go_back,
         },
         NavItem {
             key: "nav.forward",
@@ -93,6 +96,7 @@ pub(crate) fn push_toolbar_and_sidebar_nodes(
             command: "nav.forward",
             bounds: rects.forward,
             shortcut: Some("Alt+Right"),
+            enabled: input.can_go_forward,
         },
         NavItem {
             key: "nav.reload",
@@ -100,6 +104,7 @@ pub(crate) fn push_toolbar_and_sidebar_nodes(
             command: "nav.reload",
             bounds: rects.reload,
             shortcut: Some("Ctrl+R"),
+            enabled: true,
         },
         NavItem {
             key: "nav.home",
@@ -107,6 +112,7 @@ pub(crate) fn push_toolbar_and_sidebar_nodes(
             command: "tabs.navigate_home",
             bounds: rects.home,
             shortcut: Some("Alt+Home"),
+            enabled: true,
         },
     ];
     for item in nav_items {
@@ -123,6 +129,7 @@ pub(crate) fn push_toolbar_and_sidebar_nodes(
                     expanded: None,
                     actions: activate_hover.to_vec(),
                     shortcut: item.shortcut,
+                    enabled: item.enabled,
                 },
             );
         }
@@ -198,6 +205,7 @@ fn push_toolbar_action_nodes(
                         activate_hover.to_vec()
                     },
                     shortcut: None,
+                    enabled: true,
                 },
             );
         }
@@ -228,6 +236,7 @@ fn push_sidebar_and_profile_nodes(
                 expanded: Some(layout.sidebar.is_some()),
                 actions: toggle_activate.to_vec(),
                 shortcut: Some("Ctrl+Shift+S"),
+                enabled: true,
             },
         );
     }
@@ -245,6 +254,7 @@ fn push_sidebar_and_profile_nodes(
                 expanded: Some(false),
                 actions: toggle_activate.to_vec(),
                 shortcut: None,
+                enabled: true,
             },
         );
     }
@@ -261,6 +271,7 @@ fn push_sidebar_and_profile_nodes(
             expanded: None,
             actions: activate_hover.to_vec(),
             shortcut: Some("Ctrl+T"),
+            enabled: true,
         },
     );
 
@@ -316,6 +327,7 @@ fn push_sidebar_dock_and_profile_nodes(
                     expanded: None,
                     actions: activate_hover.to_vec(),
                     shortcut: item.shortcut,
+                    enabled: true,
                 },
             );
         }
@@ -334,6 +346,7 @@ fn push_sidebar_dock_and_profile_nodes(
             expanded: Some(input.profile_switcher_open),
             actions: toggle_activate.to_vec(),
             shortcut: Some("Ctrl+Shift+P"),
+            enabled: true,
         },
     );
 }
@@ -367,6 +380,7 @@ pub(crate) fn push_tab_and_close_nodes(
                     expanded: None,
                     actions: vec![ControlNodeAction::Activate, ControlNodeAction::Hover],
                     shortcut: selected.then_some("Ctrl+W"),
+                    enabled: true,
                 },
             );
         }

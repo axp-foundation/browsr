@@ -327,6 +327,8 @@ impl ShellState {
                     is_pinned: prev.is_some_and(|t| t.is_pinned),
                     tls_secure: url.starts_with("https://"),
                     agent_active: prev.is_some_and(|t| t.agent_active),
+                    can_go_back: prev.is_some_and(|t| t.can_go_back),
+                    can_go_forward: prev.is_some_and(|t| t.can_go_forward),
                 });
             }
             let valid = |id: u64| next_tabs.iter().any(|t| t.tab_id == id);
@@ -506,6 +508,41 @@ impl ShellState {
         }
         let active_tab_id = value.get("active_tab_id").and_then(Value::as_u64);
         self.apply_host_tab_sync(&tabs, active_tab_id);
+        let Some(ws) = self.active_workspace_mut() else {
+            return;
+        };
+        let flag = |item: &Value, name: &str| item.get(name).and_then(Value::as_bool);
+        for item in items {
+            let tab_id = item.get("tab_id").and_then(Value::as_u64);
+            if let Some(tab) = ws.tabs.iter_mut().find(|t| Some(t.tab_id) == tab_id) {
+                tab.can_go_back = flag(item, "can_go_back").unwrap_or(false);
+                tab.can_go_forward = flag(item, "can_go_forward").unwrap_or(false);
+            }
+        }
+    }
+
+    /// Return the command to go back in the active tab, or `None` without an earlier page.
+    #[must_use]
+    pub fn back_command(&self) -> Option<ShellControlCommand> {
+        let tab = self.active_tab().filter(|tab| tab.can_go_back)?;
+        Some(ShellControlCommand::Back { tab_id: tab.tab_id })
+    }
+
+    /// Return the command to go forward in the active tab, or `None` without a later page.
+    #[must_use]
+    pub fn forward_command(&self) -> Option<ShellControlCommand> {
+        let tab = self.active_tab().filter(|tab| tab.can_go_forward)?;
+        Some(ShellControlCommand::Forward { tab_id: tab.tab_id })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_active_tab_history(&mut self, back: bool, forward: bool) {
+        if let Some(ws) = self.active_workspace_mut()
+            && let Some(id) = ws.active_tab_id
+            && let Some(tab) = ws.tabs.iter_mut().find(|t| t.tab_id == id)
+        {
+            (tab.can_go_back, tab.can_go_forward) = (back, forward);
+        }
     }
 
     fn apply_bookmarks_snapshot(&mut self, value: &Value) {

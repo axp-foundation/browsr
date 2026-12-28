@@ -92,13 +92,13 @@ pub(crate) fn apply_primary_shortcut(
         if matches!(event.logical_key, Key::Named(NamedKey::F4)) {
             return PrimaryShortcutOutcome::Quit;
         }
-        if let Some(tab_id) = state.active_workspace().and_then(|w| w.active_tab_id) {
-            if matches!(event.logical_key, Key::Named(NamedKey::ArrowLeft)) {
-                return PrimaryShortcutOutcome::Command(ShellControlCommand::Back { tab_id });
-            }
-            if matches!(event.logical_key, Key::Named(NamedKey::ArrowRight)) {
-                return PrimaryShortcutOutcome::Command(ShellControlCommand::Forward { tab_id });
-            }
+        let command = match event.logical_key {
+            Key::Named(NamedKey::ArrowLeft) => state.back_command(),
+            Key::Named(NamedKey::ArrowRight) => state.forward_command(),
+            _ => None,
+        };
+        if let Some(command) = command {
+            return PrimaryShortcutOutcome::Command(command);
         }
     }
     if is_profile_switch_mods(modifiers) {
@@ -135,13 +135,13 @@ pub(crate) fn apply_primary_shortcut(
     };
     let lower = ch.to_ascii_lowercase();
     if cfg!(target_os = "macos") && !modifiers.shift_key() {
-        if let Some(tab_id) = state.active_workspace().and_then(|w| w.active_tab_id) {
-            if lower == "[" {
-                return PrimaryShortcutOutcome::Command(ShellControlCommand::Back { tab_id });
-            }
-            if lower == "]" {
-                return PrimaryShortcutOutcome::Command(ShellControlCommand::Forward { tab_id });
-            }
+        let command = match lower.as_str() {
+            "[" => state.back_command(),
+            "]" => state.forward_command(),
+            _ => None,
+        };
+        if let Some(command) = command {
+            return PrimaryShortcutOutcome::Command(command);
         }
         if lower == "q" {
             return PrimaryShortcutOutcome::Quit;

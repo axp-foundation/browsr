@@ -378,8 +378,16 @@ impl FrameHitMap {
         let r = toolbar_control_rects(layout);
         let has_tab = state.active_tab().is_some();
         for (rect_opt, ctrl, enabled) in [
-            (r.back, ShellControlHit::Back, has_tab),
-            (r.forward, ShellControlHit::Forward, has_tab),
+            (
+                r.back,
+                ShellControlHit::Back,
+                state.back_command().is_some(),
+            ),
+            (
+                r.forward,
+                ShellControlHit::Forward,
+                state.forward_command().is_some(),
+            ),
             (r.reload, ShellControlHit::Reload, has_tab),
             (r.site_identity, ShellControlHit::SiteIdentity, true),
             (r.bookmark_star, ShellControlHit::BookmarkStar, true),
@@ -430,7 +438,8 @@ impl FrameHitMap {
         if state.context_menu.open {
             for idx in 0..state.context_menu.items.len() {
                 if let Some(rect) = state.context_menu.item_rect(idx) {
-                    self.push(rect, FrameHitTarget::ContextMenuRow(idx), true);
+                    let enabled = state.context_menu.is_enabled(idx);
+                    self.push(rect, FrameHitTarget::ContextMenuRow(idx), enabled);
                 }
             }
         }
@@ -553,6 +562,33 @@ pub fn tab_close_button_rect(tab_rect: PixelRect) -> PixelRect {
 mod tests {
     use super::*;
     use crate::shell::layout::compute_shell_layout;
+
+    #[test]
+    fn back_and_forward_follow_the_tab_history() {
+        let mut state = ShellState::new_host_backed();
+        let mut check = |back: bool, forward: bool| {
+            let tabs = format!(
+                r#"{{"active_tab_id":3,"tabs":[{{"tab_id":3,"url":"https://a.test/","can_go_back":{back},"can_go_forward":{forward}}}]}}"#
+            );
+            state.reconcile_state_snapshot("state://browser/tabs", 1, &tabs);
+            let layout = compute_shell_layout(&state, 1280, 800);
+            let mut hit_map = FrameHitMap::new();
+            hit_map.populate_from_layout(&layout, &state, 1);
+            let rects = toolbar_control_rects(&layout);
+            for (rect, enabled) in [(rects.back, back), (rects.forward, forward)] {
+                let rect = rect.expect("button");
+                let (x, y) = (rect.x + rect.width / 2, rect.y + rect.height / 2);
+                let hit = hit_map.hit_test(x as f32, y as f32).expect("button hit");
+                assert_eq!(hit.enabled, enabled);
+            }
+            assert_eq!(state.back_command().is_some(), back);
+            assert_eq!(state.forward_command().is_some(), forward);
+        };
+        check(false, false);
+        check(true, false);
+        check(true, true);
+        check(false, true);
+    }
 
     #[test]
     fn omnibox_and_toolbar_controls_never_shadowed_by_titlebar_drag() {

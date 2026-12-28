@@ -231,6 +231,20 @@ impl TabHistoryStore {
     }
 }
 
+impl<A: crate::adapter::EngineAdapter + 'static> crate::server::BrowserServerState<A> {
+    /// Return `tab_id` with its current history position, for the browser controls.
+    pub(crate) fn active_tab_view(&self, tab_id: Option<u64>) -> crate::server::ActiveTab {
+        let history = tab_id
+            .and_then(|id| Some(self.tab_history.lock().ok()?.state(id)))
+            .unwrap_or_default();
+        crate::server::ActiveTab {
+            id: tab_id,
+            can_go_back: history.can_go_back,
+            can_go_forward: history.can_go_forward,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

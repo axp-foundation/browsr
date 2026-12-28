@@ -19,6 +19,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 - **Responsive window during slow pages:** The window opens at once and stays usable while a page loads or runs a long script. Other tabs keep working, and a tab closes on the first click.
 - **Connections opened while a page loads:** A WebSocket that a page opens during loading now connects. Such connections were dropped before.
+- **New page after a link:** A page opened from another page no longer shows the old page or misplaced text.
+- **Back and forward buttons:** Back and Forward are gray and do nothing when the tab has no page to go to. The menus, keyboard shortcuts, screen reader actions, and the control list for agents follow the same state.
 - **Honest media support answers:** `canPlayType` and `MediaSource.isTypeSupported` report only formats that play, so pages choose a file that works.
 - **Password fields in the desktop window:** Password and card fields are visible to the person at the screen. Screenshots and frames for agents still hide them, including inside embedded pages from other sites.
 

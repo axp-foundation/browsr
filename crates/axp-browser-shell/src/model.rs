@@ -79,6 +79,10 @@ pub struct TabItem {
     pub tls_secure: bool,
     /// Whether an agent currently holds active control of this tab.
     pub agent_active: bool,
+    /// Whether the tab has an earlier page to go back to.
+    pub can_go_back: bool,
+    /// Whether the tab has a later page to go forward to.
+    pub can_go_forward: bool,
 }
 
 pub use axp_browser_ui::SidebarMode;
@@ -840,6 +844,8 @@ mod tests {
                 is_pinned: true,
                 tls_secure: true,
                 agent_active: true,
+                can_go_back: false,
+                can_go_forward: false,
             }],
             active_tab_id: Some(99),
             split_layout: Some(SplitNode::Leaf { tab_id: 99 }),

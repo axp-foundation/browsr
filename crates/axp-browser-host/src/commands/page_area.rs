@@ -5,6 +5,7 @@ use axp_browser_ui::compute_chrome_layout;
 use crate::adapter::EngineAdapter;
 use crate::commands::envelope::BrowserCommandService;
 use crate::error::HostError;
+use crate::server::ActiveTab;
 
 /// Largest page area width or height in CSS pixels.
 const MAX_PAGE_AREA_DIM: u32 = 16_384;
@@ -43,7 +44,12 @@ impl<A: EngineAdapter + 'static> BrowserCommandService<'_, A> {
         let tabs = self.state.list_snapshots();
         let content = self.state.with_ui_state(|ui| {
             let (width, height) = ui.viewport();
-            compute_chrome_layout(&ui.layout_input_with_tabs(&tabs, None), width, height).content
+            compute_chrome_layout(
+                &ui.layout_input_with_tabs(&tabs, ActiveTab::default()),
+                width,
+                height,
+            )
+            .content
         })?;
         if !content.is_non_empty() {
             return Ok(false);

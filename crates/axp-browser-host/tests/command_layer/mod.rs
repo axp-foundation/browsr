@@ -274,6 +274,23 @@ async fn navigation_back_forward_per_tab_isolation() -> TestResult {
     assert_eq!(t1_back.url, "https://example.test/t1-a");
     assert!(t1_back.can_go_forward);
 
+    // The tab list that the window and agents read has the same state for each tab.
+    let uri = "state://browser/tabs";
+    let pushed = state.build_state_snapshot(uri).await.ok_or("tab list")?;
+    let pushed: serde_json::Value = serde_json::from_str(&pushed)?;
+    let read = BrowserStateProvider::new(Arc::clone(&state))
+        .read(uri)
+        .ok_or("read")?;
+    for list in [&pushed, &read.value] {
+        let rows = list["tabs"].as_array().ok_or("rows")?;
+        for (tab_id, back, forward) in [(t1.tab_id, false, true), (t2.tab_id, true, false)] {
+            let mut rows = rows.iter();
+            let row = rows.find(|r| r["tab_id"] == tab_id).ok_or("row")?;
+            assert_eq!(row["can_go_back"], back);
+            assert_eq!(row["can_go_forward"], forward);
+        }
+    }
+
     let tabs_mid = cmds.list_tabs(None).await;
     let t2_mid = tabs_mid
         .iter()

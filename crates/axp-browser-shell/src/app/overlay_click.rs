@@ -229,6 +229,7 @@ mod tests {
             &[(7, "Example".to_owned(), "https://example.com".to_owned())],
             Some(7),
         );
+        state.set_active_tab_history(true, true);
         state.devtools.open = true;
         state.devtools.dock = DevToolsDock::Bottom;
         state.find_bar.open = true;

@@ -220,18 +220,7 @@ impl<A: EngineAdapter + 'static> BrowserStateProvider<A> {
                     .state
                     .active_tab_id(1)
                     .or_else(|| snaps.first().map(|s| s.tab_id));
-                let tabs: Vec<Value> = snaps
-                    .iter()
-                    .map(|s| {
-                        json!({
-                            "tab_id": s.tab_id,
-                            "profile_id": s.profile_id,
-                            "url": s.url,
-                            "revision": s.revision,
-                            "control_generation": s.control_generation,
-                        })
-                    })
-                    .collect();
+                let tabs: Vec<Value> = snaps.iter().map(|s| self.state.tab_row_value(s)).collect();
                 json!({
                     "active_tab_id": active_tab_id,
                     "tabs": tabs,
@@ -242,23 +231,15 @@ impl<A: EngineAdapter + 'static> BrowserStateProvider<A> {
                     .state
                     .active_tab_id(1)
                     .or_else(|| snaps.first().map(|s| s.tab_id));
-                let history = active_tab_id
-                    .and_then(|id| self.state.tab_history.lock().ok().map(|h| h.state(id)))
-                    .unwrap_or_default();
+                let active = self.state.active_tab_view(active_tab_id);
                 self.state
                     .with_ui_state(|ui| {
                         let artifacts = ui.ensure_ui_capture_artifacts(
                             &snaps,
-                            active_tab_id,
+                            active,
                             self.state.artifact_store(),
                         );
-                        ui.snapshot_with_artifacts(
-                            &snaps,
-                            active_tab_id,
-                            history.can_go_back,
-                            history.can_go_forward,
-                            artifacts,
-                        )
+                        ui.snapshot_with_artifacts(&snaps, active, artifacts)
                     })
                     .unwrap_or_else(|_| json!({ "error": "ui state unavailable" }))
             }

@@ -306,10 +306,10 @@ pub(crate) async fn handle_chrome_controls_list<A: EngineAdapter + 'static>(
     validate_surface_filter(surface_filter)?;
     let role_filter = optional_str(params, "role")?;
     let live_tabs = state.list_snapshots();
-    let active_tab_id = state.active_tab_id(DEFAULT_WINDOW_ID);
+    let active = state.active_tab_view(state.active_tab_id(DEFAULT_WINDOW_ID));
     let (revision, view_epoch, controls) = state
         .with_ui_state(|ui| {
-            let registry = ui.controls_with_tabs(&live_tabs, active_tab_id);
+            let registry = ui.controls_with_tabs(&live_tabs, active);
             let filtered: Vec<Value> = registry
                 .nodes()
                 .iter()
@@ -351,10 +351,11 @@ pub(crate) async fn handle_chrome_control_invoke<A: EngineAdapter + 'static>(
     let dry_run = optional_bool(params, "dry_run")?.unwrap_or(false);
     let live_tabs = state.list_snapshots();
     let active_tab_id = state.active_tab_id(DEFAULT_WINDOW_ID);
+    let active = state.active_tab_view(active_tab_id);
     let command = state
         .with_ui_state(|ui| -> Result<UiCommand, AxpError> {
             let raw_id = ui.resolve_handle(control_id).map_err(invalid_params)?;
-            let registry = ui.controls_with_tabs(&live_tabs, active_tab_id);
+            let registry = ui.controls_with_tabs(&live_tabs, active);
             let node = registry
                 .find_by_id(raw_id)
                 .ok_or_else(|| invalid_params(format!("unknown control_id `{control_id}`")))?;

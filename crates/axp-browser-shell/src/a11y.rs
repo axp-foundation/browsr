@@ -283,13 +283,11 @@ pub fn translate_a11y_action(
     };
 
     if target == control_node_id(window_id, "back") {
-        A11yActionOutcome::Command(ShellControlCommand::Back {
-            tab_id: active_tab_id,
-        })
+        let command = state.back_command();
+        command.map_or(A11yActionOutcome::Ignored, A11yActionOutcome::Command)
     } else if target == control_node_id(window_id, "forward") {
-        A11yActionOutcome::Command(ShellControlCommand::Forward {
-            tab_id: active_tab_id,
-        })
+        let command = state.forward_command();
+        command.map_or(A11yActionOutcome::Ignored, A11yActionOutcome::Command)
     } else if target == control_node_id(window_id, "reload") {
         A11yActionOutcome::Command(ShellControlCommand::Reload {
             tab_id: active_tab_id,

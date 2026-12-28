@@ -99,10 +99,7 @@ pub fn control_command_for_internal_target(
                 url: url.clone(),
             })
         }
-        InternalHitTarget::GoBack => {
-            let tab_id = state.active_workspace().and_then(|w| w.active_tab_id)?;
-            Some(ShellControlCommand::Back { tab_id })
-        }
+        InternalHitTarget::GoBack => state.back_command(),
         InternalHitTarget::OnboardingSkip | InternalHitTarget::StartBrowsing => {
             Some(ShellControlCommand::SettingsUpdate {
                 key: "onboarding_completed".to_owned(),

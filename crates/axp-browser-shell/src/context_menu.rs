@@ -3,6 +3,7 @@
 use crate::model::{ShellState, ThemeMode};
 use crate::shell::font_vector::{UiFont, draw_text_styled, vertical_center_text_y};
 use crate::shell::layout::PixelRect;
+use crate::shell::toolbar::dimmed_color;
 use crate::shell::vector::{VectorPainter, clamp_scale_factor, scale_u32};
 use crate::tokens::{POPOVER_RADIUS_PX, tokens_for_theme};
 
@@ -90,6 +91,10 @@ pub struct ContextMenuState {
     pub pressed_index: Option<usize>,
     /// Optional viewport `(width, height)` in CSS pixels used to clamp menu bounds.
     pub viewport: Option<(u32, u32)>,
+    /// Whether the page has an earlier page to go back to.
+    pub can_go_back: bool,
+    /// Whether the page has a later page to go forward to.
+    pub can_go_forward: bool,
 }
 
 impl ContextMenuState {
@@ -249,7 +254,20 @@ impl ContextMenuState {
         })
     }
 
+    /// Return whether the item `index` can be chosen.
+    #[must_use]
+    pub fn is_enabled(&self, index: usize) -> bool {
+        match self.items.get(index) {
+            Some(ContextMenuAction::Back) => self.can_go_back,
+            Some(ContextMenuAction::Forward) => self.can_go_forward,
+            Some(_) => true,
+            None => false,
+        }
+    }
+
     /// Hit-test `(x, y)` against the open menu and return the matching action index.
+    ///
+    /// An item that cannot be chosen never matches.
     #[must_use]
     pub fn hit_test_index(&self, x: f32, y: f32) -> Option<usize> {
         if !self.open {
@@ -259,7 +277,7 @@ impl ContextMenuState {
             if let Some(rect) = self.item_rect(idx)
                 && rect.contains(x, y)
             {
-                return Some(idx);
+                return self.is_enabled(idx).then_some(idx);
             }
         }
         None
@@ -409,7 +427,11 @@ pub fn draw_context_menu_scaled(
             scale_u32(max_w, s),
             13.0 * s,
             UiFont::Regular,
-            tokens.ink,
+            if menu.is_enabled(idx) {
+                tokens.ink
+            } else {
+                dimmed_color(tokens.ink)
+            },
             item.label(),
         );
     }

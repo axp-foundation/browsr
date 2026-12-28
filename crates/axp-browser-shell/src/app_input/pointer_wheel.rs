@@ -200,6 +200,9 @@ fn open_context_menu_on_right_press(
         state.context_menu.open_omnibox_at(x, y);
     } else {
         state.context_menu.open_at(x, y, None);
+        let has_command = (state.back_command(), state.forward_command());
+        state.context_menu.can_go_back = has_command.0.is_some();
+        state.context_menu.can_go_forward = has_command.1.is_some();
     }
     ContextMenuPointerOutcome::Redraw
 }
@@ -225,12 +228,8 @@ pub(crate) fn apply_context_menu_pointer(
             let active_tab_id = state.active_workspace().and_then(|w| w.active_tab_id);
             let active_url = state.active_tab().map(|t| t.url.clone());
             let direct_cmd = match (&action, active_tab_id) {
-                (ContextMenuAction::Back, Some(tab_id)) => {
-                    Some(ShellControlCommand::Back { tab_id })
-                }
-                (ContextMenuAction::Forward, Some(tab_id)) => {
-                    Some(ShellControlCommand::Forward { tab_id })
-                }
+                (ContextMenuAction::Back, _) => state.back_command(),
+                (ContextMenuAction::Forward, _) => state.forward_command(),
                 (ContextMenuAction::Reload, Some(tab_id)) => {
                     Some(ShellControlCommand::Reload { tab_id })
                 }
@@ -965,6 +964,22 @@ mod tests {
     }
 
     #[test]
+    fn page_context_menu_ignores_back_and_forward_without_history() {
+        let mut state = ShellState::new("default", Some("https://example.com/"));
+        let mut clip = MemoryClipboard::new();
+        for index in [0, 1] {
+            apply_context_menu_pointer(&mut state, None, &mut clip, 300.0, 200.0, true, false);
+            let row = state.context_menu.item_rect(index).expect("row");
+            let (x, y) = ((row.x + 8) as f32, (row.y + 8) as f32);
+            assert!(!state.context_menu.is_enabled(index));
+            assert_eq!(state.context_menu.hit_test(x, y), None);
+            let outcome =
+                apply_context_menu_pointer(&mut state, None, &mut clip, x, y, false, true);
+            assert!(!matches!(outcome, ContextMenuPointerOutcome::Command(_)));
+        }
+    }
+
+    #[test]
     fn page_context_menu_dispatches_every_item_and_closes_menu() {
         let mut state = ShellState::new("default", Some("https://example.com/article"));
         state.apply_host_tab_sync(
@@ -975,6 +990,7 @@ mod tests {
             )],
             Some(42),
         );
+        state.set_active_tab_history(true, true);
         let layout = compute_shell_layout(&state, 1280, 800);
         let mut clip = MemoryClipboard::new();
         let px = (layout.content.x + 120) as f32;

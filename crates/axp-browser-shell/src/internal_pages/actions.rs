@@ -868,6 +868,9 @@ mod tests {
                 url: "browsr://privacy".to_owned(),
             })
         );
+        let go_back = &InternalHitTarget::GoBack;
+        assert_eq!(control_command_for_internal_target(&state, go_back), None);
+        state.set_active_tab_history(true, false);
         assert_eq!(
             control_command_for_internal_target(&state, &InternalHitTarget::GoBack),
             Some(ShellControlCommand::Back { tab_id: 11 })
