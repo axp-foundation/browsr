@@ -11,7 +11,10 @@ use crate::css::{
 use super::block_fc::{BoxEdgesResolved, FontContext, layout_block_box_with_memo};
 use super::fc::{ConstraintSpace, FloatSpace, Fragment, PlacedChild};
 use super::memo::LayoutMemo;
-use super::table_widths::compute_column_widths;
+use super::sizing::resolve_edges;
+use super::table_widths::{
+    compute_column_widths, expand_columns_to_width, measure_caption_min_width,
+};
 use super::tree::{BoxId, BoxKind, BoxTree, TableSectionKind};
 
 /// Single table cell mapped onto the occupancy grid.
@@ -78,7 +81,7 @@ pub(super) fn layout_table_box(
     }
 
     let is_fixed = style.table_props.table_layout == TableLayoutMode::Fixed && !is_auto_w;
-    let col_widths = compute_column_widths(
+    let mut col_widths = compute_column_widths(
         tree, box_id, &mut parts, content_w, !is_auto_w, is_fixed, gap_h, styles, space, fonts,
         memo,
     );
@@ -90,7 +93,20 @@ pub(super) fn layout_table_box(
     };
     let grid_w = col_widths.iter().sum::<f32>() + total_gap_h;
     let table_content_w = if is_auto_w {
-        grid_w.max(0.0)
+        let cap_min_w = measure_caption_min_width(
+            tree,
+            &parts.top_captions,
+            &parts.bottom_captions,
+            styles,
+            space,
+            fonts,
+            memo,
+        );
+        let target = ((grid_w + edges.h_bp()).max(cap_min_w) - edges.h_bp()).max(0.0);
+        if target > grid_w {
+            expand_columns_to_width(&mut col_widths, (target - total_gap_h).max(0.0));
+        }
+        target
     } else {
         content_w.max(grid_w)
     };
@@ -231,28 +247,51 @@ fn place_captions(
     fonts: FontContext<'_>,
     memo: &mut LayoutMemo,
 ) {
+    let default_style = ComputedStyle::default();
+    let cap_space = space.for_child(table_content_w, None);
     for &cap_id in captions {
+        let cap_style = tree.box_style_of(cap_id, styles, &default_style);
+        let cap_edges = resolve_edges(cap_style, cap_space);
         let mut local_floats = FloatSpace::new();
         let mut ignored_oof = Vec::new();
         let cap_frag = layout_block_box_with_memo(
             tree,
             cap_id,
             styles,
-            space.for_child(table_content_w, None),
+            cap_space,
             &mut local_floats,
             fonts,
             &mut ignored_oof,
             memo,
         );
         let h = cap_frag.height;
-        *overflow_w = overflow_w.max(content_x0 + cap_frag.overflow_width.max(cap_frag.width));
+        let cap_x = content_x0
+            + resolve_caption_offset_x(cap_style, cap_edges, cap_frag.width, table_content_w);
+        let cap_y = *cursor_y + cap_edges.margin[0];
+        *overflow_w = overflow_w.max(cap_x + cap_frag.overflow_width.max(cap_frag.width));
         children.push(PlacedChild {
             box_id: cap_id,
-            x: content_x0,
-            y: *cursor_y,
+            x: cap_x,
+            y: cap_y,
             fragment: Arc::new(cap_frag),
         });
-        *cursor_y += h;
+        *cursor_y = cap_y + h + cap_edges.margin[2];
+    }
+}
+
+fn resolve_caption_offset_x(
+    style: &ComputedStyle,
+    edges: BoxEdgesResolved,
+    cap_w: f32,
+    container_w: f32,
+) -> f32 {
+    let auto_l = style.margin_auto.left;
+    let auto_r = style.margin_auto.right;
+    let rem = (container_w - cap_w - edges.margin[3] - edges.margin[1]).max(0.0);
+    match (auto_l, auto_r) {
+        (true, true) => edges.margin[3] + rem * 0.5,
+        (true, false) => edges.margin[3] + rem,
+        _ => edges.margin[3],
     }
 }
 

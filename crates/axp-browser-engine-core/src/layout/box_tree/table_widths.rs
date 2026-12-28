@@ -2,7 +2,7 @@
 
 use crate::css::{ComputedStyle, Length, StyleMap};
 
-use super::block_fc::{FontContext, layout_block_box_with_memo};
+use super::block_fc::{BoxEdgesResolved, FontContext, layout_block_box_with_memo};
 use super::fc::{AvailableSize, ConstraintSpace, FloatSpace, SizingMode};
 use super::memo::LayoutMemo;
 use super::sizing::resolve_edges;
@@ -419,6 +419,111 @@ fn measure_cell_widths(
         memo,
     );
     (min_frag.width.max(0.0), max_frag.width.max(0.0))
+}
+
+/// Expand solved column widths proportionally (or equally when all are zero)
+/// so their sum matches `target_inner_w`.
+pub(super) fn expand_columns_to_width(widths: &mut [f32], target_inner_w: f32) {
+    if widths.is_empty() {
+        return;
+    }
+    let current: f32 = widths.iter().sum();
+    let extra = (target_inner_w - current).max(0.0);
+    if extra <= 0.0 {
+        return;
+    }
+    let all_indices: Vec<usize> = (0..widths.len()).collect();
+    distribute_excess(widths, &all_indices, extra);
+}
+
+/// Measure the maximum min-content border+margin width contribution across captions.
+///
+/// An explicit pixel `width` overrides the caption's content min-content width.
+/// Percentage widths resolve against the final table width and do not inflate auto tables.
+pub(super) fn measure_caption_min_width(
+    tree: &BoxTree,
+    top_captions: &[BoxId],
+    bottom_captions: &[BoxId],
+    styles: &StyleMap,
+    space: ConstraintSpace,
+    fonts: FontContext<'_>,
+    memo: &mut LayoutMemo,
+) -> f32 {
+    let default_style = ComputedStyle::default();
+    let mut max_w = 0.0f32;
+    for &cap_id in top_captions.iter().chain(bottom_captions.iter()) {
+        let cap_style = tree.box_style_of(cap_id, styles, &default_style);
+        let cap_edges = resolve_edges(cap_style, space.for_child(0.0, None));
+        let h_margin = cap_edges.margin[3].max(0.0) + cap_edges.margin[1].max(0.0);
+        let cap_w = caption_min_width_for(
+            tree, cap_id, cap_style, cap_edges, h_margin, styles, space, fonts, memo,
+        );
+        max_w = max_w.max(cap_w);
+    }
+    max_w
+}
+
+#[allow(clippy::too_many_arguments)]
+fn caption_min_width_for(
+    tree: &BoxTree,
+    cap_id: BoxId,
+    cap_style: &ComputedStyle,
+    cap_edges: BoxEdgesResolved,
+    h_margin: f32,
+    styles: &StyleMap,
+    space: ConstraintSpace,
+    fonts: FontContext<'_>,
+    memo: &mut LayoutMemo,
+) -> f32 {
+    match cap_style.width {
+        Length::Px(px) if px.is_finite() => {
+            let border_box = if cap_style.border_box_sizing {
+                px.max(0.0)
+            } else {
+                px.max(0.0) + cap_edges.h_bp()
+            };
+            border_box + h_margin
+        }
+        Length::Percent(_) => 0.0,
+        Length::Auto | Length::MinContent | Length::MaxContent | Length::FitContent(_) => {
+            let mut local_floats = FloatSpace::new();
+            let mut ignored_oof = Vec::new();
+            let min_space = ConstraintSpace {
+                available_width: AvailableSize::MinContent,
+                available_height: AvailableSize::Indefinite,
+                pct_base_width: None,
+                pct_base_height: None,
+                sizing_mode: SizingMode::MinContent,
+                viewport: space.viewport,
+            };
+            let frag = layout_block_box_with_memo(
+                tree,
+                cap_id,
+                styles,
+                min_space,
+                &mut local_floats,
+                fonts,
+                &mut ignored_oof,
+                memo,
+            );
+            frag.width.max(0.0) + h_margin
+        }
+        other => {
+            if let Some(px) =
+                other.resolve_with_viewport(0.0, space.viewport.width, space.viewport.height)
+                && px.is_finite()
+            {
+                let border_box = if cap_style.border_box_sizing {
+                    px.max(0.0)
+                } else {
+                    px.max(0.0) + cap_edges.h_bp()
+                };
+                border_box + h_margin
+            } else {
+                0.0
+            }
+        }
+    }
 }
 
 fn col_placed(
