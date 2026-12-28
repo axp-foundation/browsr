@@ -12,7 +12,7 @@ use crate::images::DecodedImageCache;
 use super::build_meta::{
     collect_select_options, collect_slot_assigned_nodes, collect_table_col_specs,
     collect_textarea_text, is_table_col, is_table_col_group, record_element_metadata,
-    wrap_direct_table_cells,
+    wrap_direct_table_cells, wrap_orphaned_table_parts,
 };
 use super::build_pseudo::{alloc_marker_box, alloc_pseudo_box};
 use super::tree::{
@@ -516,57 +516,6 @@ fn flush_anon_block(tree: &mut BoxTree, run: &mut Vec<BoxId>, out: &mut Vec<BoxI
     if let Some(anon_id) = tree.alloc(anon) {
         tree.set_children(anon_id, run);
         out.push(anon_id);
-    }
-    run.clear();
-}
-
-fn wrap_orphaned_table_parts(
-    tree: &mut BoxTree,
-    children: Vec<BoxId>,
-    wrapper_kind: BoxKind,
-    fc: FormattingContext,
-) -> Vec<BoxId> {
-    let mut out = Vec::with_capacity(children.len());
-    let mut table_run: Vec<BoxId> = Vec::new();
-    for cid in children {
-        let is_part = tree.get(cid).is_some_and(|n| n.kind.is_table_part());
-        if is_part {
-            table_run.push(cid);
-        } else {
-            flush_anon_wrapper(tree, &mut table_run, &mut out, wrapper_kind, fc);
-            out.push(cid);
-        }
-    }
-    flush_anon_wrapper(tree, &mut table_run, &mut out, wrapper_kind, fc);
-    out
-}
-
-fn flush_anon_wrapper(
-    tree: &mut BoxTree,
-    run: &mut Vec<BoxId>,
-    out: &mut Vec<BoxId>,
-    kind: BoxKind,
-    fc: FormattingContext,
-) {
-    if run.is_empty() {
-        return;
-    }
-    let wrapper = LayoutBoxNode {
-        dom_slot: None,
-        slot_generation: 0,
-        kind,
-        formatting_context: fc,
-        is_bfc: kind == BoxKind::Table,
-        out_of_flow: None,
-        float: Float::None,
-        pseudo: None,
-        text: None,
-        parent: None,
-        children: 0..0,
-    };
-    if let Some(id) = tree.alloc(wrapper) {
-        tree.set_children(id, run);
-        out.push(id);
     }
     run.clear();
 }

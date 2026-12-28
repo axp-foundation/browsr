@@ -4,57 +4,12 @@ use crate::css::{ComputedStyle, Overflow, Position, StyleMap, Visibility};
 use crate::dom::SlabDom;
 use crate::layout::tree::{BoxPaintEffects, HitLayer, LayoutBox, Rect};
 
-use super::block_fc::{BlockFlowState, FontContext, resolve_edges};
+use super::block_fc::{FontContext, resolve_edges};
+use super::block_fc_flow::BlockFlowState;
 use super::cache::FragmentCache;
 use super::fc::{ConstraintSpace, Fragment, PlacedChild};
 use super::sizing::{BoxEdgesResolved, advance_block_y};
 use super::tree::{BoxId, BoxKind, BoxTree, LayoutBoxNode};
-
-#[allow(clippy::too_many_arguments)]
-pub(super) fn try_reuse_tail_after_dirty(
-    tree: &BoxTree,
-    styles: &StyleMap,
-    default_style: &ComputedStyle,
-    child_space: ConstraintSpace,
-    content_y0: f32,
-    prev_parent: Option<&Fragment>,
-    placed_idx: usize,
-    cid: BoxId,
-    trailing_ids: &[BoxId],
-    target_flow: &mut BlockFlowState,
-    cache: Option<&mut FragmentCache>,
-) -> bool {
-    if !target_flow.top_collapse_closed {
-        return false;
-    }
-    let (Some(prev_frag), Some(new_pc), Some(fc)) = (prev_parent, target_flow.placed.last(), cache)
-    else {
-        return false;
-    };
-    let Some(rest_prev) = super::cache::reusable_tail_after_dirty_child(
-        tree,
-        fc,
-        prev_frag,
-        placed_idx,
-        cid,
-        new_pc,
-        trailing_ids,
-        child_space,
-    ) else {
-        return false;
-    };
-    reuse_tail_siblings(
-        tree,
-        styles,
-        default_style,
-        child_space,
-        content_y0,
-        rest_prev,
-        target_flow,
-        fc,
-    );
-    true
-}
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn reuse_tail_siblings(
@@ -808,4 +763,25 @@ pub(super) fn emit_inline_layer(
         paint_order,
         boxes,
     );
+}
+
+pub(super) fn resolve_box_edges(
+    style: &ComputedStyle,
+    viewport: crate::layout::Viewport,
+    pct_base_width: f32,
+) -> ([f32; 4], [f32; 4]) {
+    let space = ConstraintSpace {
+        available_width: super::fc::AvailableSize::Definite(pct_base_width),
+        available_height: super::fc::AvailableSize::Indefinite,
+        pct_base_width: Some(pct_base_width),
+        pct_base_height: Some(viewport.height),
+        sizing_mode: super::fc::SizingMode::Normal,
+        viewport,
+    };
+    let edges = resolve_edges(style, space);
+    (edges.border, edges.padding)
+}
+
+pub(super) fn child_pct_base_width(frag: &Fragment, border: [f32; 4], padding: [f32; 4]) -> f32 {
+    (frag.width - border[1] - border[3] - padding[1] - padding[3]).max(0.0)
 }

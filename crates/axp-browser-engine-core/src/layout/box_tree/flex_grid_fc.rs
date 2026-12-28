@@ -15,9 +15,8 @@ use taffy::{
     compute_cached_layout, compute_flexbox_layout, compute_grid_layout,
 };
 
-use crate::css::{ComputedStyle, Display, Position, StyleMap};
+use crate::css::{ComputedStyle, Display, StyleMap};
 use crate::layout::layout_arena::CalcTable;
-use crate::layout::taffy_style::compute_flex_abspos_static_pos;
 use crate::layout::taffy_tracks::{
     adjust_grid_child_style, available_to_taffy, collect_flex_grid_children,
     fragment_to_layout_output, mirror_rtl_grid_child_pos, resolve_box_grid_container_and_children,
@@ -28,7 +27,8 @@ use super::block_fc::{
     BoxEdgesResolved, FontContext, layout_block_box_with_known_size, resolve_edges,
 };
 use super::cache::FragmentCache;
-use super::fc::{AvailableSize, ConstraintSpace, FloatSpace, Fragment, PlacedChild, SizingMode};
+use super::fc::{ConstraintSpace, FloatSpace, Fragment, PlacedChild, SizingMode};
+use super::grid_abspos::apply_flex_oof_static_positions;
 use super::memo::LayoutMemo;
 use super::positioned_fc::{OutOfFlowEntry, resolve_flex_grid_oof_static_pos, shift_oof_entries};
 use super::tree::{BoxId, BoxKind, BoxTree, FormattingContext};
@@ -188,6 +188,30 @@ impl<'a, 'f, 'c, 'm> BoxTreeTaffyAdapter<'a, 'f, 'c, 'm> {
             .unwrap_or(&self.root_style)
     }
 
+    fn build_child_space(&self, inputs: LayoutInput) -> ConstraintSpace {
+        ConstraintSpace {
+            available_width: taffy_to_available(inputs.available_space.width),
+            available_height: taffy_to_available(inputs.available_space.height),
+            pct_base_width: match inputs.available_space.width {
+                AvailableSpace::MinContent | AvailableSpace::MaxContent => inputs.parent_size.width,
+                AvailableSpace::Definite(_) => {
+                    inputs.parent_size.width.or(self.base_space.pct_base_width)
+                }
+            },
+            pct_base_height: inputs.parent_size.height.or(inputs
+                .known_dimensions
+                .height
+                .filter(|_| inputs.known_dimensions_are_definite.height)),
+            sizing_mode: match (inputs.known_dimensions.width, inputs.available_space.width) {
+                (Some(_), _) => SizingMode::Normal,
+                (None, AvailableSpace::MinContent) => SizingMode::MinContent,
+                (None, AvailableSpace::MaxContent) => SizingMode::MaxContent,
+                (None, AvailableSpace::Definite(_)) => SizingMode::FitContent,
+            },
+            viewport: self.base_space.viewport,
+        }
+    }
+
     fn layout_child_node(
         &mut self,
         cid: BoxId,
@@ -217,27 +241,7 @@ impl<'a, 'f, 'c, 'm> BoxTreeTaffyAdapter<'a, 'f, 'c, 'm> {
                 inputs.known_dimensions.height,
             );
         }
-        let child_space = ConstraintSpace {
-            available_width: taffy_to_available(inputs.available_space.width),
-            available_height: taffy_to_available(inputs.available_space.height),
-            pct_base_width: match inputs.available_space.width {
-                AvailableSpace::MinContent | AvailableSpace::MaxContent => inputs.parent_size.width,
-                AvailableSpace::Definite(_) => {
-                    inputs.parent_size.width.or(self.base_space.pct_base_width)
-                }
-            },
-            pct_base_height: inputs.parent_size.height.or(inputs
-                .known_dimensions
-                .height
-                .filter(|_| inputs.known_dimensions_are_definite.height)),
-            sizing_mode: match (inputs.known_dimensions.width, inputs.available_space.width) {
-                (Some(_), _) => SizingMode::Normal,
-                (None, AvailableSpace::MinContent) => SizingMode::MinContent,
-                (None, AvailableSpace::MaxContent) => SizingMode::MaxContent,
-                (None, AvailableSpace::Definite(_)) => SizingMode::FitContent,
-            },
-            viewport: self.base_space.viewport,
-        };
+        let child_space = self.build_child_space(inputs);
         let known_w = inputs.known_dimensions.width.or_else(|| {
             if inputs.run_mode != RunMode::ComputeSize
                 || child_space.pct_base_width.is_some()
@@ -456,68 +460,18 @@ impl<'a, 'f, 'c, 'm> BoxTreeTaffyAdapter<'a, 'f, 'c, 'm> {
     }
 
     fn apply_flex_oof_static_pos(&mut self) {
-        if self.direct_oof.is_empty() {
-            return;
-        }
-        let Some(node) = self.tree.get(node_to_box(self.root_id)) else {
-            return;
-        };
-        if node.formatting_context != FormattingContext::Flex {
-            return;
-        }
-        let default_style = ComputedStyle::default();
-        let pstyle = self.tree.node_style(node, self.styles, &default_style);
-        let e = self.container_edges;
-        let (cx, cy) = (e.border[3] + e.padding[3], e.border[0] + e.padding[0]);
-        let (cw, ch) = (
-            (self.root_layout.size.width - e.h_bp()).max(0.0),
-            (self.root_layout.size.height - e.v_bp()).max(0.0),
+        apply_flex_oof_static_positions(
+            self.tree,
+            node_to_box(self.root_id),
+            self.styles,
+            self.container_edges,
+            self.root_layout.size.width,
+            self.root_layout.size.height,
+            self.base_space.viewport,
+            self.fonts,
+            self.memo,
+            &mut self.direct_oof,
         );
-        let abs_space = ConstraintSpace {
-            available_width: AvailableSize::Definite(cw),
-            available_height: AvailableSize::Definite(ch),
-            pct_base_width: Some(cw),
-            pct_base_height: Some(ch),
-            sizing_mode: SizingMode::FitContent,
-            viewport: self.base_space.viewport,
-        };
-        for idx in 0..self.direct_oof.len() {
-            let entry = self.direct_oof[idx];
-            if entry.position != Position::Absolute {
-                continue;
-            }
-            let cs = self
-                .tree
-                .box_style_of(entry.box_id, self.styles, &default_style);
-            let (mut floats, mut ignored_oof) = (FloatSpace::new(), Vec::new());
-            let frag = layout_block_box_with_known_size(
-                self.tree,
-                entry.box_id,
-                self.styles,
-                abs_space,
-                &mut floats,
-                self.fonts,
-                None,
-                true,
-                &mut ignored_oof,
-                None,
-                self.memo,
-            );
-            let margin = resolve_edges(cs, abs_space).margin;
-            let (sx, sy) = compute_flex_abspos_static_pos(
-                pstyle,
-                cs,
-                frag.width,
-                frag.height,
-                margin,
-                cx,
-                cy,
-                cw,
-                ch,
-            );
-            self.direct_oof[idx].static_x = sx;
-            self.direct_oof[idx].static_y = sy;
-        }
     }
 
     fn resolve_direct_oof(

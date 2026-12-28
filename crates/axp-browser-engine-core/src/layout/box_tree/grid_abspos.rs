@@ -3,14 +3,16 @@
 use crate::css::{AlignKeyword, Alignment, ComputedStyle, Length, Position, StyleMap};
 use crate::text_shaping::TextDirection;
 
-use super::block_fc::{BoxEdgesResolved, FontContext, resolve_edges};
-use super::fc::{AvailableSize, ConstraintSpace, Fragment, PlacedChild, SizingMode};
+use super::block_fc::{
+    BoxEdgesResolved, FontContext, layout_block_box_with_known_size, resolve_edges,
+};
+use super::fc::{AvailableSize, ConstraintSpace, FloatSpace, Fragment, PlacedChild, SizingMode};
 use super::memo::LayoutMemo;
 use super::positioned_fc::{
     OutOfFlowEntry, is_abs_containing_block, is_fixed_containing_block, layout_out_of_flow_box,
     padding_box_rect,
 };
-use super::tree::BoxTree;
+use super::tree::{BoxId, BoxTree, FormattingContext};
 
 /// Lay out deferred out-of-flow boxes when `style` establishes an absolute containing block,
 /// resolving CSS Grid §9.1 grid-area containing blocks when `grid_info` is present.
@@ -351,76 +353,137 @@ fn solve_grid_auto_axis(
     area_origin + margin_start + offset
 }
 
-pub(super) fn layout_text_item(
+/// Resolved physical alignment inside an inset-modified containing block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PhysicalAlign {
+    Start,
+    Center,
+    End,
+}
+
+pub(super) fn resolve_axis_align(
+    alignment: Alignment,
+    cb_style: &ComputedStyle,
+    self_style: &ComputedStyle,
+    is_x: bool,
+) -> Option<(PhysicalAlign, bool)> {
+    let cb_rev = axis_dir_reversed(cb_style, is_x);
+    let self_rev = axis_dir_reversed(self_style, is_x);
+    let safe = alignment.safe == Some(true);
+    let phys = match alignment.keyword {
+        AlignKeyword::Auto | AlignKeyword::Normal | AlignKeyword::Stretch => return None,
+        AlignKeyword::Start | AlignKeyword::FlexStart | AlignKeyword::Baseline => {
+            if cb_rev {
+                PhysicalAlign::End
+            } else {
+                PhysicalAlign::Start
+            }
+        }
+        AlignKeyword::End | AlignKeyword::FlexEnd | AlignKeyword::LastBaseline => {
+            if cb_rev {
+                PhysicalAlign::Start
+            } else {
+                PhysicalAlign::End
+            }
+        }
+        AlignKeyword::SelfStart => {
+            if self_rev {
+                PhysicalAlign::End
+            } else {
+                PhysicalAlign::Start
+            }
+        }
+        AlignKeyword::SelfEnd => {
+            if self_rev {
+                PhysicalAlign::Start
+            } else {
+                PhysicalAlign::End
+            }
+        }
+        AlignKeyword::Center => PhysicalAlign::Center,
+        AlignKeyword::Left => PhysicalAlign::Start,
+        AlignKeyword::Right => PhysicalAlign::End,
+        AlignKeyword::SpaceBetween | AlignKeyword::SpaceAround | AlignKeyword::SpaceEvenly => {
+            return None;
+        }
+    };
+    Some((phys, safe))
+}
+
+/// Compute static positions for direct absolutely positioned children of a flex container.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn apply_flex_oof_static_positions(
     tree: &BoxTree,
-    node: &super::tree::LayoutBoxNode,
+    root_id: BoxId,
     styles: &StyleMap,
-    parent_dec: crate::css::TextDecoration,
-    fonts: super::block_fc::FontContext<'_>,
-    inputs: taffy::LayoutInput,
-) -> Fragment {
-    let default_style = ComputedStyle::default();
-    let style = tree.node_style(node, styles, &default_style);
-    let text_decoration = if style.text_decoration.is_none() {
-        parent_dec
-    } else {
-        style.text_decoration
-    };
-    let raw = node.text.as_deref().unwrap_or("");
-    let text = crate::layout::text_measure::normalize_whitespace(raw, style.white_space, false);
-    if text.is_empty() {
-        return Fragment::default();
+    edges: BoxEdgesResolved,
+    root_width: f32,
+    root_height: f32,
+    viewport: crate::layout::Viewport,
+    fonts: FontContext<'_>,
+    memo: &mut LayoutMemo,
+    direct_oof: &mut [OutOfFlowEntry],
+) {
+    if direct_oof.is_empty() {
+        return;
     }
-    let axes =
-        crate::shaping_metrics::VariableAxisConfig::from_css(style.font_weight, style.font_stretch);
-    let (measured_w, lh) = fonts.with_font(style, &text, |font, font_id| {
-        let w = crate::layout::text_measure::measure_line_width_identified(
-            font,
-            font_id,
-            &text,
-            style.font_size,
-            axes,
-        )
-        .max(0.0);
-        let h = crate::layout::text_measure::resolve_line_height_px(
-            font,
-            style.font_size,
-            axes,
-            style.line_height,
-        )
-        .max(style.font_size);
-        (w, h)
-    });
-    let w = inputs.known_dimensions.width.unwrap_or(measured_w);
-    let h = inputs.known_dimensions.height.unwrap_or(lh);
-    let baseline = (h > 0.0).then_some(h * 0.8);
-    let run = crate::layout::tree::InlineRun {
-        slot_index: node.dom_slot.unwrap_or(0),
-        text,
-        x: 0.0,
-        y: 0.0,
-        width: w,
-        height: h,
-        background: style.background,
-        color: style.color,
-        font_size: style.font_size,
-        font_weight: style.font_weight,
-        font_italic: style.font_italic,
-        font_stretch: style.font_stretch,
-        opacity: style.opacity,
-        text_decoration,
+    let Some(node) = tree.get(root_id) else {
+        return;
     };
-    Fragment {
-        width: w,
-        height: h,
-        baseline,
-        overflow_width: w.max(measured_w),
-        overflow_height: h,
-        margin_collapsed_top: 0.0,
-        margin_collapsed_bottom: 0.0,
-        inline_runs: vec![run],
-        inline_fragments: Vec::new(),
-        children: Vec::new(),
+    if node.formatting_context != FormattingContext::Flex {
+        return;
+    }
+    let default_style = ComputedStyle::default();
+    let pstyle = tree.node_style(node, styles, &default_style);
+    let (cx, cy) = (
+        edges.border[3] + edges.padding[3],
+        edges.border[0] + edges.padding[0],
+    );
+    let (cw, ch) = (
+        (root_width - edges.h_bp()).max(0.0),
+        (root_height - edges.v_bp()).max(0.0),
+    );
+    let abs_space = ConstraintSpace {
+        available_width: AvailableSize::Definite(cw),
+        available_height: AvailableSize::Definite(ch),
+        pct_base_width: Some(cw),
+        pct_base_height: Some(ch),
+        sizing_mode: SizingMode::FitContent,
+        viewport,
+    };
+    for entry in direct_oof {
+        if entry.position != Position::Absolute {
+            continue;
+        }
+        let cs = tree.box_style_of(entry.box_id, styles, &default_style);
+        let (mut floats, mut ignored_oof) = (FloatSpace::new(), Vec::new());
+        let frag = layout_block_box_with_known_size(
+            tree,
+            entry.box_id,
+            styles,
+            abs_space,
+            &mut floats,
+            fonts,
+            None,
+            true,
+            &mut ignored_oof,
+            None,
+            memo,
+        );
+        let margin = resolve_edges(cs, abs_space).margin;
+        let (sx, sy) = crate::layout::taffy_style::compute_flex_abspos_static_pos(
+            pstyle,
+            cs,
+            frag.width,
+            frag.height,
+            margin,
+            cx,
+            cy,
+            cw,
+            ch,
+        );
+        entry.static_x = sx;
+        entry.static_y = sy;
     }
 }
 

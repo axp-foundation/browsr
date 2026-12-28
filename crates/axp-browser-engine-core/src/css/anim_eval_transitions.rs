@@ -2,8 +2,8 @@
 
 use std::cell::RefCell;
 
+use super::anim_eval::is_non_interpolable_keyword_transition;
 use super::anim_eval::set_computed_custom_prop;
-use super::anim_eval::{is_discrete_prop, is_non_interpolable_keyword_transition};
 use super::anim_eval_props::{
     extract_computed_prop, is_sizing_prop, logical_to_physical_prop, logical_to_physical_sizing,
 };
@@ -773,6 +773,24 @@ fn sizing_kw_override<'a>(
         .or_else(|| alt.and_then(|l| map.get(l)))
         .map(String::as_str)
         .or_else(|| super::anim_eval_css::stretch_size_override(style, prop))
+}
+
+pub(super) fn is_discrete_prop(prop: &str) -> bool {
+    matches!(
+        prop,
+        "display"
+            | "visibility"
+            | "position"
+            | "text-decoration-line"
+            | "text-decoration-style"
+            | "text-emphasis-position"
+            | "text-emphasis-style"
+            | "text-underline-position"
+            | "background-image"
+            | "border-collapse"
+            | "dominant-baseline"
+            | "color-interpolation-filters"
+    )
 }
 
 #[cfg(test)]

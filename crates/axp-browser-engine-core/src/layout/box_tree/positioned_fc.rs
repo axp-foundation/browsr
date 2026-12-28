@@ -16,6 +16,7 @@ use super::fc::{
     AvailableSize, ConstraintSpace, FloatRect, FloatSide, FloatSpace, Fragment, PlacedChild,
     SizingMode,
 };
+use super::grid_abspos::{PhysicalAlign, resolve_axis_align};
 use super::memo::LayoutMemo;
 use super::tree::{BoxId, BoxKind, BoxTree, FormattingContext};
 
@@ -82,6 +83,7 @@ pub(super) fn apply_relative_offset(
 }
 
 /// Compute the clamped vertical offset of a `position: sticky` box inside its scroll container.
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 #[must_use]
 pub fn resolve_sticky_offset_y(
@@ -342,14 +344,6 @@ pub(super) fn layout_out_of_flow_box(
     }
 }
 
-/// Resolved physical alignment inside an inset-modified containing block.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum PhysicalAlign {
-    Start,
-    Center,
-    End,
-}
-
 fn find_abs_containing_block_style<'a>(
     tree: &'a BoxTree,
     box_id: BoxId,
@@ -481,71 +475,6 @@ fn abspos_stretch_axis_base(
     } else {
         cb_size.max(0.0)
     }
-}
-
-fn axis_dir_reversed(style: &ComputedStyle, is_x: bool) -> bool {
-    let wm = style.writing_mode;
-    let is_rtl = style.direction == Some(TextDirection::Rtl);
-    if is_x {
-        if wm.is_vertical() {
-            wm.is_block_rtl()
-        } else {
-            is_rtl
-        }
-    } else if wm.is_vertical() {
-        wm.is_inline_reversed() != is_rtl
-    } else {
-        false
-    }
-}
-
-fn resolve_axis_align(
-    alignment: Alignment,
-    cb_style: &ComputedStyle,
-    self_style: &ComputedStyle,
-    is_x: bool,
-) -> Option<(PhysicalAlign, bool)> {
-    let cb_rev = axis_dir_reversed(cb_style, is_x);
-    let self_rev = axis_dir_reversed(self_style, is_x);
-    let safe = alignment.safe == Some(true);
-    let phys = match alignment.keyword {
-        AlignKeyword::Auto | AlignKeyword::Normal | AlignKeyword::Stretch => return None,
-        AlignKeyword::Start | AlignKeyword::FlexStart | AlignKeyword::Baseline => {
-            if cb_rev {
-                PhysicalAlign::End
-            } else {
-                PhysicalAlign::Start
-            }
-        }
-        AlignKeyword::End | AlignKeyword::FlexEnd | AlignKeyword::LastBaseline => {
-            if cb_rev {
-                PhysicalAlign::Start
-            } else {
-                PhysicalAlign::End
-            }
-        }
-        AlignKeyword::SelfStart => {
-            if self_rev {
-                PhysicalAlign::End
-            } else {
-                PhysicalAlign::Start
-            }
-        }
-        AlignKeyword::SelfEnd => {
-            if self_rev {
-                PhysicalAlign::Start
-            } else {
-                PhysicalAlign::End
-            }
-        }
-        AlignKeyword::Center => PhysicalAlign::Center,
-        AlignKeyword::Left => PhysicalAlign::Start,
-        AlignKeyword::Right => PhysicalAlign::End,
-        AlignKeyword::SpaceBetween | AlignKeyword::SpaceAround | AlignKeyword::SpaceEvenly => {
-            return None;
-        }
-    };
-    Some((phys, safe))
 }
 
 /// Solve one axis of the CSS 2.1 §10.3.7 / §10.6.4 and CSS Box Alignment §4.2/§5.2 equation.

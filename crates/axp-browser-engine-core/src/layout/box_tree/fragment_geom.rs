@@ -10,11 +10,10 @@ use crate::layout::geometry::ClientMetrics;
 use crate::layout::tree::HitLayer;
 use crate::layout::tree::{Rect, Viewport};
 
-use super::fc::{AvailableSize, ConstraintSpace, Fragment, PlacedChild, SizingMode};
+use super::fc::{Fragment, PlacedChild};
 #[cfg(test)]
 use super::fc_emit::resolve_frame_flags;
-use super::fc_emit::resolve_frame_position;
-use super::sizing::resolve_edges;
+use super::fc_emit::{child_pct_base_width, resolve_box_edges, resolve_frame_position};
 use super::tree::{BoxId, BoxTree};
 
 fn finite_or(v: f32, fallback: f32) -> f32 {
@@ -167,27 +166,6 @@ fn step_frame_position(
         is_fixed: node_style.position == Position::Fixed,
         is_sticky: node_style.position == Position::Sticky,
     }
-}
-
-fn resolve_box_edges(
-    style: &ComputedStyle,
-    viewport: Viewport,
-    pct_base_width: f32,
-) -> ([f32; 4], [f32; 4]) {
-    let space = ConstraintSpace {
-        available_width: AvailableSize::Definite(pct_base_width),
-        available_height: AvailableSize::Indefinite,
-        pct_base_width: Some(pct_base_width),
-        pct_base_height: Some(viewport.height),
-        sizing_mode: SizingMode::Normal,
-        viewport,
-    };
-    let edges = resolve_edges(style, space);
-    (edges.border, edges.padding)
-}
-
-fn child_pct_base_width(frag: &Fragment, border: [f32; 4], padding: [f32; 4]) -> f32 {
-    (frag.width - border[1] - border[3] - padding[1] - padding[3]).max(0.0)
 }
 
 fn ancestor_chain(tree: &BoxTree, target: BoxId) -> Option<Vec<BoxId>> {
@@ -810,7 +788,9 @@ mod tests {
     use super::*;
     use crate::css::compute_styles;
     use crate::dom::parse_html_chunked;
-    use crate::layout::box_tree::{build_box_tree, fragment_to_layout_tree, layout_box_tree};
+    use crate::layout::box_tree::{
+        ConstraintSpace, build_box_tree, fragment_to_layout_tree, layout_box_tree,
+    };
 
     fn find_by_id(dom: &SlabDom, id: &str) -> u32 {
         for idx in 0..dom.slot_capacity() as u32 {

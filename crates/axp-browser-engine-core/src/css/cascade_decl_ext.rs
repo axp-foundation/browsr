@@ -10,7 +10,7 @@ use super::cascade_decl::{
     CascadeOrigins, apply_cascaded_declaration, apply_cascaded_declaration_var,
     apply_cascaded_declaration_with_origins,
 };
-use super::color_value::is_color4_property;
+use super::color_value::{is_color4_property, is_inherited_color_property};
 use super::custom_props::{CustomPropScope, resolve_var_references, resolve_var_template};
 use super::expand::{WideKeyword, expand_shorthand, physical_name_for_mode, shorthand_longhands};
 use super::types::{ComputedStyle, DeclFlags, Declaration, InheritedFlags};
@@ -372,4 +372,75 @@ pub(super) fn apply_container_declaration(style: &mut ComputedStyle, property: &
         }
         _ => {}
     }
+}
+
+pub(super) fn apply_computed_color_wide_keyword(
+    style: &mut ComputedStyle,
+    origins: &CascadeOrigins<'_>,
+    property: &str,
+    kw: WideKeyword,
+) {
+    if property == "border-color" {
+        for side in [
+            "border-top-color",
+            "border-right-color",
+            "border-bottom-color",
+            "border-left-color",
+        ] {
+            apply_computed_color_wide_keyword(style, origins, side, kw);
+        }
+        return;
+    }
+    let text_decor_initial = match property {
+        "text-emphasis-position" => Some("over"),
+        "text-emphasis-style" => Some("none"),
+        "text-underline-position"
+        | "text-decoration-skip-ink"
+        | "text-align-last"
+        | "dominant-baseline"
+        | "caret-shape"
+        | "user-select" => Some("auto"),
+        "appearance" | "resize" => Some("none"),
+        "transform-box" => Some("view-box"),
+        "text-orientation" => Some("mixed"),
+        "text-combine-upright" => Some("none"),
+        "text-emphasis-color" => Some("currentcolor"),
+        other => super::units_font::wave_computed_initial(other),
+    };
+    let is_inherited_extra = super::units_font::is_wave_computed_inherited(property)
+        || (text_decor_initial.is_some()
+            && !super::units_font::is_wave_computed_non_inherited(property));
+    if !is_color4_property(property)
+        && text_decor_initial.is_none()
+        && !matches!(
+            property,
+            "box-shadow"
+                | "text-shadow"
+                | "column-count"
+                | "column-width"
+                | "column-height"
+                | "column-rule-width"
+                | "column-rule-color"
+                | "font-size-adjust"
+                | "font-style"
+                | "font-variation-settings"
+                | "font-width"
+                | "object-view-box"
+                | "perspective-origin"
+        )
+    {
+        return;
+    }
+    let src = match kw {
+        WideKeyword::Inherit => Some(origins.parent),
+        WideKeyword::Revert => Some(origins.prev_layer.unwrap_or(origins.ua)),
+        WideKeyword::Unset if is_inherited_extra || is_inherited_color_property(property) => {
+            Some(origins.parent)
+        }
+        WideKeyword::Initial | WideKeyword::Unset => None,
+    };
+    let init = matches!(kw, WideKeyword::Initial)
+        .then_some(text_decor_initial)
+        .flatten();
+    super::color_value::copy_computed_color_key(style, src, property, init);
 }

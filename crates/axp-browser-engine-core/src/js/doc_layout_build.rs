@@ -92,7 +92,6 @@ pub(super) fn build_or_update_doc_layout(
     vp: Viewport,
 ) -> DocLayoutEntry {
     let mut prev = prev.filter(|entry| entry.key.same_style_inputs(key));
-    let can_inc = prev.is_some();
     let (prev_key, prev_structure_epoch, prev_old_paint, prev_runs) =
         prev.as_ref().map_or((None, 0, false, 0), |e| {
             (Some(e.key), e.structure_epoch, e.old_paint, e.relayout_runs)
@@ -102,14 +101,13 @@ pub(super) fn build_or_update_doc_layout(
         .as_mut()
         .map_or_else(Arc::default, |e| std::mem::take(&mut e.styles));
     let structure_epoch = state.dom.structure_epoch();
-    let same_layout_inputs = prev_key.is_some_and(|pk| pk.same_layout_inputs(key));
-    let same_structure = prev_key.is_some() && prev_structure_epoch == structure_epoch;
     // Advance only the independent script cursor so paint (frame_state)
     // still sees every style-dirty node since its last repaint.
     let (all_dirty, mut self_roots, child_list_roots) =
         state.dom.take_script_style_dirty_detailed();
-    let full_dirty = all_dirty || !can_inc;
-    let style_only = same_layout_inputs && same_structure && !full_dirty;
+    let full_dirty = all_dirty || prev.is_none();
+    let same_layout_inputs = prev_key.is_some_and(|pk| pk.same_layout_inputs(key));
+    let style_only = same_layout_inputs && prev_structure_epoch == structure_epoch && !full_dirty;
     let has_any_roots = !self_roots.is_empty() || !child_list_roots.is_empty();
     let mut dirty_slots = Vec::new();
     let extra: Vec<&str> = adopted.iter().map(String::as_str).collect();
@@ -166,18 +164,8 @@ pub(super) fn build_or_update_doc_layout(
     let pseudo_styles = precomputed_pseudo_styles
         .unwrap_or_else(|| compute_pseudo_styles(&state.dom, &styles, env, &interaction_state));
     if need_cis {
-        return run_cis_layout(
-            doc_id,
-            state,
-            styles,
-            pseudo_styles,
-            vm_font_faces,
-            vm_images,
-            key,
-            structure_epoch,
-            prev_runs,
-            vp,
-        );
+        #[rustfmt::skip]
+        return run_cis_layout(doc_id, state, styles, pseudo_styles, vm_font_faces, vm_images, key, structure_epoch, prev_runs, vp);
     }
     let child_list_slots: Vec<u32> = child_list_roots.iter().map(|&(s, _)| s).collect();
     let transfer_dirty = if same_layout_inputs && !full_dirty && !restyle.full_restyle {

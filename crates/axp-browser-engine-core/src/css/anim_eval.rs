@@ -15,7 +15,7 @@ use super::anim_eval_props::{
 };
 use super::anim_eval_transitions::{
     TransitionTarget, apply_interpolated_transition, apply_matching_transitions,
-    has_active_transition, matching_active_overrides,
+    has_active_transition, is_discrete_prop, matching_active_overrides,
 };
 pub(super) use super::border_format::try_interp_text_shadow;
 use super::cascade_decl::apply_cascaded_declaration;
@@ -53,7 +53,6 @@ struct TransitionCache {
 thread_local! {
     static IN_FULL_CASCADE: Cell<bool> = const { Cell::new(false) };
     static READ_ONLY_TRANSITIONS: Cell<bool> = const { Cell::new(false) };
-    static PARSER_TRANSITION_CUTOFF: Cell<Option<u32>> = const { Cell::new(None) };
     static TRANSITION_CACHE: RefCell<TransitionCache> = RefCell::new(TransitionCache::default());
     static CURRENT_PARENT_STYLE: RefCell<Option<ComputedStyle>> = const { RefCell::new(None) };
 }
@@ -78,24 +77,6 @@ impl Drop for ReadOnlyTransitionsGuard {
 
 fn read_only_transitions() -> bool {
     READ_ONLY_TRANSITIONS.with(Cell::get)
-}
-
-/// RAII guard preventing transition baselines from being seeded for elements
-/// that appear after a currently executing parser-blocking `<script>` slot.
-pub(crate) struct ParserTransitionCutoffGuard(Option<u32>);
-
-impl ParserTransitionCutoffGuard {
-    /// Enter a parser-script cutoff scope; elements with `slot_index > cutoff` skip transition seeding.
-    pub(crate) fn enter(cutoff: Option<u32>) -> Self {
-        let prev = PARSER_TRANSITION_CUTOFF.with(|cell| cell.replace(cutoff));
-        Self(prev)
-    }
-}
-
-impl Drop for ParserTransitionCutoffGuard {
-    fn drop(&mut self) {
-        PARSER_TRANSITION_CUTOFF.with(|cell| cell.set(self.0));
-    }
 }
 
 pub(super) fn set_current_parent_style(parent: Option<&ComputedStyle>) {
@@ -800,24 +781,6 @@ pub(super) fn text_decor_zero_endpoint(
     let is_zero_len = |l| matches!(l, super::types::Length::Px(px) if px.abs() < 1e-6);
     let (chosen, other) = if t == 0.0 { (l0, l1) } else { (l1, l0) };
     (is_zero_len(chosen) && is_pct(other)).then_some("0%")
-}
-
-pub(super) fn is_discrete_prop(prop: &str) -> bool {
-    matches!(
-        prop,
-        "display"
-            | "visibility"
-            | "position"
-            | "text-decoration-line"
-            | "text-decoration-style"
-            | "text-emphasis-position"
-            | "text-emphasis-style"
-            | "text-underline-position"
-            | "background-image"
-            | "border-collapse"
-            | "dominant-baseline"
-            | "color-interpolation-filters"
-    )
 }
 
 #[cfg(test)]

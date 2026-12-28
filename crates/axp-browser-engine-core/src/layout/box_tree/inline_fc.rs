@@ -3,12 +3,8 @@
 
 use std::sync::Arc;
 
-use crate::css::{
-    ComputedStyle, LineHeight, Position, StyleMap, TextAlign, WhiteSpace, apply_text_transform,
-};
-use crate::layout::text_measure::{
-    measure_line_width_identified, normalize_whitespace_cow, resolve_line_height_px,
-};
+use crate::css::{ComputedStyle, LineHeight, Position, StyleMap, TextAlign, WhiteSpace};
+use crate::layout::text_measure::resolve_line_height_px;
 use crate::layout::tree::InlineRun;
 use crate::shaping_metrics::VariableAxisConfig;
 use crate::text_shaping::TextDirection;
@@ -16,11 +12,14 @@ use crate::text_shaping::TextDirection;
 use super::block_fc::{FontContext, layout_block_box_with_memo, resolve_edges};
 use super::fc::{AvailableSize, ConstraintSpace, FloatSpace, Fragment, PlacedChild, SizingMode};
 use super::inline_boxes::{
-    InlineCloseData, InlineItem, InlineOpenData, InlineSpanTracker, LineStrut, TextRunPaint,
-    attach_inline_floats, compute_justify_extra, compute_line_metrics, flush_inline_cb_oof,
-    font_ascent_descent_for_ref, line_has_content, make_br_item, merge_text_decoration,
-    resolve_inline_baseline_shift, resolve_inline_container_style, resolve_vertical_align_y,
-    transpose_fragment_for_vertical, trim_trailing_space,
+    InlineCloseData, InlineItem, InlineSpanTracker, flush_inline_cb_oof,
+    font_ascent_descent_for_ref, make_br_item, merge_text_decoration,
+    resolve_inline_baseline_shift, resolve_inline_container_style,
+};
+use super::inline_metrics::{
+    LineStrut, attach_inline_floats, compute_justify_extra, compute_line_metrics, emit_text_items,
+    line_has_content, make_inline_open_close, resolve_vertical_align_y,
+    should_skip_collapsible_space, transpose_fragment_for_vertical, trim_trailing_space,
 };
 use super::memo::LayoutMemo;
 use super::positioned_fc::{OutOfFlowEntry, is_abs_containing_block, place_and_record_float};
@@ -416,193 +415,6 @@ fn push_atomic_inline_item(
     });
 }
 
-fn make_inline_open_close(
-    box_id: BoxId,
-    dom_slot: u32,
-    style: &ComputedStyle,
-    space: ConstraintSpace,
-    baseline_shift: f32,
-    is_vertical: bool,
-    fonts: FontContext<'_>,
-) -> (InlineOpenData, InlineCloseData) {
-    let edges = resolve_edges(style, space);
-    let axes = VariableAxisConfig::from_css(style.font_weight, style.font_stretch);
-    let (font_ascent, font_descent, line_height) = fonts.with_font(style, " ", |font, _| {
-        let (asc, desc) = font_ascent_descent_for_ref(font, style.font_size, axes);
-        let lh = resolve_line_height_px(font, style.font_size, axes, style.line_height).max(0.0);
-        (asc, desc, lh)
-    });
-    let (lead, trail, blk_s, blk_e) = if is_vertical {
-        (0, 2, 3, 1)
-    } else {
-        (3, 1, 0, 2)
-    };
-    (
-        InlineOpenData {
-            box_id,
-            dom_slot,
-            margin_left: edges.margin[lead],
-            border_left: edges.border[lead],
-            padding_left: edges.padding[lead],
-            pad_top: edges.padding[blk_s],
-            pad_bottom: edges.padding[blk_e],
-            border_top: edges.border[blk_s],
-            border_bottom: edges.border[blk_e],
-            font_ascent,
-            font_descent,
-            line_height,
-            baseline_shift,
-        },
-        InlineCloseData {
-            box_id,
-            dom_slot,
-            margin_right: edges.margin[trail],
-            border_right: edges.border[trail],
-            padding_right: edges.padding[trail],
-        },
-    )
-}
-
-fn emit_text_items(
-    dom_slot: u32,
-    raw: &str,
-    style: &ComputedStyle,
-    text_decoration: crate::css::TextDecoration,
-    baseline_shift: f32,
-    fonts: FontContext<'_>,
-    out: &mut Vec<InlineItem>,
-) {
-    let transformed = apply_text_transform(raw, style.text_transform);
-    let preserve_ws = matches!(
-        style.white_space,
-        WhiteSpace::Pre | WhiteSpace::PreWrap | WhiteSpace::BreakSpaces
-    );
-    let normalized = normalize_whitespace_cow(&transformed, style.white_space, false);
-    if normalized.is_empty() {
-        return;
-    }
-    let axes = VariableAxisConfig::from_css(style.font_weight, style.font_stretch);
-    let paint = TextRunPaint::from_style(style, text_decoration);
-
-    fonts.with_font(style, &normalized, |font, font_id| {
-        let lh = resolve_line_height_px(font, style.font_size, axes, style.line_height).max(0.0);
-        let (font_ascent, font_descent) = font_ascent_descent_for_ref(font, style.font_size, axes);
-        let segments = normalized.split('\n');
-        for (seg_idx, seg) in segments.enumerate() {
-            if seg_idx > 0 {
-                out.push(InlineItem::Text {
-                    dom_slot,
-                    text: String::new(),
-                    width: 0.0,
-                    line_height: lh,
-                    font_ascent,
-                    font_descent,
-                    baseline_shift,
-                    paint,
-                    is_space: false,
-                    forced_break: true,
-                });
-            }
-            if seg.is_empty() {
-                continue;
-            }
-            if preserve_ws && style.white_space == WhiteSpace::Pre {
-                let w = measure_token_with_font(seg, style, font, font_id, axes);
-                out.push(InlineItem::Text {
-                    dom_slot,
-                    text: seg.to_owned(),
-                    width: w,
-                    line_height: lh,
-                    font_ascent,
-                    font_descent,
-                    baseline_shift,
-                    paint,
-                    is_space: false,
-                    forced_break: false,
-                });
-                continue;
-            }
-            let mut push_tok = |s: &str, is_space: bool| {
-                let w = measure_token_with_font(s, style, font, font_id, axes);
-                out.push(InlineItem::Text {
-                    dom_slot,
-                    text: s.to_owned(),
-                    width: w,
-                    line_height: lh,
-                    font_ascent,
-                    font_descent,
-                    baseline_shift,
-                    paint,
-                    is_space,
-                    forced_break: false,
-                });
-            };
-            let mut start = 0usize;
-            while start < seg.len() {
-                let rest = &seg[start..];
-                let is_ws = rest.starts_with(' ');
-                let len = if is_ws {
-                    rest.find(|c| c != ' ').unwrap_or(rest.len())
-                } else {
-                    rest.find(' ').unwrap_or(rest.len())
-                };
-                let tok = &rest[..len];
-                start += len;
-                if !is_ws && style.white_space != WhiteSpace::NoWrap && !tok.is_ascii() {
-                    let mut p = 0usize;
-                    for (pos, opp) in crate::line_break::find_line_breaks(tok) {
-                        if opp == crate::line_break::BreakOpportunity::Allowed
-                            && pos > p
-                            && pos < tok.len()
-                        {
-                            push_tok(&tok[p..pos], false);
-                            p = pos;
-                        }
-                    }
-                    push_tok(&tok[p..], false);
-                } else {
-                    push_tok(tok, is_ws && !preserve_ws);
-                }
-            }
-        }
-    });
-}
-
-pub(super) fn measure_token(tok: &str, style: &ComputedStyle, fonts: FontContext<'_>) -> f32 {
-    if tok.is_empty() {
-        return 0.0;
-    }
-    let axes = VariableAxisConfig::from_css(style.font_weight, style.font_stretch);
-    fonts.with_font(style, tok, |font, font_id| {
-        measure_token_with_font(tok, style, font, font_id, axes)
-    })
-}
-
-fn measure_token_with_font(
-    tok: &str,
-    style: &ComputedStyle,
-    font: Option<&skrifa::FontRef<'_>>,
-    font_id: Option<crate::fonts::FontId>,
-    axes: VariableAxisConfig,
-) -> f32 {
-    if tok.is_empty() {
-        return 0.0;
-    }
-    let base = measure_line_width_identified(font, font_id, tok, style.font_size, axes);
-    let ls_extra = if style.letter_spacing.is_finite() && style.letter_spacing != 0.0 {
-        style.letter_spacing * tok.chars().count() as f32
-    } else {
-        0.0
-    };
-    let ws_extra = if style.word_spacing.is_finite() && style.word_spacing != 0.0 {
-        let spaces = tok.chars().filter(|&c| c == ' ').count();
-        style.word_spacing * spaces as f32
-    } else {
-        0.0
-    };
-    (base + ls_extra + ws_extra).max(0.0)
-}
-
 pub(super) struct LineBox {
     pub(super) items: Vec<InlineItem>,
     pub(super) y: f32,
@@ -661,9 +473,7 @@ fn break_into_lines(
             continue;
         }
         let adv = item.advance();
-        if item.is_collapsible_space()
-            && super::inline_boxes::should_skip_collapsible_space(&cur_items)
-        {
+        if item.is_collapsible_space() && should_skip_collapsible_space(&cur_items) {
             continue;
         }
         if allow_wrap

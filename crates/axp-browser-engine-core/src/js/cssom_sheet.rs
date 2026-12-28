@@ -8,17 +8,14 @@ use std::collections::HashMap;
 use ecmar::{EcmaResult, Handle, HostData, JsValue, Vm};
 
 use crate::dom::SlabDom;
-use crate::js::doc_layout_cache::{
-    compute_doc_fragment_geom_with_scroll, compute_doc_layout, compute_doc_layout_with_scroll,
-    invalidate_doc_layout_cache,
-};
+use crate::js::doc_layout_cache::invalidate_doc_layout_cache;
 use crate::js::dom_bridge::{check_string_limit, with_bridge};
 use crate::js::ecmar_rt::{
     arg, arg_str, define_accessor, define_method, get_prop, get_this_data, get_this_data_mut,
     get_vm_data, install_host_data_object, js_bool, js_num, js_undef, make_resolved_promise,
     pin_internal_gc_root, range_error, set_prop, set_vm_data, throw_dom_exception, type_error,
 };
-use crate::js::element::{ElementHandle, require_live_handle};
+use crate::js::element::ElementHandle;
 use crate::js::iframe::{read_doc_id, with_doc_dom};
 
 use super::cssom_nested_helpers::{
@@ -692,113 +689,11 @@ fn install_geometry_apis(vm: &mut Vm, doc: Handle, html_el_proto: Handle) -> Ecm
     Ok(())
 }
 
-pub(super) fn el_client_rects_from_layout(
-    vm: &mut Vm,
-    handle: &ElementHandle,
-) -> EcmaResult<Option<Vec<JsValue>>> {
-    let (sx, sy) = with_bridge(vm, |s| s.scroll_to.unwrap_or((0.0, 0.0))).unwrap_or((0.0, 0.0));
-    let frags = compute_doc_layout(vm, handle.doc_id, |_dom, tree| {
-        let frags = tree.inline_fragments(handle.slot);
-        if frags.is_empty() {
-            None
-        } else {
-            Some(
-                frags
-                    .iter()
-                    .map(|r| {
-                        (
-                            f64::from(r.x - sx),
-                            f64::from(r.y - sy),
-                            f64::from(r.width),
-                            f64::from(r.height),
-                        )
-                    })
-                    .collect::<Vec<_>>(),
-            )
-        }
-    })?;
-    let Some(frags) = frags else {
-        return Ok(None);
-    };
-    let mut out = Vec::with_capacity(frags.len());
-    for (x, y, w, h) in frags {
-        out.push(JsValue::from_handle(crate::js::dom_ranges::build_dom_rect(
-            vm, x, y, w, h,
-        )?));
-    }
-    Ok(Some(out))
-}
-
-pub(super) fn el_get_bcr(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
-    let handle = require_live_handle(vm, this)?;
-    let win_scroll = with_bridge(vm, |s| s.scroll_to.unwrap_or((0.0, 0.0))).unwrap_or((0.0, 0.0));
-    let el_scroll = crate::js::dom_extras::ancestor_scroll_offset(vm, handle.doc_id, handle.slot);
-    let layout_scroll = el_scroll.unwrap_or(win_scroll);
-    let bcr_scroll = match el_scroll {
-        Some((ex, ey)) => (win_scroll.0 + ex, win_scroll.1 + ey),
-        None => win_scroll,
-    };
-    let rect_opt = compute_doc_fragment_geom_with_scroll(
-        vm,
-        handle.doc_id,
-        handle.slot,
-        layout_scroll,
-        |dom, geom| {
-            if let Some(g) = geom {
-                let r = g.bounding_client_rect(bcr_scroll.0, bcr_scroll.1);
-                return (
-                    Some((
-                        f64::from(r.x),
-                        f64::from(r.y),
-                        f64::from(r.width),
-                        f64::from(r.height),
-                    )),
-                    false,
-                );
-            }
-            let mut cur = dom.get(handle.slot).map(|n| n.parent);
-            let mut is_svg_child = false;
-            let mut steps = 0usize;
-            while let Some(anc) = cur
-                && anc != crate::dom::NO_NODE
-                && steps < 64
-            {
-                let Some(node) = dom.get(anc) else { break };
-                if node.tag().is_some_and(|t| t.eq_ignore_ascii_case("svg")) {
-                    is_svg_child = true;
-                    break;
-                }
-                cur = (node.parent != anc).then_some(node.parent);
-                steps += 1;
-            }
-            (None, is_svg_child)
-        },
-    )?;
-    let (x, y, w, h) = match rect_opt {
-        (Some(rect), _) => rect,
-        (None, true) => {
-            compute_doc_layout_with_scroll(vm, handle.doc_id, layout_scroll, |_dom, tree| {
-                tree.bounding_client_rect(handle.slot, bcr_scroll.0, bcr_scroll.1)
-                    .map_or((0.0, 0.0, 0.0, 0.0), |r| {
-                        (
-                            f64::from(r.x),
-                            f64::from(r.y),
-                            f64::from(r.width),
-                            f64::from(r.height),
-                        )
-                    })
-            })?
-        }
-        (None, false) => (0.0, 0.0, 0.0, 0.0),
-    };
-    let obj = crate::js::dom_ranges::build_dom_rect(vm, x, y, w, h)?;
-    Ok(JsValue::from_handle(obj))
-}
-
 #[cfg(test)]
 use super::cssom_hit::is_null_offset_parent_element;
 pub(super) use super::cssom_hit::{
-    doc_element_from_point, doc_elements_from_point, el_metric, el_offset_parent, opt_handle_to_js,
+    doc_element_from_point, doc_elements_from_point, el_client_rects_from_layout, el_get_bcr,
+    el_metric, el_offset_parent, opt_handle_to_js,
 };
 
 #[cfg(test)]

@@ -1,6 +1,7 @@
 //! Unified layout box tree and common formatting-context interfaces.
 
 mod block_fc;
+mod block_fc_flow;
 mod build;
 mod build_meta;
 mod build_pseudo;
@@ -17,7 +18,9 @@ mod fragment_geom;
 mod grid_abspos;
 mod inline_boxes;
 mod inline_fc;
+mod inline_metrics;
 mod intrinsic_sizing;
+mod intrinsic_sizing_inline;
 #[cfg(test)]
 mod intrinsic_sizing_tests;
 #[cfg(test)]
@@ -27,6 +30,7 @@ mod multicol_config;
 mod multicol_fc;
 mod positioned_fc;
 mod replaced_fc;
+mod replaced_fc_helpers;
 #[cfg(test)]
 mod site_box_tests;
 mod sizing;

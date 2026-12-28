@@ -4,8 +4,9 @@ use ecmar::{EcmaResult, JsValue, Vm};
 
 use crate::js::doc_layout_cache::{
     compute_doc_fragment_geom, compute_doc_fragment_geom_with_scroll,
-    compute_doc_fragment_query_with_scroll, compute_doc_layout,
+    compute_doc_fragment_query_with_scroll, compute_doc_layout, compute_doc_layout_with_scroll,
 };
+use crate::js::dom_bridge::with_bridge;
 use crate::js::dom_extras::ancestor_scroll_offset;
 use crate::js::ecmar_rt::{arg, js_null, js_num};
 use crate::js::element::{ElementHandle, make_element_object, require_live_handle};
@@ -142,4 +143,107 @@ pub(super) fn doc_elements_from_point(
     Ok(JsValue::from_handle(
         crate::js::class_list::alloc_dom_collection(vm, vals)?,
     ))
+}
+
+pub(super) fn el_client_rects_from_layout(
+    vm: &mut Vm,
+    handle: &ElementHandle,
+) -> EcmaResult<Option<Vec<JsValue>>> {
+    let (sx, sy) = with_bridge(vm, |s| s.scroll_to.unwrap_or((0.0, 0.0))).unwrap_or((0.0, 0.0));
+    let frags = compute_doc_layout(vm, handle.doc_id, |_dom, tree| {
+        let frags = tree.inline_fragments(handle.slot);
+        if frags.is_empty() {
+            None
+        } else {
+            Some(
+                frags
+                    .iter()
+                    .map(|r| {
+                        (
+                            f64::from(r.x - sx),
+                            f64::from(r.y - sy),
+                            f64::from(r.width),
+                            f64::from(r.height),
+                        )
+                    })
+                    .collect::<Vec<_>>(),
+            )
+        }
+    })?;
+    let Some(frags) = frags else {
+        return Ok(None);
+    };
+    let mut out = Vec::with_capacity(frags.len());
+    for (x, y, w, h) in frags {
+        out.push(JsValue::from_handle(crate::js::dom_ranges::build_dom_rect(
+            vm, x, y, w, h,
+        )?));
+    }
+    Ok(Some(out))
+}
+
+pub(super) fn el_get_bcr(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
+    let handle = require_live_handle(vm, this)?;
+    let win_scroll = with_bridge(vm, |s| s.scroll_to.unwrap_or((0.0, 0.0))).unwrap_or((0.0, 0.0));
+    let el_scroll = ancestor_scroll_offset(vm, handle.doc_id, handle.slot);
+    let layout_scroll = el_scroll.unwrap_or(win_scroll);
+    let bcr_scroll = match el_scroll {
+        Some((ex, ey)) => (win_scroll.0 + ex, win_scroll.1 + ey),
+        None => win_scroll,
+    };
+    let rect_opt = compute_doc_fragment_geom_with_scroll(
+        vm,
+        handle.doc_id,
+        handle.slot,
+        layout_scroll,
+        |dom, geom| {
+            if let Some(g) = geom {
+                let r = g.bounding_client_rect(bcr_scroll.0, bcr_scroll.1);
+                return (
+                    Some((
+                        f64::from(r.x),
+                        f64::from(r.y),
+                        f64::from(r.width),
+                        f64::from(r.height),
+                    )),
+                    false,
+                );
+            }
+            let mut cur = dom.get(handle.slot).map(|n| n.parent);
+            let mut is_svg_child = false;
+            let mut steps = 0usize;
+            while let Some(anc) = cur
+                && anc != crate::dom::NO_NODE
+                && steps < 64
+            {
+                let Some(node) = dom.get(anc) else { break };
+                if node.tag().is_some_and(|t| t.eq_ignore_ascii_case("svg")) {
+                    is_svg_child = true;
+                    break;
+                }
+                cur = (node.parent != anc).then_some(node.parent);
+                steps += 1;
+            }
+            (None, is_svg_child)
+        },
+    )?;
+    let (x, y, w, h) = match rect_opt {
+        (Some(rect), _) => rect,
+        (None, true) => {
+            compute_doc_layout_with_scroll(vm, handle.doc_id, layout_scroll, |_dom, tree| {
+                tree.bounding_client_rect(handle.slot, bcr_scroll.0, bcr_scroll.1)
+                    .map_or((0.0, 0.0, 0.0, 0.0), |r| {
+                        (
+                            f64::from(r.x),
+                            f64::from(r.y),
+                            f64::from(r.width),
+                            f64::from(r.height),
+                        )
+                    })
+            })?
+        }
+        (None, false) => (0.0, 0.0, 0.0, 0.0),
+    };
+    let obj = crate::js::dom_ranges::build_dom_rect(vm, x, y, w, h)?;
+    Ok(JsValue::from_handle(obj))
 }

@@ -553,3 +553,55 @@ fn flush_anon_row(
     }
     run.clear();
 }
+
+/// Wrap consecutive orphaned table-part children in an anonymous table wrapper box.
+pub(super) fn wrap_orphaned_table_parts(
+    tree: &mut BoxTree,
+    children: Vec<BoxId>,
+    wrapper_kind: BoxKind,
+    fc: FormattingContext,
+) -> Vec<BoxId> {
+    let mut out = Vec::with_capacity(children.len());
+    let mut table_run: Vec<BoxId> = Vec::new();
+    for cid in children {
+        let is_part = tree.get(cid).is_some_and(|n| n.kind.is_table_part());
+        if is_part {
+            table_run.push(cid);
+        } else {
+            flush_anon_wrapper(tree, &mut table_run, &mut out, wrapper_kind, fc);
+            out.push(cid);
+        }
+    }
+    flush_anon_wrapper(tree, &mut table_run, &mut out, wrapper_kind, fc);
+    out
+}
+
+fn flush_anon_wrapper(
+    tree: &mut BoxTree,
+    run: &mut Vec<BoxId>,
+    out: &mut Vec<BoxId>,
+    kind: BoxKind,
+    fc: FormattingContext,
+) {
+    if run.is_empty() {
+        return;
+    }
+    let wrapper = super::tree::LayoutBoxNode {
+        dom_slot: None,
+        slot_generation: 0,
+        kind,
+        formatting_context: fc,
+        is_bfc: kind == BoxKind::Table,
+        out_of_flow: None,
+        float: crate::css::Float::None,
+        pseudo: None,
+        text: None,
+        parent: None,
+        children: 0..0,
+    };
+    if let Some(id) = tree.alloc(wrapper) {
+        tree.set_children(id, run);
+        out.push(id);
+    }
+    run.clear();
+}
