@@ -254,26 +254,22 @@ pub(super) fn apply_container_filters(
         if !is_filter && !is_color4_property(decl.property.as_ref()) {
             continue;
         }
+        if !decl.has_var && !decl.flags.has(DeclFlags::HAS_CQ_UNIT) {
+            continue;
+        }
         let resolved;
         let value = if decl.has_var {
             let Some(v) = resolve_decl_var_cached(decl, props, var_cache.as_deref_mut()) else {
                 continue;
             };
+            if !super::cascade_decl::contains_cq_unit(&v) {
+                continue;
+            }
             resolved = v;
             resolved.as_ref()
         } else {
             decl.value.as_ref()
         };
-        let lower = value.to_ascii_lowercase();
-        if !(lower.contains("cqw")
-            || lower.contains("cqh")
-            || lower.contains("cqi")
-            || lower.contains("cqb")
-            || lower.contains("cqmin")
-            || lower.contains("cqmax"))
-        {
-            continue;
-        }
         if !is_filter {
             super::color_value::apply_container_color(
                 style,

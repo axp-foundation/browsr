@@ -7,7 +7,7 @@ use super::cascade_decl::{
     CascadeOrigins, apply_container_filters, apply_with_vars, resolves_first,
 };
 use super::custom_props::CustomPropScope;
-use super::types::{ComputedStyle, Declaration, InheritedFlags, Length};
+use super::types::{ComputedStyle, DeclFlags, Declaration, InheritedFlags, Length};
 use super::units::LengthContext;
 
 /// Cascade layer identity tuple `(importance, layer_kind, rank)`.
@@ -224,13 +224,16 @@ pub(super) fn apply_layered_decls(
     mut var_cache: Option<&mut VarResolveCache>,
     filter: impl Fn(&Declaration) -> bool,
 ) {
+    let any_revert_layer = decls
+        .iter()
+        .any(|(_, d)| d.flags.has(DeclFlags::IS_REVERT_LAYER));
     let mut cur_layer: Option<LayerKey> = None;
     let mut prev_layer: Option<ComputedStyle> = None;
     for &(layer_key, decl) in decls {
         if !filter(decl) {
             continue;
         }
-        if cur_layer != Some(layer_key) {
+        if any_revert_layer && cur_layer != Some(layer_key) {
             if cur_layer.is_some() {
                 prev_layer = Some(style.clone());
             }
@@ -240,8 +243,8 @@ pub(super) fn apply_layered_decls(
             parent,
             ua,
             prev_layer: decl
-                .normalized_value
-                .eq_ignore_ascii_case("revert-layer")
+                .flags
+                .has(DeclFlags::IS_REVERT_LAYER)
                 .then_some(prev_layer.as_ref())
                 .flatten(),
         };

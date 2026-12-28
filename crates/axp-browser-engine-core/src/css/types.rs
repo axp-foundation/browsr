@@ -715,6 +715,8 @@ impl DeclFlags {
     pub(super) const IS_ANIMATION: u8 = 1 << 3;
     pub(super) const RARE_USE_RAW: u8 = 1 << 4;
     pub(super) const IS_INLINE: u8 = 1 << 5;
+    pub(super) const HAS_CQ_UNIT: u8 = 1 << 6;
+    pub(super) const IS_REVERT_LAYER: u8 = 1 << 7;
 
     pub(super) const fn from_bits(bits: u8) -> Self {
         Self(bits)

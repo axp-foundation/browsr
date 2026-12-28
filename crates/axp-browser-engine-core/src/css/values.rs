@@ -6,6 +6,9 @@ use super::units::{LengthContext, parse_length_percentage, parse_number};
 const MAX_GRADIENT_STOPS: usize = 32;
 
 pub(super) fn split_top_level_commas(src: &str) -> Vec<&str> {
+    if !src.as_bytes().contains(&b',') {
+        return vec![src.trim()];
+    }
     let mut out = Vec::new();
     let mut depth = 0usize;
     let mut start = 0usize;

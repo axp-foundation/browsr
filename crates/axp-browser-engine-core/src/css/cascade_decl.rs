@@ -210,6 +210,33 @@ fn display_enum_from_canonical(norm: &str) -> super::types::Display {
     }
 }
 
+/// Return `true` when `s` contains an ASCII container-query length unit (`cqw`, `cqh`, `cqi`,
+/// `cqb`, `cqmin`, or `cqmax`) case-insensitively without allocating.
+pub(super) fn contains_cq_unit(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    if bytes.len() < 3 {
+        return false;
+    }
+    let mut i = 0;
+    while i + 2 < bytes.len() {
+        if bytes[i].eq_ignore_ascii_case(&b'c') && bytes[i + 1].eq_ignore_ascii_case(&b'q') {
+            let tail = &bytes[i + 2..];
+            let next = tail[0].to_ascii_lowercase();
+            if matches!(next, b'w' | b'h' | b'i' | b'b') {
+                return true;
+            }
+            if tail.len() >= 3
+                && (tail[..3].eq_ignore_ascii_case(b"min")
+                    || tail[..3].eq_ignore_ascii_case(b"max"))
+            {
+                return true;
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
 /// Build a [`Declaration`] with pre-resolved longhand id, CSS-wide keyword, and dispatch flags.
 pub(super) fn build_declaration(
     property: Arc<str>,
@@ -246,6 +273,12 @@ pub(super) fn build_declaration(
         }
         if is_rare_raw_property(prop) {
             bits |= DeclFlags::RARE_USE_RAW;
+        }
+        if !has_var && normalized_value.eq_ignore_ascii_case("revert-layer") {
+            bits |= DeclFlags::IS_REVERT_LAYER;
+        }
+        if !has_var && contains_cq_unit(&normalized_value) {
+            bits |= DeclFlags::HAS_CQ_UNIT;
         }
     }
     let need_longhand =
@@ -1539,5 +1572,48 @@ mod tests {
                 .and_then(|m| m.get("row-gap")),
             None
         );
+    }
+
+    #[test]
+    fn contains_cq_unit_and_decl_flags() {
+        assert!(super::contains_cq_unit("10cqw"));
+        assert!(super::contains_cq_unit("calc(5CQH + 1px)"));
+        assert!(super::contains_cq_unit("2cqi"));
+        assert!(super::contains_cq_unit("3cqb"));
+        assert!(super::contains_cq_unit("4cqmin"));
+        assert!(super::contains_cq_unit("5CQMAX"));
+        assert!(!super::contains_cq_unit("10px"));
+        assert!(!super::contains_cq_unit("cq"));
+        assert!(!super::contains_cq_unit("cqx"));
+
+        let cq_decl = super::build_declaration(
+            Arc::from("filter"),
+            Arc::from("blur(2cqw)"),
+            Arc::from("blur(2cqw)"),
+            false,
+            false,
+        );
+        assert!(cq_decl.flags.has(super::DeclFlags::HAS_CQ_UNIT));
+        assert!(!cq_decl.flags.has(super::DeclFlags::IS_REVERT_LAYER));
+
+        let rev_decl = super::build_declaration(
+            Arc::from("color"),
+            Arc::from("revert-layer"),
+            Arc::from("revert-layer"),
+            false,
+            false,
+        );
+        assert!(rev_decl.flags.has(super::DeclFlags::IS_REVERT_LAYER));
+        assert!(!rev_decl.flags.has(super::DeclFlags::HAS_CQ_UNIT));
+
+        let plain_decl = super::build_declaration(
+            Arc::from("color"),
+            Arc::from("red"),
+            Arc::from("red"),
+            false,
+            false,
+        );
+        assert!(!plain_decl.flags.has(super::DeclFlags::HAS_CQ_UNIT));
+        assert!(!plain_decl.flags.has(super::DeclFlags::IS_REVERT_LAYER));
     }
 }
