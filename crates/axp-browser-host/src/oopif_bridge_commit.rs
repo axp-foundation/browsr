@@ -258,6 +258,7 @@ impl OopifProcessPoolBridge {
                 parent_length,
                 viewport_size,
                 &filtered_referrer,
+                self.first_child_attention(parent_frame_id).await,
                 &top_url,
                 final_url,
                 html,

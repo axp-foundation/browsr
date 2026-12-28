@@ -7,6 +7,8 @@ mod agent_pool;
 mod agent_ports;
 mod agent_routing;
 mod agent_routing_dispatch;
+#[cfg(test)]
+mod attention_tests;
 mod autofocus;
 mod bench;
 mod bench_agent_tick;
@@ -58,6 +60,7 @@ mod navigation;
 mod oopif_grandchild;
 mod oopif_routing;
 mod oopif_wire;
+mod page_attention;
 #[cfg(test)]
 mod page_scroll_tests;
 mod page_select;

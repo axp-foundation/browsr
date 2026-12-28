@@ -132,6 +132,12 @@ impl<A: EngineAdapter + 'static> LiveTabScheduler<A> {
     #[must_use]
     pub fn new(state: Arc<BrowserServerState<A>>, window_id: Option<u64>) -> Self {
         let active_tab_id = window_id.and_then(|wid| state.active_tab_id(wid));
+        let _ = state.with_ui_state(|ui| {
+            ui.set_page_window(crate::server::ui_state::PageWindow {
+                window_id,
+                ..ui.page_window()
+            });
+        });
         let (bg_tx, bg_rx) = mpsc::unbounded_channel();
         Self {
             state,
@@ -176,6 +182,7 @@ impl<A: EngineAdapter + 'static> LiveTabScheduler<A> {
             self.state.adapter().cancel_all_fetches(fid).await;
         }
         self.refresh_active_tab(now);
+        self.follow_page_focus();
         let touched = self.state.take_touched_tabs();
         touched.into_iter().for_each(|id| self.wake_tab(id));
     }
@@ -222,6 +229,17 @@ impl<A: EngineAdapter + 'static> LiveTabScheduler<A> {
                 if entry.next_due_at.is_some() || entry.had_pending_raf {
                     entry.wake(now);
                 }
+            }
+        }
+    }
+
+    /// Wake each page that does not know yet what the user sees of it.
+    pub fn follow_page_focus(&mut self) {
+        let now = Instant::now();
+        for (&tab_id, entry) in &mut self.tabs {
+            let live = self.state.page_attention(tab_id);
+            if entry.attention.is_some_and(|known| known != live) {
+                entry.wake(now);
             }
         }
     }

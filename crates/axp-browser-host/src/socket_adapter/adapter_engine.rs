@@ -56,6 +56,14 @@ impl EngineAdapter for SocketPairAdapter {
         self.with_windows(|windows| windows.set_history(tab_id, context));
     }
 
+    async fn set_first_attention(
+        &self,
+        tab_id: u64,
+        attention: axp_browser_ipc::WirePageAttention,
+    ) {
+        self.with_windows(|windows| windows.set_attention(tab_id, attention));
+    }
+
     async fn set_window_opener_url(&self, tab_id: u64, url: Option<String>) {
         self.with_windows(|windows| windows.set_opener_url(tab_id, url));
     }
@@ -299,8 +307,9 @@ impl EngineAdapter for SocketPairAdapter {
         advance_ms: u64,
         run_raf: bool,
         document_epoch: Option<u64>,
+        attention: Option<axp_browser_ipc::WirePageAttention>,
     ) -> Result<crate::adapter::FrameTickResult, HostError> {
-        self.tick_frame_adapter_result(frame_id, advance_ms, run_raf, document_epoch)
+        self.tick_frame_adapter_result(frame_id, advance_ms, run_raf, document_epoch, attention)
             .await
     }
     async fn fetch_and_push_subresources(

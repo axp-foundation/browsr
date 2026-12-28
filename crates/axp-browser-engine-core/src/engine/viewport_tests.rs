@@ -181,6 +181,7 @@ fn a_resize_message_resizes_an_iframe_of_another_process() {
         viewport_width: 400,
         viewport_height: 300,
         referrer: String::new(),
+        attention: axp_browser_ipc::WirePageAttention::Visible,
         url: "https://c.example/child".to_owned(),
         html,
         top_url: "https://a.example/top".to_owned(),

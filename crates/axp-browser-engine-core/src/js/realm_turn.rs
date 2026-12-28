@@ -221,6 +221,7 @@ impl FrameJsRealm {
     ) -> Result<JsRunOutcome, CoreEngineError> {
         if let Some(realm) = self.realm.as_mut() {
             crate::js::viewport_events::note_new_viewports(realm.vm_mut());
+            crate::js::focus_forms::note_first_attention(realm.vm_mut());
             crate::js::focus_forms::publish_selection(realm.vm_mut());
         }
         let canvas_frames = if snapshot_canvas {

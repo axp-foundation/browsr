@@ -280,7 +280,7 @@ mod tests {
             }),
             name: "popup".to_owned(),
             opened_by_page: true,
-            history: WireHistoryContext::default(),
+            ..WireWindowContext::default()
         });
         assert_eq!(tree.opener(), Some(opener));
         assert_eq!(tree.name(0), "popup");

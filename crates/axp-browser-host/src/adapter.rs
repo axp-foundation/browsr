@@ -347,6 +347,7 @@ pub trait EngineAdapter: Send + Sync {
         _advance_ms: u64,
         _run_raf: bool,
         _document_epoch: Option<u64>,
+        _attention: Option<axp_browser_ipc::WirePageAttention>,
     ) -> impl Future<Output = Result<FrameTickResult, HostError>> + Send {
         async move {
             Ok(FrameTickResult {
@@ -448,6 +449,15 @@ pub trait EngineAdapter: Send + Sync {
         &self,
         _tab_id: u64,
         _context: axp_browser_ipc::WireHistoryContext,
+    ) -> impl Future<Output = ()> + Send {
+        async {}
+    }
+
+    /// Set what the user sees of the next document of `tab_id` when its first script runs.
+    fn set_first_attention(
+        &self,
+        _tab_id: u64,
+        _attention: axp_browser_ipc::WirePageAttention,
     ) -> impl Future<Output = ()> + Send {
         async {}
     }

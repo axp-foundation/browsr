@@ -74,6 +74,7 @@ pub struct EngineFrameTree {
     pub(crate) page_scroll: (f32, f32),
     /// Windows in other tabs that belong to this page.
     pub(super) windows: super::related_windows::RelatedWindows,
+    pub(super) page_focus: super::page_attention::PageFocus,
 }
 
 impl Default for EngineFrameTree {
@@ -119,6 +120,7 @@ impl EngineFrameTree {
             next_nested_doc_id: 0,
             page_scroll: (0.0, 0.0),
             windows: super::related_windows::RelatedWindows::default(),
+            page_focus: Default::default(),
         }
     }
 
@@ -366,6 +368,7 @@ impl EngineFrameTree {
             next_nested_doc_id: self.next_nested_doc_id,
             page_scroll: (0.0, 0.0),
             windows: self.windows.clone(),
+            page_focus: self.focus_for_agent(),
         }
     }
 
@@ -495,6 +498,7 @@ impl EngineFrameTree {
             node.referrer = source.referrer;
             node.referrer_policy = source.referrer_policy;
         }
+        self.set_attention(source.window.attention);
         self.set_window_context(source.window);
     }
 

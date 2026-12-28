@@ -351,6 +351,15 @@ impl EngineAdapter for MultiProcessEngine {
         state.windows.open(tab_id, opener_tab_id, context);
     }
 
+    async fn set_first_attention(
+        &self,
+        tab_id: u64,
+        attention: axp_browser_ipc::WirePageAttention,
+    ) {
+        let mut state = self.state.lock().await;
+        state.windows.set_attention(tab_id, attention);
+    }
+
     async fn set_window_opener_url(&self, tab_id: u64, url: Option<String>) {
         self.state.lock().await.windows.set_opener_url(tab_id, url);
     }
@@ -580,6 +589,7 @@ impl EngineAdapter for MultiProcessEngine {
         advance_ms: u64,
         run_raf: bool,
         document_epoch: Option<u64>,
+        attention: Option<axp_browser_ipc::WirePageAttention>,
     ) -> Result<crate::adapter::FrameTickResult, HostError> {
         let (_, route) = self.route_for_frame(frame_id).await?;
         let mut out = EngineAdapter::tick_frame(
@@ -588,6 +598,7 @@ impl EngineAdapter for MultiProcessEngine {
             advance_ms,
             run_raf,
             document_epoch,
+            attention,
         )
         .await?;
         out.frame_id = frame_id;

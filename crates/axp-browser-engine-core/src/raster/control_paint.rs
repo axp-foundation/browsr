@@ -308,7 +308,7 @@ pub(super) fn paint_form_control_text(
         );
         paint_text_box(ctx, &line.text, text_box, line_rect, scale_min, resources);
     }
-    if is_focused {
+    if is_focused && !resources.hides_caret {
         let caret_color = super::selection_paint::caret_color(b.slot_index, b.color, resources);
         if let Some(paint) = color_with_opacity(caret_color, b.opacity) {
             ctx.set_paint(paint);

@@ -1,14 +1,14 @@
 //! Interactive pointer, wheel, keyboard, and text input dispatch for [`CoreRenderer`].
 
-use axp_browser_ipc::{RendererToHost, WireInputEvent, WireInputOutcome};
+use axp_browser_ipc::{RendererToHost, WireInputEvent, WireInputOutcome, WirePageAttention};
 
 use crate::error::CoreEngineError;
 use crate::js::activation::{Mouse, UserEvent};
 use crate::layout::HitTestOutcome;
 
-use super::child_frames::{ChildElement, Target, child_by_frame, locate};
+use super::child_frames::{ChildElement, ChildStore, Target, child_by_frame, locate};
 use super::frame_state::FrameState;
-use super::input_context::{ElementRef, InputContext, restyle_for_interaction};
+use super::input_context::{ElementRef, InputContext, bump_version, restyle_for_interaction};
 use super::renderer::CoreRenderer;
 
 impl CoreRenderer {
@@ -57,6 +57,7 @@ impl CoreRenderer {
             WireInputEvent::KeyDown { key } => input.key_down(&key),
             WireInputEvent::Blur => input.blur(),
             WireInputEvent::PointerLeave => input.pointer_leave(),
+            WireInputEvent::PageFocus { focused } => input.page_focus(focused),
             WireInputEvent::KeyUp { key } => input.key_up(&key),
             WireInputEvent::Modifiers(modifiers) => {
                 input.frame.keys.modifiers = modifiers;
@@ -258,6 +259,15 @@ impl InputContext<'_> {
                 .or_else(|| element.child.is_some().then(|| element.clone()));
             self.set_focus(next.as_ref());
         }
+        let in_agent = matches!(
+            element.child.as_ref().map(|child| &child.store),
+            Some(ChildStore::Agent(_))
+        );
+        if !sent.focus_moved || (in_agent && self.frame.child_input.focused.is_none()) {
+            let tree = &mut self.frame.frame_tree;
+            let page = tree.current_doc_frame_id();
+            tree.focus_frame(element.child.as_ref().map_or(page, |child| child.frame_id));
+        }
         if let Some(old) = old_focus {
             self.blur_other_realm(old, Some(&element));
         }
@@ -289,6 +299,21 @@ impl InputContext<'_> {
             restyle_for_interaction(self.frame);
         }
         self.outcome(down.is_some() && (self.frame.js_actor.is_some() || self.focused().is_some()))
+    }
+
+    /// Follow the keyboard focus of the browser window. A page that no window shows gets none.
+    fn page_focus(&mut self, focused: bool) -> WireInputOutcome {
+        let tree = &mut self.frame.frame_tree;
+        let next = if focused {
+            WirePageAttention::Focused
+        } else {
+            WirePageAttention::Visible
+        };
+        let changed = tree.attention() != WirePageAttention::Hidden && tree.set_attention(next);
+        if changed && self.focused().is_some() {
+            bump_version(self.frame);
+        }
+        self.outcome(changed)
     }
 
     /// Take the focus away, because a frame of another process has it now.

@@ -5,6 +5,7 @@ mod animate_effect;
 mod animate_interp;
 mod animate_transitions;
 mod aria_reflect;
+mod attention;
 mod clipboard;
 mod dialogs;
 mod dom_tools;
@@ -36,6 +37,9 @@ mod window_env;
 
 pub(crate) use animate::element_animate;
 pub(crate) use animate_transitions::{document_get_animations, element_get_animations};
+pub(crate) use attention::{
+    document_has_focus, focus_document, note_first_attention, run_attention_steps,
+};
 pub(crate) use clipboard::{ClipboardKind, copy_by_key, offer_paste};
 pub(crate) use dialogs::{MAX_DIALOG_EVENTS, drain_vm_dialogs};
 pub(crate) use dom_tools::{document_create_tree_walker, set_tree_walker_proto};
@@ -45,8 +49,8 @@ pub(crate) use editing::{
 #[cfg(test)]
 pub(crate) use focus::focus_active_iframe_count;
 pub(crate) use focus::{
-    FocusChange, blur_document, commit_user_edit, dispatch_invoker_command, evict_doc_focus,
-    evict_doc_selection, focus_element, note_user_edit, take_focus_change,
+    FocusCause, FocusChange, blur_document, commit_user_edit, dispatch_invoker_command,
+    evict_doc_focus, evict_doc_selection, focus_element, note_user_edit, take_focus_change,
 };
 #[cfg(test)]
 pub(crate) use forms::form_control_state_counts;

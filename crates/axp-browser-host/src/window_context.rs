@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use axp_browser_ipc::{WireHistoryContext, WireWindowContext};
+use axp_browser_ipc::{WireHistoryContext, WirePageAttention, WireWindowContext};
 
 use crate::process_pool::origin_from_url;
 
@@ -122,6 +122,11 @@ impl WindowContexts {
     /// Set the place in the session history for the next document of `tab_id`.
     pub(crate) fn set_history(&mut self, tab_id: u64, history: WireHistoryContext) {
         self.0.entry(tab_id).or_default().context.history = history;
+    }
+
+    /// Set what the user sees of the next document of `tab_id`.
+    pub(crate) fn set_attention(&mut self, tab_id: u64, attention: WirePageAttention) {
+        self.0.entry(tab_id).or_default().context.attention = attention;
     }
 
     /// Return the context for the document at `url`, and record its opener policy.

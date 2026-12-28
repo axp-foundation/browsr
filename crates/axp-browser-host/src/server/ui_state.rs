@@ -29,9 +29,32 @@ pub struct HostUiState {
     viewport_width: u32,
     viewport_height: u32,
     page_size: (u32, u32),
+    page_window: PageWindow,
     attached: bool,
     view_epoch: u64,
     cached_capture: Option<(u64, String, String)>,
+}
+
+/// Window that shows the pages of the browser.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PageWindow {
+    /// Window whose active tab the user sees. `None` when no window is open, so that every page
+    /// runs as if the user looks at it.
+    pub(crate) window_id: Option<u64>,
+    /// A part of the window is on the screen.
+    pub(crate) visible: bool,
+    /// Keys go to the page.
+    pub(crate) focused: bool,
+}
+
+impl Default for PageWindow {
+    fn default() -> Self {
+        Self {
+            window_id: None,
+            visible: true,
+            focused: true,
+        }
+    }
 }
 
 impl Default for HostUiState {
@@ -60,6 +83,7 @@ impl HostUiState {
             viewport_width,
             viewport_height,
             page_size: (DEFAULT_VIEWPORT_WIDTH, DEFAULT_VIEWPORT_HEIGHT),
+            page_window: PageWindow::default(),
             attached: false,
             view_epoch: 1,
             cached_capture: None,
@@ -94,6 +118,16 @@ impl HostUiState {
     /// Store the size of the page area. Returns `false` when it stays the same.
     pub fn set_page_size(&mut self, size: (u32, u32)) -> bool {
         std::mem::replace(&mut self.page_size, size) != size
+    }
+
+    /// Return the window that shows the pages.
+    pub(crate) const fn page_window(&self) -> PageWindow {
+        self.page_window
+    }
+
+    /// Store the window that shows the pages.
+    pub(crate) const fn set_page_window(&mut self, window: PageWindow) {
+        self.page_window = window;
     }
 
     /// Current monotonic UI state revision.

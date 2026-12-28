@@ -4,6 +4,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use axp_browser_ipc::WirePageAttention;
+
 use crate::adapter::{EngineAdapter, FrameTickResult};
 use crate::commands::MAX_SCRIPT_REDIRECTS;
 use crate::error::HostError;
@@ -35,6 +37,8 @@ pub(crate) struct TabClockEntry {
     pub(crate) running: Option<u64>,
     /// Something woke the tab while its turn ran.
     pub(crate) woken: bool,
+    /// What the user sees of the page, as its last turn told it.
+    pub(crate) attention: Option<WirePageAttention>,
 }
 
 impl TabClockEntry {
@@ -52,6 +56,7 @@ impl TabClockEntry {
             consecutive_tick_failures: 0,
             running: None,
             woken: false,
+            attention: None,
         }
     }
 
@@ -105,6 +110,7 @@ pub struct TabTurn {
     advance_ms: u64,
     run_raf: bool,
     had_raf_before: bool,
+    attention: WirePageAttention,
 }
 
 /// Answer of the renderer to one turn.
@@ -137,6 +143,7 @@ impl<A: EngineAdapter + 'static> LiveTabScheduler<A> {
                         turn.advance_ms,
                         turn.run_raf,
                         Some(turn.tab.document_epoch),
+                        Some(turn.attention),
                     )
                     .await;
                 let _ = tx.send(LiveBgEvent::TurnEnded(Box::new((turn, result))));
@@ -155,6 +162,7 @@ impl<A: EngineAdapter + 'static> LiveTabScheduler<A> {
                 turn.advance_ms,
                 turn.run_raf,
                 Some(turn.tab.document_epoch),
+                Some(turn.attention),
             )
             .await;
         self.finish_turn(turn, result).await
@@ -179,6 +187,8 @@ impl<A: EngineAdapter + 'static> LiveTabScheduler<A> {
             entry.reset_for_new_document(tab.root_frame_id, tab.document_epoch, started);
         }
         let number = NEXT_TURN.fetch_add(1, Ordering::Relaxed);
+        let attention = self.state.page_attention(tab_id);
+        entry.attention = Some(attention);
         entry.running = Some(number);
         entry.woken = false;
         entry.next_due_at = None;
@@ -189,6 +199,7 @@ impl<A: EngineAdapter + 'static> LiveTabScheduler<A> {
                 .last_raf_at
                 .is_none_or(|last| started >= last + raf_interval),
             had_raf_before: entry.had_pending_raf,
+            attention,
             started,
             tab,
         })

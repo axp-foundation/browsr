@@ -115,6 +115,7 @@ impl CoreRenderer {
                 viewport_width,
                 viewport_height,
                 referrer,
+                attention,
                 url,
                 html,
                 top_url,
@@ -129,6 +130,7 @@ impl CoreRenderer {
                 viewport_width,
                 viewport_height,
                 referrer,
+                attention,
                 url,
                 html,
                 top_url,
@@ -334,7 +336,11 @@ impl CoreRenderer {
                 advance_ms,
                 run_raf,
                 document_epoch,
-            } => self.tick_document(frame_id, document_epoch, advance_ms, run_raf),
+                attention,
+            } => {
+                self.set_page_attention(frame_id, document_epoch, attention);
+                self.tick_document(frame_id, document_epoch, advance_ms, run_raf)
+            }
             HostToRenderer::ClickSelector { frame_id, selector } => {
                 self.click_selector(frame_id, &selector)
             }

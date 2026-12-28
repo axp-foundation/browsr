@@ -145,6 +145,7 @@ pub(crate) const STANDARD_EVENT_HANDLER_PROPS: &str = "\
     onreset onfocus onblur onfocusin onfocusout onscroll onwheel onload onerror onresize \
     oncontextmenu onpointerdown onpointerup onpointermove ontouchstart ontouchmove \
     ontouchend onanimationend ontransitionend onhashchange onpopstate onselectionchange \
+    onvisibilitychange \
     oncopy oncut onpaste";
 
 fn attach_element_proto_methods(vm: &mut Vm, proto: Handle) -> EcmaResult<()> {

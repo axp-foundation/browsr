@@ -99,6 +99,11 @@ impl InputContext<'_> {
         };
         self.frame.focused_slot = page;
         self.frame.child_input.focused = child;
+        if element.is_some() {
+            let tree = &mut self.frame.frame_tree;
+            let holder = child.map_or(tree.current_doc_frame_id(), |child| child.frame_id);
+            tree.focus_frame(holder);
+        }
     }
 
     /// Scroll the focused element into view.
@@ -389,6 +394,7 @@ fn apply_agent_focus_change(frame: &mut FrameState, key: &AgentKey, change: &Foc
         return false;
     };
     frame.focused_slot = None;
+    frame.frame_tree.focus_frame(frame_id);
     frame.child_input.focused = Some(ChildElement {
         frame_id,
         slot: handle.slot,

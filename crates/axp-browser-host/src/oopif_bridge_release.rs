@@ -123,6 +123,7 @@ impl BridgeState {
             self.parent_adapters.remove(&frame_id);
             self.parent_origins.remove(&frame_id);
             self.parent_urls.remove(&frame_id);
+            self.hidden_pages.remove(&frame_id);
             self.parent_pids.remove(&frame_id);
         }
         self.release_ports(&frames);

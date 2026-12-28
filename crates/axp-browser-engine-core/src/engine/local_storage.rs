@@ -133,6 +133,7 @@ mod tests {
                     viewport_width: 300,
                     viewport_height: 150,
                     referrer: String::new(),
+                    attention: axp_browser_ipc::WirePageAttention::Visible,
                     url: "https://widget.test/w".to_owned(),
                     html: html.to_owned(),
                     top_url: top_url.to_owned(),

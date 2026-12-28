@@ -84,6 +84,11 @@ pub enum WireInputEvent {
         /// Key identifier, as in [`WireInputEvent::KeyDown`].
         key: String,
     },
+    /// The page got or lost the keyboard focus. Scripts learn it before the next event.
+    PageFocus {
+        /// Keys go to the page.
+        focused: bool,
+    },
     /// Modifier keys that apply to the pointer and key events after this one.
     Modifiers(WireModifiers),
 }

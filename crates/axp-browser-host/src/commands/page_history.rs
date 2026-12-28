@@ -170,6 +170,11 @@ impl<A: EngineAdapter + 'static> BrowserCommandService<'_, A> {
                 .set_history_context(tab_id, context)
                 .await;
         }
+        let attention = self.state.page_attention(tab_id);
+        self.state
+            .adapter()
+            .set_first_attention(tab_id, attention)
+            .await;
     }
 
     /// Move the page of `tab` to `target` without a page load.

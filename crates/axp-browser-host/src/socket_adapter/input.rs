@@ -177,6 +177,11 @@ impl SocketPairAdapter {
             .unwrap_or_default()
     }
 
+    /// Return the iframe of another process that receives the keys of the page.
+    pub(super) async fn focused_child(&self, frame_id: u64) -> Option<u64> {
+        self.child_input(frame_id).await.focused
+    }
+
     async fn set_child_input(&self, frame_id: u64, input: ChildInput) {
         if let Some(meta) = self.state.lock().await.frames.get_mut(&frame_id) {
             meta.child_input = input;
@@ -236,6 +241,7 @@ fn pointer_coords(event: &WireInputEvent) -> Option<(u32, u32)> {
         | WireInputEvent::Wheel { .. }
         | WireInputEvent::PointerLeave
         | WireInputEvent::Modifiers(_)
+        | WireInputEvent::PageFocus { .. }
         | WireInputEvent::Blur => None,
     }
 }

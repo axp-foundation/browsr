@@ -120,6 +120,25 @@ pub struct WireOpener {
     pub url: Option<String>,
 }
 
+/// What the user sees of a page.
+// SAFETY: `rkyv` derives emit internal unsafe code for archived byte layout;
+// all untrusted buffers are checked with `bytecheck` via `rkyv::access`.
+#[allow(unsafe_code)]
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize,
+)]
+pub enum WirePageAttention {
+    /// The tab is in the background, or no window shows it.
+    Hidden,
+    /// A window shows the page. Keys go somewhere else.
+    Visible,
+    /// Keys go to the iframe with this frame identifier, which runs in another process.
+    FocusInFrame(u64),
+    /// Keys go to the page.
+    #[default]
+    Focused,
+}
+
 /// How a tab came to be, for the first script of its document.
 // SAFETY: `rkyv` derives emit internal unsafe code for archived byte layout;
 // all untrusted buffers are checked with `bytecheck` via `rkyv::access`.
@@ -136,6 +155,8 @@ pub struct WireWindowContext {
     pub opened_by_page: bool,
     /// Place of the document in the session history.
     pub history: WireHistoryContext,
+    /// What the user sees of the page when its first script runs.
+    pub attention: WirePageAttention,
 }
 
 #[cfg(test)]

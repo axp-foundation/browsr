@@ -33,6 +33,7 @@ pub(crate) fn viewer_to_wire_input(event: ViewerInputEvent) -> Option<WireInputE
             alt,
             meta,
         })),
+        ViewerInputEvent::PageFocus { focused, .. } => Some(WireInputEvent::PageFocus { focused }),
         ViewerInputEvent::PointerLeave => Some(WireInputEvent::PointerLeave),
     }
 }

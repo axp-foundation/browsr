@@ -394,7 +394,7 @@ impl<'a, A: EngineAdapter + 'static> BrowserCommandService<'a, A> {
         let frame_id = tab.root_frame_id;
         let document = Some(tab.document_epoch);
         let mut tick = adapter
-            .tick_frame(frame_id, advance_ms, run_raf, document)
+            .tick_frame(frame_id, advance_ms, run_raf, document, None)
             .await?;
         let news = take_history_news(&mut tick.window_messages);
         let mut go = news.go;

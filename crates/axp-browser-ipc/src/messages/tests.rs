@@ -512,6 +512,7 @@ fn idb_seed_and_ops_round_trip() {
             viewport_width: 320,
             viewport_height: 240,
             referrer: "https://example.test/".to_owned(),
+            attention: crate::WirePageAttention::FocusInFrame(7),
             url: "https://child.example.test/".to_owned(),
             html: "<p>child</p>".to_owned(),
             top_url: "https://example.test/".to_owned(),

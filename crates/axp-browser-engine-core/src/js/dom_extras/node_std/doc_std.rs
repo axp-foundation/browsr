@@ -30,7 +30,6 @@ struct DesignModeStore {
 #[derive(Debug, Default)]
 pub(crate) struct DocMetadata {
     pub(crate) ready_states: HashMap<Option<u32>, &'static str>,
-    pub(crate) visibility_hidden: HashMap<Option<u32>, bool>,
     pub(crate) charsets: HashMap<Option<u32>, String>,
     pub(crate) last_modified: HashMap<Option<u32>, String>,
 }
@@ -388,12 +387,8 @@ fn doc_get_content_type(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaRe
 
 fn is_doc_hidden(vm: &Vm, doc_id: Option<u32>) -> EcmaResult<bool> {
     with_bridge(vm, |state| {
-        state
-            .doc_meta
-            .visibility_hidden
-            .get(&doc_id)
-            .copied()
-            .unwrap_or_else(|| doc_id.is_some_and(|id| id >= SYNTHETIC_DOC_ID_BASE))
+        doc_id.is_some_and(|id| id >= SYNTHETIC_DOC_ID_BASE)
+            || state.frame_tree.attention() == axp_browser_ipc::WirePageAttention::Hidden
     })
 }
 

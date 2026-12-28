@@ -4,7 +4,9 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use axp_browser_ipc::{HostToRenderer, MAX_SUBRESOURCE_HINTS, RendererToHost, WireSubresourceHint};
+use axp_browser_ipc::{
+    HostToRenderer, MAX_SUBRESOURCE_HINTS, RendererToHost, WirePageAttention, WireSubresourceHint,
+};
 
 use super::adapter::SocketPairAdapter;
 use super::net_bridge::{MAX_SUBRESOURCE_BYTES, fetch_single_hint, host_key_for_url};
@@ -120,6 +122,7 @@ impl SocketPairAdapter {
         advance_ms: u64,
         run_raf: bool,
         document_epoch: Option<u64>,
+        attention: Option<WirePageAttention>,
     ) -> Result<TickFrameOutcome, HostError> {
         let reply = self
             .call(HostToRenderer::TickFrame {
@@ -127,6 +130,7 @@ impl SocketPairAdapter {
                 advance_ms,
                 run_raf,
                 document_epoch,
+                attention,
             })
             .await?;
         match reply {
@@ -201,7 +205,7 @@ impl SocketPairAdapter {
         advance_ms: u64,
         run_raf: bool,
     ) -> Result<TickFrameOutcome, HostError> {
-        self.tick_document(frame_id, advance_ms, run_raf, None)
+        self.tick_document(frame_id, advance_ms, run_raf, None, None)
             .await
     }
 
@@ -211,10 +215,24 @@ impl SocketPairAdapter {
         advance_ms: u64,
         run_raf: bool,
         document_epoch: Option<u64>,
+        attention: Option<WirePageAttention>,
     ) -> Result<TickFrameOutcome, HostError> {
         self.reap_crashed_oopif_children(frame_id).await;
+        let focused_child = self.focused_child(frame_id).await;
+        let page_attention = match (attention, focused_child) {
+            (Some(WirePageAttention::Focused), Some(child)) => {
+                Some(WirePageAttention::FocusInFrame(child))
+            }
+            _ => attention,
+        };
         let mut out = self
-            .tick_frame_single_process(frame_id, advance_ms, run_raf, document_epoch)
+            .tick_frame_single_process(
+                frame_id,
+                advance_ms,
+                run_raf,
+                document_epoch,
+                page_attention,
+            )
             .await?;
         let (windows, frames) = crate::window_message::split_window_messages(std::mem::take(
             &mut out.outbound_cross_process_messages,
@@ -240,7 +258,7 @@ impl SocketPairAdapter {
                 .resize_children(frame_id, self, frame_id, out.mutation_seq)
                 .await;
             bridge
-                .tick_children_and_route(frame_id, advance_ms, run_raf)
+                .tick_children_and_route(frame_id, advance_ms, run_raf, page_attention)
                 .await
                 .merge_into(&mut out);
             out.window_messages
@@ -352,9 +370,10 @@ impl SocketPairAdapter {
         advance_ms: u64,
         run_raf: bool,
         document_epoch: Option<u64>,
+        attention: Option<WirePageAttention>,
     ) -> Result<crate::adapter::FrameTickResult, HostError> {
         let out = self
-            .tick_document(frame_id, advance_ms, run_raf, document_epoch)
+            .tick_document(frame_id, advance_ms, run_raf, document_epoch, attention)
             .await?;
         Ok(crate::adapter::FrameTickResult {
             frame_id: out.frame_id,

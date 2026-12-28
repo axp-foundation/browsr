@@ -4,7 +4,7 @@ use std::sync::atomic::Ordering;
 
 use axp_browser_ipc::{
     HostToRenderer, RendererToHost, WireCrossProcessMessage, WireInputEvent, WireOopifRect,
-    WireRect,
+    WirePageAttention, WireRect,
 };
 
 use super::adapter::SocketPairAdapter;
@@ -26,6 +26,7 @@ impl SocketPairAdapter {
         parent_length: u32,
         viewport_size: (u32, u32),
         referrer: &str,
+        attention: WirePageAttention,
         top_url: &str,
         url: &str,
         html: &str,
@@ -42,6 +43,7 @@ impl SocketPairAdapter {
                 viewport_width: viewport_size.0.max(1),
                 viewport_height: viewport_size.1.max(1),
                 referrer: referrer.to_owned(),
+                attention,
                 url: url.to_owned(),
                 html: html.to_owned(),
                 top_url: top_url.to_owned(),

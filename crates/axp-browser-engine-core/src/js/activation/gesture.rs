@@ -13,8 +13,8 @@ use crate::js::element::{ElementHandle, make_element_object};
 use crate::js::event_ctors::{build_event_object_with_proto, event_proto_by_name, mark_untrusted};
 use crate::js::events::dispatch_event_args_on_handle;
 use crate::js::focus_forms::{
-    ClipboardKind, blur_document, copy_by_key, focus_element, note_user_edit, offer_paste,
-    select_by_user,
+    ClipboardKind, FocusCause, blur_document, copy_by_key, focus_document, focus_element,
+    note_user_edit, offer_paste, run_attention_steps, select_by_user,
 };
 use crate::js::has_inline_handler;
 use crate::js::iframe::with_doc_dom;
@@ -163,6 +163,8 @@ impl UserEvent {
 
 /// Deliver `event` to `target`. Return whether a listener canceled it.
 pub(crate) fn deliver(vm: &mut Vm, target: ElementHandle, event: &UserEvent) -> EcmaResult<bool> {
+    // The window gets the focus before the page sees the press that gave it.
+    run_attention_steps(vm)?;
     match event {
         UserEvent::Event {
             event_type,
@@ -230,7 +232,7 @@ pub(crate) fn deliver(vm: &mut Vm, target: ElementHandle, event: &UserEvent) -> 
             fire_field_input(vm, &target, *is_before, change)
         }
         UserEvent::Select { selection, starts } => select_by_user(vm, &target, *selection, *starts),
-        UserEvent::Focus => focus_element(vm, &target).map(|()| false),
+        UserEvent::Focus => focus_element(vm, &target, FocusCause::User).map(|()| false),
         UserEvent::Blur => blur_document(vm, target.doc_id).map(|()| false),
         UserEvent::Traverse { key } => {
             crate::js::history::traverse_to_key(vm, *key).map(|()| false)
@@ -410,8 +412,11 @@ fn pointer_down(vm: &mut Vm, target: &ElementHandle, mouse: &Mouse) -> EcmaResul
         })
     })?;
     match focusable {
-        Some(element) => focus_element(vm, &element)?,
-        None => blur_document(vm, target.doc_id)?,
+        Some(element) => focus_element(vm, &element, FocusCause::User)?,
+        None => {
+            blur_document(vm, target.doc_id)?;
+            focus_document(vm, target.doc_id)?;
+        }
     }
     Ok(false)
 }

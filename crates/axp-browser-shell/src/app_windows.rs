@@ -139,6 +139,8 @@ pub struct WindowCtx {
     pub redraw_scheduled: bool,
     /// Whether the OS window is currently visible.
     pub visible: bool,
+    /// Whether other windows cover the OS window completely.
+    pub occluded: bool,
     /// Whether the OS window currently holds focus.
     pub focused: bool,
     /// Latest physical size recorded by `Resized` / `ScaleFactorChanged`.

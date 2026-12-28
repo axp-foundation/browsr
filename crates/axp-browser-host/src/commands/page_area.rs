@@ -6,6 +6,7 @@ use crate::adapter::EngineAdapter;
 use crate::commands::envelope::BrowserCommandService;
 use crate::error::HostError;
 use crate::server::ActiveTab;
+use crate::server::ui_state::PageWindow;
 
 /// Largest page area width or height in CSS pixels.
 const MAX_PAGE_AREA_DIM: u32 = 16_384;
@@ -32,6 +33,19 @@ impl<A: EngineAdapter + 'static> BrowserCommandService<'_, A> {
             self.state.touch_tab(tab.tab_id);
         }
         Ok(true)
+    }
+
+    /// Record whether a part of the window is on the screen, and whether keys go to its page.
+    ///
+    /// The page in front learns it in its next turn.
+    pub fn set_page_focus(&self, visible: bool, focused: bool) -> Result<(), HostError> {
+        self.state.with_ui_state(|ui| {
+            ui.set_page_window(PageWindow {
+                visible,
+                focused,
+                ..ui.page_window()
+            });
+        })
     }
 
     /// Return the size of the page area in CSS pixels.

@@ -515,6 +515,12 @@ impl<A: EngineAdapter + 'static> WindowSession<'_, A> {
             });
             return;
         }
+        if let ViewerInputEvent::PageFocus { visible, focused } = event {
+            if let Err(err) = self.state.commands().set_page_focus(visible, focused) {
+                eprintln!("axp-browser desktop: page focus not stored: {err}");
+            }
+            self.scheduler.follow_page_focus();
+        }
         // Input that follows a resize belongs to the resized page.
         let ready = self.area.admit(self.state, event);
         self.send_input(ready);
@@ -1734,6 +1740,7 @@ mod tests {
             advance_ms: u64,
             run_raf: bool,
             document_epoch: Option<u64>,
+            attention: Option<axp_browser_ipc::WirePageAttention>,
         ) -> Result<axp_browser_host::FrameTickResult, axp_browser_host::HostError> {
             axp_browser_host::EngineAdapter::tick_frame(
                 &self.inner,
@@ -1741,6 +1748,7 @@ mod tests {
                 advance_ms,
                 run_raf,
                 document_epoch,
+                attention,
             )
             .await
         }
@@ -2013,6 +2021,7 @@ mod tests {
             advance_ms: u64,
             run_raf: bool,
             document_epoch: Option<u64>,
+            attention: Option<axp_browser_ipc::WirePageAttention>,
         ) -> Result<axp_browser_host::FrameTickResult, axp_browser_host::HostError> {
             self.tick_count
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -2036,6 +2045,7 @@ mod tests {
                 advance_ms,
                 run_raf,
                 document_epoch,
+                attention,
             )
             .await?;
             let delay = self
@@ -2668,6 +2678,83 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         assert_eq!(log.as_deref(), Some("start 400x300"));
+
+        let _ = h.shutdown_tx.send(true);
+        drop(h.client);
+        let _ = h.loop_task.await;
+        srv.abort();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn pages_learn_which_tab_is_in_front_and_whether_keys_reach_it() {
+        let page = "<!doctype html><p id=log></p><script>\
+            const log = t => { document.getElementById('log').textContent += t + ';'; };\
+            const state = () => document.visibilityState + ' ' + document.hasFocus();\
+            log(state());\
+            addEventListener('focus', () => log('focus'));\
+            addEventListener('blur', () => log('blur'));\
+            document.addEventListener('visibilitychange', () => log(state()));</script>";
+        let routes = Arc::new(vec![
+            ("/one", 0, page.to_owned()),
+            ("/two", 0, page.to_owned()),
+        ]);
+        let (base, srv) = serve_delayed_routes(routes).await;
+        let mut h = spawn_live_desktop_harness(&format!("{base}/one")).await;
+        h.client.recv_frame().await.expect("initial frame");
+        let first = h._state.list_snapshots()[0].tab_id;
+        let state = Arc::clone(&h._state);
+        // The log of the tab `tab_id`, when it reads `expected` within the time limit.
+        let logged = async |tab_id: u64, expected: &str| {
+            let mut log = String::new();
+            for _ in 0..150 {
+                let frame_id = state.get_tab(tab_id).await.expect("tab").root_frame_id;
+                let inner = &state.adapter().inner;
+                let query = inner.query_selector_text(frame_id, "#log").await;
+                log = query.expect("query").text.unwrap_or_default();
+                if log == expected {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            assert_eq!(log, expected, "log of tab {tab_id}");
+        };
+        logged(first, "visible true;").await;
+
+        for focused in [false, true] {
+            let focus = ViewerInputEvent::PageFocus {
+                visible: true,
+                focused,
+            };
+            h.client.send_input(&focus).await.expect("focus");
+            let expected = ["visible true;blur;", "visible true;blur;focus;"];
+            logged(first, expected[usize::from(focused)]).await;
+        }
+
+        let url = Some(format!("{base}/two"));
+        let create = ShellControlCommand::CreateTab { url };
+        h.ctrl_tx.send(create).await.expect("new tab");
+        let left = "visible true;blur;focus;blur;hidden false;";
+        logged(first, left).await;
+        let tabs = state.list_snapshots();
+        let second = tabs.iter().map(|tab| tab.tab_id).max().expect("tab");
+        assert_ne!(second, first);
+        logged(second, "visible true;").await;
+
+        let activate = ShellControlCommand::ActivateTab { tab_id: first };
+        h.ctrl_tx.send(activate).await.expect("first tab");
+        logged(second, "visible true;blur;hidden false;").await;
+        logged(first, &format!("{left}visible true;focus;")).await;
+
+        let covered = ViewerInputEvent::PageFocus {
+            visible: false,
+            focused: false,
+        };
+        h.client.send_input(&covered).await.expect("covered");
+        logged(
+            first,
+            &format!("{left}visible true;focus;blur;hidden false;"),
+        )
+        .await;
 
         let _ = h.shutdown_tx.send(true);
         drop(h.client);

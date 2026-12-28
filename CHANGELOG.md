@@ -18,6 +18,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 - **Rich text editors:** Comment boxes, mail, and document editors in web pages work with the keyboard and with their tool bars. Typing, Enter, Backspace, lists, headings, bold, links, and alignment give the same document as in Chrome. Undo and redo work in editors and in text fields. The caret is visible, also in an empty editor, an empty line, and a field in an embedded frame.
 - **Selecting text on a page:** Drag, double-click, triple-click, Shift, and the arrow keys select page text, and the selection is visible. Pages get the matching selection and `dblclick` events.
+- **Pages know when you look at them:** A page learns when its tab goes to the background, when other windows cover the browser, and when the keyboard focus leaves the page. It gets the standard visibility and window focus events, also inside embedded frames, and hides its caret while keys go elsewhere.
 
 ### Changed
 

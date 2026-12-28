@@ -275,6 +275,9 @@ pub fn translate_viewer_input(
             alt,
             meta,
         }))),
+        ViewerInputEvent::PageFocus { focused, .. } => {
+            Ok(Some(WireInputEvent::PageFocus { focused }))
+        }
         ViewerInputEvent::PointerLeave => Ok(Some(WireInputEvent::PointerLeave)),
         ViewerInputEvent::TextInput { text } => Ok(Some(WireInputEvent::TextInput { text })),
         ViewerInputEvent::Paste { text, is_last } => {

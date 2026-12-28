@@ -226,7 +226,7 @@ fn attach_document_methods(vm: &mut Vm, doc_obj: Handle) -> EcmaResult<()> {
         ("exitFullscreen", ff::doc_exit_fullscreen),
         ("caretRangeFromPoint", ff::doc_caret_range_from_point),
         ("caretPositionFromPoint", ff::doc_caret_position_from_point),
-        ("hasFocus", |_, _, _| Ok(JsValue::from_bool(true))),
+        ("hasFocus", ff::document_has_focus),
         ("elementFromPoint", document_element_from_point),
         ("addEventListener", document_add_event_listener),
         ("removeEventListener", document_remove_event_listener),

@@ -71,6 +71,8 @@ pub struct PaintContext<'a> {
     pub canvas_frames: Option<&'a VideoFrameMap>,
     /// Currently focused DOM slot index for caret and selection painting.
     pub focused_slot: Option<u32>,
+    /// Keys go somewhere else, so the focused field shows no caret.
+    pub hides_caret: bool,
     /// Optional `::selection` background color override.
     pub selection_bg: Option<Color>,
 }
@@ -190,6 +192,7 @@ pub(crate) fn render_boxes_rgba(
         video_frames: None,
         canvas_frames: None,
         focused_slot: None,
+        hides_caret: false,
         selection_bg: None,
         selected: None,
         caret: None,

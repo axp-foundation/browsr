@@ -240,6 +240,8 @@ pub enum HostToRenderer {
         viewport_height: u32,
         /// Policy-filtered referrer URL.
         referrer: String,
+        /// What the user sees of the frame when its first script runs.
+        attention: crate::WirePageAttention,
         /// Target URL string.
         url: String,
         /// Pre-fetched HTML payload for the child document.
@@ -437,6 +439,8 @@ pub enum HostToRenderer {
         /// Document that the turn is for. The frame does nothing when it shows another one.
         /// `None` takes any document.
         document_epoch: Option<u64>,
+        /// What the user sees of the page. `None` keeps the last state.
+        attention: Option<crate::WirePageAttention>,
     },
     /// Click the first element matching a CSS selector in a frame.
     ClickSelector {

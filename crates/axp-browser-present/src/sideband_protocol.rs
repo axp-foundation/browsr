@@ -139,6 +139,13 @@ pub enum ViewerInputEvent {
     },
     /// Pointer left the page area.
     PointerLeave,
+    /// The window or its page got or lost the attention of the user.
+    PageFocus {
+        /// A part of the window is on the screen.
+        visible: bool,
+        /// Keys go to the page.
+        focused: bool,
+    },
     /// The page area of the window has a new size or scale.
     PageResize {
         /// Width in CSS pixels.

@@ -89,6 +89,7 @@ pub struct ShellApp {
     pub(super) pending_inputs: Vec<ViewerInputEvent>,
     pub(super) page_input: crate::app_input::PageInputState,
     pub(super) page_area: Option<super::page_area::SentPageArea>,
+    pub(super) page_focus: super::page_focus::PageFocus,
     pub(super) next_dialog_request_id: u64,
     pub(super) host_revision: u64,
     pub(super) render_pass_count: u64,
@@ -177,6 +178,7 @@ impl ShellApp {
             pending_inputs: Vec::new(),
             page_input: crate::app_input::PageInputState::default(),
             page_area: None,
+            page_focus: Default::default(),
             next_dialog_request_id: 1,
             host_revision: 0,
             render_pass_count: 0,
@@ -324,6 +326,7 @@ impl ShellApp {
         for cmd in self.state.drain_control_commands() {
             self.send_control_command(cmd);
         }
+        self.queue_page_focus();
         flush_sideband_inputs(self.sideband.as_ref(), &mut self.pending_inputs);
     }
 
@@ -465,6 +468,7 @@ impl ShellApp {
             last_pointer_phys: (0.0, 0.0),
             redraw_scheduled: false,
             visible: false,
+            occluded: false,
             focused: true,
             pending_physical_size: None,
             last_ime_allowed: false,
@@ -653,6 +657,7 @@ impl ApplicationHandler<ShellUserEvent> for ShellApp {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        self.sync_page_focus();
         if self.skipped_present_retry {
             self.skipped_present_retry = false;
             let interval = self

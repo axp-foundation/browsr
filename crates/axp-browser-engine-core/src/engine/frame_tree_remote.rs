@@ -129,6 +129,7 @@ impl EngineFrameTree {
             next_nested_doc_id: 0,
             page_scroll: (0.0, 0.0),
             windows: super::related_windows::RelatedWindows::default(),
+            page_focus: Default::default(),
         }
     }
 

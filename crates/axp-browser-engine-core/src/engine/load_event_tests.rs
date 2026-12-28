@@ -224,6 +224,7 @@ fn cross_process_child_runs_inline_scripts_once() {
                 viewport_width: 300,
                 viewport_height: 150,
                 referrer: String::new(),
+                attention: axp_browser_ipc::WirePageAttention::Visible,
                 url: "http://localhost:8862/child.html".to_owned(),
                 html,
                 top_url: PAGE.to_owned(),

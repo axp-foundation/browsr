@@ -30,6 +30,7 @@ pub(super) struct SceneResources<'a, 'b, 'f> {
     pub(super) video_frames: Option<&'a VideoFrameMap>,
     pub(super) canvas_frames: Option<&'a VideoFrameMap>,
     pub(super) focused_slot: Option<u32>,
+    pub(super) hides_caret: bool,
     pub(super) selection_bg: Option<crate::css::Color>,
     /// Selected text of the document.
     pub(super) selected: Option<SelectedText>,
@@ -128,6 +129,7 @@ pub fn render_rgba_with_resources_scaled(
         video_frames: paint_ctx.video_frames,
         canvas_frames: paint_ctx.canvas_frames,
         focused_slot: paint_ctx.focused_slot,
+        hides_caret: paint_ctx.hides_caret,
         selection_bg: paint_ctx.selection_bg,
         selected: SelectedText::of(dom, Some(styles)),
         caret: None,
@@ -189,6 +191,7 @@ where
         video_frames: paint_ctx.video_frames,
         canvas_frames: paint_ctx.canvas_frames,
         focused_slot: paint_ctx.focused_slot,
+        hides_caret: paint_ctx.hides_caret,
         selection_bg: paint_ctx.selection_bg,
         selected: SelectedText::of(dom, Some(styles)),
         caret: None,

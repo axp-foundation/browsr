@@ -34,6 +34,7 @@ pub(super) struct OpenChildFrameArgs {
     pub(super) viewport_width: u32,
     pub(super) viewport_height: u32,
     pub(super) referrer: String,
+    pub(super) attention: axp_browser_ipc::WirePageAttention,
     pub(super) url: String,
     pub(super) html: String,
     pub(super) top_url: String,
@@ -97,6 +98,7 @@ impl CoreRenderer {
             viewport_width,
             viewport_height,
             referrer,
+            attention,
             url,
             html,
             top_url,
@@ -141,6 +143,7 @@ impl CoreRenderer {
             (vp_w, vp_h),
             &referrer,
         );
+        frame_tree.set_attention(attention);
         let init = run_child_initial_scripts(
             &mut dom,
             local_storage,
@@ -766,6 +769,7 @@ onmessage = function(e) { parent.postMessage('MID got ' + e.data, '*'); };
                 viewport_width: 300,
                 viewport_height: 150,
                 referrer: "http://127.0.0.1:8861/".to_owned(),
+                attention: axp_browser_ipc::WirePageAttention::Visible,
                 url: "http://localhost:8862/mid.html".to_owned(),
                 html: mid_html.to_owned(),
                 top_url: "http://127.0.0.1:8861/".to_owned(),

@@ -259,6 +259,7 @@ fn child_paint_context<'a>(
             .focused
             .filter(|element| element.frame_id == child.frame_id)
             .map(|element| element.slot),
+        hides_caret: page.hides_caret,
         selection_bg: page.selection_bg,
     }
 }

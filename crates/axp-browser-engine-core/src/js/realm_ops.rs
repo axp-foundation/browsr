@@ -34,9 +34,10 @@ fn settle_requests(vm: &mut Vm) -> ecmar::EcmaResult<()> {
     Ok(())
 }
 
-/// Tell scripts about a new viewport size and scroll position.
+/// Tell scripts what the user sees of the page, and about a new viewport size and scroll position.
 fn run_viewport_steps(vm: &mut Vm) -> Result<(), CoreEngineError> {
-    crate::js::viewport_events::run_resize_steps(vm)
+    crate::js::focus_forms::run_attention_steps(vm)
+        .and_then(|()| crate::js::viewport_events::run_resize_steps(vm))
         .and_then(|()| crate::js::page_scroll::run_scroll_steps(vm))
         .map_err(|err| CoreEngineError::Script(err.to_string()))
 }

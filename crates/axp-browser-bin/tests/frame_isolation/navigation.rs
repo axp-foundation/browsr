@@ -543,3 +543,55 @@ async fn requests_and_pages_see_the_referrer_that_the_policy_permits() {
         ]
     );
 }
+
+/// The window focus moves into an iframe of another process and back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cross_site_iframe_takes_the_window_focus_and_gives_it_back() {
+    let (origin_a, _, srv_a) = spawn_http_router_headers(|path, _| {
+        let port_b = path.split('?').nth(1).unwrap_or("");
+        html(format!(
+            "<!doctype html><style>*{{margin:0;border:0}} iframe,input{{display:block;height:100px}}\
+             </style><input id=a><iframe src='http://localhost:{port_b}/'></iframe>\
+             <script>{RECORDER}\
+             const note = text => {{ got.push(text + ' ' + document.hasFocus()); log(); }};\
+             addEventListener('focus', () => note('page focus'));\
+             addEventListener('blur', () => note('page blur'));\
+             when(() => got.length >= 5, () => got.join(', '));</script>"
+        ))
+    })
+    .await;
+    let (_, port_b, srv_b) = spawn_http_router_headers(|_, _| {
+        html(
+            "<!doctype html><style>*{margin:0}</style><div style='height:100px'></div><script>\
+             const note = text => top.postMessage(text + ' ' + document.hasFocus(), '*');\
+             note('frame start');\
+             addEventListener('focus', () => note('frame focus'));\
+             addEventListener('blur', () => note('frame blur'));</script>",
+        )
+    })
+    .await;
+    let session = Session::open("window-focus", &format!("{origin_a}/?{port_b}")).await;
+    assert!(session.text_of("#log").await.is_some());
+    session.click(50, 150).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    session.click(50, 50).await;
+    let done = session.text_of("#done").await;
+    session.close().await;
+    srv_a.abort();
+    srv_b.abort();
+    let done = done.expect("all focus events");
+    let mut notes: Vec<&str> = done.split(", ").collect();
+    // The two processes report each move at the same time.
+    notes[1..3].sort_unstable();
+    notes[3..5].sort_unstable();
+    assert_eq!(
+        notes[..5],
+        [
+            "frame start false",
+            "frame focus true",
+            "page blur true",
+            "frame blur false",
+            "page focus true",
+        ]
+    );
+}

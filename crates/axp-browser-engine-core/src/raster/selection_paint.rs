@@ -58,7 +58,8 @@ pub(super) fn editor_caret(
 ) -> Option<Caret> {
     let (dom, styles, focused) = (resources.dom?, resources.styles?, resources.focused_slot?);
     let selection = dom.page_selection()?;
-    if selection.anchor != selection.focus
+    if resources.hides_caret
+        || selection.anchor != selection.focus
         || editing_host(dom, selection.focus.slot)? != editing_host(dom, focused)?
     {
         return None;

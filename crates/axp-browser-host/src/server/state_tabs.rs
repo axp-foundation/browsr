@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex as StdMutex};
 
+use axp_browser_ipc::WirePageAttention;
 use axp_browser_proto::{DevToolsSnapshot, DiscardBlockers, TabLifecycleState};
 use axp_browser_store::{BrowserStore, StoredTabRecord};
 use axp_core::HostStateStore;
@@ -177,6 +178,22 @@ impl<A: EngineAdapter + 'static> BrowserServerState<A> {
         self.notify_tab_changed(tab_id, revision);
         self.notify_state_changed(super::state_provider::UI_URI, revision);
         revision
+    }
+
+    /// Return what the user sees of the page of `tab_id`.
+    pub(crate) fn page_attention(&self, tab_id: u64) -> WirePageAttention {
+        let window = self
+            .with_ui_state(|ui| ui.page_window())
+            .unwrap_or_default();
+        let is_active = window
+            .window_id
+            .and_then(|id| self.active_tab_id(id))
+            .is_none_or(|active| active == tab_id);
+        match (window.visible && is_active, window.focused) {
+            (false, _) => WirePageAttention::Hidden,
+            (true, false) => WirePageAttention::Visible,
+            (true, true) => WirePageAttention::Focused,
+        }
     }
 
     /// Mutate an existing tab record under the tab lock, refresh its snapshot, and emit events.
