@@ -618,6 +618,16 @@ fn split_long_word<'a>(
                 high = mid - 1;
             }
         }
+        while best_idx > lo_idx + 1
+            && let (Some(prev), Some(next)) = (
+                para[seg_start..bounds[best_idx]].chars().next_back(),
+                para[bounds[best_idx]..word_end].chars().next(),
+            )
+            && crate::line_break::is_prohibited_break(prev, next)
+        {
+            best_idx -= 1;
+            best_w = shaped.span_width(seg_start, bounds[best_idx]);
+        }
         out.push((&para[seg_start..bounds[best_idx]], best_w));
         lo_idx = best_idx;
     }
