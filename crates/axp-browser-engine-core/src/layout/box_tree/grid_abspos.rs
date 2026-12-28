@@ -7,7 +7,8 @@ use super::block_fc::{BoxEdgesResolved, FontContext};
 use super::fc::{ConstraintSpace, Fragment};
 use super::memo::LayoutMemo;
 use super::positioned_fc::{
-    OutOfFlowEntry, is_abs_containing_block, layout_out_of_flow_box, padding_box_rect,
+    OutOfFlowEntry, is_abs_containing_block, is_fixed_containing_block, layout_out_of_flow_box,
+    padding_box_rect,
 };
 use super::tree::BoxTree;
 
@@ -27,13 +28,20 @@ pub(super) fn flush_deferred_oof(
     parent_oof: &mut Vec<OutOfFlowEntry>,
     memo: &mut LayoutMemo,
 ) {
-    if !is_abs_containing_block(style) || local_oof.is_empty() {
+    let is_abs_cb = is_abs_containing_block(style);
+    let is_fixed_cb = is_fixed_containing_block(style);
+    if (!is_abs_cb && !is_fixed_cb) || local_oof.is_empty() {
         parent_oof.extend(local_oof);
         return;
     }
     let (cb_x, cb_y, cb_w, cb_h) = padding_box_rect(frag.width, frag.height, edges);
     for entry in local_oof {
-        if entry.position == Position::Fixed {
+        let captured = if entry.position == Position::Fixed {
+            is_fixed_cb
+        } else {
+            is_abs_cb
+        };
+        if !captured {
             parent_oof.push(entry);
         } else {
             let (area_x, area_y, area_w, area_h, shifted_entry) = resolve_oof_grid_area(

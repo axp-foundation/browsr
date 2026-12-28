@@ -382,16 +382,18 @@ fn find_abs_containing_block_style<'a>(
     styles: &'a StyleMap,
     default_style: &'a ComputedStyle,
 ) -> &'a ComputedStyle {
-    if position == Position::Fixed {
-        return default_style;
-    }
     let mut cur = tree.get(box_id).and_then(|n| n.parent);
     while let Some(pid) = cur {
         let Some(pnode) = tree.get(pid) else {
             break;
         };
         let pstyle = tree.node_style(pnode, styles, default_style);
-        if is_abs_containing_block(pstyle) {
+        let is_cb = if position == Position::Fixed {
+            is_fixed_containing_block(pstyle)
+        } else {
+            is_abs_containing_block(pstyle)
+        };
+        if is_cb {
             return pstyle;
         }
         cur = pnode.parent;
@@ -628,13 +630,23 @@ fn resolve_inset_opt(len: Length, cb_base: f32, vp_w: f32, vp_h: f32) -> Option<
     }
 }
 
+/// Return `true` when `style` establishes a fixed-positioning containing block.
+#[must_use]
+pub(super) fn is_fixed_containing_block(style: &ComputedStyle) -> bool {
+    style.has_transform
+        || !style.transform_ops.is_empty()
+        || !style.transform.is_identity()
+        || style.perspective.is_some()
+        || style.has_filter
+        || !style.filters.is_empty()
+        || !style.backdrop_filters.is_empty()
+        || style.contain_paint
+}
+
 /// Return `true` when `style` establishes an absolute-positioning containing block.
 #[must_use]
 pub(super) fn is_abs_containing_block(style: &ComputedStyle) -> bool {
-    style.position != Position::Static
-        || style.has_transform
-        || !style.transform_ops.is_empty()
-        || !style.transform.is_identity()
+    style.position != Position::Static || is_fixed_containing_block(style)
 }
 
 /// Shift `entry`'s recorded static position by `(dx, dy)` when propagating up to an ancestor.
