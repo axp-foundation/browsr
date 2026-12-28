@@ -413,3 +413,37 @@ fn nested_flex_and_grid_12_levels_avoids_exponential_blowup() {
         elapsed.as_millis()
     );
 }
+
+#[test]
+fn inline_flex_button_centers_overflowing_nowrap_max_content_child() {
+    let html = r#"<!doctype html><html><body style="margin:0;font-family:sans-serif">
+      <div style="display:flex;justify-content:center;width:800px">
+        <button id="btn" type="button" style="display:inline-flex;align-items:center;justify-content:center;white-space:nowrap;box-sizing:border-box;width:max-content;max-width:300px;height:60px;padding:20px 36px;border:1px solid #fff">
+          <span id="txt" style="display:inline-block;line-height:1;width:max-content;font-size:22px"> Create with Google Flow </span>
+        </button>
+      </div>
+    </body></html>"#;
+    let (dom, layout) = layout_html(html);
+    let btn = layout.get(slot_by_id(&dom, "btn")).expect("btn");
+    let txt = layout.get(slot_by_id(&dom, "txt")).expect("txt");
+    let btn_center = btn.bounds.x + btn.bounds.width * 0.5;
+    let txt_center = txt.bounds.x + txt.bounds.width * 0.5;
+    assert!(
+        (btn.bounds.width - 300.0).abs() <= 1.0,
+        "btn={:?} txt={:?}",
+        btn.bounds,
+        txt.bounds
+    );
+    assert!(
+        txt.bounds.width > 235.0,
+        "txt must not shrink below nowrap max-content width: btn={:?} txt={:?}",
+        btn.bounds,
+        txt.bounds
+    );
+    assert!(
+        (txt_center - btn_center).abs() <= 1.5,
+        "txt must be centered inside btn: btn={:?} txt={:?}",
+        btn.bounds,
+        txt.bounds
+    );
+}

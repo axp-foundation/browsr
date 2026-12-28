@@ -595,7 +595,7 @@ fn classify_element(
     tag: &str,
     style: Option<&ComputedStyle>,
 ) -> (BoxKind, FormattingContext, bool, Option<Position>, Float) {
-    if is_replaced_tag(tag) {
+    if is_replaced_tag(tag) && !is_button_layout_container(tag, style) {
         let is_block_outer = style.is_some_and(|s| {
             matches!(
                 s.display_computed.as_deref(),
@@ -691,6 +691,27 @@ fn classify_element(
 
 pub(super) fn out_of_flow_of(s: &ComputedStyle) -> Option<Position> {
     matches!(s.position, Position::Absolute | Position::Fixed).then_some(s.position)
+}
+
+fn is_button_layout_container(tag: &str, style: Option<&ComputedStyle>) -> bool {
+    tag.eq_ignore_ascii_case("button")
+        && style.is_some_and(|s| {
+            matches!(
+                s.display,
+                Display::Flex | Display::Grid | Display::FlowRoot | Display::Table
+            ) || matches!(
+                s.display_computed.as_deref(),
+                Some(
+                    "flex"
+                        | "inline-flex"
+                        | "grid"
+                        | "inline-grid"
+                        | "flow-root"
+                        | "table"
+                        | "inline-table"
+                )
+            )
+        })
 }
 
 fn is_replaced_tag(tag: &str) -> bool {

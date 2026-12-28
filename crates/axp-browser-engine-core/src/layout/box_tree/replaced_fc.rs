@@ -359,19 +359,16 @@ fn layout_button_with_children(
             false,
         ),
     };
-    let avail_w = css_w.unwrap_or_else(|| {
-        (space
-            .available_width
-            .unwrap_or(space.pct_base_width.unwrap_or(0.0))
-            - edges.h_bp())
-        .max(0.0)
+    let avail_w = css_w.or_else(|| match space.available_width {
+        AvailableSize::Definite(w) => Some((w - edges.h_bp()).max(0.0)),
+        AvailableSize::MinContent | AvailableSize::MaxContent | AvailableSize::Indefinite => None,
     });
     let mut floats = FloatSpace::new();
     let content_w = if let Some(w) = css_w {
         w
     } else {
         let mut memo = super::memo::LayoutMemo::new();
-        super::intrinsic_sizing::measure_inline_intrinsic_width(
+        let intrinsic = super::intrinsic_sizing::measure_inline_intrinsic_width(
             tree,
             box_id,
             style,
@@ -382,9 +379,8 @@ fn layout_button_with_children(
             },
             fonts,
             &mut memo,
-        )
-        .min(avail_w)
-        .max(0.0)
+        );
+        avail_w.map_or(intrinsic, |aw| intrinsic.min(aw)).max(0.0)
     };
     let inner_space = ConstraintSpace {
         available_width: AvailableSize::Definite(content_w),
