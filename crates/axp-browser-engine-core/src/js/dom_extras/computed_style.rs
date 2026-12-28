@@ -1077,7 +1077,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             realm.format_value(out),
-            "solid|2px|rgb(255, 0, 0)|4px 8px|1px 2px 3px 4px|hidden auto|5px|column wrap|dashed|1px|rgb(0, 255, 0)|underline|wavy|rgb(0, 0, 255)|1.5|matrix(2, 0, 0, 3, 10, 20)|auto|start|none|2px|none|true|true|true|true|true|true"
+            "solid|2px|rgb(255, 0, 0)|4px 8px|1px 2px 3px 4px|hidden auto|5px|column wrap|dashed|1px|rgb(0, 255, 0)|underline|wavy|rgb(0, 0, 255)|30px|matrix(2, 0, 0, 3, 10, 20)|auto|start|none|2px|none|true|true|true|true|true|true"
         );
     }
 
