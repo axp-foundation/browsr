@@ -24,6 +24,7 @@ mod memo;
 mod multicol_fc;
 mod positioned_fc;
 mod replaced_fc;
+mod scroll_area;
 #[cfg(test)]
 mod site_box_tests;
 mod sizing;

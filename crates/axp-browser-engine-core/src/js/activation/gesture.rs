@@ -60,6 +60,8 @@ pub(crate) enum UserEvent {
     },
     /// The pointer leaves the document. The element is the last one that it was over.
     PointerLeave { mouse: Mouse },
+    /// The wheel turns over the element by `by` CSS pixels.
+    Wheel { mouse: Mouse, by: (f32, f32) },
     /// One step of a key stroke.
     Key {
         phase: KeyPhase,
@@ -97,6 +99,7 @@ impl UserEvent {
                 has_any(slot) || from.is_some_and(|(slot, _)| has_any(slot))
             }
             Self::PointerLeave { .. } => any_handler(MOVE_EVENTS),
+            Self::Wheel { .. } => any_handler(&["wheel"]),
             Self::Key { phase, key, .. } => {
                 any_handler(&[phase.event_type()])
                     || (*phase == KeyPhase::Press && has_key_action(dom, slot, key))
@@ -153,6 +156,10 @@ pub(crate) fn deliver(vm: &mut Vm, target: ElementHandle, event: &UserEvent) -> 
         UserEvent::PointerLeave { mouse } => {
             let from = nearest_element(vm, target)?;
             pointer_moved(vm, Some(&from), None, mouse).map(|()| false)
+        }
+        UserEvent::Wheel { mouse, by } => {
+            let target = nearest_element(vm, target)?;
+            wheel_turned(vm, &target, mouse, *by)
         }
         UserEvent::Key {
             phase,
@@ -287,6 +294,28 @@ fn pointer_moved(
     Ok(())
 }
 
+/// Fire `wheel` at `target`. Return whether a listener canceled it.
+fn wheel_turned(
+    vm: &mut Vm,
+    target: &ElementHandle,
+    mouse: &Mouse,
+    (dx, dy): (f32, f32),
+) -> EcmaResult<bool> {
+    let event = make_event(vm, "wheel", mouse, js_null())?;
+    // Mode zero means that the distances are pixels.
+    for (name, value) in [
+        ("deltaX", f64::from(dx)),
+        ("deltaY", f64::from(dy)),
+        ("deltaZ", 0.0),
+        ("deltaMode", 0.0),
+    ] {
+        set_prop(vm, event, name, js_num(value))?;
+    }
+    let proceed =
+        dispatch_event_args_on_handle(vm, target.clone(), &[JsValue::from_handle(event)])?;
+    Ok(!vm.is_truthy(proceed))
+}
+
 /// Fire one event for a pointer that crosses the edge of `target`.
 fn fire_related(
     vm: &mut Vm,
@@ -401,7 +430,9 @@ fn make_event(vm: &mut Vm, kind: &str, mouse: &Mouse, related: JsValue) -> EcmaR
     // `enter` and `leave` events go to one element only.
     let bubbles = !kind.ends_with("enter") && !kind.ends_with("leave");
     let is_pointer = kind == "click" || kind.starts_with("pointer");
-    let interface = if is_pointer {
+    let interface = if kind == "wheel" {
+        "WheelEvent"
+    } else if is_pointer {
         "PointerEvent"
     } else {
         "MouseEvent"

@@ -193,6 +193,7 @@ pub struct SlabDom {
     pub(crate) index_tracker: crate::dom_ops::DomIndexTracker,
     pub(crate) css_imports: Option<Box<crate::css::CssImportStore>>,
     pub(crate) readiness: crate::dom_readiness::DocumentReadiness,
+    pub(crate) scrolls: crate::dom_scroll::ElementScrolls,
 }
 
 impl Default for SlabDom {
@@ -225,6 +226,7 @@ impl SlabDom {
             index_tracker: crate::dom_ops::DomIndexTracker::default(),
             css_imports: None,
             readiness: crate::dom_readiness::DocumentReadiness::default(),
+            scrolls: crate::dom_scroll::ElementScrolls::default(),
         };
         dom.document_slot = dom.alloc_slot(NodeKind::Document, Vec::new());
         dom

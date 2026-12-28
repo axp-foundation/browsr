@@ -17,6 +17,8 @@ mod child_frames;
 mod cosmetic;
 mod devtools;
 mod ecmar_runner;
+#[cfg(test)]
+mod element_scroll_tests;
 mod fetch_hints;
 mod find_in_page;
 mod frame_font;
@@ -37,6 +39,7 @@ mod input;
 mod input_context;
 mod input_edit;
 mod input_helpers;
+mod input_scroll;
 #[cfg(test)]
 mod intersection_tests;
 mod ipc_loop;

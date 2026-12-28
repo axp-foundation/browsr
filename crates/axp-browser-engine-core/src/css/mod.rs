@@ -205,6 +205,7 @@ pub use text_props::{
     FontFeatureSetting, LineHeight, TextAlign, TextDecoration, TextDecorationStyle, TextShadow,
     VerticalAlign, apply_text_transform, chrome_normal_line_height,
 };
+pub(crate) use transform_props::OverscrollBehavior;
 pub use transform_props::{
     Isolation, MixBlendMode, TransformOp, TransformOrigin, TransformStyle, compose_affine,
     compose_matrix3d_with_origin, format_transform_matrix, format_transform_origin,
@@ -227,4 +228,5 @@ pub(crate) use units::canonicalize_calc_length;
 pub use values_ext::{
     ImageSetCandidate, SafeAreaInsets, parse_image_set, resolve_env_references, resolve_image_set,
 };
+pub(crate) use writing_bidi::WritingMode;
 pub use writing_bidi::{ClearMode, ColumnFill, ColumnSpan, MulticolSpec};

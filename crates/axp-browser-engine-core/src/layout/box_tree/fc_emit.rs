@@ -2,7 +2,7 @@
 
 use crate::css::{ComputedStyle, Overflow, Position, StyleMap, Visibility};
 use crate::dom::SlabDom;
-use crate::layout::tree::{BoxPaintEffects, HitLayer, LayoutBox, Rect};
+use crate::layout::tree::{BoxPaintEffects, HitLayer, InlineRun, LayoutBox, Rect};
 
 use super::fc::{Fragment, PlacedChild};
 use super::tree::{BoxId, BoxKind, BoxTree, LayoutBoxNode};
@@ -51,6 +51,10 @@ pub(super) fn compute_overflow_clip(
     height: f32,
     parent_clip: Option<Rect>,
 ) -> Option<Rect> {
+    // The border stays above the content, so the padding box clips.
+    let [top, right, bottom, left] = style.border_sides.used_widths();
+    let (abs_x, abs_y) = (abs_x + left, abs_y + top);
+    let (width, height) = (width - left - right, height - top - bottom);
     let clips_x = style.overflow_x != Overflow::Visible;
     let clips_y = style.overflow_y != Overflow::Visible;
     if !clips_x && !clips_y {
@@ -434,6 +438,8 @@ pub(super) fn resolve_frame_position(
     fragment: &Fragment,
     styles: &StyleMap,
     viewport: crate::layout::Viewport,
+    port: (f32, f32),
+    page_source: Option<u32>,
 ) -> (f32, f32, Option<Rect>, Option<Rect>, Option<u32>) {
     let (tx, ty) = super::positioned_fc::resolve_transform_translation(
         node_style,
@@ -457,6 +463,7 @@ pub(super) fn resolve_frame_position(
             parent_y,
             parent_h,
             viewport,
+            port,
         );
     }
     let next_offset_parent = if let Some(slot) = dom_slot
@@ -469,14 +476,19 @@ pub(super) fn resolve_frame_position(
         offset_parent
     };
     let own_clip = if is_fixed { None } else { clip };
-    let child_clip = compute_overflow_clip(
-        node_style,
-        abs_x,
-        abs_y,
-        fragment.width,
-        fragment.height,
-        own_clip,
-    );
+    let child_clip = if dom_slot.is_some() && dom_slot == page_source {
+        // The viewport clips and scrolls for this element.
+        own_clip
+    } else {
+        compute_overflow_clip(
+            node_style,
+            abs_x,
+            abs_y,
+            fragment.width,
+            fragment.height,
+            own_clip,
+        )
+    };
     (abs_x, abs_y, own_clip, child_clip, next_offset_parent)
 }
 
@@ -514,7 +526,7 @@ pub(super) fn emit_inline_layer(
         boxes,
         tree_inline_frags,
     );
-    super::fc::emit_inline_run_boxes(
+    emit_inline_run_boxes(
         &fragment.inline_runs,
         &inline_owned,
         dom,
@@ -532,4 +544,116 @@ pub(super) fn emit_inline_layer(
         paint_order,
         boxes,
     );
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn emit_inline_run_boxes(
+    runs: &[InlineRun],
+    inline_owned: &std::collections::HashSet<u32>,
+    dom: &SlabDom,
+    styles: &StyleMap,
+    default_style: &ComputedStyle,
+    abs_x: f32,
+    abs_y: f32,
+    my_slot: Option<u32>,
+    next_offset_parent: Option<u32>,
+    child_clip: Option<Rect>,
+    node_layer: HitLayer,
+    node_z: i32,
+    node_inert: bool,
+    node_sensitive: bool,
+    paint_order: &mut u32,
+    boxes: &mut Vec<LayoutBox>,
+) {
+    for run in runs {
+        let Some(tslot) = dom.get(run.slot_index) else {
+            continue;
+        };
+        if !matches!(tslot.kind, crate::dom::NodeKind::Text(_)) {
+            continue;
+        }
+        let tstyle = styles
+            .get(&run.slot_index)
+            .or_else(|| {
+                (tslot.parent != crate::dom::NO_NODE)
+                    .then(|| styles.get(&tslot.parent))
+                    .flatten()
+            })
+            .unwrap_or(default_style);
+        let run_bounds = Rect {
+            x: abs_x + run.x,
+            y: abs_y + run.y,
+            width: run.width,
+            height: run.height,
+        };
+        let run_inert = node_inert || has_dom_ancestor_inert_or_disabled(dom, run.slot_index);
+        let run_sensitive = node_sensitive || tstyle.webkit_text_security;
+        let mut text_parent_slot = my_slot;
+        if tslot.parent != crate::dom::NO_NODE
+            && Some(tslot.parent) != my_slot
+            && let Some(pslot) = dom.get(tslot.parent)
+            && matches!(pslot.kind, crate::dom::NodeKind::Element { .. })
+        {
+            if !inline_owned.contains(&tslot.parent) {
+                let pstyle = styles.get(&tslot.parent).unwrap_or(default_style);
+                boxes.push(LayoutBox {
+                    slot_index: tslot.parent,
+                    slot_generation: pslot.generation,
+                    parent_slot: my_slot,
+                    offset_parent_slot: next_offset_parent,
+                    bounds: run_bounds,
+                    clip_rect: child_clip,
+                    layer: node_layer,
+                    z_index: node_z,
+                    paint_order: *paint_order,
+                    visible: pstyle.visibility == Visibility::Visible,
+                    pointer_events_none: pstyle.pointer_events_none,
+                    is_text: false,
+                    is_pseudo: false,
+                    inert_or_disabled: run_inert,
+                    is_sensitive: run_sensitive,
+                    is_sticky: false,
+                    is_fixed: false,
+                    background: None,
+                    color: pstyle.color,
+                    border_color: None,
+                    border_width: 0.0,
+                    border_radius: 0.0,
+                    font_size: pstyle.font_size,
+                    opacity: pstyle.opacity,
+                    effects: None,
+                });
+                *paint_order = paint_order.saturating_add(1);
+            }
+            text_parent_slot = Some(tslot.parent);
+        }
+        boxes.push(LayoutBox {
+            slot_index: run.slot_index,
+            slot_generation: tslot.generation,
+            parent_slot: text_parent_slot,
+            offset_parent_slot: next_offset_parent,
+            bounds: run_bounds,
+            clip_rect: child_clip,
+            layer: node_layer,
+            z_index: node_z,
+            paint_order: *paint_order,
+            visible: tstyle.visibility == Visibility::Visible,
+            pointer_events_none: tstyle.pointer_events_none,
+            is_text: true,
+            is_pseudo: false,
+            inert_or_disabled: run_inert,
+            is_sensitive: run_sensitive,
+            is_sticky: false,
+            is_fixed: false,
+            background: None,
+            color: run.color.or(tstyle.color),
+            border_color: None,
+            border_width: 0.0,
+            border_radius: 0.0,
+            font_size: run.font_size,
+            opacity: run.opacity,
+            effects: None,
+        });
+        *paint_order = paint_order.saturating_add(1);
+    }
 }

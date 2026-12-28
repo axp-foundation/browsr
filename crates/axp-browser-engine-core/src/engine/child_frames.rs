@@ -2,7 +2,7 @@
 
 use crate::css::StyleMap;
 use crate::dom::SlabDom;
-use crate::layout::{HitTestOutcome, LayoutTree, Viewport, compute_layout};
+use crate::layout::{HitTestOutcome, LayoutTree, ScrollArea, Viewport, compute_layout};
 
 use super::agent_pool::AgentKey;
 use super::frame_state::FrameState;
@@ -178,6 +178,25 @@ pub(super) fn set_child_scroll(frame: &mut FrameState, child: &ChildRef, to: (f3
     }
 }
 
+/// What a user scrolls inside the page.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum Scroller {
+    /// The document of an iframe, with its largest scroll offset.
+    Document(ChildRef, (f32, f32)),
+    /// An element in a document. `None` is the page.
+    Element(Option<ChildRef>, u32, ScrollArea),
+}
+
+/// Return the elements around `slot` that scroll in `layout`, from outer to inner.
+pub(super) fn element_scrollers<'l>(
+    layout: &'l LayoutTree,
+    child: Option<&'l ChildRef>,
+    slot: u32,
+) -> impl Iterator<Item = Scroller> + 'l {
+    let areas = layout.scroll_areas_around(slot).into_iter().rev();
+    areas.map(move |(slot, area)| Scroller::Element(child.cloned(), slot, area))
+}
+
 /// Element under a point of the viewport.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Target {
@@ -187,20 +206,25 @@ pub(super) struct Target {
     pub(super) generation: u32,
     /// The point in the viewport of that document.
     pub(super) at: (f32, f32),
-    /// Child documents around the element from outer to inner, with their largest scroll offset.
-    pub(super) scrollers: Vec<(ChildRef, (f32, f32))>,
+    /// Everything around the element that scrolls it, from outer to inner, without the page.
+    pub(super) scrollers: Vec<Scroller>,
 }
 
 /// Return how far a document with `layout` can scroll.
 pub(super) fn max_scroll(layout: &LayoutTree, width: f32, height: f32) -> (f32, f32) {
-    let finite = |v: f32| if v.is_finite() { v } else { 0.0 };
-    let (right, bottom) = layout.boxes().iter().fold((0.0_f32, 0.0_f32), |(w, h), b| {
-        (
-            w.max(finite(b.bounds.x + b.bounds.width)),
-            h.max(finite(b.bounds.y + b.bounds.height)),
-        )
-    });
+    let (right, bottom) = layout.reach();
     ((right - width).max(0.0), (bottom - height).max(0.0))
+}
+
+/// Return how far the user can scroll a document with `layout`. Zero is an axis that only
+/// scripts scroll.
+pub(super) fn user_scroll_limit(layout: &LayoutTree, width: f32, height: f32) -> (f32, f32) {
+    let limit = max_scroll(layout, width, height);
+    let (on_x, on_y) = layout.page_user_axes();
+    (
+        if on_x { limit.0 } else { 0.0 },
+        if on_y { limit.1 } else { 0.0 },
+    )
 }
 
 /// Find the element at `(x, y)` in the viewport of the page, inside iframes too.
@@ -220,7 +244,7 @@ pub(super) fn locate(frame: &mut FrameState, x: u32, y: u32) -> Option<Target> {
         slot: slot_index,
         generation: frame.dom.get(slot_index)?.generation,
         at,
-        scrollers: Vec::new(),
+        scrollers: element_scrollers(&frame.layout, None, slot_index).collect(),
     };
     let mut next = enter_iframe(frame, &mut target, &frame.layout, &frame.styles, point);
     for _ in 1..MAX_HIT_DEPTH {
@@ -273,8 +297,12 @@ fn enter_iframe(
     target.slot = slot;
     target.generation = dom.get(slot)?.generation;
     target.at = at;
-    let limit = max_scroll(&layout, viewport.width, viewport.height);
-    target.scrollers.push((child.clone(), limit));
+    let limit = user_scroll_limit(&layout, viewport.width, viewport.height);
+    let inner_areas = element_scrollers(&layout, Some(&child), slot);
+    target
+        .scrollers
+        .push(Scroller::Document(child.clone(), limit));
+    target.scrollers.extend(inner_areas);
     target.child = Some(child);
     Some((layout, styles, inner))
 }

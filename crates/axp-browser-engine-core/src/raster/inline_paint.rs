@@ -3,6 +3,7 @@
 use vello_cpu::RenderContext;
 use vello_cpu::kurbo::Rect as KRect;
 
+use crate::css::Overflow;
 use crate::layout::LayoutBox;
 
 use super::backend::{DEFAULT_TEXT_COLOR, color_with_opacity, fill_rect_or_rounded};
@@ -170,9 +171,71 @@ fn paint_inline_run_backgrounds(
     }
 }
 
-/// Paint all positioned [`crate::layout::InlineRun`] entries owned by container `b`.
+/// Return the padding box of `b` when its `overflow` clips its own text.
+fn text_clip(
+    b: &LayoutBox,
+    rect: KRect,
+    sx: f32,
+    sy: f32,
+    resources: &SceneResources<'_, '_, '_>,
+) -> Option<KRect> {
+    let style = resources.styles?.get(&b.slot_index)?;
+    let clips = |overflow| overflow != Overflow::Visible;
+    if b.is_pseudo || !(clips(style.overflow_x) || clips(style.overflow_y)) {
+        return None;
+    }
+    let is_page = resources
+        .dom
+        .and_then(|dom| dom.get(b.slot_index)?.tag())
+        .is_some_and(|t| t.eq_ignore_ascii_case("html") || t.eq_ignore_ascii_case("body"));
+    if is_page {
+        return None;
+    }
+    let [top, right, bottom, left] = style.border_sides.used_widths().map(f64::from);
+    let (sx, sy) = (f64::from(sx), f64::from(sy));
+    let mut clip = KRect::new(
+        rect.x0 + left * sx,
+        rect.y0 + top * sy,
+        rect.x1 - right * sx,
+        rect.y1 - bottom * sy,
+    );
+    const FAR: f64 = 1.0e6;
+    if !clips(style.overflow_x) {
+        (clip.x0, clip.x1) = (-FAR, FAR);
+    }
+    if !clips(style.overflow_y) {
+        (clip.y0, clip.y1) = (-FAR, FAR);
+    }
+    clip.x1 = clip.x1.max(clip.x0);
+    clip.y1 = clip.y1.max(clip.y0);
+    Some(clip)
+}
+
+/// Paint all positioned [`crate::layout::InlineRun`] entries owned by container `b`, cut to the box
+/// when its `overflow` clips.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn paint_inline_runs(
+    ctx: &mut RenderContext,
+    b: &LayoutBox,
+    box_origin: (f64, f64),
+    rect: KRect,
+    sx: f32,
+    sy: f32,
+    scale_min: f32,
+    resources: &SceneResources<'_, '_, '_>,
+) {
+    let clip = text_clip(b, rect, sx, sy, resources);
+    if let Some(clip) = &clip {
+        ctx.push_clip_rect(clip);
+    }
+    paint_unclipped_runs(ctx, b, box_origin, rect, sx, sy, scale_min, resources);
+    if clip.is_some() {
+        ctx.pop_clip();
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_unclipped_runs(
     ctx: &mut RenderContext,
     b: &LayoutBox,
     box_origin: (f64, f64),

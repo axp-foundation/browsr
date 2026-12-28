@@ -562,6 +562,8 @@ mod tests {
             var sr = host.attachShadow({ mode: "open" });
             sr.innerHTML = "<b>s</b>";
             var ghtml = host.getHTML({ serializableShadowRoots: true }).indexOf("shadowrootmode=\"open\"") !== -1;
+            host.setAttribute("style", "width:20px;height:20px;overflow:hidden");
+            sr.innerHTML = "<div style='width:200px;height:200px'></div>";
             host.scrollLeft = 42;
             host.scrollTop = 17;
             var vis = host.checkVisibility() && !document.getElementById("hid").checkVisibility() && !document.createElement("div").checkVisibility();

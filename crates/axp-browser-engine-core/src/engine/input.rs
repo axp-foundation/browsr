@@ -6,11 +6,9 @@ use crate::error::CoreEngineError;
 use crate::js::activation::{Mouse, UserEvent};
 use crate::layout::HitTestOutcome;
 
-use super::child_frames::{
-    ChildElement, Target, child_by_frame, child_view, locate, max_scroll, set_child_scroll,
-};
+use super::child_frames::{ChildElement, Target, child_by_frame, locate};
 use super::frame_state::FrameState;
-use super::input_context::{ElementRef, InputContext, bump_version, restyle_for_interaction};
+use super::input_context::{ElementRef, InputContext, restyle_for_interaction};
 use super::renderer::CoreRenderer;
 
 impl CoreRenderer {
@@ -84,7 +82,7 @@ fn hit_test_viewport(frame: &mut FrameState, x: u32, y: u32) -> HitTestOutcome {
     frame.layout.hit_test_point(px, py)
 }
 
-fn element_of(target: &Target) -> ElementRef {
+pub(super) fn element_of(target: &Target) -> ElementRef {
     ElementRef {
         child: target.child.clone(),
         slot: target.slot,
@@ -101,7 +99,7 @@ fn page_element(slot: u32, generation: u32) -> ElementRef {
 }
 
 impl InputContext<'_> {
-    fn mouse(&self, at: (f32, f32)) -> Mouse {
+    pub(super) fn mouse(&self, at: (f32, f32)) -> Mouse {
         let frame = &*self.frame;
         Mouse {
             at,
@@ -297,53 +295,6 @@ impl InputContext<'_> {
         self.send(&old, UserEvent::Blur);
         self.set_focus(None);
         restyle_for_interaction(self.frame);
-        self.outcome(true)
-    }
-
-    /// Scroll the innermost document under the pointer that can still scroll.
-    fn wheel(&mut self, dx: f32, dy: f32) -> WireInputOutcome {
-        let finite = |v: f32| if v.is_finite() { v } else { 0.0 };
-        let (dx, dy) = (finite(dx), finite(dy));
-        let scrollers = self
-            .frame
-            .last_pointer_xy
-            .and_then(|(x, y)| locate(self.frame, x, y))
-            .map(|target| target.scrollers)
-            .unwrap_or_default();
-        for (child, limit) in scrollers.iter().rev() {
-            let Some((_, from)) = child_view(self.frame, child) else {
-                continue;
-            };
-            let to = (
-                (from.0 + dx).clamp(0.0, limit.0),
-                (from.1 + dy).clamp(0.0, limit.1),
-            );
-            if to != from {
-                set_child_scroll(self.frame, child, to);
-                bump_version(self.frame);
-                return self.outcome(true);
-            }
-        }
-        self.scroll_page(dx, dy)
-    }
-
-    /// Scroll the page by `(dx, dy)` within its limits.
-    pub(super) fn scroll_page(&mut self, dx: f32, dy: f32) -> WireInputOutcome {
-        let frame = &mut *self.frame;
-        frame.ensure_layout_fresh();
-        let limit = max_scroll(&frame.layout, frame.viewport.width, frame.viewport.height);
-        let from = (frame.viewport.scroll_x, frame.viewport.scroll_y);
-        let to = (
-            (from.0 + dx).clamp(0.0, limit.0),
-            (from.1 + dy).clamp(0.0, limit.1),
-        );
-        if to == from {
-            return self.outcome(false);
-        }
-        frame.history_scroll.cancel_restore();
-        (frame.viewport.scroll_x, frame.viewport.scroll_y) = to;
-        frame.layout_dirty = true;
-        bump_version(frame);
         self.outcome(true)
     }
 }

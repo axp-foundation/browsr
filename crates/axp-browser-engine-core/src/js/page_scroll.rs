@@ -8,6 +8,9 @@ use crate::js::child_realm::{is_windowless_doc, with_doc_realm};
 use crate::js::dom_bridge::{DomBridgeState, with_bridge};
 use crate::js::dom_extras::sync_scroll_globals;
 use crate::js::ecmar_rt::{get_vm_data, get_vm_data_mut, set_vm_data};
+use crate::js::element::ElementHandle;
+use crate::js::events_dispatch::dispatch_event_with_options;
+use crate::js::iframe::with_doc_dom;
 
 type WindowKey = (Option<u32>, u32);
 type Positions = HashMap<WindowKey, (f32, f32)>;
@@ -118,27 +121,69 @@ pub(crate) fn sync_scroll_positions(vm: &mut Vm) -> EcmaResult<()> {
     Ok(())
 }
 
-/// Return whether a document scrolled after its last `scroll` event.
+/// Return whether an element of the document `doc_id` scrolled after its last `scroll` event.
+fn has_moved_elements(vm: &Vm, doc_id: Option<u32>) -> bool {
+    with_doc_dom(vm, doc_id, |state| state.dom.has_moved_elements()).unwrap_or(false)
+}
+
+/// Return whether a document or an element scrolled after its last `scroll` event.
 pub(crate) fn has_scroll_events(vm: &Vm) -> bool {
     let live = live_positions(vm);
+    if live
+        .keys()
+        .any(|&(doc_id, _)| has_moved_elements(vm, doc_id))
+    {
+        return true;
+    }
     get_vm_data::<KnownPositions>(vm).map_or_else(
         || !moved(&live, &Positions::new()).is_empty(),
         |known| !moved(&live, &known.fired).is_empty(),
     )
 }
 
-/// Fire `scroll` and `scrollend` at each document that scrolled. Both bubble to the window.
+/// Fire `scroll` and `scrollend` at each element of `doc_id` that scrolled. They do not bubble.
+fn fire_at_moved_elements(vm: &mut Vm, doc_id: Option<u32>) -> EcmaResult<()> {
+    if !has_moved_elements(vm, doc_id) {
+        return Ok(());
+    }
+    let moved = with_doc_dom(vm, doc_id, |state| state.dom.take_moved_elements())?;
+    for (slot, generation) in moved {
+        for event in ["scroll", "scrollend"] {
+            let handle = ElementHandle {
+                slot,
+                generation,
+                doc_id,
+            };
+            let is_live = with_doc_dom(vm, doc_id, |state| {
+                state.dom.get_checked(slot, generation).is_some()
+            })?;
+            if is_live {
+                dispatch_event_with_options(handle, event, false, false, vm)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Fire `scroll` and `scrollend` at each document and element that scrolled.
+///
+/// The events of a document bubble to its window.
 pub(crate) fn run_scroll_steps(vm: &mut Vm) -> EcmaResult<()> {
     let live = live_positions(vm);
     let Some(known) = known(vm) else {
         return Ok(());
     };
     let changes = moved(&live, &known.fired);
+    let mut documents: Vec<_> = live.keys().map(|&(doc_id, _)| doc_id).collect();
+    documents.sort_unstable();
     known.fired = live;
     for (doc_id, _) in changes {
         for event in ["scroll", "scrollend"] {
             crate::js::dom_constructors::fire_at_document(vm, doc_id, event)?;
         }
+    }
+    for doc_id in documents {
+        fire_at_moved_elements(vm, doc_id)?;
     }
     Ok(())
 }

@@ -44,6 +44,7 @@ pub(crate) use text_measure::{
 pub use text_measure::{
     measure_text_block, render_wrapped_line, wrap_text_lines, wrap_text_lines_with_mode,
 };
+pub(crate) use tree::ScrollArea;
 pub use tree::{
     BoxPaintEffects, HitLayer, HitTestOutcome, InlineRun, LayoutBox, LayoutTree, Rect, Viewport,
 };

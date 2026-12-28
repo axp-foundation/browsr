@@ -115,7 +115,8 @@ pub fn resolve_sticky_offset_y(
 }
 
 /// Compute the clamped vertical offset of a `position: sticky` box within its parent box,
-/// using the parent's post-sticky content box and skipping auto-height `body`/`html` root CBs.
+/// using the parent's post-sticky content box, the vertical span of the area that scrolls the box,
+/// and skipping auto-height `body`/`html` root CBs.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn resolve_sticky_offset_in_parent(
     dom: &SlabDom,
@@ -127,6 +128,7 @@ pub(super) fn resolve_sticky_offset_in_parent(
     parent_y: f32,
     parent_h: f32,
     viewport: Viewport,
+    (port_y, port_h): (f32, f32),
 ) -> f32 {
     if node_style.position != Position::Sticky {
         return 0.0;
@@ -151,12 +153,11 @@ pub(super) fn resolve_sticky_offset_in_parent(
     } else {
         (parent_h - border_bottom - pad_bottom).max(0.0)
     };
-    let scroll_y = finite_or_zero(viewport.scroll_y);
     let mut dy = 0.0f32;
     if let Some(top_inset) =
         resolve_inset_opt(node_style.top, cb_h, viewport.width, viewport.height)
     {
-        let desired_y = scroll_y + top_inset;
+        let desired_y = port_y + top_inset;
         let target_y = if is_auto_root_cb {
             in_flow_y.max(desired_y)
         } else {
@@ -167,7 +168,7 @@ pub(super) fn resolve_sticky_offset_in_parent(
     } else if let Some(bottom_inset) =
         resolve_inset_opt(node_style.bottom, cb_h, viewport.width, viewport.height)
     {
-        let max_y = scroll_y + viewport.height - bottom_inset - box_h;
+        let max_y = port_y + port_h - bottom_inset - box_h;
         let min_y = parent_y.min(in_flow_y);
         if in_flow_y > max_y {
             dy = (max_y - in_flow_y).max(min_y - in_flow_y).min(0.0);

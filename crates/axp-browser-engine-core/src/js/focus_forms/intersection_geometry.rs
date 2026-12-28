@@ -150,7 +150,6 @@ fn clip_in_document(
     part: Option<Edges>,
     stop: Option<&ElementHandle>,
 ) -> EcmaResult<Option<Clipped>> {
-    let offsets = crate::js::dom_extras::element_scroll_offsets(vm, handle.doc_id);
     compute_client_layout(vm, handle, |dom, tree, styles, (sx, sy)| {
         let edges = |slot: u32| {
             let rect = tree.bounding_client_rect(slot, sx, sy)?;
@@ -176,8 +175,8 @@ fn clip_in_document(
             })
         };
         dom.get_checked(handle.slot, handle.generation)?;
-        let mut border_box = edges(handle.slot)?;
-        let mut padding_box = padding_edges(handle.slot)?;
+        let border_box = edges(handle.slot)?;
+        let padding_box = padding_edges(handle.slot)?;
         let mut visible = Some(part.map_or(border_box, |part| {
             part.moved(padding_box.left, padding_box.top)
         }));
@@ -191,11 +190,6 @@ fn clip_in_document(
                 .tag()
                 .is_none_or(|t| t.eq_ignore_ascii_case("html") || t.eq_ignore_ascii_case("body"));
             if !is_fixed && !is_page {
-                if let Some(&(x, y)) = offsets.get(&(slot, node.generation)) {
-                    border_box = border_box.moved(-x, -y);
-                    padding_box = padding_box.moved(-x, -y);
-                    visible = visible.map(|v| v.moved(-x, -y));
-                }
                 let clips = styles.get(&slot).is_some_and(|s| {
                     s.overflow_x != Overflow::Visible || s.overflow_y != Overflow::Visible
                 });

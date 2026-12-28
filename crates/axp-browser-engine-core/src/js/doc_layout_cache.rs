@@ -56,6 +56,7 @@ pub(crate) struct SharedLayoutSnapshot {
     pub(crate) resource_epoch: u64,
     pub(crate) vw: u32,
     pub(crate) vh: u32,
+    pub(crate) scroll_epoch: u64,
     /// Scroll position of the layout. Fixed and sticky boxes move with it.
     pub(crate) scroll: (u32, u32),
     pub(crate) layout: Arc<LayoutTree>,
@@ -68,6 +69,7 @@ impl SharedLayoutSnapshot {
             && self.style_epoch == dom.style_epoch()
             && self.style_change_seq == dom.style_change_seq()
             && self.resource_epoch == resource_epoch
+            && self.scroll_epoch == dom.scroll_epoch()
             && self.vw == viewport.width.to_bits()
             && self.vh == viewport.height.to_bits()
             && self.scroll == (viewport.scroll_x.to_bits(), viewport.scroll_y.to_bits())
@@ -90,6 +92,8 @@ impl std::fmt::Debug for SharedLayoutSnapshot {
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct LayoutCacheKey {
     epoch: u64,
+    /// Number of the last scroll of an element. It moves boxes and keeps their sizes.
+    scroll_epoch: u64,
     style_epoch: u64,
     style_change_seq: u64,
     resource_epoch: u64,
@@ -206,9 +210,7 @@ pub(crate) fn main_document_has_pending_images(vm: &Vm) -> EcmaResult<bool> {
 fn layout_cache_key(
     env: &MediaEnv,
     adopted: &[String],
-    epoch: u64,
-    style_epoch: u64,
-    style_change_seq: u64,
+    dom: &SlabDom,
     resource_epoch: u64,
     font_epoch: u64,
     image_epoch: u64,
@@ -227,9 +229,10 @@ fn layout_cache_key(
         ah.finish()
     };
     LayoutCacheKey {
-        epoch,
-        style_epoch,
-        style_change_seq,
+        epoch: dom.mutation_epoch(),
+        scroll_epoch: dom.scroll_epoch(),
+        style_epoch: dom.style_epoch(),
+        style_change_seq: dom.style_change_seq(),
         resource_epoch,
         font_epoch,
         image_epoch,
@@ -277,6 +280,7 @@ pub(crate) fn take_top_doc_shared_layout(vm: &mut Vm) -> Option<SharedLayoutSnap
     let entry = cache.entries.get(&None).filter(|e| !e.old_paint)?;
     Some(SharedLayoutSnapshot {
         dom_epoch: entry.key.epoch,
+        scroll_epoch: entry.key.scroll_epoch,
         style_epoch: entry.key.style_epoch,
         style_change_seq: entry.key.style_change_seq,
         resource_epoch: entry.key.resource_epoch,
@@ -448,6 +452,7 @@ pub(crate) fn compute_doc_layout_at<R>(
                 0
             };
             if entry.key.epoch == state.dom.mutation_epoch()
+                && entry.key.scroll_epoch == state.dom.scroll_epoch()
                 && entry.key.style_epoch == state.dom.style_epoch()
                 && entry.key.style_change_seq == state.dom.style_change_seq()
                 && entry.key.resource_epoch == res_epoch
@@ -508,9 +513,7 @@ fn compute_doc_layout_slow<R>(
         let key = layout_cache_key(
             env,
             &adopted,
-            state.dom.mutation_epoch(),
-            state.dom.style_epoch(),
-            state.dom.style_change_seq(),
+            &state.dom,
             res_epoch,
             font_epoch,
             image_epoch,
@@ -601,6 +604,11 @@ fn build_or_update_doc_layout(
             && dirty_slots.is_empty()
             && change.keeps_geometry(&roots)
         {
+            if entry.key.scroll_epoch != key.scroll_epoch {
+                // Only positions changed, so the fragments stay.
+                let boxes = &mut entry.cached_box_tree;
+                entry.layout = run_cached_layout(doc_id, state, &styles, vm_font_faces, vp, boxes);
+            }
             entry.key = key;
             entry.styles = styles;
             entry.old_paint |= !change.slots.is_empty();

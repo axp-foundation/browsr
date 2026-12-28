@@ -9,8 +9,10 @@ use crate::js::activation::{Mouse, UserEvent};
 use crate::js::element::ElementHandle;
 use crate::layout::HitTestOutcome;
 
+use super::child_frames::element_scrollers;
 use super::frame_state::{FrameState, dispatch_dom_event_to_frame, record_ime_sequence};
 use super::frame_state_scripts::{dispatch_user_event_to_frame, type_key_in_frame};
+use super::input_scroll::{ScrollStep, scroll_chain};
 use super::renderer::CoreRenderer;
 
 /// Return the center of the element at `slot` in the viewport.
@@ -84,7 +86,7 @@ impl CoreRenderer {
             WireActionOp::SetDate { value } => self.apply_set_date(frame_id, slot_index, value),
             WireActionOp::Activate => self.apply_activate(frame_id, slot_index, &frame_url),
             WireActionOp::Focus => self.apply_focus(frame_id, slot_index),
-            WireActionOp::Scroll { dx, dy } => self.apply_scroll(frame_id, dx, dy),
+            WireActionOp::Scroll { dx, dy } => self.apply_scroll(frame_id, slot_index, dx, dy),
             WireActionOp::Hover => self.apply_pointer_event(frame_id, slot_index, "hover"),
             WireActionOp::DoubleClick => self.apply_pointer_event(frame_id, slot_index, "dblclick"),
             WireActionOp::RightClick => {
@@ -377,9 +379,11 @@ impl CoreRenderer {
         })
     }
 
+    /// Scroll the innermost area around the element `slot_index` that can still move.
     fn apply_scroll(
         &mut self,
         frame_id: u64,
+        slot_index: u32,
         dx: f32,
         dy: f32,
     ) -> Result<RendererToHost, CoreEngineError> {
@@ -392,16 +396,13 @@ impl CoreRenderer {
             .frames
             .get_mut(&frame_id)
             .ok_or(CoreEngineError::UnknownFrame(frame_id))?;
-        frame.history_scroll.cancel_restore();
-        frame.viewport.scroll_x = (frame.viewport.scroll_x + dx).max(0.0);
-        frame.viewport.scroll_y = (frame.viewport.scroll_y + dy).max(0.0);
-        frame.layout_dirty = true;
-        frame.mutation_seq = frame.mutation_seq.saturating_add(1);
-        frame.cursor = frame.cursor.saturating_add(1);
+        frame.ensure_layout_fresh();
+        let scrollers: Vec<_> = element_scrollers(&frame.layout, None, slot_index).collect();
+        let is_moved = scroll_chain(frame, &scrollers, ScrollStep::Pixels(dx, dy));
         Ok(RendererToHost::ActionOutcome {
             applied: true,
             mutation_seq: frame.mutation_seq,
-            detail: None,
+            detail: (!is_moved).then(|| "nothing around the element scrolls further".to_owned()),
             dialogs: std::mem::take(&mut frame.pending_dialogs),
         })
     }

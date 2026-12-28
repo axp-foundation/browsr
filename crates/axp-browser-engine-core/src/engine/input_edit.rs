@@ -12,6 +12,7 @@ use super::ime::{
 };
 use super::input_context::{ElementRef, InputContext, bump_version, restyle_for_interaction};
 use super::input_helpers::{EditableKind, editable_kind, is_text_field};
+use super::input_scroll::ScrollStep;
 use super::text_edit::{EditOutcome, insert_text, press_key, select_field};
 
 /// Distance of one arrow key step in CSS pixels.
@@ -119,7 +120,7 @@ impl InputContext<'_> {
             }),
             "Tab" => self.tab(modifiers.shift),
             _ => match self.scroll_step(key, modifiers) {
-                Some((dx, dy)) => self.scroll_page(dx, dy),
+                Some(step) => self.scroll_by_key(step),
                 None => self.outcome(false),
             },
         }
@@ -133,8 +134,8 @@ impl InputContext<'_> {
         self.outcome(false)
     }
 
-    /// Return how far `key` scrolls the page. Return `None` when the focused control uses the key.
-    fn scroll_step(&self, key: &str, modifiers: WireModifiers) -> Option<(f32, f32)> {
+    /// Return how far `key` scrolls. Return `None` when the focused control uses the key.
+    fn scroll_step(&self, key: &str, modifiers: WireModifiers) -> Option<ScrollStep> {
         if modifiers.ctrl || modifiers.alt || modifiers.meta || self.editable().is_some() {
             return None;
         }
@@ -144,18 +145,17 @@ impl InputContext<'_> {
                 return None;
             }
         }
-        let page = self.frame.viewport.height * PAGE_SCROLL;
         Some(match key {
-            "ArrowUp" => (0.0, -ARROW_SCROLL),
-            "ArrowDown" => (0.0, ARROW_SCROLL),
-            "ArrowLeft" => (-ARROW_SCROLL, 0.0),
-            "ArrowRight" => (ARROW_SCROLL, 0.0),
-            "PageUp" => (0.0, -page),
-            "PageDown" => (0.0, page),
-            " " if modifiers.shift => (0.0, -page),
-            " " => (0.0, page),
-            "Home" => (0.0, f32::MIN),
-            "End" => (0.0, f32::MAX),
+            "ArrowUp" => ScrollStep::Pixels(0.0, -ARROW_SCROLL),
+            "ArrowDown" => ScrollStep::Pixels(0.0, ARROW_SCROLL),
+            "ArrowLeft" => ScrollStep::Pixels(-ARROW_SCROLL, 0.0),
+            "ArrowRight" => ScrollStep::Pixels(ARROW_SCROLL, 0.0),
+            "PageUp" => ScrollStep::Pages(-PAGE_SCROLL),
+            "PageDown" => ScrollStep::Pages(PAGE_SCROLL),
+            " " if modifiers.shift => ScrollStep::Pages(-PAGE_SCROLL),
+            " " => ScrollStep::Pages(PAGE_SCROLL),
+            "Home" => ScrollStep::Pixels(0.0, f32::MIN),
+            "End" => ScrollStep::Pixels(0.0, f32::MAX),
             _ => return None,
         })
     }
