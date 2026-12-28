@@ -101,6 +101,8 @@ pub(crate) enum PseudoClass {
     PlaceholderShown,
     /// `:popover-open` — matches an element currently shown as a popover.
     PopoverOpen,
+    /// `:modal` — matches a dialog that blocks the rest of the document.
+    Modal,
     /// `:link` — matches an unvisited `<a>` or `<area>` element with an `href` attribute.
     Link,
     /// `:visited` — always `false` because visited history is not exposed.
@@ -741,7 +743,6 @@ pub(super) fn is_known_pseudo_class(name: &str) -> bool {
             | "autofill"
             | "defined"
             | "host"
-            | "modal"
             | "open"
             | "closed"
             | "fullscreen"

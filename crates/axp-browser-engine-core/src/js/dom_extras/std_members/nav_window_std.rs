@@ -551,12 +551,14 @@ pub(crate) fn make_toggle_event(
     event_type: &str,
     old_state: &str,
     new_state: &str,
+    cancelable: bool,
 ) -> EcmaResult<JsValue> {
     let init = alloc_object(vm)?;
     let old_js = js_str(vm, old_state)?;
     let new_js = js_str(vm, new_state)?;
     set_prop(vm, init, "oldState", old_js)?;
     set_prop(vm, init, "newState", new_js)?;
+    set_prop(vm, init, "cancelable", js_bool(cancelable))?;
     if let Some(ctor) = vm.get_global("ToggleEvent") {
         let ev_type = js_str(vm, event_type)?;
         return construct_js(vm, ctor, &[ev_type, JsValue::from_handle(init)]);
@@ -567,7 +569,7 @@ pub(crate) fn make_toggle_event(
     set_prop(vm, ev, "oldState", old_js)?;
     set_prop(vm, ev, "newState", new_js)?;
     set_prop(vm, ev, "bubbles", js_bool(false))?;
-    set_prop(vm, ev, "cancelable", js_bool(false))?;
+    set_prop(vm, ev, "cancelable", js_bool(cancelable))?;
     Ok(JsValue::from_handle(ev))
 }
 

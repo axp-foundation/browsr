@@ -265,7 +265,9 @@ fn visit_child_slot(
     {
         next_frame.collected_children.push(marker_id);
     }
-    if is_closed_details(slot) {
+    if dom.top_layer_place(child_slot).is_some() {
+        tree.html_hints.insert(box_id.0, HtmlLayoutHint::TopLayer);
+    } else if is_closed_details(slot) {
         tree.html_hints
             .insert(box_id.0, HtmlLayoutHint::ClosedDetails);
     } else if slot

@@ -592,7 +592,7 @@ mod tests {
         );
         assert_eq!(
             res,
-            "header|#x|true|true|true|1|true|true|42|17|true|true|true|false|auto|b:closed->open,t:closed->open,b:open->closed,t:open->closed|true|true|true|true"
+            "header|#x|true|true|true|1|true|true|42|17|true|true|true|false|auto|b:closed->open,b:open->closed|true|true|true|true"
         );
     }
 

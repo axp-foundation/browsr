@@ -1,6 +1,6 @@
 //! Public entry points dispatching layout exclusively through the unified [`super::BoxTree`] engine.
 
-use crate::css::{ComputedStyle, InteractionState, MediaEnv, StyleMap, compute_pseudo_styles};
+use crate::css::{ComputedStyle, MediaEnv, StyleMap, compute_pseudo_styles};
 use crate::dom::SlabDom;
 use crate::font_face::FontFaceRegistry;
 use crate::fonts::FontId;
@@ -99,8 +99,7 @@ pub fn compute_layout_with_resources<'f>(
         viewport_height: safe_viewport.height,
         ..MediaEnv::default()
     };
-    let pseudo_styles =
-        compute_pseudo_styles(dom, styles, &media_env, &InteractionState::default());
+    let pseudo_styles = compute_pseudo_styles(dom, styles, &media_env, &dom.interaction_state());
     let pseudos = (!pseudo_styles.is_empty()).then_some(&pseudo_styles);
     let cis_styles = super::cis_cache::prepare_cis_styles(dom, styles);
     let effective_styles = cis_styles.as_ref().unwrap_or(styles);

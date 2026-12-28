@@ -28,6 +28,8 @@ pub(super) struct MouseButtons {
     /// Cursor that the next outcome of an input reports.
     pub(super) cursor: Option<axp_browser_ipc::WireCursor>,
     held: u8,
+    /// The last input came from the mouse, not from the keyboard.
+    pub(super) last_used: bool,
     /// Elements under the presses of the buttons after the primary one.
     pressed_at: [Option<PressedAt>; FORWARD as usize],
 }

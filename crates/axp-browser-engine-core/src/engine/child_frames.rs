@@ -244,12 +244,17 @@ pub(super) fn page_slot_at(frame: &mut FrameState, x: u32, y: u32) -> Option<u32
             .get(slot)
             .is_some_and(|node| node.is_real_element())
     };
-    match frame.layout.hit_test_point(point.0, point.1) {
-        HitTestOutcome::Hit { slot_index } if is_element(slot_index) => Some(slot_index),
-        HitTestOutcome::Hit { .. } => root_slot(&frame.dom),
-        HitTestOutcome::Miss if x < viewport.width && y < viewport.height => root_slot(&frame.dom),
-        HitTestOutcome::Miss | HitTestOutcome::BlockedByInert { .. } => None,
-    }
+    let slot = match frame.layout.hit_test_point(point.0, point.1) {
+        HitTestOutcome::Hit { slot_index } if is_element(slot_index) => slot_index,
+        HitTestOutcome::Hit { .. } => root_slot(&frame.dom)?,
+        HitTestOutcome::Miss if x < viewport.width && y < viewport.height => root_slot(&frame.dom)?,
+        // What is behind an inert element gets the mouse. A disabled element keeps it away.
+        HitTestOutcome::BlockedByInert { slot_index } if frame.dom.is_inert(slot_index) => {
+            slot_index
+        }
+        HitTestOutcome::Miss | HitTestOutcome::BlockedByInert { .. } => return None,
+    };
+    frame.dom.pointer_target(slot)
 }
 
 /// Find the element at `(x, y)` in the viewport of the page, inside iframes too.
@@ -308,14 +313,16 @@ fn enter_iframe(
         scroll_x: scroll.0,
         scroll_y: scroll.1,
     };
-    let styles = super::viewport::child_styles_in_viewport(frame, &child, dom, viewport);
+    let styles = super::viewport::styles_in_viewport(dom, viewport);
     let layout = compute_layout(dom, &styles, viewport);
     let at = (point.0 - content.x, point.1 - content.y);
     let inner = (at.0 + scroll.0, at.1 + scroll.1);
     let slot = match layout.hit_test_point(inner.0, inner.1) {
         HitTestOutcome::Hit { slot_index } => slot_index,
+        HitTestOutcome::BlockedByInert { slot_index } if dom.is_inert(slot_index) => slot_index,
         HitTestOutcome::Miss | HitTestOutcome::BlockedByInert { .. } => body_slot(dom)?,
     };
+    let slot = dom.pointer_target(slot)?;
     target.slot = slot;
     target.generation = dom.get(slot)?.generation;
     target.at = at;

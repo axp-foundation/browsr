@@ -672,6 +672,7 @@ fn build_child_frame_state(
         selecting: super::page_select::Selecting::default(),
         last_pointer_xy: None,
         hovered_slot: None,
+        styled_for: crate::css::InteractionState::default(),
         pointer_down_slot: None,
         buttons: Default::default(),
         media: super::media_frames::FrameMedia::default(),

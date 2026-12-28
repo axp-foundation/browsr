@@ -21,6 +21,7 @@ use crate::js::focus_forms::{
 use crate::js::has_inline_handler;
 use crate::js::iframe::with_doc_dom;
 use crate::js::rich_edit::{EditCommand, InputChange, edit_by_user, fire_field_input};
+use crate::js::top_layer::{note_user_gesture, pointer_pressed, pointer_released};
 use crate::selection::PageSelection;
 
 const MAX_ANCESTOR_HOPS: usize = 512;
@@ -134,14 +135,17 @@ impl UserEvent {
             Self::PointerLeave { .. } => any_handler(MOVE_EVENTS),
             Self::Wheel { .. } => any_handler(&["wheel"]),
             Self::Key { phase, key, .. } => {
-                any_handler(&[phase.event_type()])
+                !dom.open_layers.is_empty()
+                    || any_handler(&[phase.event_type()])
                     || (*phase == KeyPhase::Press && has_key_action(dom, slot, key))
             }
             Self::PointerDown { .. } => {
-                any_handler(&["pointerdown", "mousedown", "focus", "focusin"])
+                !dom.open_layers.is_empty()
+                    || any_handler(&["pointerdown", "mousedown", "focus", "focusin"])
             }
             Self::PointerUp { .. } => {
-                any_handler(&["pointerup", "mouseup", "click", "dblclick", "auxclick"])
+                !dom.open_layers.is_empty()
+                    || any_handler(&["pointerup", "mouseup", "click", "dblclick", "auxclick"])
                     || has_default_action(dom, slot, "click")
             }
             Self::ContextMenu { .. } => any_handler(&["contextmenu"]),
@@ -426,6 +430,8 @@ fn pointer_down(vm: &mut Vm, target: &ElementHandle, mouse: &Mouse) -> EcmaResul
     }
     // The pointer is down with the first button. More buttons only change it.
     if mouse.held.count_ones() <= 1 {
+        note_user_gesture(vm);
+        pointer_pressed(vm, target, mouse.at)?;
         let is_silent = fire(vm, target, "pointerdown", mouse)?;
         silence_mouse(vm, is_silent);
     } else {
@@ -471,6 +477,9 @@ fn pointer_up(
     }
     let kind = if is_last { "pointerup" } else { "pointermove" };
     fire(vm, target, kind, mouse)?;
+    if is_last {
+        pointer_released(vm, target, mouse.at)?;
+    }
     let is_canceled = !is_silent && fire(vm, target, "mouseup", mouse)?;
     // The click goes to the nearest element around both places.
     let clicked = with_doc_dom(vm, target.doc_id, |st| {

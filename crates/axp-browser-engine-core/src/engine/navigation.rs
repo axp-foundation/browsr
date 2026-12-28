@@ -183,6 +183,7 @@ pub(super) fn commit_navigation_frame(frame: &mut FrameState, commit: Navigation
     frame.ime_cancelled = false;
     frame.focused_slot = None;
     frame.hovered_slot = None;
+    frame.styled_for = crate::css::InteractionState::default();
     frame.pointer_down_slot = None;
     frame.buttons = super::input_buttons::MouseButtons::default();
     frame.media = super::media_frames::FrameMedia::default();

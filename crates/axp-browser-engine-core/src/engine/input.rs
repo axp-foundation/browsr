@@ -56,6 +56,7 @@ impl CoreRenderer {
             fetch_meta: &mut self.pending_fetch_meta,
         };
         let before = input.frame.mutation_seq;
+        input.frame.note_input_device(&event);
         let mut outcome = match event {
             WireInputEvent::PointerMove { x, y } => input.pointer_move(x, y),
             WireInputEvent::PointerDown { x, y, button: 0 } => input.pointer_down(x, y),

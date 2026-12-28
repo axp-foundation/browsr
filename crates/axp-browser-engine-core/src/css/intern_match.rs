@@ -470,8 +470,9 @@ fn simple_pseudo_matches(
                 && slot.attr("value").is_none()
         }
         InternedPseudoClass::Hover => is_same_or_ancestor(dom, state.hovered_slot, slot.slot_index),
-        InternedPseudoClass::Focus | InternedPseudoClass::FocusVisible => {
-            state.focused_slot == Some(slot.slot_index)
+        InternedPseudoClass::Focus => state.focused_slot == Some(slot.slot_index),
+        InternedPseudoClass::FocusVisible => {
+            super::selector_match::is_focus_visible(dom, slot, state)
         }
         InternedPseudoClass::FocusWithin => {
             is_same_or_ancestor(dom, state.focused_slot, slot.slot_index)
@@ -483,6 +484,9 @@ fn simple_pseudo_matches(
         InternedPseudoClass::OutOfRange => super::selectors_validity::is_out_of_range(dom, slot),
         InternedPseudoClass::PlaceholderShown => super::selector::is_placeholder_shown(dom, slot),
         InternedPseudoClass::PopoverOpen => slot.popover_open,
+        InternedPseudoClass::Modal => {
+            dom.layer_kind(slot.slot_index) == Some(crate::dom_top_layer::LayerKind::Modal)
+        }
         InternedPseudoClass::Link => is_link_element(slot),
         InternedPseudoClass::Visited => false,
         InternedPseudoClass::Is(_)

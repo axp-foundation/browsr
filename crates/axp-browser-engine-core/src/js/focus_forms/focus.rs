@@ -1,5 +1,4 @@
-//! Focus Manager (`FocusState`, `focus()`, `blur()`, `activeElement`, `hasFocus()`)
-//! and Invoker Commands (`command` / `commandfor`).
+//! Focus Manager (`FocusState`, `focus()`, `blur()`, `activeElement`, `hasFocus()`).
 
 use std::collections::HashMap;
 
@@ -13,11 +12,9 @@ use crate::js::dom_bridge::with_bridge;
 use crate::js::dom_extras::show_element;
 use crate::js::dom_ranges::read_range;
 use crate::js::ecmar_rt::{
-    arg, define_accessor, define_method, get_prop, get_vm_data, get_vm_data_mut, js_null, js_str,
-    js_undef, set_prop,
+    arg, define_accessor, define_method, get_prop, get_vm_data, get_vm_data_mut, js_null, js_undef,
 };
 use crate::js::element::{ElementHandle, make_element_object, require_live_handle};
-use crate::js::event_ctors::build_event_object;
 use crate::js::events::dispatch_event_with_options;
 use crate::js::iframe::{read_doc_id, with_doc_dom};
 use crate::js::web_apis::find_first_matching;
@@ -75,7 +72,7 @@ pub(crate) fn evict_doc_focus(vm: &mut Vm, doc_id: u32) {
 }
 
 /// Return the currently focused element handle for `doc_id`, if any.
-pub(super) fn active_element_for_doc(vm: &Vm, doc_id: Option<u32>) -> Option<ElementHandle> {
+pub(crate) fn active_element_for_doc(vm: &Vm, doc_id: Option<u32>) -> Option<ElementHandle> {
     get_vm_data::<FocusState>(vm).and_then(|s| s.active.get(&doc_id).cloned())
 }
 
@@ -117,14 +114,15 @@ pub(crate) fn evict_doc_selection(vm: &mut Vm, doc_id: u32) {
     }
 }
 
-/// Install `el.focus()`, `el.blur()`, `document.activeElement`, `document.hasFocus()`,
-/// and invoker-command-aware `el.click()`.
+/// Install `el.focus()`, `el.blur()`, `document.activeElement`, and the members of buttons that
+/// open dialogs and popovers.
 pub(crate) fn install_focus_and_invoker_apis(
     vm: &mut Vm,
     doc: Handle,
     el_proto: Handle,
 ) -> EcmaResult<()> {
     crate::js::ecmar_rt::init_vm_data(vm, FocusState::default());
+    crate::js::top_layer::install_invoker_props(vm)?;
     define_method(vm, el_proto, "focus", Box::new(element_focus))?;
     define_method(vm, el_proto, "blur", Box::new(element_blur))?;
     define_accessor(
@@ -156,7 +154,7 @@ fn element_focus(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsV
 }
 
 /// Scroll `handle` into view when a listener did not move the focus away from it.
-fn show_focused(vm: &mut Vm, handle: &ElementHandle) -> EcmaResult<()> {
+pub(crate) fn show_focused(vm: &mut Vm, handle: &ElementHandle) -> EcmaResult<()> {
     let is_live = with_doc_dom(vm, handle.doc_id, |state| {
         let dom = &state.dom;
         dom.get_checked(handle.slot, handle.generation).is_some() && dom.is_connected(handle.slot)
@@ -195,13 +193,17 @@ pub(crate) fn focus_element(
         return Ok(());
     }
     let was_told = std::mem::take(&mut state.told);
-    let previous = state.current.replace(handle.clone()).filter(|_| was_told);
+    let before = state.current.replace(handle.clone());
     state.active.insert(handle.doc_id, handle.clone());
     state.change = FocusChange::To {
         element: handle.clone(),
         shows: false,
     };
-    if let Some(old) = previous {
+    if let Some(old) = before.as_ref().filter(|old| old.doc_id != handle.doc_id) {
+        show_focus_in(vm, old.doc_id, None);
+    }
+    show_focus_in(vm, handle.doc_id, Some(handle));
+    if let Some(old) = before.filter(|_| was_told) {
         fire_blur(vm, &old)?;
     }
     if active_element_for_doc(vm, handle.doc_id).as_ref() != Some(handle) {
@@ -214,6 +216,15 @@ pub(crate) fn focus_element(
         return Ok(());
     }
     tell_page_focus(vm)
+}
+
+/// Let the `:focus` selectors of the document `doc_id` match `element`.
+fn show_focus_in(vm: &mut Vm, doc_id: Option<u32>, element: Option<&ElementHandle>) {
+    // A document that is gone needs no focus.
+    let _ = with_doc_dom(vm, doc_id, |state| {
+        let node = element.map(|e| (e.slot, e.generation));
+        state.dom.set_focused_node(node);
+    });
 }
 
 /// Fire `focus` and `focusin` at the current element when it did not get them.
@@ -252,6 +263,9 @@ pub(crate) fn blur_document(vm: &mut Vm, doc_id: Option<u32>) -> EcmaResult<()> 
         state.change = FocusChange::Cleared;
     }
     let was_told = std::mem::take(&mut state.told);
+    if let Some(current) = &current {
+        show_focus_in(vm, current.doc_id, None);
+    }
     let old = match current {
         Some(current) => was_told.then_some(current),
         None => active,
@@ -413,55 +427,6 @@ fn document_get_active_element(
         Some(h) => Ok(JsValue::from_handle(make_element_object(h, vm)?)),
         None => Ok(js_null()),
     }
-}
-
-/// Fire `command` on the element with id `target_id` and run the built-in dialog commands.
-pub(crate) fn dispatch_invoker_command(
-    vm: &mut Vm,
-    source: &ElementHandle,
-    command: &str,
-    target_id: &str,
-) -> EcmaResult<()> {
-    let target = with_bridge(vm, |state| {
-        state
-            .dom
-            .iter_slots()
-            .find(|s| s.attr("id") == Some(target_id))
-            .map(|s| ElementHandle {
-                slot: s.slot_index,
-                generation: s.generation,
-                doc_id: source.doc_id,
-            })
-    })?;
-    let Some(target_handle) = target else {
-        return Ok(());
-    };
-    let target_obj = JsValue::from_handle(make_element_object(target_handle.clone(), vm)?);
-    let source_obj = JsValue::from_handle(make_element_object(source.clone(), vm)?);
-    let ev = build_event_object(vm, "command", false, true, None, target_obj)?;
-    let cmd_val = js_str(vm, command)?;
-    set_prop(vm, ev, "command", cmd_val)?;
-    set_prop(vm, ev, "source", source_obj)?;
-    let dispatch_fn = vm.get_property(target_obj, "dispatchEvent")?;
-    let _ = vm.call_value(dispatch_fn, target_obj, &[JsValue::from_handle(ev)])?;
-
-    let cmd_lower = command.to_ascii_lowercase();
-    if cmd_lower == "show-modal" || cmd_lower == "close" {
-        with_doc_dom(vm, target_handle.doc_id, |state| {
-            if let Some(node) = state.dom.get_mut(target_handle.slot)
-                && node.generation == target_handle.generation
-                && node.tag().is_some_and(|t| t.eq_ignore_ascii_case("dialog"))
-            {
-                if cmd_lower == "show-modal" {
-                    node.set_attr("open", String::new());
-                } else {
-                    node.remove_attr("open");
-                }
-                state.dom_mutated = true;
-            }
-        })?;
-    }
-    Ok(())
 }
 
 #[cfg(test)]

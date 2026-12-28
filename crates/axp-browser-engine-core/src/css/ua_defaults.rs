@@ -206,7 +206,7 @@ fn resolve_display(tag: &str, slot: &NodeSlot) -> Display {
             Display::None
         }
         "dialog" => {
-            if slot.attr("open").is_some() {
+            if slot.attr("open").is_some() || slot.popover_open {
                 Display::Block
             } else {
                 Display::None

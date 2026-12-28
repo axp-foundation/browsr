@@ -21,12 +21,8 @@ const DEFAULT_BORDER_COLOR: Color = Color {
     b: 0,
     a: 255,
 };
-const DEFAULT_OUTLINE_AUTO_COLOR: Color = Color {
-    r: 0x00,
-    g: 0x5F,
-    b: 0xCC,
-    a: 0xFF,
-};
+/// Least width and corner radius of an `outline-style: auto` ring in CSS pixels.
+const RING_WIDTH: f32 = 2.0;
 const SHADOW_BLUR_LAYERS: u32 = 8;
 
 /// Scaled elliptical corner semi-axes `(rx, ry)` in device pixels.
@@ -556,29 +552,43 @@ pub fn paint_outline(
     } else {
         1.0
     };
-    let (ow, off) = (
-        f64::from(outline.used_width()) * s,
-        f64::from(outline.offset) * s,
-    );
+    let is_ring = outline.style == OutlineStyle::Auto;
+    let width = if is_ring {
+        outline.used_width().max(RING_WIDTH)
+    } else {
+        outline.used_width()
+    };
+    let (ow, off) = (f64::from(width) * s, f64::from(outline.offset) * s);
     let outer_rect = rect.inset(off + ow);
     if ow <= 0.0 || outer_rect.width() <= 0.0 || outer_rect.height() <= 0.0 {
         return;
     }
+    let radii = if is_ring {
+        let [top_left, top_right, bottom_right, bottom_left] = radii
+            .corners()
+            .map(|c| CornerRadius::elliptical(c.rx.max(RING_WIDTH), c.ry.max(RING_WIDTH)));
+        BorderRadii {
+            top_left,
+            top_right,
+            bottom_right,
+            bottom_left,
+        }
+    } else {
+        radii
+    };
     let outline_r = scale_border_radii(radii, rect, scale).adjust_spread(off + ow);
-    let color = outline
-        .color
-        .unwrap_or(if outline.style == OutlineStyle::Auto {
-            DEFAULT_OUTLINE_AUTO_COLOR
-        } else {
-            current_color.unwrap_or(DEFAULT_BORDER_COLOR)
-        });
-    let style = if outline.style == OutlineStyle::Auto {
+    let color = outline.color.unwrap_or(if is_ring {
+        crate::css::FOCUS_RING_COLOR
+    } else {
+        current_color.unwrap_or(DEFAULT_BORDER_COLOR)
+    });
+    let style = if is_ring {
         BorderSideStyle::Solid
     } else {
         BorderSideStyle::parse(outline.style.as_str()).unwrap_or(BorderSideStyle::None)
     };
     let sides = BorderSides::uniform(BorderSide {
-        width: outline.used_width(),
+        width,
         style,
         color: Some(color),
     });

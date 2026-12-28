@@ -304,7 +304,7 @@ fn install_ctor_extras(vm: &mut Vm, name: &str, ctor: Handle, proto: Handle) -> 
             )?;
         }
         "HTMLDialogElement" => {
-            super::interfaces::install_dialog_proto(vm, proto)?;
+            crate::js::top_layer::install_dialog_proto(vm, proto)?;
         }
         "CharacterData" => {
             super::interfaces::install_character_data_proto(vm, proto)?;

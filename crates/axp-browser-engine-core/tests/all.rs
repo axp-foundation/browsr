@@ -574,7 +574,8 @@ async fn core_renderer_blocks_activation_behind_open_dialog() -> TestResult {
         #behind { position: absolute; left: 20px; top: 20px; width: 120px; height: 40px; }
     </style></head><body>
         <button id="behind">Behind</button>
-        <dialog open><p>Confirm</p></dialog>
+        <dialog><p>Confirm</p></dialog>
+        <script>document.querySelector("dialog").showModal();</script>
     </body></html>"#;
     let (mut host_tx, renderer_tx) = FramedTransport::pair()?;
     let mut renderer = CoreRenderer::new();

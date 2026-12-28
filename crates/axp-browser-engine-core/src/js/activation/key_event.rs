@@ -8,6 +8,7 @@ use crate::js::ecmar_rt::{js_bool, js_null, js_num, js_str, set_prop};
 use crate::js::element::ElementHandle;
 use crate::js::event_ctors::{build_event_object_with_proto, event_proto_by_name};
 use crate::js::events::dispatch_event_args_on_handle;
+use crate::js::top_layer::{close_by_escape, note_user_gesture};
 
 /// Step of one key stroke.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,11 +53,17 @@ pub(super) fn deliver_key(
     key: &str,
     modifiers: WireModifiers,
 ) -> EcmaResult<bool> {
+    if phase == KeyPhase::Down && key != "Escape" {
+        note_user_gesture(vm);
+    }
     let event = make_key_event(vm, phase, key, modifiers)?;
     let proceed =
         dispatch_event_args_on_handle(vm, target.clone(), &[JsValue::from_handle(event)])?;
     if !vm.is_truthy(proceed) {
         return Ok(true);
+    }
+    if phase == KeyPhase::Down && key == "Escape" {
+        close_by_escape(vm, target.doc_id)?;
     }
     if phase == KeyPhase::Press {
         run_key_action(vm, target, key, modifiers)?;

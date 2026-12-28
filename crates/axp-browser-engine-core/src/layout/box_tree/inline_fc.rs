@@ -211,7 +211,8 @@ fn collect_inline_items(
         };
         let Some(cnode) = tree.get(cid) else { continue };
         if let Some(pos) = cnode.out_of_flow {
-            route_inline_oof(cid, pos, cb_inline, inline_oof, out_oof);
+            let holder = cb_inline.filter(|_| !tree.is_on_top(cid));
+            route_inline_oof(cid, pos, holder, inline_oof, out_oof);
             continue;
         }
         let cstyle = if cnode.pseudo.is_some() {

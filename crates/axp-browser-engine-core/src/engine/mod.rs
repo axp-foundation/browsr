@@ -20,6 +20,8 @@ mod child_frames;
 mod clipboard_tests;
 mod cosmetic;
 mod devtools;
+#[cfg(test)]
+mod dialog_tests;
 mod drag_scroll;
 mod ecmar_runner;
 #[cfg(test)]
@@ -98,6 +100,9 @@ mod tab_order;
 #[cfg(test)]
 mod tab_order_tests;
 mod text_edit;
+mod user_state;
+#[cfg(test)]
+mod user_state_tests;
 mod viewport;
 #[cfg(test)]
 mod viewport_tests;

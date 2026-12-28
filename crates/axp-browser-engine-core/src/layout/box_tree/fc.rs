@@ -376,8 +376,8 @@ pub fn fragment_to_layout_tree(
     let dom_ranks = super::stacking::compute_dom_ranks(dom);
     let mut contexts = vec![super::stacking::StackingContext {
         parent: None,
-        layer: HitLayer::Normal,
         z_index: 0,
+        top_place: None,
         dom_rank: 0,
         walk_seq: 0,
         entries: Vec::new(),
@@ -492,7 +492,7 @@ fn emit_node_and_svg(
 
 #[allow(clippy::too_many_arguments)]
 fn process_walk_frame<'a>(
-    frame: WalkFrame<'a>,
+    mut frame: WalkFrame<'a>,
     tree: &BoxTree,
     dom: &SlabDom,
     styles: &StyleMap,
@@ -510,6 +510,13 @@ fn process_walk_frame<'a>(
     let Some(node) = tree.get(placed.box_id) else {
         return;
     };
+    let top_place = node
+        .dom_slot
+        .filter(|_| tree.is_on_top(placed.box_id))
+        .and_then(|slot| dom.top_layer_place(slot));
+    if top_place.is_some() {
+        (frame.clip, frame.inert) = (None, false);
+    }
     let default_style = ComputedStyle::default();
     let node_style = tree.node_style(node, styles, &default_style);
     let (abs_x, abs_y, own_clip, child_clip, next_offset_parent) =
@@ -546,9 +553,8 @@ fn process_walk_frame<'a>(
     let (node_sc_id, own_bucket) = super::stacking::enter_node_stacking_context(
         contexts,
         frame.sc_id,
-        node_layer,
         frame.is_root,
-        node_layer == HitLayer::TopLayer && frame.layer != HitLayer::TopLayer,
+        top_place,
         node.dom_slot,
         dom_ranks,
         node_style,

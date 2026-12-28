@@ -432,6 +432,10 @@ pub(super) fn resolve_element_style_with_after_change(
     let nested_list = matches!(tag, "ul" | "ol" | "menu" | "dir") && has_list_ancestor(dom, slot);
     let (mut style, direction_set) =
         ua_default_style_in_dom(dom, tag, slot, parent_style, nested_list);
+    if let Some(outline) = super::user_state::default_outline(dom, slot, cctx.state) {
+        style.outline = outline;
+    }
+    super::ua_dialog::apply_dialog_defaults(dom, slot, tag, parent_style, cctx.env, &mut style);
     style.rare = super::rare_style::inherit_rare_from_parent(&parent_style.rare);
     let ua_style = style.clone();
     let mut flags = InheritedFlags {
@@ -505,6 +509,7 @@ pub(super) fn resolve_element_style_with_after_change(
     }
 
     apply_inherited_fallbacks(&mut style, flags, parent_style);
+    super::ua_dialog::lift_top_layer(dom, slot, &mut style);
     if style.display == Display::Inline && parent_style.text_overflow_ellipsis {
         style.text_overflow_ellipsis = true;
     }

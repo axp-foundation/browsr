@@ -5,7 +5,6 @@ use std::sync::Arc;
 
 use axp_browser_ipc::{WireInputOutcome, WireNavigation};
 
-use crate::css::compute_styles_with_state;
 use crate::dom::SlabDom;
 use crate::js::JsLimits;
 use crate::js::activation::{KeyPhase, UserEvent, focusable_ancestor};
@@ -130,6 +129,7 @@ impl InputContext<'_> {
             None => None,
             Some((ChildStore::Local(doc_id), _)) => Some(*doc_id),
             Some((ChildStore::Agent(key), frame_id)) => {
+                self.frame.sync_user_state();
                 let key = key.clone();
                 return self.send_to_agent(&key, frame_id, target, event);
             }
@@ -310,15 +310,9 @@ pub(super) fn bump_version(frame: &mut FrameState) {
     frame.cursor = frame.cursor.saturating_add(1);
 }
 
+/// Let the next layout follow the focus and the mouse of the user.
 pub(super) fn restyle_for_interaction(frame: &mut FrameState) {
-    let interaction = frame.interaction_state();
-    frame.styles = compute_styles_with_state(
-        &frame.dom,
-        &frame.media_env(),
-        &frame.cosmetic_selectors,
-        &interaction,
-    );
-    frame.styles_dirty = false;
+    frame.styles_dirty = true;
     frame.layout_dirty = true;
     bump_version(frame);
 }

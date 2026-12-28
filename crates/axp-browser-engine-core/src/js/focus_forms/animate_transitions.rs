@@ -8,7 +8,7 @@ use ecmar::heap::CellRef;
 use ecmar::{EcmaResult, Handle, HostData, JsValue, Vm};
 
 use crate::css::{
-    ActiveCssAnimationSnapshot, ActiveTransitionSnapshot, CompiledStylesheet, InteractionState,
+    ActiveCssAnimationSnapshot, ActiveTransitionSnapshot, CompiledStylesheet,
     active_css_animations_for_dom, active_transitions_for_dom, active_transitions_for_element,
     cancel_active_css_animation, cancel_active_transition, finish_active_transition,
     get_active_css_animation_time, get_active_transition_time, set_active_css_animation_time,
@@ -630,7 +630,7 @@ pub(crate) fn element_get_animations(
         let dom = &state.dom;
         let ptr = dom as *const _ as usize;
         let anim_snap = CompiledStylesheet::compile(dom, &env, &extra)
-            .resolve_element_with_custom_props(dom, target.slot, &InteractionState::default())
+            .resolve_element_with_custom_props(dom, target.slot, &dom.interaction_state())
             .and_then(|(style, _)| style.animation)
             .and_then(|spec| sync_active_css_animation(ptr, target.slot, target.generation, &spec));
         (ptr, anim_snap)

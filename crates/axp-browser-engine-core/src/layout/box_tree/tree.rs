@@ -269,6 +269,8 @@ pub(super) enum HtmlLayoutHint {
     Summary,
     /// Editor without content. It is one line high, so that the caret has a place.
     EmptyEditor,
+    /// Modal dialog or open popover. Nothing around it holds or clips it.
+    TopLayer,
 }
 
 /// Arena-allocated layout box tree built from a `SlabDom` and `StyleMap`.
@@ -332,6 +334,11 @@ impl BoxTree {
     pub fn box_for_slot(&self, dom_slot: u32) -> Option<BoxId> {
         let &raw = self.by_dom_slot.get(dom_slot as usize)?;
         (raw != ABSENT_BOX).then_some(BoxId(raw))
+    }
+
+    /// Return whether the box is a modal dialog or an open popover.
+    pub(super) fn is_on_top(&self, id: BoxId) -> bool {
+        self.html_hint(id) == Some(HtmlLayoutHint::TopLayer)
     }
 
     /// Return the HTML layout hint for `id`, if any.

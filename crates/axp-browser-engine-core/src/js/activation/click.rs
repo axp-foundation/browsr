@@ -17,13 +17,13 @@ use crate::js::events::{
     element_dispatch_event,
 };
 use crate::js::focus_forms::{
-    collect_listed_form_controls, commit_user_edit, dispatch_invoker_command, form_reset,
-    radio_group, set_checkedness,
+    collect_listed_form_controls, commit_user_edit, form_reset, radio_group, set_checkedness,
 };
 use crate::js::iframe::with_doc_dom;
 use crate::js::location::{
     compute_next_href, is_hash_only_change, navigate_to_fragment, validate_script_navigation_url,
 };
+use crate::js::top_layer::{press_popover_button, run_invoker_command};
 
 const MAX_ANCESTOR_HOPS: usize = 512;
 
@@ -462,7 +462,7 @@ fn toggle_details(vm: &mut Vm, summary: &ElementHandle) -> EcmaResult<()> {
     } else {
         ("closed", "open")
     };
-    let event = make_toggle_event(vm, "toggle", old, new)?;
+    let event = make_toggle_event(vm, "toggle", old, new, false)?;
     let target = JsValue::from_handle(make_element_object(details, vm)?);
     element_dispatch_event(vm, target, &[event])?;
     Ok(())
@@ -475,28 +475,16 @@ fn press_button(vm: &mut Vm, button: &ElementHandle, place: LinkPlace) -> EcmaRe
         let resets = node
             .attr("type")
             .is_some_and(|t| t.trim().eq_ignore_ascii_case("reset"));
-        let command = node
-            .attr("command")
-            .filter(|c| !c.is_empty())
-            .map(str::to_owned);
-        let target = node
-            .attr("commandfor")
-            .filter(|t| !t.is_empty())
-            .map(str::to_owned);
-        Some((form, is_submit_button(node), resets, command.zip(target)))
+        Some((form, is_submit_button(node), resets))
     })?;
-    let Some((form, submits, resets, command)) = info else {
+    let Some((form, submits, resets)) = info else {
         return Ok(());
     };
     match form {
         Some(form) if resets => form_reset(vm, &form),
         Some(form) if submits => submit_form(vm, &form, Some(button), place),
-        _ => match command {
-            Some((command, target_id)) => {
-                dispatch_invoker_command(vm, button, &command, &target_id)
-            }
-            None => Ok(()),
-        },
+        _ if run_invoker_command(vm, button)? => Ok(()),
+        _ => press_popover_button(vm, button),
     }
 }
 

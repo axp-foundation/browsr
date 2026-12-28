@@ -36,7 +36,9 @@ pub(super) fn flush_deferred_oof(
     }
     let (cb_x, cb_y, cb_w, cb_h) = padding_box_rect(frag.width, frag.height, edges);
     for entry in local_oof {
-        let captured = if entry.position == Position::Fixed {
+        let captured = if tree.is_on_top(entry.box_id) {
+            false
+        } else if entry.position == Position::Fixed {
             is_fixed_cb
         } else {
             is_abs_cb

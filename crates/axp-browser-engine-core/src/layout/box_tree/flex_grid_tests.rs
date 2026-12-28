@@ -400,9 +400,17 @@ fn nested_flex_and_grid_12_levels_avoids_exponential_blowup() {
     };
     let space = ConstraintSpace::from_viewport(vp);
 
-    let start = std::time::Instant::now();
+    // Other programs slow down single runs, so the fastest one counts.
+    let elapsed = (0..5)
+        .map(|_| {
+            let start = std::time::Instant::now();
+            let placed = layout_box_tree(&tree, &styles, space);
+            assert!(placed.is_some());
+            start.elapsed()
+        })
+        .min()
+        .expect("runs");
     let placed = layout_box_tree(&tree, &styles, space).expect("root fragment");
-    let elapsed = start.elapsed();
     let layout = fragment_to_layout_tree(&tree, &placed, &dom, &styles, vp);
     let leaf = layout.get(slot_by_id(&dom, "leaf")).expect("leaf");
     assert!((leaf.bounds.width - 40.0).abs() <= 1.0);

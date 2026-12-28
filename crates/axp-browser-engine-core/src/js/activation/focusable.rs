@@ -13,7 +13,7 @@ pub(crate) fn is_focusable(dom: &SlabDom, slot: u32) -> bool {
     let Some(tag) = node.tag().map(str::to_ascii_lowercase) else {
         return false;
     };
-    if is_disabled(dom, slot) {
+    if is_disabled(dom, slot) || dom.is_inert(slot) {
         return false;
     }
     if tab_index(node).is_some() || is_editing_host(node) {

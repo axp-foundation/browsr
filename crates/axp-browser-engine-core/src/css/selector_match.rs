@@ -30,7 +30,7 @@ pub(crate) fn selector_list_matches_with_scope(
     list: &SelectorList,
     scope_slot: Option<u32>,
 ) -> bool {
-    let state = InteractionState::default();
+    let state = dom.interaction_state();
     list.selectors.iter().any(|sel| {
         let mut remaining_steps = MAX_MATCH_STEPS;
         selector_matches_at_depth(
@@ -451,9 +451,8 @@ fn simple_pseudo_matches(
                 && slot.attr("value").is_none()
         }
         PseudoClass::Hover => is_same_or_ancestor(dom, state.hovered_slot, slot.slot_index),
-        PseudoClass::Focus | PseudoClass::FocusVisible => {
-            state.focused_slot == Some(slot.slot_index)
-        }
+        PseudoClass::Focus => state.focused_slot == Some(slot.slot_index),
+        PseudoClass::FocusVisible => is_focus_visible(dom, slot, state),
         PseudoClass::FocusWithin => is_same_or_ancestor(dom, state.focused_slot, slot.slot_index),
         PseudoClass::Active => is_same_or_ancestor(dom, state.active_slot, slot.slot_index),
         PseudoClass::Checked => is_checked_element(slot),
@@ -462,12 +461,21 @@ fn simple_pseudo_matches(
         PseudoClass::OutOfRange => super::selectors_validity::is_out_of_range(dom, slot),
         PseudoClass::PlaceholderShown => super::selector::is_placeholder_shown(dom, slot),
         PseudoClass::PopoverOpen => slot.popover_open,
+        PseudoClass::Modal => {
+            dom.layer_kind(slot.slot_index) == Some(crate::dom_top_layer::LayerKind::Modal)
+        }
         PseudoClass::Link => is_link_element(slot),
         PseudoClass::Visited => false,
         PseudoClass::Is(_) | PseudoClass::Where(_) | PseudoClass::Not(_) | PseudoClass::Has(_) => {
             false
         }
     }
+}
+
+/// Return whether `slot` has the focus and shows it, as text fields always do.
+pub(super) fn is_focus_visible(dom: &SlabDom, slot: &NodeSlot, state: &InteractionState) -> bool {
+    state.focused_slot == Some(slot.slot_index)
+        && (state.shows_focus || super::selectors_ext::takes_text(dom, slot))
 }
 
 pub(super) fn has_parent_element_or_shadow_root(dom: &SlabDom, slot: &NodeSlot) -> bool {

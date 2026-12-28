@@ -601,7 +601,7 @@ fn validate_act_target(
     } else if let Some(slot) = frame.dom.get_checked(slot_index, slot_generation) {
         if slot.disabled {
             Some("target node is disabled")
-        } else if frame.dom.ancestor_with_attr(slot_index, "inert").is_some() {
+        } else if frame.dom.is_inert(slot_index) {
             Some("target node is inert")
         } else if !frame.layout.is_rendered(slot_index) {
             Some("target node is hidden or not rendered")

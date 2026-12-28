@@ -7,10 +7,10 @@ use axp_browser_ipc::{
 use super::iframe_input_tests::attach_agent_doc;
 use crate::engine::CoreRenderer;
 
-struct Page(CoreRenderer, u64);
+pub(super) struct Page(pub(super) CoreRenderer, pub(super) u64);
 
 impl Page {
-    fn open(body: &str) -> Self {
+    pub(super) fn open(body: &str) -> Self {
         let html = format!(
             "<!doctype html><style>body{{margin:0}} p{{margin:0;height:20px}}</style>
              <p id=out></p>{body}"
@@ -23,19 +23,19 @@ impl Page {
         }
     }
 
-    fn send(&mut self, event: WireInputEvent) -> WireInputOutcome {
+    pub(super) fn send(&mut self, event: WireInputEvent) -> WireInputOutcome {
         match self.0.handle_input_event(self.1, event).expect("input") {
             RendererToHost::InputOutcome(outcome) => outcome,
             other => panic!("unexpected reply: {other:?}"),
         }
     }
 
-    fn press(&mut self, key: &str) -> WireInputOutcome {
+    pub(super) fn press(&mut self, key: &str) -> WireInputOutcome {
         let key = key.to_owned();
         self.send(WireInputEvent::KeyDown { key })
     }
 
-    fn shift(&mut self, shift: bool) {
+    pub(super) fn shift(&mut self, shift: bool) {
         let keys = WireModifiers {
             shift,
             ..WireModifiers::default()
@@ -43,18 +43,25 @@ impl Page {
         self.send(WireInputEvent::Modifiers(keys));
     }
 
-    fn click(&mut self, x: u32, y: u32) {
+    pub(super) fn click(&mut self, x: u32, y: u32) {
         let button = 0;
         self.send(WireInputEvent::PointerDown { x, y, button });
         self.send(WireInputEvent::PointerUp { x, y, button });
     }
 
-    fn value(&mut self, script: &str) -> String {
+    pub(super) fn value(&mut self, script: &str) -> String {
         let script = format!("document.getElementById('out').textContent = {script}");
         self.0.eval_script(self.1, &script).expect("script");
         let dom = self.0.dom(self.1).expect("dom");
         let slot = dom.iter_slots().find(|slot| slot.attr("id") == Some("out"));
         dom.text_content(slot.expect("out").slot_index)
+    }
+
+    /// Run the timers and tasks of the page that are due.
+    pub(super) fn run_tasks(&mut self) {
+        for _ in 0..4 {
+            self.0.tick_frame(self.1, 5).expect("tick");
+        }
     }
 
     /// Press the Tab key `count` times. Return the IDs of the elements that got the focus.

@@ -24,6 +24,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **Middle-click paste on Linux:** Text selected in a page goes to the primary selection, and a middle click in a text field pastes it. A password never goes there.
 - **More ways to open a tab:** Ctrl+Enter opens the focused link in a tab behind the page. Ctrl+click on a submit button sends its form to a new tab.
 - **Tab key order:** The Tab key follows the order of the page and its `tabindex` numbers, skips hidden elements, starts at the last click, and goes into and out of embedded frames. A group of radio buttons is one stop, and the arrow keys choose a button in it.
+- **Focus ring:** The element that the Tab key reaches shows a ring. A mouse click shows no ring, except in a text field. A page can choose its own ring with `:focus-visible` and `outline`.
+- **Dialogs and popovers:** A modal dialog of a page stands in the middle above everything, keeps the Tab key inside, and blocks the page behind it. The Escape key closes it, and the focus returns to the element that had it before. A popover closes on a click elsewhere or on Escape. Buttons can open and close both without a script. Pages get the standard events for each step, and can choose how a dialog closes with `closedby`.
 - **Right click and the other mouse buttons:** A right click opens a menu that fits the place: a link, an image, selected text, a text field, or the page. A page can show its own menu instead. The Menu key and Shift+F10 open the same menu. A middle click or Ctrl+click opens a link in a new tab behind the page, and the Back and Forward buttons of a mouse move in the history. Pages get the standard events for all buttons.
 
 ### Changed
@@ -32,6 +34,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Fixed
 
+- **Hover and focus state in scripts:** `matches()`, `querySelector()`, and computed styles now follow the mouse and the focus. `::before` and `::after` parts now react to `:hover`.
+- **Areas marked `inert`:** Elements in an `inert` area no longer take the focus, and a click there goes to the element behind it.
 - **Hover and focus colors in embedded frames:** A frame inside a page now shows its own styles for the element under the mouse and the focused element.
 - **Focus in web components:** Pages see the component itself as the focused element, and a component can ask which of its own elements has the focus.
 - **Responsive window during slow pages:** The window opens at once and stays usable while a page loads or runs a long script. Other tabs keep working, and a tab closes on the first click.

@@ -197,6 +197,8 @@ pub struct SlabDom {
     pub(crate) page_selection: Option<crate::selection::PageSelection>,
     pub(crate) changes: crate::dom_changes::ChangeLog,
     pub(crate) field_history: crate::field_undo::FieldHistory,
+    pub(crate) user_state: crate::dom_user_state::UserStateLog,
+    pub(crate) open_layers: Vec<crate::dom_top_layer::OpenLayer>,
 }
 
 impl Default for SlabDom {
@@ -233,6 +235,8 @@ impl SlabDom {
             page_selection: None,
             changes: crate::dom_changes::ChangeLog::default(),
             field_history: crate::field_undo::FieldHistory::default(),
+            user_state: crate::dom_user_state::UserStateLog::default(),
+            open_layers: Vec::new(),
         };
         dom.document_slot = dom.alloc_slot(NodeKind::Document, Vec::new());
         dom
@@ -464,6 +468,7 @@ impl SlabDom {
             }
         }
         self.set_links(child, NO_NODE, NO_NODE, NO_NODE);
+        self.close_removed_layers();
     }
 
     /// Iterate over all live slots in ascending slot-index order.

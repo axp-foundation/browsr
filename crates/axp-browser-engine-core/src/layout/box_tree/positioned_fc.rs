@@ -384,6 +384,9 @@ fn find_abs_containing_block_style<'a>(
     default_style: &'a ComputedStyle,
 ) -> &'a ComputedStyle {
     let mut cur = tree.get(box_id).and_then(|n| n.parent);
+    if tree.is_on_top(box_id) {
+        return default_style;
+    }
     while let Some(pid) = cur {
         let Some(pnode) = tree.get(pid) else {
             break;

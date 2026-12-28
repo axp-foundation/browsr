@@ -17,7 +17,6 @@ pub(super) fn build_initial_frame_state(
     session_storage: HashMap<String, String>,
     allow_jit: bool,
 ) -> FrameState {
-    let focus_change = prep.built.focus_change;
     let mut frame = FrameState {
         tab_id,
         frame_id,
@@ -43,6 +42,7 @@ pub(super) fn build_initial_frame_state(
         selecting: super::page_select::Selecting::default(),
         last_pointer_xy: None,
         hovered_slot: None,
+        styled_for: crate::css::InteractionState::default(),
         pointer_down_slot: None,
         buttons: Default::default(),
         media: super::media_frames::FrameMedia::default(),
@@ -114,7 +114,7 @@ pub(super) fn build_initial_frame_state(
         autofocus_done: false,
         history_scroll: super::history_steps::HistoryScroll::default(),
     };
-    super::input_context::apply_focus_change(&mut frame, &focus_change);
+    super::input_context::apply_focus_change(&mut frame, &prep.built.focus_change);
     super::history_steps::begin_history(&mut frame);
     frame
 }

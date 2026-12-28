@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use ecmar::{EcmaResult, Handle, JsValue, Vm};
 
-use crate::css::{CompiledStylesheet, ComputedStyle, InteractionState, KeyframeComposite, Length};
+use crate::css::{CompiledStylesheet, ComputedStyle, KeyframeComposite, Length};
 use crate::js::dom_extras::current_media_env;
 use crate::js::ecmar_rt::{
     alloc_array, alloc_object, define_method, define_readonly_prop, js_null, js_num, js_str,
@@ -242,11 +242,9 @@ pub(super) fn read_underlying_overrides(
             return;
         }
         let compiled = CompiledStylesheet::compile(dom, &env, &[]);
-        let Some((style, _)) = compiled.resolve_element_with_custom_props(
-            dom,
-            target.slot,
-            &InteractionState::default(),
-        ) else {
+        let Some((style, _)) =
+            compiled.resolve_element_with_custom_props(dom, target.slot, &dom.interaction_state())
+        else {
             return;
         };
         for p in props {

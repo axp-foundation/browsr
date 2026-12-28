@@ -9,7 +9,7 @@ use ecmar::{EcmaResult, Vm};
 
 use crate::css::{
     ColorScheme, ComputedStyle, InteractionState, MediaEnv, PseudoStyleMap, StyleMap,
-    compute_pseudo_styles, recompute_styles_incremental_with_damage,
+    compute_pseudo_styles, needs_full_restyle, recompute_styles_incremental_with_damage,
 };
 use crate::dom::SlabDom;
 use crate::font_face::FontFaceRegistry;
@@ -59,6 +59,7 @@ pub(crate) struct SharedLayoutSnapshot {
     pub(crate) scroll_epoch: u64,
     /// Scroll position of the layout. Fixed and sticky boxes move with it.
     pub(crate) scroll: (u32, u32),
+    pub(crate) user: InteractionState,
     pub(crate) layout: Arc<LayoutTree>,
     pub(crate) styles: Arc<StyleMap>,
 }
@@ -70,6 +71,7 @@ impl SharedLayoutSnapshot {
             && self.style_change_seq == dom.style_change_seq()
             && self.resource_epoch == resource_epoch
             && self.scroll_epoch == dom.scroll_epoch()
+            && self.user == dom.interaction_state()
             && self.vw == viewport.width.to_bits()
             && self.vh == viewport.height.to_bits()
             && self.scroll == (viewport.scroll_x.to_bits(), viewport.scroll_y.to_bits())
@@ -94,6 +96,8 @@ struct LayoutCacheKey {
     epoch: u64,
     /// Number of the last scroll of an element. It moves boxes and keeps their sizes.
     scroll_epoch: u64,
+    /// What the `:hover`, `:active`, and `:focus` selectors match.
+    user: InteractionState,
     style_epoch: u64,
     style_change_seq: u64,
     resource_epoch: u64,
@@ -231,6 +235,7 @@ fn layout_cache_key(
     LayoutCacheKey {
         epoch: dom.mutation_epoch(),
         scroll_epoch: dom.scroll_epoch(),
+        user: dom.interaction_state(),
         style_epoch: dom.style_epoch(),
         style_change_seq: dom.style_change_seq(),
         resource_epoch,
@@ -281,6 +286,7 @@ pub(crate) fn take_top_doc_shared_layout(vm: &mut Vm) -> Option<SharedLayoutSnap
     Some(SharedLayoutSnapshot {
         dom_epoch: entry.key.epoch,
         scroll_epoch: entry.key.scroll_epoch,
+        user: entry.key.user,
         style_epoch: entry.key.style_epoch,
         style_change_seq: entry.key.style_change_seq,
         resource_epoch: entry.key.resource_epoch,
@@ -456,6 +462,7 @@ pub(crate) fn compute_doc_layout_at<R>(
             };
             if entry.key.epoch == state.dom.mutation_epoch()
                 && entry.key.scroll_epoch == state.dom.scroll_epoch()
+                && entry.key.user == state.dom.interaction_state()
                 && entry.key.style_epoch == state.dom.style_epoch()
                 && entry.key.style_change_seq == state.dom.style_change_seq()
                 && entry.key.resource_epoch == res_epoch
@@ -582,19 +589,23 @@ fn build_or_update_doc_layout(
         .map_or_else(Arc::default, |entry| Arc::clone(&entry.styles));
     let mut dirty_slots = Vec::new();
     let extra: Vec<&str> = adopted.iter().map(String::as_str).collect();
+    let user = &key.user;
+    // The boxes that keep their size stay, so this is no reason to drop them.
+    let user_dirty = prev.as_ref().is_some_and(|entry| {
+        needs_full_restyle(&state.dom, env, &extra, &entry.key.user, user, &mut roots)
+    });
     let _did_full_restyle = recompute_styles_incremental_with_damage(
         &state.dom,
         Arc::make_mut(&mut styles),
         &roots,
-        full_dirty,
+        full_dirty || user_dirty,
         env,
         &[],
-        &InteractionState::default(),
+        user,
         &extra,
         &mut dirty_slots,
     );
-    let pseudo_styles =
-        compute_pseudo_styles(&state.dom, &styles, env, &InteractionState::default());
+    let pseudo_styles = compute_pseudo_styles(&state.dom, &styles, env, user);
 
     let need_cis = styles_or_cache_need_cis(&state.dom, &styles);
 

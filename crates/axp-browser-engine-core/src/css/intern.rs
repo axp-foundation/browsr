@@ -198,6 +198,8 @@ pub(super) struct RuleInvalidationFlags {
     pub(super) has_structural_pseudo: bool,
     /// True when any selector contains `:has(...)`.
     pub(super) has_has_pseudo: bool,
+    /// True when any selector contains `:hover`, `:active`, or a `:focus` selector.
+    pub(super) has_user_pseudo: bool,
 }
 
 impl RuleInvalidationFlags {
@@ -261,6 +263,7 @@ pub(super) enum InternedPseudoClass {
     OutOfRange,
     PlaceholderShown,
     PopoverOpen,
+    Modal,
     Link,
     Visited,
 }
@@ -463,17 +466,33 @@ fn compile_pseudo(
         PseudoClass::ReadOnly => InternedPseudoClass::ReadOnly,
         PseudoClass::ReadWrite => InternedPseudoClass::ReadWrite,
         PseudoClass::Indeterminate => InternedPseudoClass::Indeterminate,
-        PseudoClass::Hover => InternedPseudoClass::Hover,
-        PseudoClass::Focus => InternedPseudoClass::Focus,
-        PseudoClass::FocusVisible => InternedPseudoClass::FocusVisible,
-        PseudoClass::FocusWithin => InternedPseudoClass::FocusWithin,
-        PseudoClass::Active => InternedPseudoClass::Active,
+        PseudoClass::Hover => {
+            flags.has_user_pseudo = true;
+            InternedPseudoClass::Hover
+        }
+        PseudoClass::Focus => {
+            flags.has_user_pseudo = true;
+            InternedPseudoClass::Focus
+        }
+        PseudoClass::FocusVisible => {
+            flags.has_user_pseudo = true;
+            InternedPseudoClass::FocusVisible
+        }
+        PseudoClass::FocusWithin => {
+            flags.has_user_pseudo = true;
+            InternedPseudoClass::FocusWithin
+        }
+        PseudoClass::Active => {
+            flags.has_user_pseudo = true;
+            InternedPseudoClass::Active
+        }
         PseudoClass::Checked => InternedPseudoClass::Checked,
         PseudoClass::Default => InternedPseudoClass::Default,
         PseudoClass::InRange => InternedPseudoClass::InRange,
         PseudoClass::OutOfRange => InternedPseudoClass::OutOfRange,
         PseudoClass::PlaceholderShown => InternedPseudoClass::PlaceholderShown,
         PseudoClass::PopoverOpen => InternedPseudoClass::PopoverOpen,
+        PseudoClass::Modal => InternedPseudoClass::Modal,
         PseudoClass::Link => InternedPseudoClass::Link,
         PseudoClass::Visited => InternedPseudoClass::Visited,
     }

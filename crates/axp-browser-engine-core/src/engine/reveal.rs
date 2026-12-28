@@ -218,7 +218,7 @@ fn open_iframe(frame: &FrameState, outer: Option<&Inner>, slot: u32) -> Option<I
         scroll_x: scroll.0,
         scroll_y: scroll.1,
     };
-    let styles = super::viewport::child_styles_in_viewport(frame, &child, dom, viewport);
+    let styles = super::viewport::styles_in_viewport(dom, viewport);
     let layout = compute_layout(dom, &styles, viewport);
     Some(Inner {
         child,

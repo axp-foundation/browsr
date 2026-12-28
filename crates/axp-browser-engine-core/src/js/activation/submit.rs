@@ -34,6 +34,11 @@ fn input_type(node: &NodeSlot) -> String {
 pub(crate) fn is_submit_button(node: &NodeSlot) -> bool {
     let kind = input_type(node);
     if is_tag(node, "button") {
+        // A button with a command does not send the form unless it says so.
+        let has_command = node.attr("command").is_some() || node.attr("commandfor").is_some();
+        if has_command && node.attr("type").is_none() {
+            return false;
+        }
         return kind != "button" && kind != "reset";
     }
     is_tag(node, "input") && (kind == "submit" || kind == "image")

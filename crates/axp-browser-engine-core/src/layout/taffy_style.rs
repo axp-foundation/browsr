@@ -107,11 +107,6 @@ pub(super) fn cached_bundled_font(style: &ComputedStyle) -> Option<&'static Font
     cached_bundled_font_identified(style).map(|(_, f)| f)
 }
 
-pub(super) fn is_open_dialog_slot(slot: &NodeSlot) -> bool {
-    slot.tag()
-        .is_some_and(|t| t.eq_ignore_ascii_case("dialog") && slot.attr("open").is_some())
-}
-
 /// Return `true` when `slot` is a single-line collapsed `<select>` control
 /// (no `multiple` attribute and `size <= 1` or omitted).
 pub(crate) fn is_collapsed_select(slot: &NodeSlot) -> bool {

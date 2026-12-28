@@ -2,9 +2,7 @@
 
 use ecmar::Vm;
 
-use crate::css::{
-    ComputedStyle, Display, GridTrack, GridTrackBound, InteractionState, Length, MediaEnv, Position,
-};
+use crate::css::{ComputedStyle, Display, GridTrack, GridTrackBound, Length, MediaEnv, Position};
 use crate::dom::{NO_NODE, SlabDom};
 use crate::js::ecmar_rt::get_vm_data;
 use crate::js::element::ElementHandle;
@@ -227,7 +225,7 @@ fn apply_auto_margin_values(
         let (ps, _) = cache.compiled.resolve_element_with_custom_props(
             &state.dom,
             psid,
-            &InteractionState::default(),
+            &state.dom.interaction_state(),
         )?;
         let [_, pr, _, pl] = ps.border_sides.used_widths();
         Some((
@@ -332,7 +330,7 @@ fn resolve_padding_cb_width(
                 let (anc_style, _) = cache.compiled.resolve_element_with_custom_props(
                     &state.dom,
                     cur,
-                    &InteractionState::default(),
+                    &state.dom.interaction_state(),
                 )?;
                 if is_abs_containing_block(&anc_style) {
                     return Some((cur, anc_style));
@@ -345,7 +343,7 @@ fn resolve_padding_cb_width(
             let (anc_style, _) = cache.compiled.resolve_element_with_custom_props(
                 &state.dom,
                 cur,
-                &InteractionState::default(),
+                &state.dom.interaction_state(),
             )?;
             return Some((cur, anc_style));
         }
@@ -446,7 +444,7 @@ fn lookup_slot_cb_metrics(
         let (s, _) = cache.compiled.resolve_element_with_custom_props(
             &state.dom,
             slot_id,
-            &InteractionState::default(),
+            &state.dom.interaction_state(),
         )?;
         let cb_vertical = s.writing_mode.is_vertical();
         let cb_rtl = s.direction == Some(crate::text_shaping::TextDirection::Rtl);

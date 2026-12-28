@@ -18,7 +18,7 @@ pub(crate) use click::{
     LinkPlace, click_with_event, element_click, follow_link_in_tab, link_around, link_place,
 };
 pub(crate) use encode::FormEntry;
-pub(crate) use focusable::{focusable_ancestor, is_focusable};
+pub(crate) use focusable::{focusable_ancestor, is_focusable, is_tab_stop};
 pub(crate) use frame_nav::{
     Target, base_url as target_base_url, find_target, first_base_attr, navigate_target,
     sandbox_allows,

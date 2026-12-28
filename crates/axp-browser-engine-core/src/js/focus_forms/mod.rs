@@ -49,9 +49,9 @@ pub(crate) use editing::{
 #[cfg(test)]
 pub(crate) use focus::focus_active_iframe_count;
 pub(crate) use focus::{
-    FocusCause, FocusChange, blur_document, commit_user_edit, dispatch_invoker_command,
+    FocusCause, FocusChange, active_element_for_doc, blur_document, commit_user_edit,
     evict_doc_focus, evict_doc_selection, focus_element, note_user_edit, shadow_get_active_element,
-    start_with_focus, take_focus_change,
+    show_focused, start_with_focus, take_focus_change,
 };
 #[cfg(test)]
 pub(crate) use forms::form_control_state_counts;

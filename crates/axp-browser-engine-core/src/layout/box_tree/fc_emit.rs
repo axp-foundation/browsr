@@ -8,6 +8,7 @@ use super::fc::{Fragment, PlacedChild};
 use super::tree::{BoxId, BoxKind, BoxTree, LayoutBoxNode};
 
 pub(super) fn has_dom_ancestor_inert_or_disabled(dom: &SlabDom, mut slot_idx: u32) -> bool {
+    let modal = dom.modal_dialog();
     let mut guard = 0usize;
     while guard < 256 {
         let Some(slot) = dom.get(slot_idx) else {
@@ -16,26 +17,11 @@ pub(super) fn has_dom_ancestor_inert_or_disabled(dom: &SlabDom, mut slot_idx: u3
         if slot.attr("inert").is_some() || slot.attr("disabled").is_some() {
             return true;
         }
-        if slot.parent == crate::dom::NO_NODE {
+        if modal == Some(slot_idx) {
             return false;
         }
-        slot_idx = slot.parent;
-        guard += 1;
-    }
-    false
-}
-
-pub(super) fn has_dom_ancestor_top_layer(dom: &SlabDom, mut slot_idx: u32) -> bool {
-    let mut guard = 0usize;
-    while guard < 256 {
-        let Some(slot) = dom.get(slot_idx) else {
-            return false;
-        };
-        if crate::layout::taffy_style::is_open_dialog_slot(slot) || slot.attr("popover").is_some() {
-            return true;
-        }
         if slot.parent == crate::dom::NO_NODE {
-            return false;
+            return modal.is_some();
         }
         slot_idx = slot.parent;
         guard += 1;
@@ -114,9 +100,8 @@ pub(super) fn resolve_frame_flags(
     dom: &SlabDom,
 ) -> (HitLayer, i32, bool, bool) {
     let dom_slot_ref = dom_slot.and_then(|s| dom.get(s));
-    let is_top_layer = dom_slot_ref.is_some_and(|slot| {
-        crate::layout::taffy_style::is_open_dialog_slot(slot) || slot.attr("popover").is_some()
-    }) || dom_slot.is_some_and(|s| has_dom_ancestor_top_layer(dom, s));
+    let is_top_layer = parent_layer == HitLayer::TopLayer
+        || dom_slot.is_some_and(|s| dom.top_layer_place(s).is_some());
     let node_layer = if is_top_layer {
         HitLayer::TopLayer
     } else {

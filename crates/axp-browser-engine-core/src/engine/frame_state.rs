@@ -13,7 +13,7 @@ use super::frame_tree::EngineFrameTree;
 pub(super) use super::ime::ImeTraceEvent;
 use super::subresource_ingest::resolve_url_against_base;
 use super::subresource_ingest_helpers::{find_element_slot, is_data_url};
-use crate::css::{InteractionState, StyleMap, recompute_styles_incremental};
+use crate::css::{InteractionState, StyleMap, needs_full_restyle, recompute_styles_incremental};
 use crate::dom::{NodeKind, NodeSlot, SlabDom};
 use crate::js::{
     ChildFrameDoc, FarblingSeed, ImportMap, JsLimits, JsPendingFetch, JsRealmActor, JsRunOutcome,
@@ -69,6 +69,8 @@ pub(super) struct FrameState {
     pub(super) selecting: super::page_select::Selecting,
     pub(super) last_pointer_xy: Option<(u32, u32)>,
     pub(super) hovered_slot: Option<(u32, u32)>,
+    /// Focus and mouse state that `styles` match.
+    pub(super) styled_for: InteractionState,
     pub(super) pointer_down_slot: Option<(u32, u32)>,
     pub(super) buttons: super::input_buttons::MouseButtons,
     pub(super) media: super::media_frames::FrameMedia,
@@ -183,30 +185,23 @@ impl FrameState {
         self.last_pointer_xy = None;
     }
 
-    pub(super) fn interaction_state(&self) -> InteractionState {
-        let live = |pair: Option<(u32, u32)>| {
-            pair.and_then(|(slot, slot_gen)| self.dom.get_checked(slot, slot_gen).map(|_| slot))
-        };
-        InteractionState {
-            hovered_slot: live(self.hovered_slot),
-            focused_slot: live(self.focused_slot),
-            active_slot: live(self.pointer_down_slot),
-        }
-    }
-
+    /// Bring the styles up to date with the document and with the focus and mouse of the user.
     pub(crate) fn recompute_styles(&mut self) {
-        let interaction = self.interaction_state();
-        let media_env = self.media_env();
-        let (full, roots) = self.dom.take_style_dirty();
+        self.sync_user_state();
+        let state = self.dom.interaction_state();
+        let env = self.media_env();
+        let (mut full, mut roots) = self.dom.take_style_dirty();
+        full |= needs_full_restyle(&self.dom, &env, &[], &self.styled_for, &state, &mut roots);
         let _ = recompute_styles_incremental(
             &self.dom,
             &mut self.styles,
             &roots,
             full,
-            &media_env,
+            &env,
             &self.cosmetic_selectors,
-            &interaction,
+            &state,
         );
+        self.styled_for = state;
         self.styles_dirty = false;
     }
 
@@ -220,18 +215,19 @@ impl FrameState {
     }
 
     pub(super) fn try_reuse_shared_layout(&mut self) -> bool {
+        self.sync_user_state();
         let Some(snap) = self.shared_layout.as_ref() else {
             return false;
         };
-        // The styles of a script know no pointer, focus, or element filter.
-        if self.interaction_state() != InteractionState::default()
-            || !self.cosmetic_selectors.is_empty()
+        // The styles of a script know no element filter.
+        if !self.cosmetic_selectors.is_empty()
             || !snap.matches(&self.dom, self.resource_epoch, self.viewport)
         {
             return false;
         }
         self.layout = (*snap.layout).clone();
         self.styles = (*snap.styles).clone();
+        self.styled_for = snap.user;
         self.styles_dirty = false;
         self.layout_dirty = false;
         self.layout_partial = false;
@@ -314,6 +310,7 @@ pub(super) fn take_frame_turn(
     frame: &mut FrameState,
     local_storage: &mut HashMap<String, String>,
 ) -> TurnState {
+    frame.sync_user_state();
     TurnState {
         dom: std::mem::take(&mut frame.dom),
         local_storage: std::mem::take(local_storage),
