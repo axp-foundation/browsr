@@ -332,7 +332,7 @@ fn finalize_frame(
     let wrapped = wrap_anonymous_children(tree, kind, children);
     let has_block_child = wrapped.iter().any(|&cid| {
         tree.get(cid)
-            .is_some_and(|n| n.kind.is_block_level() || n.out_of_flow.is_some())
+            .is_some_and(|n| n.out_of_flow.is_none() && n.kind.is_block_level())
     });
     if matches!(
         kind,
@@ -401,10 +401,10 @@ fn wrap_inline_runs_in_anonymous_blocks(tree: &mut BoxTree, children: Vec<BoxId>
     let mut out = Vec::with_capacity(children.len());
     let mut inline_run: Vec<BoxId> = Vec::new();
     for cid in children {
-        let is_block_or_oof = tree
+        let is_inflow_block = tree
             .get(cid)
-            .is_some_and(|n| n.kind.is_block_level() || n.out_of_flow.is_some());
-        if is_block_or_oof {
+            .is_some_and(|n| n.out_of_flow.is_none() && n.kind.is_block_level());
+        if is_inflow_block {
             flush_anon_block(tree, &mut inline_run, &mut out);
             out.push(cid);
         } else {

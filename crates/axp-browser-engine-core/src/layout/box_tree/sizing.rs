@@ -585,6 +585,40 @@ pub(super) fn clamp_height(
     h.max(0.0)
 }
 
+pub(super) fn resolve_inline_axis_constraints(
+    container_style: &ComputedStyle,
+    space: ConstraintSpace,
+) -> (bool, f32, crate::css::TextAlign, bool) {
+    use super::fc::AvailableSize;
+    let is_vertical = container_style.writing_mode.is_vertical();
+    let avail_h_opt = match space.available_height {
+        AvailableSize::Definite(v) => Some(v),
+        AvailableSize::Indefinite | AvailableSize::MinContent | AvailableSize::MaxContent => None,
+    };
+    let has_definite_inline = if is_vertical {
+        avail_h_opt.is_some()
+    } else {
+        matches!(space.available_width, AvailableSize::Definite(_))
+    };
+    let avail_w = if is_vertical {
+        avail_h_opt
+            .or(space.pct_base_height)
+            .unwrap_or(1_000_000.0)
+            .max(0.0)
+    } else {
+        space
+            .available_width
+            .unwrap_or(space.pct_base_width.unwrap_or(0.0))
+            .max(0.0)
+    };
+    let align = if is_vertical && avail_h_opt.is_none() && space.pct_base_height.is_none() {
+        crate::css::TextAlign::Start
+    } else {
+        container_style.text_align
+    };
+    (is_vertical, avail_w, align, has_definite_inline)
+}
+
 pub(super) fn resolve_constraint_len(
     len: Length,
     base: Option<f32>,

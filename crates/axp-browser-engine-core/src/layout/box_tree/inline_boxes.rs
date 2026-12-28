@@ -10,8 +10,11 @@ use crate::dom::SlabDom;
 use crate::layout::tree::{BoxPaintEffects, HitLayer, InlineElementFragment, LayoutBox, Rect};
 use crate::shaping_metrics::VariableAxisConfig;
 
-use super::fc::Fragment;
-use super::tree::BoxId;
+use super::block_fc::{FontContext, resolve_edges};
+use super::fc::{ConstraintSpace, Fragment};
+use super::memo::LayoutMemo;
+use super::positioned_fc::{OutOfFlowEntry, layout_out_of_flow_box};
+use super::tree::{BoxId, BoxTree};
 
 /// Compact paint style copied into each inline text item.
 #[derive(Clone, Copy)]
@@ -719,6 +722,78 @@ pub(super) fn compute_justify_extra(
         (band_w - line_width) / spaces as f32
     } else {
         0.0
+    }
+}
+
+pub(super) fn line_has_content(items: &[InlineItem]) -> bool {
+    items.iter().any(|it| match it {
+        InlineItem::Text { .. } | InlineItem::Atomic { .. } => true,
+        InlineItem::Open(_) | InlineItem::Close(_) => it.advance() > 0.0,
+    })
+}
+
+pub(super) fn trim_trailing_space(items: &mut Vec<InlineItem>, width: &mut f32) {
+    while let Some(last) = items.last() {
+        if last.is_collapsible_space() {
+            *width = (*width - last.advance()).max(0.0);
+            let _ = items.pop();
+        } else {
+            break;
+        }
+    }
+}
+
+/// Lay out out-of-flow boxes whose containing block is a positioned inline element.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn flush_inline_cb_oof(
+    tree: &BoxTree,
+    frag: &mut Fragment,
+    inline_oof: Vec<(BoxId, u32, OutOfFlowEntry)>,
+    styles: &StyleMap,
+    space: ConstraintSpace,
+    fonts: FontContext<'_>,
+    out_oof: &mut Vec<OutOfFlowEntry>,
+    memo: &mut LayoutMemo,
+) {
+    let default_style = ComputedStyle::default();
+    for (cb_box_id, cb_slot, entry) in inline_oof {
+        let Some(first) = frag.inline_fragments.iter().find(|f| f.dom_slot == cb_slot) else {
+            out_oof.push(entry);
+            continue;
+        };
+        let last = frag
+            .inline_fragments
+            .iter()
+            .rfind(|f| f.dom_slot == cb_slot)
+            .unwrap_or(first);
+        let cb_style = tree.box_style_of(cb_box_id, styles, &default_style);
+        let edges = resolve_edges(cb_style, space);
+        let cb_x = first.rect.x + edges.border[3];
+        let cb_y = first.rect.y + edges.border[0];
+        let cb_w = (last.rect.x + last.rect.width - edges.border[1] - cb_x).max(0.0);
+        let cb_h = (last.rect.y + last.rect.height - edges.border[2] - cb_y).max(0.0);
+        let mut nested_oof = Vec::new();
+        let placed = layout_out_of_flow_box(
+            tree,
+            entry,
+            cb_x,
+            cb_y,
+            cb_w,
+            cb_h,
+            styles,
+            space,
+            fonts,
+            &mut nested_oof,
+            memo,
+        );
+        out_oof.extend(nested_oof);
+        frag.overflow_width = frag
+            .overflow_width
+            .max(placed.x + placed.fragment.overflow_width.max(placed.fragment.width));
+        frag.overflow_height = frag
+            .overflow_height
+            .max(placed.y + placed.fragment.overflow_height.max(placed.fragment.height));
+        frag.children.push(placed);
     }
 }
 
