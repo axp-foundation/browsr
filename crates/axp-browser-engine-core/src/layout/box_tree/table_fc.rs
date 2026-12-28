@@ -12,9 +12,10 @@ use super::block_fc::{BoxEdgesResolved, FontContext, layout_block_box_with_memo}
 use super::fc::{ConstraintSpace, FloatSpace, Fragment, PlacedChild};
 use super::memo::LayoutMemo;
 use super::sizing::resolve_edges;
+use super::table_heights::resolve_cell_pct_h;
 use super::table_widths::{
     compute_column_widths, distribute_row_heights, expand_columns_to_width,
-    measure_caption_min_width, resolve_cell_pct_h, resolve_row_height_hint,
+    measure_caption_min_width, resolve_row_height_hint,
 };
 use super::tree::{BoxId, BoxKind, BoxTree, TableSectionKind};
 
@@ -342,7 +343,9 @@ pub(super) fn collect_table_parts(
                 }
             }
             BoxKind::TableRow => body_rows.push((None, cid)),
-            BoxKind::TableCell => loose_cells.push(cid),
+            BoxKind::TableCell if !is_anon_col_only_cell(tree, cid, styles, default_style) => {
+                loose_cells.push(cid);
+            }
             _ => {}
         }
     }
@@ -351,14 +354,22 @@ pub(super) fn collect_table_parts(
         .into_iter()
         .chain(body_rows)
         .chain(footer_rows)
-        .map(|(sec, rid)| {
-            let cell_ids = tree
+        .filter_map(|(sec, rid)| {
+            let is_anon_row = tree.get(rid).is_some_and(|n| n.dom_slot.is_none());
+            let cell_ids: Vec<BoxId> = tree
                 .children(rid)
                 .iter()
                 .copied()
-                .filter(|&id| tree.get(id).is_some_and(|n| n.kind == BoxKind::TableCell))
+                .filter(|&id| {
+                    tree.get(id).is_some_and(|n| n.kind == BoxKind::TableCell)
+                        && !is_anon_col_only_cell(tree, id, styles, default_style)
+                })
                 .collect();
-            (sec, Some(rid), cell_ids)
+            if is_anon_row && cell_ids.is_empty() {
+                None
+            } else {
+                Some((sec, Some(rid), cell_ids))
+            }
         })
         .chain((!loose_cells.is_empty()).then_some((None, None, loose_cells)))
         .collect();
@@ -371,6 +382,44 @@ pub(super) fn collect_table_parts(
         cells,
         num_cols,
     }
+}
+
+pub(super) fn is_col_or_group(t: &BoxTree, id: BoxId, s: &StyleMap, d: &ComputedStyle) -> bool {
+    matches!(
+        t.box_style_of(id, s, d).display_computed.as_deref(),
+        Some("table-column" | "table-column-group")
+    )
+}
+
+pub(super) fn is_anon_col_only_cell(
+    t: &BoxTree,
+    cid: BoxId,
+    s: &StyleMap,
+    d: &ComputedStyle,
+) -> bool {
+    if !t
+        .get(cid)
+        .is_some_and(|n| n.kind == BoxKind::TableCell && n.dom_slot.is_none())
+    {
+        return false;
+    }
+    let mut saw_col = false;
+    for &gcid in t.children(cid) {
+        let Some(gn) = t.get(gcid) else { continue };
+        if gn.kind == BoxKind::Text
+            && gn
+                .text
+                .as_deref()
+                .is_some_and(|x| x.chars().all(char::is_whitespace))
+        {
+            continue;
+        }
+        if !is_col_or_group(t, gcid, s, d) {
+            return false;
+        }
+        saw_col = true;
+    }
+    saw_col
 }
 
 fn build_occupancy_grid(

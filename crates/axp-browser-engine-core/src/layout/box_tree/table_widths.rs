@@ -626,6 +626,31 @@ fn col_placed(
     }
 }
 
+fn collect_col_nodes(t: &BoxTree, table_id: BoxId, s: &StyleMap, d: &ComputedStyle) -> Vec<BoxId> {
+    use super::table_fc::{is_anon_col_only_cell, is_col_or_group};
+    let mut out = Vec::new();
+    for &cid in t.children(table_id) {
+        if is_col_or_group(t, cid, s, d) {
+            out.push(cid);
+        } else if t
+            .get(cid)
+            .is_some_and(|n| n.kind == super::tree::BoxKind::TableRow && n.dom_slot.is_none())
+        {
+            for &cell in t.children(cid) {
+                if is_anon_col_only_cell(t, cell, s, d) {
+                    out.extend(
+                        t.children(cell)
+                            .iter()
+                            .copied()
+                            .filter(|&g| is_col_or_group(t, g, s, d)),
+                    );
+                }
+            }
+        }
+    }
+    out
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn emit_table_col_boxes(
     tree: &BoxTree,
@@ -645,7 +670,7 @@ pub(super) fn emit_table_col_boxes(
     let mut col_idx = 0usize;
     let mut cur_x = origin_x + gap_h;
 
-    for &cid in tree.children(table_id) {
+    for cid in collect_col_nodes(tree, table_id, styles, &default_style) {
         let disp = tree
             .box_style_of(cid, styles, &default_style)
             .display_computed
@@ -740,12 +765,11 @@ pub(super) fn distribute_row_heights(
 }
 
 pub(super) fn resolve_row_height_hint(len: Length, space: ConstraintSpace) -> Option<f32> {
+    let vp = space.viewport;
     let px = match len {
-        Length::Percent(_) => len.resolve_with_viewport(
-            space.pct_base_height?,
-            space.viewport.width,
-            space.viewport.height,
-        )?,
+        Length::Percent(_) => {
+            len.resolve_with_viewport(space.pct_base_height?, vp.width, vp.height)?
+        }
         Length::Calc { px, pct } => {
             if pct.abs() > 0.0 {
                 space.pct_base_height? * pct / 100.0 + px
@@ -753,26 +777,7 @@ pub(super) fn resolve_row_height_hint(len: Length, space: ConstraintSpace) -> Op
                 px
             }
         }
-        other => other.resolve_with_viewport(0.0, space.viewport.width, space.viewport.height)?,
+        other => other.resolve_with_viewport(0.0, vp.width, vp.height)?,
     };
     (px.is_finite() && px > 0.0).then_some(px)
-}
-
-pub(super) fn resolve_cell_pct_h(
-    style: &ComputedStyle,
-    base_h: f32,
-    space: ConstraintSpace,
-) -> Option<f32> {
-    let raw = match style.height {
-        Length::Percent(pct) => base_h * pct / 100.0,
-        Length::Calc { px, pct } if pct.abs() > 0.0 => base_h * pct / 100.0 + px,
-        _ => return None,
-    };
-    let v_bp = if style.border_box_sizing {
-        0.0
-    } else {
-        resolve_edges(style, space).v_bp()
-    };
-    let total = raw + v_bp;
-    (total.is_finite() && total > 0.0).then_some(total)
 }
