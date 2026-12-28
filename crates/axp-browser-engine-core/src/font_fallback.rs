@@ -153,11 +153,45 @@ impl SystemFontFallback {
             self.push_matching_generic(preferred_generic, weight, italic, &mut result);
         }
         if is_cjk_char(ch) {
-            self.push_name_hint(&["cjk", "noto sans cjk", "han", "pingfang"], &mut result);
+            self.push_name_hint(
+                &[
+                    "cjk",
+                    "noto sans cjk",
+                    "source han",
+                    "han",
+                    "pingfang",
+                    "wqy",
+                    "wenquan",
+                    "droid sans fallback",
+                    "unifont",
+                    "hiragino",
+                    "meiryo",
+                    "malgun",
+                    "microsoft yahei",
+                    "simhei",
+                    "simsun",
+                ],
+                &mut result,
+            );
+        } else if is_tamil_char(ch) {
+            self.push_name_hint(
+                &[
+                    "tamil",
+                    "noto sans tamil",
+                    "lohit",
+                    "latha",
+                    "nirmala",
+                    "droid sans fallback",
+                    "unifont",
+                ],
+                &mut result,
+            );
         } else if is_arabic_char(ch) {
             self.push_name_hint(&["arabic", "naskh", "amiri", "scheherazade"], &mut result);
         } else if is_thai_char(ch) {
             self.push_name_hint(&["thai", "loma", "noto sans thai"], &mut result);
+        } else if !ch.is_ascii() {
+            self.push_name_hint(&["droid sans fallback", "unifont", "fallback"], &mut result);
         }
 
         for generic in requested_generics {
@@ -235,10 +269,22 @@ impl SystemFontFallback {
     }
 
     fn push_name_hint<'a>(&'a self, hints: &[&str], out: &mut Vec<&'a SystemFontEntry>) {
-        for entry in &self.entries {
-            let lower = entry.family.to_ascii_lowercase();
-            if hints.iter().any(|h| lower.contains(h)) && !out.contains(&entry) {
-                out.push(entry);
+        for hint in hints {
+            let hnorm: String = hint
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric())
+                .map(|c| c.to_ascii_lowercase())
+                .collect();
+            for entry in &self.entries {
+                let norm: String = entry
+                    .family
+                    .chars()
+                    .filter(|c| c.is_ascii_alphanumeric())
+                    .map(|c| c.to_ascii_lowercase())
+                    .collect();
+                if norm.contains(&hnorm) && !out.contains(&entry) {
+                    out.push(entry);
+                }
             }
         }
     }
@@ -354,6 +400,10 @@ fn is_thai_char(ch: char) -> bool {
     matches!(ch, '\u{0E00}'..='\u{0E7F}')
 }
 
+fn is_tamil_char(ch: char) -> bool {
+    matches!(ch, '\u{0B80}'..='\u{0BFF}')
+}
+
 fn unquote(raw: &str) -> &str {
     let trimmed = raw.trim();
     trimmed
@@ -461,5 +511,36 @@ mod tests {
         let fb = sample_fallback();
         let bytes = fb.resolve_font_bytes(&reg, Some("Custom, sans-serif"), 400, false, 'A');
         assert_eq!(bytes, &[0x00, 0x01, 0x00, 0x00]);
+    }
+
+    #[test]
+    fn fallback_chain_prioritizes_cjk_and_tamil_fallback_fonts() {
+        let fb = SystemFontFallback::from_entries(vec![
+            SystemFontEntry {
+                family: "DejaVu Sans".to_owned(),
+                path: PathBuf::from("/usr/share/fonts/DejaVuSans.ttf"),
+                weight: 400,
+                italic: false,
+                generic: Some(GenericFontFamily::SansSerif),
+            },
+            SystemFontEntry {
+                family: "DroidSansFallbackFull".to_owned(),
+                path: PathBuf::from("/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf"),
+                weight: 400,
+                italic: false,
+                generic: Some(GenericFontFamily::SansSerif),
+            },
+            SystemFontEntry {
+                family: "Noto Sans Tamil".to_owned(),
+                path: PathBuf::from("/usr/share/fonts/NotoSansTamil-Regular.ttf"),
+                weight: 400,
+                italic: false,
+                generic: Some(GenericFontFamily::SansSerif),
+            },
+        ]);
+        let cjk = fb.fallback_chain(Some("sans-serif"), 400, false, '中');
+        assert_eq!(cjk[0].family, "DroidSansFallbackFull");
+        let tamil = fb.fallback_chain(Some("sans-serif"), 400, false, 'த');
+        assert_eq!(tamil[0].family, "Noto Sans Tamil");
     }
 }

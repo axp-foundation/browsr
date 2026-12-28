@@ -137,6 +137,7 @@ fn apply_computed_color_wide_keyword(
         "appearance" | "resize" => Some("none"),
         "transform-box" => Some("view-box"),
         "text-orientation" => Some("mixed"),
+        "text-combine-upright" => Some("none"),
         "text-emphasis-color" => Some("currentcolor"),
         other => super::units_font::wave_computed_initial(other),
     };
@@ -350,6 +351,28 @@ pub(super) fn apply_cascaded_declaration_normalized(
             .computed_colors
             .get_or_insert_with(Box::default)
             .insert(property.to_owned(), normalized_value.to_owned());
+    } else if property == "text-combine-upright" {
+        let lower = normalized_value.trim().to_ascii_lowercase();
+        let canonical = if lower == "none" || lower == "all" {
+            Some(lower)
+        } else if lower == "digits" {
+            Some("digits 2".to_owned())
+        } else if let Some(rest) = lower
+            .strip_prefix("digits")
+            .filter(|r| r.starts_with(char::is_whitespace))
+            && let Some(n) = super::units::parse_integer(rest.trim())
+            && (2..=4).contains(&n)
+        {
+            Some(format!("digits {n}"))
+        } else {
+            None
+        };
+        if let Some(val) = canonical {
+            style
+                .computed_colors
+                .get_or_insert_with(Box::default)
+                .insert(property.to_owned(), val);
+        }
     }
     if apply_cascaded_common(style, flags, property, raw_value, normalized_value) {
         return;
@@ -758,7 +781,43 @@ pub(super) fn apply_inherited_fallbacks(
         style.font_feature_settings = parent_style.font_feature_settings.clone();
     }
     inherit_text_decor_props(style, flags, parent_style);
+    blockify_flex_grid_item(style, parent_style);
     super::anim_eval::set_current_parent_style(style.animation.is_some().then_some(parent_style));
+}
+
+fn blockify_flex_grid_item(style: &mut ComputedStyle, parent_style: &ComputedStyle) {
+    use super::types::Display;
+    if !matches!(parent_style.display, Display::Flex | Display::Grid)
+        || matches!(style.display, Display::None | Display::Contents)
+    {
+        return;
+    }
+    let raw = style
+        .display_computed
+        .as_deref()
+        .unwrap_or(match style.display {
+            Display::Block => "block",
+            Display::Inline => "inline",
+            Display::Flex => "flex",
+            Display::Grid => "grid",
+            Display::Table => "table",
+            Display::TableRow => "table-row",
+            Display::TableCell => "table-cell",
+            Display::FlowRoot => "flow-root",
+            Display::None => "none",
+            Display::Contents => "contents",
+        });
+    let blockified = super::display_parse::blockify_display_value(raw);
+    if blockified != raw {
+        style.display_computed = Some(blockified.into());
+        style.display = match blockified {
+            "flex" => Display::Flex,
+            "grid" => Display::Grid,
+            "table" => Display::Table,
+            "flow-root" => Display::FlowRoot,
+            _ => Display::Block,
+        };
+    }
 }
 
 #[cfg(test)]

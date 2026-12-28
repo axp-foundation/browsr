@@ -350,4 +350,32 @@ mod tests {
             Some(NaturalSize::with_ratio(200.0, 150.0))
         );
     }
+    #[test]
+    fn svg_intrinsic_size_008_layout_dimensions() {
+        let html = r#"<!doctype html><html><head><style>
+            .block { display: block; width: 400px; height: 400px; border: 2px solid black; }
+            svg { background: teal; height: max-content; }
+        </style></head><body>
+            <div class="block"><svg id="s1"></svg></div>
+            <div class="block"><svg id="s2" width="40" viewBox="0 0 4 1"></svg></div>
+            <div class="block"><svg id="s3" height="40" viewBox="0 0 4 1"></svg></div>
+            <div class="block"><svg id="s4" width="40" height="40" viewBox="0 0 4 1"></svg></div>
+            <div class="block"><svg id="s5" viewBox="0 0 4 1"></svg></div>
+        </body></html>"#;
+        let dom = crate::dom::parse_html_chunked(html);
+        let styles = crate::css::compute_styles(&dom);
+        let tree = crate::layout::compute_layout(&dom, &styles, crate::layout::Viewport::default());
+        let dims = |id: &str| {
+            let slot = (0..dom.len() as u32)
+                .find(|&i| dom.get(i).and_then(|s| s.attr("id")) == Some(id))
+                .expect("svg slot");
+            let cm = tree.client_metrics(slot).expect("client metrics");
+            (cm.client_width, cm.client_height)
+        };
+        assert_eq!(dims("s1"), (300.0, 150.0));
+        assert_eq!(dims("s2"), (40.0, 10.0));
+        assert_eq!(dims("s3"), (160.0, 40.0));
+        assert_eq!(dims("s4"), (40.0, 40.0));
+        assert_eq!(dims("s5"), (400.0, 100.0));
+    }
 }

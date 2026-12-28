@@ -94,6 +94,8 @@ pub(super) struct LayoutCacheKey {
     image_epoch: u64,
     vw: u32,
     vh: u32,
+    scroll_x: u32,
+    scroll_y: u32,
     color_scheme: u8,
     media: u64,
     adopted: u64,
@@ -111,6 +113,8 @@ impl LayoutCacheKey {
 
     pub(super) fn same_layout_inputs(self, other: Self) -> bool {
         self.same_style_inputs(other)
+            && self.scroll_x == other.scroll_x
+            && self.scroll_y == other.scroll_y
             && self.resource_epoch == other.resource_epoch
             && self.font_epoch == other.font_epoch
             && self.image_epoch == other.image_epoch
@@ -244,6 +248,7 @@ fn layout_cache_key(
     resource_epoch: u64,
     font_epoch: u64,
     image_epoch: u64,
+    scroll: (f32, f32),
 ) -> LayoutCacheKey {
     let scheme = color_scheme_tag(env.color_scheme);
     let mut mh = DefaultHasher::new();
@@ -266,6 +271,8 @@ fn layout_cache_key(
         image_epoch,
         vw: env.viewport_width.to_bits(),
         vh: env.viewport_height.to_bits(),
+        scroll_x: scroll.0.to_bits(),
+        scroll_y: scroll.1.to_bits(),
         color_scheme: scheme,
         media: mh.finish(),
         adopted: adopted_hash,
@@ -402,6 +409,9 @@ pub(crate) fn flush_cis_for_rendering_if_needed(vm: &mut Vm) {
         let _ = compute_doc_layout(vm, None, |dom, _tree| {
             crate::layout::flush_cis_for_rendering(dom);
         });
+        if let Some(cache) = get_vm_data_mut::<DocLayoutCache>(vm) {
+            cache.entries.remove(&None);
+        }
     }
 }
 
@@ -415,10 +425,24 @@ pub(crate) fn compute_doc_layout<R>(
     compute_doc_layout_and_styles(vm, doc_id, |dom, tree, _| f(dom, tree))
 }
 
+/// Compute or reuse the cached [`LayoutTree`] and [`StyleMap`] for `doc_id` with
+/// the given scroll offset, calling `f` with the document DOM and fresh layout tree.
+pub(crate) fn compute_doc_layout_with_scroll<R>(
+    vm: &mut Vm,
+    doc_id: Option<u32>,
+    scroll: (f32, f32),
+    f: impl FnOnce(&SlabDom, &LayoutTree) -> R,
+) -> EcmaResult<R> {
+    compute_doc_layout_and_styles_with_scroll(vm, doc_id, scroll, |dom, tree, _| f(dom, tree))
+}
+
 struct LayoutQueryCtx {
     env: MediaEnv,
     vw: u32,
     vh: u32,
+    scroll: (f32, f32),
+    scroll_x: u32,
+    scroll_y: u32,
     scheme: u8,
     has_adopted: bool,
     font_faces: Option<(u64, Arc<FontFaceRegistry>)>,
@@ -428,10 +452,12 @@ struct LayoutQueryCtx {
 }
 
 impl LayoutQueryCtx {
-    fn from_vm(vm: &Vm, doc_id: Option<u32>) -> Self {
+    fn from_vm(vm: &Vm, doc_id: Option<u32>, scroll: (f32, f32)) -> Self {
         let env = media_env_for_doc(vm, doc_id);
         let vw = env.viewport_width.to_bits();
         let vh = env.viewport_height.to_bits();
+        let scroll_x = scroll.0.to_bits();
+        let scroll_y = scroll.1.to_bits();
         let scheme = color_scheme_tag(env.color_scheme);
         let has_adopted = has_adopted_css_for_doc(vm, doc_id);
         let font_faces =
@@ -444,6 +470,9 @@ impl LayoutQueryCtx {
             env,
             vw,
             vh,
+            scroll,
+            scroll_x,
+            scroll_y,
             scheme,
             has_adopted,
             font_faces,
@@ -471,6 +500,8 @@ impl LayoutQueryCtx {
         if entry.key.adopted != 0
             || entry.key.vw != self.vw
             || entry.key.vh != self.vh
+            || entry.key.scroll_x != self.scroll_x
+            || entry.key.scroll_y != self.scroll_y
             || entry.key.color_scheme != self.scheme
             || entry.key.font_epoch != self.font_epoch
             || entry.key.image_epoch != self.image_epoch
@@ -504,7 +535,19 @@ pub(crate) fn compute_doc_fragment_geom<R>(
     dom_slot: u32,
     f: impl FnOnce(&SlabDom, Option<&FragmentBoxGeom>) -> R,
 ) -> EcmaResult<R> {
-    let ctx = LayoutQueryCtx::from_vm(vm, doc_id);
+    compute_doc_fragment_geom_with_scroll(vm, doc_id, dom_slot, (0.0, 0.0), f)
+}
+
+/// Query border-box, border, padding, and offset-parent geometry for `dom_slot`
+/// with the given scroll offset directly from the cached [`PlacedChild`].
+pub(crate) fn compute_doc_fragment_geom_with_scroll<R>(
+    vm: &mut Vm,
+    doc_id: Option<u32>,
+    dom_slot: u32,
+    scroll: (f32, f32),
+    f: impl FnOnce(&SlabDom, Option<&FragmentBoxGeom>) -> R,
+) -> EcmaResult<R> {
+    let ctx = LayoutQueryCtx::from_vm(vm, doc_id, scroll);
     let mut f = Some(f);
     if let Some(out) = ctx.fast_hit(vm, doc_id, |dom, entry| {
         let geom = query_entry_fragment_geom(entry, dom, dom_slot);
@@ -523,12 +566,24 @@ pub(crate) fn compute_doc_fragment_geom<R>(
 
 /// Run repeated single-slot fragment geometry queries over the cached [`PlacedChild`]
 /// without materializing a [`LayoutTree`].
+#[allow(dead_code)]
 pub(crate) fn compute_doc_fragment_query<R>(
     vm: &mut Vm,
     doc_id: Option<u32>,
     f: impl FnOnce(&SlabDom, &dyn Fn(u32) -> Option<FragmentBoxGeom>) -> R,
 ) -> EcmaResult<R> {
-    let ctx = LayoutQueryCtx::from_vm(vm, doc_id);
+    compute_doc_fragment_query_with_scroll(vm, doc_id, (0.0, 0.0), f)
+}
+
+/// Run repeated single-slot fragment geometry queries with the given scroll offset
+/// over the cached [`PlacedChild`] without materializing a [`LayoutTree`].
+pub(crate) fn compute_doc_fragment_query_with_scroll<R>(
+    vm: &mut Vm,
+    doc_id: Option<u32>,
+    scroll: (f32, f32),
+    f: impl FnOnce(&SlabDom, &dyn Fn(u32) -> Option<FragmentBoxGeom>) -> R,
+) -> EcmaResult<R> {
+    let ctx = LayoutQueryCtx::from_vm(vm, doc_id, scroll);
     let mut f = Some(f);
     if let Some(out) = ctx.fast_hit(vm, doc_id, |dom, entry| {
         let query = |slot| query_entry_fragment_geom(entry, dom, slot);
@@ -552,7 +607,16 @@ pub(crate) fn compute_doc_layout_and_styles<R>(
     doc_id: Option<u32>,
     f: impl FnOnce(&SlabDom, &LayoutTree, &StyleMap) -> R,
 ) -> EcmaResult<R> {
-    let ctx = LayoutQueryCtx::from_vm(vm, doc_id);
+    compute_doc_layout_and_styles_with_scroll(vm, doc_id, (0.0, 0.0), f)
+}
+
+fn compute_doc_layout_and_styles_with_scroll<R>(
+    vm: &mut Vm,
+    doc_id: Option<u32>,
+    scroll: (f32, f32),
+    f: impl FnOnce(&SlabDom, &LayoutTree, &StyleMap) -> R,
+) -> EcmaResult<R> {
+    let ctx = LayoutQueryCtx::from_vm(vm, doc_id, scroll);
     let mut f = Some(f);
     if let Some(out) = ctx.fast_hit(vm, doc_id, |dom, entry| {
         let layout = entry.layout.as_ref()?;
@@ -596,6 +660,7 @@ fn ensure_doc_entry_slow<R>(
             res_epoch,
             ctx.font_epoch,
             ctx.image_epoch,
+            ctx.scroll,
         );
         if let Some(ref mut entry) = prev
             && entry.key == key
@@ -606,8 +671,8 @@ fn ensure_doc_entry_slow<R>(
         let vp = Viewport {
             width: ctx.env.viewport_width,
             height: ctx.env.viewport_height,
-            scroll_x: 0.0,
-            scroll_y: 0.0,
+            scroll_x: ctx.scroll.0,
+            scroll_y: ctx.scroll.1,
         };
         let mut entry = build_or_update_doc_layout(
             doc_id,
@@ -632,7 +697,6 @@ fn ensure_doc_entry_slow<R>(
         Err(err) => Err(err),
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -918,6 +982,94 @@ mod tests {
         assert_eq!(
             runs_after, runs_before,
             "paint-only color change must not trigger relayout"
+        );
+    }
+
+    #[test]
+    fn cis_auto_client_size_uses_last_remembered_size_via_doc_layout_cache() {
+        let html = r#"<!doctype html><meta charset="utf-8"><style>
+            #target { width: max-content; height: max-content; }
+            .cis-auto { contain-intrinsic-size: auto 1px auto 2px; }
+            .skip-contents { content-visibility: hidden; }
+            .size-100-50 { width: 100px; height: 50px; }
+            .size-75-25 { width: 75px; height: 25px; }
+        </style><body><div id="parent"><div id="target"><div id="contents"></div></div></div></body>"#;
+        let (mut realm, _state) = setup(html);
+
+        let fallback = realm
+            .eval(
+                r#"
+                var target = document.getElementById('target');
+                var contents = document.getElementById('contents');
+                target.className = 'cis-auto skip-contents';
+                contents.classList.add('size-100-50');
+                [target.clientWidth, target.clientHeight];
+                "#,
+            )
+            .unwrap();
+        let vm = realm.vm_mut();
+        let arr = fallback.as_handle().unwrap();
+        assert_eq!(
+            vm.get_property(JsValue::from_handle(arr), "0")
+                .unwrap()
+                .as_number(),
+            Some(1.0)
+        );
+        assert_eq!(
+            vm.get_property(JsValue::from_handle(arr), "1")
+                .unwrap()
+                .as_number(),
+            Some(2.0)
+        );
+
+        let normal = realm
+            .eval(
+                r#"
+                target.classList.remove('skip-contents');
+                [target.clientWidth, target.clientHeight];
+                "#,
+            )
+            .unwrap();
+        let vm = realm.vm_mut();
+        let arr = normal.as_handle().unwrap();
+        assert_eq!(
+            vm.get_property(JsValue::from_handle(arr), "0")
+                .unwrap()
+                .as_number(),
+            Some(100.0)
+        );
+        assert_eq!(
+            vm.get_property(JsValue::from_handle(arr), "1")
+                .unwrap()
+                .as_number(),
+            Some(50.0)
+        );
+
+        flush_cis_for_rendering_if_needed(realm.vm_mut());
+
+        let remembered = realm
+            .eval(
+                r#"
+                target.classList.add('skip-contents');
+                contents.classList.remove('size-100-50');
+                contents.classList.add('size-75-25');
+                [target.clientWidth, target.clientHeight];
+                "#,
+            )
+            .unwrap();
+        let vm = realm.vm_mut();
+        let arr = remembered.as_handle().unwrap();
+        assert_eq!(
+            vm.get_property(JsValue::from_handle(arr), "0")
+                .unwrap()
+                .as_number(),
+            Some(100.0)
+        );
+        assert_eq!(
+            vm.get_property(JsValue::from_handle(arr), "1")
+                .unwrap()
+                .as_number(),
+            Some(50.0)
         );
     }
 }

@@ -433,6 +433,43 @@ fn resolve_delete_index(n: f64, len: usize) -> Result<usize, (&'static str, &'st
     Ok(n.trunc() as usize)
 }
 
+/// Normalize spacing before a trailing `!important` annotation in a declaration value.
+pub(super) fn normalize_decl_value(val: &str) -> String {
+    let t = val.trim();
+    const IMP: &str = "!important";
+    if let Some(head) = t.len().checked_sub(IMP.len()).and_then(|i| {
+        t.get(i..)
+            .filter(|s| s.eq_ignore_ascii_case(IMP))
+            .map(|_| t[..i].trim_end())
+    }) && !head.is_empty()
+    {
+        return format!("{head} !important");
+    }
+    t.to_owned()
+}
+
+pub(super) fn is_font_face_width_keyword(tok: &str) -> bool {
+    matches!(
+        tok.to_ascii_lowercase().as_str(),
+        "auto"
+            | "normal"
+            | "ultra-condensed"
+            | "extra-condensed"
+            | "condensed"
+            | "semi-condensed"
+            | "semi-expanded"
+            | "expanded"
+            | "extra-expanded"
+            | "ultra-expanded"
+    )
+}
+
+pub(super) fn is_non_neg_pct(tok: &str) -> bool {
+    tok.strip_suffix('%')
+        .and_then(|n| n.trim().parse::<f64>().ok())
+        .is_some_and(|v| v.is_finite() && v >= 0.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

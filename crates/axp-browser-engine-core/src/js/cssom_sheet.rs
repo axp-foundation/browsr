@@ -9,7 +9,8 @@ use ecmar::{EcmaResult, Handle, HostData, JsValue, Vm};
 
 use crate::dom::SlabDom;
 use crate::js::doc_layout_cache::{
-    compute_doc_fragment_geom, compute_doc_layout, invalidate_doc_layout_cache,
+    compute_doc_fragment_geom_with_scroll, compute_doc_layout, compute_doc_layout_with_scroll,
+    invalidate_doc_layout_cache,
 };
 use crate::js::dom_bridge::{check_string_limit, with_bridge};
 use crate::js::ecmar_rt::{
@@ -730,50 +731,64 @@ pub(super) fn el_client_rects_from_layout(
 
 pub(super) fn el_get_bcr(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
     let handle = require_live_handle(vm, this)?;
-    let (sx, sy) = with_bridge(vm, |s| s.scroll_to.unwrap_or((0.0, 0.0))).unwrap_or((0.0, 0.0));
-    let rect_opt = compute_doc_fragment_geom(vm, handle.doc_id, handle.slot, |dom, geom| {
-        if let Some(g) = geom {
-            let r = g.bounding_client_rect(sx, sy);
-            return (
-                Some((
-                    f64::from(r.x),
-                    f64::from(r.y),
-                    f64::from(r.width),
-                    f64::from(r.height),
-                )),
-                false,
-            );
-        }
-        let mut cur = dom.get(handle.slot).map(|n| n.parent);
-        let mut is_svg_child = false;
-        let mut steps = 0usize;
-        while let Some(anc) = cur
-            && anc != crate::dom::NO_NODE
-            && steps < 64
-        {
-            let Some(node) = dom.get(anc) else { break };
-            if node.tag().is_some_and(|t| t.eq_ignore_ascii_case("svg")) {
-                is_svg_child = true;
-                break;
-            }
-            cur = (node.parent != anc).then_some(node.parent);
-            steps += 1;
-        }
-        (None, is_svg_child)
-    })?;
-    let (x, y, w, h) = match rect_opt {
-        (Some(rect), _) => rect,
-        (None, true) => compute_doc_layout(vm, handle.doc_id, |_dom, tree| {
-            tree.bounding_client_rect(handle.slot, sx, sy)
-                .map_or((0.0, 0.0, 0.0, 0.0), |r| {
-                    (
+    let win_scroll = with_bridge(vm, |s| s.scroll_to.unwrap_or((0.0, 0.0))).unwrap_or((0.0, 0.0));
+    let el_scroll = crate::js::dom_extras::ancestor_scroll_offset(vm, handle.doc_id, handle.slot);
+    let layout_scroll = el_scroll.unwrap_or(win_scroll);
+    let bcr_scroll = match el_scroll {
+        Some((ex, ey)) => (win_scroll.0 + ex, win_scroll.1 + ey),
+        None => win_scroll,
+    };
+    let rect_opt = compute_doc_fragment_geom_with_scroll(
+        vm,
+        handle.doc_id,
+        handle.slot,
+        layout_scroll,
+        |dom, geom| {
+            if let Some(g) = geom {
+                let r = g.bounding_client_rect(bcr_scroll.0, bcr_scroll.1);
+                return (
+                    Some((
                         f64::from(r.x),
                         f64::from(r.y),
                         f64::from(r.width),
                         f64::from(r.height),
-                    )
-                })
-        })?,
+                    )),
+                    false,
+                );
+            }
+            let mut cur = dom.get(handle.slot).map(|n| n.parent);
+            let mut is_svg_child = false;
+            let mut steps = 0usize;
+            while let Some(anc) = cur
+                && anc != crate::dom::NO_NODE
+                && steps < 64
+            {
+                let Some(node) = dom.get(anc) else { break };
+                if node.tag().is_some_and(|t| t.eq_ignore_ascii_case("svg")) {
+                    is_svg_child = true;
+                    break;
+                }
+                cur = (node.parent != anc).then_some(node.parent);
+                steps += 1;
+            }
+            (None, is_svg_child)
+        },
+    )?;
+    let (x, y, w, h) = match rect_opt {
+        (Some(rect), _) => rect,
+        (None, true) => {
+            compute_doc_layout_with_scroll(vm, handle.doc_id, layout_scroll, |_dom, tree| {
+                tree.bounding_client_rect(handle.slot, bcr_scroll.0, bcr_scroll.1)
+                    .map_or((0.0, 0.0, 0.0, 0.0), |r| {
+                        (
+                            f64::from(r.x),
+                            f64::from(r.y),
+                            f64::from(r.width),
+                            f64::from(r.height),
+                        )
+                    })
+            })?
+        }
         (None, false) => (0.0, 0.0, 0.0, 0.0),
     };
     let obj = crate::js::dom_ranges::build_dom_rect(vm, x, y, w, h)?;
@@ -1291,5 +1306,77 @@ mod tests {
             )
             .unwrap();
         assert_eq!(realm.vm_mut().format_value(reenabled), "40px");
+    }
+
+    #[test]
+    fn nested_sticky_offset_top_tracks_scroller_scroll_top() {
+        let html = r#"<!doctype html><html><head><style>
+            body { margin: 0; }
+            #scroller { position: relative; width: 100px; height: 200px; overflow: hidden; }
+            #contents { height: 500px; width: 100%; }
+            #prepadding { height: 100px; width: 100%; }
+            #container { height: 300px; width: 100%; }
+            #filler { height: 100px; width: 100%; }
+            #outer { position: sticky; top: 50px; height: 100px; width: 100%; }
+            #inner { position: sticky; top: 60px; height: 50px; width: 100%; }
+        </style></head><body>
+            <div id="scroller">
+              <div id="contents">
+                <div id="prepadding"></div>
+                <div id="container">
+                  <div id="filler"></div>
+                  <div id="outer">
+                    <div id="inner"></div>
+                  </div>
+                </div>
+              </div>
+            </div>
+        </body></html>"#;
+        let dom = crate::dom::parse_html_chunked(html);
+        let state = std::rc::Rc::new(std::cell::RefCell::new(
+            crate::js::dom_bridge::DomBridgeState::new(
+                dom,
+                crate::js::backend::JsLimits::default(),
+                Some("http://127.0.0.1:8080/".to_owned()),
+                crate::js::FetchCacheMap::default(),
+                HashMap::new(),
+                HashMap::new(),
+            ),
+        ));
+        let mut realm = ecmar::Realm::with_config(crate::js::ecmar_rt::make_vm_config(
+            crate::js::backend::JsLimits::default(),
+        ))
+        .unwrap();
+        let vm = realm.vm_mut();
+        let window = crate::js::dom_bridge::install_dom_globals(vm, state).unwrap();
+        let doc = vm
+            .get_global("document")
+            .and_then(|v| v.as_handle())
+            .unwrap();
+        let el_proto = crate::js::element::dom_prototypes(vm)
+            .unwrap()
+            .element_proto;
+        install_cssom_and_geometry_apis(vm, window, doc, el_proto).unwrap();
+
+        let out = realm
+            .eval(
+                r#"
+                var scroller = document.getElementById("scroller");
+                var outer = document.getElementById("outer");
+                var inner = document.getElementById("inner");
+                var res = [];
+                scroller.scrollTop = 100;
+                res.push(outer.offsetTop + "," + inner.offsetTop);
+                scroller.scrollTop = 145;
+                res.push(outer.offsetTop + "," + inner.offsetTop);
+                scroller.scrollTop = 200;
+                res.push(outer.offsetTop + "," + inner.offsetTop);
+                scroller.scrollTop = 300;
+                res.push(outer.offsetTop + "," + inner.offsetTop);
+                res.join("|");
+                "#,
+            )
+            .unwrap();
+        assert_eq!(realm.format_value(out), "200,0|200,5|250,10|300,50");
     }
 }

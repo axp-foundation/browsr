@@ -180,6 +180,9 @@ pub(super) fn apply_remembered_cis(
     if !style.is_size_contained() {
         return;
     }
+    if style.display == Display::None {
+        return;
+    }
     let key = (
         dom as *const SlabDom as usize,
         slot.slot_index,
@@ -218,6 +221,9 @@ pub(super) fn record_remembered_cis(
     border_box_w: f32,
     border_box_h: f32,
 ) {
+    if style.display == Display::None {
+        return;
+    }
     let key = (
         dom as *const SlabDom as usize,
         slot.slot_index,
@@ -295,10 +301,13 @@ fn is_intrinsic_or_auto(len: Length) -> bool {
 /// Apply `contain-intrinsic-size` / remembered CIS sizes to size-contained elements before layout.
 ///
 /// Returns `None` when no element in `styles` requires a CIS override, avoiding any map clone.
-pub(super) fn prepare_cis_styles(dom: &SlabDom, styles: &StyleMap) -> Option<StyleMap> {
+pub(crate) fn prepare_cis_styles(dom: &SlabDom, styles: &StyleMap) -> Option<StyleMap> {
     let mut overrides: Option<StyleMap> = None;
     let dom_ptr = dom as *const SlabDom as usize;
     for (slot_idx, style) in styles.iter() {
+        if style.display == Display::None {
+            continue;
+        }
         let aw = style.contain_intrinsic_width.is_auto();
         let ah = style.contain_intrinsic_height.is_auto();
         let Some(slot) = dom.get(slot_idx) else {
@@ -358,8 +367,11 @@ pub(super) fn prepare_cis_styles(dom: &SlabDom, styles: &StyleMap) -> Option<Sty
 }
 
 /// Record last-remembered sizes for all `contain-intrinsic-size: auto` elements after layout.
-pub(super) fn record_cis_from_layout(dom: &SlabDom, styles: &StyleMap, layout: &LayoutTree) {
+pub(crate) fn record_cis_from_layout(dom: &SlabDom, styles: &StyleMap, layout: &LayoutTree) {
     for (slot_idx, style) in styles.iter() {
+        if style.display == Display::None {
+            continue;
+        }
         if !style.is_size_contained()
             && !style.contain_intrinsic_width.is_auto()
             && !style.contain_intrinsic_height.is_auto()
@@ -562,6 +574,37 @@ mod tests {
                 .to_string(),
         );
         assert_eq!(size_of(&dom, "t"), (0.0, 0.0));
+    }
+
+    #[test]
+    fn cis_auto_survives_losing_cis_auto_during_display_none() {
+        let html = r#"<!doctype html><html><body>
+            <div id="t" style="width:max-content;height:max-content;contain-intrinsic-size:auto 1px auto 2px;"><div id="c" style="width:100px;height:50px;"></div></div>
+        </body></html>"#;
+        let mut dom = parse_html_chunked(html);
+        let t = slot_by_id(&dom, "t");
+        let c = slot_by_id(&dom, "c");
+
+        assert_eq!(size_and_flush(&dom, "t"), (100.0, 50.0));
+
+        // Removing cis:auto while display:none must not clear the remembered size.
+        dom.get_mut(t).expect("t").set_attr(
+            "style",
+            "display:none;width:max-content;height:max-content;".to_string(),
+        );
+        let styles = compute_styles(&dom);
+        let _ = compute_layout(&dom, &styles, Viewport::default());
+
+        // Restoring cis:auto and size containment keeps 100x50.
+        dom.get_mut(c)
+            .expect("c")
+            .set_attr("style", "width:75px;height:25px;".to_string());
+        dom.get_mut(t).expect("t").set_attr(
+            "style",
+            "width:max-content;height:max-content;contain-intrinsic-size:auto 1px auto 2px;content-visibility:hidden;"
+                .to_string(),
+        );
+        assert_eq!(size_of(&dom, "t"), (100.0, 50.0));
     }
 
     #[test]

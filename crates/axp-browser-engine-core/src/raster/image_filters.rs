@@ -12,6 +12,35 @@ use super::image_paint::draw_raw_rgba_with_fit;
 
 const MAX_BLUR_RADIUS_PX: usize = 64;
 
+/// Compute the pixel outset needed around an offscreen box so blur and drop-shadow filters
+/// are not clipped to the box border rect.
+#[must_use]
+pub fn filter_outset_px(filters: &[CssFilter], scale_min: f32) -> f64 {
+    let scale = if scale_min.is_finite() && scale_min > 0.0 {
+        scale_min
+    } else {
+        1.0
+    };
+    let mut pad = 0.0_f64;
+    for filter in filters {
+        match filter {
+            CssFilter::Blur(px) if px.is_finite() && *px > 0.0 => {
+                let radius = (*px * scale).round().clamp(0.0, MAX_BLUR_RADIUS_PX as f32);
+                pad = pad.max(f64::from(radius) * 3.0);
+            }
+            CssFilter::DropShadow(spec) => {
+                let blur = (spec.blur.max(0.0) * scale)
+                    .round()
+                    .clamp(0.0, MAX_BLUR_RADIUS_PX as f32);
+                let reach = spec.offset_x.abs().max(spec.offset_y.abs()) * scale + blur * 3.0;
+                pad = pad.max(f64::from(reach));
+            }
+            _ => {}
+        }
+    }
+    pad.ceil().clamp(0.0, (MAX_BLUR_RADIUS_PX * 3) as f64)
+}
+
 /// Apply a sequence of CSS [`CssFilter`] effects in place to an unpremultiplied RGBA8 buffer.
 pub fn apply_filters_to_rgba(
     rgba: &mut [u8],

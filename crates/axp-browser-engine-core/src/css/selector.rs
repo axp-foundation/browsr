@@ -90,6 +90,10 @@ pub(crate) enum PseudoClass {
     Indeterminate,
     Hover,
     Focus,
+    /// `:focus-visible` — matches a focused element that indicates focus visibly.
+    FocusVisible,
+    /// `:focus-within` — matches an element that is focused or contains the focused element.
+    FocusWithin,
     Active,
     Checked,
     Default,

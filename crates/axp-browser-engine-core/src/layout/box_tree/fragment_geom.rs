@@ -13,7 +13,7 @@ use crate::layout::tree::{Rect, Viewport};
 use super::fc::{AvailableSize, ConstraintSpace, Fragment, PlacedChild, SizingMode};
 #[cfg(test)]
 use super::fc_emit::resolve_frame_flags;
-use super::positioned_fc::{resolve_sticky_offset_y, resolve_transform_translation};
+use super::fc_emit::resolve_frame_position;
 use super::sizing::resolve_edges;
 use super::tree::{BoxId, BoxTree};
 
@@ -123,58 +123,49 @@ struct NodeScope {
 struct FramePos {
     abs_x: f32,
     abs_y: f32,
+    child_clip: Option<Rect>,
     next_offset_parent: Option<u32>,
     is_fixed: bool,
     is_sticky: bool,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn step_frame_position(
     placed: &PlacedChild,
     parent_x: f32,
     parent_y: f32,
+    parent_h: f32,
+    parent_slot: Option<u32>,
     offset_parent: Option<u32>,
+    clip: Option<Rect>,
     dom_slot: Option<u32>,
     node_style: &ComputedStyle,
     ctx: &GeomCtx<'_>,
 ) -> FramePos {
     let frag = &placed.fragment;
-    let vp = ctx.viewport;
-    let (tx, ty) = resolve_transform_translation(node_style, frag.width, frag.height);
-    let is_fixed = node_style.position == Position::Fixed;
-    let (abs_x, mut abs_y) = if is_fixed {
-        (placed.x + tx, placed.y + ty)
-    } else {
-        (parent_x + placed.x + tx, parent_y + placed.y + ty)
-    };
-    let is_sticky = node_style.position == Position::Sticky;
-    if is_sticky {
-        abs_y += resolve_sticky_offset_y(
-            node_style,
-            abs_y,
-            frag.height,
-            parent_y,
-            vp.height.max(frag.height),
-            vp.scroll_y,
-            vp.width,
-            vp.height,
-        );
-    }
-    let next_offset_parent = if let Some(slot) = dom_slot
-        && ctx
-            .styles
-            .get(&slot)
-            .is_some_and(|s| s.position != Position::Static)
-    {
-        Some(slot)
-    } else {
-        offset_parent
-    };
+    let (abs_x, abs_y, _own_clip, child_clip, next_offset_parent) = resolve_frame_position(
+        placed.x,
+        placed.y,
+        parent_x,
+        parent_y,
+        parent_h,
+        parent_slot,
+        offset_parent,
+        clip,
+        ctx.dom,
+        dom_slot,
+        node_style,
+        frag,
+        ctx.styles,
+        ctx.viewport,
+    );
     FramePos {
         abs_x,
         abs_y,
+        child_clip,
         next_offset_parent,
-        is_fixed,
-        is_sticky,
+        is_fixed: node_style.position == Position::Fixed,
+        is_sticky: node_style.position == Position::Sticky,
     }
 }
 
@@ -368,7 +359,9 @@ pub fn query_fragment_geometry(
     let mut current = root;
     let mut chain_idx = 0usize;
     let (mut parent_x, mut parent_y) = (0.0f32, 0.0f32);
+    let mut parent_h = viewport.height;
     let (mut parent_slot, mut offset_parent) = (None, None);
+    let mut clip: Option<Rect> = None;
     let mut pct_base_w = viewport.width;
 
     loop {
@@ -378,7 +371,10 @@ pub fn query_fragment_geometry(
             current,
             parent_x,
             parent_y,
+            parent_h,
+            parent_slot,
             offset_parent,
+            clip,
             node.dom_slot,
             node_style,
             &ctx,
@@ -410,11 +406,13 @@ pub fn query_fragment_geometry(
         if let Some((next_idx, next_child)) =
             match_next_placed(&current.fragment.children, &chain, chain_idx)
         {
+            parent_h = current.fragment.height;
             current = next_child;
             chain_idx = next_idx;
             (parent_x, parent_y) = (pos.abs_x, pos.abs_y);
             parent_slot = my_slot;
             offset_parent = pos.next_offset_parent;
+            clip = pos.child_clip;
             pct_base_w = next_pct_w;
             continue;
         }
@@ -455,8 +453,10 @@ struct IndexWalkFrame<'a> {
     placed: &'a PlacedChild,
     parent_x: f32,
     parent_y: f32,
+    parent_h: f32,
     parent_slot: Option<u32>,
     offset_parent: Option<u32>,
+    clip: Option<Rect>,
     pct_base_w: f32,
     layer: HitLayer,
     z_index: i32,
@@ -540,8 +540,10 @@ impl FragmentGeomIndex {
             placed: root,
             parent_x: 0.0,
             parent_y: 0.0,
+            parent_h: viewport.height,
             parent_slot: None,
             offset_parent: None,
+            clip: None,
             pct_base_w: viewport.width,
             layer: HitLayer::Normal,
             z_index: 0,
@@ -596,7 +598,10 @@ fn index_walk_frame<'a>(
         placed,
         frame.parent_x,
         frame.parent_y,
+        frame.parent_h,
+        frame.parent_slot,
         frame.offset_parent,
+        frame.clip,
         node.dom_slot,
         node_style,
         ctx,
@@ -655,8 +660,10 @@ fn index_walk_frame<'a>(
             placed: child,
             parent_x: pos.abs_x,
             parent_y: pos.abs_y,
+            parent_h: placed.fragment.height,
             parent_slot: my_slot,
             offset_parent: pos.next_offset_parent,
+            clip: pos.child_clip,
             pct_base_w: next_pct_w,
             layer: node_layer,
             z_index: node_z,

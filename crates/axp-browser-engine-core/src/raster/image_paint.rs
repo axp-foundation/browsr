@@ -19,7 +19,7 @@ use crate::css::{
 use crate::images::{DecodedImage, DecodedImageCache};
 
 use super::backend::color_with_opacity;
-pub use super::image_filters::{apply_filters_to_rgba, paint_border_image};
+pub use super::image_filters::{apply_filters_to_rgba, filter_outset_px, paint_border_image};
 use super::mask_paint::{is_svg_data_url, paint_svg_data_url_background};
 
 const MAX_REPEAT_TILES_PER_AXIS: usize = 512;

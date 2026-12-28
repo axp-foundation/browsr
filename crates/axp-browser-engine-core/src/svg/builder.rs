@@ -69,10 +69,11 @@ pub fn build_svg_display_list_with_color(
         .map_or_else(SvgTransform::identity, parse_svg_transform);
     let root_transform = el_transform.multiply(&vb_transform);
 
+    let effective_current = root_current_color(root, current_color);
     let mut defs = SvgDefs::default();
-    collect_defs(dom, root, &mut defs, current_color, 0);
+    collect_defs(dom, root, &mut defs, effective_current, 0);
 
-    let base_style = resolve_style(root, &SvgStyle::default(), &defs, current_color);
+    let base_style = resolve_style(root, &SvgStyle::default(), &defs, effective_current);
     let root_clip = root
         .attr("clip-path")
         .and_then(extract_url_id)
@@ -97,7 +98,7 @@ pub fn build_svg_display_list_with_color(
             child,
             &child_base_style,
             &defs,
-            current_color,
+            effective_current,
             &mut commands,
             0,
         );
@@ -432,11 +433,14 @@ fn resolve_style(
     current_color: [u8; 4],
 ) -> SvgStyle {
     let mut out = parent.clone();
+    let local_current = attr_or_inline_style(node, "color")
+        .and_then(|raw| parse_svg_color(raw.trim(), current_color))
+        .unwrap_or(current_color);
     if let Some(fill) = attr_or_inline_style(node, "fill") {
-        out.fill = parse_paint(fill, defs, current_color);
+        out.fill = parse_paint(fill, defs, local_current);
     }
     if let Some(stroke) = attr_or_inline_style(node, "stroke") {
-        out.stroke = parse_paint(stroke, defs, current_color);
+        out.stroke = parse_paint(stroke, defs, local_current);
     }
     if let Some(sw) = attr_or_inline_style(node, "stroke-width")
         && let Some(v) = parse_len_opt(Some(sw), out.stroke_width)
@@ -486,10 +490,19 @@ fn attr_or_inline_style<'a>(node: &'a NodeSlot, prop: &str) -> Option<&'a str> {
     node.attr(prop)
 }
 
+fn root_current_color(root: &NodeSlot, fallback: [u8; 4]) -> [u8; 4] {
+    attr_or_inline_style(root, "color")
+        .and_then(|raw| parse_svg_color(raw.trim(), fallback))
+        .unwrap_or(fallback)
+}
+
 fn parse_paint(raw: &str, defs: &SvgDefs, current_color: [u8; 4]) -> SvgPaint {
     let trimmed = raw.trim();
     if trimmed.eq_ignore_ascii_case("none") || trimmed.eq_ignore_ascii_case("transparent") {
         return SvgPaint::None;
+    }
+    if trimmed.eq_ignore_ascii_case("currentcolor") {
+        return SvgPaint::Solid(current_color);
     }
     if let Some(id) = extract_url_id(trimmed) {
         return defs.gradients.get(id).cloned().unwrap_or(SvgPaint::None);

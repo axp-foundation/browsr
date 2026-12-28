@@ -470,7 +470,12 @@ fn simple_pseudo_matches(
                 && slot.attr("value").is_none()
         }
         InternedPseudoClass::Hover => is_same_or_ancestor(dom, state.hovered_slot, slot.slot_index),
-        InternedPseudoClass::Focus => state.focused_slot == Some(slot.slot_index),
+        InternedPseudoClass::Focus | InternedPseudoClass::FocusVisible => {
+            state.focused_slot == Some(slot.slot_index)
+        }
+        InternedPseudoClass::FocusWithin => {
+            is_same_or_ancestor(dom, state.focused_slot, slot.slot_index)
+        }
         InternedPseudoClass::Active => is_same_or_ancestor(dom, state.active_slot, slot.slot_index),
         InternedPseudoClass::Checked => is_checked_element(slot),
         InternedPseudoClass::Default => super::selectors_validity::is_default(slot),

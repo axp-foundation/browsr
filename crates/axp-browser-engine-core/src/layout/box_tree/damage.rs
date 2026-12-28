@@ -79,6 +79,21 @@ fn layout_fields_differ(old: &ComputedStyle, new: &ComputedStyle) -> bool {
         || flow_fields_differ(old, new)
         || flex_grid_fields_differ(old, new)
         || rare_fields_differ(old, new)
+        || fixed_cb_effect_differs(old, new)
+}
+
+fn fixed_cb_effect_differs(old: &ComputedStyle, new: &ComputedStyle) -> bool {
+    let old_cb = old.perspective.is_some()
+        || old.has_filter
+        || !old.filters.is_empty()
+        || !old.backdrop_filters.is_empty()
+        || old.contain_paint;
+    let new_cb = new.perspective.is_some()
+        || new.has_filter
+        || !new.filters.is_empty()
+        || !new.backdrop_filters.is_empty()
+        || new.contain_paint;
+    old_cb != new_cb
 }
 
 fn box_model_fields_differ(old: &ComputedStyle, new: &ComputedStyle) -> bool {

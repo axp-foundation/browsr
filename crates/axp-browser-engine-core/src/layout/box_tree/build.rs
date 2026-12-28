@@ -11,7 +11,8 @@ use crate::images::DecodedImageCache;
 
 use super::build_meta::{
     collect_select_options, collect_slot_assigned_nodes, collect_table_col_specs,
-    collect_textarea_text, record_element_metadata, wrap_direct_table_cells,
+    collect_textarea_text, is_table_col, is_table_col_group, record_element_metadata,
+    wrap_direct_table_cells,
 };
 use super::build_pseudo::{alloc_marker_box, alloc_pseudo_box};
 use super::tree::{
@@ -227,9 +228,7 @@ pub(super) fn visit_child_slot(
         push_dom_children(stack, dom, child_slot);
         return;
     }
-    if let Some(tag) = slot.tag()
-        && (tag.eq_ignore_ascii_case("col") || tag.eq_ignore_ascii_case("colgroup"))
-    {
+    if is_table_col_group(slot, style) || is_table_col(slot, style) {
         let table_box_id = stack.iter().rev().find_map(|f| {
             let id = f.box_id?;
             tree.get(id)
@@ -237,7 +236,6 @@ pub(super) fn visit_child_slot(
                 .then_some(id)
         });
         collect_table_col_specs(dom, child_slot, styles, table_box_id, tree);
-        return;
     }
     push_element_box(
         child_slot,
@@ -659,15 +657,7 @@ fn classify_element(
     tag: &str,
     style: Option<&ComputedStyle>,
 ) -> (BoxKind, FormattingContext, bool, Option<Position>, Float) {
-    let is_flex_or_grid_button = tag.eq_ignore_ascii_case("button")
-        && style.is_some_and(|s| {
-            matches!(s.display, Display::Flex | Display::Grid)
-                || matches!(
-                    s.display_computed.as_deref(),
-                    Some("flex" | "inline-flex" | "grid" | "inline-grid")
-                )
-        });
-    if is_replaced_tag(tag) && !is_flex_or_grid_button {
+    if is_replaced_tag(tag) && !is_button_layout_container(tag, style) {
         let is_block_outer = style.is_some_and(|s| {
             matches!(
                 s.display_computed.as_deref(),
@@ -712,13 +702,14 @@ fn classify_element(
         (Some("inline-grid"), _) if blockify => BoxKind::Grid,
         (Some("inline-grid"), _) => BoxKind::InlineGrid,
         (_, Display::Grid) => BoxKind::Grid,
-        (Some("inline-table"), _) | (_, Display::Table) => BoxKind::Table,
         (Some("table-row-group" | "table-header-group" | "table-footer-group"), _) => {
             BoxKind::TableSection
         }
         (_, Display::TableRow) | (Some("table-row"), _) => BoxKind::TableRow,
         (_, Display::TableCell) | (Some("table-cell"), _) => BoxKind::TableCell,
         (Some("table-caption"), _) => BoxKind::TableCaption,
+        (Some("table-column-group" | "table-column"), _) => BoxKind::Block,
+        (Some("inline-table"), _) | (_, Display::Table) => BoxKind::Table,
         (_, Display::Inline) if blockify => BoxKind::Block,
         (_, Display::Inline) => BoxKind::Inline,
         (_, Display::FlowRoot) => BoxKind::Block,
@@ -763,6 +754,27 @@ fn classify_element(
 
 pub(super) fn out_of_flow_of(s: &ComputedStyle) -> Option<Position> {
     matches!(s.position, Position::Absolute | Position::Fixed).then_some(s.position)
+}
+
+fn is_button_layout_container(tag: &str, style: Option<&ComputedStyle>) -> bool {
+    tag.eq_ignore_ascii_case("button")
+        && style.is_some_and(|s| {
+            matches!(
+                s.display,
+                Display::Flex | Display::Grid | Display::FlowRoot | Display::Table
+            ) || matches!(
+                s.display_computed.as_deref(),
+                Some(
+                    "flex"
+                        | "inline-flex"
+                        | "grid"
+                        | "inline-grid"
+                        | "flow-root"
+                        | "table"
+                        | "inline-table"
+                )
+            )
+        })
 }
 
 fn is_replaced_tag(tag: &str) -> bool {

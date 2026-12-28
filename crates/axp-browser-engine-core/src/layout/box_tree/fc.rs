@@ -2,14 +2,14 @@
 
 use std::sync::Arc;
 
-use crate::css::{ClearMode, ComputedStyle, Position, StyleMap, Visibility};
+use crate::css::{ClearMode, ComputedStyle, StyleMap, Visibility};
 use crate::dom::SlabDom;
 use crate::layout::tree::{
     HitLayer, InlineElementFragment, InlineRun, LayoutBox, LayoutTree, Rect, Viewport,
 };
 
 pub(super) use super::fc_emit::has_dom_ancestor_inert_or_disabled;
-use super::fc_emit::{build_layout_box, compute_overflow_clip, resolve_frame_flags};
+use super::fc_emit::{build_layout_box, resolve_frame_flags};
 use super::tree::{BoxId, BoxTree};
 
 /// Available space along one axis supplied to a formatting context.
@@ -341,6 +341,7 @@ struct WalkFrame<'a> {
     placed: &'a PlacedChild,
     parent_x: f32,
     parent_y: f32,
+    parent_h: f32,
     parent_slot: Option<u32>,
     offset_parent: Option<u32>,
     clip: Option<Rect>,
@@ -349,6 +350,8 @@ struct WalkFrame<'a> {
     inert: bool,
     sensitive: bool,
     hidden_by_details: bool,
+    sc_id: usize,
+    is_root: bool,
 }
 
 /// Convert a laid-out [`Fragment`] tree into the existing paint-ordered [`LayoutTree`].
@@ -363,12 +366,26 @@ pub fn fragment_to_layout_tree(
     viewport: Viewport,
 ) -> LayoutTree {
     let mut boxes = Vec::with_capacity(tree.len());
+    let mut metas = Vec::with_capacity(tree.len());
+    let dom_ranks = super::stacking::compute_dom_ranks(dom);
+    let mut contexts = vec![super::stacking::StackingContext {
+        parent: None,
+        layer: HitLayer::Normal,
+        z_index: 0,
+        dom_rank: 0,
+        walk_seq: 0,
+        entries: Vec::new(),
+        neg_children: Vec::new(),
+        zero_children: Vec::new(),
+        pos_children: Vec::new(),
+    }];
     let mut tree_inline_frags = std::collections::HashMap::new();
     let mut paint_order = 0u32;
     let mut stack = vec![WalkFrame {
         placed: root,
         parent_x: 0.0,
         parent_y: 0.0,
+        parent_h: viewport.height,
         parent_slot: None,
         offset_parent: None,
         clip: None,
@@ -377,6 +394,8 @@ pub fn fragment_to_layout_tree(
         inert: false,
         sensitive: false,
         hidden_by_details: false,
+        sc_id: 0,
+        is_root: true,
     }];
     while let Some(frame) = stack.pop() {
         process_walk_frame(
@@ -385,13 +404,16 @@ pub fn fragment_to_layout_tree(
             dom,
             styles,
             viewport,
+            &dom_ranks,
             &mut paint_order,
             &mut boxes,
+            &mut metas,
+            &mut contexts,
             &mut tree_inline_frags,
             &mut stack,
         );
     }
-    boxes.sort_by_key(|b| (b.layer, b.z_index, b.paint_order));
+    super::stacking::sort_boxes_by_stacking_order(&mut boxes, &metas, contexts);
     LayoutTree::new(viewport, boxes, dom.slot_capacity()).with_inline_fragments(tree_inline_frags)
 }
 
@@ -461,8 +483,11 @@ fn process_walk_frame<'a>(
     dom: &SlabDom,
     styles: &StyleMap,
     viewport: Viewport,
+    dom_ranks: &[u32],
     paint_order: &mut u32,
     boxes: &mut Vec<LayoutBox>,
+    metas: &mut Vec<super::stacking::BoxPaintMeta>,
+    contexts: &mut Vec<super::stacking::StackingContext>,
     tree_inline_frags: &mut std::collections::HashMap<u32, Vec<Rect>>,
     stack: &mut Vec<WalkFrame<'a>>,
 ) {
@@ -472,14 +497,23 @@ fn process_walk_frame<'a>(
     };
     let default_style = ComputedStyle::default();
     let node_style = tree.node_style(node, styles, &default_style);
-    let (abs_x, abs_y, own_clip, child_clip, next_offset_parent) = resolve_frame_position(
-        &frame,
-        node.dom_slot,
-        node_style,
-        &placed.fragment,
-        styles,
-        viewport,
-    );
+    let (abs_x, abs_y, own_clip, child_clip, next_offset_parent) =
+        super::fc_emit::resolve_frame_position(
+            frame.placed.x,
+            frame.placed.y,
+            frame.parent_x,
+            frame.parent_y,
+            frame.parent_h,
+            frame.parent_slot,
+            frame.offset_parent,
+            frame.clip,
+            dom,
+            node.dom_slot,
+            node_style,
+            &placed.fragment,
+            styles,
+            viewport,
+        );
     let flags @ (node_layer, node_z, node_inert, node_sensitive) = resolve_frame_flags(
         frame.layer,
         frame.z_index,
@@ -489,9 +523,19 @@ fn process_walk_frame<'a>(
         node_style,
         dom,
     );
-
-    let boxes_start = boxes.len();
-    let my_slot = emit_node_and_svg(
+    let (node_sc_id, own_bucket) = super::stacking::enter_node_stacking_context(
+        contexts,
+        frame.sc_id,
+        node_layer,
+        frame.is_root,
+        node_layer == HitLayer::TopLayer && frame.layer != HitLayer::TopLayer,
+        node.dom_slot,
+        dom_ranks,
+        node_style,
+        node.kind == super::tree::BoxKind::Inline,
+        *paint_order,
+    );
+    let (boxes_start, my_slot) = emit_frame_boxes(
         tree,
         &frame,
         node,
@@ -500,55 +544,16 @@ fn process_walk_frame<'a>(
         styles,
         &default_style,
         (abs_x, abs_y),
-        own_clip,
-        child_clip,
+        (own_clip, child_clip),
         next_offset_parent,
         flags,
+        dom_ranks,
+        (node_sc_id, own_bucket),
         paint_order,
         boxes,
-    );
-    let inline_owned = super::inline_boxes::emit_inline_element_boxes(
-        &placed.fragment.inline_fragments,
-        dom,
-        styles,
-        &default_style,
-        abs_x,
-        abs_y,
-        my_slot,
-        next_offset_parent,
-        child_clip,
-        node_layer,
-        node_z,
-        node_inert,
-        node_sensitive,
-        paint_order,
-        boxes,
+        metas,
         tree_inline_frags,
     );
-    emit_inline_run_boxes(
-        &placed.fragment.inline_runs,
-        &inline_owned,
-        node.dom_slot.is_none(),
-        dom,
-        styles,
-        &default_style,
-        abs_x,
-        abs_y,
-        my_slot,
-        next_offset_parent,
-        child_clip,
-        node_layer,
-        node_z,
-        node_inert,
-        node_sensitive,
-        paint_order,
-        boxes,
-    );
-    if frame.hidden_by_details {
-        boxes[boxes_start..]
-            .iter_mut()
-            .for_each(|b| b.visible = false);
-    }
     push_child_walk_frames(
         tree,
         placed,
@@ -562,8 +567,80 @@ fn process_walk_frame<'a>(
         node_inert,
         node_sensitive,
         frame.hidden_by_details,
+        node_sc_id,
         stack,
     );
+    let _ = boxes_start;
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_frame_boxes(
+    tree: &BoxTree,
+    frame: &WalkFrame<'_>,
+    node: &super::tree::LayoutBoxNode,
+    node_style: &ComputedStyle,
+    dom: &SlabDom,
+    styles: &StyleMap,
+    default_style: &ComputedStyle,
+    abs_pos: (f32, f32),
+    clips: (Option<Rect>, Option<Rect>),
+    next_offset_parent: Option<u32>,
+    flags: (HitLayer, i32, bool, bool),
+    dom_ranks: &[u32],
+    sc_info: (usize, super::stacking::PaintBucket),
+    paint_order: &mut u32,
+    boxes: &mut Vec<LayoutBox>,
+    metas: &mut Vec<super::stacking::BoxPaintMeta>,
+    tree_inline_frags: &mut std::collections::HashMap<u32, Vec<Rect>>,
+) -> (usize, Option<u32>) {
+    let boxes_start = boxes.len();
+    let my_slot = emit_node_and_svg(
+        tree,
+        frame,
+        node,
+        node_style,
+        dom,
+        styles,
+        default_style,
+        abs_pos,
+        clips.0,
+        clips.1,
+        next_offset_parent,
+        flags,
+        paint_order,
+        boxes,
+    );
+    let after_node = boxes.len();
+    super::fc_emit::emit_inline_layer(
+        &frame.placed.fragment,
+        node.dom_slot.is_none(),
+        dom,
+        styles,
+        default_style,
+        abs_pos,
+        my_slot,
+        next_offset_parent,
+        clips.1,
+        flags,
+        paint_order,
+        boxes,
+        tree_inline_frags,
+    );
+    super::stacking::record_paint_metas(
+        boxes,
+        boxes_start,
+        after_node,
+        dom_ranks,
+        sc_info.0,
+        sc_info.1,
+        metas,
+    );
+    if frame.hidden_by_details {
+        boxes[boxes_start..]
+            .iter_mut()
+            .for_each(|b| b.visible = false);
+    }
+    (boxes_start, my_slot)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -580,6 +657,7 @@ fn push_child_walk_frames<'a>(
     node_inert: bool,
     node_sensitive: bool,
     parent_hidden_by_details: bool,
+    node_sc_id: usize,
     stack: &mut Vec<WalkFrame<'a>>,
 ) {
     let (is_closed, first_summary) = super::fc_emit::closed_details_first_summary(
@@ -594,6 +672,7 @@ fn push_child_walk_frames<'a>(
             placed: child,
             parent_x: abs_x,
             parent_y: abs_y,
+            parent_h: placed.fragment.height,
             parent_slot: my_slot,
             offset_parent: next_offset_parent,
             clip: child_clip,
@@ -602,67 +681,14 @@ fn push_child_walk_frames<'a>(
             inert: node_inert,
             sensitive: node_sensitive,
             hidden_by_details,
+            sc_id: node_sc_id,
+            is_root: false,
         });
     }
 }
 
-fn resolve_frame_position(
-    frame: &WalkFrame<'_>,
-    dom_slot: Option<u32>,
-    node_style: &ComputedStyle,
-    fragment: &Fragment,
-    styles: &StyleMap,
-    viewport: Viewport,
-) -> (f32, f32, Option<Rect>, Option<Rect>, Option<u32>) {
-    let (tx, ty) = super::positioned_fc::resolve_transform_translation(
-        node_style,
-        fragment.width,
-        fragment.height,
-    );
-    let is_fixed = node_style.position == Position::Fixed;
-    let (abs_x, mut abs_y) = if is_fixed {
-        (frame.placed.x + tx, frame.placed.y + ty)
-    } else {
-        (
-            frame.parent_x + frame.placed.x + tx,
-            frame.parent_y + frame.placed.y + ty,
-        )
-    };
-    if node_style.position == Position::Sticky {
-        abs_y += super::positioned_fc::resolve_sticky_offset_y(
-            node_style,
-            abs_y,
-            fragment.height,
-            frame.parent_y,
-            viewport.height.max(fragment.height),
-            viewport.scroll_y,
-            viewport.width,
-            viewport.height,
-        );
-    }
-    let next_offset_parent = if let Some(slot) = dom_slot
-        && styles
-            .get(&slot)
-            .is_some_and(|s| s.position != Position::Static)
-    {
-        Some(slot)
-    } else {
-        frame.offset_parent
-    };
-    let own_clip = if is_fixed { None } else { frame.clip };
-    let child_clip = compute_overflow_clip(
-        node_style,
-        abs_x,
-        abs_y,
-        fragment.width,
-        fragment.height,
-        own_clip,
-    );
-    (abs_x, abs_y, own_clip, child_clip, next_offset_parent)
-}
-
 #[allow(clippy::too_many_arguments)]
-fn emit_inline_run_boxes(
+pub(super) fn emit_inline_run_boxes(
     runs: &[InlineRun],
     inline_owned: &std::collections::HashSet<u32>,
     attach_runs_to_text: bool,

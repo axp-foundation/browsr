@@ -64,7 +64,11 @@ pub(super) fn apply_flex_grid_declaration(
         "justify-self" => set_align(&mut style.justify_self, v, AlignProperty::JustifySelf),
         "flex-grow" => set_flex_factor(&mut style.flex_grow, v),
         "flex-shrink" => set_flex_factor(&mut style.flex_shrink, v),
-        "flex-basis" => style.flex_basis = parse_flex_basis(v, ctx),
+        "flex-basis" => {
+            if let Some(basis) = parse_flex_basis(v, ctx) {
+                style.flex_basis = basis;
+            }
+        }
         "flex" => apply_flex_shorthand(style, v, ctx),
         "row-gap" if v == "normal" => style.row_gap = 0.0,
         "row-gap" => set_non_negative_px(&mut style.row_gap, v, ctx),
@@ -319,46 +323,52 @@ fn parse_flex_direction(v: &str, fallback: FlexDirection) -> FlexDirection {
 fn parse_flex_wrap(v: &str, fallback: FlexWrap) -> FlexWrap {
     FlexWrapMode::parse(v).map_or(fallback, FlexWrapMode::to_flex_wrap)
 }
-fn parse_flex_basis(value: &str, ctx: &LengthContext) -> Length {
+fn parse_flex_basis(value: &str, ctx: &LengthContext) -> Option<Length> {
     let t = value.trim();
-    if t == "auto" || t == "content" {
-        Length::Auto
+    if t.eq_ignore_ascii_case("auto") || t.eq_ignore_ascii_case("content") {
+        Some(Length::Auto)
     } else {
-        parse_size(t, ctx).unwrap_or(Length::Auto)
+        parse_size(t, ctx)
     }
 }
 fn parse_flex_factor(token: &str) -> Option<f32> {
-    let n = token.trim().parse::<f32>().ok()?;
-    (n.is_finite() && n >= 0.0).then_some(n)
+    super::units::parse_number(token.trim()).filter(|&n| n >= 0.0)
 }
 fn apply_flex_shorthand(s: &mut ComputedStyle, value: &str, ctx: &LengthContext) {
     let t = value.trim();
-    let (g, sh, b) = match t {
-        "none" => (0.0, 0.0, Length::Auto),
-        "auto" => (1.0, 1.0, Length::Auto),
-        "initial" => (0.0, 1.0, Length::Auto),
-        _ => match split_tokens(t, false).as_slice() {
-            [one] => match parse_flex_factor(one) {
-                Some(g) => (g, 1.0, Length::Px(0.0)),
-                None => (1.0, 1.0, parse_flex_basis(one, ctx)),
-            },
-            [a, b] => {
-                let Some(g) = parse_flex_factor(a) else {
+    let (g, sh, b) = if t.eq_ignore_ascii_case("none") {
+        (0.0, 0.0, Length::Auto)
+    } else if t.eq_ignore_ascii_case("auto") {
+        (1.0, 1.0, Length::Auto)
+    } else if t.eq_ignore_ascii_case("initial") {
+        (0.0, 1.0, Length::Auto)
+    } else {
+        let (mut grow, mut shrink, mut basis, mut after_grow) = (None, None, None, false);
+        for tok in split_tokens(t, false) {
+            if let Some(n) = parse_flex_factor(tok) {
+                if grow.is_none() {
+                    (grow, after_grow) = (Some(n), true);
+                } else if shrink.is_none() && after_grow {
+                    shrink = Some(n);
+                } else {
                     return;
-                };
-                match parse_flex_factor(b) {
-                    Some(sh) => (g, sh, Length::Px(0.0)),
-                    None => (g, 1.0, parse_flex_basis(b, ctx)),
                 }
+            } else if basis.is_none()
+                && let Some(len) = parse_flex_basis(tok, ctx)
+            {
+                (basis, after_grow) = (Some(len), false);
+            } else {
+                return;
             }
-            [a, b, c, ..] => {
-                let (Some(g), Some(sh)) = (parse_flex_factor(a), parse_flex_factor(b)) else {
-                    return;
-                };
-                (g, sh, parse_flex_basis(c, ctx))
-            }
-            [] => return,
-        },
+        }
+        if grow.is_none() && basis.is_none() {
+            return;
+        }
+        (
+            grow.unwrap_or(1.0),
+            shrink.unwrap_or(1.0),
+            basis.unwrap_or(Length::Percent(0.0)),
+        )
     };
     (s.flex_grow, s.flex_shrink, s.flex_basis) = (g, sh, b);
 }
@@ -867,6 +877,53 @@ mod tests {
         let exp = tpl.expand_for_space(Some(200.0), 0.0);
         assert_eq!(exp.line_names[0], vec!["first"]);
         assert_eq!(exp.line_names[exp.tracks.len() - 1], vec!["last", "foo"]);
+    }
+
+    #[test]
+    fn flex_shorthand_and_basis_parsing() {
+        let ctx = LengthContext::default();
+        let cases = [
+            ("none", 0.0, 0.0, Length::Auto),
+            ("auto", 1.0, 1.0, Length::Auto),
+            ("initial", 0.0, 1.0, Length::Auto),
+            ("1", 1.0, 1.0, Length::Percent(0.0)),
+            ("2 3", 2.0, 3.0, Length::Percent(0.0)),
+            ("4 5 6px", 4.0, 5.0, Length::Px(6.0)),
+            ("7% 8", 8.0, 1.0, Length::Percent(7.0)),
+            ("8 auto", 8.0, 1.0, Length::Auto),
+            ("content", 1.0, 1.0, Length::Auto),
+            ("0 fit-content", 0.0, 1.0, Length::FitContent(None)),
+            ("1 0 max-content", 1.0, 0.0, Length::MaxContent),
+            ("auto 1 2", 1.0, 2.0, Length::Auto),
+            ("20%", 1.0, 1.0, Length::Percent(20.0)),
+        ];
+        for (input, g, sh, b) in cases {
+            let mut style = ComputedStyle::default();
+            apply_flex_grid_declaration(&mut style, "flex", input, &ctx);
+            assert_eq!(style.flex_grow, g, "{input}");
+            assert_eq!(style.flex_shrink, sh, "{input}");
+            assert_eq!(style.flex_basis, b, "{input}");
+        }
+        for invalid in ["", "bogus", "1 auto 2", "1 2 3", "1 2 3px 4", "10px 20px"] {
+            let mut style = ComputedStyle {
+                flex_grow: 3.0,
+                flex_shrink: 4.0,
+                flex_basis: Length::Px(12.0),
+                ..ComputedStyle::default()
+            };
+            apply_flex_grid_declaration(&mut style, "flex", invalid, &ctx);
+            assert_eq!(style.flex_grow, 3.0, "{invalid}");
+            assert_eq!(style.flex_shrink, 4.0, "{invalid}");
+            assert_eq!(style.flex_basis, Length::Px(12.0), "{invalid}");
+        }
+        let mut style = ComputedStyle {
+            flex_basis: Length::Px(42.0),
+            ..ComputedStyle::default()
+        };
+        apply_flex_grid_declaration(&mut style, "flex-basis", "bogus", &ctx);
+        assert_eq!(style.flex_basis, Length::Px(42.0));
+        apply_flex_grid_declaration(&mut style, "flex-basis", "min-content", &ctx);
+        assert_eq!(style.flex_basis, Length::MinContent);
     }
 
     #[test]

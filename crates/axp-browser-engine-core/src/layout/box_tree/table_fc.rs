@@ -11,7 +11,11 @@ use crate::css::{
 use super::block_fc::{BoxEdgesResolved, FontContext, layout_block_box_with_memo};
 use super::fc::{ConstraintSpace, FloatSpace, Fragment, PlacedChild};
 use super::memo::LayoutMemo;
-use super::table_widths::compute_column_widths;
+use super::sizing::resolve_edges;
+use super::table_widths::{
+    compute_column_widths, distribute_row_heights, expand_columns_to_width,
+    measure_caption_min_width, resolve_cell_pct_h, resolve_row_height_hint,
+};
 use super::tree::{BoxId, BoxKind, BoxTree, TableSectionKind};
 
 /// Single table cell mapped onto the occupancy grid.
@@ -77,8 +81,8 @@ pub(super) fn layout_table_box(
         };
     }
 
-    let is_fixed = style.table_props.table_layout == TableLayoutMode::Fixed;
-    let col_widths = compute_column_widths(
+    let is_fixed = style.table_props.table_layout == TableLayoutMode::Fixed && !is_auto_w;
+    let mut col_widths = compute_column_widths(
         tree, box_id, &mut parts, content_w, !is_auto_w, is_fixed, gap_h, styles, space, fonts,
         memo,
     );
@@ -90,52 +94,36 @@ pub(super) fn layout_table_box(
     };
     let grid_w = col_widths.iter().sum::<f32>() + total_gap_h;
     let table_content_w = if is_auto_w {
-        grid_w.max(0.0)
+        let cap_min_w = measure_caption_min_width(
+            tree,
+            &parts.top_captions,
+            &parts.bottom_captions,
+            styles,
+            space,
+            fonts,
+            memo,
+        );
+        let target = ((grid_w + edges.h_bp()).max(cap_min_w) - edges.h_bp()).max(0.0);
+        if target > grid_w {
+            expand_columns_to_width(&mut col_widths, (target - total_gap_h).max(0.0));
+        }
+        target
     } else {
         content_w.max(grid_w)
     };
 
-    let mut cursor_y = content_y0;
-    let mut children = Vec::new();
-    let mut overflow_w = table_content_w + edges.h_bp();
-
-    place_captions(
+    let (cursor_y, children, overflow_w) = layout_table_body_and_captions(
         tree,
-        &parts.top_captions,
-        table_content_w,
-        content_x0,
-        &mut cursor_y,
-        &mut overflow_w,
-        &mut children,
-        styles,
-        space,
-        fonts,
-        memo,
-    );
-    let (grid_h, placed_rows, grid_overflow_w) = layout_grid_rows(
-        tree,
+        box_id,
         &parts,
         &col_widths,
-        content_x0,
-        cursor_y,
-        gap_h,
-        gap_v,
-        styles,
-        space,
-        fonts,
-        memo,
-    );
-    overflow_w = overflow_w.max(grid_overflow_w);
-    children.extend(placed_rows);
-    cursor_y += grid_h;
-    place_captions(
-        tree,
-        &parts.bottom_captions,
         table_content_w,
         content_x0,
-        &mut cursor_y,
-        &mut overflow_w,
-        &mut children,
+        content_y0,
+        edges.h_bp(),
+        gap_h,
+        gap_v,
+        explicit_h,
         styles,
         space,
         fonts,
@@ -160,6 +148,93 @@ pub(super) fn layout_table_box(
 }
 
 #[allow(clippy::too_many_arguments)]
+fn layout_table_body_and_captions(
+    tree: &BoxTree,
+    box_id: BoxId,
+    parts: &TableParts,
+    col_widths: &[f32],
+    table_content_w: f32,
+    content_x0: f32,
+    content_y0: f32,
+    h_bp: f32,
+    gap_h: f32,
+    gap_v: f32,
+    explicit_h: Option<f32>,
+    styles: &StyleMap,
+    space: ConstraintSpace,
+    fonts: FontContext<'_>,
+    memo: &mut LayoutMemo,
+) -> (f32, Vec<PlacedChild>, f32) {
+    let mut cursor_y = content_y0;
+    let mut children = Vec::new();
+    let mut overflow_w = table_content_w + h_bp;
+    place_captions(
+        tree,
+        &parts.top_captions,
+        table_content_w,
+        content_x0,
+        &mut cursor_y,
+        &mut overflow_w,
+        &mut children,
+        styles,
+        space,
+        fonts,
+        memo,
+    );
+    let top_h = (cursor_y - content_y0).max(0.0);
+    let (mut bot_h, mut bot_children) = (0.0, Vec::new());
+    place_captions(
+        tree,
+        &parts.bottom_captions,
+        table_content_w,
+        content_x0,
+        &mut bot_h,
+        &mut overflow_w,
+        &mut bot_children,
+        styles,
+        space,
+        fonts,
+        memo,
+    );
+    let target_grid_h = explicit_h.map(|h| (h - top_h - bot_h).max(0.0));
+    let (grid_h, placed_rows, grid_overflow_w) = layout_grid_rows(
+        tree,
+        parts,
+        col_widths,
+        content_x0,
+        cursor_y,
+        gap_h,
+        gap_v,
+        target_grid_h,
+        styles,
+        space,
+        fonts,
+        memo,
+    );
+    overflow_w = overflow_w.max(grid_overflow_w);
+    super::table_widths::emit_table_col_boxes(
+        tree,
+        box_id,
+        col_widths,
+        content_x0,
+        cursor_y,
+        gap_h,
+        gap_v,
+        grid_h,
+        styles,
+        &mut children,
+    );
+    children.extend(placed_rows);
+    cursor_y += grid_h;
+    children.extend(bot_children.into_iter().map(|mut c| {
+        c.y += cursor_y;
+        c
+    }));
+    cursor_y += bot_h;
+    (cursor_y, children, overflow_w)
+}
+
+#[allow(clippy::too_many_arguments)]
 fn place_captions(
     tree: &BoxTree,
     captions: &[BoxId],
@@ -173,28 +248,51 @@ fn place_captions(
     fonts: FontContext<'_>,
     memo: &mut LayoutMemo,
 ) {
+    let default_style = ComputedStyle::default();
+    let cap_space = space.for_child(table_content_w, None);
     for &cap_id in captions {
+        let cap_style = tree.box_style_of(cap_id, styles, &default_style);
+        let cap_edges = resolve_edges(cap_style, cap_space);
         let mut local_floats = FloatSpace::new();
         let mut ignored_oof = Vec::new();
         let cap_frag = layout_block_box_with_memo(
             tree,
             cap_id,
             styles,
-            space.for_child(table_content_w, None),
+            cap_space,
             &mut local_floats,
             fonts,
             &mut ignored_oof,
             memo,
         );
         let h = cap_frag.height;
-        *overflow_w = overflow_w.max(content_x0 + cap_frag.overflow_width.max(cap_frag.width));
+        let cap_x = content_x0
+            + resolve_caption_offset_x(cap_style, cap_edges, cap_frag.width, table_content_w);
+        let cap_y = *cursor_y + cap_edges.margin[0];
+        *overflow_w = overflow_w.max(cap_x + cap_frag.overflow_width.max(cap_frag.width));
         children.push(PlacedChild {
             box_id: cap_id,
-            x: content_x0,
-            y: *cursor_y,
+            x: cap_x,
+            y: cap_y,
             fragment: Arc::new(cap_frag),
         });
-        *cursor_y += h;
+        *cursor_y = cap_y + h + cap_edges.margin[2];
+    }
+}
+
+fn resolve_caption_offset_x(
+    style: &ComputedStyle,
+    edges: BoxEdgesResolved,
+    cap_w: f32,
+    container_w: f32,
+) -> f32 {
+    let auto_l = style.margin_auto.left;
+    let auto_r = style.margin_auto.right;
+    let rem = (container_w - cap_w - edges.margin[3] - edges.margin[1]).max(0.0);
+    match (auto_l, auto_r) {
+        (true, true) => edges.margin[3] + rem * 0.5,
+        (true, false) => edges.margin[3] + rem,
+        _ => edges.margin[3],
     }
 }
 
@@ -344,6 +442,7 @@ fn layout_grid_rows(
     origin_y: f32,
     gap_h: f32,
     gap_v: f32,
+    target_grid_h: Option<f32>,
     styles: &StyleMap,
     space: ConstraintSpace,
     fonts: FontContext<'_>,
@@ -365,7 +464,9 @@ fn layout_grid_rows(
     // Lay out every cell at its spanned column width.
     let mut cell_frags: Vec<Fragment> = Vec::with_capacity(parts.cells.len());
     let mut row_heights = vec![0.0f32; num_rows];
+    let mut row_fixed = vec![false; num_rows];
     let default_style = ComputedStyle::default();
+    let inner_grid_h = target_grid_h.map(|h| (h - gap_v * (num_rows + 1) as f32).max(0.0));
     for (r_idx, grid_row) in parts.rows.iter().enumerate() {
         let Some(row_box_id) = grid_row.row_box else {
             continue;
@@ -373,6 +474,7 @@ fn layout_grid_rows(
         let rstyle = tree.box_style_of(row_box_id, styles, &default_style);
         if let Some(h) = resolve_row_height_hint(rstyle.height, space) {
             row_heights[r_idx] = row_heights[r_idx].max(h);
+            row_fixed[r_idx] = true;
         }
         if let Some(mh) = resolve_row_height_hint(rstyle.min_height, space) {
             row_heights[r_idx] = row_heights[r_idx].max(mh);
@@ -398,30 +500,24 @@ fn layout_grid_rows(
         );
         if cell.rowspan == 1 && cell.row < num_rows {
             row_heights[cell.row] = row_heights[cell.row].max(frag.height);
+            let cstyle = tree.box_style_of(cell.box_id, styles, &default_style);
+            if let Some(gh) = inner_grid_h
+                && let Some(ph) = resolve_cell_pct_h(cstyle, gh, space)
+            {
+                row_heights[cell.row] = row_heights[cell.row].max(ph);
+            }
         }
         cell_frags.push(frag);
     }
 
-    // Distribute rowspan > 1 excess heights across spanned rows.
-    for (ci, cell) in parts.cells.iter().enumerate() {
-        if cell.rowspan <= 1 {
-            continue;
-        }
-        let end_r = (cell.row + cell.rowspan).min(num_rows);
-        let span_r = end_r.saturating_sub(cell.row);
-        if span_r == 0 {
-            continue;
-        }
-        let cur_h = row_heights[cell.row..end_r].iter().sum::<f32>()
-            + gap_v * span_r.saturating_sub(1) as f32;
-        let need_h = cell_frags[ci].height;
-        if need_h > cur_h {
-            let extra = (need_h - cur_h) / span_r as f32;
-            for rh in &mut row_heights[cell.row..end_r] {
-                *rh += extra;
-            }
-        }
-    }
+    distribute_row_heights(
+        &parts.cells,
+        &cell_frags,
+        &mut row_heights,
+        &row_fixed,
+        gap_v,
+        target_grid_h,
+    );
 
     // Compute row top coordinates.
     let mut row_y = Vec::with_capacity(num_rows);
@@ -436,12 +532,14 @@ fn layout_grid_rows(
     let (placed_top, overflow_w) = emit_placed_rows(
         tree,
         parts,
+        col_widths,
         &col_x,
         &row_y,
         &row_heights,
         cell_frags,
         origin_x,
         origin_y,
+        gap_h,
         gap_v,
         total_grid_w,
         styles,
@@ -449,28 +547,18 @@ fn layout_grid_rows(
     (total_grid_h, placed_top, overflow_w)
 }
 
-fn resolve_row_height_hint(len: Length, space: ConstraintSpace) -> Option<f32> {
-    let px = match len {
-        Length::Percent(_) | Length::Calc { .. } => len.resolve_with_viewport(
-            space.pct_base_height?,
-            space.viewport.width,
-            space.viewport.height,
-        )?,
-        other => other.resolve_with_viewport(0.0, space.viewport.width, space.viewport.height)?,
-    };
-    (px.is_finite() && px > 0.0).then_some(px)
-}
-
 #[allow(clippy::too_many_arguments)]
 fn emit_placed_rows(
     tree: &BoxTree,
     parts: &TableParts,
+    col_widths: &[f32],
     col_x: &[f32],
     row_y: &[f32],
     row_heights: &[f32],
     cell_frags: Vec<Fragment>,
     origin_x: f32,
     origin_y: f32,
+    gap_h: f32,
     gap_v: f32,
     total_grid_w: f32,
     styles: &StyleMap,
@@ -515,6 +603,11 @@ fn emit_placed_rows(
                     ifrag.rect.y += align_dy;
                 }
             }
+            let end_c = (cell.col + cell.colspan).min(col_widths.len());
+            let span_c = end_c.saturating_sub(cell.col);
+            let cell_w = col_widths[cell.col..end_c].iter().sum::<f32>()
+                + gap_h * span_c.saturating_sub(1) as f32;
+            frag.width = cell_w;
             frag.height = span_h;
             let cell_x = col_x.get(cell.col).copied().unwrap_or(0.0);
             overflow_w = overflow_w.max(origin_x + cell_x + frag.overflow_width.max(frag.width));

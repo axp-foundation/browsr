@@ -366,6 +366,11 @@ fn resolve_box_defaults(tag: &str, slot: &NodeSlot, font_size: f32, is_rtl: bool
             border_color: Some(FIELDSET_BORDER),
             ..UaBoxDefaults::ZERO
         },
+        "dialog" if slot.attr("open").is_some() => UaBoxDefaults {
+            padding: edges(font_size, font_size, font_size, font_size),
+            border_width: 3.0,
+            ..UaBoxDefaults::ZERO
+        },
         "button" => UaBoxDefaults {
             padding: edges(1.0, 6.0, 1.0, 6.0),
             border_width: 1.0,
@@ -538,6 +543,7 @@ mod tests {
                 .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
                 .collect(),
             value: None,
+            selection: None,
             checked: None,
             disabled: false,
             popover_open: false,

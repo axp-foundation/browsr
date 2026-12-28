@@ -144,6 +144,8 @@ pub(super) fn parse_simple_pseudo(
         "indeterminate" => PseudoClass::Indeterminate,
         "hover" => PseudoClass::Hover,
         "focus" => PseudoClass::Focus,
+        "focus-visible" => PseudoClass::FocusVisible,
+        "focus-within" => PseudoClass::FocusWithin,
         "active" => PseudoClass::Active,
         "checked" => PseudoClass::Checked,
         "default" => PseudoClass::Default,

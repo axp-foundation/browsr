@@ -254,6 +254,8 @@ fn child_paint_context<'a>(
         base_url: page.base_url,
         video_frames: super::media_frames::child_pictures(frame, child),
         canvas_frames: page.canvas_frames,
+        focused_slot: None,
+        selection_bg: page.selection_bg,
     }
 }
 

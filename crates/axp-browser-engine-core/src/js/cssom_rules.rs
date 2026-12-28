@@ -28,7 +28,7 @@ use super::cssom_rule_types::{
 };
 pub(super) use super::cssom_rules_fmt::build_css_rule_list_proxy;
 use super::cssom_rules_fmt::{
-    decl_entries, extract_selector_text, format_rule_css_text, is_media_selector,
+    decl_entries, extract_selector_text, format_decl_list, format_rule_css_text, is_media_selector,
     is_scope_selector, media_condition_from_selector, normalize_nth_selectors, parse_array_index,
     parse_keyframes_rule, read_prop_val_fmt, selector_for_rule, set_decl, split_body_parts,
     split_rule_block, strip_nested_blocks, write_prop_val_fmt,
@@ -132,10 +132,24 @@ pub(super) fn write_rule_decls(vm: &mut Vm, d: SheetRefData, new_decls: &str) ->
 fn rewrite_rule_selector(vm: &mut Vm, d: SheetRefData, new_sel: &str) -> EcmaResult<()> {
     let raw_trimmed = new_sel.replace('\0', "\u{FFFD}");
     let raw_trimmed = raw_trimmed.trim();
-    if raw_trimmed.is_empty() || crate::css::parse_selector_list_strict(raw_trimmed).is_err() {
+    if raw_trimmed.is_empty() {
         return Ok(());
     }
-    let Some(trimmed) = normalize_nth_selectors(raw_trimmed).filter(|s| !s.is_empty()) else {
+    let is_relative_nested = d.nested_idx.is_some()
+        && raw_trimmed
+            .as_bytes()
+            .first()
+            .is_some_and(|b| matches!(b, b'>' | b'+' | b'~'));
+    let normalized = if is_relative_nested {
+        let probe = format!(":scope {raw_trimmed}");
+        normalize_nth_selectors(&probe).and_then(|s| {
+            s.strip_prefix(":scope ")
+                .map(|rest| rest.trim_start().to_owned())
+        })
+    } else {
+        normalize_nth_selectors(raw_trimmed)
+    };
+    let Some(trimmed) = normalized.filter(|s| !s.is_empty()) else {
         return Ok(());
     };
     let trimmed = trimmed.as_str();
@@ -319,7 +333,7 @@ fn style_proxy_get(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResult<
         return Ok(js_num(decl_entries(&decls).count() as f64));
     }
     if prop == "cssText" {
-        return js_str(vm, &decls);
+        return js_str(vm, &format_decl_list(&decls));
     }
     js_str(vm, &read_prop_val(d, &decls, &css_prop_kebab(&prop)))
 }

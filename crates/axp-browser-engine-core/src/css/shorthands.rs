@@ -311,14 +311,25 @@ fn apply_inset_shorthand(style: &mut ComputedStyle, v: &str) {
 }
 
 fn apply_flex_flow(style: &mut ComputedStyle, v: &str) {
-    let ctx = LengthContext::default();
+    let (mut dir, mut wrap) = (None, None);
     for tok in split_top_level_whitespace(v) {
-        if matches!(tok, "row" | "column" | "row-reverse" | "column-reverse") {
-            apply_flex_grid_declaration(style, "flex-direction", tok, &ctx);
+        let slot = if matches!(tok, "row" | "column" | "row-reverse" | "column-reverse") {
+            &mut dir
         } else if matches!(tok, "nowrap" | "wrap" | "wrap-reverse") {
-            apply_flex_grid_declaration(style, "flex-wrap", tok, &ctx);
+            &mut wrap
+        } else {
+            return;
+        };
+        if slot.replace(tok).is_some() {
+            return;
         }
     }
+    if dir.is_none() && wrap.is_none() {
+        return;
+    }
+    let ctx = LengthContext::default();
+    apply_flex_grid_declaration(style, "flex-direction", dir.unwrap_or("row"), &ctx);
+    apply_flex_grid_declaration(style, "flex-wrap", wrap.unwrap_or("nowrap"), &ctx);
 }
 
 fn apply_grid_area(style: &mut ComputedStyle, v: &str) {
@@ -537,5 +548,25 @@ fn apply_font_shorthand(style: &mut ComputedStyle, flags: &mut InheritedFlags, v
         if let Some(parsed) = super::presentation::parse_font_family_list(&fam) {
             style.font_family = Some(parsed);
         }
+    }
+}
+
+/// Validate CSS `flex` shorthand syntax (`none | [ <flex-grow> <flex-shrink>? || <flex-basis> ]`).
+pub(super) fn is_valid_flex_shorthand(lower: &str, ctx: &LengthContext) -> bool {
+    if matches!(lower, "none" | "auto" | "initial") {
+        return true;
+    }
+    let parts = super::flex_grid::split_top_level_whitespace(lower);
+    let is_factor = |t: &str| super::units::parse_number(t).is_some_and(|n| n >= 0.0);
+    let is_basis = |t: &str| {
+        matches!(t, "auto" | "content") || super::units::parse_length_percentage(t, ctx).is_some()
+    };
+    match parts.as_slice() {
+        [s] => is_factor(s) || is_basis(s),
+        [a, b] => (is_factor(a) && (is_factor(b) || is_basis(b))) || (is_basis(a) && is_factor(b)),
+        [a, b, c] => {
+            is_factor(b) && ((is_factor(a) && is_basis(c)) || (is_basis(a) && is_factor(c)))
+        }
+        _ => false,
     }
 }

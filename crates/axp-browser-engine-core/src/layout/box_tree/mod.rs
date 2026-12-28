@@ -14,6 +14,7 @@ mod flex_grid_fc;
 #[cfg(test)]
 mod flex_grid_tests;
 mod fragment_geom;
+mod grid_abspos;
 mod inline_boxes;
 mod inline_fc;
 mod intrinsic_sizing;
@@ -22,6 +23,7 @@ mod intrinsic_sizing_tests;
 #[cfg(test)]
 mod layout_basics_tests;
 mod memo;
+mod multicol_config;
 mod multicol_fc;
 mod positioned_fc;
 mod replaced_fc;
@@ -30,8 +32,10 @@ mod site_box_tests;
 mod sizing;
 mod splice;
 mod splice_apply;
+mod stacking;
 #[cfg(test)]
 mod step5_tests;
+mod sticky;
 mod svg_shapes;
 mod table_fc;
 mod table_widths;
@@ -56,6 +60,7 @@ pub use fc::{
 };
 pub use fragment_geom::{FragmentBoxGeom, query_fragment_geometry};
 pub use inline_fc::layout_inline_box;
+pub(in crate::layout) use positioned_fc::OutOfFlowEntry;
 #[cfg(test)]
 pub use positioned_fc::{resolve_sticky_offset_y, transformed_visual_bounds};
 #[cfg(test)]

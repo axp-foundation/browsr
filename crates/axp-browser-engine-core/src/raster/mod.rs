@@ -3,6 +3,7 @@
 mod backend;
 mod border_paint;
 mod control_paint;
+mod field_layout;
 mod glyphs;
 mod image_filters;
 mod image_paint;
@@ -17,6 +18,7 @@ pub(crate) use backend::render_boxes_rgba;
 pub use backend::{
     MAX_CAPTURE_BYTES, MAX_CAPTURE_DIM, PaintContext, RasterFrame, render_rgba_with_resources,
 };
+pub(crate) use field_layout::{field_offset_from_point, is_text_field_slot};
 pub(crate) use projection::is_on_screen;
 pub use scaled::render_rgba_with_resources_scaled;
 pub(crate) use scaled::render_rgba_with_text_font_resolver_inner;

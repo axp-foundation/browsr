@@ -206,7 +206,9 @@ fn shape_run_detailed(
 
     let location = axes.skrifa_location(font);
     let loc_ref = LocationRef::from(&location);
-    let metrics = font.glyph_metrics(Size::new(font_px), loc_ref);
+    let metrics = font.glyph_metrics(Size::unscaled(), loc_ref);
+    let upem_f64 = f64::from(prepared.meta.units_per_em.max(1));
+    let px_f64 = f64::from(font_px);
     let fallback_adv = font_px * 0.5;
 
     let mut glyphs: Vec<PositionedGlyph> = slots
@@ -214,6 +216,7 @@ fn shape_run_detailed(
         .map(|slot| {
             let adv = metrics
                 .advance_width(slot.glyph_id)
+                .map(|w| ((f64::from(w) * px_f64) / upem_f64) as f32)
                 .filter(|w| w.is_finite() && *w >= 0.0)
                 .unwrap_or(fallback_adv);
             PositionedGlyph {
@@ -389,8 +392,10 @@ fn sum_hmtx_advances(
 
     let location = axes.skrifa_location(font);
     let loc_ref = LocationRef::from(&location);
-    let metrics = font.glyph_metrics(Size::new(font_px), loc_ref);
-    let mut sum = 0.0f32;
+    let metrics = font.glyph_metrics(Size::unscaled(), loc_ref);
+    let upem_f64 = f64::from(meta.units_per_em.max(1));
+    let px_f64 = f64::from(font_px);
+    let mut sum = 0.0f64;
     let mut count = 0usize;
     for ch in text.chars() {
         if count >= MAX_GLYPH_BUFFER {
@@ -408,18 +413,19 @@ fn sum_hmtx_advances(
             && (0x20..=0x7E).contains(&(mapped_ch as u32))
             && let Some(adv) = meta.ascii_advances[(mapped_ch as u8 - 0x20) as usize]
         {
-            sum += f32::from(adv) * (font_px / f32::from(meta.units_per_em));
+            sum += (f64::from(adv) * px_f64) / upem_f64;
             count += 1;
             continue;
         }
         let gid = meta.map_char(font, mapped_ch);
         sum += metrics
             .advance_width(gid)
+            .map(|w| (f64::from(w) * px_f64) / upem_f64)
             .filter(|w| w.is_finite() && *w >= 0.0)
-            .unwrap_or(fallback_adv);
+            .unwrap_or(f64::from(fallback_adv));
         count += 1;
     }
-    sum
+    sum as f32
 }
 
 /// Return the ordered list of OpenType feature tags enabled for `script`.

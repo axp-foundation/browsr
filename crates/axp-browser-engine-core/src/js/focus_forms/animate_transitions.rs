@@ -83,13 +83,18 @@ fn is_callable(vm: &Vm, val: JsValue) -> bool {
 fn build_effect_object(
     vm: &mut Vm,
     target_val: JsValue,
+    pseudo_element: Option<&str>,
     duration_ms: f64,
     delay_ms: f64,
     easing: String,
 ) -> EcmaResult<JsValue> {
     let effect = alloc_object(vm)?;
     define_readonly_prop(vm, effect, "target", target_val)?;
-    define_readonly_prop(vm, effect, "pseudoElement", js_null())?;
+    let pseudo_val = match pseudo_element {
+        Some(name) => js_str(vm, name)?,
+        None => js_null(),
+    };
+    define_readonly_prop(vm, effect, "pseudoElement", pseudo_val)?;
     define_method(
         vm,
         effect,
@@ -496,9 +501,18 @@ fn wrap_css_transition(
     };
     let target_h = make_element_object(target.clone(), vm)?;
     let target_val = JsValue::from_handle(target_h);
+    let pseudo_name = snap.pseudo.map(|p| match p {
+        crate::css::PseudoElementKind::Before => "::before",
+        crate::css::PseudoElementKind::After => "::after",
+        crate::css::PseudoElementKind::Marker => "::marker",
+        crate::css::PseudoElementKind::Placeholder => "::placeholder",
+        crate::css::PseudoElementKind::FirstLine => "::first-line",
+        crate::css::PseudoElementKind::Selection => "::selection",
+    });
     let effect = build_effect_object(
         vm,
         target_val,
+        pseudo_name,
         snap.duration_ms,
         snap.delay_ms,
         snap.easing.clone(),
@@ -553,6 +567,7 @@ fn wrap_css_animation(
     let effect = build_effect_object(
         vm,
         target_val,
+        None,
         snap.duration_ms,
         snap.delay_ms,
         "linear".to_owned(),

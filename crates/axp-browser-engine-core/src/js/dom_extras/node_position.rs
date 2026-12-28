@@ -133,11 +133,6 @@ pub(super) fn element_get_client_rects(
             Vec::new(),
         )?));
     }
-    if let Some(frags) = crate::js::cssom_sheet::el_client_rects_from_layout(vm, &handle)? {
-        return Ok(JsValue::from_handle(super::element::build_dom_rect_list(
-            vm, frags,
-        )?));
-    }
     let (sx, sy) = with_bridge(vm, |s| s.scroll_to.unwrap_or((0.0, 0.0))).unwrap_or((0.0, 0.0));
     let fragmented = crate::js::doc_layout_cache::compute_doc_layout_and_styles(
         vm,
@@ -159,6 +154,11 @@ pub(super) fn element_get_client_rects(
             out.push(JsValue::from_handle(obj));
         }
         return Ok(JsValue::from_handle(alloc_array(vm, out)?));
+    }
+    if let Some(frags) = crate::js::cssom_sheet::el_client_rects_from_layout(vm, &handle)? {
+        return Ok(JsValue::from_handle(super::element::build_dom_rect_list(
+            vm, frags,
+        )?));
     }
     let rect = match this
         .as_handle()

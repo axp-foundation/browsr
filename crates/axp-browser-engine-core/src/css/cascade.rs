@@ -211,7 +211,9 @@ fn walk_cascade(
                 animation_elapsed_ms(),
                 viewport_from_env(cctx.env),
             );
-            insert_pseudo_boxes(slot_idx, &mut s, props, cctx, containers, scratch, out);
+            insert_pseudo_boxes(
+                dom, slot, &mut s, &ac, props, cctx, containers, scratch, out,
+            );
             (s, ac, p)
         }
     };
@@ -779,15 +781,10 @@ mod tests {
         assert_eq!(child.padding.right, 8.0);
 
         let bad = style_at(&styles, find_slot_by_id(&dom, "bad"));
-        assert_eq!(
-            bad.color,
-            Some(super::super::types::Color {
-                r: 255,
-                g: 0,
-                b: 0,
-                a: 255
-            })
-        );
+        // Per CSS Custom Properties §3, an unresolved `var()` makes the winning
+        // declaration invalid at computed-value time (`unset`), rather than falling
+        // back to the earlier `color: red` declaration.
+        assert_eq!(bad.color, None);
     }
 
     #[test]

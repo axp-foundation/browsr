@@ -8,6 +8,17 @@ use markup5ever::{LocalName, Namespace, QualName};
 use crate::dom::{DomHandle, NO_NODE, NodeKind, NodeSlot, ShadowMode, SlabDom, SlabDomSink};
 use crate::dom_simple_fragment::{is_safe_fragment_context, try_parse_simple_html_fragment};
 
+/// Selection range and direction inside a text `<input>` or `<textarea>` in UTF-16 code units.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct TextSelection {
+    /// Start offset in UTF-16 code units (inclusive).
+    pub start: usize,
+    /// End offset in UTF-16 code units (exclusive; `start <= end`).
+    pub end: usize,
+    /// When `true`, the active caret sits at `start`; otherwise at `end`.
+    pub backward: bool,
+}
+
 impl NodeSlot {
     /// Return `true` when this node is a real DOM `Element` (`nodeType === 1`),
     /// excluding internal pseudo-element slots such as `#doctype` and `#fragment`.

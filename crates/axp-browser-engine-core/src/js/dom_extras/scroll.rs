@@ -163,6 +163,54 @@ pub(super) fn read_element_scroll_offset(vm: &Vm, handle: &ElementHandle) -> (f6
         .unwrap_or((0.0, 0.0))
 }
 
+/// Read per-axis scroll offsets combined from the nearest scrolling ancestor on each axis.
+pub(crate) fn ancestor_scroll_offset(
+    vm: &Vm,
+    doc_id: Option<u32>,
+    slot: u32,
+) -> Option<(f32, f32)> {
+    let st = get_vm_data::<ScrollState>(vm)?;
+    if st.offsets.is_empty() {
+        return None;
+    }
+    with_doc_dom(vm, doc_id, |state| {
+        let (mut ancestors, mut has_nonzero, mut cur) = (Vec::new(), false, slot);
+        for _ in 0..256 {
+            let Some(node) = (cur != NO_NODE).then(|| state.dom.get(cur)).flatten() else {
+                break;
+            };
+            let off = st.offsets.get(&(doc_id, cur, node.generation)).copied();
+            has_nonzero |= off.is_some_and(|(sx, sy)| sx != 0.0 || sy != 0.0);
+            ancestors.push((cur, off));
+            cur = node.parent;
+        }
+        if !has_nonzero {
+            return None;
+        }
+        use crate::css::{Overflow, compute_styles};
+        let styles = compute_styles(&state.dom);
+        let is_scroll = |o| !matches!(o, Overflow::Visible | Overflow::Clip);
+        let (mut sx, mut sy) = (None, None);
+        for (anc, off) in ancestors {
+            if let Some(s) = styles.get(&anc) {
+                if sx.is_none() && is_scroll(s.overflow_x) {
+                    sx = Some(off.map_or(0.0, |(x, _)| x as f32));
+                }
+                if sy.is_none() && is_scroll(s.overflow_y) {
+                    sy = Some(off.map_or(0.0, |(_, y)| y as f32));
+                }
+            }
+            if sx.is_some() && sy.is_some() {
+                break;
+            }
+        }
+        let (rx, ry) = (sx.unwrap_or(0.0), sy.unwrap_or(0.0));
+        (rx != 0.0 || ry != 0.0).then_some((rx, ry))
+    })
+    .ok()
+    .flatten()
+}
+
 /// Write the authoritative `(scrollLeft, scrollTop)` offset for `handle`.
 pub(super) fn write_element_scroll_offset(
     vm: &mut Vm,

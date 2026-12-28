@@ -65,6 +65,47 @@ pub(crate) fn origin_from_url_str(url: Option<&str>) -> String {
     )
 }
 
+#[derive(Default)]
+struct DocumentTimelineCache {
+    by_doc: std::collections::HashMap<Option<u32>, Handle>,
+}
+
+fn timeline_get_current_time(
+    vm: &mut Vm,
+    _this: JsValue,
+    _args: &[JsValue],
+) -> EcmaResult<JsValue> {
+    let elapsed = with_bridge(vm, |state| state.elapsed_ms())?;
+    Ok(js_num(elapsed))
+}
+
+fn document_get_timeline(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
+    let doc_id = read_doc_id(vm, this);
+    if let Some(cache) = crate::js::internal_roots::get_realm_state::<DocumentTimelineCache>(vm)
+        && let Some(&existing) = cache.by_doc.get(&doc_id)
+    {
+        return Ok(JsValue::from_handle(existing));
+    }
+    let timeline = alloc_object(vm)?;
+    define_accessor(
+        vm,
+        timeline,
+        "currentTime",
+        Some(Box::new(timeline_get_current_time)),
+        None,
+    )?;
+    crate::js::internal_roots::pin_realm_gc_root(vm, timeline);
+    if let Some(cache) = crate::js::internal_roots::get_realm_state_mut::<DocumentTimelineCache>(vm)
+    {
+        cache.by_doc.insert(doc_id, timeline);
+    } else {
+        let mut cache = DocumentTimelineCache::default();
+        cache.by_doc.insert(doc_id, timeline);
+        crate::js::internal_roots::set_realm_state(vm, cache);
+    }
+    Ok(JsValue::from_handle(timeline))
+}
+
 #[derive(Clone, Copy)]
 struct DocumentProtoInstalled;
 
@@ -138,6 +179,7 @@ fn install_document_proto_once(vm: &mut Vm, doc_proto: Handle) -> EcmaResult<()>
             "fullscreenElement",
             crate::js::focus_forms::doc_get_fullscreen_element,
         ),
+        ("timeline", document_get_timeline),
     ] {
         define_accessor(vm, doc_proto, name, Some(Box::new(getter)), None)?;
     }
@@ -1056,6 +1098,50 @@ mod tests {
         assert_eq!(
             dom.text_content(out_slot.slot_index),
             "FORM|INPUT|ok|2|1|2|string|IFRAME"
+        );
+    }
+
+    #[test]
+    fn document_timeline_exposes_cached_object_with_live_current_time() {
+        let mut dom = crate::dom::parse_html_chunked(
+            r#"<!doctype html><html><body><div id="out"></div></body></html>"#,
+        );
+        let mut realm = FrameJsRealm::new(1);
+        let cache = FetchCacheMap::default();
+        realm
+            .eval_script(
+                &mut dom,
+                r#"
+                var tl1 = document.timeline;
+                var tl2 = document.timeline;
+                var t0 = tl1.currentTime;
+                var p0 = performance.now();
+                var t1 = tl2.currentTime;
+                var desc = Object.getOwnPropertyDescriptor(tl1, "currentTime");
+                var protoDesc = Object.getOwnPropertyDescriptor(Document.prototype, "timeline");
+                document.getElementById("out").textContent = [
+                    typeof tl1 === "object" && tl1 !== null,
+                    tl1 === tl2,
+                    typeof t0 === "number" && Number.isFinite(t0) && t0 >= 0,
+                    t0 <= p0 && p0 <= t1,
+                    typeof (desc && desc.get) === "function",
+                    desc && desc.set === undefined,
+                    typeof (protoDesc && protoDesc.get) === "function"
+                ].join("|");
+                "#,
+                JsLimits::default(),
+                Some("https://example.test/"),
+                None,
+                &cache,
+            )
+            .expect("eval document.timeline");
+        let out_slot = dom
+            .iter_slots()
+            .find(|s| s.attr("id") == Some("out"))
+            .expect("out div");
+        assert_eq!(
+            dom.text_content(out_slot.slot_index),
+            "true|true|true|true|true|true|true"
         );
     }
 }

@@ -210,15 +210,17 @@ fn recompute_styles_incremental_inner(
     if effective_roots.is_empty() {
         return false;
     }
-    let ancestor_seeds: Vec<u32> = effective_roots
-        .iter()
+    // Collect ancestors from the full unpruned `root_set` so intermediate unchanged nodes
+    // do not bail out before reaching a dirty descendant pruned under an ancestor root.
+    let ancestor_seeds: Vec<u32> = root_set
+        .keys()
         .copied()
         .chain(self_dirty_roots.iter().copied())
         .chain(child_list_slots)
         .chain(direct_dirty.keys().copied())
         .chain(has_anchors.keys().copied())
         .collect();
-    let dirty_ancestors = collect_dirty_ancestors(dom, &ancestor_seeds);
+    let dirty_ancestors = collect_dirty_ancestors(dom, ancestor_seeds.iter().copied());
 
     let cosmetic_parsed: Vec<SelectorList> = cosmetic_selectors
         .iter()
@@ -418,9 +420,12 @@ fn expand_dirty_roots(
     (roots, root_set)
 }
 
-fn collect_dirty_ancestors(dom: &SlabDom, dirty_roots: &[u32]) -> FxHashMap<u32, ()> {
+fn collect_dirty_ancestors(
+    dom: &SlabDom,
+    dirty_roots: impl IntoIterator<Item = u32>,
+) -> FxHashMap<u32, ()> {
     let mut ancestors: FxHashMap<u32, ()> = FxHashMap::default();
-    for &root in dirty_roots {
+    for root in dirty_roots {
         let mut cur = dom.get(root).map_or(NO_NODE, |s| s.parent);
         let mut steps = 0usize;
         while cur != NO_NODE && steps < 256 {

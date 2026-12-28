@@ -694,3 +694,41 @@ pub(super) fn populate_logical_properties(
         }
     }
 }
+
+pub(super) fn layout_style_if_needed(style: &ComputedStyle) -> Option<ComputedStyle> {
+    let has_pct_padding = style.padding_lengths.iter().any(|l| {
+        matches!(l, Length::Percent(_)) || matches!(l, Length::Calc { pct, .. } if *pct != 0.0)
+    });
+    let has_calc_size = |key: &str| {
+        style
+            .computed_colors
+            .as_deref()
+            .and_then(|m| m.get(key))
+            .is_some_and(|v| {
+                v.get(..10)
+                    .is_some_and(|p| p.eq_ignore_ascii_case("calc-size("))
+            })
+    };
+    let has_size_clamp = style.min_width != Length::Auto
+        || style.max_width != Length::Auto
+        || style.min_height != Length::Auto
+        || style.max_height != Length::Auto;
+    let has_auto_margin = style.margin_auto.left || style.margin_auto.right;
+    let needs_layout = style.display != Display::None
+        && (style.position != Position::Static
+            || matches!(
+                style.width,
+                Length::Auto | Length::MinContent | Length::MaxContent | Length::FitContent(_)
+            )
+            || matches!(
+                style.height,
+                Length::Auto | Length::MinContent | Length::MaxContent | Length::FitContent(_)
+            )
+            || has_size_clamp
+            || has_auto_margin
+            || has_calc_size("width")
+            || has_calc_size("height")
+            || style.display == Display::Grid
+            || has_pct_padding);
+    needs_layout.then(|| style.clone())
+}

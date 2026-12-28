@@ -1,82 +1,14 @@
 //! Helper functions for emitting `LayoutBox` entries and computing overflow clips.
 
-use std::sync::Arc;
-
 use crate::css::{ComputedStyle, Overflow, Position, StyleMap, Visibility};
 use crate::dom::SlabDom;
 use crate::layout::tree::{BoxPaintEffects, HitLayer, LayoutBox, Rect};
 
-use super::block_fc::{
-    BlockChildrenOutput, FontContext, layout_block_box_inner_cached, resolve_edges,
-};
+use super::block_fc::{BlockFlowState, FontContext, resolve_edges};
 use super::cache::FragmentCache;
-use super::fc::{ConstraintSpace, FloatSpace, Fragment, PlacedChild};
-use super::memo::LayoutMemo;
-use super::positioned_fc::{OutOfFlowEntry, apply_relative_offset, shift_oof_entries};
-use super::sizing::{BoxEdgesResolved, MarginCollapse, advance_block_y, compute_auto_margin_x};
+use super::fc::{ConstraintSpace, Fragment, PlacedChild};
+use super::sizing::{BoxEdgesResolved, advance_block_y};
 use super::tree::{BoxId, BoxKind, BoxTree, LayoutBoxNode};
-
-#[derive(Default)]
-pub(super) struct BlockFlowState {
-    pub(super) placed: Vec<PlacedChild>,
-    pub(super) y: f32,
-    pub(super) pending_margin: MarginCollapse,
-    pub(super) seen_in_flow: bool,
-    pub(super) top_collapse_closed: bool,
-    pub(super) first_collapsed_top: f32,
-    pub(super) baseline: Option<f32>,
-}
-
-pub(super) fn select_target_flow<'a>(
-    is_hidden: bool,
-    flow: &'a mut BlockFlowState,
-    hidden_flow: &'a mut Option<BlockFlowState>,
-) -> &'a mut BlockFlowState {
-    if is_hidden {
-        hidden_flow.get_or_insert_with(BlockFlowState::default)
-    } else {
-        flow
-    }
-}
-
-pub(super) fn finish_block_children(
-    mut flow: BlockFlowState,
-    hidden_flow: Option<BlockFlowState>,
-    can_collapse_bottom: bool,
-    is_fieldset: bool,
-    first_legend_h: f32,
-    border_top: f32,
-) -> BlockChildrenOutput {
-    if let Some(hidden) = hidden_flow {
-        let offset_y = flow.y + flow.pending_margin.resolve();
-        for mut pc in hidden.placed {
-            pc.y += offset_y;
-            flow.placed.push(pc);
-        }
-    }
-    let trailing_collapsed = if can_collapse_bottom && flow.seen_in_flow {
-        flow.pending_margin.resolve()
-    } else {
-        flow.y += flow.pending_margin.resolve();
-        0.0
-    };
-    if is_fieldset && first_legend_h > 0.0 && border_top > 0.0 {
-        let overlap = first_legend_h.min(border_top);
-        for pc in &mut flow.placed {
-            pc.y -= overlap;
-        }
-        flow.y = (flow.y - overlap).max(0.0);
-    }
-    BlockChildrenOutput {
-        content_h: flow.y.max(0.0),
-        children: flow.placed,
-        inline_runs: Vec::new(),
-        inline_fragments: Vec::new(),
-        collapsed_top: flow.first_collapsed_top,
-        collapsed_bottom: trailing_collapsed,
-        baseline: flow.baseline,
-    }
-}
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn try_reuse_tail_after_dirty(
@@ -356,16 +288,21 @@ pub(super) struct BlockChildrenSetup {
     pub(super) saved_origin: Option<(f32, f32)>,
     pub(super) can_collapse_top: bool,
     pub(super) can_collapse_bottom: bool,
+    pub(super) can_collapse_stretch_bottom: bool,
     pub(super) child_space: super::fc::ConstraintSpace,
     pub(super) is_center_tag: bool,
     pub(super) is_fieldset: bool,
     pub(super) is_closed_details: bool,
+    pub(super) is_vertical: bool,
+    pub(super) cb_inline_rev: bool,
+    pub(super) align_h: Option<f32>,
 }
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn setup_block_children(
     tree: &BoxTree,
     box_id: BoxId,
+    parent_style: &ComputedStyle,
     parent_is_bfc: bool,
     border: [f32; 4],
     padding: [f32; 4],
@@ -378,22 +315,198 @@ pub(super) fn setup_block_children(
     let content_y0 = border[0] + padding[0];
     let saved_origin = (!parent_is_bfc).then(|| floats.push_origin(content_x0, content_y0));
     let can_collapse_top = !parent_is_bfc && border[0] == 0.0 && padding[0] == 0.0;
-    let can_collapse_bottom =
-        !parent_is_bfc && border[2] == 0.0 && padding[2] == 0.0 && explicit_h.is_none();
+    let can_collapse_stretch_bottom = !parent_is_bfc && border[2] == 0.0 && padding[2] == 0.0;
+    let can_collapse_bottom = can_collapse_stretch_bottom && explicit_h.is_none();
     let child_pct_h =
         explicit_h.or_else(|| (Some(box_id) == tree.root()).then_some(space.viewport.height));
     let child_space = space.for_child(content_w, child_pct_h);
     let hint = tree.html_hint(box_id);
+    let is_rtl = parent_style.direction == Some(crate::text_shaping::TextDirection::Rtl);
     BlockChildrenSetup {
         content_x0,
         content_y0,
         saved_origin,
         can_collapse_top,
         can_collapse_bottom,
+        can_collapse_stretch_bottom,
         child_space,
         is_center_tag: hint == Some(super::tree::HtmlLayoutHint::Center),
         is_fieldset: hint == Some(super::tree::HtmlLayoutHint::Fieldset),
         is_closed_details: hint == Some(super::tree::HtmlLayoutHint::ClosedDetails),
+        is_vertical: parent_style.writing_mode.is_vertical(),
+        cb_inline_rev: parent_style.writing_mode.is_inline_reversed() != is_rtl,
+        align_h: explicit_h,
+    }
+}
+
+pub(super) fn has_block_align_content(style: &ComputedStyle) -> bool {
+    !style.writing_mode.is_vertical()
+        && !matches!(
+            style.align_content.keyword,
+            crate::css::AlignKeyword::Normal | crate::css::AlignKeyword::Auto
+        )
+}
+
+pub(super) fn compute_block_align_content_offset(
+    alignment: crate::css::Alignment,
+    free: f32,
+) -> f32 {
+    use crate::css::AlignKeyword;
+    if alignment.safe == Some(true) && free < 0.0 {
+        return 0.0;
+    }
+    match alignment.keyword {
+        AlignKeyword::Center | AlignKeyword::SpaceAround | AlignKeyword::SpaceEvenly => free * 0.5,
+        AlignKeyword::End | AlignKeyword::FlexEnd | AlignKeyword::LastBaseline => free,
+        _ => 0.0,
+    }
+}
+
+pub(super) fn shift_block_content_y(
+    out: &mut super::block_fc::BlockChildrenOutput,
+    oof: &mut [super::positioned_fc::OutOfFlowEntry],
+    dy: f32,
+) {
+    for child in &mut out.children {
+        child.y += dy;
+    }
+    for run in &mut out.inline_runs {
+        run.y += dy;
+    }
+    for frag in &mut out.inline_fragments {
+        frag.rect.y += dy;
+    }
+    out.baseline = out.baseline.map(|b| b + dy);
+    for entry in oof {
+        entry.static_y += dy;
+    }
+}
+
+pub(super) fn vertical_justify_self_stretch(
+    s: &BlockChildrenSetup,
+    cstyle: &ComputedStyle,
+    cedges: super::block_fc::BoxEdgesResolved,
+) -> Option<(Option<f32>, Option<f32>)> {
+    if !s.is_vertical
+        || cstyle.height != crate::css::Length::Auto
+        || cstyle.justify_self.keyword != crate::css::AlignKeyword::Stretch
+        || cstyle.margin_auto.top
+        || cstyle.margin_auto.bottom
+    {
+        return None;
+    }
+    let h = (s.align_h? - cedges.v_margin()).max(0.0);
+    Some((None, Some(h)))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn finalize_block_fragment(
+    tree: &BoxTree,
+    box_id: BoxId,
+    style: &ComputedStyle,
+    edges: super::block_fc::BoxEdgesResolved,
+    border_box_w: f32,
+    explicit_h: Option<f32>,
+    space: super::fc::ConstraintSpace,
+    is_effective_bfc: bool,
+    has_align_content: bool,
+    local_floats: &super::fc::FloatSpace,
+    local_oof: &mut [super::positioned_fc::OutOfFlowEntry],
+    mut out: super::block_fc::BlockChildrenOutput,
+) -> Fragment {
+    let (is_closed_details, first_summary_id) =
+        closed_details_first_summary(tree, box_id, &out.children);
+    let float_bottom = if is_effective_bfc && !is_closed_details {
+        local_floats.max_any_bottom()
+    } else {
+        0.0
+    };
+    let subject_h = out.content_h.max(float_bottom);
+    let mut final_content_h = explicit_h.unwrap_or(subject_h);
+    if explicit_h.is_none()
+        && let Some(raw_cs) = super::sizing::style_calc_size_raw(style, false)
+        && let Some(cs_h) =
+            super::sizing::resolve_calc_size_height(raw_cs, final_content_h, style, edges, space)
+    {
+        final_content_h = cs_h;
+    }
+    final_content_h = super::sizing::clamp_height(final_content_h, style, edges, space);
+    if has_align_content {
+        let dy =
+            compute_block_align_content_offset(style.align_content, final_content_h - subject_h);
+        if dy != 0.0 {
+            shift_block_content_y(&mut out, local_oof, dy);
+        }
+    }
+    let border_box_h = final_content_h + edges.v_bp();
+    let (mut overflow_w, mut overflow_h) = (border_box_w, border_box_h);
+    for child in &out.children {
+        if is_closed_details && Some(child.box_id) != first_summary_id {
+            continue;
+        }
+        overflow_w =
+            overflow_w.max(child.x + child.fragment.overflow_width.max(child.fragment.width));
+        overflow_h =
+            overflow_h.max(child.y + child.fragment.overflow_height.max(child.fragment.height));
+    }
+    Fragment {
+        width: border_box_w,
+        height: border_box_h,
+        baseline: out.baseline,
+        overflow_width: overflow_w,
+        overflow_height: overflow_h,
+        margin_collapsed_top: out.collapsed_top,
+        margin_collapsed_bottom: out.collapsed_bottom,
+        inline_runs: out.inline_runs,
+        inline_fragments: out.inline_fragments,
+        children: out.children,
+    }
+}
+
+pub(super) fn vertical_justify_self_offset(
+    s: &BlockChildrenSetup,
+    cstyle: &ComputedStyle,
+    cedges: super::block_fc::BoxEdgesResolved,
+    frag_h: f32,
+) -> f32 {
+    use crate::css::AlignKeyword;
+    use crate::text_shaping::TextDirection;
+    let Some(cb_h) = s.align_h.filter(|_| s.is_vertical) else {
+        return 0.0;
+    };
+    if cstyle.margin_auto.top || cstyle.margin_auto.bottom {
+        return 0.0;
+    }
+    let free = cb_h - frag_h - cedges.v_margin();
+    if cstyle.justify_self.safe == Some(true) && free < 0.0 {
+        return 0.0;
+    }
+    let self_rev =
+        cstyle.writing_mode.is_inline_reversed() != (cstyle.direction == Some(TextDirection::Rtl));
+    match cstyle.justify_self.keyword {
+        AlignKeyword::Start | AlignKeyword::FlexStart | AlignKeyword::Baseline => {
+            if s.cb_inline_rev { free } else { 0.0 }
+        }
+        AlignKeyword::End | AlignKeyword::FlexEnd | AlignKeyword::LastBaseline => {
+            if s.cb_inline_rev { 0.0 } else { free }
+        }
+        AlignKeyword::SelfStart => {
+            if self_rev {
+                free
+            } else {
+                0.0
+            }
+        }
+        AlignKeyword::SelfEnd => {
+            if self_rev {
+                0.0
+            } else {
+                free
+            }
+        }
+        AlignKeyword::Center => free * 0.5,
+        AlignKeyword::Right => free,
+        _ => 0.0,
     }
 }
 
@@ -426,149 +539,60 @@ pub(super) fn claim_first_summary(tree: &BoxTree, cid: BoxId, seen_summary: &mut
     }
 }
 
-fn estimate_in_flow_y(
-    flow: &BlockFlowState,
-    cleared_y: f32,
-    margin_top: f32,
-    collapse_with_parent_top: bool,
-) -> f32 {
-    if collapse_with_parent_top {
-        cleared_y
-    } else if cleared_y > flow.y {
-        cleared_y + margin_top
-    } else {
-        let mut m = flow.pending_margin;
-        m.push(margin_top);
-        flow.y + m.resolve()
-    }
+pub(super) fn claim_first_legend(
+    tree: &BoxTree,
+    is_fieldset: bool,
+    cid: BoxId,
+    checked_legend: &mut bool,
+) -> bool {
+    let first = is_fieldset
+        && !*checked_legend
+        && tree.html_hint(cid) == Some(super::tree::HtmlLayoutHint::Legend);
+    *checked_legend = true;
+    first
 }
 
 #[allow(clippy::too_many_arguments)]
-fn compute_in_flow_x(
+pub(super) fn place_block_float_child(
     tree: &BoxTree,
     cid: BoxId,
     cstyle: &ComputedStyle,
     cedges: BoxEdgesResolved,
-    floats: &FloatSpace,
-    y_pos: f32,
-    frag_w: f32,
-    frag_h: f32,
+    side: super::fc::FloatSide,
     content_w: f32,
-    content_x0: f32,
-    is_center_parent: bool,
-) -> f32 {
-    let is_bfc_child = tree.get(cid).is_some_and(|n| n.is_bfc);
-    let (band_l, band_w) = if is_bfc_child && !floats.is_empty() {
-        let (l, r) = floats.band_edges(y_pos, frag_h.max(1.0), content_w);
-        (l, (r - l).max(0.0))
-    } else {
-        (0.0, content_w)
-    };
-    let margin_x = if is_center_parent && !cstyle.margin_auto.left && !cstyle.margin_auto.right {
-        let remaining = (band_w - frag_w - cedges.h_margin()).max(0.0);
-        band_l + cedges.margin[3] + remaining * 0.5
-    } else {
-        band_l + compute_auto_margin_x(band_w, frag_w, cstyle, cedges)
-    };
-    content_x0 + margin_x
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(super) fn place_in_flow_child(
-    tree: &BoxTree,
-    cid: BoxId,
-    cstyle: &ComputedStyle,
-    cedges: BoxEdgesResolved,
-    content_w: f32,
-    content_x0: f32,
-    content_y0: f32,
+    explicit_h: Option<f32>,
+    s: &BlockChildrenSetup,
     is_rtl: bool,
-    is_center_parent: bool,
-    can_collapse_top: bool,
     styles: &StyleMap,
-    child_space: ConstraintSpace,
-    floats: &mut FloatSpace,
+    space: ConstraintSpace,
+    floats: &mut super::fc::FloatSpace,
     fonts: FontContext<'_>,
-    deferred_oof: &mut Vec<OutOfFlowEntry>,
-    mut cache: Option<&mut FragmentCache>,
-    memo: &mut LayoutMemo,
-    flow: &mut BlockFlowState,
+    deferred_oof: &mut Vec<super::positioned_fc::OutOfFlowEntry>,
+    memo: &mut super::memo::LayoutMemo,
+    target_flow: &mut BlockFlowState,
 ) {
-    let cleared_y = floats.clear_y(cstyle.clear, flow.y, is_rtl);
-    let collapse_with_parent_top = can_collapse_top && !flow.top_collapse_closed;
-    let est_y = estimate_in_flow_y(flow, cleared_y, cedges.margin[0], collapse_with_parent_top);
-    let prev_origin = tree
-        .get(cid)
-        .is_some_and(|n| !n.is_bfc)
-        .then(|| floats.push_origin(cedges.margin[3], est_y));
-    let mut child_oof = Vec::new();
-    let frag = if floats.is_empty()
-        && let Some(fc) = cache.as_deref_mut()
-        && let Some(cached_arc) = fc.get_if_clean(cid, child_space, None, false)
-    {
-        cached_arc
-    } else {
-        Arc::new(layout_block_box_inner_cached(
-            tree,
-            cid,
-            styles,
-            child_space,
-            floats,
-            fonts,
-            None,
-            false,
-            &mut child_oof,
-            cache,
-            memo,
-        ))
-    };
-    if let Some(prev) = prev_origin {
-        floats.pop_origin(prev);
-    }
-    let (y_pos, next_flow, next_pending, top_collapse, closes_top) = advance_block_y(
-        &mut flow.pending_margin,
-        flow.y,
-        cleared_y,
-        frag.height,
-        cedges,
-        &frag,
-        collapse_with_parent_top,
-    );
-    if let Some(tc) = top_collapse {
-        flow.first_collapsed_top = tc;
-    }
-    if flow.baseline.is_none() {
-        flow.baseline = frag.baseline.map(|b| content_y0 + y_pos + b);
-    }
-    flow.y = next_flow;
-    flow.pending_margin = next_pending;
-    flow.seen_in_flow = true;
-    if closes_top {
-        flow.top_collapse_closed = true;
-    }
-    let x = compute_in_flow_x(
+    let cur_y = target_flow.y;
+    super::positioned_fc::place_and_record_float(
         tree,
         cid,
         cstyle,
         cedges,
-        floats,
-        y_pos,
-        frag.width,
-        frag.height,
+        side,
         content_w,
-        content_x0,
-        is_center_parent,
+        explicit_h,
+        s.content_x0,
+        s.content_y0,
+        cur_y,
+        is_rtl,
+        styles,
+        space,
+        s.child_space,
+        floats,
+        fonts,
+        deferred_oof,
+        memo,
+        &mut target_flow.placed,
     );
-    let mut pc = PlacedChild {
-        box_id: cid,
-        x,
-        y: content_y0 + y_pos,
-        fragment: frag,
-    };
-    apply_relative_offset(&mut pc, cstyle, child_space);
-    shift_oof_entries(&mut child_oof, pc.x, pc.y);
-    deferred_oof.extend(child_oof);
-    flow.placed.push(pc);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -655,4 +679,133 @@ pub(super) fn push_inline_run_parent_box(
         effects: None,
     });
     *paint_order = paint_order.saturating_add(1);
+}
+
+/// Resolve a walked frame's absolute coordinates, overflow clips, and next offset parent.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn resolve_frame_position(
+    placed_x: f32,
+    placed_y: f32,
+    parent_x: f32,
+    parent_y: f32,
+    parent_h: f32,
+    parent_slot: Option<u32>,
+    offset_parent: Option<u32>,
+    clip: Option<Rect>,
+    dom: &SlabDom,
+    dom_slot: Option<u32>,
+    node_style: &ComputedStyle,
+    fragment: &Fragment,
+    styles: &StyleMap,
+    viewport: crate::layout::Viewport,
+) -> (f32, f32, Option<Rect>, Option<Rect>, Option<u32>) {
+    let (tx, ty) = super::positioned_fc::resolve_transform_translation(
+        node_style,
+        fragment.width,
+        fragment.height,
+    );
+    let is_fixed = node_style.position == Position::Fixed;
+    let (mut abs_x, mut abs_y) = if is_fixed {
+        (placed_x + tx, placed_y + ty)
+    } else {
+        (parent_x + placed_x + tx, parent_y + placed_y + ty)
+    };
+    if node_style.position == Position::Sticky {
+        let sticky_ctx = super::sticky::sticky_scrollport_and_cb(
+            dom,
+            dom_slot,
+            parent_slot,
+            (parent_x, parent_y, parent_h),
+            clip,
+            styles,
+            viewport,
+        );
+        let (dx, dy) = super::positioned_fc::resolve_sticky_offset_in_parent(
+            node_style,
+            (abs_x, abs_y),
+            (fragment.width, fragment.height),
+            sticky_ctx.cb_rect,
+            sticky_ctx.scrollport,
+            sticky_ctx.unbounded,
+            sticky_ctx.cb_rtl,
+            viewport,
+        );
+        abs_x += dx;
+        abs_y += dy;
+    }
+    let next_offset_parent = if let Some(slot) = dom_slot
+        && styles
+            .get(&slot)
+            .is_some_and(|s| s.position != Position::Static)
+    {
+        Some(slot)
+    } else {
+        offset_parent
+    };
+    let own_clip = if is_fixed { None } else { clip };
+    let child_clip = compute_overflow_clip(
+        node_style,
+        abs_x,
+        abs_y,
+        fragment.width,
+        fragment.height,
+        own_clip,
+    );
+    (abs_x, abs_y, own_clip, child_clip, next_offset_parent)
+}
+
+/// Emit inline element boxes and inline run boxes for a laid-out fragment.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn emit_inline_layer(
+    fragment: &Fragment,
+    attach_runs_to_text: bool,
+    dom: &SlabDom,
+    styles: &StyleMap,
+    default_style: &ComputedStyle,
+    abs_pos: (f32, f32),
+    my_slot: Option<u32>,
+    next_offset_parent: Option<u32>,
+    child_clip: Option<Rect>,
+    flags: (HitLayer, i32, bool, bool),
+    paint_order: &mut u32,
+    boxes: &mut Vec<LayoutBox>,
+    tree_inline_frags: &mut std::collections::HashMap<u32, Vec<Rect>>,
+) {
+    let inline_owned = super::inline_boxes::emit_inline_element_boxes(
+        &fragment.inline_fragments,
+        dom,
+        styles,
+        default_style,
+        abs_pos.0,
+        abs_pos.1,
+        my_slot,
+        next_offset_parent,
+        child_clip,
+        flags.0,
+        flags.1,
+        flags.2,
+        flags.3,
+        paint_order,
+        boxes,
+        tree_inline_frags,
+    );
+    super::fc::emit_inline_run_boxes(
+        &fragment.inline_runs,
+        &inline_owned,
+        attach_runs_to_text,
+        dom,
+        styles,
+        default_style,
+        abs_pos.0,
+        abs_pos.1,
+        my_slot,
+        next_offset_parent,
+        child_clip,
+        flags.0,
+        flags.1,
+        flags.2,
+        flags.3,
+        paint_order,
+        boxes,
+    );
 }

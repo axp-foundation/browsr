@@ -20,16 +20,16 @@ use crate::layout::{LayoutBox, LayoutTree, Viewport};
 
 use super::border_paint::{ScaledRadii, paint_outline, rounded_rect_path, scale_border_radii};
 use super::control_paint::{
-    effective_border_sides, paint_box_borders, paint_form_control_text, paint_summary_disclosure,
-    paint_svg_box, paint_video_box,
+    effective_border_sides, paint_box_borders, paint_box_media, paint_form_control_text,
+    paint_summary_disclosure,
 };
 use super::image_paint::{
     apply_clip_path, apply_filters_to_rgba, draw_decoded_image_with_fit, draw_raw_rgba_with_fit,
-    paint_background_layers, paint_linear_gradient_ext,
+    filter_outset_px, paint_background_layers, paint_linear_gradient_ext,
 };
 use super::inline_paint::paint_inline_runs;
 use super::mask_paint::{
-    effective_canvas_color, hides_text_only_by_style, legacy_clip_bounds,
+    effective_canvas_color, hides_text_only_by_style, legacy_clip_bounds, paint_backdrop_filter,
     paint_box_bg_or_text_clip, try_paint_masked_box,
 };
 use super::projection::project_box_rect;
@@ -46,7 +46,6 @@ pub const MAX_CAPTURE_DIM: u32 = 4_096;
 pub const MAX_CAPTURE_BYTES: usize = 64 * 1024 * 1024;
 
 const REDACT_RGBA: [u8; 4] = [0x18, 0x18, 0x18, 0xFF];
-pub(super) const VIDEO_POSTER_RGBA: [u8; 4] = [0x18, 0x1A, 0x20, 0xFF];
 pub(super) const DEFAULT_TEXT_COLOR: Color = Color {
     r: 0,
     g: 0,
@@ -70,6 +69,10 @@ pub struct PaintContext<'a> {
     pub video_frames: Option<&'a VideoFrameMap>,
     /// Optional `<canvas>` 2D RGBA8 pixel buffers keyed by DOM slot index.
     pub canvas_frames: Option<&'a VideoFrameMap>,
+    /// Currently focused DOM slot index for caret and selection painting.
+    pub focused_slot: Option<u32>,
+    /// Optional `::selection` background color override.
+    pub selection_bg: Option<Color>,
 }
 
 /// Rendered RGBA8 frame produced by [`render_rgba_with_resources`].
@@ -186,6 +189,8 @@ pub(crate) fn render_boxes_rgba(
         base_url: None,
         video_frames: None,
         canvas_frames: None,
+        focused_slot: None,
+        selection_bg: None,
     };
     match render_scene(boxes, viewport, &empty, width, height, None, true) {
         Ok(rgba) => (width, height, rgba),
@@ -216,6 +221,13 @@ pub(super) fn render_scene(
         |d| (d, d),
     );
     let scale_min = sx.min(sy).max(0.01);
+    let clear_color = scene_resources
+        .dom
+        .zip(scene_resources.styles)
+        .and_then(|(dom, styles)| document_canvas_background(dom, styles))
+        .map_or(AlphaColor::WHITE, |c| {
+            AlphaColor::<Srgb>::from_rgba8(c.r, c.g, c.b, c.a)
+        });
     let mut redact_rects: Vec<KRect> = Vec::new();
     let mut inline_owned_slots: std::collections::HashSet<u32> = std::collections::HashSet::new();
 
@@ -238,8 +250,14 @@ pub(super) fn render_scene(
                 inline_owned_slots.insert(frag.dom_slot);
             }
         }
-        let pushed_clip = if b.clip_rect.is_some() {
-            ctx.push_clip_rect(&rect);
+        let pushed_clip = if let Some(cr) = b.clip_rect {
+            let clipped = KRect::new(
+                f64::from((cr.x - viewport.scroll_x) * sx),
+                f64::from((cr.y - viewport.scroll_y) * sy),
+                f64::from((cr.x + cr.width - viewport.scroll_x) * sx),
+                f64::from((cr.y + cr.height - viewport.scroll_y) * sy),
+            );
+            ctx.push_clip_rect(&clipped);
             true
         } else {
             false
@@ -248,6 +266,11 @@ pub(super) fn render_scene(
             f64::from((b.bounds.x - viewport.scroll_x) * sx),
             f64::from((b.bounds.y - viewport.scroll_y) * sy),
         );
+        if let Some(st) = scene_resources.styles.and_then(|s| s.get(&b.slot_index))
+            && !st.backdrop_filters.is_empty()
+        {
+            paint_backdrop_filter(&mut ctx, b, st, rect, w_u16, h_u16, scale_min, clear_color);
+        }
         paint_single_box(
             &mut ctx,
             b,
@@ -272,13 +295,6 @@ pub(super) fn render_scene(
         }
     }
 
-    let clear_color = scene_resources
-        .dom
-        .zip(scene_resources.styles)
-        .and_then(|(dom, styles)| document_canvas_background(dom, styles))
-        .map_or(AlphaColor::WHITE, |c| {
-            AlphaColor::<Srgb>::from_rgba8(c.r, c.g, c.b, c.a)
-        });
     ctx.flush();
     let mut target = Pixmap::new(w_u16, h_u16);
     let mut resources = Resources::new();
@@ -387,7 +403,7 @@ fn paint_filtered_box(
     scale_min: f32,
     resources: &SceneResources<'_, '_, '_>,
 ) -> bool {
-    let pad = 0.0_f64;
+    let pad = filter_outset_px(&st.filters, scale_min);
     let x0 = (rect.x0 - pad).floor();
     let y0 = (rect.y0 - pad).floor();
     let w = (rect.x1 + pad - x0)
@@ -510,7 +526,16 @@ pub(super) fn paint_single_box_unfiltered(
             scale_min,
         );
     }
-    paint_box_media(ctx, b, style, rect, radii, resources);
+    paint_box_media(
+        ctx,
+        b,
+        style,
+        rect,
+        &border_sides,
+        scale_min,
+        radii,
+        resources,
+    );
     paint_box_borders(
         ctx,
         b,
@@ -596,87 +621,55 @@ pub(super) fn paint_box_background(
     }
 }
 
-fn paint_box_media(
+#[allow(clippy::too_many_arguments)]
+pub(super) fn paint_img_or_alt(
     ctx: &mut RenderContext,
+    slot: &crate::dom::NodeSlot,
     b: &LayoutBox,
     style: Option<&crate::css::ComputedStyle>,
-    rect: KRect,
-    radii: ScaledRadii,
+    content_rect: KRect,
+    obj_fit: ObjectFit,
+    obj_pos: ObjectPosition,
+    scale_min: f32,
     resources: &SceneResources<'_, '_, '_>,
 ) {
-    if b.is_pseudo {
-        return;
-    }
-    let obj_fit = style.map_or(ObjectFit::Fill, |st| st.object_fit);
-    let obj_pos = style.map_or_else(ObjectPosition::center, |st| st.object_position);
-    let Some(dom) = resources.dom else {
-        return;
-    };
-    let Some(slot) = dom.get(b.slot_index) else {
-        return;
-    };
-    let Some(tag) = slot.tag() else {
-        return;
-    };
-    if tag.eq_ignore_ascii_case("img") {
-        if let Some(images) = resources.images
-            && let Some(src) = slot.attr("src")
-            && let Some(decoded) = images.peek_resolved(resources.base_url, src)
-        {
-            draw_decoded_image_with_fit(ctx, &decoded, rect, obj_fit, obj_pos, b.opacity);
-        } else if let Some(alt) = slot.attr("alt").map(str::trim).filter(|s| !s.is_empty()) {
-            let fg = b.color.unwrap_or(DEFAULT_TEXT_COLOR);
-            let font_px = (b.font_size.max(6.0) * 1.0).min(256.0);
-            if let Some(paint) = color_with_opacity(fg, b.opacity)
-                && let Some(font) = resources
-                    .resolve_element_font(b.slot_index, Some(alt))
-                    .or_else(|| resources.font.cloned())
-            {
-                let paint_style = super::text_paint::TextPaintStyle {
-                    explicit_dir: style.and_then(|st| st.direction),
-                    weight: style.map_or(400, |st| st.font_weight),
-                    italic: style.is_some_and(|st| st.font_italic),
-                    stretch: style.map_or(100.0, |st| st.font_stretch),
-                    white_space: crate::css::WhiteSpace::Normal,
-                    text_overflow_ellipsis: false,
-                };
-                let extras = super::control_paint::text_extras_from_style(style, b.bounds.width);
-                super::text_paint::paint_single_line_text_and_extras(
-                    ctx,
-                    &font,
-                    alt,
-                    rect,
-                    rect.x1,
-                    font_px,
-                    paint,
-                    fg,
-                    b.opacity,
-                    1.0,
-                    paint_style,
-                    &extras,
-                );
-            }
-        }
-    } else if tag.eq_ignore_ascii_case("svg") {
-        let svg_color = style.and_then(|st| st.color).or(b.color);
-        paint_svg_box(ctx, dom, b.slot_index, rect, svg_color, b.opacity);
-    } else if tag.eq_ignore_ascii_case("video") {
-        paint_video_box(
-            ctx,
-            slot,
-            b.slot_index,
-            rect,
-            radii,
-            obj_fit,
-            obj_pos,
-            b.opacity,
-            resources,
-        );
-    } else if tag.eq_ignore_ascii_case("canvas")
-        && let Some(canvas_frames) = resources.canvas_frames
-        && let Some((cw, ch, rgba)) = canvas_frames.get(&b.slot_index)
+    if let Some(images) = resources.images
+        && let Some(src) = slot.attr("src")
+        && let Some(decoded) = images.peek_resolved(resources.base_url, src)
     {
-        let _ = draw_raw_rgba_frame(ctx, *cw, *ch, rgba, rect, b.opacity);
+        draw_decoded_image_with_fit(ctx, &decoded, content_rect, obj_fit, obj_pos, b.opacity);
+    } else if let Some(alt) = slot.attr("alt").map(str::trim).filter(|s| !s.is_empty()) {
+        let fg = b.color.unwrap_or(DEFAULT_TEXT_COLOR);
+        let font_px = (b.font_size.max(6.0) * scale_min).min(256.0);
+        if let Some(paint) = color_with_opacity(fg, b.opacity)
+            && let Some(font) = resources
+                .resolve_element_font(b.slot_index, Some(alt))
+                .or_else(|| resources.font.cloned())
+        {
+            let paint_style = super::text_paint::TextPaintStyle {
+                explicit_dir: style.and_then(|st| st.direction),
+                weight: style.map_or(400, |st| st.font_weight),
+                italic: style.is_some_and(|st| st.font_italic),
+                stretch: style.map_or(100.0, |st| st.font_stretch),
+                white_space: crate::css::WhiteSpace::Normal,
+                text_overflow_ellipsis: false,
+            };
+            let extras = super::control_paint::text_extras_from_style(style, b.bounds.width);
+            super::text_paint::paint_single_line_text_and_extras(
+                ctx,
+                &font,
+                alt,
+                content_rect,
+                content_rect.x1,
+                font_px,
+                paint,
+                fg,
+                b.opacity,
+                scale_min,
+                paint_style,
+                &extras,
+            );
+        }
     }
 }
 
@@ -895,7 +888,7 @@ mod tests {
     }
 
     #[test]
-    fn video_box_composites_frame_and_falls_back_to_dark_poster() {
+    fn video_box_composites_frame_and_stays_transparent_without_poster() {
         let html = r#"<!doctype html><html><body>
             <video id="v-frame" width="100" height="80" style="position: absolute; left: 0px; top: 0px;"></video>
             <video id="v-poster" width="100" height="80" style="position: absolute; left: 100px; top: 0px;"></video>
@@ -923,6 +916,7 @@ mod tests {
             base_url: None,
             video_frames: Some(&video_frames),
             canvas_frames: None,
+            ..PaintContext::default()
         };
         let rendered = render_rgba_with_resources(&dom, &layout, &styles, &ctx, 200, 80)
             .expect("render video boxes");
@@ -937,9 +931,201 @@ mod tests {
         };
 
         assert_eq!(pixel(20, 20), [0x10, 0xCC, 0x33, 0xFF]);
-        assert_eq!(pixel(110, 10), VIDEO_POSTER_RGBA);
-        // No fake play triangle may be drawn at the center of an empty <video> box.
-        assert_eq!(pixel(150, 40), VIDEO_POSTER_RGBA);
+        assert_eq!(pixel(110, 10), [255, 255, 255, 255]);
+        // No fake play triangle or placeholder color may be drawn on an empty <video> box.
+        assert_eq!(pixel(150, 40), [255, 255, 255, 255]);
+    }
+
+    #[test]
+    fn inline_svg_resolves_current_color_and_blur_filter_has_outset() {
+        let html = r##"<!doctype html><html><body style="margin:0;background:#000000">
+            <div style="color:#ff8800">
+                <svg id="dot" width="40" height="40" viewBox="0 0 40 40" style="position:absolute;left:0;top:0">
+                    <rect x="0" y="0" width="40" height="40" fill="currentColor"/>
+                </svg>
+            </div>
+            <div id="blur" style="position:absolute;left:80px;top:20px;width:40px;height:40px;background:#00ff00;filter:blur(6px)"></div>
+        </body></html>"##;
+        let dom = parse_html_chunked(html);
+        let styles = compute_styles(&dom);
+        let vp = Viewport {
+            width: 160.0,
+            height: 80.0,
+            scroll_x: 0.0,
+            scroll_y: 0.0,
+        };
+        let layout = compute_layout(&dom, &styles, vp);
+        let rendered =
+            render_rgba_with_resources(&dom, &layout, &styles, &PaintContext::default(), 160, 80)
+                .expect("render svg currentColor and blur");
+        let pixel = |x: u32, y: u32| -> [u8; 4] {
+            let idx = ((y * rendered.width + x) * 4) as usize;
+            [
+                rendered.rgba[idx],
+                rendered.rgba[idx + 1],
+                rendered.rgba[idx + 2],
+                rendered.rgba[idx + 3],
+            ]
+        };
+        assert_eq!(
+            pixel(20, 20),
+            [0xFF, 0x88, 0x00, 0xFF],
+            "SVG currentColor must inherit CSS color"
+        );
+        assert!(
+            pixel(76, 40)[1] > 0,
+            "blur(6px) must spill green light outside left box edge x=80, got {:?}",
+            pixel(76, 40)
+        );
+        assert!(
+            pixel(123, 40)[1] > 0,
+            "blur(6px) must spill green light outside right box edge x=120, got {:?}",
+            pixel(123, 40)
+        );
+    }
+
+    #[test]
+    fn backdrop_filter_blur_samples_and_filters_content_behind_box() {
+        let html = r##"<!doctype html><html><body style="margin:0;background:#ffffff">
+            <div style="position:absolute;left:0;top:0;width:60px;height:60px;background:#ff0000"></div>
+            <div style="position:absolute;left:60px;top:0;width:60px;height:60px;background:#0000ff"></div>
+            <div id="glass" style="position:absolute;left:40px;top:10px;width:40px;height:40px;background:rgba(255,255,255,0.0);backdrop-filter:blur(8px)"></div>
+        </body></html>"##;
+        let dom = parse_html_chunked(html);
+        let styles = compute_styles(&dom);
+        let vp = Viewport {
+            width: 120.0,
+            height: 60.0,
+            scroll_x: 0.0,
+            scroll_y: 0.0,
+        };
+        let layout = compute_layout(&dom, &styles, vp);
+        let rendered =
+            render_rgba_with_resources(&dom, &layout, &styles, &PaintContext::default(), 120, 60)
+                .expect("render backdrop blur");
+        let idx = ((30 * rendered.width + 59) * 4) as usize;
+        let px = [
+            rendered.rgba[idx],
+            rendered.rgba[idx + 1],
+            rendered.rgba[idx + 2],
+            rendered.rgba[idx + 3],
+        ];
+        assert!(
+            px[0] > 20 && px[2] > 20,
+            "expected red+blue blend at seam under backdrop-filter: blur(8px), got {px:?}"
+        );
+    }
+
+    #[test]
+    fn invalid_var_color_light_dark_scheme_and_replaced_content_box() {
+        let html = r##"<!doctype html><html><head><style>
+            html { color-scheme: dark; background: #000000; color: #ffffff; --on-surf: light-dark(#1f1f1f, #e3e3e3); }
+            a.badvar { color: var(--does-not-exist); }
+            .icon { color: var(--on-surf); }
+        </style></head><body style="margin:0">
+            <a id="lnk" class="badvar" href="#x">Link</a>
+            <div id="ico" class="icon">Icon</div>
+            <img id="pic" width="80" height="40" src="solid.svg" style="position:absolute;left:10px;top:10px;padding:10px 0 10px 0;background:#ff0000">
+        </body></html>"##;
+        let dom = parse_html_chunked(html);
+        let styles = compute_styles(&dom);
+        let lnk = (0..dom.len() as u32)
+            .find(|&i| dom.get(i).and_then(|s| s.attr("id")) == Some("lnk"))
+            .expect("lnk");
+        let ico = (0..dom.len() as u32)
+            .find(|&i| dom.get(i).and_then(|s| s.attr("id")) == Some("ico"))
+            .expect("ico");
+        assert_eq!(
+            styles.get(&lnk).and_then(|s| s.color),
+            Some(Color {
+                r: 255,
+                g: 255,
+                b: 255,
+                a: 255
+            }),
+            "invalid var() on color must act as unset and inherit #ffffff instead of UA link blue"
+        );
+        assert_eq!(
+            styles.get(&ico).and_then(|s| s.color),
+            Some(Color {
+                r: 0xE3,
+                g: 0xE3,
+                b: 0xE3,
+                a: 255
+            }),
+            "light-dark() must pick dark value #e3e3e3 when ancestor sets color-scheme: dark"
+        );
+
+        let mut cache = crate::images::DecodedImageCache::new(1024 * 1024);
+        let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="80" height="20"><rect width="80" height="20" fill="#00ff00"/></svg>"##;
+        cache
+            .insert_or_decode("solid.svg", svg)
+            .expect("decode solid svg");
+        let vp = Viewport {
+            width: 120.0,
+            height: 80.0,
+            scroll_x: 0.0,
+            scroll_y: 0.0,
+        };
+        let layout = compute_layout(&dom, &styles, vp);
+        let ctx = PaintContext {
+            images: Some(&cache),
+            ..PaintContext::default()
+        };
+        let rendered = render_rgba_with_resources(&dom, &layout, &styles, &ctx, 120, 80)
+            .expect("render replaced content box");
+        let pixel = |x: u32, y: u32| -> [u8; 4] {
+            let idx = ((y * rendered.width + x) * 4) as usize;
+            [
+                rendered.rgba[idx],
+                rendered.rgba[idx + 1],
+                rendered.rgba[idx + 2],
+                rendered.rgba[idx + 3],
+            ]
+        };
+        // Padding area (top 10px: y=15, bottom 10px: y=55) must show red background, not stretched green image.
+        assert_eq!(
+            pixel(40, 15),
+            [0xFF, 0x00, 0x00, 0xFF],
+            "top padding must not contain image"
+        );
+        assert_eq!(
+            pixel(40, 35),
+            [0x00, 0xFF, 0x00, 0xFF],
+            "content box must contain image"
+        );
+        assert_eq!(
+            pixel(40, 65),
+            [0xFF, 0x00, 0x00, 0xFF],
+            "bottom padding must not contain image"
+        );
+    }
+
+    #[test]
+    fn overflow_visible_descendant_is_not_clipped_to_own_box_inside_overflow_hidden_parent() {
+        let html = r##"<!doctype html><html><body style="margin:0;background:#000000">
+            <div style="overflow:hidden;width:200px;height:120px;position:relative">
+                <span id="lbl" style="position:absolute;left:10px;top:10px;font-size:24px;line-height:1;height:14px;color:#ffffff">g</span>
+            </div>
+        </body></html>"##;
+        let dom = parse_html_chunked(html);
+        let styles = compute_styles(&dom);
+        let vp = Viewport {
+            width: 200.0,
+            height: 120.0,
+            scroll_x: 0.0,
+            scroll_y: 0.0,
+        };
+        let layout = compute_layout(&dom, &styles, vp);
+        let lbl_slot = (0..dom.len() as u32)
+            .find(|&i| dom.get(i).and_then(|s| s.attr("id")) == Some("lbl"))
+            .expect("lbl");
+        let lbl_box = layout.get(lbl_slot).expect("lbl box");
+        let cr = lbl_box.clip_rect.expect("inherited ancestor clip_rect");
+        assert!(
+            cr.height > 100.0,
+            "inherited clip_rect must be ancestor 120px box, not child 14px box: {cr:?}"
+        );
     }
 
     #[test]

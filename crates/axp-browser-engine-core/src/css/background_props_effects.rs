@@ -165,7 +165,9 @@ fn parse_filter_with_cq(value: &str, cq: (f32, f32)) -> Option<Vec<CssFilter>> {
     let mut out = Vec::new();
     while !rest.is_empty() && out.len() < MAX_FILTERS {
         let open = rest.find('(')?;
-        let close = open + find_closing_paren(rest.get(open..)?)?;
+        let tail = rest.get(open..)?;
+        // Per CSS Syntax Level 3, EOF auto-closes an open function block.
+        let close = find_closing_paren(tail).map_or(rest.len(), |c| open + c);
         let raw_name = rest.get(..open)?;
         if raw_name.is_empty() || raw_name.chars().any(char::is_whitespace) {
             return None;
@@ -173,7 +175,7 @@ fn parse_filter_with_cq(value: &str, cq: (f32, f32)) -> Option<Vec<CssFilter>> {
         let name = raw_name.to_ascii_lowercase();
         let inner = rest.get(open + 1..close)?.trim();
         out.push(parse_single_filter(&name, inner, cq)?);
-        rest = rest.get(close + 1..)?.trim_start();
+        rest = rest.get(close + 1..).unwrap_or("").trim_start();
     }
     rest.is_empty().then_some(out)
 }
@@ -561,4 +563,18 @@ fn find_filter_op(src: &str, ops: &[u8]) -> Option<(usize, u8)> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_filter_auto_closes_unclosed_paren_at_eof() {
+        let filters = parse_filter("drop-shadow(20px 10px #00FF00");
+        assert!(matches!(
+            filters.as_deref(),
+            Some([CssFilter::DropShadow(_)])
+        ));
+    }
 }

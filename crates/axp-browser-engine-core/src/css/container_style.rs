@@ -196,6 +196,14 @@ pub(super) fn apply_two_pass_layered_decls(
     if !flags.writing_mode_set {
         style.writing_mode = parent_style.writing_mode;
     }
+    if !flags.color_scheme_set {
+        super::color_value::copy_computed_color_key(
+            style,
+            Some(parent_style),
+            "color-scheme",
+            None,
+        );
+    }
     apply_layered_decls(
         style,
         flags,

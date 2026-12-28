@@ -349,8 +349,20 @@ pub(super) fn apply_flex_grid_style(
     viewport: Viewport,
     calc: &mut CalcTable,
 ) {
+    let is_flex =
+        style.display == Display::Flex || style.display_computed.as_deref() == Some("inline-flex");
     out.flex_direction = if style.display == Display::TableRow {
         taffy::FlexDirection::Row
+    } else if is_flex && style.writing_mode.is_vertical() {
+        let block_rtl = style.writing_mode.is_block_rtl();
+        match style.flex_direction {
+            FlexDirection::Row => taffy::FlexDirection::Column,
+            FlexDirection::RowReverse => taffy::FlexDirection::ColumnReverse,
+            FlexDirection::Column if block_rtl => taffy::FlexDirection::RowReverse,
+            FlexDirection::Column => taffy::FlexDirection::Row,
+            FlexDirection::ColumnReverse if block_rtl => taffy::FlexDirection::Row,
+            FlexDirection::ColumnReverse => taffy::FlexDirection::RowReverse,
+        }
     } else {
         match style.flex_direction {
             FlexDirection::Row => taffy::FlexDirection::Row,
@@ -364,10 +376,26 @@ pub(super) fn apply_flex_grid_style(
         FlexWrap::Wrap => taffy::FlexWrap::Wrap,
         FlexWrap::WrapReverse => taffy::FlexWrap::WrapReverse,
     };
-    out.justify_content = map_content_alignment(style.justify_content);
-    out.align_content = map_content_alignment(style.align_content);
-    out.align_items = map_item_alignment(style.align_items);
-    out.justify_items = map_item_alignment(style.justify_items);
+    let vertical_grid = style.display == Display::Grid && style.writing_mode.is_vertical();
+    let (jc, ac, ji, ai) = if vertical_grid {
+        (
+            style.align_content,
+            style.justify_content,
+            style.align_items,
+            style.justify_items,
+        )
+    } else {
+        (
+            style.justify_content,
+            style.align_content,
+            style.justify_items,
+            style.align_items,
+        )
+    };
+    out.justify_content = map_content_alignment(jc);
+    out.align_content = map_content_alignment(ac);
+    out.align_items = map_item_alignment(ai);
+    out.justify_items = map_item_alignment(ji);
     out.align_self = map_self_alignment(style.align_self);
     out.justify_self = map_self_alignment(style.justify_self);
     out.flex_grow = if parent_display == Some(Display::TableRow) && style.width == Length::Auto {
@@ -377,9 +405,11 @@ pub(super) fn apply_flex_grid_style(
     };
     out.flex_shrink = finite_or(style.flex_shrink, 1.0).max(0.0);
     out.flex_basis = match style.flex_basis {
-        Length::Auto | Length::MinContent | Length::MaxContent | Length::FitContent(_) => {
-            Dimension::auto()
-        }
+        Length::Auto => Dimension::auto(),
+        Length::MinContent => Dimension::min_content(),
+        Length::MaxContent => Dimension::max_content(),
+        Length::FitContent(None) => Dimension::fit_content(),
+        Length::FitContent(Some(id)) => Dimension::fit_content_calc(calc.insert_math(id, true)),
         Length::Px(px) => Dimension::length(px.max(0.0)),
         Length::Percent(pct) => Dimension::percent((pct / 100.0).max(0.0)),
         Length::Calc { px, pct } => Dimension::calc(calc.insert(px, pct, true)),
@@ -392,7 +422,10 @@ pub(super) fn apply_flex_grid_style(
         ),
     };
 
-    let vertical_grid = style.display == Display::Grid && style.writing_mode.is_vertical();
+    apply_grid_tracks(out, style, vertical_grid);
+}
+
+fn apply_grid_tracks(out: &mut taffy::Style, style: &ComputedStyle, vertical_grid: bool) {
     let (col_gap, row_gap) = if vertical_grid {
         (style.row_gap, style.column_gap)
     } else {
@@ -421,13 +454,33 @@ pub(super) fn apply_flex_grid_style(
     out.grid_template_columns =
         super::taffy_tracks::translate_tracks_with_repeat(tpl_cols, col_rep);
     out.grid_template_rows = super::taffy_tracks::translate_tracks_with_repeat(tpl_rows, row_rep);
-    let (auto_cols, auto_rows) = if vertical_grid {
-        (&style.grid_auto_rows, &style.grid_auto_columns)
+    let w_indef = matches!(
+        style.width,
+        Length::MinContent | Length::MaxContent | Length::FitContent(_)
+    ) || (style.intrinsic_size_for(0) != ComputedStyle::INTRINSIC_NONE
+        && style.intrinsic_size_for(0) != ComputedStyle::INTRINSIC_STRETCH)
+        || super::taffy_tracks::is_shrink_to_fit_grid(style);
+    let h_indef = matches!(
+        style.height,
+        Length::Auto | Length::MinContent | Length::MaxContent | Length::FitContent(_)
+    ) && style.intrinsic_size_for(3) != ComputedStyle::INTRINSIC_STRETCH;
+    let (auto_cols, auto_rows, col_indef, row_indef) = if vertical_grid {
+        (
+            &style.grid_auto_rows,
+            &style.grid_auto_columns,
+            h_indef,
+            w_indef,
+        )
     } else {
-        (&style.grid_auto_columns, &style.grid_auto_rows)
+        (
+            &style.grid_auto_columns,
+            &style.grid_auto_rows,
+            w_indef,
+            h_indef,
+        )
     };
-    out.grid_auto_columns = translate_auto_tracks(auto_cols);
-    out.grid_auto_rows = translate_auto_tracks(auto_rows);
+    out.grid_auto_columns = translate_auto_tracks(auto_cols, col_indef);
+    out.grid_auto_rows = translate_auto_tracks(auto_rows, row_indef);
     let col_flow = style.grid_auto_flow.column ^ vertical_grid;
     out.grid_auto_flow = match (col_flow, style.grid_auto_flow.dense) {
         (false, false) => taffy::GridAutoFlow::Row,
@@ -437,11 +490,14 @@ pub(super) fn apply_flex_grid_style(
     };
 }
 
-fn translate_auto_tracks(tracks: &[GridTrack]) -> Vec<taffy::style::TrackSizingFunction> {
+fn translate_auto_tracks(
+    tracks: &[GridTrack],
+    indefinite: bool,
+) -> Vec<taffy::style::TrackSizingFunction> {
     tracks
         .iter()
         .copied()
-        .map(super::taffy_tracks::translate_track)
+        .map(|t| super::taffy_tracks::translate_auto_track(t, indefinite))
         .collect()
 }
 
@@ -519,7 +575,169 @@ fn map_self_alignment(value: Alignment) -> Option<taffy::AlignSelf> {
     (value.keyword != AlignKeyword::Auto).then(|| map_item_alignment(value))
 }
 
-pub(super) fn map_grid_placement(placement: GridPlacement) -> taffy::Line<taffy::GridPlacement> {
+/// Compute static position `(static_x, static_y)` in a flex container's border-box coordinates
+/// for a `position: absolute` child, handling both horizontal and vertical writing modes.
+///
+/// Returned coordinates omit start margins because `solve_axis_position` adds `margin_start`
+/// when resolving `auto` inset pairs.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn compute_flex_abspos_static_pos(
+    pstyle: &ComputedStyle,
+    cs: &ComputedStyle,
+    child_w: f32,
+    child_h: f32,
+    child_margin: [f32; 4],
+    content_x: f32,
+    content_y: f32,
+    content_w: f32,
+    content_h: f32,
+) -> (f32, f32) {
+    let is_vert = pstyle.writing_mode.is_vertical();
+    let is_row = matches!(
+        pstyle.flex_direction,
+        FlexDirection::Row | FlexDirection::RowReverse
+    );
+    let is_rev = matches!(
+        pstyle.flex_direction,
+        FlexDirection::RowReverse | FlexDirection::ColumnReverse
+    );
+    let wrap_rev = pstyle.flex_wrap == FlexWrap::WrapReverse;
+    let block_rtl = pstyle.writing_mode.is_block_rtl();
+    let dir_rtl = pstyle.direction == Some(crate::text_shaping::TextDirection::Rtl);
+    let eff_align: Alignment = if cs.align_self.keyword == AlignKeyword::Auto {
+        pstyle.align_items
+    } else {
+        cs.align_self
+    };
+    let [mt, mr, mb, ml] = child_margin;
+    let (mut sx, mut sy) = (content_x, content_y);
+    let main_is_y = is_row == is_vert;
+    if main_is_y {
+        if cs.top == Length::Auto && cs.bottom == Length::Auto {
+            let start_high = if is_vert { dir_rtl ^ is_rev } else { is_rev };
+            let mut free = content_h - (child_h + mt + mb);
+            if pstyle.justify_content.safe == Some(true) {
+                free = free.max(0.0);
+            }
+            sy = content_y
+                + flex_main_align_offset(pstyle.justify_content.keyword, start_high, false, free);
+        }
+        if cs.left == Length::Auto && cs.right == Length::Auto {
+            let mut free = content_w - (child_w + ml + mr);
+            if eff_align.safe == Some(true) {
+                free = free.max(0.0);
+            }
+            let container_start_high = if is_vert {
+                block_rtl ^ wrap_rev
+            } else {
+                dir_rtl ^ wrap_rev
+            };
+            let child_start_high = if cs.writing_mode.is_vertical() {
+                cs.writing_mode.is_block_rtl()
+            } else {
+                cs.direction == Some(crate::text_shaping::TextDirection::Rtl)
+            };
+            sx = content_x
+                + flex_cross_align_offset(
+                    eff_align.keyword,
+                    container_start_high,
+                    child_start_high,
+                    free,
+                );
+        }
+    } else {
+        if cs.left == Length::Auto && cs.right == Length::Auto {
+            let start_high = if is_vert {
+                block_rtl ^ is_rev
+            } else {
+                dir_rtl ^ is_rev
+            };
+            let mut free = content_w - (child_w + ml + mr);
+            if pstyle.justify_content.safe == Some(true) {
+                free = free.max(0.0);
+            }
+            sx = content_x
+                + flex_main_align_offset(pstyle.justify_content.keyword, start_high, true, free);
+        }
+        if cs.top == Length::Auto && cs.bottom == Length::Auto {
+            let mut free = content_h - (child_h + mt + mb);
+            if eff_align.safe == Some(true) {
+                free = free.max(0.0);
+            }
+            let container_start_high = if is_vert {
+                dir_rtl ^ wrap_rev
+            } else {
+                wrap_rev
+            };
+            let child_start_high = if cs.writing_mode.is_vertical() {
+                cs.direction == Some(crate::text_shaping::TextDirection::Rtl)
+            } else {
+                cs.writing_mode.is_block_rtl()
+            };
+            sy = content_y
+                + flex_cross_align_offset(
+                    eff_align.keyword,
+                    container_start_high,
+                    child_start_high,
+                    free,
+                );
+        }
+    }
+    (sx, sy)
+}
+
+/// Compute main-axis offset from the low physical edge for `justify-content` on a flex container.
+fn flex_main_align_offset(
+    kw: AlignKeyword,
+    start_high: bool,
+    is_horizontal_main: bool,
+    free: f32,
+) -> f32 {
+    let start_offset = if start_high { free } else { 0.0 };
+    let end_offset = if start_high { 0.0 } else { free };
+    match kw {
+        AlignKeyword::Center | AlignKeyword::SpaceAround | AlignKeyword::SpaceEvenly => free * 0.5,
+        AlignKeyword::End | AlignKeyword::FlexEnd | AlignKeyword::LastBaseline => end_offset,
+        AlignKeyword::Left if is_horizontal_main => 0.0,
+        AlignKeyword::Right if is_horizontal_main => free,
+        _ => start_offset,
+    }
+}
+
+/// Compute cross-axis offset from the low physical edge for `align-self`/`align-items` on a flex
+/// container. In CSS Align 3, `left`/`right` do not apply to `align-self` and fall back to `start`.
+fn flex_cross_align_offset(
+    kw: AlignKeyword,
+    container_start_high: bool,
+    child_start_high: bool,
+    free: f32,
+) -> f32 {
+    let start_offset = if container_start_high { free } else { 0.0 };
+    let end_offset = if container_start_high { 0.0 } else { free };
+    match kw {
+        AlignKeyword::Center | AlignKeyword::SpaceAround | AlignKeyword::SpaceEvenly => free * 0.5,
+        AlignKeyword::End | AlignKeyword::FlexEnd | AlignKeyword::LastBaseline => end_offset,
+        AlignKeyword::SelfStart => {
+            if child_start_high {
+                free
+            } else {
+                0.0
+            }
+        }
+        AlignKeyword::SelfEnd => {
+            if child_start_high {
+                0.0
+            } else {
+                free
+            }
+        }
+        _ => start_offset,
+    }
+}
+
+pub(in crate::layout) fn map_grid_placement(
+    placement: GridPlacement,
+) -> taffy::Line<taffy::GridPlacement> {
     taffy::Line {
         start: map_grid_line(placement.start),
         end: map_grid_line(placement.end),
@@ -599,5 +817,117 @@ mod tests {
         assert_eq!((m.top, m.right, m.bottom, m.left), (50.0, 0.0, -5.0, 20.0));
         assert_eq!((p.top, p.right, p.bottom, p.left), (40.0, 0.0, 0.0, 20.0));
         assert_eq!(resolve_margin_edge_px(Length::Auto, 400.0, vp), None);
+    }
+    #[test]
+    fn vertical_writing_mode_flex_img_matches_all_18_size_005v_cases_with_decoded_image() {
+        const PNG_16X16: &[u8] = &[
+            137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 16, 0, 0, 0, 16,
+            8, 6, 0, 0, 0, 31, 243, 255, 97, 0, 0, 0, 24, 73, 68, 65, 84, 120, 156, 99, 96, 96,
+            248, 255, 159, 50, 60, 106, 192, 168, 1, 163, 6, 12, 19, 3, 0, 50, 166, 254, 16, 229,
+            181, 228, 171, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+        ];
+        let cases: &[(&str, f32, f32)] = &[
+            ("", 40.0, 40.0),
+            ("width: 30px", 40.0, 40.0),
+            ("height: 30px", 40.0, 30.0),
+            ("flex: 1 1 30px", 40.0, 40.0),
+            ("min-width: 34px", 40.0, 40.0),
+            ("min-height: 34px", 40.0, 40.0),
+            ("min-width: 30px; min-height: 34px", 40.0, 40.0),
+            ("min-width: 34px; min-height: 30px", 40.0, 40.0),
+            ("max-width: 10px", 10.0, 10.0),
+            ("max-height: 10px", 40.0, 10.0),
+            ("max-width: 10px; max-height: 6px", 10.0, 6.0),
+            ("max-width: 6px; max-height: 10px", 6.0, 6.0),
+            ("min-width: 30px; max-height: 10px", 40.0, 10.0),
+            ("max-width: 10px; min-height: 30px", 10.0, 30.0),
+            ("min-width: 30px; height: 10px", 40.0, 10.0),
+            ("width: 30px; max-height: 10px", 40.0, 10.0),
+            ("max-width: 10px; height: 30px", 10.0, 30.0),
+            ("width: 10px; min-height: 30px", 40.0, 40.0),
+        ];
+        let base_url = "http://127.0.0.1:8080/css/css-flexbox/image-as-flexitem-size-005v.html";
+        let mut cache = crate::images::DecodedImageCache::default();
+        cache
+            .insert_or_decode(
+                "http://127.0.0.1:8080/css/css-flexbox/support/solidblue.png",
+                PNG_16X16,
+            )
+            .expect("decode 16x16 test png");
+
+        let mut html = String::from(
+            r#"<!doctype html><html><head><style>
+                .flexbox { display: flex; flex-direction: row; width: 40px; height: 40px; align-items: flex-start; border: 1px solid black; }
+                .flexbox > * { flex: 1; writing-mode: vertical-lr; min-width: 0; min-height: 0; }
+            </style></head><body>"#,
+        );
+        for (i, (style, _, _)) in cases.iter().enumerate() {
+            html.push_str(&format!(
+                r#"<div class="flexbox"><img id="img{i}" src="support/solidblue.png" style="{style}"></div>"#
+            ));
+        }
+        html.push_str("</body></html>");
+
+        let dom = crate::dom::parse_html_chunked(&html);
+        let styles = crate::css::compute_styles(&dom);
+        let tree = super::super::entry::compute_layout_with_images(
+            &dom,
+            &styles,
+            Viewport::default(),
+            Some(&cache),
+            Some(base_url),
+        );
+        for (i, (style, exp_w, exp_h)) in cases.iter().enumerate() {
+            let id = format!("img{i}");
+            let slot = dom
+                .iter_slots()
+                .find(|s| s.attr("id") == Some(id.as_str()))
+                .map(|s| s.slot_index)
+                .expect("img slot");
+            let rect = tree.get(slot).expect("img box").bounds;
+            assert!(
+                (rect.width - exp_w).abs() < 0.01 && (rect.height - exp_h).abs() < 0.01,
+                "case {i} ({style}): expected ({exp_w}, {exp_h}), got ({}, {})",
+                rect.width,
+                rect.height
+            );
+        }
+    }
+
+    #[test]
+    fn svg_height_max_content_matches_intrinsic_sizing() {
+        let html = r#"<!doctype html><style>
+            body { margin: 0; }
+            .block { display: block; width: 400px; height: 400px; border: 2px solid black; }
+            svg { height: max-content; }
+        </style>
+        <div class="block"><svg id="s0"></svg></div>
+        <div class="block"><svg id="s1" width="40" viewBox="0 0 4 1"></svg></div>
+        <div class="block"><svg id="s2" height="40" viewBox="0 0 4 1"></svg></div>
+        <div class="block"><svg id="s3" width="40" height="40" viewBox="0 0 4 1"></svg></div>
+        <div class="block"><svg id="s4" viewBox="0 0 4 1"></svg></div>"#;
+        let dom = crate::dom::parse_html_chunked(html);
+        let styles = crate::css::compute_styles(&dom);
+        let tree = super::super::entry::compute_layout(&dom, &styles, Viewport::default());
+        for (id, exp_w, exp_h) in [
+            ("s0", 300.0, 150.0),
+            ("s1", 40.0, 10.0),
+            ("s2", 160.0, 40.0),
+            ("s3", 40.0, 40.0),
+            ("s4", 400.0, 100.0),
+        ] {
+            let slot = dom
+                .iter_slots()
+                .find(|s| s.attr("id") == Some(id))
+                .map(|s| s.slot_index)
+                .expect("svg slot");
+            let r = tree.get(slot).expect("svg box").bounds;
+            assert!(
+                (r.width - exp_w).abs() < 0.5 && (r.height - exp_h).abs() < 0.5,
+                "{id}: expected ({exp_w}, {exp_h}), got ({}, {})",
+                r.width,
+                r.height
+            );
+        }
     }
 }

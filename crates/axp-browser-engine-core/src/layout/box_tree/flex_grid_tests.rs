@@ -415,6 +415,78 @@ fn nested_flex_and_grid_12_levels_avoids_exponential_blowup() {
 }
 
 #[test]
+fn inline_flex_button_centers_overflowing_nowrap_max_content_child() {
+    let html = r#"<!doctype html><html><body style="margin:0;font-family:sans-serif">
+      <div style="display:flex;justify-content:center;width:800px">
+        <button id="btn" type="button" style="display:inline-flex;align-items:center;justify-content:center;white-space:nowrap;box-sizing:border-box;width:max-content;max-width:300px;height:60px;padding:20px 36px;border:1px solid #fff">
+          <span id="txt" style="display:inline-block;line-height:1;width:max-content;font-size:22px"> Create with Google Flow </span>
+        </button>
+      </div>
+    </body></html>"#;
+    let (dom, layout) = layout_html(html);
+    let btn = layout.get(slot_by_id(&dom, "btn")).expect("btn");
+    let txt = layout.get(slot_by_id(&dom, "txt")).expect("txt");
+    let btn_center = btn.bounds.x + btn.bounds.width * 0.5;
+    let txt_center = txt.bounds.x + txt.bounds.width * 0.5;
+    assert!(
+        (btn.bounds.width - 300.0).abs() <= 1.0,
+        "btn={:?} txt={:?}",
+        btn.bounds,
+        txt.bounds
+    );
+    assert!(
+        txt.bounds.width > 235.0,
+        "txt must not shrink below nowrap max-content width: btn={:?} txt={:?}",
+        btn.bounds,
+        txt.bounds
+    );
+    assert!(
+        (txt_center - btn_center).abs() <= 1.5,
+        "txt must be centered inside btn: btn={:?} txt={:?}",
+        btn.bounds,
+        txt.bounds
+    );
+}
+
+#[test]
+fn flex_button_wrappers_and_icon_buttons_keep_child_max_content_width() {
+    let html = r#"<!doctype html><html><body style="margin:0;font-family:sans-serif">
+      <div style="display:flex;flex-direction:column;align-items:center;width:1000px">
+        <flow-button id="host" style="display:inline-block;width:max-content;max-width:100%">
+          <button id="btn" type="button" style="display:inline-flex;align-items:center;justify-content:center;white-space:nowrap;box-sizing:border-box;width:max-content;max-width:300px;height:60px;padding:20px 36px;border:1px solid #fff">
+            <span id="txt" style="display:inline-block;line-height:1;width:max-content;font-size:22px"> Create with Google Flow </span>
+          </button>
+        </flow-button>
+      </div>
+      <div style="display:flex;align-items:center;width:200px">
+        <button id="more" type="button" style="display:flex;align-items:center;justify-content:center;padding:2px;border:none;box-sizing:border-box">
+          <span style="display:inline-block;width:24px;height:24px"></span>
+        </button>
+      </div>
+    </body></html>"#;
+    let (dom, layout) = layout_html(html);
+    let host = layout.get(slot_by_id(&dom, "host")).expect("host");
+    let btn = layout.get(slot_by_id(&dom, "btn")).expect("btn");
+    let more = layout.get(slot_by_id(&dom, "more")).expect("more");
+    assert!(
+        (host.bounds.width - 300.0).abs() <= 1.0,
+        "host={:?} btn={:?}",
+        host.bounds,
+        btn.bounds
+    );
+    assert!(
+        (host.bounds.x + host.bounds.width * 0.5 - 500.0).abs() <= 1.5,
+        "host must be centered at x=500: host={:?}",
+        host.bounds
+    );
+    assert!(
+        (more.bounds.width - 28.0).abs() <= 1.0,
+        "more-menu-button must wrap 24px icon + 2px*2 padding: more={:?}",
+        more.bounds
+    );
+}
+
+#[test]
 fn repro_s15_usa_gov_banner_flex_item_width() {
     let html = r#"<!doctype html><html><head><style>
       .usa-banner__inner {

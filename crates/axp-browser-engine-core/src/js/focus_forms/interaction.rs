@@ -201,11 +201,24 @@ fn target_node_at_point(
     this: JsValue,
     args: &[JsValue],
 ) -> EcmaResult<Option<ElementHandle>> {
+    let doc_id = read_doc_id(vm, this);
+    let x = arg_f64(vm, args, 0).unwrap_or(0.0) as f32;
+    let y = arg_f64(vm, args, 1).unwrap_or(0.0) as f32;
+    let hit = crate::js::doc_layout_cache::compute_doc_layout_and_styles(
+        vm,
+        doc_id,
+        |dom, tree, styles| {
+            let slot = crate::js::hit_test_3d::element_from_point_3d(dom, tree, styles, x, y)?;
+            crate::js::web_apis::slot_to_handle(dom, slot, doc_id)
+        },
+    )?;
+    if let Some(h) = hit {
+        return Ok(Some(h));
+    }
     let el_val = document_element_from_point(vm, this, args)?;
     if let Some(h) = read_handle_from_value(vm, el_val) {
         return Ok(Some(h));
     }
-    let doc_id = read_doc_id(vm, this);
     with_doc_dom(vm, doc_id, |state| {
         find_first_matching(&state.dom, |slot| {
             slot.tag().is_some_and(|t| t.eq_ignore_ascii_case("body"))
@@ -258,10 +271,13 @@ pub(crate) fn doc_caret_position_from_point(
     let Some(h) = target_node_at_point(vm, this, args)? else {
         return Ok(js_null());
     };
-    let node_obj = make_element_object(h, vm)?;
+    let node_obj = make_element_object(h.clone(), vm)?;
+    let px = arg_f64(vm, args, 0).unwrap_or(0.0);
+    let py = arg_f64(vm, args, 1).unwrap_or(0.0);
+    let offset = textarea_caret_offset_at_point(vm, &h, node_obj, px, py);
     let pos = alloc_object(vm)?;
     define_readonly_prop(vm, pos, "offsetNode", JsValue::from_handle(node_obj))?;
-    define_readonly_prop(vm, pos, "offset", js_num(0.0))?;
+    define_readonly_prop(vm, pos, "offset", js_num(offset as f64))?;
     define_method(
         vm,
         pos,
@@ -269,6 +285,155 @@ pub(crate) fn doc_caret_position_from_point(
         Box::new(|vm, _this, _args| make_zero_dom_rect(vm)),
     )?;
     Ok(JsValue::from_handle(pos))
+}
+
+fn read_textarea_value(vm: &mut Vm, h: &ElementHandle, node_obj: Handle) -> String {
+    let val_str = get_prop(vm, node_obj, "value")
+        .ok()
+        .filter(|v| !v.is_nullish())
+        .map(|v| vm.format_value(v))
+        .unwrap_or_default();
+    if !val_str.is_empty() {
+        return val_str;
+    }
+    with_doc_dom(vm, h.doc_id, |state| {
+        let slot = state.dom.get_checked(h.slot, h.generation)?;
+        if let Some(v) = slot.attr("value") {
+            return Some(v.to_owned());
+        }
+        let mut out = String::new();
+        for &ch in &slot.children {
+            if let Some(cs) = state.dom.get(ch)
+                && let crate::dom::NodeKind::Text(ref t) = cs.kind
+            {
+                out.push_str(t);
+            }
+        }
+        Some(out)
+    })
+    .ok()
+    .flatten()
+    .unwrap_or_default()
+}
+
+fn textarea_caret_offset_at_point(
+    vm: &mut Vm,
+    h: &ElementHandle,
+    node_obj: Handle,
+    px: f64,
+    py: f64,
+) -> usize {
+    let is_textarea = with_doc_dom(vm, h.doc_id, |state| {
+        state
+            .dom
+            .get_checked(h.slot, h.generation)
+            .and_then(|n| n.tag())
+            .is_some_and(|t| t.eq_ignore_ascii_case("textarea"))
+    })
+    .unwrap_or(false);
+    if !is_textarea {
+        return 0;
+    }
+    let val_str = read_textarea_value(vm, h, node_obj);
+    if val_str.is_empty() {
+        return 0;
+    }
+    let metrics = crate::js::doc_layout_cache::compute_doc_layout_and_styles(
+        vm,
+        h.doc_id,
+        |_dom, tree, styles| {
+            let rect = tree.bounding_client_rect(h.slot, 0.0, 0.0)?;
+            let style = styles.get(&h.slot)?;
+            let pad_l = f64::from(style.padding.left.max(0.0));
+            let pad_t = f64::from(style.padding.top.max(0.0));
+            let pad_r = f64::from(style.padding.right.max(0.0));
+            let borders = style.border_sides.used_widths();
+            let font_size = f64::from(style.font_size.max(1.0));
+            let line_h = f64::from(
+                style
+                    .line_height
+                    .resolve_px(style.font_size, style.font_size * 1.2),
+            )
+            .max(1.0);
+            Some((
+                f64::from(rect.x) + f64::from(borders[3]) + pad_l,
+                f64::from(rect.y) + f64::from(borders[0]) + pad_t,
+                (f64::from(rect.width) - f64::from(borders[3] + borders[1]) - pad_l - pad_r)
+                    .max(1.0),
+                font_size,
+                line_h,
+            ))
+        },
+    )
+    .ok()
+    .flatten();
+    let Some((origin_x, origin_y, content_w, font_size, line_h)) = metrics else {
+        return 0;
+    };
+    let rel_x = px - origin_x;
+    let rel_y = py - origin_y;
+    if rel_y < 0.0 {
+        return 0;
+    }
+    let utf16_len = val_str.encode_utf16().count();
+    let lines = wrap_textarea_lines(&val_str, content_w, font_size);
+    let line_idx = (rel_y / line_h).floor() as usize;
+    if line_idx >= lines.len() {
+        return utf16_len;
+    }
+    let (start_u16, line_text) = &lines[line_idx];
+    if rel_x <= 0.0 {
+        return *start_u16;
+    }
+    let mut acc_x = 0.0;
+    let mut u16_off = *start_u16;
+    for ch in line_text.chars() {
+        let adv = if ch.is_ascii() {
+            font_size * 0.6
+        } else {
+            font_size
+        };
+        if rel_x < acc_x + adv * 0.5 {
+            return u16_off;
+        }
+        acc_x += adv;
+        u16_off += ch.len_utf16();
+    }
+    u16_off
+}
+
+fn wrap_textarea_lines(value: &str, content_w: f64, font_size: f64) -> Vec<(usize, String)> {
+    let mut out = Vec::new();
+    let mut u16_pos = 0usize;
+    for para in value.split('\n') {
+        if para.is_empty() {
+            out.push((u16_pos, String::new()));
+            u16_pos += 1;
+            continue;
+        }
+        let mut cur = String::new();
+        let mut cur_start = u16_pos;
+        let mut cur_w = 0.0;
+        for ch in para.chars() {
+            let adv = if ch.is_ascii() {
+                font_size * 0.6
+            } else {
+                font_size
+            };
+            if !cur.is_empty() && cur_w + adv > content_w {
+                out.push((cur_start, cur));
+                cur = String::new();
+                cur_start = u16_pos;
+                cur_w = 0.0;
+            }
+            cur.push(ch);
+            cur_w += adv;
+            u16_pos += ch.len_utf16();
+        }
+        out.push((cur_start, cur));
+        u16_pos += 1;
+    }
+    out
 }
 
 fn install_navigator_clipboard(vm: &mut Vm, window: Handle) -> EcmaResult<()> {
@@ -466,6 +631,32 @@ mod tests {
             logs,
             vec!["range:true", "pos:true", "vp:1:true", "clip:true"]
         );
+    }
+
+    #[test]
+    fn caret_position_from_point_in_textarea_resolves_offsets() {
+        let logs = run(
+            r#"<html><head><style>
+                body { margin: 0; }
+                textarea { font: 20px/1 monospace; padding: 0; border: 0; margin: 0; width: 200px; height: 200px; display: block; }
+            </style></head><body><textarea id="ta">ABCDE</textarea></body></html>"#,
+            r#"
+            const ta = document.getElementById("ta");
+            const r = ta.getBoundingClientRect();
+            const below = document.caretPositionFromPoint(r.left + r.width * 0.5, r.bottom - 10);
+            const start = document.caretPositionFromPoint(r.left + 1, r.top + 10);
+            const end = document.caretPositionFromPoint(r.left + 190, r.top + 10);
+            ta.value = "かきくけこ";
+            const cjk = document.caretPositionFromPoint(r.left + r.width * 0.5, r.bottom - 10);
+            console.log([
+                below && below.offsetNode === ta && below.offset === 5,
+                start && start.offsetNode === ta && start.offset === 0,
+                end && end.offsetNode === ta && end.offset === 5,
+                cjk && cjk.offsetNode === ta && cjk.offset === 5,
+            ].join(","));
+            "#,
+        );
+        assert_eq!(logs, vec!["true,true,true,true"]);
     }
 
     #[test]

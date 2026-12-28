@@ -52,6 +52,7 @@ mod keyframes_interp_ext;
 mod keyframes_interp_matrix;
 mod list_style_symbols;
 mod longhands;
+mod mask_shorthand;
 mod nesting;
 pub(crate) use nesting::{canonicalize_nested_selector, is_valid_nested_style_selector};
 mod parser;
@@ -98,7 +99,6 @@ mod values_ext;
 mod wide_keywords;
 mod writing_bidi;
 
-pub(crate) use anim_eval::ParserTransitionCutoffGuard;
 pub(crate) use anim_eval::ReadOnlyTransitionsGuard;
 pub use anim_eval_css::{
     ActiveCssAnimationSnapshot, active_css_animations_for_dom, cancel_active_css_animation,
@@ -136,7 +136,7 @@ pub use border_props::{
     Outline, OutlineStyle,
 };
 pub use calc_expr::{CalcId, eval_calc, format_calc};
-pub(crate) use calc_size::canonicalize_calc_size;
+pub(crate) use calc_size::{calc_size_basis, canonicalize_calc_size, eval_calc_size};
 #[cfg(test)]
 pub(crate) use cascade::compute_styles_with_media_and_extra;
 pub use cascade::{
@@ -160,7 +160,7 @@ pub use flex_grid::format_grid_auto_tracks;
 pub use gradient_canon::canonicalize_gradient;
 #[cfg(test)]
 pub(crate) use grid_lines::GridAutoRepeat as TestGridAutoRepeat;
-pub(crate) use grid_lines::{ExpandedGridTracks, GridTrackTemplate};
+pub(crate) use grid_lines::{ExpandedGridTracks, GridTrackTemplate, resolve_named_grid_placement};
 pub(crate) use grid_track_kind::{GridBoundKeyword, GridTrackKind, kind_at};
 pub use image_set::canonicalize_image_set;
 pub(crate) use imports::{
@@ -237,4 +237,4 @@ pub(crate) use units::canonicalize_calc_length;
 pub use values_ext::{
     ImageSetCandidate, SafeAreaInsets, parse_image_set, resolve_env_references, resolve_image_set,
 };
-pub use writing_bidi::{ClearMode, ColumnFill, ColumnSpan, MulticolSpec, WritingMode};
+pub use writing_bidi::{ClearMode, ColumnFill, ColumnSpan, MulticolSpec};

@@ -14,8 +14,7 @@ use crate::layout::{LayoutBox, is_collapsed_select, line_height_px, normalize_wh
 use crate::shaping_metrics::VariableAxisConfig;
 
 use super::backend::{
-    DEFAULT_TEXT_COLOR, MAX_CAPTURE_DIM, VIDEO_POSTER_RGBA, color_with_opacity,
-    draw_raw_rgba_frame, fill_rect_or_rounded,
+    DEFAULT_TEXT_COLOR, MAX_CAPTURE_DIM, color_with_opacity, draw_raw_rgba_frame, paint_img_or_alt,
 };
 use super::border_paint::{ScaledRadii, paint_borders};
 use super::image_paint::{draw_decoded_image_with_fit, draw_raw_rgba_with_fit, paint_border_image};
@@ -177,6 +176,81 @@ const PLACEHOLDER_TEXT_COLOR: Color = Color {
 };
 
 #[allow(clippy::too_many_arguments)]
+pub(super) fn paint_box_media(
+    ctx: &mut RenderContext,
+    b: &LayoutBox,
+    style: Option<&ComputedStyle>,
+    rect: KRect,
+    border_sides: &BorderSides,
+    scale_min: f32,
+    radii: ScaledRadii,
+    resources: &SceneResources<'_, '_, '_>,
+) {
+    if b.is_pseudo {
+        return;
+    }
+    let obj_fit = style.map_or(ObjectFit::Fill, |st| st.object_fit);
+    let obj_pos = style.map_or_else(ObjectPosition::center, |st| st.object_position);
+    let (Some(dom), Some(slot)) = (
+        resources.dom,
+        resources.dom.and_then(|d| d.get(b.slot_index)),
+    ) else {
+        return;
+    };
+    let Some(tag) = slot.tag() else {
+        return;
+    };
+    let [bt, br, bb, bl] = border_sides.used_widths().map(|w| f64::from(w * scale_min));
+    let (pt, pr, pb, pl) = style.map_or((0.0, 0.0, 0.0, 0.0), |st| {
+        (
+            f64::from(st.padding.top.max(0.0) * scale_min),
+            f64::from(st.padding.right.max(0.0) * scale_min),
+            f64::from(st.padding.bottom.max(0.0) * scale_min),
+            f64::from(st.padding.left.max(0.0) * scale_min),
+        )
+    });
+    let content_rect = KRect::new(
+        rect.x0 + bl + pl,
+        rect.y0 + bt + pt,
+        (rect.x1 - br - pr).max(rect.x0 + bl + pl),
+        (rect.y1 - bb - pb).max(rect.y0 + bt + pt),
+    );
+    if tag.eq_ignore_ascii_case("img") {
+        paint_img_or_alt(
+            ctx,
+            slot,
+            b,
+            style,
+            content_rect,
+            obj_fit,
+            obj_pos,
+            scale_min,
+            resources,
+        );
+    } else if tag.eq_ignore_ascii_case("svg") {
+        let svg_color = style.and_then(|st| st.color).or(b.color);
+        paint_svg_box(ctx, dom, b.slot_index, content_rect, svg_color, b.opacity);
+    } else if tag.eq_ignore_ascii_case("video") {
+        paint_video_box(
+            ctx,
+            slot,
+            b.slot_index,
+            content_rect,
+            radii,
+            obj_fit,
+            obj_pos,
+            b.opacity,
+            resources,
+        );
+    } else if tag.eq_ignore_ascii_case("canvas")
+        && let Some(canvas_frames) = resources.canvas_frames
+        && let Some((cw, ch, rgba)) = canvas_frames.get(&b.slot_index)
+    {
+        let _ = draw_raw_rgba_frame(ctx, *cw, *ch, rgba, content_rect, b.opacity);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(super) fn paint_video_box(
     ctx: &mut RenderContext,
     slot: &NodeSlot,
@@ -204,18 +278,8 @@ pub(super) fn paint_video_box(
         && let Some(decoded) = images.peek_resolved(resources.base_url, poster_url)
     {
         draw_decoded_image_with_fit(ctx, &decoded, rect, video_fit, obj_pos, opacity);
-        return;
     }
-    let poster = Color {
-        r: VIDEO_POSTER_RGBA[0],
-        g: VIDEO_POSTER_RGBA[1],
-        b: VIDEO_POSTER_RGBA[2],
-        a: VIDEO_POSTER_RGBA[3],
-    };
-    if let Some(paint) = color_with_opacity(poster, opacity) {
-        ctx.set_paint(paint);
-        fill_rect_or_rounded(ctx, rect, radii);
-    }
+    let _ = radii;
 }
 
 pub(super) fn paint_svg_box(
@@ -306,59 +370,93 @@ pub(super) fn paint_form_control_text(
     if paint_checkable_input(ctx, slot, b, rect, scale_min, resources) {
         return;
     }
-    let Some((text, is_placeholder)) = control_display_text(slot) else {
-        return;
-    };
-    let bw = if b.border_width.is_finite() {
-        b.border_width.max(0.0)
-    } else {
-        0.0
-    };
-    let text_style = resources.styles.and_then(|s| s.get(&b.slot_index));
-    let (pad_l, pad_r, pad_t, pad_b) = if let Some(st) = text_style {
-        let [bt, br, bb, bl] = st.border_sides.used_widths();
-        (
-            f64::from((bl.max(0.0) + st.padding.left.max(0.0)) * scale_min),
-            f64::from((br.max(0.0) + st.padding.right.max(0.0)) * scale_min),
-            f64::from((bt.max(0.0) + st.padding.top.max(0.0)) * scale_min),
-            f64::from((bb.max(0.0) + st.padding.bottom.max(0.0)) * scale_min),
-        )
-    } else {
-        let px = f64::from((bw + 4.0) * scale_min).min(rect.width() * 0.25);
-        let py = f64::from((bw + 2.0) * scale_min).min(rect.height() * 0.25);
-        (px, px, py, py)
-    };
-    let mut text_rect = KRect::new(
-        rect.x0 + pad_l,
-        rect.y0 + pad_t,
-        rect.x1 - pad_r,
-        rect.y1 - pad_b,
-    );
-    if text_rect.width() <= 0.0 || text_rect.height() <= 0.0 {
+    let is_input_button = slot.tag().is_some_and(|t| t.eq_ignore_ascii_case("input"))
+        && slot.attr("type").is_some_and(|ty| {
+            ty.eq_ignore_ascii_case("submit")
+                || ty.eq_ignore_ascii_case("button")
+                || ty.eq_ignore_ascii_case("reset")
+        });
+    if !super::field_layout::is_text_field_slot(slot) && !is_input_button {
         return;
     }
-    if slot.tag().is_some_and(|t| t.eq_ignore_ascii_case("input")) {
-        let font_px = (b.font_size.max(6.0) * scale_min).min(256.0);
-        let text_style = resources.styles.and_then(|s| s.get(&b.slot_index));
-        let axes = VariableAxisConfig::from_css(
-            text_style.map_or(400, |st| st.font_weight),
-            text_style.map_or(100.0, |st| st.font_stretch),
-        )
-        .with_italic(text_style.is_some_and(|st| st.font_italic))
-        .with_optical_size(font_px);
-        let lh = f64::from(line_height_px(resources.font, font_px, axes));
-        if text_rect.height() > lh {
-            let offset = 0.5 * (text_rect.height() - lh);
-            text_rect.y0 += offset;
+    let text_style = resources.styles.and_then(|s| s.get(&b.slot_index));
+    let elem_font = resources.resolve_element_font(b.slot_index, None);
+    let active_font = elem_font.as_ref().or(resources.font);
+    let geom = super::field_layout::compute_field_geometry(
+        slot,
+        b,
+        text_style,
+        rect,
+        scale_min,
+        active_font,
+    );
+    let is_focused = !is_input_button && resources.focused_slot == Some(b.slot_index);
+
+    ctx.push_clip_rect(&geom.text_rect);
+    if is_focused && !geom.selection_rects.is_empty() {
+        let sel_color = resources.selection_bg.unwrap_or(Color {
+            r: 51,
+            g: 144,
+            b: 255,
+            a: 90,
+        });
+        if let Some(paint) = color_with_opacity(sel_color, b.opacity) {
+            ctx.set_paint(paint);
+            for sr in &geom.selection_rects {
+                let shifted = KRect::new(
+                    sr.x0 - geom.scroll_x,
+                    sr.y0 - geom.scroll_y,
+                    sr.x1 - geom.scroll_x,
+                    sr.y1 - geom.scroll_y,
+                );
+                ctx.fill_rect(&shifted);
+            }
         }
     }
-    if is_placeholder {
+    let base_box = if geom.is_placeholder {
         let mut ph_box = b.clone();
         ph_box.color = Some(PLACEHOLDER_TEXT_COLOR);
-        paint_text_box(ctx, text, &ph_box, text_rect, scale_min, resources);
+        Some(ph_box)
     } else {
-        paint_text_box(ctx, text, b, text_rect, scale_min, resources);
+        None
+    };
+    let text_box = base_box.as_ref().unwrap_or(b);
+    for line in &geom.lines {
+        if line.text.is_empty() {
+            continue;
+        }
+        let line_rect = KRect::new(
+            line.x - geom.scroll_x,
+            line.y - geom.scroll_y,
+            line.x + line.width.max(geom.text_rect.width()) - geom.scroll_x,
+            line.y + line.height - geom.scroll_y,
+        );
+        paint_text_box(ctx, &line.text, text_box, line_rect, scale_min, resources);
     }
+    if is_focused {
+        let caret_color = text_style
+            .and_then(|st| st.computed_colors.as_deref())
+            .and_then(|m| m.get("caret-color"))
+            .and_then(|raw| {
+                crate::css::parse_color_ext_with_context(
+                    raw,
+                    crate::css::ColorParseContext::default(),
+                )
+            })
+            .or(b.color)
+            .unwrap_or(DEFAULT_TEXT_COLOR);
+        if let Some(paint) = color_with_opacity(caret_color, b.opacity) {
+            ctx.set_paint(paint);
+            let cr = KRect::new(
+                geom.caret_rect.x0 - geom.scroll_x,
+                geom.caret_rect.y0 - geom.scroll_y,
+                geom.caret_rect.x1 - geom.scroll_x,
+                geom.caret_rect.y1 - geom.scroll_y,
+            );
+            ctx.fill_rect(&cr);
+        }
+    }
+    ctx.pop_clip();
 }
 
 const CONTROL_ACCENT_BLUE: Color = Color {
@@ -467,43 +565,6 @@ fn paint_checkable_input(
         }
     }
     true
-}
-
-fn control_display_text(slot: &NodeSlot) -> Option<(&str, bool)> {
-    let tag = slot.tag()?;
-    let is_input = tag.eq_ignore_ascii_case("input");
-    let is_textarea = tag.eq_ignore_ascii_case("textarea");
-    if !is_input && !is_textarea {
-        return None;
-    }
-    if is_input
-        && let Some(ty) = slot.attr("type")
-        && (ty.eq_ignore_ascii_case("hidden")
-            || ty.eq_ignore_ascii_case("password")
-            || ty.eq_ignore_ascii_case("checkbox")
-            || ty.eq_ignore_ascii_case("radio")
-            || ty.eq_ignore_ascii_case("range")
-            || ty.eq_ignore_ascii_case("color")
-            || ty.eq_ignore_ascii_case("image"))
-    {
-        return None;
-    }
-    if let Some(val) = slot.value.as_deref()
-        && !val.is_empty()
-    {
-        return Some((val, false));
-    }
-    if let Some(val) = slot.attr("value")
-        && !val.is_empty()
-    {
-        return Some((val, false));
-    }
-    if let Some(ph) = slot.attr("placeholder")
-        && !ph.is_empty()
-    {
-        return Some((ph, true));
-    }
-    None
 }
 
 fn paint_collapsed_select(

@@ -187,17 +187,17 @@ pub(super) fn layout_replaced_box(
             let h = nat_ratio
                 .map(|r| w / r)
                 .or(nat_h)
-                .unwrap_or_else(|| default_fallback_h(meta));
+                .unwrap_or_else(|| default_fallback_h(meta, style));
             (w, h)
         }
         (None, Some(h)) => {
             let w = nat_ratio
                 .map(|r| h * r)
                 .or(nat_w)
-                .unwrap_or_else(|| default_fallback_w(meta));
+                .unwrap_or_else(|| default_fallback_w(meta, style));
             (w, h)
         }
-        (None, None) => resolve_auto_auto(nat_w, nat_h, nat_ratio, meta, space, edges),
+        (None, None) => resolve_auto_auto(nat_w, nat_h, nat_ratio, meta, style, space, edges),
     };
 
     clamp_replaced_dimensions(
@@ -311,33 +311,136 @@ fn clamp_replaced_dimensions(
     edges: BoxEdgesResolved,
     space: ConstraintSpace,
 ) {
-    let base_w = space.pct_base_width.unwrap_or(0.0);
-    let base_h = space.pct_base_height.unwrap_or(0.0);
-    let vp_w = space.viewport.width;
-    let vp_h = space.viewport.height;
-    let bb = style.border_box_sizing;
+    let min_w = resolve_stretch_or_limit(style, 0, style.min_width, edges, space, true);
+    let max_w = resolve_stretch_or_limit(style, 1, style.max_width, edges, space, true)
+        .map(|mx| min_w.map_or(mx, |mn| mx.max(mn)));
+    let min_h = resolve_stretch_or_limit(style, 2, style.min_height, edges, space, false);
+    let max_h = resolve_stretch_or_limit(style, 3, style.max_height, edges, space, false)
+        .map(|mx| min_h.map_or(mx, |mn| mx.max(mn)));
 
-    if let Some(max_w) = resolve_limit(style.max_width, base_w, vp_w, vp_h, bb, edges.h_bp())
-        && *content_w > max_w
+    if auto_w
+        && auto_h
+        && let Some(r) = nat_ratio
+        && r.is_finite()
+        && r > 0.0
     {
-        *content_w = max_w;
-        if auto_h && let Some(r) = nat_ratio {
-            *content_h = *content_w / r;
+        clamp_ratio_auto_auto(content_w, content_h, r, min_w, max_w, min_h, max_h);
+        return;
+    }
+
+    clamp_single_axis(
+        content_w, content_h, auto_h, nat_ratio, min_w, max_w, min_h, max_h, true,
+    );
+    clamp_single_axis(
+        content_h, content_w, auto_w, nat_ratio, min_h, max_h, min_w, max_w, false,
+    );
+}
+
+/// Apply the CSS 2.1 §10.4 min/max constraint table for replaced elements with an intrinsic ratio
+/// when both `width` and `height` are `auto`.
+#[allow(clippy::too_many_arguments)]
+fn clamp_ratio_auto_auto(
+    content_w: &mut f32,
+    content_h: &mut f32,
+    r: f32,
+    min_w: Option<f32>,
+    max_w: Option<f32>,
+    min_h: Option<f32>,
+    max_h: Option<f32>,
+) {
+    let w = *content_w;
+    let h = *content_h;
+    let over_w = max_w.filter(|&mx| w > mx);
+    let under_w = min_w.filter(|&mn| w < mn);
+    let over_h = max_h.filter(|&mx| h > mx);
+    let under_h = min_h.filter(|&mn| h < mn);
+
+    match (over_w, under_w, over_h, under_h) {
+        (Some(mx_w), None, Some(mx_h), None) => {
+            if w > 0.0 && h > 0.0 && mx_w / w <= mx_h / h {
+                *content_w = mx_w;
+                *content_h = min_h.map_or(mx_w / r, |mn| (mx_w / r).max(mn));
+            } else {
+                *content_h = mx_h;
+                *content_w = min_w.map_or(mx_h * r, |mn| (mx_h * r).max(mn));
+            }
         }
-    }
-    if let Some(min_w) = resolve_limit(style.min_width, base_w, vp_w, vp_h, bb, edges.h_bp()) {
-        *content_w = content_w.max(min_w);
-    }
-    if let Some(max_h) = resolve_limit(style.max_height, base_h, vp_w, vp_h, bb, edges.v_bp())
-        && *content_h > max_h
-    {
-        *content_h = max_h;
-        if auto_w && let Some(r) = nat_ratio {
-            *content_w = *content_h * r;
+        (None, Some(mn_w), None, Some(mn_h)) => {
+            if w > 0.0 && h > 0.0 && mn_w / w <= mn_h / h {
+                *content_h = mn_h;
+                *content_w = max_w.map_or(mn_h * r, |mx| (mn_h * r).min(mx));
+            } else {
+                *content_w = mn_w;
+                *content_h = max_h.map_or(mn_w / r, |mx| (mn_w / r).min(mx));
+            }
         }
+        (Some(mx_w), None, None, Some(mn_h)) => {
+            *content_w = mx_w;
+            *content_h = mn_h;
+        }
+        (None, Some(mn_w), Some(mx_h), None) => {
+            *content_w = mn_w;
+            *content_h = mx_h;
+        }
+        (Some(mx_w), None, None, None) => {
+            *content_w = mx_w;
+            *content_h = min_h.map_or(mx_w / r, |mn| (mx_w / r).max(mn));
+        }
+        (None, Some(mn_w), None, None) => {
+            *content_w = mn_w;
+            *content_h = max_h.map_or(mn_w / r, |mx| (mn_w / r).min(mx));
+        }
+        (None, None, Some(mx_h), None) => {
+            *content_h = mx_h;
+            *content_w = min_w.map_or(mx_h * r, |mn| (mx_h * r).max(mn));
+        }
+        (None, None, None, Some(mn_h)) => {
+            *content_h = mn_h;
+            *content_w = max_w.map_or(mn_h * r, |mx| (mn_h * r).min(mx));
+        }
+        _ => {}
     }
-    if let Some(min_h) = resolve_limit(style.min_height, base_h, vp_w, vp_h, bb, edges.v_bp()) {
-        *content_h = content_h.max(min_h);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn clamp_single_axis(
+    primary: &mut f32,
+    secondary: &mut f32,
+    secondary_auto: bool,
+    nat_ratio: Option<f32>,
+    min_primary: Option<f32>,
+    max_primary: Option<f32>,
+    min_secondary: Option<f32>,
+    max_secondary: Option<f32>,
+    primary_is_w: bool,
+) {
+    let mut clamped = *primary;
+    if let Some(mx) = max_primary {
+        clamped = clamped.min(mx);
+    }
+    if let Some(mn) = min_primary {
+        clamped = clamped.max(mn);
+    }
+    if clamped != *primary {
+        *primary = clamped;
+        if secondary_auto
+            && let Some(r) = nat_ratio
+            && r.is_finite()
+            && r > 0.0
+        {
+            let mut scaled = if primary_is_w {
+                clamped / r
+            } else {
+                clamped * r
+            };
+            if let Some(mx) = max_secondary {
+                scaled = scaled.min(mx);
+            }
+            if let Some(mn) = min_secondary {
+                scaled = scaled.max(mn);
+            }
+            *secondary = scaled;
+        }
     }
 }
 
@@ -390,25 +493,12 @@ fn resolve_button_content_width(
         }
         _ => intrinsic,
     };
-    let base_w = space.pct_base_width.unwrap_or(0.0);
-    if let Some(max_w) = resolve_limit(
-        style.max_width,
-        base_w,
-        space.viewport.width,
-        space.viewport.height,
-        style.border_box_sizing,
-        edges.h_bp(),
-    ) {
+    let max_w = resolve_stretch_or_limit(style, 1, style.max_width, edges, space, true);
+    if let Some(max_w) = max_w {
         w = w.min(max_w);
     }
-    if let Some(min_w) = resolve_limit(
-        style.min_width,
-        base_w,
-        space.viewport.width,
-        space.viewport.height,
-        style.border_box_sizing,
-        edges.h_bp(),
-    ) {
+    let min_w = resolve_stretch_or_limit(style, 0, style.min_width, edges, space, true);
+    if let Some(min_w) = min_w {
         w = w.max(min_w);
     }
     w.max(0.0)
@@ -470,7 +560,13 @@ fn layout_button_with_children(
         &mut local_oof,
         memo,
     );
-    let content_h = css_h.unwrap_or(inner.height.max(0.0));
+    let mut content_h = css_h.unwrap_or(inner.height.max(0.0));
+    if let Some(min_h) = resolve_stretch_or_limit(style, 2, style.min_height, edges, space, false) {
+        content_h = content_h.max(min_h);
+    }
+    if let Some(max_h) = resolve_stretch_or_limit(style, 3, style.max_height, edges, space, false) {
+        content_h = content_h.min(max_h);
+    }
     let pad_x = edges.border[3] + edges.padding[3];
     let pad_y = edges.border[0] + edges.padding[0];
     let dy = ((content_h - inner.height) * 0.5).max(0.0);
@@ -618,10 +714,12 @@ fn intrinsic_size_from_meta(
             (Some(w), Some(h))
         }
     };
+    let has_no_intrinsic_ratio =
+        is_form_control || matches!(m.kind, ReplacedKind::Iframe | ReplacedKind::Embed);
     let ratio = match style.aspect_ratio {
         Some(ar) if !ar.auto && ar.ratio.is_finite() && ar.ratio > 0.0 => Some(ar.ratio),
         Some(ar) if ar.auto => m.natural_ratio.or(Some(ar.ratio)),
-        _ if is_form_control => None,
+        _ if has_no_intrinsic_ratio => None,
         _ => m.natural_ratio.or_else(|| {
             let (w, h) = (nat_w?, nat_h?);
             let r = w / h;
@@ -636,46 +734,65 @@ fn resolve_auto_auto(
     nat_h: Option<f32>,
     nat_ratio: Option<f32>,
     meta: Option<ReplacedMeta>,
+    style: &ComputedStyle,
     space: ConstraintSpace,
     edges: BoxEdgesResolved,
 ) -> (f32, f32) {
-    let avail_w = (space.available_width.unwrap_or(DEFAULT_REPLACED_WIDTH) - edges.h_bp()).max(0.0);
+    let avail_w =
+        (space.available_width.unwrap_or(DEFAULT_REPLACED_WIDTH) - edges.h_bp() - edges.h_margin())
+            .max(0.0);
     let w = nat_w.unwrap_or_else(|| match (nat_h, nat_ratio) {
         (Some(h), Some(r)) => h * r,
         (None, Some(_)) => {
-            if meta.is_some_and(|m| m.kind == ReplacedKind::Svg) {
+            if meta.is_some_and(|m| matches!(m.kind, ReplacedKind::Svg | ReplacedKind::Img)) {
                 avail_w
             } else {
-                avail_w.min(default_fallback_w(meta))
+                avail_w.min(default_fallback_w(meta, style))
             }
         }
-        _ => default_fallback_w(meta),
+        _ => default_fallback_w(meta, style),
     });
     let h = match (nat_h, nat_ratio) {
         (Some(h), _) => h,
         (None, Some(r)) => w / r,
-        (None, None) => default_fallback_h(meta),
+        (None, None) => default_fallback_h(meta, style),
     };
     (w.max(0.0), h.max(0.0))
 }
 
-fn default_fallback_w(meta: Option<ReplacedMeta>) -> f32 {
+fn default_fallback_w(meta: Option<ReplacedMeta>, style: &ComputedStyle) -> f32 {
     match meta.map(|m| m.kind) {
         Some(ReplacedKind::Input) => 170.0,
         Some(ReplacedKind::Button) => 64.0,
         Some(ReplacedKind::Select) => 120.0,
         Some(ReplacedKind::Textarea) => 160.0,
-        Some(ReplacedKind::Audio | ReplacedKind::Img) => 0.0,
+        Some(ReplacedKind::Audio) => 0.0,
+        Some(ReplacedKind::Img)
+            if !matches!(
+                style.position,
+                crate::css::Position::Absolute | crate::css::Position::Fixed
+            ) =>
+        {
+            0.0
+        }
         _ => DEFAULT_REPLACED_WIDTH,
     }
 }
 
-fn default_fallback_h(meta: Option<ReplacedMeta>) -> f32 {
+fn default_fallback_h(meta: Option<ReplacedMeta>, style: &ComputedStyle) -> f32 {
     match meta.map(|m| m.kind) {
         Some(ReplacedKind::Input | ReplacedKind::Select) => 21.0,
         Some(ReplacedKind::Button) => 22.0,
         Some(ReplacedKind::Textarea) => 36.0,
-        Some(ReplacedKind::Audio | ReplacedKind::Img) => 0.0,
+        Some(ReplacedKind::Audio) => 0.0,
+        Some(ReplacedKind::Img)
+            if !matches!(
+                style.position,
+                crate::css::Position::Absolute | crate::css::Position::Fixed
+            ) =>
+        {
+            0.0
+        }
         _ => DEFAULT_REPLACED_HEIGHT,
     }
 }
@@ -719,6 +836,39 @@ fn resolve_css_dim(
     })
 }
 
+fn resolve_stretch_or_limit(
+    style: &ComputedStyle,
+    bit: u8,
+    len: Length,
+    edges: BoxEdgesResolved,
+    space: ConstraintSpace,
+    horizontal: bool,
+) -> Option<f32> {
+    let base_opt = if horizontal {
+        space.pct_base_width
+    } else {
+        space.pct_base_height
+    };
+    if style.stretch_size_flags & (1 << bit) != 0 {
+        return super::sizing::resolve_stretch_constraint(
+            style, edges, space, base_opt, horizontal,
+        );
+    }
+    let bp = if horizontal {
+        edges.h_bp()
+    } else {
+        edges.v_bp()
+    };
+    resolve_limit(
+        len,
+        base_opt.unwrap_or(0.0),
+        space.viewport.width,
+        space.viewport.height,
+        style.border_box_sizing,
+        bp,
+    )
+}
+
 fn resolve_limit(
     len: Length,
     base: f32,
@@ -733,4 +883,155 @@ fn resolve_limit(
     } else {
         raw.max(0.0)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::layout::tree::Viewport;
+
+    fn test_edges() -> BoxEdgesResolved {
+        BoxEdgesResolved {
+            margin: [1.0, 3.0, 7.0, 9.0],
+            padding: [10.0, 10.0, 10.0, 10.0],
+            border: [3.0, 7.0, 9.0, 11.0],
+        }
+    }
+
+    fn test_space() -> ConstraintSpace {
+        ConstraintSpace {
+            available_width: AvailableSize::Definite(400.0),
+            available_height: AvailableSize::Definite(200.0),
+            pct_base_width: Some(400.0),
+            pct_base_height: Some(200.0),
+            sizing_mode: SizingMode::FitContent,
+            viewport: Viewport::default(),
+        }
+    }
+
+    #[test]
+    fn replaced_minmax_ratio_table_matches_css2_10_4() {
+        let ratio = 200.0 / 150.0;
+        let run = |min_w, max_w, min_h, max_h| {
+            let mut w = 200.0;
+            let mut h = 150.0;
+            clamp_ratio_auto_auto(&mut w, &mut h, ratio, min_w, max_w, min_h, max_h);
+            (w, h)
+        };
+        assert_eq!(run(Some(220.0), None, None, None), (220.0, 165.0));
+        assert_eq!(run(None, None, Some(165.0), None), (220.0, 165.0));
+        assert_eq!(run(Some(240.0), None, Some(165.0), None), (240.0, 180.0));
+        assert_eq!(run(Some(220.0), None, Some(180.0), None), (240.0, 180.0));
+        assert_eq!(run(Some(220.0), None, None, Some(130.0)), (220.0, 130.0));
+        assert_eq!(run(None, Some(180.0), Some(165.0), None), (180.0, 165.0));
+    }
+
+    #[test]
+    fn svg_viewbox_only_img_fills_available_width_minus_margins_and_bp() {
+        let meta = ReplacedMeta {
+            kind: ReplacedKind::Img,
+            attr_width: None,
+            attr_height: None,
+            natural_width: None,
+            natural_height: None,
+            natural_ratio: Some(10.0),
+            has_controls: false,
+            is_check_or_radio: false,
+            text_cols: None,
+            text_rows: None,
+        };
+        let edges = test_edges();
+        let style = ComputedStyle::default();
+        let (w, h) = resolve_auto_auto(
+            None,
+            None,
+            Some(10.0),
+            Some(meta),
+            &style,
+            test_space(),
+            edges,
+        );
+        assert_eq!(w + edges.h_bp(), 388.0);
+        assert_eq!(h + edges.v_bp(), 67.0);
+    }
+
+    #[test]
+    fn img_without_intrinsic_dimensions_falls_back_to_300x150() {
+        let meta = ReplacedMeta {
+            kind: ReplacedKind::Img,
+            attr_width: None,
+            attr_height: None,
+            natural_width: None,
+            natural_height: None,
+            natural_ratio: None,
+            has_controls: false,
+            is_check_or_radio: false,
+            text_cols: None,
+            text_rows: None,
+        };
+        let edges = test_edges();
+        let style = ComputedStyle {
+            position: crate::css::Position::Absolute,
+            ..Default::default()
+        };
+        let (w, h) = resolve_auto_auto(None, None, None, Some(meta), &style, test_space(), edges);
+        assert_eq!(w, 300.0);
+        assert_eq!(h, 150.0);
+    }
+
+    #[test]
+    fn button_with_min_height_centers_text_vertically() {
+        let html = r#"<!doctype html><html><body style="margin:0">
+            <button id="next" style="min-height:40px;padding:0 24px;border:0;font-size:14px">Next</button>
+        </body></html>"#;
+        let dom = crate::dom::parse_html_chunked(html);
+        let styles = crate::css::compute_styles(&dom);
+        let vp = crate::layout::Viewport {
+            width: 300.0,
+            height: 100.0,
+            scroll_x: 0.0,
+            scroll_y: 0.0,
+        };
+        let layout = crate::layout::compute_layout(&dom, &styles, vp);
+        let btn_slot = (0..dom.len() as u32)
+            .find(|&i| dom.get(i).and_then(|s| s.attr("id")) == Some("next"))
+            .expect("next button");
+        let btn = layout.get(btn_slot).expect("btn box");
+        assert!(
+            (btn.bounds.height - 40.0).abs() <= 1.0,
+            "expected button height 40px from min-height, got {}",
+            btn.bounds.height
+        );
+        let run = btn.inline_runs().first().expect("inline run for Next");
+        assert!(
+            run.y > 5.0,
+            "expected Next label vertically centered inside 40px button, got run.y={}",
+            run.y
+        );
+    }
+
+    #[test]
+    fn button_with_children_respects_stretch_min_and_max_constraints() {
+        let html = r#"<!doctype html><html><body style="margin:0">
+            <div style="width:50px;height:50px;">
+                <button id="bh" style="margin:2px 0 3px 0;border:3px solid;padding:2px;width:20px;height:0;min-block-size:stretch;">x</button>
+            </div>
+            <div style="width:50px;height:50px;">
+                <button id="bw" style="margin:0 3px 0 2px;border:3px solid;padding:2px;width:auto;height:20px;max-inline-size:stretch;">very wide button label text</button>
+            </div>
+        </body></html>"#;
+        let dom = crate::dom::parse_html_chunked(html);
+        let styles = crate::css::compute_styles(&dom);
+        let layout = crate::layout::compute_layout(&dom, &styles, Viewport::default());
+        let bh_slot = (0..dom.len() as u32)
+            .find(|&i| dom.get(i).and_then(|s| s.attr("id")) == Some("bh"))
+            .expect("bh");
+        let bw_slot = (0..dom.len() as u32)
+            .find(|&i| dom.get(i).and_then(|s| s.attr("id")) == Some("bw"))
+            .expect("bw");
+        let bh = layout.get(bh_slot).expect("bh box").bounds;
+        let bw = layout.get(bw_slot).expect("bw box").bounds;
+        assert_eq!(bh.height, 45.0);
+        assert_eq!(bw.width, 45.0);
+    }
 }

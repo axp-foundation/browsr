@@ -127,7 +127,9 @@ pub(super) fn build_or_update_doc_layout(
         &mut dirty_slots,
     );
     let mut precomputed_pseudo_styles = None;
-    if style_only
+    let need_cis = styles_or_cache_need_cis(&state.dom, &styles);
+    if !need_cis
+        && style_only
         && !restyle.full_restyle
         && !restyle.box_tree_changed
         && let Some(entry) = prev
@@ -163,6 +165,20 @@ pub(super) fn build_or_update_doc_layout(
     }
     let pseudo_styles = precomputed_pseudo_styles
         .unwrap_or_else(|| compute_pseudo_styles(&state.dom, &styles, env, &interaction_state));
+    if need_cis {
+        return run_cis_layout(
+            doc_id,
+            state,
+            styles,
+            pseudo_styles,
+            vm_font_faces,
+            vm_images,
+            key,
+            structure_epoch,
+            prev_runs,
+            vp,
+        );
+    }
     let child_list_slots: Vec<u32> = child_list_roots.iter().map(|&(s, _)| s).collect();
     let transfer_dirty = if same_layout_inputs && !full_dirty && !restyle.full_restyle {
         self_roots.extend(dirty_slots);
@@ -373,6 +389,63 @@ fn finish_style_only_layout(
         placed,
         layout: None,
         old_paint: prev_old_paint,
+        cached_box_tree: cbt,
+        relayout_runs: prev_runs.saturating_add(1),
+    }
+}
+
+fn styles_or_cache_need_cis(dom: &SlabDom, styles: &StyleMap) -> bool {
+    crate::layout::has_cis_entries(dom)
+        || styles.iter().any(|(_, s)| {
+            s.contain_intrinsic_width.is_auto()
+                || s.contain_intrinsic_height.is_auto()
+                || s.is_size_contained()
+        })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_cis_layout(
+    doc_id: Option<u32>,
+    state: &crate::js::dom_bridge::DomBridgeState,
+    styles: Arc<StyleMap>,
+    pseudo_styles: PseudoStyleMap,
+    vm_font_faces: Option<&FontFaceRegistry>,
+    vm_images: Option<&DecodedImageCache>,
+    key: LayoutCacheKey,
+    structure_epoch: u64,
+    prev_runs: u64,
+    vp: Viewport,
+) -> DocLayoutEntry {
+    let (images, base_url) = if doc_id.is_none() {
+        (
+            state.layout_resources.images.as_deref().or(vm_images),
+            state.base_url.as_deref(),
+        )
+    } else {
+        (vm_images, None)
+    };
+    let pseudos = (!pseudo_styles.is_empty()).then_some(&pseudo_styles);
+    let cis_styles = crate::layout::prepare_cis_styles(&state.dom, &styles);
+    let effective_styles = cis_styles.as_ref().unwrap_or(&styles);
+    let mut cbt = CachedBoxTree::build_with_resources(
+        &state.dom,
+        effective_styles,
+        pseudos,
+        images,
+        base_url,
+    );
+    let placed = run_cached_layout(doc_id, state, effective_styles, vm_font_faces, vp, &mut cbt);
+    let layout = materialize_layout_tree(&cbt, placed.as_ref(), &state.dom, effective_styles, vp);
+    crate::layout::record_cis_from_layout(&state.dom, &styles, &layout);
+    DocLayoutEntry {
+        key,
+        structure_epoch,
+        styles,
+        pseudo_styles,
+        vp,
+        placed,
+        layout: Some(Arc::new(layout)),
+        old_paint: false,
         cached_box_tree: cbt,
         relayout_runs: prev_runs.saturating_add(1),
     }

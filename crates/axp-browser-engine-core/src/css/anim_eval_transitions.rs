@@ -9,6 +9,7 @@ use super::anim_eval_props::{
 };
 use super::cascade_decl::apply_cascaded_declaration;
 use super::keyframes_interp::interpolate_css_value_with_options;
+use super::pseudo_props::PseudoElementKind;
 use super::style_map::FxHashMap;
 use super::transitions::{
     TimingFunction, TransitionBehavior, TransitionSpec, format_timing_function_list,
@@ -108,12 +109,31 @@ const TRANSITIONABLE_PROPS: &[&str] = &[
     "filter",
     "backdrop-filter",
     "clip-path",
+    "color-interpolation-filters",
     "position",
     "box-shadow",
     "text-shadow",
     "visibility",
     "display",
 ];
+
+/// Target identity for a tracked CSS transition.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct TransitionTarget {
+    pub(super) dom_ptr: usize,
+    pub(super) slot_index: u32,
+    pub(super) generation: u32,
+    pub(super) pseudo: Option<PseudoElementKind>,
+}
+
+fn elem_target(dom_ptr: usize, slot_index: u32, generation: u32) -> TransitionTarget {
+    TransitionTarget {
+        dom_ptr,
+        slot_index,
+        generation,
+        pseudo: None,
+    }
+}
 
 /// Snapshot of an active CSS transition exposed to `CSSTransition` JS wrappers.
 #[derive(Clone, Debug)]
@@ -124,6 +144,8 @@ pub struct ActiveTransitionSnapshot {
     pub slot_index: u32,
     /// Generation of the target element.
     pub generation: u32,
+    /// Pseudo-element kind, or `None` for the element itself.
+    pub pseudo: Option<PseudoElementKind>,
     /// Canonical kebab-case CSS property name.
     pub property: String,
     /// Duration in milliseconds.
@@ -150,9 +172,7 @@ pub struct TransitionScrubResult {
 }
 
 struct ActiveTransition {
-    dom_ptr: usize,
-    slot_index: u32,
-    generation: u32,
+    target: TransitionTarget,
     property: String,
     from_val: String,
     to_val: String,
@@ -172,24 +192,22 @@ impl ActiveTransition {
     }
 
     fn progress_at(&self, time_ms: f64) -> f32 {
-        if self.duration_ms <= 0.0 {
-            return self.timing_function.eval(1.0);
-        }
-        if time_ms < self.delay_ms {
-            return self.timing_function.eval(0.0);
-        }
-        if time_ms >= self.delay_ms + self.duration_ms {
-            return self.timing_function.eval(1.0);
-        }
-        let raw = ((time_ms - self.delay_ms) / self.duration_ms).clamp(0.0, 1.0);
+        let raw = if self.duration_ms <= 0.0 || time_ms >= self.delay_ms + self.duration_ms {
+            1.0
+        } else if time_ms < self.delay_ms {
+            0.0
+        } else {
+            ((time_ms - self.delay_ms) / self.duration_ms).clamp(0.0, 1.0)
+        };
         self.timing_function.eval(raw as f32)
     }
 
     fn to_snapshot(&self) -> ActiveTransitionSnapshot {
         ActiveTransitionSnapshot {
-            dom_ptr: self.dom_ptr,
-            slot_index: self.slot_index,
-            generation: self.generation,
+            dom_ptr: self.target.dom_ptr,
+            slot_index: self.target.slot_index,
+            generation: self.target.generation,
+            pseudo: self.target.pseudo,
             property: self.property.clone(),
             duration_ms: self.duration_ms,
             delay_ms: self.delay_ms,
@@ -197,6 +215,10 @@ impl ActiveTransition {
             easing: format_timing_function_list(&[self.timing_function]),
             finished: self.finished,
         }
+    }
+
+    fn matches_prop(&self, target: TransitionTarget, prop: &str) -> bool {
+        self.target == target && self.property == prop
     }
 }
 
@@ -218,23 +240,22 @@ fn spec_matches_values(
         && spec.behavior.eq_bits(&existing.behavior)
 }
 
-fn has_matching_spec(specs: &[TransitionSpec], entry: &ActiveTransition) -> bool {
-    specs.iter().any(|spec| {
+fn spec_covers_property(next: &ComputedStyle, spec_prop: &str, entry_prop: &str) -> bool {
+    spec_prop.eq_ignore_ascii_case(entry_prop)
+        || spec_prop.eq_ignore_ascii_case("all")
+        || logical_to_physical_prop(next, spec_prop).eq_ignore_ascii_case(entry_prop)
+        || (spec_prop.eq_ignore_ascii_case("padding") && entry_prop.starts_with("padding-"))
+        || box_shorthand_sides(spec_prop)
+            .iter()
+            .any(|&s| logical_to_physical_prop(next, s).eq_ignore_ascii_case(entry_prop))
+}
+
+fn has_matching_spec(next: &ComputedStyle, entry: &ActiveTransition) -> bool {
+    next.transitions.iter().any(|spec| {
         !spec.property.eq_ignore_ascii_case("none")
             && spec.duration_ms > 0.0
             && spec.duration_ms + spec.delay_ms > 0.0
-            && (spec.property.eq_ignore_ascii_case(&entry.property)
-                || spec.property.eq_ignore_ascii_case("all")
-                || (spec.property.eq_ignore_ascii_case("padding")
-                    && entry.property.starts_with("padding-"))
-                || (spec.property.eq_ignore_ascii_case("padding-inline")
-                    && entry.property.starts_with("padding-inline-"))
-                || (spec.property.eq_ignore_ascii_case("padding-block")
-                    && entry.property.starts_with("padding-block-"))
-                || (spec.property.eq_ignore_ascii_case("margin-inline")
-                    && entry.property.starts_with("margin-inline-"))
-                || (spec.property.eq_ignore_ascii_case("margin-block")
-                    && entry.property.starts_with("margin-block-")))
+            && spec_covers_property(next, &spec.property, &entry.property)
             && (f64::from(spec.duration_ms.max(0.0)) - entry.duration_ms).abs() < 1e-6
             && (f64::from(spec.delay_ms) - entry.delay_ms).abs() < 1e-6
             && spec.timing_function.eq_bits(&entry.timing_function)
@@ -249,9 +270,7 @@ fn has_matching_spec(specs: &[TransitionSpec], entry: &ActiveTransition) -> bool
 /// or `None` if a fresh transition was recorded.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn record_or_sample_transition(
-    dom_ptr: usize,
-    slot_index: u32,
-    generation: u32,
+    target: TransitionTarget,
     property: &str,
     from_val: &str,
     to_val: &str,
@@ -260,23 +279,19 @@ pub(super) fn record_or_sample_transition(
 ) -> Option<f32> {
     ACTIVE_TRANSITIONS.with(|cell| {
         let mut list = cell.borrow_mut();
-        if let Some(existing) = list.iter().find(|e| {
-            e.dom_ptr == dom_ptr
-                && e.slot_index == slot_index
-                && e.generation == generation
-                && e.property == property
-        }) && spec_matches_values(existing, from_val, to_val, spec)
-        {
-            if existing.finished {
-                return Some(1.0);
+        let existing_pos = list.iter().position(|e| e.matches_prop(target, property));
+        if let Some(pos) = existing_pos {
+            let ex = &list[pos];
+            if spec_matches_values(ex, from_val, to_val, spec) {
+                return Some(if ex.finished {
+                    1.0
+                } else {
+                    ex.progress_at(ex.current_time_ms)
+                });
             }
-            return Some(existing.progress_at(existing.current_time_ms));
         }
-
         let entry = ActiveTransition {
-            dom_ptr,
-            slot_index,
-            generation,
+            target,
             property: property.to_owned(),
             from_val: from_val.to_owned(),
             to_val: to_val.to_owned(),
@@ -289,20 +304,12 @@ pub(super) fn record_or_sample_transition(
             scrubbed: false,
             finished: false,
         };
-        if let Some(pos) = list.iter().position(|e| {
-            e.dom_ptr == dom_ptr
-                && e.slot_index == slot_index
-                && e.generation == generation
-                && e.property == property
-        }) {
+        if let Some(pos) = existing_pos {
             list[pos] = entry;
         } else {
             if list.len() >= MAX_ACTIVE_TRANSITIONS {
-                if let Some(fin_pos) = list.iter().position(|e| e.finished) {
-                    list.remove(fin_pos);
-                } else {
-                    list.remove(0);
-                }
+                let rm = list.iter().position(|e| e.finished).unwrap_or(0);
+                list.remove(rm);
             }
             list.push(entry);
         }
@@ -322,9 +329,7 @@ pub(super) struct TransitionOverride {
 
 /// Return active (non-finished) transition overrides matching `next` for an element.
 pub(super) fn matching_active_overrides(
-    dom_ptr: usize,
-    slot_index: u32,
-    generation: u32,
+    target: TransitionTarget,
     next: &ComputedStyle,
     next_custom: &FxHashMap<String, String>,
     next_sizing: &FxHashMap<String, String>,
@@ -333,22 +338,20 @@ pub(super) fn matching_active_overrides(
         let list = cell.borrow();
         let mut out = Vec::new();
         for e in list.iter() {
-            if e.dom_ptr != dom_ptr
-                || e.slot_index != slot_index
-                || e.generation != generation
-                || e.finished
-            {
+            if e.target != target || e.finished {
                 continue;
             }
             let current_target = if e.property.starts_with("--") {
                 next_custom.get(&e.property).cloned()
-            } else if let Some(kw) = next_sizing.get(&e.property) {
-                Some(kw.clone())
+            } else if is_sizing_prop(&e.property) {
+                sizing_kw_override(next_sizing, next, &e.property)
+                    .map(str::to_owned)
+                    .or_else(|| extract_computed_prop(next, &e.property))
             } else {
                 extract_computed_prop(next, &e.property)
             };
             if current_target.as_deref() == Some(e.to_val.as_str())
-                && (e.scrubbed || has_matching_spec(&next.transitions, e))
+                && (e.scrubbed || has_matching_spec(next, e))
             {
                 out.push(TransitionOverride {
                     property: e.property.clone(),
@@ -364,15 +367,12 @@ pub(super) fn matching_active_overrides(
     })
 }
 
-/// Return whether an element currently has any non-finished tracked CSS transition.
-pub(super) fn has_active_transition(dom_ptr: usize, slot_index: u32, generation: u32) -> bool {
+/// Return whether an element or pseudo-element has any non-finished tracked CSS transition.
+pub(super) fn has_active_transition(target: TransitionTarget) -> bool {
     ACTIVE_TRANSITIONS.with(|cell| {
-        cell.borrow().iter().any(|e| {
-            e.dom_ptr == dom_ptr
-                && e.slot_index == slot_index
-                && e.generation == generation
-                && !e.finished
-        })
+        cell.borrow()
+            .iter()
+            .any(|e| e.target == target && !e.finished)
     })
 }
 
@@ -382,7 +382,7 @@ pub fn active_transitions_for_dom(dom_ptr: usize) -> Vec<ActiveTransitionSnapsho
     ACTIVE_TRANSITIONS.with(|cell| {
         cell.borrow()
             .iter()
-            .filter(|e| e.dom_ptr == dom_ptr && !e.finished)
+            .filter(|e| e.target.dom_ptr == dom_ptr && !e.finished)
             .map(ActiveTransition::to_snapshot)
             .collect()
     })
@@ -399,9 +399,9 @@ pub fn active_transitions_for_element(
         cell.borrow()
             .iter()
             .filter(|e| {
-                e.dom_ptr == dom_ptr
-                    && e.slot_index == slot_index
-                    && e.generation == generation
+                e.target.dom_ptr == dom_ptr
+                    && e.target.slot_index == slot_index
+                    && e.target.generation == generation
                     && !e.finished
             })
             .map(ActiveTransition::to_snapshot)
@@ -417,15 +417,11 @@ pub fn get_active_transition_time(
     generation: u32,
     property: &str,
 ) -> Option<f64> {
+    let target = elem_target(dom_ptr, slot_index, generation);
     ACTIVE_TRANSITIONS.with(|cell| {
         cell.borrow()
             .iter()
-            .find(|e| {
-                e.dom_ptr == dom_ptr
-                    && e.slot_index == slot_index
-                    && e.generation == generation
-                    && e.property == property
-            })
+            .find(|e| e.matches_prop(target, property))
             .map(|e| e.current_time_ms)
     })
 }
@@ -439,34 +435,24 @@ pub fn set_active_transition_time(
     property: &str,
     time_ms: f64,
 ) -> Option<TransitionScrubResult> {
+    let target = elem_target(dom_ptr, slot_index, generation);
     ACTIVE_TRANSITIONS.with(|cell| {
         let mut list = cell.borrow_mut();
-        let entry = list.iter_mut().find(|e| {
-            e.dom_ptr == dom_ptr
-                && e.slot_index == slot_index
-                && e.generation == generation
-                && e.property == property
-        })?;
+        let entry = list.iter_mut().find(|e| e.matches_prop(target, property))?;
         entry.current_time_ms = time_ms;
         entry.scrubbed = true;
-        let end_ms = entry.end_time_ms();
-        let elapsed_time_s = entry.duration_ms / 1000.0;
-        if time_ms >= end_ms {
-            let just_finished = !entry.finished;
-            entry.finished = true;
-            Some(TransitionScrubResult {
-                just_finished,
-                elapsed_time_s,
-                play_state: "finished",
-            })
+        let was_finished = entry.finished;
+        entry.finished = time_ms >= entry.end_time_ms();
+        let play_state = if entry.finished {
+            "finished"
         } else {
-            entry.finished = false;
-            Some(TransitionScrubResult {
-                just_finished: false,
-                elapsed_time_s,
-                play_state: "running",
-            })
-        }
+            "running"
+        };
+        Some(TransitionScrubResult {
+            just_finished: entry.finished && !was_finished,
+            elapsed_time_s: entry.duration_ms / 1000.0,
+            play_state,
+        })
     })
 }
 
@@ -478,15 +464,11 @@ pub fn finish_active_transition(
     generation: u32,
     property: &str,
 ) -> Option<TransitionScrubResult> {
+    let target = elem_target(dom_ptr, slot_index, generation);
     let end_ms = ACTIVE_TRANSITIONS.with(|cell| {
         cell.borrow()
             .iter()
-            .find(|e| {
-                e.dom_ptr == dom_ptr
-                    && e.slot_index == slot_index
-                    && e.generation == generation
-                    && e.property == property
-            })
+            .find(|e| e.matches_prop(target, property))
             .map(ActiveTransition::end_time_ms)
     })?;
     set_active_transition_time(dom_ptr, slot_index, generation, property, end_ms)
@@ -494,21 +476,16 @@ pub fn finish_active_transition(
 
 /// Cancel and remove a tracked CSS transition.
 pub fn cancel_active_transition(dom_ptr: usize, slot_index: u32, generation: u32, property: &str) {
+    let target = elem_target(dom_ptr, slot_index, generation);
     ACTIVE_TRANSITIONS.with(|cell| {
-        cell.borrow_mut().retain(|e| {
-            !(e.dom_ptr == dom_ptr
-                && e.slot_index == slot_index
-                && e.generation == generation
-                && e.property == property)
-        });
+        cell.borrow_mut()
+            .retain(|e| !e.matches_prop(target, property));
     });
 }
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn apply_matching_transitions(
-    dom_ptr: usize,
-    slot_index: u32,
-    generation: u32,
+    target: TransitionTarget,
     prev: &ComputedStyle,
     next: &ComputedStyle,
     prev_custom: &FxHashMap<String, String>,
@@ -518,6 +495,7 @@ pub(super) fn apply_matching_transitions(
     out: &mut ComputedStyle,
     mut flags: InheritedFlags,
 ) {
+    let mut seen_phys: Vec<String> = Vec::new();
     for spec in &next.transitions {
         if spec.property.eq_ignore_ascii_case("none")
             || spec.duration_ms <= 0.0
@@ -526,21 +504,24 @@ pub(super) fn apply_matching_transitions(
             continue;
         }
         let eased = transition_initial_progress(spec);
-        if spec.property.eq_ignore_ascii_case("all") {
-            let has_bg_pos_axis_only = |s: &ComputedStyle| {
-                s.background_longhands.as_deref().is_some_and(|l| {
-                    l.position.is_none() && (l.position_x.is_some() || l.position_y.is_some())
-                })
+        let mut run = |prop: &str| {
+            let expanded = box_shorthand_sides(prop);
+            let target_props: &[&str] = if expanded.is_empty() {
+                std::slice::from_ref(&prop)
+            } else {
+                expanded
             };
-            let skip_bg_pos = has_bg_pos_axis_only(prev) || has_bg_pos_axis_only(next);
-            for &prop in TRANSITIONABLE_PROPS {
-                if prop == "background-position" && skip_bg_pos {
+            for &tp in target_props {
+                let phys = if tp.starts_with("--") {
+                    tp
+                } else {
+                    logical_to_physical_prop(next, tp)
+                };
+                if seen_phys.iter().any(|p| p == phys) {
                     continue;
                 }
-                apply_single_transition(
-                    dom_ptr,
-                    slot_index,
-                    generation,
+                if apply_single_transition(
+                    target,
                     prev,
                     next,
                     prev_custom,
@@ -550,27 +531,27 @@ pub(super) fn apply_matching_transitions(
                     out,
                     &mut flags,
                     spec,
-                    prop,
+                    tp,
                     eased,
-                );
+                ) {
+                    seen_phys.push(phys.to_owned());
+                }
+            }
+        };
+        if spec.property.eq_ignore_ascii_case("all") {
+            let has_axis_only = |s: &ComputedStyle| {
+                s.background_longhands.as_deref().is_some_and(|l| {
+                    l.position.is_none() && (l.position_x.is_some() || l.position_y.is_some())
+                })
+            };
+            let skip_bg_pos = has_axis_only(prev) || has_axis_only(next);
+            for &prop in TRANSITIONABLE_PROPS {
+                if prop != "background-position" || !skip_bg_pos {
+                    run(prop);
+                }
             }
         } else {
-            apply_single_transition(
-                dom_ptr,
-                slot_index,
-                generation,
-                prev,
-                next,
-                prev_custom,
-                next_custom,
-                prev_sizing,
-                next_sizing,
-                out,
-                &mut flags,
-                spec,
-                spec.property.as_str(),
-                eased,
-            );
+            run(spec.property.as_str());
         }
     }
 }
@@ -680,11 +661,32 @@ fn store_transition_value(
     }
 }
 
+fn retarget_from_active(
+    target: TransitionTarget,
+    phys: &str,
+    from_val: &str,
+    to_val: &str,
+) -> Option<String> {
+    ACTIVE_TRANSITIONS.with(|cell| {
+        let list = cell.borrow();
+        let e = list.iter().find(|e| e.matches_prop(target, phys))?;
+        if e.finished || e.to_val != from_val || e.to_val == to_val {
+            return None;
+        }
+        let p = e.progress_at(e.current_time_ms);
+        Some(interpolate_css_value_with_options(
+            phys,
+            &e.from_val,
+            &e.to_val,
+            p,
+            e.allow_keywords,
+        ))
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 fn apply_single_transition(
-    dom_ptr: usize,
-    slot_index: u32,
-    generation: u32,
+    target: TransitionTarget,
     prev: &ComputedStyle,
     next: &ComputedStyle,
     prev_custom: &FxHashMap<String, String>,
@@ -696,101 +698,86 @@ fn apply_single_transition(
     spec: &TransitionSpec,
     prop: &str,
     eased: f32,
-) {
-    let expanded = box_shorthand_sides(prop);
-    if !expanded.is_empty() {
-        for &side in expanded {
-            apply_single_transition(
-                dom_ptr,
-                slot_index,
-                generation,
-                prev,
-                next,
-                prev_custom,
-                next_custom,
-                prev_sizing,
-                next_sizing,
-                out,
-                flags,
-                spec,
-                side,
-                eased,
-            );
-        }
-        return;
-    }
+) -> bool {
     if prop.starts_with("--") {
         if let (Some(f), Some(t)) = (prev_custom.get(prop), next_custom.get(prop))
             && f != t
         {
             let ak = next.interpolate_size_allow_keywords;
-            let p =
-                record_or_sample_transition(dom_ptr, slot_index, generation, prop, f, t, spec, ak)
-                    .unwrap_or(eased);
+            let p = record_or_sample_transition(target, prop, f, t, spec, ak).unwrap_or(eased);
             apply_interpolated_transition(out, flags, prop, f, t, p, ak);
+            return true;
         }
-        return;
+        return false;
     }
     if is_discrete_prop(prop) && spec.behavior == TransitionBehavior::Normal {
-        return;
+        return false;
     }
+    let phys = logical_to_physical_prop(next, prop);
     let (Some(mut from_val), Some(mut to_val)) = (
-        extract_computed_prop(prev, prop),
-        extract_computed_prop(next, prop),
+        extract_computed_prop(prev, phys),
+        extract_computed_prop(next, phys),
     ) else {
-        return;
+        return false;
     };
     if is_sizing_prop(prop) {
-        if let Some(kw) = prev_sizing
-            .get(prop)
-            .map(String::as_str)
-            .or_else(|| stretch_size_override(prev, prop))
-        {
-            from_val = kw.to_owned();
+        if let Some(k) = sizing_kw_override(prev_sizing, prev, prop) {
+            from_val = k.to_owned();
         }
-        if let Some(kw) = next_sizing
-            .get(prop)
-            .map(String::as_str)
-            .or_else(|| stretch_size_override(next, prop))
-        {
-            to_val = kw.to_owned();
+        if let Some(k) = sizing_kw_override(next_sizing, next, prop) {
+            to_val = k.to_owned();
         }
     }
     if from_val == to_val {
-        return;
+        return false;
     }
     let ak = next.interpolate_size_allow_keywords;
     if spec.behavior == TransitionBehavior::Normal
         && is_non_interpolable_keyword_transition(prop, &from_val, &to_val, ak)
     {
-        return;
+        return false;
     }
-    let p = record_or_sample_transition(
-        dom_ptr, slot_index, generation, prop, &from_val, &to_val, spec, ak,
-    )
-    .unwrap_or(eased);
-    let val = if prop == "object-view-box" {
+    if let Some(mid) = retarget_from_active(target, phys, &from_val, &to_val) {
+        from_val = mid;
+    }
+    let p =
+        record_or_sample_transition(target, phys, &from_val, &to_val, spec, ak).unwrap_or(eased);
+    let val = if phys == "object-view-box" {
         super::values::try_interp_object_view_box(&from_val, &to_val, p)
-            .unwrap_or_else(|| interpolate_css_value_with_options(prop, &from_val, &to_val, p, ak))
+            .unwrap_or_else(|| interpolate_css_value_with_options(phys, &from_val, &to_val, p, ak))
     } else {
-        interpolate_css_value_with_options(prop, &from_val, &to_val, p, ak)
+        interpolate_css_value_with_options(phys, &from_val, &to_val, p, ak)
     };
-    store_transition_value(prev, out, flags, prop, &from_val, val, ak);
+    store_transition_value(prev, out, flags, phys, &from_val, val, ak);
+    true
 }
 
-fn stretch_size_override(style: &ComputedStyle, prop: &str) -> Option<&'static str> {
-    let bit = match logical_to_physical_sizing(style, prop) {
-        "min-width" => 1u8 << 0,
-        "max-width" => 1u8 << 1,
-        "min-height" => 1u8 << 2,
-        "max-height" => 1u8 << 3,
-        _ => return None,
+fn sizing_kw_override<'a>(
+    map: &'a FxHashMap<String, String>,
+    style: &ComputedStyle,
+    prop: &str,
+) -> Option<&'a str> {
+    let v = style.writing_mode.is_vertical();
+    let alt = match (prop, v) {
+        ("width", false) | ("height", true) => Some("inline-size"),
+        ("height", false) | ("width", true) => Some("block-size"),
+        ("min-width", false) | ("min-height", true) => Some("min-inline-size"),
+        ("min-height", false) | ("min-width", true) => Some("min-block-size"),
+        ("max-width", false) | ("max-height", true) => Some("max-inline-size"),
+        ("max-height", false) | ("max-width", true) => Some("max-block-size"),
+        _ => None,
     };
-    (style.stretch_size_flags & bit != 0).then_some("stretch")
+    let phys = logical_to_physical_sizing(style, prop);
+    map.get(prop)
+        .or_else(|| (phys != prop).then(|| map.get(phys)).flatten())
+        .or_else(|| alt.and_then(|l| map.get(l)))
+        .map(String::as_str)
+        .or_else(|| super::anim_eval_css::stretch_size_override(style, prop))
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::anim_eval_css::stretch_size_override;
     use super::*;
 
     #[test]
@@ -808,21 +795,22 @@ mod tests {
             ..spec_a.clone()
         };
 
+        let t = elem_target(dom_ptr, 1, 1);
         assert_eq!(
-            record_or_sample_transition(dom_ptr, 1, 1, "opacity", "0", "1", &spec_a, false),
+            record_or_sample_transition(t, "opacity", "0", "1", &spec_a, false),
             None
         );
         assert_eq!(
-            record_or_sample_transition(dom_ptr, 1, 1, "opacity", "0", "1", &spec_a, false),
+            record_or_sample_transition(t, "opacity", "0", "1", &spec_a, false),
             Some(0.3)
         );
         // Same to_val with a different delay must start a fresh transition.
         assert_eq!(
-            record_or_sample_transition(dom_ptr, 1, 1, "opacity", "0", "1", &spec_b, false),
+            record_or_sample_transition(t, "opacity", "0", "1", &spec_b, false),
             None
         );
         assert_eq!(
-            record_or_sample_transition(dom_ptr, 1, 1, "opacity", "0", "1", &spec_b, false),
+            record_or_sample_transition(t, "opacity", "0", "1", &spec_b, false),
             Some(0.6)
         );
 
@@ -832,24 +820,21 @@ mod tests {
             ..ComputedStyle::default()
         };
         let empty = FxHashMap::default();
-        assert!(
-            matching_active_overrides(dom_ptr, 1, 1, &next_changed_spec, &empty, &empty).is_empty()
-        );
+        assert!(matching_active_overrides(t, &next_changed_spec, &empty, &empty).is_empty());
 
         let next_matching = ComputedStyle {
             opacity: 1.0,
             transitions: vec![spec_b],
             ..ComputedStyle::default()
         };
-        let ovs = matching_active_overrides(dom_ptr, 1, 1, &next_matching, &empty, &empty);
+        let ovs = matching_active_overrides(t, &next_matching, &empty, &empty);
         assert_eq!(ovs.len(), 1);
         assert!((ovs[0].eased - 0.6).abs() < 1e-4);
 
         // Scrubbing via JS overrides even if next.transitions no longer matches.
         let scrub = set_active_transition_time(dom_ptr, 1, 1, "opacity", 20_000.0);
         assert!(scrub.is_some());
-        let scrubbed_ovs =
-            matching_active_overrides(dom_ptr, 1, 1, &next_changed_spec, &empty, &empty);
+        let scrubbed_ovs = matching_active_overrides(t, &next_changed_spec, &empty, &empty);
         assert_eq!(scrubbed_ovs.len(), 1);
         assert!((scrubbed_ovs[0].eased - 0.8).abs() < 1e-4);
 
@@ -999,9 +984,7 @@ mod tests {
         let mut out = next.clone();
         let empty = FxHashMap::default();
         apply_matching_transitions(
-            0xBEEF,
-            1,
-            1,
+            elem_target(0xBEEF, 1, 1),
             &prev,
             &next,
             &empty,
@@ -1045,9 +1028,7 @@ mod tests {
         let mut out = next.clone();
         let empty = FxHashMap::default();
         apply_matching_transitions(
-            0xBEEF,
-            2,
-            1,
+            elem_target(0xBEEF, 2, 1),
             &prev,
             &next,
             &empty,
@@ -1091,9 +1072,7 @@ mod tests {
         let mut out = next.clone();
         let empty = FxHashMap::default();
         apply_matching_transitions(
-            0xC0DE,
-            3,
-            1,
+            elem_target(0xC0DE, 3, 1),
             &prev,
             &next,
             &empty,
@@ -1107,6 +1086,286 @@ mod tests {
             extract_computed_prop(&out, "background-image").as_deref(),
             Some("url(\"support/two.gif\")")
         );
-        assert!(!has_active_transition(0xC0DE, 3, 1));
+        assert!(!has_active_transition(elem_target(0xC0DE, 3, 1)));
+    }
+
+    #[test]
+    fn logical_transition_updates_on_writing_mode_change() {
+        use super::super::types::Length;
+        use super::super::writing_bidi::WritingMode;
+        let empty = FxHashMap::default();
+        let make_spec = |prop: &str| TransitionSpec {
+            property: prop.to_owned(),
+            duration_ms: 10_000.0,
+            delay_ms: -5_000.0,
+            timing_function: TimingFunction::Linear,
+            behavior: TransitionBehavior::Normal,
+        };
+
+        // Case 1: increased interpolating properties on writing-mode change.
+        let prev1 = ComputedStyle {
+            width: Length::Px(0.0),
+            height: Length::Px(200.0),
+            ..ComputedStyle::default()
+        };
+        let next1 = ComputedStyle {
+            writing_mode: WritingMode::VerticalRl,
+            width: Length::Px(100.0),
+            height: Length::Px(200.0),
+            transitions: vec![make_spec("block-size"), make_spec("height")],
+            ..ComputedStyle::default()
+        };
+        let mut out1 = next1.clone();
+        apply_matching_transitions(
+            elem_target(0xB001, 1, 1),
+            &prev1,
+            &next1,
+            &empty,
+            &empty,
+            &empty,
+            &empty,
+            &mut out1,
+            InheritedFlags::default(),
+        );
+        assert_eq!(
+            extract_computed_prop(&out1, "width").as_deref(),
+            Some("50px")
+        );
+
+        // Case 2: decreased interpolating properties retargets running width transition.
+        let _ = record_or_sample_transition(
+            elem_target(0xB002, 2, 1),
+            "width",
+            "100px",
+            "500px",
+            &make_spec("width"),
+            false,
+        );
+        let prev2 = ComputedStyle {
+            width: Length::Px(500.0),
+            height: Length::Px(200.0),
+            ..ComputedStyle::default()
+        };
+        let next2 = ComputedStyle {
+            writing_mode: WritingMode::VerticalRl,
+            width: Length::Px(200.0),
+            height: Length::Px(100.0),
+            transitions: vec![make_spec("width"), make_spec("block-size")],
+            ..ComputedStyle::default()
+        };
+        let mut out2 = next2.clone();
+        apply_matching_transitions(
+            elem_target(0xB002, 2, 1),
+            &prev2,
+            &next2,
+            &empty,
+            &empty,
+            &empty,
+            &empty,
+            &mut out2,
+            InheritedFlags::default(),
+        );
+        assert_eq!(
+            extract_computed_prop(&out2, "width").as_deref(),
+            Some("250px")
+        );
+    }
+
+    #[test]
+    fn logical_transition_updates_on_direction_change() {
+        use crate::text_shaping::TextDirection;
+        let empty = FxHashMap::default();
+        let spec = TransitionSpec {
+            property: "margin-inline-start".to_owned(),
+            duration_ms: 10_000.0,
+            delay_ms: -5_000.0,
+            timing_function: TimingFunction::Linear,
+            behavior: TransitionBehavior::Normal,
+        };
+        let mut prev = ComputedStyle::default();
+        prev.margin.left = 100.0;
+        let mut next = ComputedStyle {
+            direction: Some(TextDirection::Rtl),
+            transitions: vec![spec],
+            ..ComputedStyle::default()
+        };
+        next.margin.left = 200.0;
+        next.margin.right = 100.0;
+        let mut out = next.clone();
+        apply_matching_transitions(
+            elem_target(0xB003, 3, 1),
+            &prev,
+            &next,
+            &empty,
+            &empty,
+            &empty,
+            &empty,
+            &mut out,
+            InheritedFlags::default(),
+        );
+        assert_eq!(
+            extract_computed_prop(&out, "margin-right").as_deref(),
+            Some("50px")
+        );
+        assert_eq!(
+            extract_computed_prop(&out, "margin-left").as_deref(),
+            Some("200px")
+        );
+    }
+
+    #[test]
+    fn padding_inline_matches_physical_active_override() {
+        let empty = FxHashMap::default();
+        let spec = TransitionSpec {
+            property: "padding-inline".to_owned(),
+            duration_ms: 1_000.0,
+            delay_ms: -300.0,
+            timing_function: TimingFunction::Linear,
+            behavior: TransitionBehavior::Normal,
+        };
+        let mut prev = ComputedStyle::default();
+        prev.padding.left = 10.0;
+        prev.padding.right = 10.0;
+        let mut next = ComputedStyle {
+            transitions: vec![spec],
+            ..ComputedStyle::default()
+        };
+        next.padding.left = 20.0;
+        next.padding.right = 20.0;
+        let mut out = next.clone();
+        apply_matching_transitions(
+            elem_target(0xB004, 4, 1),
+            &prev,
+            &next,
+            &empty,
+            &empty,
+            &empty,
+            &empty,
+            &mut out,
+            InheritedFlags::default(),
+        );
+        let overrides = matching_active_overrides(elem_target(0xB004, 4, 1), &next, &empty, &empty);
+        assert_eq!(overrides.len(), 2);
+        assert!(overrides.iter().any(|o| o.property == "padding-left"));
+        assert!(overrides.iter().any(|o| o.property == "padding-right"));
+    }
+
+    #[test]
+    fn transition_all_reads_logical_sizing_keywords() {
+        use super::super::types::Length;
+        let empty = FxHashMap::default();
+        let mut prev_sizing = FxHashMap::default();
+        prev_sizing.insert("inline-size".to_owned(), "max-content".to_owned());
+        let mut next_sizing = FxHashMap::default();
+        next_sizing.insert("min-block-size".to_owned(), "min-content".to_owned());
+        let prev = ComputedStyle {
+            min_height: Length::Px(200.0),
+            ..ComputedStyle::default()
+        };
+        let next = ComputedStyle {
+            interpolate_size_allow_keywords: true,
+            transitions: vec![TransitionSpec {
+                property: "all".to_owned(),
+                duration_ms: 1_000.0,
+                delay_ms: -500.0,
+                timing_function: TimingFunction::Linear,
+                behavior: TransitionBehavior::Normal,
+            }],
+            ..ComputedStyle::default()
+        };
+        let mut out = next.clone();
+        apply_matching_transitions(
+            elem_target(0xB005, 5, 1),
+            &prev,
+            &next,
+            &empty,
+            &empty,
+            &prev_sizing,
+            &next_sizing,
+            &mut out,
+            InheritedFlags::default(),
+        );
+        assert_eq!(
+            sizing_kw_override(&prev_sizing, &prev, "width"),
+            Some("max-content")
+        );
+        assert_eq!(
+            sizing_kw_override(&next_sizing, &next, "min-height"),
+            Some("min-content")
+        );
+        assert_eq!(
+            out.computed_colors
+                .as_deref()
+                .and_then(|m| m.get("min-height"))
+                .map(String::as_str),
+            Some("calc-size(min-content, 100px + size * 0.5)")
+        );
+    }
+
+    #[test]
+    fn pseudo_element_transitions_do_not_collide_with_owner_element() {
+        let dom_ptr = 0xCAFE_1234_usize;
+        let spec = TransitionSpec {
+            property: "background-color".to_owned(),
+            duration_ms: 100_000.0,
+            timing_function: TimingFunction::Linear,
+            delay_ms: 0.0,
+            behavior: TransitionBehavior::Normal,
+        };
+        let owner = elem_target(dom_ptr, 7, 1);
+        let before = TransitionTarget {
+            pseudo: Some(PseudoElementKind::Before),
+            ..owner
+        };
+        let after = TransitionTarget {
+            pseudo: Some(PseudoElementKind::After),
+            ..owner
+        };
+        assert_eq!(
+            record_or_sample_transition(
+                owner,
+                "background-color",
+                "rgb(0, 0, 0)",
+                "rgb(255, 255, 255)",
+                &spec,
+                false
+            ),
+            None
+        );
+        assert_eq!(
+            record_or_sample_transition(
+                before,
+                "background-color",
+                "rgb(0, 0, 0)",
+                "rgb(255, 0, 0)",
+                &spec,
+                false
+            ),
+            None
+        );
+        assert_eq!(
+            record_or_sample_transition(
+                after,
+                "background-color",
+                "rgb(0, 0, 0)",
+                "rgb(0, 0, 255)",
+                &spec,
+                false
+            ),
+            None
+        );
+        let snaps = active_transitions_for_element(dom_ptr, 7, 1);
+        assert_eq!(snaps.len(), 3);
+        assert!(snaps.iter().any(|s| s.pseudo.is_none()));
+        assert!(
+            snaps
+                .iter()
+                .any(|s| s.pseudo == Some(PseudoElementKind::Before))
+        );
+        assert!(
+            snaps
+                .iter()
+                .any(|s| s.pseudo == Some(PseudoElementKind::After))
+        );
     }
 }

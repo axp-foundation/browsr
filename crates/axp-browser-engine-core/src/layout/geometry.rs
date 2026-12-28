@@ -91,8 +91,8 @@ impl LayoutTree {
         Some(OffsetMetrics {
             offset_top,
             offset_left,
-            offset_width: b.bounds.width,
-            offset_height: b.bounds.height,
+            offset_width: b.bounds.width.round(),
+            offset_height: b.bounds.height.round(),
             offset_parent_slot: b.offset_parent_slot,
         })
     }

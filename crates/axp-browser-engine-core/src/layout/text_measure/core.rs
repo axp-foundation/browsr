@@ -23,6 +23,19 @@ const FALLBACK_ADVANCE_FACTOR: f32 = 0.5;
 pub(super) const FALLBACK_LINE_HEIGHT_FACTOR: f32 = 1.25;
 /// Subpixel tolerance applied during line wrapping so shaped widths never false-overflow.
 pub(super) const WRAP_SUBPIXEL_EPSILON: f64 = 1.0;
+/// Tolerance absorbing `skrifa` 16.16 fixed-point scale overshoot before ceiling rounding
+/// (e.g. `25px` Ahem `"XX"` measures as `50.00018px`, which rounds to `50.0`, not `51.0`).
+const FIXED_SCALE_ROUND_EPS: f32 = 1e-3;
+
+/// Ceiling-round a positive inline advance while absorbing fixed-point scaling overshoot.
+#[must_use]
+pub(crate) fn ceil_inline_px(raw: f32) -> f32 {
+    if raw > 0.0 {
+        (raw - FIXED_SCALE_ROUND_EPS).max(0.0).ceil()
+    } else {
+        0.0
+    }
+}
 
 /// Return `true` for ASCII control characters (`\x00..=\x1F`, `\x7F`) and zero-width
 /// format characters (`\u{200B}`, `\u{FEFF}`) that must never render as `.notdef` boxes.
@@ -612,6 +625,16 @@ fn split_long_word<'a>(
             } else {
                 high = mid - 1;
             }
+        }
+        while best_idx > lo_idx + 1
+            && let (Some(prev), Some(next)) = (
+                para[seg_start..bounds[best_idx]].chars().next_back(),
+                para[bounds[best_idx]..word_end].chars().next(),
+            )
+            && crate::line_break::is_prohibited_break(prev, next)
+        {
+            best_idx -= 1;
+            best_w = shaped.span_width(seg_start, bounds[best_idx]);
         }
         out.push((&para[seg_start..bounds[best_idx]], best_w));
         lo_idx = best_idx;
