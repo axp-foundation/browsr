@@ -239,27 +239,50 @@ impl<'a, 'f, 'c, 'm> BoxTreeTaffyAdapter<'a, 'f, 'c, 'm> {
         };
         let mut local_floats = FloatSpace::new();
         let compute_size_only = inputs.run_mode == RunMode::ComputeSize;
+        let known_size = Some((
+            inputs.known_dimensions.width,
+            inputs.known_dimensions.height,
+        ));
+        if compute_size_only
+            && let Some(fc) = self.cache.as_deref_mut()
+            && let Some(cached) = fc
+                .get_measure_if_clean(cid, child_space, known_size)
+                .or_else(|| {
+                    fc.get_if_clean(cid, child_space, known_size, false)
+                        .map(|f| (*f).clone())
+                })
+        {
+            return cached;
+        }
         let child_cache = if compute_size_only {
             None
         } else {
             self.cache.as_deref_mut()
         };
-        layout_block_box_with_known_size(
+        let frag = layout_block_box_with_known_size(
             self.tree,
             cid,
             self.styles,
             child_space,
             &mut local_floats,
             self.fonts,
-            Some((
-                inputs.known_dimensions.width,
-                inputs.known_dimensions.height,
-            )),
+            known_size,
             compute_size_only,
             out_oof,
             child_cache,
             self.memo,
-        )
+        );
+        if compute_size_only && let Some(fc) = self.cache.as_deref_mut() {
+            fc.store_measure(
+                cid,
+                child_space,
+                known_size,
+                frag.width,
+                frag.height,
+                frag.baseline,
+            );
+        }
+        frag
     }
 
     fn finish(

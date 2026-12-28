@@ -39,10 +39,35 @@ impl CachedFragment {
     }
 }
 
+/// Cached `ComputeSize` output paired with the exact inputs that produced it.
+#[derive(Debug, Clone)]
+struct CachedMeasure {
+    space: ConstraintSpace,
+    known_w: Option<f32>,
+    known_h: Option<f32>,
+    width: f32,
+    height: f32,
+    baseline: Option<f32>,
+}
+
+impl CachedMeasure {
+    fn matches(
+        &self,
+        space: ConstraintSpace,
+        known_size: Option<(Option<f32>, Option<f32>)>,
+    ) -> bool {
+        let (kw, kh) = known_size.unwrap_or((None, None));
+        self.space == space && self.known_w == kw && self.known_h == kh
+    }
+}
+
+const MAX_CACHED_MEASURES_PER_BOX: usize = 4;
+
 /// Arena-indexed cache of kept [`Fragment`]s and per-box dirty flags.
 #[derive(Debug, Clone, Default)]
 pub struct FragmentCache {
     entries: Vec<Option<CachedFragment>>,
+    measures: Vec<Vec<CachedMeasure>>,
     dirty: Vec<bool>,
     /// Number of full box layouts executed since the last [`Self::reset_stats`].
     pub relayout_count: u64,
@@ -62,6 +87,7 @@ impl FragmentCache {
     pub fn with_box_count(box_count: usize) -> Self {
         Self {
             entries: vec![None; box_count],
+            measures: vec![Vec::new(); box_count],
             dirty: vec![true; box_count],
             relayout_count: 0,
             cache_hits: 0,
@@ -73,6 +99,9 @@ impl FragmentCache {
         if self.entries.len() < box_count {
             self.entries.resize(box_count, None);
         }
+        if self.measures.len() < box_count {
+            self.measures.resize_with(box_count, Vec::new);
+        }
         if self.dirty.len() < box_count {
             self.dirty.resize(box_count, true);
         }
@@ -81,6 +110,9 @@ impl FragmentCache {
     /// Drop all cached fragments and mark every slot dirty.
     pub fn clear(&mut self) {
         self.entries.fill(None);
+        for slot in &mut self.measures {
+            slot.clear();
+        }
         self.dirty.fill(true);
     }
 
@@ -105,6 +137,70 @@ impl FragmentCache {
         if let Some(flag) = self.dirty.get_mut(idx) {
             *flag = true;
         }
+        if let Some(slot) = self.measures.get_mut(idx) {
+            slot.clear();
+        }
+    }
+
+    /// Return a cached `ComputeSize` result for `box_id` when clean and input-matched.
+    pub fn get_measure_if_clean(
+        &mut self,
+        box_id: BoxId,
+        space: ConstraintSpace,
+        known_size: Option<(Option<f32>, Option<f32>)>,
+    ) -> Option<Fragment> {
+        if self.is_dirty(box_id) {
+            return None;
+        }
+        let m = self
+            .measures
+            .get(box_id.index())?
+            .iter()
+            .find(|m| m.matches(space, known_size))?;
+        self.cache_hits = self.cache_hits.saturating_add(1);
+        Some(Fragment {
+            width: m.width,
+            height: m.height,
+            baseline: m.baseline,
+            ..Fragment::default()
+        })
+    }
+
+    /// Record a `ComputeSize` result for `box_id` (read back only when `!self.is_dirty(box_id)`).
+    pub fn store_measure(
+        &mut self,
+        box_id: BoxId,
+        space: ConstraintSpace,
+        known_size: Option<(Option<f32>, Option<f32>)>,
+        width: f32,
+        height: f32,
+        baseline: Option<f32>,
+    ) {
+        let idx = box_id.index();
+        if idx >= self.measures.len() {
+            self.ensure_capacity(idx + 1);
+        }
+        let (known_w, known_h) = known_size.unwrap_or((None, None));
+        let Some(slot) = self.measures.get_mut(idx) else {
+            return;
+        };
+        if let Some(existing) = slot.iter_mut().find(|m| m.matches(space, known_size)) {
+            existing.width = width;
+            existing.height = height;
+            existing.baseline = baseline;
+            return;
+        }
+        if slot.len() >= MAX_CACHED_MEASURES_PER_BOX {
+            let _ = slot.remove(0);
+        }
+        slot.push(CachedMeasure {
+            space,
+            known_w,
+            known_h,
+            width,
+            height,
+            baseline,
+        });
     }
 
     /// Return the kept fragment for `box_id` if clean, input-matched, and free of incoming floats.
