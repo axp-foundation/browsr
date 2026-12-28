@@ -291,6 +291,8 @@ impl InputContext<'_> {
             self.set_focus(Some(&target));
         }
         restyle_for_interaction(self.frame);
+        self.frame.history_scroll.cancel_restore();
+        self.show_focused();
         self.outcome(true)
     }
 }

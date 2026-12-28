@@ -141,7 +141,7 @@ fn a_page_with_hidden_overflow_scrolls_by_scripts_only() {
 fn keys_scroll_the_area_of_the_focused_element() {
     let (mut renderer, page) = open(
         "<div id=area><div id=a tabindex=0></div><div id=b></div></div>",
-        "el('a').focus();",
+        "el('a').focus({preventScroll: true});",
     );
     let mut press = |key: &str| {
         let event = WireInputEvent::KeyDown {

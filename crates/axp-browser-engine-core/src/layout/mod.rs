@@ -10,6 +10,7 @@ mod intrinsic;
 mod layout_arena;
 mod multicol;
 mod multicol_fragment;
+mod reveal;
 mod taffy_style;
 mod taffy_tracks;
 mod text_measure;
@@ -33,6 +34,7 @@ pub use entry::{
 };
 pub use geometry::{ClientMetrics, OffsetMetrics, ScrollMetrics};
 pub(crate) use multicol_fragment::fragment_inline_rects_in_multicol;
+pub(crate) use reveal::Align;
 pub(crate) use taffy_style::is_collapsed_select;
 #[cfg(test)]
 pub(crate) use text_measure::measure_text_block_with_axes_identified;

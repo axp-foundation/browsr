@@ -22,6 +22,7 @@ use super::child_frames::{
 };
 use super::frame_state::{FetchCacheMap, FrameState};
 use super::frame_state_scripts::{Dispatched, dispatch_user_event_to_frame};
+use super::reveal::reveal;
 
 /// `localStorage` of each `(top-level site, origin)`.
 pub(super) type StorageStore = HashMap<(String, String), HashMap<String, String>>;
@@ -98,6 +99,13 @@ impl InputContext<'_> {
         };
         self.frame.focused_slot = page;
         self.frame.child_input.focused = child;
+    }
+
+    /// Scroll the focused element into view.
+    pub(super) fn show_focused(&mut self) {
+        if let Some(element) = self.focused() {
+            reveal(self.frame, &element);
+        }
     }
 
     /// Return the nearest element at or above `element` that can take the focus.
@@ -313,18 +321,18 @@ pub(super) fn apply_focus_change(frame: &mut FrameState, change: &FocusChange) {
     let (page, child) = match change {
         FocusChange::Unchanged => return,
         FocusChange::Cleared => (None, None),
-        FocusChange::To(handle) => match handle.doc_id {
-            None => (Some((handle.slot, handle.generation)), None),
+        FocusChange::To { element, .. } => match element.doc_id {
+            None => (Some((element.slot, element.generation)), None),
             Some(_) => {
-                let element = frame
+                let in_child = frame
                     .frame_tree
-                    .frame_id_for_doc(handle.doc_id)
+                    .frame_id_for_doc(element.doc_id)
                     .map(|frame_id| ChildElement {
                         frame_id,
-                        slot: handle.slot,
-                        generation: handle.generation,
+                        slot: element.slot,
+                        generation: element.generation,
                     });
-                (None, element)
+                (None, in_child)
             }
         },
     };
@@ -339,6 +347,25 @@ pub(super) fn apply_focus_change(frame: &mut FrameState, change: &FocusChange) {
         frame.styles_dirty = true;
         bump_version(frame);
     }
+    show_child_focus(frame, change);
+}
+
+/// Scroll the page around an iframe when a script in it wants to show its focused element.
+fn show_child_focus(frame: &mut FrameState, change: &FocusChange) {
+    if !matches!(change, FocusChange::To { shows: true, .. }) {
+        return;
+    }
+    let Some(focused) = frame.child_input.focused else {
+        return;
+    };
+    if let Some(child) = child_by_frame(frame, focused.frame_id) {
+        let element = ElementRef {
+            child: Some(child),
+            slot: focused.slot,
+            generation: focused.generation,
+        };
+        reveal(frame, &element);
+    }
 }
 
 /// Follow a focus change of the script realm of an iframe. Return whether there was one.
@@ -349,7 +376,7 @@ fn apply_agent_focus_change(frame: &mut FrameState, key: &AgentKey, change: &Foc
             frame.child_input.focused = None;
             return true;
         }
-        FocusChange::To(handle) => handle,
+        FocusChange::To { element, .. } => element,
     };
     let frame_id = frame.agent_pool.get_agent(key).and_then(|agent| {
         agent
@@ -367,5 +394,6 @@ fn apply_agent_focus_change(frame: &mut FrameState, key: &AgentKey, change: &Foc
         slot: handle.slot,
         generation: handle.generation,
     });
+    show_child_focus(frame, change);
     true
 }

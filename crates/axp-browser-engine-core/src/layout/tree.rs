@@ -527,8 +527,10 @@ impl LayoutTree {
             if let Some(area) = self.scroll_areas.get(&slot) {
                 around.push((slot, *area));
             }
+            // A box that is fixed to the window does not move with the areas around it.
             next = self
                 .get(slot)
+                .filter(|b| !b.is_fixed)
                 .and_then(|b| b.parent_slot)
                 .filter(|&p| p != slot);
         }

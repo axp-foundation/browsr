@@ -14,6 +14,7 @@ use super::frame_state::{FrameState, dispatch_dom_event_to_frame, record_ime_seq
 use super::frame_state_scripts::{dispatch_user_event_to_frame, type_key_in_frame};
 use super::input_scroll::{ScrollStep, scroll_chain};
 use super::renderer::CoreRenderer;
+use super::reveal::{bring_to_pointer, show_to_agent};
 
 /// Return the center of the element at `slot` in the viewport.
 fn center_in_viewport(frame: &FrameState, slot: u32) -> (f32, f32) {
@@ -65,6 +66,18 @@ impl CoreRenderer {
                 slot_generation,
             ) {
                 return Ok(rejection);
+            }
+            let is_shown_by_action = matches!(
+                op,
+                WireActionOp::Scroll { .. }
+                    | WireActionOp::Activate
+                    | WireActionOp::Hover
+                    | WireActionOp::DoubleClick
+                    | WireActionOp::RightClick
+                    | WireActionOp::DragAndDrop { .. }
+            );
+            if !is_shown_by_action {
+                show_to_agent(frame, slot_index, slot_generation);
             }
             (frame.url.clone(), frame.mutation_seq)
         };
@@ -169,10 +182,11 @@ impl CoreRenderer {
         let slot_gen = {
             let frame = self
                 .frames
-                .get(&frame_id)
+                .get_mut(&frame_id)
                 .ok_or(CoreEngineError::UnknownFrame(frame_id))?;
-            check_activation_hit_test(frame, slot_index)?;
-            frame.dom.get(slot_index).map_or(0, |slot| slot.generation)
+            let slot_gen = frame.dom.get(slot_index).map_or(0, |slot| slot.generation);
+            bring_to_pointer(frame, slot_index, slot_gen)?;
+            slot_gen
         };
         let frame = self
             .frames
@@ -466,8 +480,8 @@ impl CoreRenderer {
                 .get_mut(&frame_id)
                 .ok_or(CoreEngineError::UnknownFrame(frame_id))?;
             frame.ensure_layout_fresh();
-            check_activation_hit_test(frame, slot_index)?;
             let slot_gen = frame.dom.get(slot_index).map_or(0, |slot| slot.generation);
+            bring_to_pointer(frame, slot_index, slot_gen)?;
             (
                 build_activation_post(frame, slot_index, frame_url)?,
                 slot_gen,
@@ -537,8 +551,8 @@ impl CoreRenderer {
             ) {
                 return Ok(rejection);
             }
-            check_activation_hit_test(frame, source_slot_index)?;
-            check_activation_hit_test(frame, target_slot_index)?;
+            bring_to_pointer(frame, source_slot_index, source_slot_generation)?;
+            bring_to_pointer(frame, target_slot_index, target_slot_generation)?;
         }
         let frame = self
             .frames
@@ -605,7 +619,10 @@ fn validate_act_target(
     })
 }
 
-fn check_activation_hit_test(frame: &FrameState, slot_index: u32) -> Result<(), CoreEngineError> {
+pub(super) fn check_activation_hit_test(
+    frame: &FrameState,
+    slot_index: u32,
+) -> Result<(), CoreEngineError> {
     let Some(bounds) = frame.layout.bounds(slot_index) else {
         return Err(CoreEngineError::ActionRejected(
             "target node has no layout box".to_owned(),

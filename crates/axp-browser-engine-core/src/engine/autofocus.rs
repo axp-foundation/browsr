@@ -63,6 +63,7 @@ impl CoreRenderer {
             input.set_focus(Some(&target));
         }
         restyle_for_interaction(input.frame);
+        input.show_focused();
     }
 }
 

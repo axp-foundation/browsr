@@ -65,6 +65,9 @@ mod renderer_init;
 mod renderer_ops;
 mod repl;
 mod request_referrer;
+mod reveal;
+#[cfg(test)]
+mod reveal_tests;
 #[cfg(test)]
 mod script_layout_tests;
 mod script_manifest;

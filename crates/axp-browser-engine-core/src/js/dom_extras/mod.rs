@@ -14,6 +14,7 @@ mod computed_style_serialize;
 mod dataset;
 mod element;
 mod inline_script;
+mod into_view;
 mod media_query;
 mod node_editable;
 mod node_ops;
@@ -40,6 +41,7 @@ pub(crate) use inline_script::{
     evict_doc_inline_scripts, mark_inline_script_executed, maybe_exec_inline_script,
     notify_slotchange,
 };
+pub(crate) use into_view::show_element;
 #[cfg(test)]
 pub(crate) use media_query::set_viewport_media;
 pub(crate) use media_query::{

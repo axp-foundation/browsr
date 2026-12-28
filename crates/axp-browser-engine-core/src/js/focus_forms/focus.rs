@@ -8,10 +8,11 @@ use ecmar::{EcmaResult, Handle, JsValue, Vm};
 use super::dom_tools::{SelectionRoot, SelectionState};
 use crate::js::activation::is_focusable;
 use crate::js::dom_bridge::with_bridge;
+use crate::js::dom_extras::show_element;
 use crate::js::dom_ranges::read_range;
 use crate::js::ecmar_rt::{
-    define_accessor, define_method, get_vm_data, get_vm_data_mut, js_bool, js_null, js_str,
-    js_undef, set_prop,
+    arg, define_accessor, define_method, get_prop, get_vm_data, get_vm_data_mut, js_bool, js_null,
+    js_str, js_undef, set_prop,
 };
 use crate::js::element::{ElementHandle, make_element_object, require_live_handle};
 use crate::js::event_ctors::build_event_object;
@@ -40,7 +41,12 @@ pub(crate) enum FocusChange {
     /// No element has the focus.
     Cleared,
     /// This element has the focus.
-    To(ElementHandle),
+    To {
+        /// The element.
+        element: ElementHandle,
+        /// A script moved the focus and wants the user to see the element.
+        shows: bool,
+    },
 }
 
 const MAX_FRAME_DEPTH: usize = 64;
@@ -129,15 +135,41 @@ pub(crate) fn install_focus_and_invoker_apis(
     Ok(())
 }
 
-fn element_focus(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
+fn element_focus(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
     let handle = require_live_handle(vm, this)?;
     let focusable = with_doc_dom(vm, handle.doc_id, |state| {
         state.dom.is_connected(handle.slot) && is_focusable(&state.dom, handle.slot)
     })?;
     if focusable {
         focus_element(vm, &handle)?;
+        let stays = arg(args, 0)
+            .as_handle()
+            .and_then(|options| get_prop(vm, options, "preventScroll").ok())
+            .is_some_and(|value| vm.is_truthy(value));
+        if !stays {
+            show_focused(vm, &handle)?;
+        }
     }
     Ok(js_undef())
+}
+
+/// Scroll `handle` into view when a listener did not move the focus away from it.
+fn show_focused(vm: &mut Vm, handle: &ElementHandle) -> EcmaResult<()> {
+    let is_live = with_doc_dom(vm, handle.doc_id, |state| {
+        let dom = &state.dom;
+        dom.get_checked(handle.slot, handle.generation).is_some() && dom.is_connected(handle.slot)
+    })?;
+    let Some(state) = get_vm_data_mut::<FocusState>(vm).filter(|_| is_live) else {
+        return Ok(());
+    };
+    if state.current.as_ref() != Some(handle) {
+        return Ok(());
+    }
+    state.change = FocusChange::To {
+        element: handle.clone(),
+        shows: true,
+    };
+    show_element(vm, handle)
 }
 
 fn element_blur(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
@@ -159,7 +191,10 @@ pub(crate) fn focus_element(vm: &mut Vm, handle: &ElementHandle) -> EcmaResult<(
     let previous = state.current.replace(handle.clone());
     state.active.insert(handle.doc_id, handle.clone());
     state.has_focus = true;
-    state.change = FocusChange::To(handle.clone());
+    state.change = FocusChange::To {
+        element: handle.clone(),
+        shows: false,
+    };
     if let Some(old) = previous {
         fire_blur(vm, &old)?;
     }

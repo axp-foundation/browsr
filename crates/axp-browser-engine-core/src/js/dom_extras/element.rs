@@ -160,7 +160,7 @@ fn attach_extra_element_methods(vm: &mut Vm, proto: Handle) -> EcmaResult<()> {
         vm,
         proto,
         "scrollIntoView",
-        super::scroll::el_scroll_into_view,
+        super::into_view::el_scroll_into_view,
     )?;
     define_stateless_method(vm, proto, "scrollTo", super::scroll::el_scroll_to)?;
     define_stateless_method(vm, proto, "scrollBy", super::scroll::el_scroll_by)?;
