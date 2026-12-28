@@ -261,19 +261,50 @@ pub(super) fn parse_font_family_list(raw_val: &str) -> Option<String> {
     let mut families = Vec::new();
     for raw_part in raw_val.split(',') {
         let trimmed = raw_part.trim();
-        let unquoted = trimmed
+        let quoted_unwrapped = trimmed
             .strip_prefix('"')
             .and_then(|s| s.strip_suffix('"'))
             .or_else(|| {
                 trimmed
                     .strip_prefix('\'')
                     .and_then(|s| s.strip_suffix('\''))
-            })
-            .unwrap_or(trimmed)
-            .trim();
-        if !unquoted.is_empty() {
-            families.push(unquoted);
+            });
+        let is_quoted = quoted_unwrapped.is_some();
+        let unquoted = quoted_unwrapped.unwrap_or(trimmed).trim();
+        if unquoted.is_empty() {
+            continue;
+        }
+        if is_quoted && crate::font_face::is_generic_font_family_keyword(unquoted) {
+            families.push(format!("\"{unquoted}\""));
+        } else {
+            families.push(unquoted.to_owned());
         }
     }
     (!families.is_empty()).then(|| families.join(", "))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_font_family_list_preserves_quotes_on_generic_keywords() {
+        assert_eq!(parse_font_family_list("serif").as_deref(), Some("serif"));
+        assert_eq!(
+            parse_font_family_list("\"serif\"").as_deref(),
+            Some("\"serif\"")
+        );
+        assert_eq!(
+            parse_font_family_list("'sans-serif'").as_deref(),
+            Some("\"sans-serif\"")
+        );
+        assert_eq!(
+            parse_font_family_list("\"generic(fangsong)\", Arial").as_deref(),
+            Some("\"generic(fangsong)\", Arial")
+        );
+        assert_eq!(
+            parse_font_family_list("\"Inter Var\"").as_deref(),
+            Some("Inter Var")
+        );
+    }
 }
