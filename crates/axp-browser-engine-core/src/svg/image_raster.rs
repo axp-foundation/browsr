@@ -647,7 +647,7 @@ fn is_supported_raster_mime(mime: &str) -> bool {
         || mime.eq_ignore_ascii_case("image/gif")
 }
 
-fn decode_base64(input: &[u8]) -> Option<Vec<u8>> {
+pub(crate) fn decode_base64(input: &[u8]) -> Option<Vec<u8>> {
     let mut clean: Vec<u8> = input
         .iter()
         .copied()

@@ -48,7 +48,7 @@ Options:
   --check-chrome-stability   Alias for --verify-chrome-cache.
   --record-chrome-boxes      Record Chrome visible boxes once into chrome-boxes-<snapshot>-<chromeVersion>.json.
   --first-diff <site>        Print the first elements in document order that differ while their parent matches.
-  --results <path>           Result JSON file to inspect with --first-diff (default: latest in ${RESULTS_ROOT}).
+  --results <path>           Result JSON file to inspect with --first-diff or --sheet (default: latest in ${RESULTS_ROOT}).
   --limit <n>                Maximum diffs printed by --first-diff (default: 25).
   --sheet <out.png>          Build side-by-side Chrome vs axp-browser comparison sheet image(s) using ffmpeg.
   --help, -h                 Show this help message.
@@ -725,6 +725,7 @@ function runCommandWithTimeout(cmd, args, timeoutMs, sampleIntervalMs = 50) {
 
 async function runAxpBrowserSite(binaryPath, row, harPath, screenshotPath, timeoutSecs) {
   fs.mkdirSync(path.dirname(screenshotPath), { recursive: true });
+  removeFileQuietly(screenshotPath);
 
   const args = [
     "bench-url",
@@ -779,6 +780,19 @@ async function runAxpBrowserSite(binaryPath, row, harPath, screenshotPath, timeo
       ? Math.round(parsed.elapsed_s * 1000)
       : proc.elapsedMs;
 
+  const failed =
+    proc.timedOut ||
+    (typeof proc.exitCode === "number" && proc.exitCode !== 0) ||
+    String(status).toLowerCase().includes("timeout") ||
+    String(status).toLowerCase().includes("crash") ||
+    String(status).toLowerCase().startsWith("error:");
+  let savedScreenshot = null;
+  if (!failed && fs.existsSync(screenshotPath)) {
+    savedScreenshot = screenshotPath;
+  } else {
+    removeFileQuietly(screenshotPath);
+  }
+
   return {
     status,
     exit_code: proc.exitCode,
@@ -794,7 +808,7 @@ async function runAxpBrowserSite(binaryPath, row, harPath, screenshotPath, timeo
     unrecorded_requests: Array.isArray(parsed?.unrecorded_requests)
       ? parsed.unrecorded_requests
       : [],
-    screenshot: screenshotPath,
+    screenshot: savedScreenshot,
     stderr_snippet: proc.stderr ? proc.stderr.trim().slice(0, 400) : null,
   };
 }
@@ -1291,6 +1305,25 @@ function buildCauses(results) {
     .sort((a, b) => b.count - a.count || a.cause.localeCompare(b.cause));
 }
 
+const SSIM_FILTER =
+  "crop=w=min(iw\\,1280):h=min(ih\\,720):x=0:y=0,pad=1280:720:0:0:color=black,format=gray,gblur=sigma=2";
+
+function computeSsim(chromePath, browsrPath) {
+  if (!chromePath || !browsrPath) return null;
+  if (!fs.existsSync(chromePath) || !fs.existsSync(browsrPath)) return null;
+  const filterComplex = `[0:v]${SSIM_FILTER}[a];[1:v]${SSIM_FILTER}[b];[a][b]ssim`;
+  const res = spawnSync(
+    "ffmpeg",
+    ["-hide_banner", "-i", chromePath, "-i", browsrPath, "-lavfi", filterComplex, "-f", "null", "-"],
+    { encoding: "utf8" }
+  );
+  if (res.status !== 0) return null;
+  const match = String(res.stderr || "").match(/All:([0-9.]+)/);
+  if (!match) return null;
+  const val = Number(match[1]);
+  return Number.isFinite(val) ? Number(val.toFixed(4)) : null;
+}
+
 function buildSummary(results) {
   let pass = 0;
   let partial = 0;
@@ -1303,6 +1336,8 @@ function buildSummary(results) {
   let presentRateSum = 0;
   let localRateSum = 0;
   let boxScoredCount = 0;
+  let ssimSum = 0;
+  let ssimScoredCount = 0;
   let scoredCount = 0;
 
   for (const r of results) {
@@ -1320,6 +1355,10 @@ function buildSummary(results) {
         boxRateSum += r.box_match_rate;
         presentRateSum += typeof r.present_rate === "number" ? r.present_rate : 0;
         localRateSum += typeof r.local_rate === "number" ? r.local_rate : 0;
+      }
+      if (typeof r.ssim === "number") {
+        ssimScoredCount += 1;
+        ssimSum += r.ssim;
       }
       if (r.chrome_pass) chromePass += 1;
     }
@@ -1342,6 +1381,8 @@ function buildSummary(results) {
     avg_box_match_rate:
       boxScoredCount > 0 ? Number((boxRateSum / boxScoredCount).toFixed(4)) : null,
     box_scored: boxScoredCount,
+    avg_ssim: ssimScoredCount > 0 ? Number((ssimSum / ssimScoredCount).toFixed(4)) : null,
+    ssim_scored: ssimScoredCount,
   };
 }
 
@@ -1746,18 +1787,34 @@ function escapeDrawtext(text) {
   return String(text).replace(/\\/g, "\\\\").replace(/:/g, "\\:").replace(/'/g, "\\'");
 }
 
-function buildComparisonSheet(rows, opts) {
-  const shotDir = path.join(SCREENSHOTS_ROOT, opts.snapshot);
+function buildComparisonSheet(opts) {
+  const resultsPath = opts.resultsPath ? path.resolve(opts.resultsPath) : findLatestResultJson();
+  const resultsData = JSON.parse(fs.readFileSync(resultsPath, "utf8"));
+  const items = Array.isArray(resultsData.results) ? resultsData.results : [];
   const pairs = [];
-  for (const row of rows) {
-    const chromePng = path.join(shotDir, `${row.id}-chrome.png`);
-    const browsrPng = path.join(shotDir, `${row.id}-browsr.png`);
-    if (fs.existsSync(chromePng) && fs.existsSync(browsrPng)) {
-      pairs.push([row.id, chromePng, browsrPng]);
-    }
+  for (const item of items) {
+    if (!item?.id) continue;
+    if (opts.only && !opts.only.has(item.id)) continue;
+    if (item.result === "blocked" || item.result === "recording_incomplete") continue;
+    const chromePng = item.chrome?.screenshot || null;
+    if (!chromePng || !fs.existsSync(chromePng)) continue;
+    const browsrPng = item.browsr?.screenshot || null;
+    const hasBrowsr = Boolean(browsrPng && fs.existsSync(browsrPng));
+    const ssimVal =
+      typeof item.ssim === "number"
+        ? item.ssim
+        : hasBrowsr
+          ? computeSsim(chromePng, browsrPng)
+          : null;
+    pairs.push({
+      id: item.id,
+      chromePng,
+      browsrPng: hasBrowsr ? browsrPng : null,
+      ssim: ssimVal,
+    });
   }
   if (pairs.length === 0) {
-    throw new Error(`No Chrome+axp-browser screenshot pairs found in ${shotDir}`);
+    throw new Error(`No renderable site screenshots found in ${resultsPath}`);
   }
   const perSheet = 18;
   const cols = 3;
@@ -1783,19 +1840,32 @@ function buildComparisonSheet(rows, opts) {
     let prevLabel = "0:v";
 
     for (let idx = 0; idx < chunk.length; idx += 1) {
-      const [sid, cpath, bpath] = chunk[idx];
-      args.push("-i", cpath, "-i", bpath);
+      const { id: sid, chromePng: cpath, browsrPng: bpath, ssim: ssimVal } = chunk[idx];
+      args.push("-i", cpath);
       const ci = inputIdx++;
-      const bi = inputIdx++;
       const r = Math.floor(idx / cols);
       const c = idx % cols;
       const x = gap + c * (cellW + gap);
       const y = gap + r * (cellH + gap);
-      const label = escapeDrawtext(`${sid} (Chrome left | axp-browser right)`);
+      const rawLabel =
+        ssimVal !== null
+          ? `${sid} (ssim=${ssimVal.toFixed(3)})`
+          : bpath
+            ? sid
+            : `${sid} (no picture)`;
+      const label = escapeDrawtext(rawLabel);
 
+      filters.push(`[${ci}:v]scale=${thumbW}:${thumbH},format=rgb24[c${idx}]`);
+      if (bpath) {
+        args.push("-i", bpath);
+        const bi = inputIdx++;
+        filters.push(`[${bi}:v]scale=${thumbW}:${thumbH},format=rgb24[b${idx}]`);
+      } else {
+        filters.push(
+          `color=c=#2b2b2b:s=${thumbW}x${thumbH}:d=1,format=rgb24,drawtext=text='no picture':x=(w-text_w)/2:y=(h-text_h)/2:fontsize=14:fontcolor=#aaaaaa[b${idx}]`
+        );
+      }
       filters.push(
-        `[${ci}:v]scale=${thumbW}:${thumbH},format=rgb24[c${idx}]`,
-        `[${bi}:v]scale=${thumbW}:${thumbH},format=rgb24[b${idx}]`,
         `[c${idx}]pad=${cellW}:${thumbH}:0:0:color=#1e1e1e[cp${idx}]`,
         `[cp${idx}][b${idx}]overlay=${thumbW + gap}:0[pair${idx}]`,
         `[pair${idx}]pad=${cellW}:${cellH}:0:${labelH}:color=#1e1e1e,drawtext=text='${label}':x=4:y=3:fontsize=12:fontcolor=#f0f0f0[cell${idx}]`,
@@ -1817,6 +1887,11 @@ function buildComparisonSheet(rows, opts) {
 
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
+  if (opts.sheetOut) {
+    buildComparisonSheet(opts);
+    return;
+  }
+
   const sha = getGitShortSha();
   const now = new Date();
   const runAt = now.toISOString();
@@ -1844,11 +1919,6 @@ async function main() {
   let rows = parseSitesTsv(SITES_TSV);
   if (opts.only) {
     rows = rows.filter((r) => opts.only.has(r.id));
-  }
-
-  if (opts.sheetOut) {
-    buildComparisonSheet(rows, opts);
-    return;
   }
 
   if (opts.firstDiff) {
@@ -1902,6 +1972,7 @@ async function main() {
         required_text: row.required_text,
         site_status: row.status,
         ...blockedGrade,
+        ssim: null,
         chrome: null,
         browsr: null,
       });
@@ -1917,6 +1988,7 @@ async function main() {
         required_text: row.required_text,
         site_status: row.status,
         ...incompleteGrade,
+        ssim: null,
         chrome: null,
         browsr: null,
       });
@@ -1944,6 +2016,7 @@ async function main() {
         site_status: row.status,
         snapshot: null,
         ...missingGrade,
+        ssim: null,
         chrome: null,
         browsr: null,
       });
@@ -2024,6 +2097,10 @@ async function main() {
         ? chromeBoxesEntry.boxes
         : null;
     const grade = gradeSite(row, chrome, browsr, chromeBoxes);
+    const ssim =
+      !isCrashedOrTimedOut(chrome) && !isCrashedOrTimedOut(browsr)
+        ? computeSsim(chrome?.screenshot, browsr?.screenshot)
+        : null;
     const note = buildUnrecordedNote(browsr, chrome);
 
     results.push({
@@ -2034,6 +2111,7 @@ async function main() {
       site_status: row.status,
       snapshot: har.snapshot,
       ...grade,
+      ssim,
       ...(note ? { note } : {}),
       chrome,
       browsr,
@@ -2047,8 +2125,9 @@ async function main() {
       grade.local_rate !== null ? `${(grade.local_rate * 100).toFixed(1)}%` : "n/a";
     const boxesLabel =
       grade.box_match_rate !== null ? `${(grade.box_match_rate * 100).toFixed(1)}%` : "n/a";
+    const ssimLabel = ssim !== null ? ssim.toFixed(4) : "n/a";
     console.log(
-      `${row.id}: ${grade.result} | words=${(grade.word_overlap * 100).toFixed(1)}% | present=${presentLabel} | local=${localLabel} | boxes=${boxesLabel} | pss(chrome=${chromePss} [${chromeSource}], browsr=${browsrPss}) | cause=${grade.first_cause}`
+      `${row.id}: ${grade.result} | words=${(grade.word_overlap * 100).toFixed(1)}% | present=${presentLabel} | local=${localLabel} | boxes=${boxesLabel} | ssim=${ssimLabel} | pss(chrome=${chromePss} [${chromeSource}], browsr=${browsrPss}) | cause=${grade.first_cause}`
     );
   }
 
@@ -2086,8 +2165,9 @@ async function main() {
     summary.avg_box_match_rate !== null
       ? `${(summary.avg_box_match_rate * 100).toFixed(1)}%`
       : "n/a";
+  const avgSsim = summary.avg_ssim !== null ? summary.avg_ssim.toFixed(4) : "n/a";
   console.log(
-    `\nSummary: pass=${summary.pass} partial=${summary.partial} fail=${summary.fail} blocked=${summary.blocked} recording_incomplete=${summary.recording_incomplete} chrome_pass=${summary.chrome_pass}/${summary.scored} avg_words=${(summary.avg_word_overlap * 100).toFixed(1)}% avg_present=${avgPresent} avg_local=${avgLocal} avg_boxes=${avgBoxes}`
+    `\nSummary: pass=${summary.pass} partial=${summary.partial} fail=${summary.fail} blocked=${summary.blocked} recording_incomplete=${summary.recording_incomplete} chrome_pass=${summary.chrome_pass}/${summary.scored} avg_words=${(summary.avg_word_overlap * 100).toFixed(1)}% avg_present=${avgPresent} avg_local=${avgLocal} avg_boxes=${avgBoxes} avg_ssim=${avgSsim}`
   );
   console.log(`Output: ${outPath}`);
 

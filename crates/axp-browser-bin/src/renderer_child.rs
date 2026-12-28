@@ -121,7 +121,7 @@ fn run_renderer_child_windows(
 }
 
 #[cfg(target_os = "linux")]
-const MAX_PRELOADED_SYSTEM_FONTS: usize = 4;
+const MAX_PRELOADED_SYSTEM_FONTS: usize = 8;
 
 #[cfg(target_os = "linux")]
 const SYSTEM_FONT_CANDIDATES: &[(&str, u16, bool, &str)] = &[
@@ -132,10 +132,22 @@ const SYSTEM_FONT_CANDIDATES: &[(&str, u16, bool, &str)] = &[
         "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
     ),
     (
-        "Liberation Sans",
+        "DejaVu Sans",
+        700,
+        false,
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+    ),
+    (
+        "DejaVu Sans Mono",
         400,
         false,
-        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+    ),
+    (
+        "DejaVu Sans Mono",
+        700,
+        false,
+        "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf",
     ),
     (
         "Noto Sans",
@@ -143,22 +155,16 @@ const SYSTEM_FONT_CANDIDATES: &[(&str, u16, bool, &str)] = &[
         false,
         "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
     ),
-    (
-        "DejaVu Sans",
-        700,
-        false,
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
-    ),
 ];
 
 #[cfg(target_os = "linux")]
 fn load_renderer_font_slab() -> Option<axp_browser_ipc::SharedFontSlab> {
-    use axp_browser_engine_core::BUNDLED_ORLO_FONTS;
+    use axp_browser_engine_core::{BUNDLED_LIBERATION_FONTS, BUNDLED_ORLO_FONTS};
     use axp_browser_ipc::{SharedFontSlab, SharedFontSlabBuilder};
 
     let mut builder = SharedFontSlabBuilder::new();
     let mut total_loaded = 0usize;
-    for face in BUNDLED_ORLO_FONTS {
+    for face in BUNDLED_LIBERATION_FONTS.iter().chain(BUNDLED_ORLO_FONTS) {
         if face.bytes.is_empty() {
             continue;
         }

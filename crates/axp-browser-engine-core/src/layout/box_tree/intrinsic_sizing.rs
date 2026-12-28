@@ -1,8 +1,8 @@
 //! Per-formatting-context min-content and max-content intrinsic width measurement.
 
 use crate::css::{
-    ClearMode, ComputedStyle, FlexDirection, FlexWrap, Float, GridLine, GridTrack, GridTrackBound,
-    Length, StyleMap, WhiteSpace, apply_text_transform,
+    ClearMode, ComputedStyle, Display, FlexDirection, FlexWrap, Float, GridLine, GridTrack,
+    GridTrackBound, Length, StyleMap, WhiteSpace, apply_text_transform,
 };
 use crate::layout::text_measure::normalize_whitespace_cow;
 
@@ -14,7 +14,7 @@ use super::replaced_fc::layout_replaced_box;
 use super::sizing::{finite_nonneg, resolve_constraint_len, resolve_stretch_constraint};
 use super::table_fc::{collect_table_parts, table_border_gaps};
 use super::table_widths::distribute_colspan_widths;
-use super::tree::{BoxId, BoxKind, BoxTree, FormattingContext};
+use super::tree::{BoxId, BoxKind, BoxTree, FormattingContext, ReplacedKind};
 
 /// Measure the intrinsic content width of `box_id` for `space.sizing_mode` (`MinContent` or `MaxContent`).
 ///
@@ -51,9 +51,31 @@ pub(super) fn measure_intrinsic_width(
     let raw_w = if node.formatting_context == FormattingContext::Replaced
         || node.kind == BoxKind::Replaced
     {
-        let frag =
-            layout_replaced_box(tree, box_id, style, edges, styles, probe_space, fonts, None);
-        (frag.width - edges.h_bp()).max(0.0)
+        if tree
+            .replaced_meta(box_id)
+            .is_some_and(|m| m.kind == ReplacedKind::Button)
+            && !tree.children(box_id).is_empty()
+        {
+            if matches!(style.display, Display::Flex)
+                || style.display_computed.as_deref() == Some("inline-flex")
+            {
+                measure_flex_intrinsic_width(tree, box_id, style, styles, probe_space, fonts, memo)
+            } else {
+                measure_inline_intrinsic_width(
+                    tree,
+                    box_id,
+                    style,
+                    styles,
+                    probe_space,
+                    fonts,
+                    memo,
+                )
+            }
+        } else {
+            let frag =
+                layout_replaced_box(tree, box_id, style, edges, styles, probe_space, fonts, None);
+            (frag.width - edges.h_bp()).max(0.0)
+        }
     } else if let Length::Px(px) = style.width {
         if px.is_finite() {
             if style.border_box_sizing {
@@ -79,7 +101,6 @@ fn clamp_intrinsic_width(
     edges: BoxEdgesResolved,
     space: ConstraintSpace,
 ) -> f32 {
-    let base_w = space.pct_base_width.unwrap_or(0.0);
     let vp_w = space.viewport.width;
     let vp_h = space.viewport.height;
     let max_w = if style.stretch_size_flags & (1 << 1) != 0 {
@@ -87,7 +108,7 @@ fn clamp_intrinsic_width(
     } else {
         resolve_constraint_len(
             style.max_width,
-            base_w,
+            space.pct_base_width,
             vp_w,
             vp_h,
             style.border_box_sizing,
@@ -102,7 +123,7 @@ fn clamp_intrinsic_width(
     } else {
         resolve_constraint_len(
             style.min_width,
-            base_w,
+            space.pct_base_width,
             vp_w,
             vp_h,
             style.border_box_sizing,
@@ -215,7 +236,7 @@ fn measure_block_intrinsic_width(
     max_w
 }
 
-fn measure_flex_intrinsic_width(
+pub(super) fn measure_flex_intrinsic_width(
     tree: &BoxTree,
     box_id: BoxId,
     style: &ComputedStyle,
@@ -315,12 +336,46 @@ fn measure_grid_intrinsic_width(
                 idx
             }
         };
-        if !matches!(explicit_cols[col_idx], GridTrack::Px(_)) {
-            col_w[col_idx] = col_w[col_idx].max(cw);
+        let span = match cstyle.grid_column.end {
+            GridLine::Span(s) if s > 1 => (s as usize).min(num_cols - col_idx),
+            GridLine::Line(n) if n > 0 && (n as usize - 1) > col_idx => {
+                (n as usize - 1 - col_idx).min(num_cols - col_idx)
+            }
+            _ => 1,
+        };
+        let end = (col_idx + span).min(num_cols);
+        let flexible: Vec<usize> = (col_idx..end)
+            .filter(|&i| !is_fixed_track_bound(explicit_cols[i], is_min))
+            .collect();
+        if !flexible.is_empty() {
+            let fixed_sum: f32 = (col_idx..end)
+                .filter(|&i| is_fixed_track_bound(explicit_cols[i], is_min))
+                .map(|i| col_w[i])
+                .sum();
+            let gap_span = gap * span.saturating_sub(1) as f32;
+            let flex_cur: f32 = flexible.iter().map(|&i| col_w[i]).sum();
+            let extra = (cw - fixed_sum - gap_span - flex_cur).max(0.0);
+            if extra > 0.0 {
+                let share = extra / flexible.len() as f32;
+                for i in flexible {
+                    col_w[i] += share;
+                }
+            }
         }
     }
     let total_tracks: f32 = col_w.iter().sum();
     total_tracks + gap * num_cols.saturating_sub(1) as f32
+}
+
+fn is_fixed_track_bound(track: GridTrack, is_min: bool) -> bool {
+    match track {
+        GridTrack::Px(_) => true,
+        GridTrack::MinMax { min, max } => {
+            let bound = if is_min { min } else { max };
+            matches!(bound, GridTrackBound::Px(_))
+        }
+        GridTrack::Fr(_) | GridTrack::Auto => false,
+    }
 }
 
 fn track_intrinsic_px(track: GridTrack, is_min: bool) -> f32 {

@@ -15,8 +15,8 @@ use super::background_props_parse::{
     parse_background_position_with_ctx, parse_background_repeat, parse_background_size,
     parse_background_size_with_ctx, parse_border_image_outset, parse_border_image_repeat,
     parse_border_image_slice, parse_border_image_source, parse_border_image_width,
-    parse_list_style_image, parse_mask_image, parse_object_fit, parse_object_position,
-    parse_single_background_image,
+    parse_list_style_image, parse_mask_image, parse_mask_shorthand, parse_object_fit,
+    parse_object_position, parse_single_background_image,
 };
 use super::color::parse_color_with_current;
 use super::flex_grid::split_top_level_whitespace;
@@ -332,8 +332,15 @@ fn apply_visual_effect_decl(
                 style.backdrop_filters = filters;
             }
         }
-        "mask-image" | "mask" => {
+        "mask-image" => {
             if let Some(mask) = parse_mask_image(raw_value) {
+                style.mask_image = mask.has_image().then(|| Box::new(mask));
+            }
+        }
+        "mask" => {
+            if let Some(mask) =
+                parse_mask_shorthand(raw_value).or_else(|| parse_mask_image(raw_value))
+            {
                 style.mask_image = mask.has_image().then(|| Box::new(mask));
             }
         }

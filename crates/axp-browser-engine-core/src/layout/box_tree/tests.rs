@@ -58,7 +58,7 @@ fn skips_none_hidden_details_noscript_template_script_style_head() {
     assert!(tree.box_for_slot(slot_by_id(&dom, "hid")).is_none());
     assert!(tree.box_for_slot(slot_by_id(&dom, "det")).is_some());
     assert!(tree.box_for_slot(slot_by_id(&dom, "sum")).is_some());
-    assert!(tree.box_for_slot(slot_by_id(&dom, "det-body")).is_none());
+    assert!(tree.box_for_slot(slot_by_id(&dom, "det-body")).is_some());
     assert!(tree.box_for_slot(slot_by_id(&dom, "ns")).is_none());
     assert!(tree.box_for_slot(slot_by_id(&dom, "tpl")).is_none());
     assert!(tree.box_for_slot(slot_by_id(&dom, "sc")).is_none());

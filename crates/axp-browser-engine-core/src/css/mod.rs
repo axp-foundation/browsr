@@ -93,6 +93,7 @@ mod values_ext;
 mod wide_keywords;
 mod writing_bidi;
 
+pub(crate) use anim_eval::ParserTransitionCutoffGuard;
 pub use anim_eval_css::{
     ActiveCssAnimationSnapshot, active_css_animations_for_dom, cancel_active_css_animation,
     get_active_css_animation_time, set_active_css_animation_time, sync_active_css_animation,
@@ -161,7 +162,7 @@ pub(crate) use imports::{
     insert_imported_stylesheet, set_style_base_url,
 };
 pub use incremental::recompute_styles_incremental;
-pub(crate) use incremental::recompute_styles_incremental_with_extra;
+pub(crate) use incremental::recompute_styles_incremental_with_damage;
 pub use keyframes::{AnimationFillMode, AnimationSpec};
 pub use keyframes_interp::{
     KeyframeComposite, compose_css_value, eval_cubic_bezier, eval_steps, eval_timing_function,

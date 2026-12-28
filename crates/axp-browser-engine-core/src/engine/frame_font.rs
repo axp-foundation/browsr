@@ -265,7 +265,7 @@ pub(super) fn find_font_in_slab<'a>(
     weight: u16,
     italic: bool,
 ) -> Option<&'a [u8]> {
-    use crate::fonts::canonical_generic_orlo_family;
+    use crate::fonts::web_font_slab_candidates;
     let normalized_weight = if weight >= 600 { 700 } else { 400 };
     for raw_candidate in family_list.split(',') {
         let trimmed = raw_candidate.trim();
@@ -282,19 +282,24 @@ pub(super) fn find_font_in_slab<'a>(
         if candidate.is_empty() {
             continue;
         }
-        if let Some(bytes) = slab.find_font(candidate, weight, italic) {
-            return Some(bytes);
+        let mapped_candidates = web_font_slab_candidates(candidate);
+        if !mapped_candidates.is_empty() {
+            for mapped in mapped_candidates {
+                if let Some(bytes) = slab
+                    .find_font(mapped, weight, italic)
+                    .or_else(|| slab.find_font(mapped, normalized_weight, italic))
+                    .or_else(|| {
+                        italic
+                            .then(|| slab.find_font(mapped, normalized_weight, false))
+                            .flatten()
+                    })
+                {
+                    return Some(bytes);
+                }
+            }
+            continue;
         }
-        if let Some(mapped) = canonical_generic_orlo_family(candidate)
-            && let Some(bytes) = slab
-                .find_font(mapped, weight, italic)
-                .or_else(|| slab.find_font(mapped, normalized_weight, italic))
-                .or_else(|| {
-                    italic
-                        .then(|| slab.find_font(mapped, normalized_weight, false))
-                        .flatten()
-                })
-        {
+        if let Some(bytes) = slab.find_font(candidate, weight, italic) {
             return Some(bytes);
         }
     }

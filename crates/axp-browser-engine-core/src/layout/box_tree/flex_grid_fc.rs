@@ -202,7 +202,20 @@ impl<'a, 'f, 'c, 'm> BoxTreeTaffyAdapter<'a, 'f, 'c, 'm> {
             cnode.kind,
             BoxKind::Text | BoxKind::Pseudo | BoxKind::Marker
         ) {
-            return layout_text_item(self.tree, cnode, self.styles, self.fonts, inputs);
+            let parent_id = node_to_box(self.root_id);
+            let default_style = ComputedStyle::default();
+            let parent_dec = self
+                .tree
+                .box_style_of(parent_id, self.styles, &default_style)
+                .text_decoration;
+            return layout_text_item(
+                self.tree,
+                cnode,
+                self.styles,
+                parent_dec,
+                self.fonts,
+                inputs,
+            );
         }
         let child_space = ConstraintSpace {
             available_width: taffy_to_available(inputs.available_space.width),
@@ -697,11 +710,17 @@ fn layout_text_item(
     tree: &BoxTree,
     node: &super::tree::LayoutBoxNode,
     styles: &StyleMap,
+    parent_dec: crate::css::TextDecoration,
     fonts: FontContext<'_>,
     inputs: LayoutInput,
 ) -> Fragment {
     let default_style = ComputedStyle::default();
     let style = tree.node_style(node, styles, &default_style);
+    let text_decoration = if style.text_decoration.is_none() {
+        parent_dec
+    } else {
+        style.text_decoration
+    };
     let raw = node.text.as_deref().unwrap_or("");
     let text = normalize_whitespace(raw, style.white_space, false);
     if text.is_empty() {
@@ -731,6 +750,7 @@ fn layout_text_item(
         font_italic: style.font_italic,
         font_stretch: style.font_stretch,
         opacity: style.opacity,
+        text_decoration,
     };
     Fragment {
         width: w,

@@ -11,7 +11,9 @@ use crate::css::{
     GridPlacement, GridTrack, Length, Overflow,
 };
 use crate::dom::NodeSlot;
-use crate::fonts::{BUNDLED_ORLO_FONTS, FontId, resolve_bundled_orlo_font};
+use crate::fonts::{
+    BUNDLED_LIBERATION_FONTS, BUNDLED_ORLO_FONTS, FontId, resolve_bundled_web_font,
+};
 
 use super::entry::finite_or;
 use super::layout_arena::CalcTable;
@@ -26,6 +28,7 @@ pub(super) fn cached_bundled_font_identified(
     let table = BUNDLED_REFS.get_or_init(|| {
         BUNDLED_ORLO_FONTS
             .iter()
+            .chain(BUNDLED_LIBERATION_FONTS)
             .enumerate()
             .map(|(idx, face)| {
                 (
@@ -36,7 +39,7 @@ pub(super) fn cached_bundled_font_identified(
             })
             .collect()
     });
-    let target = resolve_bundled_orlo_font(
+    let target = resolve_bundled_web_font(
         style.font_family.as_deref(),
         style.font_weight,
         style.font_italic,

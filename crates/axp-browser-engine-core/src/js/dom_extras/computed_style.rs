@@ -10,8 +10,7 @@ use ecmar::heap::{HeapObject, JsProxy};
 use ecmar::{EcmaResult, HeapKind, HostData, JsValue, Vm};
 
 use crate::css::{
-    ColorScheme, CompiledStylesheet, ComputedStyle, CustomPropScope, Display, InteractionState,
-    Length, Position,
+    ColorScheme, CompiledStylesheet, ComputedStyle, CustomPropScope, InteractionState, MediaEnv,
 };
 use crate::dom::{NO_NODE, SlabDom};
 use crate::js::cssom_sheet::active_adopted_css_for_doc;
@@ -28,6 +27,7 @@ use super::computed_style_layout::resolve_layout_values;
 use super::computed_style_pseudo::{
     PseudoEltKind, apply_highlight_pseudo_rules, parse_pseudo_elt_arg,
 };
+use super::computed_style_serialize::layout_style_if_needed;
 use super::media_query::current_media_env;
 
 const MAX_TOPOLOGY_HOPS: usize = 256;
@@ -37,11 +37,17 @@ pub(super) struct ComputedStyleData {
     pub(super) ordered_keys: Vec<String>,
 }
 
+struct PendingLayout {
+    style: ComputedStyle,
+    env: MediaEnv,
+}
+
 struct LiveComputedStyle {
     handle: Option<ElementHandle>,
     pseudo: Option<&'static str>,
     snapshot_key: Option<StylesheetCacheKey>,
     snapshot_mutation_epoch: u64,
+    pending_layout: Option<Box<PendingLayout>>,
     data: ComputedStyleData,
 }
 
@@ -113,43 +119,45 @@ pub(super) fn window_get_computed_style(
         }
         _ => PseudoEltKind::None,
     };
-    let (data, handle, pseudo, snapshot_key, snapshot_mutation_epoch) = match (handle, pseudo_kind)
-    {
-        (Some(h), PseudoEltKind::Highlight(pseudo)) => {
-            let (mut d, k, m) = resolve_computed_style_snapshot(vm, &h);
-            let adopted = active_adopted_css_for_doc(vm, h.doc_id);
-            let _ = with_doc_dom(vm, h.doc_id, |state| {
-                if state.dom.get_checked(h.slot, h.generation).is_some() {
-                    apply_highlight_pseudo_rules(&state.dom, h.slot, &pseudo, &adopted, &mut d);
-                }
-            });
-            (d, None, None, Some(k), m)
-        }
-        (Some(h), PseudoEltKind::Generated(pseudo)) => {
-            let (d, k, m) = resolve_generated_pseudo_snapshot(vm, &h, pseudo);
-            (d, Some(h), Some(pseudo), Some(k), m)
-        }
-        (_, PseudoEltKind::Invalid) | (None, _) => (
-            ComputedStyleData {
-                props: HashMap::new(),
-                ordered_keys: Vec::new(),
-            },
-            None,
-            None,
-            None,
-            0,
-        ),
-        (Some(h), PseudoEltKind::None | PseudoEltKind::Other) => {
-            let (d, k, m) = resolve_computed_style_snapshot(vm, &h);
-            (d, Some(h), None, Some(k), m)
-        }
-    };
+    let (data, handle, pseudo, snapshot_key, snapshot_mutation_epoch, pending_layout) =
+        match (handle, pseudo_kind) {
+            (Some(h), PseudoEltKind::Highlight(pseudo)) => {
+                let (mut d, k, m, pending) = resolve_computed_style_snapshot(vm, &h);
+                let adopted = active_adopted_css_for_doc(vm, h.doc_id);
+                let _ = with_doc_dom(vm, h.doc_id, |state| {
+                    if state.dom.get_checked(h.slot, h.generation).is_some() {
+                        apply_highlight_pseudo_rules(&state.dom, h.slot, &pseudo, &adopted, &mut d);
+                    }
+                });
+                (d, None, None, Some(k), m, pending)
+            }
+            (Some(h), PseudoEltKind::Generated(pseudo)) => {
+                let (d, k, m, pending) = resolve_generated_pseudo_snapshot(vm, &h, pseudo);
+                (d, Some(h), Some(pseudo), Some(k), m, pending)
+            }
+            (_, PseudoEltKind::Invalid) | (None, _) => (
+                ComputedStyleData {
+                    props: HashMap::new(),
+                    ordered_keys: Vec::new(),
+                },
+                None,
+                None,
+                None,
+                0,
+                None,
+            ),
+            (Some(h), PseudoEltKind::None | PseudoEltKind::Other) => {
+                let (d, k, m, pending) = resolve_computed_style_snapshot(vm, &h);
+                (d, Some(h), None, Some(k), m, pending)
+            }
+        };
     let len = data.ordered_keys.len() as f64;
     let live = LiveComputedStyle {
         handle,
         pseudo,
         snapshot_key,
         snapshot_mutation_epoch,
+        pending_layout,
         data,
     };
     let obj = install_host_data_object(vm, vm.object_proto(), live)?;
@@ -244,7 +252,7 @@ fn refresh_computed_style_if_stale(vm: &mut Vm, target: JsValue) {
     if prev_key == Some(cur_key) && prev_epoch == cur_epoch {
         return;
     }
-    let (data, new_key, new_epoch) = match pseudo {
+    let (data, new_key, new_epoch, pending_layout) = match pseudo {
         Some(p) => resolve_generated_pseudo_snapshot(vm, &handle, p),
         None => resolve_computed_style_snapshot(vm, &handle),
     };
@@ -254,6 +262,7 @@ fn refresh_computed_style_if_stale(vm: &mut Vm, target: JsValue) {
         live.data = data;
         live.snapshot_key = Some(new_key);
         live.snapshot_mutation_epoch = new_epoch;
+        live.pending_layout = pending_layout;
     }
 }
 
@@ -435,11 +444,73 @@ fn computed_item(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsV
     js_str(vm, &key)
 }
 
+fn is_layout_dependent_prop(key: &str) -> bool {
+    matches!(
+        key,
+        "width"
+            | "height"
+            | "inline-size"
+            | "block-size"
+            | "grid-template-columns"
+            | "grid-template-rows"
+            | "top"
+            | "right"
+            | "bottom"
+            | "left"
+            | "inset"
+            | "inset-inline"
+            | "inset-inline-start"
+            | "inset-inline-end"
+            | "inset-block"
+            | "inset-block-start"
+            | "inset-block-end"
+            | "margin-left"
+            | "margin-right"
+            | "margin-inline"
+            | "margin-inline-start"
+            | "margin-inline-end"
+            | "margin"
+            | "padding-top"
+            | "padding-right"
+            | "padding-bottom"
+            | "padding-left"
+            | "padding-inline"
+            | "padding-inline-start"
+            | "padding-inline-end"
+            | "padding-block"
+            | "padding-block-start"
+            | "padding-block-end"
+            | "padding"
+    )
+}
+
+fn ensure_layout_resolved(vm: &mut Vm, actual: JsValue) {
+    let Some(obj) = actual.as_handle() else {
+        return;
+    };
+    let taken = vm.host_data_mut::<LiveComputedStyle>(obj).and_then(|live| {
+        let pending = live.pending_layout.take()?;
+        let handle = live.handle.clone()?;
+        let data = std::mem::replace(
+            &mut live.data,
+            ComputedStyleData {
+                props: HashMap::new(),
+                ordered_keys: Vec::new(),
+            },
+        );
+        Some((handle, pending, data))
+    });
+    let Some((handle, pending, mut data)) = taken else {
+        return;
+    };
+    resolve_layout_values(vm, &handle, &pending.style, &pending.env, &mut data);
+    if let Some(live) = vm.host_data_mut::<LiveComputedStyle>(obj) {
+        live.data = data;
+    }
+}
+
 fn lookup_computed_prop(vm: &mut Vm, target: JsValue, raw_name: &str) -> String {
     let actual = unwrap_computed_target(vm, target);
-    let Some(live) = get_this_data::<LiveComputedStyle>(vm, actual) else {
-        return String::new();
-    };
     let key = if raw_name.starts_with("--") {
         std::borrow::Cow::Borrowed(raw_name)
     } else if raw_name == "cssFloat" {
@@ -450,6 +521,12 @@ fn lookup_computed_prop(vm: &mut Vm, target: JsValue, raw_name: &str) -> String 
             Some(meta) => std::borrow::Cow::Borrowed(meta.name),
             None => kebab,
         }
+    };
+    if is_layout_dependent_prop(key.as_ref()) {
+        ensure_layout_resolved(vm, actual);
+    }
+    let Some(live) = get_this_data::<LiveComputedStyle>(vm, actual) else {
+        return String::new();
     };
     if let Some(val) = live.data.props.get(key.as_ref()) {
         return val.clone();
@@ -493,14 +570,23 @@ pub(super) fn resolve_computed_style_data(
     vm: &mut Vm,
     handle: &ElementHandle,
 ) -> ComputedStyleData {
-    resolve_computed_style_snapshot(vm, handle).0
+    let (mut data, _, _, pending) = resolve_computed_style_snapshot(vm, handle);
+    if let Some(p) = pending {
+        resolve_layout_values(vm, handle, &p.style, &p.env, &mut data);
+    }
+    data
 }
 
 fn resolve_generated_pseudo_snapshot(
     vm: &mut Vm,
     handle: &ElementHandle,
     pseudo: &'static str,
-) -> (ComputedStyleData, StylesheetCacheKey, u64) {
+) -> (
+    ComputedStyleData,
+    StylesheetCacheKey,
+    u64,
+    Option<Box<PendingLayout>>,
+) {
     let pseudo_data = crate::js::doc_layout_cache::compute_doc_layout_and_styles(
         vm,
         handle.doc_id,
@@ -519,9 +605,9 @@ fn resolve_generated_pseudo_snapshot(
     if let Some(data) = pseudo_data
         && let Some((key, epoch)) = current_snapshot_state(vm, handle)
     {
-        return (data, key, epoch);
+        return (data, key, epoch, None);
     }
-    let (mut d, k, m) = resolve_computed_style_snapshot(vm, handle);
+    let (mut d, k, m, pending) = resolve_computed_style_snapshot(vm, handle);
     let adopted = active_adopted_css_for_doc(vm, handle.doc_id);
     let _ = with_doc_dom(vm, handle.doc_id, |state| {
         if state
@@ -532,13 +618,18 @@ fn resolve_generated_pseudo_snapshot(
             apply_highlight_pseudo_rules(&state.dom, handle.slot, pseudo, &adopted, &mut d);
         }
     });
-    (d, k, m)
+    (d, k, m, pending)
 }
 
 fn resolve_computed_style_snapshot(
     vm: &mut Vm,
     handle: &ElementHandle,
-) -> (ComputedStyleData, StylesheetCacheKey, u64) {
+) -> (
+    ComputedStyleData,
+    StylesheetCacheKey,
+    u64,
+    Option<Box<PendingLayout>>,
+) {
     let env = current_media_env(vm);
     let adopted = active_adopted_css_for_doc(vm, handle.doc_id);
     let adopted_hash = hash_adopted_styles(&adopted);
@@ -621,12 +712,10 @@ fn resolve_computed_style_snapshot(
     });
 
     match resolved.ok().flatten() {
-        Some((mut data, key, mutation_epoch, update, layout_style)) => {
+        Some((data, key, mutation_epoch, update, layout_style)) => {
             apply_cache_update(vm, update);
-            if let Some(style) = layout_style {
-                resolve_layout_values(vm, handle, &style, &env, &mut data);
-            }
-            (data, key, mutation_epoch)
+            let pending = layout_style.map(|style| Box::new(PendingLayout { style, env }));
+            (data, key, mutation_epoch, pending)
         }
         None => (
             ComputedStyleData {
@@ -635,6 +724,7 @@ fn resolve_computed_style_snapshot(
             },
             fallback_key,
             0,
+            None,
         ),
     }
 }
@@ -662,44 +752,6 @@ fn make_fresh_style_cache(
         mutation_epoch,
         element_styles,
     }
-}
-
-fn layout_style_if_needed(style: &ComputedStyle) -> Option<ComputedStyle> {
-    let has_pct_padding = style.padding_lengths.iter().any(|l| {
-        matches!(l, Length::Percent(_)) || matches!(l, Length::Calc { pct, .. } if *pct != 0.0)
-    });
-    let has_calc_size = |key: &str| {
-        style
-            .computed_colors
-            .as_deref()
-            .and_then(|m| m.get(key))
-            .is_some_and(|v| {
-                v.get(..10)
-                    .is_some_and(|p| p.eq_ignore_ascii_case("calc-size("))
-            })
-    };
-    let has_size_clamp = style.min_width != Length::Auto
-        || style.max_width != Length::Auto
-        || style.min_height != Length::Auto
-        || style.max_height != Length::Auto;
-    let has_auto_margin = style.margin_auto.left || style.margin_auto.right;
-    let needs_layout = style.display != Display::None
-        && (style.position != Position::Static
-            || matches!(
-                style.width,
-                Length::Auto | Length::MinContent | Length::MaxContent | Length::FitContent(_)
-            )
-            || matches!(
-                style.height,
-                Length::Auto | Length::MinContent | Length::MaxContent | Length::FitContent(_)
-            )
-            || has_size_clamp
-            || has_auto_margin
-            || has_calc_size("width")
-            || has_calc_size("height")
-            || style.display == Display::Grid
-            || has_pct_padding);
-    needs_layout.then(|| style.clone())
 }
 
 fn apply_cache_update(vm: &mut Vm, update: CacheUpdate) {
@@ -1060,7 +1112,8 @@ mod tests {
 
     #[test]
     fn layout_style_if_needed_triggers_for_calc_size_overrides() {
-        use super::{ComputedStyle, Length, layout_style_if_needed};
+        use super::{ComputedStyle, layout_style_if_needed};
+        use crate::css::Length;
 
         let mut style = ComputedStyle {
             width: Length::Px(100.0),
@@ -1080,7 +1133,8 @@ mod tests {
 
     #[test]
     fn layout_style_if_needed_triggers_for_size_clamps_and_auto_margins() {
-        use super::{ComputedStyle, Length, layout_style_if_needed};
+        use super::{ComputedStyle, layout_style_if_needed};
+        use crate::css::Length;
 
         let mut clamped = ComputedStyle {
             width: Length::Px(10.0),
@@ -1190,5 +1244,31 @@ mod tests {
             )
             .unwrap();
         assert_eq!(realm.format_value(out), "100px|100px|50px|50px|0px");
+    }
+
+    #[test]
+    fn checked_toggle_updates_sibling_transform_after_prior_layout() {
+        let html = r#"<!doctype html><html><head><style>
+            :root { --sb-w: 300px; }
+            .wrap { position: relative; }
+            #toggle:not(:checked) ~ .sidebar { transform: translateX(calc(0px - var(--sb-w))); }
+            .sidebar { position: fixed; left: 0; top: 0; width: var(--sb-w); height: 200px; }
+        </style></head><body><div class="wrap">
+            <input type="checkbox" id="toggle">
+            <nav id="sb" class="sidebar">Menu</nav>
+        </div></body></html>"#;
+        let (mut realm, _state) = setup_realm(html);
+        let out = realm
+            .eval(
+                r#"
+                const cw = document.body.clientWidth;
+                const beforeX = document.getElementById('sb').getBoundingClientRect().x;
+                document.getElementById('toggle').checked = true;
+                const afterX = document.getElementById('sb').getBoundingClientRect().x;
+                [cw >= 1080, beforeX, afterX].join('|');
+                "#,
+            )
+            .unwrap();
+        assert_eq!(realm.format_value(out), "true|-300|0");
     }
 }

@@ -835,8 +835,8 @@ mod tests {
 
     #[test]
     fn cached_default_font_metrics_match_uncached_font_ref() {
-        let bytes = resolve_bundled_orlo_font(None, 400, false);
-        let font = FontRef::new(bytes).expect("default bundled font");
+        let bytes = crate::fonts::resolve_bundled_web_font(None, 400, false);
+        let font = FontRef::new(bytes).expect("default bundled web font");
         let metrics = default_metrics_for(Some(&font)).expect("cached default font metrics");
         let axes = VariableAxisConfig::default();
 

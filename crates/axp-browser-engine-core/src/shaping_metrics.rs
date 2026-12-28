@@ -8,7 +8,7 @@ use skrifa::raw::TableProvider;
 use skrifa::raw::tables::kern::SubtableKind;
 use skrifa::{FontRef, MetadataProvider, Tag};
 
-use crate::fonts::{FontId, resolve_bundled_orlo_font};
+use crate::fonts::{FontId, resolve_bundled_web_font};
 use crate::opentype_cache::{FxHashMap, PreparedFontMeta, prepared_font_meta_for_ref};
 use crate::opentype_shaper::measure_run_width_opentype_cached;
 use crate::text_shaping::{ScriptKind, TextDirection, estimate_char_advance};
@@ -159,13 +159,13 @@ impl DefaultFontMetrics {
     }
 }
 
-/// Return the cached [`DefaultFontMetrics`] for the bundled default font.
+/// Return the cached [`DefaultFontMetrics`] for the bundled default web font (Liberation Serif).
 #[must_use]
 pub(crate) fn cached_default_font_metrics() -> Option<&'static DefaultFontMetrics> {
     static DEFAULT_FONT_METRICS: OnceLock<Option<DefaultFontMetrics>> = OnceLock::new();
     DEFAULT_FONT_METRICS
         .get_or_init(|| {
-            DefaultFontMetrics::from_static_bytes(resolve_bundled_orlo_font(None, 400, false))
+            DefaultFontMetrics::from_static_bytes(resolve_bundled_web_font(None, 400, false))
         })
         .as_ref()
 }

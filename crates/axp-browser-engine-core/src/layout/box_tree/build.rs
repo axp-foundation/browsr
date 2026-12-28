@@ -9,10 +9,11 @@ use crate::css::{
 use crate::dom::{NodeKind, NodeSlot, ShadowMode, SlabDom};
 use crate::images::DecodedImageCache;
 
-use super::build_meta::{collect_table_col_specs, record_element_metadata};
+use super::build_meta::{collect_select_options, collect_table_col_specs, record_element_metadata};
 use super::build_pseudo::{alloc_marker_box, alloc_pseudo_box};
 use super::tree::{
-    ABSENT_BOX, BoxId, BoxKind, BoxTree, FormattingContext, LayoutBoxNode, PseudoKind,
+    ABSENT_BOX, BoxId, BoxKind, BoxTree, FormattingContext, HtmlLayoutHint, LayoutBoxNode,
+    PseudoKind,
 };
 
 pub use crate::css::PseudoStyleMap;
@@ -53,6 +54,7 @@ pub(crate) fn build_box_tree_with_resources(
         table_cols: HashMap::new(),
         table_sections: HashMap::new(),
         replaced_meta: HashMap::new(),
+        select_options: HashMap::new(),
         pseudo_styles: HashMap::new(),
         html_hints: HashMap::new(),
     };
@@ -93,7 +95,7 @@ pub(crate) fn build_box_tree_with_resources(
     tree.root = Some(root_id);
 
     let mut stack = vec![Frame::new_box(doc_slot, root_id)];
-    push_dom_children(&mut stack, dom, doc_slot, false);
+    push_dom_children(&mut stack, dom, doc_slot);
 
     while let Some(frame) = stack.last_mut() {
         if frame.next_child < frame.raw_children.len() {
@@ -153,7 +155,7 @@ impl Frame {
     }
 }
 
-fn push_dom_children(stack: &mut [Frame], dom: &SlabDom, slot_idx: u32, closed_details: bool) {
+fn push_dom_children(stack: &mut [Frame], dom: &SlabDom, slot_idx: u32) {
     let Some(slot) = dom.get(slot_idx) else {
         return;
     };
@@ -165,18 +167,6 @@ fn push_dom_children(stack: &mut [Frame], dom: &SlabDom, slot_idx: u32, closed_d
         && matches!(shadow.kind, NodeKind::ShadowRoot(ShadowMode::Open))
     {
         top.raw_children.extend_from_slice(&shadow.children);
-        return;
-    }
-    if closed_details {
-        for &c in &slot.children {
-            if dom
-                .get(c)
-                .and_then(NodeSlot::tag)
-                .is_some_and(|t| t.eq_ignore_ascii_case("summary"))
-            {
-                top.raw_children.push(c);
-            }
-        }
         return;
     }
     top.raw_children.extend_from_slice(&slot.children);
@@ -225,9 +215,8 @@ fn visit_child_slot(
         return;
     }
     if is_display_contents(style) {
-        let closed = is_closed_details(slot);
         stack.push(Frame::new_contents(child_slot));
-        push_dom_children(stack, dom, child_slot, closed);
+        push_dom_children(stack, dom, child_slot);
         return;
     }
     if let Some(tag) = slot.tag()
@@ -254,6 +243,7 @@ fn visit_child_slot(
     record_element_metadata(
         tree, box_id, node_kind, node_fc, slot, style, images, base_url,
     );
+    collect_select_options(tree, box_id, dom, slot.slot_index);
     let parent_is_flex_or_grid = matches!(
         node_kind,
         BoxKind::Flex | BoxKind::InlineFlex | BoxKind::Grid | BoxKind::InlineGrid
@@ -275,9 +265,17 @@ fn visit_child_slot(
     {
         next_frame.collected_children.push(marker_id);
     }
-    let closed = is_closed_details(slot);
+    if is_closed_details(slot) {
+        tree.html_hints
+            .insert(box_id.0, HtmlLayoutHint::ClosedDetails);
+    } else if slot
+        .tag()
+        .is_some_and(|t| t.eq_ignore_ascii_case("summary"))
+    {
+        tree.html_hints.insert(box_id.0, HtmlLayoutHint::Summary);
+    }
     stack.push(next_frame);
-    push_dom_children(stack, dom, child_slot, closed);
+    push_dom_children(stack, dom, child_slot);
 }
 
 fn finalize_frame(
@@ -345,6 +343,7 @@ fn finalize_frame(
             | BoxKind::TableCaption
     ) && !has_block_child
         && !wrapped.is_empty()
+        && tree.html_hint(box_id) != Some(HtmlLayoutHint::ClosedDetails)
         && let Some(node) = tree.get_mut(box_id)
         && node.formatting_context != FormattingContext::Replaced
     {

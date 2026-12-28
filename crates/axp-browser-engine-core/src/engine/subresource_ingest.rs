@@ -383,7 +383,13 @@ impl CoreRenderer {
             self.dispatch_dynamic_stylesheet_event(frame_id, raw_url, "load", limits);
         }
         self.maybe_finalize_after_stylesheets(frame_id, stylesheets_done);
-        let _ = self.refresh_frame_layout_with_resources(frame_id);
+        if self
+            .frames
+            .get(&frame_id)
+            .is_some_and(super::subresource_ingest_helpers::is_frame_ready_for_layout)
+        {
+            let _ = self.refresh_frame_layout_with_resources(frame_id);
+        }
     }
 
     fn dispatch_dynamic_stylesheet_event(
@@ -457,7 +463,12 @@ impl CoreRenderer {
                 }
             }
         }
-        if needs_refresh {
+        if needs_refresh
+            && self
+                .frames
+                .get(&frame_id)
+                .is_some_and(super::subresource_ingest_helpers::is_frame_ready_for_layout)
+        {
             let _ = self.refresh_frame_layout_with_resources(frame_id);
         }
         if fonts_done {
@@ -2744,5 +2755,129 @@ document.fonts.ready.then(function() {
         let td_style = styles.get(&td_slot).expect("td style");
         assert_eq!(td_style.padding.top, 20.0);
         assert_eq!(td_style.padding.left, 20.0);
+    }
+
+    #[test]
+    fn duplicate_link_inside_template_does_not_hijack_stylesheet_anchor() {
+        let html = concat!(
+            "<!doctype html><html><head>",
+            "<link rel=\"stylesheet\" href=\"main.css\">",
+            "</head><body>",
+            "<div id=\"target\">ok</div>",
+            "<template id=\"PlaceholderHTML\">",
+            "<link rel=\"stylesheet\" href=\"main.css\">",
+            "</template>",
+            "</body></html>",
+        );
+        let mut renderer = CoreRenderer::new();
+        let nav = renderer
+            .open_url(
+                1,
+                "https://app.example.test/page.html",
+                Some(html),
+                Vec::new(),
+            )
+            .expect("open html");
+        let frame_id = match nav {
+            RendererToHost::Navigated { frame_id, .. } => frame_id,
+            other => panic!("expected Navigated, got {other:?}"),
+        };
+        let _ = renderer.ingest_completed_subresource(make_completed(
+            1,
+            frame_id,
+            "stylesheet",
+            "https://app.example.test/main.css",
+            "text/css",
+            "#target { padding: 33px; }",
+        ));
+        let frame = renderer.frames.get(&frame_id).expect("frame");
+        let head_slot = frame
+            .dom
+            .iter_slots()
+            .find(|s| s.tag().is_some_and(|t| t.eq_ignore_ascii_case("head")))
+            .expect("head slot")
+            .slot_index;
+        let injected_style = frame
+            .dom
+            .iter_slots()
+            .find(|s| s.tag().is_some_and(|t| t.eq_ignore_ascii_case("style")))
+            .expect("injected style slot");
+        assert_eq!(injected_style.parent, head_slot);
+        assert!(
+            !super::super::subresource_ingest_helpers::is_inside_template(
+                &frame.dom,
+                injected_style.slot_index
+            )
+        );
+        let styles = crate::css::compute_styles(&frame.dom);
+        let target_slot = frame
+            .dom
+            .iter_slots()
+            .find(|s| s.attr("id") == Some("target"))
+            .expect("target slot")
+            .slot_index;
+        assert_eq!(
+            styles.get(&target_slot).expect("target style").padding.top,
+            33.0
+        );
+    }
+
+    #[test]
+    fn stylesheet_before_initial_script_finalization_does_not_seed_transition_baseline() {
+        let html = concat!(
+            "<!doctype html><html><head>",
+            "<link rel=\"stylesheet\" href=\"app.css\">",
+            "<script src=\"init.js\" defer></script>",
+            "</head><body>",
+            "<input id=\"cb\" type=\"checkbox\">",
+            "<div class=\"sb\">sidebar</div>",
+            "</body></html>",
+        );
+        let mut renderer = CoreRenderer::new();
+        let nav = renderer
+            .open_url(1, "https://app.example.test/book/", Some(html), Vec::new())
+            .expect("open html");
+        let frame_id = match nav {
+            RendererToHost::Navigated { frame_id, .. } => frame_id,
+            other => panic!("expected Navigated, got {other:?}"),
+        };
+        let _ = renderer.ingest_completed_subresource(make_completed(
+            1,
+            frame_id,
+            "stylesheet",
+            "https://app.example.test/book/app.css",
+            "text/css",
+            ".sb { transition: transform 0.5s linear; transform: none; } #cb:not(:checked) ~ .sb { transform: translateX(-308px); }",
+        ));
+        assert!(
+            !renderer
+                .frames
+                .get(&frame_id)
+                .expect("frame")
+                .lifecycle_dispatched,
+            "initial script must still be pending after stylesheet arrives"
+        );
+        let _ = renderer.ingest_completed_subresource(make_completed(
+            2,
+            frame_id,
+            "script",
+            "https://app.example.test/book/init.js",
+            "application/javascript",
+            "document.getElementById('cb').checked = true;",
+        ));
+        let frame = renderer.frames.get(&frame_id).expect("frame");
+        assert!(frame.lifecycle_dispatched, "initial script must finalize");
+        let sb_slot = frame
+            .dom
+            .iter_slots()
+            .find(|s| s.attr("class") == Some("sb"))
+            .expect("sb slot")
+            .slot_index;
+        let sb_style = frame.styles.get(&sb_slot).expect("sb style");
+        assert!(
+            sb_style.transform.is_identity(),
+            "expected no bogus transition transform, got {:?}",
+            sb_style.transform
+        );
     }
 }

@@ -132,7 +132,9 @@ pub(super) fn wrap_stylesheet_media_query(
         if !slot.tag().is_some_and(|t| t.eq_ignore_ascii_case("link")) {
             continue;
         }
-        if !super::bench_subresources::is_stylesheet_rel(slot.attr("rel")) {
+        if !super::bench_subresources::is_stylesheet_rel(slot.attr("rel"))
+            || super::subresource_ingest_helpers::is_inside_template(dom, slot.slot_index)
+        {
             continue;
         }
         let Some(href) = slot.attr("href").map(str::trim).filter(|s| !s.is_empty()) else {

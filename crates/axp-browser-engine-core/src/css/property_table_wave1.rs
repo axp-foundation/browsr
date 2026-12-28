@@ -8,8 +8,7 @@ use super::background_props_parse::{
     parse_object_position,
 };
 use super::border_format::{apply_border_property, apply_outline_property, parse_box_shadows_css};
-use super::border_props::BorderSides;
-use super::border_props::Outline;
+use super::border_props::{BorderSides, Outline};
 use super::color::parse_color_with_current;
 use super::flex_grid::split_top_level_whitespace;
 use super::text_props::{
@@ -51,7 +50,8 @@ fn validate_gap1(name: &str, raw: &str, lower: &str) -> bool {
         "object-fit" => parse_object_fit(lower).is_some(),
         "object-position" => parse_object_position(lower).is_some(),
         "mask-image" | "mask" => {
-            parse_mask_image(raw).is_some()
+            (name == "mask" && super::background_props_parse::parse_mask_shorthand(raw).is_some())
+                || parse_mask_image(raw).is_some()
                 || super::values::split_top_level_commas(raw)
                     .into_iter()
                     .all(super::property_table_wave4::is_valid_image_value)

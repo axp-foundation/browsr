@@ -529,6 +529,10 @@ impl FrameJsRealm {
                     .map(is_deferred_script)
             })
             .unwrap_or(false);
+        let _transition_cutoff = (!runs_after_parsing)
+            .then(|| current_script.map(|(slot, _)| slot))
+            .flatten()
+            .map(|slot| crate::css::ParserTransitionCutoffGuard::enter(Some(slot)));
         let turn_res = with_turn_stop(realm.vm_mut(), limits, |vm| {
             if let Some((slot, generation)) = current_script {
                 crate::js::dom_extras::mark_inline_script_executed(vm, None, slot, generation);

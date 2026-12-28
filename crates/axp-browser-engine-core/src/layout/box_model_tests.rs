@@ -143,7 +143,7 @@ fn hidden_input_creates_no_box() {
 
 #[test]
 fn nowrap_label_width_matches_its_shaped_text() {
-    let bytes = crate::fonts::resolve_bundled_orlo_font(None, 400, false);
+    let bytes = crate::fonts::resolve_bundled_web_font(None, 400, false);
     let font = skrifa::FontRef::new(bytes).expect("bundled font");
     let axes = crate::shaping_metrics::VariableAxisConfig::from_css(400, 100.0);
     for text in ["L1 full", "L2 nomax", "Email or phone"] {

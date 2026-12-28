@@ -13,7 +13,7 @@ use vello_cpu::{
 };
 
 use crate::css::{BorderSides, Color, ObjectFit, ObjectPosition, Position, StyleMap, Transform2D};
-use crate::dom::{NodeKind, SlabDom};
+use crate::dom::SlabDom;
 use crate::error::CoreEngineError;
 use crate::images::DecodedImageCache;
 use crate::layout::{LayoutBox, LayoutTree, Viewport};
@@ -21,7 +21,7 @@ use crate::layout::{LayoutBox, LayoutTree, Viewport};
 use super::border_paint::{ScaledRadii, paint_outline, rounded_rect_path, scale_border_radii};
 use super::control_paint::{
     effective_border_sides, paint_box_borders, paint_form_control_text, paint_svg_box,
-    paint_text_box, paint_video_box,
+    paint_video_box,
 };
 use super::image_paint::{
     apply_clip_path, apply_filters_to_rgba, draw_decoded_image_with_fit, draw_raw_rgba_with_fit,
@@ -29,7 +29,8 @@ use super::image_paint::{
 };
 use super::inline_paint::paint_inline_runs;
 use super::mask_paint::{
-    effective_canvas_color, legacy_clip_bounds, paint_backdrop_filter, paint_masked_box,
+    effective_canvas_color, hides_text_only_by_style, legacy_clip_bounds, paint_backdrop_filter,
+    paint_box_bg_or_text_clip, try_paint_masked_box,
 };
 use super::projection::project_box_rect;
 use super::scaled::{SceneResources, checked_byte_len};
@@ -222,13 +223,10 @@ pub(super) fn render_scene(
             AlphaColor::<Srgb>::from_rgba8(c.r, c.g, c.b, c.a)
         });
     let mut redact_rects: Vec<KRect> = Vec::new();
-    let covered_text: std::collections::HashSet<u32> = boxes
-        .iter()
-        .flat_map(|b| b.inline_runs().iter().map(|r| r.slot_index))
-        .collect();
+    let mut inline_owned_slots: std::collections::HashSet<u32> = std::collections::HashSet::new();
 
     for b in boxes {
-        if !b.visible || (b.is_text && covered_text.contains(&b.slot_index)) {
+        if !b.visible || (b.is_text && b.inline_runs().is_empty()) {
             continue;
         }
         let Some(rect) = project_box_rect(b, viewport, sx, sy, width, height) else {
@@ -237,6 +235,14 @@ pub(super) fn render_scene(
         if b.is_sensitive && (redact_sensitive || hides_text_only_by_style(b, scene_resources)) {
             redact_rects.push(rect);
             continue;
+        }
+        if !b.is_text && inline_owned_slots.contains(&b.slot_index) {
+            continue;
+        }
+        for frag in b.inline_fragments() {
+            if frag.dom_slot != b.slot_index {
+                inline_owned_slots.insert(frag.dom_slot);
+            }
         }
         let pushed_clip = if b.clip_rect.is_some() {
             ctx.push_clip_rect(&rect);
@@ -342,17 +348,7 @@ fn paint_single_box(
         && let Some(ref mask) = st.mask_image
         && mask.has_image()
     {
-        let decoded_mask = resources.images.and_then(|cache| {
-            mask.images.iter().find_map(|img| {
-                img.resolved_url(1.0)
-                    .and_then(|u| cache.peek_resolved(resources.base_url, u))
-            })
-        });
-        if let Some(mask_img) = decoded_mask {
-            paint_masked_box(
-                ctx, b, st, &mask_img, box_origin, rect, sx, sy, scale_min, resources,
-            );
-        }
+        try_paint_masked_box(ctx, b, st, box_origin, rect, sx, sy, scale_min, resources);
         if pushed_legacy_clip {
             ctx.pop_clip();
         }
@@ -486,20 +482,17 @@ pub(super) fn paint_single_box_unfiltered(
             ctx, rect, raw_radii, shadows, b.opacity, scale_min,
         );
     }
-    if let Some(bg) = b.background
-        && let Some(paint) = color_with_opacity(bg, b.opacity)
-    {
-        ctx.set_paint(paint);
-        fill_rect_or_rounded(ctx, rect, radii);
-    }
     let border_sides = effective_border_sides(b, style);
-    paint_box_background(
+    paint_box_bg_or_text_clip(
         ctx,
         b,
         style,
+        box_origin,
         rect,
         radii,
         &border_sides,
+        sx,
+        sy,
         scale_min,
         resources,
     );
@@ -546,7 +539,7 @@ pub(super) fn paint_single_box_unfiltered(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn paint_box_background(
+pub(super) fn paint_box_background(
     ctx: &mut RenderContext,
     b: &LayoutBox,
     style: Option<&crate::css::ComputedStyle>,
@@ -626,18 +619,8 @@ fn paint_box_media(
     {
         draw_decoded_image_with_fit(ctx, &decoded, rect, obj_fit, obj_pos, b.opacity);
     } else if tag.eq_ignore_ascii_case("svg") {
-        let fg = b
-            .color
-            .or_else(|| style.and_then(|st| st.color))
-            .unwrap_or(DEFAULT_TEXT_COLOR);
-        paint_svg_box(
-            ctx,
-            dom,
-            b.slot_index,
-            rect,
-            b.opacity,
-            [fg.r, fg.g, fg.b, fg.a],
-        );
+        let svg_color = style.and_then(|st| st.color).or(b.color);
+        paint_svg_box(ctx, dom, b.slot_index, rect, svg_color, b.opacity);
     } else if tag.eq_ignore_ascii_case("video") {
         paint_video_box(
             ctx,
@@ -659,7 +642,7 @@ fn paint_box_media(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn paint_box_text_and_inline(
+pub(super) fn paint_box_text_and_inline(
     ctx: &mut RenderContext,
     b: &LayoutBox,
     box_origin: (f64, f64),
@@ -669,17 +652,11 @@ fn paint_box_text_and_inline(
     scale_min: f32,
     resources: &SceneResources<'_, '_, '_>,
 ) {
-    if let Some(dom) = resources.dom
+    if !b.is_text
+        && let Some(dom) = resources.dom
         && let Some(slot) = dom.get(b.slot_index)
     {
-        if b.is_text
-            && let NodeKind::Text(ref text) = slot.kind
-            && !text.trim().is_empty()
-        {
-            paint_text_box(ctx, text, b, rect, scale_min, resources);
-        } else if !b.is_text {
-            paint_form_control_text(ctx, slot, b, rect, scale_min, resources);
-        }
+        paint_form_control_text(ctx, slot, b, rect, scale_min, resources);
     }
 
     if !b.inline_runs().is_empty() || !b.inline_fragments().is_empty() {
@@ -769,27 +746,6 @@ pub(super) fn color_with_opacity(color: Color, opacity: f32) -> Option<AlphaColo
         return None;
     }
     Some(AlphaColor::from_rgba8(color.r, color.g, color.b, a))
-}
-
-/// Whether the text of `b` is secret only through `-webkit-text-security`.
-///
-/// Text painting has no dots for it, so such a box stays covered in every image. Password fields
-/// never paint their value and need no cover.
-fn hides_text_only_by_style(b: &LayoutBox, resources: &SceneResources<'_, '_, '_>) -> bool {
-    let (Some(dom), Some(styles)) = (resources.dom, resources.styles) else {
-        return true;
-    };
-    let mut slot_index = b.slot_index;
-    while let Some(slot) = dom.get(slot_index) {
-        if let Some(style) = styles.get(&slot_index) {
-            let is_password = slot
-                .attr("type")
-                .is_some_and(|ty| ty.eq_ignore_ascii_case("password"));
-            return style.webkit_text_security && !is_password;
-        }
-        slot_index = slot.parent;
-    }
-    true
 }
 
 #[cfg(test)]

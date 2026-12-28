@@ -19,6 +19,95 @@ thread_local! {
     static PENDING_REMEMBERED_SIZE: RefCell<HashMap<CisKey, CisVal>> = Default::default();
 }
 
+/// Return `true` when `LAST_REMEMBERED_SIZE` or `PENDING_REMEMBERED_SIZE` holds any entry for `dom`.
+pub(crate) fn has_cis_entries(dom: &SlabDom) -> bool {
+    let dom_ptr = dom as *const SlabDom as usize;
+    let has_last = LAST_REMEMBERED_SIZE.with(|cell| {
+        let map = cell.borrow();
+        !map.is_empty() && map.keys().any(|&(ptr, _, _)| ptr == dom_ptr)
+    });
+    if has_last {
+        return true;
+    }
+    PENDING_REMEMBERED_SIZE.with(|cell| {
+        let map = cell.borrow();
+        !map.is_empty() && map.keys().any(|&(ptr, _, _)| ptr == dom_ptr)
+    })
+}
+
+/// Return `true` when CSS `text` contains a `contain-intrinsic-*` declaration whose value
+/// includes `auto` or `var(` (ignoring `@supports` feature queries and fixed-size declarations).
+pub(crate) fn css_has_cis_auto_declaration(text: &str) -> bool {
+    const NEEDLE: &[u8] = b"contain-intrinsic";
+    let bytes = text.as_bytes();
+    let mut i = 0usize;
+    while i + NEEDLE.len() <= bytes.len() {
+        let Some(rel) = bytes[i..]
+            .windows(NEEDLE.len())
+            .position(|w| w.eq_ignore_ascii_case(NEEDLE))
+        else {
+            return false;
+        };
+        let after = i + rel + NEEDLE.len();
+        let end = bytes[after..]
+            .iter()
+            .position(|&b| matches!(b, b';' | b'}' | b')'))
+            .map_or(bytes.len(), |p| after + p);
+        if let Some(colon) = bytes[after..end].iter().position(|&b| b == b':') {
+            let val = &bytes[after + colon + 1..end];
+            if slice_contains_ascii_ident(val, b"auto") || slice_contains_ascii_ci(val, b"var(") {
+                return true;
+            }
+        }
+        i = end.max(after);
+    }
+    false
+}
+
+fn slice_contains_ascii_ci(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack.len() >= needle.len()
+        && haystack
+            .windows(needle.len())
+            .any(|w| w.eq_ignore_ascii_case(needle))
+}
+
+fn is_ident_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'-' || b == b'_'
+}
+
+fn slice_contains_ascii_ident(haystack: &[u8], ident: &[u8]) -> bool {
+    let mut pos = 0usize;
+    while pos + ident.len() <= haystack.len() {
+        let Some(rel) = haystack[pos..]
+            .windows(ident.len())
+            .position(|w| w.eq_ignore_ascii_case(ident))
+        else {
+            return false;
+        };
+        let start = pos + rel;
+        let end = start + ident.len();
+        let prev_ok = start == 0 || !is_ident_byte(haystack[start - 1]);
+        let next_ok = end == haystack.len() || !is_ident_byte(haystack[end]);
+        if prev_ok && next_ok {
+            return true;
+        }
+        pos = start + 1;
+    }
+    false
+}
+
+/// Return `true` when `dom` contains any `contain-intrinsic` declaration with `auto` or `var(`
+/// in an inline `style` attribute or a `<style>` element.
+pub(crate) fn dom_has_cis_declaration(dom: &SlabDom) -> bool {
+    for &style_slot in dom.style_slots() {
+        if css_has_cis_auto_declaration(&dom.text_content(style_slot)) {
+            return true;
+        }
+    }
+    dom.iter_slots()
+        .any(|slot| slot.attr("style").is_some_and(css_has_cis_auto_declaration))
+}
+
 /// Commit pending last-remembered sizes and prune freed or disconnected entries for `dom`.
 ///
 /// CSS Sizing 4 updates and prunes last remembered sizes once per rendering opportunity
@@ -516,5 +605,27 @@ mod tests {
                 .to_string(),
         );
         assert_eq!(size_of(&dom, "t"), (100.0, 50.0));
+    }
+
+    #[test]
+    fn css_has_cis_auto_declaration_ignores_supports_and_fixed_sizes() {
+        assert!(!super::css_has_cis_auto_declaration(
+            "@supports (contain-intrinsic-size:1px){::placeholder{color:currentColor}}"
+        ));
+        assert!(!super::css_has_cis_auto_declaration(
+            ".a { contain-intrinsic-size: 100px 200px; }"
+        ));
+        assert!(!super::css_has_cis_auto_declaration(
+            ".a { contain-intrinsic-size: automatic; }"
+        ));
+        assert!(super::css_has_cis_auto_declaration(
+            ".a { contain-intrinsic-size: auto 1px auto 2px; }"
+        ));
+        assert!(super::css_has_cis_auto_declaration(
+            "contain-intrinsic-inline-size: AUTO 50px"
+        ));
+        assert!(super::css_has_cis_auto_declaration(
+            ".a { contain-intrinsic-height: var(--h); }"
+        ));
     }
 }
