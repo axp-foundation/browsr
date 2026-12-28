@@ -14,7 +14,7 @@ use super::replaced_fc::layout_replaced_box;
 use super::sizing::{finite_nonneg, resolve_constraint_len};
 use super::table_fc::{collect_table_parts, table_border_gaps};
 use super::table_widths::distribute_colspan_widths;
-use super::tree::{BoxId, BoxKind, BoxTree, FormattingContext, ReplacedKind};
+use super::tree::{BoxId, BoxKind, BoxTree, FormattingContext, HtmlLayoutHint, ReplacedKind};
 
 /// Measure the intrinsic content width of `box_id` for `space.sizing_mode` (`MinContent` or `MaxContent`).
 ///
@@ -574,6 +574,12 @@ impl InlineMeasureAcc {
         fonts: FontContext<'_>,
         preserve_ws: bool,
     ) {
+        let break_all = self.is_min
+            && style
+                .rare
+                .as_deref()
+                .and_then(|r| r.get("word-break"))
+                .is_some_and(|v| v.eq_ignore_ascii_case("break-all"));
         let mut start = 0usize;
         while start < seg.len() {
             let rest = &seg[start..];
@@ -585,18 +591,27 @@ impl InlineMeasureAcc {
             };
             let tok = &rest[..len];
             start += len;
-            let w = measure_token(tok, style, fonts);
             if is_ws && self.is_min {
                 self.max_w = self.max_w.max(self.cur_run_w);
                 self.cur_run_w = 0.0;
             } else if is_ws && !preserve_ws {
-                if self.cur_line_w > 0.0 {
-                    self.pending_space_w += w;
+                if self.cur_line_w > 0.0 && self.pending_space_w == 0.0 {
+                    self.pending_space_w = measure_token(tok, style, fonts);
+                }
+            } else if break_all {
+                for (i, ch) in tok.char_indices() {
+                    let ch_str = &tok[i..i + ch.len_utf8()];
+                    let cw = measure_token(ch_str, style, fonts);
+                    self.cur_run_w += cw;
+                    self.max_w = self.max_w.max(self.cur_run_w);
+                    self.cur_run_w = 0.0;
                 }
             } else if self.is_min {
+                let w = measure_token(tok, style, fonts);
                 self.cur_run_w += w;
                 self.max_w = self.max_w.max(self.cur_run_w);
             } else {
+                let w = measure_token(tok, style, fonts);
                 self.cur_line_w += self.pending_space_w + w;
                 self.pending_space_w = 0.0;
                 self.max_w = self.max_w.max(self.cur_line_w);
@@ -664,6 +679,9 @@ pub(super) fn measure_inline_intrinsic_width(
                 if let Some(raw) = cnode.text.as_deref() {
                     acc.feed_text(raw, cstyle, fonts);
                 }
+            }
+            BoxKind::Inline if tree.html_hint(cid) == Some(HtmlLayoutHint::Br) => {
+                acc.break_line();
             }
             BoxKind::Inline => {
                 let cedges = resolve_edges(cstyle, space);
