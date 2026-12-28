@@ -193,8 +193,10 @@ impl ElementAtomCache {
 pub(super) struct RuleInvalidationFlags {
     /// True when any selector contains `+` or `~` combinators.
     pub(super) has_sibling_combinators: bool,
-    /// True when any selector contains `:nth-*`, `:first-*`, `:last-*`, `:only-*`, or `:empty`.
+    /// True when any selector contains `:nth-*`, `:first-*`, `:last-*`, `:only-*`.
     pub(super) has_structural_pseudo: bool,
+    /// True when any selector contains `:empty`.
+    pub(super) has_empty_pseudo: bool,
     /// True when any selector contains `:has(...)`.
     pub(super) has_has_pseudo: bool,
 }
@@ -425,7 +427,7 @@ fn compile_pseudo(
             InternedPseudoClass::OnlyOfType
         }
         PseudoClass::Empty => {
-            flags.has_structural_pseudo = true;
+            flags.has_empty_pseudo = true;
             InternedPseudoClass::Empty
         }
         PseudoClass::NthChild(a, b) => {
