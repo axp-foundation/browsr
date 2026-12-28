@@ -196,12 +196,28 @@ fn clamp_replaced_dimensions(
     let vp_h = space.viewport.height;
     let bb = style.border_box_sizing;
 
-    let min_w = resolve_limit(style.min_width, base_w, vp_w, vp_h, bb, edges.h_bp());
-    let max_w = resolve_limit(style.max_width, base_w, vp_w, vp_h, bb, edges.h_bp())
-        .map(|mx| min_w.map_or(mx, |mn| mx.max(mn)));
-    let min_h = resolve_limit(style.min_height, base_h, vp_w, vp_h, bb, edges.v_bp());
-    let max_h = resolve_limit(style.max_height, base_h, vp_w, vp_h, bb, edges.v_bp())
-        .map(|mx| min_h.map_or(mx, |mn| mx.max(mn)));
+    let min_w = if style.stretch_size_flags & (1 << 0) != 0 {
+        super::sizing::resolve_stretch_constraint(style, edges, space, space.pct_base_width, true)
+    } else {
+        resolve_limit(style.min_width, base_w, vp_w, vp_h, bb, edges.h_bp())
+    };
+    let max_w = if style.stretch_size_flags & (1 << 1) != 0 {
+        super::sizing::resolve_stretch_constraint(style, edges, space, space.pct_base_width, true)
+    } else {
+        resolve_limit(style.max_width, base_w, vp_w, vp_h, bb, edges.h_bp())
+    }
+    .map(|mx| min_w.map_or(mx, |mn| mx.max(mn)));
+    let min_h = if style.stretch_size_flags & (1 << 2) != 0 {
+        super::sizing::resolve_stretch_constraint(style, edges, space, space.pct_base_height, false)
+    } else {
+        resolve_limit(style.min_height, base_h, vp_w, vp_h, bb, edges.v_bp())
+    };
+    let max_h = if style.stretch_size_flags & (1 << 3) != 0 {
+        super::sizing::resolve_stretch_constraint(style, edges, space, space.pct_base_height, false)
+    } else {
+        resolve_limit(style.max_height, base_h, vp_w, vp_h, bb, edges.v_bp())
+    }
+    .map(|mx| min_h.map_or(mx, |mn| mx.max(mn)));
 
     if auto_w
         && auto_h
