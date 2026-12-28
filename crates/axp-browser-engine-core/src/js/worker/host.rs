@@ -291,6 +291,11 @@ fn flush_worker_pending_fetches(
                 Err(mut pending) => {
                     pending.request_id = req.request_id;
                     state.pending_fetches.push(*pending);
+                    crate::js::referrer::set_fetch_policy(
+                        state,
+                        req.request_id,
+                        req.referrer_policy,
+                    );
                 }
             }
         }

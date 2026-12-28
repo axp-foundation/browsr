@@ -345,6 +345,7 @@ fn wxhr_send(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue
             credentials: WireCredentialsMode::SameOrigin,
             timeout_ms: None,
             cache_mode: FetchCacheMode::Default,
+            referrer_policy: String::new(),
         });
     }
     Ok(js_undef())

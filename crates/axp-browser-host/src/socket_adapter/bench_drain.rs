@@ -311,6 +311,7 @@ impl SocketPairAdapter {
         let commands = PageCommands {
             realtime: std::mem::take(&mut tick.realtime_commands),
             media: std::mem::take(&mut tick.media_requests),
+            windows: std::mem::take(&mut tick.window_messages),
         };
         self.hold_commands(frame_id, commands).await;
         Ok(tick)

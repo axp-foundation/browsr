@@ -23,6 +23,7 @@ mod frame_navigation;
 mod frame_state;
 mod frame_state_scripts;
 mod frame_tree;
+mod frame_tree_remote;
 mod iframe_ingest;
 #[cfg(test)]
 mod iframe_input_tests;
@@ -47,13 +48,16 @@ mod oopif_wire;
 #[cfg(test)]
 mod plan19_async_modules_tests;
 mod port_table;
+mod related_windows;
 mod renderer;
 mod renderer_init;
 mod renderer_ops;
 mod repl;
+mod request_referrer;
 #[cfg(test)]
 mod script_layout_tests;
 mod script_manifest;
+mod srcset;
 mod subresource_hints;
 mod subresource_ingest;
 mod subresource_ingest_doc;

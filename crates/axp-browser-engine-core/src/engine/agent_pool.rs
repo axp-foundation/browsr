@@ -61,6 +61,8 @@ pub(crate) enum CrossAgentMessage {
         iframe_slot: u32,
         generation: u32,
     },
+    /// Request about a window in another tab.
+    Window(axp_browser_ipc::WireWindowMessage),
 }
 
 /// Document state hosted inside an [`OriginAgent`].

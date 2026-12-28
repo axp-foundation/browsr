@@ -335,6 +335,7 @@ pub(super) fn dispatch_user_event_to_frame(
     fetch_cache: &Arc<FetchCacheMap>,
     local_storage: &mut HashMap<String, String>,
 ) -> Dispatched {
+    let had_realm = frame.js_actor.as_ref().is_some_and(JsRealmActor::has_realm);
     if frame.js_actor.is_none() {
         // A page without scripts still needs a realm for inline handlers, links, and forms.
         let dom = match target.doc_id {
@@ -358,6 +359,17 @@ pub(super) fn dispatch_user_event_to_frame(
         restore_turn_state(frame, local_storage, turn_state);
         return Dispatched::default();
     };
+    let by_user = match event {
+        UserEvent::Click { .. } => true,
+        // The input that came before the realm counts too.
+        UserEvent::PointerDown { .. } | UserEvent::PointerUp { .. } | UserEvent::Key { .. } => {
+            !had_realm
+        }
+        _ => false,
+    };
+    if by_user {
+        actor.start_with_user_activation(crate::js::monotonic_now_ms());
+    }
     let (returned, result) = actor.dispatch_user_event(
         turn_state,
         target,

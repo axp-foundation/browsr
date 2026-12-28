@@ -11,6 +11,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **Video on web pages:** Pages play MP4 (H.264) and WebM (VP9) video, also inside embedded frames and on pages without scripts. Each video is decoded in its own sandboxed process, and long files load in parts. Autoplay, looping, seeking, posters, playback events, and error reports follow the web standard. Videos play without sound for now, and streams that a page assembles through `MediaSource` show no picture. Videos outside the visible area keep their time and events, and use no decoding or drawing time.
 - **Mouse hover on web pages:** Pages react to the mouse in the window. Menus open on hover, `:hover` styles apply, and scripts get the standard pointer and mouse events, also inside embedded pages from other sites. Moving the mouse over a page does not take it from an agent.
 - **Complete keyboard input:** Pages get key presses, characters, and releases with the standard key codes and modifier keys. Arrow, Page Up, Page Down, Home, End, and Space scroll the page, Shift+Tab moves back, and Ctrl+V pastes text into a page field.
+- **Windows that pages open:** `window.open` and links that open a new window now open a real tab. The page and its new tab can exchange messages, change each other's address, and close the tab, so sign-in windows of other sites work. A page can open a tab only right after a click or key press. The two pages cannot read each other's documents, even on the same site, and cannot pass each other a `MessagePort`.
+- **Referrer:** Requests and `document.referrer` name the page that they come from, within the limits of the page's referrer policy.
 - **Faster drawing:** Blur filters, inline SVG shapes, and text in large web fonts take much less processor time, with the same pixels.
 
 ### Changed
@@ -21,6 +23,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 - **Responsive window during slow pages:** The window opens at once and stays usable while a page loads or runs a long script. Other tabs keep working, and a tab closes on the first click.
 - **Connections opened while a page loads:** A WebSocket that a page opens during loading now connects. Such connections were dropped before.
+- **Error pages from a site:** A page that a server sends with an error status, such as 404, is shown.
+- **Images requested once:** A page no longer fetches the same image two times.
+- **Sound permission after a click:** A page can start a video with sound after the first click. Before, it needed an earlier attempt to play.
 - **Space bar in web pages:** Spaces typed into a page field are no longer lost. A key that the page cancels types nothing.
 - **Real and scripted events:** Pages can tell user input from events that a script made (`isTrusted`).
 - **Lost page requests:** A page could stop loading at random when it asked for a frame, a script, or data at the moment another page finished. After a script moved the tab to a new page, that page's first requests could get lost the same way.

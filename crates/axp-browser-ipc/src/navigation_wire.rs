@@ -12,6 +12,36 @@ pub struct WireFormPost {
     pub body: Vec<u8>,
 }
 
+/// Page that starts a request, for the `Referer` header.
+// SAFETY: `rkyv` derives emit internal unsafe code for archived byte layout;
+// all untrusted buffers are checked with `bytecheck` via `rkyv::access`.
+#[allow(unsafe_code)]
+#[derive(
+    Debug, Clone, Default, PartialEq, Eq, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize,
+)]
+pub struct WireReferrer {
+    /// Address of the page. The host cuts it down to what `policy` permits.
+    pub url: String,
+    /// Referrer policy of the page or element. Empty means the default policy.
+    pub policy: String,
+}
+
+/// How a document was requested, for its first script.
+// SAFETY: `rkyv` derives emit internal unsafe code for archived byte layout;
+// all untrusted buffers are checked with `bytecheck` via `rkyv::access`.
+#[allow(unsafe_code)]
+#[derive(
+    Debug, Clone, Default, PartialEq, Eq, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize,
+)]
+pub struct WireDocumentSource {
+    /// `Referer` value of the request, which `document.referrer` returns. Empty when none was sent.
+    pub referrer: String,
+    /// `Referrer-Policy` header of the response. Empty when the response has none.
+    pub referrer_policy: String,
+    /// Opener and name of the tab.
+    pub window: crate::WireWindowContext,
+}
+
 /// Navigation that a link, form, or script asked for.
 // SAFETY: `rkyv` derives emit internal unsafe code for archived byte layout;
 // all untrusted buffers are checked with `bytecheck` via `rkyv::access`.
@@ -28,6 +58,8 @@ pub struct WireNavigation {
     pub source_origin: Option<String>,
     /// Form body for a `POST` request. `None` means `GET`.
     pub post: Option<WireFormPost>,
+    /// Page that asked. `None` means that the request shows no referrer.
+    pub referrer: Option<Box<WireReferrer>>,
 }
 
 impl WireNavigation {
@@ -39,6 +71,7 @@ impl WireNavigation {
             replace: false,
             source_origin: None,
             post: None,
+            referrer: None,
         }
     }
 
@@ -50,6 +83,7 @@ impl WireNavigation {
             replace,
             source_origin: Some(source_origin),
             post: None,
+            referrer: None,
         }
     }
 }

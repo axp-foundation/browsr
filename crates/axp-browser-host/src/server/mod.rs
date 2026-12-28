@@ -23,6 +23,7 @@ mod tab_snapshot;
 mod transport;
 mod ui_menu;
 pub(crate) mod ui_state;
+pub(crate) mod window_links;
 
 pub use options::{
     BrowserServerOptions, CapturePermitGate, CapturePermitToken, ChromeFrameRenderRequest,

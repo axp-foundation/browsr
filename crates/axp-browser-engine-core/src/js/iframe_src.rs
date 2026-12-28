@@ -168,7 +168,7 @@ fn require_same_origin_child_loc(
     this: JsValue,
     prop: &str,
 ) -> EcmaResult<ChildWindowHandle> {
-    crate::js::remote_window::deny_remote_location_receiver(vm, this, prop)?;
+    crate::js::remote_location::deny_remote_location_receiver(vm, this, prop)?;
     if let Some(target_doc_id) = crate::js::cross_origin::is_cross_origin_location_proxy(vm, this) {
         return Err(crate::js::cross_origin::throw_cross_origin_security_error(
             vm,
@@ -221,7 +221,7 @@ pub(crate) fn child_loc_set_href(
     this: JsValue,
     args: &[JsValue],
 ) -> EcmaResult<JsValue> {
-    crate::js::remote_window::deny_remote_location_receiver(vm, this, "href")?;
+    crate::js::remote_location::deny_remote_location_receiver(vm, this, "href")?;
     if let Some(target_doc_id) = crate::js::cross_origin::is_cross_origin_location_proxy(vm, this) {
         return Err(crate::js::cross_origin::throw_cross_origin_security_error(
             vm,

@@ -52,7 +52,9 @@ pub use byte_range::{
 pub use client::NetworkClient;
 pub use client_navigation::TopLevelNavigation;
 pub use client_stream::StreamingResponse;
-pub use client_types::{DEFAULT_USER_AGENT, NetworkClientConfig, NetworkRequest, NetworkResponse};
+pub use client_types::{
+    DEFAULT_USER_AGENT, NetworkClientConfig, NetworkRequest, NetworkResponse, RequestReferrer,
+};
 pub use content_encoding::{
     ContentEncoding, DEFAULT_ACCEPT_ENCODING, decode_response_headers_and_body, decompress_body,
     parse_content_encoding,

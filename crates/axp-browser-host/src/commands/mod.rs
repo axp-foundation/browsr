@@ -10,6 +10,7 @@ mod idempotency;
 mod interaction;
 mod navigation;
 mod page_area;
+mod page_windows;
 mod permissions;
 mod presentation;
 mod privacy_creds;

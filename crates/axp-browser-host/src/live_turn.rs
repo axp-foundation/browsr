@@ -11,6 +11,7 @@ use crate::live_loop::{
     TabFrameUpdate,
 };
 use crate::server::TabRecord;
+use crate::window_message::WindowMessage;
 
 const FAILED_TICK_RETRY_MS: u64 = 1_000;
 const MAX_CONSECUTIVE_TICK_FAILURES: u32 = 5;
@@ -233,6 +234,42 @@ impl<A: EngineAdapter + 'static> LiveTabScheduler<A> {
             mutation_seq,
             navigated: false,
         })
+    }
+}
+
+impl<A: EngineAdapter + 'static> LiveTabScheduler<A> {
+    /// Open, close, and load the other tabs that the page of `tab` asked for.
+    pub(crate) async fn apply_window_messages(
+        &mut self,
+        tab: &TabRecord,
+        messages: Vec<WindowMessage>,
+    ) {
+        let state = Arc::clone(&self.state);
+        let navigations = state.commands().handle_window_messages(tab, messages).await;
+        for (tab_id, request) in navigations {
+            let state = Arc::clone(&self.state);
+            self.spawn_navigation_future(tab_id, move |cancel| async move {
+                state
+                    .commands()
+                    .navigate_window_cancellable(tab_id, &request, cancel)
+                    .await
+                    .unwrap_or_else(|err| {
+                        eprintln!(
+                            "axp-browser live loop: window load(tab={tab_id}, url={}) failed: {err}",
+                            request.url
+                        );
+                        None
+                    })
+            });
+        }
+        // Another tab can be closed now.
+        self.sync_tabs().await;
+    }
+
+    /// Return the signal that a tab outside the current turn needs [`Self::sync_tabs`].
+    #[must_use]
+    pub fn wake_signal(&self) -> Option<Arc<tokio::sync::Notify>> {
+        self.state.commands().live_wake_handle()
     }
 }
 

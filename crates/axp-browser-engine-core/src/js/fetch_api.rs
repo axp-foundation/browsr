@@ -169,6 +169,8 @@ pub(crate) struct ParsedFetchInit {
     pub(crate) credentials: WireCredentialsMode,
     pub(crate) timeout_ms: Option<u32>,
     pub(crate) cache_mode: FetchCacheMode,
+    /// Referrer policy that the script asked for, or empty.
+    pub(crate) referrer_policy: String,
 }
 
 fn opt_prop_str(vm: &mut Vm, obj: Handle, key: &str) -> EcmaResult<Option<String>> {
@@ -200,6 +202,7 @@ pub(crate) fn global_fetch(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> Ecm
         credentials,
         timeout_ms,
         cache_mode,
+        referrer_policy,
     } = match parse_fetch_init(vm, req_obj, arg(args, 1), max_bytes)? {
         Ok(parsed) => parsed,
         Err(msg) => return reject_type_error(msg, vm),
@@ -235,7 +238,7 @@ pub(crate) fn global_fetch(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> Ecm
                 )
                 .ok_or(0u64);
         }
-        state.lookup_or_record_fetch(
+        let lookup = state.lookup_or_record_fetch(
             &raw_url,
             &method,
             request_headers,
@@ -243,7 +246,11 @@ pub(crate) fn global_fetch(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> Ecm
             credentials,
             timeout_ms,
             cache_mode,
-        )
+        );
+        if let Err(request_id) = &lookup {
+            crate::js::referrer::set_fetch_policy(state, *request_id, referrer_policy);
+        }
+        lookup
     })?;
     match lookup {
         Ok(resp) if resp.timed_out => {
@@ -444,6 +451,7 @@ pub(crate) fn parse_fetch_init(
             credentials: WireCredentialsMode::SameOrigin,
             timeout_ms: None,
             cache_mode: FetchCacheMode::Default,
+            referrer_policy: String::new(),
         }));
     }
 
@@ -486,6 +494,13 @@ pub(crate) fn parse_fetch_init(
     };
 
     let body = parse_fetch_body_merged(vm, init_obj, req_obj, max_bytes)?;
+    let hides_referrer =
+        opt_str_from_init_or_req(vm, init_obj, req_obj, "referrer")?.is_some_and(|r| r.is_empty());
+    let referrer_policy = if hides_referrer {
+        "no-referrer".to_owned()
+    } else {
+        opt_str_from_init_or_req(vm, init_obj, req_obj, "referrerPolicy")?.unwrap_or_default()
+    };
 
     Ok(Ok(ParsedFetchInit {
         method,
@@ -496,6 +511,7 @@ pub(crate) fn parse_fetch_init(
         credentials,
         timeout_ms,
         cache_mode,
+        referrer_policy,
     }))
 }
 

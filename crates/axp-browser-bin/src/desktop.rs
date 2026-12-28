@@ -351,6 +351,15 @@ async fn accept_viewer(
     }
 }
 
+fn first_page_area<A: EngineAdapter + 'static>(
+    state: &BrowserServerState<A>,
+    width: u32,
+    height: u32,
+) -> Result<(u32, u32), String> {
+    state.set_measured_viewport(width, height, true);
+    state.commands().page_area().map_err(|e| e.to_string())
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn stream_frames_to_viewer<A: EngineAdapter + 'static>(
     listener: BoundSidebandListener,
@@ -370,8 +379,7 @@ async fn stream_frames_to_viewer<A: EngineAdapter + 'static>(
         return Ok(());
     };
 
-    state.set_measured_viewport(width, height, true);
-    let page = state.commands().page_area().map_err(|e| e.to_string())?;
+    let page = first_page_area(state, width, height)?;
     let (reader, writer) = server.into_split();
     let mut input = ViewerInput::start(reader);
     let area = PageArea::new(page);
@@ -384,7 +392,9 @@ async fn stream_frames_to_viewer<A: EngineAdapter + 'static>(
         control_state: DesktopControlState::from_host_state(state, profile_dir),
         profile_id,
         apply_update_on_restart: false,
+        shown_tab: None,
     };
+    let wake = session.scheduler.wake_signal();
     let mut downloads_open = true;
     session.show_first_page().await;
 
@@ -425,9 +435,7 @@ async fn stream_frames_to_viewer<A: EngineAdapter + 'static>(
                 let updates = Box::pin(session.scheduler.handle_bg_event(event)).await;
                 session.show_updates(&updates);
             }
-            () = sleep_until_or_pending(turn_at) => {
-                session.scheduler.start_due_turns().await;
-            }
+            woken = next_turn(turn_at, wake.as_deref()) => session.run_turns(woken).await,
         }
     }
     let apply_update = session.apply_update_on_restart;
@@ -445,6 +453,8 @@ struct WindowSession<'a, A: EngineAdapter + 'static> {
     control_state: DesktopControlState,
     profile_id: &'a str,
     apply_update_on_restart: bool,
+    /// Tab whose page the window shows.
+    shown_tab: Option<u64>,
 }
 
 impl<A: EngineAdapter + 'static> WindowSession<'_, A> {
@@ -452,7 +462,19 @@ impl<A: EngineAdapter + 'static> WindowSession<'_, A> {
         self.state.active_tab_id(DESKTOP_WINDOW_ID)
     }
 
+    /// Show the active tab when a page changed which one that is.
+    fn follow_active_tab(&mut self) {
+        let active = self.active_tab();
+        if self.shown_tab != active {
+            self.shown_tab = active;
+            if let Some(tab_id) = active {
+                self.pages.show(tab_id);
+            }
+        }
+    }
+
     async fn show_first_page(&mut self) {
+        self.shown_tab = self.active_tab();
         self.sync_tabs().await;
         if let Some(tab_id) = self.active_tab() {
             load_sleeping_tab(self.state, &mut self.scheduler, tab_id).await;
@@ -469,6 +491,7 @@ impl<A: EngineAdapter + 'static> WindowSession<'_, A> {
         {
             self.scheduler.mark_rendered(tab_id, tab.mutation_seq);
         }
+        self.follow_active_tab();
     }
 
     fn handle_input(&mut self, event: ViewerInputEvent) {
@@ -561,6 +584,8 @@ impl<A: EngineAdapter + 'static> WindowSession<'_, A> {
             },
         ))
         .await;
+        // The command showed the tab that it selected.
+        self.shown_tab = self.active_tab();
         self.sync_tabs().await;
     }
 
@@ -573,6 +598,19 @@ impl<A: EngineAdapter + 'static> WindowSession<'_, A> {
                 self.pages.show(update.tab_id);
             }
         }
+        self.follow_active_tab();
+    }
+
+    /// Run the due tabs.
+    ///
+    /// `woken` is `true` when another tab sent something, or a page opened or closed a tab.
+    async fn run_turns(&mut self, woken: bool) {
+        if woken {
+            self.scheduler.sync_tabs().await;
+            self.pages.retain_open();
+            self.follow_active_tab();
+        }
+        self.scheduler.start_due_turns().await;
     }
 
     /// Tell the window about a page process failure. Return an error when the session ends.
@@ -622,6 +660,23 @@ impl<A: EngineAdapter + 'static> WindowSession<'_, A> {
         let tabs = enrich_tabs_snapshot_json(self.state, &self.titles, &tabs).await;
         let event = state_snapshot_bounded(TABS_URI.to_owned(), revision, tabs);
         self.pages.send_event(&event).await
+    }
+}
+
+/// Wait for `deadline` or for `wake`. Return `true` when `wake` came first.
+async fn next_turn(
+    deadline: Option<std::time::Instant>,
+    wake: Option<&tokio::sync::Notify>,
+) -> bool {
+    let woken = async {
+        match wake {
+            Some(wake) => wake.notified().await,
+            None => std::future::pending().await,
+        }
+    };
+    tokio::select! {
+        () = woken => true,
+        () = sleep_until_or_pending(deadline) => false,
     }
 }
 
@@ -1924,6 +1979,16 @@ mod tests {
             )
             .await
         }
+        async fn open_window_context(
+            &self,
+            tab_id: u64,
+            opener_tab_id: Option<u64>,
+            context: axp_browser_ipc::WireWindowContext,
+        ) {
+            self.inner
+                .open_window_context(tab_id, opener_tab_id, context)
+                .await;
+        }
     }
 
     /// Test viewer wrapper that sends `AckFrame` after every received frame, matching `sideband_bridge.rs`.
@@ -2172,6 +2237,56 @@ mod tests {
         })
         .await
         .expect("the busy tab closes at once");
+        let _ = h.shutdown_tx.send(true);
+        drop(h.client);
+        h.loop_task.await.expect("join").expect("session");
+        srv.abort();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn window_shows_a_tab_that_a_page_opens_and_returns_when_it_closes() {
+        let page = |color: &str, script: &str| {
+            format!(
+                "<!doctype html><body style='margin:0;background:{color}' onclick=\"{script}\">\
+                 <div style='height:200px'></div></body>"
+            )
+        };
+        let routes = Arc::new(vec![
+            ("/opener", 0, page("#ff0000", "window.open('/popup')")),
+            ("/popup", 0, page("#00ff00", "window.close()")),
+        ]);
+        let (base, srv) = serve_delayed_routes(routes).await;
+        let mut h = spawn_live_desktop_harness(&format!("{base}/opener")).await;
+        for color in [[255, 0, 0], [0, 255, 0], [255, 0, 0]] {
+            let shown = tokio::time::timeout(Duration::from_secs(10), async {
+                loop {
+                    let (_, rgba) = h.client.recv_frame().await.expect("image");
+                    if rgba[..3] == color {
+                        break;
+                    }
+                }
+            });
+            shown.await.unwrap_or_else(|_| {
+                panic!(
+                    "the window shows a page of color {color:?}, tabs: {:?}",
+                    h._state.list_snapshots()
+                )
+            });
+            for event in [
+                ViewerInputEvent::PointerDown {
+                    x: 20,
+                    y: 20,
+                    button: 0,
+                },
+                ViewerInputEvent::PointerUp {
+                    x: 20,
+                    y: 20,
+                    button: 0,
+                },
+            ] {
+                h.client.send_input(&event).await.expect("click");
+            }
+        }
         let _ = h.shutdown_tx.send(true);
         drop(h.client);
         h.loop_task.await.expect("join").expect("session");
@@ -3206,7 +3321,7 @@ setTimeout(function(){
                             0,
                             "<html><body><div id='p'>FAST1</div></body></html>",
                         ),
-                        "/fail500" => ("500 Internal Server Error", 0, "boom"),
+                        "/fail500" => ("500 Internal Server Error", 0, ""),
                         _ => ("404 Not Found", 0, "404"),
                     };
                     if delay_ms > 0 {

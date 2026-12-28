@@ -40,45 +40,60 @@ impl TabHistory {
     }
 }
 
+/// Handle that makes the live loop run a tab.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct TabWaker {
+    touched: Arc<std::sync::Mutex<HashSet<u64>>>,
+    live_wake: Arc<Notify>,
+}
+
+impl TabWaker {
+    /// Make the live loop run `tab_id` now.
+    pub(crate) fn wake(&self, tab_id: u64) {
+        self.touched
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(tab_id);
+        self.live_wake.notify_one();
+    }
+}
+
 /// Host-owned store mapping open tab IDs to bounded session history stacks.
-#[derive(Debug)]
+#[derive(Default, Debug)]
 pub(crate) struct TabHistoryStore {
     stacks: HashMap<u64, TabHistory>,
     active_tab_id: Option<u64>,
     /// Tabs whose page received input or an action since the live loop last looked.
-    touched_tabs: HashSet<u64>,
-    live_wake: Arc<Notify>,
+    waker: TabWaker,
     /// One gate per sleeping tab, held while its page loads.
     load_gates: HashMap<u64, Arc<Mutex<()>>>,
-}
-
-impl Default for TabHistoryStore {
-    fn default() -> Self {
-        Self {
-            stacks: HashMap::new(),
-            active_tab_id: None,
-            touched_tabs: HashSet::new(),
-            live_wake: Arc::new(Notify::new()),
-            load_gates: HashMap::new(),
-        }
-    }
 }
 
 impl TabHistoryStore {
     /// Return the shared wakeup handle notified whenever tabs are opened, navigated, or interacted with.
     pub(crate) fn live_wake(&self) -> Arc<Notify> {
-        Arc::clone(&self.live_wake)
+        Arc::clone(&self.waker.live_wake)
+    }
+
+    /// Return a handle that wakes tabs without this store.
+    pub(crate) fn waker(&self) -> TabWaker {
+        self.waker.clone()
     }
 
     /// Make the live loop run `tab_id` now. An idle page can have new timers or requests.
     pub(crate) fn touch_tab(&mut self, tab_id: u64) {
-        self.touched_tabs.insert(tab_id);
-        self.live_wake.notify_one();
+        self.waker.wake(tab_id);
     }
 
     /// Return the tabs that [`Self::touch_tab`] named since the last call.
     pub(crate) fn take_touched_tabs(&mut self) -> HashSet<u64> {
-        std::mem::take(&mut self.touched_tabs)
+        std::mem::take(
+            &mut *self
+                .waker
+                .touched
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        )
     }
 
     /// Return the gate that serializes page loads of the sleeping tab `tab_id`.
@@ -97,7 +112,7 @@ impl TabHistoryStore {
             },
         );
         self.active_tab_id = Some(tab_id);
-        self.live_wake.notify_one();
+        self.waker.live_wake.notify_one();
     }
 
     /// Push a new navigation URL, truncating any forward tail and capping length.
@@ -159,7 +174,7 @@ impl TabHistoryStore {
         if let Some(stack) = self.stacks.get_mut(&tab_id) {
             stack.script_redirects = 0;
         }
-        self.live_wake.notify_one();
+        self.waker.live_wake.notify_one();
     }
 
     /// Peek the previous history entry without mutating the active cursor.

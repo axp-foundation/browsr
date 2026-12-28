@@ -62,6 +62,8 @@ mod vault;
 #[cfg(target_os = "linux")]
 mod viewer;
 mod webauthn;
+mod window_context;
+mod window_message;
 
 pub use activation::{TRANSIENT_ACTIVATION_WINDOW, UserActivationState};
 pub use adapter::{
@@ -215,3 +217,4 @@ pub use viewer::{
     release_to_agent, translate_viewer_input,
 };
 pub use webauthn::{ValidatedWebAuthnRequest, WebAuthnBroker, WebAuthnRequest};
+pub use window_message::WindowMessage;

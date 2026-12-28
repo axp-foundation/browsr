@@ -53,6 +53,32 @@ impl Default for NetworkClientConfig {
     }
 }
 
+/// Page that starts a request.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RequestReferrer {
+    /// Address of the page.
+    pub url: String,
+    /// Referrer policy of the page. Empty means the default policy.
+    pub policy: String,
+}
+
+/// Return the `Referer` value that a request to `url` shows.
+pub(crate) fn shown_referrer(referrer: Option<&RequestReferrer>, url: &str) -> Option<String> {
+    referrer.and_then(|page| axp_browser_proto::referrer_for(&page.policy, &page.url, url))
+}
+
+/// Apply the `Referrer-Policy` header of a redirect to the requests after it.
+pub(crate) fn update_referrer_policy(
+    referrer: Option<&mut RequestReferrer>,
+    redirect_headers: &[(String, String)],
+) {
+    let policy = crate::client_privacy::find_header_value(redirect_headers, "referrer-policy")
+        .and_then(axp_browser_proto::parse_referrer_policy);
+    if let (Some(page), Some(policy)) = (referrer, policy) {
+        policy.clone_into(&mut page.policy);
+    }
+}
+
 /// Outbound HTTP request descriptor for [`crate::NetworkClient`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NetworkRequest {
@@ -72,6 +98,8 @@ pub struct NetworkRequest {
     pub cors_request_origin: Option<String>,
     /// Set for the document of a tab. [`crate::NetworkClient::send_stream`] ignores it.
     pub top_level: Option<TopLevelNavigation>,
+    /// Page that asks. The client computes the `Referer` header again for every redirect.
+    pub referrer: Option<RequestReferrer>,
 }
 
 impl NetworkRequest {
@@ -87,6 +115,7 @@ impl NetworkRequest {
             cookie_context: None,
             cors_request_origin: None,
             top_level: None,
+            referrer: None,
         }
     }
 
@@ -102,6 +131,7 @@ impl NetworkRequest {
             cookie_context: None,
             cors_request_origin: None,
             top_level: None,
+            referrer: None,
         }
     }
 }
@@ -123,4 +153,6 @@ pub struct NetworkResponse {
     pub tls_summary: Option<TlsCertSummary>,
     /// Parsed `Clear-Site-Data` directive returned on an HTTPS response.
     pub clear_site_data: Option<ClearSiteDataDirective>,
+    /// `Referer` value of the last request.
+    pub referrer: Option<String>,
 }

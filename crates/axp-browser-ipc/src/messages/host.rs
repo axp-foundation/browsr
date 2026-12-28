@@ -65,6 +65,8 @@ pub struct WireSubresourceHint {
     pub iframe_slot: Option<u32>,
     /// Optional content-box `(width, height)` viewport size in CSS pixels for `Document` hints.
     pub iframe_size: Option<(u32, u32)>,
+    /// Page that asks. `None` means that the request shows no referrer.
+    pub referrer: Option<crate::WireReferrer>,
 }
 
 impl WireSubresourceHint {
@@ -84,6 +86,7 @@ impl WireSubresourceHint {
             request_origin: None,
             iframe_slot: None,
             iframe_size: None,
+            referrer: None,
         }
     }
 }
@@ -216,6 +219,8 @@ pub enum HostToRenderer {
         local_storage_seed: Vec<(String, String)>,
         /// Initial IndexedDB snapshots seeded for the target origin.
         idb_seed: Vec<WireIdbDbSeed>,
+        /// How the document was requested.
+        source: crate::WireDocumentSource,
     },
     /// Open a cross-site child `<iframe>` document in a dedicated site renderer process.
     OpenChildFrame {
@@ -272,6 +277,8 @@ pub enum HostToRenderer {
         local_storage_seed: Vec<(String, String)>,
         /// Initial IndexedDB snapshots seeded for the target origin.
         idb_seed: Vec<WireIdbDbSeed>,
+        /// How the document was requested.
+        source: crate::WireDocumentSource,
     },
     /// Query the renderer's current document epoch, mutation sequence, and cursor.
     Watermark {

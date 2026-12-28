@@ -264,6 +264,27 @@ impl<A: EngineAdapter + 'static> BrowserServerState<A> {
         self.notify_tab_changed(tab_id, revision);
     }
 
+    /// Return the engine that holds the pages.
+    #[must_use]
+    pub fn adapter(&self) -> &A {
+        &self.adapter
+    }
+
+    /// End the page of the removed tab `tab_id` without waiting for it.
+    pub(crate) fn end_page(&self, tab_id: u64) {
+        let adapter = Arc::clone(&self.adapter);
+        tokio::spawn(async move {
+            if let Err(err) = adapter.close(tab_id).await {
+                eprintln!("axp-browser: end page of tab {tab_id} failed: {err}");
+            }
+        });
+    }
+
+    /// Return a handle that wakes tabs without access to this state.
+    pub(crate) fn tab_waker(&self) -> Option<super::tab_history::TabWaker> {
+        self.tab_history.lock().ok().map(|history| history.waker())
+    }
+
     /// Make the live loop run `tab_id` now, after input or an action reached its page.
     pub(crate) fn touch_tab(&self, tab_id: u64) {
         if let Ok(mut history) = self.tab_history.lock() {
@@ -338,6 +359,7 @@ impl<A: EngineAdapter + 'static> BrowserServerState<A> {
             cache.invalidate_frame(removed_tab.root_frame_id);
         }
         self.devtools_snapshots.remove(tab_id);
+        self.forget_window(tab_id).await;
         self.detach_tab_site_isolation(tab_id, removed_tab.root_frame_id);
         let revision = self.next_rev();
         if let Some(store) = self.clone_state_store() {

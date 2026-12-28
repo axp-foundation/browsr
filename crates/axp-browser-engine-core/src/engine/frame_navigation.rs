@@ -93,6 +93,7 @@ fn sandbox_permits(frame: &FrameState, source: u64, target: u64) -> bool {
 fn document_request(navigation: WireNavigation) -> WireSubresourceHint {
     let mut hint = WireSubresourceHint::get(WireSubresourceKind::Document, navigation.url);
     hint.request_origin = navigation.source_origin;
+    hint.referrer = navigation.referrer.map(|page| *page);
     if let Some(post) = navigation.post {
         hint.method = Some("POST".to_owned());
         hint.headers = vec![("content-type".to_owned(), post.content_type)];

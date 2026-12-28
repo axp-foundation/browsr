@@ -404,20 +404,29 @@ fn press_button(vm: &mut Vm, button: &ElementHandle) -> EcmaResult<()> {
 }
 
 fn follow_link(vm: &mut Vm, link: &ElementHandle) -> EcmaResult<()> {
-    let Some((href, base, document_url, target)) = with_doc_dom(vm, link.doc_id, |st| {
-        let node = st.dom.get(link.slot)?;
-        let href = node.attr("href")?.trim().to_owned();
-        let target = node
-            .attr("target")
-            .map(str::to_owned)
-            .or_else(|| first_base_attr(&st.dom, "target"))
-            .unwrap_or_default();
-        let document_url = st
-            .document_base_url_for(link.doc_id)
-            .unwrap_or("about:blank")
-            .to_owned();
-        Some((href, base_url(st, link.doc_id), document_url, target))
-    })?
+    let Some((href, base, document_url, target, referrer_policy, rel)) =
+        with_doc_dom(vm, link.doc_id, |st| {
+            let node = st.dom.get(link.slot)?;
+            let href = node.attr("href")?.trim().to_owned();
+            let target = node
+                .attr("target")
+                .map(str::to_owned)
+                .or_else(|| first_base_attr(&st.dom, "target"))
+                .unwrap_or_default();
+            let document_url = st
+                .document_base_url_for(link.doc_id)
+                .unwrap_or("about:blank")
+                .to_owned();
+            let referrer_policy = crate::js::referrer::element_referrer_policy(&st.dom, link.slot);
+            Some((
+                href,
+                base_url(st, link.doc_id),
+                document_url,
+                target,
+                referrer_policy,
+                node.attr("rel").unwrap_or_default().to_owned(),
+            ))
+        })?
     else {
         return Ok(());
     };
@@ -435,7 +444,7 @@ fn follow_link(vm: &mut Vm, link: &ElementHandle) -> EcmaResult<()> {
         });
     }
     match validate_script_navigation_url(&base, &next) {
-        Some(url) => navigate_target(vm, link.doc_id, &target, url, None),
+        Some(url) => navigate_target(vm, link.doc_id, &target, url, None, referrer_policy, &rel),
         None => Ok(()),
     }
 }

@@ -1,9 +1,9 @@
-//! Window lifecycle (`open`/`opener`/`closed`/`close`), `ScreenOrientation`, `DataTransfer`,
+//! `ScreenOrientation`, `DataTransfer`,
 //! `requestIdleCallback`, `scheduler.postTask`/`yield`, `navigator.mediaCapabilities`,
 //! and `install_section5_apis`.
 
 use std::any::Any;
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::HashMap;
 
 use ecmar::{EcmaResult, Handle, HeapKind, HostData, JsValue, Vm};
@@ -16,10 +16,9 @@ use super::html_tables::install_html_table_apis;
 use super::intersection::install_intersection_observer;
 use crate::js::ecmar_rt::{
     alloc_array, alloc_object, arg, arg_f64, arg_str, define_accessor, define_method,
-    define_readonly_prop, get_prop, get_this_data, get_vm_data, get_vm_data_mut,
-    install_host_data_object, js_bool, js_null, js_num, js_str, js_undef, make_dom_exception_obj,
-    make_rejected_promise, make_resolved_promise, pin_internal_gc_root, set_prop, set_vm_data,
-    type_error,
+    define_readonly_prop, get_prop, get_this_data, get_vm_data, install_host_data_object, js_bool,
+    js_num, js_str, js_undef, make_dom_exception_obj, make_rejected_promise, make_resolved_promise,
+    pin_internal_gc_root, set_prop, set_vm_data, type_error,
 };
 use crate::js::iframe_lifecycle::{active_doc_id, call_in_doc};
 use crate::js::media_state::can_play_mime;
@@ -43,108 +42,13 @@ pub(crate) fn install_section5_apis(
     install_html_form_control_apis(vm, el_proto)?;
     super::reflect_attrs::install_reflected_attrs(vm, el_proto)?;
     super::aria_reflect::install_aria_mixin_attrs(vm, el_proto)?;
-    install_window_lifecycle_apis(vm, window)?;
+    crate::js::window_open::install_window_lifecycle_apis(vm, window)?;
+    super::dialogs::install_dialog_handlers(vm, window)?;
     install_screen_orientation(vm, window)?;
     install_data_transfer(vm, window)?;
     install_scheduling_apis(vm, window)?;
     install_media_capabilities(vm, window)?;
     Ok(())
-}
-
-#[derive(Default)]
-struct WindowClosedState {
-    closed: bool,
-}
-
-fn install_window_lifecycle_apis(vm: &mut Vm, window: Handle) -> EcmaResult<()> {
-    crate::js::ecmar_rt::init_vm_data(vm, WindowClosedState { closed: false });
-    define_readonly_prop(vm, window, "opener", js_null())?;
-    define_accessor(
-        vm,
-        window,
-        "closed",
-        Some(Box::new(|vm, _this, _args| {
-            let closed = get_vm_data::<WindowClosedState>(vm).is_some_and(|s| s.closed);
-            Ok(js_bool(closed))
-        })),
-        None,
-    )?;
-    define_method(
-        vm,
-        window,
-        "close",
-        Box::new(|vm, _this, _args| {
-            if let Some(st) = get_vm_data_mut::<WindowClosedState>(vm) {
-                st.closed = true;
-            }
-            Ok(js_undef())
-        }),
-    )?;
-    define_method(vm, window, "open", Box::new(window_open))?;
-    vm.register_host_fn(
-        "open",
-        Box::new(|vm, args| window_open(vm, js_undef(), args)),
-    )?;
-    super::dialogs::install_dialog_handlers(vm, window)?;
-    Ok(())
-}
-
-struct ChildWinClosed(Cell<bool>);
-
-impl HostData for ChildWinClosed {
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
-    }
-}
-
-fn window_open(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
-    let url = arg_str(vm, args, 0);
-    let target = arg_str(vm, args, 1);
-    let opener = vm.get_global("window").unwrap_or_else(js_null);
-    let child = install_host_data_object(vm, vm.object_proto(), ChildWinClosed(Cell::new(false)))?;
-    define_readonly_prop(vm, child, "opener", opener)?;
-    let name_val = js_str(vm, &target)?;
-    define_readonly_prop(vm, child, "name", name_val)?;
-    let loc = alloc_object(vm)?;
-    let href = if url.is_empty() {
-        js_str(vm, "about:blank")?
-    } else {
-        js_str(vm, &url)?
-    };
-    define_readonly_prop(vm, loc, "href", href)?;
-    define_readonly_prop(vm, child, "location", JsValue::from_handle(loc))?;
-    define_accessor(
-        vm,
-        child,
-        "closed",
-        Some(Box::new(|vm, this, _args| {
-            let c = get_this_data::<ChildWinClosed>(vm, this).is_some_and(|s| s.0.get());
-            Ok(js_bool(c))
-        })),
-        None,
-    )?;
-    define_method(
-        vm,
-        child,
-        "close",
-        Box::new(|vm, this, _args| {
-            if let Some(s) = get_this_data::<ChildWinClosed>(vm, this) {
-                s.0.set(true);
-            }
-            Ok(js_undef())
-        }),
-    )?;
-    define_method(
-        vm,
-        child,
-        "postMessage",
-        Box::new(|_vm, _this, _args| Ok(js_undef())),
-    )?;
-    Ok(JsValue::from_handle(child))
 }
 
 fn install_screen_orientation(vm: &mut Vm, window: Handle) -> EcmaResult<()> {

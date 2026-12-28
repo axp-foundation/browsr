@@ -343,8 +343,14 @@ fn resolve_iframe_nav_target(
         allow_scripts,
     );
     let vp_size = super::iframe_paint::compute_iframe_viewport_size(frame, iframe_slot);
-    let policy = crate::js::dom_bridge_doc::extract_meta_referrer_policy(&frame.dom);
-    let referrer = crate::js::dom_bridge_doc::apply_referrer_policy(policy, &frame.url, iframe_url);
+    let element = crate::js::referrer::element_referrer_policy(&frame.dom, iframe_slot);
+    let policy = if element.is_empty() {
+        super::request_referrer::page_policy(frame)
+    } else {
+        element
+    };
+    let referrer =
+        axp_browser_proto::referrer_for(policy, &frame.url, iframe_url).unwrap_or_default();
     frame.frame_tree.set_viewport_size(child_frame_id, vp_size);
     frame.frame_tree.set_referrer(child_frame_id, &referrer);
     if !opaque_origin && child_origin == top_origin {

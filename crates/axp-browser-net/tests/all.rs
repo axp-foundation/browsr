@@ -12,10 +12,11 @@ use std::net::IpAddr;
 use axp_browser_net::{
     Cookie, CookieJar, CorsRequest, CorsResponseHeaders, FilterEngine, HstsStore, IpFilterPolicy,
     MAX_COOKIE_BYTES, MAX_COOKIES_PER_ORIGIN, MAX_TRANSFER_ID_BYTES, NetError, NetworkClient,
-    NetworkClientConfig, NetworkRequest, PartitionedStorage, SingleFlight, SingleFlightKey,
-    StorageQuotas, TopLevelNavigation, TransferBroker, TransferLimits, check_ip_allowed,
-    evaluate_cors, is_public_suffix, parse_clear_site_data, resolve_and_filter_host,
-    sanitize_filename, sanitize_redirect_headers, sha256_hex, validate_transfer_id,
+    NetworkClientConfig, NetworkRequest, PartitionedStorage, RequestReferrer, SingleFlight,
+    SingleFlightKey, StorageQuotas, TopLevelNavigation, TransferBroker, TransferLimits,
+    check_ip_allowed, evaluate_cors, is_public_suffix, parse_clear_site_data,
+    resolve_and_filter_host, sanitize_filename, sanitize_redirect_headers, sha256_hex,
+    validate_transfer_id,
 };
 use http::Method;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -877,7 +878,7 @@ async fn network_client_redirect_strips_sensitive_headers_and_enforces_limits()
         if let Ok((mut stream, _)) = redir_listener.accept().await {
             let _ = read_http_request_head(&mut stream).await;
             let resp = format!(
-                "HTTP/1.1 303 See Other\r\nlocation: http://{target_addr}/final\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+                "HTTP/1.1 303 See Other\r\nlocation: http://{target_addr}/final\r\nreferrer-policy: origin\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
             );
             let _ = stream.write_all(resp.as_bytes()).await;
         }
@@ -903,6 +904,10 @@ async fn network_client_redirect_strips_sensitive_headers_and_enforces_limits()
             cookie_context: None,
             cors_request_origin: None,
             top_level: None,
+            referrer: Some(RequestReferrer {
+                url: "http://page.test/secret?q=1".to_owned(),
+                policy: "unsafe-url".to_owned(),
+            }),
         })
         .await?;
 
@@ -916,6 +921,9 @@ async fn network_client_redirect_strips_sensitive_headers_and_enforces_limits()
     assert!(!head_lower.contains("authorization:"));
     assert!(!head_lower.contains("cookie:"));
     assert!(head_lower.contains("x-keep: yes"));
+    // The redirect set the policy "origin", so the last request shows no path.
+    assert!(head_lower.contains("referer: http://page.test/\r\n"));
+    assert_eq!(resp.referrer.as_deref(), Some("http://page.test/"));
 
     target_srv.abort();
     redir_srv.abort();

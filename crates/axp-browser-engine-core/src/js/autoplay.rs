@@ -119,6 +119,8 @@ pub struct AutoplayState {
     pub site_overrides: BTreeMap<String, PermissionDecision>,
     /// Monotonic ms since process clock initialization of the most recent transient user activation.
     pub last_user_activation_ms: Option<u64>,
+    /// Activation that can still open a window. Opening one uses it up.
+    unused_activation_ms: Option<u64>,
     /// Recent blocked playback attempts as `(origin, media_src)`, bounded to [`MAX_BLOCKED_NOTICES`].
     pub blocked_notices: VecDeque<(String, String)>,
 }
@@ -137,6 +139,7 @@ impl AutoplayState {
             policy,
             site_overrides: BTreeMap::new(),
             last_user_activation_ms: None,
+            unused_activation_ms: None,
             blocked_notices: VecDeque::new(),
         }
     }
@@ -158,6 +161,12 @@ impl AutoplayState {
     /// Record a transient user activation at `now_ms`.
     pub fn record_user_activation(&mut self, now_ms: u64) {
         self.last_user_activation_ms = Some(now_ms);
+        self.unused_activation_ms = Some(now_ms);
+    }
+
+    /// Use up the user activation. Return `false` when there is none at `now_ms`.
+    pub fn consume_user_activation(&mut self, now_ms: u64) -> bool {
+        has_transient_user_activation(now_ms, self.unused_activation_ms.take())
     }
 
     /// Return whether transient user activation is active at `now_ms`.

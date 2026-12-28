@@ -118,6 +118,7 @@ fn navigated_with_post_fetch_subresource_hint_round_trips() {
                 request_origin: None,
                 iframe_slot: None,
                 iframe_size: None,
+                referrer: None,
             }],
             local_storage_writes: Vec::new(),
             outbound_cross_process_messages: Vec::new(),
@@ -157,6 +158,7 @@ fn navigated_with_fetch_credentials_and_timeout_round_trips() {
                     request_origin: None,
                     iframe_slot: None,
                     iframe_size: None,
+                    referrer: None,
                 },
                 WireSubresourceHint {
                     kind: WireSubresourceKind::Fetch,
@@ -171,6 +173,7 @@ fn navigated_with_fetch_credentials_and_timeout_round_trips() {
                     request_origin: None,
                     iframe_slot: None,
                     iframe_size: None,
+                    referrer: None,
                 },
                 WireSubresourceHint {
                     kind: WireSubresourceKind::Fetch,
@@ -185,6 +188,7 @@ fn navigated_with_fetch_credentials_and_timeout_round_trips() {
                     request_origin: None,
                     iframe_slot: None,
                     iframe_size: None,
+                    referrer: None,
                 },
             ],
             local_storage_writes: Vec::new(),
@@ -245,6 +249,7 @@ fn open_url_and_navigate_local_storage_seed_round_trip() {
                 ("token".to_owned(), "abc".to_owned()),
             ],
             idb_seed: Vec::new(),
+            source: crate::WireDocumentSource::default(),
         },
     };
     let encoded_open = open_req.encode_checked().expect("encode open_url");
@@ -260,6 +265,7 @@ fn open_url_and_navigate_local_storage_seed_round_trip() {
             html: None,
             local_storage_seed: vec![("draft".to_owned(), "hello".to_owned())],
             idb_seed: Vec::new(),
+            source: crate::WireDocumentSource::default(),
         },
     };
     let encoded_nav = nav_req.encode_checked().expect("encode navigate");

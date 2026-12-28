@@ -88,7 +88,8 @@ use crate::server::options::{init_download_manager, init_storage_bundle};
 
 /// Shared state owned by the in-process `browser.*` AXP provider and state provider.
 pub struct BrowserServerState<A: EngineAdapter + 'static> {
-    adapter: Arc<A>,
+    pub(super) adapter: Arc<A>,
+    pub(super) window_links: StdMutex<super::window_links::WindowLinks>,
     receipts: Arc<ReceiptLedger>,
     cookie_jar: Arc<StdMutex<CookieJar>>,
     default_profile_id: String,
@@ -210,6 +211,7 @@ impl<A: EngineAdapter + 'static> BrowserServerState<A> {
             activation: StdMutex::new(UserActivationState::new()),
             observation_cache: StdMutex::new(ObservationCache::new()),
             frame_tree: StdMutex::new(FrameTree::default()),
+            window_links: StdMutex::default(),
             openers: StdMutex::new(OpenerRegistry::new()),
             process_pool: StdMutex::new(SiteProcessPool::new()),
             security_policy: StdMutex::new(ChildProcessSecurityPolicy::new()),
@@ -729,12 +731,6 @@ impl<A: EngineAdapter + 'static> BrowserServerState<A> {
         if let Ok(mut guard) = self.state_store.lock() {
             *guard = Some(store);
         }
-    }
-
-    /// Return a reference to the backing `EngineAdapter`.
-    #[must_use]
-    pub fn adapter(&self) -> &A {
-        &self.adapter
     }
 
     /// Return the server session identifier sealed into `OpaqueRef` handles.

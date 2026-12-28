@@ -88,7 +88,9 @@ impl CoreRenderer {
                 html,
                 local_storage_seed,
                 idb_seed,
+                source,
             } => {
+                self.document_source = source;
                 self.open_url_with_idb(tab_id, &url, html.as_deref(), local_storage_seed, idb_seed)
             }
             HostToRenderer::OpenChildFrame {
@@ -131,14 +133,18 @@ impl CoreRenderer {
                 html,
                 local_storage_seed,
                 idb_seed,
-            } => self.navigate_with_idb(
-                tab_id,
-                frame_id,
-                &url,
-                html.as_deref(),
-                local_storage_seed,
-                idb_seed,
-            ),
+                source,
+            } => {
+                self.document_source = source;
+                self.navigate_with_idb(
+                    tab_id,
+                    frame_id,
+                    &url,
+                    html.as_deref(),
+                    local_storage_seed,
+                    idb_seed,
+                )
+            }
             HostToRenderer::Watermark { frame_id } => self.watermark(frame_id),
             HostToRenderer::WaitSettled {
                 frame_id,

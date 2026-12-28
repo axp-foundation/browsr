@@ -120,6 +120,9 @@ pub(crate) mod realm_document;
 mod realm_ops;
 mod realm_turn;
 mod realtime;
+pub(crate) mod referrer;
+pub(crate) mod related_window;
+pub(crate) mod remote_location;
 pub(crate) mod remote_window;
 #[cfg(feature = "site-replay")]
 pub(crate) mod replay_env;
@@ -148,6 +151,7 @@ mod webrtc_tracks;
 mod webtransport;
 pub(crate) mod window_events;
 mod window_named_index;
+pub(crate) mod window_open;
 pub(crate) mod window_proxy;
 mod worker;
 mod xhr;

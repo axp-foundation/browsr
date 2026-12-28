@@ -125,6 +125,8 @@ pub struct FrameTickResult {
     pub media_requests: Vec<crate::media_player::MediaRequest>,
     /// `true` when a child document in another process changed.
     pub child_frames_changed: bool,
+    /// Messages about windows in other tabs.
+    pub window_messages: Vec<crate::window_message::WindowMessage>,
 }
 
 /// Captured RGBA8 frame pixels returned by `EngineAdapter::capture`.
@@ -389,6 +391,63 @@ pub trait EngineAdapter: Send + Sync {
         _commands: crate::held_commands::PageCommands,
     ) -> impl Future<Output = ()> + Send {
         async {}
+    }
+
+    /// Load `request` as the first page of `tab_id`.
+    ///
+    /// Returns `Ok(None)` when `cancel` stops the network fetch.
+    fn open_page_request(
+        &self,
+        tab_id: u64,
+        profile_id: &str,
+        request: &axp_browser_ipc::WireNavigation,
+        _cancel: Option<tokio::sync::watch::Receiver<bool>>,
+    ) -> impl Future<Output = Result<Option<NavigatedState>, HostError>> + Send {
+        async move {
+            if request.post.is_some() {
+                return Err(HostError::Server(format!(
+                    "cannot send the form to {}: this engine adapter has no POST support",
+                    request.url
+                )));
+            }
+            self.open_url_in_profile(tab_id, profile_id, &request.url)
+                .await
+                .map(Some)
+        }
+    }
+
+    /// Deliver a message of a page in another tab to `child_frame` of the page `frame_id`.
+    fn deliver_window_message(
+        &self,
+        _frame_id: u64,
+        _child_frame: Option<u64>,
+        _message: axp_browser_ipc::WireCrossProcessMessage,
+    ) -> impl Future<Output = Result<(), HostError>> + Send {
+        async { Ok(()) }
+    }
+
+    /// Record that a page opened `tab_id`. `opener_tab_id` is `None` when it keeps no link.
+    fn open_window_context(
+        &self,
+        _tab_id: u64,
+        _opener_tab_id: Option<u64>,
+        _context: axp_browser_ipc::WireWindowContext,
+    ) -> impl Future<Output = ()> + Send {
+        async {}
+    }
+
+    /// Record the new address of the opener of `tab_id`. `None` removes the opener.
+    fn set_window_opener_url(
+        &self,
+        _tab_id: u64,
+        _url: Option<String>,
+    ) -> impl Future<Output = ()> + Send {
+        async {}
+    }
+
+    /// Return whether the last page load cut the links of `tab_id` to other tabs.
+    fn take_window_severed(&self, _tab_id: u64) -> impl Future<Output = bool> + Send {
+        async { false }
     }
 
     /// Deliver a host-managed realtime/WebSocket event into `frame_id`.

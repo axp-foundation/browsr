@@ -406,7 +406,22 @@ fn navigate_form(
         };
         (url, None)
     };
-    navigate_target(vm, form.doc_id, &request.target, url, post)
+    let (referrer_policy, rel) = with_doc_dom(vm, form.doc_id, |st| {
+        let rel = st.dom.get(form.slot).and_then(|node| node.attr("rel"));
+        (
+            crate::js::referrer::element_referrer_policy(&st.dom, form.slot),
+            rel.unwrap_or_default().to_owned(),
+        )
+    })?;
+    navigate_target(
+        vm,
+        form.doc_id,
+        &request.target,
+        url,
+        post,
+        referrer_policy,
+        &rel,
+    )
 }
 
 /// Close the `<dialog>` around `form` with the value of `submitter`.

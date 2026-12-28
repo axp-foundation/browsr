@@ -139,51 +139,6 @@ pub(crate) fn format_origin(origin: &OriginTuple) -> String {
     }
 }
 
-const MAX_CHALLENGE_SNIFF_BYTES: usize = 4096;
-
-fn contains_ascii_ignore_case(haystack: &[u8], needle: &[u8]) -> bool {
-    haystack
-        .windows(needle.len())
-        .any(|window| window.eq_ignore_ascii_case(needle))
-}
-
-fn body_looks_like_challenge_or_html(body: &[u8]) -> bool {
-    const MARKERS: &[&[u8]] = &[
-        b"<html",
-        b"<!doctype html",
-        b"cf-turnstile",
-        b"just a moment",
-        b"challenges.cloudflare.com",
-        b"g-recaptcha",
-        b"hcaptcha",
-        b"px-captcha",
-        b"datadome",
-    ];
-    let prefix = &body[..body.len().min(MAX_CHALLENGE_SNIFF_BYTES)];
-    MARKERS
-        .iter()
-        .any(|marker| contains_ascii_ignore_case(prefix, marker))
-}
-
-pub(crate) fn is_passthrough_challenge_response(
-    status: u16,
-    headers: &[(String, String)],
-    body: &[u8],
-) -> bool {
-    if !matches!(status, 403 | 429 | 503) || body.is_empty() {
-        return false;
-    }
-    let has_html_ct = response_content_type(headers).is_some_and(|ct| {
-        let bytes = ct.as_bytes();
-        contains_ascii_ignore_case(bytes, b"text/html")
-            || contains_ascii_ignore_case(bytes, b"application/xhtml+xml")
-    });
-    let has_cf_mitigated = headers
-        .iter()
-        .any(|(name, _)| name.eq_ignore_ascii_case("cf-mitigated"));
-    (has_html_ct || has_cf_mitigated) && body_looks_like_challenge_or_html(body)
-}
-
 pub(crate) fn response_content_type(headers: &[(String, String)]) -> Option<&str> {
     headers.iter().find_map(|(name, value)| {
         let trimmed = value.trim();

@@ -27,7 +27,9 @@ use crate::client_tls::{
     TlsRequestCtx, build_tls_configs, default_root_store, default_tls_configs,
     execute_direct_tls_hop, execute_proxy_tls_hop,
 };
-use crate::client_types::{NetworkClientConfig, NetworkRequest, NetworkResponse};
+use crate::client_types::{
+    NetworkClientConfig, NetworkRequest, NetworkResponse, shown_referrer, update_referrer_policy,
+};
 use crate::content_encoding::decode_response_headers_and_body;
 use crate::cookies::{ClearSiteDataDirective, CookieJar};
 use crate::error::NetError;
@@ -269,6 +271,34 @@ impl NetworkClient {
         )
     }
 
+    /// Return the headers of the next request, with its cookies and its referrer.
+    #[allow(clippy::too_many_arguments)]
+    fn hop_request_headers(
+        &self,
+        navigation: Option<&mut NavigationHops>,
+        target: &TargetUrl,
+        method: &Method,
+        cookie_context: Option<&(String, String)>,
+        headers: &[(String, String)],
+        is_top_level: bool,
+        referrer: Option<&str>,
+    ) -> Vec<(String, String)> {
+        let mut hop_headers = match navigation {
+            Some(hops) => {
+                let profile = cookie_context.map(|(profile, _)| profile.as_str());
+                self.navigation_hop_headers(hops, target, profile, method, headers)
+            }
+            None => self.headers_with_jar_cookies(
+                target,
+                cookie_context,
+                headers,
+                is_top_level && (method == Method::GET || method == Method::HEAD),
+            ),
+        };
+        hop_headers.extend(referrer.map(|value| ("referer".to_owned(), value.to_owned())));
+        hop_headers
+    }
+
     async fn send_with_redirects(
         &self,
         request: NetworkRequest,
@@ -280,36 +310,33 @@ impl NetworkClient {
             .as_ref()
             .filter(|_| navigation.is_none())
             .map(|(_, s)| s.clone());
-        let initial_url = self.resolve_initial_url(&request.url, top_site.as_deref())?;
-        let mut target = parse_target_url(&initial_url)?;
-        let mut method = request.method;
-        let mut headers = request.headers;
+        let mut target =
+            parse_target_url(&self.resolve_initial_url(&request.url, top_site.as_deref())?)?;
+        let (mut method, mut headers) = (request.method, request.headers);
         let mut body = request.body;
+        let mut referrer = request.referrer;
         let cors_request_origin = request.cors_request_origin;
         let mut redirects_followed = 0usize;
 
         loop {
-            let is_top_level_safe_navigation =
-                (method == Method::GET || method == Method::HEAD) && cors_request_origin.is_none();
             if navigation.is_some()
                 && let Some((_, site)) = cookie_context.as_mut()
             {
                 site.clone_from(&target.origin);
             }
-            let cache_key =
-                cache_key_for_request(&method, cookie_context.as_ref(), target.url.as_str());
+            let url = target.url.as_str();
+            let cache_key = cache_key_for_request(&method, cookie_context.as_ref(), url);
             let profile = cookie_context.as_ref().map(|(p, _)| p.as_str());
-            let mut hop_headers = match navigation.as_mut() {
-                Some(hops) => {
-                    self.navigation_hop_headers(hops, &target, profile, &method, &headers)
-                }
-                None => self.headers_with_jar_cookies(
-                    &target,
-                    cookie_context.as_ref(),
-                    &headers,
-                    is_top_level_safe_navigation,
-                ),
-            };
+            let shown_referrer = shown_referrer(referrer.as_ref(), url);
+            let mut hop_headers = self.hop_request_headers(
+                navigation.as_mut(),
+                &target,
+                &method,
+                cookie_context.as_ref(),
+                &headers,
+                cors_request_origin.is_none(),
+                shown_referrer.as_deref(),
+            );
             if let Some(cached) = pre_check_cache(
                 self.http_cache.as_ref(),
                 cache_key.as_ref(),
@@ -320,6 +347,7 @@ impl NetworkClient {
                     target.url.to_string(),
                     cached,
                     redirects_followed,
+                    shown_referrer,
                 ));
             }
             let (mut status, mut resp_headers, mut resp_body, tls_summary) = self
@@ -361,8 +389,10 @@ impl NetworkClient {
                     redirects_followed,
                     tls_summary,
                     clear_site_data,
+                    referrer: shown_referrer,
                 });
             };
+            update_referrer_policy(referrer.as_mut(), &resp_headers);
 
             self.check_redirect_limit(redirects_followed)?;
             target = self.prepare_next_hop(

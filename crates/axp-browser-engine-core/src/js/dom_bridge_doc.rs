@@ -451,71 +451,6 @@ pub(super) fn doc_is_opaque(
     state.is_opaque_doc(doc_id)
 }
 
-pub(crate) fn extract_meta_referrer_policy(dom: &SlabDom) -> &str {
-    let mut policy = "strict-origin-when-cross-origin";
-    for slot in dom.iter_slots() {
-        if slot.tag().is_some_and(|t| t.eq_ignore_ascii_case("meta"))
-            && slot
-                .attr("name")
-                .is_some_and(|n| n.trim().eq_ignore_ascii_case("referrer"))
-            && let Some(content) = slot.attr("content")
-        {
-            let trimmed = content.trim();
-            if !trimmed.is_empty() {
-                policy = trimmed;
-            }
-        }
-    }
-    policy
-}
-
-fn strip_url_for_referrer(raw: &str) -> Option<url::Url> {
-    let mut parsed = url::Url::parse(raw).ok()?;
-    if !matches!(parsed.scheme(), "http" | "https") {
-        return None;
-    }
-    parsed.set_fragment(None);
-    let _ = parsed.set_username("");
-    let _ = parsed.set_password(None);
-    Some(parsed)
-}
-
-pub(crate) fn apply_referrer_policy(policy: &str, referrer_url: &str, target_url: &str) -> String {
-    let Some(ref_url) = strip_url_for_referrer(referrer_url) else {
-        return String::new();
-    };
-    let target_parsed = url::Url::parse(target_url).ok();
-    let same_origin = target_parsed
-        .as_ref()
-        .is_some_and(|t| t.origin().is_tuple() && ref_url.origin() == t.origin());
-    let is_downgrade =
-        ref_url.scheme() == "https" && target_parsed.as_ref().is_some_and(|t| t.scheme() == "http");
-    let origin_only = || format!("{}/", ref_url.origin().ascii_serialization());
-    let pol = policy.trim().to_ascii_lowercase();
-    match pol.as_str() {
-        "no-referrer" => String::new(),
-        "unsafe-url" => ref_url.to_string(),
-        "origin" => origin_only(),
-        "same-origin" if same_origin => ref_url.to_string(),
-        "same-origin" => String::new(),
-        "strict-origin" if is_downgrade => String::new(),
-        "strict-origin" => origin_only(),
-        "no-referrer-when-downgrade" if is_downgrade => String::new(),
-        "no-referrer-when-downgrade" => ref_url.to_string(),
-        "origin-when-cross-origin" if same_origin => ref_url.to_string(),
-        "origin-when-cross-origin" => origin_only(),
-        _ => {
-            if same_origin {
-                ref_url.to_string()
-            } else if is_downgrade {
-                String::new()
-            } else {
-                origin_only()
-            }
-        }
-    }
-}
-
 fn document_get_referrer(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
     let doc_id = read_doc_id(vm, this);
     let referrer = with_bridge(vm, |state| {
@@ -535,11 +470,8 @@ fn document_get_referrer(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaR
             return String::new();
         };
         let target_url = state.document_base_url_for(doc_id).unwrap_or_default();
-        let policy = state.dom_for(None).map_or(
-            "strict-origin-when-cross-origin",
-            extract_meta_referrer_policy,
-        );
-        apply_referrer_policy(policy, parent_url, target_url)
+        let page = crate::js::referrer::navigation_referrer(state, None, "");
+        axp_browser_proto::referrer_for(&page.policy, parent_url, target_url).unwrap_or_default()
     })?;
     js_str(vm, &referrer)
 }

@@ -40,6 +40,8 @@ pub(crate) enum NavKind<'u> {
     Replace(&'u str),
     /// Page load that the current page asked for.
     Page(&'u WireNavigation),
+    /// Page load that a page in another tab asked for. The host checked the sender already.
+    Window(&'u WireNavigation),
     Back,
     Forward,
     Reload,
@@ -65,18 +67,36 @@ pub(crate) struct NavDetailedOutcome {
 
 /// Build the request of a page load that the page at `page_url` asked for.
 ///
-/// Return `None` when the user or the host asked. A renderer can lie about the origin, so the host
-/// keeps it only when it belongs to the site of the page.
+/// Return `None` when the user or the host asked.
 fn page_request(kind: &NavKind<'_>, page_url: &str, target_url: &str) -> Option<WireNavigation> {
-    let NavKind::Page(request) = kind else {
-        return None;
-    };
-    Some(WireNavigation {
+    match kind {
+        NavKind::Page(request) => Some(checked_page_request(request, page_url, target_url)),
+        NavKind::Window(request) => Some(WireNavigation {
+            url: target_url.to_owned(),
+            ..(*request).clone()
+        }),
+        _ => None,
+    }
+}
+
+/// Keep what `request` says about its sender only when that belongs to the site of `page_url`.
+///
+/// A renderer can lie about the origin.
+pub(super) fn checked_page_request(
+    request: &WireNavigation,
+    page_url: &str,
+    target_url: &str,
+) -> WireNavigation {
+    WireNavigation {
         url: target_url.to_owned(),
         replace: request.replace,
         source_origin: Some(vouched_origin(request.source_origin.as_deref(), page_url)),
         post: request.post.clone(),
-    })
+        referrer: request
+            .referrer
+            .clone()
+            .filter(|page| vouched_origin(Some(&page.url), page_url) != "null"),
+    }
 }
 
 impl<'a, A: EngineAdapter + 'static> BrowserCommandService<'a, A> {
@@ -154,6 +174,19 @@ impl<'a, A: EngineAdapter + 'static> BrowserCommandService<'a, A> {
         cancel: tokio::sync::watch::Receiver<bool>,
     ) -> Result<Option<NavCommandResult>, HostError> {
         self.execute_navigation_cancellable(actor, tab_id, NavKind::Page(request), opts, cancel)
+            .await
+    }
+
+    /// Load the page that a page in another tab asked for in `tab_id`.
+    pub(crate) async fn navigate_window_cancellable(
+        &self,
+        tab_id: u64,
+        request: &WireNavigation,
+        cancel: tokio::sync::watch::Receiver<bool>,
+    ) -> Result<Option<NavCommandResult>, HostError> {
+        let kind = NavKind::Window(request);
+        let opts = ExecOptions::default();
+        self.execute_navigation_cancellable(&ActorContext::System, tab_id, kind, &opts, cancel)
             .await
     }
 
@@ -308,6 +341,7 @@ impl<'a, A: EngineAdapter + 'static> BrowserCommandService<'a, A> {
         let commands = crate::PageCommands {
             realtime: std::mem::take(&mut tick.realtime_commands),
             media: std::mem::take(&mut tick.media_requests),
+            windows: std::mem::take(&mut tick.window_messages),
         };
         adapter.hold_page_commands(frame_id, commands).await;
         Ok(tick)
@@ -408,8 +442,8 @@ impl<'a, A: EngineAdapter + 'static> BrowserCommandService<'a, A> {
         };
         let command_name = match kind {
             NavKind::Push(_) => "nav.navigate",
-            NavKind::Page(request) if !request.replace => "nav.navigate",
-            NavKind::Replace(_) | NavKind::Page(_) => "nav.replace",
+            NavKind::Page(request) | NavKind::Window(request) if !request.replace => "nav.navigate",
+            NavKind::Replace(_) | NavKind::Page(_) | NavKind::Window(_) => "nav.replace",
             NavKind::Back => "nav.back",
             NavKind::Forward => "nav.forward",
             NavKind::Reload => "nav.reload",
@@ -470,8 +504,8 @@ impl<'a, A: EngineAdapter + 'static> BrowserCommandService<'a, A> {
         };
         let command_name = match kind {
             NavKind::Push(_) => "nav.navigate",
-            NavKind::Page(request) if !request.replace => "nav.navigate",
-            NavKind::Replace(_) | NavKind::Page(_) => "nav.replace",
+            NavKind::Page(request) | NavKind::Window(request) if !request.replace => "nav.navigate",
+            NavKind::Replace(_) | NavKind::Page(_) | NavKind::Window(_) => "nav.replace",
             NavKind::Back => "nav.back",
             NavKind::Forward => "nav.forward",
             NavKind::Reload => "nav.reload",
@@ -484,16 +518,7 @@ impl<'a, A: EngineAdapter + 'static> BrowserCommandService<'a, A> {
             return Ok(Some(replayed));
         }
         let nav = if let Some(request) = page_request(&kind, &tab.url, target_url) {
-            self.state
-                .adapter()
-                .navigate_page_request(
-                    tab_id,
-                    tab.root_frame_id,
-                    &tab.profile_id,
-                    &request,
-                    Some(cancel),
-                )
-                .await?
+            self.load_page_request(&tab, &request, Some(cancel)).await?
         } else if tab.has_page() {
             self.state
                 .adapter()
@@ -540,9 +565,7 @@ impl<'a, A: EngineAdapter + 'static> BrowserCommandService<'a, A> {
             | ResolvedTarget::Reload(url) => url.as_str(),
         };
         let nav = if let Some(request) = request {
-            self.state
-                .adapter()
-                .navigate_page_request(tab_id, tab.root_frame_id, &tab.profile_id, request, None)
+            self.load_page_request(&tab, request, None)
                 .await?
                 .ok_or_else(|| {
                     HostError::Server(format!("navigation to {target_url} was cancelled"))
@@ -597,6 +620,7 @@ impl<'a, A: EngineAdapter + 'static> BrowserCommandService<'a, A> {
             .refresh_devtools_snapshot(tab_id, nav.frame_id)
             .await;
         self.record_history_visit(&nav.url, None);
+        self.state.report_window_document(tab_id, &nav.url).await;
         let result = NavCommandResult {
             tab_id,
             frame_id: nav.frame_id,
@@ -661,7 +685,7 @@ impl<'a, A: EngineAdapter + 'static> BrowserCommandService<'a, A> {
         match kind {
             NavKind::Push(url) => Ok(ResolvedTarget::Push(self.prepare_url(tab, url)?)),
             NavKind::Replace(url) => Ok(ResolvedTarget::Replace(self.prepare_url(tab, url)?)),
-            NavKind::Page(request) => {
+            NavKind::Page(request) | NavKind::Window(request) => {
                 let url = self.prepare_url(tab, &request.url)?;
                 Ok(if request.replace {
                     ResolvedTarget::Replace(url)

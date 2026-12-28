@@ -22,6 +22,8 @@ use crate::js::ecmar_rt::{
 use crate::js::iframe::get_or_create_child_window;
 use crate::js::location::{compute_next_href, validate_script_navigation_url};
 use crate::js::realm_document::{DETACHED_DOC_ID, with_caller_bridge};
+use crate::js::related_window;
+use crate::js::remote_location::make_remote_location_proxy;
 use crate::js::web_std::serialize_for_transfer_with_ports;
 use crate::js::window_proxy::{self, LocalWindow, root_window_proxy};
 
@@ -60,21 +62,6 @@ impl HostData for RemoteWindowTarget {
             visitor(JsValue::from_handle(window));
         }
     }
-}
-
-#[derive(Clone, Copy)]
-struct RemoteLocationTarget {
-    frame_id: u64,
-}
-
-impl HostData for RemoteLocationTarget {
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
-    }
-    fn trace(&self, _visitor: &mut dyn FnMut(JsValue)) {}
 }
 
 #[derive(Clone, Copy)]
@@ -285,7 +272,11 @@ fn local_window(vm: &mut Vm, handler: JsValue) -> EcmaResult<Option<LocalWindow>
     )
 }
 
-fn throw_remote_security_error(vm: &mut Vm, frame_id: u64, prop: &str) -> ecmar::EcmaError {
+pub(super) fn throw_remote_security_error(
+    vm: &mut Vm,
+    frame_id: u64,
+    prop: &str,
+) -> ecmar::EcmaError {
     let (src_origin, dst_origin) = with_caller_bridge(vm, |st| {
         let src = st.active_document_origin();
         let dst = st
@@ -356,6 +347,13 @@ fn queue_cross_agent_post_message(
         arg(args, 2)
     };
     let ser = serialize_for_transfer_with_ports(vm, arg(args, 0), transfer_val)?;
+    if axp_browser_ipc::is_window_id(target_frame_id) && !ser.port_ids.is_empty() {
+        return Err(throw_dom_exception(
+            vm,
+            "DataCloneError",
+            "A MessagePort cannot move to a window in another tab.",
+        ));
+    }
     with_bridge(vm, |st| {
         st.outbound_agent_messages
             .push(CrossAgentMessage::PostMessage {
@@ -382,28 +380,30 @@ fn queue_cross_agent_post_message(
     Ok(js_undef())
 }
 
-fn queue_cross_agent_navigation(
+pub(crate) fn queue_cross_agent_navigation(
     vm: &mut Vm,
     target_frame_id: u64,
     raw_url: String,
     replace: bool,
 ) -> EcmaResult<()> {
-    let (caller_base, source_frame_id, source_origin) = with_caller_bridge(vm, |st| {
+    let (caller_base, source_frame_id, source_origin, referrer) = with_caller_bridge(vm, |st| {
         let base = st
             .document_base_url_for(st.active_doc)
             .unwrap_or("about:blank")
             .to_owned();
         let src_fid = st.frame_tree.frame_id_for_doc(st.active_doc).unwrap_or(0);
         let src_origin = st.active_document_origin();
-        (base, src_fid, src_origin)
+        let referrer = crate::js::referrer::navigation_referrer(st, st.active_doc, "");
+        (base, src_fid, src_origin, referrer)
     })?;
     let next = compute_next_href(&caller_base, raw_url);
     let Some(valid) = validate_script_navigation_url(&caller_base, &next) else {
         return Ok(());
     };
     with_bridge(vm, |st| {
-        let navigation =
+        let mut navigation =
             axp_browser_ipc::WireNavigation::from_script(valid, replace, source_origin);
+        navigation.referrer = Some(Box::new(referrer));
         st.outbound_agent_messages
             .push(CrossAgentMessage::Navigate {
                 target_frame_id,
@@ -473,13 +473,17 @@ fn remote_allowed_value(vm: &mut Vm, frame_id: u64, key: &str) -> EcmaResult<JsV
             Ok(js_bool(closed))
         }
         "window" | "self" | "frames" => get_or_create_remote_window(vm, frame_id),
-        "opener" => Ok(js_null()),
+        "opener" => related_window::opener_of(vm, frame_id),
         "parent" => {
             let parent_id = with_bridge(vm, |st| st.frame_tree.parent_of(frame_id))?;
             get_or_create_remote_window(vm, parent_id.unwrap_or(frame_id))
         }
         "top" => {
-            let top_id = with_bridge(vm, |st| st.frame_tree.root_frame_id())?;
+            let top_id = if axp_browser_ipc::is_window_id(frame_id) {
+                frame_id
+            } else {
+                with_bridge(vm, |st| st.frame_tree.root_frame_id())?
+            };
             get_or_create_remote_window(vm, top_id)
         }
         "length" => {
@@ -496,6 +500,9 @@ fn remote_allowed_value(vm: &mut Vm, frame_id: u64, key: &str) -> EcmaResult<JsV
                     None => Ok(js_undef()),
                 };
             }
+            if related_window::is_same_origin_window(vm, frame_id)? {
+                return related_window::window_value(vm, frame_id, other);
+            }
             Err(throw_remote_security_error(vm, frame_id, other))
         }
     }
@@ -510,7 +517,14 @@ fn remote_win_set(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<Js
     };
     let key = arg_str(vm, args, 1);
     if key != "location" {
-        return Err(throw_remote_security_error(vm, target.frame_id, &key));
+        if !related_window::is_same_origin_window(vm, target.frame_id)? {
+            return Err(throw_remote_security_error(vm, target.frame_id, &key));
+        }
+        // The window keeps its other properties to itself.
+        if key == "opener" && arg(args, 2).is_null() {
+            crate::js::window_open::disown(vm, Some(target.frame_id))?;
+        }
+        return Ok(js_bool(true));
     }
     let raw = vm.format_value(arg(args, 2));
     queue_cross_agent_navigation(vm, target.frame_id, raw, false).map(|()| js_bool(true))
@@ -534,6 +548,9 @@ fn remote_win_has(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<Js
     if let Some(idx) = parse_frame_index(&key) {
         let len = with_bridge(vm, |st| st.frame_tree.children_of(target.frame_id).len())?;
         return Ok(js_bool(idx < len));
+    }
+    if related_window::is_same_origin_window(vm, target.frame_id)? {
+        return Ok(js_bool(key == "name"));
     }
     Err(throw_remote_security_error(vm, target.frame_id, &key))
 }
@@ -620,177 +637,31 @@ fn remote_win_own_keys(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResu
     Ok(JsValue::from_handle(alloc_array(vm, keys)?))
 }
 
-/// Throw a `SecurityError` when `this` is the `Location` of a frame in another agent.
-pub(crate) fn deny_remote_location_receiver(
-    vm: &mut Vm,
-    this: JsValue,
-    prop: &str,
-) -> EcmaResult<()> {
-    let target = this
-        .as_handle()
-        .and_then(|h| vm.heap.proxy(h)?.handler.as_handle())
-        .and_then(|h| vm.host_data::<RemoteLocationTarget>(h))
-        .copied();
-    match target {
-        Some(target) => Err(throw_remote_security_error(
-            vm,
-            target.frame_id,
-            &format!("location.{prop}"),
-        )),
-        None => Ok(()),
-    }
-}
-
-fn make_remote_location_proxy(vm: &mut Vm, frame_id: u64) -> EcmaResult<JsValue> {
-    let target = vm.heap.alloc_object(vm.object_proto())?;
-    let handler =
-        install_host_data_object(vm, vm.object_proto(), RemoteLocationTarget { frame_id })?;
-    define_stateless_method(vm, handler, "get", remote_loc_get)?;
-    define_stateless_method(vm, handler, "set", remote_loc_set)?;
-    define_stateless_method(vm, handler, "has", remote_loc_has)?;
-    define_stateless_method(vm, handler, "getOwnPropertyDescriptor", remote_loc_desc)?;
-    define_stateless_method(vm, handler, "defineProperty", remote_loc_deny)?;
-    define_stateless_method(vm, handler, "deleteProperty", remote_loc_deny)?;
-    define_stateless_method(vm, handler, "getPrototypeOf", remote_get_proto)?;
-    define_stateless_method(vm, handler, "setPrototypeOf", remote_set_proto)?;
-    define_stateless_method(vm, handler, "isExtensible", remote_is_extensible)?;
-    define_stateless_method(vm, handler, "preventExtensions", remote_prevent_extensions)?;
-    define_stateless_method(vm, handler, "ownKeys", remote_loc_own_keys)?;
-    let proxy = vm.heap.alloc(HeapObject::Proxy(JsProxy {
-        target: JsValue::from_handle(target),
-        handler: JsValue::from_handle(handler),
-        revoked: false,
-        callable: false,
-        private_bag: None,
-    }))?;
-    Ok(JsValue::from_handle(proxy))
-}
-
-fn make_remote_loc_replace_fn(vm: &mut Vm, frame_id: u64) -> EcmaResult<JsValue> {
-    vm.alloc_host_method(Box::new(move |vm, _, call_args| {
-        let raw = arg_str(vm, call_args, 0);
-        queue_cross_agent_navigation(vm, frame_id, raw, true)?;
-        Ok(js_undef())
-    }))
-}
-
-fn remote_loc_get(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
-    let Some(target) = get_this_data::<RemoteLocationTarget>(vm, this).copied() else {
-        return Ok(js_undef());
-    };
-    let key_val = arg(args, 1);
-    let key = arg_str(vm, args, 1);
-    if is_cross_origin_silent_key(vm, key_val, &key) {
-        return Ok(js_undef());
-    }
-    if key == "replace" {
-        return make_remote_loc_replace_fn(vm, target.frame_id);
-    }
-    Err(throw_remote_security_error(
-        vm,
-        target.frame_id,
-        &format!("location.{key}"),
-    ))
-}
-
-fn remote_loc_set(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
-    let Some(target) = get_this_data::<RemoteLocationTarget>(vm, this).copied() else {
-        return Ok(js_bool(false));
-    };
-    let key = arg_str(vm, args, 1);
-    if key == "href" {
-        let raw = arg_str(vm, args, 2);
-        queue_cross_agent_navigation(vm, target.frame_id, raw, false)?;
-        return Ok(js_bool(true));
-    }
-    Err(throw_remote_security_error(
-        vm,
-        target.frame_id,
-        &format!("location.{key}"),
-    ))
-}
-
-fn remote_loc_has(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
-    let Some(target) = get_this_data::<RemoteLocationTarget>(vm, this).copied() else {
-        return Ok(js_bool(false));
-    };
-    let key_val = arg(args, 1);
-    let key = arg_str(vm, args, 1);
-    if is_cross_origin_silent_key(vm, key_val, &key) {
-        return Ok(js_bool(false));
-    }
-    if matches!(key.as_str(), "href" | "replace") {
-        return Ok(js_bool(true));
-    }
-    Err(throw_remote_security_error(
-        vm,
-        target.frame_id,
-        &format!("location.{key}"),
-    ))
-}
-
-fn remote_loc_desc(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
-    let Some(target) = get_this_data::<RemoteLocationTarget>(vm, this).copied() else {
-        return Ok(js_undef());
-    };
-    let key_val = arg(args, 1);
-    let key = arg_str(vm, args, 1);
-    if is_cross_origin_silent_key(vm, key_val, &key) {
-        return Ok(js_undef());
-    }
-    match key.as_str() {
-        "href" => {
-            let fid = target.frame_id;
-            let setter = vm.alloc_host_method(Box::new(move |vm, _, call_args| {
-                let raw = arg_str(vm, call_args, 0);
-                queue_cross_agent_navigation(vm, fid, raw, false)?;
-                Ok(js_undef())
-            }))?;
-            make_accessor_desc(vm, js_undef(), setter, false, true)
-        }
-        "replace" => {
-            let f = make_remote_loc_replace_fn(vm, target.frame_id)?;
-            make_data_desc(vm, f, false, false, true)
-        }
-        _ => Err(throw_remote_security_error(
-            vm,
-            target.frame_id,
-            &format!("location.{key}"),
-        )),
-    }
-}
-
-fn remote_loc_deny(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
-    let fid = get_this_data::<RemoteLocationTarget>(vm, this)
-        .map(|t| t.frame_id)
-        .unwrap_or(0);
-    let key = arg_str(vm, args, 1);
-    Err(throw_remote_security_error(
-        vm,
-        fid,
-        &format!("location.{key}"),
-    ))
-}
-
-fn remote_loc_own_keys(vm: &mut Vm, _this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
-    let k1 = js_str(vm, "href")?;
-    let k2 = js_str(vm, "replace")?;
-    Ok(JsValue::from_handle(alloc_array(vm, vec![k1, k2])?))
-}
-
-fn remote_get_proto(_vm: &mut Vm, _this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
+pub(super) fn remote_get_proto(
+    _vm: &mut Vm,
+    _this: JsValue,
+    _args: &[JsValue],
+) -> EcmaResult<JsValue> {
     Ok(JsValue::null())
 }
 
-fn remote_set_proto(_vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
+pub(super) fn remote_set_proto(
+    _vm: &mut Vm,
+    _this: JsValue,
+    args: &[JsValue],
+) -> EcmaResult<JsValue> {
     Ok(js_bool(arg(args, 1).is_null()))
 }
 
-fn remote_is_extensible(_vm: &mut Vm, _this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
+pub(super) fn remote_is_extensible(
+    _vm: &mut Vm,
+    _this: JsValue,
+    _args: &[JsValue],
+) -> EcmaResult<JsValue> {
     Ok(js_bool(true))
 }
 
-fn remote_prevent_extensions(
+pub(super) fn remote_prevent_extensions(
     _vm: &mut Vm,
     _this: JsValue,
     _args: &[JsValue],
@@ -955,7 +826,7 @@ mod tests {
             .unwrap();
 
         let msgs = state.borrow().outbound_agent_messages.clone();
-        assert_eq!(msgs.len(), 3);
+        assert_eq!(msgs.len(), 3, "{msgs:?}");
         assert!(matches!(
             &msgs[0],
             CrossAgentMessage::PostMessage { target_frame_id: 77, target_origin, .. } if target_origin == "*"

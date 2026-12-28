@@ -17,10 +17,49 @@ enum Destination {
     Iframe(Option<u32>, u32, u32),
     /// Frame of another realm or process: `(target frame, source frame)`.
     Remote(u64, u64),
+    /// Window that does not exist yet.
+    NewWindow,
+}
+
+/// Window that a target name stands for.
+pub(crate) enum Target {
+    /// Existing frame or window.
+    Frame(u64),
+    /// Window that does not exist yet.
+    NewWindow,
+}
+
+/// Find the window that `target` names as seen from the document `doc_id`.
+pub(crate) fn find_target(vm: &mut Vm, doc_id: Option<u32>, target: &str) -> EcmaResult<Target> {
+    let found = destination(vm, doc_id, target)?;
+    with_bridge(vm, |st| {
+        let tree = &st.frame_tree;
+        Target::Frame(match found {
+            Destination::Own => tree.current_doc_frame_id(),
+            Destination::Iframe(parent_doc_id, slot, _) => tree
+                .frame_id_for_parent_slot(parent_doc_id, slot)
+                .unwrap_or_else(|| tree.current_doc_frame_id()),
+            Destination::Remote(frame_id, _) => frame_id,
+            Destination::NewWindow => return Target::NewWindow,
+        })
+    })
+}
+
+/// Return whether a new window from a link or form can reach the page that opened it.
+///
+/// `_blank` cuts the link unless `rel` has `opener`.
+fn keeps_opener(target: &str, rel: &str) -> bool {
+    let has = |token: &str| {
+        rel.split_ascii_whitespace()
+            .any(|t| t.eq_ignore_ascii_case(token))
+    };
+    !has("noopener")
+        && !has("noreferrer")
+        && (!target.eq_ignore_ascii_case("_blank") || has("opener"))
 }
 
 /// Return the URL that relative URLs in `state.dom` resolve against, including `<base href>`.
-pub(super) fn base_url(state: &DomBridgeState, doc_id: Option<u32>) -> String {
+pub(crate) fn base_url(state: &DomBridgeState, doc_id: Option<u32>) -> String {
     let document_url = state
         .document_base_url_for(doc_id)
         .unwrap_or("about:blank")
@@ -41,22 +80,33 @@ pub(super) fn first_base_attr(dom: &SlabDom, attr: &str) -> Option<String> {
 }
 
 /// Load `url` in the frame `target` as seen from the document `doc_id`.
-pub(super) fn navigate_target(
+///
+/// `referrer_policy` is the policy of the link or form, or empty. `rel` is its `rel` attribute.
+pub(crate) fn navigate_target(
     vm: &mut Vm,
     doc_id: Option<u32>,
     target: &str,
     url: String,
     post: Option<WireFormPost>,
+    referrer_policy: &str,
+    rel: &str,
 ) -> EcmaResult<()> {
-    let source_origin = with_bridge(vm, |st| st.document_origin_for(doc_id))?;
+    let (source_origin, referrer) = with_bridge(vm, |st| {
+        (
+            st.document_origin_for(doc_id),
+            crate::js::referrer::navigation_referrer(st, doc_id, referrer_policy),
+        )
+    })?;
     let navigation = WireNavigation {
         url,
         replace: false,
         source_origin: Some(source_origin),
         post,
+        referrer: Some(Box::new(referrer)),
     };
     let target = target.trim();
-    let leaves_frame = target.starts_with('_') && !target.eq_ignore_ascii_case("_self");
+    let leaves_frame =
+        target.eq_ignore_ascii_case("_top") || target.eq_ignore_ascii_case("_parent");
     if leaves_frame
         && !sandbox_allows(vm, doc_id, "allow-top-navigation")?
         && !sandbox_allows(vm, doc_id, "allow-top-navigation-by-user-activation")?
@@ -79,6 +129,12 @@ pub(super) fn navigate_target(
                     source_frame_id,
                 });
         }),
+        Destination::NewWindow => {
+            let name = if target.starts_with('_') { "" } else { target };
+            let keep_opener = keeps_opener(target, rel);
+            crate::js::window_open::open_window(vm, doc_id, name, Some(navigation), keep_opener)
+                .map(|_| ())
+        }
     }
 }
 
@@ -121,7 +177,7 @@ fn navigate_iframe(
 }
 
 /// Return whether the `<iframe>` elements around `doc_id` in this realm permit `token`.
-pub(super) fn sandbox_allows(vm: &Vm, doc_id: Option<u32>, token: &str) -> EcmaResult<bool> {
+pub(crate) fn sandbox_allows(vm: &Vm, doc_id: Option<u32>, token: &str) -> EcmaResult<bool> {
     let mut cur = doc_id;
     while let Some(id) = cur {
         let (parent_doc_id, slot) = with_bridge(vm, |st| st.frame_tree.lookup_parent_and_slot(id))?;
@@ -190,17 +246,23 @@ fn destination(vm: &mut Vm, doc_id: Option<u32>, target: &str) -> EcmaResult<Des
             own
         } else if target.eq_ignore_ascii_case("_parent") {
             tree.parent_of(own).unwrap_or(own)
+        } else if target.eq_ignore_ascii_case("_top") {
+            tree.root_frame_id()
         } else {
-            // One page is shown at a time, so a new window opens in place of the page.
+            let root = tree.root_frame_id();
             let named = (!is_keyword)
                 .then(|| {
-                    let parent = tree.parent_of(own);
-                    parent
+                    tree.parent_of(own)
                         .and_then(|p| tree.find_child_by_name(p, target))
-                        .or_else(|| tree.find_child_by_name(tree.root_frame_id(), target))
+                        .or_else(|| tree.find_child_by_name(root, target))
+                        .or_else(|| (tree.name(root) == target).then_some(root))
+                        .or_else(|| tree.opened_window_by_name(target))
                 })
                 .flatten();
-            named.unwrap_or_else(|| tree.root_frame_id())
+            let Some(named) = named else {
+                return Destination::NewWindow;
+            };
+            named
         };
         match tree.doc_id_for_frame(wanted) {
             Some(local) => own_document(st, local),

@@ -161,6 +161,7 @@ fn nav_send_beacon(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResult<
                 cache_mode: FetchCacheMode::NoStore,
                 revalidation_etag: None,
                 request_origin,
+                referrer: None,
             });
         }
     })?;

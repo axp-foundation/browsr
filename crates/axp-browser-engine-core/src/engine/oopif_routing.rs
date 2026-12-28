@@ -240,6 +240,9 @@ impl CoreRenderer {
         frame_id: u64,
         message: WireCrossProcessMessage,
     ) -> Result<RendererToHost, CoreEngineError> {
+        if message.comes_from_other_tab() {
+            return self.deliver_window_message(frame_id, message);
+        }
         let limits = self.active_js_limits();
         let fetch_cache = Arc::clone(&self.fetch_cache);
         let frame = self
@@ -329,7 +332,8 @@ impl CoreRenderer {
             } => apply_remote_resize(frame, target_frame_id, width, height),
             WireCrossProcessMessage::Focus { .. }
             | WireCrossProcessMessage::Blur { .. }
-            | WireCrossProcessMessage::Close { .. } => {}
+            | WireCrossProcessMessage::Close { .. }
+            | WireCrossProcessMessage::Window(_) => {}
         }
         self.drain_remote_outbound(frame_id, &mut outbound, limits);
         self.try_fire_load_event(frame_id);
@@ -338,7 +342,7 @@ impl CoreRenderer {
         })
     }
 
-    fn drain_remote_outbound(
+    pub(super) fn drain_remote_outbound(
         &mut self,
         frame_id: u64,
         outbound: &mut Vec<CrossAgentMessage>,

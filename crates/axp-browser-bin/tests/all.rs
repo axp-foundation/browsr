@@ -2374,6 +2374,7 @@ fn assert_bundled_orlo_html_renders_glyphs(
             html: Some(html.to_owned()),
             local_storage_seed: Vec::new(),
             idb_seed: Vec::new(),
+            source: axp_browser_ipc::WireDocumentSource::default(),
         })
     else {
         return Err(format!("expected Navigated reply for {url}").into());

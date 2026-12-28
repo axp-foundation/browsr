@@ -139,10 +139,14 @@ pub(crate) fn take_pending_navigation(vm: &mut Vm) -> Option<WireNavigation> {
 }
 
 pub(crate) fn record_pending_navigation(vm: &mut Vm, url: String, replace: bool) {
-    let source_origin =
-        crate::js::realm_document::with_caller_bridge(vm, |st| st.active_document_origin())
-            .unwrap_or_else(|_| "null".to_owned());
-    record_navigation(vm, WireNavigation::from_script(url, replace, source_origin));
+    let (source_origin, referrer) = crate::js::realm_document::with_caller_bridge(vm, |st| {
+        let referrer = crate::js::referrer::navigation_referrer(st, st.active_doc, "");
+        (st.active_document_origin(), Some(Box::new(referrer)))
+    })
+    .unwrap_or_else(|_| ("null".to_owned(), None));
+    let mut navigation = WireNavigation::from_script(url, replace, source_origin);
+    navigation.referrer = referrer;
+    record_navigation(vm, navigation);
 }
 
 /// Ask for a page load. The last request of a turn wins.
@@ -519,7 +523,7 @@ pub(crate) fn document_set_location(
 }
 
 fn check_main_location_receiver(vm: &mut Vm, this: JsValue, prop: &str) -> EcmaResult<()> {
-    crate::js::remote_window::deny_remote_location_receiver(vm, this, prop)?;
+    crate::js::remote_location::deny_remote_location_receiver(vm, this, prop)?;
     if let Some(target_doc) = crate::js::cross_origin::is_cross_origin_location_proxy(vm, this) {
         return Err(crate::js::cross_origin::throw_cross_origin_security_error(
             vm,

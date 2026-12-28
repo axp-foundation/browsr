@@ -284,10 +284,11 @@ impl CoreRenderer {
             .frames
             .get_mut(&frame_id)
             .ok_or(CoreEngineError::UnknownFrame(frame_id))?;
-        let pending_subresources = super::frame_state::drain_subresource_hints(
+        let mut pending_subresources = super::frame_state::drain_subresource_hints(
             &mut frame.pending_tick_subresources,
             max_hints,
         );
+        super::request_referrer::stamp_referrers(frame, &mut pending_subresources);
         let commands_wait =
             frame.pending_realtime_commands.len() > axp_browser_ipc::MAX_REALTIME_COMMANDS_PER_TICK;
         let next_due_ms = if commands_wait || !frame.pending_tick_subresources.is_empty() {
@@ -384,6 +385,7 @@ impl CoreRenderer {
         let actor = frame
             .js_actor
             .get_or_insert_with(|| JsRealmActor::new(epoch));
+        actor.start_with_user_activation(crate::js::monotonic_now_ms());
         let (returned, outcome, clicked, err) = actor.click_selector(
             turn_state,
             selector.to_owned(),

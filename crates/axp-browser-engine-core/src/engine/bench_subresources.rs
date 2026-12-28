@@ -380,10 +380,9 @@ fn maybe_queue_dynamic_img(
         .seen_subresource_urls
         .insert(format!("img:{slot_index}:{generation}:{resolved}"))
     {
-        newly_found.push(WireSubresourceHint::get(
-            WireSubresourceKind::Image,
-            src_owned,
-        ));
+        let mut hint = WireSubresourceHint::get(WireSubresourceKind::Image, src_owned);
+        hint.referrer = super::request_referrer::element_referrer(&frame.dom, slot_index);
+        newly_found.push(hint);
     }
 }
 
@@ -545,6 +544,7 @@ fn queue_dynamic_iframe_hint(
     } else if !pending && !queued && frame.seen_subresource_urls.insert(key) {
         let mut hint = WireSubresourceHint::get(WireSubresourceKind::Document, src.to_owned());
         hint.iframe_slot = Some(slot_index);
+        hint.referrer = super::request_referrer::element_referrer(&frame.dom, slot_index);
         frame.styles_dirty = true;
         frame.layout_dirty = true;
         hint.iframe_size = Some(super::iframe_paint::compute_iframe_viewport_size(

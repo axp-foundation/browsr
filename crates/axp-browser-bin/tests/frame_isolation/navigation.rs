@@ -450,3 +450,96 @@ async fn typing_goes_to_the_frame_that_the_user_clicked() {
         ["b=hi", "blur", "change", "page=x", "page=xy", "ready"]
     );
 }
+
+/// Each request shows what the policy permits, and a page reads the same value.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn requests_and_pages_see_the_referrer_that_the_policy_permits() {
+    let seen = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let record = |site: &'static str, seen: &Arc<std::sync::Mutex<Vec<String>>>| {
+        let seen = Arc::clone(seen);
+        move |path: &str, request: &str| {
+            let referrer = request
+                .lines()
+                .find_map(|line| {
+                    let (name, value) = line.split_once(':')?;
+                    name.eq_ignore_ascii_case("referer").then(|| value.trim())
+                })
+                .unwrap_or("-");
+            let entry = format!("{site}{path} {referrer}");
+            seen.lock().expect("lock").push(entry);
+        }
+    };
+    let record_b = record("B", &seen);
+    let (origin_b, _, srv_b) = spawn_http_router_on("127.0.0.2", move |path, request| {
+        record_b(&path, &request);
+        let (page, back) = path.split_once('?').unwrap_or((&path, ""));
+        match page {
+            // Its header permits the full address, also to another site.
+            "/two.html" => {
+                let mut reply = html(format!(
+                    "<!doctype html><body><a id=go href='{back}/three.html'>x</a><script>\
+                     go.href += '?' + document.referrer; go.click();</script></body>"
+                ));
+                let policy = ("Referrer-Policy".to_owned(), "unsafe-url".to_owned());
+                reply.1.push(policy);
+                reply
+            }
+            _ => not_found(),
+        }
+    })
+    .await;
+    let record_a = record("A", &seen);
+    let target = origin_b.clone();
+    let (origin_a, _, srv_a) = spawn_http_router_headers(move |path, request| {
+        record_a(&path, &request);
+        match path.split('?').next().unwrap_or("/") {
+            "/one.html" => html(format!(
+                "<!doctype html><body><img referrerpolicy=origin src='/image.png'><script>\
+                 fetch('/full').then(function () {{\
+                   return fetch('/hidden', {{ referrerPolicy: 'no-referrer' }});\
+                 }}).then(function () {{\
+                   location.href = '{target}/two.html?' + location.origin;\
+                 }});</script></body>"
+            )),
+            "/three.html" => html(
+                "<!doctype html><body><a id=go rel=noreferrer href='/four.html'>x</a><script>\
+                 go.href += '?' + document.referrer.split('?')[0]; go.click();</script></body>",
+            ),
+            // The page of an error status loads like any other page.
+            "/four.html" => {
+                let mut reply = html(
+                    "<!doctype html><body><b id=done></b><script>\
+                     done.textContent = '[' + document.referrer + ']';</script></body>",
+                );
+                reply.0 = "404 Not Found".to_owned();
+                reply
+            }
+            "/full" | "/hidden" => html("ok"),
+            _ => not_found(),
+        }
+    })
+    .await;
+
+    let session = Session::open("referrer", &format!("{origin_a}/one.html?q=1#part")).await;
+    let done = session.text_of("#done:not(:empty)").await;
+    session.close().await;
+    srv_a.abort();
+    srv_b.abort();
+    let mut seen = std::mem::take(&mut *seen.lock().expect("lock"));
+    assert_eq!(done.as_deref(), Some("[]"), "{seen:?}");
+    seen.sort_unstable();
+    let page = format!("{origin_a}/one.html?q=1");
+    let second = format!("{origin_b}/two.html");
+    assert_eq!(
+        seen,
+        [
+            format!("A/four.html?{second} -"),
+            format!("A/full {page}"),
+            "A/hidden -".to_owned(),
+            format!("A/image.png {origin_a}/"),
+            "A/one.html?q=1 -".to_owned(),
+            format!("A/three.html?{origin_a}/ {second}?{origin_a}"),
+            format!("B/two.html?{origin_a} {origin_a}/"),
+        ]
+    );
+}

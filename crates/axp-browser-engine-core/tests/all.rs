@@ -204,6 +204,7 @@ async fn setup_renderer_with_form() -> TestResult<(
                 html: Some(B03_TEST_HTML.to_owned()),
                 local_storage_seed: Vec::new(),
                 idb_seed: Vec::new(),
+                source: axp_browser_ipc::WireDocumentSource::default(),
             },
         })
         .await?;
@@ -497,6 +498,7 @@ async fn core_renderer_blocks_b07_modal_and_overlay_click_through() -> TestResul
                 html: Some(html.to_owned()),
                 local_storage_seed: Vec::new(),
                 idb_seed: Vec::new(),
+                source: axp_browser_ipc::WireDocumentSource::default(),
             },
         })
         .await?;
@@ -591,6 +593,7 @@ async fn core_renderer_blocks_activation_behind_open_dialog() -> TestResult {
                 html: Some(html.to_owned()),
                 local_storage_seed: Vec::new(),
                 idb_seed: Vec::new(),
+                source: axp_browser_ipc::WireDocumentSource::default(),
             },
         })
         .await?;
@@ -715,6 +718,7 @@ async fn inline_script_mutates_dom_and_scroll_in_observe_and_layout() -> TestRes
                 html: Some(html.to_owned()),
                 local_storage_seed: Vec::new(),
                 idb_seed: Vec::new(),
+                source: axp_browser_ipc::WireDocumentSource::default(),
             },
         })
         .await?;
@@ -898,6 +902,7 @@ async fn core_renderer_recovers_from_partial_script_error_and_refreshes_layout()
                 html: Some(html.to_owned()),
                 local_storage_seed: Vec::new(),
                 idb_seed: Vec::new(),
+                source: axp_browser_ipc::WireDocumentSource::default(),
             },
         })
         .await?;
@@ -1002,6 +1007,7 @@ async fn m6_100_cycle_open_observe_close_reclaims_memory() -> TestResult {
                 html: Some(html.clone()),
                 local_storage_seed: Vec::new(),
                 idb_seed: Vec::new(),
+                source: axp_browser_ipc::WireDocumentSource::default(),
             })
             .await
         {
@@ -1638,6 +1644,7 @@ async fn canvas2d_typed_array_total_budget_and_taint_origin_rules() -> TestResul
             html: Some(html.to_owned()),
             local_storage_seed: Vec::new(),
             idb_seed: Vec::new(),
+            source: axp_browser_ipc::WireDocumentSource::default(),
         })
         .await;
     let RendererToHost::Navigated { frame_id, .. } = nav else {
@@ -1683,6 +1690,7 @@ async fn canvas2d_typed_array_total_budget_and_taint_origin_rules() -> TestResul
             html: Some(html.to_owned()),
             local_storage_seed: Vec::new(),
             idb_seed: Vec::new(),
+            source: axp_browser_ipc::WireDocumentSource::default(),
         })
         .await;
     let RendererToHost::Navigated {
@@ -1755,6 +1763,7 @@ async fn ime_cancel_tracks_cancelled_flag_and_w3c_events() -> TestResult {
             html: Some("<!doctype html><html><body><input id=\"q\"></body></html>".to_owned()),
             local_storage_seed: Vec::new(),
             idb_seed: Vec::new(),
+            source: axp_browser_ipc::WireDocumentSource::default(),
         })
         .await;
     let RendererToHost::Navigated { frame_id, .. } = nav else {
@@ -1841,6 +1850,7 @@ async fn core_renderer_subresource_png_and_font_paint_via_capture() -> TestResul
             html: Some(html),
             local_storage_seed: Vec::new(),
             idb_seed: Vec::new(),
+            source: axp_browser_ipc::WireDocumentSource::default(),
         })
         .await;
     let RendererToHost::Navigated { frame_id, .. } = nav else {
@@ -2062,6 +2072,7 @@ fn cosmetic_adblock_collapses_ads_to_zero_height_and_preserves_content() {
         html: Some(html.to_owned()),
         local_storage_seed: Vec::new(),
         idb_seed: Vec::new(),
+        source: axp_browser_ipc::WireDocumentSource::default(),
     });
     let frame_id = match nav {
         RendererToHost::Navigated { frame_id, .. } => frame_id,
@@ -2146,6 +2157,7 @@ fn find_in_page_matches_cycles_and_reports_highlight_rects() {
         html: Some(html.to_owned()),
         local_storage_seed: Vec::new(),
         idb_seed: Vec::new(),
+        source: axp_browser_ipc::WireDocumentSource::default(),
     });
     let frame_id = match nav {
         RendererToHost::Navigated { frame_id, .. } => frame_id,
@@ -2204,6 +2216,7 @@ fn modern_css_stacking_opacity_radius_gradient_and_calc_clamp() {
         html: Some(html.to_owned()),
         local_storage_seed: Vec::new(),
         idb_seed: Vec::new(),
+        source: axp_browser_ipc::WireDocumentSource::default(),
     });
     let frame_id = match nav {
         RendererToHost::Navigated { frame_id, .. } => frame_id,
@@ -2288,6 +2301,7 @@ fn dynamic_hover_and_focus_pseudo_classes_update_computed_style() {
         html: Some(html.to_owned()),
         local_storage_seed: Vec::new(),
         idb_seed: Vec::new(),
+        source: axp_browser_ipc::WireDocumentSource::default(),
     });
     let frame_id = match nav {
         RendererToHost::Navigated { frame_id, .. } => frame_id,
@@ -2394,6 +2408,7 @@ fn canvas_2d_js_api_draws_and_composites_into_page_capture() {
         html: Some(html.to_owned()),
         local_storage_seed: Vec::new(),
         idb_seed: Vec::new(),
+        source: axp_browser_ipc::WireDocumentSource::default(),
     });
     let frame_id = match nav {
         RendererToHost::Navigated { frame_id, .. } => frame_id,
@@ -2448,6 +2463,7 @@ fn isolated_content_script_world_hides_page_and_extension_globals()
         html: Some(html.to_owned()),
         local_storage_seed: Vec::new(),
         idb_seed: Vec::new(),
+        source: axp_browser_ipc::WireDocumentSource::default(),
     });
     let frame_id = match opened {
         RendererToHost::Navigated { frame_id, .. } => frame_id,
@@ -2538,6 +2554,7 @@ fn devtools_console_repl_persists_globals_mutates_dom_logs_and_bounds_expr()
         html: Some(html.to_owned()),
         local_storage_seed: Vec::new(),
         idb_seed: Vec::new(),
+        source: axp_browser_ipc::WireDocumentSource::default(),
     });
     let frame_id = match opened {
         RendererToHost::Navigated { frame_id, .. } => frame_id,
@@ -2796,6 +2813,7 @@ fn webgl2_triangle_renders_read_pixels_and_composites_into_capture() {
         html: Some(html.to_owned()),
         local_storage_seed: Vec::new(),
         idb_seed: Vec::new(),
+        source: axp_browser_ipc::WireDocumentSource::default(),
     }) {
         RendererToHost::Navigated { frame_id, .. } => frame_id,
         other => panic!("unexpected open reply: {other:?}"),
@@ -2851,6 +2869,7 @@ endstream endobj\n\
         html: Some(pdf.to_owned()),
         local_storage_seed: Vec::new(),
         idb_seed: Vec::new(),
+        source: axp_browser_ipc::WireDocumentSource::default(),
     }) {
         RendererToHost::Navigated { frame_id, .. } => frame_id,
         other => panic!("unexpected open reply: {other:?}"),
@@ -2926,6 +2945,7 @@ fn speedometer_todo_workload_parity_boa_and_ecmar() {
         html: Some(html.to_owned()),
         local_storage_seed: Vec::new(),
         idb_seed: Vec::new(),
+        source: axp_browser_ipc::WireDocumentSource::default(),
     }) {
         RendererToHost::Navigated { frame_id, .. } => frame_id,
         other => panic!("unexpected ecmar open reply: {other:?}"),
@@ -2952,6 +2972,7 @@ fn speedometer_todo_workload_parity_boa_and_ecmar() {
         html: Some(html.to_owned()),
         local_storage_seed: Vec::new(),
         idb_seed: Vec::new(),
+        source: axp_browser_ipc::WireDocumentSource::default(),
     }) {
         RendererToHost::Navigated { frame_id, .. } => frame_id,
         other => panic!("unexpected boa open reply: {other:?}"),
@@ -2999,6 +3020,7 @@ fn wpt_conformance_css_bidi_canvas_webgl2_eme_smoke() {
         html: Some(html.to_owned()),
         local_storage_seed: Vec::new(),
         idb_seed: Vec::new(),
+        source: axp_browser_ipc::WireDocumentSource::default(),
     }) {
         RendererToHost::Navigated { frame_id, .. } => frame_id,
         other => panic!("unexpected open reply: {other:?}"),
@@ -3148,6 +3170,7 @@ async fn shaped_bidi_and_cjk_layout_and_capture_end_to_end() -> TestResult {
                 html: Some(html),
                 local_storage_seed: Vec::new(),
                 idb_seed: Vec::new(),
+                source: axp_browser_ipc::WireDocumentSource::default(),
             },
         })
         .await?;
@@ -3206,6 +3229,7 @@ async fn push_video_frame_composites_pixels_into_capture() -> Result<(), Box<dyn
             html: Some(html),
             local_storage_seed: Vec::new(),
             idb_seed: Vec::new(),
+            source: axp_browser_ipc::WireDocumentSource::default(),
         })
         .await;
     let frame_id = match nav {
@@ -3259,6 +3283,7 @@ async fn allow_jit_false_disables_wasm_lazily_with_security_error()
             html: Some("<!doctype html><html><body><p>no-jit</p></body></html>".to_owned()),
             local_storage_seed: Vec::new(),
             idb_seed: Vec::new(),
+            source: axp_browser_ipc::WireDocumentSource::default(),
         })
         .await;
     let frame_id = match open {
@@ -3360,6 +3385,7 @@ async fn open_test_page(
             html: Some(html.to_owned()),
             local_storage_seed: Vec::new(),
             idb_seed: Vec::new(),
+            source: axp_browser_ipc::WireDocumentSource::default(),
         })
         .await;
     match open {
@@ -3905,8 +3931,7 @@ async fn input_text_opts_and_set_date_actions() -> Result<(), Box<dyn std::error
     let html = r#"<html><body><form id="supplier-form">
         <input id="supplier" name="supplier_name" type="text" value="old value">
         <input id="notes" name="notes" type="text" value="n1">
-        <input id="d" type="date"><input id="t" type="time"><input id="dt" type="datetime-local">
-    </form></body></html>"#;
+        <input id="d" type="date"><input id="t" type="time"><input id="dt" type="datetime-local"></form></body></html>"#;
     let (mut host, renderer_tx) = FramedTransport::pair()?;
     let mut renderer = CoreRenderer::new();
     let srv = tokio::spawn(async move {
@@ -3921,6 +3946,7 @@ async fn input_text_opts_and_set_date_actions() -> Result<(), Box<dyn std::error
             html: Some(html.to_owned()),
             local_storage_seed: Vec::new(),
             idb_seed: Vec::new(),
+            source: axp_browser_ipc::WireDocumentSource::default(),
         },
     })
     .await?;
@@ -4032,6 +4058,7 @@ async fn open_form_test_session(
             html: Some(html.to_owned()),
             local_storage_seed: Vec::new(),
             idb_seed: Vec::new(),
+            source: axp_browser_ipc::WireDocumentSource::default(),
         },
     })
     .await?;

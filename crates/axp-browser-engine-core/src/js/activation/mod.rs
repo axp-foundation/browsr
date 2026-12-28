@@ -16,6 +16,9 @@ mod tests;
 pub(crate) use click::{click_with_event, element_click};
 pub(crate) use encode::FormEntry;
 pub(crate) use focusable::{focusable_ancestor, is_focusable, is_tab_stop};
+pub(crate) use frame_nav::{
+    Target, base_url as target_base_url, find_target, navigate_target, sandbox_allows,
+};
 pub(crate) use gesture::{Mouse, UserEvent, deliver};
 pub(crate) use key_event::{KeyPhase, fires_keypress, single_char};
 pub(crate) use submit::{

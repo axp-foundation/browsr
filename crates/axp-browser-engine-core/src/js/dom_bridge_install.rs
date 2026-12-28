@@ -19,7 +19,7 @@ use crate::js::dom_constructors::install_dom_constructors;
 use crate::js::dom_extras::{install_console_extras, install_window_extras};
 use crate::js::ecmar_rt::{
     alloc_object, arg_str, define_method, define_stateless_accessor, define_stateless_method,
-    get_prop, js_bool, js_num, js_undef, range_error, set_prop, set_vm_data,
+    get_prop, js_num, js_undef, range_error, set_prop, set_vm_data,
 };
 use crate::js::element::{ElementHandle, install_dom_prototypes, make_element_object};
 use crate::js::events::{ListenerStore, install_event_constructors};
@@ -227,10 +227,6 @@ pub(crate) fn install_window_global_bindings(
         set_prop(vm, window_obj, name, val)?;
         vm.set_global(name, val);
     }
-    set_prop(vm, window_obj, "opener", JsValue::null())?;
-    vm.set_global("opener", JsValue::null());
-    set_prop(vm, window_obj, "closed", js_bool(false))?;
-    vm.set_global("closed", js_bool(false));
     crate::js::ecmar_rt::define_accessor(
         vm,
         window_obj,
@@ -261,7 +257,7 @@ pub(crate) fn install_window_global_bindings(
             Ok(js_undef())
         })),
     )?;
-    for name in ["close", "focus", "blur"] {
+    for name in ["focus", "blur"] {
         let f = vm.alloc_stateless_method(crate::js::cross_origin::cross_origin_noop_fn)?;
         set_prop(vm, window_obj, name, f)?;
         vm.set_global(name, f);

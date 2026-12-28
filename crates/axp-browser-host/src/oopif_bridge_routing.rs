@@ -167,6 +167,7 @@ impl OopifProcessPoolBridge {
         source_frame_id: u64,
         messages: Vec<WireCrossProcessMessage>,
     ) {
+        let messages = self.keep_window_messages(source_frame_id, messages).await;
         if messages.is_empty() {
             return;
         }
@@ -190,6 +191,7 @@ impl OopifProcessPoolBridge {
         source_frame_id: u64,
         messages: Vec<WireCrossProcessMessage>,
     ) {
+        let messages = self.keep_window_messages(source_frame_id, messages).await;
         if messages.is_empty() {
             return;
         }
@@ -348,6 +350,9 @@ impl OopifProcessPoolBridge {
                         != Some(tick.mutation_seq)
                 };
                 total.media_requests.append(&mut tick.media_requests);
+                let held = std::mem::take(&mut tick.window_messages);
+                self.keep_window_messages(child_fid, held.into_iter().map(|m| m.message).collect())
+                    .await;
                 total.add(&tick, changed);
                 if self
                     .resize_children(child_fid, &adapter, target_fid, tick.mutation_seq)

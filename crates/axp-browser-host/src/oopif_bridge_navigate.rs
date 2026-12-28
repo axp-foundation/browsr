@@ -5,10 +5,15 @@
 
 use std::collections::HashSet;
 
-use axp_browser_ipc::{WireNavigation, WireSubresourceHint, WireSubresourceKind};
+use axp_browser_ipc::{
+    WireCrossProcessMessage, WireNavigation, WireSubresourceHint, WireSubresourceKind,
+};
 
 use crate::process_pool::schemeful_site;
 use crate::socket_adapter::{FetchedSubresource, SocketPairAdapter};
+
+use super::oopif_bridge_security::MAX_QUEUED_MESSAGES_PER_PROCESS;
+use crate::window_message::{WindowMessage, split_window_messages};
 
 use super::oopif_bridge::{OopifFrameBinding, OopifProcessPoolBridge};
 
@@ -35,6 +40,48 @@ struct NavigationTarget {
 }
 
 impl OopifProcessPoolBridge {
+    /// Keep the messages about other tabs for the next tick of the page. Return the others.
+    pub(super) async fn keep_window_messages(
+        &self,
+        sender_frame_id: u64,
+        messages: Vec<WireCrossProcessMessage>,
+    ) -> Vec<WireCrossProcessMessage> {
+        let (windows, others) = split_window_messages(messages);
+        if !windows.is_empty() {
+            let mut state = self.state.lock().await;
+            let room = MAX_QUEUED_MESSAGES_PER_PROCESS.saturating_sub(state.window_messages.len());
+            state
+                .window_messages
+                .extend(windows.into_iter().take(room).map(|m| (sender_frame_id, m)));
+        }
+        others
+    }
+
+    /// Return the kept messages of the page `root_frame_id` and of its child frames.
+    pub(crate) async fn take_window_messages(&self, root_frame_id: u64) -> Vec<WindowMessage> {
+        let mut state = self.state.lock().await;
+        let kept = std::mem::take(&mut state.window_messages);
+        let mut due = Vec::new();
+        for (sender, message) in kept {
+            let child = state.bindings.get(&sender);
+            if child.map_or(sender, |binding| binding.top_frame_id) == root_frame_id {
+                due.push(WindowMessage {
+                    child_frame: child.map(|_| sender),
+                    source_url: child.map(|binding| binding.final_url.clone()),
+                    message,
+                });
+            } else {
+                state.window_messages.push((sender, message));
+            }
+        }
+        due
+    }
+
+    /// Return the renderer and the frame there that hold the child frame `frame_id`.
+    pub(crate) async fn child_adapter(&self, frame_id: u64) -> Option<(SocketPairAdapter, u64)> {
+        self.state.lock().await.adapter_for_frame(frame_id)
+    }
+
     /// Run `navigations` and the ones that other frames requested for children of
     /// `root_frame_id`. Return whether a document changed.
     pub(super) async fn run_child_navigations(
@@ -195,6 +242,7 @@ async fn fetch_navigation(
         &target.parent
     };
     let mut hint = WireSubresourceHint::get(WireSubresourceKind::Document, url);
+    hint.referrer = request.referrer.map(|referrer| *referrer);
     if let Some(post) = request.post {
         hint.method = Some("POST".to_owned());
         hint.headers = vec![("content-type".to_owned(), post.content_type)];

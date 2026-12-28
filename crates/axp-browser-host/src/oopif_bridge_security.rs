@@ -325,6 +325,7 @@ pub(super) fn is_host_only_control_message(msg: &WireCrossProcessMessage) -> boo
         WireCrossProcessMessage::FrameLoaded { .. }
             | WireCrossProcessMessage::TreeChanged { .. }
             | WireCrossProcessMessage::Resize { .. }
+            | WireCrossProcessMessage::Window(_)
     )
 }
 
@@ -466,7 +467,8 @@ pub(super) fn validate_and_prepare_delivery(
         }
         WireCrossProcessMessage::FrameLoaded { .. }
         | WireCrossProcessMessage::TreeChanged { .. }
-        | WireCrossProcessMessage::Resize { .. } => None,
+        | WireCrossProcessMessage::Resize { .. }
+        | WireCrossProcessMessage::Window(_) => None,
     }
 }
 

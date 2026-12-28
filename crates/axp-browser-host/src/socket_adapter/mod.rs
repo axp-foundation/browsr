@@ -5,6 +5,7 @@ mod adapter_engine;
 mod bench;
 mod bench_drain;
 mod document;
+mod document_fetch;
 mod input;
 pub(crate) mod net_bridge;
 mod net_bridge_streaming;

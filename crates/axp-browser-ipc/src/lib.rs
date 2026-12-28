@@ -34,6 +34,7 @@ mod surface_transport;
 #[cfg(unix)]
 mod sync_transport;
 mod transport;
+mod window_wire;
 #[cfg(target_os = "windows")]
 mod windows_shm;
 #[cfg(target_os = "windows")]
@@ -103,7 +104,8 @@ pub use messages_permissions::{
     fnv1a_64_hex,
 };
 pub use navigation_wire::{
-    ArchivedWireFormPost, ArchivedWireNavigation, WireFormPost, WireNavigation,
+    ArchivedWireFormPost, ArchivedWireNavigation, WireDocumentSource, WireFormPost, WireNavigation,
+    WireReferrer,
 };
 pub use patch_limits::check_patch_limits;
 #[cfg(unix)]
@@ -120,6 +122,7 @@ pub use surface_transport::SharedSurfaceTransport;
 #[cfg(unix)]
 pub use sync_transport::SyncFramedTransport;
 pub use transport::{FramedReader, FramedTransport, FramedWriter};
+pub use window_wire::{WireOpener, WireWindowContext, WireWindowMessage, is_window_id, window_id};
 #[cfg(target_os = "windows")]
 pub use windows_shm::{WindowsFileMappingMap, WindowsSurfaceTransport};
 #[cfg(target_os = "windows")]

@@ -1,5 +1,6 @@
 //! Loading of sleeping tabs that have an address but no renderer page.
 
+use axp_browser_ipc::WireNavigation;
 use tokio::sync::OwnedMutexGuard;
 
 use crate::adapter::{EngineAdapter, NavigatedState};
@@ -131,11 +132,46 @@ impl<A: EngineAdapter + 'static> BrowserCommandService<'_, A> {
             .adapter()
             .open_url_in_profile(tab.tab_id, &tab.profile_id, url)
             .await?;
-        if let Err(err) = self.state.get_tab(tab.tab_id).await {
-            // The tab closed during the load, so nothing owns the new page.
-            let _ = self.state.adapter().close(tab.tab_id).await;
-            return Err(err);
+        self.keep_first_page(tab.tab_id).await?;
+        Ok(nav)
+    }
+
+    /// Load `request` in `tab`, which can be asleep.
+    ///
+    /// Returns `Ok(None)` when `cancel` stops the network fetch.
+    pub(super) async fn load_page_request(
+        &self,
+        tab: &TabRecord,
+        request: &WireNavigation,
+        cancel: Option<tokio::sync::watch::Receiver<bool>>,
+    ) -> Result<Option<NavigatedState>, HostError> {
+        let adapter = self.state.adapter();
+        if tab.has_page() {
+            return adapter
+                .navigate_page_request(
+                    tab.tab_id,
+                    tab.root_frame_id,
+                    &tab.profile_id,
+                    request,
+                    cancel,
+                )
+                .await;
+        }
+        let nav = adapter
+            .open_page_request(tab.tab_id, &tab.profile_id, request, cancel)
+            .await?;
+        if nav.is_some() {
+            self.keep_first_page(tab.tab_id).await?;
         }
         Ok(nav)
+    }
+
+    /// End the first page of `tab_id` when the tab closed during the load.
+    async fn keep_first_page(&self, tab_id: u64) -> Result<(), HostError> {
+        if let Err(err) = self.state.get_tab(tab_id).await {
+            let _ = self.state.adapter().close(tab_id).await;
+            return Err(err);
+        }
+        Ok(())
     }
 }

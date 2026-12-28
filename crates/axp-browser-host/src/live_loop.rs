@@ -369,6 +369,9 @@ impl<A: EngineAdapter + 'static> LiveTabScheduler<A> {
                 tick.pending_subresources,
             );
         }
+        if !tick.window_messages.is_empty() {
+            self.apply_window_messages(tab, tick.window_messages).await;
+        }
         if let Some(navigation) = tick.navigation {
             self.spawn_script_navigation(
                 tab.tab_id,

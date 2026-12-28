@@ -78,6 +78,7 @@ pub(super) fn cached_network_response(
     final_url: String,
     cached: crate::http_cache::CachedResponse,
     redirects_followed: usize,
+    referrer: Option<String>,
 ) -> NetworkResponse {
     NetworkResponse {
         final_url,
@@ -87,6 +88,7 @@ pub(super) fn cached_network_response(
         redirects_followed,
         tls_summary: None,
         clear_site_data: None,
+        referrer,
     }
 }
 

@@ -73,6 +73,8 @@ pub(super) struct WorkerPendingFetchRequest {
     pub(super) credentials: WireCredentialsMode,
     pub(super) timeout_ms: Option<u32>,
     pub(super) cache_mode: FetchCacheMode,
+    /// Referrer policy that the script asked for, or empty.
+    pub(super) referrer_policy: String,
 }
 
 #[derive(Default)]
@@ -473,6 +475,7 @@ fn worker_self_fetch(vm: &mut Vm, args: &[JsValue]) -> EcmaResult<JsValue> {
         credentials,
         timeout_ms,
         cache_mode,
+        referrer_policy,
     } = match parse_fetch_init(vm, req_obj, arg(args, 1), max_bytes)? {
         Ok(parsed) => parsed,
         Err(msg) => return reject_type_error(msg, vm),
@@ -521,6 +524,7 @@ fn worker_self_fetch(vm: &mut Vm, args: &[JsValue]) -> EcmaResult<JsValue> {
             credentials,
             timeout_ms,
             cache_mode,
+            referrer_policy,
         });
     }
     Ok(JsValue::from_handle(promise))

@@ -371,6 +371,7 @@ pub(crate) fn open_renderer_frame(renderer: &mut CoreRenderer, url: &str, html: 
         html: Some(html.to_owned()),
         local_storage_seed: Vec::new(),
         idb_seed: Vec::new(),
+        source: axp_browser_ipc::WireDocumentSource::default(),
     }) {
         RendererToHost::Navigated { frame_id, .. } => frame_id,
         other => panic!("unexpected reply: {other:?}"),
@@ -385,6 +386,7 @@ fn navigate_renderer_frame(renderer: &mut CoreRenderer, frame_id: u64, url: &str
         html: Some(html.to_owned()),
         local_storage_seed: Vec::new(),
         idb_seed: Vec::new(),
+        source: axp_browser_ipc::WireDocumentSource::default(),
     }) {
         RendererToHost::Navigated { .. } => {}
         other => panic!("unexpected reply: {other:?}"),

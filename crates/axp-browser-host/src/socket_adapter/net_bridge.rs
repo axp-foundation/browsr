@@ -7,7 +7,8 @@ use axp_browser_ipc::{
     MAX_FRAME_BYTES, WireCredentialsMode, WireSubresourceHint, WireSubresourceKind,
 };
 use axp_browser_net::{
-    CookieJar, IpFilterPolicy, NetworkClient, NetworkClientConfig, NetworkRequest, SingleFlightKey,
+    CookieJar, IpFilterPolicy, NetworkClient, NetworkClientConfig, NetworkRequest, RequestReferrer,
+    SingleFlightKey,
 };
 use http::Method;
 
@@ -20,7 +21,7 @@ pub(crate) use crate::socket_adapter::url_util::{
 };
 use crate::socket_adapter::url_util::{
     MAX_FETCH_RESPONSE_HEADERS, extract_raw_cache_headers, fail_subresource_outcome, is_data_url,
-    is_passthrough_challenge_response, prepare_subresource_request_headers, response_content_type,
+    prepare_subresource_request_headers, response_content_type,
 };
 
 pub(crate) const MAX_IPC_HTML_BYTES: usize = MAX_FRAME_BYTES - 64 * 1024;
@@ -39,13 +40,6 @@ const CORS_SAFELISTED_RESPONSE_HEADERS: &[&str] = &[
     "pragma",
 ];
 
-#[derive(Debug)]
-pub(crate) struct FetchedDocument {
-    pub(crate) html: String,
-    pub(crate) status: u16,
-    pub(crate) final_url: String,
-}
-
 pub(super) fn active_profile(client: &NetworkClient, fallback: &str) -> String {
     client
         .attached_cookie_profile()
@@ -61,7 +55,7 @@ pub(super) struct FetchCtx {
     pub(super) committed_origins: std::collections::HashSet<String>,
 }
 
-fn net_err(message: impl Into<String>) -> HostError {
+pub(super) fn net_err(message: impl Into<String>) -> HostError {
     HostError::RendererError {
         code: 4,
         message: message.into(),
@@ -107,80 +101,14 @@ pub(crate) fn require_network_client(
         .map_err(|msg| net_err(format!("network client initialization failed: {msg}")))
 }
 
-/// Fetch the document at `url` as if the user typed the address.
-#[cfg(test)]
-pub(crate) async fn fetch_document_html(
-    client: &NetworkClient,
-    url: &str,
-    fetch_https: bool,
-    profile_id: &str,
-) -> Result<Option<FetchedDocument>, HostError> {
-    let request = axp_browser_ipc::WireNavigation::get(url);
-    fetch_document_request(client, &request, fetch_https, profile_id).await
-}
-
-/// Fetch the document of a tab.
-pub(crate) async fn fetch_document_request(
-    client: &NetworkClient,
-    navigation: &axp_browser_ipc::WireNavigation,
-    fetch_https: bool,
-    profile_id: &str,
-) -> Result<Option<FetchedDocument>, HostError> {
-    let url = navigation.url.as_str();
-    if let Some((html, final_url)) =
-        super::url_util::decode_inline_html_url(url, MAX_IPC_HTML_BYTES).map_err(net_err)?
-    {
-        return Ok(Some(FetchedDocument {
-            html,
-            status: 200,
-            final_url,
-        }));
-    }
-    if !should_fetch_url(url, fetch_https) {
-        return Ok(None);
-    }
-    let mut request = NetworkRequest::get(url);
-    request.max_body_bytes = Some(MAX_IPC_HTML_BYTES);
-    let active_profile = active_profile(client, profile_id);
-    let origin_str = parse_origin(url)
-        .as_ref()
-        .map_or_else(|| "default".to_owned(), format_origin);
-    request.cookie_context = Some((active_profile.clone(), origin_str.clone()));
-    request.top_level = Some(axp_browser_net::TopLevelNavigation {
-        initiator_origin: navigation.source_origin.clone(),
-    });
-    if let Some(post) = &navigation.post {
-        request.method = Method::POST;
-        request
-            .headers
-            .push(("content-type".to_owned(), post.content_type.clone()));
-        request.body = Some(post.body.clone());
-    }
-    let resp = if navigation.source_origin.is_none() && navigation.post.is_none() {
-        let key = SingleFlightKey::new(active_profile, origin_str, url);
-        client.send_deduped_get(key, request).await
-    } else {
-        client.send(request).await.map(Arc::new)
-    }
-    .map_err(|e| net_err(e.to_string()))?;
-    // The error page of a form shows what to correct, so it loads like any other page.
-    if resp.status >= 400
-        && navigation.post.is_none()
-        && !is_passthrough_challenge_response(resp.status, &resp.headers, &resp.body)
-    {
-        return Err(net_err(format!(
-            "HTTP status {} for {}",
-            resp.status, resp.final_url
-        )));
-    }
-    let html = std::str::from_utf8(&resp.body)
-        .map_err(|e| net_err(format!("invalid UTF-8 in HTTP response: {e}")))?
-        .to_owned();
-    Ok(Some(FetchedDocument {
-        html,
-        status: resp.status,
-        final_url: resp.final_url.clone(),
-    }))
+/// Return the page that asks for a request, as the network client needs it.
+pub(super) fn request_referrer(
+    referrer: Option<axp_browser_ipc::WireReferrer>,
+) -> Option<RequestReferrer> {
+    referrer.map(|page| RequestReferrer {
+        url: page.url,
+        policy: page.policy,
+    })
 }
 
 pub(crate) async fn execute_host_post(
@@ -209,6 +137,7 @@ pub(crate) async fn execute_host_post(
         cookie_context: Some((active_profile, origin_str)),
         cors_request_origin: initiator_origin,
         top_level: None,
+        referrer: None,
     };
     let resp = client
         .send(request)
@@ -464,6 +393,7 @@ async fn run_cors_preflight(
         cookie_context: None,
         cors_request_origin: effective_origin.map(str::to_owned),
         top_level: None,
+        referrer: request_referrer(hint.referrer.clone()),
     };
     let (status, _, resp_headers, _, _) =
         send_subresource_request(ctx, request, resolved, false, hint.timeout_ms).await?;
@@ -526,7 +456,20 @@ fn build_subresource_network_request(
         cookie_context: send_cookies.then(|| (ctx.profile.clone(), ctx.cookie_origin.clone())),
         cors_request_origin: effective_origin.map(str::to_owned),
         top_level: None,
+        referrer: request_referrer(hint.referrer.take()),
     }
+}
+
+/// Remove the referrer when it names a page that the host did not load in this tab.
+///
+/// A renderer can lie about the page that asks.
+fn drop_unknown_referrer(ctx: &FetchCtx, hint: &mut WireSubresourceHint) {
+    hint.referrer = hint.referrer.take().filter(|page| {
+        parse_origin(&page.url).is_some_and(|origin| {
+            let origin = format_origin(&origin);
+            ctx.page_origin.as_ref() == Some(&origin) || ctx.committed_origins.contains(&origin)
+        })
+    });
 }
 
 pub(super) async fn fetch_single_subresource(
@@ -561,6 +504,7 @@ pub(super) async fn fetch_single_subresource(
     );
     let is_doc_sandboxed =
         kind == WireSubresourceKind::Document && req_origin.as_deref() == Some("null");
+    drop_unknown_referrer(&ctx, &mut hint);
     let Ok(effective_origin) =
         resolve_effective_subresource_origin(&ctx, req_origin.as_deref(), is_doc_sandboxed)
     else {
@@ -845,11 +789,17 @@ mod tests {
                 content_type: "application/x-www-form-urlencoded".to_owned(),
                 body: b"user=me".to_vec(),
             }),
+            referrer: None,
         };
-        let document = super::fetch_document_request(&client, &navigation, false, "default")
-            .await
-            .expect("load")
-            .expect("document");
+        let document = crate::socket_adapter::document_fetch::fetch_document_request(
+            &client,
+            &navigation,
+            false,
+            "default",
+        )
+        .await
+        .expect("load")
+        .expect("document");
         assert_eq!(document.status, 422);
         assert_eq!(document.html, "<p>wrong password</p>");
         let request = server.await.expect("server");
@@ -923,9 +873,9 @@ mod tests {
     use super::{
         FetchedSubresource, OriginTuple, build_loopback_network_client,
         build_loopback_network_client_with_jar, build_subresource_headers, execute_host_post,
-        fetch_document_html, fnv1a_64_hex, parse_origin, resolve_subresource_url,
-        sanitize_fetch_response_headers,
+        fnv1a_64_hex, parse_origin, resolve_subresource_url, sanitize_fetch_response_headers,
     };
+    use crate::socket_adapter::document_fetch::fetch_document_html;
 
     #[test]
     fn build_subresource_headers_emits_fetch_kind() {
@@ -1476,6 +1426,7 @@ mod tests {
             request_origin: None,
             iframe_slot: None,
             iframe_size: None,
+            referrer: None,
         }];
 
         let (fetched, failures) =
@@ -1611,6 +1562,7 @@ mod tests {
                 request_origin: None,
                 iframe_slot: None,
                 iframe_size: None,
+                referrer: None,
             },
             WireSubresourceHint::get(WireSubresourceKind::Image, "/logo.png"),
             WireSubresourceHint::get(WireSubresourceKind::Fetch, "javascript:void(0)"),
@@ -1661,6 +1613,7 @@ mod tests {
                 request_origin: None,
                 iframe_slot: None,
                 iframe_size: None,
+                referrer: None,
             },
             WireSubresourceHint::get(WireSubresourceKind::Fetch, "https://example.com/get"),
             WireSubresourceHint::get(WireSubresourceKind::Image, "https://example.com/img.png"),
@@ -1861,6 +1814,7 @@ mod tests {
                 request_origin: None,
                 iframe_slot: None,
                 iframe_size: None,
+                referrer: None,
             },
             WireSubresourceHint {
                 kind: WireSubresourceKind::Fetch,
@@ -1875,6 +1829,7 @@ mod tests {
                 request_origin: None,
                 iframe_slot: None,
                 iframe_size: None,
+                referrer: None,
             },
         ];
 
@@ -1927,6 +1882,7 @@ mod tests {
             request_origin: None,
             iframe_slot: None,
             iframe_size: None,
+            referrer: None,
         }];
 
         let (fetched, failures) =
@@ -2056,35 +2012,14 @@ mod tests {
             Some((200, "ok"))
         );
 
+        let echo = |credentials| {
+            let mut hint = WireSubresourceHint::get(WireSubresourceKind::Fetch, "/echo".to_owned());
+            hint.credentials = credentials;
+            hint
+        };
         let hints = vec![
-            WireSubresourceHint {
-                kind: WireSubresourceKind::Fetch,
-                raw_url: "/echo".to_owned(),
-                method: Some("GET".to_owned()),
-                headers: Vec::new(),
-                body: None,
-                credentials: WireCredentialsMode::Omit,
-                timeout_ms: None,
-                request_id: None,
-                revalidation_etag: None,
-                request_origin: None,
-                iframe_slot: None,
-                iframe_size: None,
-            },
-            WireSubresourceHint {
-                kind: WireSubresourceKind::Fetch,
-                raw_url: "/echo".to_owned(),
-                method: Some("GET".to_owned()),
-                headers: Vec::new(),
-                body: None,
-                credentials: WireCredentialsMode::SameOrigin,
-                timeout_ms: None,
-                request_id: None,
-                revalidation_etag: None,
-                request_origin: None,
-                iframe_slot: None,
-                iframe_size: None,
-            },
+            echo(WireCredentialsMode::Omit),
+            echo(WireCredentialsMode::SameOrigin),
         ];
         let (fetched, failures) = fetch_page_subresources(
             &client,
@@ -2138,6 +2073,7 @@ mod tests {
             request_origin: None,
             iframe_slot: None,
             iframe_size: None,
+            referrer: None,
         }];
         let (fetched, failures) = fetch_page_subresources(
             &client,
@@ -2285,6 +2221,7 @@ mod tests {
                 request_origin: None,
                 iframe_slot: None,
                 iframe_size: None,
+                referrer: None,
             },
             WireSubresourceHint {
                 kind: WireSubresourceKind::Fetch,
@@ -2299,6 +2236,7 @@ mod tests {
                 request_origin: None,
                 iframe_slot: None,
                 iframe_size: None,
+                referrer: None,
             },
         ];
         let (fetched, failures) = fetch_page_subresources(
@@ -2329,7 +2267,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn fetch_document_html_passes_through_challenge_statuses_and_rejects_others() {
+    async fn fetch_document_html_returns_the_page_of_an_error_status() {
         let listener = TcpListener::bind("127.0.0.1:0")
             .await
             .expect("bind challenge listener");
@@ -2397,6 +2335,9 @@ mod tests {
             ("/429-html", 429, "cf-turnstile"),
             ("/503-html", 503, "challenges.cloudflare.com"),
             ("/403-cf-mitigated", 403, "Just a moment"),
+            ("/404-html", 404, "Not found"),
+            ("/403-plain", 403, "forbidden"),
+            ("/403-forbidden-only", 403, "forbidden"),
         ] {
             let url = format!("http://{addr}{path}");
             let doc = fetch_document_html(&client, &url, false, "default")
@@ -2411,16 +2352,9 @@ mod tests {
             );
         }
 
-        for path in [
-            "/404-html",
-            "/403-plain",
-            "/403-empty",
-            "/403-forbidden-only",
-        ] {
-            let url = format!("http://{addr}{path}");
-            let err = fetch_document_html(&client, &url, false, "default").await;
-            assert!(err.is_err(), "expected Err for {path}, got: {err:?}");
-        }
+        let empty = format!("http://{addr}/403-empty");
+        let result = fetch_document_html(&client, &empty, false, "default").await;
+        assert!(result.is_err(), "nothing to show: {result:?}");
 
         server.abort();
     }
@@ -2511,6 +2445,7 @@ mod tests {
             request_origin: Some("null".to_owned()),
             iframe_slot: None,
             iframe_size: None,
+            referrer: None,
         };
 
         let _failures = super::fetch_page_subresources_streaming(

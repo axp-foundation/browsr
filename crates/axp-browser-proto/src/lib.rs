@@ -23,6 +23,7 @@ mod lifecycle;
 mod opaque_ref;
 mod permissions;
 mod privacy;
+mod referrer;
 mod settings;
 mod shell_control;
 mod svg;
@@ -287,6 +288,7 @@ pub use lifecycle::{DiscardBlocker, DiscardBlockers, TabLifecycleState};
 pub use opaque_ref::{OPAQUE_REF_BYTES, OpaqueRef, OpaqueRefPayload, SessionKey};
 pub use permissions::{AgentGrantScope, ModalityKind, PermissionDecision, PermissionKind};
 pub use privacy::{ShieldMode, ThirdPartyCookiePolicy, TlsCertSummary};
+pub use referrer::{DEFAULT_REFERRER_POLICY, parse_referrer_policy, referrer_for};
 pub use settings::{
     ACCENT_SWATCHES, AutoplayPolicy, BOOKMARKS_URL, BrowserSettings, CRASHES_URL,
     ContentBlockingSettings, DOWNLOADS_URL, EXTENSIONS_URL, FilterListKind, HISTORY_URL,

@@ -40,6 +40,8 @@ pub struct JsPendingFetch {
     pub revalidation_etag: Option<String>,
     /// Requesting document origin (e.g. `http://127.0.0.1:8841`) for cache partitioning and CORS.
     pub request_origin: Option<String>,
+    /// Referrer that the script asked for. `None` means the document and its policy.
+    pub referrer: Option<axp_browser_ipc::WireReferrer>,
 }
 
 static NEXT_FETCH_REQUEST_ID: AtomicU64 = AtomicU64::new(1);
@@ -480,6 +482,7 @@ impl FetchCacheStore {
             cache_mode: effective_mode,
             revalidation_etag,
             request_origin: (!req_origin.is_empty()).then(|| req_origin.to_owned()),
+            referrer: None,
         }))
     }
 

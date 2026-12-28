@@ -534,6 +534,19 @@ impl EngineAdapter for SupervisedRenderer {
         }
     }
 
+    async fn deliver_window_message(
+        &self,
+        frame_id: u64,
+        child_frame: Option<u64>,
+        message: axp_browser_ipc::WireCrossProcessMessage,
+    ) -> Result<(), HostError> {
+        let (call_gen, adapter) = self.current_adapter().await?;
+        let result =
+            EngineAdapter::deliver_window_message(adapter.as_ref(), frame_id, child_frame, message)
+                .await;
+        self.record_if_transport_error(call_gen, result).await
+    }
+
     async fn cancel_all_fetches(&self, frame_id: u64) {
         if let Ok((_, adapter)) = self.current_adapter().await {
             EngineAdapter::cancel_all_fetches(adapter.as_ref(), frame_id).await;
