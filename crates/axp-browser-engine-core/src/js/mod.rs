@@ -36,6 +36,7 @@ mod cssom_sheet;
 mod data_url;
 mod doc_layout_build;
 mod doc_layout_cache;
+mod doc_layout_verify;
 mod dom_bridge;
 mod dom_bridge_cookie;
 pub(crate) mod dom_bridge_doc;

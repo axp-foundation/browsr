@@ -1,7 +1,6 @@
 //! Incremental style recomputation and cached `BoxTree` layout execution for `doc_layout_cache`.
 
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use crate::css::{
     ComputedStyle, InteractionState, MediaEnv, PseudoStyleMap, StyleMap, compute_pseudo_styles,
@@ -11,24 +10,12 @@ use crate::dom::SlabDom;
 use crate::font_face::FontFaceRegistry;
 use crate::images::DecodedImageCache;
 use crate::layout::{
-    CachedBoxTree, ConstraintSpace, FontContext, LayoutTree, PlacedChild, Rect, Viewport,
+    CachedBoxTree, ConstraintSpace, FontContext, LayoutTree, PlacedChild, Viewport,
     fragment_to_layout_tree,
 };
 
 use super::doc_layout_cache::{DocLayoutEntry, LayoutCacheKey};
-
-static MISMATCH_COUNT: AtomicU64 = AtomicU64::new(0);
-
-fn check_layout_reuse_enabled() -> bool {
-    static ENABLED: OnceLock<bool> = OnceLock::new();
-    *ENABLED.get_or_init(|| std::env::var_os("AXP_CHECK_LAYOUT_REUSE").is_some_and(|v| v == "1"))
-}
-
-fn check_layout_reuse_panic_enabled() -> bool {
-    static PANIC: OnceLock<bool> = OnceLock::new();
-    *PANIC
-        .get_or_init(|| std::env::var_os("AXP_CHECK_LAYOUT_REUSE_PANIC").is_some_and(|v| v == "1"))
-}
+use super::doc_layout_verify::{check_layout_reuse_enabled, verify_layout_reuse_result};
 
 #[allow(clippy::too_many_arguments)]
 fn rebuild_and_layout_box_tree(
@@ -499,53 +486,16 @@ fn verify_layout_reuse(
         (None, Some(tree)) => tree,
         (None, None) => return,
     };
-    compare_layout_trees(&state.dom, reused_tree, &fresh_tree);
-}
-
-fn compare_layout_trees(dom: &SlabDom, reused: &LayoutTree, fresh: &LayoutTree) {
-    let mut mismatched = false;
-    for slot in dom.iter_slots() {
-        let Some(tag) = slot.tag() else {
-            continue;
-        };
-        if !dom.is_connected(slot.slot_index) {
-            continue;
-        }
-        let reused_rect = reused.get(slot.slot_index).map(|b| b.bounds);
-        let fresh_rect = fresh.get(slot.slot_index).map(|b| b.bounds);
-        if !rects_match(reused_rect, fresh_rect) {
-            let _ = MISMATCH_COUNT.fetch_add(1, Ordering::Relaxed);
-            eprintln!(
-                "[AXP_CHECK_LAYOUT_REUSE] MISMATCH slot={} tag={} reused={} fresh={}",
-                slot.slot_index,
-                tag,
-                fmt_opt_rect(reused_rect),
-                fmt_opt_rect(fresh_rect),
-            );
-            mismatched = true;
-        }
-    }
-    if mismatched && check_layout_reuse_panic_enabled() {
-        std::process::exit(1);
-    }
-}
-
-fn rects_match(a: Option<Rect>, b: Option<Rect>) -> bool {
-    match (a, b) {
-        (None, None) => true,
-        (Some(ra), Some(rb)) => {
-            (ra.x - rb.x).abs() <= 0.5
-                && (ra.y - rb.y).abs() <= 0.5
-                && (ra.width - rb.width).abs() <= 0.5
-                && (ra.height - rb.height).abs() <= 0.5
-        }
-        _ => false,
-    }
-}
-
-fn fmt_opt_rect(rect: Option<Rect>) -> String {
-    match rect {
-        Some(r) => format!("({:.2},{:.2},{:.2},{:.2})", r.x, r.y, r.width, r.height),
-        None => "None".to_owned(),
-    }
+    let reused_pseudo = reused
+        .placed
+        .as_ref()
+        .map(|p| (&reused.cached_box_tree.tree, p));
+    let fresh_pseudo = fresh_placed.as_ref().map(|p| (&fresh_cbt.tree, p));
+    verify_layout_reuse_result(
+        &state.dom,
+        reused_tree,
+        &fresh_tree,
+        reused_pseudo,
+        fresh_pseudo,
+    );
 }
