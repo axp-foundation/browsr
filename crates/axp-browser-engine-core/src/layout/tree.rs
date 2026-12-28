@@ -3,7 +3,7 @@
 use axp_browser_ipc::{MAX_NODES_PER_PATCH, WireGeometryScrollDelta};
 
 use crate::css::{
-    BorderRadii, BorderSides, BoxShadow, Color, ComputedStyle, LinearGradient, Outline,
+    BorderRadii, BorderSides, BoxShadow, Color, ComputedStyle, LinearGradient, MaskSpec, Outline,
     TextDecoration, Transform2D,
 };
 use crate::raster::render_boxes_rgba;
@@ -170,6 +170,8 @@ pub struct BoxPaintEffects {
     pub border_radii: BorderRadii,
     /// Parsed 2D `transform` (`translate` / `scale`).
     pub transform: Transform2D,
+    /// Optional CSS `mask-image` specification (retained for pseudo-elements).
+    pub mask_image: Option<Box<MaskSpec>>,
     /// Positioned inline text runs owned by this container box.
     pub inline_runs: Vec<InlineRun>,
     /// Per-line rectangles for inline elements laid out inside this container box.
@@ -186,7 +188,8 @@ impl BoxPaintEffects {
             || style.border_sides.used_widths().iter().any(|&w| w > 0.0)
             || style.outline.is_visible()
             || !style.border_radii.is_zero()
-            || !style.transform.is_identity();
+            || !style.transform.is_identity()
+            || style.mask_image.as_ref().is_some_and(|m| m.has_image());
         has_effects.then(|| {
             let box_shadows = if !style.box_shadows.is_empty() {
                 style.box_shadows.clone()
@@ -200,6 +203,7 @@ impl BoxPaintEffects {
                 outline: style.outline,
                 border_radii: style.border_radii,
                 transform: style.transform,
+                mask_image: style.mask_image.clone(),
                 inline_runs: Vec::new(),
                 inline_fragments: Vec::new(),
             })
@@ -315,6 +319,14 @@ impl LayoutBox {
         self.effects
             .as_deref()
             .map_or_else(Transform2D::default, |e| e.transform)
+    }
+
+    /// Return the optional CSS `mask-image` specification stored on this box.
+    #[must_use]
+    pub fn mask_image(&self) -> Option<&MaskSpec> {
+        self.effects
+            .as_deref()
+            .and_then(|e| e.mask_image.as_deref())
     }
 
     /// Return positioned inline text runs owned by this container box.

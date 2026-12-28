@@ -111,7 +111,7 @@ pub use at_rules_ext::{
 pub use background_props::{
     BackgroundBox, BackgroundImage, BackgroundLayer, BackgroundPosition, BackgroundRepeatMode,
     BackgroundSize, BorderImageRepeat, BorderImageSpec, ClipPath, ConicGradient, CssFilter,
-    DropShadowSpec, ObjectFit, ObjectPosition, RadialGradient, RadialShape, RadialSize,
+    DropShadowSpec, MaskSpec, ObjectFit, ObjectPosition, RadialGradient, RadialShape, RadialSize,
 };
 pub use background_props_fmt::{
     format_background_box, format_background_position, format_background_repeat,
@@ -137,7 +137,7 @@ pub use cascade::{
     compute_styles, compute_styles_with_cosmetic, compute_styles_with_media,
     compute_styles_with_state,
 };
-pub(crate) use color::canonicalize_inline_color;
+pub(crate) use color::{canonicalize_inline_color, parse_color_with_current};
 pub use color_spaces::{
     ColorInterpolationSpace, ColorParseContext, HueInterpolation, hwb_to_srgb_u8, lab_to_srgb_u8,
     lch_to_srgb_u8, mix_colors, oklab_to_srgb_u8, oklch_to_srgb_u8, parse_color_ext_with_context,

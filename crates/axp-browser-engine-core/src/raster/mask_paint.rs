@@ -464,7 +464,8 @@ fn render_transparent_rgba(mut ctx: RenderContext, wu: u16, hu: u16) -> Vec<u8> 
 pub(super) fn try_paint_masked_box(
     ctx: &mut RenderContext,
     b: &LayoutBox,
-    st: &ComputedStyle,
+    st: Option<&ComputedStyle>,
+    mask: &crate::css::MaskSpec,
     box_origin: (f64, f64),
     rect: KRect,
     sx: f32,
@@ -472,9 +473,6 @@ pub(super) fn try_paint_masked_box(
     scale_min: f32,
     resources: &SceneResources<'_, '_, '_>,
 ) {
-    let Some(ref mask) = st.mask_image else {
-        return;
-    };
     let decoded_mask = resources.images.and_then(|cache| {
         mask.images.iter().find_map(|img| {
             img.resolved_url(1.0)
@@ -515,7 +513,7 @@ pub(super) fn try_paint_masked_box(
 pub(super) fn paint_masked_box(
     ctx: &mut RenderContext,
     b: &LayoutBox,
-    st: &ComputedStyle,
+    st: Option<&ComputedStyle>,
     mask_w: u32,
     mask_h: u32,
     mask_rgba: &[u8],
@@ -545,7 +543,7 @@ pub(super) fn paint_masked_box(
     paint_single_box_unfiltered(
         &mut sub,
         b,
-        Some(st),
+        st,
         local_origin,
         local_rect,
         sx,
@@ -555,8 +553,10 @@ pub(super) fn paint_masked_box(
     );
     let mut rgba = render_transparent_rgba(sub, wu, hu);
     apply_alpha_mask_rgba(&mut rgba, w, h, mask_w, mask_h, mask_rgba);
-    if !st.filters.is_empty() {
-        apply_filters_to_rgba(&mut rgba, w, h, &st.filters, scale_min);
+    if let Some(style) = st
+        && !style.filters.is_empty()
+    {
+        apply_filters_to_rgba(&mut rgba, w, h, &style.filters, scale_min);
     }
     draw_raw_rgba_with_fit(
         ctx,

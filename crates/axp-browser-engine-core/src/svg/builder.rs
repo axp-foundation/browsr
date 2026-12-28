@@ -585,7 +585,15 @@ fn parse_svg_color(raw: &str, current_color: [u8; 4]) -> Option<[u8; 4]> {
         "gray" | "grey" => Some([128, 128, 128, 255]),
         "orange" => Some([255, 165, 0, 255]),
         "purple" => Some([128, 0, 128, 255]),
-        _ => None,
+        _ => {
+            let cur = crate::css::Color {
+                r: current_color[0],
+                g: current_color[1],
+                b: current_color[2],
+                a: current_color[3],
+            };
+            crate::css::parse_color_with_current(raw, Some(cur)).map(|c| [c.r, c.g, c.b, c.a])
+        }
     }
 }
 

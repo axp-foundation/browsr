@@ -344,11 +344,14 @@ fn paint_single_box(
     } else {
         false
     };
-    if let Some(st) = style
-        && let Some(ref mask) = st.mask_image
-        && mask.has_image()
+    if let Some(mask) = style
+        .and_then(|st| st.mask_image.as_deref())
+        .or_else(|| b.mask_image())
+        .filter(|m| m.has_image())
     {
-        try_paint_masked_box(ctx, b, st, box_origin, rect, sx, sy, scale_min, resources);
+        try_paint_masked_box(
+            ctx, b, style, mask, box_origin, rect, sx, sy, scale_min, resources,
+        );
         if pushed_legacy_clip {
             ctx.pop_clip();
         }
@@ -615,12 +618,45 @@ fn paint_box_media(
     let Some(tag) = slot.tag() else {
         return;
     };
-    if tag.eq_ignore_ascii_case("img")
-        && let Some(images) = resources.images
-        && let Some(src) = slot.attr("src")
-        && let Some(decoded) = images.peek_resolved(resources.base_url, src)
-    {
-        draw_decoded_image_with_fit(ctx, &decoded, rect, obj_fit, obj_pos, b.opacity);
+    if tag.eq_ignore_ascii_case("img") {
+        if let Some(images) = resources.images
+            && let Some(src) = slot.attr("src")
+            && let Some(decoded) = images.peek_resolved(resources.base_url, src)
+        {
+            draw_decoded_image_with_fit(ctx, &decoded, rect, obj_fit, obj_pos, b.opacity);
+        } else if let Some(alt) = slot.attr("alt").map(str::trim).filter(|s| !s.is_empty()) {
+            let fg = b.color.unwrap_or(DEFAULT_TEXT_COLOR);
+            let font_px = (b.font_size.max(6.0) * 1.0).min(256.0);
+            if let Some(paint) = color_with_opacity(fg, b.opacity)
+                && let Some(font) = resources
+                    .resolve_element_font(b.slot_index, Some(alt))
+                    .or_else(|| resources.font.cloned())
+            {
+                let paint_style = super::text_paint::TextPaintStyle {
+                    explicit_dir: style.and_then(|st| st.direction),
+                    weight: style.map_or(400, |st| st.font_weight),
+                    italic: style.is_some_and(|st| st.font_italic),
+                    stretch: style.map_or(100.0, |st| st.font_stretch),
+                    white_space: crate::css::WhiteSpace::Normal,
+                    text_overflow_ellipsis: false,
+                };
+                let extras = super::control_paint::text_extras_from_style(style, b.bounds.width);
+                super::text_paint::paint_single_line_text_and_extras(
+                    ctx,
+                    &font,
+                    alt,
+                    rect,
+                    rect.x1,
+                    font_px,
+                    paint,
+                    fg,
+                    b.opacity,
+                    1.0,
+                    paint_style,
+                    &extras,
+                );
+            }
+        }
     } else if tag.eq_ignore_ascii_case("svg") {
         let svg_color = style.and_then(|st| st.color).or(b.color);
         paint_svg_box(ctx, dom, b.slot_index, rect, svg_color, b.opacity);
