@@ -16,22 +16,8 @@ pub(super) fn apply_shorthand_declaration(
     v: &str,
 ) -> bool {
     match property {
-        "border-style" => expand_border_four_side(style, "style", v),
-        "border-color" => {
-            expand_border_four_side(style, "color", v);
-            if let Some(first) = split_top_level_whitespace(v).into_iter().next()
-                && let Some(c) = parse_color_with_current(first, style.color)
-            {
-                style.border_color = Some(c);
-            }
-        }
-        "border-width" => {
-            expand_border_four_side(style, "width", v);
-            if let Some(first) = split_top_level_whitespace(v).into_iter().next() {
-                style.border_width = parse_px_length(first, &LengthContext::default())
-                    .unwrap_or(0.0)
-                    .max(0.0);
-            }
+        "border-style" | "border-color" | "border-width" => {
+            apply_border_axis_shorthand(style, property, v);
         }
         "border" => apply_border_all(style, v),
         "border-top" => apply_border_side(
@@ -100,6 +86,40 @@ pub(super) fn apply_shorthand_declaration(
         _ => return false,
     }
     true
+}
+
+fn apply_border_axis_shorthand(style: &mut ComputedStyle, property: &str, v: &str) {
+    let side_prop = match property {
+        "border-style" => "style",
+        "border-color" => "color",
+        "border-width" => "width",
+        _ => return,
+    };
+    expand_border_four_side(style, side_prop, v);
+    let _ = super::border_format::apply_border_property(
+        &mut style.border_sides,
+        property,
+        v,
+        style.color,
+        &LengthContext::default(),
+    );
+    match property {
+        "border-color" => {
+            if let Some(first) = split_top_level_whitespace(v).into_iter().next()
+                && let Some(c) = parse_color_with_current(first, style.color)
+            {
+                style.border_color = Some(c);
+            }
+        }
+        "border-width" => {
+            if let Some(first) = split_top_level_whitespace(v).into_iter().next() {
+                style.border_width = parse_px_length(first, &LengthContext::default())
+                    .unwrap_or(0.0)
+                    .max(0.0);
+            }
+        }
+        _ => {}
+    }
 }
 
 fn is_line_style(tok: &str) -> bool {
