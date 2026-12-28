@@ -5,7 +5,8 @@ use vello_cpu::kurbo::Rect as KRect;
 
 use crate::layout::LayoutBox;
 
-use super::backend::{DEFAULT_TEXT_COLOR, color_with_opacity};
+use super::backend::{DEFAULT_TEXT_COLOR, color_with_opacity, fill_rect_or_rounded};
+use super::border_paint::scale_border_radii;
 use super::control_paint::text_extras_from_style;
 use super::mask_paint::{
     has_background_clip_text, paint_background_clip_text_run, resolve_bg_clip_text_owner,
@@ -13,9 +14,10 @@ use super::mask_paint::{
 use super::scaled::SceneResources;
 use super::text_paint::{TextPaintStyle, paint_single_line_text_and_extras};
 
-/// Paint backgrounds and borders for multi-line inline elements owned by container `b`.
+/// Paint backgrounds and borders for all inline elements (single-line and multi-line)
+/// owned by container `b`, returning the set of inline element slots that painted a background.
 #[allow(clippy::too_many_arguments)]
-fn paint_multi_line_inline_fragments(
+fn paint_inline_fragments(
     ctx: &mut RenderContext,
     b: &LayoutBox,
     box_origin: (f64, f64),
@@ -24,22 +26,22 @@ fn paint_multi_line_inline_fragments(
     sy: f32,
     scale_min: f32,
     resources: &SceneResources<'_, '_, '_>,
-) {
+) -> std::collections::HashSet<u32> {
+    let mut painted_bg_slots = std::collections::HashSet::new();
     let frags = b.inline_fragments();
     if frags.is_empty() {
-        return;
-    }
-    let mut counts: std::collections::HashMap<u32, usize> = std::collections::HashMap::new();
-    for f in frags {
-        *counts.entry(f.dom_slot).or_insert(0) += 1;
+        return painted_bg_slots;
     }
     for f in frags {
-        if counts.get(&f.dom_slot).copied().unwrap_or(0) <= 1 {
+        if f.dom_slot == b.slot_index {
             continue;
         }
         let Some(st) = resources.styles.and_then(|s| s.get(&f.dom_slot)) else {
             continue;
         };
+        if st.visibility != crate::css::Visibility::Visible {
+            continue;
+        }
         let x0 = box_origin.0 + f64::from(f.rect.x * sx);
         let y0 = box_origin.1 + f64::from(f.rect.y * sy);
         let w = f64::from(f.rect.width * sx).max(0.0);
@@ -52,8 +54,10 @@ fn paint_multi_line_inline_fragments(
             && let Some(bg) = st.background
             && let Some(paint) = color_with_opacity(bg, st.opacity)
         {
+            let radii = scale_border_radii(st.border_radii, rect, scale_min);
             ctx.set_paint(paint);
-            ctx.fill_rect(&rect);
+            fill_rect_or_rounded(ctx, rect, radii);
+            painted_bg_slots.insert(f.dom_slot);
         }
         if st.border_width > 0.0
             && let Some(bc) = st.border_color
@@ -67,6 +71,27 @@ fn paint_multi_line_inline_fragments(
             ctx.fill_rect(&KRect::new(rect.x1 - bw, rect.y0, rect.x1, rect.y1));
         }
     }
+    painted_bg_slots
+}
+
+fn run_bg_covered_by_fragment(
+    run_slot: u32,
+    painted_bg_slots: &std::collections::HashSet<u32>,
+    resources: &SceneResources<'_, '_, '_>,
+) -> bool {
+    if painted_bg_slots.is_empty() {
+        return false;
+    }
+    if painted_bg_slots.contains(&run_slot) {
+        return true;
+    }
+    let Some(dom) = resources.dom else {
+        return false;
+    };
+    let Some(slot) = dom.get(run_slot) else {
+        return false;
+    };
+    slot.parent != crate::dom::NO_NODE && painted_bg_slots.contains(&slot.parent)
 }
 
 fn collect_bg_clip_text_rects(
@@ -99,6 +124,52 @@ fn collect_bg_clip_text_rects(
     rects
 }
 
+fn run_rect_scaled(
+    run: &crate::layout::InlineRun,
+    box_origin: (f64, f64),
+    sx: f32,
+    sy: f32,
+) -> KRect {
+    let x0 = box_origin.0 + f64::from(run.x * sx);
+    let y0 = box_origin.1 + f64::from(run.y * sy);
+    let w = f64::from(run.width * sx).max(1.0);
+    let h = f64::from(run.height * sy).max(1.0);
+    KRect::new(x0, y0, x0 + w, y0 + h)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_inline_run_backgrounds(
+    ctx: &mut RenderContext,
+    runs: &[crate::layout::InlineRun],
+    box_origin: (f64, f64),
+    clip_rect: KRect,
+    sx: f32,
+    sy: f32,
+    painted_bg_slots: &std::collections::HashSet<u32>,
+    resources: &SceneResources<'_, '_, '_>,
+) {
+    for run in runs {
+        if run.text.is_empty()
+            || resolve_bg_clip_text_owner(run.slot_index, resources).is_some()
+            || run_bg_covered_by_fragment(run.slot_index, painted_bg_slots, resources)
+        {
+            continue;
+        }
+        let Some(bg) = run.background else {
+            continue;
+        };
+        let Some(paint) = color_with_opacity(bg, run.opacity) else {
+            continue;
+        };
+        let run_rect = run_rect_scaled(run, box_origin, sx, sy);
+        if run_rect.y1 < clip_rect.y0 || run_rect.y0 > clip_rect.y1 {
+            continue;
+        }
+        ctx.set_paint(paint);
+        ctx.fill_rect(&run_rect);
+    }
+}
+
 /// Paint all positioned [`crate::layout::InlineRun`] entries owned by container `b`.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn paint_inline_runs(
@@ -111,21 +182,29 @@ pub(super) fn paint_inline_runs(
     scale_min: f32,
     resources: &SceneResources<'_, '_, '_>,
 ) {
-    paint_multi_line_inline_fragments(ctx, b, box_origin, clip_rect, sx, sy, scale_min, resources);
+    let painted_bg_slots =
+        paint_inline_fragments(ctx, b, box_origin, clip_rect, sx, sy, scale_min, resources);
     let runs = b.inline_runs();
     if runs.is_empty() {
         return;
     }
     let clip_owner_rects = collect_bg_clip_text_rects(runs, box_origin, sx, sy, resources);
+    paint_inline_run_backgrounds(
+        ctx,
+        runs,
+        box_origin,
+        clip_rect,
+        sx,
+        sy,
+        &painted_bg_slots,
+        resources,
+    );
+    // Paint text glyphs, background-clip:text runs, and decorations above backgrounds.
     for run in runs {
         if run.text.is_empty() {
             continue;
         }
-        let x0 = box_origin.0 + f64::from(run.x * sx);
-        let y0 = box_origin.1 + f64::from(run.y * sy);
-        let w = f64::from(run.width * sx).max(1.0);
-        let h = f64::from(run.height * sy).max(1.0);
-        let run_rect = KRect::new(x0, y0, x0 + w, y0 + h);
+        let run_rect = run_rect_scaled(run, box_origin, sx, sy);
         if run_rect.y1 < clip_rect.y0 || run_rect.y0 > clip_rect.y1 {
             continue;
         }
@@ -159,11 +238,6 @@ pub(super) fn paint_inline_runs(
                 run.opacity,
                 resources,
             );
-        } else if let Some(bg) = run.background
-            && let Some(paint) = color_with_opacity(bg, run.opacity)
-        {
-            ctx.set_paint(paint);
-            ctx.fill_rect(&run_rect);
         }
         let fg = run.color.unwrap_or(DEFAULT_TEXT_COLOR);
         let Some(paint) = color_with_opacity(fg, run.opacity) else {
@@ -518,5 +592,60 @@ mod tests {
             "expected white at corner (2,2), got {:?}",
             &frame.rgba[corner..corner + 4]
         );
+    }
+
+    #[test]
+    fn case9_inline_code_and_strong_paint_text_above_solid_background() {
+        let html = r#"<!doctype html><html><body style="margin:0;padding:0;background:#ffffff;color:#000000;font-size:16px;">
+            <p style="margin:0;padding:4px;">Hello <code style="background:#003399;color:#ffffff;padding:2px 4px;">Object</code> and <strong style="background:#112266;color:#ffffff;">JavaScript</strong> world</p>
+        </body></html>"#;
+        let (layout, frame) = render_html(html, 420, 48);
+        let code_box = layout
+            .boxes()
+            .iter()
+            .find(|b| {
+                !b.is_text
+                    && b.background
+                        .is_some_and(|c| c.r == 0x00 && c.g == 0x33 && c.b == 0x99)
+            })
+            .expect("expected <code> inline layout box");
+        let strong_box = layout
+            .boxes()
+            .iter()
+            .find(|b| {
+                !b.is_text
+                    && b.background
+                        .is_some_and(|c| c.r == 0x11 && c.g == 0x22 && c.b == 0x66)
+            })
+            .expect("expected <strong> inline layout box");
+        for (label, b) in [("code", code_box), ("strong", strong_box)] {
+            let x0 = b.bounds.x.floor().max(0.0) as u32;
+            let y0 = b.bounds.y.floor().max(0.0) as u32;
+            let x1 = (b.bounds.x + b.bounds.width).ceil() as u32;
+            let y1 = (b.bounds.y + b.bounds.height).ceil() as u32;
+            let mut bg_px = 0usize;
+            let mut text_px = 0usize;
+            for y in y0..y1.min(frame.height) {
+                for x in x0..x1.min(frame.width) {
+                    let i = ((y * frame.width + x) * 4) as usize;
+                    let (r, g, bl) = (frame.rgba[i], frame.rgba[i + 1], frame.rgba[i + 2]);
+                    if r > 200 && g > 200 && bl > 200 {
+                        text_px += 1;
+                    } else if bl > 80 && r < 40 {
+                        bg_px += 1;
+                    }
+                }
+            }
+            assert!(
+                bg_px > 40,
+                "expected dark blue background inside <{label}> rect {:?}, got {bg_px}",
+                b.bounds
+            );
+            assert!(
+                text_px > 20,
+                "expected visible white text painted above <{label}> background inside {:?}, got {text_px}",
+                b.bounds
+            );
+        }
     }
 }

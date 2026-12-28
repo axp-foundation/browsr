@@ -216,6 +216,7 @@ pub(super) fn render_scene(
     );
     let scale_min = sx.min(sy).max(0.01);
     let mut redact_rects: Vec<KRect> = Vec::new();
+    let mut inline_owned_slots: std::collections::HashSet<u32> = std::collections::HashSet::new();
 
     for b in boxes {
         if !b.visible || (b.is_text && b.inline_runs().is_empty()) {
@@ -227,6 +228,14 @@ pub(super) fn render_scene(
         if b.is_sensitive && (redact_sensitive || hides_text_only_by_style(b, scene_resources)) {
             redact_rects.push(rect);
             continue;
+        }
+        if !b.is_text && inline_owned_slots.contains(&b.slot_index) {
+            continue;
+        }
+        for frag in b.inline_fragments() {
+            if frag.dom_slot != b.slot_index {
+                inline_owned_slots.insert(frag.dom_slot);
+            }
         }
         let pushed_clip = if b.clip_rect.is_some() {
             ctx.push_clip_rect(&rect);
