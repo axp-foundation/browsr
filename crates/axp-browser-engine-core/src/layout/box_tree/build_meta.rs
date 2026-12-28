@@ -176,10 +176,20 @@ pub(super) fn record_element_metadata(
                 } else if tag.eq_ignore_ascii_case("br") {
                     tree.html_hints
                         .insert(box_id.0, super::tree::HtmlLayoutHint::Br);
+                } else if slot.children.is_empty() && is_editor(slot) {
+                    tree.html_hints
+                        .insert(box_id.0, super::tree::HtmlLayoutHint::EmptyEditor);
                 }
             }
         }
     }
+}
+
+fn is_editor(slot: &NodeSlot) -> bool {
+    slot.attr("contenteditable").is_some_and(|value| {
+        let value = value.trim();
+        !value.eq_ignore_ascii_case("false") && !value.eq_ignore_ascii_case("inherit")
+    })
 }
 
 fn replaced_meta_from_slot(

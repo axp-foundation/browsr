@@ -265,6 +265,8 @@ pub(super) enum HtmlLayoutHint {
     Br,
     ClosedDetails,
     Summary,
+    /// Editor without content. It is one line high, so that the caret has a place.
+    EmptyEditor,
 }
 
 /// Arena-allocated layout box tree built from a `SlabDom` and `StyleMap`.

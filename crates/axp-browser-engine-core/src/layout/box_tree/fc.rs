@@ -356,6 +356,8 @@ struct WalkFrame<'a> {
     /// Top edge and height of the area that scrolls the box.
     port: (f32, f32),
     is_in_fixed: bool,
+    /// Index of the layout box around it. It shows the text of boxes without an element.
+    text_owner: Option<usize>,
 }
 
 /// Convert a laid-out [`Fragment`] tree into the existing paint-ordered [`LayoutTree`].
@@ -402,6 +404,7 @@ pub fn fragment_to_layout_tree(
         is_root: true,
         port: (viewport.scroll_y, viewport.height),
         is_in_fixed: false,
+        text_owner: None,
     }];
     let mut scrolling = ScrollWalk::new(page_overflow(dom, styles));
     while let Some(frame) = stack.pop() {
@@ -572,6 +575,7 @@ fn process_walk_frame<'a>(
         metas,
         tree_inline_frags,
     );
+    let text_owner = node.dom_slot.map(|_| boxes_start).or(frame.text_owner);
     if !is_in_fixed {
         scrolling.reach_boxes(&boxes[boxes_start..]);
     }
@@ -593,6 +597,7 @@ fn process_walk_frame<'a>(
         node_sensitive,
         frame.hidden_by_details,
         node_sc_id,
+        text_owner,
         stack,
     );
 }
@@ -636,6 +641,12 @@ fn emit_frame_boxes(
         boxes,
     );
     let after_node = boxes.len();
+    if node.dom_slot.is_none()
+        && !frame.hidden_by_details
+        && let Some(owner) = frame.text_owner.and_then(|index| boxes.get_mut(index))
+    {
+        super::fc_emit::add_text(owner, &frame.placed.fragment, abs_pos);
+    }
     if moved != (0.0, 0.0)
         && my_slot.is_some()
         && let Some(effects) = boxes
@@ -693,6 +704,7 @@ fn push_child_walk_frames<'a>(
     node_sensitive: bool,
     parent_hidden_by_details: bool,
     node_sc_id: usize,
+    text_owner: Option<usize>,
     stack: &mut Vec<WalkFrame<'a>>,
 ) {
     let (is_closed, first_summary) = super::fc_emit::closed_details_first_summary(
@@ -720,6 +732,7 @@ fn push_child_walk_frames<'a>(
             is_root: false,
             port,
             is_in_fixed,
+            text_owner,
         });
     }
 }

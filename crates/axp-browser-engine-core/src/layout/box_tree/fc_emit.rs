@@ -198,6 +198,27 @@ pub(super) fn build_layout_box(
     })
 }
 
+/// Give the text of a box without an element, which stands at `at`, to the box `owner` around it.
+pub(super) fn add_text(owner: &mut LayoutBox, fragment: &Fragment, at: (f32, f32)) {
+    if fragment.inline_runs.is_empty() && fragment.inline_fragments.is_empty() {
+        return;
+    }
+    let (dx, dy) = (at.0 - owner.bounds.x, at.1 - owner.bounds.y);
+    let effects = owner.effects.get_or_insert_with(Box::default);
+    let runs = fragment.inline_runs.iter().cloned().map(|mut run| {
+        run.x += dx;
+        run.y += dy;
+        run
+    });
+    effects.inline_runs.extend(runs);
+    let parts = fragment.inline_fragments.iter().cloned().map(|mut part| {
+        part.rect.x += dx;
+        part.rect.y += dy;
+        part
+    });
+    effects.inline_fragments.extend(parts);
+}
+
 pub(super) struct BlockChildrenSetup {
     pub(super) content_x0: f32,
     pub(super) content_y0: f32,

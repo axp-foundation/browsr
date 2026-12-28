@@ -3,6 +3,8 @@
 use std::sync::Arc;
 
 use crate::css::{ComputedStyle, Length, Position, StyleMap};
+use crate::layout::text_measure::resolve_line_height_px;
+use crate::shaping_metrics::VariableAxisConfig;
 use crate::text_shaping::TextDirection;
 
 use super::cache::FragmentCache;
@@ -353,6 +355,22 @@ pub(super) struct BlockChildrenOutput {
     pub(super) baseline: Option<f32>,
 }
 
+/// Return the height of one line for an editor without content, else zero.
+fn editor_line_height(
+    tree: &BoxTree,
+    box_id: BoxId,
+    style: &ComputedStyle,
+    fonts: FontContext<'_>,
+) -> f32 {
+    if tree.html_hint(box_id) != Some(super::tree::HtmlLayoutHint::EmptyEditor) {
+        return 0.0;
+    }
+    let axes = VariableAxisConfig::from_css(style.font_weight, style.font_stretch);
+    fonts.with_font(style, " ", |font, _| {
+        resolve_line_height_px(font, style.font_size, axes, style.line_height)
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 fn layout_bfc_or_inline_fragment(
     tree: &BoxTree,
@@ -428,7 +446,8 @@ fn layout_bfc_or_inline_fragment(
             fonts, local_oof, cache, memo,
         )
     };
-    let mut final_content_h = explicit_h.unwrap_or(out.content_h);
+    let least_h = editor_line_height(tree, box_id, style, fonts);
+    let mut final_content_h = explicit_h.unwrap_or_else(|| out.content_h.max(least_h));
     let (is_closed_details, first_summary_id) =
         super::fc_emit::closed_details_first_summary(tree, box_id, &out.children);
     if is_bfc && explicit_h.is_none() && !is_closed_details {
