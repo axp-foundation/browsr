@@ -25,10 +25,12 @@ use super::control_paint::{
 };
 use super::image_paint::{
     apply_clip_path, apply_filters_to_rgba, draw_decoded_image_with_fit, draw_raw_rgba_with_fit,
-    paint_background_layers, paint_linear_gradient_ext,
+    filter_outset_px, paint_background_layers, paint_linear_gradient_ext,
 };
 use super::inline_paint::paint_inline_runs;
-use super::mask_paint::{effective_canvas_color, legacy_clip_bounds, paint_masked_box};
+use super::mask_paint::{
+    effective_canvas_color, legacy_clip_bounds, paint_backdrop_filter, paint_masked_box,
+};
 use super::projection::project_box_rect;
 use super::scaled::{SceneResources, checked_byte_len};
 use super::transform_paint::{
@@ -43,7 +45,6 @@ pub const MAX_CAPTURE_DIM: u32 = 4_096;
 pub const MAX_CAPTURE_BYTES: usize = 64 * 1024 * 1024;
 
 const REDACT_RGBA: [u8; 4] = [0x18, 0x18, 0x18, 0xFF];
-pub(super) const VIDEO_POSTER_RGBA: [u8; 4] = [0x18, 0x1A, 0x20, 0xFF];
 pub(super) const DEFAULT_TEXT_COLOR: Color = Color {
     r: 0,
     g: 0,
@@ -213,6 +214,13 @@ pub(super) fn render_scene(
         |d| (d, d),
     );
     let scale_min = sx.min(sy).max(0.01);
+    let clear_color = scene_resources
+        .dom
+        .zip(scene_resources.styles)
+        .and_then(|(dom, styles)| document_canvas_background(dom, styles))
+        .map_or(AlphaColor::WHITE, |c| {
+            AlphaColor::<Srgb>::from_rgba8(c.r, c.g, c.b, c.a)
+        });
     let mut redact_rects: Vec<KRect> = Vec::new();
     let covered_text: std::collections::HashSet<u32> = boxes
         .iter()
@@ -240,6 +248,11 @@ pub(super) fn render_scene(
             f64::from((b.bounds.x - viewport.scroll_x) * sx),
             f64::from((b.bounds.y - viewport.scroll_y) * sy),
         );
+        if let Some(st) = scene_resources.styles.and_then(|s| s.get(&b.slot_index))
+            && !st.backdrop_filters.is_empty()
+        {
+            paint_backdrop_filter(&mut ctx, b, st, rect, w_u16, h_u16, scale_min, clear_color);
+        }
         paint_single_box(
             &mut ctx,
             b,
@@ -264,13 +277,6 @@ pub(super) fn render_scene(
         }
     }
 
-    let clear_color = scene_resources
-        .dom
-        .zip(scene_resources.styles)
-        .and_then(|(dom, styles)| document_canvas_background(dom, styles))
-        .map_or(AlphaColor::WHITE, |c| {
-            AlphaColor::<Srgb>::from_rgba8(c.r, c.g, c.b, c.a)
-        });
     ctx.flush();
     let mut target = Pixmap::new(w_u16, h_u16);
     let mut resources = Resources::new();
@@ -382,7 +388,7 @@ fn paint_filtered_box(
     scale_min: f32,
     resources: &SceneResources<'_, '_, '_>,
 ) -> bool {
-    let pad = 0.0_f64;
+    let pad = filter_outset_px(&st.filters, scale_min);
     let x0 = (rect.x0 - pad).floor();
     let y0 = (rect.y0 - pad).floor();
     let w = (rect.x1 + pad - x0)
@@ -620,7 +626,18 @@ fn paint_box_media(
     {
         draw_decoded_image_with_fit(ctx, &decoded, rect, obj_fit, obj_pos, b.opacity);
     } else if tag.eq_ignore_ascii_case("svg") {
-        paint_svg_box(ctx, dom, b.slot_index, rect, b.opacity);
+        let fg = b
+            .color
+            .or_else(|| style.and_then(|st| st.color))
+            .unwrap_or(DEFAULT_TEXT_COLOR);
+        paint_svg_box(
+            ctx,
+            dom,
+            b.slot_index,
+            rect,
+            b.opacity,
+            [fg.r, fg.g, fg.b, fg.a],
+        );
     } else if tag.eq_ignore_ascii_case("video") {
         paint_video_box(
             ctx,
@@ -880,7 +897,7 @@ mod tests {
     }
 
     #[test]
-    fn video_box_composites_frame_and_falls_back_to_dark_poster() {
+    fn video_box_composites_frame_and_stays_transparent_without_poster() {
         let html = r#"<!doctype html><html><body>
             <video id="v-frame" width="100" height="80" style="position: absolute; left: 0px; top: 0px;"></video>
             <video id="v-poster" width="100" height="80" style="position: absolute; left: 100px; top: 0px;"></video>
@@ -922,9 +939,89 @@ mod tests {
         };
 
         assert_eq!(pixel(20, 20), [0x10, 0xCC, 0x33, 0xFF]);
-        assert_eq!(pixel(110, 10), VIDEO_POSTER_RGBA);
-        // No fake play triangle may be drawn at the center of an empty <video> box.
-        assert_eq!(pixel(150, 40), VIDEO_POSTER_RGBA);
+        assert_eq!(pixel(110, 10), [255, 255, 255, 255]);
+        // No fake play triangle or placeholder color may be drawn on an empty <video> box.
+        assert_eq!(pixel(150, 40), [255, 255, 255, 255]);
+    }
+
+    #[test]
+    fn inline_svg_resolves_current_color_and_blur_filter_has_outset() {
+        let html = r##"<!doctype html><html><body style="margin:0;background:#000000">
+            <div style="color:#ff8800">
+                <svg id="dot" width="40" height="40" viewBox="0 0 40 40" style="position:absolute;left:0;top:0">
+                    <rect x="0" y="0" width="40" height="40" fill="currentColor"/>
+                </svg>
+            </div>
+            <div id="blur" style="position:absolute;left:80px;top:20px;width:40px;height:40px;background:#00ff00;filter:blur(6px)"></div>
+        </body></html>"##;
+        let dom = parse_html_chunked(html);
+        let styles = compute_styles(&dom);
+        let vp = Viewport {
+            width: 160.0,
+            height: 80.0,
+            scroll_x: 0.0,
+            scroll_y: 0.0,
+        };
+        let layout = compute_layout(&dom, &styles, vp);
+        let rendered =
+            render_rgba_with_resources(&dom, &layout, &styles, &PaintContext::default(), 160, 80)
+                .expect("render svg currentColor and blur");
+        let pixel = |x: u32, y: u32| -> [u8; 4] {
+            let idx = ((y * rendered.width + x) * 4) as usize;
+            [
+                rendered.rgba[idx],
+                rendered.rgba[idx + 1],
+                rendered.rgba[idx + 2],
+                rendered.rgba[idx + 3],
+            ]
+        };
+        assert_eq!(
+            pixel(20, 20),
+            [0xFF, 0x88, 0x00, 0xFF],
+            "SVG currentColor must inherit CSS color"
+        );
+        assert!(
+            pixel(76, 40)[1] > 0,
+            "blur(6px) must spill green light outside left box edge x=80, got {:?}",
+            pixel(76, 40)
+        );
+        assert!(
+            pixel(123, 40)[1] > 0,
+            "blur(6px) must spill green light outside right box edge x=120, got {:?}",
+            pixel(123, 40)
+        );
+    }
+
+    #[test]
+    fn backdrop_filter_blur_samples_and_filters_content_behind_box() {
+        let html = r##"<!doctype html><html><body style="margin:0;background:#ffffff">
+            <div style="position:absolute;left:0;top:0;width:60px;height:60px;background:#ff0000"></div>
+            <div style="position:absolute;left:60px;top:0;width:60px;height:60px;background:#0000ff"></div>
+            <div id="glass" style="position:absolute;left:40px;top:10px;width:40px;height:40px;background:rgba(255,255,255,0.0);backdrop-filter:blur(8px)"></div>
+        </body></html>"##;
+        let dom = parse_html_chunked(html);
+        let styles = compute_styles(&dom);
+        let vp = Viewport {
+            width: 120.0,
+            height: 60.0,
+            scroll_x: 0.0,
+            scroll_y: 0.0,
+        };
+        let layout = compute_layout(&dom, &styles, vp);
+        let rendered =
+            render_rgba_with_resources(&dom, &layout, &styles, &PaintContext::default(), 120, 60)
+                .expect("render backdrop blur");
+        let idx = ((30 * rendered.width + 59) * 4) as usize;
+        let px = [
+            rendered.rgba[idx],
+            rendered.rgba[idx + 1],
+            rendered.rgba[idx + 2],
+            rendered.rgba[idx + 3],
+        ];
+        assert!(
+            px[0] > 20 && px[2] > 20,
+            "expected red+blue blend at seam under backdrop-filter: blur(8px), got {px:?}"
+        );
     }
 
     #[test]

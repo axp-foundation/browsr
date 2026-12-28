@@ -1,6 +1,6 @@
 //! CSS `mask-image` alpha masking, legacy `clip: rect(...)`, and canvas background helpers.
 
-use vello_cpu::color::AlphaColor;
+use vello_cpu::color::{AlphaColor, Srgb};
 use vello_cpu::kurbo::Rect as KRect;
 use vello_cpu::peniko::ImageAlphaType;
 use vello_cpu::{Pixmap, RasterizerSettings, RenderContext, Resources, TargetInit};
@@ -10,7 +10,8 @@ use crate::images::DecodedImage;
 use crate::layout::LayoutBox;
 
 use super::backend::{MAX_CAPTURE_DIM, paint_single_box_unfiltered};
-use super::image_paint::{apply_filters_to_rgba, draw_raw_rgba_with_fit};
+use super::border_paint::{rounded_rect_path, scale_border_radii};
+use super::image_paint::{apply_filters_to_rgba, draw_raw_rgba_with_fit, filter_outset_px};
 use super::scaled::SceneResources;
 
 /// Resolve the effective solid canvas background color for `<html>` / `<body>` propagation.
@@ -58,10 +59,15 @@ pub(super) fn paint_masked_box(
     if mask_img.width == 0 || mask_img.height == 0 {
         return;
     }
-    let x0 = rect.x0.floor();
-    let y0 = rect.y0.floor();
-    let w = (rect.x1 - x0).ceil().clamp(0.0, f64::from(MAX_CAPTURE_DIM)) as u32;
-    let h = (rect.y1 - y0).ceil().clamp(0.0, f64::from(MAX_CAPTURE_DIM)) as u32;
+    let pad = filter_outset_px(&st.filters, scale_min);
+    let x0 = (rect.x0 - pad).floor();
+    let y0 = (rect.y0 - pad).floor();
+    let w = (rect.x1 + pad - x0)
+        .ceil()
+        .clamp(0.0, f64::from(MAX_CAPTURE_DIM)) as u32;
+    let h = (rect.y1 + pad - y0)
+        .ceil()
+        .clamp(0.0, f64::from(MAX_CAPTURE_DIM)) as u32;
     let (Ok(wu), Ok(hu)) = (u16::try_from(w), u16::try_from(h)) else {
         return;
     };
@@ -108,6 +114,87 @@ pub(super) fn paint_masked_box(
         ObjectPosition::center(),
         1.0,
     );
+}
+
+/// Snapshot the rendered backdrop behind `b`, apply `st.backdrop_filters`, and draw the filtered
+/// patch clipped to `b`'s border-radius box before `b` paints its own surface.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn paint_backdrop_filter(
+    ctx: &mut RenderContext,
+    b: &LayoutBox,
+    st: &ComputedStyle,
+    rect: KRect,
+    w_u16: u16,
+    h_u16: u16,
+    scale_min: f32,
+    clear_color: AlphaColor<Srgb>,
+) {
+    let canvas_w = usize::from(w_u16);
+    let canvas_h = usize::from(h_u16);
+    let rx0 = rect.x0.floor().clamp(0.0, canvas_w as f64) as usize;
+    let ry0 = rect.y0.floor().clamp(0.0, canvas_h as f64) as usize;
+    let rx1 = rect.x1.ceil().clamp(0.0, canvas_w as f64) as usize;
+    let ry1 = rect.y1.ceil().clamp(0.0, canvas_h as f64) as usize;
+    if rx1 <= rx0 || ry1 <= ry0 {
+        return;
+    }
+    let pad = filter_outset_px(&st.backdrop_filters, scale_min).ceil() as usize;
+    let px0 = rx0.saturating_sub(pad);
+    let py0 = ry0.saturating_sub(pad);
+    let px1 = (rx1 + pad).min(canvas_w);
+    let py1 = (ry1 + pad).min(canvas_h);
+    let pw = (px1 - px0) as u32;
+    let ph = (py1 - py0) as u32;
+    if pw == 0 || ph == 0 {
+        return;
+    }
+
+    ctx.flush();
+    let mut snap = Pixmap::new(w_u16, h_u16);
+    let mut res = Resources::new();
+    ctx.render_with(
+        &mut snap,
+        &mut res,
+        RasterizerSettings {
+            target_init: TargetInit::Clear(clear_color),
+            ..Default::default()
+        },
+    );
+    let full = snap.take_rgba8(ImageAlphaType::Alpha);
+    let mut patch = Vec::with_capacity((pw as usize) * (ph as usize) * 4);
+    for y in py0..py1 {
+        let start = (y * canvas_w + px0) * 4;
+        let end = (y * canvas_w + px1) * 4;
+        patch.extend_from_slice(&full[start..end]);
+    }
+    apply_filters_to_rgba(&mut patch, pw, ph, &st.backdrop_filters, scale_min);
+
+    let cw = (rx1 - rx0) as u32;
+    let ch = (ry1 - ry0) as u32;
+    let mut cropped = Vec::with_capacity((cw as usize) * (ch as usize) * 4);
+    let ox = rx0 - px0;
+    let oy = ry0 - py0;
+    for y in 0..(ch as usize) {
+        let start = ((oy + y) * (pw as usize) + ox) * 4;
+        let end = start + (cw as usize) * 4;
+        cropped.extend_from_slice(&patch[start..end]);
+    }
+    let dst = KRect::new(rx0 as f64, ry0 as f64, rx1 as f64, ry1 as f64);
+    let radii = scale_border_radii(b.border_radii(), rect, scale_min);
+    let clip_path = rounded_rect_path(rect, radii);
+    let _ = st;
+    ctx.push_clip_path(&clip_path);
+    draw_raw_rgba_with_fit(
+        ctx,
+        cw,
+        ch,
+        &cropped,
+        dst,
+        ObjectFit::Fill,
+        ObjectPosition::center(),
+        1.0,
+    );
+    ctx.pop_clip();
 }
 
 fn apply_alpha_mask(rgba: &mut [u8], w: u32, h: u32, mask_img: &DecodedImage) {

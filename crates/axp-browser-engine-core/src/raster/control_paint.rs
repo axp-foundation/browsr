@@ -12,8 +12,7 @@ use crate::layout::{LayoutBox, is_collapsed_select, line_height_px, normalize_wh
 use crate::shaping_metrics::VariableAxisConfig;
 
 use super::backend::{
-    DEFAULT_TEXT_COLOR, MAX_CAPTURE_DIM, VIDEO_POSTER_RGBA, color_with_opacity,
-    draw_raw_rgba_frame, fill_rect_or_rounded,
+    DEFAULT_TEXT_COLOR, MAX_CAPTURE_DIM, color_with_opacity, draw_raw_rgba_frame,
 };
 use super::border_paint::{ScaledRadii, paint_borders};
 use super::image_paint::{draw_decoded_image_with_fit, draw_raw_rgba_with_fit, paint_border_image};
@@ -149,18 +148,8 @@ pub(super) fn paint_video_box(
         && let Some(decoded) = images.peek_resolved(resources.base_url, poster_url)
     {
         draw_decoded_image_with_fit(ctx, &decoded, rect, video_fit, obj_pos, opacity);
-        return;
     }
-    let poster = Color {
-        r: VIDEO_POSTER_RGBA[0],
-        g: VIDEO_POSTER_RGBA[1],
-        b: VIDEO_POSTER_RGBA[2],
-        a: VIDEO_POSTER_RGBA[3],
-    };
-    if let Some(paint) = color_with_opacity(poster, opacity) {
-        ctx.set_paint(paint);
-        fill_rect_or_rounded(ctx, rect, radii);
-    }
+    let _ = radii;
 }
 
 pub(super) fn paint_svg_box(
@@ -169,17 +158,19 @@ pub(super) fn paint_svg_box(
     slot_index: u32,
     rect: KRect,
     opacity: f32,
+    current_color: [u8; 4],
 ) {
     let target_w = (rect.width().round() as u32).clamp(0, MAX_CAPTURE_DIM);
     let target_h = (rect.height().round() as u32).clamp(0, MAX_CAPTURE_DIM);
     if target_w == 0 || target_h == 0 {
         return;
     }
-    let list = crate::svg::build_svg_display_list(
+    let list = crate::svg::build_svg_display_list_with_color(
         dom,
         slot_index,
         rect.width() as f32,
         rect.height() as f32,
+        current_color,
     );
     let mut rgba = crate::svg::rasterize_svg_display_list_cpu(&list, target_w, target_h);
     let drew_image =
