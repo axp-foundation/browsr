@@ -351,6 +351,12 @@ pub(super) fn apply_flex_grid_style(
 ) {
     let is_flex =
         style.display == Display::Flex || style.display_computed.as_deref() == Some("inline-flex");
+    if is_flex
+        && !style.writing_mode.is_vertical()
+        && style.direction == Some(crate::text_shaping::TextDirection::Rtl)
+    {
+        out.direction = taffy::Direction::Rtl;
+    }
     out.flex_direction = if style.display == Display::TableRow {
         taffy::FlexDirection::Row
     } else if is_flex && style.writing_mode.is_vertical() {
@@ -927,6 +933,44 @@ mod tests {
                 "{id}: expected ({exp_w}, {exp_h}), got ({}, {})",
                 r.width,
                 r.height
+            );
+        }
+    }
+
+    #[test]
+    fn column_rtl_flex_aligns_inflow_and_abspos_children_to_right() {
+        let html = r#"<!doctype html><style>
+            body { margin: 0; }
+            .flexbox { display: flex; flex-direction: column; direction: rtl; position: relative; width: 100px; height: 100px; }
+            .flexbox > div { width: 20px; height: 20px; flex: none; }
+            .abs { position: absolute; }
+        </style>
+        <div class="flexbox">
+            <div id="f1"></div>
+            <div id="a1" class="abs"></div>
+            <div id="f2"></div>
+            <div id="a2" class="abs" style="top: 5px; left: 5px"></div>
+        </div>"#;
+        let dom = crate::dom::parse_html_chunked(html);
+        let styles = crate::css::compute_styles(&dom);
+        let tree = super::super::entry::compute_layout(&dom, &styles, Viewport::default());
+        for (id, exp_x, exp_y) in [
+            ("f1", 80.0, 0.0),
+            ("a1", 80.0, 0.0),
+            ("f2", 80.0, 20.0),
+            ("a2", 5.0, 5.0),
+        ] {
+            let slot = dom
+                .iter_slots()
+                .find(|s| s.attr("id") == Some(id))
+                .map(|s| s.slot_index)
+                .expect("slot");
+            let m = tree.offset_metrics(slot).expect("metrics");
+            assert!(
+                (m.offset_left - exp_x).abs() < 0.5 && (m.offset_top - exp_y).abs() < 0.5,
+                "{id}: expected ({exp_x}, {exp_y}), got ({}, {})",
+                m.offset_left,
+                m.offset_top
             );
         }
     }
