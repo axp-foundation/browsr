@@ -215,17 +215,22 @@ fn build_textarea_inline_runs(
         for line in raw.split('\n') {
             let line = line.strip_suffix('\r').unwrap_or(line);
             if !line.is_empty() {
+                let expanded = crate::layout::text_measure::normalize_whitespace_cow(
+                    line,
+                    crate::css::WhiteSpace::Pre,
+                    false,
+                );
                 let w = crate::layout::text_measure::measure_line_width_identified(
                     font,
                     font_id,
-                    line,
+                    &expanded,
                     style.font_size,
                     axes,
                 )
                 .min(content_w.max(0.0));
                 runs.push(crate::layout::tree::InlineRun {
                     slot_index: dom_slot,
-                    text: line.to_owned(),
+                    text: expanded.into_owned(),
                     x: pad_x,
                     y,
                     width: w.max(0.0),

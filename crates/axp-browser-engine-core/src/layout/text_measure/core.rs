@@ -111,18 +111,26 @@ fn normalize_pre_line_ws(text: &str) -> String {
 fn normalize_preserved_ws(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
+    let mut col = 0usize;
     while let Some(ch) = chars.next() {
         if ch == '\r' {
             if chars.peek() == Some(&'\n') {
                 let _ = chars.next();
             }
             out.push('\n');
+            col = 0;
         } else if ch == '\n' {
             out.push('\n');
+            col = 0;
         } else if ch == '\t' {
-            out.push_str("    ");
+            let spaces = 8 - (col % 8);
+            for _ in 0..spaces {
+                out.push(' ');
+            }
+            col += spaces;
         } else if !is_ignorable_control_char(ch) {
             out.push(ch);
+            col += 1;
         }
     }
     out
@@ -920,7 +928,7 @@ mod tests {
         );
         assert_eq!(
             normalize_whitespace("a\tb\r\nc\x00\u{200B}", WhiteSpace::Pre, true),
-            "a    b\nc"
+            "a       b\nc"
         );
         let font = FontRef::new(resolve_bundled_orlo_font(None, 400, false)).ok();
         let clean_dims = measure_text_block(font.as_ref(), "www.speedtest.net", 14.0, None);
