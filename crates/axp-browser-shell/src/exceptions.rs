@@ -19,7 +19,7 @@ pub const TOAST_DEFAULT_MS: u32 = 3300;
 /// Minimum availability duration for undo action toasts in milliseconds (`8.0s`).
 pub const TOAST_UNDO_MS: u32 = 8000;
 
-/// Canonical route identifiers for all 16 error, empty, skeleton, and status exception views.
+/// Canonical route identifiers for all 18 error, empty, skeleton, and status exception views.
 pub const EXCEPTION_ROUTES: &[&str] = &[
     "offline",
     "dns",
@@ -34,6 +34,8 @@ pub const EXCEPTION_ROUTES: &[&str] = &[
     "empty",
     "skeleton",
     "agent-error",
+    "unreachable",
+    "bad-answer",
     "toast",
     "notification",
     "done",
@@ -98,6 +100,22 @@ const EXCEPTION_SPECS: &[ExceptionSpec] = &[
         cta_label: "View details",
         target_route: "cert-warning",
         icon: UiIcon::ShieldOutline,
+    },
+    ExceptionSpec {
+        id: "unreachable",
+        title: "This site can't be reached",
+        body: "The server refused the connection, or the browser blocks this address.",
+        cta_label: "Retry",
+        target_route: "reload",
+        icon: UiIcon::Globe,
+    },
+    ExceptionSpec {
+        id: "bad-answer",
+        title: "This page can't be shown",
+        body: "The server sent an answer that is not a page.",
+        cta_label: "Retry",
+        target_route: "reload",
+        icon: UiIcon::Globe,
     },
     ExceptionSpec {
         id: "blocked",
@@ -196,6 +214,15 @@ const EXCEPTION_SPECS: &[ExceptionSpec] = &[
         icon: UiIcon::Check,
     },
 ];
+
+/// Return the label of the button that leaves an error page. The first page has nothing before it.
+pub(crate) fn leave_label(state: &crate::model::ShellState) -> &'static str {
+    if state.active_tab().is_some_and(|tab| tab.can_go_back) {
+        "Go back"
+    } else {
+        "Close tab"
+    }
+}
 
 /// Resolve the [`ExceptionSpec`] for a route ID in [`EXCEPTION_ROUTES`].
 ///
@@ -613,13 +640,14 @@ pub(crate) fn paint_exception_page(
     viewport: PixelRect,
     scale: f32,
     spec: ExceptionSpec,
+    leave: &str,
     palette: &ShellPalette,
     accent: [u8; 4],
 ) {
     if phys_w == 0 || phys_h == 0 || buf.is_empty() {
         return;
     }
-    let secondary_label = "Go back";
+    let secondary_label = leave;
     let s = clamp_scale_factor(scale);
     let layout = compute_exception_layout(viewport, spec.cta_label, secondary_label, s);
     let btn_radius = f64::from(RADIUS_CONTROL_PX);
@@ -783,7 +811,7 @@ mod tests {
 
     #[test]
     fn all_exception_routes_resolve_with_recovery_ctas() {
-        assert_eq!(EXCEPTION_ROUTES.len(), 16);
+        assert_eq!(EXCEPTION_ROUTES.len(), 18);
         for &route in EXCEPTION_ROUTES {
             let spec = exception_spec(route);
             assert!(spec.is_some(), "missing ExceptionSpec for route {route}");

@@ -42,6 +42,7 @@ mod shell;
 mod sideband_bridge;
 mod split_layout;
 mod svg_wgpu;
+mod tab_position;
 mod text_input;
 mod tokens;
 mod webgl2_wgpu;

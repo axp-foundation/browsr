@@ -17,13 +17,13 @@ use crate::js::ecmar_rt::{
 };
 use crate::js::element::{ElementHandle, require_live_handle};
 use crate::js::iframe::with_doc_dom;
+use crate::js::page_scroll::{doc_scroll, set_doc_scroll};
 use crate::js::web_apis::{TimerEntry, push_host_timer};
 use crate::layout::LayoutTree;
 
 use super::computed_style::resolve_computed_style_data;
 use super::media_query::viewport_size_of;
 use super::scroll_bounds::{doc_padding_end_overflow, read_own_scroll_bounds, scrollable_axes};
-use super::window::sync_scroll_globals;
 
 const MAX_SCROLL_COORD: f64 = 1_000_000.0;
 const SMOOTH_SCROLL_DELAY_MS: u64 = 16;
@@ -151,16 +151,27 @@ pub(super) fn is_root_scrolling_element(vm: &Vm, handle: &ElementHandle) -> bool
 
 /// Read the authoritative `(scrollLeft, scrollTop)` offset for `handle`.
 pub(super) fn read_element_scroll_offset(vm: &Vm, handle: &ElementHandle) -> (f64, f64) {
-    if handle.doc_id.is_none() && is_root_scrolling_element(vm, handle) {
-        return with_bridge(vm, |state| {
-            let (x, y) = state.scroll_to.unwrap_or((0.0, 0.0));
-            (f64::from(x), f64::from(y))
-        })
-        .unwrap_or((0.0, 0.0));
+    if is_root_scrolling_element(vm, handle) {
+        let (x, y) = doc_scroll(vm, handle.doc_id);
+        return (f64::from(x), f64::from(y));
     }
     get_vm_data::<ScrollState>(vm)
         .and_then(|st| st.offsets.get(&node_key(handle)).copied())
         .unwrap_or((0.0, 0.0))
+}
+
+/// Return the scroll offsets of the scrolled elements in `doc_id`, by slot and generation.
+pub(crate) fn element_scroll_offsets(
+    vm: &Vm,
+    doc_id: Option<u32>,
+) -> HashMap<(u32, u32), (f32, f32)> {
+    get_vm_data::<ScrollState>(vm).map_or_else(HashMap::new, |st| {
+        st.offsets
+            .iter()
+            .filter(|((doc, _, _), _)| *doc == doc_id)
+            .map(|(&(_, slot, generation), &(x, y))| ((slot, generation), (x as f32, y as f32)))
+            .collect()
+    })
 }
 
 /// Read the nearest non-zero ancestor element `(scrollLeft, scrollTop)` offset for `slot`.
@@ -206,13 +217,11 @@ pub(super) fn write_element_scroll_offset(
     let axes = scroll_axes_for_element(vm, handle);
     let cx = clamp_scroll_axis_signed(x, max_x, axes.x_reversed);
     let cy = clamp_scroll_axis(y, max_y);
+    if is_root_scrolling_element(vm, handle) {
+        return set_doc_scroll(vm, handle.doc_id, (cx as f32, cy as f32));
+    }
     if let Some(st) = get_vm_data_mut::<ScrollState>(vm) {
         st.offsets.insert(node_key(handle), (cx, cy));
-    }
-    if handle.doc_id.is_none() && is_root_scrolling_element(vm, handle) {
-        let pos = (cx as f32, cy as f32);
-        with_bridge(vm, |state| state.scroll_to = Some(pos))?;
-        sync_scroll_globals(vm, pos.0, pos.1);
     }
     Ok(())
 }
@@ -771,9 +780,9 @@ pub(super) fn el_scroll_into_view(
     perform_element_scroll(vm, &scroll_el, next_x, next_y, behavior)
 }
 
-/// Clamp window scroll coordinates against the main document's scrollable overflow.
-pub(super) fn clamp_window_scroll(vm: &mut Vm, x: f32, y: f32) -> (f32, f32) {
-    let (max_x, max_y) = max_scroll_for_doc(vm, None);
+/// Clamp window scroll coordinates against the scrollable overflow of `doc_id`.
+pub(super) fn clamp_window_scroll(vm: &mut Vm, doc_id: Option<u32>, x: f32, y: f32) -> (f32, f32) {
+    let (max_x, max_y) = max_scroll_for_doc(vm, doc_id);
     (
         clamp_scroll_axis(f64::from(x), max_x) as f32,
         clamp_scroll_axis(f64::from(y), max_y) as f32,

@@ -110,7 +110,7 @@ pub(super) fn hydrate_durable_tabs(store: Option<&BrowserStore>, initial_rev: u6
                 muted: stored.muted,
                 ..TabRecord::sleeping(tab_id, DEFAULT_WINDOW_ID, stored.profile_id, stored.url)
             };
-            history.push(tab_id, record.url.clone());
+            history.init_tab(tab_id, record.url.clone());
             snapshots.insert(tab_id, TabSnapshot::from_record(&record, snap_rev));
             tabs.insert(tab_id, record);
             min_tab_id = Some(min_tab_id.map_or(tab_id, |m| m.min(tab_id)));
@@ -268,6 +268,11 @@ impl<A: EngineAdapter + 'static> BrowserServerState<A> {
     #[must_use]
     pub fn adapter(&self) -> &A {
         &self.adapter
+    }
+
+    /// Return a handle to the engine that a separate task can keep.
+    pub(crate) fn adapter_handle(&self) -> Arc<A> {
+        Arc::clone(&self.adapter)
     }
 
     /// End the page of the removed tab `tab_id` without waiting for it.
@@ -438,12 +443,7 @@ impl<A: EngineAdapter + 'static> BrowserServerState<A> {
         document_epoch: u64,
         url: &str,
     ) -> u64 {
-        let revision = self.next_rev();
-        let (viewport_rev, snapshot, stored) = {
-            let mut tabs = self.tabs.lock().await;
-            let Some(tab) = tabs.get_mut(&tab_id) else {
-                return 0;
-            };
+        self.change_tab(tab_id, |tab| {
             tab.root_frame_id = frame_id;
             tab.origin_id = origin_id;
             tab.document_epoch = document_epoch;
@@ -453,6 +453,34 @@ impl<A: EngineAdapter + 'static> BrowserServerState<A> {
             if !tab.has_page() {
                 tab.lifecycle_state = TabLifecycleState::Active;
             }
+        })
+        .await
+        .unwrap_or(0)
+    }
+
+    /// Set the address that the page of `tab_id` shows now. Return whether it is a new one.
+    pub(crate) async fn update_tab_url(&self, tab_id: u64, url: &str) -> bool {
+        if self
+            .get_tab(tab_id)
+            .await
+            .map_or(true, |tab| tab.url == url)
+        {
+            // The entry can still be another one, which changes the Back and Forward buttons.
+            self.notify_tab_changed(tab_id, self.next_rev());
+            return false;
+        }
+        self.change_tab(tab_id, |tab| url.clone_into(&mut tab.url))
+            .await
+            .is_some()
+    }
+
+    /// Change the record of `tab_id` and publish it. Return the new `viewport_rev`.
+    async fn change_tab(&self, tab_id: u64, change: impl FnOnce(&mut TabRecord)) -> Option<u64> {
+        let revision = self.next_rev();
+        let (viewport_rev, snapshot, stored) = {
+            let mut tabs = self.tabs.lock().await;
+            let tab = tabs.get_mut(&tab_id)?;
+            change(tab);
             (
                 tab.viewport_rev,
                 TabSnapshot::from_record(tab, revision),
@@ -466,7 +494,7 @@ impl<A: EngineAdapter + 'static> BrowserServerState<A> {
             snaps.insert(tab_id, snapshot);
         }
         self.notify_tab_changed(tab_id, revision);
-        viewport_rev
+        Some(viewport_rev)
     }
 
     fn clone_state_store(&self) -> Option<HostStateStore> {

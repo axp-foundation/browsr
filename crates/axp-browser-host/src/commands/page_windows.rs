@@ -194,6 +194,9 @@ impl<A: EngineAdapter + 'static> BrowserCommandService<'_, A> {
             }
             WireWindowMessage::CloseSelf
             | WireWindowMessage::Disown { .. }
+            // The caller of this function took the history steps out already.
+            | WireWindowMessage::History(_)
+            | WireWindowMessage::HistoryChanged
             | WireWindowMessage::State { .. } => {}
         }
     }
@@ -246,6 +249,7 @@ impl<A: EngineAdapter + 'static> BrowserCommandService<'_, A> {
             }),
             name,
             opened_by_page: true,
+            ..WireWindowContext::default()
         };
         self.state
             .adapter()

@@ -42,6 +42,20 @@ impl EngineAdapter for SocketPairAdapter {
         self.with_windows(|windows| windows.open(tab_id, opener_tab_id, context));
     }
 
+    async fn page_history(
+        &self,
+        frame_id: u64,
+        document_epoch: u64,
+        select: Option<u32>,
+    ) -> Result<Vec<axp_browser_ipc::WireHistoryStep>, HostError> {
+        self.request_page_history(frame_id, document_epoch, select)
+            .await
+    }
+
+    async fn set_history_context(&self, tab_id: u64, context: axp_browser_ipc::WireHistoryContext) {
+        self.with_windows(|windows| windows.set_history(tab_id, context));
+    }
+
     async fn set_window_opener_url(&self, tab_id: u64, url: Option<String>) {
         self.with_windows(|windows| windows.set_opener_url(tab_id, url));
     }

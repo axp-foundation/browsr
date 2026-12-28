@@ -190,6 +190,7 @@ impl EngineAdapter for FaultyEngineAdapter {
                 origin_id: 1,
                 document_epoch: 1,
                 url: url.to_owned(),
+                posted: false,
             });
         }
         let nav = self.inner.open_url(tab_id, url).await?;

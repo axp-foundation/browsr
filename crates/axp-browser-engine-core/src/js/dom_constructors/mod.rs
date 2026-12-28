@@ -21,7 +21,7 @@ pub(crate) use interfaces::{
 pub(crate) use lifecycle::{
     advance_readiness, begin_document_load, dispatch_dom_content_loaded,
     document_add_event_listener, document_dispatch_event, document_get_ready_state,
-    document_readiness, document_remove_event_listener, fire_pending_lifecycle,
+    document_readiness, document_remove_event_listener, fire_at_document, fire_pending_lifecycle,
     main_document_has_loading_iframes,
 };
 pub(crate) use registry::{

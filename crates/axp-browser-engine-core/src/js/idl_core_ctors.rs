@@ -454,6 +454,16 @@ fn performance_mark_ctor(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaR
     Ok(JsValue::from_handle(obj))
 }
 
+const INTERSECTION_ENTRY_FIELDS: [&str; 7] = [
+    "time",
+    "rootBounds",
+    "boundingClientRect",
+    "intersectionRect",
+    "isIntersecting",
+    "intersectionRatio",
+    "target",
+];
+
 fn intersection_observer_entry_ctor(
     vm: &mut Vm,
     _this: JsValue,
@@ -466,15 +476,7 @@ fn intersection_observer_entry_ctor(
     };
     let obj = alloc_object(vm)?;
     set_instance_proto(vm, obj, "IntersectionObserverEntry");
-    for field in [
-        "time",
-        "rootBounds",
-        "boundingClientRect",
-        "intersectionRect",
-        "isIntersecting",
-        "intersectionRatio",
-        "target",
-    ] {
+    for field in INTERSECTION_ENTRY_FIELDS {
         let val = init_prop(vm, Some(init), field, js_null());
         define_readonly_prop(vm, obj, field, val)?;
     }
@@ -544,6 +546,18 @@ pub(crate) fn install_core_idl_constructors(vm: &mut Vm, window: Handle) -> Ecma
     ];
     for &(name, ctor_fn) in constructable {
         let _ = install_one_ctor(vm, window, name, ctor_fn)?;
+    }
+    if let Some(proto) = core_iface_proto(vm, "IntersectionObserverEntry") {
+        // Scripts look for these names on the prototype before they use the observer.
+        for name in INTERSECTION_ENTRY_FIELDS {
+            crate::js::ecmar_rt::define_stateless_accessor(
+                vm,
+                proto,
+                name,
+                Some(|_, _, _| Err(type_error("Illegal invocation"))),
+                None,
+            )?;
+        }
     }
     crate::js::xpath::install_xpath_globals(vm, window)?;
     wire_existing_singletons(vm, window);

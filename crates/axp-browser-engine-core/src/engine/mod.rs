@@ -25,6 +25,9 @@ mod frame_state;
 mod frame_state_scripts;
 mod frame_tree;
 mod frame_tree_remote;
+mod history_steps;
+#[cfg(test)]
+mod history_steps_tests;
 mod iframe_ingest;
 #[cfg(test)]
 mod iframe_input_tests;
@@ -34,6 +37,8 @@ mod input;
 mod input_context;
 mod input_edit;
 mod input_helpers;
+#[cfg(test)]
+mod intersection_tests;
 mod ipc_loop;
 mod load_event;
 #[cfg(test)]
@@ -46,6 +51,8 @@ mod navigation;
 mod oopif_grandchild;
 mod oopif_routing;
 mod oopif_wire;
+#[cfg(test)]
+mod page_scroll_tests;
 #[cfg(test)]
 mod plan19_async_modules_tests;
 mod port_table;

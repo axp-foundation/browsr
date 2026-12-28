@@ -2,11 +2,12 @@
 
 use std::sync::atomic::Ordering;
 
-use axp_browser_ipc::HostToRenderer;
+use axp_browser_ipc::{HostToRenderer, RendererToHost, WireHistoryStep};
 use tokio::sync::watch;
 
 use super::adapter::SocketPairAdapter;
 use super::document_fetch::DocumentHeaders;
+use super::wire_codec::unexpected_or_error;
 use crate::adapter::NavigatedState;
 use crate::error::HostError;
 use crate::window_context::WindowContexts;
@@ -51,6 +52,26 @@ impl SocketPairAdapter {
             .unwrap_or_else(std::sync::PoisonError::into_inner))
     }
 
+    /// Move the page `frame_id` to its own history entry `select`, and take its history steps.
+    pub(super) async fn request_page_history(
+        &self,
+        frame_id: u64,
+        document_epoch: u64,
+        select: Option<u32>,
+    ) -> Result<Vec<WireHistoryStep>, HostError> {
+        match self
+            .call(HostToRenderer::PageHistory {
+                frame_id,
+                document_epoch,
+                select,
+            })
+            .await?
+        {
+            RendererToHost::PageHistorySteps { steps } => Ok(steps),
+            other => Err(unexpected_or_error(other, "PageHistorySteps")),
+        }
+    }
+
     /// Commit `doc` in `tab_id` when this adapter alone runs the tab.
     pub(super) async fn commit_tab_document(
         &self,
@@ -74,7 +95,7 @@ impl SocketPairAdapter {
             url,
             html,
             http_status,
-            headers: DocumentHeaders { source, .. },
+            headers: DocumentHeaders { source, posted, .. },
         } = doc;
         self.last_http_status.store(http_status, Ordering::Relaxed);
         let local_storage_seed = self.load_local_storage_seed(&url);
@@ -102,7 +123,8 @@ impl SocketPairAdapter {
         if let (Some(frame_id), Some(bridge)) = (frame_id, self.oopif_bridge.as_ref()) {
             bridge.release_root_frame(tab_id, frame_id).await;
         }
-        self.finish_navigation(reply).await
+        let nav = self.finish_navigation(reply).await?;
+        Ok(NavigatedState { posted, ..nav })
     }
 
     /// Close the documents that an iframe process holds for `tab_id`.

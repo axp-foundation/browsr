@@ -386,6 +386,25 @@ pub(crate) fn queue_cross_agent_navigation(
     raw_url: String,
     replace: bool,
 ) -> EcmaResult<()> {
+    queue_navigation(vm, target_frame_id, raw_url, replace, false)
+}
+
+/// Ask the window `target_frame_id` to load its document at `url` again.
+pub(crate) fn queue_cross_agent_reload(
+    vm: &mut Vm,
+    target_frame_id: u64,
+    url: String,
+) -> EcmaResult<()> {
+    queue_navigation(vm, target_frame_id, url, true, true)
+}
+
+fn queue_navigation(
+    vm: &mut Vm,
+    target_frame_id: u64,
+    raw_url: String,
+    replace: bool,
+    reload: bool,
+) -> EcmaResult<()> {
     let (caller_base, source_frame_id, source_origin, referrer) = with_caller_bridge(vm, |st| {
         let base = st
             .document_base_url_for(st.active_doc)
@@ -404,6 +423,7 @@ pub(crate) fn queue_cross_agent_navigation(
         let mut navigation =
             axp_browser_ipc::WireNavigation::from_script(valid, replace, source_origin);
         navigation.referrer = Some(Box::new(referrer));
+        navigation.reload = reload;
         st.outbound_agent_messages
             .push(CrossAgentMessage::Navigate {
                 target_frame_id,

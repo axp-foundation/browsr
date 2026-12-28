@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use axp_browser_net::{NetworkClient, NetworkRequest, NetworkResponse, SingleFlightKey};
+use axp_browser_proto::LoadErrorKind;
 use http::Method;
 
 use super::net_bridge::{MAX_IPC_HTML_BYTES, active_profile, net_err, request_referrer};
@@ -16,6 +17,8 @@ pub(crate) struct DocumentHeaders {
     pub(crate) source: axp_browser_ipc::WireDocumentSource,
     /// `Cross-Origin-Opener-Policy` header. Empty when the response has none.
     pub(crate) opener_policy: String,
+    /// Whether the document answers a form that was sent with `POST`.
+    pub(crate) posted: bool,
 }
 
 impl DocumentHeaders {
@@ -31,8 +34,10 @@ impl DocumentHeaders {
                 referrer: response.referrer.clone().unwrap_or_default(),
                 referrer_policy: referrer_policy_header(&response.headers),
                 window: axp_browser_ipc::WireWindowContext::default(),
+                undecoded: None,
             },
             opener_policy,
+            posted: response.posted,
         }
     }
 }
@@ -55,6 +60,25 @@ pub(crate) async fn fetch_document_html(
 ) -> Result<Option<FetchedDocument>, HostError> {
     let request = axp_browser_ipc::WireNavigation::get(url);
     fetch_document_request(client, &request, fetch_https, profile_id).await
+}
+
+fn content_type(response: &NetworkResponse) -> &str {
+    response
+        .headers
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("content-type"))
+        .map_or("", |(_, value)| value.as_str())
+}
+
+/// Return the text of `response` when it is plain UTF-8 and claims no other charset.
+fn plain_text(response: &NetworkResponse) -> Option<&str> {
+    let content_type = content_type(response).to_ascii_lowercase();
+    let is_other = content_type
+        .split_once("charset")
+        .is_some_and(|(_, charset)| !charset.contains("utf-8") && !charset.contains("utf8"));
+    std::str::from_utf8(&response.body)
+        .ok()
+        .filter(|_| !is_other)
 }
 
 /// Return the `Referrer-Policy` header, or an empty string when it names no known policy.
@@ -113,22 +137,34 @@ pub(crate) async fn fetch_document_request(
     } else {
         client.send(request).await.map(Arc::new)
     }
-    .map_err(|e| net_err(e.to_string()))?;
+    .map_err(|err| HostError::PageLoad {
+        kind: err.load_error_kind(),
+        message: err.to_string(),
+    })?;
+    let bad_answer = |message| HostError::PageLoad {
+        kind: LoadErrorKind::BadAnswer,
+        message,
+    };
     // An error status usually comes with a page that explains it, so that page loads.
     // Without one there is nothing to show, and the navigation fails.
     if resp.status >= 400 && resp.body.trim_ascii().is_empty() && navigation.post.is_none() {
-        return Err(net_err(format!(
+        return Err(bad_answer(format!(
             "HTTP status {} for {}",
             resp.status, resp.final_url
         )));
     }
-    let html = std::str::from_utf8(&resp.body)
-        .map_err(|e| net_err(format!("invalid UTF-8 in HTTP response: {e}")))?
-        .to_owned();
+    let mut headers = DocumentHeaders::of_response(&resp);
+    let html = plain_text(&resp).map(str::to_owned).unwrap_or_else(|| {
+        headers.source.undecoded = Some(axp_browser_ipc::WireUndecodedPage {
+            bytes: resp.body.clone(),
+            content_type: content_type(&resp).to_owned(),
+        });
+        String::new()
+    });
     Ok(Some(FetchedDocument {
         html,
         status: resp.status,
         final_url: resp.final_url.clone(),
-        headers: DocumentHeaders::of_response(&resp),
+        headers,
     }))
 }

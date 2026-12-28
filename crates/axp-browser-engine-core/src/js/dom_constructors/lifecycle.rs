@@ -110,6 +110,14 @@ pub(crate) fn dispatch_dom_content_loaded(vm: &mut Vm, doc_id: Option<u32>) -> E
     advance_readiness(vm, doc_id, DocumentReadiness::ContentLoaded)
 }
 
+/// Fire the event `name` at the document `doc_id`. It bubbles to the window.
+pub(crate) fn fire_at_document(vm: &mut Vm, doc_id: Option<u32>, name: &str) -> EcmaResult<()> {
+    if let Some(handle) = document_handle(vm, doc_id)? {
+        dispatch_event_with_options(handle, name, true, false, vm)?;
+    }
+    Ok(())
+}
+
 /// Return whether an `<iframe>` of the main document still loads.
 pub(crate) fn main_document_has_loading_iframes(vm: &Vm) -> EcmaResult<bool> {
     with_doc_dom(vm, None, |state| {

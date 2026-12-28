@@ -74,13 +74,14 @@ pub(super) fn take_agent_turn_state(
     parent_frame_tree: &super::frame_tree::EngineFrameTree,
 ) -> TurnState {
     let local_docs = build_agent_local_docs(agent);
-    let agent_tree = parent_frame_tree.for_agent(&local_docs);
+    let mut agent_tree = parent_frame_tree.for_agent(&local_docs);
     let primary_fid = agent.primary_frame_id;
     let mut primary_dom = SlabDom::new();
     let mut primary_session = HashMap::new();
     let mut child_frames = HashMap::new();
     for (&fid, doc) in &mut agent.docs {
         if fid == primary_fid {
+            agent_tree.page_scroll = (doc.scroll_x, doc.scroll_y);
             primary_dom = std::mem::take(&mut doc.dom);
             primary_session = std::mem::take(&mut doc.session_storage);
         } else if let Some(doc_id) = doc.doc_id {
@@ -92,7 +93,7 @@ pub(super) fn take_agent_turn_state(
                     generation: doc.generation,
                     loaded: true,
                     refetch: false,
-                    scroll: (0.0, 0.0),
+                    scroll: (doc.scroll_x, doc.scroll_y),
                     write_buf: String::new(),
                     opaque_origin: doc.opaque_origin,
                     allow_scripts: doc.allow_scripts,
@@ -125,11 +126,13 @@ pub(super) fn restore_agent_turn_state(agent: &mut OriginAgent, returned: TurnSt
     for (&fid, doc) in &mut agent.docs {
         if fid == primary_fid {
             doc.dom = returned.dom.clone();
+            (doc.scroll_x, doc.scroll_y) = returned.frame_tree.page_scroll;
             doc.session_storage = returned.session_storage.clone();
         } else if let Some(doc_id) = doc.doc_id
             && let Some(cf) = child_frames.remove(&doc_id)
         {
             doc.dom = cf.dom;
+            (doc.scroll_x, doc.scroll_y) = cf.scroll;
         }
     }
 }
@@ -147,6 +150,9 @@ pub(super) fn record_child_outcome(
     pending_fetch_meta: &mut PendingFetchMetaMap,
     outbound_queue: &mut Vec<CrossAgentMessage>,
 ) {
+    if outcome.scroll_to.is_some() {
+        frame.layout_dirty = true;
+    }
     for log in &outcome.console_logs {
         if frame.console_logs.len() < 256 {
             frame.console_logs.push(log.clone());

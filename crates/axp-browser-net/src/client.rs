@@ -313,8 +313,7 @@ impl NetworkClient {
         let mut target =
             parse_target_url(&self.resolve_initial_url(&request.url, top_site.as_deref())?)?;
         let (mut method, mut headers) = (request.method, request.headers);
-        let mut body = request.body;
-        let mut referrer = request.referrer;
+        let (mut body, mut referrer) = (request.body, request.referrer);
         let cors_request_origin = request.cors_request_origin;
         let mut redirects_followed = 0usize;
 
@@ -390,6 +389,7 @@ impl NetworkClient {
                     tls_summary,
                     clear_site_data,
                     referrer: shown_referrer,
+                    posted: method == Method::POST,
                 });
             };
             update_referrer_policy(referrer.as_mut(), &resp_headers);

@@ -84,6 +84,8 @@ pub struct TabItem {
     pub can_go_back: bool,
     /// Whether the tab has a later page to go forward to.
     pub can_go_forward: bool,
+    /// Why the address of the tab did not load. `None` means that its page shows.
+    pub load_error: Option<axp_browser_proto::LoadErrorKind>,
 }
 
 pub use axp_browser_ui::SidebarMode;
@@ -231,6 +233,8 @@ pub struct ShellState {
     pub popovers: crate::popovers::PopoverStack,
     /// Active modal dialog overlay state.
     pub modal_dialog: crate::dialogs::ModalDialogState,
+    /// Command that sends the form in question again, while the dialog asks about it.
+    pub form_resend: Option<axp_browser_proto::ShellControlCommand>,
     /// Floating toast notification FIFO queue.
     pub toasts: crate::exceptions::ToastQueue,
     /// Eight-step first-launch onboarding selections state.
@@ -355,6 +359,7 @@ impl ShellState {
             context_menu: ContextMenuState::default(),
             popovers: crate::popovers::PopoverStack::new(),
             modal_dialog: crate::dialogs::ModalDialogState::new(),
+            form_resend: None,
             toasts: crate::exceptions::ToastQueue::new(),
             onboarding: crate::internal_pages::OnboardingState::default(),
             agent_sessions: crate::agent_sessions::AgentSessionController::new(),
@@ -652,6 +657,7 @@ mod tests {
                 agent_active: true,
                 can_go_back: false,
                 can_go_forward: false,
+                load_error: None,
             }],
             active_tab_id: Some(99),
             split_layout: Some(SplitNode::Leaf { tab_id: 99 }),

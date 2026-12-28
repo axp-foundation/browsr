@@ -309,11 +309,19 @@ fn apply_location_navigation(vm: &mut Vm, raw: String, replace: bool) -> EcmaRes
     let current = current_url_string(vm)?;
     let next = compute_next_href(&current, raw.clone());
     if next.contains('#') && is_hash_only_change(&current, &next) {
-        navigate_to_fragment(vm, next)?;
+        let replace = replace || is_loading(vm)?;
+        navigate_to_fragment(vm, next, replace)?;
     } else if let Some(valid) = validate_script_navigation_url(&current, &raw) {
         record_pending_navigation(vm, valid, replace);
     }
     Ok(js_undef())
+}
+
+/// Return whether the document still loads. A script that moves to a fragment then adds no entry.
+fn is_loading(vm: &Vm) -> EcmaResult<bool> {
+    with_bridge(vm, |st| {
+        st.dom.readiness != crate::dom_readiness::DocumentReadiness::Complete
+    })
 }
 
 /// Resolve `raw` against the document of the calling script when that is another document.
@@ -345,10 +353,17 @@ fn location_replace(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResult
     apply_location_navigation(vm, raw, true)
 }
 
-fn location_reload(vm: &mut Vm, _this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
+pub(crate) fn location_reload(
+    vm: &mut Vm,
+    _this: JsValue,
+    _args: &[JsValue],
+) -> EcmaResult<JsValue> {
     let current = current_url_string(vm)?;
     if let Some(valid) = validate_script_navigation_url(&current, &current) {
         record_pending_navigation(vm, valid, true);
+        if let Some(PendingNavigation(Some(navigation))) = get_vm_data_mut(vm) {
+            navigation.reload = true;
+        }
     }
     Ok(js_undef())
 }
@@ -401,21 +416,25 @@ fn location_set_hash(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResul
     let current = current_url_string(vm)?;
     let next = compute_next_hash(&current, &raw);
     if next != current {
-        navigate_to_fragment(vm, next)?;
+        let replace = is_loading(vm)?;
+        navigate_to_fragment(vm, next, replace)?;
     }
     Ok(js_undef())
 }
 
 /// Move the running document to `next`, which differs from its URL only in the fragment.
 ///
-/// Scroll to the fragment and fire `hashchange`.
-pub(crate) fn navigate_to_fragment(vm: &mut Vm, next: String) -> EcmaResult<()> {
+/// Add a history entry, or change the current one when `replace` is `true`. Then scroll to the
+/// fragment and fire `popstate` and `hashchange`.
+pub(crate) fn navigate_to_fragment(vm: &mut Vm, next: String, replace: bool) -> EcmaResult<()> {
     let current = current_url_string(vm)?;
-    if !update_document_url(vm, next.clone())? {
+    let replace = replace || next == current;
+    if !crate::js::history::move_to_fragment(vm, &next, replace)? {
         return Ok(());
     }
     let doc_id = crate::js::iframe_lifecycle::active_doc_id(vm);
     scroll_to_fragment(vm, doc_id, &next)?;
+    crate::js::history::fire_popstate(vm, doc_id)?;
     dispatch_hashchange(vm, doc_id, &current, &next);
     Ok(())
 }
@@ -874,7 +893,11 @@ mod tests {
             outcome2.pending_navigation.as_ref().map(|n| n.url.as_str()),
             Some("https://site-a.example/final?ok=1")
         );
-        assert!(outcome2.pending_navigation.is_some_and(|n| n.replace));
+        assert!(
+            outcome2
+                .pending_navigation
+                .is_some_and(|n| n.replace && !n.reload)
+        );
     }
 
     #[test]
@@ -904,7 +927,9 @@ mod tests {
                 expected
             );
             assert_eq!(
-                outcome.pending_navigation.is_some_and(|n| n.replace),
+                outcome
+                    .pending_navigation
+                    .is_some_and(|n| n.replace && n.reload),
                 expected.is_some()
             );
         }

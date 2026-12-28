@@ -357,8 +357,8 @@ fn window_scroll_to(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResult
         }
     };
     let (x, y) = (clamp(0), clamp(1));
-    with_bridge(vm, |state| state.scroll_to = Some((x, y)))?;
-    crate::js::dom_extras::sync_scroll_globals(vm, x, y);
+    let doc_id = crate::js::iframe_lifecycle::active_doc_id(vm);
+    crate::js::page_scroll::set_doc_scroll(vm, doc_id, (x, y))?;
     Ok(JsValue::undefined())
 }
 

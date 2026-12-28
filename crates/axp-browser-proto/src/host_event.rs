@@ -182,6 +182,15 @@ pub enum HostEvent {
         /// Requested cursor shape.
         cursor: CursorKind,
     },
+    /// A page load needs the consent of the person, because it sends a form again.
+    FormResendNeeded {
+        /// Tab of the page.
+        tab_id: u64,
+        /// History entry to load, relative to the current one. `0` is a reload.
+        delta: i32,
+        /// Number of the form.
+        form: u64,
+    },
     /// The person copied text in a page. A long text comes in parts.
     TextCopied {
         /// Next part of the text.

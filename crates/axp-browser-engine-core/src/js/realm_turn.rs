@@ -159,6 +159,7 @@ impl FrameJsRealm {
         if let Some(realm) = self.realm.as_mut() {
             configure_realm_limits(realm.vm_mut(), limits);
             let _ = crate::js::remote_window::sync_root_window_frame_bindings(realm.vm_mut());
+            let _ = crate::js::page_scroll::sync_scroll_positions(realm.vm_mut());
             if let Some((epoch, ref registry)) = self.pending_font_faces {
                 crate::js::doc_layout_cache::set_vm_font_faces(
                     realm.vm_mut(),

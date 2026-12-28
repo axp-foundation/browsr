@@ -220,7 +220,7 @@ impl CoreRenderer {
         self.expire_stale_font_waits(frame_id);
         let _ = self.try_fire_load_event(frame_id);
         self.apply_autofocus(frame_id);
-        if self.refresh_iframe_sizes(frame_id) {
+        if self.refresh_iframe_sizes(frame_id) || self.restore_page_scroll(frame_id) {
             next_due_ms = Some(0);
         }
         self.build_tick_frame_result(
@@ -301,8 +301,9 @@ impl CoreRenderer {
         let cancelled_fetch_ids = std::mem::take(&mut frame.pending_cancelled_fetch_ids);
         let cookie_writes = std::mem::take(&mut frame.pending_cookie_writes);
         let mut child_storage_writes = std::mem::take(&mut frame.pending_child_storage_writes);
-        let outbound_cross_process_messages =
+        let mut outbound_cross_process_messages =
             std::mem::take(&mut frame.pending_cross_process_messages);
+        super::history_steps::announce_steps(frame, &mut outbound_cross_process_messages);
         let idb_ops = {
             let n = frame
                 .pending_idb_ops

@@ -11,6 +11,8 @@ use crate::js::ecmar_rt::{
 };
 use crate::js::element::{ElementHandle, make_element_object, reclaim_unwrapped_subtrees};
 use crate::js::iframe::{read_doc_id, with_doc_dom};
+use crate::js::iframe_lifecycle::active_doc_id;
+use crate::js::page_scroll::{doc_scroll, set_doc_scroll};
 
 use super::computed_style::window_get_computed_style;
 pub(super) use super::media_query::{DEFAULT_VIEWPORT_HEIGHT, DEFAULT_VIEWPORT_WIDTH};
@@ -225,7 +227,7 @@ pub(crate) fn sync_scroll_globals(vm: &mut Vm, x: f32, y: f32) {
 }
 
 fn current_scroll_pos(vm: &Vm) -> (f32, f32) {
-    with_bridge(vm, |state| state.scroll_to.unwrap_or((0.0, 0.0))).unwrap_or((0.0, 0.0))
+    doc_scroll(vm, active_doc_id(vm))
 }
 
 fn read_scroll_args(vm: &mut Vm, args: &[JsValue]) -> (f32, f32) {
@@ -252,18 +254,18 @@ fn read_scroll_args(vm: &mut Vm, args: &[JsValue]) -> (f32, f32) {
 
 fn window_scroll_to(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
     let (x, y) = read_scroll_args(vm, args);
-    let clamped = super::scroll::clamp_window_scroll(vm, x, y);
-    with_bridge(vm, |state| state.scroll_to = Some(clamped))?;
-    sync_scroll_globals(vm, clamped.0, clamped.1);
+    let doc_id = active_doc_id(vm);
+    let to = super::scroll::clamp_window_scroll(vm, doc_id, x, y);
+    set_doc_scroll(vm, doc_id, to)?;
     Ok(js_undef())
 }
 
 fn window_scroll_by(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
     let (dx, dy) = read_scroll_args(vm, args);
-    let (cx, cy) = with_bridge(vm, |state| state.scroll_to.unwrap_or((0.0, 0.0)))?;
-    let next = super::scroll::clamp_window_scroll(vm, cx + dx, cy + dy);
-    with_bridge(vm, |state| state.scroll_to = Some(next))?;
-    sync_scroll_globals(vm, next.0, next.1);
+    let doc_id = active_doc_id(vm);
+    let (cx, cy) = doc_scroll(vm, doc_id);
+    let to = super::scroll::clamp_window_scroll(vm, doc_id, cx + dx, cy + dy);
+    set_doc_scroll(vm, doc_id, to)?;
     Ok(js_undef())
 }
 

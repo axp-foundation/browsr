@@ -100,6 +100,10 @@ pub fn control_command_for_internal_target(
             })
         }
         InternalHitTarget::GoBack => state.back_command(),
+        InternalHitTarget::Reload => {
+            let tab_id = state.active_tab()?.tab_id;
+            Some(ShellControlCommand::Reload { tab_id })
+        }
         InternalHitTarget::OnboardingSkip | InternalHitTarget::StartBrowsing => {
             Some(ShellControlCommand::SettingsUpdate {
                 key: "onboarding_completed".to_owned(),

@@ -155,4 +155,6 @@ pub struct NetworkResponse {
     pub clear_site_data: Option<ClearSiteDataDirective>,
     /// `Referer` value of the last request.
     pub referrer: Option<String>,
+    /// Whether the last request was a `POST`. A redirect can change the method.
+    pub posted: bool,
 }

@@ -9,7 +9,7 @@ use url::Url;
 use crate::js::dom_bridge::with_bridge;
 use crate::js::ecmar_rt::{arg_str, js_null, js_str, js_undef};
 use crate::js::realm_document::with_caller_bridge;
-use crate::js::remote_window::queue_cross_agent_navigation;
+use crate::js::remote_window::{queue_cross_agent_navigation, queue_cross_agent_reload};
 use crate::js::window_proxy::root_window_proxy;
 
 /// Return whether `frame_id` is a window in another tab with the origin of the running script.
@@ -84,7 +84,7 @@ fn location_method(vm: &mut Vm, frame_id: u64, key: &str) -> EcmaResult<JsValue>
         })),
         "reload" => vm.alloc_host_method(Box::new(move |vm, _, _| {
             if let Some(url) = window_url(vm, frame_id)? {
-                queue_cross_agent_navigation(vm, frame_id, url.into(), true)?;
+                queue_cross_agent_reload(vm, frame_id, url.into())?;
             }
             Ok(js_undef())
         })),

@@ -2,5 +2,6 @@
 
 mod cases;
 mod harness;
+mod history;
 mod navigation;
 mod windows;

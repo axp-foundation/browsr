@@ -1,6 +1,6 @@
 //! Wire types for windows that pages open: `window.open`, `opener`, and `close`.
 
-use crate::{WireCrossProcessMessage, WireNavigation};
+use crate::{WireCrossProcessMessage, WireHistoryContext, WireHistoryStep, WireNavigation};
 
 /// Bits that mark the identifier of a window in another tab.
 ///
@@ -45,6 +45,10 @@ pub enum WireWindowMessage {
     },
     /// Close the tab of the page that sends this.
     CloseSelf,
+    /// Step in the session history of the page that sends this.
+    History(WireHistoryStep),
+    /// The page has history steps that the host can fetch.
+    HistoryChanged,
     /// Set `window.opener` to `null`.
     Disown {
         /// Window that loses its opener. `None` means the page that sends this.
@@ -125,6 +129,8 @@ pub struct WireWindowContext {
     pub name: String,
     /// `true` when a page opened this tab, so its own script can close it.
     pub opened_by_page: bool,
+    /// Place of the document in the session history.
+    pub history: WireHistoryContext,
 }
 
 #[cfg(test)]

@@ -143,6 +143,7 @@ pub(super) fn internal_hit_id(target: &InternalHitTarget) -> String {
         }
         InternalHitTarget::NavigateUrl { url, .. } => format!("nav:{url}"),
         InternalHitTarget::GoBack => "action:go_back".to_owned(),
+        InternalHitTarget::Reload => "action:reload".to_owned(),
         InternalHitTarget::AgentPause => "agent:pause".to_owned(),
         InternalHitTarget::AgentResume => "agent:resume".to_owned(),
         InternalHitTarget::AgentTakeover => "agent:takeover".to_owned(),

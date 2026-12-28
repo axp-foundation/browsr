@@ -23,6 +23,8 @@ pub struct NavigatedState {
     pub document_epoch: u64,
     /// Committed URL string.
     pub url: String,
+    /// Whether the document answers a form that was sent with `POST`.
+    pub posted: bool,
 }
 
 /// Renderer watermark snapshot used to gate host observation cache freshness.
@@ -426,6 +428,25 @@ pub trait EngineAdapter: Send + Sync {
         _message: axp_browser_ipc::WireCrossProcessMessage,
     ) -> impl Future<Output = Result<(), HostError>> + Send {
         async { Ok(()) }
+    }
+
+    /// Move the page `frame_id` to its own history entry `select`, and take its history steps.
+    fn page_history(
+        &self,
+        _frame_id: u64,
+        _document_epoch: u64,
+        _select: Option<u32>,
+    ) -> impl Future<Output = Result<Vec<axp_browser_ipc::WireHistoryStep>, HostError>> + Send {
+        async { Ok(Vec::new()) }
+    }
+
+    /// Set the place in the session history for the next document of `tab_id`.
+    fn set_history_context(
+        &self,
+        _tab_id: u64,
+        _context: axp_browser_ipc::WireHistoryContext,
+    ) -> impl Future<Output = ()> + Send {
+        async {}
     }
 
     /// Record that a page opened `tab_id`. `opener_tab_id` is `None` when it keeps no link.

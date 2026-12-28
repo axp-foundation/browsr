@@ -227,7 +227,9 @@ fn emit_content_or_internal_gpu(
     s: f32,
 ) -> Vec<InternalPageHit> {
     let content_phys = scale_rect(layout.content, s);
-    let active_is_internal = state.active_tab().is_some_and(|t| is_internal_url(&t.url));
+    let active_is_internal = state
+        .active_tab()
+        .is_some_and(|t| is_internal_url(t.shown_url()));
     if active_is_internal {
         scene.draw_content = false;
         let mut hits = Vec::new();

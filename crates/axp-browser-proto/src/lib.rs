@@ -20,6 +20,7 @@ mod error;
 mod ext;
 mod host_event;
 mod lifecycle;
+mod load_error;
 mod opaque_ref;
 mod permissions;
 mod privacy;
@@ -280,6 +281,8 @@ pub use error::ProtoError;
 pub use ext::{
     ExtensionCapability, ExtensionEntry, ExtensionId, ExtensionKind, ext_capability_name,
 };
+pub use load_error::LoadErrorKind;
+
 pub use host_event::{
     CursorKind, DownloadProgressEvent, DownloadState, HostEvent, MAX_HOST_EVENT_BYTES,
     state_snapshot_bounded,

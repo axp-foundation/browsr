@@ -223,6 +223,9 @@ pub(crate) fn install_event_constructors(vm: &mut Vm, window: Handle) -> EcmaRes
         } else {
             install_event_proto_members(vm, proto)?;
         }
+        if name == "MouseEvent" {
+            crate::js::mouse_position::install(vm, proto)?;
+        }
         protos[idx] = Some(proto);
         set_prop(vm, window, name, ctor_val)?;
         vm.set_global(name, ctor_val);

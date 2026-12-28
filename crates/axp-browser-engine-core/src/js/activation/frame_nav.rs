@@ -100,6 +100,7 @@ pub(crate) fn navigate_target(
     let navigation = WireNavigation {
         url,
         replace: false,
+        reload: false,
         source_origin: Some(source_origin),
         post,
         referrer: Some(Box::new(referrer)),

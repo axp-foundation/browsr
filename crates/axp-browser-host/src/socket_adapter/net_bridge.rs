@@ -784,6 +784,7 @@ mod tests {
         let navigation = axp_browser_ipc::WireNavigation {
             url: format!("http://{addr}/login"),
             replace: false,
+            reload: false,
             source_origin: Some(format!("http://{addr}")),
             post: Some(axp_browser_ipc::WireFormPost {
                 content_type: "application/x-www-form-urlencoded".to_owned(),
@@ -809,6 +810,51 @@ mod tests {
             "{request}"
         );
         assert!(request.contains("content-type: application/x-www-form-urlencoded"));
+    }
+
+    #[tokio::test]
+    async fn a_page_in_another_charset_reaches_its_process_undecoded() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let base = format!("http://{}", listener.local_addr().expect("addr"));
+        let server = tokio::spawn(async move {
+            for (charset, body) in [
+                ("", &b"caf\xe9"[..]),
+                ("; charset=ISO-8859-1", b"plain"),
+                ("; charset=UTF-8", b"plain"),
+            ] {
+                let (mut stream, _) = listener.accept().await.expect("accept");
+                let _ = stream.read(&mut [0u8; 2048]).await.expect("read");
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: text/html{charset}\r\n\
+                     content-length: {}\r\nconnection: close\r\n\r\n",
+                    body.len()
+                );
+                stream.write_all(head.as_bytes()).await.expect("head");
+                stream.write_all(body).await.expect("body");
+            }
+        });
+        let jar = Arc::new(Mutex::new(CookieJar::new()));
+        let client = super::build_network_client_with_options(true, None, false, jar);
+        let client = client.expect("client");
+        let fetch = async |path: &str| {
+            let request = axp_browser_ipc::WireNavigation::get(format!("{base}/{path}"));
+            crate::socket_adapter::document_fetch::fetch_document_request(
+                &client, &request, false, "default",
+            )
+            .await
+            .expect("load")
+            .expect("document")
+        };
+        for (path, bytes) in [("a", &b"caf\xe9"[..]), ("b", b"plain")] {
+            let document = fetch(path).await;
+            let page = document.headers.source.undecoded.expect("raw page");
+            assert_eq!((document.html.as_str(), page.bytes.as_slice()), ("", bytes));
+            assert!(page.content_type.starts_with("text/html"));
+        }
+        let document = fetch("c").await;
+        assert_eq!(document.html, "plain");
+        assert_eq!(document.headers.source.undecoded, None);
+        server.await.expect("server");
     }
 
     async fn fetch_page_subresources(

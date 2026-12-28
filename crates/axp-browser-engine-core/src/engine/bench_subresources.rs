@@ -45,7 +45,7 @@ pub(super) fn take_turn_state(
         local_storage: ls,
         session_storage: std::mem::take(&mut frame.session_storage),
         child_frames: std::mem::take(&mut frame.child_frames),
-        frame_tree: std::mem::take(&mut frame.frame_tree),
+        frame_tree: frame.take_frame_tree(),
         layout_resources: frame.layout_resources(),
         shared_layout: None,
         font_faces: None,

@@ -2,7 +2,7 @@
 
 use ecmar::{EcmaResult, JsValue, Vm};
 
-use crate::js::doc_layout_cache::{compute_doc_layout, compute_doc_layout_with_scroll};
+use crate::js::doc_layout_cache::{compute_doc_layout, compute_doc_layout_at};
 use crate::js::dom_extras::ancestor_scroll_offset;
 use crate::js::ecmar_rt::{arg, js_null, js_num};
 use crate::js::element::{ElementHandle, make_element_object, require_live_handle};
@@ -11,11 +11,11 @@ use crate::js::iframe::read_doc_id;
 pub(super) fn el_metric(vm: &mut Vm, this: JsValue, kind: u8) -> EcmaResult<JsValue> {
     let handle = require_live_handle(vm, this)?;
     let scroll = if kind <= 3 {
-        ancestor_scroll_offset(vm, handle.doc_id, handle.slot).unwrap_or((0.0, 0.0))
+        ancestor_scroll_offset(vm, handle.doc_id, handle.slot)
     } else {
-        (0.0, 0.0)
+        None
     };
-    let val = compute_doc_layout_with_scroll(vm, handle.doc_id, scroll, |_dom, tree| {
+    let val = compute_doc_layout_at(vm, handle.doc_id, scroll, |_dom, tree, _| {
         match kind {
             0 => tree.offset_metrics(handle.slot).map(|m| m.offset_top),
             1 => tree.offset_metrics(handle.slot).map(|m| m.offset_left),
@@ -65,21 +65,25 @@ pub(super) fn el_offset_parent(vm: &mut Vm, this: JsValue, _a: &[JsValue]) -> Ec
     opt_handle_to_js(vm, parent)
 }
 
+/// Return the scroll position of `doc_id`, and the point `args` of its viewport in the page.
+fn page_point(vm: &mut Vm, doc_id: Option<u32>, args: &[JsValue]) -> ((f32, f32), f32, f32) {
+    let scroll = crate::js::page_scroll::doc_scroll(vm, doc_id);
+    let x = vm.to_number(arg(args, 0)) as f32 + scroll.0;
+    let y = vm.to_number(arg(args, 1)) as f32 + scroll.1;
+    (scroll, x, y)
+}
+
 pub(super) fn doc_element_from_point(
     vm: &mut Vm,
     this: JsValue,
     args: &[JsValue],
 ) -> EcmaResult<JsValue> {
     let doc_id = read_doc_id(vm, this);
-    let (x, y) = (
-        vm.to_number(arg(args, 0)) as f32,
-        vm.to_number(arg(args, 1)) as f32,
-    );
-    let hit =
-        super::doc_layout_cache::compute_doc_layout_and_styles(vm, doc_id, |dom, tree, styles| {
-            let slot = super::hit_test_3d::element_from_point_3d(dom, tree, styles, x, y)?;
-            super::cssom_sheet::slot_to_el_handle(dom, slot, doc_id)
-        })?;
+    let (scroll, x, y) = page_point(vm, doc_id, args);
+    let hit = compute_doc_layout_at(vm, doc_id, Some(scroll), |dom, tree, styles| {
+        let slot = super::hit_test_3d::element_from_point_3d(dom, tree, styles, x, y)?;
+        super::cssom_sheet::slot_to_el_handle(dom, slot, doc_id)
+    })?;
     opt_handle_to_js(vm, hit)
 }
 
@@ -89,17 +93,13 @@ pub(super) fn doc_elements_from_point(
     args: &[JsValue],
 ) -> EcmaResult<JsValue> {
     let doc_id = read_doc_id(vm, this);
-    let (x, y) = (
-        vm.to_number(arg(args, 0)) as f32,
-        vm.to_number(arg(args, 1)) as f32,
-    );
-    let hits =
-        super::doc_layout_cache::compute_doc_layout_and_styles(vm, doc_id, |dom, tree, styles| {
-            super::hit_test_3d::elements_from_point_3d(dom, tree, styles, x, y)
-                .into_iter()
-                .filter_map(|slot| super::cssom_sheet::slot_to_el_handle(dom, slot, doc_id))
-                .collect::<Vec<_>>()
-        })?;
+    let (scroll, x, y) = page_point(vm, doc_id, args);
+    let hits = compute_doc_layout_at(vm, doc_id, Some(scroll), |dom, tree, styles| {
+        super::hit_test_3d::elements_from_point_3d(dom, tree, styles, x, y)
+            .into_iter()
+            .filter_map(|slot| super::cssom_sheet::slot_to_el_handle(dom, slot, doc_id))
+            .collect::<Vec<_>>()
+    })?;
     let mut vals = Vec::with_capacity(hits.len());
     for h in hits {
         vals.push(JsValue::from_handle(make_element_object(h, vm)?));

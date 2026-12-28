@@ -110,7 +110,9 @@ pub(super) fn build_initial_frame_state(
         pending_image_urls: HashSet::new(),
         font_wait_ticks: 0,
         autofocus_done: false,
+        history_scroll: super::history_steps::HistoryScroll::default(),
     };
     super::input_context::apply_focus_change(&mut frame, &focus_change);
+    super::history_steps::begin_history(&mut frame);
     frame
 }

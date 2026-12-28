@@ -440,7 +440,7 @@ fn follow_link(vm: &mut Vm, link: &ElementHandle) -> EcmaResult<()> {
     };
     if own_frame && next.contains('#') && is_hash_only_change(&document_url, &next) {
         return crate::js::child_realm::with_doc_realm(vm, link.doc_id, |vm| {
-            navigate_to_fragment(vm, next)
+            navigate_to_fragment(vm, next, false)
         });
     }
     match validate_script_navigation_url(&base, &next) {

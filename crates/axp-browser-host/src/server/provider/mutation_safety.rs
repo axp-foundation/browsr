@@ -106,6 +106,19 @@ pub(crate) fn map_host_err(err: HostError) -> AxpError {
             current: Some(actual.to_string()),
         },
         HostError::ControlDisabled { reason, .. } => AxpError::InvalidParams { reason },
+        HostError::FormResend { delta, .. } => {
+            let history = match delta {
+                0 => "reload",
+                ..0 => "back",
+                _ => "forward",
+            };
+            AxpError::InvalidParams {
+                reason: format!(
+                    "{err}, and that can repeat a purchase or a message. To send it, call \
+                     `browser.navigate` with `history: \"{history}\"` and `resubmit: true`"
+                ),
+            }
+        }
         other => AxpError::ExecutionFailed {
             reason: other.to_string(),
         },

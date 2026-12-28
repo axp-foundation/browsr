@@ -17,6 +17,7 @@ mod image_data;
 mod input_selection;
 mod interaction;
 mod intersection;
+mod intersection_geometry;
 mod node_iterator;
 mod range_live;
 mod range_ops;
@@ -60,6 +61,7 @@ pub(crate) use interaction::{
     doc_caret_position_from_point, doc_caret_range_from_point, doc_exit_fullscreen,
     doc_get_fullscreen_element, fire_visual_viewport_resize,
 };
+pub(crate) use intersection::run_intersection_steps;
 pub(crate) use node_iterator::document_create_node_iterator;
 pub(crate) use range_live::{
     SplitTextInfo, has_live_ranges, notify_ranges_insert, notify_ranges_remove,

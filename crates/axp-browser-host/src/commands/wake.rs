@@ -7,6 +7,7 @@ use crate::adapter::{EngineAdapter, NavigatedState};
 use crate::commands::envelope::{
     ActorContext, BrowserCommandService, ExecOptions, TabCommandResult,
 };
+use crate::commands::form_resend::load_request;
 use crate::commands::navigation::NavKind;
 use crate::commands::tabs::validate_navigation_url_scheme;
 use crate::error::HostError;
@@ -27,11 +28,12 @@ impl<A: EngineAdapter + 'static> BrowserCommandService<'_, A> {
         if tab.has_page() {
             return Ok(tab);
         }
-        let target = self.resolve_nav_target(&tab, &NavKind::Reload)?;
+        let target = self.resolve_document(&tab)?;
+        let request = load_request(&tab, &NavKind::Reload, &target)?;
         Box::pin(self.commit_navigation(
             tab,
             &target,
-            None,
+            request.as_ref(),
             &ExecOptions::default(),
             String::new(),
         ))

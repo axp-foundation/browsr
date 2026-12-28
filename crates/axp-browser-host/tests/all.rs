@@ -1476,7 +1476,7 @@ async fn socket_adapter_with_public_only_network_client_blocks_loopback_before_d
         .await
         .expect_err("PublicOnly NetworkClient must reject loopback before dialing");
     assert!(
-        matches!(err, HostError::RendererError { code: 4, ref message } if message.contains("SSRF policy rejected") && message.contains("127.0.0.1")),
+        matches!(err, HostError::PageLoad { ref message, .. } if message.contains("SSRF policy rejected") && message.contains("127.0.0.1")),
         "unexpected error: {err:?}"
     );
 
@@ -6072,6 +6072,7 @@ impl EngineAdapter for RedactingCaptureAdapter {
             origin_id: 10,
             document_epoch: 1,
             url: url.to_owned(),
+            posted: false,
         })
     }
 
@@ -6676,6 +6677,7 @@ impl EngineAdapter for DialogAdapter {
             origin_id: 1,
             document_epoch: 1,
             url: url.to_owned(),
+            posted: false,
         })
     }
 

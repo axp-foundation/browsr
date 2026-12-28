@@ -8,7 +8,8 @@ use std::collections::HashMap;
 use ecmar::{EcmaResult, Handle, HostData, JsValue, Vm};
 
 use crate::dom::SlabDom;
-use crate::js::doc_layout_cache::{compute_doc_layout, invalidate_doc_layout_cache};
+use crate::js::doc_layout_cache::compute_client_layout;
+use crate::js::doc_layout_cache::invalidate_doc_layout_cache;
 use crate::js::dom_bridge::{check_string_limit, with_bridge};
 use crate::js::ecmar_rt::{
     arg, arg_str, define_accessor, define_method, get_prop, get_this_data, get_this_data_mut,
@@ -674,8 +675,7 @@ pub(super) fn el_client_rects_from_layout(
     vm: &mut Vm,
     handle: &ElementHandle,
 ) -> EcmaResult<Option<Vec<JsValue>>> {
-    let (sx, sy) = with_bridge(vm, |s| s.scroll_to.unwrap_or((0.0, 0.0))).unwrap_or((0.0, 0.0));
-    let frags = compute_doc_layout(vm, handle.doc_id, |_dom, tree| {
+    let frags = compute_client_layout(vm, handle, |_dom, tree, _, (sx, sy)| {
         let frags = tree.inline_fragments(handle.slot);
         if frags.is_empty() {
             None
@@ -709,8 +709,7 @@ pub(super) fn el_client_rects_from_layout(
 
 pub(super) fn el_get_bcr(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
     let handle = require_live_handle(vm, this)?;
-    let (sx, sy) = with_bridge(vm, |s| s.scroll_to.unwrap_or((0.0, 0.0))).unwrap_or((0.0, 0.0));
-    let (x, y, w, h) = compute_doc_layout(vm, handle.doc_id, |_dom, tree| {
+    let (x, y, w, h) = compute_client_layout(vm, &handle, |_dom, tree, _, (sx, sy)| {
         let (rx, ry, rw, rh) = tree
             .bounding_client_rect(handle.slot, sx, sy)
             .map_or((0.0, 0.0, 0.0, 0.0), |r| (r.x, r.y, r.width, r.height));

@@ -5819,6 +5819,7 @@ impl axp_browser_host::EngineAdapter for RecordingViewerAdapter {
             origin_id: 1,
             document_epoch: 1,
             url: url.to_owned(),
+            posted: false,
         })
     }
 

@@ -5,11 +5,14 @@ mod advanced;
 mod bookmarks_history;
 mod downloads;
 mod envelope;
+mod form_resend;
 mod groups_workspaces;
 mod idempotency;
 mod interaction;
+mod load_failure;
 mod navigation;
 mod page_area;
+mod page_history;
 mod page_windows;
 mod permissions;
 mod presentation;
@@ -32,10 +35,12 @@ pub use envelope::{
     ActorContext, BrowserCommandService, CloseTabResult, ExecOptions, NavCommandResult,
     TabCommandResult,
 };
+pub(crate) use form_resend::SentForm;
 pub use groups_workspaces::UpdateTabGroupParams;
 pub(crate) use groups_workspaces::{TAB_GROUPS_URI, WORKSPACES_URI};
 pub use idempotency::{COMMAND_IDEMPOTENCY_CAPACITY, CommandIdempotencyStore};
-pub(crate) use navigation::NavKind;
+pub(crate) use navigation::{MAX_SCRIPT_REDIRECTS, NavKind};
+pub(crate) use page_history::take_history_news;
 pub use permissions::PermissionSummary;
 pub use presentation::{AttachPresentationResult, DetachPresentationResult, PresentationMode};
 pub(crate) use privacy_creds::{COOKIES_URI, CREDENTIALS_URI};

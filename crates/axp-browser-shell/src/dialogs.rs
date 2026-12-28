@@ -272,24 +272,25 @@ impl ModalDialogState {
 
     /// Handle `Enter` on the active dialog.
     ///
-    /// For non-`Normal` safety levels (`Destructive`, `Financial`, `AgentApproval`),
-    /// returns `None` unless focus is explicitly on the Primary button (`field_count + 1`).
+    /// A confirmed dialog stays open, so that its action can read the fields. The action closes it.
+    ///
+    /// Cancels when focus is on the Cancel button. For non-`Normal` safety levels
+    /// (`Destructive`, `Financial`, `AgentApproval`), returns `None` while focus is on a field, so
+    /// only the Primary button (`field_count + 1`) confirms.
     pub fn handle_enter(&mut self) -> Option<DialogOutcome> {
         let spec = dialog_spec(self.active_id.as_deref()?)?;
         let safety = self.safety_override.unwrap_or(spec.safety);
         let cancel_idx = spec.fields.len();
         let primary_idx = cancel_idx + 1;
 
-        if safety != DialogSafety::Normal && self.focused_index != primary_idx {
-            return None;
-        }
         if self.focused_index == cancel_idx {
             self.close();
             return Some(DialogOutcome::Cancelled);
         }
-        let id = self.active_id.take()?;
-        self.focused_index = 0;
-        self.safety_override = None;
+        if safety != DialogSafety::Normal && self.focused_index != primary_idx {
+            return None;
+        }
+        let id = self.active_id.clone()?;
         Some(DialogOutcome::Confirmed {
             id,
             target_route: spec.target_route.to_owned(),
@@ -597,7 +598,7 @@ mod tests {
 
     #[test]
     fn all_60_dialog_ids_resolve() {
-        assert_eq!(DIALOG_IDS.len(), 60);
+        assert_eq!(DIALOG_IDS.len(), 61);
         for &id in DIALOG_IDS {
             let spec = dialog_spec(id);
             assert!(spec.is_some(), "missing spec for dialog id: {id}");
@@ -648,10 +649,11 @@ mod tests {
             let mut state = ModalDialogState::new();
             assert!(state.open(id));
             assert_eq!(state.focused_index(), spec.fields.len());
-            assert_eq!(state.handle_enter(), None);
-            assert!(state.is_open());
+            assert_eq!(state.handle_enter(), Some(DialogOutcome::Cancelled));
+            assert!(!state.is_open());
 
             // Explicitly moving focus to Primary allows confirmation.
+            assert!(state.open(id));
             state.focus_next();
             assert_eq!(state.focused_index(), spec.fields.len() + 1);
             let outcome = state.handle_enter();
@@ -662,7 +664,8 @@ mod tests {
                     target_route: spec.target_route.to_owned(),
                 })
             );
-            assert!(!state.is_open());
+            // The action of the dialog closes it, after it reads which dialog it is.
+            assert_eq!(state.active_id(), Some(id));
         }
     }
 
@@ -673,8 +676,8 @@ mod tests {
             assert!(state.open("confirm"));
             state.set_safety_override(safety);
             assert_eq!(state.focused_index(), 0);
-            assert_eq!(state.handle_enter(), None);
-            assert!(state.is_open());
+            assert_eq!(state.handle_enter(), Some(DialogOutcome::Cancelled));
+            assert!(!state.is_open());
         }
     }
 

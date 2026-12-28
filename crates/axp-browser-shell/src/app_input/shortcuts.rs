@@ -63,6 +63,13 @@ fn digit_index_1_to_9(key: &Key) -> Option<usize> {
     }
 }
 
+/// Return `true` for F5 and Ctrl+F5.
+fn is_reload_key(modifiers: ModifiersState, key: &Key) -> bool {
+    matches!(key, Key::Named(NamedKey::F5))
+        && !modifiers
+            .intersects(ModifiersState::ALT | ModifiersState::SHIFT | ModifiersState::SUPER)
+}
+
 /// Apply an OS-native global shell keyboard shortcut (`Cmd` on macOS, `Ctrl` on Win/Linux).
 pub(crate) fn apply_primary_shortcut(
     state: &mut ShellState,
@@ -82,6 +89,13 @@ pub(crate) fn apply_primary_shortcut(
         return PrimaryShortcutOutcome::Command(ShellControlCommand::SetDevToolsOpen {
             open: state.devtools.open,
         });
+    }
+    if is_reload_key(modifiers, &event.logical_key) {
+        return state
+            .active_tab()
+            .map_or(PrimaryShortcutOutcome::None, |tab| {
+                PrimaryShortcutOutcome::Command(ShellControlCommand::Reload { tab_id: tab.tab_id })
+            });
     }
     if !cfg!(target_os = "macos")
         && modifiers.alt_key()
@@ -434,20 +448,7 @@ pub(crate) fn apply_modal_dialog_key(
             let _ = state.modal_dialog.backspace();
             Some(ChromeControlOutcome::Redraw)
         }
-        Key::Named(NamedKey::Enter) => {
-            let outcome = state.modal_dialog.handle_enter();
-            if matches!(outcome, Some(DialogOutcome::Confirmed { .. })) {
-                let prev_copied = state.last_copied_url.take();
-                let ctrl = apply_modal_dialog_confirm(state);
-                if let Some(ref url) = state.last_copied_url {
-                    clipboard.set_text(url);
-                } else {
-                    state.last_copied_url = prev_copied;
-                }
-                return Some(ctrl);
-            }
-            Some(ChromeControlOutcome::Redraw)
-        }
+        Key::Named(NamedKey::Enter) => Some(press_enter_in_dialog(state, clipboard)),
         _ => {
             if modifiers.control_key() || modifiers.super_key() || modifiers.alt_key() {
                 return Some(ChromeControlOutcome::None);
@@ -470,6 +471,25 @@ pub(crate) fn apply_modal_dialog_key(
             Some(ChromeControlOutcome::None)
         }
     }
+}
+
+/// Press the focused button of the open dialog.
+pub(crate) fn press_enter_in_dialog(
+    state: &mut ShellState,
+    clipboard: &mut dyn ClipboardBackend,
+) -> ChromeControlOutcome {
+    let outcome = state.modal_dialog.handle_enter();
+    if !matches!(outcome, Some(DialogOutcome::Confirmed { .. })) {
+        return ChromeControlOutcome::Redraw;
+    }
+    let prev_copied = state.last_copied_url.take();
+    let control = apply_modal_dialog_confirm(state);
+    if let Some(ref url) = state.last_copied_url {
+        clipboard.set_text(url);
+    } else {
+        state.last_copied_url = prev_copied;
+    }
+    control
 }
 
 /// Handle a key event while a popover menu stack is open.
@@ -720,6 +740,50 @@ mod tests {
             state.last_copied_url.as_deref(),
             Some("https://example.com/dashboard")
         );
+    }
+
+    #[test]
+    fn enter_in_a_dialog_does_what_its_button_does() {
+        let mut state = ShellState::new_host_backed();
+        let tab = (9, "Example".to_owned(), "https://example.com".to_owned());
+        state.reconcile_host_tabs(&[tab], Some(9));
+        let mut clip = MemoryClipboard::new();
+        let resend = ShellControlCommand::ResendForm {
+            tab_id: 9,
+            delta: 0,
+            form: 1,
+        };
+        state.form_resend = Some(resend.clone());
+        assert!(state.modal_dialog.open("resend-form"));
+        // Cancel has the focus, so Enter does not send the form.
+        let outcome = press_enter_in_dialog(&mut state, &mut clip);
+        assert_eq!(outcome, ChromeControlOutcome::Redraw);
+
+        state.modal_dialog.open("resend-form");
+        state.modal_dialog.focus_next();
+        let outcome = press_enter_in_dialog(&mut state, &mut clip);
+        assert_eq!(outcome, ChromeControlOutcome::Command(resend));
+        assert!(!state.modal_dialog.is_open());
+
+        state.modal_dialog.open("bookmark");
+        let outcome = press_enter_in_dialog(&mut state, &mut clip);
+        assert!(
+            matches!(outcome, ChromeControlOutcome::Command(_)),
+            "{outcome:?}"
+        );
+        assert!(!state.modal_dialog.is_open());
+    }
+
+    #[test]
+    fn f5_reloads_with_and_without_ctrl() {
+        let f5 = Key::Named(NamedKey::F5);
+        assert!(is_reload_key(ModifiersState::empty(), &f5));
+        assert!(is_reload_key(ModifiersState::CONTROL, &f5));
+        assert!(!is_reload_key(ModifiersState::ALT, &f5));
+        assert!(!is_reload_key(
+            ModifiersState::empty(),
+            &Key::Named(NamedKey::F6)
+        ));
     }
 
     #[test]

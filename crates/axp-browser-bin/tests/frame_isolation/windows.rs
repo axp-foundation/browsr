@@ -33,7 +33,7 @@ function onPress(run) {
 }
 "#;
 
-fn page(script: &str) -> (String, Vec<(String, String)>, String) {
+pub(super) fn page(script: &str) -> (String, Vec<(String, String)>, String) {
     let headers = vec![("Content-Type".to_owned(), "text/html".to_owned())];
     let body = format!(
         "<!doctype html><body style='margin:0'><div id=press \
@@ -43,21 +43,21 @@ fn page(script: &str) -> (String, Vec<(String, String)>, String) {
     ("200 OK".to_owned(), headers, body)
 }
 
-struct Browser {
-    state: Arc<BrowserServerState<MultiProcessEngine>>,
+pub(super) struct Browser {
+    pub(super) state: Arc<BrowserServerState<MultiProcessEngine>>,
     live_loop: JoinHandle<()>,
     shutdown: watch::Sender<bool>,
     server: JoinHandle<()>,
-    base: String,
-    first_tab: u64,
+    pub(super) base: String,
+    pub(super) first_tab: u64,
 }
 
 impl Browser {
     /// Open the page `/` whose script is `opener`. Every other path has the script `popup`.
     ///
     /// The page `/isolated` also has `Cross-Origin-Opener-Policy: same-origin`.
-    async fn start(opener: &'static str, popup: &'static str) -> Self {
-        let (base, _, server) = spawn_http_router_headers(move |path, _| {
+    pub(super) async fn start(opener: &'static str, popup: &'static str) -> Self {
+        Self::serve(move |path, _| {
             if path == "/" {
                 return page(opener);
             }
@@ -70,7 +70,15 @@ impl Browser {
             }
             reply
         })
-        .await;
+        .await
+    }
+
+    /// Open the page `/` of a server that answers each path and request with `handler`.
+    pub(super) async fn serve<F>(handler: F) -> Self
+    where
+        F: Fn(String, String) -> (String, Vec<(String, String)>, String) + Send + Sync + 'static,
+    {
+        let (base, _, server) = spawn_http_router_headers(handler).await;
         let engine = MultiProcessEngine::new(ChildRendererConfig {
             binary: env!("CARGO_BIN_EXE_axp-browser").into(),
             sandbox: false,
@@ -103,7 +111,7 @@ impl Browser {
         }
     }
 
-    async fn press(&self) {
+    pub(super) async fn press(&self) {
         let (x, y, button) = (50, 50, 0);
         for event in [
             WireInputEvent::PointerDown { x, y, button },
@@ -143,7 +151,7 @@ impl Browser {
     }
 
     /// Wait until the script of the page in `tab_id` put `text` under `id`.
-    async fn expect_text(&self, tab_id: u64, id: &str, text: &str) {
+    pub(super) async fn expect_text(&self, tab_id: u64, id: &str, text: &str) {
         let expected = format!("{id}={text}");
         let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
         let mut texts = Vec::new();
@@ -172,7 +180,7 @@ impl Browser {
         tabs[count - 1]
     }
 
-    async fn stop(self) {
+    pub(super) async fn stop(self) {
         let tabs = self.tabs();
         let _ = self.shutdown.send(true);
         let _ = self.live_loop.await;

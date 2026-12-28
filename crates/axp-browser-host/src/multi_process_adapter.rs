@@ -320,6 +320,27 @@ impl EngineAdapter for MultiProcessEngine {
         .await
     }
 
+    async fn page_history(
+        &self,
+        frame_id: u64,
+        document_epoch: u64,
+        select: Option<u32>,
+    ) -> Result<Vec<axp_browser_ipc::WireHistoryStep>, HostError> {
+        let (_, route) = self.route_for_frame(frame_id).await?;
+        EngineAdapter::page_history(
+            route.renderer.as_ref(),
+            route.child_frame_id,
+            document_epoch,
+            select,
+        )
+        .await
+    }
+
+    async fn set_history_context(&self, tab_id: u64, context: axp_browser_ipc::WireHistoryContext) {
+        let mut state = self.state.lock().await;
+        state.windows.set_history(tab_id, context);
+    }
+
     async fn open_window_context(
         &self,
         tab_id: u64,

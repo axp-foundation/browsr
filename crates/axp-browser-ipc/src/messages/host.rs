@@ -263,6 +263,15 @@ pub enum HostToRenderer {
         /// Parent frame identifier.
         frame_id: u64,
     },
+    /// Take the history steps that the page `frame_id` did not report yet.
+    PageHistory {
+        /// Root frame of the page.
+        frame_id: u64,
+        /// Document that the request is about. Another document keeps its steps.
+        document_epoch: u64,
+        /// Entry of the document that the page moves to first.
+        select: Option<u32>,
+    },
     /// Navigate an existing frame to a new URL.
     Navigate {
         /// Host-assigned tab identifier.

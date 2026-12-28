@@ -1,7 +1,7 @@
 //! Handlers for `browser.navigate` (URL + session history) and `browser.tabs`
 //! (`list`, `switch`, `new`), delegating to [`BrowserServerState::commands`].
 
-use axp_browser_proto::{BROWSER_NAVIGATE, BROWSER_TABS};
+use axp_browser_proto::{BROWSER_ACT, BROWSER_NAVIGATE, BROWSER_TABS};
 use axp_core::{Error as AxpError, InProcessOutput};
 use serde_json::{Value, json};
 
@@ -22,6 +22,7 @@ pub(crate) async fn handle_navigate<A: EngineAdapter + 'static>(
     let raw_url = optional_str(params, "url")?;
     let history_action = optional_str(params, "history")?;
     let dry_run = optional_bool(params, "dry_run")?.unwrap_or(false);
+    let resubmit = optional_bool(params, "resubmit")?.unwrap_or(false);
     let tab = state.get_tab(tab_id).await.map_err(map_host_err)?;
     state
         .subsystems()
@@ -38,7 +39,24 @@ pub(crate) async fn handle_navigate<A: EngineAdapter + 'static>(
         (None, None) => {
             return Err(invalid_params("provide either `url` or `history`"));
         }
+        (Some(_), None) if resubmit => {
+            return Err(invalid_params("`resubmit` works with `history` only"));
+        }
         (Some(url), None) => NavKind::Push(url),
+        (None, Some(action @ ("back" | "forward" | "reload"))) if resubmit => {
+            state
+                .subsystems()
+                .check_agent_capability(state.active_session_id(), &tab.profile_id, BROWSER_ACT)
+                .map_err(map_host_err)?;
+            NavKind::Resend {
+                delta: match action {
+                    "back" => -1,
+                    "forward" => 1,
+                    _ => 0,
+                },
+                form: None,
+            }
+        }
         (None, Some("back")) => NavKind::Back,
         (None, Some("forward")) => NavKind::Forward,
         (None, Some("reload")) => NavKind::Reload,
@@ -406,4 +424,68 @@ async fn handle_tabs_close_extra<A: EngineAdapter + 'static>(
         "closed_count": closed_ids.len(),
         "dry_run": opts.dry_run,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use axp_browser_ipc::{WireFormPost, WireNavigation};
+    use axp_browser_proto::AgentGrantScope;
+
+    use super::*;
+    use crate::in_process_adapter::InProcessTestAdapter;
+
+    #[tokio::test]
+    async fn a_form_goes_out_again_only_with_resubmit() {
+        let state = BrowserServerState::new(Arc::new(InProcessTestAdapter::new())).expect("state");
+        let url = "https://a.test/sent";
+        let options = ExecOptions::default();
+        let tab = state
+            .commands()
+            .create_tab(&ActorContext::Human, 1, None, url, &options)
+            .await
+            .expect("tab");
+        let mut request = WireNavigation::get(url);
+        request.post = Some(WireFormPost {
+            content_type: "text/plain".to_owned(),
+            body: b"item=book".to_vec(),
+        });
+        state
+            .tab_history
+            .lock()
+            .expect("history")
+            .remember_form(tab.tab_id, Arc::new(request));
+
+        let allow = |capabilities: &[&str]| {
+            let mut scope = AgentGrantScope::default();
+            scope.allowed_profiles.insert(tab.profile_id.clone());
+            scope.capabilities = capabilities.iter().map(ToString::to_string).collect();
+            let grants = state.subsystems().agent_grants().lock().expect("grants");
+            grants.grant_session(state.active_session_id(), scope);
+        };
+        allow(&[BROWSER_NAVIGATE]);
+        let navigate = async |params: Value| handle_navigate(&state, &params).await;
+        for dry_run in [true, false] {
+            let params = json!({"tab_id": tab.tab_id, "history": "reload", "dry_run": dry_run});
+            let Err(AxpError::InvalidParams { reason }) = navigate(params).await else {
+                panic!("a reload without consent stops");
+            };
+            assert!(
+                reason.contains(r#"`history: "reload"` and `resubmit: true`"#),
+                "{reason}"
+            );
+        }
+        let agreed = json!({"tab_id": tab.tab_id, "history": "reload", "resubmit": true});
+        let refused = navigate(agreed.clone()).await.expect_err("no right to act");
+        assert!(refused.to_string().contains(BROWSER_ACT), "{refused}");
+        allow(&[BROWSER_NAVIGATE, BROWSER_ACT]);
+        // The test engine cannot send a form, but it gets one.
+        let sent = navigate(agreed).await.expect_err("no POST support");
+        assert!(sent.to_string().contains("cannot send the form"), "{sent}");
+
+        let address = json!({"tab_id": tab.tab_id, "url": url, "resubmit": true});
+        let refused = navigate(address).await;
+        assert!(matches!(refused, Err(AxpError::InvalidParams { .. })));
+    }
 }

@@ -226,6 +226,7 @@ pub(super) fn commit_navigation_frame(frame: &mut FrameState, commit: Navigation
     frame.replay_local_storage = commit.replay_local_storage;
     frame.replay_session_storage = commit.replay_session_storage;
     frame.session_storage = commit.session_storage;
+    super::history_steps::begin_history(frame);
 }
 
 pub(super) fn append_module_url_hints(

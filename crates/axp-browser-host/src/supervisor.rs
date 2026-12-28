@@ -547,6 +547,24 @@ impl EngineAdapter for SupervisedRenderer {
         self.record_if_transport_error(call_gen, result).await
     }
 
+    async fn page_history(
+        &self,
+        frame_id: u64,
+        document_epoch: u64,
+        select: Option<u32>,
+    ) -> Result<Vec<axp_browser_ipc::WireHistoryStep>, HostError> {
+        let (call_gen, adapter) = self.current_adapter().await?;
+        let result =
+            EngineAdapter::page_history(adapter.as_ref(), frame_id, document_epoch, select).await;
+        self.record_if_transport_error(call_gen, result).await
+    }
+
+    async fn set_history_context(&self, tab_id: u64, context: axp_browser_ipc::WireHistoryContext) {
+        if let Ok((_, adapter)) = self.current_adapter().await {
+            EngineAdapter::set_history_context(adapter.as_ref(), tab_id, context).await;
+        }
+    }
+
     async fn cancel_all_fetches(&self, frame_id: u64) {
         if let Ok((_, adapter)) = self.current_adapter().await {
             EngineAdapter::cancel_all_fetches(adapter.as_ref(), frame_id).await;

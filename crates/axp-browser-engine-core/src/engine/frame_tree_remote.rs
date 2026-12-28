@@ -127,6 +127,7 @@ impl EngineFrameTree {
             by_doc_id,
             by_parent_slot: HashMap::new(),
             next_nested_doc_id: 0,
+            page_scroll: (0.0, 0.0),
             windows: super::related_windows::RelatedWindows::default(),
         }
     }

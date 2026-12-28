@@ -654,7 +654,7 @@ mod tests {
             var io = new IntersectionObserver(function() {}, { threshold: [0, 0.5, 1] });
             io.observe(document.getElementById("box"));
             var recs = io.takeRecords();
-            seen = recs.length === 1 && recs[0].isIntersecting && recs[0].boundingClientRect.width === 100;
+            seen = recs.length === 0;
             [vReq, vEm, vNum, formBad, customBad, formOk, seen, io.thresholds.length].join("|");
             "#,
         );

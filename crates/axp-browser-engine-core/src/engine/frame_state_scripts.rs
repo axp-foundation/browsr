@@ -440,7 +440,10 @@ pub(super) fn apply_turn_side_effects(frame: &mut FrameState, outcome: &JsRunOut
         &outcome.unhandled_rejections,
         MAX_CONSOLE_LOGS,
     );
-    if let Some((x, y)) = outcome.scroll_to {
+    let restored = super::history_steps::follow_history(frame, &outcome.outbound_agent_messages);
+    let scroll_to = outcome.scroll_to.or(restored);
+    if let Some((x, y)) = scroll_to {
+        frame.history_scroll.cancel_restore();
         (frame.viewport.scroll_x, frame.viewport.scroll_y) = (x.max(0.0), y.max(0.0));
     }
     super::input_context::apply_focus_change(frame, &outcome.focus_change);
@@ -479,11 +482,11 @@ pub(super) fn apply_turn_side_effects(frame: &mut FrameState, outcome: &JsRunOut
     if canvas_changed {
         frame.canvas_frames.clone_from(&outcome.canvas_frames);
     }
-    if outcome.dom_mutated || outcome.scroll_to.is_some() {
+    if outcome.dom_mutated || scroll_to.is_some() {
         frame.styles_dirty |= outcome.dom_mutated;
         frame.layout_dirty = true;
     }
-    if outcome.dom_mutated || outcome.scroll_to.is_some() || canvas_changed {
+    if outcome.dom_mutated || scroll_to.is_some() || canvas_changed {
         frame.mutation_seq = frame.mutation_seq.saturating_add(1);
         frame.cursor = frame.cursor.saturating_add(1);
     }

@@ -34,6 +34,28 @@ fn settle_requests(vm: &mut Vm) -> ecmar::EcmaResult<()> {
     Ok(())
 }
 
+/// Tell scripts about a new viewport size and scroll position.
+fn run_viewport_steps(vm: &mut Vm) -> Result<(), CoreEngineError> {
+    crate::js::viewport_events::run_resize_steps(vm)
+        .and_then(|()| crate::js::page_scroll::run_scroll_steps(vm))
+        .map_err(|err| CoreEngineError::Script(err.to_string()))
+}
+
+/// Tell scripts which observed elements came into view or left it.
+fn run_observer_steps(vm: &mut Vm) -> Result<(), CoreEngineError> {
+    crate::js::focus_forms::run_intersection_steps(vm)
+        .map_err(|err| CoreEngineError::Script(err.to_string()))
+}
+
+/// Return when the page needs its next tick.
+fn next_work_due_ms(vm: &mut Vm) -> Option<u64> {
+    next_timer_due_ms(vm)
+        .into_iter()
+        .chain(crate::js::media_playback::next_media_due_ms(vm))
+        .chain(crate::js::page_scroll::has_scroll_events(vm).then_some(0))
+        .min()
+}
+
 fn run_media(vm: &mut Vm) -> Result<(), CoreEngineError> {
     crate::js::media_playback::run_media_turn(vm)
         .map_err(|err| CoreEngineError::Script(err.to_string()))
@@ -171,8 +193,7 @@ impl FrameJsRealm {
                     settle_requests(vm).map_err(|e| CoreEngineError::Script(e.to_string()))?;
                     drain_all_microtasks_watched(shared, vm, Some(&watchdog))?;
                     drain_mutation_observers(vm, Some(&watchdog))?;
-                    crate::js::viewport_events::run_resize_steps(vm)
-                        .map_err(|e| CoreEngineError::Script(e.to_string()))?;
+                    run_viewport_steps(vm)?;
                     drain_all_microtasks_watched(shared, vm, Some(&watchdog))?;
                     run_media(vm)?;
                     drain_all_microtasks_watched(shared, vm, Some(&watchdog))?;
@@ -186,6 +207,8 @@ impl FrameJsRealm {
                         run_media(vm)?;
                         drain_all_microtasks_watched(shared, vm, Some(&watchdog))?;
                     }
+                    run_observer_steps(vm)?;
+                    drain_all_microtasks_watched(shared, vm, Some(&watchdog))?;
                     if let Some(reason) = vm.take_unhandled_rejections().into_iter().next() {
                         return Err(CoreEngineError::Script(format!(
                             "UnhandledPromiseRejection: {reason}"
@@ -197,10 +220,7 @@ impl FrameJsRealm {
                     res,
                     pending_timer_count(vm),
                     pending_raf_count(vm),
-                    next_timer_due_ms(vm)
-                        .into_iter()
-                        .chain(crate::js::media_playback::next_media_due_ms(vm))
-                        .min(),
+                    next_work_due_ms(vm),
                 )
             });
         match self.take_turn_outcome_no_canvas(dom, &mut storage, 0, false) {

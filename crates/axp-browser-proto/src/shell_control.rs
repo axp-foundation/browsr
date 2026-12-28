@@ -170,6 +170,15 @@ pub enum ShellControlCommand {
         /// Target tab identifier.
         tab_id: u64,
     },
+    /// Load a history entry and send its form again (privileged shell only).
+    ResendForm {
+        /// Target tab identifier.
+        tab_id: u64,
+        /// History entry, relative to the current one. `0` is a reload.
+        delta: i32,
+        /// Number of the form that the person agreed to send.
+        form: u64,
+    },
     /// Create a new tab in the active window (privileged shell only).
     CreateTab {
         /// Optional initial URL for the new tab.
@@ -264,6 +273,7 @@ impl ShellControlCommand {
             Self::Back { .. } => "Back",
             Self::Forward { .. } => "Forward",
             Self::Reload { .. } => "Reload",
+            Self::ResendForm { .. } => "ResendForm",
             Self::CreateTab { .. } => "CreateTab",
             Self::CloseTab { .. } => "CloseTab",
             Self::ActivateTab { .. } => "ActivateTab",

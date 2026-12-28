@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use axp_browser_ipc::WireWindowContext;
+use axp_browser_ipc::{WireHistoryContext, WireWindowContext};
 
 use crate::process_pool::origin_from_url;
 
@@ -119,6 +119,11 @@ impl WindowContexts {
         }
     }
 
+    /// Set the place in the session history for the next document of `tab_id`.
+    pub(crate) fn set_history(&mut self, tab_id: u64, history: WireHistoryContext) {
+        self.0.entry(tab_id).or_default().context.history = history;
+    }
+
     /// Return the context for the document at `url`, and record its opener policy.
     pub(crate) fn commit(&mut self, tab_id: u64, url: &str, policy: &str) -> WireWindowContext {
         let tab = self.0.entry(tab_id).or_default();
@@ -134,7 +139,9 @@ impl WindowContexts {
             tab.has_document = true;
             tab.is_popup_start = false;
         }
+        let history = std::mem::take(&mut tab.context.history);
         let mut context = tab.context.clone();
+        context.history = history;
         if let Some(opener) = &mut context.opener {
             let origin = origin_from_url(url);
             opener.url = opener
@@ -177,6 +184,7 @@ mod tests {
             }),
             name: String::new(),
             opened_by_page: true,
+            ..WireWindowContext::default()
         };
         contexts.open(2, Some(1), context);
         assert!(contexts.commit(2, "about:blank", "").opener.is_some());
@@ -210,6 +218,7 @@ mod tests {
             }),
             name: String::new(),
             opened_by_page: true,
+            ..WireWindowContext::default()
         };
         contexts.open(2, None, context);
         let url = |context: WireWindowContext| context.opener.and_then(|opener| opener.url);

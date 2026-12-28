@@ -559,7 +559,7 @@ pub(super) fn dispatch_content_pane_button(
 ) -> (bool, Vec<axp_browser_proto::ShellControlCommand>) {
     let on_internal = state
         .active_tab()
-        .is_some_and(|t| crate::internal_pages::is_internal_url(&t.url));
+        .is_some_and(|t| crate::internal_pages::is_internal_url(t.shown_url()));
     let (mut redraw, mut commands) = (false, Vec::new());
     if button_state == winit::event::ElementState::Pressed
         && button == winit::event::MouseButton::Left

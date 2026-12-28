@@ -187,6 +187,7 @@ impl CanceledTargets {
             | ShellControlCommand::Back { tab_id }
             | ShellControlCommand::Forward { tab_id }
             | ShellControlCommand::Reload { tab_id }
+            | ShellControlCommand::ResendForm { tab_id, .. }
             | ShellControlCommand::ActivateTab { tab_id }
             | ShellControlCommand::SetZoom { tab_id, .. } => self.closed_tabs.contains(tab_id),
             ShellControlCommand::SetSitePermission {

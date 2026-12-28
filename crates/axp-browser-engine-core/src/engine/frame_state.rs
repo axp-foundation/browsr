@@ -143,9 +143,17 @@ pub(super) struct FrameState {
     pub(super) font_wait_ticks: u8,
     /// Whether the `autofocus` attribute has no effect any more.
     pub(super) autofocus_done: bool,
+    /// Scroll positions of the history entries of this document.
+    pub(super) history_scroll: super::history_steps::HistoryScroll,
 }
 
 impl FrameState {
+    /// Hand the frame tree to a script turn, with the current scroll position of the page.
+    pub(super) fn take_frame_tree(&mut self) -> EngineFrameTree {
+        self.frame_tree.page_scroll = (self.viewport.scroll_x, self.viewport.scroll_y);
+        std::mem::take(&mut self.frame_tree)
+    }
+
     pub(super) fn reset_js_realm(&mut self) {
         self.js_epoch = self.document_epoch;
         if let Some(actor) = self.js_actor.as_mut() {
@@ -155,6 +163,7 @@ impl FrameState {
         self.canvas_frames.clear();
         self.pending_navigation = None;
         self.queued_agent_messages.clear();
+        self.history_scroll = super::history_steps::HistoryScroll::default();
         self.queued_fetches.clear();
         self.renavigated_iframes.clear();
         self.subresource_scan = None;
@@ -229,6 +238,13 @@ impl FrameState {
     }
 
     pub(crate) fn ensure_layout_fresh(&mut self) {
+        self.refresh_layout();
+        if super::history_steps::restore_scroll(self) {
+            self.refresh_layout();
+        }
+    }
+
+    fn refresh_layout(&mut self) {
         if self.try_reuse_shared_layout() {
             return;
         }
@@ -301,7 +317,7 @@ pub(super) fn take_frame_turn(
         local_storage: std::mem::take(local_storage),
         session_storage: std::mem::take(&mut frame.session_storage),
         child_frames: std::mem::take(&mut frame.child_frames),
-        frame_tree: std::mem::take(&mut frame.frame_tree),
+        frame_tree: frame.take_frame_tree(),
         layout_resources: frame.layout_resources(),
         shared_layout: None,
         font_faces: None,

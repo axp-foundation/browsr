@@ -599,6 +599,10 @@ fn register_navigate<A: EngineAdapter + 'static>(
             "tab_id": { "type": "integer", "minimum": 1 },
             "url": { "type": "string" },
             "history": { "type": "string", "enum": ["back", "forward", "reload"] },
+            "resubmit": {
+                "type": "boolean",
+                "description": "Send the form of the page again when the history step needs that."
+            },
             "expected_revision": { "type": "integer", "minimum": 0 },
             "idempotency_key": { "type": "string", "minLength": 1 },
             "dry_run": { "type": "boolean" }
@@ -609,7 +613,7 @@ fn register_navigate<A: EngineAdapter + 'static>(
     builder.capability_with_meta(
         BROWSER_NAVIGATE,
         "Navigate an existing open browser tab to a new URL or step its session history.",
-        "browser.navigate(tab_id: integer, url?: string, history?: string, idempotency_key?: string, expected_revision?: integer, dry_run?: boolean): object",
+        "browser.navigate(tab_id: integer, url?: string, history?: string, resubmit?: boolean, idempotency_key?: string, expected_revision?: integer, dry_run?: boolean): object",
         schema,
         None,
         Some(mutating_ann()),

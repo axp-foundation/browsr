@@ -5,10 +5,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::adapter::{EngineAdapter, FrameTickResult};
+use crate::commands::MAX_SCRIPT_REDIRECTS;
 use crate::error::HostError;
 use crate::live_loop::{
-    BACKGROUND_TAB_INTERVAL_MS, FOREGROUND_RAF_INTERVAL_MS, LiveBgEvent, LiveTabScheduler,
-    TabFrameUpdate,
+    BACKGROUND_TAB_INTERVAL_MS, FOREGROUND_RAF_INTERVAL_MS, HistoryNavKind, LiveBgEvent,
+    LiveTabScheduler, TabFrameUpdate,
 };
 use crate::server::TabRecord;
 use crate::window_message::WindowMessage;
@@ -242,9 +243,27 @@ impl<A: EngineAdapter + 'static> LiveTabScheduler<A> {
     pub(crate) async fn apply_window_messages(
         &mut self,
         tab: &TabRecord,
-        messages: Vec<WindowMessage>,
+        mut messages: Vec<WindowMessage>,
     ) {
         let state = Arc::clone(&self.state);
+        let news = crate::commands::take_history_news(&mut messages);
+        if let Some(delta) = news.go {
+            self.spawn_page_history_move(tab.tab_id, delta);
+        }
+        if news.has_steps {
+            let (state, tab) = (Arc::clone(&state), tab.clone());
+            let events = self.bg_tx.clone();
+            // The page can be busy, and the other tabs do not wait for it.
+            tokio::spawn(async move {
+                if let Some(delta) = state.commands().follow_page_history(&tab).await.go {
+                    let tab_id = tab.tab_id;
+                    let _ = events.send(LiveBgEvent::HistoryMove { tab_id, delta });
+                }
+            });
+        }
+        if messages.is_empty() {
+            return;
+        }
         let navigations = state.commands().handle_window_messages(tab, messages).await;
         for (tab_id, request) in navigations {
             let state = Arc::clone(&self.state);
@@ -264,6 +283,17 @@ impl<A: EngineAdapter + 'static> LiveTabScheduler<A> {
         }
         // Another tab can be closed now.
         self.sync_tabs().await;
+    }
+
+    /// Move `tab_id` to another entry of its history, because its page asked for that.
+    pub(crate) fn spawn_page_history_move(&mut self, tab_id: u64, delta: i32) {
+        let allowed = self.state.tab_history.lock().is_ok_and(|mut history| {
+            history.target(tab_id, delta).is_some()
+                && history.try_consume_script_redirect(tab_id, MAX_SCRIPT_REDIRECTS)
+        });
+        if allowed {
+            self.spawn_history_navigation(tab_id, HistoryNavKind::Go(delta));
+        }
     }
 
     /// Return the signal that a tab outside the current turn needs [`Self::sync_tabs`].

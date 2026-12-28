@@ -153,6 +153,14 @@ fn handle_navigation_control<A: EngineAdapter + 'static>(
             ctx.scheduler
                 .spawn_history_navigation(tab_id, HistoryNavKind::Forward);
         }
+        ShellControlCommand::ResendForm {
+            tab_id,
+            delta,
+            form,
+        } => {
+            ctx.scheduler
+                .spawn_history_navigation(tab_id, HistoryNavKind::Resend { delta, form });
+        }
         ShellControlCommand::Reload { tab_id } => {
             ctx.state
                 .prompt_coordinator()
@@ -660,7 +668,8 @@ async fn handle_tab_control<A: EngineAdapter + 'static>(
         ShellControlCommand::Navigate { .. }
         | ShellControlCommand::Back { .. }
         | ShellControlCommand::Forward { .. }
-        | ShellControlCommand::Reload { .. } => handle_navigation_control(command, &mut ctx),
+        | ShellControlCommand::Reload { .. }
+        | ShellControlCommand::ResendForm { .. } => handle_navigation_control(command, &mut ctx),
         ShellControlCommand::OpenExternalUrl { .. }
         | ShellControlCommand::CreateTab { .. }
         | ShellControlCommand::CloseTab { .. }

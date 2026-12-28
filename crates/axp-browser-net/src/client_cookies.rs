@@ -89,6 +89,7 @@ pub(super) fn cached_network_response(
         tls_summary: None,
         clear_site_data: None,
         referrer,
+        posted: false,
     }
 }
 

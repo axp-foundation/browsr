@@ -11,8 +11,8 @@ use winit::window::{CursorIcon, Window, WindowId};
 
 use axp_browser_present::{DamageRect, ViewerInputEvent};
 use axp_browser_proto::{
-    CrashKind, CrashReport, CursorKind, HostEvent, LastTabCloseBehavior, ShellControlCommand,
-    sanitize_report_url,
+    CrashKind, CrashReport, CursorKind, DownloadProgressEvent, HostEvent, LastTabCloseBehavior,
+    ShellControlCommand, sanitize_report_url,
 };
 
 use crate::a11y::{A11yActionOutcome, translate_a11y_action};
@@ -119,7 +119,7 @@ pub(crate) fn apply_user_event(
         } => {
             let active_is_web = state
                 .active_tab()
-                .is_some_and(|t| !crate::internal_pages::is_internal_url(&t.url));
+                .is_some_and(|t| !crate::internal_pages::is_internal_url(t.shown_url()));
             if !rgba.is_empty() && active_is_web {
                 let was_invalid = !*web_pane_valid;
                 *latest_web_frame = Some((width, height, damage, rgba));
@@ -139,9 +139,12 @@ pub(crate) fn apply_user_event(
             UserEventOutcome::Redraw { a11y_dirty: false }
         }
         ShellUserEvent::HostEvent(host_event) => {
-            let prev_active = state
-                .active_tab()
-                .map(|t| (t.tab_id, crate::internal_pages::is_internal_url(&t.url)));
+            let prev_active = state.active_tab().map(|t| {
+                (
+                    t.tab_id,
+                    crate::internal_pages::is_internal_url(t.shown_url()),
+                )
+            });
             let outcome = apply_host_event(
                 host_event,
                 state,
@@ -149,9 +152,12 @@ pub(crate) fn apply_user_event(
                 pending_commands,
                 host_revision,
             );
-            let next_active = state
-                .active_tab()
-                .map(|t| (t.tab_id, crate::internal_pages::is_internal_url(&t.url)));
+            let next_active = state.active_tab().map(|t| {
+                (
+                    t.tab_id,
+                    crate::internal_pages::is_internal_url(t.shown_url()),
+                )
+            });
             let tab_changed_or_non_web = match (prev_active, next_active) {
                 (_, None) => true,
                 (_, Some((_, true))) => true,
@@ -199,16 +205,7 @@ fn apply_host_event(
 ) -> UserEventOutcome {
     match host_event {
         HostEvent::DownloadUpdated(ev) => {
-            let entry = DownloadEntry::from_progress_event(&ev);
-            if let Some(existing) = state.downloads.iter_mut().find(|d| d.id == ev.id) {
-                *existing = entry;
-            } else {
-                state.downloads.push(entry);
-                if state.downloads.len() > MAX_DOWNLOAD_ENTRIES {
-                    let excess = state.downloads.len() - MAX_DOWNLOAD_ENTRIES;
-                    state.downloads.drain(0..excess);
-                }
-            }
+            record_download(state, &ev);
             *chrome_dirty = true;
             UserEventOutcome::Redraw { a11y_dirty: false }
         }
@@ -282,6 +279,17 @@ fn apply_host_event(
         HostEvent::CursorChanged { cursor, .. } => {
             UserEventOutcome::CursorChanged(cursor_kind_to_icon(cursor))
         }
+        HostEvent::FormResendNeeded {
+            tab_id,
+            delta,
+            form,
+        } => {
+            if !ask_about_form(state, tab_id, delta, form) {
+                return UserEventOutcome::None;
+            }
+            *chrome_dirty = true;
+            UserEventOutcome::Redraw { a11y_dirty: true }
+        }
         HostEvent::TextCopied { text, is_last } => {
             state.incoming_copy.push_str(&text);
             if is_last {
@@ -291,6 +299,33 @@ fn apply_host_event(
             }
         }
     }
+}
+
+fn record_download(state: &mut ShellState, event: &DownloadProgressEvent) {
+    let entry = DownloadEntry::from_progress_event(event);
+    if let Some(existing) = state.downloads.iter_mut().find(|d| d.id == event.id) {
+        *existing = entry;
+        return;
+    }
+    state.downloads.push(entry);
+    let excess = state.downloads.len().saturating_sub(MAX_DOWNLOAD_ENTRIES);
+    state.downloads.drain(0..excess);
+}
+
+/// Open the dialog that asks whether the form of `tab_id` goes out again.
+///
+/// Return `false` when another tab is in front, or another dialog is open.
+fn ask_about_form(state: &mut ShellState, tab_id: u64, delta: i32, form: u64) -> bool {
+    let is_shown = state.active_tab().is_some_and(|tab| tab.tab_id == tab_id);
+    if !is_shown || state.modal_dialog.is_open() {
+        return false;
+    }
+    state.form_resend = Some(ShellControlCommand::ResendForm {
+        tab_id,
+        delta,
+        form,
+    });
+    state.modal_dialog.open("resend-form")
 }
 
 fn record_renderer_crash(
@@ -842,6 +877,45 @@ mod tests {
         assert_eq!(send("one ", false), UserEventOutcome::None);
         assert_eq!(send("two", true), copy("one two"));
         assert_eq!(send("three", true), copy("three"));
+    }
+
+    #[test]
+    fn a_form_goes_out_again_only_after_the_dialog_is_confirmed() {
+        use crate::shell::control_hit::{ChromeControlOutcome, apply_modal_dialog_confirm};
+        let first = 10;
+        let url = "https://a.test/sent".to_owned();
+        let mut state = ShellState::new("default", Some(&url));
+        state.apply_host_tab_sync(&[(first, "Sent".to_owned(), url)], Some(first));
+        let mut pending = PendingCommandTracker::default();
+        let mut ask = |state: &mut ShellState, tab_id| {
+            let event = HostEvent::FormResendNeeded {
+                tab_id,
+                delta: -1,
+                form: 5,
+            };
+            apply_host_event(event, state, &mut false, &mut pending, &mut 0)
+        };
+        assert_eq!(ask(&mut state, first + 1), UserEventOutcome::None);
+        assert!(!state.modal_dialog.is_open());
+
+        let shown = UserEventOutcome::Redraw { a11y_dirty: true };
+        assert_eq!(ask(&mut state, first), shown);
+        assert_eq!(state.modal_dialog.active_id(), Some("resend-form"));
+        // The dialog opens on Cancel, so Enter alone does not send the form.
+        let cancelled = Some(crate::dialogs::DialogOutcome::Cancelled);
+        assert_eq!(state.modal_dialog.handle_enter(), cancelled);
+        assert_eq!(ask(&mut state, first), shown);
+
+        let command = ShellControlCommand::ResendForm {
+            tab_id: first,
+            delta: -1,
+            form: 5,
+        };
+        assert_eq!(
+            apply_modal_dialog_confirm(&mut state),
+            ChromeControlOutcome::Command(command)
+        );
+        assert!(!state.modal_dialog.is_open() && state.form_resend.is_none());
     }
 
     #[test]

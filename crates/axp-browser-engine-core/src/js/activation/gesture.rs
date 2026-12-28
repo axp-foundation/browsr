@@ -80,6 +80,8 @@ pub(crate) enum UserEvent {
     Focus,
     /// The document of the element loses the focus.
     Blur,
+    /// The page moves to the entry `key` of its own session history.
+    Traverse { key: u32 },
 }
 
 impl UserEvent {
@@ -116,6 +118,7 @@ impl UserEvent {
             }
             Self::Focus => any_handler(&["focus", "focusin"]),
             Self::Blur => any_handler(&["blur", "focusout", "change"]),
+            Self::Traverse { .. } => false,
         }
     }
 }
@@ -176,6 +179,9 @@ pub(crate) fn deliver(vm: &mut Vm, target: ElementHandle, event: &UserEvent) -> 
         }
         UserEvent::Focus => focus_element(vm, &target).map(|()| false),
         UserEvent::Blur => blur_document(vm, target.doc_id).map(|()| false),
+        UserEvent::Traverse { key } => {
+            crate::js::history::traverse_to_key(vm, *key).map(|()| false)
+        }
     }
 }
 

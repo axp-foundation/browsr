@@ -264,6 +264,11 @@ pub enum RendererToHost {
         /// Layout-resolved rectangles of remote OOPIF child iframes.
         rects: Vec<WireOopifRect>,
     },
+    /// Result of `PageHistory`.
+    PageHistorySteps {
+        /// Steps in the order that the page made them.
+        steps: Vec<crate::WireHistoryStep>,
+    },
     /// Result of `QueryDevTools` serialized as JSON.
     DevToolsSnapshot {
         /// Frame identifier queried.

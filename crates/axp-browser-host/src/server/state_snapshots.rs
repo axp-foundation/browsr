@@ -53,7 +53,19 @@ impl<A: EngineAdapter + 'static> BrowserServerState<A> {
             "control_generation": tab.control_generation,
             "can_go_back": view.can_go_back,
             "can_go_forward": view.can_go_forward,
+            "load_error": self.load_error_value(tab.tab_id),
         })
+    }
+
+    /// Describe the load of `tab_id` that failed last. `null` means that its page shows.
+    fn load_error_value(&self, tab_id: u64) -> Value {
+        let Ok(history) = self.tab_history.lock() else {
+            return Value::Null;
+        };
+        history.failure(tab_id).map_or(
+            Value::Null,
+            |(failure, _)| json!({ "kind": failure.kind, "url": failure.url }),
+        )
     }
 
     fn snapshot_tabs_value(&self) -> Value {

@@ -4,9 +4,11 @@
 //! frame of another process shows it. The host carries every message to the other tab.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use axp_browser_ipc::{
-    RendererToHost, WireCrossProcessMessage, WireWindowContext, WireWindowMessage, is_window_id,
+    RendererToHost, WireCrossProcessMessage, WireHistoryContext, WireWindowContext,
+    WireWindowMessage, is_window_id,
 };
 
 use super::agent_pool::CrossAgentMessage;
@@ -29,12 +31,15 @@ pub(crate) struct RelatedWindows {
     opened_by_page: bool,
     /// Windows that this page opened, and whether they still have this page as opener.
     opened: HashMap<u64, bool>,
+    /// Place of this page in the session history of its tab.
+    history: Arc<WireHistoryContext>,
 }
 
 impl EngineFrameTree {
     /// Record how the tab of this page came to be.
     pub(super) fn set_window_context(&mut self, context: WireWindowContext) {
         self.windows.opened_by_page = context.opened_by_page;
+        self.windows.history = Arc::new(context.history);
         if !context.name.is_empty() {
             self.set_name(self.root_frame_id, &context.name);
         }
@@ -81,6 +86,11 @@ impl EngineFrameTree {
                 .get(id)
                 .is_some_and(|node| node.name == name && !node.closed)
         })
+    }
+
+    /// Return the place of this page in the session history of its tab.
+    pub(crate) fn history_context(&self) -> Arc<WireHistoryContext> {
+        Arc::clone(&self.windows.history)
     }
 
     /// Return the window that opened this page.
@@ -130,6 +140,8 @@ impl EngineFrameTree {
             WireWindowMessage::Disown { window_id } => self.disown_window(*window_id),
             WireWindowMessage::Open { .. }
             | WireWindowMessage::CloseSelf
+            | WireWindowMessage::History(_)
+            | WireWindowMessage::HistoryChanged
             | WireWindowMessage::State { .. } => {}
         }
     }
@@ -267,6 +279,7 @@ mod tests {
             }),
             name: "popup".to_owned(),
             opened_by_page: true,
+            history: WireHistoryContext::default(),
         });
         assert_eq!(tree.opener(), Some(opener));
         assert_eq!(tree.name(0), "popup");

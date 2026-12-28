@@ -392,6 +392,7 @@ impl CoreRenderer {
             .frames
             .get_mut(&frame_id)
             .ok_or(CoreEngineError::UnknownFrame(frame_id))?;
+        frame.history_scroll.cancel_restore();
         frame.viewport.scroll_x = (frame.viewport.scroll_x + dx).max(0.0);
         frame.viewport.scroll_y = (frame.viewport.scroll_y + dy).max(0.0);
         frame.layout_dirty = true;

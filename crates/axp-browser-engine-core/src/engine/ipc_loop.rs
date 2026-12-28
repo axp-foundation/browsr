@@ -13,6 +13,19 @@ use crate::error::CoreEngineError;
 use super::renderer::CoreRenderer;
 
 impl CoreRenderer {
+    /// Keep `source` for the next document, and return the text of its page.
+    fn accept_document(
+        &mut self,
+        mut source: axp_browser_ipc::WireDocumentSource,
+        html: Option<String>,
+    ) -> Option<String> {
+        let undecoded = source.undecoded.take();
+        self.document_source = source;
+        undecoded
+            .map(|page| crate::page_text::decode_page(&page.bytes, &page.content_type).into_owned())
+            .or(html)
+    }
+
     /// Perform the renderer IPC handshake and serve requests until transport close.
     pub async fn serve_loop(
         &mut self,
@@ -90,7 +103,7 @@ impl CoreRenderer {
                 idb_seed,
                 source,
             } => {
-                self.document_source = source;
+                let html = self.accept_document(source, html);
                 self.open_url_with_idb(tab_id, &url, html.as_deref(), local_storage_seed, idb_seed)
             }
             HostToRenderer::OpenChildFrame {
@@ -126,6 +139,11 @@ impl CoreRenderer {
                 self.deliver_cross_process_message(frame_id, message)
             }
             HostToRenderer::QueryOopifRects { frame_id } => self.query_oopif_rects(frame_id),
+            HostToRenderer::PageHistory {
+                frame_id,
+                document_epoch,
+                select,
+            } => self.page_history(frame_id, document_epoch, select),
             HostToRenderer::Navigate {
                 tab_id,
                 frame_id,
@@ -135,7 +153,7 @@ impl CoreRenderer {
                 idb_seed,
                 source,
             } => {
-                self.document_source = source;
+                let html = self.accept_document(source, html);
                 self.navigate_with_idb(
                     tab_id,
                     frame_id,

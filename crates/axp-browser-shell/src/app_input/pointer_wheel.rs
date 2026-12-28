@@ -677,7 +677,9 @@ pub(crate) fn apply_chrome_wheel(
         }
         return false;
     }
-    if state.active_tab().is_some_and(|t| is_internal_url(&t.url))
+    if state
+        .active_tab()
+        .is_some_and(|t| is_internal_url(t.shown_url()))
         && layout.is_none_or(|l| l.content.contains(cx, cy))
     {
         scroll.max_offset_px = MAX_INTERNAL_SCROLL_Y;

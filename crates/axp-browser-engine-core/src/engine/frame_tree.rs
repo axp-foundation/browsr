@@ -70,6 +70,8 @@ pub struct EngineFrameTree {
     pub(super) by_doc_id: HashMap<Option<u32>, u64>,
     pub(super) by_parent_slot: HashMap<(Option<u32>, u32), u64>,
     pub(super) next_nested_doc_id: u32,
+    /// Scroll position of the main document, in CSS pixels.
+    pub(crate) page_scroll: (f32, f32),
     /// Windows in other tabs that belong to this page.
     pub(super) windows: super::related_windows::RelatedWindows,
 }
@@ -115,6 +117,7 @@ impl EngineFrameTree {
             by_doc_id,
             by_parent_slot: HashMap::new(),
             next_nested_doc_id: 0,
+            page_scroll: (0.0, 0.0),
             windows: super::related_windows::RelatedWindows::default(),
         }
     }
@@ -361,6 +364,7 @@ impl EngineFrameTree {
             by_doc_id,
             by_parent_slot,
             next_nested_doc_id: self.next_nested_doc_id,
+            page_scroll: (0.0, 0.0),
             windows: self.windows.clone(),
         }
     }

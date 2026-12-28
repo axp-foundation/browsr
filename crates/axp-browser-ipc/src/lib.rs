@@ -12,6 +12,7 @@ mod file_map;
 mod font_slab;
 mod frame;
 #[cfg(unix)]
+mod history_wire;
 mod inherit;
 mod input_wire;
 mod ipc_stream;
@@ -57,6 +58,7 @@ pub use font_slab::{
 };
 pub use frame::{ArchivedHandshake, FrameHeader, Handshake, HandshakeResolver, MessageTag};
 #[cfg(unix)]
+pub use history_wire::{WireHistoryContext, WireHistoryEntry, WireHistoryStep};
 pub use inherit::{
     RENDERER_IPC_FD, adopt_inherited_stream, configure_child_ipc_fd, inheritable_socketpair,
     prepare_inherited_fd3,
@@ -105,7 +107,7 @@ pub use messages_permissions::{
 };
 pub use navigation_wire::{
     ArchivedWireFormPost, ArchivedWireNavigation, WireDocumentSource, WireFormPost, WireNavigation,
-    WireReferrer,
+    WireReferrer, WireUndecodedPage,
 };
 pub use patch_limits::check_patch_limits;
 #[cfg(unix)]

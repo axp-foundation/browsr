@@ -61,7 +61,7 @@ pub(crate) fn install_window_lifecycle_apis(vm: &mut Vm, window: Handle) -> Ecma
 }
 
 /// Return whether the running script belongs to the document of the tab.
-fn is_page(vm: &Vm) -> EcmaResult<bool> {
+pub(crate) fn is_page(vm: &Vm) -> EcmaResult<bool> {
     let doc_id = active_doc_id(vm);
     with_bridge(vm, |st| {
         doc_id.is_none() && st.frame_tree.current_doc_frame_id() == st.frame_tree.root_frame_id()

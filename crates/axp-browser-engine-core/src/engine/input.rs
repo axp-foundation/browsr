@@ -336,6 +336,7 @@ impl InputContext<'_> {
         if to == from {
             return self.outcome(false);
         }
+        frame.history_scroll.cancel_restore();
         (frame.viewport.scroll_x, frame.viewport.scroll_y) = to;
         frame.layout_dirty = true;
         bump_version(frame);

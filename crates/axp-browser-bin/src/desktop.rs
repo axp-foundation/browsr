@@ -7,7 +7,9 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use axp_browser_host::{BrowserServerState, EngineAdapter, LiveTabScheduler, TabFrameUpdate};
+use axp_browser_host::{
+    BrowserServerState, EngineAdapter, LiveBgEvent, LiveTabScheduler, TabFrameUpdate,
+};
 use axp_browser_present::{ViewerInputEvent, validate_canvas_budget};
 use axp_browser_proto::{HostEvent, ShellControlCommand, state_snapshot_bounded};
 use axp_browser_shell::{ShellLaunchConfig, run_desktop_shell};
@@ -393,6 +395,7 @@ async fn stream_frames_to_viewer<A: EngineAdapter + 'static>(
         profile_id,
         apply_update_on_restart: false,
         shown_tab: None,
+        form_questions: HashMap::new(),
     };
     let wake = session.scheduler.wake_signal();
     let mut downloads_open = true;
@@ -401,6 +404,7 @@ async fn stream_frames_to_viewer<A: EngineAdapter + 'static>(
     loop {
         let turn_at = session.scheduler.next_deadline();
         let resize_at = session.area.deadline();
+        session.ask_about_form().await?;
         tokio::select! {
             biased;
             () = wait_for_shutdown(&mut shutdown) => break,
@@ -432,6 +436,7 @@ async fn stream_frames_to_viewer<A: EngineAdapter + 'static>(
                 session.handle_command(command, &downloads, crashes).await;
             }
             Some(event) = session.scheduler.recv_bg_event() => {
+                session.keep_form_question(&event);
                 let updates = Box::pin(session.scheduler.handle_bg_event(event)).await;
                 session.show_updates(&updates);
             }
@@ -455,6 +460,8 @@ struct WindowSession<'a, A: EngineAdapter + 'static> {
     apply_update_on_restart: bool,
     /// Tab whose page the window shows.
     shown_tab: Option<u64>,
+    /// Questions about a form, by tab. Each waits until its tab is in front.
+    form_questions: HashMap<u64, HostEvent>,
 }
 
 impl<A: EngineAdapter + 'static> WindowSession<'_, A> {
@@ -589,9 +596,38 @@ impl<A: EngineAdapter + 'static> WindowSession<'_, A> {
         self.sync_tabs().await;
     }
 
+    /// Keep the question that `event` has for the person.
+    fn keep_form_question(&mut self, event: &LiveBgEvent) {
+        if let LiveBgEvent::FormResend {
+            tab_id,
+            delta,
+            form,
+        } = *event
+        {
+            let question = HostEvent::FormResendNeeded {
+                tab_id,
+                delta,
+                form,
+            };
+            self.form_questions.insert(tab_id, question);
+        }
+    }
+
+    /// Ask the person about the form of the tab in front.
+    async fn ask_about_form(&mut self) -> Result<(), String> {
+        let question = self
+            .active_tab()
+            .and_then(|tab_id| self.form_questions.remove(&tab_id));
+        match question {
+            Some(question) => self.pages.send_event(&question).await,
+            None => Ok(()),
+        }
+    }
+
     fn show_updates(&mut self, updates: &[TabFrameUpdate]) {
         for update in updates {
             if update.navigated {
+                self.form_questions.remove(&update.tab_id);
                 self.pages.read_title(update.tab_id);
             }
             if self.active_tab() == Some(update.tab_id) {
@@ -1063,14 +1099,19 @@ mod tests {
         start_url: String,
         mut last_frame_id: u64,
     ) {
-        for cmd in [
-            ShellControlCommand::Back { tab_id: 1 },
-            ShellControlCommand::Forward { tab_id: 1 },
-            ShellControlCommand::Reload { tab_id: 1 },
-            ShellControlCommand::Navigate {
-                tab_id: 1,
-                url: start_url,
-            },
+        const RED: [u8; 3] = [255, 0, 0];
+        const GREEN: [u8; 3] = [0, 255, 0];
+        for (cmd, background) in [
+            (ShellControlCommand::Back { tab_id: 1 }, RED),
+            (ShellControlCommand::Forward { tab_id: 1 }, GREEN),
+            (ShellControlCommand::Reload { tab_id: 1 }, GREEN),
+            (
+                ShellControlCommand::Navigate {
+                    tab_id: 1,
+                    url: start_url,
+                },
+                RED,
+            ),
         ] {
             let req = ShellControlRequest {
                 token: Some(ctrl_token.to_owned()),
@@ -1080,9 +1121,17 @@ mod tests {
                 .await
                 .expect("control ok");
             assert!(resp.ok);
-            let (meta, _) = recv_next_unix_frame(client, "frame after control").await;
-            assert!(meta.frame_id > last_frame_id);
-            last_frame_id = meta.frame_id;
+            // A command that comes too early cancels the page load of the one before.
+            loop {
+                let (meta, image) = recv_next_unix_frame(client, "frame after control").await;
+                assert!(meta.frame_id > last_frame_id);
+                last_frame_id = meta.frame_id;
+                let size = usize::try_from(meta.byte_len).expect("image size");
+                let image = axp_browser_ipc::SealedMemfdMap::from_fd(image, size).expect("image");
+                if image.as_slice()[size - 4..].starts_with(&background) {
+                    break;
+                }
+            }
         }
     }
 
@@ -1829,6 +1878,18 @@ mod tests {
             }
             Ok(res)
         }
+        async fn navigate_page_request(
+            &self,
+            tab_id: u64,
+            frame_id: u64,
+            profile_id: &str,
+            request: &axp_browser_ipc::WireNavigation,
+            cancel: Option<tokio::sync::watch::Receiver<bool>>,
+        ) -> Result<Option<axp_browser_host::NavigatedState>, axp_browser_host::HostError> {
+            self.inner
+                .navigate_page_request(tab_id, frame_id, profile_id, request, cancel)
+                .await
+        }
         async fn watermark(
             &self,
             frame_id: u64,
@@ -2340,6 +2401,89 @@ mod tests {
         drop(h.client);
         h.loop_task.await.expect("join").expect("session");
         srv.abort();
+    }
+
+    /// Serve a page that is one large button of a form. Count the forms that arrive.
+    async fn serve_form(sent: Arc<std::sync::atomic::AtomicUsize>) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let base = format!("http://{}", listener.local_addr().expect("addr"));
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let mut request = [0u8; 4096];
+                let len = stream.read(&mut request).await.unwrap_or(0);
+                if request[..len].starts_with(b"POST ") {
+                    sent.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                }
+                let body = "<!doctype html><body style='margin:0'><form method=post>\
+                            <button style='width:200px;height:100px'>Buy</button></form>";
+                let reply = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\n\
+                     Connection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(reply.as_bytes()).await;
+            }
+        });
+        base
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_window_asks_before_a_reload_sends_a_form_again() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        async fn wait_for(sent: &AtomicUsize, count: usize) {
+            let arrived = tokio::time::timeout(Duration::from_secs(10), async {
+                while sent.load(Ordering::SeqCst) != count {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            });
+            arrived.await.expect("the form arrives");
+        }
+        let sent = Arc::new(AtomicUsize::new(0));
+        let base = serve_form(Arc::clone(&sent)).await;
+        let mut h = spawn_live_desktop_harness(&base).await;
+        let _ = h.client.recv_frame().await.expect("first image");
+        h.client.click_at(20, 20).await.expect("click");
+        wait_for(&sent, 1).await;
+        // The answer must be the page of the tab before the reload.
+        while h._state.get_tab(1).await.expect("tab").document_epoch < 2 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let reload = ShellControlCommand::Reload { tab_id: 1 };
+        h.ctrl_tx.send(reload).await.expect("reload");
+        let question = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let packet = h.client.0.recv_packet().await.expect("packet");
+                if let axp_browser_present::TcpSidebandPacket::Event(
+                    axp_browser_proto::HostEvent::FormResendNeeded {
+                        tab_id,
+                        delta,
+                        form,
+                    },
+                ) = packet
+                {
+                    break (tab_id, delta, form);
+                }
+            }
+        });
+        let (tab_id, delta, form) = question.await.expect("the window gets the question");
+        assert_eq!((tab_id, delta), (1, 0));
+        assert_eq!(sent.load(Ordering::SeqCst), 1);
+        let resend = ShellControlCommand::ResendForm {
+            tab_id,
+            delta,
+            form,
+        };
+        assert!(crate::desktop_settings::is_allowed_desktop_control_command(
+            &resend
+        ));
+        h.ctrl_tx.send(resend).await.expect("resend");
+        wait_for(&sent, 2).await;
+        let _ = h.shutdown_tx.send(true);
+        drop(h.client);
+        let _ = h.loop_task.await;
     }
 
     async fn serve_delayed_routes(
