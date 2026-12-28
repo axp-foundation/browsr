@@ -84,7 +84,9 @@ impl CoreRenderer {
             font_slab: None,
             #[cfg(target_os = "linux")]
             font_slab_ids: Vec::new(),
-            image_cache: DecodedImageCache::default(),
+            // 128 MiB accommodates product-heavy pages (e.g. 35+ decoded images)
+            // without LRU-evicting early hero/logo images before painting.
+            image_cache: DecodedImageCache::new(128 * 1024 * 1024),
             image_cache_epoch: 0,
             image_cache_snapshot: None,
             fetch_cache: Arc::new(crate::js::FetchCacheMap::default()),

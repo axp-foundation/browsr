@@ -243,21 +243,20 @@ impl CoreRenderer {
                 frame.layout_dirty = true;
                 frame.resource_epoch = frame.resource_epoch.wrapping_add(1);
                 frame.shared_images = Some(Arc::new(self.image_cache.clone()));
-            } else {
-                let ls_key = frame.storage_key();
-                let origin = ls_key.1.clone();
-                let local_storage = self.local_storage_by_origin.entry(ls_key).or_default();
-                super::bench_subresources_dynamic::dispatch_dynamic_image_event_on_frame(
-                    frame,
-                    &raw_url,
-                    ev,
-                    limits,
-                    &self.fetch_cache,
-                    local_storage,
-                    &origin,
-                    &mut self.pending_fetch_meta,
-                );
             }
+            let ls_key = frame.storage_key();
+            let origin = ls_key.1.clone();
+            let local_storage = self.local_storage_by_origin.entry(ls_key).or_default();
+            super::bench_subresources_dynamic::dispatch_dynamic_image_event_on_frame(
+                frame,
+                &raw_url,
+                ev,
+                limits,
+                &self.fetch_cache,
+                local_storage,
+                &origin,
+                &mut self.pending_fetch_meta,
+            );
             super::bench_subresources_dynamic::dispatch_dynamic_image_event_on_agents(
                 frame,
                 &raw_url,
