@@ -23,6 +23,7 @@ const MAX_SVG_ROOT_DIM: f32 = 16_384.0;
 struct SvgDefs {
     gradients: HashMap<String, SvgPaint>,
     clips: HashMap<String, SvgClipRect>,
+    current_color: [u8; 4],
 }
 
 /// Build a GPU-free [`SvgDisplayList`] from an `<svg>` element subtree in `dom`.
@@ -32,6 +33,18 @@ pub fn build_svg_display_list(
     svg_slot: u32,
     viewport_w: f32,
     viewport_h: f32,
+) -> SvgDisplayList {
+    build_svg_display_list_with_color(dom, svg_slot, viewport_w, viewport_h, [0, 0, 0, 255])
+}
+
+/// Build a GPU-free [`SvgDisplayList`] resolving `currentColor` against `current_color`.
+#[must_use]
+pub fn build_svg_display_list_with_color(
+    dom: &SlabDom,
+    svg_slot: u32,
+    viewport_w: f32,
+    viewport_h: f32,
+    current_color: [u8; 4],
 ) -> SvgDisplayList {
     let Some(root) = dom.get(svg_slot) else {
         return SvgDisplayList::default();
@@ -56,7 +69,10 @@ pub fn build_svg_display_list(
         .map_or_else(SvgTransform::identity, parse_svg_transform);
     let root_transform = el_transform.multiply(&vb_transform);
 
-    let mut defs = SvgDefs::default();
+    let mut defs = SvgDefs {
+        current_color: root_current_color(root, current_color),
+        ..SvgDefs::default()
+    };
     collect_defs(dom, root, &mut defs, 0);
 
     let base_style = resolve_style(root, &SvgStyle::default(), &defs);
@@ -383,11 +399,14 @@ fn collect_text_content(dom: &SlabDom, node: &NodeSlot) -> String {
 
 fn resolve_style(node: &NodeSlot, parent: &SvgStyle, defs: &SvgDefs) -> SvgStyle {
     let mut out = parent.clone();
+    let local_current = attr_or_inline_style(node, "color")
+        .and_then(|raw| parse_svg_color(raw.trim()))
+        .unwrap_or(defs.current_color);
     if let Some(fill) = attr_or_inline_style(node, "fill") {
-        out.fill = parse_paint(fill, defs);
+        out.fill = parse_paint_with_color(fill, defs, local_current);
     }
     if let Some(stroke) = attr_or_inline_style(node, "stroke") {
-        out.stroke = parse_paint(stroke, defs);
+        out.stroke = parse_paint_with_color(stroke, defs, local_current);
     }
     if let Some(sw) = attr_or_inline_style(node, "stroke-width")
         && let Some(v) = parse_len_opt(Some(sw), out.stroke_width)
@@ -437,10 +456,19 @@ fn attr_or_inline_style<'a>(node: &'a NodeSlot, prop: &str) -> Option<&'a str> {
     node.attr(prop)
 }
 
-fn parse_paint(raw: &str, defs: &SvgDefs) -> SvgPaint {
+fn root_current_color(root: &NodeSlot, fallback: [u8; 4]) -> [u8; 4] {
+    attr_or_inline_style(root, "color")
+        .and_then(|raw| parse_svg_color(raw.trim()))
+        .unwrap_or(fallback)
+}
+
+fn parse_paint_with_color(raw: &str, defs: &SvgDefs, current_color: [u8; 4]) -> SvgPaint {
     let trimmed = raw.trim();
     if trimmed.eq_ignore_ascii_case("none") || trimmed.eq_ignore_ascii_case("transparent") {
         return SvgPaint::None;
+    }
+    if trimmed.eq_ignore_ascii_case("currentcolor") {
+        return SvgPaint::Solid(current_color);
     }
     if let Some(id) = extract_url_id(trimmed) {
         return defs.gradients.get(id).cloned().unwrap_or(SvgPaint::None);
