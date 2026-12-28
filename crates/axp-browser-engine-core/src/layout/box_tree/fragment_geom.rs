@@ -759,6 +759,7 @@ fn index_inline_runs(
                 .dom
                 .get(tslot.parent)
                 .is_some_and(|p| matches!(p.kind, crate::dom::NodeKind::Element { .. }))
+            && !super::build::is_display_contents(ctx.styles.get(&tslot.parent))
         {
             if !inline_owned.contains(&tslot.parent) {
                 let pstyle = ctx.styles.get(&tslot.parent).unwrap_or(&ctx.default_style);

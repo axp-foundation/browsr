@@ -386,8 +386,9 @@ fn finalize_frame(
     };
     let wrapped = wrap_anonymous_children(tree, kind, children);
     let has_block_child = wrapped.iter().any(|&cid| {
-        tree.get(cid)
-            .is_some_and(|n| n.out_of_flow.is_none() && n.kind.is_block_level())
+        tree.get(cid).is_some_and(|n| {
+            n.out_of_flow.is_none() && n.float == Float::None && n.kind.is_block_level()
+        })
     });
     let has_inline_child = wrapped.iter().any(|&cid| {
         tree.get(cid)
@@ -405,6 +406,7 @@ fn finalize_frame(
         && tree.html_hint(box_id) != Some(HtmlLayoutHint::ClosedDetails)
         && let Some(node) = tree.get_mut(box_id)
         && node.formatting_context != FormattingContext::Replaced
+        && node.formatting_context != FormattingContext::Columns
     {
         node.formatting_context = FormattingContext::Inline;
     }
@@ -443,8 +445,9 @@ fn wrap_anonymous_children(
         return table_wrapped;
     }
     let has_block = table_wrapped.iter().any(|&cid| {
-        tree.get(cid)
-            .is_some_and(|n| n.out_of_flow.is_none() && n.kind.is_block_level())
+        tree.get(cid).is_some_and(|n| {
+            n.out_of_flow.is_none() && n.float == Float::None && n.kind.is_block_level()
+        })
     });
     let has_inline = table_wrapped.iter().any(|&cid| {
         tree.get(cid)
@@ -460,9 +463,9 @@ fn wrap_inline_runs_in_anonymous_blocks(tree: &mut BoxTree, children: Vec<BoxId>
     let mut out = Vec::with_capacity(children.len());
     let mut inline_run: Vec<BoxId> = Vec::new();
     for cid in children {
-        let is_block_or_oof = tree
-            .get(cid)
-            .is_some_and(|n| n.kind.is_block_level() || n.out_of_flow.is_some());
+        let is_block_or_oof = tree.get(cid).is_some_and(|n| {
+            (n.kind.is_block_level() && n.float == Float::None) || n.out_of_flow.is_some()
+        });
         if is_block_or_oof {
             flush_anon_block(tree, &mut inline_run, &mut out);
             out.push(cid);
@@ -582,7 +585,7 @@ fn is_closed_details(slot: &NodeSlot) -> bool {
         && slot.attr("open").is_none()
 }
 
-fn is_display_contents(style: Option<&ComputedStyle>) -> bool {
+pub(super) fn is_display_contents(style: Option<&ComputedStyle>) -> bool {
     style.is_some_and(|s| {
         s.display == Display::Contents || s.display_computed.as_deref() == Some("contents")
     })

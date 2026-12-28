@@ -600,3 +600,49 @@ pub(super) fn emit_svg_children_if_needed(
         );
     }
 }
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn push_inline_run_parent_box(
+    boxes: &mut Vec<LayoutBox>,
+    paint_order: &mut u32,
+    slot_index: u32,
+    slot_generation: u32,
+    parent_slot: Option<u32>,
+    offset_parent_slot: Option<u32>,
+    bounds: Rect,
+    clip_rect: Option<Rect>,
+    layer: HitLayer,
+    z_index: i32,
+    pstyle: &ComputedStyle,
+    inert_or_disabled: bool,
+    is_sensitive: bool,
+) {
+    boxes.push(LayoutBox {
+        slot_index,
+        slot_generation,
+        parent_slot,
+        offset_parent_slot,
+        bounds,
+        clip_rect,
+        layer,
+        z_index,
+        paint_order: *paint_order,
+        visible: pstyle.visibility == Visibility::Visible,
+        pointer_events_none: pstyle.pointer_events_none,
+        is_text: false,
+        is_pseudo: false,
+        inert_or_disabled,
+        is_sensitive,
+        is_sticky: false,
+        is_fixed: false,
+        background: None,
+        color: pstyle.color,
+        border_color: None,
+        border_width: 0.0,
+        border_radius: 0.0,
+        font_size: pstyle.font_size,
+        opacity: pstyle.opacity,
+        effects: None,
+    });
+    *paint_order = paint_order.saturating_add(1);
+}
