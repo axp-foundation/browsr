@@ -321,13 +321,7 @@ pub fn shape_clusters(
         default_metrics_for(font)
     };
     let hoisted = if default_metrics.is_none() {
-        font.map(|f| {
-            (
-                f,
-                prepared_font_meta_for_ref(f),
-                f.glyph_metrics(Size::new(font_px), loc_ref),
-            )
-        })
+        font.map(|f| HoistedFontMetrics::new(f, loc_ref))
     } else {
         None
     };
@@ -348,11 +342,18 @@ pub fn shape_clusters(
             continue;
         }
         if let Some(len) = try_ligature_len(&chars[i..]) {
-            let raw_adv: f32 = chars[i..i + len]
+            let raw_adv: f64 = chars[i..i + len]
                 .iter()
-                .map(|&ch| measure_char_px_cached(default_metrics, hoisted.as_ref(), ch, font_px))
+                .map(|&ch| {
+                    f64::from(measure_char_px_cached(
+                        default_metrics,
+                        hoisted.as_ref(),
+                        ch,
+                        font_px,
+                    ))
+                })
                 .sum();
-            let lig_adv = raw_adv * 0.90 * scale;
+            let lig_adv = (raw_adv * 0.90 * f64::from(scale)) as f32;
             clusters.push(ShapedCluster {
                 text: chars[i..i + len].iter().collect(),
                 glyph_count: 1,
@@ -435,16 +436,16 @@ pub(crate) fn measure_clusters_width(
         return 0.0;
     }
     if text.is_ascii() {
-        let mut total = 0.0f32;
+        let mut total = 0.0f64;
         for_each_ascii_cluster(text.as_bytes(), font, font_px, axes, |_, _, adv, _| {
-            total += adv;
+            total += f64::from(adv);
         });
-        return total;
+        return total as f32;
     }
     shape_clusters(text, font, font_px, axes)
         .iter()
-        .map(|c| c.advance_px)
-        .sum()
+        .map(|c| f64::from(c.advance_px))
+        .sum::<f64>() as f32
 }
 
 /// Visit each ASCII cluster `(byte_offset, byte_len, advance_px, is_ligature)` without allocating.
@@ -476,13 +477,7 @@ pub(crate) fn for_each_ascii_cluster(
         default_metrics_for(font)
     };
     let hoisted = if default_metrics.is_none() {
-        font.map(|font_ref| {
-            (
-                font_ref,
-                prepared_font_meta_for_ref(font_ref),
-                font_ref.glyph_metrics(Size::new(font_px), loc_ref),
-            )
-        })
+        font.map(|font_ref| HoistedFontMetrics::new(font_ref, loc_ref))
     } else {
         None
     };
@@ -491,12 +486,16 @@ pub(crate) fn for_each_ascii_cluster(
     while i < bytes.len() {
         let len = ascii_ligature_len(&bytes[i..]);
         if len > 0 {
-            let mut raw_adv = 0.0f32;
+            let mut raw_adv = 0.0f64;
             for &b in &bytes[i..i + len] {
-                raw_adv +=
-                    measure_char_px_cached(default_metrics, hoisted.as_ref(), b as char, font_px);
+                raw_adv += f64::from(measure_char_px_cached(
+                    default_metrics,
+                    hoisted.as_ref(),
+                    b as char,
+                    font_px,
+                ));
             }
-            f(i, len, raw_adv * 0.90 * scale, true);
+            f(i, len, (raw_adv * 0.90 * f64::from(scale)) as f32, true);
             i += len;
             continue;
         }
@@ -532,25 +531,60 @@ fn ascii_ligature_len(slice: &[u8]) -> usize {
     0
 }
 
+struct HoistedFontMetrics<'a, 'd> {
+    font: &'a FontRef<'d>,
+    meta: Arc<PreparedFontMeta>,
+    glyph_metrics: GlyphMetrics<'a>,
+    upem: f64,
+}
+
+impl<'a, 'd> HoistedFontMetrics<'a, 'd> {
+    #[inline]
+    fn new(font: &'a FontRef<'d>, loc_ref: LocationRef<'a>) -> Self {
+        let meta = prepared_font_meta_for_ref(font);
+        let upem = f64::from(meta.units_per_em);
+        Self {
+            font,
+            meta,
+            glyph_metrics: font.glyph_metrics(Size::unscaled(), loc_ref),
+            upem,
+        }
+    }
+
+    #[inline]
+    fn advance_px(&self, ch: char, font_px: f32) -> Option<f32> {
+        if !self.upem.is_finite() || self.upem <= 0.0 {
+            return None;
+        }
+        let gid = self.meta.map_char(self.font, ch);
+        if gid.to_u32() == 0 {
+            return None;
+        }
+        // Scale unscaled design units in f64 to avoid skrifa's 16.16 FixedScaleFactor
+        // rounding (-1/65536 px per glyph, e.g. 10.0 px Ahem measuring as 9.99998474).
+        let units = self.glyph_metrics.advance_width(gid)?;
+        if !units.is_finite() || units < 0.0 {
+            return None;
+        }
+        let px = ((f64::from(units) * f64::from(font_px)) / self.upem) as f32;
+        px.is_finite().then_some(px)
+    }
+}
+
 #[inline]
 fn measure_char_px_cached(
     default_metrics: Option<&DefaultFontMetrics>,
-    hoisted: Option<&(&FontRef<'_>, Arc<PreparedFontMeta>, GlyphMetrics<'_>)>,
+    hoisted: Option<&HoistedFontMetrics<'_, '_>>,
     ch: char,
     font_px: f32,
 ) -> f32 {
     if let Some(m) = default_metrics {
         return m.measure_char_px(ch, font_px);
     }
-    if let Some((font_ref, meta, glyph_metrics)) = hoisted {
-        let gid = meta.map_char(font_ref, ch);
-        if gid.to_u32() != 0
-            && let Some(w) = glyph_metrics.advance_width(gid)
-            && w.is_finite()
-            && w >= 0.0
-        {
-            return w;
-        }
+    if let Some(h) = hoisted
+        && let Some(px) = h.advance_px(ch, font_px)
+    {
+        return px;
     }
     estimate_char_advance(ch, font_px)
 }
@@ -560,13 +594,7 @@ fn measure_char_px_cached(
 fn measure_char_px(font: Option<&FontRef<'_>>, ch: char, font_px: f32) -> f32 {
     let default_metrics = default_metrics_for(font);
     let hoisted = if default_metrics.is_none() {
-        font.map(|f| {
-            (
-                f,
-                prepared_font_meta_for_ref(f),
-                f.glyph_metrics(Size::new(font_px), LocationRef::default()),
-            )
-        })
+        font.map(|f| HoistedFontMetrics::new(f, LocationRef::default()))
     } else {
         None
     };
@@ -613,7 +641,7 @@ pub(crate) fn read_kern_pair_px(
     if !matched {
         return None;
     }
-    let px = (total_units as f32) * (font_px / f32::from(upem));
+    let px = ((f64::from(total_units) * f64::from(font_px)) / f64::from(upem)) as f32;
     px.is_finite().then_some(px)
 }
 
