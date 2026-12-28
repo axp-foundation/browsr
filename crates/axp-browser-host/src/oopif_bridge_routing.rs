@@ -480,15 +480,10 @@ impl OopifProcessPoolBridge {
             if let Some(slot) = item.iframe_slot {
                 self.release_child_at(parent_child_fid, slot).await;
             }
-            let mut outbound = parent_adapter
+            // The next tick of the child sends what this document starts.
+            let outbound = parent_adapter
                 .push_same_site_document_direct(parent_remote_fid, base_url, item, navigated_slot)
                 .await;
-            if let Ok(follow) = parent_adapter
-                .tick_frame_single_process(parent_remote_fid, 0, false)
-                .await
-            {
-                outbound.extend(follow.outbound_cross_process_messages);
-            }
             if !outbound.is_empty() {
                 self.route_cross_process_messages(parent_child_fid, outbound)
                     .await;

@@ -129,25 +129,8 @@ impl<A: EngineAdapter + 'static> LiveTabScheduler<A> {
         let mut live_ids = HashSet::with_capacity(open.len());
         for tab in open {
             live_ids.insert(tab.tab_id);
-            match self.tabs.get_mut(&tab.tab_id) {
-                Some(entry)
-                    if entry.frame_id == tab.frame_id
-                        && entry.document_epoch == tab.document_epoch => {}
-                Some(entry) => {
-                    let old_fid = entry.frame_id;
-                    entry.reset_for_new_document(tab.frame_id, tab.document_epoch, now);
-                    self.abort_tab_fetches(tab.tab_id);
-                    self.ws_registry.abort_tab(tab.tab_id).await;
-                    self.media.close_tab(tab.tab_id);
-                    self.state.adapter().cancel_all_fetches(old_fid).await;
-                }
-                None => {
-                    self.tabs.insert(
-                        tab.tab_id,
-                        TabClockEntry::new_document(tab.frame_id, tab.document_epoch, now),
-                    );
-                }
-            }
+            self.track_document(tab.tab_id, tab.frame_id, tab.document_epoch, now)
+                .await;
         }
         let closed: Vec<(u64, u64)> = self
             .tabs
@@ -165,6 +148,34 @@ impl<A: EngineAdapter + 'static> LiveTabScheduler<A> {
         self.refresh_active_tab(now);
         let touched = self.state.take_touched_tabs();
         touched.into_iter().for_each(|id| self.wake_tab(id));
+    }
+
+    /// Track the document that `tab_id` shows and end the work of the document before it.
+    ///
+    /// A document that is already tracked keeps its clock, so its running turn still counts.
+    async fn track_document(
+        &mut self,
+        tab_id: u64,
+        frame_id: u64,
+        document_epoch: u64,
+        now: Instant,
+    ) {
+        let Some(entry) = self.tabs.get_mut(&tab_id) else {
+            self.tabs.insert(
+                tab_id,
+                TabClockEntry::new_document(frame_id, document_epoch, now),
+            );
+            return;
+        };
+        if entry.frame_id == frame_id && entry.document_epoch == document_epoch {
+            return;
+        }
+        let old_fid = entry.frame_id;
+        entry.reset_for_new_document(frame_id, document_epoch, now);
+        self.abort_tab_fetches(tab_id);
+        self.ws_registry.abort_tab(tab_id).await;
+        self.media.close_tab(tab_id);
+        self.state.adapter().cancel_all_fetches(old_fid).await;
     }
 
     fn refresh_active_tab(&mut self, now: Instant) {
@@ -273,10 +284,9 @@ impl<A: EngineAdapter + 'static> LiveTabScheduler<A> {
                     return updates;
                 }
                 let now = Instant::now();
-                self.tabs.insert(
-                    tab_id,
-                    TabClockEntry::new_document(cmd.frame_id, cmd.document_epoch, now),
-                );
+                self.track_document(tab_id, cmd.frame_id, cmd.document_epoch, now)
+                    .await;
+                self.wake_tab(tab_id);
                 updates.push(TabFrameUpdate {
                     tab_id,
                     frame_id: cmd.frame_id,

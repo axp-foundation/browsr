@@ -262,3 +262,58 @@ fn compute_next_due_at(
         (a, b) => a.or(b),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        ActorContext, BrowserServerOptions, BrowserServerState, ExecOptions, InProcessTestAdapter,
+    };
+
+    /// The first turn of a page can start before the event that announces the page arrives.
+    #[tokio::test]
+    async fn turn_that_runs_while_its_page_is_announced_still_counts() {
+        let state = Arc::new(
+            BrowserServerState::with_options(
+                Arc::new(InProcessTestAdapter::new()),
+                BrowserServerOptions::insecure_for_tests(),
+            )
+            .expect("host state"),
+        );
+        let commands = state.commands();
+        let opts = ExecOptions::default();
+        let tab_id = commands
+            .create_tab(&ActorContext::Human, 1, None, "https://one.test/", &opts)
+            .await
+            .expect("tab")
+            .tab_id;
+        let mut scheduler = LiveTabScheduler::new(Arc::clone(&state), None);
+        scheduler.sync_tabs().await;
+        let old_turn = scheduler.begin_turn(tab_id).await.expect("turn");
+        let nav = commands
+            .navigate(&ActorContext::Human, tab_id, "https://two.test/", &opts)
+            .await
+            .expect("navigation");
+        scheduler.sync_tabs().await;
+        let turn = scheduler.begin_turn(tab_id).await.expect("turn");
+        let updates = scheduler
+            .handle_bg_event(LiveBgEvent::NavigationReady {
+                tab_id,
+                req_id: 1,
+                nav: Some(nav),
+            })
+            .await;
+        assert!(updates.iter().any(|update| update.navigated));
+
+        let changed = |mutation_seq| {
+            Ok(FrameTickResult {
+                mutation_seq,
+                ..FrameTickResult::default()
+            })
+        };
+        let old = scheduler.finish_turn(old_turn, changed(40)).await;
+        assert!(old.is_none(), "a turn of the page before has no effect");
+        let update = scheduler.finish_turn(turn, changed(41)).await;
+        assert_eq!(update.map(|update| update.mutation_seq), Some(41));
+    }
+}
