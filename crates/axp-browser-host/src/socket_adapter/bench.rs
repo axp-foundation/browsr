@@ -119,12 +119,14 @@ impl SocketPairAdapter {
         frame_id: u64,
         advance_ms: u64,
         run_raf: bool,
+        document_epoch: Option<u64>,
     ) -> Result<TickFrameOutcome, HostError> {
         let reply = self
             .call(HostToRenderer::TickFrame {
                 frame_id,
                 advance_ms,
                 run_raf,
+                document_epoch,
             })
             .await?;
         match reply {
@@ -199,9 +201,20 @@ impl SocketPairAdapter {
         advance_ms: u64,
         run_raf: bool,
     ) -> Result<TickFrameOutcome, HostError> {
+        self.tick_document(frame_id, advance_ms, run_raf, None)
+            .await
+    }
+
+    async fn tick_document(
+        &self,
+        frame_id: u64,
+        advance_ms: u64,
+        run_raf: bool,
+        document_epoch: Option<u64>,
+    ) -> Result<TickFrameOutcome, HostError> {
         self.reap_crashed_oopif_children(frame_id).await;
         let mut out = self
-            .tick_frame_single_process(frame_id, advance_ms, run_raf)
+            .tick_frame_single_process(frame_id, advance_ms, run_raf, document_epoch)
             .await?;
         let (windows, frames) = crate::window_message::split_window_messages(std::mem::take(
             &mut out.outbound_cross_process_messages,
@@ -338,9 +351,10 @@ impl SocketPairAdapter {
         frame_id: u64,
         advance_ms: u64,
         run_raf: bool,
+        document_epoch: Option<u64>,
     ) -> Result<crate::adapter::FrameTickResult, HostError> {
         let out = self
-            .tick_frame_with_raf(frame_id, advance_ms, run_raf)
+            .tick_document(frame_id, advance_ms, run_raf, document_epoch)
             .await?;
         Ok(crate::adapter::FrameTickResult {
             frame_id: out.frame_id,

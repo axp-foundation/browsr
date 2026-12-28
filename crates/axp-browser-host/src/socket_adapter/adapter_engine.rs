@@ -298,8 +298,9 @@ impl EngineAdapter for SocketPairAdapter {
         frame_id: u64,
         advance_ms: u64,
         run_raf: bool,
+        document_epoch: Option<u64>,
     ) -> Result<crate::adapter::FrameTickResult, HostError> {
-        self.tick_frame_adapter_result(frame_id, advance_ms, run_raf)
+        self.tick_frame_adapter_result(frame_id, advance_ms, run_raf, document_epoch)
             .await
     }
     async fn fetch_and_push_subresources(

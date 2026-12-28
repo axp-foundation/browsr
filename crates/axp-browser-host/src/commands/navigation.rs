@@ -392,7 +392,10 @@ impl<'a, A: EngineAdapter + 'static> BrowserCommandService<'a, A> {
     ) -> Result<crate::FrameTickResult, HostError> {
         let adapter = self.state.adapter();
         let frame_id = tab.root_frame_id;
-        let mut tick = adapter.tick_frame(frame_id, advance_ms, run_raf).await?;
+        let document = Some(tab.document_epoch);
+        let mut tick = adapter
+            .tick_frame(frame_id, advance_ms, run_raf, document)
+            .await?;
         let news = take_history_news(&mut tick.window_messages);
         let mut go = news.go;
         if news.has_steps {
@@ -462,6 +465,9 @@ impl<'a, A: EngineAdapter + 'static> BrowserCommandService<'a, A> {
                 Err(_) => break,
             }
         }
+        // The live loop can sleep, and the new page has timers of its own. It must not run
+        // earlier, or it takes the navigations that this function follows.
+        self.state.touch_tab(tab_id);
         last_nav
     }
 

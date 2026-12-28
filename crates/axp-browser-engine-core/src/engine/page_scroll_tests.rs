@@ -115,3 +115,23 @@ fn a_frame_scrolls_its_own_document() {
     assert_eq!(log(&mut renderer, page, scroll), "70,0,70;");
     assert_eq!(renderer.frames[&page].viewport.scroll_y, 0.0);
 }
+
+#[test]
+fn a_click_on_a_scrolled_page_puts_the_caret_at_the_letter() {
+    let (mut renderer, page) = open(
+        "el('low').innerHTML = '<textarea id=field style=\"font:20px monospace;width:300px;height:200px;border:0;padding:0\">one\\ntwo\\nthree</textarea>'",
+    );
+    wheel(&mut renderer, page, 900.0);
+    let caret = |renderer: &mut CoreRenderer, x, y| {
+        for event in [
+            WireInputEvent::PointerDown { x, y, button: 0 },
+            WireInputEvent::PointerUp { x, y, button: 0 },
+        ] {
+            renderer.handle_input_event(page, event).expect("click");
+        }
+        log(renderer, page, "log(el('field').selectionStart)")
+    };
+    assert_eq!(caret(&mut renderer, 1, 105), "0;");
+    assert_eq!(caret(&mut renderer, 290, 105), "3;");
+    assert_eq!(caret(&mut renderer, 1, 290), "8;");
+}

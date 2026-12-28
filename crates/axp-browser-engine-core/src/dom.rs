@@ -61,14 +61,7 @@ pub enum NodeKind {
     Comment(String),
 }
 
-/// Selected part of the text of a control, in UTF-16 code units. The value can be shorter.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct TextSelection {
-    pub(crate) start: u32,
-    pub(crate) end: u32,
-    /// The caret is at `start`, because the user or a script selected backward.
-    pub(crate) backward: bool,
-}
+pub use crate::dom_ops::TextSelection;
 
 /// One generational slot inside `SlabDom`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -91,8 +84,8 @@ pub struct NodeSlot {
     pub attrs: Vec<(String, String)>,
     /// Live control value for `<input>` or `<textarea>`.
     pub value: Option<String>,
-    /// Selected text of a text control. `None` puts the caret at the end.
-    pub(crate) selection: Option<TextSelection>,
+    /// Live text selection and caret state in UTF-16 code units (`None` = caret at end).
+    pub selection: Option<TextSelection>,
     /// Live state of a checkbox or radio button. `None` follows the `checked` attribute.
     pub checked: Option<bool>,
     /// Whether the control is disabled.

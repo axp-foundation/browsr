@@ -87,6 +87,7 @@ pub use frame_font::preload_system_fonts;
 pub(crate) use frame_font::resolve_system_fallback_for_char;
 pub use frame_tree::{EngineFrameTree, FrameTreeNode, FrameTreeSnapshot};
 pub use ime::ImeTraceEvent;
+pub(crate) use input_helpers::initial_field_value;
 #[allow(unused_imports)]
 pub(crate) use port_table::{MessagePortTable, PortEntry, PortOwner};
 pub use renderer::CoreRenderer;

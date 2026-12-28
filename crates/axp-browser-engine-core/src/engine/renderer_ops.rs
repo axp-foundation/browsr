@@ -225,6 +225,8 @@ impl CoreRenderer {
             base_url: Some(frame.url.as_str()),
             video_frames: Some(&frame.media.pictures),
             canvas_frames: Some(&frame.canvas_frames),
+            focused_slot: frame.focused_slot.map(|(s, _)| s),
+            selection_bg: None,
         };
         super::iframe_paint::capture_frame_with_iframes(
             frame,

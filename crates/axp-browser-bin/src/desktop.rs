@@ -1092,6 +1092,31 @@ mod tests {
     }
 
     #[cfg(target_os = "linux")]
+    const RED: [u8; 3] = [255, 0, 0];
+    #[cfg(target_os = "linux")]
+    const GREEN: [u8; 3] = [0, 255, 0];
+
+    /// Wait for a frame newer than `last_frame_id` of the page with `background`. Return its id.
+    #[cfg(target_os = "linux")]
+    async fn recv_frame_of_page(
+        client: &mut axp_browser_present::SidebandClient,
+        context: &str,
+        background: [u8; 3],
+        mut last_frame_id: u64,
+    ) -> u64 {
+        loop {
+            let (meta, image) = recv_next_unix_frame(client, context).await;
+            assert!(meta.frame_id > last_frame_id);
+            last_frame_id = meta.frame_id;
+            let size = usize::try_from(meta.byte_len).expect("image size");
+            let image = axp_browser_ipc::SealedMemfdMap::from_fd(image, size).expect("image");
+            if image.as_slice()[size - 4..].starts_with(&background) {
+                return last_frame_id;
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
     async fn exercise_history_commands(
         client: &mut axp_browser_present::SidebandClient,
         ctrl_path: &std::path::Path,
@@ -1099,8 +1124,6 @@ mod tests {
         start_url: String,
         mut last_frame_id: u64,
     ) {
-        const RED: [u8; 3] = [255, 0, 0];
-        const GREEN: [u8; 3] = [0, 255, 0];
         for (cmd, background) in [
             (ShellControlCommand::Back { tab_id: 1 }, RED),
             (ShellControlCommand::Forward { tab_id: 1 }, GREEN),
@@ -1122,16 +1145,8 @@ mod tests {
                 .expect("control ok");
             assert!(resp.ok);
             // A command that comes too early cancels the page load of the one before.
-            loop {
-                let (meta, image) = recv_next_unix_frame(client, "frame after control").await;
-                assert!(meta.frame_id > last_frame_id);
-                last_frame_id = meta.frame_id;
-                let size = usize::try_from(meta.byte_len).expect("image size");
-                let image = axp_browser_ipc::SealedMemfdMap::from_fd(image, size).expect("image");
-                if image.as_slice()[size - 4..].starts_with(&background) {
-                    break;
-                }
-            }
+            last_frame_id =
+                recv_frame_of_page(client, "frame after control", background, last_frame_id).await;
         }
     }
 
@@ -1187,15 +1202,15 @@ mod tests {
             })
             .await
             .expect("pointer up");
-        let (meta3, _) = recv_next_unix_frame(&mut client, "frame after link click").await;
-        assert!(meta3.frame_id > meta2.frame_id);
+        let next_page =
+            recv_frame_of_page(&mut client, "frame after link click", GREEN, meta2.frame_id).await;
 
         client
             .send_input(&ViewerInputEvent::Wheel { dx: 0.0, dy: 80.0 })
             .await
             .expect("wheel");
         let (meta4, _) = recv_next_unix_frame(&mut client, "frame after wheel").await;
-        assert!(meta4.frame_id > meta3.frame_id);
+        assert!(meta4.frame_id > next_page);
 
         exercise_history_commands(
             &mut client,
@@ -1709,9 +1724,16 @@ mod tests {
             frame_id: u64,
             advance_ms: u64,
             run_raf: bool,
+            document_epoch: Option<u64>,
         ) -> Result<axp_browser_host::FrameTickResult, axp_browser_host::HostError> {
-            axp_browser_host::EngineAdapter::tick_frame(&self.inner, frame_id, advance_ms, run_raf)
-                .await
+            axp_browser_host::EngineAdapter::tick_frame(
+                &self.inner,
+                frame_id,
+                advance_ms,
+                run_raf,
+                document_epoch,
+            )
+            .await
         }
         async fn fetch_and_push_subresources(
             &self,
@@ -1981,6 +2003,7 @@ mod tests {
             frame_id: u64,
             advance_ms: u64,
             run_raf: bool,
+            document_epoch: Option<u64>,
         ) -> Result<axp_browser_host::FrameTickResult, axp_browser_host::HostError> {
             self.tick_count
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -2003,6 +2026,7 @@ mod tests {
                 frame_id,
                 advance_ms,
                 run_raf,
+                document_epoch,
             )
             .await?;
             let delay = self

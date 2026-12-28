@@ -242,47 +242,93 @@ pub(super) fn paint_form_control_text(
     if paint_checkable_input(ctx, slot, b, rect, scale_min, resources) {
         return;
     }
-    let Some((text, is_placeholder)) = control_display_text(slot) else {
-        return;
-    };
-    let bw = if b.border_width.is_finite() {
-        b.border_width.max(0.0)
-    } else {
-        0.0
-    };
-    let pad_x = f64::from((bw + 4.0) * scale_min).min(rect.width() * 0.25);
-    let pad_y = f64::from((bw + 2.0) * scale_min).min(rect.height() * 0.25);
-    let mut text_rect = KRect::new(
-        rect.x0 + pad_x,
-        rect.y0 + pad_y,
-        rect.x1 - pad_x,
-        rect.y1 - pad_y,
-    );
-    if text_rect.width() <= 0.0 || text_rect.height() <= 0.0 {
+    let is_input_button = slot.tag().is_some_and(|t| t.eq_ignore_ascii_case("input"))
+        && slot.attr("type").is_some_and(|ty| {
+            ty.eq_ignore_ascii_case("submit")
+                || ty.eq_ignore_ascii_case("button")
+                || ty.eq_ignore_ascii_case("reset")
+        });
+    if !super::field_layout::is_text_field_slot(slot) && !is_input_button {
         return;
     }
-    if slot.tag().is_some_and(|t| t.eq_ignore_ascii_case("input")) {
-        let font_px = (b.font_size.max(6.0) * scale_min).min(256.0);
-        let text_style = resources.styles.and_then(|s| s.get(&b.slot_index));
-        let axes = VariableAxisConfig::from_css(
-            text_style.map_or(400, |st| st.font_weight),
-            text_style.map_or(100.0, |st| st.font_stretch),
-        )
-        .with_italic(text_style.is_some_and(|st| st.font_italic))
-        .with_optical_size(font_px);
-        let lh = f64::from(line_height_px(resources.font, font_px, axes));
-        if text_rect.height() > lh {
-            let offset = 0.5 * (text_rect.height() - lh);
-            text_rect.y0 += offset;
+    let text_style = resources.styles.and_then(|s| s.get(&b.slot_index));
+    let elem_font = resources.resolve_element_font(b.slot_index, None);
+    let active_font = elem_font.as_ref().or(resources.font);
+    let geom = super::field_layout::compute_field_geometry(
+        slot,
+        b,
+        text_style,
+        rect,
+        scale_min,
+        active_font,
+    );
+    let is_focused = !is_input_button && resources.focused_slot == Some(b.slot_index);
+
+    ctx.push_clip_rect(&geom.text_rect);
+    if is_focused && !geom.selection_rects.is_empty() {
+        let sel_color = resources.selection_bg.unwrap_or(Color {
+            r: 51,
+            g: 144,
+            b: 255,
+            a: 90,
+        });
+        if let Some(paint) = color_with_opacity(sel_color, b.opacity) {
+            ctx.set_paint(paint);
+            for sr in &geom.selection_rects {
+                let shifted = KRect::new(
+                    sr.x0 - geom.scroll_x,
+                    sr.y0 - geom.scroll_y,
+                    sr.x1 - geom.scroll_x,
+                    sr.y1 - geom.scroll_y,
+                );
+                ctx.fill_rect(&shifted);
+            }
         }
     }
-    if is_placeholder {
+    let base_box = if geom.is_placeholder {
         let mut ph_box = b.clone();
         ph_box.color = Some(PLACEHOLDER_TEXT_COLOR);
-        paint_text_box(ctx, text, &ph_box, text_rect, scale_min, resources);
+        Some(ph_box)
     } else {
-        paint_text_box(ctx, text, b, text_rect, scale_min, resources);
+        None
+    };
+    let text_box = base_box.as_ref().unwrap_or(b);
+    for line in &geom.lines {
+        if line.text.is_empty() {
+            continue;
+        }
+        let line_rect = KRect::new(
+            line.x - geom.scroll_x,
+            line.y - geom.scroll_y,
+            line.x + line.width.max(geom.text_rect.width()) - geom.scroll_x,
+            line.y + line.height - geom.scroll_y,
+        );
+        paint_text_box(ctx, &line.text, text_box, line_rect, scale_min, resources);
     }
+    if is_focused {
+        let caret_color = text_style
+            .and_then(|st| st.computed_colors.as_deref())
+            .and_then(|m| m.get("caret-color"))
+            .and_then(|raw| {
+                crate::css::parse_color_ext_with_context(
+                    raw,
+                    crate::css::ColorParseContext::default(),
+                )
+            })
+            .or(b.color)
+            .unwrap_or(DEFAULT_TEXT_COLOR);
+        if let Some(paint) = color_with_opacity(caret_color, b.opacity) {
+            ctx.set_paint(paint);
+            let cr = KRect::new(
+                geom.caret_rect.x0 - geom.scroll_x,
+                geom.caret_rect.y0 - geom.scroll_y,
+                geom.caret_rect.x1 - geom.scroll_x,
+                geom.caret_rect.y1 - geom.scroll_y,
+            );
+            ctx.fill_rect(&cr);
+        }
+    }
+    ctx.pop_clip();
 }
 
 const CONTROL_ACCENT_BLUE: Color = Color {
@@ -391,43 +437,6 @@ fn paint_checkable_input(
         }
     }
     true
-}
-
-fn control_display_text(slot: &NodeSlot) -> Option<(&str, bool)> {
-    let tag = slot.tag()?;
-    let is_input = tag.eq_ignore_ascii_case("input");
-    let is_textarea = tag.eq_ignore_ascii_case("textarea");
-    if !is_input && !is_textarea {
-        return None;
-    }
-    if is_input
-        && let Some(ty) = slot.attr("type")
-        && (ty.eq_ignore_ascii_case("hidden")
-            || ty.eq_ignore_ascii_case("password")
-            || ty.eq_ignore_ascii_case("checkbox")
-            || ty.eq_ignore_ascii_case("radio")
-            || ty.eq_ignore_ascii_case("range")
-            || ty.eq_ignore_ascii_case("color")
-            || ty.eq_ignore_ascii_case("image"))
-    {
-        return None;
-    }
-    if let Some(val) = slot.value.as_deref()
-        && !val.is_empty()
-    {
-        return Some((val, false));
-    }
-    if let Some(val) = slot.attr("value")
-        && !val.is_empty()
-    {
-        return Some((val, false));
-    }
-    if let Some(ph) = slot.attr("placeholder")
-        && !ph.is_empty()
-    {
-        return Some((ph, true));
-    }
-    None
 }
 
 fn paint_collapsed_select(

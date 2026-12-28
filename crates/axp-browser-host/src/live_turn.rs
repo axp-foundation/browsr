@@ -132,7 +132,12 @@ impl<A: EngineAdapter + 'static> LiveTabScheduler<A> {
             self.turns.spawn(async move {
                 let result = state
                     .adapter()
-                    .tick_frame(turn.tab.root_frame_id, turn.advance_ms, turn.run_raf)
+                    .tick_frame(
+                        turn.tab.root_frame_id,
+                        turn.advance_ms,
+                        turn.run_raf,
+                        Some(turn.tab.document_epoch),
+                    )
                     .await;
                 let _ = tx.send(LiveBgEvent::TurnEnded(Box::new((turn, result))));
             });
@@ -145,7 +150,12 @@ impl<A: EngineAdapter + 'static> LiveTabScheduler<A> {
         let result = self
             .state
             .adapter()
-            .tick_frame(turn.tab.root_frame_id, turn.advance_ms, turn.run_raf)
+            .tick_frame(
+                turn.tab.root_frame_id,
+                turn.advance_ms,
+                turn.run_raf,
+                Some(turn.tab.document_epoch),
+            )
             .await;
         self.finish_turn(turn, result).await
     }

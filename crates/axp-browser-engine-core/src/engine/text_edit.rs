@@ -42,20 +42,19 @@ pub(super) enum EditOutcome {
     Changed,
 }
 
-fn byte_of(value: &str, utf16_offset: u32) -> usize {
-    let mut units = 0u32;
+fn byte_of(value: &str, utf16_offset: usize) -> usize {
+    let mut units = 0usize;
     for (index, ch) in value.char_indices() {
         if units >= utf16_offset {
             return index;
         }
-        units = units.saturating_add(ch.len_utf16() as u32);
+        units = units.saturating_add(ch.len_utf16());
     }
     value.len()
 }
 
-fn utf16_of(value: &str, byte: usize) -> u32 {
-    let units = value.get(..byte).unwrap_or(value).encode_utf16().count();
-    u32::try_from(units).unwrap_or(u32::MAX)
+fn utf16_of(value: &str, byte: usize) -> usize {
+    value.get(..byte).unwrap_or(value).encode_utf16().count()
 }
 
 /// Return whether the main shortcut key is down.

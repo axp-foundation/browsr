@@ -333,7 +333,8 @@ impl CoreRenderer {
                 frame_id,
                 advance_ms,
                 run_raf,
-            } => self.tick_frame_with_raf(frame_id, advance_ms, run_raf),
+                document_epoch,
+            } => self.tick_document(frame_id, document_epoch, advance_ms, run_raf),
             HostToRenderer::ClickSelector { frame_id, selector } => {
                 self.click_selector(frame_id, &selector)
             }

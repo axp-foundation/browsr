@@ -339,11 +339,14 @@ pub trait EngineAdapter: Send + Sync {
     }
 
     /// Advance `frame_id`'s event loop by `advance_ms`, optionally draining one `rAF` wave when `run_raf` is `true`.
+    ///
+    /// Nothing happens when the frame shows another document than `document_epoch`.
     fn tick_frame(
         &self,
         frame_id: u64,
         _advance_ms: u64,
         _run_raf: bool,
+        _document_epoch: Option<u64>,
     ) -> impl Future<Output = Result<FrameTickResult, HostError>> + Send {
         async move {
             Ok(FrameTickResult {

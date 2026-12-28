@@ -335,7 +335,7 @@ async fn wait_for_size(
 ) -> TestResult<String> {
     let mut text = String::new();
     for _ in 0..200 {
-        engine.tick_frame(frame_id, 16, true).await?;
+        engine.tick_frame(frame_id, 16, true, None).await?;
         text = heading(engine, frame_id).await?;
         if text.contains(expected) {
             return Ok(expected.to_owned());
@@ -426,7 +426,7 @@ async fn agent_images_never_show_sensitive_fields_also_in_cross_site_iframes() -
         if count(&human.rgba, RED) > count(&alone.rgba, RED) {
             break;
         }
-        engine.tick_frame(nav.frame_id, 16, true).await?;
+        engine.tick_frame(nav.frame_id, 16, true, None).await?;
         tokio::time::sleep(Duration::from_millis(20)).await;
         human = engine.capture(nav.frame_id, 1280, 720).await?;
     }

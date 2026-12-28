@@ -434,6 +434,9 @@ pub enum HostToRenderer {
         advance_ms: u64,
         /// When `true`, drain one `requestAnimationFrame` wave if any callbacks are queued.
         run_raf: bool,
+        /// Document that the turn is for. The frame does nothing when it shows another one.
+        /// `None` takes any document.
+        document_epoch: Option<u64>,
     },
     /// Click the first element matching a CSS selector in a frame.
     ClickSelector {

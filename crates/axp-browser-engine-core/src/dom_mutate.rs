@@ -257,9 +257,6 @@ impl SlabDom {
         true
     }
 
-    /// Update an `<option>` slot's dirty selected state without mutating attributes.
-    ///
-    /// Returns `true` when the effective `:checked` state changed.
     /// Select a part of the text of a control. No style depends on it.
     pub(crate) fn set_text_selection(
         &mut self,
@@ -274,6 +271,9 @@ impl SlabDom {
         }
     }
 
+    /// Update an `<option>` slot's dirty selected state without mutating attributes.
+    ///
+    /// Returns `true` when the effective `:checked` state changed.
     pub(crate) fn set_dirty_selected_state(
         &mut self,
         slot_index: u32,

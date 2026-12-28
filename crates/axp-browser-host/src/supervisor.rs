@@ -492,10 +492,17 @@ impl EngineAdapter for SupervisedRenderer {
         frame_id: u64,
         advance_ms: u64,
         run_raf: bool,
+        document_epoch: Option<u64>,
     ) -> Result<crate::adapter::FrameTickResult, HostError> {
         let (call_gen, adapter) = self.current_adapter().await?;
-        let result =
-            EngineAdapter::tick_frame(adapter.as_ref(), frame_id, advance_ms, run_raf).await;
+        let result = EngineAdapter::tick_frame(
+            adapter.as_ref(),
+            frame_id,
+            advance_ms,
+            run_raf,
+            document_epoch,
+        )
+        .await;
         self.record_if_transport_error(call_gen, result).await
     }
 

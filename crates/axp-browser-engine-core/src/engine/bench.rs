@@ -135,6 +135,40 @@ impl CoreRenderer {
         self.tick_frame_with_raf(frame_id, advance_ms, true)
     }
 
+    /// Run a turn of the document `document_epoch`. A page that replaced it keeps its own turn, so
+    /// nobody takes its first requests and navigations by mistake.
+    pub(super) fn tick_document(
+        &mut self,
+        frame_id: u64,
+        document_epoch: Option<u64>,
+        advance_ms: u64,
+        run_raf: bool,
+    ) -> Result<RendererToHost, CoreEngineError> {
+        let frame = self
+            .frames
+            .get(&frame_id)
+            .ok_or(CoreEngineError::UnknownFrame(frame_id))?;
+        if document_epoch.is_none_or(|epoch| epoch == frame.document_epoch) {
+            return self.tick_frame_with_raf(frame_id, advance_ms, run_raf);
+        }
+        Ok(RendererToHost::TickFrameResult {
+            frame_id,
+            pending_subresources: Vec::new(),
+            pending_timers: 0,
+            pending_raf: 0,
+            mutation_seq: frame.mutation_seq,
+            next_due_ms: None,
+            last_script_error: None,
+            navigation: None,
+            cancelled_fetch_ids: Vec::new(),
+            cookie_writes: Vec::new(),
+            child_storage_writes: Vec::new(),
+            outbound_cross_process_messages: Vec::new(),
+            realtime_commands: Vec::new(),
+            idb_ops: Vec::new(),
+        })
+    }
+
     /// Advance a frame's event loop, draining due timers and optionally one `rAF` wave.
     pub(super) fn tick_frame_with_raf(
         &mut self,

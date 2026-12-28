@@ -579,6 +579,7 @@ impl EngineAdapter for MultiProcessEngine {
         frame_id: u64,
         advance_ms: u64,
         run_raf: bool,
+        document_epoch: Option<u64>,
     ) -> Result<crate::adapter::FrameTickResult, HostError> {
         let (_, route) = self.route_for_frame(frame_id).await?;
         let mut out = EngineAdapter::tick_frame(
@@ -586,6 +587,7 @@ impl EngineAdapter for MultiProcessEngine {
             route.child_frame_id,
             advance_ms,
             run_raf,
+            document_epoch,
         )
         .await?;
         out.frame_id = frame_id;

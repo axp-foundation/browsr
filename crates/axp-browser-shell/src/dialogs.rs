@@ -597,7 +597,7 @@ mod tests {
     }
 
     #[test]
-    fn all_60_dialog_ids_resolve() {
+    fn all_dialog_ids_resolve() {
         assert_eq!(DIALOG_IDS.len(), 61);
         for &id in DIALOG_IDS {
             let spec = dialog_spec(id);

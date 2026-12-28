@@ -510,11 +510,11 @@ mod tests {
                 .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
                 .collect(),
             value: None,
+            selection: None,
             checked: None,
             disabled: false,
             popover_open: false,
             dirty_checked: None,
-            selection: None,
             dirty_selected: None,
             shadow_root: None,
             shadow_host: None,

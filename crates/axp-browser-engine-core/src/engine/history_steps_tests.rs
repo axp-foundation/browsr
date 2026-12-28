@@ -335,3 +335,27 @@ fn a_page_that_grows_waits_for_its_scroll_position() {
     let end = scroll_after_layout(&mut renderer, page);
     assert!(end > 3000.0 && end < 5200.0, "{end}");
 }
+
+#[test]
+fn a_turn_for_another_document_takes_nothing_from_the_page() {
+    let mut renderer = CoreRenderer::new();
+    let html = "<!doctype html><script>location.href = '/next'</script>";
+    let reply = renderer.open_url(1, "https://a.example/", Some(html), Vec::new());
+    let RendererToHost::Navigated {
+        frame_id,
+        document_epoch,
+        ..
+    } = reply.expect("open")
+    else {
+        panic!("expected a page");
+    };
+    let mut navigates = |epoch| {
+        let reply = renderer.tick_document(frame_id, epoch, 16, true);
+        let RendererToHost::TickFrameResult { navigation, .. } = reply.expect("tick") else {
+            panic!("expected a tick result");
+        };
+        navigation.is_some()
+    };
+    assert!(!navigates(Some(document_epoch + 1)));
+    assert!(navigates(Some(document_epoch)));
+}

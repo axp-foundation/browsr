@@ -101,10 +101,8 @@ pub(crate) fn node_value_string(dom: &SlabDom, h: &ElementHandle) -> String {
         return crate::js::element_select::select_value_string(dom, h.slot);
     }
     node.value
-        .as_deref()
-        .or_else(|| node.attr("value"))
-        .unwrap_or_default()
-        .to_owned()
+        .clone()
+        .unwrap_or_else(|| crate::engine::initial_field_value(dom, h.slot))
 }
 
 pub(crate) fn get_input_selection(
@@ -116,7 +114,7 @@ pub(crate) fn get_input_selection(
         state.dom.get_checked(h.slot, h.generation)?.selection
     });
     let (s, e) = match selection {
-        Ok(Some(selection)) => (selection.start as usize, selection.end as usize),
+        Ok(Some(selection)) => (selection.start, selection.end),
         _ => (value_u16_len, value_u16_len),
     };
     let start = s.min(value_u16_len);
@@ -137,10 +135,9 @@ pub(crate) fn set_input_selection(
 }
 
 fn select_text(vm: &Vm, h: &ElementHandle, start: usize, end: usize, backward: bool) {
-    let offset = |value| u32::try_from(value).unwrap_or(u32::MAX);
     let selection = TextSelection {
-        start: offset(start),
-        end: offset(end),
+        start,
+        end,
         backward,
     };
     // The handle is live, so its document is there.

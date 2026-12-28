@@ -11,8 +11,8 @@ mod file_map;
 #[cfg(target_os = "linux")]
 mod font_slab;
 mod frame;
-#[cfg(unix)]
 mod history_wire;
+#[cfg(unix)]
 mod inherit;
 mod input_wire;
 mod ipc_stream;
@@ -57,8 +57,8 @@ pub use font_slab::{
     SharedFontSlabBuilder,
 };
 pub use frame::{ArchivedHandshake, FrameHeader, Handshake, HandshakeResolver, MessageTag};
-#[cfg(unix)]
 pub use history_wire::{WireHistoryContext, WireHistoryEntry, WireHistoryStep};
+#[cfg(unix)]
 pub use inherit::{
     RENDERER_IPC_FD, adopt_inherited_stream, configure_child_ipc_fd, inheritable_socketpair,
     prepare_inherited_fd3,

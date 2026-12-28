@@ -295,6 +295,7 @@ async fn a_request_from_a_click_handler_reaches_the_host() {
             frame_id: frame,
             advance_ms: 0,
             run_raf: false,
+            document_epoch: None,
         },
     })
     .await

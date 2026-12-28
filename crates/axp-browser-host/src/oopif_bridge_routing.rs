@@ -339,7 +339,7 @@ impl OopifProcessPoolBridge {
         let mut navigations = Vec::new();
         for (slot_id, child_fid, target_fid, adapter) in children {
             if let Ok(mut tick) = adapter
-                .tick_frame_single_process(target_fid, advance_ms, run_raf)
+                .tick_frame_single_process(target_fid, advance_ms, run_raf, None)
                 .await
             {
                 let changed = {
