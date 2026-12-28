@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use crate::css::{ComputedStyle, Length, StyleMap};
+use crate::css::{ComputedStyle, Float, Length, StyleMap};
 use crate::dom::SlabDom;
 use crate::images::DecodedImageCache;
 
@@ -13,7 +13,7 @@ use super::build::{
 };
 use super::damage::{StyleDamage, compute_style_damage};
 use super::fc::{ConstraintSpace, Fragment, PlacedChild};
-use super::tree::{BoxId, BoxTree, LayoutBoxNode};
+use super::tree::{BoxId, BoxKind, BoxTree, FormattingContext, LayoutBoxNode};
 
 /// Cached layout output paired with the exact inputs that produced it.
 #[derive(Debug, Clone)]
@@ -255,6 +255,11 @@ impl FragmentCache {
         self.relayout_count = self.relayout_count.saturating_add(1);
     }
 
+    /// Increment the cache-hit counter by `count` for preserved sibling fragments.
+    pub(super) fn record_cache_hits(&mut self, count: u64) {
+        self.cache_hits = self.cache_hits.saturating_add(count);
+    }
+
     /// Return the currently stored fragment for `box_id`, regardless of dirty state.
     #[must_use]
     pub fn get_cached_fragment(&self, box_id: BoxId) -> Option<&Arc<Fragment>> {
@@ -302,7 +307,50 @@ pub fn is_relayout_boundary(node: &LayoutBoxNode, style: &ComputedStyle) -> bool
     node.is_bfc || style.clips_overflow() || has_layout_size_containment(style)
 }
 
+/// Return `true` when an in-flow block with `width: auto` and definite pixel `height`
+/// fills its block parent's width and isolates floats/margins, acting as a relayout boundary.
+fn is_parent_width_constrained_boundary(
+    tree: &BoxTree,
+    node: &LayoutBoxNode,
+    style: &ComputedStyle,
+) -> bool {
+    if !matches!(style.width, Length::Auto) || !matches!(style.height, Length::Px(_)) {
+        return false;
+    }
+    if node.kind != BoxKind::Block || node.float != Float::None || node.out_of_flow.is_some() {
+        return false;
+    }
+    if !node.is_bfc {
+        return false;
+    }
+    if !(style.clips_overflow() || has_boundary_containment(style)) {
+        return false;
+    }
+    let Some(parent_id) = node.parent else {
+        return false;
+    };
+    tree.get(parent_id)
+        .is_some_and(|p| p.formatting_context == FormattingContext::Block)
+}
+
+fn has_boundary_containment(style: &ComputedStyle) -> bool {
+    if style.contain_size {
+        return true;
+    }
+    let Some(raw) = style.rare.as_deref().and_then(|r| r.get("contain")) else {
+        return false;
+    };
+    raw.split_ascii_whitespace().any(|token| {
+        token.eq_ignore_ascii_case("strict")
+            || token.eq_ignore_ascii_case("layout")
+            || token.eq_ignore_ascii_case("size")
+    })
+}
+
 fn has_layout_size_containment(style: &ComputedStyle) -> bool {
+    if style.contain_size {
+        return true;
+    }
     let Some(raw) = style.rare.as_deref().and_then(|r| r.get("contain")) else {
         return false;
     };
@@ -319,6 +367,82 @@ fn has_layout_size_containment(style: &ComputedStyle) -> bool {
         }
     }
     has_layout && has_size
+}
+
+/// Return `true` when two fragments share identical outer geometry, overflow, and collapsed margins.
+#[must_use]
+pub(super) fn fragments_have_same_outer_geometry(a: &Fragment, b: &Fragment) -> bool {
+    a.width.to_bits() == b.width.to_bits()
+        && a.height.to_bits() == b.height.to_bits()
+        && a.baseline.map(f32::to_bits) == b.baseline.map(f32::to_bits)
+        && a.overflow_width.to_bits() == b.overflow_width.to_bits()
+        && a.overflow_height.to_bits() == b.overflow_height.to_bits()
+        && a.margin_collapsed_top.to_bits() == b.margin_collapsed_top.to_bits()
+        && a.margin_collapsed_bottom.to_bits() == b.margin_collapsed_bottom.to_bits()
+}
+
+/// Return the unchanged trailing [`PlacedChild`] slice when `new_pc` preserves the
+/// outer geometry and offsets of its previous fragment and every remaining sibling
+/// in `rest_tree` is clean, in-flow, non-float, and shares its cached `Arc<Fragment>`.
+#[must_use]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn reusable_tail_after_dirty_child<'a>(
+    tree: &BoxTree,
+    cache: &FragmentCache,
+    prev_frag: &'a Fragment,
+    placed_idx: usize,
+    cid: BoxId,
+    new_pc: &PlacedChild,
+    rest_tree: &[BoxId],
+    child_space: ConstraintSpace,
+) -> Option<&'a [PlacedChild]> {
+    let prev_pc = prev_frag.children.get(placed_idx)?;
+    if prev_pc.box_id != cid
+        || new_pc.x.to_bits() != prev_pc.x.to_bits()
+        || new_pc.y.to_bits() != prev_pc.y.to_bits()
+        || !fragments_have_same_outer_geometry(&prev_pc.fragment, &new_pc.fragment)
+    {
+        return None;
+    }
+    let rest_prev = prev_frag.children.get(placed_idx + 1..)?;
+    tail_siblings_reusable(tree, cache, rest_tree, rest_prev, child_space).then_some(rest_prev)
+}
+
+/// Return `true` when every remaining child in `rest_tree` matches `rest_prev`,
+/// is in-flow, non-float, clean, and points to the exact same cached `Arc<Fragment>`.
+#[must_use]
+pub(super) fn tail_siblings_reusable(
+    tree: &BoxTree,
+    cache: &FragmentCache,
+    rest_tree: &[BoxId],
+    rest_prev: &[PlacedChild],
+    child_space: ConstraintSpace,
+) -> bool {
+    if rest_tree.len() != rest_prev.len() {
+        return false;
+    }
+    for (&cid, prev_pc) in rest_tree.iter().zip(rest_prev.iter()) {
+        if prev_pc.box_id != cid {
+            return false;
+        }
+        let Some(node) = tree.get(cid) else {
+            return false;
+        };
+        if node.out_of_flow.is_some() || node.float != Float::None {
+            return false;
+        }
+        let Some(entry) = cache.get_clean_entry(cid) else {
+            return false;
+        };
+        if entry.known_w.is_some()
+            || entry.known_h.is_some()
+            || entry.space != child_space
+            || !Arc::ptr_eq(&entry.fragment, &prev_pc.fragment)
+        {
+            return false;
+        }
+    }
+    true
 }
 
 /// Mark `box_id` dirty and walk upward marking ancestors until a relayout boundary or root.
@@ -348,7 +472,9 @@ pub fn mark_box_dirty(
             .dom_slot
             .and_then(|s| styles.get(&s))
             .unwrap_or(&default_style);
-        if is_relayout_boundary(node, style) {
+        if is_relayout_boundary(node, style)
+            || is_parent_width_constrained_boundary(tree, node, style)
+        {
             break;
         }
         current = node.parent;
@@ -579,8 +705,8 @@ fn try_transfer_subtree(
         return false;
     };
     let delta = i64::from(new_id.0) - i64::from(prev_id.0);
-    let fragment = if delta == 0 {
-        if !verify_fragment_lockstep(&prev_entry.fragment, 0, &prev.tree, &dst.tree) {
+    let fragment = if delta == 0 || prev_entry.fragment.children.is_empty() {
+        if delta == 0 && !verify_fragment_lockstep(&prev_entry.fragment, 0, &prev.tree, &dst.tree) {
             return false;
         }
         Arc::clone(&prev_entry.fragment)

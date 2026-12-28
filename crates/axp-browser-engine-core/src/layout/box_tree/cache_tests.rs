@@ -335,3 +335,116 @@ fn forced_layout_4000_siblings_reuses_kept_fragments() {
     empty_cache.mark_dirty_single(BoxId(0));
     assert!(empty_cache.is_dirty(BoxId(0)));
 }
+
+#[test]
+fn auto_width_definite_height_overflow_hidden_stops_dirty_propagation() {
+    let html = r#"<!doctype html><html><body>
+        <div id="parent">
+            <div id="top" style="height:60px;overflow:hidden;position:relative">
+                <div id="inner" style="height:20px"></div>
+            </div>
+            <div id="sibling" style="height:40px"></div>
+        </div>
+    </body></html>"#;
+    let dom = parse_html_chunked(html);
+    let styles = compute_styles(&dom);
+    let space = default_space();
+    let mut cached = CachedBoxTree::build(&dom, &styles);
+
+    let _ = cached.layout(&styles, space).expect("initial layout");
+
+    let parent_box = cached
+        .tree
+        .box_for_slot(slot_by_id(&dom, "parent"))
+        .expect("parent box");
+    let top_box = cached
+        .tree
+        .box_for_slot(slot_by_id(&dom, "top"))
+        .expect("top box");
+    let inner_box = cached
+        .tree
+        .box_for_slot(slot_by_id(&dom, "inner"))
+        .expect("inner box");
+    let sibling_box = cached
+        .tree
+        .box_for_slot(slot_by_id(&dom, "sibling"))
+        .expect("sibling box");
+
+    let marked = mark_box_dirty(&cached.tree, &mut cached.cache, &styles, inner_box);
+    assert_eq!(marked, 2, "only inner and #top should be marked dirty");
+    assert!(cached.cache.is_dirty(inner_box));
+    assert!(cached.cache.is_dirty(top_box));
+    assert!(!cached.cache.is_dirty(parent_box));
+    assert!(!cached.cache.is_dirty(sibling_box));
+}
+
+#[test]
+fn dirty_block_with_unchanged_outer_geometry_preserves_following_siblings() {
+    let html = r#"<!doctype html><html><body>
+        <div id="parent">
+            <div id="a" style="width:200px;height:20px">text 0</div>
+            <div id="b" style="width:200px;height:20px">sibling b</div>
+            <div id="c" style="width:200px;height:20px">sibling c</div>
+        </div>
+    </body></html>"#;
+    let dom = parse_html_chunked(html);
+    let styles = compute_styles(&dom);
+    let space = default_space();
+    let mut cached = CachedBoxTree::build(&dom, &styles);
+
+    let _ = cached.layout(&styles, space).expect("initial layout");
+
+    let a_box = cached
+        .tree
+        .box_for_slot(slot_by_id(&dom, "a"))
+        .expect("a box");
+    let b_box = cached
+        .tree
+        .box_for_slot(slot_by_id(&dom, "b"))
+        .expect("b box");
+    let c_box = cached
+        .tree
+        .box_for_slot(slot_by_id(&dom, "c"))
+        .expect("c box");
+    let parent_box = cached
+        .tree
+        .box_for_slot(slot_by_id(&dom, "parent"))
+        .expect("parent box");
+    let b_arc_before = cached
+        .cache
+        .get_cached_fragment(b_box)
+        .cloned()
+        .expect("b cached");
+    let c_arc_before = cached
+        .cache
+        .get_cached_fragment(c_box)
+        .cloned()
+        .expect("c cached");
+
+    // Simulate a text change inside #a that leaves outer geometry identical.
+    let _ = mark_box_dirty(&cached.tree, &mut cached.cache, &styles, a_box);
+    assert!(cached.cache.is_dirty(a_box));
+    assert!(cached.cache.is_dirty(parent_box));
+    assert!(!cached.cache.is_dirty(b_box));
+    assert!(!cached.cache.is_dirty(c_box));
+
+    cached.cache.reset_stats();
+    let _ = cached.layout(&styles, space).expect("incremental layout");
+
+    let b_arc_after = cached
+        .cache
+        .get_cached_fragment(b_box)
+        .cloned()
+        .expect("b still cached");
+    let c_arc_after = cached
+        .cache
+        .get_cached_fragment(c_box)
+        .cloned()
+        .expect("c still cached");
+    assert!(Arc::ptr_eq(&b_arc_before, &b_arc_after));
+    assert!(Arc::ptr_eq(&c_arc_before, &c_arc_after));
+    assert!(
+        cached.cache.cache_hits >= 2,
+        "following siblings b and c should be preserved as cache hits"
+    );
+}

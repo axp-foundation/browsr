@@ -4,8 +4,108 @@ use crate::css::{ComputedStyle, Overflow, Position, StyleMap, Visibility};
 use crate::dom::SlabDom;
 use crate::layout::tree::{BoxPaintEffects, HitLayer, LayoutBox, Rect};
 
-use super::fc::{Fragment, PlacedChild};
+use super::block_fc::{BlockChildrenOutput, resolve_edges};
+use super::cache::FragmentCache;
+use super::fc::{ConstraintSpace, Fragment, PlacedChild};
+use super::sizing::{MarginCollapse, advance_block_y};
 use super::tree::{BoxId, BoxKind, BoxTree, LayoutBoxNode};
+
+#[derive(Default)]
+pub(super) struct BlockFlowState {
+    pub(super) placed: Vec<PlacedChild>,
+    pub(super) y: f32,
+    pub(super) pending_margin: MarginCollapse,
+    pub(super) seen_in_flow: bool,
+    pub(super) first_collapsed_top: f32,
+    pub(super) baseline: Option<f32>,
+}
+
+pub(super) fn select_target_flow<'a>(
+    is_hidden: bool,
+    flow: &'a mut BlockFlowState,
+    hidden_flow: &'a mut Option<BlockFlowState>,
+) -> &'a mut BlockFlowState {
+    if is_hidden {
+        hidden_flow.get_or_insert_with(BlockFlowState::default)
+    } else {
+        flow
+    }
+}
+
+pub(super) fn finish_block_children(
+    mut flow: BlockFlowState,
+    hidden_flow: Option<BlockFlowState>,
+    can_collapse_bottom: bool,
+    is_fieldset: bool,
+    first_legend_h: f32,
+    border_top: f32,
+) -> BlockChildrenOutput {
+    if let Some(hidden) = hidden_flow {
+        let offset_y = flow.y + flow.pending_margin.resolve();
+        for mut pc in hidden.placed {
+            pc.y += offset_y;
+            flow.placed.push(pc);
+        }
+    }
+    let trailing_collapsed = if can_collapse_bottom && flow.seen_in_flow {
+        flow.pending_margin.resolve()
+    } else {
+        flow.y += flow.pending_margin.resolve();
+        0.0
+    };
+    if is_fieldset && first_legend_h > 0.0 && border_top > 0.0 {
+        let overlap = first_legend_h.min(border_top);
+        for pc in &mut flow.placed {
+            pc.y -= overlap;
+        }
+        flow.y = (flow.y - overlap).max(0.0);
+    }
+    BlockChildrenOutput {
+        content_h: flow.y.max(0.0),
+        children: flow.placed,
+        inline_runs: Vec::new(),
+        inline_fragments: Vec::new(),
+        collapsed_top: flow.first_collapsed_top,
+        collapsed_bottom: trailing_collapsed,
+        baseline: flow.baseline,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn reuse_tail_siblings(
+    tree: &BoxTree,
+    styles: &StyleMap,
+    default_style: &ComputedStyle,
+    child_space: ConstraintSpace,
+    content_y0: f32,
+    rest_prev: &[PlacedChild],
+    flow: &mut BlockFlowState,
+    fc: &mut FragmentCache,
+) {
+    for prev_pc in rest_prev {
+        let Some(node) = tree.get(prev_pc.box_id) else {
+            continue;
+        };
+        let cedges = resolve_edges(tree.node_style(node, styles, default_style), child_space);
+        let (y_pos, next_flow, next_pending, _) = advance_block_y(
+            &mut flow.pending_margin,
+            flow.y,
+            flow.y,
+            prev_pc.fragment.height,
+            cedges,
+            &prev_pc.fragment,
+            false,
+        );
+        if flow.baseline.is_none() {
+            flow.baseline = prev_pc.fragment.baseline.map(|b| content_y0 + y_pos + b);
+        }
+        flow.y = next_flow;
+        flow.pending_margin = next_pending;
+        flow.seen_in_flow = true;
+        flow.placed.push(prev_pc.clone());
+    }
+    fc.record_cache_hits(rest_prev.len() as u64);
+}
 
 pub(super) fn has_dom_ancestor_inert_or_disabled(dom: &SlabDom, mut slot_idx: u32) -> bool {
     let mut guard = 0usize;
