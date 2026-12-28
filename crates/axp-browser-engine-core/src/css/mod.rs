@@ -50,6 +50,7 @@ mod keyframes_interp_ext;
 mod keyframes_interp_matrix;
 mod list_style_symbols;
 mod longhands;
+mod mask_shorthand;
 mod nesting;
 pub(crate) use nesting::{canonicalize_nested_selector, is_valid_nested_style_selector};
 mod parser;

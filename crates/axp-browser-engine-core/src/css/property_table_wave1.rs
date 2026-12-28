@@ -49,9 +49,9 @@ fn validate_gap1(name: &str, raw: &str, lower: &str) -> bool {
         "background-clip" => super::background_props_fmt::parse_background_clip(lower).is_some(),
         "object-fit" => parse_object_fit(lower).is_some(),
         "object-position" => parse_object_position(lower).is_some(),
-        "mask-image" | "mask" => {
-            (name == "mask" && super::background_props_parse::parse_mask_shorthand(raw).is_some())
-                || parse_mask_image(raw).is_some()
+        "mask" => super::background_props_parse::parse_mask_shorthand(raw).is_some(),
+        "mask-image" => {
+            parse_mask_image(raw).is_some()
                 || super::values::split_top_level_commas(raw)
                     .into_iter()
                     .all(super::property_table_wave4::is_valid_image_value)
