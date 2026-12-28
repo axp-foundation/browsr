@@ -283,6 +283,27 @@ pub(super) fn apply_with_vars(
         return;
     }
     let Some(value) = resolve_var_references(&decl.value, props) else {
+        if let Some(longhands) = shorthand_longhands(&decl.property) {
+            for name in longhands {
+                apply_cascaded_declaration_with_origins(
+                    style,
+                    flags,
+                    origins,
+                    physical_name_for_mode(name, wm, rtl),
+                    "unset",
+                    "unset",
+                );
+            }
+        } else {
+            apply_cascaded_declaration_with_origins(
+                style,
+                flags,
+                origins,
+                physical_name_for_mode(&decl.property, wm, rtl),
+                "unset",
+                "unset",
+            );
+        }
         return;
     };
     if shorthand_longhands(&decl.property).is_none() {
