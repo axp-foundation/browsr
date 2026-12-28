@@ -857,4 +857,67 @@ mod tests {
         let (_w, _h, rgba) = layout.render_rgba(400, 300);
         assert!(count_red_pixels(&rgba) > 100);
     }
+
+    fn slot_by_tag(dom: &crate::dom::SlabDom, tag: &str) -> u32 {
+        dom.iter_slots()
+            .find(|s| s.tag().is_some_and(|t| t.eq_ignore_ascii_case(tag)))
+            .map(|s| s.slot_index)
+            .unwrap()
+    }
+
+    #[test]
+    fn empty_div_and_whitespace_do_not_trap_child_margin_top() {
+        let html = concat!(
+            r#"<!doctype html><html><body style="margin:0">"#,
+            r#"<div id="p1"><div></div><div id="c1" style="margin-top:24px;height:40px"></div></div>"#,
+            r#"<div id="p2">   <div id="c2" style="margin-top:30px;height:50px"></div></div>"#,
+            r#"</body></html>"#,
+        );
+        let (dom, layout) = layout_html(html);
+        let p1 = layout.get(slot_by_id(&dom, "p1")).unwrap();
+        let c1 = layout.get(slot_by_id(&dom, "c1")).unwrap();
+        let p2 = layout.get(slot_by_id(&dom, "p2")).unwrap();
+        let c2 = layout.get(slot_by_id(&dom, "c2")).unwrap();
+
+        assert!((p1.bounds.y - 24.0).abs() < 0.1);
+        assert!((p1.bounds.height - 40.0).abs() < 0.1);
+        assert!((c1.bounds.y - p1.bounds.y).abs() < 0.1);
+
+        assert!((p2.bounds.y - (64.0 + 30.0)).abs() < 0.1);
+        assert!((p2.bounds.height - 50.0).abs() < 0.1);
+        assert!((c2.bounds.y - p2.bounds.y).abs() < 0.1);
+    }
+
+    #[test]
+    fn negative_margin_top_on_first_child_collapses_into_body_not_html() {
+        let html = r#"<!doctype html><html><body style="margin:0"><div id="c" style="margin-top:-18px;height:40px"></div></body></html>"#;
+        let (dom, layout) = layout_html(html);
+        let html_box = layout.get(slot_by_tag(&dom, "html")).unwrap();
+        let body_box = layout.get(slot_by_tag(&dom, "body")).unwrap();
+        let child_box = layout.get(slot_by_id(&dom, "c")).unwrap();
+
+        assert!((html_box.bounds.y - 0.0).abs() < 0.1);
+        assert!((body_box.bounds.y - (-18.0)).abs() < 0.1);
+        assert!((child_box.bounds.y - body_box.bounds.y).abs() < 0.1);
+    }
+
+    #[test]
+    fn consecutive_empty_children_collapse_without_double_counting() {
+        let html = concat!(
+            r#"<!doctype html><html><body style="margin:0"><div id="p">"#,
+            r#"<div style="margin-top:20px;margin-bottom:10px"></div>"#,
+            r#"<div style="margin-top:30px;margin-bottom:15px"></div>"#,
+            r#"<div style="margin-top:10px;margin-bottom:-12px"></div>"#,
+            r#"<div id="c" style="margin-top:5px;height:40px"></div>"#,
+            r#"</div></body></html>"#,
+        );
+        let (dom, layout) = layout_html(html);
+        let parent = layout.get(slot_by_id(&dom, "p")).unwrap();
+        let child = layout.get(slot_by_id(&dom, "c")).unwrap();
+
+        // max(20, 10, 30, 15, 10, 5) + min(-12) = 18.0
+        assert!((parent.bounds.y - 18.0).abs() < 0.1);
+        assert!((parent.bounds.height - 40.0).abs() < 0.1);
+        assert!((child.bounds.y - parent.bounds.y).abs() < 0.1);
+    }
 }

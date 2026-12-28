@@ -22,6 +22,7 @@ pub(super) struct BlockFlowState {
     pub(super) y: f32,
     pub(super) pending_margin: MarginCollapse,
     pub(super) seen_in_flow: bool,
+    pub(super) top_collapse_closed: bool,
     pub(super) first_collapsed_top: f32,
     pub(super) baseline: Option<f32>,
 }
@@ -91,6 +92,9 @@ pub(super) fn try_reuse_tail_after_dirty(
     target_flow: &mut BlockFlowState,
     cache: Option<&mut FragmentCache>,
 ) -> bool {
+    if !target_flow.top_collapse_closed {
+        return false;
+    }
     let (Some(prev_frag), Some(new_pc), Some(fc)) = (prev_parent, target_flow.placed.last(), cache)
     else {
         return false;
@@ -136,7 +140,7 @@ pub(super) fn reuse_tail_siblings(
             continue;
         };
         let cedges = resolve_edges(tree.node_style(node, styles, default_style), child_space);
-        let (y_pos, next_flow, next_pending, _) = advance_block_y(
+        let (y_pos, next_flow, next_pending, _, closes_top) = advance_block_y(
             &mut flow.pending_margin,
             flow.y,
             flow.y,
@@ -151,6 +155,9 @@ pub(super) fn reuse_tail_siblings(
         flow.y = next_flow;
         flow.pending_margin = next_pending;
         flow.seen_in_flow = true;
+        if closes_top {
+            flow.top_collapse_closed = true;
+        }
         flow.placed.push(prev_pc.clone());
     }
     fc.record_cache_hits(rest_prev.len() as u64);
@@ -488,7 +495,7 @@ pub(super) fn place_in_flow_child(
     flow: &mut BlockFlowState,
 ) {
     let cleared_y = floats.clear_y(cstyle.clear, flow.y, is_rtl);
-    let collapse_with_parent_top = can_collapse_top && !flow.seen_in_flow;
+    let collapse_with_parent_top = can_collapse_top && !flow.top_collapse_closed;
     let est_y = estimate_in_flow_y(flow, cleared_y, cedges.margin[0], collapse_with_parent_top);
     let prev_origin = tree
         .get(cid)
@@ -518,7 +525,7 @@ pub(super) fn place_in_flow_child(
     if let Some(prev) = prev_origin {
         floats.pop_origin(prev);
     }
-    let (y_pos, next_flow, next_pending, top_collapse) = advance_block_y(
+    let (y_pos, next_flow, next_pending, top_collapse, closes_top) = advance_block_y(
         &mut flow.pending_margin,
         flow.y,
         cleared_y,
@@ -536,6 +543,9 @@ pub(super) fn place_in_flow_child(
     flow.y = next_flow;
     flow.pending_margin = next_pending;
     flow.seen_in_flow = true;
+    if closes_top {
+        flow.top_collapse_closed = true;
+    }
     let x = compute_in_flow_x(
         tree,
         cid,

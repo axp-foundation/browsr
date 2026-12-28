@@ -406,6 +406,15 @@ pub(super) fn collapse_pair(a: f32, b: f32) -> f32 {
     mc.resolve()
 }
 
+fn is_self_collapsing_frag(frag: &Fragment) -> bool {
+    frag.height == 0.0
+        && frag.inline_runs.is_empty()
+        && frag
+            .children
+            .iter()
+            .all(|c| is_self_collapsing_frag(&c.fragment))
+}
+
 pub(super) fn advance_block_y(
     pending_margin: &mut MarginCollapse,
     flow_y: f32,
@@ -414,16 +423,17 @@ pub(super) fn advance_block_y(
     cedges: BoxEdgesResolved,
     frag: &Fragment,
     collapse_first_top: bool,
-) -> (f32, f32, MarginCollapse, Option<f32>) {
+) -> (f32, f32, MarginCollapse, Option<f32>, bool) {
     let did_clear = cleared_y > flow_y;
-    let is_empty = frag_h == 0.0
-        && cedges.v_bp() == 0.0
-        && frag.children.is_empty()
-        && frag.inline_runs.is_empty();
+    let is_empty = frag_h == 0.0 && cedges.v_bp() == 0.0 && is_self_collapsing_frag(frag);
     let eff_top = collapse_pair(cedges.margin[0], frag.margin_collapsed_top);
     let eff_bottom = collapse_pair(cedges.margin[2], frag.margin_collapsed_bottom);
     let (y_pos, top_collapse) = if collapse_first_top && !did_clear {
-        (cleared_y, Some(eff_top))
+        pending_margin.push(eff_top);
+        if is_empty {
+            pending_margin.push(eff_bottom);
+        }
+        (cleared_y, Some(pending_margin.resolve()))
     } else if did_clear {
         *pending_margin = MarginCollapse::default();
         (cleared_y + eff_top, None)
@@ -431,17 +441,19 @@ pub(super) fn advance_block_y(
         pending_margin.push(eff_top);
         (flow_y + pending_margin.resolve(), None)
     };
+    let closes_top = did_clear || !is_empty;
     if is_empty {
         pending_margin.push(eff_top);
         pending_margin.push(eff_bottom);
         let next_flow = if did_clear { cleared_y } else { flow_y };
-        (y_pos, next_flow, *pending_margin, top_collapse)
+        (y_pos, next_flow, *pending_margin, top_collapse, closes_top)
     } else {
         (
             y_pos,
             y_pos + frag_h,
             MarginCollapse::from_margin(eff_bottom),
             top_collapse,
+            closes_top,
         )
     }
 }

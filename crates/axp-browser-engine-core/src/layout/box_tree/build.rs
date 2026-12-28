@@ -266,9 +266,12 @@ fn push_element_box(
     images: Option<&DecodedImageCache>,
     base_url: Option<&str>,
 ) {
-    let Some(box_node) = make_element_box_node(slot, style) else {
+    let Some(mut box_node) = make_element_box_node(slot, style) else {
         return;
     };
+    box_node.is_bfc |= stack
+        .last()
+        .is_some_and(|f| f.dom_slot == dom.document_slot());
     let node_kind = box_node.kind;
     let node_fc = box_node.formatting_context;
     let is_list_item = is_list_item_node(slot, style);
@@ -366,18 +369,16 @@ pub(super) fn finalize_frame(
     ) {
         done.collected_children.push(after_id);
     }
-    let children = if matches!(
-        kind,
-        BoxKind::Flex | BoxKind::InlineFlex | BoxKind::Grid | BoxKind::InlineGrid
-    ) {
-        done.collected_children
-            .into_iter()
-            .filter(|&cid| !tree.get(cid).is_some_and(is_whitespace_text))
-            .collect()
-    } else {
-        done.collected_children
-    };
-    let wrapped = wrap_anonymous_children(tree, kind, children);
+    if parent_is_flex_or_grid {
+        done.collected_children.retain(|&cid| {
+            let keep = !tree.get(cid).is_some_and(is_whitespace_text);
+            if keep && let Some(child) = tree.get_mut(cid) {
+                child.is_bfc = true;
+            }
+            keep
+        });
+    }
+    let wrapped = wrap_anonymous_children(tree, kind, done.collected_children);
     let has_block_child = wrapped.iter().any(|&cid| {
         tree.get(cid).is_some_and(|n| {
             n.out_of_flow.is_none() && n.float == Float::None && n.kind.is_block_level()
