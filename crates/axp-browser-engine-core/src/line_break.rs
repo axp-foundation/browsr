@@ -223,11 +223,26 @@ fn is_no_break_before(ch: char) -> bool {
     )
 }
 
-/// Characters prohibited at the end of a wrapped line (UAX #14 OP).
+/// Characters prohibited at the end of a wrapped line (UAX #14 OP and PR AFW before ID).
 fn is_no_break_after(ch: char) -> bool {
     matches!(
         ch,
-        '（' | '【' | '『' | '「' | '《' | '〈' | '(' | '[' | '{'
+        '（' | '【'
+            | '『'
+            | '「'
+            | '《'
+            | '〈'
+            | '('
+            | '['
+            | '{'
+            | '\u{00B1}'
+            | '\u{20AC}'
+            | '\u{2116}'
+            | '\u{FE69}'
+            | '\u{FF04}'
+            | '\u{FFE1}'
+            | '\u{FFE5}'
+            | '\u{FFE6}'
     )
 }
 
@@ -378,6 +393,33 @@ mod tests {
                 ch as u32
             );
             assert!(is_prohibited_break('文', ch));
+        }
+    }
+
+    #[test]
+    fn allows_break_before_and_prohibits_after_pr_afw() {
+        let chars = [
+            '\u{00B1}', '\u{20AC}', '\u{2116}', '\u{FE69}', '\u{FF04}', '\u{FFE1}', '\u{FFE5}',
+            '\u{FFE6}',
+        ];
+        for ch in chars {
+            let text = format!("文文文文文文{ch}字字");
+            let pr_pos = text.find(ch).expect("pr");
+            let after_pr_pos = pr_pos + ch.len_utf8();
+            let breaks = find_line_breaks(&text);
+            assert!(
+                breaks
+                    .iter()
+                    .any(|&(pos, opp)| pos == pr_pos && opp == BreakOpportunity::Allowed),
+                "must allow break before U+{:04X}",
+                ch as u32
+            );
+            assert!(
+                !breaks.iter().any(|&(pos, _)| pos == after_pr_pos),
+                "must not break after U+{:04X} before ideograph",
+                ch as u32
+            );
+            assert!(is_prohibited_break(ch, '字'));
         }
     }
 }
