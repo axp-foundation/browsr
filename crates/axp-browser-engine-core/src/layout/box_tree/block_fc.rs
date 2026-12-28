@@ -12,8 +12,7 @@ use super::inline_fc::layout_inline_box_with_memo;
 use super::memo::LayoutMemo;
 use super::multicol_fc::layout_multicol_box;
 use super::positioned_fc::{
-    OutOfFlowEntry, apply_relative_offset, is_abs_containing_block, layout_out_of_flow_box,
-    padding_box_rect, shift_oof_entries,
+    OutOfFlowEntry, apply_relative_offset, layout_out_of_flow_box, shift_oof_entries,
 };
 use super::replaced_fc::{apply_aspect_ratio_to_block, layout_replaced_box};
 pub use super::sizing::FontContext;
@@ -282,7 +281,76 @@ fn layout_block_box_inner_cached(
     let border_box_w = content_w + edges.h_bp();
 
     let mut local_oof = Vec::new();
-    let mut frag = match node.formatting_context {
+    let (mut frag, grid_info) = dispatch_container_layout(
+        tree,
+        box_id,
+        node.formatting_context,
+        node.is_bfc,
+        style,
+        edges,
+        content_w,
+        border_box_w,
+        is_auto_w,
+        explicit_h,
+        styles,
+        space,
+        parent_floats,
+        fonts,
+        known_size,
+        compute_size_only,
+        &mut local_oof,
+        cache.as_deref_mut(),
+        memo,
+    );
+
+    if !compute_size_only {
+        super::grid_abspos::flush_deferred_oof(
+            tree,
+            &mut frag,
+            local_oof,
+            grid_info.as_ref(),
+            style,
+            edges,
+            styles,
+            space,
+            fonts,
+            parent_oof,
+            memo,
+        );
+    }
+    if !compute_size_only
+        && parent_oof.len() == oof_before
+        && parent_floats.is_empty()
+        && let Some(fc) = cache
+    {
+        let _ = fc.store(box_id, space, known_size, frag.clone());
+    }
+    frag
+}
+
+#[allow(clippy::too_many_arguments)]
+fn dispatch_container_layout(
+    tree: &BoxTree,
+    box_id: BoxId,
+    fc: FormattingContext,
+    is_bfc: bool,
+    style: &ComputedStyle,
+    edges: BoxEdgesResolved,
+    content_w: f32,
+    border_box_w: f32,
+    is_auto_w: bool,
+    explicit_h: Option<f32>,
+    styles: &StyleMap,
+    space: ConstraintSpace,
+    parent_floats: &mut FloatSpace,
+    fonts: FontContext<'_>,
+    known_size: Option<(Option<f32>, Option<f32>)>,
+    compute_size_only: bool,
+    local_oof: &mut Vec<OutOfFlowEntry>,
+    cache: Option<&mut FragmentCache>,
+    memo: &mut LayoutMemo,
+) -> (Fragment, Option<taffy::DetailedGridInfo>) {
+    match fc {
         FormattingContext::Flex | FormattingContext::Grid => layout_flex_grid_box(
             tree,
             box_id,
@@ -297,50 +365,46 @@ fn layout_block_box_inner_cached(
                 known_size,
             },
             compute_size_only,
-            &mut local_oof,
-            cache.as_deref_mut(),
+            local_oof,
+            cache,
             memo,
         ),
-        FormattingContext::Table => layout_table_box(
-            tree, box_id, style, edges, content_w, is_auto_w, explicit_h, styles, space, fonts,
-            memo,
+        FormattingContext::Table => (
+            layout_table_box(
+                tree, box_id, style, edges, content_w, is_auto_w, explicit_h, styles, space, fonts,
+                memo,
+            ),
+            None,
         ),
-        FormattingContext::Columns => layout_multicol_box(
-            tree, box_id, style, edges, content_w, explicit_h, styles, space, fonts, memo,
+        FormattingContext::Columns => (
+            layout_multicol_box(
+                tree, box_id, style, edges, content_w, explicit_h, styles, space, fonts, memo,
+            ),
+            None,
         ),
-        _ => layout_bfc_or_inline_fragment(
-            tree,
-            box_id,
-            style,
-            edges,
-            node.is_bfc,
-            node.formatting_context,
-            content_w,
-            border_box_w,
-            explicit_h,
-            styles,
-            space,
-            parent_floats,
-            fonts,
-            &mut local_oof,
-            cache.as_deref_mut(),
-            memo,
+        _ => (
+            layout_bfc_or_inline_fragment(
+                tree,
+                box_id,
+                style,
+                edges,
+                is_bfc,
+                fc,
+                content_w,
+                border_box_w,
+                is_auto_w,
+                explicit_h,
+                styles,
+                space,
+                parent_floats,
+                fonts,
+                local_oof,
+                cache,
+                memo,
+            ),
+            None,
         ),
-    };
-
-    if !compute_size_only {
-        flush_deferred_oof(
-            tree, &mut frag, local_oof, style, edges, styles, space, fonts, parent_oof, memo,
-        );
     }
-    if !compute_size_only
-        && parent_oof.len() == oof_before
-        && parent_floats.is_empty()
-        && let Some(fc) = cache
-    {
-        let _ = fc.store(box_id, space, known_size, frag.clone());
-    }
-    frag
 }
 
 pub(super) struct BlockChildrenOutput {
@@ -362,7 +426,8 @@ fn layout_bfc_or_inline_fragment(
     is_bfc: bool,
     fc: FormattingContext,
     content_w: f32,
-    border_box_w: f32,
+    mut border_box_w: f32,
+    is_auto_w: bool,
     explicit_h: Option<f32>,
     styles: &StyleMap,
     space: ConstraintSpace,
@@ -396,6 +461,9 @@ fn layout_bfc_or_inline_fragment(
             local_oof,
             memo,
         );
+        if style.writing_mode.is_vertical() && is_auto_w {
+            border_box_w = f.width + edges.h_bp();
+        }
         if let Some(prev) = saved_origin {
             floats.pop_origin(prev);
         }
@@ -466,54 +534,6 @@ fn layout_bfc_or_inline_fragment(
         inline_runs: out.inline_runs,
         inline_fragments: out.inline_fragments,
         children: out.children,
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn flush_deferred_oof(
-    tree: &BoxTree,
-    frag: &mut Fragment,
-    local_oof: Vec<OutOfFlowEntry>,
-    style: &ComputedStyle,
-    edges: BoxEdgesResolved,
-    styles: &StyleMap,
-    space: ConstraintSpace,
-    fonts: FontContext<'_>,
-    parent_oof: &mut Vec<OutOfFlowEntry>,
-    memo: &mut LayoutMemo,
-) {
-    if !is_abs_containing_block(style) || local_oof.is_empty() {
-        parent_oof.extend(local_oof);
-        return;
-    }
-    let (cb_x, cb_y, cb_w, cb_h) = padding_box_rect(frag.width, frag.height, edges);
-    for entry in local_oof {
-        if entry.position == Position::Fixed {
-            parent_oof.push(entry);
-        } else {
-            let mut nested_oof = Vec::new();
-            let placed = layout_out_of_flow_box(
-                tree,
-                entry,
-                cb_x,
-                cb_y,
-                cb_w,
-                cb_h,
-                styles,
-                space,
-                fonts,
-                &mut nested_oof,
-                memo,
-            );
-            parent_oof.extend(nested_oof);
-            frag.overflow_width = frag
-                .overflow_width
-                .max(placed.x + placed.fragment.overflow_width.max(placed.fragment.width));
-            frag.overflow_height = frag
-                .overflow_height
-                .max(placed.y + placed.fragment.overflow_height.max(placed.fragment.height));
-            frag.children.push(placed);
-        }
     }
 }
 

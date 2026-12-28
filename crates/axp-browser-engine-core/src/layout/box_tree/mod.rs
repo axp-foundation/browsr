@@ -13,6 +13,7 @@ mod fc_emit;
 mod flex_grid_fc;
 #[cfg(test)]
 mod flex_grid_tests;
+mod grid_abspos;
 mod inline_boxes;
 mod inline_fc;
 mod intrinsic_sizing;

@@ -678,7 +678,9 @@ fn flex_cross_align_offset(
     }
 }
 
-pub(super) fn map_grid_placement(placement: GridPlacement) -> taffy::Line<taffy::GridPlacement> {
+pub(in crate::layout) fn map_grid_placement(
+    placement: GridPlacement,
+) -> taffy::Line<taffy::GridPlacement> {
     taffy::Line {
         start: map_grid_line(placement.start),
         end: map_grid_line(placement.end),
