@@ -13,7 +13,8 @@ use super::fc::{ConstraintSpace, FloatSpace, Fragment, PlacedChild};
 use super::memo::LayoutMemo;
 use super::sizing::resolve_edges;
 use super::table_widths::{
-    compute_column_widths, expand_columns_to_width, measure_caption_min_width,
+    compute_column_widths, distribute_row_heights, expand_columns_to_width,
+    measure_caption_min_width, resolve_cell_pct_h, resolve_row_height_hint,
 };
 use super::tree::{BoxId, BoxKind, BoxTree, TableSectionKind};
 
@@ -463,7 +464,9 @@ fn layout_grid_rows(
     // Lay out every cell at its spanned column width.
     let mut cell_frags: Vec<Fragment> = Vec::with_capacity(parts.cells.len());
     let mut row_heights = vec![0.0f32; num_rows];
+    let mut row_fixed = vec![false; num_rows];
     let default_style = ComputedStyle::default();
+    let inner_grid_h = target_grid_h.map(|h| (h - gap_v * (num_rows + 1) as f32).max(0.0));
     for (r_idx, grid_row) in parts.rows.iter().enumerate() {
         let Some(row_box_id) = grid_row.row_box else {
             continue;
@@ -471,6 +474,7 @@ fn layout_grid_rows(
         let rstyle = tree.box_style_of(row_box_id, styles, &default_style);
         if let Some(h) = resolve_row_height_hint(rstyle.height, space) {
             row_heights[r_idx] = row_heights[r_idx].max(h);
+            row_fixed[r_idx] = true;
         }
         if let Some(mh) = resolve_row_height_hint(rstyle.min_height, space) {
             row_heights[r_idx] = row_heights[r_idx].max(mh);
@@ -496,6 +500,12 @@ fn layout_grid_rows(
         );
         if cell.rowspan == 1 && cell.row < num_rows {
             row_heights[cell.row] = row_heights[cell.row].max(frag.height);
+            let cstyle = tree.box_style_of(cell.box_id, styles, &default_style);
+            if let Some(gh) = inner_grid_h
+                && let Some(ph) = resolve_cell_pct_h(cstyle, gh, space)
+            {
+                row_heights[cell.row] = row_heights[cell.row].max(ph);
+            }
         }
         cell_frags.push(frag);
     }
@@ -504,6 +514,7 @@ fn layout_grid_rows(
         &parts.cells,
         &cell_frags,
         &mut row_heights,
+        &row_fixed,
         gap_v,
         target_grid_h,
     );
@@ -534,58 +545,6 @@ fn layout_grid_rows(
         styles,
     );
     (total_grid_h, placed_top, overflow_w)
-}
-
-fn distribute_row_heights(
-    cells: &[GridCell],
-    cell_frags: &[Fragment],
-    row_heights: &mut [f32],
-    gap_v: f32,
-    target_grid_h: Option<f32>,
-) {
-    let num_rows = row_heights.len();
-    for (ci, cell) in cells.iter().enumerate() {
-        if cell.rowspan <= 1 {
-            continue;
-        }
-        let end_r = (cell.row + cell.rowspan).min(num_rows);
-        let span_r = end_r.saturating_sub(cell.row);
-        if span_r == 0 {
-            continue;
-        }
-        let cur_h = row_heights[cell.row..end_r].iter().sum::<f32>()
-            + gap_v * span_r.saturating_sub(1) as f32;
-        let need_h = cell_frags[ci].height;
-        if need_h > cur_h {
-            let extra = (need_h - cur_h) / span_r as f32;
-            for rh in &mut row_heights[cell.row..end_r] {
-                *rh += extra;
-            }
-        }
-    }
-    if let Some(target_h) = target_grid_h
-        && num_rows > 0
-    {
-        let cur_grid_h = row_heights.iter().sum::<f32>() + gap_v * (num_rows + 1) as f32;
-        if target_h > cur_grid_h {
-            let extra = (target_h - cur_grid_h) / num_rows as f32;
-            for rh in row_heights {
-                *rh += extra;
-            }
-        }
-    }
-}
-
-fn resolve_row_height_hint(len: Length, space: ConstraintSpace) -> Option<f32> {
-    let px = match len {
-        Length::Percent(_) | Length::Calc { .. } => len.resolve_with_viewport(
-            space.pct_base_height?,
-            space.viewport.width,
-            space.viewport.height,
-        )?,
-        other => other.resolve_with_viewport(0.0, space.viewport.width, space.viewport.height)?,
-    };
-    (px.is_finite() && px > 0.0).then_some(px)
 }
 
 #[allow(clippy::too_many_arguments)]
