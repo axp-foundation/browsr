@@ -521,6 +521,7 @@ fn construct_extra_event(
         None,
         crate::js::ecmar_rt::js_null(),
     )?;
+    crate::js::event_ctors::mark_untrusted(vm, ev)?;
     if let Some(obj) = init_handle
         && let Some(composed) = vm.heap.get_own_property(obj, "composed", &vm.shapes)
     {

@@ -1,8 +1,6 @@
 //! Benchmark-mode limits, spec-ordered external/defer/module script execution,
 //! event-loop ticking, CSS-selector clicking, and text querying for [`CoreRenderer`].
 
-use std::cell::RefCell;
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use axp_browser_ipc::{
@@ -423,24 +421,16 @@ impl CoreRenderer {
         if frame.styles_dirty {
             frame.recompute_styles();
         }
-        let frame_addr = std::ptr::from_ref(frame) as usize;
         let doc_epoch = frame.document_epoch;
         let root_epoch = frame.dom.mutation_epoch();
-        if let Some(hit) = QUERY_TEXT_CACHE.with(|cache| {
-            cache
-                .borrow()
-                .get(&(frame_id, selector.to_owned()))
-                .filter(|entry| {
-                    entry.frame_addr == frame_addr
-                        && entry.document_epoch == doc_epoch
-                        && entry.root_epoch == root_epoch
-                        && entry.url == frame.url
-                })
-                .map(|entry| (entry.found, entry.text.clone()))
+        if let Some(entry) = frame.query_texts.get(selector).filter(|entry| {
+            entry.document_epoch == doc_epoch
+                && entry.root_epoch == root_epoch
+                && entry.url == frame.url
         }) {
             return Ok(RendererToHost::QuerySelectorTextResult {
-                found: hit.0,
-                text: hit.1,
+                found: entry.found,
+                text: entry.text.clone(),
             });
         }
         let Ok(list) = parse_selector_cached(selector) else {
@@ -450,24 +440,21 @@ impl CoreRenderer {
             });
         };
         let (found, text) = find_selector_text(&frame.dom, Some(&frame.styles), &list);
-        QUERY_TEXT_CACHE.with(|cache| {
-            let mut map = cache.borrow_mut();
-            let key = (frame_id, selector.to_owned());
-            if map.len() >= MAX_QUERY_TEXT_CACHE_ENTRIES && !map.contains_key(&key) {
-                map.clear();
-            }
-            map.insert(
-                key,
-                QueryTextCacheEntry {
-                    frame_addr,
-                    document_epoch: doc_epoch,
-                    root_epoch,
-                    url: frame.url.clone(),
-                    found,
-                    text: text.clone(),
-                },
-            );
-        });
+        if frame.query_texts.len() >= MAX_QUERY_TEXT_CACHE_ENTRIES
+            && !frame.query_texts.contains_key(selector)
+        {
+            frame.query_texts.clear();
+        }
+        frame.query_texts.insert(
+            selector.to_owned(),
+            QueryTextCacheEntry {
+                document_epoch: doc_epoch,
+                root_epoch,
+                url: frame.url.clone(),
+                found,
+                text: text.clone(),
+            },
+        );
         Ok(RendererToHost::QuerySelectorTextResult { found, text })
     }
 
@@ -621,12 +608,12 @@ impl CoreRenderer {
 }
 
 const MAX_QUERY_TEXT_CACHE_ENTRIES: usize = 64;
-struct QueryTextCacheEntry {
-    frame_addr: usize,
+/// Answer to one text query, valid while the document stays the same.
+#[derive(Debug)]
+pub(super) struct QueryTextCacheEntry {
     document_epoch: u64,
     root_epoch: u64,
     url: String,
     found: bool,
     text: Option<String>,
 }
-thread_local! { static QUERY_TEXT_CACHE: RefCell<HashMap<(u64, String), QueryTextCacheEntry>> = RefCell::new(HashMap::new()); }

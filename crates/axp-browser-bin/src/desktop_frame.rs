@@ -1,7 +1,7 @@
 //! Viewer input conversion and page images for desktop sessions.
 
 use axp_browser_host::EngineAdapter;
-use axp_browser_ipc::WireInputEvent;
+use axp_browser_ipc::{WireInputEvent, WireModifiers};
 use axp_browser_present::{DamageRect, SidebandFrameMeta, ViewerInputEvent};
 use axp_browser_proto::{DevToolsPerfMetrics, DevToolsSnapshot};
 
@@ -20,6 +20,19 @@ pub(crate) fn viewer_to_wire_input(event: ViewerInputEvent) -> Option<WireInputE
         ViewerInputEvent::Wheel { dx, dy } => Some(WireInputEvent::Wheel { dx, dy }),
         ViewerInputEvent::KeyDown { key } => Some(WireInputEvent::KeyDown { key }),
         ViewerInputEvent::TextInput { text } => Some(WireInputEvent::TextInput { text }),
+        ViewerInputEvent::KeyUp { key } => Some(WireInputEvent::KeyUp { key }),
+        ViewerInputEvent::Modifiers {
+            ctrl,
+            shift,
+            alt,
+            meta,
+        } => Some(WireInputEvent::Modifiers(WireModifiers {
+            ctrl,
+            shift,
+            alt,
+            meta,
+        })),
+        ViewerInputEvent::PointerLeave => Some(WireInputEvent::PointerLeave),
     }
 }
 

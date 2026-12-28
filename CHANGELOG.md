@@ -9,6 +9,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ### Added
 
 - **Video on web pages:** Pages play MP4 (H.264) and WebM (VP9) video, also inside embedded frames and on pages without scripts. Each video is decoded in its own sandboxed process, and long files load in parts. Autoplay, looping, seeking, posters, playback events, and error reports follow the web standard. Videos play without sound for now, and streams that a page assembles through `MediaSource` show no picture. Videos outside the visible area keep their time and events, and use no decoding or drawing time.
+- **Mouse hover on web pages:** Pages react to the mouse in the window. Menus open on hover, `:hover` styles apply, and scripts get the standard pointer and mouse events, also inside embedded pages from other sites. Moving the mouse over a page does not take it from an agent.
+- **Complete keyboard input:** Pages get key presses, characters, and releases with the standard key codes and modifier keys. Arrow, Page Up, Page Down, Home, End, and Space scroll the page, Shift+Tab moves back, and Ctrl+V pastes text into a page field.
 - **Faster drawing:** Blur filters, inline SVG shapes, and text in large web fonts take much less processor time, with the same pixels.
 
 ### Changed
@@ -19,10 +21,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 - **Responsive window during slow pages:** The window opens at once and stays usable while a page loads or runs a long script. Other tabs keep working, and a tab closes on the first click.
 - **Connections opened while a page loads:** A WebSocket that a page opens during loading now connects. Such connections were dropped before.
+- **Space bar in web pages:** Spaces typed into a page field are no longer lost. A key that the page cancels types nothing.
+- **Real and scripted events:** Pages can tell user input from events that a script made (`isTrusted`).
+- **Lost page requests:** A page could stop loading at random when it asked for a frame, a script, or data at the moment another page finished. After a script moved the tab to a new page, that page's first requests could get lost the same way.
+- **Text in other scripts:** Characters that the page font lacks, such as Chinese, now use the fonts installed on the computer. Pages showed empty boxes before, because their isolated process could not reach the font files. That process still cannot open any file.
 - **New page after a link:** A page opened from another page no longer shows the old page or misplaced text.
 - **Back and forward buttons:** Back and Forward are gray and do nothing when the tab has no page to go to. The menus, keyboard shortcuts, screen reader actions, and the control list for agents follow the same state.
 - **Honest media support answers:** `canPlayType` and `MediaSource.isTypeSupported` report only formats that play, so pages choose a file that works.
 - **Password fields in the desktop window:** Password and card fields are visible to the person at the screen. Screenshots and frames for agents still hide them, including inside embedded pages from other sites.
+
+### Security
+
+- **System messages on Linux:** Another program on the same computer can no longer cut the browser off from desktop services with a malformed message (RUSTSEC-2026-0724). Passwords that are already in the system keyring stay available.
 
 ## [0.0.0] (alpha-1) - 2026-12-25
 

@@ -5,15 +5,25 @@ use url::Url;
 
 use crate::dom::{NO_NODE, NodeKind, SlabDom};
 use crate::error::CoreEngineError;
-use crate::js::activation::UserEvent;
+use crate::js::activation::{Mouse, UserEvent};
 use crate::js::element::ElementHandle;
 use crate::layout::HitTestOutcome;
 
 use super::frame_state::{FrameState, dispatch_dom_event_to_frame, record_ime_sequence};
-use super::frame_state_scripts::dispatch_user_event_to_frame;
+use super::frame_state_scripts::{dispatch_user_event_to_frame, type_key_in_frame};
 use super::renderer::CoreRenderer;
 
-fn page_element(slot: u32, generation: u32) -> ElementHandle {
+/// Return the center of the element at `slot` in the viewport.
+fn center_in_viewport(frame: &FrameState, slot: u32) -> (f32, f32) {
+    frame.layout.get(slot).map_or((0.0, 0.0), |b| {
+        (
+            b.bounds.x + b.bounds.width * 0.5 - frame.viewport.scroll_x,
+            b.bounds.y + b.bounds.height * 0.5 - frame.viewport.scroll_y,
+        )
+    })
+}
+
+pub(super) fn page_element(slot: u32, generation: u32) -> ElementHandle {
     ElementHandle {
         slot,
         generation,
@@ -169,26 +179,17 @@ impl CoreRenderer {
         let ls_key = frame.storage_key();
         let local_storage = self.local_storage_by_origin.entry(ls_key).or_default();
         if event_kind == "hover" {
-            frame.hovered_slot = Some((slot_index, slot_gen));
-            let _ = dispatch_dom_event_to_frame(
+            let from = frame.hovered_slot.replace((slot_index, slot_gen));
+            // `:hover` rules depend on it.
+            frame.styles_dirty |= from != Some((slot_index, slot_gen));
+            let mouse = Mouse {
+                at: center_in_viewport(frame, slot_index),
+                ..Mouse::default()
+            };
+            let _ = dispatch_user_event_to_frame(
                 frame,
-                slot_index,
-                slot_gen,
-                "mouseover",
-                true,
-                true,
-                None,
-                &self.fetch_cache,
-                local_storage,
-            );
-            let _ = dispatch_dom_event_to_frame(
-                frame,
-                slot_index,
-                slot_gen,
-                "mousemove",
-                true,
-                true,
-                None,
+                page_element(slot_index, slot_gen),
+                UserEvent::PointerMove { mouse, from },
                 &self.fetch_cache,
                 local_storage,
             );
@@ -359,14 +360,10 @@ impl CoreRenderer {
         let slot_gen = frame.dom.get(slot_index).map_or(0, |slot| slot.generation);
         let ls_key = frame.storage_key();
         let local_storage = self.local_storage_by_origin.entry(ls_key).or_default();
-        let _ = dispatch_dom_event_to_frame(
+        type_key_in_frame(
             frame,
-            slot_index,
-            slot_gen,
-            "keydown",
-            true,
-            true,
-            Some(&key),
+            &page_element(slot_index, slot_gen),
+            &key,
             &self.fetch_cache,
             local_storage,
         );
@@ -481,12 +478,7 @@ impl CoreRenderer {
             .ok_or(CoreEngineError::UnknownFrame(frame_id))?;
         let ls_key = frame.storage_key();
         let local_storage = self.local_storage_by_origin.entry(ls_key).or_default();
-        let (x, y) = frame.layout.get(slot_index).map_or((0.0, 0.0), |b| {
-            (
-                b.bounds.x + b.bounds.width * 0.5 - frame.viewport.scroll_x,
-                b.bounds.y + b.bounds.height * 0.5 - frame.viewport.scroll_y,
-            )
-        });
+        let (x, y) = center_in_viewport(frame, slot_index);
         let default_prevented = dispatch_user_event_to_frame(
             frame,
             page_element(slot_index, slot_gen),

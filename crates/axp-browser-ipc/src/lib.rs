@@ -6,6 +6,8 @@ mod codec;
 #[cfg(feature = "bench-cpu-clock")]
 mod cpu_clock;
 mod error;
+#[cfg(unix)]
+mod file_map;
 #[cfg(target_os = "linux")]
 mod font_slab;
 mod frame;
@@ -45,6 +47,8 @@ pub use codec::{
 #[cfg(feature = "bench-cpu-clock")]
 pub use cpu_clock::current_thread_cpu_time_ns;
 pub use error::IpcError;
+#[cfg(unix)]
+pub use file_map::ReadOnlyFileMap;
 #[cfg(target_os = "linux")]
 pub use font_slab::{
     MAX_FONT_SLAB_BYTES, MAX_FONT_SLAB_ENTRIES, SharedFontEntry, SharedFontSlab,
@@ -57,7 +61,8 @@ pub use inherit::{
     prepare_inherited_fd3,
 };
 pub use input_wire::{
-    ArchivedWireInputEvent, ArchivedWireInputOutcome, WireInputEvent, WireInputOutcome,
+    ArchivedWireInputEvent, ArchivedWireInputOutcome, ArchivedWireModifiers, WireInputEvent,
+    WireInputOutcome, WireModifiers,
 };
 pub use ipc_stream::{IpcReadHalf, IpcStream, IpcWriteHalf};
 pub use limits::{

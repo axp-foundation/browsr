@@ -2,7 +2,6 @@
 
 use std::time::Instant;
 
-use axp_browser_present::ViewerInputEvent;
 use axp_browser_proto::ShellControlCommand;
 use winit::event::{ElementState, KeyEvent, MouseScrollDelta};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
@@ -469,29 +468,6 @@ pub(crate) fn apply_internal_editor_key(state: &mut ShellState, event: &KeyEvent
         _ => None,
     });
     handle_internal_key(state, txt, is_bs, is_en, is_esc)
-}
-
-/// Translate a non-chrome key press into sideband [`ViewerInputEvent`] messages.
-pub(crate) fn translate_page_key(event: &KeyEvent, out: &mut Vec<ViewerInputEvent>) {
-    let key_name = match &event.logical_key {
-        Key::Named(NamedKey::Enter) => "Enter".to_owned(),
-        Key::Named(NamedKey::Escape) => "Escape".to_owned(),
-        Key::Named(NamedKey::Backspace) => "Backspace".to_owned(),
-        Key::Named(NamedKey::Tab) => "Tab".to_owned(),
-        Key::Named(NamedKey::ArrowUp) => "ArrowUp".to_owned(),
-        Key::Named(NamedKey::ArrowDown) => "ArrowDown".to_owned(),
-        Key::Named(NamedKey::ArrowLeft) => "ArrowLeft".to_owned(),
-        Key::Named(NamedKey::ArrowRight) => "ArrowRight".to_owned(),
-        Key::Character(s) => s.to_string(),
-        _ => return,
-    };
-    out.push(ViewerInputEvent::KeyDown { key: key_name });
-    if let Some(text) = &event.text {
-        let s: String = text.chars().filter(|ch| !ch.is_control()).collect();
-        if !s.is_empty() {
-            out.push(ViewerInputEvent::TextInput { text: s });
-        }
-    }
 }
 
 /// Outcome of handling a left-click against browser chrome elements.

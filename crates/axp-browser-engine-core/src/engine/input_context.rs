@@ -8,7 +8,7 @@ use axp_browser_ipc::{WireInputOutcome, WireNavigation};
 use crate::css::compute_styles_with_state;
 use crate::dom::SlabDom;
 use crate::js::JsLimits;
-use crate::js::activation::{UserEvent, focusable_ancestor};
+use crate::js::activation::{KeyPhase, UserEvent, focusable_ancestor};
 use crate::js::element::ElementHandle;
 use crate::js::focus_forms::FocusChange;
 
@@ -137,7 +137,6 @@ impl InputContext<'_> {
         target: &ElementRef,
         event_type: &str,
         cancelable: bool,
-        key: Option<&str>,
     ) -> Dispatched {
         self.send(
             target,
@@ -145,7 +144,25 @@ impl InputContext<'_> {
                 event_type: event_type.to_owned(),
                 bubbles: true,
                 cancelable,
-                key: key.map(str::to_owned),
+                key: None,
+            },
+        )
+    }
+
+    /// Deliver one step of a key stroke.
+    pub(super) fn send_key(
+        &mut self,
+        target: &ElementRef,
+        phase: KeyPhase,
+        key: &str,
+    ) -> Dispatched {
+        let modifiers = self.frame.keys.modifiers;
+        self.send(
+            target,
+            UserEvent::Key {
+                phase,
+                key: key.to_owned(),
+                modifiers,
             },
         )
     }
@@ -158,6 +175,11 @@ impl InputContext<'_> {
         event: UserEvent,
     ) -> Dispatched {
         let frame = &mut *self.frame;
+        let is_move = matches!(
+            event,
+            UserEvent::PointerMove { .. } | UserEvent::PointerLeave { .. }
+        );
+        let mut changed = !is_move;
         let limits = JsLimits {
             allow_jit: frame.allow_jit,
             ..JsLimits::default()
@@ -196,6 +218,7 @@ impl InputContext<'_> {
         let mut dispatched = Dispatched::default();
         match result {
             Ok(outcome) => {
+                changed |= outcome.dom_mutated || !outcome.canvas_frames.is_empty();
                 record_child_outcome(frame, &origin, &outcome, self.fetch_meta, &mut outbound);
                 frame
                     .pending_dialogs
@@ -218,7 +241,10 @@ impl InputContext<'_> {
                 self.fetch_meta,
             );
         }
-        bump_version(frame);
+        // Most moves change nothing, so the page keeps its image.
+        if changed {
+            bump_version(frame);
+        }
         dispatched
     }
 

@@ -65,6 +65,7 @@ pub(super) struct FrameState {
     pub(super) ime_cancelled: bool,
     pub(super) focused_slot: Option<(u32, u32)>,
     pub(super) child_input: super::child_frames::ChildInput,
+    pub(super) keys: super::input_edit::KeyState,
     pub(super) last_pointer_xy: Option<(u32, u32)>,
     pub(super) hovered_slot: Option<(u32, u32)>,
     pub(super) pointer_down_slot: Option<(u32, u32)>,
@@ -126,6 +127,10 @@ pub(super) struct FrameState {
     pub(super) queued_fetches: Vec<JsPendingFetch>,
     /// Iframes that load a new document because a link, form, or script asked for it.
     pub(super) renavigated_iframes: HashSet<u32>,
+    /// Answers to text queries, by selector.
+    pub(super) query_texts: HashMap<String, super::bench::QueryTextCacheEntry>,
+    /// DOM state at the last scan for new subresources. `None` before the first scan.
+    pub(super) subresource_scan: Option<super::bench_subresources::SubresourceScanEpoch>,
     pub(super) cosmetic_selectors: Vec<String>,
     pub(super) font_faces: crate::font_face::FontFaceRegistry,
     pub(super) font_faces_epoch: u64,
@@ -150,6 +155,7 @@ impl FrameState {
         self.queued_agent_messages.clear();
         self.queued_fetches.clear();
         self.renavigated_iframes.clear();
+        self.subresource_scan = None;
         self.completed_script_slots.clear();
         self.executed_script_slots.clear();
         self.pending_dynamic_scripts.clear();

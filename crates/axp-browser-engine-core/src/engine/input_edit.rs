@@ -1,9 +1,9 @@
 //! Key and text input for the focused element.
 
-use axp_browser_ipc::WireInputOutcome;
+use axp_browser_ipc::{WireInputOutcome, WireModifiers};
 
 use crate::dom::SlabDom;
-use crate::js::activation::{UserEvent, is_tab_stop};
+use crate::js::activation::{KeyPhase, UserEvent, fires_keypress, is_tab_stop, single_char};
 
 use super::child_frames::document_dom_mut;
 use super::ime::{
@@ -13,8 +13,29 @@ use super::ime::{
 use super::input_context::{ElementRef, InputContext, bump_version, restyle_for_interaction};
 use super::input_helpers::{EditableKind, editable_kind, editable_value, limit_to_max_length};
 
+/// Distance of one arrow key step in CSS pixels.
+const ARROW_SCROLL: f32 = 40.0;
+
+/// Part of the viewport that a page step moves.
+const PAGE_SCROLL: f32 = 0.875;
+
+/// Controls that use the scroll keys themselves.
+const KEY_CONTROLS: &[&str] = &["input", "textarea", "select", "button", "summary"];
+
+/// Keyboard state of one page.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct KeyState {
+    /// Modifier keys that are down.
+    pub(super) modifiers: WireModifiers,
+    /// A listener canceled the key, so its text does not go into the page.
+    drops_text: bool,
+}
+
 impl InputContext<'_> {
     pub(super) fn text_input(&mut self, text: &str) -> WireInputOutcome {
+        if self.frame.keys.drops_text {
+            return self.outcome(false);
+        }
         let filtered: String = text.chars().filter(|ch| !ch.is_control()).collect();
         let Some((target, kind)) = self.editable().filter(|_| !filtered.is_empty()) else {
             return self.outcome(false);
@@ -30,10 +51,7 @@ impl InputContext<'_> {
                 bump_version(self.frame);
             }
             EditableKind::ContentEditable => {
-                if self
-                    .send_event(&target, "beforeinput", true, None)
-                    .prevented
-                {
+                if self.send_event(&target, "beforeinput", true).prevented {
                     return self.outcome(true);
                 }
                 record_ime_sequence(self.frame, &filtered);
@@ -45,20 +63,28 @@ impl InputContext<'_> {
                 restyle_for_interaction(self.frame);
             }
         }
-        self.send_event(&target, "input", false, None);
+        self.send_event(&target, "input", false);
         self.outcome(true)
     }
 
     pub(super) fn key_down(&mut self, key: &str) -> WireInputOutcome {
         let target = self.key_target();
         self.record_activation(target.as_ref().and_then(|t| t.child.as_ref()));
-        if let Some(target) = target {
-            let sent = self.send_event(&target, "keydown", true, Some(key));
-            // The key can press a button, follow a link, or submit a form.
-            let navigates = matches!(key, "Enter" | " ") && self.frame.pending_navigation.is_some();
-            if sent.prevented || navigates {
-                return self.outcome(true);
-            }
+        let modifiers = self.frame.keys.modifiers;
+        let mut prevented =
+            target.is_some_and(|t| self.send_key(&t, KeyPhase::Down, key).prevented);
+        // A `keydown` listener can move the focus.
+        if !prevented
+            && fires_keypress(key, modifiers)
+            && let Some(target) = self.key_target()
+        {
+            prevented = self.send_key(&target, KeyPhase::Press, key).prevented;
+        }
+        self.frame.keys.drops_text = prevented && single_char(key).is_some();
+        // The key can press a button, follow a link, or submit a form.
+        let navigates = matches!(key, "Enter" | " ") && self.frame.pending_navigation.is_some();
+        if prevented || navigates {
+            return self.outcome(true);
         }
         match key {
             "Backspace" => self.edit_key("delete", |dom, slot, kind| match kind {
@@ -73,7 +99,7 @@ impl InputContext<'_> {
                 EditableKind::ContentEditable => pop_char_from_contenteditable(dom, slot),
             }),
             "Delete" => self.edit_key("forwardDelete", |_, _, _| false),
-            // The default action of `keydown` already submitted a form.
+            // The default action of `keypress` already submitted a form.
             "Enter" => self.edit_key("insertLineBreak", |dom, slot, kind| {
                 let is_rich = kind == EditableKind::ContentEditable;
                 if is_rich {
@@ -91,9 +117,47 @@ impl InputContext<'_> {
                 }
                 is_multiline
             }),
-            "Tab" => self.tab(),
-            _ => self.outcome(false),
+            "Tab" => self.tab(modifiers.shift),
+            _ => match self.scroll_step(key, modifiers) {
+                Some((dx, dy)) => self.scroll_page(dx, dy),
+                None => self.outcome(false),
+            },
         }
+    }
+
+    pub(super) fn key_up(&mut self, key: &str) -> WireInputOutcome {
+        self.frame.keys.drops_text = false;
+        if let Some(target) = self.key_target() {
+            self.send_key(&target, KeyPhase::Up, key);
+        }
+        self.outcome(false)
+    }
+
+    /// Return how far `key` scrolls the page. Return `None` when the focused control uses the key.
+    fn scroll_step(&self, key: &str, modifiers: WireModifiers) -> Option<(f32, f32)> {
+        if modifiers.ctrl || modifiers.alt || modifiers.meta || self.editable().is_some() {
+            return None;
+        }
+        if let Some(target) = self.focused() {
+            let tag = self.dom(target.child.as_ref())?.get(target.slot)?.tag();
+            if tag.is_some_and(|t| KEY_CONTROLS.iter().any(|c| t.eq_ignore_ascii_case(c))) {
+                return None;
+            }
+        }
+        let page = self.frame.viewport.height * PAGE_SCROLL;
+        Some(match key {
+            "ArrowUp" => (0.0, -ARROW_SCROLL),
+            "ArrowDown" => (0.0, ARROW_SCROLL),
+            "ArrowLeft" => (-ARROW_SCROLL, 0.0),
+            "ArrowRight" => (ARROW_SCROLL, 0.0),
+            "PageUp" => (0.0, -page),
+            "PageDown" => (0.0, page),
+            " " if modifiers.shift => (0.0, -page),
+            " " => (0.0, page),
+            "Home" => (0.0, f32::MIN),
+            "End" => (0.0, f32::MAX),
+            _ => return None,
+        })
     }
 
     /// Return the focused element when the user can type into it.
@@ -114,11 +178,7 @@ impl InputContext<'_> {
             return self.outcome(false);
         };
         let is_rich = kind == EditableKind::ContentEditable;
-        if is_rich
-            && self
-                .send_event(&target, "beforeinput", true, None)
-                .prevented
-        {
+        if is_rich && self.send_event(&target, "beforeinput", true).prevented {
             return self.outcome(true);
         }
         let changed = (is_rich && self.exec_command(&target, command, ""))
@@ -133,7 +193,7 @@ impl InputContext<'_> {
         } else {
             bump_version(self.frame);
         }
-        self.send_event(&target, "input", false, None);
+        self.send_event(&target, "input", false);
         self.outcome(true)
     }
 
@@ -156,8 +216,8 @@ impl InputContext<'_> {
         try_exec_command_on_selection(self.frame, command, value, self.fetch_cache, local_storage)
     }
 
-    /// Move the focus to the next element that the Tab key stops at.
-    fn tab(&mut self) -> WireInputOutcome {
+    /// Move the focus to the next element that the Tab key stops at, or to the one before.
+    fn tab(&mut self, backward: bool) -> WireInputOutcome {
         let current = self.focused();
         let child = current.as_ref().and_then(|c| c.child.clone());
         let stops: Vec<(u32, u32)> = self
@@ -172,7 +232,12 @@ impl InputContext<'_> {
         let position = current
             .as_ref()
             .and_then(|c| stops.iter().position(|s| *s == (c.slot, c.generation)));
-        let next = position.map_or(0, |index| (index + 1) % stops.len());
+        let next = match (position, backward) {
+            (Some(index), false) => (index + 1) % stops.len(),
+            (Some(index), true) => (index + stops.len() - 1) % stops.len(),
+            (None, false) => 0,
+            (None, true) => stops.len().saturating_sub(1),
+        };
         let Some(&(slot, generation)) = stops.get(next) else {
             return self.outcome(false);
         };

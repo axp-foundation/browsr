@@ -193,9 +193,7 @@ async fn run_page_worker<A: EngineAdapter + 'static>(
         }
         let mut show = false;
         if !events.is_empty() {
-            show = window
-                .send_input(tab_id, join_wheel_events(&mut events))
-                .await;
+            show = window.send_input(tab_id, join_events(&mut events)).await;
         }
         show |= requests.show.swap(false, Ordering::AcqRel);
         if show && let Err(err) = window.show(tab_id).await {
@@ -208,8 +206,8 @@ async fn run_page_worker<A: EngineAdapter + 'static>(
     }
 }
 
-/// Take `events` and join wheel steps that follow each other.
-fn join_wheel_events(events: &mut Vec<ViewerInputEvent>) -> Vec<ViewerInputEvent> {
+/// Take `events`. Join wheel steps that follow each other, and keep the last of such moves.
+fn join_events(events: &mut Vec<ViewerInputEvent>) -> Vec<ViewerInputEvent> {
     let mut joined: Vec<ViewerInputEvent> = Vec::with_capacity(events.len());
     for event in events.drain(..) {
         if let ViewerInputEvent::Wheel { dx, dy } = event
@@ -217,6 +215,12 @@ fn join_wheel_events(events: &mut Vec<ViewerInputEvent>) -> Vec<ViewerInputEvent
         {
             *x += dx;
             *y += dy;
+            continue;
+        }
+        if matches!(event, ViewerInputEvent::PointerMove { .. })
+            && let Some(last @ ViewerInputEvent::PointerMove { .. }) = joined.last_mut()
+        {
+            *last = event;
             continue;
         }
         joined.push(event);
@@ -332,11 +336,8 @@ impl ViewerInput {
                         return;
                     }
                 };
-                // Pages get no pointer moves yet, and images need no acknowledgement.
-                let unused = matches!(
-                    event,
-                    ViewerInputEvent::AckFrame { .. } | ViewerInputEvent::PointerMove { .. }
-                );
+                // Images need no acknowledgement.
+                let unused = matches!(event, ViewerInputEvent::AckFrame { .. });
                 if !unused && tx.send(event).await.is_err() {
                     return;
                 }
@@ -357,5 +358,36 @@ impl ViewerInput {
 impl Drop for ViewerInput {
     fn drop(&mut self) {
         self.reader.abort();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_moves_and_wheel_steps_that_follow_each_other_are_joined() {
+        let down = ViewerInputEvent::PointerDown {
+            x: 2,
+            y: 2,
+            button: 0,
+        };
+        let mut events = vec![
+            ViewerInputEvent::PointerMove { x: 1, y: 1 },
+            ViewerInputEvent::PointerMove { x: 2, y: 2 },
+            down.clone(),
+            ViewerInputEvent::PointerMove { x: 3, y: 3 },
+            ViewerInputEvent::Wheel { dx: 0.0, dy: 1.0 },
+            ViewerInputEvent::Wheel { dx: 0.0, dy: 2.0 },
+        ];
+        assert_eq!(
+            join_events(&mut events),
+            [
+                ViewerInputEvent::PointerMove { x: 2, y: 2 },
+                down,
+                ViewerInputEvent::PointerMove { x: 3, y: 3 },
+                ViewerInputEvent::Wheel { dx: 0.0, dy: 3.0 },
+            ]
+        );
     }
 }

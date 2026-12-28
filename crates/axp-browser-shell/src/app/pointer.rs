@@ -19,8 +19,8 @@ use crate::app_input::{
     apply_home_search_pointer_click, apply_internal_editor_key, apply_modal_dialog_key,
     apply_omnibox_pointer_click, apply_popover_key, apply_primary_shortcut,
     apply_profile_switcher_key, home_search_byte_index_at_x, is_new_window_shortcut,
-    next_omnibox_click_count, omnibox_byte_index_at_x, save_page_dialog_request,
-    translate_page_key, try_handle_csd_press,
+    modifiers_event, next_omnibox_click_count, omnibox_byte_index_at_x, save_page_dialog_request,
+    try_handle_csd_press,
 };
 use crate::app_windows::{DirtyFlags, WindowCtx, dispatch_content_pane_button};
 use crate::file_dialog::spawn_native_file_dialog;
@@ -127,6 +127,8 @@ impl ShellApp {
 
     fn handle_non_shortcut_key(&mut self, event: &KeyEvent) -> DirtyFlags {
         if event.state != ElementState::Pressed {
+            self.page_input
+                .release(self.modifiers, event, &mut self.pending_inputs);
             return DirtyFlags::NONE;
         }
         if matches!(
@@ -172,7 +174,12 @@ impl ShellApp {
                 }
             }
         }
-        translate_page_key(event, &mut self.pending_inputs);
+        self.page_input.press(
+            self.modifiers,
+            event,
+            &mut self.clipboard,
+            &mut self.pending_inputs,
+        );
         DirtyFlags::NONE
     }
 
@@ -636,20 +643,19 @@ impl ShellApp {
         if hover_changed {
             ctx.mark_dirty_and_schedule(DirtyFlags::CHROME.union(DirtyFlags::OVERLAY));
         }
-        if let Some(layout) = ctx.last_layout.as_ref()
-            && matches!(
+        let content = ctx.last_layout.as_ref().filter(|layout| {
+            matches!(
                 hit_test_shell(layout, cx, cy),
                 ShellHitTarget::ContentPane { .. }
             )
-        {
+        });
+        let at = content.map(|layout| {
             let page_size = self.page_area.as_ref().map(|area| area.size());
             let (page_x, page_y) = page_point(layout.content, page_size, (cx, cy));
-            self.pending_inputs.push(ViewerInputEvent::PointerMove {
-                x: css_coord_u32(page_x),
-                y: css_coord_u32(page_y),
-            });
-            self.flush_inputs_to_sideband();
-        }
+            (css_coord_u32(page_x), css_coord_u32(page_y))
+        });
+        self.page_input.pointer(at, &mut self.pending_inputs);
+        self.flush_inputs_to_sideband();
     }
 
     pub(super) fn handle_input_event(
@@ -659,11 +665,17 @@ impl ShellApp {
         event: WindowEvent,
     ) {
         match event {
-            WindowEvent::ModifiersChanged(mods) => self.modifiers = mods.state(),
+            WindowEvent::ModifiersChanged(mods) => {
+                self.modifiers = mods.state();
+                self.pending_inputs.push(modifiers_event(self.modifiers));
+                self.flush_inputs_to_sideband();
+            }
             WindowEvent::CursorMoved { position, .. } => {
                 self.handle_pointer_moved(window_id, position.x, position.y);
             }
             WindowEvent::CursorLeft { .. } => {
+                self.page_input.pointer(None, &mut self.pending_inputs);
+                self.flush_inputs_to_sideband();
                 if let Some(ctx) = self.windows.get_mut(&window_id) {
                     let mut changed = ctx.interaction.clear_hover();
                     if self.state.context_menu.hovered_index.take().is_some() {

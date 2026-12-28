@@ -41,6 +41,8 @@ pub(super) struct ChildInput {
     pub(super) focused: Option<ChildElement>,
     /// Element that the primary button went down on.
     pub(super) pressed: Option<ChildElement>,
+    /// Element under the pointer.
+    pub(super) hovered: Option<ChildElement>,
 }
 
 /// Return the child document with `frame_id`.

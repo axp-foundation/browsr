@@ -2,7 +2,8 @@
 
 use axp_browser_engine_core::CoreRenderer;
 use axp_browser_ipc::{
-    HostToRenderer, RendererToHost, WireInputEvent, WireInputOutcome, WireSubresourceKind,
+    HostToRenderer, RendererToHost, WireInputEvent, WireInputOutcome, WireModifiers,
+    WireSubresourceKind,
 };
 
 use crate::web_parity::{center_of_id, open_renderer_frame, send_ev, text_by_id};
@@ -213,4 +214,195 @@ async fn a_request_from_a_click_handler_reaches_the_host() {
     assert_eq!(fetch.method.as_deref(), Some("POST"));
     assert_eq!(fetch.body.as_deref(), Some(&b"q"[..]));
     server.abort();
+}
+
+fn release(renderer: &mut CoreRenderer, frame_id: u64, key: &str) {
+    let key = key.to_owned();
+    send_ev(renderer, frame_id, WireInputEvent::KeyUp { key });
+}
+
+fn move_to(renderer: &mut CoreRenderer, frame_id: u64, id: &str) -> WireInputOutcome {
+    let (x, y) = center_of_id(renderer, frame_id, id);
+    send_ev(renderer, frame_id, WireInputEvent::PointerMove { x, y })
+}
+
+fn hold(renderer: &mut CoreRenderer, frame_id: u64, modifiers: WireModifiers) {
+    send_ev(renderer, frame_id, WireInputEvent::Modifiers(modifiers));
+}
+
+#[test]
+fn a_key_stroke_fires_three_events_with_the_fields_that_pages_read() {
+    let html = r#"<!doctype html><body><input id="i"><p id="log"></p><script>
+        for (const t of ['keydown', 'keypress', 'keyup']) {
+            document.addEventListener(t, e => {
+                document.getElementById('log').textContent += [t, e.key, e.code, e.keyCode,
+                    e.which, e.charCode, e.shiftKey, e.isTrusted,
+                    e instanceof KeyboardEvent].join(',') + ';';
+            });
+        }</script></body>"#;
+    let mut renderer = CoreRenderer::new();
+    let frame = open_renderer_frame(&mut renderer, PAGE, html);
+    click(&mut renderer, frame, "i");
+    let shift = WireModifiers {
+        shift: true,
+        ..WireModifiers::default()
+    };
+    hold(&mut renderer, frame, shift);
+    press(&mut renderer, frame, "A");
+    type_text(&mut renderer, frame, "A");
+    release(&mut renderer, frame, "A");
+    hold(&mut renderer, frame, WireModifiers::default());
+    press(&mut renderer, frame, "Escape");
+    release(&mut renderer, frame, "Escape");
+    assert_eq!(
+        log_of(&renderer, frame),
+        "keydown,A,KeyA,65,65,0,true,true,true;\
+         keypress,A,KeyA,65,65,65,true,true,true;\
+         keyup,A,KeyA,65,65,0,true,true,true;\
+         keydown,Escape,Escape,27,27,0,false,true,true;\
+         keyup,Escape,Escape,27,27,0,false,true,true;"
+    );
+    assert_eq!(value_of(&renderer, frame, "i").as_deref(), Some("A"));
+}
+
+#[test]
+fn a_canceled_key_types_nothing() {
+    let html = r#"<!doctype html><body><input id="i"><script>
+        const i = document.getElementById('i');
+        i.addEventListener('keydown', e => { if (e.key === 'x') e.preventDefault(); });
+        i.addEventListener('keypress', e => { if (e.key === ' ') e.preventDefault(); });
+        </script></body>"#;
+    let mut renderer = CoreRenderer::new();
+    let frame = open_renderer_frame(&mut renderer, PAGE, html);
+    click(&mut renderer, frame, "i");
+    for key in ["a", "x", " ", "b"] {
+        press(&mut renderer, frame, key);
+        type_text(&mut renderer, frame, key);
+        release(&mut renderer, frame, key);
+    }
+    assert_eq!(value_of(&renderer, frame, "i").as_deref(), Some("ab"));
+}
+
+#[test]
+fn a_canceled_keypress_stops_the_form() {
+    let html = r#"<!doctype html><body><form action="/x"><input id="i" name="i"
+        onkeypress="return event.keyCode !== 13"></form></body>"#;
+    let mut renderer = CoreRenderer::new();
+    let frame = open_renderer_frame(&mut renderer, PAGE, html);
+    click(&mut renderer, frame, "i");
+    assert_eq!(press(&mut renderer, frame, "Enter").navigation, None);
+}
+
+#[test]
+fn the_space_bar_presses_a_button_and_scrolls_a_page() {
+    let html = r#"<!doctype html><body><button id="b" onclick="this.textContent = 'on'">off
+        </button><div style="height:9000px"></div></body>"#;
+    let mut renderer = CoreRenderer::new();
+    let frame = open_renderer_frame(&mut renderer, PAGE, html);
+    assert!(press(&mut renderer, frame, " ").applied);
+    assert!(press(&mut renderer, frame, "Home").applied);
+    assert!(!press(&mut renderer, frame, "Home").applied);
+    press(&mut renderer, frame, "Tab");
+    press(&mut renderer, frame, " ");
+    assert_eq!(text_by_id(renderer.dom(frame).expect("dom"), "b"), "on");
+    assert!(!press(&mut renderer, frame, "Home").applied);
+}
+
+#[test]
+fn shift_tab_moves_the_focus_back() {
+    let html = r#"<!doctype html><body><input id="a"><input id="b"></body>"#;
+    let mut renderer = CoreRenderer::new();
+    let frame = open_renderer_frame(&mut renderer, PAGE, html);
+    click(&mut renderer, frame, "b");
+    let shift = WireModifiers {
+        shift: true,
+        ..WireModifiers::default()
+    };
+    hold(&mut renderer, frame, shift);
+    press(&mut renderer, frame, "Tab");
+    type_text(&mut renderer, frame, "x");
+    assert_eq!(value_of(&renderer, frame, "a").as_deref(), Some("x"));
+}
+
+const HOVER_PAGE: &str = r#"<!doctype html><body><div id="menu"><span id="a">one</span>
+    <span id="b">two</span></div><p id="log"></p><script>
+    const types = ['pointerover', 'pointerenter', 'pointermove', 'pointerout', 'pointerleave',
+        'mouseover', 'mouseenter', 'mousemove', 'mouseout', 'mouseleave'];
+    const log = document.getElementById('log');
+    for (const id of ['menu', 'a', 'b']) {
+        const el = document.getElementById(id);
+        for (const t of types) {
+            el.addEventListener(t, e => {
+                if (e.target !== el) return;
+                const other = e.relatedTarget ? e.relatedTarget.id || e.relatedTarget.tagName : '-';
+                log.textContent += t + ':' + id + ':' + other + ' ';
+            });
+        }
+    }</script></body>"#;
+
+#[test]
+fn the_pointer_fires_hover_events_in_the_standard_order() {
+    let mut renderer = CoreRenderer::new();
+    let frame = open_renderer_frame(&mut renderer, PAGE, HOVER_PAGE);
+    move_to(&mut renderer, frame, "a");
+    assert_eq!(
+        log_of(&renderer, frame).trim(),
+        "pointerover:a:- pointerenter:menu:- pointerenter:a:- pointermove:a:- \
+         mouseover:a:- mouseenter:menu:- mouseenter:a:- mousemove:a:-"
+    );
+    let before = log_of(&renderer, frame);
+    move_to(&mut renderer, frame, "b");
+    let after = log_of(&renderer, frame);
+    assert_eq!(
+        after[before.len()..].trim(),
+        "pointerout:a:b pointerleave:a:b pointerover:b:a pointerenter:b:a pointermove:b:- \
+         mouseout:a:b mouseleave:a:b mouseover:b:a mouseenter:b:a mousemove:b:-"
+    );
+    send_ev(&mut renderer, frame, WireInputEvent::PointerLeave);
+    assert_eq!(
+        log_of(&renderer, frame)[after.len()..].trim(),
+        "pointerout:b:- pointerleave:b:- pointerleave:menu:- \
+         mouseout:b:- mouseleave:b:- mouseleave:menu:-"
+    );
+}
+
+#[test]
+fn a_move_that_changes_nothing_asks_for_no_new_image() {
+    let html = r#"<!doctype html><body><p id="a">one</p>
+        <script>addEventListener('mousemove', () => {});</script></body>"#;
+    let mut renderer = CoreRenderer::new();
+    let frame = open_renderer_frame(&mut renderer, PAGE, html);
+    assert!(move_to(&mut renderer, frame, "a").applied);
+    assert!(!move_to(&mut renderer, frame, "a").applied);
+}
+
+#[test]
+fn an_iframe_gets_the_moves_inside_it() {
+    let html = r#"<!doctype html><body style="margin:0"><p id="top">top</p>
+        <iframe id="f" style="width:200px;height:100px" srcdoc="<body><script>
+            const say = t => parent.document.getElementById('log').textContent += t + ' ';
+            document.addEventListener('mousemove', () => say('move'));
+            document.documentElement.addEventListener('mouseleave', () => say('leave'));
+        </script></body>"></iframe><p id="log"></p></body>"#;
+    let mut renderer = CoreRenderer::new();
+    let frame = open_renderer_frame(&mut renderer, PAGE, html);
+    move_to(&mut renderer, frame, "f");
+    move_to(&mut renderer, frame, "top");
+    assert_eq!(log_of(&renderer, frame).trim(), "move leave");
+}
+
+#[test]
+fn events_from_scripts_are_not_trusted() {
+    let html = r#"<!doctype html><body><button id="b">Go</button><p id="log"></p><script>
+        const b = document.getElementById('b');
+        b.addEventListener('click', e => {
+            document.getElementById('log').textContent += e.isTrusted + ' ';
+        });
+        b.click();
+        b.dispatchEvent(new MouseEvent('click'));
+        </script></body>"#;
+    let mut renderer = CoreRenderer::new();
+    let frame = open_renderer_frame(&mut renderer, PAGE, html);
+    click(&mut renderer, frame, "b");
+    assert_eq!(log_of(&renderer, frame).trim(), "false false true");
 }

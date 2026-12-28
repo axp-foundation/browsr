@@ -15,6 +15,18 @@ fn is_real_user_input(event: &WireInputEvent) -> bool {
     )
 }
 
+/// Return whether `event` only tells the page where the mouse is or which modifier keys are down.
+///
+/// A person who moves the mouse over a page does not take it from an agent.
+fn is_passive(event: &WireInputEvent) -> bool {
+    matches!(
+        event,
+        WireInputEvent::PointerMove { .. }
+            | WireInputEvent::PointerLeave
+            | WireInputEvent::Modifiers(_)
+    )
+}
+
 impl<A: EngineAdapter + 'static> BrowserCommandService<'_, A> {
     /// Forward an input event to `tab_id` under `actor`'s own control permissions without
     /// synchronously executing any resulting `navigation` (callers in non-blocking loops
@@ -27,6 +39,7 @@ impl<A: EngineAdapter + 'static> BrowserCommandService<'_, A> {
     ) -> Result<InputResult, HostError> {
         let tab = self.state.get_tab(tab_id).await?;
         match actor {
+            ActorContext::Human if is_passive(&event) => {}
             ActorContext::Human => {
                 let control_generation = self
                     .state

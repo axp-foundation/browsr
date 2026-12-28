@@ -20,6 +20,9 @@ const MAX_FALLBACK_PROBES_PER_CHAR: usize = 12;
 #[derive(Debug)]
 struct FallbackFontCache {
     index: SystemFontFallback,
+    /// Font files that this process mapped before it entered its sandbox.
+    #[cfg(unix)]
+    mapped: HashMap<PathBuf, axp_browser_ipc::ReadOnlyFileMap>,
     bytes: HashMap<PathBuf, Option<Arc<[u8]>>>,
     order: VecDeque<PathBuf>,
 }
@@ -28,19 +31,41 @@ impl FallbackFontCache {
     fn discover() -> Self {
         Self {
             index: SystemFontFallback::discover(),
+            #[cfg(unix)]
+            mapped: HashMap::new(),
             bytes: HashMap::new(),
             order: VecDeque::new(),
         }
+    }
+
+    #[cfg(unix)]
+    fn map_all(&mut self) {
+        for entry in self.index.entries() {
+            if let Ok(map) =
+                axp_browser_ipc::ReadOnlyFileMap::open(&entry.path, MAX_FALLBACK_FILE_BYTES)
+            {
+                self.mapped.insert(entry.path.clone(), map);
+            }
+        }
+    }
+
+    fn read_font_file(&self, path: &PathBuf) -> Option<Vec<u8>> {
+        #[cfg(unix)]
+        if let Some(map) = self.mapped.get(path) {
+            return Some(map.to_vec());
+        }
+        std::fs::metadata(path)
+            .ok()
+            .filter(|meta| meta.is_file() && meta.len() <= MAX_FALLBACK_FILE_BYTES)
+            .and_then(|_| std::fs::read(path).ok())
     }
 
     fn load_font_bytes(&mut self, path: &PathBuf) -> Option<Arc<[u8]>> {
         if let Some(cached) = self.bytes.get(path) {
             return cached.clone();
         }
-        let loaded = std::fs::metadata(path)
-            .ok()
-            .filter(|meta| meta.is_file() && meta.len() <= MAX_FALLBACK_FILE_BYTES)
-            .and_then(|_| std::fs::read(path).ok())
+        let loaded = self
+            .read_font_file(path)
             .filter(|raw| FontRef::from_index(raw, 0).is_ok())
             .map(Arc::<[u8]>::from);
 
@@ -82,6 +107,17 @@ impl FallbackFontCache {
 
 static SYSTEM_FALLBACK_CACHE: LazyLock<Mutex<FallbackFontCache>> =
     LazyLock::new(|| Mutex::new(FallbackFontCache::discover()));
+
+/// Make the installed fonts of the system available to this process after it enters its sandbox.
+///
+/// Call this before the sandbox closes. The sandbox denies every file access, so later no font
+/// file can open.
+#[cfg(unix)]
+pub fn preload_system_fonts() {
+    if let Ok(mut cache) = SYSTEM_FALLBACK_CACHE.lock() {
+        cache.map_all();
+    }
+}
 
 /// Resolve cached OS fallback font bytes that cover `ch`, if any installed font does.
 pub(crate) fn resolve_system_fallback_for_char(

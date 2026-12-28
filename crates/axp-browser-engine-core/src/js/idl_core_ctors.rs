@@ -10,7 +10,7 @@ use crate::js::ecmar_rt::{
     define_symbol_iterator, define_to_string_tag, get_prop, js_bool, js_null, js_num, js_str,
     js_undef, set_prop, type_error,
 };
-use crate::js::event_ctors::build_event_object;
+use crate::js::event_ctors::{build_event_object, mark_untrusted};
 use crate::js::idl_ctor_meta::IDL_WINDOW_INTERFACES;
 
 type NativeCtor = fn(&mut Vm, JsValue, &[JsValue]) -> EcmaResult<JsValue>;
@@ -293,6 +293,7 @@ fn build_core_event(
     let bubbles = vm.is_truthy(bubbles_v);
     let cancelable = vm.is_truthy(cancelable_v);
     let ev = build_event_object(vm, ev_type, bubbles, cancelable, None, js_null())?;
+    mark_untrusted(vm, ev)?;
     set_instance_proto(vm, ev, iface_name);
     Ok(ev)
 }

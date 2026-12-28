@@ -114,6 +114,24 @@ pub enum ViewerInputEvent {
         /// Text string entered by the viewer.
         text: String,
     },
+    /// Key release event with symbolic key name.
+    KeyUp {
+        /// Logical key identifier.
+        key: String,
+    },
+    /// Modifier keys that are down for the events after this one.
+    Modifiers {
+        /// Control key.
+        ctrl: bool,
+        /// Shift key.
+        shift: bool,
+        /// Alt or Option key.
+        alt: bool,
+        /// Command, Windows, or Super key.
+        meta: bool,
+    },
+    /// Pointer left the page area.
+    PointerLeave,
     /// The page area of the window has a new size or scale.
     PageResize {
         /// Width in CSS pixels.

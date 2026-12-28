@@ -69,6 +69,8 @@ pub(crate) use agent_pool::{
     AgentKey, AgentPool, CrossAgentMessage, HostedAgentDoc, MAX_AGENTS_PER_PAGE, OriginAgent,
 };
 pub use find_in_page::FindInPageResult;
+#[cfg(unix)]
+pub use frame_font::preload_system_fonts;
 pub(crate) use frame_font::resolve_system_fallback_for_char;
 pub use frame_tree::{EngineFrameTree, FrameTreeNode, FrameTreeSnapshot};
 pub use ime::ImeTraceEvent;

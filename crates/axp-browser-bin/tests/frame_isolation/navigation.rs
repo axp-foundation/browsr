@@ -9,7 +9,7 @@ use axp_browser_host::{
     ActorContext, BrowserServerState, ExecOptions, OopifProcessPoolBridge, SocketPairAdapter,
     spawn_headless_live_loop,
 };
-use axp_browser_ipc::WireInputEvent;
+use axp_browser_ipc::{WireInputEvent, WireModifiers};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
@@ -325,6 +325,70 @@ async fn link_in_cross_site_iframe_navigates_the_frame_it_names() {
     srv_b.abort();
     assert_eq!(after_link.as_deref(), Some("one,two"));
     assert_eq!(after_top_link.as_deref(), Some("away"));
+}
+
+/// An iframe in another process learns about hover, modifier keys, and key releases.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cross_site_iframe_gets_hover_and_key_events() {
+    let (origin_a, _, srv_a) = spawn_http_router_headers(|path, _| {
+        let port_b = path.split('?').nth(1).unwrap_or("").to_owned();
+        match path.split('?').next().unwrap_or("/") {
+            "/top.html" => html(format!(
+                "<!doctype html><body style='margin:0'><iframe id=f style='display:block;\
+                 border:0;width:200px;height:120px' src='http://localhost:{port_b}/in.html'>\
+                 </iframe><p style='margin:0;height:80px'>page</p><script>{RECORDER}\
+                 document.getElementById('f').onmouseover = function () {{ got.push('page'); }};\
+                 when(function () {{ return got.length >= 1; }}, function () {{\
+                   document.body.appendChild(document.createElement('i')).id = 'ready';\
+                   when(function () {{ return got.length >= 6; }}, function () {{\
+                     return got.sort().join();\
+                   }});\
+                   return '';\
+                 }});</script></body>"
+            )),
+            _ => not_found(),
+        }
+    })
+    .await;
+    let (_, port_b, srv_b) = spawn_http_router_headers(move |path, _| match &*path {
+        "/in.html" => html(
+            "<!doctype html><body style='margin:0;height:100px'>in<script>\
+             var say = function (t) { top.postMessage(t, '*'); };\
+             onmousemove = function () { say('move'); };\
+             document.documentElement.onmouseleave = function () { say('leave'); };\
+             onkeydown = function (e) { say('down-' + e.key + e.shiftKey); };\
+             onkeyup = function (e) { say('up-' + e.key); };\
+             say('loaded');</script></body>",
+        ),
+        _ => not_found(),
+    })
+    .await;
+
+    let session = Session::open("hover", &format!("{origin_a}/top.html?{port_b}")).await;
+    assert!(session.text_of("#ready").await.is_some());
+    session.click(40, 20).await;
+    session
+        .send(WireInputEvent::PointerMove { x: 42, y: 20 })
+        .await;
+    let shift = WireModifiers {
+        shift: true,
+        ..WireModifiers::default()
+    };
+    session.send(WireInputEvent::Modifiers(shift)).await;
+    let key = || "A".to_owned();
+    session.send(WireInputEvent::KeyDown { key: key() }).await;
+    session.send(WireInputEvent::KeyUp { key: key() }).await;
+    session
+        .send(WireInputEvent::PointerMove { x: 40, y: 160 })
+        .await;
+    let done = session.text_of("#done:not(:empty)").await;
+    session.close().await;
+    srv_a.abort();
+    srv_b.abort();
+    assert_eq!(
+        done.as_deref(),
+        Some("down-Atrue,leave,loaded,move,page,up-A")
+    );
 }
 
 /// Typed text follows the click between the page and an iframe in another process.

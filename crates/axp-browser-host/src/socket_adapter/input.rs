@@ -49,6 +49,10 @@ impl SocketPairAdapter {
             if focused != input.focused {
                 self.blur_frame(&bridge, frame_id, input.focused).await;
             }
+            if under_pointer != input.under_pointer {
+                self.cross_frame_edge(&bridge, frame_id, input.under_pointer, hit.as_ref(), &event)
+                    .await;
+            }
             if let Some(rect) = hit {
                 let translated = translate_pointer(&event, rect.x, rect.y);
                 if let Some(outcome) = bridge
@@ -59,6 +63,14 @@ impl SocketPairAdapter {
                 }
             }
             return self.send_input_single_process(frame_id, event).await;
+        }
+        if matches!(
+            event,
+            WireInputEvent::PointerLeave | WireInputEvent::Modifiers(_)
+        ) {
+            return self
+                .send_to_all_targets(&bridge, frame_id, event, input)
+                .await;
         }
         let is_wheel = matches!(event, WireInputEvent::Wheel { .. });
         let target = if is_wheel {
@@ -89,6 +101,58 @@ impl SocketPairAdapter {
                 .await
                 .map(|_| ()),
         };
+    }
+
+    /// Tell the frames on both sides that the pointer moved from the iframe `old` to `hit`.
+    /// `None` is the page.
+    async fn cross_frame_edge(
+        &self,
+        bridge: &OopifProcessPoolBridge,
+        frame_id: u64,
+        old: Option<u64>,
+        hit: Option<&WireOopifRect>,
+        event: &WireInputEvent,
+    ) {
+        // The event itself still goes to its target when one of them is gone.
+        if let Some(old) = old {
+            let _ = bridge
+                .send_input_to_child(old, WireInputEvent::PointerLeave)
+                .await;
+        }
+        // The pointer is over the iframe element of the page now.
+        if hit.is_some()
+            && let Some((x, y)) = pointer_coords(event)
+        {
+            let _ = self
+                .send_input_single_process(frame_id, WireInputEvent::PointerMove { x, y })
+                .await;
+        }
+    }
+
+    /// Send `event` to the page and to each iframe that takes part in the input.
+    async fn send_to_all_targets(
+        &self,
+        bridge: &OopifProcessPoolBridge,
+        frame_id: u64,
+        event: WireInputEvent,
+        input: ChildInput,
+    ) -> Result<InputResult, HostError> {
+        let is_leave = matches!(event, WireInputEvent::PointerLeave);
+        let focused = input
+            .focused
+            .filter(|child| !is_leave && Some(*child) != input.under_pointer);
+        for child in [input.under_pointer, focused].into_iter().flatten() {
+            // A frame that is gone needs no event.
+            let _ = bridge.send_input_to_child(child, event.clone()).await;
+        }
+        if is_leave {
+            let input = ChildInput {
+                under_pointer: None,
+                ..input
+            };
+            self.set_child_input(frame_id, input).await;
+        }
+        self.send_input_single_process(frame_id, event).await
     }
 
     /// Return the iframe of another process at `(x, y)` in the viewport of the page.
@@ -166,8 +230,11 @@ fn pointer_coords(event: &WireInputEvent) -> Option<(u32, u32)> {
         | WireInputEvent::PointerUp { x, y, .. }
         | WireInputEvent::PointerMove { x, y } => Some((x, y)),
         WireInputEvent::KeyDown { .. }
+        | WireInputEvent::KeyUp { .. }
         | WireInputEvent::TextInput { .. }
         | WireInputEvent::Wheel { .. }
+        | WireInputEvent::PointerLeave
+        | WireInputEvent::Modifiers(_)
         | WireInputEvent::Blur => None,
     }
 }

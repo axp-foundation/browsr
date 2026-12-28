@@ -62,6 +62,7 @@ const EVENT_PROTECTED_KEYS: &[&str] = &[
     "currentTarget",
     "eventPhase",
     "defaultPrevented",
+    "isTrusted",
     "stopPropagation",
     "stopImmediatePropagation",
     "preventDefault",
@@ -298,6 +299,7 @@ fn construct_event(
         None,
         js_null(),
     )?;
+    mark_untrusted(vm, ev)?;
     apply_subclass_defaults(vm, ev, ctor_name)?;
     if let Some(obj) = init_handle {
         for &field in EVENT_INIT_FIELDS {
@@ -378,6 +380,7 @@ pub(crate) fn document_create_event(
     } else {
         build_event_object(vm, &kind, false, false, None, js_null())?
     };
+    mark_untrusted(vm, ev)?;
     Ok(JsValue::from_handle(ev))
 }
 
@@ -591,11 +594,17 @@ pub(crate) fn build_event_object_with_proto(
     define_readonly_prop(vm, ev, "bubbles", js_bool(bubbles))?;
     define_readonly_prop(vm, ev, "cancelable", js_bool(cancelable))?;
     define_readonly_prop(vm, ev, "target", target_obj)?;
+    define_readonly_prop(vm, ev, "isTrusted", js_bool(true))?;
     if let Some(key_name) = key {
         let key_val = js_str(vm, key_name)?;
         define_readonly_prop(vm, ev, "key", key_val)?;
     }
     Ok(ev)
+}
+
+/// Mark `event` as made by a script. The browser makes all others.
+pub(crate) fn mark_untrusted(vm: &mut Vm, event: Handle) -> EcmaResult<()> {
+    define_readonly_prop(vm, event, "isTrusted", js_bool(false))
 }
 
 /// Return whether `event` is a `MouseEvent` or one of its subclasses.
@@ -724,6 +733,7 @@ pub(crate) fn build_dispatched_event_object(
         build_event_object(vm, event_type, bubbles, cancelable, key, target_obj)
     }?;
     if let Some(src) = source_obj {
+        mark_untrusted(vm, event_obj)?;
         copy_custom_event_props(vm, src, event_obj)?;
     }
     Ok(event_obj)

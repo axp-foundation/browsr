@@ -74,6 +74,8 @@ pub use dom::{
     HTML_CHUNK_BYTES, NO_NODE, NodeKind, NodeSlot, ShadowMode, ShadowRootMeta, SlabDom,
     parse_html_chunked, utf8_to_utf16_offset, utf16_to_utf8_offset,
 };
+#[cfg(unix)]
+pub use engine::preload_system_fonts;
 pub use engine::{
     ConsoleEvalResult, CoreRenderer, EngineFrameTree, FindInPageResult, FrameTreeNode,
     FrameTreeSnapshot, ImeTraceEvent, MAX_REPL_EXPR_BYTES, MAX_REPL_RESULT_BYTES,

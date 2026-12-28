@@ -3,13 +3,15 @@
 use ecmar::{EcmaResult, JsValue, Vm};
 
 use super::frame_nav::{base_url, first_base_attr, navigate_target, scripts_allowed};
+use super::gesture::script_click_event;
 use super::submit::{form_entry_owner, is_disabled, is_submit_button, submit_form};
 use crate::dom::{NO_NODE, NodeSlot, SlabDom};
 use crate::js::dom_extras::make_toggle_event;
 use crate::js::ecmar_rt::js_undef;
 use crate::js::element::{ElementHandle, make_element_object, require_live_handle};
 use crate::js::events::{
-    dispatch_event_with_key, dispatch_event_with_options, element_dispatch_event,
+    dispatch_event_args_on_handle, dispatch_event_with_key, dispatch_event_with_options,
+    element_dispatch_event,
 };
 use crate::js::focus_forms::{
     collect_listed_form_controls, commit_user_edit, dispatch_invoker_command, form_reset,
@@ -90,17 +92,13 @@ fn find_action(dom: &SlabDom, slot: u32) -> Option<(u32, u32, Action)> {
 }
 
 /// Return whether `event_type` on `slot` does something without any page script.
-pub(crate) fn has_default_action(
-    dom: &SlabDom,
-    slot: u32,
-    event_type: &str,
-    key: Option<&str>,
-) -> bool {
-    match event_type {
-        "click" => find_action(dom, slot).is_some(),
-        "keydown" => key_action(dom, slot, key).is_some(),
-        _ => false,
-    }
+pub(crate) fn has_default_action(dom: &SlabDom, slot: u32, event_type: &str) -> bool {
+    event_type == "click" && find_action(dom, slot).is_some()
+}
+
+/// Return whether pressing `key` on `slot` does something without any page script.
+pub(crate) fn has_key_action(dom: &SlabDom, slot: u32, key: &str) -> bool {
+    key_action(dom, slot, key).is_some()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -109,8 +107,7 @@ enum KeyAction {
     ImplicitSubmit,
 }
 
-fn key_action(dom: &SlabDom, slot: u32, key: Option<&str>) -> Option<KeyAction> {
-    let key = key?;
+fn key_action(dom: &SlabDom, slot: u32, key: &str) -> Option<KeyAction> {
     let node = dom.get(slot)?;
     if is_disabled(dom, slot) {
         return None;
@@ -147,27 +144,28 @@ pub(crate) fn dispatch_user_event(
             dispatch_event_with_key(target, "click", bubbles, cancelable, key, vm)
         });
     }
-    let prevented =
-        dispatch_event_with_key(handle.clone(), event_type, bubbles, cancelable, key, vm)?;
-    if prevented || event_type != "keydown" {
-        return Ok(prevented);
-    }
+    dispatch_event_with_key(handle, event_type, bubbles, cancelable, key, vm)
+}
+
+/// Run what pressing `key` on `handle` does when no listener cancels it.
+pub(super) fn run_key_action(vm: &mut Vm, handle: &ElementHandle, key: &str) -> EcmaResult<()> {
     match with_doc_dom(vm, handle.doc_id, |st| {
         key_action(&st.dom, handle.slot, key)
     })? {
-        Some(KeyAction::Click) => {
-            click_element(vm, &handle)?;
-        }
-        Some(KeyAction::ImplicitSubmit) => implicit_submit(vm, &handle)?,
-        None => {}
+        Some(KeyAction::Click) => click_element(vm, handle).map(|_| ()),
+        Some(KeyAction::ImplicitSubmit) => implicit_submit(vm, handle),
+        None => Ok(()),
     }
-    Ok(false)
 }
 
 /// Implementation of `element.click()`.
 pub(crate) fn element_click(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
     let handle = require_live_handle(vm, this)?;
-    click_element(vm, &handle)?;
+    if with_doc_dom(vm, handle.doc_id, |st| is_disabled(&st.dom, handle.slot))? {
+        return Ok(js_undef());
+    }
+    let event = script_click_event(vm)?;
+    dispatch_event_args_on_handle(vm, handle, &[JsValue::from_handle(event)])?;
     Ok(js_undef())
 }
 

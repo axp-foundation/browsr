@@ -156,6 +156,7 @@ pub(super) fn commit_navigation_frame(frame: &mut FrameState, commit: Navigation
     frame.queued_agent_messages = commit.built.queued_agent_messages;
     frame.queued_fetches.clear();
     frame.renavigated_iframes.clear();
+    frame.subresource_scan = None;
     frame.cosmetic_selectors.clear();
     frame.font_faces = crate::font_face::FontFaceRegistry::new();
     frame.font_faces_epoch = frame.font_faces_epoch.saturating_add(1);

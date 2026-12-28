@@ -5,8 +5,9 @@ use axp_browser_ipc::RendererToHost;
 use crate::dom::NodeKind;
 use crate::error::CoreEngineError;
 
-use super::actions::build_activation_post;
+use super::actions::{build_activation_post, page_element};
 use super::frame_state::{dispatch_dom_event_to_frame, record_ime_sequence};
+use super::frame_state_scripts::type_key_in_frame;
 use super::renderer::CoreRenderer;
 
 pub(super) fn validate_text_target(
@@ -109,14 +110,10 @@ impl CoreRenderer {
         );
 
         let default_prevented = submit_enter
-            && dispatch_dom_event_to_frame(
+            && type_key_in_frame(
                 frame,
-                slot_index,
-                slot_gen,
-                "keydown",
-                true,
-                true,
-                Some("Enter"),
+                &page_element(slot_index, slot_gen),
+                "Enter",
                 &self.fetch_cache,
                 local_storage,
             );

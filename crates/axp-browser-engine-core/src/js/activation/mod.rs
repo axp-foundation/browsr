@@ -8,6 +8,7 @@ mod encode;
 mod focusable;
 mod frame_nav;
 mod gesture;
+mod key_event;
 mod submit;
 #[cfg(test)]
 mod tests;
@@ -15,7 +16,8 @@ mod tests;
 pub(crate) use click::{click_with_event, element_click};
 pub(crate) use encode::FormEntry;
 pub(crate) use focusable::{focusable_ancestor, is_focusable, is_tab_stop};
-pub(crate) use gesture::{UserEvent, deliver};
+pub(crate) use gesture::{Mouse, UserEvent, deliver};
+pub(crate) use key_event::{KeyPhase, fires_keypress, single_char};
 pub(crate) use submit::{
     form_entries, form_request_submit, form_submit, is_disabled, is_submit_button,
 };

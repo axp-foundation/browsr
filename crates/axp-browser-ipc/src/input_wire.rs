@@ -2,6 +2,24 @@
 
 use crate::navigation_wire::WireNavigation;
 
+/// Modifier keys that the user holds down.
+// SAFETY: `rkyv` derives emit internal unsafe code for archived byte layout;
+// all untrusted buffers are checked with `bytecheck` via `rkyv::access`.
+#[allow(unsafe_code)]
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize,
+)]
+pub struct WireModifiers {
+    /// Control key.
+    pub ctrl: bool,
+    /// Shift key.
+    pub shift: bool,
+    /// Alt or Option key.
+    pub alt: bool,
+    /// Command, Windows, or Super key.
+    pub meta: bool,
+}
+
 /// Interactive input event forwarded from the host shell to a renderer frame.
 // SAFETY: `rkyv` derives emit internal unsafe code for archived byte layout;
 // all untrusted buffers are checked with `bytecheck` via `rkyv::access`.
@@ -52,6 +70,15 @@ pub enum WireInputEvent {
     },
     /// The user moved the focus to a frame of another process.
     Blur,
+    /// The pointer left the frame viewport.
+    PointerLeave,
+    /// Named or character key release.
+    KeyUp {
+        /// Key identifier, as in [`WireInputEvent::KeyDown`].
+        key: String,
+    },
+    /// Modifier keys that apply to the pointer and key events after this one.
+    Modifiers(WireModifiers),
 }
 
 /// Result returned by a renderer after handling a [`WireInputEvent`].

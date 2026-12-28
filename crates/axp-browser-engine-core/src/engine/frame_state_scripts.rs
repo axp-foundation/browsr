@@ -3,13 +3,14 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use axp_browser_ipc::WireModifiers;
 use url::Url;
 
 use super::bench_subresources::{apply_nav_outcome, restore_turn_state};
 use super::frame_state::{FetchCacheMap, FrameState, take_frame_turn};
 use crate::dom::{SlabDom, parse_html_chunked};
 use crate::error::CoreEngineError;
-use crate::js::activation::UserEvent;
+use crate::js::activation::{KeyPhase, UserEvent, fires_keypress};
 use crate::js::element::ElementHandle;
 use crate::js::focus_forms::FocusChange;
 use crate::js::{
@@ -291,6 +292,30 @@ pub(super) fn dispatch_dom_event_to_frame(
         key: key.map(str::to_owned),
     };
     dispatch_user_event_to_frame(frame, target, event, fetch_cache, local_storage).prevented
+}
+
+/// Press and release `key` on an element of the page. Return whether a listener canceled it.
+pub(super) fn type_key_in_frame(
+    frame: &mut FrameState,
+    target: &ElementHandle,
+    key: &str,
+    fetch_cache: &Arc<FetchCacheMap>,
+    local_storage: &mut HashMap<String, String>,
+) -> bool {
+    let modifiers = WireModifiers::default();
+    let mut send = |phase| {
+        let event = UserEvent::Key {
+            phase,
+            key: key.to_owned(),
+            modifiers,
+        };
+        dispatch_user_event_to_frame(frame, target.clone(), event, fetch_cache, local_storage)
+            .prevented
+    };
+    let prevented =
+        send(KeyPhase::Down) || (fires_keypress(key, modifiers) && send(KeyPhase::Press));
+    send(KeyPhase::Up);
+    prevented
 }
 
 /// Result of [`dispatch_user_event_to_frame`].

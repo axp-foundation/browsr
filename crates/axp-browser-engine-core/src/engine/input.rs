@@ -3,10 +3,12 @@
 use axp_browser_ipc::{RendererToHost, WireInputEvent, WireInputOutcome};
 
 use crate::error::CoreEngineError;
-use crate::js::activation::UserEvent;
+use crate::js::activation::{Mouse, UserEvent};
 use crate::layout::HitTestOutcome;
 
-use super::child_frames::{ChildElement, Target, child_view, locate, max_scroll, set_child_scroll};
+use super::child_frames::{
+    ChildElement, Target, child_by_frame, child_view, locate, max_scroll, set_child_scroll,
+};
 use super::frame_state::FrameState;
 use super::input_context::{ElementRef, InputContext, bump_version, restyle_for_interaction};
 use super::renderer::CoreRenderer;
@@ -43,7 +45,8 @@ impl CoreRenderer {
             storage: &mut self.local_storage_by_origin,
             fetch_meta: &mut self.pending_fetch_meta,
         };
-        let outcome = match event {
+        let before = input.frame.mutation_seq;
+        let mut outcome = match event {
             WireInputEvent::PointerMove { x, y } => input.pointer_move(x, y),
             WireInputEvent::PointerDown { x, y, button: 0 } => input.pointer_down(x, y),
             WireInputEvent::PointerUp { x, y, button: 0 } => input.pointer_up(x, y),
@@ -54,7 +57,15 @@ impl CoreRenderer {
             WireInputEvent::TextInput { text } => input.text_input(&text),
             WireInputEvent::KeyDown { key } => input.key_down(&key),
             WireInputEvent::Blur => input.blur(),
+            WireInputEvent::PointerLeave => input.pointer_leave(),
+            WireInputEvent::KeyUp { key } => input.key_up(&key),
+            WireInputEvent::Modifiers(modifiers) => {
+                input.frame.keys.modifiers = modifiers;
+                input.outcome(false)
+            }
         };
+        // A listener can change the page without any default action.
+        outcome.applied |= outcome.mutation_seq != before;
         if self
             .frames
             .get(&frame_id)
@@ -81,9 +92,26 @@ fn element_of(target: &Target) -> ElementRef {
     }
 }
 
+fn page_element(slot: u32, generation: u32) -> ElementRef {
+    ElementRef {
+        child: None,
+        slot,
+        generation,
+    }
+}
+
 impl InputContext<'_> {
+    fn mouse(&self, at: (f32, f32)) -> Mouse {
+        let frame = &*self.frame;
+        Mouse {
+            at,
+            pressed: frame.pointer_down_slot.is_some() || frame.child_input.pressed.is_some(),
+            modifiers: frame.keys.modifiers,
+        }
+    }
+
     fn pointer_move(&mut self, x: u32, y: u32) -> WireInputOutcome {
-        let next_hover = match hit_test_viewport(self.frame, x, y) {
+        let over_page = match hit_test_viewport(self.frame, x, y) {
             HitTestOutcome::Hit { slot_index } => self
                 .frame
                 .dom
@@ -91,12 +119,81 @@ impl InputContext<'_> {
                 .map(|slot| (slot_index, slot.generation)),
             HitTestOutcome::Miss | HitTestOutcome::BlockedByInert { .. } => None,
         };
-        let changed = next_hover != self.frame.hovered_slot;
+        let inside = over_page
+            .and_then(|_| locate(self.frame, x, y))
+            .filter(|target| target.child.is_some());
+        let at = (x as f32, y as f32);
+        let was_inside = self.leave_child(inside.as_ref(), at);
+        let old = std::mem::replace(&mut self.frame.hovered_slot, over_page);
+        let changed = old != over_page;
         if changed {
-            self.frame.hovered_slot = next_hover;
             restyle_for_interaction(self.frame);
         }
+        if let Some((slot, generation)) = over_page {
+            // Inside an iframe, only the document of the iframe gets the moves.
+            if changed || inside.is_none() {
+                let event = UserEvent::PointerMove {
+                    mouse: self.mouse(at),
+                    from: old,
+                };
+                self.send(&page_element(slot, generation), event);
+            }
+        } else if let Some((slot, generation)) = old {
+            let mouse = self.mouse(at);
+            self.send(
+                &page_element(slot, generation),
+                UserEvent::PointerLeave { mouse },
+            );
+        }
+        if let Some(target) = &inside {
+            let event = UserEvent::PointerMove {
+                mouse: self.mouse(target.at),
+                from: was_inside,
+            };
+            self.send(&element_of(target), event);
+        }
         self.outcome(changed)
+    }
+
+    /// Record the iframe element under the pointer. Tell the iframe that the pointer left when
+    /// `next` is not inside it, else return the element that the pointer was over.
+    fn leave_child(&mut self, next: Option<&Target>, at: (f32, f32)) -> Option<(u32, u32)> {
+        let hovered = next.and_then(|target| {
+            Some(ChildElement {
+                frame_id: target.child.as_ref()?.frame_id,
+                slot: target.slot,
+                generation: target.generation,
+            })
+        });
+        let old = std::mem::replace(&mut self.frame.child_input.hovered, hovered)?;
+        if hovered.is_some_and(|new| new.frame_id == old.frame_id) {
+            return Some((old.slot, old.generation));
+        }
+        let child = child_by_frame(self.frame, old.frame_id)?;
+        let element = ElementRef {
+            child: Some(child),
+            slot: old.slot,
+            generation: old.generation,
+        };
+        let mouse = self.mouse(at);
+        self.send(&element, UserEvent::PointerLeave { mouse });
+        None
+    }
+
+    fn pointer_leave(&mut self) -> WireInputOutcome {
+        let (x, y) = self.frame.last_pointer_xy.unwrap_or_default();
+        let at = (x as f32, y as f32);
+        self.leave_child(None, at);
+        let Some((slot, generation)) = self.frame.hovered_slot.take() else {
+            return self.outcome(false);
+        };
+        restyle_for_interaction(self.frame);
+        let mouse = self.mouse(at);
+        self.send(
+            &page_element(slot, generation),
+            UserEvent::PointerLeave { mouse },
+        );
+        self.outcome(true)
     }
 
     fn pointer_down(&mut self, x: u32, y: u32) -> WireInputOutcome {
@@ -141,8 +238,8 @@ impl InputContext<'_> {
                 });
             }
         }
-        let (x, y) = target.at;
-        let sent = self.send(&element, UserEvent::PointerDown { x, y });
+        let mouse = self.mouse(target.at);
+        let sent = self.send(&element, UserEvent::PointerDown { mouse });
         if sent.prevented {
             return;
         }
@@ -177,8 +274,8 @@ impl InputContext<'_> {
         };
         self.frame.pending_navigation = None;
         let before = self.frame.mutation_seq;
-        let (x, y) = target.at;
-        self.send(&element_of(&target), UserEvent::PointerUp { x, y, down });
+        let mouse = self.mouse(target.at);
+        self.send(&element_of(&target), UserEvent::PointerUp { mouse, down });
         if self.frame.mutation_seq == before {
             restyle_for_interaction(self.frame);
         }
@@ -220,6 +317,11 @@ impl InputContext<'_> {
                 return self.outcome(true);
             }
         }
+        self.scroll_page(dx, dy)
+    }
+
+    /// Scroll the page by `(dx, dy)` within its limits.
+    pub(super) fn scroll_page(&mut self, dx: f32, dy: f32) -> WireInputOutcome {
         let frame = &mut *self.frame;
         frame.ensure_layout_fresh();
         let limit = max_scroll(&frame.layout, frame.viewport.width, frame.viewport.height);

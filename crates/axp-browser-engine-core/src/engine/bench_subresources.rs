@@ -1,6 +1,5 @@
 //! Dynamic DOM subresource discovery and epoch caching for benchmark-mode ticks.
 
-use std::cell::RefCell;
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
@@ -147,18 +146,13 @@ pub(super) fn should_skip_subresource_src(src: &str, is_iframe: bool) -> bool {
     is_data || (is_iframe && (is_blob || src.eq_ignore_ascii_case("about:blank")))
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct SubresourceScanEpoch {
-    frame_addr: usize,
+/// DOM state of a frame at its last scan for new subresources.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct SubresourceScanEpoch {
     document_epoch: u64,
     root_epoch: u64,
     child_count: usize,
     child_digest: u64,
-}
-
-thread_local! {
-    static SUBRESOURCE_SCAN_EPOCHS: RefCell<HashMap<u64, SubresourceScanEpoch>> =
-        RefCell::new(HashMap::new());
 }
 
 fn current_scan_epoch(frame: &mut FrameState) -> SubresourceScanEpoch {
@@ -178,7 +172,6 @@ fn current_scan_epoch(frame: &mut FrameState) -> SubresourceScanEpoch {
         super::agent_routing::agent_pool_scan_digest(&mut frame.agent_pool);
     child_digest = child_digest.wrapping_add(agent_digest);
     SubresourceScanEpoch {
-        frame_addr: std::ptr::from_ref(frame) as usize,
         document_epoch: frame.document_epoch,
         root_epoch: frame.dom.mutation_epoch(),
         child_count: frame.child_frames.len().saturating_add(agent_doc_count),
@@ -226,12 +219,7 @@ pub(super) fn discover_dynamic_dom_subresources(
     max_hints: usize,
 ) -> Vec<super::agent_nested::PendingAgentSrcdoc> {
     let scan_epoch = current_scan_epoch(frame);
-    let unchanged = SUBRESOURCE_SCAN_EPOCHS.with(|c| {
-        c.borrow()
-            .get(&frame.frame_id)
-            .is_some_and(|p| *p == scan_epoch)
-    });
-    if unchanged {
+    if frame.subresource_scan == Some(scan_epoch) {
         return Vec::new();
     }
     prune_stale_iframe_seen_urls(frame);
@@ -441,13 +429,7 @@ fn commit_dynamic_subresource_hints(
     scan_epoch: SubresourceScanEpoch,
 ) {
     frame.pending_tick_subresources.extend(newly_found);
-    SUBRESOURCE_SCAN_EPOCHS.with(|c| {
-        let mut map = c.borrow_mut();
-        if map.len() > 256 && !map.contains_key(&frame.frame_id) {
-            map.clear();
-        }
-        map.insert(frame.frame_id, scan_epoch);
-    });
+    frame.subresource_scan = Some(scan_epoch);
 }
 
 fn queue_dynamic_srcdoc_iframe(
@@ -868,6 +850,39 @@ mod tests {
             renderer.last_script_error(frame_id).is_none(),
             "modulepreload chunk must not be executed as classic script"
         );
+    }
+
+    #[test]
+    fn same_page_in_a_second_renderer_requests_its_iframe_too() {
+        let html = r#"<!doctype html><body><script>
+            setTimeout(function() {
+              var f = document.createElement('iframe');
+              f.src = '/child.html';
+              document.body.appendChild(f);
+            }, 0);
+            </script></body>"#;
+        for round in 0..4 {
+            let mut renderer = CoreRenderer::new();
+            let RendererToHost::Navigated { frame_id, .. } = renderer
+                .open_url(1, "https://example.test/", Some(html), Vec::new())
+                .expect("open page")
+            else {
+                panic!("expected Navigated");
+            };
+            let RendererToHost::TickFrameResult {
+                pending_subresources,
+                ..
+            } = renderer.tick_frame(frame_id, 16).expect("tick frame")
+            else {
+                panic!("expected TickFrameResult");
+            };
+            assert!(
+                pending_subresources
+                    .iter()
+                    .any(|h| h.kind == WireSubresourceKind::Document),
+                "round {round}: {pending_subresources:?}"
+            );
+        }
     }
 
     #[test]

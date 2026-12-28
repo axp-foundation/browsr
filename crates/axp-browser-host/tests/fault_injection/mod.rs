@@ -17,7 +17,7 @@ use axp_browser_host::{
     InProcessTestAdapter, InputResult, NavigatedState, OPERATION_REGISTRY, SettledState,
     WatermarkState, build_browser_provider, dispatch_browser_capability,
 };
-use axp_browser_ipc::{WireInputEvent, WireNodeRef, WireObservation, WireRect};
+use axp_browser_ipc::{WireInputEvent, WireModifiers, WireNodeRef, WireObservation, WireRect};
 use axp_browser_present::{
     DamageRect, SensitiveReason, SensitiveRect, crop_rgba, decode_rgba_png, mask_rgba_for_agent,
 };
@@ -1534,6 +1534,23 @@ async fn fi15_catches_agent_mutation_during_human_preemption() -> TestResult {
         .get_snapshot(tab.tab_id)
         .ok_or("missing tab snapshot before human input")?;
     assert_eq!(before_snap.control_owner, ControlOwner::Agent);
+
+    // A mouse that moves over the page does not take the tab from the agent.
+    for event in [
+        WireInputEvent::PointerMove { x: 10, y: 10 },
+        WireInputEvent::Modifiers(WireModifiers::default()),
+        WireInputEvent::PointerLeave,
+    ] {
+        let _ = state.commands().send_human_input(tab.tab_id, event).await?;
+    }
+    let moved_snap = state
+        .get_snapshot(tab.tab_id)
+        .ok_or("missing tab snapshot after mouse moves")?;
+    assert_eq!(moved_snap.control_owner, ControlOwner::Agent);
+    assert_eq!(
+        moved_snap.control_generation,
+        before_snap.control_generation
+    );
 
     // Human preempts the tab through real send_human_input -> ControlArbiter::request_human_control.
     let _ = state
