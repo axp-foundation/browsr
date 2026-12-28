@@ -105,10 +105,10 @@ pub(super) fn build_or_update_doc_layout(
 ) -> DocLayoutEntry {
     let mut prev = prev.filter(|entry| entry.key.same_style_inputs(key));
     let can_inc = prev.is_some();
-    let prev_key = prev.as_ref().map(|entry| entry.key);
-    let prev_structure_epoch = prev.as_ref().map_or(0, |entry| entry.structure_epoch);
-    let prev_old_paint = prev.as_ref().is_some_and(|entry| entry.old_paint);
-    let prev_runs = prev.as_ref().map_or(0, |entry| entry.relayout_runs);
+    let (prev_key, prev_structure_epoch, prev_old_paint, prev_runs) =
+        prev.as_ref().map_or((None, 0, false, 0), |e| {
+            (Some(e.key), e.structure_epoch, e.old_paint, e.relayout_runs)
+        });
     // Take ownership of `styles` before restyle so `Arc::make_mut` mutates in place.
     let mut styles = prev
         .as_mut()
@@ -149,9 +149,12 @@ pub(super) fn build_or_update_doc_layout(
             entry.pseudo_styles.clone()
         };
         if pseudo_styles_box_tree_unchanged(&entry.pseudo_styles, &next_pseudo) {
-            let result = finish_style_only_layout(
+            return finish_and_verify_style_only(
                 doc_id,
                 state,
+                env,
+                &interaction_state,
+                &extra,
                 styles,
                 next_pseudo,
                 entry,
@@ -159,24 +162,12 @@ pub(super) fn build_or_update_doc_layout(
                 has_any_roots,
                 &dirty_slots,
                 vm_font_faces,
+                vm_images,
                 key,
                 structure_epoch,
                 prev_runs,
                 vp,
             );
-            maybe_verify_layout_reuse(
-                true,
-                doc_id,
-                state,
-                env,
-                &interaction_state,
-                &extra,
-                vm_font_faces,
-                vm_images,
-                vp,
-                &result,
-            );
-            return result;
         }
         precomputed_pseudo_styles = Some(next_pseudo);
         prev = Some(entry);
@@ -292,6 +283,56 @@ fn maybe_verify_layout_reuse(
             result,
         );
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn finish_and_verify_style_only(
+    doc_id: Option<u32>,
+    state: &crate::js::dom_bridge::DomBridgeState,
+    env: &MediaEnv,
+    interaction_state: &InteractionState,
+    extra: &[&str],
+    styles: Arc<StyleMap>,
+    next_pseudo: PseudoStyleMap,
+    entry: DocLayoutEntry,
+    prev_old_paint: bool,
+    has_any_roots: bool,
+    dirty_slots: &[u32],
+    vm_font_faces: Option<&FontFaceRegistry>,
+    vm_images: Option<&DecodedImageCache>,
+    key: LayoutCacheKey,
+    structure_epoch: u64,
+    prev_runs: u64,
+    vp: Viewport,
+) -> DocLayoutEntry {
+    let result = finish_style_only_layout(
+        doc_id,
+        state,
+        styles,
+        next_pseudo,
+        entry,
+        prev_old_paint,
+        has_any_roots,
+        dirty_slots,
+        vm_font_faces,
+        key,
+        structure_epoch,
+        prev_runs,
+        vp,
+    );
+    maybe_verify_layout_reuse(
+        true,
+        doc_id,
+        state,
+        env,
+        interaction_state,
+        extra,
+        vm_font_faces,
+        vm_images,
+        vp,
+        &result,
+    );
+    result
 }
 
 #[allow(clippy::too_many_arguments)]
