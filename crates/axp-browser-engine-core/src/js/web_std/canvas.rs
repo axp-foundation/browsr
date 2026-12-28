@@ -23,7 +23,7 @@ const MAX_CANVAS_SURFACES: usize = 256;
 const MAX_LINE_DASH_SEGMENTS: usize = 256;
 pub(super) const DEFAULT_CANVAS_WIDTH: u32 = 300;
 pub(super) const DEFAULT_CANVAS_HEIGHT: u32 = 150;
-const IDENTITY_TRANSFORM: [f64; 6] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+pub(super) const IDENTITY_TRANSFORM: [f64; 6] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
 
 struct CanvasCtxCacheRoot(Handle);
 
@@ -49,15 +49,15 @@ impl HostData for CanvasCtxCache {
 }
 
 #[derive(Default)]
-struct CanvasStore {
-    surfaces: HashMap<(Option<u32>, u32, u32), Canvas2D>,
+pub(super) struct CanvasStore {
+    pub(super) surfaces: HashMap<(Option<u32>, u32, u32), Canvas2D>,
 }
 
 #[derive(Clone)]
-struct CanvasCtxHandle {
-    doc_id: Option<u32>,
-    slot: u32,
-    generation: u32,
+pub(super) struct CanvasCtxHandle {
+    pub(super) doc_id: Option<u32>,
+    pub(super) slot: u32,
+    pub(super) generation: u32,
     transform: [f64; 6],
     line_dash: Vec<f64>,
 }
@@ -232,7 +232,7 @@ pub(super) fn parse_canvas_dim(raw: Option<&str>, default: u32) -> u32 {
         .unwrap_or(default)
 }
 
-fn build_canvas_ctx_object(
+pub(super) fn build_canvas_ctx_object(
     vm: &mut Vm,
     canvas_val: JsValue,
     handle: CanvasCtxHandle,
@@ -242,6 +242,49 @@ fn build_canvas_ctx_object(
     define_readonly_prop(vm, obj, "canvas", canvas_val)?;
     init_canvas_props(vm, obj)?;
     Ok(obj)
+}
+
+pub(super) fn ensure_surface_for_key(
+    vm: &mut Vm,
+    key: (Option<u32>, u32, u32),
+    width: u32,
+    height: u32,
+    replace: bool,
+) -> EcmaResult<()> {
+    let store = get_vm_data_mut::<CanvasStore>(vm)
+        .ok_or_else(|| type_error("canvas store not initialized"))?;
+    if !replace && store.surfaces.contains_key(&key) {
+        return Ok(());
+    }
+    if !store.surfaces.contains_key(&key) && store.surfaces.len() >= MAX_CANVAS_SURFACES {
+        return Err(range_error("maximum active canvas surfaces exceeded"));
+    }
+    let surface = Canvas2D::new(width, height).map_err(|e| range_error(&e.to_string()))?;
+    let existing_bytes = store.surfaces.get(&key).map_or(0usize, Canvas2D::byte_len);
+    let total_bytes = store
+        .surfaces
+        .values()
+        .fold(0usize, |acc, c| acc.saturating_add(c.byte_len()))
+        .saturating_sub(existing_bytes);
+    if total_bytes.saturating_add(surface.byte_len()) > MAX_TOTAL_CANVAS_BYTES {
+        return Err(range_error("maximum total canvas byte budget exceeded"));
+    }
+    store.surfaces.insert(key, surface);
+    Ok(())
+}
+
+pub(super) fn new_canvas_ctx_handle(
+    doc_id: Option<u32>,
+    slot: u32,
+    generation: u32,
+) -> CanvasCtxHandle {
+    CanvasCtxHandle {
+        doc_id,
+        slot,
+        generation,
+        transform: IDENTITY_TRANSFORM,
+        line_dash: Vec::new(),
+    }
 }
 
 fn init_canvas_props(vm: &mut Vm, obj: Handle) -> EcmaResult<()> {
@@ -673,15 +716,6 @@ fn c2d_arc(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> 
     with_canvas_void(vm, this, |c| c.arc(x, y, r, start, end, anticlockwise))
 }
 
-fn read_rect_args(vm: &Vm, args: &[JsValue]) -> (f64, f64, f64, f64) {
-    (
-        arg_f64(vm, args, 0).unwrap_or(f64::NAN),
-        arg_f64(vm, args, 1).unwrap_or(f64::NAN),
-        arg_f64(vm, args, 2).unwrap_or(f64::NAN),
-        arg_f64(vm, args, 3).unwrap_or(f64::NAN),
-    )
-}
-
 fn c2d_fill_rect(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
     let (x, y, w, h) = read_rect_args(vm, args);
     with_canvas_void(vm, this, |c| c.fill_rect(x, y, w, h))
@@ -746,7 +780,7 @@ fn c2d_fill(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue>
     })
 }
 
-use super::canvas_image::c2d_draw_image;
+use super::canvas_image::{c2d_draw_image, read_rect_args};
 use super::canvas_image_data::{c2d_create_image_data, c2d_get_image_data, c2d_put_image_data};
 
 fn c2d_stroke(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {

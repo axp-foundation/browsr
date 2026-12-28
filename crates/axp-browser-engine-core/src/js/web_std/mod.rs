@@ -14,6 +14,8 @@ mod channel_delivery;
 mod collections;
 mod eme;
 mod helpers;
+mod image_bitmap;
+mod offscreen_canvas;
 mod path2d;
 mod structured_clone;
 mod structured_clone_de;
