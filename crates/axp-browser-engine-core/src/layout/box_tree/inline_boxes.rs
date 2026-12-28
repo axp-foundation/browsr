@@ -619,6 +619,72 @@ pub(super) fn attach_inline_floats(
     }
 }
 
+/// Map logical inline coordinates `(inline_x, block_y)` to physical box coordinates
+/// for vertical writing modes (`vertical-rl` / `vertical-lr` / `sideways-*`).
+pub(super) fn apply_vertical_writing_mode(
+    frag: &mut super::fc::Fragment,
+    writing_mode: crate::css::WritingMode,
+    container_phys_w: f32,
+) {
+    let block_rtl = writing_mode.is_block_rtl();
+    for run in &mut frag.inline_runs {
+        let (lx, ly, lw, lh) = (run.x, run.y, run.width, run.height);
+        run.x = if block_rtl {
+            container_phys_w - (ly + lh)
+        } else {
+            ly
+        };
+        run.y = lx;
+        run.width = lh;
+        run.height = lw;
+    }
+    for el in &mut frag.inline_fragments {
+        let (lx, ly, lw, lh) = (el.rect.x, el.rect.y, el.rect.width, el.rect.height);
+        el.rect.x = if block_rtl {
+            container_phys_w - (ly + lh)
+        } else {
+            ly
+        };
+        el.rect.y = lx;
+        el.rect.width = lh;
+        el.rect.height = lw;
+    }
+    for ch in &mut frag.children {
+        let (lx, ly, _lw, lh) = (ch.x, ch.y, ch.fragment.width, ch.fragment.height);
+        ch.x = if block_rtl {
+            container_phys_w - (ly + lh)
+        } else {
+            ly
+        };
+        ch.y = lx;
+    }
+    let logical_block_size = frag.height;
+    let logical_inline_size = frag.width;
+    frag.width = container_phys_w.max(logical_block_size);
+    frag.height = logical_inline_size;
+    frag.overflow_width = frag.overflow_width.max(frag.width);
+    frag.overflow_height = frag.overflow_height.max(frag.height);
+}
+
+pub(super) fn should_skip_collapsible_space(cur_items: &[InlineItem]) -> bool {
+    cur_items
+        .iter()
+        .rev()
+        .find(|it| !it.is_boundary_token())
+        .is_none_or(InlineItem::is_collapsible_space)
+}
+
+pub(super) fn trim_trailing_space(items: &mut Vec<InlineItem>, width: &mut f32) {
+    while let Some(last) = items.last() {
+        if last.is_collapsible_space() {
+            *width = (*width - last.advance()).max(0.0);
+            let _ = items.pop();
+        } else {
+            break;
+        }
+    }
+}
+
 pub(super) fn line_has_content(items: &[InlineItem]) -> bool {
     items.iter().any(|it| match it {
         InlineItem::Text { .. } | InlineItem::Atomic { .. } => true,
@@ -644,6 +710,51 @@ pub(super) fn compute_justify_extra(
         (band_w - line_width) / spaces as f32
     } else {
         0.0
+    }
+}
+
+pub(super) fn resolve_inline_container_style<'a>(
+    tree: &'a super::tree::BoxTree,
+    node: &super::tree::LayoutBoxNode,
+    styles: &'a StyleMap,
+    default_style: &'a ComputedStyle,
+) -> &'a ComputedStyle {
+    if node.kind == super::tree::BoxKind::AnonymousBlock {
+        let mut cur = node.parent;
+        while let Some(pid) = cur {
+            let Some(pnode) = tree.get(pid) else {
+                break;
+            };
+            if pnode.dom_slot.is_some() {
+                return tree.node_style(pnode, styles, default_style);
+            }
+            cur = pnode.parent;
+        }
+        return default_style;
+    }
+    tree.node_style(node, styles, default_style)
+}
+
+pub(super) fn resolve_inline_default_line_height(
+    style: &ComputedStyle,
+    fonts: super::block_fc::FontContext<'_>,
+) -> f32 {
+    if matches!(style.line_height, crate::css::LineHeight::Normal) {
+        fonts
+            .with_font(style, " ", |font, _| {
+                crate::layout::text_measure::resolve_line_height_px(
+                    font,
+                    style.font_size,
+                    VariableAxisConfig::from_css(style.font_weight, style.font_stretch),
+                    style.line_height,
+                )
+            })
+            .max(style.font_size)
+    } else {
+        style
+            .line_height
+            .resolve_px(style.font_size, 0.0)
+            .max(style.font_size)
     }
 }
 

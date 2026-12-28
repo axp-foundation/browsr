@@ -229,4 +229,4 @@ pub(crate) use units::canonicalize_calc_length;
 pub use values_ext::{
     ImageSetCandidate, SafeAreaInsets, parse_image_set, resolve_env_references, resolve_image_set,
 };
-pub use writing_bidi::{ClearMode, ColumnFill, ColumnSpan, MulticolSpec};
+pub use writing_bidi::{ClearMode, ColumnFill, ColumnSpan, MulticolSpec, WritingMode};

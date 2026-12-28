@@ -192,6 +192,7 @@ pub(super) fn paint_inline_runs(
     let use_ellipsis = container_style.is_some_and(|st| {
         st.text_overflow_ellipsis && st.overflow_x != crate::css::Overflow::Visible
     });
+    let is_vertical = container_style.is_some_and(|st| st.writing_mode.is_vertical());
     if clip_overflow {
         ctx.push_clip_rect(&clip_rect);
     }
@@ -221,6 +222,42 @@ pub(super) fn paint_inline_runs(
     } else {
         std::collections::HashMap::new()
     };
+    paint_inline_run_text_pass(
+        ctx,
+        runs,
+        b,
+        box_origin,
+        clip_rect,
+        sx,
+        sy,
+        scale_min,
+        clip_overflow,
+        is_vertical,
+        &clip_owner_rects,
+        &overflow_info,
+        resources,
+    );
+    if clip_overflow {
+        ctx.pop_clip();
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_inline_run_text_pass(
+    ctx: &mut RenderContext,
+    runs: &[crate::layout::InlineRun],
+    b: &LayoutBox,
+    box_origin: (f64, f64),
+    clip_rect: KRect,
+    sx: f32,
+    sy: f32,
+    scale_min: f32,
+    clip_overflow: bool,
+    is_vertical: bool,
+    clip_owner_rects: &std::collections::HashMap<u32, KRect>,
+    overflow_info: &std::collections::HashMap<i32, f64>,
+    resources: &SceneResources<'_, '_, '_>,
+) {
     let mut line_state: std::collections::HashMap<i32, (f64, bool)> =
         std::collections::HashMap::new();
     for run in runs {
@@ -228,6 +265,34 @@ pub(super) fn paint_inline_runs(
             continue;
         }
         let run_rect = run_rect_scaled(run, box_origin, sx, sy);
+        if is_vertical {
+            let horiz_rect = KRect::new(
+                run_rect.x1,
+                run_rect.y0,
+                run_rect.x1 + run_rect.height(),
+                run_rect.y0 + run_rect.width(),
+            );
+            let pivot = (run_rect.x1, run_rect.y0);
+            let affine = vello_cpu::kurbo::Affine::translate(pivot)
+                * vello_cpu::kurbo::Affine::rotate(std::f64::consts::FRAC_PI_2)
+                * vello_cpu::kurbo::Affine::translate((-pivot.0, -pivot.1));
+            let saved = super::transform_paint::push_box_transform(ctx, affine);
+            paint_single_inline_run_text(
+                ctx,
+                run,
+                &run.text,
+                horiz_rect,
+                horiz_rect,
+                scale_min,
+                b.bounds.height,
+                false,
+                false,
+                clip_owner_rects,
+                resources,
+            );
+            super::transform_paint::pop_box_transform(ctx, saved);
+            continue;
+        }
         if run_rect.y1 < clip_rect.y0 || run_rect.y0 > clip_rect.y1 {
             continue;
         }
@@ -245,7 +310,7 @@ pub(super) fn paint_inline_runs(
                 scale_min,
                 b.bounds.width,
                 clip_overflow,
-                &clip_owner_rects,
+                clip_owner_rects,
                 resources,
             );
             continue;
@@ -260,12 +325,9 @@ pub(super) fn paint_inline_runs(
             b.bounds.width,
             clip_overflow,
             false,
-            &clip_owner_rects,
+            clip_owner_rects,
             resources,
         );
-    }
-    if clip_overflow {
-        ctx.pop_clip();
     }
 }
 
