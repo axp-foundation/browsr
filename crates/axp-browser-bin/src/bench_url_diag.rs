@@ -140,6 +140,46 @@ pub(crate) async fn collect_visible_boxes(
         .collect()
 }
 
+/// Wait for pending `<img>` and CSS image URLs to finish loading before taking a screenshot.
+#[cfg(feature = "site-replay")]
+pub(crate) async fn wait_for_visible_images(
+    adapter: &SocketPairAdapter,
+    frame_id: &mut u64,
+    current_url: &mut String,
+    st: &mut crate::bench_url::BenchState,
+) -> Result<(), String> {
+    use std::time::{Duration, Instant};
+
+    const IMAGE_WAIT_MAX_DURATION: Duration = Duration::from_secs(5);
+    let img_deadline = st.deadline.min(Instant::now() + IMAGE_WAIT_MAX_DURATION);
+    let _ =
+        crate::bench_url::drain_all_subresources(adapter, frame_id, current_url, Vec::new(), st)
+            .await?;
+    loop {
+        let had_subresources =
+            crate::bench_url::step_tick(adapter, frame_id, current_url, st).await?;
+        let in_flight = adapter.in_flight_fetch_count(*frame_id);
+        let pending_images = adapter
+            .query_frame_diagnostics(*frame_id)
+            .await
+            .ok()
+            .and_then(|frames| frames.into_iter().next())
+            .is_some_and(|top| top.open_requests.iter().any(|r| r.starts_with("IMAGE ")));
+        if !had_subresources && in_flight == 0 && !pending_images {
+            break;
+        }
+        if Instant::now() >= img_deadline {
+            break;
+        }
+        if in_flight > 0 || pending_images {
+            tokio::time::sleep(Duration::from_millis(crate::bench_url::TICK_ADVANCE_MS)).await;
+        } else {
+            tokio::task::yield_now().await;
+        }
+    }
+    Ok(())
+}
+
 /// Capture a 1280x720 PNG screenshot of `frame_id` for `bench-url --screenshot-out`.
 #[cfg(feature = "site-replay")]
 pub(crate) async fn capture_bench_screenshot(

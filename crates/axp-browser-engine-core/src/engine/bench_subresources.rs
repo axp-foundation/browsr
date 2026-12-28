@@ -303,48 +303,43 @@ fn scan_dom_node_for_subresources(
         return;
     }
     if tag.eq_ignore_ascii_case("style") {
-        let mut css = String::new();
-        for &child_idx in &slot.children {
-            if let Some(child) = frame.dom.get(child_idx)
-                && let NodeKind::Text(ref t) = child.kind
-            {
-                css.push_str(t);
-            }
-        }
-        if css.contains('@') {
-            let base_url = frame.url.clone();
-            super::subresource_ingest_helpers::register_font_faces_from_css(frame, &css, &base_url);
-        }
+        super::subresource_hints::scan_style_element_subresources(frame, idx, max_hints);
         return;
     }
-    let is_script = tag.eq_ignore_ascii_case("script");
-    let is_iframe = tag.eq_ignore_ascii_case("iframe");
-    if tag.eq_ignore_ascii_case("img") {
+    let (is_script, is_iframe, is_img) = (
+        tag.eq_ignore_ascii_case("script"),
+        tag.eq_ignore_ascii_case("iframe"),
+        tag.eq_ignore_ascii_case("img"),
+    );
+    let (has_inline_style, is_nomodule) = (slot.attr("style").is_some(), slot.attr("nomodule").is_some());
+    let (slot_index, generation) = (slot.slot_index, slot.generation);
+    let srcdoc_sb = is_iframe.then(|| slot.attr("srcdoc").map(|s| (slot.attr("sandbox").map(str::to_owned), s.to_owned()))).flatten();
+    let src_opt = slot.attr("src").map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+    let raw_type = if is_script && src_opt.is_none() { slot.attr("type").map(str::trim).unwrap_or("").to_owned() } else { String::new() };
+    let sandbox_opaque = is_iframe && crate::js::parse_iframe_sandbox_flags(slot.attr("sandbox")).0;
+    if has_inline_style {
+        super::subresource_hints::scan_inline_style_images(frame, idx, max_hints);
+    }
+    if is_img {
         maybe_queue_dynamic_img(frame, idx, newly_found);
         return;
     }
-    if (!is_script && !is_iframe) || (is_script && slot.attr("nomodule").is_some()) {
+    if (!is_script && !is_iframe) || (is_script && is_nomodule) {
         return;
     }
-    if is_iframe && let Some(srcdoc) = slot.attr("srcdoc") {
-        let (slot_index, generation) = (slot.slot_index, slot.generation);
-        let (sb, sd) = (slot.attr("sandbox").map(str::to_owned), srcdoc.to_owned());
+    if let Some((sb, sd)) = srcdoc_sb {
         queue_dynamic_srcdoc_iframe(frame, slot_index, generation, &sd, sb.as_deref(), max_hints);
         return;
     }
-    let Some(src) = slot.attr("src").map(str::trim).filter(|s| !s.is_empty()) else {
+    let Some(src_owned) = src_opt else {
         if is_script {
-            let (slot_index, generation) = (slot.slot_index, slot.generation);
-            let raw_type = slot.attr("type").map(str::trim).unwrap_or("").to_owned();
             maybe_queue_inline_script_module(frame, slot_index, generation, &raw_type, newly_found);
         }
         return;
     };
-    if should_skip_subresource_src(src, is_iframe) {
+    if should_skip_subresource_src(&src_owned, is_iframe) {
         return;
     }
-    let (slot_index, generation, src_owned) = (slot.slot_index, slot.generation, src.to_owned());
-    let sandbox_opaque = is_iframe && crate::js::parse_iframe_sandbox_flags(slot.attr("sandbox")).0;
     queue_dynamic_src_hint(
         frame,
         is_iframe,
@@ -392,6 +387,7 @@ fn maybe_queue_dynamic_img(
         .seen_subresource_urls
         .insert(format!("img:{slot_index}:{generation}:{resolved}"))
     {
+        frame.pending_image_urls.insert(resolved);
         newly_found.push(WireSubresourceHint::get(
             WireSubresourceKind::Image,
             src_owned,

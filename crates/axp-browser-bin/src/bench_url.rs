@@ -15,7 +15,7 @@ use serde::Serialize;
 const BENCH_URL_BUILD_ID: &str = concat!("axp-browser-", env!("CARGO_PKG_VERSION"));
 const RENDERER_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
 const BENCH_TAB_ID: u64 = 1;
-const TICK_ADVANCE_MS: u64 = 16;
+pub(crate) const TICK_ADVANCE_MS: u64 = 16;
 const SETTLE_MAX_PAGE_MS: u64 = 2000;
 const SETTLE_IDLE_QUIESCE_TICKS: u32 = 2;
 const MAX_SCRIPT_NAVIGATIONS: usize = 20;
@@ -296,9 +296,9 @@ pub async fn bench_url_async(opts: BenchUrlOptions) -> Result<BenchUrlReport, St
     result
 }
 
-struct BenchState {
+pub(crate) struct BenchState {
     started: Instant,
-    deadline: Instant,
+    pub(crate) deadline: Instant,
     ticks: u64,
     last_script_error: Option<String>,
     first_script_error: Option<String>,
@@ -362,7 +362,7 @@ impl BenchState {
     }
 }
 
-async fn drain_all_subresources(
+pub(crate) async fn drain_all_subresources(
     adapter: &SocketPairAdapter,
     frame_id: &mut u64,
     current_url: &mut String,
@@ -440,7 +440,7 @@ async fn follow_script_navigation(
     Ok(navigated)
 }
 
-async fn step_tick(
+pub(crate) async fn step_tick(
     adapter: &SocketPairAdapter,
     frame_id: &mut u64,
     current_url: &mut String,
@@ -513,7 +513,7 @@ async fn drive_bench_session(
             &current_url,
             "timeout",
             None,
-            &st,
+            &mut st,
             opts,
             #[cfg(feature = "site-replay")]
             har_store,
@@ -529,7 +529,7 @@ async fn drive_bench_session(
             &current_url,
             "ok",
             None,
-            &st,
+            &mut st,
             opts,
             #[cfg(feature = "site-replay")]
             har_store,
@@ -552,7 +552,7 @@ async fn drive_bench_session(
         &current_url,
         status,
         result,
-        &st,
+        &mut st,
         opts,
         #[cfg(feature = "site-replay")]
         har_store,
@@ -638,16 +638,26 @@ async fn settle_idle(
 #[allow(clippy::too_many_arguments)]
 async fn finalize_report(
     adapter: &SocketPairAdapter,
-    frame_id: u64,
+    mut frame_id: u64,
     current_url: &str,
     status: &str,
     result: Option<String>,
-    st: &BenchState,
+    st: &mut BenchState,
     opts: &BenchUrlOptions,
     #[cfg(feature = "site-replay")] har_store: Option<&axp_browser_net::HarReplayStore>,
 ) -> Result<BenchUrlReport, String> {
+    let mut active_url = current_url.to_owned();
     #[cfg(feature = "site-replay")]
     if let Some(ref path) = opts.screenshot_out {
+        if status != "timeout" && Instant::now() < st.deadline {
+            crate::bench_url_diag::wait_for_visible_images(
+                adapter,
+                &mut frame_id,
+                &mut active_url,
+                st,
+            )
+            .await?;
+        }
         crate::bench_url_diag::capture_bench_screenshot(adapter, frame_id, path).await?;
     }
     #[cfg(feature = "site-replay")]
@@ -685,8 +695,10 @@ async fn finalize_report(
     };
     #[cfg(not(feature = "site-replay"))]
     let _ = opts;
+    #[cfg(not(feature = "site-replay"))]
+    let _ = (&mut frame_id, &mut active_url, &mut *st);
     Ok(st.report(
-        current_url,
+        &active_url,
         status,
         result,
         timeout_diagnostics,
