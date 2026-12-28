@@ -43,6 +43,7 @@ mod has_index;
 mod image_set;
 mod imports;
 mod incremental;
+mod incremental_siblings;
 mod intern;
 mod intern_match;
 mod keyframes;
@@ -78,6 +79,7 @@ mod shorthands;
 mod single_style;
 mod style_damage;
 mod style_eq;
+pub(crate) use style_eq::style_eq_bits;
 mod style_map;
 mod style_share;
 mod table_props;
@@ -166,7 +168,10 @@ pub(crate) use imports::{
     insert_imported_stylesheet, set_style_base_url,
 };
 pub use incremental::recompute_styles_incremental;
-pub(crate) use incremental::recompute_styles_incremental_with_damage_split;
+pub(crate) use incremental::{
+    recompute_styles_incremental_with_damage_detailed,
+    recompute_styles_incremental_with_damage_split,
+};
 pub use keyframes::{AnimationFillMode, AnimationSpec};
 pub use keyframes_interp::{
     KeyframeComposite, compose_css_value, eval_cubic_bezier, eval_steps, eval_timing_function,

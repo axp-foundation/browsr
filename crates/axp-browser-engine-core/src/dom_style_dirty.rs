@@ -2,8 +2,58 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::dom::SlabDom;
-use crate::js::dom_index::FxHashSet;
+use crate::dom::{NO_NODE, SlabDom};
+use crate::js::dom_index::{FxHashMap, FxHashSet};
+
+/// Compact summary of child-list mutations under a single parent slot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ChildListDirty {
+    /// True if a child was inserted or removed before the end of `parent.children`.
+    pub(crate) has_middle_change: bool,
+    /// Number of middle changes recorded (saturated at `2`).
+    pub(crate) middle_changes: u8,
+    /// True if a child was appended or removed at the tail of `parent.children`.
+    pub(crate) tail_changed: bool,
+    /// Minimum child index affected by a child-list mutation.
+    pub(crate) min_index: usize,
+    /// Previous last real-element child captured before the first tail change in this batch.
+    pub(crate) prev_last_element: u32,
+}
+
+impl Default for ChildListDirty {
+    fn default() -> Self {
+        Self {
+            has_middle_change: false,
+            middle_changes: 0,
+            tail_changed: false,
+            min_index: usize::MAX,
+            prev_last_element: NO_NODE,
+        }
+    }
+}
+
+impl ChildListDirty {
+    pub(crate) fn record_tail(&mut self, index: usize, prev_last_element: u32) {
+        if !self.tail_changed {
+            self.tail_changed = true;
+            self.prev_last_element = prev_last_element;
+        }
+        self.min_index = self.min_index.min(index);
+    }
+
+    pub(crate) fn record_middle(&mut self, index: usize) {
+        self.has_middle_change = true;
+        self.middle_changes = self.middle_changes.saturating_add(1).min(2);
+        self.min_index = self.min_index.min(index);
+    }
+
+    pub(crate) fn record_unknown(&mut self) {
+        self.has_middle_change = true;
+        self.middle_changes = 2;
+        self.tail_changed = true;
+        self.min_index = 0;
+    }
+}
 
 /// Unique per-[`SlabDom`] instance identifier.
 ///
@@ -39,10 +89,10 @@ impl Clone for DomInstanceId {
 pub(crate) struct StyleDirtyLog {
     style_change_seq: u64,
     script_self: FxHashSet<u32>,
-    script_child_list: FxHashSet<u32>,
+    script_child_list: FxHashMap<u32, ChildListDirty>,
     script_full: bool,
     paint_self: FxHashSet<u32>,
-    paint_child_list: FxHashSet<u32>,
+    paint_child_list: FxHashMap<u32, ChildListDirty>,
     paint_full: bool,
 }
 
@@ -59,10 +109,10 @@ impl StyleDirtyLog {
         Self {
             style_change_seq: 1,
             script_self: FxHashSet::default(),
-            script_child_list: FxHashSet::default(),
+            script_child_list: FxHashMap::default(),
             script_full: true,
             paint_self: FxHashSet::default(),
-            paint_child_list: FxHashSet::default(),
+            paint_child_list: FxHashMap::default(),
             paint_full: true,
         }
     }
@@ -84,10 +134,53 @@ impl StyleDirtyLog {
     pub(crate) fn mark_child_list_dirty(&mut self, slot: u32) {
         self.style_change_seq = self.style_change_seq.wrapping_add(1);
         if !self.script_full {
-            self.script_child_list.insert(slot);
+            self.script_child_list
+                .entry(slot)
+                .or_default()
+                .record_unknown();
         }
         if !self.paint_full {
-            self.paint_child_list.insert(slot);
+            self.paint_child_list
+                .entry(slot)
+                .or_default()
+                .record_unknown();
+        }
+    }
+
+    pub(crate) fn mark_child_list_tail_dirty(
+        &mut self,
+        slot: u32,
+        index: usize,
+        prev_last_element: u32,
+    ) {
+        self.style_change_seq = self.style_change_seq.wrapping_add(1);
+        if !self.script_full {
+            self.script_child_list
+                .entry(slot)
+                .or_default()
+                .record_tail(index, prev_last_element);
+        }
+        if !self.paint_full {
+            self.paint_child_list
+                .entry(slot)
+                .or_default()
+                .record_tail(index, prev_last_element);
+        }
+    }
+
+    pub(crate) fn mark_child_list_middle_dirty(&mut self, slot: u32, index: usize) {
+        self.style_change_seq = self.style_change_seq.wrapping_add(1);
+        if !self.script_full {
+            self.script_child_list
+                .entry(slot)
+                .or_default()
+                .record_middle(index);
+        }
+        if !self.paint_full {
+            self.paint_child_list
+                .entry(slot)
+                .or_default()
+                .record_middle(index);
         }
     }
 
@@ -111,12 +204,13 @@ impl StyleDirtyLog {
     }
 
     pub(crate) fn take_paint(&mut self) -> (bool, Vec<u32>) {
-        let (full, self_roots, child_list_roots) = take_consumer_split(
+        let (full, self_roots, child_list_roots) = take_consumer_detailed(
             &mut self.paint_full,
             &mut self.paint_self,
             &mut self.paint_child_list,
         );
-        merge_taken(full, self_roots, child_list_roots)
+        let child_slots = child_list_roots.into_iter().map(|(s, _)| s).collect();
+        merge_taken(full, self_roots, child_slots)
     }
 
     pub(crate) fn take_script(&mut self) -> (bool, Vec<u32>) {
@@ -125,7 +219,13 @@ impl StyleDirtyLog {
     }
 
     pub(crate) fn take_script_split(&mut self) -> (bool, Vec<u32>, Vec<u32>) {
-        take_consumer_split(
+        let (full, self_roots, child_list_roots) = self.take_script_detailed();
+        let child_slots = child_list_roots.into_iter().map(|(s, _)| s).collect();
+        (full, self_roots, child_slots)
+    }
+
+    pub(crate) fn take_script_detailed(&mut self) -> (bool, Vec<u32>, Vec<(u32, ChildListDirty)>) {
+        take_consumer_detailed(
             &mut self.script_full,
             &mut self.script_self,
             &mut self.script_child_list,
@@ -153,24 +253,24 @@ impl StyleDirtyLog {
     }
 }
 
-fn take_consumer_split(
+fn take_consumer_detailed(
     full: &mut bool,
     self_set: &mut FxHashSet<u32>,
-    child_list_set: &mut FxHashSet<u32>,
-) -> (bool, Vec<u32>, Vec<u32>) {
+    child_list_map: &mut FxHashMap<u32, ChildListDirty>,
+) -> (bool, Vec<u32>, Vec<(u32, ChildListDirty)>) {
     if *full {
         *full = false;
         self_set.clear();
-        child_list_set.clear();
+        child_list_map.clear();
         return (true, Vec::new(), Vec::new());
     }
     let mut self_roots: Vec<u32> = self_set.drain().collect();
-    let mut child_list_roots: Vec<u32> = child_list_set.drain().collect();
+    let mut child_list_roots: Vec<(u32, ChildListDirty)> = child_list_map.drain().collect();
     if self_roots.len() > 1 {
         self_roots.sort_unstable();
     }
     if child_list_roots.len() > 1 {
-        child_list_roots.sort_unstable();
+        child_list_roots.sort_unstable_by_key(|&(slot, _)| slot);
     }
     (false, self_roots, child_list_roots)
 }
@@ -238,6 +338,42 @@ impl SlabDom {
         }
     }
 
+    /// Record a tail insertion/removal under connected `parent` at `index`.
+    pub(crate) fn mark_child_list_tail_dirty(
+        &mut self,
+        parent: u32,
+        index: usize,
+        prev_last_element: u32,
+    ) {
+        if self.is_connected(parent) {
+            self.style_dirty
+                .mark_child_list_tail_dirty(parent, index, prev_last_element);
+        }
+    }
+
+    /// Record a non-tail insertion/removal under connected `parent` at `index`.
+    pub(crate) fn mark_child_list_middle_dirty(&mut self, parent: u32, index: usize) {
+        if self.is_connected(parent) {
+            self.style_dirty.mark_child_list_middle_dirty(parent, index);
+        }
+    }
+
+    /// Return the last real-element child slot of `parent`, or `NO_NODE` if none exists.
+    pub(crate) fn last_real_element_child(&self, parent: u32) -> u32 {
+        let Some(p) = self.get(parent) else {
+            return NO_NODE;
+        };
+        for &c in p.children.iter().rev() {
+            if self
+                .get(c)
+                .is_some_and(crate::dom::NodeSlot::is_real_element)
+            {
+                return c;
+            }
+        }
+        NO_NODE
+    }
+
     /// Force both script and paint readers to perform a full restyle on their next sync.
     pub fn mark_full_style_dirty(&mut self) {
         self.style_dirty.mark_full_dirty();
@@ -261,6 +397,13 @@ impl SlabDom {
     /// Consume `(full_dirty, self_dirty_roots, child_list_dirty_roots)` for the script consumer.
     pub fn take_script_style_dirty_split(&mut self) -> (bool, Vec<u32>, Vec<u32>) {
         self.style_dirty.take_script_split()
+    }
+
+    /// Consume `(full_dirty, self_dirty_roots, child_list_dirty_details)` for the script consumer.
+    pub(crate) fn take_script_style_dirty_detailed(
+        &mut self,
+    ) -> (bool, Vec<u32>, Vec<(u32, ChildListDirty)>) {
+        self.style_dirty.take_script_detailed()
     }
 
     /// Return `true` when the paint consumer has unconsumed style changes.

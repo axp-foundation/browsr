@@ -475,6 +475,7 @@ impl SlabDom {
             {
                 ps.children.remove(old_pos);
             }
+            self.mark_child_list_middle_dirty(parent, old_pos);
             self.set_links(child, NO_NODE, NO_NODE, NO_NODE);
         } else if cp != NO_NODE {
             self.detach(child);
@@ -489,10 +490,12 @@ impl SlabDom {
         }
         self.note_child_inserted_for_style(parent, child);
         self.note_child_form_named_change(child);
+        let prev_last_el = self.last_real_element_child(parent);
         let Some(parent_slot) = self.slots.get_mut(parent as usize).and_then(Option::as_mut) else {
             return;
         };
-        let clamped = pos.min(parent_slot.children.len());
+        let old_len = parent_slot.children.len();
+        let clamped = pos.min(old_len);
         let prev = clamped
             .checked_sub(1)
             .and_then(|i| parent_slot.children.get(i).copied())
@@ -515,7 +518,11 @@ impl SlabDom {
         }
         self.set_links(child, parent, prev, next);
         self.mark_style_dirty(child);
-        self.mark_child_list_dirty(parent);
+        if clamped == old_len {
+            self.mark_child_list_tail_dirty(parent, old_len, prev_last_el);
+        } else {
+            self.mark_child_list_middle_dirty(parent, clamped);
+        }
     }
 
     /// Detach `child` from its current parent without freeing it.
@@ -527,22 +534,42 @@ impl SlabDom {
             return;
         }
         self.unlink_siblings(prev, next);
-        if parent != NO_NODE
-            && let Some(parent_slot) = self.slots.get_mut(parent as usize).and_then(Option::as_mut)
-        {
-            if parent_slot.children.last() == Some(&child) {
-                parent_slot.children.pop();
-            } else if prev == NO_NODE && parent_slot.children.first() == Some(&child) {
-                parent_slot.children.remove(0);
-            } else if let Some(pos) = parent_slot.children.iter().position(|&c| c == child) {
-                parent_slot.children.remove(pos);
+        if parent != NO_NODE {
+            let prev_last_el = self.last_real_element_child(parent);
+            let removed = self
+                .slots
+                .get_mut(parent as usize)
+                .and_then(Option::as_mut)
+                .map(|parent_slot| {
+                    let old_len = parent_slot.children.len();
+                    if parent_slot.children.last() == Some(&child) {
+                        parent_slot.children.pop();
+                        Some((old_len.saturating_sub(1), true))
+                    } else if prev == NO_NODE && parent_slot.children.first() == Some(&child) {
+                        parent_slot.children.remove(0);
+                        Some((0, old_len == 1))
+                    } else if let Some(pos) = parent_slot.children.iter().position(|&c| c == child)
+                    {
+                        parent_slot.children.remove(pos);
+                        Some((pos, pos + 1 == old_len))
+                    } else {
+                        None
+                    }
+                });
+            if let Some(removed_info) = removed {
+                self.mutation_epoch = self.mutation_epoch.wrapping_add(1);
+                self.structure_epoch = self.structure_epoch.wrapping_add(1);
+                match removed_info {
+                    Some((pos, true)) => {
+                        self.mark_child_list_tail_dirty(parent, pos, prev_last_el);
+                    }
+                    Some((pos, false)) => self.mark_child_list_middle_dirty(parent, pos),
+                    None => self.mark_child_list_dirty(parent),
+                }
+                self.note_child_detached_for_style(parent, child);
+                self.note_subtree_removed_for_index(parent, child);
+                self.note_child_form_named_change(child);
             }
-            self.mutation_epoch = self.mutation_epoch.wrapping_add(1);
-            self.structure_epoch = self.structure_epoch.wrapping_add(1);
-            self.mark_child_list_dirty(parent);
-            self.note_child_detached_for_style(parent, child);
-            self.note_subtree_removed_for_index(parent, child);
-            self.note_child_form_named_change(child);
         }
         self.set_links(child, NO_NODE, NO_NODE, NO_NODE);
     }

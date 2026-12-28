@@ -85,6 +85,15 @@ pub(super) struct HasInvalidationIndex {
     ancestor_prev_siblings_anchors: Vec<HasAnchorFilter>,
 }
 
+/// Per-pass deduplication state for `:has(...)` invalidation walks so bulk mutations under the
+/// same parent do not re-scan the same ancestor or previous-sibling chains repeatedly.
+#[derive(Debug, Default)]
+pub(super) struct HasInvalidationState {
+    visited_ancestors: FxHashMap<u32, ()>,
+    visited_prev: FxHashMap<u32, ()>,
+    visited_ancestor_prev: FxHashMap<u32, ()>,
+}
+
 impl HasInvalidationIndex {
     /// Record a relative selector inside `:has(...)` attached to `anchor_compound`.
     pub(super) fn record(
@@ -138,15 +147,17 @@ impl HasInvalidationIndex {
             || self.has_sibling_descendant)
     }
 
-    /// Expand `root_set` and `direct_dirty` with any `:has(...)` anchor elements that could be
+    /// Expand `root_set` and `has_anchors` with any `:has(...)` anchor elements that could be
     /// affected by mutating `raw_root`.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn invalidate_for_root(
         &self,
         dom: &SlabDom,
         raw_root: u32,
         interner: &CssInterner,
         root_set: &mut FxHashMap<u32, ()>,
-        direct_dirty: &mut FxHashMap<u32, ()>,
+        has_anchors: &mut FxHashMap<u32, ()>,
+        state: &mut HasInvalidationState,
     ) {
         if self.is_empty() {
             return;
@@ -156,10 +167,17 @@ impl HasInvalidationIndex {
         };
 
         if self.has_child || self.has_descendant {
-            self.invalidate_ancestors(dom, slot, interner, root_set, direct_dirty);
+            self.invalidate_ancestors(
+                dom,
+                slot,
+                interner,
+                root_set,
+                has_anchors,
+                &mut state.visited_ancestors,
+            );
         }
         if self.has_next_sibling {
-            self.invalidate_prev_sibling(dom, slot, interner, root_set, direct_dirty);
+            self.invalidate_prev_sibling(dom, slot, interner, root_set, has_anchors);
         }
         if self.has_subsequent_sibling {
             self.invalidate_all_prev_siblings(
@@ -168,11 +186,19 @@ impl HasInvalidationIndex {
                 &self.prev_siblings_anchors,
                 interner,
                 root_set,
-                direct_dirty,
+                has_anchors,
+                &mut state.visited_prev,
             );
         }
         if self.has_sibling_descendant {
-            self.invalidate_ancestor_prev_siblings(dom, slot, interner, root_set, direct_dirty);
+            self.invalidate_ancestor_prev_siblings(
+                dom,
+                slot,
+                interner,
+                root_set,
+                has_anchors,
+                &mut state.visited_ancestor_prev,
+            );
         }
     }
 
@@ -182,19 +208,23 @@ impl HasInvalidationIndex {
         slot: &NodeSlot,
         interner: &CssInterner,
         root_set: &mut FxHashMap<u32, ()>,
-        direct_dirty: &mut FxHashMap<u32, ()>,
+        has_anchors: &mut FxHashMap<u32, ()>,
+        visited_ancestors: &mut FxHashMap<u32, ()>,
     ) {
         // The dirty root itself may be the anchor when a child was removed from it.
         if slot.is_real_element()
             && (slot_matches_any(slot, &self.parent_anchors, interner)
                 || slot_matches_any(slot, &self.ancestor_anchors, interner))
         {
-            mark_anchor(slot.slot_index, root_set, direct_dirty);
+            mark_anchor(slot.slot_index, root_set, has_anchors);
         }
 
         let mut cur = slot.parent;
         let mut depth = 0usize;
         while cur != NO_NODE && depth < 256 {
+            if depth >= 1 && visited_ancestors.insert(cur, ()).is_some() {
+                break;
+            }
             let Some(anc) = dom.get(cur) else {
                 break;
             };
@@ -208,7 +238,7 @@ impl HasInvalidationIndex {
                     || (self.has_descendant
                         && slot_matches_any(anc, &self.ancestor_anchors, interner));
                 if matched {
-                    mark_anchor(cur, root_set, direct_dirty);
+                    mark_anchor(cur, root_set, has_anchors);
                 }
             }
             cur = anc.parent;
@@ -222,16 +252,17 @@ impl HasInvalidationIndex {
         slot: &NodeSlot,
         interner: &CssInterner,
         root_set: &mut FxHashMap<u32, ()>,
-        direct_dirty: &mut FxHashMap<u32, ()>,
+        has_anchors: &mut FxHashMap<u32, ()>,
     ) {
         if let Some(prev) = super::selector_match::prev_element_sibling(dom, slot.slot_index)
             && let Some(prev_slot) = dom.get(prev)
             && slot_matches_any(prev_slot, &self.next_sibling_anchors, interner)
         {
-            mark_anchor(prev, root_set, direct_dirty);
+            mark_anchor(prev, root_set, has_anchors);
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn invalidate_all_prev_siblings(
         &self,
         dom: &SlabDom,
@@ -239,15 +270,19 @@ impl HasInvalidationIndex {
         anchors: &[HasAnchorFilter],
         interner: &CssInterner,
         root_set: &mut FxHashMap<u32, ()>,
-        direct_dirty: &mut FxHashMap<u32, ()>,
+        has_anchors: &mut FxHashMap<u32, ()>,
+        visited_prev: &mut FxHashMap<u32, ()>,
     ) {
         let mut cur = super::selector_match::prev_element_sibling(dom, slot.slot_index);
         while let Some(sib_idx) = cur {
+            if visited_prev.insert(sib_idx, ()).is_some() {
+                break;
+            }
             let Some(sib_slot) = dom.get(sib_idx) else {
                 break;
             };
             if slot_matches_any(sib_slot, anchors, interner) {
-                mark_anchor(sib_idx, root_set, direct_dirty);
+                mark_anchor(sib_idx, root_set, has_anchors);
             }
             cur = super::selector_match::prev_element_sibling(dom, sib_idx);
         }
@@ -259,7 +294,8 @@ impl HasInvalidationIndex {
         slot: &NodeSlot,
         interner: &CssInterner,
         root_set: &mut FxHashMap<u32, ()>,
-        direct_dirty: &mut FxHashMap<u32, ()>,
+        has_anchors: &mut FxHashMap<u32, ()>,
+        visited_prev: &mut FxHashMap<u32, ()>,
     ) {
         let mut cur = slot.slot_index;
         let mut depth = 0usize;
@@ -276,7 +312,8 @@ impl HasInvalidationIndex {
                 &self.ancestor_prev_siblings_anchors,
                 interner,
                 root_set,
-                direct_dirty,
+                has_anchors,
+                visited_prev,
             );
             cur = node.parent;
             depth = depth.saturating_add(1);
@@ -288,10 +325,10 @@ impl HasInvalidationIndex {
 fn mark_anchor(
     slot_idx: u32,
     root_set: &mut FxHashMap<u32, ()>,
-    direct_dirty: &mut FxHashMap<u32, ()>,
+    has_anchors: &mut FxHashMap<u32, ()>,
 ) {
     root_set.insert(slot_idx, ());
-    direct_dirty.insert(slot_idx, ());
+    has_anchors.insert(slot_idx, ());
 }
 
 fn selector_has_complex_nested(sel: &super::intern::InternedSelector) -> bool {

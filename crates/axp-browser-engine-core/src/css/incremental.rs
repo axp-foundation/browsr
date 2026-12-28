@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use crate::dom::{NO_NODE, NodeKind, ShadowMode, SlabDom};
+use crate::dom_style_dirty::ChildListDirty;
 
 use super::at_rules::MediaEnv;
 use super::at_rules_ext::ContainerSize;
@@ -11,6 +12,8 @@ use super::cascade::{
     resolve_element_style, shadow_root_style, text_child_style,
 };
 use super::custom_props::CustomPropScope;
+use super::has_index::HasInvalidationState;
+use super::incremental_siblings::{expand_child_list_siblings, expand_self_dirty_siblings};
 use super::rule_index::{CompiledRuleSet, get_or_compile_ruleset};
 use super::selector::{SelectorList, parse_selector_list_strict, selector_list_matches};
 use super::single_style::build_ancestor_chain;
@@ -101,6 +104,42 @@ pub(crate) fn recompute_styles_incremental_with_damage_split(
     extra_css: &[&str],
     damage_slots: &mut Vec<u32>,
 ) -> IncrementalRestyleOutcome {
+    let unknown_child_list: Vec<(u32, ChildListDirty)> = child_list_dirty_roots
+        .iter()
+        .map(|&slot| {
+            let mut info = ChildListDirty::default();
+            info.record_unknown();
+            (slot, info)
+        })
+        .collect();
+    recompute_styles_incremental_with_damage_detailed(
+        dom,
+        styles,
+        self_dirty_roots,
+        &unknown_child_list,
+        full_restyle,
+        env,
+        cosmetic_selectors,
+        state,
+        extra_css,
+        damage_slots,
+    )
+}
+
+/// Incrementally restyle `self_dirty_roots` and detailed `child_list_dirty_roots`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn recompute_styles_incremental_with_damage_detailed(
+    dom: &SlabDom,
+    styles: &mut StyleMap,
+    self_dirty_roots: &[u32],
+    child_list_dirty_roots: &[(u32, ChildListDirty)],
+    full_restyle: bool,
+    env: &MediaEnv,
+    cosmetic_selectors: &[String],
+    state: &InteractionState,
+    extra_css: &[&str],
+    damage_slots: &mut Vec<u32>,
+) -> IncrementalRestyleOutcome {
     let mut box_tree_changed = false;
     let mut restyled_elements = 0u32;
     let did_full = recompute_styles_incremental_inner(
@@ -129,7 +168,7 @@ fn recompute_styles_incremental_inner(
     dom: &SlabDom,
     styles: &mut StyleMap,
     self_dirty_roots: &[u32],
-    child_list_dirty_roots: &[u32],
+    child_list_dirty_roots: &[(u32, ChildListDirty)],
     full_restyle: bool,
     env: &MediaEnv,
     cosmetic_selectors: &[String],
@@ -149,8 +188,9 @@ fn recompute_styles_incremental_inner(
     }
 
     let compiled = get_or_compile_ruleset(dom, env, extra_css);
-    if dirty_requires_full_restyle(dom, self_dirty_roots)
-        || dirty_requires_full_restyle(dom, child_list_dirty_roots)
+    let child_list_slots = child_list_dirty_roots.iter().map(|&(s, _)| s);
+    if dirty_requires_full_restyle(dom, self_dirty_roots.iter().copied())
+        || dirty_requires_full_restyle(dom, child_list_slots.clone())
     {
         *styles =
             compute_styles_with_state_and_extra(dom, env, cosmetic_selectors, state, extra_css);
@@ -158,22 +198,25 @@ fn recompute_styles_incremental_inner(
     }
 
     let mut direct_dirty: FxHashMap<u32, ()> = self_dirty_roots.iter().map(|&r| (r, ())).collect();
+    let mut has_anchors: FxHashMap<u32, ()> = FxHashMap::default();
     let (effective_roots, root_set) = expand_dirty_roots(
         dom,
         self_dirty_roots,
         child_list_dirty_roots,
         &compiled,
         &mut direct_dirty,
+        &mut has_anchors,
     );
     if effective_roots.is_empty() {
         return false;
     }
     let ancestor_seeds: Vec<u32> = effective_roots
         .iter()
-        .chain(self_dirty_roots.iter())
-        .chain(child_list_dirty_roots.iter())
-        .chain(direct_dirty.keys())
         .copied()
+        .chain(self_dirty_roots.iter().copied())
+        .chain(child_list_slots)
+        .chain(direct_dirty.keys().copied())
+        .chain(has_anchors.keys().copied())
         .collect();
     let dirty_ancestors = collect_dirty_ancestors(dom, &ancestor_seeds);
 
@@ -198,6 +241,7 @@ fn recompute_styles_incremental_inner(
         no_child_bail: compiled.rule_set.has_index.has_complex_nested(),
         root_set: &root_set,
         direct_dirty: &direct_dirty,
+        has_anchors: &has_anchors,
         dirty_ancestors: &dirty_ancestors,
         cosmetic_parsed: &cosmetic_parsed,
     };
@@ -225,6 +269,8 @@ fn walk_effective_roots(
     box_tree_changed: &mut bool,
     restyled_elements: &mut u32,
 ) {
+    type AncestorCtx = (Option<Arc<CustomPropScope>>, Vec<ContainerSize>);
+    let mut ancestor_cache: FxHashMap<Option<u32>, AncestorCtx> = FxHashMap::default();
     for &root_slot in effective_roots {
         if !wctx.dom.is_connected(root_slot) {
             continue;
@@ -243,8 +289,15 @@ fn walk_effective_roots(
             .and_then(|p| styles.get(&p))
             .cloned()
             .unwrap_or_default();
-        let (parent_props, mut containers) =
-            resolve_ancestor_context(wctx.dom, parent_slot, compiled, wctx.cctx, scratch);
+        let (parent_props, base_containers) =
+            ancestor_cache.entry(parent_slot).or_insert_with(|| {
+                resolve_ancestor_context(wctx.dom, parent_slot, compiled, wctx.cctx, scratch)
+            });
+        let mut containers = if base_containers.is_empty() {
+            Vec::new()
+        } else {
+            base_containers.clone()
+        };
         walk_subtree_incremental(
             wctx,
             root_slot,
@@ -262,9 +315,9 @@ fn walk_effective_roots(
     }
 }
 
-fn dirty_requires_full_restyle(dom: &SlabDom, dirty_roots: &[u32]) -> bool {
+fn dirty_requires_full_restyle(dom: &SlabDom, dirty_roots: impl IntoIterator<Item = u32>) -> bool {
     let doc_slot = dom.document_slot();
-    for &root in dirty_roots {
+    for root in dirty_roots {
         if root == doc_slot {
             return true;
         }
@@ -296,46 +349,38 @@ fn dirty_requires_full_restyle(dom: &SlabDom, dirty_roots: &[u32]) -> bool {
 fn expand_dirty_roots(
     dom: &SlabDom,
     self_dirty_roots: &[u32],
-    child_list_dirty_roots: &[u32],
+    child_list_dirty_roots: &[(u32, ChildListDirty)],
     compiled: &CompiledRuleSet,
     direct_dirty: &mut FxHashMap<u32, ()>,
+    has_anchors: &mut FxHashMap<u32, ()>,
 ) -> (Vec<u32>, FxHashMap<u32, ()>) {
     let mut root_set: FxHashMap<u32, ()> = FxHashMap::default();
-    let affects_siblings = compiled.rule_set.invalidation.affects_siblings();
-    let has_empty_pseudo = compiled.rule_set.invalidation.has_empty_pseudo;
+    let mut has_state = HasInvalidationState::default();
+    let flags = &compiled.rule_set.invalidation;
+    let interner = &compiled.rule_set.interner;
     let has_index = &compiled.rule_set.has_index;
 
     for &raw_root in self_dirty_roots {
-        let Some(slot) = dom.get(raw_root) else {
+        if dom.get(raw_root).is_none() {
             continue;
-        };
+        }
         root_set.insert(raw_root, ());
         if !has_index.is_empty() {
             has_index.invalidate_for_root(
                 dom,
                 raw_root,
-                &compiled.rule_set.interner,
+                interner,
                 &mut root_set,
-                direct_dirty,
+                has_anchors,
+                &mut has_state,
             );
         }
-        if affects_siblings
-            && slot.parent != NO_NODE
-            && let Some(parent) = dom.get(slot.parent)
-            && !matches!(parent.kind, NodeKind::Document)
-        {
-            for &sib in &parent.children {
-                if dom
-                    .get(sib)
-                    .is_some_and(crate::dom::NodeSlot::is_real_element)
-                {
-                    root_set.insert(sib, ());
-                }
-            }
+        if flags.has_adj_sibling || flags.has_gen_sibling || flags.has_nth_of_selector {
+            expand_self_dirty_siblings(dom, raw_root, flags, interner, &mut root_set, direct_dirty);
         }
     }
 
-    for &raw_root in child_list_dirty_roots {
+    for &(raw_root, info) in child_list_dirty_roots {
         let Some(parent) = dom.get(raw_root) else {
             continue;
         };
@@ -343,24 +388,24 @@ fn expand_dirty_roots(
             has_index.invalidate_for_root(
                 dom,
                 raw_root,
-                &compiled.rule_set.interner,
+                interner,
                 &mut root_set,
-                direct_dirty,
+                has_anchors,
+                &mut has_state,
             );
         }
-        if has_empty_pseudo {
+        if flags.has_empty_pseudo {
             root_set.insert(raw_root, ());
         }
-        if affects_siblings && !matches!(parent.kind, NodeKind::Document) {
-            for &sib in &parent.children {
-                if dom
-                    .get(sib)
-                    .is_some_and(crate::dom::NodeSlot::is_real_element)
-                {
-                    root_set.insert(sib, ());
-                }
-            }
-        }
+        expand_child_list_siblings(
+            dom,
+            parent,
+            info,
+            flags,
+            interner,
+            &mut root_set,
+            direct_dirty,
+        );
     }
 
     let mut roots: Vec<u32> = Vec::with_capacity(root_set.len());
@@ -539,6 +584,7 @@ struct WalkCtx<'a> {
     no_child_bail: bool,
     root_set: &'a FxHashMap<u32, ()>,
     direct_dirty: &'a FxHashMap<u32, ()>,
+    has_anchors: &'a FxHashMap<u32, ()>,
     dirty_ancestors: &'a FxHashMap<u32, ()>,
     cosmetic_parsed: &'a [SelectorList],
 }
@@ -593,9 +639,14 @@ fn walk_subtree_incremental(
         return;
     }
     let is_direct_dirty = wctx.direct_dirty.contains_key(&slot_idx);
+    let is_has_anchor = wctx.has_anchors.contains_key(&slot_idx);
     let has_own_props = own_props.is_some();
-    let bail =
-        !force_descend && unchanged && !is_direct_dirty && !wctx.no_child_bail && !has_own_props;
+    let bail = !force_descend
+        && unchanged
+        && !is_direct_dirty
+        && !is_has_anchor
+        && !wctx.no_child_bail
+        && !has_own_props;
     if bail && !wctx.dirty_ancestors.contains_key(&slot_idx) {
         return;
     }
@@ -619,6 +670,7 @@ fn walk_subtree_incremental(
     for child in slot.children.iter().copied().chain(sr) {
         if !bail
             || wctx.direct_dirty.contains_key(&child)
+            || wctx.has_anchors.contains_key(&child)
             || wctx.dirty_ancestors.contains_key(&child)
             || wctx.root_set.contains_key(&child)
         {
@@ -1163,9 +1215,9 @@ mod tests {
         );
         dom.append_child(list, r4);
 
-        let (full, self_roots, child_list_roots) = dom.take_script_style_dirty_split();
+        let (full, self_roots, child_list_roots) = dom.take_script_style_dirty_detailed();
         let mut damage = Vec::new();
-        let outcome = recompute_styles_incremental_with_damage_split(
+        let outcome = recompute_styles_incremental_with_damage_detailed(
             &dom,
             &mut styles,
             &self_roots,
@@ -1178,9 +1230,8 @@ mod tests {
             &mut damage,
         );
         assert!(!outcome.full_restyle);
-        // Only r4 (new) and existing siblings r1..r3 are re-matched; unchanged
-        // siblings must NOT descend into their div/span/b subtrees despite :root --global.
-        assert_eq!(outcome.restyled_elements, 4, "outcome={outcome:?}");
+        // Appending r4 under `.row + .row` only restyles r4; r1..r3 are untouched.
+        assert_eq!(outcome.restyled_elements, 1, "outcome={outcome:?}");
         assert_eq!(styles.get(&r4).and_then(|s| s.color), rgb(0x22, 0x22, 0x22));
     }
 
@@ -1215,9 +1266,9 @@ mod tests {
         );
         dom.append_child(list, r4);
 
-        let (full, self_roots, child_list_roots) = dom.take_script_style_dirty_split();
+        let (full, self_roots, child_list_roots) = dom.take_script_style_dirty_detailed();
         let mut damage = Vec::new();
-        let outcome = recompute_styles_incremental_with_damage_split(
+        let outcome = recompute_styles_incremental_with_damage_detailed(
             &dom,
             &mut styles,
             &self_roots,
@@ -1230,8 +1281,8 @@ mod tests {
             &mut damage,
         );
         assert!(!outcome.full_restyle);
-        // r3 changed color so it descends into div/span (3); r1, r2, r4 are 1 each => 6 total.
-        assert_eq!(outcome.restyled_elements, 6, "outcome={outcome:?}");
+        // r3 changed color so it descends into div/span (3); r4 is 1 => 4 total; r1 and r2 are skipped.
+        assert_eq!(outcome.restyled_elements, 4, "outcome={outcome:?}");
         assert_eq!(styles.get(&r3).and_then(|s| s.color), rgb(0x11, 0x11, 0x11));
         assert_eq!(styles.get(&r4).and_then(|s| s.color), rgb(0xcc, 0x00, 0x00));
     }
@@ -1263,9 +1314,9 @@ mod tests {
         );
         dom.append_child(list, r3);
 
-        let (full, self_roots, child_list_roots) = dom.take_script_style_dirty_split();
+        let (full, self_roots, child_list_roots) = dom.take_script_style_dirty_detailed();
         let mut damage = Vec::new();
-        let outcome = recompute_styles_incremental_with_damage_split(
+        let outcome = recompute_styles_incremental_with_damage_detailed(
             &dom,
             &mut styles,
             &self_roots,

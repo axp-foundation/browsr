@@ -110,14 +110,17 @@ impl SlabDom {
         if let Some(last_slot) = self.slots.get_mut(last as usize).and_then(Option::as_mut) {
             last_slot.next_sibling = NO_NODE;
         }
-        if let Some(to_slot) = self
+        let prev_last_el = self.last_real_element_child(to_parent);
+        let old_len = self
             .slots
             .get_mut(to_parent as usize)
             .and_then(Option::as_mut)
-        {
-            to_slot.children.extend_from_slice(&moved);
-        }
-        self.mark_child_list_dirty(to_parent);
+            .map_or(0, |to_slot| {
+                let len = to_slot.children.len();
+                to_slot.children.extend_from_slice(&moved);
+                len
+            });
+        self.mark_child_list_tail_dirty(to_parent, old_len, prev_last_el);
         self.mutation_epoch = self.mutation_epoch.wrapping_add(1);
         self.structure_epoch = self.structure_epoch.wrapping_add(1);
         moved.len()
