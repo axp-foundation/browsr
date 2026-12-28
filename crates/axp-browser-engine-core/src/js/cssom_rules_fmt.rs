@@ -5,6 +5,9 @@ use crate::css::{
     parse_selector_list_strict, validate_property_value,
 };
 
+use super::cssom_nested_helpers::{
+    is_font_face_width_keyword, is_non_neg_pct, normalize_decl_value,
+};
 use super::cssom_sheet::{normalize_escaped_eof, split_top_level_rules, step_css_quote};
 
 /// Validate and canonically serialize `:nth-child(...)` / `:nth-of-type(...)` /
@@ -177,7 +180,7 @@ pub(super) fn set_decl(decls: &str, name: &str, value: &str) -> Option<String> {
 
 pub(super) fn format_decl_list(raw: &str) -> String {
     decl_entries(raw)
-        .map(|(k, v)| format!("{k}: {v};"))
+        .map(|(k, v)| format!("{k}: {};", normalize_decl_value(v)))
         .collect::<Vec<_>>()
         .join(" ")
 }
@@ -457,28 +460,6 @@ pub(super) fn is_valid_font_face_width(value: &str) -> bool {
         [a, b] => is_non_neg_pct(a) && is_non_neg_pct(b),
         _ => false,
     }
-}
-
-fn is_font_face_width_keyword(tok: &str) -> bool {
-    matches!(
-        tok.to_ascii_lowercase().as_str(),
-        "auto"
-            | "normal"
-            | "ultra-condensed"
-            | "extra-condensed"
-            | "condensed"
-            | "semi-condensed"
-            | "semi-expanded"
-            | "expanded"
-            | "extra-expanded"
-            | "ultra-expanded"
-    )
-}
-
-fn is_non_neg_pct(tok: &str) -> bool {
-    tok.strip_suffix('%')
-        .and_then(|n| n.trim().parse::<f64>().ok())
-        .is_some_and(|v| v.is_finite() && v >= 0.0)
 }
 
 /// Read the effective `@font-face` `font-stretch` / `font-width` descriptor value.
@@ -849,6 +830,23 @@ mod tests {
         assert_eq!(
             strip_nested_blocks(r#"content: "{"; span { color: blue; } color: green;"#),
             r#"content: "{"; color: green;"#
+        );
+    }
+
+    #[test]
+    fn format_decl_list_normalizes_colon_and_important_spacing() {
+        assert_eq!(format_decl_list("--var1:red;"), "--var1: red;");
+        assert_eq!(
+            format_decl_list("--var2:red!important;"),
+            "--var2: red !important;"
+        );
+        assert_eq!(
+            format_decl_list("--var2: red  !IMPORTANT;"),
+            "--var2: red !important;"
+        );
+        assert_eq!(
+            format_decl_list("color:blue;margin:0"),
+            "color: blue; margin: 0;"
         );
     }
 

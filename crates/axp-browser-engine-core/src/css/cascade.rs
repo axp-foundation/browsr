@@ -21,7 +21,7 @@ use super::container_style::{LayerKey, StyleQueryMetrics, apply_two_pass_layered
 use super::custom_props::{CustomPropScope, collect_custom_props};
 use super::intern::ElementAtomCache;
 use super::intern_match::{HasMatchCache, selector_matches_slot_indexed};
-use super::keyframes::{KeyframeMap, animation_elapsed_ms, collect_keyframes_for_texts};
+use super::keyframes::{KeyframeMap, animation_elapsed_ms};
 use super::parser::parse_declaration_list;
 use super::presentational::apply_presentational_attributes;
 use super::property_registry::PropertyRegistry;
@@ -37,6 +37,7 @@ pub(super) struct CascadeContext<'a> {
     pub(super) rules: &'a [StyleRule],
     pub(super) rule_set: &'a RuleSet,
     pub(super) properties: &'a PropertyRegistry,
+    pub(super) keyframes: &'a KeyframeMap,
     pub(super) state: &'a InteractionState,
     pub(super) env: &'a MediaEnv,
 }
@@ -115,6 +116,7 @@ pub(super) fn compute_styles_with_state_and_extra(
         rules: &compiled.rules,
         rule_set: &compiled.rule_set,
         properties: &compiled.properties,
+        keyframes,
         state,
         env,
     };
@@ -613,12 +615,9 @@ fn apply_starting_and_animations(
     if style.animation.as_deref().is_some_and(|a| a.name.is_some())
         && !super::anim_eval::in_full_cascade()
     {
-        let texts = super::single_style::collect_style_texts_fast(dom);
-        let env_key = super::rule_index::media_env_key(cctx.env);
-        let keyframes = collect_keyframes_for_texts(&texts, &[], cctx.env, env_key);
         apply_active_keyframes(
             style,
-            &keyframes,
+            cctx.keyframes,
             effective_props,
             animation_elapsed_ms(),
             viewport_from_env(cctx.env),

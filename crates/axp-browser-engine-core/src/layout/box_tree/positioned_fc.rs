@@ -3,9 +3,11 @@
 use crate::css::compose_affine;
 use std::sync::Arc;
 
-use crate::css::{ComputedStyle, Length, Position, StyleMap};
+use crate::css::{AlignKeyword, Alignment, ComputedStyle, Length, Position, StyleMap};
+use crate::dom::SlabDom;
 #[cfg(test)]
 use crate::layout::tree::Rect;
+use crate::layout::tree::Viewport;
 use crate::text_shaping::TextDirection;
 
 use super::block_fc::{BoxEdgesResolved, FontContext, resolve_edges};
@@ -14,19 +16,19 @@ use super::fc::{
     SizingMode,
 };
 use super::memo::LayoutMemo;
-use super::tree::{BoxId, BoxTree};
+use super::tree::{BoxId, BoxKind, BoxTree, FormattingContext};
 
 /// Deferred out-of-flow box awaiting layout against its containing block.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(super) struct OutOfFlowEntry {
+pub(in crate::layout) struct OutOfFlowEntry {
     /// Box id of the `absolute` or `fixed` element.
-    pub(super) box_id: BoxId,
+    pub(in crate::layout) box_id: BoxId,
     /// Kind of out-of-flow positioning (`Position::Absolute` or `Position::Fixed`).
-    pub(super) position: Position,
+    pub(in crate::layout) position: Position,
     /// Static horizontal position relative to the containing block where it was collected.
-    pub(super) static_x: f32,
+    pub(in crate::layout) static_x: f32,
     /// Static vertical position relative to the containing block where it was collected.
-    pub(super) static_y: f32,
+    pub(in crate::layout) static_y: f32,
 }
 
 /// Resolved visual offset for `position: relative` boxes.
@@ -79,6 +81,7 @@ pub(super) fn apply_relative_offset(
 }
 
 /// Compute the clamped vertical offset of a `position: sticky` box inside its scroll container.
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 #[must_use]
 pub fn resolve_sticky_offset_y(
@@ -104,6 +107,68 @@ pub fn resolve_sticky_offset_y(
     } else if let Some(bottom_inset) = resolve_inset_opt(style.bottom, cb_h, vp_w, vp_h) {
         let max_y = scroll_y + vp_h - bottom_inset - box_h;
         let min_y = cb_y.min(in_flow_y);
+        if in_flow_y > max_y {
+            dy = (max_y - in_flow_y).max(min_y - in_flow_y).min(0.0);
+        }
+    }
+    finite_or_zero(dy)
+}
+
+/// Compute the clamped vertical offset of a `position: sticky` box within its parent box,
+/// using the parent's post-sticky content box and skipping auto-height `body`/`html` root CBs.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn resolve_sticky_offset_in_parent(
+    dom: &SlabDom,
+    styles: &StyleMap,
+    node_style: &ComputedStyle,
+    in_flow_y: f32,
+    box_h: f32,
+    parent_slot: Option<u32>,
+    parent_y: f32,
+    parent_h: f32,
+    viewport: Viewport,
+) -> f32 {
+    if node_style.position != Position::Sticky {
+        return 0.0;
+    }
+    let is_auto_root_cb = parent_slot.is_some_and(|slot| {
+        dom.get(slot)
+            .and_then(|n| n.tag())
+            .is_some_and(|t| t.eq_ignore_ascii_case("body") || t.eq_ignore_ascii_case("html"))
+            && styles.get(&slot).is_none_or(|ps| ps.height == Length::Auto)
+    });
+    let (border_bottom, pad_bottom) =
+        parent_slot
+            .and_then(|slot| styles.get(&slot))
+            .map_or((0.0, 0.0), |ps| {
+                (
+                    finite_or_zero(ps.border_sides.used_widths()[2]).max(0.0),
+                    finite_or_zero(ps.padding.bottom).max(0.0),
+                )
+            });
+    let cb_h = if is_auto_root_cb {
+        viewport.height
+    } else {
+        (parent_h - border_bottom - pad_bottom).max(0.0)
+    };
+    let scroll_y = finite_or_zero(viewport.scroll_y);
+    let mut dy = 0.0f32;
+    if let Some(top_inset) =
+        resolve_inset_opt(node_style.top, cb_h, viewport.width, viewport.height)
+    {
+        let desired_y = scroll_y + top_inset;
+        let target_y = if is_auto_root_cb {
+            in_flow_y.max(desired_y)
+        } else {
+            let max_y = (parent_y + cb_h - box_h.max(0.0)).max(in_flow_y);
+            desired_y.clamp(in_flow_y, max_y)
+        };
+        dy = target_y - in_flow_y;
+    } else if let Some(bottom_inset) =
+        resolve_inset_opt(node_style.bottom, cb_h, viewport.width, viewport.height)
+    {
+        let max_y = scroll_y + viewport.height - bottom_inset - box_h;
+        let min_y = parent_y.min(in_flow_y);
         if in_flow_y > max_y {
             dy = (max_y - in_flow_y).max(min_y - in_flow_y).min(0.0);
         }
@@ -225,8 +290,18 @@ pub(super) fn layout_out_of_flow_box(
     let top = resolve_inset_opt(style.top, cb_h, vp_w, vp_h);
     let bottom = resolve_inset_opt(style.bottom, cb_h, vp_w, vp_h);
 
+    let cb_style =
+        find_abs_containing_block_style(tree, entry.box_id, entry.position, styles, &default_style);
+    let align_x = abspos_axis_alignment(style, cb_style, true);
+    let align_y = abspos_axis_alignment(style, cb_style, false);
+    let is_replaced =
+        node.kind == BoxKind::Replaced || node.formatting_context == FormattingContext::Replaced;
+    let stretch_x = should_stretch_axis(align_x, is_replaced);
+    let stretch_y = should_stretch_axis(align_y, is_replaced);
+
     let known_w = if let (Some(l), Some(r)) = (left, right)
         && style.width == Length::Auto
+        && stretch_x
     {
         Some((cb_w - l - r - edges.margin[3] - edges.margin[1]).max(0.0))
     } else {
@@ -234,6 +309,7 @@ pub(super) fn layout_out_of_flow_box(
     };
     let known_h = if let (Some(t), Some(b)) = (top, bottom)
         && style.height == Length::Auto
+        && stretch_y
     {
         Some((cb_h - t - b - edges.margin[0] - edges.margin[2]).max(0.0))
     } else {
@@ -267,6 +343,7 @@ pub(super) fn layout_out_of_flow_box(
         style.margin_auto.left,
         style.margin_auto.right,
         entry.static_x,
+        resolve_axis_align(align_x, cb_style, style, true),
     );
     let y = solve_axis_position(
         cb_origin_y,
@@ -279,6 +356,7 @@ pub(super) fn layout_out_of_flow_box(
         style.margin_auto.top,
         style.margin_auto.bottom,
         entry.static_y,
+        resolve_axis_align(align_y, cb_style, style, false),
     );
 
     PlacedChild {
@@ -289,7 +367,123 @@ pub(super) fn layout_out_of_flow_box(
     }
 }
 
-/// Solve one axis of the CSS 2.1 §10.3.7 / §10.6.4 out-of-flow positioning equation.
+/// Resolved physical alignment inside an inset-modified containing block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PhysicalAlign {
+    Start,
+    Center,
+    End,
+}
+
+fn find_abs_containing_block_style<'a>(
+    tree: &'a BoxTree,
+    box_id: BoxId,
+    position: Position,
+    styles: &'a StyleMap,
+    default_style: &'a ComputedStyle,
+) -> &'a ComputedStyle {
+    if position == Position::Fixed {
+        return default_style;
+    }
+    let mut cur = tree.get(box_id).and_then(|n| n.parent);
+    while let Some(pid) = cur {
+        let Some(pnode) = tree.get(pid) else {
+            break;
+        };
+        let pstyle = tree.node_style(pnode, styles, default_style);
+        if is_abs_containing_block(pstyle) {
+            return pstyle;
+        }
+        cur = pnode.parent;
+    }
+    default_style
+}
+
+fn abspos_axis_alignment(style: &ComputedStyle, cb_style: &ComputedStyle, is_x: bool) -> Alignment {
+    let is_block_axis = cb_style.writing_mode.is_vertical() == is_x;
+    if is_block_axis {
+        style.align_self
+    } else {
+        style.justify_self
+    }
+}
+
+fn should_stretch_axis(alignment: Alignment, is_replaced: bool) -> bool {
+    if is_replaced {
+        return true;
+    }
+    matches!(
+        alignment.keyword,
+        AlignKeyword::Auto | AlignKeyword::Normal | AlignKeyword::Stretch
+    )
+}
+
+fn axis_dir_reversed(style: &ComputedStyle, is_x: bool) -> bool {
+    let wm = style.writing_mode;
+    let is_rtl = style.direction == Some(TextDirection::Rtl);
+    if is_x {
+        if wm.is_vertical() {
+            wm.is_block_rtl()
+        } else {
+            is_rtl
+        }
+    } else if wm.is_vertical() {
+        wm.is_inline_reversed() != is_rtl
+    } else {
+        false
+    }
+}
+
+fn resolve_axis_align(
+    alignment: Alignment,
+    cb_style: &ComputedStyle,
+    self_style: &ComputedStyle,
+    is_x: bool,
+) -> Option<(PhysicalAlign, bool)> {
+    let cb_rev = axis_dir_reversed(cb_style, is_x);
+    let self_rev = axis_dir_reversed(self_style, is_x);
+    let safe = alignment.safe == Some(true);
+    let phys = match alignment.keyword {
+        AlignKeyword::Auto | AlignKeyword::Normal | AlignKeyword::Stretch => return None,
+        AlignKeyword::Start | AlignKeyword::FlexStart | AlignKeyword::Baseline => {
+            if cb_rev {
+                PhysicalAlign::End
+            } else {
+                PhysicalAlign::Start
+            }
+        }
+        AlignKeyword::End | AlignKeyword::FlexEnd | AlignKeyword::LastBaseline => {
+            if cb_rev {
+                PhysicalAlign::Start
+            } else {
+                PhysicalAlign::End
+            }
+        }
+        AlignKeyword::SelfStart => {
+            if self_rev {
+                PhysicalAlign::End
+            } else {
+                PhysicalAlign::Start
+            }
+        }
+        AlignKeyword::SelfEnd => {
+            if self_rev {
+                PhysicalAlign::Start
+            } else {
+                PhysicalAlign::End
+            }
+        }
+        AlignKeyword::Center => PhysicalAlign::Center,
+        AlignKeyword::Left => PhysicalAlign::Start,
+        AlignKeyword::Right => PhysicalAlign::End,
+        AlignKeyword::SpaceBetween | AlignKeyword::SpaceAround | AlignKeyword::SpaceEvenly => {
+            return None;
+        }
+    };
+    Some((phys, safe))
+}
+
+/// Solve one axis of the CSS 2.1 §10.3.7 / §10.6.4 and CSS Box Alignment §4.2/§5.2 equation.
 #[allow(clippy::too_many_arguments)]
 fn solve_axis_position(
     cb_origin: f32,
@@ -302,6 +496,7 @@ fn solve_axis_position(
     auto_start: bool,
     auto_end: bool,
     static_pos: f32,
+    align: Option<(PhysicalAlign, bool)>,
 ) -> f32 {
     match (start, end) {
         (Some(s), Some(e)) => {
@@ -310,6 +505,21 @@ fn solve_axis_position(
                 cb_origin + s + remaining * 0.5
             } else if auto_start {
                 cb_origin + cb_size - e - margin_end - border_box_size
+            } else if auto_end {
+                cb_origin + s + margin_start
+            } else if let Some((phys, safe)) = align {
+                let avail = cb_size - s - e - margin_start - margin_end;
+                let free = avail - border_box_size;
+                if safe && free < 0.0 {
+                    cb_origin + s + margin_start
+                } else {
+                    let offset = match phys {
+                        PhysicalAlign::Start => 0.0,
+                        PhysicalAlign::Center => free * 0.5,
+                        PhysicalAlign::End => free,
+                    };
+                    cb_origin + s + margin_start + offset
+                }
             } else {
                 cb_origin + s + margin_start
             }
@@ -472,5 +682,138 @@ fn place_float_child(
         x: content_x0 + fx + cedges.margin[3],
         y: content_y0 + fy + cedges.margin[0],
         fragment: Arc::new(frag),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn style_with_wm(wm: &str, dir: &str) -> ComputedStyle {
+        let html = format!(r#"<div id="t" style="writing-mode:{wm};direction:{dir}"></div>"#);
+        let dom = crate::dom::parse_html_chunked(&html);
+        let styles = crate::css::compute_styles(&dom);
+        let slot = (0..dom.len() as u32)
+            .find(|&i| dom.get(i).and_then(|s| s.attr("id")) == Some("t"))
+            .expect("target slot");
+        styles.get(&slot).cloned().expect("target style")
+    }
+
+    #[test]
+    fn abspos_align_self_htb_ltr_cb_with_vrl_child() {
+        let cb = style_with_wm("horizontal-tb", "ltr");
+        let child_ltr = style_with_wm("vertical-rl", "ltr");
+        let child_rtl = style_with_wm("vertical-rl", "rtl");
+
+        let solve = |self_style: &ComputedStyle, kw: AlignKeyword| {
+            let align = Alignment::new(kw);
+            assert!(!should_stretch_axis(align, false));
+            let resolved = resolve_axis_align(align, &cb, self_style, false);
+            solve_axis_position(
+                0.0,
+                40.0,
+                20.0,
+                Some(0.0),
+                Some(0.0),
+                0.0,
+                0.0,
+                false,
+                false,
+                0.0,
+                resolved,
+            )
+        };
+
+        assert_eq!(solve(&child_ltr, AlignKeyword::Start), 0.0);
+        assert_eq!(solve(&child_ltr, AlignKeyword::Center), 10.0);
+        assert_eq!(solve(&child_ltr, AlignKeyword::End), 20.0);
+        assert_eq!(solve(&child_ltr, AlignKeyword::Baseline), 0.0);
+        assert_eq!(solve(&child_ltr, AlignKeyword::LastBaseline), 20.0);
+        assert_eq!(solve(&child_ltr, AlignKeyword::SelfStart), 0.0);
+        assert_eq!(solve(&child_ltr, AlignKeyword::SelfEnd), 20.0);
+        assert_eq!(solve(&child_rtl, AlignKeyword::SelfStart), 20.0);
+        assert_eq!(solve(&child_rtl, AlignKeyword::SelfEnd), 0.0);
+        assert!(should_stretch_axis(
+            Alignment::new(AlignKeyword::Stretch),
+            false
+        ));
+    }
+
+    #[test]
+    fn abspos_align_self_vrl_ltr_cb_with_vlr_child() {
+        let cb = style_with_wm("vertical-rl", "ltr");
+        let child_ltr = style_with_wm("vertical-lr", "ltr");
+        let child_rtl = style_with_wm("vertical-lr", "rtl");
+
+        let solve = |self_style: &ComputedStyle, kw: AlignKeyword| {
+            let mut s = self_style.clone();
+            s.align_self = Alignment::new(kw);
+            let align = abspos_axis_alignment(&s, &cb, true);
+            let resolved = resolve_axis_align(align, &cb, &s, true);
+            solve_axis_position(
+                0.0,
+                40.0,
+                20.0,
+                Some(0.0),
+                Some(0.0),
+                0.0,
+                0.0,
+                false,
+                false,
+                0.0,
+                resolved,
+            )
+        };
+
+        assert_eq!(solve(&child_ltr, AlignKeyword::Start), 20.0);
+        assert_eq!(solve(&child_ltr, AlignKeyword::Center), 10.0);
+        assert_eq!(solve(&child_ltr, AlignKeyword::End), 0.0);
+        assert_eq!(solve(&child_ltr, AlignKeyword::Baseline), 20.0);
+        assert_eq!(solve(&child_ltr, AlignKeyword::LastBaseline), 0.0);
+        assert_eq!(solve(&child_ltr, AlignKeyword::SelfStart), 0.0);
+        assert_eq!(solve(&child_ltr, AlignKeyword::SelfEnd), 20.0);
+        assert_eq!(solve(&child_rtl, AlignKeyword::SelfStart), 0.0);
+        assert_eq!(solve(&child_rtl, AlignKeyword::SelfEnd), 20.0);
+    }
+
+    #[test]
+    fn abspos_justify_self_vrl_ltr_cb_with_vrl_child() {
+        let cb = style_with_wm("vertical-rl", "ltr");
+        let child_ltr = style_with_wm("vertical-rl", "ltr");
+        let child_rtl = style_with_wm("vertical-rl", "rtl");
+
+        let solve = |self_style: &ComputedStyle, kw: AlignKeyword| {
+            let mut s = self_style.clone();
+            s.justify_self = Alignment::new(kw);
+            let align = abspos_axis_alignment(&s, &cb, false);
+            let resolved = resolve_axis_align(align, &cb, &s, false);
+            solve_axis_position(
+                0.0,
+                40.0,
+                20.0,
+                Some(0.0),
+                Some(0.0),
+                0.0,
+                0.0,
+                false,
+                false,
+                0.0,
+                resolved,
+            )
+        };
+
+        assert_eq!(solve(&child_ltr, AlignKeyword::Start), 0.0);
+        assert_eq!(solve(&child_ltr, AlignKeyword::Center), 10.0);
+        assert_eq!(solve(&child_ltr, AlignKeyword::End), 20.0);
+        assert_eq!(solve(&child_ltr, AlignKeyword::Baseline), 0.0);
+        assert_eq!(solve(&child_ltr, AlignKeyword::LastBaseline), 20.0);
+        assert_eq!(solve(&child_ltr, AlignKeyword::SelfStart), 0.0);
+        assert_eq!(solve(&child_ltr, AlignKeyword::SelfEnd), 20.0);
+        assert_eq!(solve(&child_ltr, AlignKeyword::Left), 0.0);
+        assert_eq!(solve(&child_ltr, AlignKeyword::Right), 20.0);
+        assert_eq!(solve(&child_rtl, AlignKeyword::SelfStart), 20.0);
+        assert_eq!(solve(&child_rtl, AlignKeyword::SelfEnd), 0.0);
+        assert_eq!(solve(&child_rtl, AlignKeyword::Left), 0.0);
+        assert_eq!(solve(&child_rtl, AlignKeyword::Right), 20.0);
     }
 }

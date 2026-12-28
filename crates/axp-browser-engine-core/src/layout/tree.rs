@@ -3,7 +3,8 @@
 use axp_browser_ipc::{MAX_NODES_PER_PATCH, WireGeometryScrollDelta};
 
 use crate::css::{
-    BorderRadii, BorderSides, BoxShadow, Color, ComputedStyle, LinearGradient, Outline, Transform2D,
+    BorderRadii, BorderSides, BoxShadow, Color, ComputedStyle, LinearGradient, Outline,
+    TextDecoration, Transform2D,
 };
 use crate::raster::render_boxes_rgba;
 
@@ -137,6 +138,8 @@ pub struct InlineRun {
     pub font_stretch: f32,
     /// Effective opacity clamped to `0.0..=1.0`.
     pub opacity: f32,
+    /// Effective text decoration (including ancestor inline/link propagation).
+    pub text_decoration: TextDecoration,
 }
 
 /// Per-line rectangle emitted for an inline element box.
@@ -320,6 +323,13 @@ impl LayoutBox {
         self.effects
             .as_deref()
             .map_or(&[], |e| e.inline_runs.as_slice())
+    }
+
+    /// Return mutable positioned inline text runs owned by this container box.
+    pub(crate) fn inline_runs_mut(&mut self) -> &mut [InlineRun] {
+        self.effects
+            .as_deref_mut()
+            .map_or(&mut [], |e| e.inline_runs.as_mut_slice())
     }
 
     /// Return per-line inline element fragments owned by this container box.

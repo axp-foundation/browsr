@@ -823,8 +823,8 @@ mod tests {
         );
         let rect_h: f64 = parts[7].parse().expect("rect height f64");
         assert!(
-            (rect_h - 19.2).abs() < 1.0,
-            "expected measured single-line height ~19.2px, got {rect_h}"
+            (rect_h - 18.0).abs() < 1.0,
+            "expected measured single-line height ~18px (Liberation Serif normal at 16px), got {rect_h}"
         );
         assert_eq!(parts[8], "true");
     }

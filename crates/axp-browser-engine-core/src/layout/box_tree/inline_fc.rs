@@ -17,10 +17,12 @@ use super::block_fc::{FontContext, layout_block_box_with_memo, resolve_edges};
 use super::fc::{AvailableSize, ConstraintSpace, FloatSpace, Fragment, PlacedChild, SizingMode};
 use super::inline_boxes::{
     InlineCloseData, InlineItem, InlineOpenData, InlineSpanTracker, TextRunPaint,
-    font_ascent_descent_for_ref, resolve_vertical_align_y,
+    attach_inline_floats, compute_justify_extra, font_ascent_descent_for_ref, make_br_item,
+    merge_text_decoration, resolve_vertical_align_y,
 };
 use super::memo::LayoutMemo;
-use super::positioned_fc::OutOfFlowEntry;
+use super::positioned_fc::{OutOfFlowEntry, place_and_record_float};
+use super::sizing::resolve_float_side;
 use super::tree::{BoxId, BoxKind, BoxTree};
 
 /// Lay out an inline formatting context box against `space` and active `floats`.
@@ -112,39 +114,46 @@ pub(super) fn layout_inline_box_with_memo(
     };
 
     let mut items = Vec::new();
+    let mut out_floats = Vec::new();
     collect_inline_items(
         tree,
         box_id,
         container_style,
+        avail_w,
+        is_rtl,
         styles,
         space,
+        floats,
         fonts,
         out_oof,
+        &mut out_floats,
         memo,
         &mut items,
     );
 
-    if items.is_empty() {
-        return Fragment::default();
-    }
-
-    let lines = break_into_lines(
-        items,
-        avail_w,
-        text_indent,
-        container_style.white_space,
-        floats,
-        default_lh,
-    );
-    place_lines(
-        lines,
-        avail_w,
-        text_indent,
-        container_style.text_align,
-        is_rtl,
-        default_lh,
-        floats,
-    )
+    let mut frag = if items.is_empty() {
+        Fragment::default()
+    } else {
+        let lines = break_into_lines(
+            items,
+            avail_w,
+            text_indent,
+            container_style.white_space,
+            floats,
+            default_lh,
+        );
+        place_lines(
+            lines,
+            avail_w,
+            text_indent,
+            container_style.text_align,
+            is_rtl,
+            default_lh,
+            floats,
+        )
+    };
+    attach_inline_floats(&mut frag, out_floats);
+    frag
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -152,36 +161,39 @@ fn collect_inline_items(
     tree: &BoxTree,
     parent_id: BoxId,
     inherited: &ComputedStyle,
+    avail_w: f32,
+    is_rtl: bool,
     styles: &StyleMap,
     space: ConstraintSpace,
+    floats: &mut FloatSpace,
     fonts: FontContext<'_>,
     out_oof: &mut Vec<OutOfFlowEntry>,
+    out_floats: &mut Vec<PlacedChild>,
     memo: &mut LayoutMemo,
     out: &mut Vec<InlineItem>,
 ) {
     enum Entry<'a> {
-        Visit(BoxId, &'a ComputedStyle),
+        Visit(BoxId, &'a ComputedStyle, crate::css::TextDecoration),
         Close(InlineCloseData),
     }
 
+    let root_dec = inherited.text_decoration;
     let mut stack: Vec<Entry<'_>> = tree
         .children(parent_id)
         .iter()
         .rev()
-        .map(|&cid| Entry::Visit(cid, inherited))
+        .map(|&cid| Entry::Visit(cid, inherited, root_dec))
         .collect();
 
     while let Some(entry) = stack.pop() {
-        let (cid, cur_style) = match entry {
+        let (cid, cur_style, parent_dec) = match entry {
             Entry::Close(data) => {
                 out.push(InlineItem::Close(data));
                 continue;
             }
-            Entry::Visit(cid, cur_style) => (cid, cur_style),
+            Entry::Visit(cid, cur_style, dec) => (cid, cur_style, dec),
         };
-        let Some(cnode) = tree.get(cid) else {
-            continue;
-        };
+        let Some(cnode) = tree.get(cid) else { continue };
         if let Some(pos) = cnode.out_of_flow {
             out_oof.push(OutOfFlowEntry {
                 box_id: cid,
@@ -199,11 +211,23 @@ fn collect_inline_items(
                 .and_then(|s| styles.get(&s))
                 .unwrap_or(cur_style)
         };
+        if let Some(side) = resolve_float_side(cnode.float, is_rtl) {
+            let cedges = resolve_edges(cstyle, space);
+            place_and_record_float(
+                tree, cid, cstyle, cedges, side, avail_w, None, 0.0, 0.0, 0.0, is_rtl, styles,
+                space, space, floats, fonts, out_oof, memo, out_floats,
+            );
+            continue;
+        }
+        let dec = merge_text_decoration(parent_dec, cstyle.text_decoration);
         match cnode.kind {
             BoxKind::Text | BoxKind::Pseudo | BoxKind::Marker => {
                 if let Some(raw) = cnode.text.as_deref() {
-                    emit_text_items(cnode.dom_slot.unwrap_or(0), raw, cstyle, fonts, out);
+                    emit_text_items(cnode.dom_slot.unwrap_or(0), raw, cstyle, dec, fonts, out);
                 }
+            }
+            BoxKind::Inline if tree.html_hint(cid) == Some(super::tree::HtmlLayoutHint::Br) => {
+                out.push(make_br_item(cnode.dom_slot.unwrap_or(0), cstyle, fonts));
             }
             BoxKind::Inline => {
                 if let Some(dom_slot) = cnode.dom_slot
@@ -214,46 +238,29 @@ fn collect_inline_items(
                     stack.push(Entry::Close(close));
                 }
                 for &grand in tree.children(cid).iter().rev() {
-                    stack.push(Entry::Visit(grand, cstyle));
+                    stack.push(Entry::Visit(grand, cstyle, dec));
                 }
             }
-            BoxKind::InlineBlock
+            kind @ (BoxKind::InlineBlock
             | BoxKind::InlineFlex
             | BoxKind::InlineGrid
             | BoxKind::Replaced
             | BoxKind::Flex
             | BoxKind::Grid
-            | BoxKind::Table => {
+            | BoxKind::Table
+            | BoxKind::Block) => {
+                let sizing = if kind == BoxKind::Block {
+                    SizingMode::Normal
+                } else {
+                    SizingMode::FitContent
+                };
                 push_atomic_inline_item(
-                    tree,
-                    cid,
-                    cstyle,
-                    styles,
-                    space,
-                    SizingMode::FitContent,
-                    fonts,
-                    out_oof,
-                    memo,
-                    out,
-                );
-            }
-            BoxKind::Block => {
-                push_atomic_inline_item(
-                    tree,
-                    cid,
-                    cstyle,
-                    styles,
-                    space,
-                    SizingMode::Normal,
-                    fonts,
-                    out_oof,
-                    memo,
-                    out,
+                    tree, cid, cstyle, styles, space, sizing, fonts, out_oof, memo, out,
                 );
             }
             _ => {
                 for &grand in tree.children(cid).iter().rev() {
-                    stack.push(Entry::Visit(grand, cstyle));
+                    stack.push(Entry::Visit(grand, cstyle, dec));
                 }
             }
         }
@@ -347,6 +354,7 @@ fn emit_text_items(
     dom_slot: u32,
     raw: &str,
     style: &ComputedStyle,
+    text_decoration: crate::css::TextDecoration,
     fonts: FontContext<'_>,
     out: &mut Vec<InlineItem>,
 ) {
@@ -360,7 +368,7 @@ fn emit_text_items(
         return;
     }
     let axes = VariableAxisConfig::from_css(style.font_weight, style.font_stretch);
-    let paint = TextRunPaint::from_style(style);
+    let paint = TextRunPaint::from_style(style, text_decoration);
 
     fonts.with_font(style, &normalized, |font, font_id| {
         let lh = resolve_line_height_px(font, style.font_size, axes, style.line_height).max(0.0);
@@ -549,10 +557,10 @@ fn break_into_lines(
 
     if !cur_items.is_empty() || lines.is_empty() {
         trim_trailing_space(&mut cur_items, &mut cur_w);
-        let lh = cur_h.max(if cur_items.is_empty() {
-            0.0
-        } else {
+        let lh = cur_h.max(if line_has_content(&cur_items) {
             default_lh
+        } else {
+            0.0
         });
         lines.push(LineBox {
             items: cur_items,
@@ -566,6 +574,13 @@ fn break_into_lines(
     }
 
     lines
+}
+
+fn line_has_content(items: &[InlineItem]) -> bool {
+    items.iter().any(|it| match it {
+        InlineItem::Text { .. } | InlineItem::Atomic { .. } => true,
+        InlineItem::Open(_) | InlineItem::Close(_) => it.advance() > 0.0,
+    })
 }
 
 fn trim_trailing_space(items: &mut Vec<InlineItem>, width: &mut f32) {
@@ -646,7 +661,7 @@ fn place_single_line(
     let band_w = (line.right_edge - line.left_edge - indent).max(0.0);
     let align_offset =
         text_align.resolve_offset_x(f64::from(band_w), f64::from(line.width), is_rtl) as f32;
-    let justify_extra = compute_justify_extra(&line, text_align, is_last, band_w);
+    let justify_extra = compute_justify_extra(&line.items, line.width, text_align, is_last, band_w);
     let mut x = line.left_edge + indent + align_offset;
     let baseline_y = compute_line_baseline_y(&line);
     let baseline = (line.height > 0.0).then_some(baseline_y);
@@ -692,6 +707,7 @@ fn place_single_line(
                         font_italic: paint.font_italic,
                         font_stretch: paint.font_stretch,
                         opacity: paint.opacity,
+                        text_decoration: paint.text_decoration,
                     });
                 }
                 x += advance;
@@ -731,22 +747,6 @@ fn place_single_line(
     }
     tracker.end_line(x, baseline_y);
     (max_x, line.y + line.height, baseline)
-}
-
-fn compute_justify_extra(line: &LineBox, text_align: TextAlign, is_last: bool, band_w: f32) -> f32 {
-    if text_align != TextAlign::Justify || is_last || band_w <= line.width {
-        return 0.0;
-    }
-    let spaces = line
-        .items
-        .iter()
-        .filter(|it| matches!(it, InlineItem::Text { is_space: true, .. }))
-        .count();
-    if spaces > 0 {
-        (band_w - line.width) / spaces as f32
-    } else {
-        0.0
-    }
 }
 
 fn compute_line_baseline_y(line: &LineBox) -> f32 {

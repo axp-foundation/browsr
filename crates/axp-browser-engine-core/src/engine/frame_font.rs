@@ -14,7 +14,7 @@ const MAX_LOADED_FALLBACK_FILES: usize = 16;
 /// Maximum size of a single fallback font file read from disk (24 MiB).
 const MAX_FALLBACK_FILE_BYTES: u64 = 24 * 1024 * 1024;
 /// Maximum number of candidate fallback files probed per missing codepoint.
-const MAX_FALLBACK_PROBES_PER_CHAR: usize = 12;
+const MAX_FALLBACK_PROBES_PER_CHAR: usize = 32;
 
 /// Bounded process-wide cache of discovered OS fallback fonts.
 #[derive(Debug)]
@@ -301,7 +301,7 @@ pub(super) fn find_font_in_slab<'a>(
     weight: u16,
     italic: bool,
 ) -> Option<&'a [u8]> {
-    use crate::fonts::canonical_generic_orlo_family;
+    use crate::fonts::web_font_slab_candidates;
     let normalized_weight = if weight >= 600 { 700 } else { 400 };
     for raw_candidate in family_list.split(',') {
         let trimmed = raw_candidate.trim();
@@ -318,19 +318,24 @@ pub(super) fn find_font_in_slab<'a>(
         if candidate.is_empty() {
             continue;
         }
-        if let Some(bytes) = slab.find_font(candidate, weight, italic) {
-            return Some(bytes);
+        let mapped_candidates = web_font_slab_candidates(candidate);
+        if !mapped_candidates.is_empty() {
+            for mapped in mapped_candidates {
+                if let Some(bytes) = slab
+                    .find_font(mapped, weight, italic)
+                    .or_else(|| slab.find_font(mapped, normalized_weight, italic))
+                    .or_else(|| {
+                        italic
+                            .then(|| slab.find_font(mapped, normalized_weight, false))
+                            .flatten()
+                    })
+                {
+                    return Some(bytes);
+                }
+            }
+            continue;
         }
-        if let Some(mapped) = canonical_generic_orlo_family(candidate)
-            && let Some(bytes) = slab
-                .find_font(mapped, weight, italic)
-                .or_else(|| slab.find_font(mapped, normalized_weight, italic))
-                .or_else(|| {
-                    italic
-                        .then(|| slab.find_font(mapped, normalized_weight, false))
-                        .flatten()
-                })
-        {
+        if let Some(bytes) = slab.find_font(candidate, weight, italic) {
             return Some(bytes);
         }
     }

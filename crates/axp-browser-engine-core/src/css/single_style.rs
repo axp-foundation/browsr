@@ -57,6 +57,7 @@ impl CompiledStylesheet {
             rules: &self.compiled.rules,
             rule_set: &self.compiled.rule_set,
             properties: &self.compiled.properties,
+            keyframes: &self.compiled.keyframes,
             state,
             env: &self.env,
         };

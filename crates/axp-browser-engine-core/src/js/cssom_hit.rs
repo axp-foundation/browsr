@@ -2,14 +2,20 @@
 
 use ecmar::{EcmaResult, JsValue, Vm};
 
-use crate::js::doc_layout_cache::compute_doc_layout;
+use crate::js::doc_layout_cache::{compute_doc_layout, compute_doc_layout_with_scroll};
+use crate::js::dom_extras::ancestor_scroll_offset;
 use crate::js::ecmar_rt::{arg, js_null, js_num};
 use crate::js::element::{ElementHandle, make_element_object, require_live_handle};
 use crate::js::iframe::read_doc_id;
 
 pub(super) fn el_metric(vm: &mut Vm, this: JsValue, kind: u8) -> EcmaResult<JsValue> {
     let handle = require_live_handle(vm, this)?;
-    let val = compute_doc_layout(vm, handle.doc_id, |_dom, tree| {
+    let scroll = if kind <= 3 {
+        ancestor_scroll_offset(vm, handle.doc_id, handle.slot).unwrap_or((0.0, 0.0))
+    } else {
+        (0.0, 0.0)
+    };
+    let val = compute_doc_layout_with_scroll(vm, handle.doc_id, scroll, |_dom, tree| {
         match kind {
             0 => tree.offset_metrics(handle.slot).map(|m| m.offset_top),
             1 => tree.offset_metrics(handle.slot).map(|m| m.offset_left),

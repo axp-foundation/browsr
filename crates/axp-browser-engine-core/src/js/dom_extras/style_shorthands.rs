@@ -300,7 +300,7 @@ pub(super) fn canonicalize_cursor_value(value: &str) -> Option<String> {
     changed.then(|| out.join(", "))
 }
 
-pub(super) fn canonicalize_decimal_token(key: &str, value: &str) -> Option<String> {
+pub(crate) fn canonicalize_decimal_token(key: &str, value: &str) -> Option<String> {
     let t = trim_css_ws(value);
     if t.is_empty() || t.contains(char::is_whitespace) || t.contains('(') {
         return None;
@@ -337,6 +337,73 @@ pub(super) fn canonicalize_decimal_token(key: &str, value: &str) -> Option<Strin
     let formatted = format!("{norm:.8}");
     let trimmed = formatted.trim_end_matches('0').trim_end_matches('.');
     Some(format!("{trimmed}{unit}"))
+}
+
+/// Expand a `text-decoration` shorthand value into its four CSS Text Decoration longhands.
+pub(super) fn expand_text_decoration_shorthand(value: &str) -> Option<Vec<(&'static str, String)>> {
+    let tokens = split_top_level_ws_items(trim_css_ws(value));
+    if tokens.is_empty() {
+        return None;
+    }
+    let mut lines: Vec<String> = Vec::new();
+    let (mut none_ok, mut style, mut thickness, mut color) = (false, None, None, None);
+    for tok in tokens {
+        let lower = tok.to_ascii_lowercase();
+        if lower == "none" {
+            if !lines.is_empty() || none_ok {
+                return None;
+            }
+            none_ok = true;
+        } else if matches!(
+            lower.as_str(),
+            "underline"
+                | "overline"
+                | "line-through"
+                | "blink"
+                | "spelling-error"
+                | "grammar-error"
+        ) {
+            if none_ok || lines.contains(&lower) {
+                return None;
+            }
+            lines.push(lower);
+        } else if style.is_none() && crate::css::TextDecorationStyle::parse(&lower).is_some() {
+            style = Some(lower);
+        } else if thickness.is_none()
+            && (lower == "auto"
+                || lower == "from-font"
+                || validate_property_value("text-decoration-thickness", tok))
+        {
+            thickness = Some(lower);
+        } else if color.is_none()
+            && (lower == "currentcolor" || validate_property_value("text-decoration-color", tok))
+        {
+            color = Some(lower);
+        } else {
+            return None;
+        }
+    }
+    let line_val = if lines.is_empty() {
+        "none".to_owned()
+    } else {
+        lines.join(" ")
+    };
+    let color_val = match color {
+        Some(c) if c != "currentcolor" => c,
+        _ => "initial".to_owned(),
+    };
+    Some(vec![
+        ("text-decoration-line", line_val),
+        (
+            "text-decoration-thickness",
+            thickness.unwrap_or_else(|| "auto".to_owned()),
+        ),
+        (
+            "text-decoration-style",
+            style.unwrap_or_else(|| "solid".to_owned()),
+        ),
+        ("text-decoration-color", color_val),
+    ])
 }
 
 #[cfg(test)]
@@ -392,5 +459,37 @@ mod tests {
             "hsl(calc(50 + (sign(2cqw - 10px) * 10)) 30% 50%)"
         ));
         assert!(!has_deferred_color_fn_cqw("lab(50 30 50)"));
+    }
+
+    #[test]
+    fn expands_text_decoration_shorthand_cases() {
+        assert_eq!(
+            expand_text_decoration_shorthand("overline from-font dotted green"),
+            Some(vec![
+                ("text-decoration-line", "overline".into()),
+                ("text-decoration-thickness", "from-font".into()),
+                ("text-decoration-style", "dotted".into()),
+                ("text-decoration-color", "green".into()),
+            ])
+        );
+        assert_eq!(
+            expand_text_decoration_shorthand("underline"),
+            Some(vec![
+                ("text-decoration-line", "underline".into()),
+                ("text-decoration-thickness", "auto".into()),
+                ("text-decoration-style", "solid".into()),
+                ("text-decoration-color", "initial".into()),
+            ])
+        );
+        assert_eq!(
+            expand_text_decoration_shorthand("currentcolor"),
+            Some(vec![
+                ("text-decoration-line", "none".into()),
+                ("text-decoration-thickness", "auto".into()),
+                ("text-decoration-style", "solid".into()),
+                ("text-decoration-color", "initial".into()),
+            ])
+        );
+        assert_eq!(expand_text_decoration_shorthand("none underline"), None);
     }
 }

@@ -1178,4 +1178,76 @@ mod tests {
         assert!(is_null_offset_parent_element(&dom, other_body_2));
         assert!(is_null_offset_parent_element(&dom, other_body_3));
     }
+
+    #[test]
+    fn nested_sticky_offset_top_tracks_scroller_scroll_top() {
+        let html = r#"<!doctype html><html><head><style>
+            body { margin: 0; }
+            #scroller { position: relative; width: 100px; height: 200px; overflow: hidden; }
+            #contents { height: 500px; width: 100%; }
+            #prepadding { height: 100px; width: 100%; }
+            #container { height: 300px; width: 100%; }
+            #filler { height: 100px; width: 100%; }
+            #outer { position: sticky; top: 50px; height: 100px; width: 100%; }
+            #inner { position: sticky; top: 60px; height: 50px; width: 100%; }
+        </style></head><body>
+            <div id="scroller">
+              <div id="contents">
+                <div id="prepadding"></div>
+                <div id="container">
+                  <div id="filler"></div>
+                  <div id="outer">
+                    <div id="inner"></div>
+                  </div>
+                </div>
+              </div>
+            </div>
+        </body></html>"#;
+        let dom = crate::dom::parse_html_chunked(html);
+        let state = std::rc::Rc::new(std::cell::RefCell::new(
+            crate::js::dom_bridge::DomBridgeState::new(
+                dom,
+                crate::js::backend::JsLimits::default(),
+                Some("http://127.0.0.1:8080/".to_owned()),
+                crate::js::FetchCacheMap::default(),
+                HashMap::new(),
+                HashMap::new(),
+            ),
+        ));
+        let mut realm = ecmar::Realm::with_config(crate::js::ecmar_rt::make_vm_config(
+            crate::js::backend::JsLimits::default(),
+        ))
+        .unwrap();
+        let vm = realm.vm_mut();
+        let window = crate::js::dom_bridge::install_dom_globals(vm, state).unwrap();
+        let doc = vm
+            .get_global("document")
+            .and_then(|v| v.as_handle())
+            .unwrap();
+        let el_proto = crate::js::element::dom_prototypes(vm)
+            .unwrap()
+            .element_proto;
+        install_cssom_and_geometry_apis(vm, window, doc, el_proto).unwrap();
+
+        let out = realm
+            .eval(
+                r#"
+                var scroller = document.getElementById("scroller");
+                var outer = document.getElementById("outer");
+                var inner = document.getElementById("inner");
+                var res = [];
+                scroller.scrollTop = 100;
+                res.push(outer.offsetTop + "," + inner.offsetTop);
+                scroller.scrollTop = 145;
+                res.push(outer.offsetTop + "," + inner.offsetTop);
+                scroller.scrollTop = 200;
+                res.push(outer.offsetTop + "," + inner.offsetTop);
+                scroller.scrollTop = 300;
+                res.push(outer.offsetTop + "," + inner.offsetTop);
+                res.join("|");
+                "#,
+            )
+            .unwrap();
+        assert_eq!(realm.format_value(out), "200,0|200,5|250,10|300,50");
+    }
 }

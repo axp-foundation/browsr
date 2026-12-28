@@ -9,7 +9,7 @@ use ecmar::{EcmaResult, Vm};
 
 use crate::css::{
     ColorScheme, ComputedStyle, InteractionState, MediaEnv, PseudoStyleMap, StyleMap,
-    compute_pseudo_styles, recompute_styles_incremental_with_extra,
+    compute_pseudo_styles, recompute_styles_incremental_with_damage,
 };
 use crate::dom::SlabDom;
 use crate::font_face::FontFaceRegistry;
@@ -95,6 +95,8 @@ struct LayoutCacheKey {
     image_epoch: u64,
     vw: u32,
     vh: u32,
+    scroll_x: u32,
+    scroll_y: u32,
     color_scheme: u8,
     media: u64,
     adopted: u64,
@@ -112,6 +114,8 @@ impl LayoutCacheKey {
 
     fn same_layout_inputs(self, other: Self) -> bool {
         self.same_style_inputs(other)
+            && self.scroll_x == other.scroll_x
+            && self.scroll_y == other.scroll_y
             && self.resource_epoch == other.resource_epoch
             && self.font_epoch == other.font_epoch
             && self.image_epoch == other.image_epoch
@@ -198,6 +202,7 @@ fn layout_cache_key(
     resource_epoch: u64,
     font_epoch: u64,
     image_epoch: u64,
+    scroll: (f32, f32),
 ) -> LayoutCacheKey {
     let scheme = color_scheme_tag(env.color_scheme);
     let mut mh = DefaultHasher::new();
@@ -220,6 +225,8 @@ fn layout_cache_key(
         image_epoch,
         vw: env.viewport_width.to_bits(),
         vh: env.viewport_height.to_bits(),
+        scroll_x: scroll.0.to_bits(),
+        scroll_y: scroll.1.to_bits(),
         color_scheme: scheme,
         media: mh.finish(),
         adopted: adopted_hash,
@@ -277,6 +284,67 @@ pub(super) fn invalidate_doc_layout_cache(vm: &mut Vm, doc_id: u32) {
     }
 }
 
+#[derive(Clone, Copy)]
+struct CisPresenceCache {
+    dom_ptr: usize,
+    style_epoch: u64,
+    mutation_epoch: u64,
+    has_decl: bool,
+}
+
+/// Flush `contain-intrinsic-size: auto` state for the top document only when it holds
+/// remembered/pending CIS entries or contains a `contain-intrinsic` declaration.
+pub(crate) fn flush_cis_for_rendering_if_needed(vm: &mut Vm) {
+    let has_adopted = has_adopted_css_for_doc(vm, None);
+    let cached = get_vm_data::<CisPresenceCache>(vm).copied();
+    let probe = with_doc_dom(vm, None, |state| {
+        let dom = &state.dom;
+        if crate::layout::has_cis_entries(dom) {
+            return (true, None);
+        }
+        let dom_ptr = dom as *const SlabDom as usize;
+        let style_epoch = dom.style_epoch();
+        let mutation_epoch = dom.mutation_epoch();
+        if let Some(c) = cached
+            && c.dom_ptr == dom_ptr
+            && c.style_epoch == style_epoch
+            && c.mutation_epoch == mutation_epoch
+            && !has_adopted
+        {
+            return (c.has_decl, None);
+        }
+        let has_decl = crate::layout::dom_has_cis_declaration(dom);
+        (
+            has_decl,
+            Some(CisPresenceCache {
+                dom_ptr,
+                style_epoch,
+                mutation_epoch,
+                has_decl,
+            }),
+        )
+    });
+    let Ok((mut needs_flush, new_cache)) = probe else {
+        return;
+    };
+    if let Some(entry) = new_cache
+        && !has_adopted
+    {
+        set_vm_data(vm, entry);
+    }
+    if !needs_flush && has_adopted {
+        let adopted = active_adopted_css_for_doc(vm, None);
+        needs_flush = adopted
+            .iter()
+            .any(|css| crate::layout::css_has_cis_auto_declaration(css));
+    }
+    if needs_flush {
+        let _ = compute_doc_layout(vm, None, |dom, _tree| {
+            crate::layout::flush_cis_for_rendering(dom);
+        });
+    }
+}
+
 /// Compute or reuse the cached [`LayoutTree`] and [`StyleMap`] for `doc_id`,
 /// calling `f` with the document DOM and fresh layout tree.
 pub(crate) fn compute_doc_layout<R>(
@@ -287,6 +355,17 @@ pub(crate) fn compute_doc_layout<R>(
     compute_doc_layout_and_styles(vm, doc_id, |dom, tree, _| f(dom, tree))
 }
 
+/// Compute or reuse the cached [`LayoutTree`] and [`StyleMap`] for `doc_id` with
+/// the given scroll offset, calling `f` with the document DOM and fresh layout tree.
+pub(crate) fn compute_doc_layout_with_scroll<R>(
+    vm: &mut Vm,
+    doc_id: Option<u32>,
+    scroll: (f32, f32),
+    f: impl FnOnce(&SlabDom, &LayoutTree) -> R,
+) -> EcmaResult<R> {
+    compute_doc_layout_and_styles_with_scroll(vm, doc_id, scroll, |dom, tree, _| f(dom, tree))
+}
+
 /// Compute or reuse the cached [`LayoutTree`] and [`StyleMap`] for `doc_id`,
 /// calling `f` with the document DOM, fresh layout tree, and computed styles.
 pub(crate) fn compute_doc_layout_and_styles<R>(
@@ -294,9 +373,20 @@ pub(crate) fn compute_doc_layout_and_styles<R>(
     doc_id: Option<u32>,
     f: impl FnOnce(&SlabDom, &LayoutTree, &StyleMap) -> R,
 ) -> EcmaResult<R> {
+    compute_doc_layout_and_styles_with_scroll(vm, doc_id, (0.0, 0.0), f)
+}
+
+fn compute_doc_layout_and_styles_with_scroll<R>(
+    vm: &mut Vm,
+    doc_id: Option<u32>,
+    scroll: (f32, f32),
+    f: impl FnOnce(&SlabDom, &LayoutTree, &StyleMap) -> R,
+) -> EcmaResult<R> {
     let env = media_env_for_doc(vm, doc_id);
     let vw = env.viewport_width.to_bits();
     let vh = env.viewport_height.to_bits();
+    let scroll_x = scroll.0.to_bits();
+    let scroll_y = scroll.1.to_bits();
     let scheme = color_scheme_tag(env.color_scheme);
     let has_adopted = has_adopted_css_for_doc(vm, doc_id);
     let font_faces = get_vm_data::<ActiveFontFaces>(vm).map(|f| (f.epoch, Arc::clone(&f.registry)));
@@ -313,6 +403,8 @@ pub(crate) fn compute_doc_layout_and_styles<R>(
         && entry.key.adopted == 0
         && entry.key.vw == vw
         && entry.key.vh == vh
+        && entry.key.scroll_x == scroll_x
+        && entry.key.scroll_y == scroll_y
         && entry.key.color_scheme == scheme
         && entry.key.font_epoch == font_epoch
         && entry.key.image_epoch == image_epoch
@@ -342,13 +434,24 @@ pub(crate) fn compute_doc_layout_and_styles<R>(
     let Some(cb) = f else {
         return Err(type_error("missing layout callback"));
     };
-    compute_doc_layout_slow(vm, doc_id, &env, has_adopted, font_faces, active_images, cb)
+    compute_doc_layout_slow(
+        vm,
+        doc_id,
+        &env,
+        scroll,
+        has_adopted,
+        font_faces,
+        active_images,
+        cb,
+    )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn compute_doc_layout_slow<R>(
     vm: &mut Vm,
     doc_id: Option<u32>,
     env: &MediaEnv,
+    scroll: (f32, f32),
     has_adopted: bool,
     font_faces: Option<(u64, Arc<FontFaceRegistry>)>,
     active_images: Option<(u64, Arc<DecodedImageCache>)>,
@@ -377,6 +480,7 @@ fn compute_doc_layout_slow<R>(
             res_epoch,
             font_epoch,
             image_epoch,
+            scroll,
         );
         if let Some(ref entry) = prev
             && entry.key == key
@@ -387,8 +491,8 @@ fn compute_doc_layout_slow<R>(
         let vp = Viewport {
             width: env.viewport_width,
             height: env.viewport_height,
-            scroll_x: 0.0,
-            scroll_y: 0.0,
+            scroll_x: scroll.0,
+            scroll_y: scroll.1,
         };
         let entry = build_or_update_doc_layout(
             doc_id,
@@ -436,8 +540,9 @@ fn build_or_update_doc_layout(
     let mut styles = prev
         .as_ref()
         .map_or_else(Arc::default, |entry| Arc::clone(&entry.styles));
+    let mut dirty_slots = Vec::new();
     let extra: Vec<&str> = adopted.iter().map(String::as_str).collect();
-    let _ = recompute_styles_incremental_with_extra(
+    let _did_full_restyle = recompute_styles_incremental_with_damage(
         &state.dom,
         Arc::make_mut(&mut styles),
         &roots,
@@ -446,6 +551,7 @@ fn build_or_update_doc_layout(
         &[],
         &InteractionState::default(),
         &extra,
+        &mut dirty_slots,
     );
     let pseudo_styles =
         compute_pseudo_styles(&state.dom, &styles, env, &InteractionState::default());
@@ -457,12 +563,16 @@ fn build_or_update_doc_layout(
             (&entry.styles, &entry.pseudo_styles),
             (&styles, &pseudo_styles),
         );
-        if entry.structure_epoch == structure_epoch && change.keeps_geometry(&roots) {
+        if entry.structure_epoch == structure_epoch
+            && dirty_slots.is_empty()
+            && change.keeps_geometry(&roots)
+        {
             entry.key = key;
             entry.styles = styles;
             entry.old_paint |= !change.slots.is_empty();
             return entry;
         }
+        roots.extend(dirty_slots);
         roots.extend(change.slots);
         kept = Some(entry);
     }

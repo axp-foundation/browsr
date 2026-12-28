@@ -413,3 +413,175 @@ fn nested_flex_and_grid_12_levels_avoids_exponential_blowup() {
         elapsed.as_millis()
     );
 }
+
+#[test]
+fn inline_flex_button_centers_overflowing_nowrap_max_content_child() {
+    let html = r#"<!doctype html><html><body style="margin:0;font-family:sans-serif">
+      <div style="display:flex;justify-content:center;width:800px">
+        <button id="btn" type="button" style="display:inline-flex;align-items:center;justify-content:center;white-space:nowrap;box-sizing:border-box;width:max-content;max-width:300px;height:60px;padding:20px 36px;border:1px solid #fff">
+          <span id="txt" style="display:inline-block;line-height:1;width:max-content;font-size:22px"> Create with Google Flow </span>
+        </button>
+      </div>
+    </body></html>"#;
+    let (dom, layout) = layout_html(html);
+    let btn = layout.get(slot_by_id(&dom, "btn")).expect("btn");
+    let txt = layout.get(slot_by_id(&dom, "txt")).expect("txt");
+    let btn_center = btn.bounds.x + btn.bounds.width * 0.5;
+    let txt_center = txt.bounds.x + txt.bounds.width * 0.5;
+    assert!(
+        (btn.bounds.width - 300.0).abs() <= 1.0,
+        "btn={:?} txt={:?}",
+        btn.bounds,
+        txt.bounds
+    );
+    assert!(
+        txt.bounds.width > 235.0,
+        "txt must not shrink below nowrap max-content width: btn={:?} txt={:?}",
+        btn.bounds,
+        txt.bounds
+    );
+    assert!(
+        (txt_center - btn_center).abs() <= 1.5,
+        "txt must be centered inside btn: btn={:?} txt={:?}",
+        btn.bounds,
+        txt.bounds
+    );
+}
+
+#[test]
+fn repro_s15_usa_gov_banner_flex_item_width() {
+    let html = r#"<!doctype html><html><head><style>
+      .usa-banner__inner {
+        margin-left: auto;
+        margin-right: auto;
+        max-width: 64rem;
+        padding-left: 1rem;
+        padding-right: 1rem;
+        display: flex;
+        flex-wrap: wrap;
+        align-items: flex-start;
+      }
+      @media all and (min-width: 40em) {
+        .usa-banner__inner { align-items: center; }
+      }
+      .grid-col-auto, .grid-col-fill {
+        flex: 0 1 auto;
+        width: auto;
+        max-width: 100%;
+      }
+      .grid-col-fill {
+        flex: 1 1 0%;
+        min-width: 1px;
+      }
+      @media all and (min-width: 40em) {
+        .tablet\:grid-col-auto {
+          flex: 0 1 auto;
+          width: auto;
+          max-width: 100%;
+        }
+      }
+      .usa-banner__header-text {
+        margin: 0;
+        font-size: 0.75rem;
+        line-height: 1.1;
+      }
+      .usa-banner__button {
+        padding: 0;
+        font-size: 0.75rem;
+      }
+    </style></head><body style="margin:0">
+      <div id="inner" class="usa-banner__inner">
+        <div id="flag" class="grid-col-auto" style="width:16px;height:11px"></div>
+        <div id="text-col" class="grid-col-fill tablet:grid-col-auto">
+          <p id="p" class="usa-banner__header-text">An official website of the United States government</p>
+        </div>
+        <button id="btn" type="button" class="usa-banner__button">Here's how you know</button>
+      </div>
+    </body></html>"#;
+    let dom = parse_html_chunked(html);
+    let styles = compute_styles(&dom);
+    let tree = build_box_tree(&dom, &styles);
+    let vp = Viewport {
+        width: 1280.0,
+        height: 800.0,
+        scroll_x: 0.0,
+        scroll_y: 0.0,
+    };
+    let space = ConstraintSpace::from_viewport(vp);
+    let placed = layout_box_tree(&tree, &styles, space).expect("root fragment");
+    let layout = fragment_to_layout_tree(&tree, &placed, &dom, &styles, vp);
+
+    let text_col_slot = slot_by_id(&dom, "text-col");
+    let text_col_style = styles.get(&text_col_slot).expect("text-col style");
+    let text_col = layout.get(text_col_slot).expect("text-col layout");
+    assert_eq!(text_col_style.flex_grow, 0.0);
+    assert_eq!(text_col_style.flex_shrink, 1.0);
+    assert!(
+        text_col.bounds.width > 100.0,
+        "S15 text-col collapsed to {}px (expected > 100px)",
+        text_col.bounds.width
+    );
+}
+
+#[test]
+fn repro_s32_implicit_grid_column_does_not_expand_past_container() {
+    let html = r#"<!doctype html><html><head><style>
+      :root { --spacing: 0.25rem; --breakpoint-2xl: 96rem; }
+      .outer { display: grid; grid-template-columns: 1fr; justify-content: center; --gutter-width: 2.5rem; }
+      @media (width >= 48rem) { .outer { grid-template-columns: var(--gutter-width) minmax(0, var(--breakpoint-2xl)) var(--gutter-width); } }
+      .inner-grid { display: grid; gap: 96px; padding-bottom: 96px; }
+      .demo-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+      .demo-span { grid-column: span 2 / span 2; padding: 8px; }
+      .pre-wrap { display: flex; }
+      pre { margin: 0; overflow: auto; white-space: pre; flex: 1 0 auto; max-width: none; }
+      h1 { margin: 0; font-size: 96px; line-height: 1; padding-inline: 8px; }
+    </style></head><body style="margin:0">
+      <div id="outer" class="outer">
+        <div></div>
+        <div id="inner" class="inner-grid">
+          <div id="wrap">
+            <h1 id="title">Rapidly build modern websites without ever leaving your HTML.</h1>
+            <div class="demo-grid">
+              <div class="demo-span">
+                <div class="pre-wrap">
+                  <pre><code>&lt;div class="flex flex-col items-center p-7 rounded-2xl shadow-xl gap-6 md:flex-row md:gap-8 rounded-2xl text-2xl font-medium"&gt;very very very long unbreakable code line that exceeds 2000 pixels easily in monospace font rendering&lt;/div&gt;</code></pre>
+                </div>
+              </div>
+              <div>side</div>
+            </div>
+          </div>
+        </div>
+        <div></div>
+      </div>
+    </body></html>"#;
+    let dom = parse_html_chunked(html);
+    let styles = compute_styles(&dom);
+    let tree = build_box_tree(&dom, &styles);
+    let vp = Viewport {
+        width: 1280.0,
+        height: 800.0,
+        scroll_x: 0.0,
+        scroll_y: 0.0,
+    };
+    let space = ConstraintSpace::from_viewport(vp);
+    let placed = layout_box_tree(&tree, &styles, space).expect("root fragment");
+    let layout = fragment_to_layout_tree(&tree, &placed, &dom, &styles, vp);
+
+    let wrap = layout.get(slot_by_id(&dom, "wrap")).expect("wrap");
+    let title = layout.get(slot_by_id(&dom, "title")).expect("title");
+    assert!(
+        (wrap.bounds.width - 1200.0).abs() <= 2.0,
+        "S32 wrap.w = {} (expected 1200px)",
+        wrap.bounds.width
+    );
+    assert!(
+        (title.bounds.width - 1200.0).abs() <= 2.0,
+        "S32 title.w = {} (expected 1200px)",
+        title.bounds.width
+    );
+    assert!(
+        title.bounds.height > 150.0,
+        "S32 title.h = {} (expected multi-line > 150px)",
+        title.bounds.height
+    );
+}

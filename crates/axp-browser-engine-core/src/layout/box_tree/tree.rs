@@ -262,6 +262,9 @@ pub(super) enum HtmlLayoutHint {
     Center,
     Fieldset,
     Legend,
+    Br,
+    ClosedDetails,
+    Summary,
 }
 
 /// Arena-allocated layout box tree built from a `SlabDom` and `StyleMap`.
@@ -275,6 +278,7 @@ pub struct BoxTree {
     pub(super) table_cols: HashMap<u32, Vec<TableColSpec>>,
     pub(super) table_sections: HashMap<u32, TableSectionKind>,
     pub(super) replaced_meta: HashMap<u32, ReplacedMeta>,
+    pub(super) select_options: HashMap<u32, Vec<String>>,
     pub(super) pseudo_styles: HashMap<(u32, PseudoKind), ComputedStyle>,
     pub(super) html_hints: HashMap<u32, HtmlLayoutHint>,
 }
@@ -354,6 +358,12 @@ impl BoxTree {
     #[must_use]
     pub fn replaced_meta(&self, id: BoxId) -> Option<&ReplacedMeta> {
         self.replaced_meta.get(&id.0)
+    }
+
+    /// Return collected `<option>` labels for a `<select>` box `id`, if any.
+    #[must_use]
+    pub(super) fn select_options(&self, id: BoxId) -> Option<&[String]> {
+        self.select_options.get(&id.0).map(Vec::as_slice)
     }
 
     /// Return the resolved [`ComputedStyle`] for `node`, checking pseudo-element styles first.

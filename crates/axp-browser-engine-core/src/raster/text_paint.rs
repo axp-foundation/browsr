@@ -461,8 +461,13 @@ fn append_decoration_line(
             }
         }
         TextDecorationStyle::Solid | TextDecorationStyle::Dotted | TextDecorationStyle::Dashed => {
-            path.move_to((x0, y));
-            path.line_to((x1, y));
+            let snapped_y = if style == TextDecorationStyle::Solid && thickness <= 1.5 {
+                (y - 0.5).round() + 0.5
+            } else {
+                y
+            };
+            path.move_to((x0, snapped_y));
+            path.line_to((x1, snapped_y));
         }
     }
 }

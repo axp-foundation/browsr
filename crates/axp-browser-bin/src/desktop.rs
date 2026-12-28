@@ -1985,6 +1985,39 @@ mod tests {
         loop_task: tokio::task::JoinHandle<Result<(), String>>,
     }
 
+    fn spawn_harness_stream_loop(
+        listener: BoundSidebandListener,
+        ctrl_rx: tokio::sync::mpsc::Receiver<ShellControlCommand>,
+        downloads: DesktopDownloads,
+        token: String,
+        state_bg: Arc<BrowserServerState<CountingAdapter>>,
+        renderer_task: tokio::task::JoinHandle<()>,
+        shutdown_rx: tokio::sync::watch::Receiver<bool>,
+    ) -> tokio::task::JoinHandle<Result<(), String>> {
+        tokio::spawn(async move {
+            let mut renderer = RendererWatch::Task(Some(renderer_task));
+            let mut crashes =
+                CrashLog::new(std::env::temp_dir().join("axp-desktop-harness-crashes"));
+            let res = stream_frames_to_viewer(
+                listener,
+                ctrl_rx,
+                downloads,
+                None,
+                "default",
+                &token,
+                &state_bg,
+                &mut renderer,
+                &mut crashes,
+                320,
+                200,
+                shutdown_rx,
+            )
+            .await;
+            renderer.shutdown().await;
+            res
+        })
+    }
+
     async fn connect_harness_renderer() -> (SocketPairAdapter, tokio::task::JoinHandle<()>) {
         let (host_tx, renderer_tx) = FramedTransport::pair().expect("pair");
         let mut renderer = CoreRenderer::new();
@@ -2052,30 +2085,15 @@ mod tests {
         let downloads =
             desktop_downloads::create_host_backed_downloads(state.download_manager(), true)
                 .expect("downloads");
-        let token = endpoints.surface_token.clone();
-        let state_bg = Arc::clone(&state);
-        let loop_task = tokio::spawn(async move {
-            let mut renderer = RendererWatch::Task(Some(renderer_task));
-            let mut crashes =
-                CrashLog::new(std::env::temp_dir().join("axp-desktop-harness-crashes"));
-            let res = stream_frames_to_viewer(
-                listener,
-                ctrl_rx,
-                downloads,
-                None,
-                "default",
-                &token,
-                &state_bg,
-                &mut renderer,
-                &mut crashes,
-                320,
-                200,
-                shutdown_rx,
-            )
-            .await;
-            renderer.shutdown().await;
-            res
-        });
+        let loop_task = spawn_harness_stream_loop(
+            listener,
+            ctrl_rx,
+            downloads,
+            endpoints.surface_token.clone(),
+            Arc::clone(&state),
+            renderer_task,
+            shutdown_rx,
+        );
 
         let client = AckingViewerClient(
             TcpSidebandClient::connect_authenticated(sideband_addr, &endpoints.surface_token)
