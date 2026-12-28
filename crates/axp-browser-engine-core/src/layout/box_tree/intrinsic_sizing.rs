@@ -101,12 +101,11 @@ fn clamp_intrinsic_width(
     edges: BoxEdgesResolved,
     space: ConstraintSpace,
 ) -> f32 {
-    let base_w = space.pct_base_width.unwrap_or(0.0);
     let vp_w = space.viewport.width;
     let vp_h = space.viewport.height;
     if let Some(max_w) = resolve_constraint_len(
         style.max_width,
-        base_w,
+        space.pct_base_width,
         vp_w,
         vp_h,
         style.border_box_sizing,
@@ -116,7 +115,7 @@ fn clamp_intrinsic_width(
     }
     if let Some(min_w) = resolve_constraint_len(
         style.min_width,
-        base_w,
+        space.pct_base_width,
         vp_w,
         vp_h,
         style.border_box_sizing,
@@ -327,12 +326,46 @@ fn measure_grid_intrinsic_width(
                 idx
             }
         };
-        if !matches!(explicit_cols[col_idx], GridTrack::Px(_)) {
-            col_w[col_idx] = col_w[col_idx].max(cw);
+        let span = match cstyle.grid_column.end {
+            GridLine::Span(s) if s > 1 => (s as usize).min(num_cols - col_idx),
+            GridLine::Line(n) if n > 0 && (n as usize - 1) > col_idx => {
+                (n as usize - 1 - col_idx).min(num_cols - col_idx)
+            }
+            _ => 1,
+        };
+        let end = (col_idx + span).min(num_cols);
+        let flexible: Vec<usize> = (col_idx..end)
+            .filter(|&i| !is_fixed_track_bound(explicit_cols[i], is_min))
+            .collect();
+        if !flexible.is_empty() {
+            let fixed_sum: f32 = (col_idx..end)
+                .filter(|&i| is_fixed_track_bound(explicit_cols[i], is_min))
+                .map(|i| col_w[i])
+                .sum();
+            let gap_span = gap * span.saturating_sub(1) as f32;
+            let flex_cur: f32 = flexible.iter().map(|&i| col_w[i]).sum();
+            let extra = (cw - fixed_sum - gap_span - flex_cur).max(0.0);
+            if extra > 0.0 {
+                let share = extra / flexible.len() as f32;
+                for i in flexible {
+                    col_w[i] += share;
+                }
+            }
         }
     }
     let total_tracks: f32 = col_w.iter().sum();
     total_tracks + gap * num_cols.saturating_sub(1) as f32
+}
+
+fn is_fixed_track_bound(track: GridTrack, is_min: bool) -> bool {
+    match track {
+        GridTrack::Px(_) => true,
+        GridTrack::MinMax { min, max } => {
+            let bound = if is_min { min } else { max };
+            matches!(bound, GridTrackBound::Px(_))
+        }
+        GridTrack::Fr(_) | GridTrack::Auto => false,
+    }
 }
 
 fn track_intrinsic_px(track: GridTrack, is_min: bool) -> f32 {

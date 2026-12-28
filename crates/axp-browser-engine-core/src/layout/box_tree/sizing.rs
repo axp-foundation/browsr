@@ -214,7 +214,7 @@ pub(super) fn resolve_content_width(
 
     if let Some(max_w) = resolve_constraint_len(
         style.max_width,
-        base_w,
+        space.pct_base_width,
         vp_w,
         vp_h,
         style.border_box_sizing,
@@ -224,7 +224,7 @@ pub(super) fn resolve_content_width(
     }
     if let Some(min_w) = resolve_constraint_len(
         style.min_width,
-        base_w,
+        space.pct_base_width,
         vp_w,
         vp_h,
         style.border_box_sizing,
@@ -275,12 +275,11 @@ pub(super) fn clamp_height(
     edges: BoxEdgesResolved,
     space: ConstraintSpace,
 ) -> f32 {
-    let base_h = space.pct_base_height.unwrap_or(0.0);
     let vp_w = space.viewport.width;
     let vp_h = space.viewport.height;
     if let Some(max_h) = resolve_constraint_len(
         style.max_height,
-        base_h,
+        space.pct_base_height,
         vp_w,
         vp_h,
         style.border_box_sizing,
@@ -290,7 +289,7 @@ pub(super) fn clamp_height(
     }
     if let Some(min_h) = resolve_constraint_len(
         style.min_height,
-        base_h,
+        space.pct_base_height,
         vp_w,
         vp_h,
         style.border_box_sizing,
@@ -303,13 +302,18 @@ pub(super) fn clamp_height(
 
 pub(super) fn resolve_constraint_len(
     len: Length,
-    base: f32,
+    base: Option<f32>,
     vp_w: f32,
     vp_h: f32,
     border_box: bool,
     bp: f32,
 ) -> Option<f32> {
-    let raw = len.resolve_with_viewport(base, vp_w, vp_h)?;
+    let raw = match len {
+        Length::Percent(_) | Length::Calc { .. } | Length::Math(_) => {
+            len.resolve_with_viewport(base?, vp_w, vp_h)?
+        }
+        _ => len.resolve_with_viewport(0.0, vp_w, vp_h)?,
+    };
     Some(if border_box {
         (raw - bp).max(0.0)
     } else {
