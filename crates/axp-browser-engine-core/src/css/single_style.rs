@@ -91,6 +91,7 @@ impl CompiledStylesheet {
                 }
                 NodeKind::Element { tag } if tag.starts_with('#') => return None,
                 NodeKind::Element { tag } => {
+                    let _ro_guard = super::anim_eval::ReadOnlyTransitionsGuard::enter();
                     let _ancestor_guard =
                         (!is_target).then(super::anim_eval::FullCascadeGuard::enter);
                     let (style, after_change, own_props) = resolve_element_style_with_after_change(
