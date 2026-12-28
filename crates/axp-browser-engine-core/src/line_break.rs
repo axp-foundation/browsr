@@ -182,7 +182,13 @@ fn is_cjk_breakable(ch: char) -> bool {
     )
 }
 
-/// Characters prohibited at the start of a wrapped line (UAX #14 CL/CP/EX/IN).
+/// Return `true` when a line break between `prev` and `next` is prohibited by
+/// UAX #14 / CSS Text 3 `line-break: strict` start-of-line or end-of-line rules.
+pub(crate) fn is_prohibited_break(prev: char, next: char) -> bool {
+    is_no_break_after(prev) || is_no_break_before(next)
+}
+
+/// Characters prohibited at the start of a wrapped line (UAX #14 CL/CP/EX/IN/NS).
 fn is_no_break_before(ch: char) -> bool {
     matches!(
         ch,
@@ -191,6 +197,12 @@ fn is_no_break_before(ch: char) -> bool {
             | '．'
             | '！'
             | '？'
+            | '‼'
+            | '⁇'
+            | '⁈'
+            | '⁉'
+            | '・'
+            | '･'
             | '）'
             | '】'
             | '』'
@@ -348,5 +360,24 @@ mod tests {
         let wrapped = wrap_with_uax14("one two three", 75.0, WhiteSpaceMode::Normal, measure);
         assert_eq!(wrapped.len(), 2);
         assert_eq!(wrapped[0], "one");
+    }
+
+    #[test]
+    fn prohibits_break_before_centred_punctuation_strict() {
+        let chars = [
+            '\u{30FB}', '\u{FF1A}', '\u{FF1B}', '\u{FF65}', '\u{203C}', '\u{2047}', '\u{2048}',
+            '\u{2049}', '\u{FF01}', '\u{FF1F}',
+        ];
+        for ch in chars {
+            let text = format!("文文文文文文{ch}字字");
+            let punct_pos = text.find(ch).expect("punct");
+            let breaks = find_line_breaks(&text);
+            assert!(
+                !breaks.iter().any(|&(pos, _)| pos == punct_pos),
+                "must not break before U+{:04X}",
+                ch as u32
+            );
+            assert!(is_prohibited_break('文', ch));
+        }
     }
 }

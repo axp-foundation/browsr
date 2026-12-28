@@ -11,7 +11,7 @@ use super::fc::{ConstraintSpace, SizingMode};
 use super::inline_fc::measure_token;
 use super::memo::LayoutMemo;
 use super::replaced_fc::layout_replaced_box;
-use super::sizing::{finite_nonneg, resolve_constraint_len, resolve_stretch_constraint};
+use super::sizing::{finite_nonneg, resolve_constraint_len};
 use super::table_fc::{collect_table_parts, table_border_gaps};
 use super::table_widths::distribute_colspan_widths;
 use super::tree::{BoxId, BoxKind, BoxTree, FormattingContext, ReplacedKind};
@@ -104,7 +104,7 @@ fn clamp_intrinsic_width(
     let vp_w = space.viewport.width;
     let vp_h = space.viewport.height;
     let max_w = if style.stretch_size_flags & (1 << 1) != 0 {
-        resolve_stretch_constraint(style, edges, space, space.pct_base_width, true)
+        None
     } else {
         resolve_constraint_len(
             style.max_width,
@@ -119,7 +119,7 @@ fn clamp_intrinsic_width(
         w = w.min(max_w);
     }
     let min_w = if style.stretch_size_flags & (1 << 0) != 0 {
-        resolve_stretch_constraint(style, edges, space, space.pct_base_width, true)
+        None
     } else {
         resolve_constraint_len(
             style.min_width,
@@ -149,6 +149,21 @@ fn measure_fc_intrinsic_width(
         return 0.0;
     };
     if node.formatting_context == FormattingContext::Inline && !tree.children(box_id).is_empty() {
+        if style.writing_mode.is_vertical() {
+            let mut floats = super::fc::FloatSpace::new();
+            let mut ignored_oof = Vec::new();
+            let frag = super::inline_fc::layout_inline_box_with_memo(
+                tree,
+                box_id,
+                styles,
+                space,
+                &mut floats,
+                fonts,
+                &mut ignored_oof,
+                memo,
+            );
+            return frag.width;
+        }
         return measure_inline_intrinsic_width(tree, box_id, style, styles, space, fonts, memo);
     }
     match node.formatting_context {

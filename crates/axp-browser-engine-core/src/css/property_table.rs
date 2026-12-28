@@ -654,18 +654,7 @@ fn is_valid_aspect_ratio(lower: &str) -> bool {
 }
 
 fn is_valid_flex_shorthand(lower: &str, ctx: &LengthContext) -> bool {
-    if matches!(lower, "none" | "auto" | "initial") {
-        return true;
-    }
-    let parts = split_top_level_whitespace(lower);
-    let is_factor = |t: &str| parse_number(t).is_some_and(|n| n >= 0.0);
-    let is_basis = |t: &str| matches!(t, "auto" | "content") || is_non_neg_size_or_auto(t, ctx);
-    match parts.as_slice() {
-        [single] => is_factor(single) || is_basis(single),
-        [a, b] => is_factor(a) && (is_factor(b) || is_basis(b)),
-        [a, b, c] => is_factor(a) && is_factor(b) && is_basis(c),
-        _ => false,
-    }
+    super::shorthands::is_valid_flex_shorthand(lower, ctx)
 }
 
 fn is_valid_grid_template(raw: &str, ctx: &LengthContext) -> bool {

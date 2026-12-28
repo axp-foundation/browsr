@@ -182,6 +182,14 @@ pub(super) fn resolve_stretch_constraint(
     base: Option<f32>,
     horizontal: bool,
 ) -> Option<f32> {
+    if horizontal
+        && matches!(
+            space.sizing_mode,
+            SizingMode::MinContent | SizingMode::MaxContent
+        )
+    {
+        return None;
+    }
     let base = base?;
     if !base.is_finite() {
         return None;
@@ -577,6 +585,40 @@ pub(super) fn clamp_height(
     h.max(0.0)
 }
 
+pub(super) fn resolve_inline_axis_constraints(
+    container_style: &ComputedStyle,
+    space: ConstraintSpace,
+) -> (bool, f32, crate::css::TextAlign, bool) {
+    use super::fc::AvailableSize;
+    let is_vertical = container_style.writing_mode.is_vertical();
+    let avail_h_opt = match space.available_height {
+        AvailableSize::Definite(v) => Some(v),
+        AvailableSize::Indefinite | AvailableSize::MinContent | AvailableSize::MaxContent => None,
+    };
+    let has_definite_inline = if is_vertical {
+        avail_h_opt.is_some()
+    } else {
+        matches!(space.available_width, AvailableSize::Definite(_))
+    };
+    let avail_w = if is_vertical {
+        avail_h_opt
+            .or(space.pct_base_height)
+            .unwrap_or(1_000_000.0)
+            .max(0.0)
+    } else {
+        space
+            .available_width
+            .unwrap_or(space.pct_base_width.unwrap_or(0.0))
+            .max(0.0)
+    };
+    let align = if is_vertical && avail_h_opt.is_none() && space.pct_base_height.is_none() {
+        crate::css::TextAlign::Start
+    } else {
+        container_style.text_align
+    };
+    (is_vertical, avail_w, align, has_definite_inline)
+}
+
 pub(super) fn resolve_constraint_len(
     len: Length,
     base: Option<f32>,
@@ -800,5 +842,47 @@ mod tests {
         let (_, _, _, h) = bounds_of(html, "h");
         assert!((w - 77.5).abs() < 0.01, "expected width 77.5, got {w}");
         assert!((h - 50.0).abs() < 0.01, "expected height 50.0, got {h}");
+    }
+
+    #[test]
+    fn stretch_max_inline_size_ignored_during_intrinsic_sizing() {
+        use super::*;
+        let style = ComputedStyle {
+            stretch_size_flags: 1 << 1,
+            ..Default::default()
+        };
+        let edges = BoxEdgesResolved {
+            margin: [0.0, 3.0, 0.0, 2.0],
+            padding: [0.0, 2.0, 0.0, 2.0],
+            border: [0.0, 3.0, 0.0, 3.0],
+        };
+        let base_space = ConstraintSpace {
+            available_width: super::super::fc::AvailableSize::Definite(50.0),
+            available_height: super::super::fc::AvailableSize::Definite(40.0),
+            pct_base_width: Some(50.0),
+            pct_base_height: Some(40.0),
+            sizing_mode: SizingMode::MaxContent,
+            viewport: Viewport::default(),
+        };
+        assert_eq!(
+            resolve_stretch_constraint(&style, edges, base_space, Some(50.0), true),
+            None
+        );
+        let min_space = ConstraintSpace {
+            sizing_mode: SizingMode::MinContent,
+            ..base_space
+        };
+        assert_eq!(
+            resolve_stretch_constraint(&style, edges, min_space, Some(50.0), true),
+            None
+        );
+        let normal_space = ConstraintSpace {
+            sizing_mode: SizingMode::Normal,
+            ..base_space
+        };
+        assert_eq!(
+            resolve_stretch_constraint(&style, edges, normal_space, Some(50.0), true),
+            Some(35.0)
+        );
     }
 }

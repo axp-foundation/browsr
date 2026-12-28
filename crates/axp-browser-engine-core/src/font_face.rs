@@ -407,8 +407,10 @@ impl FontFaceRegistry {
         text: Option<&str>,
     ) -> Option<(FontId, &[u8])> {
         for raw in family_list.split(',') {
-            let cand = strip_quotes(raw);
-            if cand.is_empty() {
+            let trimmed = raw.trim();
+            let quoted = is_quoted(trimmed);
+            let cand = strip_quotes(trimmed);
+            if cand.is_empty() || (!quoted && is_generic_font_family_keyword(cand)) {
                 continue;
             }
             let resolved = match text {
@@ -499,8 +501,10 @@ pub fn parse_font_face_rule(block: &str) -> Option<FontFaceRule> {
         let val = raw_val.trim();
         match prop.as_str() {
             "font-family" => {
-                let unquoted = strip_quotes(val);
-                if !unquoted.is_empty() {
+                let trimmed = val.trim();
+                let quoted = is_quoted(trimmed);
+                let unquoted = strip_quotes(trimmed);
+                if !unquoted.is_empty() && (quoted || !is_generic_font_family_keyword(unquoted)) {
                     family = Some(unquoted.to_owned());
                 }
             }
@@ -677,6 +681,36 @@ fn parse_stretch_pct(tok: &str) -> Option<f32> {
         other => other.strip_suffix('%')?.trim().parse::<f32>().ok()?,
     };
     pct.is_finite().then_some(pct.clamp(50.0, 200.0))
+}
+
+fn is_quoted(raw: &str) -> bool {
+    let t = raw.trim();
+    t.len() >= 2
+        && ((t.starts_with('"') && t.ends_with('"')) || (t.starts_with('\'') && t.ends_with('\'')))
+}
+
+fn is_generic_font_family_keyword(raw: &str) -> bool {
+    const GENERIC: &[&str] = &[
+        "serif",
+        "sans-serif",
+        "cursive",
+        "fantasy",
+        "monospace",
+        "system-ui",
+        "math",
+        "ui-serif",
+        "ui-sans-serif",
+        "ui-monospace",
+        "ui-rounded",
+    ];
+    let lower = raw.trim().to_ascii_lowercase();
+    if GENERIC.contains(&lower.as_str()) {
+        return true;
+    }
+    lower
+        .strip_prefix("generic(")
+        .and_then(|s| s.strip_suffix(')'))
+        .is_some_and(|i| matches!(i.trim(), "fangsong" | "kai" | "khmer-mul" | "nastaliq"))
 }
 
 fn strip_quotes(raw: &str) -> &str {
@@ -901,5 +935,47 @@ mod tests {
             reg.resolve_style_bytes("WebSans", 400, false),
             Some([0x41u8, 0x42].as_slice())
         );
+    }
+
+    #[test]
+    fn generic_family_keywords_reject_unquoted_and_match_quoted() {
+        let keywords = [
+            "serif",
+            "sans-serif",
+            "cursive",
+            "fantasy",
+            "monospace",
+            "system-ui",
+            "math",
+            "generic(fangsong)",
+            "generic(kai)",
+            "generic(khmer-mul)",
+            "generic(nastaliq)",
+            "ui-serif",
+            "ui-sans-serif",
+            "ui-monospace",
+            "ui-rounded",
+        ];
+        for kw in keywords {
+            assert!(
+                parse_font_face_rule(&format!("font-family: {kw}; src: url('/a.ttf');")).is_none(),
+                "unquoted @font-face font-family: {kw} must be rejected"
+            );
+            let mut reg = FontFaceRegistry::new();
+            assert!(
+                reg.register_from_block(&format!("font-family: \"{kw}\"; src: url('/a.ttf');"))
+            );
+            assert_eq!(reg.mark_loaded_by_url(|u| u == "/a.ttf", &[0x01]), 1);
+            assert!(
+                reg.resolve_family_list_for_text(kw, 400, false, Some("00000"))
+                    .is_none(),
+                "unquoted font-family: {kw} must not match @font-face"
+            );
+            assert_eq!(
+                reg.resolve_family_list_for_text(&format!("\"{kw}\""), 400, false, Some("00000")),
+                Some([0x01u8].as_slice()),
+                "quoted font-family: \"{kw}\" must match @font-face"
+            );
+        }
     }
 }

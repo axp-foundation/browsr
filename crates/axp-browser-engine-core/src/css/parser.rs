@@ -251,9 +251,11 @@ fn handle_at_rule_block(
             let _ = ctx.font_faces.register_from_block(block_text);
         }
         "property" => {
-            let _ = ctx
-                .properties
-                .parse_and_register(strip_at_keyword(prelude, "property"), block_text);
+            let _ = ctx.properties.parse_and_register_in_layer(
+                strip_at_keyword(prelude, "property"),
+                block_text,
+                rule_ctx.layer_rank,
+            );
         }
         "layer" => {
             let name = strip_at_keyword(prelude, "layer").trim();

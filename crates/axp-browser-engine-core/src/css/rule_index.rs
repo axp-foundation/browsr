@@ -519,7 +519,7 @@ pub(super) fn merge_parsed_sheet(
         rank_map.push(global_rank);
     }
 
-    properties.merge_from(&sheet.properties);
+    properties.merge_from(&sheet.properties, &rank_map);
     if let Some(target) = out_font_faces {
         for face in sheet.font_faces.faces() {
             target.register(face.clone());

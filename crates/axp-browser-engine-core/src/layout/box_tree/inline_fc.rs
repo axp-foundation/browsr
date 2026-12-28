@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use crate::css::{
-    ComputedStyle, LineHeight, StyleMap, TextAlign, VerticalAlign, WhiteSpace, apply_text_transform,
+    ComputedStyle, LineHeight, Position, StyleMap, TextAlign, WhiteSpace, apply_text_transform,
 };
 use crate::layout::text_measure::{
     measure_line_width_identified, normalize_whitespace_cow, resolve_line_height_px,
@@ -16,12 +16,13 @@ use crate::text_shaping::TextDirection;
 use super::block_fc::{FontContext, layout_block_box_with_memo, resolve_edges};
 use super::fc::{AvailableSize, ConstraintSpace, FloatSpace, Fragment, PlacedChild, SizingMode};
 use super::inline_boxes::{
-    InlineCloseData, InlineItem, InlineOpenData, InlineSpanTracker, TextRunPaint,
-    attach_inline_floats, compute_justify_extra, font_ascent_descent_for_ref, make_br_item,
-    merge_text_decoration, resolve_vertical_align_y,
+    InlineCloseData, InlineItem, InlineOpenData, InlineSpanTracker, LineStrut, TextRunPaint,
+    attach_inline_floats, compute_justify_extra, compute_line_metrics, flush_inline_cb_oof,
+    font_ascent_descent_for_ref, line_has_content, make_br_item, merge_text_decoration,
+    resolve_vertical_align_y, transpose_fragment_for_vertical, trim_trailing_space,
 };
 use super::memo::LayoutMemo;
-use super::positioned_fc::{OutOfFlowEntry, place_and_record_float};
+use super::positioned_fc::{OutOfFlowEntry, is_abs_containing_block, place_and_record_float};
 use super::sizing::resolve_float_side;
 use super::tree::{BoxId, BoxKind, BoxTree};
 
@@ -83,49 +84,54 @@ pub(super) fn layout_inline_box_with_memo(
     } else {
         tree.node_style(node, styles, &default_style)
     };
-    let avail_w = space
-        .available_width
-        .unwrap_or(space.pct_base_width.unwrap_or(0.0))
-        .max(0.0);
+    let (is_vertical, avail_w, align, has_definite_inline) =
+        super::sizing::resolve_inline_axis_constraints(container_style, space);
     let is_rtl = container_style.direction == Some(TextDirection::Rtl);
     let text_indent = container_style
         .text_indent
         .resolve_with_viewport(avail_w, space.viewport.width, space.viewport.height)
         .unwrap_or(0.0);
+    let axes =
+        VariableAxisConfig::from_css(container_style.font_weight, container_style.font_stretch);
+    let (norm_lh, strut_ascent, strut_descent) =
+        fonts.with_font(container_style, " ", |font, _| {
+            let lh = resolve_line_height_px(
+                font,
+                container_style.font_size,
+                axes,
+                container_style.line_height,
+            );
+            let (asc, desc) = font_ascent_descent_for_ref(font, container_style.font_size, axes);
+            (lh, asc, desc)
+        });
     let default_lh = if matches!(container_style.line_height, LineHeight::Normal) {
-        fonts
-            .with_font(container_style, " ", |font, _| {
-                resolve_line_height_px(
-                    font,
-                    container_style.font_size,
-                    VariableAxisConfig::from_css(
-                        container_style.font_weight,
-                        container_style.font_stretch,
-                    ),
-                    container_style.line_height,
-                )
-            })
-            .max(container_style.font_size)
+        norm_lh
     } else {
         container_style
             .line_height
             .resolve_px(container_style.font_size, 0.0)
-            .max(container_style.font_size)
+    }
+    .max(container_style.font_size);
+    let strut = LineStrut {
+        line_height: default_lh,
+        ascent: strut_ascent,
+        descent: strut_descent,
     };
 
-    let mut items = Vec::new();
-    let mut out_floats = Vec::new();
+    let (mut items, mut out_floats, mut inline_oof) = (Vec::new(), Vec::new(), Vec::new());
     collect_inline_items(
         tree,
         box_id,
         container_style,
         avail_w,
         is_rtl,
+        is_vertical,
         styles,
         space,
         floats,
         fonts,
         out_oof,
+        &mut inline_oof,
         &mut out_floats,
         memo,
         &mut items,
@@ -140,19 +146,22 @@ pub(super) fn layout_inline_box_with_memo(
             text_indent,
             container_style.white_space,
             floats,
-            default_lh,
+            strut,
         );
-        place_lines(
-            lines,
-            avail_w,
-            text_indent,
-            container_style.text_align,
-            is_rtl,
-            default_lh,
-            floats,
-        )
+        place_lines(lines, avail_w, text_indent, align, is_rtl, strut, floats)
     };
     attach_inline_floats(&mut frag, out_floats);
+    if is_vertical && !frag.inline_runs.is_empty() {
+        if !has_definite_inline {
+            frag.width = frag.overflow_width;
+        }
+        transpose_fragment_for_vertical(&mut frag);
+    }
+    if !inline_oof.is_empty() {
+        flush_inline_cb_oof(
+            tree, &mut frag, inline_oof, styles, space, fonts, out_oof, memo,
+        );
+    }
     frag
 }
 
@@ -163,17 +172,24 @@ fn collect_inline_items(
     inherited: &ComputedStyle,
     avail_w: f32,
     is_rtl: bool,
+    is_vertical: bool,
     styles: &StyleMap,
     space: ConstraintSpace,
     floats: &mut FloatSpace,
     fonts: FontContext<'_>,
     out_oof: &mut Vec<OutOfFlowEntry>,
+    inline_oof: &mut Vec<(BoxId, u32, OutOfFlowEntry)>,
     out_floats: &mut Vec<PlacedChild>,
     memo: &mut LayoutMemo,
     out: &mut Vec<InlineItem>,
 ) {
     enum Entry<'a> {
-        Visit(BoxId, &'a ComputedStyle, crate::css::TextDecoration),
+        Visit(
+            BoxId,
+            &'a ComputedStyle,
+            crate::css::TextDecoration,
+            Option<(BoxId, u32)>,
+        ),
         Close(InlineCloseData),
     }
 
@@ -182,25 +198,20 @@ fn collect_inline_items(
         .children(parent_id)
         .iter()
         .rev()
-        .map(|&cid| Entry::Visit(cid, inherited, root_dec))
+        .map(|&cid| Entry::Visit(cid, inherited, root_dec, None))
         .collect();
 
     while let Some(entry) = stack.pop() {
-        let (cid, cur_style, parent_dec) = match entry {
+        let (cid, cur_style, parent_dec, cb_inline) = match entry {
             Entry::Close(data) => {
                 out.push(InlineItem::Close(data));
                 continue;
             }
-            Entry::Visit(cid, cur_style, dec) => (cid, cur_style, dec),
+            Entry::Visit(cid, cur_style, dec, cb) => (cid, cur_style, dec, cb),
         };
         let Some(cnode) = tree.get(cid) else { continue };
         if let Some(pos) = cnode.out_of_flow {
-            out_oof.push(OutOfFlowEntry {
-                box_id: cid,
-                position: pos,
-                static_x: 0.0,
-                static_y: 0.0,
-            });
+            route_inline_oof(cid, pos, cb_inline, inline_oof, out_oof);
             continue;
         }
         let cstyle = if cnode.pseudo.is_some() {
@@ -230,15 +241,20 @@ fn collect_inline_items(
                 out.push(make_br_item(cnode.dom_slot.unwrap_or(0), cstyle, fonts));
             }
             BoxKind::Inline => {
+                let mut next_cb = cb_inline;
                 if let Some(dom_slot) = cnode.dom_slot
                     && cnode.pseudo.is_none()
                 {
-                    let (open, close) = make_inline_open_close(cid, dom_slot, cstyle, space, fonts);
+                    if is_abs_containing_block(cstyle) {
+                        next_cb = Some((cid, dom_slot));
+                    }
+                    let (open, close) =
+                        make_inline_open_close(cid, dom_slot, cstyle, space, is_vertical, fonts);
                     out.push(InlineItem::Open(open));
                     stack.push(Entry::Close(close));
                 }
                 for &grand in tree.children(cid).iter().rev() {
-                    stack.push(Entry::Visit(grand, cstyle, dec));
+                    stack.push(Entry::Visit(grand, cstyle, dec, next_cb));
                 }
             }
             kind @ (BoxKind::InlineBlock
@@ -260,10 +276,32 @@ fn collect_inline_items(
             }
             _ => {
                 for &grand in tree.children(cid).iter().rev() {
-                    stack.push(Entry::Visit(grand, cstyle, dec));
+                    stack.push(Entry::Visit(grand, cstyle, dec, cb_inline));
                 }
             }
         }
+    }
+}
+
+fn route_inline_oof(
+    cid: BoxId,
+    pos: Position,
+    cb_inline: Option<(BoxId, u32)>,
+    inline_oof: &mut Vec<(BoxId, u32, OutOfFlowEntry)>,
+    out_oof: &mut Vec<OutOfFlowEntry>,
+) {
+    let entry = OutOfFlowEntry {
+        box_id: cid,
+        position: pos,
+        static_x: 0.0,
+        static_y: 0.0,
+    };
+    if pos == Position::Absolute
+        && let Some((cb_id, cb_slot)) = cb_inline
+    {
+        inline_oof.push((cb_id, cb_slot, entry));
+    } else {
+        out_oof.push(entry);
     }
 }
 
@@ -316,6 +354,7 @@ fn make_inline_open_close(
     dom_slot: u32,
     style: &ComputedStyle,
     space: ConstraintSpace,
+    is_vertical: bool,
     fonts: FontContext<'_>,
 ) -> (InlineOpenData, InlineCloseData) {
     let edges = resolve_edges(style, space);
@@ -325,17 +364,22 @@ fn make_inline_open_close(
         let lh = resolve_line_height_px(font, style.font_size, axes, style.line_height).max(0.0);
         (asc, desc, lh)
     });
+    let (lead, trail, blk_s, blk_e) = if is_vertical {
+        (0, 2, 3, 1)
+    } else {
+        (3, 1, 0, 2)
+    };
     (
         InlineOpenData {
             box_id,
             dom_slot,
-            margin_left: edges.margin[3],
-            border_left: edges.border[3],
-            padding_left: edges.padding[3],
-            pad_top: edges.padding[0],
-            pad_bottom: edges.padding[2],
-            border_top: edges.border[0],
-            border_bottom: edges.border[2],
+            margin_left: edges.margin[lead],
+            border_left: edges.border[lead],
+            padding_left: edges.padding[lead],
+            pad_top: edges.padding[blk_s],
+            pad_bottom: edges.padding[blk_e],
+            border_top: edges.border[blk_s],
+            border_bottom: edges.border[blk_e],
             font_ascent,
             font_descent,
             line_height,
@@ -343,9 +387,9 @@ fn make_inline_open_close(
         InlineCloseData {
             box_id,
             dom_slot,
-            margin_right: edges.margin[1],
-            border_right: edges.border[1],
-            padding_right: edges.padding[1],
+            margin_right: edges.margin[trail],
+            border_right: edges.border[trail],
+            padding_right: edges.padding[trail],
         },
     )
 }
@@ -469,13 +513,14 @@ fn measure_token_with_font(
     (base + ls_extra + ws_extra).max(0.0)
 }
 
-struct LineBox {
-    items: Vec<InlineItem>,
-    y: f32,
+pub(super) struct LineBox {
+    pub(super) items: Vec<InlineItem>,
+    pub(super) y: f32,
     left_edge: f32,
     right_edge: f32,
     width: f32,
-    height: f32,
+    pub(super) height: f32,
+    baseline_offset: f32,
     has_indent: bool,
 }
 
@@ -485,13 +530,13 @@ fn break_into_lines(
     text_indent: f32,
     white_space: WhiteSpace,
     floats: &FloatSpace,
-    default_lh: f32,
+    strut: LineStrut,
 ) -> Vec<LineBox> {
+    let default_lh = strut.line_height;
     let allow_wrap = !matches!(white_space, WhiteSpace::NoWrap | WhiteSpace::Pre);
     let mut lines = Vec::new();
     let mut cur_items: Vec<InlineItem> = Vec::new();
     let mut cur_w = 0.0f32;
-    let mut cur_h = 0.0f32;
     let mut y = 0.0f32;
     let mut is_first = true;
 
@@ -501,7 +546,13 @@ fn break_into_lines(
 
     for item in items {
         if item.is_forced_break() {
-            let lh = item.height().max(cur_h).max(default_lh);
+            let (calc_lh, bl_off) = compute_line_metrics(&cur_items, strut, true);
+            let lh = item.height().max(calc_lh);
+            let bl = if calc_lh > 0.0 {
+                bl_off
+            } else {
+                strut.above_baseline().min(lh)
+            };
             lines.push(LineBox {
                 items: std::mem::take(&mut cur_items),
                 y,
@@ -509,11 +560,11 @@ fn break_into_lines(
                 right_edge,
                 width: cur_w,
                 height: lh,
+                baseline_offset: bl,
                 has_indent: is_first,
             });
             y += lh;
             cur_w = 0.0;
-            cur_h = 0.0;
             is_first = false;
             (left_edge, right_edge) = floats.band_edges(y, default_lh, avail_w);
             line_avail = (right_edge - left_edge).max(0.0);
@@ -530,7 +581,7 @@ fn break_into_lines(
             && cur_w + adv > line_avail + 0.01
         {
             trim_trailing_space(&mut cur_items, &mut cur_w);
-            let lh = cur_h.max(default_lh);
+            let (lh, baseline_offset) = compute_line_metrics(&cur_items, strut, true);
             lines.push(LineBox {
                 items: std::mem::take(&mut cur_items),
                 y,
@@ -538,11 +589,11 @@ fn break_into_lines(
                 right_edge,
                 width: cur_w,
                 height: lh,
+                baseline_offset,
                 has_indent: is_first,
             });
             y += lh;
             cur_w = 0.0;
-            cur_h = 0.0;
             is_first = false;
             (left_edge, right_edge) = floats.band_edges(y, default_lh, avail_w);
             line_avail = (right_edge - left_edge).max(0.0);
@@ -551,17 +602,13 @@ fn break_into_lines(
             }
         }
         cur_w += adv;
-        cur_h = cur_h.max(item.height());
         cur_items.push(item);
     }
 
     if !cur_items.is_empty() || lines.is_empty() {
         trim_trailing_space(&mut cur_items, &mut cur_w);
-        let lh = cur_h.max(if line_has_content(&cur_items) {
-            default_lh
-        } else {
-            0.0
-        });
+        let (lh, baseline_offset) =
+            compute_line_metrics(&cur_items, strut, line_has_content(&cur_items));
         lines.push(LineBox {
             items: cur_items,
             y,
@@ -569,29 +616,12 @@ fn break_into_lines(
             right_edge,
             width: cur_w,
             height: lh,
+            baseline_offset,
             has_indent: is_first,
         });
     }
 
     lines
-}
-
-fn line_has_content(items: &[InlineItem]) -> bool {
-    items.iter().any(|it| match it {
-        InlineItem::Text { .. } | InlineItem::Atomic { .. } => true,
-        InlineItem::Open(_) | InlineItem::Close(_) => it.advance() > 0.0,
-    })
-}
-
-fn trim_trailing_space(items: &mut Vec<InlineItem>, width: &mut f32) {
-    while let Some(last) = items.last() {
-        if last.is_collapsible_space() {
-            *width = (*width - last.advance()).max(0.0);
-            let _ = items.pop();
-        } else {
-            break;
-        }
-    }
 }
 
 fn place_lines(
@@ -600,7 +630,7 @@ fn place_lines(
     text_indent: f32,
     text_align: TextAlign,
     is_rtl: bool,
-    default_lh: f32,
+    strut: LineStrut,
     _floats: &FloatSpace,
 ) -> Fragment {
     let mut placed_children = Vec::new();
@@ -619,7 +649,7 @@ fn place_lines(
             text_indent,
             text_align,
             is_rtl,
-            default_lh,
+            strut,
             &mut inline_runs,
             &mut placed_children,
             &mut tracker,
@@ -652,7 +682,7 @@ fn place_single_line(
     text_indent: f32,
     text_align: TextAlign,
     is_rtl: bool,
-    default_lh: f32,
+    strut: LineStrut,
     inline_runs: &mut Vec<InlineRun>,
     placed_children: &mut Vec<PlacedChild>,
     tracker: &mut InlineSpanTracker,
@@ -663,7 +693,7 @@ fn place_single_line(
         text_align.resolve_offset_x(f64::from(band_w), f64::from(line.width), is_rtl) as f32;
     let justify_extra = compute_justify_extra(&line.items, line.width, text_align, is_last, band_w);
     let mut x = line.left_edge + indent + align_offset;
-    let baseline_y = compute_line_baseline_y(&line);
+    let baseline_y = line.y + line.baseline_offset;
     let baseline = (line.height > 0.0).then_some(baseline_y);
     if is_rtl && !line.items.iter().any(InlineItem::is_boundary_token) {
         line.items.reverse();
@@ -699,7 +729,7 @@ fn place_single_line(
                         x,
                         y: line.y,
                         width: advance,
-                        height: line_height.max(default_lh),
+                        height: line_height.max(strut.line_height),
                         background: paint.background,
                         color: paint.color,
                         font_size: paint.font_size,
@@ -718,7 +748,7 @@ fn place_single_line(
                 fragment,
                 margin_top,
                 margin_right,
-                margin_bottom: _,
+                margin_bottom,
                 margin_left,
                 vertical_align,
             } => {
@@ -729,9 +759,9 @@ fn place_single_line(
                     line.y,
                     line.height,
                     baseline_y,
-                    fragment.height,
-                    fragment.baseline,
-                    default_lh,
+                    fragment.height + margin_top + margin_bottom,
+                    fragment.baseline.map(|b| b + margin_top),
+                    strut,
                 ) + margin_top;
                 let child_x = x + margin_left;
                 max_x = max_x.max(child_x + child_w + margin_right);
@@ -747,46 +777,4 @@ fn place_single_line(
     }
     tracker.end_line(x, baseline_y);
     (max_x, line.y + line.height, baseline)
-}
-
-fn compute_line_baseline_y(line: &LineBox) -> f32 {
-    let mut saw_ascent = false;
-    let max_ascent = line.items.iter().fold(0.0f32, |acc, item| {
-        let a = match item {
-            InlineItem::Text {
-                line_height,
-                font_ascent,
-                font_descent,
-                ..
-            } => {
-                saw_ascent = true;
-                let font_h = (font_ascent + font_descent).max(0.0);
-                let half_leading = (line_height - font_h) * 0.5;
-                (half_leading + font_ascent).max(0.0)
-            }
-            InlineItem::Open(d) => {
-                saw_ascent = true;
-                let font_h = d.font_height();
-                let half_leading = (d.line_height - font_h) * 0.5;
-                (half_leading + d.font_ascent).max(0.0)
-            }
-            InlineItem::Atomic {
-                fragment,
-                margin_top,
-                vertical_align: VerticalAlign::Baseline,
-                ..
-            } => {
-                saw_ascent = true;
-                margin_top + fragment.baseline.unwrap_or(fragment.height)
-            }
-            InlineItem::Atomic { .. } | InlineItem::Close(_) => 0.0,
-        };
-        acc.max(a)
-    });
-    let resolved = if saw_ascent {
-        max_ascent
-    } else {
-        line.height * 0.8
-    };
-    line.y + resolved.min(line.height)
 }

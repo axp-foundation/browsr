@@ -645,7 +645,7 @@ fn emit_frame_boxes(
         && !frame.hidden_by_details
         && let Some(owner) = frame.text_owner.and_then(|index| boxes.get_mut(index))
     {
-        super::fc_emit::add_text(owner, &frame.placed.fragment, abs_pos);
+        super::inline_text::add_text(owner, &frame.placed.fragment, abs_pos);
     }
     if moved != (0.0, 0.0)
         && my_slot.is_some()

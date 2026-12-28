@@ -9,7 +9,10 @@ use crate::css::{
 use crate::dom::{NodeKind, NodeSlot, ShadowMode, SlabDom};
 use crate::images::DecodedImageCache;
 
-use super::build_meta::{collect_select_options, collect_table_col_specs, record_element_metadata};
+use super::build_meta::{
+    collect_select_options, collect_table_col_specs, is_table_col, is_table_col_group,
+    record_element_metadata,
+};
 use super::build_pseudo::{alloc_marker_box, alloc_pseudo_box};
 use super::tree::{
     ABSENT_BOX, BoxId, BoxKind, BoxTree, FormattingContext, HtmlLayoutHint, LayoutBoxNode,
@@ -219,9 +222,7 @@ fn visit_child_slot(
         push_dom_children(stack, dom, child_slot);
         return;
     }
-    if let Some(tag) = slot.tag()
-        && (tag.eq_ignore_ascii_case("col") || tag.eq_ignore_ascii_case("colgroup"))
-    {
+    if is_table_col_group(slot, style) || is_table_col(slot, style) {
         let table_box_id = stack.iter().rev().find_map(|f| {
             let id = f.box_id?;
             tree.get(id)
@@ -229,7 +230,6 @@ fn visit_child_slot(
                 .then_some(id)
         });
         collect_table_col_specs(dom, child_slot, styles, table_box_id, tree);
-        return;
     }
     let Some(box_node) = make_element_box_node(slot, style) else {
         return;
@@ -332,7 +332,7 @@ fn finalize_frame(
     let wrapped = wrap_anonymous_children(tree, kind, children);
     let has_block_child = wrapped.iter().any(|&cid| {
         tree.get(cid)
-            .is_some_and(|n| n.kind.is_block_level() || n.out_of_flow.is_some())
+            .is_some_and(|n| n.out_of_flow.is_none() && n.kind.is_block_level())
     });
     if matches!(
         kind,
@@ -401,10 +401,10 @@ fn wrap_inline_runs_in_anonymous_blocks(tree: &mut BoxTree, children: Vec<BoxId>
     let mut out = Vec::with_capacity(children.len());
     let mut inline_run: Vec<BoxId> = Vec::new();
     for cid in children {
-        let is_block_or_oof = tree
+        let is_inflow_block = tree
             .get(cid)
-            .is_some_and(|n| n.kind.is_block_level() || n.out_of_flow.is_some());
-        if is_block_or_oof {
+            .is_some_and(|n| n.out_of_flow.is_none() && n.kind.is_block_level());
+        if is_inflow_block {
             flush_anon_block(tree, &mut inline_run, &mut out);
             out.push(cid);
         } else {
@@ -647,6 +647,7 @@ fn classify_element(
         (_, Display::TableRow) | (Some("table-row"), _) => BoxKind::TableRow,
         (_, Display::TableCell) | (Some("table-cell"), _) => BoxKind::TableCell,
         (Some("table-caption"), _) => BoxKind::TableCaption,
+        (Some("table-column-group" | "table-column"), _) => BoxKind::Block,
         (_, Display::Inline) if blockify => BoxKind::Block,
         (_, Display::Inline) => BoxKind::Inline,
         (_, Display::FlowRoot) => BoxKind::Block,

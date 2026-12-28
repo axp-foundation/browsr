@@ -10,8 +10,11 @@ use crate::dom::SlabDom;
 use crate::layout::tree::{BoxPaintEffects, HitLayer, InlineElementFragment, LayoutBox, Rect};
 use crate::shaping_metrics::VariableAxisConfig;
 
-use super::fc::Fragment;
-use super::tree::BoxId;
+use super::block_fc::{FontContext, resolve_edges};
+use super::fc::{ConstraintSpace, Fragment};
+use super::memo::LayoutMemo;
+use super::positioned_fc::{OutOfFlowEntry, layout_out_of_flow_box};
+use super::tree::{BoxId, BoxTree};
 
 /// Compact paint style copied into each inline text item.
 #[derive(Clone, Copy)]
@@ -521,7 +524,28 @@ pub(super) fn emit_inline_element_boxes(
     seen
 }
 
+/// Strut metrics for an inline formatting context's root inline box (CSS2 §10.8.1).
+#[derive(Clone, Copy, Debug)]
+pub(super) struct LineStrut {
+    pub(super) line_height: f32,
+    pub(super) ascent: f32,
+    pub(super) descent: f32,
+}
+
+impl LineStrut {
+    pub(super) fn above_baseline(self) -> f32 {
+        let font_h = (self.ascent + self.descent).max(0.0);
+        (self.line_height - font_h) * 0.5 + self.ascent
+    }
+
+    pub(super) fn below_baseline(self) -> f32 {
+        let font_h = (self.ascent + self.descent).max(0.0);
+        (self.line_height - font_h) * 0.5 + self.descent
+    }
+}
+
 /// Compute the top Y coordinate for an atomic inline item aligned by `va`.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn resolve_vertical_align_y(
     va: VerticalAlign,
     line_y: f32,
@@ -529,20 +553,22 @@ pub(super) fn resolve_vertical_align_y(
     baseline_y: f32,
     item_h: f32,
     item_baseline: Option<f32>,
-    default_lh: f32,
+    strut: LineStrut,
 ) -> f32 {
     match va {
         VerticalAlign::Baseline => {
             let bl = item_baseline.unwrap_or(item_h);
             baseline_y - bl
         }
-        VerticalAlign::Top | VerticalAlign::TextTop => line_y,
-        VerticalAlign::Bottom | VerticalAlign::TextBottom => line_y + (line_h - item_h).max(0.0),
+        VerticalAlign::Top => line_y,
+        VerticalAlign::TextTop => baseline_y - strut.ascent,
+        VerticalAlign::Bottom => line_y + (line_h - item_h).max(0.0),
+        VerticalAlign::TextBottom => baseline_y + strut.descent - item_h,
         VerticalAlign::Middle => line_y + (line_h - item_h) * 0.5,
-        VerticalAlign::Sub => baseline_y - item_h + default_lh * 0.2,
-        VerticalAlign::Super => baseline_y - item_h - default_lh * 0.35,
+        VerticalAlign::Sub => baseline_y - item_h + strut.line_height * 0.2,
+        VerticalAlign::Super => baseline_y - item_h - strut.line_height * 0.35,
         VerticalAlign::Px(px) => baseline_y - item_h - px,
-        VerticalAlign::Percent(pct) => baseline_y - item_h - default_lh * (pct / 100.0),
+        VerticalAlign::Percent(pct) => baseline_y - item_h - strut.line_height * (pct / 100.0),
     }
 }
 
@@ -559,6 +585,123 @@ pub(super) fn attach_inline_floats(
             .max(ch.y + ch.fragment.overflow_height.max(ch.fragment.height));
         frag.children.push(ch);
     }
+}
+
+pub(super) fn transpose_fragment_for_vertical(frag: &mut super::fc::Fragment) {
+    std::mem::swap(&mut frag.width, &mut frag.height);
+    std::mem::swap(&mut frag.overflow_width, &mut frag.overflow_height);
+    for run in &mut frag.inline_runs {
+        std::mem::swap(&mut run.x, &mut run.y);
+        std::mem::swap(&mut run.width, &mut run.height);
+    }
+    for inf in &mut frag.inline_fragments {
+        std::mem::swap(&mut inf.rect.x, &mut inf.rect.y);
+        std::mem::swap(&mut inf.rect.width, &mut inf.rect.height);
+    }
+    for child in &mut frag.children {
+        std::mem::swap(&mut child.x, &mut child.y);
+    }
+}
+
+fn atomic_vertical_span(
+    va: VerticalAlign,
+    item_h: f32,
+    item_bl: f32,
+    strut: LineStrut,
+) -> Option<(f32, f32)> {
+    let (top, bottom) = match va {
+        VerticalAlign::Top | VerticalAlign::Bottom => return None,
+        VerticalAlign::Baseline => (-item_bl, item_h - item_bl),
+        VerticalAlign::TextTop => (-strut.ascent, -strut.ascent + item_h),
+        VerticalAlign::TextBottom => (strut.descent - item_h, strut.descent),
+        VerticalAlign::Middle => (-item_h * 0.5, item_h * 0.5),
+        VerticalAlign::Sub => {
+            let t = -item_bl + strut.line_height * 0.2;
+            (t, t + item_h)
+        }
+        VerticalAlign::Super => {
+            let t = -item_bl - strut.line_height * 0.35;
+            (t, t + item_h)
+        }
+        VerticalAlign::Px(px) => {
+            let t = -item_bl - px;
+            (t, t + item_h)
+        }
+        VerticalAlign::Percent(pct) => {
+            let t = -item_bl - strut.line_height * (pct / 100.0);
+            (t, t + item_h)
+        }
+    };
+    Some((-top, bottom))
+}
+
+/// Compute CSS2 §10.8.1 `(line_height, baseline_offset)` for a single line box.
+pub(super) fn compute_line_metrics(
+    items: &[InlineItem],
+    strut: LineStrut,
+    has_content: bool,
+) -> (f32, f32) {
+    if !has_content {
+        return (0.0, 0.0);
+    }
+    let mut max_above = strut.above_baseline();
+    let mut max_below = strut.below_baseline();
+    let mut has_top = false;
+    let mut has_bottom = false;
+    let mut max_top_h = 0.0f32;
+    let mut max_bottom_h = 0.0f32;
+
+    for item in items {
+        match item {
+            InlineItem::Text {
+                line_height,
+                font_ascent,
+                font_descent,
+                ..
+            } => {
+                let hl = (line_height - (font_ascent + font_descent).max(0.0)) * 0.5;
+                max_above = max_above.max(hl + font_ascent);
+                max_below = max_below.max(hl + font_descent);
+            }
+            InlineItem::Open(d) => {
+                let hl = (d.line_height - d.font_height()) * 0.5;
+                max_above = max_above.max(hl + d.font_ascent);
+                max_below = max_below.max(hl + d.font_descent);
+            }
+            InlineItem::Atomic {
+                fragment,
+                margin_top,
+                margin_bottom,
+                vertical_align,
+                ..
+            } => {
+                let item_h = (margin_top + fragment.height + margin_bottom).max(0.0);
+                let item_bl = margin_top + fragment.baseline.unwrap_or(fragment.height);
+                if let Some((above, below)) =
+                    atomic_vertical_span(*vertical_align, item_h, item_bl, strut)
+                {
+                    max_above = max_above.max(above);
+                    max_below = max_below.max(below);
+                } else if *vertical_align == VerticalAlign::Top {
+                    has_top = true;
+                    max_top_h = max_top_h.max(item_h);
+                } else {
+                    has_bottom = true;
+                    max_bottom_h = max_bottom_h.max(item_h);
+                }
+            }
+            InlineItem::Close(_) => {}
+        }
+    }
+
+    let base_h = (max_above + max_below).max(0.0);
+    let line_h = base_h.max(max_top_h).max(max_bottom_h);
+    let baseline_offset = if has_bottom && !has_top && max_bottom_h > base_h {
+        (line_h - max_below).max(0.0)
+    } else {
+        max_above.max(0.0)
+    };
+    (line_h, baseline_offset.min(line_h))
 }
 
 pub(super) fn compute_justify_extra(
@@ -579,6 +722,78 @@ pub(super) fn compute_justify_extra(
         (band_w - line_width) / spaces as f32
     } else {
         0.0
+    }
+}
+
+pub(super) fn line_has_content(items: &[InlineItem]) -> bool {
+    items.iter().any(|it| match it {
+        InlineItem::Text { .. } | InlineItem::Atomic { .. } => true,
+        InlineItem::Open(_) | InlineItem::Close(_) => it.advance() > 0.0,
+    })
+}
+
+pub(super) fn trim_trailing_space(items: &mut Vec<InlineItem>, width: &mut f32) {
+    while let Some(last) = items.last() {
+        if last.is_collapsible_space() {
+            *width = (*width - last.advance()).max(0.0);
+            let _ = items.pop();
+        } else {
+            break;
+        }
+    }
+}
+
+/// Lay out out-of-flow boxes whose containing block is a positioned inline element.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn flush_inline_cb_oof(
+    tree: &BoxTree,
+    frag: &mut Fragment,
+    inline_oof: Vec<(BoxId, u32, OutOfFlowEntry)>,
+    styles: &StyleMap,
+    space: ConstraintSpace,
+    fonts: FontContext<'_>,
+    out_oof: &mut Vec<OutOfFlowEntry>,
+    memo: &mut LayoutMemo,
+) {
+    let default_style = ComputedStyle::default();
+    for (cb_box_id, cb_slot, entry) in inline_oof {
+        let Some(first) = frag.inline_fragments.iter().find(|f| f.dom_slot == cb_slot) else {
+            out_oof.push(entry);
+            continue;
+        };
+        let last = frag
+            .inline_fragments
+            .iter()
+            .rfind(|f| f.dom_slot == cb_slot)
+            .unwrap_or(first);
+        let cb_style = tree.box_style_of(cb_box_id, styles, &default_style);
+        let edges = resolve_edges(cb_style, space);
+        let cb_x = first.rect.x + edges.border[3];
+        let cb_y = first.rect.y + edges.border[0];
+        let cb_w = (last.rect.x + last.rect.width - edges.border[1] - cb_x).max(0.0);
+        let cb_h = (last.rect.y + last.rect.height - edges.border[2] - cb_y).max(0.0);
+        let mut nested_oof = Vec::new();
+        let placed = layout_out_of_flow_box(
+            tree,
+            entry,
+            cb_x,
+            cb_y,
+            cb_w,
+            cb_h,
+            styles,
+            space,
+            fonts,
+            &mut nested_oof,
+            memo,
+        );
+        out_oof.extend(nested_oof);
+        frag.overflow_width = frag
+            .overflow_width
+            .max(placed.x + placed.fragment.overflow_width.max(placed.fragment.width));
+        frag.overflow_height = frag
+            .overflow_height
+            .max(placed.y + placed.fragment.overflow_height.max(placed.fragment.height));
+        frag.children.push(placed);
     }
 }
 
@@ -736,5 +951,87 @@ mod tests {
             )
             .expect("eval wrapped inline");
         assert_eq!(out.console_logs, vec!["true|true|true|true|true"]);
+    }
+
+    #[test]
+    fn vertical_align_top_bottom_text_top_text_bottom_match_css2_linebox() {
+        use super::{InlineItem, LineStrut, compute_line_metrics, resolve_vertical_align_y};
+        use crate::css::VerticalAlign;
+        use crate::layout::box_tree::fc::Fragment;
+        use crate::layout::box_tree::tree::BoxId;
+
+        // Ahem 20px, line-height: 1.5 (30px): ascent=16, descent=4, half-leading=5.
+        let strut = LineStrut {
+            line_height: 30.0,
+            ascent: 16.0,
+            descent: 4.0,
+        };
+        let atomic = |h: f32, va: VerticalAlign| InlineItem::Atomic {
+            box_id: BoxId(0),
+            fragment: Fragment {
+                width: 20.0,
+                height: h,
+                baseline: Some(h),
+                ..Fragment::default()
+            },
+            margin_top: 0.0,
+            margin_right: 0.0,
+            margin_bottom: 0.0,
+            margin_left: 0.0,
+            vertical_align: va,
+        };
+        let target_y = |filler_va: VerticalAlign, target_va: VerticalAlign| {
+            let items = vec![atomic(60.0, filler_va), atomic(20.0, target_va)];
+            let (lh, bl_off) = compute_line_metrics(&items, strut, true);
+            resolve_vertical_align_y(target_va, 0.0, lh, bl_off, 20.0, Some(20.0), strut)
+        };
+        assert_eq!(
+            target_y(VerticalAlign::Baseline, VerticalAlign::TextTop),
+            44.0
+        );
+        assert_eq!(target_y(VerticalAlign::Top, VerticalAlign::TextTop), 5.0);
+        assert_eq!(
+            target_y(VerticalAlign::TextTop, VerticalAlign::TextTop),
+            5.0
+        );
+        assert_eq!(
+            target_y(VerticalAlign::Bottom, VerticalAlign::TextTop),
+            35.0
+        );
+        assert_eq!(
+            target_y(VerticalAlign::TextBottom, VerticalAlign::TextTop),
+            40.0
+        );
+        assert_eq!(
+            target_y(VerticalAlign::Baseline, VerticalAlign::TextBottom),
+            44.0
+        );
+        assert_eq!(target_y(VerticalAlign::Top, VerticalAlign::TextBottom), 5.0);
+        assert_eq!(
+            target_y(VerticalAlign::TextTop, VerticalAlign::TextBottom),
+            5.0
+        );
+        assert_eq!(
+            target_y(VerticalAlign::Bottom, VerticalAlign::TextBottom),
+            35.0
+        );
+        assert_eq!(
+            target_y(VerticalAlign::TextBottom, VerticalAlign::TextBottom),
+            40.0
+        );
+        assert_eq!(
+            target_y(VerticalAlign::Baseline, VerticalAlign::Bottom),
+            49.0
+        );
+        assert_eq!(
+            target_y(VerticalAlign::TextTop, VerticalAlign::Bottom),
+            45.0
+        );
+        assert_eq!(
+            target_y(VerticalAlign::TextBottom, VerticalAlign::Bottom),
+            45.0
+        );
+        assert_eq!(target_y(VerticalAlign::Top, VerticalAlign::Bottom), 40.0);
+        assert_eq!(target_y(VerticalAlign::Bottom, VerticalAlign::Bottom), 40.0);
     }
 }

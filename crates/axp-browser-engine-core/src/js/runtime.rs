@@ -251,12 +251,9 @@ pub(crate) fn execute_script_items(
                         vm, doc_id, slot, generation,
                     );
                 }
-                let _transition_cutoff = found_script
-                    .map(|(_, slot, _)| crate::css::ParserTransitionCutoffGuard::enter(Some(slot)));
                 let eval_res = vm
                     .eval_source(source.strip_prefix('\u{FEFF}').unwrap_or(source))
                     .map_err(|js_err| CoreEngineError::Script(js_err.to_string()));
-                drop(_transition_cutoff);
                 if let Ok(mut guard) = shared.try_borrow_mut() {
                     guard.current_script = prev_script;
                 }

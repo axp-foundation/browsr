@@ -784,22 +784,12 @@ fn sizing_kw_override<'a>(
         .or_else(|| (phys != prop).then(|| map.get(phys)).flatten())
         .or_else(|| alt.and_then(|l| map.get(l)))
         .map(String::as_str)
-        .or_else(|| stretch_size_override(style, prop))
-}
-
-fn stretch_size_override(style: &ComputedStyle, prop: &str) -> Option<&'static str> {
-    let bit = match logical_to_physical_sizing(style, prop) {
-        "min-width" => 1u8 << 0,
-        "max-width" => 1u8 << 1,
-        "min-height" => 1u8 << 2,
-        "max-height" => 1u8 << 3,
-        _ => return None,
-    };
-    (style.stretch_size_flags & bit != 0).then_some("stretch")
+        .or_else(|| super::anim_eval_css::stretch_size_override(style, prop))
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::anim_eval_css::stretch_size_override;
     use super::*;
 
     #[test]

@@ -50,6 +50,7 @@ mod keyframes_interp_ext;
 mod keyframes_interp_matrix;
 mod list_style_symbols;
 mod longhands;
+mod mask_shorthand;
 mod nesting;
 pub(crate) use nesting::{canonicalize_nested_selector, is_valid_nested_style_selector};
 mod parser;
@@ -93,7 +94,6 @@ mod values_ext;
 mod wide_keywords;
 mod writing_bidi;
 
-pub(crate) use anim_eval::ParserTransitionCutoffGuard;
 pub use anim_eval_css::{
     ActiveCssAnimationSnapshot, active_css_animations_for_dom, cancel_active_css_animation,
     get_active_css_animation_time, set_active_css_animation_time, sync_active_css_animation,

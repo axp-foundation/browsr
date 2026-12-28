@@ -2,7 +2,7 @@
 
 use crate::css::{ComputedStyle, Overflow, Position, StyleMap, Visibility};
 use crate::dom::SlabDom;
-use crate::layout::tree::{BoxPaintEffects, HitLayer, InlineRun, LayoutBox, Rect};
+use crate::layout::tree::{BoxPaintEffects, HitLayer, LayoutBox, Rect};
 
 use super::fc::{Fragment, PlacedChild};
 use super::tree::{BoxId, BoxKind, BoxTree, LayoutBoxNode};
@@ -198,43 +198,27 @@ pub(super) fn build_layout_box(
     })
 }
 
-/// Give the text of a box without an element, which stands at `at`, to the box `owner` around it.
-pub(super) fn add_text(owner: &mut LayoutBox, fragment: &Fragment, at: (f32, f32)) {
-    if fragment.inline_runs.is_empty() && fragment.inline_fragments.is_empty() {
-        return;
-    }
-    let (dx, dy) = (at.0 - owner.bounds.x, at.1 - owner.bounds.y);
-    let effects = owner.effects.get_or_insert_with(Box::default);
-    let runs = fragment.inline_runs.iter().cloned().map(|mut run| {
-        run.x += dx;
-        run.y += dy;
-        run
-    });
-    effects.inline_runs.extend(runs);
-    let parts = fragment.inline_fragments.iter().cloned().map(|mut part| {
-        part.rect.x += dx;
-        part.rect.y += dy;
-        part
-    });
-    effects.inline_fragments.extend(parts);
-}
-
 pub(super) struct BlockChildrenSetup {
     pub(super) content_x0: f32,
     pub(super) content_y0: f32,
     pub(super) saved_origin: Option<(f32, f32)>,
     pub(super) can_collapse_top: bool,
     pub(super) can_collapse_bottom: bool,
+    pub(super) can_collapse_stretch_bottom: bool,
     pub(super) child_space: super::fc::ConstraintSpace,
     pub(super) is_center_tag: bool,
     pub(super) is_fieldset: bool,
     pub(super) is_closed_details: bool,
+    pub(super) is_vertical: bool,
+    pub(super) cb_inline_rev: bool,
+    pub(super) align_h: Option<f32>,
 }
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn setup_block_children(
     tree: &BoxTree,
     box_id: BoxId,
+    parent_style: &ComputedStyle,
     parent_is_bfc: bool,
     border: [f32; 4],
     padding: [f32; 4],
@@ -247,22 +231,215 @@ pub(super) fn setup_block_children(
     let content_y0 = border[0] + padding[0];
     let saved_origin = (!parent_is_bfc).then(|| floats.push_origin(content_x0, content_y0));
     let can_collapse_top = !parent_is_bfc && border[0] == 0.0 && padding[0] == 0.0;
-    let can_collapse_bottom =
-        !parent_is_bfc && border[2] == 0.0 && padding[2] == 0.0 && explicit_h.is_none();
+    let can_collapse_stretch_bottom = !parent_is_bfc && border[2] == 0.0 && padding[2] == 0.0;
+    let can_collapse_bottom = can_collapse_stretch_bottom && explicit_h.is_none();
     let child_pct_h =
         explicit_h.or_else(|| (Some(box_id) == tree.root()).then_some(space.viewport.height));
     let child_space = space.for_child(content_w, child_pct_h);
     let hint = tree.html_hint(box_id);
+    let is_rtl = parent_style.direction == Some(crate::text_shaping::TextDirection::Rtl);
     BlockChildrenSetup {
         content_x0,
         content_y0,
         saved_origin,
         can_collapse_top,
         can_collapse_bottom,
+        can_collapse_stretch_bottom,
         child_space,
         is_center_tag: hint == Some(super::tree::HtmlLayoutHint::Center),
         is_fieldset: hint == Some(super::tree::HtmlLayoutHint::Fieldset),
         is_closed_details: hint == Some(super::tree::HtmlLayoutHint::ClosedDetails),
+        is_vertical: parent_style.writing_mode.is_vertical(),
+        cb_inline_rev: parent_style.writing_mode.is_inline_reversed() != is_rtl,
+        align_h: explicit_h,
+    }
+}
+
+pub(super) fn has_block_align_content(style: &ComputedStyle) -> bool {
+    !style.writing_mode.is_vertical()
+        && !matches!(
+            style.align_content.keyword,
+            crate::css::AlignKeyword::Normal | crate::css::AlignKeyword::Auto
+        )
+}
+
+pub(super) fn compute_block_align_content_offset(
+    alignment: crate::css::Alignment,
+    free: f32,
+) -> f32 {
+    use crate::css::AlignKeyword;
+    if alignment.safe == Some(true) && free < 0.0 {
+        return 0.0;
+    }
+    match alignment.keyword {
+        AlignKeyword::Center | AlignKeyword::SpaceAround | AlignKeyword::SpaceEvenly => free * 0.5,
+        AlignKeyword::End | AlignKeyword::FlexEnd | AlignKeyword::LastBaseline => free,
+        _ => 0.0,
+    }
+}
+
+pub(super) fn shift_block_content_y(
+    out: &mut super::block_fc::BlockChildrenOutput,
+    oof: &mut [super::positioned_fc::OutOfFlowEntry],
+    dy: f32,
+) {
+    for child in &mut out.children {
+        child.y += dy;
+    }
+    for run in &mut out.inline_runs {
+        run.y += dy;
+    }
+    for frag in &mut out.inline_fragments {
+        frag.rect.y += dy;
+    }
+    out.baseline = out.baseline.map(|b| b + dy);
+    for entry in oof {
+        entry.static_y += dy;
+    }
+}
+
+pub(super) fn vertical_justify_self_stretch(
+    s: &BlockChildrenSetup,
+    cstyle: &ComputedStyle,
+    cedges: super::block_fc::BoxEdgesResolved,
+) -> Option<(Option<f32>, Option<f32>)> {
+    if !s.is_vertical
+        || cstyle.height != crate::css::Length::Auto
+        || cstyle.justify_self.keyword != crate::css::AlignKeyword::Stretch
+        || cstyle.margin_auto.top
+        || cstyle.margin_auto.bottom
+    {
+        return None;
+    }
+    let h = (s.align_h? - cedges.v_margin()).max(0.0);
+    Some((None, Some(h)))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn finalize_block_fragment(
+    tree: &BoxTree,
+    box_id: BoxId,
+    style: &ComputedStyle,
+    edges: super::block_fc::BoxEdgesResolved,
+    border_box_w: f32,
+    explicit_h: Option<f32>,
+    space: super::fc::ConstraintSpace,
+    is_effective_bfc: bool,
+    has_align_content: bool,
+    local_floats: &super::fc::FloatSpace,
+    local_oof: &mut [super::positioned_fc::OutOfFlowEntry],
+    mut out: super::block_fc::BlockChildrenOutput,
+) -> Fragment {
+    let (is_closed_details, first_summary_id) =
+        closed_details_first_summary(tree, box_id, &out.children);
+    let float_bottom = if is_effective_bfc && !is_closed_details {
+        local_floats.max_any_bottom()
+    } else {
+        0.0
+    };
+    let subject_h = out.content_h.max(float_bottom);
+    let mut final_content_h = explicit_h.unwrap_or(subject_h);
+    if explicit_h.is_none()
+        && let Some(raw_cs) = super::sizing::style_calc_size_raw(style, false)
+        && let Some(cs_h) =
+            super::sizing::resolve_calc_size_height(raw_cs, final_content_h, style, edges, space)
+    {
+        final_content_h = cs_h;
+    }
+    final_content_h = super::sizing::clamp_height(final_content_h, style, edges, space);
+    if has_align_content {
+        let dy =
+            compute_block_align_content_offset(style.align_content, final_content_h - subject_h);
+        if dy != 0.0 {
+            shift_block_content_y(&mut out, local_oof, dy);
+        }
+    }
+    let border_box_h = final_content_h + edges.v_bp();
+    let (mut overflow_w, mut overflow_h) = (border_box_w, border_box_h);
+    for child in &out.children {
+        if is_closed_details && Some(child.box_id) != first_summary_id {
+            continue;
+        }
+        overflow_w =
+            overflow_w.max(child.x + child.fragment.overflow_width.max(child.fragment.width));
+        overflow_h =
+            overflow_h.max(child.y + child.fragment.overflow_height.max(child.fragment.height));
+    }
+    Fragment {
+        width: border_box_w,
+        height: border_box_h,
+        baseline: out.baseline,
+        overflow_width: overflow_w,
+        overflow_height: overflow_h,
+        margin_collapsed_top: out.collapsed_top,
+        margin_collapsed_bottom: out.collapsed_bottom,
+        inline_runs: out.inline_runs,
+        inline_fragments: out.inline_fragments,
+        children: out.children,
+    }
+}
+
+/// Return the left edge of a child in its band, with auto margins and `<center>` applied.
+pub(super) fn child_margin_x(
+    band_l: f32,
+    band_w: f32,
+    width: f32,
+    is_center_tag: bool,
+    cstyle: &ComputedStyle,
+    cedges: super::block_fc::BoxEdgesResolved,
+) -> f32 {
+    if is_center_tag && !cstyle.margin_auto.left && !cstyle.margin_auto.right {
+        let remaining = (band_w - width - cedges.h_margin()).max(0.0);
+        band_l + cedges.margin[3] + remaining * 0.5
+    } else {
+        band_l + super::sizing::compute_auto_margin_x(band_w, width, cstyle, cedges)
+    }
+}
+
+pub(super) fn vertical_justify_self_offset(
+    s: &BlockChildrenSetup,
+    cstyle: &ComputedStyle,
+    cedges: super::block_fc::BoxEdgesResolved,
+    frag_h: f32,
+) -> f32 {
+    use crate::css::AlignKeyword;
+    use crate::text_shaping::TextDirection;
+    let Some(cb_h) = s.align_h.filter(|_| s.is_vertical) else {
+        return 0.0;
+    };
+    if cstyle.margin_auto.top || cstyle.margin_auto.bottom {
+        return 0.0;
+    }
+    let free = cb_h - frag_h - cedges.v_margin();
+    if cstyle.justify_self.safe == Some(true) && free < 0.0 {
+        return 0.0;
+    }
+    let self_rev =
+        cstyle.writing_mode.is_inline_reversed() != (cstyle.direction == Some(TextDirection::Rtl));
+    match cstyle.justify_self.keyword {
+        AlignKeyword::Start | AlignKeyword::FlexStart | AlignKeyword::Baseline => {
+            if s.cb_inline_rev { free } else { 0.0 }
+        }
+        AlignKeyword::End | AlignKeyword::FlexEnd | AlignKeyword::LastBaseline => {
+            if s.cb_inline_rev { 0.0 } else { free }
+        }
+        AlignKeyword::SelfStart => {
+            if self_rev {
+                free
+            } else {
+                0.0
+            }
+        }
+        AlignKeyword::SelfEnd => {
+            if self_rev {
+                0.0
+            } else {
+                free
+            }
+        }
+        AlignKeyword::Center => free * 0.5,
+        AlignKeyword::Right => free,
+        _ => 0.0,
     }
 }
 
@@ -547,7 +724,7 @@ pub(super) fn emit_inline_layer(
         boxes,
         tree_inline_frags,
     );
-    emit_inline_run_boxes(
+    super::inline_text::emit_inline_run_boxes(
         &fragment.inline_runs,
         &inline_owned,
         dom,
@@ -565,116 +742,4 @@ pub(super) fn emit_inline_layer(
         paint_order,
         boxes,
     );
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(super) fn emit_inline_run_boxes(
-    runs: &[InlineRun],
-    inline_owned: &std::collections::HashSet<u32>,
-    dom: &SlabDom,
-    styles: &StyleMap,
-    default_style: &ComputedStyle,
-    abs_x: f32,
-    abs_y: f32,
-    my_slot: Option<u32>,
-    next_offset_parent: Option<u32>,
-    child_clip: Option<Rect>,
-    node_layer: HitLayer,
-    node_z: i32,
-    node_inert: bool,
-    node_sensitive: bool,
-    paint_order: &mut u32,
-    boxes: &mut Vec<LayoutBox>,
-) {
-    for run in runs {
-        let Some(tslot) = dom.get(run.slot_index) else {
-            continue;
-        };
-        if !matches!(tslot.kind, crate::dom::NodeKind::Text(_)) {
-            continue;
-        }
-        let tstyle = styles
-            .get(&run.slot_index)
-            .or_else(|| {
-                (tslot.parent != crate::dom::NO_NODE)
-                    .then(|| styles.get(&tslot.parent))
-                    .flatten()
-            })
-            .unwrap_or(default_style);
-        let run_bounds = Rect {
-            x: abs_x + run.x,
-            y: abs_y + run.y,
-            width: run.width,
-            height: run.height,
-        };
-        let run_inert = node_inert || has_dom_ancestor_inert_or_disabled(dom, run.slot_index);
-        let run_sensitive = node_sensitive || tstyle.webkit_text_security;
-        let mut text_parent_slot = my_slot;
-        if tslot.parent != crate::dom::NO_NODE
-            && Some(tslot.parent) != my_slot
-            && let Some(pslot) = dom.get(tslot.parent)
-            && matches!(pslot.kind, crate::dom::NodeKind::Element { .. })
-        {
-            if !inline_owned.contains(&tslot.parent) {
-                let pstyle = styles.get(&tslot.parent).unwrap_or(default_style);
-                boxes.push(LayoutBox {
-                    slot_index: tslot.parent,
-                    slot_generation: pslot.generation,
-                    parent_slot: my_slot,
-                    offset_parent_slot: next_offset_parent,
-                    bounds: run_bounds,
-                    clip_rect: child_clip,
-                    layer: node_layer,
-                    z_index: node_z,
-                    paint_order: *paint_order,
-                    visible: pstyle.visibility == Visibility::Visible,
-                    pointer_events_none: pstyle.pointer_events_none,
-                    is_text: false,
-                    is_pseudo: false,
-                    inert_or_disabled: run_inert,
-                    is_sensitive: run_sensitive,
-                    is_sticky: false,
-                    is_fixed: false,
-                    background: None,
-                    color: pstyle.color,
-                    border_color: None,
-                    border_width: 0.0,
-                    border_radius: 0.0,
-                    font_size: pstyle.font_size,
-                    opacity: pstyle.opacity,
-                    effects: None,
-                });
-                *paint_order = paint_order.saturating_add(1);
-            }
-            text_parent_slot = Some(tslot.parent);
-        }
-        boxes.push(LayoutBox {
-            slot_index: run.slot_index,
-            slot_generation: tslot.generation,
-            parent_slot: text_parent_slot,
-            offset_parent_slot: next_offset_parent,
-            bounds: run_bounds,
-            clip_rect: child_clip,
-            layer: node_layer,
-            z_index: node_z,
-            paint_order: *paint_order,
-            visible: tstyle.visibility == Visibility::Visible,
-            pointer_events_none: tstyle.pointer_events_none,
-            is_text: true,
-            is_pseudo: false,
-            inert_or_disabled: run_inert,
-            is_sensitive: run_sensitive,
-            is_sticky: false,
-            is_fixed: false,
-            background: None,
-            color: run.color.or(tstyle.color),
-            border_color: None,
-            border_width: 0.0,
-            border_radius: 0.0,
-            font_size: run.font_size,
-            opacity: run.opacity,
-            effects: None,
-        });
-        *paint_order = paint_order.saturating_add(1);
-    }
 }

@@ -2104,9 +2104,42 @@ mod tests {
     }
 
     /// Test viewer wrapper that sends `AckFrame` after every received frame, matching `sideband_bridge.rs`.
-    struct AckingViewerClient(TcpSidebandClient);
+    ///
+    /// Another task reads the packets, so a test can stop to wait in the middle of a frame.
+    struct AckingViewerClient {
+        packets: tokio::sync::mpsc::UnboundedReceiver<
+            Result<axp_browser_present::TcpSidebandPacket, axp_browser_present::PresentError>,
+        >,
+        writer: axp_browser_present::TcpSidebandWriter,
+    }
 
     impl AckingViewerClient {
+        fn start(client: TcpSidebandClient) -> Self {
+            let (mut reader, writer) = client.into_split();
+            let (sender, packets) = tokio::sync::mpsc::unbounded_channel();
+            tokio::spawn(async move {
+                loop {
+                    let packet = reader.recv_packet().await;
+                    let ended = packet.is_err();
+                    if sender.send(packet).is_err() || ended {
+                        return;
+                    }
+                }
+            });
+            Self { packets, writer }
+        }
+
+        async fn recv_packet(
+            &mut self,
+        ) -> Result<axp_browser_present::TcpSidebandPacket, axp_browser_present::PresentError>
+        {
+            self.packets.recv().await.unwrap_or_else(|| {
+                Err(axp_browser_present::PresentError::Io(
+                    "the window connection ended".to_owned(),
+                ))
+            })
+        }
+
         async fn recv_frame(
             &mut self,
         ) -> Result<
@@ -2115,12 +2148,12 @@ mod tests {
         > {
             let (meta, rgba) = loop {
                 if let axp_browser_present::TcpSidebandPacket::Frame(meta, rgba) =
-                    self.0.recv_packet().await?
+                    self.recv_packet().await?
                 {
                     break (meta, rgba);
                 }
             };
-            self.0
+            self.writer
                 .send_input(&ViewerInputEvent::AckFrame {
                     frame_id: meta.frame_id,
                 })
@@ -2132,7 +2165,7 @@ mod tests {
             &mut self,
             event: &ViewerInputEvent,
         ) -> Result<(), axp_browser_present::PresentError> {
-            self.0.send_input(event).await
+            self.writer.send_input(event).await
         }
 
         async fn click_at(
@@ -2272,7 +2305,7 @@ mod tests {
             shutdown_rx,
         );
 
-        let client = AckingViewerClient(
+        let client = AckingViewerClient::start(
             TcpSidebandClient::connect_authenticated(sideband_addr, &endpoints.surface_token)
                 .await
                 .expect("connect viewer"),
@@ -2432,7 +2465,7 @@ mod tests {
         let copied = tokio::time::timeout(Duration::from_secs(10), async {
             let (mut copied, mut parts) = (String::new(), 0);
             loop {
-                let packet = h.client.0.recv_packet().await.expect("packet");
+                let packet = h.client.recv_packet().await.expect("packet");
                 if let axp_browser_present::TcpSidebandPacket::Event(
                     axp_browser_proto::HostEvent::TextCopied { text, is_last, .. },
                 ) = packet
@@ -2468,7 +2501,7 @@ mod tests {
         h.client.click_at(20, 20).await.expect("click");
         let copied = tokio::time::timeout(Duration::from_secs(10), async {
             loop {
-                let packet = h.client.0.recv_packet().await.expect("packet");
+                let packet = h.client.recv_packet().await.expect("packet");
                 if let axp_browser_present::TcpSidebandPacket::Event(
                     axp_browser_proto::HostEvent::TextCopied { text, .. },
                 ) = packet
@@ -2505,7 +2538,7 @@ mod tests {
         }
         let menu = tokio::time::timeout(Duration::from_secs(10), async {
             loop {
-                let packet = h.client.0.recv_packet().await.expect("packet");
+                let packet = h.client.recv_packet().await.expect("packet");
                 if let axp_browser_present::TcpSidebandPacket::Event(
                     axp_browser_proto::HostEvent::PageMenuRequested { menu, .. },
                 ) = packet
@@ -2542,7 +2575,7 @@ mod tests {
         let found = tokio::time::timeout(Duration::from_secs(10), async {
             let mut selected = None;
             loop {
-                let packet = h.client.0.recv_packet().await.expect("packet");
+                let packet = h.client.recv_packet().await.expect("packet");
                 match packet {
                     axp_browser_present::TcpSidebandPacket::Event(HostEvent::TextCopied {
                         text,
@@ -2616,7 +2649,7 @@ mod tests {
         h.ctrl_tx.send(reload).await.expect("reload");
         let question = tokio::time::timeout(Duration::from_secs(10), async {
             loop {
-                let packet = h.client.0.recv_packet().await.expect("packet");
+                let packet = h.client.recv_packet().await.expect("packet");
                 if let axp_browser_present::TcpSidebandPacket::Event(
                     axp_browser_proto::HostEvent::FormResendNeeded {
                         tab_id,

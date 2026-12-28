@@ -1,13 +1,33 @@
 //! Table and replaced-element metadata extraction during [`BoxTree`] construction.
 
 use crate::css::{ComputedStyle, Length, StyleMap};
-use crate::dom::{NodeSlot, SlabDom};
+use crate::dom::{NO_NODE, NodeSlot, SlabDom};
 use crate::images::DecodedImageCache;
 
 use super::tree::{
     BoxId, BoxKind, BoxTree, FormattingContext, ReplacedKind, ReplacedMeta, TableCellMeta,
     TableColSpec, TableSectionKind,
 };
+
+/// Return `true` when `slot`/`style` represents a table column group (`<colgroup>` or `display: table-column-group`).
+pub(super) fn is_table_col_group(slot: &NodeSlot, style: Option<&ComputedStyle>) -> bool {
+    match style.and_then(|s| s.display_computed.as_deref()) {
+        Some("table-column-group") => true,
+        Some(_) => false,
+        None => slot
+            .tag()
+            .is_some_and(|t| t.eq_ignore_ascii_case("colgroup")),
+    }
+}
+
+/// Return `true` when `slot`/`style` represents a table column (`<col>` or `display: table-column`).
+pub(super) fn is_table_col(slot: &NodeSlot, style: Option<&ComputedStyle>) -> bool {
+    match style.and_then(|s| s.display_computed.as_deref()) {
+        Some("table-column") => true,
+        Some(_) => false,
+        None => slot.tag().is_some_and(|t| t.eq_ignore_ascii_case("col")),
+    }
+}
 
 /// Collect `<col>` and `<colgroup>` column specs into the nearest enclosing `<table>` box.
 pub(super) fn collect_table_col_specs(
@@ -23,31 +43,84 @@ pub(super) fn collect_table_col_specs(
     let Some(slot) = dom.get(slot_idx) else {
         return;
     };
-    let is_colgroup = slot
-        .tag()
-        .is_some_and(|t| t.eq_ignore_ascii_case("colgroup"));
-    if is_colgroup && !slot.children.is_empty() {
+    let table_slot = tree.get(table_id).and_then(|n| n.dom_slot);
+    let is_colgroup = is_table_col_group(slot, styles.get(&slot_idx));
+    if is_colgroup {
+        let mut saw_col = false;
         for &child in &slot.children {
             if let Some(cs) = dom.get(child)
-                && cs.tag().is_some_and(|t| t.eq_ignore_ascii_case("col"))
+                && is_table_col(cs, styles.get(&child))
             {
-                let spec = col_spec_from_slot(cs, styles.get(&child));
+                saw_col = true;
+                let zoom = effective_col_zoom(dom, child, styles, table_slot);
+                let spec = col_spec_from_slot(cs, styles.get(&child), zoom);
                 tree.table_cols.entry(table_id.0).or_default().push(spec);
             }
         }
+        if saw_col {
+            return;
+        }
+    }
+    if !is_colgroup
+        && slot.parent != NO_NODE
+        && let Some(parent_slot) = dom.get(slot.parent)
+        && is_table_col_group(parent_slot, styles.get(&slot.parent))
+    {
         return;
     }
-    let spec = col_spec_from_slot(slot, styles.get(&slot_idx));
+    let zoom = effective_col_zoom(dom, slot_idx, styles, table_slot);
+    let spec = col_spec_from_slot(slot, styles.get(&slot_idx), zoom);
     tree.table_cols.entry(table_id.0).or_default().push(spec);
 }
 
-fn col_spec_from_slot(slot: &NodeSlot, style: Option<&ComputedStyle>) -> TableColSpec {
+fn parse_zoom_factor(style: Option<&ComputedStyle>) -> f32 {
+    let Some(raw) = style
+        .and_then(|s| s.computed_colors.as_deref())
+        .and_then(|m| m.get("zoom"))
+    else {
+        return 1.0;
+    };
+    raw.trim()
+        .parse::<f32>()
+        .ok()
+        .filter(|v| v.is_finite() && *v >= 0.0)
+        .unwrap_or(1.0)
+}
+
+fn effective_col_zoom(
+    dom: &SlabDom,
+    slot_idx: u32,
+    styles: &StyleMap,
+    table_slot: Option<u32>,
+) -> f32 {
+    let mut zoom = 1.0f32;
+    let mut cursor = slot_idx;
+    let mut steps = 0usize;
+    while cursor != NO_NODE && steps < 64 {
+        steps += 1;
+        zoom *= parse_zoom_factor(styles.get(&cursor));
+        if table_slot == Some(cursor) {
+            break;
+        }
+        let Some(node) = dom.get(cursor) else {
+            break;
+        };
+        cursor = node.parent;
+    }
+    if zoom.is_finite() && zoom >= 0.0 {
+        zoom
+    } else {
+        1.0
+    }
+}
+
+fn col_spec_from_slot(slot: &NodeSlot, style: Option<&ComputedStyle>, zoom: f32) -> TableColSpec {
     let span = slot
         .attr("span")
         .and_then(|s| s.trim().parse::<u32>().ok())
         .map_or(1, |v| v.clamp(1, 1000));
     let css_w = style.map_or(Length::Auto, |s| s.width);
-    let width = if css_w != Length::Auto {
+    let raw_width = if css_w != Length::Auto {
         css_w
     } else if let Some(raw) = slot.attr("width") {
         let trimmed = raw.trim();
@@ -64,7 +137,13 @@ fn col_spec_from_slot(slot: &NodeSlot, style: Option<&ComputedStyle>) -> TableCo
     } else {
         Length::Auto
     };
-    TableColSpec { span, width }
+    let width = match raw_width {
+        Length::Px(px) if px.is_finite() && (zoom - 1.0).abs() > 1e-6 => {
+            Length::Px((px * zoom).max(0.0))
+        }
+        other => other,
+    };
+    TableColSpec { span, width, zoom }
 }
 
 /// Record `<option>` label texts inside a `<select>` box for intrinsic width sizing.

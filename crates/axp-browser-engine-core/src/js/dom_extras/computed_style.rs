@@ -968,6 +968,47 @@ mod tests {
     }
 
     #[test]
+    fn get_computed_style_insets_auto_after_pixels() {
+        let html = r#"<!doctype html><html><head><style>
+            #fixed { position: absolute; width: 344px; height: 172px; padding: 64px 128px; border-width: 128px 256px; border-style: solid; margin: 256px 512px; transform: scale(1); visibility: hidden; }
+            #cb { position: relative; width: 368px; height: 184px; padding: 8px 16px; border-width: 16px 32px; border-style: solid; margin: 32px 64px; }
+            #inflow { width: 200px; height: 100px; padding: 1px 2px; border-width: 2px 4px; border-style: solid; margin: 4px 8px; }
+        </style></head><body>
+            <div id="fixed"><div id="cb"><div id="inflow"><div id="test"></div></div></div></div>
+        </body></html>"#;
+        let (mut realm, _state) = setup_realm(html);
+        let out = realm
+            .eval(
+                r#"
+                var t = document.getElementById("test");
+                var cb = document.getElementById("cb");
+                function probe(touchCb) {
+                    var res = [];
+                    function run(decls) {
+                        t.style.cssText = "position: absolute; " + decls;
+                        if (touchCb) cb.style.cssText = "";
+                        var cs = getComputedStyle(t);
+                        res.push(cs.top + "," + cs.bottom);
+                        t.style.cssText = "";
+                        if (touchCb) cb.style.cssText = "";
+                    }
+                    run("top: 1px; left: 2px; bottom: 3px; right: 4px;");
+                    run("top: auto; left: auto; bottom: 3px; right: 4px;");
+                    run("top: 1px; left: 2px; bottom: auto; right: auto;");
+                    run("top: auto; left: auto; bottom: auto; right: auto;");
+                    return res.join("|");
+                }
+                "noCb=" + probe(false) + " withCb=" + probe(true);
+                "#,
+            )
+            .unwrap();
+        assert_eq!(
+            realm.format_value(out),
+            "noCb=1px,3px|197px,3px|1px,199px|15px,185px withCb=1px,3px|197px,3px|1px,199px|15px,185px"
+        );
+    }
+
+    #[test]
     fn get_computed_style_supports_in_operator_for_css_properties() {
         let html = r#"<!doctype html><html><body><div id="t"></div></body></html>"#;
         let (mut realm, _state) = setup_realm(html);
