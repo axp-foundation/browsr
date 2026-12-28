@@ -3,7 +3,7 @@
 use crate::css::compose_affine;
 use std::sync::Arc;
 
-use crate::css::{ComputedStyle, Length, Position, StyleMap};
+use crate::css::{AlignKeyword, ComputedStyle, FlexDirection, Length, Position, StyleMap};
 #[cfg(test)]
 use crate::layout::tree::Rect;
 use crate::text_shaping::TextDirection;
@@ -339,6 +339,77 @@ pub(super) fn is_abs_containing_block(style: &ComputedStyle) -> bool {
         || !style.transform.is_identity()
 }
 
+/// Compute the static position `(static_x, static_y)` in border-box coordinates for a direct
+/// out-of-flow child of a flex or grid container (CSS Flexbox §4.1 / CSS Grid §9.1).
+pub(super) fn resolve_flex_grid_oof_static_pos(
+    container_style: &ComputedStyle,
+    child_style: &ComputedStyle,
+    is_grid: bool,
+    border_box_w: f32,
+    border_box_h: f32,
+    edges: BoxEdgesResolved,
+) -> (f32, f32) {
+    let content_x0 = edges.border[3] + edges.padding[3];
+    let content_y0 = edges.border[0] + edges.padding[0];
+    let content_w = (border_box_w - edges.h_bp()).max(0.0);
+    let content_h = (border_box_h - edges.v_bp()).max(0.0);
+
+    let justify = container_style.justify_content.keyword;
+    let cross = if child_style.align_self.keyword != AlignKeyword::Auto {
+        child_style.align_self.keyword
+    } else {
+        container_style.align_items.keyword
+    };
+
+    if is_grid {
+        return (
+            content_x0 + align_static_offset(justify, content_w, false),
+            content_y0 + align_static_offset(cross, content_h, false),
+        );
+    }
+
+    match container_style.flex_direction {
+        FlexDirection::Row => (
+            content_x0 + align_static_offset(justify, content_w, false),
+            content_y0 + align_static_offset(cross, content_h, false),
+        ),
+        FlexDirection::RowReverse => (
+            content_x0 + align_static_offset(justify, content_w, true),
+            content_y0 + align_static_offset(cross, content_h, false),
+        ),
+        FlexDirection::Column => (
+            content_x0 + align_static_offset(cross, content_w, false),
+            content_y0 + align_static_offset(justify, content_h, false),
+        ),
+        FlexDirection::ColumnReverse => (
+            content_x0 + align_static_offset(cross, content_w, false),
+            content_y0 + align_static_offset(justify, content_h, true),
+        ),
+    }
+}
+
+fn align_static_offset(kw: AlignKeyword, content_size: f32, reverse_flex: bool) -> f32 {
+    match kw {
+        AlignKeyword::Normal | AlignKeyword::FlexStart => {
+            if reverse_flex {
+                content_size
+            } else {
+                0.0
+            }
+        }
+        AlignKeyword::FlexEnd => {
+            if reverse_flex {
+                0.0
+            } else {
+                content_size
+            }
+        }
+        AlignKeyword::End | AlignKeyword::Right | AlignKeyword::SelfEnd => content_size,
+        AlignKeyword::Center => content_size * 0.5,
+        _ => 0.0,
+    }
+}
+
 /// Shift `entry`'s recorded static position by `(dx, dy)` when propagating up to an ancestor.
 pub(super) fn shift_oof_entries(entries: &mut [OutOfFlowEntry], dx: f32, dy: f32) {
     for entry in entries {
@@ -472,5 +543,151 @@ fn place_float_child(
         x: content_x0 + fx + cedges.margin[3],
         y: content_y0 + fy + cedges.margin[0],
         fragment: Arc::new(frag),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::css::compute_styles;
+    use crate::dom::parse_html_chunked;
+    use crate::layout::Viewport;
+    use crate::layout::box_tree::{
+        ConstraintSpace, FormattingContext, build_box_tree, fragment_to_layout_tree,
+        layout_box_tree,
+    };
+
+    fn layout_html(html: &str) -> (crate::dom::SlabDom, crate::layout::LayoutTree) {
+        let dom = parse_html_chunked(html);
+        let styles = compute_styles(&dom);
+        let box_tree = build_box_tree(&dom, &styles);
+        let viewport = Viewport {
+            width: 400.0,
+            height: 300.0,
+            scroll_x: 0.0,
+            scroll_y: 0.0,
+        };
+        let placed =
+            layout_box_tree(&box_tree, &styles, ConstraintSpace::from_viewport(viewport)).unwrap();
+        let layout = fragment_to_layout_tree(&box_tree, &placed, &dom, &styles, viewport);
+        (dom, layout)
+    }
+
+    fn slot_by_id(dom: &crate::dom::SlabDom, id: &str) -> u32 {
+        dom.iter_slots()
+            .find(|s| s.attr("id") == Some(id))
+            .map(|s| s.slot_index)
+            .unwrap()
+    }
+
+    #[test]
+    fn flex_direct_oof_static_position_respects_direction_alignment_and_padding() {
+        let html = r#"<!doctype html><html><body style="margin:0">
+            <div id="row" style="position:relative;display:flex;justify-content:center;align-items:center;padding:10px;border:2px solid black;width:100px;height:60px;box-sizing:content-box">
+                <span id="row_abs" style="position:absolute;width:1px;height:1px"></span>
+            </div>
+            <div id="rowrev" style="position:relative;display:flex;flex-direction:row-reverse;justify-content:flex-start;align-items:flex-end;width:100px;height:40px">
+                <span id="rowrev_abs" style="position:absolute;width:1px;height:1px"></span>
+            </div>
+            <div id="col" style="position:relative;display:flex;flex-direction:column;justify-content:flex-end;align-items:center;width:80px;height:50px">
+                <span id="col_abs" style="position:absolute;width:1px;height:1px;align-self:flex-start"></span>
+            </div>
+            <div id="colrev" style="position:relative;display:flex;flex-direction:column-reverse;justify-content:flex-start;align-items:flex-end;width:80px;height:50px">
+                <span id="colrev_abs" style="position:absolute;width:1px;height:1px"></span>
+            </div>
+        </body></html>"#;
+        let (dom, layout) = layout_html(html);
+
+        let row = layout.get(slot_by_id(&dom, "row")).unwrap();
+        let row_abs = layout.get(slot_by_id(&dom, "row_abs")).unwrap();
+        assert!((row_abs.bounds.x - (row.bounds.x + 12.0 + 50.0)).abs() < 0.5);
+        assert!((row_abs.bounds.y - (row.bounds.y + 12.0 + 30.0)).abs() < 0.5);
+
+        let rowrev = layout.get(slot_by_id(&dom, "rowrev")).unwrap();
+        let rowrev_abs = layout.get(slot_by_id(&dom, "rowrev_abs")).unwrap();
+        assert!((rowrev_abs.bounds.x - (rowrev.bounds.x + 100.0)).abs() < 0.5);
+        assert!((rowrev_abs.bounds.y - (rowrev.bounds.y + 40.0)).abs() < 0.5);
+
+        let col = layout.get(slot_by_id(&dom, "col")).unwrap();
+        let col_abs = layout.get(slot_by_id(&dom, "col_abs")).unwrap();
+        assert!((col_abs.bounds.x - col.bounds.x).abs() < 0.5);
+        assert!((col_abs.bounds.y - (col.bounds.y + 50.0)).abs() < 0.5);
+
+        let colrev = layout.get(slot_by_id(&dom, "colrev")).unwrap();
+        let colrev_abs = layout.get(slot_by_id(&dom, "colrev_abs")).unwrap();
+        assert!((colrev_abs.bounds.x - (colrev.bounds.x + 80.0)).abs() < 0.5);
+        assert!((colrev_abs.bounds.y - (colrev.bounds.y + 50.0)).abs() < 0.5);
+    }
+
+    #[test]
+    fn grid_direct_oof_static_position_respects_alignment() {
+        let html = r#"<!doctype html><html><body style="margin:0">
+            <div id="grid" style="position:relative;display:grid;justify-content:end;align-items:center;padding:5px;width:120px;height:80px;box-sizing:content-box">
+                <span id="abs" style="position:absolute;width:1px;height:1px"></span>
+            </div>
+        </body></html>"#;
+        let (dom, layout) = layout_html(html);
+        let grid = layout.get(slot_by_id(&dom, "grid")).unwrap();
+        let abs = layout.get(slot_by_id(&dom, "abs")).unwrap();
+        assert!((abs.bounds.x - (grid.bounds.x + 5.0 + 120.0)).abs() < 0.5);
+        assert!((abs.bounds.y - (grid.bounds.y + 5.0 + 40.0)).abs() < 0.5);
+    }
+
+    #[test]
+    fn button_with_children_preserves_oof_and_flex_display_uses_flex_fc() {
+        let html = r#"<!doctype html><html><body style="margin:0">
+            <button id="rel_btn" style="position:relative;padding:6px;border:0;width:80px;height:40px">
+                <span id="btn_abs" style="position:absolute;width:1px;height:1px">sr</span>
+            </button>
+            <div id="outer" style="position:relative;padding:10px">
+                <button id="stat_btn" style="padding:4px;border:0">
+                    <span id="stat_abs" style="position:absolute;width:1px;height:1px">sr</span>
+                </button>
+            </div>
+            <button id="flex_btn" style="display:flex;justify-content:center;align-items:center;width:100px;height:50px;padding:0;border:0">
+                <span id="flex_abs" style="position:absolute;width:1px;height:1px">sr</span>
+            </button>
+        </body></html>"#;
+        let dom = parse_html_chunked(html);
+        let styles = compute_styles(&dom);
+        let box_tree = build_box_tree(&dom, &styles);
+
+        let flex_btn_slot = slot_by_id(&dom, "flex_btn");
+        let flex_node = (0..box_tree.len() as u32)
+            .filter_map(|i| box_tree.get(crate::layout::box_tree::BoxId(i)))
+            .find(|n| n.dom_slot == Some(flex_btn_slot))
+            .unwrap();
+        assert_eq!(flex_node.formatting_context, FormattingContext::Flex);
+
+        let viewport = Viewport {
+            width: 400.0,
+            height: 300.0,
+            scroll_x: 0.0,
+            scroll_y: 0.0,
+        };
+        let placed =
+            layout_box_tree(&box_tree, &styles, ConstraintSpace::from_viewport(viewport)).unwrap();
+        let layout = fragment_to_layout_tree(&box_tree, &placed, &dom, &styles, viewport);
+
+        assert!(layout.get(slot_by_id(&dom, "btn_abs")).is_some());
+        assert!(layout.get(slot_by_id(&dom, "stat_abs")).is_some());
+        let flex_btn = layout.get(flex_btn_slot).unwrap();
+        let flex_abs = layout.get(slot_by_id(&dom, "flex_abs")).unwrap();
+        assert!((flex_abs.bounds.x - (flex_btn.bounds.x + 50.0)).abs() < 0.5);
+        assert!((flex_abs.bounds.y - (flex_btn.bounds.y + 25.0)).abs() < 0.5);
+    }
+
+    #[test]
+    fn inline_oof_static_position_tracks_cursor_and_line() {
+        let html = r#"<!doctype html><html><body style="margin:0">
+            <div id="c" style="position:relative;padding:8px;width:400px;font-size:16px">
+                <span id="lead" style="display:inline-block;width:60px;height:16px"></span><span id="abs1" style="position:absolute;width:1px;height:1px"></span>
+            </div>
+        </body></html>"#;
+        let (dom, layout) = layout_html(html);
+        let c = layout.get(slot_by_id(&dom, "c")).unwrap();
+        let lead = layout.get(slot_by_id(&dom, "lead")).unwrap();
+        let abs1 = layout.get(slot_by_id(&dom, "abs1")).unwrap();
+        assert!((abs1.bounds.x - (lead.bounds.x + lead.bounds.width)).abs() < 0.5);
+        assert!((abs1.bounds.y - (c.bounds.y + 8.0)).abs() < 0.5);
     }
 }

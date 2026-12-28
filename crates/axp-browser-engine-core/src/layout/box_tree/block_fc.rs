@@ -15,7 +15,7 @@ use super::positioned_fc::{
     OutOfFlowEntry, is_abs_containing_block, layout_out_of_flow_box, padding_box_rect,
     place_and_record_float,
 };
-use super::replaced_fc::{apply_aspect_ratio_to_block, layout_replaced_box};
+use super::replaced_fc::apply_aspect_ratio_to_block;
 pub use super::sizing::FontContext;
 pub(super) use super::sizing::{BoxEdgesResolved, resolve_edges};
 use super::sizing::{
@@ -282,12 +282,22 @@ pub(super) fn layout_block_box_inner_cached(
     let edges = resolve_edges(style, space);
     let oof_before = parent_oof.len();
     if node.formatting_context == FormattingContext::Replaced || node.kind == BoxKind::Replaced {
-        let frag =
-            layout_replaced_box(tree, box_id, style, edges, styles, space, fonts, known_size);
-        if let Some(fc) = cache {
-            let _ = fc.store(box_id, space, known_size, frag.clone());
-        }
-        return frag;
+        return super::replaced_fc::layout_replaced_with_oof(
+            tree,
+            box_id,
+            style,
+            edges,
+            styles,
+            space,
+            fonts,
+            known_size,
+            compute_size_only,
+            parent_floats,
+            parent_oof,
+            oof_before,
+            cache,
+            memo,
+        );
     }
     let (content_w, is_auto_w, explicit_h, border_box_w) = resolve_block_dimensions(
         tree, box_id, style, edges, styles, space, fonts, known_size, memo,
@@ -385,6 +395,7 @@ fn layout_inline_children(
     let saved_origin = (!is_bfc && (content_x0 != 0.0 || content_y0 != 0.0))
         .then(|| floats.push_origin(content_x0, content_y0));
     let inline_space = space.for_child(content_w, explicit_h);
+    let oof_start = local_oof.len();
     let mut f = layout_inline_box_with_memo(
         tree,
         box_id,
@@ -399,6 +410,11 @@ fn layout_inline_children(
         floats.pop_origin(prev);
     }
     if content_x0 != 0.0 || content_y0 != 0.0 {
+        super::positioned_fc::shift_oof_entries(
+            &mut local_oof[oof_start..],
+            content_x0,
+            content_y0,
+        );
         for run in &mut f.inline_runs {
             run.x += content_x0;
             run.y += content_y0;
@@ -495,7 +511,7 @@ fn layout_bfc_or_inline_fragment(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn flush_deferred_oof(
+pub(super) fn flush_deferred_oof(
     tree: &BoxTree,
     frag: &mut Fragment,
     local_oof: Vec<OutOfFlowEntry>,

@@ -124,6 +124,9 @@ pub(super) enum InlineItem {
         margin_left: f32,
         vertical_align: VerticalAlign,
     },
+    OofPlaceholder {
+        oof_idx: usize,
+    },
 }
 
 impl InlineItem {
@@ -138,12 +141,13 @@ impl InlineItem {
                 margin_right,
                 ..
             } => fragment.width + margin_left + margin_right,
+            Self::OofPlaceholder { .. } => 0.0,
         }
     }
 
     pub(super) fn height(&self) -> f32 {
         match self {
-            Self::Open(_) | Self::Close(_) => 0.0,
+            Self::Open(_) | Self::Close(_) | Self::OofPlaceholder { .. } => 0.0,
             Self::Text { line_height, .. } => *line_height,
             Self::Atomic {
                 fragment,
@@ -169,7 +173,10 @@ impl InlineItem {
     }
 
     pub(super) fn is_boundary_token(&self) -> bool {
-        matches!(self, Self::Open(_) | Self::Close(_))
+        matches!(
+            self,
+            Self::Open(_) | Self::Close(_) | Self::OofPlaceholder { .. }
+        )
     }
 }
 
@@ -260,7 +267,9 @@ pub(super) fn compute_line_baseline_y(items: &[InlineItem], line_y: f32, line_h:
                 saw_ascent = true;
                 margin_top + fragment.baseline.unwrap_or(fragment.height)
             }
-            InlineItem::Atomic { .. } | InlineItem::Close(_) => 0.0,
+            InlineItem::Atomic { .. }
+            | InlineItem::Close(_)
+            | InlineItem::OofPlaceholder { .. } => 0.0,
         };
         acc.max(a)
     });
@@ -689,6 +698,7 @@ pub(super) fn line_has_content(items: &[InlineItem]) -> bool {
     items.iter().any(|it| match it {
         InlineItem::Text { .. } | InlineItem::Atomic { .. } => true,
         InlineItem::Open(_) | InlineItem::Close(_) => it.advance() > 0.0,
+        InlineItem::OofPlaceholder { .. } => false,
     })
 }
 

@@ -6,9 +6,56 @@
 use crate::css::ObjectFit;
 use crate::css::{ComputedStyle, Display, Length, StyleMap, eval_calc};
 
-use super::block_fc::{BoxEdgesResolved, FontContext};
+use super::block_fc::{BoxEdgesResolved, FontContext, flush_deferred_oof};
 use super::fc::{AvailableSize, ConstraintSpace, FloatSpace, Fragment, SizingMode};
+use super::memo::LayoutMemo;
+use super::positioned_fc::{OutOfFlowEntry, shift_oof_entries};
 use super::tree::{BoxId, BoxTree, ReplacedKind, ReplacedMeta};
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn layout_replaced_with_oof(
+    tree: &BoxTree,
+    box_id: BoxId,
+    style: &ComputedStyle,
+    edges: BoxEdgesResolved,
+    styles: &StyleMap,
+    space: ConstraintSpace,
+    fonts: FontContext<'_>,
+    known_size: Option<(Option<f32>, Option<f32>)>,
+    compute_size_only: bool,
+    parent_floats: &FloatSpace,
+    parent_oof: &mut Vec<OutOfFlowEntry>,
+    oof_before: usize,
+    cache: Option<&mut super::cache::FragmentCache>,
+    memo: &mut LayoutMemo,
+) -> Fragment {
+    let mut local_oof = Vec::new();
+    let mut frag = layout_replaced_box(
+        tree,
+        box_id,
+        style,
+        edges,
+        styles,
+        space,
+        fonts,
+        known_size,
+        &mut local_oof,
+        memo,
+    );
+    if !compute_size_only {
+        flush_deferred_oof(
+            tree, &mut frag, local_oof, style, edges, styles, space, fonts, parent_oof, memo,
+        );
+    }
+    if !compute_size_only
+        && parent_oof.len() == oof_before
+        && parent_floats.is_empty()
+        && let Some(fc) = cache
+    {
+        let _ = fc.store(box_id, space, known_size, frag.clone());
+    }
+    frag
+}
 
 /// Default fallback width for replaced elements without natural dimensions.
 const DEFAULT_REPLACED_WIDTH: f32 = 300.0;
@@ -97,13 +144,15 @@ pub(super) fn layout_replaced_box(
     space: ConstraintSpace,
     fonts: FontContext<'_>,
     known_size: Option<(Option<f32>, Option<f32>)>,
+    out_oof: &mut Vec<OutOfFlowEntry>,
+    memo: &mut LayoutMemo,
 ) -> Fragment {
     let meta = tree.replaced_meta(box_id).copied();
 
     // `<button>` containing children shrinks to fit its content when CSS width/height are auto.
     if meta.is_some_and(|m| m.kind == ReplacedKind::Button) && !tree.children(box_id).is_empty() {
         return layout_button_with_children(
-            tree, box_id, style, edges, styles, space, fonts, known_size,
+            tree, box_id, style, edges, styles, space, fonts, known_size, out_oof, memo,
         );
     }
 
@@ -375,6 +424,8 @@ fn layout_button_with_children(
     space: ConstraintSpace,
     fonts: FontContext<'_>,
     known_size: Option<(Option<f32>, Option<f32>)>,
+    out_oof: &mut Vec<OutOfFlowEntry>,
+    memo: &mut LayoutMemo,
 ) -> Fragment {
     let css_w = match known_size {
         Some((Some(kw), _)) => Some((kw - edges.h_bp()).max(0.0)),
@@ -408,8 +459,17 @@ fn layout_button_with_children(
         sizing_mode: SizingMode::Normal,
         viewport: space.viewport,
     };
-    let mut inner =
-        super::inline_fc::layout_inline_box(tree, box_id, styles, inner_space, &mut floats, fonts);
+    let mut local_oof = Vec::new();
+    let mut inner = super::inline_fc::layout_inline_box_with_memo(
+        tree,
+        box_id,
+        styles,
+        inner_space,
+        &mut floats,
+        fonts,
+        &mut local_oof,
+        memo,
+    );
     let content_h = css_h.unwrap_or(inner.height.max(0.0));
     let pad_x = edges.border[3] + edges.padding[3];
     let pad_y = edges.border[0] + edges.padding[0];
@@ -429,7 +489,9 @@ fn layout_button_with_children(
             ifrag.rect.x += ox;
             ifrag.rect.y += oy;
         }
+        shift_oof_entries(&mut local_oof, ox, oy);
     }
+    out_oof.extend(local_oof);
     let width = content_w + edges.h_bp();
     let height = content_h + edges.v_bp();
     Fragment {

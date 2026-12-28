@@ -485,6 +485,22 @@ fn flush_anon_block(tree: &mut BoxTree, run: &mut Vec<BoxId>, out: &mut Vec<BoxI
     if run.is_empty() {
         return;
     }
+    let has_float = run
+        .iter()
+        .any(|&cid| tree.get(cid).is_some_and(|n| n.float != Float::None));
+    let has_non_float_inline = run.iter().any(|&cid| {
+        tree.get(cid)
+            .is_some_and(|n| n.float == Float::None && !is_whitespace_text(n))
+    });
+    if has_float && !has_non_float_inline {
+        for &cid in run.iter() {
+            if tree.get(cid).is_some_and(|n| n.float != Float::None) {
+                out.push(cid);
+            }
+        }
+        run.clear();
+        return;
+    }
     let anon = LayoutBoxNode {
         dom_slot: None,
         slot_generation: 0,
@@ -642,7 +658,15 @@ fn classify_element(
     tag: &str,
     style: Option<&ComputedStyle>,
 ) -> (BoxKind, FormattingContext, bool, Option<Position>, Float) {
-    if is_replaced_tag(tag) {
+    let is_flex_or_grid_button = tag.eq_ignore_ascii_case("button")
+        && style.is_some_and(|s| {
+            matches!(s.display, Display::Flex | Display::Grid)
+                || matches!(
+                    s.display_computed.as_deref(),
+                    Some("flex" | "inline-flex" | "grid" | "inline-grid")
+                )
+        });
+    if is_replaced_tag(tag) && !is_flex_or_grid_button {
         let is_block_outer = style.is_some_and(|s| {
             matches!(
                 s.display_computed.as_deref(),

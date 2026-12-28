@@ -126,6 +126,7 @@ pub(super) fn layout_inline_box_with_memo(
             is_rtl,
             default_lh,
             floats,
+            out_oof,
         )
     };
     attach_inline_floats(&mut frag, out_floats);
@@ -175,12 +176,14 @@ fn collect_inline_items(
         };
         let Some(cnode) = tree.get(cid) else { continue };
         if let Some(pos) = cnode.out_of_flow {
+            let oof_idx = out_oof.len();
             out_oof.push(OutOfFlowEntry {
                 box_id: cid,
                 position: pos,
                 static_x: 0.0,
                 static_y: 0.0,
             });
+            out.push(InlineItem::OofPlaceholder { oof_idx });
             continue;
         }
         let cstyle = if cnode.pseudo.is_some() {
@@ -620,6 +623,7 @@ fn break_into_lines(
     lines
 }
 
+#[allow(clippy::too_many_arguments)]
 fn place_lines(
     lines: Vec<LineBox>,
     avail_w: f32,
@@ -628,6 +632,7 @@ fn place_lines(
     is_rtl: bool,
     default_lh: f32,
     _floats: &FloatSpace,
+    out_oof: &mut [OutOfFlowEntry],
 ) -> Fragment {
     let mut placed_children = Vec::new();
     let mut inline_runs = Vec::new();
@@ -649,6 +654,7 @@ fn place_lines(
             &mut inline_runs,
             &mut placed_children,
             &mut tracker,
+            out_oof,
         );
         if first_baseline.is_none() {
             first_baseline = baseline;
@@ -682,6 +688,7 @@ fn place_single_line(
     inline_runs: &mut Vec<InlineRun>,
     placed_children: &mut Vec<PlacedChild>,
     tracker: &mut InlineSpanTracker,
+    out_oof: &mut [OutOfFlowEntry],
 ) -> (f32, f32, Option<f32>) {
     let indent = if line.has_indent { text_indent } else { 0.0 };
     let band_w = (line.right_edge - line.left_edge - indent).max(0.0);
@@ -771,6 +778,12 @@ fn place_single_line(
                     y,
                     fragment: Arc::new(fragment),
                 });
+            }
+            InlineItem::OofPlaceholder { oof_idx } => {
+                if let Some(entry) = out_oof.get_mut(oof_idx) {
+                    entry.static_x = x;
+                    entry.static_y = line.y;
+                }
             }
         }
     }

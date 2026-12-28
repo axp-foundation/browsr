@@ -28,7 +28,7 @@ use super::block_fc::{BoxEdgesResolved, FontContext, layout_block_box_with_known
 use super::cache::FragmentCache;
 use super::fc::{AvailableSize, ConstraintSpace, FloatSpace, Fragment, PlacedChild, SizingMode};
 use super::memo::LayoutMemo;
-use super::positioned_fc::{OutOfFlowEntry, shift_oof_entries};
+use super::positioned_fc::{OutOfFlowEntry, resolve_flex_grid_oof_static_pos, shift_oof_entries};
 use super::tree::{BoxId, BoxKind, BoxTree, FormattingContext};
 
 /// Threshold above which `BoxTreeTaffyAdapter` allocates a `HashMap` for child lookup.
@@ -286,6 +286,8 @@ impl<'a, 'f, 'c, 'm> BoxTreeTaffyAdapter<'a, 'f, 'c, 'm> {
         mut self,
         output: LayoutOutput,
         run_mode: RunMode,
+        edges: BoxEdgesResolved,
+        is_grid: bool,
         parent_oof: &mut Vec<OutOfFlowEntry>,
     ) -> Fragment {
         if run_mode == RunMode::ComputeSize {
@@ -302,7 +304,7 @@ impl<'a, 'f, 'c, 'm> BoxTreeTaffyAdapter<'a, 'f, 'c, 'm> {
                 children: Vec::new(),
             };
         }
-        parent_oof.append(&mut self.direct_oof);
+        self.resolve_direct_oof(edges, is_grid, parent_oof);
         let len = self.ordered_children.len();
         let mut children = Vec::with_capacity(len);
         let mut overflow_w = self.root_layout.size.width;
@@ -384,6 +386,34 @@ impl<'a, 'f, 'c, 'm> BoxTreeTaffyAdapter<'a, 'f, 'c, 'm> {
             inline_fragments: Vec::new(),
             children,
         }
+    }
+
+    fn resolve_direct_oof(
+        &mut self,
+        edges: BoxEdgesResolved,
+        is_grid: bool,
+        parent_oof: &mut Vec<OutOfFlowEntry>,
+    ) {
+        let default_style = ComputedStyle::default();
+        let container_style =
+            self.tree
+                .box_style_of(node_to_box(self.root_id), self.styles, &default_style);
+        for entry in &mut self.direct_oof {
+            let child_style = self
+                .tree
+                .box_style_of(entry.box_id, self.styles, &default_style);
+            let (sx, sy) = resolve_flex_grid_oof_static_pos(
+                container_style,
+                child_style,
+                is_grid,
+                self.root_layout.size.width,
+                self.root_layout.size.height,
+                edges,
+            );
+            entry.static_x = sx;
+            entry.static_y = sy;
+        }
+        parent_oof.append(&mut self.direct_oof);
     }
 }
 
@@ -643,12 +673,14 @@ pub(super) fn layout_flex_grid_box(
         vertical_margins_are_collapsible: taffy::Line::FALSE,
     };
 
-    let output = match node.formatting_context {
-        FormattingContext::Grid => compute_grid_layout(&mut adapter, root_id, inputs),
-        _ => compute_flexbox_layout(&mut adapter, root_id, inputs),
+    let is_grid = node.formatting_context == FormattingContext::Grid;
+    let output = if is_grid {
+        compute_grid_layout(&mut adapter, root_id, inputs)
+    } else {
+        compute_flexbox_layout(&mut adapter, root_id, inputs)
     };
     adapter.root_layout.size = output.size;
-    adapter.finish(output, run_mode, parent_oof)
+    adapter.finish(output, run_mode, container.edges, is_grid, parent_oof)
 }
 
 fn translate_box_style(

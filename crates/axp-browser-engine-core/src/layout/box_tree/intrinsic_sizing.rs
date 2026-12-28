@@ -77,8 +77,19 @@ pub(super) fn measure_intrinsic_width(
                 )
             }
         } else {
-            let frag =
-                layout_replaced_box(tree, box_id, style, edges, styles, probe_space, fonts, None);
+            let mut ignored_oof = Vec::new();
+            let frag = layout_replaced_box(
+                tree,
+                box_id,
+                style,
+                edges,
+                styles,
+                probe_space,
+                fonts,
+                None,
+                &mut ignored_oof,
+                memo,
+            );
             (frag.width - edges.h_bp()).max(0.0)
         }
     } else if let Length::Px(px) = style.width {
