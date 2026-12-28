@@ -189,6 +189,56 @@ impl<'a, 'f, 'c, 'm> BoxTreeTaffyAdapter<'a, 'f, 'c, 'm> {
             .unwrap_or(&self.root_style)
     }
 
+    fn child_constraint_space(&self, inputs: LayoutInput) -> ConstraintSpace {
+        let is_flex_measure = !self.is_grid && inputs.run_mode == RunMode::ComputeSize;
+        let is_row_flex = is_flex_measure
+            && matches!(
+                self.root_style.flex_direction,
+                taffy::FlexDirection::Row | taffy::FlexDirection::RowReverse
+            );
+        let is_col_flex = is_flex_measure
+            && matches!(
+                self.root_style.flex_direction,
+                taffy::FlexDirection::Column | taffy::FlexDirection::ColumnReverse
+            );
+        let definite_known_w = inputs
+            .known_dimensions
+            .width
+            .filter(|_| inputs.known_dimensions_are_definite.width);
+        let definite_known_h = inputs
+            .known_dimensions
+            .height
+            .filter(|_| inputs.known_dimensions_are_definite.height);
+        let pct_base_width = inputs
+            .parent_size
+            .width
+            .or_else(|| is_col_flex.then_some(definite_known_w).flatten())
+            .or(match inputs.available_space.width {
+                AvailableSpace::MinContent | AvailableSpace::MaxContent => None,
+                AvailableSpace::Definite(w) if is_col_flex => Some(w),
+                AvailableSpace::Definite(_) => self.base_space.pct_base_width,
+            });
+        let pct_base_height = inputs.parent_size.height.or(definite_known_h).or(
+            match inputs.available_space.height {
+                AvailableSpace::Definite(h) if is_row_flex => Some(h),
+                _ => None,
+            },
+        );
+        ConstraintSpace {
+            available_width: taffy_to_available(inputs.available_space.width),
+            available_height: taffy_to_available(inputs.available_space.height),
+            pct_base_width,
+            pct_base_height,
+            sizing_mode: match (inputs.known_dimensions.width, inputs.available_space.width) {
+                (Some(_), _) => SizingMode::Normal,
+                (None, AvailableSpace::MinContent) => SizingMode::MinContent,
+                (None, AvailableSpace::MaxContent) => SizingMode::MaxContent,
+                (None, AvailableSpace::Definite(_)) => SizingMode::FitContent,
+            },
+            viewport: self.base_space.viewport,
+        }
+    }
+
     fn layout_child_node(
         &mut self,
         cid: BoxId,
@@ -217,27 +267,7 @@ impl<'a, 'f, 'c, 'm> BoxTreeTaffyAdapter<'a, 'f, 'c, 'm> {
                 inputs,
             );
         }
-        let child_space = ConstraintSpace {
-            available_width: taffy_to_available(inputs.available_space.width),
-            available_height: taffy_to_available(inputs.available_space.height),
-            pct_base_width: match inputs.available_space.width {
-                AvailableSpace::MinContent | AvailableSpace::MaxContent => inputs.parent_size.width,
-                AvailableSpace::Definite(_) => {
-                    inputs.parent_size.width.or(self.base_space.pct_base_width)
-                }
-            },
-            pct_base_height: inputs.parent_size.height.or(inputs
-                .known_dimensions
-                .height
-                .filter(|_| inputs.known_dimensions_are_definite.height)),
-            sizing_mode: match (inputs.known_dimensions.width, inputs.available_space.width) {
-                (Some(_), _) => SizingMode::Normal,
-                (None, AvailableSpace::MinContent) => SizingMode::MinContent,
-                (None, AvailableSpace::MaxContent) => SizingMode::MaxContent,
-                (None, AvailableSpace::Definite(_)) => SizingMode::FitContent,
-            },
-            viewport: self.base_space.viewport,
-        };
+        let child_space = self.child_constraint_space(inputs);
         let known_w = inputs.known_dimensions.width.or_else(|| {
             if inputs.run_mode != RunMode::ComputeSize
                 || child_space.pct_base_width.is_some()
