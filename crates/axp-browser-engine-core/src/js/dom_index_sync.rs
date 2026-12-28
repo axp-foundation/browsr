@@ -56,7 +56,7 @@ fn fill_ancestor_path(dom: &SlabDom, start: u32, out: &mut Vec<u32>) -> bool {
     false
 }
 
-fn compare_document_order(
+pub(crate) fn compare_document_order(
     dom: &SlabDom,
     a: u32,
     b: u32,

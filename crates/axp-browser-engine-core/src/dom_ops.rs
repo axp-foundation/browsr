@@ -245,6 +245,7 @@ impl SlabDom {
 
     /// Record insertion of `child` under `parent` for incremental `DomLookupIndex` updates.
     pub(crate) fn note_subtree_inserted_for_index(&mut self, parent: u32, child: u32) {
+        self.note_subtree_inserted_for_named(parent, child);
         if self.index_tracker.full_dirty {
             return;
         }
@@ -264,6 +265,7 @@ impl SlabDom {
 
     /// Record removal of `child` (and its element descendants) from connected `parent`.
     pub(crate) fn note_subtree_removed_for_index(&mut self, parent: u32, child: u32) {
+        self.note_subtree_removed_for_named(parent, child);
         if self.index_tracker.full_dirty || parent == NO_NODE {
             return;
         }
@@ -317,6 +319,7 @@ impl SlabDom {
 
     /// Record removal of all direct children of `parent` before `clear_children` detaches them.
     pub(crate) fn note_children_cleared_for_index(&mut self, parent: u32) {
+        self.note_children_cleared_for_named(parent);
         if self.index_tracker.full_dirty || !self.is_index_connected(parent) {
             return;
         }
@@ -347,9 +350,13 @@ impl SlabDom {
         }
         let is_id = name.eq_ignore_ascii_case("id");
         let is_class = !is_id && name.eq_ignore_ascii_case("class");
-        if is_id || name.eq_ignore_ascii_case("name") || name.eq_ignore_ascii_case("form") {
+        let is_name = !is_id && !is_class && name.eq_ignore_ascii_case("name");
+        if is_id || is_name || name.eq_ignore_ascii_case("form") {
             self.mutation_epoch = self.mutation_epoch.wrapping_add(1);
             self.bump_form_named_epoch();
+        }
+        if is_id || is_name {
+            self.note_attr_changed_for_named(slot, is_id, old_val.as_deref());
         }
         if !is_id && !is_class {
             return;

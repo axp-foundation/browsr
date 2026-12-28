@@ -184,6 +184,7 @@ pub struct SlabDom {
     pub(crate) style_dirty: crate::dom_style_dirty::StyleDirtyLog,
     pub(crate) has_utf8_bom: bool,
     pub(crate) index_tracker: crate::dom_ops::DomIndexTracker,
+    pub(crate) named_tracker: crate::js::window_named_index::WindowNamedTracker,
     pub(crate) css_imports: Option<Box<crate::css::CssImportStore>>,
     pub(crate) readiness: crate::dom_readiness::DocumentReadiness,
 }
@@ -216,6 +217,7 @@ impl SlabDom {
             style_dirty: crate::dom_style_dirty::StyleDirtyLog::new(),
             has_utf8_bom: false,
             index_tracker: crate::dom_ops::DomIndexTracker::default(),
+            named_tracker: crate::js::window_named_index::WindowNamedTracker::default(),
             css_imports: None,
             readiness: crate::dom_readiness::DocumentReadiness::default(),
         };
