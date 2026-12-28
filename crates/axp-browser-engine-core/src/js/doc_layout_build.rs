@@ -104,11 +104,23 @@ pub(super) fn build_or_update_doc_layout(
     let mut dirty_slots = Vec::new();
     let extra: Vec<&str> = adopted.iter().map(String::as_str).collect();
     let restyle = recompute_styles_incremental_with_damage_split(
-        &state.dom, Arc::make_mut(&mut styles), &self_roots, &child_list_roots, full_dirty, env,
-        &[], &InteractionState::default(), &extra, &mut dirty_slots,
+        &state.dom,
+        Arc::make_mut(&mut styles),
+        &self_roots,
+        &child_list_roots,
+        full_dirty,
+        env,
+        &[],
+        &InteractionState::default(),
+        &extra,
+        &mut dirty_slots,
     );
     let mut precomputed_pseudo_styles = None;
-    if style_only && !restyle.full_restyle && !restyle.box_tree_changed && let Some(entry) = prev {
+    if style_only
+        && !restyle.full_restyle
+        && !restyle.box_tree_changed
+        && let Some(entry) = prev
+    {
         let next_pseudo = if !has_any_roots {
             entry.pseudo_styles.clone()
         } else {
@@ -116,11 +128,30 @@ pub(super) fn build_or_update_doc_layout(
         };
         if pseudo_styles_box_tree_unchanged(&entry.pseudo_styles, &next_pseudo) {
             let result = finish_style_only_layout(
-                doc_id, state, styles, next_pseudo, entry, prev_old_paint, has_any_roots,
-                &dirty_slots, vm_font_faces, key, structure_epoch, prev_runs, vp,
+                doc_id,
+                state,
+                styles,
+                next_pseudo,
+                entry,
+                prev_old_paint,
+                has_any_roots,
+                &dirty_slots,
+                vm_font_faces,
+                key,
+                structure_epoch,
+                prev_runs,
+                vp,
             );
             maybe_verify_layout_reuse(
-                true, doc_id, state, env, &extra, vm_font_faces, vm_images, vp, &result,
+                true,
+                doc_id,
+                state,
+                env,
+                &extra,
+                vm_font_faces,
+                vm_images,
+                vp,
+                &result,
             );
             return result;
         }
@@ -135,16 +166,38 @@ pub(super) fn build_or_update_doc_layout(
         (&mut self_roots, child_list_roots.as_slice())
     });
     let (cbt, placed, transferred) = rebuild_and_layout_box_tree(
-        doc_id, state, &styles, &pseudo_styles, vm_font_faces, vm_images, prev.as_ref(),
-        transfer_dirty, vp,
+        doc_id,
+        state,
+        &styles,
+        &pseudo_styles,
+        vm_font_faces,
+        vm_images,
+        prev.as_ref(),
+        transfer_dirty,
+        vp,
     );
     let result = DocLayoutEntry {
-        key, structure_epoch, styles, pseudo_styles, vp, placed, layout: None, old_paint: false,
-        cached_box_tree: cbt, relayout_runs: prev_runs.saturating_add(1),
+        key,
+        structure_epoch,
+        styles,
+        pseudo_styles,
+        vp,
+        placed,
+        layout: None,
+        old_paint: false,
+        cached_box_tree: cbt,
+        relayout_runs: prev_runs.saturating_add(1),
     };
     maybe_verify_layout_reuse(
         transferred || (!full_dirty && !restyle.full_restyle),
-        doc_id, state, env, &extra, vm_font_faces, vm_images, vp, &result,
+        doc_id,
+        state,
+        env,
+        &extra,
+        vm_font_faces,
+        vm_images,
+        vp,
+        &result,
     );
     result
 }
@@ -162,7 +215,16 @@ fn maybe_verify_layout_reuse(
     result: &DocLayoutEntry,
 ) {
     if reused && check_layout_reuse_enabled() {
-        verify_layout_reuse(doc_id, state, env, extra, vm_font_faces, vm_images, vp, result);
+        verify_layout_reuse(
+            doc_id,
+            state,
+            env,
+            extra,
+            vm_font_faces,
+            vm_images,
+            vp,
+            result,
+        );
     }
 }
 

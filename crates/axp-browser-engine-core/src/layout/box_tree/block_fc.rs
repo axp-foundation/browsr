@@ -574,9 +574,25 @@ fn layout_block_children(
         );
         if let Some(side) = resolve_float_side(cnode.float, is_rtl) {
             place_and_record_float(
-                tree, cid, cstyle, cedges, side, content_w, explicit_h, s.content_x0, s.content_y0,
-                target_flow.y, is_rtl, styles, space, s.child_space, floats, fonts, deferred_oof,
-                memo, &mut target_flow.placed,
+                tree,
+                cid,
+                cstyle,
+                cedges,
+                side,
+                content_w,
+                explicit_h,
+                s.content_x0,
+                s.content_y0,
+                target_flow.y,
+                is_rtl,
+                styles,
+                space,
+                s.child_space,
+                floats,
+                fonts,
+                deferred_oof,
+                memo,
+                &mut target_flow.placed,
             );
             continue;
         }
@@ -588,24 +604,58 @@ fn layout_block_children(
         let oof_before = deferred_oof.len();
         let was_dirty = cache.as_deref().is_some_and(|fc| fc.is_dirty(cid));
         place_in_flow_child(
-            tree, cid, cstyle, cedges, content_w, s.content_x0, s.content_y0, is_rtl,
-            s.is_center_tag, s.can_collapse_top && !is_hidden_details_child, styles, s.child_space,
-            floats, fonts, deferred_oof, cache.as_deref_mut(), memo, target_flow,
+            tree,
+            cid,
+            cstyle,
+            cedges,
+            content_w,
+            s.content_x0,
+            s.content_y0,
+            is_rtl,
+            s.is_center_tag,
+            s.can_collapse_top && !is_hidden_details_child,
+            styles,
+            s.child_space,
+            floats,
+            fonts,
+            deferred_oof,
+            cache.as_deref_mut(),
+            memo,
+            target_flow,
         );
         if is_first_legend && let Some(pc) = target_flow.placed.last() {
             first_legend_h = pc.fragment.height;
         }
-        if was_dirty && !is_hidden_details_child && !s.is_fieldset && !s.is_closed_details
-            && floats.is_empty() && deferred_oof.len() == oof_before
-            && let (Some(prev_frag), Some(new_pc), Some(fc)) =
-                (prev_parent.as_deref(), target_flow.placed.last(), cache.as_deref_mut())
+        if was_dirty
+            && !is_hidden_details_child
+            && !s.is_fieldset
+            && !s.is_closed_details
+            && floats.is_empty()
+            && deferred_oof.len() == oof_before
+            && let (Some(prev_frag), Some(new_pc), Some(fc)) = (
+                prev_parent.as_deref(),
+                target_flow.placed.last(),
+                cache.as_deref_mut(),
+            )
             && let Some(rest_prev) = reusable_tail_after_dirty_child(
-                tree, fc, prev_frag, placed_idx, cid, new_pc, &children[tree_idx + 1..],
+                tree,
+                fc,
+                prev_frag,
+                placed_idx,
+                cid,
+                new_pc,
+                &children[tree_idx + 1..],
                 s.child_space,
             )
         {
             super::fc_emit::reuse_tail_siblings(
-                tree, styles, &default_style, s.child_space, s.content_y0, rest_prev, target_flow,
+                tree,
+                styles,
+                &default_style,
+                s.child_space,
+                s.content_y0,
+                rest_prev,
+                target_flow,
                 fc,
             );
             break;
