@@ -673,7 +673,7 @@ fn place_in_flow_child(
         s.can_collapse_stretch_bottom && !is_hidden_details_child,
     );
     let cleared_y = floats.clear_y(cstyle.clear, flow.y, is_rtl);
-    let est_y = if can_collapse_top && !flow.seen_in_flow {
+    let est_y = if can_collapse_top && !flow.seen_non_empty_in_flow {
         cleared_y
     } else if cleared_y > flow.y {
         cleared_y + cedges.margin[0]
@@ -730,7 +730,7 @@ fn place_in_flow_child(
         frag.height,
         cedges,
         &frag,
-        can_collapse_top && !flow.seen_in_flow,
+        can_collapse_top && !flow.seen_non_empty_in_flow,
     );
     if let Some(tc) = top_collapse {
         flow.first_collapsed_top = tc;
