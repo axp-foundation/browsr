@@ -8,7 +8,7 @@ use crate::text_input::ClipboardBackend;
 
 use super::is_primary_accel;
 
-/// Largest text of one [`ViewerInputEvent::TextInput`] in bytes.
+/// Largest text of one event in bytes.
 const MAX_TEXT_CHUNK_BYTES: usize = 4096;
 
 /// Input that the page of the window currently holds.
@@ -97,23 +97,42 @@ pub(crate) fn modifiers_event(modifiers: ModifiersState) -> ViewerInputEvent {
 fn push_pasted_text(text: &str, out: &mut Vec<ViewerInputEvent>) {
     let text = text.replace("\r\n", "\n");
     let keeps = |ch: &char| !ch.is_control() || matches!(ch, '\n' | '\t');
-    push_text(text.chars().filter(keeps), out);
+    let parts = split_text(text.chars().filter(keeps));
+    let last = parts.len().saturating_sub(1);
+    out.extend(
+        parts
+            .into_iter()
+            .enumerate()
+            .map(|(index, text)| ViewerInputEvent::Paste {
+                text,
+                is_last: index == last,
+            }),
+    );
 }
 
-/// Split `text` into events that fit into one message.
 fn push_text(text: impl Iterator<Item = char>, out: &mut Vec<ViewerInputEvent>) {
-    let mut chunk = String::new();
+    let parts = split_text(text);
+    out.extend(
+        parts
+            .into_iter()
+            .map(|text| ViewerInputEvent::TextInput { text }),
+    );
+}
+
+/// Split `text` into parts that fit into one message.
+fn split_text(text: impl Iterator<Item = char>) -> Vec<String> {
+    let mut parts = Vec::new();
+    let mut part = String::new();
     for ch in text {
-        if chunk.len() + ch.len_utf8() > MAX_TEXT_CHUNK_BYTES {
-            out.push(ViewerInputEvent::TextInput {
-                text: std::mem::take(&mut chunk),
-            });
+        if part.len() + ch.len_utf8() > MAX_TEXT_CHUNK_BYTES {
+            parts.push(std::mem::take(&mut part));
         }
-        chunk.push(ch);
+        part.push(ch);
     }
-    if !chunk.is_empty() {
-        out.push(ViewerInputEvent::TextInput { text: chunk });
+    if !part.is_empty() {
+        parts.push(part);
     }
+    parts
 }
 
 /// Return the `KeyboardEvent.key` value of `key`. Return `None` for keys that pages do not get.
@@ -200,13 +219,18 @@ mod tests {
         let texts: Vec<&str> = out
             .iter()
             .map(|e| match e {
-                ViewerInputEvent::TextInput { text } => text.as_str(),
+                ViewerInputEvent::Paste { text, .. } => text.as_str(),
                 other => panic!("unexpected event: {other:?}"),
             })
             .collect();
         assert_eq!(texts.len(), 2);
         assert!(texts.iter().all(|t| t.len() <= MAX_TEXT_CHUNK_BYTES));
         assert_eq!(texts.concat(), format!("a\n{}", "é".repeat(3000)));
+        let ends: Vec<bool> = out
+            .iter()
+            .map(|e| matches!(e, ViewerInputEvent::Paste { is_last: true, .. }))
+            .collect();
+        assert_eq!(ends, [false, true]);
     }
 
     #[test]

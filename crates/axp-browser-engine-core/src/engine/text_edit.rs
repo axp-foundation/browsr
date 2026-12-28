@@ -1,14 +1,11 @@
 //! Caret movement and editing in a text field.
 
-use axp_browser_ipc::WireModifiers;
+use axp_browser_ipc::{MAX_COPIED_TEXT_BYTES, WireModifiers};
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::dom::{SlabDom, TextSelection};
 
 use super::input_helpers::{editable_value, limit_to_max_length};
-
-/// Largest text in bytes that a key copies. A larger text stays as it is.
-const MAX_COPY_BYTES: usize = 1024 * 1024;
 
 /// Text of one field while the user edits it. Offsets are bytes at character limits.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -65,6 +62,13 @@ fn is_command(modifiers: WireModifiers) -> bool {
         modifiers.ctrl
     };
     is_down && !modifiers.alt
+}
+
+/// Return whether `key` cuts the selection. Return `None` when it neither copies nor cuts.
+pub(super) fn copy_shortcut(key: &str, modifiers: WireModifiers) -> Option<bool> {
+    let is_cut = key.eq_ignore_ascii_case("x");
+    (is_command(modifiers) && !modifiers.shift && (is_cut || key.eq_ignore_ascii_case("c")))
+        .then_some(is_cut)
 }
 
 impl FieldText {
@@ -246,17 +250,14 @@ impl FieldText {
 
     fn selected_text(&self) -> Option<&str> {
         let (start, end) = self.range();
-        self.value
-            .get(start..end)
-            .filter(|text| !self.is_password && !text.is_empty() && text.len() <= MAX_COPY_BYTES)
+        self.value.get(start..end).filter(|text| {
+            !self.is_password && !text.is_empty() && text.len() <= MAX_COPIED_TEXT_BYTES
+        })
     }
 
     /// Copy or cut the selection. Return `None` when `key` is no such shortcut.
     fn copy(&mut self, key: &str, modifiers: WireModifiers) -> Option<KeyResult> {
-        let is_cut = key.eq_ignore_ascii_case("x");
-        if !is_command(modifiers) || !(is_cut || key.eq_ignore_ascii_case("c")) {
-            return None;
-        }
+        let is_cut = copy_shortcut(key, modifiers)?;
         let copied_text = self.selected_text().map(str::to_owned);
         let outcome = if is_cut && !self.is_read_only && copied_text.is_some() {
             self.replace_selection("");

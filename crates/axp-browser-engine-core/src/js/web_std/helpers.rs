@@ -110,7 +110,7 @@ pub(super) fn read_str_arg(
     Ok(val)
 }
 
-pub(super) fn object_own_keys(vm: &Vm, obj: Handle) -> Vec<String> {
+pub(crate) fn object_own_keys(vm: &Vm, obj: Handle) -> Vec<String> {
     match vm.heap.obj(obj) {
         Some(o) => vm
             .shapes

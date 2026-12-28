@@ -12,7 +12,7 @@ use crate::live_loop::{
     LiveTabScheduler, TabFrameUpdate,
 };
 use crate::server::TabRecord;
-use crate::window_message::WindowMessage;
+use crate::window_message::{WindowMessage, take_copied_text};
 
 const FAILED_TICK_RETRY_MS: u64 = 1_000;
 const MAX_CONSECUTIVE_TICK_FAILURES: u32 = 5;
@@ -256,6 +256,11 @@ impl<A: EngineAdapter + 'static> LiveTabScheduler<A> {
         mut messages: Vec<WindowMessage>,
     ) {
         let state = Arc::clone(&self.state);
+        if let Some(text) = take_copied_text(&mut messages)
+            && state.commands().can_copy(tab).await
+        {
+            let _ = self.bg_tx.send(LiveBgEvent::TextCopied { text });
+        }
         let news = crate::commands::take_history_news(&mut messages);
         if let Some(delta) = news.go {
             self.spawn_page_history_move(tab.tab_id, delta);

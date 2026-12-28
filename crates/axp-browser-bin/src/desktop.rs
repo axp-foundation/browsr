@@ -436,9 +436,7 @@ async fn stream_frames_to_viewer<A: EngineAdapter + 'static>(
                 session.handle_command(command, &downloads, crashes).await;
             }
             Some(event) = session.scheduler.recv_bg_event() => {
-                session.keep_form_question(&event);
-                let updates = Box::pin(session.scheduler.handle_bg_event(event)).await;
-                session.show_updates(&updates);
+                session.handle_page_event(event).await?;
             }
             woken = next_turn(turn_at, wake.as_deref()) => session.run_turns(woken).await,
         }
@@ -594,6 +592,17 @@ impl<A: EngineAdapter + 'static> WindowSession<'_, A> {
         // The command showed the tab that it selected.
         self.shown_tab = self.active_tab();
         self.sync_tabs().await;
+    }
+
+    /// Pass `event` of a page to the window and to the live loop.
+    async fn handle_page_event(&mut self, event: LiveBgEvent) -> Result<(), String> {
+        if let LiveBgEvent::TextCopied { text } = &event {
+            self.pages.copy_text(text).await?;
+        }
+        self.keep_form_question(&event);
+        let updates = Box::pin(self.scheduler.handle_bg_event(event)).await;
+        self.show_updates(&updates);
+        Ok(())
     }
 
     /// Keep the question that `event` has for the person.
@@ -2421,6 +2430,37 @@ mod tests {
         let (copied, parts) = copied.await.expect("the window gets the text");
         assert!(copied == text, "got {} bytes", copied.len());
         assert_eq!(parts, 3);
+        let _ = h.shutdown_tx.send(true);
+        drop(h.client);
+        h.loop_task.await.expect("join").expect("session");
+        srv.abort();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_copy_button_reaches_the_clipboard_of_the_window() {
+        let page = "<!doctype html><body style='margin:0'>\
+             <button style='width:200px;height:100px'>Copy</button><script>\
+             const copy = text => navigator.clipboard.writeText(text);\
+             copy('without a click').catch(() => {});\
+             onclick = () => setTimeout(() => copy('late text'), 50);</script></body>";
+        let routes = Arc::new(vec![("/button", 0, page.to_owned())]);
+        let (base, srv) = serve_delayed_routes(routes).await;
+        let mut h = spawn_live_desktop_harness(&format!("{base}/button")).await;
+        let _ = h.client.recv_frame().await.expect("first image");
+        h.client.click_at(20, 20).await.expect("click");
+        let copied = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let packet = h.client.0.recv_packet().await.expect("packet");
+                if let axp_browser_present::TcpSidebandPacket::Event(
+                    axp_browser_proto::HostEvent::TextCopied { text, .. },
+                ) = packet
+                {
+                    break text;
+                }
+            }
+        });
+        let copied = copied.await.expect("the window gets the text");
+        assert_eq!(copied, "late text");
         let _ = h.shutdown_tx.send(true);
         drop(h.client);
         h.loop_task.await.expect("join").expect("session");

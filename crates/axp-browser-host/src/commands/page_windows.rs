@@ -3,6 +3,7 @@
 use axp_browser_ipc::{
     WireCrossProcessMessage, WireNavigation, WireOpener, WireWindowContext, WireWindowMessage,
 };
+use axp_browser_proto::ControlOwner;
 
 use super::navigation::checked_page_request;
 use crate::adapter::EngineAdapter;
@@ -73,6 +74,18 @@ impl<A: EngineAdapter + 'static> BrowserCommandService<'_, A> {
             }
         }
         navigations
+    }
+
+    /// Return whether the page of `tab` can write to the clipboard of the person.
+    ///
+    /// The person must look at the page and use it. A click of an agent does not count.
+    pub(crate) async fn can_copy(&self, tab: &TabRecord) -> bool {
+        self.state.active_tab_id(tab.window_id) == Some(tab.tab_id)
+            && self
+                .state
+                .get_tab(tab.tab_id)
+                .await
+                .is_ok_and(|tab| tab.arbiter.owner() == ControlOwner::Human)
     }
 
     fn window_route(&self, tab: &TabRecord, window_id: u64) -> Option<WindowRoute> {
@@ -194,6 +207,7 @@ impl<A: EngineAdapter + 'static> BrowserCommandService<'_, A> {
             }
             WireWindowMessage::CloseSelf
             | WireWindowMessage::Disown { .. }
+            | WireWindowMessage::CopyText { .. }
             // The caller of this function took the history steps out already.
             | WireWindowMessage::History(_)
             | WireWindowMessage::HistoryChanged

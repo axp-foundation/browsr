@@ -232,6 +232,7 @@ fn pointer_coords(event: &WireInputEvent) -> Option<(u32, u32)> {
         WireInputEvent::KeyDown { .. }
         | WireInputEvent::KeyUp { .. }
         | WireInputEvent::TextInput { .. }
+        | WireInputEvent::Paste { .. }
         | WireInputEvent::Wheel { .. }
         | WireInputEvent::PointerLeave
         | WireInputEvent::Modifiers(_)

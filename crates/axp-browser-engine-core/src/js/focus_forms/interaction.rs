@@ -6,13 +6,12 @@ use std::collections::HashMap;
 use ecmar::{EcmaResult, Handle, JsValue, Vm};
 
 use super::dom_tools::attach_range_rect_methods;
-use super::editing::{read_clipboard_text, write_clipboard_text};
 use crate::js::dom_extras::{active_viewport_size, document_element_from_point};
 use crate::js::dom_ranges::{RangeInner, make_range_object};
 use crate::js::ecmar_rt::{
-    alloc_object, arg_f64, arg_str, define_accessor, define_method, define_readonly_prop, get_prop,
-    get_vm_data, get_vm_data_mut, js_bool, js_null, js_num, js_str, js_undef,
-    make_resolved_promise, set_prop,
+    alloc_object, arg_f64, define_accessor, define_method, define_readonly_prop, get_prop,
+    get_vm_data, get_vm_data_mut, js_bool, js_null, js_num, js_undef, make_resolved_promise,
+    set_prop,
 };
 use crate::js::element::{
     ElementHandle, make_element_object, read_handle_from_value, require_live_handle,
@@ -106,7 +105,7 @@ pub(super) fn install_interaction_apis(
         Box::new(doc_caret_position_from_point),
     )?;
 
-    install_navigator_clipboard(vm, window)?;
+    super::clipboard::install_clipboard(vm, window)?;
     install_visual_viewport(vm, window)?;
     Ok(())
 }
@@ -434,54 +433,6 @@ fn wrap_textarea_lines(value: &str, content_w: f64, font_size: f64) -> Vec<(usiz
         u16_pos += 1;
     }
     out
-}
-
-fn install_navigator_clipboard(vm: &mut Vm, window: Handle) -> EcmaResult<()> {
-    let nav_val = get_prop(vm, window, "navigator")
-        .ok()
-        .filter(|v| !v.is_nullish())
-        .or_else(|| vm.get_global("navigator"));
-    let Some(nav) = nav_val.and_then(|v| v.as_handle()) else {
-        return Ok(());
-    };
-    let clip = alloc_object(vm)?;
-    define_method(
-        vm,
-        clip,
-        "readText",
-        Box::new(|vm, _this, _args| {
-            let text = read_clipboard_text(vm);
-            let val = js_str(vm, &text)?;
-            make_resolved_promise(vm, val)
-        }),
-    )?;
-    define_method(
-        vm,
-        clip,
-        "writeText",
-        Box::new(|vm, _this, args| {
-            let text = arg_str(vm, args, 0);
-            write_clipboard_text(vm, text);
-            make_resolved_promise(vm, js_undef())
-        }),
-    )?;
-    define_method(
-        vm,
-        clip,
-        "read",
-        Box::new(|vm, _this, _args| {
-            let arr = crate::js::ecmar_rt::alloc_array(vm, Vec::new())?;
-            make_resolved_promise(vm, JsValue::from_handle(arr))
-        }),
-    )?;
-    define_method(
-        vm,
-        clip,
-        "write",
-        Box::new(|vm, _this, _args| make_resolved_promise(vm, js_undef())),
-    )?;
-    set_prop(vm, nav, "clipboard", JsValue::from_handle(clip))?;
-    Ok(())
 }
 
 /// Fire `resize` at the `visualViewport` of the window that shows `doc_id`.

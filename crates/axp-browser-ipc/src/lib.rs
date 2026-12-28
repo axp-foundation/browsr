@@ -64,8 +64,8 @@ pub use inherit::{
     prepare_inherited_fd3,
 };
 pub use input_wire::{
-    ArchivedWireInputEvent, ArchivedWireInputOutcome, ArchivedWireModifiers, WireInputEvent,
-    WireInputOutcome, WireModifiers,
+    ArchivedWireInputEvent, ArchivedWireInputOutcome, ArchivedWireModifiers, MAX_COPIED_TEXT_BYTES,
+    WireInputEvent, WireInputOutcome, WireModifiers,
 };
 pub use ipc_stream::{IpcReadHalf, IpcStream, IpcWriteHalf};
 pub use limits::{

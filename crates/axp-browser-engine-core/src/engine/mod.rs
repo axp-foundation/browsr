@@ -14,6 +14,8 @@ mod bench_scripts;
 mod bench_subresources;
 mod bench_subresources_dynamic;
 mod child_frames;
+#[cfg(test)]
+mod clipboard_tests;
 mod cosmetic;
 mod devtools;
 mod ecmar_runner;

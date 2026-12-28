@@ -53,6 +53,7 @@ impl CoreRenderer {
             }
             WireInputEvent::Wheel { dx, dy } => input.wheel(dx, dy),
             WireInputEvent::TextInput { text } => input.text_input(&text),
+            WireInputEvent::Paste { text, is_last } => input.paste(&text, is_last),
             WireInputEvent::KeyDown { key } => input.key_down(&key),
             WireInputEvent::Blur => input.blur(),
             WireInputEvent::PointerLeave => input.pointer_leave(),

@@ -20,6 +20,7 @@ pub(crate) fn viewer_to_wire_input(event: ViewerInputEvent) -> Option<WireInputE
         ViewerInputEvent::Wheel { dx, dy } => Some(WireInputEvent::Wheel { dx, dy }),
         ViewerInputEvent::KeyDown { key } => Some(WireInputEvent::KeyDown { key }),
         ViewerInputEvent::TextInput { text } => Some(WireInputEvent::TextInput { text }),
+        ViewerInputEvent::Paste { text, is_last } => Some(WireInputEvent::Paste { text, is_last }),
         ViewerInputEvent::KeyUp { key } => Some(WireInputEvent::KeyUp { key }),
         ViewerInputEvent::Modifiers {
             ctrl,

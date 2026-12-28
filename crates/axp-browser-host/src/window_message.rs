@@ -1,6 +1,6 @@
 //! Messages between a page and windows in other tabs.
 
-use axp_browser_ipc::WireCrossProcessMessage;
+use axp_browser_ipc::{MAX_COPIED_TEXT_BYTES, WireCrossProcessMessage, WireWindowMessage};
 
 /// Message that a page or one of its frames sent about a window in another tab.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -20,4 +20,21 @@ pub(crate) fn split_window_messages(
     messages
         .into_iter()
         .partition(WireCrossProcessMessage::concerns_other_tab)
+}
+
+/// Take the last copied text out of `messages`.
+pub(crate) fn take_copied_text(messages: &mut Vec<WindowMessage>) -> Option<String> {
+    let mut copied = None;
+    messages.retain_mut(|message| {
+        let WireCrossProcessMessage::Window(WireWindowMessage::CopyText { text }) =
+            &mut message.message
+        else {
+            return true;
+        };
+        if text.len() <= MAX_COPIED_TEXT_BYTES {
+            copied = Some(std::mem::take(text));
+        }
+        false
+    });
+    copied
 }

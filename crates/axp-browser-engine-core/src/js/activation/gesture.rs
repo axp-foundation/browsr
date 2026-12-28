@@ -12,7 +12,9 @@ use crate::js::ecmar_rt::{js_bool, js_null, js_num, js_str, set_prop};
 use crate::js::element::{ElementHandle, make_element_object};
 use crate::js::event_ctors::{build_event_object_with_proto, event_proto_by_name, mark_untrusted};
 use crate::js::events::dispatch_event_args_on_handle;
-use crate::js::focus_forms::{blur_document, focus_element, note_user_edit};
+use crate::js::focus_forms::{
+    ClipboardKind, blur_document, copy_by_key, focus_element, note_user_edit, offer_paste,
+};
 use crate::js::has_inline_handler;
 use crate::js::iframe::with_doc_dom;
 
@@ -78,6 +80,10 @@ pub(crate) enum UserEvent {
     },
     /// The primary button goes down and up on the element.
     Click { x: f32, y: f32 },
+    /// The person copies or cuts the selection with the keyboard.
+    Copy { is_cut: bool },
+    /// The person pastes `text`.
+    Paste { text: String },
     /// The element takes the focus.
     Focus,
     /// The document of the element loses the focus.
@@ -119,6 +125,8 @@ impl UserEvent {
                 Self::PointerDown { mouse }.needs_realm(dom, slot)
                     || Self::PointerUp { mouse, down: None }.needs_realm(dom, slot)
             }
+            Self::Copy { is_cut } => any_handler(&[clipboard_kind(*is_cut).event_type()]),
+            Self::Paste { .. } => any_handler(&[ClipboardKind::Paste.event_type()]),
             Self::Focus => any_handler(&["focus", "focusin"]),
             Self::Blur => any_handler(&["blur", "focusout", "change"]),
             Self::Traverse { .. } => false,
@@ -184,11 +192,21 @@ pub(crate) fn deliver(vm: &mut Vm, target: ElementHandle, event: &UserEvent) -> 
             let down = Some((target.slot, target.generation));
             pointer_up(vm, &target, &mouse, down)
         }
+        UserEvent::Copy { is_cut } => copy_by_key(vm, &target, clipboard_kind(*is_cut)),
+        UserEvent::Paste { text } => offer_paste(vm, &target, text),
         UserEvent::Focus => focus_element(vm, &target).map(|()| false),
         UserEvent::Blur => blur_document(vm, target.doc_id).map(|()| false),
         UserEvent::Traverse { key } => {
             crate::js::history::traverse_to_key(vm, *key).map(|()| false)
         }
+    }
+}
+
+const fn clipboard_kind(is_cut: bool) -> ClipboardKind {
+    if is_cut {
+        ClipboardKind::Cut
+    } else {
+        ClipboardKind::Copy
     }
 }
 

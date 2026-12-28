@@ -4,6 +4,7 @@
 
 use ecmar::{EcmaResult, Handle, JsValue, Vm};
 
+use super::clipboard::{ClipboardKind, command_target, copy_or_cut, read_clipboard_text};
 use super::dom_tools::SelectionState;
 use super::dom_tools::attach_range_rect_methods;
 use super::focus::active_element_for_doc;
@@ -16,17 +17,11 @@ use super::range_ops::range_delete_contents;
 use super::selection::ensure_selection_root;
 use crate::dom::{NO_NODE, NodeKind, SlabDom};
 use crate::js::dom_ranges::{RangeInner, make_range_object, read_range};
-use crate::js::ecmar_rt::{
-    arg_str, define_method, get_vm_data, get_vm_data_mut, js_bool, set_vm_data,
-};
+use crate::js::ecmar_rt::{arg_str, define_method, js_bool};
 use crate::js::element::ElementHandle;
 use crate::js::events::dispatch_event_with_options;
 use crate::js::iframe::{read_doc_id, with_doc_dom};
 use crate::js::web_apis::find_first_matching;
-
-/// Per-realm in-memory clipboard buffer shared by `execCommand("copy"|"cut"|"paste")`.
-#[derive(Debug, Default)]
-pub(crate) struct ClipboardBuffer(pub(crate) String);
 
 const SUPPORTED_COMMANDS: [&str; 9] = [
     "inserttext",
@@ -40,23 +35,8 @@ const SUPPORTED_COMMANDS: [&str; 9] = [
     "inserthtml",
 ];
 
-/// Read the current per-realm clipboard text.
-pub(crate) fn read_clipboard_text(vm: &Vm) -> String {
-    get_vm_data::<ClipboardBuffer>(vm).map_or_else(String::new, |c| c.0.clone())
-}
-
-/// Write text into the per-realm clipboard buffer.
-pub(crate) fn write_clipboard_text(vm: &mut Vm, text: String) {
-    if let Some(buf) = get_vm_data_mut::<ClipboardBuffer>(vm) {
-        buf.0 = text;
-    } else {
-        set_vm_data(vm, ClipboardBuffer(text));
-    }
-}
-
 /// Install editing command APIs and text-control selection accessors.
 pub(super) fn install_editing_apis(vm: &mut Vm, doc: Handle, el_proto: Handle) -> EcmaResult<()> {
-    crate::js::ecmar_rt::init_vm_data(vm, ClipboardBuffer::default());
     define_method(
         vm,
         doc,
@@ -584,21 +564,41 @@ fn exec_select_all(
     Ok(true)
 }
 
-fn read_selected_text(vm: &mut Vm, active: Option<&ElementHandle>) -> EcmaResult<Option<String>> {
+/// Selected text of a document.
+pub(super) struct SelectedText {
+    pub(super) text: String,
+    /// It is in a text field.
+    pub(super) is_field: bool,
+}
+
+/// Return the selected text of the field `active`, else of the page. `None` when it is empty.
+///
+/// The text of a password field stays secret.
+pub(super) fn selected_text(
+    vm: &mut Vm,
+    active: Option<&ElementHandle>,
+) -> EcmaResult<Option<SelectedText>> {
     if let Some(h) = active
-        && let Some(val) = with_doc_dom(vm, h.doc_id, |state| {
+        && let Some((val, is_password)) = with_doc_dom(vm, h.doc_id, |state| {
+            let node = state.dom.get(h.slot)?;
+            let is_password = node
+                .attr("type")
+                .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("password"));
             is_text_control_slot(&state.dom, h.slot, h.generation)
-                .then(|| node_value_string(&state.dom, h))
+                .then(|| (node_value_string(&state.dom, h), is_password))
         })?
     {
         let len = utf16_len(&val);
         let (s, e) = get_input_selection(vm, h, len);
-        if s == e {
+        if s == e || is_password {
             return Ok(None);
         }
         let sb = utf16_to_byte(&val, s);
         let eb = utf16_to_byte(&val, e);
-        return Ok(Some(val[sb..eb].to_owned()));
+        return Ok(Some(SelectedText {
+            text: val[sb..eb].to_owned(),
+            is_field: true,
+        }));
     }
     let Some((range_val, inner)) = active_selection_range(vm)? else {
         return Ok(None);
@@ -607,7 +607,21 @@ fn read_selected_text(vm: &mut Vm, active: Option<&ElementHandle>) -> EcmaResult
         return Ok(None);
     }
     let text = super::range_ops::range_to_string(vm, range_val, &[])?;
-    Ok(Some(vm.format_value(text)))
+    let text = vm.format_value(text);
+    Ok((!text.is_empty()).then_some(SelectedText {
+        text,
+        is_field: false,
+    }))
+}
+
+/// Delete the selection in the field `active`, else in the page. Return whether it went away.
+pub(super) fn delete_selection(vm: &mut Vm, active: Option<&ElementHandle>) -> EcmaResult<bool> {
+    if let Some(h) = active
+        && read_text_control_len(vm, h)?.is_some()
+    {
+        return replace_input_selection(vm, h, "", None);
+    }
+    exec_dom_delete(vm, -1)
 }
 
 /// Native `document.execCommand(commandId, showUI?, value?)`.
@@ -640,26 +654,17 @@ pub(crate) fn document_exec_command(
         ("forwarddelete", Some(h)) => replace_input_selection(vm, h, "", Some(1))?,
         ("forwarddelete", None) => exec_dom_delete(vm, 1)?,
         ("selectall", _) => exec_select_all(vm, doc_id, active)?,
-        ("copy", _) => match read_selected_text(vm, active.as_ref())? {
-            Some(text) => {
-                write_clipboard_text(vm, text);
-                true
+        ("copy" | "cut", _) => {
+            let kind = if cmd == "cut" {
+                ClipboardKind::Cut
+            } else {
+                ClipboardKind::Copy
+            };
+            match command_target(vm, doc_id, active.as_ref())? {
+                Some(target) => copy_or_cut(vm, &target, kind, false)?,
+                None => false,
             }
-            None => false,
-        },
-        ("cut", _) => match read_selected_text(vm, active.as_ref())? {
-            Some(text) => {
-                let deleted = match tc {
-                    Some(h) => replace_input_selection(vm, h, "", None)?,
-                    None => exec_dom_delete(vm, -1)?,
-                };
-                if deleted {
-                    write_clipboard_text(vm, text);
-                }
-                deleted
-            }
-            None => false,
-        },
+        }
         ("paste", _) => {
             let clip = read_clipboard_text(vm);
             match tc {

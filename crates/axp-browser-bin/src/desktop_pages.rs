@@ -120,6 +120,11 @@ impl<A: EngineAdapter + 'static> PageWorkers<A> {
         }
     }
 
+    /// Send `text` to the clipboard of the window.
+    pub(crate) async fn copy_text(&self, text: &str) -> Result<(), String> {
+        self.window.copy_text(text).await
+    }
+
     /// Send `event` to the window.
     pub(crate) async fn send_event(&self, event: &HostEvent) -> Result<(), String> {
         let mut writer = self.window.writer.lock().await;

@@ -49,6 +49,11 @@ pub enum WireWindowMessage {
     History(WireHistoryStep),
     /// The page has history steps that the host can fetch.
     HistoryChanged,
+    /// The page copied `text` after an action of the user.
+    CopyText {
+        /// Text for the clipboard, up to [`crate::MAX_COPIED_TEXT_BYTES`] bytes.
+        text: String,
+    },
     /// Set `window.opener` to `null`.
     Disown {
         /// Window that loses its opener. `None` means the page that sends this.

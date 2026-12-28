@@ -68,6 +68,13 @@ pub enum WireInputEvent {
         /// Text string to insert into the focused control.
         text: String,
     },
+    /// One part of a text that the user pastes.
+    Paste {
+        /// The next part of the text.
+        text: String,
+        /// The text is complete with this part.
+        is_last: bool,
+    },
     /// The user moved the focus to a frame of another process.
     Blur,
     /// The pointer left the frame viewport.
@@ -80,6 +87,9 @@ pub enum WireInputEvent {
     /// Modifier keys that apply to the pointer and key events after this one.
     Modifiers(WireModifiers),
 }
+
+/// Largest text in bytes that a page can copy. A larger text is not copied.
+pub const MAX_COPIED_TEXT_BYTES: usize = 1024 * 1024;
 
 /// Result returned by a renderer after handling a [`WireInputEvent`].
 // SAFETY: `rkyv` derives emit internal unsafe code for archived byte layout;

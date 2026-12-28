@@ -277,6 +277,9 @@ pub fn translate_viewer_input(
         }))),
         ViewerInputEvent::PointerLeave => Ok(Some(WireInputEvent::PointerLeave)),
         ViewerInputEvent::TextInput { text } => Ok(Some(WireInputEvent::TextInput { text })),
+        ViewerInputEvent::Paste { text, is_last } => {
+            Ok(Some(WireInputEvent::Paste { text, is_last }))
+        }
         ViewerInputEvent::AckFrame { .. } | ViewerInputEvent::PageResize { .. } => Ok(None),
     }
 }

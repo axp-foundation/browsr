@@ -114,6 +114,13 @@ pub enum ViewerInputEvent {
         /// Text string entered by the viewer.
         text: String,
     },
+    /// One part of a text that the user pastes.
+    Paste {
+        /// The next part of the text.
+        text: String,
+        /// The text is complete with this part.
+        is_last: bool,
+    },
     /// Key release event with symbolic key name.
     KeyUp {
         /// Logical key identifier.

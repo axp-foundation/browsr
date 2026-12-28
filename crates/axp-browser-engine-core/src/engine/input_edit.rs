@@ -13,7 +13,7 @@ use super::ime::{
 use super::input_context::{ElementRef, InputContext, bump_version, restyle_for_interaction};
 use super::input_helpers::{EditableKind, editable_kind, is_text_field};
 use super::input_scroll::ScrollStep;
-use super::text_edit::{EditOutcome, insert_text, press_key, select_field};
+use super::text_edit::{EditOutcome, copy_shortcut, insert_text, press_key, select_field};
 
 /// Distance of one arrow key step in CSS pixels.
 const ARROW_SCROLL: f32 = 40.0;
@@ -24,6 +24,9 @@ const PAGE_SCROLL: f32 = 0.875;
 /// Controls that use the scroll keys themselves.
 const KEY_CONTROLS: &[&str] = &["input", "textarea", "select", "button", "summary"];
 
+/// Largest text that the user can paste.
+const MAX_PASTE_BYTES: usize = 8 * 1024 * 1024;
+
 /// Keyboard state of one page.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct KeyState {
@@ -31,6 +34,10 @@ pub(super) struct KeyState {
     pub(super) modifiers: WireModifiers,
     /// A listener canceled the key, so its text does not go into the page.
     drops_text: bool,
+    /// Pasted text that arrived so far.
+    pasted: String,
+    /// The pasted text is over [`MAX_PASTE_BYTES`], so nothing of it goes into the page.
+    is_paste_too_large: bool,
     /// Text that the current key copied.
     pub(super) copied_text: Option<String>,
 }
@@ -78,6 +85,33 @@ impl InputContext<'_> {
         self.outcome(true)
     }
 
+    /// Take the next part of a pasted text. Paste it when `is_last` is set.
+    pub(super) fn paste(&mut self, part: &str, is_last: bool) -> WireInputOutcome {
+        let room = MAX_PASTE_BYTES.saturating_sub(self.frame.keys.pasted.len());
+        if part.len() <= room {
+            self.frame.keys.pasted.push_str(part);
+        } else {
+            self.frame.keys.is_paste_too_large = true;
+        }
+        if !is_last {
+            return self.outcome(false);
+        }
+        let text = std::mem::take(&mut self.frame.keys.pasted);
+        let is_too_large = std::mem::take(&mut self.frame.keys.is_paste_too_large);
+        // A `keydown` listener that cancels the shortcut stops the paste.
+        if is_too_large || text.is_empty() || self.frame.keys.drops_text {
+            return self.outcome(false);
+        }
+        if let Some(target) = self.key_target() {
+            let offer = UserEvent::Paste { text: text.clone() };
+            if self.send(&target, offer).prevented {
+                restyle_for_interaction(self.frame);
+                return self.outcome(true);
+            }
+        }
+        self.text_input(&text)
+    }
+
     pub(super) fn key_down(&mut self, key: &str) -> WireInputOutcome {
         let target = self.key_target();
         self.record_activation(target.as_ref().and_then(|t| t.child.as_ref()));
@@ -95,6 +129,13 @@ impl InputContext<'_> {
         // The key can press a button, follow a link, or submit a form.
         let navigates = matches!(key, "Enter" | " ") && self.frame.pending_navigation.is_some();
         if prevented || navigates {
+            return self.outcome(true);
+        }
+        if let Some(is_cut) = copy_shortcut(key, modifiers)
+            && let Some(target) = self.key_target()
+            && self.send(&target, UserEvent::Copy { is_cut }).prevented
+        {
+            restyle_for_interaction(self.frame);
             return self.outcome(true);
         }
         if let Some(outcome) = self.press_in_field(key, modifiers) {

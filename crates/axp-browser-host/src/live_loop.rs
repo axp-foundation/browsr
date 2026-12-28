@@ -70,6 +70,11 @@ pub enum LiveBgEvent {
         /// Number of the form.
         form: u64,
     },
+    /// The page in front of the person copied a text.
+    TextCopied {
+        /// Text for the clipboard.
+        text: String,
+    },
     /// The page asked for an entry of its session history that another document made.
     HistoryMove {
         /// Tab of the page.
@@ -286,8 +291,8 @@ impl<A: EngineAdapter + 'static> LiveTabScheduler<A> {
                 let (turn, result) = *ended;
                 updates.extend(self.finish_turn(turn, result).await);
             }
-            // Only a window can ask the person.
-            LiveBgEvent::FormResend { .. } => {}
+            // Only a window can ask the person or reach their clipboard.
+            LiveBgEvent::FormResend { .. } | LiveBgEvent::TextCopied { .. } => {}
             LiveBgEvent::HistoryMove { tab_id, delta } => {
                 self.spawn_page_history_move(tab_id, delta);
             }

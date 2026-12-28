@@ -136,9 +136,30 @@ fn install_data_transfer(vm: &mut Vm, window: Handle) -> EcmaResult<()> {
     Ok(())
 }
 
+/// Return the name under which a `DataTransfer` keeps `format`.
+fn data_format(format: &str) -> String {
+    match format.trim().to_ascii_lowercase().as_str() {
+        "text" => "text/plain".to_owned(),
+        "url" => "text/uri-list".to_owned(),
+        other => other.to_owned(),
+    }
+}
+
+/// Return the text that `data` has in `format`.
+pub(super) fn data_transfer_text(vm: &Vm, data: Handle, format: &str) -> Option<String> {
+    let state = vm.host_data::<DataTransferState>(data)?;
+    state.data.borrow().get(format).cloned()
+}
+
 fn data_transfer_ctor(vm: &mut Vm, _this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
+    new_data_transfer(vm, None).map(JsValue::from_handle)
+}
+
+/// Create a `DataTransfer`, with one format and its text when `given` has them.
+pub(super) fn new_data_transfer(vm: &mut Vm, given: Option<(&str, &str)>) -> EcmaResult<Handle> {
+    let data = given.map(|(format, text)| (format.to_owned(), text.to_owned()));
     let state = DataTransferState {
-        data: RefCell::new(HashMap::new()),
+        data: RefCell::new(data.into_iter().collect()),
         drop_effect: RefCell::new("none".to_owned()),
         effect_allowed: RefCell::new("uninitialized".to_owned()),
         files: RefCell::new(Vec::new()),
@@ -160,8 +181,26 @@ fn data_transfer_ctor(vm: &mut Vm, _this: JsValue, _args: &[JsValue]) -> EcmaRes
                 })
                 .unwrap_or_default();
             let mut vals = Vec::with_capacity(entries.len());
-            for (k, _) in entries {
+            for (k, text) in entries {
                 let item = alloc_object(vm)?;
+                define_method(
+                    vm,
+                    item,
+                    "getAsString",
+                    Box::new(move |vm, _this, args| {
+                        let text = js_str(vm, &text)?;
+                        if crate::js::web_std::is_callable(vm, arg(args, 0)) {
+                            vm.call_value(arg(args, 0), js_undef(), &[text])?;
+                        }
+                        Ok(js_undef())
+                    }),
+                )?;
+                define_method(
+                    vm,
+                    item,
+                    "getAsFile",
+                    Box::new(|_vm, _this, _args| Ok(crate::js::ecmar_rt::js_null())),
+                )?;
                 let kind = js_str(vm, "string")?;
                 let ty = js_str(vm, &k)?;
                 define_readonly_prop(vm, item, "kind", kind)?;
@@ -173,7 +212,7 @@ fn data_transfer_ctor(vm: &mut Vm, _this: JsValue, _args: &[JsValue]) -> EcmaRes
         None,
     )?;
     attach_data_transfer_methods(vm, obj)?;
-    Ok(JsValue::from_handle(obj))
+    Ok(obj)
 }
 
 fn attach_data_transfer_accessors(vm: &mut Vm, obj: Handle) -> EcmaResult<()> {
@@ -249,7 +288,7 @@ fn attach_data_transfer_methods(vm: &mut Vm, obj: Handle) -> EcmaResult<()> {
         obj,
         "setData",
         Box::new(|vm, this, args| {
-            let format = arg_str(vm, args, 0);
+            let format = data_format(&arg_str(vm, args, 0));
             let value = arg_str(vm, args, 1);
             if let Some(d) = get_this_data::<DataTransferState>(vm, this) {
                 d.data.borrow_mut().insert(format, value);
@@ -262,7 +301,7 @@ fn attach_data_transfer_methods(vm: &mut Vm, obj: Handle) -> EcmaResult<()> {
         obj,
         "getData",
         Box::new(|vm, this, args| {
-            let format = arg_str(vm, args, 0);
+            let format = data_format(&arg_str(vm, args, 0));
             let value = get_this_data::<DataTransferState>(vm, this)
                 .and_then(|d| d.data.borrow().get(&format).cloned())
                 .unwrap_or_default();
@@ -278,7 +317,7 @@ fn attach_data_transfer_methods(vm: &mut Vm, obj: Handle) -> EcmaResult<()> {
                 if args.is_empty() || arg(args, 0).is_undefined() {
                     d.data.borrow_mut().clear();
                 } else {
-                    let format = arg_str(vm, args, 0);
+                    let format = data_format(&arg_str(vm, args, 0));
                     d.data.borrow_mut().remove(&format);
                 }
             }
