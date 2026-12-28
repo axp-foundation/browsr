@@ -1,10 +1,11 @@
 //! Table column-width computation (`table-layout: fixed` and `auto`, `<col>`, `colspan`).
 
-use crate::css::{Length, StyleMap};
+use crate::css::{ComputedStyle, Length, StyleMap};
 
 use super::block_fc::{FontContext, layout_block_box_with_memo};
 use super::fc::{AvailableSize, ConstraintSpace, FloatSpace, SizingMode};
 use super::memo::LayoutMemo;
+use super::sizing::resolve_edges;
 use super::table_fc::{GridCell, TableParts};
 use super::tree::{BoxId, BoxTree};
 
@@ -57,7 +58,16 @@ pub(super) fn compute_column_widths(
     }
 
     if is_fixed {
-        return solve_fixed_widths(parts, num_cols, inner_avail, &mut col_pref, &col_pct, space);
+        return solve_fixed_widths(
+            tree,
+            parts,
+            num_cols,
+            inner_avail,
+            &mut col_pref,
+            &col_pct,
+            styles,
+            space,
+        );
     }
     solve_auto_widths(
         tree,
@@ -88,22 +98,27 @@ fn resolve_col_length(len: Length, avail: f32, space: ConstraintSpace) -> Resolv
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn solve_fixed_widths(
+    tree: &BoxTree,
     parts: &TableParts,
     num_cols: usize,
     inner_avail: f32,
     col_pref: &mut [Option<f32>],
     col_pct: &[Option<f32>],
+    styles: &StyleMap,
     space: ConstraintSpace,
 ) -> Vec<f32> {
+    let default_style = ComputedStyle::default();
     if let Some(first_row) = parts.rows.first() {
         for &ci in &first_row.cell_indices {
             let cell = &parts.cells[ci];
+            let cstyle = tree.box_style_of(cell.box_id, styles, &default_style);
+            let h_bp = cell_content_box_h_bp(cstyle, inner_avail, space);
+            let span = cell.colspan.max(1) as f32;
             let per = match resolve_col_length(cell.pref_width, inner_avail, space) {
-                ResolvedColLen::Px(px) => Some(px / cell.colspan.max(1) as f32),
-                ResolvedColLen::Pct(pct) => {
-                    Some(inner_avail * (pct / 100.0) / cell.colspan.max(1) as f32)
-                }
+                ResolvedColLen::Px(px) => Some((px + h_bp) / span),
+                ResolvedColLen::Pct(pct) => Some((inner_avail * (pct / 100.0) + h_bp) / span),
                 ResolvedColLen::Auto => None,
             };
             if let Some(w) = per {
@@ -159,6 +174,7 @@ fn solve_auto_widths(
 ) -> Vec<f32> {
     let mut min_w = vec![0.0f32; num_cols];
     let mut max_w = vec![0.0f32; num_cols];
+    let default_style = ComputedStyle::default();
 
     for cell in &mut parts.cells {
         let (cmin, cmax) = measure_cell_widths(tree, cell.box_id, styles, space, fonts, memo);
@@ -170,7 +186,10 @@ fn solve_auto_widths(
             max_w[c] = max_w[c].max(cell.max_w);
             match resolve_col_length(cell.pref_width, inner_avail, space) {
                 ResolvedColLen::Px(px) => {
-                    col_pref[c] = Some(col_pref[c].map_or(px, |old| old.max(px)));
+                    let cstyle = tree.box_style_of(cell.box_id, styles, &default_style);
+                    let border_box_px = px + cell_content_box_h_bp(cstyle, inner_avail, space);
+                    col_pref[c] =
+                        Some(col_pref[c].map_or(border_box_px, |old| old.max(border_box_px)));
                 }
                 ResolvedColLen::Pct(pct) => {
                     col_pct[c] = Some(col_pct[c].map_or(pct, |old| old.max(pct)));
@@ -198,12 +217,17 @@ fn solve_auto_widths(
     if sum_max <= inner_avail && !has_explicit_w && !any_pct {
         return max_w;
     }
-    if sum_max < inner_avail && (has_explicit_w || any_pct) {
-        return expand_auto_widths(max_w, col_pct, inner_avail, sum_max, num_cols);
+    let target_w = if has_explicit_w {
+        inner_avail
+    } else {
+        compute_pct_target_width(&max_w, col_pct, sum_max, inner_avail)
+    };
+    if sum_max < target_w {
+        return expand_auto_widths(max_w, col_pref, col_pct, target_w, sum_max);
     }
 
     let diff = (sum_max - sum_min).max(0.001);
-    let t = ((inner_avail - sum_min) / diff).clamp(0.0, 1.0);
+    let t = ((target_w - sum_min) / diff).clamp(0.0, 1.0);
     min_w
         .iter()
         .zip(max_w.iter())
@@ -211,39 +235,105 @@ fn solve_auto_widths(
         .collect()
 }
 
+fn cell_content_box_h_bp(style: &ComputedStyle, avail_w: f32, space: ConstraintSpace) -> f32 {
+    if style.border_box_sizing {
+        return 0.0;
+    }
+    resolve_edges(style, space.for_child(avail_w, None))
+        .h_bp()
+        .max(0.0)
+}
+
+fn compute_pct_target_width(
+    max_w: &[f32],
+    col_pct: &[Option<f32>],
+    sum_max: f32,
+    inner_avail: f32,
+) -> f32 {
+    let mut target = sum_max;
+    let mut total_pct = 0.0f32;
+    let mut non_pct_max = 0.0f32;
+    for (i, &w) in max_w.iter().enumerate() {
+        if let Some(pct) = col_pct[i] {
+            total_pct += pct;
+            if pct > 0.0 {
+                target = target.max(w / (pct / 100.0));
+            }
+        } else {
+            non_pct_max += w;
+        }
+    }
+    let rem_pct = (100.0 - total_pct).max(0.0);
+    if rem_pct > 0.0 && non_pct_max > 0.0 {
+        target = target.max(non_pct_max / (rem_pct / 100.0));
+    }
+    target.min(inner_avail)
+}
+
 fn expand_auto_widths(
     mut widths: Vec<f32>,
+    col_pref: &[Option<f32>],
     col_pct: &[Option<f32>],
-    inner_avail: f32,
+    target_w: f32,
     sum_max: f32,
-    num_cols: usize,
 ) -> Vec<f32> {
-    let extra = (inner_avail - sum_max).max(0.0);
-    let pct_indices: Vec<usize> = col_pct
-        .iter()
-        .enumerate()
-        .filter_map(|(i, p)| p.map(|_| i))
-        .collect();
-    if !pct_indices.is_empty() {
-        let pct_sum: f32 = pct_indices
-            .iter()
-            .filter_map(|&i| col_pct[i])
-            .sum::<f32>()
-            .max(1.0);
-        for i in pct_indices {
-            widths[i] += extra * (col_pct[i].unwrap_or(0.0) / pct_sum);
-        }
+    let extra = (target_w - sum_max).max(0.0);
+    if extra <= 0.0 {
         return widths;
     }
-    let total_w = sum_max.max(0.0);
-    for w in &mut widths {
-        *w += if total_w > 0.0 {
-            extra * (*w / total_w)
-        } else {
-            extra / num_cols as f32
-        };
+    let mut total_pct_want = 0.0f32;
+    let pct_wants: Vec<(usize, f32)> = col_pct
+        .iter()
+        .enumerate()
+        .filter_map(|(i, p)| {
+            let pct = (*p)?;
+            let want = (target_w * (pct / 100.0) - widths[i]).max(0.0);
+            total_pct_want += want;
+            (want > 0.0).then_some((i, want))
+        })
+        .collect();
+    if total_pct_want > 0.0 {
+        let scale = (extra / total_pct_want).min(1.0);
+        for (i, want) in pct_wants {
+            widths[i] += want * scale;
+        }
     }
+
+    let remaining = (target_w - widths.iter().sum::<f32>()).max(0.0);
+    if remaining <= 0.0 {
+        return widths;
+    }
+    let auto_indices: Vec<usize> = (0..widths.len())
+        .filter(|&i| col_pref[i].is_none() && col_pct[i].is_none())
+        .collect();
+    if !auto_indices.is_empty() {
+        distribute_excess(&mut widths, &auto_indices, remaining);
+        return widths;
+    }
+    let fixed_indices: Vec<usize> = (0..widths.len())
+        .filter(|&i| col_pref[i].is_some() && col_pct[i].is_none())
+        .collect();
+    if !fixed_indices.is_empty() {
+        distribute_excess(&mut widths, &fixed_indices, remaining);
+        return widths;
+    }
+    let all_indices: Vec<usize> = (0..widths.len()).collect();
+    distribute_excess(&mut widths, &all_indices, remaining);
     widths
+}
+
+fn distribute_excess(widths: &mut [f32], indices: &[usize], extra: f32) {
+    let base_sum: f32 = indices.iter().map(|&i| widths[i].max(0.0)).sum();
+    if base_sum > 0.0 {
+        for &i in indices {
+            widths[i] += extra * (widths[i].max(0.0) / base_sum);
+        }
+    } else {
+        let share = extra / indices.len() as f32;
+        for &i in indices {
+            widths[i] += share;
+        }
+    }
 }
 
 pub(super) fn distribute_colspan_widths(
@@ -329,4 +419,96 @@ fn measure_cell_widths(
         memo,
     );
     (min_frag.width.max(0.0), max_frag.width.max(0.0))
+}
+
+fn col_placed(
+    box_id: BoxId,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    children: Vec<super::fc::PlacedChild>,
+) -> super::fc::PlacedChild {
+    super::fc::PlacedChild {
+        box_id,
+        x,
+        y,
+        fragment: std::sync::Arc::new(super::fc::Fragment {
+            width: w,
+            height: h,
+            overflow_width: w,
+            overflow_height: h,
+            children,
+            ..super::fc::Fragment::default()
+        }),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn emit_table_col_boxes(
+    tree: &BoxTree,
+    table_id: BoxId,
+    col_widths: &[f32],
+    origin_x: f32,
+    origin_y: f32,
+    gap_h: f32,
+    gap_v: f32,
+    total_grid_h: f32,
+    styles: &StyleMap,
+    out: &mut Vec<super::fc::PlacedChild>,
+) {
+    let default_style = ComputedStyle::default();
+    let col_h = (total_grid_h - 2.0 * gap_v).max(0.0);
+    let col_y = origin_y + gap_v;
+    let mut col_idx = 0usize;
+    let mut cur_x = origin_x + gap_h;
+
+    for &cid in tree.children(table_id) {
+        let disp = tree
+            .box_style_of(cid, styles, &default_style)
+            .display_computed
+            .as_deref();
+        if disp == Some("table-column-group") {
+            let group_cols: Vec<BoxId> = tree
+                .children(cid)
+                .iter()
+                .copied()
+                .filter(|&gid| {
+                    tree.box_style_of(gid, styles, &default_style)
+                        .display_computed
+                        .as_deref()
+                        == Some("table-column")
+                })
+                .collect();
+            let mut group_w = 0.0f32;
+            let mut group_children = Vec::with_capacity(group_cols.len());
+            for (idx, col_id) in group_cols.iter().copied().enumerate() {
+                if idx > 0 {
+                    group_w += gap_h;
+                }
+                let cw = col_widths.get(col_idx).copied().unwrap_or(0.0);
+                group_children.push(col_placed(col_id, group_w, 0.0, cw, col_h, Vec::new()));
+                group_w += cw;
+                col_idx += 1;
+            }
+            if group_cols.is_empty() {
+                group_w = col_widths.get(col_idx).copied().unwrap_or(0.0);
+                col_idx += 1;
+            }
+            out.push(col_placed(
+                cid,
+                cur_x,
+                col_y,
+                group_w,
+                col_h,
+                group_children,
+            ));
+            cur_x += group_w + gap_h;
+        } else if disp == Some("table-column") {
+            let cw = col_widths.get(col_idx).copied().unwrap_or(0.0);
+            out.push(col_placed(cid, cur_x, col_y, cw, col_h, Vec::new()));
+            cur_x += cw + gap_h;
+            col_idx += 1;
+        }
+    }
 }
