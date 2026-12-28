@@ -448,6 +448,28 @@ fn install_window_named_globals(vm: &mut Vm, window_obj: Handle) -> EcmaResult<(
 
 fn collect_subtree_window_names(dom: &SlabDom, roots: &[u32]) -> Vec<String> {
     let mut out = Vec::new();
+    if let &[root] = roots
+        && let Some(slot) = dom.get(root)
+        && slot.children.is_empty()
+    {
+        if let NodeKind::Element { tag } = &slot.kind {
+            if let Some(id) = slot
+                .attr("id")
+                .filter(|s| !s.is_empty() && !s.starts_with("__axp_"))
+            {
+                out.push(id.to_owned());
+            }
+            if is_named_element_tag(tag)
+                && let Some(name) = slot
+                    .attr("name")
+                    .filter(|s| !s.is_empty() && !s.starts_with("__axp_"))
+                && !out.iter().any(|k| k == name)
+            {
+                out.push(name.to_owned());
+            }
+        }
+        return out;
+    }
     let mut stack: Vec<u32> = roots.iter().rev().copied().collect();
     let max_visits = dom.len().max(65_536);
     let mut visited = 0usize;

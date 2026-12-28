@@ -346,6 +346,12 @@ fn invoke_connected_callback(vm: &mut Vm, doc_id: Option<u32>, el_obj: Handle) -
     Ok(())
 }
 
+/// Return `true` when at least one upgraded custom element exists in this VM.
+#[must_use]
+pub(crate) fn has_upgraded_custom_elements(vm: &Vm) -> bool {
+    get_vm_data::<CustomElementRegistry>(vm).is_some_and(|reg| !reg.upgraded.is_empty())
+}
+
 /// Invoke `attributeChangedCallback(name, oldVal, newVal)` on an upgraded custom
 /// element when `name` is listed in its constructor's `observedAttributes`.
 #[allow(dead_code)]

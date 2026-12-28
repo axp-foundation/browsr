@@ -110,9 +110,22 @@ fn is_named_slot_connected(dom: &SlabDom, slot: u32) -> bool {
 }
 
 fn subtree_has_named_element(dom: &SlabDom, root: u32) -> bool {
-    let mut stack = vec![root];
+    let Some(first) = dom.get(root) else {
+        return false;
+    };
+    let (id, name) = slot_named_attrs(first);
+    if id.is_some() || name.is_some() {
+        return true;
+    }
+    let first_is_template = first
+        .tag()
+        .is_some_and(|t| t.eq_ignore_ascii_case("template"));
+    if first_is_template || first.children.is_empty() {
+        return false;
+    }
+    let mut stack: Vec<u32> = first.children.to_vec();
     let max_visits = dom.len().max(65_536);
-    let mut visited = 0usize;
+    let mut visited = 1usize;
     while let Some(idx) = stack.pop() {
         if visited >= max_visits {
             break;

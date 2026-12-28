@@ -287,10 +287,10 @@ pub(super) fn define_handler_property(
 
 /// Apply a changed `name` attribute to an element whose property a script assigned earlier.
 pub(crate) fn attribute_changed(vm: &mut Vm, this: JsValue, name: &str) {
-    let name = name.to_ascii_lowercase();
-    if !name.starts_with("on") {
+    if name.len() < 2 || !name.as_bytes()[..2].eq_ignore_ascii_case(b"on") {
         return;
     }
+    let name = name.to_ascii_lowercase();
     let Some(element) = unwrap_proxy_handle(vm, this) else {
         return;
     };

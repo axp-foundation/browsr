@@ -25,9 +25,10 @@ pub(crate) use lifecycle::{
     main_document_has_loading_iframes,
 };
 pub(crate) use registry::{
-    clear_doc_custom_elements, html_element_ctor, install_custom_elements_api,
-    notify_custom_element_attribute_changed, notify_custom_elements_connected,
-    try_upgrade_custom_element, upgrade_custom_elements_in_subtree,
+    clear_doc_custom_elements, has_upgraded_custom_elements, html_element_ctor,
+    install_custom_elements_api, notify_custom_element_attribute_changed,
+    notify_custom_elements_connected, try_upgrade_custom_element,
+    upgrade_custom_elements_in_subtree,
 };
 pub(crate) use types::{
     DOCUMENT_POSITION_CONSTANTS, NODE_TYPE_CONSTANTS, event_target_ctor, illegal_dom_ctor,
