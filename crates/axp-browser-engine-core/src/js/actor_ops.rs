@@ -43,7 +43,7 @@ pub(super) fn run_guarded_turn(
             if let Some(ft) = realm.pending_frame_tree.take() {
                 state.frame_tree = ft;
             }
-            state.shared_layout = realm.take_shared_layout();
+            state.shared_layout = realm.take_shared_layout(&state.dom);
             res
         } else {
             (JsRunOutcome::default(), None, None)

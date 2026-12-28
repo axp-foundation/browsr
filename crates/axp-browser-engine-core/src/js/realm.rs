@@ -137,9 +137,10 @@ impl FrameJsRealm {
     /// Export a fresh top-document layout snapshot if script layout recomputed during this turn.
     pub(super) fn take_shared_layout(
         &mut self,
+        dom: &crate::dom::SlabDom,
     ) -> Option<crate::js::doc_layout_cache::SharedLayoutSnapshot> {
         let realm = self.realm.as_mut()?;
-        crate::js::doc_layout_cache::take_top_doc_shared_layout(realm.vm_mut())
+        crate::js::doc_layout_cache::take_top_doc_shared_layout(realm.vm_mut(), dom)
     }
 
     /// Return whether an [`ecmar::Realm`] has been allocated for this epoch.

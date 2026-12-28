@@ -297,7 +297,10 @@ fn store_doc_layout_cache(vm: &mut Vm, doc_id: Option<u32>, entry: DocLayoutEntr
 /// Export a fresh top-document layout snapshot back to `FrameState` if script layout updated it.
 ///
 /// A layout with outdated colors stays here, so the painter makes its own.
-pub(crate) fn take_top_doc_shared_layout(vm: &mut Vm) -> Option<SharedLayoutSnapshot> {
+pub(crate) fn take_top_doc_shared_layout(
+    vm: &mut Vm,
+    dom: &SlabDom,
+) -> Option<SharedLayoutSnapshot> {
     let cache = get_vm_data_mut::<DocLayoutCache>(vm)?;
     if !cache.top_layout_dirty {
         return None;
@@ -317,10 +320,7 @@ pub(crate) fn take_top_doc_shared_layout(vm: &mut Vm) -> Option<SharedLayoutSnap
         });
     }
     let mut entry = cache.entries.remove(&None)?;
-    let layout = with_doc_dom(vm, None, |state| {
-        ensure_entry_layout(&mut entry, &state.dom)
-    })
-    .ok()?;
+    let layout = ensure_entry_layout(&mut entry, dom);
     let snap = SharedLayoutSnapshot {
         dom_epoch: entry.key.epoch,
         style_epoch: entry.key.style_epoch,
@@ -856,7 +856,10 @@ mod tests {
         assert_eq!(script_w, 137.0);
         assert_eq!(script_h, 53.0);
 
-        let snap = take_top_doc_shared_layout(vm).expect("shared layout exported");
+        let snap = {
+            let st = state.borrow();
+            take_top_doc_shared_layout(vm, &st.dom).expect("shared layout exported")
+        };
         let st = state.borrow();
         let styles = compute_styles(&st.dom);
         let draw_layout = compute_layout_with_resources(
