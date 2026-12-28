@@ -49,8 +49,8 @@ pub(super) struct CascadeScratch {
     has_cache: HasMatchCache,
     ancestor_bloom: AncestorBloomFilter,
     pub(super) matched_rules: Vec<(usize, usize)>,
-    normal_sheet: Vec<(NormalSortKey, usize, usize)>,
-    important_sheet: Vec<(ImportantSortKey, usize, usize)>,
+    pub(super) normal_sheet: Vec<(NormalSortKey, usize, usize)>,
+    pub(super) important_sheet: Vec<(ImportantSortKey, usize, usize)>,
     normal_inline_idx: Vec<usize>,
     important_inline_idx: Vec<usize>,
     root_line_height: Option<f32>,
@@ -456,7 +456,7 @@ pub(super) fn resolve_element_style_with_after_change(
         containers,
         scratch,
     );
-    let has_starting = partition_rule_decls(cctx.rules, scratch, false);
+    let has_starting = super::intern_match::partition_rule_decls(cctx.rules, scratch, false);
 
     let inline_decls = slot
         .attr("style")
@@ -597,7 +597,7 @@ fn apply_starting_and_animations(
         style.clone()
     };
     let starting = want_starting.then(|| {
-        let _ = partition_rule_decls(cctx.rules, scratch, true);
+        let _ = super::intern_match::partition_rule_decls(cctx.rules, scratch, true);
         let start_decls =
             collect_ordered_decls(cctx.rules, scratch, normal_inline, important_inline);
         resolve_with_parent(
@@ -710,6 +710,24 @@ fn collect_matching_rules(
         let Some(rule) = cctx.rules.get(rule_idx) else {
             continue;
         };
+        if let Some(sr_slot) = rule.shadow_root {
+            match super::intern_match::check_shadow_rule_scope(
+                dom,
+                slot,
+                sr_slot,
+                compiled_sel,
+                el_tag,
+                el_id,
+                &cctx.rule_set.interner,
+            ) {
+                super::intern_match::ShadowRuleAction::MatchHost => {
+                    scratch.matched_rules.push((rule_idx, usize::MAX));
+                    continue;
+                }
+                super::intern_match::ShadowRuleAction::Skip => continue,
+                super::intern_match::ShadowRuleAction::Proceed => {}
+            }
+        }
         if let Some(ref cq) = rule.container_query
             && !eval_container_query_full(cq, containers, Some(style_metrics), parent_props)
         {
@@ -752,42 +770,6 @@ fn collect_matching_rules(
             scratch.matched_rules.push((rule_idx, scope_proximity));
         }
     }
-}
-
-fn partition_rule_decls(
-    rules: &[StyleRule],
-    scratch: &mut CascadeScratch,
-    include_starting: bool,
-) -> bool {
-    scratch.normal_sheet.clear();
-    scratch.important_sheet.clear();
-    let mut has_starting = false;
-    for &(rule_idx, scope_proximity) in &scratch.matched_rules {
-        let Some(rule) = rules.get(rule_idx) else {
-            continue;
-        };
-        if rule.selector.pseudo_element.is_some() {
-            continue;
-        }
-        if rule.is_starting_style {
-            has_starting = true;
-            if !include_starting {
-                continue;
-            }
-        }
-        let n_key = normal_sort_key(rule, scope_proximity);
-        let i_key = important_sort_key(rule, scope_proximity);
-        for (decl_idx, decl) in rule.declarations.iter().enumerate() {
-            if decl.important {
-                scratch.important_sheet.push((i_key, rule_idx, decl_idx));
-            } else {
-                scratch.normal_sheet.push((n_key, rule_idx, decl_idx));
-            }
-        }
-    }
-    scratch.normal_sheet.sort_by_key(|(key, _, _)| *key);
-    scratch.important_sheet.sort_by_key(|(key, _, _)| *key);
-    has_starting
 }
 
 #[cfg(test)]

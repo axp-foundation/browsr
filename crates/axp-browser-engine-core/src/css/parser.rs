@@ -186,6 +186,7 @@ fn emit_style_rule(
                         layer_rank: rule_ctx.layer_rank,
                         container_query: rule_ctx.container_query.clone(),
                         scope: rule_ctx.scope.clone(),
+                        shadow_root: None,
                         is_starting_style: rule_ctx.is_starting_style,
                         order: *ctx.next_order,
                     });

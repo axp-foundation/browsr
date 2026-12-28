@@ -85,7 +85,6 @@ impl CssInterner {
     }
 
     /// Return the string associated with `atom`, if valid.
-    #[cfg(test)]
     pub(super) fn resolve(&self, atom: CssAtom) -> Option<&str> {
         self.strings.get(atom.0 as usize).map(Arc::as_ref)
     }
@@ -227,6 +226,7 @@ pub(super) enum InternedPseudoClass {
     },
     Root,
     Scope,
+    Host,
     FirstChild,
     LastChild,
     OnlyChild,
@@ -399,6 +399,7 @@ fn compile_pseudo(
         }
         PseudoClass::Root => InternedPseudoClass::Root,
         PseudoClass::Scope => InternedPseudoClass::Scope,
+        PseudoClass::Host => InternedPseudoClass::Host,
         PseudoClass::FirstChild => {
             flags.has_structural_pseudo = true;
             InternedPseudoClass::FirstChild

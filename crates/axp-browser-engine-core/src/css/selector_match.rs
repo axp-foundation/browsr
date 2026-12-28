@@ -460,7 +460,7 @@ fn simple_pseudo_matches(
         PseudoClass::PlaceholderShown => super::selector::is_placeholder_shown(dom, slot),
         PseudoClass::PopoverOpen => slot.popover_open,
         PseudoClass::Link => is_link_element(slot),
-        PseudoClass::Visited => false,
+        PseudoClass::Visited | PseudoClass::Host => false,
         PseudoClass::Is(_) | PseudoClass::Where(_) | PseudoClass::Not(_) | PseudoClass::Has(_) => {
             false
         }

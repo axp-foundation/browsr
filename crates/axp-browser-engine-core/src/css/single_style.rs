@@ -216,10 +216,35 @@ fn connected_style_chain(dom: &SlabDom, doc_slot: u32, style_slot: u32) -> Optio
             chain.reverse();
             return Some(chain);
         }
-        if slot.parent == NO_NODE {
+        if slot.parent != NO_NODE {
+            cur = slot.parent;
+        } else if matches!(slot.kind, NodeKind::ShadowRoot(ShadowMode::Open)) {
+            let host = slot.shadow_host?;
+            if !dom
+                .get(host)
+                .is_some_and(|h| matches!(h.kind, NodeKind::Element { .. }))
+            {
+                return None;
+            }
+            cur = host;
+        } else {
             return None;
         }
+    }
+    None
+}
+
+/// Return the nearest enclosing open `ShadowRoot` slot for `slot_idx`, if any.
+pub(super) fn enclosing_open_shadow_root(dom: &SlabDom, slot_idx: u32) -> Option<u32> {
+    let mut cur = dom.get(slot_idx)?.parent;
+    let mut steps = 0usize;
+    while cur != NO_NODE && steps <= MAX_CASCADE_DEPTH {
+        let slot = dom.get(cur)?;
+        if matches!(slot.kind, NodeKind::ShadowRoot(ShadowMode::Open)) {
+            return Some(cur);
+        }
         cur = slot.parent;
+        steps += 1;
     }
     None
 }
