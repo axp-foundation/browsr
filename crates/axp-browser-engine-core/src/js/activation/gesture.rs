@@ -537,6 +537,16 @@ pub(super) fn script_click_event(vm: &mut Vm) -> EcmaResult<Handle> {
     Ok(event)
 }
 
+/// Return the click that a key makes while `modifiers` are down.
+pub(super) fn key_click_event(vm: &mut Vm, modifiers: WireModifiers) -> EcmaResult<Handle> {
+    let mouse = Mouse {
+        button: Some(0),
+        modifiers,
+        ..Mouse::default()
+    };
+    make_event(vm, "click", &mouse, js_null())
+}
+
 fn make_event(vm: &mut Vm, kind: &str, mouse: &Mouse, related: JsValue) -> EcmaResult<Handle> {
     let (x, y) = mouse.at;
     let held = mouse.held;

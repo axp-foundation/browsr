@@ -59,7 +59,7 @@ pub(super) fn deliver_key(
         return Ok(true);
     }
     if phase == KeyPhase::Press {
-        run_key_action(vm, target, key)?;
+        run_key_action(vm, target, key, modifiers)?;
     }
     Ok(false)
 }

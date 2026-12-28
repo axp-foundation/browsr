@@ -138,10 +138,11 @@ pub(super) fn navigate_new_tab(
     vm: &mut Vm,
     doc_id: Option<u32>,
     url: String,
+    post: Option<WireFormPost>,
     referrer_policy: &str,
     in_background: bool,
 ) -> EcmaResult<()> {
-    let navigation = page_request(vm, doc_id, url, None, referrer_policy)?;
+    let navigation = page_request(vm, doc_id, url, post, referrer_policy)?;
     crate::js::window_open::open_window(vm, doc_id, "", Some(navigation), false, in_background)
         .map(|_| ())
 }

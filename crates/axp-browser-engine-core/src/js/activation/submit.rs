@@ -2,8 +2,11 @@
 
 use ecmar::{EcmaResult, JsValue, Vm};
 
+use super::click::LinkPlace;
 use super::encode::{Encoding, FormEntry, get_url, post_body};
-use super::frame_nav::{base_url, first_base_attr, navigate_target, sandbox_allows};
+use super::frame_nav::{
+    base_url, first_base_attr, navigate_new_tab, navigate_target, sandbox_allows,
+};
 use crate::dom::{NO_NODE, NodeSlot, SlabDom};
 use crate::js::ecmar_rt::{alloc_object, arg, js_str, js_undef, set_prop, type_error};
 use crate::js::element::{
@@ -251,7 +254,7 @@ fn read_form(vm: &Vm, this: JsValue) -> EcmaResult<ElementHandle> {
 /// Implementation of `form.submit()`: no validation and no `submit` event.
 pub(crate) fn form_submit(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
     let form = read_form(vm, this)?;
-    navigate_form(vm, &form, None)?;
+    navigate_form(vm, &form, None, LinkPlace::Frame)?;
     Ok(js_undef())
 }
 
@@ -263,15 +266,16 @@ pub(crate) fn form_request_submit(
 ) -> EcmaResult<JsValue> {
     let form = read_form(vm, this)?;
     let submitter = crate::js::web_std::validate_submitter(vm, Some(&form), arg(args, 0))?;
-    submit_form(vm, &form, submitter.as_ref())?;
+    submit_form(vm, &form, submitter.as_ref(), LinkPlace::Frame)?;
     Ok(js_undef())
 }
 
-/// Submit `form` for the user: check it, fire `submit`, and load the result.
-pub(crate) fn submit_form(
+/// Submit `form` for the user: check it, fire `submit`, and load the result at `place`.
+pub(super) fn submit_form(
     vm: &mut Vm,
     form: &ElementHandle,
     submitter: Option<&ElementHandle>,
+    place: LinkPlace,
 ) -> EcmaResult<()> {
     if !sandbox_allows(vm, form.doc_id, "allow-forms")? {
         return Ok(());
@@ -289,7 +293,7 @@ pub(crate) fn submit_form(
         return Ok(());
     }
     if fire_submit_event(vm, form, submitter)? {
-        navigate_form(vm, form, submitter)?;
+        navigate_form(vm, form, submitter, place)?;
     }
     Ok(())
 }
@@ -370,6 +374,7 @@ fn navigate_form(
     vm: &mut Vm,
     form: &ElementHandle,
     submitter: Option<&ElementHandle>,
+    place: LinkPlace,
 ) -> EcmaResult<()> {
     if !sandbox_allows(vm, form.doc_id, "allow-forms")? {
         return Ok(());
@@ -413,6 +418,9 @@ fn navigate_form(
             rel.unwrap_or_default().to_owned(),
         )
     })?;
+    if let Some(in_background) = place.new_tab() {
+        return navigate_new_tab(vm, form.doc_id, url, post, referrer_policy, in_background);
+    }
     navigate_target(
         vm,
         form.doc_id,

@@ -1,11 +1,12 @@
 //! Default actions of a click and of the Enter and Space keys.
 
+use axp_browser_ipc::WireModifiers;
 use ecmar::{EcmaResult, Handle, JsValue, Vm};
 
 use super::frame_nav::{
     base_url, first_base_attr, navigate_new_tab, navigate_target, scripts_allowed,
 };
-use super::gesture::script_click_event;
+use super::gesture::{key_click_event, script_click_event};
 use super::submit::{form_entry_owner, is_disabled, is_submit_button, submit_form};
 use crate::dom::{NO_NODE, NodeSlot, SlabDom};
 use crate::js::dom_extras::make_toggle_event;
@@ -36,6 +37,17 @@ pub(crate) enum LinkPlace {
     NewTab,
     /// New tab behind the page.
     BackgroundTab,
+}
+
+impl LinkPlace {
+    /// Return whether the new tab opens behind the page. `None` means that there is no new tab.
+    pub(super) const fn new_tab(self) -> Option<bool> {
+        match self {
+            Self::Frame => None,
+            Self::NewTab => Some(false),
+            Self::BackgroundTab => Some(true),
+        }
+    }
 }
 
 /// Return where the mouse button and the modifier keys of `event` send a link.
@@ -216,11 +228,23 @@ pub(crate) fn dispatch_user_event(
 }
 
 /// Run what pressing `key` on `handle` does when no listener cancels it.
-pub(super) fn run_key_action(vm: &mut Vm, handle: &ElementHandle, key: &str) -> EcmaResult<()> {
+pub(super) fn run_key_action(
+    vm: &mut Vm,
+    handle: &ElementHandle,
+    key: &str,
+    modifiers: WireModifiers,
+) -> EcmaResult<()> {
     match with_doc_dom(vm, handle.doc_id, |st| {
         key_action(&st.dom, handle.slot, key)
     })? {
-        Some(KeyAction::Click) => click_element(vm, handle).map(|_| ()),
+        Some(KeyAction::Click) if modifiers == WireModifiers::default() => {
+            click_element(vm, handle).map(|_| ())
+        }
+        // The keys of the click choose where a link opens.
+        Some(KeyAction::Click) => {
+            let event = JsValue::from_handle(key_click_event(vm, modifiers)?);
+            dispatch_event_args_on_handle(vm, handle.clone(), &[event]).map(|_| ())
+        }
         Some(KeyAction::ImplicitSubmit) => implicit_submit(vm, handle),
         None => Ok(()),
     }
@@ -286,7 +310,7 @@ pub(crate) fn click_with_event(
     if alive {
         match action {
             Action::Link => follow_link(vm, &element, place)?,
-            _ => run_action(vm, &element, target, action, !previous.is_empty())?,
+            _ => run_action(vm, &element, target, action, place, !previous.is_empty())?,
         }
     }
     Ok(false)
@@ -346,11 +370,12 @@ fn run_action(
     element: &ElementHandle,
     target: &ElementHandle,
     action: Action,
+    place: LinkPlace,
     checked_changed: bool,
 ) -> EcmaResult<()> {
     match action {
-        Action::Link => follow_link(vm, element, LinkPlace::Frame),
-        Action::Button => press_button(vm, element),
+        Action::Link => follow_link(vm, element, place),
+        Action::Button => press_button(vm, element, place),
         Action::Checkbox | Action::Radio => {
             let connected =
                 with_doc_dom(vm, element.doc_id, |st| st.dom.is_connected(element.slot))?;
@@ -443,7 +468,7 @@ fn toggle_details(vm: &mut Vm, summary: &ElementHandle) -> EcmaResult<()> {
     Ok(())
 }
 
-fn press_button(vm: &mut Vm, button: &ElementHandle) -> EcmaResult<()> {
+fn press_button(vm: &mut Vm, button: &ElementHandle, place: LinkPlace) -> EcmaResult<()> {
     let info = with_doc_dom(vm, button.doc_id, |st| {
         let node = st.dom.get(button.slot)?;
         let form = form_entry_owner(&st.dom, button);
@@ -465,7 +490,7 @@ fn press_button(vm: &mut Vm, button: &ElementHandle) -> EcmaResult<()> {
     };
     match form {
         Some(form) if resets => form_reset(vm, &form),
-        Some(form) if submits => submit_form(vm, &form, Some(button)),
+        Some(form) if submits => submit_form(vm, &form, Some(button), place),
         _ => match command {
             Some((command, target_id)) => {
                 dispatch_invoker_command(vm, button, &command, &target_id)
@@ -518,12 +543,8 @@ fn follow_link(vm: &mut Vm, link: &ElementHandle, place: LinkPlace) -> EcmaResul
     let Some(url) = validate_script_navigation_url(&base, &next) else {
         return Ok(());
     };
-    let in_background = match place {
-        LinkPlace::Frame => {
-            return navigate_target(vm, link.doc_id, &target, url, None, referrer_policy, &rel);
-        }
-        LinkPlace::NewTab => false,
-        LinkPlace::BackgroundTab => true,
+    let Some(in_background) = place.new_tab() else {
+        return navigate_target(vm, link.doc_id, &target, url, None, referrer_policy, &rel);
     };
     let policy = if rel
         .split_ascii_whitespace()
@@ -533,7 +554,7 @@ fn follow_link(vm: &mut Vm, link: &ElementHandle, place: LinkPlace) -> EcmaResul
     } else {
         referrer_policy
     };
-    navigate_new_tab(vm, link.doc_id, url, policy, in_background)
+    navigate_new_tab(vm, link.doc_id, url, None, policy, in_background)
 }
 
 /// Run the script of a `javascript:` link. An error goes to `window.onerror`.
@@ -581,7 +602,7 @@ fn implicit_submit(vm: &mut Vm, input: &ElementHandle) -> EcmaResult<()> {
     match default {
         Some(_) if default_disabled => Ok(()),
         Some(button) => click_element(vm, &button).map(|_| ()),
-        None if text_fields <= 1 => submit_form(vm, &form, None),
+        None if text_fields <= 1 => submit_form(vm, &form, None, LinkPlace::Frame),
         None => Ok(()),
     }
 }
