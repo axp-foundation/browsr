@@ -34,7 +34,12 @@ pub(super) fn measure_intrinsic_width(
             SizingMode::MaxContent
         }
     };
-    if let Some(cached) = memo.get_intrinsic_width(box_id, mode) {
+    if let Some(cached) = memo.get_intrinsic_width_with_pct_base(
+        box_id,
+        mode,
+        space.pct_base_width,
+        space.pct_base_height,
+    ) {
         return cached;
     }
     let Some(node) = tree.get(box_id) else {
@@ -91,7 +96,13 @@ pub(super) fn measure_intrinsic_width(
     };
 
     let clamped = clamp_intrinsic_width(raw_w, style, edges, probe_space);
-    memo.store_intrinsic_width(box_id, mode, clamped);
+    memo.store_intrinsic_width_with_pct_base(
+        box_id,
+        mode,
+        space.pct_base_width,
+        space.pct_base_height,
+        clamped,
+    );
     clamped
 }
 
