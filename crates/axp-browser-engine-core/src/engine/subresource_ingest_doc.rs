@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use crate::dom::parse_html_chunked;
+use crate::page_text;
 use crate::subresource::CompletedSubresource;
 
 use super::frame_state::{diff_local_storage, normalized_origin, target_frame_id};
@@ -22,11 +23,9 @@ impl CoreRenderer {
         &mut self,
         completed: &CompletedSubresource,
     ) -> Vec<(String, Option<String>)> {
-        let Ok(raw) = std::str::from_utf8(&completed.body) else {
-            return Vec::new();
-        };
-        let has_bom = raw.starts_with('\u{FEFF}');
-        let html = raw.strip_prefix('\u{FEFF}').unwrap_or(raw);
+        let has_bom = completed.body.starts_with(b"\xef\xbb\xbf");
+        let content_type = page_text::content_type(&completed.headers);
+        let html = &*page_text::decode_page(&completed.body, content_type);
         let max_hints = self.max_subresource_hints();
         let Some(frame_id) = target_frame_id(&completed.headers, self.last_active_frame_id) else {
             return Vec::new();

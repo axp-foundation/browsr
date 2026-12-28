@@ -314,14 +314,7 @@ impl CoreRenderer {
             self.maybe_finalize_after_stylesheets(frame_id, stylesheets_done);
             return;
         }
-        let Ok(raw) = std::str::from_utf8(&completed.body) else {
-            if let Some(ref raw_url) = url_opt {
-                self.dispatch_dynamic_stylesheet_event(frame_id, raw_url, "error", limits);
-            }
-            self.maybe_finalize_after_stylesheets(frame_id, stylesheets_done);
-            return;
-        };
-        let css = raw.strip_prefix('\u{FEFF}').unwrap_or(raw);
+        let css = &*crate::page_text::decode_style(&completed.body, &completed.headers);
         if !css.trim().is_empty() {
             let Some(frame) = self.frames.get_mut(&frame_id) else {
                 return;
@@ -577,10 +570,7 @@ impl CoreRenderer {
                 max_hints,
             );
         }
-        let Ok(raw) = std::str::from_utf8(&completed.body) else {
-            return Vec::new();
-        };
-        let source = raw.strip_prefix('\u{FEFF}').unwrap_or(raw);
+        let source = &*crate::page_text::decode_script(&completed.body, &completed.headers);
         let Some(blocked) = self.is_script_blocked_for_frame(
             frame_id,
             url_opt.as_deref(),

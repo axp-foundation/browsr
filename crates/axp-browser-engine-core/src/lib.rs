@@ -27,6 +27,7 @@ mod opentype_font_meta;
 mod opentype_gpos;
 mod opentype_gsub;
 mod opentype_shaper;
+mod page_text;
 mod pdf_viewer;
 mod project;
 mod project_budget;
