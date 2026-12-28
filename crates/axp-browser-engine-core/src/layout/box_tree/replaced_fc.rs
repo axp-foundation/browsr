@@ -190,34 +190,12 @@ fn clamp_replaced_dimensions(
     edges: BoxEdgesResolved,
     space: ConstraintSpace,
 ) {
-    let base_w = space.pct_base_width.unwrap_or(0.0);
-    let base_h = space.pct_base_height.unwrap_or(0.0);
-    let vp_w = space.viewport.width;
-    let vp_h = space.viewport.height;
-    let bb = style.border_box_sizing;
-
-    let min_w = if style.stretch_size_flags & (1 << 0) != 0 {
-        super::sizing::resolve_stretch_constraint(style, edges, space, space.pct_base_width, true)
-    } else {
-        resolve_limit(style.min_width, base_w, vp_w, vp_h, bb, edges.h_bp())
-    };
-    let max_w = if style.stretch_size_flags & (1 << 1) != 0 {
-        super::sizing::resolve_stretch_constraint(style, edges, space, space.pct_base_width, true)
-    } else {
-        resolve_limit(style.max_width, base_w, vp_w, vp_h, bb, edges.h_bp())
-    }
-    .map(|mx| min_w.map_or(mx, |mn| mx.max(mn)));
-    let min_h = if style.stretch_size_flags & (1 << 2) != 0 {
-        super::sizing::resolve_stretch_constraint(style, edges, space, space.pct_base_height, false)
-    } else {
-        resolve_limit(style.min_height, base_h, vp_w, vp_h, bb, edges.v_bp())
-    };
-    let max_h = if style.stretch_size_flags & (1 << 3) != 0 {
-        super::sizing::resolve_stretch_constraint(style, edges, space, space.pct_base_height, false)
-    } else {
-        resolve_limit(style.max_height, base_h, vp_w, vp_h, bb, edges.v_bp())
-    }
-    .map(|mx| min_h.map_or(mx, |mn| mx.max(mn)));
+    let min_w = resolve_stretch_or_limit(style, 0, style.min_width, edges, space, true);
+    let max_w = resolve_stretch_or_limit(style, 1, style.max_width, edges, space, true)
+        .map(|mx| min_w.map_or(mx, |mn| mx.max(mn)));
+    let min_h = resolve_stretch_or_limit(style, 2, style.min_height, edges, space, false);
+    let max_h = resolve_stretch_or_limit(style, 3, style.max_height, edges, space, false)
+        .map(|mx| min_h.map_or(mx, |mn| mx.max(mn)));
 
     if auto_w
         && auto_h
@@ -394,25 +372,12 @@ fn resolve_button_content_width(
         }
         _ => intrinsic,
     };
-    let base_w = space.pct_base_width.unwrap_or(0.0);
-    if let Some(max_w) = resolve_limit(
-        style.max_width,
-        base_w,
-        space.viewport.width,
-        space.viewport.height,
-        style.border_box_sizing,
-        edges.h_bp(),
-    ) {
+    let max_w = resolve_stretch_or_limit(style, 1, style.max_width, edges, space, true);
+    if let Some(max_w) = max_w {
         w = w.min(max_w);
     }
-    if let Some(min_w) = resolve_limit(
-        style.min_width,
-        base_w,
-        space.viewport.width,
-        space.viewport.height,
-        style.border_box_sizing,
-        edges.h_bp(),
-    ) {
+    let min_w = resolve_stretch_or_limit(style, 0, style.min_width, edges, space, true);
+    if let Some(min_w) = min_w {
         w = w.max(min_w);
     }
     w.max(0.0)
@@ -464,25 +429,10 @@ fn layout_button_with_children(
     let mut inner =
         super::inline_fc::layout_inline_box(tree, box_id, styles, inner_space, &mut floats, fonts);
     let mut content_h = css_h.unwrap_or(inner.height.max(0.0));
-    let base_h = space.pct_base_height.unwrap_or(0.0);
-    if let Some(min_h) = resolve_limit(
-        style.min_height,
-        base_h,
-        space.viewport.width,
-        space.viewport.height,
-        style.border_box_sizing,
-        edges.v_bp(),
-    ) {
+    if let Some(min_h) = resolve_stretch_or_limit(style, 2, style.min_height, edges, space, false) {
         content_h = content_h.max(min_h);
     }
-    if let Some(max_h) = resolve_limit(
-        style.max_height,
-        base_h,
-        space.viewport.width,
-        space.viewport.height,
-        style.border_box_sizing,
-        edges.v_bp(),
-    ) {
+    if let Some(max_h) = resolve_stretch_or_limit(style, 3, style.max_height, edges, space, false) {
         content_h = content_h.min(max_h);
     }
     let pad_x = edges.border[3] + edges.padding[3];
@@ -752,6 +702,39 @@ fn resolve_css_dim(
     })
 }
 
+fn resolve_stretch_or_limit(
+    style: &ComputedStyle,
+    bit: u8,
+    len: Length,
+    edges: BoxEdgesResolved,
+    space: ConstraintSpace,
+    horizontal: bool,
+) -> Option<f32> {
+    let base_opt = if horizontal {
+        space.pct_base_width
+    } else {
+        space.pct_base_height
+    };
+    if style.stretch_size_flags & (1 << bit) != 0 {
+        return super::sizing::resolve_stretch_constraint(
+            style, edges, space, base_opt, horizontal,
+        );
+    }
+    let bp = if horizontal {
+        edges.h_bp()
+    } else {
+        edges.v_bp()
+    };
+    resolve_limit(
+        len,
+        base_opt.unwrap_or(0.0),
+        space.viewport.width,
+        space.viewport.height,
+        style.border_box_sizing,
+        bp,
+    )
+}
+
 fn resolve_limit(
     len: Length,
     base: f32,
@@ -891,5 +874,30 @@ mod tests {
             "expected Next label vertically centered inside 40px button, got run.y={}",
             run.y
         );
+    }
+
+    #[test]
+    fn button_with_children_respects_stretch_min_and_max_constraints() {
+        let html = r#"<!doctype html><html><body style="margin:0">
+            <div style="width:50px;height:50px;">
+                <button id="bh" style="margin:2px 0 3px 0;border:3px solid;padding:2px;width:20px;height:0;min-block-size:stretch;">x</button>
+            </div>
+            <div style="width:50px;height:50px;">
+                <button id="bw" style="margin:0 3px 0 2px;border:3px solid;padding:2px;width:auto;height:20px;max-inline-size:stretch;">very wide button label text</button>
+            </div>
+        </body></html>"#;
+        let dom = crate::dom::parse_html_chunked(html);
+        let styles = crate::css::compute_styles(&dom);
+        let layout = crate::layout::compute_layout(&dom, &styles, Viewport::default());
+        let bh_slot = (0..dom.len() as u32)
+            .find(|&i| dom.get(i).and_then(|s| s.attr("id")) == Some("bh"))
+            .expect("bh");
+        let bw_slot = (0..dom.len() as u32)
+            .find(|&i| dom.get(i).and_then(|s| s.attr("id")) == Some("bw"))
+            .expect("bw");
+        let bh = layout.get(bh_slot).expect("bh box").bounds;
+        let bw = layout.get(bw_slot).expect("bw box").bounds;
+        assert_eq!(bh.height, 45.0);
+        assert_eq!(bw.width, 45.0);
     }
 }
