@@ -12,6 +12,7 @@ use crate::js::ecmar_rt::{
 };
 use crate::js::event_ctors::{build_event_object, mark_untrusted};
 use crate::js::idl_ctor_meta::IDL_WINDOW_INTERFACES;
+use crate::js::idl_event_ctors::{close_event_ctor, progress_event_ctor, transition_event_ctor};
 
 type NativeCtor = fn(&mut Vm, JsValue, &[JsValue]) -> EcmaResult<JsValue>;
 
@@ -158,14 +159,18 @@ pub(crate) fn alloc_dom_list(
     Ok(obj)
 }
 
-fn set_proto_handle(vm: &mut Vm, obj: Handle, proto: Handle) {
+pub(super) fn set_proto_handle(vm: &mut Vm, obj: Handle, proto: Handle) {
     if let Some(mut js_obj) = vm.heap.obj_mut(obj) {
         js_obj.set_proto(Some(proto));
     }
 }
 
 /// Walk WPT IDL parent edges to the nearest exposed ancestor prototype.
-fn resolve_exposed_parent_proto(vm: &mut Vm, window: Handle, name: &str) -> Option<Handle> {
+pub(super) fn resolve_exposed_parent_proto(
+    vm: &mut Vm,
+    window: Handle,
+    name: &str,
+) -> Option<Handle> {
     let mut current = name;
     for _ in 0..16 {
         let (_, Some(parent), _, _) = lookup_idl_spec(current)? else {
@@ -274,7 +279,7 @@ fn dom_rect_readonly_from_rect(
     make_dom_rect_readonly(vm, x, y, w, h)
 }
 
-fn init_prop(vm: &mut Vm, init: Option<Handle>, key: &str, default: JsValue) -> JsValue {
+pub(super) fn init_prop(vm: &mut Vm, init: Option<Handle>, key: &str, default: JsValue) -> JsValue {
     let Some(h) = init else { return default };
     get_prop(vm, h, key)
         .ok()
@@ -282,7 +287,7 @@ fn init_prop(vm: &mut Vm, init: Option<Handle>, key: &str, default: JsValue) -> 
         .unwrap_or(default)
 }
 
-fn build_core_event(
+pub(super) fn build_core_event(
     vm: &mut Vm,
     ev_type: &str,
     init: Option<Handle>,
@@ -533,6 +538,9 @@ pub(crate) fn install_core_idl_constructors(vm: &mut Vm, window: Handle) -> Ecma
     }
     let constructable: &[(&str, NativeCtor)] = &[
         ("AnimationEvent", animation_event_ctor),
+        ("TransitionEvent", transition_event_ctor),
+        ("ProgressEvent", progress_event_ctor),
+        ("CloseEvent", close_event_ctor),
         ("PromiseRejectionEvent", promise_rejection_event_ctor),
         ("PageTransitionEvent", page_transition_event_ctor),
         ("StorageEvent", storage_event_ctor),

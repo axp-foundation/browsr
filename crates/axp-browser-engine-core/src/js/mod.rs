@@ -86,6 +86,7 @@ pub(crate) mod http_cache;
 mod idl_core_ctors;
 mod idl_ctor_apply;
 mod idl_ctor_meta;
+mod idl_event_ctors;
 mod iframe;
 pub(crate) mod iframe_globals;
 #[cfg(debug_assertions)]

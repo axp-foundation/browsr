@@ -126,6 +126,7 @@ fn dispatch_transition_end(
     let Ok(ev_h) = build_event_object(vm, "transitionend", true, false, None, target_val) else {
         return;
     };
+    crate::js::idl_core_ctors::set_instance_proto(vm, ev_h, "TransitionEvent");
     if let Ok(prop_val) = js_str(vm, property) {
         let _ = set_prop(vm, ev_h, "propertyName", prop_val);
     }
