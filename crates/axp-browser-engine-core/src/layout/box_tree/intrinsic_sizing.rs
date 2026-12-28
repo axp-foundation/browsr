@@ -4,10 +4,15 @@ use crate::css::{
     ClearMode, ComputedStyle, Display, FlexDirection, FlexWrap, Float, GridLine, GridTrack,
     GridTrackBound, Length, StyleMap, WhiteSpace, apply_text_transform,
 };
-use crate::layout::text_measure::normalize_whitespace_cow;
+use crate::layout::text_measure::{
+    measure_line_width_identified, normalize_whitespace, normalize_whitespace_cow,
+    resolve_line_height_px,
+};
+use crate::layout::tree::InlineRun;
+use crate::shaping_metrics::VariableAxisConfig;
 
 use super::block_fc::{BoxEdgesResolved, FontContext, resolve_edges};
-use super::fc::{ConstraintSpace, SizingMode};
+use super::fc::{ConstraintSpace, Fragment, SizingMode};
 use super::inline_fc::measure_token;
 use super::memo::LayoutMemo;
 use super::replaced_fc::layout_replaced_box;
@@ -460,6 +465,7 @@ fn measure_table_intrinsic_width(
 enum InlineWalkEvent<'a> {
     Enter(BoxId, &'a ComputedStyle),
     LeaveInline(f32),
+    BreakLine,
 }
 
 struct InlineMeasureAcc {
@@ -618,6 +624,10 @@ pub(super) fn measure_inline_intrinsic_width(
                 acc.push_edge(right_edge);
                 continue;
             }
+            InlineWalkEvent::BreakLine => {
+                acc.break_line();
+                continue;
+            }
             InlineWalkEvent::Enter(cid, inherited) => (cid, inherited),
         };
         let Some(cnode) = tree.get(cid) else {
@@ -661,6 +671,13 @@ pub(super) fn measure_inline_intrinsic_width(
                 let inner = measure_intrinsic_width(tree, cid, styles, space, fonts, memo);
                 acc.push_atom(inner + cedges.h_bp() + cedges.h_margin());
             }
+            BoxKind::Block => {
+                acc.break_line();
+                stack.push(InlineWalkEvent::BreakLine);
+                for &grand in tree.children(cid).iter().rev() {
+                    stack.push(InlineWalkEvent::Enter(grand, cstyle));
+                }
+            }
             _ => {
                 for &grand in tree.children(cid).iter().rev() {
                     stack.push(InlineWalkEvent::Enter(grand, cstyle));
@@ -669,4 +686,65 @@ pub(super) fn measure_inline_intrinsic_width(
         }
     }
     acc.finish()
+}
+
+pub(super) fn layout_text_item(
+    tree: &BoxTree,
+    node: &super::tree::LayoutBoxNode,
+    styles: &StyleMap,
+    parent_dec: crate::css::TextDecoration,
+    fonts: FontContext<'_>,
+    known_w: Option<f32>,
+    known_h: Option<f32>,
+) -> Fragment {
+    let default_style = ComputedStyle::default();
+    let style = tree.node_style(node, styles, &default_style);
+    let text_decoration = if style.text_decoration.is_none() {
+        parent_dec
+    } else {
+        style.text_decoration
+    };
+    let raw = node.text.as_deref().unwrap_or("");
+    let text = normalize_whitespace(raw, style.white_space, false);
+    if text.is_empty() {
+        return Fragment::default();
+    }
+    let axes = VariableAxisConfig::from_css(style.font_weight, style.font_stretch);
+    let (measured_w, lh) = fonts.with_font(style, &text, |font, font_id| {
+        let w = measure_line_width_identified(font, font_id, &text, style.font_size, axes).max(0.0);
+        let h = resolve_line_height_px(font, style.font_size, axes, style.line_height)
+            .max(style.font_size);
+        (w, h)
+    });
+    let w = known_w.unwrap_or(measured_w);
+    let h = known_h.unwrap_or(lh);
+    let baseline = (h > 0.0).then_some(h * 0.8);
+    let run = InlineRun {
+        slot_index: node.dom_slot.unwrap_or(0),
+        text,
+        x: 0.0,
+        y: 0.0,
+        width: w,
+        height: h,
+        background: style.background,
+        color: style.color,
+        font_size: style.font_size,
+        font_weight: style.font_weight,
+        font_italic: style.font_italic,
+        font_stretch: style.font_stretch,
+        opacity: style.opacity,
+        text_decoration,
+    };
+    Fragment {
+        width: w,
+        height: h,
+        baseline,
+        overflow_width: w.max(measured_w),
+        overflow_height: h,
+        margin_collapsed_top: 0.0,
+        margin_collapsed_bottom: 0.0,
+        inline_runs: vec![run],
+        inline_fragments: Vec::new(),
+        children: Vec::new(),
+    }
 }

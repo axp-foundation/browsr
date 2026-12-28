@@ -22,11 +22,7 @@ use crate::layout::taffy_style::{
     apply_box_edges_with_borders, apply_flex_grid_style, apply_named_grid_area, map_grid_placement,
     map_overflow, to_size_limit,
 };
-use crate::layout::text_measure::{
-    measure_line_width_identified, normalize_whitespace, resolve_line_height_px,
-};
-use crate::layout::tree::{InlineRun, Viewport};
-use crate::shaping_metrics::VariableAxisConfig;
+use crate::layout::tree::Viewport;
 
 use super::block_fc::{BoxEdgesResolved, FontContext, layout_block_box_with_known_size};
 use super::cache::FragmentCache;
@@ -210,13 +206,14 @@ impl<'a, 'f, 'c, 'm> BoxTreeTaffyAdapter<'a, 'f, 'c, 'm> {
                 .tree
                 .box_style_of(parent_id, self.styles, &default_style)
                 .text_decoration;
-            return layout_text_item(
+            return super::intrinsic_sizing::layout_text_item(
                 self.tree,
                 cnode,
                 self.styles,
                 parent_dec,
                 self.fonts,
-                inputs,
+                inputs.known_dimensions.width,
+                inputs.known_dimensions.height,
             );
         }
         let child_space = ConstraintSpace {
@@ -749,65 +746,5 @@ fn taffy_to_available(avail: AvailableSpace) -> AvailableSize {
         AvailableSpace::Definite(px) => AvailableSize::Definite(px.max(0.0)),
         AvailableSpace::MinContent => AvailableSize::MinContent,
         AvailableSpace::MaxContent => AvailableSize::MaxContent,
-    }
-}
-
-fn layout_text_item(
-    tree: &BoxTree,
-    node: &super::tree::LayoutBoxNode,
-    styles: &StyleMap,
-    parent_dec: crate::css::TextDecoration,
-    fonts: FontContext<'_>,
-    inputs: LayoutInput,
-) -> Fragment {
-    let default_style = ComputedStyle::default();
-    let style = tree.node_style(node, styles, &default_style);
-    let text_decoration = if style.text_decoration.is_none() {
-        parent_dec
-    } else {
-        style.text_decoration
-    };
-    let raw = node.text.as_deref().unwrap_or("");
-    let text = normalize_whitespace(raw, style.white_space, false);
-    if text.is_empty() {
-        return Fragment::default();
-    }
-    let axes = VariableAxisConfig::from_css(style.font_weight, style.font_stretch);
-    let (measured_w, lh) = fonts.with_font(style, &text, |font, font_id| {
-        let w = measure_line_width_identified(font, font_id, &text, style.font_size, axes).max(0.0);
-        let h = resolve_line_height_px(font, style.font_size, axes, style.line_height)
-            .max(style.font_size);
-        (w, h)
-    });
-    let w = inputs.known_dimensions.width.unwrap_or(measured_w);
-    let h = inputs.known_dimensions.height.unwrap_or(lh);
-    let baseline = (h > 0.0).then_some(h * 0.8);
-    let run = InlineRun {
-        slot_index: node.dom_slot.unwrap_or(0),
-        text,
-        x: 0.0,
-        y: 0.0,
-        width: w,
-        height: h,
-        background: style.background,
-        color: style.color,
-        font_size: style.font_size,
-        font_weight: style.font_weight,
-        font_italic: style.font_italic,
-        font_stretch: style.font_stretch,
-        opacity: style.opacity,
-        text_decoration,
-    };
-    Fragment {
-        width: w,
-        height: h,
-        baseline,
-        overflow_width: w.max(measured_w),
-        overflow_height: h,
-        margin_collapsed_top: 0.0,
-        margin_collapsed_bottom: 0.0,
-        inline_runs: vec![run],
-        inline_fragments: Vec::new(),
-        children: Vec::new(),
     }
 }
