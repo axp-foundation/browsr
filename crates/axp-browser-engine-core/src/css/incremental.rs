@@ -14,6 +14,7 @@ use super::custom_props::CustomPropScope;
 use super::rule_index::{CompiledRuleSet, get_or_compile_ruleset};
 use super::selector::{SelectorList, parse_selector_list_strict, selector_list_matches};
 use super::single_style::build_ancestor_chain;
+use super::style_damage::box_tree_properties_unchanged;
 use super::style_map::{FxHashMap, StyleMap, style_eq_bits};
 use super::types::{ComputedStyle, Display, InteractionState};
 
@@ -68,11 +69,22 @@ pub(crate) fn recompute_styles_incremental_with_extra(
         state,
         extra_css,
         None,
+        &mut false,
     )
 }
 
-/// Incrementally restyle `dirty_roots` and record every slot whose style changed
-/// enough to require layout repositioning (`compute_style_damage(...).needs_reposition()`).
+/// Outcome of an incremental style recomputation.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct IncrementalRestyleOutcome {
+    /// `true` when a full document restyle ran instead of an incremental walk.
+    pub(crate) full_restyle: bool,
+    /// `true` when any updated slot gained/lost a style entry or changed a box-tree property.
+    pub(crate) box_tree_changed: bool,
+}
+
+/// Incrementally restyle `dirty_roots`, record every slot whose style changed
+/// enough to require layout repositioning (`compute_style_damage(...).needs_reposition()`),
+/// and report whether any updated slot changed a box-tree property.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn recompute_styles_incremental_with_damage(
     dom: &SlabDom,
@@ -84,8 +96,9 @@ pub(crate) fn recompute_styles_incremental_with_damage(
     state: &InteractionState,
     extra_css: &[&str],
     damage_slots: &mut Vec<u32>,
-) -> bool {
-    recompute_styles_incremental_inner(
+) -> IncrementalRestyleOutcome {
+    let mut box_tree_changed = false;
+    let did_full = recompute_styles_incremental_inner(
         dom,
         styles,
         dirty_roots,
@@ -95,7 +108,12 @@ pub(crate) fn recompute_styles_incremental_with_damage(
         state,
         extra_css,
         Some(damage_slots),
-    )
+        &mut box_tree_changed,
+    );
+    IncrementalRestyleOutcome {
+        full_restyle: did_full,
+        box_tree_changed,
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -109,6 +127,7 @@ fn recompute_styles_incremental_inner(
     state: &InteractionState,
     extra_css: &[&str],
     mut damage_slots: Option<&mut Vec<u32>>,
+    box_tree_changed: &mut bool,
 ) -> bool {
     if full_restyle || styles.is_empty() {
         *styles =
@@ -186,6 +205,7 @@ fn recompute_styles_incremental_inner(
             &cosmetic_parsed,
             styles,
             damage_slots.as_deref_mut(),
+            box_tree_changed,
             0,
         );
     }
@@ -375,6 +395,7 @@ fn resolve_slot_style_for_walk(
     scratch: &mut CascadeScratch,
     cosmetic_parsed: &[SelectorList],
     out: &mut StyleMap,
+    box_tree_changed: &mut bool,
 ) -> Option<ResolvedWalkStyle> {
     let (mut style, own_props) = match &slot.kind {
         NodeKind::Document => (ComputedStyle::default(), None),
@@ -382,10 +403,14 @@ fn resolve_slot_style_for_walk(
         NodeKind::Comment(_) | NodeKind::ProcessingInstruction { .. } => return None,
         NodeKind::Text(_) | NodeKind::CDataSection(_) => {
             let new_st = text_child_style(parent_style);
-            if out
-                .get(&slot_idx)
-                .is_none_or(|old| !style_eq_bits(old, &new_st))
-            {
+            let old_st = out.get(&slot_idx);
+            if old_st.is_none_or(|old| !style_eq_bits(old, &new_st)) {
+                if !*box_tree_changed {
+                    *box_tree_changed = match old_st {
+                        Some(old) => !box_tree_properties_unchanged(old, &new_st),
+                        None => true,
+                    };
+                }
                 out.insert(slot_idx, new_st);
             }
             return None;
@@ -429,16 +454,14 @@ fn walk_subtree_incremental(
     cosmetic_parsed: &[SelectorList],
     out: &mut StyleMap,
     mut damage_slots: Option<&mut Vec<u32>>,
+    box_tree_changed: &mut bool,
     depth: usize,
 ) {
-    if depth > 256 {
-        return;
-    }
-    let Some(slot) = dom.get(slot_idx) else {
+    let Some(slot) = (depth <= 256).then(|| dom.get(slot_idx)).flatten() else {
         return;
     };
 
-    let Some((style, own_props)) = resolve_slot_style_for_walk(
+    let (style, own_props) = resolve_slot_style_for_walk(
         dom,
         slot_idx,
         slot,
@@ -449,75 +472,68 @@ fn walk_subtree_incremental(
         scratch,
         cosmetic_parsed,
         out,
-    ) else {
-        return;
-    };
-
-    let style_unchanged = out
+        box_tree_changed,
+    )
+    .map_or((None, None), |(s, p)| (Some(s), p));
+    let Some(style) = style else { return };
+    let unchanged = out
         .get(&slot_idx)
         .is_some_and(|old| style_eq_bits(old, &style));
-
     let open_shadow = open_shadow_slot(dom, slot);
     if slot.children.is_empty() && open_shadow.is_none() {
-        commit_style_update(out, slot_idx, style, style_unchanged, damage_slots);
+        commit_style_update(
+            out,
+            slot_idx,
+            style,
+            unchanged,
+            damage_slots,
+            box_tree_changed,
+        );
         return;
     }
-
-    // If this is not a directly mutated root, its own style did not change, and no custom
-    // properties are active in the stylesheet, non-dirty children cannot change style.
-    let is_direct = direct_dirty.contains_key(&slot_idx);
-    let bail_children = style_unchanged && !is_direct && !has_custom_props;
-    if bail_children && !dirty_ancestors.contains_key(&slot_idx) {
+    let bail = unchanged && !direct_dirty.contains_key(&slot_idx) && !has_custom_props;
+    if bail && !dirty_ancestors.contains_key(&slot_idx) {
         return;
     }
-
-    let pushed_container = if style.container_type.is_some() {
+    let pushed = style.container_type.is_some();
+    if pushed {
         containers.insert(0, compute_container_size(&style, cctx.env, containers));
-        true
-    } else {
-        false
-    };
-
+    }
     let child_parent = style.clone();
     commit_style_update(
         out,
         slot_idx,
         style,
-        style_unchanged,
+        unchanged,
         damage_slots.as_deref_mut(),
+        box_tree_changed,
     );
     let child_props = own_props.as_ref().or(parent_props);
     let next_depth = depth.saturating_add(1);
-
     for &child in &slot.children {
-        if bail_children
-            && !direct_dirty.contains_key(&child)
-            && !dirty_ancestors.contains_key(&child)
-        {
-            continue;
+        if !bail || direct_dirty.contains_key(&child) || dirty_ancestors.contains_key(&child) {
+            walk_subtree_incremental(
+                dom,
+                child,
+                &child_parent,
+                child_props,
+                cctx,
+                has_custom_props,
+                direct_dirty,
+                dirty_ancestors,
+                containers,
+                scratch,
+                cosmetic_parsed,
+                out,
+                damage_slots.as_deref_mut(),
+                box_tree_changed,
+                next_depth,
+            );
         }
-        walk_subtree_incremental(
-            dom,
-            child,
-            &child_parent,
-            child_props,
-            cctx,
-            has_custom_props,
-            direct_dirty,
-            dirty_ancestors,
-            containers,
-            scratch,
-            cosmetic_parsed,
-            out,
-            damage_slots.as_deref_mut(),
-            next_depth,
-        );
     }
     if matches!(slot.kind, NodeKind::Element { .. })
         && let Some(sr_slot) = open_shadow
-        && (!bail_children
-            || direct_dirty.contains_key(&sr_slot)
-            || dirty_ancestors.contains_key(&sr_slot))
+        && (!bail || direct_dirty.contains_key(&sr_slot) || dirty_ancestors.contains_key(&sr_slot))
     {
         walk_subtree_incremental(
             dom,
@@ -533,11 +549,12 @@ fn walk_subtree_incremental(
             cosmetic_parsed,
             out,
             damage_slots,
+            box_tree_changed,
             next_depth,
         );
     }
 
-    if pushed_container {
+    if pushed {
         let _ = containers.remove(0);
     }
 }
@@ -555,12 +572,20 @@ fn commit_style_update(
     style: ComputedStyle,
     style_unchanged: bool,
     damage_slots: Option<&mut Vec<u32>>,
+    box_tree_changed: &mut bool,
 ) {
     if style_unchanged {
         return;
     }
+    let old_style = out.get(&slot_idx);
+    if !*box_tree_changed {
+        *box_tree_changed = match old_style {
+            Some(old) => !box_tree_properties_unchanged(old, &style),
+            None => true,
+        };
+    }
     if let Some(dmg) = damage_slots
-        && needs_reposition_damage(out.get(&slot_idx), &style)
+        && needs_reposition_damage(old_style, &style)
     {
         dmg.push(slot_idx);
     }

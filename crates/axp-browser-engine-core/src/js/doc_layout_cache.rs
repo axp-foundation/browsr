@@ -9,7 +9,8 @@ use ecmar::{EcmaResult, Vm};
 
 use crate::css::{
     ColorScheme, ComputedStyle, InteractionState, MediaEnv, PseudoStyleMap, StyleMap,
-    compute_pseudo_styles, recompute_styles_incremental_with_damage,
+    compute_pseudo_styles, pseudo_styles_box_tree_unchanged,
+    recompute_styles_incremental_with_damage,
 };
 use crate::dom::SlabDom;
 use crate::font_face::FontFaceRegistry;
@@ -517,7 +518,7 @@ fn build_or_update_doc_layout(
     let style_only = same_layout_inputs && same_structure && !full_dirty;
     let mut dirty_slots = Vec::new();
     let extra: Vec<&str> = adopted.iter().map(String::as_str).collect();
-    let did_full_restyle = recompute_styles_incremental_with_damage(
+    let restyle = recompute_styles_incremental_with_damage(
         &state.dom,
         Arc::make_mut(&mut styles),
         &roots,
@@ -528,23 +529,25 @@ fn build_or_update_doc_layout(
         &extra,
         &mut dirty_slots,
     );
+    let did_full_restyle = restyle.full_restyle;
+    let mut precomputed_pseudo_styles = None;
 
     if style_only
         && !did_full_restyle
+        && !restyle.box_tree_changed
         && let Some(entry) = prev
     {
-        let can_reuse_cbt = dirty_slots.is_empty()
-            || dirty_slots.iter().all(|&slot| {
-                let has_box = entry.cached_box_tree.has_box_for_slot(slot);
-                let wants_box = slot_wants_box(&state.dom, &styles, slot);
-                // Rebuild only when box existence actually toggles (e.g. none <-> block).
-                has_box == wants_box
-            });
-        if can_reuse_cbt {
+        let next_pseudo = if roots.is_empty() {
+            entry.pseudo_styles.clone()
+        } else {
+            compute_pseudo_styles(&state.dom, &styles, env, &InteractionState::default())
+        };
+        if pseudo_styles_box_tree_unchanged(&entry.pseudo_styles, &next_pseudo) {
             return finish_style_only_layout(
                 doc_id,
                 state,
                 styles,
+                next_pseudo,
                 entry,
                 prev_old_paint,
                 &roots,
@@ -556,11 +559,13 @@ fn build_or_update_doc_layout(
                 vp,
             );
         }
+        precomputed_pseudo_styles = Some(next_pseudo);
         prev = Some(entry);
     }
 
-    let pseudo_styles =
-        compute_pseudo_styles(&state.dom, &styles, env, &InteractionState::default());
+    let pseudo_styles = precomputed_pseudo_styles.unwrap_or_else(|| {
+        compute_pseudo_styles(&state.dom, &styles, env, &InteractionState::default())
+    });
 
     let (images, base_url) = if doc_id.is_none() {
         (
@@ -596,39 +601,12 @@ fn build_or_update_doc_layout(
     }
 }
 
-fn slot_wants_box(dom: &SlabDom, styles: &StyleMap, slot: u32) -> bool {
-    let Some(style) = styles.get(&slot) else {
-        return false;
-    };
-    if matches!(
-        style.display,
-        crate::css::Display::None | crate::css::Display::Contents
-    ) {
-        return false;
-    }
-    let mut cur = dom
-        .get(slot)
-        .map(|n| n.parent)
-        .filter(|&p| p != u32::MAX && p != slot);
-    while let Some(anc) = cur {
-        if let Some(astyle) = styles.get(&anc)
-            && astyle.display == crate::css::Display::None
-        {
-            return false;
-        }
-        cur = dom
-            .get(anc)
-            .map(|n| n.parent)
-            .filter(|&p| p != u32::MAX && p != anc);
-    }
-    true
-}
-
 #[allow(clippy::too_many_arguments)]
 fn finish_style_only_layout(
     doc_id: Option<u32>,
     state: &crate::js::dom_bridge::DomBridgeState,
     styles: Arc<StyleMap>,
+    pseudo_styles: PseudoStyleMap,
     entry: DocLayoutEntry,
     prev_old_paint: bool,
     roots: &[u32],
@@ -644,7 +622,7 @@ fn finish_style_only_layout(
             key,
             structure_epoch,
             styles,
-            pseudo_styles: entry.pseudo_styles,
+            pseudo_styles,
             layout: entry.layout,
             old_paint: prev_old_paint || !roots.is_empty(),
             cached_box_tree: entry.cached_box_tree,
@@ -660,7 +638,7 @@ fn finish_style_only_layout(
         key,
         structure_epoch,
         styles,
-        pseudo_styles: entry.pseudo_styles,
+        pseudo_styles,
         layout,
         old_paint: prev_old_paint,
         cached_box_tree: cbt,

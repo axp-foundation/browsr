@@ -155,3 +155,141 @@ fn a_box_that_appears_moves_the_boxes_below() {
         }
     }
 }
+
+const RESTYLE_CSS: &str = r#"body{margin:8px;font:16px/20px Arial}.g{display:grid;grid-template-columns:400px 400px;gap:8px 20px}.r{height:62px;position:relative;width:380px;background:#f4f4f4}.r i{font-style:normal;background:#fc9}
+.a1.on i{display:block}.a2 i{display:block}.a2.on i{display:inline}.a3.on{display:flex;justify-content:space-between}.a4.on i{position:absolute;right:0;top:30px}
+.a5.on i{float:right}.a6.on::before{content:'BEFORE ';color:red}.a7::before{content:'old '}.a7.on::before{content:'new text ';color:blue}.a8::after{content:' gone'}.a8.on::after{content:none}
+.a9.on b{display:none}.a10 b{display:none}.a10.on b{display:inline}.a11.on i{display:inline-block;width:100px;height:40px}.a12.on{display:grid;grid-template-columns:1fr 1fr}
+.a13.on{column-count:2}.a14.on span{display:contents}.a14 span{display:block;border:2px solid red}.a15.on li{list-style:square inside}.a15 ul{margin:0;padding:0;list-style:none}.a16.on i{display:list-item;margin-left:30px}
+.a17.on{white-space:pre}.a18.on{writing-mode:vertical-rl}.a19.on i{position:fixed;left:840px;top:20px}.a20.on b::before{content:'[x] '}.a21.on{font-size:24px;line-height:28px}.a22.on i{display:table-cell;width:120px;border:1px solid}"#;
+
+fn restyle_rows_html(on_predicate: impl Fn(usize) -> bool) -> String {
+    let mut h = String::new();
+    for n in 1..=22 {
+        let on = if on_predicate(n) { " on" } else { "" };
+        if n == 15 {
+            h.push_str(&format!(
+                "<div class=\"r a15{on}\">15<ul><li>one<li>two</ul></div>"
+            ));
+        } else if n == 14 {
+            h.push_str(&format!(
+                "<div class=\"r a14{on}\">14 <span>in span</span> tail</div>"
+            ));
+        } else {
+            h.push_str(&format!(
+                "<div class=\"r a{n}{on}\">{n} <i>item one</i> <b>bold</b>   <i>item two</i> tail</div>"
+            ));
+        }
+    }
+    h
+}
+
+const RESTYLE_MEASURE_JS: &str = r#"function measureAll(){
+var out=[];
+var rows=document.querySelectorAll('.r');
+for(var i=0;i<rows.length;i++){
+  var e=rows[i],p=e.getBoundingClientRect(),items=[];
+  var kids=e.querySelectorAll('i,b,li,span');
+  for(var j=0;j<kids.length;j++){
+    var r=kids[j].getBoundingClientRect();
+    items.push(r.width+','+r.height+','+(r.top-p.top)+','+(r.left-p.left));
+  }
+  out.push((i+1)+':'+items.join(';'));
+}
+document.getElementById('o').textContent=out.join('|');
+}"#;
+
+fn element_text_by_id(renderer: &CoreRenderer, fid: u64, id: &str) -> String {
+    let frame = renderer.frames.get(&fid).expect("frame");
+    let slot = frame
+        .dom
+        .iter_slots()
+        .find(|s| s.attr("id") == Some(id))
+        .expect("element with id");
+    let mut out = String::new();
+    for &child in &slot.children {
+        if let Some(crate::dom::NodeKind::Text(t)) = frame.dom.get(child).map(|c| &c.kind) {
+            out.push_str(t);
+        }
+    }
+    out
+}
+
+fn measure_fresh_restyle(final_on: impl Fn(usize) -> bool) -> String {
+    let rows = restyle_rows_html(final_on);
+    let html = format!(
+        "<!doctype html><meta charset=utf-8><style>{RESTYLE_CSS}</style>\
+         <div class=g id=g>{rows}</div><div id=o></div>\
+         <script>{RESTYLE_MEASURE_JS}measureAll();</script>"
+    );
+    let mut renderer = CoreRenderer::new();
+    let fid = match renderer
+        .open_url(1, "https://a.example/", Some(&html), Vec::new())
+        .expect("open")
+    {
+        RendererToHost::Navigated { frame_id, .. } => frame_id,
+        other => panic!("unexpected: {other:?}"),
+    };
+    element_text_by_id(&renderer, fid, "o")
+}
+
+fn measure_reused_restyle(initial_on: impl Fn(usize) -> bool, toggle_js: &str) -> String {
+    let rows = restyle_rows_html(initial_on);
+    let html = format!(
+        "<!doctype html><meta charset=utf-8><style>{RESTYLE_CSS}</style>\
+         <div class=g id=g>{rows}</div><div id=o></div>\
+         <script>{RESTYLE_MEASURE_JS}measureAll();\
+         setTimeout(function(){{{toggle_js}measureAll();}},10);</script>"
+    );
+    let mut renderer = CoreRenderer::new();
+    let fid = match renderer
+        .open_url(1, "https://a.example/", Some(&html), Vec::new())
+        .expect("open")
+    {
+        RendererToHost::Navigated { frame_id, .. } => frame_id,
+        other => panic!("unexpected: {other:?}"),
+    };
+    renderer.tick_frame(fid, 10).expect("tick");
+    element_text_by_id(&renderer, fid, "o")
+}
+
+#[test]
+fn restyle_rows_reuse_matches_fresh_layout_in_all_directions() {
+    // a. One row toggled on at a time.
+    for row in 1..=22 {
+        let toggle = format!("document.querySelector('.a{row}').classList.add('on');");
+        let reused = measure_reused_restyle(|_| false, &toggle);
+        let fresh = measure_fresh_restyle(|n| n == row);
+        assert_eq!(reused, fresh, "single row {row} toggled ON mismatch");
+    }
+
+    // b. One row toggled off at a time.
+    for row in 1..=22 {
+        let toggle = format!("document.querySelector('.a{row}').classList.remove('on');");
+        let reused = measure_reused_restyle(|n| n == row, &toggle);
+        let fresh = measure_fresh_restyle(|_| false);
+        assert_eq!(reused, fresh, "single row {row} toggled OFF mismatch");
+    }
+
+    // c. All 22 rows toggled on together.
+    let reused_all_on = measure_reused_restyle(
+        |_| false,
+        "var rs=document.querySelectorAll('.r');for(var k=0;k<rs.length;k++){rs[k].classList.add('on');}",
+    );
+    let fresh_all_on = measure_fresh_restyle(|_| true);
+    assert_eq!(
+        reused_all_on, fresh_all_on,
+        "all 22 rows toggled ON mismatch"
+    );
+
+    // d. All 22 rows toggled off together.
+    let reused_all_off = measure_reused_restyle(
+        |_| true,
+        "var rs=document.querySelectorAll('.r');for(var k=0;k<rs.length;k++){rs[k].classList.remove('on');}",
+    );
+    let fresh_all_off = measure_fresh_restyle(|_| false);
+    assert_eq!(
+        reused_all_off, fresh_all_off,
+        "all 22 rows toggled OFF mismatch"
+    );
+}

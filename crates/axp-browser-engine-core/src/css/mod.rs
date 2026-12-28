@@ -75,6 +75,7 @@ mod selectors_validity;
 mod shorthand_expand;
 mod shorthands;
 mod single_style;
+mod style_damage;
 mod style_eq;
 mod style_map;
 mod table_props;
@@ -197,6 +198,7 @@ pub(crate) use shorthand_expand::{
     expand_flex_shorthand,
 };
 pub use single_style::{CompiledStylesheet, compute_single_element_style};
+pub(crate) use style_damage::pseudo_styles_box_tree_unchanged;
 pub use style_map::StyleMap;
 pub use table_props::{BorderCollapse, CaptionSide, TableLayoutMode};
 #[cfg(test)]
