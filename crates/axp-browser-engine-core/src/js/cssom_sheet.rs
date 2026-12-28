@@ -731,12 +731,51 @@ pub(super) fn el_client_rects_from_layout(
 pub(super) fn el_get_bcr(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
     let handle = require_live_handle(vm, this)?;
     let (sx, sy) = with_bridge(vm, |s| s.scroll_to.unwrap_or((0.0, 0.0))).unwrap_or((0.0, 0.0));
-    let (x, y, w, h) = compute_doc_fragment_geom(vm, handle.doc_id, handle.slot, |_dom, geom| {
-        let (rx, ry, rw, rh) = geom
-            .map(|g| g.bounding_client_rect(sx, sy))
-            .map_or((0.0, 0.0, 0.0, 0.0), |r| (r.x, r.y, r.width, r.height));
-        (f64::from(rx), f64::from(ry), f64::from(rw), f64::from(rh))
+    let rect_opt = compute_doc_fragment_geom(vm, handle.doc_id, handle.slot, |dom, geom| {
+        if let Some(g) = geom {
+            let r = g.bounding_client_rect(sx, sy);
+            return (
+                Some((
+                    f64::from(r.x),
+                    f64::from(r.y),
+                    f64::from(r.width),
+                    f64::from(r.height),
+                )),
+                false,
+            );
+        }
+        let mut cur = dom.get(handle.slot).map(|n| n.parent);
+        let mut is_svg_child = false;
+        let mut steps = 0usize;
+        while let Some(anc) = cur
+            && anc != crate::dom::NO_NODE
+            && steps < 64
+        {
+            let Some(node) = dom.get(anc) else { break };
+            if node.tag().is_some_and(|t| t.eq_ignore_ascii_case("svg")) {
+                is_svg_child = true;
+                break;
+            }
+            cur = (node.parent != anc).then_some(node.parent);
+            steps += 1;
+        }
+        (None, is_svg_child)
     })?;
+    let (x, y, w, h) = match rect_opt {
+        (Some(rect), _) => rect,
+        (None, true) => compute_doc_layout(vm, handle.doc_id, |_dom, tree| {
+            tree.bounding_client_rect(handle.slot, sx, sy)
+                .map_or((0.0, 0.0, 0.0, 0.0), |r| {
+                    (
+                        f64::from(r.x),
+                        f64::from(r.y),
+                        f64::from(r.width),
+                        f64::from(r.height),
+                    )
+                })
+        })?,
+        (None, false) => (0.0, 0.0, 0.0, 0.0),
+    };
     let obj = crate::js::dom_ranges::build_dom_rect(vm, x, y, w, h)?;
     Ok(JsValue::from_handle(obj))
 }
