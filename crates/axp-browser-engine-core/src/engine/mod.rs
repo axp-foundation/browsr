@@ -7,6 +7,7 @@ mod agent_pool;
 mod agent_ports;
 mod agent_routing;
 mod agent_routing_dispatch;
+mod autofocus;
 mod bench;
 mod bench_agent_tick;
 mod bench_scripts;

@@ -141,6 +141,8 @@ pub(super) struct FrameState {
     pub(super) pending_stylesheet_urls: HashSet<String>,
     pub(super) pending_image_urls: HashSet<String>,
     pub(super) font_wait_ticks: u8,
+    /// Whether the `autofocus` attribute has no effect any more.
+    pub(super) autofocus_done: bool,
 }
 
 impl FrameState {

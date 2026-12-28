@@ -17,7 +17,8 @@ pub(super) fn build_initial_frame_state(
     session_storage: HashMap<String, String>,
     allow_jit: bool,
 ) -> FrameState {
-    FrameState {
+    let focus_change = prep.built.focus_change;
+    let mut frame = FrameState {
         tab_id,
         frame_id,
         origin_id,
@@ -108,5 +109,8 @@ pub(super) fn build_initial_frame_state(
         pending_stylesheet_urls: HashSet::new(),
         pending_image_urls: HashSet::new(),
         font_wait_ticks: 0,
-    }
+        autofocus_done: false,
+    };
+    super::input_context::apply_focus_change(&mut frame, &focus_change);
+    frame
 }

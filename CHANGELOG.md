@@ -13,6 +13,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **Complete keyboard input:** Pages get key presses, characters, and releases with the standard key codes and modifier keys. Arrow, Page Up, Page Down, Home, End, and Space scroll the page, Shift+Tab moves back, and Ctrl+V pastes text into a page field.
 - **Windows that pages open:** `window.open` and links that open a new window now open a real tab. The page and its new tab can exchange messages, change each other's address, and close the tab, so sign-in windows of other sites work. A page can open a tab only right after a click or key press. The two pages cannot read each other's documents, even on the same site, and cannot pass each other a `MessagePort`.
 - **Referrer:** Requests and `document.referrer` name the page that they come from, within the limits of the page's referrer policy.
+- **Autofocus:** A page can put the caret into a field while it loads, with the standard `autofocus` attribute. The focus that a script sets during the first load is kept.
 - **Faster drawing:** Blur filters, inline SVG shapes, and text in large web fonts take much less processor time, with the same pixels.
 
 ### Changed
@@ -27,7 +28,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **Images requested once:** A page no longer fetches the same image two times.
 - **Sound permission after a click:** A page can start a video with sound after the first click. Before, it needed an earlier attempt to play.
 - **Editing text in page fields:** Typing goes to the caret, and typed text replaces the selection. The arrow keys, Home, End, Delete, and Ctrl+A work, Shift selects, and Ctrl works on whole words. Tab selects the text of the next field. Ctrl+C and Ctrl+X put the selected text of a field on the system clipboard, except from password fields. Pasted text keeps its line breaks in a multi-line field.
-- **Space bar in web pages:** Spaces typed into a page field are no longer lost. A key that the page cancels types nothing.
+- **Space bar in web pages:** Spaces typed into a page field are no longer lost. A key that the page cancels types nothing, and shortcuts such as Ctrl+C no longer type their letter.
 - **Real and scripted events:** Pages can tell user input from events that a script made (`isTrusted`).
 - **Lost page requests:** A page could stop loading at random when it asked for a frame, a script, or data at the moment another page finished. After a script moved the tab to a new page, that page's first requests could get lost the same way.
 - **Text in other scripts:** Characters that the page font lacks, such as Chinese, now use the fonts installed on the computer. Pages showed empty boxes before, because their isolated process could not reach the font files. That process still cannot open any file.

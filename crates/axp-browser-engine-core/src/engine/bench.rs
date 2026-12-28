@@ -219,6 +219,7 @@ impl CoreRenderer {
         let _ = self.drain_ready_dynamic_scripts(frame_id, limits);
         self.expire_stale_font_waits(frame_id);
         let _ = self.try_fire_load_event(frame_id);
+        self.apply_autofocus(frame_id);
         if self.refresh_iframe_sizes(frame_id) {
             next_due_ms = Some(0);
         }

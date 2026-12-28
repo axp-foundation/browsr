@@ -735,6 +735,7 @@ fn build_child_frame_state(
         pending_stylesheet_urls: std::collections::HashSet::new(),
         pending_image_urls: std::collections::HashSet::new(),
         font_wait_ticks: 0,
+        autofocus_done: false,
     }
 }
 

@@ -203,6 +203,7 @@ impl InputContext<'_> {
             self.frame.child_input,
         );
         self.frame.child_input.pressed = None;
+        self.frame.autofocus_done = true;
         let old_focus = self.focused();
         let target = locate(self.frame, x, y);
         self.record_activation(target.as_ref().and_then(|t| t.child.as_ref()));
