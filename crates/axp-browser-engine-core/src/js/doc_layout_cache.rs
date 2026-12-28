@@ -15,7 +15,6 @@ use crate::dom::SlabDom;
 use crate::font_face::FontFaceRegistry;
 use crate::images::DecodedImageCache;
 use crate::js::cssom_sheet::{active_adopted_css_for_doc, has_adopted_css_for_doc};
-use crate::js::doc_layout_change::StyleChange;
 use crate::js::dom_bridge::with_bridge;
 use crate::js::dom_extras::media_env_for_doc;
 use crate::js::ecmar_rt::{get_vm_data, get_vm_data_mut, set_vm_data, type_error};
@@ -487,19 +486,27 @@ fn build_or_update_doc_layout(
     key: LayoutCacheKey,
     vp: Viewport,
 ) -> DocLayoutEntry {
+    let mut prev = prev.filter(|entry| entry.key.same_style_inputs(key));
+    let can_inc = prev.is_some();
+    let prev_key = prev.as_ref().map(|entry| entry.key);
+    let prev_structure_epoch = prev.as_ref().map_or(0, |entry| entry.structure_epoch);
+    let prev_old_paint = prev.as_ref().is_some_and(|entry| entry.old_paint);
     let prev_runs = prev.as_ref().map_or(0, |entry| entry.relayout_runs);
-    let prev = prev.filter(|entry| entry.key.same_style_inputs(key));
+    // Take ownership of `styles` before restyle so `Arc::make_mut` mutates in place.
+    let mut styles = prev
+        .as_mut()
+        .map_or_else(Arc::default, |entry| std::mem::take(&mut entry.styles));
     let structure_epoch = state.dom.structure_epoch();
+    let same_layout_inputs = prev_key.is_some_and(|pk| pk.same_layout_inputs(key));
+    let same_structure = prev_key.is_some() && prev_structure_epoch == structure_epoch;
     // Advance only the independent script cursor so paint (frame_state)
     // still sees every style-dirty node since its last repaint.
     let (all_dirty, mut roots) = state.dom.take_script_style_dirty();
-    let full_dirty = all_dirty || prev.is_none();
-    let mut styles = prev
-        .as_ref()
-        .map_or_else(Arc::default, |entry| Arc::clone(&entry.styles));
+    let full_dirty = all_dirty || !can_inc;
+    let style_only = same_layout_inputs && same_structure && !full_dirty;
     let mut dirty_slots = Vec::new();
     let extra: Vec<&str> = adopted.iter().map(String::as_str).collect();
-    let _did_full_restyle = recompute_styles_incremental_with_damage(
+    let did_full_restyle = recompute_styles_incremental_with_damage(
         &state.dom,
         Arc::make_mut(&mut styles),
         &roots,
@@ -510,29 +517,31 @@ fn build_or_update_doc_layout(
         &extra,
         &mut dirty_slots,
     );
+
+    if style_only
+        && !did_full_restyle
+        && let Some(entry) = prev
+    {
+        return finish_style_only_layout(
+            doc_id,
+            state,
+            styles,
+            entry.pseudo_styles,
+            entry.layout,
+            prev_old_paint,
+            entry.cached_box_tree,
+            &roots,
+            dirty_slots,
+            vm_font_faces,
+            key,
+            structure_epoch,
+            prev_runs,
+            vp,
+        );
+    }
+
     let pseudo_styles =
         compute_pseudo_styles(&state.dom, &styles, env, &InteractionState::default());
-
-    // Only the same images, fonts, and viewport give the same boxes.
-    let mut kept = prev.filter(|entry| !full_dirty && entry.key.same_layout_inputs(key));
-    if let Some(mut entry) = kept.take() {
-        let change = StyleChange::between(
-            (&entry.styles, &entry.pseudo_styles),
-            (&styles, &pseudo_styles),
-        );
-        if entry.structure_epoch == structure_epoch
-            && dirty_slots.is_empty()
-            && change.keeps_geometry(&roots)
-        {
-            entry.key = key;
-            entry.styles = styles;
-            entry.old_paint |= !change.slots.is_empty();
-            return entry;
-        }
-        roots.extend(dirty_slots);
-        roots.extend(change.slots);
-        kept = Some(entry);
-    }
 
     let (images, base_url) = if doc_id.is_none() {
         (
@@ -545,10 +554,15 @@ fn build_or_update_doc_layout(
     let pseudos = (!pseudo_styles.is_empty()).then_some(&pseudo_styles);
     let mut cbt =
         CachedBoxTree::build_with_resources(&state.dom, &styles, pseudos, images, base_url);
-    if !roots.is_empty()
-        && let Some(entry) = kept.as_ref().filter(|entry| !entry.old_paint)
+    if same_layout_inputs
+        && !full_dirty
+        && !did_full_restyle
+        && let Some(entry) = prev.as_ref().filter(|e| !e.old_paint)
     {
-        let _ = cbt.transfer_clean_fragments(&entry.cached_box_tree, &state.dom, &roots);
+        roots.extend(dirty_slots);
+        if !roots.is_empty() {
+            let _ = cbt.transfer_clean_fragments(&entry.cached_box_tree, &state.dom, &roots);
+        }
     }
     let layout = run_cached_layout(doc_id, state, &styles, vm_font_faces, vp, &mut cbt);
     DocLayoutEntry {
@@ -558,6 +572,51 @@ fn build_or_update_doc_layout(
         pseudo_styles,
         layout,
         old_paint: false,
+        cached_box_tree: cbt,
+        relayout_runs: prev_runs.saturating_add(1),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn finish_style_only_layout(
+    doc_id: Option<u32>,
+    state: &crate::js::dom_bridge::DomBridgeState,
+    styles: Arc<StyleMap>,
+    pseudo_styles: PseudoStyleMap,
+    kept_layout: Arc<LayoutTree>,
+    prev_old_paint: bool,
+    mut cbt: CachedBoxTree,
+    roots: &[u32],
+    dirty_slots: Vec<u32>,
+    vm_font_faces: Option<&FontFaceRegistry>,
+    key: LayoutCacheKey,
+    structure_epoch: u64,
+    prev_runs: u64,
+    vp: Viewport,
+) -> DocLayoutEntry {
+    if dirty_slots.is_empty() {
+        return DocLayoutEntry {
+            key,
+            structure_epoch,
+            styles,
+            pseudo_styles,
+            layout: kept_layout,
+            old_paint: prev_old_paint || !roots.is_empty(),
+            cached_box_tree: cbt,
+            relayout_runs: prev_runs,
+        };
+    }
+    for slot in dirty_slots {
+        let _ = cbt.mark_slot_dirty(slot, &styles);
+    }
+    let layout = run_cached_layout(doc_id, state, &styles, vm_font_faces, vp, &mut cbt);
+    DocLayoutEntry {
+        key,
+        structure_epoch,
+        styles,
+        pseudo_styles,
+        layout,
+        old_paint: prev_old_paint,
         cached_box_tree: cbt,
         relayout_runs: prev_runs.saturating_add(1),
     }
