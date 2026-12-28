@@ -261,6 +261,7 @@ pub(super) fn build_declaration(
         normalized_value,
         important,
         has_var,
+        var_template: None,
         wide,
         flags: DeclFlags::from_bits(bits),
         longhand_id,

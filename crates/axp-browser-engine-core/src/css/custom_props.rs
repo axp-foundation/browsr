@@ -1,13 +1,20 @@
 //! CSS custom property (`--*`) resolution and bounded `var()` expansion.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::property_registry::{PropertyRegistry, validate_syntax_value};
 use super::style_map::FxHashMap;
-use super::types::Declaration;
+use super::types::{Declaration, VarPart};
 
 /// Maximum recursive `var()` expansion depth.
 pub(crate) const MAX_VAR_DEPTH: usize = 16;
+
+/// Maximum recursive nesting depth accepted when pre-parsing `var()` templates.
+const MAX_VAR_TEMPLATE_PARSE_DEPTH: usize = 64;
+
+/// Monotonic unique ID generator for [`CustomPropScope`] cache keys.
+static NEXT_SCOPE_ID: AtomicU64 = AtomicU64::new(1);
 
 /// Maximum output byte length produced by `var()` expansion.
 pub(crate) const MAX_VAR_OUTPUT_BYTES: usize = 4_096;
@@ -21,6 +28,7 @@ const MAX_VAR_STEPS: usize = 256;
 /// changed entries in an `FxHashMap`, avoiding cloning the full inherited map.
 #[derive(Debug, Clone)]
 pub struct CustomPropScope {
+    id: u64,
     parent: Option<Arc<CustomPropScope>>,
     /// Element-local overrides. `None` shadows a non-inherited `@property`
     /// that has no `initial-value`.
@@ -34,7 +42,14 @@ impl CustomPropScope {
         parent: Option<Arc<CustomPropScope>>,
         own: FxHashMap<Arc<str>, Option<Arc<str>>>,
     ) -> Arc<Self> {
-        Arc::new(Self { parent, own })
+        let id = NEXT_SCOPE_ID.fetch_add(1, Ordering::Relaxed);
+        Arc::new(Self { id, parent, own })
+    }
+
+    /// Return the unique monotonic identifier of this scope instance.
+    #[must_use]
+    pub(super) fn id(&self) -> u64 {
+        self.id
     }
 
     /// Look up the effective value of `key`, walking from this scope to ancestors.
@@ -110,6 +125,98 @@ pub(crate) fn parse_custom_prop_wide_keyword(value: &str) -> Option<CustomPropWi
 /// Return `true` if `value` contains an ASCII case-insensitive `var(` call.
 pub(crate) fn contains_var_call(value: &str) -> bool {
     find_var_call(value).is_some()
+}
+
+/// Pre-parse `var(--name[, fallback])` calls in `value` once at parse time.
+///
+/// Malformed syntax is encoded as [`VarPart::Invalid`] at the exact position
+/// where evaluation would fail, so defined outer variables still bypass unused
+/// malformed fallbacks.
+pub(super) fn parse_var_template(value: &str) -> Arc<[VarPart]> {
+    parse_var_template_inner(value, 0)
+}
+
+fn parse_var_template_inner(input: &str, depth: usize) -> Arc<[VarPart]> {
+    if depth > MAX_VAR_TEMPLATE_PARSE_DEPTH {
+        return Arc::from([VarPart::Invalid]);
+    }
+    let mut parts = Vec::new();
+    let mut rest = input;
+    while let Some(var_pos) = find_var_call(rest) {
+        if var_pos > 0 {
+            parts.push(VarPart::Text(Arc::from(&rest[..var_pos])));
+        }
+        let args_start = var_pos + 4;
+        let Some(close_rel) = find_matching_paren(&rest[args_start..]) else {
+            parts.push(VarPart::Invalid);
+            return Arc::from(parts);
+        };
+        let inner = &rest[args_start..args_start + close_rel];
+        let (raw_name, fallback) = split_first_top_level_comma(inner);
+        let name = raw_name.trim();
+        if !name.starts_with("--") || name.len() <= 2 {
+            parts.push(VarPart::Invalid);
+            return Arc::from(parts);
+        }
+        let parsed_fb = fallback.map(|fb| parse_var_template_inner(fb.trim(), depth + 1));
+        parts.push(VarPart::Ref {
+            name: Arc::from(name),
+            fallback: parsed_fb,
+        });
+        rest = &rest[args_start + close_rel + 1..];
+    }
+    if !rest.is_empty() {
+        parts.push(VarPart::Text(Arc::from(rest)));
+    }
+    Arc::from(parts)
+}
+
+/// Resolve a pre-parsed [`VarPart`] template using `props` without string scanning.
+pub(super) fn resolve_var_template(
+    parts: &[VarPart],
+    props: Option<&CustomPropScope>,
+) -> Option<String> {
+    let mut out = String::new();
+    let mut active = Vec::new();
+    let mut remaining_steps = MAX_VAR_STEPS;
+    resolve_template_into(parts, props, &mut active, 0, &mut remaining_steps, &mut out)?;
+    Some(out)
+}
+
+fn resolve_template_into<'a>(
+    parts: &'a [VarPart],
+    props: Option<&'a CustomPropScope>,
+    active: &mut Vec<&'a str>,
+    depth: usize,
+    remaining_steps: &mut usize,
+    out: &mut String,
+) -> Option<()> {
+    for part in parts {
+        match part {
+            VarPart::Invalid => return None,
+            VarPart::Text(text) => push_bounded(out, text.as_ref())?,
+            VarPart::Ref { name, fallback } => {
+                if *remaining_steps == 0 {
+                    return None;
+                }
+                *remaining_steps -= 1;
+                let key = name.as_ref();
+                if depth >= MAX_VAR_DEPTH || active.contains(&key) {
+                    return None;
+                }
+                if let Some(raw_val) = props.and_then(|scope| scope.get(key)) {
+                    active.push(key);
+                    let res = resolve_into(raw_val, props, active, depth + 1, remaining_steps, out);
+                    active.pop();
+                    res?;
+                } else {
+                    let fb = fallback.as_deref()?;
+                    resolve_template_into(fb, props, active, depth + 1, remaining_steps, out)?;
+                }
+            }
+        }
+    }
+    Some(())
 }
 
 /// Resolve all `var(--name[, fallback])` references in `value` using `props`.
@@ -339,7 +446,10 @@ pub(super) fn collect_custom_props<'a>(
         let raw_val = decl.value.as_ref();
         let wide = parse_custom_prop_wide_keyword(raw_val).or_else(|| {
             if decl.has_var {
-                let resolved = resolve_var_references(raw_val, parent_scope)?;
+                let resolved = match decl.var_template.as_deref() {
+                    Some(tpl) => resolve_var_template(tpl, parent_scope)?,
+                    None => resolve_var_references(raw_val, parent_scope)?,
+                };
                 parse_custom_prop_wide_keyword(&resolved)
             } else {
                 None
@@ -698,15 +808,21 @@ mod tests {
     #[test]
     fn cyclic_custom_props_allow_non_cyclic_fallbacks() {
         let reg = PropertyRegistry::default();
-        let make_decl = |p: &str, v: &str| Declaration {
-            property: Arc::from(p),
-            value: Arc::from(v),
-            normalized_value: Arc::from(v),
-            important: false,
-            has_var: contains_var_call(v),
-            wide: crate::css::types::CssWideKeyword::None,
-            flags: crate::css::types::DeclFlags::from_bits(crate::css::types::DeclFlags::IS_CUSTOM),
-            longhand_id: crate::css::types::NO_LONGHAND,
+        let make_decl = |p: &str, v: &str| {
+            let has_var = contains_var_call(v);
+            Declaration {
+                property: Arc::from(p),
+                value: Arc::from(v),
+                normalized_value: Arc::from(v),
+                important: false,
+                has_var,
+                var_template: has_var.then(|| parse_var_template(v)),
+                wide: crate::css::types::CssWideKeyword::None,
+                flags: crate::css::types::DeclFlags::from_bits(
+                    crate::css::types::DeclFlags::IS_CUSTOM,
+                ),
+                longhand_id: crate::css::types::NO_LONGHAND,
+            }
         };
         // target4: A <-> B cycle; C falls back to 13px
         let d4 = [
@@ -778,5 +894,40 @@ mod tests {
         .expect("scope 8");
         assert_eq!(s8.get("--varA"), None);
         assert_eq!(s8.get("--varB"), Some("7px"));
+    }
+
+    #[test]
+    fn var_template_matches_resolve_var_references_across_edge_cases() {
+        let map = props(&[
+            ("--brand", "#112233"),
+            ("--alias", "var(--brand)"),
+            ("--cyc-a", "var(--cyc-b)"),
+            ("--cyc-b", "var(--cyc-a)"),
+            ("--empty", ""),
+        ]);
+        let cases = [
+            "var(--brand)",
+            "var(--alias)",
+            "1px solid var(--missing, var(--brand))",
+            "var(--missing, var(--also-missing, 4px 8px))",
+            "var(--missing)",
+            "var(--missing, )",
+            "var(--empty, fallback)",
+            "var(--cyc-a)",
+            "var(--cyc-a, green)",
+            "var(--unclosed",
+            "var(not-custom)",
+            "var(--brand, var(bad))",
+            "var(--missing, var(bad))",
+            "myvar(--brand) \"var(--missing)\" var(--brand)",
+        ];
+        for case in cases {
+            let tpl = parse_var_template(case);
+            assert_eq!(
+                resolve_var_template(&tpl, Some(&map)),
+                resolve_var_references(case, Some(&map)),
+                "mismatch for {case:?}"
+            );
+        }
     }
 }

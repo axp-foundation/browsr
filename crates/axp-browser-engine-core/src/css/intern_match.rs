@@ -736,10 +736,11 @@ pub(super) fn partition_rule_decls(
     rules: &[super::types::StyleRule],
     scratch: &mut super::cascade::CascadeScratch,
     include_starting: bool,
-) -> bool {
+) -> (bool, bool) {
     scratch.normal_sheet.clear();
     scratch.important_sheet.clear();
     let mut has_starting = false;
+    let mut has_custom_sheet = false;
     for &(rule_idx, scope_proximity) in &scratch.matched_rules {
         let Some(rule) = rules.get(rule_idx) else {
             continue;
@@ -753,6 +754,7 @@ pub(super) fn partition_rule_decls(
                 continue;
             }
         }
+        has_custom_sheet |= rule.has_custom_decls;
         let n_key = super::cascade::normal_sort_key(rule, scope_proximity);
         let i_key = super::cascade::important_sort_key(rule, scope_proximity);
         for (decl_idx, decl) in rule.declarations.iter().enumerate() {
@@ -765,5 +767,5 @@ pub(super) fn partition_rule_decls(
     }
     scratch.normal_sheet.sort_by_key(|(key, _, _)| *key);
     scratch.important_sheet.sort_by_key(|(key, _, _)| *key);
-    has_starting
+    (has_starting, has_custom_sheet)
 }

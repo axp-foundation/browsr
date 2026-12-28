@@ -1,17 +1,53 @@
 //! Extended cascaded declaration helpers split out of `cascade_decl`.
 
+use std::sync::Arc;
+
 use crate::text_shaping::TextDirection;
 
 use super::at_rules_ext::ContainerSize;
+use super::cascade::VarResolveCache;
 use super::cascade_decl::{
     CascadeOrigins, apply_cascaded_declaration, apply_cascaded_declaration_var,
     apply_cascaded_declaration_with_origins,
 };
 use super::color_value::is_color4_property;
-use super::custom_props::{CustomPropScope, resolve_var_references};
+use super::custom_props::{CustomPropScope, resolve_var_references, resolve_var_template};
 use super::expand::{WideKeyword, expand_shorthand, physical_name_for_mode, shorthand_longhands};
-use super::types::{ComputedStyle, Declaration, InheritedFlags};
+use super::types::{ComputedStyle, DeclFlags, Declaration, InheritedFlags};
 use super::wide_keywords::{apply_all_shorthand_with_layer, mark_all_inherited_flags};
+
+const MAX_VAR_CACHE_ENTRIES: usize = 4_096;
+
+/// Resolve `decl`'s `var()` references using its pre-parsed template and pass-local cache.
+pub(super) fn resolve_decl_var_cached(
+    decl: &Declaration,
+    props: Option<&CustomPropScope>,
+    cache: Option<&mut VarResolveCache>,
+) -> Option<Arc<str>> {
+    let cacheable = !decl.flags.has(DeclFlags::IS_INLINE);
+    let key = (
+        decl as *const Declaration as usize,
+        props.map_or(0, CustomPropScope::id),
+    );
+    if cacheable
+        && let Some(c) = cache.as_deref()
+        && let Some(hit) = c.get(&key)
+    {
+        return hit.clone();
+    }
+    let resolved = match decl.var_template.as_deref() {
+        Some(tpl) => resolve_var_template(tpl, props),
+        None => resolve_var_references(&decl.value, props),
+    }
+    .map(Arc::<str>::from);
+    if cacheable && let Some(c) = cache {
+        if c.len() >= MAX_VAR_CACHE_ENTRIES {
+            c.clear();
+        }
+        c.insert(key, resolved.clone());
+    }
+    resolved
+}
 
 pub(super) fn apply_all_wide_keyword(
     style: &mut ComputedStyle,
@@ -210,6 +246,7 @@ pub(super) fn apply_container_filters(
     ordered_decls: &[&Declaration],
     props: Option<&CustomPropScope>,
     container: &ContainerSize,
+    mut var_cache: Option<&mut VarResolveCache>,
 ) {
     for &decl in ordered_decls {
         let is_filter =
@@ -219,11 +256,11 @@ pub(super) fn apply_container_filters(
         }
         let resolved;
         let value = if decl.has_var {
-            let Some(v) = resolve_var_references(&decl.value, props) else {
+            let Some(v) = resolve_decl_var_cached(decl, props, var_cache.as_deref_mut()) else {
                 continue;
             };
             resolved = v;
-            resolved.as_str()
+            resolved.as_ref()
         } else {
             decl.value.as_ref()
         };
@@ -268,6 +305,7 @@ pub(super) fn apply_with_vars(
     origins: &CascadeOrigins<'_>,
     decl: &Declaration,
     props: Option<&CustomPropScope>,
+    var_cache: Option<&mut VarResolveCache>,
 ) {
     let rtl = style.direction == Some(TextDirection::Rtl);
     let wm = style.writing_mode;
@@ -282,7 +320,7 @@ pub(super) fn apply_with_vars(
         );
         return;
     }
-    let Some(value) = resolve_var_references(&decl.value, props) else {
+    let Some(value) = resolve_decl_var_cached(decl, props, var_cache) else {
         return;
     };
     if shorthand_longhands(&decl.property).is_none() {

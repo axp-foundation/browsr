@@ -152,6 +152,7 @@ fn resolve_pseudo_style(
         &ua_style,
         &ordered,
         props,
+        None,
         resolves_first,
     );
     flags.lengths.font_size = style.font_size;
@@ -163,11 +164,12 @@ fn resolve_pseudo_style(
         &ua_style,
         &ordered,
         props,
+        None,
         |d| !resolves_first(d),
     );
     if let Some(container) = containers.first() {
         let decl_refs: Vec<&Declaration> = ordered.iter().map(|(_, d)| *d).collect();
-        apply_container_filters(&mut style, &decl_refs, props, container);
+        apply_container_filters(&mut style, &decl_refs, props, container, None);
     }
     apply_inherited_fallbacks(&mut style, flags, owner);
     Some(style)

@@ -714,14 +714,33 @@ impl DeclFlags {
     pub(super) const IS_CORE_ONLY: u8 = 1 << 2;
     pub(super) const IS_ANIMATION: u8 = 1 << 3;
     pub(super) const RARE_USE_RAW: u8 = 1 << 4;
+    pub(super) const IS_INLINE: u8 = 1 << 5;
 
     pub(super) const fn from_bits(bits: u8) -> Self {
         Self(bits)
     }
 
+    pub(super) const fn with(self, bit: u8) -> Self {
+        Self(self.0 | bit)
+    }
+
     pub(super) const fn has(self, bit: u8) -> bool {
         (self.0 & bit) != 0
     }
+}
+
+/// Pre-parsed segment of a CSS declaration value containing `var()` calls.
+#[derive(Debug, Clone)]
+pub(super) enum VarPart {
+    /// Literal text outside any `var()` call.
+    Text(Arc<str>),
+    /// A `var(--name[, fallback])` reference with an optional pre-parsed fallback template.
+    Ref {
+        name: Arc<str>,
+        fallback: Option<Arc<[VarPart]>>,
+    },
+    /// Malformed `var()` syntax; resolution returns `None` immediately.
+    Invalid,
 }
 
 #[derive(Debug, Clone)]
@@ -731,6 +750,7 @@ pub(super) struct Declaration {
     pub(super) normalized_value: Arc<str>,
     pub(super) important: bool,
     pub(super) has_var: bool,
+    pub(super) var_template: Option<Arc<[VarPart]>>,
     #[allow(dead_code)]
     pub(super) wide: CssWideKeyword,
     pub(super) flags: DeclFlags,
@@ -741,6 +761,7 @@ pub(super) struct Declaration {
 pub(super) struct StyleRule {
     pub(super) selector: Arc<Selector>,
     pub(super) declarations: Arc<[Declaration]>,
+    pub(super) has_custom_decls: bool,
     pub(super) layer_rank: Option<usize>,
     pub(super) container_query: Option<ContainerQuery>,
     pub(super) scope: Option<ScopeRule>,
