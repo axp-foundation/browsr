@@ -842,6 +842,7 @@ function computeWordOverlap(chromeText, browsrText) {
 
 const BOX_TOLERANCE_PX = 4;
 const BOX_PASS_THRESHOLD = 0.9;
+const SSIM_PASS_THRESHOLD = 0.95;
 
 function extractVisibleBoxesInPage() {
   const VIEWPORT_WIDTH = 1280;
@@ -1066,7 +1067,7 @@ function isCrashedOrTimedOut(entry) {
   return false;
 }
 
-function gradeSite(row, chrome, browsr, chromeBoxes = null) {
+function gradeSite(row, chrome, browsr, chromeBoxes = null, ssim = null) {
   if (row.status === "blocked") {
     return {
       result: "blocked",
@@ -1117,13 +1118,14 @@ function gradeSite(row, chrome, browsr, chromeBoxes = null) {
   const presentRate = boxMatch ? boxMatch.present_rate : null;
   const localRate = boxMatch ? boxMatch.local_rate : null;
   const boxesOk = boxMatchRate === null || boxMatchRate >= BOX_PASS_THRESHOLD;
+  const ssimOk = typeof ssim === "number" && ssim >= SSIM_PASS_THRESHOLD;
   const extraScriptError = Boolean(browsr.first_script_error && !chrome.first_script_error);
   const missingWebApi = extractMissingWebApi(browsr.first_script_error, browsr.last_script_error);
 
   let result;
   if (!requiredPresent || browsrFailed) {
     result = "fail";
-  } else if (extraScriptError || wordOverlap < 0.9 || !boxesOk) {
+  } else if (extraScriptError || wordOverlap < 0.9 || !boxesOk || !ssimOk) {
     result = "partial";
   } else {
     result = "pass";
@@ -1147,6 +1149,9 @@ function gradeSite(row, chrome, browsr, chromeBoxes = null) {
     firstCause = `word_overlap (${Math.round(wordOverlap * 100)}%)`;
   } else if (!boxesOk) {
     firstCause = `box_match (${Math.round(boxMatchRate * 100)}%)`;
+  } else if (!ssimOk) {
+    firstCause =
+      typeof ssim === "number" ? `ssim (${(ssim * 100).toFixed(1)}%)` : "ssim (n/a)";
   }
 
   return {
@@ -2096,11 +2101,11 @@ async function main() {
       chromeBoxesEntry && chromeBoxesEntry.har_snapshot === har.snapshot
         ? chromeBoxesEntry.boxes
         : null;
-    const grade = gradeSite(row, chrome, browsr, chromeBoxes);
     const ssim =
       !isCrashedOrTimedOut(chrome) && !isCrashedOrTimedOut(browsr)
         ? computeSsim(chrome?.screenshot, browsr?.screenshot)
         : null;
+    const grade = gradeSite(row, chrome, browsr, chromeBoxes, ssim);
     const note = buildUnrecordedNote(browsr, chrome);
 
     results.push({
