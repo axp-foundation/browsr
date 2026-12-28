@@ -161,3 +161,26 @@ pub(super) fn wrap_stylesheet_media_query(
     let query = media_queries.join(", ");
     Some(format!("@media {query} {{\n{css}\n}}"))
 }
+
+/// Return whether any matching stylesheet `<link>` element carries the `disabled` attribute.
+pub(super) fn is_stylesheet_link_disabled(
+    dom: &crate::dom::SlabDom,
+    doc_url: &str,
+    stylesheet_base_url: &str,
+) -> bool {
+    let resolved = resolve_url_against_base(doc_url, stylesheet_base_url);
+    dom.iter_slots().any(|slot| {
+        slot.tag().is_some_and(|t| t.eq_ignore_ascii_case("link"))
+            && super::bench_subresources::is_stylesheet_rel(slot.attr("rel"))
+            && !super::subresource_ingest_helpers::is_inside_template(dom, slot.slot_index)
+            && slot.attr("disabled").is_some()
+            && slot
+                .attr("href")
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .is_some_and(|href| {
+                    href == stylesheet_base_url
+                        || resolve_url_against_base(doc_url, href) == resolved
+                })
+    })
+}
