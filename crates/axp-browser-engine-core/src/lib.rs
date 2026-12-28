@@ -9,6 +9,7 @@ mod dom_ops;
 mod dom_readiness;
 mod dom_simple_fragment;
 mod dom_style_dirty;
+mod dom_tree_sink;
 mod engine;
 mod error;
 mod font_decode;
