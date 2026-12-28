@@ -172,10 +172,10 @@ fn lookup_box_style_prop(
     );
     push(
         "visibility",
-        if s.visibility == Visibility::Hidden {
-            "hidden"
-        } else {
-            "visible"
+        match s.visibility {
+            Visibility::Hidden => "hidden",
+            Visibility::Collapse => "collapse",
+            Visibility::Visible => "visible",
         }
         .to_owned(),
     );

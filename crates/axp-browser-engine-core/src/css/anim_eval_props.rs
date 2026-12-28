@@ -112,10 +112,10 @@ pub(super) fn extract_computed_prop(s: &ComputedStyle, prop: &str) -> Option<Str
             super::table_props::BorderCollapse::Separate => "separate",
         }
         .to_owned(),
-        "visibility" => if matches!(s.visibility, Visibility::Visible) {
-            "visible"
-        } else {
-            "hidden"
+        "visibility" => match s.visibility {
+            Visibility::Visible => "visible",
+            Visibility::Hidden => "hidden",
+            Visibility::Collapse => "collapse",
         }
         .to_owned(),
         "display" => fmt_display(s.display).to_owned(),
