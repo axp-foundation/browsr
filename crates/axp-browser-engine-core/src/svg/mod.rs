@@ -12,4 +12,6 @@ pub use cpu_raster::rasterize_svg_display_list_cpu;
 pub use image_raster::composite_svg_images_cpu;
 pub(crate) use image_raster::decode_base64;
 pub use path_parser::parse_svg_path;
-pub use transform_parser::{compute_viewbox_transform, parse_svg_transform, parse_viewbox};
+pub use transform_parser::{
+    compute_viewbox_transform, parse_svg_length_px, parse_svg_transform, parse_viewbox,
+};

@@ -92,6 +92,7 @@ pub(super) fn make_br_item(
         line_height: lh,
         font_ascent,
         font_descent,
+        baseline_shift: 0.0,
         paint: TextRunPaint::from_style(style, TextDecoration::default()),
         is_space: false,
         forced_break: true,
@@ -109,6 +110,7 @@ pub(super) enum InlineItem {
         line_height: f32,
         font_ascent: f32,
         font_descent: f32,
+        baseline_shift: f32,
         paint: TextRunPaint,
         is_space: bool,
         forced_break: bool,
@@ -186,6 +188,7 @@ pub(super) struct InlineOpenData {
     pub(super) font_ascent: f32,
     pub(super) font_descent: f32,
     pub(super) line_height: f32,
+    pub(super) baseline_shift: f32,
 }
 
 impl InlineOpenData {
@@ -204,10 +207,65 @@ impl InlineOpenData {
         self.font_height() + self.pad_top + self.pad_bottom + self.border_top + self.border_bottom
     }
 
-    /// Top edge Y coordinate aligned to `baseline_y`.
+    /// Top edge Y coordinate aligned to `baseline_y` (including any `vertical-align` shift).
     pub(super) fn box_top(&self, baseline_y: f32) -> f32 {
-        baseline_y - self.font_ascent - self.pad_top - self.border_top
+        baseline_y + self.baseline_shift - self.font_ascent - self.pad_top - self.border_top
     }
+}
+
+/// Resolve cumulative baseline shift (positive downward) for inline `vertical-align`.
+pub(super) fn resolve_inline_baseline_shift(
+    va: VerticalAlign,
+    line_height: f32,
+    parent_shift: f32,
+) -> f32 {
+    match va {
+        VerticalAlign::Sub => parent_shift + line_height * 0.2,
+        VerticalAlign::Super => parent_shift - line_height * 0.35,
+        VerticalAlign::Px(px) => parent_shift - px,
+        VerticalAlign::Percent(pct) => parent_shift - line_height * (pct / 100.0),
+        _ => parent_shift,
+    }
+}
+
+/// Compute the shared line baseline Y coordinate for `line_items` inside a line box.
+pub(super) fn compute_line_baseline_y(items: &[InlineItem], line_y: f32, line_h: f32) -> f32 {
+    let mut saw_ascent = false;
+    let max_ascent = items.iter().fold(0.0f32, |acc, item| {
+        let a = match item {
+            InlineItem::Text {
+                line_height,
+                font_ascent,
+                font_descent,
+                baseline_shift,
+                ..
+            } => {
+                saw_ascent = true;
+                let font_h = (font_ascent + font_descent).max(0.0);
+                let half_leading = (line_height - font_h) * 0.5;
+                (half_leading + font_ascent - baseline_shift).max(0.0)
+            }
+            InlineItem::Open(d) => {
+                saw_ascent = true;
+                let font_h = d.font_height();
+                let half_leading = (d.line_height - font_h) * 0.5;
+                (half_leading + d.font_ascent - d.baseline_shift).max(0.0)
+            }
+            InlineItem::Atomic {
+                fragment,
+                margin_top,
+                vertical_align: VerticalAlign::Baseline,
+                ..
+            } => {
+                saw_ascent = true;
+                margin_top + fragment.baseline.unwrap_or(fragment.height)
+            }
+            InlineItem::Atomic { .. } | InlineItem::Close(_) => 0.0,
+        };
+        acc.max(a)
+    });
+    let resolved = if saw_ascent { max_ascent } else { line_h * 0.8 };
+    line_y + resolved.min(line_h)
 }
 
 /// Closing metrics for an inline element box inside an inline formatting context.
@@ -559,6 +617,13 @@ pub(super) fn attach_inline_floats(
             .max(ch.y + ch.fragment.overflow_height.max(ch.fragment.height));
         frag.children.push(ch);
     }
+}
+
+pub(super) fn line_has_content(items: &[InlineItem]) -> bool {
+    items.iter().any(|it| match it {
+        InlineItem::Text { .. } | InlineItem::Atomic { .. } => true,
+        InlineItem::Open(_) | InlineItem::Close(_) => it.advance() > 0.0,
+    })
 }
 
 pub(super) fn compute_justify_extra(

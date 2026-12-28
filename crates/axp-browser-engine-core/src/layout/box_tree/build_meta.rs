@@ -116,6 +116,43 @@ pub(super) fn collect_select_options(
     }
 }
 
+/// Record child text content inside a `<textarea>` box when `slot.value` is not set.
+///
+/// Skipping when `slot.value` is non-empty avoids double-painting with the form-control painter.
+pub(super) fn collect_textarea_text(
+    tree: &mut BoxTree,
+    box_id: BoxId,
+    dom: &SlabDom,
+    slot_idx: u32,
+) {
+    if !tree
+        .replaced_meta(box_id)
+        .is_some_and(|m| m.kind == ReplacedKind::Textarea)
+    {
+        return;
+    }
+    let Some(root) = dom.get(slot_idx) else {
+        return;
+    };
+    if root.value.as_deref().is_some_and(|v| !v.is_empty()) {
+        return;
+    }
+    let mut text = String::new();
+    let mut stack: Vec<u32> = root.children.iter().copied().rev().collect();
+    while let Some(cid) = stack.pop() {
+        let Some(node) = dom.get(cid) else {
+            continue;
+        };
+        if let crate::dom::NodeKind::Text(ref s) = node.kind {
+            text.push_str(s);
+        }
+        stack.extend(node.children.iter().copied().rev());
+    }
+    if !text.is_empty() {
+        tree.textarea_text.insert(box_id.0, text);
+    }
+}
+
 /// Record table cell/section or replaced-element metadata captured from `slot`.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn record_element_metadata(
@@ -125,11 +162,12 @@ pub(super) fn record_element_metadata(
     fc: FormattingContext,
     slot: &NodeSlot,
     style: Option<&ComputedStyle>,
+    root_font_size: f32,
     images: Option<&DecodedImageCache>,
     base_url: Option<&str>,
 ) {
     if fc == FormattingContext::Replaced || kind == BoxKind::Replaced {
-        if let Some(meta) = replaced_meta_from_slot(slot, images, base_url) {
+        if let Some(meta) = replaced_meta_from_slot(slot, style, root_font_size, images, base_url) {
             tree.replaced_meta.insert(box_id.0, meta);
         }
         return;
@@ -184,6 +222,8 @@ pub(super) fn record_element_metadata(
 
 fn replaced_meta_from_slot(
     slot: &NodeSlot,
+    style: Option<&ComputedStyle>,
+    root_font_size: f32,
     images: Option<&DecodedImageCache>,
     base_url: Option<&str>,
 ) -> Option<ReplacedMeta> {
@@ -202,8 +242,18 @@ fn replaced_meta_from_slot(
         "textarea" => ReplacedKind::Textarea,
         _ => return None,
     };
-    let attr_width = parse_attr_px(slot.attr("width"));
-    let attr_height = parse_attr_px(slot.attr("height"));
+    let font_size = style.map_or(16.0, |s| s.font_size);
+    let (attr_width, attr_height) = if kind == ReplacedKind::Svg {
+        (
+            crate::svg::parse_svg_length_px(slot.attr("width"), font_size, root_font_size),
+            crate::svg::parse_svg_length_px(slot.attr("height"), font_size, root_font_size),
+        )
+    } else {
+        (
+            parse_attr_px(slot.attr("width")),
+            parse_attr_px(slot.attr("height")),
+        )
+    };
     let (natural_width, natural_height, natural_ratio) = match kind {
         ReplacedKind::Svg => {
             let vb = slot.attr("viewBox").and_then(crate::svg::parse_viewbox);

@@ -9,7 +9,9 @@ use crate::css::{
 use crate::dom::{NodeKind, NodeSlot, ShadowMode, SlabDom};
 use crate::images::DecodedImageCache;
 
-use super::build_meta::{collect_select_options, collect_table_col_specs, record_element_metadata};
+use super::build_meta::{
+    collect_select_options, collect_table_col_specs, collect_textarea_text, record_element_metadata,
+};
 use super::build_pseudo::{alloc_marker_box, alloc_pseudo_box};
 use super::tree::{
     ABSENT_BOX, BoxId, BoxKind, BoxTree, FormattingContext, HtmlLayoutHint, LayoutBoxNode,
@@ -55,6 +57,7 @@ pub(crate) fn build_box_tree_with_resources(
         table_sections: HashMap::new(),
         replaced_meta: HashMap::new(),
         select_options: HashMap::new(),
+        textarea_text: HashMap::new(),
         pseudo_styles: HashMap::new(),
         html_hints: HashMap::new(),
     };
@@ -231,6 +234,33 @@ fn visit_child_slot(
         collect_table_col_specs(dom, child_slot, styles, table_box_id, tree);
         return;
     }
+    push_element_box(
+        child_slot,
+        slot,
+        style,
+        stack,
+        tree,
+        dom,
+        styles,
+        pseudo_styles,
+        images,
+        base_url,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn push_element_box(
+    child_slot: u32,
+    slot: &crate::dom::NodeSlot,
+    style: Option<&ComputedStyle>,
+    stack: &mut Vec<Frame>,
+    tree: &mut BoxTree,
+    dom: &SlabDom,
+    styles: &StyleMap,
+    pseudo_styles: Option<&PseudoStyleMap>,
+    images: Option<&DecodedImageCache>,
+    base_url: Option<&str>,
+) {
     let Some(box_node) = make_element_box_node(slot, style) else {
         return;
     };
@@ -240,10 +270,30 @@ fn visit_child_slot(
     let Some(box_id) = tree.alloc(box_node) else {
         return;
     };
+    let root_font_size = dom
+        .get(dom.document_slot())
+        .and_then(|doc| {
+            doc.children.iter().copied().find(|&cid| {
+                dom.get(cid)
+                    .and_then(|s| s.tag())
+                    .is_some_and(|t| t.eq_ignore_ascii_case("html"))
+            })
+        })
+        .and_then(|idx| styles.get(&idx))
+        .map_or(16.0, |s| s.font_size);
     record_element_metadata(
-        tree, box_id, node_kind, node_fc, slot, style, images, base_url,
+        tree,
+        box_id,
+        node_kind,
+        node_fc,
+        slot,
+        style,
+        root_font_size,
+        images,
+        base_url,
     );
     collect_select_options(tree, box_id, dom, slot.slot_index);
+    collect_textarea_text(tree, box_id, dom, slot.slot_index);
     let parent_is_flex_or_grid = matches!(
         node_kind,
         BoxKind::Flex | BoxKind::InlineFlex | BoxKind::Grid | BoxKind::InlineGrid

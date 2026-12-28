@@ -104,6 +104,7 @@ impl CoreRenderer {
             dirty
         };
         if needs_layout {
+            self.decode_inline_data_url_images(frame_id);
             let new_layout = {
                 let frame = self
                     .frames
@@ -118,6 +119,71 @@ impl CoreRenderer {
             }
         }
         Ok(())
+    }
+
+    /// Decode any inline `data:` URLs on `<img>` elements into `self.image_cache`,
+    /// regardless of `loading="lazy"`.
+    fn decode_inline_data_url_images(&mut self, frame_id: u64) {
+        let urls: Vec<String> = {
+            let Some(frame) = self.frames.get(&frame_id) else {
+                return;
+            };
+            let mut out = Vec::new();
+            let mut stack = vec![frame.dom.document_slot()];
+            let mut visited = 0usize;
+            while let Some(idx) = stack.pop() {
+                if visited >= 200_000 {
+                    break;
+                }
+                let Some(slot) = frame.dom.get(idx) else {
+                    continue;
+                };
+                visited = visited.saturating_add(1);
+                if slot
+                    .tag()
+                    .is_some_and(|t| t.eq_ignore_ascii_case("template"))
+                {
+                    continue;
+                }
+                if slot.tag().is_some_and(|t| t.eq_ignore_ascii_case("img"))
+                    && let Some(raw) = slot.attr("src")
+                {
+                    let trimmed = raw.trim();
+                    if super::subresource_ingest_helpers::is_data_url(trimmed)
+                        && self.image_cache.peek(trimmed).is_none()
+                    {
+                        out.push(trimmed.to_owned());
+                    }
+                }
+                for &child in slot.children.iter().rev() {
+                    stack.push(child);
+                }
+            }
+            out
+        };
+        if urls.is_empty() {
+            return;
+        }
+        let mut decoded_any = false;
+        for url in urls {
+            if let Some(resp) = crate::js::decode_data_url(&url, 16 * 1024 * 1024)
+                && self
+                    .image_cache
+                    .insert_or_decode(url, &resp.body_bytes)
+                    .is_ok()
+            {
+                decoded_any = true;
+            }
+        }
+        if decoded_any {
+            self.image_cache_epoch = self.image_cache_epoch.saturating_add(1);
+            let snap = std::sync::Arc::new(self.image_cache.clone());
+            self.image_cache_snapshot =
+                Some((self.image_cache_epoch, std::sync::Arc::clone(&snap)));
+            if let Some(frame) = self.frames.get_mut(&frame_id) {
+                frame.shared_images = Some(snap);
+            }
+        }
     }
 
     pub(super) fn observe(

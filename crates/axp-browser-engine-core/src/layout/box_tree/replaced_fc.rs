@@ -165,6 +165,11 @@ pub(super) fn layout_replaced_box(
     let width = content_w.max(0.0) + edges.h_bp();
     let height = content_h.max(0.0) + edges.v_bp();
     let baseline = (height > 0.0).then_some(height);
+    let inline_runs = if meta.is_some_and(|m| m.kind == ReplacedKind::Textarea) {
+        build_textarea_inline_runs(tree, box_id, style, edges, content_w.max(0.0), fonts)
+    } else {
+        Vec::new()
+    };
     Fragment {
         width,
         height,
@@ -173,10 +178,72 @@ pub(super) fn layout_replaced_box(
         overflow_height: height,
         margin_collapsed_top: 0.0,
         margin_collapsed_bottom: 0.0,
-        inline_runs: Vec::new(),
+        inline_runs,
         inline_fragments: Vec::new(),
         children: Vec::new(),
     }
+}
+
+fn build_textarea_inline_runs(
+    tree: &BoxTree,
+    box_id: BoxId,
+    style: &ComputedStyle,
+    edges: BoxEdgesResolved,
+    content_w: f32,
+    fonts: FontContext<'_>,
+) -> Vec<crate::layout::tree::InlineRun> {
+    let Some(raw) = tree.textarea_text(box_id) else {
+        return Vec::new();
+    };
+    let Some(dom_slot) = tree.get(box_id).and_then(|n| n.dom_slot) else {
+        return Vec::new();
+    };
+    let axes =
+        crate::shaping_metrics::VariableAxisConfig::from_css(style.font_weight, style.font_stretch);
+    let pad_x = edges.border[3] + edges.padding[3];
+    let pad_y = edges.border[0] + edges.padding[0];
+    let mut runs = Vec::new();
+    fonts.with_font(style, raw, |font, font_id| {
+        let lh = crate::layout::text_measure::resolve_line_height_px(
+            font,
+            style.font_size,
+            axes,
+            style.line_height,
+        )
+        .max(style.font_size);
+        let mut y = pad_y;
+        for line in raw.split('\n') {
+            let line = line.strip_suffix('\r').unwrap_or(line);
+            if !line.is_empty() {
+                let w = crate::layout::text_measure::measure_line_width_identified(
+                    font,
+                    font_id,
+                    line,
+                    style.font_size,
+                    axes,
+                )
+                .min(content_w.max(0.0));
+                runs.push(crate::layout::tree::InlineRun {
+                    slot_index: dom_slot,
+                    text: line.to_owned(),
+                    x: pad_x,
+                    y,
+                    width: w.max(0.0),
+                    height: lh,
+                    background: None,
+                    color: style.color,
+                    font_size: style.font_size,
+                    font_weight: style.font_weight,
+                    font_italic: style.font_italic,
+                    font_stretch: style.font_stretch,
+                    opacity: style.opacity,
+                    text_decoration: crate::css::TextDecoration::default(),
+                });
+            }
+            y += lh;
+        }
+    });
+    runs
 }
 
 #[allow(clippy::too_many_arguments)]

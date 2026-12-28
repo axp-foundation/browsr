@@ -279,6 +279,7 @@ pub struct BoxTree {
     pub(super) table_sections: HashMap<u32, TableSectionKind>,
     pub(super) replaced_meta: HashMap<u32, ReplacedMeta>,
     pub(super) select_options: HashMap<u32, Vec<String>>,
+    pub(super) textarea_text: HashMap<u32, String>,
     pub(super) pseudo_styles: HashMap<(u32, PseudoKind), ComputedStyle>,
     pub(super) html_hints: HashMap<u32, HtmlLayoutHint>,
 }
@@ -364,6 +365,12 @@ impl BoxTree {
     #[must_use]
     pub(super) fn select_options(&self, id: BoxId) -> Option<&[String]> {
         self.select_options.get(&id.0).map(Vec::as_slice)
+    }
+
+    /// Return collected child text content for a `<textarea>` box `id`, if any.
+    #[must_use]
+    pub(super) fn textarea_text(&self, id: BoxId) -> Option<&str> {
+        self.textarea_text.get(&id.0).map(String::as_str)
     }
 
     /// Return the resolved [`ComputedStyle`] for `node`, checking pseudo-element styles first.
