@@ -373,6 +373,7 @@ fn resolve_ancestor_context(
     };
 
     let _full_guard = super::anim_eval::FullCascadeGuard::enter();
+    let _ro_guard = super::anim_eval::ReadOnlyTransitionsGuard::enter();
     let mut parent_style = ComputedStyle::default();
     let mut parent_props: Option<Arc<CustomPropScope>> = None;
     let mut containers: Vec<ContainerSize> = Vec::new();

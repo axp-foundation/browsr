@@ -95,6 +95,7 @@ mod wide_keywords;
 mod writing_bidi;
 
 pub(crate) use anim_eval::ParserTransitionCutoffGuard;
+pub(crate) use anim_eval::ReadOnlyTransitionsGuard;
 pub use anim_eval_css::{
     ActiveCssAnimationSnapshot, active_css_animations_for_dom, cancel_active_css_animation,
     get_active_css_animation_time, set_active_css_animation_time, sync_active_css_animation,
