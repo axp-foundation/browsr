@@ -488,7 +488,9 @@ fn paint_single_inline_run_text(
     let mut extras = text_extras_from_style(text_style, container_w);
     extras.text_transform = crate::css::TextTransform::None;
     extras.text_decoration = run.text_decoration;
-    let paint_max_x = if clip_overflow {
+    let paint_max_x = if use_ellipsis {
+        clip_rect.x1 + f64::from(font_px)
+    } else if clip_overflow {
         clip_rect.x1
     } else {
         clip_rect.x1.max(run_rect.x1) + 1.0
