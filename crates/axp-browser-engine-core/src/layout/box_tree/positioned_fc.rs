@@ -4,7 +4,6 @@ use crate::css::compose_affine;
 use std::sync::Arc;
 
 use crate::css::{AlignKeyword, Alignment, ComputedStyle, Length, Position, StyleMap};
-use crate::dom::SlabDom;
 #[cfg(test)]
 use crate::layout::tree::Rect;
 use crate::layout::tree::Viewport;
@@ -114,66 +113,41 @@ pub fn resolve_sticky_offset_y(
     finite_or_zero(dy)
 }
 
-/// Compute the clamped vertical offset of a `position: sticky` box within its parent box,
-/// using the parent's post-sticky content box and skipping auto-height `body`/`html` root CBs.
+/// Compute the clamped `(dx, dy)` offset of a `position: sticky` box within its containing block
+/// and scrollport, honoring CSS Positioned Layout §3.5 RTL overconstrained resolution.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn resolve_sticky_offset_in_parent(
-    dom: &SlabDom,
-    styles: &StyleMap,
     node_style: &ComputedStyle,
-    in_flow_y: f32,
-    box_h: f32,
-    parent_slot: Option<u32>,
-    parent_y: f32,
-    parent_h: f32,
-    viewport: Viewport,
-) -> f32 {
+    in_flow: (f32, f32),
+    box_size: (f32, f32),
+    cb_rect: (f32, f32, f32, f32),
+    scrollport: (f32, f32, f32, f32),
+    unbounded: (bool, bool),
+    vp: Viewport,
+) -> (f32, f32) {
     if node_style.position != Position::Sticky {
-        return 0.0;
+        return (0.0, 0.0);
     }
-    let is_auto_root_cb = parent_slot.is_some_and(|slot| {
-        dom.get(slot)
-            .and_then(|n| n.tag())
-            .is_some_and(|t| t.eq_ignore_ascii_case("body") || t.eq_ignore_ascii_case("html"))
-            && styles.get(&slot).is_none_or(|ps| ps.height == Length::Auto)
-    });
-    let (border_bottom, pad_bottom) =
-        parent_slot
-            .and_then(|slot| styles.get(&slot))
-            .map_or((0.0, 0.0), |ps| {
-                (
-                    finite_or_zero(ps.border_sides.used_widths()[2]).max(0.0),
-                    finite_or_zero(ps.padding.bottom).max(0.0),
-                )
-            });
-    let cb_h = if is_auto_root_cb {
-        viewport.height
-    } else {
-        (parent_h - border_bottom - pad_bottom).max(0.0)
-    };
-    let scroll_y = finite_or_zero(viewport.scroll_y);
-    let mut dy = 0.0f32;
-    if let Some(top_inset) =
-        resolve_inset_opt(node_style.top, cb_h, viewport.width, viewport.height)
-    {
-        let desired_y = scroll_y + top_inset;
-        let target_y = if is_auto_root_cb {
-            in_flow_y.max(desired_y)
-        } else {
-            let max_y = (parent_y + cb_h - box_h.max(0.0)).max(in_flow_y);
-            desired_y.clamp(in_flow_y, max_y)
-        };
-        dy = target_y - in_flow_y;
-    } else if let Some(bottom_inset) =
-        resolve_inset_opt(node_style.bottom, cb_h, viewport.width, viewport.height)
-    {
-        let max_y = scroll_y + viewport.height - bottom_inset - box_h;
-        let min_y = parent_y.min(in_flow_y);
-        if in_flow_y > max_y {
-            dy = (max_y - in_flow_y).max(min_y - in_flow_y).min(0.0);
-        }
-    }
-    finite_or_zero(dy)
+    let sx = scrollport.0 + finite_or_zero(vp.scroll_x);
+    let sy = scrollport.1 + finite_or_zero(vp.scroll_y);
+    let rtl = node_style.direction == Some(TextDirection::Rtl);
+    let dx = super::sticky::resolve_sticky_axis(
+        (node_style.left, node_style.right),
+        (in_flow.0, box_size.0.max(0.0)),
+        (cb_rect.0, cb_rect.2.max(0.0), unbounded.0),
+        (sx, scrollport.2.max(0.0)),
+        rtl,
+        vp,
+    );
+    let dy = super::sticky::resolve_sticky_axis(
+        (node_style.top, node_style.bottom),
+        (in_flow.1, box_size.1.max(0.0)),
+        (cb_rect.1, cb_rect.3.max(0.0), unbounded.1),
+        (sy, scrollport.3.max(0.0)),
+        false,
+        vp,
+    );
+    (finite_or_zero(dx), finite_or_zero(dy))
 }
 
 /// Resolve the 2D visual translation `(tx, ty)` induced by CSS `transform` / `transform_ops`.

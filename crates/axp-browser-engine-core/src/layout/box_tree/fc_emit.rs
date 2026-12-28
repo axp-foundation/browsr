@@ -622,23 +622,32 @@ pub(super) fn resolve_frame_position(
         fragment.height,
     );
     let is_fixed = node_style.position == Position::Fixed;
-    let (abs_x, mut abs_y) = if is_fixed {
+    let (mut abs_x, mut abs_y) = if is_fixed {
         (placed_x + tx, placed_y + ty)
     } else {
         (parent_x + placed_x + tx, parent_y + placed_y + ty)
     };
     if node_style.position == Position::Sticky {
-        abs_y += super::positioned_fc::resolve_sticky_offset_in_parent(
+        let sticky_ctx = super::sticky::sticky_scrollport_and_cb(
             dom,
-            styles,
-            node_style,
-            abs_y,
-            fragment.height,
+            dom_slot,
             parent_slot,
-            parent_y,
-            parent_h,
+            (parent_x, parent_y, parent_h),
+            clip,
+            styles,
             viewport,
         );
+        let (dx, dy) = super::positioned_fc::resolve_sticky_offset_in_parent(
+            node_style,
+            (abs_x, abs_y),
+            (fragment.width, fragment.height),
+            sticky_ctx.cb_rect,
+            sticky_ctx.scrollport,
+            sticky_ctx.unbounded,
+            viewport,
+        );
+        abs_x += dx;
+        abs_y += dy;
     }
     let next_offset_parent = if let Some(slot) = dom_slot
         && styles
