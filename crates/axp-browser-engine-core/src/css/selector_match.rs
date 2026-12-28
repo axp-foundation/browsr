@@ -462,6 +462,7 @@ fn simple_pseudo_matches(
         PseudoClass::OutOfRange => super::selectors_validity::is_out_of_range(dom, slot),
         PseudoClass::PlaceholderShown => super::selector::is_placeholder_shown(dom, slot),
         PseudoClass::PopoverOpen => slot.popover_open,
+        PseudoClass::Modal => slot.dialog_modal,
         PseudoClass::Link => is_link_element(slot),
         PseudoClass::Visited | PseudoClass::Host => false,
         PseudoClass::Is(_) | PseudoClass::Where(_) | PseudoClass::Not(_) | PseudoClass::Has(_) => {

@@ -89,6 +89,8 @@ pub struct NodeSlot {
     pub disabled: bool,
     /// Whether open as a popover (`:popover-open`).
     pub popover_open: bool,
+    /// Whether open as a modal dialog via `showModal()` (`:modal`).
+    pub dialog_modal: bool,
     /// Live dirty `checked` state written via `HTMLInputElement.prototype.checked`.
     pub(crate) dirty_checked: Option<bool>,
     /// Live dirty `selected` state written via `HTMLOptionElement.prototype.selected`.
@@ -367,6 +369,7 @@ impl SlabDom {
             checked: None,
             disabled,
             popover_open: false,
+            dialog_modal: false,
             dirty_checked: None,
             dirty_selected: None,
             shadow_root: None,

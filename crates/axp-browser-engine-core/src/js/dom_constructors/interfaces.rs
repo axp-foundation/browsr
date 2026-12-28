@@ -214,6 +214,10 @@ fn set_dialog_open(vm: &mut Vm, handle: &ElementHandle, open: bool) -> EcmaResul
             state.dom_mutated = true;
         } else if !open && was_open {
             node.remove_attr("open");
+            node.dialog_modal = false;
+            state.dom_mutated = true;
+        } else if !open && node.dialog_modal {
+            node.dialog_modal = false;
             state.dom_mutated = true;
         }
         was_open
@@ -246,12 +250,30 @@ fn dialog_set_return_value(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> Ecma
 fn dialog_show(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
     let handle = require_live_handle(vm, this)?;
     let _ = set_dialog_open(vm, &handle, true)?;
+    with_doc_dom(vm, handle.doc_id, |state| {
+        if let Some(node) = state.dom.get_mut(handle.slot)
+            && node.generation == handle.generation
+            && node.dialog_modal
+        {
+            node.dialog_modal = false;
+            state.dom_mutated = true;
+        }
+    })?;
     Ok(js_undef())
 }
 
 fn dialog_show_modal(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
     let handle = require_live_handle(vm, this)?;
     let _ = set_dialog_open(vm, &handle, true)?;
+    with_doc_dom(vm, handle.doc_id, |state| {
+        if let Some(node) = state.dom.get_mut(handle.slot)
+            && node.generation == handle.generation
+            && !node.dialog_modal
+        {
+            node.dialog_modal = true;
+            state.dom_mutated = true;
+        }
+    })?;
     Ok(js_undef())
 }
 

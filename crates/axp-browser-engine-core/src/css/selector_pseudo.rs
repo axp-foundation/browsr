@@ -153,6 +153,7 @@ pub(super) fn parse_simple_pseudo(
         "out-of-range" => PseudoClass::OutOfRange,
         "placeholder-shown" => PseudoClass::PlaceholderShown,
         "popover-open" => PseudoClass::PopoverOpen,
+        "modal" => PseudoClass::Modal,
         "link" => PseudoClass::Link,
         "visited" => PseudoClass::Visited,
         "after" => {

@@ -74,7 +74,9 @@ pub(super) fn has_dom_ancestor_top_layer(dom: &SlabDom, mut slot_idx: u32) -> bo
         let Some(slot) = dom.get(slot_idx) else {
             return false;
         };
-        if crate::layout::taffy_style::is_open_dialog_slot(slot) || slot.attr("popover").is_some() {
+        if crate::layout::taffy_style::is_open_dialog_slot(slot)
+            || (slot.attr("popover").is_some() && slot.popover_open)
+        {
             return true;
         }
         if slot.parent == crate::dom::NO_NODE {
@@ -154,7 +156,8 @@ pub(super) fn resolve_frame_flags(
 ) -> (HitLayer, i32, bool, bool) {
     let dom_slot_ref = dom_slot.and_then(|s| dom.get(s));
     let is_top_layer = dom_slot_ref.is_some_and(|slot| {
-        crate::layout::taffy_style::is_open_dialog_slot(slot) || slot.attr("popover").is_some()
+        crate::layout::taffy_style::is_open_dialog_slot(slot)
+            || (slot.attr("popover").is_some() && slot.popover_open)
     }) || dom_slot.is_some_and(|s| has_dom_ancestor_top_layer(dom, s));
     let node_layer = if is_top_layer {
         HitLayer::TopLayer

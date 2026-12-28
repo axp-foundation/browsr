@@ -483,6 +483,7 @@ fn simple_pseudo_matches(
         InternedPseudoClass::OutOfRange => super::selectors_validity::is_out_of_range(dom, slot),
         InternedPseudoClass::PlaceholderShown => super::selector::is_placeholder_shown(dom, slot),
         InternedPseudoClass::PopoverOpen => slot.popover_open,
+        InternedPseudoClass::Modal => slot.dialog_modal,
         InternedPseudoClass::Link => is_link_element(slot),
         InternedPseudoClass::Visited | InternedPseudoClass::Host => false,
         InternedPseudoClass::Is(_)

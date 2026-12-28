@@ -409,6 +409,7 @@ pub(super) enum InternedPseudoClass {
     OutOfRange,
     PlaceholderShown,
     PopoverOpen,
+    Modal,
     Link,
     Visited,
 }
@@ -681,6 +682,7 @@ fn compile_pseudo(
         PseudoClass::OutOfRange => InternedPseudoClass::OutOfRange,
         PseudoClass::PlaceholderShown => InternedPseudoClass::PlaceholderShown,
         PseudoClass::PopoverOpen => InternedPseudoClass::PopoverOpen,
+        PseudoClass::Modal => InternedPseudoClass::Modal,
         PseudoClass::Link => InternedPseudoClass::Link,
         PseudoClass::Visited => InternedPseudoClass::Visited,
     }
