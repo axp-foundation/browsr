@@ -318,12 +318,23 @@ fn paint_ellipsis_inline_run(
         };
         let max_run_w = (clip_rect.x1 - run_rect.x0).max(0.0);
         let truncated = truncate_run_to_width(run, max_run_w, font_px, paint_style, resources);
-        let run_text = truncated.as_deref().unwrap_or(&run.text);
+        let (draw_text, draw_rect) = match truncated.as_deref() {
+            Some(t) if !t.is_empty() && t != "\u{2026}" => (t, run_rect),
+            _ => (
+                "\u{2026}",
+                KRect::new(
+                    state.0.min(content_max_x),
+                    run_rect.y0,
+                    clip_rect.x1,
+                    run_rect.y1,
+                ),
+            ),
+        };
         paint_single_inline_run_text(
             ctx,
             run,
-            run_text,
-            run_rect,
+            draw_text,
+            draw_rect,
             clip_rect,
             scale_min,
             container_w,
