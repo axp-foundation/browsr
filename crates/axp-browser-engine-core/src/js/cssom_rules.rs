@@ -132,7 +132,21 @@ pub(super) fn write_rule_decls(vm: &mut Vm, d: SheetRefData, new_decls: &str) ->
 fn rewrite_rule_selector(vm: &mut Vm, d: SheetRefData, new_sel: &str) -> EcmaResult<()> {
     let raw_trimmed = new_sel.replace('\0', "\u{FFFD}");
     let raw_trimmed = raw_trimmed.trim();
-    if raw_trimmed.is_empty() || crate::css::parse_selector_list_strict(raw_trimmed).is_err() {
+    if raw_trimmed.is_empty() {
+        return Ok(());
+    }
+    let valid_selector = if d.nested_idx.is_some()
+        && raw_trimmed
+            .as_bytes()
+            .first()
+            .is_some_and(|b| matches!(b, b'>' | b'+' | b'~'))
+    {
+        let probe = format!(":scope {raw_trimmed}");
+        crate::css::parse_selector_list_strict(&probe).is_ok()
+    } else {
+        crate::css::parse_selector_list_strict(raw_trimmed).is_ok()
+    };
+    if !valid_selector {
         return Ok(());
     }
     let Some(trimmed) = normalize_nth_selectors(raw_trimmed).filter(|s| !s.is_empty()) else {
