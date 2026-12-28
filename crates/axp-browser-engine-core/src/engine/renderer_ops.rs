@@ -82,6 +82,7 @@ impl CoreRenderer {
         &mut self,
         frame_id: u64,
     ) -> Result<(), CoreEngineError> {
+        self.decode_inline_data_url_images(frame_id);
         let needs_layout = {
             let frame = self
                 .frames
@@ -104,7 +105,6 @@ impl CoreRenderer {
             dirty
         };
         if needs_layout {
-            self.decode_inline_data_url_images(frame_id);
             let new_layout = {
                 let frame = self
                     .frames
