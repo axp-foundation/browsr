@@ -123,7 +123,7 @@ mod tests {
     use crate::layout::{Viewport, compute_layout};
 
     #[test]
-    fn debug_orthogonal_positioned_grid_descendant() {
+    fn orthogonal_positioned_grid_descendant_uses_grid_area_and_vertical_size() {
         let html = r#"<!doctype html><html><head><style>
             body { margin: 0; }
             .grid {
