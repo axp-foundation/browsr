@@ -19,10 +19,6 @@ pub(super) fn apply_container_splice(
     images: Option<&DecodedImageCache>,
     base_url: Option<&str>,
 ) {
-    for old_id in plan.removed_boxes {
-        clear_subtree_slots(&mut cbt.tree, old_id);
-    }
-
     let mut new_children = Vec::with_capacity(plan.dom_children.len());
     for &c_slot in &plan.dom_children {
         if !plan.dirty_slots.contains(&c_slot)
@@ -67,6 +63,27 @@ pub(super) fn apply_container_splice(
 /// that hides a dirty relayout boundary.
 pub(super) fn mark_box_dirty_to_root(tree: &BoxTree, cache: &mut FragmentCache, box_id: BoxId) {
     cache.ensure_capacity(tree.len());
+    // Mark pseudo/marker children (including markers wrapped in an AnonymousBlock)
+    // so font-size/line-height changes on the owning element never leave stale markers.
+    for &cid in tree.children(box_id) {
+        let Some(cn) = tree.get(cid) else {
+            continue;
+        };
+        if cn.pseudo.is_some() {
+            cache.mark_dirty_single(cid);
+        } else if cn.kind == BoxKind::AnonymousBlock {
+            let mut has_pseudo = false;
+            for &gcid in tree.children(cid) {
+                if tree.get(gcid).is_some_and(|gn| gn.pseudo.is_some()) {
+                    cache.mark_dirty_single(gcid);
+                    has_pseudo = true;
+                }
+            }
+            if has_pseudo {
+                cache.mark_dirty_single(cid);
+            }
+        }
+    }
     let mut current = Some(box_id);
     while let Some(id) = current {
         cache.mark_dirty_single(id);
@@ -81,8 +98,10 @@ fn wrap_mixed_block_children(tree: &mut BoxTree, new_children: Vec<BoxId>) -> Ve
         })
     });
     let has_inline = new_children.iter().any(|&cid| {
-        tree.get(cid)
-            .is_some_and(|n| n.out_of_flow.is_none() && n.kind.is_inline_level())
+        tree.get(cid).is_some_and(|n| {
+            n.out_of_flow.is_none()
+                && (n.kind.is_inline_level() || n.kind == BoxKind::AnonymousBlock)
+        })
     });
     if !(has_block && has_inline) {
         return new_children;
@@ -167,7 +186,7 @@ fn build_child_subtree_into(
     stack.pop().map_or_else(Vec::new, |f| f.collected_children)
 }
 
-fn clear_subtree_slots(tree: &mut BoxTree, root_id: BoxId) {
+pub(super) fn clear_subtree_slots(tree: &mut BoxTree, root_id: BoxId) {
     let mut stack = vec![root_id];
     while let Some(id) = stack.pop() {
         let (dom_slot, pseudo, range) = match tree.get(id) {

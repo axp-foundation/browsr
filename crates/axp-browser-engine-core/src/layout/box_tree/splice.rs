@@ -88,6 +88,12 @@ impl CachedBoxTree {
             mark_box_dirty_to_root(&self.tree, &mut self.cache, box_id);
         }
 
+        for container in &plan.containers {
+            for &old_id in &container.removed_boxes {
+                super::splice_apply::clear_subtree_slots(&mut self.tree, old_id);
+            }
+        }
+
         for container in plan.containers {
             apply_container_splice(
                 self,
@@ -269,7 +275,12 @@ fn classify_self_root(
             let Some(existing) = tree.get(box_id) else {
                 return false;
             };
-            if element_box_unchanged(tree, box_id, existing, dom_node, style) {
+            let parent_matches = existing
+                .parent
+                .and_then(|pid| tree.get(pid))
+                .and_then(|p| p.dom_slot)
+                == Some(dom_node.parent);
+            if parent_matches && element_box_unchanged(tree, box_id, existing, dom_node, style) {
                 in_place_dirty.push(box_id);
                 true
             } else {
@@ -366,7 +377,7 @@ fn element_box_unchanged(
     {
         return false;
     }
-    if is_list_item_node(dom_node, style) {
+    if is_list_item_node(dom_node, style) || has_marker_child(tree, box_id) {
         return false;
     }
     if matches!(
@@ -399,6 +410,20 @@ struct ChildScan {
     has_non_ws_inline: bool,
     has_float_block: bool,
     wrap_items: Vec<(BoxKind, Float, bool, bool, bool)>,
+}
+
+fn has_marker_child(tree: &BoxTree, box_id: BoxId) -> bool {
+    tree.children(box_id).iter().any(|&c| {
+        let Some(cn) = tree.get(c) else {
+            return false;
+        };
+        cn.pseudo == Some(super::tree::PseudoKind::Marker)
+            || (cn.kind == BoxKind::AnonymousBlock
+                && tree.children(c).iter().any(|&gc| {
+                    tree.get(gc)
+                        .is_some_and(|gn| gn.pseudo == Some(super::tree::PseudoKind::Marker))
+                }))
+    })
 }
 
 fn scan_dom_children(
@@ -446,13 +471,13 @@ fn scan_dom_children(
             )
         };
         if !out_of_flow {
-            if kind.is_block_level() {
+            if kind.is_block_level() && !is_anon_wrapper {
                 if float == Float::None {
                     scan.has_block = true;
                 } else {
                     scan.has_float_block = true;
                 }
-            } else if kind.is_inline_level() {
+            } else if kind.is_inline_level() || is_anon_wrapper {
                 scan.has_inline = true;
                 if !is_ws_text {
                     scan.has_non_ws_inline = true;
@@ -660,13 +685,14 @@ fn validate_block_wrapping(
     let mixed = has_block && has_inline;
     let mut prev_inline_in_run = false;
     for &(kind, float, out_of_flow, newly_built, is_anon_wrapper) in items {
-        let is_block_or_oof = (kind.is_block_level() && float == Float::None) || out_of_flow;
+        let is_block_or_oof =
+            !is_anon_wrapper && ((kind.is_block_level() && float == Float::None) || out_of_flow);
         if mixed {
             if !newly_built && !is_block_or_oof && !is_anon_wrapper {
                 return false;
             }
             if !is_block_or_oof {
-                if newly_built && prev_inline_in_run {
+                if prev_inline_in_run {
                     return false;
                 }
                 prev_inline_in_run = true;
