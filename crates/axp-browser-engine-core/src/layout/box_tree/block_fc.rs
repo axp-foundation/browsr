@@ -625,7 +625,7 @@ fn layout_block_children(
             is_rtl,
             s.is_center_tag,
             s.can_collapse_top && !is_hidden_details_child,
-            s.can_collapse_bottom && !is_hidden_details_child,
+            s.can_collapse_stretch_bottom && !is_hidden_details_child,
             styles,
             s.child_space,
             floats,

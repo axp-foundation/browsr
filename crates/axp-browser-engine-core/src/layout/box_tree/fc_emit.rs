@@ -200,6 +200,7 @@ pub(super) struct BlockChildrenSetup {
     pub(super) saved_origin: Option<(f32, f32)>,
     pub(super) can_collapse_top: bool,
     pub(super) can_collapse_bottom: bool,
+    pub(super) can_collapse_stretch_bottom: bool,
     pub(super) child_space: super::fc::ConstraintSpace,
     pub(super) is_center_tag: bool,
     pub(super) is_fieldset: bool,
@@ -222,8 +223,8 @@ pub(super) fn setup_block_children(
     let content_y0 = border[0] + padding[0];
     let saved_origin = (!parent_is_bfc).then(|| floats.push_origin(content_x0, content_y0));
     let can_collapse_top = !parent_is_bfc && border[0] == 0.0 && padding[0] == 0.0;
-    let can_collapse_bottom =
-        !parent_is_bfc && border[2] == 0.0 && padding[2] == 0.0 && explicit_h.is_none();
+    let can_collapse_stretch_bottom = !parent_is_bfc && border[2] == 0.0 && padding[2] == 0.0;
+    let can_collapse_bottom = can_collapse_stretch_bottom && explicit_h.is_none();
     let child_pct_h =
         explicit_h.or_else(|| (Some(box_id) == tree.root()).then_some(space.viewport.height));
     let child_space = space.for_child(content_w, child_pct_h);
@@ -234,6 +235,7 @@ pub(super) fn setup_block_children(
         saved_origin,
         can_collapse_top,
         can_collapse_bottom,
+        can_collapse_stretch_bottom,
         child_space,
         is_center_tag: hint == Some(super::tree::HtmlLayoutHint::Center),
         is_fieldset: hint == Some(super::tree::HtmlLayoutHint::Fieldset),
