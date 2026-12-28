@@ -146,6 +146,9 @@ impl InputContext<'_> {
         if sent.prevented {
             return;
         }
+        if target.child.is_none() {
+            select_in_field(self.frame, target.slot, x, y);
+        }
         if !sent.focus_moved {
             // A document without scripts has no focus of its own, so the engine keeps it. Keys go
             // to the body of the iframe when nothing in it takes the focus.
@@ -235,6 +238,47 @@ impl InputContext<'_> {
         frame.layout_dirty = true;
         bump_version(frame);
         self.outcome(true)
+    }
+}
+
+fn select_in_field(frame: &mut FrameState, slot_index: u32, x: f32, y: f32) {
+    let Some(lb) = frame.layout.get(slot_index) else {
+        return;
+    };
+    let Some(slot_ref) = frame.dom.get(slot_index) else {
+        return;
+    };
+    if !crate::raster::is_text_field_slot(slot_ref) {
+        return;
+    }
+    let style = frame.styles.get(&slot_index);
+    let rect = vello_cpu::kurbo::Rect::new(
+        f64::from(lb.bounds.x),
+        f64::from(lb.bounds.y),
+        f64::from(lb.bounds.x + lb.bounds.width),
+        f64::from(lb.bounds.y + lb.bounds.height),
+    );
+    let font_bytes = crate::fonts::resolve_bundled_orlo_font(
+        style.and_then(|s| s.font_family.as_deref()),
+        style.map_or(400, |s| s.font_weight),
+        style.is_some_and(|s| s.font_italic),
+    );
+    let font = skrifa::FontRef::new(font_bytes).ok();
+    let offset = crate::raster::field_offset_from_point(
+        slot_ref,
+        lb,
+        style,
+        rect,
+        1.0,
+        font.as_ref(),
+        (f64::from(x), f64::from(y)),
+    );
+    if let Some(slot_mut) = frame.dom.get_mut(slot_index) {
+        slot_mut.selection = Some(crate::dom::TextSelection {
+            start: offset,
+            end: offset,
+            backward: false,
+        });
     }
 }
 

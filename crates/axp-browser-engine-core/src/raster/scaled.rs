@@ -27,6 +27,8 @@ pub(super) struct SceneResources<'a, 'b, 'f> {
     pub(super) base_url: Option<&'a str>,
     pub(super) video_frames: Option<&'a VideoFrameMap>,
     pub(super) canvas_frames: Option<&'a VideoFrameMap>,
+    pub(super) focused_slot: Option<u32>,
+    pub(super) selection_bg: Option<crate::css::Color>,
 }
 
 impl<'f> SceneResources<'_, '_, 'f> {
@@ -117,6 +119,8 @@ pub fn render_rgba_with_resources_scaled(
         base_url: paint_ctx.base_url,
         video_frames: paint_ctx.video_frames,
         canvas_frames: paint_ctx.canvas_frames,
+        focused_slot: paint_ctx.focused_slot,
+        selection_bg: paint_ctx.selection_bg,
     };
     let safe_dpr = if dpr.is_finite() && dpr > 0.0 {
         dpr
@@ -172,6 +176,8 @@ where
         base_url: paint_ctx.base_url,
         video_frames: paint_ctx.video_frames,
         canvas_frames: paint_ctx.canvas_frames,
+        focused_slot: paint_ctx.focused_slot,
+        selection_bg: paint_ctx.selection_bg,
     };
     let rgba = render_scene(
         layout.boxes(),

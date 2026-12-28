@@ -61,6 +61,8 @@ pub enum NodeKind {
     Comment(String),
 }
 
+pub use crate::dom_ops::TextSelection;
+
 /// One generational slot inside `SlabDom`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NodeSlot {
@@ -82,6 +84,8 @@ pub struct NodeSlot {
     pub attrs: Vec<(String, String)>,
     /// Live control value for `<input>` or `<textarea>`.
     pub value: Option<String>,
+    /// Live text selection and caret state in UTF-16 code units (`None` = caret at end).
+    pub selection: Option<TextSelection>,
     /// Live state of a checkbox or radio button. `None` follows the `checked` attribute.
     pub checked: Option<bool>,
     /// Whether the control is disabled.
@@ -360,6 +364,7 @@ impl SlabDom {
             kind,
             attrs,
             value,
+            selection: None,
             checked: None,
             disabled,
             popover_open: false,

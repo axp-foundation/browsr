@@ -69,6 +69,10 @@ pub struct PaintContext<'a> {
     pub video_frames: Option<&'a VideoFrameMap>,
     /// Optional `<canvas>` 2D RGBA8 pixel buffers keyed by DOM slot index.
     pub canvas_frames: Option<&'a VideoFrameMap>,
+    /// Currently focused DOM slot index for caret and selection painting.
+    pub focused_slot: Option<u32>,
+    /// Optional `::selection` background color override.
+    pub selection_bg: Option<Color>,
 }
 
 /// Rendered RGBA8 frame produced by [`render_rgba_with_resources`].
@@ -185,6 +189,8 @@ pub(crate) fn render_boxes_rgba(
         base_url: None,
         video_frames: None,
         canvas_frames: None,
+        focused_slot: None,
+        selection_bg: None,
     };
     match render_scene(boxes, viewport, &empty, width, height, None, true) {
         Ok(rgba) => (width, height, rgba),
@@ -914,6 +920,7 @@ mod tests {
             base_url: None,
             video_frames: Some(&video_frames),
             canvas_frames: None,
+            ..PaintContext::default()
         };
         let rendered = render_rgba_with_resources(&dom, &layout, &styles, &ctx, 200, 80)
             .expect("render video boxes");
