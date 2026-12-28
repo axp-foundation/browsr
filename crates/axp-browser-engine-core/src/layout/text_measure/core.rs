@@ -171,23 +171,45 @@ fn measure_line_width_with_direction_and_axes(
     if needs_shaping(line) || explicit_dir == Some(TextDirection::Rtl) {
         let base_dir = explicit_dir.unwrap_or_else(|| detect_base_direction(line));
         let runs = shape_paragraph(line, base_dir, font_px);
+        let weight = axes.weight.round().clamp(100.0, 900.0) as u16;
+        let italic = axes.italic != 0.0;
+        #[allow(clippy::type_complexity)]
+        let mut fb_cache: std::collections::HashMap<char, Option<(std::sync::Arc<[u8]>, FontId)>> =
+            std::collections::HashMap::new();
+        let mut resolve_fb = |ch: char| {
+            if let Some(cached) = fb_cache.get(&ch) {
+                return cached.clone();
+            }
+            let resolved =
+                crate::engine::resolve_system_fallback_with_id_for_char(ch, None, weight, italic);
+            fb_cache.insert(ch, resolved.clone());
+            resolved
+        };
         return runs
             .iter()
-            .map(|run| shaped_run_width(font, font_id, run, font_px, axes))
+            .map(|run| {
+                shaped_run_width_with_fallback(font, font_id, run, font_px, axes, &mut resolve_fb)
+            })
             .sum();
     }
     measure_shaped_width_identified(line, font, font_id, font_px, axes)
 }
 
-fn shaped_run_width(
+fn shaped_run_width_with_fallback(
     font: Option<&FontRef<'_>>,
     font_id: Option<FontId>,
     run: &ShapedRun,
     font_px: f32,
     axes: VariableAxisConfig,
+    resolve_fallback: &mut dyn FnMut(char) -> Option<(std::sync::Arc<[u8]>, FontId)>,
 ) -> f32 {
     let Some(f) = font else {
-        return run.advance_px;
+        return run
+            .text
+            .chars()
+            .find(|ch| !ch.is_control() && !ch.is_whitespace())
+            .and_then(|ch| fallback_shaped_run_width(ch, run, font_px, axes, resolve_fallback))
+            .unwrap_or(run.advance_px);
     };
     let is_complex = matches!(
         run.script,
@@ -199,15 +221,14 @@ fn shaped_run_width(
     );
     let fallback = font_px * FALLBACK_ADVANCE_FACTOR;
     if let Some(m) = default_metrics_for(font) {
-        if is_complex {
-            let all_mapped = run
+        if is_complex
+            && let Some(missing_ch) = run
                 .text
                 .chars()
-                .filter(|ch| !ch.is_control())
-                .all(|ch| m.is_mapped_nonzero(ch));
-            if !all_mapped {
-                return run.advance_px;
-            }
+                .find(|&ch| !ch.is_control() && !ch.is_whitespace() && !m.is_mapped_nonzero(ch))
+        {
+            return fallback_shaped_run_width(missing_ch, run, font_px, axes, resolve_fallback)
+                .unwrap_or(run.advance_px);
         }
         return run
             .text
@@ -217,13 +238,11 @@ fn shaped_run_width(
     }
     if is_complex {
         let meta = crate::opentype_cache::prepared_font_meta_for_ref(f);
-        let all_mapped = run
-            .text
-            .chars()
-            .filter(|ch| !ch.is_control())
-            .all(|ch| meta.map_char(f, ch).to_u32() != 0);
-        if !all_mapped {
-            return run.advance_px;
+        if let Some(missing_ch) = run.text.chars().find(|&ch| {
+            !ch.is_control() && !ch.is_whitespace() && meta.map_char(f, ch).to_u32() == 0
+        }) {
+            return fallback_shaped_run_width(missing_ch, run, font_px, axes, resolve_fallback)
+                .unwrap_or(run.advance_px);
         }
     }
     if f.gsub().is_ok() || f.gpos().is_ok() {
@@ -241,6 +260,54 @@ fn shaped_run_width(
         .chars()
         .map(|ch| char_advance(font, ch, font_px, axes))
         .sum()
+}
+
+fn fallback_shaped_run_width(
+    missing_ch: char,
+    run: &ShapedRun,
+    font_px: f32,
+    axes: VariableAxisConfig,
+    resolve_fallback: &mut dyn FnMut(char) -> Option<(std::sync::Arc<[u8]>, FontId)>,
+) -> Option<f32> {
+    let (fb_bytes, fb_font_id) = resolve_fallback(missing_ch)?;
+    let fb_font = FontRef::from_index(&fb_bytes, 0).ok()?;
+    let meta = crate::opentype_cache::prepared_font_meta(&fb_font, fb_font_id);
+    let shape_text = if run.script == ScriptKind::Arabic
+        && run.text.chars().any(|ch| {
+            !ch.is_control() && !ch.is_whitespace() && meta.map_char(&fb_font, ch).to_u32() == 0
+        }) {
+        let base = crate::text_shaping::unshape_arabic_to_base(&run.text);
+        std::borrow::Cow::Owned(base)
+    } else {
+        std::borrow::Cow::Borrowed(run.text.as_str())
+    };
+    if fb_font.gsub().is_ok() || fb_font.gpos().is_ok() {
+        let fb_w = measure_run_width_opentype_cached(
+            &fb_font,
+            Some(fb_font_id),
+            &shape_text,
+            run.script,
+            run.direction,
+            font_px,
+            axes,
+        );
+        if fb_w.is_finite() && fb_w > 0.0 {
+            return Some(fb_w);
+        }
+    }
+    let loc = axes.skrifa_location(&fb_font);
+    let metrics = fb_font.glyph_metrics(Size::new(font_px), LocationRef::from(&loc));
+    let fallback = font_px * FALLBACK_ADVANCE_FACTOR;
+    let sum: f32 = shape_text
+        .chars()
+        .map(
+            |ch| match metrics.advance_width(meta.map_char(&fb_font, ch)) {
+                Some(w) if w.is_finite() && w >= 0.0 => w,
+                _ => fallback,
+            },
+        )
+        .sum();
+    (sum.is_finite() && sum > 0.0).then_some(sum)
 }
 
 /// Wrap `text` into borrowed line slices fitting within `max_width` CSS pixels.
@@ -865,5 +932,163 @@ mod tests {
         let clean_dims = measure_text_block(font.as_ref(), "www.speedtest.net", 14.0, None);
         let dirty_dims = measure_text_block(font.as_ref(), raw, 14.0, None);
         assert_eq!(dirty_dims, clean_dims);
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn shaped_run_width_uses_fallback_opentype_width_for_arabic_word() {
+        fn push_u16(b: &mut Vec<u8>, v: u16) {
+            b.extend_from_slice(&v.to_be_bytes());
+        }
+        fn push_u32(b: &mut Vec<u8>, v: u32) {
+            b.extend_from_slice(&v.to_be_bytes());
+        }
+        fn make_cmap_bmp(pairs: &[(char, u16)]) -> Vec<u8> {
+            let mut sorted = pairs.to_vec();
+            sorted.sort_by_key(|(c, _)| *c as u32);
+            let mut sub = Vec::new();
+            push_u16(&mut sub, 4);
+            let seg = (sorted.len() + 1) as u16;
+            push_u16(&mut sub, 16 + seg * 8);
+            push_u16(&mut sub, 0);
+            push_u16(&mut sub, seg * 2);
+            let mut ss = 2u16;
+            while ss <= seg {
+                ss *= 2;
+            }
+            ss /= 2;
+            push_u16(&mut sub, ss * 2);
+            push_u16(&mut sub, ss.trailing_zeros() as u16);
+            push_u16(&mut sub, (seg - ss) * 2);
+            for &(c, _) in &sorted {
+                push_u16(&mut sub, c as u16);
+            }
+            push_u16(&mut sub, 0xFFFF);
+            push_u16(&mut sub, 0);
+            for &(c, _) in &sorted {
+                push_u16(&mut sub, c as u16);
+            }
+            push_u16(&mut sub, 0xFFFF);
+            for &(c, g) in &sorted {
+                push_u16(&mut sub, g.wrapping_sub(c as u16));
+            }
+            push_u16(&mut sub, 1);
+            for _ in 0..seg {
+                push_u16(&mut sub, 0);
+            }
+            let mut cmap = Vec::new();
+            push_u16(&mut cmap, 0);
+            push_u16(&mut cmap, 1);
+            push_u16(&mut cmap, 3);
+            push_u16(&mut cmap, 1);
+            push_u32(&mut cmap, 12);
+            cmap.extend_from_slice(&sub);
+            cmap
+        }
+        fn make_sfnt(pairs: &[(char, u16)], advs: &[u16]) -> Vec<u8> {
+            let mut head = vec![0u8; 54];
+            head[18..20].copy_from_slice(&1000u16.to_be_bytes());
+            let mut hhea = vec![0u8; 36];
+            hhea[34..36].copy_from_slice(&(advs.len() as u16).to_be_bytes());
+            let mut maxp = Vec::new();
+            push_u32(&mut maxp, 0x0001_0000);
+            push_u16(&mut maxp, advs.len() as u16);
+            let mut hmtx = Vec::new();
+            for &a in advs {
+                push_u16(&mut hmtx, a);
+                push_u16(&mut hmtx, 0);
+            }
+            let mut gsub = Vec::new();
+            push_u32(&mut gsub, 0x0001_0000);
+            push_u16(&mut gsub, 10);
+            push_u16(&mut gsub, 12);
+            push_u16(&mut gsub, 14);
+            push_u16(&mut gsub, 0);
+            push_u16(&mut gsub, 0);
+            push_u16(&mut gsub, 0);
+            let mut tables = vec![
+                (*b"GSUB", gsub),
+                (*b"cmap", make_cmap_bmp(pairs)),
+                (*b"head", head),
+                (*b"hhea", hhea),
+                (*b"hmtx", hmtx),
+                (*b"maxp", maxp),
+            ];
+            tables.sort_by_key(|(t, _)| *t);
+            let mut sfnt = Vec::new();
+            push_u32(&mut sfnt, 0x0001_0000);
+            push_u16(&mut sfnt, tables.len() as u16);
+            push_u16(&mut sfnt, 64);
+            push_u16(&mut sfnt, 2);
+            push_u16(&mut sfnt, (tables.len() as u16) * 16 - 64);
+            let mut off = 12 + tables.len() * 16;
+            for (tag, data) in &tables {
+                sfnt.extend_from_slice(tag);
+                push_u32(&mut sfnt, 0);
+                push_u32(&mut sfnt, off as u32);
+                push_u32(&mut sfnt, data.len() as u32);
+                off += (data.len() + 3) & !3;
+            }
+            for (_, data) in tables {
+                sfnt.extend_from_slice(&data);
+                while sfnt.len() % 4 != 0 {
+                    sfnt.push(0);
+                }
+            }
+            sfnt
+        }
+
+        let latin_sfnt = make_sfnt(&[('A', 1)], &[500, 600]);
+        let latin_font = FontRef::new(&latin_sfnt).expect("latin font");
+        let arabic_pairs = [
+            ('\u{0645}', 1),
+            ('\u{0644}', 2),
+            ('\u{064A}', 3),
+            ('\u{0633}', 4),
+            ('\u{0627}', 5),
+        ];
+        // Distinct advances so sum = 800 + 300 + 400 + 900 + 400 + 250 = 3050 units.
+        let arabic_advs = [500, 800, 300, 400, 900, 250];
+        let arabic_sfnt: std::sync::Arc<[u8]> =
+            std::sync::Arc::from(make_sfnt(&arabic_pairs, &arabic_advs));
+        let arabic_font = FontRef::from_index(&arabic_sfnt, 0).expect("arabic font");
+
+        let word = "مليسيا";
+        let font_px = 20.0;
+        let axes = VariableAxisConfig::default();
+        let runs = shape_paragraph(word, TextDirection::Rtl, font_px);
+        assert_eq!(runs.len(), 1);
+        let run = &runs[0];
+        let expected: f32 = crate::opentype_shaper::shape_run_opentype_with_features(
+            &arabic_font,
+            word,
+            run.script,
+            run.direction,
+            font_px,
+            axes,
+            &[],
+        )
+        .iter()
+        .map(|g| g.x_advance)
+        .sum();
+        let arabic_id = FontId::next();
+        let mut resolve_fb = |_ch: char| Some((arabic_sfnt.clone(), arabic_id));
+        let actual = shaped_run_width_with_fallback(
+            Some(&latin_font),
+            None,
+            run,
+            font_px,
+            axes,
+            &mut resolve_fb,
+        );
+        let hardcoded_estimate = 6.0 * 0.58 * font_px;
+        assert!(
+            (actual - expected).abs() < 0.05,
+            "expected fallback OpenType width {expected}, got {actual}"
+        );
+        assert!(
+            (actual - hardcoded_estimate).abs() > 1.0,
+            "expected width ({actual}) to differ from hardcoded 6*0.58*font_px ({hardcoded_estimate})"
+        );
     }
 }

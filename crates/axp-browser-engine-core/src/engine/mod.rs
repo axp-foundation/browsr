@@ -69,7 +69,10 @@ pub(crate) use agent_pool::{
     AgentKey, AgentPool, CrossAgentMessage, HostedAgentDoc, MAX_AGENTS_PER_PAGE, OriginAgent,
 };
 pub use find_in_page::FindInPageResult;
-pub(crate) use frame_font::resolve_system_fallback_for_char;
+#[allow(unused_imports)]
+pub(crate) use frame_font::{
+    resolve_system_fallback_for_char, resolve_system_fallback_with_id_for_char,
+};
 pub use frame_tree::{EngineFrameTree, FrameTreeNode, FrameTreeSnapshot};
 pub use ime::ImeTraceEvent;
 #[allow(unused_imports)]
