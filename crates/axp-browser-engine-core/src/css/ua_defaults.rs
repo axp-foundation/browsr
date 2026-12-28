@@ -46,6 +46,12 @@ const CONTROL_BG: Color = Color {
     b: 255,
     a: 255,
 };
+const DISABLED_CONTROL_COLOR: Color = Color {
+    r: 16,
+    g: 16,
+    b: 16,
+    a: 77,
+};
 
 struct UaBoxDefaults {
     margin: BoxEdges,
@@ -395,6 +401,30 @@ pub(super) fn ua_default_style_in_dom(
     ua_default_style(tag, slot, parent_style, nested_list)
 }
 
+fn resolve_ua_color_and_decoration(tag: &str, slot: &NodeSlot) -> (TextDecoration, Option<Color>) {
+    let is_link = tag == "a" && slot.attr("href").is_some();
+    let text_decoration = if is_link {
+        TextDecoration {
+            line: TextDecorationLine {
+                underline: true,
+                ..TextDecorationLine::default()
+            },
+            ..TextDecoration::default()
+        }
+    } else {
+        TextDecoration::default()
+    };
+    let is_disabled_button = tag == "button" && slot.attr("disabled").is_some();
+    let color = if is_link {
+        Some(LINK_COLOR)
+    } else if is_disabled_button {
+        Some(DISABLED_CONTROL_COLOR)
+    } else {
+        None
+    };
+    (text_decoration, color)
+}
+
 pub(super) fn ua_default_style(
     tag: &str,
     slot: &NodeSlot,
@@ -413,19 +443,7 @@ pub(super) fn ua_default_style(
         "i" | "em" | "cite" | "var" | "dfn" | "address" => true,
         _ => parent_style.font_italic,
     };
-    let is_link = tag == "a" && slot.attr("href").is_some();
-    let text_decoration = if is_link {
-        TextDecoration {
-            line: TextDecorationLine {
-                underline: true,
-                ..TextDecorationLine::default()
-            },
-            ..TextDecoration::default()
-        }
-    } else {
-        TextDecoration::default()
-    };
-    let color = if is_link { Some(LINK_COLOR) } else { None };
+    let (text_decoration, color) = resolve_ua_color_and_decoration(tag, slot);
     let text_align = match tag {
         "center" | "th" | "caption" | "button" => TextAlign::Center,
         "table" => TextAlign::Start,
