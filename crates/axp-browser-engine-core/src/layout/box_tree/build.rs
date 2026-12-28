@@ -332,7 +332,11 @@ fn finalize_frame(
     let wrapped = wrap_anonymous_children(tree, kind, children);
     let has_block_child = wrapped.iter().any(|&cid| {
         tree.get(cid)
-            .is_some_and(|n| n.kind.is_block_level() || n.out_of_flow.is_some())
+            .is_some_and(|n| n.out_of_flow.is_none() && n.kind.is_block_level())
+    });
+    let has_inline_child = wrapped.iter().any(|&cid| {
+        tree.get(cid)
+            .is_some_and(|n| n.out_of_flow.is_none() && n.kind.is_inline_level())
     });
     if matches!(
         kind,
@@ -342,7 +346,7 @@ fn finalize_frame(
             | BoxKind::TableCell
             | BoxKind::TableCaption
     ) && !has_block_child
-        && !wrapped.is_empty()
+        && has_inline_child
         && tree.html_hint(box_id) != Some(HtmlLayoutHint::ClosedDetails)
         && let Some(node) = tree.get_mut(box_id)
         && node.formatting_context != FormattingContext::Replaced

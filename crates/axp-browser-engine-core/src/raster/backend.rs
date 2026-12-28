@@ -1195,4 +1195,65 @@ mod tests {
             "expected blue text-decoration:underline pixels"
         );
     }
+
+    fn count_dark_pixels(frame: &RasterFrame, x0: u32, y0: u32, x1: u32, y1: u32) -> usize {
+        let mut count = 0usize;
+        for y in y0..y1.min(frame.height) {
+            for x in x0..x1.min(frame.width) {
+                let i = ((y * frame.width + x) * 4) as usize;
+                if frame.rgba[i] < 100 && frame.rgba[i + 1] < 100 && frame.rgba[i + 2] < 100 {
+                    count += 1;
+                }
+            }
+        }
+        count
+    }
+
+    #[test]
+    fn text_before_block_oof_and_in_open_details_paints_dark_pixels() {
+        let html = r#"<!doctype html><head><style>
+            body{margin:0;font:16px/20px Arial}
+            ol{list-style:none;margin:0;padding:0}
+            .sr{position:absolute!important;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap}
+            .row{position:relative;height:44px;width:300px}
+        </style></head><body>
+            <div class="row"><ol><li><a>1 item title</a><ol><li>1.1 inner</li></ol></li></ol></div>
+            <div class="row">5 visible<h2 class="sr">Hidden heading</h2></div>
+            <div class="row"><details open><summary>17 summary</summary>in</details></div>
+        </body></html>"#;
+        let dom = parse_html_chunked(html);
+        let styles = compute_styles(&dom);
+        let layout = compute_layout(
+            &dom,
+            &styles,
+            Viewport {
+                width: 320.0,
+                height: 160.0,
+                ..Viewport::default()
+            },
+        );
+        let font = crate::fonts::resolve_bundled_orlo_font(None, 400, false);
+        let ctx = PaintContext {
+            font_bytes: Some(font),
+            ..PaintContext::default()
+        };
+        let frame = render_rgba_with_resources(&dom, &layout, &styles, &ctx, 320, 160)
+            .expect("render regression cases");
+        assert!(
+            count_dark_pixels(&frame, 0, 0, 160, 20) > 10,
+            "expected '1 item title' dark text pixels before nested <ol>"
+        );
+        assert!(
+            count_dark_pixels(&frame, 0, 44, 160, 64) > 10,
+            "expected '5 visible' dark text pixels before absolute <h2>"
+        );
+        assert!(
+            count_dark_pixels(&frame, 0, 88, 160, 108) > 10,
+            "expected '17 summary' dark text pixels in open <details>"
+        );
+        assert!(
+            count_dark_pixels(&frame, 0, 108, 160, 128) > 5,
+            "expected 'in' dark text pixels inside open <details>"
+        );
+    }
 }

@@ -528,6 +528,7 @@ fn process_walk_frame<'a>(
     emit_inline_run_boxes(
         &placed.fragment.inline_runs,
         &inline_owned,
+        node.dom_slot.is_none(),
         dom,
         styles,
         &default_style,
@@ -664,6 +665,7 @@ fn resolve_frame_position(
 fn emit_inline_run_boxes(
     runs: &[InlineRun],
     inline_owned: &std::collections::HashSet<u32>,
+    attach_runs_to_text: bool,
     dom: &SlabDom,
     styles: &StyleMap,
     default_style: &ComputedStyle,
@@ -741,6 +743,15 @@ fn emit_inline_run_boxes(
             }
             text_parent_slot = Some(tslot.parent);
         }
+        let effects = attach_runs_to_text.then(|| {
+            let mut local_run = run.clone();
+            local_run.x = 0.0;
+            local_run.y = 0.0;
+            Box::new(crate::layout::tree::BoxPaintEffects {
+                inline_runs: vec![local_run],
+                ..Default::default()
+            })
+        });
         boxes.push(LayoutBox {
             slot_index: run.slot_index,
             slot_generation: tslot.generation,
@@ -766,7 +777,7 @@ fn emit_inline_run_boxes(
             border_radius: 0.0,
             font_size: run.font_size,
             opacity: run.opacity,
-            effects: None,
+            effects,
         });
         *paint_order = paint_order.saturating_add(1);
     }
