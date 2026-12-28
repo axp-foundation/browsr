@@ -21,7 +21,7 @@ use crate::layout::taffy_style::compute_vert_flex_abspos_static_pos;
 use crate::layout::taffy_tracks::{
     adjust_grid_child_style, available_to_taffy, collect_flex_grid_children,
     fragment_to_layout_output, mirror_rtl_grid_child_pos, resolve_box_grid_container_and_children,
-    taffy_to_available, translate_box_style,
+    resolve_grid_first_baseline, taffy_to_available, translate_box_style,
 };
 use crate::layout::text_measure::{
     measure_line_width_identified, normalize_whitespace, resolve_line_height_px,
@@ -73,6 +73,7 @@ struct BoxTreeTaffyAdapter<'a, 'f, 'c, 'm> {
     direct_oof: Vec<OutOfFlowEntry>,
     root_layout: Layout,
     container_edges: BoxEdgesResolved,
+    is_grid: bool,
     is_vertical_grid: bool,
     is_rtl_grid: bool,
     detailed_grid_info: Option<DetailedGridInfo>,
@@ -165,6 +166,7 @@ impl<'a, 'f, 'c, 'm> BoxTreeTaffyAdapter<'a, 'f, 'c, 'm> {
             direct_oof,
             root_layout: Layout::new(),
             container_edges,
+            is_grid,
             is_vertical_grid,
             is_rtl_grid,
             detailed_grid_info: None,
@@ -228,7 +230,10 @@ impl<'a, 'f, 'c, 'm> BoxTreeTaffyAdapter<'a, 'f, 'c, 'm> {
                     inputs.parent_size.width.or(self.base_space.pct_base_width)
                 }
             },
-            pct_base_height: inputs.parent_size.height,
+            pct_base_height: inputs.parent_size.height.or(inputs
+                .known_dimensions
+                .height
+                .filter(|_| inputs.known_dimensions_are_definite.height)),
             sizing_mode: match (inputs.known_dimensions.width, inputs.available_space.width) {
                 (Some(_), _) => SizingMode::Normal,
                 (None, AvailableSpace::MinContent) => SizingMode::MinContent,
@@ -372,11 +377,24 @@ impl<'a, 'f, 'c, 'm> BoxTreeTaffyAdapter<'a, 'f, 'c, 'm> {
             });
         }
 
-        let baseline = output.baselines.first.or_else(|| {
-            children
-                .first()
-                .and_then(|c| c.fragment.baseline.map(|b| c.y + b))
-        });
+        let baseline = if self.is_grid {
+            resolve_grid_first_baseline(
+                &children,
+                self.detailed_grid_info.as_ref(),
+                &self.child_styles,
+                self.root_style.align_items,
+                self.root_layout.size.height,
+                self.container_edges.margin[2],
+                self.is_vertical_grid,
+                output.baselines.first,
+            )
+        } else {
+            output.baselines.first.or_else(|| {
+                children
+                    .first()
+                    .and_then(|c| c.fragment.baseline.map(|b| c.y + b))
+            })
+        };
 
         (
             Fragment {

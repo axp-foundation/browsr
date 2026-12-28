@@ -491,8 +491,13 @@ pub(super) fn translate_box_style(
             taffy::BoxSizing::ContentBox
         },
         size: taffy::Size {
-            width: dimension_from_length(style.width, viewport, calc),
-            height: dimension_from_length(style.height, viewport, calc),
+            width: dimension_from_length(style.width, style.intrinsic_size_for(0), viewport, calc),
+            height: dimension_from_length(
+                style.height,
+                style.intrinsic_size_for(3),
+                viewport,
+                calc,
+            ),
         },
         min_size: taffy::Size {
             width: to_size_limit(style.min_width, viewport, calc),
@@ -533,6 +538,7 @@ pub(super) fn translate_box_style(
 
 fn dimension_from_length(
     len: Length,
+    intrinsic_kind: u32,
     viewport: super::tree::Viewport,
     calc: &mut super::layout_arena::CalcTable,
 ) -> taffy::Dimension {
@@ -542,16 +548,69 @@ fn dimension_from_length(
         Length::Percent(pct) => Dimension::percent((pct / 100.0).max(0.0)),
         Length::Calc { px, pct } => Dimension::calc(calc.insert(px, pct, true)),
         Length::Math(id) => Dimension::calc(calc.insert_math(id, true)),
-        Length::Auto | Length::MinContent | Length::MaxContent | Length::FitContent(_) => {
-            Dimension::auto()
-        }
+        Length::Auto if intrinsic_kind == ComputedStyle::INTRINSIC_STRETCH => Dimension::stretch(),
+        Length::Auto => Dimension::auto(),
+        Length::MinContent => Dimension::min_content(),
+        Length::MaxContent => Dimension::max_content(),
+        Length::FitContent(None) => Dimension::fit_content(),
+        Length::FitContent(Some(id)) => Dimension::fit_content_calc(calc.insert_math(id, true)),
         other => other
             .resolve_viewport_px(viewport.width, viewport.height)
             .map_or_else(Dimension::auto, |vp| Dimension::length(vp.max(0.0))),
     }
 }
 
-use super::box_tree::{AvailableSize, BoxId, BoxTree, Fragment, OutOfFlowEntry};
+use super::box_tree::{AvailableSize, BoxId, BoxTree, Fragment, OutOfFlowEntry, PlacedChild};
+
+/// Compute the first baseline of a horizontal grid container per CSS Grid §10.6.
+///
+/// Empty grids synthesize their baseline from the bottom margin edge (`height + margin_bottom`).
+/// Non-empty grids pick the first-row baseline-aligned participating item if any, or otherwise
+/// the first item in grid-modified document order `(row_start, column_start, order)`.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn resolve_grid_first_baseline(
+    children: &[PlacedChild],
+    grid_info: Option<&taffy::DetailedGridInfo>,
+    child_styles: &[taffy::Style],
+    root_align_items: taffy::AlignItems,
+    container_height: f32,
+    margin_bottom: f32,
+    is_vertical_grid: bool,
+    taffy_baseline: Option<f32>,
+) -> Option<f32> {
+    if is_vertical_grid {
+        return taffy_baseline;
+    }
+    if children.is_empty() {
+        return Some(container_height + margin_bottom);
+    }
+    let Some(info) = grid_info.filter(|i| i.items.len() == children.len()) else {
+        return taffy_baseline.or_else(|| {
+            children
+                .first()
+                .and_then(|c| c.fragment.baseline.map(|b| c.y + b))
+        });
+    };
+    let first_row = info.items.iter().map(|it| it.row_start).min()?;
+    let mut best: Option<(bool, u16, usize)> = None;
+    for (idx, item) in info.items.iter().enumerate() {
+        if item.row_start != first_row {
+            continue;
+        }
+        let cstyle = &child_styles[idx];
+        let eff_align = cstyle.align_self.unwrap_or(root_align_items);
+        let participates = eff_align.keyword == taffy::style::AlignItemsKeyword::Baseline
+            && !cstyle.margin.top.is_auto()
+            && !cstyle.margin.bottom.is_auto();
+        let candidate = (!participates, item.column_start, idx);
+        if best.is_none_or(|b| candidate < b) {
+            best = Some(candidate);
+        }
+    }
+    let (_, _, chosen_idx) = best?;
+    let child = &children[chosen_idx];
+    Some(child.y + child.fragment.baseline.unwrap_or(child.fragment.height))
+}
 
 /// Partition a flex/grid container's direct children into `order`-sorted in-flow boxes and
 /// deferred out-of-flow entries.
@@ -866,5 +925,91 @@ mod tests {
         };
         assert_eq!(rect_of("a"), (120.0, 40.0));
         assert_eq!(rect_of("b"), (160.0, 20.0));
+    }
+
+    #[test]
+    fn grid_container_first_baseline_uses_grid_order_and_empty_margin_box() {
+        let html = r#"<!doctype html><style>
+            body { margin: 0; }
+            .c { position: relative; font: 10px/1 Ahem; width: 500px; }
+            .g { display: inline-grid; grid-template-columns: 50px 50px; width: 150px; }
+            .two { grid-template-rows: 50px 50px; }
+            .item { height: 25px; border: solid gray; }
+            .s1 { border-width: 5px 0 10px; padding: 10px 0 20px; }
+            .s2 { border-width: 10px 0 5px; padding: 20px 0 10px; margin-top: 10px; }
+            .s3 { border-width: 10px 0 20px; padding: 5px 0 10px; margin-top: 20px; }
+            .c1 { grid-column: 1; grid-row: 1; }
+            .c2 { grid-column: 2; grid-row: 1; }
+            .c3 { grid-column: 3; grid-row: 1; }
+            .empty { margin: 15px 0 30px; border-width: 5px 0 10px; border-style: solid; padding: 10px 0 20px; }
+        </style>
+        <div class="c">
+            <div id="g1" class="g"><div class="item s1 c1"></div><div class="item s2 c2"></div><div class="item s3 c3"></div></div>
+            <div id="g2" class="g"><div class="item s1 c3"></div><div class="item s2 c1"></div><div class="item s3 c2"></div></div>
+            <div id="g3" class="g"><div class="item s1 c2"></div><div class="item s2 c3"></div><div class="item s3 c1"></div></div>
+        </div>
+        <div class="c">
+            <div id="e1" class="g two"><div class="c1"></div></div>
+            <div id="e2" class="g two empty"></div>
+        </div>"#;
+        let dom = crate::dom::parse_html_chunked(html);
+        let styles = crate::css::compute_styles(&dom);
+        let tree = crate::layout::compute_layout(&dom, &styles, crate::layout::Viewport::default());
+        let off_y = |id: &str| {
+            let slot = dom
+                .iter_slots()
+                .find(|s| s.attr("id") == Some(id))
+                .map(|s| s.slot_index)
+                .expect("slot");
+            tree.offset_metrics(slot).expect("metrics").offset_top
+        };
+        assert_eq!(off_y("g1"), 20.0);
+        assert_eq!(off_y("g2"), 10.0);
+        assert_eq!(off_y("g3"), 0.0);
+        // e2 baseline = height(145) + margin_bottom(30) = 175, ascent = 15 + 175 = 190.
+        // e1 baseline = 50, so e1 sits at 190 - 50 = 140.
+        assert_eq!(off_y("e1"), 140.0);
+    }
+
+    #[test]
+    fn dimension_from_length_preserves_intrinsic_keywords_and_stretch() {
+        let mut calc = super::super::layout_arena::CalcTable::default();
+        let vp = super::super::tree::Viewport::default();
+        assert_eq!(
+            dimension_from_length(
+                Length::Auto,
+                ComputedStyle::INTRINSIC_STRETCH,
+                vp,
+                &mut calc
+            ),
+            taffy::Dimension::stretch()
+        );
+        assert_eq!(
+            dimension_from_length(
+                Length::MinContent,
+                ComputedStyle::INTRINSIC_NONE,
+                vp,
+                &mut calc
+            ),
+            taffy::Dimension::min_content()
+        );
+        assert_eq!(
+            dimension_from_length(
+                Length::MaxContent,
+                ComputedStyle::INTRINSIC_NONE,
+                vp,
+                &mut calc
+            ),
+            taffy::Dimension::max_content()
+        );
+        assert_eq!(
+            dimension_from_length(
+                Length::FitContent(None),
+                ComputedStyle::INTRINSIC_NONE,
+                vp,
+                &mut calc
+            ),
+            taffy::Dimension::fit_content()
+        );
     }
 }

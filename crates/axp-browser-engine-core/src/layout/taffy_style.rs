@@ -393,9 +393,11 @@ pub(super) fn apply_flex_grid_style(
     };
     out.flex_shrink = finite_or(style.flex_shrink, 1.0).max(0.0);
     out.flex_basis = match style.flex_basis {
-        Length::Auto | Length::MinContent | Length::MaxContent | Length::FitContent(_) => {
-            Dimension::auto()
-        }
+        Length::Auto => Dimension::auto(),
+        Length::MinContent => Dimension::min_content(),
+        Length::MaxContent => Dimension::max_content(),
+        Length::FitContent(None) => Dimension::fit_content(),
+        Length::FitContent(Some(id)) => Dimension::fit_content_calc(calc.insert_math(id, true)),
         Length::Px(px) => Dimension::length(px.max(0.0)),
         Length::Percent(pct) => Dimension::percent((pct / 100.0).max(0.0)),
         Length::Calc { px, pct } => Dimension::calc(calc.insert(px, pct, true)),
