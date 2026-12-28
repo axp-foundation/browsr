@@ -28,6 +28,8 @@ mod replaced_fc;
 #[cfg(test)]
 mod site_box_tests;
 mod sizing;
+mod splice;
+mod splice_apply;
 #[cfg(test)]
 mod step5_tests;
 mod svg_shapes;

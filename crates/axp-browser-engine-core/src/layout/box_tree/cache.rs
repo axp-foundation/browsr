@@ -564,6 +564,14 @@ impl CachedBoxTree {
         mark_box_dirty(&self.tree, &mut self.cache, styles, box_id)
     }
 
+    /// Mark the primary box for `dom_slot` and every ancestor up to root dirty.
+    pub fn mark_slot_dirty_to_root(&mut self, dom_slot: u32) {
+        let Some(box_id) = self.tree.box_for_slot(dom_slot) else {
+            return;
+        };
+        super::splice_apply::mark_box_dirty_to_root(&self.tree, &mut self.cache, box_id);
+    }
+
     /// Lay out the tree reusing kept fragments for every clean, unchanged subtree.
     #[must_use]
     pub fn layout(&mut self, styles: &StyleMap, space: ConstraintSpace) -> Option<PlacedChild> {

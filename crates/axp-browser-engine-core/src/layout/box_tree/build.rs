@@ -126,12 +126,12 @@ pub(crate) fn build_box_tree_with_resources(
     tree
 }
 
-struct Frame {
+pub(super) struct Frame {
     dom_slot: u32,
     box_id: Option<BoxId>,
-    raw_children: Vec<u32>,
-    next_child: usize,
-    collected_children: Vec<BoxId>,
+    pub(super) raw_children: Vec<u32>,
+    pub(super) next_child: usize,
+    pub(super) collected_children: Vec<BoxId>,
     is_contents: bool,
 }
 
@@ -147,7 +147,7 @@ impl Frame {
         }
     }
 
-    fn new_contents(dom_slot: u32) -> Self {
+    pub(super) fn new_contents(dom_slot: u32) -> Self {
         Self {
             dom_slot,
             box_id: None,
@@ -181,7 +181,7 @@ fn push_dom_children(stack: &mut [Frame], dom: &SlabDom, slot_idx: u32) {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn visit_child_slot(
+pub(super) fn visit_child_slot(
     child_slot: u32,
     stack: &mut Vec<Frame>,
     tree: &mut BoxTree,
@@ -333,7 +333,7 @@ fn push_element_box(
     push_dom_children(stack, dom, child_slot);
 }
 
-fn finalize_frame(
+pub(super) fn finalize_frame(
     mut done: Frame,
     stack: &mut [Frame],
     tree: &mut BoxTree,
@@ -556,7 +556,7 @@ fn flush_anon_wrapper(
     run.clear();
 }
 
-fn should_skip_node(slot: &NodeSlot, style: Option<&ComputedStyle>) -> bool {
+pub(super) fn should_skip_node(slot: &NodeSlot, style: Option<&ComputedStyle>) -> bool {
     if matches!(
         slot.kind,
         NodeKind::Comment(_)
@@ -595,14 +595,14 @@ pub(super) fn is_display_contents(style: Option<&ComputedStyle>) -> bool {
     })
 }
 
-fn is_whitespace_text(n: &LayoutBoxNode) -> bool {
+pub(super) fn is_whitespace_text(n: &LayoutBoxNode) -> bool {
     n.kind == BoxKind::Text
         && n.text
             .as_deref()
             .is_some_and(|t| t.chars().all(char::is_whitespace))
 }
 
-fn is_list_item_node(slot: &NodeSlot, style: Option<&ComputedStyle>) -> bool {
+pub(super) fn is_list_item_node(slot: &NodeSlot, style: Option<&ComputedStyle>) -> bool {
     if let Some(s) = style {
         if s.list_style_type == ListStyleType::None {
             return false;
@@ -617,7 +617,10 @@ fn is_list_item_node(slot: &NodeSlot, style: Option<&ComputedStyle>) -> bool {
     slot.tag().is_some_and(|t| t.eq_ignore_ascii_case("li"))
 }
 
-fn make_element_box_node(slot: &NodeSlot, style: Option<&ComputedStyle>) -> Option<LayoutBoxNode> {
+pub(super) fn make_element_box_node(
+    slot: &NodeSlot,
+    style: Option<&ComputedStyle>,
+) -> Option<LayoutBoxNode> {
     let tag = slot.tag()?;
     let (kind, fc, is_bfc, out_of_flow, float) = classify_element(tag, style);
     Some(LayoutBoxNode {

@@ -38,8 +38,8 @@ fn rebuild_and_layout_box_tree(
     pseudo_styles: &PseudoStyleMap,
     vm_font_faces: Option<&FontFaceRegistry>,
     vm_images: Option<&DecodedImageCache>,
-    prev: Option<&DocLayoutEntry>,
-    transfer_dirty: Option<(&mut Vec<u32>, &[u32])>,
+    prev: Option<DocLayoutEntry>,
+    transfer_dirty: Option<(&[u32], &[u32])>,
     vp: Viewport,
 ) -> (CachedBoxTree, Option<PlacedChild>, bool) {
     let (images, base_url) = if doc_id.is_none() {
@@ -51,23 +51,44 @@ fn rebuild_and_layout_box_tree(
         (vm_images, None)
     };
     let pseudos = (!pseudo_styles.is_empty()).then_some(pseudo_styles);
-    let mut cbt =
-        CachedBoxTree::build_with_resources(&state.dom, styles, pseudos, images, base_url);
-    let mut transferred = false;
-    if let Some(entry) = prev
+    if let Some(mut entry) = prev
         && let Some((self_roots, child_list_roots)) = transfer_dirty
         && (!self_roots.is_empty() || !child_list_roots.is_empty())
     {
+        if entry.cached_box_tree.try_update_local_subtrees(
+            &state.dom,
+            styles,
+            pseudos,
+            images,
+            base_url,
+            self_roots,
+            child_list_roots,
+        ) {
+            let placed = run_cached_layout(
+                doc_id,
+                state,
+                styles,
+                vm_font_faces,
+                vp,
+                &mut entry.cached_box_tree,
+            );
+            return (entry.cached_box_tree, placed, true);
+        }
+        let mut cbt =
+            CachedBoxTree::build_with_resources(&state.dom, styles, pseudos, images, base_url);
         let _ = cbt.transfer_clean_fragments_split(
             &entry.cached_box_tree,
             &state.dom,
             self_roots,
             child_list_roots,
         );
-        transferred = true;
+        let placed = run_cached_layout(doc_id, state, styles, vm_font_faces, vp, &mut cbt);
+        return (cbt, placed, true);
     }
+    let mut cbt =
+        CachedBoxTree::build_with_resources(&state.dom, styles, pseudos, images, base_url);
     let placed = run_cached_layout(doc_id, state, styles, vm_font_faces, vp, &mut cbt);
-    (cbt, placed, transferred)
+    (cbt, placed, false)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -91,7 +112,7 @@ pub(super) fn build_or_update_doc_layout(
     // Take ownership of `styles` before restyle so `Arc::make_mut` mutates in place.
     let mut styles = prev
         .as_mut()
-        .map_or_else(Arc::default, |entry| std::mem::take(&mut entry.styles));
+        .map_or_else(Arc::default, |e| std::mem::take(&mut e.styles));
     let structure_epoch = state.dom.structure_epoch();
     let same_layout_inputs = prev_key.is_some_and(|pk| pk.same_layout_inputs(key));
     let same_structure = prev_key.is_some() && prev_structure_epoch == structure_epoch;
@@ -103,6 +124,7 @@ pub(super) fn build_or_update_doc_layout(
     let has_any_roots = !self_roots.is_empty() || !child_list_roots.is_empty();
     let mut dirty_slots = Vec::new();
     let extra: Vec<&str> = adopted.iter().map(String::as_str).collect();
+    let interaction_state = InteractionState::default();
     let restyle = recompute_styles_incremental_with_damage_split(
         &state.dom,
         Arc::make_mut(&mut styles),
@@ -111,7 +133,7 @@ pub(super) fn build_or_update_doc_layout(
         full_dirty,
         env,
         &[],
-        &InteractionState::default(),
+        &interaction_state,
         &extra,
         &mut dirty_slots,
     );
@@ -121,10 +143,10 @@ pub(super) fn build_or_update_doc_layout(
         && !restyle.box_tree_changed
         && let Some(entry) = prev
     {
-        let next_pseudo = if !has_any_roots {
-            entry.pseudo_styles.clone()
+        let next_pseudo = if has_any_roots {
+            compute_pseudo_styles(&state.dom, &styles, env, &interaction_state)
         } else {
-            compute_pseudo_styles(&state.dom, &styles, env, &InteractionState::default())
+            entry.pseudo_styles.clone()
         };
         if pseudo_styles_box_tree_unchanged(&entry.pseudo_styles, &next_pseudo) {
             let result = finish_style_only_layout(
@@ -147,6 +169,7 @@ pub(super) fn build_or_update_doc_layout(
                 doc_id,
                 state,
                 env,
+                &interaction_state,
                 &extra,
                 vm_font_faces,
                 vm_images,
@@ -158,23 +181,25 @@ pub(super) fn build_or_update_doc_layout(
         precomputed_pseudo_styles = Some(next_pseudo);
         prev = Some(entry);
     }
-    let pseudo_styles = precomputed_pseudo_styles.unwrap_or_else(|| {
-        compute_pseudo_styles(&state.dom, &styles, env, &InteractionState::default())
-    });
-    let transfer_dirty = (same_layout_inputs && !full_dirty && !restyle.full_restyle).then(|| {
+    let pseudo_styles = precomputed_pseudo_styles
+        .unwrap_or_else(|| compute_pseudo_styles(&state.dom, &styles, env, &interaction_state));
+    let transfer_dirty = if same_layout_inputs && !full_dirty && !restyle.full_restyle {
         self_roots.extend(dirty_slots);
-        (&mut self_roots, child_list_roots.as_slice())
-    });
+        Some((self_roots.as_slice(), child_list_roots.as_slice()))
+    } else {
+        None
+    };
     build_and_verify_rebuild(
         doc_id,
         state,
         env,
+        &interaction_state,
         styles,
         pseudo_styles,
         &extra,
         vm_font_faces,
         vm_images,
-        prev.as_ref(),
+        prev,
         transfer_dirty,
         !full_dirty && !restyle.full_restyle,
         key,
@@ -189,13 +214,14 @@ fn build_and_verify_rebuild(
     doc_id: Option<u32>,
     state: &crate::js::dom_bridge::DomBridgeState,
     env: &MediaEnv,
+    interaction_state: &InteractionState,
     styles: Arc<StyleMap>,
     pseudo_styles: PseudoStyleMap,
     extra: &[&str],
     vm_font_faces: Option<&FontFaceRegistry>,
     vm_images: Option<&DecodedImageCache>,
-    prev: Option<&DocLayoutEntry>,
-    transfer_dirty: Option<(&mut Vec<u32>, &[u32])>,
+    prev: Option<DocLayoutEntry>,
+    transfer_dirty: Option<(&[u32], &[u32])>,
     allow_verify: bool,
     key: LayoutCacheKey,
     structure_epoch: u64,
@@ -230,6 +256,7 @@ fn build_and_verify_rebuild(
         doc_id,
         state,
         env,
+        interaction_state,
         extra,
         vm_font_faces,
         vm_images,
@@ -245,6 +272,7 @@ fn maybe_verify_layout_reuse(
     doc_id: Option<u32>,
     state: &crate::js::dom_bridge::DomBridgeState,
     env: &MediaEnv,
+    interaction_state: &InteractionState,
     extra: &[&str],
     vm_font_faces: Option<&FontFaceRegistry>,
     vm_images: Option<&DecodedImageCache>,
@@ -256,6 +284,7 @@ fn maybe_verify_layout_reuse(
             doc_id,
             state,
             env,
+            interaction_state,
             extra,
             vm_font_faces,
             vm_images,
@@ -297,7 +326,7 @@ fn finish_style_only_layout(
     }
     let mut cbt = entry.cached_box_tree;
     for &slot in dirty_slots {
-        let _ = cbt.mark_slot_dirty(slot, &styles);
+        cbt.mark_slot_dirty_to_root(slot);
     }
     let placed = run_cached_layout(doc_id, state, &styles, vm_font_faces, vp, &mut cbt);
     DocLayoutEntry {
@@ -373,6 +402,7 @@ fn verify_layout_reuse(
     doc_id: Option<u32>,
     state: &crate::js::dom_bridge::DomBridgeState,
     env: &MediaEnv,
+    interaction_state: &InteractionState,
     extra: &[&str],
     vm_font_faces: Option<&FontFaceRegistry>,
     vm_images: Option<&DecodedImageCache>,
@@ -380,20 +410,22 @@ fn verify_layout_reuse(
     reused: &DocLayoutEntry,
 ) {
     let mut fresh_styles = StyleMap::default();
-    let _ = recompute_styles_incremental_with_damage_split(
-        &state.dom,
-        &mut fresh_styles,
-        &[],
-        &[],
-        true,
-        env,
-        &[],
-        &InteractionState::default(),
-        extra,
-        &mut Vec::new(),
-    );
-    let fresh_pseudos =
-        compute_pseudo_styles(&state.dom, &fresh_styles, env, &InteractionState::default());
+    let fresh_pseudos = {
+        let _ro_transitions = crate::css::ReadOnlyTransitionsGuard::enter();
+        let _ = recompute_styles_incremental_with_damage_split(
+            &state.dom,
+            &mut fresh_styles,
+            &[],
+            &[],
+            true,
+            env,
+            &[],
+            interaction_state,
+            extra,
+            &mut Vec::new(),
+        );
+        compute_pseudo_styles(&state.dom, &fresh_styles, env, interaction_state)
+    };
     let (fresh_cbt, fresh_placed, _) = rebuild_and_layout_box_tree(
         doc_id,
         state,
