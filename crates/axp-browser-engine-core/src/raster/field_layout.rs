@@ -113,20 +113,36 @@ fn utf16_len(s: &str) -> usize {
     s.encode_utf16().count()
 }
 
-/// Resolve the inner text rect of a form control box using exact painting padding/border math.
-pub(super) fn field_text_rect(b: &LayoutBox, rect: KRect, scale_min: f32) -> KRect {
-    let bw = if b.border_width.is_finite() {
-        b.border_width.max(0.0)
+/// Resolve the inner text rect of a form control box from computed border and padding.
+pub(super) fn field_text_rect(
+    b: &LayoutBox,
+    style: Option<&ComputedStyle>,
+    rect: KRect,
+    scale_min: f32,
+) -> KRect {
+    let (top, right, bottom, left) = if let Some(st) = style {
+        let [bt, br, bb, bl] = st.border_sides.used_widths();
+        (
+            f64::from((bt.max(0.0) + st.padding.top.max(0.0)) * scale_min),
+            f64::from((br.max(0.0) + st.padding.right.max(0.0)) * scale_min),
+            f64::from((bb.max(0.0) + st.padding.bottom.max(0.0)) * scale_min),
+            f64::from((bl.max(0.0) + st.padding.left.max(0.0)) * scale_min),
+        )
     } else {
-        0.0
+        let bw = if b.border_width.is_finite() {
+            b.border_width.max(0.0)
+        } else {
+            0.0
+        };
+        let px = f64::from((bw + 4.0) * scale_min).min(rect.width() * 0.25);
+        let py = f64::from((bw + 2.0) * scale_min).min(rect.height() * 0.25);
+        (py, px, py, px)
     };
-    let pad_x = f64::from((bw + 4.0) * scale_min).min(rect.width() * 0.25);
-    let pad_y = f64::from((bw + 2.0) * scale_min).min(rect.height() * 0.25);
     KRect::new(
-        rect.x0 + pad_x,
-        rect.y0 + pad_y,
-        (rect.x1 - pad_x).max(rect.x0 + pad_x),
-        (rect.y1 - pad_y).max(rect.y0 + pad_y),
+        rect.x0 + left,
+        rect.y0 + top,
+        (rect.x1 - right).max(rect.x0 + left),
+        (rect.y1 - bottom).max(rect.y0 + top),
     )
 }
 
@@ -140,7 +156,7 @@ pub(super) fn compute_field_geometry(
     scale_min: f32,
     font: Option<&FontRef<'_>>,
 ) -> FieldGeometry {
-    let text_rect = field_text_rect(b, rect, scale_min);
+    let text_rect = field_text_rect(b, style, rect, scale_min);
     let is_multiline = slot
         .tag()
         .is_some_and(|t| t.eq_ignore_ascii_case("textarea"));
@@ -657,6 +673,35 @@ mod tests {
         assert!(
             scr_geom.scroll_x > 0.0,
             "long input must scroll caret into view"
+        );
+    }
+
+    #[test]
+    fn field_text_rect_uses_computed_padding_and_border() {
+        let html = r#"<!doctype html><html><body style="margin:0">
+            <input id="inp" value="Email" style="width:200px;height:56px;padding:13px 15px;border:2px solid #000;box-sizing:border-box">
+        </body></html>"#;
+        let dom = parse_html_chunked(html);
+        let styles = compute_styles(&dom);
+        let vp = Viewport {
+            width: 300.0,
+            height: 100.0,
+            scroll_x: 0.0,
+            scroll_y: 0.0,
+        };
+        let layout = compute_layout(&dom, &styles, vp);
+        let s = slot_by_id(&dom, "inp");
+        let b = layout.get(s).expect("inp");
+        let tr = field_text_rect(b, styles.get(&s), box_rect(b), 1.0);
+        assert!(
+            (tr.x0 - (f64::from(b.bounds.x) + 17.0)).abs() <= 0.5,
+            "expected left inset 2+15=17px, got {}",
+            tr.x0 - f64::from(b.bounds.x)
+        );
+        assert!(
+            (tr.y0 - (f64::from(b.bounds.y) + 15.0)).abs() <= 0.5,
+            "expected top inset 2+13=15px, got {}",
+            tr.y0 - f64::from(b.bounds.y)
         );
     }
 
