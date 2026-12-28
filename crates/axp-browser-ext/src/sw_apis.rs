@@ -629,11 +629,10 @@ fn js_to_json_depth(vm: &Vm, value: JsValue, depth: usize) -> Result<Option<Valu
     let Some(handle) = value.as_handle() else {
         return Ok(None);
     };
+    if let Some(s) = vm.heap.get_string(handle) {
+        return Ok(Some(Value::String(s.into_owned())));
+    }
     match vm.heap.cell(handle) {
-        Some(CellRef::String(_)) => Ok(vm
-            .heap
-            .get_string(handle)
-            .map(|s| Value::String(s.into_owned()))),
         Some(CellRef::Array(elems)) => {
             let mut out = Vec::with_capacity(elems.len());
             for elem in elems.iter() {

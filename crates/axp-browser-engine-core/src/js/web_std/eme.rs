@@ -370,8 +370,8 @@ fn read_kid_arg(vm: &Vm, val: JsValue) -> Option<[u8; 16]> {
         return bytes.try_into().ok();
     }
     let handle = val.as_handle()?;
-    if let Some(ecmar::heap::CellRef::String(s)) = vm.heap.cell(handle) {
-        return decode_base64url_16(s.as_flat_str()?).ok();
+    if let Some(s) = vm.heap.get_string(handle) {
+        return decode_base64url_16(&s).ok();
     }
     None
 }
