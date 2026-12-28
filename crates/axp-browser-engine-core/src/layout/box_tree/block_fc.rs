@@ -892,4 +892,18 @@ mod tests {
         assert!((parent.bounds.height - 40.0).abs() < 0.1);
         assert!((child.bounds.y - parent.bounds.y).abs() < 0.1);
     }
+
+    #[test]
+    fn quirks_mode_body_height_matches_document_element() {
+        let html = r#"<html><body style="width: 100px; aspect-ratio: 1/1;"></body></html>"#;
+        let (dom, layout) = layout_html(html);
+        assert_eq!(
+            dom.quirks_mode(),
+            markup5ever::interface::tree_builder::QuirksMode::Quirks
+        );
+        let html_box = layout.get(slot_by_tag(&dom, "html")).unwrap();
+        let body_box = layout.get(slot_by_tag(&dom, "body")).unwrap();
+        assert!((body_box.bounds.height - 100.0).abs() < 0.1);
+        assert!((html_box.bounds.height - body_box.bounds.height).abs() < 0.1);
+    }
 }
