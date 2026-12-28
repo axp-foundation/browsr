@@ -3,6 +3,7 @@
 mod audio;
 mod audio_video_bridge;
 mod clock;
+mod decode;
 mod demux_bridge;
 mod demux_mp4;
 mod demux_wav;
@@ -12,6 +13,7 @@ mod error;
 mod live_pump;
 mod pdf;
 mod playback;
+mod process;
 mod range_stream;
 mod video;
 mod video_frame;
@@ -24,6 +26,7 @@ pub use audio_video_bridge::{
     RealtimeAudioBridge, create_audio_ring, probe_vidr_hw_backends, tone_map_hdr_scalar,
 };
 pub use clock::{AudioMasterClock, MAX_PLAYBACK_RATE, MIN_PLAYBACK_RATE};
+pub use decode::{ClipInfo, MAX_VIDEO_SIDE, RgbaPicture, VideoClip, YuvPicture};
 pub use demux_bridge::{
     StreamingDemuxFormat, StreamingDemuxer, parse_dash_manifest, parse_hls_manifest,
 };
@@ -41,6 +44,7 @@ pub use pdf::encode_rgba_to_pdf;
 pub use playback::{
     DEFAULT_MAX_VIDEO_QUEUE, HwDecodeCapability, MediaPlaybackSession, probe_hw_decode_capabilities,
 };
+pub use process::{MediaLink, serve_media};
 pub use range_stream::*;
 pub use video::{encode_y4m_frame_from_rgba, encode_y4m_header};
 pub use video_frame::{ColorMatrix, VideoPixelFormat, VideoPlaneFrame};

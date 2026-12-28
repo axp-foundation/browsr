@@ -528,6 +528,12 @@ impl EngineAdapter for SupervisedRenderer {
         }
     }
 
+    async fn hold_page_commands(&self, frame_id: u64, commands: crate::PageCommands) {
+        if let Ok((_, adapter)) = self.current_adapter().await {
+            EngineAdapter::hold_page_commands(adapter.as_ref(), frame_id, commands).await;
+        }
+    }
+
     async fn cancel_all_fetches(&self, frame_id: u64) {
         if let Ok((_, adapter)) = self.current_adapter().await {
             EngineAdapter::cancel_all_fetches(adapter.as_ref(), frame_id).await;

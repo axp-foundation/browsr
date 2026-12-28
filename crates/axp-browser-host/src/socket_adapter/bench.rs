@@ -44,6 +44,8 @@ pub struct TickFrameOutcome {
     pub outbound_cross_process_messages: Vec<axp_browser_ipc::WireCrossProcessMessage>,
     /// Outbound realtime/WebSocket commands emitted during this tick.
     pub realtime_commands: Vec<axp_browser_ipc::WireRealtimeCommand>,
+    /// Media commands of the frame and of its child frames in other processes.
+    pub media_requests: Vec<crate::media_player::MediaRequest>,
     /// `true` when a child document in another process changed.
     pub child_frames_changed: bool,
 }
@@ -136,9 +138,14 @@ impl SocketPairAdapter {
                 cookie_writes,
                 child_storage_writes,
                 outbound_cross_process_messages,
-                realtime_commands,
+                mut realtime_commands,
                 idb_ops,
             } => {
+                let mut media_requests = self
+                    .take_media_requests(frame_id, &mut realtime_commands)
+                    .await;
+                self.release_commands(frame_id, &mut realtime_commands, &mut media_requests)
+                    .await;
                 if !cookie_writes.is_empty()
                     || !child_storage_writes.is_empty()
                     || !idb_ops.is_empty()
@@ -169,6 +176,7 @@ impl SocketPairAdapter {
                     child_storage_writes,
                     outbound_cross_process_messages,
                     realtime_commands,
+                    media_requests,
                     child_frames_changed: false,
                 })
             }
@@ -324,6 +332,7 @@ impl SocketPairAdapter {
             navigation: out.navigation,
             cancelled_fetch_ids: out.cancelled_fetch_ids,
             realtime_commands: out.realtime_commands,
+            media_requests: out.media_requests,
             child_frames_changed: out.child_frames_changed,
         })
     }

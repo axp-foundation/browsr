@@ -339,6 +339,7 @@ fn finalize_cross_origin_grandchild(
         pending_cookie_writes: Vec::new(),
         module_sources: Arc::new(HashMap::new()),
         import_map: Arc::new(import_map),
+        video_frames: HashMap::new(),
     };
     let Ok(spawned_new) = frame.agent_pool.attach_doc(key.clone(), doc) else {
         return;
@@ -644,7 +645,7 @@ pub(super) fn finalize_agent_srcdoc_iframes(
         let child_dom = crate::dom::parse_html_chunked(&srcdoc);
         let has_scripts = allow_scripts
             && (!crate::js::collect_script_items(&child_dom).is_empty()
-                || crate::js::has_body_onload_attr(&child_dom));
+                || crate::js::needs_script_realm(&child_dom));
         let (child_frame_id, local_doc_id) =
             frame
                 .frame_tree

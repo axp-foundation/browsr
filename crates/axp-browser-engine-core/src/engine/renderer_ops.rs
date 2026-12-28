@@ -223,7 +223,7 @@ impl CoreRenderer {
             font_bytes: resolve_font(None, doc_font_style.weight, doc_font_style.italic, None),
             images: Some(&self.image_cache),
             base_url: Some(frame.url.as_str()),
-            video_frames: Some(&frame.video_frames),
+            video_frames: Some(&frame.media.pictures),
             canvas_frames: Some(&frame.canvas_frames),
         };
         super::iframe_paint::capture_frame_with_iframes(

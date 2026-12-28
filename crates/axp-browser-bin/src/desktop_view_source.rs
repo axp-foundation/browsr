@@ -19,6 +19,12 @@ pub(crate) async fn resolve_create_tab_url<A: EngineAdapter + 'static>(
     raw_target.to_owned()
 }
 
+/// Return `true` for a `view-source:` address.
+pub(crate) fn is_view_source_url(url: &str) -> bool {
+    url.get(..12)
+        .is_some_and(|p| p.eq_ignore_ascii_case("view-source:"))
+}
+
 fn normalize_view_source_url(url: &str) -> &str {
     let trimmed = url.trim();
     trimmed.split('#').next().unwrap_or(trimmed)
@@ -29,7 +35,7 @@ fn view_source_urls_match(tab_url: &str, inner_url: &str) -> bool {
     !target.is_empty() && normalize_view_source_url(tab_url) == target
 }
 
-/// Build a `data:text/html;charset=utf-8,...` page displaying the matching tab's captured DOM source.
+/// Build a `data:text/html,...` page displaying the matching tab's captured DOM source.
 async fn build_view_source_data_url<A: EngineAdapter + 'static>(
     state: &BrowserServerState<A>,
     inner_url: &str,
@@ -76,7 +82,7 @@ async fn build_view_source_data_url<A: EngineAdapter + 'static>(
         h1{{font-size:14px;color:#8bb3c7;margin:0 0 12px;}}pre{{white-space:pre-wrap;margin:0;}}</style>\
         </head><body><h1>view-source:{esc_url}</h1><pre>{esc_body}</pre></body></html>"
     );
-    format!("data:text/html;charset=utf-8,{}", percent_encode_utf8(&doc))
+    format!("data:text/html,{}", percent_encode_utf8(&doc))
 }
 
 fn escape_html_text(input: &str) -> String {
@@ -140,7 +146,7 @@ mod tests {
             .expect("create tab");
 
         let mismatched = build_view_source_data_url(&state, "https://other.example/page").await;
-        assert!(mismatched.starts_with("data:text/html;charset=utf-8,"));
+        assert!(mismatched.starts_with("data:text/html,"));
         assert!(
             mismatched
                 .contains("No%20matching%20open%20tab%20for%20https%3A%2F%2Fother.example%2Fpage"),
@@ -148,7 +154,7 @@ mod tests {
         );
 
         let matched = build_view_source_data_url(&state, "https://bank.example/account").await;
-        assert!(matched.starts_with("data:text/html;charset=utf-8,"));
+        assert!(matched.starts_with("data:text/html,"));
         assert!(
             !matched.contains("No%20matching%20open%20tab"),
             "matching view-source target should match active tab: {matched}"

@@ -18,7 +18,7 @@ use crate::js::modules::{
     evaluate_module_source_with_loader,
 };
 use crate::js::observer::drain_mutation_observers;
-use crate::js::web_apis::{dispatch_document_load_event, drain_timers, has_body_onload_attr};
+use crate::js::web_apis::{dispatch_document_load_event, drain_timers, needs_script_realm};
 use crate::js::web_std::{drain_animation_frames, drain_microtasks};
 
 const MAX_TRAVERSAL_NODES: usize = 65_536;
@@ -47,7 +47,7 @@ pub fn execute_document_scripts_with_modules(
     fetcher: Rc<dyn ModuleFetcher>,
 ) -> Result<JsRunOutcome, CoreEngineError> {
     let items = collect_script_items(dom);
-    if items.is_empty() && !has_body_onload_attr(dom) {
+    if items.is_empty() && !needs_script_realm(dom) {
         return Ok(JsRunOutcome::default());
     }
     let (outcome, err) = run_script_items_with_partial(
@@ -97,7 +97,7 @@ pub(crate) fn execute_document_scripts_with_modules_partial(
     storage: Option<StoragePair<'_>>,
 ) -> (JsRunOutcome, Option<CoreEngineError>) {
     let items = collect_script_items(dom);
-    if items.is_empty() && !has_body_onload_attr(dom) {
+    if items.is_empty() && !needs_script_realm(dom) {
         return (JsRunOutcome::default(), None);
     }
     run_script_items_with_partial(
@@ -467,6 +467,7 @@ fn extract_script_outcome(
                 removed_frame_ids: std::mem::take(&mut guard.removed_frame_ids),
                 idb_ops: Vec::new(),
                 realtime_commands: Vec::new(),
+                media: crate::js::MediaTurnOutput::default(),
                 written_script_slots: std::mem::take(&mut guard.written_script_slots),
             };
             let err = eval_res.err().or_else(|| watchdog.check().err());

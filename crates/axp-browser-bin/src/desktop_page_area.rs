@@ -3,16 +3,19 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use axp_browser_host::{BrowserServerState, EngineAdapter, LiveTabScheduler};
+use axp_browser_host::{BrowserServerState, EngineAdapter};
 use axp_browser_ipc::MAX_FRAME_BYTES;
-use axp_browser_present::MAX_CANVAS_DIM;
-
-use crate::desktop::active_tab_frame;
-use crate::desktop_frame::push_frame_for;
-use crate::desktop_transport::DesktopSidebandSession;
+use axp_browser_present::{MAX_CANVAS_DIM, ViewerInputEvent};
+use tokio::task::JoinHandle;
 
 /// Time that a resize waits for the next one. Dragging a window edge sends many.
 const RESIZE_WAIT: Duration = Duration::from_millis(40);
+
+/// Longest time that a resize holds input. The renderer then has the new size in its queue.
+const MAX_INPUT_HOLD: Duration = Duration::from_secs(1);
+
+/// Most input events that one resize holds.
+const MAX_HELD_INPUT: usize = 256;
 
 /// Bytes of an image message that are not pixels.
 const IMAGE_MESSAGE_RESERVE: usize = 256 * 1024;
@@ -28,11 +31,23 @@ pub(crate) struct WindowPageSize {
     pub(crate) window: (u32, u32),
 }
 
-/// Size of the page image and the resize that waits.
+/// Size of the page image and the resizes that wait or run.
 #[derive(Debug)]
 pub(crate) struct PageArea {
     image: (u32, u32),
     pending: Option<(WindowPageSize, Instant)>,
+    running: Option<RunningResize>,
+}
+
+/// Resize that waits for the pages.
+#[derive(Debug)]
+struct RunningResize {
+    image: (u32, u32),
+    /// Return whether the page size changed, or `None` after an error.
+    task: JoinHandle<Option<bool>>,
+    /// Input that belongs to the resized page.
+    held: Vec<ViewerInputEvent>,
+    hold_until: Instant,
 }
 
 impl PageArea {
@@ -41,6 +56,7 @@ impl PageArea {
         Self {
             image: image_size(page, 1.0),
             pending: None,
+            running: None,
         }
     }
 
@@ -57,51 +73,86 @@ impl PageArea {
         self.pending = Some((size, at));
     }
 
-    /// Return the time to run the waiting resize.
+    /// Return the time to call [`Self::run_due`].
     pub(crate) fn deadline(&self) -> Option<Instant> {
-        self.pending.map(|(_, at)| at)
+        match &self.running {
+            Some(running) => (!running.held.is_empty()).then_some(running.hold_until),
+            None => self.pending.map(|(_, at)| at),
+        }
     }
 
-    /// Run the waiting resize and send the page at its new size.
-    pub(crate) async fn apply<A: EngineAdapter + 'static>(
+    /// Start the waiting resize. Return held input that waited long enough.
+    pub(crate) fn run_due<A: EngineAdapter + 'static>(
         &mut self,
-        server: &mut DesktopSidebandSession,
         state: &Arc<BrowserServerState<A>>,
-        scheduler: &mut LiveTabScheduler<A>,
-        frame_seq: &mut u64,
-        devtools_open: bool,
-    ) -> Result<(), String> {
+    ) -> Vec<ViewerInputEvent> {
+        if let Some(running) = &mut self.running {
+            return std::mem::take(&mut running.held);
+        }
+        self.start(state);
+        Vec::new()
+    }
+
+    /// Return `event` when the page can take it now. Hold it while a resize runs.
+    pub(crate) fn admit<A: EngineAdapter + 'static>(
+        &mut self,
+        state: &Arc<BrowserServerState<A>>,
+        event: ViewerInputEvent,
+    ) -> Option<ViewerInputEvent> {
+        self.start(state);
+        match &mut self.running {
+            Some(running)
+                if Instant::now() < running.hold_until && running.held.len() < MAX_HELD_INPUT =>
+            {
+                running.held.push(event);
+                None
+            }
+            _ => Some(event),
+        }
+    }
+
+    fn start<A: EngineAdapter + 'static>(&mut self, state: &Arc<BrowserServerState<A>>) {
+        if self.running.is_some() {
+            return;
+        }
         let Some((size, _)) = self.pending.take() else {
-            return Ok(());
+            return;
         };
         state.set_measured_viewport(size.window.0, size.window.1, true);
-        let image = image_size(size.page, size.scale);
         let (width, height) = size.page;
-        let changed = match state.commands().resize_page_area(width, height).await {
-            Ok(changed) => changed,
-            Err(err) => {
-                eprintln!("axp-browser desktop: resize to {width}x{height} failed: {err}");
-                return Ok(());
-            }
+        let state = Arc::clone(state);
+        self.running = Some(RunningResize {
+            image: image_size(size.page, size.scale),
+            task: tokio::spawn(async move {
+                match state.commands().resize_page_area(width, height).await {
+                    Ok(changed) => Some(changed),
+                    Err(err) => {
+                        eprintln!("axp-browser desktop: resize to {width}x{height} failed: {err}");
+                        None
+                    }
+                }
+            }),
+            held: Vec::new(),
+            hold_until: Instant::now() + MAX_INPUT_HOLD,
+        });
+    }
+
+    /// Wait for the resize that runs. Return whether to show the page again, and held input.
+    ///
+    /// Cancelling the wait loses nothing.
+    pub(crate) async fn finished(&mut self) -> (bool, Vec<ViewerInputEvent>) {
+        let Some(running) = &mut self.running else {
+            return std::future::pending().await;
         };
-        if !changed && image == self.image {
-            return Ok(());
+        let changed = (&mut running.task).await.ok().flatten();
+        let image = running.image;
+        let held = std::mem::take(&mut running.held);
+        self.running = None;
+        let show = changed.is_some_and(|changed| changed || image != self.image);
+        if show {
+            self.image = image;
         }
-        self.image = image;
-        scheduler.sync_tabs().await;
-        if let Some((_, frame_id, url)) = active_tab_frame(state).await {
-            push_frame_for(
-                server,
-                state,
-                frame_id,
-                &url,
-                image,
-                frame_seq,
-                devtools_open,
-            )
-            .await?;
-        }
-        Ok(())
+        (show, held)
     }
 }
 

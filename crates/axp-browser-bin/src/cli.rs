@@ -199,6 +199,22 @@ pub enum Command {
         #[arg(long)]
         parent_pid: Option<u32>,
     },
+    /// Run as a process that decodes one media file for the host.
+    #[cfg(feature = "media")]
+    MediaChild {
+        /// Inherited IPC descriptor (Unix socket FD `>= 3`, or Windows Named Pipe `HANDLE`).
+        #[arg(long)]
+        ipc_fd: u64,
+        /// Apply the strict renderer sandbox before serving IPC.
+        #[arg(long)]
+        sandbox: bool,
+        /// Permit degraded sandbox mode if Landlock is unsupported (requires `--sandbox`).
+        #[arg(long)]
+        allow_degraded_sandbox: bool,
+        /// Expected host parent PID, checked after the kernel links both lifetimes.
+        #[arg(long)]
+        parent_pid: Option<u32>,
+    },
     /// Connect to a live presentation sideband, receive sealed frames, and optionally dump PPM.
     Viewer {
         /// Path to the host-owned Unix domain sideband socket.

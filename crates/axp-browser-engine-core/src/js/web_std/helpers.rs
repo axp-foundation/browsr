@@ -6,8 +6,8 @@ use ecmar::{EcmaResult, Handle, HostMethodFn, JsValue, Vm};
 use crate::js::dom_bridge::{check_string_limit, with_bridge};
 use crate::js::ecmar_rt::{arg_str, define_method, get_prop, set_prop, type_error};
 use crate::js::indexed_db::install_indexed_db;
-use crate::js::media_api::install_media_store;
 use crate::js::media_mse::install_media_source_api;
+use crate::js::media_state::install_media_store;
 use crate::js::realtime::install_realtime_apis;
 
 use super::abort_sched::install_abort_and_sched;

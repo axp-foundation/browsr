@@ -248,6 +248,9 @@ pub(super) fn tick_agent_pool(
         else {
             continue;
         };
+        if agent.docs.values().all(|doc| !doc.allow_scripts) {
+            continue;
+        }
         let before_ls = agent.local_storage.clone();
         let turn_state = take_agent_turn_state(agent, &parent_tree);
         let (returned, tick, _err) = agent.actor.tick_frame(

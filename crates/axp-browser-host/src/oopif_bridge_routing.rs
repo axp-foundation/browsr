@@ -40,7 +40,7 @@ struct ChildPlacementCtx {
 }
 
 /// What the child frames of a page in other processes still have to do after a tick.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ChildFramesTick {
     /// Timers still queued.
     pub pending_timers: u32,
@@ -50,6 +50,8 @@ pub struct ChildFramesTick {
     pub next_due_ms: Option<u64>,
     /// `true` when a child document changed.
     pub changed: bool,
+    /// Media commands of the child documents.
+    pub media_requests: Vec<crate::media_player::MediaRequest>,
 }
 
 impl ChildFramesTick {
@@ -74,6 +76,7 @@ impl ChildFramesTick {
         page.pending_raf = page.pending_raf.saturating_add(self.pending_raf);
         page.next_due_ms = earliest(page.next_due_ms, self.next_due_ms);
         page.child_frames_changed |= self.changed;
+        page.media_requests.extend(self.media_requests);
     }
 }
 
@@ -333,7 +336,7 @@ impl OopifProcessPoolBridge {
         };
         let mut navigations = Vec::new();
         for (slot_id, child_fid, target_fid, adapter) in children {
-            if let Ok(tick) = adapter
+            if let Ok(mut tick) = adapter
                 .tick_frame_single_process(target_fid, advance_ms, run_raf)
                 .await
             {
@@ -344,6 +347,7 @@ impl OopifProcessPoolBridge {
                         .insert(child_fid, tick.mutation_seq)
                         != Some(tick.mutation_seq)
                 };
+                total.media_requests.append(&mut tick.media_requests);
                 total.add(&tick, changed);
                 if self
                     .resize_children(child_fid, &adapter, target_fid, tick.mutation_seq)

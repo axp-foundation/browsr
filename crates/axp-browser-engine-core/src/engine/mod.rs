@@ -38,6 +38,8 @@ mod load_event;
 mod load_event_tests;
 mod local_storage;
 mod media_frames;
+#[cfg(test)]
+mod media_routing_tests;
 mod navigation;
 mod oopif_grandchild;
 mod oopif_routing;
@@ -49,6 +51,8 @@ mod renderer;
 mod renderer_init;
 mod renderer_ops;
 mod repl;
+#[cfg(test)]
+mod script_layout_tests;
 mod script_manifest;
 mod subresource_hints;
 mod subresource_ingest;

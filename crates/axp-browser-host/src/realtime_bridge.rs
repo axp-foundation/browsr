@@ -407,6 +407,9 @@ impl TabWsRegistry {
                         let _ = entry.tx.try_send(WsOutboundCmd::Close { code, reason });
                     }
                 }
+                WireRealtimeCommand::MediaOpen { .. }
+                | WireRealtimeCommand::MediaShow { .. }
+                | WireRealtimeCommand::MediaClose { .. } => {}
             }
         }
     }

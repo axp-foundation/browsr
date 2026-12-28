@@ -48,7 +48,8 @@ pub use remote::{
 };
 #[cfg(target_os = "linux")]
 pub use sideband::{
-    SidebandClient, SidebandReader, SidebandServer, SidebandWriter, create_frame_memfd,
+    SidebandClient, SidebandFrameWriter, SidebandInputReader, SidebandReader, SidebandServer,
+    SidebandWriter, create_frame_memfd,
 };
 #[cfg(unix)]
 pub use sideband::{bind_validated_listener, validate_sideband_dir, verify_peer_uid};
@@ -58,8 +59,8 @@ pub use sideband_protocol::{
     SIDEBAND_AUTH_TIMEOUT, SidebandFrameMeta, SidebandHello, SidebandHostPacket, ViewerInputEvent,
 };
 pub use sideband_tcp::{
-    TcpSidebandClient, TcpSidebandPacket, TcpSidebandReader, TcpSidebandServer, TcpSidebandSession,
-    TcpSidebandWriter,
+    TcpSidebandClient, TcpSidebandFrameWriter, TcpSidebandInputReader, TcpSidebandPacket,
+    TcpSidebandReader, TcpSidebandServer, TcpSidebandSession, TcpSidebandWriter,
 };
 pub use surface::{
     DEFAULT_VIEWPORT_HEIGHT, DEFAULT_VIEWPORT_WIDTH, DamageRect, LatestFrameQueue,

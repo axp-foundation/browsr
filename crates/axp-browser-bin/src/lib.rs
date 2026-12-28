@@ -21,6 +21,8 @@ mod desktop_handoff;
 #[cfg(feature = "desktop")]
 mod desktop_page_area;
 #[cfg(feature = "desktop")]
+mod desktop_pages;
+#[cfg(feature = "desktop")]
 mod desktop_permissions;
 #[cfg(feature = "desktop")]
 mod desktop_session;
@@ -36,6 +38,8 @@ mod desktop_view_source;
 mod ext_cli;
 mod extract;
 mod host_cli;
+#[cfg(feature = "media")]
+mod media_child;
 #[cfg(feature = "media")]
 mod media_cli;
 mod oopif_setup;

@@ -517,6 +517,7 @@ mod tests {
             dirty_selected: None,
             shadow_root: None,
             shadow_host: None,
+            natural_size: None,
             script_already_started: false,
         }
     }

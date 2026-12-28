@@ -43,6 +43,13 @@ impl JsRealmActor {
         }
     }
 
+    /// Tell the script realm which videos of the page nobody sees now, by slot.
+    pub(crate) fn set_videos_out_of_view(&mut self, slots: std::collections::BTreeSet<u32>) {
+        if self.has_realm() {
+            let _ = self.send_or_run(RealmCommand::SetVideosOutOfView { slots });
+        }
+    }
+
     /// Resolve a pending `fetch()` promise immediately with a streaming `Response.body`.
     pub(crate) fn begin_streaming_fetch(
         &mut self,

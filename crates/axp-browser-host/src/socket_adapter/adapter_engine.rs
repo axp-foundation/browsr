@@ -276,6 +276,9 @@ impl EngineAdapter for SocketPairAdapter {
     async fn cancel_fetches(&self, frame_id: u64, request_ids: &[u64]) {
         self.cancel_fetches_sync(frame_id, request_ids);
     }
+    async fn hold_page_commands(&self, frame_id: u64, commands: crate::PageCommands) {
+        self.hold_commands(frame_id, commands).await;
+    }
     async fn cancel_all_fetches(&self, frame_id: u64) {
         self.cancel_all_fetches_sync(frame_id);
     }
