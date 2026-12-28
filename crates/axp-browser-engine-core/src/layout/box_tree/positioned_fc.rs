@@ -299,30 +299,30 @@ pub(super) fn layout_out_of_flow_box(
     let stretch_x = should_stretch_axis(align_x, is_replaced);
     let stretch_y = should_stretch_axis(align_y, is_replaced);
 
-    let known_w = if let (Some(l), Some(r)) = (left, right)
-        && style.width == Length::Auto
-        && stretch_x
-    {
-        Some((cb_w - l - r - edges.margin[3] - edges.margin[1]).max(0.0))
-    } else {
-        None
-    };
-    let known_h = if let (Some(t), Some(b)) = (top, bottom)
-        && style.height == Length::Auto
-        && stretch_y
-    {
-        Some((cb_h - t - b - edges.margin[0] - edges.margin[2]).max(0.0))
-    } else {
-        None
-    };
+    let known_size = abspos_stretch_known_size(
+        style, edges, cb_w, cb_h, left, right, top, bottom, stretch_x, stretch_y,
+    );
+
+    let layout_space = build_abspos_layout_space(
+        cb_space,
+        style.stretch_size_flags,
+        cb_w,
+        cb_h,
+        cb_origin_x,
+        cb_origin_y,
+        entry,
+        left,
+        right,
+        top,
+        bottom,
+    );
 
     let mut local_floats = FloatSpace::new();
-    let known_size = (known_w.is_some() || known_h.is_some()).then_some((known_w, known_h));
     let frag = super::block_fc::layout_block_box_with_known_size(
         tree,
         entry.box_id,
         styles,
-        cb_space,
+        layout_space,
         &mut local_floats,
         fonts,
         known_size,
@@ -416,6 +416,94 @@ fn should_stretch_axis(alignment: Alignment, is_replaced: bool) -> bool {
         alignment.keyword,
         AlignKeyword::Auto | AlignKeyword::Normal | AlignKeyword::Stretch
     )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn abspos_stretch_known_size(
+    style: &ComputedStyle,
+    edges: BoxEdgesResolved,
+    cb_w: f32,
+    cb_h: f32,
+    left: Option<f32>,
+    right: Option<f32>,
+    top: Option<f32>,
+    bottom: Option<f32>,
+    stretch_x: bool,
+    stretch_y: bool,
+) -> Option<(Option<f32>, Option<f32>)> {
+    let known_w = match (left, right) {
+        (Some(l), Some(r)) if style.width == Length::Auto && stretch_x => {
+            Some((cb_w - l - r - edges.margin[3] - edges.margin[1]).max(0.0))
+        }
+        _ => None,
+    };
+    let known_h = match (top, bottom) {
+        (Some(t), Some(b)) if style.height == Length::Auto && stretch_y => {
+            Some((cb_h - t - b - edges.margin[0] - edges.margin[2]).max(0.0))
+        }
+        _ => None,
+    };
+    (known_w.is_some() || known_h.is_some()).then_some((known_w, known_h))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_abspos_layout_space(
+    cb_space: ConstraintSpace,
+    flags: u8,
+    cb_w: f32,
+    cb_h: f32,
+    cb_origin_x: f32,
+    cb_origin_y: f32,
+    entry: OutOfFlowEntry,
+    left: Option<f32>,
+    right: Option<f32>,
+    top: Option<f32>,
+    bottom: Option<f32>,
+) -> ConstraintSpace {
+    if flags == 0 {
+        return cb_space;
+    }
+    let stretch_w = abspos_stretch_axis_base(
+        cb_w,
+        cb_origin_x,
+        entry.static_x,
+        left,
+        right,
+        flags,
+        (1 << 0) | (1 << 1),
+    );
+    let stretch_h = abspos_stretch_axis_base(
+        cb_h,
+        cb_origin_y,
+        entry.static_y,
+        top,
+        bottom,
+        flags,
+        (1 << 2) | (1 << 3),
+    );
+    ConstraintSpace {
+        available_width: AvailableSize::Definite(stretch_w),
+        available_height: AvailableSize::Definite(stretch_h),
+        pct_base_width: Some(stretch_w),
+        pct_base_height: Some(stretch_h),
+        ..cb_space
+    }
+}
+
+fn abspos_stretch_axis_base(
+    cb_size: f32,
+    cb_origin: f32,
+    static_pos: f32,
+    start: Option<f32>,
+    end: Option<f32>,
+    flags: u8,
+    mask: u8,
+) -> f32 {
+    if start.is_none() && end.is_none() && (flags & mask) != 0 {
+        (cb_size - (static_pos - cb_origin).max(0.0)).max(0.0)
+    } else {
+        cb_size.max(0.0)
+    }
 }
 
 fn axis_dir_reversed(style: &ComputedStyle, is_x: bool) -> bool {
