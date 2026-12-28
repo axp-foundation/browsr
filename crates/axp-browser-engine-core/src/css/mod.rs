@@ -11,12 +11,16 @@ mod background_props;
 mod background_props_effects;
 mod background_props_fmt;
 mod background_props_parse;
+mod bloom;
 mod border_format;
 mod border_props;
+mod calc_expr;
 mod calc_size;
 mod cascade;
 mod cascade_decl;
+mod cascade_decl_ext;
 mod cascade_pseudo;
+mod cascade_wide;
 mod color;
 mod color_convert;
 mod color_spaces;
@@ -34,7 +38,9 @@ mod gradient_canon;
 mod grid_areas;
 mod grid_lines;
 mod grid_track_kind;
+mod has_index;
 mod image_set;
+mod imports;
 mod incremental;
 mod intern;
 mod intern_match;
@@ -43,19 +49,23 @@ mod keyframes_interp;
 mod keyframes_interp_ext;
 mod keyframes_interp_matrix;
 mod list_style_symbols;
+mod longhands;
 mod nesting;
 pub(crate) use nesting::{canonicalize_nested_selector, is_valid_nested_style_selector};
 mod parser;
 mod parser_edges;
 mod parser_props;
 mod presentation;
+mod presentational;
 mod property_registry;
 mod property_table;
 mod property_table_data;
 mod property_table_wave1;
 mod property_table_wave4;
 mod property_table_wave5;
+mod pseudo_cascade;
 mod pseudo_props;
+mod rare_style;
 mod rule_index;
 mod selector;
 mod selector_match;
@@ -63,6 +73,7 @@ mod selector_pseudo;
 mod selectors_ext;
 mod selectors_validity;
 mod shorthand_expand;
+mod shorthands;
 mod single_style;
 mod style_eq;
 mod style_map;
@@ -117,7 +128,8 @@ pub use border_props::{
     BorderRadii, BorderSide, BorderSideKey, BorderSideStyle, BorderSides, BoxShadow, CornerRadius,
     Outline, OutlineStyle,
 };
-pub(crate) use calc_size::{calc_size_basis, canonicalize_calc_size, eval_calc_size};
+pub use calc_expr::{CalcId, eval_calc, format_calc};
+pub(crate) use calc_size::canonicalize_calc_size;
 #[cfg(test)]
 pub(crate) use cascade::compute_styles_with_media_and_extra;
 pub use cascade::{
@@ -139,12 +151,15 @@ pub use display_parse::{blockify_display_str, normalize_display_value};
 pub(crate) use filter_canon::canonicalize_filter_value;
 pub use flex_grid::format_grid_auto_tracks;
 pub use gradient_canon::canonicalize_gradient;
-pub(crate) use grid_areas::GridTemplateAreas;
 #[cfg(test)]
-pub(crate) use grid_lines::GridAutoRepeat;
-pub(crate) use grid_lines::{ExpandedGridTracks, GridTrackTemplate, resolve_named_grid_placement};
+pub(crate) use grid_lines::GridAutoRepeat as TestGridAutoRepeat;
+pub(crate) use grid_lines::{ExpandedGridTracks, GridTrackTemplate};
 pub(crate) use grid_track_kind::{GridBoundKeyword, GridTrackKind, kind_at};
 pub use image_set::canonicalize_image_set;
+pub(crate) use imports::{
+    CssImportStore, collect_doc_import_hints, collect_nested_import_hints,
+    insert_imported_stylesheet, set_style_base_url,
+};
 pub use incremental::recompute_styles_incremental;
 pub(crate) use incremental::recompute_styles_incremental_with_extra;
 pub use keyframes::{AnimationFillMode, AnimationSpec};
@@ -154,6 +169,7 @@ pub use keyframes_interp::{
     interpolate_filters, interpolate_length, interpolate_length_with_viewport, interpolate_number,
     interpolate_transform_ops,
 };
+pub use longhands::{LONGHAND_PROPERTIES, LonghandDef};
 pub use presentation::{Cursor, Float, TextTransform, WhiteSpace};
 pub use property_registry::{
     PropertyRegistry, PropertySyntax, RegisteredProperty, validate_syntax_value,
@@ -164,10 +180,12 @@ pub(crate) use property_table::{
 };
 pub(crate) use property_table_wave1::canonicalize_counter_ops;
 pub(crate) use property_table_wave5::canonicalize_palette_mix;
+pub use pseudo_cascade::{PseudoStyleMap, compute_pseudo_styles};
 pub use pseudo_props::{
     ContentItem, ContentValue, CounterOp, ListStylePosition, ListStyleType, ParsedListStyle,
     PseudoElementKind, QuotesSpec, format_css_string, format_list_style,
 };
+pub use rare_style::{format_color, format_num, format_px};
 pub(crate) use selector::{
     Selector, SelectorList, parse_selector_list_strict, selector_list_matches,
     selector_list_matches_with_scope,
@@ -179,9 +197,7 @@ pub(crate) use shorthand_expand::{
 };
 pub use single_style::{CompiledStylesheet, compute_single_element_style};
 pub use style_map::StyleMap;
-#[cfg(test)]
-pub use table_props::BorderSpacing;
-pub use table_props::{BorderCollapse, CaptionSide, EmptyCells, TableLayoutMode, TableStyleProps};
+pub use table_props::{BorderCollapse, CaptionSide, TableLayoutMode};
 #[cfg(test)]
 pub use text_props::TextDecorationLine;
 pub use text_props::{
@@ -201,8 +217,8 @@ pub use transitions::{
     format_transition_shorthand, solve_cubic_bezier,
 };
 pub use types::{
-    AlignKeyword, Alignment, AspectRatio, BoxEdges, Color, ComputedStyle, ContainIntrinsicAxis,
-    Display, FlexDirection, FlexWrap, GradientStop, GridLine, GridPlacement, GridTrack,
+    AlignKeyword, Alignment, AspectRatio, BoxEdges, Color, ComputedStyle, Display, FlexDirection,
+    FlexWrap, GradientStop, GridAutoRepeat, GridAutoRepeatKind, GridLine, GridPlacement, GridTrack,
     GridTrackBound, GridTracks, InteractionState, Length, LinearGradient, MAX_GRID_TRACKS,
     Overflow, Position, Transform2D, Visibility,
 };

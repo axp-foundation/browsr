@@ -448,7 +448,7 @@ fn optimized_shaping_matches_uncached_latin_ligatures_kerning_and_wrap() {
 }
 
 #[test]
-fn optimized_shaping_matches_uncached_arabic_and_devanagari() {
+fn optimized_shaping_matches_uncached_arabic() {
     let arab_adv = [500, 500, 400, 350, 450, 250];
     let arab_cmap = build_cmap(&[('\u{0628}', 1), (' ', 5)]);
     let single_f2 = |target: u16| -> Vec<u8> {
@@ -479,6 +479,7 @@ fn optimized_shaping_matches_uncached_arabic_and_devanagari() {
         (*b"GSUB", arab_gsub),
     ]);
     let arab_font = FontRef::new(&arab_sfnt).expect("valid synthetic Arabic font");
+    let arab_id = crate::fonts::FontId::next();
     let axes = VariableAxisConfig::default();
     let arab_text = "\u{0628}\u{0628}\u{0628} \u{0628}\u{0628}";
     let arab_expected = uncached_shape_run_width(
@@ -491,6 +492,7 @@ fn optimized_shaping_matches_uncached_arabic_and_devanagari() {
     );
     let arab_cached = measure_run_width_opentype_cached(
         &arab_font,
+        Some(arab_id),
         arab_text,
         ScriptKind::Arabic,
         TextDirection::Rtl,
@@ -503,6 +505,7 @@ fn optimized_shaping_matches_uncached_arabic_and_devanagari() {
     );
     let arab_hit = measure_run_width_opentype_cached(
         &arab_font,
+        Some(arab_id),
         arab_text,
         ScriptKind::Arabic,
         TextDirection::Rtl,
@@ -510,7 +513,11 @@ fn optimized_shaping_matches_uncached_arabic_and_devanagari() {
         axes,
     );
     assert!((arab_hit - arab_expected).abs() < 1e-3);
+}
 
+#[test]
+fn optimized_shaping_matches_uncached_devanagari() {
+    let axes = VariableAxisConfig::default();
     let deva_adv = [500, 600, 0, 420, 600];
     let deva_cmap = build_cmap(&[('\u{0915}', 1), ('\u{094D}', 2), ('\u{0930}', 4)]);
     let deva_gsub = build_otl(
@@ -527,6 +534,7 @@ fn optimized_shaping_matches_uncached_arabic_and_devanagari() {
         (*b"GSUB", deva_gsub),
     ]);
     let deva_font = FontRef::new(&deva_sfnt).expect("valid synthetic Devanagari font");
+    let deva_id = crate::fonts::FontId::next();
     let deva_text = "\u{0915}\u{094D}\u{0930}";
     let deva_expected = uncached_shape_run_width(
         &deva_font,
@@ -538,6 +546,7 @@ fn optimized_shaping_matches_uncached_arabic_and_devanagari() {
     );
     let deva_cached = measure_run_width_opentype_cached(
         &deva_font,
+        Some(deva_id),
         deva_text,
         ScriptKind::Devanagari,
         TextDirection::Ltr,
@@ -619,4 +628,101 @@ fn width_cache_respects_variable_axes_and_never_collides_across_fonts() {
     );
     assert!((b_def - b_def_raw).abs() < 1e-3);
     assert!((b_var - b_var_raw).abs() < 1e-3);
+}
+
+#[test]
+fn font_id_assigned_once_on_load_across_repeated_measurements() {
+    use crate::font_face::FontFaceRegistry;
+    use crate::fonts::{font_id_alloc_count, reset_font_id_alloc_count};
+    use crate::layout::measure_text_block_with_axes_identified;
+    use crate::shaping_metrics::measure_shaped_width_identified;
+
+    let build_font = |a_adv: u16| -> Vec<u8> {
+        let advances = [500, a_adv, 500];
+        let cmap = build_cmap(&[('A', 1), ('B', 2)]);
+        let gpos = build_otl(
+            b"latn",
+            &[(b"kern", &[0])],
+            &[(2, 0, build_pair_pos_f1(1, 2, -40))],
+        );
+        build_sfnt(vec![
+            (*b"head", build_head(1000)),
+            (*b"hhea", build_hhea(advances.len() as u16)),
+            (*b"maxp", build_maxp(advances.len() as u16)),
+            (*b"hmtx", build_hmtx(&advances)),
+            (*b"cmap", cmap),
+            (*b"GPOS", gpos),
+        ])
+    };
+
+    let bytes_a = build_font(600);
+    let bytes_b = build_font(900);
+    assert_eq!(bytes_a.len(), bytes_b.len());
+
+    let mut registry = FontFaceRegistry::new();
+    assert!(
+        registry.register_from_block(
+            r#"font-family: "TestWebA"; src: url("/a.ttf"); font-weight: 400;"#
+        )
+    );
+    assert!(
+        registry.register_from_block(
+            r#"font-family: "TestWebB"; src: url("/b.ttf"); font-weight: 400;"#
+        )
+    );
+
+    reset_font_id_alloc_count();
+    assert!(registry.mark_loaded("TestWebA", 400, false, bytes_a));
+    let (id_a, loaded_a) = registry
+        .resolve_identified_for_text("TestWebA", 400, false, "AB")
+        .expect("loaded TestWebA");
+    let font_a = FontRef::new(loaded_a).expect("font A");
+    let axes = VariableAxisConfig::default();
+
+    let samples = ["A", "B", "AB", "BA", "AA", "BB", "ABA", "BAB"];
+    let sizes = [12.0f32, 14.0, 16.0, 18.0, 20.0, 24.0];
+    let mut count = 0usize;
+    for _ in 0..5 {
+        for sample in samples {
+            for &px in &sizes {
+                let w =
+                    measure_shaped_width_identified(sample, Some(&font_a), Some(id_a), px, axes);
+                assert!(w.is_finite() && w > 0.0);
+                let (bw, bh) = measure_text_block_with_axes_identified(
+                    Some(&font_a),
+                    Some(id_a),
+                    sample,
+                    px,
+                    Some(100.0),
+                    axes,
+                    crate::css::WhiteSpace::Normal,
+                );
+                assert!(bw.is_finite() && bh.is_finite());
+                count += 1;
+            }
+        }
+    }
+    assert!(count >= 200);
+    assert_eq!(
+        font_id_alloc_count(),
+        1,
+        "loading one web font and measuring {count} times must allocate exactly 1 FontId"
+    );
+
+    // Second web font with identical byte length must receive a distinct FontId and never collide.
+    assert!(registry.mark_loaded("TestWebB", 400, false, bytes_b));
+    let (id_a2, loaded_a2) = registry
+        .resolve_identified_for_text("TestWebA", 400, false, "AB")
+        .expect("loaded TestWebA");
+    let (id_b, loaded_b) = registry
+        .resolve_identified_for_text("TestWebB", 400, false, "AB")
+        .expect("loaded TestWebB");
+    assert_eq!(id_a, id_a2);
+    assert_ne!(id_a, id_b);
+    let font_a = FontRef::new(loaded_a2).expect("font A");
+    let font_b = FontRef::new(loaded_b).expect("font B");
+    let wa = measure_shaped_width_identified("AB", Some(&font_a), Some(id_a), 100.0, axes);
+    let wb = measure_shaped_width_identified("AB", Some(&font_b), Some(id_b), 100.0, axes);
+    assert!((wa - 106.0).abs() < 1e-3);
+    assert!((wb - 136.0).abs() < 1e-3);
 }

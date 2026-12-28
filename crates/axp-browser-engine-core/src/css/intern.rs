@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use crate::dom::NodeSlot;
 
+use super::has_index::HasInvalidationIndex;
 use super::selector::{AttrSelector, Combinator, CompoundSelector, PseudoClass, Selector};
 use super::style_map::FxHashMap;
 
@@ -107,6 +108,17 @@ pub(super) struct ElementAtomCache {
 }
 
 impl ElementAtomCache {
+    /// Reset cached entries while retaining backing vector capacities across passes.
+    pub(super) fn clear(&mut self) {
+        self.entries.clear();
+        self.class_buf.clear();
+    }
+
+    /// Return the allocated slot capacity of the entry vector.
+    pub(super) fn entries_capacity(&self) -> usize {
+        self.entries.capacity()
+    }
+
     /// Intern (or reuse cached) atoms for `slot` with known `tag` and return
     /// `(tag_atom, id_atom, class_atoms)`.
     #[inline]
@@ -140,6 +152,21 @@ impl ElementAtomCache {
             });
         }
         let Some(entry) = self.entries[idx] else {
+            return (None, None, &[]);
+        };
+        let start = entry.class_start as usize;
+        let end = start.saturating_add(entry.class_len as usize);
+        let classes = self.class_buf.get(start..end).unwrap_or(&[]);
+        (entry.tag, entry.id, classes)
+    }
+
+    /// Return previously interned atoms for `slot_idx` without re-reading the DOM.
+    #[inline]
+    pub(super) fn get_cached_atoms(
+        &self,
+        slot_idx: u32,
+    ) -> (Option<CssAtom>, Option<CssAtom>, &[CssAtom]) {
+        let Some(Some(entry)) = self.entries.get(slot_idx as usize) else {
             return (None, None, &[]);
         };
         let start = entry.class_start as usize;
@@ -194,7 +221,10 @@ pub(super) enum InternedPseudoClass {
     Is(Vec<InternedSelector>),
     Where(Vec<InternedSelector>),
     Not(Vec<InternedSelector>),
-    Has(Vec<InternedRelativeSelector>),
+    Has {
+        id: u32,
+        selectors: Vec<InternedRelativeSelector>,
+    },
     Root,
     Scope,
     FirstChild,
@@ -229,6 +259,8 @@ pub(super) enum InternedPseudoClass {
     OutOfRange,
     PlaceholderShown,
     PopoverOpen,
+    Link,
+    Visited,
 }
 
 /// Pre-interned compound selector whose tag, id, and classes compare `u32` IDs.
@@ -250,13 +282,16 @@ pub(super) struct InternedSelector {
     pub(super) pseudo_element: Option<super::pseudo_props::PseudoElementKind>,
 }
 
-/// Compile a parsed [`Selector`] into an [`InternedSelector`], updating `interner` and `flags`.
+/// Compile a parsed [`Selector`] into an [`InternedSelector`], updating `interner`, `flags`,
+/// and `:has(...)` invalidation metadata.
 pub(super) fn compile_selector(
     selector: &Selector,
     interner: &mut CssInterner,
     flags: &mut RuleInvalidationFlags,
+    next_has_id: &mut u32,
+    has_index: &mut HasInvalidationIndex,
 ) -> InternedSelector {
-    let subject = compile_compound(&selector.subject, interner, flags);
+    let subject = compile_compound(&selector.subject, interner, flags, next_has_id, has_index);
     let mut links = Vec::with_capacity(selector.links.len());
     for (comb, compound) in &selector.links {
         if matches!(
@@ -265,7 +300,10 @@ pub(super) fn compile_selector(
         ) {
             flags.has_sibling_combinators = true;
         }
-        links.push((*comb, compile_compound(compound, interner, flags)));
+        links.push((
+            *comb,
+            compile_compound(compound, interner, flags, next_has_id, has_index),
+        ));
     }
     InternedSelector {
         subject,
@@ -278,6 +316,8 @@ fn compile_compound(
     compound: &CompoundSelector,
     interner: &mut CssInterner,
     flags: &mut RuleInvalidationFlags,
+    next_has_id: &mut u32,
+    has_index: &mut HasInvalidationIndex,
 ) -> InternedCompound {
     let tag = compound
         .tag
@@ -289,40 +329,73 @@ fn compile_compound(
         .iter()
         .map(|c| interner.intern(c))
         .collect();
-    let pseudos = compound
-        .pseudos
-        .iter()
-        .map(|p| compile_pseudo(p, interner, flags))
-        .collect();
-    InternedCompound {
+    let mut compiled_compound = InternedCompound {
         tag,
         id,
         classes,
         attrs: compound.attrs.clone(),
-        pseudos,
+        pseudos: Vec::with_capacity(compound.pseudos.len()),
         never_match: compound.never_match,
-    }
+    };
+    let pseudos = compound
+        .pseudos
+        .iter()
+        .map(|p| {
+            compile_pseudo(
+                p,
+                &compiled_compound,
+                interner,
+                flags,
+                next_has_id,
+                has_index,
+            )
+        })
+        .collect();
+    compiled_compound.pseudos = pseudos;
+    compiled_compound
 }
 
+#[allow(clippy::too_many_lines)]
 fn compile_pseudo(
     pseudo: &PseudoClass,
+    anchor: &InternedCompound,
     interner: &mut CssInterner,
     flags: &mut RuleInvalidationFlags,
+    next_has_id: &mut u32,
+    has_index: &mut HasInvalidationIndex,
 ) -> InternedPseudoClass {
     match pseudo {
-        PseudoClass::Is(list) => InternedPseudoClass::Is(compile_list(list, interner, flags)),
-        PseudoClass::Where(list) => InternedPseudoClass::Where(compile_list(list, interner, flags)),
-        PseudoClass::Not(list) => InternedPseudoClass::Not(compile_list(list, interner, flags)),
+        PseudoClass::Is(list) => {
+            InternedPseudoClass::Is(compile_list(list, interner, flags, next_has_id, has_index))
+        }
+        PseudoClass::Where(list) => {
+            InternedPseudoClass::Where(compile_list(list, interner, flags, next_has_id, has_index))
+        }
+        PseudoClass::Not(list) => {
+            InternedPseudoClass::Not(compile_list(list, interner, flags, next_has_id, has_index))
+        }
         PseudoClass::Has(rel_list) => {
             flags.has_has_pseudo = true;
-            let compiled = rel_list
+            let id = *next_has_id;
+            *next_has_id = next_has_id.saturating_add(1);
+            let selectors: Vec<InternedRelativeSelector> = rel_list
                 .iter()
-                .map(|r| InternedRelativeSelector {
-                    leading_combinator: r.leading_combinator,
-                    selector: compile_selector(&r.selector, interner, flags),
+                .map(|r| {
+                    let rel = InternedRelativeSelector {
+                        leading_combinator: r.leading_combinator,
+                        selector: compile_selector(
+                            &r.selector,
+                            interner,
+                            flags,
+                            next_has_id,
+                            has_index,
+                        ),
+                    };
+                    has_index.record(anchor, &rel);
+                    rel
                 })
                 .collect();
-            InternedPseudoClass::Has(compiled)
+            InternedPseudoClass::Has { id, selectors }
         }
         PseudoClass::Root => InternedPseudoClass::Root,
         PseudoClass::Scope => InternedPseudoClass::Scope,
@@ -397,6 +470,8 @@ fn compile_pseudo(
         PseudoClass::OutOfRange => InternedPseudoClass::OutOfRange,
         PseudoClass::PlaceholderShown => InternedPseudoClass::PlaceholderShown,
         PseudoClass::PopoverOpen => InternedPseudoClass::PopoverOpen,
+        PseudoClass::Link => InternedPseudoClass::Link,
+        PseudoClass::Visited => InternedPseudoClass::Visited,
     }
 }
 
@@ -404,9 +479,11 @@ fn compile_list(
     list: &[Selector],
     interner: &mut CssInterner,
     flags: &mut RuleInvalidationFlags,
+    next_has_id: &mut u32,
+    has_index: &mut HasInvalidationIndex,
 ) -> Vec<InternedSelector> {
     list.iter()
-        .map(|s| compile_selector(s, interner, flags))
+        .map(|s| compile_selector(s, interner, flags, next_has_id, has_index))
         .collect()
 }
 
@@ -467,7 +544,15 @@ mod tests {
             let list = parse_selector_list_strict(sel_str).expect("valid selector");
             let mut interner = CssInterner::new();
             let mut flags = RuleInvalidationFlags::default();
-            let compiled = compile_selector(&list.selectors[0], &mut interner, &mut flags);
+            let mut next_has_id = 0u32;
+            let mut has_index = HasInvalidationIndex::default();
+            let compiled = compile_selector(
+                &list.selectors[0],
+                &mut interner,
+                &mut flags,
+                &mut next_has_id,
+                &mut has_index,
+            );
             let mut cache = ElementAtomCache::default();
             let slot = find_slot_by_id(&dom, target_id);
             let matched = selector_matches_slot_indexed(
@@ -477,6 +562,7 @@ mod tests {
                 &interner,
                 &mut cache,
                 &InteractionState::default(),
+                None,
             );
             assert_eq!(matched, expected, "selector={sel_str} target={target_id}");
         }

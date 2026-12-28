@@ -1,24 +1,25 @@
-//! Cascaded font, direction, and animation declaration application helpers.
+//! Cascaded font, direction, shorthand, CSS-wide keyword, and rare declaration application.
 
-use crate::dom::{NodeKind, NodeSlot, SlabDom};
-use crate::text_shaping::TextDirection;
+use std::sync::Arc;
 
-use super::at_rules_ext::ContainerSize;
+use super::cascade_wide::apply_css_wide_keyword_with_id;
 use super::color_value::{is_color4_property, is_inherited_color_property, record_computed_color};
-use super::custom_props::{CustomPropScope, resolve_var_references};
-use super::expand::{WideKeyword, expand_shorthand, physical_name_for_mode, shorthand_longhands};
+use super::expand::WideKeyword;
 use super::keyframes::apply_animation_declaration;
+use super::longhands::lookup_longhand_id;
 use super::parser::{apply_declaration, apply_declaration_normalized};
 use super::parser_props::{apply_font_shorthand, apply_wave1_declaration};
 use super::presentation::{parse_css_direction, parse_font_family_list};
-use super::types::{ComputedStyle, Declaration, InheritedFlags};
+use super::rare_style::set_rare_by_id;
+use super::shorthands::apply_shorthand_declaration;
+use super::types::{
+    ComputedStyle, CssWideKeyword, DeclFlags, Declaration, InheritedFlags, NO_LONGHAND,
+};
 use super::ua_defaults::{
     parse_font_size, parse_font_stretch, parse_font_style, parse_font_weight,
 };
-use super::wide_keywords::{
-    apply_all_shorthand_with_layer, apply_wide_keyword_longhand_with_layer,
-    mark_all_inherited_flags, mark_wide_keyword_flag,
-};
+use super::wide_keywords::{apply_wide_keyword_longhand_with_layer, mark_wide_keyword_flag};
+use crate::dom::{NodeKind, NodeSlot, SlabDom};
 
 /// Authoritative ancestor and rollback styles used when resolving CSS-wide keywords.
 pub(super) struct CascadeOrigins<'a> {
@@ -30,43 +31,11 @@ pub(super) struct CascadeOrigins<'a> {
     pub(super) prev_layer: Option<&'a ComputedStyle>,
 }
 
-fn apply_all_wide_keyword(
-    style: &mut ComputedStyle,
-    flags: &mut InheritedFlags,
-    origins: &CascadeOrigins<'_>,
-    kw: WideKeyword,
-) {
-    apply_all_shorthand_with_layer(style, origins.parent, origins.ua, origins.prev_layer, kw);
-    style.interpolate_size_allow_keywords = match kw {
-        WideKeyword::Inherit | WideKeyword::Unset => origins.parent.interpolate_size_allow_keywords,
-        WideKeyword::Revert => {
-            origins
-                .prev_layer
-                .unwrap_or(origins.ua)
-                .interpolate_size_allow_keywords
-        }
-        WideKeyword::Initial => false,
-    };
-    let src = match kw {
-        WideKeyword::Inherit => Some(origins.parent),
-        WideKeyword::Revert => Some(origins.prev_layer.unwrap_or(origins.ua)),
-        WideKeyword::Initial | WideKeyword::Unset => None,
-    };
-    style.intrinsic_size_flags = src.map_or(0, |s| s.intrinsic_size_flags);
-    style.content_visibility = src.map_or(super::types::ContentVisibility::Visible, |s| {
-        s.content_visibility
-    });
-    style.contain_size = src.is_some_and(|s| s.contain_size);
-    style.contain_intrinsic_width = src.map_or(super::types::ContainIntrinsicAxis::None, |s| {
-        s.contain_intrinsic_width
-    });
-    style.contain_intrinsic_height = src.map_or(super::types::ContainIntrinsicAxis::None, |s| {
-        s.contain_intrinsic_height
-    });
-    apply_gap_wide_keyword(style, origins, "gap", kw);
-    mark_all_inherited_flags(flags);
-    flags.interpolate_size_set = true;
-}
+pub(super) use super::cascade_decl_ext::{
+    apply_all_wide_keyword, apply_container_declaration, apply_container_filters,
+    apply_gap_declaration, apply_gap_wide_keyword, apply_intrinsic_wide_keyword, apply_with_vars,
+    inherit_text_decor_props, partition_inline_decls, resolves_first,
+};
 
 /// Apply a cascaded declaration, resolving CSS-wide keywords and the `all` shorthand.
 pub(super) fn apply_cascaded_declaration_with_origins(
@@ -241,6 +210,75 @@ fn display_enum_from_canonical(norm: &str) -> super::types::Display {
     }
 }
 
+/// Build a [`Declaration`] with pre-resolved longhand id, CSS-wide keyword, and dispatch flags.
+pub(super) fn build_declaration(
+    property: Arc<str>,
+    value: Arc<str>,
+    normalized_value: Arc<str>,
+    important: bool,
+    has_var: bool,
+) -> Declaration {
+    let prop = property.as_ref();
+    let is_custom = prop.starts_with("--");
+    let wide = if has_var || is_custom {
+        CssWideKeyword::None
+    } else {
+        CssWideKeyword::parse(&normalized_value)
+    };
+    let mut bits = 0u8;
+    let is_shorthand;
+    let is_core_only;
+    if is_custom {
+        bits |= DeclFlags::IS_CUSTOM;
+        is_shorthand = false;
+        is_core_only = false;
+    } else {
+        is_shorthand = is_shorthand_property(prop);
+        is_core_only = is_core_only_property(prop);
+        if is_shorthand {
+            bits |= DeclFlags::IS_SHORTHAND;
+        }
+        if is_core_only {
+            bits |= DeclFlags::IS_CORE_ONLY;
+        }
+        if is_animation_property(prop) {
+            bits |= DeclFlags::IS_ANIMATION;
+        }
+        if is_rare_raw_property(prop) {
+            bits |= DeclFlags::RARE_USE_RAW;
+        }
+    }
+    let need_longhand =
+        !is_custom && !is_shorthand && (!is_core_only || has_var || wide != CssWideKeyword::None);
+    let longhand_id = if need_longhand {
+        lookup_longhand_id(prop).unwrap_or(NO_LONGHAND)
+    } else {
+        NO_LONGHAND
+    };
+    Declaration {
+        property,
+        value,
+        normalized_value,
+        important,
+        has_var,
+        wide,
+        flags: DeclFlags::from_bits(bits),
+        longhand_id,
+    }
+}
+
+/// Apply a cascaded declaration with normalized ASCII-lowercase value.
+pub(super) fn apply_cascaded_declaration(
+    style: &mut ComputedStyle,
+    flags: &mut InheritedFlags,
+    property: &str,
+    raw_value: &str,
+) {
+    let norm = raw_value.trim().to_ascii_lowercase();
+    apply_cascaded_declaration_normalized(style, flags, property, raw_value, &norm);
+}
+
+/// Apply a cascaded declaration whose `normalized_value` is already trimmed and ASCII-lowercased.
 pub(super) fn apply_cascaded_declaration_normalized(
     style: &mut ComputedStyle,
     flags: &mut InheritedFlags,
@@ -287,21 +325,6 @@ pub(super) fn apply_cascaded_declaration_normalized(
     if property == "column-rule-color" && super::color::is_system_color(normalized_value) {
         record_computed_color(style, flags, property, normalized_value);
     }
-}
-
-pub(super) fn apply_cascaded_declaration(
-    style: &mut ComputedStyle,
-    flags: &mut InheritedFlags,
-    property: &str,
-    value: &str,
-) {
-    let norm_lower = value.trim().to_ascii_lowercase();
-    if apply_cascaded_common(style, flags, property, value, &norm_lower) {
-        super::anim_eval_props::sync_transition_computed_prop(style, flags, property, &norm_lower);
-        return;
-    }
-    apply_declaration(style, flags, property, value);
-    super::anim_eval_props::sync_transition_computed_prop(style, flags, property, &norm_lower);
 }
 
 fn apply_cascaded_common(
@@ -379,6 +402,9 @@ fn apply_cascaded_common(
                 normalized_value,
             ) => {}
         "font" => apply_font_shorthand(style, flags, raw_value),
+        "grid-area" => {
+            let _ = apply_shorthand_declaration(style, flags, property, normalized_value);
+        }
         "container" | "container-name" | "container-type" => {
             apply_container_declaration(style, property, raw_value);
         }
@@ -387,6 +413,216 @@ fn apply_cascaded_common(
         _ => return false,
     }
     true
+}
+
+pub(super) fn apply_cascaded_declaration_var(
+    style: &mut ComputedStyle,
+    flags: &mut InheritedFlags,
+    decl: &Declaration,
+    value: &str,
+    parent_style: &ComputedStyle,
+) {
+    let property = decl.property.as_ref();
+    let norm = value.trim().to_ascii_lowercase();
+    if apply_css_wide_keyword_with_id(
+        style,
+        flags,
+        property,
+        &norm,
+        decl.longhand_id,
+        parent_style,
+    ) {
+        return;
+    }
+    if decl.flags.has(DeclFlags::IS_SHORTHAND)
+        && apply_shorthand_declaration(style, flags, property, &norm)
+    {
+        return;
+    }
+    if decl.flags.has(DeclFlags::IS_ANIMATION)
+        && apply_animation_declaration(style, property, value)
+    {
+        if decl.longhand_id != NO_LONGHAND {
+            set_rare_by_id(&mut style.rare, decl.longhand_id, value, style.color);
+        }
+        return;
+    }
+    if !decl.flags.has(DeclFlags::IS_CORE_ONLY) && decl.longhand_id != NO_LONGHAND {
+        let chosen = if decl.flags.has(DeclFlags::RARE_USE_RAW) {
+            value
+        } else {
+            &norm
+        };
+        set_rare_by_id(&mut style.rare, decl.longhand_id, chosen, style.color);
+    }
+    let _parent_font_size = parent_style.font_size;
+    match property {
+        "display" => {
+            if let Some(norm) = super::display_parse::normalize_display_value(value) {
+                style.display = display_enum_from_canonical(norm);
+                style.display_computed = Some(norm.into());
+            }
+        }
+        "font-size" => {
+            if let Some(px) = parse_font_size(value, &flags.lengths) {
+                style.font_size = px;
+                flags.font_size_set = true;
+            }
+        }
+        "font-family" => {
+            if let Some(family) = parse_font_family_list(value) {
+                style.font_family = Some(family);
+            }
+        }
+        "font-weight" => {
+            if let Some(weight) = parse_font_weight(value) {
+                style.font_weight = weight;
+            }
+        }
+        "font-style" => {
+            if let Some(italic) = parse_font_style(value) {
+                style.font_italic = italic;
+            }
+        }
+        "font-stretch" => {
+            if let Some(stretch) = parse_font_stretch(value) {
+                style.font_stretch = stretch;
+            }
+        }
+        "direction" => {
+            if let Some(dir) = parse_css_direction(value) {
+                style.direction = Some(dir);
+                flags.direction_set = true;
+            }
+        }
+        "font" => apply_font_shorthand(style, flags, value),
+        p if apply_wave1_declaration(style, flags, p, value, &norm) => {}
+        p if apply_animation_declaration(style, p, value) => {}
+        _ => apply_declaration(style, flags, property, value),
+    }
+}
+
+fn is_shorthand_property(property: &str) -> bool {
+    matches!(
+        property,
+        "border-style"
+            | "border-color"
+            | "border-width"
+            | "border"
+            | "border-top"
+            | "border-right"
+            | "border-bottom"
+            | "border-left"
+            | "overflow"
+            | "overscroll-behavior"
+            | "inset"
+            | "flex-flow"
+            | "grid-area"
+            | "place-items"
+            | "place-content"
+            | "place-self"
+            | "outline"
+            | "column-rule"
+            | "text-decoration"
+            | "transition"
+            | "list-style"
+            | "columns"
+            | "font"
+    )
+}
+
+fn is_animation_property(property: &str) -> bool {
+    matches!(
+        property,
+        "animation"
+            | "animation-name"
+            | "animation-duration"
+            | "animation-delay"
+            | "animation-fill-mode"
+    )
+}
+
+fn is_rare_raw_property(property: &str) -> bool {
+    matches!(
+        property,
+        "content"
+            | "grid-template-areas"
+            | "transform"
+            | "filter"
+            | "backdrop-filter"
+            | "clip-path"
+    )
+}
+
+fn is_core_only_property(property: &str) -> bool {
+    matches!(
+        property,
+        "display"
+            | "visibility"
+            | "opacity"
+            | "position"
+            | "z-index"
+            | "pointer-events"
+            | "text-overflow"
+            | "width"
+            | "height"
+            | "min-width"
+            | "max-width"
+            | "min-height"
+            | "max-height"
+            | "top"
+            | "right"
+            | "bottom"
+            | "left"
+            | "margin-top"
+            | "margin-right"
+            | "margin-bottom"
+            | "margin-left"
+            | "padding-top"
+            | "padding-right"
+            | "padding-bottom"
+            | "padding-left"
+            | "background-color"
+            | "color"
+            | "border-top-left-radius"
+            | "border-top-right-radius"
+            | "border-bottom-right-radius"
+            | "border-bottom-left-radius"
+            | "font-size"
+            | "font-family"
+            | "font-weight"
+            | "font-style"
+            | "font-stretch"
+            | "white-space"
+            | "direction"
+            | "float"
+            | "text-transform"
+            | "cursor"
+            | "isolation"
+            | "flex-direction"
+            | "flex-wrap"
+            | "justify-content"
+            | "align-items"
+            | "flex-grow"
+            | "flex-shrink"
+            | "flex-basis"
+            | "row-gap"
+            | "column-gap"
+            | "grid-template-columns"
+            | "grid-template-rows"
+            | "margin"
+            | "padding"
+            | "border-radius"
+            | "background"
+            | "flex"
+            | "gap"
+            | "grid-column"
+            | "grid-row"
+            | "container"
+            | "container-type"
+            | "container-name"
+            | "-webkit-text-security"
+    )
 }
 
 pub(super) fn has_list_ancestor(dom: &SlabDom, slot: &NodeSlot) -> bool {
@@ -489,278 +725,6 @@ pub(super) fn apply_inherited_fallbacks(
     }
     inherit_text_decor_props(style, flags, parent_style);
     super::anim_eval::set_current_parent_style(style.animation.is_some().then_some(parent_style));
-}
-
-fn inherit_text_decor_props(
-    style: &mut ComputedStyle,
-    flags: InheritedFlags,
-    parent_style: &ComputedStyle,
-) {
-    if !flags.list_style_position_set {
-        style.list_style_position = parent_style.list_style_position;
-    }
-    if !flags.list_style_type_set {
-        style.list_style_type = parent_style.list_style_type.clone();
-    }
-    for prop in [
-        "clip-rule",
-        "text-emphasis-color",
-        "text-emphasis-position",
-        "text-emphasis-style",
-        "text-underline-position",
-        "text-decoration-skip-ink",
-        "text-align-last",
-        "dominant-baseline",
-        "caret-shape",
-        "text-orientation",
-        "line-break",
-        "color-interpolation-filters",
-    ] {
-        let child_has = style
-            .computed_colors
-            .as_deref()
-            .is_some_and(|m| m.contains_key(prop));
-        if !child_has
-            && let Some(parent_val) = parent_style
-                .computed_colors
-                .as_deref()
-                .and_then(|m| m.get(prop))
-        {
-            style
-                .computed_colors
-                .get_or_insert_with(Box::default)
-                .insert(prop.to_owned(), parent_val.clone());
-        }
-    }
-}
-
-fn apply_intrinsic_wide_keyword(
-    style: &mut ComputedStyle,
-    origins: &CascadeOrigins<'_>,
-    property: &str,
-    kw: WideKeyword,
-) {
-    let Some((shift, _)) = ComputedStyle::intrinsic_size_slot(property) else {
-        return;
-    };
-    let val = match kw {
-        WideKeyword::Inherit => origins.parent.intrinsic_size_for(shift),
-        WideKeyword::Revert => origins
-            .prev_layer
-            .unwrap_or(origins.ua)
-            .intrinsic_size_for(shift),
-        WideKeyword::Initial | WideKeyword::Unset => ComputedStyle::INTRINSIC_NONE,
-    };
-    style.set_intrinsic_size_for(shift, val);
-}
-
-fn apply_gap_wide_keyword(
-    style: &mut ComputedStyle,
-    origins: &CascadeOrigins<'_>,
-    property: &str,
-    kw: WideKeyword,
-) {
-    let (r, c) = match property {
-        "row-gap" => (true, false),
-        "column-gap" => (false, true),
-        "gap" => (true, true),
-        _ => return,
-    };
-    let src = match kw {
-        WideKeyword::Inherit => Some(origins.parent),
-        WideKeyword::Revert => Some(origins.prev_layer.unwrap_or(origins.ua)),
-        WideKeyword::Initial | WideKeyword::Unset => None,
-    };
-    if r {
-        style.row_gap_is_normal = src.is_none_or(|s| s.row_gap_is_normal);
-        super::color_value::copy_computed_color_key(style, src, "row-gap", None);
-    }
-    if c {
-        style.column_gap_is_normal = src.is_none_or(|s| s.column_gap_is_normal);
-        super::color_value::copy_computed_color_key(style, src, "column-gap", None);
-    }
-}
-
-fn apply_gap_declaration(
-    style: &mut ComputedStyle,
-    flags: &InheritedFlags,
-    property: &str,
-    normalized_value: &str,
-) {
-    let (target, is_normal) = if property == "row-gap" {
-        (&mut style.row_gap, &mut style.row_gap_is_normal)
-    } else {
-        (&mut style.column_gap, &mut style.column_gap_is_normal)
-    };
-    let clear = |cc: &mut Option<Box<std::collections::BTreeMap<String, String>>>| {
-        if let Some(m) = cc.as_deref_mut() {
-            m.remove(property);
-        }
-    };
-    if normalized_value == "normal" {
-        (*target, *is_normal) = (0.0, true);
-        return clear(&mut style.computed_colors);
-    }
-    if let Some(px) = super::units::parse_px_length(normalized_value, &flags.lengths)
-        && px >= 0.0
-    {
-        (*target, *is_normal) = (px, false);
-        return clear(&mut style.computed_colors);
-    }
-    let Some(len) = super::units::parse_length_percentage(normalized_value, &flags.lengths) else {
-        return;
-    };
-    if matches!(len, super::types::Length::Percent(p) if p >= 0.0)
-        || matches!(len, super::types::Length::Calc { .. })
-    {
-        (*target, *is_normal) = (0.0, false);
-        let text = super::keyframes_interp_ext::fmt_length_clean(len);
-        style
-            .computed_colors
-            .get_or_insert_with(Box::default)
-            .insert(property.to_owned(), text);
-    }
-}
-
-pub(super) fn partition_inline_decls(
-    inline_decls: &[Declaration],
-) -> (Vec<&Declaration>, Vec<&Declaration>) {
-    let mut normal = Vec::new();
-    let mut important = Vec::new();
-    for decl in inline_decls {
-        if decl.important {
-            important.push(decl);
-        } else {
-            normal.push(decl);
-        }
-    }
-    (normal, important)
-}
-
-/// Properties that other declarations on the same element resolve against.
-pub(super) fn resolves_first(decl: &Declaration) -> bool {
-    matches!(
-        &*decl.property,
-        "font-size" | "font" | "direction" | "writing-mode" | "all" | "color-scheme"
-    )
-}
-
-pub(super) fn apply_container_filters(
-    style: &mut ComputedStyle,
-    ordered_decls: &[&Declaration],
-    props: Option<&CustomPropScope>,
-    container: &ContainerSize,
-) {
-    for &decl in ordered_decls {
-        let is_filter =
-            decl.property.as_ref() == "filter" || decl.property.as_ref() == "backdrop-filter";
-        if !is_filter && !is_color4_property(decl.property.as_ref()) {
-            continue;
-        }
-        let resolved;
-        let value = if decl.has_var {
-            let Some(v) = resolve_var_references(&decl.value, props) else {
-                continue;
-            };
-            resolved = v;
-            resolved.as_str()
-        } else {
-            decl.value.as_ref()
-        };
-        let lower = value.to_ascii_lowercase();
-        if !(lower.contains("cqw")
-            || lower.contains("cqh")
-            || lower.contains("cqi")
-            || lower.contains("cqb")
-            || lower.contains("cqmin")
-            || lower.contains("cqmax"))
-        {
-            continue;
-        }
-        if !is_filter {
-            super::color_value::apply_container_color(
-                style,
-                decl.property.as_ref(),
-                value,
-                f64::from(container.width),
-                f64::from(container.height),
-            );
-            continue;
-        }
-        if let Some(filters) = super::background_props_effects::parse_filter_with_container(
-            value,
-            container.width,
-            container.height,
-        ) {
-            if decl.property.as_ref() == "filter" {
-                style.has_filter = !filters.is_empty();
-                style.filters = filters;
-            } else {
-                style.backdrop_filters = filters;
-            }
-        }
-    }
-}
-
-pub(super) fn apply_with_vars(
-    style: &mut ComputedStyle,
-    flags: &mut InheritedFlags,
-    origins: &CascadeOrigins<'_>,
-    decl: &Declaration,
-    props: Option<&CustomPropScope>,
-) {
-    let rtl = style.direction == Some(TextDirection::Rtl);
-    let wm = style.writing_mode;
-    if !decl.has_var {
-        apply_cascaded_declaration_with_origins(
-            style,
-            flags,
-            origins,
-            physical_name_for_mode(&decl.property, wm, rtl),
-            &decl.value,
-            &decl.normalized_value,
-        );
-        return;
-    }
-    let Some(value) = resolve_var_references(&decl.value, props) else {
-        return;
-    };
-    if shorthand_longhands(&decl.property).is_none() {
-        apply_cascaded_declaration(
-            style,
-            flags,
-            physical_name_for_mode(&decl.property, wm, rtl),
-            &value,
-        );
-        return;
-    }
-    let value = value.trim().to_ascii_lowercase();
-    for (name, value) in expand_shorthand(&decl.property, &value).unwrap_or_default() {
-        apply_cascaded_declaration(style, flags, physical_name_for_mode(name, wm, rtl), &value);
-    }
-}
-
-/// Apply `container`, `container-name`, or `container-type` preserving `<custom-ident>` case.
-pub(super) fn apply_container_declaration(style: &mut ComputedStyle, property: &str, raw: &str) {
-    let t = raw.trim();
-    let opt = |v: &str, empty: &[&str]| {
-        let s = v.trim();
-        (!s.is_empty() && !empty.iter().any(|k| s.eq_ignore_ascii_case(k))).then(|| s.to_owned())
-    };
-    match property {
-        "container-type" => {
-            style.container_type = opt(&t.to_ascii_lowercase(), &["normal", "none"])
-        }
-        "container-name" => style.container_name = opt(t, &["none"]),
-        "container" => {
-            let (n, ty) = t.split_once('/').map_or((t, None), |(a, b)| (a, Some(b)));
-            let norm = super::flex_grid::split_top_level_whitespace(n.trim()).join(" ");
-            style.container_name = opt(&norm, &["none"]);
-            style.container_type =
-                ty.and_then(|b| opt(&b.trim().to_ascii_lowercase(), &["normal", "none"]));
-        }
-        _ => {}
-    }
 }
 
 #[cfg(test)]

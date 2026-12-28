@@ -172,3 +172,34 @@ fn resolve_pseudo_style(
     apply_inherited_fallbacks(&mut style, flags, owner);
     Some(style)
 }
+
+/// Remove declarations from rules whose winning declaration for a property is `revert-rule`.
+pub(super) fn filter_reverted_rules<'a>(
+    ordered: &[(usize, LayerKey, &'a Declaration)],
+) -> Vec<(LayerKey, &'a Declaration)> {
+    if !ordered
+        .iter()
+        .any(|(_, _, decl)| decl.value.trim().eq_ignore_ascii_case("revert-rule"))
+    {
+        return ordered
+            .iter()
+            .map(|&(_, layer_key, decl)| (layer_key, decl))
+            .collect();
+    }
+    let mut winning_per_rule_prop: super::style_map::FxHashMap<(usize, &str), bool> =
+        super::style_map::FxHashMap::default();
+    for &(group, _, decl) in ordered {
+        let is_revert_rule = decl.value.trim().eq_ignore_ascii_case("revert-rule");
+        winning_per_rule_prop.insert((group, decl.property.as_ref()), is_revert_rule);
+    }
+    ordered
+        .iter()
+        .filter_map(|&(group, layer_key, decl)| {
+            (!winning_per_rule_prop
+                .get(&(group, decl.property.as_ref()))
+                .copied()
+                .unwrap_or(false))
+            .then_some((layer_key, decl))
+        })
+        .collect()
+}

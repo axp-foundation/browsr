@@ -68,27 +68,25 @@ pub(super) fn apply_flex_grid_declaration(
         "flex" => apply_flex_shorthand(style, v, ctx),
         "row-gap" if v == "normal" => style.row_gap = 0.0,
         "row-gap" => set_non_negative_px(&mut style.row_gap, v, ctx),
-        "column-gap" if v == "normal" => style.column_gap = 0.0,
-        "column-gap" => set_non_negative_px(&mut style.column_gap, v, ctx),
-        "grid" => {
-            style.grid_auto_rows.clear();
-            style.grid_auto_columns.clear();
-            style.grid_auto_flow = GridAutoFlow::default();
-            style.grid_template_areas = None;
-            if v.trim().eq_ignore_ascii_case("none") {
-                if let Some(gt) = style.grid_tracks.as_deref_mut() {
-                    gt.columns.clear();
-                    gt.rows.clear();
-                    gt.col_template = None;
-                    gt.row_template = None;
-                }
-            } else if let Some((rows_v, cols_v)) = super::grid_lines::split_top_level_slash(v) {
-                apply_grid_template(style, rows_v, false, ctx);
-                apply_grid_template(style, cols_v, true, ctx);
+        "column-gap" if v == "normal" => {
+            style.column_gap = 0.0;
+            if let Some(mc) = style.multicol.as_deref_mut() {
+                mc.column_gap = None;
             }
         }
+        "column-gap" => {
+            set_non_negative_px(&mut style.column_gap, v, ctx);
+            if let Some(gap) = super::writing_bidi::MulticolSpec::parse_column_gap(v, ctx) {
+                style
+                    .multicol
+                    .get_or_insert_with(|| Box::new(super::writing_bidi::MulticolSpec::default()))
+                    .column_gap = gap;
+            }
+        }
+        "grid" => apply_grid_shorthand(style, v, ctx),
         "grid-template-columns" => apply_grid_template(style, v, true, ctx),
         "grid-template-rows" => apply_grid_template(style, v, false, ctx),
+        "grid-template" => apply_grid_template_shorthand(style, v, ctx),
         "grid-auto-rows" => {
             if let Some(tracks) = parse_grid_auto_tracks(v, ctx) {
                 style.grid_auto_rows = tracks;
@@ -115,6 +113,26 @@ pub(super) fn apply_flex_grid_declaration(
         _ => {
             let _ = style.table_props.apply_declaration(property, v, ctx);
         }
+    }
+}
+
+fn apply_grid_shorthand(style: &mut ComputedStyle, v: &str, ctx: &LengthContext) {
+    style.grid_auto_rows.clear();
+    style.grid_auto_columns.clear();
+    style.grid_auto_flow = GridAutoFlow::default();
+    style.grid_template_areas = None;
+    if v.trim().eq_ignore_ascii_case("none") {
+        if let Some(gt) = style.grid_tracks.as_deref_mut() {
+            gt.columns.clear();
+            gt.rows.clear();
+            gt.columns_auto_repeat = None;
+            gt.rows_auto_repeat = None;
+            gt.col_template = None;
+            gt.row_template = None;
+        }
+    } else if let Some((rows_v, cols_v)) = super::grid_lines::split_top_level_slash(v) {
+        apply_grid_template(style, rows_v, false, ctx);
+        apply_grid_template(style, cols_v, true, ctx);
     }
 }
 
@@ -188,6 +206,19 @@ fn parse_grid_line(token: &str) -> GridLine {
         _ => GridLine::Auto,
     }
 }
+fn apply_grid_template_shorthand(s: &mut ComputedStyle, value: &str, ctx: &LengthContext) {
+    let t = value.trim();
+    if t.eq_ignore_ascii_case("none") {
+        s.grid_tracks = None;
+        s.grid_template_areas = None;
+        return;
+    }
+    if let Some((rows_part, cols_part)) = t.split_once('/') {
+        apply_grid_template(s, rows_part.trim(), false, ctx);
+        apply_grid_template(s, cols_part.trim(), true, ctx);
+    }
+}
+
 fn apply_grid_line_prop(style: &mut ComputedStyle, slot: u8, v: &str) {
     let parsed = parse_grid_line(v);
     match slot {
@@ -232,22 +263,43 @@ fn apply_grid_template(s: &mut ComputedStyle, value: &str, cols: bool, ctx: &Len
         if let Some(gt) = s.grid_tracks.as_deref_mut() {
             if cols {
                 gt.columns.clear();
+                gt.columns_auto_repeat = None;
                 gt.col_template = None;
             } else {
                 gt.rows.clear();
+                gt.rows_auto_repeat = None;
                 gt.row_template = None;
             }
         }
     } else {
-        let expanded = tpl.expand_for_space(avail, gap);
+        let legacy_auto_repeat = tpl.auto_repeat.as_ref().map(|rep| {
+            (
+                rep.insert_at,
+                super::types::GridAutoRepeat {
+                    kind: if rep.is_auto_fit {
+                        super::types::GridAutoRepeatKind::AutoFit
+                    } else {
+                        super::types::GridAutoRepeatKind::AutoFill
+                    },
+                    tracks: rep.tracks.clone(),
+                },
+            )
+        });
+        let tracks = if legacy_auto_repeat.is_some() {
+            tpl.tracks.clone()
+        } else {
+            tpl.expand_for_space(avail, gap).tracks
+        };
         let gt = s
             .grid_tracks
             .get_or_insert_with(|| Box::new(GridTracks::default()));
         if cols {
-            gt.columns = expanded.tracks;
+            gt.columns = tracks;
+            gt.columns_auto_repeat = legacy_auto_repeat;
             gt.col_template = Some(tpl);
         } else {
-            gt.rows = expanded.tracks;
+            gt.rows = tracks;
+            gt.rows_auto_repeat = legacy_auto_repeat;
             gt.row_template = Some(tpl);
         }
     }
@@ -358,6 +410,8 @@ fn match_kw<T: Copy>(v: &str, table: &[(&str, T)]) -> Option<T> {
 pub struct GridTrackList {
     /// Explicit track sizing functions (empty for `none` or `subgrid`).
     pub tracks: Vec<GridTrack>,
+    /// Optional `repeat(auto-fill | auto-fit, ...)` block and its insertion index in `tracks`.
+    pub auto_repeat: Option<(usize, GridAutoRepeat)>,
     /// Line-name groups (`len == tracks.len() + 1` for explicit track lists).
     pub line_names: Vec<Vec<String>>,
     /// Whether the axis uses CSS Grid Level 2 `subgrid`.
@@ -492,6 +546,7 @@ pub(crate) fn parse_grid_track_list(value: &str, ctx: &LengthContext) -> Option<
         }
         return Some(GridTrackList {
             tracks: Vec::new(),
+            auto_repeat: None,
             line_names,
             is_subgrid: true,
         });
@@ -500,6 +555,7 @@ pub(crate) fn parse_grid_track_list(value: &str, ctx: &LengthContext) -> Option<
     let exp = tpl.expand_for_space(None, 0.0);
     Some(GridTrackList {
         tracks: exp.tracks,
+        auto_repeat: None,
         line_names: exp.line_names,
         is_subgrid: false,
     })
@@ -717,6 +773,7 @@ impl FlexWrapMode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::css::GridAutoRepeatKind;
 
     #[test]
     fn grid_template_areas_and_resolution() {
@@ -824,5 +881,34 @@ mod tests {
             FlexWrap::WrapReverse
         );
         assert!(FlexWrapMode::parse("bogus").is_none());
+    }
+
+    #[test]
+    fn grid_auto_fill_auto_fit_and_template_shorthand_parse() {
+        let mut style = ComputedStyle::default();
+        let ctx = LengthContext::default();
+        apply_flex_grid_declaration(
+            &mut style,
+            "grid-template-columns",
+            "repeat(auto-fill, minmax(100px, 1fr))",
+            &ctx,
+        );
+        let gt = style.grid_tracks.as_deref().unwrap();
+        assert!(gt.columns.is_empty());
+        let (idx, repeat) = gt.columns_auto_repeat.as_ref().unwrap();
+        assert_eq!(*idx, 0);
+        assert_eq!(repeat.kind, GridAutoRepeatKind::AutoFill);
+        assert_eq!(repeat.tracks.len(), 1);
+
+        apply_flex_grid_declaration(
+            &mut style,
+            "grid-template",
+            "min-content 1fr min-content / 100px minmax(0, 1fr)",
+            &ctx,
+        );
+        let gt = style.grid_tracks.as_deref().unwrap();
+        assert_eq!(gt.rows.len(), 3);
+        assert_eq!(gt.columns.len(), 2);
+        assert!(gt.columns_auto_repeat.is_none());
     }
 }

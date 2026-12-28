@@ -240,3 +240,28 @@ fn non_matching_elements_preserve_expando_for_reflected_prop_names() {
         "function|lbl:feedback||7||keep-me||Option Label|Option Label"
     );
 }
+
+#[test]
+fn dirty_checked_and_selected_drive_css_checked_without_mutating_attr() {
+    let out = eval_on_page(
+        r#"
+        document.head.innerHTML = '<style>#cb:checked ~ .panel { color: green; } #cb:not(:checked) ~ .panel { color: red; }</style>';
+        document.body.innerHTML = '<input id="cb" type="checkbox"><div class="panel">P</div><select><option id="o1">1</option><option id="o2">2</option></select>';
+        var cb = document.getElementById('cb');
+        var o2 = document.getElementById('o2');
+        var beforeChecked = cb.matches(':checked');
+        var beforePanel = document.querySelector('#cb:checked ~ .panel') !== null;
+        var beforeNotPanel = document.querySelector('#cb:not(:checked) ~ .panel') !== null;
+        cb.checked = true;
+        var afterChecked = cb.matches(':checked');
+        var afterHasAttr = cb.hasAttribute('checked');
+        var afterPanel = document.querySelector('#cb:checked ~ .panel') !== null;
+        var afterNotPanel = document.querySelector('#cb:not(:checked) ~ .panel') !== null;
+        o2.selected = true;
+        var optSelected = o2.matches(':checked');
+        var optHasAttr = o2.hasAttribute('selected');
+        [beforeChecked, beforePanel, beforeNotPanel, afterChecked, afterHasAttr, afterPanel, afterNotPanel, optSelected, optHasAttr].join('|');
+        "#,
+    );
+    assert_eq!(out, "false|false|true|true|false|true|false|true|false");
+}

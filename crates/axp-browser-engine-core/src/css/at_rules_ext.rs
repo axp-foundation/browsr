@@ -167,6 +167,7 @@ pub fn eval_supports_query(query: &str) -> bool {
         let inner_t = inner.trim();
         if !inner_t.starts_with('(')
             && let Some((prop, val)) = inner_t.split_once(':')
+            && is_supports_prop_name(prop.trim())
         {
             return supports_declaration(prop.trim(), val.trim());
         }
@@ -174,10 +175,15 @@ pub fn eval_supports_query(query: &str) -> bool {
     }
     if !trimmed.starts_with('(')
         && let Some((prop, val)) = trimmed.split_once(':')
+        && is_supports_prop_name(prop.trim())
     {
         return supports_declaration(prop.trim(), val.trim());
     }
     false
+}
+
+fn is_supports_prop_name(prop: &str) -> bool {
+    !prop.is_empty() && prop.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 
 fn supports_declaration(property: &str, value: &str) -> bool {

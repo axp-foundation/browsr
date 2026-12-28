@@ -1,0 +1,59 @@
+//! Unified layout box tree and common formatting-context interfaces.
+
+mod block_fc;
+mod build;
+mod build_meta;
+mod build_pseudo;
+mod cache;
+#[cfg(test)]
+mod cache_tests;
+mod damage;
+mod fc;
+mod fc_emit;
+mod flex_grid_fc;
+#[cfg(test)]
+mod flex_grid_tests;
+mod inline_boxes;
+mod inline_fc;
+mod intrinsic_sizing;
+#[cfg(test)]
+mod intrinsic_sizing_tests;
+#[cfg(test)]
+mod layout_basics_tests;
+mod memo;
+mod multicol_fc;
+mod positioned_fc;
+mod replaced_fc;
+#[cfg(test)]
+mod site_box_tests;
+mod sizing;
+#[cfg(test)]
+mod step5_tests;
+mod svg_shapes;
+mod table_fc;
+mod table_widths;
+#[cfg(test)]
+mod tests;
+mod tree;
+
+pub use block_fc::{
+    FontContext, layout_block_box, layout_block_box_cached, layout_box_tree,
+    layout_box_tree_with_fonts,
+};
+pub(crate) use build::build_box_tree_with_resources;
+pub use build::{PseudoStyleMap, build_box_tree, build_box_tree_with_pseudos};
+pub use cache::{
+    CachedBoxTree, CachedFragment, FragmentCache, is_relayout_boundary, layout_box_tree_cached,
+    mark_box_dirty,
+};
+pub use damage::{StyleDamage, compute_style_damage};
+pub use fc::{
+    AvailableSize, ConstraintSpace, FloatRect, FloatSide, FloatSpace, Fragment, PlacedChild,
+    SizingMode, fragment_to_layout_tree,
+};
+pub use inline_fc::layout_inline_box;
+#[cfg(test)]
+pub use positioned_fc::{resolve_sticky_offset_y, transformed_visual_bounds};
+#[cfg(test)]
+pub use replaced_fc::compute_object_fit_rect;
+pub use tree::{BoxId, BoxKind, BoxTree, FormattingContext, LayoutBoxNode, PseudoKind};

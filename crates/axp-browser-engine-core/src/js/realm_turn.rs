@@ -47,6 +47,9 @@ impl FrameJsRealm {
         if let Some(ft) = self.pending_frame_tree.take() {
             bridge.frame_tree = ft;
         }
+        if let Some(res) = self.pending_layout_resources.take() {
+            bridge.layout_resources = res;
+        }
         let shared = Rc::new(RefCell::new(bridge));
         let loader = ImportMapModuleLoader::new(base_url.map(str::to_owned));
         loader.set_async_mode(true);

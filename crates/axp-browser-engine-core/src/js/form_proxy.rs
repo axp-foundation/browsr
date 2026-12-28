@@ -3,13 +3,15 @@
 //! past names map.
 
 use std::any::Any;
+use std::cell::RefCell;
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use ecmar::{EcmaResult, Handle, HostCollection, HostData, JsValue, Vm};
 
-use crate::js::ecmar_rt::{get_vm_data, get_vm_data_mut, set_vm_data};
 use crate::js::element::{ElementHandle, make_element_object};
 use crate::js::focus_forms::{
     collect_form_named_elements, collect_listed_form_controls, find_form_owner_slot,
@@ -20,31 +22,25 @@ use crate::js::live_collections::{
     LiveCollectionKind, LiveCollectionSpec, make_live_collection_proxy,
 };
 
-const MAX_FORM_NAMED_CACHE_ENTRIES: usize = 128;
-
 #[derive(Clone)]
 enum CachedNamedMatch {
-    Single(ElementHandle),
+    Single {
+        el: ElementHandle,
+        past_recorded: bool,
+    },
     Multiple,
 }
 
-struct CachedFormEntry {
+struct FormNamedState {
     epoch: u64,
     named: HashMap<String, CachedNamedMatch>,
-}
-
-#[derive(Default)]
-struct FormNamedCache {
-    entries: HashMap<(Option<u32>, u32, u32), CachedFormEntry>,
-}
-
-#[derive(Default)]
-struct FormPastNames {
-    entries: HashMap<(Option<u32>, u32, u32), HashMap<String, ElementHandle>>,
+    past_names: HashMap<String, ElementHandle>,
 }
 
 struct FormHostCollection {
     form: ElementHandle,
+    epoch_src: Arc<AtomicU64>,
+    cache: RefCell<FormNamedState>,
 }
 
 impl HostData for FormHostCollection {
@@ -91,7 +87,12 @@ impl HostCollection for FormHostCollection {
     }
 
     fn has_named_properties(&self) -> bool {
-        true
+        let cur_epoch = self.epoch_src.load(Ordering::Relaxed);
+        let state = self.cache.borrow();
+        if state.epoch != cur_epoch {
+            return true;
+        }
+        !state.named.is_empty() || !state.past_names.is_empty()
     }
 
     fn named_writable(&self) -> bool {
@@ -123,12 +124,8 @@ impl HostCollection for FormHostCollection {
     }
 
     fn get_named(&self, vm: &mut Vm, _this: Handle, name: &str) -> EcmaResult<Option<JsValue>> {
-        resolve_named_form_value(vm, &self.form, name)
+        self.resolve_named(vm, name)
     }
-}
-
-fn form_key(h: &ElementHandle) -> (Option<u32>, u32, u32) {
-    (h.doc_id, h.slot, h.generation)
 }
 
 fn insert_named_match(
@@ -138,7 +135,10 @@ fn insert_named_match(
 ) {
     match map.entry(key) {
         Entry::Vacant(v) => {
-            v.insert(CachedNamedMatch::Single(el.clone()));
+            v.insert(CachedNamedMatch::Single {
+                el: el.clone(),
+                past_recorded: false,
+            });
         }
         Entry::Occupied(mut o) => {
             o.insert(CachedNamedMatch::Multiple);
@@ -163,127 +163,105 @@ fn build_form_named_map(
     map
 }
 
-fn ensure_form_named_cache(vm: &mut Vm, form: &ElementHandle, epoch: u64) -> EcmaResult<()> {
-    let key = form_key(form);
-    let named = with_doc_dom(vm, form.doc_id, |state| {
-        build_form_named_map(&state.dom, form)
-    })?;
-    if let Some(cache) = get_vm_data_mut::<FormNamedCache>(vm) {
-        if cache.entries.len() >= MAX_FORM_NAMED_CACHE_ENTRIES && !cache.entries.contains_key(&key)
-        {
-            cache.entries.clear();
+fn same_element_handle(a: &ElementHandle, b: &ElementHandle) -> bool {
+    a.doc_id == b.doc_id && a.slot == b.slot && a.generation == b.generation
+}
+
+enum NamedLookupOutcome {
+    HitSingle(ElementHandle),
+    HitMultiple,
+    CheckPast(ElementHandle),
+    Miss,
+}
+
+impl FormHostCollection {
+    fn ensure_cache_fresh(&self, vm: &mut Vm, cur_epoch: u64) -> EcmaResult<()> {
+        if self.cache.borrow().epoch == cur_epoch {
+            return Ok(());
         }
-        cache.entries.insert(key, CachedFormEntry { epoch, named });
-    } else {
-        let mut entries = HashMap::new();
-        entries.insert(key, CachedFormEntry { epoch, named });
-        set_vm_data(vm, FormNamedCache { entries });
+        let (fresh_epoch, named) = with_doc_dom(vm, self.form.doc_id, |state| {
+            (
+                state.dom.form_named_epoch(),
+                build_form_named_map(&state.dom, &self.form),
+            )
+        })?;
+        let mut cache = self.cache.borrow_mut();
+        cache.epoch = fresh_epoch;
+        cache.named = named;
+        Ok(())
     }
-    Ok(())
-}
 
-fn has_past_name_entry(vm: &Vm, form: &ElementHandle, name: &str, el: &ElementHandle) -> bool {
-    get_vm_data::<FormPastNames>(vm)
-        .and_then(|m| m.entries.get(&form_key(form)))
-        .and_then(|inner| inner.get(name))
-        .is_some_and(|saved| {
-            saved.doc_id == el.doc_id && saved.slot == el.slot && saved.generation == el.generation
-        })
-}
-
-fn record_past_name(vm: &mut Vm, form: &ElementHandle, name: &str, el: ElementHandle) {
-    if let Some(map) = get_vm_data_mut::<FormPastNames>(vm) {
-        map.entries
-            .entry(form_key(form))
-            .or_default()
-            .insert(name.to_owned(), el);
-    } else {
-        let mut inner = HashMap::new();
-        inner.insert(name.to_owned(), el);
-        let mut outer = HashMap::new();
-        outer.insert(form_key(form), inner);
-        set_vm_data(vm, FormPastNames { entries: outer });
-    }
-}
-
-fn lookup_past_name(
-    vm: &Vm,
-    form: &ElementHandle,
-    name: &str,
-) -> EcmaResult<Option<ElementHandle>> {
-    let Some(saved) = get_vm_data::<FormPastNames>(vm)
-        .and_then(|m| m.entries.get(&form_key(form)))
-        .and_then(|inner| inner.get(name))
-        .cloned()
-    else {
-        return Ok(None);
-    };
-    let still_valid = with_doc_dom(vm, form.doc_id, |state| {
-        if state
-            .dom
-            .get_checked(saved.slot, saved.generation)
-            .is_none()
-        {
-            return false;
-        }
-        is_form_named_element(&state.dom, saved.slot)
-            && find_form_owner_slot(&state.dom, saved.slot) == Some(form.slot)
-    })?;
-    Ok(still_valid.then_some(saved))
-}
-
-fn resolve_named_form_value(
-    vm: &mut Vm,
-    form: &ElementHandle,
-    prop: &str,
-) -> EcmaResult<Option<JsValue>> {
-    if prop.is_empty() {
-        return Ok(None);
-    }
-    let key = form_key(form);
-    let epoch = with_doc_dom(vm, form.doc_id, |state| state.dom.form_named_epoch())?;
-    let hit = if let Some(cache) = get_vm_data::<FormNamedCache>(vm)
-        && let Some(entry) = cache.entries.get(&key)
-        && entry.epoch == epoch
-    {
-        if entry.named.is_empty() {
-            None
-        } else {
-            entry.named.get(prop).cloned()
-        }
-    } else {
-        ensure_form_named_cache(vm, form, epoch)?;
-        get_vm_data::<FormNamedCache>(vm)
-            .and_then(|c| c.entries.get(&key))
-            .and_then(|e| {
-                if e.named.is_empty() {
-                    None
-                } else {
-                    e.named.get(prop).cloned()
+    fn lookup_cached(&self, prop: &str) -> NamedLookupOutcome {
+        let mut cache = self.cache.borrow_mut();
+        if let Some(entry) = cache.named.get_mut(prop) {
+            return match entry {
+                CachedNamedMatch::Single { el, past_recorded } => {
+                    let only = el.clone();
+                    let need_record = !*past_recorded;
+                    if need_record {
+                        *past_recorded = true;
+                        let matches_saved = cache
+                            .past_names
+                            .get(prop)
+                            .is_some_and(|saved| same_element_handle(saved, &only));
+                        if !matches_saved {
+                            cache.past_names.insert(prop.to_owned(), only.clone());
+                        }
+                    }
+                    NamedLookupOutcome::HitSingle(only)
                 }
-            })
-    };
-    match hit {
-        None => match lookup_past_name(vm, form, prop)? {
-            Some(past) => Ok(Some(JsValue::from_handle(make_element_object(past, vm)?))),
-            None => Ok(None),
-        },
-        Some(CachedNamedMatch::Single(only)) => {
-            if !has_past_name_entry(vm, form, prop, &only) {
-                record_past_name(vm, form, prop, only.clone());
-            }
-            Ok(Some(JsValue::from_handle(make_element_object(only, vm)?)))
+                CachedNamedMatch::Multiple => NamedLookupOutcome::HitMultiple,
+            };
         }
-        Some(CachedNamedMatch::Multiple) => {
-            let spec = LiveCollectionSpec::new(
-                form.doc_id,
-                form.slot,
-                form.generation,
-                LiveCollectionKind::FormNamedControls(prop.to_owned()),
-            );
-            Ok(Some(JsValue::from_handle(make_live_collection_proxy(
-                vm, spec,
-            )?)))
+        if cache.past_names.is_empty() {
+            return NamedLookupOutcome::Miss;
+        }
+        match cache.past_names.get(prop) {
+            Some(saved) => NamedLookupOutcome::CheckPast(saved.clone()),
+            None => NamedLookupOutcome::Miss,
+        }
+    }
+
+    fn resolve_named(&self, vm: &mut Vm, prop: &str) -> EcmaResult<Option<JsValue>> {
+        if prop.is_empty() {
+            return Ok(None);
+        }
+        let cur_epoch = self.epoch_src.load(Ordering::Relaxed);
+        self.ensure_cache_fresh(vm, cur_epoch)?;
+        match self.lookup_cached(prop) {
+            NamedLookupOutcome::Miss => Ok(None),
+            NamedLookupOutcome::CheckPast(saved) => {
+                let still_valid = with_doc_dom(vm, self.form.doc_id, |state| {
+                    if state
+                        .dom
+                        .get_checked(saved.slot, saved.generation)
+                        .is_none()
+                    {
+                        return false;
+                    }
+                    is_form_named_element(&state.dom, saved.slot)
+                        && find_form_owner_slot(&state.dom, saved.slot) == Some(self.form.slot)
+                })?;
+                if still_valid {
+                    Ok(Some(JsValue::from_handle(make_element_object(saved, vm)?)))
+                } else {
+                    Ok(None)
+                }
+            }
+            NamedLookupOutcome::HitSingle(only) => {
+                Ok(Some(JsValue::from_handle(make_element_object(only, vm)?)))
+            }
+            NamedLookupOutcome::HitMultiple => {
+                let spec = LiveCollectionSpec::new(
+                    self.form.doc_id,
+                    self.form.slot,
+                    self.form.generation,
+                    LiveCollectionKind::FormNamedControls(prop.to_owned()),
+                );
+                Ok(Some(JsValue::from_handle(make_live_collection_proxy(
+                    vm, spec,
+                )?)))
+            }
         }
     }
 }
@@ -294,12 +272,28 @@ pub(crate) fn attach_form_host_collection(
     target: Handle,
     form: ElementHandle,
 ) -> EcmaResult<()> {
-    let coll: Rc<dyn HostCollection> = Rc::new(FormHostCollection { form });
+    let (epoch, epoch_src, named) = with_doc_dom(vm, form.doc_id, |state| {
+        (
+            state.dom.form_named_epoch(),
+            state.dom.form_named_epoch_handle(),
+            build_form_named_map(&state.dom, &form),
+        )
+    })?;
+    let coll: Rc<dyn HostCollection> = Rc::new(FormHostCollection {
+        form,
+        epoch_src,
+        cache: RefCell::new(FormNamedState {
+            epoch,
+            named,
+            past_names: HashMap::new(),
+        }),
+    });
     vm.set_host_collection(target, coll)
 }
 
 #[cfg(test)]
 mod tests {
+    use super::*;
     use crate::dom::parse_html_chunked;
     use crate::js::{FetchCacheMap, FrameJsRealm, JsLimits};
 
@@ -397,6 +391,88 @@ mod tests {
         assert_eq!(
             eval_out(html, script),
             "2|k  k m|k  k m|k||0,1;C D|2;1,true,false,true,SyntaxError;true,true,true;2;2,2,true"
+        );
+    }
+
+    #[test]
+    fn form_without_named_controls_reports_no_named_properties_and_supports_expando() {
+        let html = r#"<!doctype html><body><form id=f></form><div id=out></div></body>"#;
+        let script = r#"
+            var f = document.getElementById('f');
+            f.expando = 42;
+            var r1 = f.expando;
+            f.expando = 'ok';
+            var r2 = f.expando;
+            var inp = document.createElement('input');
+            inp.name = 'late';
+            f.appendChild(inp);
+            var r3 = f.late === inp;
+            var r4 = f.expando;
+            f.removeChild(inp);
+            var r5 = f.late === undefined;
+            document.getElementById('out').textContent = [r1, r2, r3, r4, r5].join(',');
+        "#;
+        assert_eq!(eval_out(html, script), "42,ok,true,ok,true");
+
+        let dom = parse_html_chunked(html);
+        let form_slot = dom
+            .iter_slots()
+            .find(|s| s.attr("id") == Some("f"))
+            .expect("form slot");
+        let epoch_src = dom.form_named_epoch_handle();
+        let coll = FormHostCollection {
+            form: ElementHandle {
+                doc_id: None,
+                slot: form_slot.slot_index,
+                generation: form_slot.generation,
+            },
+            epoch_src: epoch_src.clone(),
+            cache: RefCell::new(FormNamedState {
+                epoch: dom.form_named_epoch(),
+                named: HashMap::new(),
+                past_names: HashMap::new(),
+            }),
+        };
+        assert!(!coll.has_named_properties());
+        let mut dom_mut = dom;
+        dom_mut.bump_form_named_epoch();
+        assert!(coll.has_named_properties());
+    }
+
+    #[test]
+    fn form_named_cache_handles_radio_list_and_attr_invalidation() {
+        let html = r#"<!doctype html><body>
+            <form id=f>
+                <input name=single value=s1>
+                <input type=radio name=grp value=a>
+                <input type=radio name=grp value=b>
+            </form>
+            <input id=ext name=extCtrl value=e1>
+            <div id=out></div>
+        </body>"#;
+        let script = r#"
+            var f = document.getElementById('f');
+            f.expando = 99;
+            var singleOk = f.single.value === 's1';
+            var grpOk = (f.grp instanceof RadioNodeList) && f.grp.length === 2;
+            var expandoOk = f.expando === 99;
+            var ext = document.getElementById('ext');
+            var beforeExt = f.extCtrl === undefined;
+            ext.setAttribute('form', 'f');
+            var afterExt = f.extCtrl === ext;
+            ext.setAttribute('name', 'extRenamed');
+            var afterRename = f.extRenamed === ext;
+            ext.removeAttribute('form');
+            var afterDetach = f.extRenamed === undefined;
+            f.single.setAttribute('id', 'singleId');
+            var byId = f.singleId === f.single;
+            document.getElementById('out').textContent = [
+                singleOk, grpOk, expandoOk, beforeExt, afterExt, afterRename, afterDetach, byId
+            ].join(',');
+        "#;
+        assert_eq!(
+            eval_out(html, script),
+            "true,true,true,true,true,true,true,true"
         );
     }
 }

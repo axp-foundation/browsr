@@ -219,28 +219,38 @@ pub(crate) fn execute_script_items(
         match item {
             ScriptItem::ImportMap(_) => {}
             ScriptItem::Classic(source) => {
-                let prev_script = shared.try_borrow_mut().ok().and_then(|mut guard| {
-                    let prev = guard.current_script;
-                    let found = guard.dom.iter_slots().find_map(|slot| {
-                        if !slot.tag().is_some_and(|t| t.eq_ignore_ascii_case("script"))
-                            || slot.attr("src").is_some()
-                        {
-                            return None;
-                        }
-                        let ty = slot.attr("type").map(str::trim).unwrap_or("");
-                        if ty.eq_ignore_ascii_case("module") || ty.eq_ignore_ascii_case("importmap")
-                        {
-                            return None;
-                        }
-                        (guard.dom.text_content(slot.slot_index) == *source).then_some((
-                            None,
-                            slot.slot_index,
-                            slot.generation,
-                        ))
-                    });
-                    guard.current_script = found;
-                    prev
-                });
+                let (prev_script, found_script) =
+                    shared
+                        .try_borrow_mut()
+                        .ok()
+                        .map(|mut guard| {
+                            let prev = guard.current_script;
+                            let found =
+                                guard.dom.iter_slots().find_map(|slot| {
+                                    if !slot.tag().is_some_and(|t| t.eq_ignore_ascii_case("script"))
+                                        || slot.attr("src").is_some()
+                                        || slot.script_already_started
+                                    {
+                                        return None;
+                                    }
+                                    let ty = slot.attr("type").map(str::trim).unwrap_or("");
+                                    if ty.eq_ignore_ascii_case("module")
+                                        || ty.eq_ignore_ascii_case("importmap")
+                                    {
+                                        return None;
+                                    }
+                                    (guard.dom.text_content(slot.slot_index) == *source)
+                                        .then_some((None, slot.slot_index, slot.generation))
+                                });
+                            guard.current_script = found;
+                            (prev, found)
+                        })
+                        .unwrap_or((None, None));
+                if let Some((doc_id, slot, generation)) = found_script {
+                    crate::js::dom_extras::mark_inline_script_executed(
+                        vm, doc_id, slot, generation,
+                    );
+                }
                 let eval_res = vm
                     .eval_source(source.strip_prefix('\u{FEFF}').unwrap_or(source))
                     .map_err(|js_err| CoreEngineError::Script(js_err.to_string()));
@@ -331,38 +341,47 @@ fn run_script_items_with_partial(
         .map_err(|js_err| CoreEngineError::Script(js_err.to_string()))
         .and_then(|()| {
             crate::js::stop_timer::with_turn_stop(realm.vm_mut(), limits, |vm| {
-                execute_script_items(
-                    scripts,
-                    &loader,
-                    base_url,
-                    &shared,
-                    vm,
-                    &watchdog,
-                    &mut scripts_executed,
-                )?;
-                if dispatch_dom_content_loaded {
+                set_top_ready_state(&shared, "loading");
+                let exec_res = (|| {
+                    execute_script_items(
+                        scripts,
+                        &loader,
+                        base_url,
+                        &shared,
+                        vm,
+                        &watchdog,
+                        &mut scripts_executed,
+                    )?;
+                    if dispatch_dom_content_loaded {
+                        watchdog.check()?;
+                        set_top_ready_state(&shared, "interactive");
+                        crate::js::dom_constructors::dispatch_dom_content_loaded(vm, None)
+                            .map_err(|js_err| CoreEngineError::Script(js_err.to_string()))?;
+                        drain_all_microtasks_watched(&shared, vm, Some(&watchdog))?;
+                        watchdog.check()?;
+                        set_top_ready_state(&shared, "complete");
+                        dispatch_document_load_event(vm)
+                            .map_err(|js_err| CoreEngineError::Script(js_err.to_string()))?;
+                        drain_all_microtasks_watched(&shared, vm, Some(&watchdog))?;
+                    } else {
+                        set_top_ready_state(&shared, "complete");
+                    }
                     watchdog.check()?;
-                    crate::js::dom_constructors::dispatch_dom_content_loaded(vm, None)
-                        .map_err(|js_err| CoreEngineError::Script(js_err.to_string()))?;
+                    drain_mutation_observers(vm, Some(&watchdog))?;
                     drain_all_microtasks_watched(&shared, vm, Some(&watchdog))?;
                     watchdog.check()?;
-                    dispatch_document_load_event(vm)
-                        .map_err(|js_err| CoreEngineError::Script(js_err.to_string()))?;
+                    drain_animation_frames(vm, Some(&watchdog))?;
                     drain_all_microtasks_watched(&shared, vm, Some(&watchdog))?;
-                }
-                watchdog.check()?;
-                drain_mutation_observers(vm, Some(&watchdog))?;
-                drain_all_microtasks_watched(&shared, vm, Some(&watchdog))?;
-                watchdog.check()?;
-                drain_animation_frames(vm, Some(&watchdog))?;
-                drain_all_microtasks_watched(&shared, vm, Some(&watchdog))?;
-                watchdog.check()?;
-                drain_timers(vm, max_timer_delay_ms, Some(&watchdog))?;
-                drain_all_microtasks_watched(&shared, vm, Some(&watchdog))?;
-                watchdog.check()?;
-                drain_mutation_observers(vm, Some(&watchdog))?;
-                drain_all_microtasks_watched(&shared, vm, Some(&watchdog))?;
-                Ok(())
+                    watchdog.check()?;
+                    drain_timers(vm, max_timer_delay_ms, Some(&watchdog))?;
+                    drain_all_microtasks_watched(&shared, vm, Some(&watchdog))?;
+                    watchdog.check()?;
+                    drain_mutation_observers(vm, Some(&watchdog))?;
+                    drain_all_microtasks_watched(&shared, vm, Some(&watchdog))?;
+                    Ok(())
+                })();
+                set_top_ready_state(&shared, "complete");
+                exec_res
             })
         });
 
@@ -386,6 +405,16 @@ fn run_script_items_with_partial(
         pending_navigation,
         missing_module_urls,
     )
+}
+
+fn set_top_ready_state(shared: &Rc<RefCell<DomBridgeState>>, state: &'static str) {
+    let mut br = shared.borrow_mut();
+    br.doc_meta.ready_states.insert(None, state);
+    br.dom.readiness = match state {
+        "loading" => crate::dom_readiness::DocumentReadiness::Loading,
+        "interactive" => crate::dom_readiness::DocumentReadiness::Interactive,
+        _ => crate::dom_readiness::DocumentReadiness::Complete,
+    };
 }
 
 #[allow(clippy::too_many_arguments)]

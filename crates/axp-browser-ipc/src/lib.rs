@@ -86,6 +86,8 @@ pub use messages::{
     WireRealtimeCommand, WireRealtimeEvent, WireRect, WireRequest, WireResponse,
     WireSubresourceHint,
 };
+#[cfg(feature = "site-replay")]
+pub use messages::{ArchivedWireVisibleBox, WireVisibleBox};
 pub use messages_oopif::{
     ArchivedWireCrossProcessMessage, ArchivedWireOopifRect, WireCrossProcessMessage, WireOopifRect,
 };

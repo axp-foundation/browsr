@@ -72,6 +72,7 @@ enum CsExpr {
 }
 
 /// Extract the basis argument from a CSS `calc-size(<basis>, <expr>)` value.
+#[cfg(test)]
 pub(crate) fn calc_size_basis(raw: &str) -> Option<&str> {
     let trimmed = raw.trim();
     if !trimmed
@@ -90,6 +91,7 @@ pub(crate) fn calc_size_basis(raw: &str) -> Option<&str> {
 /// For keyword bases (`auto`, `min-content`, `max-content`, `fit-content`, `stretch`, `any`),
 /// `size` resolves to `basis_px`. Nested `calc-size()` bases evaluate recursively.
 /// Returns `None` if `raw` is invalid or depends on an unresolved percentage.
+#[cfg(test)]
 pub(crate) fn eval_calc_size(
     raw: &str,
     basis_px: f64,
@@ -111,6 +113,7 @@ pub(crate) fn eval_calc_size(
     result.is_finite().then_some(result)
 }
 
+#[cfg(test)]
 fn eval_cs_basis(raw: &str, basis_px: f64, font_px: f64, root_font_px: f64) -> Option<f64> {
     let t = raw.trim();
     if t.starts_with("calc-size(") {
@@ -126,6 +129,7 @@ fn eval_cs_basis(raw: &str, basis_px: f64, font_px: f64, root_font_px: f64) -> O
     eval_cs_expr(&expr, basis_px)
 }
 
+#[cfg(test)]
 fn eval_cs_expr(expr: &CsExpr, size_px: f64) -> Option<f64> {
     let val = match expr {
         CsExpr::Num(n) | CsExpr::Px(n) => *n,

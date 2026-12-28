@@ -5,10 +5,10 @@ use crate::dom::{NO_NODE, NodeKind, SlabDom};
 use crate::shaping_metrics::VariableAxisConfig;
 use crate::text_shaping::TextDirection;
 
+use super::entry::{LayoutFontResolver, finite_or};
 use super::multicol::{
     ColumnItem, config_from_spec, is_multicol_container, resolve_column_geometry,
 };
-use super::taffy_bridge::{LayoutFontResolver, finite_or};
 use super::taffy_style::{FontRefCache, cached_bundled_font};
 use super::text_measure::{line_height_px, measure_line_width, normalize_whitespace};
 use super::tree::{LayoutTree, Rect};
@@ -253,7 +253,7 @@ fn resolve_line_height<'f>(
         .with_optical_size(px);
     let custom = resolve_font
         .and_then(|r| r(style, text))
-        .and_then(|b| font_cache.get_or_parse(b));
+        .and_then(|(_, b)| font_cache.get_or_parse(b));
     let font_ref = custom.as_ref().or_else(|| cached_bundled_font(style));
     let normal_lh = line_height_px(font_ref, px, axes);
     let lh = style.line_height.resolve_px(px, normal_lh);
@@ -278,7 +278,7 @@ fn measure_word<'f>(
     }
     let custom = resolve_font
         .and_then(|r| r(style, word))
-        .and_then(|b| font_cache.get_or_parse(b));
+        .and_then(|(_, b)| font_cache.get_or_parse(b));
     let font_ref = custom.as_ref().or_else(|| cached_bundled_font(style));
     measure_line_width(font_ref, word, px, axes)
 }

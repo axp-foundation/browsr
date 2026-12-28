@@ -834,12 +834,14 @@ mod tests {
             format!("http://{addr}/start"),
         );
         let endpoints = &host.endpoints;
+        #[allow(clippy::infallible_destructuring_match)]
         let sideband_addr = match endpoints
             .sideband_endpoint
             .clone()
             .expect("tcp sideband endpoint")
         {
             axp_browser_shell::SidebandEndpoint::Tcp(addr) => addr,
+            #[cfg(target_os = "linux")]
             other => panic!("expected tcp sideband endpoint, got {other:?}"),
         };
         let control_endpoint = endpoints
@@ -919,6 +921,7 @@ mod tests {
         let endpoints = &host.endpoints;
         let sideband_addr = match endpoints.sideband_endpoint.clone().expect("sideband") {
             axp_browser_shell::SidebandEndpoint::Tcp(addr) => addr,
+            #[cfg(target_os = "linux")]
             other => panic!("expected tcp sideband endpoint, got {other:?}"),
         };
         let control_endpoint = endpoints.control_endpoint.clone().expect("control");
@@ -2038,8 +2041,10 @@ mod tests {
             bind_desktop_endpoints(DesktopTransportConfig::loopback_tcp())
                 .await
                 .expect("bind");
+        #[allow(clippy::infallible_destructuring_match)]
         let sideband_addr = match endpoints.sideband_endpoint.clone().expect("tcp endpoint") {
             axp_browser_shell::SidebandEndpoint::Tcp(a) => a,
+            #[cfg(target_os = "linux")]
             other => panic!("expected tcp, got {other:?}"),
         };
         let (ctrl_tx, ctrl_rx) = tokio::sync::mpsc::channel(32);

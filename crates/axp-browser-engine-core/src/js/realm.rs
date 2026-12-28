@@ -49,6 +49,7 @@ pub struct FrameJsRealm {
     pub(super) import_map: Arc<ImportMap>,
     pub(super) pending_child_frames: Option<HashMap<u32, ChildFrameDoc>>,
     pub(super) pending_frame_tree: Option<EngineFrameTree>,
+    pub(super) pending_layout_resources: Option<crate::js::doc_layout_cache::LayoutResources>,
     pub(super) pending_font_faces: Option<(u64, Arc<crate::font_face::FontFaceRegistry>)>,
     pub(super) pending_images: Option<(u64, Arc<crate::images::DecodedImageCache>)>,
     raf_mode: RafMode,
@@ -97,6 +98,7 @@ impl FrameJsRealm {
             import_map: Arc::new(ImportMap::new()),
             pending_child_frames: None,
             pending_frame_tree: None,
+            pending_layout_resources: None,
             pending_font_faces: None,
             pending_images: None,
             raf_mode: RafMode::default(),
@@ -116,6 +118,28 @@ impl FrameJsRealm {
     /// Replace the document [`ImportMap`] available to this realm's module loader.
     pub fn set_import_map(&mut self, import_map: Arc<ImportMap>) {
         self.import_map = import_map;
+    }
+
+    /// Update the image and `@font-face` snapshot used by script-driven layout queries.
+    pub(crate) fn set_layout_resources(
+        &mut self,
+        resources: crate::js::doc_layout_cache::LayoutResources,
+    ) {
+        if let Some(bridge) = self.bridge_state.as_ref()
+            && let Ok(mut st) = bridge.try_borrow_mut()
+        {
+            st.layout_resources = resources;
+            return;
+        }
+        self.pending_layout_resources = Some(resources);
+    }
+
+    /// Export a fresh top-document layout snapshot if script layout recomputed during this turn.
+    pub(super) fn take_shared_layout(
+        &mut self,
+    ) -> Option<crate::js::doc_layout_cache::SharedLayoutSnapshot> {
+        let realm = self.realm.as_mut()?;
+        crate::js::doc_layout_cache::take_top_doc_shared_layout(realm.vm_mut())
     }
 
     /// Return whether an [`ecmar::Realm`] has been allocated for this epoch.
@@ -255,7 +279,13 @@ impl FrameJsRealm {
             };
         let mut scripts_executed = 0usize;
         let turn_res = with_turn_stop(realm.vm_mut(), limits, |vm| {
-            execute_script_items(
+            let _ = crate::js::dom_constructors::begin_document_load(vm, None);
+            shared
+                .borrow_mut()
+                .doc_meta
+                .ready_states
+                .insert(None, "loading");
+            let exec_res = execute_script_items(
                 &items,
                 loader,
                 base_url,
@@ -279,7 +309,13 @@ impl FrameJsRealm {
                     max_timer_delay_ms,
                     &watchdog,
                 )
-            })
+            });
+            shared
+                .borrow_mut()
+                .doc_meta
+                .ready_states
+                .insert(None, "complete");
+            exec_res
         });
 
         match self.take_turn_outcome(dom, &mut storage, scripts_executed, false) {
@@ -494,6 +530,9 @@ impl FrameJsRealm {
             })
             .unwrap_or(false);
         let turn_res = with_turn_stop(realm.vm_mut(), limits, |vm| {
+            if let Some((slot, generation)) = current_script {
+                crate::js::dom_extras::mark_inline_script_executed(vm, None, slot, generation);
+            }
             if runs_after_parsing {
                 advance_readiness(vm, None, DocumentReadiness::Interactive)
                     .map_err(|e| CoreEngineError::Script(e.to_string()))?;

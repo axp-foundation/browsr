@@ -41,16 +41,16 @@ pub(super) fn take_turn_state(
     if let Some(lines) = frame.pending_cookie_sync.take() {
         insert_cookie_sync(&mut ls, lines);
     }
-    let font_faces = (!frame.font_faces.faces().is_empty())
-        .then(|| (frame.font_faces_epoch, Arc::new(frame.font_faces.clone())));
     TurnState {
         dom: std::mem::take(&mut frame.dom),
         local_storage: ls,
         session_storage: std::mem::take(&mut frame.session_storage),
         child_frames: std::mem::take(&mut frame.child_frames),
         frame_tree: std::mem::take(&mut frame.frame_tree),
-        font_faces,
-        images: frame.images.clone(),
+        layout_resources: frame.layout_resources(),
+        shared_layout: None,
+        font_faces: None,
+        images: None,
     }
 }
 
@@ -59,19 +59,14 @@ pub(super) fn restore_turn_state(
     local_storage: &mut HashMap<String, String>,
     returned: TurnState,
 ) {
-    (
-        frame.dom,
-        *local_storage,
-        frame.session_storage,
-        frame.child_frames,
-        frame.frame_tree,
-    ) = (
-        returned.dom,
-        returned.local_storage,
-        returned.session_storage,
-        returned.child_frames,
-        returned.frame_tree,
-    );
+    frame.dom = returned.dom;
+    *local_storage = returned.local_storage;
+    frame.session_storage = returned.session_storage;
+    frame.child_frames = returned.child_frames;
+    frame.frame_tree = returned.frame_tree;
+    if returned.shared_layout.is_some() {
+        frame.shared_layout = returned.shared_layout;
+    }
 }
 
 pub(super) fn push_inline_data_script(
@@ -424,14 +419,15 @@ fn queue_dynamic_src_hint(
             sandbox_opaque,
             newly_found,
         );
-    } else if frame
-        .seen_subresource_urls
-        .insert(format!("script:{slot_index}:{generation}:{resolved}"))
-    {
-        newly_found.push(WireSubresourceHint::get(
-            WireSubresourceKind::Script,
+    } else {
+        super::bench_subresources_dynamic::queue_dynamic_script_hint(
+            frame,
+            slot_index,
+            generation,
             src_owned,
-        ));
+            resolved,
+            newly_found,
+        );
     }
 }
 
@@ -659,7 +655,19 @@ pub(super) fn find_selector_text(
             && crate::css::selector_list_matches(dom, slot.slot_index, list)
         {
             let text = match styles {
-                Some(map) => dom.inner_text_with_styles(slot.slot_index, map),
+                Some(map) => {
+                    let rendered = dom.inner_text_with_styles(slot.slot_index, map);
+                    if rendered.is_empty()
+                        && map.get(&slot.slot_index).is_some_and(|s| {
+                            s.display != crate::css::Display::None
+                                && s.visibility == crate::css::Visibility::Hidden
+                        })
+                    {
+                        dom.text_content(slot.slot_index)
+                    } else {
+                        rendered
+                    }
+                }
                 None => dom.inner_text(slot.slot_index),
             };
             return (true, Some(text));
@@ -1091,5 +1099,40 @@ mod tests {
             other => panic!("expected QuerySelectorTextResult, got {other:?}"),
         };
         assert_eq!(after_text.as_deref(), Some("chunk:loaded"));
+    }
+
+    #[test]
+    fn query_selector_text_returns_text_content_for_visibility_hidden_element() {
+        let mut renderer = CoreRenderer::new();
+        let html = r#"<!doctype html><html style="visibility:hidden"><body>
+            <div id="wpt-results-json">{"status":0}</div>
+            <div id="hidden-dn" style="display:none">nope</div>
+        </body></html>"#;
+        let reply = renderer
+            .open_url(1, "https://example.test/vis.html", Some(html), Vec::new())
+            .expect("open page");
+        let frame_id = match reply {
+            RendererToHost::Navigated { frame_id, .. } => frame_id,
+            other => panic!("expected Navigated, got {other:?}"),
+        };
+        let RendererToHost::QuerySelectorTextResult { found, text } = renderer
+            .query_selector_text(frame_id, "#wpt-results-json")
+            .expect("query visibility:hidden")
+        else {
+            panic!("expected QuerySelectorTextResult");
+        };
+        assert!(found);
+        assert_eq!(text.as_deref(), Some(r#"{"status":0}"#));
+        let RendererToHost::QuerySelectorTextResult {
+            found: dn_found,
+            text: dn_text,
+        } = renderer
+            .query_selector_text(frame_id, "#hidden-dn")
+            .expect("query display:none")
+        else {
+            panic!("expected QuerySelectorTextResult");
+        };
+        assert!(dn_found);
+        assert_eq!(dn_text.as_deref(), Some(""));
     }
 }

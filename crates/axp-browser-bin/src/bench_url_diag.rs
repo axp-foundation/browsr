@@ -99,3 +99,87 @@ pub(crate) fn print_timeout_diagnostics(diags: &[FrameTimeoutDiagnostic]) {
         }
     }
 }
+
+/// Visible layout box record emitted by `axp-browser bench-url` under `site-replay`.
+#[cfg(feature = "site-replay")]
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct VisibleBox {
+    /// Deterministic tag path from `body` (e.g. `body>div:nth(0)>h1:nth(0)`).
+    pub path: String,
+    /// Trimmed normalized text snippet (first 60 chars, collapsed whitespace).
+    pub text: String,
+    /// Viewport-relative left edge in CSS pixels, rounded to 1 decimal.
+    pub x: f32,
+    /// Viewport-relative top edge in CSS pixels, rounded to 1 decimal.
+    pub y: f32,
+    /// Box width in CSS pixels, rounded to 1 decimal.
+    pub w: f32,
+    /// Box height in CSS pixels, rounded to 1 decimal.
+    pub h: f32,
+}
+
+/// Query visible layout boxes touching the first two `1280x720` screens.
+#[cfg(feature = "site-replay")]
+pub(crate) async fn collect_visible_boxes(
+    adapter: &SocketPairAdapter,
+    frame_id: u64,
+) -> Vec<VisibleBox> {
+    adapter
+        .query_visible_boxes(frame_id)
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .map(|b| VisibleBox {
+            path: b.path,
+            text: b.text,
+            x: b.x,
+            y: b.y,
+            w: b.w,
+            h: b.h,
+        })
+        .collect()
+}
+
+/// Capture a 1280x720 PNG screenshot of `frame_id` for `bench-url --screenshot-out`.
+#[cfg(feature = "site-replay")]
+pub(crate) async fn capture_bench_screenshot(
+    adapter: &SocketPairAdapter,
+    frame_id: u64,
+    output: &std::path::Path,
+) -> Result<(), String> {
+    use axp_browser_host::EngineAdapter;
+    use axp_browser_present::{
+        DamageRect, SensitiveReason, SensitiveRect, encode_rgba_png, mask_rgba_for_agent,
+    };
+    const WIDTH: u32 = 1280;
+    const HEIGHT: u32 = 720;
+    const MAX_BYTES: usize = 64 * 1024 * 1024;
+    let mut capture = adapter
+        .capture(frame_id, WIDTH, HEIGHT)
+        .await
+        .map_err(|err| err.to_string())?;
+    let sensitive_rects: Vec<SensitiveRect> = capture
+        .sensitive_rects
+        .iter()
+        .map(|r| SensitiveRect {
+            rect: DamageRect {
+                x: r.x,
+                y: r.y,
+                width: r.width,
+                height: r.height,
+            },
+            reason: SensitiveReason::HostPolicyRule,
+        })
+        .collect();
+    mask_rgba_for_agent(
+        capture.width,
+        capture.height,
+        &mut capture.rgba,
+        &sensitive_rects,
+    )
+    .map_err(|err| err.to_string())?;
+    let png = encode_rgba_png(capture.width, capture.height, &capture.rgba, MAX_BYTES)
+        .map_err(|err| format!("failed to encode PNG: {err}"))?;
+    std::fs::write(output, png)
+        .map_err(|err| format!("failed to write screenshot {}: {err}", output.display()))
+}

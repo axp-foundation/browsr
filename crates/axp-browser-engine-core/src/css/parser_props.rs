@@ -4,7 +4,7 @@ use super::background_props::{
     BackgroundBox, BackgroundImage, BackgroundLayer, BackgroundPosition, BackgroundRepeat,
     BackgroundSize, BorderImageSpec,
 };
-use super::background_props_effects::{parse_clip_path, parse_filter};
+use super::background_props_effects::{parse_clip_path, parse_filter, parse_legacy_clip_rect};
 use super::background_props_fmt::{
     format_background_box, format_background_repeat, format_background_size, format_length_list,
     parse_background_attachment, parse_background_clip, record_bg_longhand, record_bg_position,
@@ -17,10 +17,6 @@ use super::background_props_parse::{
     parse_border_image_slice, parse_border_image_source, parse_border_image_width,
     parse_list_style_image, parse_mask_image, parse_object_fit, parse_object_position,
     parse_single_background_image,
-};
-use super::border_format::{
-    apply_border_property, apply_border_radius_property, apply_outline_property,
-    parse_box_shadows_css,
 };
 use super::color::parse_color_with_current;
 use super::flex_grid::split_top_level_whitespace;
@@ -319,6 +315,9 @@ fn apply_visual_effect_decl(
             } else {
                 style.has_clip_path = v != "none";
             }
+        }
+        "clip" => {
+            style.clip_rect = parse_legacy_clip_rect(v);
         }
         "filter" => {
             if let Some(filters) = parse_filter(raw_value) {
@@ -766,34 +765,7 @@ pub(super) fn apply_font_shorthand(
     }
 }
 
-fn apply_gap5_declaration(
-    style: &mut ComputedStyle,
-    property: &str,
-    v: &str,
-    ctx: &LengthContext,
-) -> bool {
-    if apply_border_property(&mut style.border_sides, property, v, style.color, ctx) {
-        sync_legacy_border_fields(style);
-        return true;
-    }
-    if apply_border_radius_property(&mut style.border_radii, property, v, None, ctx) {
-        style.border_radius = style.border_radii.top_left.rx;
-        return true;
-    }
-    if apply_outline_property(&mut style.outline, property, v, style.color, ctx) {
-        return true;
-    }
-    if property == "box-shadow" {
-        if let Some(shadows) = parse_box_shadows_css(v, style.color, ctx) {
-            style.box_shadow = shadows.first().copied();
-            style.box_shadows = shadows;
-        }
-        return true;
-    }
-    false
-}
-
 /// Synchronize legacy uniform `border_width` / `border_color` fields from authoritative `border_sides`.
 pub(super) use super::parser_edges::{
-    apply_multicol_decl, apply_overscroll_decl, sync_legacy_border_fields,
+    apply_gap5_declaration, apply_multicol_decl, apply_overscroll_decl, sync_legacy_border_fields,
 };

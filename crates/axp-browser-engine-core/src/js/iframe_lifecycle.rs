@@ -48,8 +48,7 @@ fn make_simple_event(vm: &mut Vm, kind: &str, target: JsValue) -> EcmaResult<JsV
 }
 
 fn find_last_ascii_ci(haystack: &str, needle: &str) -> Option<usize> {
-    let h = haystack.as_bytes();
-    let n = needle.as_bytes();
+    let (h, n) = (haystack.as_bytes(), needle.as_bytes());
     if n.is_empty() || h.len() < n.len() {
         return None;
     }
@@ -95,7 +94,6 @@ pub(crate) fn child_doc_open(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> E
         let _ = crate::js::iframe::ensure_child_frame_doc(state, doc_id, slot_gen);
         let child = state.child_frames.get_mut(&doc_id)?;
         child.write_buf.clear();
-        child.loaded = false;
         child.opaque_origin = opaque_origin;
         child.allow_scripts = allow_scripts;
         child.inherited_origin_url = parent_url;
@@ -222,6 +220,9 @@ fn flush_child_doc(vm: &mut Vm, doc_id: u32, is_closing: bool) -> EcmaResult<()>
     let info = with_bridge(vm, |state| {
         let max_bytes = state.limits.max_string_bytes;
         let child = state.child_frames.get_mut(&doc_id)?;
+        if is_closing {
+            child.loaded = true;
+        }
         let html = if is_closing {
             std::mem::take(&mut child.write_buf)
         } else {
@@ -328,10 +329,9 @@ pub(crate) fn child_doc_close(
     this: JsValue,
     _args: &[JsValue],
 ) -> EcmaResult<JsValue> {
-    let Some(doc_id) = read_doc_id(vm, this) else {
-        return Ok(js_undef());
-    };
-    flush_child_doc(vm, doc_id, true)?;
+    if let Some(doc_id) = read_doc_id(vm, this) {
+        flush_child_doc(vm, doc_id, true)?;
+    }
     Ok(js_undef())
 }
 

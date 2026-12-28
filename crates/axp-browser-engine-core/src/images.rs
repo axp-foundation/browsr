@@ -194,7 +194,7 @@ pub struct DecodedImageCache {
 impl std::fmt::Debug for DecodedImageCache {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("DecodedImageCache")
-            .field("entries", &self.entries.len())
+            .field("len", &self.entries.len())
             .field("used_bytes", &self.used_bytes)
             .field("max_bytes", &self.max_bytes)
             .finish()

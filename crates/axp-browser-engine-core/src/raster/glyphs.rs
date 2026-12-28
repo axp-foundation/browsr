@@ -7,6 +7,7 @@ use skrifa::outline::{DrawSettings, OutlinePen};
 use skrifa::{FontRef, GlyphId, MetadataProvider};
 use vello_cpu::kurbo::BezPath;
 
+use crate::opentype_cache::prepared_font_meta_for_ref;
 use crate::opentype_shaper::PositionedGlyph;
 use crate::shaping_metrics::VariableAxisConfig;
 
@@ -68,7 +69,7 @@ pub(super) fn append_text_run_advancing_with_fallback(
     let size = Size::new(font_px);
     let primary_loc = axes.skrifa_location(font);
     let location = LocationRef::from(&primary_loc);
-    let charmap = font.charmap();
+    let meta = prepared_font_meta_for_ref(font);
     let fallback_advance = f64::from(font_px) * 0.5;
 
     let mut pen_x = start_x;
@@ -84,10 +85,11 @@ pub(super) fn append_text_run_advancing_with_fallback(
         } else {
             ch
         };
-        let (drew, adv) = if let Some(glyph_id) = charmap.map(ch).filter(|g| g.to_u32() != 0) {
+        let primary_gid = meta.map_char(font, ch);
+        let (drew, adv) = if primary_gid.to_u32() != 0 {
             draw_glyph_and_advance(
                 font,
-                glyph_id,
+                primary_gid,
                 size,
                 location,
                 pen_x,
@@ -97,7 +99,8 @@ pub(super) fn append_text_run_advancing_with_fallback(
             )
         } else if let Some(fb_bytes) = resolve_fallback(ch)
             && let Ok(fb_font) = FontRef::from_index(&fb_bytes, 0)
-            && let Some(fb_gid) = fb_font.charmap().map(ch).filter(|g| g.to_u32() != 0)
+            && let Some(fb_gid) = Some(prepared_font_meta_for_ref(&fb_font).map_char(&fb_font, ch))
+                .filter(|g| g.to_u32() != 0)
         {
             let fb_loc = axes.skrifa_location(&fb_font);
             draw_glyph_and_advance(

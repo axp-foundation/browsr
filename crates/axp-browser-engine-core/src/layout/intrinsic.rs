@@ -4,14 +4,12 @@
 use crate::dom::NodeSlot;
 use crate::images::DecodedImageCache;
 
-use super::taffy_bridge::{
+use super::entry::{
     DEFAULT_AUDIO_HEIGHT, DEFAULT_AUDIO_WIDTH, DEFAULT_IFRAME_HEIGHT, DEFAULT_IFRAME_WIDTH,
     DEFAULT_VIDEO_HEIGHT, DEFAULT_VIDEO_WIDTH,
 };
 
-/// Width of a replaced element without natural dimensions.
 const DEFAULT_REPLACED_WIDTH: f32 = 300.0;
-/// Height of a replaced element without natural dimensions.
 const DEFAULT_REPLACED_HEIGHT: f32 = 150.0;
 
 /// Natural dimensions of a replaced element. A missing part means the element has none.
@@ -37,133 +35,6 @@ impl NaturalSize {
             ratio: ratio_of(width, height),
             ..Self::fixed(width, height)
         }
-    }
-
-    /// Content size when CSS leaves both dimensions `auto`.
-    pub(super) fn default_content_size(self, available_width: f32) -> (f32, f32) {
-        let width = self
-            .width
-            .unwrap_or_else(|| match (self.height, self.ratio) {
-                (Some(height), Some(ratio)) => height * ratio,
-                (None, Some(_)) => available_width.max(0.0),
-                (_, None) => DEFAULT_REPLACED_WIDTH,
-            });
-        let height = match (self.height, self.ratio) {
-            (Some(height), _) => height,
-            (None, Some(ratio)) => width / ratio,
-            (None, None) => DEFAULT_REPLACED_HEIGHT,
-        };
-        (width, height)
-    }
-
-    /// Compute `taffy::Dimension` width for a replaced element with `width: auto`.
-    pub(super) fn auto_taffy_width(
-        self,
-        style: &crate::css::ComputedStyle,
-        calc: &mut super::layout_arena::CalcTable,
-    ) -> taffy::Dimension {
-        use super::taffy_bridge::finite_or;
-        use super::taffy_style::{BoxInsets, content_to_style_px, used_ratio};
-        use crate::css::{Length, Position};
-        let has_ratio = used_ratio(style, Some(self)).is_some();
-        if has_ratio && style.height != Length::Auto {
-            return taffy::Dimension::auto();
-        }
-        if has_ratio && self.width.is_none() && self.height.is_none() {
-            let is_abs = matches!(style.position, Position::Absolute | Position::Fixed);
-            if is_abs {
-                let margin_x = finite_or(style.margin.left, 0.0).max(0.0)
-                    + finite_or(style.margin.right, 0.0).max(0.0);
-                let mut extra = if style.border_box_sizing {
-                    margin_x
-                } else {
-                    margin_x + BoxInsets::of(style).x
-                };
-                let mut pct = 100.0_f32;
-                if style.left != Length::Auto && style.right != Length::Auto {
-                    for inset in [style.left, style.right] {
-                        match inset {
-                            Length::Px(px) => extra += finite_or(px, 0.0),
-                            Length::Percent(p) => pct -= finite_or(p, 0.0),
-                            Length::Calc { px, pct: p } => {
-                                extra += finite_or(px, 0.0);
-                                pct -= finite_or(p, 0.0);
-                            }
-                            _ => return taffy::Dimension::auto(),
-                        }
-                    }
-                }
-                if extra > 0.0 || (pct - 100.0).abs() > f32::EPSILON {
-                    return taffy::Dimension::calc(calc.insert(-extra, pct, true));
-                }
-            }
-            return taffy::Dimension::percent(1.0);
-        }
-        let (width, _) = self.default_content_size(0.0);
-        taffy::Dimension::length(content_to_style_px(width, BoxInsets::of(style).x, style))
-    }
-
-    /// Resolve content `(width, height)` under CSS 2.1 §10.4 min/max constraints when both
-    /// `width` and `height` are `auto` and the replaced element has intrinsic dimensions and ratio.
-    pub(super) fn resolve_minmax_content_size(
-        self,
-        style: &crate::css::ComputedStyle,
-        insets: super::taffy_style::BoxInsets,
-    ) -> Option<(f32, f32)> {
-        if style.width != crate::css::Length::Auto || style.height != crate::css::Length::Auto {
-            return None;
-        }
-        let (w, h) = (self.width?, self.height?);
-        let _ = self.ratio?;
-        if w <= 0.0 || h <= 0.0 {
-            return None;
-        }
-        let content_limit = |len: crate::css::Length, inset: f32| match len {
-            crate::css::Length::Px(px) if px.is_finite() => Some(if style.border_box_sizing {
-                (px - inset).max(0.0)
-            } else {
-                px.max(0.0)
-            }),
-            _ => None,
-        };
-        let min_w = content_limit(style.min_width, insets.x);
-        let max_w = content_limit(style.max_width, insets.x);
-        let min_h = content_limit(style.min_height, insets.y);
-        let max_h = content_limit(style.max_height, insets.y);
-        if min_w.is_none() && max_w.is_none() && min_h.is_none() && max_h.is_none() {
-            return None;
-        }
-        let max_w_v = max_w.unwrap_or(f32::INFINITY);
-        let max_h_v = max_h.unwrap_or(f32::INFINITY);
-        let min_w_v = min_w.unwrap_or(0.0).max(0.0);
-        let min_h_v = min_h.unwrap_or(0.0).max(0.0);
-        let (rw, rh) = match (w > max_w_v, w < min_w_v, h > max_h_v, h < min_h_v) {
-            (true, false, false, false) => (max_w_v, (max_w_v * h / w).max(min_h_v)),
-            (false, true, false, false) => (min_w_v, (min_w_v * h / w).min(max_h_v)),
-            (false, false, true, false) => ((max_h_v * w / h).max(min_w_v), max_h_v),
-            (false, false, false, true) => ((min_h_v * w / h).min(max_w_v), min_h_v),
-            (true, false, true, false) => {
-                if max_w_v / w <= max_h_v / h {
-                    (max_w_v, (max_w_v * h / w).max(min_h_v))
-                } else {
-                    ((max_h_v * w / h).max(min_w_v), max_h_v)
-                }
-            }
-            (false, true, false, true) => {
-                if min_w_v / w <= min_h_v / h {
-                    ((min_h_v * w / h).min(max_w_v), min_h_v)
-                } else {
-                    (min_w_v, (min_w_v * h / w).min(max_h_v))
-                }
-            }
-            (false, true, true, false) => (min_w_v, max_h_v),
-            (true, false, false, true) => (max_w_v, min_h_v),
-            _ => (w, h),
-        };
-        Some((
-            super::taffy_style::content_to_style_px(rw.max(0.0), insets.x, style),
-            super::taffy_style::content_to_style_px(rh.max(0.0), insets.y, style),
-        ))
     }
 }
 
@@ -477,52 +348,6 @@ mod tests {
         assert_eq!(
             raster_data_url_natural_size(png),
             Some(NaturalSize::with_ratio(200.0, 150.0))
-        );
-    }
-
-    #[test]
-    fn css21_minmax_table_resolves_replaced_with_ratio() {
-        let nat = NaturalSize::with_ratio(200.0, 150.0);
-        let insets = super::super::taffy_style::BoxInsets { x: 0.0, y: 0.0 };
-        let case = |min_w, max_w, min_h, max_h| {
-            let mut s = crate::css::ComputedStyle::default();
-            if let Some(v) = min_w {
-                s.min_width = crate::css::Length::Px(v);
-            }
-            if let Some(v) = max_w {
-                s.max_width = crate::css::Length::Px(v);
-            }
-            if let Some(v) = min_h {
-                s.min_height = crate::css::Length::Px(v);
-            }
-            if let Some(v) = max_h {
-                s.max_height = crate::css::Length::Px(v);
-            }
-            nat.resolve_minmax_content_size(&s, insets)
-        };
-        assert_eq!(
-            case(None, Some(160.0), None, Some(135.0)),
-            Some((160.0, 120.0))
-        );
-        assert_eq!(
-            case(None, Some(180.0), None, Some(120.0)),
-            Some((160.0, 120.0))
-        );
-        assert_eq!(
-            case(Some(240.0), None, Some(165.0), None),
-            Some((240.0, 180.0))
-        );
-        assert_eq!(
-            case(Some(220.0), None, Some(180.0), None),
-            Some((240.0, 180.0))
-        );
-        assert_eq!(
-            case(Some(220.0), None, None, Some(130.0)),
-            Some((220.0, 130.0))
-        );
-        assert_eq!(
-            case(None, Some(180.0), Some(165.0), None),
-            Some((180.0, 165.0))
         );
     }
 }

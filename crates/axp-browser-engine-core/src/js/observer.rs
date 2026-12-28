@@ -39,6 +39,8 @@ pub(crate) struct MutationRecordData {
     pub(crate) attribute_name: Option<String>,
     pub(crate) added_nodes: Vec<ElementHandle>,
     pub(crate) removed_nodes: Vec<ElementHandle>,
+    pub(crate) previous_sibling: Option<ElementHandle>,
+    pub(crate) next_sibling: Option<ElementHandle>,
 }
 
 /// One registered `MutationObserver` instance.
@@ -637,6 +639,8 @@ pub(crate) fn record_attribute_mutation(vm: &mut Vm, target: ElementHandle, attr
             attribute_name: Some(attr_name.to_ascii_lowercase()),
             added_nodes: Vec::new(),
             removed_nodes: Vec::new(),
+            previous_sibling: None,
+            next_sibling: None,
         },
     );
 }
@@ -648,6 +652,18 @@ pub(crate) fn record_child_list_mutation(
     added_nodes: Vec<ElementHandle>,
     removed_nodes: Vec<ElementHandle>,
 ) {
+    record_child_list_mutation_with_siblings(vm, parent, added_nodes, removed_nodes, None, None);
+}
+
+/// Record a `"childList"` mutation on `parent` with optional `previousSibling` / `nextSibling`.
+pub(crate) fn record_child_list_mutation_with_siblings(
+    vm: &mut Vm,
+    parent: ElementHandle,
+    added_nodes: Vec<ElementHandle>,
+    removed_nodes: Vec<ElementHandle>,
+    previous_sibling: Option<ElementHandle>,
+    next_sibling: Option<ElementHandle>,
+) {
     record_mutation(
         vm,
         MutationRecordData {
@@ -656,6 +672,8 @@ pub(crate) fn record_child_list_mutation(
             attribute_name: None,
             added_nodes,
             removed_nodes,
+            previous_sibling,
+            next_sibling,
         },
     );
 }
@@ -686,6 +704,16 @@ fn build_record_array(vm: &mut Vm, records: Vec<MutationRecordData>) -> EcmaResu
         define_readonly_prop(vm, obj, "attributeName", attr_val)?;
         define_readonly_prop(vm, obj, "addedNodes", JsValue::from_handle(added))?;
         define_readonly_prop(vm, obj, "removedNodes", JsValue::from_handle(removed))?;
+        let prev_val = match rec.previous_sibling {
+            Some(h) => JsValue::from_handle(make_element_object(h, vm)?),
+            None => js_null(),
+        };
+        let next_val = match rec.next_sibling {
+            Some(h) => JsValue::from_handle(make_element_object(h, vm)?),
+            None => js_null(),
+        };
+        define_readonly_prop(vm, obj, "previousSibling", prev_val)?;
+        define_readonly_prop(vm, obj, "nextSibling", next_val)?;
         items.push(JsValue::from_handle(obj));
     }
     Ok(JsValue::from_handle(alloc_array(vm, items)?))

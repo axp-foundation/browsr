@@ -7,15 +7,16 @@ mod glyphs;
 mod image_filters;
 mod image_paint;
 mod inline_paint;
+mod mask_paint;
+mod projection;
 mod scaled;
 mod text_paint;
 mod transform_paint;
 
-#[cfg(test)]
-pub(crate) use backend::render_rgba_with_text_font_resolver;
+pub(crate) use backend::render_boxes_rgba;
 pub use backend::{
     MAX_CAPTURE_BYTES, MAX_CAPTURE_DIM, PaintContext, RasterFrame, render_rgba_with_resources,
 };
-pub(crate) use backend::{is_on_screen, render_boxes_rgba};
+pub(crate) use projection::is_on_screen;
 pub use scaled::render_rgba_with_resources_scaled;
 pub(crate) use scaled::render_rgba_with_text_font_resolver_inner;

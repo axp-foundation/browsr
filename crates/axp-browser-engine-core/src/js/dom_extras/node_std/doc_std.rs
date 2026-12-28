@@ -12,9 +12,7 @@ use crate::js::ecmar_rt::{
     get_vm_data, get_vm_data_mut, js_bool, js_null, js_num, js_str, js_undef, range_error,
     set_prop, set_vm_data, throw_dom_exception, type_error,
 };
-use crate::js::element::{
-    ElementHandle, is_ancestor_or_too_deep, make_element_object, read_handle_from_value,
-};
+use crate::js::element::{ElementHandle, make_element_object, read_handle_from_value};
 use crate::js::iframe::{ChildFrameDoc, child_window_store_mut, read_doc_id, with_doc_dom};
 use crate::js::web_apis::arg_str_cow;
 
@@ -26,6 +24,30 @@ const SYNTHETIC_DOC_ID_BASE: u32 = 0xC000_0000;
 #[derive(Default)]
 struct DesignModeStore {
     by_doc: HashMap<Option<u32>, bool>,
+}
+
+/// Per-document lifecycle, visibility, charset, and last-modified metadata.
+#[derive(Debug, Default)]
+pub(crate) struct DocMetadata {
+    pub(crate) ready_states: HashMap<Option<u32>, &'static str>,
+    pub(crate) visibility_hidden: HashMap<Option<u32>, bool>,
+    pub(crate) charsets: HashMap<Option<u32>, String>,
+    pub(crate) last_modified: HashMap<Option<u32>, String>,
+}
+
+impl DocMetadata {
+    /// Initialize metadata for a freshly loaded top-level DOM document.
+    pub(crate) fn for_top_dom(dom: &SlabDom, time_origin_ms: f64) -> Self {
+        let mut meta = Self::default();
+        if let Some(cs) = detect_dom_charset(dom) {
+            meta.charsets.insert(None, cs);
+        }
+        meta.last_modified.insert(
+            None,
+            format_unix_last_modified((time_origin_ms / 1000.0).max(0.0) as u64),
+        );
+        meta
+    }
 }
 
 /// Install standard `Document.prototype` members so `document`, `newdoc`,
@@ -285,8 +307,70 @@ fn doc_get_doctype(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<
     }
 }
 
-fn doc_get_utf8(vm: &mut Vm, _this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
-    js_str(vm, "UTF-8")
+/// Normalize an HTML/HTTP charset label to a canonical IANA-style name.
+pub(crate) fn normalize_charset_label(raw: &str) -> String {
+    let trimmed = raw.trim().trim_matches(|c| c == '"' || c == '\'').trim();
+    if trimmed.is_empty() {
+        return "UTF-8".to_owned();
+    }
+    match trimmed.to_ascii_lowercase().as_str() {
+        "utf8" | "utf-8" | "unicode-1-1-utf-8" => "UTF-8".to_owned(),
+        "latin1" | "latin-1" | "iso-8859-1" | "iso8859-1" | "us-ascii" | "ascii" => {
+            "windows-1252".to_owned()
+        }
+        "utf-16" | "utf-16le" => "UTF-16LE".to_owned(),
+        "utf-16be" => "UTF-16BE".to_owned(),
+        "windows-1252" | "cp1252" => "windows-1252".to_owned(),
+        "shift_jis" | "shift-jis" | "sjis" => "Shift_JIS".to_owned(),
+        "euc-jp" => "EUC-JP".to_owned(),
+        "gbk" | "gb2312" => "GBK".to_owned(),
+        _ => trimmed.to_owned(),
+    }
+}
+
+/// Detect document charset from UTF-8 BOM, `<meta charset="...">`, or `<meta http-equiv="content-type">`.
+pub(crate) fn detect_dom_charset(dom: &SlabDom) -> Option<String> {
+    if dom.has_utf8_bom {
+        return Some("UTF-8".to_owned());
+    }
+    for node in dom.iter_slots() {
+        if !node.tag().is_some_and(|t| t.eq_ignore_ascii_case("meta")) {
+            continue;
+        }
+        if let Some(cs) = node.attr("charset")
+            && !cs.trim().is_empty()
+        {
+            return Some(normalize_charset_label(cs));
+        }
+        if node
+            .attr("http-equiv")
+            .is_some_and(|v| v.eq_ignore_ascii_case("content-type"))
+            && let Some(content) = node.attr("content")
+        {
+            for part in content.split(';') {
+                if let Some((k, v)) = part.split_once('=')
+                    && k.trim().eq_ignore_ascii_case("charset")
+                    && !v.trim().is_empty()
+                {
+                    return Some(normalize_charset_label(v));
+                }
+            }
+        }
+    }
+    None
+}
+
+fn doc_get_utf8(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
+    let doc_id = read_doc_id(vm, this);
+    let charset = with_bridge(vm, |state| {
+        state
+            .doc_meta
+            .charsets
+            .get(&doc_id)
+            .cloned()
+            .unwrap_or_else(|| "UTF-8".to_owned())
+    })?;
+    js_str(vm, &charset)
 }
 
 fn doc_get_content_type(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
@@ -302,15 +386,29 @@ fn doc_get_content_type(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaRe
     )
 }
 
-fn doc_get_hidden(_vm: &mut Vm, _this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
-    Ok(js_bool(false))
+fn is_doc_hidden(vm: &Vm, doc_id: Option<u32>) -> EcmaResult<bool> {
+    with_bridge(vm, |state| {
+        state
+            .doc_meta
+            .visibility_hidden
+            .get(&doc_id)
+            .copied()
+            .unwrap_or_else(|| doc_id.is_some_and(|id| id >= SYNTHETIC_DOC_ID_BASE))
+    })
 }
 
-fn doc_get_visibility_state(vm: &mut Vm, _this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
-    js_str(vm, "visible")
+fn doc_get_hidden(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
+    let doc_id = read_doc_id(vm, this);
+    Ok(js_bool(is_doc_hidden(vm, doc_id)?))
 }
 
-fn format_unix_last_modified(secs: u64) -> String {
+fn doc_get_visibility_state(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
+    let doc_id = read_doc_id(vm, this);
+    let hidden = is_doc_hidden(vm, doc_id)?;
+    js_str(vm, if hidden { "hidden" } else { "visible" })
+}
+
+pub(crate) fn format_unix_last_modified(secs: u64) -> String {
     let days_total = (secs / 86_400) as i64;
     let sod = secs % 86_400;
     let hour = sod / 3_600;
@@ -329,11 +427,22 @@ fn format_unix_last_modified(secs: u64) -> String {
     format!("{m:02}/{d:02}/{year:04} {hour:02}:{minute:02}:{second:02}")
 }
 
-fn doc_get_last_modified(vm: &mut Vm, _this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
-    let secs = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs());
-    js_str(vm, &format_unix_last_modified(secs))
+fn doc_get_last_modified(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
+    let doc_id = read_doc_id(vm, this);
+    let cached = with_bridge(vm, |state| {
+        state
+            .doc_meta
+            .last_modified
+            .entry(doc_id)
+            .or_insert_with(|| {
+                let secs = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map_or(0, |d| d.as_secs());
+                format_unix_last_modified(secs)
+            })
+            .clone()
+    })?;
+    js_str(vm, &cached)
 }
 
 fn doc_get_dir(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
@@ -637,70 +746,24 @@ fn doc_create_attribute_ns(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> Ecma
 
 fn doc_replace_children(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
     let doc_id = read_doc_id(vm, this);
-    let mut new_handles = Vec::with_capacity(args.len());
-    for &item in args {
-        let Some(child) = read_handle_from_value(vm, item) else {
-            return Err(throw_dom_exception(
-                vm,
-                "HierarchyRequestError",
-                "Cannot insert Text node as a child of Document.",
-            ));
-        };
-        let adopted = crate::js::dom_ranges::adopt_node_into_doc(vm, item, child, doc_id)?;
-        new_handles.push(adopted);
-    }
-    let outcome = with_doc_dom(vm, doc_id, |state| {
-        let doc_slot = state.dom.document_slot();
-        let mut elem_count = 0usize;
-        let mut doctype_count = 0usize;
-        for child in &new_handles {
-            let Some(node) = state.dom.get_checked(child.slot, child.generation) else {
-                return Err("child node is stale or removed");
-            };
-            if is_ancestor_or_too_deep(&state.dom, child.slot, doc_slot) {
-                return Err("cannot insert an ancestor of Document");
-            }
-            match &node.kind {
-                NodeKind::Text(_) | NodeKind::CDataSection(_) => {
-                    return Err("Cannot insert Text node as a child of Document.");
-                }
-                NodeKind::Element { tag } if tag == "#doctype" => {
-                    doctype_count += 1;
-                }
-                NodeKind::Element { tag } if tag != "#fragment" => {
-                    elem_count += 1;
-                }
-                NodeKind::Document | NodeKind::ShadowRoot(_) => {
-                    return Err("cannot insert Document or ShadowRoot as child");
-                }
-                _ => {}
-            }
+    let doc_handle = with_doc_dom(vm, doc_id, |state| {
+        let slot = state.dom.document_slot();
+        let generation = state.dom.get(slot).map_or(0, |n| n.generation);
+        ElementHandle {
+            slot,
+            generation,
+            doc_id,
         }
-        if elem_count > 1 || doctype_count > 1 {
-            return Err("Only one element and one doctype allowed on Document.");
-        }
-        if let Some(children) = state.dom.get(doc_slot).map(|n| n.children.clone()) {
-            crate::js::focus_forms::notify_ranges_remove_children(
-                vm, &state.dom, doc_id, doc_slot, &children,
-            );
-        }
-        let existing = state.dom.clear_children(doc_slot);
-        let kept_slots: Vec<u32> = new_handles.iter().map(|h| h.slot).collect();
-        let dropped: Vec<u32> = existing
-            .into_iter()
-            .filter(|s| !kept_slots.contains(s))
-            .collect();
-        for child in new_handles {
-            state.dom.append_child(doc_slot, child.slot);
-        }
-        state.dom_mutated = true;
-        Ok((doc_slot, dropped))
     })?;
-    let (doc_slot, dropped) =
-        outcome.map_err(|msg| throw_dom_exception(vm, "HierarchyRequestError", msg))?;
-    if !dropped.is_empty() {
-        crate::js::ecmar_rt::detach_subtrees_tree_group(vm, doc_id, doc_slot, true, &dropped);
-    }
+    crate::js::dom_insert::dom_insert_nodes(
+        vm,
+        this,
+        doc_handle,
+        crate::js::dom_insert::InsertMode::ReplaceChildren,
+        args,
+        true,
+        "replaceChildren",
+    )?;
     Ok(js_undef())
 }
 
@@ -762,5 +825,89 @@ mod tests {
             dom.text_content(div_slot.slot_index),
             "true|10|html|true|true|true|html,head,body,div|true|html,head,body,div|true|html,head,body,div|true|html|HTML|1"
         );
+    }
+
+    #[test]
+    fn document_ready_state_visibility_charset_and_last_modified() {
+        let mut dom = parse_html_chunked(
+            r#"<!doctype html><html><head><meta charset="ISO-8859-1"><script>
+                window.__states = [document.readyState];
+                document.addEventListener("DOMContentLoaded", function () {
+                    window.__states.push(document.readyState);
+                });
+                window.addEventListener("load", function () {
+                    window.__states.push(document.readyState);
+                });
+            </script></head><body><div id="out"></div></body></html>"#,
+        );
+        let outcome = crate::js::execute_document_scripts(&mut dom, JsLimits::default())
+            .expect("run document scripts");
+        assert!(outcome.scripts_executed >= 1);
+        let mut realm = FrameJsRealm::new(1);
+        let cache = crate::js::FetchCacheMap::default();
+        let out = realm
+            .eval_script(
+                &mut dom,
+                r#"
+                var synHtml = document.implementation.createHTMLDocument("t");
+                var parsed = new DOMParser().parseFromString("<r/>", "text/xml");
+                var m1 = document.lastModified;
+                var m2 = document.lastModified;
+                console.log([
+                    document.readyState,
+                    document.hidden,
+                    document.visibilityState,
+                    synHtml.hidden,
+                    synHtml.visibilityState,
+                    parsed.hidden,
+                    parsed.visibilityState,
+                    document.characterSet,
+                    document.charset,
+                    document.inputEncoding,
+                    m1 === m2,
+                    /^\d{2}\/\d{2}\/\d{4} \d{2}:\d{2}:\d{2}$/.test(m1)
+                ].join("|"));
+                "#,
+                JsLimits::default(),
+                Some("https://example.test/"),
+                None,
+                &cache,
+            )
+            .expect("eval doc metadata");
+        assert_eq!(
+            out.console_logs,
+            vec![
+                "complete|false|visible|true|hidden|true|hidden|windows-1252|windows-1252|windows-1252|true|true"
+            ]
+        );
+    }
+
+    #[test]
+    fn document_ready_state_transitions_loading_interactive_complete() {
+        let mut dom = parse_html_chunked(
+            r#"<!doctype html><html><head><script>
+                window.__rs = [document.readyState];
+                document.addEventListener("DOMContentLoaded", function () {
+                    window.__rs.push(document.readyState);
+                });
+                window.addEventListener("load", function () {
+                    window.__rs.push(document.readyState);
+                    console.log(window.__rs.join(">"));
+                });
+            </script></head><body></body></html>"#,
+        );
+        let out = crate::js::execute_document_scripts(&mut dom, JsLimits::default())
+            .expect("run readyState lifecycle");
+        assert_eq!(out.console_logs, vec!["loading>interactive>complete"]);
+    }
+
+    #[test]
+    fn utf8_bom_overrides_meta_charset() {
+        let mut dom = parse_html_chunked(
+            "\u{FEFF}<!doctype html><meta charset=\"windows-1252\"><script>console.log(document.characterSet.toLowerCase());</script>",
+        );
+        let out = crate::js::execute_document_scripts(&mut dom, JsLimits::default())
+            .expect("run bom charset");
+        assert_eq!(out.console_logs, vec!["utf-8"]);
     }
 }

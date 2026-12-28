@@ -82,6 +82,21 @@ impl Rect {
     pub fn to_array(&self) -> [f32; 4] {
         [self.x, self.y, self.width, self.height]
     }
+
+    /// Return the smallest bounding rectangle covering both `self` and `other`.
+    #[must_use]
+    pub fn union(&self, other: &Self) -> Self {
+        let x0 = self.x.min(other.x);
+        let y0 = self.y.min(other.y);
+        let x1 = (self.x + self.width).max(other.x + other.width);
+        let y1 = (self.y + self.height).max(other.y + other.height);
+        Self {
+            x: x0,
+            y: y0,
+            width: (x1 - x0).max(0.0),
+            height: (y1 - y0).max(0.0),
+        }
+    }
 }
 
 /// Stacking layer separating normal flow from top-layer dialogs and popovers.
@@ -124,10 +139,20 @@ pub struct InlineRun {
     pub opacity: f32,
 }
 
+/// Per-line rectangle emitted for an inline element box.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct InlineElementFragment {
+    /// Source DOM element slot index.
+    pub dom_slot: u32,
+    /// Per-line box rectangle relative to the owning `LayoutBox`'s `bounds`.
+    pub rect: Rect,
+}
+
 /// Rare visual paint effects boxed lazily onto [`LayoutBox`].
 ///
 /// Only allocated when at least one of `background_gradient`, `box_shadow`,
-/// non-zero `border_radii`, a non-identity `transform`, or `inline_runs` is present.
+/// non-zero `border_radii`, a non-identity `transform`, `inline_runs`, or
+/// `inline_fragments` is present.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct BoxPaintEffects {
     /// Optional `linear-gradient(...)` background fill.
@@ -144,6 +169,8 @@ pub struct BoxPaintEffects {
     pub transform: Transform2D,
     /// Positioned inline text runs owned by this container box.
     pub inline_runs: Vec<InlineRun>,
+    /// Per-line rectangles for inline elements laid out inside this container box.
+    pub inline_fragments: Vec<InlineElementFragment>,
 }
 
 impl BoxPaintEffects {
@@ -171,6 +198,7 @@ impl BoxPaintEffects {
                 border_radii: style.border_radii,
                 transform: style.transform,
                 inline_runs: Vec::new(),
+                inline_fragments: Vec::new(),
             })
         })
     }
@@ -203,6 +231,8 @@ pub struct LayoutBox {
     pub pointer_events_none: bool,
     /// Whether this box represents a raw text node (excluded from direct hit-test targeting).
     pub is_text: bool,
+    /// Whether this box represents a generated `::before`, `::after`, or `::marker` pseudo-element.
+    pub is_pseudo: bool,
     /// Whether this box is `disabled` or lies inside an `inert` subtree.
     pub inert_or_disabled: bool,
     /// Whether this box holds password or `-webkit-text-security` content requiring redaction.
@@ -292,15 +322,12 @@ impl LayoutBox {
             .map_or(&[], |e| e.inline_runs.as_slice())
     }
 
-    /// Append positioned inline text runs onto this container box.
-    pub(super) fn push_inline_runs(&mut self, runs: Vec<InlineRun>) {
-        if runs.is_empty() {
-            return;
-        }
-        let effects = self
-            .effects
-            .get_or_insert_with(|| Box::new(BoxPaintEffects::default()));
-        effects.inline_runs.extend(runs);
+    /// Return per-line inline element fragments owned by this container box.
+    #[must_use]
+    pub fn inline_fragments(&self) -> &[InlineElementFragment] {
+        self.effects
+            .as_deref()
+            .map_or(&[], |e| e.inline_fragments.as_slice())
     }
 }
 
@@ -321,17 +348,59 @@ pub enum HitTestOutcome {
     Miss,
 }
 
+/// Flat parent-to-child box index built lazily for `scroll_metrics`.
+#[derive(Debug, Clone, Default)]
+pub(super) struct ChildIndex {
+    first_child: Vec<u32>,
+    next_sibling: Vec<u32>,
+}
+
+impl ChildIndex {
+    fn build(boxes: &[LayoutBox], slot_len: usize) -> Self {
+        let mut first_child = vec![ABSENT_BOX_INDEX; slot_len];
+        let mut next_sibling = vec![ABSENT_BOX_INDEX; boxes.len()];
+        for (idx, item) in boxes.iter().enumerate() {
+            let Some(parent) = item.parent_slot else {
+                continue;
+            };
+            let Ok(box_idx) = u32::try_from(idx) else {
+                continue;
+            };
+            if let Some(head) = first_child.get_mut(parent as usize) {
+                next_sibling[idx] = *head;
+                *head = box_idx;
+            }
+        }
+        Self {
+            first_child,
+            next_sibling,
+        }
+    }
+
+    pub(super) fn first_child(&self, parent_slot: u32) -> Option<usize> {
+        let &idx = self.first_child.get(parent_slot as usize)?;
+        (idx != ABSENT_BOX_INDEX).then_some(idx as usize)
+    }
+
+    pub(super) fn next_sibling(&self, box_idx: usize) -> Option<usize> {
+        let &idx = self.next_sibling.get(box_idx)?;
+        (idx != ABSENT_BOX_INDEX).then_some(idx as usize)
+    }
+}
+
 /// Computed layout tree sorted in paint order.
 #[derive(Debug, Clone, Default)]
 pub struct LayoutTree {
     viewport: Viewport,
     boxes: Vec<LayoutBox>,
     by_slot: Vec<u32>,
+    inline_fragments: std::collections::HashMap<u32, Vec<Rect>>,
+    child_index: std::sync::OnceLock<ChildIndex>,
     calc_size_resolved: std::collections::HashMap<(u32, bool), f32>,
 }
 
 impl LayoutTree {
-    pub(super) fn new(viewport: Viewport, boxes: Vec<LayoutBox>, slot_capacity: usize) -> Self {
+    pub(crate) fn new(viewport: Viewport, boxes: Vec<LayoutBox>, slot_capacity: usize) -> Self {
         let max_slot = boxes
             .iter()
             .map(|b| b.slot_index as usize)
@@ -340,7 +409,8 @@ impl LayoutTree {
         let len = slot_capacity.max(max_slot);
         let mut by_slot = vec![ABSENT_BOX_INDEX; len];
         for (idx, b) in boxes.iter().enumerate() {
-            if let Ok(box_idx) = u32::try_from(idx)
+            if !b.is_pseudo
+                && let Ok(box_idx) = u32::try_from(idx)
                 && box_idx != ABSENT_BOX_INDEX
                 && let Some(entry) = by_slot.get_mut(b.slot_index as usize)
             {
@@ -351,11 +421,35 @@ impl LayoutTree {
             viewport,
             boxes,
             by_slot,
+            inline_fragments: std::collections::HashMap::new(),
+            child_index: std::sync::OnceLock::new(),
             calc_size_resolved: std::collections::HashMap::new(),
         }
     }
 
+    pub(super) fn with_inline_fragments(
+        mut self,
+        inline_fragments: std::collections::HashMap<u32, Vec<Rect>>,
+    ) -> Self {
+        self.inline_fragments = inline_fragments;
+        self
+    }
+
+    /// Return the per-line document-space fragments for an inline element `slot_index`.
+    #[must_use]
+    pub fn inline_fragments(&self, slot_index: u32) -> &[Rect] {
+        self.inline_fragments
+            .get(&slot_index)
+            .map_or(&[], Vec::as_slice)
+    }
+
+    pub(super) fn child_index(&self) -> &ChildIndex {
+        self.child_index
+            .get_or_init(|| ChildIndex::build(&self.boxes, self.by_slot.len()))
+    }
+
     /// Attach exact unrounded `calc-size()` resolved pixel values keyed by `(slot, horizontal)`.
+    #[allow(dead_code)]
     pub(super) fn with_calc_size_resolved(
         mut self,
         calc_size_resolved: std::collections::HashMap<(u32, bool), f32>,

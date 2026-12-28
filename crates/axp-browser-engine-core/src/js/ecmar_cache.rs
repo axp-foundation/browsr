@@ -433,16 +433,19 @@ pub(crate) fn set_cache_in_group(vm: &mut Vm, key: WrapperCacheKey, in_group: bo
     }
 }
 
-/// Update `FLAG_IN_GROUP` on the cached entry belonging to `wrapper`.
-pub(crate) fn set_wrapper_in_group(vm: &mut Vm, wrapper: Handle, in_group: bool) {
-    let target = crate::js::element::unwrap_proxy_target(vm, wrapper);
-    let Some(key) = vm
-        .host_data::<crate::js::element::ElementWrapperData>(target)
-        .map(|d| (d.handle.doc_id, d.handle.slot, d.handle.generation))
-    else {
+/// Clear `FLAG_IN_GROUP` on a batch of cached wrapper keys with a single cache borrow.
+pub(crate) fn clear_cache_in_group_batch(vm: &mut Vm, keys: &[WrapperCacheKey]) {
+    if keys.is_empty() {
+        return;
+    }
+    let Some(root) = vm.host_state::<WrapperCacheRoot>().copied() else {
         return;
     };
-    set_cache_in_group(vm, key, in_group);
+    if let Some(cache) = vm.host_data_mut::<EcmarWrapperCache>(root.0) {
+        for key in keys {
+            cache.set_in_group(key, false);
+        }
+    }
 }
 
 /// Return the number of weakly-tracked detached wrapper entries on `vm`.

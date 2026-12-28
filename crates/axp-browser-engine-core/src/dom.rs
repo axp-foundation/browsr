@@ -88,12 +88,18 @@ pub struct NodeSlot {
     pub disabled: bool,
     /// Whether open as a popover (`:popover-open`).
     pub popover_open: bool,
+    /// Live dirty `checked` state written via `HTMLInputElement.prototype.checked`.
+    pub(crate) dirty_checked: Option<bool>,
+    /// Live dirty `selected` state written via `HTMLOptionElement.prototype.selected`.
+    pub(crate) dirty_selected: Option<bool>,
     /// Attached shadow root slot index, if this element is a shadow host.
     pub shadow_root: Option<u32>,
     /// Host element slot index, if this node is a shadow root.
     pub shadow_host: Option<u32>,
     /// Width and height of a loaded video in pixels.
     pub natural_size: Option<(u32, u32)>,
+    /// HTML `<script>` "already started" flag (copied by `cloneNode`, set by fragment parsing).
+    pub script_already_started: bool,
 }
 
 impl NodeSlot {
@@ -171,13 +177,17 @@ pub struct SlabDom {
     pub(crate) live_count: usize,
     quirks_mode: QuirksMode,
     pub(crate) mutation_epoch: u64,
+    pub(crate) structure_epoch: u64,
     pub(crate) form_named_epoch: u64,
+    pub(crate) form_named_epoch_shared: crate::dom_mutate::SharedEpoch,
     pub(crate) style_slots: Vec<u32>,
     pub(crate) style_epoch: u64,
     pub(crate) has_element_in_style: bool,
-    pub(crate) style_dirty_roots: Vec<u32>,
-    pub(crate) style_full_dirty: bool,
+    pub(crate) dom_id: crate::dom_style_dirty::DomInstanceId,
+    pub(crate) style_dirty: crate::dom_style_dirty::StyleDirtyLog,
+    pub(crate) has_utf8_bom: bool,
     pub(crate) index_tracker: crate::dom_ops::DomIndexTracker,
+    pub(crate) css_imports: Option<Box<crate::css::CssImportStore>>,
     pub(crate) readiness: crate::dom_readiness::DocumentReadiness,
 }
 
@@ -199,13 +209,17 @@ impl SlabDom {
             live_count: 0,
             quirks_mode: QuirksMode::NoQuirks,
             mutation_epoch: 0,
+            structure_epoch: 0,
             form_named_epoch: 0,
+            form_named_epoch_shared: crate::dom_mutate::SharedEpoch::new(0),
             style_slots: Vec::new(),
             style_epoch: 0,
             has_element_in_style: false,
-            style_dirty_roots: Vec::new(),
-            style_full_dirty: true,
+            dom_id: crate::dom_style_dirty::DomInstanceId::next(),
+            style_dirty: crate::dom_style_dirty::StyleDirtyLog::new(),
+            has_utf8_bom: false,
             index_tracker: crate::dom_ops::DomIndexTracker::default(),
+            css_imports: None,
             readiness: crate::dom_readiness::DocumentReadiness::default(),
         };
         dom.document_slot = dom.alloc_slot(NodeKind::Document, Vec::new());
@@ -248,16 +262,11 @@ impl SlabDom {
         self.mutation_epoch
     }
 
-    /// Return the monotonic epoch incremented only when form-named elements or
-    /// `id`/`name`/`form` attributes change.
-    #[must_use]
-    pub fn form_named_epoch(&self) -> u64 {
-        self.form_named_epoch
-    }
-
     /// Increment the form-named epoch after a direct `id`/`name`/`form` attribute write.
     pub fn bump_form_named_epoch(&mut self) {
-        self.form_named_epoch = self.form_named_epoch.wrapping_add(1);
+        let next = self.form_named_epoch.wrapping_add(1);
+        self.form_named_epoch = next;
+        self.form_named_epoch_shared.store(next);
     }
 
     /// Increment the monotonic mutation epoch to invalidate derived caches.
@@ -293,13 +302,18 @@ impl SlabDom {
     /// Return a mutable reference to the live slot at `slot_index`.
     #[must_use]
     pub fn get_mut(&mut self, slot_index: u32) -> Option<&mut NodeSlot> {
-        let _ = self.slots.get(slot_index as usize)?.as_ref()?;
+        let is_text = matches!(
+            self.slots.get(slot_index as usize)?.as_ref()?.kind,
+            NodeKind::Text(_)
+        );
         let affects_style = !self.style_slots.is_empty() && self.slot_affects_style(slot_index);
         self.mutation_epoch = self.mutation_epoch.wrapping_add(1);
+        if is_text {
+            self.structure_epoch = self.structure_epoch.wrapping_add(1);
+        }
         if affects_style {
             self.style_epoch = self.style_epoch.wrapping_add(1);
-            self.style_full_dirty = true;
-            self.style_dirty_roots.clear();
+            self.mark_full_style_dirty();
         } else {
             self.mark_style_dirty(slot_index);
         }
@@ -349,9 +363,12 @@ impl SlabDom {
             checked: None,
             disabled,
             popover_open: false,
+            dirty_checked: None,
+            dirty_selected: None,
             shadow_root: None,
             shadow_host: None,
             natural_size: None,
+            script_already_started: false,
         });
         self.live_count = self.live_count.saturating_add(1);
         if is_style {
@@ -362,7 +379,11 @@ impl SlabDom {
     }
 
     /// Append `child` as the last child of `parent`, detaching from any previous parent.
+    /// Refuses inserting a `DocumentFragment` node itself as a child (no-op).
     pub fn append_child(&mut self, parent: u32, child: u32) {
+        if self.is_fragment(child) {
+            return;
+        }
         let Some(child_parent) = self.get(child).map(|c| c.parent) else {
             return;
         };
@@ -419,9 +440,12 @@ impl SlabDom {
 
     /// Insert `child` immediately before direct child `before` under `parent`.
     ///
-    /// Returns `false` if `child` is missing or `before` is not a direct child of `parent`,
-    /// leaving the DOM unchanged.
+    /// Returns `false` if `child` is missing, is a `DocumentFragment`, or `before` is not a direct
+    /// child of `parent`, leaving the DOM unchanged.
     pub fn insert_before(&mut self, parent: u32, child: u32, before: u32) -> bool {
+        if self.is_fragment(child) {
+            return false;
+        }
         let (Some((cp, cprev, cnext)), Some((bp, bprev, bnext))) =
             (self.slot_links(child), self.slot_links(before))
         else {
@@ -460,7 +484,10 @@ impl SlabDom {
         true
     }
 
-    fn insert_child_at(&mut self, parent: u32, child: u32, pos: usize) {
+    pub(super) fn insert_child_at(&mut self, parent: u32, child: u32, pos: usize) {
+        if self.is_fragment(child) {
+            return;
+        }
         self.note_child_inserted_for_style(parent, child);
         self.note_child_form_named_change(child);
         let Some(parent_slot) = self.slots.get_mut(parent as usize).and_then(Option::as_mut) else {
@@ -514,7 +541,9 @@ impl SlabDom {
                 parent_slot.children.remove(pos);
             }
             self.mutation_epoch = self.mutation_epoch.wrapping_add(1);
+            self.structure_epoch = self.structure_epoch.wrapping_add(1);
             self.mark_style_dirty(parent);
+            self.note_child_detached_for_style(parent, child);
             self.note_subtree_removed_for_index(parent, child);
             self.note_child_form_named_change(child);
         }
@@ -525,54 +554,13 @@ impl SlabDom {
     pub fn iter_slots(&self) -> impl Iterator<Item = &NodeSlot> {
         self.slots.iter().filter_map(Option::as_ref)
     }
-
-    fn insert_before_sibling(&mut self, sibling: u32, child: NodeOrText<DomHandle>) {
-        let parent = self.get(sibling).map_or(NO_NODE, |s| s.parent);
-        if parent == NO_NODE {
-            return;
-        }
-
-        let (child_slot, insert_at) = match child {
-            NodeOrText::AppendNode(handle) => {
-                self.detach(handle.slot);
-                let Some(pos) = self
-                    .get(parent)
-                    .and_then(|p| p.children.iter().position(|&c| c == sibling))
-                else {
-                    return;
-                };
-                (handle.slot, pos)
-            }
-            NodeOrText::AppendText(tendril) => {
-                let prev_idx = self.get(sibling).map_or(NO_NODE, |s| s.prev_sibling);
-                if prev_idx != NO_NODE
-                    && let Some(prev_slot) = self.get_mut(prev_idx)
-                    && let NodeKind::Text(existing) = &mut prev_slot.kind
-                {
-                    existing.push_str(&tendril);
-                    return;
-                }
-                let Some(pos) = self
-                    .get(parent)
-                    .and_then(|p| p.children.iter().position(|&c| c == sibling))
-                else {
-                    return;
-                };
-                (
-                    self.alloc_slot(NodeKind::Text(tendril.to_string()), Vec::new()),
-                    pos,
-                )
-            }
-        };
-
-        self.insert_child_at(parent, child_slot, insert_at);
-    }
 }
 
 /// Parse an HTML document in `64 KiB` UTF-8 boundary-aligned chunks into a `SlabDom`.
 #[must_use]
 pub fn parse_html_chunked(html: &str) -> SlabDom {
     let mut dom = SlabDom::new();
+    dom.has_utf8_bom = html.starts_with('\u{FEFF}');
     let sink = SlabDomSink::for_document(&mut dom);
     let mut parser = parse_document(sink, html5ever::ParseOpts::default());
     let mut start = 0usize;

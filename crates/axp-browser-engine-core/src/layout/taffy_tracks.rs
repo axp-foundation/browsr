@@ -1,7 +1,6 @@
 //! CSS Grid track-list translation to `taffy::GridTemplateComponent`, deferred auto-repeat
 //! expansion, and named grid line placement resolution.
 
-use taffy::NodeId;
 use taffy::prelude::{
     GridTemplateComponent, MaxTrackSizingFunction, MinTrackSizingFunction, RepetitionCount,
 };
@@ -11,14 +10,46 @@ use taffy::style_helpers::{
 };
 
 use crate::css::{
-    ComputedStyle, ExpandedGridTracks, GridBoundKeyword, GridTrack, GridTrackBound, GridTrackKind,
-    GridTrackTemplate, Length, StyleMap, kind_at, resolve_named_grid_placement,
+    ComputedStyle, ExpandedGridTracks, GridAutoRepeatKind, GridBoundKeyword, GridTrack,
+    GridTrackBound, GridTrackKind, GridTrackTemplate, Length, kind_at,
 };
 
-use super::layout_arena::{LayoutArena, LayoutNodeCtx};
-use super::taffy_extract::map_grid_placement;
+pub(super) fn translate_tracks_with_repeat(
+    tracks: &[GridTrack],
+    auto_repeat: Option<&(usize, crate::css::GridAutoRepeat)>,
+) -> Vec<GridTemplateComponent<String>> {
+    let mut out = Vec::with_capacity(tracks.len() + usize::from(auto_repeat.is_some()));
+    for (idx, track) in tracks.iter().enumerate() {
+        if let Some((insert_idx, repeat)) = auto_repeat
+            && idx == *insert_idx
+        {
+            out.push(translate_auto_repeat(repeat));
+        }
+        out.push(GridTemplateComponent::Single(translate_track(*track)));
+    }
+    if let Some((insert_idx, repeat)) = auto_repeat
+        && *insert_idx >= tracks.len()
+    {
+        out.push(translate_auto_repeat(repeat));
+    }
+    out
+}
+
+fn translate_auto_repeat(repeat: &crate::css::GridAutoRepeat) -> GridTemplateComponent<String> {
+    let count = match repeat.kind {
+        GridAutoRepeatKind::AutoFill => RepetitionCount::AutoFill,
+        GridAutoRepeatKind::AutoFit => RepetitionCount::AutoFit,
+    };
+    let tracks = repeat.tracks.iter().copied().map(translate_track).collect();
+    GridTemplateComponent::Repeat(GridTemplateRepetition {
+        count,
+        tracks,
+        line_names: Vec::new(),
+    })
+}
 
 /// Expand a grid container's explicit track template against its final cascaded size and gap.
+#[allow(dead_code)]
 pub(super) fn expand_grid_axis(style: &ComputedStyle, is_col: bool) -> ExpandedGridTracks {
     let tpl = style.grid_tracks.as_deref().and_then(|gt| {
         if is_col {
@@ -53,143 +84,7 @@ pub(super) fn expand_grid_axis(style: &ComputedStyle, is_col: bool) -> ExpandedG
     }
 }
 
-/// Resolve deferred `auto-fit`/`auto-fill` templates on `taffy_style` and rewrite child
-/// named-line placements against the expanded line names.
-pub(super) fn resolve_grid_container_and_children(
-    style: &ComputedStyle,
-    is_vertical: bool,
-    taffy_style: &mut taffy::Style,
-    child_ids: &[NodeId],
-    arena: &mut LayoutArena,
-    styles: &StyleMap,
-) {
-    let cols = expand_grid_axis(style, !is_vertical);
-    let rows = expand_grid_axis(style, is_vertical);
-    let areas = style.grid_template_areas.as_deref();
-    let has_named_col = cols.line_names.iter().any(|g| !g.is_empty());
-    let has_named_row = rows.line_names.iter().any(|g| !g.is_empty());
-
-    for &child_id in child_ids {
-        resolve_single_grid_child(
-            child_id,
-            is_vertical,
-            &cols,
-            &rows,
-            areas,
-            has_named_col,
-            has_named_row,
-            arena,
-            styles,
-        );
-    }
-
-    let col_tpl = style.grid_tracks.as_deref().and_then(|gt| {
-        if !is_vertical {
-            gt.col_template.as_ref()
-        } else {
-            gt.row_template.as_ref()
-        }
-    });
-    let row_tpl = style.grid_tracks.as_deref().and_then(|gt| {
-        if is_vertical {
-            gt.col_template.as_ref()
-        } else {
-            gt.row_template.as_ref()
-        }
-    });
-    taffy_style.grid_template_columns = match col_tpl.filter(|t| t.auto_repeat.is_some()) {
-        Some(tpl) => translate_template(tpl),
-        None => translate_tracks_with_kinds(&cols.tracks, &cols.kinds),
-    };
-    taffy_style.grid_template_rows = match row_tpl.filter(|t| t.auto_repeat.is_some()) {
-        Some(tpl) => translate_template(tpl),
-        None => translate_tracks_with_kinds(&rows.tracks, &rows.kinds),
-    };
-}
-
-#[allow(clippy::too_many_arguments)]
-fn resolve_single_grid_child(
-    child_id: NodeId,
-    is_vertical: bool,
-    cols: &ExpandedGridTracks,
-    rows: &ExpandedGridTracks,
-    areas: Option<&crate::css::GridTemplateAreas>,
-    has_named_col: bool,
-    has_named_row: bool,
-    arena: &mut LayoutArena,
-    styles: &StyleMap,
-) {
-    let LayoutNodeCtx::Slot(slot_idx) = arena.ctx(child_id) else {
-        return;
-    };
-    let Some(c_style) = styles.get(&slot_idx) else {
-        return;
-    };
-    let refs = c_style.grid_named_lines.as_deref();
-    let (col_fb, row_fb) = if is_vertical {
-        (c_style.grid_row, c_style.grid_column)
-    } else {
-        (c_style.grid_column, c_style.grid_row)
-    };
-    let (col_s_raw, col_e_raw, row_s_raw, row_e_raw) = if let Some(r) = refs {
-        if is_vertical {
-            (
-                r.row_start.as_deref(),
-                r.row_end.as_deref(),
-                r.col_start.as_deref(),
-                r.col_end.as_deref(),
-            )
-        } else {
-            (
-                r.col_start.as_deref(),
-                r.col_end.as_deref(),
-                r.row_start.as_deref(),
-                r.row_end.as_deref(),
-            )
-        }
-    } else {
-        (None, None, None, None)
-    };
-    let needs_col = col_s_raw.is_some() || col_e_raw.is_some();
-    let needs_row = row_s_raw.is_some() || row_e_raw.is_some();
-    let (cs, ce) = if needs_col || has_named_col || areas.is_some() {
-        resolve_named_grid_placement(
-            col_s_raw,
-            col_e_raw,
-            col_fb.start,
-            col_fb.end,
-            &cols.line_names,
-            cols.tracks.len(),
-            areas,
-            is_vertical,
-        )
-    } else {
-        (col_fb.start, col_fb.end)
-    };
-    let (rs, re) = if needs_row || has_named_row || areas.is_some() {
-        resolve_named_grid_placement(
-            row_s_raw,
-            row_e_raw,
-            row_fb.start,
-            row_fb.end,
-            &rows.line_names,
-            rows.tracks.len(),
-            areas,
-            !is_vertical,
-        )
-    } else {
-        (row_fb.start, row_fb.end)
-    };
-    if needs_col {
-        arena.style_mut(child_id).grid_column =
-            map_grid_placement(crate::css::GridPlacement { start: cs, end: ce });
-    }
-    if needs_row {
-        arena.style_mut(child_id).grid_row =
-            map_grid_placement(crate::css::GridPlacement { start: rs, end: re });
-    }
-}
-
+#[allow(dead_code)]
 fn translate_template(tpl: &GridTrackTemplate) -> Vec<GridTemplateComponent<String>> {
     let Some(rep) = tpl.auto_repeat.as_ref() else {
         return translate_tracks_with_kinds(&tpl.tracks, &tpl.kinds);
@@ -223,6 +118,7 @@ fn translate_template(tpl: &GridTrackTemplate) -> Vec<GridTemplateComponent<Stri
 }
 
 /// Return whether `style` is a floated or inline grid container with automatic width.
+#[allow(dead_code)]
 pub(super) fn is_shrink_to_fit_grid(style: &ComputedStyle) -> bool {
     style.display == crate::css::Display::Grid
         && (style.float != crate::css::Float::None
@@ -231,10 +127,12 @@ pub(super) fn is_shrink_to_fit_grid(style: &ComputedStyle) -> bool {
         && style.intrinsic_size_for(0) == ComputedStyle::INTRINSIC_NONE
 }
 
+#[allow(dead_code)]
 pub(super) fn translate_tracks(tracks: &[GridTrack]) -> Vec<GridTemplateComponent<String>> {
     translate_tracks_with_kinds(tracks, &[])
 }
 
+#[allow(dead_code)]
 pub(super) fn translate_tracks_with_kinds(
     tracks: &[GridTrack],
     kinds: &[GridTrackKind],
@@ -320,7 +218,7 @@ fn translate_max_bound(max: GridTrackBound) -> MaxTrackSizingFunction {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::css::GridAutoRepeat;
+    use crate::css::TestGridAutoRepeat as GridAutoRepeat;
 
     #[test]
     fn translate_template_emits_native_auto_fit_repeat() {

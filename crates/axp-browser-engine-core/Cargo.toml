@@ -16,7 +16,7 @@ default = ["wasm", "ecmar-jit"]
 wasm = ["dep:wasmtime"]
 ecmar-jit = ["ecmar/jit"]
 bench-cpu-clock = ["axp-browser-ipc/bench-cpu-clock"]
-site-replay = []
+site-replay = ["axp-browser-ipc/site-replay"]
 
 [dependencies]
 axp-browser-ipc = { workspace = true }

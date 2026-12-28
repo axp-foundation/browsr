@@ -3,12 +3,9 @@
 use ecmar::{EcmaResult, JsValue, Vm};
 
 use crate::dom::{NO_NODE, NodeKind, SlabDom};
-use crate::js::dom_bridge::sync_inserted_wrapper_lifetimes;
-use crate::js::dom_constructors::notify_custom_elements_connected;
 use crate::js::element::ElementHandle;
-use crate::js::focus_forms::{notify_ranges_insert, notify_ranges_remove};
+use crate::js::focus_forms::notify_ranges_remove;
 use crate::js::iframe::with_doc_dom;
-use crate::js::observer::record_child_list_mutation;
 
 const MAX_IMPORT_DEPTH: usize = 64;
 
@@ -17,6 +14,7 @@ struct ClonedNodeSnapshot {
     attrs: Vec<(String, String)>,
     value: Option<String>,
     disabled: bool,
+    script_already_started: bool,
     children: Vec<ClonedNodeSnapshot>,
 }
 
@@ -61,6 +59,7 @@ fn snapshot_node_subtree(
         attrs: node.attrs.clone(),
         value: node.value.clone(),
         disabled: node.disabled,
+        script_already_started: node.script_already_started,
         children,
     })
 }
@@ -70,6 +69,7 @@ fn insert_snapshot_into_dom(dom: &mut SlabDom, snap: ClonedNodeSnapshot) -> u32 
     if let Some(node) = dom.get_mut(slot) {
         node.value = snap.value;
         node.disabled = snap.disabled;
+        node.script_already_started = snap.script_already_started;
     }
     for child in snap.children {
         let child_slot = insert_snapshot_into_dom(dom, child);
@@ -115,10 +115,16 @@ pub(crate) fn clone_node_across_docs(
 pub(crate) fn inspect_insert_handles(
     dom: &SlabDom,
     slice: &[ElementHandle],
+    has_live_ranges: bool,
+    fragment_parent: Option<u32>,
 ) -> (bool, bool, Vec<(u32, u32, usize)>) {
     let mut any_script = false;
     let mut is_single_leaf = slice.len() == 1;
-    let mut removed_list = Vec::new();
+    let mut removed_list = if has_live_ranges && fragment_parent.is_some() {
+        Vec::with_capacity(slice.len())
+    } else {
+        Vec::new()
+    };
     for h in slice {
         if let Some(n) = dom.get(h.slot) {
             any_script |= n.tag().is_some_and(|t| t.eq_ignore_ascii_case("script"));
@@ -129,12 +135,15 @@ pub(crate) fn inspect_insert_handles(
             {
                 is_single_leaf = false;
             }
-            if n.parent != NO_NODE
-                && let Some(idx) = dom
+            if has_live_ranges && n.parent != NO_NODE {
+                if fragment_parent == Some(n.parent) {
+                    removed_list.push((h.slot, n.parent, 0));
+                } else if let Some(pos) = dom
                     .get(n.parent)
                     .and_then(|p| p.children.iter().position(|&c| c == h.slot))
-            {
-                removed_list.push((h.slot, n.parent, idx));
+                {
+                    removed_list.push((h.slot, n.parent, pos));
+                }
             }
         }
     }
@@ -209,59 +218,6 @@ pub(crate) fn build_merge_ctx(
             .flatten(),
         single_child_wrapper: is_single_node.then(|| child_val.as_handle()).flatten(),
     })
-}
-
-/// Sync wrapper lifetimes and run post-insert notifications for `appendChild`.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn finish_dom_append(
-    vm: &mut Vm,
-    parent: ElementHandle,
-    moved: &[ElementHandle],
-    removed_list: Vec<(u32, u32, usize)>,
-    base_idx: usize,
-    any_script: bool,
-    parent_has_shadow: bool,
-    parent_connected: bool,
-    is_single_leaf: bool,
-    merge_ctx: Option<crate::js::ecmar_rt::MergeDetachedCtx>,
-) -> EcmaResult<()> {
-    if !moved.is_empty() {
-        sync_inserted_wrapper_lifetimes(
-            vm,
-            &parent,
-            moved,
-            parent_connected,
-            is_single_leaf,
-            merge_ctx,
-        );
-    }
-    notify_removed_ranges(vm, &parent, removed_list);
-    if !moved.is_empty() {
-        notify_ranges_insert(vm, parent.doc_id, parent.slot, base_idx, moved.len());
-        notify_custom_elements_connected(vm, parent.clone(), moved)?;
-        if any_script {
-            for h in moved {
-                crate::js::dom_extras::maybe_exec_inline_script(vm, h);
-            }
-        }
-        if parent_has_shadow {
-            crate::js::dom_extras::notify_slotchange(vm, &parent);
-        }
-        if parent_connected {
-            let moved_slots: Vec<u32> = moved.iter().map(|h| h.slot).collect();
-            crate::js::dom_bridge_install::sync_window_named_for_slots(
-                vm,
-                parent.doc_id,
-                &moved_slots,
-            );
-            crate::js::iframe_src::maybe_load_connected_blob_iframes(vm, parent.doc_id, moved);
-            maybe_fire_connected_style_load(vm, parent.doc_id, moved);
-        }
-        if crate::js::observer::has_active_child_list_observer(vm) {
-            record_child_list_mutation(vm, parent, moved.to_vec(), Vec::new());
-        }
-    }
-    Ok(())
 }
 
 /// Dispatch a non-bubbling `load` event on any directly inserted connected `<style>` elements.

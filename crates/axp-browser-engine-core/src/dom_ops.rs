@@ -349,7 +349,7 @@ impl SlabDom {
         let is_class = !is_id && name.eq_ignore_ascii_case("class");
         if is_id || name.eq_ignore_ascii_case("name") || name.eq_ignore_ascii_case("form") {
             self.mutation_epoch = self.mutation_epoch.wrapping_add(1);
-            self.form_named_epoch = self.form_named_epoch.wrapping_add(1);
+            self.bump_form_named_epoch();
         }
         if !is_id && !is_class {
             return;
@@ -375,73 +375,11 @@ impl SlabDom {
         self.index_tracker.events.push(event);
     }
 
-    /// Mark `slot_index` as needing an incremental style restyle.
-    ///
-    /// Switches to full restyle when deduplicated dirty roots reach `2048`.
-    pub fn mark_style_dirty(&mut self, slot_index: u32) {
-        const MAX_DIRTY_ROOTS: usize = 2048;
-        let roots = &mut self.style_dirty_roots;
-        if self.style_full_dirty || roots.last() == Some(&slot_index) {
-            return;
-        }
-        if roots.len() <= 32 && roots.contains(&slot_index) {
-            return;
-        }
-        if roots.len() >= MAX_DIRTY_ROOTS {
-            roots.sort_unstable();
-            roots.dedup();
-            if roots.binary_search(&slot_index).is_ok() {
-                return;
-            }
-            if roots.len() >= MAX_DIRTY_ROOTS {
-                self.style_full_dirty = true;
-                roots.clear();
-                return;
-            }
-        }
-        roots.push(slot_index);
-    }
-
-    /// Force the next style pass to recompute styles for the full document.
-    pub fn mark_full_style_dirty(&mut self) {
-        self.style_full_dirty = true;
-        self.style_dirty_roots.clear();
-    }
-
-    /// Clear all pending incremental and full style dirty flags.
-    pub fn clear_style_dirty(&mut self) {
-        self.style_full_dirty = false;
-        self.style_dirty_roots.clear();
-    }
-
-    /// Take `(full_dirty, dirty_roots)` and clear the pending dirty state.
-    pub fn take_style_dirty(&mut self) -> (bool, Vec<u32>) {
-        let full = self.style_full_dirty;
-        self.style_full_dirty = false;
-        let mut roots = std::mem::take(&mut self.style_dirty_roots);
-        if roots.len() > 1 {
-            roots.sort_unstable();
-            roots.dedup();
-        }
-        (full, roots)
-    }
-
-    /// Return `true` when the next style pass must perform a full restyle.
-    #[must_use]
-    pub fn is_style_full_dirty(&self) -> bool {
-        self.style_full_dirty
-    }
-
-    /// Return the currently queued incremental style dirty roots.
-    #[must_use]
-    pub fn style_dirty_roots(&self) -> &[u32] {
-        &self.style_dirty_roots
-    }
-
     pub(crate) fn set_links(&mut self, slot: u32, parent: u32, prev: u32, next: u32) {
         if let Some(s) = self.slots.get_mut(slot as usize).and_then(Option::as_mut) {
             (s.parent, s.prev_sibling, s.next_sibling) = (parent, prev, next);
             self.mutation_epoch = self.mutation_epoch.wrapping_add(1);
+            self.structure_epoch = self.structure_epoch.wrapping_add(1);
         }
     }
 
@@ -451,12 +389,14 @@ impl SlabDom {
         {
             s.next_sibling = next;
             self.mutation_epoch = self.mutation_epoch.wrapping_add(1);
+            self.structure_epoch = self.structure_epoch.wrapping_add(1);
         }
         if next != NO_NODE
             && let Some(s) = self.slots.get_mut(next as usize).and_then(Option::as_mut)
         {
             s.prev_sibling = prev;
             self.mutation_epoch = self.mutation_epoch.wrapping_add(1);
+            self.structure_epoch = self.structure_epoch.wrapping_add(1);
         }
     }
 
@@ -505,7 +445,7 @@ impl SlabDom {
             .get(child)
             .is_some_and(is_form_named_tag_or_has_children)
         {
-            self.form_named_epoch = self.form_named_epoch.wrapping_add(1);
+            self.bump_form_named_epoch();
         }
     }
 
@@ -517,19 +457,40 @@ impl SlabDom {
             })
         });
         if any {
-            self.form_named_epoch = self.form_named_epoch.wrapping_add(1);
+            self.bump_form_named_epoch();
         }
     }
 
     pub(crate) fn note_child_inserted_for_style(&mut self, parent: u32, child: u32) {
         self.note_subtree_inserted_for_index(parent, child);
-        if !self.style_slots.is_empty()
-            && self
-                .get(parent)
-                .is_some_and(|p| p.tag().is_some_and(|t| t.eq_ignore_ascii_case("style")))
-            && self.get(child).is_some_and(NodeSlot::is_real_element)
-        {
-            self.has_element_in_style = true;
+        if self.style_slots.is_empty() {
+            return;
+        }
+        let parent_is_style = self
+            .get(parent)
+            .is_some_and(|p| p.tag().is_some_and(|t| t.eq_ignore_ascii_case("style")));
+        let child_is_style = self
+            .get(child)
+            .and_then(NodeSlot::tag)
+            .is_some_and(|t| t.eq_ignore_ascii_case("style"));
+        if parent_is_style || child_is_style || self.slot_affects_style(parent) {
+            if parent_is_style && self.get(child).is_some_and(NodeSlot::is_real_element) {
+                self.has_element_in_style = true;
+            }
+            self.style_epoch = self.style_epoch.wrapping_add(1);
+            self.mark_full_style_dirty();
+        }
+    }
+
+    pub(crate) fn note_child_detached_for_style(&mut self, parent: u32, child: u32) {
+        if self.style_slots.is_empty() {
+            return;
+        }
+        let child_is_style = self
+            .get(child)
+            .and_then(NodeSlot::tag)
+            .is_some_and(|t| t.eq_ignore_ascii_case("style"));
+        if child_is_style || self.slot_affects_style(parent) {
             self.style_epoch = self.style_epoch.wrapping_add(1);
             self.mark_full_style_dirty();
         }
@@ -698,6 +659,19 @@ impl SlabDom {
             }
         }
         self.remove_subtree(frag_root);
+        // HTML fragment parsing algorithm marks every created `<script>` as already started.
+        let mut mark_stack = nodes.clone();
+        while let Some(idx) = mark_stack.pop() {
+            let Some(slot) = self.get_mut(idx) else {
+                continue;
+            };
+            if slot.tag().is_some_and(|t| t.eq_ignore_ascii_case("script")) {
+                slot.script_already_started = true;
+            }
+            for &child in &slot.children {
+                mark_stack.push(child);
+            }
+        }
         if parent_slot != NO_NODE {
             for &node in &nodes {
                 self.append_child(parent_slot, node);

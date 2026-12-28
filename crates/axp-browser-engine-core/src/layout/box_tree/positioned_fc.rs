@@ -1,0 +1,476 @@
+//! Positioned formatting context: `position: absolute`, `fixed`, `relative`, `sticky`, and `transform`.
+
+use crate::css::compose_affine;
+use std::sync::Arc;
+
+use crate::css::{ComputedStyle, Length, Position, StyleMap};
+#[cfg(test)]
+use crate::layout::tree::Rect;
+use crate::text_shaping::TextDirection;
+
+use super::block_fc::{BoxEdgesResolved, FontContext, resolve_edges};
+use super::fc::{
+    AvailableSize, ConstraintSpace, FloatRect, FloatSide, FloatSpace, Fragment, PlacedChild,
+    SizingMode,
+};
+use super::memo::LayoutMemo;
+use super::tree::{BoxId, BoxTree};
+
+/// Deferred out-of-flow box awaiting layout against its containing block.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct OutOfFlowEntry {
+    /// Box id of the `absolute` or `fixed` element.
+    pub(super) box_id: BoxId,
+    /// Kind of out-of-flow positioning (`Position::Absolute` or `Position::Fixed`).
+    pub(super) position: Position,
+    /// Static horizontal position relative to the containing block where it was collected.
+    pub(super) static_x: f32,
+    /// Static vertical position relative to the containing block where it was collected.
+    pub(super) static_y: f32,
+}
+
+/// Resolved visual offset for `position: relative` boxes.
+#[must_use]
+pub fn resolve_relative_offset(style: &ComputedStyle, space: ConstraintSpace) -> (f32, f32) {
+    if style.position != Position::Relative {
+        return (0.0, 0.0);
+    }
+    let is_rtl = style.direction == Some(TextDirection::Rtl);
+    let cb_w = space.pct_base_width.unwrap_or(space.viewport.width);
+    let cb_h = space.pct_base_height.unwrap_or(0.0);
+    let vp_w = space.viewport.width;
+    let vp_h = space.viewport.height;
+
+    let left = resolve_inset_opt(style.left, cb_w, vp_w, vp_h);
+    let right = resolve_inset_opt(style.right, cb_w, vp_w, vp_h);
+    let top = resolve_inset_opt(style.top, cb_h, vp_w, vp_h);
+    let bottom = resolve_inset_opt(style.bottom, cb_h, vp_w, vp_h);
+
+    let dx = if is_rtl {
+        match (right, left) {
+            (Some(r), _) => -r,
+            (None, Some(l)) => l,
+            (None, None) => 0.0,
+        }
+    } else {
+        match (left, right) {
+            (Some(l), _) => l,
+            (None, Some(r)) => -r,
+            (None, None) => 0.0,
+        }
+    };
+    let dy = match (top, bottom) {
+        (Some(t), _) => t,
+        (None, Some(b)) => -b,
+        (None, None) => 0.0,
+    };
+    (finite_or_zero(dx), finite_or_zero(dy))
+}
+
+/// Apply `position: relative` visual offset to a placed in-flow child without shifting siblings.
+pub(super) fn apply_relative_offset(
+    placed: &mut PlacedChild,
+    style: &ComputedStyle,
+    space: ConstraintSpace,
+) {
+    let (dx, dy) = resolve_relative_offset(style, space);
+    placed.x += dx;
+    placed.y += dy;
+}
+
+/// Compute the clamped vertical offset of a `position: sticky` box inside its scroll container.
+#[allow(clippy::too_many_arguments)]
+#[must_use]
+pub fn resolve_sticky_offset_y(
+    style: &ComputedStyle,
+    in_flow_y: f32,
+    box_h: f32,
+    cb_y: f32,
+    cb_h: f32,
+    scroll_y: f32,
+    vp_w: f32,
+    vp_h: f32,
+) -> f32 {
+    if style.position != Position::Sticky {
+        return 0.0;
+    }
+    let mut dy = 0.0f32;
+    if let Some(top_inset) = resolve_inset_opt(style.top, cb_h, vp_w, vp_h) {
+        let min_y = scroll_y + top_inset;
+        let max_y = (cb_y + cb_h - box_h).max(in_flow_y);
+        if in_flow_y < min_y {
+            dy = (min_y - in_flow_y).min(max_y - in_flow_y).max(0.0);
+        }
+    } else if let Some(bottom_inset) = resolve_inset_opt(style.bottom, cb_h, vp_w, vp_h) {
+        let max_y = scroll_y + vp_h - bottom_inset - box_h;
+        let min_y = cb_y.min(in_flow_y);
+        if in_flow_y > max_y {
+            dy = (max_y - in_flow_y).max(min_y - in_flow_y).min(0.0);
+        }
+    }
+    finite_or_zero(dy)
+}
+
+/// Resolve the 2D visual translation `(tx, ty)` induced by CSS `transform` / `transform_ops`.
+///
+/// Handles `translate(-50%, -50%)`, `translateX`, `translateY`, and composed affine matrices.
+#[must_use]
+pub fn resolve_transform_translation(style: &ComputedStyle, box_w: f32, box_h: f32) -> (f32, f32) {
+    if !style.transform_ops.is_empty() {
+        let m = compose_affine(
+            &style.transform_ops,
+            f64::from(box_w.max(0.0)),
+            f64::from(box_h.max(0.0)),
+            style.transform_origin,
+        );
+        return (finite_or_zero(m[4] as f32), finite_or_zero(m[5] as f32));
+    }
+    let (tx, ty) = style.transform.translation(box_w.max(0.0), box_h.max(0.0));
+    (finite_or_zero(tx), finite_or_zero(ty))
+}
+
+/// Compute visual bounds for a box with CSS `transform` applied (used by `getBoundingClientRect`).
+#[cfg(test)]
+#[must_use]
+pub fn transformed_visual_bounds(bounds: Rect, style: &ComputedStyle) -> Rect {
+    if !style.transform_ops.is_empty() {
+        let m = compose_affine(
+            &style.transform_ops,
+            f64::from(bounds.width.max(0.0)),
+            f64::from(bounds.height.max(0.0)),
+            style.transform_origin,
+        );
+        let w = f64::from(bounds.width.max(0.0));
+        let h = f64::from(bounds.height.max(0.0));
+        let corners = [(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)];
+        let (mut min_x, mut min_y) = (f64::INFINITY, f64::INFINITY);
+        let (mut max_x, mut max_y) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
+        for (cx, cy) in corners {
+            let px = m[0] * cx + m[2] * cy + m[4];
+            let py = m[1] * cx + m[3] * cy + m[5];
+            min_x = min_x.min(px);
+            min_y = min_y.min(py);
+            max_x = max_x.max(px);
+            max_y = max_y.max(py);
+        }
+        return Rect {
+            x: finite_or_zero(bounds.x + min_x as f32),
+            y: finite_or_zero(bounds.y + min_y as f32),
+            width: finite_or_zero((max_x - min_x).max(0.0) as f32),
+            height: finite_or_zero((max_y - min_y).max(0.0) as f32),
+        };
+    }
+    let (tx, ty) = style
+        .transform
+        .translation(bounds.width.max(0.0), bounds.height.max(0.0));
+    let sx = if style.transform.scale_x.is_finite() {
+        style.transform.scale_x.abs()
+    } else {
+        1.0
+    };
+    let sy = if style.transform.scale_y.is_finite() {
+        style.transform.scale_y.abs()
+    } else {
+        1.0
+    };
+    Rect {
+        x: finite_or_zero(bounds.x + tx),
+        y: finite_or_zero(bounds.y + ty),
+        width: finite_or_zero(bounds.width * sx),
+        height: finite_or_zero(bounds.height * sy),
+    }
+}
+
+/// Lay out a deferred `position: absolute` or `position: fixed` box against its containing block
+/// using CSS 2.1 §10.3.7 (horizontal) and §10.6.4 (vertical) constraint equations.
+#[allow(clippy::too_many_arguments)]
+#[must_use]
+pub(super) fn layout_out_of_flow_box(
+    tree: &BoxTree,
+    entry: OutOfFlowEntry,
+    cb_origin_x: f32,
+    cb_origin_y: f32,
+    cb_w: f32,
+    cb_h: f32,
+    styles: &StyleMap,
+    space: ConstraintSpace,
+    fonts: FontContext<'_>,
+    parent_oof: &mut Vec<OutOfFlowEntry>,
+    memo: &mut LayoutMemo,
+) -> PlacedChild {
+    let default_style = ComputedStyle::default();
+    let Some(node) = tree.get(entry.box_id) else {
+        return PlacedChild {
+            box_id: entry.box_id,
+            x: 0.0,
+            y: 0.0,
+            fragment: Arc::new(Fragment::default()),
+        };
+    };
+    let style = tree.node_style(node, styles, &default_style);
+    let cb_space = ConstraintSpace {
+        available_width: AvailableSize::Definite(cb_w.max(0.0)),
+        available_height: AvailableSize::Definite(cb_h.max(0.0)),
+        pct_base_width: Some(cb_w.max(0.0)),
+        pct_base_height: Some(cb_h.max(0.0)),
+        sizing_mode: SizingMode::FitContent,
+        viewport: space.viewport,
+    };
+    let edges = resolve_edges(style, cb_space);
+    let vp_w = space.viewport.width;
+    let vp_h = space.viewport.height;
+
+    let left = resolve_inset_opt(style.left, cb_w, vp_w, vp_h);
+    let right = resolve_inset_opt(style.right, cb_w, vp_w, vp_h);
+    let top = resolve_inset_opt(style.top, cb_h, vp_w, vp_h);
+    let bottom = resolve_inset_opt(style.bottom, cb_h, vp_w, vp_h);
+
+    let known_w = if let (Some(l), Some(r)) = (left, right)
+        && style.width == Length::Auto
+    {
+        Some((cb_w - l - r - edges.margin[3] - edges.margin[1]).max(0.0))
+    } else {
+        None
+    };
+    let known_h = if let (Some(t), Some(b)) = (top, bottom)
+        && style.height == Length::Auto
+    {
+        Some((cb_h - t - b - edges.margin[0] - edges.margin[2]).max(0.0))
+    } else {
+        None
+    };
+
+    let mut local_floats = FloatSpace::new();
+    let known_size = (known_w.is_some() || known_h.is_some()).then_some((known_w, known_h));
+    let frag = super::block_fc::layout_block_box_with_known_size(
+        tree,
+        entry.box_id,
+        styles,
+        cb_space,
+        &mut local_floats,
+        fonts,
+        known_size,
+        false,
+        parent_oof,
+        None,
+        memo,
+    );
+
+    let x = solve_axis_position(
+        cb_origin_x,
+        cb_w,
+        frag.width,
+        left,
+        right,
+        edges.margin[3],
+        edges.margin[1],
+        style.margin_auto.left,
+        style.margin_auto.right,
+        entry.static_x,
+    );
+    let y = solve_axis_position(
+        cb_origin_y,
+        cb_h,
+        frag.height,
+        top,
+        bottom,
+        edges.margin[0],
+        edges.margin[2],
+        style.margin_auto.top,
+        style.margin_auto.bottom,
+        entry.static_y,
+    );
+
+    PlacedChild {
+        box_id: entry.box_id,
+        x,
+        y,
+        fragment: Arc::new(frag),
+    }
+}
+
+/// Solve one axis of the CSS 2.1 §10.3.7 / §10.6.4 out-of-flow positioning equation.
+#[allow(clippy::too_many_arguments)]
+fn solve_axis_position(
+    cb_origin: f32,
+    cb_size: f32,
+    border_box_size: f32,
+    start: Option<f32>,
+    end: Option<f32>,
+    margin_start: f32,
+    margin_end: f32,
+    auto_start: bool,
+    auto_end: bool,
+    static_pos: f32,
+) -> f32 {
+    match (start, end) {
+        (Some(s), Some(e)) => {
+            if auto_start && auto_end {
+                let remaining = (cb_size - s - e - border_box_size).max(0.0);
+                cb_origin + s + remaining * 0.5
+            } else if auto_start {
+                cb_origin + cb_size - e - margin_end - border_box_size
+            } else {
+                cb_origin + s + margin_start
+            }
+        }
+        (Some(s), None) => cb_origin + s + margin_start,
+        (None, Some(e)) => cb_origin + cb_size - e - margin_end - border_box_size,
+        (None, None) => static_pos + margin_start,
+    }
+}
+
+/// Resolve an inset (`top`/`right`/`bottom`/`left`) against `cb_base`, returning `None` for `auto`.
+fn resolve_inset_opt(len: Length, cb_base: f32, vp_w: f32, vp_h: f32) -> Option<f32> {
+    match len {
+        Length::Auto | Length::MinContent | Length::MaxContent | Length::FitContent(_) => None,
+        other => other
+            .resolve_with_viewport(cb_base, vp_w, vp_h)
+            .filter(|v| v.is_finite()),
+    }
+}
+
+/// Return `true` when `style` establishes an absolute-positioning containing block.
+#[must_use]
+pub(super) fn is_abs_containing_block(style: &ComputedStyle) -> bool {
+    style.position != Position::Static
+        || style.has_transform
+        || !style.transform_ops.is_empty()
+        || !style.transform.is_identity()
+}
+
+/// Shift `entry`'s recorded static position by `(dx, dy)` when propagating up to an ancestor.
+pub(super) fn shift_oof_entries(entries: &mut [OutOfFlowEntry], dx: f32, dy: f32) {
+    for entry in entries {
+        if entry.position == Position::Absolute {
+            entry.static_x += dx;
+            entry.static_y += dy;
+        }
+    }
+}
+
+/// Helper converting resolved `BoxEdgesResolved` into padding-box `(x, y, w, h)` relative to border box.
+pub(super) fn padding_box_rect(
+    border_box_w: f32,
+    border_box_h: f32,
+    edges: BoxEdgesResolved,
+) -> (f32, f32, f32, f32) {
+    let x = edges.border[3];
+    let y = edges.border[0];
+    let w = (border_box_w - edges.border[3] - edges.border[1]).max(0.0);
+    let h = (border_box_h - edges.border[0] - edges.border[2]).max(0.0);
+    (x, y, w, h)
+}
+
+fn finite_or_zero(v: f32) -> f32 {
+    if v.is_finite() { v } else { 0.0 }
+}
+
+/// Lay out a floated child box, apply relative offset, shift its OOF entries, and record it.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn place_and_record_float(
+    tree: &BoxTree,
+    cid: BoxId,
+    cstyle: &ComputedStyle,
+    cedges: BoxEdgesResolved,
+    side: FloatSide,
+    content_w: f32,
+    explicit_h: Option<f32>,
+    content_x0: f32,
+    content_y0: f32,
+    flow_y: f32,
+    is_rtl: bool,
+    styles: &StyleMap,
+    space: ConstraintSpace,
+    child_space: ConstraintSpace,
+    floats: &mut FloatSpace,
+    fonts: FontContext<'_>,
+    deferred_oof: &mut Vec<OutOfFlowEntry>,
+    memo: &mut LayoutMemo,
+    placed: &mut Vec<PlacedChild>,
+) {
+    let mut float_oof = Vec::new();
+    let mut float_child = place_float_child(
+        tree,
+        cid,
+        cstyle,
+        cedges,
+        side,
+        content_w,
+        explicit_h,
+        content_x0,
+        content_y0,
+        flow_y,
+        is_rtl,
+        styles,
+        space,
+        floats,
+        fonts,
+        &mut float_oof,
+        memo,
+    );
+    apply_relative_offset(&mut float_child, cstyle, child_space);
+    shift_oof_entries(&mut float_oof, float_child.x, float_child.y);
+    deferred_oof.extend(float_oof);
+    placed.push(float_child);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn place_float_child(
+    tree: &BoxTree,
+    cid: BoxId,
+    cstyle: &ComputedStyle,
+    cedges: BoxEdgesResolved,
+    side: FloatSide,
+    content_w: f32,
+    explicit_h: Option<f32>,
+    content_x0: f32,
+    content_y0: f32,
+    flow_y: f32,
+    is_rtl: bool,
+    styles: &StyleMap,
+    space: ConstraintSpace,
+    floats: &mut FloatSpace,
+    fonts: FontContext<'_>,
+    float_oof: &mut Vec<OutOfFlowEntry>,
+    memo: &mut LayoutMemo,
+) -> PlacedChild {
+    let fspace = ConstraintSpace {
+        available_width: AvailableSize::Definite(content_w),
+        available_height: explicit_h.map_or(AvailableSize::Indefinite, AvailableSize::Definite),
+        pct_base_width: Some(content_w),
+        pct_base_height: explicit_h,
+        sizing_mode: SizingMode::FitContent,
+        viewport: space.viewport,
+    };
+    let mut empty_floats = FloatSpace::new();
+    let frag = super::block_fc::layout_block_box_with_memo(
+        tree,
+        cid,
+        styles,
+        fspace,
+        &mut empty_floats,
+        fonts,
+        float_oof,
+        memo,
+    );
+    let fw = frag.width + cedges.h_margin();
+    let fh = frag.height + cedges.v_margin();
+    let start_y = floats
+        .clear_y(cstyle.clear, flow_y, is_rtl)
+        .max(floats.last_float_top());
+    let (fx, fy) = floats.place_float(side, start_y, fw, fh, content_w);
+    floats.push(FloatRect {
+        x: fx,
+        y: fy,
+        width: fw,
+        height: fh,
+        side,
+    });
+    PlacedChild {
+        box_id: cid,
+        x: content_x0 + fx + cedges.margin[3],
+        y: content_y0 + fy + cedges.margin[0],
+        fragment: Arc::new(frag),
+    }
+}

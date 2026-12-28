@@ -70,7 +70,9 @@ pub(super) fn fmt_length_clean(len: Length) -> String {
                 fmt_num_clean(px.abs())
             )
         }
-        Length::Auto => "auto".to_owned(),
+        other => other
+            .format_keyword_or_math()
+            .unwrap_or_else(|| "auto".to_owned()),
     }
 }
 

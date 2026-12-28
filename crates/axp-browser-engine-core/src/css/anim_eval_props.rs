@@ -362,6 +362,13 @@ pub(super) fn fmt_len(len: Length) -> String {
             let sign = if px >= 0.0 { "+" } else { "-" };
             format!("calc({}% {sign} {}px)", fmt_num(pct), fmt_num(px.abs()))
         }
+        Length::Math(id) => super::calc_expr::format_calc(id),
+        Length::MinContent => "min-content".to_owned(),
+        Length::MaxContent => "max-content".to_owned(),
+        Length::FitContent(None) => "fit-content".to_owned(),
+        Length::FitContent(Some(id)) => {
+            format!("fit-content({})", super::calc_expr::format_calc(id))
+        }
         Length::Auto => "auto".to_owned(),
     }
 }

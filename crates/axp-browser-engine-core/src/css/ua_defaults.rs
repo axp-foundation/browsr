@@ -5,8 +5,16 @@ use crate::text_shaping::TextDirection;
 
 use super::border_props::{BorderSide, BorderSideStyle, BorderSides};
 use super::parser::parse_size;
+use super::text_props::{TextAlign, TextDecoration, TextDecorationLine};
 use super::types::{BoxEdges, Color, ComputedStyle, Display, Length, WhiteSpace};
 use super::units::LengthContext;
+
+const LINK_COLOR: Color = Color {
+    r: 0,
+    g: 0,
+    b: 238,
+    a: 255,
+};
 
 const HR_BORDER: Color = Color {
     r: 128,
@@ -142,7 +150,10 @@ pub(super) fn parse_font_size(raw_val: &str, ctx: &LengthContext) -> Option<f32>
             Length::Px(px) => px,
             Length::Percent(pct) => base * pct / 100.0,
             Length::Calc { px, pct } => base * pct / 100.0 + px,
-            Length::Auto => return None,
+            Length::Math(id) => super::calc_expr::eval_calc(id, base),
+            Length::Auto | Length::MinContent | Length::MaxContent | Length::FitContent(_) => {
+                return None;
+            }
             other => other.resolve_viewport_px(ctx.viewport_width, ctx.viewport_height)?,
         },
     };
@@ -181,7 +192,37 @@ fn is_border_box_by_default(tag: &str, slot: &NodeSlot) -> bool {
     }
 }
 
+fn is_hidden_attr(slot: &NodeSlot) -> bool {
+    slot.attr("hidden")
+        .is_some_and(|val| !val.trim().eq_ignore_ascii_case("until-found"))
+}
+
+fn is_hidden_details_child(dom: &crate::dom::SlabDom, slot: &NodeSlot, tag: &str) -> bool {
+    let Some(parent) = dom.get(slot.parent) else {
+        return false;
+    };
+    let crate::dom::NodeKind::Element { tag: parent_tag } = &parent.kind else {
+        return false;
+    };
+    if !parent_tag.eq_ignore_ascii_case("details") || parent.attr("open").is_some() {
+        return false;
+    }
+    if tag != "summary" {
+        return true;
+    }
+    // Only the first `<summary>` child remains visible in a closed `<details>`.
+    let first_summary = parent.children.iter().find(|&&cid| {
+        dom.get(cid)
+            .and_then(NodeSlot::tag)
+            .is_some_and(|t| t.eq_ignore_ascii_case("summary"))
+    });
+    first_summary.is_some_and(|&cid| cid != slot.slot_index)
+}
+
 fn resolve_display(tag: &str, slot: &NodeSlot) -> Display {
+    if is_hidden_attr(slot) {
+        return Display::None;
+    }
     match tag {
         "head" | "script" | "style" | "meta" | "link" | "title" | "noscript" | "template" => {
             Display::None
@@ -364,6 +405,20 @@ fn resolve_box_defaults(tag: &str, slot: &NodeSlot, font_size: f32, is_rtl: bool
     }
 }
 
+pub(super) fn ua_default_style_in_dom(
+    dom: &crate::dom::SlabDom,
+    tag: &str,
+    slot: &NodeSlot,
+    parent_style: &ComputedStyle,
+    nested_list: bool,
+) -> (ComputedStyle, bool) {
+    let (mut style, direction_set) = ua_default_style(tag, slot, parent_style, nested_list);
+    if is_hidden_details_child(dom, slot, tag) {
+        style.display = Display::None;
+    }
+    (style, direction_set)
+}
+
 pub(super) fn ua_default_style(
     tag: &str,
     slot: &NodeSlot,
@@ -381,6 +436,24 @@ pub(super) fn ua_default_style(
     let font_italic = match tag {
         "i" | "em" | "cite" | "var" | "dfn" | "address" => true,
         _ => parent_style.font_italic,
+    };
+    let is_link = tag == "a" && slot.attr("href").is_some();
+    let text_decoration = if is_link {
+        TextDecoration {
+            line: TextDecorationLine {
+                underline: true,
+                ..TextDecorationLine::default()
+            },
+            ..TextDecoration::default()
+        }
+    } else {
+        TextDecoration::default()
+    };
+    let color = if is_link { Some(LINK_COLOR) } else { None };
+    let text_align = match tag {
+        "center" | "th" | "caption" | "button" => TextAlign::Center,
+        "table" => TextAlign::Start,
+        _ => TextAlign::Start,
     };
     let html_dir = parse_html_dir_attr(slot);
     let (direction, direction_set) = match html_dir {
@@ -423,6 +496,9 @@ pub(super) fn ua_default_style(
             border_color: box_defaults.border_color,
             border_sides,
             background: box_defaults.background,
+            color,
+            text_decoration,
+            text_align,
             font_size,
             font_family,
             font_weight,
@@ -431,6 +507,7 @@ pub(super) fn ua_default_style(
             white_space,
             root_font_size: parent_style.root_font_size,
             direction,
+            rare: None,
             border_box_sizing: is_border_box_by_default(tag, slot),
             ..ComputedStyle::default()
         },
@@ -462,9 +539,12 @@ mod tests {
             checked: None,
             disabled: false,
             popover_open: false,
+            dirty_checked: None,
+            dirty_selected: None,
             shadow_root: None,
             shadow_host: None,
             natural_size: None,
+            script_already_started: false,
         }
     }
 
@@ -614,5 +694,83 @@ mod tests {
         assert_eq!(textarea.white_space, WhiteSpace::PreWrap);
 
         assert_eq!(ua_style("q", &[]).display, Display::Inline);
+    }
+
+    #[test]
+    fn hidden_details_link_and_center_ua_defaults() {
+        assert_eq!(ua_style("div", &[("hidden", "")]).display, Display::None);
+        assert_eq!(
+            ua_style("div", &[("hidden", "until-found")]).display,
+            Display::Block
+        );
+
+        let link = ua_style("a", &[("href", "https://example.com")]);
+        assert!(link.text_decoration.line.underline);
+        assert_eq!(link.color, Some(LINK_COLOR));
+
+        let non_link = ua_style("a", &[]);
+        assert!(!non_link.text_decoration.line.underline);
+        assert_eq!(non_link.color, None);
+
+        assert_eq!(ua_style("center", &[]).text_align, TextAlign::Center);
+        assert_eq!(ua_style("th", &[]).text_align, TextAlign::Center);
+        assert_eq!(ua_style("table", &[]).text_align, TextAlign::Start);
+
+        let mut dom = crate::dom::SlabDom::new();
+        let details = dom.alloc_slot(
+            crate::dom::NodeKind::Element {
+                tag: "details".to_owned(),
+            },
+            Vec::new(),
+        );
+        let summary1 = dom.alloc_slot(
+            crate::dom::NodeKind::Element {
+                tag: "summary".to_owned(),
+            },
+            Vec::new(),
+        );
+        let body_div = dom.alloc_slot(
+            crate::dom::NodeKind::Element {
+                tag: "div".to_owned(),
+            },
+            Vec::new(),
+        );
+        let summary2 = dom.alloc_slot(
+            crate::dom::NodeKind::Element {
+                tag: "summary".to_owned(),
+            },
+            Vec::new(),
+        );
+        dom.append_child(details, summary1);
+        dom.append_child(details, body_div);
+        dom.append_child(details, summary2);
+        let parent = ComputedStyle::default();
+        assert_eq!(
+            ua_default_style_in_dom(&dom, "summary", dom.get(summary1).unwrap(), &parent, false)
+                .0
+                .display,
+            Display::Block
+        );
+        assert_eq!(
+            ua_default_style_in_dom(&dom, "div", dom.get(body_div).unwrap(), &parent, false)
+                .0
+                .display,
+            Display::None
+        );
+        assert_eq!(
+            ua_default_style_in_dom(&dom, "summary", dom.get(summary2).unwrap(), &parent, false)
+                .0
+                .display,
+            Display::None
+        );
+        if let Some(slot) = dom.get_mut(details) {
+            slot.set_attr("open", String::new());
+        }
+        assert_eq!(
+            ua_default_style_in_dom(&dom, "div", dom.get(body_div).unwrap(), &parent, false)
+                .0
+                .display,
+            Display::Block
+        );
     }
 }

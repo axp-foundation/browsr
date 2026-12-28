@@ -319,6 +319,8 @@ impl CoreRenderer {
             HostToRenderer::QueryFrameDiagnostics { frame_id } => {
                 self.query_frame_diagnostics(frame_id)
             }
+            #[cfg(feature = "site-replay")]
+            HostToRenderer::QueryVisibleBoxes { frame_id } => self.query_visible_boxes(frame_id),
             _ => Err(CoreEngineError::UnknownFrame(0)),
         }
     }

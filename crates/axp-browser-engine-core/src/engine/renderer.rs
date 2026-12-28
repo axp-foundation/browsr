@@ -9,9 +9,9 @@ use axp_browser_proto::PermissionDecision;
 use crate::css::StyleMap;
 use crate::dom::SlabDom;
 use crate::error::CoreEngineError;
-use crate::fonts::resolve_bundled_orlo_font;
+use crate::fonts::{FontId, bundled_font_id_for_bytes, resolve_bundled_orlo_font};
 use crate::images::DecodedImageCache;
-use crate::js::{JsFetchResponse, JsRunOutcome, RafMode};
+use crate::js::{JsFetchResponse, JsRunOutcome};
 use crate::layout::LayoutTree;
 use crate::subresource::SubresourceBuffer;
 
@@ -40,8 +40,11 @@ pub struct CoreRenderer {
     pub(super) page_size: (u32, u32),
     pub(super) subresources: SubresourceBuffer,
     font_bytes: Option<Vec<u8>>,
+    font_bytes_id: Option<FontId>,
     #[cfg(target_os = "linux")]
     font_slab: Option<axp_browser_ipc::SharedFontSlab>,
+    #[cfg(target_os = "linux")]
+    font_slab_ids: Vec<FontId>,
     pub(super) image_cache: DecodedImageCache,
     pub(super) image_cache_epoch: u64,
     pub(super) image_cache_snapshot: Option<(u64, Arc<DecodedImageCache>)>,
@@ -76,8 +79,11 @@ impl CoreRenderer {
             page_size: super::viewport::DEFAULT_PAGE_SIZE,
             subresources: SubresourceBuffer::default(),
             font_bytes: None,
+            font_bytes_id: None,
             #[cfg(target_os = "linux")]
             font_slab: None,
+            #[cfg(target_os = "linux")]
+            font_slab_ids: Vec::new(),
             image_cache: DecodedImageCache::default(),
             image_cache_epoch: 0,
             image_cache_snapshot: None,
@@ -149,11 +155,13 @@ impl CoreRenderer {
     /// Attach raw TrueType/OpenType font bytes used by software rasterization during capture.
     pub fn set_font_bytes(&mut self, bytes: Vec<u8>) {
         self.font_bytes = Some(bytes);
+        self.font_bytes_id = Some(FontId::next());
     }
 
     /// Attach a sealed Linux [`axp_browser_ipc::SharedFontSlab`] used during capture.
     #[cfg(target_os = "linux")]
     pub fn set_font_slab(&mut self, slab: axp_browser_ipc::SharedFontSlab) {
+        self.font_slab_ids = (0..slab.entries().len()).map(|_| FontId::next()).collect();
         self.font_slab = Some(slab);
     }
 
@@ -173,6 +181,47 @@ impl CoreRenderer {
     /// `SharedFontSlab`. When `family` is `None`, queries `"Orlo Sans"` for `(weight, italic)` in
     /// the slab before falling back to slot `0`, explicit `font_bytes`, or the bundled Orlo font
     /// face matching `family`, `weight`, and `italic`.
+    /// Resolve active font `(FontId, bytes)` for an optional CSS font family list, weight,
+    /// and italic style.
+    #[must_use]
+    pub fn active_identified_font_for_style(
+        &self,
+        family: Option<&str>,
+        weight: u16,
+        italic: bool,
+    ) -> Option<(FontId, &[u8])> {
+        #[cfg(target_os = "linux")]
+        if let Some(slab) = self.font_slab.as_ref() {
+            let found = if let Some(family_list) = family {
+                find_font_in_slab(slab, family_list, weight, italic)
+            } else {
+                let normalized_weight = if weight >= 600 { 700 } else { 400 };
+                slab.find_font("Orlo Sans", weight, italic)
+                    .or_else(|| slab.find_font("Orlo Sans", normalized_weight, italic))
+            }
+            .or_else(|| slab.font_bytes(0));
+            if let Some(bytes) = found {
+                let ptr = bytes.as_ptr();
+                let len = bytes.len();
+                let slot_id = (0..self.font_slab_ids.len()).find_map(|i| {
+                    let s = slab.font_bytes(i)?;
+                    (s.len() == len && std::ptr::eq(s.as_ptr(), ptr))
+                        .then_some(self.font_slab_ids[i])
+                });
+                if let Some(id) = slot_id {
+                    return Some((id, bytes));
+                }
+            }
+        }
+        if let (Some(bytes), Some(id)) = (self.font_bytes.as_deref(), self.font_bytes_id) {
+            return Some((id, bytes));
+        }
+        let bytes = resolve_bundled_orlo_font(family, weight, italic);
+        let id = bundled_font_id_for_bytes(bytes)?;
+        Some((id, bytes))
+    }
+
+    /// Resolve active font bytes for an optional CSS font family list, weight, and italic style.
     #[must_use]
     pub fn active_font_for_style(
         &self,
@@ -180,28 +229,8 @@ impl CoreRenderer {
         weight: u16,
         italic: bool,
     ) -> Option<&[u8]> {
-        #[cfg(target_os = "linux")]
-        if let Some(slab) = self.font_slab.as_ref() {
-            if let Some(family_list) = family {
-                if let Some(bytes) = find_font_in_slab(slab, family_list, weight, italic) {
-                    return Some(bytes);
-                }
-            } else {
-                let normalized_weight = if weight >= 600 { 700 } else { 400 };
-                if let Some(bytes) = slab
-                    .find_font("Orlo Sans", weight, italic)
-                    .or_else(|| slab.find_font("Orlo Sans", normalized_weight, italic))
-                {
-                    return Some(bytes);
-                }
-            }
-            if let Some(bytes) = slab.font_bytes(0) {
-                return Some(bytes);
-            }
-        }
-        self.font_bytes
-            .as_deref()
-            .or_else(|| Some(resolve_bundled_orlo_font(family, weight, italic)))
+        self.active_identified_font_for_style(family, weight, italic)
+            .map(|(_, bytes)| bytes)
     }
 
     /// Resolve active font bytes for an optional CSS font family.
@@ -593,7 +622,7 @@ impl CoreRenderer {
         let mut manifest = collect_ordered_scripts(&parsed_dom, url);
         let defer_scripts = manifest.has_external;
         let skip_initial_modules = !defer_scripts && manifest.has_module_deps;
-        let built = build_document_state(
+        let mut built = build_document_state(
             url,
             parsed_dom,
             epoch,
@@ -621,30 +650,8 @@ impl CoreRenderer {
                 Some(format!("{doc_url}\t{raw}")),
             ));
         }
-        let mut all_subresources = discover_subresource_hints(&built.dom, usize::MAX);
-        super::iframe_paint::apply_layout_iframe_sizes(
-            &mut all_subresources,
-            &built.layout,
-            &built.styles,
-        );
-        append_module_url_hints(
-            &mut all_subresources,
-            url,
-            &manifest.module_urls,
-            usize::MAX,
-        );
-        append_pending_fetch_hints(&mut all_subresources, &built.pending_fetches);
-        let default_origin = normalized_origin(url);
-        for pf in &built.pending_fetches {
-            let req_origin = pf
-                .request_origin
-                .clone()
-                .unwrap_or_else(|| default_origin.clone());
-            self.pending_fetch_meta.insert(
-                pf.request_id,
-                (pf.cache_mode, pf.headers.clone(), req_origin),
-            );
-        }
+        let mut all_subresources =
+            self.collect_navigation_subresources(url, &mut built, &manifest.module_urls);
         let seen_subresource_urls = seed_seen_subresources(url, &built.dom, &all_subresources);
         let pending_fetch_urls = collect_pending_fetch_keys(&all_subresources);
         let subresources = drain_subresource_hints(&mut all_subresources, max_hints);
@@ -669,124 +676,68 @@ impl CoreRenderer {
             replay_session_storage: has_pending.then_some(before_session_storage),
         })
     }
-}
 
-struct PreparedScriptManifest {
-    external_urls: std::collections::HashSet<String>,
-    module_urls: std::collections::HashSet<String>,
-    import_map: crate::js::ImportMap,
-    has_external: bool,
-}
-
-struct PreparedNavigation {
-    built: super::frame_state::BuiltDocumentState,
-    manifest: PreparedScriptManifest,
-    pending_script_order: Vec<super::bench::PendingScriptEntry>,
-    subresources: Vec<axp_browser_ipc::WireSubresourceHint>,
-    overflow_subresources: Vec<axp_browser_ipc::WireSubresourceHint>,
-    local_storage_writes: Vec<(String, Option<String>)>,
-    seen_subresource_urls: std::collections::HashSet<String>,
-    pending_fetch_urls: std::collections::HashSet<(String, String, String, String)>,
-    initial_html: Option<String>,
-    replay_local_storage: Option<HashMap<String, String>>,
-    replay_session_storage: Option<HashMap<String, String>>,
-}
-
-fn build_initial_frame_state(
-    tab_id: u64,
-    frame_id: u64,
-    origin_id: u64,
-    url: &str,
-    prep: PreparedNavigation,
-    session_storage: HashMap<String, String>,
-    allow_jit: bool,
-) -> FrameState {
-    FrameState {
-        tab_id,
-        frame_id,
-        origin_id,
-        document_epoch: 1,
-        url: url.to_owned(),
-        mutation_seq: 1,
-        cursor: 1,
-        dom: prep.built.dom,
-        styles: prep.built.styles,
-        layout: prep.built.layout,
-        styles_dirty: false,
-        layout_dirty: false,
-        layout_partial: false,
-        iframe_sizes_seq: None,
-        viewport: prep.built.viewport,
-        ime_events: Vec::new(),
-        ime_seq: 0,
-        ime_cancelled: false,
-        focused_slot: None,
-        child_input: super::child_frames::ChildInput::default(),
-        last_pointer_xy: None,
-        hovered_slot: None,
-        pointer_down_slot: None,
-        media: super::media_frames::FrameMedia::default(),
-        canvas_frames: prep.built.canvas_frames,
-        first_script_error: prep.built.last_script_error.clone(),
-        last_script_error: prep.built.last_script_error,
-        console_logs: prep.built.console_logs,
-        console_errors: prep.built.console_errors,
-        unhandled_rejections: prep.built.unhandled_rejections,
-        layout_us: prep.built.layout_us,
-        paint_us: 0,
-        script_us: prep.built.script_us,
-        last_frame_bytes: 0,
-        pending_fetch_urls: prep.pending_fetch_urls,
-        module_sources: Arc::new(HashMap::new()),
-        module_script_urls: prep.manifest.module_urls,
-        pending_script_urls: prep.manifest.external_urls,
-        failed_script_urls: std::collections::HashSet::new(),
-        pending_script_order: prep.pending_script_order,
-        script_sources: HashMap::new(),
-        import_map: Arc::new(prep.manifest.import_map),
-        lifecycle_dispatched: !prep.manifest.has_external,
-        seen_subresource_urls: prep.seen_subresource_urls,
-        completed_script_slots: std::collections::HashSet::new(),
-        executed_script_slots: std::collections::HashSet::new(),
-        pending_tick_subresources: prep.overflow_subresources,
-        pending_cancelled_fetch_ids: Vec::new(),
-        pending_cookie_writes: Vec::new(),
-        pending_child_storage_writes: Vec::new(),
-        remote_top_site: None,
-        pending_cross_process_messages: Vec::new(),
-        pending_idb_ops: Vec::new(),
-        pending_realtime_commands: prep.built.pending_realtime_commands,
-        pending_realtime_events: Vec::new(),
-        pending_cookie_sync: None,
-        child_frames: prep.built.child_frames,
-        frame_tree: prep.built.frame_tree,
-        agent_pool: super::agent_pool::AgentPool::new(),
-        port_table: super::port_table::MessagePortTable::new(),
-        pending_iframes: HashMap::new(),
-        initial_html: prep.initial_html,
-        replay_local_storage: prep.replay_local_storage,
-        replay_session_storage: prep.replay_session_storage,
-        session_storage,
-        js_raf_mode: RafMode::default(),
-        js_farbling_seed: None,
-        js_epoch: 1,
-        js_actor: prep.built.js_actor,
-        allow_jit,
-        pending_dialogs: Vec::new(),
-        pending_navigation: prep.built.pending_navigation,
-        queued_agent_messages: prep.built.queued_agent_messages,
-        queued_fetches: Vec::new(),
-        renavigated_iframes: std::collections::HashSet::new(),
-        cosmetic_selectors: Vec::new(),
-        font_faces: crate::font_face::FontFaceRegistry::new(),
-        font_faces_epoch: 0,
-        images: None,
-        pending_font_urls: std::collections::HashSet::new(),
-        pending_stylesheet_urls: std::collections::HashSet::new(),
-        pending_image_urls: std::collections::HashSet::new(),
-        font_wait_ticks: 0,
+    fn collect_navigation_subresources(
+        &mut self,
+        url: &str,
+        built: &mut super::frame_state::BuiltDocumentState,
+        module_urls: &std::collections::HashSet<String>,
+    ) -> Vec<axp_browser_ipc::WireSubresourceHint> {
+        let mut all_subresources = discover_subresource_hints(&built.dom, usize::MAX);
+        for import_url in crate::css::collect_doc_import_hints(
+            &mut built.dom,
+            url,
+            &crate::css::MediaEnv::default(),
+        ) {
+            all_subresources.push(axp_browser_ipc::WireSubresourceHint::get(
+                axp_browser_ipc::WireSubresourceKind::Stylesheet,
+                import_url,
+            ));
+        }
+        super::iframe_paint::apply_layout_iframe_sizes(
+            &mut all_subresources,
+            &built.layout,
+            &built.styles,
+        );
+        append_module_url_hints(&mut all_subresources, url, module_urls, usize::MAX);
+        append_pending_fetch_hints(&mut all_subresources, &built.pending_fetches);
+        let default_origin = normalized_origin(url);
+        for pf in &built.pending_fetches {
+            let req_origin = pf
+                .request_origin
+                .clone()
+                .unwrap_or_else(|| default_origin.clone());
+            self.pending_fetch_meta.insert(
+                pf.request_id,
+                (pf.cache_mode, pf.headers.clone(), req_origin),
+            );
+        }
+        all_subresources
     }
 }
+
+pub(super) struct PreparedScriptManifest {
+    pub(super) external_urls: std::collections::HashSet<String>,
+    pub(super) module_urls: std::collections::HashSet<String>,
+    pub(super) import_map: crate::js::ImportMap,
+    pub(super) has_external: bool,
+}
+
+pub(super) struct PreparedNavigation {
+    pub(super) built: super::frame_state::BuiltDocumentState,
+    pub(super) manifest: PreparedScriptManifest,
+    pub(super) pending_script_order: Vec<super::bench::PendingScriptEntry>,
+    pub(super) subresources: Vec<axp_browser_ipc::WireSubresourceHint>,
+    pub(super) overflow_subresources: Vec<axp_browser_ipc::WireSubresourceHint>,
+    pub(super) local_storage_writes: Vec<(String, Option<String>)>,
+    pub(super) seen_subresource_urls: std::collections::HashSet<String>,
+    pub(super) pending_fetch_urls: std::collections::HashSet<(String, String, String, String)>,
+    pub(super) initial_html: Option<String>,
+    pub(super) replay_local_storage: Option<HashMap<String, String>>,
+    pub(super) replay_session_storage: Option<HashMap<String, String>>,
+}
+
+use super::renderer_init::build_initial_frame_state;
 
 #[cfg(target_os = "linux")]
 use super::frame_font::find_font_in_slab;

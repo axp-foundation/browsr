@@ -11,6 +11,12 @@ use super::renderer::CoreRenderer;
 use super::subresource_ingest::{resolve_url_against_base, strip_url_fragment};
 use super::subresource_ingest_helpers::attach_oopif_remote_child;
 
+fn header_trimmed<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    headers
+        .iter()
+        .find_map(|(k, v)| k.eq_ignore_ascii_case(name).then(|| v.trim()))
+}
+
 impl CoreRenderer {
     pub(super) fn ingest_document_subresource(
         &mut self,
@@ -19,6 +25,7 @@ impl CoreRenderer {
         let Ok(raw) = std::str::from_utf8(&completed.body) else {
             return Vec::new();
         };
+        let has_bom = raw.starts_with('\u{FEFF}');
         let html = raw.strip_prefix('\u{FEFF}').unwrap_or(raw);
         let max_hints = self.max_subresource_hints();
         let Some(frame_id) = target_frame_id(&completed.headers, self.last_active_frame_id) else {
@@ -31,11 +38,9 @@ impl CoreRenderer {
         else {
             return Vec::new();
         };
-        let final_url_header = completed.headers.iter().find_map(|(k, v)| {
-            k.eq_ignore_ascii_case("x-axp-final-url")
-                .then(|| v.trim().to_owned())
-                .filter(|s| !s.is_empty())
-        });
+        let final_url_header = header_trimmed(&completed.headers, "x-axp-final-url")
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
         let resolved_url = resolve_url_against_base(&frame.url, &raw_url);
         let effective_base_url = final_url_header.unwrap_or_else(|| resolved_url.clone());
         let top_site = frame.storage_site();
@@ -61,11 +66,7 @@ impl CoreRenderer {
             )
         });
 
-        if completed
-            .headers
-            .iter()
-            .any(|(k, v)| k.eq_ignore_ascii_case("x-axp-replace-crashed") && v.trim() == "1")
-        {
+        if header_trimmed(&completed.headers, "x-axp-replace-crashed") == Some("1") {
             super::iframe_ingest::replace_crashed_iframe_slots(
                 frame,
                 &matching_slots,
@@ -74,11 +75,9 @@ impl CoreRenderer {
             );
             return Vec::new();
         }
-        if let Some(oopif_fid) = completed.headers.iter().find_map(|(k, v)| {
-            k.eq_ignore_ascii_case("x-axp-oopif-frame-id")
-                .then(|| v.trim().parse::<u64>().ok())
-                .flatten()
-        }) {
+        if let Some(oopif_fid) = header_trimmed(&completed.headers, "x-axp-oopif-frame-id")
+            .and_then(|v| v.parse::<u64>().ok())
+        {
             attach_oopif_remote_child(
                 frame,
                 &completed.headers,
@@ -114,6 +113,7 @@ impl CoreRenderer {
                 matching_agent_slots,
                 &effective_base_url,
                 html,
+                has_bom,
             ));
         }
         writes
@@ -125,6 +125,7 @@ impl CoreRenderer {
         matching_agent_slots: Vec<(u64, u32, u32, String, Option<String>)>,
         effective_base_url: &str,
         html: &str,
+        has_bom: bool,
     ) -> Vec<(String, Option<String>)> {
         let limits = self.active_js_limits();
         let fetch_cache = Arc::clone(&self.fetch_cache);
@@ -149,7 +150,8 @@ impl CoreRenderer {
             };
             let (opaque_origin, allow_scripts) =
                 crate::js::parse_iframe_sandbox_flags(sandbox_attr.as_deref());
-            let child_dom = parse_html_chunked(html);
+            let mut child_dom = parse_html_chunked(html);
+            child_dom.has_utf8_bom = has_bom;
             super::agent_routing::finalize_nested_agent_iframe(
                 frame,
                 parent_fid,

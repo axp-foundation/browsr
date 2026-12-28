@@ -11,6 +11,7 @@ use crate::js::window_events::{
     window_add_event_listener, window_dispatch_event, window_get_event,
     window_remove_event_listener, window_set_event,
 };
+use crate::js::window_named_index::{collect_all_named_elements, is_named_element_tag};
 
 use crate::js::crypto::install_crypto_api;
 use crate::js::dom_bridge_doc::build_document_object_for;
@@ -365,113 +366,6 @@ fn window_scroll_to(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResult
     Ok(JsValue::undefined())
 }
 
-fn is_named_element_tag(tag: &str) -> bool {
-    matches!(
-        tag.to_ascii_lowercase().as_str(),
-        "a" | "applet" | "area" | "embed" | "form" | "frameset" | "img" | "object"
-    )
-}
-
-fn element_matches_window_name(slot: &crate::dom::NodeSlot, key: &str) -> bool {
-    let NodeKind::Element { tag } = &slot.kind else {
-        return false;
-    };
-    if slot.attr("id") == Some(key) {
-        return true;
-    }
-    is_named_element_tag(tag) && slot.attr("name") == Some(key)
-}
-
-fn collect_named_matches(dom: &SlabDom, doc_id: Option<u32>, key: &str) -> Vec<ElementHandle> {
-    let mut out = Vec::new();
-    let mut stack = vec![dom.document_slot()];
-    let max_visits = dom.len().max(65_536);
-    let mut visited = 0usize;
-    while let Some(idx) = stack.pop() {
-        if visited >= max_visits {
-            break;
-        }
-        let Some(slot) = dom.get(idx) else {
-            continue;
-        };
-        visited = visited.saturating_add(1);
-        if element_matches_window_name(slot, key) {
-            out.push(ElementHandle {
-                slot: idx,
-                generation: slot.generation,
-                doc_id,
-            });
-        }
-        if matches!(&slot.kind, NodeKind::Element { tag } if tag.eq_ignore_ascii_case("template")) {
-            continue;
-        }
-        stack.extend(slot.children.iter().rev().copied());
-    }
-    out
-}
-
-fn collect_all_named_elements(
-    dom: &SlabDom,
-    doc_id: Option<u32>,
-) -> Vec<(String, Vec<ElementHandle>)> {
-    let mut map: HashMap<String, Vec<ElementHandle>> = HashMap::new();
-    let mut order = Vec::new();
-    let mut stack = vec![dom.document_slot()];
-    let max_visits = dom.len().max(65_536);
-    let mut visited = 0usize;
-    while let Some(idx) = stack.pop() {
-        if visited >= max_visits {
-            break;
-        }
-        let Some(slot) = dom.get(idx) else {
-            continue;
-        };
-        visited = visited.saturating_add(1);
-        let is_template = if let NodeKind::Element { tag } = &slot.kind {
-            let handle = ElementHandle {
-                slot: idx,
-                generation: slot.generation,
-                doc_id,
-            };
-            let id_attr = slot.attr("id").filter(|s| !s.is_empty());
-            if let Some(id) = id_attr {
-                push_named_handle(&mut map, &mut order, id, handle.clone());
-            }
-            if is_named_element_tag(tag)
-                && let Some(name) = slot.attr("name").filter(|s| !s.is_empty())
-                && Some(name) != id_attr
-            {
-                push_named_handle(&mut map, &mut order, name, handle);
-            }
-            tag.eq_ignore_ascii_case("template")
-        } else {
-            false
-        };
-        if is_template {
-            continue;
-        }
-        stack.extend(slot.children.iter().rev().copied());
-    }
-    order
-        .into_iter()
-        .filter_map(|k| map.remove(&k).map(|v| (k, v)))
-        .collect()
-}
-
-fn push_named_handle(
-    map: &mut HashMap<String, Vec<ElementHandle>>,
-    order: &mut Vec<String>,
-    name: &str,
-    handle: ElementHandle,
-) {
-    if let Some(list) = map.get_mut(name) {
-        list.push(handle);
-    } else {
-        order.push(name.to_owned());
-        map.insert(name.to_owned(), vec![handle]);
-    }
-}
-
 fn wrap_named_matches(vm: &mut Vm, matches: Vec<ElementHandle>) -> EcmaResult<JsValue> {
     match matches.len() {
         0 => Ok(js_undef()),
@@ -497,9 +391,7 @@ pub(crate) fn lookup_window_named_access(vm: &mut Vm, key: &str) -> EcmaResult<J
     }
     let matches = with_bridge(vm, |state| {
         let doc_id = state.active_doc;
-        state
-            .dom_for(doc_id)
-            .map_or_else(Vec::new, |dom| collect_named_matches(dom, doc_id, key))
+        state.lookup_window_named(doc_id, key)
     })?;
     wrap_named_matches(vm, matches)
 }
@@ -510,9 +402,7 @@ pub(crate) fn has_window_named_access(vm: &Vm, key: &str) -> EcmaResult<bool> {
     }
     with_bridge(vm, |state| {
         let doc_id = state.active_doc;
-        state
-            .dom_for(doc_id)
-            .is_some_and(|dom| !collect_named_matches(dom, doc_id, key).is_empty())
+        state.has_window_named(doc_id, key)
     })
 }
 
@@ -615,7 +505,7 @@ pub(crate) fn sync_window_named_for_slots(vm: &mut Vm, doc_id: Option<u32>, root
         let keys = collect_subtree_window_names(dom, root_slots);
         keys.into_iter()
             .map(|k| {
-                let matches = collect_named_matches(dom, doc_id, &k);
+                let matches = state.lookup_window_named(doc_id, &k);
                 (k, matches)
             })
             .collect::<Vec<_>>()

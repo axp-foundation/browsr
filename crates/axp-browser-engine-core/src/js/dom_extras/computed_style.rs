@@ -7,7 +7,7 @@ use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use ecmar::heap::{HeapObject, JsProxy};
-use ecmar::{EcmaResult, HostData, JsValue, Vm};
+use ecmar::{EcmaResult, HeapKind, HostData, JsValue, Vm};
 
 use crate::css::{
     ColorScheme, CompiledStylesheet, ComputedStyle, CustomPropScope, Display, InteractionState,
@@ -314,7 +314,7 @@ fn computed_proxy_get(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResu
     };
     let key_val = arg(args, 1);
     if let Some(h) = key_val.as_handle()
-        && h.kind() == ecmar::HeapKind::Symbol
+        && h.kind() == HeapKind::Symbol
     {
         let receiver = args.get(2).copied().unwrap_or(target);
         let Some(sym) = vm.heap.symbol(h) else {
@@ -348,7 +348,8 @@ fn computed_proxy_get(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResu
             None => Ok(js_undef()),
         };
     }
-    js_str(vm, &lookup_computed_prop(vm, target, &prop_str))
+    let val = lookup_computed_prop(vm, target, &prop_str);
+    js_str(vm, &val)
 }
 
 fn computed_proxy_has(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
@@ -389,7 +390,9 @@ fn computed_get_property_value(
     args: &[JsValue],
 ) -> EcmaResult<JsValue> {
     refresh_computed_style_if_stale(vm, this);
-    js_str(vm, &lookup_computed_prop(vm, this, &arg_str(vm, args, 0)))
+    let name = arg_str(vm, args, 0);
+    let val = lookup_computed_prop(vm, this, &name);
+    js_str(vm, &val)
 }
 
 fn unwrap_computed_target(vm: &Vm, val: JsValue) -> JsValue {
@@ -416,7 +419,7 @@ fn computed_item(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsV
     js_str(vm, &key)
 }
 
-fn lookup_computed_prop(vm: &Vm, target: JsValue, raw_name: &str) -> String {
+fn lookup_computed_prop(vm: &mut Vm, target: JsValue, raw_name: &str) -> String {
     let actual = unwrap_computed_target(vm, target);
     let Some(live) = get_this_data::<LiveComputedStyle>(vm, actual) else {
         return String::new();
@@ -432,10 +435,10 @@ fn lookup_computed_prop(vm: &Vm, target: JsValue, raw_name: &str) -> String {
             None => kebab,
         }
     };
-    live.data
-        .props
-        .get(key.as_ref())
-        .cloned()
+    if let Some(val) = live.data.props.get(key.as_ref()) {
+        return val.clone();
+    }
+    super::computed_style_serialize::synthesize_shorthand(&live.data.props, key.as_ref())
         .unwrap_or_default()
 }
 
@@ -627,8 +630,14 @@ fn layout_style_if_needed(style: &ComputedStyle) -> Option<ComputedStyle> {
     let has_auto_margin = style.margin_auto.left || style.margin_auto.right;
     let needs_layout = style.display != Display::None
         && (style.position != Position::Static
-            || style.width == Length::Auto
-            || style.height == Length::Auto
+            || matches!(
+                style.width,
+                Length::Auto | Length::MinContent | Length::MaxContent | Length::FitContent(_)
+            )
+            || matches!(
+                style.height,
+                Length::Auto | Length::MinContent | Length::MaxContent | Length::FitContent(_)
+            )
             || has_size_clamp
             || has_auto_margin
             || has_calc_size("width")
@@ -900,6 +909,98 @@ mod tests {
             )
             .unwrap();
         assert_eq!(realm.format_value(out), "60px|330px|auto|auto");
+    }
+
+    #[test]
+    fn get_computed_style_covers_all_199_chrome_longhands() {
+        let html =
+            r#"<!doctype html><html><body><div id="t" style="display:block">x</div></body></html>"#;
+        let (mut realm, _state) = setup_realm(html);
+        let out = realm
+            .eval(
+                r#"
+                const P=`accent-color align-content align-items align-self animation-delay animation-direction animation-duration animation-fill-mode animation-iteration-count animation-name animation-play-state animation-timing-function appearance aspect-ratio backdrop-filter backface-visibility background-attachment background-blend-mode background-clip background-color background-image background-origin background-position-x background-position-y background-repeat background-size border-bottom-color border-bottom-left-radius border-bottom-right-radius border-bottom-style border-bottom-width border-collapse border-image-outset border-image-repeat border-image-slice border-image-source border-image-width border-left-color border-left-style border-left-width border-right-color border-right-style border-right-width border-spacing border-top-color border-top-left-radius border-top-right-radius border-top-style border-top-width bottom box-shadow box-sizing break-after break-before break-inside caption-side caret-color clear clip clip-path color color-scheme column-count column-fill column-gap column-rule-color column-rule-style column-rule-width column-span column-width contain content cursor direction display empty-cells filter flex-basis flex-direction flex-grow flex-shrink flex-wrap float font-family font-feature-settings font-kerning font-size font-stretch font-style font-variant-caps font-variant-ligatures font-variant-numeric font-weight grid-auto-columns grid-auto-flow grid-auto-rows grid-column-end grid-column-start grid-row-end grid-row-start grid-template-areas grid-template-columns grid-template-rows height hyphens image-rendering isolation justify-content justify-items justify-self left letter-spacing line-break line-height list-style-image list-style-position list-style-type margin-bottom margin-left margin-right margin-top mask-image max-height max-width min-height min-width mix-blend-mode object-fit object-position offset-path opacity order orphans outline-color outline-offset outline-style outline-width overflow-anchor overflow-wrap overflow-x overflow-y overscroll-behavior-x overscroll-behavior-y padding-bottom padding-left padding-right padding-top perspective perspective-origin pointer-events position resize right rotate row-gap scale scroll-behavior scroll-margin-top scroll-padding-top scroll-snap-align scroll-snap-type tab-size table-layout text-align text-align-last text-decoration-color text-decoration-line text-decoration-style text-decoration-thickness text-indent text-overflow text-rendering text-shadow text-transform text-underline-offset text-underline-position top touch-action transform transform-origin transform-style transition-delay transition-duration transition-property transition-timing-function translate unicode-bidi user-select vertical-align visibility white-space widows width will-change word-break word-spacing writing-mode z-index zoom`.split(' ');
+                const t = document.getElementById("t");
+                const c = getComputedStyle(t);
+                const camel = p => p.replace(/-(.)/g, (_, x) => x.toUpperCase());
+                const a = P.filter(p => !c.getPropertyValue(p));
+                const b = P.filter(p => c.getPropertyValue(p) && !c[camel(p)]);
+                [P.length, c.length, a.length, b.length, a.join(','), b.join(',')].join('|');
+                "#,
+            )
+            .unwrap();
+        assert_eq!(realm.format_value(out), "199|497|0|0||");
+    }
+
+    #[test]
+    fn get_computed_style_shorthands_resolved_values_inheritance_and_iteration() {
+        let html = r#"<!doctype html><html><head><style>
+            :root { --accent: #123456; }
+            #parent {
+                letter-spacing: 2px;
+                text-align: center;
+                user-select: none;
+                border: 2px solid #ff0000;
+                margin: 4px 8px;
+                padding: 1px 2px 3px 4px;
+                overflow: hidden auto;
+                inset: 5px;
+                flex-flow: column wrap;
+                outline: 1px dashed #00ff00;
+                text-decoration: underline wavy #0000ff;
+                line-height: 1.5;
+                font-size: 20px;
+                transform: translate(10px, 20px) scale(2, 3);
+                accent-color: var(--accent);
+            }
+            #child {
+                text-align: initial;
+                user-select: inherit;
+                letter-spacing: unset;
+            }
+        </style></head><body><div id="parent"><span id="child">hi</span></div></body></html>"#;
+        let (mut realm, _state) = setup_realm(html);
+        let out = realm
+            .eval(
+                r##"
+                const p = getComputedStyle(document.getElementById("parent"));
+                const c = getComputedStyle(document.getElementById("child"));
+                const iter = Array.from(p);
+                let forOfCount = 0;
+                for (const k of p) { if (k) forOfCount++; }
+                [
+                    p.borderTopStyle, p.borderTopWidth, p.borderTopColor,
+                    p.margin, p.padding, p.overflow, p.inset, p.flexFlow,
+                    p.outlineStyle, p.outlineWidth, p.outlineColor,
+                    p.textDecorationLine, p.textDecorationStyle, p.textDecorationColor,
+                    p.lineHeight, p.transform, p.accentColor,
+                    c.textAlign, c.userSelect, c.letterSpacing,
+                    c.borderTopStyle,
+                    p.length >= 492,
+                    p.getPropertyValue("--accent") === "#123456",
+                    p.item(0) === p[0],
+                    p.item(9999) === "",
+                    iter.length === p.length,
+                    forOfCount === p.length,
+                ].join("|");
+                "##,
+            )
+            .unwrap();
+        assert_eq!(
+            realm.format_value(out),
+            "solid|2px|rgb(255, 0, 0)|4px 8px|1px 2px 3px 4px|hidden auto|5px|column wrap|dashed|1px|rgb(0, 255, 0)|underline|wavy|rgb(0, 0, 255)|1.5|matrix(2, 0, 0, 3, 10, 20)|auto|start|none|2px|none|true|true|true|true|true|true"
+        );
+    }
+
+    #[test]
+    fn computed_style_rare_pointer_keeps_size_compact() {
+        let size = std::mem::size_of::<crate::css::ComputedStyle>();
+        assert!(
+            size <= 1536,
+            "ComputedStyle unexpectedly large: {size} bytes"
+        );
+        let default_style = crate::css::ComputedStyle::default();
+        assert!(default_style.rare.is_none());
     }
 
     #[test]

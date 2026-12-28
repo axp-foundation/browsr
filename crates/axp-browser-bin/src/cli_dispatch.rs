@@ -210,6 +210,8 @@ fn dispatch_render_cmd(command: Command) -> ExitCode {
             clock_start_ms,
             #[cfg(feature = "site-replay")]
             random_seed,
+            #[cfg(feature = "site-replay")]
+            dump_boxes,
         } => crate::bench_url::run_bench_url(crate::bench_url::BenchUrlOptions {
             url,
             click,
@@ -232,6 +234,8 @@ fn dispatch_render_cmd(command: Command) -> ExitCode {
             clock_start_ms,
             #[cfg(feature = "site-replay")]
             random_seed,
+            #[cfg(feature = "site-replay")]
+            dump_boxes,
         }),
         other => dispatch_media(other),
     }

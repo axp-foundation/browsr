@@ -10,6 +10,7 @@ mod computed_style_ext;
 mod computed_style_layout;
 mod computed_style_logical;
 mod computed_style_pseudo;
+mod computed_style_serialize;
 mod dataset;
 mod element;
 mod inline_script;
@@ -20,6 +21,7 @@ mod node_position;
 mod node_std;
 mod outer_html;
 mod scroll;
+mod scroll_bounds;
 mod std_members;
 mod style;
 mod style_canon;
@@ -35,7 +37,8 @@ pub(crate) use element::{
     attach_extra_element_apis, attach_extra_node_apis, element_append, element_remove_child,
 };
 pub(crate) use inline_script::{
-    evict_doc_inline_scripts, maybe_exec_inline_script, notify_slotchange,
+    evict_doc_inline_scripts, mark_inline_script_executed, maybe_exec_inline_script,
+    notify_slotchange,
 };
 #[cfg(test)]
 pub(crate) use media_query::set_viewport_media;
@@ -51,7 +54,7 @@ pub(crate) use node_ops::{
     node_normalize,
 };
 pub(crate) use node_std::{
-    ElementNsKind, build_dom_rect_obj, inferred_element_ns, inferred_element_ns_kind,
+    DocMetadata, ElementNsKind, build_dom_rect_obj, inferred_element_ns, inferred_element_ns_kind,
     install_std_node_protos, validate_document_child_insert,
 };
 pub(crate) use std_members::{

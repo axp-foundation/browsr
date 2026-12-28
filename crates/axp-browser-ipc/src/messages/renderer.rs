@@ -384,6 +384,12 @@ pub enum RendererToHost {
         /// Diagnostic snapshots for the top frame and all child frames hosted in this process.
         frames: Vec<WireFrameDiagnostics>,
     },
+    /// Result of `QueryVisibleBoxes`.
+    #[cfg(feature = "site-replay")]
+    VisibleBoxesResult {
+        /// Visible layout boxes touching the first two `1280x720` screens.
+        boxes: Vec<WireVisibleBox>,
+    },
     /// Renderer request asking the host to resolve a geolocation fix.
     GeolocationRequest {
         /// Renderer-assigned request identifier.
@@ -431,6 +437,27 @@ pub struct WireFrameDiagnostics {
     pub console_errors: Vec<String>,
     /// Open/in-flight request URLs known to this frame.
     pub open_requests: Vec<String>,
+}
+
+/// Visible layout box record emitted by `QueryVisibleBoxes`.
+#[cfg(feature = "site-replay")]
+// SAFETY: `rkyv` derives emit internal unsafe code for archived byte layout;
+// all untrusted buffers are checked with `bytecheck` via `rkyv::access`.
+#[allow(unsafe_code)]
+#[derive(Debug, Clone, PartialEq, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
+pub struct WireVisibleBox {
+    /// Deterministic tag path from `body` (e.g. `body>div:nth(0)>h1:nth(0)`).
+    pub path: String,
+    /// Trimmed normalized text snippet (first 60 chars, collapsed whitespace).
+    pub text: String,
+    /// Viewport-relative left edge in CSS pixels, rounded to 1 decimal.
+    pub x: f32,
+    /// Viewport-relative top edge in CSS pixels, rounded to 1 decimal.
+    pub y: f32,
+    /// Box width in CSS pixels, rounded to 1 decimal.
+    pub w: f32,
+    /// Box height in CSS pixels, rounded to 1 decimal.
+    pub h: f32,
 }
 
 impl WireResponse {

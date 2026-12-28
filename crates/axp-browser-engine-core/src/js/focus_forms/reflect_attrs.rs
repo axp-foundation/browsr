@@ -331,6 +331,9 @@ pub(crate) fn set_checkedness(vm: &Vm, handle: &ElementHandle, val: bool) -> Ecm
             .map(|slot| (slot, false))
             .chain([own])
         {
+            if let Some(generation) = state.dom.get(slot).map(|n| n.generation) {
+                state.dom_mutated |= state.dom.set_dirty_checked_state(slot, generation, checked);
+            }
             state.dom_mutated |= state.dom.set_checked(slot, checked);
         }
     })
@@ -395,6 +398,14 @@ pub(crate) fn set_dirty_selected(vm: &mut Vm, handle: &ElementHandle, val: bool)
     if let Some(st) = get_vm_data_mut::<ReflectState>(vm) {
         st.dirty_selected.insert(key_of(handle), val);
     }
+    let _ = with_doc_dom(vm, handle.doc_id, |state| {
+        if state
+            .dom
+            .set_dirty_selected_state(handle.slot, handle.generation, val)
+        {
+            state.dom_mutated = true;
+        }
+    });
 }
 
 fn el_get_dirty_selected(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {

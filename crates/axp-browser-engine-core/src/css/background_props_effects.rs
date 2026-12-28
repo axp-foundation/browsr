@@ -100,6 +100,41 @@ pub fn parse_clip_path(value: &str) -> Option<ClipPath> {
     }
 }
 
+/// Parse legacy CSS `clip: rect(top, right, bottom, left)` offsets in CSS pixels.
+#[must_use]
+pub(super) fn parse_legacy_clip_rect(value: &str) -> Option<[Option<f32>; 4]> {
+    let trimmed = value.trim();
+    if trimmed.eq_ignore_ascii_case("auto") {
+        return None;
+    }
+    let inner = trimmed
+        .strip_prefix("rect(")
+        .and_then(|s| s.strip_suffix(')'))?;
+    let parts = if inner.contains(',') {
+        split_top_level_commas(inner)
+    } else {
+        split_top_level_whitespace(inner)
+    };
+    if parts.len() != 4 {
+        return None;
+    }
+    let parse_edge = |raw: &str| -> Option<Option<f32>> {
+        let tok = raw.trim();
+        if tok.eq_ignore_ascii_case("auto") {
+            return Some(None);
+        }
+        let num = tok.strip_suffix("px").unwrap_or(tok).trim();
+        let val = num.parse::<f32>().ok()?;
+        val.is_finite().then_some(Some(val))
+    };
+    Some([
+        parse_edge(parts[0])?,
+        parse_edge(parts[1])?,
+        parse_edge(parts[2])?,
+        parse_edge(parts[3])?,
+    ])
+}
+
 const DEFAULT_CQ_W: f32 = 12.8;
 const DEFAULT_CQ_H: f32 = 7.2;
 

@@ -650,6 +650,9 @@ mod tests {
             normalized_value: Arc::from(v),
             important: false,
             has_var: contains_var_call(v),
+            wide: crate::css::types::CssWideKeyword::None,
+            flags: crate::css::types::DeclFlags::from_bits(crate::css::types::DeclFlags::IS_CUSTOM),
+            longhand_id: crate::css::types::NO_LONGHAND,
         };
         // target4: A <-> B cycle; C falls back to 13px
         let d4 = [

@@ -71,6 +71,7 @@ pub(super) fn parse_array_index(key: &str) -> Option<usize> {
     .flatten()
 }
 
+#[allow(dead_code)]
 pub(super) fn parse_keyframes_rule(rule: &str) -> Option<(String, &str)> {
     let rest = rule.trim().strip_prefix('@')?;
     let kw_len = rest

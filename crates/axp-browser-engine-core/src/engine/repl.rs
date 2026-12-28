@@ -72,16 +72,16 @@ impl CoreRenderer {
         let farbling_seed = frame.js_farbling_seed;
         let module_sources = Arc::clone(&frame.module_sources);
         let import_map = Arc::clone(&frame.import_map);
-        let font_faces = (!frame.font_faces.faces().is_empty())
-            .then(|| (frame.font_faces_epoch, Arc::new(frame.font_faces.clone())));
         let turn_state = TurnState {
             dom: std::mem::take(&mut frame.dom),
             local_storage: std::mem::take(local_storage),
             session_storage: std::mem::take(&mut frame.session_storage),
             child_frames: std::mem::take(&mut frame.child_frames),
             frame_tree: std::mem::take(&mut frame.frame_tree),
-            font_faces,
-            images: frame.images.clone(),
+            layout_resources: frame.layout_resources(),
+            shared_layout: None,
+            font_faces: None,
+            images: None,
         };
         let actor = frame
             .js_actor

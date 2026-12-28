@@ -102,7 +102,11 @@ fn resolve_axis_css(
             tree.calc_size_px(slot, horizontal).unwrap_or(used_px),
         ))
     } else {
-        (len == Length::Auto || has_clamped_axis(min_len, max_len)).then(|| format_px(used_px))
+        (matches!(
+            len,
+            Length::Auto | Length::MinContent | Length::MaxContent | Length::FitContent(_)
+        ) || has_clamped_axis(min_len, max_len))
+        .then(|| format_px(used_px))
     }
 }
 
@@ -688,6 +692,7 @@ fn parse_simple_track_for_css(
     Some(GridTrack::Px(eval_len_against(t, avail, style, env)?))
 }
 
+#[allow(clippy::question_mark)]
 fn eval_len_against(tok: &str, avail: f32, style: &ComputedStyle, env: &MediaEnv) -> Option<f32> {
     let t = tok.trim().to_ascii_lowercase();
     if let Some(inner) = t.strip_prefix("calc(").and_then(|s| s.strip_suffix(')')) {
@@ -733,7 +738,15 @@ fn eval_inset_length(len: Length, basis: f32, env: &MediaEnv) -> Option<f32> {
         Length::Px(px) => Some(px),
         Length::Percent(pct) => Some(basis * pct / 100.0),
         Length::Calc { px, pct } => Some(basis * pct / 100.0 + px),
-        Length::Auto | Length::Vw(_) | Length::Vh(_) | Length::Vmin(_) | Length::Vmax(_) => None,
+        Length::Math(id) => Some(crate::css::eval_calc(id, basis)),
+        Length::Auto
+        | Length::MinContent
+        | Length::MaxContent
+        | Length::FitContent(_)
+        | Length::Vw(_)
+        | Length::Vh(_)
+        | Length::Vmin(_)
+        | Length::Vmax(_) => None,
     }
 }
 

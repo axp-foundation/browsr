@@ -1,45 +1,19 @@
 //! OpenType shaping metrics: ligatures, kerning, variable axes, and color-emoji clusters.
 
-use std::collections::HashMap;
-use std::hash::{BuildHasherDefault, Hasher};
-use std::sync::{OnceLock, RwLock};
+use std::sync::{Arc, OnceLock, RwLock};
 
-use skrifa::charmap::Charmap;
 use skrifa::instance::{Location, LocationRef, Size};
 use skrifa::metrics::GlyphMetrics;
 use skrifa::raw::TableProvider;
 use skrifa::raw::tables::kern::SubtableKind;
 use skrifa::{FontRef, MetadataProvider, Tag};
 
-use crate::fonts::resolve_bundled_orlo_font;
+use crate::fonts::{FontId, resolve_bundled_orlo_font};
+use crate::opentype_cache::{FxHashMap, PreparedFontMeta, prepared_font_meta_for_ref};
 use crate::opentype_shaper::measure_run_width_opentype_cached;
 use crate::text_shaping::{ScriptKind, TextDirection, estimate_char_advance};
 
-const CHAR_FX_SEED: u64 = 0x517c_c1b7_2722_0a95;
-
-#[derive(Default)]
-struct CharFxHasher(u64);
-
-impl Hasher for CharFxHasher {
-    #[inline]
-    fn finish(&self) -> u64 {
-        self.0
-    }
-
-    #[inline]
-    fn write(&mut self, bytes: &[u8]) {
-        for &b in bytes {
-            self.0 = (self.0.rotate_left(5) ^ u64::from(b)).wrapping_mul(CHAR_FX_SEED);
-        }
-    }
-
-    #[inline]
-    fn write_u32(&mut self, i: u32) {
-        self.0 = (self.0.rotate_left(5) ^ u64::from(i)).wrapping_mul(CHAR_FX_SEED);
-    }
-}
-
-type CharFxHashMap<V> = HashMap<char, V, BuildHasherDefault<CharFxHasher>>;
+type CharFxHashMap<V> = FxHashMap<char, V>;
 
 #[derive(Debug, Clone, Copy)]
 struct CachedGlyphAdvance {
@@ -280,6 +254,16 @@ impl VariableAxisConfig {
         font.axes().location(settings)
     }
 
+    /// Return `true` when all variable font axes are at their default values.
+    #[inline]
+    #[must_use]
+    pub fn is_default(self) -> bool {
+        self.weight == 400.0
+            && self.width == 100.0
+            && self.italic == 0.0
+            && self.optical_size.is_none()
+    }
+
     /// Return the horizontal advance multiplier implied by clamped `weight` and `width`.
     #[must_use]
     pub fn advance_scale(self) -> f32 {
@@ -337,7 +321,13 @@ pub fn shape_clusters(
         default_metrics_for(font)
     };
     let hoisted = if default_metrics.is_none() {
-        font.map(|f| (f.charmap(), f.glyph_metrics(Size::new(font_px), loc_ref)))
+        font.map(|f| {
+            (
+                f,
+                prepared_font_meta_for_ref(f),
+                f.glyph_metrics(Size::new(font_px), loc_ref),
+            )
+        })
     } else {
         None
     };
@@ -402,6 +392,18 @@ pub fn measure_shaped_width(
     font_px: f32,
     axes: VariableAxisConfig,
 ) -> f32 {
+    measure_shaped_width_identified(text, font, None, font_px, axes)
+}
+
+/// Measure total horizontal advance in CSS pixels using an optional load-time [`FontId`].
+#[must_use]
+pub(crate) fn measure_shaped_width_identified(
+    text: &str,
+    font: Option<&FontRef<'_>>,
+    font_id: Option<FontId>,
+    font_px: f32,
+    axes: VariableAxisConfig,
+) -> f32 {
     if let Some(f) = font
         && (f.gsub().is_ok() || f.gpos().is_ok())
         && !text.is_empty()
@@ -410,6 +412,7 @@ pub fn measure_shaped_width(
     {
         return measure_run_width_opentype_cached(
             f,
+            font_id,
             text,
             ScriptKind::Latin,
             TextDirection::Ltr,
@@ -417,30 +420,137 @@ pub fn measure_shaped_width(
             axes,
         );
     }
+    measure_clusters_width(text, font, font_px, axes)
+}
+
+/// Zero-allocation cluster width measurement matching [`shape_clusters`] semantics.
+#[must_use]
+pub(crate) fn measure_clusters_width(
+    text: &str,
+    font: Option<&FontRef<'_>>,
+    font_px: f32,
+    axes: VariableAxisConfig,
+) -> f32 {
+    if text.is_empty() || !font_px.is_finite() || font_px <= 0.0 {
+        return 0.0;
+    }
+    if text.is_ascii() {
+        let mut total = 0.0f32;
+        for_each_ascii_cluster(text.as_bytes(), font, font_px, axes, |_, _, adv, _| {
+            total += adv;
+        });
+        return total;
+    }
     shape_clusters(text, font, font_px, axes)
         .iter()
         .map(|c| c.advance_px)
         .sum()
 }
 
+/// Visit each ASCII cluster `(byte_offset, byte_len, advance_px, is_ligature)` without allocating.
+pub(crate) fn for_each_ascii_cluster(
+    bytes: &[u8],
+    font: Option<&FontRef<'_>>,
+    font_px: f32,
+    axes: VariableAxisConfig,
+    mut f: impl FnMut(usize, usize, f32, bool),
+) {
+    let location = font.map(|font_ref| axes.skrifa_location(font_ref));
+    let loc_ref = location
+        .as_ref()
+        .map_or_else(LocationRef::default, LocationRef::from);
+    let has_var_axes = font.is_some_and(|font_ref| {
+        font_ref.axes().iter().any(|axis| {
+            let tag = axis.tag();
+            tag == Tag::new(b"wght") || tag == Tag::new(b"wdth")
+        })
+    });
+    let scale = if has_var_axes {
+        1.0
+    } else {
+        axes.advance_scale()
+    };
+    let default_metrics = if has_var_axes {
+        None
+    } else {
+        default_metrics_for(font)
+    };
+    let hoisted = if default_metrics.is_none() {
+        font.map(|font_ref| {
+            (
+                font_ref,
+                prepared_font_meta_for_ref(font_ref),
+                font_ref.glyph_metrics(Size::new(font_px), loc_ref),
+            )
+        })
+    } else {
+        None
+    };
+
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let len = ascii_ligature_len(&bytes[i..]);
+        if len > 0 {
+            let mut raw_adv = 0.0f32;
+            for &b in &bytes[i..i + len] {
+                raw_adv +=
+                    measure_char_px_cached(default_metrics, hoisted.as_ref(), b as char, font_px);
+            }
+            f(i, len, raw_adv * 0.90 * scale, true);
+            i += len;
+            continue;
+        }
+        let ch = bytes[i] as char;
+        let mut adv = measure_char_px_cached(default_metrics, hoisted.as_ref(), ch, font_px);
+        if let Some(&next_b) = bytes.get(i + 1) {
+            let next = next_b as char;
+            let kern = font
+                .and_then(|font_ref| read_kern_pair_px(font_ref, ch, next, font_px))
+                .unwrap_or_else(|| pair_kerning_em(ch, next) * font_px);
+            adv += kern;
+        }
+        f(i, 1, (adv * scale).max(0.0), false);
+        i += 1;
+    }
+}
+
+#[inline]
+fn ascii_ligature_len(slice: &[u8]) -> usize {
+    if slice.len() >= 3
+        && slice[0] == b'f'
+        && slice[1] == b'f'
+        && (slice[2] == b'i' || slice[2] == b'l')
+    {
+        return 3;
+    }
+    if slice.len() >= 2
+        && slice[0] == b'f'
+        && (slice[1] == b'i' || slice[1] == b'l' || slice[1] == b'f')
+    {
+        return 2;
+    }
+    0
+}
+
 #[inline]
 fn measure_char_px_cached(
     default_metrics: Option<&DefaultFontMetrics>,
-    hoisted: Option<&(Charmap<'_>, GlyphMetrics<'_>)>,
+    hoisted: Option<&(&FontRef<'_>, Arc<PreparedFontMeta>, GlyphMetrics<'_>)>,
     ch: char,
     font_px: f32,
 ) -> f32 {
     if let Some(m) = default_metrics {
         return m.measure_char_px(ch, font_px);
     }
-    if let Some((charmap, glyph_metrics)) = hoisted
-        && let Some(gid) = charmap.map(ch)
-        && gid.to_u32() != 0
-        && let Some(w) = glyph_metrics.advance_width(gid)
-        && w.is_finite()
-        && w >= 0.0
-    {
-        return w;
+    if let Some((font_ref, meta, glyph_metrics)) = hoisted {
+        let gid = meta.map_char(font_ref, ch);
+        if gid.to_u32() != 0
+            && let Some(w) = glyph_metrics.advance_width(gid)
+            && w.is_finite()
+            && w >= 0.0
+        {
+            return w;
+        }
     }
     estimate_char_advance(ch, font_px)
 }
@@ -452,7 +562,8 @@ fn measure_char_px(font: Option<&FontRef<'_>>, ch: char, font_px: f32) -> f32 {
     let hoisted = if default_metrics.is_none() {
         font.map(|f| {
             (
-                f.charmap(),
+                f,
+                prepared_font_meta_for_ref(f),
                 f.glyph_metrics(Size::new(font_px), LocationRef::default()),
             )
         })
@@ -474,9 +585,12 @@ pub(crate) fn read_kern_pair_px(
         return None;
     }
     let kern = font.kern().ok()?;
-    let charmap = font.charmap();
-    let left_gid = charmap.map(left).filter(|g| g.to_u32() != 0)?;
-    let right_gid = charmap.map(right).filter(|g| g.to_u32() != 0)?;
+    let meta = prepared_font_meta_for_ref(font);
+    let left_gid = meta.map_char(font, left);
+    let right_gid = meta.map_char(font, right);
+    if left_gid.to_u32() == 0 || right_gid.to_u32() == 0 {
+        return None;
+    }
     let upem = font
         .metrics(Size::unscaled(), LocationRef::default())
         .units_per_em;

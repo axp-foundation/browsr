@@ -1,38 +1,39 @@
-//! Box layout backed by `taffy`, stacking-context hit testing, and RGBA rasterization.
+//! Unified layout box tree, formatting contexts, hit testing, and RGBA rasterization.
 
-mod block_fast;
 #[cfg(test)]
 mod box_model_tests;
+mod box_tree;
 mod cis_cache;
-mod float_layout;
+mod entry;
 mod geometry;
-mod inline_flow;
 mod intrinsic;
 mod layout_arena;
 mod multicol;
 mod multicol_fragment;
-mod table_bridge;
-mod table_helpers;
-mod table_layout;
-mod table_sizing;
-mod taffy_block_align;
-mod taffy_bridge;
-mod taffy_extract;
-mod taffy_measure;
 mod taffy_style;
 mod taffy_tracks;
 mod text_measure;
 mod text_wrap_shaped;
 mod tree;
 
+pub use box_tree::{
+    AvailableSize, BoxId, BoxKind, BoxTree, CachedBoxTree, CachedFragment, ConstraintSpace,
+    FloatRect, FloatSide, FloatSpace, FontContext, FormattingContext, Fragment, FragmentCache,
+    LayoutBoxNode, PlacedChild, PseudoKind, PseudoStyleMap, SizingMode, StyleDamage,
+    build_box_tree, build_box_tree_with_pseudos, compute_style_damage, fragment_to_layout_tree,
+    is_relayout_boundary, layout_block_box, layout_block_box_cached, layout_box_tree,
+    layout_box_tree_cached, layout_inline_box, mark_box_dirty,
+};
 pub(crate) use cis_cache::flush_cis_for_rendering;
-pub use geometry::{ClientMetrics, OffsetMetrics, ScrollMetrics};
-pub(crate) use multicol_fragment::fragment_inline_rects_in_multicol;
-pub use taffy_bridge::{
+pub use entry::{
     LayoutFontResolver, compute_layout, compute_layout_with_fonts, compute_layout_with_images,
     compute_layout_with_resources,
 };
+pub use geometry::{ClientMetrics, OffsetMetrics, ScrollMetrics};
+pub(crate) use multicol_fragment::fragment_inline_rects_in_multicol;
 pub(crate) use taffy_style::is_collapsed_select;
+#[cfg(test)]
+pub(crate) use text_measure::measure_text_block_with_axes_identified;
 pub(crate) use text_measure::{
     TextLayoutProps, line_height_normal_rounded_px, line_height_px, measure_line_width,
     measure_line_width_with_props, normalize_whitespace, resolve_line_height_px,
