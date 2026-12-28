@@ -561,6 +561,64 @@ pub(super) fn attach_inline_floats(
     }
 }
 
+pub(super) fn transpose_fragment_for_vertical(frag: &mut super::fc::Fragment) {
+    std::mem::swap(&mut frag.width, &mut frag.height);
+    std::mem::swap(&mut frag.overflow_width, &mut frag.overflow_height);
+    for run in &mut frag.inline_runs {
+        std::mem::swap(&mut run.x, &mut run.y);
+        std::mem::swap(&mut run.width, &mut run.height);
+    }
+    for inf in &mut frag.inline_fragments {
+        std::mem::swap(&mut inf.rect.x, &mut inf.rect.y);
+        std::mem::swap(&mut inf.rect.width, &mut inf.rect.height);
+    }
+    for child in &mut frag.children {
+        std::mem::swap(&mut child.x, &mut child.y);
+    }
+}
+
+pub(super) fn compute_line_baseline_y(line: &super::inline_fc::LineBox) -> f32 {
+    let mut saw_ascent = false;
+    let max_ascent = line.items.iter().fold(0.0f32, |acc, item| {
+        let a = match item {
+            InlineItem::Text {
+                line_height,
+                font_ascent,
+                font_descent,
+                ..
+            } => {
+                saw_ascent = true;
+                let font_h = (font_ascent + font_descent).max(0.0);
+                let half_leading = (line_height - font_h) * 0.5;
+                (half_leading + font_ascent).max(0.0)
+            }
+            InlineItem::Open(d) => {
+                saw_ascent = true;
+                let font_h = d.font_height();
+                let half_leading = (d.line_height - font_h) * 0.5;
+                (half_leading + d.font_ascent).max(0.0)
+            }
+            InlineItem::Atomic {
+                fragment,
+                margin_top,
+                vertical_align: VerticalAlign::Baseline,
+                ..
+            } => {
+                saw_ascent = true;
+                margin_top + fragment.baseline.unwrap_or(fragment.height)
+            }
+            InlineItem::Atomic { .. } | InlineItem::Close(_) => 0.0,
+        };
+        acc.max(a)
+    });
+    let resolved = if saw_ascent {
+        max_ascent
+    } else {
+        line.height * 0.8
+    };
+    line.y + resolved.min(line.height)
+}
+
 pub(super) fn compute_justify_extra(
     items: &[InlineItem],
     line_width: f32,

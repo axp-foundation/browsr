@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use crate::css::{
-    ComputedStyle, LineHeight, StyleMap, TextAlign, VerticalAlign, WhiteSpace, apply_text_transform,
+    ComputedStyle, LineHeight, StyleMap, TextAlign, WhiteSpace, apply_text_transform,
 };
 use crate::layout::text_measure::{
     measure_line_width_identified, normalize_whitespace_cow, resolve_line_height_px,
@@ -17,8 +17,9 @@ use super::block_fc::{FontContext, layout_block_box_with_memo, resolve_edges};
 use super::fc::{AvailableSize, ConstraintSpace, FloatSpace, Fragment, PlacedChild, SizingMode};
 use super::inline_boxes::{
     InlineCloseData, InlineItem, InlineOpenData, InlineSpanTracker, TextRunPaint,
-    attach_inline_floats, compute_justify_extra, font_ascent_descent_for_ref, make_br_item,
-    merge_text_decoration, resolve_vertical_align_y,
+    attach_inline_floats, compute_justify_extra, compute_line_baseline_y,
+    font_ascent_descent_for_ref, make_br_item, merge_text_decoration, resolve_vertical_align_y,
+    transpose_fragment_for_vertical,
 };
 use super::memo::LayoutMemo;
 use super::positioned_fc::{OutOfFlowEntry, place_and_record_float};
@@ -83,10 +84,8 @@ pub(super) fn layout_inline_box_with_memo(
     } else {
         tree.node_style(node, styles, &default_style)
     };
-    let avail_w = space
-        .available_width
-        .unwrap_or(space.pct_base_width.unwrap_or(0.0))
-        .max(0.0);
+    let (is_vertical, avail_w, align, has_definite_inline) =
+        resolve_inline_axis_constraints(container_style, space);
     let is_rtl = container_style.direction == Some(TextDirection::Rtl);
     let text_indent = container_style
         .text_indent
@@ -146,14 +145,53 @@ pub(super) fn layout_inline_box_with_memo(
             lines,
             avail_w,
             text_indent,
-            container_style.text_align,
+            align,
             is_rtl,
             default_lh,
             floats,
         )
     };
     attach_inline_floats(&mut frag, out_floats);
+    if is_vertical {
+        if !has_definite_inline {
+            frag.width = frag.overflow_width;
+        }
+        transpose_fragment_for_vertical(&mut frag);
+    }
     frag
+}
+
+fn resolve_inline_axis_constraints(
+    container_style: &ComputedStyle,
+    space: ConstraintSpace,
+) -> (bool, f32, TextAlign, bool) {
+    let is_vertical = container_style.writing_mode.is_vertical();
+    let avail_h_opt = match space.available_height {
+        AvailableSize::Definite(v) => Some(v),
+        AvailableSize::Indefinite | AvailableSize::MinContent | AvailableSize::MaxContent => None,
+    };
+    let has_definite_inline = if is_vertical {
+        avail_h_opt.is_some()
+    } else {
+        matches!(space.available_width, AvailableSize::Definite(_))
+    };
+    let avail_w = if is_vertical {
+        avail_h_opt
+            .or(space.pct_base_height)
+            .unwrap_or(1_000_000.0)
+            .max(0.0)
+    } else {
+        space
+            .available_width
+            .unwrap_or(space.pct_base_width.unwrap_or(0.0))
+            .max(0.0)
+    };
+    let align = if is_vertical && avail_h_opt.is_none() && space.pct_base_height.is_none() {
+        TextAlign::Start
+    } else {
+        container_style.text_align
+    };
+    (is_vertical, avail_w, align, has_definite_inline)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -469,13 +507,13 @@ fn measure_token_with_font(
     (base + ls_extra + ws_extra).max(0.0)
 }
 
-struct LineBox {
-    items: Vec<InlineItem>,
-    y: f32,
+pub(super) struct LineBox {
+    pub(super) items: Vec<InlineItem>,
+    pub(super) y: f32,
     left_edge: f32,
     right_edge: f32,
     width: f32,
-    height: f32,
+    pub(super) height: f32,
     has_indent: bool,
 }
 
@@ -747,46 +785,4 @@ fn place_single_line(
     }
     tracker.end_line(x, baseline_y);
     (max_x, line.y + line.height, baseline)
-}
-
-fn compute_line_baseline_y(line: &LineBox) -> f32 {
-    let mut saw_ascent = false;
-    let max_ascent = line.items.iter().fold(0.0f32, |acc, item| {
-        let a = match item {
-            InlineItem::Text {
-                line_height,
-                font_ascent,
-                font_descent,
-                ..
-            } => {
-                saw_ascent = true;
-                let font_h = (font_ascent + font_descent).max(0.0);
-                let half_leading = (line_height - font_h) * 0.5;
-                (half_leading + font_ascent).max(0.0)
-            }
-            InlineItem::Open(d) => {
-                saw_ascent = true;
-                let font_h = d.font_height();
-                let half_leading = (d.line_height - font_h) * 0.5;
-                (half_leading + d.font_ascent).max(0.0)
-            }
-            InlineItem::Atomic {
-                fragment,
-                margin_top,
-                vertical_align: VerticalAlign::Baseline,
-                ..
-            } => {
-                saw_ascent = true;
-                margin_top + fragment.baseline.unwrap_or(fragment.height)
-            }
-            InlineItem::Atomic { .. } | InlineItem::Close(_) => 0.0,
-        };
-        acc.max(a)
-    });
-    let resolved = if saw_ascent {
-        max_ascent
-    } else {
-        line.height * 0.8
-    };
-    line.y + resolved.min(line.height)
 }

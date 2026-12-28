@@ -149,6 +149,21 @@ fn measure_fc_intrinsic_width(
         return 0.0;
     };
     if node.formatting_context == FormattingContext::Inline && !tree.children(box_id).is_empty() {
+        if style.writing_mode.is_vertical() {
+            let mut floats = super::fc::FloatSpace::new();
+            let mut ignored_oof = Vec::new();
+            let frag = super::inline_fc::layout_inline_box_with_memo(
+                tree,
+                box_id,
+                styles,
+                space,
+                &mut floats,
+                fonts,
+                &mut ignored_oof,
+                memo,
+            );
+            return frag.width;
+        }
         return measure_inline_intrinsic_width(tree, box_id, style, styles, space, fonts, memo);
     }
     match node.formatting_context {
