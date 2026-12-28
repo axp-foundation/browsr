@@ -1,7 +1,8 @@
 //! Cosmetic rule application and pseudo-element box style resolution for the CSS cascade.
 
-use crate::dom::SlabDom;
+use crate::dom::{NodeSlot, SlabDom};
 
+use super::anim_eval::apply_css_transitions_for_pseudo;
 use super::at_rules_ext::ContainerSize;
 use super::cascade::{
     CascadeContext, CascadeScratch, important_sort_key, normal_sort_key, text_child_style,
@@ -61,18 +62,32 @@ fn apply_cosmetic_walk(
     }
 }
 
-/// Resolve `::before` and `::after` of `slot_idx` and keep the ones that generate a box.
+/// Resolve `::before` and `::after` of `slot` and keep the ones that generate a box.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn insert_pseudo_boxes(
-    slot_idx: u32,
+    dom: &SlabDom,
+    slot: &NodeSlot,
     style: &mut ComputedStyle,
+    owner_after: &ComputedStyle,
     props: Option<&CustomPropScope>,
     cctx: &CascadeContext<'_>,
     containers: &[ContainerSize],
     scratch: &mut CascadeScratch,
     out: &mut StyleInterner,
 ) {
+    let slot_idx = slot.slot_index;
     let resolve = |kind, style: &ComputedStyle| {
-        resolve_pseudo_style(kind, style, props, cctx, containers, scratch)
+        resolve_pseudo_style(
+            dom,
+            slot,
+            kind,
+            style,
+            owner_after,
+            props,
+            cctx,
+            containers,
+            scratch,
+        )
     };
     if let Some(before) = resolve(PseudoElementKind::Before, style).filter(is_active_pseudo_box) {
         out.insert_pseudo_before(slot_idx, before);
@@ -90,22 +105,61 @@ fn is_active_pseudo_box(style: &ComputedStyle) -> bool {
         && style.display != Display::None
 }
 
+#[allow(clippy::too_many_arguments)]
 fn resolve_pseudo_style(
+    dom: &SlabDom,
+    slot: &NodeSlot,
+    kind: PseudoElementKind,
+    owner: &ComputedStyle,
+    owner_after: &ComputedStyle,
+    props: Option<&CustomPropScope>,
+    cctx: &CascadeContext<'_>,
+    containers: &[ContainerSize],
+    scratch: &CascadeScratch,
+) -> Option<ComputedStyle> {
+    let (mut style, flags, has_starting) =
+        resolve_pseudo_rules(kind, owner, props, cctx, containers, scratch, false)?;
+    if owner.display != Display::None && is_active_pseudo_box(&style) {
+        let starting = (has_starting && !style.transitions.is_empty()).then(|| {
+            resolve_pseudo_rules(kind, owner_after, props, cctx, containers, scratch, true)
+                .map(|(s, _, _)| s)
+        });
+        apply_css_transitions_for_pseudo(
+            dom,
+            slot,
+            kind,
+            &mut style,
+            flags,
+            starting.flatten().as_ref(),
+        );
+    }
+    Some(style)
+}
+
+fn resolve_pseudo_rules(
     kind: PseudoElementKind,
     owner: &ComputedStyle,
     props: Option<&CustomPropScope>,
     cctx: &CascadeContext<'_>,
     containers: &[ContainerSize],
     scratch: &CascadeScratch,
-) -> Option<ComputedStyle> {
+    include_starting: bool,
+) -> Option<(ComputedStyle, InheritedFlags, bool)> {
     let mut normal = Vec::new();
     let mut important = Vec::new();
+    let mut has_starting = false;
     for &(rule_idx, scope_proximity) in &scratch.matched_rules {
         let Some(rule) = cctx.rules.get(rule_idx) else {
             continue;
         };
-        if rule.selector.pseudo_element != Some(kind) || rule.is_starting_style {
+        if rule.selector.pseudo_element != Some(kind) {
             continue;
+        }
+        if rule.is_starting_style {
+            has_starting = true;
+            if !include_starting {
+                continue;
+            }
         }
         let n_key = normal_sort_key(rule, scope_proximity);
         let i_key = important_sort_key(rule, scope_proximity);
@@ -173,7 +227,7 @@ fn resolve_pseudo_style(
         apply_container_filters(&mut style, &decl_refs, props, container);
     }
     apply_inherited_fallbacks(&mut style, flags, owner);
-    Some(style)
+    Some((style, flags, has_starting))
 }
 
 /// Remove declarations from rules whose winning declaration for a property is `revert-rule`.
@@ -253,6 +307,44 @@ mod tests {
                 b: 255,
                 a: 255
             })
+        );
+    }
+
+    #[test]
+    fn starting_style_transition_runs_on_pseudo_element_when_displayed() {
+        let html = r#"<!DOCTYPE html>
+            <style>
+              #target::before {
+                content: " ";
+                background-color: rgb(255, 255, 255);
+                transition: background-color 100s steps(2, start);
+              }
+              @starting-style {
+                #target::before {
+                  background-color: rgb(0, 0, 0);
+                }
+              }
+            </style>
+            <div id="target"></div>
+        "#;
+        let dom = parse_html_chunked(html);
+        let styles = compute_styles(&dom);
+        let slot = find_slot_by_id(&dom, "target");
+        let before = styles.pseudo_before(slot).expect("before pseudo style");
+        let bg = before.background.expect("before background");
+        assert!(
+            bg.r > 0 && bg.r < 255,
+            "expected interpolated gray from black to white, got {bg:?}"
+        );
+        let snaps = super::super::anim_eval_transitions::active_transitions_for_element(
+            &dom as *const _ as usize,
+            slot,
+            dom.get(slot).expect("slot").generation,
+        );
+        assert_eq!(snaps.len(), 1);
+        assert_eq!(
+            snaps[0].pseudo,
+            Some(super::super::pseudo_props::PseudoElementKind::Before)
         );
     }
 }

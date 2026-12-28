@@ -14,8 +14,8 @@ use super::anim_eval_props::{
     logical_to_physical_prop, logical_to_physical_sizing,
 };
 use super::anim_eval_transitions::{
-    apply_interpolated_transition, apply_matching_transitions, has_active_transition,
-    matching_active_overrides,
+    TransitionTarget, apply_interpolated_transition, apply_matching_transitions,
+    has_active_transition, matching_active_overrides,
 };
 pub(super) use super::border_format::try_interp_text_shadow;
 use super::cascade_decl::apply_cascaded_declaration;
@@ -25,6 +25,7 @@ use super::keyframes_interp::{
     KeyframeComposite, compose_css_value, interpolate_css_value_with_options,
 };
 use super::keyframes_interp_ext::{clip_path_is_discrete, filters_are_discrete};
+use super::pseudo_props::PseudoElementKind;
 use super::style_map::FxHashMap;
 use super::transitions::{
     AnimationDirection, AnimationIterationCount, AnimationPlayState, TransitionBehavior,
@@ -41,10 +42,12 @@ struct PrevStyleEntry {
     sizing_kws: FxHashMap<String, String>,
 }
 
+type TransitionCacheKey = (usize, u32, Option<PseudoElementKind>);
+
 #[derive(Default)]
 struct TransitionCache {
-    entries: FxHashMap<(usize, u32), PrevStyleEntry>,
-    order: VecDeque<(usize, u32)>,
+    entries: FxHashMap<TransitionCacheKey, PrevStyleEntry>,
+    order: VecDeque<TransitionCacheKey>,
 }
 
 thread_local! {
@@ -491,22 +494,56 @@ pub(super) fn apply_css_transitions_with_starting(
     dom: &SlabDom,
     slot: &NodeSlot,
     style: &mut ComputedStyle,
+    flags: InheritedFlags,
+    starting: Option<&ComputedStyle>,
+) {
+    apply_css_transitions_inner(dom, slot, None, style, flags, starting);
+}
+
+/// Track previous computed style per pseudo-element and interpolate changed properties
+/// matching `style.transitions`, using `starting` as the before-change style when newly rendered.
+pub(super) fn apply_css_transitions_for_pseudo(
+    dom: &SlabDom,
+    slot: &NodeSlot,
+    kind: PseudoElementKind,
+    style: &mut ComputedStyle,
+    flags: InheritedFlags,
+    starting: Option<&ComputedStyle>,
+) {
+    apply_css_transitions_inner(dom, slot, Some(kind), style, flags, starting);
+}
+
+fn apply_css_transitions_inner(
+    dom: &SlabDom,
+    slot: &NodeSlot,
+    pseudo: Option<PseudoElementKind>,
+    style: &mut ComputedStyle,
     mut flags: InheritedFlags,
     starting: Option<&ComputedStyle>,
 ) {
     if !slot.is_real_element() {
-        set_pending_anim_elapsed_ms(None);
+        if pseudo.is_none() {
+            set_pending_anim_elapsed_ms(None);
+        }
         return;
     }
-    let key = (dom as *const SlabDom as usize, slot.slot_index);
-    let scrubbed = style
-        .animation
-        .as_deref()
-        .and_then(|a| a.name.as_deref())
-        .and_then(|name| {
-            get_active_css_animation_time(key.0, slot.slot_index, slot.generation, name)
-        });
-    set_pending_anim_elapsed_ms(scrubbed);
+    let key: TransitionCacheKey = (dom as *const SlabDom as usize, slot.slot_index, pseudo);
+    let target = TransitionTarget {
+        dom_ptr: key.0,
+        slot_index: slot.slot_index,
+        generation: slot.generation,
+        pseudo,
+    };
+    if pseudo.is_none() {
+        let scrubbed = style
+            .animation
+            .as_deref()
+            .and_then(|a| a.name.as_deref())
+            .and_then(|name| {
+                get_active_css_animation_time(key.0, slot.slot_index, slot.generation, name)
+            });
+        set_pending_anim_elapsed_ms(scrubbed);
+    }
     let full = in_full_cascade();
     let prev = TRANSITION_CACHE.with(|c| {
         c.borrow()
@@ -531,15 +568,12 @@ pub(super) fn apply_css_transitions_with_starting(
         return;
     }
     let next = style.clone();
-    let (next_custom, next_sizing) = extract_inline_anim_props(slot);
-    let overrides = matching_active_overrides(
-        key.0,
-        slot.slot_index,
-        slot.generation,
-        &next,
-        &next_custom,
-        &next_sizing,
-    );
+    let (next_custom, next_sizing) = if pseudo.is_some() {
+        (FxHashMap::default(), FxHashMap::default())
+    } else {
+        extract_inline_anim_props(slot)
+    };
+    let overrides = matching_active_overrides(target, &next, &next_custom, &next_sizing);
     for ov in &overrides {
         if ov.behavior == TransitionBehavior::AllowDiscrete || !is_discrete_prop(&ov.property) {
             apply_interpolated_transition(
@@ -559,9 +593,7 @@ pub(super) fn apply_css_transitions_with_starting(
         && !next.transitions.is_empty()
     {
         apply_matching_transitions(
-            key.0,
-            slot.slot_index,
-            slot.generation,
+            target,
             ps,
             &next,
             pc,
@@ -572,16 +604,13 @@ pub(super) fn apply_css_transitions_with_starting(
             flags,
         );
     }
-    if !full
-        || (next.transitions.is_empty()
-            && !has_active_transition(key.0, slot.slot_index, slot.generation))
-    {
+    if !full || (next.transitions.is_empty() && !has_active_transition(target)) {
         store_prev_style(key, slot.generation, next, next_custom, next_sizing);
     }
 }
 
 fn store_prev_style(
-    key: (usize, u32),
+    key: TransitionCacheKey,
     generation: u32,
     style: ComputedStyle,
     custom_props: FxHashMap<String, String>,

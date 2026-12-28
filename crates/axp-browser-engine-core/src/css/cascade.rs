@@ -211,7 +211,9 @@ fn walk_cascade(
                 animation_elapsed_ms(),
                 viewport_from_env(cctx.env),
             );
-            insert_pseudo_boxes(slot_idx, &mut s, props, cctx, containers, scratch, out);
+            insert_pseudo_boxes(
+                dom, slot, &mut s, &ac, props, cctx, containers, scratch, out,
+            );
             (s, ac, p)
         }
     };
