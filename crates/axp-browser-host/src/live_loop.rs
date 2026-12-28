@@ -3,21 +3,21 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use axp_browser_ipc::{WireNavigation, WireSubresourceHint, WireSubresourceKind};
 use tokio::sync::{mpsc, watch};
 
 use axp_browser_net::IpFilterPolicy;
 
-use crate::adapter::{EngineAdapter, FrameTickResult};
+use crate::adapter::EngineAdapter;
 use crate::commands::{ActorContext, ExecOptions, NavCommandResult};
+use crate::live_turn::{TabClockEntry, TabTurn, TurnResult};
+use crate::media_player::{MediaPlayers, WakePage};
 use crate::realtime_bridge::TabWsRegistry;
 use crate::server::BrowserServerState;
 
 const MAX_SCRIPT_REDIRECTS: usize = 20;
-const FAILED_TICK_RETRY_MS: u64 = 1_000;
-const MAX_CONSECUTIVE_TICK_FAILURES: u32 = 5;
 /// Minimum foreground interval for `requestAnimationFrame` waves (~60 Hz).
 pub const FOREGROUND_RAF_INTERVAL_MS: u64 = 16;
 /// Minimum interval for background tab event-loop turns (1 Hz).
@@ -70,74 +70,30 @@ pub enum LiveBgEvent {
         /// Committed navigation command result, or `None` if rejected/stale.
         nav: Option<NavCommandResult>,
     },
-}
-
-struct TabClockEntry {
-    frame_id: u64,
-    document_epoch: u64,
-    last_turn_started: Instant,
-    sub_ms_remainder_ns: u32,
-    last_raf_at: Option<Instant>,
-    had_pending_raf: bool,
-    next_due_at: Option<Instant>,
-    last_mutation_seq: u64,
-    needs_initial_probe: bool,
-    consecutive_tick_failures: u32,
-}
-
-impl TabClockEntry {
-    fn new_document(frame_id: u64, document_epoch: u64, now: Instant) -> Self {
-        Self {
-            frame_id,
-            document_epoch,
-            last_turn_started: now,
-            sub_ms_remainder_ns: 0,
-            last_raf_at: None,
-            had_pending_raf: false,
-            next_due_at: Some(now),
-            last_mutation_seq: 0,
-            needs_initial_probe: true,
-            consecutive_tick_failures: 0,
-        }
-    }
-
-    fn reset_for_new_document(&mut self, frame_id: u64, document_epoch: u64, now: Instant) {
-        *self = Self::new_document(frame_id, document_epoch, now);
-    }
-
-    fn take_elapsed_ms(&mut self, turn_started: Instant) -> u64 {
-        if self.needs_initial_probe {
-            self.needs_initial_probe = false;
-            self.last_turn_started = turn_started;
-            self.sub_ms_remainder_ns = 0;
-            return 0;
-        }
-        let elapsed_ns = turn_started
-            .saturating_duration_since(self.last_turn_started)
-            .as_nanos()
-            .saturating_add(u128::from(self.sub_ms_remainder_ns));
-        let advance_ms = u64::try_from(elapsed_ns / 1_000_000).unwrap_or(u64::MAX);
-        self.sub_ms_remainder_ns = (elapsed_ns % 1_000_000) as u32;
-        self.last_turn_started = turn_started;
-        advance_ms
-    }
+    /// A page turn from [`LiveTabScheduler::start_due_turns`] ended.
+    TurnEnded(Box<(TabTurn, TurnResult)>),
 }
 
 type InFlightFetchMap = Arc<std::sync::Mutex<HashMap<u64, HashMap<u64, tokio::task::AbortHandle>>>>;
 
 /// Shared, headless live-page scheduler driving timers, animation frames, and subresources.
 pub struct LiveTabScheduler<A: EngineAdapter + 'static> {
-    state: Arc<BrowserServerState<A>>,
+    pub(crate) state: Arc<BrowserServerState<A>>,
     window_id: Option<u64>,
     active_tab_id: Option<u64>,
-    tabs: HashMap<u64, TabClockEntry>,
+    pub(crate) tabs: HashMap<u64, TabClockEntry>,
     in_flight_navs: HashMap<u64, (u64, watch::Sender<bool>)>,
     next_nav_req_id: u64,
     tab_fetch_limits: HashMap<u64, crate::socket_adapter::TabFetchLimiter>,
     in_flight_fetches: InFlightFetchMap,
     next_synth_fetch_key: u64,
     ws_registry: TabWsRegistry,
-    bg_tx: mpsc::UnboundedSender<LiveBgEvent>,
+    media: MediaPlayers,
+    pub(crate) bg_tx: mpsc::UnboundedSender<LiveBgEvent>,
+    /// Page turns that run beside the caller. Dropping the scheduler ends them.
+    pub(crate) turns: tokio::task::JoinSet<()>,
+    /// The caller uses [`Self::start_due_turns`], so events never wait for a page.
+    pub(crate) turns_beside_caller: bool,
     bg_rx: mpsc::UnboundedReceiver<LiveBgEvent>,
 }
 
@@ -158,7 +114,10 @@ impl<A: EngineAdapter + 'static> LiveTabScheduler<A> {
             in_flight_fetches: Arc::new(std::sync::Mutex::new(HashMap::new())),
             next_synth_fetch_key: 1u64 << 63,
             ws_registry: TabWsRegistry::new(IpFilterPolicy::PublicOnly),
+            media: MediaPlayers::default(),
             bg_tx,
+            turns: tokio::task::JoinSet::new(),
+            turns_beside_caller: false,
             bg_rx,
         }
     }
@@ -179,6 +138,7 @@ impl<A: EngineAdapter + 'static> LiveTabScheduler<A> {
                     entry.reset_for_new_document(tab.frame_id, tab.document_epoch, now);
                     self.abort_tab_fetches(tab.tab_id);
                     self.ws_registry.abort_tab(tab.tab_id).await;
+                    self.media.close_tab(tab.tab_id);
                     self.state.adapter().cancel_all_fetches(old_fid).await;
                 }
                 None => {
@@ -199,6 +159,7 @@ impl<A: EngineAdapter + 'static> LiveTabScheduler<A> {
             self.cancel_tab_navigation(id);
             self.abort_tab_fetches(id);
             self.ws_registry.abort_tab(id).await;
+            self.media.close_tab(id);
             self.state.adapter().cancel_all_fetches(fid).await;
         }
         self.refresh_active_tab(now);
@@ -218,7 +179,7 @@ impl<A: EngineAdapter + 'static> LiveTabScheduler<A> {
             {
                 entry.consecutive_tick_failures = 0;
                 if entry.next_due_at.is_some() || entry.had_pending_raf {
-                    entry.next_due_at = Some(now);
+                    entry.wake(now);
                 }
             }
         }
@@ -235,7 +196,7 @@ impl<A: EngineAdapter + 'static> LiveTabScheduler<A> {
     pub fn wake_tab(&mut self, tab_id: u64) {
         let now = Instant::now();
         if let Some(entry) = self.tabs.get_mut(&tab_id) {
-            entry.next_due_at = Some(now);
+            entry.wake(now);
             entry.consecutive_tick_failures = 0;
         }
     }
@@ -253,7 +214,7 @@ impl<A: EngineAdapter + 'static> LiveTabScheduler<A> {
     /// Earliest instant at which any tab has due work, or `None` when all tabs are idle.
     #[must_use]
     pub fn next_deadline(&self) -> Option<Instant> {
-        self.tabs.values().filter_map(|e| e.next_due_at).min()
+        self.tabs.values().filter_map(TabClockEntry::due_at).min()
     }
 
     /// Wait for the next completed background network/navigation event.
@@ -279,9 +240,15 @@ impl<A: EngineAdapter + 'static> LiveTabScheduler<A> {
                 if tab.root_frame_id != frame_id || tab.document_epoch != document_epoch {
                     return updates;
                 }
-                if let Some(update) = self.run_single_tab_turn(tab_id).await {
+                if self.turns_beside_caller {
+                    self.wake_tab(tab_id);
+                } else if let Some(update) = self.run_single_tab_turn(tab_id).await {
                     updates.push(update);
                 }
+            }
+            LiveBgEvent::TurnEnded(ended) => {
+                let (turn, result) = *ended;
+                updates.extend(self.finish_turn(turn, result).await);
             }
             LiveBgEvent::NavigationReady {
                 tab_id,
@@ -328,7 +295,7 @@ impl<A: EngineAdapter + 'static> LiveTabScheduler<A> {
         let due_ids: Vec<u64> = self
             .tabs
             .iter()
-            .filter_map(|(&id, e)| e.next_due_at.filter(|&t| t <= now).map(|_| id))
+            .filter_map(|(&id, e)| e.due_at().filter(|&t| t <= now).map(|_| id))
             .collect();
         let mut updates = Vec::new();
         for tab_id in due_ids {
@@ -339,95 +306,14 @@ impl<A: EngineAdapter + 'static> LiveTabScheduler<A> {
         updates
     }
 
-    fn is_foreground(&self, tab_id: u64) -> bool {
+    pub(crate) fn is_foreground(&self, tab_id: u64) -> bool {
         match self.window_id {
             Some(wid) => self.state.active_tab_id(wid) == Some(tab_id),
             None => true,
         }
     }
 
-    async fn run_single_tab_turn(&mut self, tab_id: u64) -> Option<TabFrameUpdate> {
-        let Ok(tab) = self.state.get_tab(tab_id).await else {
-            self.tabs.remove(&tab_id);
-            self.cancel_tab_navigation(tab_id);
-            return None;
-        };
-        let turn_started = Instant::now();
-        let is_fg = self.is_foreground(tab_id);
-        let raf_interval = Duration::from_millis(if is_fg {
-            FOREGROUND_RAF_INTERVAL_MS
-        } else {
-            BACKGROUND_TAB_INTERVAL_MS
-        });
-
-        let (advance_ms, run_raf, had_raf_before) = {
-            let entry = self.tabs.entry(tab_id).or_insert_with(|| {
-                TabClockEntry::new_document(tab.root_frame_id, tab.document_epoch, turn_started)
-            });
-            if entry.frame_id != tab.root_frame_id || entry.document_epoch != tab.document_epoch {
-                entry.reset_for_new_document(tab.root_frame_id, tab.document_epoch, turn_started);
-            }
-            let advance_ms = entry.take_elapsed_ms(turn_started);
-            let run_raf = entry
-                .last_raf_at
-                .is_none_or(|last| turn_started >= last + raf_interval);
-            let had_raf_before = entry.had_pending_raf;
-            entry.next_due_at = None;
-            (advance_ms, run_raf, had_raf_before)
-        };
-
-        let tick = match self
-            .state
-            .adapter()
-            .tick_frame(tab.root_frame_id, advance_ms, run_raf)
-            .await
-        {
-            Ok(tick) => tick,
-            Err(err) => {
-                eprintln!(
-                    "axp-browser live loop: tick_frame(tab={tab_id}, frame={}) failed: {err}",
-                    tab.root_frame_id
-                );
-                if let Some(entry) = self.tabs.get_mut(&tab_id) {
-                    entry.consecutive_tick_failures =
-                        entry.consecutive_tick_failures.saturating_add(1);
-                    if entry.consecutive_tick_failures < MAX_CONSECUTIVE_TICK_FAILURES {
-                        entry.next_due_at =
-                            Some(turn_started + Duration::from_millis(FAILED_TICK_RETRY_MS));
-                    }
-                }
-                return None;
-            }
-        };
-
-        let changed = if let Some(entry) = self.tabs.get_mut(&tab_id) {
-            entry.consecutive_tick_failures = 0;
-            if run_raf && (had_raf_before || tick.pending_raf > 0) {
-                entry.last_raf_at = Some(turn_started);
-            }
-            entry.had_pending_raf = tick.pending_raf > 0;
-            entry.next_due_at = compute_next_due_at(turn_started, entry.last_raf_at, &tick, is_fg);
-            let did_change =
-                tick.child_frames_changed || tick.mutation_seq != entry.last_mutation_seq;
-            entry.last_mutation_seq = tick.mutation_seq;
-            did_change
-        } else {
-            false
-        };
-
-        let mutation_seq = tick.mutation_seq;
-        self.apply_tick_effects(&tab, tick).await;
-
-        changed.then_some(TabFrameUpdate {
-            tab_id,
-            frame_id: tab.root_frame_id,
-            url: tab.url,
-            mutation_seq,
-            navigated: false,
-        })
-    }
-
-    async fn apply_tick_effects(
+    pub(crate) async fn apply_tick_effects(
         &mut self,
         tab: &crate::server::TabRecord,
         tick: crate::adapter::FrameTickResult,
@@ -450,6 +336,19 @@ impl<A: EngineAdapter + 'static> LiveTabScheduler<A> {
                     tick.realtime_commands,
                 )
                 .await;
+        }
+        if !tick.media_requests.is_empty() {
+            let (tab_id, frame_id, document_epoch) =
+                (tab.tab_id, tab.root_frame_id, tab.document_epoch);
+            let events = self.bg_tx.clone();
+            let wake: WakePage = Arc::new(move || {
+                let _ = events.send(LiveBgEvent::SubresourcesReady {
+                    tab_id,
+                    frame_id,
+                    document_epoch,
+                });
+            });
+            self.media.handle(tab_id, &wake, tick.media_requests);
         }
         if !tick.pending_subresources.is_empty() {
             self.spawn_subresources(
@@ -503,6 +402,12 @@ impl<A: EngineAdapter + 'static> LiveTabScheduler<A> {
             .lock()
             .map(|g| g.values().map(HashMap::len).sum())
             .unwrap_or(0)
+    }
+
+    /// Return `true` while a navigation of `tab_id` runs.
+    #[must_use]
+    pub fn is_navigating(&self, tab_id: u64) -> bool {
+        self.in_flight_navs.contains_key(&tab_id)
     }
 
     /// Return `true` while a fetch or a script navigation is in flight for any tab.
@@ -722,33 +627,6 @@ impl<A: EngineAdapter + 'static> LiveTabScheduler<A> {
                 }
             }
         });
-    }
-}
-
-fn compute_next_due_at(
-    turn_started: Instant,
-    last_raf_at: Option<Instant>,
-    tick: &FrameTickResult,
-    is_foreground: bool,
-) -> Option<Instant> {
-    let min_ms = if is_foreground {
-        FOREGROUND_RAF_INTERVAL_MS
-    } else {
-        BACKGROUND_TAB_INTERVAL_MS
-    };
-    let raf = (tick.pending_raf > 0)
-        .then(|| last_raf_at.unwrap_or(turn_started) + Duration::from_millis(min_ms));
-    let timer = tick.next_due_ms.map(|ms| {
-        let clamped = if is_foreground {
-            ms
-        } else {
-            ms.max(BACKGROUND_TAB_INTERVAL_MS)
-        };
-        turn_started + Duration::from_millis(clamped)
-    });
-    match (raf, timer) {
-        (Some(a), Some(b)) => Some(a.min(b)),
-        (a, b) => a.or(b),
     }
 }
 

@@ -6,7 +6,7 @@ mod bench;
 mod bench_drain;
 mod document;
 mod input;
-mod net_bridge;
+pub(crate) mod net_bridge;
 mod net_bridge_streaming;
 mod observe;
 mod oopif;

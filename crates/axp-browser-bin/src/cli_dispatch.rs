@@ -31,6 +31,15 @@ pub(crate) fn dispatch_command(command: Command) -> ExitCode {
             allow_jit,
             parent_pid,
         ),
+        #[cfg(feature = "media")]
+        Command::MediaChild {
+            ipc_fd,
+            sandbox,
+            allow_degraded_sandbox,
+            parent_pid,
+        } => {
+            crate::media_child::run_media_child(ipc_fd, sandbox, allow_degraded_sandbox, parent_pid)
+        }
         Command::Serve {
             socket,
             sideband_socket,

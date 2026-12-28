@@ -11,7 +11,11 @@ use crate::engine::agent_pool::{AgentKey, HostedAgentDoc};
 use crate::js::ImportMap;
 
 /// Put `html` from `https://b.example` into the first iframe of the page.
-fn attach_agent_doc(renderer: &mut CoreRenderer, fid: u64, html: &str) -> (AgentKey, u64) {
+pub(super) fn attach_agent_doc(
+    renderer: &mut CoreRenderer,
+    fid: u64,
+    html: &str,
+) -> (AgentKey, u64) {
     let frame = renderer.frames.get_mut(&fid).expect("frame");
     let iframe_slot = frame
         .dom
@@ -51,6 +55,7 @@ fn attach_agent_doc(renderer: &mut CoreRenderer, fid: u64, html: &str) -> (Agent
                 pending_cookie_writes: Vec::new(),
                 module_sources: Arc::new(HashMap::new()),
                 import_map: Arc::new(ImportMap::default()),
+                video_frames: HashMap::new(),
             },
         )
         .expect("attach child");

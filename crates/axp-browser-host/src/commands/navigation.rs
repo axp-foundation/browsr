@@ -248,9 +248,7 @@ impl<'a, A: EngineAdapter + 'static> BrowserCommandService<'a, A> {
     ) -> Result<TabTickOutcome, HostError> {
         let tab = self.wake_tab(self.state.get_tab(tab_id).await?).await?;
         let tick = self
-            .state
-            .adapter()
-            .tick_frame(tab.root_frame_id, advance_ms, true)
+            .tick_outside_live_loop(tab.root_frame_id, advance_ms, true)
             .await?;
         let mut pending_nav = tick.navigation;
         if pending_nav.is_none()
@@ -298,6 +296,23 @@ impl<'a, A: EngineAdapter + 'static> BrowserCommandService<'a, A> {
         })
     }
 
+    /// Run one turn and keep its commands for the live loop.
+    async fn tick_outside_live_loop(
+        &self,
+        frame_id: u64,
+        advance_ms: u64,
+        run_raf: bool,
+    ) -> Result<crate::FrameTickResult, HostError> {
+        let adapter = self.state.adapter();
+        let mut tick = adapter.tick_frame(frame_id, advance_ms, run_raf).await?;
+        let commands = crate::PageCommands {
+            realtime: std::mem::take(&mut tick.realtime_commands),
+            media: std::mem::take(&mut tick.media_requests),
+        };
+        adapter.hold_page_commands(frame_id, commands).await;
+        Ok(tick)
+    }
+
     /// Return the live-tab scheduler wakeup handle notified on tab lifecycle/navigation/input events.
     pub(crate) fn live_wake_handle(&self) -> Option<std::sync::Arc<tokio::sync::Notify>> {
         self.state.tab_history.lock().ok().map(|h| h.live_wake())
@@ -316,9 +331,7 @@ impl<'a, A: EngineAdapter + 'static> BrowserCommandService<'a, A> {
                 break;
             };
             let Ok(tick) = self
-                .state
-                .adapter()
-                .tick_frame(tab.root_frame_id, 0, false)
+                .tick_outside_live_loop(tab.root_frame_id, 0, false)
                 .await
             else {
                 break;

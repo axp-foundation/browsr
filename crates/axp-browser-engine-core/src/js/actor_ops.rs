@@ -591,6 +591,11 @@ fn execute_control_command(
         RealmCommand::SetIdbSeed { seeds } => {
             realm.pending_idb_seed = Some(seeds);
         }
+        RealmCommand::SetVideosOutOfView { slots } => {
+            if let Some(r) = realm.realm.as_mut() {
+                crate::js::media_playback::set_videos_out_of_view(r.vm_mut(), slots);
+            }
+        }
         RealmCommand::QueueRealtimeEvents { events } => {
             for ev in events {
                 realm

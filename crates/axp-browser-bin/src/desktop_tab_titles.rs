@@ -1,12 +1,14 @@
 //! Tab title fallback resolution and `state://browser/tabs` snapshot enrichment for desktop.
 
+use std::collections::HashMap;
+
 use axp_browser_host::{BrowserServerState, EngineAdapter};
 use serde_json::Value;
 
 /// Derive a clean human-readable tab title from the renderer `<title>` and committed URL.
 pub(crate) fn resolve_tab_title(doc_title: &str, url: &str) -> String {
     let t = doc_title.trim();
-    if !t.is_empty() && !t.eq_ignore_ascii_case("about:blank") {
+    if !t.is_empty() && t != url.trim() && !t.eq_ignore_ascii_case("about:blank") {
         return t.to_owned();
     }
     let u = url.trim();
@@ -43,9 +45,17 @@ pub(crate) fn resolve_tab_title(doc_title: &str, url: &str) -> String {
         .to_owned()
 }
 
-/// Enrich a `state://browser/tabs` JSON snapshot with live titles and `pinned`/`muted` flags.
+/// Title that a page last reported for its address.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PageTitle {
+    pub(crate) url: String,
+    pub(crate) title: String,
+}
+
+/// Enrich a `state://browser/tabs` JSON snapshot with known titles and `pinned`/`muted` flags.
 pub(crate) async fn enrich_tabs_snapshot_json<A: EngineAdapter + 'static>(
     state: &BrowserServerState<A>,
+    titles: &HashMap<u64, PageTitle>,
     raw_json: &str,
 ) -> String {
     let Ok(mut root) = serde_json::from_str::<Value>(raw_json) else {
@@ -66,23 +76,18 @@ pub(crate) async fn enrich_tabs_snapshot_json<A: EngineAdapter + 'static>(
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_owned();
-        let mut title = obj
-            .get("title")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_owned();
+        // The title of an earlier address says nothing about this one.
+        let title = titles
+            .get(&tab_id)
+            .filter(|known| known.url == url)
+            .map_or("", |known| known.title.as_str());
         if let Ok(tab) = state.get_tab(tab_id).await {
-            if let Ok(snap) = state.adapter().query_devtools(tab.root_frame_id).await
-                && !snap.title.trim().is_empty()
-            {
-                title = snap.title;
-            }
             obj.insert("pinned".to_owned(), Value::Bool(tab.pinned));
             obj.insert("muted".to_owned(), Value::Bool(tab.muted));
         }
         obj.insert(
             "title".to_owned(),
-            Value::String(resolve_tab_title(&title, &url)),
+            Value::String(resolve_tab_title(title, &url)),
         );
     }
     serde_json::to_string(&root).unwrap_or_else(|_| raw_json.to_owned())

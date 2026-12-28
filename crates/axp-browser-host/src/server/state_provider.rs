@@ -555,7 +555,7 @@ mod tests {
     use axp_browser_sandbox::SandboxBackendKind;
 
     use super::*;
-    use crate::adapter::InProcessTestAdapter;
+    use crate::InProcessTestAdapter;
     use crate::control::{ControlArbiter, TabInFlightTracker};
     use crate::server::state::{BrowserServerOptions, TabRecord};
     use axp_browser_proto::{DiscardBlockers, TabLifecycleState};

@@ -7,7 +7,9 @@ use crate::commands::envelope::{
     ActorContext, BrowserCommandService, ExecOptions, TabCommandResult,
 };
 use crate::commands::navigation::NavKind;
+use crate::commands::tabs::validate_navigation_url_scheme;
 use crate::error::HostError;
+use crate::profile_registry::validate_profile_id_or_ephemeral;
 use crate::server::state::TabRecord;
 
 impl<A: EngineAdapter + 'static> BrowserCommandService<'_, A> {
@@ -36,6 +38,55 @@ impl<A: EngineAdapter + 'static> BrowserCommandService<'_, A> {
         drop(load);
         Box::pin(self.drain_load_script_navigations(&ActorContext::System, tab_id)).await;
         self.state.get_tab(tab_id).await
+    }
+
+    /// Open a tab for the person and show it before its page loads. Return its identifier.
+    ///
+    /// The tab sleeps until something loads its address, such as a reload.
+    pub async fn open_sleeping_tab(
+        &self,
+        window_id: u64,
+        profile_id: Option<&str>,
+        url: &str,
+    ) -> Result<u64, HostError> {
+        validate_navigation_url_scheme(url, url)?;
+        let plan = self
+            .state
+            .subsystems()
+            .prepare_navigation(url, profile_id)?;
+        validate_navigation_url_scheme(&plan.sanitized_url, url)?;
+        validate_profile_id_or_ephemeral(&plan.target_profile_id)?;
+        self.state.subsystems().record_navigation(plan.backend)?;
+        let tab_id = self.state.alloc_tab_id();
+        let tab = TabRecord::sleeping(
+            tab_id,
+            window_id,
+            plan.target_profile_id,
+            plan.sanitized_url,
+        );
+        let address = tab.url.clone();
+        self.state.upsert_tab(tab).await;
+        if let Ok(mut history) = self.state.tab_history.lock() {
+            history.init_tab(tab_id, address);
+        }
+        self.state.set_active_tab_for_window(window_id, tab_id);
+        Ok(tab_id)
+    }
+
+    /// Show `tab_id` to the person without waiting for its page.
+    pub async fn select_tab(&self, window_id: u64, tab_id: u64) -> Result<(), HostError> {
+        let tab = self.state.get_tab(tab_id).await?;
+        if tab.window_id != window_id {
+            return Err(HostError::InvalidParams(format!(
+                "tab {tab_id} belongs to window {}, not window {window_id}",
+                tab.window_id
+            )));
+        }
+        if let Ok(mut history) = self.state.tab_history.lock() {
+            history.set_active_tab(tab_id);
+        }
+        self.state.set_active_tab_for_window(window_id, tab_id);
+        Ok(())
     }
 
     /// List the open tabs that have a renderer page.

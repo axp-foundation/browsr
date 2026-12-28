@@ -231,7 +231,7 @@ impl FrameJsRealm {
             .as_mut()
             .map(|r| crate::js::focus_forms::drain_vm_dialogs(r.vm_mut()))
             .unwrap_or_default();
-        let (idb_ops, realtime_commands) = self
+        let (idb_ops, realtime_commands, media) = self
             .realm
             .as_mut()
             .map(|r| Self::drain_realm_ipc_outputs(r.vm_mut()))
@@ -305,6 +305,7 @@ impl FrameJsRealm {
             dialogs,
             idb_ops,
             realtime_commands,
+            media,
         })
     }
 }

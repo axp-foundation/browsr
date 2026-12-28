@@ -6,12 +6,13 @@ use std::sync::atomic::Ordering;
 use axp_browser_ipc::{WireSubresourceHint, WireSubresourceKind};
 
 use super::adapter::SocketPairAdapter;
-use super::bench::MAX_SUBRESOURCE_ROUNDS;
+use super::bench::{MAX_SUBRESOURCE_ROUNDS, TickFrameOutcome};
 use super::net_bridge::{
     FetchedSubresource, build_subresource_headers, failed_document_subresource,
     failed_fetch_subresource, fetch_page_subresources_streaming,
 };
 use crate::error::HostError;
+use crate::held_commands::PageCommands;
 
 /// Release order for one batch of completed fetches.
 struct OrderedRelease<T> {
@@ -304,6 +305,17 @@ impl SocketPairAdapter {
         Ok(total_pushed)
     }
 
+    /// Run one turn and keep its commands for the live loop.
+    async fn tick_while_loading(&self, frame_id: u64) -> Result<TickFrameOutcome, HostError> {
+        let mut tick = self.tick_frame(frame_id, 0).await?;
+        let commands = PageCommands {
+            realtime: std::mem::take(&mut tick.realtime_commands),
+            media: std::mem::take(&mut tick.media_requests),
+        };
+        self.hold_commands(frame_id, commands).await;
+        Ok(tick)
+    }
+
     /// Repeatedly fetch and push subresources up to [`MAX_SUBRESOURCE_ROUNDS`] rounds,
     /// returning `(pushed_count, optional_script_navigation, remaining_hints)` so callers
     /// never lose queued hints when a page chains more than 32 rounds.
@@ -327,7 +339,7 @@ impl SocketPairAdapter {
 
         for _ in 0..MAX_SUBRESOURCE_ROUNDS {
             if queue.is_empty() {
-                let tick = self.tick_frame(frame_id, 0).await?;
+                let tick = self.tick_while_loading(frame_id).await?;
                 if tick.navigation.is_some() {
                     pending_nav = tick.navigation;
                     break;
@@ -376,7 +388,7 @@ impl SocketPairAdapter {
                 )
                 .await;
             }
-            let tick = self.tick_frame(frame_id, 0).await?;
+            let tick = self.tick_while_loading(frame_id).await?;
             if !tick.cancelled_fetch_ids.is_empty() {
                 self.cancel_fetches_sync(frame_id, &tick.cancelled_fetch_ids);
             }

@@ -38,6 +38,29 @@ pub(super) fn generate_session_key() -> Result<axp_browser_proto::SessionKey, Ho
 const NO_PAGE_FRAME_ID: u64 = 0;
 
 impl TabRecord {
+    /// Return a tab that has an address but no renderer page.
+    pub(crate) fn sleeping(tab_id: u64, window_id: u64, profile_id: String, url: String) -> Self {
+        Self {
+            tab_id,
+            window_id,
+            profile_id,
+            root_frame_id: NO_PAGE_FRAME_ID,
+            origin_id: 0,
+            document_epoch: 0,
+            url,
+            mutation_seq: 0,
+            cursor: 0,
+            viewport_rev: 0,
+            arbiter: ControlArbiter::default(),
+            in_flight: Arc::new(StdMutex::new(TabInFlightTracker::default())),
+            surface_token: None,
+            lifecycle_state: TabLifecycleState::Hibernated,
+            discard_blockers: DiscardBlockers::default(),
+            pinned: false,
+            muted: false,
+        }
+    }
+
     /// Return `true` when the renderer holds a page for this tab.
     #[must_use]
     pub fn has_page(&self) -> bool {
@@ -82,23 +105,10 @@ pub(super) fn hydrate_durable_tabs(store: Option<&BrowserStore>, initial_rev: u6
         for stored in store.list_tabs().unwrap_or_default() {
             let tab_id = stored.tab_id;
             let record = TabRecord {
-                tab_id,
-                window_id: DEFAULT_WINDOW_ID,
-                profile_id: stored.profile_id,
-                root_frame_id: NO_PAGE_FRAME_ID,
-                origin_id: 0,
-                document_epoch: 0,
-                url: stored.url,
                 mutation_seq: stored.mutation_seq,
-                cursor: 0,
-                viewport_rev: 0,
-                arbiter: ControlArbiter::default(),
-                in_flight: Arc::new(StdMutex::new(TabInFlightTracker::default())),
-                surface_token: None,
-                lifecycle_state: TabLifecycleState::Hibernated,
-                discard_blockers: DiscardBlockers::default(),
                 pinned: stored.pinned,
                 muted: stored.muted,
+                ..TabRecord::sleeping(tab_id, DEFAULT_WINDOW_ID, stored.profile_id, stored.url)
             };
             history.push(tab_id, record.url.clone());
             snapshots.insert(tab_id, TabSnapshot::from_record(&record, snap_rev));

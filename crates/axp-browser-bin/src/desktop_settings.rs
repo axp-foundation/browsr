@@ -728,4 +728,6 @@ pub(crate) fn apply_bookmark_setting<A: EngineAdapter + 'static>(
     }
 }
 
-pub(crate) use crate::desktop_tab_titles::{enrich_tabs_snapshot_json, resolve_tab_title};
+pub(crate) use crate::desktop_tab_titles::{
+    PageTitle, enrich_tabs_snapshot_json, resolve_tab_title,
+};

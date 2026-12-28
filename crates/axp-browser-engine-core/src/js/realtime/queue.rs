@@ -100,6 +100,8 @@ pub(crate) enum RealtimeEvent {
         id: u64,
         message: String,
     },
+    /// Answer of the host for a media player.
+    Media(axp_browser_ipc::WireRealtimeEvent),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -270,6 +272,9 @@ pub(crate) fn wire_to_realtime_event(event: axp_browser_ipc::WireRealtimeEvent) 
         axp_browser_ipc::WireRealtimeEvent::WsError { ws_id, message } => {
             RealtimeEvent::WsError { id: ws_id, message }
         }
+        media @ (axp_browser_ipc::WireRealtimeEvent::MediaOpened { .. }
+        | axp_browser_ipc::WireRealtimeEvent::MediaPicture { .. }
+        | axp_browser_ipc::WireRealtimeEvent::MediaFailed { .. }) => RealtimeEvent::Media(media),
     }
 }
 
@@ -295,6 +300,9 @@ pub(crate) fn deliver_realtime_events(vm: &mut Vm, events: Vec<RealtimeEvent>) -
                 last_event_id,
             } => deliver_sse_event(vm, id, event_type, data, last_event_id)?,
             RealtimeEvent::SseError { id, message } => deliver_error(vm, id, false, message)?,
+            RealtimeEvent::Media(event) => {
+                crate::js::media_playback::deliver_media_event(vm, event)?;
+            }
         }
         let _ = vm.drain_microtasks();
     }

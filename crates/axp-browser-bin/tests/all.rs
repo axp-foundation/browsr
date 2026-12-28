@@ -33,6 +33,8 @@ mod graphical_parity;
 #[cfg(unix)]
 mod process_isolation;
 mod real_w01_and_capture;
+#[cfg(all(unix, feature = "media"))]
+mod video_playback;
 
 const DEMO_BUILD_ID: &str = "axp-browser-m4-demo";
 const PORTAL_HTML: &str = r#"<!doctype html>

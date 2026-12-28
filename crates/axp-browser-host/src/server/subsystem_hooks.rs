@@ -226,7 +226,7 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
-    use crate::adapter::InProcessTestAdapter;
+    use crate::InProcessTestAdapter;
     use crate::backend_router::EngineBackendRouter;
     use crate::link_router::{HostPattern, LinkRouteRule, LinkRouter, RouteSource};
     use crate::server::provider::capture::handle_capture;

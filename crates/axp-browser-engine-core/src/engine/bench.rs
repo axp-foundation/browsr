@@ -290,7 +290,9 @@ impl CoreRenderer {
             &mut frame.pending_tick_subresources,
             max_hints,
         );
-        let next_due_ms = if !frame.pending_tick_subresources.is_empty() {
+        let commands_wait =
+            frame.pending_realtime_commands.len() > axp_browser_ipc::MAX_REALTIME_COMMANDS_PER_TICK;
+        let next_due_ms = if commands_wait || !frame.pending_tick_subresources.is_empty() {
             Some(0)
         } else {
             next_due_ms

@@ -30,7 +30,9 @@ const INPUT_CHANNEL_CAPACITY: usize = 256;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Timeout for sending outbound input events or frame acknowledgements.
-const SEND_INPUT_TIMEOUT: Duration = Duration::from_millis(250);
+///
+/// The host reads input all the time, so only a stopped host reaches this limit.
+const SEND_INPUT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Cross-OS endpoint describing how the shell connects to the host presentation sideband.
 #[derive(Debug, Clone, PartialEq, Eq)]

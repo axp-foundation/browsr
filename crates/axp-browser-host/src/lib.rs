@@ -19,10 +19,15 @@ mod error;
 mod frame_tree;
 mod geolocation;
 mod har;
+mod held_commands;
+mod in_process_adapter;
 mod lifecycle;
 mod link_router;
 mod live_loop;
 mod live_settle;
+mod live_turn;
+mod media_file;
+mod media_player;
 #[cfg(unix)]
 mod multi_process_adapter;
 #[cfg(unix)]
@@ -60,8 +65,8 @@ mod webauthn;
 
 pub use activation::{TRANSIENT_ACTIVATION_WINDOW, UserActivationState};
 pub use adapter::{
-    ActRequest, ActionResult, CaptureResult, EngineAdapter, FrameTickResult, InProcessTestAdapter,
-    InputResult, NavigatedState, SettledState, WatermarkState,
+    ActRequest, ActionResult, CaptureResult, EngineAdapter, FrameTickResult, InputResult,
+    NavigatedState, SettledState, WatermarkState,
 };
 pub use axp_browser_store::{BrowserStore, StoredTabRecord, UndoEntry};
 pub use backend_router::{
@@ -122,6 +127,8 @@ pub use geolocation::{
     PermissionPromptCoordinator, PermissionRequestParams,
 };
 pub use har::{MAX_HAR_ENTRIES, export_har_1_2};
+pub use held_commands::PageCommands;
+pub use in_process_adapter::InProcessTestAdapter;
 pub use lifecycle::{DemotionOutcome, TabLifecycleController, WakeOutcome};
 pub use link_router::{
     HostPattern, LinkRouteRule, LinkRouter, RouteDecision, RouteSource,

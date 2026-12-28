@@ -731,7 +731,10 @@ dependencies = [
 name = "axp-browser-media"
 version = "0.0.0-alpha.1"
 dependencies = [
+ "axp-browser-ipc",
  "containr 0.1.2 (git+https://github.com/ml-rust/containr.git?rev=2fd9b83)",
+ "h264r",
+ "rusty_vp9",
  "thiserror 2.0.21",
  "vidr",
  "voxr",
@@ -2606,6 +2609,44 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
+]
+
+[[package]]
+name = "h264r"
+version = "0.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5cf010cb31df2e22e4d2243a7d485e29cda4726abc685dd7e5cac97512e4f1f2"
+dependencies = [
+ "h264r-common",
+ "h264r-decoder",
+ "h264r-encoder",
+]
+
+[[package]]
+name = "h264r-common"
+version = "0.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2de1dfe5f65c19fe4d1e9fccf895d5fd037fa89f8114d195675850f143b68795"
+dependencies = [
+ "fearless_simd",
+]
+
+[[package]]
+name = "h264r-decoder"
+version = "0.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c906fbd64fa319efb7feba099e9dc8445b5a93d6a807d9fbc439f885019c3fa4"
+dependencies = [
+ "h264r-common",
+]
+
+[[package]]
+name = "h264r-encoder"
+version = "0.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "279b94bb550c3a9d87ee3954c3631bba3e6ad2e77df807dd8b89a6299c9b966d"
+dependencies = [
+ "h264r-common",
 ]
 
 [[package]]
@@ -4933,7 +4974,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.4.15",
- "windows-sys 0.52.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -4989,6 +5030,12 @@ name = "rustversion"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
+
+[[package]]
+name = "rusty_vp9"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "46033a42db101a0d141e42e0ce93aa526dbd3ac1648acc787f07b52365a16d8d"
 
 [[package]]
 name = "ruzstd"

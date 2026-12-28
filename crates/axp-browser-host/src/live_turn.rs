@@ -1,0 +1,264 @@
+//! One event-loop turn of a page: start, renderer work and result.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+
+use crate::adapter::{EngineAdapter, FrameTickResult};
+use crate::error::HostError;
+use crate::live_loop::{
+    BACKGROUND_TAB_INTERVAL_MS, FOREGROUND_RAF_INTERVAL_MS, LiveBgEvent, LiveTabScheduler,
+    TabFrameUpdate,
+};
+use crate::server::TabRecord;
+
+const FAILED_TICK_RETRY_MS: u64 = 1_000;
+const MAX_CONSECUTIVE_TICK_FAILURES: u32 = 5;
+
+static NEXT_TURN: AtomicU64 = AtomicU64::new(1);
+
+/// Event-loop clock of one tab.
+pub(crate) struct TabClockEntry {
+    pub(crate) frame_id: u64,
+    pub(crate) document_epoch: u64,
+    pub(crate) last_turn_started: Instant,
+    pub(crate) sub_ms_remainder_ns: u32,
+    pub(crate) last_raf_at: Option<Instant>,
+    pub(crate) had_pending_raf: bool,
+    pub(crate) next_due_at: Option<Instant>,
+    pub(crate) last_mutation_seq: u64,
+    pub(crate) needs_initial_probe: bool,
+    pub(crate) consecutive_tick_failures: u32,
+    /// Turn that runs now, by its start number.
+    pub(crate) running: Option<u64>,
+    /// Something woke the tab while its turn ran.
+    pub(crate) woken: bool,
+}
+
+impl TabClockEntry {
+    pub(crate) fn new_document(frame_id: u64, document_epoch: u64, now: Instant) -> Self {
+        Self {
+            frame_id,
+            document_epoch,
+            last_turn_started: now,
+            sub_ms_remainder_ns: 0,
+            last_raf_at: None,
+            had_pending_raf: false,
+            next_due_at: Some(now),
+            last_mutation_seq: 0,
+            needs_initial_probe: true,
+            consecutive_tick_failures: 0,
+            running: None,
+            woken: false,
+        }
+    }
+
+    pub(crate) fn reset_for_new_document(
+        &mut self,
+        frame_id: u64,
+        document_epoch: u64,
+        now: Instant,
+    ) {
+        *self = Self::new_document(frame_id, document_epoch, now);
+    }
+
+    /// Make the tab due now, or right after the turn that runs.
+    pub(crate) fn wake(&mut self, now: Instant) {
+        if self.running.is_some() {
+            self.woken = true;
+        } else {
+            self.next_due_at = Some(now);
+        }
+    }
+
+    /// Return the time of the next turn. `None` while a turn runs.
+    pub(crate) fn due_at(&self) -> Option<Instant> {
+        self.next_due_at.filter(|_| self.running.is_none())
+    }
+
+    fn take_elapsed_ms(&mut self, turn_started: Instant) -> u64 {
+        if self.needs_initial_probe {
+            self.needs_initial_probe = false;
+            self.last_turn_started = turn_started;
+            self.sub_ms_remainder_ns = 0;
+            return 0;
+        }
+        let elapsed_ns = turn_started
+            .saturating_duration_since(self.last_turn_started)
+            .as_nanos()
+            .saturating_add(u128::from(self.sub_ms_remainder_ns));
+        let advance_ms = u64::try_from(elapsed_ns / 1_000_000).unwrap_or(u64::MAX);
+        self.sub_ms_remainder_ns = (elapsed_ns % 1_000_000) as u32;
+        self.last_turn_started = turn_started;
+        advance_ms
+    }
+}
+
+/// Started turn of one tab.
+#[derive(Debug)]
+pub struct TabTurn {
+    number: u64,
+    tab: TabRecord,
+    started: Instant,
+    advance_ms: u64,
+    run_raf: bool,
+    had_raf_before: bool,
+}
+
+/// Answer of the renderer to one turn.
+pub type TurnResult = Result<FrameTickResult, HostError>;
+
+impl<A: EngineAdapter + 'static> LiveTabScheduler<A> {
+    /// Start a turn for every due tab without waiting for any page.
+    ///
+    /// Each result arrives through [`Self::recv_bg_event`]. A busy page delays only itself.
+    pub async fn start_due_turns(&mut self) {
+        self.turns_beside_caller = true;
+        while self.turns.try_join_next().is_some() {}
+        let now = Instant::now();
+        let due: Vec<u64> = self
+            .tabs
+            .iter()
+            .filter_map(|(&id, e)| e.due_at().filter(|&t| t <= now).map(|_| id))
+            .collect();
+        for tab_id in due {
+            let Some(turn) = self.begin_turn(tab_id).await else {
+                continue;
+            };
+            let state = Arc::clone(&self.state);
+            let tx = self.bg_tx.clone();
+            self.turns.spawn(async move {
+                let result = state
+                    .adapter()
+                    .tick_frame(turn.tab.root_frame_id, turn.advance_ms, turn.run_raf)
+                    .await;
+                let _ = tx.send(LiveBgEvent::TurnEnded(Box::new((turn, result))));
+            });
+        }
+    }
+
+    /// Run one turn of `tab_id` and wait for it.
+    pub(crate) async fn run_single_tab_turn(&mut self, tab_id: u64) -> Option<TabFrameUpdate> {
+        let turn = self.begin_turn(tab_id).await?;
+        let result = self
+            .state
+            .adapter()
+            .tick_frame(turn.tab.root_frame_id, turn.advance_ms, turn.run_raf)
+            .await;
+        self.finish_turn(turn, result).await
+    }
+
+    async fn begin_turn(&mut self, tab_id: u64) -> Option<TabTurn> {
+        let Ok(tab) = self.state.get_tab(tab_id).await else {
+            self.tabs.remove(&tab_id);
+            self.cancel_tab_navigation(tab_id);
+            return None;
+        };
+        let started = Instant::now();
+        let raf_interval = Duration::from_millis(if self.is_foreground(tab_id) {
+            FOREGROUND_RAF_INTERVAL_MS
+        } else {
+            BACKGROUND_TAB_INTERVAL_MS
+        });
+        let entry = self.tabs.entry(tab_id).or_insert_with(|| {
+            TabClockEntry::new_document(tab.root_frame_id, tab.document_epoch, started)
+        });
+        if entry.frame_id != tab.root_frame_id || entry.document_epoch != tab.document_epoch {
+            entry.reset_for_new_document(tab.root_frame_id, tab.document_epoch, started);
+        }
+        let number = NEXT_TURN.fetch_add(1, Ordering::Relaxed);
+        entry.running = Some(number);
+        entry.woken = false;
+        entry.next_due_at = None;
+        Some(TabTurn {
+            number,
+            advance_ms: entry.take_elapsed_ms(started),
+            run_raf: entry
+                .last_raf_at
+                .is_none_or(|last| started >= last + raf_interval),
+            had_raf_before: entry.had_pending_raf,
+            started,
+            tab,
+        })
+    }
+
+    /// Record the result of `turn`. A turn of a replaced document has no effect.
+    pub(crate) async fn finish_turn(
+        &mut self,
+        turn: TabTurn,
+        result: TurnResult,
+    ) -> Option<TabFrameUpdate> {
+        let tab = turn.tab;
+        let tab_id = tab.tab_id;
+        let is_fg = self.is_foreground(tab_id);
+        let entry = self
+            .tabs
+            .get_mut(&tab_id)
+            .filter(|entry| entry.running == Some(turn.number))?;
+        entry.running = None;
+        let woken = std::mem::take(&mut entry.woken);
+        let tick = match result {
+            Ok(tick) => tick,
+            Err(err) => {
+                eprintln!(
+                    "axp-browser live loop: tick_frame(tab={tab_id}, frame={}) failed: {err}",
+                    tab.root_frame_id
+                );
+                entry.consecutive_tick_failures = entry.consecutive_tick_failures.saturating_add(1);
+                if entry.consecutive_tick_failures < MAX_CONSECUTIVE_TICK_FAILURES {
+                    entry.next_due_at =
+                        Some(turn.started + Duration::from_millis(FAILED_TICK_RETRY_MS));
+                }
+                return None;
+            }
+        };
+        entry.consecutive_tick_failures = 0;
+        if turn.run_raf && (turn.had_raf_before || tick.pending_raf > 0) {
+            entry.last_raf_at = Some(turn.started);
+        }
+        entry.had_pending_raf = tick.pending_raf > 0;
+        entry.next_due_at = if woken {
+            Some(Instant::now())
+        } else {
+            compute_next_due_at(turn.started, entry.last_raf_at, &tick, is_fg)
+        };
+        let changed = tick.child_frames_changed || tick.mutation_seq != entry.last_mutation_seq;
+        entry.last_mutation_seq = tick.mutation_seq;
+        let mutation_seq = tick.mutation_seq;
+        self.apply_tick_effects(&tab, tick).await;
+        changed.then_some(TabFrameUpdate {
+            tab_id,
+            frame_id: tab.root_frame_id,
+            url: tab.url,
+            mutation_seq,
+            navigated: false,
+        })
+    }
+}
+
+fn compute_next_due_at(
+    turn_started: Instant,
+    last_raf_at: Option<Instant>,
+    tick: &FrameTickResult,
+    is_foreground: bool,
+) -> Option<Instant> {
+    let min_ms = if is_foreground {
+        FOREGROUND_RAF_INTERVAL_MS
+    } else {
+        BACKGROUND_TAB_INTERVAL_MS
+    };
+    let raf = (tick.pending_raf > 0)
+        .then(|| last_raf_at.unwrap_or(turn_started) + Duration::from_millis(min_ms));
+    let timer = tick.next_due_ms.map(|ms| {
+        let clamped = if is_foreground {
+            ms
+        } else {
+            ms.max(BACKGROUND_TAB_INTERVAL_MS)
+        };
+        turn_started + Duration::from_millis(clamped)
+    });
+    match (raf, timer) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    }
+}

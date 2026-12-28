@@ -194,6 +194,69 @@ fn load_renderer_font_slab() -> Option<axp_browser_ipc::SharedFontSlab> {
     SharedFontSlab::from_fd(fd).ok()
 }
 
+/// Adopt the inherited IPC socket `ipc_fd` for blocking use.
+#[cfg(unix)]
+pub(crate) fn adopt_blocking_stream(ipc_fd: u64) -> Result<std::os::unix::net::UnixStream, String> {
+    let raw_fd =
+        i32::try_from(ipc_fd).map_err(|_| format!("invalid inherited Unix ipc fd {ipc_fd}"))?;
+    let stream = axp_browser_ipc::adopt_inherited_stream(raw_fd)
+        .map_err(|err| format!("failed to adopt inherited ipc fd {raw_fd}: {err}"))?;
+    stream
+        .set_nonblocking(false)
+        .map_err(|err| format!("failed to set ipc stream blocking: {err}"))?;
+    Ok(stream)
+}
+
+/// Lock this process down. Only `stream` and the standard streams stay open.
+#[cfg(target_os = "linux")]
+pub(crate) fn apply_child_sandbox(
+    stream: &std::os::unix::net::UnixStream,
+    profile: axp_browser_sandbox::SandboxProfile,
+    allow_degraded_sandbox: bool,
+    parent_pid: Option<u32>,
+) -> Result<(), String> {
+    use std::os::fd::AsRawFd as _;
+
+    use axp_browser_sandbox::{SandboxApplyOptions, apply_renderer_sandbox};
+
+    let base_options = SandboxApplyOptions::strict().with_allow_degraded(allow_degraded_sandbox);
+    let options = match parent_pid {
+        Some(ppid) => base_options.with_expected_parent_pid(ppid),
+        None => base_options,
+    };
+    let raw_fd =
+        u32::try_from(stream.as_raw_fd()).map_err(|_| "adopted ipc fd is negative".to_owned())?;
+    let report = apply_renderer_sandbox(&profile, &options, raw_fd.max(2))
+        .map_err(|err| format!("failed to apply renderer sandbox: {err}"))?;
+    if report.degraded {
+        eprintln!(
+            "WARNING: event=sandbox_degraded_active backend={} landlock_status={:?}",
+            report.backend.as_str(),
+            report.landlock_status
+        );
+    }
+    Ok(())
+}
+
+/// Lock this process down with the sandbox of the operating system.
+#[cfg(all(unix, not(target_os = "linux")))]
+pub(crate) fn apply_child_sandbox(
+    _stream: &std::os::unix::net::UnixStream,
+    profile: axp_browser_sandbox::SandboxProfile,
+    _allow_degraded_sandbox: bool,
+    _parent_pid: Option<u32>,
+) -> Result<(), String> {
+    let report = axp_browser_sandbox::apply_cross_os_sandbox(&profile)
+        .map_err(|err| format!("failed to apply cross-OS renderer sandbox: {err}"))?;
+    if report.is_enforced() {
+        return Ok(());
+    }
+    Err(format!(
+        "cross-OS renderer sandbox did not report enforced status: backend={} status={:?}",
+        report.backend, report.status
+    ))
+}
+
 #[cfg(unix)]
 fn run_renderer_child_inner(
     ipc_fd: u64,
@@ -202,27 +265,15 @@ fn run_renderer_child_inner(
     allow_jit: bool,
     parent_pid: Option<u32>,
 ) -> Result<(), String> {
-    use std::os::fd::AsRawFd as _;
-
     use axp_browser_engine_core::CoreRenderer;
     use axp_browser_host::DEFAULT_RENDERER_BUILD_ID;
-    use axp_browser_ipc::{SyncFramedTransport, adopt_inherited_stream};
-    #[cfg(not(target_os = "linux"))]
+    use axp_browser_ipc::SyncFramedTransport;
     use axp_browser_sandbox::SandboxProfile;
-    #[cfg(target_os = "linux")]
-    use axp_browser_sandbox::{SandboxApplyOptions, SandboxProfile, apply_renderer_sandbox};
 
     if allow_degraded_sandbox && !sandbox {
         return Err("--allow-degraded-sandbox requires --sandbox".to_owned());
     }
-    let raw_fd =
-        i32::try_from(ipc_fd).map_err(|_| format!("invalid inherited Unix ipc fd {ipc_fd}"))?;
-
-    let stream = adopt_inherited_stream(raw_fd)
-        .map_err(|err| format!("failed to adopt inherited ipc fd {raw_fd}: {err}"))?;
-    stream
-        .set_nonblocking(false)
-        .map_err(|err| format!("failed to set ipc stream blocking: {err}"))?;
+    let stream = adopt_blocking_stream(ipc_fd)?;
 
     // Pack and map bundled Orlo fonts plus optional host system fonts into one sealed
     // `SharedFontSlab` before `apply_renderer_sandbox` / `close_extra_fds` hides
@@ -235,39 +286,7 @@ fn run_renderer_child_inner(
             allow_jit,
             ..SandboxProfile::default()
         };
-        #[cfg(target_os = "linux")]
-        {
-            let base_options =
-                SandboxApplyOptions::strict().with_allow_degraded(allow_degraded_sandbox);
-            let options = match parent_pid {
-                Some(ppid) => base_options.with_expected_parent_pid(ppid),
-                None => base_options,
-            };
-            let raw_fd = u32::try_from(stream.as_raw_fd())
-                .map_err(|_| "adopted ipc fd is negative".to_owned())?;
-            let max_kept_fd = raw_fd.max(2);
-            let report = apply_renderer_sandbox(&profile, &options, max_kept_fd)
-                .map_err(|err| format!("failed to apply renderer sandbox: {err}"))?;
-            if report.degraded {
-                eprintln!(
-                    "WARNING: event=sandbox_degraded_active backend={} landlock_status={:?}",
-                    report.backend.as_str(),
-                    report.landlock_status
-                );
-            }
-        }
-        #[cfg(not(target_os = "linux"))]
-        {
-            let _ = (allow_degraded_sandbox, parent_pid, stream.as_raw_fd());
-            let report = axp_browser_sandbox::apply_cross_os_sandbox(&profile)
-                .map_err(|err| format!("failed to apply cross-OS renderer sandbox: {err}"))?;
-            if !report.is_enforced() {
-                return Err(format!(
-                    "cross-OS renderer sandbox did not report enforced status: backend={} status={:?}",
-                    report.backend, report.status
-                ));
-            }
-        }
+        apply_child_sandbox(&stream, profile, allow_degraded_sandbox, parent_pid)?;
     }
 
     let mut renderer = CoreRenderer::new();

@@ -96,6 +96,8 @@ pub struct NodeSlot {
     pub shadow_root: Option<u32>,
     /// Host element slot index, if this node is a shadow root.
     pub shadow_host: Option<u32>,
+    /// Width and height of a loaded video in pixels.
+    pub natural_size: Option<(u32, u32)>,
     /// HTML `<script>` "already started" flag (copied by `cloneNode`, set by fragment parsing).
     pub script_already_started: bool,
 }
@@ -365,6 +367,7 @@ impl SlabDom {
             dirty_selected: None,
             shadow_root: None,
             shadow_host: None,
+            natural_size: None,
             script_already_started: false,
         });
         self.live_count = self.live_count.saturating_add(1);

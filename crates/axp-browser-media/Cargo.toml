@@ -12,7 +12,10 @@ keywords.workspace = true
 categories.workspace = true
 
 [dependencies]
+axp-browser-ipc = { workspace = true }
 containr = { workspace = true }
+h264r = { workspace = true }
+rusty_vp9 = { workspace = true }
 thiserror = { workspace = true }
 vidr = { workspace = true }
 voxr = { workspace = true }

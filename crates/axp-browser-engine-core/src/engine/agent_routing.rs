@@ -155,6 +155,7 @@ pub(super) fn record_child_outcome(
     frame
         .pending_cookie_writes
         .extend(outcome.cookie_writes.iter().cloned());
+    super::media_frames::apply_agent_media(frame, outcome);
     let mut fetches: Vec<JsPendingFetch> = outcome.pending_fetches.clone();
     for pf in &mut fetches {
         if pf.request_origin.is_none() {

@@ -28,6 +28,11 @@ pub(super) fn run_top_agent_tick(
     fetch_cache: &Arc<FetchCacheMap>,
     local_storage_by_origin: &mut HashMap<(String, String), HashMap<String, String>>,
 ) -> TopAgentTickResult {
+    if frame.js_actor.is_none() && crate::js::child_needs_media_realm(&frame.child_frames) {
+        frame.js_actor = Some(crate::js::JsRealmActor::new(frame.document_epoch));
+    }
+    let rt_events = super::media_frames::take_page_events(frame);
+    super::media_frames::follow_video_visibility(frame);
     if frame.js_actor.is_none() {
         return (0, 0, None, Vec::new(), Vec::new(), Vec::new(), Vec::new());
     }
@@ -38,7 +43,6 @@ pub(super) fn run_top_agent_tick(
     let raf_mode = frame.js_raf_mode;
     let farbling_seed = frame.js_farbling_seed;
     let module_sources = Arc::clone(&frame.module_sources);
-    let rt_events = std::mem::take(&mut frame.pending_realtime_events);
     if !rt_events.is_empty()
         && let Some(actor) = frame.js_actor.as_mut()
     {

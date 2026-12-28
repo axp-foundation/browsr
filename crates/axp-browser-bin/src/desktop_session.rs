@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use axp_browser_host::{ActorContext, BrowserServerState, CrashStore, EngineAdapter, ExecOptions};
+use axp_browser_host::{BrowserServerState, CrashStore, EngineAdapter};
 use axp_browser_proto::{CrashKind, CrashReport, HostEvent, sanitize_report_url};
 use tokio::task::JoinHandle;
 
@@ -146,7 +146,7 @@ async fn open_first_tab(
     } else {
         FirstTab::StartPage
     };
-    show_first_tab(&state, &config.profile_id, &config.target_url, first).await?;
+    select_first_tab(&state, &config.profile_id, &config.target_url, first).await?;
     let downloads = desktop_downloads::create_host_backed_downloads_with_events(
         state.download_manager(),
         config.allow_loopback,
@@ -167,10 +167,10 @@ enum FirstTab {
     LastActive,
 }
 
-/// Show the first page of a session.
+/// Select the first tab of a session. Its page loads when the window is open.
 ///
 /// Reusing a saved tab keeps restarts from adding one more start page each time.
-async fn show_first_tab<A: EngineAdapter + 'static>(
+async fn select_first_tab<A: EngineAdapter + 'static>(
     state: &BrowserServerState<A>,
     profile_id: &str,
     start_url: &str,
@@ -183,25 +183,14 @@ async fn show_first_tab<A: EngineAdapter + 'static>(
         FirstTab::StartPage => tab.url == start_url,
         FirstTab::LastActive => tab.active,
     });
-    let human = ActorContext::Human;
-    let opts = ExecOptions::default();
     if let Some(tab) = saved {
-        match commands
-            .activate_tab(&human, DESKTOP_WINDOW_ID, tab.tab_id, &opts)
+        return commands
+            .select_tab(DESKTOP_WINDOW_ID, tab.tab_id)
             .await
-        {
-            Ok(_) => return Ok(()),
-            Err(err) => eprintln!("axp-browser desktop: saved tab did not load: {err}"),
-        }
+            .map_err(|err| err.to_string());
     }
     commands
-        .create_tab(
-            &human,
-            DESKTOP_WINDOW_ID,
-            Some(profile_id),
-            start_url,
-            &opts,
-        )
+        .open_sleeping_tab(DESKTOP_WINDOW_ID, Some(profile_id), start_url)
         .await
         .map(|_| ())
         .map_err(|err| err.to_string())
@@ -424,7 +413,9 @@ impl CrashLog {
 
 #[cfg(test)]
 mod tests {
-    use axp_browser_host::{BrowserServerOptions, BrowserStore, InProcessTestAdapter};
+    use axp_browser_host::{
+        ActorContext, BrowserServerOptions, BrowserStore, ExecOptions, InProcessTestAdapter,
+    };
 
     use super::*;
 
@@ -450,7 +441,7 @@ mod tests {
         let store = Arc::new(BrowserStore::in_memory().expect("store"));
         for _ in 0..3 {
             let state = session_on(&store);
-            show_first_tab(&state, "default", START, FirstTab::StartPage)
+            select_first_tab(&state, "default", START, FirstTab::StartPage)
                 .await
                 .expect("first tab");
             assert_eq!(active_url(&state).await, START);
@@ -458,7 +449,7 @@ mod tests {
         assert_eq!(store.list_tabs().expect("tabs").len(), 1);
 
         let state = session_on(&store);
-        show_first_tab(&state, "default", START, FirstTab::New)
+        select_first_tab(&state, "default", START, FirstTab::New)
             .await
             .expect("first tab");
         assert_eq!(store.list_tabs().expect("tabs").len(), 2);
@@ -514,7 +505,7 @@ mod tests {
             assert_eq!(saved, kept, "{startup} {restore_pins}");
             if startup == CONTINUE_SESSION {
                 let next = session_on(&store);
-                show_first_tab(&next, "default", START, FirstTab::LastActive)
+                select_first_tab(&next, "default", START, FirstTab::LastActive)
                     .await
                     .expect("first tab");
                 assert_eq!(active_url(&next).await, "https://a.test/");

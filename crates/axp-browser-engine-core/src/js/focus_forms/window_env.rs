@@ -22,7 +22,7 @@ use crate::js::ecmar_rt::{
     type_error,
 };
 use crate::js::iframe_lifecycle::{active_doc_id, call_in_doc};
-use crate::js::media_api::can_play_mime;
+use crate::js::media_state::can_play_mime;
 use crate::js::web_apis::{TimerEntry, push_host_timer};
 
 /// Install all Section 5 APIs onto `window`, `doc`, and `el_proto`.

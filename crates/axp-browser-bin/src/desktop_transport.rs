@@ -8,10 +8,13 @@ use axp_browser_host::{CrossOsShellControlServer, TcpShellControlServer, mint_su
 #[cfg(unix)]
 use axp_browser_ipc::current_euid;
 use axp_browser_present::{
-    PresentError, SidebandFrameMeta, TcpSidebandServer, TcpSidebandSession, ViewerInputEvent,
+    PresentError, SidebandFrameMeta, TcpSidebandFrameWriter, TcpSidebandInputReader,
+    TcpSidebandServer, TcpSidebandSession, ViewerInputEvent,
 };
 #[cfg(target_os = "linux")]
-use axp_browser_present::{SidebandServer, bind_validated_listener};
+use axp_browser_present::{
+    SidebandFrameWriter, SidebandInputReader, SidebandServer, bind_validated_listener,
+};
 use axp_browser_proto::{ControlPrivilege, HostEvent, ShellControlAuth, ShellControlCommand};
 use axp_browser_shell::{ControlEndpoint, SidebandEndpoint};
 
@@ -132,6 +135,53 @@ pub(crate) enum DesktopSidebandSession {
 }
 
 impl DesktopSidebandSession {
+    /// Split into viewer input and window output, which work at the same time.
+    pub(crate) fn into_split(self) -> (ViewerInputReader, WindowWriter) {
+        match self {
+            #[cfg(target_os = "linux")]
+            Self::Unix(server) => {
+                let (reader, writer) = server.into_split();
+                (ViewerInputReader::Unix(reader), WindowWriter::Unix(writer))
+            }
+            Self::Tcp(session) => {
+                let (reader, writer) = session.into_split();
+                (ViewerInputReader::Tcp(reader), WindowWriter::Tcp(writer))
+            }
+        }
+    }
+}
+
+/// Receiver of viewer input.
+pub(crate) enum ViewerInputReader {
+    #[cfg(target_os = "linux")]
+    Unix(SidebandInputReader),
+    Tcp(TcpSidebandInputReader),
+}
+
+impl ViewerInputReader {
+    pub(crate) async fn recv_input(&mut self) -> Result<ViewerInputEvent, String> {
+        match self {
+            #[cfg(target_os = "linux")]
+            Self::Unix(reader) => reader
+                .recv_input()
+                .await
+                .map_err(|err| format!("sideband recv_input failed: {err}")),
+            Self::Tcp(reader) => reader
+                .recv_input()
+                .await
+                .map_err(|err| format!("tcp sideband recv_input failed: {err}")),
+        }
+    }
+}
+
+/// Sender of page images and events to the window.
+pub(crate) enum WindowWriter {
+    #[cfg(target_os = "linux")]
+    Unix(SidebandFrameWriter),
+    Tcp(TcpSidebandFrameWriter),
+}
+
+impl WindowWriter {
     pub(crate) async fn send_frame(
         &mut self,
         meta: &SidebandFrameMeta,
@@ -139,11 +189,11 @@ impl DesktopSidebandSession {
     ) -> Result<(), String> {
         match self {
             #[cfg(target_os = "linux")]
-            Self::Unix(server) => server
+            Self::Unix(writer) => writer
                 .send_frame(meta, rgba)
                 .await
                 .map_err(|err| format!("sideband send_frame failed: {err}")),
-            Self::Tcp(session) => session
+            Self::Tcp(writer) => writer
                 .send_frame(meta, rgba)
                 .await
                 .map_err(|err| format!("tcp sideband send_frame failed: {err}")),
@@ -153,22 +203,8 @@ impl DesktopSidebandSession {
     pub(crate) async fn send_event(&mut self, event: &HostEvent) -> Result<(), PresentError> {
         match self {
             #[cfg(target_os = "linux")]
-            Self::Unix(server) => server.send_event(event).await,
-            Self::Tcp(session) => session.send_event(event).await,
-        }
-    }
-
-    pub(crate) async fn recv_input(&mut self) -> Result<ViewerInputEvent, String> {
-        match self {
-            #[cfg(target_os = "linux")]
-            Self::Unix(server) => server
-                .recv_input()
-                .await
-                .map_err(|err| format!("sideband recv_input failed: {err}")),
-            Self::Tcp(session) => session
-                .recv_input()
-                .await
-                .map_err(|err| format!("tcp sideband recv_input failed: {err}")),
+            Self::Unix(writer) => writer.send_event(event).await,
+            Self::Tcp(writer) => writer.send_event(event).await,
         }
     }
 }

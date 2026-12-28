@@ -129,39 +129,99 @@ fn box_blur_rgba(rgba: &mut [u8], w: usize, h: usize, radius: usize) {
     }
 }
 
+/// Divides window totals by the window size `2 * r + 1`, rounded to the nearest value.
+///
+/// The window is odd, so there is no exact half: the result is `(sum + r) / window`, rounded
+/// down. The multiplication gives exactly that while `sum * window` is below `2^23`, which holds
+/// up to [`MAX_BLUR_RADIUS_PX`].
+#[derive(Clone, Copy)]
+struct WindowMean {
+    half: u32,
+    factor: u32,
+}
+
+impl WindowMean {
+    const SHIFT: u32 = 23;
+
+    fn new(r: usize) -> Self {
+        let half = r.min(MAX_BLUR_RADIUS_PX) as u32;
+        Self {
+            half,
+            factor: (1 << Self::SHIFT) / (2 * half + 1) + 1,
+        }
+    }
+
+    #[inline(always)]
+    fn of(self, sum: u32) -> u8 {
+        (((sum + self.half) * self.factor) >> Self::SHIFT) as u8
+    }
+}
+
+/// Replace each sample by the mean of the `2 * r + 1` samples around it on one axis.
+///
+/// The edge samples repeat outside the image. Running sums keep the cost independent of `r`.
 fn box_blur_axis(src: &[u8], dst: &mut [u8], w: usize, h: usize, r: usize, horizontal: bool) {
-    let win = (r * 2 + 1) as f32;
-    let (outer, inner) = if horizontal { (h, w) } else { (w, h) };
-    let idx = |o: usize, i: usize| {
-        if horizontal {
-            (o * w + i) * 4
-        } else {
-            (i * w + o) * 4
+    if w == 0 || h == 0 {
+        return;
+    }
+    if horizontal {
+        for (src, dst) in src.chunks_exact(w * 4).zip(dst.chunks_exact_mut(w * 4)) {
+            blur_row(src.as_chunks().0, dst.as_chunks_mut().0, r);
+        }
+    } else {
+        blur_columns(src, dst, w * 4, h, r);
+    }
+}
+
+fn blur_row(src: &[[u8; 4]], dst: &mut [[u8; 4]], r: usize) {
+    let mean = WindowMean::new(r);
+    let last = src.len() - 1;
+    let mut sums = [0u32; 4];
+    let mut add = |pixel: [u8; 4], times: usize| {
+        for (sum, sample) in sums.iter_mut().zip(pixel) {
+            *sum += u32::from(sample) * times as u32;
         }
     };
-    for o in 0..outer {
-        for i in 0..inner {
-            let mut sum = [0u32; 4];
-            let lo = i.saturating_sub(r);
-            let hi = (i + r).min(inner - 1);
-            let pad_lo = r.saturating_sub(i) as u32;
-            let pad_hi = (i + r).saturating_sub(inner - 1) as u32;
-            let first = idx(o, 0);
-            let last = idx(o, inner - 1);
-            for c in 0..4 {
-                sum[c] += u32::from(src[first + c]) * pad_lo;
-                sum[c] += u32::from(src[last + c]) * pad_hi;
-            }
-            for s in lo..=hi {
-                let p = idx(o, s);
-                for c in 0..4 {
-                    sum[c] += u32::from(src[p + c]);
-                }
-            }
-            let out = idx(o, i);
-            for c in 0..4 {
-                dst[out + c] = (sum[c] as f32 / win).round().clamp(0.0, 255.0) as u8;
-            }
+    let inside = r.min(last);
+    add(src[0], r + 1);
+    for pixel in &src[1..=inside] {
+        add(*pixel, 1);
+    }
+    add(src[last], r - inside);
+    for (at, out) in dst.iter_mut().enumerate() {
+        *out = sums.map(|sum| mean.of(sum));
+        let enters = src[(at + r + 1).min(last)];
+        let leaves = src[at.saturating_sub(r)];
+        for c in 0..4 {
+            sums[c] = sums[c] + u32::from(enters[c]) - u32::from(leaves[c]);
+        }
+    }
+}
+
+/// Blur all columns of an image with `h` rows of `line` samples, one row at a time.
+fn blur_columns(src: &[u8], dst: &mut [u8], line: usize, h: usize, r: usize) {
+    let mean = WindowMean::new(r);
+    let row = |at: usize| &src[at * line..(at + 1) * line];
+    let mut sums = vec![0u32; line];
+    let mut add = |samples: &[u8], times: usize| {
+        for (sum, &sample) in sums.iter_mut().zip(samples) {
+            *sum += u32::from(sample) * times as u32;
+        }
+    };
+    let inside = r.min(h - 1);
+    add(row(0), r + 1);
+    for at in 1..=inside {
+        add(row(at), 1);
+    }
+    add(row(h - 1), r - inside);
+    for (at, out) in dst.chunks_exact_mut(line).enumerate() {
+        let enters = row((at + r + 1).min(h - 1));
+        let leaves = row(at.saturating_sub(r));
+        for (((out, sum), &enters), &leaves) in
+            out.iter_mut().zip(&mut sums).zip(enters).zip(leaves)
+        {
+            *out = mean.of(*sum);
+            *sum = *sum + u32::from(enters) - u32::from(leaves);
         }
     }
 }
@@ -361,6 +421,80 @@ fn crop_rgba(src: &[u8], src_w: u32, x0: u32, y0: u32, w: u32, h: u32) -> Vec<u8
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Blur that adds up the whole window of every sample.
+    fn slow_blur_axis(src: &[u8], dst: &mut [u8], w: usize, h: usize, r: usize, horizontal: bool) {
+        let win = (r * 2 + 1) as f32;
+        let (outer, inner) = if horizontal { (h, w) } else { (w, h) };
+        let idx = |o: usize, i: usize| {
+            if horizontal {
+                (o * w + i) * 4
+            } else {
+                (i * w + o) * 4
+            }
+        };
+        for o in 0..outer {
+            for i in 0..inner {
+                let mut sum = [0u32; 4];
+                let lo = i.saturating_sub(r);
+                let hi = (i + r).min(inner - 1);
+                let pad_lo = r.saturating_sub(i) as u32;
+                let pad_hi = (i + r).saturating_sub(inner - 1) as u32;
+                let first = idx(o, 0);
+                let last = idx(o, inner - 1);
+                for c in 0..4 {
+                    sum[c] += u32::from(src[first + c]) * pad_lo;
+                    sum[c] += u32::from(src[last + c]) * pad_hi;
+                }
+                for s in lo..=hi {
+                    let p = idx(o, s);
+                    for c in 0..4 {
+                        sum[c] += u32::from(src[p + c]);
+                    }
+                }
+                let out = idx(o, i);
+                for c in 0..4 {
+                    dst[out + c] = (sum[c] as f32 / win).round().clamp(0.0, 255.0) as u8;
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn window_mean_is_exact_for_every_total() {
+        for r in 0..=MAX_BLUR_RADIUS_PX {
+            let mean = WindowMean::new(r);
+            let window = (2 * r + 1) as u32;
+            for sum in 0..=255 * window {
+                assert_eq!(
+                    u32::from(mean.of(sum)),
+                    (sum + r as u32) / window,
+                    "{sum}/{window}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn blur_matches_the_direct_sum_of_each_window() {
+        for (w, h) in [(1, 1), (1, 9), (9, 1), (17, 11), (40, 23)] {
+            let src: Vec<u8> = (0..w * h * 4)
+                .map(|at| match at % 11 {
+                    0 => 255,
+                    1 => 0,
+                    _ => (at * 37 % 256) as u8,
+                })
+                .collect();
+            for r in [0, 1, 2, 7, 16, 60, MAX_BLUR_RADIUS_PX] {
+                for horizontal in [true, false] {
+                    let (mut fast, mut slow) = (vec![0; src.len()], vec![0; src.len()]);
+                    box_blur_axis(&src, &mut fast, w, h, r, horizontal);
+                    slow_blur_axis(&src, &mut slow, w, h, r, horizontal);
+                    assert!(fast == slow, "{w}x{h} r={r} horizontal={horizontal}");
+                }
+            }
+        }
+    }
 
     #[test]
     fn applies_grayscale_invert_blur_and_drop_shadow_filters() {

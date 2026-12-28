@@ -242,6 +242,21 @@ pub(super) fn composite_child_iframes<'f, F>(
     );
 }
 
+/// Paint resources of `child`: those of the page, with the videos of its own document.
+fn child_paint_context<'a>(
+    frame: &'a FrameState,
+    child: &ChildRef,
+    page: &PaintContext<'a>,
+) -> PaintContext<'a> {
+    PaintContext {
+        font_bytes: page.font_bytes,
+        images: page.images,
+        base_url: page.base_url,
+        video_frames: super::media_frames::child_pictures(frame, child),
+        canvas_frames: page.canvas_frames,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn composite_child_iframes_inner<'f, F>(
     frame: &FrameState,
@@ -304,11 +319,12 @@ fn composite_child_iframes_inner<'f, F>(
         };
         let child_styles = styles_in_viewport(child_dom, child_vp);
         let child_layout = compute_layout(child_dom, &child_styles, child_vp);
+        let child_paint = child_paint_context(frame, &child, paint_ctx);
         let Ok(mut child_raster) = render_rgba_with_text_font_resolver_inner(
             child_dom,
             &child_layout,
             &child_styles,
-            paint_ctx,
+            &child_paint,
             resolve_font,
             dst_w,
             dst_h,

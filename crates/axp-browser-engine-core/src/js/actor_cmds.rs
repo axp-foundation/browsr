@@ -199,6 +199,9 @@ pub(super) enum RealmCommand {
     SetIdbSeed {
         seeds: Vec<axp_browser_ipc::WireIdbDbSeed>,
     },
+    SetVideosOutOfView {
+        slots: std::collections::BTreeSet<u32>,
+    },
     QueueRealtimeEvents {
         events: Vec<axp_browser_ipc::WireRealtimeEvent>,
     },
@@ -246,6 +249,7 @@ impl RealmCommand {
             | Self::ResolveGeolocation { .. }
             | Self::SetIdbSeed { .. }
             | Self::CancelDocWork { .. }
+            | Self::SetVideosOutOfView { .. }
             | Self::QueueRealtimeEvents { .. }
             | Self::BeginStreamingFetch { .. }
             | Self::PushStreamingFetchChunk { .. }
