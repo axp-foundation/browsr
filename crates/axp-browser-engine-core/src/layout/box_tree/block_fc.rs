@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use crate::css::{ComputedStyle, Position, StyleMap};
+use crate::css::{ComputedStyle, Length, Position, StyleMap};
 use crate::text_shaping::TextDirection;
 
 use super::cache::FragmentCache;
@@ -19,8 +19,9 @@ use super::replaced_fc::{apply_aspect_ratio_to_block, layout_replaced_box};
 pub use super::sizing::FontContext;
 pub(super) use super::sizing::{BoxEdgesResolved, resolve_edges};
 use super::sizing::{
-    MarginCollapse, advance_block_y, clamp_height, compute_auto_margin_x, resolve_content_width,
-    resolve_explicit_height, resolve_float_side,
+    MarginCollapse, advance_block_y, clamp_height, compute_auto_margin_x, resolve_calc_size_height,
+    resolve_content_width, resolve_explicit_height, resolve_float_side, stretch_height_border_box,
+    style_calc_size_raw,
 };
 use super::table_fc::layout_table_box;
 use super::tree::{BoxId, BoxKind, BoxTree, FormattingContext};
@@ -273,6 +274,7 @@ fn layout_block_box_inner_cached(
     };
     let raw_explicit_h = match known_size {
         Some((_, Some(kh))) => Some((kh - edges.v_bp()).max(0.0)),
+        _ if style_calc_size_raw(style, false).is_some() => None,
         _ => resolve_explicit_height(style, edges, space),
     };
     let (content_w, explicit_h) =
@@ -409,6 +411,12 @@ fn layout_bfc_or_inline_fragment(
         if float_bottom > final_content_h {
             final_content_h = float_bottom;
         }
+    }
+    if explicit_h.is_none()
+        && let Some(raw_cs) = style_calc_size_raw(style, false)
+        && let Some(cs_h) = resolve_calc_size_height(raw_cs, final_content_h, style, edges, space)
+    {
+        final_content_h = cs_h;
     }
     final_content_h = clamp_height(final_content_h, style, edges, space);
     let border_box_h = final_content_h + edges.v_bp();
@@ -575,6 +583,7 @@ fn layout_block_children(
             is_rtl,
             is_center_tag,
             can_collapse_top,
+            can_collapse_bottom,
             styles,
             child_space,
             floats,
@@ -638,6 +647,7 @@ struct BlockFlowState {
     y: f32,
     pending_margin: MarginCollapse,
     seen_in_flow: bool,
+    seen_non_empty_in_flow: bool,
     first_collapsed_top: f32,
     baseline: Option<f32>,
 }
@@ -654,6 +664,7 @@ fn place_in_flow_child(
     is_rtl: bool,
     is_center_parent: bool,
     can_collapse_top: bool,
+    can_collapse_bottom: bool,
     styles: &StyleMap,
     child_space: ConstraintSpace,
     floats: &mut FloatSpace,
@@ -677,6 +688,23 @@ fn place_in_flow_child(
         .get(cid)
         .is_some_and(|n| !n.is_bfc)
         .then(|| floats.push_origin(cedges.margin[3], est_y));
+    let stretch_known = if cstyle.height == Length::Auto
+        && cstyle.intrinsic_size_for(3) == ComputedStyle::INTRINSIC_STRETCH
+        && style_calc_size_raw(cstyle, false).is_none()
+    {
+        child_space.pct_base_height.map(|bh| {
+            let h = stretch_height_border_box(
+                bh,
+                cstyle,
+                cedges,
+                can_collapse_top && !flow.seen_non_empty_in_flow,
+                can_collapse_bottom,
+            );
+            (None, Some(h))
+        })
+    } else {
+        None
+    };
     let mut child_oof = Vec::new();
     let frag = layout_block_box_inner_cached(
         tree,
@@ -685,7 +713,7 @@ fn place_in_flow_child(
         child_space,
         floats,
         fonts,
-        None,
+        stretch_known,
         false,
         &mut child_oof,
         cache,
@@ -712,6 +740,15 @@ fn place_in_flow_child(
     flow.y = next_flow;
     flow.pending_margin = next_pending;
     flow.seen_in_flow = true;
+    let is_empty_anon = tree
+        .get(cid)
+        .is_some_and(|n| n.kind == BoxKind::AnonymousBlock)
+        && frag.height == 0.0
+        && frag.inline_runs.is_empty()
+        && frag.children.is_empty();
+    if !is_empty_anon {
+        flow.seen_non_empty_in_flow = true;
+    }
     let is_bfc_child = tree.get(cid).is_some_and(|n| n.is_bfc);
     let (band_l, band_w) = if is_bfc_child && !floats.is_empty() {
         let (l, r) = floats.band_edges(y_pos, frag.height.max(1.0), content_w);

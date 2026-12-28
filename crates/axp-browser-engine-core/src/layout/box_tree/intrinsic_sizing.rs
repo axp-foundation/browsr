@@ -11,7 +11,7 @@ use super::fc::{ConstraintSpace, SizingMode};
 use super::inline_fc::measure_token;
 use super::memo::LayoutMemo;
 use super::replaced_fc::layout_replaced_box;
-use super::sizing::{finite_nonneg, resolve_constraint_len};
+use super::sizing::{finite_nonneg, resolve_constraint_len, resolve_stretch_constraint};
 use super::table_fc::{collect_table_parts, table_border_gaps};
 use super::table_widths::distribute_colspan_widths;
 use super::tree::{BoxId, BoxKind, BoxTree, FormattingContext};
@@ -82,24 +82,34 @@ fn clamp_intrinsic_width(
     let base_w = space.pct_base_width.unwrap_or(0.0);
     let vp_w = space.viewport.width;
     let vp_h = space.viewport.height;
-    if let Some(max_w) = resolve_constraint_len(
-        style.max_width,
-        base_w,
-        vp_w,
-        vp_h,
-        style.border_box_sizing,
-        edges.h_bp(),
-    ) {
+    let max_w = if style.stretch_size_flags & (1 << 1) != 0 {
+        resolve_stretch_constraint(style, edges, space, space.pct_base_width, true)
+    } else {
+        resolve_constraint_len(
+            style.max_width,
+            base_w,
+            vp_w,
+            vp_h,
+            style.border_box_sizing,
+            edges.h_bp(),
+        )
+    };
+    if let Some(max_w) = max_w {
         w = w.min(max_w);
     }
-    if let Some(min_w) = resolve_constraint_len(
-        style.min_width,
-        base_w,
-        vp_w,
-        vp_h,
-        style.border_box_sizing,
-        edges.h_bp(),
-    ) {
+    let min_w = if style.stretch_size_flags & (1 << 0) != 0 {
+        resolve_stretch_constraint(style, edges, space, space.pct_base_width, true)
+    } else {
+        resolve_constraint_len(
+            style.min_width,
+            base_w,
+            vp_w,
+            vp_h,
+            style.border_box_sizing,
+            edges.h_bp(),
+        )
+    };
+    if let Some(min_w) = min_w {
         w = w.max(min_w);
     }
     w.max(0.0)

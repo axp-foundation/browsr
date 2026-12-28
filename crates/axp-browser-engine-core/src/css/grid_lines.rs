@@ -2,10 +2,8 @@
 
 use std::hash::{Hash, Hasher};
 
-#[cfg(test)]
 use super::grid_areas::{GridTemplateAreas, is_css_ident};
 use super::grid_track_kind::{GridTrackKind, hash_track_kinds, kind_at, track_kinds_eq_bits};
-#[cfg(test)]
 use super::types::GridLine;
 use super::types::{GridTrack, GridTrackBound, MAX_GRID_TRACKS};
 
@@ -327,7 +325,6 @@ fn auto_repeat_track_size(track: GridTrack, avail: f32) -> f32 {
     }
 }
 
-#[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum ParsedGridLine<'a> {
     Auto,
@@ -337,7 +334,6 @@ enum ParsedGridLine<'a> {
     NamedSpan { count: u16, ident: &'a str },
 }
 
-#[cfg(test)]
 fn parse_line_spec(tok: &str) -> ParsedGridLine<'_> {
     let t = tok.trim();
     if t.is_empty() || t.eq_ignore_ascii_case("auto") {
@@ -399,7 +395,6 @@ fn parse_line_spec(tok: &str) -> ParsedGridLine<'_> {
     }
 }
 
-#[cfg(test)]
 fn line_has_name(
     line_names: &[Vec<String>],
     idx: usize,
@@ -430,7 +425,6 @@ fn line_has_name(
     false
 }
 
-#[cfg(test)]
 fn resolve_named_line_index(
     count: i16,
     ident: &str,
@@ -467,7 +461,6 @@ fn resolve_named_line_index(
     1
 }
 
-#[cfg(test)]
 fn normalize_definite_line(line: i16, explicit_lines: usize) -> Option<usize> {
     let lines = explicit_lines.max(1);
     if line > 0 {
@@ -480,7 +473,6 @@ fn normalize_definite_line(line: i16, explicit_lines: usize) -> Option<usize> {
     }
 }
 
-#[cfg(test)]
 fn resolve_named_span_forward(
     start_line: usize,
     count: u16,
@@ -507,7 +499,6 @@ fn resolve_named_span_forward(
     GridLine::Line(i16::try_from(end_line).unwrap_or(i16::MAX))
 }
 
-#[cfg(test)]
 fn resolve_named_span_backward(
     end_line: usize,
     count: u16,
@@ -532,7 +523,6 @@ fn resolve_named_span_backward(
 }
 
 /// Resolve a `(start, end)` placement pair against expanded grid line names per CSS Grid §8.3.
-#[cfg(test)]
 #[must_use]
 #[allow(clippy::too_many_arguments)]
 pub fn resolve_named_grid_placement(
