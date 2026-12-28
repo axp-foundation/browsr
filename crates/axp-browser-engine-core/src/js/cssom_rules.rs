@@ -135,21 +135,21 @@ fn rewrite_rule_selector(vm: &mut Vm, d: SheetRefData, new_sel: &str) -> EcmaRes
     if raw_trimmed.is_empty() {
         return Ok(());
     }
-    let valid_selector = if d.nested_idx.is_some()
+    let is_relative_nested = d.nested_idx.is_some()
         && raw_trimmed
             .as_bytes()
             .first()
-            .is_some_and(|b| matches!(b, b'>' | b'+' | b'~'))
-    {
+            .is_some_and(|b| matches!(b, b'>' | b'+' | b'~'));
+    let normalized = if is_relative_nested {
         let probe = format!(":scope {raw_trimmed}");
-        crate::css::parse_selector_list_strict(&probe).is_ok()
+        normalize_nth_selectors(&probe).and_then(|s| {
+            s.strip_prefix(":scope ")
+                .map(|rest| rest.trim_start().to_owned())
+        })
     } else {
-        crate::css::parse_selector_list_strict(raw_trimmed).is_ok()
+        normalize_nth_selectors(raw_trimmed)
     };
-    if !valid_selector {
-        return Ok(());
-    }
-    let Some(trimmed) = normalize_nth_selectors(raw_trimmed).filter(|s| !s.is_empty()) else {
+    let Some(trimmed) = normalized.filter(|s| !s.is_empty()) else {
         return Ok(());
     };
     let trimmed = trimmed.as_str();

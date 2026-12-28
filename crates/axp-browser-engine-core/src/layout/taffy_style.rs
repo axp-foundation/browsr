@@ -344,8 +344,20 @@ pub(super) fn apply_flex_grid_style(
     viewport: Viewport,
     calc: &mut CalcTable,
 ) {
+    let is_flex =
+        style.display == Display::Flex || style.display_computed.as_deref() == Some("inline-flex");
     out.flex_direction = if style.display == Display::TableRow {
         taffy::FlexDirection::Row
+    } else if is_flex && style.writing_mode.is_vertical() {
+        let block_rtl = style.writing_mode.is_block_rtl();
+        match style.flex_direction {
+            FlexDirection::Row => taffy::FlexDirection::Column,
+            FlexDirection::RowReverse => taffy::FlexDirection::ColumnReverse,
+            FlexDirection::Column if block_rtl => taffy::FlexDirection::RowReverse,
+            FlexDirection::Column => taffy::FlexDirection::Row,
+            FlexDirection::ColumnReverse if block_rtl => taffy::FlexDirection::Row,
+            FlexDirection::ColumnReverse => taffy::FlexDirection::RowReverse,
+        }
     } else {
         match style.flex_direction {
             FlexDirection::Row => taffy::FlexDirection::Row,
@@ -437,11 +449,16 @@ fn apply_grid_tracks(out: &mut taffy::Style, style: &ComputedStyle, vertical_gri
     out.grid_template_columns =
         super::taffy_tracks::translate_tracks_with_repeat(tpl_cols, col_rep);
     out.grid_template_rows = super::taffy_tracks::translate_tracks_with_repeat(tpl_rows, row_rep);
-    let w_indef = style.intrinsic_size_for(0) != ComputedStyle::INTRINSIC_NONE
-        && style.intrinsic_size_for(0) != ComputedStyle::INTRINSIC_STRETCH
+    let w_indef = matches!(
+        style.width,
+        Length::MinContent | Length::MaxContent | Length::FitContent(_)
+    ) || (style.intrinsic_size_for(0) != ComputedStyle::INTRINSIC_NONE
+        && style.intrinsic_size_for(0) != ComputedStyle::INTRINSIC_STRETCH)
         || super::taffy_tracks::is_shrink_to_fit_grid(style);
-    let h_indef = style.height == Length::Auto
-        && style.intrinsic_size_for(3) != ComputedStyle::INTRINSIC_STRETCH;
+    let h_indef = matches!(
+        style.height,
+        Length::Auto | Length::MinContent | Length::MaxContent | Length::FitContent(_)
+    ) && style.intrinsic_size_for(3) != ComputedStyle::INTRINSIC_STRETCH;
     let (auto_cols, auto_rows, col_indef, row_indef) = if vertical_grid {
         (
             &style.grid_auto_rows,
@@ -553,13 +570,13 @@ fn map_self_alignment(value: Alignment) -> Option<taffy::AlignSelf> {
     (value.keyword != AlignKeyword::Auto).then(|| map_item_alignment(value))
 }
 
-/// Compute static position `(static_x, static_y)` in a vertical writing-mode flex container's
-/// border-box coordinates for a `position: absolute` child.
+/// Compute static position `(static_x, static_y)` in a flex container's border-box coordinates
+/// for a `position: absolute` child, handling both horizontal and vertical writing modes.
 ///
 /// Returned coordinates omit start margins because `solve_axis_position` adds `margin_start`
 /// when resolving `auto` inset pairs.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn compute_vert_flex_abspos_static_pos(
+pub(super) fn compute_flex_abspos_static_pos(
     pstyle: &ComputedStyle,
     cs: &ComputedStyle,
     child_w: f32,
@@ -570,6 +587,7 @@ pub(super) fn compute_vert_flex_abspos_static_pos(
     content_w: f32,
     content_h: f32,
 ) -> (f32, f32) {
+    let is_vert = pstyle.writing_mode.is_vertical();
     let is_row = matches!(
         pstyle.flex_direction,
         FlexDirection::Row | FlexDirection::RowReverse
@@ -588,19 +606,27 @@ pub(super) fn compute_vert_flex_abspos_static_pos(
     };
     let [mt, mr, mb, ml] = child_margin;
     let (mut sx, mut sy) = (content_x, content_y);
-    if is_row {
+    let main_is_y = is_row == is_vert;
+    if main_is_y {
         if cs.top == Length::Auto && cs.bottom == Length::Auto {
-            sy = if dir_rtl ^ is_rev {
-                content_y + content_h - child_h - mb - mt
-            } else {
-                content_y
-            };
+            let start_high = if is_vert { dir_rtl ^ is_rev } else { is_rev };
+            let mut free = content_h - (child_h + mt + mb);
+            if pstyle.justify_content.safe == Some(true) {
+                free = free.max(0.0);
+            }
+            sy = content_y
+                + flex_main_align_offset(pstyle.justify_content.keyword, start_high, false, free);
         }
         if cs.left == Length::Auto && cs.right == Length::Auto {
             let mut free = content_w - (child_w + ml + mr);
             if eff_align.safe == Some(true) {
                 free = free.max(0.0);
             }
+            let container_start_high = if is_vert {
+                block_rtl ^ wrap_rev
+            } else {
+                dir_rtl ^ wrap_rev
+            };
             let child_start_high = if cs.writing_mode.is_vertical() {
                 cs.writing_mode.is_block_rtl()
             } else {
@@ -609,24 +635,35 @@ pub(super) fn compute_vert_flex_abspos_static_pos(
             sx = content_x
                 + flex_cross_align_offset(
                     eff_align.keyword,
-                    block_rtl ^ wrap_rev,
+                    container_start_high,
                     child_start_high,
                     free,
                 );
         }
     } else {
         if cs.left == Length::Auto && cs.right == Length::Auto {
-            sx = if block_rtl ^ is_rev {
-                content_x + content_w - child_w - mr - ml
+            let start_high = if is_vert {
+                block_rtl ^ is_rev
             } else {
-                content_x
+                dir_rtl ^ is_rev
             };
+            let mut free = content_w - (child_w + ml + mr);
+            if pstyle.justify_content.safe == Some(true) {
+                free = free.max(0.0);
+            }
+            sx = content_x
+                + flex_main_align_offset(pstyle.justify_content.keyword, start_high, true, free);
         }
         if cs.top == Length::Auto && cs.bottom == Length::Auto {
             let mut free = content_h - (child_h + mt + mb);
             if eff_align.safe == Some(true) {
                 free = free.max(0.0);
             }
+            let container_start_high = if is_vert {
+                dir_rtl ^ wrap_rev
+            } else {
+                wrap_rev
+            };
             let child_start_high = if cs.writing_mode.is_vertical() {
                 cs.direction == Some(crate::text_shaping::TextDirection::Rtl)
             } else {
@@ -635,13 +672,31 @@ pub(super) fn compute_vert_flex_abspos_static_pos(
             sy = content_y
                 + flex_cross_align_offset(
                     eff_align.keyword,
-                    dir_rtl ^ wrap_rev,
+                    container_start_high,
                     child_start_high,
                     free,
                 );
         }
     }
     (sx, sy)
+}
+
+/// Compute main-axis offset from the low physical edge for `justify-content` on a flex container.
+fn flex_main_align_offset(
+    kw: AlignKeyword,
+    start_high: bool,
+    is_horizontal_main: bool,
+    free: f32,
+) -> f32 {
+    let start_offset = if start_high { free } else { 0.0 };
+    let end_offset = if start_high { 0.0 } else { free };
+    match kw {
+        AlignKeyword::Center | AlignKeyword::SpaceAround | AlignKeyword::SpaceEvenly => free * 0.5,
+        AlignKeyword::End | AlignKeyword::FlexEnd | AlignKeyword::LastBaseline => end_offset,
+        AlignKeyword::Left if is_horizontal_main => 0.0,
+        AlignKeyword::Right if is_horizontal_main => free,
+        _ => start_offset,
+    }
 }
 
 /// Compute cross-axis offset from the low physical edge for `align-self`/`align-items` on a flex

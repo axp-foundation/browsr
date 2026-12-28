@@ -141,11 +141,11 @@ fn attach_value_accessors(vm: &mut Vm, proto: Handle) -> EcmaResult<()> {
 
 fn attach_layout_and_relation_accessors(vm: &mut Vm, proto: Handle) -> EcmaResult<()> {
     let getters: [(&str, StatelessMethodFn); 8] = [
-        ("offsetWidth", element_get_layout_width),
-        ("offsetHeight", element_get_layout_height),
-        ("clientWidth", element_get_layout_width),
-        ("clientHeight", element_get_layout_height),
-        ("scrollHeight", element_get_layout_height),
+        ("offsetWidth", element_get_offset_width),
+        ("offsetHeight", element_get_offset_height),
+        ("clientWidth", element_get_client_width),
+        ("clientHeight", element_get_client_height),
+        ("scrollHeight", element_get_scroll_height),
         ("nextElementSibling", el_get_next_el_sib),
         ("previousElementSibling", el_get_prev_el_sib),
         ("lastElementChild", el_get_last_el_child),
@@ -611,36 +611,39 @@ fn element_set_inner_html(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaR
     Ok(js_undef())
 }
 
-fn element_layout_dim(vm: &Vm, handle: &ElementHandle, attr: &str, default: f64) -> f64 {
-    with_doc_dom(vm, handle.doc_id, |state| {
-        let node = state.dom.get_checked(handle.slot, handle.generation)?;
-        node.attr(attr)
-            .and_then(|raw| raw.trim().trim_end_matches("px").trim().parse::<f64>().ok())
-            .filter(|v| v.is_finite() && *v > 0.0)
-    })
-    .ok()
-    .flatten()
-    .unwrap_or(default)
+fn element_layout_metric(vm: &mut Vm, this: JsValue, kind: u8) -> EcmaResult<JsValue> {
+    let handle = require_live_handle(vm, this)?;
+    let val = crate::js::doc_layout_cache::compute_doc_layout(vm, handle.doc_id, |_dom, tree| {
+        match kind {
+            0 => tree.offset_metrics(handle.slot).map(|m| m.offset_width),
+            1 => tree.offset_metrics(handle.slot).map(|m| m.offset_height),
+            2 => tree.client_metrics(handle.slot).map(|m| m.client_width),
+            3 => tree.client_metrics(handle.slot).map(|m| m.client_height),
+            _ => tree.scroll_metrics(handle.slot).map(|m| m.scroll_height),
+        }
+        .unwrap_or(0.0)
+    })?;
+    Ok(js_num(f64::from(val)))
 }
 
-fn element_get_layout_width(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
-    let handle = require_live_handle(vm, this)?;
-    Ok(js_num(element_layout_dim(
-        vm,
-        &handle,
-        "width",
-        DEFAULT_VIEWPORT_WIDTH,
-    )))
+fn element_get_offset_width(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
+    element_layout_metric(vm, this, 0)
 }
 
-fn element_get_layout_height(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
-    let handle = require_live_handle(vm, this)?;
-    Ok(js_num(element_layout_dim(
-        vm,
-        &handle,
-        "height",
-        DEFAULT_VIEWPORT_HEIGHT,
-    )))
+fn element_get_offset_height(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
+    element_layout_metric(vm, this, 1)
+}
+
+fn element_get_client_width(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
+    element_layout_metric(vm, this, 2)
+}
+
+fn element_get_client_height(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
+    element_layout_metric(vm, this, 3)
+}
+
+fn element_get_scroll_height(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
+    element_layout_metric(vm, this, 4)
 }
 
 pub(super) fn element_get_bounding_client_rect(
@@ -1441,5 +1444,32 @@ mod tests {
             .expect("eval dom_rect_list");
         // `pre` preserves the line breaks before `line1`, before `line2`, and trailing whitespace.
         assert_eq!(out.console_logs, vec!["1|1|3|1|function"]);
+    }
+
+    #[test]
+    fn svg_client_dimensions_use_computed_layout_metrics() {
+        let mut dom = parse_html_chunked(
+            r#"<!doctype html><html><head><style>
+                .block { display: block; width: 400px; height: 400px; border: 2px solid black; }
+                svg { background: teal; height: max-content; }
+            </style></head><body>
+                <div class="block"><svg id="s1"></svg></div>
+                <div class="block"><svg id="s2" width="40" viewBox="0 0 4 1"></svg></div>
+                <div class="block"><svg id="s3" height="40" viewBox="0 0 4 1"></svg></div>
+                <div class="block"><svg id="s4" width="40" height="40" viewBox="0 0 4 1"></svg></div>
+                <div class="block"><svg id="s5" viewBox="0 0 4 1"></svg></div>
+                <script>
+                var ids = ["s1", "s2", "s3", "s4", "s5"];
+                var out = ids.map(function (id) {
+                    var el = document.getElementById(id);
+                    return el.clientWidth + "x" + el.clientHeight;
+                });
+                console.log(out.join("|"));
+                </script>
+            </body></html>"#,
+        );
+        let out = crate::js::execute_document_scripts(&mut dom, JsLimits::default())
+            .expect("eval svg client metrics");
+        assert_eq!(out.console_logs, vec!["300x150|40x10|160x40|40x40|400x100"]);
     }
 }

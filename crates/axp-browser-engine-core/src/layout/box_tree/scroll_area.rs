@@ -251,19 +251,37 @@ impl ScrollWalk {
         Some((slot, area))
     }
 
-    /// Record `area` with its border box at `y`. Return the height that holds the children, and the
-    /// top edge and height of the area that scrolls them.
+    /// Record `area` with its border box at `(x, y)`. Return the place and size of the box for its
+    /// children, with all that it scrolls, and the visible part of the area that scrolls them.
     pub(super) fn enter(
         &mut self,
         area: Option<(u32, ScrollArea)>,
-        y: f32,
-        (height, port): (f32, (f32, f32)),
-    ) -> (f32, (f32, f32)) {
+        (x, y): (f32, f32),
+        (width, height): (f32, f32),
+        port: Rect,
+    ) -> (Rect, Rect) {
         let Some((slot, area)) = area else {
-            return (height, port);
+            let own = Rect {
+                x,
+                y,
+                width,
+                height,
+            };
+            return (own, port);
         };
         self.areas.insert(slot, area);
-        (height + area.max.1, (y + area.port.y, area.port.height))
+        let whole = Rect {
+            x: x - area.offset.0,
+            y: y - area.offset.1,
+            width: width + area.max.0,
+            height: height + area.max.1,
+        };
+        let port = Rect {
+            x: x + area.port.x,
+            y: y + area.port.y,
+            ..area.port
+        };
+        (whole, port)
     }
 
     /// Count the visible parts of `boxes` for how far the page scrolls.

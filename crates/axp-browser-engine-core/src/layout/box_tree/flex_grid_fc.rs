@@ -17,7 +17,7 @@ use taffy::{
 
 use crate::css::{ComputedStyle, Display, Position, StyleMap};
 use crate::layout::layout_arena::CalcTable;
-use crate::layout::taffy_style::compute_vert_flex_abspos_static_pos;
+use crate::layout::taffy_style::compute_flex_abspos_static_pos;
 use crate::layout::taffy_tracks::{
     adjust_grid_child_style, available_to_taffy, collect_flex_grid_children,
     fragment_to_layout_output, mirror_rtl_grid_child_pos, resolve_box_grid_container_and_children,
@@ -238,7 +238,7 @@ impl<'a, 'f, 'c, 'm> BoxTreeTaffyAdapter<'a, 'f, 'c, 'm> {
                 (Some(_), _) => SizingMode::Normal,
                 (None, AvailableSpace::MinContent) => SizingMode::MinContent,
                 (None, AvailableSpace::MaxContent) => SizingMode::MaxContent,
-                (None, AvailableSpace::Definite(_)) => SizingMode::Normal,
+                (None, AvailableSpace::Definite(_)) => SizingMode::FitContent,
             },
             viewport: self.base_space.viewport,
         };
@@ -341,7 +341,7 @@ impl<'a, 'f, 'c, 'm> BoxTreeTaffyAdapter<'a, 'f, 'c, 'm> {
                 None,
             );
         }
-        self.apply_vert_flex_oof_static_pos();
+        self.apply_flex_oof_static_pos();
         parent_oof.append(&mut self.direct_oof);
         let len = self.ordered_children.len();
         let mut children = Vec::with_capacity(len);
@@ -413,7 +413,7 @@ impl<'a, 'f, 'c, 'm> BoxTreeTaffyAdapter<'a, 'f, 'c, 'm> {
         )
     }
 
-    fn apply_vert_flex_oof_static_pos(&mut self) {
+    fn apply_flex_oof_static_pos(&mut self) {
         if self.direct_oof.is_empty() {
             return;
         }
@@ -425,9 +425,6 @@ impl<'a, 'f, 'c, 'm> BoxTreeTaffyAdapter<'a, 'f, 'c, 'm> {
         }
         let default_style = ComputedStyle::default();
         let pstyle = self.tree.node_style(node, self.styles, &default_style);
-        if !pstyle.writing_mode.is_vertical() {
-            return;
-        }
         let e = self.container_edges;
         let (cx, cy) = (e.border[3] + e.padding[3], e.border[0] + e.padding[0]);
         let (cw, ch) = (
@@ -465,7 +462,7 @@ impl<'a, 'f, 'c, 'm> BoxTreeTaffyAdapter<'a, 'f, 'c, 'm> {
                 self.memo,
             );
             let margin = resolve_edges(cs, abs_space).margin;
-            let (sx, sy) = compute_vert_flex_abspos_static_pos(
+            let (sx, sy) = compute_flex_abspos_static_pos(
                 pstyle,
                 cs,
                 frag.width,

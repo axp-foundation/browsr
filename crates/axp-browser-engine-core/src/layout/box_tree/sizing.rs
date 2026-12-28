@@ -332,18 +332,8 @@ fn resolve_calc_size_width(
             memo,
         ),
         "fit-content" => {
-            let intrinsic = measure_intrinsic_width(
-                tree,
-                box_id,
-                styles,
-                ConstraintSpace {
-                    sizing_mode: SizingMode::MaxContent,
-                    ..space
-                },
-                fonts,
-                memo,
-            );
-            intrinsic.min((avail - edges.h_bp() - edges.h_margin()).max(0.0))
+            let cap = (avail - edges.h_bp() - edges.h_margin()).max(0.0);
+            measure_fit_content_width(tree, box_id, styles, space, fonts, memo, cap)
         }
         "any" => 0.0,
         _ => (avail - edges.h_bp() - edges.h_margin()).max(0.0),
@@ -418,6 +408,41 @@ pub(super) fn resolve_content_width(
 }
 
 #[allow(clippy::too_many_arguments)]
+fn measure_fit_content_width(
+    tree: &BoxTree,
+    box_id: BoxId,
+    styles: &StyleMap,
+    space: ConstraintSpace,
+    fonts: FontContext<'_>,
+    memo: &mut LayoutMemo,
+    cap: f32,
+) -> f32 {
+    let min_c = measure_intrinsic_width(
+        tree,
+        box_id,
+        styles,
+        ConstraintSpace {
+            sizing_mode: SizingMode::MinContent,
+            ..space
+        },
+        fonts,
+        memo,
+    );
+    let max_c = measure_intrinsic_width(
+        tree,
+        box_id,
+        styles,
+        ConstraintSpace {
+            sizing_mode: SizingMode::MaxContent,
+            ..space
+        },
+        fonts,
+        memo,
+    );
+    max_c.min(cap).max(min_c)
+}
+
+#[allow(clippy::too_many_arguments)]
 fn resolve_standard_content_width(
     tree: &BoxTree,
     box_id: BoxId,
@@ -435,12 +460,12 @@ fn resolve_standard_content_width(
     match style.width {
         Length::Auto => match space.sizing_mode {
             SizingMode::FitContent | SizingMode::MaxContent | SizingMode::MinContent => {
-                let intrinsic = measure_intrinsic_width(tree, box_id, styles, space, fonts, memo);
                 let clamped = match space.sizing_mode {
                     SizingMode::FitContent => {
-                        intrinsic.min((avail - edges.h_bp() - edges.h_margin()).max(0.0))
+                        let cap = (avail - edges.h_bp() - edges.h_margin()).max(0.0);
+                        measure_fit_content_width(tree, box_id, styles, space, fonts, memo, cap)
                     }
-                    _ => intrinsic,
+                    _ => measure_intrinsic_width(tree, box_id, styles, space, fonts, memo),
                 };
                 (clamped, true)
             }
@@ -475,21 +500,13 @@ fn resolve_standard_content_width(
             false,
         ),
         Length::FitContent(opt_cap) => {
-            let intrinsic = measure_intrinsic_width(
-                tree,
-                box_id,
-                styles,
-                ConstraintSpace {
-                    sizing_mode: SizingMode::MaxContent,
-                    ..space
-                },
-                fonts,
-                memo,
-            );
             let cap = opt_cap
                 .map(|id| eval_calc(id, base_w).max(0.0))
                 .unwrap_or_else(|| (avail - edges.h_bp() - edges.h_margin()).max(0.0));
-            (intrinsic.min(cap), false)
+            (
+                measure_fit_content_width(tree, box_id, styles, space, fonts, memo, cap),
+                false,
+            )
         }
         other => {
             let resolved = other

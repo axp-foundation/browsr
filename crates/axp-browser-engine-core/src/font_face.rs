@@ -689,7 +689,7 @@ fn is_quoted(raw: &str) -> bool {
         && ((t.starts_with('"') && t.ends_with('"')) || (t.starts_with('\'') && t.ends_with('\'')))
 }
 
-fn is_generic_font_family_keyword(raw: &str) -> bool {
+pub(crate) fn is_generic_font_family_keyword(raw: &str) -> bool {
     const GENERIC: &[&str] = &[
         "serif",
         "sans-serif",

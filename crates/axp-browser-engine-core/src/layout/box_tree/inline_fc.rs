@@ -451,6 +451,20 @@ fn emit_text_items(
                 });
                 continue;
             }
+            let mut push_tok = |s: &str, is_space: bool| {
+                let w = measure_token_with_font(s, style, font, font_id, axes);
+                out.push(InlineItem::Text {
+                    dom_slot,
+                    text: s.to_owned(),
+                    width: w,
+                    line_height: lh,
+                    font_ascent,
+                    font_descent,
+                    paint,
+                    is_space,
+                    forced_break: false,
+                });
+            };
             let mut start = 0usize;
             while start < seg.len() {
                 let rest = &seg[start..];
@@ -462,18 +476,21 @@ fn emit_text_items(
                 };
                 let tok = &rest[..len];
                 start += len;
-                let w = measure_token_with_font(tok, style, font, font_id, axes);
-                out.push(InlineItem::Text {
-                    dom_slot,
-                    text: tok.to_owned(),
-                    width: w,
-                    line_height: lh,
-                    font_ascent,
-                    font_descent,
-                    paint,
-                    is_space: is_ws && !preserve_ws,
-                    forced_break: false,
-                });
+                if !is_ws && style.white_space != WhiteSpace::NoWrap && !tok.is_ascii() {
+                    let mut p = 0usize;
+                    for (pos, opp) in crate::line_break::find_line_breaks(tok) {
+                        if opp == crate::line_break::BreakOpportunity::Allowed
+                            && pos > p
+                            && pos < tok.len()
+                        {
+                            push_tok(&tok[p..pos], false);
+                            p = pos;
+                        }
+                    }
+                    push_tok(&tok[p..], false);
+                } else {
+                    push_tok(tok, is_ws && !preserve_ws);
+                }
             }
         }
     });

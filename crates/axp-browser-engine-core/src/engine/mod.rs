@@ -92,6 +92,8 @@ mod reveal_tests;
 mod script_layout_tests;
 mod script_manifest;
 mod srcset;
+#[cfg(test)]
+mod sticky_tests;
 mod subresource_hints;
 mod subresource_ingest;
 mod subresource_ingest_doc;

@@ -609,9 +609,7 @@ pub(super) fn finish_block_children(
 pub(super) fn resolve_frame_position(
     placed_x: f32,
     placed_y: f32,
-    parent_x: f32,
-    parent_y: f32,
-    parent_h: f32,
+    parent: Rect,
     parent_slot: Option<u32>,
     offset_parent: Option<u32>,
     clip: Option<Rect>,
@@ -621,8 +619,8 @@ pub(super) fn resolve_frame_position(
     fragment: &Fragment,
     styles: &StyleMap,
     viewport: crate::layout::Viewport,
-    port: (f32, f32),
-    page_source: Option<u32>,
+    port: Rect,
+    scrolling: &super::scroll_area::ScrollWalk,
 ) -> (f32, f32, Option<Rect>, Option<Rect>, Option<u32>) {
     let (tx, ty) = super::positioned_fc::resolve_transform_translation(
         node_style,
@@ -630,24 +628,40 @@ pub(super) fn resolve_frame_position(
         fragment.height,
     );
     let is_fixed = node_style.position == Position::Fixed;
-    let (abs_x, mut abs_y) = if is_fixed {
+    let (mut abs_x, mut abs_y) = if is_fixed {
         (placed_x + tx, placed_y + ty)
     } else {
-        (parent_x + placed_x + tx, parent_y + placed_y + ty)
+        (parent.x + placed_x + tx, parent.y + placed_y + ty)
     };
     if node_style.position == Position::Sticky {
-        abs_y += super::positioned_fc::resolve_sticky_offset_in_parent(
+        // Content also overflows to the left where text runs from right to left.
+        let area = parent_slot.and_then(|slot| scrolling.areas.get(&slot));
+        let past_left = area.map_or(0.0, |area| -area.min_x);
+        let around = Rect {
+            x: parent.x - past_left,
+            width: parent.width + past_left,
+            ..parent
+        };
+        let sticky_ctx = super::sticky::sticky_containing_block(
             dom,
-            styles,
-            node_style,
-            abs_y,
-            fragment.height,
+            dom_slot,
             parent_slot,
-            parent_y,
-            parent_h,
-            viewport,
+            around,
             port,
+            styles,
+            viewport,
         );
+        let (dx, dy) = super::positioned_fc::resolve_sticky_offset_in_parent(
+            node_style,
+            (abs_x, abs_y),
+            (fragment.width, fragment.height),
+            sticky_ctx.cb_rect,
+            port,
+            sticky_ctx.unbounded,
+            viewport,
+        );
+        abs_x += dx;
+        abs_y += dy;
     }
     let next_offset_parent = if let Some(slot) = dom_slot
         && styles
@@ -659,7 +673,7 @@ pub(super) fn resolve_frame_position(
         offset_parent
     };
     let own_clip = if is_fixed { None } else { clip };
-    let child_clip = if dom_slot.is_some() && dom_slot == page_source {
+    let child_clip = if dom_slot.is_some() && dom_slot == scrolling.page.source {
         // The viewport clips and scrolls for this element.
         own_clip
     } else {

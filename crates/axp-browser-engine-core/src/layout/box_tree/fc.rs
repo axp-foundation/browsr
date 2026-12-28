@@ -340,9 +340,8 @@ impl FloatSpace {
 
 struct WalkFrame<'a> {
     placed: &'a PlacedChild,
-    parent_x: f32,
-    parent_y: f32,
-    parent_h: f32,
+    /// Place and size of the box around it, with all that it scrolls.
+    parent: Rect,
     parent_slot: Option<u32>,
     offset_parent: Option<u32>,
     clip: Option<Rect>,
@@ -353,8 +352,8 @@ struct WalkFrame<'a> {
     hidden_by_details: bool,
     sc_id: usize,
     is_root: bool,
-    /// Top edge and height of the area that scrolls the box.
-    port: (f32, f32),
+    /// Visible part of the area that scrolls the box.
+    port: Rect,
     is_in_fixed: bool,
     /// Index of the layout box around it. It shows the text of boxes without an element.
     text_owner: Option<usize>,
@@ -389,9 +388,12 @@ pub fn fragment_to_layout_tree(
     let mut paint_order = 0u32;
     let mut stack = vec![WalkFrame {
         placed: root,
-        parent_x: 0.0,
-        parent_y: 0.0,
-        parent_h: viewport.height,
+        parent: Rect {
+            x: 0.0,
+            y: 0.0,
+            width: viewport.width,
+            height: viewport.height,
+        },
         parent_slot: None,
         offset_parent: None,
         clip: None,
@@ -402,7 +404,12 @@ pub fn fragment_to_layout_tree(
         hidden_by_details: false,
         sc_id: 0,
         is_root: true,
-        port: (viewport.scroll_y, viewport.height),
+        port: Rect {
+            x: viewport.scroll_x,
+            y: viewport.scroll_y,
+            width: viewport.width,
+            height: viewport.height,
+        },
         is_in_fixed: false,
         text_owner: None,
     }];
@@ -523,9 +530,7 @@ fn process_walk_frame<'a>(
         super::fc_emit::resolve_frame_position(
             frame.placed.x,
             frame.placed.y,
-            frame.parent_x,
-            frame.parent_y,
-            frame.parent_h,
+            frame.parent,
             frame.parent_slot,
             frame.offset_parent,
             frame.clip,
@@ -536,7 +541,7 @@ fn process_walk_frame<'a>(
             styles,
             viewport,
             frame.port,
-            scrolling.page.source,
+            scrolling,
         );
     let area = scrolling.measure(tree, placed, node, node_style, styles, dom);
     let moved = area.map_or((0.0, 0.0), |(_, area)| area.offset);
@@ -585,13 +590,12 @@ fn process_walk_frame<'a>(
     if !is_in_fixed {
         scrolling.reach_boxes(&boxes[boxes_start..]);
     }
-    let (parent_h, port) = scrolling.enter(area, abs_y, (placed.fragment.height, frame.port));
+    let size = (placed.fragment.width, placed.fragment.height);
+    let (parent, port) = scrolling.enter(area, (abs_x, abs_y), size, frame.port);
     push_child_walk_frames(
         tree,
         placed,
-        abs_x - moved.0,
-        abs_y - moved.1,
-        parent_h,
+        parent,
         port,
         is_in_fixed,
         my_slot,
@@ -696,10 +700,8 @@ fn emit_frame_boxes(
 fn push_child_walk_frames<'a>(
     tree: &BoxTree,
     placed: &'a PlacedChild,
-    abs_x: f32,
-    abs_y: f32,
-    parent_h: f32,
-    port: (f32, f32),
+    parent: Rect,
+    port: Rect,
     is_in_fixed: bool,
     my_slot: Option<u32>,
     next_offset_parent: Option<u32>,
@@ -723,9 +725,7 @@ fn push_child_walk_frames<'a>(
             parent_hidden_by_details || (is_closed && Some(child.box_id) != first_summary);
         stack.push(WalkFrame {
             placed: child,
-            parent_x: abs_x,
-            parent_y: abs_y,
-            parent_h,
+            parent,
             parent_slot: my_slot,
             offset_parent: next_offset_parent,
             clip: child_clip,

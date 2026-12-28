@@ -33,6 +33,7 @@ mod sizing;
 mod stacking;
 #[cfg(test)]
 mod step5_tests;
+mod sticky;
 mod svg_shapes;
 mod table_fc;
 mod table_widths;
