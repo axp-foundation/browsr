@@ -553,6 +553,128 @@ fn map_self_alignment(value: Alignment) -> Option<taffy::AlignSelf> {
     (value.keyword != AlignKeyword::Auto).then(|| map_item_alignment(value))
 }
 
+/// Compute static position `(static_x, static_y)` in a vertical writing-mode flex container's
+/// border-box coordinates for a `position: absolute` child.
+///
+/// Returned coordinates omit start margins because `solve_axis_position` adds `margin_start`
+/// when resolving `auto` inset pairs.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn compute_vert_flex_abspos_static_pos(
+    pstyle: &ComputedStyle,
+    cs: &ComputedStyle,
+    child_w: f32,
+    child_h: f32,
+    child_margin: [f32; 4],
+    content_x: f32,
+    content_y: f32,
+    content_w: f32,
+    content_h: f32,
+) -> (f32, f32) {
+    let is_row = matches!(
+        pstyle.flex_direction,
+        FlexDirection::Row | FlexDirection::RowReverse
+    );
+    let is_rev = matches!(
+        pstyle.flex_direction,
+        FlexDirection::RowReverse | FlexDirection::ColumnReverse
+    );
+    let wrap_rev = pstyle.flex_wrap == FlexWrap::WrapReverse;
+    let block_rtl = pstyle.writing_mode.is_block_rtl();
+    let dir_rtl = pstyle.direction == Some(crate::text_shaping::TextDirection::Rtl);
+    let eff_align: Alignment = if cs.align_self.keyword == AlignKeyword::Auto {
+        pstyle.align_items
+    } else {
+        cs.align_self
+    };
+    let [mt, mr, mb, ml] = child_margin;
+    let (mut sx, mut sy) = (content_x, content_y);
+    if is_row {
+        if cs.top == Length::Auto && cs.bottom == Length::Auto {
+            sy = if dir_rtl ^ is_rev {
+                content_y + content_h - child_h - mb - mt
+            } else {
+                content_y
+            };
+        }
+        if cs.left == Length::Auto && cs.right == Length::Auto {
+            let mut free = content_w - (child_w + ml + mr);
+            if eff_align.safe == Some(true) {
+                free = free.max(0.0);
+            }
+            let child_start_high = if cs.writing_mode.is_vertical() {
+                cs.writing_mode.is_block_rtl()
+            } else {
+                cs.direction == Some(crate::text_shaping::TextDirection::Rtl)
+            };
+            sx = content_x
+                + flex_cross_align_offset(
+                    eff_align.keyword,
+                    block_rtl ^ wrap_rev,
+                    child_start_high,
+                    free,
+                );
+        }
+    } else {
+        if cs.left == Length::Auto && cs.right == Length::Auto {
+            sx = if block_rtl ^ is_rev {
+                content_x + content_w - child_w - mr - ml
+            } else {
+                content_x
+            };
+        }
+        if cs.top == Length::Auto && cs.bottom == Length::Auto {
+            let mut free = content_h - (child_h + mt + mb);
+            if eff_align.safe == Some(true) {
+                free = free.max(0.0);
+            }
+            let child_start_high = if cs.writing_mode.is_vertical() {
+                cs.direction == Some(crate::text_shaping::TextDirection::Rtl)
+            } else {
+                cs.writing_mode.is_block_rtl()
+            };
+            sy = content_y
+                + flex_cross_align_offset(
+                    eff_align.keyword,
+                    dir_rtl ^ wrap_rev,
+                    child_start_high,
+                    free,
+                );
+        }
+    }
+    (sx, sy)
+}
+
+/// Compute cross-axis offset from the low physical edge for `align-self`/`align-items` on a flex
+/// container. In CSS Align 3, `left`/`right` do not apply to `align-self` and fall back to `start`.
+fn flex_cross_align_offset(
+    kw: AlignKeyword,
+    container_start_high: bool,
+    child_start_high: bool,
+    free: f32,
+) -> f32 {
+    let start_offset = if container_start_high { free } else { 0.0 };
+    let end_offset = if container_start_high { 0.0 } else { free };
+    match kw {
+        AlignKeyword::Center | AlignKeyword::SpaceAround | AlignKeyword::SpaceEvenly => free * 0.5,
+        AlignKeyword::End | AlignKeyword::FlexEnd | AlignKeyword::LastBaseline => end_offset,
+        AlignKeyword::SelfStart => {
+            if child_start_high {
+                free
+            } else {
+                0.0
+            }
+        }
+        AlignKeyword::SelfEnd => {
+            if child_start_high {
+                0.0
+            } else {
+                free
+            }
+        }
+        _ => start_offset,
+    }
+}
+
 pub(super) fn map_grid_placement(placement: GridPlacement) -> taffy::Line<taffy::GridPlacement> {
     taffy::Line {
         start: map_grid_line(placement.start),

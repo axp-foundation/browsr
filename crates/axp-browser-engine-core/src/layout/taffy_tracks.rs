@@ -10,8 +10,9 @@ use taffy::style_helpers::{
 };
 
 use crate::css::{
-    ComputedStyle, ExpandedGridTracks, GridAutoRepeatKind, GridBoundKeyword, GridTrack,
-    GridTrackBound, GridTrackKind, GridTrackTemplate, Length, kind_at,
+    ComputedStyle, ExpandedGridTracks, GridAutoRepeatKind, GridBoundKeyword, GridPlacement,
+    GridTrack, GridTrackBound, GridTrackKind, GridTrackTemplate, Length, kind_at,
+    resolve_named_grid_placement,
 };
 
 pub(super) fn translate_tracks_with_repeat(
@@ -49,7 +50,6 @@ fn translate_auto_repeat(repeat: &crate::css::GridAutoRepeat) -> GridTemplateCom
 }
 
 /// Expand a grid container's explicit track template against its final cascaded size and gap.
-#[allow(dead_code)]
 pub(super) fn expand_grid_axis(style: &ComputedStyle, is_col: bool) -> ExpandedGridTracks {
     let tpl = style.grid_tracks.as_deref().and_then(|gt| {
         if is_col {
@@ -84,7 +84,107 @@ pub(super) fn expand_grid_axis(style: &ComputedStyle, is_col: bool) -> ExpandedG
     }
 }
 
-#[allow(dead_code)]
+/// Resolve deferred `auto-fit`/`auto-fill` templates on `root_style` and rewrite child
+/// named-line placements against the expanded line names for the box-tree grid adapter.
+pub(super) fn resolve_box_grid_container_and_children(
+    style: &ComputedStyle,
+    is_vertical: bool,
+    root_style: &mut taffy::Style,
+    child_cstyles: &[&ComputedStyle],
+    child_styles: &mut [taffy::Style],
+) {
+    use super::taffy_style::map_grid_placement;
+
+    let cols = expand_grid_axis(style, !is_vertical);
+    let rows = expand_grid_axis(style, is_vertical);
+    let areas = style.grid_template_areas.as_deref();
+    let has_named_col = cols.line_names.iter().any(|g| !g.is_empty());
+    let has_named_row = rows.line_names.iter().any(|g| !g.is_empty());
+
+    for (c_style, tstyle) in child_cstyles.iter().zip(child_styles.iter_mut()) {
+        let refs = c_style.grid_named_lines.as_deref();
+        let (col_fb, row_fb) = if is_vertical {
+            (c_style.grid_row, c_style.grid_column)
+        } else {
+            (c_style.grid_column, c_style.grid_row)
+        };
+        let (col_s_raw, col_e_raw, row_s_raw, row_e_raw) = if let Some(r) = refs {
+            if is_vertical {
+                (
+                    r.row_start.as_deref(),
+                    r.row_end.as_deref(),
+                    r.col_start.as_deref(),
+                    r.col_end.as_deref(),
+                )
+            } else {
+                (
+                    r.col_start.as_deref(),
+                    r.col_end.as_deref(),
+                    r.row_start.as_deref(),
+                    r.row_end.as_deref(),
+                )
+            }
+        } else {
+            (None, None, None, None)
+        };
+        let needs_col = col_s_raw.is_some() || col_e_raw.is_some();
+        let needs_row = row_s_raw.is_some() || row_e_raw.is_some();
+        if needs_col || has_named_col || areas.is_some() {
+            let (cs, ce) = resolve_named_grid_placement(
+                col_s_raw,
+                col_e_raw,
+                col_fb.start,
+                col_fb.end,
+                &cols.line_names,
+                cols.tracks.len(),
+                areas,
+                is_vertical,
+            );
+            if needs_col {
+                tstyle.grid_column = map_grid_placement(GridPlacement { start: cs, end: ce });
+            }
+        }
+        if needs_row || has_named_row || areas.is_some() {
+            let (rs, re) = resolve_named_grid_placement(
+                row_s_raw,
+                row_e_raw,
+                row_fb.start,
+                row_fb.end,
+                &rows.line_names,
+                rows.tracks.len(),
+                areas,
+                !is_vertical,
+            );
+            if needs_row {
+                tstyle.grid_row = map_grid_placement(GridPlacement { start: rs, end: re });
+            }
+        }
+    }
+
+    let col_tpl = style.grid_tracks.as_deref().and_then(|gt| {
+        if !is_vertical {
+            gt.col_template.as_ref()
+        } else {
+            gt.row_template.as_ref()
+        }
+    });
+    let row_tpl = style.grid_tracks.as_deref().and_then(|gt| {
+        if is_vertical {
+            gt.col_template.as_ref()
+        } else {
+            gt.row_template.as_ref()
+        }
+    });
+    root_style.grid_template_columns = match col_tpl.filter(|t| t.auto_repeat.is_some()) {
+        Some(tpl) => translate_template(tpl),
+        None => translate_tracks_with_kinds(&cols.tracks, &cols.kinds),
+    };
+    root_style.grid_template_rows = match row_tpl.filter(|t| t.auto_repeat.is_some()) {
+        Some(tpl) => translate_template(tpl),
+        None => translate_tracks_with_kinds(&rows.tracks, &rows.kinds),
+    };
+}
+
 fn translate_template(tpl: &GridTrackTemplate) -> Vec<GridTemplateComponent<String>> {
     let Some(rep) = tpl.auto_repeat.as_ref() else {
         return translate_tracks_with_kinds(&tpl.tracks, &tpl.kinds);
@@ -132,7 +232,6 @@ pub(super) fn translate_tracks(tracks: &[GridTrack]) -> Vec<GridTemplateComponen
     translate_tracks_with_kinds(tracks, &[])
 }
 
-#[allow(dead_code)]
 pub(super) fn translate_tracks_with_kinds(
     tracks: &[GridTrack],
     kinds: &[GridTrackKind],
@@ -377,6 +476,13 @@ pub(super) fn translate_box_style(
             _ => taffy::Display::Block,
         },
     };
+    let parent_vertical_grid = parent_display == Some(Display::Grid)
+        && parent_style.is_some_and(|p| p.writing_mode.is_vertical());
+    let (grid_col, grid_row) = if parent_vertical_grid {
+        (style.grid_row, style.grid_column)
+    } else {
+        (style.grid_column, style.grid_row)
+    };
     let mut out = taffy::Style {
         display,
         box_sizing: if style.border_box_sizing {
@@ -401,8 +507,8 @@ pub(super) fn translate_box_style(
             y: map_overflow(style.overflow_y),
         },
         aspect_ratio: style.aspect_ratio.map(|r| r.ratio),
-        grid_column: map_grid_placement(style.grid_column),
-        grid_row: map_grid_placement(style.grid_row),
+        grid_column: map_grid_placement(grid_col),
+        grid_row: map_grid_placement(grid_row),
         ..Default::default()
     };
     let margin = if is_root {
@@ -442,6 +548,85 @@ fn dimension_from_length(
         other => other
             .resolve_viewport_px(viewport.width, viewport.height)
             .map_or_else(Dimension::auto, |vp| Dimension::length(vp.max(0.0))),
+    }
+}
+
+use super::box_tree::{AvailableSize, BoxId, BoxTree, Fragment, OutOfFlowEntry};
+
+/// Partition a flex/grid container's direct children into `order`-sorted in-flow boxes and
+/// deferred out-of-flow entries.
+pub(super) fn collect_flex_grid_children(
+    tree: &BoxTree,
+    box_id: BoxId,
+    styles: &crate::css::StyleMap,
+) -> (Vec<BoxId>, Vec<OutOfFlowEntry>) {
+    let raw = tree.children(box_id);
+    let mut direct_oof = Vec::new();
+    let mut in_flow = Vec::with_capacity(raw.len());
+    for &cid in raw {
+        let Some(cnode) = tree.get(cid) else { continue };
+        if let Some(position) = cnode.out_of_flow {
+            direct_oof.push(OutOfFlowEntry {
+                box_id: cid,
+                position,
+                static_x: 0.0,
+                static_y: 0.0,
+            });
+        } else {
+            in_flow.push(cid);
+        }
+    }
+    let order_of = |cid: &BoxId| -> i32 {
+        tree.get(*cid)
+            .and_then(|n| n.dom_slot)
+            .and_then(|s| styles.get(&s))
+            .map_or(0, |s| s.order)
+    };
+    if in_flow.iter().any(|cid| order_of(cid) != 0) {
+        in_flow.sort_by_key(order_of);
+    }
+    (in_flow, direct_oof)
+}
+
+/// Convert a box-tree [`Fragment`] into a `taffy::LayoutOutput`.
+pub(super) fn fragment_to_layout_output(frag: &Fragment) -> taffy::LayoutOutput {
+    let overflow = taffy::ScrollableOverflow::new(
+        taffy::Rect {
+            left: 0.0,
+            top: 0.0,
+            right: frag.overflow_width.max(0.0),
+            bottom: frag.overflow_height.max(0.0),
+        },
+        taffy::Point { x: false, y: false },
+    );
+    taffy::LayoutOutput::from_sizes_and_baselines(
+        taffy::Size {
+            width: frag.width,
+            height: frag.height,
+        },
+        overflow,
+        taffy::Baselines {
+            first: frag.baseline,
+            last: frag.baseline,
+        },
+    )
+}
+
+/// Convert a box-tree [`AvailableSize`] into a `taffy::AvailableSpace`.
+pub(super) fn available_to_taffy(avail: AvailableSize) -> taffy::AvailableSpace {
+    match avail {
+        AvailableSize::Definite(px) => taffy::AvailableSpace::Definite(px.max(0.0)),
+        AvailableSize::MinContent => taffy::AvailableSpace::MinContent,
+        AvailableSize::MaxContent | AvailableSize::Indefinite => taffy::AvailableSpace::MaxContent,
+    }
+}
+
+/// Convert a `taffy::AvailableSpace` into a box-tree [`AvailableSize`].
+pub(super) fn taffy_to_available(avail: taffy::AvailableSpace) -> AvailableSize {
+    match avail {
+        taffy::AvailableSpace::Definite(px) => AvailableSize::Definite(px.max(0.0)),
+        taffy::AvailableSpace::MinContent => AvailableSize::MinContent,
+        taffy::AvailableSpace::MaxContent => AvailableSize::MaxContent,
     }
 }
 
@@ -619,5 +804,67 @@ mod tests {
                 MaxTrackSizingFunction::percent(0.5),
             )
         );
+    }
+
+    #[test]
+    fn vertical_grid_child_swaps_grid_row_and_column_span() {
+        let html = r#"<!doctype html><style>
+            body { margin: 0; }
+            .grid {
+                display: grid;
+                writing-mode: vertical-lr;
+                width: 50px;
+                height: 50px;
+                grid-template-columns: 25px 25px;
+                grid-template-rows: 20px 20px;
+            }
+            .grid > div { grid-row: span 2; }
+        </style>
+        <div class="grid"><div id="item"></div></div>"#;
+        let dom = crate::dom::parse_html_chunked(html);
+        let styles = crate::css::compute_styles(&dom);
+        let tree = crate::layout::compute_layout(&dom, &styles, crate::layout::Viewport::default());
+        let slot = dom
+            .iter_slots()
+            .find(|s| s.attr("id") == Some("item"))
+            .map(|s| s.slot_index)
+            .expect("item slot");
+        let rect = tree.get(slot).expect("item box").bounds;
+        assert_eq!(rect.width, 40.0);
+    }
+
+    #[test]
+    fn grid_auto_fit_rows_named_lines_resolve() {
+        let html = r#"<!doctype html><style>
+            body { margin: 0; }
+            .grid {
+                display: grid;
+                border: 2px solid magenta;
+                height: 200px;
+                width: 25px;
+                align-content: start;
+                grid-auto-rows: 157px;
+                grid-auto-columns: 25px;
+                position: relative;
+                grid-template-rows: [start] 20px [foo] 50% repeat(auto-fit, [bar] 20px [start foo]) [foo] 10% [end bar];
+            }
+        </style>
+        <div class="grid"><div id="a" style="grid-row: foo 3 / 4 bar"></div></div>
+        <div class="grid" style="grid-row-gap: 20px"><div id="b" style="grid-row: bar / foo 2"></div></div>"#;
+        let dom = crate::dom::parse_html_chunked(html);
+        let styles = crate::css::compute_styles(&dom);
+        let tree = crate::layout::compute_layout(&dom, &styles, crate::layout::Viewport::default());
+        let rect_of = |id: &str| {
+            let slot = dom
+                .iter_slots()
+                .find(|s| s.attr("id") == Some(id))
+                .map(|s| s.slot_index)
+                .expect("slot");
+            let m = tree.offset_metrics(slot).expect("metrics");
+            let b = tree.get(slot).expect("box").bounds;
+            (m.offset_top, b.height)
+        };
+        assert_eq!(rect_of("a"), (120.0, 40.0));
+        assert_eq!(rect_of("b"), (160.0, 20.0));
     }
 }
