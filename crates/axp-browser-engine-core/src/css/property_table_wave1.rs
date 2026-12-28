@@ -155,6 +155,7 @@ pub(super) fn validate_wave2_property(
         "column-rule" => ColumnRule::parse(lower, Some(BLACK), ctx).is_some(),
         "column-rule-style" => super::border_props::BorderSideStyle::parse(lower).is_some(),
         "column-span" => ColumnSpan::parse(lower).is_some(),
+        "column-width" => MulticolSpec::parse_column_width(lower, ctx).is_some(),
         "columns" => is_valid_columns_shorthand(lower, ctx),
         "empty-cells" => matches!(lower, "show" | "hide"),
         "grid-auto-columns" | "grid-auto-rows" => parse_grid_auto_tracks(lower, ctx).is_some(),
@@ -171,9 +172,8 @@ pub(super) fn validate_wave2_property(
         "transform-style" => TransformStyle::parse(lower).is_some(),
         "unicode-bidi" => UnicodeBidi::parse(lower).is_some(),
         "writing-mode" => WritingMode::parse(lower).is_some(),
-        "counter-reset" => canonicalize_counter_ops(raw, 0).is_some(),
+        "counter-reset" | "counter-set" => canonicalize_counter_ops(raw, 0).is_some(),
         "counter-increment" => canonicalize_counter_ops(raw, 1).is_some(),
-        "counter-set" => canonicalize_counter_ops(raw, 0).is_some(),
         "list-style" => super::pseudo_props::ParsedListStyle::parse(raw).is_some(),
         "list-style-type" => {
             super::pseudo_props::ListStyleType::parse(raw).is_some()
