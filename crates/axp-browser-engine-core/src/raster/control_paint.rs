@@ -23,6 +23,8 @@ use super::scaled::SceneResources;
 use super::text_paint::{TextPaintExtras, TextPaintStyle, paint_text_with_font_and_extras};
 
 /// Paint the disclosure triangle (`▸` closed, `▾` open) for a `<summary>` element.
+///
+/// Returns the horizontal offset in device pixels needed to keep inline text clear of the marker.
 pub(super) fn paint_summary_disclosure(
     ctx: &mut RenderContext,
     slot: &NodeSlot,
@@ -30,15 +32,15 @@ pub(super) fn paint_summary_disclosure(
     rect: KRect,
     scale_min: f32,
     resources: &SceneResources<'_, '_, '_>,
-) {
+) -> f64 {
     if !slot
         .tag()
         .is_some_and(|t| t.eq_ignore_ascii_case("summary"))
     {
-        return;
+        return 0.0;
     }
     let Some(dom) = resources.dom else {
-        return;
+        return 0.0;
     };
     let is_open = dom
         .get(slot.parent)
@@ -46,11 +48,11 @@ pub(super) fn paint_summary_disclosure(
         .is_some_and(|p| p.attr("open").is_some());
     let fg = b.color.unwrap_or(DEFAULT_TEXT_COLOR);
     let Some(paint) = color_with_opacity(fg, b.opacity) else {
-        return;
+        return 0.0;
     };
     let s = f64::from(scale_min.max(0.5));
     let sz = (7.0 * s).min(rect.height() * 0.6).max(4.0);
-    let cx = rect.x0 + 6.0 * s;
+    let cx = rect.x0 + 4.0 * s;
     let cy = rect.y0 + rect.height().min(20.0 * s) * 0.5;
     let half = sz * 0.5;
     let mut tri = BezPath::new();
@@ -66,6 +68,11 @@ pub(super) fn paint_summary_disclosure(
     tri.close_path();
     ctx.set_paint(paint);
     ctx.fill_path(&tri);
+    let pad_left = resources
+        .styles
+        .and_then(|st| st.get(&b.slot_index))
+        .map_or(0.0, |st| st.padding.left.max(0.0));
+    if pad_left < 12.0 { 14.0 * s } else { 0.0 }
 }
 
 pub(super) fn effective_border_sides(b: &LayoutBox, style: Option<&ComputedStyle>) -> BorderSides {

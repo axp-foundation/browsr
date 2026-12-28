@@ -230,7 +230,7 @@ pub(super) fn render_scene(
             redact_rects.push(rect);
             continue;
         }
-        if !b.is_text && inline_owned_slots.contains(&b.slot_index) {
+        if !b.is_text && !b.is_pseudo && inline_owned_slots.contains(&b.slot_index) {
             continue;
         }
         for frag in b.inline_fragments() {
@@ -327,7 +327,11 @@ fn paint_single_box(
     scale_min: f32,
     resources: &SceneResources<'_, '_, '_>,
 ) {
-    let style = resources.styles.and_then(|s| s.get(&b.slot_index));
+    let style = if b.is_pseudo {
+        None
+    } else {
+        resources.styles.and_then(|s| s.get(&b.slot_index))
+    };
     let pushed_legacy_clip = if let Some(st) = style
         && let Some(clip) = st.clip_rect
         && matches!(st.position, Position::Absolute | Position::Fixed)
@@ -597,6 +601,9 @@ fn paint_box_media(
     radii: ScaledRadii,
     resources: &SceneResources<'_, '_, '_>,
 ) {
+    if b.is_pseudo {
+        return;
+    }
     let obj_fit = style.map_or(ObjectFit::Fill, |st| st.object_fit);
     let obj_pos = style.map_or_else(ObjectPosition::center, |st| st.object_position);
     let Some(dom) = resources.dom else {
@@ -648,16 +655,18 @@ pub(super) fn paint_box_text_and_inline(
     scale_min: f32,
     resources: &SceneResources<'_, '_, '_>,
 ) {
+    let mut inline_origin = box_origin;
     if !b.is_text
+        && !b.is_pseudo
         && let Some(dom) = resources.dom
         && let Some(slot) = dom.get(b.slot_index)
     {
         paint_form_control_text(ctx, slot, b, rect, scale_min, resources);
-        paint_summary_disclosure(ctx, slot, b, rect, scale_min, resources);
+        inline_origin.0 += paint_summary_disclosure(ctx, slot, b, rect, scale_min, resources);
     }
 
     if !b.inline_runs().is_empty() || !b.inline_fragments().is_empty() {
-        paint_inline_runs(ctx, b, box_origin, rect, sx, sy, scale_min, resources);
+        paint_inline_runs(ctx, b, inline_origin, rect, sx, sy, scale_min, resources);
     }
 }
 
