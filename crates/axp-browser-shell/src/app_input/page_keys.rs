@@ -42,7 +42,7 @@ impl PageInputState {
             if let Some(text) = clipboard.get_text() {
                 push_pasted_text(&text, out);
             }
-        } else if let Some(text) = &event.text {
+        } else if let Some(text) = event.text.as_ref().filter(|_| types_text(modifiers)) {
             push_text(text.chars().filter(|ch| !ch.is_control()), out);
         }
     }
@@ -73,6 +73,14 @@ impl PageInputState {
             None => {}
         }
     }
+}
+
+/// Return whether a key types its character while `modifiers` are down.
+///
+/// Ctrl and Alt together are the AltGr key on Windows. Option types symbols on macOS.
+fn types_text(modifiers: ModifiersState) -> bool {
+    let (ctrl, alt) = (modifiers.control_key(), modifiers.alt_key());
+    !modifiers.super_key() && (ctrl == alt || (alt && cfg!(target_os = "macos")))
 }
 
 /// Return the event that tells the page which modifier keys are down.
@@ -171,6 +179,18 @@ mod tests {
             assert_eq!(page_key_name(&Key::Named(key)).as_deref(), Some(name));
         }
         assert_eq!(page_key_name(&Key::Dead(None)), None);
+    }
+
+    #[test]
+    fn shortcuts_type_no_character() {
+        let (ctrl, alt) = (ModifiersState::CONTROL, ModifiersState::ALT);
+        assert!(types_text(ModifiersState::empty()));
+        assert!(types_text(ModifiersState::SHIFT));
+        assert!(types_text(ctrl | alt), "AltGr");
+        assert!(!types_text(ctrl));
+        assert!(!types_text(ctrl | ModifiersState::SHIFT));
+        assert!(!types_text(ModifiersState::SUPER));
+        assert_eq!(types_text(alt), cfg!(target_os = "macos"));
     }
 
     #[test]
