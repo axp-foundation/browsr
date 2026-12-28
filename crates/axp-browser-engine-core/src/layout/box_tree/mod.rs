@@ -13,6 +13,7 @@ mod fc_emit;
 mod flex_grid_fc;
 #[cfg(test)]
 mod flex_grid_tests;
+mod fragment_geom;
 mod inline_boxes;
 mod inline_fc;
 mod intrinsic_sizing;
@@ -51,6 +52,7 @@ pub use fc::{
     AvailableSize, ConstraintSpace, FloatRect, FloatSide, FloatSpace, Fragment, PlacedChild,
     SizingMode, fragment_to_layout_tree,
 };
+pub use fragment_geom::{FragmentBoxGeom, query_fragment_geometry};
 pub use inline_fc::layout_inline_box;
 #[cfg(test)]
 pub use positioned_fc::{resolve_sticky_offset_y, transformed_visual_bounds};
