@@ -13,7 +13,7 @@ use crate::css::{
 };
 use crate::dom::SlabDom;
 use crate::font_face::FontFaceRegistry;
-use crate::images::DecodedImageCache;
+use crate::images::{DecodedImage, DecodedImageCache};
 use crate::js::cssom_sheet::{active_adopted_css_for_doc, has_adopted_css_for_doc};
 use crate::js::dom_bridge::with_bridge;
 use crate::js::dom_extras::media_env_for_doc;
@@ -160,6 +160,17 @@ pub(crate) fn set_vm_font_faces(vm: &mut Vm, epoch: u64, registry: Arc<FontFaceR
 /// Install or refresh the active decoded image cache snapshot on `vm`.
 pub(crate) fn set_vm_images(vm: &mut Vm, epoch: u64, cache: Arc<DecodedImageCache>) {
     set_vm_data(vm, ActiveImages { epoch, cache });
+}
+
+/// Look up a decoded image in the active cache snapshot installed on `vm`.
+#[must_use]
+pub(crate) fn lookup_active_image(
+    vm: &Vm,
+    base_url: Option<&str>,
+    src: &str,
+) -> Option<Arc<DecodedImage>> {
+    let cache = get_vm_data::<ActiveImages>(vm)?;
+    cache.cache.peek_resolved(base_url, src)
 }
 
 /// Return whether the main document has any non-`data:` `<img>` element not yet in `ActiveImages`.
@@ -520,24 +531,19 @@ fn build_or_update_doc_layout(
 
     if style_only
         && !did_full_restyle
+        && dirty_slots.is_empty()
         && let Some(entry) = prev
     {
-        return finish_style_only_layout(
-            doc_id,
-            state,
-            styles,
-            entry.pseudo_styles,
-            entry.layout,
-            prev_old_paint,
-            entry.cached_box_tree,
-            &roots,
-            dirty_slots,
-            vm_font_faces,
+        return DocLayoutEntry {
             key,
             structure_epoch,
-            prev_runs,
-            vp,
-        );
+            styles,
+            pseudo_styles: entry.pseudo_styles,
+            layout: entry.layout,
+            old_paint: prev_old_paint || !roots.is_empty(),
+            cached_box_tree: entry.cached_box_tree,
+            relayout_runs: prev_runs,
+        };
     }
 
     let pseudo_styles =
@@ -572,51 +578,6 @@ fn build_or_update_doc_layout(
         pseudo_styles,
         layout,
         old_paint: false,
-        cached_box_tree: cbt,
-        relayout_runs: prev_runs.saturating_add(1),
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn finish_style_only_layout(
-    doc_id: Option<u32>,
-    state: &crate::js::dom_bridge::DomBridgeState,
-    styles: Arc<StyleMap>,
-    pseudo_styles: PseudoStyleMap,
-    kept_layout: Arc<LayoutTree>,
-    prev_old_paint: bool,
-    mut cbt: CachedBoxTree,
-    roots: &[u32],
-    dirty_slots: Vec<u32>,
-    vm_font_faces: Option<&FontFaceRegistry>,
-    key: LayoutCacheKey,
-    structure_epoch: u64,
-    prev_runs: u64,
-    vp: Viewport,
-) -> DocLayoutEntry {
-    if dirty_slots.is_empty() {
-        return DocLayoutEntry {
-            key,
-            structure_epoch,
-            styles,
-            pseudo_styles,
-            layout: kept_layout,
-            old_paint: prev_old_paint || !roots.is_empty(),
-            cached_box_tree: cbt,
-            relayout_runs: prev_runs,
-        };
-    }
-    for slot in dirty_slots {
-        let _ = cbt.mark_slot_dirty(slot, &styles);
-    }
-    let layout = run_cached_layout(doc_id, state, &styles, vm_font_faces, vp, &mut cbt);
-    DocLayoutEntry {
-        key,
-        structure_epoch,
-        styles,
-        pseudo_styles,
-        layout,
-        old_paint: prev_old_paint,
         cached_box_tree: cbt,
         relayout_runs: prev_runs.saturating_add(1),
     }
