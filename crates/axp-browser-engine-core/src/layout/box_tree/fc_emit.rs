@@ -416,3 +416,120 @@ pub(super) fn finish_block_children(
         baseline: flow.baseline,
     }
 }
+
+/// Resolve a walked frame's absolute coordinates, overflow clips, and next offset parent.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn resolve_frame_position(
+    placed_x: f32,
+    placed_y: f32,
+    parent_x: f32,
+    parent_y: f32,
+    parent_h: f32,
+    parent_slot: Option<u32>,
+    offset_parent: Option<u32>,
+    clip: Option<Rect>,
+    dom: &SlabDom,
+    dom_slot: Option<u32>,
+    node_style: &ComputedStyle,
+    fragment: &Fragment,
+    styles: &StyleMap,
+    viewport: crate::layout::Viewport,
+) -> (f32, f32, Option<Rect>, Option<Rect>, Option<u32>) {
+    let (tx, ty) = super::positioned_fc::resolve_transform_translation(
+        node_style,
+        fragment.width,
+        fragment.height,
+    );
+    let is_fixed = node_style.position == Position::Fixed;
+    let (abs_x, mut abs_y) = if is_fixed {
+        (placed_x + tx, placed_y + ty)
+    } else {
+        (parent_x + placed_x + tx, parent_y + placed_y + ty)
+    };
+    if node_style.position == Position::Sticky {
+        abs_y += super::positioned_fc::resolve_sticky_offset_in_parent(
+            dom,
+            styles,
+            node_style,
+            abs_y,
+            fragment.height,
+            parent_slot,
+            parent_y,
+            parent_h,
+            viewport,
+        );
+    }
+    let next_offset_parent = if let Some(slot) = dom_slot
+        && styles
+            .get(&slot)
+            .is_some_and(|s| s.position != Position::Static)
+    {
+        Some(slot)
+    } else {
+        offset_parent
+    };
+    let own_clip = if is_fixed { None } else { clip };
+    let child_clip = compute_overflow_clip(
+        node_style,
+        abs_x,
+        abs_y,
+        fragment.width,
+        fragment.height,
+        own_clip,
+    );
+    (abs_x, abs_y, own_clip, child_clip, next_offset_parent)
+}
+
+/// Emit inline element boxes and inline run boxes for a laid-out fragment.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn emit_inline_layer(
+    fragment: &Fragment,
+    dom: &SlabDom,
+    styles: &StyleMap,
+    default_style: &ComputedStyle,
+    abs_pos: (f32, f32),
+    my_slot: Option<u32>,
+    next_offset_parent: Option<u32>,
+    child_clip: Option<Rect>,
+    flags: (HitLayer, i32, bool, bool),
+    paint_order: &mut u32,
+    boxes: &mut Vec<LayoutBox>,
+    tree_inline_frags: &mut std::collections::HashMap<u32, Vec<Rect>>,
+) {
+    let inline_owned = super::inline_boxes::emit_inline_element_boxes(
+        &fragment.inline_fragments,
+        dom,
+        styles,
+        default_style,
+        abs_pos.0,
+        abs_pos.1,
+        my_slot,
+        next_offset_parent,
+        child_clip,
+        flags.0,
+        flags.1,
+        flags.2,
+        flags.3,
+        paint_order,
+        boxes,
+        tree_inline_frags,
+    );
+    super::fc::emit_inline_run_boxes(
+        &fragment.inline_runs,
+        &inline_owned,
+        dom,
+        styles,
+        default_style,
+        abs_pos.0,
+        abs_pos.1,
+        my_slot,
+        next_offset_parent,
+        child_clip,
+        flags.0,
+        flags.1,
+        flags.2,
+        flags.3,
+        paint_order,
+        boxes,
+    );
+}
