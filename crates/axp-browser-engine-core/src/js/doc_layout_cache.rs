@@ -130,7 +130,7 @@ struct DocLayoutEntry {
     layout: Arc<LayoutTree>,
     /// Boxes hold outdated colors: sizes and positions stay right, but nobody can paint them.
     old_paint: bool,
-    cached_box_tree: CachedBoxTree,
+    cached_box_tree: Option<CachedBoxTree>,
     relayout_runs: u64,
 }
 
@@ -342,6 +342,9 @@ pub(crate) fn flush_cis_for_rendering_if_needed(vm: &mut Vm) {
         let _ = compute_doc_layout(vm, None, |dom, _tree| {
             crate::layout::flush_cis_for_rendering(dom);
         });
+        if let Some(cache) = get_vm_data_mut::<DocLayoutCache>(vm) {
+            cache.entries.remove(&None);
+        }
     }
 }
 
@@ -556,9 +559,11 @@ fn build_or_update_doc_layout(
     let pseudo_styles =
         compute_pseudo_styles(&state.dom, &styles, env, &InteractionState::default());
 
+    let need_cis = styles_or_cache_need_cis(&state.dom, &styles);
+
     // Only the same images, fonts, and viewport give the same boxes.
     let mut kept = prev.filter(|entry| !full_dirty && entry.key.same_layout_inputs(key));
-    if let Some(mut entry) = kept.take() {
+    if !need_cis && let Some(mut entry) = kept.take() {
         let change = StyleChange::between(
             (&entry.styles, &entry.pseudo_styles),
             (&styles, &pseudo_styles),
@@ -585,15 +590,24 @@ fn build_or_update_doc_layout(
     } else {
         (vm_images, None)
     };
-    let pseudos = (!pseudo_styles.is_empty()).then_some(&pseudo_styles);
-    let mut cbt =
-        CachedBoxTree::build_with_resources(&state.dom, &styles, pseudos, images, base_url);
-    if !roots.is_empty()
-        && let Some(entry) = kept.as_ref().filter(|entry| !entry.old_paint)
-    {
-        let _ = cbt.transfer_clean_fragments(&entry.cached_box_tree, &state.dom, &roots);
-    }
-    let layout = run_cached_layout(doc_id, state, &styles, vm_font_faces, vp, &mut cbt);
+    let (layout, cached_box_tree) = if need_cis {
+        (
+            run_cis_layout(doc_id, state, &styles, images, base_url, vm_font_faces, vp),
+            None,
+        )
+    } else {
+        let pseudos = (!pseudo_styles.is_empty()).then_some(&pseudo_styles);
+        let mut cbt =
+            CachedBoxTree::build_with_resources(&state.dom, &styles, pseudos, images, base_url);
+        if !roots.is_empty()
+            && let Some(entry) = kept.as_ref().filter(|entry| !entry.old_paint)
+            && let Some(prev_cbt) = entry.cached_box_tree.as_ref()
+        {
+            let _ = cbt.transfer_clean_fragments(prev_cbt, &state.dom, &roots);
+        }
+        let layout = run_cached_layout(doc_id, state, &styles, vm_font_faces, vp, &mut cbt);
+        (layout, Some(cbt))
+    };
     DocLayoutEntry {
         key,
         structure_epoch,
@@ -601,9 +615,62 @@ fn build_or_update_doc_layout(
         pseudo_styles,
         layout,
         old_paint: false,
-        cached_box_tree: cbt,
+        cached_box_tree,
         relayout_runs: prev_runs.saturating_add(1),
     }
+}
+
+fn styles_or_cache_need_cis(dom: &SlabDom, styles: &StyleMap) -> bool {
+    crate::layout::has_cis_entries(dom)
+        || styles.iter().any(|(_, s)| {
+            s.contain_intrinsic_width.is_auto()
+                || s.contain_intrinsic_height.is_auto()
+                || s.is_size_contained()
+        })
+}
+
+fn run_cis_layout(
+    doc_id: Option<u32>,
+    state: &crate::js::dom_bridge::DomBridgeState,
+    styles: &StyleMap,
+    images: Option<&DecodedImageCache>,
+    base_url: Option<&str>,
+    vm_font_faces: Option<&FontFaceRegistry>,
+    vp: Viewport,
+) -> Arc<LayoutTree> {
+    let font_faces = doc_id
+        .is_none()
+        .then_some(
+            state
+                .layout_resources
+                .font_faces
+                .as_deref()
+                .or(vm_font_faces),
+        )
+        .flatten()
+        .filter(|ff| !ff.faces().is_empty());
+    let layout = if let Some(ff) = font_faces {
+        let resolver = |style: &ComputedStyle, text: &str| {
+            let fam = style.font_family.as_deref()?;
+            ff.resolve_family_list_identified_for_text(
+                fam,
+                style.font_weight,
+                style.font_italic,
+                Some(text),
+            )
+        };
+        crate::layout::compute_layout_with_resources(
+            &state.dom,
+            styles,
+            vp,
+            images,
+            base_url,
+            Some(&resolver),
+        )
+    } else {
+        crate::layout::compute_layout_with_resources(&state.dom, styles, vp, images, base_url, None)
+    };
+    Arc::new(layout)
 }
 
 fn run_cached_layout(
@@ -824,7 +891,7 @@ mod tests {
 
         let cache = crate::js::ecmar_rt::get_vm_data::<DocLayoutCache>(vm).unwrap();
         let entry = cache.entries.get(&None).unwrap();
-        let cbt = &entry.cached_box_tree;
+        let cbt = entry.cached_box_tree.as_ref().unwrap();
         assert!(
             cbt.cache.cache_hits > 0,
             "expected kept fragment reuse for unchanged #big subtree, got 0 hits"
@@ -935,6 +1002,94 @@ mod tests {
         assert_eq!(
             runs_after, runs_before,
             "paint-only color change must not trigger relayout"
+        );
+    }
+
+    #[test]
+    fn cis_auto_client_size_uses_last_remembered_size_via_doc_layout_cache() {
+        let html = r#"<!doctype html><meta charset="utf-8"><style>
+            #target { width: max-content; height: max-content; }
+            .cis-auto { contain-intrinsic-size: auto 1px auto 2px; }
+            .skip-contents { content-visibility: hidden; }
+            .size-100-50 { width: 100px; height: 50px; }
+            .size-75-25 { width: 75px; height: 25px; }
+        </style><body><div id="parent"><div id="target"><div id="contents"></div></div></div></body>"#;
+        let (mut realm, _state) = setup(html);
+
+        let fallback = realm
+            .eval(
+                r#"
+                var target = document.getElementById('target');
+                var contents = document.getElementById('contents');
+                target.className = 'cis-auto skip-contents';
+                contents.classList.add('size-100-50');
+                [target.clientWidth, target.clientHeight];
+                "#,
+            )
+            .unwrap();
+        let vm = realm.vm_mut();
+        let arr = fallback.as_handle().unwrap();
+        assert_eq!(
+            vm.get_property(JsValue::from_handle(arr), "0")
+                .unwrap()
+                .as_number(),
+            Some(1.0)
+        );
+        assert_eq!(
+            vm.get_property(JsValue::from_handle(arr), "1")
+                .unwrap()
+                .as_number(),
+            Some(2.0)
+        );
+
+        let normal = realm
+            .eval(
+                r#"
+                target.classList.remove('skip-contents');
+                [target.clientWidth, target.clientHeight];
+                "#,
+            )
+            .unwrap();
+        let vm = realm.vm_mut();
+        let arr = normal.as_handle().unwrap();
+        assert_eq!(
+            vm.get_property(JsValue::from_handle(arr), "0")
+                .unwrap()
+                .as_number(),
+            Some(100.0)
+        );
+        assert_eq!(
+            vm.get_property(JsValue::from_handle(arr), "1")
+                .unwrap()
+                .as_number(),
+            Some(50.0)
+        );
+
+        flush_cis_for_rendering_if_needed(realm.vm_mut());
+
+        let remembered = realm
+            .eval(
+                r#"
+                target.classList.add('skip-contents');
+                contents.classList.remove('size-100-50');
+                contents.classList.add('size-75-25');
+                [target.clientWidth, target.clientHeight];
+                "#,
+            )
+            .unwrap();
+        let vm = realm.vm_mut();
+        let arr = remembered.as_handle().unwrap();
+        assert_eq!(
+            vm.get_property(JsValue::from_handle(arr), "0")
+                .unwrap()
+                .as_number(),
+            Some(100.0)
+        );
+        assert_eq!(
+            vm.get_property(JsValue::from_handle(arr), "1")
+                .unwrap()
+                .as_number(),
+            Some(50.0)
         );
     }
 }
