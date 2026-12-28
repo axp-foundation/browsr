@@ -447,7 +447,28 @@ fn layout_button_with_children(
     };
     let mut inner =
         super::inline_fc::layout_inline_box(tree, box_id, styles, inner_space, &mut floats, fonts);
-    let content_h = css_h.unwrap_or(inner.height.max(0.0));
+    let mut content_h = css_h.unwrap_or(inner.height.max(0.0));
+    let base_h = space.pct_base_height.unwrap_or(0.0);
+    if let Some(min_h) = resolve_limit(
+        style.min_height,
+        base_h,
+        space.viewport.width,
+        space.viewport.height,
+        style.border_box_sizing,
+        edges.v_bp(),
+    ) {
+        content_h = content_h.max(min_h);
+    }
+    if let Some(max_h) = resolve_limit(
+        style.max_height,
+        base_h,
+        space.viewport.width,
+        space.viewport.height,
+        style.border_box_sizing,
+        edges.v_bp(),
+    ) {
+        content_h = content_h.min(max_h);
+    }
     let pad_x = edges.border[3] + edges.padding[3];
     let pad_y = edges.border[0] + edges.padding[0];
     let dy = ((content_h - inner.height) * 0.5).max(0.0);
@@ -823,5 +844,36 @@ mod tests {
         let (w, h) = resolve_auto_auto(None, None, None, Some(meta), &style, test_space(), edges);
         assert_eq!(w, 300.0);
         assert_eq!(h, 150.0);
+    }
+
+    #[test]
+    fn button_with_min_height_centers_text_vertically() {
+        let html = r#"<!doctype html><html><body style="margin:0">
+            <button id="next" style="min-height:40px;padding:0 24px;border:0;font-size:14px">Next</button>
+        </body></html>"#;
+        let dom = crate::dom::parse_html_chunked(html);
+        let styles = crate::css::compute_styles(&dom);
+        let vp = crate::layout::Viewport {
+            width: 300.0,
+            height: 100.0,
+            scroll_x: 0.0,
+            scroll_y: 0.0,
+        };
+        let layout = crate::layout::compute_layout(&dom, &styles, vp);
+        let btn_slot = (0..dom.len() as u32)
+            .find(|&i| dom.get(i).and_then(|s| s.attr("id")) == Some("next"))
+            .expect("next button");
+        let btn = layout.get(btn_slot).expect("btn box");
+        assert!(
+            (btn.bounds.height - 40.0).abs() <= 1.0,
+            "expected button height 40px from min-height, got {}",
+            btn.bounds.height
+        );
+        let run = btn.inline_runs().first().expect("inline run for Next");
+        assert!(
+            run.y > 5.0,
+            "expected Next label vertically centered inside 40px button, got run.y={}",
+            run.y
+        );
     }
 }
