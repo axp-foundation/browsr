@@ -104,7 +104,7 @@ fn resolve_pseudo_style(
         let Some(rule) = cctx.rules.get(rule_idx) else {
             continue;
         };
-        if rule.selector.pseudo_element != Some(kind) {
+        if rule.selector.pseudo_element != Some(kind) || rule.is_starting_style {
             continue;
         }
         let n_key = normal_sort_key(rule, scope_proximity);
@@ -205,4 +205,54 @@ pub(super) fn filter_reverted_rules<'a>(
             .then_some((layer_key, decl))
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::cascade::compute_styles;
+    use super::super::types::Color;
+    use crate::dom::parse_html_chunked;
+
+    fn find_slot_by_id(dom: &crate::dom::SlabDom, id: &str) -> u32 {
+        for idx in 0..dom.len() as u32 {
+            if let Some(slot) = dom.get(idx)
+                && slot.attr("id") == Some(id)
+            {
+                return idx;
+            }
+        }
+        panic!("missing element with id={id}");
+    }
+
+    #[test]
+    fn starting_style_rules_do_not_override_pseudo_element_base_style() {
+        let html = r#"<!DOCTYPE html>
+            <style>
+              #target { display: none; }
+              #target::before {
+                content: " ";
+                background-color: rgb(255, 255, 255);
+              }
+              @starting-style {
+                #target::before {
+                  background-color: rgb(255, 0, 0);
+                }
+              }
+            </style>
+            <div id="target"></div>
+        "#;
+        let dom = parse_html_chunked(html);
+        let styles = compute_styles(&dom);
+        let slot = find_slot_by_id(&dom, "target");
+        let before = styles.pseudo_before(slot).expect("before pseudo style");
+        assert_eq!(
+            before.background,
+            Some(Color {
+                r: 255,
+                g: 255,
+                b: 255,
+                a: 255
+            })
+        );
+    }
 }
