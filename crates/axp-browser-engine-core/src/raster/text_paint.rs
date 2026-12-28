@@ -553,22 +553,28 @@ pub(super) fn truncate_line_with_ellipsis(
     if full_w <= max_width + 1.0 {
         return line.to_owned();
     }
-    let ellipsis = "\u{2026}";
-    let ell_w = f64::from(measure_line_width(Some(font), ellipsis, font_px, axes));
+    truncate_prefix_with_ellipsis(font, line, font_px, max_width, axes)
+}
+
+/// Truncate `line` to fit within `max_width` and always append `U+2026` ellipsis.
+pub(super) fn truncate_prefix_with_ellipsis(
+    font: &FontRef<'_>,
+    line: &str,
+    font_px: f32,
+    max_width: f64,
+    axes: VariableAxisConfig,
+) -> String {
+    let ell_w = f64::from(measure_line_width(Some(font), "\u{2026}", font_px, axes));
     let budget = (max_width - ell_w).max(0.0);
     let mut best_end = 0usize;
     for (idx, ch) in line.char_indices() {
         let end = idx + ch.len_utf8();
-        let w = f64::from(measure_line_width(Some(font), &line[..end], font_px, axes));
-        if w <= budget {
-            best_end = end;
-        } else {
+        if f64::from(measure_line_width(Some(font), &line[..end], font_px, axes)) > budget {
             break;
         }
+        best_end = end;
     }
-    let mut out = line[..best_end].trim_end().to_owned();
-    out.push_str(ellipsis);
-    out
+    format!("{}\u{2026}", line[..best_end].trim_end())
 }
 
 fn reverse_rtl_graphemes(text: &str) -> String {

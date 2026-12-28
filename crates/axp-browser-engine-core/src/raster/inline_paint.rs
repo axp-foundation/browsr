@@ -13,7 +13,7 @@ use super::mask_paint::{
 };
 use super::scaled::SceneResources;
 use super::text_paint::{
-    TextPaintStyle, paint_single_line_text_and_extras, truncate_line_with_ellipsis,
+    TextPaintStyle, paint_single_line_text_and_extras, truncate_prefix_with_ellipsis,
 };
 
 /// Paint backgrounds and borders for all inline elements (single-line and multi-line)
@@ -286,7 +286,7 @@ fn paint_ellipsis_inline_run(
     if state.1 {
         return;
     }
-    if run_rect.x0 >= content_max_x {
+    if run_rect.x0 >= content_max_x || (run_rect.x1 > content_max_x && run.text.trim().is_empty()) {
         let ell_x = state.0.min(content_max_x);
         let ell_rect = KRect::new(ell_x, run_rect.y0, clip_rect.x1, run_rect.y1);
         paint_single_inline_run_text(
@@ -429,7 +429,7 @@ fn truncate_run_to_width(
         )
         .with_italic(paint_style.italic)
         .with_optical_size(font_px);
-        truncate_line_with_ellipsis(ef, &run.text, font_px, max_run_w, axes)
+        truncate_prefix_with_ellipsis(ef, &run.text, font_px, max_run_w, axes)
     })
 }
 
