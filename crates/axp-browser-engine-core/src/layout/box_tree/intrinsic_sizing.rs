@@ -473,6 +473,7 @@ struct InlineMeasureAcc {
     cur_line_w: f32,
     pending_space_w: f32,
     cur_run_w: f32,
+    float_row_w: f32,
     max_w: f32,
 }
 
@@ -483,7 +484,22 @@ impl InlineMeasureAcc {
             cur_line_w: 0.0,
             pending_space_w: 0.0,
             cur_run_w: 0.0,
+            float_row_w: 0.0,
             max_w: 0.0,
+        }
+    }
+
+    fn push_float(&mut self, outer_w: f32, clear: ClearMode) {
+        if clear != ClearMode::None {
+            self.float_row_w = 0.0;
+        }
+        if self.is_min {
+            self.max_w = self.max_w.max(outer_w);
+        } else {
+            self.float_row_w += outer_w;
+            self.max_w = self
+                .max_w
+                .max(self.cur_line_w + self.pending_space_w + self.float_row_w);
         }
     }
 
@@ -515,9 +531,13 @@ impl InlineMeasureAcc {
 
     fn break_line(&mut self) {
         self.pending_space_w = 0.0;
-        self.max_w = self.max_w.max(self.cur_line_w).max(self.cur_run_w);
+        self.max_w = self
+            .max_w
+            .max(self.cur_line_w + self.float_row_w)
+            .max(self.cur_run_w);
         self.cur_line_w = 0.0;
         self.cur_run_w = 0.0;
+        self.float_row_w = 0.0;
     }
 
     fn feed_text(&mut self, raw: &str, style: &ComputedStyle, fonts: FontContext<'_>) {
@@ -586,7 +606,10 @@ impl InlineMeasureAcc {
     }
 
     fn finish(self) -> f32 {
-        self.max_w.max(self.cur_line_w).max(self.cur_run_w).max(0.0)
+        self.max_w
+            .max(self.cur_line_w + self.float_row_w)
+            .max(self.cur_run_w)
+            .max(0.0)
     }
 }
 
@@ -644,6 +667,15 @@ pub(super) fn measure_inline_intrinsic_width(
                 .and_then(|s| styles.get(&s))
                 .unwrap_or(inherited)
         };
+        if cnode.float != Float::None {
+            let cedges = resolve_edges(cstyle, space);
+            let inner = measure_intrinsic_width(tree, cid, styles, space, fonts, memo);
+            acc.push_float(
+                (inner + cedges.h_bp() + cedges.h_margin()).max(0.0),
+                cstyle.clear,
+            );
+            continue;
+        }
         match cnode.kind {
             BoxKind::Text | BoxKind::Pseudo | BoxKind::Marker => {
                 if let Some(raw) = cnode.text.as_deref() {

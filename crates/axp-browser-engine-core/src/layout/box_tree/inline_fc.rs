@@ -194,8 +194,25 @@ fn collect_inline_items(
         if let Some(side) = resolve_float_side(cnode.float, is_rtl) {
             let cedges = resolve_edges(cstyle, space);
             place_and_record_float(
-                tree, cid, cstyle, cedges, side, avail_w, None, 0.0, 0.0, 0.0, is_rtl, styles,
-                space, space, floats, fonts, out_oof, memo, out_floats,
+                tree,
+                cid,
+                cstyle,
+                cedges,
+                side,
+                avail_w,
+                space.pct_base_height,
+                0.0,
+                0.0,
+                0.0,
+                is_rtl,
+                styles,
+                space,
+                space,
+                floats,
+                fonts,
+                out_oof,
+                memo,
+                out_floats,
             );
             continue;
         }

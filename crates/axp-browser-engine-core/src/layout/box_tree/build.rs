@@ -372,14 +372,7 @@ fn finalize_frame(
     ) {
         done.collected_children
             .into_iter()
-            .filter(|&cid| {
-                !tree.get(cid).is_some_and(|n| {
-                    n.kind == BoxKind::Text
-                        && n.text
-                            .as_deref()
-                            .is_some_and(|t| t.chars().all(char::is_whitespace))
-                })
-            })
+            .filter(|&cid| !tree.get(cid).is_some_and(is_whitespace_text))
             .collect()
     } else {
         done.collected_children
@@ -394,6 +387,16 @@ fn finalize_frame(
         tree.get(cid)
             .is_some_and(|n| n.out_of_flow.is_none() && n.kind.is_inline_level())
     });
+    let has_non_ws_inline_child = wrapped.iter().any(|&cid| {
+        tree.get(cid).is_some_and(|n| {
+            n.out_of_flow.is_none() && n.kind.is_inline_level() && !is_whitespace_text(n)
+        })
+    });
+    let has_float_block_child = wrapped.iter().any(|&cid| {
+        tree.get(cid).is_some_and(|n| {
+            n.out_of_flow.is_none() && n.float != Float::None && n.kind.is_block_level()
+        })
+    });
     if matches!(
         kind,
         BoxKind::Block
@@ -403,6 +406,7 @@ fn finalize_frame(
             | BoxKind::TableCaption
     ) && !has_block_child
         && has_inline_child
+        && (has_non_ws_inline_child || !has_float_block_child)
         && tree.html_hint(box_id) != Some(HtmlLayoutHint::ClosedDetails)
         && let Some(node) = tree.get_mut(box_id)
         && node.formatting_context != FormattingContext::Replaced
@@ -589,6 +593,13 @@ pub(super) fn is_display_contents(style: Option<&ComputedStyle>) -> bool {
     style.is_some_and(|s| {
         s.display == Display::Contents || s.display_computed.as_deref() == Some("contents")
     })
+}
+
+fn is_whitespace_text(n: &LayoutBoxNode) -> bool {
+    n.kind == BoxKind::Text
+        && n.text
+            .as_deref()
+            .is_some_and(|t| t.chars().all(char::is_whitespace))
 }
 
 fn is_list_item_node(slot: &NodeSlot, style: Option<&ComputedStyle>) -> bool {
