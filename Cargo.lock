@@ -653,6 +653,7 @@ dependencies = [
  "tendril",
  "thiserror 2.0.21",
  "tokio",
+ "unicode-segmentation",
  "url",
  "vello_cpu",
  "wasmtime",

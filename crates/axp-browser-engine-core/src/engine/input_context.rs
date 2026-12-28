@@ -285,6 +285,7 @@ impl InputContext<'_> {
             navigation,
             mutation_seq: self.frame.mutation_seq,
             cursor: self.frame.cursor,
+            copied_text: self.frame.keys.copied_text.take(),
         }
     }
 }

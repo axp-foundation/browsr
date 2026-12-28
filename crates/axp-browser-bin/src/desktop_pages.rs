@@ -25,6 +25,9 @@ const PAGE_INPUT_CAPACITY: usize = 256;
 /// Input events that a page takes before it shows a new image.
 const INPUT_BATCH: usize = 64;
 
+/// Characters of copied text in one event. Each one takes at most six bytes there.
+const COPY_PART_CHARS: usize = 8 * 1024;
+
 /// Result of page work for the window loop.
 pub(crate) enum PageReport {
     /// The page took input.
@@ -248,6 +251,11 @@ impl<A: EngineAdapter + 'static> Window<A> {
             match sent {
                 Ok(outcome) => {
                     changed |= outcome.applied && outcome.navigation.is_none();
+                    if let Some(text) = outcome.copied_text
+                        && let Err(err) = self.copy_text(&text).await
+                    {
+                        eprintln!("axp-browser desktop: send copied text failed: {err}");
+                    }
                     if let Some(request) = outcome.navigation {
                         let _ = self.reports.send(PageReport::Navigate { tab_id, request });
                     }
@@ -257,6 +265,29 @@ impl<A: EngineAdapter + 'static> Window<A> {
         }
         let _ = self.reports.send(PageReport::InputDone { tab_id });
         changed
+    }
+
+    /// Send `text` to the clipboard of the window, in parts that fit into one event.
+    async fn copy_text(&self, text: &str) -> Result<(), String> {
+        let mut writer = self.writer.lock().await;
+        let mut rest = text;
+        loop {
+            let split = rest
+                .char_indices()
+                .nth(COPY_PART_CHARS)
+                .map_or(rest.len(), |(index, _)| index);
+            let (part, tail) = rest.split_at(split);
+            rest = tail;
+            let event = HostEvent::TextCopied {
+                text: part.to_owned(),
+                is_last: rest.is_empty(),
+            };
+            let sent = writer.0.send_event(&event).await;
+            sent.map_err(|err| err.to_string())?;
+            if rest.is_empty() {
+                return Ok(());
+            }
+        }
     }
 
     async fn has_page(&self, tab_id: u64) -> bool {

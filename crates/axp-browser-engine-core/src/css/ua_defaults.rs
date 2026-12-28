@@ -514,6 +514,7 @@ mod tests {
             disabled: false,
             popover_open: false,
             dirty_checked: None,
+            selection: None,
             dirty_selected: None,
             shadow_root: None,
             shadow_host: None,

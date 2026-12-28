@@ -62,6 +62,7 @@ mod subresource_hints;
 mod subresource_ingest;
 mod subresource_ingest_doc;
 mod subresource_ingest_helpers;
+mod text_edit;
 mod viewport;
 #[cfg(test)]
 mod viewport_tests;

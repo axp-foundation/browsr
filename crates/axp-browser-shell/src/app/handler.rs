@@ -582,6 +582,11 @@ impl ApplicationHandler<ShellUserEvent> for ShellApp {
                     ctx.mark_dirty_and_schedule(DirtyFlags::CHROME.union(DirtyFlags::A11Y));
                 }
             }
+            UserEventOutcome::CopyText(text) => {
+                if let Err(err) = self.clipboard.write_text(&text) {
+                    eprintln!("axp-browser desktop: copy to the clipboard failed: {err}");
+                }
+            }
             UserEventOutcome::CursorChanged(icon) => {
                 for ctx in self.windows.values_mut() {
                     ctx.interaction.renderer_cursor = icon;

@@ -239,6 +239,8 @@ impl InputContext<'_> {
             }
         }
         let mouse = self.mouse(target.at);
+        // A focus listener can select the text again.
+        self.select_in_field(&element, false);
         let sent = self.send(&element, UserEvent::PointerDown { mouse });
         if sent.prevented {
             return;

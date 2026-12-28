@@ -40,6 +40,7 @@ mod session_journal;
 mod settings_writer;
 mod shell;
 mod sideband_bridge;
+mod split_layout;
 mod svg_wgpu;
 mod text_input;
 mod tokens;

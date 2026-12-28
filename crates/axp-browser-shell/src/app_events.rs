@@ -74,6 +74,8 @@ pub(crate) enum UserEventOutcome {
     SettingsChangedAndRedraw,
     /// Renderer cursor changed via `HostEvent::CursorChanged`.
     CursorChanged(CursorIcon),
+    /// The person copied text in a page. Put it on the system clipboard.
+    CopyText(String),
     /// Async control, settings, or AccessKit feedback is ready to drain immediately.
     WakeAsyncFeedback,
     /// Sideband bridge disconnected; transition to disconnected state with reason.
@@ -279,6 +281,14 @@ fn apply_host_event(
         }
         HostEvent::CursorChanged { cursor, .. } => {
             UserEventOutcome::CursorChanged(cursor_kind_to_icon(cursor))
+        }
+        HostEvent::TextCopied { text, is_last } => {
+            state.incoming_copy.push_str(&text);
+            if is_last {
+                UserEventOutcome::CopyText(std::mem::take(&mut state.incoming_copy))
+            } else {
+                UserEventOutcome::None
+            }
         }
     }
 }
@@ -817,6 +827,21 @@ mod tests {
         assert!(chrome_dirty);
         assert_eq!(host_rev, 7);
         assert_eq!(state.sync_ui.status_text, initial_status);
+    }
+
+    #[test]
+    fn copied_text_reaches_the_clipboard_after_its_last_part() {
+        let mut state = ShellState::new("default", None);
+        let mut pending = PendingCommandTracker::default();
+        let mut send = |text: &str, is_last| {
+            let text = text.to_owned();
+            let event = HostEvent::TextCopied { text, is_last };
+            apply_host_event(event, &mut state, &mut false, &mut pending, &mut 0)
+        };
+        let copy = |text: &str| UserEventOutcome::CopyText(text.to_owned());
+        assert_eq!(send("one ", false), UserEventOutcome::None);
+        assert_eq!(send("two", true), copy("one two"));
+        assert_eq!(send("three", true), copy("three"));
     }
 
     #[test]

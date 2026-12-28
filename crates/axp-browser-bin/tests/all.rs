@@ -5936,6 +5936,7 @@ impl axp_browser_host::EngineAdapter for RecordingViewerAdapter {
             navigation: None,
             mutation_seq: 1,
             cursor: 1,
+            copied_text: None,
         })
     }
 

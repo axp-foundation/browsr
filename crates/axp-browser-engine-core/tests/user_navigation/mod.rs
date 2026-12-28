@@ -176,6 +176,106 @@ fn typing_appends_to_the_value_and_respects_the_limits() {
     assert_eq!(value_of(&renderer, frame, "r").as_deref(), Some("keep"));
 }
 
+#[test]
+fn keys_edit_a_field_at_the_caret_that_scripts_also_see() {
+    let html = r#"<!doctype html><body><input id="a" value="held"><p id="log"></p><script>
+        const a = document.getElementById('a');
+        const log = document.getElementById('log');
+        a.addEventListener('input', () => log.textContent += a.selectionStart);
+        a.addEventListener('keydown', e => {
+            if (e.key === 'F2') a.setSelectionRange(1, 3, 'backward');
+            if (e.key === 'F3') log.textContent = [a.selectionStart, a.selectionEnd,
+                a.selectionDirection].join();
+            if (e.key === 'F4') a.value = 'new';
+        });</script></body>"#;
+    let mut renderer = CoreRenderer::new();
+    let frame = open_renderer_frame(&mut renderer, PAGE, html);
+    click(&mut renderer, frame, "a");
+    press(&mut renderer, frame, "ArrowLeft");
+    press(&mut renderer, frame, "ArrowLeft");
+    type_text(&mut renderer, frame, "l");
+    assert_eq!(value_of(&renderer, frame, "a").as_deref(), Some("helld"));
+    press(&mut renderer, frame, "Delete");
+    press(&mut renderer, frame, "Home");
+    type_text(&mut renderer, frame, "s");
+    assert_eq!(value_of(&renderer, frame, "a").as_deref(), Some("sheld"));
+    assert_eq!(log_of(&renderer, frame), "331");
+
+    press(&mut renderer, frame, "F2");
+    press(&mut renderer, frame, "F3");
+    assert_eq!(log_of(&renderer, frame), "1,3,backward");
+    type_text(&mut renderer, frame, "-");
+    assert_eq!(value_of(&renderer, frame, "a").as_deref(), Some("s-ld"));
+    press(&mut renderer, frame, "F4");
+    type_text(&mut renderer, frame, "er");
+    assert_eq!(value_of(&renderer, frame, "a").as_deref(), Some("newer"));
+}
+
+#[test]
+fn keys_edit_a_field_on_a_page_without_scripts() {
+    let html = r#"<!doctype html><body><input id="a" value="abc"><textarea id="t">one</textarea>
+        </body>"#;
+    let mut renderer = CoreRenderer::new();
+    let frame = open_renderer_frame(&mut renderer, PAGE, html);
+    click(&mut renderer, frame, "a");
+    press(&mut renderer, frame, "Home");
+    press(&mut renderer, frame, "Delete");
+    assert_eq!(value_of(&renderer, frame, "a").as_deref(), Some("bc"));
+    click(&mut renderer, frame, "t");
+    press(&mut renderer, frame, "Home");
+    type_text(&mut renderer, frame, "zero\r\n");
+    assert_eq!(
+        value_of(&renderer, frame, "t").as_deref(),
+        Some("zero\none")
+    );
+    press(&mut renderer, frame, "ArrowUp");
+    press(&mut renderer, frame, "Enter");
+    assert_eq!(
+        value_of(&renderer, frame, "t").as_deref(),
+        Some("\nzero\none")
+    );
+}
+
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn copy_and_cut_give_the_text_of_a_field_but_never_a_password() {
+    let html = r#"<!doctype html><body><input id="a" value="text"><input id="r" value="fixed" readonly>
+        <input id="p" type="password" value="secret"></body>"#;
+    let mut renderer = CoreRenderer::new();
+    let frame = open_renderer_frame(&mut renderer, PAGE, html);
+    hold(
+        &mut renderer,
+        frame,
+        WireModifiers {
+            ctrl: true,
+            ..WireModifiers::default()
+        },
+    );
+    let mut copied = |id: &str, key: &str| {
+        click(&mut renderer, frame, id);
+        press(&mut renderer, frame, "a");
+        let text = press(&mut renderer, frame, key).copied_text;
+        (text, value_of(&renderer, frame, id).unwrap_or_default())
+    };
+    let expected = |text: Option<&str>, value: &str| (text.map(str::to_owned), value.to_owned());
+    assert_eq!(copied("a", "c"), expected(Some("text"), "text"));
+    assert_eq!(copied("a", "x"), expected(Some("text"), ""));
+    assert_eq!(copied("r", "x"), expected(Some("fixed"), "fixed"));
+    assert_eq!(copied("p", "x"), expected(None, "secret"));
+}
+
+#[test]
+fn the_tab_key_selects_the_text_of_the_next_field() {
+    let html = r#"<!doctype html><body><input id="a" value="abc"><input id="b" value="old">
+        </body>"#;
+    let mut renderer = CoreRenderer::new();
+    let frame = open_renderer_frame(&mut renderer, PAGE, html);
+    click(&mut renderer, frame, "a");
+    press(&mut renderer, frame, "Tab");
+    type_text(&mut renderer, frame, "new");
+    assert_eq!(value_of(&renderer, frame, "b").as_deref(), Some("new"));
+}
+
 #[tokio::test]
 async fn a_request_from_a_click_handler_reaches_the_host() {
     let html = r#"<!doctype html><body><button id="b">x</button><script>

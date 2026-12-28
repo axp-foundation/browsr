@@ -95,4 +95,6 @@ pub struct WireInputOutcome {
     pub mutation_seq: u64,
     /// Renderer projection cursor after handling the event.
     pub cursor: u64,
+    /// Text that a copy or cut key took from a text field.
+    pub copied_text: Option<String>,
 }

@@ -190,6 +190,7 @@ impl SocketPairAdapter {
                 navigation: outcome.navigation,
                 mutation_seq: outcome.mutation_seq,
                 cursor: outcome.cursor,
+                copied_text: outcome.copied_text,
             }),
             other => Err(unexpected_or_error(other, "InputOutcome")),
         }

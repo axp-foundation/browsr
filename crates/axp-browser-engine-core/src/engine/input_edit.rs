@@ -11,7 +11,8 @@ use super::ime::{
     record_ime_sequence, try_exec_command_on_selection,
 };
 use super::input_context::{ElementRef, InputContext, bump_version, restyle_for_interaction};
-use super::input_helpers::{EditableKind, editable_kind, editable_value, limit_to_max_length};
+use super::input_helpers::{EditableKind, editable_kind, is_text_field};
+use super::text_edit::{EditOutcome, insert_text, press_key, select_field};
 
 /// Distance of one arrow key step in CSS pixels.
 const ARROW_SCROLL: f32 = 40.0;
@@ -23,12 +24,14 @@ const PAGE_SCROLL: f32 = 0.875;
 const KEY_CONTROLS: &[&str] = &["input", "textarea", "select", "button", "summary"];
 
 /// Keyboard state of one page.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct KeyState {
     /// Modifier keys that are down.
     pub(super) modifiers: WireModifiers,
     /// A listener canceled the key, so its text does not go into the page.
     drops_text: bool,
+    /// Text that the current key copied.
+    pub(super) copied_text: Option<String>,
 }
 
 impl InputContext<'_> {
@@ -36,18 +39,25 @@ impl InputContext<'_> {
         if self.frame.keys.drops_text {
             return self.outcome(false);
         }
-        let filtered: String = text.chars().filter(|ch| !ch.is_control()).collect();
-        let Some((target, kind)) = self.editable().filter(|_| !filtered.is_empty()) else {
+        let Some((target, kind)) = self.editable() else {
             return self.outcome(false);
         };
+        let keeps_lines = kind == EditableKind::FormControl && self.is_text_area(&target);
+        let filtered: String = text
+            .replace("\r\n", "\n")
+            .chars()
+            .filter(|ch| !ch.is_control() || (keeps_lines && matches!(ch, '\n' | '\t')))
+            .collect();
+        if filtered.is_empty() {
+            return self.outcome(false);
+        }
         match kind {
             EditableKind::FormControl => {
                 record_ime_sequence(self.frame, &filtered);
-                self.edit_dom(&target, |dom, slot| {
-                    let mut value = editable_value(dom, slot);
-                    value.push_str(&limit_to_max_length(dom, slot, &value, &filtered));
-                    dom.set_value(slot, value);
-                });
+                let changed = self.edit_dom(&target, |dom, slot| insert_text(dom, slot, &filtered));
+                if changed != Some(true) {
+                    return self.outcome(false);
+                }
                 bump_version(self.frame);
             }
             EditableKind::ContentEditable => {
@@ -86,17 +96,12 @@ impl InputContext<'_> {
         if prevented || navigates {
             return self.outcome(true);
         }
+        if let Some(outcome) = self.press_in_field(key, modifiers) {
+            return outcome;
+        }
         match key {
-            "Backspace" => self.edit_key("delete", |dom, slot, kind| match kind {
-                EditableKind::FormControl => {
-                    let mut value = editable_value(dom, slot);
-                    let changed = value.pop().is_some();
-                    if changed {
-                        dom.set_value(slot, value);
-                    }
-                    changed
-                }
-                EditableKind::ContentEditable => pop_char_from_contenteditable(dom, slot),
+            "Backspace" => self.edit_key("delete", |dom, slot, _| {
+                pop_char_from_contenteditable(dom, slot)
             }),
             "Delete" => self.edit_key("forwardDelete", |_, _, _| false),
             // The default action of `keypress` already submitted a form.
@@ -110,12 +115,7 @@ impl InputContext<'_> {
                     .get(slot)
                     .and_then(|n| n.tag())
                     .is_some_and(|t| t.eq_ignore_ascii_case("textarea"));
-                if is_multiline {
-                    let mut value = editable_value(dom, slot);
-                    value.push_str(&limit_to_max_length(dom, slot, &value, "\n"));
-                    dom.set_value(slot, value);
-                }
-                is_multiline
+                is_multiline && insert_text(dom, slot, "\n")
             }),
             "Tab" => self.tab(modifiers.shift),
             _ => match self.scroll_step(key, modifiers) {
@@ -158,6 +158,41 @@ impl InputContext<'_> {
             "End" => (0.0, f32::MAX),
             _ => return None,
         })
+    }
+
+    fn is_text_area(&self, target: &ElementRef) -> bool {
+        self.dom(target.child.as_ref())
+            .and_then(|dom| dom.get(target.slot)?.tag())
+            .is_some_and(|tag| tag.eq_ignore_ascii_case("textarea"))
+    }
+
+    fn is_text_field(&self, target: &ElementRef) -> bool {
+        self.dom(target.child.as_ref())
+            .and_then(|dom| dom.get_checked(target.slot, target.generation))
+            .is_some_and(is_text_field)
+    }
+
+    /// Let the focused text field use `key`. Return `None` when no field uses it.
+    fn press_in_field(&mut self, key: &str, modifiers: WireModifiers) -> Option<WireInputOutcome> {
+        let target = self.focused().filter(|target| self.is_text_field(target))?;
+        let pressed = self.edit_dom(&target, |dom, slot| press_key(dom, slot, key, modifiers))?;
+        match pressed.outcome {
+            EditOutcome::Unused => return None,
+            EditOutcome::Moved => bump_version(self.frame),
+            EditOutcome::Changed => {
+                bump_version(self.frame);
+                self.send_event(&target, "input", false);
+            }
+        }
+        self.frame.keys.copied_text = pressed.copied_text;
+        Some(self.outcome(true))
+    }
+
+    /// Select the text of the field `target`, or put the caret at its end.
+    pub(super) fn select_in_field(&mut self, target: &ElementRef, select_all: bool) {
+        if self.is_text_field(target) {
+            self.edit_dom(target, |dom, slot| select_field(dom, slot, select_all));
+        }
     }
 
     /// Return the focused element when the user can type into it.
@@ -248,6 +283,9 @@ impl InputContext<'_> {
         };
         if current.as_ref() == Some(&target) {
             return self.outcome(false);
+        }
+        if !self.is_text_area(&target) {
+            self.select_in_field(&target, true);
         }
         if !self.send(&target, UserEvent::Focus).focus_moved {
             self.set_focus(Some(&target));

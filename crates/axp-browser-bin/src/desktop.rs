@@ -2293,6 +2293,55 @@ mod tests {
         srv.abort();
     }
 
+    #[cfg(not(target_os = "macos"))]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn copied_page_text_reaches_the_window_in_parts() {
+        let text = "é\n".repeat(10_000);
+        let page = format!(
+            "<!doctype html><body style='margin:0'><textarea style='width:200px;height:100px'>\
+             {text}</textarea></body>"
+        );
+        let (base, srv) = serve_delayed_routes(Arc::new(vec![("/copy", 0, page)])).await;
+        let mut h = spawn_live_desktop_harness(&format!("{base}/copy")).await;
+        let _ = h.client.recv_frame().await.expect("first image");
+        h.client.click_at(20, 20).await.expect("click");
+        let control = ViewerInputEvent::Modifiers {
+            ctrl: true,
+            shift: false,
+            alt: false,
+            meta: false,
+        };
+        h.client.send_input(&control).await.expect("control key");
+        for key in ["a", "c"] {
+            let key = key.to_owned();
+            let event = ViewerInputEvent::KeyDown { key };
+            h.client.send_input(&event).await.expect("key");
+        }
+        let copied = tokio::time::timeout(Duration::from_secs(10), async {
+            let (mut copied, mut parts) = (String::new(), 0);
+            loop {
+                let packet = h.client.0.recv_packet().await.expect("packet");
+                if let axp_browser_present::TcpSidebandPacket::Event(
+                    axp_browser_proto::HostEvent::TextCopied { text, is_last },
+                ) = packet
+                {
+                    copied.push_str(&text);
+                    parts += 1;
+                    if is_last {
+                        break (copied, parts);
+                    }
+                }
+            }
+        });
+        let (copied, parts) = copied.await.expect("the window gets the text");
+        assert!(copied == text, "got {} bytes", copied.len());
+        assert_eq!(parts, 3);
+        let _ = h.shutdown_tx.send(true);
+        drop(h.client);
+        h.loop_task.await.expect("join").expect("session");
+        srv.abort();
+    }
+
     async fn serve_delayed_routes(
         routes: Arc<Vec<(&'static str, u64, String)>>,
     ) -> (String, tokio::task::JoinHandle<()>) {

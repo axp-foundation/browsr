@@ -5553,6 +5553,7 @@ impl EngineAdapter for EchoInputAdapter {
             navigation: nav,
             mutation_seq: 42,
             cursor: 9,
+            copied_text: None,
         })
     }
     async fn query_devtools(

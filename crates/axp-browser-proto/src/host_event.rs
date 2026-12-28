@@ -182,6 +182,13 @@ pub enum HostEvent {
         /// Requested cursor shape.
         cursor: CursorKind,
     },
+    /// The person copied text in a page. A long text comes in parts.
+    TextCopied {
+        /// Next part of the text.
+        text: String,
+        /// Whether the text is complete now.
+        is_last: bool,
+    },
 }
 
 /// Construct a [`HostEvent::StateSnapshot`] if its serialized JSON representation fits within

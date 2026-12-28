@@ -62,7 +62,6 @@ pub(crate) fn evict_doc_focus(vm: &mut Vm, doc_id: u32) {
             slot.take_if(|h| h.doc_id == Some(doc_id));
         }
     }
-    super::editing::evict_doc_input_selection(vm, doc_id);
     super::interaction::evict_doc_interaction(vm, doc_id);
 }
 

@@ -38,13 +38,12 @@ impl PageInputState {
             is_primary_accel(modifiers) && !modifiers.alt_key() && key.eq_ignore_ascii_case("v");
         out.push(modifiers_event(modifiers));
         out.push(ViewerInputEvent::KeyDown { key });
-        let text = if is_paste {
-            clipboard.get_text()
-        } else {
-            event.text.as_ref().map(ToString::to_string)
-        };
-        if let Some(text) = text {
-            push_text(&text, out);
+        if is_paste {
+            if let Some(text) = clipboard.get_text() {
+                push_pasted_text(&text, out);
+            }
+        } else if let Some(text) = &event.text {
+            push_text(text.chars().filter(|ch| !ch.is_control()), out);
         }
     }
 
@@ -86,10 +85,17 @@ pub(crate) fn modifiers_event(modifiers: ModifiersState) -> ViewerInputEvent {
     }
 }
 
-/// Split `text` without control characters into events that fit into one message.
-fn push_text(text: &str, out: &mut Vec<ViewerInputEvent>) {
+/// Send clipboard text with its line breaks and tabs. The page drops them in one-line fields.
+fn push_pasted_text(text: &str, out: &mut Vec<ViewerInputEvent>) {
+    let text = text.replace("\r\n", "\n");
+    let keeps = |ch: &char| !ch.is_control() || matches!(ch, '\n' | '\t');
+    push_text(text.chars().filter(keeps), out);
+}
+
+/// Split `text` into events that fit into one message.
+fn push_text(text: impl Iterator<Item = char>, out: &mut Vec<ViewerInputEvent>) {
     let mut chunk = String::new();
-    for ch in text.chars().filter(|ch| !ch.is_control()) {
+    for ch in text {
         if chunk.len() + ch.len_utf8() > MAX_TEXT_CHUNK_BYTES {
             out.push(ViewerInputEvent::TextInput {
                 text: std::mem::take(&mut chunk),
@@ -168,9 +174,9 @@ mod tests {
     }
 
     #[test]
-    fn long_text_is_split_and_control_characters_are_left_out() {
+    fn long_pasted_text_is_split_and_keeps_its_lines() {
         let mut out = Vec::new();
-        push_text(&format!("a\n{}", "é".repeat(3000)), &mut out);
+        push_pasted_text(&format!("a\u{7}\r\n{}", "é".repeat(3000)), &mut out);
         let texts: Vec<&str> = out
             .iter()
             .map(|e| match e {
@@ -180,7 +186,7 @@ mod tests {
             .collect();
         assert_eq!(texts.len(), 2);
         assert!(texts.iter().all(|t| t.len() <= MAX_TEXT_CHUNK_BYTES));
-        assert_eq!(texts.concat(), format!("a{}", "é".repeat(3000)));
+        assert_eq!(texts.concat(), format!("a\n{}", "é".repeat(3000)));
     }
 
     #[test]

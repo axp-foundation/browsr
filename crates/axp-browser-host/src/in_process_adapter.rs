@@ -366,6 +366,7 @@ impl EngineAdapter for InProcessTestAdapter {
             navigation: None,
             mutation_seq: frame.mutation_seq,
             cursor: frame.cursor,
+            copied_text: None,
         })
     }
 

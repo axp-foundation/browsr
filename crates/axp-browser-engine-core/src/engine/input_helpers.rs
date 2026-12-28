@@ -22,22 +22,33 @@ const OTHER_INPUTS: [&str; 10] = [
     "checkbox", "radio", "hidden", "file", "range", "color", "button", "submit", "reset", "image",
 ];
 
+/// Return whether the control has a caret. It can be read-only.
+pub(super) fn is_text_field(slot: &NodeSlot) -> bool {
+    let Some(tag) = slot.tag().filter(|_| !slot.disabled) else {
+        return false;
+    };
+    let kind = slot.attr("type").unwrap_or_default().trim();
+    tag.eq_ignore_ascii_case("textarea")
+        || (tag.eq_ignore_ascii_case("input")
+            && !OTHER_INPUTS.iter().any(|k| kind.eq_ignore_ascii_case(k)))
+}
+
 pub(super) fn editable_kind(dom: &SlabDom, slot_index: u32, slot_gen: u32) -> Option<EditableKind> {
     let slot = dom.get_checked(slot_index, slot_gen)?;
     if slot.disabled {
         return None;
     }
-    let is_input = slot
-        .tag()
-        .is_some_and(|tag| tag.eq_ignore_ascii_case("input"));
-    let is_textarea = slot
-        .tag()
-        .is_some_and(|tag| tag.eq_ignore_ascii_case("textarea"));
-    if is_input || is_textarea {
-        let kind = slot.attr("type").unwrap_or_default().trim();
-        let takes_text = is_textarea || !OTHER_INPUTS.iter().any(|k| kind.eq_ignore_ascii_case(k));
-        return (takes_text && slot.attr("readonly").is_none())
+    if is_text_field(slot) {
+        return slot
+            .attr("readonly")
+            .is_none()
             .then_some(EditableKind::FormControl);
+    }
+    if slot
+        .tag()
+        .is_some_and(|tag| tag.eq_ignore_ascii_case("input"))
+    {
+        return None;
     }
     if is_contenteditable_attr(slot) {
         return Some(EditableKind::ContentEditable);

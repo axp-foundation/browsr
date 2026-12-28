@@ -215,6 +215,7 @@ impl ShellState {
             devtools_workspace: crate::devtools_suite::DevToolsWorkspace::new(),
             permissions: PermissionQueue::new(),
             autoplay_blocked: None,
+            incoming_copy: String::new(),
             stored_permissions: Vec::new(),
             crash_reports: Vec::new(),
             report_site_category: BrokenSiteCategory::Layout,

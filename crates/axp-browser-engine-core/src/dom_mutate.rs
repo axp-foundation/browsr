@@ -4,7 +4,7 @@ use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::dom::{NO_NODE, NodeKind, NodeSlot, SlabDom};
+use crate::dom::{NO_NODE, NodeKind, NodeSlot, SlabDom, TextSelection};
 
 /// Per-DOM atomic mirror of `form_named_epoch` cloned with a fresh counter.
 pub(crate) struct SharedEpoch(Arc<AtomicU64>);
@@ -260,6 +260,20 @@ impl SlabDom {
     /// Update an `<option>` slot's dirty selected state without mutating attributes.
     ///
     /// Returns `true` when the effective `:checked` state changed.
+    /// Select a part of the text of a control. No style depends on it.
+    pub(crate) fn set_text_selection(
+        &mut self,
+        slot: u32,
+        generation: u32,
+        selection: TextSelection,
+    ) {
+        if let Some(node) = self.slots.get_mut(slot as usize).and_then(Option::as_mut)
+            && node.generation == generation
+        {
+            node.selection = Some(selection);
+        }
+    }
+
     pub(crate) fn set_dirty_selected_state(
         &mut self,
         slot_index: u32,

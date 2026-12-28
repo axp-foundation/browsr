@@ -520,6 +520,9 @@ impl SlabDom {
     /// Update the live control value of `slot_index`.
     pub fn set_value(&mut self, slot_index: u32, value: String) -> bool {
         if let Some(slot) = self.get_mut(slot_index) {
+            if slot.value.as_ref() != Some(&value) {
+                slot.selection = None;
+            }
             slot.value = Some(value);
             return true;
         }
