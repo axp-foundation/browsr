@@ -644,6 +644,7 @@ pub(super) fn resolve_frame_position(
             sticky_ctx.cb_rect,
             sticky_ctx.scrollport,
             sticky_ctx.unbounded,
+            sticky_ctx.cb_rtl,
             viewport,
         );
         abs_x += dx;

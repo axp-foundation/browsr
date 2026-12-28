@@ -123,6 +123,7 @@ pub(super) fn resolve_sticky_offset_in_parent(
     cb_rect: (f32, f32, f32, f32),
     scrollport: (f32, f32, f32, f32),
     unbounded: (bool, bool),
+    cb_rtl: bool,
     vp: Viewport,
 ) -> (f32, f32) {
     if node_style.position != Position::Sticky {
@@ -130,13 +131,12 @@ pub(super) fn resolve_sticky_offset_in_parent(
     }
     let sx = scrollport.0 + finite_or_zero(vp.scroll_x);
     let sy = scrollport.1 + finite_or_zero(vp.scroll_y);
-    let rtl = node_style.direction == Some(TextDirection::Rtl);
     let dx = super::sticky::resolve_sticky_axis(
         (node_style.left, node_style.right),
         (in_flow.0, box_size.0.max(0.0)),
         (cb_rect.0, cb_rect.2.max(0.0), unbounded.0),
         (sx, scrollport.2.max(0.0)),
-        rtl,
+        cb_rtl,
         vp,
     );
     let dy = super::sticky::resolve_sticky_axis(

@@ -41,6 +41,48 @@ pub(super) struct StickyContext {
     pub(super) scrollport: (f32, f32, f32, f32),
     pub(super) cb_rect: (f32, f32, f32, f32),
     pub(super) unbounded: (bool, bool),
+    pub(super) cb_rtl: bool,
+}
+
+fn find_scrollport_axes(
+    dom: &SlabDom,
+    parent_slot: Option<u32>,
+    styles: &StyleMap,
+    clip: Option<Rect>,
+    vp: Viewport,
+) -> (f32, f32, f32, f32) {
+    let (mut sx, mut sw) = clip
+        .filter(|c| c.width < 1.0e8)
+        .map_or((0.0, vp.width.max(0.0)), |c| (c.x, c.width.max(0.0)));
+    let (mut sy, mut sh) = clip
+        .filter(|c| c.height < 1.0e8)
+        .map_or((0.0, vp.height.max(0.0)), |c| (c.y, c.height.max(0.0)));
+    let is_scroll_axis = |o: Overflow| !matches!(o, Overflow::Visible | Overflow::Clip);
+    let (mut found_x, mut found_y) = (false, false);
+    let mut cur = parent_slot;
+    for _ in 0..256 {
+        let Some(slot) = cur else { break };
+        if let Some(ps) = styles.get(&slot) {
+            let bw = ps.border_sides.used_widths();
+            if !found_x && is_scroll_axis(ps.overflow_x) {
+                sx += bw[3].max(0.0);
+                sw = (sw - bw[3].max(0.0) - bw[1].max(0.0)).max(0.0);
+                found_x = true;
+            }
+            if !found_y && is_scroll_axis(ps.overflow_y) {
+                sy += bw[0].max(0.0);
+                sh = (sh - bw[0].max(0.0) - bw[2].max(0.0)).max(0.0);
+                found_y = true;
+            }
+            if found_x && found_y {
+                break;
+            }
+        }
+        cur = dom
+            .get(slot)
+            .and_then(|n| (n.parent != crate::dom::NO_NODE).then_some(n.parent));
+    }
+    (sx, sy, sw, sh)
 }
 
 pub(super) fn sticky_scrollport_and_cb(
@@ -52,34 +94,9 @@ pub(super) fn sticky_scrollport_and_cb(
     styles: &StyleMap,
     vp: Viewport,
 ) -> StickyContext {
-    let (mut sx, mut sw) = clip
-        .filter(|c| c.width < 1.0e8)
-        .map_or((0.0, vp.width.max(0.0)), |c| (c.x, c.width.max(0.0)));
-    let (mut sy, mut sh) = clip
-        .filter(|c| c.height < 1.0e8)
-        .map_or((0.0, vp.height.max(0.0)), |c| (c.y, c.height.max(0.0)));
-    let mut cur = parent_slot;
-    for _ in 0..256 {
-        let Some(slot) = cur else { break };
-        if let Some(ps) = styles.get(&slot)
-            && (ps.overflow_x != Overflow::Visible || ps.overflow_y != Overflow::Visible)
-        {
-            let bw = ps.border_sides.used_widths();
-            if ps.overflow_x != Overflow::Visible {
-                sx += bw[3].max(0.0);
-                sw = (sw - bw[3].max(0.0) - bw[1].max(0.0)).max(0.0);
-            }
-            if ps.overflow_y != Overflow::Visible {
-                sy += bw[0].max(0.0);
-                sh = (sh - bw[0].max(0.0) - bw[2].max(0.0)).max(0.0);
-            }
-            break;
-        }
-        cur = dom
-            .get(slot)
-            .and_then(|n| (n.parent != crate::dom::NO_NODE).then_some(n.parent));
-    }
+    let (sx, sy, sw, sh) = find_scrollport_axes(dom, parent_slot, styles, clip, vp);
     let table_cb = dom_slot.and_then(|s| enclosing_table_cb(dom, s, styles));
+    let table_is_parent = table_cb.is_some() && table_cb == parent_slot;
     let cb_slot = table_cb.or(parent_slot);
     let cb_s = cb_slot.and_then(|s| styles.get(&s));
     let is_root = cb_slot.is_some_and(|s| {
@@ -97,7 +114,8 @@ pub(super) fn sticky_scrollport_and_cb(
         )
     });
     let unb_x = is_root && cb_s.is_none_or(|p| p.width == Length::Auto);
-    let unb_y = (table_cb.is_some() || is_root) && cb_s.is_none_or(|p| p.height == Length::Auto);
+    let unb_y = ((table_cb.is_some() && !table_is_parent) || is_root)
+        && cb_s.is_none_or(|p| p.height == Length::Auto);
     let res = |len: Length, base: f32, sub: f32| {
         len.resolve_with_viewport(base, vp.width, vp.height)
             .filter(|v| v.is_finite())
@@ -116,13 +134,14 @@ pub(super) fn sticky_scrollport_and_cb(
     let cb_w = cb_s
         .and_then(|p| res(p.width, sw, h_bp))
         .unwrap_or_else(|| (sw - h_bp).max(0.0));
-    let cb_h = if table_cb.is_some() {
+    let cb_h = if table_cb.is_some() && !table_is_parent {
         cb_s.and_then(|p| res(p.height, sh, v_bp)).unwrap_or(sh)
     } else if unb_y {
         sh
     } else {
         (parent_pos.2 - v_bp).max(0.0)
     };
+    let cb_rtl = cb_s.is_some_and(|p| p.direction == Some(crate::text_shaping::TextDirection::Rtl));
     StickyContext {
         scrollport: (sx, sy, sw, sh),
         cb_rect: (
@@ -132,6 +151,7 @@ pub(super) fn sticky_scrollport_and_cb(
             cb_h,
         ),
         unbounded: (unb_x, unb_y),
+        cb_rtl,
     }
 }
 
