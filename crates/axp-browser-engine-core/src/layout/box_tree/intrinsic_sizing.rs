@@ -705,7 +705,7 @@ pub(super) fn layout_text_item(
         style.text_decoration
     };
     let raw = node.text.as_deref().unwrap_or("");
-    let text = normalize_whitespace(raw, style.white_space, false);
+    let text = normalize_whitespace(raw, style.white_space, node.kind == BoxKind::Text);
     if text.is_empty() {
         return Fragment::default();
     }
