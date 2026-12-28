@@ -1620,12 +1620,11 @@ mod tests {
                 request_id: subresources[0].request_id,
                 revalidation_etag: None,
                 request_origin: subresources[0].request_origin.clone(),
-                iframe_slot: None,
-                iframe_size: None,
                 referrer: Some(axp_browser_ipc::WireReferrer {
                     url: "https://example.test/page".to_owned(),
                     policy: String::new(),
                 }),
+                ..WireSubresourceHint::get(WireSubresourceKind::Fetch, "")
             }
         );
         let status_slot = renderer
@@ -1839,6 +1838,7 @@ mod tests {
                     url: "https://example.test/form".to_owned(),
                     policy: String::new(),
                 }),
+                blocks_files: false,
             }
         );
     }

@@ -52,6 +52,24 @@ impl SocketPairAdapter {
             .unwrap_or_else(std::sync::PoisonError::into_inner))
     }
 
+    /// Read the file at `url` that the page `frame_id` made, from `offset` on.
+    pub(super) async fn request_page_file(
+        &self,
+        frame_id: u64,
+        url: String,
+        offset: u64,
+    ) -> Result<Option<axp_browser_ipc::WirePageFilePart>, HostError> {
+        let request = HostToRenderer::ReadPageFile {
+            frame_id,
+            url,
+            offset,
+        };
+        match self.call(request).await? {
+            RendererToHost::PageFile { part } => Ok(part),
+            other => Err(unexpected_or_error(other, "PageFile")),
+        }
+    }
+
     /// Move the page `frame_id` to its own history entry `select`, and take its history steps.
     pub(super) async fn request_page_history(
         &self,

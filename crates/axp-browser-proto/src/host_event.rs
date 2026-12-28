@@ -148,6 +148,13 @@ pub enum HostEvent {
     },
     /// A download item was created or updated.
     DownloadUpdated(DownloadProgressEvent),
+    /// The person chooses where a download goes. It waits for the answer.
+    DownloadNeedsPlace {
+        /// Download identifier.
+        id: u64,
+        /// Absolute path that the browser proposes.
+        path: String,
+    },
     /// A page requested a runtime permission from the user.
     PermissionRequested {
         /// Opaque identifier correlating this prompt with a decision or cancel.

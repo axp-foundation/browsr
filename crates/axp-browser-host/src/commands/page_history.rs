@@ -50,13 +50,10 @@ pub(crate) fn take_history_news(messages: &mut Vec<WindowMessage>) -> HistoryNew
 
 /// Return the message that asks the live loop for the entry `delta` steps away.
 pub(super) fn go_message(delta: i32) -> WindowMessage {
-    WindowMessage {
-        child_frame: None,
-        source_url: None,
-        message: WireCrossProcessMessage::Window(WireWindowMessage::History(WireHistoryStep::Go {
-            delta,
-        })),
-    }
+    let step = WireHistoryStep::Go { delta };
+    WindowMessage::of_page(WireCrossProcessMessage::Window(WireWindowMessage::History(
+        step,
+    )))
 }
 
 /// Result of a request for the history steps of a page.

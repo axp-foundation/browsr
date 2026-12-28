@@ -42,6 +42,24 @@ impl EngineAdapter for SocketPairAdapter {
         self.with_windows(|windows| windows.open(tab_id, opener_tab_id, context));
     }
 
+    async fn read_page_file(
+        &self,
+        frame_id: u64,
+        child_frame: Option<u64>,
+        url: String,
+        offset: u64,
+    ) -> Result<Option<axp_browser_ipc::WirePageFilePart>, HostError> {
+        let Some(child_frame) = child_frame else {
+            return self.request_page_file(frame_id, url, offset).await;
+        };
+        let child = match self.oopif_bridge.as_ref() {
+            Some(bridge) => bridge.child_adapter(child_frame).await,
+            None => None,
+        };
+        let (adapter, remote_id) = child.ok_or(HostError::UnknownFrame(child_frame))?;
+        adapter.request_page_file(remote_id, url, offset).await
+    }
+
     async fn page_history(
         &self,
         frame_id: u64,

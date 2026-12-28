@@ -3,7 +3,10 @@
 use std::collections::HashSet;
 use std::sync::atomic::Ordering;
 
-use axp_browser_ipc::{WireSubresourceHint, WireSubresourceKind};
+use axp_browser_ipc::{
+    WireCrossProcessMessage, WireNavigation, WireSubresourceHint, WireSubresourceKind,
+    WireWindowMessage,
+};
 
 use super::adapter::SocketPairAdapter;
 use super::bench::{MAX_SUBRESOURCE_ROUNDS, TickFrameOutcome};
@@ -11,8 +14,10 @@ use super::net_bridge::{
     FetchedSubresource, build_subresource_headers, failed_document_subresource,
     failed_fetch_subresource, fetch_page_subresources_streaming,
 };
+use crate::downloads::PendingDownload;
 use crate::error::HostError;
 use crate::held_commands::PageCommands;
+use crate::window_message::WindowMessage;
 
 /// Release order for one batch of completed fetches.
 struct OrderedRelease<T> {
@@ -98,7 +103,8 @@ impl SocketPairAdapter {
         item: &FetchedSubresource,
         headers: &mut Vec<(String, String)>,
     ) -> bool {
-        if item.kind != WireSubresourceKind::Document || !(200..300).contains(&item.status) {
+        let has_document = (200..300).contains(&item.status) && item.status != 204;
+        if item.kind != WireSubresourceKind::Document || !has_document {
             return false;
         }
         if item.sandboxed {
@@ -166,6 +172,23 @@ impl SocketPairAdapter {
         false
     }
 
+    /// Hand `file`, which an `<iframe>` of the page at `base_url` loaded, to the downloads.
+    async fn hold_file(&self, frame_id: u64, base_url: &str, file: PendingDownload) {
+        let download = WireWindowMessage::Download {
+            navigation: WireNavigation::get(""),
+            name: None,
+        };
+        let commands = PageCommands {
+            windows: vec![WindowMessage {
+                source_url: Some(base_url.to_owned()),
+                file: Some(file),
+                ..WindowMessage::of_page(WireCrossProcessMessage::Window(download))
+            }],
+            ..PageCommands::default()
+        };
+        self.hold_commands(frame_id, commands).await;
+    }
+
     pub(super) async fn push_fetched_subresource(
         &self,
         frame_id: u64,
@@ -173,6 +196,9 @@ impl SocketPairAdapter {
         item: &FetchedSubresource,
     ) -> bool {
         let stream_id = self.next_stream_id.fetch_add(1, Ordering::Relaxed);
+        if let Some(file) = &item.file {
+            self.hold_file(frame_id, base_url, file.clone()).await;
+        }
         let mut headers = build_subresource_headers(item, frame_id);
         if self
             .record_and_prepare_document_headers(frame_id, base_url, item, &mut headers)
@@ -233,9 +259,10 @@ impl SocketPairAdapter {
                         false,
                     )
                 }
-                WireSubresourceKind::Document => {
-                    failed_document_subresource(hint.raw_url.clone(), 0)
-                }
+                WireSubresourceKind::Document => FetchedSubresource {
+                    iframe_slot: hint.iframe_slot,
+                    ..failed_document_subresource(hint.raw_url.clone(), 0)
+                },
                 _ => continue,
             };
             let stream_id = self.next_stream_id.fetch_add(1, Ordering::Relaxed);

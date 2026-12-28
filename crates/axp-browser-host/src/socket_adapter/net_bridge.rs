@@ -7,11 +7,12 @@ use axp_browser_ipc::{
     MAX_FRAME_BYTES, WireCredentialsMode, WireSubresourceHint, WireSubresourceKind,
 };
 use axp_browser_net::{
-    CookieJar, IpFilterPolicy, NetworkClient, NetworkClientConfig, NetworkRequest, RequestReferrer,
-    SingleFlightKey,
+    CookieJar, IpFilterPolicy, NetError, NetworkClient, NetworkClientConfig, NetworkRequest,
+    RequestReferrer, SingleFlightKey,
 };
 use http::Method;
 
+use super::iframe_file::{IframeRequest, NoResponse};
 use crate::adapter::ActionResult;
 use crate::error::HostError;
 pub(crate) use crate::socket_adapter::url_util::{
@@ -316,7 +317,8 @@ pub(super) fn normalized_fetch_method(raw: Option<&str>) -> String {
         .map_or_else(|| "GET".to_owned(), str::to_ascii_uppercase)
 }
 
-type RawSubresourceResponse = (u16, Option<String>, Vec<(String, String)>, Vec<u8>, String);
+pub(super) type RawSubresourceResponse =
+    (u16, Option<String>, Vec<(String, String)>, Vec<u8>, String);
 
 async fn send_subresource_request(
     ctx: &FetchCtx,
@@ -324,7 +326,7 @@ async fn send_subresource_request(
     resolved: &str,
     use_dedup: bool,
     timeout_ms: Option<u32>,
-) -> Result<RawSubresourceResponse, bool> {
+) -> Result<RawSubresourceResponse, Option<NetError>> {
     let fut = async {
         if use_dedup {
             let key =
@@ -352,13 +354,13 @@ async fn send_subresource_request(
                 ms.clamp(MIN_FETCH_TIMEOUT_MS, MAX_FETCH_TIMEOUT_MS),
             ));
             let Ok(res) = tokio::time::timeout(dur, fut).await else {
-                return Err(true);
+                return Err(None);
             };
             res
         }
         None => fut.await,
     };
-    result.map_err(|_| false)
+    result.map_err(Some)
 }
 
 async fn run_cors_preflight(
@@ -396,7 +398,9 @@ async fn run_cors_preflight(
         referrer: request_referrer(hint.referrer.clone()),
     };
     let (status, _, resp_headers, _, _) =
-        send_subresource_request(ctx, request, resolved, false, hint.timeout_ms).await?;
+        send_subresource_request(ctx, request, resolved, false, hint.timeout_ms)
+            .await
+            .map_err(|err| err.is_none())?;
     let include_cred = hint.credentials == WireCredentialsMode::Include;
     let ok = (200..300).contains(&status)
         && cors_origin_allowed(&resp_headers, effective_origin, include_cred)
@@ -472,7 +476,23 @@ fn drop_unknown_referrer(ctx: &FetchCtx, hint: &mut WireSubresourceHint) {
     });
 }
 
+/// Fetch the resource of `hint`. The answer names the `<iframe>` that asked, errors included.
 pub(super) async fn fetch_single_subresource(
+    ctx: FetchCtx,
+    hint: WireSubresourceHint,
+    resolved: String,
+    max_body_bytes: usize,
+) -> Option<FetchedSubresource> {
+    let (iframe_slot, iframe_size) = (hint.iframe_slot, hint.iframe_size);
+    let fetched = fetch_resource(ctx, hint, resolved, max_body_bytes).await?;
+    Some(FetchedSubresource {
+        iframe_slot,
+        iframe_size,
+        ..fetched
+    })
+}
+
+async fn fetch_resource(
     ctx: FetchCtx,
     mut hint: WireSubresourceHint,
     resolved: String,
@@ -497,11 +517,7 @@ pub(super) async fn fetch_single_subresource(
     let Ok(method) = Method::from_bytes(method_str.as_bytes()) else {
         return fail(false);
     };
-    let (req_origin, iframe_slot, iframe_size) = (
-        hint.request_origin.take(),
-        hint.iframe_slot,
-        hint.iframe_size,
-    );
+    let req_origin = hint.request_origin.take();
     let is_doc_sandboxed =
         kind == WireSubresourceKind::Document && req_origin.as_deref() == Some("null");
     drop_unknown_referrer(&ctx, &mut hint);
@@ -541,7 +557,8 @@ pub(super) async fn fetch_single_subresource(
     .await
     {
         Ok(resp) => resp,
-        Err(timed_out) => return fail(timed_out),
+        Err(NoResponse::Failed { timed_out }) => return fail(timed_out),
+        Err(NoResponse::File(file)) => return Some(NoResponse::for_iframe(raw_url, file)),
     };
     if is_fetch
         && is_cross_origin
@@ -558,7 +575,7 @@ pub(super) async fn fetch_single_subresource(
     if !is_fetch && !(200..300).contains(&status) {
         return non_ok_subresource_outcome(kind, raw_url, status);
     }
-    let mut fetched = finish_fetched_subresource(
+    Some(finish_fetched_subresource(
         request_id,
         kind,
         raw_url,
@@ -573,9 +590,7 @@ pub(super) async fn fetch_single_subresource(
         credentials,
         is_cross_origin,
         include_credentials,
-    );
-    (fetched.iframe_slot, fetched.iframe_size) = (iframe_slot, iframe_size);
-    Some(fetched)
+    ))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -589,7 +604,7 @@ async fn send_fetched_subresource(
     is_cross_origin: bool,
     is_doc_sandboxed: bool,
     effective_origin: Option<&str>,
-) -> Result<(u16, Option<String>, Vec<(String, String)>, Vec<u8>, String), bool> {
+) -> Result<RawSubresourceResponse, NoResponse> {
     let use_dedup =
         !is_fetch && method == Method::GET && hint.headers.is_empty() && hint.body.is_none();
     let timeout_ms = hint.timeout_ms;
@@ -604,7 +619,18 @@ async fn send_fetched_subresource(
         is_doc_sandboxed,
         effective_origin,
     );
-    send_subresource_request(ctx, request, resolved, use_dedup, timeout_ms).await
+    let iframe = IframeRequest::new(
+        hint.kind,
+        hint.blocks_files,
+        &request,
+        effective_origin,
+        &ctx.profile,
+    );
+    let result = send_subresource_request(ctx, request, resolved, use_dedup, timeout_ms).await;
+    match iframe {
+        Some(iframe) => iframe.check(&ctx.client, result).await,
+        None => result.map_err(NoResponse::failed),
+    }
 }
 
 async fn maybe_preflight(
@@ -701,6 +727,7 @@ fn finish_fetched_subresource(
         timed_out: false,
         iframe_slot: None,
         iframe_size: None,
+        file: None,
     }
 }
 
@@ -942,6 +969,7 @@ mod tests {
             cache_headers: Vec::new(),
             iframe_slot: None,
             iframe_size: None,
+            file: None,
         };
         let headers = build_subresource_headers(&item, 42);
         assert!(headers.contains(&("x-axp-kind".to_owned(), "fetch".to_owned())));
@@ -973,6 +1001,7 @@ mod tests {
             cache_headers: Vec::new(),
             iframe_slot: None,
             iframe_size: None,
+            file: None,
         };
         let post_headers = build_subresource_headers(&post_item, 7);
         assert!(post_headers.contains(&("x-axp-method".to_owned(), "POST".to_owned())));
@@ -995,6 +1024,7 @@ mod tests {
             cache_headers: Vec::new(),
             iframe_slot: None,
             iframe_size: None,
+            file: None,
         };
         let img_headers = build_subresource_headers(&img_item, 7);
         assert!(!img_headers.iter().any(|(k, _)| k == "x-axp-method"));
@@ -1024,6 +1054,7 @@ mod tests {
             cache_headers: Vec::new(),
             iframe_slot: None,
             iframe_size: None,
+            file: None,
         };
         let post_headers = build_subresource_headers(&post_item, 3);
         assert!(
@@ -1047,6 +1078,7 @@ mod tests {
             cache_headers: Vec::new(),
             iframe_slot: None,
             iframe_size: None,
+            file: None,
         };
         let empty_headers = build_subresource_headers(&empty_post_item, 3);
         assert!(!empty_headers.iter().any(|(k, _)| k == "x-axp-body-hash"));
@@ -1068,6 +1100,7 @@ mod tests {
             cache_headers: Vec::new(),
             iframe_slot: None,
             iframe_size: None,
+            file: None,
         };
         let get_headers = build_subresource_headers(&get_item, 3);
         assert!(!get_headers.iter().any(|(k, _)| k == "x-axp-body-hash"));
@@ -1473,6 +1506,7 @@ mod tests {
             iframe_slot: None,
             iframe_size: None,
             referrer: None,
+            blocks_files: false,
         }];
 
         let (fetched, failures) =
@@ -1609,6 +1643,7 @@ mod tests {
                 iframe_slot: None,
                 iframe_size: None,
                 referrer: None,
+                blocks_files: false,
             },
             WireSubresourceHint::get(WireSubresourceKind::Image, "/logo.png"),
             WireSubresourceHint::get(WireSubresourceKind::Fetch, "javascript:void(0)"),
@@ -1660,6 +1695,7 @@ mod tests {
                 iframe_slot: None,
                 iframe_size: None,
                 referrer: None,
+                blocks_files: false,
             },
             WireSubresourceHint::get(WireSubresourceKind::Fetch, "https://example.com/get"),
             WireSubresourceHint::get(WireSubresourceKind::Image, "https://example.com/img.png"),
@@ -1861,6 +1897,7 @@ mod tests {
                 iframe_slot: None,
                 iframe_size: None,
                 referrer: None,
+                blocks_files: false,
             },
             WireSubresourceHint {
                 kind: WireSubresourceKind::Fetch,
@@ -1876,6 +1913,7 @@ mod tests {
                 iframe_slot: None,
                 iframe_size: None,
                 referrer: None,
+                blocks_files: false,
             },
         ];
 
@@ -1929,6 +1967,7 @@ mod tests {
             iframe_slot: None,
             iframe_size: None,
             referrer: None,
+            blocks_files: false,
         }];
 
         let (fetched, failures) =
@@ -2120,6 +2159,7 @@ mod tests {
             iframe_slot: None,
             iframe_size: None,
             referrer: None,
+            blocks_files: false,
         }];
         let (fetched, failures) = fetch_page_subresources(
             &client,
@@ -2268,6 +2308,7 @@ mod tests {
                 iframe_slot: None,
                 iframe_size: None,
                 referrer: None,
+                blocks_files: false,
             },
             WireSubresourceHint {
                 kind: WireSubresourceKind::Fetch,
@@ -2283,6 +2324,7 @@ mod tests {
                 iframe_slot: None,
                 iframe_size: None,
                 referrer: None,
+                blocks_files: false,
             },
         ];
         let (fetched, failures) = fetch_page_subresources(
@@ -2492,6 +2534,7 @@ mod tests {
             iframe_slot: None,
             iframe_size: None,
             referrer: None,
+            blocks_files: false,
         };
 
         let _failures = super::fetch_page_subresources_streaming(

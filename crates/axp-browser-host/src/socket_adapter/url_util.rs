@@ -312,6 +312,7 @@ pub(crate) async fn acquire_fetch_permits(
     Some((host_permit, tab_permit))
 }
 
+#[derive(Clone)]
 pub(crate) struct FetchedSubresource {
     pub(crate) request_id: Option<u64>,
     pub(crate) kind: axp_browser_ipc::WireSubresourceKind,
@@ -329,6 +330,8 @@ pub(crate) struct FetchedSubresource {
     pub(crate) timed_out: bool,
     pub(crate) iframe_slot: Option<u32>,
     pub(crate) iframe_size: Option<(u32, u32)>,
+    /// File that an `<iframe>` loaded. The page gets no document then.
+    pub(crate) file: Option<crate::downloads::PendingDownload>,
 }
 
 pub(crate) fn failed_fetch_subresource(
@@ -356,6 +359,7 @@ pub(crate) fn failed_fetch_subresource(
         timed_out,
         iframe_slot: None,
         iframe_size: None,
+        file: None,
     }
 }
 
@@ -401,6 +405,7 @@ fn failed_typed_subresource(
         timed_out: false,
         iframe_slot: None,
         iframe_size: None,
+        file: None,
     }
 }
 
@@ -468,6 +473,9 @@ pub(crate) fn build_subresource_headers(
         && !fu.is_empty()
     {
         headers.push(("x-axp-final-url".to_owned(), fu.clone()));
+    }
+    if let Some(slot) = item.iframe_slot {
+        headers.push(("x-axp-iframe-slot".to_owned(), slot.to_string()));
     }
     if let Some(req_id) = item.request_id {
         headers.push(("x-axp-request-id".to_owned(), req_id.to_string()));

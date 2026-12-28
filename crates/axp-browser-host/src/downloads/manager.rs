@@ -1,21 +1,27 @@
 //! Asynchronous download manager streaming responses directly to `.part` files.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use axp_browser_net::{NetworkClient, extract_download_filename, sanitize_filename};
+use axp_browser_net::{
+    NetworkClient, StreamingResponse, extract_download_filename, sanitize_filename,
+    with_type_extension,
+};
 use axp_browser_proto::{DownloadProgressEvent, DownloadState, HostEvent};
 use tokio::sync::{Mutex, Semaphore, mpsc, watch};
 
 use super::fs::{
-    allocate_unique_part_path, ensure_download_dir_safe, remove_part_file_if_present,
-    resolve_default_download_dir, verify_path_not_symlink,
+    allocate_unique_part_path, check_chosen_path, ensure_download_dir_safe,
+    remove_part_file_if_present, reserve_part_path, resolve_default_download_dir,
+    verify_path_not_symlink,
 };
+use super::request::{DownloadRequest, RequestContext};
 use super::store::{DownloadStore, StoredDownload};
 use super::worker::run_download_task;
 use crate::error::HostError;
+use crate::profile_registry::ProfileRegistry;
 
 /// Default maximum permitted size for a single download (4 GiB).
 pub const DEFAULT_MAX_DOWNLOAD_BYTES: u64 = 4 * 1024 * 1024 * 1024;
@@ -57,12 +63,16 @@ pub(super) struct DownloadEntry {
     pub(super) record: StoredDownload,
     pub(super) speed_bps: u64,
     pub(super) has_suggested_filename: bool,
+    pub(super) context: RequestContext,
+    /// Answer for the first attempt.
+    pub(super) answer: Option<StreamingResponse>,
+    /// Place that the person chooses. `None` means that nobody asks.
+    pub(super) place: Option<watch::Sender<Option<PathBuf>>>,
     control_tx: watch::Sender<ControlSignal>,
 }
 
 pub(super) struct TaskContext {
     pub(super) id: u64,
-    pub(super) download_dir: PathBuf,
     pub(super) max_download_bytes: u64,
     pub(super) store: Arc<DownloadStore>,
     pub(super) client: Arc<NetworkClient>,
@@ -70,6 +80,7 @@ pub(super) struct TaskContext {
     pub(super) semaphore: Arc<Semaphore>,
     pub(super) entries: Arc<Mutex<BTreeMap<u64, DownloadEntry>>>,
     pub(super) control_rx: watch::Receiver<ControlSignal>,
+    pub(super) profiles: Option<Arc<ProfileRegistry>>,
 }
 
 /// Manages concurrent streaming downloads with pause/resume, throttling, and `redb` persistence.
@@ -79,7 +90,12 @@ pub struct DownloadManager {
     client: Arc<NetworkClient>,
     event_tx: mpsc::Sender<HostEvent>,
     semaphore: Arc<Semaphore>,
+    /// Permits that `semaphore` has now.
+    permits: usize,
+    /// Directory for the next downloads.
+    download_dir: PathBuf,
     entries: Arc<Mutex<BTreeMap<u64, DownloadEntry>>>,
+    profiles: Option<Arc<ProfileRegistry>>,
 }
 
 impl DownloadManager {
@@ -111,19 +127,64 @@ impl DownloadManager {
                         record,
                         speed_bps: 0,
                         has_suggested_filename: false,
+                        context: RequestContext::default(),
+                        answer: None,
+                        place: None,
                         control_tx,
                     },
                 );
             }
         }
         Self {
+            download_dir: config.download_dir.clone(),
+            permits,
             config,
             store: Arc::new(store),
             client,
             event_tx,
             semaphore: Arc::new(Semaphore::new(permits)),
             entries: Arc::new(Mutex::new(initial_entries)),
+            profiles: None,
         }
+    }
+
+    /// Send the cookies of the profiles in `profiles` with every request.
+    #[must_use]
+    pub fn with_profiles(mut self, profiles: Option<Arc<ProfileRegistry>>) -> Self {
+        self.profiles = profiles;
+        self
+    }
+
+    /// Use the config of the person for the next downloads.
+    ///
+    /// Without a usable `dir`, files go to the directory that this manager started with.
+    pub fn apply_config(&mut self, dir: Option<&str>, max_concurrent: u8) {
+        self.download_dir = dir
+            .map(|dir| PathBuf::from(dir.trim()))
+            .filter(|dir| dir.is_absolute())
+            .unwrap_or_else(|| self.config.download_dir.clone());
+        let wanted =
+            usize::from(max_concurrent.clamp(MIN_CONCURRENT_DOWNLOADS, MAX_CONCURRENT_DOWNLOADS));
+        if wanted > self.permits {
+            self.semaphore.add_permits(wanted - self.permits);
+            self.permits = wanted;
+        } else {
+            // Permits in use stay until a later call finds them free.
+            self.permits -= self.semaphore.forget_permits(self.permits - wanted);
+        }
+    }
+
+    /// Put the download `id`, which waits for its place, at `dest`. A file there is replaced.
+    pub async fn place(&self, id: u64, dest: PathBuf) -> Result<(), HostError> {
+        let dest =
+            spawn_blocking_res(move || check_chosen_path(&dest).map(|_| dest.clone())).await?;
+        let entries = self.entries.lock().await;
+        let entry = entries.get(&id).ok_or_else(|| unknown_id(id))?;
+        let place = entry.place.as_ref().ok_or_else(|| {
+            HostError::InvalidInput(format!("download {id} does not wait for a place"))
+        })?;
+        place.send_replace(Some(dest));
+        Ok(())
     }
 
     /// Start a new streaming download from `url` and return its assigned identifier.
@@ -132,13 +193,46 @@ impl DownloadManager {
         url: &str,
         suggested_filename: Option<&str>,
     ) -> Result<u64, HostError> {
-        validate_download_url(url)?;
-        let dir = self.config.download_dir.clone();
-        let filename = resolve_initial_filename(url, suggested_filename);
+        self.start(DownloadRequest {
+            filename: suggested_filename.map(str::to_owned),
+            ..DownloadRequest::get(url)
+        })
+        .await
+    }
+
+    /// Start `request` and return the identifier of the download.
+    pub async fn start(&self, request: DownloadRequest) -> Result<u64, HostError> {
+        let DownloadRequest {
+            url,
+            filename: chosen_name,
+            proposed_name,
+            destination,
+            asks_place,
+            profile_id,
+            referrer,
+            initiator_origin,
+            answer,
+            is_one_time,
+        } = request;
+        if !is_one_time {
+            validate_download_url(&url)?;
+        }
+        // An answer that is already here gave its name already.
+        let has_suggested_filename =
+            chosen_name.is_some() || destination.is_some() || answer.is_some();
+        let filename = initial_filename(
+            &url,
+            chosen_name.as_deref().or(proposed_name.as_deref()),
+            answer.as_ref(),
+        );
+        let dir = self.download_dir.clone();
         let alloc_name = filename.clone();
-        let (dest_path, part_path) = spawn_blocking_res(move || {
-            ensure_download_dir_safe(&dir)?;
-            allocate_unique_part_path(&dir, &alloc_name)
+        let (dest_path, part_path) = spawn_blocking_res(move || match destination {
+            Some(dest) => reserve_part_path(&dest).map(|part| (dest, part)),
+            None => {
+                ensure_download_dir_safe(&dir)?;
+                allocate_unique_part_path(&dir, &alloc_name)
+            }
         })
         .await?;
         let now_ms = now_epoch_ms();
@@ -149,7 +243,7 @@ impl DownloadManager {
             .to_owned();
         let record = StoredDownload {
             id: 0,
-            url: url.to_owned(),
+            url,
             final_url: None,
             filename: display_name,
             dest_path: dest_path.display().to_string(),
@@ -161,6 +255,8 @@ impl DownloadManager {
             state: DownloadState::Queued,
             created_at_ms: now_ms,
             updated_at_ms: now_ms,
+            profile_id,
+            is_one_time,
         };
         let record = persist_insert_new(&self.store, record).await?;
         let id = record.id;
@@ -171,7 +267,13 @@ impl DownloadManager {
             DownloadEntry {
                 record,
                 speed_bps: 0,
-                has_suggested_filename: suggested_filename.is_some(),
+                has_suggested_filename,
+                context: RequestContext {
+                    referrer,
+                    initiator_origin,
+                },
+                answer,
+                place: asks_place.then(|| watch::channel(None).0),
                 control_tx,
             },
         );
@@ -212,6 +314,11 @@ impl DownloadManager {
         let Some((dest_path, part_path)) = ({
             let entries = self.entries.lock().await;
             let e = entries.get(&id).ok_or_else(|| unknown_id(id))?;
+            if e.record.is_one_time {
+                return Err(HostError::InvalidInput(format!(
+                    "download {id} came from a page that made the file; start it in the page again"
+                )));
+            }
             can_restart_state(&e.record.state, id, is_retry)?.then(|| {
                 (
                     PathBuf::from(&e.record.dest_path),
@@ -311,7 +418,6 @@ impl DownloadManager {
     fn spawn_task(&self, id: u64, control_rx: watch::Receiver<ControlSignal>) {
         let ctx = TaskContext {
             id,
-            download_dir: self.config.download_dir.clone(),
             max_download_bytes: self.config.max_download_bytes,
             store: Arc::clone(&self.store),
             client: Arc::clone(&self.client),
@@ -319,6 +425,7 @@ impl DownloadManager {
             semaphore: Arc::clone(&self.semaphore),
             entries: Arc::clone(&self.entries),
             control_rx,
+            profiles: self.profiles.clone(),
         };
         let _handle = tokio::spawn(run_download_task(ctx));
     }
@@ -347,13 +454,16 @@ fn can_restart_state(state: &DownloadState, id: u64, is_retry: bool) -> Result<b
     }
 }
 
-fn resolve_initial_filename(url: &str, suggested_filename: Option<&str>) -> String {
-    if let Some(suggested) = suggested_filename
-        && let Ok(clean) = sanitize_filename(suggested)
-    {
-        return clean;
-    }
-    extract_download_filename(None, url)
+/// Return the name of a new file: `wanted`, else the one of its answer or address.
+fn initial_filename(url: &str, wanted: Option<&str>, answer: Option<&StreamingResponse>) -> String {
+    let content_type = answer.and_then(|answer| answer.header("content-type"));
+    let name = wanted
+        .and_then(|name| sanitize_filename(name).ok())
+        .unwrap_or_else(|| {
+            let header = answer.and_then(|answer| answer.header("content-disposition"));
+            extract_download_filename(header, url)
+        });
+    with_type_extension(&name, content_type)
 }
 
 fn validate_download_url(raw: &str) -> Result<(), HostError> {
@@ -419,6 +529,13 @@ pub(super) async fn emit_state_event(tx: &mpsc::Sender<HostEvent>, event: Downlo
     .await;
 }
 
+/// Ask the person where the download `id` goes. `path` is the proposal.
+pub(super) async fn emit_place_question(tx: &mpsc::Sender<HostEvent>, id: u64, path: &Path) {
+    let path = path.display().to_string();
+    let question = tx.send(HostEvent::DownloadNeedsPlace { id, path });
+    let _ = tokio::time::timeout(STATE_EVENT_SEND_TIMEOUT, question).await;
+}
+
 pub(super) fn now_epoch_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -429,7 +546,6 @@ pub(super) fn now_epoch_ms() -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Instant;
 
@@ -457,6 +573,161 @@ mod tests {
             ..NetworkClientConfig::default()
         };
         Arc::new(NetworkClient::new(cfg).expect("loopback client"))
+    }
+
+    #[tokio::test]
+    async fn a_file_that_a_page_made_is_not_fetched_again() {
+        let dir = temp_dir("one-time");
+        let (event_tx, _events) = mpsc::channel(64);
+        let config = DownloadManagerConfig {
+            download_dir: dir.clone(),
+            ..DownloadManagerConfig::default()
+        };
+        let store = DownloadStore::in_memory().expect("store");
+        let manager = DownloadManager::new(config, store, loopback_client(), event_tx);
+        let (parts, received) = mpsc::channel(2);
+        parts.send(Ok("half".into())).await.expect("part");
+        parts
+            .send(Err("the page is gone".to_owned()))
+            .await
+            .expect("part");
+        let url = "blob:https://a.example/1";
+        let request = DownloadRequest {
+            answer: Some(StreamingResponse::from_parts(
+                url.to_owned(),
+                vec![("content-type".to_owned(), "image/png".to_owned())],
+                8,
+                received,
+            )),
+            is_one_time: true,
+            ..DownloadRequest::get(url)
+        };
+        let id = manager.start(request).await.expect("start");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut state = DownloadState::Queued;
+        while !matches!(state, DownloadState::Failed { .. }) && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            state = manager.list().await[0].state.clone();
+        }
+        assert!(matches!(state, DownloadState::Failed { .. }), "{state:?}");
+        assert!(manager.retry(id).await.is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn made_by_a_page(body: &'static str) -> DownloadRequest {
+        let url = "blob:https://a.example/2".to_owned();
+        let headers = vec![("content-type".to_owned(), "text/plain".to_owned())];
+        DownloadRequest {
+            answer: Some(StreamingResponse::from_bytes(
+                url.clone(),
+                headers,
+                body.into(),
+            )),
+            proposed_name: Some("note.txt".to_owned()),
+            is_one_time: true,
+            ..DownloadRequest::get(url)
+        }
+    }
+
+    async fn next_question(events: &mut mpsc::Receiver<HostEvent>) -> (u64, String) {
+        let wait = async {
+            loop {
+                let event = events.recv().await.expect("event");
+                if let HostEvent::DownloadNeedsPlace { id, path } = event {
+                    return (id, path);
+                }
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(10), wait)
+            .await
+            .expect("question")
+    }
+
+    async fn finished(manager: &DownloadManager, id: u64) -> DownloadProgressEvent {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let files = manager.list().await;
+            let file = files.iter().find(|file| file.id == id).expect("download");
+            let is_active = matches!(
+                file.state,
+                DownloadState::Queued | DownloadState::InProgress
+            );
+            if !is_active || Instant::now() > deadline {
+                return file.clone();
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn the_person_chooses_the_place_while_the_file_arrives() {
+        let dir = temp_dir("place");
+        let (event_tx, mut events) = mpsc::channel(64);
+        let config = DownloadManagerConfig {
+            download_dir: dir.join("usual"),
+            ..DownloadManagerConfig::default()
+        };
+        let store = DownloadStore::in_memory().expect("store");
+        let manager = DownloadManager::new(config, store, loopback_client(), event_tx);
+        let asks = |body| DownloadRequest {
+            asks_place: true,
+            ..made_by_a_page(body)
+        };
+        let id = manager.start(asks("one")).await.expect("start");
+        let (asked, proposed) = next_question(&mut events).await;
+        assert_eq!(asked, id);
+        assert_eq!(proposed, dir.join("usual/note.txt").display().to_string());
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!dir.join("usual/note.txt").exists(), "nobody answered yet");
+        assert!(manager.place(id, dir.join("no/x")).await.is_err());
+        std::fs::write(dir.join("mine.txt"), "old").expect("old file");
+        manager
+            .place(id, dir.join("mine.txt"))
+            .await
+            .expect("place");
+        let file = finished(&manager, id).await;
+        assert_eq!(file.state, DownloadState::Completed);
+        assert_eq!(file.filename, "mine.txt");
+        let saved = std::fs::read_to_string(dir.join("mine.txt")).expect("file");
+        assert_eq!(saved, "one");
+
+        let id = manager.start(asks("two")).await.expect("start");
+        let _ = next_question(&mut events).await;
+        manager.cancel(id).await.expect("cancel");
+        assert_eq!(finished(&manager, id).await.state, DownloadState::Canceled);
+        let left = std::fs::read_dir(dir.join("usual")).expect("directory");
+        assert_eq!(left.count(), 0, "a canceled file leaves nothing");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn the_config_of_the_person_applies_to_the_next_download() {
+        let dir = temp_dir("config");
+        let (event_tx, _events) = mpsc::channel(64);
+        let config = DownloadManagerConfig {
+            download_dir: dir.join("usual"),
+            ..DownloadManagerConfig::default()
+        };
+        let store = DownloadStore::in_memory().expect("store");
+        let mut manager = DownloadManager::new(config, store, loopback_client(), event_tx);
+        let other = dir.join("other").display().to_string();
+        for (chosen, expected) in [
+            (Some(other.as_str()), "other"),
+            (None, "usual"),
+            (Some("relative"), "usual"),
+        ] {
+            manager.apply_config(chosen, 8);
+            let id = manager.start(made_by_a_page("x")).await.expect("start");
+            let file = finished(&manager, id).await;
+            assert!(Path::new(&file.dest_path).starts_with(dir.join(expected)));
+        }
+        assert_eq!(manager.semaphore.available_permits(), 8);
+        let in_use = Arc::clone(&manager.semaphore).acquire_many_owned(8).await;
+        manager.apply_config(None, 2);
+        drop(in_use);
+        manager.apply_config(None, 2);
+        assert_eq!(manager.semaphore.available_permits(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn deterministic_payload(len: usize) -> Vec<u8> {
@@ -752,7 +1023,7 @@ mod tests {
             Some("invoice.pdf")
         );
         assert_eq!(std::fs::read(&done.dest_path).expect("read saved"), payload);
-        assert!(!dir.join("download.part").exists());
+        assert!(!dir.join("Unfinished download.part").exists());
 
         server.await.expect("server");
         let _ = std::fs::remove_dir_all(&dir);

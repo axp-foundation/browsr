@@ -96,7 +96,7 @@ pub struct NetworkRequest {
     pub cookie_context: Option<(String, String)>,
     /// Optional initiating origin for evaluating CORS response headers and stripping `Set-Cookie`.
     pub cors_request_origin: Option<String>,
-    /// Set for the document of a tab. [`crate::NetworkClient::send_stream`] ignores it.
+    /// Set for the document of a tab, and for a file that the person saves.
     pub top_level: Option<TopLevelNavigation>,
     /// Page that asks. The client computes the `Referer` header again for every redirect.
     pub referrer: Option<RequestReferrer>,

@@ -1049,9 +1049,20 @@ mod tests {
             .expect("#f");
         assert_eq!(
             f_slot.attr("src"),
-            Some("https://site-a.example/child2"),
-            "iframe src must be updated to target URL"
+            Some("https://site-a.example/child1"),
+            "`src` keeps its value"
         );
+        let urls: Vec<&str> = outcome
+            .outbound_agent_messages
+            .iter()
+            .filter_map(|message| match message {
+                crate::engine::CrossAgentMessage::Navigate { navigation, .. } => {
+                    Some(navigation.url.as_str())
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(urls, ["https://site-a.example/child2"]);
     }
 
     #[test]

@@ -2688,6 +2688,7 @@ fn build_browser_runtime_with_options_uses_supplied_ledger_and_transfer_root() -
         mcp_edge: false,
         mcp_bootstrap_token: None,
         allow_loopback_downloads: false,
+        download_dir: None,
         capture_permit_gate: None,
         chrome_frame_renderer: None,
         redact_chrome_sensitive_rects: true,

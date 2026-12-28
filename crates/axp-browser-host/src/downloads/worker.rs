@@ -2,25 +2,28 @@
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use axp_browser_net::{
-    ByteRangeSpec, NetworkRequest, StreamingResponse, extract_download_filename,
-    format_if_range_header, parse_response_content_range,
+    ByteRangeSpec, NetworkClient, NetworkRequest, StreamingResponse, extract_download_filename,
+    format_if_range_header, parse_response_content_range, with_type_extension,
 };
 use axp_browser_proto::{DownloadProgressEvent, DownloadState, HostEvent};
 use tokio::sync::{mpsc, watch};
 
 use super::fs::{
-    allocate_unique_part_path, apply_best_effort_quarantine, open_part_file, part_file_len,
-    remove_part_file_if_present, verify_path_not_symlink,
+    allocate_unique_part_path, apply_best_effort_quarantine, move_file, open_part_file,
+    part_file_len, remove_part_file_if_present, split_stem_and_ext, verify_path_not_symlink,
 };
 use super::manager::{
-    ControlSignal, TaskContext, emit_state_event, now_epoch_ms, persist_upsert, remove_part_async,
-    spawn_blocking_res,
+    ControlSignal, TaskContext, emit_place_question, emit_state_event, now_epoch_ms,
+    persist_upsert, remove_part_async, spawn_blocking_res,
 };
+use super::request::RequestContext;
 use super::store::StoredDownload;
 use crate::error::HostError;
+use crate::profile_registry::ProfileRegistry;
 
 const MAX_WRITE_CHUNK_BYTES: usize = 64 * 1024;
 const EVENT_THROTTLE_INTERVAL: Duration = Duration::from_millis(100);
@@ -42,15 +45,15 @@ pub(super) async fn run_download_task(mut ctx: TaskContext) {
     if current != ControlSignal::Run {
         return handle_stop_signal(&ctx, current, None, None).await;
     }
-    let Some((record, has_suggested)) = ctx
-        .entries
-        .lock()
-        .await
-        .get(&ctx.id)
-        .map(|e| (e.record.clone(), e.has_suggested_filename))
-    else {
+    let Some(attempt) = ctx.entries.lock().await.get_mut(&ctx.id).map(|e| Attempt {
+        record: e.record.clone(),
+        has_suggested: e.has_suggested_filename,
+        context: e.context.clone(),
+        answer: e.answer.take(),
+    }) else {
         return;
     };
+    let record = &attempt.record;
     let (dest_path, part_path) = (
         PathBuf::from(&record.dest_path),
         PathBuf::from(&record.part_path),
@@ -70,16 +73,21 @@ pub(super) async fn run_download_task(mut ctx: TaskContext) {
     } else {
         0
     };
-    let request = build_download_request(&record, resume_offset);
+    let mut request = attempt
+        .context
+        .clone()
+        .request(&record.url, record.profile_id.clone());
+    push_resume_headers(&mut request, record, resume_offset);
     set_state_and_persist(&ctx, DownloadState::InProgress, resume_offset).await;
+    let (client, profiles) = (Arc::clone(&ctx.client), ctx.profiles.clone());
     let resp = tokio::select! {
         biased;
         changed = wait_for_stop(&mut ctx.control_rx) => {
             return handle_stop_signal(&ctx, changed, Some(resume_offset), None).await;
         }
-        res = ctx.client.send_stream(&request) => match res {
+        res = open_answer(&client, profiles.as_deref(), attempt.answer, request) => match res {
             Ok(r) => r,
-            Err(err) => return fail_download(&ctx, err.to_string(), false).await,
+            Err(err) => return fail_download(&ctx, err, false).await,
         }
     };
     stream_response_to_part(
@@ -89,9 +97,44 @@ pub(super) async fn run_download_task(mut ctx: TaskContext) {
         part_path,
         resume_offset,
         &record.url,
-        has_suggested,
+        attempt.has_suggested,
     )
     .await;
+}
+
+/// What one attempt of a download starts from.
+struct Attempt {
+    record: StoredDownload,
+    has_suggested: bool,
+    context: RequestContext,
+    answer: Option<StreamingResponse>,
+}
+
+/// Return `answer`, or send `request` with the cookies of its profile.
+async fn open_answer(
+    client: &NetworkClient,
+    profiles: Option<&ProfileRegistry>,
+    answer: Option<StreamingResponse>,
+    mut request: NetworkRequest,
+) -> Result<StreamingResponse, String> {
+    if let Some(answer) = answer {
+        return Ok(answer);
+    }
+    let mut client = client.clone();
+    if let Some(profiles) = profiles
+        && let Some((wanted, _)) = request.cookie_context.take()
+    {
+        let profile = profiles
+            .get_or_open(&wanted)
+            .map_err(|err| err.to_string())?;
+        client = client.with_cookie_jar(Arc::clone(&profile.cookie_jar));
+        let owner = client.attached_cookie_profile().unwrap_or(wanted);
+        request.cookie_context = Some((owner, String::new()));
+    }
+    client
+        .send_stream(&request)
+        .await
+        .map_err(|err| err.to_string())
 }
 
 #[derive(Clone)]
@@ -101,6 +144,7 @@ struct StreamMeta {
     etag: Option<String>,
     last_modified: Option<String>,
     content_disposition: Option<String>,
+    content_type: Option<String>,
     final_url: String,
     truncate: bool,
 }
@@ -122,6 +166,7 @@ fn inspect_response_meta(
     let etag = resp.header("etag").map(str::to_owned);
     let last_modified = resp.header("last-modified").map(str::to_owned);
     let content_disposition = resp.header("content-disposition").map(str::to_owned);
+    let content_type = resp.header("content-type").map(str::to_owned);
     let final_url = resp.final_url().to_owned();
     let (offset, total_bytes, truncate) = if status == 206 && resume_offset > 0 {
         let cr = parse_response_content_range(resp.headers())
@@ -155,9 +200,22 @@ fn inspect_response_meta(
         etag,
         last_modified,
         content_disposition,
+        content_type,
         final_url,
         truncate,
     })
+}
+
+/// Return whether `current` is `wanted`, also with the number that a second file gets.
+fn is_copy_of(current: &str, wanted: &str) -> bool {
+    let (stem, ending) = split_stem_and_ext(wanted);
+    current == wanted
+        || current
+            .strip_prefix(stem)
+            .and_then(|rest| rest.strip_suffix(ending))
+            .and_then(|rest| rest.strip_prefix(" ("))
+            .and_then(|rest| rest.strip_suffix(')'))
+            .is_some_and(|number| number.bytes().all(|byte| byte.is_ascii_digit()))
 }
 
 async fn maybe_apply_content_disposition_path(
@@ -172,26 +230,24 @@ async fn maybe_apply_content_disposition_path(
     if has_suggested_filename || resume_offset != 0 || !meta.truncate {
         return Ok(());
     }
-    let Some(cd) = meta.content_disposition.as_deref() else {
-        return Ok(());
+    let current = dest_path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default();
+    let wanted = match meta.content_disposition.as_deref() {
+        Some(header) => extract_download_filename(Some(header), request_url),
+        None => current.to_owned(),
     };
-    let cd_filename = extract_download_filename(Some(cd), request_url);
-    if cd_filename == extract_download_filename(None, request_url) {
+    let cd_filename = with_type_extension(&wanted, meta.content_type.as_deref());
+    if is_copy_of(current, &cd_filename) {
         return Ok(());
     }
-    let (dir, old_part, name) = (
-        ctx.download_dir.clone(),
-        part_path.clone(),
-        cd_filename.clone(),
-    );
+    let (old_part, name) = (part_path.clone(), cd_filename.clone());
     let (new_dest, new_part) = spawn_blocking_res(move || {
-        let (new_dest, new_part) = allocate_unique_part_path(&dir, &name)?;
-        if new_dest.parent() != new_part.parent() || new_dest.parent() != old_part.parent() {
-            remove_part_file_if_present(&new_part);
-            return Err(HostError::Storage(
-                "download destination directory mismatch".to_owned(),
-            ));
-        }
+        let dir = old_part
+            .parent()
+            .ok_or_else(|| HostError::Storage("the download has no directory".to_owned()))?;
+        let (new_dest, new_part) = allocate_unique_part_path(dir, &name)?;
         remove_part_file_if_present(&old_part);
         Ok((new_dest, new_part))
     })
@@ -301,6 +357,7 @@ async fn stream_response_to_part(
     {
         return fail_download(ctx, err.to_string(), false).await;
     }
+    ask_place(ctx, &dest_path).await;
     let open_path = part_path.clone();
     let truncate = meta.truncate;
     let file = match spawn_blocking_res(move || open_part_file(&open_path, truncate)).await {
@@ -314,7 +371,66 @@ async fn stream_response_to_part(
     else {
         return;
     };
+    match chosen_place(ctx).await {
+        Ok(None) => {}
+        Ok(Some(place)) => {
+            if let Some(entry) = ctx.entries.lock().await.get_mut(&ctx.id) {
+                entry.record.dest_path = place.display().to_string();
+                if let Some(name) = place.file_name() {
+                    entry.record.filename = name.to_string_lossy().into_owned();
+                }
+            }
+            dest_path = place;
+        }
+        Err(Canceled) => {
+            flush_and_drop_file(file).await;
+            let signal = ControlSignal::Cancel;
+            return handle_stop_signal(ctx, signal, Some(next_offset), Some(&meta)).await;
+        }
+    }
     finalize_completed_download(ctx, file, &dest_path, &part_path, next_offset, &meta).await;
+}
+
+/// The person canceled a download that waited for its place.
+struct Canceled;
+
+/// Ask where the file goes when nobody answered that yet.
+async fn ask_place(ctx: &TaskContext, proposed: &Path) {
+    let waits = ctx.entries.lock().await.get(&ctx.id).is_some_and(|entry| {
+        let place = entry.place.as_ref();
+        place.is_some_and(|place| place.borrow().is_none())
+    });
+    if waits {
+        emit_place_question(&ctx.event_tx, ctx.id, proposed).await;
+    }
+}
+
+/// Wait for the place that the person chooses. `None` means that nobody asked.
+async fn chosen_place(ctx: &mut TaskContext) -> Result<Option<PathBuf>, Canceled> {
+    let place = {
+        let entries = ctx.entries.lock().await;
+        let place = entries.get(&ctx.id).and_then(|entry| entry.place.as_ref());
+        place.map(watch::Sender::subscribe)
+    };
+    let Some(mut place) = place else {
+        return Ok(None);
+    };
+    loop {
+        if *ctx.control_rx.borrow_and_update() == ControlSignal::Cancel {
+            return Err(Canceled);
+        }
+        if let Some(path) = place.borrow_and_update().clone() {
+            return Ok(Some(path));
+        }
+        // The file is complete, so a pause has nothing to stop.
+        let changed = tokio::select! {
+            changed = ctx.control_rx.changed() => changed,
+            changed = place.changed() => changed,
+        };
+        if changed.is_err() {
+            return Err(Canceled);
+        }
+    }
 }
 
 async fn pump_download_chunks(
@@ -475,7 +591,7 @@ async fn finalize_completed_download(
         drop(file);
         let _ = verify_path_not_symlink(&dest)?;
         let _ = verify_path_not_symlink(&part)?;
-        std::fs::rename(&part, &dest).map_err(|err| {
+        move_file(&part, &dest).map_err(|err| {
             HostError::Storage(format!("failed to finalize download file: {err}"))
         })?;
         apply_best_effort_quarantine(&dest, &final_url);
@@ -604,23 +720,21 @@ async fn update_progress_metadata(
     Some(entry.record.clone())
 }
 
-fn build_download_request(record: &StoredDownload, resume_offset: u64) -> NetworkRequest {
-    let mut req = NetworkRequest::get(&record.url);
-    if resume_offset > 0 {
-        req.headers.push(
-            ByteRangeSpec::Explicit {
-                start: resume_offset,
-                end: None,
-            }
-            .to_header(),
-        );
-        if let Some(validator) = record.etag.as_deref().or(record.last_modified.as_deref())
-            && let Ok(if_range) = format_if_range_header(validator)
-        {
-            req.headers.push(if_range);
-        }
+/// Ask for the part of the file after `resume_offset`.
+fn push_resume_headers(req: &mut NetworkRequest, record: &StoredDownload, resume_offset: u64) {
+    if resume_offset == 0 {
+        return;
     }
-    req
+    let range = ByteRangeSpec::Explicit {
+        start: resume_offset,
+        end: None,
+    };
+    req.headers.push(range.to_header());
+    if let Some(validator) = record.etag.as_deref().or(record.last_modified.as_deref())
+        && let Ok(if_range) = format_if_range_header(validator)
+    {
+        req.headers.push(if_range);
+    }
 }
 
 fn emit_progress_event(tx: &mpsc::Sender<HostEvent>, event: DownloadProgressEvent) {

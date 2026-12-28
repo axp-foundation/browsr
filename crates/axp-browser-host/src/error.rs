@@ -133,6 +133,17 @@ pub enum HostError {
         message: String,
     },
 
+    /// The address leads to a file instead of a page.
+    #[error("the address is a file to save, not a page")]
+    Attachment(crate::downloads::PendingDownload),
+
+    /// The browser saves the file at the address, and the tab keeps its page.
+    #[error("the address is a file, so the browser saves it as download {id}")]
+    BecameDownload {
+        /// Identifier of the download.
+        id: u64,
+    },
+
     /// The page answers a form, so loading it again sends the form again.
     #[error("loading this page sends its form again")]
     FormResend {

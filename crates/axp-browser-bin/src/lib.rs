@@ -69,7 +69,7 @@ pub use cli::{
 #[cfg(feature = "desktop")]
 pub use desktop::run_desktop;
 #[cfg(feature = "desktop")]
-pub use desktop_downloads::{DesktopDownloads, maybe_intercept_navigation_download};
+pub use desktop_downloads::DesktopDownloads;
 #[cfg(feature = "desktop")]
 pub use desktop_permissions::handle_permission_control;
 #[cfg(feature = "desktop")]

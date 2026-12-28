@@ -17,10 +17,10 @@ use crate::js::fetch_response::ResponseBlobData;
 
 /// Maximum number of live `blob:` object URLs stored in one realm.
 const MAX_BLOB_URLS: usize = 2_048;
-/// Aggregate byte quota for all live `blob:` object URLs in one realm (`128 MiB`).
+/// Aggregate byte quota for all live `blob:` object URLs in one realm.
 const MAX_BLOB_TOTAL_BYTES: usize = 256 * 1024 * 1024;
-/// Maximum byte size assembled inside a single `Blob` constructor call (`16 MiB`).
-const MAX_BLOB_BYTES: usize = 16 * 1024 * 1024;
+/// Maximum byte size assembled inside a single `Blob` constructor call.
+const MAX_BLOB_BYTES: usize = MAX_BLOB_TOTAL_BYTES;
 
 /// Opaque backing storage attached to JS `Blob` objects.
 #[derive(Clone, Debug)]

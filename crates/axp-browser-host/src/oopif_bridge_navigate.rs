@@ -68,7 +68,7 @@ impl OopifProcessPoolBridge {
                 due.push(WindowMessage {
                     child_frame: child.map(|_| sender),
                     source_url: child.map(|binding| binding.final_url.clone()),
-                    message,
+                    ..WindowMessage::of_page(message)
                 });
             } else {
                 state.window_messages.push((sender, message));

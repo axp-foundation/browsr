@@ -595,3 +595,50 @@ async fn cross_site_iframe_takes_the_window_focus_and_gives_it_back() {
         ]
     );
 }
+
+/// An `<iframe>` shows its document until the next one is here. Then the old scripts end.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_iframe_keeps_its_document_until_the_next_one_arrives() {
+    let browser = super::windows::Browser::serve(|path, _| {
+        if path.starts_with("/next") {
+            std::thread::sleep(Duration::from_millis(400));
+        }
+        super::windows::page(match path.as_str() {
+            "/" => {
+                "var f = document.createElement('iframe'), w, ticks = 0, seen = [], at;
+                 f.src = '/first';
+                 document.body.appendChild(f);
+                 function load(start, path, then) {
+                   var before = w.location.pathname, count = ticks;
+                   start();
+                   seen.push(w.location.pathname === before);
+                   f.onload = function () {
+                     seen.push(before === '/next1' || ticks > count);
+                     seen.push(w === f.contentWindow && w.location.pathname === path);
+                     seen.push(w.mark === undefined);
+                     then();
+                   };
+                 }
+                 f.onload = function () {
+                   w = f.contentWindow;
+                   w.mark = 1;
+                   load(function () { w.location.href = '/next1'; }, '/next1', function () {
+                     at = ticks;
+                     seen.push(f.getAttribute('src'));
+                     load(function () { f.src = '/next2'; }, '/next2', function () {
+                       setTimeout(function () { put('done', seen.join() + (ticks === at)); }, 300);
+                     });
+                   });
+                 };"
+            }
+            "/first" => "setInterval(function () { parent.ticks++; }, 20);",
+            _ => "",
+        })
+    })
+    .await;
+    let expected = "true,true,true,true,/first,true,true,true,truetrue";
+    browser
+        .expect_text(browser.first_tab, "done", expected)
+        .await;
+    browser.stop().await;
+}

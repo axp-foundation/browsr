@@ -36,6 +36,7 @@ impl<A: EngineAdapter + 'static> BrowserCommandService<'_, A> {
             child_frame,
             source_url,
             message,
+            file: _,
         } in messages
         {
             let source_url = source_url.as_deref().unwrap_or(&tab.url);
@@ -209,8 +210,9 @@ impl<A: EngineAdapter + 'static> BrowserCommandService<'_, A> {
             }
             WireWindowMessage::CloseSelf
             | WireWindowMessage::Disown { .. }
+            // The caller of this function took these out already.
             | WireWindowMessage::CopyText { .. }
-            // The caller of this function took the history steps out already.
+            | WireWindowMessage::Download { .. }
             | WireWindowMessage::History(_)
             | WireWindowMessage::HistoryChanged
             | WireWindowMessage::State { .. } => {}

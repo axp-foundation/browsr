@@ -42,6 +42,10 @@ pub enum ContextMenuAction {
     SavePage,
     /// Open the image under the pointer in a new tab.
     OpenImageInNewTab(String),
+    /// Save the target of the link under the pointer.
+    SaveLink(String),
+    /// Save the image under the pointer.
+    SaveImage(String),
     /// Copy the address of the image under the pointer.
     CopyImageAddress(String),
     /// Run an editing command in the page.
@@ -86,6 +90,8 @@ impl ContextMenuAction {
             Self::SavePage => "Save page as...",
             Self::OpenImageInNewTab(_) => "Open image in new tab",
             Self::CopyImageAddress(_) => "Copy image address",
+            Self::SaveLink(_) => "Save link as...",
+            Self::SaveImage(_) => "Save image as...",
             Self::Search { label, .. } => label,
             Self::Edit(PageEditCommand::Redo) => "Redo",
             Self::OmniboxUndo | Self::Edit(PageEditCommand::Undo) => "Undo",
@@ -102,8 +108,8 @@ impl ContextMenuAction {
     const fn part(&self) -> u8 {
         match self {
             Self::Back | Self::Forward | Self::Reload => 0,
-            Self::OpenLinkInNewTab(_) | Self::CopyLink(_) => 1,
-            Self::OpenImageInNewTab(_) | Self::CopyImageAddress(_) => 2,
+            Self::OpenLinkInNewTab(_) | Self::SaveLink(_) | Self::CopyLink(_) => 1,
+            Self::OpenImageInNewTab(_) | Self::SaveImage(_) | Self::CopyImageAddress(_) => 2,
             Self::Edit(PageEditCommand::Undo | PageEditCommand::Redo) => 3,
             Self::Edit(_) | Self::Paste | Self::Search { .. } => 4,
             Self::InspectElement | Self::ViewSource | Self::SavePage => 5,
@@ -403,6 +409,8 @@ impl ContextMenuState {
             | ContextMenuAction::Reload
             | ContextMenuAction::SavePage
             | ContextMenuAction::OpenImageInNewTab(_)
+            | ContextMenuAction::SaveLink(_)
+            | ContextMenuAction::SaveImage(_)
             | ContextMenuAction::Search { .. }
             | ContextMenuAction::Edit(_)
             | ContextMenuAction::Paste

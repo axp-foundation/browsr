@@ -16,6 +16,7 @@ mod daily_wave5a_capabilities;
 mod daily_wave5b_capabilities;
 mod devtools;
 mod diagnostics;
+mod download_dir;
 mod error;
 mod ext;
 mod host_event;
@@ -278,6 +279,7 @@ pub use devtools::{
 pub use diagnostics::{
     BrokenSiteCategory, BrokenSiteReport, CrashKind, CrashReport, sanitize_report_url,
 };
+pub use download_dir::default_download_dir;
 pub use error::ProtoError;
 pub use ext::{
     ExtensionCapability, ExtensionEntry, ExtensionId, ExtensionKind, ext_capability_name,

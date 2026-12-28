@@ -273,7 +273,7 @@ impl NetworkClient {
 
     /// Return the headers of the next request, with its cookies and its referrer.
     #[allow(clippy::too_many_arguments)]
-    fn hop_request_headers(
+    pub(crate) fn hop_request_headers(
         &self,
         navigation: Option<&mut NavigationHops>,
         target: &TargetUrl,

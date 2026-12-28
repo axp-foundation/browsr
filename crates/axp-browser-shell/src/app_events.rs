@@ -49,6 +49,8 @@ pub(crate) enum UserEventOutcome {
     CopyText { text: String, is_selection: bool },
     /// Paste the primary selection into the page.
     PasteSelection,
+    /// A download waits until the person chooses its place.
+    AskDownloadPlace,
     /// The person wants the menu for a place in the page in front.
     PageMenu(Box<PageMenu>),
     /// Async control, settings, or AccessKit feedback is ready to drain immediately.
@@ -184,6 +186,10 @@ fn apply_host_event(
             *chrome_dirty = true;
             UserEventOutcome::Redraw { a11y_dirty: false }
         }
+        HostEvent::DownloadNeedsPlace { id, path } => {
+            state.unplaced_downloads.push_back((id, path));
+            UserEventOutcome::AskDownloadPlace
+        }
         HostEvent::PermissionRequested {
             request_id,
             tab_id,
@@ -274,6 +280,15 @@ fn apply_host_event(
         }
         HostEvent::SelectionPasteRequested { tab_id } => offer_selection(state, tab_id),
     }
+}
+
+/// Return the directory where files go now.
+pub(crate) fn download_dir(state: &ShellState) -> PathBuf {
+    state
+        .settings
+        .download_dir
+        .as_ref()
+        .map_or_else(axp_browser_proto::default_download_dir, PathBuf::from)
 }
 
 /// Show `menu` when its page is in front and no dialog covers it.
@@ -628,7 +643,7 @@ pub(crate) fn apply_internal_page_click(
         *next_dialog_request_id = req_id.saturating_add(1);
         *active_dialog_request = Some(req_id);
         *active_dialog_kind = Some(PendingFileDialogKind::ChangeDownloadDir);
-        let default_path = state.settings.download_dir.as_ref().map(PathBuf::from);
+        let default_path = Some(download_dir(state));
         let req = FileDialogRequest {
             mode: FileDialogMode::PickDirectory,
             title: "Choose Download Folder".to_owned(),

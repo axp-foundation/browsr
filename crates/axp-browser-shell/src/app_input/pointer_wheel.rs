@@ -39,6 +39,16 @@ pub(crate) fn save_page_dialog_request() -> FileDialogRequest {
     }
 }
 
+/// Return the dialog that asks where to save a file. `path` is the proposal.
+pub(crate) fn save_as_dialog_request(path: std::path::PathBuf) -> FileDialogRequest {
+    FileDialogRequest {
+        mode: FileDialogMode::SaveFile,
+        title: "Save As".to_owned(),
+        default_path: Some(path),
+        filters: Vec::new(),
+    }
+}
+
 /// Outcome of handling a pointer event against the right-click context menu.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum ContextMenuPointerOutcome {
@@ -266,7 +276,8 @@ pub(crate) fn apply_context_menu_pointer(
                     };
                     ShellControlCommand::CreateTab { url: Some(src_url) }
                 }),
-                (action, _) => open_command(action),
+                (action, Some(tab_id)) => open_command(action, tab_id),
+                (_, None) => None,
             };
             let is_save = matches!(action, ContextMenuAction::SavePage);
             if let Some(cmd) = direct_cmd {

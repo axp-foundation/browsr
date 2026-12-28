@@ -56,6 +56,13 @@ pub enum WireWindowMessage {
         /// Text for the clipboard, up to [`crate::MAX_COPIED_TEXT_BYTES`] bytes.
         text: String,
     },
+    /// Save a file. The host reads a `blob:` or `data:` address from the page.
+    Download {
+        /// Address of the file, and the document that asks.
+        navigation: WireNavigation,
+        /// Name that the page proposes.
+        name: Option<String>,
+    },
     /// Set `window.opener` to `null`.
     Disown {
         /// Window that loses its opener. `None` means the page that sends this.
@@ -176,4 +183,21 @@ mod tests {
             assert!(!is_window_id(frame_id));
         }
     }
+}
+
+/// Most bytes of a page file in one message.
+pub const MAX_PAGE_FILE_PART_BYTES: usize = 4 * 1024 * 1024;
+
+/// Part of a file that a page made.
+// SAFETY: `rkyv` derives emit internal unsafe code for archived byte layout;
+// all untrusted buffers are checked with `bytecheck` via `rkyv::access`.
+#[allow(unsafe_code)]
+#[derive(Debug, Clone, PartialEq, Eq, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
+pub struct WirePageFilePart {
+    /// Size of the whole file in bytes.
+    pub total: u64,
+    /// Media type of the file, or an empty string.
+    pub content_type: String,
+    /// Bytes from the offset on, up to [`MAX_PAGE_FILE_PART_BYTES`]. Empty at the end of the file.
+    pub bytes: Vec<u8>,
 }

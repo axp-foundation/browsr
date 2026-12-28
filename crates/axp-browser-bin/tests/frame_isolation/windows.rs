@@ -78,8 +78,16 @@ impl Browser {
     where
         F: Fn(String, String) -> (String, Vec<(String, String)>, String) + Send + Sync + 'static,
     {
+        Self::serve_with(BrowserServerOptions::default(), handler).await
+    }
+
+    /// Like [`Self::serve`], with `options` for the browser.
+    pub(super) async fn serve_with<F>(options: BrowserServerOptions, handler: F) -> Self
+    where
+        F: Fn(String, String) -> (String, Vec<(String, String)>, String) + Send + Sync + 'static,
+    {
         let (base, _, server) = spawn_http_router_headers(handler).await;
-        let engine = MultiProcessEngine::new(ChildRendererConfig {
+        let config = ChildRendererConfig {
             binary: env!("CARGO_BIN_EXE_axp-browser").into(),
             sandbox: false,
             allow_degraded_sandbox: false,
@@ -88,11 +96,13 @@ impl Browser {
             allow_loopback: true,
             proxy_url: None,
             browser_headers: false,
-        });
-        let state = Arc::new(
-            BrowserServerState::with_options(Arc::new(engine), BrowserServerOptions::default())
-                .expect("state"),
-        );
+        };
+        let engine = match options.profile_registry.clone() {
+            Some(profiles) => MultiProcessEngine::with_profile_registry(config, profiles),
+            None => MultiProcessEngine::new(config),
+        };
+        let state = BrowserServerState::with_options(Arc::new(engine), options);
+        let state = Arc::new(state.expect("state"));
         let (shutdown, shutdown_rx) = watch::channel(false);
         let live_loop = spawn_headless_live_loop(Arc::clone(&state), shutdown_rx);
         let options = ExecOptions::default();
@@ -125,7 +135,7 @@ impl Browser {
         }
     }
 
-    fn tabs(&self) -> Vec<u64> {
+    pub(super) fn tabs(&self) -> Vec<u64> {
         let mut tabs: Vec<u64> = self
             .state
             .list_snapshots()
@@ -137,7 +147,7 @@ impl Browser {
     }
 
     /// Return what the page of `tab_id` shows, one text for each element.
-    async fn texts(&self, tab_id: u64) -> Vec<String> {
+    pub(super) async fn texts(&self, tab_id: u64) -> Vec<String> {
         let Ok(tab) = self.state.get_tab(tab_id).await else {
             return Vec::new();
         };

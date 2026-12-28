@@ -239,11 +239,7 @@ impl SocketPairAdapter {
         ));
         out.outbound_cross_process_messages = frames;
         out.window_messages
-            .extend(windows.into_iter().map(|message| WindowMessage {
-                child_frame: None,
-                source_url: None,
-                message,
-            }));
+            .extend(windows.into_iter().map(WindowMessage::of_page));
         if let Some(bridge) = self.oopif_bridge.as_ref() {
             bridge.register_parent_adapter(frame_id, self.clone()).await;
             if !out.outbound_cross_process_messages.is_empty() {

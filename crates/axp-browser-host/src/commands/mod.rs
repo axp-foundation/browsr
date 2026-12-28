@@ -19,6 +19,7 @@ mod presentation;
 mod privacy_creds;
 mod profiles;
 mod registry;
+mod save_address;
 mod settings;
 mod tabs;
 mod tabs_ext;
@@ -48,6 +49,7 @@ pub use profiles::ProfileSummary;
 pub use registry::{
     AuthorityKind, ExposureClass, OPERATION_REGISTRY, OperationSpec, find_operation_spec,
 };
+pub use save_address::SaveAddress;
 pub use settings::{SettingUpdateResult, SettingsSnapshot};
 pub use tabs_ext::{ClosedTabEntry, MAX_CLOSED_TABS, TabFlagResult};
 pub(crate) use wave8::{AI_URI, PROMPTS_URI, SYNC_URI};

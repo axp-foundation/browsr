@@ -141,6 +141,11 @@ impl CoreRenderer {
                 self.deliver_cross_process_message(frame_id, message)
             }
             HostToRenderer::QueryOopifRects { frame_id } => self.query_oopif_rects(frame_id),
+            HostToRenderer::ReadPageFile {
+                frame_id,
+                url,
+                offset,
+            } => self.read_page_file(frame_id, url, offset),
             HostToRenderer::PageHistory {
                 frame_id,
                 document_epoch,

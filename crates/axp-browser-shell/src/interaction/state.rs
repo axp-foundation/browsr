@@ -67,12 +67,17 @@ impl SurfacePointerSlot {
 }
 
 /// Purpose of an in-flight asynchronous native file dialog request.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PendingFileDialogKind {
     /// Directory picker for changing the default downloads folder.
     ChangeDownloadDir,
     /// Save-file picker for persisting the active page snapshot.
     SavePage,
+    /// Save-file picker for a download that waits for its place.
+    PlaceDownload {
+        /// Download identifier.
+        id: u64,
+    },
 }
 
 /// Tracks hover, press, keyboard-focus, spring physics, and hit-test state for desktop chrome.

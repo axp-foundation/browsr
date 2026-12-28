@@ -440,10 +440,9 @@ fn queue_dynamic_srcdoc_iframe(
     max_hints: usize,
 ) {
     let key = format!("srcdoc:{slot_index}:{generation}:{}", srcdoc.len());
-    let loaded = frame
-        .child_frames
-        .get(&slot_index)
-        .is_some_and(|c| c.generation == generation && c.loaded && c.url == "about:srcdoc");
+    let loaded = frame.child_frames.get(&slot_index).is_some_and(|c| {
+        c.generation == generation && (c.loaded || c.keeps_document) && c.url == "about:srcdoc"
+    });
     let pending = frame
         .pending_iframes
         .get(&slot_index)
@@ -480,6 +479,7 @@ fn queue_dynamic_srcdoc_iframe(
             generation,
             loaded: false,
             refetch: false,
+            keeps_document: false,
             scroll: (0.0, 0.0),
             write_buf: String::new(),
             opaque_origin,
@@ -512,6 +512,7 @@ fn queue_dynamic_iframe_hint(
     if let Some(child) = frame.child_frames.get_mut(&slot_index)
         && std::mem::take(&mut child.refetch)
     {
+        frame.renavigated_iframes.remove(&slot_index);
         let earlier_requests = format!("iframe:{slot_index}:{generation}:");
         frame
             .seen_subresource_urls
@@ -545,6 +546,7 @@ fn queue_dynamic_iframe_hint(
         let mut hint = WireSubresourceHint::get(WireSubresourceKind::Document, src.to_owned());
         hint.iframe_slot = Some(slot_index);
         hint.referrer = super::request_referrer::element_referrer(&frame.dom, slot_index);
+        hint.blocks_files = blocks_files(frame, slot_index);
         frame.styles_dirty = true;
         frame.layout_dirty = true;
         hint.iframe_size = Some(super::iframe_paint::compute_iframe_viewport_size(
@@ -555,6 +557,12 @@ fn queue_dynamic_iframe_hint(
         }
         newly_found.push(hint);
     }
+}
+
+/// Return whether the sandbox of the `<iframe>` at `slot` keeps files away.
+pub(super) fn blocks_files(frame: &FrameState, slot: u32) -> bool {
+    let sandbox = frame.dom.get(slot).and_then(|node| node.attr("sandbox"));
+    crate::js::sandbox_blocks_files(sandbox)
 }
 
 fn collect_inline_script_module_hints(

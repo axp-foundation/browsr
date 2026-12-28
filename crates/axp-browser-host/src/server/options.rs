@@ -93,6 +93,7 @@ pub(super) fn init_download_manager(
     let dl_client = Arc::new(
         NetworkClient::new(NetworkClientConfig {
             ip_policy,
+            browser_headers: true,
             ..NetworkClientConfig::default()
         })
         .map_err(|err| HostError::Server(format!("init download client: {err}")))?,
@@ -164,6 +165,8 @@ pub struct BrowserServerOptions {
     pub artifact_dir: Option<PathBuf>,
     /// Optional directory root for staged downloads and uploads. Defaults to a temp directory.
     pub transfer_root: Option<PathBuf>,
+    /// Directory for downloads when the person chose none. Defaults to one in `transfer_root`.
+    pub download_dir: Option<PathBuf>,
     /// Optional persistent state directory for AXP runtime session durability.
     pub state_dir: Option<PathBuf>,
     /// Default profile identifier validated against `[a-z0-9_-]{1,64}`. Defaults to `"default"`.
@@ -212,6 +215,7 @@ impl BrowserServerOptions {
             durable_store: None,
             artifact_dir: None,
             transfer_root: None,
+            download_dir: None,
             state_dir: None,
             default_profile_id: "default".to_owned(),
             profile_registry: None,

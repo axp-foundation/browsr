@@ -16,7 +16,7 @@ use super::frame_state::{
 };
 use super::frame_tree::EngineFrameTree;
 use super::renderer::CoreRenderer;
-use super::subresource_ingest::{resolve_url_against_base, strip_url_fragment};
+use super::subresource_ingest::resolve_url_against_base;
 
 impl EngineFrameTree {
     /// Record that the remote document at `(None, iframe_slot)` loaded.
@@ -37,7 +37,7 @@ impl EngineFrameTree {
 }
 
 /// Return whether the frame of `<iframe>` `(slot, generation)` finished loading.
-fn iframe_settled(frame: &FrameState, slot: u32, generation: u32) -> bool {
+pub(super) fn iframe_settled(frame: &FrameState, slot: u32, generation: u32) -> bool {
     !frame.pending_iframes.contains_key(&slot)
         && (frame
             .child_frames
@@ -109,7 +109,8 @@ impl CoreRenderer {
 
     /// Show an empty, isolated error document in every `<iframe>` whose document fetch failed.
     ///
-    /// The `<iframe>` still fires `load`, as it does for a network error page.
+    /// The `<iframe>` still fires `load`, as it does for a network error page. After an answer
+    /// with no document (status 204), an `<iframe>` that has a document keeps it.
     pub(super) fn ingest_failed_document(
         &mut self,
         completed: &CompletedSubresource,
@@ -128,11 +129,22 @@ impl CoreRenderer {
             return Vec::new();
         }
         let resolved = resolve_url_against_base(&frame.url, &raw_url);
-        let slots = super::iframe_ingest::collect_matching_iframe_slots(
+        let (mut slots, _) = super::iframe_ingest::target_iframe_slots(
             frame,
-            strip_url_fragment(&resolved),
-            strip_url_fragment(&raw_url),
+            &completed.headers,
+            &raw_url,
+            &resolved,
+            &resolved,
         );
+        if completed.status == 204 {
+            // An answer without a document leaves the document that is there.
+            for (slot, ..) in &slots {
+                if let Some(child) = frame.child_frames.get_mut(slot) {
+                    child.loaded |= child.keeps_document;
+                }
+            }
+            slots.retain(|&(slot, generation, _, _)| !iframe_settled(frame, slot, generation));
+        }
         super::iframe_ingest::replace_crashed_iframe_slots(frame, &slots, &resolved, "");
         frame.styles_dirty = true;
         frame.layout_dirty = true;

@@ -14,7 +14,7 @@ use crate::live_loop::{
     LiveTabScheduler, TabFrameUpdate,
 };
 use crate::server::TabRecord;
-use crate::window_message::{WindowMessage, take_copied_text};
+use crate::window_message::{WindowMessage, take_copied_text, take_downloads};
 
 const FAILED_TICK_RETRY_MS: u64 = 1_000;
 const MAX_CONSECUTIVE_TICK_FAILURES: u32 = 5;
@@ -271,6 +271,17 @@ impl<A: EngineAdapter + 'static> LiveTabScheduler<A> {
             && state.commands().can_copy(tab).await
         {
             let _ = self.bg_tx.send(LiveBgEvent::TextCopied { text });
+        }
+        for download in take_downloads(&mut messages) {
+            let (state, tab) = (Arc::clone(&state), tab.clone());
+            // The page can be busy, and the other tabs do not wait for it.
+            tokio::spawn(async move {
+                let url = download.navigation.url.clone();
+                if let Err(err) = state.commands().save_for_page(&tab, download).await {
+                    let shown: String = url.chars().take(200).collect();
+                    eprintln!("axp-browser live loop: save({shown}) failed: {err}");
+                }
+            });
         }
         let news = crate::commands::take_history_news(&mut messages);
         if let Some(delta) = news.go {

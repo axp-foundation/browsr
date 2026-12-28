@@ -121,6 +121,8 @@ pub struct AutoplayState {
     pub last_user_activation_ms: Option<u64>,
     /// Activation that can still open a window. Opening one uses it up.
     unused_activation_ms: Option<u64>,
+    /// Files that the page saved since the last action of the user.
+    unasked_downloads: u32,
     /// Recent blocked playback attempts as `(origin, media_src)`, bounded to [`MAX_BLOCKED_NOTICES`].
     pub blocked_notices: VecDeque<(String, String)>,
 }
@@ -140,6 +142,7 @@ impl AutoplayState {
             site_overrides: BTreeMap::new(),
             last_user_activation_ms: None,
             unused_activation_ms: None,
+            unasked_downloads: 0,
             blocked_notices: VecDeque::new(),
         }
     }
@@ -162,11 +165,24 @@ impl AutoplayState {
     pub fn record_user_activation(&mut self, now_ms: u64) {
         self.last_user_activation_ms = Some(now_ms);
         self.unused_activation_ms = Some(now_ms);
+        self.unasked_downloads = 0;
     }
 
     /// Use up the user activation. Return `false` when there is none at `now_ms`.
     pub fn consume_user_activation(&mut self, now_ms: u64) -> bool {
         has_transient_user_activation(now_ms, self.unused_activation_ms.take())
+    }
+
+    /// Return whether the page can save a file at `now_ms`.
+    ///
+    /// Without a recent action of the user it can save one file until the next action.
+    pub fn allow_download(&mut self, now_ms: u64) -> bool {
+        if self.has_user_activation(now_ms) {
+            return true;
+        }
+        let is_first = self.unasked_downloads == 0;
+        self.unasked_downloads = self.unasked_downloads.saturating_add(1);
+        is_first
     }
 
     /// Return whether transient user activation is active at `now_ms`.

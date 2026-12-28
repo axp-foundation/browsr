@@ -130,6 +130,7 @@ impl EngineFrameTree {
             page_scroll: (0.0, 0.0),
             windows: super::related_windows::RelatedWindows::default(),
             page_focus: Default::default(),
+            page_files: super::page_files::PageFiles::default(),
         }
     }
 

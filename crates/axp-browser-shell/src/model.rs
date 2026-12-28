@@ -249,6 +249,8 @@ pub struct ShellState {
     pub autoplay_blocked: Option<(u64, String, String)>,
     /// Parts of a copied text that is not complete yet.
     pub(crate) incoming_copy: String,
+    /// Downloads that wait for a place, with the path to propose.
+    pub(crate) unplaced_downloads: std::collections::VecDeque<(u64, String)>,
     /// Persisted site permission rows rendered on `browsr://settings`.
     pub stored_permissions: Vec<StoredPermissionRow>,
     /// Crash report summaries recorded from host crash events.
@@ -367,6 +369,7 @@ impl ShellState {
             permissions: PermissionQueue::new(),
             autoplay_blocked: None,
             incoming_copy: String::new(),
+            unplaced_downloads: std::collections::VecDeque::new(),
             stored_permissions: Vec::new(),
             crash_reports: Vec::new(),
             report_site_category: BrokenSiteCategory::Layout,

@@ -69,6 +69,7 @@ mod oopif_routing;
 mod oopif_wire;
 mod page_attention;
 mod page_cursor;
+mod page_files;
 #[cfg(test)]
 mod page_scroll_tests;
 mod page_select;
@@ -88,6 +89,8 @@ mod resize_observer_tests;
 mod reveal;
 #[cfg(test)]
 mod reveal_tests;
+#[cfg(test)]
+mod save_link_tests;
 #[cfg(test)]
 mod script_layout_tests;
 mod script_manifest;

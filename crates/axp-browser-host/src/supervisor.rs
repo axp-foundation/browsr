@@ -556,6 +556,20 @@ impl EngineAdapter for SupervisedRenderer {
         self.record_if_transport_error(call_gen, result).await
     }
 
+    async fn read_page_file(
+        &self,
+        frame_id: u64,
+        child_frame: Option<u64>,
+        url: String,
+        offset: u64,
+    ) -> Result<Option<axp_browser_ipc::WirePageFilePart>, HostError> {
+        let (call_gen, adapter) = self.current_adapter().await?;
+        let result =
+            EngineAdapter::read_page_file(adapter.as_ref(), frame_id, child_frame, url, offset)
+                .await;
+        self.record_if_transport_error(call_gen, result).await
+    }
+
     async fn page_history(
         &self,
         frame_id: u64,

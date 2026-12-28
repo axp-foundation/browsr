@@ -123,14 +123,15 @@ fn load_iframe(frame: &mut FrameState, slot: u32, navigation: WireNavigation) {
     }
     let mut hint = document_request(navigation);
     hint.iframe_slot = Some(slot);
+    hint.blocks_files = super::bench_subresources::blocks_files(frame, slot);
     hint.iframe_size = Some(super::iframe_paint::compute_iframe_viewport_size(
         frame, slot,
     ));
     frame.pending_tick_subresources.retain(|queued| {
         queued.kind != WireSubresourceKind::Document || queued.iframe_slot != Some(slot)
     });
+    frame.renavigated_iframes.insert(slot, hint.raw_url.clone());
     frame.pending_tick_subresources.push(hint);
-    frame.renavigated_iframes.insert(slot);
 }
 
 /// Request a new document for an `<iframe>` inside another iframe.

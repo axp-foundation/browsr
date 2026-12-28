@@ -148,7 +148,7 @@ pub(super) fn navigate_new_tab(
 }
 
 /// Return the request of the document `doc_id` for `url`.
-fn page_request(
+pub(super) fn page_request(
     vm: &Vm,
     doc_id: Option<u32>,
     url: String,
@@ -169,7 +169,18 @@ fn page_request(
     })
 }
 
-/// Empty the `<iframe>` at `slot` of `parent_doc_id` and ask the engine to load `navigation` in it.
+/// Load `url` in the `<iframe>` `(parent document, slot, generation)` for the document `doc_id`.
+pub(crate) fn navigate_iframe_to(
+    vm: &mut Vm,
+    doc_id: Option<u32>,
+    (parent_doc_id, slot, generation): (Option<u32>, u32, u32),
+    url: String,
+) -> EcmaResult<()> {
+    let navigation = page_request(vm, doc_id, url, None, "")?;
+    navigate_iframe(vm, doc_id, parent_doc_id, slot, generation, navigation)
+}
+
+/// Ask the engine to load `navigation` in the `<iframe>` at `slot` of `parent_doc_id`.
 fn navigate_iframe(
     vm: &mut Vm,
     source_doc_id: Option<u32>,

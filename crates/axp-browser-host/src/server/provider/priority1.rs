@@ -10,7 +10,7 @@ use axp_core::{Error as AxpError, InProcessOutput};
 use serde_json::{Value, json};
 
 use crate::adapter::EngineAdapter;
-use crate::commands::{ActorContext, ExecOptions};
+use crate::commands::{ActorContext, ExecOptions, SaveAddress};
 use crate::server::provider::mutation_safety::optional_bool;
 use crate::server::provider::schemas::{
     invalid_params, map_host_err, optional_str, optional_u32, optional_u64, require_str,
@@ -212,11 +212,21 @@ pub(crate) async fn handle_downloads<A: EngineAdapter + 'static>(
         "start" => {
             let url = require_str(params, "url")?;
             let filename = optional_str(params, "filename")?;
-            let summary = state
-                .commands()
-                .start_download(&actor, url, filename, &opts)
-                .await
-                .map_err(map_host_err)?;
+            let commands = state.commands();
+            let started = match params.get("tab_id") {
+                None => commands.start_download(&actor, url, filename, &opts).await,
+                Some(_) => {
+                    let save = SaveAddress {
+                        url: url.to_owned(),
+                        filename: filename.map(str::to_owned),
+                        destination: None,
+                        asks_place: false,
+                    };
+                    let tab_id = require_u64(params, "tab_id")?;
+                    commands.save_address(&actor, tab_id, save, &opts).await
+                }
+            };
+            let summary = started.map_err(map_host_err)?;
             InProcessOutput::json(&summary)
         }
         "list" => {

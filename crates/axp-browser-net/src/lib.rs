@@ -65,7 +65,7 @@ pub use cookies::{
     MAX_COOKIES_PER_ORIGIN, SameSite, is_public_suffix, parse_clear_site_data,
 };
 pub use cors::{CorsDecision, CorsRequest, CorsResponseHeaders, evaluate_cors};
-pub use download::{extract_download_filename, should_trigger_download};
+pub use download::{extract_download_filename, should_trigger_download, with_type_extension};
 pub use error::NetError;
 pub use filter::{
     CosmeticRuleIndex, FilterDecision, FilterEngine, FilterRequest, FilterResourceType,

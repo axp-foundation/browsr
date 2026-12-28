@@ -2,12 +2,15 @@
 
 use std::sync::Arc;
 
-use axp_browser_net::{NetworkClient, NetworkRequest, NetworkResponse, SingleFlightKey};
+use axp_browser_net::{
+    NetError, NetworkClient, NetworkRequest, NetworkResponse, SingleFlightKey, StreamingResponse,
+};
 use axp_browser_proto::LoadErrorKind;
 use http::Method;
 
 use super::net_bridge::{MAX_IPC_HTML_BYTES, active_profile, net_err, request_referrer};
 use super::url_util::{format_origin, parse_origin, should_fetch_url};
+use crate::downloads::{DownloadRequest, PendingDownload};
 use crate::error::HostError;
 
 /// What the headers of a document response say about the document.
@@ -92,7 +95,51 @@ fn referrer_policy_header(headers: &[(String, String)]) -> String {
         .to_owned()
 }
 
+pub(super) fn header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    headers
+        .iter()
+        .find(|(key, _)| key.eq_ignore_ascii_case(name))
+        .map(|(_, value)| value.as_str())
+}
+
+/// Return whether the headers that `get` reads belong to a file to save.
+pub(super) fn is_file<'a>(get: impl Fn(&str) -> Option<&'a str>) -> bool {
+    axp_browser_net::should_trigger_download(get("content-disposition"), get("content-type"))
+}
+
+/// Return the download that goes on with `answer`.
+fn file_request(
+    navigation: &axp_browser_ipc::WireNavigation,
+    profile_id: String,
+    answer: StreamingResponse,
+) -> PendingDownload {
+    PendingDownload::new(DownloadRequest {
+        profile_id: Some(profile_id),
+        referrer: request_referrer(navigation.referrer.as_deref().cloned()),
+        initiator_origin: navigation.source_origin.clone(),
+        answer: Some(answer),
+        is_one_time: navigation.post.is_some(),
+        ..DownloadRequest::get(&navigation.url)
+    })
+}
+
+/// Open the address of `request` again when it is a file. A page of that size does not load.
+async fn open_large_file(
+    client: &NetworkClient,
+    navigation: &axp_browser_ipc::WireNavigation,
+    request: NetworkRequest,
+) -> Option<PendingDownload> {
+    let answer = client.send_stream(&request).await.ok()?;
+    if answer.status() != 200 || !is_file(|name| answer.header(name)) {
+        return None;
+    }
+    let (profile, _) = request.cookie_context?;
+    Some(file_request(navigation, profile, answer))
+}
+
 /// Fetch the document of a tab.
+///
+/// A file to save comes back as [`HostError::Attachment`].
 pub(crate) async fn fetch_document_request(
     client: &NetworkClient,
     navigation: &axp_browser_ipc::WireNavigation,
@@ -131,16 +178,36 @@ pub(crate) async fn fetch_document_request(
             .push(("content-type".to_owned(), post.content_type.clone()));
         request.body = Some(post.body.clone());
     }
+    let again = navigation.post.is_none().then(|| request.clone());
     let resp = if navigation.source_origin.is_none() && navigation.post.is_none() {
-        let key = SingleFlightKey::new(active_profile, origin_str, url);
+        let key = SingleFlightKey::new(active_profile.clone(), origin_str, url);
         client.send_deduped_get(key, request).await
     } else {
         client.send(request).await.map(Arc::new)
+    };
+    let resp = match resp {
+        Ok(resp) => resp,
+        Err(err) => {
+            if let (NetError::ResponseTooLarge { .. }, Some(request)) = (&err, again)
+                && let Some(file) = open_large_file(client, navigation, request).await
+            {
+                return Err(HostError::Attachment(file));
+            }
+            return Err(HostError::PageLoad {
+                kind: err.load_error_kind(),
+                message: err.to_string(),
+            });
+        }
+    };
+    if resp.status == 200 && is_file(|name| header(&resp.headers, name)) {
+        let answer = StreamingResponse::from_bytes(
+            resp.final_url.clone(),
+            resp.headers.clone(),
+            resp.body.clone(),
+        );
+        let file = file_request(navigation, active_profile, answer);
+        return Err(HostError::Attachment(file));
     }
-    .map_err(|err| HostError::PageLoad {
-        kind: err.load_error_kind(),
-        message: err.to_string(),
-    })?;
     let bad_answer = |message| HostError::PageLoad {
         kind: LoadErrorKind::BadAnswer,
         message,

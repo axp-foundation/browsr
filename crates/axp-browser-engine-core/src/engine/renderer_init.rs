@@ -98,7 +98,7 @@ pub(super) fn build_initial_frame_state(
         pending_navigation: prep.built.pending_navigation,
         queued_agent_messages: prep.built.queued_agent_messages,
         queued_fetches: Vec::new(),
-        renavigated_iframes: HashSet::new(),
+        renavigated_iframes: HashMap::new(),
         query_texts: HashMap::new(),
         subresource_scan: None,
         cosmetic_selectors: Vec::new(),

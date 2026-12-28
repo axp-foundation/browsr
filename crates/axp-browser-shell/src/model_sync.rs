@@ -217,6 +217,7 @@ impl ShellState {
             permissions: PermissionQueue::new(),
             autoplay_blocked: None,
             incoming_copy: String::new(),
+            unplaced_downloads: std::collections::VecDeque::new(),
             stored_permissions: Vec::new(),
             crash_reports: Vec::new(),
             report_site_category: BrokenSiteCategory::Layout,

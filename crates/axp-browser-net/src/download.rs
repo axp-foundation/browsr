@@ -53,7 +53,12 @@ pub fn should_trigger_download(
 }
 
 fn is_inline_application_subtype(subtype: &str) -> bool {
-    subtype.eq_ignore_ascii_case("json")
+    let subtype = subtype.to_ascii_lowercase();
+    subtype.ends_with("+xml")
+        || subtype.ends_with("+json")
+        || subtype == "x-javascript"
+        || subtype == "ecmascript"
+        || subtype.eq_ignore_ascii_case("json")
         || subtype.eq_ignore_ascii_case("xml")
         || subtype.eq_ignore_ascii_case("javascript")
         || subtype.eq_ignore_ascii_case("xhtml+xml")
@@ -92,6 +97,45 @@ pub fn extract_download_filename(content_disposition: Option<&str>, url: &str) -
     }
 
     DEFAULT_DOWNLOAD_FILENAME.to_string()
+}
+
+/// Return `name` with the usual ending of `content_type` when it has no ending.
+#[must_use]
+pub fn with_type_extension(name: &str, content_type: Option<&str>) -> String {
+    let has_ending = name
+        .rsplit_once('.')
+        .is_some_and(|(stem, ending)| !stem.is_empty() && !ending.is_empty());
+    let kind = content_type
+        .and_then(|value| value.split(';').next())
+        .map(|value| value.trim().to_ascii_lowercase());
+    let ending = match kind.as_deref() {
+        _ if has_ending => None,
+        Some("image/png") => Some("png"),
+        Some("image/jpeg" | "image/jpg") => Some("jpg"),
+        Some("image/gif") => Some("gif"),
+        Some("image/webp") => Some("webp"),
+        Some("image/avif") => Some("avif"),
+        Some("image/svg+xml") => Some("svg"),
+        Some("video/mp4") => Some("mp4"),
+        Some("video/webm") => Some("webm"),
+        Some("video/quicktime") => Some("mov"),
+        Some("audio/mpeg") => Some("mp3"),
+        Some("audio/mp4") => Some("m4a"),
+        Some("audio/ogg") => Some("ogg"),
+        Some("audio/wav" | "audio/x-wav" | "audio/wave") => Some("wav"),
+        Some("application/pdf") => Some("pdf"),
+        Some("application/zip" | "application/x-zip-compressed") => Some("zip"),
+        Some("application/json") => Some("json"),
+        Some("text/html") => Some("html"),
+        Some("text/css") => Some("css"),
+        Some("text/csv") => Some("csv"),
+        Some("text/plain") => Some("txt"),
+        _ => None,
+    };
+    match ending {
+        Some(ending) => format!("{}.{ending}", name.trim_end_matches('.')),
+        None => name.to_owned(),
+    }
 }
 
 fn split_header_params(header: &str) -> Vec<&str> {
@@ -225,6 +269,23 @@ fn hex_nibble(byte: u8) -> Option<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_name_without_an_ending_gets_the_one_of_its_type() {
+        let name = |name, kind| with_type_extension(name, Some(kind));
+        assert_eq!(name("clip", "video/mp4"), "clip.mp4");
+        assert_eq!(name("photo", "Image/JPEG; q=1"), "photo.jpg");
+        assert_eq!(name("photo.png", "image/jpeg"), "photo.png");
+        assert_eq!(name("data", "application/octet-stream"), "data");
+        assert_eq!(with_type_extension("data", None), "data");
+    }
+
+    #[test]
+    fn documents_with_a_structured_type_stay_in_the_tab() {
+        for kind in ["application/rss+xml", "application/ld+json; charset=utf-8"] {
+            assert!(!should_trigger_download(None, Some(kind)), "{kind}");
+        }
+    }
 
     #[test]
     fn should_trigger_download_on_attachment_disposition() {

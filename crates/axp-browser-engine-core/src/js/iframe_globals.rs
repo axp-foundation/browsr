@@ -47,6 +47,9 @@ fn cleanup_child_frame_state_inner(vm: &mut Vm, doc_id: u32, keep_window_proxy: 
     let frame_id = with_bridge(vm, |s| s.frame_tree.frame_id_for_doc(Some(doc_id)))
         .ok()
         .flatten();
+    if let Some(store) = child_window_store_mut(vm) {
+        store.kept_documents.remove(&doc_id);
+    }
     let retired = retire_child_realm(vm, doc_id);
     if let Some(fid) = frame_id {
         let closed = retired.filter(|_| !keep_window_proxy);

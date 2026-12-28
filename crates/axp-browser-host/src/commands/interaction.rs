@@ -105,7 +105,11 @@ impl<A: EngineAdapter + 'static> BrowserCommandService<'_, A> {
     ) -> Result<InputResult, HostError> {
         let outcome = self.send_input_no_nav(actor, tab_id, event).await?;
         if let Some(ref request) = outcome.navigation {
-            let _ = Box::pin(self.navigate_page(actor, tab_id, request, opts)).await?;
+            match Box::pin(self.navigate_page(actor, tab_id, request, opts)).await {
+                // The input worked. Its target is a file, and the page stays.
+                Ok(_) | Err(HostError::BecameDownload { .. }) => {}
+                Err(err) => return Err(err),
+            }
         }
         Ok(outcome)
     }

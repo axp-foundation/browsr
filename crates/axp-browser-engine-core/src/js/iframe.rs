@@ -55,6 +55,16 @@ pub(crate) fn parse_iframe_sandbox_flags(sandbox_attr: Option<&str>) -> (bool, b
     (!allow_same_origin, allow_scripts)
 }
 
+/// Return whether the `sandbox` attribute of an `<iframe>` keeps the frame from saving files.
+#[must_use]
+pub(crate) fn sandbox_blocks_files(sandbox_attr: Option<&str>) -> bool {
+    sandbox_attr.is_some_and(|flags| {
+        !flags
+            .split_ascii_whitespace()
+            .any(|flag| flag.eq_ignore_ascii_case("allow-downloads"))
+    })
+}
+
 /// Resolve a JS `Document` (`DocumentHandle`) to the live document-root [`ElementHandle`].
 #[must_use]
 pub(crate) fn document_element_handle(vm: &Vm, this: JsValue) -> Option<ElementHandle> {
@@ -597,19 +607,16 @@ pub(crate) fn element_set_iframe_srcdoc(
     Ok(JsValue::undefined())
 }
 
-/// Update a child `<iframe>`'s `src` attribute and reset its document for navigation.
+/// Load `valid_url` in a child `<iframe>`, as `location = url` does. Its `src` attribute stays.
 pub(crate) fn navigate_child_iframe(vm: &mut Vm, this: JsValue, valid_url: &str) -> EcmaResult<()> {
     let Some(h) = get_this_data::<ChildWindowHandle>(vm, this).copied() else {
         return Ok(());
     };
-    let _ = with_target_dom_mut(vm, h.parent_doc_id, |dom, mutated, _, _| {
-        if let Some(n) = dom.get_mut(h.iframe_slot)
-            && n.generation == h.generation
-        {
-            n.set_attr("src", valid_url.to_owned());
-            *mutated = true;
-        }
-    });
-    reset_iframe_for_src(vm, h.doc_id, h.generation, valid_url)?;
-    Ok(())
+    let caller = crate::js::realm_document::with_caller_bridge(vm, |st| st.active_doc)?;
+    crate::js::activation::navigate_iframe_to(
+        vm,
+        caller,
+        (h.parent_doc_id, h.iframe_slot, h.generation),
+        valid_url.to_owned(),
+    )
 }

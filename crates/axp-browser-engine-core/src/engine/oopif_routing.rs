@@ -728,7 +728,7 @@ fn build_child_frame_state(
         pending_navigation: init.pending_navigation,
         queued_agent_messages: Vec::new(),
         queued_fetches: Vec::new(),
-        renavigated_iframes: std::collections::HashSet::new(),
+        renavigated_iframes: std::collections::HashMap::new(),
         query_texts: HashMap::new(),
         subresource_scan: None,
         cosmetic_selectors: Vec::new(),

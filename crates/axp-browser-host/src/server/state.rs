@@ -191,11 +191,12 @@ impl<A: EngineAdapter + 'static> BrowserServerState<A> {
             initial_rev,
         );
         let downloads = init_download_manager(
-            storage.download_dir,
+            options.download_dir.clone().unwrap_or(storage.download_dir),
             options.state_dir.as_deref(),
             options.allow_loopback_downloads,
             options.download_event_tx.clone(),
-        )?;
+        )?
+        .with_profiles(options.profile_registry.clone());
         let permissions = SitePermissionBroker::in_memory()?;
         let mut windows = HashMap::new();
         windows.insert(DEFAULT_WINDOW_ID, WindowRecord::default_primary());

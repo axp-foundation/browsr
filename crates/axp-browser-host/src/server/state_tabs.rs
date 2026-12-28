@@ -398,6 +398,11 @@ impl<A: EngineAdapter + 'static> BrowserServerState<A> {
     }
 
     /// Emit a state-change SSE notification for `uri` on the attached `HostStateStore`
+    /// Return whether a window gets the host events.
+    pub(crate) fn has_window_events(&self) -> bool {
+        self.host_event_tx.is_some()
+    }
+
     /// and publish a non-blocking [`axp_browser_proto::HostEvent::StateChanged`] sideband event.
     pub fn notify_state_changed(&self, uri: &str, revision: u64) {
         self.domain_revs.record(uri, revision);

@@ -688,7 +688,7 @@ pub(crate) fn dispatch_event_args_on_handle(
         Some(_) => {
             let prevented = dispatch(vm)?;
             // Only the middle button follows a link. Such a link always opens a tab.
-            if !prevented && place != LinkPlace::Frame {
+            if !prevented && place.new_tab().is_some() {
                 follow_link_in_tab(vm, &handle, place)?;
             }
             prevented

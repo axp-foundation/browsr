@@ -7,8 +7,10 @@ use super::frame_nav::{
     base_url, first_base_attr, navigate_new_tab, navigate_target, scripts_allowed,
 };
 use super::gesture::{key_click_event, script_click_event};
+use super::save_link::{obeys_download_attribute, save_link};
 use super::submit::{form_entry_owner, is_disabled, is_submit_button, submit_form};
 use crate::dom::{NO_NODE, NodeSlot, SlabDom};
+use crate::js::dom_bridge::with_bridge;
 use crate::js::dom_extras::make_toggle_event;
 use crate::js::ecmar_rt::{get_prop, js_undef};
 use crate::js::element::{ElementHandle, make_element_object, require_live_handle};
@@ -37,13 +39,15 @@ pub(crate) enum LinkPlace {
     NewTab,
     /// New tab behind the page.
     BackgroundTab,
+    /// File that the browser saves.
+    Download,
 }
 
 impl LinkPlace {
     /// Return whether the new tab opens behind the page. `None` means that there is no new tab.
-    pub(super) const fn new_tab(self) -> Option<bool> {
+    pub(crate) const fn new_tab(self) -> Option<bool> {
         match self {
-            Self::Frame => None,
+            Self::Frame | Self::Download => None,
             Self::NewTab => Some(false),
             Self::BackgroundTab => Some(true),
         }
@@ -52,6 +56,8 @@ impl LinkPlace {
 
 /// Return where the mouse button and the modifier keys of `event` send a link.
 pub(crate) fn link_place(vm: &mut Vm, event: Handle) -> EcmaResult<LinkPlace> {
+    let button = get_prop(vm, event, "button")?;
+    let button = vm.to_number(button);
     let mut is_set = |name: &str| -> EcmaResult<bool> {
         let value = get_prop(vm, event, name)?;
         Ok(vm.is_truthy(value))
@@ -62,12 +68,13 @@ pub(crate) fn link_place(vm: &mut Vm, event: Handle) -> EcmaResult<LinkPlace> {
         "ctrlKey"
     };
     let (is_command, is_shift) = (is_set(command)?, is_set("shiftKey")?);
-    let button = get_prop(vm, event, "button")?;
-    let button = vm.to_number(button);
     if button > 1.0 {
         return Ok(LinkPlace::Frame);
     }
     let is_middle = button == 1.0;
+    if is_set("altKey")? && !is_command && !is_shift && !is_middle {
+        return Ok(LinkPlace::Download);
+    }
     Ok(match (is_command || is_middle, is_shift) {
         (true, false) => LinkPlace::BackgroundTab,
         // A window of its own would hide the page, so the tab comes to the front.
@@ -489,7 +496,7 @@ fn press_button(vm: &mut Vm, button: &ElementHandle, place: LinkPlace) -> EcmaRe
 }
 
 fn follow_link(vm: &mut Vm, link: &ElementHandle, place: LinkPlace) -> EcmaResult<()> {
-    let Some((href, base, document_url, target, referrer_policy, rel)) =
+    let Some((href, base, document_url, target, referrer_policy, rel, name)) =
         with_doc_dom(vm, link.doc_id, |st| {
             let node = st.dom.get(link.slot)?;
             let href = node.attr("href")?.trim().to_owned();
@@ -510,6 +517,7 @@ fn follow_link(vm: &mut Vm, link: &ElementHandle, place: LinkPlace) -> EcmaResul
                 target,
                 referrer_policy,
                 node.attr("rel").unwrap_or_default().to_owned(),
+                node.attr("download").map(str::to_owned),
             ))
         })?
     else {
@@ -519,6 +527,19 @@ fn follow_link(vm: &mut Vm, link: &ElementHandle, place: LinkPlace) -> EcmaResul
         return run_script_link(vm, link.doc_id, &script);
     }
     let next = compute_next_href(&base, href);
+    let obeys = name.is_some() && {
+        let origin = with_bridge(vm, |st| st.document_origin_for(link.doc_id))?;
+        obeys_download_attribute(&origin, &next)
+    };
+    if place == LinkPlace::Download || obeys {
+        return save_link(
+            vm,
+            link.doc_id,
+            next,
+            name.filter(|_| obeys),
+            referrer_policy,
+        );
+    }
     let own_frame = place == LinkPlace::Frame && {
         let target = target.trim();
         target.is_empty() || target.eq_ignore_ascii_case("_self")

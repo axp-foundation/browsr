@@ -65,7 +65,9 @@ impl CoreRenderer {
                 self.ingest_stylesheet_subresource(&completed);
                 Vec::new()
             }
-            Some(SubresourceKind::Document) if !(200..300).contains(&completed.status) => {
+            Some(SubresourceKind::Document)
+                if completed.status == 204 || !(200..300).contains(&completed.status) =>
+            {
                 self.ingest_failed_document(&completed)
             }
             Some(SubresourceKind::Document) => self.ingest_document_subresource(&completed),

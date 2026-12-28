@@ -587,11 +587,14 @@ impl<'a, A: EngineAdapter + 'static> BrowserCommandService<'a, A> {
             return Ok(Some(moved.command));
         }
         let request = load_request(&tab, &kind, &resolved)?;
-        let nav = self
+        let loaded = self
             .load_target(&tab, &resolved, request.as_ref(), Some(cancel))
-            .await?;
-        let Some(nav) = nav else {
-            return Ok(None);
+            .await;
+        let nav = match loaded {
+            Ok(Some(nav)) => nav,
+            // The tab keeps its page, like after a load that somebody stopped.
+            Ok(None) | Err(HostError::BecameDownload { .. }) => return Ok(None),
+            Err(err) => return Err(err),
         };
         // Renderer already received the new page: complete host commit uncancellably.
         let out = self

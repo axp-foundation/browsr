@@ -118,6 +118,8 @@ pub(crate) enum UserEvent {
     Blur,
     /// The page moves to the entry `key` of its own session history.
     Traverse { key: u32 },
+    /// The person saves the file at `url`, which only the page has.
+    HoldFile { url: String },
 }
 
 impl UserEvent {
@@ -160,7 +162,7 @@ impl UserEvent {
             Self::Copy { is_cut } => any_handler(&[clipboard_kind(*is_cut).event_type()]),
             Self::Paste { .. } => any_handler(&[ClipboardKind::Paste.event_type()]),
             // The realm does the change itself.
-            Self::Edit { .. } => true,
+            Self::Edit { .. } | Self::HoldFile { .. } => true,
             Self::FieldInput { is_before, .. } => {
                 any_handler(&[if *is_before { "beforeinput" } else { "input" }])
             }
@@ -253,6 +255,7 @@ pub(crate) fn deliver(vm: &mut Vm, target: ElementHandle, event: &UserEvent) -> 
         UserEvent::Traverse { key } => {
             crate::js::history::traverse_to_key(vm, *key).map(|()| false)
         }
+        UserEvent::HoldFile { url } => super::save_link::hold_file(vm, url).map(|_| false),
     }
 }
 

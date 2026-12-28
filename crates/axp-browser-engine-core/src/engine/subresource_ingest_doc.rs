@@ -51,19 +51,13 @@ impl CoreRenderer {
         );
         let resolved_no_frag = strip_url_fragment(&resolved_url);
         let raw_no_frag = strip_url_fragment(&raw_url);
-        let addressed_slot = super::iframe_ingest::addressed_iframe_slot(
+        let (matching_slots, is_navigation) = super::iframe_ingest::target_iframe_slots(
             frame,
             &completed.headers,
+            &raw_url,
+            &resolved_url,
             &effective_base_url,
         );
-        let is_addressed = addressed_slot.is_some();
-        let matching_slots = addressed_slot.unwrap_or_else(|| {
-            super::iframe_ingest::collect_matching_iframe_slots(
-                frame,
-                resolved_no_frag,
-                raw_no_frag,
-            )
-        });
 
         if header_trimmed(&completed.headers, "x-axp-replace-crashed") == Some("1") {
             super::iframe_ingest::replace_crashed_iframe_slots(
@@ -86,17 +80,16 @@ impl CoreRenderer {
             );
             return Vec::new();
         }
-        let effective_no_frag = strip_url_fragment(&effective_base_url);
         super::iframe_ingest::register_matching_iframe_slots(
             frame,
             matching_slots,
             html,
             resolved_no_frag,
-            effective_no_frag,
             &effective_base_url,
+            is_navigation,
             max_hints,
         );
-        let matching_agent_slots = if is_addressed {
+        let matching_agent_slots = if is_navigation {
             Vec::new()
         } else {
             super::agent_routing::match_agent_iframe_slots(

@@ -51,7 +51,7 @@ impl DownloadSummary {
         }
     }
 
-    fn dry_run_preview(url: &str, filename: Option<&str>) -> Self {
+    pub(super) fn dry_run_preview(url: &str, filename: Option<&str>) -> Self {
         let resolved_name = filename.unwrap_or("download").to_owned();
         Self {
             id: 0,
@@ -85,7 +85,7 @@ impl<A: EngineAdapter + 'static> BrowserCommandService<'_, A> {
         }
 
         let event = {
-            let manager = self.state.downloads_mutex().lock().await;
+            let manager = self.configured_downloads().await?;
             let id = manager.start_download(url, filename).await?;
             manager
                 .list()
@@ -168,7 +168,7 @@ impl<A: EngineAdapter + 'static> BrowserCommandService<'_, A> {
     }
 }
 
-fn validate_download_target_url(raw: &str) -> Result<(), HostError> {
+pub(super) fn validate_download_target_url(raw: &str) -> Result<(), HostError> {
     let parsed = url::Url::parse(raw)
         .map_err(|err| HostError::InvalidInput(format!("invalid download url: {err}")))?;
     if !matches!(parsed.scheme(), "http" | "https") {

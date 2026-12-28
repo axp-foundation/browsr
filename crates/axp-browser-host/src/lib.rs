@@ -107,8 +107,9 @@ pub use commands::{
     DetachPresentationResult, DiagnosticsSummary, DownloadSummary, ExecOptions, ExposureClass,
     ExtensionSummary, FrameSummary, NavCommandResult, OPERATION_REGISTRY, OperationSpec,
     PermissionSummary, PresentationMode, ProfileSummary, PromptResolution, PromptResponseResult,
-    ReceiptsInspection, SettingUpdateResult, SettingsSnapshot, SyncPullResult, SyncPushResult,
-    SyncStatusSummary, TabCommandResult, TabFlagResult, WindowRecord, find_operation_spec,
+    ReceiptsInspection, SaveAddress, SettingUpdateResult, SettingsSnapshot, SyncPullResult,
+    SyncPushResult, SyncStatusSummary, TabCommandResult, TabFlagResult, WindowRecord,
+    find_operation_spec,
 };
 pub use compat_sidecar::{CompatSidecarAdapter, CompatSidecarConfig};
 pub use control::{
@@ -120,9 +121,9 @@ pub use crash_store::{
     CRASH_DEDUP_WINDOW_SECS, CrashStore, MAX_CRASH_REPORT_BYTES, MAX_CRASH_REPORTS, submit_report,
 };
 pub use downloads::{
-    DEFAULT_MAX_DOWNLOAD_BYTES, DownloadManager, DownloadManagerConfig, DownloadStore,
-    MAX_DOWNLOAD_HISTORY_ENTRIES, StoredDownload, allocate_unique_part_path,
-    apply_best_effort_quarantine, resolve_default_download_dir,
+    DEFAULT_MAX_DOWNLOAD_BYTES, DownloadManager, DownloadManagerConfig, DownloadRequest,
+    DownloadStore, MAX_DOWNLOAD_HISTORY_ENTRIES, PendingDownload, StoredDownload,
+    allocate_unique_part_path, apply_best_effort_quarantine, resolve_default_download_dir,
 };
 pub use error::HostError;
 pub use frame_tree::{FrameEntry, FrameTree, RectF32};

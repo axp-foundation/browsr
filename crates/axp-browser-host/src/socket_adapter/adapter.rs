@@ -1707,6 +1707,7 @@ mod tests {
             iframe_slot: None,
             iframe_size: None,
             referrer: None,
+            blocks_files: false,
         }
     }
 

@@ -438,6 +438,21 @@ pub trait EngineAdapter: Send + Sync {
         async { Ok(()) }
     }
 
+    /// Read the file at `url`, which only the page `frame_id` has, from `offset` on.
+    ///
+    /// `child_frame` is the frame in another process that has the file. `None` means that the page
+    /// has no such file.
+    fn read_page_file(
+        &self,
+        _frame_id: u64,
+        _child_frame: Option<u64>,
+        _url: String,
+        _offset: u64,
+    ) -> impl Future<Output = Result<Option<axp_browser_ipc::WirePageFilePart>, HostError>> + Send
+    {
+        async { Ok(None) }
+    }
+
     /// Move the page `frame_id` to its own history entry `select`, and take its history steps.
     fn page_history(
         &self,

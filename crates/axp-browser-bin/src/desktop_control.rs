@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use axp_browser_host::{
     ActorContext, BrowserServerState, EngineAdapter, ExecOptions, HistoryNavKind, LiveTabScheduler,
+    SaveAddress,
 };
 use axp_browser_proto::{
     HostEvent, LastTabCloseBehavior, ShellControlCommand, state_snapshot_bounded,
@@ -68,6 +69,24 @@ pub(crate) async fn handle_desktop_control<A: EngineAdapter + 'static>(
     command: ShellControlCommand,
     ctx: DesktopControlCtx<'_, A>,
 ) {
+    if let ShellControlCommand::SaveAddress { tab_id, url } = command {
+        let state = Arc::clone(ctx.state);
+        // A busy page answers late, and the window does not wait for it.
+        tokio::spawn(async move {
+            let save = SaveAddress {
+                url,
+                asks_place: true,
+                ..SaveAddress::default()
+            };
+            let opts = ExecOptions::default();
+            let commands = state.commands();
+            let saved = commands.save_address(&ActorContext::Human, tab_id, save, &opts);
+            if let Err(err) = saved.await {
+                eprintln!("axp-browser desktop: save from tab {tab_id} failed: {err}");
+            }
+        });
+        return;
+    }
     if let ShellControlCommand::SetDevToolsOpen { open } = command {
         ctx.pages.set_devtools_open(open);
         if open && let Some(tab_id) = ctx.state.active_tab_id(DESKTOP_WINDOW_ID) {
@@ -102,23 +121,8 @@ fn handle_navigation_control<A: EngineAdapter + 'static>(
                 .prompt_coordinator()
                 .cancel_tab(tab_id, Some(&ctx.downloads.event_tx));
             let state = Arc::clone(ctx.state);
-            let probe = ctx.downloads.probe_handle();
             ctx.scheduler
-                .spawn_navigation_future(tab_id, move |mut cancel| async move {
-                    let intercepted = tokio::select! {
-                        biased;
-                        () = async {
-                            while !*cancel.borrow() {
-                                if cancel.changed().await.is_err() {
-                                    std::future::pending::<()>().await;
-                                }
-                            }
-                        } => return None,
-                        res = desktop_downloads::check_http_download_intercept_probe(&probe, &url) => res,
-                    };
-                    if intercepted.is_some() || *cancel.borrow() {
-                        return None;
-                    }
+                .spawn_navigation_future(tab_id, move |cancel| async move {
                     match state
                         .commands()
                         .navigate_cancellable(

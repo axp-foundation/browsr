@@ -1,7 +1,5 @@
 //! Window lifecycle, pointer, keyboard, pinch, IME, and redraw handlers for [`ShellApp`].
 
-use std::sync::Arc;
-
 use axp_browser_present::ViewerInputEvent;
 use axp_browser_proto::{LastTabCloseBehavior, ShellControlCommand};
 use winit::event::{ElementState, KeyEvent, MouseButton, WindowEvent};
@@ -20,12 +18,10 @@ use crate::app_input::{
     apply_home_search_pointer_click, apply_internal_editor_key, apply_modal_dialog_key,
     apply_omnibox_pointer_click, apply_popover_key, apply_primary_shortcut,
     apply_profile_switcher_key, home_search_byte_index_at_x, is_new_window_shortcut,
-    modifiers_event, next_omnibox_click_count, omnibox_byte_index_at_x, save_page_dialog_request,
-    try_handle_csd_press,
+    modifiers_event, next_omnibox_click_count, omnibox_byte_index_at_x, try_handle_csd_press,
 };
 use crate::app_windows::{DirtyFlags, WindowCtx, dispatch_content_pane_button};
-use crate::file_dialog::spawn_native_file_dialog;
-use crate::interaction::{FrameHitTarget, PendingFileDialogKind};
+use crate::interaction::FrameHitTarget;
 use crate::omnibox::{OmniboxKeyOutcome, handle_home_search_key, handle_omnibox_key};
 use crate::shell::layout::{ChromeControlOutcome, ShellHitTarget, hit_test_shell};
 use crate::text_input::ClipboardBackend;
@@ -593,31 +589,6 @@ impl ShellApp {
                 }
                 flags
             }
-        }
-    }
-
-    fn spawn_save_page_dialog(&mut self, ctx: &mut WindowCtx) {
-        if ctx.interaction.active_dialog_request.is_some() {
-            return;
-        }
-        let Some(proxy) = self.event_loop_proxy.clone() else {
-            return;
-        };
-        let req_id = self.next_dialog_request_id;
-        self.next_dialog_request_id = req_id.saturating_add(1);
-        ctx.interaction.active_dialog_request = Some(req_id);
-        ctx.interaction.active_dialog_kind = Some(PendingFileDialogKind::SavePage);
-        let req = save_page_dialog_request();
-        if let Err(err) = spawn_native_file_dialog(
-            req_id,
-            req,
-            Some(&ctx.window),
-            Arc::clone(&self.dialog_cancellation),
-            proxy,
-        ) {
-            ctx.interaction.active_dialog_request = None;
-            ctx.interaction.active_dialog_kind = None;
-            self.init_error = Some(err);
         }
     }
 

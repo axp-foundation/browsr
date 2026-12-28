@@ -147,12 +147,11 @@ async fn open_first_tab(
         FirstTab::StartPage
     };
     select_first_tab(&state, &config.profile_id, &config.target_url, first).await?;
-    let downloads = desktop_downloads::create_host_backed_downloads_with_events(
-        state.download_manager(),
-        config.allow_loopback,
+    let downloads = desktop_downloads::DesktopDownloads {
+        manager: state.download_manager(),
         event_tx,
         event_rx,
-    )?;
+    };
     Ok((state, downloads))
 }
 

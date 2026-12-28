@@ -129,8 +129,8 @@ pub(super) struct FrameState {
     pub(super) queued_agent_messages: Vec<super::agent_pool::CrossAgentMessage>,
     /// Requests of event handlers and evaluated scripts that the next tick sends.
     pub(super) queued_fetches: Vec<JsPendingFetch>,
-    /// Iframes that load a new document because a link, form, or script asked for it.
-    pub(super) renavigated_iframes: HashSet<u32>,
+    /// Address that a link, form, or script loads in each iframe, until its answer is here.
+    pub(super) renavigated_iframes: HashMap<u32, String>,
     /// Answers to text queries, by selector.
     pub(super) query_texts: HashMap<String, super::bench::QueryTextCacheEntry>,
     /// DOM state at the last scan for new subresources. `None` before the first scan.
@@ -490,6 +490,7 @@ pub(super) fn discover_subresource_hints(
                     dom,
                     slot.slot_index,
                 ));
+                hint.blocks_files = crate::js::sandbox_blocks_files(slot.attr("sandbox"));
                 if crate::js::parse_iframe_sandbox_flags(slot.attr("sandbox")).0 {
                     hint.request_origin = Some("null".to_owned());
                 }
@@ -509,7 +510,10 @@ pub(super) fn enqueue_static_srcdoc_iframes(frame: &mut FrameState, max_hints: u
         .child_frames
         .iter()
         .filter(|(slot, c)| {
-            !c.loaded && c.url == "about:srcdoc" && !frame.pending_iframes.contains_key(slot)
+            !c.loaded
+                && !c.keeps_document
+                && c.url == "about:srcdoc"
+                && !frame.pending_iframes.contains_key(slot)
         })
         .map(|(&slot, c)| (slot, c.generation, c.allow_scripts))
         .collect();

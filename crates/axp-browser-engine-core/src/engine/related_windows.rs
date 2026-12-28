@@ -143,6 +143,7 @@ impl EngineFrameTree {
             | WireWindowMessage::History(_)
             | WireWindowMessage::HistoryChanged
             | WireWindowMessage::CopyText { .. }
+            | WireWindowMessage::Download { .. }
             | WireWindowMessage::State { .. } => {}
         }
     }

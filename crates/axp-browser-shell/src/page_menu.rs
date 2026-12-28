@@ -16,6 +16,15 @@ pub(crate) fn safe_link(url: &str) -> Option<String> {
     is_safe_link_url(url).then(|| url.trim().to_owned())
 }
 
+/// Return whether only the page has the bytes of `url`.
+fn is_page_file(url: &str) -> bool {
+    let has_scheme = |scheme: &str| {
+        url.get(..scheme.len())
+            .is_some_and(|start| start.eq_ignore_ascii_case(scheme))
+    };
+    has_scheme("blob:") || has_scheme("data:")
+}
+
 /// Return the row that searches for `text`, or `None` without a search engine.
 fn search_row(text: &str, engine: SearchEngine) -> Option<ContextMenuAction> {
     let words: Vec<&str> = text.split_whitespace().collect();
@@ -39,11 +48,16 @@ pub(crate) fn page_items(menu: &PageMenu, engine: SearchEngine) -> Vec<ContextMe
     let mut items = Vec::new();
     if let Some(url) = menu.link_url.as_deref().and_then(safe_link) {
         items.push(ContextMenuAction::OpenLinkInNewTab(url.clone()));
+        items.push(ContextMenuAction::SaveLink(url.clone()));
         items.push(ContextMenuAction::CopyLink(url));
     }
     if let Some(url) = menu.image_url.as_deref().and_then(safe_link) {
         items.push(ContextMenuAction::OpenImageInNewTab(url.clone()));
+        items.push(ContextMenuAction::SaveImage(url.clone()));
         items.push(ContextMenuAction::CopyImageAddress(url));
+    } else if let Some(url) = menu.image_url.as_deref().filter(|url| is_page_file(url)) {
+        // Another tab cannot show an address that only this page knows.
+        items.push(ContextMenuAction::SaveImage(url.to_owned()));
     }
     let search = search_row(&menu.selected_text, engine);
     if menu.field.is_some() {
@@ -76,10 +90,16 @@ pub(crate) fn page_items(menu: &PageMenu, engine: SearchEngine) -> Vec<ContextMe
 }
 
 /// Return the browser command of a row that opens an address in a new tab.
-pub(crate) fn open_command(action: &ContextMenuAction) -> Option<ShellControlCommand> {
+pub(crate) fn open_command(action: &ContextMenuAction, tab_id: u64) -> Option<ShellControlCommand> {
     match action {
         ContextMenuAction::OpenLinkInNewTab(url) | ContextMenuAction::OpenImageInNewTab(url) => {
             safe_link(url).map(|url| ShellControlCommand::CreateBackgroundTab { url })
+        }
+        ContextMenuAction::SaveLink(url) | ContextMenuAction::SaveImage(url) => {
+            Some(ShellControlCommand::SaveAddress {
+                tab_id,
+                url: url.clone(),
+            })
         }
         ContextMenuAction::Search { url, .. } => Some(ShellControlCommand::CreateTab {
             url: Some(url.clone()),
@@ -151,8 +171,10 @@ mod tests {
             labels(&link),
             [
                 "Open link in new tab",
+                "Save link as...",
                 "Copy link address",
                 "Open image in new tab",
+                "Save image as...",
                 "Copy image address",
                 "Inspect element",
             ]
@@ -190,10 +212,20 @@ mod tests {
     fn addresses_that_run_scripts_get_no_row() {
         let menu = PageMenu {
             link_url: Some("javascript:alert(1)".to_owned()),
-            image_url: Some("data:image/png;base64,AA".to_owned()),
             ..PageMenu::default()
         };
         assert_eq!(labels(&menu)[0], "Back");
+    }
+
+    #[test]
+    fn an_image_that_only_the_page_has_can_be_saved() {
+        for url in ["data:image/png;base64,AA", "blob:https://a.example/1"] {
+            let menu = PageMenu {
+                image_url: Some(url.to_owned()),
+                ..PageMenu::default()
+            };
+            assert_eq!(labels(&menu), ["Save image as...", "Inspect element"]);
+        }
     }
 
     #[test]
@@ -231,9 +263,17 @@ mod tests {
         let link = ContextMenuAction::OpenLinkInNewTab("https://a.example/".to_owned());
         assert_eq!(page_input(&link, &mut clipboard), None);
         assert_eq!(
-            open_command(&link),
+            open_command(&link, 7),
             Some(ShellControlCommand::CreateBackgroundTab {
                 url: "https://a.example/".to_owned()
+            })
+        );
+        let image = ContextMenuAction::SaveImage("data:image/png;base64,AA".to_owned());
+        assert_eq!(
+            open_command(&image, 7),
+            Some(ShellControlCommand::SaveAddress {
+                tab_id: 7,
+                url: "data:image/png;base64,AA".to_owned()
             })
         );
     }

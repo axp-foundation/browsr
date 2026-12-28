@@ -29,6 +29,7 @@ pub(super) fn append_pending_fetch_hints(
             iframe_slot: None,
             iframe_size: None,
             referrer: pf.referrer.clone(),
+            blocks_files: false,
         });
     }
 }

@@ -392,13 +392,72 @@ pub(crate) fn maybe_load_connected_blob_iframes(
     }
 }
 
-/// Reset a child frame's DOM for a new `src` URL (and load `blob:` URLs when connected).
+/// Return whether the document at `address` comes from the network.
+fn is_fetched(address: &str) -> bool {
+    let address = address.trim();
+    !address.is_empty()
+        && !["about:", "blob:", "data:", "javascript:"]
+            .iter()
+            .any(|scheme| {
+                address
+                    .get(..scheme.len())
+                    .is_some_and(|start| start.eq_ignore_ascii_case(scheme))
+            })
+}
+
+/// Keep the loaded document of `doc_id` while the frame loads `address`.
+///
+/// Return `false` when the frame has no loaded document, or when `address` needs no request.
+fn keep_document(vm: &mut Vm, doc_id: u32, address: &str) -> EcmaResult<bool> {
+    let is_kept = is_fetched(address)
+        && with_bridge(vm, |state| {
+            state.child_frames.get_mut(&doc_id).is_some_and(|child| {
+                child.keeps_document |= child.loaded;
+                child.loaded &= !child.keeps_document;
+                child.keeps_document
+            })
+        })?;
+    if is_kept && let Some(store) = child_window_store_mut(vm) {
+        store.kept_documents.insert(doc_id);
+    }
+    Ok(is_kept)
+}
+
+/// End the scripts and the state of kept documents that a new document replaced.
+pub(crate) fn drop_replaced_documents(vm: &mut Vm) {
+    let kept: Vec<u32> = crate::js::iframe::child_window_store(vm)
+        .map(|store| store.kept_documents.iter().copied().collect())
+        .unwrap_or_default();
+    for doc_id in kept {
+        let is_replaced = with_bridge(vm, |state| {
+            state
+                .child_frames
+                .get(&doc_id)
+                .is_none_or(|child| !child.keeps_document)
+        })
+        .unwrap_or(false);
+        if is_replaced {
+            crate::js::iframe_globals::cleanup_child_frame_state_for_nav(vm, doc_id);
+        }
+    }
+}
+
+/// Prepare a child frame for a new `src` URL (and load `blob:` URLs when connected).
+///
+/// A loaded document stays until the answer of the server is here.
 pub(crate) fn reset_iframe_for_src(
     vm: &mut Vm,
     doc_id: u32,
     generation: u32,
     value: &str,
 ) -> EcmaResult<()> {
+    if keep_document(vm, doc_id, value)? {
+        return with_bridge(vm, |state| {
+            if let Some(child) = state.child_frames.get_mut(&doc_id) {
+                child.refetch = true;
+            }
+        });
+    }
     let max_bytes = replace_child_frame_dom(vm, doc_id, None, value, SlabDom::new(), false)?;
     if let Some(store) = child_window_store_mut(vm) {
         store.executed_script_counts.remove(&(doc_id, generation));

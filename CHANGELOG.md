@@ -26,6 +26,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **Tab key order:** The Tab key follows the order of the page and its `tabindex` numbers, skips hidden elements, starts at the last click, and goes into and out of embedded frames. A group of radio buttons is one stop, and the arrow keys choose a button in it.
 - **Focus ring:** The element that the Tab key reaches shows a ring. A mouse click shows no ring, except in a text field. A page can choose its own ring with `:focus-visible` and `outline`.
 - **Dialogs and popovers:** A modal dialog of a page stands in the middle above everything, keeps the Tab key inside, and blocks the page behind it. The Escape key closes it, and the focus returns to the element that had it before. A popover closes on a click elsewhere or on Escape. Buttons can open and close both without a script. Pages get the standard events for each step, and can choose how a dialog closes with `closedby`.
+- **Download folder:** Downloads of the desktop browser go to your Downloads folder, or to the folder that you choose in the settings. Before, they went to a temporary folder that a restart can empty. The number of parallel downloads and "Ask where to save" now work too.
+- **Saving files:** The page menu has "Save link as" and "Save image as", and both ask where to put the file. Alt+click saves a link. Links with the `download` attribute, and files that a page makes itself, go to the downloads. `browser.downloads` can save an address from a tab with the cookies of its profile.
 - **Right click and the other mouse buttons:** A right click opens a menu that fits the place: a link, an image, selected text, a text field, or the page. A page can show its own menu instead. The Menu key and Shift+F10 open the same menu. A middle click or Ctrl+click opens a link in a new tab behind the page, and the Back and Forward buttons of a mouse move in the history. Pages get the standard events for all buttons.
 
 ### Changed
@@ -34,6 +36,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Fixed
 
+- **Downloads that need a sign-in:** A download sends the cookies and the referrer of its page. A link, a form, or an embedded frame that leads to a file saves it, and the page stays. The browser no longer asks the server twice for each address, except for a file that is larger than any page.
+- **Embedded frames that load a new page:** A frame shows its page until the next one arrives, as in other browsers. Before, it went blank at once. A link or a script that opens a page of the same site in a frame now shows that page and sends the `load` event. A file that the sandbox of a frame refuses is no longer shown as text.
 - **Hover and focus state in scripts:** `matches()`, `querySelector()`, and computed styles now follow the mouse and the focus. `::before` and `::after` parts now react to `:hover`.
 - **Areas marked `inert`:** Elements in an `inert` area no longer take the focus, and a click there goes to the element behind it.
 - **Hover and focus colors in embedded frames:** A frame inside a page now shows its own styles for the element under the mouse and the focused element.

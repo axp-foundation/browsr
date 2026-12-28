@@ -67,6 +67,8 @@ pub struct WireSubresourceHint {
     pub iframe_size: Option<(u32, u32)>,
     /// Page that asks. `None` means that the request shows no referrer.
     pub referrer: Option<crate::WireReferrer>,
+    /// For `Document` hints: the sandbox of the `<iframe>` lets it save no files.
+    pub blocks_files: bool,
 }
 
 impl WireSubresourceHint {
@@ -87,6 +89,7 @@ impl WireSubresourceHint {
             iframe_slot: None,
             iframe_size: None,
             referrer: None,
+            blocks_files: false,
         }
     }
 }
@@ -273,6 +276,16 @@ pub enum HostToRenderer {
         document_epoch: u64,
         /// Entry of the document that the page moves to first.
         select: Option<u32>,
+    },
+    /// Read a part of a file that only the page has. The first read keeps the file, and a read at
+    /// its end lets it go.
+    ReadPageFile {
+        /// Frame of the page.
+        frame_id: u64,
+        /// `blob:` or `data:` address of the file.
+        url: String,
+        /// First byte to read.
+        offset: u64,
     },
     /// Navigate an existing frame to a new URL.
     Navigate {

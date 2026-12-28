@@ -2292,9 +2292,7 @@ mod tests {
         };
         let (ctrl_tx, ctrl_rx) = tokio::sync::mpsc::channel(32);
         let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
-        let downloads =
-            desktop_downloads::create_host_backed_downloads(state.download_manager(), true)
-                .expect("downloads");
+        let downloads = desktop_downloads::create_host_backed_downloads(state.download_manager());
         let loop_task = spawn_harness_stream_loop(
             listener,
             ctrl_rx,

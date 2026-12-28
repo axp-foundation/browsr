@@ -21,10 +21,11 @@ pub(super) fn register_matching_iframe_slots(
     matching_slots: Vec<IframeSlotMatch>,
     html: &str,
     resolved_no_frag: &str,
-    effective_no_frag: &str,
     effective_base_url: &str,
+    is_navigation: bool,
     max_hints: usize,
 ) {
+    let effective_no_frag = strip_url_fragment(effective_base_url);
     for (iframe_slot, generation, slot_resolved, sandbox_attr) in matching_slots {
         let loaded =
             frame.child_frames.get(&iframe_slot).is_some_and(|c| {
@@ -43,8 +44,7 @@ pub(super) fn register_matching_iframe_slots(
                 && (strip_url_fragment(&p.resolved_url) == resolved_no_frag
                     || strip_url_fragment(&p.resolved_url) == effective_no_frag)
         });
-        let renavigated = frame.renavigated_iframes.remove(&iframe_slot);
-        if (loaded || pending) && !renavigated {
+        if (loaded || pending) && !is_navigation {
             continue;
         }
         frame.frame_tree.make_remote_child_local(iframe_slot);
@@ -81,6 +81,7 @@ pub(super) fn register_matching_iframe_slots(
                 generation,
                 loaded: false,
                 refetch: false,
+                keeps_document: false,
                 scroll: (0.0, 0.0),
                 write_buf: String::new(),
                 opaque_origin,
@@ -121,6 +122,7 @@ pub(super) fn replace_crashed_iframe_slots(
                 generation,
                 loaded: true,
                 refetch: false,
+                keeps_document: false,
                 scroll: (0.0, 0.0),
                 write_buf: String::new(),
                 opaque_origin: true,
@@ -150,38 +152,62 @@ impl EngineFrameTree {
     }
 }
 
-/// Return the `<iframe>` slot that the host addresses in `headers`, if it is still in the page.
+/// Return the `<iframe>` slots that the answer to the request for `raw_url` is for.
 ///
-/// A frame that navigated itself no longer shows its `src`, so the URL cannot find its slot.
-pub(super) fn addressed_iframe_slot(
-    frame: &FrameState,
+/// The flag tells that a navigation brought it, and not the `src` of the slots. The answer to an
+/// address that a later navigation replaced is for no slot.
+pub(super) fn target_iframe_slots(
+    frame: &mut FrameState,
     headers: &[(String, String)],
-    url: &str,
-) -> Option<Vec<IframeSlotMatch>> {
-    let slot = headers.iter().find_map(|(k, v)| {
-        k.eq_ignore_ascii_case("x-axp-oopif-slot")
+    raw_url: &str,
+    resolved_url: &str,
+    effective_url: &str,
+) -> (Vec<IframeSlotMatch>, bool) {
+    let requested = header_slot(headers, "x-axp-iframe-slot")
+        .filter(|slot| frame.renavigated_iframes.get(slot).map(String::as_str) == Some(raw_url));
+    let addressed = header_slot(headers, "x-axp-oopif-slot").or(requested);
+    if let Some(slot) = addressed {
+        frame.renavigated_iframes.remove(&slot);
+        return (iframe_at(frame, slot, effective_url), true);
+    }
+    let mut slots = collect_matching_iframe_slots(
+        frame,
+        strip_url_fragment(resolved_url),
+        strip_url_fragment(raw_url),
+    );
+    slots.retain(|(slot, ..)| !frame.renavigated_iframes.contains_key(slot));
+    (slots, false)
+}
+
+fn header_slot(headers: &[(String, String)], name: &str) -> Option<u32> {
+    headers.iter().find_map(|(k, v)| {
+        k.eq_ignore_ascii_case(name)
             .then(|| v.trim().parse::<u32>().ok())
             .flatten()
-    })?;
-    Some(
-        frame
-            .dom
-            .get(slot)
-            .filter(|node| {
-                node.tag().is_some_and(|t| t.eq_ignore_ascii_case("iframe"))
-                    && frame.dom.is_connected(slot)
-            })
-            .map(|node| {
-                let sandbox = node.attr("sandbox").map(str::to_owned);
-                (slot, node.generation, url.to_owned(), sandbox)
-            })
-            .into_iter()
-            .collect(),
-    )
+    })
+}
+
+/// Return the `<iframe>` at `slot`, if it is still in the page.
+///
+/// A frame that navigated itself no longer shows its `src`, so the URL cannot find its slot.
+fn iframe_at(frame: &FrameState, slot: u32, url: &str) -> Vec<IframeSlotMatch> {
+    frame
+        .dom
+        .get(slot)
+        .filter(|node| {
+            node.tag().is_some_and(|t| t.eq_ignore_ascii_case("iframe"))
+                && frame.dom.is_connected(slot)
+        })
+        .map(|node| {
+            let sandbox = node.attr("sandbox").map(str::to_owned);
+            (slot, node.generation, url.to_owned(), sandbox)
+        })
+        .into_iter()
+        .collect()
 }
 
 /// Collect connected `<iframe src>` slots in `frame` matching `resolved_no_frag` or `raw_no_frag`.
-pub(super) fn collect_matching_iframe_slots(
+fn collect_matching_iframe_slots(
     frame: &FrameState,
     resolved_no_frag: &str,
     raw_no_frag: &str,

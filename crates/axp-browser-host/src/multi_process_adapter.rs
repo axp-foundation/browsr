@@ -320,6 +320,24 @@ impl EngineAdapter for MultiProcessEngine {
         .await
     }
 
+    async fn read_page_file(
+        &self,
+        frame_id: u64,
+        child_frame: Option<u64>,
+        url: String,
+        offset: u64,
+    ) -> Result<Option<axp_browser_ipc::WirePageFilePart>, HostError> {
+        let (_, route) = self.route_for_frame(frame_id).await?;
+        EngineAdapter::read_page_file(
+            route.renderer.as_ref(),
+            route.child_frame_id,
+            child_frame,
+            url,
+            offset,
+        )
+        .await
+    }
+
     async fn page_history(
         &self,
         frame_id: u64,

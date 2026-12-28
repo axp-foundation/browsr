@@ -269,6 +269,11 @@ pub enum RendererToHost {
         /// Steps in the order that the page made them.
         steps: Vec<crate::WireHistoryStep>,
     },
+    /// Result of `ReadPageFile`. `None` means that the page has no such file.
+    PageFile {
+        /// Part of the file.
+        part: Option<crate::WirePageFilePart>,
+    },
     /// Result of `QueryDevTools` serialized as JSON.
     DevToolsSnapshot {
         /// Frame identifier queried.

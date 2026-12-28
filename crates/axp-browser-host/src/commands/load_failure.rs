@@ -43,7 +43,11 @@ impl<A: EngineAdapter + 'static> BrowserCommandService<'_, A> {
                 self.state.update_tab_url(tab.tab_id, &tab.url).await;
             }
         }
-        loaded
+        let Err(HostError::Attachment(file)) = &loaded else {
+            return loaded;
+        };
+        let id = self.save_attachment(tab, resolved, file).await?;
+        Err(HostError::BecameDownload { id })
     }
 
     async fn fetch_target(

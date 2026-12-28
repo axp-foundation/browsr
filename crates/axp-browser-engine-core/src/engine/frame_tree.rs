@@ -75,6 +75,8 @@ pub struct EngineFrameTree {
     /// Windows in other tabs that belong to this page.
     pub(super) windows: super::related_windows::RelatedWindows,
     pub(super) page_focus: super::page_attention::PageFocus,
+    /// Files that the host reads.
+    pub(crate) page_files: super::page_files::PageFiles,
 }
 
 impl Default for EngineFrameTree {
@@ -121,6 +123,7 @@ impl EngineFrameTree {
             page_scroll: (0.0, 0.0),
             windows: super::related_windows::RelatedWindows::default(),
             page_focus: Default::default(),
+            page_files: super::page_files::PageFiles::default(),
         }
     }
 
@@ -369,6 +372,7 @@ impl EngineFrameTree {
             page_scroll: (0.0, 0.0),
             windows: self.windows.clone(),
             page_focus: self.focus_for_agent(),
+            page_files: self.page_files.clone(),
         }
     }
 
