@@ -626,30 +626,33 @@ fn doc_set_adopted_sheets(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaR
     Ok(js_undef())
 }
 
-fn install_geometry_apis(vm: &mut Vm, doc: Handle, el_proto: Handle) -> EcmaResult<()> {
+fn install_geometry_apis(vm: &mut Vm, doc: Handle, html_el_proto: Handle) -> EcmaResult<()> {
+    let el_proto = crate::js::element::dom_prototypes(vm)
+        .map(|p| p.element_proto)
+        .unwrap_or(html_el_proto);
     define_method(vm, el_proto, "getBoundingClientRect", Box::new(el_get_bcr))?;
     define_accessor(
         vm,
-        el_proto,
+        html_el_proto,
         "offsetParent",
         Some(Box::new(el_offset_parent)),
         None,
     )?;
-    for (name, kind) in [
-        ("offsetTop", 0u8),
-        ("offsetLeft", 1),
-        ("offsetWidth", 2),
-        ("offsetHeight", 3),
-        ("clientTop", 4),
-        ("clientLeft", 5),
-        ("clientWidth", 6),
-        ("clientHeight", 7),
-        ("scrollWidth", 8),
-        ("scrollHeight", 9),
+    for (name, kind, target) in [
+        ("offsetTop", 0u8, html_el_proto),
+        ("offsetLeft", 1, html_el_proto),
+        ("offsetWidth", 2, html_el_proto),
+        ("offsetHeight", 3, html_el_proto),
+        ("clientTop", 4, el_proto),
+        ("clientLeft", 5, el_proto),
+        ("clientWidth", 6, el_proto),
+        ("clientHeight", 7, el_proto),
+        ("scrollWidth", 8, el_proto),
+        ("scrollHeight", 9, el_proto),
     ] {
         define_accessor(
             vm,
-            el_proto,
+            target,
             name,
             Some(Box::new(move |vm, this, _| el_metric(vm, this, kind))),
             None,
