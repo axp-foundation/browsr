@@ -709,13 +709,24 @@ pub(super) fn el_client_rects_from_layout(
 
 pub(super) fn el_get_bcr(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
     let handle = require_live_handle(vm, this)?;
-    let (sx, sy) = with_bridge(vm, |s| s.scroll_to.unwrap_or((0.0, 0.0))).unwrap_or((0.0, 0.0));
-    let (x, y, w, h) = compute_doc_layout(vm, handle.doc_id, |_dom, tree| {
-        let (rx, ry, rw, rh) = tree
-            .bounding_client_rect(handle.slot, sx, sy)
-            .map_or((0.0, 0.0, 0.0, 0.0), |r| (r.x, r.y, r.width, r.height));
-        (f64::from(rx), f64::from(ry), f64::from(rw), f64::from(rh))
-    })?;
+    let win_scroll = with_bridge(vm, |s| s.scroll_to.unwrap_or((0.0, 0.0))).unwrap_or((0.0, 0.0));
+    let el_scroll = crate::js::dom_extras::ancestor_scroll_offset(vm, handle.doc_id, handle.slot);
+    let layout_scroll = el_scroll.unwrap_or(win_scroll);
+    let bcr_scroll = match el_scroll {
+        Some((ex, ey)) => (win_scroll.0 + ex, win_scroll.1 + ey),
+        None => win_scroll,
+    };
+    let (x, y, w, h) = crate::js::doc_layout_cache::compute_doc_layout_with_scroll(
+        vm,
+        handle.doc_id,
+        layout_scroll,
+        |_dom, tree| {
+            let (rx, ry, rw, rh) = tree
+                .bounding_client_rect(handle.slot, bcr_scroll.0, bcr_scroll.1)
+                .map_or((0.0, 0.0, 0.0, 0.0), |r| (r.x, r.y, r.width, r.height));
+            (f64::from(rx), f64::from(ry), f64::from(rw), f64::from(rh))
+        },
+    )?;
     let obj = crate::js::dom_ranges::build_dom_rect(vm, x, y, w, h)?;
     Ok(JsValue::from_handle(obj))
 }
