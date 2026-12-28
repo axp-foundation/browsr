@@ -22,6 +22,52 @@ use super::image_paint::{draw_decoded_image_with_fit, draw_raw_rgba_with_fit, pa
 use super::scaled::SceneResources;
 use super::text_paint::{TextPaintExtras, TextPaintStyle, paint_text_with_font_and_extras};
 
+/// Paint the disclosure triangle (`▸` closed, `▾` open) for a `<summary>` element.
+pub(super) fn paint_summary_disclosure(
+    ctx: &mut RenderContext,
+    slot: &NodeSlot,
+    b: &LayoutBox,
+    rect: KRect,
+    scale_min: f32,
+    resources: &SceneResources<'_, '_, '_>,
+) {
+    if !slot
+        .tag()
+        .is_some_and(|t| t.eq_ignore_ascii_case("summary"))
+    {
+        return;
+    }
+    let Some(dom) = resources.dom else {
+        return;
+    };
+    let is_open = dom
+        .get(slot.parent)
+        .filter(|p| p.tag().is_some_and(|t| t.eq_ignore_ascii_case("details")))
+        .is_some_and(|p| p.attr("open").is_some());
+    let fg = b.color.unwrap_or(DEFAULT_TEXT_COLOR);
+    let Some(paint) = color_with_opacity(fg, b.opacity) else {
+        return;
+    };
+    let s = f64::from(scale_min.max(0.5));
+    let sz = (7.0 * s).min(rect.height() * 0.6).max(4.0);
+    let cx = rect.x0 + 6.0 * s;
+    let cy = rect.y0 + rect.height().min(20.0 * s) * 0.5;
+    let half = sz * 0.5;
+    let mut tri = BezPath::new();
+    if is_open {
+        tri.move_to((cx - half, cy - half * 0.6));
+        tri.line_to((cx + half, cy - half * 0.6));
+        tri.line_to((cx, cy + half * 0.7));
+    } else {
+        tri.move_to((cx - half * 0.6, cy - half));
+        tri.line_to((cx + half * 0.7, cy));
+        tri.line_to((cx - half * 0.6, cy + half));
+    }
+    tri.close_path();
+    ctx.set_paint(paint);
+    ctx.fill_path(&tri);
+}
+
 pub(super) fn effective_border_sides(b: &LayoutBox, style: Option<&ComputedStyle>) -> BorderSides {
     style
         .map(|st| st.border_sides)
@@ -261,13 +307,25 @@ pub(super) fn paint_form_control_text(
     } else {
         0.0
     };
-    let pad_x = f64::from((bw + 4.0) * scale_min).min(rect.width() * 0.25);
-    let pad_y = f64::from((bw + 2.0) * scale_min).min(rect.height() * 0.25);
+    let text_style = resources.styles.and_then(|s| s.get(&b.slot_index));
+    let (pad_l, pad_r, pad_t, pad_b) = if let Some(st) = text_style {
+        let [bt, br, bb, bl] = st.border_sides.used_widths();
+        (
+            f64::from((bl.max(0.0) + st.padding.left.max(0.0)) * scale_min),
+            f64::from((br.max(0.0) + st.padding.right.max(0.0)) * scale_min),
+            f64::from((bt.max(0.0) + st.padding.top.max(0.0)) * scale_min),
+            f64::from((bb.max(0.0) + st.padding.bottom.max(0.0)) * scale_min),
+        )
+    } else {
+        let px = f64::from((bw + 4.0) * scale_min).min(rect.width() * 0.25);
+        let py = f64::from((bw + 2.0) * scale_min).min(rect.height() * 0.25);
+        (px, px, py, py)
+    };
     let mut text_rect = KRect::new(
-        rect.x0 + pad_x,
-        rect.y0 + pad_y,
-        rect.x1 - pad_x,
-        rect.y1 - pad_y,
+        rect.x0 + pad_l,
+        rect.y0 + pad_t,
+        rect.x1 - pad_r,
+        rect.y1 - pad_b,
     );
     if text_rect.width() <= 0.0 || text_rect.height() <= 0.0 {
         return;

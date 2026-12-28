@@ -539,7 +539,7 @@ fn finite_or_zero(v: f32) -> f32 {
     if v.is_finite() { v } else { 0.0 }
 }
 
-fn truncate_line_with_ellipsis(
+pub(super) fn truncate_line_with_ellipsis(
     font: &FontRef<'_>,
     line: &str,
     font_px: f32,

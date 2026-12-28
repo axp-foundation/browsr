@@ -1,6 +1,40 @@
 //! Margin side parsing, border field sync, overscroll, and multicol declaration helpers.
 
 use super::color::parse_color_with_current;
+use super::flex_grid::split_top_level_whitespace;
+
+pub(super) fn split_bg_shorthand_tokens(layer_raw: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    for tok in split_top_level_whitespace(layer_raw) {
+        let (mut start, mut paren, mut quote) = (0usize, 0usize, None::<u8>);
+        let bytes = tok.as_bytes();
+        for (i, &b) in bytes.iter().enumerate() {
+            if let Some(q) = quote {
+                if b == q {
+                    quote = None;
+                }
+                continue;
+            }
+            match b {
+                b'"' | b'\'' => quote = Some(b),
+                b'(' => paren = paren.saturating_add(1),
+                b')' => paren = paren.saturating_sub(1),
+                b'/' if paren == 0 => {
+                    if start < i {
+                        out.push(&tok[start..i]);
+                    }
+                    out.push("/");
+                    start = i + 1;
+                }
+                _ => {}
+            }
+        }
+        if start < tok.len() {
+            out.push(&tok[start..]);
+        }
+    }
+    out
+}
 use super::types::{
     ComputedStyle, Cursor, Display, Float, InheritedFlags, Position, TextTransform, WhiteSpace,
 };

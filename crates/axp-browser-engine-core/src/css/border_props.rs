@@ -233,34 +233,72 @@ impl BorderSides {
     }
 }
 
-/// Elliptical corner radius `(rx, ry)` in CSS pixels.
+/// Elliptical corner radius `(rx, ry)` in CSS pixels with optional box-percentage terms.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct CornerRadius {
-    /// Horizontal semi-axis radius (`>= 0.0`).
+    /// Horizontal semi-axis radius in CSS pixels (`>= 0.0`).
     pub rx: f32,
-    /// Vertical semi-axis radius (`>= 0.0`).
+    /// Vertical semi-axis radius in CSS pixels (`>= 0.0`).
     pub ry: f32,
+    /// Horizontal semi-axis percentage of border-box width (`>= 0.0`).
+    pub rx_pct: f32,
+    /// Vertical semi-axis percentage of border-box height (`>= 0.0`).
+    pub ry_pct: f32,
 }
 impl CornerRadius {
     /// Create a circular corner radius.
     #[must_use]
     pub const fn circular(r: f32) -> Self {
-        Self { rx: r, ry: r }
+        Self {
+            rx: r,
+            ry: r,
+            rx_pct: 0.0,
+            ry_pct: 0.0,
+        }
     }
     /// Create an elliptical corner radius.
     #[must_use]
     pub const fn elliptical(rx: f32, ry: f32) -> Self {
-        Self { rx, ry }
+        Self {
+            rx,
+            ry,
+            rx_pct: 0.0,
+            ry_pct: 0.0,
+        }
+    }
+    /// Create an elliptical corner radius with pixel and percentage components.
+    #[must_use]
+    pub const fn with_percent(rx: f32, ry: f32, rx_pct: f32, ry_pct: f32) -> Self {
+        Self {
+            rx,
+            ry,
+            rx_pct,
+            ry_pct,
+        }
+    }
+    /// Resolve pixel and percentage components against border-box size `(w, h)`.
+    #[must_use]
+    pub fn resolve(self, w: f32, h: f32) -> (f32, f32) {
+        let rx = self.rx + w * self.rx_pct / 100.0;
+        let ry = self.ry + h * self.ry_pct / 100.0;
+        (
+            if rx.is_finite() { rx.max(0.0) } else { 0.0 },
+            if ry.is_finite() { ry.max(0.0) } else { 0.0 },
+        )
     }
     /// Return `true` when either axis is effectively zero.
     #[must_use]
     pub fn is_zero(self) -> bool {
-        !self.rx.is_finite() || !self.ry.is_finite() || self.rx <= 0.01 || self.ry <= 0.01
+        let has_x = (self.rx.is_finite() && self.rx > 0.01)
+            || (self.rx_pct.is_finite() && self.rx_pct > 0.001);
+        let has_y = (self.ry.is_finite() && self.ry > 0.01)
+            || (self.ry_pct.is_finite() && self.ry_pct > 0.001);
+        !(has_x && has_y)
     }
     /// Return `true` when `rx` and `ry` match within tolerance.
     #[must_use]
     pub fn is_circular(self) -> bool {
-        (self.rx - self.ry).abs() <= 0.001
+        (self.rx - self.ry).abs() <= 0.001 && (self.rx_pct - self.ry_pct).abs() <= 0.001
     }
 }
 
@@ -319,11 +357,12 @@ impl BorderRadii {
     #[must_use]
     pub fn scale_to_fit(self, w: f32, h: f32) -> Self {
         let pos = |v: f32| if v.is_finite() { v.max(0.0) } else { 0.0 };
-        let [tl, tr, br, bl] = self
-            .corners()
-            .map(|c| CornerRadius::elliptical(pos(c.rx), pos(c.ry)));
-        let r = |lim: f32, s: f32| if s > 0.0 { lim / s } else { 1.0 };
         let (w, h) = (pos(w), pos(h));
+        let [tl, tr, br, bl] = self.corners().map(|c| {
+            let (rx, ry) = c.resolve(w, h);
+            CornerRadius::elliptical(rx, ry)
+        });
+        let r = |lim: f32, s: f32| if s > 0.0 { lim / s } else { 1.0 };
         let f = 1.0_f32
             .min(r(w, tl.rx + tr.rx))
             .min(r(w, bl.rx + br.rx))
@@ -340,14 +379,34 @@ impl BorderRadii {
     /// Hash all four corners bit-exactly into `h`.
     pub fn hash_into<H: Hasher>(&self, h: &mut H) {
         self.corners()
-            .map(|c| (c.rx.to_bits(), c.ry.to_bits()))
+            .map(|c| {
+                (
+                    c.rx.to_bits(),
+                    c.ry.to_bits(),
+                    c.rx_pct.to_bits(),
+                    c.ry_pct.to_bits(),
+                )
+            })
             .hash(h);
     }
     /// Compare all four corners using float bit equality.
     #[must_use]
     pub fn eq_bits(&self, o: &Self) -> bool {
-        self.corners().map(|c| (c.rx.to_bits(), c.ry.to_bits()))
-            == o.corners().map(|c| (c.rx.to_bits(), c.ry.to_bits()))
+        self.corners().map(|c| {
+            (
+                c.rx.to_bits(),
+                c.ry.to_bits(),
+                c.rx_pct.to_bits(),
+                c.ry_pct.to_bits(),
+            )
+        }) == o.corners().map(|c| {
+            (
+                c.rx.to_bits(),
+                c.ry.to_bits(),
+                c.rx_pct.to_bits(),
+                c.ry_pct.to_bits(),
+            )
+        })
     }
 }
 
@@ -582,23 +641,21 @@ pub fn parse_outline_shorthand(
     })
 }
 
-/// Parse one corner radius (`border-top-left-radius`, etc.) with 1 or 2 values.
-#[must_use]
-pub fn parse_corner_radius(
+/// Parse one corner radius preserving `(px, pct)` components.
+pub(crate) fn parse_corner_radius_spec(
     val: &str,
-    px: &dyn Fn(&str) -> Option<f32>,
-    py: &dyn Fn(&str) -> Option<f32>,
+    px: &dyn Fn(&str) -> Option<(f32, f32)>,
+    py: &dyn Fn(&str) -> Option<(f32, f32)>,
 ) -> Option<CornerRadius> {
-    let ok = |v: &f32| v.is_finite() && *v >= 0.0;
+    let ok = |v: &(f32, f32)| v.0.is_finite() && v.0 >= 0.0 && v.1.is_finite() && v.1 >= 0.0;
     let [x, y] = match split_top_level_whitespace(val.trim()).as_slice() {
         [s] => [*s, *s],
         [a, b] => [*a, *b],
         _ => return None,
     };
-    Some(CornerRadius::elliptical(
-        px(x).filter(ok)?,
-        py(y).filter(ok)?,
-    ))
+    let (rx, rx_pct) = px(x).filter(ok)?;
+    let (ry, ry_pct) = py(y).filter(ok)?;
+    Some(CornerRadius::with_percent(rx, ry, rx_pct, ry_pct))
 }
 
 /// Parse `border-radius`, supporting optional `/` elliptical vertical radii.
@@ -622,6 +679,34 @@ pub fn parse_border_radii(
     let h = four(parts[0], px)?;
     let v = four(parts.get(1).copied().unwrap_or(parts[0]), py)?;
     let c = |i: usize| CornerRadius::elliptical(h[i], v[i]);
+    Some(BorderRadii {
+        top_left: c(0),
+        top_right: c(1),
+        bottom_right: c(2),
+        bottom_left: c(3),
+    })
+}
+
+/// Parse `border-radius` preserving `(px, pct)` components and optional `/`.
+pub(crate) fn parse_border_radii_spec(
+    val: &str,
+    px: &dyn Fn(&str) -> Option<(f32, f32)>,
+    py: &dyn Fn(&str) -> Option<(f32, f32)>,
+) -> Option<BorderRadii> {
+    let parts: Vec<&str> = val.trim().split('/').collect();
+    if val.trim().is_empty() || parts.len() > 2 {
+        return None;
+    }
+    let four = |p: &str, f: &dyn Fn(&str) -> Option<(f32, f32)>| -> Option<[(f32, f32); 4]> {
+        let mut out = [(0.0, 0.0); 4];
+        for (d, t) in out.iter_mut().zip(expand_four_tokens(p)?) {
+            *d = f(t).filter(|n| n.0.is_finite() && n.0 >= 0.0 && n.1.is_finite() && n.1 >= 0.0)?;
+        }
+        Some(out)
+    };
+    let h = four(parts[0], px)?;
+    let v = four(parts.get(1).copied().unwrap_or(parts[0]), py)?;
+    let c = |i: usize| CornerRadius::with_percent(h[i].0, v[i].0, h[i].1, v[i].1);
     Some(BorderRadii {
         top_left: c(0),
         top_right: c(1),
@@ -711,7 +796,7 @@ mod tests {
     use super::*;
     use crate::css::border_format::{
         apply_border_property, apply_outline_property, format_border_radii, format_box_shadows,
-        format_corner_radius, format_outline, format_outline_offset,
+        format_outline, format_outline_offset,
     };
     use crate::css::color::parse_color_with_current;
     use crate::css::units::{LengthContext, parse_px_length};
@@ -766,10 +851,6 @@ mod tests {
         assert_eq!(
             parse_border_radii("1px 2px 3px 4px 5px", &px_len, &px_len),
             None
-        );
-        assert_eq!(
-            format_corner_radius(parse_corner_radius("12px 6px", &px_len, &px_len).expect("c")),
-            "12px 6px"
         );
     }
 

@@ -20,6 +20,7 @@ use super::background_props_parse::{
 };
 use super::color::parse_color_with_current;
 use super::flex_grid::split_top_level_whitespace;
+use super::parser_edges::split_bg_shorthand_tokens;
 use super::text_props::{
     FontFeatureSetting, FontShorthand, FontVariant, LineHeight, TextAlign, TextDecoration,
     TextDecorationLine, TextDecorationStyle, TextShadow, VerticalAlign, parse_spacing,
@@ -459,7 +460,7 @@ fn apply_background_shorthand_ext(style: &mut ComputedStyle, raw_value: &str, v:
         let mut has_layer_image = false;
         let mut pending_pos = Vec::new();
         let mut after_slash = false;
-        for token in split_top_level_whitespace(layer_raw) {
+        for token in split_bg_shorthand_tokens(layer_raw) {
             let lower = token.to_ascii_lowercase();
             if token == "/" {
                 after_slash = true;

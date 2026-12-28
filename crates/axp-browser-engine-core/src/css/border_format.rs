@@ -2,8 +2,8 @@
 
 use super::border_props::{
     BorderRadii, BorderSide, BorderSideKey, BorderSideStyle, BorderSides, BoxShadow, CornerRadius,
-    Outline, OutlineStyle, parse_border_radii, parse_border_side_shorthand, parse_border_width,
-    parse_box_shadows, parse_corner_radius, parse_outline_shorthand,
+    Outline, OutlineStyle, parse_border_radii_spec, parse_border_side_shorthand,
+    parse_border_width, parse_box_shadows, parse_corner_radius_spec, parse_outline_shorthand,
 };
 use super::color::parse_color_with_current;
 use super::flex_grid::split_top_level_whitespace;
@@ -85,16 +85,24 @@ pub(crate) fn apply_border_radius_property(
     ctx: &LengthContext,
 ) -> bool {
     let res = |s: &str, b: Option<f32>| match parse_length_percentage(s, ctx)? {
-        Length::Px(px) => Some(px),
-        Length::Percent(p) => b.map(|v| v * p / 100.0),
-        Length::Calc { px, pct } => b.map(|v| px + v * pct / 100.0),
-        o => o.resolve_viewport_px(ctx.viewport_width, ctx.viewport_height),
+        Length::Px(px) => Some((px, 0.0)),
+        Length::Percent(p) => Some(match b {
+            Some(v) => (v * p / 100.0, 0.0),
+            None => (0.0, p),
+        }),
+        Length::Calc { px, pct } => Some(match b {
+            Some(v) => (px + v * pct / 100.0, 0.0),
+            None => (px, pct),
+        }),
+        o => o
+            .resolve_viewport_px(ctx.viewport_width, ctx.viewport_height)
+            .map(|px| (px, 0.0)),
     };
     let px = |s: &str| res(s, sz.map(|x| x.0));
     let py = |s: &str| res(s, sz.map(|x| x.1));
     let dst = match prop {
         "border-radius" => {
-            return parse_border_radii(val, &px, &py).is_some_and(|r| {
+            return parse_border_radii_spec(val, &px, &py).is_some_and(|r| {
                 *radii = r;
                 true
             });
@@ -105,7 +113,7 @@ pub(crate) fn apply_border_radius_property(
         "border-bottom-left-radius" => &mut radii.bottom_left,
         _ => return false,
     };
-    parse_corner_radius(val, &px, &py).is_some_and(|c| {
+    parse_corner_radius_spec(val, &px, &py).is_some_and(|c| {
         *dst = c;
         true
     })
@@ -232,11 +240,20 @@ pub fn format_border_side(s: BorderSide, cur: Color) -> String {
 /// Format a [`CornerRadius`] (`r` when circular, `rx ry` otherwise).
 #[must_use]
 pub fn format_corner_radius(c: CornerRadius) -> String {
-    let x = fmt_px(c.rx.max(0.0));
+    let fmt_axis = |px: f32, pct: f32| {
+        if pct > 0.0 && px <= 0.001 {
+            format!("{}%", fmt_num(pct))
+        } else if pct > 0.0 {
+            format!("calc({} + {}%)", fmt_px(px.max(0.0)), fmt_num(pct))
+        } else {
+            fmt_px(px.max(0.0))
+        }
+    };
+    let x = fmt_axis(c.rx, c.rx_pct);
     if c.is_circular() {
         x
     } else {
-        format!("{x} {}", fmt_px(c.ry.max(0.0)))
+        format!("{x} {}", fmt_axis(c.ry, c.ry_pct))
     }
 }
 

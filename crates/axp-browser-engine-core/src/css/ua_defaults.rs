@@ -234,6 +234,7 @@ fn resolve_font_size(tag: &str, parent_font_size: f32) -> f32 {
         "h6" => parent_font_size * 0.67,
         "small" | "sub" | "sup" => parent_font_size / 1.2,
         "big" => parent_font_size * 1.2,
+        "button" | "input" | "select" => 13.333_333,
         _ => parent_font_size,
     }
 }
@@ -262,7 +263,7 @@ fn input_box_defaults(slot: &NodeSlot) -> UaBoxDefaults {
     if input_type_is(slot, &["button", "submit", "reset"]) {
         return UaBoxDefaults {
             padding: edges(1.0, 6.0, 1.0, 6.0),
-            border_width: 2.0,
+            border_width: 1.0,
             border_color: Some(CONTROL_BORDER),
             background: Some(BUTTON_BG),
             ..UaBoxDefaults::ZERO
@@ -360,7 +361,7 @@ fn resolve_box_defaults(tag: &str, slot: &NodeSlot, font_size: f32, is_rtl: bool
         },
         "button" => UaBoxDefaults {
             padding: edges(1.0, 6.0, 1.0, 6.0),
-            border_width: 2.0,
+            border_width: 1.0,
             border_color: Some(CONTROL_BORDER),
             background: Some(BUTTON_BG),
             ..UaBoxDefaults::ZERO
@@ -449,6 +450,12 @@ pub(super) fn ua_default_style(
     } else {
         BorderSides::default()
     };
+    let is_radio_or_check = tag == "input" && input_type_is(slot, &["radio", "checkbox"]);
+    let vertical_align = if is_radio_or_check {
+        crate::css::VerticalAlign::Middle
+    } else {
+        crate::css::VerticalAlign::Baseline
+    };
     (
         ComputedStyle {
             display,
@@ -473,6 +480,7 @@ pub(super) fn ua_default_style(
             color,
             text_decoration,
             text_align,
+            vertical_align,
             font_size,
             font_family,
             font_weight,
@@ -647,7 +655,8 @@ mod tests {
 
         let btn = ua_style("button", &[]);
         assert_eq!(btn.padding, edges(1.0, 6.0, 1.0, 6.0));
-        assert_close(btn.border_width, 2.0);
+        assert_close(btn.border_width, 1.0);
+        assert_close(btn.font_size, 13.333_333);
         assert!(btn.border_box_sizing);
 
         let text_input = ua_style("input", &[("type", "text")]);

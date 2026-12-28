@@ -6,13 +6,15 @@ use vello_cpu::kurbo::Rect as KRect;
 use crate::layout::LayoutBox;
 
 use super::backend::{DEFAULT_TEXT_COLOR, color_with_opacity, fill_rect_or_rounded};
-use super::border_paint::scale_border_radii;
+use super::border_paint::{paint_borders, scale_border_radii};
 use super::control_paint::text_extras_from_style;
 use super::mask_paint::{
     has_background_clip_text, paint_background_clip_text_run, resolve_bg_clip_text_owner,
 };
 use super::scaled::SceneResources;
-use super::text_paint::{TextPaintStyle, paint_single_line_text_and_extras};
+use super::text_paint::{
+    TextPaintStyle, paint_single_line_text_and_extras, truncate_line_with_ellipsis,
+};
 
 /// Paint backgrounds and borders for all inline elements (single-line and multi-line)
 /// owned by container `b`, returning the set of inline element slots that painted a background.
@@ -59,16 +61,16 @@ fn paint_inline_fragments(
             fill_rect_or_rounded(ctx, rect, radii);
             painted_bg_slots.insert(f.dom_slot);
         }
-        if st.border_width > 0.0
-            && let Some(bc) = st.border_color
-            && let Some(paint) = color_with_opacity(bc, st.opacity)
-        {
-            let bw = f64::from(st.border_width * scale_min);
-            ctx.set_paint(paint);
-            ctx.fill_rect(&KRect::new(rect.x0, rect.y0, rect.x1, rect.y0 + bw));
-            ctx.fill_rect(&KRect::new(rect.x0, rect.y1 - bw, rect.x1, rect.y1));
-            ctx.fill_rect(&KRect::new(rect.x0, rect.y0, rect.x0 + bw, rect.y1));
-            ctx.fill_rect(&KRect::new(rect.x1 - bw, rect.y0, rect.x1, rect.y1));
+        if st.border_sides.used_widths().iter().any(|&w| w > 0.0) {
+            paint_borders(
+                ctx,
+                rect,
+                &st.border_sides,
+                st.border_radii,
+                st.color,
+                st.opacity,
+                scale_min,
+            );
         }
     }
     painted_bg_slots
@@ -182,10 +184,24 @@ pub(super) fn paint_inline_runs(
     scale_min: f32,
     resources: &SceneResources<'_, '_, '_>,
 ) {
+    let container_style = resources.styles.and_then(|s| s.get(&b.slot_index));
+    let clip_overflow = container_style.is_some_and(|st| {
+        st.overflow_x != crate::css::Overflow::Visible
+            || st.overflow_y != crate::css::Overflow::Visible
+    });
+    let use_ellipsis = container_style.is_some_and(|st| {
+        st.text_overflow_ellipsis && st.overflow_x != crate::css::Overflow::Visible
+    });
+    if clip_overflow {
+        ctx.push_clip_rect(&clip_rect);
+    }
     let painted_bg_slots =
         paint_inline_fragments(ctx, b, box_origin, clip_rect, sx, sy, scale_min, resources);
     let runs = b.inline_runs();
     if runs.is_empty() {
+        if clip_overflow {
+            ctx.pop_clip();
+        }
         return;
     }
     let clip_owner_rects = collect_bg_clip_text_rects(runs, box_origin, sx, sy, resources);
@@ -201,85 +217,149 @@ pub(super) fn paint_inline_runs(
     );
     // Paint text glyphs, background-clip:text runs, and decorations above backgrounds.
     for run in runs {
-        if run.text.is_empty() {
-            continue;
-        }
-        let run_rect = run_rect_scaled(run, box_origin, sx, sy);
-        if run_rect.y1 < clip_rect.y0 || run_rect.y0 > clip_rect.y1 {
-            continue;
-        }
-        let text_style = resources.styles.and_then(|s| s.get(&run.slot_index));
-        let paint_style = TextPaintStyle {
-            explicit_dir: text_style.and_then(|st| st.direction),
-            weight: run.font_weight,
-            italic: run.font_italic,
-            stretch: run.font_stretch,
-            white_space: crate::css::WhiteSpace::NoWrap,
-            text_overflow_ellipsis: false,
-        };
-        let font_px = (run.font_size.max(6.0) * scale_min).min(256.0);
-        if let Some((owner_slot, st)) = resolve_bg_clip_text_owner(run.slot_index, resources) {
-            let grad_rect = clip_owner_rects
-                .get(&owner_slot)
-                .copied()
-                .unwrap_or(run_rect);
-            paint_background_clip_text_run(
-                ctx,
-                st,
-                &run.text,
-                run.slot_index,
-                run_rect,
-                grad_rect,
-                b.bounds.width,
-                font_px,
-                paint_style,
-                scale_min,
-                run.text_decoration,
-                run.opacity,
-                resources,
-            );
-        }
-        let fg = run.color.unwrap_or(DEFAULT_TEXT_COLOR);
-        let Some(paint) = color_with_opacity(fg, run.opacity) else {
-            continue;
-        };
-        let mut extras = text_extras_from_style(text_style, b.bounds.width);
-        extras.text_transform = crate::css::TextTransform::None;
-        extras.text_decoration = run.text_decoration;
-        let paint_max_x = clip_rect.x1.max(run_rect.x1) + 1.0;
-        if let Some(ref elem_font) = resources.resolve_element_font(run.slot_index, Some(&run.text))
-        {
-            paint_single_line_text_and_extras(
-                ctx,
-                elem_font,
-                &run.text,
-                run_rect,
-                paint_max_x,
-                font_px,
-                paint,
-                fg,
-                run.opacity,
-                scale_min,
-                paint_style,
-                &extras,
-            );
-        } else if let Some(default_font) = resources.font {
-            paint_single_line_text_and_extras(
-                ctx,
-                default_font,
-                &run.text,
-                run_rect,
-                paint_max_x,
-                font_px,
-                paint,
-                fg,
-                run.opacity,
-                scale_min,
-                paint_style,
-                &extras,
-            );
-        }
+        paint_single_inline_run(
+            ctx,
+            run,
+            box_origin,
+            clip_rect,
+            sx,
+            sy,
+            scale_min,
+            b.bounds.width,
+            clip_overflow,
+            use_ellipsis,
+            &clip_owner_rects,
+            resources,
+        );
     }
+    if clip_overflow {
+        ctx.pop_clip();
+    }
+}
+
+fn truncate_run_for_clip(
+    run: &crate::layout::InlineRun,
+    run_rect: KRect,
+    clip_rect: KRect,
+    use_ellipsis: bool,
+    font_px: f32,
+    paint_style: TextPaintStyle,
+    resources: &SceneResources<'_, '_, '_>,
+) -> Option<String> {
+    if !use_ellipsis || run_rect.x1 <= clip_rect.x1 + 0.5 {
+        return None;
+    }
+    let max_run_w = (clip_rect.x1 - run_rect.x0).max(0.0);
+    let font_opt = resources
+        .resolve_element_font(run.slot_index, Some(&run.text))
+        .or(resources.font.cloned());
+    font_opt.as_ref().map(|ef| {
+        let axes = crate::shaping_metrics::VariableAxisConfig::from_css(
+            paint_style.weight,
+            paint_style.stretch,
+        )
+        .with_italic(paint_style.italic)
+        .with_optical_size(font_px);
+        truncate_line_with_ellipsis(ef, &run.text, font_px, max_run_w, axes)
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_single_inline_run(
+    ctx: &mut RenderContext,
+    run: &crate::layout::InlineRun,
+    box_origin: (f64, f64),
+    clip_rect: KRect,
+    sx: f32,
+    sy: f32,
+    scale_min: f32,
+    container_w: f32,
+    clip_overflow: bool,
+    use_ellipsis: bool,
+    clip_owner_rects: &std::collections::HashMap<u32, KRect>,
+    resources: &SceneResources<'_, '_, '_>,
+) {
+    if run.text.is_empty() {
+        return;
+    }
+    let run_rect = run_rect_scaled(run, box_origin, sx, sy);
+    if run_rect.y1 < clip_rect.y0 || run_rect.y0 > clip_rect.y1 {
+        return;
+    }
+    if clip_overflow && run_rect.x0 >= clip_rect.x1 {
+        return;
+    }
+    let text_style = resources.styles.and_then(|s| s.get(&run.slot_index));
+    let paint_style = TextPaintStyle {
+        explicit_dir: text_style.and_then(|st| st.direction),
+        weight: run.font_weight,
+        italic: run.font_italic,
+        stretch: run.font_stretch,
+        white_space: crate::css::WhiteSpace::NoWrap,
+        text_overflow_ellipsis: use_ellipsis,
+    };
+    let font_px = (run.font_size.max(6.0) * scale_min).min(256.0);
+    let truncated_owned = truncate_run_for_clip(
+        run,
+        run_rect,
+        clip_rect,
+        use_ellipsis,
+        font_px,
+        paint_style,
+        resources,
+    );
+    let run_text: &str = truncated_owned.as_deref().unwrap_or(&run.text);
+    if let Some((owner_slot, st)) = resolve_bg_clip_text_owner(run.slot_index, resources) {
+        let grad_rect = clip_owner_rects
+            .get(&owner_slot)
+            .copied()
+            .unwrap_or(run_rect);
+        paint_background_clip_text_run(
+            ctx,
+            st,
+            run_text,
+            run.slot_index,
+            run_rect,
+            grad_rect,
+            container_w,
+            font_px,
+            paint_style,
+            scale_min,
+            run.text_decoration,
+            run.opacity,
+            resources,
+        );
+    }
+    let fg = run.color.unwrap_or(DEFAULT_TEXT_COLOR);
+    let Some(paint) = color_with_opacity(fg, run.opacity) else {
+        return;
+    };
+    let mut extras = text_extras_from_style(text_style, container_w);
+    extras.text_transform = crate::css::TextTransform::None;
+    extras.text_decoration = run.text_decoration;
+    let paint_max_x = if clip_overflow {
+        clip_rect.x1
+    } else {
+        clip_rect.x1.max(run_rect.x1) + 1.0
+    };
+    let elem_font = resources.resolve_element_font(run.slot_index, Some(run_text));
+    let Some(font) = elem_font.as_ref().or(resources.font) else {
+        return;
+    };
+    paint_single_line_text_and_extras(
+        ctx,
+        font,
+        run_text,
+        run_rect,
+        paint_max_x,
+        font_px,
+        paint,
+        fg,
+        run.opacity,
+        scale_min,
+        paint_style,
+        &extras,
+    );
 }
 
 #[cfg(test)]

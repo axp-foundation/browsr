@@ -20,8 +20,8 @@ use crate::layout::{LayoutBox, LayoutTree, Viewport};
 
 use super::border_paint::{ScaledRadii, paint_outline, rounded_rect_path, scale_border_radii};
 use super::control_paint::{
-    effective_border_sides, paint_box_borders, paint_form_control_text, paint_svg_box,
-    paint_video_box,
+    effective_border_sides, paint_box_borders, paint_form_control_text, paint_summary_disclosure,
+    paint_svg_box, paint_video_box,
 };
 use super::image_paint::{
     apply_clip_path, apply_filters_to_rgba, draw_decoded_image_with_fit, draw_raw_rgba_with_fit,
@@ -653,6 +653,7 @@ pub(super) fn paint_box_text_and_inline(
         && let Some(slot) = dom.get(b.slot_index)
     {
         paint_form_control_text(ctx, slot, b, rect, scale_min, resources);
+        paint_summary_disclosure(ctx, slot, b, rect, scale_min, resources);
     }
 
     if !b.inline_runs().is_empty() || !b.inline_fragments().is_empty() {
