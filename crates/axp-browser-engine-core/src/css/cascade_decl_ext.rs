@@ -73,6 +73,7 @@ pub(super) fn inherit_text_decor_props(
         "dominant-baseline",
         "caret-shape",
         "text-orientation",
+        "text-combine-upright",
         "line-break",
         "color-interpolation-filters",
     ] {

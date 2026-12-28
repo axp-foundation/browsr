@@ -137,6 +137,7 @@ fn apply_computed_color_wide_keyword(
         "appearance" | "resize" => Some("none"),
         "transform-box" => Some("view-box"),
         "text-orientation" => Some("mixed"),
+        "text-combine-upright" => Some("none"),
         "text-emphasis-color" => Some("currentcolor"),
         other => super::units_font::wave_computed_initial(other),
     };
@@ -316,6 +317,28 @@ pub(super) fn apply_cascaded_declaration_normalized(
             .computed_colors
             .get_or_insert_with(Box::default)
             .insert(property.to_owned(), normalized_value.to_owned());
+    } else if property == "text-combine-upright" {
+        let lower = normalized_value.trim().to_ascii_lowercase();
+        let canonical = if lower == "none" || lower == "all" {
+            Some(lower)
+        } else if lower == "digits" {
+            Some("digits 2".to_owned())
+        } else if let Some(rest) = lower
+            .strip_prefix("digits")
+            .filter(|r| r.starts_with(char::is_whitespace))
+            && let Some(n) = super::units::parse_integer(rest.trim())
+            && (2..=4).contains(&n)
+        {
+            Some(format!("digits {n}"))
+        } else {
+            None
+        };
+        if let Some(val) = canonical {
+            style
+                .computed_colors
+                .get_or_insert_with(Box::default)
+                .insert(property.to_owned(), val);
+        }
     }
     if apply_cascaded_common(style, flags, property, raw_value, normalized_value) {
         return;
