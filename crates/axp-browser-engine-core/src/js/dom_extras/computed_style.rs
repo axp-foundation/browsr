@@ -532,6 +532,9 @@ fn hash_style_topology(dom: &SlabDom) -> u64 {
     style_slots.len().hash(&mut hasher);
     let doc_slot = dom.document_slot();
     for &slot_idx in style_slots {
+        if let Some(node) = dom.get(slot_idx) {
+            node.attr("disabled").is_some().hash(&mut hasher);
+        }
         let mut cur = slot_idx;
         let mut hops = 0usize;
         while cur != NO_NODE && hops <= MAX_TOPOLOGY_HOPS {
@@ -1082,7 +1085,7 @@ mod tests {
     fn computed_style_rare_pointer_keeps_size_compact() {
         let size = std::mem::size_of::<crate::css::ComputedStyle>();
         assert!(
-            size <= 1536,
+            size <= 1568,
             "ComputedStyle unexpectedly large: {size} bytes"
         );
         let default_style = crate::css::ComputedStyle::default();

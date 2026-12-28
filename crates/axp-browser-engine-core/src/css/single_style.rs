@@ -158,6 +158,11 @@ pub(super) fn collect_style_texts_fast(dom: &SlabDom) -> Vec<String> {
         .collect()
 }
 
+fn is_style_disabled(dom: &SlabDom, slot_idx: u32) -> bool {
+    dom.get(slot_idx)
+        .is_some_and(|s| s.attr("disabled").is_some())
+}
+
 /// Collect connected `<style>` element `(slot_index, text_content)` pairs in document order.
 pub(super) fn collect_style_slot_texts_fast(dom: &SlabDom) -> Vec<(u32, String)> {
     let style_slots = dom.style_slots();
@@ -167,7 +172,9 @@ pub(super) fn collect_style_slot_texts_fast(dom: &SlabDom) -> Vec<(u32, String)>
     let doc_slot = dom.document_slot();
     if style_slots.len() == 1 {
         let slot_idx = style_slots[0];
-        return if connected_style_chain(dom, doc_slot, slot_idx).is_some() {
+        return if !is_style_disabled(dom, slot_idx)
+            && connected_style_chain(dom, doc_slot, slot_idx).is_some()
+        {
             vec![(slot_idx, dom.text_content(slot_idx))]
         } else {
             Vec::new()
@@ -176,6 +183,9 @@ pub(super) fn collect_style_slot_texts_fast(dom: &SlabDom) -> Vec<(u32, String)>
 
     let mut connected: Vec<(Vec<u32>, u32)> = Vec::with_capacity(style_slots.len());
     for &slot_idx in style_slots {
+        if is_style_disabled(dom, slot_idx) {
+            continue;
+        }
         if let Some(chain) = connected_style_chain(dom, doc_slot, slot_idx) {
             connected.push((chain, slot_idx));
         }

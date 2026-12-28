@@ -16,13 +16,14 @@ use crate::js::ecmar_rt::{
     pin_internal_gc_root, range_error, set_prop, set_vm_data, throw_dom_exception, type_error,
 };
 use crate::js::element::{ElementHandle, require_live_handle};
-use crate::js::iframe::read_doc_id;
+use crate::js::iframe::{read_doc_id, with_doc_dom};
 
 use super::cssom_nested_helpers::{
     RuleCascadeClass, classify_rule_cascade, validate_and_canonicalize_style_rule,
 };
 use super::cssom_owner_sheet::{
-    doc_get_stylesheets, el_get_sheet, sheet_get_owner_node, sync_owner_style_element,
+    doc_get_stylesheets, el_get_sheet, sheet_get_owner_node, sync_owner_sheet_disabled,
+    sync_owner_style_element,
 };
 use super::cssom_rules::build_css_rule_list_proxy;
 
@@ -551,15 +552,30 @@ fn sheet_get_rules(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<
 }
 
 fn sheet_get_disabled(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
-    let disabled = get_this_data::<CssStyleSheetData>(vm, this).is_some_and(|d| d.disabled);
-    Ok(js_bool(disabled))
+    let Some(data) = get_this_data::<CssStyleSheetData>(vm, this) else {
+        return Ok(js_bool(false));
+    };
+    if let Some(owner) = data.owner.clone() {
+        let owner_disabled = with_doc_dom(vm, owner.doc_id, |st| {
+            st.dom
+                .get_checked(owner.slot, owner.generation)
+                .is_some_and(|n| n.attr("disabled").is_some())
+        })
+        .unwrap_or(data.disabled);
+        return Ok(js_bool(owner_disabled));
+    }
+    Ok(js_bool(data.disabled))
 }
 
 fn sheet_set_disabled(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
     let val = vm.is_truthy(arg(args, 0));
-    if let Some(data) = get_this_data_mut::<CssStyleSheetData>(vm, this) {
+    let owner = if let Some(data) = get_this_data_mut::<CssStyleSheetData>(vm, this) {
         data.disabled = val;
-    }
+        data.owner.clone()
+    } else {
+        None
+    };
+    sync_owner_sheet_disabled(vm, owner, val)?;
     Ok(js_undef())
 }
 
@@ -1180,5 +1196,59 @@ mod tests {
         assert!(is_null_offset_parent_element(&dom, other_body_1));
         assert!(is_null_offset_parent_element(&dom, other_body_2));
         assert!(is_null_offset_parent_element(&dom, other_body_3));
+    }
+
+    #[test]
+    fn style_sheet_disabled_updates_cascade_and_layout_consistently() {
+        let (mut realm, state) = setup_realm(
+            r#"<!doctype html><style id=a>p{color:red}</style><style id=b>p{background:#000;font-size:40px}</style><p id=t>disabled sheets</p>"#,
+        );
+        let p_slot = state
+            .borrow()
+            .dom
+            .iter_slots()
+            .find(|n| n.attr("id") == Some("t"))
+            .unwrap()
+            .slot_index;
+        let before = realm
+            .eval(
+                r#"
+                var s0 = getComputedStyle(document.getElementById('t'));
+                [s0.color, s0.backgroundColor, s0.fontSize, document.styleSheets.length].join('|');
+                "#,
+            )
+            .unwrap();
+        let before_str = realm.vm_mut().format_value(before);
+        assert_eq!(before_str, "rgb(255, 0, 0)|rgb(0, 0, 0)|40px|2");
+
+        let after = realm
+            .eval(
+                r#"
+                document.getElementById('b').sheet.disabled = true;
+                var s1 = getComputedStyle(document.getElementById('t'));
+                [s1.color, s1.backgroundColor, s1.fontSize, document.styleSheets.length].join('|');
+                "#,
+            )
+            .unwrap();
+        let after_str = realm.vm_mut().format_value(after);
+        assert_eq!(after_str, "rgb(255, 0, 0)|rgba(0, 0, 0, 0)|16px|2");
+
+        let layout_style = crate::js::doc_layout_cache::compute_doc_layout_and_styles(
+            realm.vm_mut(),
+            None,
+            |_dom, _tree, styles| styles.get(&p_slot).map(|s| (s.font_size, s.background)),
+        )
+        .unwrap();
+        assert_eq!(layout_style, Some((16.0, None)));
+
+        let reenabled = realm
+            .eval(
+                r#"
+                document.getElementById('b').sheet.disabled = false;
+                getComputedStyle(document.getElementById('t')).fontSize;
+                "#,
+            )
+            .unwrap();
+        assert_eq!(realm.vm_mut().format_value(reenabled), "40px");
     }
 }
