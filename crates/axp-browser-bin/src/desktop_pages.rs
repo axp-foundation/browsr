@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, PoisonError};
 
 use axp_browser_host::{ActorContext, BrowserServerState, EngineAdapter, cursor_kind};
-use axp_browser_ipc::{WireInputFollowUp, WireNavigation};
+use axp_browser_ipc::{WireInputEvent, WireInputFollowUp, WireNavigation};
 use axp_browser_present::ViewerInputEvent;
 use axp_browser_proto::{CursorKind, HostEvent};
 use tokio::sync::{Mutex, Notify, mpsc};
@@ -24,6 +24,8 @@ const PAGE_INPUT_CAPACITY: usize = 256;
 
 /// Input events that a page takes before it shows a new image.
 const INPUT_BATCH: usize = 64;
+
+const MIDDLE_BUTTON: u8 = 1;
 
 /// Characters of copied text in one event. Each one takes at most six bytes there.
 const COPY_PART_CHARS: usize = 8 * 1024;
@@ -127,7 +129,7 @@ impl<A: EngineAdapter + 'static> PageWorkers<A> {
 
     /// Send `text` to the clipboard of the window.
     pub(crate) async fn copy_text(&self, text: &str) -> Result<(), String> {
-        self.window.copy_text(text).await
+        self.window.copy_text(text, false).await
     }
 
     /// Send `event` to the window.
@@ -236,6 +238,12 @@ fn join_events(events: &mut Vec<ViewerInputEvent>) -> Vec<ViewerInputEvent> {
             *last = event;
             continue;
         }
+        if matches!(event, ViewerInputEvent::DragStep { .. })
+            && let Some(last @ ViewerInputEvent::DragStep { .. }) = joined.last_mut()
+        {
+            *last = event;
+            continue;
+        }
         joined.push(event);
     }
     joined
@@ -253,6 +261,13 @@ impl<A: EngineAdapter + 'static> Window<A> {
             let Some(event) = viewer_to_wire_input(event) else {
                 continue;
             };
+            let is_middle_click = matches!(
+                event,
+                WireInputEvent::PointerUp {
+                    button: MIDDLE_BUTTON,
+                    ..
+                }
+            );
             let sent = self
                 .state
                 .commands()
@@ -262,14 +277,18 @@ impl<A: EngineAdapter + 'static> Window<A> {
                 Ok(outcome) => {
                     changed |= outcome.applied && outcome.navigation.is_none();
                     if let Some(text) = outcome.copied_text
-                        && let Err(err) = self.copy_text(&text).await
+                        && let Err(err) = self.copy_text(&text, false).await
                     {
                         eprintln!("axp-browser desktop: send copied text failed: {err}");
                     }
                     if let Some(cursor) = outcome.pointer {
                         self.show_cursor(tab_id, cursor_kind(cursor)).await;
                     }
-                    if let Some(follow_up) = outcome.follow_up {
+                    // A page gets the selection of another program only by a middle click.
+                    let is_allowed = |follow_up: &WireInputFollowUp| {
+                        is_middle_click || *follow_up != WireInputFollowUp::PasteSelected
+                    };
+                    if let Some(follow_up) = outcome.follow_up.filter(is_allowed) {
                         self.follow_up(tab_id, follow_up).await;
                     }
                     if let Some(request) = outcome.navigation {
@@ -311,14 +330,31 @@ impl<A: EngineAdapter + 'static> Window<A> {
                 }
                 return;
             }
+            WireInputFollowUp::Selected(text) => {
+                if let Err(err) = self.copy_text(&text, true).await {
+                    eprintln!("axp-browser desktop: send selected text failed: {err}");
+                }
+                return;
+            }
+            WireInputFollowUp::PasteSelected => {
+                let event = HostEvent::SelectionPasteRequested { tab_id };
+                let sent = self.writer.lock().await.0.send_event(&event).await;
+                if let Err(err) = sent {
+                    eprintln!("axp-browser desktop: ask for the selection failed: {err}");
+                }
+                return;
+            }
+            // The host moved the focus already.
+            WireInputFollowUp::TabInto { .. } | WireInputFollowUp::TabOut { .. } => return,
             WireInputFollowUp::Back => false,
             WireInputFollowUp::Forward => true,
         };
         let _ = self.reports.send(PageReport::Step { tab_id, forward });
     }
 
-    /// Send `text` to the clipboard of the window, in parts that fit into one event.
-    async fn copy_text(&self, text: &str) -> Result<(), String> {
+    /// Send `text` to the clipboard of the window, or to its primary selection, in parts that fit
+    /// into one event.
+    async fn copy_text(&self, text: &str, is_selection: bool) -> Result<(), String> {
         let mut writer = self.writer.lock().await;
         let mut rest = text;
         loop {
@@ -331,6 +367,7 @@ impl<A: EngineAdapter + 'static> Window<A> {
             let event = HostEvent::TextCopied {
                 text: part.to_owned(),
                 is_last: rest.is_empty(),
+                is_selection,
             };
             let sent = writer.0.send_event(&event).await;
             sent.map_err(|err| err.to_string())?;

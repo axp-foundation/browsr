@@ -25,6 +25,7 @@ fn is_passive(event: &WireInputEvent) -> bool {
         event,
         WireInputEvent::PointerMove { .. }
             | WireInputEvent::PointerLeave
+            | WireInputEvent::DragStep { .. }
             | WireInputEvent::Modifiers(_)
             | WireInputEvent::PageFocus { .. }
     )

@@ -43,6 +43,8 @@ pub(super) struct ChildInput {
     pub(super) pressed: Option<ChildElement>,
     /// Element under the pointer.
     pub(super) hovered: Option<ChildElement>,
+    /// Element of the page or of a child document from which the Tab key starts.
+    pub(super) tab_start: Option<ChildElement>,
 }
 
 /// Return the child document with `frame_id`.
@@ -306,7 +308,7 @@ fn enter_iframe(
         scroll_x: scroll.0,
         scroll_y: scroll.1,
     };
-    let styles = super::viewport::styles_in_viewport(dom, viewport);
+    let styles = super::viewport::child_styles_in_viewport(frame, &child, dom, viewport);
     let layout = compute_layout(dom, &styles, viewport);
     let at = (point.0 - content.x, point.1 - content.y);
     let inner = (at.0 + scroll.0, at.1 + scroll.1);

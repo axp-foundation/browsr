@@ -45,8 +45,10 @@ pub(crate) enum UserEventOutcome {
     SettingsChangedAndRedraw,
     /// Renderer cursor changed via `HostEvent::CursorChanged`.
     CursorChanged(CursorKind),
-    /// The person copied text in a page. Put it on the system clipboard.
-    CopyText(String),
+    /// The person copied text in a page, or only selected it. Put it on the system clipboard.
+    CopyText { text: String, is_selection: bool },
+    /// Paste the primary selection into the page.
+    PasteSelection,
     /// The person wants the menu for a place in the page in front.
     PageMenu(Box<PageMenu>),
     /// Async control, settings, or AccessKit feedback is ready to drain immediately.
@@ -262,21 +264,44 @@ fn apply_host_event(
             UserEventOutcome::Redraw { a11y_dirty: true }
         }
         HostEvent::PageMenuRequested { tab_id, menu } => offer_page_menu(state, tab_id, menu),
-        HostEvent::TextCopied { text, is_last } => {
+        HostEvent::TextCopied {
+            text,
+            is_last,
+            is_selection,
+        } => {
             state.incoming_copy.push_str(&text);
-            if is_last {
-                UserEventOutcome::CopyText(std::mem::take(&mut state.incoming_copy))
-            } else {
-                UserEventOutcome::None
-            }
+            take_copied_text(state, is_last, is_selection)
         }
+        HostEvent::SelectionPasteRequested { tab_id } => offer_selection(state, tab_id),
     }
 }
 
 /// Show `menu` when its page is in front and no dialog covers it.
-fn offer_page_menu(state: &ShellState, tab_id: u64, menu: PageMenu) -> UserEventOutcome {
+/// Return the copied text when it is complete.
+fn take_copied_text(state: &mut ShellState, is_last: bool, is_selection: bool) -> UserEventOutcome {
+    if !is_last {
+        return UserEventOutcome::None;
+    }
+    let text = std::mem::take(&mut state.incoming_copy);
+    UserEventOutcome::CopyText { text, is_selection }
+}
+
+fn offer_selection(state: &ShellState, tab_id: u64) -> UserEventOutcome {
+    if shows_page(state, tab_id) {
+        UserEventOutcome::PasteSelection
+    } else {
+        UserEventOutcome::None
+    }
+}
+
+/// Return whether the person uses the page of `tab_id` now.
+fn shows_page(state: &ShellState, tab_id: u64) -> bool {
     let is_shown = state.active_tab().is_some_and(|tab| tab.tab_id == tab_id);
-    if is_shown && !state.modal_dialog.is_open() {
+    is_shown && !state.modal_dialog.is_open()
+}
+
+fn offer_page_menu(state: &ShellState, tab_id: u64, menu: PageMenu) -> UserEventOutcome {
+    if shows_page(state, tab_id) {
         UserEventOutcome::PageMenu(Box::new(menu))
     } else {
         UserEventOutcome::None
@@ -852,10 +877,17 @@ mod tests {
         let mut pending = PendingCommandTracker::default();
         let mut send = |text: &str, is_last| {
             let text = text.to_owned();
-            let event = HostEvent::TextCopied { text, is_last };
+            let event = HostEvent::TextCopied {
+                text,
+                is_last,
+                is_selection: false,
+            };
             apply_host_event(event, &mut state, &mut false, &mut pending, &mut 0)
         };
-        let copy = |text: &str| UserEventOutcome::CopyText(text.to_owned());
+        let copy = |text: &str| UserEventOutcome::CopyText {
+            text: text.to_owned(),
+            is_selection: false,
+        };
         assert_eq!(send("one ", false), UserEventOutcome::None);
         assert_eq!(send("two", true), copy("one two"));
         assert_eq!(send("three", true), copy("three"));

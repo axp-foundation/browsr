@@ -97,6 +97,13 @@ pub enum ViewerInputEvent {
         /// Mouse button index.
         button: u8,
     },
+    /// Time passed while the primary button that went down in the page is down.
+    DragStep {
+        /// Horizontal coordinate in pixels. It can be outside the page.
+        x: i32,
+        /// Vertical coordinate in pixels. It can be outside the page.
+        y: i32,
+    },
     /// Scroll wheel delta.
     Wheel {
         /// Horizontal scroll delta.

@@ -720,6 +720,13 @@ impl OopifProcessPoolBridge {
             .map(|(capture, _)| Some(capture))
     }
 
+    /// Return whether the iframe `child_frame_id` is in the document `parent_frame_id`.
+    pub(crate) async fn is_child_of(&self, child_frame_id: u64, parent_frame_id: u64) -> bool {
+        let state = self.state.lock().await;
+        let binding = state.bindings.get(&child_frame_id);
+        binding.is_some_and(|binding| binding.parent_frame_id == parent_frame_id)
+    }
+
     /// Forward an input event to an OOPIF child frame's dedicated site process.
     pub async fn send_input_to_child(
         &self,

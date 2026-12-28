@@ -38,6 +38,23 @@ pub enum WireInputFollowUp {
     Back,
     /// Go to the page after this one.
     Forward,
+    /// The user selected this text. A middle click pastes it on systems that have a primary
+    /// selection.
+    Selected(String),
+    /// A middle click in an editable field asks for the text that the user selected last.
+    PasteSelected,
+    /// The Tab key moves the focus into an iframe that another process renders.
+    TabInto {
+        /// Frame of the iframe.
+        frame_id: u64,
+        /// The key goes to the element before, so the focus enters at the end.
+        backward: bool,
+    },
+    /// The Tab key moves the focus out of this frame, into the page around it.
+    TabOut {
+        /// The key goes to the element before.
+        backward: bool,
+    },
 }
 
 /// Place in a page for which the user wants a menu.

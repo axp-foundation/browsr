@@ -10,13 +10,13 @@ use super::child_frames::ChildRef;
 use super::input_context::{ElementRef, InputContext};
 use super::input_helpers::{EditableKind, editable_kind, editable_value};
 
-fn is_password(node: &NodeSlot) -> bool {
+pub(super) fn is_password(node: &NodeSlot) -> bool {
     node.attr("type")
         .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("password"))
 }
 
 /// Return the selected part of the text field `slot`.
-fn selected_in_field(dom: &SlabDom, slot: u32) -> String {
+pub(super) fn selected_in_field(dom: &SlabDom, slot: u32) -> String {
     let Some(selection) = dom.get(slot).and_then(|node| node.selection) else {
         return String::new();
     };

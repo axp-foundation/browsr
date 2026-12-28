@@ -281,6 +281,7 @@ pub fn translate_viewer_input(
         ViewerInputEvent::Edit { command } => {
             Ok(Some(WireInputEvent::Edit(wire_edit_command(command))))
         }
+        ViewerInputEvent::DragStep { x, y } => Ok(Some(WireInputEvent::DragStep { x, y })),
         ViewerInputEvent::PointerLeave => Ok(Some(WireInputEvent::PointerLeave)),
         ViewerInputEvent::TextInput { text } => Ok(Some(WireInputEvent::TextInput { text })),
         ViewerInputEvent::Paste { text, is_last } => {

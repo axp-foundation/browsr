@@ -1,21 +1,32 @@
 //! Mouse buttons that the page holds, and the menu that the page asks for.
 
+use std::time::{Duration, Instant};
+
 use axp_browser_present::ViewerInputEvent;
 use axp_browser_proto::PageMenu;
 use axp_browser_ui::PixelRect;
 use winit::event::{ElementState, MouseButton};
+use winit::event_loop::{ActiveEventLoop, ControlFlow};
 
 use super::handler::ShellApp;
 use crate::app_events::{css_coord_u32, mouse_button_code, page_point};
+use crate::app_input::push_pasted_text;
 use crate::app_windows::{DirtyFlags, WindowCtx};
+
+/// Time between two messages about a primary button that stays down.
+const DRAG_STEP: Duration = Duration::from_millis(50);
 
 /// Mouse buttons that went down in the page. Only their releases go to the page.
 #[derive(Debug, Clone, Copy, Default)]
-pub(super) struct PageButtons(u32);
+pub(super) struct PageButtons {
+    held: u32,
+    /// When the page hears next that the primary button is still down.
+    next_step: Option<Instant>,
+}
 
 impl PageButtons {
     pub(super) const fn any_down(self) -> bool {
-        self.0 != 0
+        self.held != 0
     }
 
     fn bit(code: u8) -> u32 {
@@ -23,14 +34,29 @@ impl PageButtons {
     }
 
     fn press(&mut self, code: u8) {
-        self.0 |= Self::bit(code);
+        self.held |= Self::bit(code);
     }
 
     /// Record a release. Return whether the button went down in the page.
     fn release(&mut self, code: u8) -> bool {
-        let was_down = self.0 & Self::bit(code) != 0;
-        self.0 &= !Self::bit(code);
+        let was_down = self.held & Self::bit(code) != 0;
+        self.held &= !Self::bit(code);
         was_down
+    }
+
+    /// Return whether a step is due at `now`, and when the next one is. `None` is no drag.
+    fn step(&mut self, now: Instant) -> Option<(bool, Instant)> {
+        if self.held & Self::bit(0) == 0 {
+            self.next_step = None;
+            return None;
+        }
+        let is_due = self.next_step.is_some_and(|at| at <= now);
+        let next = match self.next_step {
+            Some(at) if !is_due => at,
+            _ => now + DRAG_STEP,
+        };
+        self.next_step = Some(next);
+        Some((is_due, next))
     }
 }
 
@@ -112,6 +138,63 @@ impl ShellApp {
         true
     }
 
+    /// Tell the page at a steady pace that the primary button is still down, so that a selection
+    /// scrolls while the pointer rests outside the page.
+    pub(super) fn schedule_drag_step(&mut self, event_loop: &ActiveEventLoop) {
+        let Some((is_due, next)) = self.page_buttons.step(Instant::now()) else {
+            return;
+        };
+        if is_due && let Some(event) = self.drag_step() {
+            self.pending_inputs.push(event);
+            self.flush_inputs_to_sideband();
+        }
+        let is_sooner = match event_loop.control_flow() {
+            ControlFlow::Poll => false,
+            ControlFlow::Wait => true,
+            ControlFlow::WaitUntil(at) => next < at,
+        };
+        if is_sooner {
+            event_loop.set_control_flow(ControlFlow::WaitUntil(next));
+        }
+    }
+
+    fn drag_step(&self) -> Option<ViewerInputEvent> {
+        let ctx = self.windows.values().find(|ctx| ctx.focused)?;
+        let layout = ctx.last_layout.as_ref()?;
+        let (x, y) = ctx.last_pointer_phys;
+        let at = ctx.transform.physical_to_css(x as f32, y as f32);
+        let page_size = self.page_area.as_ref().map(|area| area.size());
+        let (x, y) = page_point(layout.content, page_size, at);
+        Some(ViewerInputEvent::DragStep {
+            x: x as i32,
+            y: y as i32,
+        })
+    }
+
+    /// Put the text that the person copied or selected in a page on the system clipboard.
+    pub(super) fn keep_copied_text(&mut self, text: &str, is_selection: bool) {
+        let written = if is_selection {
+            self.clipboard.write_selection(text)
+        } else {
+            self.clipboard.write_text(text)
+        };
+        if let Err(err) = written {
+            eprintln!("axp-browser desktop: copy to the clipboard failed: {err}");
+        }
+    }
+
+    /// Paste the text that the person selected last into the page.
+    pub(super) fn paste_selection(&mut self) {
+        match self.clipboard.read_selection() {
+            Ok(Some(text)) => {
+                push_pasted_text(&text, &mut self.pending_inputs);
+                self.flush_inputs_to_sideband();
+            }
+            Ok(None) => {}
+            Err(err) => eprintln!("axp-browser desktop: read the selection failed: {err}"),
+        }
+    }
+
     /// Show the menu for a place in the page.
     pub(super) fn show_page_menu(&mut self, menu: &PageMenu) {
         let page_size = self.page_area.as_ref().map(|area| area.size());
@@ -156,6 +239,22 @@ mod tests {
         assert!(buttons.release(0) && buttons.any_down());
         assert!(buttons.release(2) && !buttons.any_down());
         assert!(!buttons.release(2));
+    }
+
+    #[test]
+    fn a_held_primary_button_makes_steady_steps() {
+        let start = Instant::now();
+        let mut buttons = PageButtons::default();
+        buttons.press(2);
+        assert_eq!(buttons.step(start), None);
+        buttons.press(0);
+        assert_eq!(buttons.step(start), Some((false, start + DRAG_STEP)));
+        let early = start + DRAG_STEP / 2;
+        assert_eq!(buttons.step(early), Some((false, start + DRAG_STEP)));
+        let due = start + DRAG_STEP;
+        assert_eq!(buttons.step(due), Some((true, due + DRAG_STEP)));
+        buttons.release(0);
+        assert_eq!(buttons.step(due), None);
     }
 
     #[test]

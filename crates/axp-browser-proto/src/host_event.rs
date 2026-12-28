@@ -229,6 +229,14 @@ pub enum HostEvent {
         text: String,
         /// Whether the text is complete now.
         is_last: bool,
+        /// The person only selected the text. It goes to the primary selection.
+        #[serde(default)]
+        is_selection: bool,
+    },
+    /// A middle click in a page pastes the primary selection.
+    SelectionPasteRequested {
+        /// Tab of the page.
+        tab_id: u64,
     },
 }
 

@@ -20,6 +20,7 @@ mod child_frames;
 mod clipboard_tests;
 mod cosmetic;
 mod devtools;
+mod drag_scroll;
 mod ecmar_runner;
 #[cfg(test)]
 mod editor_tests;
@@ -73,6 +74,7 @@ mod page_select;
 mod plan19_async_modules_tests;
 mod pointed_at;
 mod port_table;
+mod primary_selection;
 mod related_windows;
 mod renderer;
 mod renderer_init;
@@ -92,6 +94,9 @@ mod subresource_hints;
 mod subresource_ingest;
 mod subresource_ingest_doc;
 mod subresource_ingest_helpers;
+mod tab_order;
+#[cfg(test)]
+mod tab_order_tests;
 mod text_edit;
 mod viewport;
 #[cfg(test)]

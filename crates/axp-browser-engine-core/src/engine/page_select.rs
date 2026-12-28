@@ -63,6 +63,8 @@ pub(super) struct Selecting {
     drag: Option<Drag>,
     /// Horizontal place that moves up and down keep.
     goal_x: Option<f32>,
+    /// Selection whose text the browser has for a middle click.
+    pub(super) shared: Option<super::primary_selection::Shared>,
 }
 
 impl Selecting {
@@ -324,6 +326,16 @@ impl InputContext<'_> {
                 faces: &none,
             }),
         })
+    }
+
+    /// Return the frame and the node where the selection of the mouse started.
+    pub(super) fn drag_start(&self) -> Option<(Option<u64>, u32)> {
+        let drag = self.frame.selecting.drag?;
+        let slot = match drag.kind {
+            DragKind::Page(start, _) => start.slot,
+            DragKind::Field { slot, .. } => slot,
+        };
+        Some((drag.frame_id, slot))
     }
 
     /// Return whether the mouse selects text now.

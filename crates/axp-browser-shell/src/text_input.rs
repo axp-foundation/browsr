@@ -1,5 +1,7 @@
 //! Pure-Rust UTF-8 text input state, IME preedit, clipboard backends, and URL credential stripping.
 
+#[cfg(target_os = "linux")]
+use arboard::{GetExtLinux, LinuxClipboardKind, SetExtLinux};
 use std::fmt;
 
 /// Maximum number of snapshots retained in each undo/redo stack.
@@ -132,6 +134,44 @@ impl SystemClipboard {
                 Err(ClipboardError(msg))
             }
         }
+    }
+}
+
+/// The primary selection of Linux: the text that the user selected last. A middle click pastes it.
+#[cfg(target_os = "linux")]
+impl SystemClipboard {
+    /// Return the primary selection, or `None` when it has no text.
+    pub fn read_selection(&mut self) -> Result<Option<String>, ClipboardError> {
+        let clipboard = self.ensure_connected()?;
+        let read = clipboard.get().clipboard(LinuxClipboardKind::Primary);
+        match read.text() {
+            Ok(text) => Ok(Some(text)),
+            Err(arboard::Error::ContentNotAvailable) => Ok(None),
+            Err(err) => Err(ClipboardError(err.to_string())),
+        }
+    }
+
+    /// Make `text` the primary selection.
+    pub fn write_selection(&mut self, text: &str) -> Result<(), ClipboardError> {
+        let clipboard = self.ensure_connected()?;
+        let write = clipboard.set().clipboard(LinuxClipboardKind::Primary);
+        write
+            .text(text)
+            .map_err(|err| ClipboardError(err.to_string()))
+    }
+}
+
+/// Other systems have no primary selection.
+#[cfg(not(target_os = "linux"))]
+impl SystemClipboard {
+    /// Return `None`.
+    pub fn read_selection(&mut self) -> Result<Option<String>, ClipboardError> {
+        Ok(None)
+    }
+
+    /// Do nothing.
+    pub fn write_selection(&mut self, _text: &str) -> Result<(), ClipboardError> {
+        Ok(())
     }
 }
 

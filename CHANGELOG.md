@@ -20,6 +20,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **Selecting text on a page:** Drag, double-click, triple-click, Shift, and the arrow keys select page text, and the selection is visible. Pages get the matching selection and `dblclick` events.
 - **Pages know when you look at them:** A page learns when its tab goes to the background, when other windows cover the browser, and when the keyboard focus leaves the page. It gets the standard visibility and window focus events, also inside embedded frames, and hides its caret while keys go elsewhere.
 - **Mouse cursors of the page:** The cursor is a hand over links and an I-beam over text and text fields. A page can choose its own cursor, or hide it, with the CSS property `cursor`.
+- **Selecting past the edge:** A page, a scrollable area, or a frame scrolls while a selection is dragged out of it.
+- **Middle-click paste on Linux:** Text selected in a page goes to the primary selection, and a middle click in a text field pastes it. A password never goes there.
+- **More ways to open a tab:** Ctrl+Enter opens the focused link in a tab behind the page. Ctrl+click on a submit button sends its form to a new tab.
+- **Tab key order:** The Tab key follows the order of the page and its `tabindex` numbers, skips hidden elements, starts at the last click, and goes into and out of embedded frames. A group of radio buttons is one stop, and the arrow keys choose a button in it.
 - **Right click and the other mouse buttons:** A right click opens a menu that fits the place: a link, an image, selected text, a text field, or the page. A page can show its own menu instead. The Menu key and Shift+F10 open the same menu. A middle click or Ctrl+click opens a link in a new tab behind the page, and the Back and Forward buttons of a mouse move in the history. Pages get the standard events for all buttons.
 
 ### Changed
@@ -28,6 +32,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Fixed
 
+- **Hover and focus colors in embedded frames:** A frame inside a page now shows its own styles for the element under the mouse and the focused element.
+- **Focus in web components:** Pages see the component itself as the focused element, and a component can ask which of its own elements has the focus.
 - **Responsive window during slow pages:** The window opens at once and stays usable while a page loads or runs a long script. Other tabs keep working, and a tab closes on the first click.
 - **Connections opened while a page loads:** A WebSocket that a page opens during loading now connects. Such connections were dropped before.
 - **Error pages from a site:** A page that a server sends with an error status, such as 404, is shown.

@@ -3,7 +3,7 @@
 use axp_browser_ipc::{WireEditCommand, WireInputOutcome, WireModifiers};
 
 use crate::dom::SlabDom;
-use crate::js::activation::{KeyPhase, UserEvent, fires_keypress, is_tab_stop, single_char};
+use crate::js::activation::{KeyPhase, UserEvent, fires_keypress, single_char};
 use crate::js::rich_edit::{Amount, EditCommand, Format, InputChange, Style};
 
 use super::child_frames::document_dom_mut;
@@ -246,6 +246,9 @@ impl InputContext<'_> {
         if let Some(outcome) = self.press_in_editor(key, modifiers) {
             return outcome;
         }
+        if let Some(outcome) = self.step_radio(key, modifiers) {
+            return outcome;
+        }
         match key {
             "Tab" => self.tab(modifiers.shift),
             "ContextMenu" => self.menu_by_key(),
@@ -291,7 +294,7 @@ impl InputContext<'_> {
         })
     }
 
-    fn is_text_area(&self, target: &ElementRef) -> bool {
+    pub(super) fn is_text_area(&self, target: &ElementRef) -> bool {
         self.dom(target.child.as_ref())
             .and_then(|dom| dom.get(target.slot)?.tag())
             .is_some_and(|tag| tag.eq_ignore_ascii_case("textarea"))
@@ -354,50 +357,5 @@ impl InputContext<'_> {
     ) -> Option<T> {
         let dom = document_dom_mut(self.frame, target.child.as_ref())?;
         Some(edit(dom, target.slot))
-    }
-
-    /// Move the focus to the next element that the Tab key stops at, or to the one before.
-    fn tab(&mut self, backward: bool) -> WireInputOutcome {
-        let current = self.focused();
-        let child = current.as_ref().and_then(|c| c.child.clone());
-        let stops: Vec<(u32, u32)> = self
-            .dom(child.as_ref())
-            .map(|dom| {
-                dom.iter_slots()
-                    .filter(|n| dom.is_connected(n.slot_index) && is_tab_stop(dom, n.slot_index))
-                    .map(|n| (n.slot_index, n.generation))
-                    .collect()
-            })
-            .unwrap_or_default();
-        let position = current
-            .as_ref()
-            .and_then(|c| stops.iter().position(|s| *s == (c.slot, c.generation)));
-        let next = match (position, backward) {
-            (Some(index), false) => (index + 1) % stops.len(),
-            (Some(index), true) => (index + stops.len() - 1) % stops.len(),
-            (None, false) => 0,
-            (None, true) => stops.len().saturating_sub(1),
-        };
-        let Some(&(slot, generation)) = stops.get(next) else {
-            return self.outcome(false);
-        };
-        let target = ElementRef {
-            child,
-            slot,
-            generation,
-        };
-        if current.as_ref() == Some(&target) {
-            return self.outcome(false);
-        }
-        if !self.is_text_area(&target) {
-            self.select_in_field(&target, true);
-        }
-        if !self.send(&target, UserEvent::Focus).focus_moved {
-            self.set_focus(Some(&target));
-        }
-        restyle_for_interaction(self.frame);
-        self.frame.history_scroll.cancel_restore();
-        self.show_focused();
-        self.outcome(true)
     }
 }

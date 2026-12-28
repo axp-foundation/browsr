@@ -1,6 +1,8 @@
 //! Interactive pointer, wheel, keyboard, and text input dispatch for [`CoreRenderer`].
 
-use axp_browser_ipc::{RendererToHost, WireInputEvent, WireInputOutcome, WirePageAttention};
+use axp_browser_ipc::{
+    RendererToHost, WireInputEvent, WireInputFollowUp, WireInputOutcome, WirePageAttention,
+};
 
 use crate::error::CoreEngineError;
 use crate::js::activation::{Mouse, UserEvent};
@@ -41,6 +43,12 @@ impl CoreRenderer {
                 | WireInputEvent::PointerDown { .. }
                 | WireInputEvent::PointerUp { .. }
         );
+        let selects = matches!(
+            event,
+            WireInputEvent::PointerUp { button: 0, .. }
+                | WireInputEvent::KeyDown { .. }
+                | WireInputEvent::Edit(_)
+        );
         let mut input = InputContext {
             frame,
             fetch_cache: &self.fetch_cache,
@@ -55,10 +63,12 @@ impl CoreRenderer {
             WireInputEvent::PointerDown { x, y, button } => input.other_button_down(x, y, button),
             WireInputEvent::PointerUp { x, y, button } => input.other_button_up(x, y, button),
             WireInputEvent::Wheel { dx, dy } => input.wheel(dx, dy),
+            WireInputEvent::DragStep { x, y } => input.drag_step(x, y),
             WireInputEvent::TextInput { text } => input.text_input(&text),
             WireInputEvent::Paste { text, is_last } => input.paste(&text, is_last),
             WireInputEvent::KeyDown { key } => input.key_down(&key),
             WireInputEvent::Edit(command) => input.edit(command),
+            WireInputEvent::Tab { from, backward } => input.tab_into(from, backward),
             WireInputEvent::Blur => input.blur(),
             WireInputEvent::PointerLeave => input.pointer_leave(),
             WireInputEvent::PageFocus { focused } => input.page_focus(focused),
@@ -72,6 +82,9 @@ impl CoreRenderer {
             // Another place of the page can be under the pointer now.
             input.follow_pointer();
             outcome.pointer = input.frame.buttons.cursor.take();
+        }
+        if selects && outcome.follow_up.is_none() {
+            outcome.follow_up = input.newly_selected().map(WireInputFollowUp::Selected);
         }
         // A listener can change the page without any default action.
         outcome.applied |= outcome.mutation_seq != before;
@@ -210,6 +223,9 @@ impl InputContext<'_> {
         let old_focus = self.focused();
         let target = locate(self.frame, x, y);
         self.record_activation(target.as_ref().and_then(|t| t.child.as_ref()));
+        if let Some(target) = &target {
+            self.start_tab_at(&element_of(target));
+        }
         match &target {
             Some(target) => self.press(target, old_focus.as_ref(), 0),
             None => {

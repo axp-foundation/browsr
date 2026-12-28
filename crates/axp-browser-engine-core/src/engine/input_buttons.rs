@@ -134,6 +134,9 @@ impl InputContext<'_> {
         outcome.follow_up = match button {
             BACK if !sent.prevented => Some(WireInputFollowUp::Back),
             FORWARD if !sent.prevented => Some(WireInputFollowUp::Forward),
+            MIDDLE if !sent.prevented && self.takes_primary_selection(&element_of(&target)) => {
+                Some(WireInputFollowUp::PasteSelected)
+            }
             _ => None,
         };
         outcome

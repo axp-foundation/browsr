@@ -359,3 +359,98 @@ fn a_box_in_the_center_by_a_transform_takes_the_mouse_there() {
     page.click(LEFT, (x + 60, y + 15));
     assert_eq!(page.log(), "dialog HTML");
 }
+
+#[test]
+fn ctrl_and_enter_open_a_link_behind_the_page() {
+    let mut page = Page::open(
+        "watch(document, 'click'); el('link').focus();
+         addEventListener('click', e => log.push(e.ctrlKey || e.metaKey, e.isTrusted))",
+    );
+    let enter = || WireInputEvent::KeyDown {
+        key: "Enter".to_owned(),
+    };
+    page.hold(true, false);
+    page.send(enter());
+    assert_eq!(page.log(), "click,0,0,0 true true");
+    page.hold(true, true);
+    page.send(enter());
+    let next = "https://a.example/next?a=1".to_owned();
+    assert_eq!(page.tabs(), [(next.clone(), true), (next, false)]);
+}
+
+#[test]
+fn ctrl_click_on_a_button_sends_its_form_to_a_new_tab() {
+    let mut page = Page::open(
+        "el('text').outerHTML = `<form id=form action=/find><input name=q value=word>
+           <button id=go>go</button></form>`;
+         el('go').style.cssText = 'position:fixed;left:0;top:0;width:90px;height:30px'",
+    );
+    page.hold(true, false);
+    page.click(LEFT, (20, 15));
+    let found = "https://a.example/find?q=word".to_owned();
+    assert_eq!(page.tabs(), [(found, true)]);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_middle_click_in_a_field_asks_for_the_text_selected_last() {
+    let mut page = Page::open("");
+    let selected = |outcome: WireInputOutcome| match outcome.follow_up {
+        Some(WireInputFollowUp::Selected(text)) => Some(text),
+        None => None,
+        other => panic!("unexpected: {other:?}"),
+    };
+    assert_eq!(selected(page.click(LEFT, (20, 140))), None);
+    assert_eq!(
+        selected(page.click(LEFT, (20, 140))),
+        Some("some".to_owned())
+    );
+    // The same selection goes out once.
+    let shift = WireInputEvent::KeyDown {
+        key: "Shift".to_owned(),
+    };
+    assert_eq!(selected(page.send(shift)), None);
+    let paste = Some(WireInputFollowUp::PasteSelected);
+    assert_eq!(page.click(MIDDLE, (20, 180)).follow_up, paste);
+    page.send(WireInputEvent::Paste {
+        text: "some".to_owned(),
+        is_last: true,
+    });
+    assert!(page.eval("el('field').value").contains("some"));
+    assert_eq!(page.click(MIDDLE, (20, 140)).follow_up, None, "plain text");
+    page.eval("el('field').type = 'password'");
+    page.click(LEFT, (20, 180));
+    assert_eq!(
+        selected(page.click(LEFT, (20, 180))),
+        None,
+        "a password stays"
+    );
+    page.eval("el('field').onauxclick = e => e.preventDefault()");
+    page.eval("el('field').addEventListener('mouseup', e => e.preventDefault())");
+    assert_eq!(page.click(MIDDLE, (20, 180)).follow_up, None, "canceled");
+}
+
+#[test]
+fn a_selection_scrolls_while_the_pointer_rests_outside() {
+    let mut page = Page::open(
+        "el('box').insertAdjacentHTML('afterend', `<div id=area style='height:60px;overflow:auto'>
+           ${'<p>line</p>'.repeat(20)}</div>`);
+         el('frame').insertAdjacentHTML('afterend', `<div id=tall style='height:3000px'>${
+           '<p>row</p>'.repeat(70)}</div>`)",
+    );
+    let step = |page: &mut Page, x, y| page.send(WireInputEvent::DragStep { x, y }).applied;
+    let state = "[el('area').scrollTop > 0, scrollY > 0, getSelection().toString().length].join()";
+    assert!(!step(&mut page, 20, 500), "no button is down");
+    page.down(LEFT, (20, 60));
+    assert!(!step(&mut page, 25, 70), "inside the area");
+    assert!(step(&mut page, 20, 180), "below the area");
+    let first = page.eval(state);
+    assert!(first.starts_with("true,false,"), "{first}");
+    for _ in 0..40 {
+        step(&mut page, 20, 900);
+    }
+    let last = page.eval(state);
+    assert!(last.starts_with("true,true,"), "{last}");
+    page.up(LEFT, (20, 700));
+    assert!(!step(&mut page, 20, 900), "the button is up");
+}

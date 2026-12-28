@@ -31,7 +31,7 @@ impl ScrollStep {
 }
 
 /// What one element or document did with a step.
-enum Moved {
+pub(super) enum Moved {
     Yes,
     /// It is at its end, and what is around it can scroll.
     No,
@@ -91,45 +91,8 @@ pub(super) fn scroll_chain(
     step: ScrollStep,
 ) -> bool {
     for scroller in scrollers.iter().rev() {
-        let moved = match scroller {
-            Scroller::Document(child, limit) => {
-                let height = frame.viewport.height;
-                let Some((_, from)) = child_view(frame, child) else {
-                    continue;
-                };
-                let to = stepped(from, step.pixels(height), *limit);
-                if to == from {
-                    Moved::No
-                } else {
-                    set_child_scroll(frame, child, to);
-                    Moved::Yes
-                }
-            }
-            Scroller::Element(child, slot, area) => {
-                let (dx, dy) = step.pixels(area.port.height);
-                let (dx, dy) = (
-                    if area.user.0 { dx } else { 0.0 },
-                    if area.user.1 { dy } else { 0.0 },
-                );
-                let to = area.clamp((area.offset.0 + dx, area.offset.1 + dy));
-                if to != area.offset {
-                    if let Some(dom) = document_dom_mut(frame, child.as_ref()) {
-                        dom.set_element_scroll(*slot, to);
-                    }
-                    Moved::Yes
-                } else if (dy != 0.0 && !area.chains.1) || (dx != 0.0 && !area.chains.0) {
-                    Moved::Kept
-                } else {
-                    Moved::No
-                }
-            }
-        };
-        match moved {
-            Moved::Yes => {
-                frame.layout_dirty = true;
-                bump_version(frame);
-                return true;
-            }
+        match scroll_one(frame, scroller, step) {
+            Moved::Yes => return true,
             Moved::Kept => return false,
             Moved::No => {}
         }
@@ -137,8 +100,50 @@ pub(super) fn scroll_chain(
     scroll_page(frame, step)
 }
 
+/// Scroll the element or the document of an iframe within its limits.
+pub(super) fn scroll_one(frame: &mut FrameState, scroller: &Scroller, step: ScrollStep) -> Moved {
+    let moved = match scroller {
+        Scroller::Document(child, limit) => {
+            let height = frame.viewport.height;
+            let Some((_, from)) = child_view(frame, child) else {
+                return Moved::No;
+            };
+            let to = stepped(from, step.pixels(height), *limit);
+            if to == from {
+                Moved::No
+            } else {
+                set_child_scroll(frame, child, to);
+                Moved::Yes
+            }
+        }
+        Scroller::Element(child, slot, area) => {
+            let (dx, dy) = step.pixels(area.port.height);
+            let (dx, dy) = (
+                if area.user.0 { dx } else { 0.0 },
+                if area.user.1 { dy } else { 0.0 },
+            );
+            let to = area.clamp((area.offset.0 + dx, area.offset.1 + dy));
+            if to != area.offset {
+                if let Some(dom) = document_dom_mut(frame, child.as_ref()) {
+                    dom.set_element_scroll(*slot, to);
+                }
+                Moved::Yes
+            } else if (dy != 0.0 && !area.chains.1) || (dx != 0.0 && !area.chains.0) {
+                Moved::Kept
+            } else {
+                Moved::No
+            }
+        }
+    };
+    if matches!(moved, Moved::Yes) {
+        frame.layout_dirty = true;
+        bump_version(frame);
+    }
+    moved
+}
+
 /// Scroll the page within its limits. Return whether it moved.
-fn scroll_page(frame: &mut FrameState, step: ScrollStep) -> bool {
+pub(super) fn scroll_page(frame: &mut FrameState, step: ScrollStep) -> bool {
     frame.ensure_layout_fresh();
     let limit = user_scroll_limit(&frame.layout, frame.viewport.width, frame.viewport.height);
     let from = (frame.viewport.scroll_x, frame.viewport.scroll_y);

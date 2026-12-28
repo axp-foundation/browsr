@@ -37,6 +37,7 @@ pub(crate) fn viewer_to_wire_input(event: ViewerInputEvent) -> Option<WireInputE
         ViewerInputEvent::Edit { command } => {
             Some(WireInputEvent::Edit(wire_edit_command(command)))
         }
+        ViewerInputEvent::DragStep { x, y } => Some(WireInputEvent::DragStep { x, y }),
         ViewerInputEvent::PointerLeave => Some(WireInputEvent::PointerLeave),
     }
 }

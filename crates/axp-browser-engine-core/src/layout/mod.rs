@@ -17,6 +17,7 @@ mod text_measure;
 mod text_wrap_shaped;
 mod tree;
 
+pub(crate) use box_tree::is_not_rendered;
 pub use box_tree::{
     AvailableSize, BoxId, BoxKind, BoxTree, CachedBoxTree, CachedFragment, ConstraintSpace,
     FloatRect, FloatSide, FloatSpace, FontContext, FormattingContext, Fragment, FragmentCache,

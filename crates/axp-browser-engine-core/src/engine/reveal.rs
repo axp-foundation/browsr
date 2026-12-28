@@ -17,9 +17,9 @@ const MAX_DEPTH: usize = 8;
 
 /// Document of an iframe on the way to an element, with its place in the document around it.
 pub(super) struct Inner {
-    child: ChildRef,
+    pub(super) child: ChildRef,
     /// The `<iframe>` in the document around it.
-    iframe: u32,
+    pub(super) iframe: u32,
     /// Content box of the `<iframe>`, in coordinates of the document around it.
     pub(super) content: Rect,
     pub(super) scroll: (f32, f32),
@@ -218,7 +218,7 @@ fn open_iframe(frame: &FrameState, outer: Option<&Inner>, slot: u32) -> Option<I
         scroll_x: scroll.0,
         scroll_y: scroll.1,
     };
-    let styles = super::viewport::styles_in_viewport(dom, viewport);
+    let styles = super::viewport::child_styles_in_viewport(frame, &child, dom, viewport);
     let layout = compute_layout(dom, &styles, viewport);
     Some(Inner {
         child,

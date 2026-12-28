@@ -16,7 +16,7 @@ use crate::oopif_bridge::OopifProcessPoolBridge;
 #[derive(Debug, Clone, Copy, Default)]
 pub(super) struct ChildInput {
     /// Iframe that receives keys and text. `None` is the page.
-    focused: Option<u64>,
+    pub(super) focused: Option<u64>,
     /// Iframe under the pointer.
     under_pointer: Option<u64>,
     /// Buttons that are down, one bit for each. The frame under the first press gets the pointer
@@ -88,6 +88,20 @@ impl SocketPairAdapter {
                 .send_to_all_targets(&bridge, frame_id, event, input)
                 .await;
         }
+        if matches!(event, WireInputEvent::DragStep { .. }) {
+            return self.drag_step(&bridge, frame_id, event, input).await;
+        }
+        self.send_to_target(&bridge, frame_id, event, input).await
+    }
+
+    /// Send the wheel to the frame under the pointer, and keys to the frame that has the focus.
+    async fn send_to_target(
+        &self,
+        bridge: &OopifProcessPoolBridge,
+        frame_id: u64,
+        event: WireInputEvent,
+        input: ChildInput,
+    ) -> Result<InputResult, HostError> {
         let is_wheel = matches!(event, WireInputEvent::Wheel { .. });
         let target = if is_wheel {
             input.under_pointer
@@ -105,13 +119,43 @@ impl SocketPairAdapter {
                     move_menu(&mut outcome, &rect);
                 }
             }
-            return Ok(outcome);
+            return self.follow_tab(bridge, frame_id, target, outcome).await;
+        }
+        let outcome = self.send_input_single_process(frame_id, event).await?;
+        self.follow_tab(bridge, frame_id, None, outcome).await
+    }
+
+    /// Send a step of a drag to the frame where the drag started.
+    async fn drag_step(
+        &self,
+        bridge: &OopifProcessPoolBridge,
+        frame_id: u64,
+        event: WireInputEvent,
+        input: ChildInput,
+    ) -> Result<InputResult, HostError> {
+        if input.held != 0 && input.under_pointer.is_some() {
+            let rects = self.query_oopif_rects(frame_id).await.unwrap_or_default();
+            if let Some(rect) = find_child(rects, input.under_pointer)
+                && let Some(outcome) = bridge
+                    .send_input_to_child(
+                        rect.child_frame_id,
+                        translate_pointer(&event, rect.x, rect.y),
+                    )
+                    .await?
+            {
+                return Ok(outcome);
+            }
         }
         self.send_input_single_process(frame_id, event).await
     }
 
     /// Tell the frame that had the focus that it lost it. `None` is the page.
-    async fn blur_frame(&self, bridge: &OopifProcessPoolBridge, frame_id: u64, child: Option<u64>) {
+    pub(super) async fn blur_frame(
+        &self,
+        bridge: &OopifProcessPoolBridge,
+        frame_id: u64,
+        child: Option<u64>,
+    ) {
         // The new target still receives its event when the old one is gone.
         let _ = match child {
             Some(child) => bridge
@@ -186,7 +230,7 @@ impl SocketPairAdapter {
         }
     }
 
-    async fn child_input(&self, frame_id: u64) -> ChildInput {
+    pub(super) async fn child_input(&self, frame_id: u64) -> ChildInput {
         let state = self.state.lock().await;
         state
             .frames
@@ -200,7 +244,7 @@ impl SocketPairAdapter {
         self.child_input(frame_id).await.focused
     }
 
-    async fn set_child_input(&self, frame_id: u64, input: ChildInput) {
+    pub(super) async fn set_child_input(&self, frame_id: u64, input: ChildInput) {
         if let Some(meta) = self.state.lock().await.frames.get_mut(&frame_id) {
             meta.child_input = input;
         }
@@ -282,7 +326,12 @@ fn find_child(rects: Vec<WireOopifRect>, child: Option<u64>) -> Option<WireOopif
 fn menu_of(outcome: &mut InputResult) -> Option<&mut WireMenuTarget> {
     match outcome.follow_up.as_mut()? {
         WireInputFollowUp::Menu(menu) => Some(menu),
-        WireInputFollowUp::Back | WireInputFollowUp::Forward => None,
+        WireInputFollowUp::Back
+        | WireInputFollowUp::Forward
+        | WireInputFollowUp::Selected(_)
+        | WireInputFollowUp::PasteSelected
+        | WireInputFollowUp::TabInto { .. }
+        | WireInputFollowUp::TabOut { .. } => None,
     }
 }
 
@@ -305,9 +354,11 @@ fn pointer_coords(event: &WireInputEvent) -> Option<(u32, u32)> {
         | WireInputEvent::Paste { .. }
         | WireInputEvent::Wheel { .. }
         | WireInputEvent::PointerLeave
+        | WireInputEvent::DragStep { .. }
         | WireInputEvent::Modifiers(_)
         | WireInputEvent::PageFocus { .. }
         | WireInputEvent::Edit(_)
+        | WireInputEvent::Tab { .. }
         | WireInputEvent::Blur => None,
     }
 }
@@ -323,6 +374,8 @@ fn translate_pointer(event: &WireInputEvent, left: i32, top: i32) -> WireInputEv
     | WireInputEvent::PointerMove { x, y } = &mut event
     {
         (*x, *y) = (shift(*x, left), shift(*y, top));
+    } else if let WireInputEvent::DragStep { x, y } = &mut event {
+        (*x, *y) = (x.saturating_sub(left), y.saturating_sub(top));
     }
     event
 }

@@ -187,7 +187,7 @@ fn visit_child_slot(
         return;
     };
     let style = styles.get(&child_slot);
-    if should_skip_node(slot, style) {
+    if is_not_rendered(slot, style) {
         return;
     }
     if let NodeKind::Text(text) = &slot.kind {
@@ -518,7 +518,8 @@ fn flush_anon_wrapper(
     run.clear();
 }
 
-fn should_skip_node(slot: &NodeSlot, style: Option<&ComputedStyle>) -> bool {
+/// Return whether nothing at or below `slot` is laid out.
+pub(crate) fn is_not_rendered(slot: &NodeSlot, style: Option<&ComputedStyle>) -> bool {
     if matches!(
         slot.kind,
         NodeKind::Comment(_)

@@ -2434,7 +2434,7 @@ mod tests {
             loop {
                 let packet = h.client.0.recv_packet().await.expect("packet");
                 if let axp_browser_present::TcpSidebandPacket::Event(
-                    axp_browser_proto::HostEvent::TextCopied { text, is_last },
+                    axp_browser_proto::HostEvent::TextCopied { text, is_last, .. },
                 ) = packet
                 {
                     copied.push_str(&text);
@@ -2517,6 +2517,47 @@ mod tests {
         let menu = menu.await.expect("the window gets the menu");
         assert_eq!((menu.x, menu.y), (20, 20));
         assert_eq!(menu.link_url, Some(format!("{base}/next")));
+        let _ = h.shutdown_tx.send(true);
+        drop(h.client);
+        h.loop_task.await.expect("join").expect("session");
+        srv.abort();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_window_gets_the_selection_and_a_middle_click_asks_for_it() {
+        use axp_browser_proto::HostEvent;
+        let page = "<!doctype html><body style='margin:0'><p style='margin:0;height:50px'>\
+             word</p><input style='margin:0;width:200px;height:40px'></body>";
+        let routes = Arc::new(vec![("/", 0, page.to_owned())]);
+        let (base, srv) = serve_delayed_routes(routes).await;
+        let mut h = spawn_live_desktop_harness(&base).await;
+        let _ = h.client.recv_frame().await.expect("first image");
+        for (y, button) in [(8, 0), (8, 0), (70, 1)] {
+            let press = ViewerInputEvent::PointerDown { x: 9, y, button };
+            h.client.send_input(&press).await.expect("press");
+            let release = ViewerInputEvent::PointerUp { x: 9, y, button };
+            h.client.send_input(&release).await.expect("release");
+        }
+        let found = tokio::time::timeout(Duration::from_secs(10), async {
+            let mut selected = None;
+            loop {
+                let packet = h.client.0.recv_packet().await.expect("packet");
+                match packet {
+                    axp_browser_present::TcpSidebandPacket::Event(HostEvent::TextCopied {
+                        text,
+                        is_last: true,
+                        is_selection: true,
+                    }) => selected = Some(text),
+                    axp_browser_present::TcpSidebandPacket::Event(
+                        HostEvent::SelectionPasteRequested { tab_id },
+                    ) => break (selected, tab_id),
+                    _ => {}
+                }
+            }
+        });
+        let found = found.await.expect("the window gets both events");
+        assert_eq!(found, (Some("word".to_owned()), 1));
         let _ = h.shutdown_tx.send(true);
         drop(h.client);
         h.loop_task.await.expect("join").expect("session");

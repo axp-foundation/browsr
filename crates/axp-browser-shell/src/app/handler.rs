@@ -589,11 +589,10 @@ impl ApplicationHandler<ShellUserEvent> for ShellApp {
                     ctx.mark_dirty_and_schedule(DirtyFlags::CHROME.union(DirtyFlags::A11Y));
                 }
             }
-            UserEventOutcome::CopyText(text) => {
-                if let Err(err) = self.clipboard.write_text(&text) {
-                    eprintln!("axp-browser desktop: copy to the clipboard failed: {err}");
-                }
+            UserEventOutcome::CopyText { text, is_selection } => {
+                self.keep_copied_text(&text, is_selection);
             }
+            UserEventOutcome::PasteSelection => self.paste_selection(),
             UserEventOutcome::PageMenu(menu) => self.show_page_menu(&menu),
             UserEventOutcome::CursorChanged(cursor) => {
                 for ctx in self.windows.values_mut() {
@@ -702,6 +701,7 @@ impl ApplicationHandler<ShellUserEvent> for ShellApp {
             }
             event_loop.set_control_flow(ControlFlow::Wait);
         }
+        self.schedule_drag_step(event_loop);
     }
 }
 

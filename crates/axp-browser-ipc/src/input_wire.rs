@@ -53,6 +53,13 @@ pub enum WireInputEvent {
         /// Button index (`0` = primary/left).
         button: u8,
     },
+    /// Time passed while the primary button is down. A selection scrolls what it leaves.
+    DragStep {
+        /// Horizontal place in CSS pixels. It can be outside the frame viewport.
+        x: i32,
+        /// Vertical place in CSS pixels. It can be outside the frame viewport.
+        y: i32,
+    },
     /// Scroll wheel delta in CSS pixels.
     Wheel {
         /// Horizontal scroll delta.
@@ -76,6 +83,13 @@ pub enum WireInputEvent {
         text: String,
         /// The text is complete with this part.
         is_last: bool,
+    },
+    /// The Tab key brings the focus from a frame of another process into this one.
+    Tab {
+        /// Iframe of this page that the focus comes from. `None` is the page around this frame.
+        from: Option<u64>,
+        /// The key goes to the element before.
+        backward: bool,
     },
     /// The user moved the focus to a frame of another process.
     Blur,

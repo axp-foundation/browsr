@@ -59,7 +59,7 @@ pub(crate) fn focusable_ancestor(dom: &SlabDom, slot: u32) -> Option<u32> {
     None
 }
 
-fn tab_index(node: &NodeSlot) -> Option<i32> {
+pub(super) fn tab_index(node: &NodeSlot) -> Option<i32> {
     node.attr("tabindex")?.trim().parse().ok()
 }
 

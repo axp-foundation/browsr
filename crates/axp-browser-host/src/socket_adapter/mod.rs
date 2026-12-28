@@ -12,6 +12,7 @@ mod net_bridge_streaming;
 mod observe;
 mod oopif;
 mod storage;
+mod tab_focus;
 mod url_util;
 mod wire_codec;
 
