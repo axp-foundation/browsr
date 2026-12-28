@@ -778,12 +778,20 @@ fn serialize_for_node(
     style: &ComputedStyle,
     custom_props: Option<&CustomPropScope>,
 ) -> ComputedStyleData {
-    serialize_computed_style(
+    let mut data = serialize_computed_style(
         style,
         format_length(style.width),
         format_length(style.height),
         custom_props,
-    )
+    );
+    if let Some(mc) = style.multicol.as_deref() {
+        let span = mc.column_span.as_str().to_owned();
+        if !data.props.contains_key("column-span") {
+            data.ordered_keys.push("column-span".to_owned());
+        }
+        data.props.insert("column-span".to_owned(), span);
+    }
+    data
 }
 
 #[cfg(test)]
