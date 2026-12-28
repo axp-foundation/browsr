@@ -16,10 +16,9 @@ use crate::text_shaping::TextDirection;
 use super::block_fc::{FontContext, layout_block_box_with_memo, resolve_edges};
 use super::fc::{AvailableSize, ConstraintSpace, FloatSpace, Fragment, PlacedChild, SizingMode};
 use super::inline_boxes::{
-    InlineCloseData, InlineItem, InlineOpenData, InlineSpanTracker, TextRunPaint,
-    attach_inline_floats, compute_justify_extra, compute_line_baseline_y,
-    font_ascent_descent_for_ref, make_br_item, merge_text_decoration, resolve_vertical_align_y,
-    transpose_fragment_for_vertical,
+    InlineCloseData, InlineItem, InlineOpenData, InlineSpanTracker, LineStrut, TextRunPaint,
+    attach_inline_floats, compute_justify_extra, compute_line_metrics, font_ascent_descent_for_ref,
+    make_br_item, merge_text_decoration, resolve_vertical_align_y, transpose_fragment_for_vertical,
 };
 use super::memo::LayoutMemo;
 use super::positioned_fc::{OutOfFlowEntry, place_and_record_float};
@@ -91,25 +90,31 @@ pub(super) fn layout_inline_box_with_memo(
         .text_indent
         .resolve_with_viewport(avail_w, space.viewport.width, space.viewport.height)
         .unwrap_or(0.0);
+    let axes =
+        VariableAxisConfig::from_css(container_style.font_weight, container_style.font_stretch);
+    let (norm_lh, strut_ascent, strut_descent) =
+        fonts.with_font(container_style, " ", |font, _| {
+            let lh = resolve_line_height_px(
+                font,
+                container_style.font_size,
+                axes,
+                container_style.line_height,
+            );
+            let (asc, desc) = font_ascent_descent_for_ref(font, container_style.font_size, axes);
+            (lh, asc, desc)
+        });
     let default_lh = if matches!(container_style.line_height, LineHeight::Normal) {
-        fonts
-            .with_font(container_style, " ", |font, _| {
-                resolve_line_height_px(
-                    font,
-                    container_style.font_size,
-                    VariableAxisConfig::from_css(
-                        container_style.font_weight,
-                        container_style.font_stretch,
-                    ),
-                    container_style.line_height,
-                )
-            })
-            .max(container_style.font_size)
+        norm_lh
     } else {
         container_style
             .line_height
             .resolve_px(container_style.font_size, 0.0)
-            .max(container_style.font_size)
+    }
+    .max(container_style.font_size);
+    let strut = LineStrut {
+        line_height: default_lh,
+        ascent: strut_ascent,
+        descent: strut_descent,
     };
 
     let mut items = Vec::new();
@@ -139,17 +144,9 @@ pub(super) fn layout_inline_box_with_memo(
             text_indent,
             container_style.white_space,
             floats,
-            default_lh,
+            strut,
         );
-        place_lines(
-            lines,
-            avail_w,
-            text_indent,
-            align,
-            is_rtl,
-            default_lh,
-            floats,
-        )
+        place_lines(lines, avail_w, text_indent, align, is_rtl, strut, floats)
     };
     attach_inline_floats(&mut frag, out_floats);
     if is_vertical && !frag.inline_runs.is_empty() {
@@ -514,6 +511,7 @@ pub(super) struct LineBox {
     right_edge: f32,
     width: f32,
     pub(super) height: f32,
+    baseline_offset: f32,
     has_indent: bool,
 }
 
@@ -523,13 +521,13 @@ fn break_into_lines(
     text_indent: f32,
     white_space: WhiteSpace,
     floats: &FloatSpace,
-    default_lh: f32,
+    strut: LineStrut,
 ) -> Vec<LineBox> {
+    let default_lh = strut.line_height;
     let allow_wrap = !matches!(white_space, WhiteSpace::NoWrap | WhiteSpace::Pre);
     let mut lines = Vec::new();
     let mut cur_items: Vec<InlineItem> = Vec::new();
     let mut cur_w = 0.0f32;
-    let mut cur_h = 0.0f32;
     let mut y = 0.0f32;
     let mut is_first = true;
 
@@ -539,7 +537,13 @@ fn break_into_lines(
 
     for item in items {
         if item.is_forced_break() {
-            let lh = item.height().max(cur_h).max(default_lh);
+            let (calc_lh, bl_off) = compute_line_metrics(&cur_items, strut, true);
+            let lh = item.height().max(calc_lh);
+            let bl = if calc_lh > 0.0 {
+                bl_off
+            } else {
+                strut.above_baseline().min(lh)
+            };
             lines.push(LineBox {
                 items: std::mem::take(&mut cur_items),
                 y,
@@ -547,11 +551,11 @@ fn break_into_lines(
                 right_edge,
                 width: cur_w,
                 height: lh,
+                baseline_offset: bl,
                 has_indent: is_first,
             });
             y += lh;
             cur_w = 0.0;
-            cur_h = 0.0;
             is_first = false;
             (left_edge, right_edge) = floats.band_edges(y, default_lh, avail_w);
             line_avail = (right_edge - left_edge).max(0.0);
@@ -568,7 +572,7 @@ fn break_into_lines(
             && cur_w + adv > line_avail + 0.01
         {
             trim_trailing_space(&mut cur_items, &mut cur_w);
-            let lh = cur_h.max(default_lh);
+            let (lh, baseline_offset) = compute_line_metrics(&cur_items, strut, true);
             lines.push(LineBox {
                 items: std::mem::take(&mut cur_items),
                 y,
@@ -576,11 +580,11 @@ fn break_into_lines(
                 right_edge,
                 width: cur_w,
                 height: lh,
+                baseline_offset,
                 has_indent: is_first,
             });
             y += lh;
             cur_w = 0.0;
-            cur_h = 0.0;
             is_first = false;
             (left_edge, right_edge) = floats.band_edges(y, default_lh, avail_w);
             line_avail = (right_edge - left_edge).max(0.0);
@@ -589,17 +593,13 @@ fn break_into_lines(
             }
         }
         cur_w += adv;
-        cur_h = cur_h.max(item.height());
         cur_items.push(item);
     }
 
     if !cur_items.is_empty() || lines.is_empty() {
         trim_trailing_space(&mut cur_items, &mut cur_w);
-        let lh = cur_h.max(if line_has_content(&cur_items) {
-            default_lh
-        } else {
-            0.0
-        });
+        let (lh, baseline_offset) =
+            compute_line_metrics(&cur_items, strut, line_has_content(&cur_items));
         lines.push(LineBox {
             items: cur_items,
             y,
@@ -607,6 +607,7 @@ fn break_into_lines(
             right_edge,
             width: cur_w,
             height: lh,
+            baseline_offset,
             has_indent: is_first,
         });
     }
@@ -638,7 +639,7 @@ fn place_lines(
     text_indent: f32,
     text_align: TextAlign,
     is_rtl: bool,
-    default_lh: f32,
+    strut: LineStrut,
     _floats: &FloatSpace,
 ) -> Fragment {
     let mut placed_children = Vec::new();
@@ -657,7 +658,7 @@ fn place_lines(
             text_indent,
             text_align,
             is_rtl,
-            default_lh,
+            strut,
             &mut inline_runs,
             &mut placed_children,
             &mut tracker,
@@ -690,7 +691,7 @@ fn place_single_line(
     text_indent: f32,
     text_align: TextAlign,
     is_rtl: bool,
-    default_lh: f32,
+    strut: LineStrut,
     inline_runs: &mut Vec<InlineRun>,
     placed_children: &mut Vec<PlacedChild>,
     tracker: &mut InlineSpanTracker,
@@ -701,7 +702,7 @@ fn place_single_line(
         text_align.resolve_offset_x(f64::from(band_w), f64::from(line.width), is_rtl) as f32;
     let justify_extra = compute_justify_extra(&line.items, line.width, text_align, is_last, band_w);
     let mut x = line.left_edge + indent + align_offset;
-    let baseline_y = compute_line_baseline_y(&line);
+    let baseline_y = line.y + line.baseline_offset;
     let baseline = (line.height > 0.0).then_some(baseline_y);
     if is_rtl && !line.items.iter().any(InlineItem::is_boundary_token) {
         line.items.reverse();
@@ -737,7 +738,7 @@ fn place_single_line(
                         x,
                         y: line.y,
                         width: advance,
-                        height: line_height.max(default_lh),
+                        height: line_height.max(strut.line_height),
                         background: paint.background,
                         color: paint.color,
                         font_size: paint.font_size,
@@ -756,7 +757,7 @@ fn place_single_line(
                 fragment,
                 margin_top,
                 margin_right,
-                margin_bottom: _,
+                margin_bottom,
                 margin_left,
                 vertical_align,
             } => {
@@ -767,9 +768,9 @@ fn place_single_line(
                     line.y,
                     line.height,
                     baseline_y,
-                    fragment.height,
-                    fragment.baseline,
-                    default_lh,
+                    fragment.height + margin_top + margin_bottom,
+                    fragment.baseline.map(|b| b + margin_top),
+                    strut,
                 ) + margin_top;
                 let child_x = x + margin_left;
                 max_x = max_x.max(child_x + child_w + margin_right);

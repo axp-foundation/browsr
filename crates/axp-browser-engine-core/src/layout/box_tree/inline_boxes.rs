@@ -521,7 +521,28 @@ pub(super) fn emit_inline_element_boxes(
     seen
 }
 
+/// Strut metrics for an inline formatting context's root inline box (CSS2 §10.8.1).
+#[derive(Clone, Copy, Debug)]
+pub(super) struct LineStrut {
+    pub(super) line_height: f32,
+    pub(super) ascent: f32,
+    pub(super) descent: f32,
+}
+
+impl LineStrut {
+    pub(super) fn above_baseline(self) -> f32 {
+        let font_h = (self.ascent + self.descent).max(0.0);
+        (self.line_height - font_h) * 0.5 + self.ascent
+    }
+
+    pub(super) fn below_baseline(self) -> f32 {
+        let font_h = (self.ascent + self.descent).max(0.0);
+        (self.line_height - font_h) * 0.5 + self.descent
+    }
+}
+
 /// Compute the top Y coordinate for an atomic inline item aligned by `va`.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn resolve_vertical_align_y(
     va: VerticalAlign,
     line_y: f32,
@@ -529,20 +550,22 @@ pub(super) fn resolve_vertical_align_y(
     baseline_y: f32,
     item_h: f32,
     item_baseline: Option<f32>,
-    default_lh: f32,
+    strut: LineStrut,
 ) -> f32 {
     match va {
         VerticalAlign::Baseline => {
             let bl = item_baseline.unwrap_or(item_h);
             baseline_y - bl
         }
-        VerticalAlign::Top | VerticalAlign::TextTop => line_y,
-        VerticalAlign::Bottom | VerticalAlign::TextBottom => line_y + (line_h - item_h).max(0.0),
+        VerticalAlign::Top => line_y,
+        VerticalAlign::TextTop => baseline_y - strut.ascent,
+        VerticalAlign::Bottom => line_y + (line_h - item_h).max(0.0),
+        VerticalAlign::TextBottom => baseline_y + strut.descent - item_h,
         VerticalAlign::Middle => line_y + (line_h - item_h) * 0.5,
-        VerticalAlign::Sub => baseline_y - item_h + default_lh * 0.2,
-        VerticalAlign::Super => baseline_y - item_h - default_lh * 0.35,
+        VerticalAlign::Sub => baseline_y - item_h + strut.line_height * 0.2,
+        VerticalAlign::Super => baseline_y - item_h - strut.line_height * 0.35,
         VerticalAlign::Px(px) => baseline_y - item_h - px,
-        VerticalAlign::Percent(pct) => baseline_y - item_h - default_lh * (pct / 100.0),
+        VerticalAlign::Percent(pct) => baseline_y - item_h - strut.line_height * (pct / 100.0),
     }
 }
 
@@ -577,46 +600,105 @@ pub(super) fn transpose_fragment_for_vertical(frag: &mut super::fc::Fragment) {
     }
 }
 
-pub(super) fn compute_line_baseline_y(line: &super::inline_fc::LineBox) -> f32 {
-    let mut saw_ascent = false;
-    let max_ascent = line.items.iter().fold(0.0f32, |acc, item| {
-        let a = match item {
+fn atomic_vertical_span(
+    va: VerticalAlign,
+    item_h: f32,
+    item_bl: f32,
+    strut: LineStrut,
+) -> Option<(f32, f32)> {
+    let (top, bottom) = match va {
+        VerticalAlign::Top | VerticalAlign::Bottom => return None,
+        VerticalAlign::Baseline => (-item_bl, item_h - item_bl),
+        VerticalAlign::TextTop => (-strut.ascent, -strut.ascent + item_h),
+        VerticalAlign::TextBottom => (strut.descent - item_h, strut.descent),
+        VerticalAlign::Middle => (-item_h * 0.5, item_h * 0.5),
+        VerticalAlign::Sub => {
+            let t = -item_bl + strut.line_height * 0.2;
+            (t, t + item_h)
+        }
+        VerticalAlign::Super => {
+            let t = -item_bl - strut.line_height * 0.35;
+            (t, t + item_h)
+        }
+        VerticalAlign::Px(px) => {
+            let t = -item_bl - px;
+            (t, t + item_h)
+        }
+        VerticalAlign::Percent(pct) => {
+            let t = -item_bl - strut.line_height * (pct / 100.0);
+            (t, t + item_h)
+        }
+    };
+    Some((-top, bottom))
+}
+
+/// Compute CSS2 §10.8.1 `(line_height, baseline_offset)` for a single line box.
+pub(super) fn compute_line_metrics(
+    items: &[InlineItem],
+    strut: LineStrut,
+    has_content: bool,
+) -> (f32, f32) {
+    if !has_content {
+        return (0.0, 0.0);
+    }
+    let mut max_above = strut.above_baseline();
+    let mut max_below = strut.below_baseline();
+    let mut has_top = false;
+    let mut has_bottom = false;
+    let mut max_top_h = 0.0f32;
+    let mut max_bottom_h = 0.0f32;
+
+    for item in items {
+        match item {
             InlineItem::Text {
                 line_height,
                 font_ascent,
                 font_descent,
                 ..
             } => {
-                saw_ascent = true;
-                let font_h = (font_ascent + font_descent).max(0.0);
-                let half_leading = (line_height - font_h) * 0.5;
-                (half_leading + font_ascent).max(0.0)
+                let hl = (line_height - (font_ascent + font_descent).max(0.0)) * 0.5;
+                max_above = max_above.max(hl + font_ascent);
+                max_below = max_below.max(hl + font_descent);
             }
             InlineItem::Open(d) => {
-                saw_ascent = true;
-                let font_h = d.font_height();
-                let half_leading = (d.line_height - font_h) * 0.5;
-                (half_leading + d.font_ascent).max(0.0)
+                let hl = (d.line_height - d.font_height()) * 0.5;
+                max_above = max_above.max(hl + d.font_ascent);
+                max_below = max_below.max(hl + d.font_descent);
             }
             InlineItem::Atomic {
                 fragment,
                 margin_top,
-                vertical_align: VerticalAlign::Baseline,
+                margin_bottom,
+                vertical_align,
                 ..
             } => {
-                saw_ascent = true;
-                margin_top + fragment.baseline.unwrap_or(fragment.height)
+                let item_h = (margin_top + fragment.height + margin_bottom).max(0.0);
+                let item_bl = margin_top + fragment.baseline.unwrap_or(fragment.height);
+                if let Some((above, below)) =
+                    atomic_vertical_span(*vertical_align, item_h, item_bl, strut)
+                {
+                    max_above = max_above.max(above);
+                    max_below = max_below.max(below);
+                } else if *vertical_align == VerticalAlign::Top {
+                    has_top = true;
+                    max_top_h = max_top_h.max(item_h);
+                } else {
+                    has_bottom = true;
+                    max_bottom_h = max_bottom_h.max(item_h);
+                }
             }
-            InlineItem::Atomic { .. } | InlineItem::Close(_) => 0.0,
-        };
-        acc.max(a)
-    });
-    let resolved = if saw_ascent {
-        max_ascent
+            InlineItem::Close(_) => {}
+        }
+    }
+
+    let base_h = (max_above + max_below).max(0.0);
+    let line_h = base_h.max(max_top_h).max(max_bottom_h);
+    let baseline_offset = if has_bottom && !has_top && max_bottom_h > base_h {
+        (line_h - max_below).max(0.0)
     } else {
-        line.height * 0.8
+        max_above.max(0.0)
     };
-    line.y + resolved.min(line.height)
+    (line_h, baseline_offset.min(line_h))
 }
 
 pub(super) fn compute_justify_extra(
@@ -794,5 +876,87 @@ mod tests {
             )
             .expect("eval wrapped inline");
         assert_eq!(out.console_logs, vec!["true|true|true|true|true"]);
+    }
+
+    #[test]
+    fn vertical_align_top_bottom_text_top_text_bottom_match_css2_linebox() {
+        use super::{InlineItem, LineStrut, compute_line_metrics, resolve_vertical_align_y};
+        use crate::css::VerticalAlign;
+        use crate::layout::box_tree::fc::Fragment;
+        use crate::layout::box_tree::tree::BoxId;
+
+        // Ahem 20px, line-height: 1.5 (30px): ascent=16, descent=4, half-leading=5.
+        let strut = LineStrut {
+            line_height: 30.0,
+            ascent: 16.0,
+            descent: 4.0,
+        };
+        let atomic = |h: f32, va: VerticalAlign| InlineItem::Atomic {
+            box_id: BoxId(0),
+            fragment: Fragment {
+                width: 20.0,
+                height: h,
+                baseline: Some(h),
+                ..Fragment::default()
+            },
+            margin_top: 0.0,
+            margin_right: 0.0,
+            margin_bottom: 0.0,
+            margin_left: 0.0,
+            vertical_align: va,
+        };
+        let target_y = |filler_va: VerticalAlign, target_va: VerticalAlign| {
+            let items = vec![atomic(60.0, filler_va), atomic(20.0, target_va)];
+            let (lh, bl_off) = compute_line_metrics(&items, strut, true);
+            resolve_vertical_align_y(target_va, 0.0, lh, bl_off, 20.0, Some(20.0), strut)
+        };
+        assert_eq!(
+            target_y(VerticalAlign::Baseline, VerticalAlign::TextTop),
+            44.0
+        );
+        assert_eq!(target_y(VerticalAlign::Top, VerticalAlign::TextTop), 5.0);
+        assert_eq!(
+            target_y(VerticalAlign::TextTop, VerticalAlign::TextTop),
+            5.0
+        );
+        assert_eq!(
+            target_y(VerticalAlign::Bottom, VerticalAlign::TextTop),
+            35.0
+        );
+        assert_eq!(
+            target_y(VerticalAlign::TextBottom, VerticalAlign::TextTop),
+            40.0
+        );
+        assert_eq!(
+            target_y(VerticalAlign::Baseline, VerticalAlign::TextBottom),
+            44.0
+        );
+        assert_eq!(target_y(VerticalAlign::Top, VerticalAlign::TextBottom), 5.0);
+        assert_eq!(
+            target_y(VerticalAlign::TextTop, VerticalAlign::TextBottom),
+            5.0
+        );
+        assert_eq!(
+            target_y(VerticalAlign::Bottom, VerticalAlign::TextBottom),
+            35.0
+        );
+        assert_eq!(
+            target_y(VerticalAlign::TextBottom, VerticalAlign::TextBottom),
+            40.0
+        );
+        assert_eq!(
+            target_y(VerticalAlign::Baseline, VerticalAlign::Bottom),
+            49.0
+        );
+        assert_eq!(
+            target_y(VerticalAlign::TextTop, VerticalAlign::Bottom),
+            45.0
+        );
+        assert_eq!(
+            target_y(VerticalAlign::TextBottom, VerticalAlign::Bottom),
+            45.0
+        );
+        assert_eq!(target_y(VerticalAlign::Top, VerticalAlign::Bottom), 40.0);
+        assert_eq!(target_y(VerticalAlign::Bottom, VerticalAlign::Bottom), 40.0);
     }
 }
