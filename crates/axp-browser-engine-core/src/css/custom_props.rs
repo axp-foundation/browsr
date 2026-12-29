@@ -631,17 +631,11 @@ fn resolve_delta_var_values(
     delta: &mut FxHashMap<Arc<str>, Option<Arc<str>>>,
 ) {
     let (cyclic_names, has_intra_delta_edge) = find_cyclic_custom_props(delta);
-    let owned_scope = if has_intra_delta_edge {
-        for cyclic_name in cyclic_names {
-            delta.insert(cyclic_name, None);
-        }
-        Some(CustomPropScope::new(parent_props.cloned(), delta.clone()))
-    } else {
-        for cyclic_name in cyclic_names {
-            delta.insert(cyclic_name, None);
-        }
-        None
-    };
+    for cyclic_name in cyclic_names {
+        delta.insert(cyclic_name, None);
+    }
+    let owned_scope =
+        has_intra_delta_edge.then(|| CustomPropScope::new(parent_props.cloned(), delta.clone()));
     let lookup_scope = owned_scope
         .as_deref()
         .or_else(|| parent_props.map(Arc::as_ref));
@@ -684,6 +678,9 @@ fn find_cyclic_custom_props(
         };
         if !contains_var_call(raw) {
             continue;
+        }
+        if contains_ident_call(raw) {
+            has_intra_delta_edge = true;
         }
         refs.clear();
         collect_top_level_var_refs(raw, &mut refs);
@@ -1070,5 +1067,40 @@ mod tests {
             resolve_var_template(&tpl_fb, Some(&map)).as_deref(),
             Some("PASS")
         );
+
+        let reg = PropertyRegistry::default();
+        let make_decl = |p: &str, v: &str| {
+            let has_var = contains_var_call(v);
+            Declaration {
+                property: Arc::from(p),
+                value: Arc::from(v),
+                normalized_value: Arc::from(v),
+                important: false,
+                has_var,
+                var_template: has_var.then(|| parse_var_template(v)),
+                wide: crate::css::types::CssWideKeyword::None,
+                flags: crate::css::types::DeclFlags::from_bits(
+                    crate::css::types::DeclFlags::IS_CUSTOM,
+                ),
+                longhand_id: crate::css::types::NO_LONGHAND,
+            }
+        };
+        let decls = [
+            make_decl("--myprop3", "PASS"),
+            make_decl(
+                "--var-with-ident-fn",
+                "var(ident(\"--myprop\" calc(3 * sign(1em - 1px))), FAIL2)",
+            ),
+        ];
+        let scope = collect_custom_props(
+            None,
+            &reg,
+            decls.iter().map(|d| (d, None)),
+            std::iter::empty(),
+            std::iter::empty(),
+            std::iter::empty(),
+        )
+        .expect("same-scope ident() resolution");
+        assert_eq!(scope.get("--var-with-ident-fn"), Some("PASS"));
     }
 }
