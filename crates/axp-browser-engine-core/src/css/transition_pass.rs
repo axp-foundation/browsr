@@ -18,7 +18,8 @@ use super::keyframes::{AnimationSpec, KeyframeMap, animation_elapsed_ms};
 use super::pseudo_props::PseudoElementKind;
 use super::running_keyframes::{KeyframeTime, keyframe_time, sync_keyframe_animations};
 use super::running_transitions::{
-    NextStyle, has_active_transition, matching_active_overrides, retire_transitions,
+    NextStyle, has_active_transition, matching_active_overrides, prune_stale_transitions,
+    retire_transitions,
 };
 use super::style_map::FxHashMap;
 use super::transitions::{TimingFunction, TransitionBehavior};
@@ -190,6 +191,9 @@ pub(super) fn apply_css_transitions(
         custom: &custom,
         sizing: &sizing,
     };
+    if !read_only && !still {
+        prune_stale_transitions(target, &next);
+    }
     show_running(style, &mut flags, target, &next_style, still);
     if read_only || still {
         return;
@@ -216,9 +220,6 @@ pub(super) fn apply_css_transitions(
     });
     // A look at one element cannot tell a new element from one that a page pass knows.
     let is_unknown = live && old.is_none() && matches!(before, StyleBefore::Unknown);
-    if is_unknown && !full && !paints && !next.transitions.is_empty() {
-        return;
-    }
     let is_new = !is_unknown
         && next.display != Display::None
         && old
