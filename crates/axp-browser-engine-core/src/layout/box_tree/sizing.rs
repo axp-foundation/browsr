@@ -1,12 +1,12 @@
 //! Box-edge resolution, content-size calculation, and margin/float helpers for [`BoxTree`].
 
-use skrifa::FontRef;
-use crate::css::{ComputedStyle, Float, Length, Position, StyleMap, eval_calc, eval_calc_size};
-use crate::fonts::FontId;
 use super::fc::{ConstraintSpace, FloatSide, Fragment, SizingMode};
 use super::intrinsic_sizing::measure_intrinsic_width;
 use super::memo::LayoutMemo;
 use super::tree::{BoxId, BoxTree};
+use crate::css::{ComputedStyle, Float, Length, Position, StyleMap, eval_calc, eval_calc_size};
+use crate::fonts::FontId;
+use skrifa::FontRef;
 
 /// Optional font context forwarded to inline formatting and text measurement.
 #[derive(Clone, Copy, Default)]
@@ -615,7 +615,9 @@ pub(super) fn resolve_inline_axis_constraints(
     } else {
         matches!(space.available_width, AvailableSize::Definite(_))
     };
-    let avail_w = if is_vertical {
+    let avail_w = if is_vertical && space.available_height == AvailableSize::MinContent {
+        0.0
+    } else if is_vertical {
         avail_h_opt
             .or(space.pct_base_height)
             .unwrap_or(1_000_000.0)
@@ -780,10 +782,9 @@ pub(super) fn advance_block_y(
     };
     let closes_top = did_clear || !is_empty;
     if is_empty {
-        pending_margin.push(cedges.margin[0]);
-        pending_margin.push(frag.margin_collapsed_top);
-        pending_margin.push(cedges.margin[2]);
-        pending_margin.push(frag.margin_collapsed_bottom);
+        for m in [cedges.margin[0], frag.margin_collapsed_top, cedges.margin[2], frag.margin_collapsed_bottom] {
+            pending_margin.push(m);
+        }
         let next_flow = if did_clear { cleared_y } else { flow_y };
         (y_pos, next_flow, *pending_margin, top_collapse, closes_top)
     } else {
