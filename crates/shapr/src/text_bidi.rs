@@ -15,29 +15,52 @@ const MAX_BRACKET_STACK: usize = 63;
 
 /// UAX #9 bidirectional character classes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum BidiClass {
+pub enum BidiClass {
+    /// Left-to-Right strong character.
     L,
+    /// Right-to-Left strong character.
     R,
+    /// Arabic Letter strong character.
     Al,
+    /// European Number weak character.
     En,
+    /// European Separator weak character.
     Es,
+    /// European Terminator weak character.
     Et,
+    /// Arabic Number weak character.
     An,
+    /// Common Separator weak character.
     Cs,
+    /// Nonspacing Mark weak character.
     Nsm,
+    /// Boundary Neutral weak character.
     Bn,
+    /// Paragraph Separator neutral character.
     B,
+    /// Segment Separator neutral character.
     S,
+    /// White Space neutral character.
     Ws,
+    /// Other Neutral character.
     On,
+    /// Left-to-Right Embedding control.
     Lre,
+    /// Right-to-Left Embedding control.
     Rle,
+    /// Left-to-Right Override control.
     Lro,
+    /// Right-to-Left Override control.
     Rlo,
+    /// Pop Directional Format control.
     Pdf,
+    /// Left-to-Right Isolate control.
     Lri,
+    /// Right-to-Left Isolate control.
     Rli,
+    /// First Strong Isolate control.
     Fsi,
+    /// Pop Directional Isolate control.
     Pdi,
 }
 
@@ -58,13 +81,16 @@ struct StatusEntry {
 
 /// Raw contiguous directional + script run before shaping.
 #[derive(Debug, Clone)]
-pub(crate) struct RawRun {
-    pub(crate) chars: Vec<char>,
-    pub(crate) level: u8,
-    pub(crate) script: ScriptKind,
+pub struct RawRun {
+    /// Characters in this contiguous run.
+    pub chars: Vec<char>,
+    /// Resolved UAX #9 embedding level.
+    pub level: u8,
+    /// Detected script for shaping.
+    pub script: ScriptKind,
 }
 
-pub(crate) use crate::text_bidi_classify::{classify_bidi, is_bidi_control, is_isolate_initiator};
+pub use crate::text_bidi_classify::{classify_bidi, is_bidi_control, is_isolate_initiator};
 
 fn next_odd(level: u8) -> Option<u8> {
     let next = if level.is_multiple_of(2) {
@@ -104,7 +130,7 @@ fn detect_fsi_dir(classes: &[BidiClass], start: usize) -> TextDirection {
 }
 
 /// Detect the paragraph base direction (UAX #9 P2/P3) skipping isolate interiors.
-pub(crate) fn detect_paragraph_direction(
+pub fn detect_paragraph_direction(
     text: &str,
     classify_script: fn(char) -> ScriptKind,
 ) -> TextDirection {
@@ -227,11 +253,7 @@ impl ExplicitState {
 }
 
 /// Resolve UAX #9 embedding levels for all characters in a paragraph.
-pub(crate) fn resolve_levels(
-    chars: &[char],
-    orig_classes: &[BidiClass],
-    base_level: u8,
-) -> Vec<u8> {
+pub fn resolve_levels(chars: &[char], orig_classes: &[BidiClass], base_level: u8) -> Vec<u8> {
     let n = orig_classes.len();
     if n == 0 {
         return Vec::new();
@@ -625,7 +647,7 @@ fn apply_l1_whitespace_reset(orig_classes: &[BidiClass], levels: &mut [u8], base
 }
 
 /// Group resolved characters into contiguous directional and script runs.
-pub(crate) fn group_runs(
+pub fn group_runs(
     chars: &[char],
     scripts: &[ScriptKind],
     levels: &[u8],
@@ -682,7 +704,7 @@ pub(crate) fn group_runs(
 }
 
 /// Apply UAX #9 L2 visual reordering across contiguous level slices.
-pub(crate) fn reorder_visual(runs: &mut [RawRun]) {
+pub fn reorder_visual(runs: &mut [RawRun]) {
     let max_level = runs.iter().map(|r| r.level).max().unwrap_or(0);
     let min_odd = runs
         .iter()

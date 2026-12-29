@@ -5,7 +5,7 @@
 /// Supports `normal`, `bold`, numeric values in `[1, 1000]`, and `calc(...)` expressions.
 /// Rejects `NaN`, non-finite, and out-of-bounds results.
 #[must_use]
-pub(crate) fn parse_font_weight_range(val: &str) -> Option<(u16, u16)> {
+pub fn parse_font_weight_range(val: &str) -> Option<(u16, u16)> {
     let tokens = split_top_level_ws(val)?;
     if tokens.is_empty() || tokens.len() > 2 {
         return None;
@@ -20,7 +20,7 @@ pub(crate) fn parse_font_weight_range(val: &str) -> Option<(u16, u16)> {
 
 /// Parse a single CSS `@font-face` `font-weight` value (`normal`, `bold`, number, or `calc(...)`).
 #[must_use]
-pub(crate) fn parse_single_font_weight(tok: &str) -> Option<u16> {
+pub fn parse_single_font_weight(tok: &str) -> Option<u16> {
     let t = tok.trim();
     if t.eq_ignore_ascii_case("normal") {
         return Some(400);

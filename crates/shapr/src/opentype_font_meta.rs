@@ -14,7 +14,7 @@ const MAX_CMAP_HASH_ENTRIES: usize = 16_384;
 
 /// Fast non-cryptographic hasher for internal lookup caches and glyph maps.
 #[derive(Default)]
-pub(crate) struct FxHasher(u64);
+pub struct FxHasher(u64);
 
 impl FxHasher {
     #[inline]
@@ -80,25 +80,35 @@ impl Hasher for FxHasher {
 }
 
 /// Fast `HashMap` alias backed by [`FxHasher`].
-pub(crate) type FxHashMap<K, V> = HashMap<K, V, BuildHasherDefault<FxHasher>>;
+pub type FxHashMap<K, V> = HashMap<K, V, BuildHasherDefault<FxHasher>>;
 
 /// Cached per-font metadata shared across scripts.
 #[derive(Debug)]
-pub(crate) struct PreparedFontMeta {
-    pub(crate) latin1_gids: [u16; 256],
+pub struct PreparedFontMeta {
+    /// Precomputed glyph IDs for Latin-1 codepoints `0..=255`.
+    pub latin1_gids: [u16; 256],
     non_latin1_gids: FxHashMap<u32, u16>,
     has_full_cmap: bool,
     /// Default unvaried design-unit advance widths for ASCII `0x20..=0x7E` (indexed by `b - 0x20`).
-    pub(crate) ascii_advances: [Option<u16>; 96],
-    pub(crate) gdef_classes: Box<[u8]>,
-    pub(crate) gdef_mark_attach: Box<[u8]>,
-    pub(crate) units_per_em: u16,
-    pub(crate) has_var_axes: bool,
-    pub(crate) has_gsub: bool,
-    pub(crate) has_gpos: bool,
-    pub(crate) has_gdef: bool,
-    pub(crate) has_gdef_mark_sets: bool,
-    pub(crate) gpos_range: Option<(usize, usize)>,
+    pub ascii_advances: [Option<u16>; 96],
+    /// Dense `GDEF` glyph class table indexed by glyph ID.
+    pub gdef_classes: Box<[u8]>,
+    /// Dense `GDEF` mark attachment class table indexed by glyph ID.
+    pub gdef_mark_attach: Box<[u8]>,
+    /// Font units per em from the `head` table.
+    pub units_per_em: u16,
+    /// Whether the font exposes variation axes (`fvar`).
+    pub has_var_axes: bool,
+    /// Whether the font contains a `GSUB` table.
+    pub has_gsub: bool,
+    /// Whether the font contains a `GPOS` table.
+    pub has_gpos: bool,
+    /// Whether the font contains a `GDEF` table.
+    pub has_gdef: bool,
+    /// Whether `GDEF` includes mark glyph sets.
+    pub has_gdef_mark_sets: bool,
+    /// Byte range of the raw `GPOS` table within the font buffer.
+    pub gpos_range: Option<(usize, usize)>,
 }
 
 fn fill_class_table(cd: ClassDef<'_>, num_glyphs: usize) -> Box<[u8]> {
@@ -139,7 +149,8 @@ fn fill_class_table(cd: ClassDef<'_>, num_glyphs: usize) -> Box<[u8]> {
 }
 
 impl PreparedFontMeta {
-    pub(crate) fn from_font(font: &FontRef<'_>) -> Self {
+    /// Extract cached metadata tables from `font`.
+    pub fn from_font(font: &FontRef<'_>) -> Self {
         let charmap = font.charmap();
         let unscaled = Size::unscaled();
         let loc = LocationRef::default();
@@ -228,7 +239,7 @@ impl PreparedFontMeta {
     /// Map a Unicode character to its glyph ID using the flat Latin-1 table and fast hash map.
     #[inline]
     #[must_use]
-    pub(crate) fn map_char(&self, font: &FontRef<'_>, ch: char) -> GlyphId {
+    pub fn map_char(&self, font: &FontRef<'_>, ch: char) -> GlyphId {
         let cp = ch as u32;
         if cp < 256 {
             return GlyphId::new(u32::from(self.latin1_gids[cp as usize]));
@@ -245,7 +256,7 @@ impl PreparedFontMeta {
     /// Return the flat `GDEF` glyph class (`0`=Unknown, `1`=Base, `2`=Ligature, `3`=Mark, `4`=Component).
     #[inline]
     #[must_use]
-    pub(crate) fn glyph_class(&self, gid: u16) -> u8 {
+    pub fn glyph_class(&self, gid: u16) -> u8 {
         self.gdef_classes
             .get(usize::from(gid))
             .copied()
@@ -255,7 +266,7 @@ impl PreparedFontMeta {
     /// Return the flat `GDEF` mark attachment class (`0` when absent or unassigned).
     #[inline]
     #[must_use]
-    pub(crate) fn mark_attach_class(&self, gid: u16) -> u8 {
+    pub fn mark_attach_class(&self, gid: u16) -> u8 {
         self.gdef_mark_attach
             .get(usize::from(gid))
             .copied()
@@ -508,21 +519,24 @@ mod tests {
             );
         }
 
-        // Also verify against the bundled default font.
-        let bundled_bytes = crate::fonts::resolve_bundled_orlo_font(None, 400, false);
-        let bundled = FontRef::new(bundled_bytes).expect("bundled font");
-        let bundled_meta = PreparedFontMeta::from_font(&bundled);
-        let bundled_cmap = bundled.charmap();
-        for ch in [
-            ' ', 'A', 'f', 'i', '~', '\u{00A0}', '\u{00E9}', '\u{00FF}', '\u{0141}', '\u{2014}',
-            '\u{2026}', '\u{0628}', '\u{0915}',
-        ] {
-            assert_eq!(
-                bundled_meta.map_char(&bundled, ch),
-                bundled_cmap.map(ch).unwrap_or_default(),
-                "bundled font mismatch at U+{:04X}",
-                ch as u32
-            );
+        // Also verify against the bundled default font when embedded.
+        #[cfg(feature = "bundled-fonts")]
+        {
+            let bundled_bytes = crate::fonts::resolve_bundled_orlo_font(None, 400, false);
+            let bundled = FontRef::new(bundled_bytes).expect("bundled font");
+            let bundled_meta = PreparedFontMeta::from_font(&bundled);
+            let bundled_cmap = bundled.charmap();
+            for ch in [
+                ' ', 'A', 'f', 'i', '~', '\u{00A0}', '\u{00E9}', '\u{00FF}', '\u{0141}',
+                '\u{2014}', '\u{2026}', '\u{0628}', '\u{0915}',
+            ] {
+                assert_eq!(
+                    bundled_meta.map_char(&bundled, ch),
+                    bundled_cmap.map(ch).unwrap_or_default(),
+                    "bundled font mismatch at U+{:04X}",
+                    ch as u32
+                );
+            }
         }
     }
 
@@ -566,26 +580,29 @@ mod tests {
             );
         }
 
-        // Verify bundled font GDEF if present.
-        let bundled_bytes = crate::fonts::resolve_bundled_orlo_font(None, 400, false);
-        let bundled = FontRef::new(bundled_bytes).expect("bundled font");
-        let bundled_meta = PreparedFontMeta::from_font(&bundled);
-        if let Ok(bgdef) = bundled.gdef() {
-            let num_glyphs = bundled.maxp().map_or(0, |m| m.num_glyphs());
-            if let Some(Ok(bgcd)) = bgdef.glyph_class_def() {
-                for gid in 0..num_glyphs {
-                    assert_eq!(u32::from(bundled_meta.glyph_class(gid)), bgcd.get(gid));
+        // Verify bundled font GDEF if present when embedded.
+        #[cfg(feature = "bundled-fonts")]
+        {
+            let bundled_bytes = crate::fonts::resolve_bundled_orlo_font(None, 400, false);
+            let bundled = FontRef::new(bundled_bytes).expect("bundled font");
+            let bundled_meta = PreparedFontMeta::from_font(&bundled);
+            if let Ok(bgdef) = bundled.gdef() {
+                let num_glyphs = bundled.maxp().map_or(0, |m| m.num_glyphs());
+                if let Some(Ok(bgcd)) = bgdef.glyph_class_def() {
+                    for gid in 0..num_glyphs {
+                        assert_eq!(u32::from(bundled_meta.glyph_class(gid)), bgcd.get(gid));
+                    }
                 }
-            }
-            if let Some(Ok(bmcd)) = bgdef.mark_attach_class_def() {
-                for gid in 0..num_glyphs {
-                    let raw = bmcd.get(gid);
-                    let expected = if raw <= u32::from(u8::MAX) {
-                        raw as u8
-                    } else {
-                        0
-                    };
-                    assert_eq!(bundled_meta.mark_attach_class(gid), expected);
+                if let Some(Ok(bmcd)) = bgdef.mark_attach_class_def() {
+                    for gid in 0..num_glyphs {
+                        let raw = bmcd.get(gid);
+                        let expected = if raw <= u32::from(u8::MAX) {
+                            raw as u8
+                        } else {
+                            0
+                        };
+                        assert_eq!(bundled_meta.mark_attach_class(gid), expected);
+                    }
                 }
             }
         }

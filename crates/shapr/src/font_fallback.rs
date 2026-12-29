@@ -88,6 +88,7 @@ impl SystemFontFallback {
                 break;
             }
             if dir.is_dir() {
+                #[cfg(feature = "system-fallback")]
                 scan_font_dir(&dir, 0, &mut entries);
             }
         }
@@ -290,6 +291,7 @@ impl SystemFontFallback {
     }
 }
 
+#[cfg(feature = "system-fallback")]
 fn scan_font_dir(dir: &Path, depth: usize, out: &mut Vec<SystemFontEntry>) {
     if depth > MAX_DISCOVERY_DEPTH || out.len() >= MAX_DISCOVERED_FONTS {
         return;

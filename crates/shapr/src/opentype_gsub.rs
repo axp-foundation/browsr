@@ -19,7 +19,7 @@ use crate::text_shaping::ScriptKind;
 const MAX_CONTEXT_DEPTH: usize = 8;
 
 /// Apply pre-resolved `GSUB` lookups to `slots`, skipping lookups whose coverage misses the run.
-pub(crate) fn apply_gsub_prepared(
+pub fn apply_gsub_prepared(
     font: &FontRef<'_>,
     meta: &PreparedFontMeta,
     slots: &mut Vec<GlyphSlot>,
@@ -73,7 +73,7 @@ pub(crate) fn apply_gsub_prepared(
 
 /// Apply all enabled `GSUB` lookups for `script` to `slots` in place.
 #[allow(dead_code)]
-pub(crate) fn apply_gsub(font: &FontRef<'_>, slots: &mut Vec<GlyphSlot>, script: ScriptKind) {
+pub fn apply_gsub(font: &FontRef<'_>, slots: &mut Vec<GlyphSlot>, script: ScriptKind) {
     let Ok(gsub) = font.gsub() else {
         return;
     };

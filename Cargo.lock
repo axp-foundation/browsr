@@ -936,6 +936,7 @@ dependencies = [
  "ring",
  "serde",
  "serde_json",
+ "shapr",
  "skrifa",
  "taffy",
  "tendril",
@@ -5236,6 +5237,16 @@ dependencies = [
  "cfg-if",
  "cpufeatures 0.2.17",
  "digest",
+]
+
+[[package]]
+name = "shapr"
+version = "0.0.0-alpha.1"
+dependencies = [
+ "brotli",
+ "flate2",
+ "skrifa",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

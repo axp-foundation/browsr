@@ -26,14 +26,17 @@ struct CachedGlyphAdvance {
 ///
 /// Advances are stored in `em` units (`advance_units / units_per_em`) so measuring
 /// at any CSS `font_px` is a single multiply with zero `read_fonts` table lookups.
-pub(crate) struct DefaultFontMetrics {
+pub struct DefaultFontMetrics {
     font_bytes: &'static [u8],
     font: FontRef<'static>,
-    pub(crate) units_per_em: f32,
-    pub(crate) ascii_advances: [f32; 128],
+    /// Font design units per em.
+    pub units_per_em: f32,
+    /// Unscaled advance widths in em units for ASCII codepoints `0..128`.
+    pub ascii_advances: [f32; 128],
     ascii_mapped_nonzero: [bool; 128],
     ascii_has_advance: [bool; 128],
-    pub(crate) line_height_em: f32,
+    /// Natural line height in em units (`(ascent - descent + leading) / upem`).
+    pub line_height_em: f32,
     non_ascii_advances: RwLock<CharFxHashMap<CachedGlyphAdvance>>,
 }
 
@@ -82,8 +85,9 @@ impl DefaultFontMetrics {
         })
     }
 
+    /// Return `true` when `font` aliases the static bytes backing this metrics cache.
     #[inline]
-    pub(crate) fn matches_font(&self, font: &FontRef<'_>) -> bool {
+    pub fn matches_font(&self, font: &FontRef<'_>) -> bool {
         let a = font.data().as_bytes();
         a.len() == self.font_bytes.len() && std::ptr::eq(a.as_ptr(), self.font_bytes.as_ptr())
     }
@@ -124,8 +128,9 @@ impl DefaultFontMetrics {
         entry
     }
 
+    /// Return the scaled advance of `ch` at `font_px`, or `fallback` when missing.
     #[inline]
-    pub(crate) fn char_advance_or(&self, ch: char, font_px: f32, fallback: f32) -> f32 {
+    pub fn char_advance_or(&self, ch: char, font_px: f32, fallback: f32) -> f32 {
         let entry = self.glyph_advance(ch);
         if entry.has_advance {
             entry.em_advance * font_px
@@ -134,8 +139,9 @@ impl DefaultFontMetrics {
         }
     }
 
+    /// Measure `ch` at `font_px`, falling back to heuristic advance estimation.
     #[inline]
-    pub(crate) fn measure_char_px(&self, ch: char, font_px: f32) -> f32 {
+    pub fn measure_char_px(&self, ch: char, font_px: f32) -> f32 {
         let entry = self.glyph_advance(ch);
         if entry.mapped_nonzero && entry.has_advance {
             entry.em_advance * font_px
@@ -144,13 +150,15 @@ impl DefaultFontMetrics {
         }
     }
 
+    /// Return `true` when `ch` maps to a non-zero glyph ID in this font.
     #[inline]
-    pub(crate) fn is_mapped_nonzero(&self, ch: char) -> bool {
+    pub fn is_mapped_nonzero(&self, ch: char) -> bool {
         self.glyph_advance(ch).mapped_nonzero
     }
 
+    /// Return the natural line height at `font_px`, or `fallback` when zero.
     #[inline]
-    pub(crate) fn line_height_px_or(&self, font_px: f32, fallback: f32) -> f32 {
+    pub fn line_height_px_or(&self, font_px: f32, fallback: f32) -> f32 {
         if self.line_height_em > 0.0 {
             self.line_height_em * font_px
         } else {
@@ -161,7 +169,7 @@ impl DefaultFontMetrics {
 
 /// Return the cached [`DefaultFontMetrics`] for the bundled default web font (Liberation Serif).
 #[must_use]
-pub(crate) fn cached_default_font_metrics() -> Option<&'static DefaultFontMetrics> {
+pub fn cached_default_font_metrics() -> Option<&'static DefaultFontMetrics> {
     static DEFAULT_FONT_METRICS: OnceLock<Option<DefaultFontMetrics>> = OnceLock::new();
     DEFAULT_FONT_METRICS
         .get_or_init(|| {
@@ -173,9 +181,7 @@ pub(crate) fn cached_default_font_metrics() -> Option<&'static DefaultFontMetric
 /// Return [`DefaultFontMetrics`] when `font` is the bundled default font.
 #[inline]
 #[must_use]
-pub(crate) fn default_metrics_for(
-    font: Option<&FontRef<'_>>,
-) -> Option<&'static DefaultFontMetrics> {
+pub fn default_metrics_for(font: Option<&FontRef<'_>>) -> Option<&'static DefaultFontMetrics> {
     let f = font?;
     let m = cached_default_font_metrics()?;
     m.matches_font(f).then_some(m)
@@ -398,7 +404,7 @@ pub fn measure_shaped_width(
 
 /// Measure total horizontal advance in CSS pixels using an optional load-time [`FontId`].
 #[must_use]
-pub(crate) fn measure_shaped_width_identified(
+pub fn measure_shaped_width_identified(
     text: &str,
     font: Option<&FontRef<'_>>,
     font_id: Option<FontId>,
@@ -426,7 +432,7 @@ pub(crate) fn measure_shaped_width_identified(
 
 /// Zero-allocation cluster width measurement matching [`shape_clusters`] semantics.
 #[must_use]
-pub(crate) fn measure_clusters_width(
+pub fn measure_clusters_width(
     text: &str,
     font: Option<&FontRef<'_>>,
     font_px: f32,
@@ -449,7 +455,7 @@ pub(crate) fn measure_clusters_width(
 }
 
 /// Visit each ASCII cluster `(byte_offset, byte_len, advance_px, is_ligature)` without allocating.
-pub(crate) fn for_each_ascii_cluster(
+pub fn for_each_ascii_cluster(
     bytes: &[u8],
     font: Option<&FontRef<'_>>,
     font_px: f32,
@@ -603,12 +609,7 @@ fn measure_char_px(font: Option<&FontRef<'_>>, ch: char, font_px: f32) -> f32 {
 
 /// Look up a horizontal format-0 OpenType `kern` pair adjustment in CSS pixels.
 #[must_use]
-pub(crate) fn read_kern_pair_px(
-    font: &FontRef<'_>,
-    left: char,
-    right: char,
-    font_px: f32,
-) -> Option<f32> {
+pub fn read_kern_pair_px(font: &FontRef<'_>, left: char, right: char, font_px: f32) -> Option<f32> {
     if !font_px.is_finite() || font_px <= 0.0 {
         return None;
     }
@@ -750,6 +751,7 @@ mod tests {
         assert!(flag[0].is_color_emoji);
     }
 
+    #[cfg(feature = "bundled-fonts")]
     #[test]
     fn builds_skrifa_location_and_reads_kern_without_panic() {
         let bytes = crate::fonts::resolve_bundled_orlo_font(None, 400, false);

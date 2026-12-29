@@ -15,7 +15,8 @@ use crate::opentype_shaper::{
 };
 use crate::text_shaping::ScriptKind;
 
-pub(crate) struct HoistedGdef<'a> {
+/// Pre-resolved `GDEF` lookup tables hoisted outside inner shaping loops.
+pub struct HoistedGdef<'a> {
     meta: Option<&'a PreparedFontMeta>,
     raw: Option<Gdef<'a>>,
     glyph_classes: Option<ClassDef<'a>>,
@@ -24,7 +25,8 @@ pub(crate) struct HoistedGdef<'a> {
 }
 
 impl<'a> HoistedGdef<'a> {
-    pub(crate) fn from_font(font: &FontRef<'a>, meta: Option<&'a PreparedFontMeta>) -> Self {
+    /// Construct a [`HoistedGdef`] from `font` and optional cached `meta`.
+    pub fn from_font(font: &FontRef<'a>, meta: Option<&'a PreparedFontMeta>) -> Self {
         if let Some(m) = meta {
             let (raw, mark_sets) = if m.has_gdef_mark_sets {
                 let raw = font.gdef().ok();
@@ -95,8 +97,9 @@ impl<'a> HoistedGdef<'a> {
             .is_none_or(|cd| cd.get(gid16) == u32::from(expected))
     }
 
+    /// Return `true` when `gid` is skipped under `flag` and `mark_filtering_set`.
     #[inline]
-    pub(crate) fn should_skip(
+    pub fn should_skip(
         &self,
         flag: LookupFlag,
         mark_filtering_set: Option<u16>,
@@ -144,8 +147,9 @@ impl<'a> HoistedGdef<'a> {
         false
     }
 
+    /// Find the next non-skipped glyph index strictly after `pos`.
     #[inline]
-    pub(crate) fn next_active(
+    pub fn next_active(
         &self,
         flag: LookupFlag,
         mark_filtering_set: Option<u16>,
@@ -163,8 +167,9 @@ impl<'a> HoistedGdef<'a> {
         None
     }
 
+    /// Find the previous non-skipped glyph index strictly before `pos`.
     #[inline]
-    pub(crate) fn prev_active(
+    pub fn prev_active(
         &self,
         flag: LookupFlag,
         mark_filtering_set: Option<u16>,
@@ -185,7 +190,7 @@ impl<'a> HoistedGdef<'a> {
 /// Apply pre-resolved `GPOS` lookups to `glyphs`, skipping lookups whose coverage misses the run.
 ///
 /// Returns `true` if any active pair/contextual GPOS lookup matched a glyph in the run.
-pub(crate) fn apply_gpos_prepared(
+pub fn apply_gpos_prepared(
     font: &FontRef<'_>,
     meta: &PreparedFontMeta,
     glyphs: &mut [PositionedGlyph],
@@ -269,7 +274,7 @@ pub(crate) fn apply_gpos_prepared(
 
 /// Apply all enabled `GPOS` lookups for `script` to `glyphs` in place.
 #[allow(dead_code)]
-pub(crate) fn apply_gpos(
+pub fn apply_gpos(
     font: &FontRef<'_>,
     glyphs: &mut [PositionedGlyph],
     script: ScriptKind,

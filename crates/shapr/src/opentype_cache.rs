@@ -17,7 +17,7 @@ use skrifa::raw::tables::layout::CoverageTable;
 
 use crate::fonts::{FontId, bundled_font_id_for_bytes};
 use crate::opentype_font_meta::FxHasher;
-pub(crate) use crate::opentype_font_meta::{FxHashMap, PreparedFontMeta};
+pub use crate::opentype_font_meta::{FxHashMap, PreparedFontMeta};
 use crate::opentype_shaper::{FEAT_GLOBAL, GlyphSlot, collect_active_lookups};
 use crate::shaping_metrics::VariableAxisConfig;
 use crate::text_shaping::{ScriptKind, TextDirection};
@@ -30,27 +30,33 @@ const MAX_PREPARED_FONTS: usize = 64;
 /// Maximum number of cached `(FontId, ScriptKind)` lookup tables.
 const MAX_PREPARED_SCRIPTS: usize = 256;
 /// Maximum number of entries in the bounded thread-local shaped-width cache.
-pub(crate) const MAX_WIDTH_CACHE_ENTRIES: usize = 32_768;
+pub const MAX_WIDTH_CACHE_ENTRIES: usize = 32_768;
 /// Maximum UTF-8 byte length eligible for the bounded width cache.
 const MAX_CACHED_TEXT_BYTES: usize = 256;
 
 /// Fast glyph-ID coverage filter for an OpenType lookup's first/input glyph position.
 #[derive(Debug, Clone)]
-pub(crate) enum CoverageFilter {
+pub enum CoverageFilter {
     /// Lookup covers no glyphs and can always be skipped.
     Empty,
     /// Conservative fallback when coverage cannot be enumerated safely.
     All,
     /// Dense bitset covering `min_gid..=max_gid`.
     Bitset {
+        /// Lowest covered glyph ID.
         min_gid: u16,
+        /// Highest covered glyph ID.
         max_gid: u16,
+        /// Packed coverage bits relative to `min_gid`.
         words: Vec<u64>,
     },
     /// Sorted unique glyph IDs for sparse high-GID coverages.
     SortedSet {
+        /// Lowest covered glyph ID.
         min_gid: u16,
+        /// Highest covered glyph ID.
         max_gid: u16,
+        /// Sorted list of covered glyph IDs.
         gids: Vec<u16>,
     },
 }
@@ -59,7 +65,7 @@ impl CoverageFilter {
     /// Return `true` when `gid` may be covered by this lookup.
     #[inline]
     #[must_use]
-    pub(crate) fn matches_gid(&self, gid: u16) -> bool {
+    pub fn matches_gid(&self, gid: u16) -> bool {
         match self {
             Self::Empty => false,
             Self::All => true,
@@ -87,11 +93,7 @@ impl CoverageFilter {
     /// Return `true` when any slot matches both `feature_mask` and this coverage filter.
     #[inline]
     #[must_use]
-    pub(crate) fn matches_any_slot_with_mask(
-        &self,
-        slots: &[GlyphSlot],
-        feature_mask: u32,
-    ) -> bool {
+    pub fn matches_any_slot_with_mask(&self, slots: &[GlyphSlot], feature_mask: u32) -> bool {
         match self {
             Self::Empty => false,
             Self::All => {
@@ -325,19 +327,26 @@ fn build_gpos_coverage(subtables: &PositionSubtables<'_>) -> (CoverageFilter, bo
 
 /// Prepared OpenType lookup entry with pre-computed coverage filter.
 #[derive(Debug, Clone)]
-pub(crate) struct PreparedLookup {
-    pub(crate) lookup_index: u16,
-    pub(crate) feature_mask: u32,
-    pub(crate) coverage: CoverageFilter,
-    pub(crate) is_pair_or_context: bool,
+pub struct PreparedLookup {
+    /// OpenType lookup list index.
+    pub lookup_index: u16,
+    /// Bitmask of features that activated this lookup.
+    pub feature_mask: u32,
+    /// Precomputed glyph coverage filter for fast skipping.
+    pub coverage: CoverageFilter,
+    /// Whether this lookup performs pair or contextual positioning/substitution.
+    pub is_pair_or_context: bool,
 }
 
 /// Prepared active `GSUB` and `GPOS` lookup lists for one `(FontId, ScriptKind)`.
 #[derive(Debug)]
-pub(crate) struct PreparedScriptTables {
-    pub(crate) meta: Arc<PreparedFontMeta>,
-    pub(crate) gsub_lookups: Vec<PreparedLookup>,
-    pub(crate) gpos_lookups: Vec<PreparedLookup>,
+pub struct PreparedScriptTables {
+    /// Shared per-font metadata snapshot.
+    pub meta: Arc<PreparedFontMeta>,
+    /// Ordered active `GSUB` lookups.
+    pub gsub_lookups: Vec<PreparedLookup>,
+    /// Ordered active `GPOS` lookups.
+    pub gpos_lookups: Vec<PreparedLookup>,
 }
 
 struct BoundedMap<K, V> {
@@ -406,7 +415,7 @@ fn font_ref_fingerprint(bytes: &[u8]) -> (usize, u64) {
 
 /// Return a stable, address-independent cache key for `font` (O(1) for bundled fonts).
 #[must_use]
-pub(crate) fn font_ref_cache_key(font: &FontRef<'_>) -> (usize, u64) {
+pub fn font_ref_cache_key(font: &FontRef<'_>) -> (usize, u64) {
     let bytes = font.data().as_bytes();
     if let Some(id) = bundled_font_id_for_bytes(bytes) {
         return (0, id.as_u64());
@@ -416,7 +425,7 @@ pub(crate) fn font_ref_cache_key(font: &FontRef<'_>) -> (usize, u64) {
 
 /// Fetch or build cached [`PreparedFontMeta`] when the caller only holds a [`FontRef`].
 #[must_use]
-pub(crate) fn prepared_font_meta_for_ref(font: &FontRef<'_>) -> Arc<PreparedFontMeta> {
+pub fn prepared_font_meta_for_ref(font: &FontRef<'_>) -> Arc<PreparedFontMeta> {
     let bytes = font.data().as_bytes();
     if let Some(id) = bundled_font_id_for_bytes(bytes) {
         return prepared_font_meta(font, id);
@@ -441,7 +450,7 @@ fn script_tables_cache() -> &'static RwLock<ScriptTablesMap> {
 
 /// Fetch or build cached [`PreparedFontMeta`] for `(font, font_id)`.
 #[must_use]
-pub(crate) fn prepared_font_meta(font: &FontRef<'_>, font_id: FontId) -> Arc<PreparedFontMeta> {
+pub fn prepared_font_meta(font: &FontRef<'_>, font_id: FontId) -> Arc<PreparedFontMeta> {
     if let Ok(guard) = font_meta_cache().read()
         && let Some(meta) = guard.get(&font_id)
     {
@@ -457,7 +466,7 @@ pub(crate) fn prepared_font_meta(font: &FontRef<'_>, font_id: FontId) -> Arc<Pre
 /// Build [`PreparedScriptTables`] with lookups for the current feature overrides, which no cache
 /// keeps. The font metadata does not depend on them and comes from its cache.
 #[must_use]
-pub(crate) fn build_script_tables_uncached(
+pub fn build_script_tables_uncached(
     font: &FontRef<'_>,
     script: ScriptKind,
 ) -> PreparedScriptTables {
@@ -481,7 +490,7 @@ pub(crate) fn build_script_tables_uncached(
 
 /// Fetch or build cached [`PreparedScriptTables`] for `(font, font_id, script)`.
 #[must_use]
-pub(crate) fn prepared_script_tables(
+pub fn prepared_script_tables(
     font: &FontRef<'_>,
     font_id: FontId,
     script: ScriptKind,
@@ -677,7 +686,7 @@ thread_local! {
 
 /// Look up a previously shaped run width in the bounded thread-local cache.
 #[must_use]
-pub(crate) fn get_cached_width(
+pub fn get_cached_width(
     font_id: FontId,
     axes: VariableAxisConfig,
     font_px: f32,
@@ -693,7 +702,7 @@ pub(crate) fn get_cached_width(
 }
 
 /// Insert a shaped run width into the bounded thread-local cache.
-pub(crate) fn insert_cached_width(
+pub fn insert_cached_width(
     font_id: FontId,
     axes: VariableAxisConfig,
     font_px: f32,
@@ -713,6 +722,7 @@ pub(crate) fn insert_cached_width(
 mod tests {
     use super::*;
 
+    #[cfg(feature = "bundled-fonts")]
     #[test]
     fn a_font_without_an_id_is_read_once() {
         // One more byte makes the copy another font than the bundled one.

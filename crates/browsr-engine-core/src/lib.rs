@@ -19,13 +19,9 @@ mod dom_user_state;
 mod engine;
 mod error;
 mod field_undo;
-mod font_decode;
-mod font_decode_woff2;
-mod font_face;
-mod font_fallback;
 mod font_fallback_cache;
-mod font_weight;
 mod fonts;
+mod fonts_slab;
 mod frame_tree;
 mod geom;
 mod hash;
@@ -33,30 +29,28 @@ mod images;
 mod inner_text;
 mod js;
 mod layout;
-mod line_break;
 mod multipart;
-mod opentype_cache;
-mod opentype_font_meta;
-mod opentype_gpos;
-mod opentype_gsub;
-mod opentype_shaper;
 mod page_text;
 mod pdf_viewer;
 mod project;
 mod project_budget;
 mod raster;
 mod selection;
-mod shaping_metrics;
 mod storage_engine;
 mod subresource;
 mod svg;
-mod text_bidi;
-mod text_bidi_classify;
-mod text_shaping;
 mod url_pattern;
 mod webgl2;
 mod webgl2_commands;
 mod webgl2_raster;
+
+pub(crate) use shapr::{
+    font_decode, font_face, font_fallback, font_weight, line_break, opentype_cache,
+    opentype_font_meta, opentype_shaper, shaping_metrics, text_shaping,
+};
+
+#[cfg(test)]
+mod opentype_cache_tests;
 
 pub use canvas2d::{
     Canvas2D, CanvasCompositeOp, CanvasGradient, CanvasImageData, CanvasPaintStyle, CanvasPattern,

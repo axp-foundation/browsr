@@ -286,7 +286,7 @@ fn is_arabic_mark(ch: char) -> bool {
 
 /// Return `true` when `ch` is a combining mark or variation/joiner codepoint.
 #[must_use]
-pub(crate) fn is_combining_mark(ch: char) -> bool {
+pub fn is_combining_mark(ch: char) -> bool {
     is_arabic_mark(ch)
         || matches!(
             ch,
@@ -311,7 +311,7 @@ pub(crate) fn is_combining_mark(ch: char) -> bool {
 
 /// Convert Arabic Presentation Forms-B characters back to their base codepoints.
 #[must_use]
-pub(crate) fn unshape_arabic_to_base(text: &str) -> String {
+pub fn unshape_arabic_to_base(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for ch in text.chars() {
         if let Some(&(alef, ..)) = LAM_ALEF_LIGATURES
@@ -466,7 +466,7 @@ pub fn group_devanagari_clusters(text: &str) -> Vec<&str> {
 
 /// Estimate the horizontal advance of a single character without allocating.
 #[must_use]
-pub(crate) fn estimate_char_advance(ch: char, font_size: f32) -> f32 {
+pub fn estimate_char_advance(ch: char, font_size: f32) -> f32 {
     if !font_size.is_finite() || font_size <= 0.0 {
         return 0.0;
     }

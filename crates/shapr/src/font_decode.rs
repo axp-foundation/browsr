@@ -1,7 +1,9 @@
 //! Webfont container decoding (`SFNT` pass-through, `WOFF1` zlib, `WOFF2` header + Brotli).
 
+#[cfg(feature = "woff")]
 use std::io::Read;
 
+#[cfg(feature = "woff")]
 use flate2::read::ZlibDecoder;
 use skrifa::FontRef;
 use thiserror::Error;
@@ -73,8 +75,28 @@ pub fn decode_web_font(bytes: &[u8]) -> Result<Vec<u8>, FontDecodeError> {
     };
     match magic {
         b"\x00\x01\x00\x00" | b"OTTO" | b"true" | b"typ1" => decode_sfnt(bytes),
-        b"wOFF" => decode_woff1(bytes),
-        b"wOF2" => crate::font_decode_woff2::decode_woff2(bytes),
+        b"wOFF" => {
+            #[cfg(feature = "woff")]
+            {
+                decode_woff1(bytes)
+            }
+            #[cfg(not(feature = "woff"))]
+            {
+                Err(FontDecodeError::UnknownFormat)
+            }
+        }
+        b"wOF2" => {
+            #[cfg(feature = "woff2")]
+            {
+                crate::font_decode_woff2::decode_woff2(bytes)
+            }
+            #[cfg(not(feature = "woff2"))]
+            {
+                Err(FontDecodeError::UnsupportedWoff2(
+                    "woff2 feature is disabled",
+                ))
+            }
+        }
         _ => Err(FontDecodeError::UnknownFormat),
     }
 }
@@ -168,6 +190,7 @@ fn parse_woff1_directory(
     Ok(entries)
 }
 
+#[cfg(feature = "woff")]
 fn decode_woff1_table(bytes: &[u8], entry: &Woff1TableEntry) -> Result<Vec<u8>, FontDecodeError> {
     let raw = bytes
         .get(entry.offset..entry.offset + entry.comp_len)
@@ -189,6 +212,7 @@ fn decode_woff1_table(bytes: &[u8], entry: &Woff1TableEntry) -> Result<Vec<u8>, 
     Ok(out)
 }
 
+#[cfg(feature = "woff")]
 fn decode_woff1(bytes: &[u8]) -> Result<Vec<u8>, FontDecodeError> {
     if bytes.len() < WOFF1_HEADER_LEN {
         return Err(FontDecodeError::MalformedHeader("WOFF1 header truncated"));
@@ -408,6 +432,7 @@ mod tests {
         out
     }
 
+    #[cfg(feature = "bundled-fonts")]
     #[test]
     fn sfnt_passthrough_validates_orlo_font() {
         let orlo = resolve_bundled_orlo_font(None, 400, false);
@@ -419,6 +444,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "bundled-fonts")]
     #[test]
     fn woff1_round_trip_decodes_to_valid_sfnt() {
         let orlo = resolve_bundled_orlo_font(None, 400, false);

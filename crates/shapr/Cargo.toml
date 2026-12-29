@@ -1,0 +1,33 @@
+[package]
+name = "shapr"
+description = "Standalone typography, BiDi, line-break, WOFF1/2 decode, and OpenType shaping library"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+authors.workspace = true
+keywords = ["typography", "opentype", "shaping", "bidi", "woff2"]
+categories = ["text-processing", "rendering"]
+
+[features]
+default = ["woff", "woff2", "system-fallback"]
+woff = ["dep:flate2"]
+woff2 = ["dep:brotli"]
+system-fallback = []
+bundled-fonts = []
+test-counters = []
+
+[dependencies]
+brotli = { workspace = true, optional = true }
+flate2 = { workspace = true, optional = true }
+skrifa = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+brotli = { workspace = true }
+flate2 = { workspace = true }
+
+[lints]
+workspace = true

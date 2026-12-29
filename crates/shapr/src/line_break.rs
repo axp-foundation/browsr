@@ -187,7 +187,7 @@ fn is_cjk_breakable(ch: char) -> bool {
 
 /// Return `true` when a line break between `prev` and `next` is prohibited by
 /// UAX #14 / CSS Text 3 `line-break: strict` start-of-line or end-of-line rules.
-pub(crate) fn is_prohibited_break(prev: char, next: char) -> bool {
+pub fn is_prohibited_break(prev: char, next: char) -> bool {
     is_no_break_after(prev) || is_no_break_before(next)
 }
 

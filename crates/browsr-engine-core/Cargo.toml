@@ -21,6 +21,7 @@ site-replay = ["browsr-ipc/site-replay"]
 [dependencies]
 browsr-ipc = { workspace = true }
 browsr-proto = { workspace = true }
+shapr = { workspace = true, features = ["bundled-fonts"] }
 brotli = { workspace = true }
 cssparser = { workspace = true }
 ecmar = { workspace = true }
@@ -43,6 +44,7 @@ vello_cpu = { workspace = true }
 wasmtime = { workspace = true, optional = true }
 
 [dev-dependencies]
+shapr = { workspace = true, features = ["test-counters"] }
 tokio = { workspace = true }
 
 [lints]

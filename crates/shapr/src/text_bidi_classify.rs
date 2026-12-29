@@ -4,7 +4,7 @@ use super::text_bidi::BidiClass;
 use crate::text_shaping::{ScriptKind, is_combining_mark};
 
 /// Classify a Unicode scalar value into its UAX #9 BiDi class.
-pub(crate) fn classify_bidi(ch: char, script: ScriptKind) -> BidiClass {
+pub fn classify_bidi(ch: char, script: ScriptKind) -> BidiClass {
     if let Some(ctrl) = classify_explicit_control(ch) {
         return ctrl;
     }
@@ -100,11 +100,13 @@ fn classify_separator_or_numeric(ch: char) -> Option<BidiClass> {
     }
 }
 
-pub(crate) fn is_bidi_control(cls: BidiClass) -> bool {
+/// Return `true` when `cls` is a UAX #9 explicit directional formatting control.
+pub fn is_bidi_control(cls: BidiClass) -> bool {
     use BidiClass::{Fsi, Lre, Lri, Lro, Pdf, Pdi, Rle, Rli, Rlo};
     matches!(cls, Lre | Rle | Lro | Rlo | Pdf | Lri | Rli | Fsi | Pdi)
 }
 
-pub(crate) fn is_isolate_initiator(cls: BidiClass) -> bool {
+/// Return `true` when `cls` initiates a directional isolate (`LRI`, `RLI`, or `FSI`).
+pub fn is_isolate_initiator(cls: BidiClass) -> bool {
     matches!(cls, BidiClass::Lri | BidiClass::Rli | BidiClass::Fsi)
 }

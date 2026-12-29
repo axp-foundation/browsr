@@ -42,7 +42,8 @@ ALLOWED_WORKSPACE_DEPS: dict[str, set[str]] = {
         "browsr-compositor",
     },
     "browsr-ipc": {"browsr-proto"},
-    "browsr-engine-core": {"browsr-proto", "browsr-ipc"},
+    "browsr-engine-core": {"browsr-proto", "browsr-ipc", "shapr"},
+    "shapr": set(),
     "browsr-net": {"browsr-proto"},
     "browsr-projection": {"browsr-proto"},
     "browsr-present": {"browsr-proto", "browsr-ipc"},
@@ -378,6 +379,21 @@ FORBIDDEN_DEPS: dict[str, set[str]] = {
         "browsr-ui",
     },
     "browsr-bin": set(),
+    "shapr": {
+        "browsr-proto",
+        "browsr-ipc",
+        "browsr-host",
+        "browsr-engine-core",
+        "browsr-shell",
+        "browsr-bin",
+        "winit",
+        "wgpu",
+        "vello_cpu",
+        "ecmar",
+        "wasmtime",
+        "redb",
+        "tokio",
+    },
 }
 
 
@@ -640,7 +656,9 @@ if agents_path.is_file():
     agents_text = agents_path.read_text(encoding="utf-8")
     agents_dag: dict[str, str] = {}
     for match in re.finditer(
-        r"^\| `(browsr-[a-z0-9-]+)` \| ([^|]+) \|", agents_text, re.MULTILINE
+        r"^\| `((?:browsr-[a-z0-9-]+|shapr|ecmar-wasm|rastr|stylr))` \| ([^|]+) \|",
+        agents_text,
+        re.MULTILINE,
     ):
         agents_dag[match.group(1)] = match.group(2).strip()
     if set(agents_dag) != workspace_crates:
@@ -655,7 +673,9 @@ if agents_path.is_file():
         if raw_cell == "Any library crate" or raw_cell == "None":
             agents_deps: set[str] | None = set() if raw_cell == "None" else None
         else:
-            agents_deps = set(re.findall(r"`(browsr-[a-z0-9-]+)`", raw_cell))
+            agents_deps = set(
+                re.findall(r"`((?:browsr-[a-z0-9-]+|shapr|ecmar-wasm|rastr|stylr))`", raw_cell)
+            )
         if agents_deps is not None and agents_deps != ALLOWED_WORKSPACE_DEPS.get(cname, set()):
             errors.append(
                 f"AGENTS.md allowed deps for `{cname}` ({sorted(agents_deps)}) differ from "
@@ -871,8 +891,8 @@ if PROVIDER_DIR.is_dir():
                         f"files (delegate through `BrowserCommandService`)"
                     )
 
-# (e) Orlo font asset SHA-256 parity between engine-core and shell
-ORLO_CORE_DIR = CRATES_DIR / "browsr-engine-core" / "assets" / "fonts" / "orlo"
+# (e) Orlo font asset SHA-256 parity between shapr and shell
+ORLO_CORE_DIR = CRATES_DIR / "shapr" / "assets" / "fonts" / "orlo"
 ORLO_SHELL_DIR = CRATES_DIR / "browsr-shell" / "assets" / "fonts" / "orlo"
 if not ORLO_CORE_DIR.is_dir():
     errors.append(f"{ORLO_CORE_DIR.relative_to(ROOT)}: missing Orlo font asset directory")

@@ -2,10 +2,12 @@
 //! and single-pass `wrap_paragraph` accuracy across Latin, Arabic, Devanagari, and variable axes.
 
 use skrifa::FontRef;
+use skrifa::MetadataProvider;
 use skrifa::instance::{LocationRef, Size};
 
-use super::*;
+use crate::opentype_shaper::*;
 use crate::shaping_metrics::{VariableAxisConfig, measure_shaped_width};
+use crate::text_shaping::{ScriptKind, TextDirection};
 
 struct Buf(Vec<u8>);
 
@@ -322,7 +324,7 @@ fn uncached_shape_run_width(
     if script == ScriptKind::Arabic {
         assign_arabic_joining_masks(&chars_for_joining, &mut slots);
     }
-    crate::opentype_gsub::apply_gsub(font, &mut slots, script);
+    shapr::opentype_gsub::apply_gsub(font, &mut slots, script);
 
     let loc = axes.skrifa_location(font);
     let metrics = font.glyph_metrics(Size::new(font_px), LocationRef::from(&loc));
@@ -341,7 +343,7 @@ fn uncached_shape_run_width(
             y_offset: 0.0,
         })
         .collect();
-    crate::opentype_gpos::apply_gpos(font, &mut glyphs, script, font_px);
+    shapr::opentype_gpos::apply_gpos(font, &mut glyphs, script, font_px);
     if dir == TextDirection::Rtl {
         glyphs.reverse();
     }

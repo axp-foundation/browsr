@@ -18,21 +18,21 @@ use crate::shaping_metrics::VariableAxisConfig;
 use crate::text_shaping::{ScriptKind, TextDirection, is_combining_mark};
 
 /// Maximum number of glyphs allowed in the shaping buffer.
-pub(crate) const MAX_GLYPH_BUFFER: usize = 4_096;
+pub const MAX_GLYPH_BUFFER: usize = 4_096;
 
 /// Maximum number of lookup evaluation steps per shaping run.
-pub(crate) const MAX_LOOKUP_STEPS: usize = 65_536;
+pub const MAX_LOOKUP_STEPS: usize = 65_536;
 
 /// Feature mask bit for Arabic isolated form (`isol`).
-pub(crate) const FEAT_ISOL: u32 = 1 << 0;
+pub const FEAT_ISOL: u32 = 1 << 0;
 /// Feature mask bit for Arabic initial form (`init`).
-pub(crate) const FEAT_INIT: u32 = 1 << 1;
+pub const FEAT_INIT: u32 = 1 << 1;
 /// Feature mask bit for Arabic medial form (`medi`).
-pub(crate) const FEAT_MEDI: u32 = 1 << 2;
+pub const FEAT_MEDI: u32 = 1 << 2;
 /// Feature mask bit for Arabic final form (`fina`).
-pub(crate) const FEAT_FINA: u32 = 1 << 3;
+pub const FEAT_FINA: u32 = 1 << 3;
 /// Feature mask bit for always-active features.
-pub(crate) const FEAT_GLOBAL: u32 = 1 << 4;
+pub const FEAT_GLOBAL: u32 = 1 << 4;
 
 thread_local! {
     static ACTIVE_FEATURE_OVERRIDES: RefCell<Vec<([u8; 4], u32)>> = const { RefCell::new(Vec::new()) };
@@ -77,25 +77,33 @@ pub struct PositionedGlyph {
 
 /// Internal working slot used during GSUB substitution.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct GlyphSlot {
-    pub(crate) glyph_id: GlyphId,
-    pub(crate) cluster: u32,
-    pub(crate) feature_mask: u32,
+pub struct GlyphSlot {
+    /// Resolved glyph identifier.
+    pub glyph_id: GlyphId,
+    /// Source cluster byte offset in the input run.
+    pub cluster: u32,
+    /// Bitmask of OpenType features active for this slot.
+    pub feature_mask: u32,
 }
 
 /// Ordered lookup index paired with the feature tag that activated it.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct ActiveLookup {
-    pub(crate) lookup_index: u16,
-    pub(crate) feature_mask: u32,
+pub struct ActiveLookup {
+    /// OpenType lookup list index.
+    pub lookup_index: u16,
+    /// Bitmask of the feature tag that activated this lookup.
+    pub feature_mask: u32,
 }
 
 /// Shape result including per-glyph GPOS modification metadata for line-break caching.
 #[derive(Debug, Clone)]
-pub(crate) struct DetailedShapedRun {
-    pub(crate) glyphs: Vec<PositionedGlyph>,
-    pub(crate) gpos_adjusted: Vec<bool>,
-    pub(crate) hit_pair_or_context_gpos: bool,
+pub struct DetailedShapedRun {
+    /// Shaped and positioned glyphs in run order.
+    pub glyphs: Vec<PositionedGlyph>,
+    /// Per-glyph flag indicating whether `GPOS` adjusted this glyph.
+    pub gpos_adjusted: Vec<bool>,
+    /// Whether any pair or contextual `GPOS` lookup applied to the run.
+    pub hit_pair_or_context_gpos: bool,
 }
 
 /// Shape a contiguous text run using the font's OpenType `GDEF`, `GSUB`, and `GPOS` tables.
@@ -139,7 +147,7 @@ pub fn shape_run_opentype_with_features(
 
 /// Shape a contiguous run using an optional load-time [`FontId`] for cached lookup tables.
 #[must_use]
-pub(crate) fn shape_run_opentype_detailed_identified(
+pub fn shape_run_opentype_detailed_identified(
     font: &FontRef<'_>,
     font_id: Option<FontId>,
     text: &str,
@@ -302,7 +310,7 @@ fn collect_glyph_slots(
 
 /// Measure total horizontal advance of a shaped OpenType run using cached lookups and widths.
 #[must_use]
-pub(crate) fn measure_run_width_opentype_cached(
+pub fn measure_run_width_opentype_cached(
     font: &FontRef<'_>,
     font_id: Option<FontId>,
     text: &str,
@@ -429,7 +437,7 @@ fn sum_hmtx_advances(
 }
 
 /// Return the ordered list of OpenType feature tags enabled for `script`.
-pub(crate) fn feature_tags_for_script(script: ScriptKind) -> &'static [&'static [u8; 4]] {
+pub fn feature_tags_for_script(script: ScriptKind) -> &'static [&'static [u8; 4]] {
     match script {
         ScriptKind::Arabic => &[
             b"ccmp", b"isol", b"init", b"medi", b"fina", b"rlig", b"liga", b"clig", b"calt",
@@ -468,7 +476,7 @@ fn effective_enabled_tags(script: ScriptKind) -> Vec<Tag> {
 }
 
 /// Map a 4-byte OpenType feature tag to its per-glyph feature mask bit.
-pub(crate) fn feature_mask_for_tag(tag: Tag) -> u32 {
+pub fn feature_mask_for_tag(tag: Tag) -> u32 {
     match tag.to_be_bytes() {
         [b'i', b's', b'o', b'l'] => FEAT_ISOL,
         [b'i', b'n', b'i', b't'] => FEAT_INIT,
@@ -543,7 +551,7 @@ fn select_lang_sys<'a>(
 }
 
 /// Resolve and deduplicate lookup indices enabled for `script` in lookup-index order.
-pub(crate) fn collect_active_lookups(
+pub fn collect_active_lookups(
     script_list: &ScriptList<'_>,
     feature_list: &FeatureList<'_>,
     script: ScriptKind,
@@ -593,7 +601,7 @@ pub(crate) fn collect_active_lookups(
 }
 
 /// Return the design-unit to CSS pixel scale factor for `font` at `font_px`.
-pub(crate) fn upem_scale(font: &FontRef<'_>, font_px: f32) -> Option<f32> {
+pub fn upem_scale(font: &FontRef<'_>, font_px: f32) -> Option<f32> {
     let upem = font
         .metrics(Size::unscaled(), LocationRef::default())
         .units_per_em;
@@ -643,7 +651,8 @@ fn classify_arabic_joining(ch: char) -> ArabicJoining {
     }
 }
 
-fn assign_arabic_joining_masks(chars: &[char], slots: &mut [GlyphSlot]) {
+/// Assign Arabic positional joining feature masks (`isol`/`init`/`medi`/`fina`) to `slots`.
+pub fn assign_arabic_joining_masks(chars: &[char], slots: &mut [GlyphSlot]) {
     let classes: Vec<ArabicJoining> = chars.iter().map(|&c| classify_arabic_joining(c)).collect();
     for (i, slot) in slots.iter_mut().enumerate() {
         let cur = classes[i];
@@ -680,7 +689,3 @@ fn assign_arabic_joining_masks(chars: &[char], slots: &mut [GlyphSlot]) {
 #[cfg(test)]
 #[path = "opentype_shaper_tests.rs"]
 mod tests;
-
-#[cfg(test)]
-#[path = "opentype_cache_tests.rs"]
-mod cache_tests;

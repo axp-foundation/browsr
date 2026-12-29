@@ -1,5 +1,7 @@
 //! Unit tests constructing real binary SFNT tables for GDEF/GSUB/GPOS shaping.
 
+#![cfg(test)]
+
 use skrifa::FontRef;
 use skrifa::GlyphId;
 

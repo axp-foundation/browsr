@@ -898,6 +898,7 @@ mod tests {
         build_woff2_header_and_body(flavor, sfnt.len() as u32, &dir, &stream)
     }
 
+    #[cfg(feature = "bundled-fonts")]
     #[test]
     fn woff2_passthrough_round_trip_decodes_orlo_font() {
         let orlo = resolve_bundled_orlo_font(None, 400, false);
@@ -912,6 +913,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "bundled-fonts")]
     #[test]
     fn woff2_transformed_glyf_loca_and_hmtx_decode_to_valid_sfnt() {
         let orlo = resolve_bundled_orlo_font(None, 400, false);
