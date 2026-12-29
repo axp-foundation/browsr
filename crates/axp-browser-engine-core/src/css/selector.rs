@@ -359,7 +359,7 @@ fn parse_selector_token(
             st.current.pseudos.push(PseudoClass::Scope);
             (0, 1, 0)
         }
-        Token::IDHash(id) | Token::Hash(id) if !has_non_printable(id) => {
+        Token::IDHash(id) if !has_non_printable(id) => {
             let id = id.to_string();
             if !st.flush() {
                 return SelectorStep::Invalid;
