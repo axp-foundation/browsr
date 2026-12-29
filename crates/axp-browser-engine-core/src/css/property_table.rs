@@ -10,7 +10,9 @@ use super::presentation::{
     Float, TextTransform, WhiteSpace, parse_css_direction, parse_font_family_list,
 };
 pub use super::property_table_data::{PROPERTY_TABLE, PropertyMeta, PropertyValueKind};
-use super::property_table_wave5::PROPERTY_TABLE_WAVE5;
+use super::property_table_wave5::{
+    PROPERTY_TABLE_WAVE5, is_valid_fill_mode_list, is_valid_time_list, parse_time_ms,
+};
 use super::types::{Color, Length, Overflow};
 use super::ua_defaults::{parse_font_size, parse_font_stretch, parse_font_weight};
 use super::units::{
@@ -165,7 +167,10 @@ fn validate_typed_value(name: &str, kind: PropertyValueKind, raw: &str, lower: &
     match kind {
         K::Display => is_valid_display(lower),
         K::Visibility => matches!(lower, "visible" | "hidden" | "collapse"),
-        K::Opacity => super::units::parse_number_allow_nonfinite(lower.strip_suffix('%').unwrap_or(lower)).is_some(),
+        K::Opacity => {
+            super::units::parse_number_allow_nonfinite(lower.strip_suffix('%').unwrap_or(lower))
+                .is_some()
+        }
         K::Position => matches!(
             lower,
             "static" | "relative" | "absolute" | "fixed" | "sticky"
@@ -205,7 +210,11 @@ fn validate_typed_value(name: &str, kind: PropertyValueKind, raw: &str, lower: &
         K::Cursor => is_valid_cursor(lower),
         K::TextSecurity => matches!(lower, "none" | "circle" | "disc" | "square"),
         K::Isolation => matches!(lower, "auto" | "isolate"),
-        K::Transform => has_valid_transform_angles(raw) && parse_transform(raw, &ctx).is_some(),
+        K::Transform => {
+            has_valid_transform_angles(raw)
+                && (parse_transform(raw, &ctx).is_some()
+                    || super::transform_props::parse_transform_list(raw, &ctx).is_some())
+        }
         K::Filter => parse_filter(raw).is_some(),
         K::ClipPath => super::property_table_wave1::validate_clip_path(raw, lower),
         K::Contain => is_valid_contain(lower),
@@ -758,32 +767,6 @@ fn is_valid_single_animation_name(tok: &str) -> bool {
     is_css_ident(tok)
 }
 
-fn is_valid_time_list(lower: &str, allow_negative: bool, allow_auto: bool) -> bool {
-    split_top_level_commas(lower).into_iter().all(|i| {
-        (allow_auto && i.trim() == "auto")
-            || parse_time_ms(i.trim()).is_some_and(|ms| allow_negative || ms >= 0.0)
-    })
-}
-
-fn is_valid_fill_mode_list(lower: &str) -> bool {
-    split_top_level_commas(lower)
-        .into_iter()
-        .all(|item| matches!(item.trim(), "none" | "forwards" | "backwards" | "both"))
-}
-
-fn parse_time_ms(value: &str) -> Option<f32> {
-    if let Some(ms) = value.strip_suffix("ms") {
-        let n = ms.trim().parse::<f32>().ok()?;
-        return n.is_finite().then_some(n);
-    }
-    if let Some(secs) = value.strip_suffix('s') {
-        let n = secs.trim().parse::<f32>().ok()?;
-        let ms = n * 1000.0;
-        return ms.is_finite().then_some(ms);
-    }
-    None
-}
-
 fn is_url_fn(tok: &str) -> bool {
     tok.starts_with("url(") && tok.ends_with(')') && tok.len() > 5
 }
@@ -1050,6 +1033,7 @@ mod tests {
             assert!(validate_property_value("transform-box", val), "{val}");
         }
         assert!(!validate_property_value("transform-box", "margin-box"));
+        assert!(validate_property_value("transform", "scale(calc(log(0)))"));
 
         for val in ["auto", "bar", "block", "underscore"] {
             assert!(validate_property_value("caret-shape", val), "{val}");

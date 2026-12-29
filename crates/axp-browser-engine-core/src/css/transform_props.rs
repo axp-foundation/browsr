@@ -7,7 +7,9 @@ use std::hash::{Hash, Hasher};
 use super::background_props_parse::{find_closing_paren, parse_angle_deg};
 use super::flex_grid::split_top_level_whitespace;
 use super::types::Length;
-use super::units::{LengthContext, parse_length_percentage, parse_number};
+use super::units::{
+    LengthContext, parse_length_percentage, parse_number, parse_number_allow_nonfinite,
+};
 use super::values::split_top_level_commas;
 
 macro_rules! kw_enum {
@@ -543,9 +545,10 @@ fn angle_f64(tok: &str) -> Option<f64> {
 }
 fn scale_f64(tok: &str) -> Option<f64> {
     let t = tok.trim();
-    t.strip_suffix('%')
-        .map_or_else(|| num_f64(t), |p| num_f64(p).map(|n| n / 100.0))
-        .filter(|v| v.is_finite())
+    t.strip_suffix('%').map_or_else(
+        || parse_number_allow_nonfinite(t).map(f64::from),
+        |p| parse_number_allow_nonfinite(p.trim()).map(|n| f64::from(n) / 100.0),
+    )
 }
 
 const IDENTITY_MAT4: [f64; 16] = [
@@ -833,6 +836,13 @@ mod tests {
         assert_eq!(parse_transform_list("", &ctx), None);
         assert_eq!(parse_transform_list("translateZ(50%)", &ctx), None);
         assert_eq!(parse_transform_list("perspective(-10px)", &ctx), None);
+        assert_eq!(
+            parse_transform_list("scale(calc(log(0)))", &ctx),
+            Some(vec![TransformOp::Scale(
+                f64::NEG_INFINITY,
+                f64::NEG_INFINITY
+            )])
+        );
     }
 
     #[test]
