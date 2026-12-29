@@ -172,8 +172,9 @@ pub(super) fn layout_replaced_box(
     );
 
     let width = content_w.max(0.0) + edges.h_bp();
-    let height = content_h.max(0.0) + edges.v_bp();
-    let baseline = (height > 0.0).then_some(height);
+    let content_h = content_h.max(0.0);
+    let height = content_h + edges.v_bp();
+    let baseline = replaced_baseline(meta, style, edges, content_h, height, fonts);
     let inline_runs = if meta.is_some_and(|m| m.kind == ReplacedKind::Textarea) {
         build_textarea_inline_runs(tree, box_id, style, edges, content_w.max(0.0), fonts)
     } else {
@@ -191,6 +192,34 @@ pub(super) fn layout_replaced_box(
         inline_fragments: Vec::new(),
         children: Vec::new(),
     }
+}
+
+fn replaced_baseline(
+    meta: Option<ReplacedMeta>,
+    style: &ComputedStyle,
+    edges: BoxEdgesResolved,
+    content_h: f32,
+    height: f32,
+    fonts: FontContext<'_>,
+) -> Option<f32> {
+    if height <= 0.0 {
+        return None;
+    }
+    let is_text_entry = meta.is_some_and(|m| match m.kind {
+        ReplacedKind::Input => !m.is_check_or_radio,
+        ReplacedKind::Select | ReplacedKind::Textarea => true,
+        _ => false,
+    });
+    if !is_text_entry {
+        return Some(height);
+    }
+    let axes =
+        crate::shaping_metrics::VariableAxisConfig::from_css(style.font_weight, style.font_stretch);
+    let (ascent, descent) = fonts.with_font(style, " ", |font, _| {
+        super::inline_boxes::font_ascent_descent_for_ref(font, style.font_size, axes)
+    });
+    let bl = edges.border[0] + edges.padding[0] + (content_h - (ascent + descent)) * 0.5 + ascent;
+    Some(bl.clamp(0.0, height))
 }
 
 #[allow(clippy::too_many_arguments)]

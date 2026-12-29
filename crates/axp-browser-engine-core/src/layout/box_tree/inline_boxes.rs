@@ -416,8 +416,8 @@ pub(super) fn font_ascent_descent_for_ref(
     }
     let loc = axes.skrifa_location(f);
     let m = f.metrics(Size::new(font_px), LocationRef::from(&loc));
-    let ascent = m.ascent.max(0.0);
-    let descent = (-m.descent).max(0.0);
+    let ascent = m.ascent.abs().round();
+    let descent = m.descent.abs().round();
     let result = if ascent + descent > 0.0 {
         (ascent, descent)
     } else {
@@ -796,6 +796,7 @@ mod tests {
             line_height: 30.0,
             ascent: 16.0,
             descent: 4.0,
+            x_height: 10.0,
         };
         let atomic = |h: f32, va: VerticalAlign| InlineItem::Atomic {
             box_id: BoxId(0),

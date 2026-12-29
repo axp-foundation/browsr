@@ -21,6 +21,7 @@ pub(super) struct LineStrut {
     pub(super) line_height: f32,
     pub(super) ascent: f32,
     pub(super) descent: f32,
+    pub(super) x_height: f32,
 }
 
 impl LineStrut {
@@ -55,7 +56,10 @@ pub(super) fn resolve_vertical_align_y(
         VerticalAlign::TextTop => baseline_y - strut.ascent,
         VerticalAlign::Bottom => line_y + (line_h - item_h).max(0.0),
         VerticalAlign::TextBottom => baseline_y + strut.descent - item_h,
-        VerticalAlign::Middle => line_y + (line_h - item_h) * 0.5,
+        VerticalAlign::Middle => {
+            let half_x = strut.x_height * 0.5;
+            baseline_y - half_x - item_h * 0.5
+        }
         VerticalAlign::Sub => baseline_y - item_h + strut.line_height * 0.2,
         VerticalAlign::Super => baseline_y - item_h - strut.line_height * 0.35,
         VerticalAlign::Px(px) => baseline_y - item_h - px,
@@ -129,7 +133,10 @@ fn atomic_vertical_span(
         VerticalAlign::Baseline => (-item_bl, item_h - item_bl),
         VerticalAlign::TextTop => (-strut.ascent, -strut.ascent + item_h),
         VerticalAlign::TextBottom => (strut.descent - item_h, strut.descent),
-        VerticalAlign::Middle => (-item_h * 0.5, item_h * 0.5),
+        VerticalAlign::Middle => {
+            let half_x = strut.x_height * 0.5;
+            (-half_x - item_h * 0.5, item_h * 0.5 - half_x)
+        }
         VerticalAlign::Sub => {
             let t = -item_bl + strut.line_height * 0.2;
             (t, t + item_h)

@@ -3,6 +3,9 @@
 
 use std::sync::Arc;
 
+use skrifa::MetadataProvider;
+use skrifa::instance::{LocationRef, Size};
+
 use crate::css::{ComputedStyle, LineHeight, Position, StyleMap, TextAlign, WhiteSpace};
 use crate::layout::text_measure::resolve_line_height_px;
 use crate::layout::tree::InlineRun;
@@ -75,31 +78,8 @@ pub(super) fn layout_inline_box_with_memo(
         .text_indent
         .resolve_with_viewport(avail_w, space.viewport.width, space.viewport.height)
         .unwrap_or(0.0);
-    let axes =
-        VariableAxisConfig::from_css(container_style.font_weight, container_style.font_stretch);
-    let (norm_lh, strut_ascent, strut_descent) =
-        fonts.with_font(container_style, " ", |font, _| {
-            let lh = resolve_line_height_px(
-                font,
-                container_style.font_size,
-                axes,
-                container_style.line_height,
-            );
-            let (asc, desc) = font_ascent_descent_for_ref(font, container_style.font_size, axes);
-            (lh, asc, desc)
-        });
-    let default_lh = if matches!(container_style.line_height, LineHeight::Normal) {
-        norm_lh.max(container_style.font_size)
-    } else {
-        container_style
-            .line_height
-            .resolve_px(container_style.font_size, 0.0)
-    };
-    let strut = LineStrut {
-        line_height: default_lh,
-        ascent: strut_ascent,
-        descent: strut_descent,
-    };
+    let strut = compute_line_strut(container_style, fonts);
+    let default_lh = strut.line_height;
 
     let (mut items, mut out_floats, mut inline_oof) = (Vec::new(), Vec::new(), Vec::new());
     collect_inline_items(
@@ -156,6 +136,34 @@ pub(super) fn layout_inline_box_with_memo(
         );
     }
     frag
+}
+
+fn compute_line_strut(style: &ComputedStyle, fonts: FontContext<'_>) -> LineStrut {
+    let axes = VariableAxisConfig::from_css(style.font_weight, style.font_stretch);
+    let (norm_lh, ascent, descent, x_height) = fonts.with_font(style, " ", |font, _| {
+        let lh = resolve_line_height_px(font, style.font_size, axes, style.line_height);
+        let (asc, desc) = font_ascent_descent_for_ref(font, style.font_size, axes);
+        let xh = font
+            .and_then(|f| {
+                let loc = axes.skrifa_location(f);
+                f.metrics(Size::new(style.font_size), LocationRef::from(&loc))
+                    .x_height
+            })
+            .filter(|&x| x.is_finite() && x > 0.0)
+            .unwrap_or(style.font_size * 0.5);
+        (lh, asc, desc, xh)
+    });
+    let line_height = if matches!(style.line_height, LineHeight::Normal) {
+        norm_lh.max(style.font_size)
+    } else {
+        style.line_height.resolve_px(style.font_size, 0.0)
+    };
+    LineStrut {
+        line_height,
+        ascent,
+        descent,
+        x_height,
+    }
 }
 
 enum InlineEntry<'a> {
