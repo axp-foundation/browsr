@@ -123,7 +123,7 @@ fn measure(
             WritingMode::VerticalRl | WritingMode::SidewaysRl
         );
     let (min_x, max_x) = if starts_right {
-        (-past_left, 0.0)
+        (-(past_left + past_right), 0.0)
     } else {
         (0.0, past_right)
     };
