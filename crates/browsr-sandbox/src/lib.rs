@@ -6,6 +6,7 @@
 mod apply;
 mod backend;
 mod error;
+mod isolation;
 mod landlock;
 mod profile;
 mod sandboxr_bridge;
@@ -21,10 +22,15 @@ pub use apply::{
 };
 #[cfg(target_os = "linux")]
 pub use backend::LinuxSandboxBackend;
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
+pub use backend::MacOsSandboxBackend;
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
 pub use backend::UnsupportedSandboxBackend;
+#[cfg(target_os = "windows")]
+pub use backend::WindowsSandboxBackend;
 pub use backend::{SandboxBackend, SandboxBackendKind, default_sandbox_backend};
 pub use error::SandboxError;
+pub use isolation::{AppliedIsolationReport, IsolationPolicy, ProcessModel};
 pub use landlock::{LandlockStatus, apply_empty_landlock_ruleset};
 pub use profile::{
     DEFAULT_MAX_OPEN_FDS, KERNEL_SETUP_ORDER, RendererLimits, SandboxProfile, SandboxStage,
