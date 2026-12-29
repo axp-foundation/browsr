@@ -4,9 +4,10 @@
 use browsr_proto as p;
 
 use crate::{
-    WireCredentialsMode, WireDialogEvent, WireDialogKind, WireFormPost, WireGeolocationResult,
-    WireHistoryContext, WireHistoryEntry, WireHistoryStep, WireModifiers, WireNavigation,
-    WirePageAttention, WireReferrer, WireWindowMessage,
+    WireCredentialsMode, WireDialogEvent, WireDialogKind, WireDocumentSource, WireFormPost,
+    WireGeolocationResult, WireHistoryContext, WireHistoryEntry, WireHistoryStep, WireModifiers,
+    WireNavigation, WireOpener, WirePageAttention, WirePageFilePart, WireReferrer,
+    WireUndecodedPage, WireWindowContext, WireWindowMessage,
 };
 
 impl From<p::WireCredentialsMode> for WireCredentialsMode {
@@ -375,6 +376,108 @@ impl From<WireWindowMessage> for p::WireWindowMessage {
                 url,
                 closed,
             },
+        }
+    }
+}
+
+impl From<p::WireOpener> for WireOpener {
+    fn from(v: p::WireOpener) -> Self {
+        Self {
+            window_id: v.window_id,
+            url: v.url,
+        }
+    }
+}
+
+impl From<WireOpener> for p::WireOpener {
+    fn from(v: WireOpener) -> Self {
+        Self {
+            window_id: v.window_id,
+            url: v.url,
+        }
+    }
+}
+
+impl From<p::WireWindowContext> for WireWindowContext {
+    fn from(v: p::WireWindowContext) -> Self {
+        Self {
+            opener: v.opener.map(Into::into),
+            name: v.name,
+            opened_by_page: v.opened_by_page,
+            history: v.history.into(),
+            attention: v.attention.into(),
+        }
+    }
+}
+
+impl From<WireWindowContext> for p::WireWindowContext {
+    fn from(v: WireWindowContext) -> Self {
+        Self {
+            opener: v.opener.map(Into::into),
+            name: v.name,
+            opened_by_page: v.opened_by_page,
+            history: v.history.into(),
+            attention: v.attention.into(),
+        }
+    }
+}
+
+impl From<p::WireUndecodedPage> for WireUndecodedPage {
+    fn from(v: p::WireUndecodedPage) -> Self {
+        Self {
+            bytes: v.bytes,
+            content_type: v.content_type,
+        }
+    }
+}
+
+impl From<WireUndecodedPage> for p::WireUndecodedPage {
+    fn from(v: WireUndecodedPage) -> Self {
+        Self {
+            bytes: v.bytes,
+            content_type: v.content_type,
+        }
+    }
+}
+
+impl From<p::WireDocumentSource> for WireDocumentSource {
+    fn from(v: p::WireDocumentSource) -> Self {
+        Self {
+            referrer: v.referrer,
+            referrer_policy: v.referrer_policy,
+            window: v.window.into(),
+            undecoded: v.undecoded.map(Into::into),
+        }
+    }
+}
+
+impl From<WireDocumentSource> for p::WireDocumentSource {
+    fn from(v: WireDocumentSource) -> Self {
+        Self {
+            referrer: v.referrer,
+            referrer_policy: v.referrer_policy,
+            window: v.window.into(),
+            undecoded: v.undecoded.map(Into::into),
+        }
+    }
+}
+
+impl From<p::WirePageFilePart> for WirePageFilePart {
+    fn from(v: p::WirePageFilePart) -> Self {
+        Self {
+            total: v.total,
+            content_type: v.content_type,
+            bytes: v.bytes,
+        }
+    }
+}
+
+impl From<WirePageFilePart> for p::WirePageFilePart {
+    fn from(v: WirePageFilePart) -> Self {
+        Self {
+            total: v.total,
+            content_type: v.content_type,
+            bytes: v.bytes,
         }
     }
 }
