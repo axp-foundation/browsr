@@ -63,6 +63,52 @@ pub(crate) fn read_image_natural_dims(vm: &Vm, handle: &ElementHandle) -> Option
         .and_then(|st| st.entries.get(&key_of(handle)).and_then(|e| e.1))
 }
 
+/// Return whether `raw_url` starts with an ASCII case-insensitive `data:` prefix.
+#[must_use]
+pub(crate) fn is_data_url_prefix(raw_url: &str) -> bool {
+    raw_url
+        .trim()
+        .get(..5)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("data:"))
+}
+
+/// Record that an `<img>` element settled with a load error (`complete = true`, no natural dims).
+#[allow(dead_code)]
+pub(crate) fn record_image_error(vm: &mut Vm, handle: &ElementHandle) {
+    store_image_state(vm, handle, true, None);
+}
+
+/// Look up decoded `(width, height, rgba)` pixels for an `<img>` element (connected or detached).
+///
+/// Decodes inline `data:` URLs directly and falls back to the VM's active decoded image cache
+/// snapshot for network/subresource images.
+#[must_use]
+pub(crate) fn lookup_image_rgba_for_element(
+    vm: &Vm,
+    handle: &ElementHandle,
+) -> Option<(u32, u32, Vec<u8>)> {
+    let src = crate::js::iframe::with_doc_dom(vm, handle.doc_id, |state| {
+        state
+            .dom
+            .get_checked(handle.slot, handle.generation)
+            .filter(|n| n.tag().is_some_and(|t| t.eq_ignore_ascii_case("img")))
+            .and_then(|n| n.attr("src").map(str::trim).filter(|s| !s.is_empty()))
+            .map(str::to_owned)
+    })
+    .ok()
+    .flatten()?;
+    if is_data_url_prefix(&src) {
+        let resp = decode_data_url(&src, MAX_INLINE_DATA_SCRIPT_BYTES)?;
+        let decoded = crate::images::decode_image_rgba(&resp.body_bytes).ok()?;
+        return Some((decoded.width, decoded.height, decoded.rgba));
+    }
+    let base_url = crate::js::dom_bridge::with_bridge(vm, |state| state.base_url.clone())
+        .ok()
+        .flatten();
+    let img = crate::js::doc_layout_cache::lookup_active_image(vm, base_url.as_deref(), &src)?;
+    Some((img.width, img.height, img.rgba.clone()))
+}
+
 fn store_image_state(
     vm: &mut Vm,
     handle: &ElementHandle,

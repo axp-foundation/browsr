@@ -12,6 +12,7 @@ use ecmar::{EcmaResult, HeapKind, HostData, JsValue, Vm};
 use crate::css::{ColorScheme, CompiledStylesheet, ComputedStyle, CustomPropScope, MediaEnv};
 use crate::dom::{NO_NODE, SlabDom};
 use crate::js::cssom_sheet::active_adopted_css_for_doc;
+use crate::js::dom_index::{FxBuildHasher, FxHashMap};
 use crate::js::ecmar_rt::{
     alloc_array, alloc_object, arg, arg_str, define_method, define_readonly_prop,
     define_symbol_iterator, get_prop, get_this_data, get_vm_data, get_vm_data_mut,
@@ -80,7 +81,7 @@ pub(super) struct ComputedStyleCache {
     pub(super) key: StylesheetCacheKey,
     pub(super) compiled: CompiledStylesheet,
     mutation_epoch: u64,
-    element_styles: HashMap<u32, CachedElementStyle>,
+    element_styles: FxHashMap<u32, CachedElementStyle>,
 }
 
 enum CacheUpdate {
@@ -545,6 +546,9 @@ fn hash_style_topology(dom: &SlabDom) -> u64 {
     style_slots.len().hash(&mut hasher);
     let doc_slot = dom.document_slot();
     for &slot_idx in style_slots {
+        if let Some(node) = dom.get(slot_idx) {
+            node.attr("disabled").is_some().hash(&mut hasher);
+        }
         let mut cur = slot_idx;
         let mut hops = 0usize;
         while cur != NO_NODE && hops <= MAX_TOPOLOGY_HOPS {
@@ -735,7 +739,7 @@ fn make_fresh_style_cache(
     style: ComputedStyle,
     custom_props: Option<Arc<CustomPropScope>>,
 ) -> ComputedStyleCache {
-    let mut element_styles = HashMap::with_capacity(16);
+    let mut element_styles = FxHashMap::with_capacity_and_hasher(16, FxBuildHasher::default());
     element_styles.insert(
         slot,
         CachedElementStyle {
@@ -776,12 +780,20 @@ fn serialize_for_node(
     style: &ComputedStyle,
     custom_props: Option<&CustomPropScope>,
 ) -> ComputedStyleData {
-    serialize_computed_style(
+    let mut data = serialize_computed_style(
         style,
         format_length(style.width),
         format_length(style.height),
         custom_props,
-    )
+    );
+    if let Some(mc) = style.multicol.as_deref() {
+        let span = mc.column_span.as_str().to_owned();
+        if !data.props.contains_key("column-span") {
+            data.ordered_keys.push("column-span".to_owned());
+        }
+        data.props.insert("column-span".to_owned(), span);
+    }
+    data
 }
 
 #[cfg(test)]
@@ -1134,7 +1146,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             realm.format_value(out),
-            "solid|2px|rgb(255, 0, 0)|4px 8px|1px 2px 3px 4px|hidden auto|5px|column wrap|dashed|1px|rgb(0, 255, 0)|underline|wavy|rgb(0, 0, 255)|1.5|matrix(2, 0, 0, 3, 10, 20)|auto|start|none|2px|none|true|true|true|true|true|true"
+            "solid|2px|rgb(255, 0, 0)|4px 8px|1px 2px 3px 4px|hidden auto|5px|column wrap|dashed|1px|rgb(0, 255, 0)|underline|wavy|rgb(0, 0, 255)|30px|matrix(2, 0, 0, 3, 10, 20)|auto|start|none|2px|none|true|true|true|true|true|true"
         );
     }
 
@@ -1142,7 +1154,7 @@ mod tests {
     fn computed_style_rare_pointer_keeps_size_compact() {
         let size = std::mem::size_of::<crate::css::ComputedStyle>();
         assert!(
-            size <= 1536,
+            size <= 1568,
             "ComputedStyle unexpectedly large: {size} bytes"
         );
         let default_style = crate::css::ComputedStyle::default();

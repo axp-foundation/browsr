@@ -65,6 +65,48 @@ pub(super) fn sync_owner_style_element(
     Ok(())
 }
 
+pub(super) fn sync_owner_sheet_disabled(
+    vm: &mut Vm,
+    owner: Option<ElementHandle>,
+    disabled: bool,
+) -> EcmaResult<()> {
+    let Some(owner) = owner else {
+        return Ok(());
+    };
+    with_doc_dom(vm, owner.doc_id, |st| {
+        let is_live_sheet_owner = st
+            .dom
+            .get_checked(owner.slot, owner.generation)
+            .and_then(|n| n.tag())
+            .is_some_and(|t| t.eq_ignore_ascii_case("style") || t.eq_ignore_ascii_case("link"));
+        if !is_live_sheet_owner {
+            return;
+        }
+        let changed = if let Some(node) = st.dom.get_mut(owner.slot) {
+            let had = node.attr("disabled").is_some();
+            if disabled && !had {
+                node.set_attr("disabled", String::new());
+                true
+            } else if !disabled && had {
+                node.remove_attr("disabled")
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        if changed {
+            st.dom.mark_style_dirty(owner.slot);
+            st.dom.bump_mutation_epoch();
+            st.dom_mutated = true;
+        }
+    })?;
+    if let Some(doc_id) = owner.doc_id {
+        invalidate_doc_layout_cache(vm, doc_id);
+    }
+    Ok(())
+}
+
 pub(super) fn sheet_get_owner_node(
     vm: &mut Vm,
     this: JsValue,

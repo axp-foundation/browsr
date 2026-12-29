@@ -301,7 +301,7 @@ fn is_intrinsic_or_auto(len: Length) -> bool {
 /// Apply `contain-intrinsic-size` / remembered CIS sizes to size-contained elements before layout.
 ///
 /// Returns `None` when no element in `styles` requires a CIS override, avoiding any map clone.
-pub(super) fn prepare_cis_styles(dom: &SlabDom, styles: &StyleMap) -> Option<StyleMap> {
+pub(crate) fn prepare_cis_styles(dom: &SlabDom, styles: &StyleMap) -> Option<StyleMap> {
     let mut overrides: Option<StyleMap> = None;
     let dom_ptr = dom as *const SlabDom as usize;
     for (slot_idx, style) in styles.iter() {
@@ -367,7 +367,7 @@ pub(super) fn prepare_cis_styles(dom: &SlabDom, styles: &StyleMap) -> Option<Sty
 }
 
 /// Record last-remembered sizes for all `contain-intrinsic-size: auto` elements after layout.
-pub(super) fn record_cis_from_layout(dom: &SlabDom, styles: &StyleMap, layout: &LayoutTree) {
+pub(crate) fn record_cis_from_layout(dom: &SlabDom, styles: &StyleMap, layout: &LayoutTree) {
     for (slot_idx, style) in styles.iter() {
         if style.display == Display::None {
             continue;

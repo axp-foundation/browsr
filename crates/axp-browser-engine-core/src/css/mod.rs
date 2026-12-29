@@ -20,6 +20,7 @@ mod cascade;
 mod cascade_decl;
 mod cascade_decl_ext;
 mod cascade_pseudo;
+mod cascade_resolve;
 mod cascade_wide;
 mod color;
 mod color_convert;
@@ -42,6 +43,7 @@ mod has_index;
 mod image_set;
 mod imports;
 mod incremental;
+mod incremental_siblings;
 mod intern;
 mod intern_match;
 mod keyframes;
@@ -77,8 +79,11 @@ mod selectors_validity;
 mod shorthand_expand;
 mod shorthands;
 mod single_style;
+mod style_damage;
 mod style_eq;
+pub(crate) use style_eq::style_eq_bits;
 mod style_map;
+mod style_share;
 mod table_props;
 mod text_props;
 mod token_serialize;
@@ -97,6 +102,7 @@ mod values_ext;
 mod wide_keywords;
 mod writing_bidi;
 
+pub(crate) use anim_eval::ReadOnlyTransitionsGuard;
 pub use anim_eval_css::{
     ActiveCssAnimationSnapshot, active_css_animations_for_dom, cancel_active_css_animation,
     get_active_css_animation_time, set_active_css_animation_time, sync_active_css_animation,
@@ -114,7 +120,7 @@ pub use at_rules_ext::{
 pub use background_props::{
     BackgroundBox, BackgroundImage, BackgroundLayer, BackgroundPosition, BackgroundRepeatMode,
     BackgroundSize, BorderImageRepeat, BorderImageSpec, ClipPath, ConicGradient, CssFilter,
-    DropShadowSpec, ObjectFit, ObjectPosition, RadialGradient, RadialShape, RadialSize,
+    DropShadowSpec, MaskSpec, ObjectFit, ObjectPosition, RadialGradient, RadialShape, RadialSize,
 };
 pub use background_props_fmt::{
     format_background_box, format_background_position, format_background_repeat,
@@ -140,7 +146,7 @@ pub use cascade::{
     compute_styles, compute_styles_with_cosmetic, compute_styles_with_media,
     compute_styles_with_state,
 };
-pub(crate) use color::canonicalize_inline_color;
+pub(crate) use color::{canonicalize_inline_color, parse_color_with_current};
 pub use color_spaces::{
     ColorInterpolationSpace, ColorParseContext, HueInterpolation, hwb_to_srgb_u8, lab_to_srgb_u8,
     lch_to_srgb_u8, mix_colors, oklab_to_srgb_u8, oklch_to_srgb_u8, parse_color_ext_with_context,
@@ -165,7 +171,10 @@ pub(crate) use imports::{
     insert_imported_stylesheet, set_style_base_url,
 };
 pub use incremental::recompute_styles_incremental;
-pub(crate) use incremental::recompute_styles_incremental_with_damage;
+pub(crate) use incremental::{
+    IncrementalRestyleOutcome, recompute_styles_incremental_with_damage_detailed,
+    recompute_styles_incremental_with_damage_split,
+};
 pub use keyframes::{AnimationFillMode, AnimationSpec};
 pub use keyframes_interp::{
     KeyframeComposite, compose_css_value, eval_cubic_bezier, eval_steps, eval_timing_function,
@@ -200,6 +209,7 @@ pub(crate) use shorthand_expand::{
     expand_flex_shorthand,
 };
 pub use single_style::{CompiledStylesheet, compute_single_element_style};
+pub(crate) use style_damage::{damage_between, pseudo_styles_box_tree_unchanged};
 pub use style_map::StyleMap;
 pub use table_props::{BorderCollapse, CaptionSide, TableLayoutMode};
 #[cfg(test)]

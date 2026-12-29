@@ -11,8 +11,27 @@ use crate::js::iframe::with_doc_dom;
 
 use super::canvas::{with_canvas_by_key_mut, with_canvas_mut};
 
+pub(super) fn read_rect_args(vm: &Vm, args: &[JsValue]) -> (f64, f64, f64, f64) {
+    (
+        arg_f64(vm, args, 0).unwrap_or(f64::NAN),
+        arg_f64(vm, args, 1).unwrap_or(f64::NAN),
+        arg_f64(vm, args, 2).unwrap_or(f64::NAN),
+        arg_f64(vm, args, 3).unwrap_or(f64::NAN),
+    )
+}
+
 pub(super) fn c2d_draw_image(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
     let source_val = arg(args, 0);
+    if let Some((src_clean, src_w, src_h, src_px)) =
+        super::offscreen_canvas::snapshot_offscreen_canvas(vm, source_val)?
+    {
+        return blit_canvas_to_canvas(vm, this, args, src_clean, src_w, src_h, &src_px);
+    }
+    if let Some((src_w, src_h, src_px, src_clean)) =
+        super::image_bitmap::read_image_bitmap(vm, source_val)
+    {
+        return blit_canvas_to_canvas(vm, this, args, src_clean, src_w, src_h, &src_px);
+    }
     if let Some(handle) = read_handle_from_value(vm, source_val) {
         let src_key = (handle.doc_id, handle.slot, handle.generation);
         let src_snap = with_canvas_by_key_mut(vm, src_key, |src| {
@@ -24,6 +43,11 @@ pub(super) fn c2d_draw_image(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> Ec
         })?;
         if let Some((src_clean, src_w, src_h, src_px)) = src_snap {
             return blit_canvas_to_canvas(vm, this, args, src_clean, src_w, src_h, &src_px);
+        }
+        if let Some((src_w, src_h, src_px)) =
+            crate::js::focus_forms::lookup_image_rgba_for_element(vm, &handle)
+        {
+            return blit_canvas_to_canvas(vm, this, args, true, src_w, src_h, &src_px);
         }
     }
     if let Some(src) = extract_image_src(vm, source_val)?

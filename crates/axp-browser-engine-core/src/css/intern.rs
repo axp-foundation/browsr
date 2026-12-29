@@ -85,7 +85,6 @@ impl CssInterner {
     }
 
     /// Return the string associated with `atom`, if valid.
-    #[cfg(test)]
     pub(super) fn resolve(&self, atom: CssAtom) -> Option<&str> {
         self.strings.get(atom.0 as usize).map(Arc::as_ref)
     }
@@ -189,24 +188,172 @@ impl ElementAtomCache {
     }
 }
 
+const MAX_SIBLING_TARGETS: usize = 64;
+
+/// Right-side compound filter for sibling and structural invalidation rules.
+#[derive(Debug, Clone, Default)]
+pub(super) struct SiblingTargetFilter {
+    /// True when any rule can match regardless of tag, id, or class.
+    pub(super) match_all: bool,
+    tags: Vec<CssAtom>,
+    ids: Vec<CssAtom>,
+    classes: Vec<CssAtom>,
+}
+
+impl SiblingTargetFilter {
+    #[inline]
+    pub(super) fn is_active(&self) -> bool {
+        self.match_all || !self.tags.is_empty() || !self.ids.is_empty() || !self.classes.is_empty()
+    }
+
+    pub(super) fn record(&mut self, compound: &InternedCompound) {
+        if self.match_all || compound.never_match {
+            return;
+        }
+        if let Some(id) = compound.id {
+            if !self.ids.contains(&id) {
+                self.ids.push(id);
+            }
+        } else if let Some(&cls) = compound.classes.first() {
+            if !self.classes.contains(&cls) {
+                self.classes.push(cls);
+            }
+        } else if let Some(tag) = compound.tag {
+            if !self.tags.contains(&tag) {
+                self.tags.push(tag);
+            }
+        } else {
+            self.set_match_all();
+            return;
+        }
+        if self.tags.len() + self.ids.len() + self.classes.len() > MAX_SIBLING_TARGETS {
+            self.set_match_all();
+        }
+    }
+
+    fn set_match_all(&mut self) {
+        self.match_all = true;
+        self.tags.clear();
+        self.ids.clear();
+        self.classes.clear();
+    }
+
+    #[inline]
+    pub(super) fn matches_slot(&self, slot: &NodeSlot, interner: &CssInterner) -> bool {
+        if self.match_all {
+            return true;
+        }
+        if !self.is_active() {
+            return false;
+        }
+        if !self.ids.is_empty()
+            && let Some(id) = slot.attr("id").and_then(|v| interner.get(v))
+            && self.ids.contains(&id)
+        {
+            return true;
+        }
+        if !self.classes.is_empty()
+            && let Some(cls_attr) = slot.attr("class")
+            && cls_attr
+                .split_ascii_whitespace()
+                .filter_map(|t| interner.get(t))
+                .any(|a| self.classes.contains(&a))
+        {
+            return true;
+        }
+        if !self.tags.is_empty()
+            && let Some(tag) = slot.tag().and_then(|t| interner.get_lower_ascii(t))
+            && self.tags.contains(&tag)
+        {
+            return true;
+        }
+        false
+    }
+}
+
 /// Summary flags describing selector features that affect incremental invalidation.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub(super) struct RuleInvalidationFlags {
-    /// True when any selector contains `+` or `~` combinators.
-    pub(super) has_sibling_combinators: bool,
-    /// True when any selector contains `:nth-*`, `:first-*`, `:last-*`, `:only-*`, or `:empty`.
-    pub(super) has_structural_pseudo: bool,
+    /// True when any selector contains `+` (outside `:has(...)`).
+    pub(super) has_adj_sibling: bool,
+    /// True when any selector contains `~` (outside `:has(...)`).
+    pub(super) has_gen_sibling: bool,
+    /// True when any selector contains `:first-child` or `:first-of-type` (outside `:has(...)`).
+    pub(super) has_first_structural: bool,
+    /// True when any selector contains `:nth-child`, `:nth-child(... of ...)`, or `:nth-of-type`.
+    pub(super) has_pos_structural: bool,
+    /// True when any selector contains `:last-child` or `:only-child` (outside `:has(...)`).
+    pub(super) has_last_child: bool,
+    /// True when any selector contains `:nth-last-child`, `:nth-last-child(... of ...)`,
+    /// `:last-of-type`, `:only-of-type`, or `:nth-last-of-type` (outside `:has(...)`).
+    pub(super) has_nth_last_structural: bool,
+    /// True when any selector contains `:nth-child(... of S)` or `:nth-last-child(... of S)`.
+    pub(super) has_nth_of_selector: bool,
+    /// True when any sibling/structural rule appears on a non-subject compound (requiring descend).
+    pub(super) has_descendant_after_sibling: bool,
+    /// True when any selector contains `:empty`.
+    pub(super) has_empty_pseudo: bool,
     /// True when any selector contains `:has(...)`.
     pub(super) has_has_pseudo: bool,
     /// True when any selector contains `:hover`, `:active`, or a `:focus` selector.
     pub(super) has_user_pseudo: bool,
+    /// Target filter for `+` right-hand compounds.
+    pub(super) adj_targets: SiblingTargetFilter,
+    /// Target filter for `~` right-hand compounds.
+    pub(super) gen_targets: SiblingTargetFilter,
+    /// Target filter for `:first-child` / `:first-of-type` / `:nth-child` / `:nth-of-type`.
+    pub(super) pos_targets: SiblingTargetFilter,
+    /// Target filter for `:last-child` / `:only-child`.
+    pub(super) last_targets: SiblingTargetFilter,
+    /// Target filter for `:nth-last-child` / `:last-of-type` / `:only-of-type` / `:nth-last-of-type`.
+    pub(super) nth_last_targets: SiblingTargetFilter,
 }
 
 impl RuleInvalidationFlags {
-    /// True when mutating an element can affect its siblings' matched rules.
+    /// True when mutating a child list can affect siblings' matched rules.
     #[inline]
-    pub(super) fn affects_siblings(self) -> bool {
-        self.has_sibling_combinators || self.has_structural_pseudo
+    pub(super) fn affects_siblings(&self) -> bool {
+        self.has_adj_sibling
+            || self.has_gen_sibling
+            || self.has_first_structural
+            || self.has_pos_structural
+            || self.has_last_child
+            || self.has_nth_last_structural
+    }
+
+    fn note_non_subject(&mut self, is_subject: bool, in_nested_list: bool) {
+        if !is_subject && !in_nested_list {
+            self.has_descendant_after_sibling = true;
+        }
+    }
+
+    fn record_first(&mut self, anchor: &InternedCompound, is_subject: bool, in_nested_list: bool) {
+        self.has_first_structural = true;
+        self.pos_targets.record(anchor);
+        self.note_non_subject(is_subject, in_nested_list);
+    }
+
+    fn record_pos(&mut self, anchor: &InternedCompound, is_subject: bool, in_nested_list: bool) {
+        self.has_pos_structural = true;
+        self.pos_targets.record(anchor);
+        self.note_non_subject(is_subject, in_nested_list);
+    }
+
+    fn record_last(&mut self, anchor: &InternedCompound, is_subject: bool, in_nested_list: bool) {
+        self.has_last_child = true;
+        self.last_targets.record(anchor);
+        self.note_non_subject(is_subject, in_nested_list);
+    }
+
+    fn record_nth_last(
+        &mut self,
+        anchor: &InternedCompound,
+        is_subject: bool,
+        in_nested_list: bool,
+    ) {
+        self.has_nth_last_structural = true;
+        self.nth_last_targets.record(anchor);
+        self.note_non_subject(is_subject, in_nested_list);
     }
 }
 
@@ -229,6 +376,7 @@ pub(super) enum InternedPseudoClass {
     },
     Root,
     Scope,
+    Host,
     FirstChild,
     LastChild,
     OnlyChild,
@@ -296,18 +444,46 @@ pub(super) fn compile_selector(
     next_has_id: &mut u32,
     has_index: &mut HasInvalidationIndex,
 ) -> InternedSelector {
-    let subject = compile_compound(&selector.subject, interner, flags, next_has_id, has_index);
-    let mut links = Vec::with_capacity(selector.links.len());
-    for (comb, compound) in &selector.links {
-        if matches!(
-            comb,
-            Combinator::NextSibling | Combinator::SubsequentSibling
-        ) {
-            flags.has_sibling_combinators = true;
+    let subject = compile_compound(
+        &selector.subject,
+        interner,
+        flags,
+        next_has_id,
+        has_index,
+        true,
+        None,
+    );
+    let mut links: Vec<(Combinator, InternedCompound)> = Vec::with_capacity(selector.links.len());
+    for (i, (comb, compound)) in selector.links.iter().enumerate() {
+        let right = if i == 0 { &subject } else { &links[i - 1].1 };
+        match comb {
+            Combinator::NextSibling => {
+                flags.has_adj_sibling = true;
+                flags.adj_targets.record(right);
+                if i > 0 {
+                    flags.has_descendant_after_sibling = true;
+                }
+            }
+            Combinator::SubsequentSibling => {
+                flags.has_gen_sibling = true;
+                flags.gen_targets.record(right);
+                if i > 0 {
+                    flags.has_descendant_after_sibling = true;
+                }
+            }
+            Combinator::Descendant | Combinator::Child => {}
         }
         links.push((
             *comb,
-            compile_compound(compound, interner, flags, next_has_id, has_index),
+            compile_compound(
+                compound,
+                interner,
+                flags,
+                next_has_id,
+                has_index,
+                false,
+                None,
+            ),
         ));
     }
     InternedSelector {
@@ -323,6 +499,8 @@ fn compile_compound(
     flags: &mut RuleInvalidationFlags,
     next_has_id: &mut u32,
     has_index: &mut HasInvalidationIndex,
+    is_subject: bool,
+    target_override: Option<&InternedCompound>,
 ) -> InternedCompound {
     let tag = compound
         .tag
@@ -342,17 +520,20 @@ fn compile_compound(
         pseudos: Vec::with_capacity(compound.pseudos.len()),
         never_match: compound.never_match,
     };
+    let anchor = target_override.unwrap_or(&compiled_compound);
     let pseudos = compound
         .pseudos
         .iter()
         .map(|p| {
             compile_pseudo(
                 p,
-                &compiled_compound,
+                anchor,
                 interner,
                 flags,
                 next_has_id,
                 has_index,
+                is_subject,
+                target_override.is_some(),
             )
         })
         .collect();
@@ -360,7 +541,7 @@ fn compile_compound(
     compiled_compound
 }
 
-#[allow(clippy::too_many_lines)]
+#[allow(clippy::too_many_lines, clippy::too_many_arguments)]
 fn compile_pseudo(
     pseudo: &PseudoClass,
     anchor: &InternedCompound,
@@ -368,21 +549,42 @@ fn compile_pseudo(
     flags: &mut RuleInvalidationFlags,
     next_has_id: &mut u32,
     has_index: &mut HasInvalidationIndex,
+    is_subject: bool,
+    in_nested_list: bool,
 ) -> InternedPseudoClass {
     match pseudo {
-        PseudoClass::Is(list) => {
-            InternedPseudoClass::Is(compile_list(list, interner, flags, next_has_id, has_index))
-        }
-        PseudoClass::Where(list) => {
-            InternedPseudoClass::Where(compile_list(list, interner, flags, next_has_id, has_index))
-        }
-        PseudoClass::Not(list) => {
-            InternedPseudoClass::Not(compile_list(list, interner, flags, next_has_id, has_index))
-        }
+        PseudoClass::Is(list) => InternedPseudoClass::Is(compile_list(
+            list,
+            anchor,
+            interner,
+            flags,
+            next_has_id,
+            has_index,
+            is_subject,
+        )),
+        PseudoClass::Where(list) => InternedPseudoClass::Where(compile_list(
+            list,
+            anchor,
+            interner,
+            flags,
+            next_has_id,
+            has_index,
+            is_subject,
+        )),
+        PseudoClass::Not(list) => InternedPseudoClass::Not(compile_list(
+            list,
+            anchor,
+            interner,
+            flags,
+            next_has_id,
+            has_index,
+            is_subject,
+        )),
         PseudoClass::Has(rel_list) => {
             flags.has_has_pseudo = true;
             let id = *next_has_id;
             *next_has_id = next_has_id.saturating_add(1);
+            let mut inner_flags = RuleInvalidationFlags::default();
             let selectors: Vec<InternedRelativeSelector> = rel_list
                 .iter()
                 .map(|r| {
@@ -391,7 +593,7 @@ fn compile_pseudo(
                         selector: compile_selector(
                             &r.selector,
                             interner,
-                            flags,
+                            &mut inner_flags,
                             next_has_id,
                             has_index,
                         ),
@@ -404,56 +606,61 @@ fn compile_pseudo(
         }
         PseudoClass::Root => InternedPseudoClass::Root,
         PseudoClass::Scope => InternedPseudoClass::Scope,
+        PseudoClass::Host => InternedPseudoClass::Host,
         PseudoClass::FirstChild => {
-            flags.has_structural_pseudo = true;
+            flags.record_first(anchor, is_subject, in_nested_list);
             InternedPseudoClass::FirstChild
         }
         PseudoClass::LastChild => {
-            flags.has_structural_pseudo = true;
+            flags.record_last(anchor, is_subject, in_nested_list);
             InternedPseudoClass::LastChild
         }
         PseudoClass::OnlyChild => {
-            flags.has_structural_pseudo = true;
+            flags.record_first(anchor, is_subject, in_nested_list);
+            flags.record_last(anchor, is_subject, in_nested_list);
             InternedPseudoClass::OnlyChild
         }
         PseudoClass::FirstOfType => {
-            flags.has_structural_pseudo = true;
+            flags.record_first(anchor, is_subject, in_nested_list);
             InternedPseudoClass::FirstOfType
         }
         PseudoClass::LastOfType => {
-            flags.has_structural_pseudo = true;
+            flags.record_nth_last(anchor, is_subject, in_nested_list);
             InternedPseudoClass::LastOfType
         }
         PseudoClass::OnlyOfType => {
-            flags.has_structural_pseudo = true;
+            flags.record_first(anchor, is_subject, in_nested_list);
+            flags.record_nth_last(anchor, is_subject, in_nested_list);
             InternedPseudoClass::OnlyOfType
         }
         PseudoClass::Empty => {
-            flags.has_structural_pseudo = true;
+            flags.has_empty_pseudo = true;
             InternedPseudoClass::Empty
         }
         PseudoClass::NthChild(a, b) => {
-            flags.has_structural_pseudo = true;
+            flags.record_pos(anchor, is_subject, in_nested_list);
             InternedPseudoClass::NthChild(*a, *b)
         }
         PseudoClass::NthLastChild(a, b) => {
-            flags.has_structural_pseudo = true;
+            flags.record_nth_last(anchor, is_subject, in_nested_list);
             InternedPseudoClass::NthLastChild(*a, *b)
         }
         PseudoClass::NthChildOf(expr) => {
-            flags.has_structural_pseudo = true;
+            flags.has_nth_of_selector = true;
+            flags.record_pos(anchor, is_subject, in_nested_list);
             InternedPseudoClass::NthChildOf(expr.clone())
         }
         PseudoClass::NthLastChildOf(expr) => {
-            flags.has_structural_pseudo = true;
+            flags.has_nth_of_selector = true;
+            flags.record_nth_last(anchor, is_subject, in_nested_list);
             InternedPseudoClass::NthLastChildOf(expr.clone())
         }
         PseudoClass::NthOfType(a, b) => {
-            flags.has_structural_pseudo = true;
+            flags.record_pos(anchor, is_subject, in_nested_list);
             InternedPseudoClass::NthOfType(*a, *b)
         }
         PseudoClass::NthLastOfType(a, b) => {
-            flags.has_structural_pseudo = true;
+            flags.record_nth_last(anchor, is_subject, in_nested_list);
             InternedPseudoClass::NthLastOfType(*a, *b)
         }
         PseudoClass::Lang(l) => InternedPseudoClass::Lang(l.clone()),
@@ -500,13 +707,62 @@ fn compile_pseudo(
 
 fn compile_list(
     list: &[Selector],
+    anchor: &InternedCompound,
     interner: &mut CssInterner,
     flags: &mut RuleInvalidationFlags,
     next_has_id: &mut u32,
     has_index: &mut HasInvalidationIndex,
+    is_subject: bool,
 ) -> Vec<InternedSelector> {
     list.iter()
-        .map(|s| compile_selector(s, interner, flags, next_has_id, has_index))
+        .map(|s| {
+            let subject = compile_compound(
+                &s.subject,
+                interner,
+                flags,
+                next_has_id,
+                has_index,
+                is_subject,
+                Some(anchor),
+            );
+            let mut links = Vec::with_capacity(s.links.len());
+            for (comb, compound) in &s.links {
+                match comb {
+                    Combinator::NextSibling => {
+                        flags.has_adj_sibling = true;
+                        flags.adj_targets.record(anchor);
+                        if !is_subject {
+                            flags.has_descendant_after_sibling = true;
+                        }
+                    }
+                    Combinator::SubsequentSibling => {
+                        flags.has_gen_sibling = true;
+                        flags.gen_targets.record(anchor);
+                        if !is_subject {
+                            flags.has_descendant_after_sibling = true;
+                        }
+                    }
+                    Combinator::Descendant | Combinator::Child => {}
+                }
+                links.push((
+                    *comb,
+                    compile_compound(
+                        compound,
+                        interner,
+                        flags,
+                        next_has_id,
+                        has_index,
+                        false,
+                        Some(anchor),
+                    ),
+                ));
+            }
+            InternedSelector {
+                subject,
+                links,
+                pseudo_element: s.pseudo_element,
+            }
+        })
         .collect()
 }
 

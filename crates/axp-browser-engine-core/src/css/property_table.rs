@@ -237,6 +237,7 @@ fn validate_typed_value(name: &str, kind: PropertyValueKind, raw: &str, lower: &
         K::Wave2 => super::property_table_wave1::validate_wave2_property(name, raw, lower, &ctx),
         K::Wave4 => super::property_table_wave1::validate_text_wrap_property(name, lower)
             .or_else(|| super::property_table_wave1::validate_font_variant_east_asian(name, lower))
+            .or_else(|| validate_writing_mode_property(name, lower))
             .or_else(|| validate_logical_border_property(name, raw, lower, &ctx))
             .unwrap_or_else(|| {
                 super::property_table_wave4::validate_wave4_property(name, raw, lower, &ctx)
@@ -349,6 +350,17 @@ fn has_important_suffix(value: &str) -> bool {
         return true;
     }
     false
+}
+
+fn validate_writing_mode_property(name: &str, lower: &str) -> Option<bool> {
+    if name == "text-orientation" {
+        return Some(matches!(lower, "mixed" | "upright" | "sideways"));
+    }
+    (name == "text-combine-upright").then(|| match split_top_level_whitespace(lower).as_slice() {
+        ["none" | "all" | "digits"] => true,
+        ["digits", n] => parse_integer(n).is_some_and(|i| (2..=4).contains(&i)),
+        _ => false,
+    })
 }
 
 fn validate_logical_border_property(
@@ -1050,5 +1062,41 @@ mod tests {
         assert!(!validate_property_value("-webkit-perspective", "50%"));
         assert!(!validate_property_value("perspective", "1000"));
         assert!(validate_property_value("perspective", "12px"));
+    }
+
+    #[test]
+    fn validates_text_orientation_and_text_combine_upright() {
+        for val in ["mixed", "upright", "sideways"] {
+            assert!(validate_property_value("text-orientation", val), "{val}");
+        }
+        assert!(!validate_property_value(
+            "text-orientation",
+            "sideways-right"
+        ));
+        assert!(!validate_property_value("text-orientation", "foo"));
+
+        for val in [
+            "none",
+            "all",
+            "digits",
+            "digits 2",
+            "digits 3",
+            "digits 4",
+            "digits calc(1 + 1)",
+            "digits calc(1 + 1 + 1)",
+            "digits calc(2 + 2)",
+            "digits calc(24 / 3 / 2)",
+        ] {
+            assert!(
+                validate_property_value("text-combine-upright", val),
+                "{val}"
+            );
+        }
+        for val in ["digits 1", "digits 5", "digits 2.0", "digits calc(1px)"] {
+            assert!(
+                !validate_property_value("text-combine-upright", val),
+                "{val}"
+            );
+        }
     }
 }

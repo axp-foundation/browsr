@@ -3,10 +3,10 @@
 #![allow(dead_code)]
 
 use std::any::Any;
-use std::collections::HashMap;
 
 use ecmar::{EcmaResult, Handle, HostData, JsValue, Vm};
 
+use crate::js::dom_index::FxHashMap;
 use crate::js::internal_roots::pin_internal_gc_root;
 
 /// Key identifying a cached JS wrapper object: `(doc_id, slot_index, generation)`.
@@ -55,7 +55,7 @@ type SlotTable = Vec<Option<WrapperEntry>>;
 pub struct EcmarWrapperCache {
     main_slots: SlotTable,
     pub(super) child_docs: Vec<(u32, SlotTable)>,
-    overflow: HashMap<WrapperCacheKey, WrapperEntry>,
+    overflow: FxHashMap<WrapperCacheKey, WrapperEntry>,
     len: usize,
     weak_len: usize,
     weak_reclaim_threshold: usize,

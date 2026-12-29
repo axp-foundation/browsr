@@ -1,13 +1,15 @@
 //! CSS `mask-image` alpha masking, legacy `clip: rect(...)`, and canvas background helpers.
 
+use std::sync::Arc;
+
 use vello_cpu::color::{AlphaColor, Srgb};
 use vello_cpu::kurbo::{Rect as KRect, RoundedRectRadii};
 use vello_cpu::peniko::ImageAlphaType;
-use vello_cpu::{Pixmap, RasterizerSettings, RenderContext, Resources, TargetInit};
+use vello_cpu::{PixelMetadata, Pixmap, RasterizerSettings, RenderContext, Resources, TargetInit};
 
 use crate::css::{
-    BackgroundImage, BorderSides, Color, ComputedStyle, ObjectFit, ObjectPosition, TextTransform,
-    WhiteSpace,
+    BackgroundImage, BackgroundLayer, BorderSides, Color, ComputedStyle, ObjectFit, ObjectPosition,
+    TextTransform, WhiteSpace,
 };
 use crate::layout::LayoutBox;
 
@@ -19,6 +21,7 @@ use super::border_paint::{ScaledRadii, rounded_rect_path, scale_border_radii};
 use super::control_paint::text_extras_from_style;
 use super::image_paint::{
     apply_filters_to_rgba, draw_raw_rgba_with_fit, filter_outset_px, paint_background_layers,
+    paint_tiled_pixmap, resolve_background_size,
 };
 use super::scaled::SceneResources;
 use super::text_paint::{TextPaintStyle, paint_single_line_text_and_extras};
@@ -461,7 +464,8 @@ fn render_transparent_rgba(mut ctx: RenderContext, wu: u16, hu: u16) -> Vec<u8> 
 pub(super) fn try_paint_masked_box(
     ctx: &mut RenderContext,
     b: &LayoutBox,
-    st: &ComputedStyle,
+    st: Option<&ComputedStyle>,
+    mask: &crate::css::MaskSpec,
     box_origin: (f64, f64),
     rect: KRect,
     sx: f32,
@@ -469,9 +473,6 @@ pub(super) fn try_paint_masked_box(
     scale_min: f32,
     resources: &SceneResources<'_, '_, '_>,
 ) {
-    let Some(ref mask) = st.mask_image else {
-        return;
-    };
     let decoded_mask = resources.images.and_then(|cache| {
         mask.images.iter().find_map(|img| {
             img.resolved_url(1.0)
@@ -512,7 +513,7 @@ pub(super) fn try_paint_masked_box(
 pub(super) fn paint_masked_box(
     ctx: &mut RenderContext,
     b: &LayoutBox,
-    st: &ComputedStyle,
+    st: Option<&ComputedStyle>,
     mask_w: u32,
     mask_h: u32,
     mask_rgba: &[u8],
@@ -526,7 +527,7 @@ pub(super) fn paint_masked_box(
     if mask_w == 0 || mask_h == 0 {
         return;
     }
-    let pad = filter_outset_px(&st.filters, scale_min);
+    let pad = st.map_or(0.0, |style| filter_outset_px(&style.filters, scale_min));
     let x0 = (rect.x0 - pad).floor();
     let y0 = (rect.y0 - pad).floor();
     let w = (rect.x1 + pad - x0)
@@ -547,7 +548,7 @@ pub(super) fn paint_masked_box(
     paint_single_box_unfiltered(
         &mut sub,
         b,
-        Some(st),
+        st,
         local_origin,
         local_rect,
         sx,
@@ -557,8 +558,10 @@ pub(super) fn paint_masked_box(
     );
     let mut rgba = render_transparent_rgba(sub, wu, hu);
     apply_alpha_mask_rgba(&mut rgba, w, h, mask_w, mask_h, mask_rgba);
-    if !st.filters.is_empty() {
-        apply_filters_to_rgba(&mut rgba, w, h, &st.filters, scale_min);
+    if let Some(style) = st
+        && !style.filters.is_empty()
+    {
+        apply_filters_to_rgba(&mut rgba, w, h, &style.filters, scale_min);
     }
     draw_raw_rgba_with_fit(
         ctx,
@@ -713,4 +716,81 @@ pub(super) fn legacy_clip_bounds(
         y1.min(rect.y1),
     );
     (clipped.x1 > clipped.x0 && clipped.y1 > clipped.y0).then_some(clipped)
+}
+
+pub(super) fn is_svg_data_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    trimmed
+        .get(..18)
+        .is_some_and(|p| p.eq_ignore_ascii_case("data:image/svg+xml"))
+}
+
+fn svg_data_url_intrinsic_size(url: &str) -> Option<(f64, f64)> {
+    let rest = url.trim().get(5..)?;
+    let (meta, payload) = rest.split_once(',')?;
+    let is_base64 = meta
+        .split(';')
+        .any(|t| t.trim().eq_ignore_ascii_case("base64"));
+    let bytes = if is_base64 {
+        crate::svg::decode_base64(payload.as_bytes())?
+    } else {
+        percent_decode_bytes(payload)
+    };
+    let text = String::from_utf8(bytes).ok()?;
+    let dom = crate::dom::parse_html_chunked(&text);
+    let slot = dom
+        .iter_slots()
+        .find(|s| s.tag().is_some_and(|t| t.eq_ignore_ascii_case("svg")))?;
+    let parse_dim = |name: &str| {
+        slot.attr(name).and_then(|v| {
+            let trimmed = v.trim();
+            let num = trimmed.strip_suffix("px").unwrap_or(trimmed).trim();
+            num.parse::<f64>()
+                .ok()
+                .filter(|n| n.is_finite() && *n > 0.0)
+        })
+    };
+    if let (Some(w), Some(h)) = (parse_dim("width"), parse_dim("height")) {
+        return Some((w, h));
+    }
+    let vb = slot.attr("viewBox")?;
+    let mut parts = vb
+        .split(|c: char| c.is_ascii_whitespace() || c == ',')
+        .filter(|s| !s.is_empty())
+        .filter_map(|s| s.parse::<f64>().ok());
+    let (_, _, vw, vh) = (parts.next()?, parts.next()?, parts.next()?, parts.next()?);
+    (vw.is_finite() && vh.is_finite() && vw > 0.0 && vh > 0.0).then_some((vw, vh))
+}
+
+pub(super) fn paint_svg_data_url_background(
+    ctx: &mut RenderContext,
+    url: &str,
+    layer: &BackgroundLayer,
+    origin_rect: KRect,
+    opacity: f32,
+) {
+    let (nat_w, nat_h) = svg_data_url_intrinsic_size(url)
+        .unwrap_or((origin_rect.width().max(1.0), origin_rect.height().max(1.0)));
+    let (tw, th) = resolve_background_size(
+        layer.size,
+        nat_w,
+        nat_h,
+        origin_rect.width(),
+        origin_rect.height(),
+    );
+    let w_px = tw.round().clamp(1.0, 2048.0) as u32;
+    let h_px = th.round().clamp(1.0, 2048.0) as u32;
+    let Some((rw, rh, rgba)) = decode_svg_data_url_mask(url, w_px, h_px) else {
+        return;
+    };
+    let (Ok(w_u16), Ok(h_u16)) = (u16::try_from(rw), u16::try_from(rh)) else {
+        return;
+    };
+    let pixmap = Arc::new(Pixmap::from_parts(
+        rgba,
+        w_u16,
+        h_u16,
+        PixelMetadata::new(ImageAlphaType::Alpha, true),
+    ));
+    paint_tiled_pixmap(ctx, pixmap, rw, rh, layer, origin_rect, opacity);
 }

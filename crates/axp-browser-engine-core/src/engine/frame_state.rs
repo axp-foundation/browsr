@@ -205,6 +205,14 @@ impl FrameState {
         self.styles_dirty = false;
     }
 
+    pub(super) fn shared_images_snapshot(
+        &self,
+    ) -> Option<(u64, Arc<crate::images::DecodedImageCache>)> {
+        self.shared_images
+            .as_ref()
+            .map(|cache| (self.resource_epoch, Arc::clone(cache)))
+    }
+
     pub(super) fn layout_resources(&self) -> crate::js::LayoutResources {
         crate::js::LayoutResources {
             images: self.shared_images.clone(),
@@ -231,7 +239,8 @@ impl FrameState {
         self.styles_dirty = false;
         self.layout_dirty = false;
         self.layout_partial = false;
-        self.dom.clear_style_dirty();
+        // The layout that scripts keep still needs its own list of changes.
+        let _ = self.dom.take_style_dirty();
         true
     }
 
@@ -320,7 +329,7 @@ pub(super) fn take_frame_turn(
         layout_resources: frame.layout_resources(),
         shared_layout: None,
         font_faces: None,
-        images: None,
+        images: frame.shared_images_snapshot(),
     }
 }
 
@@ -411,7 +420,8 @@ pub(super) fn build_document_state(
         &mut frame_tree,
     );
     let styles = super::viewport::styles_in_viewport(&dom, viewport);
-    dom.clear_style_dirty();
+    // The layout that scripts keep still needs its own list of changes.
+    let _ = dom.take_style_dirty();
     let layout_start = std::time::Instant::now();
     let layout = compute_layout(&dom, &styles, viewport);
     let layout_us = elapsed_us(layout_start);

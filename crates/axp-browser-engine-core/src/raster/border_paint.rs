@@ -93,9 +93,20 @@ pub fn scale_border_radii(radii: BorderRadii, rect: KRect, scale: f32) -> Scaled
     } else {
         1.0
     };
-    let [tl, tr, br, bl] = radii
-        .corners()
-        .map(|c| CornerRadius::elliptical(c.rx * s, c.ry * s));
+    let w_css = if s > 0.0 {
+        rect.width() as f32 / s
+    } else {
+        rect.width() as f32
+    };
+    let h_css = if s > 0.0 {
+        rect.height() as f32 / s
+    } else {
+        rect.height() as f32
+    };
+    let [tl, tr, br, bl] = radii.corners().map(|c| {
+        let (rx, ry) = c.resolve(w_css, h_css);
+        CornerRadius::elliptical(rx * s, ry * s)
+    });
     let f = BorderRadii {
         top_left: tl,
         top_right: tr,

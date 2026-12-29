@@ -2,11 +2,12 @@
 
 use super::at_rules::MediaEnv;
 use super::at_rules_ext::{ContainerSize, cmp_range, split_double_range};
+use super::cascade::VarResolveCache;
 use super::cascade_decl::{
     CascadeOrigins, apply_container_filters, apply_with_vars, resolves_first,
 };
 use super::custom_props::CustomPropScope;
-use super::types::{ComputedStyle, Declaration, InheritedFlags, Length};
+use super::types::{ComputedStyle, DeclFlags, Declaration, InheritedFlags, Length};
 use super::units::LengthContext;
 
 /// Cascade layer identity tuple `(importance, layer_kind, rank)`.
@@ -162,6 +163,7 @@ pub(super) fn apply_two_pass_layered_decls(
     containers: &[ContainerSize],
     env: &MediaEnv,
     is_root: bool,
+    mut var_cache: Option<&mut VarResolveCache>,
 ) {
     flags.lengths = LengthContext {
         font_size: parent_style.font_size,
@@ -176,6 +178,7 @@ pub(super) fn apply_two_pass_layered_decls(
         ua_style,
         ordered_decls,
         effective_props,
+        var_cache.as_deref_mut(),
         resolves_first,
     );
     if !flags.font_size_set {
@@ -208,15 +211,17 @@ pub(super) fn apply_two_pass_layered_decls(
         ua_style,
         ordered_decls,
         effective_props,
+        var_cache.as_deref_mut(),
         |d| !resolves_first(d),
     );
     if let Some(container) = containers.first() {
         let refs: Vec<&Declaration> = ordered_decls.iter().map(|(_, d)| *d).collect();
-        apply_container_filters(style, &refs, effective_props, container);
+        apply_container_filters(style, &refs, effective_props, container, var_cache);
     }
 }
 
 /// Apply ordered declarations while tracking previous-layer snapshots for `revert-layer`.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn apply_layered_decls(
     style: &mut ComputedStyle,
     flags: &mut InheritedFlags,
@@ -224,15 +229,19 @@ pub(super) fn apply_layered_decls(
     ua: &ComputedStyle,
     decls: &[(LayerKey, &Declaration)],
     props: Option<&CustomPropScope>,
+    mut var_cache: Option<&mut VarResolveCache>,
     filter: impl Fn(&Declaration) -> bool,
 ) {
+    let any_revert_layer = decls
+        .iter()
+        .any(|(_, d)| d.flags.has(DeclFlags::IS_REVERT_LAYER));
     let mut cur_layer: Option<LayerKey> = None;
     let mut prev_layer: Option<ComputedStyle> = None;
     for &(layer_key, decl) in decls {
         if !filter(decl) {
             continue;
         }
-        if cur_layer != Some(layer_key) {
+        if any_revert_layer && cur_layer != Some(layer_key) {
             if cur_layer.is_some() {
                 prev_layer = Some(style.clone());
             }
@@ -242,12 +251,19 @@ pub(super) fn apply_layered_decls(
             parent,
             ua,
             prev_layer: decl
-                .normalized_value
-                .eq_ignore_ascii_case("revert-layer")
+                .flags
+                .has(DeclFlags::IS_REVERT_LAYER)
                 .then_some(prev_layer.as_ref())
                 .flatten(),
         };
-        apply_with_vars(style, flags, &origins, decl, props);
+        apply_with_vars(
+            style,
+            flags,
+            &origins,
+            decl,
+            props,
+            var_cache.as_deref_mut(),
+        );
     }
 }
 

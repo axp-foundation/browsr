@@ -338,36 +338,52 @@ pub(super) fn element_set_attribute(
 ) -> EcmaResult<JsValue> {
     let name = crate::js::ecmar_rt::to_dom_string(vm, crate::js::ecmar_rt::arg(args, 0))?;
     let value = crate::js::ecmar_rt::to_dom_string(vm, crate::js::ecmar_rt::arg(args, 1))?;
-    let changed = {
-        let h = with_live_node_mut(vm, this, |dom, mutated, limits, _, handle| {
-            check_string_limit(&name, limits.max_string_bytes, "attribute name")?;
-            check_string_limit(&value, limits.max_string_bytes, "attribute value")?;
-            if dom
-                .get(handle.slot)
-                .is_none_or(|n| n.attr(&name) == Some(value.as_str()))
-            {
-                return EcmaResult::Ok(None);
-            }
-            let Some(node) = dom.get_mut(handle.slot) else {
-                return EcmaResult::Ok(None);
-            };
-            let old_val = node.attr(&name).map(str::to_owned);
-            node.set_attr(&name, value.clone());
-            dom.note_index_attr_change(handle.slot, &name, old_val.clone(), Some(value.clone()));
-            *mutated = true;
-            EcmaResult::Ok(Some((handle, old_val, value.clone())))
-        })??;
-        h.map(|(h, old_val, new_val)| (h, name, old_val, new_val))
-    };
-    if let Some((handle, attr_name, old_val, new_val)) = changed {
-        crate::js::inline_handlers::attribute_changed(vm, this, &attr_name);
-        crate::js::dom_constructors::notify_custom_element_attribute_changed(
-            vm,
-            &handle,
-            &attr_name,
-            old_val.as_deref(),
-            Some(&new_val),
-        )?;
+    let is_tracked = name.eq_ignore_ascii_case("id")
+        || name.eq_ignore_ascii_case("class")
+        || name.eq_ignore_ascii_case("name")
+        || name.eq_ignore_ascii_case("form");
+    let has_custom = crate::js::dom_constructors::has_upgraded_custom_elements(vm);
+    let mut new_val_for_custom = None;
+    let changed = with_live_node_mut(vm, this, |dom, mutated, limits, _, handle| {
+        check_string_limit(&name, limits.max_string_bytes, "attribute name")?;
+        check_string_limit(&value, limits.max_string_bytes, "attribute value")?;
+        let Some(node) = dom.get(handle.slot) else {
+            return EcmaResult::Ok(None);
+        };
+        let existing = node.attr(&name);
+        if existing == Some(value.as_str()) {
+            return EcmaResult::Ok(None);
+        }
+        let old_val = (is_tracked || has_custom)
+            .then(|| existing.map(str::to_owned))
+            .flatten();
+        if has_custom {
+            new_val_for_custom = Some(value.clone());
+        }
+        let tracked_new = is_tracked.then(|| value.clone());
+        let Some(node) = dom.get_mut(handle.slot) else {
+            return EcmaResult::Ok(None);
+        };
+        node.set_attr(&name, value);
+        if let Some(new_copy) = tracked_new {
+            dom.note_index_attr_change(handle.slot, &name, old_val.clone(), Some(new_copy));
+        }
+        *mutated = true;
+        EcmaResult::Ok(Some((handle, old_val)))
+    })??;
+    if let Some((handle, old_val)) = changed {
+        if name.len() >= 2 && name.as_bytes()[..2].eq_ignore_ascii_case(b"on") {
+            crate::js::inline_handlers::attribute_changed(vm, this, &name);
+        }
+        if has_custom && let Some(new_val) = new_val_for_custom.as_deref() {
+            crate::js::dom_constructors::notify_custom_element_attribute_changed(
+                vm,
+                &handle,
+                &name,
+                old_val.as_deref(),
+                Some(new_val),
+            )?;
+        }
     }
     Ok(JsValue::undefined())
 }

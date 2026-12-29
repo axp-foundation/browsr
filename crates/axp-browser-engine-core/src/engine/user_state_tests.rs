@@ -87,3 +87,44 @@ fn an_iframe_has_its_own_focus_ring() {
         + ' ' + d.activeElement.id)(document.getElementById('f').contentDocument)";
     assert_eq!(page.value(inside), "auto i");
 }
+
+#[test]
+fn only_the_focused_one_of_equal_siblings_has_a_ring() {
+    let list = "<style>i{display:block;height:20px}</style>".to_owned()
+        + &"<i class=x tabindex=0>x</i>".repeat(12);
+    let rings = "[...document.querySelectorAll('i')]
+        .map(e => getComputedStyle(e).outlineStyle === 'auto' ? 1 : 0).join('')";
+    let mut page = Page::open(&list);
+    assert_eq!(page.value(rings), "000000000000");
+    page.press("Tab");
+    assert_eq!(page.value(rings), "100000000000");
+    for _ in 0..4 {
+        page.press("Tab");
+    }
+    assert_eq!(page.value(rings), "000010000000");
+}
+
+#[test]
+fn a_hovered_element_moves_what_comes_after_it() {
+    let body = "<style>div{height:20px} #a:hover{height:50px} #a:hover + div{padding-left:30px}
+        #b i{display:inline-block;width:10px}</style>
+        <div id=a></div><div id=b><i id=i></i></div><div id=c></div>";
+    let places = "['i', 'c'].map(id => document.getElementById(id).getBoundingClientRect())
+        .map(r => r.left + ',' + r.top).join(' ') + ' ' + document.body.offsetHeight";
+    let mut page = Page::open(body);
+    let plain = page.value(places);
+    page.send(WireInputEvent::PointerMove { x: 20, y: 30 });
+    let hovered = page.value(places);
+    let at = |text: &str| -> Vec<f64> {
+        let numbers = text.split([' ', ',']).map(|n| n.parse().expect("number"));
+        numbers.collect()
+    };
+    let moved: Vec<f64> = at(&hovered)
+        .iter()
+        .zip(at(&plain))
+        .map(|(new, old)| new - old)
+        .collect();
+    assert_eq!(moved, [30.0, 30.0, 0.0, 30.0, 30.0], "{plain} / {hovered}");
+    page.send(WireInputEvent::PointerLeave);
+    assert_eq!(page.value(places), plain);
+}

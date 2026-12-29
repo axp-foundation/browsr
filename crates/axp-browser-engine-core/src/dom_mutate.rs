@@ -144,6 +144,7 @@ impl SlabDom {
             {
                 ps.children.remove(old_pos);
             }
+            self.mark_child_list_middle_dirty(parent, old_pos);
             self.set_links(child, NO_NODE, NO_NODE, NO_NODE);
             if self.is_watched() {
                 self.note_children_removed(parent, &[child], (cprev, cnext));
@@ -188,7 +189,7 @@ impl SlabDom {
                 self.note_subtree_removed_for_index(from_parent, child);
             }
         }
-        self.mark_style_dirty(from_parent);
+        self.mark_child_list_dirty(from_parent);
         let first = moved[0];
         let last = moved[moved.len() - 1];
         let prev_tail = self
@@ -219,16 +220,17 @@ impl SlabDom {
         if let Some(last_slot) = self.slots.get_mut(last as usize).and_then(Option::as_mut) {
             last_slot.next_sibling = NO_NODE;
         }
-        if let Some(to_slot) = self
+        let prev_last_el = self.last_real_element_child(to_parent);
+        let old_len = self
             .slots
             .get_mut(to_parent as usize)
             .and_then(Option::as_mut)
-        {
-            to_slot.children.extend_from_slice(&moved);
-        }
-        if prev_tail != NO_NODE {
-            self.mark_style_dirty(to_parent);
-        }
+            .map_or(0, |to_slot| {
+                let len = to_slot.children.len();
+                to_slot.children.extend_from_slice(&moved);
+                len
+            });
+        self.mark_child_list_tail_dirty(to_parent, old_len, prev_last_el);
         self.mutation_epoch = self.mutation_epoch.wrapping_add(1);
         self.structure_epoch = self.structure_epoch.wrapping_add(1);
         if self.is_watched() {
@@ -253,7 +255,7 @@ impl SlabDom {
         }
         if !children.is_empty() {
             self.note_children_cleared_for_style(parent);
-            self.mark_style_dirty(parent);
+            self.mark_child_list_dirty(parent);
             self.bump_mutation_epoch();
             if self.is_watched() {
                 self.note_children_removed(parent, &children, (NO_NODE, NO_NODE));

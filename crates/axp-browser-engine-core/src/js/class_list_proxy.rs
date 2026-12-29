@@ -77,6 +77,44 @@ pub(super) fn class_list_nth(vm: &Vm, this: JsValue, idx: usize) -> EcmaResult<O
     read_token_list_attr(vm, this, |raw| nth_unique_token(raw, idx))
 }
 
+fn is_single_space_normalized(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    if bytes.is_empty() {
+        return false;
+    }
+    let mut prev_space = true;
+    for &b in bytes {
+        if b.is_ascii_whitespace() {
+            if b != b' ' || prev_space {
+                return false;
+            }
+            prev_space = true;
+        } else {
+            prev_space = false;
+        }
+    }
+    !prev_space
+}
+
+fn append_token_fast(raw: &str, token_str: &str) -> String {
+    if raw.is_empty() {
+        return token_str.to_owned();
+    }
+    if is_single_space_normalized(raw) {
+        let mut s = String::with_capacity(raw.len() + token_str.len() + 1);
+        s.push_str(raw);
+        s.push(' ');
+        s.push_str(token_str);
+        return s;
+    }
+    let mut out = String::with_capacity(raw.len() + token_str.len() + 1);
+    for existing in raw.split_ascii_whitespace() {
+        push_joined_token(&mut out, existing);
+    }
+    push_joined_token(&mut out, token_str);
+    out
+}
+
 pub(super) fn class_list_add_single(
     vm: &mut Vm,
     this: JsValue,
@@ -111,11 +149,7 @@ pub(super) fn class_list_add_single(
         if raw.split_ascii_whitespace().any(|t| t == token_str) {
             return Ok(false);
         }
-        let mut out = String::with_capacity(raw.len() + token_str.len() + 1);
-        for existing in raw.split_ascii_whitespace() {
-            push_joined_token(&mut out, existing);
-        }
-        push_joined_token(&mut out, token_str);
+        let out = append_token_fast(raw, token_str);
         if out.len() > max_bytes {
             return Err(range_error("class attribute exceeded maximum length"));
         }
@@ -226,12 +260,7 @@ pub(super) fn class_list_toggle(
             return Ok((should_add, false));
         }
         let out = if should_add {
-            let mut s = String::with_capacity(raw.len() + token_str.len() + 1);
-            for existing in raw.split_ascii_whitespace() {
-                push_joined_token(&mut s, existing);
-            }
-            push_joined_token(&mut s, token_str);
-            s
+            append_token_fast(raw, token_str)
         } else {
             let mut s = String::with_capacity(raw.len());
             for existing in raw.split_ascii_whitespace() {
@@ -344,4 +373,24 @@ pub(super) fn alloc_dom_token_list_proxy(
     });
     vm.set_host_collection(obj, coll)?;
     Ok(obj)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{append_token_fast, is_single_space_normalized};
+
+    #[test]
+    fn single_space_normalized_and_append_token_fast() {
+        assert!(!is_single_space_normalized(""));
+        assert!(!is_single_space_normalized(" a"));
+        assert!(!is_single_space_normalized("a "));
+        assert!(!is_single_space_normalized("a  b"));
+        assert!(!is_single_space_normalized("a\tb"));
+        assert!(is_single_space_normalized("a"));
+        assert!(is_single_space_normalized("a b c"));
+
+        assert_eq!(append_token_fast("", "on"), "on");
+        assert_eq!(append_token_fast("row", "on"), "row on");
+        assert_eq!(append_token_fast("  row\titem  ", "on"), "row item on");
+    }
 }

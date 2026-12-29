@@ -7,4 +7,6 @@ ignore = [
     "RUSTSEC-2026-0370",
     "RUSTSEC-2026-0371",
     "RUSTSEC-2026-0372",
+    # A local program can cut the connection to D-Bus (denial of service); remove when accesskit_unix and keyring use zbus 6.9 or newer.
+    "RUSTSEC-2026-0724",
 ]

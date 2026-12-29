@@ -215,32 +215,6 @@ impl StyleMap {
             })
     }
 
-    /// Call `f` with the slot and both styles of each element whose style differs from `old`.
-    pub(crate) fn for_each_change<'m>(
-        &'m self,
-        old: &'m Self,
-        mut f: impl FnMut(u32, Option<&'m ComputedStyle>, Option<&'m ComputedStyle>),
-    ) {
-        // Many elements share a style, so each pair of styles is compared once.
-        let mut compared: FxHashMap<(u32, u32), bool> = FxHashMap::default();
-        let id_of = |map: &Self, at: usize| {
-            let id = map.slot_to_id.get(at).copied();
-            id.unwrap_or(ABSENT_STYLE_ID)
-        };
-        for at in 0..self.slot_to_id.len().max(old.slot_to_id.len()) {
-            let ids = (id_of(old, at), id_of(self, at));
-            let styles = (old.pool.get(ids.0 as usize), self.pool.get(ids.1 as usize));
-            let same = *compared.entry(ids).or_insert_with(|| match styles {
-                (Some(a), Some(b)) => style_eq_bits(a, b),
-                (None, None) => true,
-                _ => false,
-            });
-            if !same && let Ok(slot) = u32::try_from(at) {
-                f(slot, styles.0, styles.1);
-            }
-        }
-    }
-
     fn set_slot_pool_id(&mut self, slot: u32, pool_id: u32) {
         let idx = slot as usize;
         if idx >= self.slot_to_id.len() {

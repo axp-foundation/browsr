@@ -66,6 +66,7 @@ pub(super) fn apply_dialog_defaults(
         &[],
         env,
         false,
+        None,
     );
     style.direction = direction;
 }

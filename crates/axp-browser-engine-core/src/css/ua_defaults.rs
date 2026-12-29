@@ -46,6 +46,12 @@ const CONTROL_BG: Color = Color {
     b: 255,
     a: 255,
 };
+const DISABLED_CONTROL_COLOR: Color = Color {
+    r: 16,
+    g: 16,
+    b: 16,
+    a: 77,
+};
 
 struct UaBoxDefaults {
     margin: BoxEdges,
@@ -205,6 +211,7 @@ fn resolve_display(tag: &str, slot: &NodeSlot) -> Display {
         "head" | "script" | "style" | "meta" | "link" | "title" | "noscript" | "template" => {
             Display::None
         }
+        "slot" => Display::Contents,
         "dialog" => {
             if slot.attr("open").is_some() || slot.popover_open {
                 Display::Block
@@ -234,6 +241,7 @@ fn resolve_font_size(tag: &str, parent_font_size: f32) -> f32 {
         "h6" => parent_font_size * 0.67,
         "small" | "sub" | "sup" => parent_font_size / 1.2,
         "big" => parent_font_size * 1.2,
+        "button" | "input" | "select" => 13.333_333,
         _ => parent_font_size,
     }
 }
@@ -262,7 +270,7 @@ fn input_box_defaults(slot: &NodeSlot) -> UaBoxDefaults {
     if input_type_is(slot, &["button", "submit", "reset"]) {
         return UaBoxDefaults {
             padding: edges(1.0, 6.0, 1.0, 6.0),
-            border_width: 2.0,
+            border_width: 1.0,
             border_color: Some(CONTROL_BORDER),
             background: Some(BUTTON_BG),
             ..UaBoxDefaults::ZERO
@@ -365,7 +373,7 @@ fn resolve_box_defaults(tag: &str, slot: &NodeSlot, font_size: f32, is_rtl: bool
         },
         "button" => UaBoxDefaults {
             padding: edges(1.0, 6.0, 1.0, 6.0),
-            border_width: 2.0,
+            border_width: 1.0,
             border_color: Some(CONTROL_BORDER),
             background: Some(BUTTON_BG),
             ..UaBoxDefaults::ZERO
@@ -398,6 +406,30 @@ pub(super) fn ua_default_style_in_dom(
     ua_default_style(tag, slot, parent_style, nested_list)
 }
 
+fn resolve_ua_color_and_decoration(tag: &str, slot: &NodeSlot) -> (TextDecoration, Option<Color>) {
+    let is_link = tag == "a" && slot.attr("href").is_some();
+    let text_decoration = if is_link {
+        TextDecoration {
+            line: TextDecorationLine {
+                underline: true,
+                ..TextDecorationLine::default()
+            },
+            ..TextDecoration::default()
+        }
+    } else {
+        TextDecoration::default()
+    };
+    let is_disabled_button = tag == "button" && slot.attr("disabled").is_some();
+    let color = if is_link {
+        Some(LINK_COLOR)
+    } else if is_disabled_button {
+        Some(DISABLED_CONTROL_COLOR)
+    } else {
+        None
+    };
+    (text_decoration, color)
+}
+
 pub(super) fn ua_default_style(
     tag: &str,
     slot: &NodeSlot,
@@ -416,19 +448,7 @@ pub(super) fn ua_default_style(
         "i" | "em" | "cite" | "var" | "dfn" | "address" => true,
         _ => parent_style.font_italic,
     };
-    let is_link = tag == "a" && slot.attr("href").is_some();
-    let text_decoration = if is_link {
-        TextDecoration {
-            line: TextDecorationLine {
-                underline: true,
-                ..TextDecorationLine::default()
-            },
-            ..TextDecoration::default()
-        }
-    } else {
-        TextDecoration::default()
-    };
-    let color = if is_link { Some(LINK_COLOR) } else { None };
+    let (text_decoration, color) = resolve_ua_color_and_decoration(tag, slot);
     let text_align = match tag {
         "center" | "th" | "caption" | "button" => TextAlign::Center,
         "table" => TextAlign::Start,
@@ -454,6 +474,13 @@ pub(super) fn ua_default_style(
     } else {
         BorderSides::default()
     };
+    let is_radio_or_check = tag == "input" && input_type_is(slot, &["radio", "checkbox"]);
+    let vertical_align = match tag {
+        "sup" => crate::css::VerticalAlign::Super,
+        "sub" => crate::css::VerticalAlign::Sub,
+        _ if is_radio_or_check => crate::css::VerticalAlign::Middle,
+        _ => crate::css::VerticalAlign::Baseline,
+    };
     (
         ComputedStyle {
             display,
@@ -478,6 +505,7 @@ pub(super) fn ua_default_style(
             color,
             text_decoration,
             text_align,
+            vertical_align,
             font_size,
             font_family,
             font_weight,
@@ -625,6 +653,15 @@ mod tests {
         assert_close(ua_style("big", &[]).font_size, 16.0 * 1.2);
         assert_close(ua_style("sub", &[]).font_size, 16.0 / 1.2);
         assert_close(ua_style("sup", &[]).font_size, 16.0 / 1.2);
+        assert_eq!(
+            ua_style("sub", &[]).vertical_align,
+            crate::css::VerticalAlign::Sub
+        );
+        assert_eq!(
+            ua_style("sup", &[]).vertical_align,
+            crate::css::VerticalAlign::Super
+        );
+        assert_eq!(ua_style("slot", &[]).display, Display::Contents);
     }
 
     #[test]
@@ -653,7 +690,8 @@ mod tests {
 
         let btn = ua_style("button", &[]);
         assert_eq!(btn.padding, edges(1.0, 6.0, 1.0, 6.0));
-        assert_close(btn.border_width, 2.0);
+        assert_close(btn.border_width, 1.0);
+        assert_close(btn.font_size, 13.333_333);
         assert!(btn.border_box_sizing);
 
         let text_input = ua_style("input", &[("type", "text")]);

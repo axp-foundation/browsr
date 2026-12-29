@@ -377,25 +377,22 @@ fn lookup_wave1_background_and_effect_props(
     }
 }
 
+fn opt_spacing(v: f32) -> String {
+    if v.abs() < 1e-4 {
+        "normal".to_owned()
+    } else {
+        format_px(v)
+    }
+}
+
 fn lookup_wave1_text_props(s: &ComputedStyle, push: &mut impl FnMut(&str, String)) {
-    push("line-height", s.line_height.to_css_string());
+    push(
+        "line-height",
+        s.line_height.to_computed_css_string(s.font_size),
+    );
     push("text-align", s.text_align.as_str().to_owned());
-    push(
-        "letter-spacing",
-        if s.letter_spacing.abs() < 1e-4 {
-            "normal".to_owned()
-        } else {
-            format_px(s.letter_spacing)
-        },
-    );
-    push(
-        "word-spacing",
-        if s.word_spacing.abs() < 1e-4 {
-            "normal".to_owned()
-        } else {
-            format_px(s.word_spacing)
-        },
-    );
+    push("letter-spacing", opt_spacing(s.letter_spacing));
+    push("word-spacing", opt_spacing(s.word_spacing));
     push("text-indent", format_length(s.text_indent));
     push("text-decoration", s.text_decoration.to_css_string());
     push(

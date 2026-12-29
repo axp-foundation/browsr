@@ -4,8 +4,8 @@ use crate::dom::{NO_NODE, NodeKind, NodeSlot, SlabDom};
 
 use super::has_index::{is_shadow_boundary, matches_has_forward_indexed};
 use super::intern::{
-    CssInterner, ElementAtomCache, InternedCompound, InternedPseudoClass, InternedRelativeSelector,
-    InternedSelector,
+    CssAtom, CssInterner, ElementAtomCache, InternedCompound, InternedPseudoClass,
+    InternedRelativeSelector, InternedSelector,
 };
 use super::selector::{Combinator, MAX_SELECTOR_DEPTH};
 use super::selector_match::{
@@ -488,7 +488,7 @@ fn simple_pseudo_matches(
             dom.layer_kind(slot.slot_index) == Some(crate::dom_top_layer::LayerKind::Modal)
         }
         InternedPseudoClass::Link => is_link_element(slot),
-        InternedPseudoClass::Visited => false,
+        InternedPseudoClass::Visited | InternedPseudoClass::Host => false,
         InternedPseudoClass::Is(_)
         | InternedPseudoClass::Where(_)
         | InternedPseudoClass::Not(_)
@@ -654,4 +654,127 @@ fn has_descendant_indexed(
         }
     }
     false
+}
+
+pub(super) fn is_descendant_of_slot(dom: &SlabDom, slot_idx: u32, ancestor: u32) -> bool {
+    let mut cur = dom.get(slot_idx).map_or(NO_NODE, |s| s.parent);
+    let mut steps = 0usize;
+    while cur != NO_NODE && steps <= 256 {
+        if cur == ancestor {
+            return true;
+        }
+        cur = dom.get(cur).map_or(NO_NODE, |s| s.parent);
+        steps += 1;
+    }
+    false
+}
+
+pub(super) fn selector_matches_shadow_host(
+    slot: &NodeSlot,
+    sel: &InternedSelector,
+    el_tag: Option<CssAtom>,
+    el_id: Option<CssAtom>,
+    interner: &CssInterner,
+) -> bool {
+    let subj = &sel.subject;
+    if !sel.links.is_empty() || subj.never_match {
+        return false;
+    }
+    if !subj
+        .pseudos
+        .iter()
+        .any(|p| matches!(p, InternedPseudoClass::Host))
+    {
+        return false;
+    }
+    if subj.tag.is_some_and(|t| el_tag != Some(t)) {
+        return false;
+    }
+    if subj.id.is_some_and(|i| el_id != Some(i)) {
+        return false;
+    }
+    if !subj.classes.is_empty() {
+        let class_attr = slot.attr("class").unwrap_or("");
+        if !subj.classes.iter().all(|c| {
+            let Some(name) = interner.resolve(*c) else {
+                return false;
+            };
+            class_attr.split_ascii_whitespace().any(|tok| tok == name)
+        }) {
+            return false;
+        }
+    }
+    subj.attrs
+        .iter()
+        .all(|a| super::selector_match::attr_matches(slot, a))
+}
+
+pub(super) enum ShadowRuleAction {
+    Proceed,
+    Skip,
+    MatchHost,
+}
+
+pub(super) fn check_shadow_rule_scope(
+    dom: &SlabDom,
+    slot: &NodeSlot,
+    sr_slot: u32,
+    sel: &InternedSelector,
+    el_tag: Option<CssAtom>,
+    el_id: Option<CssAtom>,
+    interner: &CssInterner,
+) -> ShadowRuleAction {
+    let slot_idx = slot.slot_index;
+    let is_host = dom
+        .get(sr_slot)
+        .is_some_and(|sr| sr.shadow_host == Some(slot_idx));
+    if is_host {
+        if selector_matches_shadow_host(slot, sel, el_tag, el_id, interner) {
+            ShadowRuleAction::MatchHost
+        } else {
+            ShadowRuleAction::Skip
+        }
+    } else if is_descendant_of_slot(dom, slot_idx, sr_slot) {
+        ShadowRuleAction::Proceed
+    } else {
+        ShadowRuleAction::Skip
+    }
+}
+
+pub(super) fn partition_rule_decls(
+    rules: &[super::types::StyleRule],
+    scratch: &mut super::cascade::CascadeScratch,
+    include_starting: bool,
+) -> (bool, bool) {
+    scratch.normal_sheet.clear();
+    scratch.important_sheet.clear();
+    let mut has_starting = false;
+    let mut has_custom_sheet = false;
+    for &(rule_idx, scope_proximity) in &scratch.matched_rules {
+        let Some(rule) = rules.get(rule_idx) else {
+            continue;
+        };
+        if rule.selector.pseudo_element.is_some() {
+            continue;
+        }
+        if rule.is_starting_style {
+            has_starting = true;
+            if !include_starting {
+                continue;
+            }
+        }
+        has_custom_sheet |= rule.has_custom_decls;
+        let n_key = super::cascade::normal_sort_key(rule, scope_proximity);
+        let i_key = super::cascade::important_sort_key(rule, scope_proximity);
+        for (decl_idx, decl) in rule.declarations.iter().enumerate() {
+            if decl.important {
+                scratch.important_sheet.push((i_key, rule_idx, decl_idx));
+            } else {
+                scratch.normal_sheet.push((n_key, rule_idx, decl_idx));
+            }
+        }
+    }
+    scratch.normal_sheet.sort_by_key(|(key, _, _)| *key);
+    scratch.important_sheet.sort_by_key(|(key, _, _)| *key);
+    (has_starting, has_custom_sheet)
 }

@@ -173,6 +173,9 @@ fn emit_style_rule(
                 if decls.is_empty() {
                     continue;
                 }
+                let has_custom_decls = decls
+                    .iter()
+                    .any(|d| d.flags.has(super::types::DeclFlags::IS_CUSTOM));
                 let decls: Arc<[Declaration]> = Arc::from(decls);
                 let scoped = rule_ctx
                     .scope
@@ -183,9 +186,11 @@ fn emit_style_rule(
                     ctx.out.push(StyleRule {
                         selector: Arc::new(selector),
                         declarations: Arc::clone(&decls),
+                        has_custom_decls,
                         layer_rank: rule_ctx.layer_rank,
                         container_query: rule_ctx.container_query.clone(),
                         scope: rule_ctx.scope.clone(),
+                        shadow_root: None,
                         is_starting_style: rule_ctx.is_starting_style,
                         order: *ctx.next_order,
                     });
@@ -367,13 +372,17 @@ pub(super) fn parse_declaration_list_pooled(
                 }
                 continue;
             }
-            decls.push(super::cascade_decl::build_declaration(
+            let mut decl = super::cascade_decl::build_declaration(
                 property,
                 value,
                 normalized_value,
                 important,
                 has_var,
-            ));
+            );
+            if has_var {
+                decl.var_template = Some(super::custom_props::parse_var_template(&decl.value));
+            }
+            decls.push(decl);
         }
     }
     decls

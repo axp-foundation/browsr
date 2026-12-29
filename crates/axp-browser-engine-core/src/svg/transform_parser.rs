@@ -139,6 +139,48 @@ fn parse_align_factors(align: &str) -> (f32, f32) {
     (ax, ay)
 }
 
+/// Parse an SVG length presentation attribute (e.g. `"24"`, `"16px"`, `"1em"`, `"1.5rem"`)
+/// into CSS pixels using the element's `font_size` and document `root_font_size`.
+///
+/// Returns `None` for percentages, `auto`, invalid strings, negative values, or non-finite values.
+#[must_use]
+pub fn parse_svg_length_px(raw: Option<&str>, font_size: f32, root_font_size: f32) -> Option<f32> {
+    let s = raw?.trim();
+    if s.is_empty() || s.ends_with('%') {
+        return None;
+    }
+    let split = s
+        .find(|c: char| !(c.is_ascii_digit() || c == '.' || c == '+' || c == '-'))
+        .unwrap_or(s.len());
+    let num_str = &s[..split];
+    let unit = s[split..].trim().to_ascii_lowercase();
+    let val = num_str.parse::<f32>().ok().filter(|v| v.is_finite())?;
+    let fs = if font_size.is_finite() && font_size > 0.0 {
+        font_size
+    } else {
+        16.0
+    };
+    let rfs = if root_font_size.is_finite() && root_font_size > 0.0 {
+        root_font_size
+    } else {
+        16.0
+    };
+    let px = match unit.as_str() {
+        "" | "px" => val,
+        "em" => val * fs,
+        "rem" => val * rfs,
+        "ex" | "ch" => val * fs * 0.5,
+        "pt" => val * (96.0 / 72.0),
+        "pc" => val * 16.0,
+        "in" => val * 96.0,
+        "cm" => val * (96.0 / 2.54),
+        "mm" => val * (96.0 / 25.4),
+        "q" => val * (96.0 / 101.6),
+        _ => return None,
+    };
+    (px.is_finite() && px >= 0.0).then_some(px)
+}
+
 /// Parse a whitespace- or comma-separated list of finite `f32` values.
 pub(super) fn parse_number_list(raw: &str) -> Vec<f32> {
     raw.split(|c: char| c.is_ascii_whitespace() || c == ',')

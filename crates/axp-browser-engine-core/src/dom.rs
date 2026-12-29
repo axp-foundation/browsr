@@ -1,14 +1,11 @@
 //! Generational slab DOM and `64 KiB` chunked `html5ever` `TreeSink`.
 
-use std::borrow::Cow;
-use std::cell::RefCell;
-
 use html5ever::{parse_document, tendril::TendrilSink};
-use markup5ever::interface::tree_builder::{ElementFlags, NodeOrText, QuirksMode, TreeSink};
-use markup5ever::{Attribute, LocalName, Namespace, QualName};
+use markup5ever::interface::tree_builder::QuirksMode;
 use tendril::StrTendril;
 
 pub use crate::dom_offsets::{utf8_to_utf16_offset, utf16_to_utf8_offset};
+pub(crate) use crate::dom_tree_sink::{DomHandle, SlabDomSink};
 
 /// Chunk size fed incrementally into `html5ever` (`64 KiB`).
 pub const HTML_CHUNK_BYTES: usize = 64 * 1024;
@@ -179,7 +176,7 @@ pub struct SlabDom {
     pub(crate) free_list: Vec<u32>,
     document_slot: u32,
     pub(crate) live_count: usize,
-    quirks_mode: QuirksMode,
+    pub(crate) quirks_mode: QuirksMode,
     pub(crate) mutation_epoch: u64,
     pub(crate) structure_epoch: u64,
     pub(crate) form_named_epoch: u64,
@@ -191,6 +188,7 @@ pub struct SlabDom {
     pub(crate) style_dirty: crate::dom_style_dirty::StyleDirtyLog,
     pub(crate) has_utf8_bom: bool,
     pub(crate) index_tracker: crate::dom_ops::DomIndexTracker,
+    pub(crate) named_tracker: crate::js::window_named_index::WindowNamedTracker,
     pub(crate) css_imports: Option<Box<crate::css::CssImportStore>>,
     pub(crate) readiness: crate::dom_readiness::DocumentReadiness,
     pub(crate) scrolls: crate::dom_scroll::ElementScrolls,
@@ -229,6 +227,7 @@ impl SlabDom {
             style_dirty: crate::dom_style_dirty::StyleDirtyLog::new(),
             has_utf8_bom: false,
             index_tracker: crate::dom_ops::DomIndexTracker::default(),
+            named_tracker: crate::js::window_named_index::WindowNamedTracker::default(),
             css_imports: None,
             readiness: crate::dom_readiness::DocumentReadiness::default(),
             scrolls: crate::dom_scroll::ElementScrolls::default(),
@@ -404,10 +403,12 @@ impl SlabDom {
         }
         self.note_child_inserted_for_style(parent, child);
         self.note_child_form_named_change(child);
+        let prev_last_el = self.last_real_element_child(parent);
         let Some(parent_slot) = self.slots.get_mut(parent as usize).and_then(Option::as_mut) else {
             return;
         };
-        let clamped = pos.min(parent_slot.children.len());
+        let old_len = parent_slot.children.len();
+        let clamped = pos.min(old_len);
         let prev = clamped
             .checked_sub(1)
             .and_then(|i| parent_slot.children.get(i).copied())
@@ -430,8 +431,10 @@ impl SlabDom {
         }
         self.set_links(child, parent, prev, next);
         self.mark_style_dirty(child);
-        if prev != NO_NODE || next != NO_NODE {
-            self.mark_style_dirty(parent);
+        if clamped == old_len {
+            self.mark_child_list_tail_dirty(parent, old_len, prev_last_el);
+        } else {
+            self.mark_child_list_middle_dirty(parent, clamped);
         }
         if self.is_watched() {
             self.note_children_added(parent, &[child], (prev, next));
@@ -447,24 +450,44 @@ impl SlabDom {
             return;
         }
         self.unlink_siblings(prev, next);
-        if parent != NO_NODE
-            && let Some(parent_slot) = self.slots.get_mut(parent as usize).and_then(Option::as_mut)
-        {
-            if parent_slot.children.last() == Some(&child) {
-                parent_slot.children.pop();
-            } else if prev == NO_NODE && parent_slot.children.first() == Some(&child) {
-                parent_slot.children.remove(0);
-            } else if let Some(pos) = parent_slot.children.iter().position(|&c| c == child) {
-                parent_slot.children.remove(pos);
-            }
-            self.mutation_epoch = self.mutation_epoch.wrapping_add(1);
-            self.structure_epoch = self.structure_epoch.wrapping_add(1);
-            self.mark_style_dirty(parent);
-            self.note_child_detached_for_style(parent, child);
-            self.note_subtree_removed_for_index(parent, child);
-            self.note_child_form_named_change(child);
-            if self.is_watched() {
-                self.note_children_removed(parent, &[child], (prev, next));
+        if parent != NO_NODE {
+            let prev_last_el = self.last_real_element_child(parent);
+            let removed = self
+                .slots
+                .get_mut(parent as usize)
+                .and_then(Option::as_mut)
+                .map(|parent_slot| {
+                    let old_len = parent_slot.children.len();
+                    if parent_slot.children.last() == Some(&child) {
+                        parent_slot.children.pop();
+                        Some((old_len.saturating_sub(1), true))
+                    } else if prev == NO_NODE && parent_slot.children.first() == Some(&child) {
+                        parent_slot.children.remove(0);
+                        Some((0, old_len == 1))
+                    } else if let Some(pos) = parent_slot.children.iter().position(|&c| c == child)
+                    {
+                        parent_slot.children.remove(pos);
+                        Some((pos, pos + 1 == old_len))
+                    } else {
+                        None
+                    }
+                });
+            if let Some(removed_info) = removed {
+                self.mutation_epoch = self.mutation_epoch.wrapping_add(1);
+                self.structure_epoch = self.structure_epoch.wrapping_add(1);
+                match removed_info {
+                    Some((pos, true)) => {
+                        self.mark_child_list_tail_dirty(parent, pos, prev_last_el);
+                    }
+                    Some((pos, false)) => self.mark_child_list_middle_dirty(parent, pos),
+                    None => self.mark_child_list_dirty(parent),
+                }
+                self.note_child_detached_for_style(parent, child);
+                self.note_subtree_removed_for_index(parent, child);
+                self.note_child_form_named_change(child);
+                if self.is_watched() {
+                    self.note_children_removed(parent, &[child], (prev, next));
+                }
             }
         }
         self.set_links(child, NO_NODE, NO_NODE, NO_NODE);
@@ -498,213 +521,6 @@ pub fn parse_html_chunked(html: &str) -> SlabDom {
     }
     parser.finish();
     dom
-}
-
-#[derive(Clone, Debug)]
-pub(crate) struct DomHandle {
-    pub(crate) slot: u32,
-    qual_name: QualName,
-}
-
-impl DomHandle {
-    pub(crate) fn new(slot: u32, qual_name: QualName) -> Self {
-        Self { slot, qual_name }
-    }
-}
-
-fn empty_qual_name() -> QualName {
-    QualName::new(None, Namespace::default(), LocalName::from(""))
-}
-
-pub(crate) struct SlabDomSink<'a> {
-    dom: RefCell<&'a mut SlabDom>,
-    document: DomHandle,
-    is_fragment: bool,
-}
-
-impl<'a> SlabDomSink<'a> {
-    pub(crate) fn for_document(dom: &'a mut SlabDom) -> Self {
-        let doc_slot = dom.document_slot();
-        Self {
-            dom: RefCell::new(dom),
-            document: DomHandle::new(doc_slot, empty_qual_name()),
-            is_fragment: false,
-        }
-    }
-
-    pub(crate) fn for_fragment(dom: &'a mut SlabDom, frag_root: u32) -> Self {
-        Self {
-            dom: RefCell::new(dom),
-            document: DomHandle::new(frag_root, empty_qual_name()),
-            is_fragment: true,
-        }
-    }
-}
-
-fn convert_attrs(attrs: Vec<Attribute>) -> Vec<(String, String)> {
-    attrs
-        .into_iter()
-        .map(|attr| {
-            (
-                AsRef::<str>::as_ref(&attr.name.local).to_ascii_lowercase(),
-                attr.value.to_string(),
-            )
-        })
-        .collect()
-}
-
-impl TreeSink for SlabDomSink<'_> {
-    type Handle = DomHandle;
-    type Output = ();
-    type ElemName<'b>
-        = &'b QualName
-    where
-        Self: 'b;
-
-    fn finish(self) -> Self::Output {}
-
-    fn parse_error(&self, _msg: Cow<'static, str>) {}
-
-    fn get_document(&self) -> Self::Handle {
-        self.document.clone()
-    }
-
-    fn elem_name<'a>(&'a self, target: &'a Self::Handle) -> Self::ElemName<'a> {
-        &target.qual_name
-    }
-
-    fn create_element(
-        &self,
-        name: QualName,
-        attrs: Vec<Attribute>,
-        _flags: ElementFlags,
-    ) -> Self::Handle {
-        let tag = AsRef::<str>::as_ref(&name.local).to_ascii_lowercase();
-        let slot = self
-            .dom
-            .borrow_mut()
-            .alloc_slot(NodeKind::Element { tag }, convert_attrs(attrs));
-        DomHandle {
-            slot,
-            qual_name: name,
-        }
-    }
-
-    fn create_comment(&self, text: StrTendril) -> Self::Handle {
-        let slot = self
-            .dom
-            .borrow_mut()
-            .alloc_slot(NodeKind::Comment(text.to_string()), Vec::new());
-        DomHandle {
-            slot,
-            qual_name: empty_qual_name(),
-        }
-    }
-
-    fn create_pi(&self, target: StrTendril, data: StrTendril) -> Self::Handle {
-        let kind = NodeKind::ProcessingInstruction {
-            target: target.to_string(),
-            data: data.to_string(),
-        };
-        let slot = self.dom.borrow_mut().alloc_slot(kind, Vec::new());
-        DomHandle {
-            slot,
-            qual_name: empty_qual_name(),
-        }
-    }
-
-    fn append(&self, parent: &Self::Handle, child: NodeOrText<Self::Handle>) {
-        let mut dom = self.dom.borrow_mut();
-        match child {
-            NodeOrText::AppendNode(handle) => dom.append_child(parent.slot, handle.slot),
-            NodeOrText::AppendText(text) => {
-                if let Some(last) = dom
-                    .get(parent.slot)
-                    .and_then(|p| p.children.last().copied())
-                    && let Some(slot) = dom.get_mut(last)
-                    && let NodeKind::Text(existing) = &mut slot.kind
-                {
-                    existing.push_str(&text);
-                } else {
-                    let slot = dom.alloc_slot(NodeKind::Text(text.to_string()), Vec::new());
-                    dom.append_child(parent.slot, slot);
-                }
-            }
-        }
-    }
-
-    fn append_based_on_parent_node(
-        &self,
-        element: &Self::Handle,
-        prev_element: &Self::Handle,
-        child: NodeOrText<Self::Handle>,
-    ) {
-        let has_parent = self
-            .dom
-            .borrow()
-            .get(element.slot)
-            .is_some_and(|s| s.parent != NO_NODE);
-        if has_parent {
-            self.append_before_sibling(element, child);
-        } else {
-            self.append(prev_element, child);
-        }
-    }
-
-    fn append_doctype_to_document(
-        &self,
-        name: StrTendril,
-        public_id: StrTendril,
-        system_id: StrTendril,
-    ) {
-        if !self.is_fragment {
-            self.dom
-                .borrow_mut()
-                .append_doctype(&name, &public_id, &system_id);
-        }
-    }
-
-    fn get_template_contents(&self, target: &Self::Handle) -> Self::Handle {
-        target.clone()
-    }
-
-    fn same_node(&self, x: &Self::Handle, y: &Self::Handle) -> bool {
-        x.slot == y.slot
-    }
-
-    fn set_quirks_mode(&self, mode: QuirksMode) {
-        if self.is_fragment {
-            return;
-        }
-        let mut dom = self.dom.borrow_mut();
-        dom.quirks_mode = mode;
-        dom.bump_mutation_epoch();
-    }
-
-    fn append_before_sibling(&self, sibling: &Self::Handle, new_node: NodeOrText<Self::Handle>) {
-        self.dom
-            .borrow_mut()
-            .insert_before_sibling(sibling.slot, new_node);
-    }
-
-    fn add_attrs_if_missing(&self, target: &Self::Handle, attrs: Vec<Attribute>) {
-        self.dom
-            .borrow_mut()
-            .add_attrs_if_missing_slot(target.slot, convert_attrs(attrs));
-    }
-
-    fn remove_from_parent(&self, target: &Self::Handle) {
-        self.dom.borrow_mut().detach(target.slot);
-    }
-    fn reparent_children(&self, node: &Self::Handle, new_parent: &Self::Handle) {
-        let mut dom = self.dom.borrow_mut();
-        let children = dom
-            .get(node.slot)
-            .map_or_else(Vec::new, |slot| slot.children.clone());
-        for child in children {
-            dom.append_child(new_parent.slot, child);
-        }
-    }
 }
 
 #[cfg(test)]
@@ -818,5 +634,38 @@ mod tests {
         let html = "<!doctype html><html><body><div><p>one<span>two</span>three</p><!--c--><ul><li>1</li><li>2</li><li>3</li></ul><table><tr><td>cell</td></tr><p>fostered</p></table></div></body></html>";
         let dom = parse_html_chunked(html);
         assert_tree_consistent(&dom);
+    }
+
+    #[test]
+    fn declarative_shadow_root_open_moves_template_contents_and_keeps_light_dom() {
+        let html = "<div id=h22><template shadowrootmode=open><style>:host{color:green}</style>22 <slot></slot></template>slotted</div>";
+        let dom = parse_html_chunked(html);
+        let h22 = dom
+            .iter_slots()
+            .find(|s| s.attr("id") == Some("h22"))
+            .expect("h22 element")
+            .slot_index;
+        let (sr_slot, mode) = dom.shadow_root(h22).expect("shadow root attached");
+        assert_eq!(mode, ShadowMode::Open);
+        let sr = dom.get(sr_slot).expect("shadow root slot");
+        assert_eq!(sr.shadow_host, Some(h22));
+        let sr_children: Vec<_> = sr
+            .children
+            .iter()
+            .map(|&idx| &dom.get(idx).expect("shadow child").kind)
+            .collect();
+        assert_eq!(sr_children.len(), 3);
+        assert!(matches!(sr_children[0], NodeKind::Element { tag } if tag == "style"));
+        assert!(matches!(sr_children[1], NodeKind::Text(t) if t == "22 "));
+        assert!(matches!(sr_children[2], NodeKind::Element { tag } if tag == "slot"));
+        let light_children: Vec<_> = dom
+            .get(h22)
+            .expect("h22 slot")
+            .children
+            .iter()
+            .map(|&idx| &dom.get(idx).expect("light child").kind)
+            .collect();
+        assert_eq!(light_children.len(), 1);
+        assert!(matches!(light_children[0], NodeKind::Text(t) if t == "slotted"));
     }
 }

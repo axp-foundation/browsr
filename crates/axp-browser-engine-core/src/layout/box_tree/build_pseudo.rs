@@ -108,13 +108,13 @@ pub(super) fn alloc_marker_box(
     let text = if let Some(ms) =
         pseudo_styles.and_then(|m| m.get(&(dom_slot, PseudoElementKind::Marker)))
     {
-        content_to_plain_text(&ms.content).unwrap_or_else(|| "\u{2022} ".to_owned())
+        content_to_plain_text(&ms.content).unwrap_or_else(|| "\u{2022}\u{00A0}\u{00A0}".to_owned())
     } else {
         match style.map(|s| &s.list_style_type) {
-            Some(ListStyleType::Circle) => "\u{25E6} ".to_owned(),
-            Some(ListStyleType::Square) => "\u{25AA} ".to_owned(),
+            Some(ListStyleType::Circle) => "\u{25E6}\u{00A0}\u{00A0}".to_owned(),
+            Some(ListStyleType::Square) => "\u{25AA}\u{00A0}\u{00A0}".to_owned(),
             Some(ListStyleType::None) => return None,
-            _ => "\u{2022} ".to_owned(),
+            _ => "\u{2022}\u{00A0}\u{00A0}".to_owned(),
         }
     };
     tree.alloc(LayoutBoxNode {

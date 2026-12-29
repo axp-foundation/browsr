@@ -74,15 +74,31 @@ pub(super) fn append_text_run_advancing_with_fallback(
 
     let mut pen_x = start_x;
     let mut emitted = false;
+    let mut col = 0usize;
+    let tab_space_w = {
+        let sp_gid = meta.map_char(font, ' ');
+        font.glyph_metrics(size, location)
+            .advance_width(sp_gid)
+            .map(f64::from)
+            .filter(|&a| a.is_finite() && a > 0.0)
+            .unwrap_or(fallback_advance)
+    };
     for ch in text.chars().take(MAX_GLYPHS_PER_RUN) {
         if pen_x > max_x {
             break;
         }
         let ch = if ch == '\t' {
-            ' '
+            let spaces = 8 - (col % 8);
+            let tab_w = tab_space_w * 8.0;
+            let rel_x = (pen_x - start_x).max(0.0);
+            let next_stop = ((rel_x / tab_w).floor() + 1.0) * tab_w;
+            pen_x = start_x + next_stop;
+            col += spaces;
+            continue;
         } else if matches!(ch, '\x00'..='\x1F' | '\x7F' | '\u{200B}' | '\u{FEFF}') {
             continue;
         } else {
+            col += 1;
             ch
         };
         let primary_gid = meta.map_char(font, ch);

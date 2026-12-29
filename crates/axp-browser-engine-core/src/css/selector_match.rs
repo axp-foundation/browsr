@@ -465,7 +465,7 @@ fn simple_pseudo_matches(
             dom.layer_kind(slot.slot_index) == Some(crate::dom_top_layer::LayerKind::Modal)
         }
         PseudoClass::Link => is_link_element(slot),
-        PseudoClass::Visited => false,
+        PseudoClass::Visited | PseudoClass::Host => false,
         PseudoClass::Is(_) | PseudoClass::Where(_) | PseudoClass::Not(_) | PseudoClass::Has(_) => {
             false
         }

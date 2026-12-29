@@ -1,16 +1,18 @@
 //! CSS Grid §9.1 absolute-positioning containing block area resolution.
 
-use crate::css::{ComputedStyle, Position, StyleMap};
+use crate::css::{AlignKeyword, Alignment, ComputedStyle, Length, Position, StyleMap};
 use crate::text_shaping::TextDirection;
 
-use super::block_fc::{BoxEdgesResolved, FontContext};
-use super::fc::{ConstraintSpace, Fragment};
+use super::block_fc::{
+    BoxEdgesResolved, FontContext, layout_block_box_with_known_size, resolve_edges,
+};
+use super::fc::{AvailableSize, ConstraintSpace, FloatSpace, Fragment, PlacedChild, SizingMode};
 use super::memo::LayoutMemo;
 use super::positioned_fc::{
     OutOfFlowEntry, is_abs_containing_block, is_fixed_containing_block, layout_out_of_flow_box,
     padding_box_rect,
 };
-use super::tree::BoxTree;
+use super::tree::{BoxId, BoxTree, FormattingContext};
 
 /// Lay out deferred out-of-flow boxes when `style` establishes an absolute containing block,
 /// resolving CSS Grid §9.1 grid-area containing blocks when `grid_info` is present.
@@ -35,6 +37,7 @@ pub(super) fn flush_deferred_oof(
         return;
     }
     let (cb_x, cb_y, cb_w, cb_h) = padding_box_rect(frag.width, frag.height, edges);
+    let default_style = ComputedStyle::default();
     for entry in local_oof {
         let captured = if tree.is_on_top(entry.box_id) {
             false
@@ -50,7 +53,7 @@ pub(super) fn flush_deferred_oof(
                 tree, entry, grid_info, style, styles, cb_x, cb_y, cb_w, cb_h,
             );
             let mut nested_oof = Vec::new();
-            let placed = layout_out_of_flow_box(
+            let mut placed = layout_out_of_flow_box(
                 tree,
                 shifted_entry,
                 area_x,
@@ -63,6 +66,21 @@ pub(super) fn flush_deferred_oof(
                 &mut nested_oof,
                 memo,
             );
+            if grid_info.is_some()
+                && let Some(enode) = tree.get(entry.box_id)
+            {
+                let estyle = tree.node_style(enode, styles, &default_style);
+                align_grid_abspos_if_auto_insets(
+                    &mut placed,
+                    estyle,
+                    style,
+                    area_x,
+                    area_y,
+                    area_w,
+                    area_h,
+                    space,
+                );
+            }
             parent_oof.extend(nested_oof);
             frag.overflow_width = frag
                 .overflow_width
@@ -97,10 +115,12 @@ pub(super) fn resolve_oof_grid_area(
     };
     let default_style = ComputedStyle::default();
     let estyle = tree.node_style(enode, styles, &default_style);
-    let dir = if container_style.direction == Some(TextDirection::Rtl) {
-        taffy::Direction::Rtl
+    let is_vertical = container_style.writing_mode.is_vertical();
+    let is_rtl = container_style.direction == Some(TextDirection::Rtl);
+    let (taffy_row, taffy_col) = if is_vertical {
+        (estyle.grid_column, estyle.grid_row)
     } else {
-        taffy::Direction::Ltr
+        (estyle.grid_row, estyle.grid_column)
     };
     let pad_box = taffy::Rect {
         left: cb_x,
@@ -108,12 +128,31 @@ pub(super) fn resolve_oof_grid_area(
         top: cb_y,
         bottom: cb_y + cb_h,
     };
-    let area = info.resolve_absolute_grid_area(
-        crate::layout::taffy_style::map_grid_placement(estyle.grid_row),
-        crate::layout::taffy_style::map_grid_placement(estyle.grid_column),
-        dir,
+    // Taffy stores grid track positions in un-mirrored LTR coordinates; mirror afterwards.
+    let mut area = info.resolve_absolute_grid_area(
+        crate::layout::taffy_style::map_grid_placement(taffy_row),
+        crate::layout::taffy_style::map_grid_placement(taffy_col),
+        taffy::Direction::Ltr,
         pad_box,
     );
+    let mirror_x = if is_vertical {
+        container_style.writing_mode.is_block_rtl()
+    } else {
+        is_rtl
+    };
+    let mirror_y = is_vertical && is_rtl;
+    if mirror_x {
+        let new_left = cb_x + cb_w - (area.right - cb_x);
+        let new_right = cb_x + cb_w - (area.left - cb_x);
+        area.left = new_left;
+        area.right = new_right;
+    }
+    if mirror_y {
+        let new_top = cb_y + cb_h - (area.bottom - cb_y);
+        let new_bottom = cb_y + cb_h - (area.top - cb_y);
+        area.top = new_top;
+        area.bottom = new_bottom;
+    }
     let mut shifted = entry;
     shifted.static_x -= area.left - cb_x;
     shifted.static_y -= area.top - cb_y;
@@ -124,6 +163,330 @@ pub(super) fn resolve_oof_grid_area(
         (area.bottom - area.top).max(0.0),
         shifted,
     )
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GridPhysicalAlign {
+    Start,
+    Center,
+    End,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn align_grid_abspos_if_auto_insets(
+    placed: &mut PlacedChild,
+    estyle: &ComputedStyle,
+    container_style: &ComputedStyle,
+    area_x: f32,
+    area_y: f32,
+    area_w: f32,
+    area_h: f32,
+    space: ConstraintSpace,
+) {
+    let auto_x = estyle.left == Length::Auto && estyle.right == Length::Auto;
+    let auto_y = estyle.top == Length::Auto && estyle.bottom == Length::Auto;
+    if !auto_x && !auto_y {
+        return;
+    }
+    let area_space = ConstraintSpace {
+        available_width: AvailableSize::Definite(area_w.max(0.0)),
+        available_height: AvailableSize::Definite(area_h.max(0.0)),
+        pct_base_width: Some(area_w.max(0.0)),
+        pct_base_height: Some(area_h.max(0.0)),
+        sizing_mode: SizingMode::FitContent,
+        viewport: space.viewport,
+    };
+    let edges = resolve_edges(estyle, area_space);
+    if auto_x {
+        let align = grid_abspos_axis_align(estyle, container_style, true);
+        placed.x = solve_grid_auto_axis(
+            area_x,
+            area_w,
+            placed.fragment.width,
+            edges.margin[3],
+            edges.margin[1],
+            estyle.margin_auto.left,
+            estyle.margin_auto.right,
+            align,
+            container_style,
+            estyle,
+            true,
+        );
+    }
+    if auto_y {
+        let align = grid_abspos_axis_align(estyle, container_style, false);
+        placed.y = solve_grid_auto_axis(
+            area_y,
+            area_h,
+            placed.fragment.height,
+            edges.margin[0],
+            edges.margin[2],
+            estyle.margin_auto.top,
+            estyle.margin_auto.bottom,
+            align,
+            container_style,
+            estyle,
+            false,
+        );
+    }
+}
+
+fn grid_abspos_axis_align(
+    self_style: &ComputedStyle,
+    cb_style: &ComputedStyle,
+    is_x: bool,
+) -> Alignment {
+    let is_block_axis = cb_style.writing_mode.is_vertical() == is_x;
+    let (self_align, container_align) = if is_block_axis {
+        (self_style.align_self, cb_style.align_items)
+    } else {
+        (self_style.justify_self, cb_style.justify_items)
+    };
+    if self_align.keyword == AlignKeyword::Auto {
+        container_align
+    } else {
+        self_align
+    }
+}
+
+fn axis_dir_reversed(style: &ComputedStyle, is_x: bool) -> bool {
+    let wm = style.writing_mode;
+    let is_rtl = style.direction == Some(TextDirection::Rtl);
+    if is_x {
+        if wm.is_vertical() {
+            wm.is_block_rtl()
+        } else {
+            is_rtl
+        }
+    } else if wm.is_vertical() {
+        wm.is_inline_reversed() != is_rtl
+    } else {
+        false
+    }
+}
+
+fn resolve_grid_physical_align(
+    alignment: Alignment,
+    cb_style: &ComputedStyle,
+    self_style: &ComputedStyle,
+    is_x: bool,
+) -> (GridPhysicalAlign, bool) {
+    let cb_rev = axis_dir_reversed(cb_style, is_x);
+    let self_rev = axis_dir_reversed(self_style, is_x);
+    let safe = alignment.safe == Some(true);
+    let phys = match alignment.keyword {
+        AlignKeyword::Auto
+        | AlignKeyword::Normal
+        | AlignKeyword::Stretch
+        | AlignKeyword::Start
+        | AlignKeyword::FlexStart
+        | AlignKeyword::Baseline
+        | AlignKeyword::SpaceBetween
+        | AlignKeyword::SpaceAround
+        | AlignKeyword::SpaceEvenly => {
+            if cb_rev {
+                GridPhysicalAlign::End
+            } else {
+                GridPhysicalAlign::Start
+            }
+        }
+        AlignKeyword::End | AlignKeyword::FlexEnd | AlignKeyword::LastBaseline => {
+            if cb_rev {
+                GridPhysicalAlign::Start
+            } else {
+                GridPhysicalAlign::End
+            }
+        }
+        AlignKeyword::SelfStart => {
+            if self_rev {
+                GridPhysicalAlign::End
+            } else {
+                GridPhysicalAlign::Start
+            }
+        }
+        AlignKeyword::SelfEnd => {
+            if self_rev {
+                GridPhysicalAlign::Start
+            } else {
+                GridPhysicalAlign::End
+            }
+        }
+        AlignKeyword::Center => GridPhysicalAlign::Center,
+        AlignKeyword::Left => GridPhysicalAlign::Start,
+        AlignKeyword::Right => GridPhysicalAlign::End,
+    };
+    (phys, safe)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn solve_grid_auto_axis(
+    area_origin: f32,
+    area_size: f32,
+    border_box_size: f32,
+    margin_start: f32,
+    margin_end: f32,
+    auto_start: bool,
+    auto_end: bool,
+    align: Alignment,
+    cb_style: &ComputedStyle,
+    self_style: &ComputedStyle,
+    is_x: bool,
+) -> f32 {
+    if auto_start && auto_end {
+        let remaining = (area_size - border_box_size).max(0.0);
+        return area_origin + remaining * 0.5;
+    }
+    if auto_start {
+        return area_origin + area_size - margin_end - border_box_size;
+    }
+    if auto_end {
+        return area_origin + margin_start;
+    }
+    let (phys, safe) = resolve_grid_physical_align(align, cb_style, self_style, is_x);
+    let free = area_size - margin_start - margin_end - border_box_size;
+    if safe && free < 0.0 {
+        return area_origin + margin_start;
+    }
+    let offset = match phys {
+        GridPhysicalAlign::Start => 0.0,
+        GridPhysicalAlign::Center => free * 0.5,
+        GridPhysicalAlign::End => free,
+    };
+    area_origin + margin_start + offset
+}
+
+/// Resolved physical alignment inside an inset-modified containing block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PhysicalAlign {
+    Start,
+    Center,
+    End,
+}
+
+pub(super) fn resolve_axis_align(
+    alignment: Alignment,
+    cb_style: &ComputedStyle,
+    self_style: &ComputedStyle,
+    is_x: bool,
+) -> Option<(PhysicalAlign, bool)> {
+    let cb_rev = axis_dir_reversed(cb_style, is_x);
+    let self_rev = axis_dir_reversed(self_style, is_x);
+    let safe = alignment.safe == Some(true);
+    let phys = match alignment.keyword {
+        AlignKeyword::Auto | AlignKeyword::Normal | AlignKeyword::Stretch => return None,
+        AlignKeyword::Start | AlignKeyword::FlexStart | AlignKeyword::Baseline => {
+            if cb_rev {
+                PhysicalAlign::End
+            } else {
+                PhysicalAlign::Start
+            }
+        }
+        AlignKeyword::End | AlignKeyword::FlexEnd | AlignKeyword::LastBaseline => {
+            if cb_rev {
+                PhysicalAlign::Start
+            } else {
+                PhysicalAlign::End
+            }
+        }
+        AlignKeyword::SelfStart => {
+            if self_rev {
+                PhysicalAlign::End
+            } else {
+                PhysicalAlign::Start
+            }
+        }
+        AlignKeyword::SelfEnd => {
+            if self_rev {
+                PhysicalAlign::Start
+            } else {
+                PhysicalAlign::End
+            }
+        }
+        AlignKeyword::Center => PhysicalAlign::Center,
+        AlignKeyword::Left => PhysicalAlign::Start,
+        AlignKeyword::Right => PhysicalAlign::End,
+        AlignKeyword::SpaceBetween | AlignKeyword::SpaceAround | AlignKeyword::SpaceEvenly => {
+            return None;
+        }
+    };
+    Some((phys, safe))
+}
+
+/// Compute static positions for direct absolutely positioned children of a flex container.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn apply_flex_oof_static_positions(
+    tree: &BoxTree,
+    root_id: BoxId,
+    styles: &StyleMap,
+    edges: BoxEdgesResolved,
+    root_width: f32,
+    root_height: f32,
+    viewport: crate::layout::Viewport,
+    fonts: FontContext<'_>,
+    memo: &mut LayoutMemo,
+    direct_oof: &mut [OutOfFlowEntry],
+) {
+    if direct_oof.is_empty() {
+        return;
+    }
+    let Some(node) = tree.get(root_id) else {
+        return;
+    };
+    if node.formatting_context != FormattingContext::Flex {
+        return;
+    }
+    let default_style = ComputedStyle::default();
+    let pstyle = tree.node_style(node, styles, &default_style);
+    let (cx, cy) = (
+        edges.border[3] + edges.padding[3],
+        edges.border[0] + edges.padding[0],
+    );
+    let (cw, ch) = (
+        (root_width - edges.h_bp()).max(0.0),
+        (root_height - edges.v_bp()).max(0.0),
+    );
+    let abs_space = ConstraintSpace {
+        available_width: AvailableSize::Definite(cw),
+        available_height: AvailableSize::Definite(ch),
+        pct_base_width: Some(cw),
+        pct_base_height: Some(ch),
+        sizing_mode: SizingMode::FitContent,
+        viewport,
+    };
+    for entry in direct_oof {
+        if entry.position != Position::Absolute {
+            continue;
+        }
+        let cs = tree.box_style_of(entry.box_id, styles, &default_style);
+        let (mut floats, mut ignored_oof) = (FloatSpace::new(), Vec::new());
+        let frag = layout_block_box_with_known_size(
+            tree,
+            entry.box_id,
+            styles,
+            abs_space,
+            &mut floats,
+            fonts,
+            None,
+            true,
+            &mut ignored_oof,
+            None,
+            memo,
+        );
+        let margin = resolve_edges(cs, abs_space).margin;
+        let (sx, sy) = crate::layout::taffy_style::compute_flex_abspos_static_pos(
+            pstyle,
+            cs,
+            frag.width,
+            frag.height,
+            margin,
+            cx,
+            cy,
+            cw,
+            ch,
+        );
+        entry.static_x = sx;
+        entry.static_y = sy;
+    }
 }
 
 #[cfg(test)]

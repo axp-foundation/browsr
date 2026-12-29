@@ -27,7 +27,7 @@ rusty_vp9 = { version = "0.3.0", default-features = false }
 voxr = { git = "https://github.com/ml-rust/voxr.git", rev = "c787e35", default-features = false, features = ["realtime", "decode", "audio-out"] }
 sandboxr = { git = "https://github.com/ml-rust/sandboxr.git", rev = "efef8ca", default-features = false, features = ["all-os"] }
 rtcr = { git = "https://github.com/ml-rust/rtcr.git", rev = "a816de7", default-features = false }
-ecmar = { git = "https://github.com/ml-rust/ecmar.git", rev = "4b6e0c9", default-features = false, features = ["jit"] }
+ecmar = { git = "https://github.com/ml-rust/ecmar.git", rev = "a922ac2", default-features = false, features = ["jit"] }
 
 # External dependencies
 accesskit = "0.25.2"

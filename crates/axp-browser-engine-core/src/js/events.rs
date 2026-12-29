@@ -1,11 +1,11 @@
 //! W3C 3-phase DOM event propagation (capture -> target -> bubble) and `contentEditable`.
 
 use std::any::Any;
-use std::collections::HashMap;
 
 use ecmar::{EcmaResult, Handle, HeapKind, HostData, JsValue, Vm};
 
 use crate::js::dom_bridge::{check_string_limit, with_bridge};
+use crate::js::dom_index::FxHashMap;
 use crate::js::ecmar_rt::{
     arg, get_prop, get_vm_data, get_vm_data_mut, js_undef, pin_internal_gc_root, range_error,
     type_error,
@@ -45,7 +45,7 @@ pub(crate) struct ListenerEntry {
 /// GC-traced backing table keeping registered listener callbacks alive across sweeps.
 #[derive(Default)]
 struct ListenerGcRoots {
-    callbacks: HashMap<u64, JsValue>,
+    callbacks: FxHashMap<u64, JsValue>,
 }
 
 impl HostData for ListenerGcRoots {
@@ -68,8 +68,8 @@ impl HostData for ListenerGcRoots {
 #[derive(Default)]
 pub(crate) struct ListenerStore {
     pub(crate) next_id: u64,
-    pub(super) by_handle: HashMap<HandleKey, Vec<ListenerEntry>>,
-    id_to_handle: HashMap<u64, HandleKey>,
+    pub(super) by_handle: FxHashMap<HandleKey, Vec<ListenerEntry>>,
+    id_to_handle: FxHashMap<u64, HandleKey>,
     pub(super) total_count: usize,
     pub(super) capture_count: usize,
     gc_root: Option<Handle>,

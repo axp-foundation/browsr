@@ -2,9 +2,10 @@
 
 use std::sync::Arc;
 
-use crate::css::{ColumnFill, ColumnSpan, ComputedStyle, Length, StyleMap};
+use super::multicol_config::{build_multicol_config, has_break_inside_avoid, has_forced_break};
+use crate::css::{ColumnSpan, ComputedStyle, Length, StyleMap};
 use crate::layout::multicol::{
-    ColumnFlowResult, ColumnItem, MulticolConfig, layout_multicol, resolve_column_geometry,
+    ColumnFlowResult, ColumnItem, layout_multicol, resolve_column_geometry,
 };
 use crate::layout::tree::{InlineElementFragment, InlineRun};
 use crate::text_shaping::TextDirection;
@@ -270,22 +271,24 @@ fn collect_column_items(
                 push_inline_slices(box_id, slices, meta, axes.is_vertical, items, laid_out);
                 return;
             }
-        } else if !frag.children.is_empty()
-            && !axes.is_vertical
-            && can_flatten_block_children(&frag)
-        {
-            flatten_block_children(
-                tree,
-                styles,
-                default_style,
-                frag,
-                meta,
-                axes,
-                col_count,
-                items,
-                laid_out,
-            );
-            return;
+        } else if !frag.children.is_empty() && !axes.is_vertical {
+            let pstyle = tree
+                .get(box_id)
+                .map_or(default_style, |n| tree.node_style(n, styles, default_style));
+            if can_flatten_block_children(&frag, pstyle) {
+                flatten_block_children(
+                    tree,
+                    styles,
+                    default_style,
+                    frag,
+                    meta,
+                    axes,
+                    col_count,
+                    items,
+                    laid_out,
+                );
+                return;
+            }
         }
     }
     let item_h = if axes.is_vertical {
@@ -317,11 +320,19 @@ fn collect_column_items(
     });
 }
 
-fn can_flatten_block_children(frag: &Fragment) -> bool {
-    if !frag.inline_runs.is_empty() || !frag.inline_fragments.is_empty() {
+fn can_flatten_block_children(frag: &Fragment, style: &ComputedStyle) -> bool {
+    let bw = style.border_sides.used_widths();
+    let v_pad = |l: Length| {
+        matches!(l, Length::Px(p) | Length::Percent(p) if p > 0.0)
+            || !matches!(l, Length::Auto | Length::Px(_) | Length::Percent(_))
+    };
+    let has_chrome = bw[0] > 0.0
+        || bw[2] > 0.0
+        || v_pad(style.padding_lengths[0])
+        || v_pad(style.padding_lengths[2]);
+    if has_chrome || !frag.inline_runs.is_empty() || !frag.inline_fragments.is_empty() {
         return false;
     }
-    // Only flatten vertical block stacks (no side-by-side siblings).
     let mut prev_bottom = f32::NEG_INFINITY;
     for child in &frag.children {
         if child.y + 0.5 < prev_bottom {
@@ -743,56 +754,4 @@ fn place_multicol_children(
         });
     }
     (placed_children, overflow_w, overflow_h)
-}
-
-fn rare_kw_matches(style: &ComputedStyle, prop: &str, kws: &[&str]) -> bool {
-    let Some(val) = style.rare.as_deref().and_then(|r| r.get(prop)) else {
-        return false;
-    };
-    let kw = val.trim();
-    kws.iter().any(|k| kw.eq_ignore_ascii_case(k))
-}
-
-fn has_forced_break(style: &ComputedStyle, prop: &str, legacy_prop: &str) -> bool {
-    let main = ["column", "page", "left", "right", "recto", "verso"];
-    rare_kw_matches(style, prop, &main)
-        || rare_kw_matches(style, legacy_prop, &["always", "left", "right"])
-}
-
-fn has_break_inside_avoid(style: &ComputedStyle) -> bool {
-    rare_kw_matches(
-        style,
-        "break-inside",
-        &["avoid", "avoid-column", "avoid-page"],
-    ) || rare_kw_matches(style, "page-break-inside", &["avoid"])
-}
-
-fn build_multicol_config(style: &ComputedStyle, explicit_h: Option<f32>) -> MulticolConfig {
-    let default_gap = if style.font_size.is_finite() && style.font_size > 0.0 {
-        style.font_size
-    } else {
-        16.0
-    };
-    let column_gap = if !style.column_gap_is_normal {
-        style.column_gap
-    } else {
-        let mc_gap = style.multicol.as_deref().and_then(|s| s.column_gap);
-        mc_gap.unwrap_or(default_gap)
-    };
-    match style.multicol.as_deref() {
-        Some(s) => MulticolConfig {
-            column_count: s.column_count,
-            column_width: s.column_width,
-            column_gap,
-            rule_width: s.column_rule.used_width(),
-            rule_visible: s.column_rule.style.is_visible(),
-            balance: s.column_fill == ColumnFill::Balance,
-            max_height: explicit_h,
-        },
-        None => MulticolConfig {
-            column_gap,
-            max_height: explicit_h,
-            ..MulticolConfig::default()
-        },
-    }
 }

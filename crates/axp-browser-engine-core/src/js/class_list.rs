@@ -402,13 +402,23 @@ fn check_and_set_token_attr(
     let Some(node) = dom.get_mut(slot) else {
         return Ok(());
     };
-    let old_val = node.attr(attr).map(str::to_owned);
+    let is_tracked = attr.eq_ignore_ascii_case("class")
+        || attr.eq_ignore_ascii_case("id")
+        || attr.eq_ignore_ascii_case("name")
+        || attr.eq_ignore_ascii_case("form");
+    let old_val = is_tracked
+        .then(|| node.attr(attr).map(str::to_owned))
+        .flatten();
     if joined.is_empty() {
         let _ = node.remove_attr(attr);
-        dom.note_index_attr_change(slot, attr, old_val, None);
-    } else {
+        if is_tracked {
+            dom.note_index_attr_change(slot, attr, old_val, None);
+        }
+    } else if is_tracked {
         node.set_attr(attr, joined.clone());
         dom.note_index_attr_change(slot, attr, old_val, Some(joined));
+    } else {
+        node.set_attr(attr, joined);
     }
     Ok(())
 }

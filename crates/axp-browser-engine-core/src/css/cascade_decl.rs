@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use super::cascade_wide::apply_css_wide_keyword_with_id;
-use super::color_value::{is_color4_property, is_inherited_color_property, record_computed_color};
+use super::color_value::record_computed_color;
 use super::expand::WideKeyword;
 use super::keyframes::apply_animation_declaration;
 use super::longhands::lookup_longhand_id;
@@ -32,9 +32,10 @@ pub(super) struct CascadeOrigins<'a> {
 }
 
 pub(super) use super::cascade_decl_ext::{
-    apply_all_wide_keyword, apply_container_declaration, apply_container_filters,
-    apply_gap_declaration, apply_gap_wide_keyword, apply_intrinsic_wide_keyword, apply_with_vars,
-    inherit_text_decor_props, partition_inline_decls, resolves_first,
+    apply_all_wide_keyword, apply_computed_color_wide_keyword, apply_container_declaration,
+    apply_container_filters, apply_gap_declaration, apply_gap_wide_keyword,
+    apply_intrinsic_wide_keyword, apply_with_vars, inherit_text_decor_props,
+    partition_inline_decls, resolves_first,
 };
 
 /// Apply a cascaded declaration, resolving CSS-wide keywords and the `all` shorthand.
@@ -108,76 +109,6 @@ pub(super) fn apply_cascaded_declaration_with_origins(
     apply_cascaded_declaration_normalized(style, flags, property, raw_value, normalized_value);
 }
 
-fn apply_computed_color_wide_keyword(
-    style: &mut ComputedStyle,
-    origins: &CascadeOrigins<'_>,
-    property: &str,
-    kw: WideKeyword,
-) {
-    if property == "border-color" {
-        for side in [
-            "border-top-color",
-            "border-right-color",
-            "border-bottom-color",
-            "border-left-color",
-        ] {
-            apply_computed_color_wide_keyword(style, origins, side, kw);
-        }
-        return;
-    }
-    let text_decor_initial = match property {
-        "text-emphasis-position" => Some("over"),
-        "text-emphasis-style" => Some("none"),
-        "text-underline-position"
-        | "text-decoration-skip-ink"
-        | "text-align-last"
-        | "dominant-baseline"
-        | "caret-shape"
-        | "user-select" => Some("auto"),
-        "appearance" | "resize" => Some("none"),
-        "transform-box" => Some("view-box"),
-        "text-orientation" => Some("mixed"),
-        "text-emphasis-color" => Some("currentcolor"),
-        other => super::units_font::wave_computed_initial(other),
-    };
-    let is_inherited_extra = super::units_font::is_wave_computed_inherited(property)
-        || (text_decor_initial.is_some()
-            && !super::units_font::is_wave_computed_non_inherited(property));
-    if !is_color4_property(property)
-        && text_decor_initial.is_none()
-        && !matches!(
-            property,
-            "box-shadow"
-                | "text-shadow"
-                | "column-count"
-                | "column-width"
-                | "column-height"
-                | "column-rule-width"
-                | "column-rule-color"
-                | "font-size-adjust"
-                | "font-style"
-                | "font-variation-settings"
-                | "font-width"
-                | "object-view-box"
-                | "perspective-origin"
-        )
-    {
-        return;
-    }
-    let src = match kw {
-        WideKeyword::Inherit => Some(origins.parent),
-        WideKeyword::Revert => Some(origins.prev_layer.unwrap_or(origins.ua)),
-        WideKeyword::Unset if is_inherited_extra || is_inherited_color_property(property) => {
-            Some(origins.parent)
-        }
-        WideKeyword::Initial | WideKeyword::Unset => None,
-    };
-    let init = matches!(kw, WideKeyword::Initial)
-        .then_some(text_decor_initial)
-        .flatten();
-    super::color_value::copy_computed_color_key(style, src, property, init);
-}
-
 fn display_enum_from_canonical(norm: &str) -> super::types::Display {
     use super::types::Display;
     match norm {
@@ -208,6 +139,33 @@ fn display_enum_from_canonical(norm: &str) -> super::types::Display {
         | "run-in ruby" => Display::Inline,
         _ => Display::Block,
     }
+}
+
+/// Return `true` when `s` contains an ASCII container-query length unit (`cqw`, `cqh`, `cqi`,
+/// `cqb`, `cqmin`, or `cqmax`) case-insensitively without allocating.
+pub(super) fn contains_cq_unit(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    if bytes.len() < 3 {
+        return false;
+    }
+    let mut i = 0;
+    while i + 2 < bytes.len() {
+        if bytes[i].eq_ignore_ascii_case(&b'c') && bytes[i + 1].eq_ignore_ascii_case(&b'q') {
+            let tail = &bytes[i + 2..];
+            let next = tail[0].to_ascii_lowercase();
+            if matches!(next, b'w' | b'h' | b'i' | b'b') {
+                return true;
+            }
+            if tail.len() >= 3
+                && (tail[..3].eq_ignore_ascii_case(b"min")
+                    || tail[..3].eq_ignore_ascii_case(b"max"))
+            {
+                return true;
+            }
+        }
+        i += 1;
+    }
+    false
 }
 
 /// Build a [`Declaration`] with pre-resolved longhand id, CSS-wide keyword, and dispatch flags.
@@ -247,6 +205,12 @@ pub(super) fn build_declaration(
         if is_rare_raw_property(prop) {
             bits |= DeclFlags::RARE_USE_RAW;
         }
+        if !has_var && normalized_value.eq_ignore_ascii_case("revert-layer") {
+            bits |= DeclFlags::IS_REVERT_LAYER;
+        }
+        if !has_var && contains_cq_unit(&normalized_value) {
+            bits |= DeclFlags::HAS_CQ_UNIT;
+        }
     }
     let need_longhand =
         !is_custom && !is_shorthand && (!is_core_only || has_var || wide != CssWideKeyword::None);
@@ -261,6 +225,7 @@ pub(super) fn build_declaration(
         normalized_value,
         important,
         has_var,
+        var_template: None,
         wide,
         flags: DeclFlags::from_bits(bits),
         longhand_id,
@@ -316,6 +281,28 @@ pub(super) fn apply_cascaded_declaration_normalized(
             .computed_colors
             .get_or_insert_with(Box::default)
             .insert(property.to_owned(), normalized_value.to_owned());
+    } else if property == "text-combine-upright" {
+        let lower = normalized_value.trim().to_ascii_lowercase();
+        let canonical = if lower == "none" || lower == "all" {
+            Some(lower)
+        } else if lower == "digits" {
+            Some("digits 2".to_owned())
+        } else if let Some(rest) = lower
+            .strip_prefix("digits")
+            .filter(|r| r.starts_with(char::is_whitespace))
+            && let Some(n) = super::units::parse_integer(rest.trim())
+            && (2..=4).contains(&n)
+        {
+            Some(format!("digits {n}"))
+        } else {
+            None
+        };
+        if let Some(val) = canonical {
+            style
+                .computed_colors
+                .get_or_insert_with(Box::default)
+                .insert(property.to_owned(), val);
+        }
     }
     if apply_cascaded_common(style, flags, property, raw_value, normalized_value) {
         return;
@@ -1574,5 +1561,48 @@ mod tests {
                 .and_then(|m| m.get("row-gap")),
             None
         );
+    }
+
+    #[test]
+    fn contains_cq_unit_and_decl_flags() {
+        assert!(super::contains_cq_unit("10cqw"));
+        assert!(super::contains_cq_unit("calc(5CQH + 1px)"));
+        assert!(super::contains_cq_unit("2cqi"));
+        assert!(super::contains_cq_unit("3cqb"));
+        assert!(super::contains_cq_unit("4cqmin"));
+        assert!(super::contains_cq_unit("5CQMAX"));
+        assert!(!super::contains_cq_unit("10px"));
+        assert!(!super::contains_cq_unit("cq"));
+        assert!(!super::contains_cq_unit("cqx"));
+
+        let cq_decl = super::build_declaration(
+            Arc::from("filter"),
+            Arc::from("blur(2cqw)"),
+            Arc::from("blur(2cqw)"),
+            false,
+            false,
+        );
+        assert!(cq_decl.flags.has(super::DeclFlags::HAS_CQ_UNIT));
+        assert!(!cq_decl.flags.has(super::DeclFlags::IS_REVERT_LAYER));
+
+        let rev_decl = super::build_declaration(
+            Arc::from("color"),
+            Arc::from("revert-layer"),
+            Arc::from("revert-layer"),
+            false,
+            false,
+        );
+        assert!(rev_decl.flags.has(super::DeclFlags::IS_REVERT_LAYER));
+        assert!(!rev_decl.flags.has(super::DeclFlags::HAS_CQ_UNIT));
+
+        let plain_decl = super::build_declaration(
+            Arc::from("color"),
+            Arc::from("red"),
+            Arc::from("red"),
+            false,
+            false,
+        );
+        assert!(!plain_decl.flags.has(super::DeclFlags::HAS_CQ_UNIT));
+        assert!(!plain_decl.flags.has(super::DeclFlags::IS_REVERT_LAYER));
     }
 }

@@ -1,12 +1,59 @@
-//! Append-only (compacted) style-dirty log with independent script and paint cursors.
+//! Per-consumer style-dirty sets with independent script and paint state.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::dom::SlabDom;
+use crate::dom::{NO_NODE, SlabDom};
+use crate::js::dom_index::{FxHashMap, FxHashSet};
 
-/// Maximum retained incremental style-dirty entries before older entries are
-/// evicted (forcing lagging readers to perform a full restyle).
-const MAX_DIRTY_LOG_ENTRIES: usize = 2048;
+/// Compact summary of child-list mutations under a single parent slot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ChildListDirty {
+    /// True if a child was inserted or removed before the end of `parent.children`.
+    pub(crate) has_middle_change: bool,
+    /// Number of middle changes recorded (saturated at `2`).
+    pub(crate) middle_changes: u8,
+    /// True if a child was appended or removed at the tail of `parent.children`.
+    pub(crate) tail_changed: bool,
+    /// Minimum child index affected by a child-list mutation.
+    pub(crate) min_index: usize,
+    /// Previous last real-element child captured before the first tail change in this batch.
+    pub(crate) prev_last_element: u32,
+}
+
+impl Default for ChildListDirty {
+    fn default() -> Self {
+        Self {
+            has_middle_change: false,
+            middle_changes: 0,
+            tail_changed: false,
+            min_index: usize::MAX,
+            prev_last_element: NO_NODE,
+        }
+    }
+}
+
+impl ChildListDirty {
+    pub(crate) fn record_tail(&mut self, index: usize, prev_last_element: u32) {
+        if !self.tail_changed {
+            self.tail_changed = true;
+            self.prev_last_element = prev_last_element;
+        }
+        self.min_index = self.min_index.min(index);
+    }
+
+    pub(crate) fn record_middle(&mut self, index: usize) {
+        self.has_middle_change = true;
+        self.middle_changes = self.middle_changes.saturating_add(1).min(2);
+        self.min_index = self.min_index.min(index);
+    }
+
+    pub(crate) fn record_unknown(&mut self) {
+        self.has_middle_change = true;
+        self.middle_changes = 2;
+        self.tail_changed = true;
+        self.min_index = 0;
+    }
+}
 
 /// Unique per-[`SlabDom`] instance identifier.
 ///
@@ -32,23 +79,21 @@ impl Clone for DomInstanceId {
     }
 }
 
-#[derive(Clone, Copy)]
-enum DirtyCursor {
-    Script,
-    Paint,
-}
-
-/// Monotonic changed-nodes log shared by two independent consumers:
-/// - `script_cursor`: used by JS layout/style queries (`doc_layout_cache`).
-/// - `paint_cursor`: used by drawing/host repaints (`frame_state`).
+/// Independent dirty-node sets for two consumers:
+/// - `script_*`: used by JS layout/style queries (`doc_layout_cache`).
+/// - `paint_*`: used by drawing/host repaints (`frame_state`).
+///
+/// Each consumer tracks `self` and `child_list` roots separately with O(1)
+/// deduplication and no bounded log eviction or overflow-induced full restyle.
 #[derive(Debug, Clone)]
 pub(crate) struct StyleDirtyLog {
     style_change_seq: u64,
-    full_restyle_seq: u64,
-    dropped_through_seq: u64,
-    script_cursor: u64,
-    paint_cursor: u64,
-    entries: Vec<(u64, u32)>,
+    script_self: FxHashSet<u32>,
+    script_child_list: FxHashMap<u32, ChildListDirty>,
+    script_full: bool,
+    paint_self: FxHashSet<u32>,
+    paint_child_list: FxHashMap<u32, ChildListDirty>,
+    paint_full: bool,
 }
 
 impl Default for StyleDirtyLog {
@@ -59,15 +104,16 @@ impl Default for StyleDirtyLog {
 
 impl StyleDirtyLog {
     pub(crate) fn new() -> Self {
-        // Start at seq=1 with full_restyle_seq=1 and both cursors at 0 so each
-        // consumer performs an initial full restyle before incremental updates.
+        // Start with both consumers flagged full so each performs an initial
+        // full restyle before incremental updates.
         Self {
             style_change_seq: 1,
-            full_restyle_seq: 1,
-            dropped_through_seq: 0,
-            script_cursor: 0,
-            paint_cursor: 0,
-            entries: Vec::new(),
+            script_self: FxHashSet::default(),
+            script_child_list: FxHashMap::default(),
+            script_full: true,
+            paint_self: FxHashSet::default(),
+            paint_child_list: FxHashMap::default(),
+            paint_full: true,
         }
     }
 
@@ -76,126 +122,173 @@ impl StyleDirtyLog {
     }
 
     pub(crate) fn mark_dirty(&mut self, slot: u32) {
-        // Coalesce consecutive writes to the same slot only if neither cursor
-        // has already consumed the previous entry for that slot.
-        if let Some(&(last_seq, last_slot)) = self.entries.last()
-            && last_slot == slot
-            && self.script_cursor < last_seq
-            && self.paint_cursor < last_seq
-        {
-            return;
+        self.style_change_seq = self.style_change_seq.wrapping_add(1);
+        if !self.script_full {
+            self.script_self.insert(slot);
         }
-        let seq = self.style_change_seq.wrapping_add(1);
-        self.style_change_seq = seq;
-        self.entries.push((seq, slot));
-        if self.entries.len() > MAX_DIRTY_LOG_ENTRIES {
-            self.evict_oldest();
+        if !self.paint_full {
+            self.paint_self.insert(slot);
+        }
+    }
+
+    pub(crate) fn mark_child_list_dirty(&mut self, slot: u32) {
+        self.style_change_seq = self.style_change_seq.wrapping_add(1);
+        if !self.script_full {
+            self.script_child_list
+                .entry(slot)
+                .or_default()
+                .record_unknown();
+        }
+        if !self.paint_full {
+            self.paint_child_list
+                .entry(slot)
+                .or_default()
+                .record_unknown();
+        }
+    }
+
+    pub(crate) fn mark_child_list_tail_dirty(
+        &mut self,
+        slot: u32,
+        index: usize,
+        prev_last_element: u32,
+    ) {
+        self.style_change_seq = self.style_change_seq.wrapping_add(1);
+        if !self.script_full {
+            self.script_child_list
+                .entry(slot)
+                .or_default()
+                .record_tail(index, prev_last_element);
+        }
+        if !self.paint_full {
+            self.paint_child_list
+                .entry(slot)
+                .or_default()
+                .record_tail(index, prev_last_element);
+        }
+    }
+
+    pub(crate) fn mark_child_list_middle_dirty(&mut self, slot: u32, index: usize) {
+        self.style_change_seq = self.style_change_seq.wrapping_add(1);
+        if !self.script_full {
+            self.script_child_list
+                .entry(slot)
+                .or_default()
+                .record_middle(index);
+        }
+        if !self.paint_full {
+            self.paint_child_list
+                .entry(slot)
+                .or_default()
+                .record_middle(index);
         }
     }
 
     pub(crate) fn mark_full_dirty(&mut self) {
-        let seq = self.style_change_seq.wrapping_add(1);
-        self.style_change_seq = seq;
-        self.full_restyle_seq = seq;
-        // Every cursor strictly below `seq` will now run a full restyle anyway,
-        // so retaining earlier incremental entries is unnecessary.
-        self.entries.clear();
+        self.style_change_seq = self.style_change_seq.wrapping_add(1);
+        self.script_full = true;
+        self.script_self.clear();
+        self.script_child_list.clear();
+        self.paint_full = true;
+        self.paint_self.clear();
+        self.paint_child_list.clear();
     }
 
     pub(crate) fn clear_all(&mut self) {
-        self.entries.clear();
-        self.script_cursor = self.style_change_seq;
-        self.paint_cursor = self.style_change_seq;
+        self.script_full = false;
+        self.script_self.clear();
+        self.script_child_list.clear();
+        self.paint_full = false;
+        self.paint_self.clear();
+        self.paint_child_list.clear();
     }
 
     pub(crate) fn take_paint(&mut self) -> (bool, Vec<u32>) {
-        self.take_for_cursor(DirtyCursor::Paint)
+        let (full, self_roots, child_list_roots) = take_consumer_detailed(
+            &mut self.paint_full,
+            &mut self.paint_self,
+            &mut self.paint_child_list,
+        );
+        let child_slots = child_list_roots.into_iter().map(|(s, _)| s).collect();
+        merge_taken(full, self_roots, child_slots)
     }
 
     pub(crate) fn take_script(&mut self) -> (bool, Vec<u32>) {
-        self.take_for_cursor(DirtyCursor::Script)
+        let (full, self_roots, child_list_roots) = self.take_script_split();
+        merge_taken(full, self_roots, child_list_roots)
+    }
+
+    pub(crate) fn take_script_split(&mut self) -> (bool, Vec<u32>, Vec<u32>) {
+        let (full, self_roots, child_list_roots) = self.take_script_detailed();
+        let child_slots = child_list_roots.into_iter().map(|(s, _)| s).collect();
+        (full, self_roots, child_slots)
+    }
+
+    pub(crate) fn take_script_detailed(&mut self) -> (bool, Vec<u32>, Vec<(u32, ChildListDirty)>) {
+        take_consumer_detailed(
+            &mut self.script_full,
+            &mut self.script_self,
+            &mut self.script_child_list,
+        )
     }
 
     pub(crate) fn has_paint_dirty(&self) -> bool {
-        self.paint_cursor != self.style_change_seq
+        self.paint_full || !self.paint_self.is_empty() || !self.paint_child_list.is_empty()
     }
 
     pub(crate) fn has_script_dirty(&self) -> bool {
-        self.script_cursor != self.style_change_seq
+        self.script_full || !self.script_self.is_empty() || !self.script_child_list.is_empty()
     }
 
     pub(crate) fn is_paint_full_dirty(&self) -> bool {
-        self.cursor_needs_full(self.paint_cursor)
+        self.paint_full
     }
 
     #[cfg(test)]
     pub(crate) fn retained_len(&self) -> usize {
-        self.entries.len()
+        self.script_self.len()
+            + self.script_child_list.len()
+            + self.paint_self.len()
+            + self.paint_child_list.len()
     }
+}
 
-    fn cursor_value(&self, cursor: DirtyCursor) -> u64 {
-        match cursor {
-            DirtyCursor::Script => self.script_cursor,
-            DirtyCursor::Paint => self.paint_cursor,
-        }
+fn take_consumer_detailed(
+    full: &mut bool,
+    self_set: &mut FxHashSet<u32>,
+    child_list_map: &mut FxHashMap<u32, ChildListDirty>,
+) -> (bool, Vec<u32>, Vec<(u32, ChildListDirty)>) {
+    if *full {
+        *full = false;
+        self_set.clear();
+        child_list_map.clear();
+        return (true, Vec::new(), Vec::new());
     }
+    let mut self_roots: Vec<u32> = self_set.drain().collect();
+    let mut child_list_roots: Vec<(u32, ChildListDirty)> = child_list_map.drain().collect();
+    if self_roots.len() > 1 {
+        self_roots.sort_unstable();
+    }
+    if child_list_roots.len() > 1 {
+        child_list_roots.sort_unstable_by_key(|&(slot, _)| slot);
+    }
+    (false, self_roots, child_list_roots)
+}
 
-    fn set_cursor_value(&mut self, cursor: DirtyCursor, seq: u64) {
-        match cursor {
-            DirtyCursor::Script => self.script_cursor = seq,
-            DirtyCursor::Paint => self.paint_cursor = seq,
-        }
+fn merge_taken(
+    full: bool,
+    mut self_roots: Vec<u32>,
+    child_list_roots: Vec<u32>,
+) -> (bool, Vec<u32>) {
+    if full {
+        return (true, Vec::new());
     }
-
-    fn cursor_needs_full(&self, cursor_seq: u64) -> bool {
-        cursor_seq < self.full_restyle_seq || cursor_seq < self.dropped_through_seq
+    if !child_list_roots.is_empty() {
+        self_roots.extend(child_list_roots);
+        self_roots.sort_unstable();
+        self_roots.dedup();
     }
-
-    fn take_for_cursor(&mut self, cursor: DirtyCursor) -> (bool, Vec<u32>) {
-        let c = self.cursor_value(cursor);
-        if c == self.style_change_seq {
-            return (false, Vec::new());
-        }
-        let full = self.cursor_needs_full(c);
-        let mut roots = if full {
-            Vec::new()
-        } else {
-            let start = self.entries.partition_point(|&(seq, _)| seq <= c);
-            self.entries[start..]
-                .iter()
-                .map(|&(_, slot)| slot)
-                .collect()
-        };
-        if roots.len() > 1 {
-            roots.sort_unstable();
-            roots.dedup();
-        }
-        self.set_cursor_value(cursor, self.style_change_seq);
-        self.compact();
-        (full, roots)
-    }
-
-    fn compact(&mut self) {
-        let min_cursor = self.script_cursor.min(self.paint_cursor);
-        let drop_count = self.entries.partition_point(|&(seq, _)| seq <= min_cursor);
-        if drop_count == self.entries.len() {
-            self.entries.clear();
-        } else if drop_count > 0 {
-            self.entries.drain(..drop_count);
-        }
-    }
-
-    fn evict_oldest(&mut self) {
-        self.compact();
-        if self.entries.len() <= MAX_DIRTY_LOG_ENTRIES {
-            return;
-        }
-        let excess = self.entries.len() - MAX_DIRTY_LOG_ENTRIES;
-        if let Some(&(last_dropped_seq, _)) = self.entries.get(excess.saturating_sub(1)) {
-            self.dropped_through_seq = self.dropped_through_seq.max(last_dropped_seq);
-        }
-        self.entries.drain(..excess);
-    }
+    (false, self_roots)
 }
 
 impl SlabDom {
@@ -231,9 +324,54 @@ impl SlabDom {
         self.style_dirty.style_change_seq()
     }
 
-    /// Record `slot_index` on the shared style-dirty log for both script and paint readers.
+    /// Record `slot_index` on the shared style-dirty sets when connected to the document.
     pub fn mark_style_dirty(&mut self, slot_index: u32) {
-        self.style_dirty.mark_dirty(slot_index);
+        if self.is_connected(slot_index) {
+            self.style_dirty.mark_dirty(slot_index);
+        }
+    }
+
+    /// Record that connected `slot_index`'s child list changed without mutating its own style.
+    pub fn mark_child_list_dirty(&mut self, slot_index: u32) {
+        if self.is_connected(slot_index) {
+            self.style_dirty.mark_child_list_dirty(slot_index);
+        }
+    }
+
+    /// Record a tail insertion/removal under connected `parent` at `index`.
+    pub(crate) fn mark_child_list_tail_dirty(
+        &mut self,
+        parent: u32,
+        index: usize,
+        prev_last_element: u32,
+    ) {
+        if self.is_connected(parent) {
+            self.style_dirty
+                .mark_child_list_tail_dirty(parent, index, prev_last_element);
+        }
+    }
+
+    /// Record a non-tail insertion/removal under connected `parent` at `index`.
+    pub(crate) fn mark_child_list_middle_dirty(&mut self, parent: u32, index: usize) {
+        if self.is_connected(parent) {
+            self.style_dirty.mark_child_list_middle_dirty(parent, index);
+        }
+    }
+
+    /// Return the last real-element child slot of `parent`, or `NO_NODE` if none exists.
+    pub(crate) fn last_real_element_child(&self, parent: u32) -> u32 {
+        let Some(p) = self.get(parent) else {
+            return NO_NODE;
+        };
+        for &c in p.children.iter().rev() {
+            if self
+                .get(c)
+                .is_some_and(crate::dom::NodeSlot::is_real_element)
+            {
+                return c;
+            }
+        }
+        NO_NODE
     }
 
     /// Force both script and paint readers to perform a full restyle on their next sync.
@@ -241,7 +379,7 @@ impl SlabDom {
         self.style_dirty.mark_full_dirty();
     }
 
-    /// Advance both script and paint cursors to the current sequence and clear retained entries.
+    /// Clear dirty state for both script and paint readers.
     pub fn clear_style_dirty(&mut self) {
         self.style_dirty.clear_all();
     }
@@ -254,6 +392,18 @@ impl SlabDom {
     /// Consume `(full_dirty, dirty_roots)` for the script consumer without disturbing paint state.
     pub fn take_script_style_dirty(&mut self) -> (bool, Vec<u32>) {
         self.style_dirty.take_script()
+    }
+
+    /// Consume `(full_dirty, self_dirty_roots, child_list_dirty_roots)` for the script consumer.
+    pub fn take_script_style_dirty_split(&mut self) -> (bool, Vec<u32>, Vec<u32>) {
+        self.style_dirty.take_script_split()
+    }
+
+    /// Consume `(full_dirty, self_dirty_roots, child_list_dirty_details)` for the script consumer.
+    pub(crate) fn take_script_style_dirty_detailed(
+        &mut self,
+    ) -> (bool, Vec<u32>, Vec<(u32, ChildListDirty)>) {
+        self.style_dirty.take_script_detailed()
     }
 
     /// Return `true` when the paint consumer has unconsumed style changes.
@@ -278,9 +428,10 @@ impl SlabDom {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dom::NodeKind;
 
     #[test]
-    fn script_and_paint_cursors_are_independent_and_compact() {
+    fn script_and_paint_sets_are_independent_and_dedup() {
         let mut log = StyleDirtyLog::new();
         assert!(log.has_script_dirty());
         assert!(log.has_paint_dirty());
@@ -297,9 +448,9 @@ mod tests {
         log.mark_dirty(7);
         assert_eq!(log.take_script(), (false, vec![7, 42]));
         assert_eq!(log.take_script(), (false, Vec::new()));
-        assert!(log.retained_len() >= 2);
+        assert_eq!(log.retained_len(), 0);
 
-        // Paint still sees full restyle; consuming it compacts the log.
+        // Paint still sees full restyle; consuming it clears paint state.
         assert_eq!(log.take_paint(), (true, Vec::new()));
         assert_eq!(log.retained_len(), 0);
         assert!(!log.has_paint_dirty());
@@ -307,27 +458,71 @@ mod tests {
     }
 
     #[test]
-    fn overflow_forces_lagging_cursor_full_while_fast_cursor_stays_incremental() {
+    fn large_write_volume_stays_incremental_and_preserves_both_kinds() {
         let mut log = StyleDirtyLog::new();
         assert_eq!(log.take_script(), (true, Vec::new()));
         assert_eq!(log.take_paint(), (true, Vec::new()));
 
-        // Bulk insert exceeds MAX_DIRTY_LOG_ENTRIES.
-        for slot in 0..(MAX_DIRTY_LOG_ENTRIES as u32 + 50) {
+        let start_seq = log.style_change_seq();
+        for slot in 0..10_500u32 {
             log.mark_dirty(slot);
+            if slot % 2 == 0 {
+                log.mark_child_list_dirty(slot);
+            }
         }
-        // Both readers fell behind the evicted range.
-        assert_eq!(log.take_script(), (true, Vec::new()));
+        // Repeat writes to existing slots deduplicate in O(1) without overflow.
+        for _ in 0..1_000 {
+            log.mark_dirty(10);
+            log.mark_child_list_dirty(10);
+        }
+        assert!(log.style_change_seq() > start_seq + 10_500);
 
-        // Now script reads incrementally after one more change while paint lags.
-        log.mark_dirty(9999);
-        assert_eq!(log.take_script(), (false, vec![9999]));
-        assert_eq!(log.take_paint(), (true, Vec::new()));
+        let (full, self_roots, child_list_roots) = log.take_script_split();
+        assert!(!full, "must not fall back to full restyle on large writes");
+        assert_eq!(self_roots.len(), 10_500);
+        assert_eq!(child_list_roots.len(), 5_250);
+        assert!(self_roots.binary_search(&10).is_ok());
+        assert!(child_list_roots.binary_search(&10).is_ok());
+
+        let (paint_full, paint_roots) = log.take_paint();
+        assert!(!paint_full);
+        assert_eq!(paint_roots.len(), 10_500);
         assert_eq!(log.retained_len(), 0);
     }
 
     #[test]
-    fn coalescing_does_not_hide_repeat_write_after_cursor_read() {
+    fn disconnected_element_writes_add_no_dirty_entries() {
+        let mut dom = SlabDom::new();
+        dom.clear_style_dirty();
+        let seq_before = dom.style_change_seq();
+
+        let detached = dom.alloc_slot(
+            NodeKind::Element {
+                tag: "div".to_owned(),
+            },
+            Vec::new(),
+        );
+        if let Some(node) = dom.get_mut(detached) {
+            node.set_attr("class", "on".to_owned());
+        }
+        dom.mark_style_dirty(detached);
+        dom.mark_child_list_dirty(detached);
+
+        assert!(!dom.has_script_style_dirty());
+        assert!(!dom.has_style_dirty());
+        assert_eq!(dom.style_change_seq(), seq_before);
+        assert_eq!(dom.style_dirty.retained_len(), 0);
+
+        // Inserting into the connected document marks the now-connected nodes.
+        let doc = dom.document_slot();
+        dom.append_child(doc, detached);
+        assert!(dom.has_script_style_dirty());
+        assert!(dom.has_style_dirty());
+        assert!(dom.style_change_seq() > seq_before);
+    }
+
+    #[test]
+    fn repeat_write_after_cursor_read_is_recorded() {
         let mut log = StyleDirtyLog::new();
         assert_eq!(log.take_script(), (true, Vec::new()));
         assert_eq!(log.take_paint(), (true, Vec::new()));

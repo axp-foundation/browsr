@@ -3,7 +3,7 @@
 use axp_browser_ipc::{MAX_NODES_PER_PATCH, WireGeometryScrollDelta};
 
 use crate::css::{
-    BorderRadii, BorderSides, BoxShadow, Color, ComputedStyle, LinearGradient, Outline,
+    BorderRadii, BorderSides, BoxShadow, Color, ComputedStyle, LinearGradient, MaskSpec, Outline,
     TextDecoration, Transform2D,
 };
 use crate::raster::render_boxes_rgba;
@@ -170,6 +170,8 @@ pub struct BoxPaintEffects {
     pub border_radii: BorderRadii,
     /// Parsed 2D `transform` (`translate` / `scale`).
     pub transform: Transform2D,
+    /// Optional CSS `mask-image` specification (retained for pseudo-elements).
+    pub mask_image: Option<Box<MaskSpec>>,
     /// Positioned inline text runs owned by this container box.
     pub inline_runs: Vec<InlineRun>,
     /// Per-line rectangles for inline elements laid out inside this container box.
@@ -198,7 +200,8 @@ impl BoxPaintEffects {
             || style.border_sides.used_widths().iter().any(|&w| w > 0.0)
             || style.outline.is_visible()
             || !style.border_radii.is_zero()
-            || !style.transform.is_identity();
+            || !style.transform.is_identity()
+            || style.mask_image.as_ref().is_some_and(|m| m.has_image());
         has_effects.then(|| {
             let box_shadows = if !style.box_shadows.is_empty() {
                 style.box_shadows.clone()
@@ -212,6 +215,7 @@ impl BoxPaintEffects {
                 outline: style.outline,
                 border_radii: style.border_radii,
                 transform: style.transform,
+                mask_image: style.mask_image.clone(),
                 inline_runs: Vec::new(),
                 inline_fragments: Vec::new(),
             })
@@ -329,6 +333,14 @@ impl LayoutBox {
             .map_or_else(Transform2D::default, |e| e.transform)
     }
 
+    /// Return the optional CSS `mask-image` specification stored on this box.
+    #[must_use]
+    pub fn mask_image(&self) -> Option<&MaskSpec> {
+        self.effects
+            .as_deref()
+            .and_then(|e| e.mask_image.as_deref())
+    }
+
     /// Return positioned inline text runs owned by this container box.
     #[must_use]
     pub fn inline_runs(&self) -> &[InlineRun] {
@@ -421,6 +433,8 @@ pub(crate) struct ScrollArea {
     pub(crate) max: (f32, f32),
     /// Padding box, relative to the border box.
     pub(crate) port: Rect,
+    /// Axes that can scroll at all.
+    pub(crate) axes: (bool, bool),
     /// Width and height of the content.
     pub(crate) content: (f32, f32),
     /// Axes that the user can scroll. Scripts can scroll both.
@@ -467,6 +481,7 @@ impl LayoutTree {
                 && let Ok(box_idx) = u32::try_from(idx)
                 && box_idx != ABSENT_BOX_INDEX
                 && let Some(entry) = by_slot.get_mut(b.slot_index as usize)
+                && *entry == ABSENT_BOX_INDEX
             {
                 *entry = box_idx;
             }
@@ -669,5 +684,62 @@ impl LayoutTree {
     #[must_use]
     pub fn render_rgba(&self, max_width: u32, max_height: u32) -> (u32, u32, Vec<u8>) {
         render_boxes_rgba(&self.boxes, self.viewport, max_width, max_height)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_box(slot_index: u32, width: f32, height: f32, is_pseudo: bool) -> LayoutBox {
+        LayoutBox {
+            slot_index,
+            slot_generation: 0,
+            parent_slot: None,
+            offset_parent_slot: None,
+            bounds: Rect {
+                x: 0.0,
+                y: 0.0,
+                width,
+                height,
+            },
+            clip_rect: None,
+            layer: HitLayer::Normal,
+            z_index: 0,
+            paint_order: 0,
+            visible: true,
+            pointer_events_none: false,
+            is_text: false,
+            is_pseudo,
+            inert_or_disabled: false,
+            is_sensitive: false,
+            is_sticky: false,
+            is_fixed: false,
+            background: None,
+            color: None,
+            border_color: None,
+            border_width: 0.0,
+            border_radius: 0.0,
+            font_size: 16.0,
+            opacity: 1.0,
+            effects: None,
+        }
+    }
+
+    #[test]
+    fn by_slot_keeps_first_non_pseudo_box() {
+        let boxes = vec![
+            test_box(7, 58.68, 50.40, false),
+            test_box(7, 42.68, 18.40, false),
+            test_box(8, 10.0, 10.0, true),
+            test_box(8, 20.0, 20.0, false),
+        ];
+        let tree = LayoutTree::new(Viewport::default(), boxes, 16);
+        let b7 = tree.box_for_slot(7).expect("slot 7 present");
+        assert!((b7.bounds.width - 58.68).abs() < 1e-4);
+        assert!((b7.bounds.height - 50.40).abs() < 1e-4);
+        let b8 = tree.box_for_slot(8).expect("slot 8 present");
+        assert!((b8.bounds.width - 20.0).abs() < 1e-4);
+        assert!((b8.bounds.height - 20.0).abs() < 1e-4);
     }
 }

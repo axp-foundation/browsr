@@ -20,8 +20,8 @@ use crate::layout::{LayoutBox, LayoutTree, Viewport};
 
 use super::border_paint::{ScaledRadii, paint_outline, rounded_rect_path, scale_border_radii};
 use super::control_paint::{
-    effective_border_sides, paint_box_borders, paint_form_control_text, paint_svg_box,
-    paint_video_box,
+    effective_border_sides, paint_box_borders, paint_box_media, paint_form_control_text,
+    paint_summary_disclosure,
 };
 use super::image_paint::{
     apply_clip_path, apply_filters_to_rgba, draw_decoded_image_with_fit, draw_raw_rgba_with_fit,
@@ -248,7 +248,7 @@ pub(super) fn render_scene(
             redact_rects.push(rect);
             continue;
         }
-        if !b.is_text && inline_owned_slots.contains(&b.slot_index) {
+        if !b.is_text && !b.is_pseudo && inline_owned_slots.contains(&b.slot_index) {
             continue;
         }
         for frag in b.inline_fragments() {
@@ -349,7 +349,11 @@ fn paint_single_box(
     scale_min: f32,
     resources: &SceneResources<'_, '_, '_>,
 ) {
-    let style = resources.styles.and_then(|s| s.get(&b.slot_index));
+    let style = if b.is_pseudo {
+        None
+    } else {
+        resources.styles.and_then(|s| s.get(&b.slot_index))
+    };
     let pushed_legacy_clip = if let Some(st) = style
         && let Some(clip) = st.clip_rect
         && matches!(st.position, Position::Absolute | Position::Fixed)
@@ -362,11 +366,14 @@ fn paint_single_box(
     } else {
         false
     };
-    if let Some(st) = style
-        && let Some(ref mask) = st.mask_image
-        && mask.has_image()
+    if let Some(mask) = style
+        .and_then(|st| st.mask_image.as_deref())
+        .or_else(|| b.mask_image())
+        .filter(|m| m.has_image())
     {
-        try_paint_masked_box(ctx, b, st, box_origin, rect, sx, sy, scale_min, resources);
+        try_paint_masked_box(
+            ctx, b, style, mask, box_origin, rect, sx, sy, scale_min, resources,
+        );
         if pushed_legacy_clip {
             ctx.pop_clip();
         }
@@ -621,68 +628,54 @@ pub(super) fn paint_box_background(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn paint_box_media(
+pub(super) fn paint_img_or_alt(
     ctx: &mut RenderContext,
+    slot: &crate::dom::NodeSlot,
     b: &LayoutBox,
     style: Option<&crate::css::ComputedStyle>,
-    rect: KRect,
-    border_sides: &BorderSides,
+    content_rect: KRect,
+    obj_fit: ObjectFit,
+    obj_pos: ObjectPosition,
     scale_min: f32,
-    radii: ScaledRadii,
     resources: &SceneResources<'_, '_, '_>,
 ) {
-    let obj_fit = style.map_or(ObjectFit::Fill, |st| st.object_fit);
-    let obj_pos = style.map_or_else(ObjectPosition::center, |st| st.object_position);
-    let Some(dom) = resources.dom else {
-        return;
-    };
-    let Some(slot) = dom.get(b.slot_index) else {
-        return;
-    };
-    let Some(tag) = slot.tag() else {
-        return;
-    };
-    let [bt, br, bb, bl] = border_sides.used_widths().map(|w| f64::from(w * scale_min));
-    let (pt, pr, pb, pl) = style.map_or((0.0, 0.0, 0.0, 0.0), |st| {
-        (
-            f64::from(st.padding.top.max(0.0) * scale_min),
-            f64::from(st.padding.right.max(0.0) * scale_min),
-            f64::from(st.padding.bottom.max(0.0) * scale_min),
-            f64::from(st.padding.left.max(0.0) * scale_min),
-        )
-    });
-    let content_rect = KRect::new(
-        rect.x0 + bl + pl,
-        rect.y0 + bt + pt,
-        (rect.x1 - br - pr).max(rect.x0 + bl + pl),
-        (rect.y1 - bb - pb).max(rect.y0 + bt + pt),
-    );
-    if tag.eq_ignore_ascii_case("img")
-        && let Some(images) = resources.images
+    if let Some(images) = resources.images
         && let Some(src) = slot.attr("src")
         && let Some(decoded) = images.peek_resolved(resources.base_url, src)
     {
         draw_decoded_image_with_fit(ctx, &decoded, content_rect, obj_fit, obj_pos, b.opacity);
-    } else if tag.eq_ignore_ascii_case("svg") {
-        let svg_color = style.and_then(|st| st.color).or(b.color);
-        paint_svg_box(ctx, dom, b.slot_index, content_rect, svg_color, b.opacity);
-    } else if tag.eq_ignore_ascii_case("video") {
-        paint_video_box(
-            ctx,
-            slot,
-            b.slot_index,
-            content_rect,
-            radii,
-            obj_fit,
-            obj_pos,
-            b.opacity,
-            resources,
-        );
-    } else if tag.eq_ignore_ascii_case("canvas")
-        && let Some(canvas_frames) = resources.canvas_frames
-        && let Some((cw, ch, rgba)) = canvas_frames.get(&b.slot_index)
-    {
-        let _ = draw_raw_rgba_frame(ctx, *cw, *ch, rgba, content_rect, b.opacity);
+    } else if let Some(alt) = slot.attr("alt").map(str::trim).filter(|s| !s.is_empty()) {
+        let fg = b.color.unwrap_or(DEFAULT_TEXT_COLOR);
+        let font_px = (b.font_size.max(6.0) * scale_min).min(256.0);
+        if let Some(paint) = color_with_opacity(fg, b.opacity)
+            && let Some(font) = resources
+                .resolve_element_font(b.slot_index, Some(alt))
+                .or_else(|| resources.font.cloned())
+        {
+            let paint_style = super::text_paint::TextPaintStyle {
+                explicit_dir: style.and_then(|st| st.direction),
+                weight: style.map_or(400, |st| st.font_weight),
+                italic: style.is_some_and(|st| st.font_italic),
+                stretch: style.map_or(100.0, |st| st.font_stretch),
+                white_space: crate::css::WhiteSpace::Normal,
+                text_overflow_ellipsis: false,
+            };
+            let extras = super::control_paint::text_extras_from_style(style, b.bounds.width);
+            super::text_paint::paint_single_line_text_and_extras(
+                ctx,
+                &font,
+                alt,
+                content_rect,
+                content_rect.x1,
+                font_px,
+                paint,
+                fg,
+                b.opacity,
+                scale_min,
+                paint_style,
+                &extras,
+            );
+        }
     }
 }
 
@@ -697,15 +690,18 @@ pub(super) fn paint_box_text_and_inline(
     scale_min: f32,
     resources: &SceneResources<'_, '_, '_>,
 ) {
+    let mut inline_origin = box_origin;
     if !b.is_text
+        && !b.is_pseudo
         && let Some(dom) = resources.dom
         && let Some(slot) = dom.get(b.slot_index)
     {
         paint_form_control_text(ctx, slot, b, rect, scale_min, resources);
+        inline_origin.0 += paint_summary_disclosure(ctx, slot, b, rect, scale_min, resources);
     }
 
     if !b.inline_runs().is_empty() || !b.inline_fragments().is_empty() {
-        paint_inline_runs(ctx, b, box_origin, rect, sx, sy, scale_min, resources);
+        paint_inline_runs(ctx, b, inline_origin, rect, sx, sy, scale_min, resources);
     } else {
         super::selection_paint::paint_caret(ctx, b, box_origin, (sx, sy), resources);
     }
@@ -1437,6 +1433,67 @@ mod tests {
         assert!(
             has_blue_ink,
             "expected blue text-decoration:underline pixels"
+        );
+    }
+
+    fn count_dark_pixels(frame: &RasterFrame, x0: u32, y0: u32, x1: u32, y1: u32) -> usize {
+        let mut count = 0usize;
+        for y in y0..y1.min(frame.height) {
+            for x in x0..x1.min(frame.width) {
+                let i = ((y * frame.width + x) * 4) as usize;
+                if frame.rgba[i] < 100 && frame.rgba[i + 1] < 100 && frame.rgba[i + 2] < 100 {
+                    count += 1;
+                }
+            }
+        }
+        count
+    }
+
+    #[test]
+    fn text_before_block_oof_and_in_open_details_paints_dark_pixels() {
+        let html = r#"<!doctype html><head><style>
+            body{margin:0;font:16px/20px Arial}
+            ol{list-style:none;margin:0;padding:0}
+            .sr{position:absolute!important;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap}
+            .row{position:relative;height:44px;width:300px}
+        </style></head><body>
+            <div class="row"><ol><li><a>1 item title</a><ol><li>1.1 inner</li></ol></li></ol></div>
+            <div class="row">5 visible<h2 class="sr">Hidden heading</h2></div>
+            <div class="row"><details open><summary>17 summary</summary>in</details></div>
+        </body></html>"#;
+        let dom = parse_html_chunked(html);
+        let styles = compute_styles(&dom);
+        let layout = compute_layout(
+            &dom,
+            &styles,
+            Viewport {
+                width: 320.0,
+                height: 160.0,
+                ..Viewport::default()
+            },
+        );
+        let font = crate::fonts::resolve_bundled_orlo_font(None, 400, false);
+        let ctx = PaintContext {
+            font_bytes: Some(font),
+            ..PaintContext::default()
+        };
+        let frame = render_rgba_with_resources(&dom, &layout, &styles, &ctx, 320, 160)
+            .expect("render regression cases");
+        assert!(
+            count_dark_pixels(&frame, 0, 0, 160, 20) > 10,
+            "expected '1 item title' dark text pixels before nested <ol>"
+        );
+        assert!(
+            count_dark_pixels(&frame, 0, 44, 160, 64) > 10,
+            "expected '5 visible' dark text pixels before absolute <h2>"
+        );
+        assert!(
+            count_dark_pixels(&frame, 0, 88, 160, 108) > 10,
+            "expected '17 summary' dark text pixels in open <details>"
+        );
+        assert!(
+            count_dark_pixels(&frame, 0, 108, 160, 128) > 5,
+            "expected 'in' dark text pixels inside open <details>"
         );
     }
 }

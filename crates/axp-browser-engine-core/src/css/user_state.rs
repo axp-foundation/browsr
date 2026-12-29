@@ -33,6 +33,19 @@ pub(super) fn default_outline(
     is_focus_visible(dom, slot, state).then_some(FOCUS_RING)
 }
 
+/// Return whether the browser gives `slot` a look that depends on more than its tag.
+pub(super) fn has_own_default_look(
+    dom: &SlabDom,
+    slot: &NodeSlot,
+    tag: &str,
+    state: &InteractionState,
+) -> bool {
+    tag.eq_ignore_ascii_case("dialog")
+        || slot.attr("popover").is_some()
+        || state.focused_slot == Some(slot.slot_index)
+        || dom.top_layer_place(slot.slot_index).is_some()
+}
+
 /// Prepare styles made for the state `old` for the state `new`.
 ///
 /// Return whether every element needs new styles. Else add the elements that do to `roots`.

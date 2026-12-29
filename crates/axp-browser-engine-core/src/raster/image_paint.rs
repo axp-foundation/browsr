@@ -13,13 +13,14 @@ use vello_cpu::{Image, ImageSource, PixelMetadata, Pixmap, RenderContext};
 
 use crate::css::{
     BackgroundBox, BackgroundImage, BackgroundLayer, BackgroundPosition, BackgroundRepeatMode,
-    BackgroundSize, ClipPath, ConicGradient, Length, LinearGradient, ObjectFit, ObjectPosition,
-    RadialGradient, RadialShape, RadialSize,
+    BackgroundSize, ClipPath, ConicGradient, CornerRadius, Length, LinearGradient, ObjectFit,
+    ObjectPosition, RadialGradient, RadialShape, RadialSize,
 };
 use crate::images::{DecodedImage, DecodedImageCache};
 
 use super::backend::color_with_opacity;
 pub use super::image_filters::{apply_filters_to_rgba, filter_outset_px, paint_border_image};
+use super::mask_paint::{is_svg_data_url, paint_svg_data_url_background};
 
 const MAX_REPEAT_TILES_PER_AXIS: usize = 512;
 
@@ -206,10 +207,12 @@ pub fn paint_background_layers(
         match &layer.image {
             BackgroundImage::None => {}
             BackgroundImage::Url(_) | BackgroundImage::ImageSet(_) => {
-                if let (Some(cache), Some(url)) = (images, layer.image.resolved_url(1.0))
-                    && let Some(decoded) = cache.peek_resolved(base_url, url)
-                {
-                    paint_tiled_image(ctx, &decoded, layer, origin_rect, opacity);
+                if let Some(url) = layer.image.resolved_url(1.0) {
+                    if let Some(decoded) = images.and_then(|c| c.peek_resolved(base_url, url)) {
+                        paint_tiled_image(ctx, &decoded, layer, origin_rect, opacity);
+                    } else if is_svg_data_url(url) {
+                        paint_svg_data_url_background(ctx, url, layer, origin_rect, opacity);
+                    }
                 }
             }
             BackgroundImage::LinearGradient(grad) => {
@@ -407,11 +410,16 @@ pub fn build_clip_path_bezpath(clip: &ClipPath, rect: KRect, scale_min: f32) -> 
             );
             let s = f64::from(scale_min.max(0.0));
             let max_r = 0.5 * inner.width().min(inner.height());
+            let rad_x = |c: CornerRadius| {
+                (f64::from(c.rx.max(0.0)) * s
+                    + inner.width() * f64::from(c.rx_pct.max(0.0)) / 100.0)
+                    .min(max_r)
+            };
             let rr = RoundedRectRadii::new(
-                (f64::from(radii.top_left.rx.max(0.0)) * s).min(max_r),
-                (f64::from(radii.top_right.rx.max(0.0)) * s).min(max_r),
-                (f64::from(radii.bottom_right.rx.max(0.0)) * s).min(max_r),
-                (f64::from(radii.bottom_left.rx.max(0.0)) * s).min(max_r),
+                rad_x(radii.top_left),
+                rad_x(radii.top_right),
+                rad_x(radii.bottom_right),
+                rad_x(radii.bottom_left),
             );
             Some(RoundedRect::from_rect(inner, rr).to_path(0.1))
         }
@@ -495,7 +503,27 @@ fn paint_tiled_image(
     let Some(pixmap) = img.cached_pixmap() else {
         return;
     };
-    if img.width == 0 || img.height == 0 || !opacity.is_finite() {
+    paint_tiled_pixmap(
+        ctx,
+        pixmap,
+        img.width,
+        img.height,
+        layer,
+        origin_rect,
+        opacity,
+    );
+}
+
+pub(super) fn paint_tiled_pixmap(
+    ctx: &mut RenderContext,
+    pixmap: Arc<Pixmap>,
+    img_w: u32,
+    img_h: u32,
+    layer: &BackgroundLayer,
+    origin_rect: KRect,
+    opacity: f32,
+) {
+    if img_w == 0 || img_h == 0 || !opacity.is_finite() {
         return;
     }
     let alpha = opacity.clamp(0.0, 1.0);
@@ -504,8 +532,8 @@ fn paint_tiled_image(
     }
     let (tw, th) = resolve_background_size(
         layer.size,
-        f64::from(img.width),
-        f64::from(img.height),
+        f64::from(img_w),
+        f64::from(img_h),
         origin_rect.width(),
         origin_rect.height(),
     );
@@ -532,10 +560,7 @@ fn paint_tiled_image(
             alpha,
         },
     };
-    let (sx, sy) = (
-        step_w / f64::from(img.width),
-        step_h / f64::from(img.height),
-    );
+    let (sx, sy) = (step_w / f64::from(img_w), step_h / f64::from(img_h));
     ctx.set_paint(brush);
     for &y in &ys {
         for &x in &xs {

@@ -87,6 +87,7 @@ fn measure(
     style: &ComputedStyle,
     styles: &StyleMap,
     wanted: (f32, f32),
+    needs_limits: bool,
 ) -> Option<ScrollArea> {
     if !is_scroller(style.overflow_x) && !is_scroller(style.overflow_y) {
         return None;
@@ -99,10 +100,20 @@ fn measure(
         width: (fragment.width - left - right).max(0.0),
         height: (fragment.height - top - bottom).max(0.0),
     };
-    let content = content_extent(tree, fragment, style, styles, port);
-    let past_left = (port.x - content.left).max(0.0);
-    let past_right = (content.right - port.x - port.width).max(0.0);
-    let past_bottom = (content.bottom - port.y - port.height).max(0.0);
+    let content = if needs_limits || wanted != (0.0, 0.0) {
+        content_extent(tree, fragment, style, styles, port)
+    } else {
+        Extent {
+            left: port.x,
+            right: port.x + port.width,
+            bottom: port.y + port.height,
+        }
+    };
+    let axes = (is_scroller(style.overflow_x), is_scroller(style.overflow_y));
+    let past = |edge: f32, scrolls| if scrolls { edge.max(0.0) } else { 0.0 };
+    let past_left = past(port.x - content.left, axes.0);
+    let past_right = past(content.right - port.x - port.width, axes.0);
+    let past_bottom = past(content.bottom - port.y - port.height, axes.1);
     let starts_right = style.direction == Some(TextDirection::Rtl)
         || matches!(
             style.writing_mode,
@@ -121,6 +132,7 @@ fn measure(
         min_x,
         max: (max_x, past_bottom),
         port,
+        axes,
         content: (port.width - min_x + max_x, port.height + past_bottom),
         user: (
             user_scrolls(style.overflow_x),
@@ -243,11 +255,28 @@ impl ScrollWalk {
         styles: &StyleMap,
         dom: &SlabDom,
     ) -> Option<(u32, ScrollArea)> {
+        self.measure_for(tree, placed, node, style, styles, dom, true)
+    }
+
+    /// Like [`Self::measure`]. Without `needs_limits` the limits are right only for a scrolled
+    /// element, which saves a walk over the content.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn measure_for(
+        &self,
+        tree: &BoxTree,
+        placed: &PlacedChild,
+        node: &LayoutBoxNode,
+        style: &ComputedStyle,
+        styles: &StyleMap,
+        dom: &SlabDom,
+        needs_limits: bool,
+    ) -> Option<(u32, ScrollArea)> {
         let slot = node.dom_slot?;
         if node.pseudo.is_some() || self.page.source == Some(slot) {
             return None;
         }
-        let area = measure(tree, placed, style, styles, dom.element_scroll(slot))?;
+        let wanted = dom.element_scroll(slot);
+        let area = measure(tree, placed, style, styles, wanted, needs_limits)?;
         Some((slot, area))
     }
 
@@ -276,10 +305,13 @@ impl ScrollWalk {
             width: width + area.max.0,
             height: height + area.max.1,
         };
+        // An axis that never scrolls leaves the area outside in charge.
+        let (own_x, own_y) = area.axes;
         let port = Rect {
-            x: x + area.port.x,
-            y: y + area.port.y,
-            ..area.port
+            x: if own_x { x + area.port.x } else { port.x },
+            y: if own_y { y + area.port.y } else { port.y },
+            width: if own_x { area.port.width } else { port.width },
+            height: if own_y { area.port.height } else { port.height },
         };
         (whole, port)
     }

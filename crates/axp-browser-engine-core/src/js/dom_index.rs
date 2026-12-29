@@ -1,7 +1,7 @@
 //! Epoch-keyed DOM lookup index and indexed selector/descendant query helpers.
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasherDefault, Hasher};
 
 const FX_SEED: u64 = 0x517c_c1b7_2722_0a95;
@@ -68,6 +68,8 @@ impl Hasher for FxHasher {
 pub(crate) type FxBuildHasher = BuildHasherDefault<FxHasher>;
 /// [`HashMap`] alias using [`FxHasher`] for non-adversarial internal tables.
 pub(crate) type FxHashMap<K, V> = HashMap<K, V, FxBuildHasher>;
+/// [`HashSet`] alias using [`FxHasher`] for non-adversarial internal tables.
+pub(crate) type FxHashSet<T> = HashSet<T, FxBuildHasher>;
 
 use crate::css::{Selector, SelectorList, selector_list_matches_with_scope};
 use crate::dom::{NO_NODE, NodeKind, NodeSlot, ShadowMode, SlabDom};
@@ -878,5 +880,34 @@ mod tests {
         assert_eq!(index.rebuild_count, 2);
         let last_id = format!("bulk-{}", crate::dom_ops::MAX_INDEX_EVENTS);
         assert!(index.first_simple(SimpleSelector::Id(&last_id)).is_some());
+    }
+
+    #[test]
+    fn query_selector_all_class_uses_index() {
+        let mut html = String::from("<!doctype html><html><body><ul>");
+        for i in 0..300 {
+            let cls = if i % 3 == 0 { "row on" } else { "row" };
+            html.push_str(&format!("<li class=\"{cls}\" id=\"r-{i}\">item {i}</li>"));
+        }
+        html.push_str("</ul></body></html>");
+        let dom = parse_html_chunked(&html);
+        let limits = JsLimits::benchmark();
+        let state = Rc::new(RefCell::new(DomBridgeState::new(
+            dom,
+            limits,
+            Some("http://127.0.0.1:8080/".to_owned()),
+            crate::js::FetchCacheMap::default(),
+            HashMap::new(),
+            HashMap::new(),
+        )));
+        let mut realm = Realm::with_config(make_vm_config(limits)).unwrap();
+        let _ = install_dom_globals(realm.vm_mut(), Rc::clone(&state)).unwrap();
+        let val = realm
+            .eval("document.querySelectorAll('.on').length")
+            .unwrap();
+        assert_eq!(realm.format_value(val), "100");
+        let guard = state.borrow();
+        let index = guard.dom_indices.get(&None).expect("dom index built");
+        assert_eq!(index.by_class.get("on").map(Vec::len), Some(100));
     }
 }

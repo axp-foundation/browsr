@@ -561,10 +561,15 @@ pub(super) fn inject_external_stylesheet_into_dom(
     let wrapped =
         super::frame_state::wrap_stylesheet_media_query(dom, doc_url, stylesheet_base_url, raw_css);
     let effective_css = wrapped.as_deref().unwrap_or(raw_css);
+    let link_disabled =
+        super::subresource_hints::is_stylesheet_link_disabled(dom, doc_url, stylesheet_base_url);
     let style_slot =
         insert_external_stylesheet_in_order(dom, doc_url, Some(stylesheet_base_url), effective_css);
     if let Some(node) = dom.get_mut(style_slot) {
         node.set_attr("data-axp-src", stylesheet_base_url.to_string());
+        if link_disabled {
+            node.set_attr("disabled", String::new());
+        }
     }
     crate::css::set_style_base_url(dom, style_slot, stylesheet_base_url.to_owned());
     dom.mark_full_style_dirty();

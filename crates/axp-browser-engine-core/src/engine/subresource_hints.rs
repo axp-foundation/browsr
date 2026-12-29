@@ -38,10 +38,18 @@ pub(super) fn ingest_stylesheet_body_and_imports(
             effective_css.to_owned(),
         );
     } else {
+        let link_disabled =
+            is_stylesheet_link_disabled(&frame.dom, &frame.url, stylesheet_base_url);
         let style_slot =
             insert_external_stylesheet_in_order(&mut frame.dom, &frame.url, raw_url, effective_css);
+        if let Some(node) = frame.dom.get_mut(style_slot) {
+            node.set_attr("data-axp-src", stylesheet_base_url.to_owned());
+            if link_disabled {
+                node.set_attr("disabled", String::new());
+            }
+        }
         crate::css::set_style_base_url(&mut frame.dom, style_slot, stylesheet_base_url.to_owned());
-        if is_pending_import {
+        if is_pending_import && !link_disabled {
             crate::css::insert_imported_stylesheet(
                 &mut frame.dom,
                 stylesheet_base_url.to_owned(),
@@ -160,4 +168,27 @@ pub(super) fn wrap_stylesheet_media_query(
     }
     let query = media_queries.join(", ");
     Some(format!("@media {query} {{\n{css}\n}}"))
+}
+
+/// Return whether any matching stylesheet `<link>` element carries the `disabled` attribute.
+pub(super) fn is_stylesheet_link_disabled(
+    dom: &crate::dom::SlabDom,
+    doc_url: &str,
+    stylesheet_base_url: &str,
+) -> bool {
+    let resolved = resolve_url_against_base(doc_url, stylesheet_base_url);
+    dom.iter_slots().any(|slot| {
+        slot.tag().is_some_and(|t| t.eq_ignore_ascii_case("link"))
+            && super::bench_subresources::is_stylesheet_rel(slot.attr("rel"))
+            && !super::subresource_ingest_helpers::is_inside_template(dom, slot.slot_index)
+            && (slot.disabled || slot.attr("disabled").is_some())
+            && slot
+                .attr("href")
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .is_some_and(|href| {
+                    href == stylesheet_base_url
+                        || resolve_url_against_base(doc_url, href) == resolved
+                })
+    })
 }

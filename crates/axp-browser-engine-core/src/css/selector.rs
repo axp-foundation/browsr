@@ -64,6 +64,7 @@ pub(crate) enum PseudoClass {
     Has(Vec<RelativeSelector>),
     Root,
     Scope,
+    Host,
     FirstChild,
     LastChild,
     OnlyChild,

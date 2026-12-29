@@ -4,8 +4,51 @@ use crate::css::{ComputedStyle, Overflow, Position, StyleMap, Visibility};
 use crate::dom::SlabDom;
 use crate::layout::tree::{BoxPaintEffects, HitLayer, LayoutBox, Rect};
 
-use super::fc::{Fragment, PlacedChild};
+use super::block_fc::{FontContext, resolve_edges};
+use super::block_fc_flow::BlockFlowState;
+use super::cache::FragmentCache;
+use super::fc::{ConstraintSpace, Fragment, PlacedChild};
+use super::sizing::{BoxEdgesResolved, advance_block_y};
 use super::tree::{BoxId, BoxKind, BoxTree, LayoutBoxNode};
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn reuse_tail_siblings(
+    tree: &BoxTree,
+    styles: &StyleMap,
+    default_style: &ComputedStyle,
+    child_space: ConstraintSpace,
+    content_y0: f32,
+    rest_prev: &[PlacedChild],
+    flow: &mut BlockFlowState,
+    fc: &mut FragmentCache,
+) {
+    for prev_pc in rest_prev {
+        let Some(node) = tree.get(prev_pc.box_id) else {
+            continue;
+        };
+        let cedges = resolve_edges(tree.node_style(node, styles, default_style), child_space);
+        let (y_pos, next_flow, next_pending, _, closes_top) = advance_block_y(
+            &mut flow.pending_margin,
+            flow.y,
+            flow.y,
+            prev_pc.fragment.height,
+            cedges,
+            &prev_pc.fragment,
+            false,
+        );
+        if flow.baseline.is_none() {
+            flow.baseline = prev_pc.fragment.baseline.map(|b| content_y0 + y_pos + b);
+        }
+        flow.y = next_flow;
+        flow.pending_margin = next_pending;
+        flow.seen_in_flow = true;
+        if closes_top {
+            flow.top_collapse_closed = true;
+        }
+        flow.placed.push(prev_pc.clone());
+    }
+    fc.record_cache_hits(rest_prev.len() as u64);
+}
 
 pub(super) fn has_dom_ancestor_inert_or_disabled(dom: &SlabDom, mut slot_idx: u32) -> bool {
     let modal = dom.modal_dialog();
@@ -364,23 +407,6 @@ pub(super) fn finalize_block_fragment(
     }
 }
 
-/// Return the left edge of a child in its band, with auto margins and `<center>` applied.
-pub(super) fn child_margin_x(
-    band_l: f32,
-    band_w: f32,
-    width: f32,
-    is_center_tag: bool,
-    cstyle: &ComputedStyle,
-    cedges: super::block_fc::BoxEdgesResolved,
-) -> f32 {
-    if is_center_tag && !cstyle.margin_auto.left && !cstyle.margin_auto.right {
-        let remaining = (band_w - width - cedges.h_margin()).max(0.0);
-        band_l + cedges.margin[3] + remaining * 0.5
-    } else {
-        band_l + super::sizing::compute_auto_margin_x(band_w, width, cstyle, cedges)
-    }
-}
-
 pub(super) fn vertical_justify_self_offset(
     s: &BlockChildrenSetup,
     cstyle: &ComputedStyle,
@@ -475,19 +501,19 @@ pub(super) fn place_block_float_child(
     tree: &BoxTree,
     cid: BoxId,
     cstyle: &ComputedStyle,
-    cedges: super::block_fc::BoxEdgesResolved,
+    cedges: BoxEdgesResolved,
     side: super::fc::FloatSide,
     content_w: f32,
     explicit_h: Option<f32>,
     s: &BlockChildrenSetup,
     is_rtl: bool,
     styles: &StyleMap,
-    space: super::fc::ConstraintSpace,
+    space: ConstraintSpace,
     floats: &mut super::fc::FloatSpace,
-    fonts: super::block_fc::FontContext<'_>,
+    fonts: FontContext<'_>,
     deferred_oof: &mut Vec<super::positioned_fc::OutOfFlowEntry>,
     memo: &mut super::memo::LayoutMemo,
-    target_flow: &mut super::block_fc::BlockFlowState,
+    target_flow: &mut BlockFlowState,
 ) {
     let cur_y = target_flow.y;
     super::positioned_fc::place_and_record_float(
@@ -553,55 +579,50 @@ pub(super) fn emit_svg_children_if_needed(
     }
 }
 
-pub(super) fn select_target_flow<'a>(
-    is_hidden: bool,
-    flow: &'a mut super::block_fc::BlockFlowState,
-    hidden_flow: &'a mut Option<super::block_fc::BlockFlowState>,
-) -> &'a mut super::block_fc::BlockFlowState {
-    if is_hidden {
-        hidden_flow.get_or_insert_with(super::block_fc::BlockFlowState::default)
-    } else {
-        flow
-    }
-}
-
-pub(super) fn finish_block_children(
-    mut flow: super::block_fc::BlockFlowState,
-    hidden_flow: Option<super::block_fc::BlockFlowState>,
-    can_collapse_bottom: bool,
-    is_fieldset: bool,
-    first_legend_h: f32,
-    border_top: f32,
-) -> super::block_fc::BlockChildrenOutput {
-    if let Some(hidden) = hidden_flow {
-        let offset_y = flow.y + flow.pending_margin.resolve();
-        for mut pc in hidden.placed {
-            pc.y += offset_y;
-            flow.placed.push(pc);
-        }
-    }
-    let trailing_collapsed = if can_collapse_bottom && flow.seen_in_flow {
-        flow.pending_margin.resolve()
-    } else {
-        flow.y += flow.pending_margin.resolve();
-        0.0
-    };
-    if is_fieldset && first_legend_h > 0.0 && border_top > 0.0 {
-        let overlap = first_legend_h.min(border_top);
-        for pc in &mut flow.placed {
-            pc.y -= overlap;
-        }
-        flow.y = (flow.y - overlap).max(0.0);
-    }
-    super::block_fc::BlockChildrenOutput {
-        content_h: flow.y.max(0.0),
-        children: flow.placed,
-        inline_runs: Vec::new(),
-        inline_fragments: Vec::new(),
-        collapsed_top: flow.first_collapsed_top,
-        collapsed_bottom: trailing_collapsed,
-        baseline: flow.baseline,
-    }
+#[allow(clippy::too_many_arguments)]
+pub(super) fn push_inline_run_parent_box(
+    boxes: &mut Vec<LayoutBox>,
+    paint_order: &mut u32,
+    slot_index: u32,
+    slot_generation: u32,
+    parent_slot: Option<u32>,
+    offset_parent_slot: Option<u32>,
+    bounds: Rect,
+    clip_rect: Option<Rect>,
+    layer: HitLayer,
+    z_index: i32,
+    pstyle: &ComputedStyle,
+    inert_or_disabled: bool,
+    is_sensitive: bool,
+) {
+    boxes.push(LayoutBox {
+        slot_index,
+        slot_generation,
+        parent_slot,
+        offset_parent_slot,
+        bounds,
+        clip_rect,
+        layer,
+        z_index,
+        paint_order: *paint_order,
+        visible: pstyle.visibility == Visibility::Visible,
+        pointer_events_none: pstyle.pointer_events_none,
+        is_text: false,
+        is_pseudo: false,
+        inert_or_disabled,
+        is_sensitive,
+        is_sticky: false,
+        is_fixed: false,
+        background: None,
+        color: pstyle.color,
+        border_color: None,
+        border_width: 0.0,
+        border_radius: 0.0,
+        font_size: pstyle.font_size,
+        opacity: pstyle.opacity,
+        effects: None,
+    });
+    *paint_order = paint_order.saturating_add(1);
 }
 
 /// Resolve a walked frame's absolute coordinates, overflow clips, and next offset parent.
@@ -658,6 +679,7 @@ pub(super) fn resolve_frame_position(
             sticky_ctx.cb_rect,
             port,
             sticky_ctx.unbounded,
+            sticky_ctx.cb_rtl,
             viewport,
         );
         abs_x += dx;
@@ -741,4 +763,25 @@ pub(super) fn emit_inline_layer(
         paint_order,
         boxes,
     );
+}
+
+pub(super) fn resolve_box_edges(
+    style: &ComputedStyle,
+    viewport: crate::layout::Viewport,
+    pct_base_width: f32,
+) -> ([f32; 4], [f32; 4]) {
+    let space = ConstraintSpace {
+        available_width: super::fc::AvailableSize::Definite(pct_base_width),
+        available_height: super::fc::AvailableSize::Indefinite,
+        pct_base_width: Some(pct_base_width),
+        pct_base_height: Some(viewport.height),
+        sizing_mode: super::fc::SizingMode::Normal,
+        viewport,
+    };
+    let edges = resolve_edges(style, space);
+    (edges.border, edges.padding)
+}
+
+pub(super) fn child_pct_base_width(frag: &Fragment, border: [f32; 4], padding: [f32; 4]) -> f32 {
+    (frag.width - border[1] - border[3] - padding[1] - padding[3]).max(0.0)
 }

@@ -351,32 +351,46 @@ fn form_get_elements(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResul
     )
 }
 
-fn read_img_dim(vm: &Vm, handle: &ElementHandle, attr: &str) -> EcmaResult<f64> {
+fn read_img_src(vm: &Vm, handle: &ElementHandle) -> EcmaResult<Option<String>> {
     with_doc_dom(vm, handle.doc_id, |state| {
         state
             .dom
             .get_checked(handle.slot, handle.generation)
             .filter(|n| n.tag().is_some_and(|t| t.eq_ignore_ascii_case("img")))
-            .and_then(|n| n.attr(attr))
-            .and_then(|v| v.trim().parse::<f64>().ok())
-            .unwrap_or(0.0)
+            .and_then(|n| n.attr("src").map(str::trim).filter(|s| !s.is_empty()))
+            .map(str::to_owned)
     })
+}
+
+fn lookup_cached_img_dims(vm: &Vm, handle: &ElementHandle) -> EcmaResult<Option<(u32, u32)>> {
+    if let Some(dims) = super::image_data::read_image_natural_dims(vm, handle) {
+        return Ok(Some(dims));
+    }
+    let Some(src) = read_img_src(vm, handle)? else {
+        return Ok(None);
+    };
+    if super::image_data::is_data_url_prefix(&src) {
+        return Ok(None);
+    }
+    let base_url = crate::js::dom_bridge::with_bridge(vm, |state| state.base_url.clone())
+        .ok()
+        .flatten();
+    Ok(
+        crate::js::doc_layout_cache::lookup_active_image(vm, base_url.as_deref(), &src)
+            .map(|img| (img.width, img.height)),
+    )
 }
 
 fn img_get_natural_width(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
     let handle = require_live_handle(vm, this)?;
-    if let Some((w, _)) = super::image_data::read_image_natural_dims(vm, &handle) {
-        return Ok(js_num(f64::from(w)));
-    }
-    Ok(js_num(read_img_dim(vm, &handle, "width")?))
+    let w = lookup_cached_img_dims(vm, &handle)?.map_or(0.0, |(w, _)| f64::from(w));
+    Ok(js_num(w))
 }
 
 fn img_get_natural_height(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
     let handle = require_live_handle(vm, this)?;
-    if let Some((_, h)) = super::image_data::read_image_natural_dims(vm, &handle) {
-        return Ok(js_num(f64::from(h)));
-    }
-    Ok(js_num(read_img_dim(vm, &handle, "height")?))
+    let h = lookup_cached_img_dims(vm, &handle)?.map_or(0.0, |(_, h)| f64::from(h));
+    Ok(js_num(h))
 }
 
 fn img_get_complete(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
@@ -384,18 +398,54 @@ fn img_get_complete(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult
     if let Some(done) = super::image_data::read_image_load_complete(vm, &handle) {
         return Ok(js_bool(done));
     }
-    let done = with_doc_dom(vm, handle.doc_id, |state| {
-        state
-            .dom
-            .get_checked(handle.slot, handle.generation)
-            .filter(|n| n.tag().is_some_and(|t| t.eq_ignore_ascii_case("img")))
-            .is_some_and(|n| n.attr("src").is_some_and(|s| !s.is_empty()))
-    })?;
-    Ok(js_bool(done))
+    let Some(src) = read_img_src(vm, &handle)? else {
+        return Ok(js_bool(true));
+    };
+    if super::image_data::is_data_url_prefix(&src) {
+        return Ok(js_bool(false));
+    }
+    let base_url = crate::js::dom_bridge::with_bridge(vm, |state| state.base_url.clone())
+        .ok()
+        .flatten();
+    let loaded =
+        crate::js::doc_layout_cache::lookup_active_image(vm, base_url.as_deref(), &src).is_some();
+    Ok(js_bool(loaded))
 }
 
 fn img_decode(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
-    let _ = require_live_handle(vm, this)?;
+    let handle = require_live_handle(vm, this)?;
+    let complete_state = super::image_data::read_image_load_complete(vm, &handle);
+    let dims = super::image_data::read_image_natural_dims(vm, &handle);
+    if complete_state == Some(true) && dims.is_none() {
+        let src = read_img_src(vm, &handle)?;
+        let is_svg = src
+            .as_deref()
+            .is_some_and(|s| s.to_ascii_lowercase().contains("image/svg+xml"));
+        if !is_svg {
+            let err = crate::js::ecmar_rt::make_dom_exception_obj(
+                vm,
+                "EncodingError",
+                "The source image cannot be decoded.",
+            )?;
+            return crate::js::ecmar_rt::make_rejected_promise(vm, err);
+        }
+    }
+    if let Some(src) = read_img_src(vm, &handle)?
+        && !super::image_data::is_data_url_prefix(&src)
+    {
+        let base_url = crate::js::dom_bridge::with_bridge(vm, |state| state.base_url.clone())
+            .ok()
+            .flatten();
+        if crate::js::doc_layout_cache::lookup_active_image(vm, base_url.as_deref(), &src).is_none()
+        {
+            let err = crate::js::ecmar_rt::make_dom_exception_obj(
+                vm,
+                "EncodingError",
+                "The source image cannot be decoded.",
+            )?;
+            return crate::js::ecmar_rt::make_rejected_promise(vm, err);
+        }
+    }
     make_resolved_promise(vm, js_undef())
 }
 

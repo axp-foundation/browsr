@@ -95,37 +95,25 @@ pub(super) fn emit_inline_run_boxes(
             && Some(tslot.parent) != my_slot
             && let Some(pslot) = dom.get(tslot.parent)
             && matches!(pslot.kind, crate::dom::NodeKind::Element { .. })
+            && !super::build::is_display_contents(styles.get(&tslot.parent))
         {
             if !inline_owned.contains(&tslot.parent) {
                 let pstyle = styles.get(&tslot.parent).unwrap_or(default_style);
-                boxes.push(LayoutBox {
-                    slot_index: tslot.parent,
-                    slot_generation: pslot.generation,
-                    parent_slot: my_slot,
-                    offset_parent_slot: next_offset_parent,
-                    bounds: run_bounds,
-                    clip_rect: child_clip,
-                    layer: node_layer,
-                    z_index: node_z,
-                    paint_order: *paint_order,
-                    visible: pstyle.visibility == Visibility::Visible,
-                    pointer_events_none: pstyle.pointer_events_none,
-                    is_text: false,
-                    is_pseudo: false,
-                    inert_or_disabled: run_inert,
-                    is_sensitive: run_sensitive,
-                    is_sticky: false,
-                    is_fixed: false,
-                    background: None,
-                    color: pstyle.color,
-                    border_color: None,
-                    border_width: 0.0,
-                    border_radius: 0.0,
-                    font_size: pstyle.font_size,
-                    opacity: pstyle.opacity,
-                    effects: None,
-                });
-                *paint_order = paint_order.saturating_add(1);
+                super::fc_emit::push_inline_run_parent_box(
+                    boxes,
+                    paint_order,
+                    tslot.parent,
+                    pslot.generation,
+                    my_slot,
+                    next_offset_parent,
+                    run_bounds,
+                    child_clip,
+                    node_layer,
+                    node_z,
+                    pstyle,
+                    run_inert,
+                    run_sensitive,
+                );
             }
             text_parent_slot = Some(tslot.parent);
         }

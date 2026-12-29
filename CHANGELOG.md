@@ -36,6 +36,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Fixed
 
+- **Sizes that scripts read:** A script that changes a page after measuring it, and measures again later, now gets the new sizes. Before, text added to an empty box, a changed image size, or an opened details section still gave the old size in some cases.
 - **Downloads that need a sign-in:** A download sends the cookies and the referrer of its page. A link, a form, or an embedded frame that leads to a file saves it, and the page stays. The browser no longer asks the server twice for each address, except for a file that is larger than any page.
 - **Embedded frames that load a new page:** A frame shows its page until the next one arrives, as in other browsers. Before, it went blank at once. A link or a script that opens a page of the same site in a frame now shows that page and sends the `load` event. A file that the sandbox of a frame refuses is no longer shown as text.
 - **Hover and focus state in scripts:** `matches()`, `querySelector()`, and computed styles now follow the mouse and the focus. `::before` and `::after` parts now react to `:hover`.

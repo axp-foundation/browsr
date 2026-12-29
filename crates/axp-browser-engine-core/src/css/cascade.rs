@@ -5,32 +5,27 @@ use std::sync::Arc;
 
 use crate::dom::{NodeKind, NodeSlot, ShadowMode, SlabDom};
 
-use super::anim_eval::{
-    FullCascadeGuard, apply_active_keyframes, apply_css_transitions_with_starting,
-};
+use super::anim_eval::{FullCascadeGuard, apply_active_keyframes};
 use super::at_rules::MediaEnv;
 use super::at_rules_ext::{
     ContainerSize, eval_container_query_full, matching_scope_roots_with_distance,
     selector_uses_scope,
 };
 use super::bloom::AncestorBloomFilter;
-use super::cascade_decl::{apply_inherited_fallbacks, has_list_ancestor, partition_inline_decls};
-use super::cascade_pseudo::{apply_cosmetic_rules, filter_reverted_rules, insert_pseudo_boxes};
+use super::cascade_decl::has_list_ancestor;
+use super::cascade_pseudo::{apply_cosmetic_rules, insert_pseudo_boxes};
+use super::cascade_resolve::compute_element_style_uncached;
+use super::container_style::StyleQueryMetrics;
 pub(super) use super::container_style::compute_container_size;
-use super::container_style::{LayerKey, StyleQueryMetrics, apply_two_pass_layered_decls};
-use super::custom_props::{CustomPropScope, collect_custom_props};
+use super::custom_props::CustomPropScope;
 use super::intern::ElementAtomCache;
 use super::intern_match::{HasMatchCache, selector_matches_slot_indexed};
 use super::keyframes::{KeyframeMap, animation_elapsed_ms};
-use super::parser::parse_declaration_list;
-use super::presentational::apply_presentational_attributes;
 use super::property_registry::PropertyRegistry;
 use super::rule_index::{RuleScratch, RuleSet, get_or_compile_ruleset};
-use super::style_map::{StyleInterner, StyleMap};
-use super::types::{
-    ComputedStyle, Declaration, Display, InheritedFlags, InteractionState, StyleRule,
-};
-use super::ua_defaults::ua_default_style_in_dom;
+use super::style_map::{FxHashMap, StyleInterner, StyleMap};
+use super::style_share::{StyleShareCache, StyleShareKey, can_share_element_style};
+use super::types::{ComputedStyle, Display, InteractionState, StyleRule};
 use crate::layout::Viewport;
 
 pub(super) struct CascadeContext<'a> {
@@ -42,18 +37,23 @@ pub(super) struct CascadeContext<'a> {
     pub(super) env: &'a MediaEnv,
 }
 
+/// Pass-local cache mapping `(decl_ptr, scope_id)` to resolved `var()` output.
+pub(super) type VarResolveCache = FxHashMap<(usize, u64), Option<Arc<str>>>;
+
 #[derive(Default)]
 pub(super) struct CascadeScratch {
     pub(super) rule_scratch: RuleScratch,
     pub(super) atom_cache: ElementAtomCache,
     has_cache: HasMatchCache,
+    pub(super) var_cache: VarResolveCache,
     ancestor_bloom: AncestorBloomFilter,
+    pub(super) style_share: StyleShareCache,
     pub(super) matched_rules: Vec<(usize, usize)>,
-    normal_sheet: Vec<(NormalSortKey, usize, usize)>,
-    important_sheet: Vec<(ImportantSortKey, usize, usize)>,
-    normal_inline_idx: Vec<usize>,
-    important_inline_idx: Vec<usize>,
-    root_line_height: Option<f32>,
+    pub(super) normal_sheet: Vec<(NormalSortKey, usize, usize)>,
+    pub(super) important_sheet: Vec<(ImportantSortKey, usize, usize)>,
+    pub(super) normal_inline_idx: Vec<usize>,
+    pub(super) important_inline_idx: Vec<usize>,
+    pub(super) root_line_height: Option<f32>,
 }
 
 /// Compute cascaded styles for every live node in `dom` using default media values.
@@ -147,7 +147,7 @@ pub(super) fn compute_styles_with_state_and_extra(
     styles.into_map()
 }
 
-fn viewport_from_env(env: &MediaEnv) -> Viewport {
+pub(super) fn viewport_from_env(env: &MediaEnv) -> Viewport {
     Viewport {
         width: env.viewport_width,
         height: env.viewport_height,
@@ -211,7 +211,9 @@ fn walk_cascade(
                 animation_elapsed_ms(),
                 viewport_from_env(cctx.env),
             );
-            insert_pseudo_boxes(slot_idx, &mut s, props, cctx, containers, scratch, out);
+            insert_pseudo_boxes(
+                dom, slot, &mut s, &ac, props, cctx, containers, scratch, out,
+            );
             (s, ac, p)
         }
     };
@@ -393,31 +395,6 @@ pub(super) fn resolve_element_style(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn resolve_with_parent(
-    ua_style: &ComputedStyle,
-    direction_set: bool,
-    parent: &ComputedStyle,
-    decls: &[(LayerKey, &Declaration)],
-    props: Option<&CustomPropScope>,
-    containers: &[ContainerSize],
-    env: &MediaEnv,
-    is_root: bool,
-) -> ComputedStyle {
-    let mut out = ua_style.clone();
-    let mut flags = InheritedFlags {
-        direction_set,
-        font_size_set: (ua_style.font_size - parent.font_size).abs() > f32::EPSILON,
-        white_space_set: ua_style.white_space != parent.white_space,
-        ..InheritedFlags::default()
-    };
-    apply_two_pass_layered_decls(
-        &mut out, &mut flags, parent, ua_style, decls, props, containers, env, is_root,
-    );
-    apply_inherited_fallbacks(&mut out, flags, parent);
-    out
-}
-
-#[allow(clippy::too_many_arguments)]
 pub(super) fn resolve_element_style_with_after_change(
     dom: &SlabDom,
     slot: &NodeSlot,
@@ -430,25 +407,14 @@ pub(super) fn resolve_element_style_with_after_change(
     scratch: &mut CascadeScratch,
 ) -> (ComputedStyle, ComputedStyle, Option<Arc<CustomPropScope>>) {
     let nested_list = matches!(tag, "ul" | "ol" | "menu" | "dir") && has_list_ancestor(dom, slot);
-    let (mut style, direction_set) =
-        ua_default_style_in_dom(dom, tag, slot, parent_style, nested_list);
-    if let Some(outline) = super::user_state::default_outline(dom, slot, cctx.state) {
-        style.outline = outline;
-    }
-    super::ua_dialog::apply_dialog_defaults(dom, slot, tag, parent_style, cctx.env, &mut style);
-    style.rare = super::rare_style::inherit_rare_from_parent(&parent_style.rare);
-    let ua_style = style.clone();
-    let mut flags = InheritedFlags {
-        direction_set,
-        color_set: style.color.is_some(),
-        text_align_set: matches!(tag, "center" | "th" | "caption" | "table" | "button"),
-        line_height_set: matches!(tag, "input" | "button" | "select"),
-        font_size_set: (style.font_size - parent_style.font_size).abs() > f32::EPSILON,
-        white_space_set: style.white_space != parent_style.white_space,
-        ..InheritedFlags::default()
-    };
-    // Presentational HTML attributes apply at lowest author priority (override UA, yield to author CSS).
-    apply_presentational_attributes(dom, slot, tag, &mut style, &mut flags);
+    let is_root = dom
+        .get(slot.parent)
+        .is_some_and(|parent| matches!(parent.kind, NodeKind::Document));
+    let share_eligible = !is_root
+        && containers.is_empty()
+        && parent_after.color == parent_style.color
+        && can_share_element_style(slot, tag)
+        && !super::user_state::has_own_default_look(dom, slot, tag, cctx.state);
 
     collect_matching_rules(
         dom,
@@ -460,210 +426,53 @@ pub(super) fn resolve_element_style_with_after_change(
         containers,
         scratch,
     );
-    let has_starting = partition_rule_decls(cctx.rules, scratch, false);
-
-    let inline_decls = slot
-        .attr("style")
-        .map(parse_declaration_list)
-        .unwrap_or_default();
-    scratch.normal_inline_idx.clear();
-    scratch.important_inline_idx.clear();
-    for (idx, decl) in inline_decls.iter().enumerate() {
-        if decl.important {
-            scratch.important_inline_idx.push(idx);
-        } else {
-            scratch.normal_inline_idx.push(idx);
+    let parent_props_id = parent_props.map_or(0, |p| p.id());
+    let share_hash = if share_eligible {
+        let key = StyleShareKey {
+            tag,
+            nested_list,
+            is_root,
+            matched_rules: &scratch.matched_rules,
+            parent_style,
+            parent_props_id,
+        };
+        let hash = StyleShareCache::hash_key(&key);
+        if let Some((cached_style, cached_props)) = scratch.style_share.lookup(hash, &key) {
+            let cached_after = cached_style.clone();
+            return (cached_style, cached_after, cached_props);
         }
-    }
+        Some(hash)
+    } else {
+        None
+    };
 
-    let parent_map = parent_props.map(Arc::as_ref);
-    let own_props = resolve_element_custom_props(parent_props, cctx, &inline_decls, scratch);
-    let effective_props = own_props.as_deref().or(parent_map);
-
-    let (normal_inline, important_inline) = partition_inline_decls(&inline_decls);
-    let ordered_decls =
-        collect_ordered_decls(cctx.rules, scratch, &normal_inline, &important_inline);
-
-    let is_root = dom
-        .get(slot.parent)
-        .is_some_and(|parent| matches!(parent.kind, NodeKind::Document));
-    // `font-size` resolves against the parent. Relative lengths then use its result, and
-    // flow-relative names use `direction`.
-    apply_two_pass_layered_decls(
-        &mut style,
-        &mut flags,
-        parent_style,
-        &ua_style,
-        &ordered_decls,
-        effective_props,
-        containers,
-        cctx.env,
-        is_root,
-    );
-    if is_root {
-        scratch.root_line_height = Some(
-            style
-                .line_height
-                .resolve_px(style.font_size, style.font_size * 1.2),
-        );
-    }
-
-    apply_inherited_fallbacks(&mut style, flags, parent_style);
-    super::ua_dialog::lift_top_layer(dom, slot, &mut style);
-    if style.display == Display::Inline && parent_style.text_overflow_ellipsis {
-        style.text_overflow_ellipsis = true;
-    }
-    let after_change = apply_starting_and_animations(
+    let (style, after_change, own_props) = compute_element_style_uncached(
         dom,
         slot,
-        &mut style,
-        flags,
-        &ua_style,
-        direction_set,
+        tag,
+        nested_list,
+        is_root,
         parent_style,
         parent_after,
-        has_starting,
-        &ordered_decls,
-        &normal_inline,
-        &important_inline,
-        effective_props,
+        parent_props,
         cctx,
         containers,
         scratch,
-        is_root,
     );
-    (style, after_change, own_props)
-}
-
-fn resolve_element_custom_props(
-    parent_props: Option<&Arc<CustomPropScope>>,
-    cctx: &CascadeContext<'_>,
-    inline_decls: &[Declaration],
-    scratch: &CascadeScratch,
-) -> Option<Arc<CustomPropScope>> {
-    collect_custom_props(
-        parent_props,
-        cctx.properties,
-        scratch.normal_sheet.iter().filter_map(|(_, r, d)| {
-            let rule = cctx.rules.get(*r)?;
-            let decl = rule.declarations.get(*d)?;
-            Some((decl, rule.layer_rank))
-        }),
-        scratch
-            .normal_inline_idx
-            .iter()
-            .filter_map(|&i| inline_decls.get(i).map(|d| (d, None))),
-        scratch.important_sheet.iter().filter_map(|(_, r, d)| {
-            let rule = cctx.rules.get(*r)?;
-            let decl = rule.declarations.get(*d)?;
-            Some((decl, rule.layer_rank))
-        }),
-        scratch
-            .important_inline_idx
-            .iter()
-            .filter_map(|&i| inline_decls.get(i).map(|d| (d, None))),
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-fn apply_starting_and_animations(
-    dom: &SlabDom,
-    slot: &NodeSlot,
-    style: &mut ComputedStyle,
-    flags: InheritedFlags,
-    ua_style: &ComputedStyle,
-    direction_set: bool,
-    parent_style: &ComputedStyle,
-    parent_after: &ComputedStyle,
-    has_starting: bool,
-    ordered_decls: &[(LayerKey, &Declaration)],
-    normal_inline: &[&Declaration],
-    important_inline: &[&Declaration],
-    effective_props: Option<&CustomPropScope>,
-    cctx: &CascadeContext<'_>,
-    containers: &[ContainerSize],
-    scratch: &mut CascadeScratch,
-    is_root: bool,
-) -> ComputedStyle {
-    let want_starting =
-        has_starting && style.display != Display::None && !style.transitions.is_empty();
-    let after_change = if want_starting || parent_after.color != parent_style.color {
-        resolve_with_parent(
-            ua_style,
-            direction_set,
-            parent_after,
-            ordered_decls,
-            effective_props,
-            containers,
-            cctx.env,
+    if let Some(hash) = share_hash {
+        let key = StyleShareKey {
+            tag,
+            nested_list,
             is_root,
-        )
-    } else {
-        style.clone()
-    };
-    let starting = want_starting.then(|| {
-        let _ = partition_rule_decls(cctx.rules, scratch, true);
-        let start_decls =
-            collect_ordered_decls(cctx.rules, scratch, normal_inline, important_inline);
-        resolve_with_parent(
-            ua_style,
-            direction_set,
-            parent_after,
-            &start_decls,
-            effective_props,
-            containers,
-            cctx.env,
-            is_root,
-        )
-    });
-    apply_css_transitions_with_starting(dom, slot, style, flags, starting.as_ref());
-    if style.animation.as_deref().is_some_and(|a| a.name.is_some())
-        && !super::anim_eval::in_full_cascade()
-    {
-        apply_active_keyframes(
-            style,
-            cctx.keyframes,
-            effective_props,
-            animation_elapsed_ms(),
-            viewport_from_env(cctx.env),
-        );
+            matched_rules: &scratch.matched_rules,
+            parent_style,
+            parent_props_id,
+        };
+        scratch
+            .style_share
+            .insert(hash, &key, &style, own_props.as_ref());
     }
-    after_change
-}
-
-fn collect_ordered_decls<'a>(
-    rules: &'a [StyleRule],
-    scratch: &CascadeScratch,
-    normal_inline: &[&'a Declaration],
-    important_inline: &[&'a Declaration],
-) -> Vec<(LayerKey, &'a Declaration)> {
-    let sheet_decl =
-        |rule: usize, decl: usize| rules.get(rule).and_then(|r| r.declarations.get(decl));
-    const INLINE_NORMAL_GROUP: usize = usize::MAX - 1;
-    const INLINE_IMPORTANT_GROUP: usize = usize::MAX;
-    let raw_ordered: Vec<(usize, LayerKey, &'a Declaration)> = scratch
-        .normal_sheet
-        .iter()
-        .filter_map(|&(k, r, d)| sheet_decl(r, d).map(|decl| (r, (0, k.0, k.1), decl)))
-        .chain(
-            normal_inline
-                .iter()
-                .map(|&d| (INLINE_NORMAL_GROUP, (0, 1, 0), d)),
-        )
-        .chain(
-            scratch
-                .important_sheet
-                .iter()
-                .filter_map(|&(k, r, d)| sheet_decl(r, d).map(|decl| (r, (1, k.0, k.1), decl))),
-        )
-        .chain(
-            important_inline
-                .iter()
-                .map(|&d| (INLINE_IMPORTANT_GROUP, (1, 0, 0), d)),
-        )
-        .filter(|(_, _, decl)| !decl.property.starts_with("--"))
-        .collect();
-    filter_reverted_rules(&raw_ordered)
+    (style, after_change, own_props)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -715,6 +524,24 @@ fn collect_matching_rules(
         let Some(rule) = cctx.rules.get(rule_idx) else {
             continue;
         };
+        if let Some(sr_slot) = rule.shadow_root {
+            match super::intern_match::check_shadow_rule_scope(
+                dom,
+                slot,
+                sr_slot,
+                compiled_sel,
+                el_tag,
+                el_id,
+                &cctx.rule_set.interner,
+            ) {
+                super::intern_match::ShadowRuleAction::MatchHost => {
+                    scratch.matched_rules.push((rule_idx, usize::MAX));
+                    continue;
+                }
+                super::intern_match::ShadowRuleAction::Skip => continue,
+                super::intern_match::ShadowRuleAction::Proceed => {}
+            }
+        }
         if let Some(ref cq) = rule.container_query
             && !eval_container_query_full(cq, containers, Some(style_metrics), parent_props)
         {
@@ -757,42 +584,6 @@ fn collect_matching_rules(
             scratch.matched_rules.push((rule_idx, scope_proximity));
         }
     }
-}
-
-fn partition_rule_decls(
-    rules: &[StyleRule],
-    scratch: &mut CascadeScratch,
-    include_starting: bool,
-) -> bool {
-    scratch.normal_sheet.clear();
-    scratch.important_sheet.clear();
-    let mut has_starting = false;
-    for &(rule_idx, scope_proximity) in &scratch.matched_rules {
-        let Some(rule) = rules.get(rule_idx) else {
-            continue;
-        };
-        if rule.selector.pseudo_element.is_some() {
-            continue;
-        }
-        if rule.is_starting_style {
-            has_starting = true;
-            if !include_starting {
-                continue;
-            }
-        }
-        let n_key = normal_sort_key(rule, scope_proximity);
-        let i_key = important_sort_key(rule, scope_proximity);
-        for (decl_idx, decl) in rule.declarations.iter().enumerate() {
-            if decl.important {
-                scratch.important_sheet.push((i_key, rule_idx, decl_idx));
-            } else {
-                scratch.normal_sheet.push((n_key, rule_idx, decl_idx));
-            }
-        }
-    }
-    scratch.normal_sheet.sort_by_key(|(key, _, _)| *key);
-    scratch.important_sheet.sort_by_key(|(key, _, _)| *key);
-    has_starting
 }
 
 #[cfg(test)]
@@ -1590,5 +1381,64 @@ mod tests {
         let mi = styles.get(&find_slot_by_id(&dom, "mi")).expect("mi");
         assert_eq!(mi.margin.left, 5.0);
         assert_eq!(mi.margin.right, 5.0);
+    }
+
+    #[test]
+    fn element_without_custom_decls_reuses_parent_scope_arc() {
+        let html = r#"<style>
+            #parent { --accent: rgb(10, 20, 30); }
+            #child { color: var(--accent); }
+        </style>
+        <div id="parent"><span id="child">hi</span></div>"#;
+        let dom = parse_html_chunked(html);
+        let env = MediaEnv::default();
+        let compiled = get_or_compile_ruleset(&dom, &env, &[]);
+        let state = InteractionState::default();
+        let cctx = CascadeContext {
+            rules: &compiled.rules,
+            rule_set: &compiled.rule_set,
+            properties: &compiled.properties,
+            keyframes: &compiled.keyframes,
+            state: &state,
+            env: &env,
+        };
+        let mut scratch = CascadeScratch::default();
+        scratch.rule_scratch.ensure_len(compiled.rules.len());
+        let root_style = ComputedStyle::default();
+        let parent_slot = dom.get(find_slot_by_id(&dom, "parent")).expect("parent");
+        let (p_style, p_props) = resolve_element_style(
+            &dom,
+            parent_slot,
+            "div",
+            &root_style,
+            None,
+            &cctx,
+            &[],
+            &mut scratch,
+        );
+        let parent_arc = p_props.expect("parent custom prop scope");
+        let child_slot = dom.get(find_slot_by_id(&dom, "child")).expect("child");
+        let (c_style, c_props) = resolve_element_style(
+            &dom,
+            child_slot,
+            "span",
+            &p_style,
+            Some(&parent_arc),
+            &cctx,
+            &[],
+            &mut scratch,
+        );
+        assert!(c_props.is_none());
+        let effective = c_props.as_ref().or(Some(&parent_arc)).expect("effective");
+        assert!(Arc::ptr_eq(effective, &parent_arc));
+        assert_eq!(
+            c_style.color,
+            Some(super::super::types::Color {
+                r: 10,
+                g: 20,
+                b: 30,
+                a: 255
+            })
+        );
     }
 }

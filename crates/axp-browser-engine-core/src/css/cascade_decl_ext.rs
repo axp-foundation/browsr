@@ -1,17 +1,53 @@
 //! Extended cascaded declaration helpers split out of `cascade_decl`.
 
+use std::sync::Arc;
+
 use crate::text_shaping::TextDirection;
 
 use super::at_rules_ext::ContainerSize;
+use super::cascade::VarResolveCache;
 use super::cascade_decl::{
     CascadeOrigins, apply_cascaded_declaration, apply_cascaded_declaration_var,
     apply_cascaded_declaration_with_origins,
 };
-use super::color_value::is_color4_property;
-use super::custom_props::{CustomPropScope, resolve_var_references};
+use super::color_value::{is_color4_property, is_inherited_color_property};
+use super::custom_props::{CustomPropScope, resolve_var_references, resolve_var_template};
 use super::expand::{WideKeyword, expand_shorthand, physical_name_for_mode, shorthand_longhands};
-use super::types::{ComputedStyle, Declaration, InheritedFlags};
+use super::types::{ComputedStyle, DeclFlags, Declaration, InheritedFlags};
 use super::wide_keywords::{apply_all_shorthand_with_layer, mark_all_inherited_flags};
+
+const MAX_VAR_CACHE_ENTRIES: usize = 4_096;
+
+/// Resolve `decl`'s `var()` references using its pre-parsed template and pass-local cache.
+pub(super) fn resolve_decl_var_cached(
+    decl: &Declaration,
+    props: Option<&CustomPropScope>,
+    cache: Option<&mut VarResolveCache>,
+) -> Option<Arc<str>> {
+    let cacheable = !decl.flags.has(DeclFlags::IS_INLINE);
+    let key = (
+        decl as *const Declaration as usize,
+        props.map_or(0, CustomPropScope::id),
+    );
+    if cacheable
+        && let Some(c) = cache.as_deref()
+        && let Some(hit) = c.get(&key)
+    {
+        return hit.clone();
+    }
+    let resolved = match decl.var_template.as_deref() {
+        Some(tpl) => resolve_var_template(tpl, props),
+        None => resolve_var_references(&decl.value, props),
+    }
+    .map(Arc::<str>::from);
+    if cacheable && let Some(c) = cache {
+        if c.len() >= MAX_VAR_CACHE_ENTRIES {
+            c.clear();
+        }
+        c.insert(key, resolved.clone());
+    }
+    resolved
+}
 
 pub(super) fn apply_all_wide_keyword(
     style: &mut ComputedStyle,
@@ -73,6 +109,7 @@ pub(super) fn inherit_text_decor_props(
         "dominant-baseline",
         "caret-shape",
         "text-orientation",
+        "text-combine-upright",
         "line-break",
         "color-interpolation-filters",
     ] {
@@ -210,6 +247,7 @@ pub(super) fn apply_container_filters(
     ordered_decls: &[&Declaration],
     props: Option<&CustomPropScope>,
     container: &ContainerSize,
+    mut var_cache: Option<&mut VarResolveCache>,
 ) {
     for &decl in ordered_decls {
         let is_filter =
@@ -217,26 +255,22 @@ pub(super) fn apply_container_filters(
         if !is_filter && !is_color4_property(decl.property.as_ref()) {
             continue;
         }
+        if !decl.has_var && !decl.flags.has(DeclFlags::HAS_CQ_UNIT) {
+            continue;
+        }
         let resolved;
         let value = if decl.has_var {
-            let Some(v) = resolve_var_references(&decl.value, props) else {
+            let Some(v) = resolve_decl_var_cached(decl, props, var_cache.as_deref_mut()) else {
                 continue;
             };
+            if !super::cascade_decl::contains_cq_unit(&v) {
+                continue;
+            }
             resolved = v;
-            resolved.as_str()
+            resolved.as_ref()
         } else {
             decl.value.as_ref()
         };
-        let lower = value.to_ascii_lowercase();
-        if !(lower.contains("cqw")
-            || lower.contains("cqh")
-            || lower.contains("cqi")
-            || lower.contains("cqb")
-            || lower.contains("cqmin")
-            || lower.contains("cqmax"))
-        {
-            continue;
-        }
         if !is_filter {
             super::color_value::apply_container_color(
                 style,
@@ -268,6 +302,7 @@ pub(super) fn apply_with_vars(
     origins: &CascadeOrigins<'_>,
     decl: &Declaration,
     props: Option<&CustomPropScope>,
+    var_cache: Option<&mut VarResolveCache>,
 ) {
     let rtl = style.direction == Some(TextDirection::Rtl);
     let wm = style.writing_mode;
@@ -282,7 +317,7 @@ pub(super) fn apply_with_vars(
         );
         return;
     }
-    let Some(value) = resolve_var_references(&decl.value, props) else {
+    let Some(value) = resolve_decl_var_cached(decl, props, var_cache) else {
         if let Some(longhands) = shorthand_longhands(&decl.property) {
             for name in longhands {
                 apply_cascaded_declaration_with_origins(
@@ -337,4 +372,75 @@ pub(super) fn apply_container_declaration(style: &mut ComputedStyle, property: &
         }
         _ => {}
     }
+}
+
+pub(super) fn apply_computed_color_wide_keyword(
+    style: &mut ComputedStyle,
+    origins: &CascadeOrigins<'_>,
+    property: &str,
+    kw: WideKeyword,
+) {
+    if property == "border-color" {
+        for side in [
+            "border-top-color",
+            "border-right-color",
+            "border-bottom-color",
+            "border-left-color",
+        ] {
+            apply_computed_color_wide_keyword(style, origins, side, kw);
+        }
+        return;
+    }
+    let text_decor_initial = match property {
+        "text-emphasis-position" => Some("over"),
+        "text-emphasis-style" => Some("none"),
+        "text-underline-position"
+        | "text-decoration-skip-ink"
+        | "text-align-last"
+        | "dominant-baseline"
+        | "caret-shape"
+        | "user-select" => Some("auto"),
+        "appearance" | "resize" => Some("none"),
+        "transform-box" => Some("view-box"),
+        "text-orientation" => Some("mixed"),
+        "text-combine-upright" => Some("none"),
+        "text-emphasis-color" => Some("currentcolor"),
+        other => super::units_font::wave_computed_initial(other),
+    };
+    let is_inherited_extra = super::units_font::is_wave_computed_inherited(property)
+        || (text_decor_initial.is_some()
+            && !super::units_font::is_wave_computed_non_inherited(property));
+    if !is_color4_property(property)
+        && text_decor_initial.is_none()
+        && !matches!(
+            property,
+            "box-shadow"
+                | "text-shadow"
+                | "column-count"
+                | "column-width"
+                | "column-height"
+                | "column-rule-width"
+                | "column-rule-color"
+                | "font-size-adjust"
+                | "font-style"
+                | "font-variation-settings"
+                | "font-width"
+                | "object-view-box"
+                | "perspective-origin"
+        )
+    {
+        return;
+    }
+    let src = match kw {
+        WideKeyword::Inherit => Some(origins.parent),
+        WideKeyword::Revert => Some(origins.prev_layer.unwrap_or(origins.ua)),
+        WideKeyword::Unset if is_inherited_extra || is_inherited_color_property(property) => {
+            Some(origins.parent)
+        }
+        WideKeyword::Initial | WideKeyword::Unset => None,
+    };
+    let init = matches!(kw, WideKeyword::Initial)
+        .then_some(text_decor_initial)
+        .flatten();
+    super::color_value::copy_computed_color_key(style, src, property, init);
 }

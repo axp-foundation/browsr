@@ -125,6 +125,7 @@ pub(super) fn parse_simple_pseudo(
     let pseudo = match name {
         "root" => PseudoClass::Root,
         "scope" => PseudoClass::Scope,
+        "host" => PseudoClass::Host,
         "first-child" => PseudoClass::FirstChild,
         "last-child" => PseudoClass::LastChild,
         "only-child" => PseudoClass::OnlyChild,

@@ -57,90 +57,6 @@ pub(crate) fn normalize_whitespace(
     super::props::normalize_whitespace_cow(text, white_space, trim_edges).into_owned()
 }
 
-pub(super) fn normalize_whitespace_owned(
-    text: &str,
-    white_space: WhiteSpace,
-    trim_edges: bool,
-) -> String {
-    match white_space {
-        WhiteSpace::Normal | WhiteSpace::NoWrap => normalize_collapsed_ws(text, trim_edges),
-        WhiteSpace::PreLine => normalize_pre_line_ws(text),
-        WhiteSpace::Pre | WhiteSpace::PreWrap | WhiteSpace::BreakSpaces => {
-            normalize_preserved_ws(text)
-        }
-    }
-}
-
-fn normalize_collapsed_ws(text: &str, trim_edges: bool) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut prev_space = false;
-    for ch in text.chars() {
-        if matches!(ch, ' ' | '\t' | '\n' | '\r') {
-            if !prev_space {
-                out.push(' ');
-                prev_space = true;
-            }
-        } else if !is_ignorable_control_char(ch) {
-            out.push(ch);
-            prev_space = false;
-        }
-    }
-    if trim_edges {
-        let trimmed = out.trim_matches(' ');
-        if trimmed.len() != out.len() {
-            return trimmed.to_owned();
-        }
-    }
-    out
-}
-
-fn normalize_pre_line_ws(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut chars = text.chars().peekable();
-    let mut prev_space = false;
-    while let Some(ch) = chars.next() {
-        if ch == '\r' || ch == '\n' {
-            if ch == '\r' && chars.peek() == Some(&'\n') {
-                let _ = chars.next();
-            }
-            while out.ends_with(' ') {
-                let _ = out.pop();
-            }
-            out.push('\n');
-            prev_space = true;
-        } else if ch == ' ' || ch == '\t' {
-            if !prev_space {
-                out.push(' ');
-                prev_space = true;
-            }
-        } else if !is_ignorable_control_char(ch) {
-            out.push(ch);
-            prev_space = false;
-        }
-    }
-    out
-}
-
-fn normalize_preserved_ws(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut chars = text.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if ch == '\r' {
-            if chars.peek() == Some(&'\n') {
-                let _ = chars.next();
-            }
-            out.push('\n');
-        } else if ch == '\n' {
-            out.push('\n');
-        } else if ch == '\t' {
-            out.push_str("    ");
-        } else if !is_ignorable_control_char(ch) {
-            out.push(ch);
-        }
-    }
-    out
-}
-
 /// Measure the advance width of a single character in CSS pixels.
 #[must_use]
 pub(crate) fn char_advance(
@@ -943,7 +859,7 @@ mod tests {
         );
         assert_eq!(
             normalize_whitespace("a\tb\r\nc\x00\u{200B}", WhiteSpace::Pre, true),
-            "a    b\nc"
+            "a       b\nc"
         );
         let font = FontRef::new(resolve_bundled_orlo_font(None, 400, false)).ok();
         let clean_dims = measure_text_block(font.as_ref(), "www.speedtest.net", 14.0, None);

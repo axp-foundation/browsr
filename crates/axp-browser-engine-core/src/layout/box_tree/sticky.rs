@@ -40,6 +40,7 @@ pub(super) fn enclosing_table_cb(dom: &SlabDom, slot: u32, styles: &StyleMap) ->
 pub(super) struct StickyContext {
     pub(super) cb_rect: (f32, f32, f32, f32),
     pub(super) unbounded: (bool, bool),
+    pub(super) cb_rtl: bool,
 }
 
 /// Return the box that a sticky box stays in.
@@ -56,6 +57,7 @@ pub(super) fn sticky_containing_block(
     vp: Viewport,
 ) -> StickyContext {
     let table_cb = dom_slot.and_then(|s| enclosing_table_cb(dom, s, styles));
+    let table_is_parent = table_cb.is_some() && table_cb == parent_slot;
     let cb_slot = table_cb.or(parent_slot);
     let cb_s = cb_slot.and_then(|s| styles.get(&s));
     let is_root = cb_slot.is_some_and(|s| {
@@ -73,7 +75,8 @@ pub(super) fn sticky_containing_block(
         )
     });
     let unb_x = is_root && cb_s.is_none_or(|p| p.width == Length::Auto);
-    let unb_y = (table_cb.is_some() || is_root) && cb_s.is_none_or(|p| p.height == Length::Auto);
+    let unb_y = ((table_cb.is_some() && !table_is_parent) || is_root)
+        && cb_s.is_none_or(|p| p.height == Length::Auto);
     let res = |len: Length, base: f32, sub: f32| {
         len.resolve_with_viewport(base, vp.width, vp.height)
             .filter(|v| v.is_finite())
@@ -89,7 +92,7 @@ pub(super) fn sticky_containing_block(
         bw[3].max(0.0) + bw[1].max(0.0) + pl + pr,
         bw[0].max(0.0) + bw[2].max(0.0) + pt + pb,
     );
-    let (cb_w, cb_h) = if table_cb.is_some() {
+    let (cb_w, cb_h) = if table_cb.is_some() && !table_is_parent {
         // The parent is a row or a section, and the table around it holds the box.
         let size = |len: fn(&ComputedStyle) -> Length, base, sub| {
             cb_s.and_then(|p| res(len(p), base, sub)).unwrap_or(base)
@@ -104,6 +107,7 @@ pub(super) fn sticky_containing_block(
             (parent.height - v_bp).max(0.0),
         )
     };
+    let cb_rtl = cb_s.is_some_and(|p| p.direction == Some(crate::text_shaping::TextDirection::Rtl));
     StickyContext {
         cb_rect: (
             parent.x + bw[3].max(0.0) + pl,
@@ -112,6 +116,7 @@ pub(super) fn sticky_containing_block(
             cb_h,
         ),
         unbounded: (unb_x, unb_y),
+        cb_rtl,
     }
 }
 

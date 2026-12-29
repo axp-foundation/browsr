@@ -195,6 +195,9 @@ impl SystemFontFallback {
         }
 
         for generic in requested_generics {
+            if generic == GenericFontFamily::SystemUi {
+                self.push_name_hint(&["dejavu sans"], &mut result);
+            }
             self.push_matching_generic(generic, weight, italic, &mut result);
         }
         self.push_matching_generic(GenericFontFamily::SansSerif, weight, italic, &mut result);

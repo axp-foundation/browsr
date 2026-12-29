@@ -354,7 +354,7 @@ pub const PROPERTY_TABLE: &[PropertyMeta] = &[
     prop("column-rule-style", false, "none", false, K::Wave2),
     prop("column-rule-width", false, "medium", false, K::NonNegLength),
     prop("column-span", false, "none", false, K::Wave2),
-    prop("column-width", false, "auto", false, K::Size),
+    prop("column-width", false, "auto", false, K::Wave2),
     prop("columns", false, "auto auto", true, K::Wave2),
     prop("contain", false, "none", false, K::Contain),
     prop("container", false, "none", true, K::Container),

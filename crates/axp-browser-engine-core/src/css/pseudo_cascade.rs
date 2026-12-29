@@ -287,7 +287,7 @@ fn resolve_single_pseudo(
         .filter_map(|&(_, r, d)| compiled.rules.get(r)?.declarations.get(d))
         .collect();
     for &decl in ordered.iter().filter(|d| resolves_first(d)) {
-        apply_with_vars(&mut style, &mut flags, &origins, decl, None);
+        apply_with_vars(&mut style, &mut flags, &origins, decl, None, None);
     }
     if !flags.font_size_set {
         style.font_size = parent_style.font_size;
@@ -300,7 +300,7 @@ fn resolve_single_pseudo(
         super::color_value::copy_computed_color_key(&mut style, Some(cs.0), cs.1, None);
     }
     for &decl in ordered.iter().filter(|d| !resolves_first(d)) {
-        apply_with_vars(&mut style, &mut flags, &origins, decl, None);
+        apply_with_vars(&mut style, &mut flags, &origins, decl, None, None);
     }
     apply_inherited_fallbacks(&mut style, flags, parent_style);
 

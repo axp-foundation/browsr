@@ -1,0 +1,314 @@
+//! Per-element uncached style resolution, custom-property collection, and starting-style hooks.
+
+use std::sync::Arc;
+
+use crate::dom::{NodeSlot, SlabDom};
+
+use super::anim_eval::{apply_active_keyframes, apply_css_transitions_with_starting};
+use super::at_rules::MediaEnv;
+use super::at_rules_ext::ContainerSize;
+use super::cascade::{CascadeContext, CascadeScratch, viewport_from_env};
+use super::cascade_decl::{apply_inherited_fallbacks, partition_inline_decls};
+use super::cascade_pseudo::filter_reverted_rules;
+use super::container_style::{LayerKey, apply_two_pass_layered_decls};
+use super::custom_props::{CustomPropScope, collect_custom_props};
+use super::keyframes::animation_elapsed_ms;
+use super::parser::parse_declaration_list;
+use super::presentational::apply_presentational_attributes;
+use super::types::{ComputedStyle, DeclFlags, Declaration, Display, InheritedFlags, StyleRule};
+use super::ua_defaults::ua_default_style_in_dom;
+
+fn init_element_style(
+    dom: &SlabDom,
+    slot: &NodeSlot,
+    tag: &str,
+    nested_list: bool,
+    parent_style: &ComputedStyle,
+    cctx: &CascadeContext<'_>,
+) -> (ComputedStyle, ComputedStyle, InheritedFlags, bool) {
+    let (mut style, direction_set) =
+        ua_default_style_in_dom(dom, tag, slot, parent_style, nested_list);
+    if let Some(outline) = super::user_state::default_outline(dom, slot, cctx.state) {
+        style.outline = outline;
+    }
+    super::ua_dialog::apply_dialog_defaults(dom, slot, tag, parent_style, cctx.env, &mut style);
+    style.rare = super::rare_style::inherit_rare_from_parent(&parent_style.rare);
+    let ua_style = style.clone();
+    let mut flags = InheritedFlags {
+        direction_set,
+        color_set: style.color.is_some(),
+        text_align_set: matches!(tag, "center" | "th" | "caption" | "table" | "button"),
+        line_height_set: matches!(tag, "input" | "button" | "select"),
+        font_size_set: (style.font_size - parent_style.font_size).abs() > f32::EPSILON,
+        white_space_set: style.white_space != parent_style.white_space,
+        ..InheritedFlags::default()
+    };
+    // Presentational HTML attributes apply at lowest author priority (override UA, yield to author CSS).
+    apply_presentational_attributes(dom, slot, tag, &mut style, &mut flags);
+    (style, ua_style, flags, direction_set)
+}
+
+fn collect_inline_decls(slot: &NodeSlot, scratch: &mut CascadeScratch) -> (Vec<Declaration>, bool) {
+    let mut inline_decls = slot
+        .attr("style")
+        .map(parse_declaration_list)
+        .unwrap_or_default();
+    scratch.normal_inline_idx.clear();
+    scratch.important_inline_idx.clear();
+    let mut has_custom_inline = false;
+    for (idx, decl) in inline_decls.iter_mut().enumerate() {
+        decl.flags = decl.flags.with(DeclFlags::IS_INLINE);
+        has_custom_inline |= decl.flags.has(DeclFlags::IS_CUSTOM);
+        if decl.important {
+            scratch.important_inline_idx.push(idx);
+        } else {
+            scratch.normal_inline_idx.push(idx);
+        }
+    }
+    (inline_decls, has_custom_inline)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn resolve_with_parent(
+    ua_style: &ComputedStyle,
+    direction_set: bool,
+    parent: &ComputedStyle,
+    decls: &[(LayerKey, &Declaration)],
+    props: Option<&CustomPropScope>,
+    containers: &[ContainerSize],
+    env: &MediaEnv,
+    is_root: bool,
+) -> ComputedStyle {
+    let mut out = ua_style.clone();
+    let mut flags = InheritedFlags {
+        direction_set,
+        font_size_set: (ua_style.font_size - parent.font_size).abs() > f32::EPSILON,
+        white_space_set: ua_style.white_space != parent.white_space,
+        ..InheritedFlags::default()
+    };
+    apply_two_pass_layered_decls(
+        &mut out, &mut flags, parent, ua_style, decls, props, containers, env, is_root, None,
+    );
+    apply_inherited_fallbacks(&mut out, flags, parent);
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn compute_element_style_uncached(
+    dom: &SlabDom,
+    slot: &NodeSlot,
+    tag: &str,
+    nested_list: bool,
+    is_root: bool,
+    parent_style: &ComputedStyle,
+    parent_after: &ComputedStyle,
+    parent_props: Option<&Arc<CustomPropScope>>,
+    cctx: &CascadeContext<'_>,
+    containers: &[ContainerSize],
+    scratch: &mut CascadeScratch,
+) -> (ComputedStyle, ComputedStyle, Option<Arc<CustomPropScope>>) {
+    let (mut style, ua_style, mut flags, direction_set) =
+        init_element_style(dom, slot, tag, nested_list, parent_style, cctx);
+    let (has_starting, has_custom_sheet) =
+        super::intern_match::partition_rule_decls(cctx.rules, scratch, false);
+    let (inline_decls, has_custom_inline) = collect_inline_decls(slot, scratch);
+
+    let parent_map = parent_props.map(Arc::as_ref);
+    let own_props = resolve_element_custom_props(
+        parent_props,
+        cctx,
+        &inline_decls,
+        scratch,
+        has_custom_sheet,
+        has_custom_inline,
+    );
+    let effective_props = own_props.as_deref().or(parent_map);
+
+    let (normal_inline, important_inline) = partition_inline_decls(&inline_decls);
+    let ordered_decls =
+        collect_ordered_decls(cctx.rules, scratch, &normal_inline, &important_inline);
+
+    // `font-size` resolves against the parent. Relative lengths then use its result, and
+    // flow-relative names use `direction`.
+    apply_two_pass_layered_decls(
+        &mut style,
+        &mut flags,
+        parent_style,
+        &ua_style,
+        &ordered_decls,
+        effective_props,
+        containers,
+        cctx.env,
+        is_root,
+        Some(&mut scratch.var_cache),
+    );
+    if is_root {
+        scratch.root_line_height = Some(
+            style
+                .line_height
+                .resolve_px(style.font_size, style.font_size * 1.2),
+        );
+    }
+
+    apply_inherited_fallbacks(&mut style, flags, parent_style);
+    super::ua_dialog::lift_top_layer(dom, slot, &mut style);
+    if style.display == Display::Inline && parent_style.text_overflow_ellipsis {
+        style.text_overflow_ellipsis = true;
+    }
+    let after_change = apply_starting_and_animations(
+        dom,
+        slot,
+        &mut style,
+        flags,
+        &ua_style,
+        direction_set,
+        parent_style,
+        parent_after,
+        has_starting,
+        &ordered_decls,
+        &normal_inline,
+        &important_inline,
+        effective_props,
+        cctx,
+        containers,
+        scratch,
+        is_root,
+    );
+    (style, after_change, own_props)
+}
+
+fn resolve_element_custom_props(
+    parent_props: Option<&Arc<CustomPropScope>>,
+    cctx: &CascadeContext<'_>,
+    inline_decls: &[Declaration],
+    scratch: &CascadeScratch,
+    has_custom_sheet: bool,
+    has_custom_inline: bool,
+) -> Option<Arc<CustomPropScope>> {
+    if !has_custom_sheet && !has_custom_inline && cctx.properties.is_empty() {
+        return None;
+    }
+    collect_custom_props(
+        parent_props,
+        cctx.properties,
+        scratch.normal_sheet.iter().filter_map(|(_, r, d)| {
+            let rule = cctx.rules.get(*r)?;
+            let decl = rule.declarations.get(*d)?;
+            Some((decl, rule.layer_rank))
+        }),
+        scratch
+            .normal_inline_idx
+            .iter()
+            .filter_map(|&i| inline_decls.get(i).map(|d| (d, None))),
+        scratch.important_sheet.iter().filter_map(|(_, r, d)| {
+            let rule = cctx.rules.get(*r)?;
+            let decl = rule.declarations.get(*d)?;
+            Some((decl, rule.layer_rank))
+        }),
+        scratch
+            .important_inline_idx
+            .iter()
+            .filter_map(|&i| inline_decls.get(i).map(|d| (d, None))),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_starting_and_animations(
+    dom: &SlabDom,
+    slot: &NodeSlot,
+    style: &mut ComputedStyle,
+    flags: InheritedFlags,
+    ua_style: &ComputedStyle,
+    direction_set: bool,
+    parent_style: &ComputedStyle,
+    parent_after: &ComputedStyle,
+    has_starting: bool,
+    ordered_decls: &[(LayerKey, &Declaration)],
+    normal_inline: &[&Declaration],
+    important_inline: &[&Declaration],
+    effective_props: Option<&CustomPropScope>,
+    cctx: &CascadeContext<'_>,
+    containers: &[ContainerSize],
+    scratch: &mut CascadeScratch,
+    is_root: bool,
+) -> ComputedStyle {
+    let want_starting =
+        has_starting && style.display != Display::None && !style.transitions.is_empty();
+    let after_change = if want_starting || parent_after.color != parent_style.color {
+        resolve_with_parent(
+            ua_style,
+            direction_set,
+            parent_after,
+            ordered_decls,
+            effective_props,
+            containers,
+            cctx.env,
+            is_root,
+        )
+    } else {
+        style.clone()
+    };
+    let starting = want_starting.then(|| {
+        let _ = super::intern_match::partition_rule_decls(cctx.rules, scratch, true);
+        let start_decls =
+            collect_ordered_decls(cctx.rules, scratch, normal_inline, important_inline);
+        resolve_with_parent(
+            ua_style,
+            direction_set,
+            parent_after,
+            &start_decls,
+            effective_props,
+            containers,
+            cctx.env,
+            is_root,
+        )
+    });
+    apply_css_transitions_with_starting(dom, slot, style, flags, starting.as_ref());
+    if style.animation.as_deref().is_some_and(|a| a.name.is_some())
+        && !super::anim_eval::in_full_cascade()
+    {
+        apply_active_keyframes(
+            style,
+            cctx.keyframes,
+            effective_props,
+            animation_elapsed_ms(),
+            viewport_from_env(cctx.env),
+        );
+    }
+    after_change
+}
+
+fn collect_ordered_decls<'a>(
+    rules: &'a [StyleRule],
+    scratch: &CascadeScratch,
+    normal_inline: &[&'a Declaration],
+    important_inline: &[&'a Declaration],
+) -> Vec<(LayerKey, &'a Declaration)> {
+    let sheet_decl =
+        |rule: usize, decl: usize| rules.get(rule).and_then(|r| r.declarations.get(decl));
+    const INLINE_NORMAL_GROUP: usize = usize::MAX - 1;
+    const INLINE_IMPORTANT_GROUP: usize = usize::MAX;
+    let raw_ordered: Vec<(usize, LayerKey, &'a Declaration)> = scratch
+        .normal_sheet
+        .iter()
+        .filter_map(|&(k, r, d)| sheet_decl(r, d).map(|decl| (r, (0, k.0, k.1), decl)))
+        .chain(
+            normal_inline
+                .iter()
+                .map(|&d| (INLINE_NORMAL_GROUP, (0, 1, 0), d)),
+        )
+        .chain(
+            scratch
+                .important_sheet
+                .iter()
+                .filter_map(|&(k, r, d)| sheet_decl(r, d).map(|decl| (r, (1, k.0, k.1), decl))),
+        )
+        .chain(
+            important_inline
+                .iter()
+                .map(|&d| (INLINE_IMPORTANT_GROUP, (1, 0, 0), d)),
+        )
+        .filter(|(_, _, decl)| !decl.property.starts_with("--"))
+        .collect();
+    filter_reverted_rules(&raw_ordered)
+}

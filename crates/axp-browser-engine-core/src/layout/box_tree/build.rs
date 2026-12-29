@@ -10,8 +10,9 @@ use crate::dom::{NodeKind, NodeSlot, ShadowMode, SlabDom};
 use crate::images::DecodedImageCache;
 
 use super::build_meta::{
-    collect_select_options, collect_table_col_specs, is_table_col, is_table_col_group,
-    record_element_metadata,
+    collect_select_options, collect_slot_assigned_nodes, collect_table_col_specs,
+    collect_textarea_text, is_table_col, is_table_col_group, record_element_metadata,
+    wrap_direct_table_cells, wrap_orphaned_table_parts,
 };
 use super::build_pseudo::{alloc_marker_box, alloc_pseudo_box};
 use super::tree::{
@@ -58,6 +59,7 @@ pub(crate) fn build_box_tree_with_resources(
         table_sections: HashMap::new(),
         replaced_meta: HashMap::new(),
         select_options: HashMap::new(),
+        textarea_text: HashMap::new(),
         pseudo_styles: HashMap::new(),
         html_hints: HashMap::new(),
     };
@@ -125,12 +127,12 @@ pub(crate) fn build_box_tree_with_resources(
     tree
 }
 
-struct Frame {
+pub(super) struct Frame {
     dom_slot: u32,
     box_id: Option<BoxId>,
-    raw_children: Vec<u32>,
-    next_child: usize,
-    collected_children: Vec<BoxId>,
+    pub(super) raw_children: Vec<u32>,
+    pub(super) next_child: usize,
+    pub(super) collected_children: Vec<BoxId>,
     is_contents: bool,
 }
 
@@ -146,7 +148,7 @@ impl Frame {
         }
     }
 
-    fn new_contents(dom_slot: u32) -> Self {
+    pub(super) fn new_contents(dom_slot: u32) -> Self {
         Self {
             dom_slot,
             box_id: None,
@@ -172,11 +174,15 @@ fn push_dom_children(stack: &mut [Frame], dom: &SlabDom, slot_idx: u32) {
         top.raw_children.extend_from_slice(&shadow.children);
         return;
     }
+    if let Some(assigned) = collect_slot_assigned_nodes(dom, slot_idx) {
+        top.raw_children.extend(assigned);
+        return;
+    }
     top.raw_children.extend_from_slice(&slot.children);
 }
 
 #[allow(clippy::too_many_arguments)]
-fn visit_child_slot(
+pub(super) fn visit_child_slot(
     child_slot: u32,
     stack: &mut Vec<Frame>,
     tree: &mut BoxTree,
@@ -231,19 +237,69 @@ fn visit_child_slot(
         });
         collect_table_col_specs(dom, child_slot, styles, table_box_id, tree);
     }
-    let Some(box_node) = make_element_box_node(slot, style) else {
+    push_element_box(
+        child_slot,
+        slot,
+        style,
+        stack,
+        tree,
+        dom,
+        styles,
+        pseudo_styles,
+        images,
+        base_url,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn push_element_box(
+    child_slot: u32,
+    slot: &crate::dom::NodeSlot,
+    style: Option<&ComputedStyle>,
+    stack: &mut Vec<Frame>,
+    tree: &mut BoxTree,
+    dom: &SlabDom,
+    styles: &StyleMap,
+    pseudo_styles: Option<&PseudoStyleMap>,
+    images: Option<&DecodedImageCache>,
+    base_url: Option<&str>,
+) {
+    let Some(mut box_node) = make_element_box_node(slot, style) else {
         return;
     };
+    box_node.is_bfc |= stack
+        .last()
+        .is_some_and(|f| f.dom_slot == dom.document_slot());
     let node_kind = box_node.kind;
     let node_fc = box_node.formatting_context;
     let is_list_item = is_list_item_node(slot, style);
     let Some(box_id) = tree.alloc(box_node) else {
         return;
     };
+    let root_font_size = dom
+        .get(dom.document_slot())
+        .and_then(|doc| {
+            doc.children.iter().copied().find(|&cid| {
+                dom.get(cid)
+                    .and_then(|s| s.tag())
+                    .is_some_and(|t| t.eq_ignore_ascii_case("html"))
+            })
+        })
+        .and_then(|idx| styles.get(&idx))
+        .map_or(16.0, |s| s.font_size);
     record_element_metadata(
-        tree, box_id, node_kind, node_fc, slot, style, images, base_url,
+        tree,
+        box_id,
+        node_kind,
+        node_fc,
+        slot,
+        style,
+        root_font_size,
+        images,
+        base_url,
     );
     collect_select_options(tree, box_id, dom, slot.slot_index);
+    collect_textarea_text(tree, box_id, dom, slot.slot_index);
     let parent_is_flex_or_grid = matches!(
         node_kind,
         BoxKind::Flex | BoxKind::InlineFlex | BoxKind::Grid | BoxKind::InlineGrid
@@ -280,7 +336,7 @@ fn visit_child_slot(
     push_dom_children(stack, dom, child_slot);
 }
 
-fn finalize_frame(
+pub(super) fn finalize_frame(
     mut done: Frame,
     stack: &mut [Frame],
     tree: &mut BoxTree,
@@ -313,28 +369,34 @@ fn finalize_frame(
     ) {
         done.collected_children.push(after_id);
     }
-    let children = if matches!(
-        kind,
-        BoxKind::Flex | BoxKind::InlineFlex | BoxKind::Grid | BoxKind::InlineGrid
-    ) {
-        done.collected_children
-            .into_iter()
-            .filter(|&cid| {
-                !tree.get(cid).is_some_and(|n| {
-                    n.kind == BoxKind::Text
-                        && n.text
-                            .as_deref()
-                            .is_some_and(|t| t.chars().all(char::is_whitespace))
-                })
-            })
-            .collect()
-    } else {
-        done.collected_children
-    };
-    let wrapped = wrap_anonymous_children(tree, kind, children);
+    if parent_is_flex_or_grid {
+        done.collected_children.retain(|&cid| {
+            let keep = !tree.get(cid).is_some_and(is_whitespace_text);
+            if keep && let Some(child) = tree.get_mut(cid) {
+                child.is_bfc = true;
+            }
+            keep
+        });
+    }
+    let wrapped = wrap_anonymous_children(tree, kind, done.collected_children);
     let has_block_child = wrapped.iter().any(|&cid| {
+        tree.get(cid).is_some_and(|n| {
+            n.out_of_flow.is_none() && n.float == Float::None && n.kind.is_block_level()
+        })
+    });
+    let has_inline_child = wrapped.iter().any(|&cid| {
         tree.get(cid)
-            .is_some_and(|n| n.out_of_flow.is_none() && n.kind.is_block_level())
+            .is_some_and(|n| n.out_of_flow.is_none() && n.kind.is_inline_level())
+    });
+    let has_non_ws_inline_child = wrapped.iter().any(|&cid| {
+        tree.get(cid).is_some_and(|n| {
+            n.out_of_flow.is_none() && n.kind.is_inline_level() && !is_whitespace_text(n)
+        })
+    });
+    let has_float_block_child = wrapped.iter().any(|&cid| {
+        tree.get(cid).is_some_and(|n| {
+            n.out_of_flow.is_none() && n.float != Float::None && n.kind.is_block_level()
+        })
     });
     if matches!(
         kind,
@@ -344,10 +406,12 @@ fn finalize_frame(
             | BoxKind::TableCell
             | BoxKind::TableCaption
     ) && !has_block_child
-        && !wrapped.is_empty()
+        && has_inline_child
+        && (has_non_ws_inline_child || !has_float_block_child)
         && tree.html_hint(box_id) != Some(HtmlLayoutHint::ClosedDetails)
         && let Some(node) = tree.get_mut(box_id)
         && node.formatting_context != FormattingContext::Replaced
+        && node.formatting_context != FormattingContext::Columns
     {
         node.formatting_context = FormattingContext::Inline;
     }
@@ -386,8 +450,9 @@ fn wrap_anonymous_children(
         return table_wrapped;
     }
     let has_block = table_wrapped.iter().any(|&cid| {
-        tree.get(cid)
-            .is_some_and(|n| n.out_of_flow.is_none() && n.kind.is_block_level())
+        tree.get(cid).is_some_and(|n| {
+            n.out_of_flow.is_none() && n.float == Float::None && n.kind.is_block_level()
+        })
     });
     let has_inline = table_wrapped.iter().any(|&cid| {
         tree.get(cid)
@@ -403,10 +468,10 @@ fn wrap_inline_runs_in_anonymous_blocks(tree: &mut BoxTree, children: Vec<BoxId>
     let mut out = Vec::with_capacity(children.len());
     let mut inline_run: Vec<BoxId> = Vec::new();
     for cid in children {
-        let is_inflow_block = tree
-            .get(cid)
-            .is_some_and(|n| n.out_of_flow.is_none() && n.kind.is_block_level());
-        if is_inflow_block {
+        let is_block_or_oof = tree.get(cid).is_some_and(|n| {
+            (n.kind.is_block_level() && n.float == Float::None) || n.out_of_flow.is_some()
+        });
+        if is_block_or_oof {
             flush_anon_block(tree, &mut inline_run, &mut out);
             out.push(cid);
         } else {
@@ -419,6 +484,22 @@ fn wrap_inline_runs_in_anonymous_blocks(tree: &mut BoxTree, children: Vec<BoxId>
 
 fn flush_anon_block(tree: &mut BoxTree, run: &mut Vec<BoxId>, out: &mut Vec<BoxId>) {
     if run.is_empty() {
+        return;
+    }
+    let has_float = run
+        .iter()
+        .any(|&cid| tree.get(cid).is_some_and(|n| n.float != Float::None));
+    let has_non_float_inline = run.iter().any(|&cid| {
+        tree.get(cid)
+            .is_some_and(|n| n.float == Float::None && !is_whitespace_text(n))
+    });
+    if has_float && !has_non_float_inline {
+        for &cid in run.iter() {
+            if tree.get(cid).is_some_and(|n| n.float != Float::None) {
+                out.push(cid);
+            }
+        }
+        run.clear();
         return;
     }
     let anon = LayoutBoxNode {
@@ -437,85 +518,6 @@ fn flush_anon_block(tree: &mut BoxTree, run: &mut Vec<BoxId>, out: &mut Vec<BoxI
     if let Some(anon_id) = tree.alloc(anon) {
         tree.set_children(anon_id, run);
         out.push(anon_id);
-    }
-    run.clear();
-}
-
-fn wrap_orphaned_table_parts(
-    tree: &mut BoxTree,
-    children: Vec<BoxId>,
-    wrapper_kind: BoxKind,
-    fc: FormattingContext,
-) -> Vec<BoxId> {
-    let mut out = Vec::with_capacity(children.len());
-    let mut table_run: Vec<BoxId> = Vec::new();
-    for cid in children {
-        let is_part = tree.get(cid).is_some_and(|n| n.kind.is_table_part());
-        if is_part {
-            table_run.push(cid);
-        } else {
-            flush_anon_wrapper(tree, &mut table_run, &mut out, wrapper_kind, fc);
-            out.push(cid);
-        }
-    }
-    flush_anon_wrapper(tree, &mut table_run, &mut out, wrapper_kind, fc);
-    out
-}
-
-fn wrap_direct_table_cells(tree: &mut BoxTree, children: Vec<BoxId>) -> Vec<BoxId> {
-    let mut out = Vec::with_capacity(children.len());
-    let mut cell_run: Vec<BoxId> = Vec::new();
-    for cid in children {
-        let is_cell = tree.get(cid).is_some_and(|n| n.kind == BoxKind::TableCell);
-        if is_cell {
-            cell_run.push(cid);
-        } else {
-            flush_anon_wrapper(
-                tree,
-                &mut cell_run,
-                &mut out,
-                BoxKind::TableRow,
-                FormattingContext::Table,
-            );
-            out.push(cid);
-        }
-    }
-    flush_anon_wrapper(
-        tree,
-        &mut cell_run,
-        &mut out,
-        BoxKind::TableRow,
-        FormattingContext::Table,
-    );
-    out
-}
-
-fn flush_anon_wrapper(
-    tree: &mut BoxTree,
-    run: &mut Vec<BoxId>,
-    out: &mut Vec<BoxId>,
-    kind: BoxKind,
-    fc: FormattingContext,
-) {
-    if run.is_empty() {
-        return;
-    }
-    let wrapper = LayoutBoxNode {
-        dom_slot: None,
-        slot_generation: 0,
-        kind,
-        formatting_context: fc,
-        is_bfc: kind == BoxKind::Table,
-        out_of_flow: None,
-        float: Float::None,
-        pseudo: None,
-        text: None,
-        parent: None,
-        children: 0..0,
-    };
-    if let Some(id) = tree.alloc(wrapper) {
-        tree.set_children(id, run);
-        out.push(id);
     }
     run.clear();
 }
@@ -554,13 +556,20 @@ fn is_closed_details(slot: &NodeSlot) -> bool {
         && slot.attr("open").is_none()
 }
 
-fn is_display_contents(style: Option<&ComputedStyle>) -> bool {
+pub(super) fn is_display_contents(style: Option<&ComputedStyle>) -> bool {
     style.is_some_and(|s| {
         s.display == Display::Contents || s.display_computed.as_deref() == Some("contents")
     })
 }
 
-fn is_list_item_node(slot: &NodeSlot, style: Option<&ComputedStyle>) -> bool {
+pub(super) fn is_whitespace_text(n: &LayoutBoxNode) -> bool {
+    n.kind == BoxKind::Text
+        && n.text
+            .as_deref()
+            .is_some_and(|t| t.chars().all(char::is_whitespace))
+}
+
+pub(super) fn is_list_item_node(slot: &NodeSlot, style: Option<&ComputedStyle>) -> bool {
     if let Some(s) = style {
         if s.list_style_type == ListStyleType::None {
             return false;
@@ -575,7 +584,10 @@ fn is_list_item_node(slot: &NodeSlot, style: Option<&ComputedStyle>) -> bool {
     slot.tag().is_some_and(|t| t.eq_ignore_ascii_case("li"))
 }
 
-fn make_element_box_node(slot: &NodeSlot, style: Option<&ComputedStyle>) -> Option<LayoutBoxNode> {
+pub(super) fn make_element_box_node(
+    slot: &NodeSlot,
+    style: Option<&ComputedStyle>,
+) -> Option<LayoutBoxNode> {
     let tag = slot.tag()?;
     let (kind, fc, is_bfc, out_of_flow, float) = classify_element(tag, style);
     Some(LayoutBoxNode {
@@ -642,7 +654,6 @@ fn classify_element(
         (Some("inline-grid"), _) if blockify => BoxKind::Grid,
         (Some("inline-grid"), _) => BoxKind::InlineGrid,
         (_, Display::Grid) => BoxKind::Grid,
-        (Some("inline-table"), _) | (_, Display::Table) => BoxKind::Table,
         (Some("table-row-group" | "table-header-group" | "table-footer-group"), _) => {
             BoxKind::TableSection
         }
@@ -650,6 +661,7 @@ fn classify_element(
         (_, Display::TableCell) | (Some("table-cell"), _) => BoxKind::TableCell,
         (Some("table-caption"), _) => BoxKind::TableCaption,
         (Some("table-column-group" | "table-column"), _) => BoxKind::Block,
+        (Some("inline-table"), _) | (_, Display::Table) => BoxKind::Table,
         (_, Display::Inline) if blockify => BoxKind::Block,
         (_, Display::Inline) => BoxKind::Inline,
         (_, Display::FlowRoot) => BoxKind::Block,

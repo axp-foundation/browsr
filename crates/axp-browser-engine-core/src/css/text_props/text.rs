@@ -202,6 +202,21 @@ impl LineHeight {
         }
     }
 
+    /// Serialize the resolved value for CSSOM `getComputedStyle().lineHeight`.
+    ///
+    /// Keeps `normal` as a keyword and resolves unitless numbers and percentages
+    /// against `font_size` in CSS pixels.
+    #[must_use]
+    pub fn to_computed_css_string(self, font_size: f32) -> String {
+        match self {
+            Self::Normal => "normal".to_owned(),
+            other => {
+                let px = other.resolve_px(font_size, 0.0);
+                format!("{}px", format_num(if px.is_finite() { px } else { 0.0 }))
+            }
+        }
+    }
+
     /// Hash bit-exact value into `h`.
     pub fn hash_into<H: Hasher>(&self, h: &mut H) {
         let (tag, bits) = match *self {
@@ -783,6 +798,16 @@ mod tests {
         assert_eq!(LineHeight::Percent(150.0).resolve_px(16.0, 19.0), 24.0);
         assert_eq!(LineHeight::Normal.resolve_px(16.0, 19.0), 19.0);
         assert_eq!(LineHeight::Px(20.0).to_css_string(), "20px");
+        assert_eq!(LineHeight::Normal.to_computed_css_string(16.0), "normal");
+        assert_eq!(
+            LineHeight::Number(1.15).to_computed_css_string(16.0),
+            "18.4px"
+        );
+        assert_eq!(
+            LineHeight::Percent(150.0).to_computed_css_string(16.0),
+            "24px"
+        );
+        assert_eq!(LineHeight::Px(20.0).to_computed_css_string(16.0), "20px");
     }
 
     #[test]

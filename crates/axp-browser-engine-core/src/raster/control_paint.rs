@@ -14,12 +14,65 @@ use crate::layout::{LayoutBox, is_collapsed_select, line_height_px, normalize_wh
 use crate::shaping_metrics::VariableAxisConfig;
 
 use super::backend::{
-    DEFAULT_TEXT_COLOR, MAX_CAPTURE_DIM, color_with_opacity, draw_raw_rgba_frame,
+    DEFAULT_TEXT_COLOR, MAX_CAPTURE_DIM, color_with_opacity, draw_raw_rgba_frame, paint_img_or_alt,
 };
 use super::border_paint::{ScaledRadii, paint_borders};
 use super::image_paint::{draw_decoded_image_with_fit, draw_raw_rgba_with_fit, paint_border_image};
 use super::scaled::SceneResources;
 use super::text_paint::{TextPaintExtras, TextPaintStyle, paint_text_with_font_and_extras};
+
+/// Paint the disclosure triangle (`▸` closed, `▾` open) for a `<summary>` element.
+///
+/// Returns the horizontal offset in device pixels needed to keep inline text clear of the marker.
+pub(super) fn paint_summary_disclosure(
+    ctx: &mut RenderContext,
+    slot: &NodeSlot,
+    b: &LayoutBox,
+    rect: KRect,
+    scale_min: f32,
+    resources: &SceneResources<'_, '_, '_>,
+) -> f64 {
+    if !slot
+        .tag()
+        .is_some_and(|t| t.eq_ignore_ascii_case("summary"))
+    {
+        return 0.0;
+    }
+    let Some(dom) = resources.dom else {
+        return 0.0;
+    };
+    let is_open = dom
+        .get(slot.parent)
+        .filter(|p| p.tag().is_some_and(|t| t.eq_ignore_ascii_case("details")))
+        .is_some_and(|p| p.attr("open").is_some());
+    let fg = b.color.unwrap_or(DEFAULT_TEXT_COLOR);
+    let Some(paint) = color_with_opacity(fg, b.opacity) else {
+        return 0.0;
+    };
+    let s = f64::from(scale_min.max(0.5));
+    let sz = (7.0 * s).min(rect.height() * 0.6).max(4.0);
+    let cx = rect.x0 + 4.0 * s;
+    let cy = rect.y0 + rect.height().min(20.0 * s) * 0.5;
+    let half = sz * 0.5;
+    let mut tri = BezPath::new();
+    if is_open {
+        tri.move_to((cx - half, cy - half * 0.6));
+        tri.line_to((cx + half, cy - half * 0.6));
+        tri.line_to((cx, cy + half * 0.7));
+    } else {
+        tri.move_to((cx - half * 0.6, cy - half));
+        tri.line_to((cx + half * 0.7, cy));
+        tri.line_to((cx - half * 0.6, cy + half));
+    }
+    tri.close_path();
+    ctx.set_paint(paint);
+    ctx.fill_path(&tri);
+    let pad_left = resources
+        .styles
+        .and_then(|st| st.get(&b.slot_index))
+        .map_or(0.0, |st| st.padding.left.max(0.0));
+    if pad_left < 12.0 { 14.0 * s } else { 0.0 }
+}
 
 pub(super) fn effective_border_sides(b: &LayoutBox, style: Option<&ComputedStyle>) -> BorderSides {
     style
@@ -129,6 +182,81 @@ const PLACEHOLDER_TEXT_COLOR: Color = Color {
     b: 0x75,
     a: 0xFF,
 };
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn paint_box_media(
+    ctx: &mut RenderContext,
+    b: &LayoutBox,
+    style: Option<&ComputedStyle>,
+    rect: KRect,
+    border_sides: &BorderSides,
+    scale_min: f32,
+    radii: ScaledRadii,
+    resources: &SceneResources<'_, '_, '_>,
+) {
+    if b.is_pseudo {
+        return;
+    }
+    let obj_fit = style.map_or(ObjectFit::Fill, |st| st.object_fit);
+    let obj_pos = style.map_or_else(ObjectPosition::center, |st| st.object_position);
+    let (Some(dom), Some(slot)) = (
+        resources.dom,
+        resources.dom.and_then(|d| d.get(b.slot_index)),
+    ) else {
+        return;
+    };
+    let Some(tag) = slot.tag() else {
+        return;
+    };
+    let [bt, br, bb, bl] = border_sides.used_widths().map(|w| f64::from(w * scale_min));
+    let (pt, pr, pb, pl) = style.map_or((0.0, 0.0, 0.0, 0.0), |st| {
+        (
+            f64::from(st.padding.top.max(0.0) * scale_min),
+            f64::from(st.padding.right.max(0.0) * scale_min),
+            f64::from(st.padding.bottom.max(0.0) * scale_min),
+            f64::from(st.padding.left.max(0.0) * scale_min),
+        )
+    });
+    let content_rect = KRect::new(
+        rect.x0 + bl + pl,
+        rect.y0 + bt + pt,
+        (rect.x1 - br - pr).max(rect.x0 + bl + pl),
+        (rect.y1 - bb - pb).max(rect.y0 + bt + pt),
+    );
+    if tag.eq_ignore_ascii_case("img") {
+        paint_img_or_alt(
+            ctx,
+            slot,
+            b,
+            style,
+            content_rect,
+            obj_fit,
+            obj_pos,
+            scale_min,
+            resources,
+        );
+    } else if tag.eq_ignore_ascii_case("svg") {
+        let svg_color = style.and_then(|st| st.color).or(b.color);
+        paint_svg_box(ctx, dom, b.slot_index, content_rect, svg_color, b.opacity);
+    } else if tag.eq_ignore_ascii_case("video") {
+        paint_video_box(
+            ctx,
+            slot,
+            b.slot_index,
+            content_rect,
+            radii,
+            obj_fit,
+            obj_pos,
+            b.opacity,
+            resources,
+        );
+    } else if tag.eq_ignore_ascii_case("canvas")
+        && let Some(canvas_frames) = resources.canvas_frames
+        && let Some((cw, ch, rgba)) = canvas_frames.get(&b.slot_index)
+    {
+        let _ = draw_raw_rgba_frame(ctx, *cw, *ch, rgba, content_rect, b.opacity);
+    }
+}
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn paint_video_box(

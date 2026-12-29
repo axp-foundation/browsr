@@ -12,6 +12,7 @@ mod dom_scroll;
 mod dom_simple_fragment;
 mod dom_style_dirty;
 mod dom_top_layer;
+mod dom_tree_sink;
 mod dom_user_state;
 mod engine;
 mod error;

@@ -1,12 +1,13 @@
 //! Child `<iframe>` document handles, GC-rooted window/listener store, and doc switching.
 
 use std::any::Any;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use ecmar::{Handle, HostData, JsValue, RealmId, Vm};
 
 use crate::dom::{SlabDom, parse_html_chunked};
 use crate::js::dom_bridge::{DomBridgeState, with_bridge};
+use crate::js::dom_index::FxHashMap;
 use crate::js::ecmar_rt::{get_vm_data, pin_internal_gc_root, set_vm_data};
 use crate::js::realm_document::DETACHED_DOC_ID;
 
@@ -160,16 +161,16 @@ pub(crate) fn child_window_store_mut(vm: &mut Vm) -> Option<&mut ChildWindowStor
 /// traces all live child frame objects and listener callbacks.
 #[derive(Default)]
 pub(crate) struct ChildWindowStore {
-    pub(crate) windows: HashMap<u32, (u32, Handle)>,
-    pub(crate) documents: HashMap<u32, (u32, Handle)>,
-    pub(crate) onload_handlers: HashMap<u32, (u32, JsValue)>,
-    pub(crate) onerror_handlers: HashMap<u32, (u32, JsValue)>,
+    pub(crate) windows: FxHashMap<u32, (u32, Handle)>,
+    pub(crate) documents: FxHashMap<u32, (u32, Handle)>,
+    pub(crate) onload_handlers: FxHashMap<u32, (u32, JsValue)>,
+    pub(crate) onerror_handlers: FxHashMap<u32, (u32, JsValue)>,
     /// Maps synthetic `createHTMLDocument()` `doc_id`s to their creator's `active_doc`.
-    pub(crate) synthetic_doc_owners: HashMap<u32, Option<u32>>,
+    pub(crate) synthetic_doc_owners: FxHashMap<u32, Option<u32>>,
     /// Count of `<script>` elements already executed per `(doc_id, generation)` via `document.write`.
-    pub(crate) executed_script_counts: HashMap<(u32, u32), usize>,
+    pub(crate) executed_script_counts: FxHashMap<(u32, u32), usize>,
     /// Script realm of each live child document, as `doc_id -> (generation, realm)`.
-    pub(crate) realms: HashMap<u32, (u32, RealmId)>,
+    pub(crate) realms: FxHashMap<u32, (u32, RealmId)>,
     /// Realms of closed documents that wait for the end of the turn before the VM drops them.
     pub(crate) retired_realms: Vec<RealmId>,
     /// Child documents that stay until the document of a new address replaces them.
