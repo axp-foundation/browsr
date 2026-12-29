@@ -4,7 +4,7 @@ use crate::css::{ComputedStyle, Length, StyleMap};
 
 use super::block_fc::{BoxEdgesResolved, FontContext, layout_block_box_with_memo};
 use super::fc::{AvailableSize, ConstraintSpace, FloatSpace, SizingMode};
-use super::intrinsic_sizing::measure_intrinsic_width;
+use super::intrinsic_sizing::{measure_inline_intrinsic_width, measure_intrinsic_width};
 use super::memo::LayoutMemo;
 use super::sizing::resolve_edges;
 use super::table_fc::{GridCell, TableParts};
@@ -475,6 +475,21 @@ fn measure_cell_widths(
         Length::Calc { pct, .. } => pct.abs() > 0.0,
         _ => false,
     };
+    if tree.quirks_mode()
+        && matches!(cstyle.white_space, crate::css::WhiteSpace::NoWrap)
+        && !has_pct_width
+        && cstyle.width != Length::Auto
+    {
+        let edges = resolve_edges(cstyle, min_space);
+        let min_inner =
+            measure_inline_intrinsic_width(tree, cell_id, cstyle, styles, min_space, fonts, memo);
+        let max_inner =
+            measure_inline_intrinsic_width(tree, cell_id, cstyle, styles, max_space, fonts, memo);
+        return (
+            (min_inner + edges.h_bp()).max(0.0),
+            (max_inner + edges.h_bp()).max(0.0),
+        );
+    }
     if has_pct_width {
         let edges = resolve_edges(cstyle, min_space);
         let min_inner = measure_intrinsic_width(tree, cell_id, styles, min_space, fonts, memo);

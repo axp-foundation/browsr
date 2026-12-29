@@ -113,6 +113,7 @@ pub(super) fn alloc_marker_box(
         match style.map(|s| &s.list_style_type) {
             Some(ListStyleType::Circle) => "\u{25E6}\u{00A0}\u{00A0}".to_owned(),
             Some(ListStyleType::Square) => "\u{25AA}\u{00A0}\u{00A0}".to_owned(),
+            Some(ListStyleType::String(s)) => s.clone(),
             Some(ListStyleType::None) => return None,
             _ => "\u{2022}\u{00A0}\u{00A0}".to_owned(),
         }

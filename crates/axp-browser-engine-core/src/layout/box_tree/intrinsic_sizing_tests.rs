@@ -247,3 +247,60 @@ fn pre_wrap_min_content_breaks_at_spaces() {
         "pre min-content ({pr_min}) must equal max-content ({pr_max})"
     );
 }
+
+#[test]
+fn marker_intrinsic_contribution_respects_list_style_position_and_string() {
+    let html = r#"<!doctype html><html><head><style>
+        li { font-size: 10px; }
+        .outside { list-style-position: outside; }
+        .inside { list-style-position: inside; }
+        .sym { list-style-type: disc; }
+        .str { list-style-type: "string"; }
+        .cnt::marker { content: "content"; }
+    </style></head><body style="margin:0">
+        <ol class="outside">
+            <li id="o_sym" class="sym"></li>
+            <li id="o_str" class="str"></li>
+            <li id="o_cnt" class="cnt"></li>
+        </ol>
+        <ol class="inside">
+            <li id="i_sym" class="sym"></li>
+            <li id="i_str" class="str"></li>
+            <li id="i_cnt" class="cnt"></li>
+        </ol>
+    </body></html>"#;
+    for id in ["o_sym", "o_str", "o_cnt"] {
+        let (mn, mx) = intrinsic_pair(html, id);
+        assert!(
+            mn == 0.0 && mx == 0.0,
+            "{id}: expected (0, 0), got ({mn}, {mx})"
+        );
+    }
+    for id in ["i_sym", "i_str", "i_cnt"] {
+        let (mn, mx) = intrinsic_pair(html, id);
+        assert!(mn > 0.0 && mx >= mn, "{id}: expected > 0, got ({mn}, {mx})");
+    }
+}
+
+#[test]
+fn quirks_table_cell_nowrap_and_adjacent_images_min_width() {
+    // No DOCTYPE -> quirks mode.
+    let html = r#"<html><head><style>
+        table { table-layout: auto; border-spacing: 8px 8px; }
+        td { padding: 20px; box-sizing: border-box; font-size: 20px; }
+    </style></head><body style="margin:0">
+        <table><tr><td id="nw" nowrap style="width:50px">nowrap nowrap nowrap nowrap</td></tr></table>
+        <table style="width:200px"><tr><td id="imgs"><img style="width:50px;height:20px"><img style="width:50px;height:20px"><img style="width:50px;height:20px"><img style="width:50px;height:20px"><img style="width:50px;height:20px"></td></tr></table>
+    </body></html>"#;
+    let (dom, layout) = layout_html(html);
+    let nw = layout.get(slot_by_id(&dom, "nw")).unwrap().bounds.width;
+    let imgs = layout.get(slot_by_id(&dom, "imgs")).unwrap().bounds.width;
+    assert!(
+        nw > 50.0,
+        "quirks nowrap cell must exceed explicit 50px, got {nw}"
+    );
+    assert!(
+        (imgs - 290.0).abs() < 0.5,
+        "quirks imgs cell expected 290, got {imgs}"
+    );
+}

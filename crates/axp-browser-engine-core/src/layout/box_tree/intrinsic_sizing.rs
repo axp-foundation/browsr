@@ -222,7 +222,18 @@ fn child_outer_intrinsic_width(
     let cstyle = tree.node_style(cnode, styles, &default_style);
     let cedges = resolve_edges(cstyle, space);
     let inner = match cnode.kind {
-        BoxKind::Text | BoxKind::Pseudo | BoxKind::Marker => {
+        BoxKind::Marker => {
+            let pos = cnode
+                .dom_slot
+                .and_then(|s| styles.get(&s))
+                .map_or(cstyle.list_style_position, |es| es.list_style_position);
+            if pos == crate::css::ListStylePosition::Outside {
+                return 0.0;
+            }
+            let raw = cnode.text.as_deref().unwrap_or("");
+            measure_text_intrinsic_width(raw, cstyle, fonts, space.sizing_mode)
+        }
+        BoxKind::Text | BoxKind::Pseudo => {
             let raw = cnode.text.as_deref().unwrap_or("");
             measure_text_intrinsic_width(raw, cstyle, fonts, space.sizing_mode)
         }
