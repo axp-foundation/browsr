@@ -395,7 +395,7 @@ mod tests {
         let entries = state.command_palette.matching_entries(&state);
         let rects = command_palette_rects(layout.content, entries.len());
         assert!(!rects.rows.is_empty());
-        assert!(rects.rows.len() <= crate::shell::layout::COMMAND_PALETTE_MAX_ROWS);
+        assert!(rects.rows.len() <= browsr_ui::COMMAND_PALETTE_MAX_ROWS);
 
         let mut hm = FrameHitMap::new();
         hm.populate_from_layout(&layout, &state, 1);

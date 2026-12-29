@@ -1,11 +1,40 @@
 //! Pure-Rust cross-OS browser chrome layout and hit-testing.
 
-use crate::model::{PaneRect, ShellState};
+use crate::model::ShellState;
 
 pub use browsr_ui::{
     ChromeHitTarget as ShellHitTarget, ChromeLayout as ShellLayout, LayoutInput, PixelRect,
-    ProfileRowInput, TabLayoutItem, hit_test_chrome as hit_test_shell,
+    ProfileRowInput, SpaceLayoutItem, TabLayoutItem, command_palette_rects, devtools_header_rects,
+    hit_test_chrome as hit_test_shell,
 };
+
+fn to_ui_devtools_dock(dock: crate::devtools_suite::DevToolsDock) -> browsr_ui::DevToolsDock {
+    match dock {
+        crate::devtools_suite::DevToolsDock::Bottom => browsr_ui::DevToolsDock::Bottom,
+        crate::devtools_suite::DevToolsDock::Right => browsr_ui::DevToolsDock::Right,
+        crate::devtools_suite::DevToolsDock::Detached => browsr_ui::DevToolsDock::Detached,
+    }
+}
+
+fn to_ui_split_node(node: &crate::model::SplitNode) -> browsr_ui::SplitNode {
+    match node {
+        crate::model::SplitNode::Leaf { tab_id } => browsr_ui::SplitNode::Leaf { tab_id: *tab_id },
+        crate::model::SplitNode::Split {
+            axis,
+            ratio,
+            first,
+            second,
+        } => browsr_ui::SplitNode::Split {
+            axis: match axis {
+                crate::model::SplitAxis::Horizontal => browsr_ui::SplitAxis::Horizontal,
+                crate::model::SplitAxis::Vertical => browsr_ui::SplitAxis::Vertical,
+            },
+            ratio_milli: browsr_ui::SplitNode::clamp_ratio_milli(*ratio),
+            first: Box::new(to_ui_split_node(first)),
+            second: Box::new(to_ui_split_node(second)),
+        },
+    }
+}
 
 /// Build a window-independent [`LayoutInput`] snapshot from [`ShellState`].
 #[must_use]
@@ -39,11 +68,35 @@ pub fn layout_input_from_shell(state: &ShellState) -> LayoutInput {
         })
         .collect();
 
+    let split_tree = state
+        .active_workspace()
+        .and_then(|ws| ws.split_layout.as_ref())
+        .map(to_ui_split_node);
+    let (spaces, active_workspace_id) = state.active_profile().map_or_else(
+        || (Vec::new(), "main".to_owned()),
+        |profile| {
+            let items = profile
+                .workspaces
+                .iter()
+                .map(|ws| SpaceLayoutItem {
+                    id: ws.id.clone(),
+                    name: ws.name.clone(),
+                })
+                .collect();
+            (items, profile.active_workspace_id.clone())
+        },
+    );
+
     LayoutInput {
         window_id: 1,
         sidebar_mode: state.sidebar_mode,
         tabs,
+        split_tree,
         split_panes: None,
+        spaces,
+        active_workspace_id,
+        command_palette_open: state.command_palette.open,
+        command_palette_entries: state.command_palette.matching_entries(state).len(),
         show_home_button: state.settings.show_home_button,
         can_go_back: state.back_command().is_some(),
         can_go_forward: state.forward_command().is_some(),
@@ -54,373 +107,18 @@ pub fn layout_input_from_shell(state: &ShellState) -> LayoutInput {
         profile_rows,
         profile_scroll_offset: state.profile_switcher.scroll_offset,
         devtools_open: state.devtools.open,
+        devtools_dock: to_ui_devtools_dock(state.devtools.dock),
         devtools_active_tab: state.devtools.active_tab,
         theme_dark: state.settings.theme == browsr_proto::ThemePreference::Dark,
         revision: 0,
     }
 }
 
-/// Compute non-overlapping shell and pane rectangles for the given shell state and window size.
+/// Compute non-overlapping shell and pane rectangles directly via `browsr-ui` (zero overrides).
 #[must_use]
 pub fn compute_shell_layout(state: &ShellState, width: u32, height: u32) -> ShellLayout {
     let input = layout_input_from_shell(state);
-    let mut layout = browsr_ui::compute_chrome_layout(&input, width, height);
-    if state.devtools.open && layout.content.is_non_empty() {
-        match state.devtools.dock {
-            crate::devtools_suite::DevToolsDock::Right => {
-                let dock_w = ((layout.content.width.saturating_mul(48)) / 100)
-                    .clamp(380, 620)
-                    .min(layout.content.width.saturating_sub(240));
-                let dock_rect = PixelRect {
-                    x: layout
-                        .content
-                        .x
-                        .saturating_add(layout.content.width.saturating_sub(dock_w)),
-                    y: layout.content.y,
-                    width: dock_w,
-                    height: layout.content.height,
-                };
-                layout.devtools_dock = Some(dock_rect);
-                layout.devtools_tab_rects = devtools_tabs_for_dock(dock_rect);
-            }
-            crate::devtools_suite::DevToolsDock::Bottom => {
-                if state.devtools.active_tab != browsr_ui::DevToolsTab::Dom
-                    && layout.content.height >= 640
-                {
-                    let dock_h = ((layout.content.height.saturating_mul(46)) / 100)
-                        .clamp(320, 440)
-                        .min(layout.content.height.saturating_sub(180));
-                    let dock_rect = PixelRect {
-                        x: layout.content.x,
-                        y: layout
-                            .content
-                            .y
-                            .saturating_add(layout.content.height.saturating_sub(dock_h)),
-                        width: layout.content.width,
-                        height: dock_h,
-                    };
-                    layout.devtools_dock = Some(dock_rect);
-                    layout.devtools_tab_rects = devtools_tabs_for_dock(dock_rect);
-                } else if let Some(dock_rect) = layout.devtools_dock {
-                    layout.devtools_tab_rects = devtools_tabs_for_dock(dock_rect);
-                }
-            }
-            crate::devtools_suite::DevToolsDock::Detached => {
-                let pad = 28u32;
-                let dock_rect = PixelRect {
-                    x: layout.content.x.saturating_add(pad),
-                    y: layout.content.y.saturating_add(pad),
-                    width: layout.content.width.saturating_sub(pad.saturating_mul(2)),
-                    height: layout.content.height.saturating_sub(pad.saturating_mul(2)),
-                };
-                layout.devtools_dock = Some(dock_rect);
-                layout.devtools_tab_rects = devtools_tabs_for_dock(dock_rect);
-            }
-        }
-    }
-    let pane_bounds = if let Some(dock) = layout.devtools_dock {
-        match state.devtools.dock {
-            crate::devtools_suite::DevToolsDock::Right => PixelRect {
-                x: layout.content.x,
-                y: layout.content.y,
-                width: layout.content.width.saturating_sub(dock.width),
-                height: layout.content.height,
-            },
-            crate::devtools_suite::DevToolsDock::Bottom => PixelRect {
-                x: layout.content.x,
-                y: layout.content.y,
-                width: layout.content.width,
-                height: layout.content.height.saturating_sub(dock.height),
-            },
-            crate::devtools_suite::DevToolsDock::Detached => layout.content,
-        }
-    } else {
-        layout.content
-    };
-    if pane_bounds.is_non_empty()
-        && let Some(tree) = state
-            .active_workspace()
-            .and_then(|ws| ws.split_layout.as_ref())
-    {
-        layout.panes = layout_split_panes(tree, pane_bounds);
-    }
-    if state.sidebar_mode == crate::model::SidebarMode::TopTabStrip
-        && let Some(strip) = layout.top_tab_strip
-    {
-        clamp_top_tab_strip_rects(strip, &mut layout.tab_rects);
-    }
-    layout
-}
-
-const MIN_TOP_TAB_W_PX: u32 = 72;
-const TOP_TAB_GAP_PX: u32 = 4;
-const TOP_NEW_TAB_RESERVE_PX: u32 = 36;
-
-fn clamp_top_tab_strip_rects(strip: PixelRect, tab_rects: &mut Vec<(u64, PixelRect)>) {
-    let count = tab_rects.len() as u32;
-    if count == 0 || strip.width <= TOP_NEW_TAB_RESERVE_PX {
-        return;
-    }
-    let max_x = strip
-        .x
-        .saturating_add(strip.width)
-        .saturating_sub(TOP_NEW_TAB_RESERVE_PX);
-    let pad_x = 8u32;
-    let start_x = strip.x.saturating_add(pad_x);
-    let usable_w = max_x.saturating_sub(start_x);
-    if usable_w == 0 {
-        tab_rects.clear();
-        return;
-    }
-    let total_gaps = TOP_TAB_GAP_PX.saturating_mul(count.saturating_sub(1));
-    let raw_w = usable_w.saturating_sub(total_gaps) / count;
-    let pill_w = raw_w.clamp(MIN_TOP_TAB_W_PX.min(usable_w), 220);
-    let mut x = start_x;
-    let mut kept = Vec::with_capacity(tab_rects.len());
-    for &(tab_id, orig) in tab_rects.iter() {
-        if x.saturating_add(pill_w) > max_x {
-            break;
-        }
-        kept.push((
-            tab_id,
-            PixelRect {
-                x,
-                y: orig.y,
-                width: pill_w,
-                height: orig.height,
-            },
-        ));
-        x = x.saturating_add(pill_w).saturating_add(TOP_TAB_GAP_PX);
-    }
-    *tab_rects = kept;
-}
-
-/// Maximum number of visible result rows rendered in the Command Palette overlay.
-pub const COMMAND_PALETTE_MAX_ROWS: usize = 6;
-
-/// Shared logical-CSS geometry for the Command Palette overlay card, search bar, and rows.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CommandPaletteRects {
-    /// Outer palette card bounds.
-    pub card: PixelRect,
-    /// Top search input bounds.
-    pub search: PixelRect,
-    /// Y coordinate of the horizontal divider below the search input.
-    pub divider_y: u32,
-    /// Height of each result row in logical CSS pixels.
-    pub row_h: u32,
-    /// Height of the bottom keyboard-hints footer in logical CSS pixels.
-    pub footer_h: u32,
-    /// Y coordinate of the top of the footer (rows do not extend past this).
-    pub bottom_limit: u32,
-    /// Bounding rectangle for each visible result row, in order.
-    pub rows: Vec<PixelRect>,
-}
-
-/// Compute shared logical-CSS Command Palette geometry used by both hit-testing and painting.
-#[must_use]
-pub fn command_palette_rects(content: PixelRect, total_entries: usize) -> CommandPaletteRects {
-    let visible_count = total_entries.min(COMMAND_PALETTE_MAX_ROWS);
-    let (header_h, row_h, footer_h) = (44u32, 37u32, 36u32);
-    let desired_h = 16 + header_h + (visible_count as u32) * row_h + footer_h;
-    let pct_w = (content.width.saturating_mul(76) / 100).max(1);
-    let w = 680u32
-        .min(pct_w)
-        .min(content.width.saturating_sub(16).max(1));
-    let h = desired_h.min(content.height.saturating_sub(16).max(1));
-    let card = PixelRect {
-        x: content
-            .x
-            .saturating_add((content.width.saturating_sub(w)) / 2),
-        y: content
-            .y
-            .saturating_add(12.min(content.height.saturating_sub(h))),
-        width: w,
-        height: h,
-    };
-    let search = PixelRect {
-        x: card.x.saturating_add(8),
-        y: card.y.saturating_add(8),
-        width: card.width.saturating_sub(16),
-        height: header_h.min(card.height.saturating_sub(16)),
-    };
-    let divider_y = search.y.saturating_add(search.height);
-    let bottom_limit = card.y.saturating_add(card.height).saturating_sub(footer_h);
-    let mut rows = Vec::with_capacity(visible_count);
-    for idx in 0..visible_count {
-        let ry = divider_y
-            .saturating_add(4)
-            .saturating_add((idx as u32) * row_h);
-        if ry.saturating_add(row_h) > bottom_limit {
-            break;
-        }
-        rows.push(PixelRect {
-            x: card.x.saturating_add(8),
-            y: ry,
-            width: card.width.saturating_sub(16),
-            height: row_h.saturating_sub(2),
-        });
-    }
-    CommandPaletteRects {
-        card,
-        search,
-        divider_y,
-        row_h,
-        footer_h,
-        bottom_limit,
-        rows,
-    }
-}
-
-/// Logical-CSS hit rectangles for DevTools header action buttons.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct DevToolsHeaderRects {
-    /// Element picker (`Crosshair`) button (visible when `dock.width >= 160`).
-    pub element_picker: PixelRect,
-    /// Device emulation (`Smartphone`) toggle button (visible when `dock.width >= 160`).
-    pub device_emulation: PixelRect,
-    /// Dock position toggle button (`Bottom -> Right -> Detached`).
-    pub dock_toggle: PixelRect,
-    /// DevTools settings (`Settings`) button (visible when `dock.width >= 300`).
-    pub settings: PixelRect,
-    /// Close DevTools (`×`) button.
-    pub close: PixelRect,
-}
-
-/// Compute hit rectangles for DevTools header action buttons matching `scene_devtools_find.rs`.
-#[must_use]
-pub fn devtools_header_rects(dock: PixelRect) -> DevToolsHeaderRects {
-    if dock.width < 120 || dock.height == 0 {
-        return DevToolsHeaderRects::default();
-    }
-    let header_h = 34u32.min(dock.height);
-    let btn_size = 24u32.min(header_h);
-    let btn_y = dock
-        .y
-        .saturating_add((header_h.saturating_sub(btn_size)) / 2);
-    let (element_picker, device_emulation) = if dock.width >= 160 {
-        (
-            PixelRect {
-                x: dock.x.saturating_add(18).saturating_sub(btn_size / 2),
-                y: btn_y,
-                width: btn_size,
-                height: btn_size,
-            },
-            PixelRect {
-                x: dock.x.saturating_add(44).saturating_sub(btn_size / 2),
-                y: btn_y,
-                width: btn_size,
-                height: btn_size,
-            },
-        )
-    } else {
-        (PixelRect::default(), PixelRect::default())
-    };
-    let right = dock.x.saturating_add(dock.width);
-    let close = PixelRect {
-        x: right.saturating_sub(20 + btn_size / 2),
-        y: btn_y,
-        width: btn_size,
-        height: btn_size,
-    };
-    let (dock_toggle, settings) = if dock.width >= 300 {
-        (
-            PixelRect {
-                x: right.saturating_sub(76 + btn_size / 2),
-                y: btn_y,
-                width: btn_size,
-                height: btn_size,
-            },
-            PixelRect {
-                x: right.saturating_sub(48 + btn_size / 2),
-                y: btn_y,
-                width: btn_size,
-                height: btn_size,
-            },
-        )
-    } else {
-        (
-            PixelRect {
-                x: right.saturating_sub(44 + btn_size / 2),
-                y: btn_y,
-                width: btn_size,
-                height: btn_size,
-            },
-            PixelRect::default(),
-        )
-    };
-    DevToolsHeaderRects {
-        element_picker,
-        device_emulation,
-        dock_toggle,
-        settings,
-        close,
-    }
-}
-
-fn devtools_tabs_for_dock(dock: PixelRect) -> Vec<(browsr_ui::DevToolsTab, PixelRect)> {
-    const TABS: [browsr_ui::DevToolsTab; 8] = [
-        browsr_ui::DevToolsTab::Dom,
-        browsr_ui::DevToolsTab::Css,
-        browsr_ui::DevToolsTab::Network,
-        browsr_ui::DevToolsTab::Console,
-        browsr_ui::DevToolsTab::Sources,
-        browsr_ui::DevToolsTab::Performance,
-        browsr_ui::DevToolsTab::Storage,
-        browsr_ui::DevToolsTab::AxpSemantic,
-    ];
-    let left_pad = 72u32;
-    let right_pad = 96u32;
-    let usable = dock
-        .width
-        .saturating_sub(left_pad.saturating_add(right_pad));
-    let slot_w = (usable / TABS.len() as u32).clamp(44, 92);
-    let mut tx = dock.x.saturating_add(left_pad);
-    let mut out = Vec::with_capacity(TABS.len());
-    for tab in TABS {
-        out.push((
-            tab,
-            PixelRect {
-                x: tx,
-                y: dock.y,
-                width: slot_w,
-                height: 34.min(dock.height),
-            },
-        ));
-        tx = tx.saturating_add(slot_w);
-    }
-    out
-}
-
-fn layout_split_panes(tree: &crate::model::SplitNode, content: PixelRect) -> Vec<(u64, PixelRect)> {
-    let bounds = PaneRect {
-        x: content.x as f32,
-        y: content.y as f32,
-        width: content.width as f32,
-        height: content.height as f32,
-    };
-    let c_right = content.x.saturating_add(content.width);
-    let c_bottom = content.y.saturating_add(content.height);
-    tree.layout_rects(bounds)
-        .into_iter()
-        .filter_map(|(tab_id, r)| {
-            let x = (r.x.round().max(0.0) as u32).clamp(content.x, c_right);
-            let y = (r.y.round().max(0.0) as u32).clamp(content.y, c_bottom);
-            let x2 = ((r.x + r.width).round().max(0.0) as u32).clamp(x, c_right);
-            let y2 = ((r.y + r.height).round().max(0.0) as u32).clamp(y, c_bottom);
-            let w = x2.saturating_sub(x);
-            let h = y2.saturating_sub(y);
-            (w > 0 && h > 0).then_some((
-                tab_id,
-                PixelRect {
-                    x,
-                    y,
-                    width: w,
-                    height: h,
-                },
-            ))
-        })
-        .collect()
+    browsr_ui::compute_chrome_layout(&input, width, height)
 }
 
 pub(crate) use super::control_hit::{
