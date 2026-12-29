@@ -53,6 +53,7 @@ pub(crate) struct ObserverEntry {
     pub(crate) target: Option<ElementHandle>,
     pub(crate) child_list: bool,
     pub(crate) attributes: bool,
+    pub(crate) attribute_filter: Option<Vec<String>>,
     pub(crate) subtree: bool,
     pub(crate) records: Vec<MutationRecordData>,
 }
@@ -443,6 +444,7 @@ fn mutation_observer_ctor(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> Ecma
         target: None,
         child_list: false,
         attributes: false,
+        attribute_filter: None,
         subtree: false,
         records: Vec::new(),
     });
@@ -464,7 +466,29 @@ fn observer_observe(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<
         .as_handle()
         .ok_or_else(|| type_error("observe requires an options object"))?;
     let child_list = get_prop(vm, options, "childList").is_ok_and(|v| vm.is_truthy(v));
-    let attributes = get_prop(vm, options, "attributes").is_ok_and(|v| vm.is_truthy(v));
+    let attr_prop = get_prop(vm, options, "attributes").ok();
+    let has_attr_old = get_prop(vm, options, "attributeOldValue").is_ok_and(|v| !v.is_undefined());
+    let attribute_filter = get_prop(vm, options, "attributeFilter")
+        .ok()
+        .filter(|v| !v.is_undefined())
+        .map(|v| {
+            let mut items = Vec::new();
+            if let Some(fh) = v.as_handle() {
+                let len = get_prop(vm, fh, "length").map_or(0.0, |l| vm.to_number(l));
+                if len.is_finite() && len > 0.0 {
+                    for i in 0..(len as usize).min(256) {
+                        if let Ok(item) = get_prop(vm, fh, &i.to_string()) {
+                            items.push(vm.format_value(item));
+                        }
+                    }
+                }
+            }
+            items
+        });
+    let attributes = match attr_prop {
+        Some(v) if !v.is_undefined() => vm.is_truthy(v),
+        _ => has_attr_old || attribute_filter.is_some(),
+    };
     let subtree = get_prop(vm, options, "subtree").is_ok_and(|v| vm.is_truthy(v));
 
     let store = get_vm_data_mut::<ObserverStore>(vm)
@@ -473,6 +497,7 @@ fn observer_observe(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<
         entry.target = Some(target);
         entry.child_list = child_list;
         entry.attributes = attributes;
+        entry.attribute_filter = attribute_filter;
         entry.subtree = subtree;
         entry.active = child_list || attributes;
     }
@@ -595,6 +620,15 @@ pub(crate) fn record_mutation(vm: &mut Vm, record: MutationRecordData) {
         {
             continue;
         }
+        if record.record_type == "attributes"
+            && let Some(ref filter) = entry.attribute_filter
+            && !record
+                .attribute_name
+                .as_deref()
+                .is_some_and(|n| filter.iter().any(|f| f == n))
+        {
+            continue;
+        }
         let Some(ref target) = entry.target else {
             continue;
         };
@@ -606,24 +640,19 @@ pub(crate) fn record_mutation(vm: &mut Vm, record: MutationRecordData) {
     }
 }
 
+fn has_active_observer(vm: &Vm, pred: impl Fn(&ObserverEntry) -> bool) -> bool {
+    get_vm_data::<ObserverStore>(vm)
+        .is_some_and(|s| s.entries.iter().any(|e| e.active && e.target.is_some() && pred(e)))
+}
+
 /// Return whether any active `MutationObserver` is watching `"childList"` records.
 pub(crate) fn has_active_child_list_observer(vm: &Vm) -> bool {
-    get_vm_data::<ObserverStore>(vm).is_some_and(|store| {
-        store
-            .entries
-            .iter()
-            .any(|entry| entry.active && entry.child_list && entry.target.is_some())
-    })
+    has_active_observer(vm, |e| e.child_list)
 }
 
 /// Return whether any active `MutationObserver` is watching `"attributes"` records.
 pub(crate) fn has_active_attribute_observer(vm: &Vm) -> bool {
-    get_vm_data::<ObserverStore>(vm).is_some_and(|store| {
-        store
-            .entries
-            .iter()
-            .any(|entry| entry.active && entry.attributes && entry.target.is_some())
-    })
+    has_active_observer(vm, |e| e.attributes)
 }
 
 /// Record an `"attributes"` mutation for `attr_name` on `target`.
@@ -637,10 +666,7 @@ pub(crate) fn record_attribute_mutation(vm: &mut Vm, target: ElementHandle, attr
             record_type: "attributes",
             target,
             attribute_name: Some(attr_name.to_ascii_lowercase()),
-            added_nodes: Vec::new(),
-            removed_nodes: Vec::new(),
-            previous_sibling: None,
-            next_sibling: None,
+            added_nodes: vec![], removed_nodes: vec![], previous_sibling: None, next_sibling: None,
         },
     );
 }
@@ -681,20 +707,12 @@ pub(crate) fn record_child_list_mutation_with_siblings(
 fn build_record_array(vm: &mut Vm, records: Vec<MutationRecordData>) -> EcmaResult<JsValue> {
     let mut items = Vec::with_capacity(records.len());
     for rec in records {
-        let mut added_vals = Vec::with_capacity(rec.added_nodes.len());
-        for handle in rec.added_nodes {
-            added_vals.push(JsValue::from_handle(make_element_object(handle, vm)?));
-        }
-        let mut removed_vals = Vec::with_capacity(rec.removed_nodes.len());
-        for handle in rec.removed_nodes {
-            removed_vals.push(JsValue::from_handle(make_element_object(handle, vm)?));
-        }
-        let added = alloc_array(vm, added_vals)?;
-        let removed = alloc_array(vm, removed_vals)?;
-        let attr_val = match rec.attribute_name {
-            Some(n) => js_str(vm, &n)?,
-            None => js_null(),
-        };
+        let added = elem_nodes_array(vm, rec.added_nodes)?;
+        let removed = elem_nodes_array(vm, rec.removed_nodes)?;
+        let attr_val = rec
+            .attribute_name
+            .as_deref()
+            .map_or_else(|| Ok(js_null()), |n| js_str(vm, n))?;
         let target_val = JsValue::from_handle(make_element_object(rec.target, vm)?);
         let type_val = js_str(vm, rec.record_type)?;
         let obj = alloc_object(vm)?;
@@ -702,8 +720,8 @@ fn build_record_array(vm: &mut Vm, records: Vec<MutationRecordData>) -> EcmaResu
         define_readonly_prop(vm, obj, "type", type_val)?;
         define_readonly_prop(vm, obj, "target", target_val)?;
         define_readonly_prop(vm, obj, "attributeName", attr_val)?;
-        define_readonly_prop(vm, obj, "addedNodes", JsValue::from_handle(added))?;
-        define_readonly_prop(vm, obj, "removedNodes", JsValue::from_handle(removed))?;
+        define_readonly_prop(vm, obj, "addedNodes", added)?;
+        define_readonly_prop(vm, obj, "removedNodes", removed)?;
         let prev_val = match rec.previous_sibling {
             Some(h) => JsValue::from_handle(make_element_object(h, vm)?),
             None => js_null(),
@@ -717,6 +735,14 @@ fn build_record_array(vm: &mut Vm, records: Vec<MutationRecordData>) -> EcmaResu
         items.push(JsValue::from_handle(obj));
     }
     Ok(JsValue::from_handle(alloc_array(vm, items)?))
+}
+
+fn elem_nodes_array(vm: &mut Vm, nodes: Vec<ElementHandle>) -> EcmaResult<JsValue> {
+    let mut vals = Vec::with_capacity(nodes.len());
+    for h in nodes {
+        vals.push(JsValue::from_handle(make_element_object(h, vm)?));
+    }
+    Ok(JsValue::from_handle(alloc_array(vm, vals)?))
 }
 
 /// Drain pending `MutationObserver` records into registered callbacks up to `max_observer_drains`.
@@ -846,5 +872,77 @@ mod tests {
             .find(|s| s.attr("id") == Some("out"))
             .expect("out div");
         assert_eq!(dom.text_content(out_slot.slot_index), "0");
+    }
+
+    #[test]
+    fn mutation_observer_attribute_filter_defaults_attributes_and_tracks_style() {
+        let mut dom = parse_html_chunked(
+            r#"<!doctype html><html><body><div id="t"></div><div id="out"></div></body></html>"#,
+        );
+        let mut realm = FrameJsRealm::new(1);
+        let cache = crate::js::FetchCacheMap::default();
+        realm
+            .eval_script(
+                &mut dom,
+                r#"
+                var count = 0;
+                var t = document.getElementById("t");
+                var out = document.getElementById("out");
+                out.textContent = "0";
+                var mo = new MutationObserver(function () {
+                    count += 1;
+                    out.textContent = String(count);
+                });
+                mo.observe(t, { attributeFilter: ["style"] });
+                t.style.color = "red";
+                t.style.color = "red";
+                t.setAttribute("data-x", "1");
+                "#,
+                JsLimits::default(),
+                Some("http://127.0.0.1:8080/index.html"),
+                None,
+                &cache,
+            )
+            .expect("eval MutationObserver attributeFilter");
+        let out_slot = dom
+            .iter_slots()
+            .find(|s| s.attr("id") == Some("out"))
+            .expect("out div");
+        assert_eq!(dom.text_content(out_slot.slot_index), "1");
+    }
+
+    #[test]
+    fn mutation_observer_style_css_text_fires_even_when_unchanged() {
+        let mut dom = parse_html_chunked(
+            r#"<!doctype html><html><body><div id="t" style="color: red;"></div><div id="out"></div></body></html>"#,
+        );
+        let mut realm = FrameJsRealm::new(1);
+        let cache = crate::js::FetchCacheMap::default();
+        realm
+            .eval_script(
+                &mut dom,
+                r#"
+                var count = 0;
+                var t = document.getElementById("t");
+                var out = document.getElementById("out");
+                out.textContent = "0";
+                var mo = new MutationObserver(function () {
+                    count += 1;
+                    out.textContent = String(count);
+                });
+                mo.observe(t, { attributeFilter: ["style"] });
+                t.style.cssText = "color: red;";
+                "#,
+                JsLimits::default(),
+                Some("http://127.0.0.1:8080/index.html"),
+                None,
+                &cache,
+            )
+            .expect("eval MutationObserver cssText");
+        let out_slot = dom
+            .iter_slots()
+            .find(|s| s.attr("id") == Some("out"))
+            .expect("out div");
+        assert_eq!(dom.text_content(out_slot.slot_index), "1");
     }
 }
