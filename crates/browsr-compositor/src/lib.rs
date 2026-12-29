@@ -8,9 +8,9 @@ mod scene;
 pub use error::CompositorError;
 pub use pipeline::{
     CaptureTarget, EncodedCapture, MAX_FULL_PAGE_HEIGHT, RecordAction, finalize_agent_capture,
-    stitch_full_page,
+    finalize_agent_capture_scaled, sensitive_masks_to_present, stitch_full_page,
 };
 pub use scene::{
     CompositedFrame, CompositorFrameInput, OverlayKind, OverlayLayer, WebPaneSurface,
-    composite_frame,
+    composite_frame, composite_frame_scaled, composite_frame_scene,
 };

@@ -1,31 +1,17 @@
-//! Pure deterministic CPU RGBA8 scene compositor for browser chrome, web panes,
-//! and active overlay layers.
+//! Pure deterministic CPU RGBA8 scene compositor rendering [`FrameScene`]
+//! [`ChromeDisplayList`] commands, web pane surfaces, and active overlay layers.
 
 use browsr_present::validate_canvas_budget;
-use browsr_ui::{ChromeLayout, LayoutInput, PixelRect, compute_chrome_layout};
+use browsr_ui::{
+    ChromeLayout, DisplayCommand, FrameScene, LayoutInput, PixelRect, compute_frame_scene,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::error::CompositorError;
 
-const COLOR_CHROME_LIGHT: [u8; 4] = [0xEE, 0xF0, 0xF4, 0xFF];
-const COLOR_CHROME_DARK: [u8; 4] = [0x1E, 0x20, 0x26, 0xFF];
-const COLOR_ACCENT_RAIL: [u8; 4] = [0x3B, 0x82, 0xF6, 0xFF];
-const COLOR_SIDEBAR_LIGHT: [u8; 4] = [0xE2, 0xE6, 0xEE, 0xFF];
-const COLOR_SIDEBAR_DARK: [u8; 4] = [0x26, 0x29, 0x31, 0xFF];
-const COLOR_OMNIBOX_LIGHT: [u8; 4] = [0xFF, 0xFF, 0xFF, 0xFF];
-const COLOR_OMNIBOX_DARK: [u8; 4] = [0x31, 0x35, 0x3F, 0xFF];
-const COLOR_BUTTON_LIGHT: [u8; 4] = [0xC9, 0xD1, 0xDF, 0xFF];
-const COLOR_BUTTON_DARK: [u8; 4] = [0x44, 0x4A, 0x57, 0xFF];
-const COLOR_TAB_ACTIVE: [u8; 4] = [0x58, 0x82, 0xE8, 0xFF];
-const COLOR_TAB_INACTIVE: [u8; 4] = [0xB8, 0xC0, 0xCE, 0xFF];
-const COLOR_CONTENT_FALLBACK: [u8; 4] = [0xFA, 0xFB, 0xFC, 0xFF];
-const COLOR_DEVTOOLS_BG: [u8; 4] = [0x24, 0x27, 0x2E, 0xFF];
-const COLOR_DEVTOOLS_TAB: [u8; 4] = [0x3E, 0x44, 0x52, 0xFF];
-const COLOR_POPOVER_BG: [u8; 4] = [0xF4, 0xF6, 0xFA, 0xFF];
-const COLOR_BANNER_AGENT: [u8; 4] = [0xF5, 0x9E, 0x0B, 0xFF];
-const COLOR_OVERLAY_MODAL: [u8; 4] = [0xDC, 0x26, 0x26, 0xFF];
-const COLOR_OVERLAY_MENU: [u8; 4] = [0x16, 0xA3, 0x4A, 0xFF];
-const COLOR_BORDER_DARK: [u8; 4] = [0x11, 0x13, 0x18, 0xFF];
+const OVERLAY_MODAL_DEFAULT: [u8; 4] = [0xDC, 0x26, 0x26, 0xFF];
+const OVERLAY_MENU_DEFAULT: [u8; 4] = [0x16, 0xA3, 0x4A, 0xFF];
+const OVERLAY_BORDER_DEFAULT: [u8; 4] = [0x11, 0x13, 0x18, 0xFF];
 
 /// Overlay surface category rendered above browser chrome and web panes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -95,180 +81,124 @@ pub struct CompositedFrame {
     pub frame_rev: u64,
 }
 
-/// Composite chrome regions, web pane surfaces, and active overlays into an RGBA8 frame.
+/// Composite a [`CompositorFrameInput`] by computing its canonical [`FrameScene`] at `scale = 1.0`.
 pub fn composite_frame(
     input: &CompositorFrameInput<'_>,
 ) -> Result<CompositedFrame, CompositorError> {
-    let bytes = validate_canvas_budget(input.width, input.height).map_err(|err| {
-        CompositorError::BudgetExceeded {
-            width: input.width,
-            height: input.height,
+    let scene = compute_frame_scene(input.layout_input, input.width, input.height, 1.0, 1);
+    composite_frame_scene(&scene, input.web_panes, input.overlays, input.frame_rev)
+}
+
+/// Composite a [`CompositorFrameInput`] at an explicit HiDPI `scale` and `view_epoch`.
+pub fn composite_frame_scaled(
+    input: &CompositorFrameInput<'_>,
+    scale: f32,
+    view_epoch: u64,
+) -> Result<CompositedFrame, CompositorError> {
+    let scene = compute_frame_scene(
+        input.layout_input,
+        input.width,
+        input.height,
+        scale,
+        view_epoch,
+    );
+    composite_frame_scene(&scene, input.web_panes, input.overlays, input.frame_rev)
+}
+
+/// Render a canonical [`FrameScene`]'s [`browsr_ui::ChromeDisplayList`], web panes, and overlays.
+pub fn composite_frame_scene(
+    scene: &FrameScene,
+    web_panes: &[WebPaneSurface],
+    overlays: &[OverlayLayer],
+    frame_rev: u64,
+) -> Result<CompositedFrame, CompositorError> {
+    let width = scene.display_list.width;
+    let height = scene.display_list.height;
+    let bytes =
+        validate_canvas_budget(width, height).map_err(|err| CompositorError::BudgetExceeded {
+            width,
+            height,
             reason: err.to_string(),
-        }
-    })?;
+        })?;
     let expected_len = usize::try_from(bytes).map_err(|_| CompositorError::BudgetExceeded {
-        width: input.width,
-        height: input.height,
+        width,
+        height,
         reason: "frame buffer size overflows usize".to_owned(),
     })?;
-
-    let layout = compute_chrome_layout(input.layout_input, input.width, input.height);
-    let bg = if input.layout_input.theme_dark {
-        COLOR_CHROME_DARK
-    } else {
-        COLOR_CHROME_LIGHT
-    };
-
     let mut rgba = vec![0u8; expected_len];
-    fill_rect(
-        &mut rgba,
-        input.width,
-        input.height,
-        PixelRect {
-            x: 0,
-            y: 0,
-            width: input.width,
-            height: input.height,
-        },
-        bg,
-    );
 
-    paint_chrome_regions(
-        &mut rgba,
-        input.width,
-        input.height,
-        &layout,
-        input.layout_input,
-    );
-    paint_web_panes(
-        &mut rgba,
-        input.width,
-        input.height,
-        &layout,
-        input.web_panes,
-    )?;
-    paint_devtools(&mut rgba, input.width, input.height, &layout);
-    paint_profile_popover(&mut rgba, input.width, input.height, &layout);
-    paint_overlays(&mut rgba, input.width, input.height, input.overlays);
+    for cmd in &scene.display_list.commands {
+        match cmd {
+            DisplayCommand::FillRect { rect, color, .. } => {
+                fill_rect(&mut rgba, width, height, *rect, *color);
+            }
+            DisplayCommand::BorderRect { rect, color, .. } => {
+                stroke_rect(&mut rgba, width, height, *rect, *color);
+            }
+            DisplayCommand::WebPaneSlot { tab_id, rect } => {
+                if let Some(surface) = web_panes.iter().find(|s| s.tab_id == *tab_id) {
+                    blit_surface(&mut rgba, width, height, *rect, surface)?;
+                }
+            }
+            DisplayCommand::OverlaySurface {
+                rect, fill, border, ..
+            } => {
+                fill_rect(&mut rgba, width, height, *rect, *fill);
+                stroke_rect(&mut rgba, width, height, *rect, *border);
+            }
+            DisplayCommand::IconGlyph { rect, color, .. } => {
+                stroke_rect(&mut rgba, width, height, *rect, *color);
+            }
+            DisplayCommand::TextRun {
+                x,
+                y,
+                max_width,
+                size_px,
+                color,
+                text,
+                ..
+            } => {
+                let text_w = u32::try_from(text.len())
+                    .unwrap_or(u32::MAX)
+                    .saturating_mul(u32::from(*size_px) / 2)
+                    .min(*max_width);
+                if text_w > 0 {
+                    fill_rect(
+                        &mut rgba,
+                        width,
+                        height,
+                        PixelRect {
+                            x: *x,
+                            y: *y,
+                            width: text_w,
+                            height: u32::from(*size_px).max(1),
+                        },
+                        [color[0], color[1], color[2], color[3] / 4],
+                    );
+                }
+            }
+        }
+    }
+
+    paint_overlays(&mut rgba, width, height, overlays);
 
     Ok(CompositedFrame {
-        width: input.width,
-        height: input.height,
+        width,
+        height,
         rgba,
-        layout,
-        frame_rev: input.frame_rev,
+        layout: scene.layout.clone(),
+        frame_rev,
     })
-}
-
-fn paint_chrome_regions(
-    buf: &mut [u8],
-    frame_w: u32,
-    frame_h: u32,
-    layout: &ChromeLayout,
-    input: &LayoutInput,
-) {
-    let dark = input.theme_dark;
-    let sidebar_bg = if dark {
-        COLOR_SIDEBAR_DARK
-    } else {
-        COLOR_SIDEBAR_LIGHT
-    };
-    let omnibox_bg = if dark {
-        COLOR_OMNIBOX_DARK
-    } else {
-        COLOR_OMNIBOX_LIGHT
-    };
-    let button_bg = if dark {
-        COLOR_BUTTON_DARK
-    } else {
-        COLOR_BUTTON_LIGHT
-    };
-
-    fill_rect(buf, frame_w, frame_h, layout.accent_rail, COLOR_ACCENT_RAIL);
-    if let Some(sidebar) = layout.sidebar {
-        fill_rect(buf, frame_w, frame_h, sidebar, sidebar_bg);
-    }
-    if let Some(strip) = layout.top_tab_strip {
-        fill_rect(buf, frame_w, frame_h, strip, sidebar_bg);
-    }
-    for (tab_id, rect) in &layout.tab_rects {
-        let is_active = input.tabs.iter().any(|t| t.tab_id == *tab_id && t.active);
-        let color = if is_active {
-            COLOR_TAB_ACTIVE
-        } else {
-            COLOR_TAB_INACTIVE
-        };
-        fill_rect(buf, frame_w, frame_h, *rect, color);
-    }
-    fill_rect(buf, frame_w, frame_h, layout.omnibox, omnibox_bg);
-    fill_rect(buf, frame_w, frame_h, layout.theme_button, button_bg);
-    fill_rect(buf, frame_w, frame_h, layout.settings_button, button_bg);
-    if let Some(home) = layout.home_button {
-        fill_rect(buf, frame_w, frame_h, home, button_bg);
-    }
-    fill_rect(buf, frame_w, frame_h, layout.new_tab_button, button_bg);
-    fill_rect(
-        buf,
-        frame_w,
-        frame_h,
-        layout.layout_toggle_button,
-        button_bg,
-    );
-    fill_rect(buf, frame_w, frame_h, layout.profile_button, button_bg);
-    if let Some(banner) = layout.takeover_banner {
-        fill_rect(buf, frame_w, frame_h, banner, COLOR_BANNER_AGENT);
-    }
-}
-
-fn paint_web_panes(
-    buf: &mut [u8],
-    frame_w: u32,
-    frame_h: u32,
-    layout: &ChromeLayout,
-    surfaces: &[WebPaneSurface],
-) -> Result<(), CompositorError> {
-    fill_rect(
-        buf,
-        frame_w,
-        frame_h,
-        layout.content,
-        COLOR_CONTENT_FALLBACK,
-    );
-    for (tab_id, rect) in &layout.panes {
-        if let Some(surface) = surfaces.iter().find(|s| s.tab_id == *tab_id) {
-            blit_surface(buf, frame_w, frame_h, *rect, surface)?;
-        }
-    }
-    Ok(())
-}
-
-fn paint_devtools(buf: &mut [u8], frame_w: u32, frame_h: u32, layout: &ChromeLayout) {
-    if let Some(dock) = layout.devtools_dock {
-        fill_rect(buf, frame_w, frame_h, dock, COLOR_DEVTOOLS_BG);
-        for (_, tab_rect) in &layout.devtools_tab_rects {
-            fill_rect(buf, frame_w, frame_h, *tab_rect, COLOR_DEVTOOLS_TAB);
-        }
-    }
-}
-
-fn paint_profile_popover(buf: &mut [u8], frame_w: u32, frame_h: u32, layout: &ChromeLayout) {
-    if let Some(popover) = layout.profile_switcher_popover {
-        fill_rect(buf, frame_w, frame_h, popover, COLOR_POPOVER_BG);
-        stroke_rect(buf, frame_w, frame_h, popover, COLOR_BORDER_DARK);
-        for (_, row_rect) in &layout.profile_switcher_rows {
-            fill_rect(buf, frame_w, frame_h, *row_rect, COLOR_BUTTON_LIGHT);
-        }
-    }
 }
 
 fn paint_overlays(buf: &mut [u8], frame_w: u32, frame_h: u32, overlays: &[OverlayLayer]) {
     for overlay in overlays {
         let color = overlay.fill_rgba.unwrap_or(match overlay.kind {
-            OverlayKind::Modal => COLOR_OVERLAY_MODAL,
-            OverlayKind::ContextMenu => COLOR_OVERLAY_MENU,
+            OverlayKind::Modal => OVERLAY_MODAL_DEFAULT,
+            OverlayKind::ContextMenu => OVERLAY_MENU_DEFAULT,
         });
         fill_rect(buf, frame_w, frame_h, overlay.rect, color);
-        stroke_rect(buf, frame_w, frame_h, overlay.rect, COLOR_BORDER_DARK);
+        stroke_rect(buf, frame_w, frame_h, overlay.rect, OVERLAY_BORDER_DEFAULT);
     }
 }
 
@@ -329,7 +259,6 @@ fn fill_rect(buf: &mut [u8], frame_w: u32, frame_h: u32, rect: PixelRect, color:
     if x0 >= x1 || y0 >= y1 {
         return;
     }
-
     let stride = (frame_w as usize).saturating_mul(4);
     for y in y0..y1 {
         let row_start = (y as usize) * stride;

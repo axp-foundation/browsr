@@ -83,6 +83,61 @@ pub struct EncodedCapture {
     pub redacted_regions: usize,
 }
 
+/// Convert [`browsr_ui::SensitiveRegionMasks`] into presentation [`SensitiveRect`]s.
+#[must_use]
+pub fn sensitive_masks_to_present(masks: &browsr_ui::SensitiveRegionMasks) -> Vec<SensitiveRect> {
+    masks
+        .rects
+        .iter()
+        .map(|entry| {
+            let reason = match entry.reason {
+                browsr_ui::UiSensitiveReason::PasswordInput => {
+                    browsr_present::SensitiveReason::PasswordInput
+                }
+                browsr_ui::UiSensitiveReason::PasswordManagerField
+                | browsr_ui::UiSensitiveReason::SyncSecret
+                | browsr_ui::UiSensitiveReason::AiByokKey
+                | browsr_ui::UiSensitiveReason::SensitiveOmniboxToken
+                | browsr_ui::UiSensitiveReason::HostPolicyRule => {
+                    browsr_present::SensitiveReason::HostPolicyRule
+                }
+            };
+            SensitiveRect {
+                rect: DamageRect {
+                    x: entry.x,
+                    y: entry.y,
+                    width: entry.width,
+                    height: entry.height,
+                },
+                reason,
+            }
+        })
+        .collect()
+}
+
+/// Enforce budget checks, HiDPI **mask-before-crop** redaction using
+/// [`browsr_ui::SensitiveRegionMasks`], optional crop, downscale, and PNG encoding.
+pub fn finalize_agent_capture_scaled(
+    frame_w: u32,
+    frame_h: u32,
+    rgba: Vec<u8>,
+    masks: &browsr_ui::SensitiveRegionMasks,
+    crop: Option<DamageRect>,
+    max_side: u32,
+    max_encoded_bytes: usize,
+) -> Result<EncodedCapture, CompositorError> {
+    let sensitive_rects = sensitive_masks_to_present(masks);
+    finalize_agent_capture(
+        frame_w,
+        frame_h,
+        rgba,
+        &sensitive_rects,
+        crop,
+        max_side,
+        max_encoded_bytes,
+    )
+}
+
 /// Enforce budget checks, **mask-before-crop** redaction, optional crop,
 /// deterministic downscale, and bounded PNG encoding.
 pub fn finalize_agent_capture(

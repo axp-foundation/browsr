@@ -297,3 +297,82 @@ fn four_mode_differential_empty_sequence_matches() {
         assert_eq!(&snap.frame_sha256, baseline_hash);
     }
 }
+
+#[test]
+fn frame_scene_hidpi_mask_before_crop_with_web_panes_and_overlays() {
+    use browsr_compositor::{
+        OverlayKind, OverlayLayer, WebPaneSurface, composite_frame_scene,
+        finalize_agent_capture_scaled,
+    };
+    use browsr_ui::{
+        DevToolsDock, DevToolsTab, SidebarMode, SplitAxis, SplitNode, compute_frame_scene,
+    };
+
+    for scale in [1.0_f32, 1.5_f32, 2.0_f32] {
+        let input = LayoutInput {
+            window_id: 9,
+            sidebar_mode: SidebarMode::VerticalExpanded,
+            tabs: vec![
+                TabLayoutItem {
+                    tab_id: 1,
+                    title: "Primary".to_owned(),
+                    url: "https://example.test/login?token=secret".to_owned(),
+                    active: true,
+                    agent_active: true,
+                },
+                TabLayoutItem {
+                    tab_id: 2,
+                    title: "Secondary".to_owned(),
+                    url: "https://docs.example.test".to_owned(),
+                    active: false,
+                    agent_active: false,
+                },
+            ],
+            split_tree: Some(SplitNode::Split {
+                axis: SplitAxis::Horizontal,
+                ratio_milli: 500,
+                first: Box::new(SplitNode::Leaf { tab_id: 1 }),
+                second: Box::new(SplitNode::Leaf { tab_id: 2 }),
+            }),
+            omnibox_text: "https://example.test/login?token=secret".to_owned(),
+            devtools_open: true,
+            devtools_dock: DevToolsDock::Right,
+            devtools_active_tab: DevToolsTab::Network,
+            ..LayoutInput::default()
+        };
+        let scene = compute_frame_scene(&input, 640, 400, scale, 3);
+        let pane_rect = scene.layout.panes[0].1;
+        let web_pane = WebPaneSurface {
+            tab_id: 1,
+            width: pane_rect.width,
+            height: pane_rect.height,
+            rgba: vec![0x22; (pane_rect.width * pane_rect.height * 4) as usize],
+        };
+        let overlays = [OverlayLayer {
+            kind: OverlayKind::Modal,
+            rect: PixelRect {
+                x: 80,
+                y: 80,
+                width: 120,
+                height: 60,
+            },
+            label: "Confirm".to_owned(),
+            fill_rgba: None,
+        }];
+        let frame = composite_frame_scene(&scene, &[web_pane], &overlays, 5).expect("composite");
+        assert_eq!(frame.layout, scene.layout);
+        let encoded = finalize_agent_capture_scaled(
+            frame.width,
+            frame.height,
+            frame.rgba,
+            &scene.sensitive_masks,
+            None,
+            640,
+            4 * 1024 * 1024,
+        )
+        .expect("finalize scaled");
+        assert!(!encoded.png_bytes.is_empty());
+        assert_eq!(encoded.width, 640);
+        assert_eq!(encoded.height, 400);
+    }
+}
