@@ -11,6 +11,7 @@ mod cache_tests;
 mod damage;
 mod fc;
 mod fc_emit;
+mod flex_baseline;
 mod flex_grid_fc;
 #[cfg(test)]
 mod flex_grid_tests;

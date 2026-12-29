@@ -126,6 +126,8 @@ pub struct Fragment {
     pub height: f32,
     /// First baseline offset from border-box top edge, if any.
     pub baseline: Option<f32>,
+    /// Last baseline offset from border-box top edge (left edge in vertical modes), if any.
+    pub last_baseline: Option<f32>,
     /// Maximum horizontal overflow extent relative to border-box left edge.
     pub overflow_width: f32,
     /// Maximum vertical overflow extent relative to border-box top edge.

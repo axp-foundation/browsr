@@ -727,7 +727,7 @@ pub(super) fn fragment_to_layout_output(frag: &Fragment) -> taffy::LayoutOutput 
         overflow,
         taffy::Baselines {
             first: frag.baseline,
-            last: frag.baseline,
+            last: frag.last_baseline.or(frag.baseline),
         },
     )
 }

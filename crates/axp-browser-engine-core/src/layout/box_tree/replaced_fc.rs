@@ -183,6 +183,7 @@ pub(super) fn layout_replaced_box(
         width,
         height,
         baseline,
+        last_baseline: baseline,
         overflow_width: width,
         overflow_height: height,
         margin_collapsed_top: 0.0,

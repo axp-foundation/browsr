@@ -132,7 +132,8 @@ pub(super) fn layout_inline_box_with_memo(
             floats,
             strut,
         );
-        place_lines(
+        let vert_centers = is_vertical.then(|| vertical_line_centers(&lines));
+        let mut f = place_lines(
             lines,
             avail_w,
             text_indent,
@@ -141,14 +142,16 @@ pub(super) fn layout_inline_box_with_memo(
             strut,
             floats,
             out_oof,
-        )
+        );
+        if let Some((first_c, last_c)) = vert_centers {
+            f.baseline = first_c;
+            f.last_baseline = last_c;
+        }
+        f
     };
     attach_inline_floats(&mut frag, out_floats);
-    if is_vertical && (!frag.inline_runs.is_empty() || !frag.children.is_empty()) {
-        if !has_definite_inline {
-            frag.width = frag.overflow_width;
-        }
-        transpose_fragment_for_vertical(&mut frag);
+    if is_vertical {
+        transpose_inline_fragment_vertical(&mut frag, has_definite_inline, container_style);
     }
     if !inline_oof.is_empty() {
         flush_inline_cb_oof(
@@ -156,6 +159,35 @@ pub(super) fn layout_inline_box_with_memo(
         );
     }
     frag
+}
+
+fn vertical_line_centers(lines: &[LineBox]) -> (Option<f32>, Option<f32>) {
+    let is_line = |l: &&LineBox| l.height > 0.0 || !l.items.is_empty();
+    let first = lines.iter().find(is_line).map(|l| l.y + l.height * 0.5);
+    let last = lines
+        .iter()
+        .rev()
+        .find(is_line)
+        .map(|l| l.y + l.height * 0.5);
+    (first, last)
+}
+
+fn transpose_inline_fragment_vertical(
+    frag: &mut Fragment,
+    has_definite_inline: bool,
+    container_style: &ComputedStyle,
+) {
+    if frag.inline_runs.is_empty() && frag.children.is_empty() {
+        return;
+    }
+    let (first_c, last_c) = (frag.baseline, frag.last_baseline);
+    if !has_definite_inline {
+        frag.width = frag.overflow_width;
+    }
+    transpose_fragment_for_vertical(frag);
+    let block_rtl = container_style.writing_mode.is_block_rtl();
+    frag.baseline = first_c.map(|c| if block_rtl { frag.width - c } else { c });
+    frag.last_baseline = last_c.map(|c| if block_rtl { frag.width - c } else { c });
 }
 
 enum InlineEntry<'a> {
@@ -542,6 +574,7 @@ fn place_lines(
     let mut total_h = 0.0f32;
     let mut overflow_w = 0.0f32;
     let mut first_baseline = None;
+    let mut last_baseline = None;
 
     let line_count = lines.len();
     for (line_idx, line) in lines.into_iter().enumerate() {
@@ -561,6 +594,9 @@ fn place_lines(
         if first_baseline.is_none() {
             first_baseline = baseline;
         }
+        if baseline.is_some() {
+            last_baseline = baseline;
+        }
         overflow_w = overflow_w.max(line_end_x);
         total_h = total_h.max(line_bottom_y);
     }
@@ -569,6 +605,7 @@ fn place_lines(
         width: avail_w,
         height: total_h,
         baseline: first_baseline,
+        last_baseline,
         overflow_width: overflow_w,
         overflow_height: total_h,
         margin_collapsed_top: 0.0,

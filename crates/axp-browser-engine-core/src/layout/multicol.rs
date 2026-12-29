@@ -299,7 +299,7 @@ fn fits_in_columns(items: &[ColumnItem], col_count: u32, max_col_h: f32) -> bool
     let mut y = 0.0_f32;
     for (idx, item) in items.iter().enumerate() {
         let oh = item_outer_height(item);
-        if (idx > 0 && item.break_before) || (y > 0.0 && y + oh > max_col_h + 0.01) {
+        if (idx > 0 && item.break_before && y > 0.0) || (y > 0.0 && y + oh > max_col_h + 0.01) {
             col += 1;
             y = 0.0;
         }
@@ -369,7 +369,7 @@ fn layout_segment(
         let h = item.height.max(0.0);
         let mb = item.margin_bottom.max(0.0);
         let oh = mt + h + mb;
-        let forced_break = idx > 0 && item.break_before;
+        let forced_break = idx > 0 && item.break_before && col_y > 0.0;
         let overflow_break = col_y > 0.0 && target_h.is_finite() && col_y + oh > target_h + 0.01;
         if forced_break || overflow_break {
             col += 1;

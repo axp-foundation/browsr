@@ -272,6 +272,7 @@ pub(super) fn layout_button_with_children(
         width,
         height,
         baseline: inner.baseline.map(|b| b + oy).or(Some(height)),
+        last_baseline: inner.last_baseline.map(|b| b + oy).or(Some(height)),
         overflow_width: width.max(inner.overflow_width + ox),
         overflow_height: height.max(inner.overflow_height + oy),
         margin_collapsed_top: 0.0,
