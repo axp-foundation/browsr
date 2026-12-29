@@ -503,7 +503,7 @@ fn measure_table_intrinsic_width(
         .chain(parts.bottom_captions.iter())
         .fold(0.0f32, |acc, &cap_id| {
             acc.max(child_outer_intrinsic_width(
-                tree, cap_id, styles, space, fonts, memo,
+                tree, cap_id, styles, min_space, fonts, memo,
             ))
         });
     (col_sum + gap_h * (num_cols + 1) as f32).max(caption_max)

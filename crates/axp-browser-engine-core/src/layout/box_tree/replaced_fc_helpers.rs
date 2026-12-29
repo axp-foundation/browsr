@@ -339,6 +339,10 @@ pub(super) fn resolve_stretch_or_limit(
             style, edges, space, base_opt, horizontal,
         );
     }
+    let base = match len {
+        Length::Percent(_) | Length::Calc { .. } | Length::Math(_) => base_opt?,
+        _ => 0.0,
+    };
     let bp = if horizontal {
         edges.h_bp()
     } else {
@@ -346,7 +350,7 @@ pub(super) fn resolve_stretch_or_limit(
     };
     resolve_limit(
         len,
-        base_opt.unwrap_or(0.0),
+        base,
         space.viewport.width,
         space.viewport.height,
         style.border_box_sizing,
