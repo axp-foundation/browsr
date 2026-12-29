@@ -344,6 +344,36 @@ pub(super) fn normalize_container_query_text(raw: &str) -> String {
     out
 }
 
+/// Split a `@container` prelude into `(container_name, container_query, condition_text)`.
+pub(super) fn split_container_condition(raw: &str) -> (String, String, String) {
+    let cond = normalize_container_query_text(raw);
+    let trimmed = cond.trim();
+    if trimmed.is_empty() {
+        return (String::new(), String::new(), String::new());
+    }
+    let bytes = trimmed.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() && !bytes[i].is_ascii_whitespace() && bytes[i] != b'(' {
+        i += 1;
+    }
+    let first = &trimmed[..i];
+    let rest = trimmed[i..].trim_start();
+    if i > 0
+        && !rest.is_empty()
+        && bytes.get(i).is_some_and(u8::is_ascii_whitespace)
+        && !matches!(
+            first.to_ascii_lowercase().as_str(),
+            "not" | "and" | "or" | "none"
+        )
+    {
+        let query = rest.to_string();
+        let full = format!("{first} {query}");
+        (first.to_string(), query, full)
+    } else {
+        (String::new(), trimmed.to_string(), trimmed.to_string())
+    }
+}
+
 /// Read effective nested rule texts for `(rule_idx, nested_idx)`, including inserted bare declarations.
 pub(super) fn read_rule_nested_items(
     data: &CssStyleSheetData,

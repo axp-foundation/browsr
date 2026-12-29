@@ -17,8 +17,8 @@ use crate::js::idl_core_ctors::core_iface_proto;
 
 use super::cssom_keyframes::build_live_keyframes_rule;
 use super::cssom_nested_helpers::{
-    is_custom_prop_decl_text, normalize_container_query_text, read_rule_nested_css_text,
-    read_rule_nested_items, rewrite_rule_block_decls, serialize_sheet_rules,
+    is_custom_prop_decl_text, read_rule_nested_css_text, read_rule_nested_items,
+    rewrite_rule_block_decls, serialize_sheet_rules, split_container_condition,
 };
 use super::cssom_owner_sheet::sync_owner_style_element;
 use super::cssom_rule_types::{
@@ -755,10 +755,11 @@ pub(super) fn build_css_rule_obj(
     attach_rule_common(vm, obj, iface, rule_type, Some(sheet), None)?;
     define_css_text_accessor(vm, obj)?;
     if is_container {
-        let cond = normalize_container_query_text(&sel[10..]);
-        let (cond_v, query_v) = (js_str(vm, &cond)?, js_str(vm, &cond)?);
-        define_readonly_prop(vm, obj, "conditionText", cond_v)?;
+        let (name, query, cond) = split_container_condition(&sel[10..]);
+        let (name_v, query_v, cond_v) = (js_str(vm, &name)?, js_str(vm, &query)?, js_str(vm, &cond)?);
+        define_readonly_prop(vm, obj, "containerName", name_v)?;
         define_readonly_prop(vm, obj, "containerQuery", query_v)?;
+        define_readonly_prop(vm, obj, "conditionText", cond_v)?;
         let nested_list = build_nested_rule_list_proxy(vm, d, obj)?;
         define_readonly_prop(vm, obj, "cssRules", JsValue::from_handle(nested_list))?;
         return Ok(obj);

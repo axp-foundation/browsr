@@ -313,3 +313,38 @@ fn keyframes_and_media_edits_reach_the_sheet() {
         "#,
     );
 }
+
+#[test]
+fn css_container_rule_exposes_name_query_and_condition_text() {
+    eval_ok(
+        r#"<!doctype html><head><style id="s"></style></head><body></body>"#,
+        r#"
+        var failed = [];
+        function check(cond, label) { if (!cond) failed.push(label); }
+        var sheet = document.getElementById("s").sheet;
+        sheet.insertRule("@container card (min-width: 100px) { .a { color: red; } }", 0);
+        var named = sheet.cssRules[0];
+        check(named instanceof CSSContainerRule, "named instanceof");
+        check(named instanceof CSSConditionRule, "named instanceof condition");
+        check(named instanceof CSSGroupingRule, "named instanceof grouping");
+        check(named.containerName === "card", "named containerName:" + named.containerName);
+        check(named.containerQuery === "(min-width: 100px)", "named containerQuery:" + named.containerQuery);
+        check(named.conditionText === "card (min-width: 100px)", "named conditionText:" + named.conditionText);
+
+        sheet.insertRule("@container (min-width: 200px) {}", 0);
+        var anon = sheet.cssRules[0];
+        check(anon instanceof CSSContainerRule, "anon instanceof");
+        check(anon.containerName === "", "anon containerName:" + anon.containerName);
+        check(anon.containerQuery === "(min-width: 200px)", "anon containerQuery:" + anon.containerQuery);
+        check(anon.conditionText === "(min-width: 200px)", "anon conditionText:" + anon.conditionText);
+
+        sheet.insertRule("@container style(--x: 1) {}", 0);
+        var styleQ = sheet.cssRules[0];
+        check(styleQ.containerName === "", "style containerName:" + styleQ.containerName);
+        check(styleQ.containerQuery === "style(--x: 1)", "style containerQuery:" + styleQ.containerQuery);
+        check(styleQ.conditionText === "style(--x: 1)", "style conditionText:" + styleQ.conditionText);
+
+        console.log(failed.length === 0 ? "ok" : "fail:" + failed.join(","));
+        "#,
+    );
+}

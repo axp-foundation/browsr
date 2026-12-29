@@ -29,6 +29,8 @@ const NON_CONSTRUCTABLE_CORE: &[&str] = &[
     "MediaList",
     "CSSRule",
     "CSSGroupingRule",
+    "CSSConditionRule",
+    "CSSContainerRule",
     "CSSRuleList",
     "CSSStyleRule",
     "CSSImportRule",
