@@ -210,6 +210,59 @@ fn require_popover_attr(vm: &mut Vm, h: &ElementHandle) -> EcmaResult<()> {
     Ok(())
 }
 
+fn close_other_auto_popovers(vm: &mut Vm, h: &ElementHandle) -> EcmaResult<()> {
+    let key = node_key(h);
+    let open_keys: Vec<NodeKey> = get_vm_data::<PopoverState>(vm)
+        .map(|st| {
+            st.open
+                .iter()
+                .copied()
+                .filter(|k| *k != key && k.0 == h.doc_id)
+                .collect()
+        })
+        .unwrap_or_default();
+    if open_keys.is_empty() {
+        return Ok(());
+    }
+    let to_close = with_doc_dom(vm, h.doc_id, |state| {
+        let is_auto = state
+            .dom
+            .get_checked(h.slot, h.generation)
+            .and_then(|n| normalize_popover_attr(n.attr("popover")))
+            == Some("auto");
+        if !is_auto {
+            return Vec::new();
+        }
+        let mut ancestors = HashSet::new();
+        let mut cur = state.dom.get(h.slot).map_or(NO_NODE, |n| n.parent);
+        for _ in 0..MAX_ANCESTOR_HOPS {
+            let Some(node) = state.dom.get(cur) else {
+                break;
+            };
+            ancestors.insert(cur);
+            cur = node.parent;
+        }
+        open_keys
+            .into_iter()
+            .filter(|&(_, slot, generation)| {
+                !ancestors.contains(&slot)
+                    && state.dom.get_checked(slot, generation).is_some_and(|n| {
+                        n.popover_open && normalize_popover_attr(n.attr("popover")) == Some("auto")
+                    })
+            })
+            .map(|(doc_id, slot, generation)| ElementHandle {
+                slot,
+                generation,
+                doc_id,
+            })
+            .collect::<Vec<_>>()
+    })?;
+    for other in to_close {
+        set_popover_open(vm, &other, false)?;
+    }
+    Ok(())
+}
+
 fn set_popover_open(vm: &mut Vm, h: &ElementHandle, open: bool) -> EcmaResult<()> {
     let key = node_key(h);
     let was_open = with_doc_dom(vm, h.doc_id, |state| {
@@ -226,6 +279,9 @@ fn set_popover_open(vm: &mut Vm, h: &ElementHandle, open: bool) -> EcmaResult<()
     let target_val = JsValue::from_handle(make_element_object(h.clone(), vm)?);
     let before = make_toggle_event(vm, "beforetoggle", old_s, new_s)?;
     let _ = element_dispatch_event(vm, target_val, &[before])?;
+    if open {
+        close_other_auto_popovers(vm, h)?;
+    }
     if let Some(st) = get_vm_data_mut::<PopoverState>(vm) {
         if open {
             st.open.insert(key);
