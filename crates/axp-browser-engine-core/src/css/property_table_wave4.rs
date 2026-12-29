@@ -721,6 +721,9 @@ pub(super) fn is_valid_image_value(part: &str) -> bool {
     if matches!(fn_name.as_str(), "cross-fade" | "-webkit-cross-fade") {
         return super::filter_canon::is_valid_cross_fade(inner, is_valid_image_value);
     }
+    if fn_name == "image" {
+        return super::image_set::is_valid_css_image_fn(inner);
+    }
     !inner.is_empty() && IMAGE_FNS.contains(&fn_name.as_str())
 }
 
@@ -811,5 +814,16 @@ mod tests {
         assert!(is_valid_image_value(
             "cross-fade(url(\"a.png\"), url(\"b.png\"), 50%)"
         ));
+    }
+
+    #[test]
+    fn image_fn_validates_color_and_rejects_invalid_args() {
+        assert!(!is_valid_image_value("image()"));
+        assert!(!is_valid_image_value("image(none)"));
+        assert!(!is_valid_image_value("image(red, blue)"));
+        assert!(!is_valid_image_value("image(notacolor)"));
+        assert!(is_valid_image_value("image(red)"));
+        assert!(is_valid_image_value("image(rgba(0, 128, 255, 0.5))"));
+        assert!(is_valid_image_value("image(transparent)"));
     }
 }

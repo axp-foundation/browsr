@@ -381,6 +381,59 @@ fn fmt_res(v: f64) -> String {
     }
 }
 
+fn is_image_src_arg(tok: &str) -> bool {
+    let lower = tok.to_ascii_lowercase();
+    (lower.starts_with("url(") && tok.ends_with(')'))
+        || (tok.len() >= 2
+            && ((tok.starts_with('"') && tok.ends_with('"'))
+                || (tok.starts_with('\'') && tok.ends_with('\''))))
+}
+
+/// Validate the inner arguments of a CSS Images 4/5 `image(...)` function.
+pub(super) fn is_valid_css_image_fn(inner: &str) -> bool {
+    let trimmed = inner.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let parts = split_top_level_commas(trimmed);
+    let Some((last, rest)) = parts.split_last() else {
+        return false;
+    };
+    let dummy = Some(super::types::Color {
+        r: 0,
+        g: 0,
+        b: 0,
+        a: 255,
+    });
+    rest.iter().all(|p| is_image_src_arg(p.trim())) && {
+        let last = last.trim();
+        !last.is_empty()
+            && (is_image_src_arg(last)
+                || super::color::parse_color_with_current(last, dummy).is_some())
+    }
+}
+
+/// Compute the CSSOM string for `image(<color>)` when `raw` is a single solid-color `image()`.
+pub(super) fn format_computed_css_image_color(
+    raw: &str,
+    current: Option<super::types::Color>,
+) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.len() < 7 || !trimmed[..6].eq_ignore_ascii_case("image(") || !trimmed.ends_with(')')
+    {
+        return None;
+    }
+    let inner = trimmed[6..trimmed.len() - 1].trim();
+    if inner.is_empty() || split_top_level_commas(inner).len() != 1 {
+        return None;
+    }
+    let color = super::color::parse_color_with_current(inner, current)?;
+    Some(format!(
+        "image({})",
+        super::border_format::format_color_css(color)
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -456,6 +509,31 @@ mod tests {
         }
         assert_eq!(
             canonicalize_image_set("image-set(linear-gradient(black, white) 1x)", false),
+            None
+        );
+    }
+
+    #[test]
+    fn formats_computed_css_image_color_values() {
+        assert_eq!(
+            format_computed_css_image_color("image(red)", None).as_deref(),
+            Some("image(rgb(255, 0, 0))")
+        );
+        assert_eq!(
+            format_computed_css_image_color("image(rgba(0, 128, 255, 0.5))", None).as_deref(),
+            Some("image(rgba(0, 128, 255, 0.5))")
+        );
+        assert_eq!(
+            format_computed_css_image_color("image(transparent)", None).as_deref(),
+            Some("image(rgba(0, 0, 0, 0))")
+        );
+        assert_eq!(format_computed_css_image_color("image(none)", None), None);
+        assert_eq!(
+            format_computed_css_image_color("image(red, blue)", None),
+            None
+        );
+        assert_eq!(
+            format_computed_css_image_color("image(notacolor)", None),
             None
         );
     }
