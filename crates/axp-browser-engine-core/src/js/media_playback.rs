@@ -25,8 +25,9 @@ use crate::js::media_ranges::is_http_media_url;
 use crate::js::media_state::{
     HAVE_CURRENT_DATA, HAVE_FUTURE_DATA, HAVE_METADATA, HAVE_NOTHING, MediaElementState, MediaFeed,
     MediaKey, MediaPlayer, MediaShowRequest, MediaStore, MediaTurnOutput, NETWORK_EMPTY,
-    NETWORK_IDLE, NETWORK_LOADING, NETWORK_NO_SOURCE, VideoBoxUpdate, can_play_mime,
+    NETWORK_IDLE, NETWORK_LOADING, NETWORK_NO_SOURCE, VideoBoxUpdate,
 };
+use crate::js::media_types::can_play_mime;
 
 /// Largest `blob:` or `data:` file, below the size limit of one message to the host.
 const MAX_INLINE_FILE_BYTES: usize = 12 * 1024 * 1024;
@@ -211,6 +212,7 @@ pub(crate) fn load_element(vm: &mut Vm, facts: &MediaFacts) -> EcmaResult<()> {
         volume: st.volume,
         default_playback_rate: st.default_playback_rate,
         playback_rate: st.default_playback_rate,
+        keep_pitch: st.keep_pitch,
         was_connected: st.was_connected,
         selected_src: facts.src.clone(),
         events: std::mem::take(&mut st.events),
@@ -357,6 +359,7 @@ pub(crate) fn deliver_media_event(vm: &mut Vm, event: WireRealtimeEvent) -> Ecma
     let player_id = match &event {
         WireRealtimeEvent::MediaOpened { player_id, .. }
         | WireRealtimeEvent::MediaPicture { player_id, .. }
+        | WireRealtimeEvent::MediaSound { player_id, .. }
         | WireRealtimeEvent::MediaFailed { player_id, .. } => *player_id,
         _ => return Ok(()),
     };
@@ -372,6 +375,7 @@ pub(crate) fn deliver_media_event(vm: &mut Vm, event: WireRealtimeEvent) -> Ecma
         WireRealtimeEvent::MediaOpened { info, .. } => {
             if let Some(player) = &mut st.player {
                 player.info = Some(info);
+                player.pictures = facts.is_video && info.width > 0;
             }
             st.network_state = NETWORK_IDLE;
             st.has_audio = info.has_audio;
@@ -387,7 +391,7 @@ pub(crate) fn deliver_media_event(vm: &mut Vm, event: WireRealtimeEvent) -> Ecma
                 }
                 st.queue("loadedmetadata");
             }
-            if facts.is_video {
+            if facts.is_video && info.width > 0 {
                 set_natural_size(vm, key, (info.width, info.height))?;
             }
             Ok(())
@@ -395,6 +399,12 @@ pub(crate) fn deliver_media_event(vm: &mut Vm, event: WireRealtimeEvent) -> Ecma
         WireRealtimeEvent::MediaPicture { picture, .. } => {
             if st.receive(picture) {
                 settle_plays(vm, key, Ok(()))?;
+            }
+            Ok(())
+        }
+        WireRealtimeEvent::MediaSound { run, time_us, .. } => {
+            if let Some(player) = &mut st.player {
+                player.sound.hear(run, time_us);
             }
             Ok(())
         }
@@ -574,6 +584,14 @@ fn step_element(vm: &mut Vm, facts: &MediaFacts, now_ms: f64) -> EcmaResult<Opti
     );
     let (doc_id, slot) = (facts.key.doc_id, facts.key.slot);
     if let Some(player) = &st.player
+        && let Some(sound) = step.sound
+    {
+        store.commands.push_back(WireRealtimeCommand::MediaSound {
+            player_id: player.id,
+            sound,
+        });
+    }
+    if let Some(player) = &st.player
         && let Some(info) = player.info
         && let Some(time_us) = step.ask_us
     {
@@ -592,7 +610,11 @@ fn step_element(vm: &mut Vm, facts: &MediaFacts, now_ms: f64) -> EcmaResult<Opti
             picture: Some((picture.width, picture.height, picture.rgba)),
         });
     }
-    Ok(step.due_ms)
+    let due_ms = step.due_ms;
+    if step.resumes {
+        settle_plays(vm, facts.key, Ok(()))?;
+    }
+    Ok(due_ms)
 }
 
 fn park_idle_players(store: &mut MediaStore) {
@@ -603,10 +625,9 @@ fn park_idle_players(store: &mut MediaStore) {
             st.paused
                 && !st.seeking
                 && st.ready_state >= HAVE_CURRENT_DATA
-                && st
-                    .player
-                    .as_ref()
-                    .is_some_and(|player| player.asked_us.is_none() && player.shown_until.is_some())
+                && st.player.as_ref().is_some_and(|player| {
+                    player.asked_us.is_none() && (player.shown_until.is_some() || !player.pictures)
+                })
         })
         .map(|(key, _)| *key)
         .collect();

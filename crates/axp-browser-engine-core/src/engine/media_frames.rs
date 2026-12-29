@@ -147,6 +147,7 @@ pub(super) fn apply_agent_media(frame: &mut FrameState, outcome: &JsRunOutcome) 
             WireRealtimeCommand::MediaClose { player_id } => {
                 frame.media.agent_players.remove(player_id);
             }
+            WireRealtimeCommand::MediaSound { .. } => {}
             _ => continue,
         }
         frame.pending_realtime_commands.push(command.clone());
@@ -245,6 +246,7 @@ fn media_player_of(event: &WireRealtimeEvent) -> Option<u64> {
     match event {
         WireRealtimeEvent::MediaOpened { player_id, .. }
         | WireRealtimeEvent::MediaPicture { player_id, .. }
+        | WireRealtimeEvent::MediaSound { player_id, .. }
         | WireRealtimeEvent::MediaFailed { player_id, .. } => Some(*player_id),
         _ => None,
     }

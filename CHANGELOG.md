@@ -8,7 +8,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
-- **Video on web pages:** Pages play MP4 (H.264) and WebM (VP9) video, also inside embedded frames and on pages without scripts. Each video is decoded in its own sandboxed process, and long files load in parts. Autoplay, looping, seeking, posters, playback events, and error reports follow the web standard. Videos play without sound for now, and streams that a page assembles through `MediaSource` show no picture. Videos outside the visible area keep their time and events, and use no decoding or drawing time.
+- **Video on web pages:** Pages play MP4 (H.264) and WebM (VP9) video, also inside embedded frames and on pages without scripts. Each video is decoded in its own sandboxed process, and long files load in parts. Autoplay, looping, seeking, posters, playback events, and error reports follow the web standard. Streams that a page assembles through `MediaSource` show no picture. Videos outside the visible area keep their time and events, and use no decoding or drawing time.
+- **Sound on web pages (Linux):** Videos and audio files play with sound. AAC, MP3, Opus, Vorbis, FLAC, ALAC, and WAV work. Volume, mute, seeking, and playback speed follow the web standard, and the picture stays in step with what you hear. The voice keeps its pitch at other speeds. A page can play sound on its own after your first click or key press on it. Sound in the macOS and Windows windows does not work yet.
 - **Mouse hover on web pages:** Pages react to the mouse in the window. Menus open on hover, `:hover` styles apply, and scripts get the standard pointer and mouse events, also inside embedded pages from other sites. Moving the mouse over a page does not take it from an agent.
 - **Complete keyboard input:** Pages get key presses, characters, and releases with the standard key codes and modifier keys. Arrow, Page Up, Page Down, Home, End, and Space scroll the page, Shift+Tab moves back, and Ctrl+V pastes text into a page field.
 - **Windows that pages open:** `window.open` and links that open a new window now open a real tab. The page and its new tab can exchange messages, change each other's address, and close the tab, so sign-in windows of other sites work. A page can open a tab only right after a click or key press. The two pages cannot read each other's documents, even on the same site, and cannot pass each other a `MessagePort`.
@@ -40,6 +41,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Fixed
 
+- **Lost page requests while loading:** Videos, WebSocket connections, and page databases that a page starts right after its first `fetch()` answer now work. Before, the browser dropped those requests, and the page waited forever.
 - **Turned and scaled boxes:** A box with `rotate()` or `scale()` stays at its place and visible, also at the edge of a frame. Before, it moved away from its place, and the page or frame got extra scroll height.
 - **Styles that a script adds:** Setting one style of an element no longer damages an embedded image in its `style` attribute. `element.animate()` leaves that attribute alone.
 - **Faster frames of other sites:** The browser no longer copies the whole document of such a frame for each picture.

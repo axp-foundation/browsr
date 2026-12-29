@@ -9,6 +9,7 @@ use ecmar::Vm;
 
 use crate::js::element::ElementHandle;
 use crate::js::media_mse::{MediaSourceState, MseAppendedChunk};
+use crate::js::media_sound::PlayerSound;
 
 pub(crate) const NETWORK_EMPTY: u32 = 0;
 pub(crate) const NETWORK_IDLE: u32 = 1;
@@ -73,6 +74,9 @@ pub(crate) struct MediaPlayer {
     pub(crate) shown_until: Option<Option<u64>>,
     /// The asked or ready picture is the first one of the next round of a loop.
     pub(crate) next_round: bool,
+    /// The element shows pictures of the file. Without them the clock needs only the file.
+    pub(crate) pictures: bool,
+    pub(crate) sound: PlayerSound,
 }
 
 /// Per-element state for `<video>` and `<audio>` nodes.
@@ -100,6 +104,7 @@ pub(crate) struct MediaElementState {
     pub(crate) volume: f64,
     pub(crate) default_playback_rate: f64,
     pub(crate) playback_rate: f64,
+    pub(crate) keep_pitch: bool,
     pub(crate) current_time: f64,
     pub(crate) duration: f64,
     pub(crate) ready_state: u32,
@@ -137,6 +142,7 @@ impl Default for MediaElementState {
             volume: 1.0,
             default_playback_rate: 1.0,
             playback_rate: 1.0,
+            keep_pitch: true,
             current_time: 0.0,
             duration: f64::NAN,
             ready_state: HAVE_NOTHING,
@@ -216,52 +222,6 @@ pub(crate) struct MediaStore {
 /// Insert a fresh [`MediaStore`] into `vm`.
 pub(crate) fn install_media_store(vm: &mut Vm) {
     crate::js::ecmar_rt::init_vm_data(vm, MediaStore::default());
-}
-
-/// `canPlayType` answer for `mime`: `"probably"`, `"maybe"`, or `""`.
-///
-/// Files play with their pictures and without sound, so a type for sound alone gives `""`.
-#[must_use]
-pub(crate) fn can_play_mime(mime: &str) -> &'static str {
-    let mut parts = mime.split(';');
-    let base = parts.next().unwrap_or("").trim().to_ascii_lowercase();
-    if !matches!(base.as_str(), "video/mp4" | "video/x-m4v" | "video/webm") {
-        return "";
-    }
-    let codecs = parts.find_map(|part| {
-        let (name, value) = part.split_once('=')?;
-        name.trim()
-            .eq_ignore_ascii_case("codecs")
-            .then(|| value.trim().trim_matches(['"', '\'']).to_ascii_lowercase())
-    });
-    match codecs {
-        None => "maybe",
-        Some(list) if codecs_play(&list) => "probably",
-        Some(_) => "",
-    }
-}
-
-/// `true` when `list` names a video codec that decodes and nothing unknown.
-fn codecs_play(list: &str) -> bool {
-    let mut has_video = false;
-    for codec in list.split(',').map(str::trim) {
-        let mut fields = codec.split('.');
-        match fields.next().unwrap_or("") {
-            "avc1" | "avc3" => {
-                // Baseline, Main, and High: 8 bit, 4:2:0.
-                let profile = fields.next().and_then(|field| field.get(..2));
-                if !matches!(profile, Some("42" | "4d" | "64")) {
-                    return false;
-                }
-                has_video = true;
-            }
-            "vp9" => has_video = true,
-            "vp09" if fields.next() == Some("00") => has_video = true,
-            "mp4a" | "opus" | "vorbis" | "flac" | "ac-3" | "ec-3" => {}
-            _ => return false,
-        }
-    }
-    has_video
 }
 
 /// `true` for types that a `SourceBuffer` accepts.

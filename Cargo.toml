@@ -20,11 +20,11 @@ axp-proto = { git = "https://github.com/ml-rust/axp.git", rev = "8aa5b935f462aa0
 axp-transport = { git = "https://github.com/ml-rust/axp.git", rev = "8aa5b935f462aa035a087c2d3190e34afcd11f29", default-features = false }
 
 # ml-rust ecosystem (pinned git commits for upstream integration testing prior to crates.io release)
-containr = { git = "https://github.com/ml-rust/containr.git", rev = "2fd9b83", default-features = false, features = ["mp4", "mkv", "hls", "dash"] }
+containr = { version = "0.2", default-features = false, features = ["mp4", "mkv", "hls", "dash"] }
 vidr = { git = "https://github.com/ml-rust/vidr.git", rev = "80991bd", default-features = false, features = ["frame", "vaapi", "videotoolbox", "mediafoundation"] }
 h264r = { version = "0.2.1", default-features = false, features = ["decoder", "simd"] }
 rusty_vp9 = { version = "0.3.0", default-features = false }
-voxr = { git = "https://github.com/ml-rust/voxr.git", rev = "c787e35", default-features = false, features = ["realtime", "decode", "audio-out"] }
+voxr = { git = "https://github.com/ml-rust/voxr.git", rev = "7800416", default-features = false, features = ["realtime", "decode", "audio-out"] }
 sandboxr = { git = "https://github.com/ml-rust/sandboxr.git", rev = "efef8ca", default-features = false, features = ["all-os"] }
 rtcr = { git = "https://github.com/ml-rust/rtcr.git", rev = "a816de7", default-features = false }
 ecmar = { git = "https://github.com/ml-rust/ecmar.git", rev = "a922ac2", default-features = false, features = ["jit"] }

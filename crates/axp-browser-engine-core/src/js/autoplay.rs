@@ -192,14 +192,17 @@ impl AutoplayState {
     }
 
     /// Evaluate playback permission for `origin` at `now_ms`.
+    ///
+    /// An action of the user on this page counts for as long as the page lives, so a playlist
+    /// goes on. A site that the user blocked needs a recent action.
     #[must_use]
     pub fn evaluate(&self, origin: &str, muted: bool, now_ms: u64) -> AutoplayDecision {
-        evaluate_autoplay(
-            self.policy,
-            self.site_override(origin),
-            muted,
-            self.has_user_activation(now_ms),
-        )
+        let site_override = self.site_override(origin);
+        let activated = match site_override {
+            PermissionDecision::Deny => self.has_user_activation(now_ms),
+            _ => self.last_user_activation_ms.is_some(),
+        };
+        evaluate_autoplay(self.policy, site_override, muted, activated)
     }
 
     /// Record a blocked autoplay notice, evicting the oldest entry past [`MAX_BLOCKED_NOTICES`].
@@ -219,6 +222,24 @@ impl AutoplayState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_click_allows_sound_until_the_page_goes() {
+        let mut state = AutoplayState::default();
+        let site = "https://example.com";
+        assert_eq!(state.evaluate(site, false, 1), AutoplayDecision::Block);
+        state.record_user_activation(10);
+        assert_eq!(
+            state.evaluate(site, false, 900_000),
+            AutoplayDecision::Allow
+        );
+        state.set_site_override(site, PermissionDecision::Deny);
+        assert_eq!(
+            state.evaluate(site, false, 900_000),
+            AutoplayDecision::Block
+        );
+        assert_eq!(state.evaluate(site, false, 20), AutoplayDecision::Allow);
+    }
 
     #[test]
     fn truth_table_all_36_combinations() {

@@ -21,7 +21,7 @@ use crate::js::ecmar_rt::{
     pin_internal_gc_root, set_prop, set_vm_data, type_error,
 };
 use crate::js::iframe_lifecycle::{active_doc_id, call_in_doc};
-use crate::js::media_state::can_play_mime;
+use crate::js::media_types::can_play_mime;
 use crate::js::uncaught::call_listener;
 use crate::js::web_apis::{TimerEntry, push_host_timer};
 
@@ -533,7 +533,8 @@ fn install_scheduling_apis(vm: &mut Vm, window: Handle) -> EcmaResult<()> {
 }
 
 fn media_cap_info(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
-    let mut supported = false;
+    // Every named track must decode.
+    let mut supported = None;
     if let Some(cfg) = arg(args, 0).as_handle() {
         for key in ["video", "audio"] {
             if let Ok(track) = get_prop(vm, cfg, key)
@@ -541,12 +542,11 @@ fn media_cap_info(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResult<J
                 && let Ok(ct) = get_prop(vm, th, "contentType")
             {
                 let mime = vm.format_value(ct);
-                if !can_play_mime(&mime).is_empty() {
-                    supported = true;
-                }
+                supported = Some(supported.unwrap_or(true) && !can_play_mime(&mime).is_empty());
             }
         }
     }
+    let supported = supported.unwrap_or(false);
     let out = alloc_object(vm)?;
     define_readonly_prop(vm, out, "supported", js_bool(supported))?;
     define_readonly_prop(vm, out, "smooth", js_bool(supported))?;

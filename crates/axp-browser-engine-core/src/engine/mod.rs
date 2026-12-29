@@ -35,6 +35,7 @@ mod element_scroll_tests;
 #[cfg(test)]
 mod embedded_paint_tests;
 mod fetch_hints;
+mod fetch_turn;
 mod field_view;
 mod find_in_page;
 mod frame_font;

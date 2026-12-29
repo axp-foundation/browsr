@@ -6,7 +6,8 @@ use crate::js::dom_bridge::{check_string_limit, with_bridge};
 use crate::js::ecmar_rt::{
     alloc_object, arg, arg_bool, arg_f64, arg_str, define_accessor, define_method, get_prop,
     get_vm_data, get_vm_data_mut, js_bool, js_null, js_num, js_str, js_undef,
-    make_dom_exception_obj, make_rejected_promise, make_resolved_promise, set_prop, type_error,
+    make_dom_exception_obj, make_rejected_promise, make_resolved_promise, set_prop,
+    throw_dom_exception, type_error,
 };
 use crate::js::element::{ElementHandle, require_live_handle};
 use crate::js::iframe::with_doc_dom;
@@ -17,11 +18,12 @@ use crate::js::media_playback::{
 use crate::js::media_ranges::build_time_ranges_object;
 use crate::js::media_state::{
     HAVE_CURRENT_DATA, HAVE_ENOUGH_DATA, HAVE_NOTHING, MediaElementState, MediaFeed, MediaStore,
-    NETWORK_EMPTY, NETWORK_IDLE, can_play_mime,
+    NETWORK_EMPTY, NETWORK_IDLE,
 };
+use crate::js::media_types::can_play_mime;
 
-const MIN_PLAYBACK_RATE: f64 = 0.25;
-const MAX_PLAYBACK_RATE: f64 = 4.0;
+/// Speeds other than 0 that an element accepts.
+const PLAYBACK_RATES: std::ops::RangeInclusive<f64> = 0.0625..=16.0;
 
 /// Attach `HTMLMediaElement` methods and accessors to `obj` for `<video>`/`<audio>`.
 pub(crate) fn attach_media_element_api(vm: &mut Vm, obj: Handle) -> EcmaResult<()> {
@@ -139,6 +141,13 @@ fn attach_media_status_accessors(vm: &mut Vm, obj: Handle) -> EcmaResult<()> {
     define_accessor(
         vm,
         obj,
+        "preservesPitch",
+        Some(Box::new(media_get_keep_pitch)),
+        Some(Box::new(media_set_keep_pitch)),
+    )?;
+    define_accessor(
+        vm,
+        obj,
         "defaultPlaybackRate",
         Some(Box::new(media_get_default_rate)),
         Some(Box::new(media_set_default_rate)),
@@ -180,12 +189,38 @@ fn media_get_default_rate(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> Ecma
 
 fn media_set_default_rate(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
     let handle = require_live_handle(vm, this)?;
-    let raw = arg_f64(vm, args, 0).unwrap_or(f64::NAN);
-    if raw.is_finite() {
-        with_media_state(&handle, vm, |st| {
-            st.default_playback_rate = raw.clamp(MIN_PLAYBACK_RATE, MAX_PLAYBACK_RATE);
-        })?;
+    let rate = arg_rate(vm, args)?;
+    with_media_state(&handle, vm, |st| {
+        if st.default_playback_rate != rate {
+            st.default_playback_rate = rate;
+            st.queue("ratechange");
+        }
+    })?;
+    Ok(js_undef())
+}
+
+/// Read a playback speed, or fail as the standard says.
+fn arg_rate(vm: &mut Vm, args: &[JsValue]) -> EcmaResult<f64> {
+    let rate = arg_f64(vm, args, 0).unwrap_or(f64::NAN);
+    if !rate.is_finite() {
+        return Err(type_error("the playback rate must be a finite number"));
     }
+    if rate != 0.0 && !PLAYBACK_RATES.contains(&rate) {
+        let message = format!("the playback rate {rate} is not in the supported range");
+        return Err(throw_dom_exception(vm, "NotSupportedError", &message));
+    }
+    Ok(rate)
+}
+
+fn media_get_keep_pitch(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult<JsValue> {
+    let handle = require_live_handle(vm, this)?;
+    Ok(js_bool(with_media_state(&handle, vm, |st| st.keep_pitch)?))
+}
+
+fn media_set_keep_pitch(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
+    let handle = require_live_handle(vm, this)?;
+    let keep = arg_bool(vm, args, 0);
+    with_media_state(&handle, vm, |st| st.keep_pitch = keep)?;
     Ok(js_undef())
 }
 
@@ -347,13 +382,20 @@ fn media_get_volume(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> EcmaResult
 
 fn media_set_volume(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
     let handle = require_live_handle(vm, this)?;
-    let raw = arg_f64(vm, args, 0).unwrap_or(f64::NAN);
-    if raw.is_finite() {
-        with_media_state(&handle, vm, |st| {
-            st.volume = raw.clamp(0.0, 1.0);
-            st.queue("volumechange");
-        })?;
+    let volume = arg_f64(vm, args, 0).unwrap_or(f64::NAN);
+    if !volume.is_finite() {
+        return Err(type_error("the volume must be a finite number"));
     }
+    if !(0.0..=1.0).contains(&volume) {
+        let message = format!("the volume {volume} is outside the range from 0 to 1");
+        return Err(throw_dom_exception(vm, "IndexSizeError", &message));
+    }
+    with_media_state(&handle, vm, |st| {
+        if st.volume != volume {
+            st.volume = volume;
+            st.queue("volumechange");
+        }
+    })?;
     Ok(js_undef())
 }
 
@@ -366,13 +408,13 @@ fn media_get_playback_rate(vm: &mut Vm, this: JsValue, _args: &[JsValue]) -> Ecm
 
 fn media_set_playback_rate(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
     let handle = require_live_handle(vm, this)?;
-    let raw = arg_f64(vm, args, 0).unwrap_or(f64::NAN);
-    if raw.is_finite() {
-        with_media_state(&handle, vm, |st| {
-            st.playback_rate = raw.clamp(MIN_PLAYBACK_RATE, MAX_PLAYBACK_RATE);
+    let rate = arg_rate(vm, args)?;
+    with_media_state(&handle, vm, |st| {
+        if st.playback_rate != rate {
+            st.playback_rate = rate;
             st.queue("ratechange");
-        })?;
-    }
+        }
+    })?;
     Ok(js_undef())
 }
 

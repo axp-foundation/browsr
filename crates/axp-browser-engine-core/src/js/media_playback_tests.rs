@@ -5,7 +5,8 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use axp_browser_ipc::{
-    WireMediaInfo, WireMediaPicture, WireMediaSource, WireRealtimeCommand, WireRealtimeEvent,
+    WireMediaInfo, WireMediaPicture, WireMediaSound, WireMediaSource, WireRealtimeCommand,
+    WireRealtimeEvent,
 };
 use ecmar::Realm;
 
@@ -13,7 +14,8 @@ use crate::dom::parse_html_chunked;
 use crate::js::dom_bridge::{DomBridgeState, install_dom_globals};
 use crate::js::ecmar_rt::make_vm_config;
 use crate::js::media_playback::{deliver_media_event, run_media_turn, take_media_output};
-use crate::js::media_state::{MediaTurnOutput, can_play_mime};
+use crate::js::media_state::MediaTurnOutput;
+use crate::js::media_types::can_play_mime;
 use crate::js::{FetchCacheMap, JsLimits};
 
 const LOG_EVENTS: &str = r#"
@@ -380,6 +382,80 @@ fn many_paused_videos_share_few_decoders() {
     );
 }
 
+impl Turn {
+    fn sounds(&self) -> Vec<Option<WireMediaSound>> {
+        self.commands
+            .iter()
+            .filter_map(|command| match command {
+                WireRealtimeCommand::MediaSound { sound, .. } => Some(*sound),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+#[test]
+fn sound_follows_play_volume_speed_and_pause() {
+    let mut page = Page::new(r#"<audio id="a" src="song.mp3" muted></audio>"#);
+    let (id, _) = page.turn(0.0).only_open();
+    page.opened(id, true);
+    let ready = page.turn(5.0);
+    assert!(ready.output.shows.is_empty() && ready.sounds().is_empty());
+    assert_eq!(page.eval("a.readyState"), "4");
+    page.eval("a.play();");
+    assert!(page.turn(5.0).sounds().is_empty(), "muted");
+    page.eval("a.pause();");
+    page.turn(5.0);
+    page.eval("a.play(); a.muted = false;");
+    let [Some(start)] = page.turn(5.0).sounds()[..] else {
+        panic!("one start expected");
+    };
+    assert!(start.clock_waits && start.volume_milli == 1000);
+    let waiting = page.eval("a.currentTime");
+    page.turn(200.0);
+    assert_eq!(page.eval("a.currentTime"), waiting);
+    page.deliver(WireRealtimeEvent::MediaSound {
+        player_id: id,
+        run: start.run,
+        time_us: start.start.map(|start| start.time_us),
+    });
+    page.turn(100.0);
+    assert_ne!(page.eval("a.currentTime"), waiting);
+
+    page.eval("a.volume = 0.25; a.playbackRate = 1.5; a.preservesPitch = false;");
+    let [Some(faster)] = page.turn(5.0).sounds()[..] else {
+        panic!("one change expected");
+    };
+    let from = faster.start.expect("a new start");
+    assert_eq!((from.speed_milli, from.keep_pitch), (1500, false));
+    assert_eq!((faster.volume_milli, faster.clock_waits), (250, false));
+    page.eval("a.pause();");
+    assert_eq!(page.turn(5.0).sounds(), [None]);
+}
+
+#[test]
+fn volume_and_speed_refuse_values_out_of_range() {
+    let mut page = Page::new(r#"<video id="v"></video>"#);
+    for (js, answer) in [
+        ("v.volume = 1.5", "IndexSizeError"),
+        ("v.volume = NaN", "TypeError"),
+        ("v.playbackRate = 17", "NotSupportedError"),
+        ("v.playbackRate = -1", "NotSupportedError"),
+        ("v.playbackRate = 0", "ok"),
+        ("v.playbackRate = 16", "ok"),
+        ("v.defaultPlaybackRate = 0.01", "NotSupportedError"),
+    ] {
+        let js = format!(
+            "(function() {{ try {{ {js}; return 'ok'; }} catch (e) {{ return e.name; }} }})()"
+        );
+        assert_eq!(page.eval(&js), answer, "{js}");
+    }
+    assert_eq!(
+        page.eval("[v.volume, v.playbackRate, v.preservesPitch].join()"),
+        "1,16,true"
+    );
+}
+
 #[test]
 fn only_playable_types_are_promised() {
     for (mime, answer) in [
@@ -388,13 +464,20 @@ fn only_playable_types_are_promised() {
         ("video/mp4; codecs=\"avc1.640028\"", "probably"),
         ("video/mp4; codecs=\"avc1.6E0028\"", ""),
         ("video/mp4; codecs=\"hvc1.1.6.L93.B0\"", ""),
-        ("video/mp4; codecs=\"mp4a.40.2\"", ""),
+        ("video/mp4; codecs=\"mp4a.40.2\"", "probably"),
+        ("video/mp4; codecs=\"avc1.640028, ac-3\"", ""),
         ("video/webm; codecs=vp9", "probably"),
         ("video/webm; codecs=\"vp09.00.10.08\"", "probably"),
         ("video/webm; codecs=\"vp09.02.10.10\"", ""),
         ("video/webm; codecs=vp8", ""),
         ("video/ogg", ""),
-        ("audio/mpeg", ""),
+        ("audio/mpeg", "probably"),
+        ("audio/mp4; codecs=\"mp4a.40.5\"", "probably"),
+        ("audio/mp4; codecs=\"avc1.640028\"", ""),
+        ("audio/ogg; codecs=opus", "probably"),
+        ("audio/ogg; codecs=speex", ""),
+        ("audio/wav", "maybe"),
+        ("audio/webm; codecs=\"vorbis\"", "probably"),
     ] {
         assert_eq!(can_play_mime(mime), answer, "{mime}");
     }

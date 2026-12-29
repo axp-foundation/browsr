@@ -1,4 +1,4 @@
-//! Messages between the host and a media process, which decodes one video file.
+//! Messages between the host and a media process, which decodes one media file.
 //!
 //! The host asks one thing at a time. While the process works on an answer it can ask for bytes
 //! of the file, because only the host has network access.
@@ -17,6 +17,44 @@ pub const MAX_MEDIA_READ_BYTES: usize = 512 * 1024;
 
 /// Most bytes of one decoded RGBA picture.
 pub const MAX_MEDIA_PICTURE_BYTES: usize = 1920 * 1088 * 4;
+
+/// Most frames of one [`WireSoundBlock`]: half a second.
+pub const MAX_SOUND_BLOCK_FRAMES: u32 = 24_000;
+
+/// Position and speed of sound.
+// SAFETY: `rkyv` derives emit internal unsafe code for archived byte layout;
+// all untrusted buffers are checked with `bytecheck` via `rkyv::access`.
+#[allow(unsafe_code)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
+pub struct WireSoundStart {
+    /// Position on the timeline in microseconds.
+    pub time_us: u64,
+    /// Playback speed in thousandths.
+    pub speed_milli: u32,
+    /// `true` when another speed keeps the pitch.
+    pub keep_pitch: bool,
+}
+
+/// Sound that follows the previous block without a gap.
+// SAFETY: `rkyv` derives emit internal unsafe code for archived byte layout;
+// all untrusted buffers are checked with `bytecheck` via `rkyv::access`.
+#[allow(unsafe_code)]
+#[derive(Debug, Clone, PartialEq, Eq, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
+pub struct WireSoundBlock {
+    /// Interleaved stereo samples at 48 kHz.
+    pub samples: Vec<i16>,
+    /// `true` when no sound follows.
+    pub ended: bool,
+}
+
+impl WireSoundBlock {
+    /// Check that the block holds whole frames within the limit.
+    #[must_use]
+    pub fn is_consistent(&self) -> bool {
+        self.samples.len().is_multiple_of(2)
+            && self.samples.len() / 2 <= MAX_SOUND_BLOCK_FRAMES as usize
+    }
+}
 
 /// Message from the host to a media process.
 // SAFETY: `rkyv` derives emit internal unsafe code for archived byte layout;
@@ -45,6 +83,13 @@ pub enum HostToMedia {
         /// Largest useful picture height in pixels.
         max_height: u32,
     },
+    /// Decode the next sound.
+    Sound {
+        /// Jump to this position first. `None` goes on after the last block.
+        start: Option<WireSoundStart>,
+        /// Frames wanted, at most [`MAX_SOUND_BLOCK_FRAMES`].
+        frames: u32,
+    },
 }
 
 /// Message from a media process to the host.
@@ -64,6 +109,13 @@ pub enum MediaToHost {
     Opened(WireMediaInfo),
     /// Answer to [`HostToMedia::Show`].
     Picture(WireMediaPicture),
+    /// Answer to [`HostToMedia::Sound`].
+    Sound(WireSoundBlock),
+    /// Answer to [`HostToMedia::Sound`] when the sound of the file cannot play. Its pictures can.
+    NoSound {
+        /// Reason for logs.
+        message: String,
+    },
     /// The file cannot play.
     Failed {
         /// Reason for logs.
@@ -79,11 +131,11 @@ pub enum MediaToHost {
 pub struct WireMediaInfo {
     /// Length in microseconds.
     pub duration_us: u64,
-    /// Width on screen in pixels.
+    /// Width on screen in pixels. 0 when the file has no pictures.
     pub width: u32,
-    /// Height on screen in pixels.
+    /// Height on screen in pixels. 0 when the file has no pictures.
     pub height: u32,
-    /// `true` when the file also holds sound.
+    /// `true` when the file holds sound that plays.
     pub has_audio: bool,
 }
 
@@ -162,6 +214,10 @@ impl MediaToHost {
                 picture.width,
                 picture.height,
                 picture.rgba.len()
+            ))),
+            Self::Sound(block) if !block.is_consistent() => Err(IpcError::Codec(format!(
+                "sound block with {} samples",
+                block.samples.len()
             ))),
             _ => Ok(message),
         }
@@ -256,6 +312,14 @@ mod tests {
                 max_width: 640,
                 max_height: 360,
             },
+            HostToMedia::Sound {
+                start: Some(WireSoundStart {
+                    time_us: 7,
+                    speed_milli: 1500,
+                    keep_pitch: true,
+                }),
+                frames: 4800,
+            },
         ] {
             let bytes = message.encode().expect("encode");
             assert_eq!(HostToMedia::decode_checked(&bytes), Ok(message));
@@ -263,6 +327,26 @@ mod tests {
         let shown = picture(4, 2, 32);
         let bytes = shown.encode().expect("encode");
         assert_eq!(MediaToHost::decode_checked(&bytes), Ok(shown));
+    }
+
+    #[test]
+    fn sound_survives_the_wire_and_a_wrong_block_is_refused() {
+        let sound = |len| {
+            MediaToHost::Sound(WireSoundBlock {
+                samples: vec![-5; len],
+                ended: false,
+            })
+        };
+        for (len, fits) in [
+            (0, true),
+            (960, true),
+            (961, false),
+            (MAX_SOUND_BLOCK_FRAMES as usize * 2 + 2, false),
+        ] {
+            let bytes = sound(len).encode().expect("encode");
+            let got = MediaToHost::decode_checked(&bytes);
+            assert_eq!(got.ok(), fits.then(|| sound(len)));
+        }
     }
 
     #[test]

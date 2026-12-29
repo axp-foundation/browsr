@@ -81,8 +81,9 @@ pub use limits::{
 pub use macos_shm::{MacOsShmMap, MacOsShmSurfaceTransport};
 pub use media_wire::{
     ArchivedHostToMedia, ArchivedMediaToHost, ArchivedWireMediaInfo, ArchivedWireMediaPicture,
-    HostToMedia, MAX_MEDIA_PICTURE_BYTES, MAX_MEDIA_READ_BYTES, MediaToHost, WireMediaInfo,
-    WireMediaPicture,
+    ArchivedWireSoundBlock, ArchivedWireSoundStart, HostToMedia, MAX_MEDIA_PICTURE_BYTES,
+    MAX_MEDIA_READ_BYTES, MAX_SOUND_BLOCK_FRAMES, MediaToHost, WireMediaInfo, WireMediaPicture,
+    WireSoundBlock, WireSoundStart,
 };
 pub use menu_wire::{
     MAX_MENU_TEXT_CHARS, MAX_MENU_URL_BYTES, WireEditCommand, WireInputFollowUp, WireMenuField,
@@ -91,17 +92,17 @@ pub use menu_wire::{
 pub use messages::{
     ArchivedHostToRenderer, ArchivedRendererToHost, ArchivedWireActionOp, ArchivedWireDialogEvent,
     ArchivedWireDialogKind, ArchivedWireFrameDiagnostics, ArchivedWireGeometryScrollDelta,
-    ArchivedWireIdbDbSeed, ArchivedWireIdbOp, ArchivedWireMediaSource, ArchivedWireNodeEntry,
-    ArchivedWireNodeRef, ArchivedWireObservation, ArchivedWireProjectionPatch,
-    ArchivedWireRealtimeCommand, ArchivedWireRealtimeEvent, ArchivedWireRect, ArchivedWireRequest,
-    ArchivedWireResponse, ArchivedWireSubresourceHint, HostToRenderer, MAX_IDB_OPS_PER_REPLY,
-    MAX_IDB_SEED_DBS, MAX_LOCAL_STORAGE_WRITES, MAX_REALTIME_COMMANDS_PER_TICK,
-    MAX_SUBRESOURCE_CHUNK_BYTES, MAX_SUBRESOURCE_CREDITS, MAX_SUBRESOURCE_HINTS,
-    MAX_UPLOAD_FILE_BYTES, NO_PARENT_SLOT, RendererToHost, WireActionOp, WireDialogEvent,
-    WireDialogKind, WireFrameDiagnostics, WireGeometryScrollDelta, WireIdbDbSeed, WireIdbOp,
-    WireMediaSource, WireNodeEntry, WireNodeRef, WireObservation, WireProjectionPatch,
-    WireRealtimeCommand, WireRealtimeEvent, WireRect, WireRequest, WireResponse,
-    WireSubresourceHint,
+    ArchivedWireIdbDbSeed, ArchivedWireIdbOp, ArchivedWireMediaSound, ArchivedWireMediaSource,
+    ArchivedWireNodeEntry, ArchivedWireNodeRef, ArchivedWireObservation,
+    ArchivedWireProjectionPatch, ArchivedWireRealtimeCommand, ArchivedWireRealtimeEvent,
+    ArchivedWireRect, ArchivedWireRequest, ArchivedWireResponse, ArchivedWireSubresourceHint,
+    HostToRenderer, MAX_IDB_OPS_PER_REPLY, MAX_IDB_SEED_DBS, MAX_LOCAL_STORAGE_WRITES,
+    MAX_REALTIME_COMMANDS_PER_TICK, MAX_SUBRESOURCE_CHUNK_BYTES, MAX_SUBRESOURCE_CREDITS,
+    MAX_SUBRESOURCE_HINTS, MAX_UPLOAD_FILE_BYTES, NO_PARENT_SLOT, RendererToHost, WireActionOp,
+    WireDialogEvent, WireDialogKind, WireFrameDiagnostics, WireGeometryScrollDelta, WireIdbDbSeed,
+    WireIdbOp, WireMediaSound, WireMediaSource, WireNodeEntry, WireNodeRef, WireObservation,
+    WireProjectionPatch, WireRealtimeCommand, WireRealtimeEvent, WireRect, WireRequest,
+    WireResponse, WireSubresourceHint,
 };
 #[cfg(feature = "site-replay")]
 pub use messages::{ArchivedWireVisibleBox, WireVisibleBox};

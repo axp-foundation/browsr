@@ -15,6 +15,7 @@ mod pdf;
 mod playback;
 mod process;
 mod range_stream;
+mod sound;
 mod video;
 mod video_frame;
 
@@ -46,5 +47,6 @@ pub use playback::{
 };
 pub use process::{MediaLink, serve_media};
 pub use range_stream::*;
+pub use sound::{SOUND_CHANNELS, SOUND_RATE, SoundBlock, SoundTrack};
 pub use video::{encode_y4m_frame_from_rgba, encode_y4m_header};
 pub use video_frame::{ColorMatrix, VideoPixelFormat, VideoPlaneFrame};
