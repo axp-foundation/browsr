@@ -91,12 +91,19 @@ fn canon_single_filter(name: &str, inner: &str) -> Option<String> {
         }
         "drop-shadow" => canon_drop_shadow(inner),
         "url" => {
-            let unquoted = inner
-                .strip_prefix('"')
-                .and_then(|s| s.strip_suffix('"'))
-                .or_else(|| inner.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')))
-                .unwrap_or(inner)
-                .trim();
+            let unquoted = if let Some(s) = inner.strip_prefix('"') {
+                s.strip_suffix('"')
+            } else if let Some(s) = inner.strip_prefix('\'') {
+                s.strip_suffix('\'')
+            } else if inner
+                .chars()
+                .any(|c| c.is_whitespace() || matches!(c, '"' | '\'' | '(' | ')'))
+            {
+                None
+            } else {
+                Some(inner)
+            }?
+            .trim();
             if unquoted.is_empty() {
                 return None;
             }
@@ -167,7 +174,11 @@ fn canon_drop_shadow(inner: &str) -> Option<String> {
             lens.push(tok.to_owned());
         } else if tok == "0" {
             lens.push("0px".to_owned());
-        } else if let Some(l) = canon_signed_length(tok) {
+        } else if let Some(l) = if lens.len() == 2 {
+            canon_non_neg_length(tok)
+        } else {
+            canon_signed_length(tok)
+        } {
             lens.push(l);
         } else if !saw_color && let Some(c) = parse_css_color(tok) {
             saw_color = true;
@@ -209,15 +220,35 @@ fn canon_signed_length(tok: &str) -> Option<String> {
 fn fmt_drop_shadow_color(raw: &str, c: Color) -> String {
     let t = raw.trim();
     if t.starts_with('#') || t.to_ascii_lowercase().starts_with("rgb") {
-        if c.a == 255 {
-            format!("rgb({}, {}, {})", c.r, c.g, c.b)
-        } else {
-            let a = fmt_f64(f64::from(c.a) / 255.0);
-            format!("rgba({}, {}, {}, {a})", c.r, c.g, c.b)
-        }
+        super::border_format::format_color_css(c)
     } else {
         t.to_ascii_lowercase()
     }
+}
+
+/// Return `true` when `inner` is a valid `cross-fade()` / `-webkit-cross-fade()` argument list.
+pub(super) fn is_valid_cross_fade(inner: &str, is_image: impl Fn(&str) -> bool) -> bool {
+    let args = super::values::split_top_level_commas(inner);
+    !args.is_empty()
+        && args.iter().enumerate().all(|(idx, arg)| {
+            let toks = split_top_level_whitespace(arg.trim());
+            let pct = |t: &str| {
+                t.strip_suffix('%')
+                    .and_then(super::units::parse_number)
+                    .is_some()
+            };
+            if args.len() == 3 && idx == 2 && toks.len() == 1 {
+                return pct(toks[0]) || super::units::parse_number(toks[0]).is_some();
+            }
+            let img = |t: &str| {
+                !t.eq_ignore_ascii_case("none")
+                    && (is_image(t)
+                        || parse_css_color(t).is_some()
+                        || t.eq_ignore_ascii_case("currentcolor"))
+            };
+            matches!(toks.as_slice(), [a] if img(a))
+                || matches!(toks.as_slice(), [a, b] if (img(a) && pct(b)) || (pct(a) && img(b)))
+        })
 }
 
 fn fmt_f64(v: f64) -> String {
@@ -273,6 +304,27 @@ mod tests {
         assert_eq!(
             canonicalize_filter_value("url('#a')").as_deref(),
             Some("url(\"#a\")")
+        );
+        assert_eq!(canonicalize_filter_value("url(#a #b)"), None);
+        assert_eq!(
+            canonicalize_filter_value("url(\"#a #b\")").as_deref(),
+            Some("url(\"#a #b\")")
+        );
+        assert_eq!(
+            canonicalize_filter_value("drop-shadow(rgba(4, 5, 6, 0.75) 1px 2px 3px)").as_deref(),
+            Some("drop-shadow(rgba(4, 5, 6, 0.75) 1px 2px 3px)")
+        );
+        assert_eq!(
+            canonicalize_filter_value("drop-shadow(10px 10px -1px red)"),
+            None
+        );
+        assert_eq!(
+            canonicalize_filter_value("drop-shadow(-10px -10px 0px red)").as_deref(),
+            Some("drop-shadow(red -10px -10px 0px)")
+        );
+        assert_eq!(
+            canonicalize_filter_value("drop-shadow(10px 10px -0px red)").as_deref(),
+            Some("drop-shadow(red 10px 10px 0px)")
         );
     }
 }

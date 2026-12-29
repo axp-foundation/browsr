@@ -20,6 +20,8 @@ pub(super) fn is_inline_color_prop(key: &str) -> bool {
             | "caret-color"
             | "accent-color"
             | "column-rule-color"
+            | "flood-color"
+            | "lighting-color"
     )
 }
 
@@ -42,6 +44,11 @@ pub(super) fn canonicalize_inline_value(key: &str, value: &str) -> Cow<'static, 
         "background-position" => canonicalize_background_position(value).map(Cow::Owned),
         "word-spacing" => Some(Cow::Owned(canonicalize_width_token(value))),
         "margin-trim" => canonicalize_margin_trim(value).map(Cow::Borrowed),
+        "color-interpolation-filters" => match value.trim().to_ascii_lowercase().as_str() {
+            "srgb" => Some(Cow::Borrowed("srgb")),
+            "linearrgb" => Some(Cow::Borrowed("linearrgb")),
+            _ => None,
+        },
         "text-box" => canonicalize_text_box(value).map(Cow::Owned),
         "font-variant-east-asian" => canonicalize_east_asian_inline(value).map(Cow::Owned),
         _ => None,
@@ -603,8 +610,17 @@ fn is_inline_grid_ident(tok: &str) -> bool {
     let Some(first) = chars.next() else {
         return false;
     };
-    (first.is_ascii_alphabetic() || first == '_' || first == '-')
-        && chars.all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' || !ch.is_ascii())
+    if first == '-' {
+        let Some(second) = chars.next() else {
+            return false;
+        };
+        if !second.is_ascii_alphabetic() && second != '_' && second != '-' && second.is_ascii() {
+            return false;
+        }
+    } else if !first.is_ascii_alphabetic() && first != '_' {
+        return false;
+    }
+    chars.all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' || !ch.is_ascii())
 }
 
 pub(super) fn expand_grid_placement_inline(
@@ -1097,5 +1113,17 @@ mod tests {
             ),
             ""
         );
+    }
+
+    #[test]
+    fn grid_placement_rejects_negative_integer_as_ident() {
+        assert!(!is_inline_grid_ident("-10"));
+        assert!(!is_inline_grid_ident("-"));
+        assert!(is_inline_grid_ident("-foo"));
+        assert!(is_inline_grid_ident("--custom"));
+        assert!(is_inline_grid_ident("last"));
+        assert_eq!(format_grid_placement_shortest("-10", "auto"), "-10");
+        assert_eq!(format_grid_placement_shortest("last", "auto"), "last");
+        assert_eq!(format_grid_placement_shortest("last", "last"), "last");
     }
 }
