@@ -281,6 +281,13 @@ pub enum RendererToHost {
         /// Serialized `DevToolsSnapshot` JSON payload.
         json: String,
     },
+    /// Result of `Inspect` serialized as JSON.
+    InspectResult {
+        /// Frame identifier queried.
+        frame_id: u64,
+        /// Serialized `browsr_proto::InspectResponse` JSON payload.
+        response_json: String,
+    },
     /// Acknowledgement of `SetCosmeticRules`.
     CosmeticRulesAck {
         /// Target frame identifier.

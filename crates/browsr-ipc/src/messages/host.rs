@@ -429,6 +429,13 @@ pub enum HostToRenderer {
         /// Target frame identifier.
         frame_id: u64,
     },
+    /// Query a single typed zero-raster pipeline inspection stage as JSON.
+    Inspect {
+        /// Target frame identifier.
+        frame_id: u64,
+        /// Serialized `browsr_proto::InspectRequest` JSON payload.
+        request_json: String,
+    },
     /// Inject author-unmodifiable cosmetic ad-blocking CSS selectors for a frame.
     SetCosmeticRules {
         /// Target frame identifier.
