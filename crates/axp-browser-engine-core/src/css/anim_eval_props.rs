@@ -541,7 +541,8 @@ pub(super) fn initial_kw_value(prop: &str) -> Option<&'static str> {
         | "background-image"
         | "text-decoration-line"
         | "text-emphasis-style"
-        | "overlay" => Some("none"),
+        | "overlay"
+        | "appearance" => Some("none"),
         "text-decoration-style" => Some("solid"),
         "text-decoration-thickness" | "text-underline-position" | "dominant-baseline" => {
             Some("auto")
