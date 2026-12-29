@@ -29,15 +29,11 @@ fn interaction_state_for_selector(
     list: &crate::css::SelectorList,
 ) -> EcmaResult<InteractionState> {
     let handle = require_live_handle(vm, this)?;
-    let focused_slot = if selector_list_uses_focus(list) {
-        active_focused_handle_for_doc(vm, handle.doc_id)?.map(|h| h.slot)
-    } else {
-        None
-    };
-    Ok(InteractionState {
-        focused_slot,
-        ..InteractionState::default()
-    })
+    let mut state = with_live_node(vm, this, |dom, _, _| dom.interaction_state())?;
+    if selector_list_uses_focus(list) {
+        state.focused_slot = active_focused_handle_for_doc(vm, handle.doc_id)?.map(|h| h.slot);
+    }
+    Ok(state)
 }
 
 pub(super) fn element_matches(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
