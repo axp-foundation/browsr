@@ -77,31 +77,7 @@ pub(crate) enum LineMove {
     PageDown,
 }
 
-/// Return `true` when `slot` is a text-editable `<input>` or `<textarea>` that supports caret/selection.
-#[must_use]
-pub(crate) fn is_text_field_slot(slot: &NodeSlot) -> bool {
-    let Some(tag) = slot.tag() else {
-        return false;
-    };
-    if tag.eq_ignore_ascii_case("textarea") {
-        return true;
-    }
-    if !tag.eq_ignore_ascii_case("input") {
-        return false;
-    }
-    !slot.attr("type").is_some_and(|ty| {
-        ty.eq_ignore_ascii_case("hidden")
-            || ty.eq_ignore_ascii_case("checkbox")
-            || ty.eq_ignore_ascii_case("radio")
-            || ty.eq_ignore_ascii_case("range")
-            || ty.eq_ignore_ascii_case("color")
-            || ty.eq_ignore_ascii_case("image")
-            || ty.eq_ignore_ascii_case("button")
-            || ty.eq_ignore_ascii_case("submit")
-            || ty.eq_ignore_ascii_case("reset")
-            || ty.eq_ignore_ascii_case("file")
-    })
-}
+pub(crate) use crate::dom_predicates::is_text_field_slot;
 
 /// Return `true` when `slot` should mask characters with `'•'` dots.
 #[must_use]
@@ -116,13 +92,13 @@ pub(super) fn is_masked_field(slot: &NodeSlot, style: Option<&ComputedStyle>) ->
 /// Return the text of the field, or its placeholder when it has none.
 fn value_or_placeholder(field: FieldBox<'_>) -> (String, bool) {
     let slot = field.slot;
-    if let Some(label) = crate::engine::input_button_label(slot) {
+    if let Some(label) = crate::dom_predicates::input_button_label(slot) {
         return (label.to_owned(), false);
     }
     let value = slot
         .value
         .clone()
-        .unwrap_or_else(|| crate::engine::initial_field_value(field.dom, slot.slot_index));
+        .unwrap_or_else(|| crate::dom_predicates::initial_field_value(field.dom, slot.slot_index));
     if !value.is_empty() {
         return (value.replace("\r\n", "\n"), false);
     }

@@ -3,7 +3,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::dom::{NO_NODE, SlabDom};
-use crate::js::dom_index::{FxHashMap, FxHashSet};
+use crate::hash::{FxHashMap, FxHashSet};
 
 /// Compact summary of child-list mutations under a single parent slot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

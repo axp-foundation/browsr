@@ -554,7 +554,7 @@ pub(super) fn apply_forwards_keyframes(
         keyframes,
         props,
         elapsed_ms,
-        crate::layout::Viewport::default(),
+        crate::geom::Viewport::default(),
     );
 }
 
@@ -565,7 +565,7 @@ pub(super) fn apply_forwards_keyframes_with_viewport(
     keyframes: &KeyframeMap,
     props: Option<&super::custom_props::CustomPropScope>,
     elapsed_ms: Option<f64>,
-    vp: crate::layout::Viewport,
+    vp: crate::geom::Viewport,
 ) {
     let Some(spec) = style.animation.as_deref() else {
         return;
@@ -611,7 +611,7 @@ pub(super) fn apply_forwards_keyframes_with_viewport(
 mod tests {
     use super::*;
     use crate::css::types::{Length, Visibility};
-    use crate::layout::Viewport;
+    use crate::geom::Viewport;
 
     #[test]
     fn parses_angular_fade_in_keyframes_and_shorthand() {

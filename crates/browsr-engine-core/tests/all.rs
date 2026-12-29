@@ -442,7 +442,7 @@ fn render_rgba_redacts_password_and_text_security_fields() {
     let styles = compute_styles(&dom);
     let layout = compute_layout(&dom, &styles, Viewport::default());
 
-    let (w, h, rgba) = layout.render_rgba(128, 72);
+    let (w, h, rgba) = browsr_engine_core::render_layout_rgba(&layout, 128, 72);
     assert_eq!((w, h), (128, 72));
 
     let pixel = |x: u32, y: u32| -> [u8; 4] {

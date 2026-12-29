@@ -2,12 +2,12 @@
 
 use std::sync::Arc;
 
-use crate::css::{BorderSide, BorderSideStyle, BorderSides, ComputedStyle, Position};
+use super::{BorderSide, BorderSideStyle, BorderSides, ComputedStyle, Position};
 
 /// Impact level of a [`ComputedStyle`] transition.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum StyleDamage {
-    /// Identical styles; no layout, positioning, or paint work required.
+    /// Identical styles. No layout, positioning, or paint work required.
     #[default]
     None,
     /// Visual-only change (`color`, `background`, `opacity`, `box-shadow`, etc.).

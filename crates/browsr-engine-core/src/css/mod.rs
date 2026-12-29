@@ -36,6 +36,7 @@ mod color_value_parse;
 mod container_style;
 mod counters;
 mod custom_props;
+mod damage;
 mod declaration_split;
 mod display_parse;
 mod easing_linear;
@@ -116,6 +117,7 @@ mod values_ext;
 mod wide_keywords;
 mod writing_bidi;
 
+pub(crate) use crate::font_weight::{parse_font_weight_range, parse_single_font_weight};
 pub(crate) use anim_eval::ReadOnlyTransitionsGuard;
 pub(crate) use anim_store::{
     AnimationNews, AnimationNewsKind, EffectTarget, FrameTime, animation_key, animations_due_ms,
@@ -168,6 +170,7 @@ pub use counters::{
 };
 pub use custom_props::CustomPropScope;
 pub(crate) use custom_props::contains_var_call;
+pub use damage::{StyleDamage, compute_style_damage};
 pub(crate) use declaration_split::split_declarations;
 pub use display_parse::{blockify_display_str, normalize_display_value};
 pub(crate) use effect_timing::EffectTiming;
@@ -196,7 +199,6 @@ pub use keyframes_interp::{
 };
 pub use longhands::{LONGHAND_PROPERTIES, LonghandDef};
 pub use presentation::{Cursor, Float, TextTransform, WhiteSpace};
-pub(crate) use presentation::{parse_font_weight_range, parse_single_font_weight};
 pub use property_registry::{
     PropertyRegistry, PropertySyntax, RegisteredProperty, validate_syntax_value,
 };

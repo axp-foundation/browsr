@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use crate::css::{ComputedStyle, Float, Length, StyleMap};
+use crate::css::{ComputedStyle, Float, Length, StyleDamage, StyleMap, compute_style_damage};
 use crate::dom::SlabDom;
 use crate::images::DecodedImageCache;
 
@@ -11,7 +11,6 @@ use super::block_fc::{FontContext, layout_box_tree_impl};
 use super::build::{
     PseudoStyleMap, build_box_tree, build_box_tree_with_pseudos, build_box_tree_with_resources,
 };
-use super::damage::{StyleDamage, compute_style_damage};
 use super::fc::{ConstraintSpace, Fragment, PlacedChild};
 use super::tree::{BoxId, BoxKind, BoxTree, FormattingContext, LayoutBoxNode};
 

@@ -25,7 +25,7 @@ use super::style_map::FxHashMap;
 use super::transitions::{TimingFunction, TransitionBehavior};
 use super::types::{ComputedStyle, Display, InheritedFlags};
 use crate::dom::{NodeSlot, SlabDom};
-use crate::layout::Viewport;
+use crate::geom::Viewport;
 
 /// Largest number of elements whose last style a document keeps for transitions.
 const MAX_KEPT_STYLES: usize = 8192;

@@ -19,6 +19,7 @@ mod text_measure;
 mod text_wrap_shaped;
 mod tree;
 
+pub use crate::geom::{Rect, Viewport};
 pub(crate) use box_tree::is_not_rendered;
 pub(crate) use box_tree::resolve_transform_translation;
 pub use box_tree::{
@@ -54,6 +55,4 @@ pub use text_measure::{
     measure_text_block, render_wrapped_line, wrap_text_lines, wrap_text_lines_with_mode,
 };
 pub(crate) use tree::ScrollArea;
-pub use tree::{
-    BoxPaintEffects, HitLayer, HitTestOutcome, InlineRun, LayoutBox, LayoutTree, Rect, Viewport,
-};
+pub use tree::{BoxPaintEffects, HitLayer, HitTestOutcome, InlineRun, LayoutBox, LayoutTree};

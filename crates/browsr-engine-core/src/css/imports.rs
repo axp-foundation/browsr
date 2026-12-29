@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::dom::SlabDom;
-use crate::js::dom_index::FxHashMap;
+use crate::hash::FxHashMap;
 
 use super::at_rules::{MediaEnv, media_query_matches};
 use super::at_rules_ext::eval_supports_query;

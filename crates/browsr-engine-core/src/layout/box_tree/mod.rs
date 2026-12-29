@@ -9,7 +9,6 @@ mod build_pseudo;
 mod cache;
 #[cfg(test)]
 mod cache_tests;
-mod damage;
 mod fc;
 mod fc_emit;
 mod flex_baseline;
@@ -57,6 +56,7 @@ mod tests;
 mod transform_shift;
 mod tree;
 
+pub use crate::css::{StyleDamage, compute_style_damage};
 pub use block_fc::{
     FontContext, layout_block_box, layout_block_box_cached, layout_box_tree,
     layout_box_tree_with_fonts,
@@ -67,7 +67,6 @@ pub use cache::{
     CachedBoxTree, CachedFragment, FragmentCache, is_relayout_boundary, layout_box_tree_cached,
     mark_box_dirty,
 };
-pub use damage::{StyleDamage, compute_style_damage};
 pub use fc::{
     AvailableSize, ConstraintSpace, FloatRect, FloatSide, FloatSpace, Fragment, PlacedChild,
     SizingMode, fragment_to_layout_tree,

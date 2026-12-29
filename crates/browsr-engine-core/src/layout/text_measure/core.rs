@@ -182,8 +182,9 @@ fn measure_line_width_with_direction_and_axes(
             if let Some(cached) = fb_cache.get(&ch) {
                 return cached.clone();
             }
-            let resolved =
-                crate::engine::resolve_system_fallback_with_id_for_char(ch, None, weight, italic);
+            let resolved = crate::font_fallback_cache::resolve_system_fallback_with_id_for_char(
+                ch, None, weight, italic,
+            );
             fb_cache.insert(ch, resolved.clone());
             resolved
         };

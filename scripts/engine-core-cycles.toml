@@ -3,32 +3,17 @@
 # Never add new cycles. Remove entries immediately when broken.
 
 top_level_dir_cycles = [
-    "css<->js",
-    "css<->layout",
     "engine<->js",
-    "engine<->layout",
-    "engine<->raster",
     "js<->layout",
-    "js<->raster",
-    "layout<->raster",
-    "layout<->svg",
 ]
 
 # Logical subsystem cycles documented in the engine-core consolidation audit.
 # Tracked alongside top_level_dir_cycles until files move into sub-crates/dirs.
 logical_subsystem_cycles = [
     "css<->dom",
-    "css<->fonts",
-    "css<->js",
-    "css<->layout",
     "dom<->js",
     "dom<->layout",
     "engine<->js",
-    "engine<->layout",
-    "engine<->raster",
     "js<->layout",
-    "js<->raster",
-    "layout<->raster",
-    "layout<->svg",
     "resource<->svg",
 ]

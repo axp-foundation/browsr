@@ -54,7 +54,7 @@ pub(crate) fn damage_between(old: &StyleMap, new: &StyleMap, dirty: &mut Vec<u32
             dirty.push(slot);
             continue;
         };
-        if crate::layout::compute_style_damage(before, style).needs_reposition() {
+        if super::damage::compute_style_damage(before, style).needs_reposition() {
             dirty.push(slot);
         }
         is_changed |= !box_tree_properties_unchanged(before, style);

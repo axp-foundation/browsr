@@ -1,6 +1,6 @@
 //! CSS animation/transition value interpolation and easing curve solvers.
 
-use crate::layout::Viewport;
+use crate::geom::Viewport;
 
 use super::background_props::{CssFilter, DropShadowSpec};
 use super::border_format::format_color_css;

@@ -863,7 +863,7 @@ mod tests {
         assert!(!c_box.visible);
         assert!(!item_box.visible);
 
-        let (_w, _h, rgba) = layout.render_rgba(400, 300);
+        let (_w, _h, rgba) = crate::raster::render_layout_rgba(&layout, 400, 300);
         assert_eq!(count_red_pixels(&rgba), 0);
     }
 
@@ -887,7 +887,7 @@ mod tests {
         assert!(c_box.visible);
         assert!(item_box.visible);
 
-        let (_w, _h, rgba) = layout.render_rgba(400, 300);
+        let (_w, _h, rgba) = crate::raster::render_layout_rgba(&layout, 400, 300);
         assert!(count_red_pixels(&rgba) > 100);
     }
 

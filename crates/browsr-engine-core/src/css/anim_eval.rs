@@ -19,7 +19,7 @@ use super::transitions::{AnimationPlayState, TimingFunction};
 use super::types::{ComputedStyle, InheritedFlags};
 use super::units::LengthContext;
 
-use crate::layout::Viewport;
+use crate::geom::Viewport;
 use std::cell::Cell;
 
 thread_local! {

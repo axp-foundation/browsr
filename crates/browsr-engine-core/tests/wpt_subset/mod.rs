@@ -570,7 +570,7 @@ fn wpt_css_cascade_render_rgba_produces_distinct_nonzero_styled_pixels() {
     let dom = parse_html_chunked(html);
     let styles = compute_styles(&dom);
     let layout = compute_layout(&dom, &styles, Viewport::default());
-    let (w, h, rgba) = layout.render_rgba(128, 72);
+    let (w, h, rgba) = browsr_engine_core::render_layout_rgba(&layout, 128, 72);
     assert_eq!((w, h), (128, 72));
     assert_eq!(rgba.len(), (w * h * 4) as usize);
 

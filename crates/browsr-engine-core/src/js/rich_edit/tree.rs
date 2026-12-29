@@ -130,18 +130,7 @@ pub(super) fn ancestors(dom: &SlabDom, slot: u32) -> impl Iterator<Item = u32> +
     .take(MAX_ANCESTOR_HOPS)
 }
 
-/// Return the outermost editable element at or around `slot`.
-pub(crate) fn editing_host(dom: &SlabDom, slot: u32) -> Option<u32> {
-    let mut host = None;
-    for slot in ancestors(dom, slot) {
-        match editable_value(dom, slot) {
-            Some(value) if value.eq_ignore_ascii_case("false") => break,
-            Some(value) if !value.eq_ignore_ascii_case("inherit") => host = Some(slot),
-            _ => {}
-        }
-    }
-    host
-}
+pub(crate) use crate::dom_predicates::editing_host;
 
 pub(super) fn is_plain_text(dom: &SlabDom, host: u32) -> bool {
     editable_value(dom, host).is_some_and(|value| value.eq_ignore_ascii_case("plaintext-only"))

@@ -4,7 +4,7 @@ use vello_cpu::RenderContext;
 use vello_cpu::kurbo::Rect as KRect;
 
 use crate::css::{Color, ColorParseContext, parse_color_ext_with_context};
-use crate::js::rich_edit::editing_host;
+use crate::dom_predicates::editing_host;
 use crate::layout::{InlineRun, LayoutBox};
 use crate::selection::{Caret, box_highlights, caret_at};
 

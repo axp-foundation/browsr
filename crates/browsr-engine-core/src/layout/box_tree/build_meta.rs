@@ -214,7 +214,7 @@ pub(super) fn collect_textarea_text(
     let text = root
         .value
         .clone()
-        .unwrap_or_else(|| crate::engine::initial_field_value(dom, slot_idx))
+        .unwrap_or_else(|| crate::dom_predicates::initial_field_value(dom, slot_idx))
         .replace("\r\n", "\n");
     if !text.is_empty() {
         let is_unwrapped = crate::layout::has_wrap_off(root);

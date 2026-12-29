@@ -517,7 +517,7 @@ pub fn parse_font_face_rule(block: &str) -> Option<FontFaceRule> {
                 sources.extend(parse_font_face_src(val));
             }
             "font-weight" => {
-                if let Some((lo, hi)) = crate::css::parse_font_weight_range(val) {
+                if let Some((lo, hi)) = crate::font_weight::parse_font_weight_range(val) {
                     weight_min = lo;
                     weight_max = hi;
                 }

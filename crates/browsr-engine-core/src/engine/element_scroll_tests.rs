@@ -75,7 +75,7 @@ fn a_scrolled_area_shows_its_later_content() {
     let (mut renderer, page) = open(&body, "");
     let pixel = |renderer: &mut CoreRenderer, x: usize, y: usize| {
         let layout = renderer.layout(page).expect("layout");
-        let (width, _, rgba) = layout.render_rgba(1280, 720);
+        let (width, _, rgba) = crate::raster::render_layout_rgba(layout, 1280, 720);
         let at = (y * width as usize + x) * 4;
         [rgba[at], rgba[at + 1], rgba[at + 2]]
     };

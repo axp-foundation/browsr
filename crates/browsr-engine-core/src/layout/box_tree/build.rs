@@ -305,7 +305,7 @@ fn push_element_box(
     );
     collect_select_options(tree, box_id, dom, slot.slot_index);
     collect_textarea_text(tree, box_id, dom, slot.slot_index);
-    if let Some(label) = crate::engine::input_button_label(slot) {
+    if let Some(label) = crate::dom_predicates::input_button_label(slot) {
         tree.button_labels.insert(box_id.0, label.to_owned());
     }
     let parent_is_flex_or_grid = matches!(

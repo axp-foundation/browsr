@@ -7,6 +7,7 @@ mod dom_changes;
 mod dom_mutate;
 mod dom_offsets;
 mod dom_ops;
+mod dom_predicates;
 mod dom_reactions;
 mod dom_readiness;
 mod dom_scroll;
@@ -22,7 +23,11 @@ mod font_decode;
 mod font_decode_woff2;
 mod font_face;
 mod font_fallback;
+mod font_fallback_cache;
+mod font_weight;
 mod fonts;
+mod geom;
+mod hash;
 mod images;
 mod inner_text;
 mod js;
@@ -83,8 +88,6 @@ pub use dom::{
     HTML_CHUNK_BYTES, NO_NODE, NodeKind, NodeSlot, ShadowMode, ShadowRootMeta, SlabDom,
     parse_html_chunked, utf8_to_utf16_offset, utf16_to_utf8_offset,
 };
-#[cfg(unix)]
-pub use engine::preload_system_fonts;
 pub use engine::{
     ConsoleEvalResult, CoreRenderer, EngineFrameTree, FindInPageResult, FrameTreeNode,
     FrameTreeSnapshot, ImeTraceEvent, MAX_REPL_EXPR_BYTES, MAX_REPL_RESULT_BYTES,
@@ -96,6 +99,8 @@ pub use font_face::{
     parse_font_face_rule, parse_unicode_range,
 };
 pub use font_fallback::{GenericFontFamily, SystemFontEntry, SystemFontFallback};
+#[cfg(unix)]
+pub use font_fallback_cache::preload_system_fonts;
 pub use fonts::{
     BUNDLED_LIBERATION_FONTS, BUNDLED_ORLO_FONTS, BundledFontFace, FontId,
     resolve_bundled_orlo_font, resolve_bundled_web_font,
@@ -146,8 +151,8 @@ pub use project::{
 };
 pub use project_budget::apply_head_tail_budget;
 pub use raster::{
-    MAX_CAPTURE_BYTES, MAX_CAPTURE_DIM, PaintContext, RasterFrame, render_rgba_with_resources,
-    render_rgba_with_resources_scaled,
+    MAX_CAPTURE_BYTES, MAX_CAPTURE_DIM, PaintContext, RasterFrame, render_layout_rgba,
+    render_rgba_with_resources, render_rgba_with_resources_scaled,
 };
 pub use shaping_metrics::{
     ShapedCluster, VariableAxisConfig, measure_shaped_width, shape_clusters,

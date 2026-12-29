@@ -9,7 +9,7 @@ use super::style_map::FxHashMap;
 use super::transition_pass::{KeyframeSource, StyleBefore, StyledBox, apply_css_transitions};
 use super::types::{ComputedStyle, InheritedFlags};
 use crate::dom::{NodeSlot, SlabDom};
-use crate::layout::Viewport;
+use crate::geom::Viewport;
 
 /// Run `with` with a source of `keyframes` whose element is a child of `parent`.
 pub(super) fn with_source<T>(

@@ -28,7 +28,7 @@ use super::style_map::{FxHashMap, StyleInterner, StyleMap};
 use super::style_share::{StyleShareCache, StyleShareKey, can_share_element_style};
 use super::transition_pass::StyleBefore;
 use super::types::{ComputedStyle, Display, InteractionState, StyleRule};
-use crate::layout::Viewport;
+use crate::geom::Viewport;
 
 pub(super) struct CascadeContext<'a> {
     pub(super) rules: &'a [StyleRule],

@@ -18,9 +18,9 @@ mod selection_paint;
 mod text_paint;
 mod transform_paint;
 
-pub(crate) use backend::render_boxes_rgba;
 pub use backend::{
-    MAX_CAPTURE_BYTES, MAX_CAPTURE_DIM, PaintContext, RasterFrame, render_rgba_with_resources,
+    MAX_CAPTURE_BYTES, MAX_CAPTURE_DIM, PaintContext, RasterFrame, render_layout_rgba,
+    render_rgba_with_resources,
 };
 pub use embedded_frame::{EmbeddedContent, EmbeddedFrame, EmbeddedFrames};
 pub(crate) use field_layout::{

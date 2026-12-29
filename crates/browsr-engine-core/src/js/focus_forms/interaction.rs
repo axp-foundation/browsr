@@ -240,7 +240,7 @@ fn text_at_point(
     );
     let is_field = with_doc_dom(vm, element.doc_id, |state| {
         let node = state.dom.get(element.slot);
-        node.is_some_and(crate::raster::is_text_field_slot)
+        node.is_some_and(crate::dom_predicates::is_text_field_slot)
     })?;
     let found = if is_field {
         None

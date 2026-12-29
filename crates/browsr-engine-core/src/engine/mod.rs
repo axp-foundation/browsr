@@ -129,8 +129,6 @@ pub(crate) use agent_pool::{
 };
 pub(crate) use child_frames::root_slot;
 pub use find_in_page::FindInPageResult;
-#[cfg(unix)]
-pub use frame_font::preload_system_fonts;
 #[allow(unused_imports)]
 pub(crate) use frame_font::{
     resolve_system_fallback_for_char, resolve_system_fallback_with_id_for_char,

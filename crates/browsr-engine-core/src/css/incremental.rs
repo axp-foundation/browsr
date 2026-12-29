@@ -785,7 +785,7 @@ fn commit_style_update(
     }
     if let Some(dmg) = damage_slots
         && old_style
-            .is_none_or(|old| crate::layout::compute_style_damage(old, &style).needs_reposition())
+            .is_none_or(|old| super::damage::compute_style_damage(old, &style).needs_reposition())
     {
         dmg.push(slot_idx);
     }

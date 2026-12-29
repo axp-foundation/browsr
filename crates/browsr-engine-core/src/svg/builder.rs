@@ -8,7 +8,7 @@ use browsr_proto::{
 };
 
 use crate::dom::{NodeKind, NodeSlot, SlabDom};
-use crate::layout::Rect;
+use crate::geom::Rect;
 
 use super::path_parser::parse_svg_path;
 use super::transform_parser::{

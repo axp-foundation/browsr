@@ -176,6 +176,19 @@ pub fn render_rgba_with_resources(
     )
 }
 
+/// Render `layout`'s visible viewport into an RGBA8 buffer capped at `(max_width, max_height)`.
+///
+/// Sensitive boxes (`input[type=password]` and `-webkit-text-security`) are
+/// overwritten with opaque `[0x18, 0x18, 0x18, 0xFF]`.
+#[must_use]
+pub fn render_layout_rgba(
+    layout: &LayoutTree,
+    max_width: u32,
+    max_height: u32,
+) -> (u32, u32, Vec<u8>) {
+    render_boxes_rgba(layout.boxes(), layout.viewport, max_width, max_height)
+}
+
 /// Render `boxes` within `viewport` into a bounded RGBA8 buffer.
 ///
 /// Caps dimensions at [`MAX_CAPTURE_DIM`] and total allocation at [`MAX_CAPTURE_BYTES`].
