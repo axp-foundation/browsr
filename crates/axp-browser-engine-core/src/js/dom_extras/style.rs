@@ -259,12 +259,7 @@ fn style_proxy_get(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResult<
     let prop_str = arg_str(vm, args, 1);
     if matches!(
         prop_str.as_str(),
-        "getPropertyValue"
-            | "getPropertyPriority"
-            | "setProperty"
-            | "removeProperty"
-            | "item"
-            | "length"
+        "getPropertyValue" | "getPropertyPriority" | "setProperty" | "removeProperty" | "item"
     ) {
         return get_prop(vm, target_obj, &prop_str);
     }
@@ -274,6 +269,10 @@ fn style_proxy_get(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResult<
     if prop_str == "cssText" {
         let css = serialize_style_css(&read_style_attr(vm, &handle));
         return js_str(vm, &css);
+    }
+    if prop_str == "length" {
+        let css = read_style_attr(vm, &handle);
+        return Ok(js_num(declaration_parts(&css).count() as f64));
     }
     let kebab = if prop_str == "cssFloat" {
         Cow::Borrowed("float")
@@ -352,11 +351,16 @@ fn style_set_property(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResul
         return Ok(js_undef());
     };
     let name = arg_str(vm, args, 0);
-    let value = arg_str(vm, args, 1);
-    let raw_prio = if args.len() > 2 {
-        arg_str(vm, args, 2)
-    } else {
+    let value = if arg(args, 1).is_null() {
         String::new()
+    } else {
+        arg_str(vm, args, 1)
+    };
+    let prio_arg = arg(args, 2);
+    let raw_prio = if prio_arg.is_null() || prio_arg.is_undefined() {
+        String::new()
+    } else {
+        arg_str(vm, args, 2)
     };
     let prio = trim_css_ws(&raw_prio);
     let important = if prio.is_empty() {
@@ -448,23 +452,16 @@ fn format_opacity_num(n: f64) -> String {
     s.trim_end_matches('0').trim_end_matches('.').to_owned()
 }
 
+fn declaration_parts(css: &str) -> impl Iterator<Item = (&str, &str)> {
+    css.split(';').filter_map(|part| {
+        let (k, v) = trim_css_ws(part).split_once(':')?;
+        let (key, val) = (trim_css_ws(k), trim_css_ws(v));
+        (!key.is_empty() && !val.is_empty()).then_some((key, val))
+    })
+}
+
 fn find_declaration_key(css: &str, index: usize) -> &str {
-    let mut seen = 0usize;
-    for part in css.split(';') {
-        let Some((k, v)) = trim_css_ws(part).split_once(':') else {
-            continue;
-        };
-        let key = trim_css_ws(k);
-        let val = trim_css_ws(v);
-        if key.is_empty() || val.is_empty() {
-            continue;
-        }
-        if seen == index {
-            return key;
-        }
-        seen = seen.saturating_add(1);
-    }
-    ""
+    declaration_parts(css).nth(index).map_or("", |(k, _)| k)
 }
 
 fn style_key_matches(existing: &str, target: &str, is_custom: bool) -> bool {
