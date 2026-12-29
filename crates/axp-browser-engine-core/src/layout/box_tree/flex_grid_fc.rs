@@ -283,9 +283,7 @@ impl<'a, 'f, 'c, 'm> BoxTreeTaffyAdapter<'a, 'f, 'c, 'm> {
             }
             let ds = ComputedStyle::default();
             let cs = self.tree.node_style(cnode, self.styles, &ds);
-            if !matches!(cs.width, crate::css::Length::Percent(_))
-                || (!self.is_grid && !matches!(cs.flex_basis, crate::css::Length::Auto))
-            {
+            if !matches!(cs.width, crate::css::Length::Percent(_)) {
                 return None;
             }
             let cw = super::intrinsic_sizing::measure_intrinsic_width(
