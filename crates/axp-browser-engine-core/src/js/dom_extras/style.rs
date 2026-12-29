@@ -725,12 +725,10 @@ fn set_style_prop_with_priority(
             }
             let css = node.attr("style").unwrap_or("");
             let next = replace_inline_decls(css, &expanded, false);
-            if next == css {
-                return false;
-            }
+            let changed = next != css;
             node.set_attr("style", next);
             state.dom_mutated = true;
-            true
+            changed
         })
         .unwrap_or(false);
     }
@@ -786,12 +784,10 @@ fn set_style_prop_with_priority(
         let css = node.attr("style").unwrap_or("");
         let pair = [(key, finish_val(stored_val))];
         let next = replace_inline_decls(css, &pair, is_custom);
-        if next == css {
-            return false;
-        }
+        let changed = next != css;
         node.set_attr("style", next);
         state.dom_mutated = true;
-        true
+        changed
     })
     .unwrap_or(false)
 }
