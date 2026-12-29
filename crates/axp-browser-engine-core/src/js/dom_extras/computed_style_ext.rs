@@ -1,6 +1,9 @@
 //! CSSOM property serialization helpers for `window.getComputedStyle`.
 
-use std::collections::HashMap;
+use super::computed_style::ComputedStyleData;
+use super::computed_style_logical::{
+    is_dark_color_scheme, lookup_wave1_background_props, populate_logical_properties,
+};
 use crate::css::{
     AspectRatio, BackgroundImage, Color, ComputedStyle, CustomPropScope, Display, FlexDirection,
     FlexWrap, FontFeatureSetting, GridTrack, GridTrackBound, Length, Position, TextShadow,
@@ -10,10 +13,7 @@ use crate::css::{
     format_object_position, format_outline, format_outline_offset,
     format_single_background_image_with_scheme, format_transform_matrix, format_transform_origin,
 };
-use super::computed_style::ComputedStyleData;
-use super::computed_style_logical::{
-    is_dark_color_scheme, lookup_wave1_background_props, populate_logical_properties,
-};
+use std::collections::HashMap;
 
 const DEFAULT_COLOR: Color = Color {
     r: 0,
