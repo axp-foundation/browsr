@@ -263,12 +263,20 @@ fn apply_transform_fn(
         // These functions are valid. Painting them needs a full matrix per box.
         (
             "translatez" | "scalez" | "rotate" | "rotatex" | "rotatey" | "rotatez" | "skewx"
-            | "skewy" | "perspective",
+            | "skewy",
             [_],
         )
         | ("skew", [_] | [_, _])
         | ("rotate3d", [_, _, _, _])
         | ("matrix", [_, _, _, _, _, _]) => {}
+        ("perspective", [d]) => {
+            if !d.trim().eq_ignore_ascii_case("none") {
+                let px = super::transform_props::strict_px(d, ctx)?;
+                if px < 0.0 {
+                    return None;
+                }
+            }
+        }
         ("matrix3d", args) if args.len() == 16 => {}
         _ => return None,
     }
@@ -553,12 +561,18 @@ mod tests {
         assert_eq!(tf.translation(200.0, 100.0), (-96.0, 26.0));
         let scaled = parse_transform("scale(2) translateX(5px)", &ctx).expect("valid transform");
         assert_eq!((scaled.translate_x, scaled.scale_y), (10.0, 2.0));
+        for valid in ["perspective(10px)", "perspective(0)", "perspective(none)"] {
+            assert!(parse_transform(valid, &ctx).is_some(), "{valid}");
+        }
         for invalid in [
             "",
             "translate(1)",
             "translate(1px, 2px, 3px)",
             "foo(1px)",
             "scale()",
+            "perspective(1000)",
+            "perspective(-10px)",
+            "perspective(50%)",
         ] {
             assert_eq!(parse_transform(invalid, &ctx), None, "{invalid}");
         }
