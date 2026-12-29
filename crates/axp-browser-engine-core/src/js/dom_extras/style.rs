@@ -91,6 +91,12 @@ fn ensure_style_shared(vm: &mut Vm) -> EcmaResult<StyleShared> {
         "getPropertyValue",
         Box::new(style_get_property_value),
     )?;
+    define_method(
+        vm,
+        proto,
+        "getPropertyPriority",
+        Box::new(style_get_property_priority),
+    )?;
     define_method(vm, proto, "setProperty", Box::new(style_set_property))?;
     define_method(vm, proto, "removeProperty", Box::new(style_remove_property))?;
     define_method(vm, proto, "item", Box::new(style_item))?;
@@ -215,6 +221,7 @@ fn style_proxy_has(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResult<
         "cssText"
             | "cssFloat"
             | "getPropertyValue"
+            | "getPropertyPriority"
             | "setProperty"
             | "removeProperty"
             | "item"
@@ -252,7 +259,12 @@ fn style_proxy_get(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResult<
     let prop_str = arg_str(vm, args, 1);
     if matches!(
         prop_str.as_str(),
-        "getPropertyValue" | "setProperty" | "removeProperty" | "item" | "length"
+        "getPropertyValue"
+            | "getPropertyPriority"
+            | "setProperty"
+            | "removeProperty"
+            | "item"
+            | "length"
     ) {
         return get_prop(vm, target_obj, &prop_str);
     }
@@ -260,7 +272,7 @@ fn style_proxy_get(vm: &mut Vm, _this: JsValue, args: &[JsValue]) -> EcmaResult<
         return Ok(js_undef());
     };
     if prop_str == "cssText" {
-        let css = read_style_attr(vm, &handle);
+        let css = serialize_style_css(&read_style_attr(vm, &handle));
         return js_str(vm, &css);
     }
     let kebab = if prop_str == "cssFloat" {
@@ -318,13 +330,43 @@ fn style_get_property_value(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> Ecm
     js_str(vm, &val)
 }
 
+fn style_get_property_priority(
+    vm: &mut Vm,
+    this: JsValue,
+    args: &[JsValue],
+) -> EcmaResult<JsValue> {
+    let Some(handle) = read_style_handle(vm, this) else {
+        return js_str(vm, "");
+    };
+    let name = arg_str(vm, args, 0);
+    let prio = if get_style_prop_important(vm, &handle, &name) {
+        "important"
+    } else {
+        ""
+    };
+    js_str(vm, prio)
+}
+
 fn style_set_property(vm: &mut Vm, this: JsValue, args: &[JsValue]) -> EcmaResult<JsValue> {
     let Some(handle) = read_style_handle(vm, this) else {
         return Ok(js_undef());
     };
     let name = arg_str(vm, args, 0);
     let value = arg_str(vm, args, 1);
-    set_style_prop(vm, &handle, &name, &value);
+    let raw_prio = if args.len() > 2 {
+        arg_str(vm, args, 2)
+    } else {
+        String::new()
+    };
+    let prio = trim_css_ws(&raw_prio);
+    let important = if prio.is_empty() {
+        false
+    } else if prio.eq_ignore_ascii_case("important") {
+        true
+    } else {
+        return Ok(js_undef());
+    };
+    set_style_prop_with_priority(vm, &handle, &name, &value, important);
     Ok(js_undef())
 }
 
@@ -446,6 +488,76 @@ fn append_style_decl(out: &mut String, key: &str, val: &str) {
     out.push_str(val);
 }
 
+fn split_important(raw: &str) -> (&str, bool) {
+    let trimmed = trim_css_ws(raw);
+    let bytes = trimmed.as_bytes();
+    if bytes.len() >= 10
+        && let Some(tail) = trimmed.get(bytes.len() - 9..)
+        && tail.eq_ignore_ascii_case("important")
+    {
+        let before = trim_css_ws(&trimmed[..bytes.len() - 9]);
+        if let Some(val) = before.strip_suffix('!') {
+            return (trim_css_ws(val), true);
+        }
+    }
+    (trimmed, false)
+}
+
+fn serialize_style_css(css: &str) -> String {
+    let mut out = String::new();
+    for part in css.split(';') {
+        let Some((k, v)) = trim_css_ws(part).split_once(':') else {
+            continue;
+        };
+        let key = trim_css_ws(k);
+        let (val, important) = split_important(v);
+        if key.is_empty() || val.is_empty() {
+            continue;
+        }
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        if key.starts_with("--") {
+            out.push_str(key);
+        } else {
+            push_ascii_lowercase(&mut out, key);
+        }
+        out.push_str(": ");
+        out.push_str(val);
+        if important {
+            out.push_str(" !important");
+        }
+        out.push(';');
+    }
+    out
+}
+
+fn get_style_prop_important(vm: &Vm, handle: &ElementHandle, name: &str) -> bool {
+    let key = trim_css_ws(name);
+    let is_custom = key.starts_with("--");
+    with_doc_dom(vm, handle.doc_id, |state| {
+        let Some(css) = state
+            .dom
+            .get_checked(handle.slot, handle.generation)
+            .and_then(|n| n.attr("style"))
+        else {
+            return false;
+        };
+        for part in css.split(';').rev() {
+            let Some((k, v)) = trim_css_ws(part).split_once(':') else {
+                continue;
+            };
+            let k = trim_css_ws(k);
+            if !k.is_empty() && style_key_matches(k, key, is_custom) {
+                let (val, important) = split_important(v);
+                return !val.is_empty() && important;
+            }
+        }
+        false
+    })
+    .unwrap_or(false)
+}
+
 fn get_style_prop(vm: &Vm, handle: &ElementHandle, name: &str) -> String {
     let key = trim_css_ws(name);
     let is_custom = key.starts_with("--");
@@ -486,8 +598,9 @@ fn get_style_prop(vm: &Vm, handle: &ElementHandle, name: &str) -> String {
                 continue;
             }
             if style_key_matches(k, key, is_custom) {
-                return v.to_owned();
+                return split_important(v).0.to_owned();
             }
+            let (v, _) = split_important(v);
             if !is_custom && validate_property_value(k, v) {
                 let expanded = expand_place_pair(k, v)
                     .map(|p| p.to_vec())
@@ -572,9 +685,27 @@ fn replace_inline_decls(css: &str, pairs: &[(&str, String)], is_custom: bool) ->
 }
 
 pub(crate) fn set_style_prop(vm: &Vm, handle: &ElementHandle, name: &str, value: &str) {
+    let (val, important) = split_important(value);
+    set_style_prop_with_priority(vm, handle, name, val, important);
+}
+
+fn set_style_prop_with_priority(
+    vm: &Vm,
+    handle: &ElementHandle,
+    name: &str,
+    value: &str,
+    important: bool,
+) {
     let key = trim_css_ws(name);
     let new_val = trim_css_ws(value);
     let is_custom = key.starts_with("--");
+    let finish_val = |v: Cow<'_, str>| -> String {
+        if important && !v.is_empty() {
+            format!("{v} !important")
+        } else {
+            v.into_owned()
+        }
+    };
     if !new_val.is_empty()
         && !is_custom
         && let Some(expanded) = expand_inline_shorthand(key, new_val)
@@ -643,7 +774,7 @@ pub(crate) fn set_style_prop(vm: &Vm, handle: &ElementHandle, name: &str, value:
             return;
         }
         let css = node.attr("style").unwrap_or("");
-        let pair = [(key, stored_val.into_owned())];
+        let pair = [(key, finish_val(stored_val))];
         let next = replace_inline_decls(css, &pair, is_custom);
         node.set_attr("style", next);
         state.dom_mutated = true;
