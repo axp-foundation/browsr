@@ -330,13 +330,14 @@ fn emit_inline_box_item<'a>(
         | BoxKind::Grid
         | BoxKind::Table
         | BoxKind::Block) => {
+            let is_block = kind.is_block_level();
             let sizing = if kind == BoxKind::Block {
                 SizingMode::Normal
             } else {
                 SizingMode::FitContent
             };
             push_atomic_inline_item(
-                tree, cid, cstyle, styles, space, sizing, fonts, out_oof, memo, out,
+                tree, cid, cstyle, styles, space, sizing, is_block, fonts, out_oof, memo, out,
             );
         }
         _ => {
@@ -386,6 +387,7 @@ fn push_atomic_inline_item(
     styles: &StyleMap,
     space: ConstraintSpace,
     sizing_mode: SizingMode,
+    is_block: bool,
     fonts: FontContext<'_>,
     out_oof: &mut Vec<OutOfFlowEntry>,
     memo: &mut LayoutMemo,
@@ -419,6 +421,7 @@ fn push_atomic_inline_item(
         margin_bottom: edges.margin[2],
         margin_left: edges.margin[3],
         vertical_align: cstyle.vertical_align,
+        is_block,
     });
 }
 
@@ -454,6 +457,42 @@ fn break_into_lines(
         (right_edge - left_edge - if is_first { text_indent } else { 0.0 }).max(0.0);
 
     for item in items {
+        if item.is_block() {
+            if cur_items.iter().any(|it| !it.is_boundary_token()) {
+                trim_trailing_space(&mut cur_items, &mut cur_w);
+                let (lh, baseline_offset) = compute_line_metrics(&cur_items, strut, true);
+                lines.push(LineBox {
+                    items: std::mem::take(&mut cur_items),
+                    y,
+                    left_edge,
+                    right_edge,
+                    width: cur_w,
+                    height: lh,
+                    baseline_offset,
+                    has_indent: is_first,
+                });
+                y += lh;
+            }
+            let block_h = item.height();
+            let block_w = item.advance();
+            cur_items.push(item);
+            lines.push(LineBox {
+                items: std::mem::take(&mut cur_items),
+                y,
+                left_edge,
+                right_edge,
+                width: block_w,
+                height: block_h,
+                baseline_offset: block_h,
+                has_indent: false,
+            });
+            y += block_h;
+            cur_w = 0.0;
+            is_first = false;
+            (left_edge, right_edge) = floats.band_edges(y, default_lh, avail_w);
+            line_avail = (right_edge - left_edge).max(0.0);
+            continue;
+        }
         if item.is_forced_break() {
             let (calc_lh, bl_off) = compute_line_metrics(&cur_items, strut, true);
             let lh = item.height().max(calc_lh);
@@ -667,22 +706,31 @@ fn place_single_line(
                 margin_bottom,
                 margin_left,
                 vertical_align,
+                is_block,
             } => {
                 tracker.mark_content();
-                let y = resolve_vertical_align_y(
-                    vertical_align,
-                    line.y,
-                    line.height,
-                    baseline_y,
-                    fragment.height + margin_top + margin_bottom,
-                    fragment.baseline.map(|b| b + margin_top),
-                    strut,
-                ) + margin_top;
-                max_x = max_x.max(x + margin_left + fragment.width + margin_right);
-                x += margin_left + fragment.width + margin_right;
+                let (placed_x, y) = if is_block {
+                    let px = x + margin_left;
+                    x = px + fragment.width + margin_right;
+                    (px, line.y + margin_top)
+                } else {
+                    let y = resolve_vertical_align_y(
+                        vertical_align,
+                        line.y,
+                        line.height,
+                        baseline_y,
+                        fragment.height + margin_top + margin_bottom,
+                        fragment.baseline.map(|b| b + margin_top),
+                        strut,
+                    ) + margin_top;
+                    let px = x + margin_left;
+                    x = px + fragment.width + margin_right;
+                    (px, y)
+                };
+                max_x = max_x.max(x);
                 placed_children.push(PlacedChild {
                     box_id,
-                    x: x - margin_right - fragment.width,
+                    x: placed_x,
                     y,
                     fragment: Arc::new(fragment),
                 });

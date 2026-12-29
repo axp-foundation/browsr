@@ -126,6 +126,7 @@ pub(super) enum InlineItem {
         margin_bottom: f32,
         margin_left: f32,
         vertical_align: VerticalAlign,
+        is_block: bool,
     },
     OofPlaceholder {
         oof_idx: usize,
@@ -159,6 +160,10 @@ impl InlineItem {
                 ..
             } => fragment.height + margin_top + margin_bottom,
         }
+    }
+
+    pub(super) fn is_block(&self) -> bool {
+        matches!(self, Self::Atomic { is_block: true, .. })
     }
 
     pub(super) fn is_forced_break(&self) -> bool {
@@ -811,6 +816,7 @@ mod tests {
             margin_bottom: 0.0,
             margin_left: 0.0,
             vertical_align: va,
+            is_block: false,
         };
         let target_y = |filler_va: VerticalAlign, target_va: VerticalAlign| {
             let items = vec![atomic(60.0, filler_va), atomic(20.0, target_va)];
