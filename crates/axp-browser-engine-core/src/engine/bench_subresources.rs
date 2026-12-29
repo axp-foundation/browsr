@@ -18,6 +18,7 @@ use super::bench::{
 };
 use super::frame_state::FrameState;
 use super::subresource_ingest::{resolve_url_against_base, strip_url_fragment};
+use super::subresource_ingest_doc::has_document_hint;
 
 /// Add a cookie snapshot from the host to the storage map of the next script turn.
 pub(super) fn insert_cookie_sync(storage: &mut HashMap<String, String>, lines: Vec<String>) {
@@ -765,23 +766,22 @@ pub(super) fn parse_fetch_subresource_meta(
 
 pub(super) fn subresource_url_header(headers: &[(String, String)]) -> Option<String> {
     headers.iter().find_map(|(n, v)| {
-        let ok = n.eq_ignore_ascii_case("x-axp-url") || n.eq_ignore_ascii_case("content-location") || n.eq_ignore_ascii_case("location");
+        let ok = n.eq_ignore_ascii_case("x-axp-url")
+            || n.eq_ignore_ascii_case("content-location")
+            || n.eq_ignore_ascii_case("location");
         (ok && !v.trim().is_empty()).then(|| v.trim().to_owned())
     })
 }
 
-fn has_document_hint(hints: &[WireSubresourceHint], base: &str, src: &str, resolved: &str, slot: Option<u32>) -> bool {
-    let (target, src_nf) = (strip_url_fragment(resolved), strip_url_fragment(src));
-    hints.iter().any(|h| {
-        if h.kind != WireSubresourceKind::Document { return false; }
-        if let (Some(w), Some(s)) = (slot, h.iframe_slot) { return w == s; }
-        strip_url_fragment(&h.raw_url) == src_nf || strip_url_fragment(&resolve_url_against_base(base, &h.raw_url)) == target
-    })
-}
-
-pub(super) fn record_turn_subresource_hints(frame: &mut FrameState, out: &crate::js::JsRunOutcome, max: usize) {
+pub(super) fn record_turn_subresource_hints(
+    frame: &mut FrameState,
+    out: &crate::js::JsRunOutcome,
+    max: usize,
+) {
     append_missing_module_hints(frame, &out.missing_module_urls, max);
-    frame.queued_fetches.extend(out.pending_fetches.iter().cloned());
+    frame
+        .queued_fetches
+        .extend(out.pending_fetches.iter().cloned());
 }
 
 #[cfg(test)]

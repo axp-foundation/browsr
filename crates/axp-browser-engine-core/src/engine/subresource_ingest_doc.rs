@@ -306,3 +306,26 @@ impl CoreRenderer {
         }
     }
 }
+
+pub(super) fn has_document_hint(
+    hints: &[axp_browser_ipc::WireSubresourceHint],
+    base_url: &str,
+    src: &str,
+    resolved: &str,
+    iframe_slot: Option<u32>,
+) -> bool {
+    let target = super::subresource_ingest::strip_url_fragment(resolved);
+    let src_no_frag = super::subresource_ingest::strip_url_fragment(src);
+    hints.iter().any(|h| {
+        if h.kind != axp_browser_ipc::WireSubresourceKind::Document {
+            return false;
+        }
+        if let (Some(want), Some(have)) = (iframe_slot, h.iframe_slot) {
+            return want == have;
+        }
+        super::subresource_ingest::strip_url_fragment(&h.raw_url) == src_no_frag
+            || super::subresource_ingest::strip_url_fragment(
+                &super::subresource_ingest::resolve_url_against_base(base_url, &h.raw_url),
+            ) == target
+    })
+}
