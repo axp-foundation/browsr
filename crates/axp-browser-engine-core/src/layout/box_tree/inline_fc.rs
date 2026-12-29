@@ -282,6 +282,7 @@ fn collect_inline_items(
             cid,
             cnode,
             cstyle,
+            inherited.overflow_x,
             styles,
             space,
             default_lh,
@@ -304,6 +305,7 @@ fn emit_inline_box_item<'a>(
     cid: BoxId,
     cnode: &super::tree::LayoutBoxNode,
     cstyle: &'a ComputedStyle,
+    parent_overflow_x: crate::css::Overflow,
     styles: &StyleMap,
     space: ConstraintSpace,
     default_lh: f32,
@@ -359,8 +361,20 @@ fn emit_inline_box_item<'a>(
             } else {
                 SizingMode::FitContent
             };
+            let clamp_overconstrained_end =
+                kind == BoxKind::Block && parent_overflow_x == crate::css::Overflow::Visible;
             push_atomic_inline_item(
-                tree, cid, cstyle, styles, space, sizing, fonts, out_oof, memo, out,
+                tree,
+                cid,
+                cstyle,
+                styles,
+                space,
+                sizing,
+                clamp_overconstrained_end,
+                fonts,
+                out_oof,
+                memo,
+                out,
             );
         }
         _ => {
@@ -410,6 +424,7 @@ fn push_atomic_inline_item(
     styles: &StyleMap,
     space: ConstraintSpace,
     sizing_mode: SizingMode,
+    clamp_overconstrained_end: bool,
     fonts: FontContext<'_>,
     out_oof: &mut Vec<OutOfFlowEntry>,
     memo: &mut LayoutMemo,
@@ -435,11 +450,25 @@ fn push_atomic_inline_item(
         out_oof,
         memo,
     );
+    // An over-constrained block-level box in an inline flow whose containing block has
+    // visible overflow resolves its end margin negatively per CSS 2.2 §10.3.3, so the
+    // negative used end margin contributes nothing to the line's scrollable overflow.
+    let margin_right = if clamp_overconstrained_end
+        && let AvailableSize::Definite(avail_w) = space.available_width
+        && avail_w.is_finite()
+        && edges.margin[3] + frag.width + edges.margin[1] > avail_w
+    {
+        (avail_w - edges.margin[3] - frag.width)
+            .min(edges.margin[1])
+            .max(0.0)
+    } else {
+        edges.margin[1]
+    };
     out.push(InlineItem::Atomic {
         box_id: cid,
         fragment: frag,
         margin_top: edges.margin[0],
-        margin_right: edges.margin[1],
+        margin_right,
         margin_bottom: edges.margin[2],
         margin_left: edges.margin[3],
         vertical_align: cstyle.vertical_align,

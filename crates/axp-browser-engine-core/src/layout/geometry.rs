@@ -110,6 +110,56 @@ impl LayoutTree {
         })
     }
 
+    pub(super) fn with_used_end_margins(mut self, styles: &crate::css::StyleMap) -> Self {
+        let vp = self.viewport();
+        let mut margins = crate::opentype_cache::FxHashMap::default();
+        for b in self.boxes() {
+            if let Some(mr) = self.used_end_margin_for_box(b, styles, vp) {
+                margins.insert(b.slot_index, mr);
+            }
+        }
+        self.set_scroll_end_margins(margins);
+        self
+    }
+
+    fn used_end_margin_for_box(
+        &self,
+        b: &LayoutBox,
+        styles: &crate::css::StyleMap,
+        vp: super::tree::Viewport,
+    ) -> Option<f32> {
+        use crate::css::{Display, Overflow, Position};
+        if b.is_text || b.is_pseudo {
+            return None;
+        }
+        let pslot = b.parent_slot?;
+        let pstyle = styles.get(&pslot)?;
+        if pstyle.overflow_x == Overflow::Visible {
+            return None;
+        }
+        let cstyle = styles.get(&b.slot_index)?;
+        if matches!(cstyle.position, Position::Absolute | Position::Fixed)
+            || cstyle.display == Display::Inline
+            || cstyle.margin_auto.right
+        {
+            return None;
+        }
+        let pbox = self.get(pslot)?;
+        let [_, br, _, bl] = box_border_widths(pbox);
+        let pad_base = (pbox.bounds.width - bl - br).max(0.0);
+        let pad_r = pstyle.padding_lengths[1]
+            .resolve_with_viewport(pad_base, vp.width, vp.height)
+            .unwrap_or(0.0)
+            .max(0.0);
+        let pad_l = pstyle.padding_lengths[3]
+            .resolve_with_viewport(pad_base, vp.width, vp.height)
+            .unwrap_or(0.0)
+            .max(0.0);
+        let cb_w = (pad_base - pad_l - pad_r).max(0.0);
+        let mr = cstyle.margin_lengths[1].resolve_with_viewport(cb_w, vp.width, vp.height)?;
+        (mr.is_finite() && mr > 0.0).then_some(mr)
+    }
+
     /// Return `scrollWidth` and `scrollHeight` for `slot`, accounting for overflowing descendants.
     #[must_use]
     pub fn scroll_metrics(&self, slot: u32) -> Option<ScrollMetrics> {
@@ -147,7 +197,9 @@ impl LayoutTree {
                 if visited.insert(child.slot_index, ()).is_some() {
                     continue;
                 }
-                let right = child.bounds.x + child.bounds.width - origin_x;
+                let right =
+                    child.bounds.x + child.bounds.width + self.scroll_end_margin(child.slot_index)
+                        - origin_x;
                 let bottom = child.bounds.y + child.bounds.height - origin_y;
                 if right.is_finite() && right > max_w {
                     max_w = right;
@@ -304,5 +356,39 @@ mod tests {
         assert!(high_pos < low_pos);
         assert!(!stack.contains(&pass));
         assert_eq!(layout.element_from_point(5000.0, 5000.0), None);
+    }
+
+    #[test]
+    fn scroll_width_over_constrained_block_in_inline_and_used_end_margin() {
+        let html = r#"<!doctype html><html><body style="margin:0;padding:0;">
+            <style>
+            .host { width: 100px; height: 50px; overflow: hidden; }
+            .child { width: 150px; height: 20px; margin-right: 20px; }
+            </style>
+            <div class="host" id="overConstrained">
+                <div>text<span><div class="child"></div></span></div>
+            </div>
+            <div class="host" id="marginIsUsed">text<div class="child"></div></div>
+        </body></html>"#;
+        let dom = parse_html_chunked(html);
+        let styles = compute_styles(&dom);
+        let layout = compute_layout(&dom, &styles, Viewport::default());
+
+        let over = find_slot_by_id(&dom, "overConstrained");
+        let used = find_slot_by_id(&dom, "marginIsUsed");
+        assert_eq!(
+            layout
+                .scroll_metrics(over)
+                .expect("over scroll")
+                .scroll_width,
+            150.0
+        );
+        assert_eq!(
+            layout
+                .scroll_metrics(used)
+                .expect("used scroll")
+                .scroll_width,
+            170.0
+        );
     }
 }

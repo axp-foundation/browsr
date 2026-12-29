@@ -1,16 +1,14 @@
 //! Common formatting-context interface, float exclusion space, and `LayoutTree` bridge.
 
-use std::sync::Arc;
-
+pub(super) use super::fc_emit::has_dom_ancestor_inert_or_disabled;
+use super::fc_emit::{build_layout_box, resolve_frame_flags};
+use super::tree::{BoxId, BoxTree};
 use crate::css::{ClearMode, ComputedStyle, StyleMap, Visibility};
 use crate::dom::SlabDom;
 use crate::layout::tree::{
     HitLayer, InlineElementFragment, InlineRun, LayoutBox, LayoutTree, Rect, Viewport,
 };
-
-pub(super) use super::fc_emit::has_dom_ancestor_inert_or_disabled;
-use super::fc_emit::{build_layout_box, resolve_frame_flags};
-use super::tree::{BoxId, BoxTree};
+use std::sync::Arc;
 
 /// Available space along one axis supplied to a formatting context.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -416,7 +414,9 @@ pub fn fragment_to_layout_tree(
         );
     }
     super::stacking::sort_boxes_by_stacking_order(&mut boxes, &metas, contexts);
-    LayoutTree::new(viewport, boxes, dom.slot_capacity()).with_inline_fragments(tree_inline_frags)
+    LayoutTree::new(viewport, boxes, dom.slot_capacity())
+        .with_inline_fragments(tree_inline_frags)
+        .with_used_end_margins(styles)
 }
 
 #[allow(clippy::too_many_arguments)]

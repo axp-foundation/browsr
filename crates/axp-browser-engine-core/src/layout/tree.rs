@@ -419,6 +419,7 @@ pub struct LayoutTree {
     inline_fragments: std::collections::HashMap<u32, Vec<Rect>>,
     child_index: std::sync::OnceLock<ChildIndex>,
     calc_size_resolved: std::collections::HashMap<(u32, bool), f32>,
+    scroll_end_margins: crate::opentype_cache::FxHashMap<u32, f32>,
 }
 
 impl LayoutTree {
@@ -447,7 +448,19 @@ impl LayoutTree {
             inline_fragments: std::collections::HashMap::new(),
             child_index: std::sync::OnceLock::new(),
             calc_size_resolved: std::collections::HashMap::new(),
+            scroll_end_margins: crate::opentype_cache::FxHashMap::default(),
         }
+    }
+
+    pub(super) fn set_scroll_end_margins(
+        &mut self,
+        margins: crate::opentype_cache::FxHashMap<u32, f32>,
+    ) {
+        self.scroll_end_margins = margins;
+    }
+
+    pub(super) fn scroll_end_margin(&self, slot: u32) -> f32 {
+        self.scroll_end_margins.get(&slot).copied().unwrap_or(0.0)
     }
 
     pub(super) fn with_inline_fragments(
