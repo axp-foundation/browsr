@@ -4,7 +4,7 @@
 
 [caps]
 max_total_file_lines = 1500
-browsr_bin_non_test_loc = 13540
+browsr_bin_non_test_loc = 13487
 clippy_allow_non_test_total = 588
 
 # Files currently exceeding 1,500 total lines (including inline #[cfg(test)] blocks).

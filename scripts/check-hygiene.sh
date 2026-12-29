@@ -1233,6 +1233,18 @@ for target_file, pat, msg in W7_BANNED_PATTERNS:
         if pat.search(line):
             errors.append(f"{rel_t}:{lineno}: {msg}")
 
+# (k) W10 zero-raster guarantee inside engine inspect query modules
+INSPECT_RASTER_RE = re.compile(r"\b(?:vello_cpu|render_rgba|render_layout_rgba)\b")
+for inspect_file in sorted((CRATES_DIR / "browsr-engine-core" / "src" / "engine").glob("inspect*.rs")):
+    rel_i = inspect_file.relative_to(ROOT)
+    cl = strip_rust_comments_and_strings(inspect_file.read_text(encoding="utf-8")).splitlines()
+    for lineno, line in non_test_lines_brace_aware(cl):
+        match = INSPECT_RASTER_RE.search(line)
+        if match:
+            errors.append(
+                f"{rel_i}:{lineno}: `{match.group(0)}` forbidden in zero-raster inspect module"
+            )
+
 # 3. Public-doc hygiene
 PUBLIC_DOCS = [
     ROOT / "README.md",

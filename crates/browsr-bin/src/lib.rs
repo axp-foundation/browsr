@@ -38,6 +38,7 @@ mod desktop_view_source;
 mod ext_cli;
 mod extract;
 mod host_cli;
+mod inspect_cli;
 #[cfg(feature = "media")]
 mod media_child;
 #[cfg(feature = "media")]

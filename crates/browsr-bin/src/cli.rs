@@ -464,6 +464,28 @@ pub enum Command {
     /// Inspect opt-in AI posture or frame untrusted web content.
     #[cfg(feature = "ai")]
     Ai(crate::ai_cli::AiArgs),
+    /// Inspect a typed zero-raster engine stage for a URL.
+    Inspect {
+        /// Inspection stage (`dom`, `styles`, `cascade`, `layout`, `fragments`, `paint`, `layers`, `fonts`, `accessibility`, `invalidation`, `performance`).
+        stage: String,
+        /// Target HTTP/HTTPS URL to inspect.
+        url: String,
+        /// Optional node identifier filter.
+        #[arg(long)]
+        node: Option<u64>,
+        /// Optional pagination cursor.
+        #[arg(long)]
+        cursor: Option<u64>,
+        /// Maximum entries to return (`1..=4096`).
+        #[arg(long)]
+        limit: Option<u32>,
+        /// Pretty-print JSON output.
+        #[arg(long)]
+        json: bool,
+        /// Allow fetches to loopback `http://` targets for local fixtures or tests.
+        #[arg(long)]
+        allow_loopback: bool,
+    },
     /// Print browser and AXP protocol version details.
     Version,
 }

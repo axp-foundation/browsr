@@ -374,6 +374,15 @@ fn dispatch_media(command: Command) -> ExitCode {
         Command::Ext(args) => crate::ext_cli::run_ext(args),
         #[cfg(feature = "ai")]
         Command::Ai(args) => crate::ai_cli::run_ai(args),
+        Command::Inspect {
+            stage,
+            url,
+            node,
+            cursor,
+            limit,
+            json,
+            allow_loopback,
+        } => crate::inspect_cli::run_inspect(stage, url, node, cursor, limit, json, allow_loopback),
         _ => ExitCode::from(2),
     }
 }
