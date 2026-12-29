@@ -487,6 +487,99 @@ pub(super) fn apply_flex_oof_static_positions(
     }
 }
 
+/// Resolve static positions for direct out-of-flow children of a flex or grid container and
+/// append them to `parent_oof`.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn resolve_grid_direct_oof(
+    tree: &BoxTree,
+    root_id: BoxId,
+    styles: &StyleMap,
+    container_w: f32,
+    container_h: f32,
+    edges: BoxEdgesResolved,
+    direct_oof: &mut Vec<OutOfFlowEntry>,
+    parent_oof: &mut Vec<OutOfFlowEntry>,
+) {
+    let default_style = ComputedStyle::default();
+    let container_style = tree.box_style_of(root_id, styles, &default_style);
+    for entry in direct_oof.iter_mut() {
+        let child_style = tree.box_style_of(entry.box_id, styles, &default_style);
+        let (sx, sy) = super::positioned_fc::resolve_flex_grid_oof_static_pos(
+            container_style,
+            child_style,
+            true,
+            container_w,
+            container_h,
+            edges,
+        );
+        entry.static_x = sx;
+        entry.static_y = sy;
+    }
+    parent_oof.append(direct_oof);
+}
+
+/// Derive a child [`ConstraintSpace`] from `taffy` `LayoutInput` for direct box-tree layout.
+pub(super) fn taffy_child_constraint_space(
+    is_grid: bool,
+    root_flex_dir: taffy::FlexDirection,
+    base_space: ConstraintSpace,
+    inputs: taffy::LayoutInput,
+) -> ConstraintSpace {
+    use crate::layout::taffy_tracks::taffy_to_available;
+    use taffy::{AvailableSpace, FlexDirection, RunMode};
+
+    let is_flex_measure = !is_grid && inputs.run_mode == RunMode::ComputeSize;
+    let is_row_flex = is_flex_measure
+        && matches!(
+            root_flex_dir,
+            FlexDirection::Row | FlexDirection::RowReverse
+        );
+    let is_col_flex = is_flex_measure
+        && matches!(
+            root_flex_dir,
+            FlexDirection::Column | FlexDirection::ColumnReverse
+        );
+    let definite_known_w = inputs
+        .known_dimensions
+        .width
+        .filter(|_| inputs.known_dimensions_are_definite.width);
+    let definite_known_h = inputs
+        .known_dimensions
+        .height
+        .filter(|_| inputs.known_dimensions_are_definite.height);
+    let pct_base_width = inputs
+        .parent_size
+        .width
+        .or_else(|| is_col_flex.then_some(definite_known_w).flatten())
+        .or(match inputs.available_space.width {
+            AvailableSpace::MinContent | AvailableSpace::MaxContent => None,
+            AvailableSpace::Definite(w) if is_col_flex => Some(w),
+            AvailableSpace::Definite(_) => base_space.pct_base_width,
+        });
+    let pct_base_height =
+        inputs
+            .parent_size
+            .height
+            .or(definite_known_h)
+            .or(match inputs.available_space.height {
+                AvailableSpace::Definite(h) if is_row_flex => Some(h),
+                _ => None,
+            });
+    ConstraintSpace {
+        available_width: taffy_to_available(inputs.available_space.width),
+        available_height: taffy_to_available(inputs.available_space.height),
+        pct_base_width,
+        pct_base_height,
+        sizing_mode: match (inputs.known_dimensions.width, inputs.available_space.width) {
+            (Some(_), _) => super::fc::SizingMode::Normal,
+            (None, AvailableSpace::MinContent) => super::fc::SizingMode::MinContent,
+            (None, AvailableSpace::MaxContent) => super::fc::SizingMode::MaxContent,
+            (None, AvailableSpace::Definite(_)) => super::fc::SizingMode::FitContent,
+        },
+        viewport: base_space.viewport,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use crate::css::compute_styles;
