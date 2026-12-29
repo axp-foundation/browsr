@@ -319,11 +319,6 @@ fn handle_bookmark_star_click(state: &mut ShellState) -> ChromeControlOutcome {
                 &title,
                 Some("Bookmarks bar"),
             ));
-            state.bookmarks.push(crate::bookmarks::BookmarkEntry {
-                title,
-                url: tab.url,
-                folder: Some("Bookmarks bar".to_owned()),
-            });
         }
         if let Some(spec) = crate::dialogs::dialog_spec_for_state("bookmark", state) {
             state.modal_dialog.open_from_spec(spec);
@@ -387,7 +382,6 @@ pub(crate) fn dispatch_dynamic_popover_target(
     }
     if target == "remove-bookmark" {
         if let Some(url) = state.active_tab().map(|t| t.url.clone()) {
-            state.bookmarks.retain(|b| b.url != url);
             return Some(ChromeControlOutcome::Command(bookmark_remove_cmd(&url)));
         }
         return Some(ChromeControlOutcome::Redraw);
@@ -623,10 +617,7 @@ fn dispatch_popover_zoom(state: &mut ShellState, action: PopoverAction) -> Chrom
             tab_id,
             delta_milli: -100,
         }),
-        PopoverAction::ZoomReset => {
-            state.tab_zoom_milli.insert(tab_id, 1000);
-            ChromeControlOutcome::Command(Cmd::ResetZoom { tab_id })
-        }
+        PopoverAction::ZoomReset => ChromeControlOutcome::Command(Cmd::ResetZoom { tab_id }),
         _ => ChromeControlOutcome::Redraw,
     }
 }
@@ -720,7 +711,6 @@ pub(crate) fn apply_modal_dialog_left_click(
             let is_bookmark = state.modal_dialog.active_id() == Some("bookmark");
             let mut removed_url = None;
             if is_bookmark && let Some(url) = state.active_tab().map(|t| t.url.clone()) {
-                state.bookmarks.retain(|b| b.url != url);
                 removed_url = Some(url);
             }
             let _ = state.modal_dialog.handle_escape();
@@ -791,8 +781,18 @@ mod tests {
         );
         let outcome = apply_chrome_control_click(&mut state, ShellControlHit::BookmarkStar);
         assert_eq!(outcome, ChromeControlOutcome::Redraw);
-        assert_eq!(state.bookmarks.len(), 1);
-        assert_eq!(state.bookmarks[0].url, "https://example.org/guide");
+        assert!(
+            state.bookmarks.is_empty(),
+            "no pre-ack shadow bookmark write"
+        );
+        assert_eq!(
+            state.drain_control_commands(),
+            vec![bookmark_add_cmd(
+                "https://example.org/guide",
+                "Example Guide",
+                Some("Bookmarks bar"),
+            )]
+        );
         assert_eq!(state.modal_dialog.active_id(), Some("bookmark"));
         assert_eq!(state.modal_dialog.field_value(0), Some("Example Guide"));
     }

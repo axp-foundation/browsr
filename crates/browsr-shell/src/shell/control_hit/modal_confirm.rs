@@ -56,16 +56,6 @@ fn confirm_bookmark_dialog(state: &mut ShellState, field_vals: &[String]) -> Chr
             .filter(|s| !s.is_empty())
             .map(str::to_owned);
         let cmd = bookmark_add_cmd(&tab.url, &title, folder.as_deref());
-        if let Some(existing) = state.bookmarks.iter_mut().find(|b| b.url == tab.url) {
-            existing.title = title;
-            existing.folder = folder;
-        } else {
-            state.bookmarks.push(crate::bookmarks::BookmarkEntry {
-                title,
-                url: tab.url,
-                folder,
-            });
-        }
         return ChromeControlOutcome::Command(cmd);
     }
     ChromeControlOutcome::Redraw
@@ -240,11 +230,7 @@ fn confirm_clear_data_dialog(
     state: &mut ShellState,
     field_vals: &[String],
 ) -> ChromeControlOutcome {
-    let clear_history = field_vals.get(1).is_none_or(|v| v != "false");
     let clear_cookies = field_vals.get(3).is_some_and(|v| v == "true");
-    if clear_history {
-        state.history.clear();
-    }
     if clear_cookies {
         state.pending_control_commands.push(Cmd::ClearPermissions);
     }

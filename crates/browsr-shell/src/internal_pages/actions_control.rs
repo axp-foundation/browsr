@@ -1,7 +1,7 @@
 //! Mapping of internal-page hit targets to privileged [`ShellControlCommand`] values
 //! and local fallback mutators for `browsr://` pages.
 
-use browsr_proto::{DownloadState, ShellControlCommand, ShieldMode};
+use browsr_proto::{ShellControlCommand, ShieldMode};
 
 use crate::model::ShellState;
 
@@ -255,33 +255,11 @@ pub(super) fn apply_agent_action(state: &mut ShellState, target: InternalHitTarg
     }
 }
 
-pub(super) fn apply_list_cleanup_action(state: &mut ShellState, target: InternalHitTarget) -> bool {
-    match target {
-        InternalHitTarget::ClearFinishedDownloads => {
-            state.downloads.retain(|d| {
-                !matches!(
-                    d.state,
-                    DownloadState::Completed
-                        | DownloadState::Failed { .. }
-                        | DownloadState::Canceled
-                )
-            });
-            true
-        }
-        InternalHitTarget::RevokeSitePermission(idx) => {
-            if idx < state.stored_permissions.len() {
-                state.stored_permissions.remove(idx);
-                true
-            } else {
-                false
-            }
-        }
-        InternalHitTarget::ClearSitePermissions if !state.stored_permissions.is_empty() => {
-            state.stored_permissions.clear();
-            true
-        }
-        _ => false,
-    }
+pub(super) fn apply_list_cleanup_action(
+    _state: &mut ShellState,
+    _target: InternalHitTarget,
+) -> bool {
+    false
 }
 
 pub(super) fn apply_settings_action(state: &mut ShellState, target: InternalHitTarget) {
@@ -329,22 +307,6 @@ pub(super) fn apply_settings_action(state: &mut ShellState, target: InternalHitT
 
 pub(super) fn apply_diagnostics_action(state: &mut ShellState, target: InternalHitTarget) -> bool {
     match target {
-        InternalHitTarget::DeleteCrashReport(idx) => {
-            if idx < state.crash_reports.len() {
-                state.crash_reports.remove(idx);
-                true
-            } else {
-                false
-            }
-        }
-        InternalHitTarget::ClearCrashReports => {
-            if !state.crash_reports.is_empty() {
-                state.crash_reports.clear();
-                true
-            } else {
-                false
-            }
-        }
         InternalHitTarget::SelectReportCategory(cat) => {
             state.report_site_category = cat;
             true
@@ -382,24 +344,15 @@ pub(super) fn apply_library_local_action(
     target: InternalHitTarget,
 ) -> Option<bool> {
     match target {
-        InternalHitTarget::ToggleExtensionEnabled(idx) => {
-            state.extensions.get_mut(idx)?.enabled = !state.extensions[idx].enabled;
-            Some(true)
-        }
+        InternalHitTarget::ToggleExtensionEnabled(_)
+        | InternalHitTarget::RemoveBookmark(_)
+        | InternalHitTarget::RemoveExtension(_) => Some(false),
         InternalHitTarget::OpenDialog(id) => {
             if let Some(spec) = crate::dialogs::dialog_spec_for_state(&id, state) {
                 state.modal_dialog.open_from_spec(spec);
             }
             Some(false)
         }
-        InternalHitTarget::RemoveBookmark(idx) => (idx < state.bookmarks.len()).then(|| {
-            state.bookmarks.remove(idx);
-            false
-        }),
-        InternalHitTarget::RemoveExtension(idx) => (idx < state.extensions.len()).then(|| {
-            state.extensions.remove(idx);
-            false
-        }),
         InternalHitTarget::OpenDevTools => {
             state.devtools.open = true;
             Some(false)

@@ -670,7 +670,7 @@ impl ShellState {
             for (k, v) in map {
                 if let (Ok(tab_id), Some(zoom)) = (
                     k.parse::<u64>(),
-                    v.as_i64().and_then(|n| i32::try_from(n).ok()),
+                    v.as_u64().and_then(|n| u32::try_from(n).ok()),
                 ) {
                     self.tab_zoom_milli.insert(tab_id, zoom);
                 }
@@ -679,8 +679,8 @@ impl ShellState {
             value.get("tab_id").and_then(Value::as_u64),
             value
                 .get("zoom_milli")
-                .and_then(Value::as_i64)
-                .and_then(|n| i32::try_from(n).ok()),
+                .and_then(Value::as_u64)
+                .and_then(|n| u32::try_from(n).ok()),
         ) {
             self.tab_zoom_milli.insert(tab_id, zoom);
         }

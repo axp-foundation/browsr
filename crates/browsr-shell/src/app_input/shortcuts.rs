@@ -352,7 +352,6 @@ fn apply_nav_and_zoom_shortcut(
             })
         }),
         "0" if !modifiers.shift_key() => tab_id.map_or(PrimaryShortcutOutcome::Redraw, |tab_id| {
-            state.tab_zoom_milli.insert(tab_id, 1000);
             PrimaryShortcutOutcome::Command(ShellControlCommand::ResetZoom { tab_id })
         }),
         "r" if !modifiers.shift_key() => tab_id.map_or(PrimaryShortcutOutcome::Redraw, |tab_id| {

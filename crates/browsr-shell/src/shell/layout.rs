@@ -727,7 +727,7 @@ mod tests {
             assert_eq!(state.popovers.active_id(), Some(expected_id));
         }
 
-        // BookmarkStar saves active page and opens Edit bookmark modal dialog.
+        // BookmarkStar emits authoritative bookmark.add and opens Edit bookmark modal dialog.
         let (bx, by) = center(rects.bookmark_star.expect("bookmark"));
         let bhit = hit_test_shell_control(&layout, bx, by).expect("bookmark hit");
         assert_eq!(bhit, ShellControlHit::BookmarkStar);
@@ -736,11 +736,14 @@ mod tests {
             ChromeControlOutcome::Redraw
         );
         assert!(
-            state
-                .bookmarks
-                .iter()
-                .any(|b| b.url == "https://example.com")
+            state.bookmarks.is_empty(),
+            "no pre-ack shadow bookmark write"
         );
+        assert!(matches!(
+            state.drain_control_commands().as_slice(),
+            [browsr_proto::ShellControlCommand::SettingsUpdate { key, .. }]
+                if key == "bookmark.add"
+        ));
         assert_eq!(state.modal_dialog.active_id(), Some("bookmark"));
     }
 

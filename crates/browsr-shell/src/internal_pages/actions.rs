@@ -413,16 +413,7 @@ pub fn dispatch_internal_action(
                 state.modal_dialog.open_from_spec(spec);
             }
         }
-        InternalHitTarget::RemoveBookmark(idx) => {
-            if idx < state.bookmarks.len() {
-                state.bookmarks.remove(idx);
-            }
-        }
-        InternalHitTarget::RemoveExtension(idx) => {
-            if idx < state.extensions.len() {
-                state.extensions.remove(idx);
-            }
-        }
+        InternalHitTarget::RemoveBookmark(_) | InternalHitTarget::RemoveExtension(_) => {}
         InternalHitTarget::OpenDevTools => {
             state.devtools.open = true;
         }

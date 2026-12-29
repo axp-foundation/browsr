@@ -631,11 +631,22 @@ fn extensions_manager_renders_in_light_and_dark_themes_and_toggles() {
         assert_eq!(rgba.len(), 960 * 600 * 4);
     }
 
+    use browsr_shell::control_command_for_internal_target;
+    assert_eq!(
+        control_command_for_internal_target(&state, &InternalHitTarget::ToggleExtensionEnabled(0)),
+        Some(browsr_proto::ShellControlCommand::ExtensionSetEnabled {
+            id: "demo-ext".to_owned(),
+            enabled: false,
+        })
+    );
     assert!(apply_internal_action(
         &mut state,
         InternalHitTarget::ToggleExtensionEnabled(0)
     ));
-    assert!(!state.extensions[0].enabled);
+    assert!(
+        state.extensions[0].enabled,
+        "no pre-ack shadow extension mutation"
+    );
 }
 
 #[test]

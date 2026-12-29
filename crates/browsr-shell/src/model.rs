@@ -212,7 +212,7 @@ pub struct ShellState {
     /// Per-tab scroll offsets (`(scroll_x, scroll_y)`) persisted in the session journal.
     pub scroll_offsets: HashMap<u64, (f32, f32)>,
     /// Authoritative per-tab zoom levels in milli-scale (`1000` = 100%) synced from host UI state.
-    pub tab_zoom_milli: HashMap<u64, i32>,
+    pub tab_zoom_milli: HashMap<u64, u32>,
     /// Saved bookmarks shown on `browsr://bookmarks`.
     pub bookmarks: Vec<BookmarkEntry>,
     /// Local browsing history shown on `browsr://history`.
