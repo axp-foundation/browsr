@@ -84,6 +84,11 @@ pub(super) fn extract_computed_prop(s: &ComputedStyle, prop: &str) -> Option<Str
         "box-shadow" => format_box_shadows(&s.box_shadows),
         "text-shadow" => format_text_shadows(&s.text_shadows, cur),
         "object-position" => format_object_position(s.object_position),
+        "list-style-image" => super::background_props_fmt::format_single_background_image(
+            s.list_style_image
+                .as_deref()
+                .unwrap_or(&super::background_props::BackgroundImage::None),
+        ),
         "border-collapse" => match s.table_props.border_collapse {
             super::table_props::BorderCollapse::Collapse => "collapse",
             super::table_props::BorderCollapse::Separate => "separate",
@@ -178,6 +183,8 @@ fn extract_box_and_border_prop(s: &ComputedStyle, prop: &str, cur: Color) -> Opt
         "right" => fmt_len(s.right),
         "bottom" => fmt_len(s.bottom),
         "left" => fmt_len(s.left),
+        "inset-inline" => fmt_inset_pair(s, "inset-inline-start", "inset-inline-end"),
+        "inset-block" => fmt_inset_pair(s, "inset-block-start", "inset-block-end"),
         "margin-top" => fmt_margin_side(s, 0),
         "margin-right" => fmt_margin_side(s, 1),
         "margin-bottom" => fmt_margin_side(s, 2),
@@ -435,6 +442,16 @@ pub(super) fn extract_inline_anim_props(
     (custom, sizing)
 }
 
+fn fmt_inset_pair(s: &ComputedStyle, start: &str, end: &str) -> String {
+    let side = |prop: &str| match logical_to_physical_prop(s, prop) {
+        "top" => s.top,
+        "right" => s.right,
+        "bottom" => s.bottom,
+        _ => s.left,
+    };
+    format!("{} {}", fmt_len(side(start)), fmt_len(side(end)))
+}
+
 pub(super) fn logical_to_physical_prop<'a>(style: &ComputedStyle, prop: &'a str) -> &'a str {
     let rtl = style.direction == Some(crate::text_shaping::TextDirection::Rtl);
     super::expand::physical_name_for_mode(prop, style.writing_mode, rtl)
@@ -499,6 +516,7 @@ pub(super) fn initial_kw_value(prop: &str) -> Option<&'static str> {
         | "font-size-adjust"
         | "object-view-box"
         | "background-image"
+        | "list-style-image"
         | "text-decoration-line"
         | "text-emphasis-style"
         | "overlay"

@@ -21,6 +21,7 @@ const TRANSITIONABLE_PROPS: &[&str] = &[
     "background-position",
     "background-size",
     "background-image",
+    "list-style-image",
     "object-position",
     "object-view-box",
     "width",
